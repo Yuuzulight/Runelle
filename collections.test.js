@@ -5,6 +5,8 @@ const { parse, run } = require('./runelle/pure');
 const { verify } = require('./runelle/verify');
 const { replay } = require('./runelle/replay');
 const { emitPure } = require('./compiler/pure');
+const { emitRust } = require('./compiler/aot');
+const { compileWasm } = require('./compiler/wasm');
 const records = fs.readFileSync('records.runelle','utf8');
 const ints = 'program collection N(Int,64) ';
 const root = expr => ints + 'return ' + expr;
@@ -22,6 +24,14 @@ assert.equal(run('program input Bytes collection B(Bytes,1) return byte(B().push
 const fold = ints + 'fn step(a:Int,v:Int,i:Int)->Int{return add(mul(a,10),add(v,i))} return ';
 assert.equal(run(fold + 'N().push(3).push(6).fold(0,step)'),37);
 assert.equal(run(fold + 'N().fold(42,step)'),42);
+rejects(() => run(fold + 'N().fold(div(1,0),step)'),'Division');
+// Iteration must stop at the original length even when the seed aliases it.
+const alias = ints +
+  'fn copy(a:N,v:Int,i:Int)->N{return a.push(v)} ' +
+  'fn inspect(a:N,b:N)->Int{return add(mul(a.size(),100),add(mul(b.size(),10),b.at(3)))} ' +
+  'fn twice(xs:N)->Int{return inspect(xs,xs.fold(xs,copy))} ' +
+  'return twice(N().push(3).push(7))';
+assert.equal(run(alias),247);
 assert.equal(run(ints + 'fn copy(a:N,v:Int,i:Int)->N{return a.push(v)} return N().push(9).fold(N(),copy).at(0)'),9);
 assert.equal(run(root('if false { N().at(0) } else { 1 }')),1);
 for (const expr of ['N().at(0)','N().push(1).at(-1)','N().push(1).at(1)'])
@@ -34,6 +44,15 @@ rejects(() => run(build + 'repeat(65,N(),append).size()'),'Capacity');
 // 64*65/2 + 63*64/2 = 4096 slots. All versions share one evaluation budget.
 const full = 'add(repeat(64,N(),append).size(),repeat(63,N(),append).size())';
 assert.equal(run(build + full),127);
+// Build one 64-element inner value (2080 slots), then append the same
+// reference 63 times (2016 slots). No deep copying or deduplication credit.
+const shared = ints + 'collection Rows(N,64) struct State(row:N,rows:Rows) ' +
+  'fn append(a:N,i:Int)->N{return a.push(i)} ' +
+  'fn share(s:State,i:Int)->State{return State(s.row,s.rows.push(s.row))} ' +
+  'fn inspect(r:Rows)->Int{return add(r.at(0).at(62),r.at(62).at(63))} return ';
+const rows = 'inspect(repeat(63,State(repeat(64,N(),append),Rows()),share).rows)';
+assert.equal(run(shared + rows),125);
+rejects(() => run(shared + 'add(' + rows + ',N().push(0).size())'),'Storage');
 rejects(() => run(build + 'add(' + full + ',N().push(0).size())'),'Storage');
 assert.equal(run(build + full),127);
 const fuel = n => ints + 'fn id(a:Int,i:Int)->Int{return a} fn step(a:Int,v:Int,i:Int)->Int{return a}' +
@@ -60,5 +79,8 @@ for (const source of [records,scalar.replace('program',ints), 'program input Byt
   rejects(() => verify(source),'UnsupportedCollection');
   rejects(() => replay(source,evidence),'UnsupportedCollection');
   rejects(() => emitPure(source),'UnsupportedCollection');
+  // The separate job backends reject program syntax before any build.
+  rejects(() => emitRust(source),'Syntax');
+  rejects(() => compileWasm(source),'Syntax');
 }
 console.log('Collection checks passed');
