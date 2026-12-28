@@ -1,0 +1,79 @@
+# Phase 4/5 scalar prototype
+
+Only Phase 3 pure program syntax accepted by runelle/pure.js is supported.
+Jobs, effects, contracts and unknown operations fail closed. The checked JS
+frontend, lowering, verifier, encoder and driver are stage 0. Node 24 x64,
+the local filesystem, Windows, MSVC link.exe and SDK kernel32.lib are trusted.
+Default discovery uses BuildTools and Windows Kits 10 under Program Files (x86).
+RUNELLE_LINK and RUNELLE_KERNEL32 can select trusted absolute paths.
+The CLI creates a temporary COFF object and PE console executable, runs it
+and removes both. No assembler, Rust or C compiler participates. This runs
+native code with the caller's privileges. Use trusted inputs and tools.
+
+Run from the repository root under compiler/verify.ps1 resource limits
+(4 GiB free, CPU at most 80 percent, offline Rust, one worker) with
+`node --permission --allow-fs-read=. compiler/scalar.test.js` and
+`node compiler/verify-pure.js --native` serially. The latter additionally
+requires installed rustc and wasm32-unknown-unknown for independent outputs.
+Without --native the reference suite still works without the direct target.
+
+## Scalar IR v1
+
+Internal plain arrays in declaration order, last function parameterless entry.
+Each function is [parameter types, result type, body]. Each expression is
+[opcode, result type, immediate, ordered child expressions]. Types are Int
+(signed 32 bits) and Bool (0 or 1). No names or embedded source reach codegen.
+The verifier runs before encoding. It caps functions and total nodes at 32768
+each, arity at 16, local depth at 32 and height including callees at 64.
+
+| Opcode | Immediate | Children and result |
+| --- | --- | --- |
+| const | representable value | () to declared type |
+| param | zero-based slot | () to slot type |
+| call | earlier function index | exact signature |
+| repeat | earlier (T,Int) to T index | (Int,T) to T |
+| if | null | (Bool,T,T) to T |
+| not | null | (Bool) to Bool |
+| lt, eq | null | (Int,Int) to Bool |
+| add, sub, mul, div | null | (Int,Int) to Int |
+
+Reference semantics are runelle/pure.js run. Charge one of 10000 units on
+expression entry or fault Limit before children. Evaluate left to right,
+including unused arguments. Only the selected if arm executes. First fault
+wins. Evaluate count then seed before checking count in 0..10000 inclusive.
+Invoke the step with current value and zero-based index for each iteration.
+Only visited expressions consume fuel, including each body. Arithmetic faults
+Overflow outside Int. Division truncates toward zero, faults Division for zero
+and Overflow for minimum divided by -1. No optimizations enabled. Any future
+rewrite must preserve type, result, fault order and fuel at every boundary.
+Even dropping a constant requires preserving its charge.
+
+## Private ABI
+
+Arguments pushed left to right in eight-byte stack slots, low 32 bits valid.
+Caller removes them. EAX returns the scalar, RBP is preserved, R11D holds
+shared fuel and R12 saves entry RSP for terminal faults. All values copied,
+no heap, aliasing, destructors, callbacks or foreign calls inside expressions.
+Private frames cannot be called through the Windows ABI and lack unwind data.
+Only the entry wrapper calls Windows import thunks with aligned stack and
+shadow space. Stdout is one little-endian signed 64-bit word, sign extended
+on success or respectively 2147483648, 2147483649,
+2147483650 for Overflow, Division, Limit. The driver restores Bool by type.
+
+## Path to self-build (future)
+
+1. Start with the ASCII digit classifier in digit.runelle. It runs today.
+   A full lexer needs byte input, indexed buffers, token records, source spans
+   and stateful bounded iteration. Parsing and checking need strings, tagged
+   nodes, lists, symbol tables, diagnostics, modules and managed storage with
+   explicit limits. Emission needs byte writers, fixups, file capabilities,
+   command arguments and a linker driver. Extend the language, IR and targets
+   together with differential tests for each addition.
+2. Stage 0 builds the Runelle compiler sources into native stage 1. Retain
+   the bootstrap as an independent oracle. Stage 1 builds identical sources
+   into stage 2, then stage 2 builds stage 3 without Node or Rust.
+3. Pin source, target, flags, libraries and linker. Sort inputs, remove paths
+   and timestamps, use deterministic linking and compare stage 2/3 object
+   and executable bytes and hashes across clean directories. Require matching
+   positive and negative conformance results before claiming self-hosting.
+   Current tests check deterministic object bytes only, not PE reproducibility.

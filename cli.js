@@ -5,8 +5,8 @@ const { check } = require('./runelle/check');
 const { createRunner } = require('./runelle');
 
 async function main([mode, file, ...extra]) {
-  if (!file || extra.length || !['check', 'run'].includes(mode))
-    throw new Error('Usage: node cli.js check|run FILE');
+  if (!file || extra.length || !['native', 'check', 'run'].includes(mode))
+    throw new Error('Usage: node cli.js check|run|native FILE');
   const fd = fs.openSync(file, 'r');
   const bytes = Buffer.alloc(32769);
   let n = 0;
@@ -20,6 +20,7 @@ async function main([mode, file, ...extra]) {
   } finally { fs.closeSync(fd); }
   if (n === bytes.length) throw new Error('Source');
   const source = bytes.toString('utf8', 0, n);
+  if (mode === 'native') return console.log(require('./compiler/native').native(source));
   if (/^[ \t\r\n]*program\b/.test(source)) {
     const pure = require("./runelle/pure");
     if (mode === "run") return console.log(pure.run(source));

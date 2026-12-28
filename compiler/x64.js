@@ -1,0 +1,111 @@
+'use strict';
+
+const { verify } = require('./scalar');
+
+// One read/execute section. Only calls to system import thunks need REL32.
+function coff(code, imports) {
+  const symbols = 60 + code.length + imports.length * 10;
+  const names = symbols + 18 * (imports.length + 1);
+  const out = Buffer.alloc(names + 4 + imports.reduce((n,[,s]) => n+s.length+1,0));
+  const u16 = (p,v) => out.writeUInt16LE(v,p);
+  const u32 = (p,v) => out.writeUInt32LE(v,p);
+  u16(0,0x8664); u16(2,1); u32(8,symbols); u32(12,imports.length+1);
+  out.write('.text',20);
+  u32(36,code.length); u32(40,60); u32(44,60+code.length);
+  u16(52,imports.length); u32(56,0x60500020);
+  out.set(code,60);
+  out.write('start',symbols); u16(symbols+12,1); out[symbols+16] = 2;
+  u32(names,out.length-names);
+  let offset = 4;
+  imports.forEach(([at,name],i) => {
+    const r = 60 + code.length + i*10, s = symbols + (i+1)*18;
+    u32(r,at); u32(r+4,i+1); u16(r+8,4);
+    u32(s+4,offset); out[s+16] = 2;
+    offset += out.write(name,names+offset)+1;
+  });
+  return out;
+}
+
+function object(ir) {
+  verify(ir);
+  const bytes = [], labels = new Map(), refs = [], imports = [];
+  const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
+  const word = v => bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
+  const mark = key => labels.set(key,bytes.length);
+  function branch(hex,key) {
+    emit(hex); refs.push([bytes.length,key]); word(0);
+  }
+  function system(name) {
+    emit('e8'); imports.push([bytes.length,name]); word(0);
+  }
+  emit('4989e441bb10270000'); // r12 = initial rsp, r11d = fuel
+  branch('e8',ir.length-1);
+  emit('4898'); // sign extend eax
+  branch('e9','write');
+  for (const [i,key] of ['Overflow','Division','Limit'].entries()) {
+    mark(key); emit('b8'); word(0x80000000+i); branch('e9','write');
+  }
+  mark('write');
+  // Restore stack even after nonlocal faults. Shadow space, fifth argument,
+  // result at +40, bytes written at +48. Exit with WriteFile failure status.
+  emit('4c89e44883e4f04883ec404889442428b9f5ffffff');
+  system('GetStdHandle');
+  emit('4889c1488d54242841b8080000004c8d4c243048c744242000000000');
+  system('WriteFile');
+  emit('31c985c00f94c1');
+  system('ExitProcess');
+  emit('0f0b');
+
+  for (const [id,[params,,body]] of ir.entries()) {
+    mark(id);
+    emit('554889e5'); // push rbp, mov rbp,rsp
+    function expr([op,,k,args]) {
+      emit('41ffcb'); branch('0f88','Limit'); // dec r11d, js
+      const end = Symbol(), alt = Symbol();
+      if (op === 'const') { emit('b8'); word(k); return; }
+      if (op === 'param') {
+        emit('8b85'); word(16+8*(params.length-1-k)); return;
+      }
+      if (op === 'if') {
+        expr(args[0]); emit('85c0'); branch('0f84',alt);
+        expr(args[1]); branch('e9',end);
+        mark(alt); expr(args[2]); mark(end); return;
+      }
+      for (const arg of args) { expr(arg); emit('50'); }
+      if (op === 'call') {
+        branch('e8',k); emit('4881c4'); word(args.length*8); return;
+      }
+      if (op === 'repeat') {
+        // Stack top to bottom: index, accumulator, count. First two are
+        // already in the callee argument layout.
+        emit('817c240810270000'); branch('0f87','Limit');
+        emit('6a00'); mark(alt);
+        emit('8b04243b442410'); branch('0f84',end);
+        branch('e8',k); emit('89442408ff0424'); branch('e9',alt);
+        mark(end); emit('595859'); return;
+      }
+      if (op === 'not') { emit('5883f001'); return; }
+      emit('5958'); // ecx = right, eax = left
+      if (op === 'div') {
+        emit('85c9'); branch('0f84','Division');
+        emit('83f9ff'); branch('0f85',alt);
+        emit('3d00000080'); branch('0f84','Overflow');
+        mark(alt); emit('99f7f9'); // cdq, idiv ecx
+      } else if (op === 'lt' || op === 'eq') {
+        emit('39c8'); emit(op === 'lt' ? '0f9cc0' : '0f94c0'); emit('0fb6c0');
+      } else {
+        emit({add:'01c8',sub:'29c8',mul:'0fafc1'}[op]);
+        branch('0f80','Overflow');
+      }
+    }
+    expr(body); emit('5dc3');
+  }
+  const code = Buffer.from(bytes);
+  for (const [at,key] of refs) {
+    if (!labels.has(key)) throw new Error('Missing label');
+    code.writeInt32LE(labels.get(key)-at-4,at);
+  }
+  return coff(code,imports);
+}
+
+module.exports = { object };

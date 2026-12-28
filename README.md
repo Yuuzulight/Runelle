@@ -154,3 +154,8 @@ instantiation limits before trait resolution. Compile-time evaluation needs sepa
 fuel and diagnostic rules. Interpolation needs bounded text construction and formatting.
 A standard library depends on modules, generic collections and a defined effect boundary.
 Integration of scalar functions into jobs remains open.
+## Experimental scalar native target
+
+On Windows x64 try `node cli.js native sum.runelle` (10) or
+`node cli.js native compiler/pick.runelle` (-4). See the
+[IR, ABI, prerequisites and bootstrap plan](compiler/scalar.md).
