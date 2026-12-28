@@ -82,6 +82,8 @@ try {
           'pure/system/typed.runelle' { $case.status=$row.targetValue }
           'pure/system/swapped.runelle' { $case.status=$row.targetValue }
           'pure/system/nested.runelle' { $case.status=$row.targetValue }
+          'pure/system/point.runelle' { $case.status=$row.targetValue }
+          'pure/system/changed.runelle' { $case.status=$row.targetValue }
           'extension/system/local.runelle' { $case.status=$row.targetValue }
           # The bootstrap still represents comparisons as Int.
           'reject/system/result.runelle' { $case.status=0 }
@@ -90,7 +92,8 @@ try {
         $case
       }
     } else {
-      $cases=Get-Content "$PSScriptRoot/fixtures/$manifest.json" -Raw | ConvertFrom-Json
+      $file=if ($manifest -eq 'combined') { 'combined/combined' } else { $manifest }
+      $cases=Get-Content "$PSScriptRoot/fixtures/$file.json" -Raw | ConvertFrom-Json
     }
     $i=0
     foreach ($case in $cases) {
@@ -150,12 +153,14 @@ try {
   Compare-File io-stage2.exe io-stage3.exe
   Invoke-Cases params
   Invoke-Cases roots
+  Invoke-Cases forms
   Invoke-Cases locals
+  Invoke-Cases combined
   Invoke-Cases overlap
   foreach ($f in 'changed.src','changed.bin','changed.exe','mutant.bin','mutant.exe') {
     Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
   }
   Write-Host 'Complete full replay'
 } finally { Pop-Location; Stop-Transcript | Out-Null
-  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(overlap[0-9]+|params[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(overlap[0-9]+|params[0-9]+-|forms[0-9]+-|combined[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
 }
