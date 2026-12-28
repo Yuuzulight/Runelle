@@ -1,0 +1,43 @@
+module math
+struct Pair(a:Int,b:Int)
+struct PowState(acc:Int,base:Int)
+fn trapStep(x:Int,i:Int)->Int { return x }
+fn trapLimit()->Int { return repeat(-1,0,trapStep) }
+fn trapOverflow()->Int { return mul(2147483647,2) }
+export fn is_valid_range(lo:Int,hi:Int)->Bool { return not(lt(hi,lo)) }
+export fn min_int(a:Int,b:Int)->Int { return if lt(a,b) { a } else { b } }
+export fn max_int(a:Int,b:Int)->Int { return if lt(a,b) { b } else { a } }
+export fn abs_checked(x:Int)->Int { return if lt(x,0) { sub(0,x) } else { x } }
+export fn sign_int(x:Int)->Int {
+  return if lt(x,0) { -1 } else { if lt(0,x) { 1 } else { 0 } }
+}
+export fn clamp_int(x:Int,lo:Int,hi:Int)->Int {
+  return if lt(hi,lo) { trapLimit() } else {
+    if lt(x,lo) { lo } else { if lt(hi,x) { hi } else { x } }
+  }
+}
+export fn rem_int(a:Int,b:Int)->Int { return sub(a,mul(div(a,b),b)) }
+fn gcdStep(p:Pair,i:Int)->Pair {
+  return if eq(p.b,0) { p } else { Pair(p.b,rem_int(p.a,p.b)) }
+}
+export fn gcd_int(a:Int,b:Int)->Int {
+  return repeat(47,Pair(abs_checked(a),abs_checked(b)),gcdStep).a
+}
+fn powStep(s:PowState,i:Int)->PowState {
+  return PowState(mul(s.acc,s.base),s.base)
+}
+export fn pow_checked(base:Int,exp:Int)->Int {
+  return if lt(exp,0) { trapLimit() } else {
+    if eq(exp,0) { 1 } else {
+      if eq(base,0) { 0 } else {
+        if eq(base,1) { 1 } else {
+          if eq(base,-1) { if eq(rem_int(exp,2),0) { 1 } else { -1 } } else {
+            if lt(31,exp) { trapOverflow() } else {
+              repeat(exp,PowState(1,base),powStep).acc
+            }
+          }
+        }
+      }
+    }
+  }
+}

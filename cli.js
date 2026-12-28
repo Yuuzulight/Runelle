@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const { check } = require('./runelle/check');
 const { createRunner } = require('./runelle');
 
+const SCHEMA_VERSION = '1.0';
+
 function read(file, limit, binary = false) {
   const fd = fs.openSync(file, 'r');
   const bytes = Buffer.alloc(limit + 1);
@@ -22,9 +24,67 @@ function read(file, limit, binary = false) {
   return bytes.toString('utf8', 0, n);
 }
 
-async function main([mode, file, ...extra]) {
-  if (mode === 'invoke') mode = 'run';
-  if (mode === 'inspect') mode = 'check';
+function parseArgs(argv) {
+  let format = 'text';
+  let formatSeen = false;
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const expectsInputPath = positional.length === 3 &&
+      positional[0] === 'run-modules' && positional[2] === '--input';
+    if (!expectsInputPath && (arg === '--format' || arg.startsWith('--format='))) {
+      if (formatSeen) throw new Error('InvalidFormat: duplicate --format option');
+      formatSeen = true;
+      const value = arg === '--format' ? argv[++i] : arg.slice('--format='.length);
+      if (value !== 'text' && value !== 'json')
+        throw new Error('InvalidFormat: expected text or json');
+      format = value;
+      continue;
+    }
+    positional.push(arg);
+  }
+  return { format, positional };
+}
+
+function canonicalCommand(rawMode) {
+  if (rawMode === 'invoke') return 'run';
+  if (rawMode === 'inspect') return 'check';
+  return typeof rawMode === 'string' && rawMode.length ? rawMode : null;
+}
+
+function formatDiagnostic(error) {
+  const d = error?.detail;
+  if (d && typeof d.code === 'string') {
+    let message = d.code;
+    if (d.module || d.reference) {
+      message = [d.code, d.module ?? '<entry>', 'line', d.line,
+        ...(d.reference ? [d.reference] : [])].join(' ');
+    } else if (d.code.startsWith('Constant') && typeof d.line === 'number') {
+      message = `${d.code} line ${d.line}`;
+    }
+    const diagnostic = { code: d.code, message };
+    if (typeof d.module === 'string') diagnostic.module = d.module;
+    if (typeof d.line === 'number') diagnostic.line = d.line;
+    if (typeof d.reference === 'string') diagnostic.reference = d.reference;
+    if (typeof d.droppedAt === 'number') diagnostic.droppedAt = d.droppedAt;
+    return diagnostic;
+  }
+  const msg = String(error?.message || error || 'Error');
+  if (msg.startsWith('Usage:')) return { code: 'Usage', message: msg };
+  if (msg.startsWith('InvalidFormat')) return { code: 'InvalidFormat', message: msg };
+  if (typeof error?.code === 'string') return { code: error.code, message: msg };
+  if (error instanceof SyntaxError) return { code: 'InvalidEvidence', message: msg };
+  const code = /^[A-Za-z][A-Za-z0-9_-]*$/.test(msg) ? msg : (error?.name || 'Error');
+  return { code, message: msg };
+}
+
+function emitJson(payload) {
+  console.log(JSON.stringify(payload));
+}
+
+async function runCommand(positional, format) {
+  const [rawMode, file, ...extra] = positional;
+  const mode = canonicalCommand(rawMode);
   if (mode === 'run-modules' || mode === 'check-modules') {
     const { MAX_MODULES } = require('./runelle/modules');
     let inputPath;
@@ -41,9 +101,14 @@ async function main([mode, file, ...extra]) {
     if (mode === 'run-modules') {
       if (inputPath && !pure.parse(source,sources).hasInput) throw new Error('UnexpectedInput');
       const input = inputPath ? read(inputPath,pure.MAX_BYTES,true) : undefined;
-      return console.log(pure.run(source,input,sources));
+      const value = pure.run(source,input,sources);
+      if (format === 'json')
+        return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
+      return console.log(value);
     }
     pure.parse(source,sources);
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: 'OK' });
     return console.log('OK');
   }
   if (!file || (mode === 'run' ? extra.length > 1 : extra.length !== Number(mode === 'replay')) ||
@@ -55,37 +120,95 @@ async function main([mode, file, ...extra]) {
     if (!/^[ \t\r\n]*(?:program|system)\b/.test(source)) throw new Error('UnsupportedJob');
     const report = mode === 'verify' ? require('./runelle/verify').verify(source)
       : require('./runelle/replay').replayReport(source, JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, '')));
+    const failed = report.some(item => item.status !== 'proved');
+    if (failed) process.exitCode = 1;
+    if (format === 'json') {
+      if (!failed) {
+        return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: report });
+      }
+      const hasRefuted = report.some(item => item.status === 'refuted');
+      const code = hasRefuted ? 'ContractRefuted' : 'ContractUnknown';
+      const names = report.filter(item => item.status !== 'proved').map(item => item.name).join(', ');
+      return emitJson({
+        schemaVersion: SCHEMA_VERSION,
+        command: mode,
+        ok: false,
+        exitCode: 1,
+        result: report,
+        diagnostic: { code, message: `${code}: ${names}` },
+      });
+    }
     console.log(JSON.stringify(report));
-    if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
     return;
   }
   if (/^[ \t\r\n]*(?:program|system)\b/.test(source)) {
     const pure = require("./runelle/pure");
     if (mode === 'run') {
-      if (!extra.length) return console.log(pure.run(source));
+      if (!extra.length) {
+        const value = pure.run(source);
+        if (format === 'json')
+          return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
+        return console.log(value);
+      }
       if (!pure.parse(source).hasInput) throw new Error('UnexpectedInput');
-      return console.log(pure.run(source,read(extra[0],pure.MAX_BYTES,true)));
+      const value = pure.run(source,read(extra[0],pure.MAX_BYTES,true));
+      if (format === 'json')
+        return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
+      return console.log(value);
     }
     pure.parse(source);
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: 'OK' });
     return console.log("OK");
   }
   if (extra.length) throw new Error('UnexpectedInput');
   check(source);
-  if (mode === 'check') return console.log('OK');
+  if (mode === 'check') {
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: 'OK' });
+    return console.log('OK');
+  }
   const runner = createRunner({
     note: { read: () => 'Hello, Runelle!' },
     authorize: op => op === 'read',
   });
   const out = await runner.run(source);
-  if (out.error) throw new Error(out.error.code);
+  if (out.error) {
+    const err = new Error(out.error.code);
+    err.detail = out.error;
+    throw err;
+  }
+  if (format === 'json')
+    return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: out.value });
   console.log(out.value);
 }
 
-main(process.argv.slice(2)).catch(error => {
-  const d = error.detail;
-  if (d?.module || d?.reference)
-    console.error(d.code, d.module ?? '<entry>', 'line', d.line, ...(d.reference ? [d.reference] : []));
-  else if (d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
-  else console.error(error.code || error.message);
-  process.exitCode = 1;
-});
+async function main(argv) {
+  let format = 'text';
+  let command = null;
+  try {
+    const parsed = parseArgs(argv);
+    format = parsed.format;
+    command = canonicalCommand(parsed.positional[0]);
+    await runCommand(parsed.positional, format);
+  } catch (error) {
+    process.exitCode = 1;
+    if (format === 'json') {
+      emitJson({
+        schemaVersion: SCHEMA_VERSION,
+        command,
+        ok: false,
+        exitCode: 1,
+        diagnostic: formatDiagnostic(error),
+      });
+      return;
+    }
+    const d = error?.detail;
+    if (d?.module || d?.reference)
+      console.error(d.code, d.module ?? '<entry>', 'line', d.line, ...(d.reference ? [d.reference] : []));
+    else if (d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
+    else console.error(error.code || error.message);
+  }
+}
+
+main(process.argv.slice(2));
