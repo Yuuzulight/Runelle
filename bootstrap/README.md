@@ -3,7 +3,39 @@
 The complete compiler in compiler.runelle compiles itself and pack.runelle.
 This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
-Loops have no fuel limit. Newly emitted blobs bound active art calls.
+Loops are unlimited by default. Newly emitted blobs bound active art calls.
+
+## Optional loop iteration budget
+
+    system limit 2 art main()->Int { while read() { write(65) } return 42 }
+
+For input hex 010100 this should write 4141 and return 42. With limit 1
+it should write 41 and exit 6. Use a single whitespace-delimited limit
+and unsigned decimal count (0 through 2147483647) immediately after system
+or program. This is a bootstrap extension. Omitting it leaves the normal
+entry and loop instructions unchanged, including for compiler and packer.
+
+Each true while condition spends one unit before any body instruction.
+False conditions cost nothing. All loops in the generated process share
+one count, including loops in conditions, nested calls and recursion.
+Returns never refund iterations. A condition fault takes precedence over
+exhaustion. An exhausted loop aborts before body effects or faults.
+Status 6 can also be returned explicitly, so check output and phase.
+This differs from interpreter fuel. Calls, straight-line work, condition
+evaluation itself and blocking I/O have no iteration cost. Keep external
+timeouts and the independent depth guard.
+
+Integration notes for the source-only patch follow. Reserve compiler cell
+18 for opt-in and 19 for the entry jump displacement position. The optional
+six-byte mov R13D,imm32 moves that position from 7 to 13. Both root paths
+patch relative to the end of the displacement. After the false jump, a
+while emits dec R13D and jns over nine bytes of abort(6). Zero decrements
+to -1 and aborts immediately. The signed maximum cannot wrap on this path.
+Keep the back edge targeting condition evaluation. Only returning services
+spill and restore R13 alongside R14. Generated calls share R13 directly.
+No guest cell, runtime change or packer change is needed. Keep normal
+self-build sources without a directive. Replay fixtures/loops.json with
+both stages alongside depth and frames when execution is authorized.
 
 ## Depth limits
 
@@ -27,7 +59,7 @@ outer art call can hold three earlier arguments against three entries.
 Allow one extra push for the final argument of the innermost call.
 That gives at most 129 pending pushes. Adding four incoming arguments,
 saved RBP, return address, up to 16 scoped local slots and two slots
-for service spill and call fits within 160 eight-byte slots per frame.
+for service spill and call (three with limit) fits within 160 eight-byte slots per frame.
 513 activations use at most 641.25 KiB of generated stack under the
 usual 1 MiB reserve, excluding host and Windows service internals.
 This is a logical depth check, not an OS stack probe. See fixtures/depth.json
