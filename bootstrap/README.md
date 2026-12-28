@@ -33,6 +33,31 @@ usual 1 MiB reserve, excluding host and Windows service internals.
 This is a logical depth check, not an OS stack probe. See fixtures/depth.json
 for parser boundaries, sibling reuse, typed recursion and zero-arity recursion.
 
+### Service and stack checks
+
+The verifier runs check-r14.ps1 on stage2.bin and stage3.bin before
+the build-only exit. It also accepts a native rebuild directory directly
+via -Directory. Each R14 line identifies a stage, SHA256, service, exact
+bytes, count and hexadecimal call offsets from blob start. Replay retains
+these lines in status.log. Require all four services in each stage.
+
+The checker walks the emitted x64 subset from offset zero, skipping
+immediate and displacement fields. Returning service calls must decode
+as push R14, call [R15+offset], pop R14. Direct transfers must land on
+decoded boundaries outside the interior of each triplet. Abort at offset
+32 never returns and can appear with or without the wrapper. Unknown or
+truncated instructions fail closed. This checks static layout only.
+It does not establish reachability or behavior of the service itself.
+
+The two pressure.json cases keep 16 locals, three pending arguments of
+last and 108 left operands live across each recursive four-argument dive.
+The deepest successful call writes 2a and returns 42 at 512 active calls.
+During unwind last runs after its recursive argument returns. Attempt
+513 should exit 5 before output. These are replay expectations. The
+logical limit assumes sufficient committed or growable host stack.
+Neither fixture measures high-water usage or covers a smaller thread
+reserve, Windows API stack consumption or preexisting host frames.
+
 ## Classic entry and comparison results
 
 Choose system with art or program with fn. Header selection uses cell 17.
@@ -146,7 +171,7 @@ for the blob entry, service table and one-time tool preparation.
 
 Require exit 0 and Complete full replay in status.log. Keep replay.log
 private as it includes machine paths. The native verifier also needs
-fixtures and verify.ps1. Omitting NativeDir selects the older PowerShell
+fixtures, verify.ps1 and check-r14.ps1. Omitting NativeDir selects the older PowerShell
 packaging and assembly route. Omitting Prior as well runs the initial
 trusted-source JS seed compiler. The seed performs direct emission and
 assumes well-formed compiler input. It is unsuitable for validation.
