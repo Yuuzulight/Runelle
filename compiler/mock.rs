@@ -8,6 +8,7 @@ struct Mock {
     polls: usize,
     cancels: usize,
     drained: usize,
+    grants: std::cell::Cell<usize>,
 }
 
 impl Host for Mock {
@@ -22,6 +23,11 @@ impl Host for Mock {
         self.mode.starts_with("late") && self.polls > 0
     }
     fn permits(&self, op: Op) -> bool {
+        if self.mode.starts_with("joined") && op == Op::Snapshot {
+            self.grants.set(self.grants.get() + 1);
+            // Pending adds a control check before the final Ready poll.
+            return self.grants.get() < if self.mode == "joined" { 6 } else { 7 };
+        }
         !(self.mode == "unknown" && op == Op::Snapshot) && self.mode != "deny" && !(self.mode == "revoke" && self.polls > 0)
     }
     fn legacy_attested(&self) -> bool {
@@ -57,6 +63,14 @@ impl Host for Mock {
         };
         if first {
             self.calls.push(name);
+            if self.mode.strip_prefix("joined-") == Some(name) {
+                return Poll::Pending;
+            }
+        }
+        match self.mode {
+            "busy" => return Poll::Ready(Err(Fault::Unavailable)),
+            "refused" => return Poll::Ready(Err(Fault::Denied)),
+            _ => {}
         }
         if self.mode.ends_with("-now") || self.mode.ends_with("-later") {
             if !self.mode.starts_with(name) {
@@ -137,6 +151,12 @@ fn order() -> [&'static str; 2] {
 fn main() {
     let mut arena = [0u8; 64];
     for mode in [
+        "busy",
+        "refused",
+        "edge",
+        "joined",
+        "joined-snapshot",
+        "joined-read",
         "deny",
         "unknown",
         "small",
@@ -161,6 +181,10 @@ fn main() {
         "read-overflow-later",
         "ok",
     ] {
+        if cfg!(reads_only) && !mode.starts_with("joined") && !matches!(mode, "ok" | "edge" | "busy" | "refused") {
+            continue;
+        }
+        if !cfg!(reads_only) && (mode == "edge" || mode.starts_with("joined")) { continue; }
         let matrix = mode.ends_with("-now") || mode.ends_with("-later");
         if (!cfg!(paired) && (matrix || mode == "sibling"))
             || (cfg!(reversed) && !matrix && mode != "ok")
@@ -172,7 +196,7 @@ fn main() {
             ..Mock::default()
         };
         let limits = Limits {
-            live: 64,
+            live: if mode == "edge" { 31 } else { 64 },
             elapsed_ms: 8000,
             calls: if mode == "calls" { 3 } else { 4 },
             tokens: if mode == "budget" { 127 } else { 128 },
@@ -187,7 +211,7 @@ fn main() {
             assert_eq!((host.cancels, host.drained), (both as usize, both as usize));
         }
         match mode {
-            "deny" | "unknown" | "small" | "calls" | "budget" => assert!(host.calls.is_empty()),
+            "edge" | "deny" | "unknown" | "small" | "calls" | "budget" => assert!(host.calls.is_empty()),
             "late-ok" | "late-error" => {
                 assert_eq!((host.cancels, host.polls, host.calls.len()), (1, 3, 1))
             }
@@ -196,6 +220,9 @@ fn main() {
         let expected = match mode {
             "deny" | "unknown" | "revoke" => Err(Fault::Denied),
             "expired" => Err(Fault::Deadline),
+            "busy" => Err(Fault::Unavailable),
+            "refused" | "joined" | "joined-read" | "joined-snapshot" => Err(Fault::Denied),
+            "ok" if cfg!(reads_only) => Ok("note".to_owned()),
             "engine" => Err(Fault::Engine),
             "sibling" => Err(Fault::Missing),
             "invalid" => Err(Fault::Protocol),

@@ -17,12 +17,14 @@ function verifyWasm(source, paired, native, reversed) {
   const module = new WebAssembly.Module(bytes);
   assert.deepEqual(WebAssembly.Module.imports(module).map(i => [i.module, i.name, i.kind].join('.')).sort(),
     ['aborted', 'clock_ms', 'deliver', 'dispatch', 'grant', 'stop'].map(n => 'runelle.' + n + '.function'));
-  let mode, calls, cancels, polls, delivered, ranges, drained;
+  let mode, calls, cancels, polls, delivered, ranges, drained, grants;
   function view(ptr, len) { return Buffer.from(memory.buffer, ptr, len); }
   const { exports: { execute, memory } } = new WebAssembly.Instance(module, { runelle: {
     clock_ms: () => mode === 'expired' && polls ? 8001n : 0n,
     aborted: () => Number(mode.startsWith('late') && polls > 0),
-    grant: kind => Number(!!operations[kind] && mode !== 'deny' && !(mode === 'unknown' && kind === 1) && !(mode === 'revoke' && polls)),
+    grant: kind => Number(!!operations[kind] && mode !== 'deny' && !(mode === 'unknown' && kind === 1) &&
+      !(mode === 'revoke' && polls) &&
+      !(mode.startsWith('joined') && kind === 1 && ++grants >= (mode === 'joined' ? 6 : 7))),
     attest: () => Number(mode !== 'unknown'),
     stop() { cancels++; },
     deliver(ptr, len) { delivered.push(view(ptr, len).toString()); },
@@ -34,6 +36,9 @@ function verifyWasm(source, paired, native, reversed) {
       if (first) calls.push(op);
       const out = view(dst, cap);
       ranges.push(out);
+      if (first && mode === 'joined-' + op) return -1n;
+      if (mode === 'busy') return -5n;
+      if (mode === 'refused') return -6n;
       if (modes.includes(mode)) {
         if (!mode.startsWith(op)) {
           if (!cancels) { out[0] = 42; return -1n; }
@@ -78,8 +83,8 @@ function verifyWasm(source, paired, native, reversed) {
     calls = [];
     delivered = [];
     ranges = [];
-    cancels = polls = drained = 0;
-    const code = execute(mode === 'small' ? 15 : 64, mode === 'calls' ? 3 : 4,
+    cancels = polls = drained = grants = 0;
+    const code = execute(mode === 'small' ? 15 : mode === 'edge' ? 31 : 64, mode === 'calls' ? 3 : 4,
       mode === 'budget' ? 127 : 128, 8000);
     assert.equal(delivered.length, code ? 0 : 1);
     if (modes.includes(mode)) {

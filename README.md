@@ -90,7 +90,7 @@ runs stages serially with strict rejection handling, one codegen unit and
 offline toolchain settings. Each stage requires at least 4 GiB free RAM
 and at most 80 percent sampled CPU load. No dependencies are installed.
 
-Local evidence covers 18 Node tests and 60 three-way comparisons of
+Historical PR #5 evidence covers 18 Node tests and 60 three-way comparisons of
 operation order and fault code or delivered text. The four programs are
 serial (14), paired (23), reversed paired (9) and serial with reuse after
 compaction (14). Each rebuild compares Rust library and Wasm bytes twice
@@ -102,6 +102,14 @@ arena and 16 fixed slots. The mock, JS runtime and host may allocate.
 The separate Wasm bridge uses unsafe foreign calls in the runelle namespace.
 Hosts must enforce target consent and legacy snapshot attestation when
 requested, respect borrowed buffers, avoid reentry and acknowledge stops.
+
+The expanded `node compiler/verify-aot.js --wasm` matrix adds adapter
+faults and a fifth program, `compiler/reads.runelle`. It checks a 32-byte
+join, rejection at 31 bytes, and revocation after joining with either
+read pending first or both immediately ready. It compares emission across
+LF, CRLF and art/bind aliases and repeats both artifact builds. Wasm dispatch
+returns -5 for Unavailable and -6 for Denied in addition to -1 pending,
+-2 Missing, -3 Engine and -4 Limit. Other negative values mean Protocol.
 
 Parity assumes matching readiness and authority observations. Rust polls
 synchronously through drain. JavaScript can deliver a fault before drain.

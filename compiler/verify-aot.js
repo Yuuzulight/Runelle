@@ -6,6 +6,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createRunner } = require('../runelle');
+const { Fault } = require('../runelle/check');
 const { emitRust } = require('./aot');
 const { modes, reverseReads, verifyRead } = require('./read-cases');
 
@@ -18,15 +19,19 @@ async function compareInterpreter(source, line, paired) {
   const [mode, order, expected] = line.split(':');
   const calls = [];
   const abort = new AbortController();
-  let now = 0, allowed = mode !== 'deny';
+  let now = 0, allowed = mode !== 'deny', grants = 0;
   const host = createRunner({
-    limits: { live: mode === 'small' ? 15 : 64, tokens: mode === 'budget' ? 127 : 128,
+    limits: { live: mode === 'small' ? 15 : mode === 'edge' ? 31 : 64, tokens: mode === 'budget' ? 127 : 128,
       calls: mode === 'calls' ? 3 : 4 },
     now: () => now,
-    authorize: op => allowed && !(mode === 'unknown' && op === 'snapshot'),
+    authorize: op => allowed && !(mode === 'unknown' && op === 'snapshot') &&
+      !(mode.startsWith('joined') && op === 'snapshot' && ++grants === 6),
     page: {
       snapshot({ signal }) {
         calls.push('snapshot');
+        if (mode === 'joined-snapshot') return Promise.resolve('page');
+        if (mode === 'busy') throw new Fault('Unavailable');
+        if (mode === 'refused') throw new Fault('Denied');
         if (paired && mode === 'ok') return Promise.resolve('page');
         if (mode === 'sibling') return new Promise(resolve => {
           signal.addEventListener('abort', () => resolve('late'), { once: true });
@@ -43,7 +48,11 @@ async function compareInterpreter(source, line, paired) {
         return 'page';
       },
     },
-    note: { read() { calls.push('read'); return mode === 'sibling' ? null : 'note'; } },
+    note: { read() {
+      calls.push('read');
+      if (mode === 'joined-read') return Promise.resolve('note');
+      return mode === 'sibling' ? null : 'note';
+    } },
     compareDouble(page, note) {
       assert.deepEqual([page, note], ['page', 'note']);
       calls.push('compare');
@@ -56,18 +65,29 @@ async function compareInterpreter(source, line, paired) {
   assert.equal(calls.join(','), order, mode);
   await result.drained;
   if (result.stats) assert.equal(result.stats.charged, 0);
+  if (mode.startsWith('joined')) {
+    assert.equal(result.value, undefined);
+    assert.equal(result.stats.calls, 2);
+    const retry = await host.run(source);
+    await retry.drained;
+    assert.equal(retry.value, 'note');
+    assert.equal(retry.stats.charged, 0);
+  }
 }
 
-async function verify(paired, reversed = false, reuse = false) {
-  const original = fs.readFileSync(path.join(__dirname, paired ? 'parallel.runelle' : 'compare.runelle'), 'utf8');
+async function verify(paired, reversed = false, reuse = false, readsOnly = false) {
+  const original = fs.readFileSync(path.join(__dirname, readsOnly ? 'reads.runelle' : paired ? 'parallel.runelle' : 'compare.runelle'), 'utf8');
   // The 6-byte answer survives two compactions. Only dropping the moved
   // prior slot makes the entire remaining 58-byte reservation available.
   const source = reuse ? original.replace('await view.cue(Completion)?',
     'let extra = await page.snapshot(max = 58B)? drop extra')
     : reversed ? reverseReads(original) : original;
   const generated = emitRust(source);
+  assert.equal(generated, emitRust(source.replaceAll('fn ', 'art ').replaceAll('let ', 'bind ')));
   assert.equal(generated, emitRust(source.replaceAll('snapshot =', 'snapshot = ')));
-  assert.throws(() => emitRust(source.replace('let answer', 'drop snapshot let answer')), /OWN02/);
+  assert.equal(generated, emitRust(source.replace(/\r?\n/g, '\r\n')));
+  assert.equal(generated, emitRust(source.replaceAll('\r\n', '\n')));
+  if (!readsOnly) assert.throws(() => emitRust(source.replace('let answer', 'drop snapshot let answer')), /OWN02/);
   assert.throws(() => emitRust(source + ' fn main() {}'), /Syntax/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-'));
   try {
@@ -78,9 +98,15 @@ async function verify(paired, reversed = false, reuse = false) {
     assert.deepEqual(fs.readFileSync(path.join(dir, 'libjob.rlib')), library);
     const exe = path.join(dir, process.platform === 'win32' ? 'mock.exe' : 'mock');
     rust(dir, path.join(__dirname, 'mock.rs'), '--extern', 'job=libjob.rlib', '-o', exe,
+      ...(readsOnly ? ['--cfg', 'reads_only'] : []),
       ...(paired ? ['--cfg', 'paired'] : []), ...(reversed ? ['--cfg', 'reversed'] : []));
     const native = execFileSync(exe, [], { cwd: dir, encoding: 'utf8', timeout: 5000, windowsHide: true });
     if (reuse) assert.equal(native.trim().split('\n').at(-1), 'ok:snapshot,read,compare,snapshot:answer');
+    if (readsOnly) assert.deepEqual(native.trim().split(/\r?\n/), [
+      'busy:snapshot:Unavailable', 'refused:snapshot:Denied', 'edge::Limit',
+      'joined:snapshot,read:Denied', 'joined-snapshot:snapshot,read:Denied',
+      'joined-read:snapshot,read:Denied', 'ok:snapshot,read:note',
+    ]);
     const seen = [];
     for (const line of native.trim().split(/\r?\n/)) {
       const mode = line.split(':')[0];
@@ -89,7 +115,7 @@ async function verify(paired, reversed = false, reuse = false) {
         assert.equal(await verifyRead(source, reversed, mode), line);
       } else await compareInterpreter(source, line, paired);
     }
-    assert.deepEqual(seen, paired ? modes : []);
+    assert.deepEqual(seen, paired && !readsOnly ? modes : []);
     process.stdout.write(native);
     if (process.argv.includes('--wasm')) require('./verify-wasm').verifyWasm(source, paired, native, reversed);
   } finally {
@@ -99,4 +125,5 @@ async function verify(paired, reversed = false, reuse = false) {
 
 verify(false).then(() => verify(true)).then(() => verify(true, true))
   .then(() => verify(false, false, true))
+  .then(() => verify(true, false, false, true))
   .catch(error => { console.error(error); process.exitCode = 1; });

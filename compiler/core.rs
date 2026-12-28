@@ -185,6 +185,8 @@ impl Frame<'_> {
         if let Some(e) = stopped {
             return Err(e);
         }
+        // Match the interpreter's post-join check before publishing either slot.
+        authorize(host, self.deadline, self.grants)?;
         for i in 0..2 {
             let len = lengths[i];
             self.arena
@@ -215,6 +217,7 @@ impl Frame<'_> {
         }
     }
 
+    #[allow(dead_code)] // A job may consist entirely of joined reads.
     fn call(
         &mut self,
         host: &mut impl Host,

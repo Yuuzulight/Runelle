@@ -93,6 +93,8 @@ impl Host for Bridge {
             -2 => Err(Fault::Missing),
             -3 => Err(Fault::Engine),
             -4 => Err(Fault::Limit),
+            -5 => Err(Fault::Unavailable),
+            -6 => Err(Fault::Denied),
             n if n >= 0 => Ok(Written {
                 bytes: n as usize,
                 tokens: (n >> 32) as usize,
