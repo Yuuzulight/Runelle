@@ -23,14 +23,14 @@ const prefix = [
   part(parser,'fn number(','fn consume('), read('parse.runelle'),
   part(parser,'fn step(','fn evaluate('),
   part(lowering,'fn span(','fn sumNode('), read('validate.runelle'),
-  part(lowering,'fn emit(','fn readInst('),
+  part(lowering,'fn lower(','fn readInst('),
 ].join('\n').replace(/\s+/g,' ').replace(/\s*([(){}:,])\s*/g,'$1');
 const source = prefix+'return lower(tree())';
 
 // Check the wire format before indexing. The two permitted five-row
 // shapes have fixed postorder child IDs. All spans remain in records.
 function adapt(records,size) {
-  if (!Array.isArray(records) || records.length !== 5) return flat(records,size);
+  if (!Array.isArray(records) || ![3,5].includes(records.length)) return flat(records,size);
   function check(ok) { if (!ok) throw new Error('Invalid lowering'); }
   check(Number.isInteger(size) && size >= 0 && size <= 32);
   const values = [];
@@ -43,10 +43,10 @@ function adapt(records,size) {
       check(imm >= 0 && imm <= 999 && l === 0 && r === 0 && stop-start <= 3);
       values.push(['const','Int',imm,[]]);
     } else {
-      check(op === 11 && imm === 0 && stack.length >= 2);
+      check((op === 11 || op === 12) && imm === 0 && stack.length >= 2);
       check(r === stack.pop() && l === stack.pop());
       check(start < records[l-1][5] && records[l-1][6] < records[r-1][5] && records[r-1][6] < stop);
-      values.push(['add','Int',null,[values[l-1],values[r-1]]]);
+      values.push([op === 11 ? 'add' : 'sub','Int',null,[values[l-1],values[r-1]]]);
     }
     stack.push(i+1);
   }

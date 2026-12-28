@@ -30,10 +30,11 @@ const sum = (l,r,a,b) => [11,1,0,l,r,a,b];
 const leftRows = [lit(1,23),lit(2,25),sum(1,2,19,27),lit(3,28),sum(3,4,15,30)];
 const rightRows = [lit(1,19),lit(2,25),lit(3,27),sum(2,3,21,29),sum(1,4,15,30)];
 assert.equal(combined.length,32);
-// Test-only evaluator for the two permitted verified IR operations.
+// Test-only evaluator for the permitted verified IR operations.
 function value([op,type,imm,args]) {
   assert.equal(type,'Int');
   if (op === 'const') return imm;
+  if (op === 'sub') return value(args[0])-value(args[1]);
   assert.equal(op,'add');
   return value(args[0])+value(args[1]);
 }
@@ -67,7 +68,7 @@ assert.throws(() => compile(Buffer.alloc(257)),e => e.detail?.code === 'InputLim
 // of the adapter. No supplied program text enters these declarations.
 function injected(rows) {
   const nodes = rows.map(([op,,v,l,r,a,b]) =>
-    '.push(Node(' + [op===10?1:2,a,b,v,l,r].join(',') + '))').join('');
+    '.push(Node(' + [op-9,a,b,v,l,r].join(',') + '))').join('');
   const root = 'return lower(Parse(9,Nodes()'+nodes+',15,0))';
   assert.ok(prefix.length+root.length <= 8192);
   return runResult(prefix+root,Buffer.from(left),'Output');
@@ -85,16 +86,78 @@ for (const [rows,i,j,v] of [
   assert.equal(output.fault,-1);
   assert.equal(output.code.length,0);
 }
+// Expected trees are independent of both lowerers. Distinguish association
+// and order even when the operations share an arithmetic identity.
+const integer = n => ['const','Int',n,[]];
+const plus = (a,b) => ['add','Int',null,[a,b]];
+const minus = (a,b) => ['sub','Int',null,[a,b]];
+const difference = (l,r,a,b) => [12,1,0,l,r,a,b];
+const mixLeft = 'program return sub(add(1,2),9)';
+const mixRight = 'program return sub(1,add(2,9))';
+const subLeft = 'program return sub(sub(1,2),9)';
+const subRight = 'program return sub(1,sub(2,9))';
+const mixLimit = 'program return add(01, sub(2,9))';
+const one = integer(1), two = integer(2), nine = integer(9);
+const ml = [lit(1,23),lit(2,25),sum(1,2,19,27),lit(9,28),difference(3,4,15,30)];
+const mr = [lit(1,19),lit(2,25),lit(9,27),sum(2,3,21,29),difference(1,4,15,30)];
+assert.equal(mixLimit.length,32);
+for (const [text,body,expected,rows] of [
+  ['program return sub(1,9)',minus(one,nine),-8,
+    [lit(1,19),lit(9,21),difference(1,2,15,23)]],
+  [mixLeft,minus(plus(one,two),nine),-6,ml],
+  [mixRight,minus(one,plus(two,nine)),-10,mr],
+  [subLeft,minus(minus(one,two),nine),-10],
+  [subRight,minus(one,minus(two,nine)),8],
+  ['program return add(sub(1,2),9)',plus(minus(one,two),nine),8],
+  [mixLimit,plus(one,minus(two,nine)),-6,
+    [lit(1,19,2),lit(2,27),lit(9,29),difference(2,3,23,31),sum(1,4,15,32)]],
+]) {
+  const { records, ir } = once(text);
+  if (rows) assert.deepEqual(records,rows);
+  assert.deepEqual(ir,[[[],'Int',body]]);
+  assert.deepEqual(ir,lower(text));
+  verify(ir);
+  assert.equal(value(ir[0][2]),expected);
+  assert.equal(run(text),expected);
+}
+for (const [text,code,a,b] of [
+  ['program return SUB(1,2)',3,15,18],['program return suu(1,2)',3,15,18],
+  ['program return subx(1,2)',3,15,19],['program return sub(neg,1)',5,19,22],
+  ['program return add(1,sb(2,3))',7,21,23],
+  ['program return sub(add(sub',14,23,26],
+  ['program return add(sub(1,2),sub',14,28,31],
+  ['program return sub(1,sub(2,9)',8,29,29],
+  [mixRight+' x',12,31,32],[mixLimit+' ',11,32,33],
+]) assert.deepEqual(once(text),{fault:-((code*257+a)*257+b)},text);
+for (const [rows,i,j,v] of [
+  [ml,4,3,1],[ml,4,4,5],[mr,4,3,4],[mr,4,4,2],
+  [mr,4,2,1],[ml,4,0,13],[ml,4,5,19],[mr,4,6,28],
+]) {
+  const bad = rows.map(row => row.slice());
+  bad[i][j] = v;
+  assert.throws(() => adapt(bad,30),/Invalid lowering/);
+  const out = injected(bad);
+  assert.equal(out.fault,-1);
+  assert.equal(out.code.length,0);
+}
 const input = Buffer.from(combined);
 assert.equal(runResult(source.padEnd(8192),input,'Output').code.length,5);
 assert.throws(() => runResult(source.padEnd(8193),input,'Output'),e => e.detail?.code === 'Source');
-for (const [text,last,fault] of [
-  [left,4426,0],[right,4426,0],[combined,4007,0],
-  ['program return add(add(add',7008,-930623],
+for (const [text,fault] of [
+  [left,0],[right,0],[combined,0],[mixLeft,0],[mixRight,0],[mixLimit,0],
+  ['program return add(add(add',-930623],['program return sub(add(sub',-930623],
 ]) {
   const charged = n => runResult(prefix+
     'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
     Buffer.from(text),'Output');
+  // Locate the adjacent fuel boundary for the extended compiler source.
+  let last = 0, first = 10000;
+  while (first-last > 1) {
+    const mid = Math.floor((last+first)/2);
+    try { charged(mid); last = mid; }
+    catch (e) { if (e.detail?.code !== 'Limit') throw e; first = mid; }
+  }
+  console.log('Last passing extra steps',text,last);
   const output = charged(last);
   assert.equal(output.fault,fault);
   assert.equal(output.code.length,fault ? 0 : 5);
