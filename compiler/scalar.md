@@ -26,10 +26,32 @@ rejection. The default verify.ps1 suite retains Rust and Wasm checks.
 For four-way parity use `node compiler/verify-pure.js --native` with installed
 rustc and wasm32-unknown-unknown under the same resource limits.
 
+### Scope of the recorded comparison
+
+The cross-directory baseline used a modified verification harness. An
+external probe called the f3e4dca native driver and saved raw objects and
+executables before cleanup. The compiler and linker arguments came from
+f3e4dca. Its stock native lane ran separately and observed 14 of 17 matching
+adjacent PE pairs. In the probe, all 17 baseline COFF pairs matched and all
+17 PE pairs differed only in the COFF and debug directory timestamps. This
+does not identify the cause of differences in earlier discarded outputs.
+
+The wrapper selected paths containing MSVC 14.51.36231 and Windows SDK
+10.0.26100.0. These are recorded directory names. The run did not capture
+actual linker and Node versions or hashes of the tools and import library.
+Node 24 x64 above describes the intended environment.
+
+With /Brepro and /WX, all 17 fixture pairs matched byte for byte for both
+COFF and PE across separate directories and wall-clock seconds. Both native
+lanes also passed interpreter and CLI checks. This establishes observed
+same-toolchain repeatability for these fixtures only. Cross-machine builds,
+other toolchains and compiler self-builds remain unverified.
+
 ### Linked byte regression procedure
 
 In an authorized guarded window, use the same pinned linker, SDK library
-and Node version throughout. First run the native lane in a disposable copy
+and Node version throughout. Record actual versions and file hashes. For a
+future regression, run the current native lane in a disposable copy
 with only /Brepro and /WX removed to reproduce the previous linker settings.
 Save the complete output including any failures. Repeat with the proposed
 flags in two clean directories in different wall-clock seconds. Compare both
