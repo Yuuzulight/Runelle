@@ -36,7 +36,7 @@ compiler/verify.ps1 list also includes lowering/single.test.js. For a
 focused Node-only replay use the last command alone. Check for the
 single producer success message and a zero exit code. Each of the 13
 diagnostic codes has an explicit expected byte span independent of the
-reference bridge. The expanded diagnostic set awaits a guarded replay.
+reference bridge. The focused guarded replay passed all 13 codes and spans.
 
     node --permission --allow-fs-read=. collections.test.js
     node --permission --allow-fs-read=. result.test.js
