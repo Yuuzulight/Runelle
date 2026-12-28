@@ -186,6 +186,12 @@ art named()->Int {
   if tag() {} else { bad() }
   return scan()
 }
+art field()->Int {
+  scan()
+  if eq(tok(),58) { scan() } else { bad() }
+  if eq(tok(),255) { scan() } else { bad() }
+  return 0
+}
 art record()->Int {
   scan()
   if lt(get(61),32) {} else { bad() }
@@ -195,16 +201,24 @@ art record()->Int {
   if eq(tok(),40) { scan() } else { bad() }
   if lt(tok(),257) { bad() } else {}
   put(add(3632,get(61)),tok())
+  field()
+  if eq(tok(),44) {
+    scan()
+    if lt(tok(),257) { bad() } else {}
+    if eq(tok(),get(add(3632,get(61)))) { bad() } else {}
+    put(add(3664,get(61)),tok())
+    field()
+  } else { put(add(3664,get(61)),0) }
   put(61,add(get(61),1))
-  scan()
-  if eq(tok(),58) { scan() } else { bad() }
-  if eq(tok(),255) { scan() } else { bad() }
   if eq(tok(),41) { scan() } else { bad() }
   return 0
 }
 art param()->Int {
   if slot() {} else { bad() }
   put(60,get(add(66,sub(get(80),get(82)))))
+  if get(60) {
+    if get(add(3663,get(60))) { put(4,72) emit() } else {}
+  } else {}
   put(4,139) emit() put(4,69) emit()
   put(4,add(8,mul(8,get(82)))) emit()
   return 0
@@ -248,6 +262,13 @@ art expr()->Int {
       put(add(99,sp()),get(63))
       if eq(tok(),40) { scan() } else { bad() }
       expr() scalar()
+      if get(add(3663,top())) {
+        if eq(tok(),44) { scan() } else { arity() }
+        put(4,80) emit()
+        expr() scalar()
+        put(4,137) emit() put(4,68) emit() put(4,36) emit() put(4,4) emit()
+        put(4,88) emit()
+      } else {}
       if eq(tok(),41) { scan() } else { bad() }
       put(60,top())
     } else {
@@ -301,7 +322,14 @@ art expr()->Int {
     if lt(sub(get(60),1),32) {} else { bad() }
     if get(60) {} else { bad() }
     scan()
-    if eq(tok(),get(add(3631,get(60)))) { scan() } else { bad() }
+    if eq(tok(),get(add(3631,get(60)))) {
+      if get(add(3663,get(60))) { put(4,137) emit() put(4,192) emit() } else {}
+    } else {
+      if get(add(3663,get(60))) {} else { bad() }
+      if eq(tok(),get(add(3663,get(60)))) {} else { bad() }
+      put(4,72) emit() put(4,193) emit() put(4,232) emit() put(4,32) emit()
+    }
+    scan()
     put(60,0)
   } else {}
   return 0
