@@ -47,7 +47,7 @@ A diagnostic returns fault alone. The interpreter retains 10000 fuel units,
 ## Guarded Node verification
 
 Run the following separately with fresh serial offline
-resource guards. The mixed revision awaits verification.
+resource guards. The four focused suites passed on this revision.
 
     node --permission --allow-fs-read=. parser/parser.test.js
     node --permission --allow-fs-read=. lowering/lowering.test.js
@@ -58,9 +58,12 @@ The nested suite specifies exact records for both orders, independent JS
 frontend IR comparisons, single producer counts, malformed constructors,
 diagnostic spans, EOF and the combined 32-byte / 16-record boundary.
 Mixed cases include literal expected IR trees, negative values, malformed
-keywords, third-call rejection and invalid child IDs. The original PR 24
-fuel measurements apply to its addition-only compiler. The new suite locates
-adjacent passing and failing extra identity counts for the changed source.
-Pin measured counts after the guarded replay. The 8192-character frontend
-cap and 10000-unit interpreter budget are unchanged.
+keywords, third-call rejection and invalid child IDs. The linked compiler measured 7548 characters. Padding it to 8192 passed
+and 8193 raised Source. Ten fixed fixture pairs cover the last passing
+identity repeat and the first Limit. Both subtraction orders passed at
+4308 extra steps and failed at 4309. Their expected outputs are -10 and
+8 respectively for operands 1, 2 and 9. Tests compare all seven fields
+of each of the five rows against literal fixtures for both orders.
+The 32-byte mixed fixture passed at 3914 and failed at 3915. These are
+fixture-specific interpreter counts including the repeat wrapper.
 See [native compatibility](NATIVE.md) for the separate backend handoff.

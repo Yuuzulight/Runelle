@@ -6,7 +6,7 @@ const { lower, verify } = require('../compiler/scalar');
 const flat = require('../lowering/single');
 const { compile, adapt, prefix, source } = require('./bridge');
 
-assert.ok(source.length <= 8192);
+assert.equal(source.length,7548);
 function once(text) {
   const original = result.detach;
   let calls = 0;
@@ -106,8 +106,14 @@ for (const [text,body,expected,rows] of [
     [lit(1,19),lit(9,21),difference(1,2,15,23)]],
   [mixLeft,minus(plus(one,two),nine),-6,ml],
   [mixRight,minus(one,plus(two,nine)),-10,mr],
-  [subLeft,minus(minus(one,two),nine),-10],
-  [subRight,minus(one,minus(two,nine)),8],
+  [subLeft,minus(minus(one,two),nine),-10,[
+    [10,1,1,0,0,23,24],[10,1,2,0,0,25,26],[12,1,0,1,2,19,27],
+    [10,1,9,0,0,28,29],[12,1,0,3,4,15,30],
+  ]],
+  [subRight,minus(one,minus(two,nine)),8,[
+    [10,1,1,0,0,19,20],[10,1,2,0,0,25,26],[10,1,9,0,0,27,28],
+    [12,1,0,2,3,21,29],[12,1,0,1,4,15,30],
+  ]],
   ['program return add(sub(1,2),9)',plus(minus(one,two),nine),8],
   [mixLimit,plus(one,minus(two,nine)),-6,
     [lit(1,19,2),lit(2,27),lit(9,29),difference(2,3,23,31),sum(1,4,15,32)]],
@@ -143,24 +149,21 @@ for (const [rows,i,j,v] of [
 const input = Buffer.from(combined);
 assert.equal(runResult(source.padEnd(8192),input,'Output').code.length,5);
 assert.throws(() => runResult(source.padEnd(8193),input,'Output'),e => e.detail?.code === 'Source');
-for (const [text,fault] of [
-  [left,0],[right,0],[combined,0],[mixLeft,0],[mixRight,0],[mixLimit,0],
-  ['program return add(add(add',-930623],['program return sub(add(sub',-930623],
+// Exact extra identity steps for this linked compiler and the first Limit.
+for (const [text,last,first,fault] of [
+  [left,4362,4363,0],[right,4358,4359,0],[combined,3943,3944,0],
+  [mixLeft,4337,4338,0],[mixRight,4333,4334,0],[mixLimit,3914,3915,0],
+  [subLeft,4308,4309,0],[subRight,4308,4309,0],
+  ['program return add(add(add',6966,6967,-930623],
+  ['program return sub(add(sub',6920,6921,-930623],
 ]) {
+  assert.equal(first,last+1);
   const charged = n => runResult(prefix+
     'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
     Buffer.from(text),'Output');
-  // Locate the adjacent fuel boundary for the extended compiler source.
-  let last = 0, first = 10000;
-  while (first-last > 1) {
-    const mid = Math.floor((last+first)/2);
-    try { charged(mid); last = mid; }
-    catch (e) { if (e.detail?.code !== 'Limit') throw e; first = mid; }
-  }
-  console.log('Last passing extra steps',text,last);
   const output = charged(last);
   assert.equal(output.fault,fault);
   assert.equal(output.code.length,fault ? 0 : 5);
-  assert.throws(() => charged(last+1),e => e.detail?.code === 'Limit');
+  assert.throws(() => charged(first),e => e.detail?.code === 'Limit');
 }
 console.log('Nested lowering checks passed',source.length);
