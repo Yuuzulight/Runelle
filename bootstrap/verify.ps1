@@ -65,6 +65,7 @@ try {
   foreach ($f in 'compiler.runelle','stage1.exe','stage2.bin','stage2.exe','stage3.bin','stage3.exe') {
     Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
   }
+  & "$PSScriptRoot/check-r14.ps1" -Directory $dir
   if ($BuildOnly) { Write-Host 'Complete build only'; return }
   function Invoke-Cases($manifest) {
     if ($manifest -eq 'overlap') {
@@ -180,11 +181,12 @@ try {
   Invoke-Cases gates
   Invoke-Cases depth
   Invoke-Cases frames
+  Invoke-Cases pressure
   Invoke-Cases overlap
   foreach ($f in 'changed.src','changed.bin','changed.exe','mutant.bin','mutant.exe') {
     Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
   }
   Write-Host 'Complete full replay'
 } finally { Pop-Location; Stop-Transcript | Out-Null
-  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(depth[0-9]+-|frames[0-9]+-|Pair |gates[0-9]+-|results[0-9]+-|classic[0-9]+-|overlap[0-9]+|params[0-9]+-|forms[0-9]+-|combined[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(R14 |pressure[0-9]+-|depth[0-9]+-|frames[0-9]+-|Pair |gates[0-9]+-|results[0-9]+-|classic[0-9]+-|overlap[0-9]+|params[0-9]+-|forms[0-9]+-|combined[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
 }
