@@ -1,3 +1,5 @@
+namespace greet
+
 fn read_note() -> str { "Hello, Runelle!" }
 
 pub fn main() -> u8 {

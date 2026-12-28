@@ -2,10 +2,11 @@
 
 Run `python benchmarks/suite.py test` offline with Git, CPython 3.14.5 and Node 22.23.4.
 The local object database must contain PR 3 commit
-0097205abe5c9b3ebaf341f8273405d248c937cf (fetch the PR ref if missing).
+53c852c35d191d53c6b93f9b541a7c2a0b50a2d8 (fetch the PR ref if missing).
 The driver extracts committed blobs in a temporary directory here.
-This preliminary pin has outstanding cancellation and setup review.
-Only smoke tests are enabled. No qualification or speed verdict.
+Focused reliability only. No timing or comparative qualification.
+See [mainstream workflows](workflows/) for the standalone script track
+and [private engineering](blood/) for separate Linux native smoke evidence.
 
 ## Frozen cases
 
@@ -19,6 +20,9 @@ Only smoke tests are enabled. No qualification or speed verdict.
   Repeat seeds 0, 17 and 61 twice. Abort twice during a pending read, reject
   overlapping reuse, finish late, drain, then retry one byte short and exactly
   at capacity. Require three reads and zero outstanding logical charges.
+  Also replay four cancellations each during compare and cue, alternating
+  late success and rejection. Check listener removal, exact callback sequence,
+  zero charge and successful reuse. Check Engine and Protocol failures.
   This checks specific schedules only. Setup failures remain outside coverage.
 * Reserve unseen seeds and cancellation during setup for independent review.
   Compute stays unsupported until arithmetic and iteration exist. First target
@@ -26,7 +30,7 @@ Only smoke tests are enabled. No qualification or speed verdict.
 
 ## Measurement gate
 
-After review, update REF in a new commit and rerun smoke tests. On an otherwise
+Timing is disabled until separate clearance and a reviewed change. On an otherwise
 idle Windows host with exclusive benchmark scheduling, run
 `python benchmarks/suite.py measure` and retain full JSON with suite commit.
 Use one process at a time, stock Node, warm filesystem, one untimed CLI pass
@@ -48,8 +52,4 @@ and A/A noise controls before comparison.
 Use [Blood v0.0.19 guide](https://github.com/anomalyco/blood/tree/v0.0.19/docs/guide)
 and [benchmark methodology](https://github.com/anomalyco/blood-benchmarks/blob/0e90979cd3e180ba52350dc0aea21c9154237f90/METHODOLOGY.md).
 The upstream suite pins 0.0.19 while displayed older receipts are 0.0.17.
-The candidate follows the nbody manifest and Stdio convention. With an
-already available pinned compiler in a disposable copy of blood/, verify
-`blood --version`, `blood check`, `blood build greet.main --release -o ./greet`
-and compare executable output to greet/v1. Record compiler and linker hashes.
-No compiler was available here. Never substitute upstream timings.
+The fixture follows the nbody manifest and Stdio convention. Never substitute upstream timings.

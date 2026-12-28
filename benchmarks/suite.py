@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REF = '0097205abe5c9b3ebaf341f8273405d248c937cf'
+REF = '53c852c35d191d53c6b93f9b541a7c2a0b50a2d8'
 CASES = {
     'fresh-check': (['cli.js', 'check', 'example.runelle'], b'OK\n'),
     'interpreter-cli': (['cli.js', 'run', 'example.runelle'], b'Hello, Runelle!\n'),
@@ -84,8 +84,8 @@ def summarize(rows):
 
 def main(mode):
     timed = mode == 'measure'
-    if timed and REF.startswith('0097205'):
-        raise SystemExit('preliminary foundation under review, measurement held')
+    if timed:
+        raise SystemExit('measurement held pending separate clearance')
     if mode not in ('test', 'measure'):
         raise SystemExit('use test or measure')
     if timed and (sys.platform != 'win32' or platform.python_version() != '3.14.5'):
@@ -97,7 +97,7 @@ def main(mode):
         raise SystemExit('requires Node 22.23.4')
     report = dict(protocol=1, ref=REF, host=platform.platform(), cpu=platform.processor(),
                   node_sha256=hashlib.sha256(Path(node).read_bytes()).hexdigest(),
-                  unsupported=['Blood 0.0.19 (adapter unverified)', 'cold build',
+                  unsupported=['cold build',
                                'incremental check', 'native', 'Wasm', 'compute'],
                   comparison=None)
     with tempfile.TemporaryDirectory(dir=HERE) as directory:
