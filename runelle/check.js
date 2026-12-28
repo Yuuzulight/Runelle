@@ -1,0 +1,155 @@
+'use strict';
+
+const operations = new Map([
+  ['Host.Read<Snapshot>', 'snapshot'],
+  ['Host.Read<Text>', 'read'],
+  ['Host.Transform<Compare>', 'compare'],
+  ['Host.Notify<Completion>', 'cue'],
+  // Legacy spellings only. No adapters are loaded.
+  ['Arcana.Read<Folio,Fixture>', 'snapshot'],
+  ['Elysia.Read<OneSummary>', 'read'],
+  ['Aether.Local<Compare>', 'compare'],
+  ['Sylphira.Cue<Completion>', 'cue'],
+]);
+
+class Fault extends Error {
+  constructor(code, line, droppedAt) {
+    super(code);
+    this.detail = { code, line, droppedAt };
+  }
+}
+
+// Parse and type-check together. Only the resulting closed instruction list runs.
+function check(source) {
+  if (typeof source !== 'string' || source.length > 8192) throw new Fault('Source');
+  const tokens = [];
+  let line = 1;
+  for (const [word] of source.matchAll(/\n|[ \t\r]+|[A-Za-z_]\w*|[0-9]+[A-Za-z]*|->|./gs)) {
+    if (word === '\n') line++;
+    else if (!/^[ \t\r]/.test(word)) tokens.push({ word, line });
+  }
+  let pos = 0;
+  const peek = () => tokens[pos]?.word;
+  const here = () => tokens[pos]?.line ?? line;
+  function requireRule(ok, code = 'Syntax') {
+    if (!ok) throw new Fault(code, here());
+  }
+  function take(expected) {
+    requireRule(peek() === expected);
+    pos++;
+  }
+  function name() {
+    requireRule(peek() && /^[a-zA-Z_]\w*$/.test(peek()));
+    return tokens[pos++].word;
+  }
+  function amount(label, units) {
+    take(label);
+    take('=');
+    const match = /^([0-9]+)([A-Za-z]*)$/.exec(peek());
+    requireRule(match && Object.hasOwn(units, match[2]), 'Unit');
+    const n = Number(match[1]) * units[match[2]];
+    requireRule(Number.isSafeInteger(n) && (n > 0 || label === 'tokens'), 'Limit');
+    pos++;
+    return n;
+  }
+  const bytes = { B: 1, KiB: 1024, MiB: 1048576 };
+  let legacyPage = false;
+  const grants = new Map();
+  const values = new Map();
+  take('job');
+  name();
+  take('(');
+  do {
+    const id = name();
+    take(':');
+    const engine = name();
+    take('.');
+    const action = name();
+    take('<');
+    let target = name();
+    if (peek() === ',') {
+      take(',');
+      target += ',' + name();
+    }
+    take('>');
+    const op = operations.get(engine + '.' + action + '<' + target + '>');
+    requireRule(op && !grants.has(id) && ![...grants.values()].includes(op), 'Grant');
+    if (engine === 'Arcana') legacyPage = true;
+    grants.set(id, op);
+    if (peek() === ')') break;
+    take(',');
+  } while (true);
+  for (const t of [')','->','Result','<','Owned','<','PrivateText','>',',','Fault','>','limit','{']) take(t);
+  const elapsed = amount('elapsed', { ms: 1, s: 1000 });
+  take(',');
+  const live = amount('live', bytes);
+  take(',');
+  const calls = amount('calls', { '': 1 });
+  take(',');
+  const tokensMax = amount('tokens', { '': 1 });
+  take('}');
+  take('{');
+  const steps = [];
+  let count = 0, total = 0;
+  function use(kind) {
+    const at = here();
+    const id = name();
+    const value = values.get(id);
+    if (value?.drop) throw new Fault('OWN02', at, value.drop);
+    requireRule(value && (!kind || value.op === kind), 'Type');
+    return id;
+  }
+  while (peek() !== 'return') {
+    const at = here();
+    if (peek() === 'drop') {
+      take('drop');
+      const id = use();
+      values.get(id).drop = at;
+      steps.push({ op: 'drop', id, at });
+      continue;
+    }
+    let id;
+    if (peek() === 'let') {
+      take('let');
+      id = name();
+      requireRule(!values.has(id) && !grants.has(id), 'Duplicate');
+      take('=');
+    }
+    take('await');
+    const op = grants.get(name());
+    requireRule(op && (!!id === (op !== 'cue')), 'Grant');
+    take('.');
+    take(op);
+    take('(');
+    const args = [];
+    let max = 0;
+    if (op === 'cue') take('Completion');
+    else {
+      if (op === 'compare') {
+        for (const kind of ['snapshot', 'read']) {
+          take('&');
+          args.push(use(kind));
+          take(',');
+        }
+        max = amount('max', { tok: 1 });
+        total += max;
+      } else max = amount('max', bytes);
+      values.set(id, { op });
+    }
+    take(')');
+    take('?');
+    steps.push({ op, id, args, max, at });
+    requireRule(++count <= calls && total <= tokensMax, 'Limit');
+  }
+  take('return');
+  take('Ok');
+  take('(');
+  take('move');
+  const result = use();
+  take(')');
+  take('}');
+  requireRule(pos === tokens.length);
+  return { legacyPage, steps, result, elapsed, live, count, total, required: [...grants.values()] };
+}
+
+module.exports = { check, Fault };

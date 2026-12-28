@@ -1,0 +1,144 @@
+'use strict';
+
+const { check, Fault } = require('./check');
+const { performance } = require('node:perf_hooks');
+
+const caps = { live: 2 ** 21, calls: 16, tokens: 512, elapsed: 10000 };
+
+// One host owns one pre-bound set of targets. Reuse it across submissions.
+// authorize is synchronous and must attest the current targets and consent.
+function createRunner({ page, note, compareDouble, completion, authorize,
+  limits = {}, now = () => performance.now() } = {}) {
+  const policy = {};
+  for (const [key, cap] of Object.entries(caps)) {
+    const n = Object.hasOwn(limits, key) ? limits[key] : cap;
+    if (!Number.isSafeInteger(n) || n < 0) throw new TypeError(key);
+    policy[key] = Math.min(n, cap);
+  }
+  const bound = { snapshot: page, read: note, compare: compareDouble, cue: completion };
+  let busy = false;
+  async function run(source, { signal } = {}) {
+    const start = now();
+    let job;
+    try { job = check(source); }
+    catch (e) { return { error: e instanceof Fault ? e.detail : { code: 'Syntax' } }; }
+    const live = Math.min(job.live, policy.live);
+    const elapsed = Math.min(job.elapsed, policy.elapsed);
+    const deadline = start + elapsed;
+    if (busy) return { error: { code: 'Unavailable' } };
+    if (job.count > policy.calls || job.total > policy.tokens ||
+        job.steps.some(s => s.max > live && ['snapshot','read'].includes(s.op)))
+      return { error: { code: 'Limit' } };
+
+    busy = true;
+    const controller = new AbortController();
+    const values = new Map();
+    const stats = { calls: 0, peak: 0, charged: 0 };
+    let finish, terminal = false, at;
+    const result = new Promise(resolve => { finish = resolve; });
+    let release;
+    const drained = new Promise(resolve => { release = resolve; });
+    function settle(out) {
+      if (terminal) return;
+      terminal = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      // Each read snapshots the current ledger, including any pending drain.
+      finish({ ...out, get stats() { return { ...stats }; }, drained });
+      if (out.error) controller.abort();
+    }
+    function fail(code) { settle({ error: { code, line: at } }); }
+    const cancel = () => fail('Cancelled');
+    const timer = setTimeout(() => fail('Deadline'), Math.max(0, deadline - now()));
+    signal?.addEventListener('abort', cancel, { once: true });
+    function guard() {
+      if (signal?.aborted) cancel();
+      if (now() >= deadline) fail('Deadline');
+      if (terminal) throw new Fault('Cancelled');
+    }
+    function permit(op) {
+      guard();
+      const method = op === 'snapshot' || op === 'read' ? bound[op]?.[op] : bound[op];
+      if (typeof method !== 'function' || typeof authorize !== 'function' || authorize(op) !== true ||
+          (job.legacyPage && op === 'snapshot' && page.backend !== 'Folio')) throw new Fault('Denied');
+      guard();
+    }
+    function charge(n) {
+      if (stats.charged + n > live) throw new Fault('Limit');
+      stats.charged += n;
+      stats.peak = Math.max(stats.peak, stats.charged);
+    }
+    async function execute() {
+      try {
+        for (const op of job.required) permit(op);
+        for (const step of job.steps) {
+          const { op, id, args, max } = step;
+          at = step.at;
+          guard();
+          if (op === 'drop') {
+            charge(-values.get(id).size);
+            values.delete(id);
+            continue;
+          }
+          // Reserve all remaining space for the double's private answer.
+          const reserve = op === 'compare' ? live - stats.charged : max;
+          charge(reserve);
+          for (const required of job.required) permit(required);
+          stats.calls++;
+          const options = { signal: controller.signal, maxBytes: reserve };
+          let output;
+          try {
+            switch (op) {
+              case 'snapshot':
+                output = await page.snapshot(options);
+                break;
+              case 'read':
+                output = await note.read(options);
+                break;
+              case 'compare':
+                output = await compareDouble(values.get(args[0]).text,
+                  values.get(args[1]).text, { ...options, maxTokens: max });
+                break;
+              case 'cue':
+                output = await completion('Completion', options);
+                break;
+            }
+          } finally {
+            // Revocation and expiry take precedence over any adapter outcome.
+            for (const required of job.required) permit(required);
+          }
+          if (op === 'read' && output === null) throw new Fault('Missing');
+          if (op === 'cue' && output !== true) throw new Fault('Protocol');
+          if (op === 'compare') {
+            if (!Number.isSafeInteger(output?.tokens) || output.tokens < 0)
+              throw new Fault('Protocol');
+            if (output.tokens > max) throw new Fault('Limit');
+          }
+          if (id) {
+            const text = op === 'compare' ? output.text : output;
+            if (typeof text !== 'string') throw new Fault('Protocol');
+            const size = Buffer.byteLength(text);
+            if (size > reserve) throw new Fault('Limit');
+            charge(size - reserve);
+            values.set(id, { text, size });
+          }
+        }
+        guard();
+        settle({ value: values.get(job.result).text });
+      } catch (e) {
+        const safe = ['Denied', 'Missing', 'Limit', 'Protocol', 'Unavailable'];
+        fail(e instanceof Fault && safe.includes(e.message) ? e.message : 'Engine');
+      } finally {
+        values.clear();
+        stats.charged = 0;
+        busy = false;
+        release();
+      }
+    }
+    void execute();
+    return result;
+  }
+  return { run };
+}
+
+module.exports = { createRunner };
