@@ -1,9 +1,18 @@
 'use strict';
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
-const program = fs.readFileSync(__dirname + '/intersect.runelle', 'utf8');
+
 const nativeScript = process.argv[2] === 'script';
-let row, trace;
+const program = nativeScript ? null : fs.readFileSync(__dirname + '/intersect.runelle', 'utf8');
+let row, trace, permits;
+function allowed() {
+  return row[2] !== 'deny' && !(row[2] === 'revoke' && trace.includes('s'));
+}
+function expired() { return row[2] === 'expire' && trace.includes('c'); }
+function guard() {
+  if (expired()) throw Error('Deadline');
+  if (!allowed()) throw Error('Denied');
+}
 function read() { trace += 'r'; return row[0]; }
 function snapshot() { trace += 's'; return row[1]; }
 function compare(page, note) {
@@ -15,8 +24,9 @@ function compare(page, note) {
 }
 function cue() { trace += 'q'; return row[2] !== 'bad-cue'; }
 
-const runner = nativeScript ? null : require(process.cwd() + '/runelle').createRunner({
-  authorize: op => !(op === 'compare' && row[2] === 'deny'),
+const runner = nativeScript ? null : require('../runelle/index.js').createRunner({
+  now: () => expired() ? 2000 : 0,
+  authorize: op => { permits.push(op); return op !== 'compare' || allowed(); },
   note: {read}, page: {snapshot}, compareDouble: compare, completion: cue,
 });
 
@@ -26,29 +36,47 @@ async function run() {
     await out.drained;
     assert.equal(out.stats.charged, 0);
     assert.equal(out.stats.calls, trace.length);
-    assert.ok(out.stats.peak <= 80);
+    const peak = trace.includes('c') ? 80 : trace.includes('s') ?
+      Buffer.byteLength(row[0]) + 32 : trace ? 32 : 0;
+    assert.equal(out.stats.peak, peak);
+    if (!row[2] && !out.error) {
+      for (const op of ['read', 'snapshot', 'compare', 'cue'])
+        assert.equal(permits.filter(x => x === op).length, 9);
+    }
     return out.error ? ['error', out.error.code] : ['ok', out.value];
   }
-  if (row[2] === 'deny') return ['error', 'Denied'];
+  guard();
   const note = read();
+  guard();
   if (note === null) return ['error', 'Missing'];
   const n = Buffer.byteLength(note);
   if (n > 32) return ['error', 'Limit'];
   const page = snapshot();
+  guard();
   const p = Buffer.byteLength(page);
   if (p > 32) return ['error', 'Limit'];
   let result;
   try { result = compare(page, note); }
   catch { return ['error', 'Engine']; }
+  guard();
   if (result.tokens > 3 || n + p + Buffer.byteLength(result.text) > 80)
     return ['error', 'Limit'];
-  return cue() ? ['ok', result.text] : ['error', 'Protocol'];
+  const ok = cue();
+  guard();
+  return ok ? ['ok', result.text] : ['error', 'Protocol'];
 }
 
 (async () => {
   for (const input of JSON.parse(fs.readFileSync(0, 'utf8'))) {
     row = input;
     trace = '';
-    console.log(JSON.stringify([...await run(), trace]));
+    permits = [];
+    let result;
+    try { result = await run(); }
+    catch (error) {
+      if (!nativeScript || !['Denied', 'Deadline'].includes(error.message)) throw error;
+      result = ['error', error.message];
+    }
+    console.log(JSON.stringify([...result, trace]));
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

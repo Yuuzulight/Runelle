@@ -1,12 +1,8 @@
 # Local workflows · correctness only
 
-Extract cli.js, example.runelle and runelle/ from the pinned commit in the
-parent README to an empty local directory. From there run
-`python3 /absolute/path/to/workflows/oracle.py` with Linux Node on PATH.
-All children inherit the same cwd and environment, closed stdin, five-second
-timeout and exact status/stdout/stderr oracle. Ubuntu 26.04 WSL2 smoke versions
-were Node 22.16.0 and CPython 3.14.4. This is a separate platform from the
-Windows replay suite.
+Use the parent README staging and Linux guard procedure. Each arm has
+the same staged cwd, minimal environment, explicit stdin and five-second
+timeout. Ubuntu 26.04 WSL2 uses Node 22.16.0 and CPython 3.14.4.
 
 greet/v1 reads one fixed in-memory note and prints one line. Node and Python
 supply the note and stdout directly. Runelle uses Node for source loading,
@@ -17,13 +13,7 @@ of private comparison fixtures and receipts. Publication needs approval.
 
 ## intersect/v1 · bounded local workflow
 
-Stage the pinned foundation, linux_guard.py and workflows/ together in
-Linux scratch. Use the same Node and Python as above. From scratch run
-`python3 linux_guard.py` for synthetic checks, then
-`python3 linux_guard.py correctness` after the host CPU gate passes.
-No timing mode exists here.
-
-cases.py freezes 13 rows and their independent expected outcomes. Repeat
+cases.py freezes 15 rows and their independent expected outcomes. Repeat
 in reverse order in the same process. Each arm receives identical JSON
 on stdin and must return exactly the expected UTF-8 JSON lines, zero exit
 and empty stderr. The trace records read, snapshot, compare and cue as
@@ -37,9 +27,14 @@ matches in page order with duplicates and joins them with commas.
 One match costs one logical token. Both JS arms use the same callbacks.
 Runelle performs grant checks, bounded orchestration and cleanup. After
 every job require drained, zero charge, peak <=80 and exact call count.
-The scripts manually enforce the corresponding limits (32 bytes per input,
+Assert exact peak reservations (0 before dispatch, 32 for a read,
+32 plus note bytes for snapshot, 80 at compare), and nine checks per
+grant on success. All three arms recheck access and simulated expiry
+between stages. Revocation after snapshot suppresses comparison and
+logical deadline expiry after comparison suppresses cue. These do not
+exercise real timer latency. The scripts manually enforce the corresponding limits (32 bytes per input,
 80 total, three hits) and model denial and cue outcomes. Python traces
-inline stages. Neither script models leases, revocation, cancellation or
+inline stages. Neither script models leases, asynchronous revocation, cancellation or
 the runtime ledger. Reuse is observable across rows, physical memory
 reclamation is unverified. All inputs are already decoded before policy
 checks. No external access or real notifications occur.

@@ -10,15 +10,14 @@ and verify the archive with the manifest before extraction. Observed archive
 The executable reports 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1).
 
 From that scratch directory, stage the pinned foundation as in workflows/
-and copy both benchmark subdirectories into check1/. Use absolute paths for
+and stage the parent harness as documented. Copy the blood/ sources into check1/blood/. Use absolute paths for
 the existing Linux Node bin directory and Clang executable. No install needed.
 
     export HOME=$PWD TMPDIR=$PWD PATH=$NODE_BIN:/usr/bin:/bin BLOOD_CC=$CLANG
     ./blood --version
     (cd check1/blood && timeout 30 ../../blood check &&
       timeout 30 ../../blood build greet.main --release -o ../../greet)
-    python3 check1/workflows/oracle.py
-    python3 check1/blood/oracle.py
+    python3 linux_guard.py private
 
 Check, release link and exact output passed. System PATH lacked Node and
 Clang. Existing Emscripten SDK tools supplied Linux Node 22.16.0 and
@@ -33,5 +32,6 @@ system ld and Python 3.14.4 follow.
 
 Only greet/v1 success bytes match. Native constant folding is possible.
 No parity on runtime checks, policy, resource accounting or cancellation.
-The Windows timing driver cannot guard Linux children or measure their RSS.
-Require independent Linux guards and clearance before any measurements.
+The private mode requires the reviewed executable digest in admit.py.
+A different build must be independently verified before updating that pin.
+No private comparison timing is enabled.

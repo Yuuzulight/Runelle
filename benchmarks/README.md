@@ -3,7 +3,7 @@
 Run `python benchmarks/suite.py test` offline with Git, CPython 3.14.5 and Node 22.23.4.
 The local object database must contain PR 3 commit
 53c852c35d191d53c6b93f9b541a7c2a0b50a2d8 (fetch the PR ref if missing).
-The driver extracts committed blobs in a temporary directory here.
+The driver extracts committed blobs in a fresh temporary directory.
 Focused reliability only. No timing or comparative qualification.
 See [mainstream workflows](workflows/) for the standalone script track
 and [private engineering](blood/) for separate Linux native smoke evidence.
@@ -23,7 +23,7 @@ and [private engineering](blood/) for separate Linux native smoke evidence.
   Also replay four cancellations each during compare and cue, alternating
   late success and rejection. Check listener removal, exact callback sequence,
   zero charge and successful reuse. Check Engine and Protocol failures.
-  This checks specific schedules only. Setup failures remain outside coverage.
+  This checks specific schedules only. A throwing second clock read must leave no listener, calls or charges and permit immediate retry.
 * Reserve unseen seeds and cancellation during setup for independent review.
   Compute stays unsupported until arithmetic and iteration exist. First target
   is a seeded integer sum over 256 bytes, then a separate upstream kernel port.
@@ -31,39 +31,52 @@ and [private engineering](blood/) for separate Linux native smoke evidence.
 ## Linux correctness safeguards
 
 See [intersect/v1](workflows/) for the serial three-arm workflow.
-On WSL first call the Windows suite guard from the repository root with
-`python -c "import runpy; runpy.run_path('benchmarks/suite.py')['guard']()"`.
-Stop on nonzero status. The Linux driver locks the scratch directory
-against cooperating peers. Before each arm it checks aggregate guest CPU
-over one second (<25%, iowait counted busy), at least 2 GiB available
-including cgroup v2 ancestor headroom, and rejects finite CPU quotas.
-Each child gets at most four CPU seconds, five seconds wall time, 128
-descriptors, 1 MiB regular-file size and no core dump. These are ceilings,
-not an RSS limit or pipe cap. Only trusted, bounded fixtures are supported.
-Synthetic tests check threshold decisions, lock contention and release,
-and child limit readback without stressing the machine. This does not
-establish host exclusivity across scratch directories or ongoing host
-headroom. Fresh host clearance per timed arm and Linux peak RSS collection
-remain required before measurement. Private native coverage remains greet only.
+In fresh Linux scratch place the contents of benchmarks/ from the reviewed
+commit and overlay only cli.js, example.runelle and runelle/ from
+`git -c core.autocrlf=false archive 53c852c35d191d53c6b93f9b541a7c2a0b50a2d8 cli.js example.runelle runelle`.
+Use the Linux tool hashes in admit.py, with Node on PATH. Run in order
 
-## Measurement gate
+    python3 manifest.py
+    python3 paired.py
+    python3 linux_guard.py
+    python3 linux_guard.py correctness
 
-Timing is disabled until separate clearance and a reviewed change. On an otherwise
-idle Windows host with exclusive benchmark scheduling, run
-`python benchmarks/suite.py measure` and retain full JSON with suite commit.
-Use one process at a time, stock Node, warm filesystem, one untimed CLI pass
-per case then ten ABBA cycles. Reject the entire run on errors, five-second
-child timeout or >=25% aggregate CPU over the second before any timed launch.
-External contention still invalidates a run. No tuning on held-out cases.
+Every arm uses a temporary tree verified against manifest.py. Foundation
+digests cover raw Git blobs. Fixture digests normalize checkout CRLF to LF.
+The harness itself must come from a trusted reviewed commit. No arbitrary
+working directory files are loaded as runtime dependencies. The private
+mode also requires an exact local executable hash. Stop on any gate failure.
 
-Rows contain wall ns from spawn through pipe drain, child peak working set
-bytes via Windows PSAPI and preceding CPU fraction. Report each case separately,
-nearest-rank p95, median, active throughput and exploratory percentile interval
-for the median (2000 resamples, seed 209, independent sample assumption).
-Twenty observations give weak tail precision. Check and interpreter are
-distinct operations. No ratio. Cold builds, incremental edits, native and
-Wasm require separate adapters and same-mode ABBA pairs with paired uncertainty
-and A/A noise controls before comparison.
+One abstract Unix socket excludes peers across directories in the same
+Linux network namespace. This cannot exclude unrelated work, Windows
+processes or separate VMs. Every arm checks one second of guest CPU then
+one second of Windows CPU via /mnt/c/Python314/python.exe. Both must be
+below 25%. Guest available memory and all finite cgroup v2 ancestor
+headrooms must reach 2 GiB. Reject CPU quotas. Check root controls too.
+The true hierarchy root can omit both files when the mount starts at /
+and root controllers and absence of cgroup.type agree. Missing partial
+controls or unknown mounts fail closed. Use only a trusted WSL distro.
+
+Child ceilings are four CPU seconds, five wall seconds, 128 descriptors,
+1 MiB per regular file and no core dumps. Linux wait4 reports per-child
+peak RSS in KiB including the launcher before exec. This is diagnostic,
+not a hard memory bound or a comparable runtime-only measurement.
+
+## Measurement and publication gates
+
+No timing path is enabled. paired.py exercises synthetic fresh and resident
+plans independently for each script baseline. Ten four-slot blocks per
+control use identical executables for A/A then ABBA for comparison.
+The statistic is median outer-pair sum divided by inner-pair sum, with
+2000 whole-block resamples (seed 209). Reject reordered, missing, failed
+or invalid samples and A/A intervals excluding unity or extending outside
+0.95 to 1.05. This control rule is provisional. No real performance data.
+Exclude checker-only, host-specific, setup, cancellation, native, Wasm,
+cold-build and incremental cases from cross-arm claims.
+
+manifest.py validates a six-source inventory in memory only. No directories,
+links, docs, private code, receipts, repository metadata or external references
+are eligible. No files are exported. Approval is still required.
 
 ## Blood follow-up
 

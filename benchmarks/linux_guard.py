@@ -1,6 +1,5 @@
 """Linux preflight and bounded correctness only. No timing entry point."""
-from contextlib import contextmanager
-import fcntl
+from contextlib import contextmanager, chdir
 import os
 from pathlib import Path
 import resource
@@ -8,6 +7,12 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
+import admit
+import tempfile
+import socket
+from manifest import stage
+from admit import correctness
 
 HERE = Path(__file__).resolve().parent
 LIMITS = {resource.RLIMIT_CPU: 4, resource.RLIMIT_NOFILE: 128,
@@ -46,24 +51,44 @@ def preflight():
     directory = (root / group.lstrip('/')).resolve()
     if not directory.is_relative_to(root):
         raise RuntimeError('unsupported cgroup mount')
-    while directory != root:
-        if (directory / 'cpu.max').read_text().split()[0] != 'max':
+    mount = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()
+             if ' - cgroup2 ' in line and line.split()[4] == str(root)]
+    if len(mount) != 1 or mount[0][3] != '/':
+        raise RuntimeError('unknown cgroup hierarchy')
+    validate(before, counters(), headroom(directory, root, available))
+
+
+def headroom(directory, root, available):
+    while True:
+        entries = {p.name for p in directory.iterdir()}
+        if directory == root and not entries.intersection({'cpu.max', 'memory.max'}):
+            # The real cgroup2 hierarchy root lacks both per-group controls.
+            if 'cgroup.type' in entries or not {'cpu','memory'} <= set(
+                    (root / 'cgroup.controllers').read_text().split()):
+                raise RuntimeError('ambiguous cgroup root')
+            return available
+        quota, period = (directory / 'cpu.max').read_text().split()
+        if quota != 'max' or int(period) <= 0:
             raise RuntimeError('CPU quota requires separate protocol')
         cap = (directory / 'memory.max').read_text().strip()
         if cap != 'max':
-            available = min(available, int(cap) - int((directory / 'memory.current').read_text()))
+            usage = int((directory / 'memory.current').read_text())
+            if usage < 0:
+                raise RuntimeError('invalid cgroup usage')
+            available = min(available, int(cap) - usage)
+        if directory == root:
+            return available
         directory = directory.parent
-    validate(before, counters(), available)
 
 
 @contextmanager
-def exclusive(directory):
-    lock = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def exclusive():
+    with socket.socket(socket.AF_UNIX) as lock:
+        try:
+            lock.bind(bytes([0]) + b'runelle-benchmark-v1')
+        except OSError as err:
+            raise BlockingIOError('guest lock unavailable') from err
         yield
-    finally:
-        os.close(lock)
 
 
 def restrict():
@@ -86,11 +111,33 @@ class Tests(unittest.TestCase):
                 validate(zero, sample, free)
 
     def test_lock(self):
-        with exclusive(Path.cwd()):
-            with self.assertRaises(BlockingIOError), exclusive(Path.cwd()):
+        with exclusive(), tempfile.TemporaryDirectory() as other, chdir(other):
+            with self.assertRaises(BlockingIOError), exclusive():
                 self.fail('duplicate admission')
-        with exclusive(Path.cwd()):
+        with exclusive():
             pass
+
+    def test_host_failure_stops_dispatch(self):
+        with patch.object(admit, 'host', side_effect=[None, RuntimeError('busy')]) as gate, \
+             patch.object(admit, 'capture', return_value=1) as launch:
+            admit.dispatch(HERE, [], b'', b'', lambda: None, restrict)
+            with self.assertRaises(RuntimeError):
+                admit.dispatch(HERE, [], b'', b'', lambda: None, restrict)
+            self.assertEqual((gate.call_count, launch.call_count), (2, 1))
+
+    def test_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'cpu.max').write_text('100 100')
+            (root / 'memory.max').write_text('100')
+            (root / 'memory.current').write_text('80')
+            with self.assertRaises(RuntimeError):
+                headroom(root, root, 200)
+            (root / 'cpu.max').write_text('max 100')
+            self.assertEqual(headroom(root, root, 200), 20)
+            (root / 'cpu.max').unlink()
+            with self.assertRaises(OSError):
+                headroom(root, root, 200)
 
     def test_limits(self):
         # Read back in a disposable child without allocating or exhausting resources.
@@ -104,11 +151,12 @@ if __name__ == '__main__':
             soft, hard = resource.getrlimit(kind)
             if not 0 <= soft <= hard <= cap:
                 raise RuntimeError('limit mismatch')
-    elif sys.argv[1:] == ['correctness']:
-        import runpy
-        with exclusive(Path.cwd()):
-            runpy.run_path(str(HERE / 'workflows' / 'cases.py'))['check'](preflight, restrict)
+    elif sys.argv[1:] in (['correctness'], ['private']):
+        with exclusive(), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage(HERE, root)
+            correctness(root, sys.argv[1] == 'private', preflight, restrict)
     elif sys.argv[1:]:
-        raise SystemExit('only correctness or no arguments supported')
+        raise SystemExit('timing disabled')
     else:
         unittest.main()

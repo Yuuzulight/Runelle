@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {createRunner} = require('./runelle');
-const source = require('node:fs').readFileSync('example.runelle', 'utf8');
+const {createRunner} = require('./runelle/index.js');
+const source = require('node:fs').readFileSync(__dirname + '/example.runelle', 'utf8');
 
 async function replay(seed) {
   const payload = 'x'.repeat(seed % 62) + '\u20ac';
@@ -92,6 +92,21 @@ async function interrupt(stage) {
 }
 
 (async () => {
+  let ticks = 0, reads = 0;
+  const {signal} = new AbortController();
+  const setup = createRunner({
+    now() { if (++ticks === 2) throw Error('clock'); return 0; },
+    authorize: () => true, note: {read() { reads++; return 'ok'; }},
+  });
+  for (const expected of ['Engine', 'ok']) {
+    const out = await setup.run(source, {signal});
+    await out.drained;
+    assert.equal(out.error?.code ?? out.value, expected);
+    const count = expected === 'Engine' ? 0 : 1;
+    assert.deepEqual(out.stats, {calls: count, peak: count * 64, charged: 0});
+    assert.equal(reads, count);
+    assert.equal(require('node:events').getEventListeners(signal, 'abort').length, 0);
+  }
   for (const stage of ['compare', 'cue']) await interrupt(stage);
   for (const [read, code] of [
     [() => { throw Error('hidden'); }, 'Engine'],
