@@ -97,10 +97,59 @@ const imported = 'program import m.pred collection N(Int,1) return N().push(0).a
 assert.equal(run(imported,undefined,['module m export fn pred(v:Int,i:Int)->Bool{return eq(v,i)}']),true);
 rejects('PrivateExport',() => parse(imported,['module m fn pred(v:Int,i:Int)->Bool{return true}']));
 
+assert.equal(run(read('visible-width')),5);
+const filtered = xs => run(ints+fault+'return '+xs+'.filter(check).size()');
+assert.equal(filtered('N()'),0);
+assert.equal(filtered('N().push(2).push(2)'),0);
+rejects('Division',() => filtered('N().push(1).push(0)'));
+rejects('Overflow',() => filtered('N().push(0).push(add(2147483647,1))'));
+assert.equal(run(full+'filter(same).size()'),64);
+assert.equal(run(full+'filter(last).at(0)'),63);
+rejects('Bounds',() => run(full+'filter(last).at(1)'));
+rejects('Capacity',() => run(full+'filter(same).push(0).size()'));
+const ordered = ints+'fn keep(v:Int,i:Int)->Bool{return not(eq(i,1))} '+
+  'fn digits(a:Int,v:Int,i:Int)->Int{return add(mul(a,10),v)} '+
+  'fn inspect(xs:N)->Int{return add(xs.filter(keep).fold(0,digits),mul(xs.size(),100))} '+
+  'return inspect(N().push(7).push(8).push(3))';
+assert.equal(run(ordered),373);
+assert.equal(run(ordered.replace('xs.filter(keep).fold','xs.filter(keep).filter(keep).fold')),307);
+assert.equal(run(ints+'struct Row(filter:Int) return Row(9).filter'),9);
+rejects('Unknown',() => parse(ints+'return N().filter(absent).size()'));
+rejects('GenericCallback',() => parse(ints+'fn id<T>(x:T)->T{return x} return N().filter(id).size()'));
+rejects('Type',() => parse(ints+'fn bad(x:Int,i:Int)->Int{return x} return N().filter(bad).size()'));
+rejects('Type',() => parse(ints+'collection Other(Int,64) '+test+
+  'fn wrong(xs:N)->Other{return xs.filter(zero)} return 0'));
+
+// Nine fixed visits including size, then n identity steps and two predicate visits.
+const filterFuel = n => flags+'fn keep(a:F,i:Int)->F{return a} return repeat('+
+  n+',F().push(true).push(false),keep).filter(flag).size()';
+assert.equal(run(filterFuel(9989)),1);
+rejects('Limit',() => run(filterFuel(9990)));
+rejects('StringLimit',() => run(negative+'filter(pred).size()'));
+
+// Building the receiver twice would already exceed 4096. With 62 padding
+// elements the exact total is 2080 + 1953 + 63. With 63, no slots remain.
+const budget = (n,body) => ints+'fn append(a:N,i:Int)->N{return a.push(i)} '+
+  'fn choose(v:Int,i:Int)->Bool{return '+body+'} '+
+  'fn count(pad:N,xs:N)->Int{return xs.filter(choose).size()} '+
+  'return count(repeat('+n+',N(),append),repeat(64,N(),append))';
+assert.equal(run(budget(62,'lt(i,63)')),63);
+rejects('Storage',() => run(budget(62,'true')));
+assert.equal(run(budget(63,'false')),0);
+rejects('Storage',() => run(budget(63,'if eq(i,0) { true } else { eq(div(1,0),0) }')));
+rejects('Division',() => run(budget(63,'eq(div(1,0),0)')));
+
+const filterLibs = libs.map(s => s.replace('N().push(1).any(pred)','eq(N().push(1).filter(pred).size(),1)'));
+for (const sources of [filterLibs,[...filterLibs].reverse()])
+  assert.equal(run('program import one.one import two.two return if one() { not(two()) } else { false }',undefined,sources),true);
+const filterImport = imported.replace('all(pred)','filter(pred).size()');
+assert.equal(run(filterImport,undefined,['module m export fn pred(v:Int,i:Int)->Bool{return eq(v,i)}']),1);
+rejects('PrivateExport',() => parse(filterImport,['module m fn pred(v:Int,i:Int)->Bool{return true}']));
+
 const evidence = verify('program fn f(x:Int)->Int ensures true {return x} return 0');
-for (const source of [read('empty-span'),read('sequential')]) {
+for (const source of [read('empty-span'),read('sequential'),read('visible-width')]) {
   for (const target of [verify,s => replay(s,evidence),emitPure])
     rejects('UnsupportedCollection',() => target(source));
   for (const target of [emitRust,compileWasm]) rejects('Syntax',() => target(source));
 }
-console.log('Short-circuit collection predicate checks passed');
+console.log('Collection predicate and filter checks passed');

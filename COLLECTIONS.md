@@ -20,6 +20,27 @@ The program root returns Int, Bool or String with strings enabled.
 | `xs.fold(seed,step)` | Final accumulator after visiting each element once |
 | `xs.any(pred)` | Stop at the first true result, otherwise false (including empty) |
 | `xs.all(pred)` | Stop at the first false result, otherwise true (including empty) |
+| `xs.filter(pred)` | New collection of matching elements in insertion order |
+
+### Filtering
+
+`node cli.js run examples/iterators/visible-width.runelle` should print `5`.
+The program drops a hidden token before folding the remaining widths.
+Where a fold with repeated immutable pushes copies every growing prefix,
+filter builds one private result and preserves the receiver's nominal type
+and capacity. The receiver stays unchanged. A subsequent method sees dense
+indices starting at zero.
+
+Filter uses the same named predicate signature and visibility rules as
+any and all. It evaluates the receiver once, then calls the predicate once
+per element with its original index, including after a match. Each true
+result immediately consumes one shared slot before appending the element
+or reference, even for repeated references. Empty and fully rejected
+results cost zero output slots. Retaining 64 elements costs 64 slots
+beyond receiver construction and predicate work. Each visit charges the
+predicate body against the shared fuel and text budgets. The method itself
+costs one visit. A receiver fault, predicate fault or failed slot charge
+stops evaluation immediately, without exposing a partial result.
 
 ### Short-circuit predicates
 
