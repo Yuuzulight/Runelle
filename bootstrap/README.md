@@ -240,6 +240,27 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
+## Completed traced loop replay
+
+See loop-replay.txt for staged byte hashes and selected results. The compiler,
+packer, decoder and case inputs are from 0bf59e54. Local driver dc182e0
+instrumented guard, rebuild and verify with phase timing and aggregate CPU
+deltas at existing checks. Those scripts stayed local. This run establishes
+coverage with tracing enabled. Timing and CPU load can differ without it.
+
+Three earlier attempts stopped at CPU readings of 100%, 99% and 91% before
+overlap1, params5 and combined9 respectively. Their cause remains unknown.
+Before the fresh launch the operator corrected the hash lookup to use the
+previous stage output instead of its predecessor and supplied explicit
+Select-String path arguments. Neither error started a build. The fresh run
+used the stage and pack executable hashes in loop-build.txt as prior tools.
+Peak sampled load was 61%. No thresholds changed or cases resumed.
+
+Both stages completed 264 manifest cases each, including 25 loop and 39
+overlap cases, plus the failed read. All four dialect pairs matched on
+both stages. All 16 inert controls were rejected. The mutant exited 4
+after byte 41. Compiler and packer raw, COFF and PE pairs matched.
+
 ## Partial loop evidence at 045d05b
 
 The seed-free build and inert controls exited 0. Compiler and packer
@@ -248,7 +269,7 @@ reported 100 percent before overlap. Each stage completed 225 manifest
 rows and the failed-read case, including all 25 loop fixtures. Loop 12
 decoded both tick sites and all four R13/R14 service wrappers. Mutation
 returned 4 after byte 41. The 39 overlap rows and dialect comparisons
-still require a fresh full replay. This is not a passing verification.
+were outstanding at that stop. See the separate completed replay above.
 
 ## Historical paired field evidence at 426d96d
 
