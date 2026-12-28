@@ -1,5 +1,7 @@
 program input Bytes
 struct Token(kind:Int,start:Int,stop:Int)
+collection Tokens(Token,9)
+struct Page(items:Tokens,cursor:Int)
 
 fn digit(c:Int)->Bool {
   return if lt(c,48) { false } else { lt(c,58) }
@@ -76,4 +78,26 @@ fn advance(t:Token)->Token { return next(t.stop) }
 fn pack(t:Token)->Int {
   return add(mul(add(mul(t.kind,257),t.start),257),t.stop)
 }
-return pack(next(0))
+fn append(page:Page,t:Token)->Page {
+  return Page(page.items.push(t),t.stop)
+}
+fn collect(page:Page,i:Int)->Page {
+  return if eq(page.cursor,length(input())) { page } else {
+    append(page,next(page.cursor))
+  }
+}
+fn finish(page:Page)->Page {
+  return if eq(page.cursor,length(input())) {
+    append(page,next(page.cursor))
+  } else { page }
+}
+fn budget(n:Int)->Int {
+  return if lt(n,49) { 8 } else { if lt(n,101) { 3 } else { 1 } }
+}
+fn scan(p:Int)->Page {
+  return finish(repeat(budget(length(input())),Page(Tokens(),p),collect))
+}
+fn resume(page:Page)->Int {
+  return if eq(page.cursor,length(input())) { 0 } else { page.cursor }
+}
+return resume(scan(0))
