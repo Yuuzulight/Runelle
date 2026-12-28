@@ -94,18 +94,21 @@ function witness(fn, inputs) {
   }
 }
 
-function replay(source, evidence) {
+function replayReport(source, evidence) {
   const entries = [...parse(source).functions].filter(([,fn]) => annotated(fn));
   valid(entries.length && Array.isArray(evidence) && entries.length === evidence.length);
   let remaining = 511;
   return entries.map(([name,fn],i) => {
     const item = evidence[i];
     valid(item?.name === name && JSON.stringify(item.obligations) === JSON.stringify(obligations(fn)));
-    if (item.status === 'unknown') return 'unknown';
+    const base = { name, obligations: obligations(fn),
+      scope: 'annotated function only; no root or caller guarantee' };
+    if (item.status === 'unknown') return { ...base, status: 'unknown' };
     if (item.status === 'refuted') {
-      const actual = witness(fn,item.witness.inputs);
+      valid(Array.isArray(item.witness?.inputs));
+      const actual = witness(fn,item.witness.inputs.slice());
       valid(actual && JSON.stringify(actual) === JSON.stringify(item.witness));
-      return 'refuted';
+      return { ...base, status: 'refuted', witness: actual };
     }
     valid(item.status === 'proved');
     let inhabited = false;
@@ -114,17 +117,21 @@ function replay(source, evidence) {
       if (tree === 'safe' || tree === 'excluded') {
         valid(leaf(fn,box) === tree);
         if (tree === 'safe') inhabited = true;
-        return;
+        return tree;
       }
       valid(Array.isArray(tree) && tree.length === 4);
       const parts = split(box,tree[0],tree[1]);
-      check(tree[2],parts[0],depth+1);
-      check(tree[3],parts[1],depth+1);
+      return [tree[0], tree[1], check(tree[2],parts[0],depth+1),
+        check(tree[3],parts[1],depth+1)];
     }
-    check(item.tree,domain(fn),0);
+    const tree = check(item.tree,domain(fn),0);
     valid(inhabited);
-    return 'proved';
+    return { ...base, status: 'proved', tree };
   });
 }
 
-module.exports = { annotated, obligations, domain, split, leaf, witness, replay };
+function replay(source, evidence) {
+  return replayReport(source, evidence).map(item => item.status);
+}
+
+module.exports = { replayReport, annotated, obligations, domain, split, leaf, witness, replay };

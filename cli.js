@@ -27,8 +27,7 @@ async function main([mode, file, ...extra]) {
   if (mode === 'verify' || mode === 'replay') {
     if (!/^[ \t\r\n]*program\b/.test(source)) throw new Error('UnsupportedJob');
     const report = mode === 'verify' ? require('./runelle/verify').verify(source)
-      : JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, ''));
-    if (mode === 'replay') require('./runelle/replay').replay(source,report);
+      : require('./runelle/replay').replayReport(source, JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, '')));
     console.log(JSON.stringify(report));
     if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
     return;

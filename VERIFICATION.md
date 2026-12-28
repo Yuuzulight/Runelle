@@ -13,6 +13,11 @@ node cli.js replay contract.runelle evidence.json
 Both commands exit zero only for a nonempty set of proved contracts. A refutation
 or unknown exits nonzero. Parse errors, jobs, absent contracts and invalid proofs
 also fail. Replay reads UTF-8 JSON up to 256 KiB and loads no search code.
+Replay rebuilds each report from source declarations and checked evidence.
+Its scope is the annotated function only. No root or caller guarantee follows.
+A proved function can coexist with a root that raises Division. Extra report
+fields and unchecked unknown reasons are omitted. Malformed trees and extra
+witness fields are rejected. Unknown remains nonzero even without a reason.
 Run compiler/verify.ps1 for negative, runtime and cross-target regression tests.
 
 ## Judgment
