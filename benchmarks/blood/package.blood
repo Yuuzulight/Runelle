@@ -1,0 +1,6 @@
+Package {
+    name: "greet"
+    src: "."
+    entry: "greet.main"
+    deps: []
+}

@@ -1,0 +1,13 @@
+fn read_note() -> str { "Hello, Runelle!" }
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let greeting = read_note()
+        try {
+            std.sys.Stdio.write_out("$greeting\n")?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}
