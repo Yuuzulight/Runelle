@@ -1,4 +1,5 @@
 param(
+  [switch]$TransitionEmitter,
   [Parameter(Mandatory)][string]$Prior,
   [Parameter(Mandatory)][string]$Packer,
   [Parameter(Mandatory)][string]$Runtime,
@@ -29,7 +30,15 @@ try {
   foreach ($f in 'prior.exe','pack.exe','runtime.obj','compiler.runelle','pack.runelle',$Linker,$Library) {
     Write-Host (Split-Path $f -Leaf) (Get-FileHash $f).Hash
   }
-  New-Native prior pack compiler.runelle stage2
+  if ($TransitionEmitter) {
+    New-Native prior pack compiler.runelle transition
+    foreach ($ext in 'bin','obj','exe') {
+      Write-Host "transition $ext $((Get-FileHash "transition.$ext").Hash)"
+    }
+    New-Native transition pack compiler.runelle stage2
+  } else {
+    New-Native prior pack compiler.runelle stage2
+  }
   New-Native stage2 pack pack.runelle pack2
   New-Native stage2 pack2 compiler.runelle stage3
   New-Native stage3 pack2 pack.runelle pack3
