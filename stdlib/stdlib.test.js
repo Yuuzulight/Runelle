@@ -40,8 +40,26 @@ for (const [digits, expected] of [['', 1], ['0', 0], ['00042', -42], ['1x2', 1],
   ['-1', 1], ['2147483648', -2147483648]]) {
   assert.equal(run(negative, Buffer.from(digits), decimal), expected);
 }
-assert.throws(() => run(negative, Buffer.from('2147483649'), decimal),
-  error => error.detail?.code === 'Overflow');
+const baseline = read('fixtures/negative-1bbe337');
+for (const [digits, before, after] of [
+  ['0'.repeat(256), 'Limit', 0],
+  ['0'.repeat(255) + 'x', 'Limit', 1],
+  ['2147483648x', 1, 1],
+  ['x2147483649', 1, 1],
+  ['2147483649x', 'Overflow', 'Overflow'],
+  ['2147483649', 'Overflow', 'Overflow'],
+  ['0'.repeat(257), 'InputLimit', 'InputLimit']
+]) {
+  for (const [source, expected] of [[baseline, before], [negative, after]]) {
+    const evaluate = () => run(source, Buffer.from(digits), decimal);
+    const label = (source === baseline ? 'baseline ' : 'revised ') + digits;
+    if (typeof expected === 'string') {
+      assert.throws(evaluate, error => error.detail?.code === expected, label);
+    } else {
+      assert.equal(evaluate(), expected, label);
+    }
+  }
+}
 const first = read('examples/first');
 for (const [bytes, expected] of [[[], false], [[95], true], [[48], false], [[255], false]]) {
   assert.equal(run(first, Buffer.from(bytes), graph.ascii), expected);

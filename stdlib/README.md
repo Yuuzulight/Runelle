@@ -43,6 +43,40 @@ returns their nonpositive value. Empty input or the first invalid byte
 produces 1, outside that result range. Earlier overflow still faults.
 See stdlib.test.js for byte inputs and expected results.
 
+### Fuel for the negative example
+
+The interpreter accepts at most 256 bytes and charges one of 10,000 fuel
+units per visited expression, including arguments and called bodies.
+Exceeding the byte cap raises InputLimit before evaluation. Exhausting
+fuel raises Limit even when the input fits. Imports share that budget.
+
+The fixture negative-1bbe337.runelle preserves the original entry for
+comparison with the same libraries. It decodes valid bytes twice, once
+to validate and again through appendDecimal. The revised entry passes a
+single decoded value to consume and subtracts it from the scaled prefix.
+After an invalid byte, later steps keep the sentinel without reading
+more bytes or doing arithmetic.
+
+Source-derived predictions for the current evaluator and module bodies
+are separate from runtime verification. For nonempty input the revised
+entry uses nine visits outside the loop. A valid step costs 36 visits
+(four for the sentinel guard, 23 for the call and arguments including
+decoding, nine for consume). Invalid and skipped steps cost less.
+That gives a maximum of 9,225 visits for this entry. Other callers must
+account for their own work.
+
+| Input | Baseline prediction | Revised prediction |
+| --- | --- | --- |
+| 256 zeros | Limit | 0 |
+| 255 zeros then x | Limit | 1 |
+| 2147483648x | 1 | 1 |
+| x2147483649 | 1 | 1 |
+| 2147483649x | Overflow | Overflow |
+| 257 zeros | InputLimit | InputLimit |
+
+The separate positive appendDecimal case with prefix 214748365 and
+ASCII 48 expects Overflow during multiplication, before adding zero.
+
 ## Scalar, bounds and ASCII contracts
 
 All arguments are signed 32-bit Int values. Scalar functions return Int.

@@ -9,6 +9,7 @@
   ["decimal","appendDecimal",[0,49,true],-1],
   ["decimal","appendDecimal",[214748364,55,false],2147483647],
   ["decimal","appendDecimal",[214748364,56,false],"Overflow"],
+  ["decimal","appendDecimal",[214748365,48,false],"Overflow"],
   ["decimal","appendDecimal",[-214748364,56,true],-2147483648],
   ["decimal","appendDecimal",[-214748364,57,true],"Overflow"],
   ["decimal","appendDecimal",[-214748365,48,true],"Overflow"],
