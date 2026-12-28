@@ -72,7 +72,7 @@ async function main([mode, file, ...extra]) {
 main(process.argv.slice(2)).catch(error => {
   const d = error.detail;
   if (d?.module || d?.reference)
-    console.error(d.code, d.module ?? '<entry>', 'line', d.line, d.reference ?? '');
+    console.error(d.code, d.module ?? '<entry>', 'line', d.line, ...(d.reference ? [d.reference] : []));
   else if (d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
   else console.error(error.code || error.message);
   process.exitCode = 1;

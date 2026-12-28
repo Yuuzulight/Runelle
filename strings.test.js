@@ -60,4 +60,6 @@ const lib = n => 'module a strings fn use(s:String)->Int{return 1} export fn f()
 const entry = 'program import a.f return add(f(),f())';
 assert.equal(run(entry,undefined,[lib(2048)]),2);
 assert.throws(() => run(entry,undefined,[lib(2049)]),e => e.detail?.code === 'StringLimit');
+assert.throws(() => run(entry,undefined,['module a strings\nexport fn f()->Int{return 1}\nfn bad()->String{return "\\q"}']),
+  e => e.detail?.code === 'StringEscape' && e.detail.module === 'a' && e.detail.line === 3);
 console.log('String checks passed');

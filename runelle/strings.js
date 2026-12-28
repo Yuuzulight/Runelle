@@ -8,12 +8,17 @@ const escapes = new Map([['n','\n'],['t','\t'],['r','\r'],['"','"'],['\\','\\'],
 // by masking each single-line literal except its opening quote.
 function tokenizePure(source) {
   if (typeof source !== 'string' || source.length > 8192) throw new Fault('Source');
-  if (!/^\s*(?:program(?:\s+input\s+Bytes)?|module\s+[A-Za-z_]\w*)\s+strings\b/.test(source))
+  const header = /^\s*(?:program(?:\s+input\s+Bytes)?|module\s+([A-Za-z_]\w*))\s+strings\b/.exec(source);
+  if (!header)
     return tokenize(source);
   const templates = [];
   const masked = source.split('');
   let line = 1;
-  function fail(code) { throw new Fault(code,line); }
+  function fail(code) {
+    const error = new Fault(code,line);
+    if (header[1]) error.detail.module = header[1];
+    throw error;
+  }
   for (let i = 0; i < source.length; i++) {
     if (source[i] === '\n') line++;
     if (source[i] !== '"') continue;
