@@ -12,6 +12,25 @@ const fails = (fn,code,line) => assert.throws(fn,e => e.detail?.code === code &&
 
 assert.deepEqual(parse(example('earliest')),parse(read('examples/traits/earliest')));
 assert.equal(run(example('earliest')),42);
+const hero = example('hero');
+const choose = example('choose');
+const strongest = example('strongest');
+for (const source of [hero,choose,strongest]) assert.equal(run(source),250);
+assert.equal(run(hero.replace('Hero(25, 100, 50)','Hero(7, 100, 50)')),70);
+assert.equal(run(choose.replace('true,','false,')),120);
+assert.equal(run(choose.replace('.attack','.durability')),60);
+
+// Exercise both grants in one program, with both argument orders. Equal
+// attacks select the second weapon, observable through its durability.
+const grants = strongest.slice(0,strongest.lastIndexOf('return strongest<Weapon>'));
+for (const [ints,weapons,expected] of [
+  ['17, 3','generate Weapon(99, 5), generate Weapon(20, 8)',1705],
+  ['4, 23','generate Weapon(20, 8), generate Weapon(99, 6)',2306],
+  ['-2, -7','generate Weapon(40, 1), generate Weapon(40, 9)',-191],
+]) {
+  const expr = 'add(mul(strongest<Int>('+ints+'),100),strongest<Weapon>('+weapons+').durability)';
+  assert.equal(run(grants+'return '+expr),expected);
+}
 assert.deepEqual(check(example('greet')),check(read('example')));
 assert.equal(run(example('main'),undefined,[example('math')]),41);
 assert.equal(run('program import math.twice return twice(2)',undefined,[example('math')]),4);

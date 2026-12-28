@@ -35,6 +35,20 @@ From the repository root, expect OK, 42, 41 and the greeting respectively.
     node cli.js run-modules examples/system/main.runelle examples/system/math.runelle
     node cli.js invoke examples/system/greet.runelle
 
+Inspect the Hero program, then run three standalone examples.
+
+    node cli.js inspect examples/system/hero.runelle
+    node cli.js invoke examples/system/hero.runelle
+    node cli.js invoke examples/system/choose.runelle
+    node cli.js invoke examples/system/strongest.runelle
+
+Inspection prints `OK`. Each invocation prints `250` for a different reason.
+Hero multiplies level 25 by 10. The generic chooser takes the second weapon
+because its flag is true. Changing the flag to false selects attack 120.
+The constrained selector uses the Weapon grant to compare attacks, choosing
+250 even if the weapons are swapped. Equal attacks select the second weapon.
+The Int grant lets the same selector compare integers directly.
+
 Inspect aliases check and invoke aliases run, with the same arguments.
 Use check-modules and run-modules for graphs. Verify and replay retain
 their scalar scope. CLI generate and build are deferred because Rust
