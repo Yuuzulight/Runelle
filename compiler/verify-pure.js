@@ -20,6 +20,8 @@ const cases = [
   [step + '9997,42,step)', 42],
   [step + '9998,42,step)', 'Limit'],
   [step + '-1,42,step)', 'Limit'],
+  [step + '10000,42,step)', 'Limit'],
+  [step + '10001,div(1,0),step)', 'Division'],
 ];
 for (const [bad,code] of [
   ['return if true { 1 } else { false }','Type'],

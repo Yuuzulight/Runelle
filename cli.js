@@ -4,11 +4,9 @@ const fs = require('node:fs');
 const { check } = require('./runelle/check');
 const { createRunner } = require('./runelle');
 
-async function main([mode, file, ...extra]) {
-  if (!file || extra.length || !['check', 'run'].includes(mode))
-    throw new Error('Usage: node cli.js check|run FILE');
+function read(file, limit) {
   const fd = fs.openSync(file, 'r');
-  const bytes = Buffer.alloc(32769);
+  const bytes = Buffer.alloc(limit + 1);
   let n = 0;
   try {
     if (!fs.fstatSync(fd).isFile()) throw new Error('File');
@@ -19,7 +17,22 @@ async function main([mode, file, ...extra]) {
     }
   } finally { fs.closeSync(fd); }
   if (n === bytes.length) throw new Error('Source');
-  const source = bytes.toString('utf8', 0, n);
+  return bytes.toString('utf8', 0, n);
+}
+
+async function main([mode, file, ...extra]) {
+  if (!file || extra.length !== Number(mode === 'replay') || !['check','run','verify','replay'].includes(mode))
+    throw new Error('Usage: node cli.js check|run|verify FILE or replay FILE EVIDENCE');
+  const source = read(file,32768);
+  if (mode === 'verify' || mode === 'replay') {
+    if (!/^[ \t\r\n]*program\b/.test(source)) throw new Error('UnsupportedJob');
+    const report = mode === 'verify' ? require('./runelle/verify').verify(source)
+      : JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, ''));
+    if (mode === 'replay') require('./runelle/replay').replay(source,report);
+    console.log(JSON.stringify(report));
+    if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
+    return;
+  }
   if (/^[ \t\r\n]*program\b/.test(source)) {
     const pure = require("./runelle/pure");
     if (mode === "run") return console.log(pure.run(source));

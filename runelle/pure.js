@@ -99,11 +99,25 @@ function parse(source) {
       return t;
     });
     take('->'); const result = type();
+    const requires = [], ensures = [];
+    if (peek() === 'requires' || peek() === 'ensures') {
+      expect(!params.has('result'), 'Reserved');
+      const post = new Map(params);
+      post.set('result', { index: params.size, type: result });
+      for (const [keyword, clauses, scope] of [['requires', requires, params], ['ensures', ensures, post]]) {
+        while (peek() === keyword) {
+          p++;
+          const clause = expr(scope);
+          expect(clause.type === 'Bool', 'Type');
+          clauses.push(clause);
+        }
+      }
+    }
     take('{'); take('return');
     const body = expr(params);
     expect(body.type === result, 'Type');
     take('}');
-    functions.set(name, { index: functions.size, types, body });
+    functions.set(name, { index: functions.size, types, body, requires, ensures });
   }
   take('return');
   const root = expr(new Map());
@@ -111,8 +125,7 @@ function parse(source) {
   return { functions, root };
 }
 
-function run(source) {
-  const { root } = parse(source);
+function evaluate(root, inputs) {
   let fuel = 10000;
   function visit(n, env) {
     if (!fuel--) throw new Fault('Limit');
@@ -144,8 +157,13 @@ function run(source) {
     if (value < -2147483648 || value > 2147483647) throw new Fault('Overflow');
     return value | 0;
   }
-  const value = visit(root, []);
+  return visit(root, inputs);
+}
+
+function run(source) {
+  const { root } = parse(source);
+  const value = evaluate(root, []);
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
-module.exports = { parse, run };
+module.exports = { parse, run, evaluate };

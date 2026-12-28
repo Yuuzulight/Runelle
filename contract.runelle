@@ -1,0 +1,8 @@
+program
+fn increment(x:Int) -> Int
+  requires lt(x,2147483647)
+  ensures lt(result,2147483647)
+{
+  return if lt(x,100) { add(x,1) } else { 100 }
+}
+return increment(3)

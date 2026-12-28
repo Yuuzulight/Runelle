@@ -1,0 +1,130 @@
+'use strict';
+
+// Trusted replay kernel. No search heuristics or user-supplied interval bounds.
+const { parse, evaluate } = require('./pure');
+const { Fault } = require('./check');
+const MIN = -2147483648, MAX = 2147483647;
+const point = x => [x,x];
+const domain = fn => fn.types.map(t => t === 'Bool' ? [0,1] : [MIN,MAX]);
+const annotated = fn => fn.requires.length || fn.ensures.length;
+const obligations = fn => ['consistent', 'requires-total', 'body-safe-within-fuel',
+  ...fn.ensures.map((_,i) => 'ensures-' + i)];
+function valid(test) { if (!test) throw new Error('InvalidCertificate'); }
+
+function split(box, i, k) {
+  valid(Number.isInteger(i) && i >= 0 && i < box.length && Number.isInteger(k));
+  const [lo,hi] = box[i];
+  valid(lo <= k && k < hi);
+  const left = box.slice(), right = box.slice();
+  left[i] = [lo,k]; right[i] = [k+1,hi];
+  return [left,right];
+}
+
+// Each successful traversal visits a superset of all charged nodes on any
+// concrete path. Calls and loops have no interval rule.
+function range(root, box) {
+  let fuel = 10000;
+  function visit(n) {
+    if (!fuel--) throw new Fault('ProofFuel');
+    if (n.kind === 'const') return point(n.value);
+    if (n.kind === 'param') return box[n.index];
+    if (n.kind === 'call' || n.kind === 'repeat') throw new Fault('Unsupported-' + n.kind);
+    const [a,b] = visit(n.args[0]);
+    if (n.kind === 'not') return [1-b,1-a];
+    if (n.kind === 'if') {
+      if (a === b) return visit(n.args[a ? 1 : 2]);
+      const yes = visit(n.args[1]), no = visit(n.args[2]);
+      return [Math.min(yes[0],no[0]), Math.max(yes[1],no[1])];
+    }
+    const [c,d] = visit(n.args[1]);
+    let bounds;
+    switch (n.kind) {
+      case 'lt': return [Number(b < c), Number(a < d)];
+      case 'eq': return [Number(a === b && b === c && c === d), Number(a <= d && c <= b)];
+      case 'add': bounds = [a+c,b+d]; break;
+      case 'sub': bounds = [a-d,b-c]; break;
+      case 'mul':
+      case 'div': {
+        if (n.kind === 'div' && c <= 0 && d >= 0) throw new Fault('PossibleDivision');
+        const op = n.kind === 'mul' ? (x,y) => x*y : (x,y) => Math.trunc(x/y);
+        const ends = [op(a,c),op(a,d),op(b,c),op(b,d)];
+        bounds = [Math.min(...ends),Math.max(...ends)];
+        break;
+      }
+      default: throw new Fault('Unsupported');
+    }
+    if (bounds[0] < MIN || bounds[1] > MAX) throw new Fault('PossibleOverflow');
+    return bounds;
+  }
+  return visit(root);
+}
+
+function leaf(fn, box) {
+  try {
+    const assumptions = fn.requires.map(n => range(n,box));
+    if (assumptions.some(r => !r[1])) return 'excluded';
+    if (assumptions.some(r => !r[0])) return 'Mixed';
+    const result = range(fn.body,box);
+    for (const clause of fn.ensures)
+      if (!range(clause,[...box,result])[0]) return 'Postcondition';
+    return 'safe';
+  } catch (e) {
+    if (!(e instanceof Fault)) throw e;
+    return e.detail.code;
+  }
+}
+
+function witness(fn, inputs) {
+  valid(Array.isArray(inputs) && inputs.length === fn.types.length);
+  domain(fn).forEach(([lo,hi],i) =>
+    valid(Number.isInteger(inputs[i]) && lo <= inputs[i] && inputs[i] <= hi));
+  let stage = 'requires';
+  try {
+    if (!fn.requires.map(n => evaluate(n,inputs)).every(Boolean)) return null;
+    stage = 'body';
+    const value = evaluate(fn.body,inputs);
+    for (const [i,n] of fn.ensures.entries()) {
+      stage = 'ensures-' + i;
+      if (!evaluate(n,[...inputs,value])) return { inputs, stage, value };
+    }
+    return null;
+  } catch (e) {
+    if (!(e instanceof Fault)) throw e;
+    return stage === 'requires' ? null : { inputs, stage, fault: e.detail.code };
+  }
+}
+
+function replay(source, evidence) {
+  const entries = [...parse(source).functions].filter(([,fn]) => annotated(fn));
+  valid(entries.length && Array.isArray(evidence) && entries.length === evidence.length);
+  let remaining = 511;
+  return entries.map(([name,fn],i) => {
+    const item = evidence[i];
+    valid(item?.name === name && JSON.stringify(item.obligations) === JSON.stringify(obligations(fn)));
+    if (item.status === 'unknown') return 'unknown';
+    if (item.status === 'refuted') {
+      const actual = witness(fn,item.witness.inputs);
+      valid(actual && JSON.stringify(actual) === JSON.stringify(item.witness));
+      return 'refuted';
+    }
+    valid(item.status === 'proved');
+    let inhabited = false;
+    function check(tree,box,depth) {
+      valid(remaining-- > 0 && depth <= 32);
+      if (tree === 'safe' || tree === 'excluded') {
+        valid(leaf(fn,box) === tree);
+        if (tree === 'safe') inhabited = true;
+        return;
+      }
+      valid(Array.isArray(tree) && tree.length === 4);
+      const parts = split(box,tree[0],tree[1]);
+      check(tree[2],parts[0],depth+1);
+      check(tree[3],parts[1],depth+1);
+    }
+    check(item.tree,domain(fn),0);
+    valid(inhabited);
+    return 'proved';
+  });
+}
+
+module.exports = { annotated, obligations, domain, split, leaf, witness, replay };

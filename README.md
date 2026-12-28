@@ -154,3 +154,8 @@ instantiation limits before trait resolution. Compile-time evaluation needs sepa
 fuel and diagnostic rules. Interpolation needs bounded text construction and formatting.
 A standard library depends on modules, generic collections and a defined effect boundary.
 Integration of scalar functions into jobs remains open.
+
+## Scalar contracts
+
+See [the verification guide](VERIFICATION.md) and [a checked example](contract.runelle).
+Contracts are static specifications. Running a program does not enforce them.
