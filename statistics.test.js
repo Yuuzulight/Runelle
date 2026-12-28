@@ -18,6 +18,9 @@ for (const [input,expected] of [
   [Buffer.alloc(15,50),'bytes=15 digits=15 digitSum=30'],
   [Buffer.alloc(16,51),'bytes=16 digits=16 digitSum=48'],
   [Buffer.from('...............78'),'bytes=17 digits=2 digitSum=15'],
+  // One digit, two digits, three digits, then a partial fourth batch.
+  [Buffer.from('1...............'+'..............24'+'....359.........'+'08'),
+    'bytes=50 digits=8 digitSum=32'],
   [Buffer.alloc(255,57),'bytes=255 digits=255 digitSum=2295'],
   [Buffer.alloc(256,57),'bytes=256 digits=256 digitSum=2304'],
   [Buffer.alloc(256,255),'bytes=256 digits=0 digitSum=0'],

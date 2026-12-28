@@ -32,3 +32,9 @@ with `UnsupportedModules`. No language feature or resource limit changes.
 
 The guarded serial fixture command is
 `node --permission --allow-fs-read=. statistics.test.js`.
+The separate PowerShell CLI fixtures use the serial runner's throwing
+admission check before every Node process. In a guarded session with that
+function defined, run
+`./examples/statistics/check-cli.ps1 -Admit { Confirm-RunelleAdmission }`.
+They cover binary input, argument counts, error order and legacy invocation,
+including a first library literally named `--input` passed as `./--input`.
