@@ -1,0 +1,8 @@
+system
+form Hero(level:Int, hp:Int, mp:Int)
+
+art power(hero:Hero)->Int {
+  return mul(hero.level, 10)
+}
+
+return power(generate Hero(25, 100, 50))

@@ -1,0 +1,3 @@
+module arithmetic
+fn twice(n:Int)->Int { return add(n,n) }
+export fn scale(n:Int)->Int { return twice(n) }

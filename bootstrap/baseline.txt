@@ -1,0 +1,57 @@
+Hash      : DCA9B563D1659A2BA42945B245E311370B972CCA36ED5566930808578A43627C
+Hash      : F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+stage1 compiler.runelle -> stage2 status=0
+stage2 compiler.runelle -> stage3 status=0
+Hash      : 410C8A6CDE82F005A508D48AA14C1FB068B2B423987CAB5C0B0A208E7402000D
+Hash      : 410C8A6CDE82F005A508D48AA14C1FB068B2B423987CAB5C0B0A208E7402000D
+Hash      : F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+Hash      : F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+cases1-stage2 compile=0 status=0 hex=2a
+cases1-stage3 compile=0 status=0 hex=2a
+cases2-stage2 compile=0 status=0 hex=2b
+cases2-stage3 compile=0 status=0 hex=2b
+cases3-stage2 compile=0 status=0 hex=41
+cases3-stage3 compile=0 status=0 hex=41
+cases4-stage2 compile=0 status=0 hex=42
+cases4-stage3 compile=0 status=0 hex=42
+cases5-stage2 compile=0 status=0 hex=000102
+cases5-stage3 compile=0 status=0 hex=000102
+cases6-stage2 compile=0 status=0 hex=0080ff0d0a1a7f
+cases6-stage3 compile=0 status=0 hex=0080ff0d0a1a7f
+cases7-stage2 compile=0 status=0 hex=
+cases7-stage3 compile=0 status=0 hex=
+cases8-stage2 compile=0 status=0 hex=052701
+cases8-stage3 compile=0 status=0 hex=052701
+cases9-stage2 compile=0 status=7 hex=2b
+cases9-stage3 compile=0 status=7 hex=2b
+cases10-stage2 compile=0 status=0 hex=0000ff
+cases10-stage3 compile=0 status=0 hex=0000ff
+cases11-stage2 compile=0 status=2 hex=41
+cases11-stage3 compile=0 status=2 hex=41
+cases12-stage2 compile=0 status=2 hex=41
+cases12-stage3 compile=0 status=2 hex=41
+cases13-stage2 compile=0 status=3 hex=41
+cases13-stage3 compile=0 status=3 hex=41
+cases14-stage2 compile=0 status=3 hex=41
+cases14-stage3 compile=0 status=3 hex=41
+cases15-stage2 compile=2 empty
+cases15-stage3 compile=2 empty
+cases16-stage2 compile=2 empty
+cases16-stage3 compile=2 empty
+cases17-stage2 compile=2 empty
+cases17-stage3 compile=2 empty
+stage2 changed.src -> changed status=0
+changed cases13.src -> mutant status=0
+Mutation exit 4 prefix 41
+strict1-stage2 compile=0 status=0 hex=0101
+strict1-stage3 compile=0 status=0 hex=0101
+strict2-stage2 compile=0 status=2 hex=41
+strict2-stage3 compile=0 status=2 hex=41
+strict3-stage2 compile=0 status=2 hex=41
+strict3-stage3 compile=0 status=2 hex=41
+strict4-stage2 compile=0 status=3 hex=41
+strict4-stage3 compile=0 status=3 hex=41
+stage2 failed.src -> io-stage2 status=0
+stage2 failed read 3 41
+stage3 failed.src -> io-stage3 status=0
+stage3 failed read 3 41

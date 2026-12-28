@@ -1,0 +1,16 @@
+fn step(s:Parse,t:Token,i:Int)->Parse {
+  return if lt(s.fault,0) { s } else {
+    if eq(t.kind,5) { fail(10,t) } else {
+      if eq(t.kind,3) { s } else {
+        if lt(0,s.fault) { number(s,t) } else { consume(s,t) }
+      }
+    }
+  }
+}
+fn literal(n:Node)->Bool {
+  return if span(n) {
+    if eq(n.kind,1) {
+      if eq(n.left,0) { eq(n.right,0) } else { false }
+    } else { false }
+  } else { false }
+}

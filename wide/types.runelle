@@ -1,0 +1,1 @@
+struct Walk(state:Parse,pending:Token,count:Int)

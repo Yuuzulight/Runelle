@@ -1,0 +1,6 @@
+program strings
+const limit:Int = 64;
+fn report(count:Int,ok:Bool)->String {
+  return "count=${count}/${limit} ok=${ok} \u{2713}"
+}
+return report(42,true)

@@ -1,0 +1,155 @@
+module json
+const MODE_STRIDE:Int = 262144;
+const KEY_BIT:Int = 131072;
+const DEPTH_CAP:Int = 65536;
+const MAX_DEPTH:Int = 16;
+const FIN_DONE:Int = 786433;
+const FIN_NZERO:Int = 3670017;
+const FIN_NINT:Int = 3932161;
+const FIN_NFRAC:Int = 4456449;
+const FIN_NEDIG:Int = 5242881;
+export fn is_ws(b:Int)->Bool {
+return if eq(b,32) {true} else {if eq(b,10) {true} else {if eq(b,13) {true} else {eq(b,9)}}}
+}
+export fn is_digit(b:Int)->Bool { return if lt(b,48) {false} else {lt(b,58)} }
+export fn is_digit19(b:Int)->Bool { return if lt(b,49) {false} else {lt(b,58)} }
+export fn is_hex(b:Int)->Bool {
+return if is_digit(b) {true} else {if lt(b,65) {false} else {if lt(b,71) {true} else {if lt(b,97) {false} else {lt(b,103)}}}}
+}
+export fn is_control(b:Int)->Bool { return if lt(b,0) {false} else {lt(b,32)} }
+export fn is_escape_char(b:Int)->Bool {
+return if eq(b,34) {true} else {if eq(b,92) {true} else {if eq(b,47) {true} else {
+if eq(b,98) {true} else {if eq(b,102) {true} else {if eq(b,110) {true} else {
+if eq(b,114) {true} else {if eq(b,116) {true} else {eq(b,117)}}}}}}}}
+}
+export fn is_delim(b:Int)->Bool {
+return if is_ws(b) {true} else {if eq(b,44) {true} else {if eq(b,93) {true} else {eq(b,125)}}}
+}
+export fn is_value_start(b:Int)->Bool {
+return if is_digit(b) {true} else {if eq(b,34) {true} else {if eq(b,123) {true} else {
+if eq(b,91) {true} else {if eq(b,45) {true} else {
+if eq(b,116) {true} else {if eq(b,102) {true} else {eq(b,110)}}}}}}}
+}
+export fn max_depth()->Int { return MAX_DEPTH }
+export fn init_state()->Int { return 1 }
+export fn is_error(state:Int)->Bool { return lt(state,0) }
+fn pack(mode:Int,rem:Int)->Int { return add(mul(mode,MODE_STRIDE),rem) }
+fn after_val(stack:Int)->Int {
+return if lt(stack,1) {-1} else {if eq(stack,1) {FIN_DONE} else {pack(2,stack)}}
+}
+fn is_obj_top(stack:Int)->Bool { return eq(sub(stack,mul(div(stack,2),2)),1) }
+fn push_arr(stack:Int)->Int { return if lt(stack,DEPTH_CAP) {pack(4,mul(stack,2))} else {-1} }
+fn push_obj(stack:Int)->Int { return if lt(stack,DEPTH_CAP) {pack(5,add(mul(stack,2),1))} else {-1} }
+fn start_val(stack:Int,b:Int)->Int {
+return if eq(b,34) {pack(1,stack)} else {if eq(b,123) {push_obj(stack)} else {
+if eq(b,91) {push_arr(stack)} else {if eq(b,45) {pack(13,stack)} else {
+if eq(b,48) {pack(14,stack)} else {if is_digit19(b) {pack(15,stack)} else {
+if eq(b,116) {pack(21,stack)} else {if eq(b,102) {pack(24,stack)} else {if eq(b,110) {pack(28,stack)} else {-1}}}}}}}}}
+}
+fn on_after_byte(stack:Int,b:Int)->Int {
+return if is_ws(b) {after_val(stack)} else {if eq(stack,1) {-1} else {
+if eq(b,44) {if is_obj_top(stack) {pack(6,stack)} else {pack(0,stack)}} else {
+if eq(b,93) {if is_obj_top(stack) {-1} else {after_val(div(stack,2))}} else {
+if eq(b,125) {if is_obj_top(stack) {after_val(div(stack,2))} else {-1}} else {-1}}}}}
+}
+fn close_str(rem:Int)->Int {
+return if eq(rem,0) {-1} else {if eq(rem,KEY_BIT) {-1} else {if lt(rem,KEY_BIT) {after_val(rem)} else {pack(7,sub(rem,KEY_BIT))}}}
+}
+fn on_esc(rem:Int,b:Int)->Int {
+return if eq(b,117) {pack(9,rem)} else {if is_escape_char(b) {pack(1,rem)} else {-1}}
+}
+fn on_uhex(mode:Int,rem:Int,b:Int)->Int {
+return if is_hex(b) {if eq(mode,12) {pack(1,rem)} else {pack(add(mode,1),rem)}} else {-1}
+}
+fn on_struct(mode:Int,state:Int,rem:Int,b:Int)->Int {
+return if eq(mode,2) {if is_ws(b) {state} else {on_after_byte(rem,b)}} else {
+if eq(mode,3) {if is_ws(b) {state} else {-1}} else {
+if eq(mode,4) {if is_ws(b) {state} else {if eq(b,93) {after_val(div(rem,2))} else {start_val(rem,b)}}} else {
+if eq(mode,5) {if is_ws(b) {state} else {if eq(b,125) {after_val(div(rem,2))} else {if eq(b,34) {pack(1,add(KEY_BIT,rem))} else {-1}}}} else {
+if eq(mode,6) {if is_ws(b) {state} else {if eq(b,34) {pack(1,add(KEY_BIT,rem))} else {-1}}} else {
+if is_ws(b) {state} else {if eq(b,58) {pack(0,rem)} else {-1}}}}}}}
+}
+fn on_num_dot_exp(stack:Int,b:Int)->Int {
+return if eq(b,46) {pack(16,stack)} else {if eq(b,101) {pack(18,stack)} else {if eq(b,69) {pack(18,stack)} else {on_after_byte(stack,b)}}}
+}
+fn on_num_hi(mode:Int,state:Int,stack:Int,b:Int)->Int {
+return if eq(mode,17) {
+if is_digit(b) {state} else {if eq(b,101) {pack(18,stack)} else {if eq(b,69) {pack(18,stack)} else {on_after_byte(stack,b)}}}
+} else {
+if eq(mode,18) {if is_digit(b) {pack(20,stack)} else {if eq(b,43) {pack(19,stack)} else {if eq(b,45) {pack(19,stack)} else {-1}}}} else {
+if eq(mode,19) {if is_digit(b) {pack(20,stack)} else {-1}} else {if is_digit(b) {state} else {on_after_byte(stack,b)}}}}
+}
+fn on_num(mode:Int,state:Int,stack:Int,b:Int)->Int {
+return if eq(mode,15) {if is_digit(b) {state} else {on_num_dot_exp(stack,b)}} else {
+if lt(mode,17) {
+if eq(mode,13) {if eq(b,48) {pack(14,stack)} else {if is_digit19(b) {pack(15,stack)} else {-1}}} else {
+if eq(mode,14) {on_num_dot_exp(stack,b)} else {if is_digit(b) {pack(17,stack)} else {-1}}}
+} else {on_num_hi(mode,state,stack,b)}}
+}
+fn on_lit(mode:Int,stack:Int,b:Int)->Int {
+return if lt(mode,24) {
+if eq(mode,21) {if eq(b,114) {pack(22,stack)} else {-1}} else {
+if eq(mode,22) {if eq(b,117) {pack(23,stack)} else {-1}} else {if eq(b,101) {after_val(stack)} else {-1}}}
+} else {
+if lt(mode,28) {
+if eq(mode,24) {if eq(b,97) {pack(25,stack)} else {-1}} else {
+if eq(mode,25) {if eq(b,108) {pack(26,stack)} else {-1}} else {
+if eq(mode,26) {if eq(b,115) {pack(27,stack)} else {-1}} else {if eq(b,101) {after_val(stack)} else {-1}}}}
+} else {
+if eq(mode,28) {if eq(b,117) {pack(29,stack)} else {-1}} else {
+if eq(mode,29) {if eq(b,108) {pack(30,stack)} else {-1}} else {if eq(b,108) {after_val(stack)} else {-1}}}}}
+}
+fn in_range(b:Int,lo:Int,hi:Int)->Bool { return if lt(b,lo) {false} else {not(lt(hi,b))} }
+fn on_str_utf8(rem:Int,b:Int)->Int {
+return if eq(rem,0) {-1} else {if eq(rem,KEY_BIT) {-1} else {
+if lt(b,194) {-1} else {
+if lt(b,224) {pack(31,rem)} else {
+if eq(b,224) {pack(34,rem)} else {
+if lt(b,237) {pack(32,rem)} else {
+if eq(b,237) {pack(35,rem)} else {
+if lt(b,240) {pack(32,rem)} else {
+if eq(b,240) {pack(36,rem)} else {
+if lt(b,244) {pack(33,rem)} else {
+if eq(b,244) {pack(37,rem)} else {-1}}}}}}}}}}}
+}
+fn on_utf8(mode:Int,rem:Int,b:Int)->Int {
+return if eq(rem,KEY_BIT) {-1} else {
+if eq(mode,31) {if in_range(b,128,191) {pack(1,rem)} else {-1}} else {
+if eq(mode,32) {if in_range(b,128,191) {pack(31,rem)} else {-1}} else {
+if eq(mode,33) {if in_range(b,128,191) {pack(32,rem)} else {-1}} else {
+if eq(mode,34) {if in_range(b,160,191) {pack(31,rem)} else {-1}} else {
+if eq(mode,35) {if in_range(b,128,159) {pack(31,rem)} else {-1}} else {
+if eq(mode,36) {if in_range(b,144,191) {pack(32,rem)} else {-1}} else {
+if in_range(b,128,143) {pack(32,rem)} else {-1}}}}}}}}
+}
+fn dispatch(mode:Int,state:Int,rem:Int,b:Int)->Int {
+return if lt(mode,8) {on_struct(mode,state,rem,b)} else {
+if lt(mode,13) {if eq(mode,8) {on_esc(rem,b)} else {on_uhex(mode,rem,b)}} else {
+if lt(mode,21) {on_num(mode,state,rem,b)} else {
+if lt(mode,31) {on_lit(mode,rem,b)} else {
+if lt(mode,38) {on_utf8(mode,rem,b)} else {-1}}}}}
+}
+fn step_valid(mode:Int,state:Int,rem:Int,b:Int)->Int {
+return if eq(rem,0) {-1} else {dispatch(mode,state,rem,b)}
+}
+fn step_split(mode:Int,state:Int,b:Int)->Int {
+return step_valid(mode,state,sub(state,mul(mode,MODE_STRIDE)),b)
+}
+export fn step_byte(state:Int,b:Int)->Int {
+return if lt(state,262144) {
+if lt(state,1) {-1} else {if lt(131071,state) {-1} else {
+if lt(b,0) {-1} else {if lt(255,b) {-1} else {if is_ws(b) {state} else {start_val(state,b)}}}}}
+} else {
+if lt(state,524288) {
+if lt(b,32) {-1} else {
+if lt(b,128) {
+if eq(b,34) {close_str(sub(state,262144))} else {
+if eq(b,92) {if eq(state,262144) {-1} else {add(state,1835008)}} else {if eq(state,262144) {-1} else {state}}}
+} else {if lt(255,b) {-1} else {on_str_utf8(sub(state,262144),b)}}}
+} else {
+if lt(b,0) {-1} else {if lt(255,b) {-1} else {step_split(div(state,MODE_STRIDE),state,b)}}}}
+}
+export fn finish_state(state:Int)->Bool {
+return if eq(state,FIN_DONE) {true} else {if eq(state,FIN_NZERO) {true} else {
+if eq(state,FIN_NINT) {true} else {if eq(state,FIN_NFRAC) {true} else {eq(state,FIN_NEDIG)}}}}
+}

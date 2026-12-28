@@ -1,0 +1,1 @@
+program fn diff(x:Int,x:Int)->Int{return sub(x,x)} return diff(50,8)

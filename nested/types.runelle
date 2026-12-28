@@ -1,0 +1,5 @@
+collection Nodes(Node,5)
+struct Parse(phase:Int,nodes:Nodes,begin:Int,fault:Int)
+struct Inst(op:Int,ty:Int,imm:Int,l:Int,r:Int,start:Int,stop:Int)
+collection Code(Inst,5)
+struct Output(code:Code,fault:Int)

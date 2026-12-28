@@ -1,0 +1,32 @@
+[
+  {
+    "source": "system form P(x:Int,y:Int) art pick(p:P)->Int{return p.x} art pass(q:P)->Int{return pick(q)} art nest(r:P)->Int{return pass(r)} return nest(generate P(-2147483648,17))",
+    "input": "",
+    "output": "",
+    "status": -2147483648
+  },
+  {
+    "source": "system form P(x:Int,y:Int) art pick(p:P)->Int{return p.x} art pass(q:P)->Int{return pick(q)} art nest(r:P)->Int{return pass(r)} return nest(generate P(2147483647,17))",
+    "input": "",
+    "output": "",
+    "status": 2147483647
+  },
+  {
+    "source": "system form P(x:Int,y:Int) art pick(p:P)->Int{return p.y} art pass(q:P)->Int{return pick(q)} art nest(r:P)->Int{return pass(r)} return nest(generate P(-1,-2147483648))",
+    "input": "",
+    "output": "",
+    "status": -2147483648
+  },
+  {
+    "source": "system form P(x:Int,y:Int) art pick(p:P)->Int{return p.y} art pass(q:P)->Int{return pick(q)} art nest(r:P)->Int{return pass(r)} return nest(generate P(-1,2147483647))",
+    "input": "",
+    "output": "",
+    "status": 2147483647
+  },
+  {
+    "source": "system form A(v:Int) form B(v:Int) form C(v:Int) form D(v:Int) form E(v:Int) form F(v:Int) form G(v:Int) form H(v:Int) form I(v:Int) form J(v:Int) form K(v:Int) form L(v:Int) form M(v:Int) form N(v:Int) form O(v:Int) form P(v:Int) form Q(v:Int) form R(v:Int) form S(v:Int) form T(v:Int) form U(v:Int) form V(v:Int) form W(v:Int) form X(v:Int) form Y(v:Int) form Z(v:Int) form Aa(v:Int) form Ab(v:Int) form Ac(v:Int) form Ad(v:Int) form Ae(v:Int) form Af(x:Int,y:Int) art use(p:Af)->Int{return sub(p.y,p.x)} return use(generate Af(8,50))",
+    "input": "",
+    "output": "",
+    "status": 42
+  }
+]

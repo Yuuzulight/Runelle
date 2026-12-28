@@ -1,0 +1,17 @@
+module decimal
+import ascii.isDigit
+import scalar.multiplyAdd
+
+export fn decodeDigit(c:Int)->Int {
+  return if isDigit(c) { sub(c,48) } else { -1 }
+}
+
+fn accumulate(prefix:Int,digit:Int,negative:Bool)->Int {
+  return if lt(digit,0) { prefix } else {
+    multiplyAdd(prefix,10,if negative { sub(0,digit) } else { digit })
+  }
+}
+
+export fn appendDecimal(prefix:Int,c:Int,negative:Bool)->Int {
+  return accumulate(prefix,decodeDigit(c),negative)
+}

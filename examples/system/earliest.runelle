@@ -1,0 +1,14 @@
+system
+form Span(start:Int,width:Int)
+trait Earlier { art before(Self,Self)->Bool }
+
+art lower(a:Int,b:Int)->Bool { return lt(a,b) }
+art startsBefore(a:Span,b:Span)->Bool { return lt(a.start,b.start) }
+grant Earlier for Int = lower;
+grant Earlier for Span = startsBefore;
+
+art earliest<T:Earlier>(a:T,b:T)->T {
+  return if Earlier.before(a,b) { a } else { b }
+}
+
+return add(earliest<Int>(30,40),earliest<Span>(generate Span(9,5),generate Span(2,12)).width)

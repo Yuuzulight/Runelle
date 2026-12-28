@@ -1,0 +1,1 @@
+system art base()->Int{return 42} art next()->Int{return add(base(),1)} art main()->Int{write(next()) return 7}

@@ -1,0 +1,1 @@
+system art main()->Int{while lt(get(0),3) { write(get(0)) put(0,add(get(0),1)) } return 0}

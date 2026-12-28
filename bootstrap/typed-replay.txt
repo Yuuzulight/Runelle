@@ -1,0 +1,250 @@
+Driver de88211304cc95ccaf226875d5a58b10b105b68a
+Parent observed exit 0
+PowerShell 5.1.26100.10248
+Prior typed stage3 from typed-build.txt
+SDK 10.0.26100.0 x64
+stage1 compiler.runelle -> stage2 status=0
+stage2 compiler.runelle -> stage3 status=0
+Tool link.exe 14.51.36246.0
+Artifact link.exe 3E173CDF4A8EA9493D26CE007DA3DBA0E053F4002FA981FB47699DB0F1DA91A3
+Artifact kernel32.lib 341C7D56125A03B458E4D5093E4C79B33123CCFDFD610FE236937B8E6F3134BB
+Artifact pack.exe FDA3BC391F517D31F338E68DF62EFACEBEB6696099690E08C932031BF1E0A2D9
+Artifact runtime.obj 9308036006261B77D63CAC0DA5DDBB4D1976564B25A5DAC60AFDDEF509B96C69
+Artifact stage2.obj 3D1D8B70502BD850F1C1BEC90B721C9D2DD72425E1AE1F3AF310588E8D44C231
+Artifact stage3.obj 3D1D8B70502BD850F1C1BEC90B721C9D2DD72425E1AE1F3AF310588E8D44C231
+Artifact compiler.runelle C860C119B813D7C9B20438548D238D92624269D31151CEC7E47294697DCB89C3
+Artifact stage1.exe EED8B39259E073F56EE81E95DD137CBBE209A186F55E6E1682EDF540E82B214D
+Artifact stage2.bin 4C9B48E7FA99BDE213703F83B01D889164C8038161D70F337E135709E41DF10C
+Artifact stage2.exe EED8B39259E073F56EE81E95DD137CBBE209A186F55E6E1682EDF540E82B214D
+Artifact stage3.bin 4C9B48E7FA99BDE213703F83B01D889164C8038161D70F337E135709E41DF10C
+Artifact stage3.exe EED8B39259E073F56EE81E95DD137CBBE209A186F55E6E1682EDF540E82B214D
+cases1-stage2 compile=0 status=0 hex=2a
+cases1-stage3 compile=0 status=0 hex=2a
+cases2-stage2 compile=0 status=0 hex=2b
+cases2-stage3 compile=0 status=0 hex=2b
+cases3-stage2 compile=0 status=0 hex=41
+cases3-stage3 compile=0 status=0 hex=41
+cases4-stage2 compile=0 status=0 hex=42
+cases4-stage3 compile=0 status=0 hex=42
+cases5-stage2 compile=0 status=0 hex=000102
+cases5-stage3 compile=0 status=0 hex=000102
+cases6-stage2 compile=0 status=0 hex=0080ff0d0a1a7f
+cases6-stage3 compile=0 status=0 hex=0080ff0d0a1a7f
+cases7-stage2 compile=0 status=0 hex=
+cases7-stage3 compile=0 status=0 hex=
+cases8-stage2 compile=0 status=0 hex=052701
+cases8-stage3 compile=0 status=0 hex=052701
+cases9-stage2 compile=0 status=7 hex=2b
+cases9-stage3 compile=0 status=7 hex=2b
+cases10-stage2 compile=0 status=0 hex=0000ff
+cases10-stage3 compile=0 status=0 hex=0000ff
+cases11-stage2 compile=0 status=2 hex=41
+cases11-stage3 compile=0 status=2 hex=41
+cases12-stage2 compile=0 status=2 hex=41
+cases12-stage3 compile=0 status=2 hex=41
+cases13-stage2 compile=0 status=3 hex=41
+cases13-stage3 compile=0 status=3 hex=41
+cases14-stage2 compile=0 status=3 hex=41
+cases14-stage3 compile=0 status=3 hex=41
+cases15-stage2 compile=2 empty
+cases15-stage3 compile=2 empty
+cases16-stage2 compile=2 empty
+cases16-stage3 compile=2 empty
+cases17-stage2 compile=2 empty
+cases17-stage3 compile=2 empty
+stage2 changed.src -> changed status=0
+changed cases13.src -> mutant status=0
+Mutation exit 4 prefix 41
+strict1-stage2 compile=0 status=0 hex=0101
+strict1-stage3 compile=0 status=0 hex=0101
+strict2-stage2 compile=0 status=2 hex=41
+strict2-stage3 compile=0 status=2 hex=41
+strict3-stage2 compile=0 status=2 hex=41
+strict3-stage3 compile=0 status=2 hex=41
+strict4-stage2 compile=0 status=3 hex=41
+strict4-stage3 compile=0 status=3 hex=41
+stage2 failed.src -> io-stage2 status=0
+stage2 failed read 3 41
+stage3 failed.src -> io-stage3 status=0
+stage3 failed read 3 41
+params1-stage2 compile=0 status=42 hex=
+params1-stage3 compile=0 status=42 hex=
+params2-stage2 compile=0 status=-42 hex=
+params2-stage3 compile=0 status=-42 hex=
+params3-stage2 compile=0 status=42 hex=
+params3-stage3 compile=0 status=42 hex=
+params4-stage2 compile=0 status=42 hex=
+params4-stage3 compile=0 status=42 hex=
+params5-stage2 compile=0 status=42 hex=
+params5-stage3 compile=0 status=42 hex=
+params6-stage2 compile=0 status=42 hex=
+params6-stage3 compile=0 status=42 hex=
+params7-stage2 compile=2 empty
+params7-stage3 compile=2 empty
+params8-stage2 compile=2 empty
+params8-stage3 compile=2 empty
+params9-stage2 compile=2 empty
+params9-stage3 compile=2 empty
+params10-stage2 compile=2 empty
+params10-stage3 compile=2 empty
+params11-stage2 compile=2 empty
+params11-stage3 compile=2 empty
+params12-stage2 compile=2 empty
+params12-stage3 compile=2 empty
+params13-stage2 compile=2 empty
+params13-stage3 compile=2 empty
+params14-stage2 compile=2 empty
+params14-stage3 compile=2 empty
+params15-stage2 compile=2 empty
+params15-stage3 compile=2 empty
+roots1-stage2 compile=0 status=42 hex=
+roots1-stage3 compile=0 status=42 hex=
+roots2-stage2 compile=0 status=38 hex=
+roots2-stage3 compile=0 status=38 hex=
+roots3-stage2 compile=0 status=42 hex=
+roots3-stage3 compile=0 status=42 hex=
+roots4-stage2 compile=0 status=42 hex=
+roots4-stage3 compile=0 status=42 hex=
+roots5-stage2 compile=0 status=3 hex=
+roots5-stage3 compile=0 status=3 hex=
+roots6-stage2 compile=2 empty
+roots6-stage3 compile=2 empty
+roots7-stage2 compile=2 empty
+roots7-stage3 compile=2 empty
+roots8-stage2 compile=2 empty
+roots8-stage3 compile=2 empty
+roots9-stage2 compile=2 empty
+roots9-stage3 compile=2 empty
+roots10-stage2 compile=2 empty
+roots10-stage3 compile=2 empty
+roots11-stage2 compile=2 empty
+roots11-stage3 compile=2 empty
+roots12-stage2 compile=2 empty
+roots12-stage3 compile=2 empty
+roots13-stage2 compile=2 empty
+roots13-stage3 compile=2 empty
+roots14-stage2 compile=2 empty
+roots14-stage3 compile=2 empty
+overlap1 source=native/value.runelle
+overlap1-stage2 compile=0 status=42 hex=
+overlap1-stage3 compile=0 status=42 hex=
+overlap2 source=native/byte.runelle
+overlap2-stage2 compile=0 status=0 hex=2a
+overlap2-stage3 compile=0 status=0 hex=2a
+overlap3 source=native/missing.runelle
+overlap3-stage2 compile=2 empty
+overlap3-stage3 compile=2 empty
+overlap4 source=native/trailing.runelle
+overlap4-stage2 compile=2 empty
+overlap4-stage3 compile=2 empty
+overlap5 source=native/typed.runelle
+overlap5-stage2 compile=0 status=42 hex=
+overlap5-stage3 compile=0 status=42 hex=
+overlap6 source=pure/system/value.runelle
+overlap6-stage2 compile=0 status=42 hex=
+overlap6-stage3 compile=0 status=42 hex=
+overlap7 source=pure/classic/value.runelle
+overlap7-stage2 compile=2 empty
+overlap7-stage3 compile=2 empty
+overlap8 source=pure/system/typed.runelle
+overlap8-stage2 compile=0 status=42 hex=
+overlap8-stage3 compile=0 status=42 hex=
+overlap9 source=pure/classic/typed.runelle
+overlap9-stage2 compile=2 empty
+overlap9-stage3 compile=2 empty
+overlap10 source=pure/system/swapped.runelle
+overlap10-stage2 compile=0 status=-42 hex=
+overlap10-stage3 compile=0 status=-42 hex=
+overlap11 source=pure/classic/swapped.runelle
+overlap11-stage2 compile=2 empty
+overlap11-stage3 compile=2 empty
+overlap12 source=pure/system/nested.runelle
+overlap12-stage2 compile=0 status=42 hex=
+overlap12-stage3 compile=0 status=42 hex=
+overlap13 source=pure/classic/nested.runelle
+overlap13-stage2 compile=2 empty
+overlap13-stage3 compile=2 empty
+overlap14 source=pure/system/choose.runelle
+overlap14-stage2 compile=2 empty
+overlap14-stage3 compile=2 empty
+overlap15 source=pure/classic/choose.runelle
+overlap15-stage2 compile=2 empty
+overlap15-stage3 compile=2 empty
+overlap16 source=pure/system/point.runelle
+overlap16-stage2 compile=2 empty
+overlap16-stage3 compile=2 empty
+overlap17 source=pure/classic/point.runelle
+overlap17-stage2 compile=2 empty
+overlap17-stage3 compile=2 empty
+overlap18 source=pure/system/changed.runelle
+overlap18-stage2 compile=2 empty
+overlap18-stage3 compile=2 empty
+overlap19 source=pure/classic/changed.runelle
+overlap19-stage2 compile=2 empty
+overlap19-stage3 compile=2 empty
+overlap20 source=reject/system/arity.runelle
+overlap20-stage2 compile=2 empty
+overlap20-stage3 compile=2 empty
+overlap21 source=reject/classic/arity.runelle
+overlap21-stage2 compile=2 empty
+overlap21-stage3 compile=2 empty
+overlap22 source=reject/system/type.runelle
+overlap22-stage2 compile=2 empty
+overlap22-stage3 compile=2 empty
+overlap23 source=reject/classic/type.runelle
+overlap23-stage2 compile=2 empty
+overlap23-stage3 compile=2 empty
+overlap24 source=reject/system/duplicate.runelle
+overlap24-stage2 compile=2 empty
+overlap24-stage3 compile=2 empty
+overlap25 source=reject/classic/duplicate.runelle
+overlap25-stage2 compile=2 empty
+overlap25-stage3 compile=2 empty
+overlap26 source=reject/system/scope.runelle
+overlap26-stage2 compile=2 empty
+overlap26-stage3 compile=2 empty
+overlap27 source=reject/classic/scope.runelle
+overlap27-stage2 compile=2 empty
+overlap27-stage3 compile=2 empty
+overlap28 source=reject/system/result.runelle
+overlap28-stage2 compile=0 status=0 hex=
+overlap28-stage3 compile=0 status=0 hex=
+overlap29 source=reject/classic/result.runelle
+overlap29-stage2 compile=2 empty
+overlap29-stage3 compile=2 empty
+overlap30 source=reject/system/root.runelle
+overlap30-stage2 compile=2 empty
+overlap30-stage3 compile=2 empty
+overlap31 source=reject/classic/root.runelle
+overlap31-stage2 compile=2 empty
+overlap31-stage3 compile=2 empty
+overlap32 source=reject/system/field.runelle
+overlap32-stage2 compile=2 empty
+overlap32-stage3 compile=2 empty
+overlap33 source=reject/classic/field.runelle
+overlap33-stage2 compile=2 empty
+overlap33-stage3 compile=2 empty
+overlap34 source=reject/system/constructor.runelle
+overlap34-stage2 compile=2 empty
+overlap34-stage3 compile=2 empty
+overlap35 source=reject/classic/constructor.runelle
+overlap35-stage2 compile=2 empty
+overlap35-stage3 compile=2 empty
+overlap36 source=extension/system/local.runelle
+overlap36-stage2 compile=2 empty
+overlap36-stage3 compile=2 empty
+overlap37 source=extension/classic/local.runelle
+overlap37-stage2 compile=2 empty
+overlap37-stage3 compile=2 empty
+overlap38 source=extension/system/before.runelle
+overlap38-stage2 compile=2 empty
+overlap38-stage3 compile=2 empty
+overlap39 source=extension/classic/before.runelle
+overlap39-stage2 compile=2 empty
+overlap39-stage3 compile=2 empty
+Artifact changed.src EC67C70D2BAD9F8E08541077AD6206CCE1D6DB475FD46A9AFF2B53FCA3DC54A3
+Artifact changed.bin FA858A279BF36DE18312D6D649BB7BD819C08792A6F70E5469103917A0EB7F20
+Artifact changed.exe 0137C8F71F78ECE5FE2E04A540D9CC28338B640DFEBA312619DE2FA20BCDBA71
+Artifact mutant.bin 6CC30F96F4724708930ECBCF07C9A561D9B58FB4AAA14F06966323EBD38BB098
+Artifact mutant.exe CF537D0908FB9C5E0D4F6E96EE2D9E9D607B221843255BEE6BBE0A995C1864DA
+Complete full replay

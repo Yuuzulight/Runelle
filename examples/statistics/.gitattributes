@@ -1,0 +1,2 @@
+# Raw byte-count fixture. Preserve the committed LF on every checkout.
+/sample.txt -text

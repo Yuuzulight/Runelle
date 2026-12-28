@@ -1,0 +1,138 @@
+module math
+struct Pair(a:Int,b:Int)
+struct PowCheckedState(acc:Int,base:Int)
+struct PowState(acc:Int,base:Int,exp:Int)
+struct SqrtState(low:Int,high:Int,target:Int)
+
+fn trapStep(x:Int,i:Int)->Int { return x }
+fn trapLimit()->Int { return repeat(-1,0,trapStep) }
+fn trapOverflow()->Int { return mul(2147483647,2) }
+export fn is_valid_range(lo:Int,hi:Int)->Bool { return not(lt(hi,lo)) }
+export fn min_int(a:Int,b:Int)->Int { return if lt(a,b) { a } else { b } }
+export fn max_int(a:Int,b:Int)->Int { return if lt(a,b) { b } else { a } }
+export fn abs_checked(x:Int)->Int { return if lt(x,0) { sub(0,x) } else { x } }
+export fn sign_int(x:Int)->Int {
+  return if lt(x,0) { -1 } else { if lt(0,x) { 1 } else { 0 } }
+}
+export fn clamp_int(x:Int,lo:Int,hi:Int)->Int {
+  return if lt(hi,lo) { trapLimit() } else {
+    if lt(x,lo) { lo } else { if lt(hi,x) { hi } else { x } }
+  }
+}
+export fn rem_int(a:Int,b:Int)->Int { return sub(a,mul(div(a,b),b)) }
+fn gcdCheckedStep(p:Pair,i:Int)->Pair {
+  return if eq(p.b,0) { p } else { Pair(p.b,rem_int(p.a,p.b)) }
+}
+export fn gcd_int(a:Int,b:Int)->Int {
+  return repeat(47,Pair(abs_checked(a),abs_checked(b)),gcdCheckedStep).a
+}
+fn powCheckedStep(s:PowCheckedState,i:Int)->PowCheckedState {
+  return PowCheckedState(mul(s.acc,s.base),s.base)
+}
+export fn pow_checked(base:Int,exp:Int)->Int {
+  return if lt(exp,0) { trapLimit() } else {
+    if eq(exp,0) { 1 } else {
+      if eq(base,0) { 0 } else {
+        if eq(base,1) { 1 } else {
+          if eq(base,-1) { if eq(rem_int(exp,2),0) { 1 } else { -1 } } else {
+            if lt(31,exp) { trapOverflow() } else {
+              repeat(exp,PowCheckedState(1,base),powCheckedStep).acc
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+export fn min(a:Int,b:Int)->Int { return if lt(a,b) { a } else { b } }
+export fn max(a:Int,b:Int)->Int { return if lt(a,b) { b } else { a } }
+export fn abs(x:Int)->Int { return if lt(x,0) { sub(0,x) } else { x } }
+fn negAbs(x:Int)->Int { return if lt(x,0) { x } else { sub(0,x) } }
+export fn clamp(x:Int,low:Int,high:Int)->Int {
+  return if lt(high,low) { div(1,0) } else {
+    if lt(x,low) { low } else { if lt(high,x) { high } else { x } }
+  }
+}
+export fn rem(a:Int,b:Int)->Int {
+  return if eq(b,-1) { 0 } else { sub(a,mul(div(a,b),b)) }
+}
+fn gcdStep(s:Pair,i:Int)->Pair {
+  return if eq(s.b,0) { s } else { Pair(s.b,rem(s.a,s.b)) }
+}
+export fn gcd(a:Int,b:Int)->Int {
+  return sub(0,repeat(48,Pair(negAbs(a),negAbs(b)),gcdStep).a)
+}
+export fn lcm(a:Int,b:Int)->Int {
+  return if eq(a,0) { 0 } else {
+    if eq(b,0) { 0 } else { mul(div(abs(a),gcd(a,b)),abs(b)) }
+  }
+}
+fn isOdd(n:Int)->Bool { return not(eq(rem(n,2),0)) }
+fn powStep(s:PowState,i:Int)->PowState {
+  return if eq(s.exp,0) { s } else {
+    if isOdd(s.exp) {
+      if eq(s.exp,1) { PowState(mul(s.acc,s.base),s.base,0) }
+      else { PowState(mul(s.acc,s.base),mul(s.base,s.base),div(s.exp,2)) }
+    } else {
+      PowState(s.acc,mul(s.base,s.base),div(s.exp,2))
+    }
+  }
+}
+export fn pow(base:Int,exp:Int)->Int {
+  return if lt(exp,0) { div(1,0) } else {
+    if eq(exp,0) { 1 } else {
+      if eq(base,0) { 0 } else {
+        if eq(base,1) { 1 } else {
+          if eq(base,-1) { if isOdd(exp) { -1 } else { 1 } }
+          else { repeat(32,PowState(1,base,exp),powStep).acc }
+        }
+      }
+    }
+  }
+}
+fn sqrtStep(s:SqrtState,i:Int)->SqrtState {
+  return if lt(s.high,s.low) { s } else {
+    if lt(s.target,mul(add(s.low,div(sub(s.high,s.low),2)),add(s.low,div(sub(s.high,s.low),2)))) {
+      SqrtState(s.low,sub(add(s.low,div(sub(s.high,s.low),2)),1),s.target)
+    } else {
+      SqrtState(add(add(s.low,div(sub(s.high,s.low),2)),1),s.high,s.target)
+    }
+  }
+}
+export fn isqrt(n:Int)->Int {
+  return if lt(n,0) { div(1,0) } else {
+    if lt(n,2) { n } else { repeat(18,SqrtState(1,min(n,46340),n),sqrtStep).high }
+  }
+}
+fn scaleFactor(scale:Int)->Int {
+  return if lt(scale,0) { trapLimit() } else {
+    if lt(9,scale) { trapLimit() } else {
+      if eq(scale,0) { 1 } else {
+        if eq(scale,1) { 10 } else {
+          if eq(scale,2) { 100 } else {
+            if eq(scale,3) { 1000 } else {
+              if eq(scale,4) { 10000 } else {
+                if eq(scale,5) { 100000 } else {
+                  if eq(scale,6) { 1000000 } else {
+                    if eq(scale,7) { 10000000 } else {
+                      if eq(scale,8) { 100000000 } else { 1000000000 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+export fn fixedAdd(a:Int,b:Int)->Int { return add(a,b) }
+export fn fixedSub(a:Int,b:Int)->Int { return sub(a,b) }
+export fn fixedMul(a:Int,b:Int,scale:Int)->Int {
+  return div(mul(a,b),scaleFactor(scale))
+}
+export fn fixedDiv(a:Int,b:Int,scale:Int)->Int {
+  return div(mul(a,scaleFactor(scale)),b)
+}

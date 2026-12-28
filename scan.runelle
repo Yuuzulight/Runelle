@@ -1,0 +1,21 @@
+program input Bytes
+struct Span(start:Int,width:Int)
+enum Token(Empty,Digits:Span,Other:Span)
+fn digit(n:Int)->Bool {
+  return if lt(n,48) { false } else { lt(n,58) }
+}
+fn scan(s:Span,i:Int)->Span {
+  return if eq(s.width,i) {
+    if digit(byte(input(),i)) { Span(s.start,add(s.width,1)) } else { s }
+  } else { s }
+}
+fn classify(s:Span)->Token {
+  return if eq(length(input()),0) { Token.Empty() } else {
+    if eq(s.width,0) { Token.Other(Span(0,1)) } else { Token.Digits(s) }
+  }
+}
+return match(classify(repeat(length(input()),Span(0,0),scan))) {
+  Empty() -> 0,
+  Digits(span) -> span.width,
+  Other(span) -> sub(0,span.width)
+}

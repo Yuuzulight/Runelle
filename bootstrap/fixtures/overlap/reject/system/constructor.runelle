@@ -1,0 +1,1 @@
+system form Point(x:Int) return generate Point(true).x

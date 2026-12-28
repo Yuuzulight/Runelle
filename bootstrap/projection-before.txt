@@ -1,0 +1,12 @@
+Before patch, compiler from depth-build.txt
+Compiler SHA256 FEEFE57F1F06E9905FDD05859E5040D93FA8A31C7DD8C9B402A21264B09422E9
+stage2-1 compile=2 bytes=0 system form P(x:Int) art f(bind:P)->Int{bind.x return bind.x} return f(generate P(42))
+stage2-2 compile=0 bytes=54 system form P(x:Int) art f(p:P)->Int{p.x return p.x} return f(generate P(42))
+stage2-2 runtime=42 empty
+stage2-3 compile=2 bytes=0 system form P(x:Int) art f(bind:P)->Int{bind.y return bind.x} return f(generate P(42))
+stage2-4 compile=2 bytes=0 system form P(x:Int) art f(p:P)->Int{p.y return p.x} return f(generate P(42))
+stage3-1 compile=2 bytes=0 system form P(x:Int) art f(bind:P)->Int{bind.x return bind.x} return f(generate P(42))
+stage3-2 compile=0 bytes=54 system form P(x:Int) art f(p:P)->Int{p.x return p.x} return f(generate P(42))
+stage3-2 runtime=42 empty
+stage3-3 compile=2 bytes=0 system form P(x:Int) art f(bind:P)->Int{bind.y return bind.x} return f(generate P(42))
+stage3-4 compile=2 bytes=0 system form P(x:Int) art f(p:P)->Int{p.y return p.x} return f(generate P(42))

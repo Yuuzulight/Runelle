@@ -1,0 +1,1 @@
+system art main()->Int{write(65) sub(sub(sub(0,2147483647),1),1) return write(66)}

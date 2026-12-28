@@ -1,0 +1,1 @@
+system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(50,8)}

@@ -1,0 +1,6 @@
+program strings
+fn label(i:Int)->String { return "item #${i}" }
+fn choose(ok:Bool,yes:String,no:String)->String {
+  return if ok { yes } else { no }
+}
+return choose(true,label(7),"missing")

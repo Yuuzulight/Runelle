@@ -1,0 +1,8 @@
+program
+trait Prefer { fn wins(Self,Self)->Bool }
+fn enabled(a:Bool,b:Bool)->Bool { return a }
+impl Prefer for Bool = enabled;
+fn preferred<T:Prefer>(a:T,b:T)->T {
+  return if Prefer.wins(a,b) { a } else { b }
+}
+return preferred<Bool>(false,true)

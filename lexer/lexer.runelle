@@ -1,0 +1,103 @@
+program input Bytes
+struct Token(kind:Int,start:Int,stop:Int)
+collection Tokens(Token,9)
+struct Page(items:Tokens,cursor:Int)
+
+fn digit(c:Int)->Bool {
+  return if lt(c,48) { false } else { lt(c,58) }
+}
+fn letter(c:Int)->Bool {
+  return if lt(c,91) {
+    if lt(c,65) { false } else { true }
+  } else {
+    if lt(c,97) { false } else { lt(c,123) }
+  }
+}
+fn word(c:Int)->Bool {
+  return if lt(c,91) {
+    if lt(c,65) { digit(c) } else { true }
+  } else {
+    if lt(c,97) { eq(c,95) } else { lt(c,123) }
+  }
+}
+fn space(c:Int)->Bool {
+  return if eq(c,32) { true } else {
+    if eq(c,13) { true } else {
+      if eq(c,10) { true } else { eq(c,9) }
+    }
+  }
+}
+
+fn words(p:Int,i:Int)->Int {
+  return if eq(p,i) {
+    if word(byte(input(),i)) { add(i,1) } else { p }
+  } else { p }
+}
+fn digits(p:Int,i:Int)->Int {
+  return if eq(p,i) {
+    if digit(byte(input(),i)) { add(i,1) } else { p }
+  } else { p }
+}
+fn suffix(p:Int,i:Int)->Int {
+  return if eq(p,i) {
+    if letter(byte(input(),i)) { add(i,1) } else { p }
+  } else { p }
+}
+fn spaces(p:Int,i:Int)->Int {
+  return if eq(p,i) {
+    if space(byte(input(),i)) { add(i,1) } else { p }
+  } else { p }
+}
+
+fn punctuation(c:Int,q:Int)->Int {
+  return if eq(c,45) {
+    if lt(q,length(input())) {
+      if eq(byte(input(),q),62) { add(q,1) } else { q }
+    } else { q }
+  } else { q }
+}
+fn classify(p:Int,c:Int,n:Int)->Token {
+  return if digit(c) {
+    Token(2,p,repeat(n,repeat(n,p,digits),suffix))
+  } else {
+    if word(c) { Token(1,p,repeat(n,p,words)) } else {
+      if space(c) { Token(3,p,repeat(n,p,spaces)) } else {
+        if if lt(c,32) { true } else { not(lt(c,127)) } {
+          Token(5,p,add(p,1))
+        } else { Token(4,p,punctuation(c,add(p,1))) }
+      }
+    }
+  }
+}
+fn next(p:Int)->Token {
+  return if eq(p,length(input())) { Token(0,p,p) } else {
+    classify(p,byte(input(),p),length(input()))
+  }
+}
+fn advance(t:Token)->Token { return next(t.stop) }
+fn pack(t:Token)->Int {
+  return add(mul(add(mul(t.kind,257),t.start),257),t.stop)
+}
+fn append(page:Page,t:Token)->Page {
+  return Page(page.items.push(t),t.stop)
+}
+fn collect(page:Page,i:Int)->Page {
+  return if eq(page.cursor,length(input())) { page } else {
+    append(page,next(page.cursor))
+  }
+}
+fn finish(page:Page)->Page {
+  return if eq(page.cursor,length(input())) {
+    append(page,next(page.cursor))
+  } else { page }
+}
+fn budget(n:Int)->Int {
+  return if lt(n,49) { 8 } else { if lt(n,101) { 3 } else { 1 } }
+}
+fn scan(p:Int)->Page {
+  return finish(repeat(budget(length(input())),Page(Tokens(),p),collect))
+}
+fn resume(page:Page)->Int {
+  return if eq(page.cursor,length(input())) { 0 } else { page.cursor }
+}
+return resume(scan(0))

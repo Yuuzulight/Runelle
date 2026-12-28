@@ -1,0 +1,8 @@
+program
+const stride:Int = mul(words,4);
+const words:Int = 8;
+const aligned:Bool = eq(stride,32);
+fn offset(index:Int)->Int {
+  return if aligned { mul(index,stride) } else { 0 }
+}
+return offset(3)

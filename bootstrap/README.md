@@ -1,0 +1,391 @@
+# Runelle native bootstrap profile
+
+The complete compiler in compiler.runelle compiles itself and pack.runelle.
+This separate Windows x64 profile leaves the existing pure interpreter,
+wide frontend and sandbox limits unchanged. Only run trusted programs.
+Loops are unlimited by default. Newly emitted blobs bound active art calls.
+
+## Optional loop iteration budget
+
+    system limit 2 art main()->Int { while read() { write(65) } return 42 }
+
+For input hex 010100 this should write 4141 and return 42. With limit 1
+it should write 41 and exit 6. Use a single whitespace-delimited limit
+and unsigned decimal count (0 through 2147483647) immediately after system
+or program. This is a bootstrap extension. Omitting it leaves the normal
+entry and loop instructions unchanged, including for compiler and packer.
+
+Each true while condition spends one unit before any body instruction.
+False conditions cost nothing. All loops in the generated process share
+one count, including loops in conditions, nested calls and recursion.
+Returns never refund iterations. A condition fault takes precedence over
+exhaustion. An exhausted loop aborts before body effects or faults.
+Status 6 can also be returned explicitly, so check output and phase.
+This differs from interpreter fuel. Calls, straight-line work, condition
+evaluation itself and blocking I/O have no iteration cost. Keep external
+timeouts and the independent depth guard.
+
+The compiler uses cell
+18 for opt-in and 19 for the entry jump displacement position. The optional
+six-byte mov R13D,imm32 moves that position from 7 to 13. Both root paths
+patch relative to the end of the displacement. After the false jump, a
+while emits dec R13D and jns over nine bytes of abort(6). Zero decrements
+to -1 and aborts immediately. The signed maximum cannot wrap on this path.
+Keep the back edge targeting condition evaluation. Only returning services
+spill and restore R13 alongside R14. Generated calls share R13 directly.
+No guest cell, runtime change or packer change is needed. Keep normal
+self-build sources without a directive. Replay fixtures/loops.json with
+both stages alongside depth and frames.
+
+## Depth limits
+
+The parser shares 128 saved entries across blocks and expressions.
+A builtin saves one name, an art with pending arguments saves three
+entries, and control flow also saves branch locations. Every recursive
+descent holds at least one entry. Push 129 rejects with compiler status
+2 before output. A literal needs no entry.
+
+Entry initializes the private R14D counter to 512 before jumping to main or the
+root expression. Each art call after argument evaluation decrements it.
+JNS skips the nine-byte abort(5) sequence on success. A normal return
+refunds one call. Returning services save and restore the counter on
+the caller stack. No cell, parameter offset or RBP slot is reserved.
+The initial jump costs no call. Attempt 513 exits with runtime status 5
+and preserves prior output. Older blobs and the JS seed emission are
+unchanged.
+
+Each pending binary operand costs one saved parser entry. An unfinished
+outer art call can hold three earlier arguments against three entries.
+Allow one extra push for the final argument of the innermost call.
+That gives at most 129 pending pushes. Adding four incoming arguments,
+saved RBP, return address, up to 16 scoped local slots and two slots
+for service spill and call (three with limit) fits within 160 eight-byte slots per frame.
+513 activations use at most 641.25 KiB of generated stack under the
+usual 1 MiB reserve, excluding host and Windows service internals.
+This is a logical depth check, not an OS stack probe. See fixtures/depth.json
+for parser boundaries, sibling reuse, typed recursion and zero-arity recursion.
+
+### Service and stack checks
+
+The verifier runs check-r14.ps1 on stage2.bin and stage3.bin before
+the build-only exit. It also accepts a native rebuild directory directly
+via -Directory. Each R14 service line identifies a stage, SHA256, service, exact
+bytes, count and hexadecimal call offsets from blob start. Replay retains
+these lines in status.log. Require all four services in each stage.
+
+The checker walks the emitted x64 subset from offset zero, skipping
+immediate and displacement fields. Returning service calls must decode
+as push R14, call [R15+offset], pop R14. Direct transfers must land on
+decoded boundaries outside the interior of each triplet. Abort at offset
+32 never returns and can appear with or without the wrapper. Unknown or
+truncated instructions fail closed. This checks static layout only.
+It does not establish reachability or behavior of the service itself.
+
+The two pressure.json cases keep 16 locals, three pending arguments of
+last and 108 left operands live across each recursive four-argument dive.
+The deepest successful call writes 2a and returns 42 at 512 active calls.
+During unwind last runs after its recursive argument returns. Attempt
+513 should exit 5 before output. These are replay expectations. The
+logical limit assumes sufficient committed or growable host stack.
+Neither fixture measures high-water usage or covers a smaller thread
+reserve, Windows API stack consumption or preexisting host frames.
+
+## Classic entry and comparison results
+
+Choose system with art or program with fn. Header selection uses cell 17.
+Only system units support form declarations and bind statements.
+Classic structs and let remain unsupported. See fixtures/RESULTS.md for
+the distinction between comparison results and Int. Comparisons can be
+returned as process status or consumed by statement conditions. Native
+main programs retain numeric builtin conversions for compiler compatibility.
+Direct-return units reject such conversions, even in earlier helpers.
+Int locals, ordinary Int helper results and argument slots require Int.
+No explicit Bool annotations, Bool literals or expression if are supported.
+
+## Typed calls and entry points
+
+The integrated grammar accepts zero to four named Int or form parameters per art.
+Choose exactly one entry, either a zero-argument main or a final top-level
+return expression after declarations. Both return EAX as the process
+status without printing. A declaration ends its parameter scope before
+the next art or the root. The main name cannot take arguments. For example
+
+    system
+    art diff(x:Int,y:Int)->Int { return sub(x,y) }
+    return diff(50,diff(10,2))
+
+This returned 42. Switching to diff(diff(50,10),2) returned 38.
+Use fixtures/PARAMS.md for the frame contract. The compiler source itself
+uses only PR 38 syntax. The old seed is for bootstrapping trusted sources
+written in that earlier grammar. The packer and runtime are unchanged.
+
+## Immutable Int locals
+
+    system art twice(x:Int)->Int { bind y = add(x,x) return y } return twice(21)
+
+The host job spelling bind name = ... inspires this bootstrap extension.
+Pure Int initializers inside art bodies and control blocks are new here.
+Use no semicolon, annotation or reassignment. Top-level bind and classic let
+are outside the grammar. Calls retain their own namespace, including bind().
+Bare values resolve from live locals then parameters. A new name must be
+distinct from all live values and is installed only after its initializer.
+Evaluation is eager, once per execution in source order, even for unused
+bindings. Sibling blocks may reuse names. A loop starts fresh each iteration.
+
+The limit is 16 live locals across enclosing blocks. Each push reserves eight
+bytes. Loads use signed disp8 at RBP-8 through RBP-128. Zero-argument arts
+save RBP and establish a frame on the first live binding. Each scope drops
+its slots into RCX before the branch join, loop back edge or function finish,
+preserving EAX. The last slot also releases a lazy frame. Parameter frames
+remain until finish. The final expression can still see the art's bindings.
+
+Cells 40..42 hold live count, lookup index and result. Cell 44 replays a
+statement-leading bind call or field access after lookahead. Cells 3700..3715 hold names and
+3800..3928 store entry counts indexed by saved parser depth. Every recursive
+body has at least one pending jump, so its mark is distinct from its parent.
+The compiler itself stays in the earlier grammar. The 20 locals.json cases
+cover scope, order, cleanup and the 16-slot boundary.
+
+## Single and paired Int fields
+
+    system form Point(x:Int)
+    art twice(p:Point)->Int { bind y=p.x return add(y,y) }
+    return twice(generate Point(21))
+
+Declare up to 32 nominal forms with one or two distinct Int fields.
+Both layouts occupy one eight-byte argument slot. A single field uses
+EAX. A pair packs the first Int32 into the low half and the second into
+the high half of RAX. Parameter forwarding loads the full 64-bit slot.
+Projection selects the low half through EAX or shifts the high half down
+32 bits. Both yield the original signed Int32 bit pattern. Constructor
+arguments run left to right even if only one field is selected. Only Int
+values may initialize locals. Form results and nested field types remain
+unsupported. See fixtures/FORMS.md for signature and cell assignments.
+
+## Emitter transition
+
+PR 41 emits unguarded code. When using that prior, -TransitionEmitter
+first compiles the new source with the old emitter and records its distinct
+raw, COFF and executable hashes. This transition compiler emits guarded
+stage 2. Stage 2 emits guarded stage 3. Compare only these last two for
+equality. With a prior already using the guarded emitter, omit the switch.
+Older unguarded executables remain unchanged. See depth.json and frames.json
+in fixtures for independent parser nesting and run-time call boundaries.
+
+## Normal rebuild
+
+Start from a trusted native compiler, packer, fixed runtime.obj and x64
+MSVC linker and SDK import library. Verify hashes against loop-build.txt
+for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
+Use Windows PowerShell from the repository root with absolute paths.
+Set $prior, $packer, $runtime, $link and $lib to those five files.
+
+    ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
+
+Start with the verified PR 45 native tools. Use separate fresh directories
+for rebuild and replay. Omit seed.js and runtime assembly from the input
+copies. After both compiler and packer stage comparisons pass, use the
+new stage3.exe and pack3.exe for verification. Require the original 22
+outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
+14 direct-root cases and all 39 overlap rows per stage. The historical
+hashes below identify prior tools only. Capture new hashes and the parent
+exit separately. See loop-build.txt and loop-partial.txt for the incomplete replay.
+
+Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
+with the new tools. It compares SHA256 separately for raw code, objects
+and linked executables. Every compilation reads source bytes from stdin
+and writes raw position-independent x64 on stdout. The packer converts
+those bytes to COFF. Only successful outputs advance. PowerShell drives
+processes and checks files. No JS, Rust, C compiler or assembler runs here.
+The native rebuild needs only guard.ps1, rebuild.ps1 and both Runelle
+sources alongside the declared binaries. See PACK.md and runtime/README.md
+for the blob entry, service table and one-time tool preparation.
+
+    ./bootstrap/check-pack.ps1 -Packer "$dir/pack3.exe"
+    powershell.exe -NoProfile -File bootstrap/verify.ps1 -Prior "$dir/stage3.exe" -NativeDir $dir -Linker $link -Library $lib
+
+Require exit 0 and Complete full replay in status.log. Keep replay.log
+private as it includes machine paths. The native verifier also needs
+fixtures, verify.ps1 and check-r14.ps1. Omitting NativeDir selects the older PowerShell
+packaging and assembly route. Omitting Prior as well runs the initial
+trusted-source JS seed compiler. The seed performs direct emission and
+assumes well-formed compiler input. It is unsuitable for validation.
+Always discard failed output. The drivers retain fresh private workspaces.
+
+## Language and implementation
+
+    system
+    art twice()->Int { return mul(get(0),2) }
+    art main()->Int { put(0,21) return write(twice()) }
+
+This writes byte 42. Declare arts before use. Self calls are possible. Bodies contain expression
+statements, while condition { statements }, and if condition { statements }
+else { statements }, then one final return expression. No semicolons.
+Conditions use nonzero Int. Names use one to six lowercase ASCII letters.
+Calls evaluate left to right. Signed decimal literals, checked add/sub/mul,
+eq/lt returning 0 or 1, band and logical shr (low five count bits) operate
+on Int32. read returns -1 at EOF. write accepts 0..255. get and put access
+zero-initialized indexed cells. Writes return zero. abort exits immediately.
+
+Compiler cells 0..16 hold scanner and emission state, 100..227 a bounded
+parse stack, 300..1323 and 1400..2423 name and code tables, 4096 onward
+buffered code. Names encode letters 1..26 base 32 plus 256. Token 0
+starts a decimal, 255 means Int and -1 means EOF. Source is capped at
+65536 bytes, with 1024 declarations and 128 saved parser entries. The
+compiler patches relative jumps and calls and emits only after full parse.
+Syntax failure exits 2 with empty output. Generated bounds failures exit 2,
+checked overflow and I/O failure exit 3. Interpret statuses by phase.
+
+This is self-hosting for this compiler profile. Full language work includes locals, distinct Bool checking, aggregate
+types, modules, precise diagnostics and a bounded execution model. The
+native profile uses direct code generation without the scalar IR verifier.
+
+## Completed traced loop replay
+
+See loop-replay.txt for staged byte hashes and selected results. The compiler,
+packer, decoder and case inputs are from 0bf59e54. Local driver dc182e0
+instrumented guard, rebuild and verify with phase timing and aggregate CPU
+deltas at existing checks. Those scripts stayed local. This run establishes
+coverage with tracing enabled. Timing and CPU load can differ without it.
+
+Three earlier attempts stopped at CPU readings of 100%, 99% and 91% before
+overlap1, params5 and combined9 respectively. Their cause remains unknown.
+Before the fresh launch the operator corrected the hash lookup to use the
+previous stage output instead of its predecessor and supplied explicit
+Select-String path arguments. Neither error started a build. The fresh run
+used the stage and pack executable hashes in loop-build.txt as prior tools.
+Peak sampled load was 61%. No thresholds changed or cases resumed.
+
+Both stages completed 264 manifest cases each, including 25 loop and 39
+overlap cases, plus the failed read. All four dialect pairs matched on
+both stages. All 16 inert controls were rejected. The mutant exited 4
+after byte 41. Compiler and packer raw, COFF and PE pairs matched.
+
+## Partial loop evidence at 045d05b
+
+The seed-free build and inert controls exited 0. Compiler and packer
+matched raw, COFF and PE pairs. The verifier exited 1 when the CPU guard
+reported 100 percent before overlap. Each stage completed 225 manifest
+rows and the failed-read case, including all 25 loop fixtures. Loop 12
+decoded both tick sites and all four R13/R14 service wrappers. Mutation
+returned 4 after byte 41. The 39 overlap rows and dialect comparisons
+were outstanding at that stop. See the separate completed replay above.
+
+## Historical paired field evidence at 426d96d
+
+Both parents exited 0. Compiler and packer outputs matched across stages
+for raw, COFF and PE. Each stage passed 240 cases. Forms row 23 changed
+from compile rejection to status 0. Rows 30..48 cover paired layouts,
+including the left and right faults in rows 36 and 37 (only 36 wrote 41).
+Halves rows 1..4 returned MIN, MAX, MIN, MAX through nested forwarding.
+Row 5 selected the 32nd nominal type and returned 42. Pressure, mutation
+and register checks remained active. See paired-build.txt and paired-replay.txt.
+
+## Historical R14 and pressure evidence at 99039cd
+
+Both stages passed 216 cases. Each decoded 7608 instruction groups with
+1500 valid direct targets. The returning service counts were read 1,
+write 1, get 127 and put 229. Pressure cases returned 42 with byte 2a
+and 5 with empty output. Compiler and packer raw, COFF and PE pairs
+matched. The mutation exited 4 after byte 41. All three parent exits were 0.
+
+    ./bootstrap/check-r14-controls.ps1 -Directory $dir
+
+Run the controls on the rebuild output. They first check the originals
+in a fresh copy, then alter only inert copies and require eight specific
+rejections per stage. See r14-controls.txt, r14-build.txt and r14-replay.txt.
+
+## Historical statement projection replay
+
+Before the fix, both guarded stages rejected a statement beginning with
+bind.x while the identical p.x case returned 42. See projection-before.txt.
+Cell 44 now replays the consumed name before either a call or a dot.
+In forms.json rows 3 and 4 both returned 42. Rows 5 and 6 both rejected
+unknown fields with empty compiler output. Row 28 combined a projection,
+a call named bind and a declaration, wrote byte 41 and returned 42.
+Row 29 rejected a projection on an Int local.
+
+At 0cefb85 the build and separate replay exited 0. Each stage passed
+214 expectations. Raw code, COFF and PE matched across both compiler
+and packer generations. The mutation still returned 4 after byte 41.
+See projection-build.txt and projection-replay.txt.
+
+## Historical guarded stage evidence
+
+At a0d1cc2 the build and separate replay exited 0. The compiler and
+packer matched guarded raw, COFF and PE pairs. Both stages met 208 cases,
+including all 198 earlier cases and the mutation check alongside them.
+Parser depth 128 succeeded and 129 rejected before emission. Two sibling
+512-call chains returned 84 together. Attempt 513 exited 5, including with
+locals, typed arguments and service calls. The 4096 shallow calls returned
+42. Both compiler blobs contained push R14 and pop R14 around each of
+read, write, get and put. See depth-build.txt and depth-replay.txt.
+
+## Historical classic and comparison evidence
+
+At 8f6a6c6 both parent exits were 0. Each stage met 198 expectations
+including 156 earlier rows, 19 comparison cases, 18 classic cases and
+five header and initializer guards. Combined row 5 changed from status
+1 to rejection with no blob. Both overlap result rows rejected, including
+system row 28 which previously returned 0. Four classic rows newly
+succeeded. Their value, typed, swapped and nested artifacts matched
+system raw bytes, COFF and PE on both stages. No other prior expectation
+changed. The compiler and packer matched across stages and the overflow
+mutation returned 4 after byte 41. The historical manifests stay intact.
+
+## Historical forms and bindings evidence
+
+The build at a4e156a and replay at 40e2d0d both exited 0. The compiler
+and packer matched across stages for raw code, COFF and PE. Both stages
+met 156 expectations each, the previous 90 plus 23 forms, 20 locals and
+23 combined. Three overlap rejections became successes, system Point
+42, changed Point 40 and system local 42. The requested Point program
+is combined row 1. Row 5 still returned 1 and overlap row 28 returned 0
+despite both returning a comparison from an Int helper. These are known
+divergences. The overflow mutation returned 4 after byte 41.
+
+## Historical typed native evidence at de882113
+
+Both parent processes observed exit 0. Fresh input directories contained
+the driver scripts, fixtures and Runelle sources without the seed or runtime
+assembly. The first build used the PR 38 stage3 compiler. Its output became
+the prior compiler for a separate full replay. The recorded hashes cover
+the fixed runtime object, packer, SDK import library, linker and compiler.
+Both builds matched raw, COFF and PE stage pairs on this Windows toolchain.
+
+Each replay stage met 90 profile expectations, including 22 original
+cases, 15 parameter cases, 14 direct cases and 39 overlap rows. Changing
+the compiler overflow status produced exit 4 after output byte 41.
+
+Of the 39 rows, seven supported programs produced the expected values or
+bytes, including swapped subtraction at -42. Fourteen unsupported inputs
+were rejected (all pure/classic, system choose, point and changed, and
+all four extension rows). Another 17 rejected inputs were the two malformed
+native programs and 15 reject rows. Some fail at unsupported syntax before
+the underlying semantic error. The remaining row, reject/system/result,
+compiled and returned 0 on both stages. This is the known Int comparison
+divergence from the pure language. No unexpected profile outcomes occurred.
+Comparison to PR 37 uses the independent matrix, without rerunning PR 37.
+
+## Historical PR 38 evidence only
+
+Initial seed Node 22.23.4, ml64 and link 14.51.36246.0, x64 SDK 10.0.26100.0.
+The first working-tree compiler and seed used mixed line endings, SHA256
+F53F17BB12FB68BDE02A872251836CF339BEE0877E094AA67941B227DB81BB94 and
+57DA677DF9DFBE35D9D9837E686863BFEB532B3E63B15D0A469E56A509A7D8C6.
+The committed sources use LF. baseline.txt records the later 211bb8b
+seed-free replay using the original native compiler and assembly route.
+Hash order is compiler source, prior PE, two raw stages, two packaged stages.
+Historical logs do not establish parent exit status.
+
+The isolated native rebuild used the fixed runtime object assembled from
+runtime/runtime.asm and the Runelle packer bootstrapped via package.ps1.
+Compiler and packer stage pairs matched separately (native-build.txt).
+Pack inputs of 0, 1, 1048572 and 1048573 bytes returned 4, 0, 0 and 5.
+Successful objects matched independent header, payload and symbol checks.
+Failures emitted zero bytes. The fresh native-replay.txt records a separate
+parent-observed run without seed or runtime assembly sources in its input
+directory. Each stage passed 17 original cases, four strict cases and a
+read from a write-only handle. The changed compiler emits overflow exit 4
+instead of 3 and the mutant program preserved prefix 41. Equality applies
+to these inputs and tools only.
