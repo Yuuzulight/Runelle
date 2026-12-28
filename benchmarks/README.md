@@ -30,6 +30,24 @@ and [private engineering](blood/) for separate Linux native smoke evidence.
 
 ## Linux correctness safeguards
 
+### Standalone three-arm parity
+
+With fresh clearance and the same verified Linux staging described below,
+run `python3 linux_guard.py parity` once. This mode runs only intersect/v1,
+in order Runelle, Node.js and Python. Each child must exit zero with empty
+stderr and match the same pinned UTF-8 stdout byte for byte, including
+all 15 cases forward and reversed, error codes, callback traces and final LF.
+The three exact matches establish equality through the common oracle.
+Every slot keeps the normal guest and Windows checks, including CPU below
+25%, and additionally requires 8 GiB available host RAM at both samples.
+Any rejection stops the run. Only the final success line after teardown
+counts as a complete pass. Never resume or combine partial runs.
+
+This mode does not measure speed, qualify the paired protocol or add to
+its control or comparison counts. The two JavaScript paths share host
+filtering. Script policy checks model only the supplied cases. Cancellation,
+runtime accounting and physical resource equivalence remain outside parity.
+
 On sample rejection the Windows helper writes one bounded stderr line
 with the one-based slot, exit status, reason, counter validity, raw
 GetSystemTimes deltas (100 ns units), span and age in ns. Invalid counters

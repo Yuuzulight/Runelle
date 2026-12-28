@@ -88,6 +88,12 @@ def supervise(proc, monitor, acknowledge, deferred=frozenset()):
                 os.close(fd)
 
 
+def check_result(actual, expected, rss):
+    if actual != (0, expected, b'') or rss <= 0:
+        raise Stop('child oracle or RSS rejected')
+    return rss
+
+
 def capture(root, cmd, payload, expected, restrict, monitor, acknowledge):
     with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         src.write(payload)
@@ -112,9 +118,7 @@ def capture(root, cmd, payload, expected, restrict, monitor, acknowledge):
         out.seek(0)
         err.seek(0)
         actual = (proc.returncode, out.read(), err.read())
-        if actual != (0, expected, b'') or rss <= 0:
-            raise Stop('child oracle or RSS rejected')
-        return rss
+        return check_result(actual, expected, rss)
 
 
 def stop_helper(proc):
@@ -135,11 +139,12 @@ def stop_helper(proc):
 
 
 @contextmanager
-def lease(root):
+def lease(root, *, parity=False):
     source = checked(root, 'host_gate.py', FIXTURES['host_gate.py'])
     code = "import base64;exec(base64.b64decode('" + base64.b64encode(source).decode() + "'))"
     try:
-        proc = subprocess.Popen(['/mnt/c/Python314/python.exe', '-I', '-S', '-c', code, 'serve'],
+        service = 'serve-parity' if parity else 'serve'
+        proc = subprocess.Popen(['/mnt/c/Python314/python.exe', '-I', '-S', '-c', code, service],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     except BaseException:
         raise Stop('helper launch failed') from None
@@ -201,6 +206,19 @@ def control_arms(arms, baseline):
     return [selected[key[-1]] for key in plan('fresh', baseline)]
 
 
+PARITY_NAMES = ('runelle', 'node', 'python')
+
+
+def parity_arms(node, python, workflows, payload, expected):
+    if expected.count(b'\n') != 30 or not expected.endswith(b'\n'):
+        raise Stop('unexpected intersect/v1 oracle size')
+    return [
+        ([node, workflows / 'intersect.js', 'runtime'], payload, expected),
+        ([node, workflows / 'intersect.js', 'script'], payload, expected),
+        ([python, '-I', workflows / 'intersect.py'], payload, expected),
+    ]
+
+
 def correctness(root, mode, preflight, restrict, clearance):
     node = Path(shutil.which('node')).resolve()
     python = Path(sys.executable).resolve()
@@ -218,7 +236,9 @@ def correctness(root, mode, preflight, restrict, clearance):
     hashes = {
         node: '8142d37c6f2f372ef040419e7a111a6baf17df89f8078d02447d6c639ae20c1d',
         python: '52e0a13e60a981d8c4b6478be2ba5176f69da07948a056bf49cf6f077e30cb41'}
-    if mode in ('control-python', 'control-node'):
+    if mode == 'parity':
+        arms = parity_arms(node, python, workflows, payload, expected)
+    elif mode in ('control-python', 'control-node'):
         baseline = mode.split('-')[1]
         arms = control_arms(arms, baseline)
     elif mode == 'private':
@@ -233,4 +253,7 @@ def correctness(root, mode, preflight, restrict, clearance):
             if hashlib.file_digest(exe, 'sha256').hexdigest() != hashes[cmd[0]]:
                 raise RuntimeError('tool mismatch')
         rss = dispatch(clearance, root, cmd, data, oracle, preflight, restrict)
-        print('PASS', slot, 'launcher-inclusive peak RSS KiB', rss, flush=True)
+        if mode == 'parity':
+            print('PASS intersect/v1', PARITY_NAMES[slot-1], '30 exact rows and traces', flush=True)
+        else:
+            print('PASS', slot, 'launcher-inclusive peak RSS KiB', rss, flush=True)

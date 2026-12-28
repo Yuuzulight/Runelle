@@ -12,6 +12,19 @@ from host_gate import exclusive, guard, validate, serve
 
 
 class HostTests(unittest.TestCase):
+    def test_parity_floor_at_both_endpoints(self):
+        gib = 1024**3
+        first = (0, [0, 0, 0], 16*gib, 8*gib, 50, {'system'})
+        last = (10**9, [76, 90, 10], *first[2:])
+        validate(first, last, last[0], parity=True)
+        for endpoint in (0, 1):
+            samples = [list(first), list(last)]
+            samples[endpoint][3] -= 1
+            with self.assertRaisesRegex(RuntimeError, 'reason=parity_ram'):
+                validate(*samples, last[0], parity=True)
+        with self.assertRaisesRegex(RuntimeError, 'reason=cpu_threshold'):
+            validate(first, (last[0], [75, 90, 10], *last[2:]), last[0], parity=True)
+
     def test_rejected_slot(self):
         first = (0, [0, 0, 0], 16 << 30, 4 << 30, 75, {'private-name'})
         good = (10**9, [76, 90, 10], *first[2:])

@@ -91,7 +91,7 @@ class Rejected(RuntimeError):
     """Only fixed labels and numeric counters may cross the helper boundary."""
 
 
-def validate(first, last, now):
+def validate(first, last, now, *, parity=False):
     span, age = last[0] - first[0], now - last[0]
     idle, kernel, user = [b-a for a, b in zip(first[1], last[1], strict=True)]
     total_ticks = kernel + user
@@ -106,6 +106,8 @@ def validate(first, last, now):
     if not 900_000_000 <= span <= 1_500_000_000 or not 0 <= age <= 250_000_000:
         reject('stale_sample')
     for _, _, total, available, load, names in (first, last):
+        if parity and available < 8 * 1024**3:
+            reject('parity_ram')
         if not 2 * 1024**3 <= available <= total or not 0 <= load < 90 or available * 10 < total:
             reject('ram')
         if not names or names & BUILDERS:
@@ -116,19 +118,19 @@ def validate(first, last, now):
         reject('cpu_threshold')
 
 
-def guard():
+def guard(*, parity=False):
     before = sample()
     time.sleep(1)
-    validate(before, sample(), time.monotonic_ns())
+    validate(before, sample(), time.monotonic_ns(), parity=parity)
 
 
-def serve(marker=ACTIVE):
+def serve(marker=ACTIVE, *, parity=False):
     print('locked', flush=True)
     for slot, line in enumerate(sys.stdin, 1):
         if line.strip() != 'check':
             raise RuntimeError('unexpected request')
         try:
-            guard()
+            guard(parity=parity)
         except Rejected as error:
             # Avoid a traceback containing the entire encoded -c script.
             print(f'host_gate slot={slot} exit=1 {error}'[:319], file=sys.stderr, flush=True)
@@ -147,6 +149,8 @@ def main():
     with exclusive():
         if sys.argv[1:] == ['serve']:
             serve()
+        elif sys.argv[1:] == ['serve-parity']:
+            serve(parity=True)
         elif not sys.argv[1:]:
             guard()
             print('clear')

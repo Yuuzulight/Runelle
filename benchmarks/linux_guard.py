@@ -112,6 +112,30 @@ def restrict():
 
 
 class Tests(unittest.TestCase):
+    def test_parity_fixture_and_trace_rejection(self):
+        import runpy
+        from manifest import FIXTURES, checked
+        name = 'workflows/cases.py'
+        checked(HERE, name, FIXTURES[name])
+        payload, oracle = runpy.run_path(str(HERE / name))['vectors']()
+        arms = admit.parity_arms('node', 'python', HERE / 'workflows', payload, oracle)
+        self.assertEqual([cmd for cmd, _, _ in arms], [
+            ['node', HERE / 'workflows/intersect.js', 'runtime'],
+            ['node', HERE / 'workflows/intersect.js', 'script'],
+            ['python', '-I', HERE / 'workflows/intersect.py']])
+        for _, data, expected in arms:
+            self.assertEqual((data, expected), (payload, oracle))
+            self.assertEqual(admit.check_result((0, oracle, b''), expected, 1), 1)
+        for bad in [(1, oracle, b''), (0, oracle, b'warning'),
+                    (0, oracle.replace(b'rscq', b'rsc', 1), b''),
+                    (0, oracle.replace(b'Denied', b'Engine', 1), b''),
+                    (0, oracle.replace(b'blue,red,blue', b'blue,red', 1), b''),
+                    (0, oracle[:-1], b'')]:
+            with self.assertRaises(admit.Stop):
+                admit.check_result(bad, oracle, 1)
+        with self.assertRaises(admit.Stop):
+            admit.parity_arms('node', 'python', HERE, payload, oracle + b'\n')
+
     def test_thresholds(self):
         zero = [0] * 8
         ram = 2 * 1024**3
@@ -287,13 +311,15 @@ if __name__ == '__main__':
             soft, hard = resource.getrlimit(kind)
             if not 0 <= soft <= hard <= cap:
                 raise RuntimeError('limit mismatch')
-    elif sys.argv[1:] in (['correctness'], ['private'], ['control-node'], ['control-python']):
+    elif sys.argv[1:] in (['correctness'], ['private'], ['control-node'], ['control-python'], ['parity']):
         try:
             with exclusive(), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 stage(HERE, root)
-                with admit.lease(root) as clearance:
+                with admit.lease(root, parity=sys.argv[1] == 'parity') as clearance:
                     correctness(root, sys.argv[1], preflight, restrict, clearance)
+            if sys.argv[1] == 'parity':
+                print('PASS intersect/v1 parity only: three arms, 30 rows each')
         except (Exception, KeyboardInterrupt):
             raise SystemExit('guarded run failed; verify child and lease state') from None
     elif sys.argv[1:]:

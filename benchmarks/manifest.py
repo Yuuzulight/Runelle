@@ -12,7 +12,7 @@ FOUNDATION = {'cli.js': '90bd27bb81ea2364427335e5b07f9a98f8bfeff5c17cba3f297837a
  'runelle/check.js': 'b3268fae3bdad658ca0074c8f640c6817f334ab677f5a83f0591b4c1204d0d94',
  'runelle/index.js': 'ce88e77669e2c905b1de570801e61bde2d9dcf3b13f7782f9177c234131bb57a'}
 PUBLIC = ('workflows/cases.py', 'workflows/greet.py', 'workflows/greet.js', 'workflows/intersect.js', 'workflows/intersect.runelle', 'workflows/intersect.py')
-FIXTURES = {'host_gate.py': 'f0096c882d0b3ed2ef930d5d016441ca5421091ec02a5150b476c6e1fcb6c5e9',
+FIXTURES = {'host_gate.py': '560f2620d6101bef9904375d89e44f85919c28977eb60db2df23e0a2ae827be4',
  'replay.js': '55f67c6f9ba83b81df347dfdd1201f759325a0b7b9db90760c41349ae13507cd',
  'workflows/cases.py': 'a23dd42de346af6f387ffbfd92c7a532b8710dfc2d5f62ff856dc51163293d2e',
  'workflows/greet.js': 'a05e559deb13fcb34e498fb6836fc7e3aa939a78c4bef409dbbb9bd71e5189f4',
