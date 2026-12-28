@@ -13,15 +13,35 @@ $usage = 'Usage: node cli.js run-modules|check-modules ENTRY LIBRARY ... (1-16 l
 
 function Assert-ModuleCli($status, $expected, [string[]]$arguments) {
     & $Admit
-    # Capture expected stderr from failing Node invocations on Windows PowerShell.
-    $ErrorActionPreference = 'Continue'
-    $lines = @(node --permission "--allow-fs-read=$root" $cli run-modules @arguments 2>&1)
-    $actual = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($actual -ne $status -or $lines.Count -ne 1 -or [string]$lines[0] -cne $expected) {
-        throw "Expected $status $expected, got $actual $lines"
+    # Capture both pipes directly, avoiding PowerShell's native error formatting.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = (Get-Command node -CommandType Application).Source
+    $start.WorkingDirectory = $dir.FullName
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $argv = @('--permission',"--allow-fs-read=$root",$cli,'run-modules') + $arguments
+    # Windows PowerShell lacks ArgumentList. These fixed arguments are file
+    # paths or flags, with no embedded quotes or trailing backslashes.
+    $start.Arguments = ($argv | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $outTask = $child.StandardOutput.ReadToEndAsync()
+        $errTask = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        $actual = $child.ExitCode
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
+    } finally {
+        $child.Dispose()
     }
-    Write-Host "$actual $lines"
+    $wantOut = if ($status -eq 0) { "$expected`n" } else { '' }
+    $wantErr = if ($status -eq 0) { '' } else { "$expected`n" }
+    if ($actual -ne $status -or $stdout -cne $wantOut -or $stderr -cne $wantErr) {
+        throw "Expected exit $status and $expected, got exit $actual stdout=[$stdout] stderr=[$stderr]"
+    }
+    Write-Host "$actual $expected"
 }
 
 $dir = New-Item -ItemType Directory -Path (Join-Path $root ('stats-' + [guid]::NewGuid()))
@@ -44,6 +64,9 @@ try {
     $argsWithLibs = $prefix + @($bounds,$ascii)
     [IO.File]::WriteAllBytes($raw,[byte[]]@(255,49,0,57,128))
     Assert-ModuleCli 0 'bytes=5 digits=2 digitSum=10' $argsWithLibs
+    # Four characters (U+00E9, 2, U+20AC, 7) occupy seven UTF-8 bytes.
+    [IO.File]::WriteAllBytes($raw,[byte[]]@(0xC3,0xA9,0x32,0xE2,0x82,0xAC,0x37))
+    Assert-ModuleCli 0 'bytes=7 digits=2 digitSum=9' $argsWithLibs
     [IO.File]::WriteAllBytes($raw,[byte[]](@(57)*256))
     Assert-ModuleCli 0 'bytes=256 digits=256 digitSum=2304' $argsWithLibs
     [IO.File]::WriteAllBytes($raw,[byte[]](@(57)*257))

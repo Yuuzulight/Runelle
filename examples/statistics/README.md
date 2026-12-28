@@ -36,5 +36,10 @@ The separate PowerShell CLI fixtures use the serial runner's throwing
 admission check before every Node process. In a guarded session with that
 function defined, run
 `./examples/statistics/check-cli.ps1 -Admit { Confirm-RunelleAdmission }`.
-They cover binary input, argument counts, error order and legacy invocation,
-including a first library literally named `--input` passed as `./--input`.
+The fixtures check the exact exit code and both streams separately. Success
+writes one line to stdout and leaves stderr empty. Failure writes one line to
+stderr and leaves stdout empty. The four characters `é2€7` occupy seven UTF-8
+bytes, so the expected report is `bytes=7 digits=2 digitSum=9`. The fixture
+writes the raw bytes directly, just as it does for malformed input. Other
+cases cover argument counts, error order and legacy invocation, including a
+first library literally named `--input` passed as `./--input`.
