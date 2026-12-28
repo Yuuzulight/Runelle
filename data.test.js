@@ -49,4 +49,9 @@ for (const source of [span, token, scalar.replace('program','program enum Unused
   rejects(() => replay(source,evidence),'UnsupportedData');
   rejects(() => emitPure(source),'UnsupportedData');
 }
+const identity = count => 'program struct S(n:Int) fn f(s:S,i:Int)->S{return s}' +
+  ' return repeat(' + count + ',S(0),f).n';
+assert.equal(run(identity(9995)),0);
+rejects(() => run(identity(9996)),'Limit');
+rejects(() => run('program enum E(A,B) return match(E.A()){A()->div(1,0),B()->0}'),'Division');
 console.log('Data interpreter and scalar boundaries passed');
