@@ -39,11 +39,17 @@ the static count. Existing source, module and expression depth limits apply.
   the dependency that closes a cycle.
 - ConstantType rejects a non-scalar declaration or mismatched result.
   Existing Type, Range, Duplicate, Unknown and Syntax diagnostics still apply.
-- ConstantEffect rejects calls outside the scalar operators and repeat.
+- ConstantEffect rejects `repeat` in every initializer, even for zero
+  iterations or in an unselected branch. It also rejects user-defined
+  function calls and byte input operations.
   ConstantOverflow and ConstantDivision identify the faulting declaration.
-- Scalar proof search, replay and native or Wasm generation reject constants
-  with UnsupportedConstants. Module sources and importing entries retain
-  UnsupportedModules. Runtime constants carry no proof guarantee.
+- Scalar proof search, replay and the shared scalar emitter (`emitPure`)
+  reject otherwise valid standalone constant programs with
+  `UnsupportedConstants`. Module sources and importing entries retain
+  `UnsupportedModules`.
+- The separate job entry points `emitRust` and `compileWasm` reject the
+  pure `program` grammar with `Syntax` before compilation. Runtime constants
+  carry no proof guarantee.
 
 The focused fixtures are in constants.test.js. Open work includes exporting
 constants, aggregate values, bounded user-function evaluation, proof rules

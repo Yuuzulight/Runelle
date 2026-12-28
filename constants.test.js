@@ -29,6 +29,7 @@ reject('Type',program('if true { 1 } else { false }'));
 reject('Type',program('add(1,true)'));
 reject('Unknown',program('absent'));
 reject('Duplicate','program const n:Int=1; const n:Bool=true; return 0');
+reject('Duplicate','program const n:Int=1; fn n()->Int{return 2} return 0');
 reject('Duplicate','program const n:Int=1; fn f(n:Int)->Int{return n} return 0');
 reject('Duplicate','program const n:Int=1; struct n(x:Int) return 0');
 reject('Duplicate','program const n:Int=1; enum E(A:Int) return match(E.A(2)){A(n)->n}');
@@ -41,6 +42,8 @@ reject('ConstantEffect',program('repeat(0,1,f)'));
 reject('ConstantEffect',program('read()'));
 reject('Syntax','program const n:Int=1 return n');
 const lib = 'module a const scale:Int=3; export fn f(x:Int)->Int{return mul(x,scale)}';
+assert.throws(() => parse('program import a.f const f:Int=2; return 0',[lib]),
+  e => e.detail?.code === 'Duplicate');
 assert.equal(run('program import a.f const scale:Int=2; return f(scale)',undefined,[lib]),6);
 assert.throws(() => parse('program import a.f const x:Int=f(1); return x',[lib]),
   e => e.detail?.code === 'ConstantEffect');
