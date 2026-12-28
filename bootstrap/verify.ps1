@@ -1,3 +1,5 @@
+param([Alias('PriorCompiler')][string]$Prior,[switch]$BuildOnly)
+if ($BuildOnly -and !$Prior) { throw 'BuildOnly requires a prior native compiler' }
 $ErrorActionPreference='Stop'
 function Assert-Idle {
 $free=(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
@@ -17,6 +19,7 @@ function Invoke-Blob($program,$file,$out) {
 function Build-Stage($compiler,$file,$name) {
   Assert-Idle
   $status=Invoke-Blob $compiler $file "$name.bin"
+  Write-Host "$compiler $file -> $name status=$status"
   if ($status -ne 0) { throw "$compiler rejected $file with $status" }
   & "$PSScriptRoot/runtime/package.ps1" -Blob "$name.bin" -Out "$name.exe"
 }
@@ -26,15 +29,22 @@ function Compare-File($a,$b) {
 $dir=Join-Path $env:TEMP ("runelle-" + [guid]::NewGuid())
 New-Item -Type Directory -Path $dir | Out-Null
 Write-Host $dir
+if ($Prior) { $Prior=(Get-Item -LiteralPath $Prior).FullName }
+Start-Transcript -Path "$dir/replay.log" -NoClobber | Out-Null
 Push-Location $dir
 try {
   Copy-Item "$PSScriptRoot/compiler.runelle" compiler.runelle
+  if ($Prior) {
+    Copy-Item $Prior stage1.exe
+    Get-FileHash compiler.runelle,stage1.exe | Format-List
+  } else {
   Copy-Item "$PSScriptRoot/seed.js" seed.js
   Get-FileHash compiler.runelle,seed.js | Format-List
   Assert-Idle
   node --permission --allow-fs-read=. --allow-fs-write=. --v8-pool-size=1 --max-old-space-size=96 seed.js compiler.runelle stage1.bin
   if ($LASTEXITCODE) { throw 'seed failed' }
   & "$PSScriptRoot/runtime/package.ps1" -Blob stage1.bin -Out stage1.exe
+  }
   Build-Stage stage1 compiler.runelle stage2
   Build-Stage stage2 compiler.runelle stage3
   Compare-File compiler.runelle "$PSScriptRoot/compiler.runelle"
@@ -43,6 +53,7 @@ try {
     Get-FileHash "stage2.$suffix","stage3.$suffix" | Format-List
   }
 
+  if ($BuildOnly) { return }
   function Invoke-Cases($manifest) {
     $cases=Get-Content "$PSScriptRoot/fixtures/$manifest.json" -Raw | ConvertFrom-Json
     $i=0
@@ -84,4 +95,18 @@ try {
   if ((Invoke-Blob mutant cases13-stage2.in mutant.out) -ne 4 -or
     [BitConverter]::ToString([IO.File]::ReadAllBytes("$dir/mutant.out")) -ne '41') { throw 'mutation' }
   Write-Host 'Mutation exit 4 prefix 41'
-} finally { Pop-Location }
+
+  Invoke-Cases strict
+  Copy-Item "$PSScriptRoot/fixtures/failed-read.runelle" failed.src
+  foreach ($stage in 'stage2','stage3') {
+    Build-Stage $stage failed.src "io-$stage"
+    $status=Invoke-Blob "io-$stage" badhandle "io-$stage.out"
+    $hex=[BitConverter]::ToString([IO.File]::ReadAllBytes("$dir/io-$stage.out"))
+    Write-Host "$stage failed read $status $hex"
+    if ($status -ne 3 -or $hex -ne '41') { throw 'failed read' }
+  }
+  Compare-File io-stage2.bin io-stage3.bin
+  Compare-File io-stage2.exe io-stage3.exe
+} finally { Pop-Location; Stop-Transcript | Out-Null
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(cases[0-9]+-|strict[0-9]+-|stage[123] |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+}
