@@ -31,7 +31,12 @@ grammar, native emission or self-build are part of this checkpoint.
 
 ## Guarded verification
 
-Run these separately under fresh serial offline guards.
+Run these separately under fresh serial offline guards. The standard
+compiler/verify.ps1 list also includes lowering/single.test.js. For a
+focused Node-only replay use the last command alone. Check for the
+single producer success message and a zero exit code. Each of the 13
+diagnostic codes has an explicit expected byte span independent of the
+reference bridge. The expanded diagnostic set awaits a guarded replay.
 
     node --permission --allow-fs-read=. collections.test.js
     node --permission --allow-fs-read=. result.test.js
@@ -43,7 +48,7 @@ The standalone comparison instruments the real detach producer and counts
 reference run calls. It expects one producer and zero scalar calls versus
 8 scalar calls for a literal, 22 for addition or 1 for a diagnostic. It
 checks exact records, IR, negative faults, invalid input, frozen shapes
-and shared fuel. The guarded run passed six successful cases and eight diagnostics with
+and shared fuel. The earlier guarded run passed six successes and eight diagnostics with
 exact parity. The linked source measured 6965 characters. For the 32-byte
 addition fixture the identity repeat around lower(tree()) passed at 4349
 extra steps and raised Limit at 4350. These counts include the wrapper.

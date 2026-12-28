@@ -44,7 +44,7 @@ try {
     if (detached.fault < 0) {
       assert.deepEqual(actual,{fault:detached.fault});
       assert.equal(detached.code.length,0);
-      return;
+      return actual;
     }
     assert.equal(detached.fault,0);
     assert.ok(Object.isFrozen(detached.code));
@@ -69,10 +69,26 @@ try {
   compare(view,8);
   for (const text of ['program return add(999,999)','program return add ( 001 , 02 ) ',
     'program return add ( 1 , 2 ) ']) compare(Buffer.from(text),22);
-  for (const text of ['', 'program return 1ms','program return add(1,',
-    'program return add(1,2) x','program return add ( 1 , 2 ) 9ms',
-    'program return 1000','program return 1\0','x'.repeat(256)])
-    compare(Buffer.from(text),1);
+  // Both bridges share the Runelle parser. Specify the expected diagnostic
+  // and half-open byte span independently of either bridge's output.
+  for (const [text,code,start,stop] of [
+    ['',1,0,0],
+    ['program',2,7,7],
+    ['program return 1ms',3,15,18],
+    ['program return add',4,18,18],
+    ['program return add()',5,19,20],
+    ['program return add(1 2)',6,21,22],
+    ['program return add(1,',7,21,21],
+    ['program return add(1,2',8,22,22],
+    ['program return add(1,2) x',9,24,25],
+    ['program return 1\0',10,16,17],
+    ['x'.repeat(256),11,32,256],
+    ['program return add ( 1 , 2 ) 9ms',12,29,32],
+    ['program return 1000',13,15,19],
+  ]) {
+    const actual = compare(Buffer.from(text),1);
+    assert.deepEqual(actual,{fault:-((code*257+start)*257+stop)},text);
+  }
 
   const reject = (code,action) => assert.throws(action,e => e.detail?.code === code);
   producers = 0;
