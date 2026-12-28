@@ -1,0 +1,35 @@
+fn pair(ns:Nodes,n:Node,l:Int,r:Int)->Bool {
+  return if span(n) {
+    if eq(n.kind,2) {
+      if eq(n.value,0) {
+        if eq(n.left,l) {
+          if eq(n.right,r) { ordered(ns.at(sub(l,1)),ns.at(sub(r,1)),n) } else { false }
+        } else { false }
+      } else { false }
+    } else { false }
+  } else { false }
+}
+fn five(ns:Nodes)->Bool {
+  return if eq(ns.at(2).kind,2) {
+    if pair(ns,ns.at(2),1,2) {
+      if literal(ns.at(3)) { pair(ns,ns.at(4),3,4) } else { false }
+    } else { false }
+  } else {
+    if literal(ns.at(2)) {
+      if pair(ns,ns.at(3),2,3) { pair(ns,ns.at(4),1,4) } else { false }
+    } else { false }
+  }
+}
+fn valid(ns:Nodes)->Bool {
+  return if eq(ns.size(),0) { false } else {
+    if literal(ns.at(0)) {
+      if eq(ns.size(),1) { true } else {
+        if literal(ns.at(1)) {
+          if eq(ns.size(),3) { pair(ns,ns.at(2),1,2) } else {
+            if eq(ns.size(),5) { five(ns) } else { false }
+          }
+        } else { false }
+      }
+    } else { false }
+  }
+}

@@ -1,0 +1,37 @@
+fn enter(s:Parse,t:Token)->Parse {
+  return if lt(32,s.begin) { fail(14,t) } else {
+    if lt(1,s.nodes.size()) { fail(14,t) } else {
+      Parse(3,s.nodes,add(mul(s.begin,33),t.start),0)
+    }
+  }
+}
+fn left(ns:Nodes,k:Int)->Int {
+  return if eq(k,4) {
+    if eq(ns.at(2).kind,2) { 3 } else { 1 }
+  } else { sub(k,1) }
+}
+fn finishCall(s:Parse,t:Token,k:Int,parent:Int)->Parse {
+  return Parse(if eq(parent,0) { 8 } else { if eq(k,2) { 5 } else { 7 } },
+    s.nodes.push(Node(2,sub(s.begin,mul(parent,33)),t.stop,0,left(s.nodes,k),k)),
+    if eq(parent,0) { s.begin } else { parent },0)
+}
+fn close(s:Parse,t:Token)->Parse {
+  return if symbol(t,41) {
+    finishCall(s,t,s.nodes.size(),div(s.begin,33))
+  } else { fail(8,t) }
+}
+fn consume(s:Parse,t:Token)->Parse {
+  return if eq(s.phase,0) { expectToken(s,t,programWord(t)) } else {
+    if eq(s.phase,1) { expectToken(s,t,returnWord(t)) } else {
+      if eq(s.phase,3) { expectToken(s,t,symbol(t,40)) } else {
+        if eq(s.phase,5) { expectToken(s,t,symbol(t,44)) } else {
+          if eq(s.phase,7) { close(s,t) } else {
+            if eq(s.phase,8) { expectToken(s,t,eq(t.kind,0)) } else {
+              if addWord(t) { enter(s,t) } else { number(s,t) }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+# Nested checked addition
+
+The opt-in CommonJS entry is `require('./nested/bridge').compile(bytes)`.
+The original flat parser and both existing bridges remain available. The
+nested entry links trusted source sections with the existing lexer, numeric
+reader, page and error handling, instruction fold and result API. Only the
+compiler text is linked in JS. Raw input goes to Runelle as Bytes.
+
+    program return add(add(1,2),3)
+    program return add(1,add(2,3))
+
+The same 32-byte and 16-non-EOF-record bounds apply, including whitespace.
+An expression is a one-to-three digit literal or add with two expressions.
+Depth counts open calls, with a maximum of two. The five-node arena can
+hold at most two calls total. A third add in operand position fails with
+code 14 at its keyword. A complete expression with three calls would already
+exceed the byte bound. Oversize input fails before parsing. Record 17 is
+still reported as code 12 before consumption. Parser diagnostics retain
+their negative packed values and half-open byte ranges.
+
+While nested, Parse.begin holds 33 times the outer keyword offset plus
+the inner keyword offset. Both fit one base-33 digit. The required program
+header makes the outer offset positive. Closing the inner call restores
+the outer offset. Two accumulated leaves mean the inner call is the first
+operand. Three mean the second. A completed call spans its keyword through
+the closing parenthesis. Its postorder node follows both children.
+
+Runelle validates complete shape, earlier ordered IDs, disjoint sibling
+spans and strict containment before emitting instructions. For left nesting
+the two adds have child IDs (1,2) and (3,4). For right nesting they have
+(2,3) and (1,4). The typed Output is detached once. The adapter checks
+postorder references against the available operand stack and submits the
+nested array IR to the same scalar verifier. It also preserves the original
+adapter checks for one or three rows. Each success returns records and ir.
+A diagnostic returns fault alone. The interpreter retains 10000 fuel units,
+4096 collection slots and existing detached-result quotas.
+
+## Verification pending
+
+After clearance run the following separately with fresh serial offline
+resource guards. No execution evidence is claimed for this revision.
+
+    node --permission --allow-fs-read=. parser/parser.test.js
+    node --permission --allow-fs-read=. lowering/lowering.test.js
+    node --permission --allow-fs-read=. lowering/single.test.js
+    node --permission --allow-fs-read=. nested/nested.test.js
+
+The nested suite specifies exact records for both orders, independent JS
+frontend IR comparisons, single producer counts, malformed constructors,
+diagnostic spans, EOF and the combined 32-byte / 16-record boundary.
+Recheck linked source length and shared fuel under the guard before use.
+See [native compatibility](NATIVE.md) for the separate backend handoff.

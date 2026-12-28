@@ -1,0 +1,80 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { runResult, run } = require('../runelle/pure');
+const result = require('../runelle/result');
+const { lower, verify } = require('../compiler/scalar');
+const flat = require('../lowering/single');
+const { compile, adapt, prefix, source } = require('./bridge');
+
+assert.ok(source.length <= 8192);
+function once(text) {
+  const original = result.detach;
+  let calls = 0;
+  result.detach = (data,type,produce) => {
+    assert.equal(type,'Output');
+    return original(data,type,() => { calls++; return produce(); });
+  };
+  try { return compile(Buffer.from(text)); }
+  finally { result.detach = original; assert.equal(calls,1); }
+}
+for (const text of ['program return 0','program return 007','program return add(1,0)',
+  'program return add ( 001 , 02 ) ','program return add(999,999)',
+  '', 'program return 1ms','program return add(1,','program return add(1,2) x'])
+  assert.deepEqual(once(text),flat.compile(Buffer.from(text)),text);
+
+const left = 'program return add(add(1,2),3)';
+const right = 'program return add(1,add(2,3))';
+const combined = 'program return add(add(01,2), 3)';
+const lit = (v,p,w=1) => [10,1,v,0,0,p,p+w];
+const sum = (l,r,a,b) => [11,1,0,l,r,a,b];
+const leftRows = [lit(1,23),lit(2,25),sum(1,2,19,27),lit(3,28),sum(3,4,15,30)];
+const rightRows = [lit(1,19),lit(2,25),lit(3,27),sum(2,3,21,29),sum(1,4,15,30)];
+assert.equal(combined.length,32);
+for (const [text,expected,rows] of [
+  [left,6,leftRows], [right,6,rightRows],
+  [combined,6,[lit(1,23,2),lit(2,26),sum(1,2,19,28),lit(3,30),sum(3,4,15,32)]],
+  ['program return add(9,add(999,8))',1016],
+]) {
+  const { records, ir } = once(text);
+  if (rows) assert.deepEqual(records,rows);
+  assert.deepEqual(ir,lower(text));
+  verify(ir);
+  assert.equal(run(text),expected);
+  assert.equal(runResult(prefix+'return tree()',Buffer.from(text),'Parse').nodes.length,5);
+}
+for (const [text,code,start,stop] of [
+  ['program return add(add(add',14,23,26],
+  ['program return add(add(1,2),add',14,28,31],
+  ['program return add(add(,2),3)',5,23,24],
+  ['program return add(1,add(2,))',7,27,28],
+  ['program return add(add(1 2),3)',6,25,26],
+  ['program return add(1,add(2,3)',8,29,29],
+  ['program return add(add(1,2),',7,28,28],
+  [left+'x',9,30,31], [left+' x',12,31,32],
+  [combined+' ',11,32,33], ['x'.repeat(256),11,32,256],
+]) assert.deepEqual(once(text),{fault:-((code*257+start)*257+stop)},text);
+assert.throws(() => compile(Buffer.alloc(257)),e => e.detail?.code === 'InputLimit');
+
+// Direct malformed constructor fixtures exercise Runelle independently
+// of the adapter. No supplied program text enters these declarations.
+function injected(rows) {
+  const nodes = rows.map(([op,,v,l,r,a,b]) =>
+    '.push(Node(' + [op===10?1:2,a,b,v,l,r].join(',') + '))').join('');
+  const root = 'return lower(Parse(9,Nodes()'+nodes+',15,0))';
+  assert.ok(prefix.length+root.length <= 8192);
+  return runResult(prefix+root,Buffer.from(left),'Output');
+}
+assert.equal(injected(leftRows).code.length,5);
+for (const [rows,i,j,v] of [
+  [leftRows,2,4,3],[leftRows,2,3,4],[leftRows,4,3,1],[leftRows,4,4,3],
+  [rightRows,3,3,1],[rightRows,4,3,2],[rightRows,4,4,5],[rightRows,4,4,-1],
+  [leftRows,2,6,29],[rightRows,3,5,19],[leftRows,1,5,23],[leftRows,0,3,1],
+]) {
+  const bad = rows.map(r => r.slice());
+  bad[i][j] = v;
+  assert.throws(() => adapt(bad,30),/Invalid lowering/);
+  const output = injected(bad);
+  assert.equal(output.fault,-1);
+  assert.equal(output.code.length,0);
+}
+console.log('Nested lowering checks passed',source.length);
