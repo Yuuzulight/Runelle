@@ -5,6 +5,18 @@ This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
 Loops and recursion have no runtime fuel limit or native stack guard.
 
+## Classic entry and comparison results
+
+Choose system with art or program with fn. Header selection uses cell 17.
+Only system units support form declarations and bind statements.
+Classic structs and let remain unsupported. See fixtures/RESULTS.md for
+the distinction between comparison results and Int. Comparisons can be
+returned as process status or consumed by statement conditions. Native
+main programs retain numeric builtin conversions for compiler compatibility.
+Direct-return units reject such conversions, even in earlier helpers.
+Int locals, ordinary Int helper results and argument slots require Int.
+No explicit Bool annotations, Bool literals or expression if are supported.
+
 ## Typed calls and entry points
 
 The integrated grammar accepts zero to four named Int or form parameters per art.
@@ -60,26 +72,26 @@ uses the existing eight-byte slot. Construction and projection change
 the compile-time tag while leaving the payload in EAX. Only projected
 Int values can initialize locals or be returned. See fixtures/FORMS.md
 for signature encoding and cell assignments. This profile lacks general
-aggregates, value-producing if and distinct Bool results.
+aggregates and value-producing if.
 
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against combined-build.txt
+MSVC linker and SDK import library. Verify hashes against classic-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 39 native tools. Use separate fresh directories
+Start with the verified PR 40 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See combined-build.txt and combined-replay.txt for this revision.
+exit separately. See classic-build.txt and classic-replay.txt for this revision.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with
 the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
@@ -131,7 +143,19 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Forms and bindings evidence
+## Classic and comparison evidence
+
+At 8f6a6c6 both parent exits were 0. Each stage met 198 expectations
+including 156 earlier rows, 19 comparison cases, 18 classic cases and
+five header and initializer guards. Combined row 5 changed from status
+1 to rejection with no blob. Both overlap result rows rejected, including
+system row 28 which previously returned 0. Four classic rows newly
+succeeded. Their value, typed, swapped and nested artifacts matched
+system raw bytes, COFF and PE on both stages. No other prior expectation
+changed. The compiler and packer matched across stages and the overflow
+mutation returned 4 after byte 41. The historical manifests stay intact.
+
+## Historical forms and bindings evidence
 
 The build at a4e156a and replay at 40e2d0d both exited 0. The compiler
 and packer matched across stages for raw code, COFF and PE. Both stages
