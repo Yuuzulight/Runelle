@@ -1,0 +1,55 @@
+# Optional system dialect
+
+Choose the header per pure source file. Classic and themed libraries can
+link together. Existing declaration spellings still work inside themed
+files. In host jobs, using art or bind in keyword position opts in.
+
+| Classic | Themed |
+| --- | --- |
+| program | system |
+| module | domain |
+| import | access |
+| fn | art |
+| struct | form |
+| enum | element |
+| const | rune |
+| let (jobs only) | bind |
+| impl | grant |
+| P(1), Kind.Point(), Items() | generate P(1), generate Kind.Point(), generate Items() |
+
+Keep trait, return, if, else, match and type names. Generate is an optional
+constructor prefix and a reserved identifier in themed pure files.
+Grant binds a trait implementation. It gives no host privileges.
+Themed files reject authority and requires in code. Use classic syntax
+for existing requires contracts. Permission enforcement is deferred.
+String contents remain literal under the existing interpolation rules.
+Neither grammar supports comments. Source limits count the original text.
+Interpreter-only features retain their existing target restrictions.
+
+## Examples and CLI
+
+From the repository root, expect OK, 42, 41 and the greeting respectively.
+
+    node cli.js inspect examples/system/earliest.runelle
+    node cli.js invoke examples/system/earliest.runelle
+    node cli.js run-modules examples/system/main.runelle examples/system/math.runelle
+    node cli.js invoke examples/system/greet.runelle
+
+Inspect aliases check and invoke aliases run, with the same arguments.
+Use check-modules and run-modules for graphs. Verify and replay retain
+their scalar scope. CLI generate and build are deferred because Rust
+emission and Wasm compilation have distinct inputs and outputs with no
+unified target selection. Enhance has no optimizer command. Release has
+no packaging or publishing command. None of those four verbs is enabled.
+
+After clearance, run node system.test.js, then the existing root test
+files serially and check the examples above before compiler verification.
+
+The themed statistics entry reuses both classic libraries. Expected sample
+output is bytes=10 digits=4 digitSum=12.
+
+    node cli.js run-modules examples/system/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+
+The parity test compares exit status and both streams for empty, mixed, valid multibyte UTF-8,
+raw binary, 256-byte and rejected 257-byte inputs against the original CLI
+entry and independent expected results.

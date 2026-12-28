@@ -1,0 +1,7 @@
+system
+access math.twice
+rune offset:Int = 1;
+element Kind(Point,Line)
+form Mark(kind:Kind,value:Int)
+art score(m:Mark)->Int { return add(twice(m.value),offset) }
+return score(generate Mark(generate Kind.Point(),20))

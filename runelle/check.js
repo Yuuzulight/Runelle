@@ -31,6 +31,11 @@ function tokenize(source) {
   return { tokens, line };
 }
 
+function rejectPermissions(tokens) {
+  for (const { word, line } of tokens)
+    if (word === 'authority' || word === 'requires') throw new Fault('Reserved', line);
+}
+
 function check(source) {
   const { tokens, line } = tokenize(source);
   let pos = 0;
@@ -66,8 +71,10 @@ function check(source) {
   function ownedText() {
     for (const t of ['Owned', '<', 'PrivateText', '>']) take(t);
   }
-  while (peek() === 'fn') {
-    take('fn');
+  let themed = false;
+  while (peek() === 'fn' || peek() === 'art') {
+    if (peek() === 'art') themed = true;
+    pos++;
     const fn = name();
     requireRule(!functions.has(fn) && fn !== 'await', 'Duplicate');
     take('(');
@@ -137,8 +144,9 @@ function check(source) {
       return { op: 'drop', id, at };
     }
     let id;
-    if (peek() === 'let') {
-      take('let');
+    if (peek() === 'let' || peek() === 'bind') {
+      if (peek() === 'bind') themed = true;
+      pos++;
       id = name();
       requireRule(!functions.has(id) && !values.has(id) && !grants.has(id), 'Duplicate');
       take('=');
@@ -207,7 +215,8 @@ function check(source) {
   take(')');
   take('}');
   requireRule(pos === tokens.length);
+  if (themed) rejectPermissions(tokens);
   return { legacyPage, steps, result, elapsed, live, count, total, required: [...grants.values()] };
 }
 
-module.exports = { check, Fault, tokenize };
+module.exports = { check, Fault, tokenize, rejectPermissions };

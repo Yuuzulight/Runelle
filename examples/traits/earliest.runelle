@@ -1,0 +1,14 @@
+program
+struct Span(start:Int,width:Int)
+trait Earlier { fn before(Self,Self)->Bool }
+
+fn lower(a:Int,b:Int)->Bool { return lt(a,b) }
+fn startsBefore(a:Span,b:Span)->Bool { return lt(a.start,b.start) }
+impl Earlier for Int = lower;
+impl Earlier for Span = startsBefore;
+
+fn earliest<T:Earlier>(a:T,b:T)->T {
+  return if Earlier.before(a,b) { a } else { b }
+}
+
+return add(earliest<Int>(30,40),earliest<Span>(Span(9,5),Span(2,12)).width)

@@ -1,35 +1,54 @@
 'use strict';
 
-const { tokenize, Fault } = require('./check');
+const { Fault, rejectPermissions } = require('./check');
+const strings = require('./strings');
 const MAX_BYTES = 256;
 const MAX_CAPACITY = 64;
 const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
-function parse(source) {
-  return parseProgram(source, false);
+function parse(source, sources = []) {
+  return require('./modules').link(source, sources, parseUnit);
 }
 
-function parseProgram(source, aggregate) {
-  const { tokens, line } = tokenize(source);
+function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   const functions = new Map();
+  const exposed = new Map();
+  const traits = new Map();
+  let implementationCount = 0;
+  let genericCount = 0;
+  let instanceCount = 0;
+  const constants = new Map();
+  let initializing;
+  let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false;
+  let hasInput = false, hasStrings = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
+  const themed = peek() === (library ? 'domain' : 'system');
+  if (themed) rejectPermissions(tokens);
+  // Interpret aliases only at grammar positions that consume keywords.
+  const aliases = new Map([
+    ['art','fn'], ['form','struct'], ['element','enum'],
+    ['access','import'], ['rune','const'], ['grant','impl'],
+  ]);
+  const keyword = () => (themed && aliases.get(peek())) || peek();
   function expect(ok, code = 'Syntax') {
     if (!ok) throw new Fault(code, tokens[p]?.line ?? line);
   }
   function take(word) { expect(peek() === word); p++; }
   function id() {
+    expect(!themed || peek() !== 'generate', 'Reserved');
     expect(/^[A-Za-z_]\w*$/.test(peek() ?? ''));
     expect(!['true','false','if','else','repeat'].includes(peek()) && !ops.has(peek()), 'Reserved');
+    expect(!hasStrings || peek() !== 'String', 'Reserved');
     expect(!hasInput || (!bytes.has(peek()) && peek() !== 'Bytes'), 'Reserved');
     return tokens[p++].word;
   }
   function type() {
-    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes'), 'Type');
+    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes') ||
+      (hasStrings && peek() === 'String'), 'Type');
     return tokens[p++].word;
   }
   function list(read) {
@@ -47,10 +66,10 @@ function parseProgram(source, aggregate) {
   // Publish each definition only after checking its fields. This excludes
   // recursive layouts and keeps constructor types nominal.
   function declaration() {
-    const kind = tokens[p++].word;
+    const kind = keyword(); p++;
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
-    expect(!data.has(name), 'Duplicate');
+    expect(!data.has(name) && !constants.has(name), 'Duplicate');
     if (kind === 'collection') {
       take('(');
       const element = type();
@@ -84,20 +103,180 @@ function parseProgram(source, aggregate) {
     return { kind, type, args, fn, height };
   }
 
+  // Traits and implementations live in this unit only. A binding points to
+  // an already checked function, never a runtime name or a host callback.
+  function traitDefinition() {
+    take('trait');
+    const name = id();
+    expect(!traits.has(name), 'DuplicateTrait');
+    expect(traits.size < 8, 'TraitLimit');
+    expect(!['Self','Int','Bool','Bytes','String'].includes(name) &&
+      !functions.has(name) && !constants.has(name) && !data.has(name), 'Duplicate');
+    take('{'); expect(keyword() === 'fn'); p++;
+    const method = id();
+    for (const part of ['(','Self',',','Self',')','->','Bool','}']) {
+      expect(peek() === part, 'TraitSignature');
+      p++;
+    }
+    traits.set(name,{ name, method, implementations: new Map() });
+  }
+
+  function implementation() {
+    expect(keyword() === 'impl'); p++;
+    const trait = traits.get(id());
+    expect(trait, 'UnknownTrait');
+    take('for');
+    const concrete = type();
+    expect(!trait.implementations.has(concrete), 'DuplicateImplementation');
+    expect(implementationCount < 16, 'ImplementationLimit');
+    take('=');
+    const fn = functions.get(id());
+    expect(fn, 'UnknownImplementation');
+    expect(!fn.generic && fn.types.length === 2 && fn.types.every(t => t === concrete) &&
+      fn.body.type === 'Bool', 'ImplementationType');
+    take(';');
+    trait.implementations.set(concrete,fn);
+    implementationCount++;
+  }
+
+  // Parse the restricted body directly, so even unused templates are checked.
+  // Store parameter slots only. No source rewriting or recursive expansion.
+  function genericDefinition(name,visible) {
+    expect(!visible, 'GenericExport');
+    expect(++genericCount <= 16, 'GenericLimit');
+    take('<');
+    const variable = id();
+    expect(!['Int','Bool','Bytes','String','match'].includes(variable) &&
+      !data.has(variable) && !traits.has(variable) && variable !== name, 'GenericParameter');
+    let trait;
+    if (peek() === ':') {
+      take(':');
+      trait = traits.get(id());
+      expect(trait, 'UnknownTrait');
+    }
+    expect(peek() === '>', 'GenericArity');
+    take('>');
+    const params = new Map();
+    const types = list(() => {
+      const key = id();
+      expect(!params.has(key) && !constants.has(key) && !data.has(key) &&
+        key !== variable && !(data.size && key === 'match'), 'Duplicate');
+      take(':');
+      expect(peek() === variable || peek() === 'Bool', 'GenericSignature');
+      const type = tokens[p++].word;
+      params.set(key,{ index: params.size, type });
+      return type;
+    });
+    const identity = types.length === 1 && types[0] === variable;
+    const selection = types.length === 3 && types[0] === 'Bool' &&
+      types[1] === variable && types[2] === variable;
+    expect(trait ? types.length === 2 && types.every(t => t === variable) :
+      identity || selection, 'GenericSignature');
+    take('->');
+    expect(peek() === variable, 'GenericSignature');
+    take(variable);
+    expect(peek() === '{', 'GenericBody');
+    take('{'); take('return');
+    function slot(required) {
+      const param = params.get(peek());
+      expect(param && param.type === required, 'GenericBody');
+      p++;
+      return param.index;
+    }
+    let slots;
+    if (!trait && identity) slots = [slot(variable)];
+    else {
+      take('if');
+      let condition;
+      if (trait) {
+        expect(peek() === trait.name, 'TraitMethod');
+        p++;
+        take('.');
+        expect(peek() === trait.method, 'TraitMethod');
+        p++;
+        take('(');
+        const first = slot(variable);
+        take(',');
+        const second = slot(variable);
+        expect(first !== second, 'GenericBody');
+        take(')');
+        condition = [first,second];
+      } else condition = [slot('Bool')];
+      take('{'); const yes = slot(variable); take('}');
+      take('else'); take('{'); const no = slot(variable); take('}');
+      expect(yes !== no, 'GenericBody');
+      slots = [...condition,yes,no];
+    }
+    expect(peek() === '}', 'GenericBody');
+    take('}');
+    functions.set(name,{ generic: true, slots, trait, instances: new Map() });
+  }
+
+  function specialize(template) {
+    expect(peek() === '<', 'GenericArgument');
+    take('<');
+    expect(peek() !== '>', 'GenericArity');
+    const concrete = type();
+    expect(peek() === '>', 'GenericArity');
+    take('>');
+    const { instances, slots, trait } = template;
+    if (instances.has(concrete)) return instances.get(concrete);
+    const method = trait?.implementations.get(concrete);
+    if (trait) expect(method, 'MissingImplementation');
+    expect(++instanceCount <= 16, 'InstantiationLimit');
+    const types = trait ? [concrete,concrete] :
+      slots.length === 1 ? [concrete] : ['Bool',concrete,concrete];
+    const refs = slots.map(index => ({ kind: 'param', type: types[index], index, height: 1 }));
+    let body;
+    if (trait) {
+      const test = node('call','Bool',refs.slice(0,2),method);
+      body = node('if',concrete,[test,refs[2],refs[3]]);
+    } else {
+      body = refs.length === 1 ? refs[0] : node('if',concrete,refs);
+    }
+    const instance = { types, body };
+    instances.set(concrete,instance);
+    return instance;
+  }
+
   function collectionOp(base, def, params, depth) {
     const op = peek();
-    expect(['size','push','at','fold'].includes(op), 'UnknownMethod');
+    expect(['size','push','at','fold','any','all','filter','map'].includes(op), 'UnknownMethod');
     p++;
     take('(');
     if (op === 'size') {
       take(')');
       return node('size', 'Int', [base]);
     }
+    if (op === 'any' || op === 'all' || op === 'filter' || op === 'map') {
+      let result = op === 'filter' ? base.type : 'Bool';
+      let output = 'Bool';
+      if (op === 'map') {
+        result = base.type;
+        if (tokens[p + 1]?.word === ',') {
+          result = id();
+          take(',');
+        }
+        const dest = data.get(result);
+        expect(dest?.kind === 'collection', 'Type');
+        // Every possible receiver must fit, even on an untaken path.
+        expect(dest.capacity >= def.capacity, 'Capacity');
+        output = dest.element;
+      }
+      const fn = functions.get(id());
+      expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
+      take(')');
+      expect(fn.types.length === 2 && fn.types[0] === def.element &&
+        fn.types[1] === 'Int' && fn.body.type === output, 'Type');
+      return node(op, result, [base], fn);
+    }
     const arg = expr(params, depth + 1);
     if (op === 'fold') {
       take(',');
       const fn = functions.get(id());
       expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
       take(')');
       expect(fn.types.length === 3 && fn.types[0] === arg.type &&
         fn.types[1] === def.element && fn.types[2] === 'Int' &&
@@ -135,7 +314,39 @@ function parseProgram(source, aggregate) {
   function primary(params, depth) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
+    if (themed && peek() === 'generate' && !initializing) {
+      p++;
+      expect(data.has(peek()), 'Type');
+    }
     const word = peek();
+    if (initializing) {
+      if (constantNodes-- <= 0) throw new Fault('ConstantLimit',tokens[p]?.line ?? line);
+      // Admit only scalar syntax, even when a new runtime form is added.
+      if (!ops.has(word) && !constants.has(word) &&
+          !['true','false','if','-'].includes(word) && !/^\d+$/.test(word)) {
+        const effect = word === 'repeat' || (hasInput && bytes.has(word)) ||
+          tokens[p+1]?.word === '(';
+        throw new Fault(effect ? 'ConstantEffect' : 'Unknown',tokens[p]?.line ?? line);
+      }
+    }
+    if (hasStrings && word === '"') {
+      const token = tokens[p++];
+      const { names, parts, bytes } = token.template;
+      const args = names.map(name => {
+        const ref = params.has(name) ? { kind: 'param', ...params.get(name), height: 1 } :
+          constants.get(name)?.literal;
+        if (!ref) throw new Fault('Unknown',token.line);
+        if (ref.type !== 'Int' && ref.type !== 'Bool') throw new Fault('InterpolationType',token.line);
+        return ref;
+      });
+      return { ...node('string', 'String', args), parts, bytes, line: token.line };
+    }
+    if (constants.has(word)) {
+      const binding = constants.get(word);
+      if (initializing) initializing.dependencies.set(binding,tokens[p].line);
+      p++;
+      return binding.literal;
+    }
     if (word === 'true' || word === 'false') {
       p++;
       return { kind: 'const', type: 'Bool', value: Number(word === 'true'), height: 1 };
@@ -173,7 +384,7 @@ function parseProgram(source, aggregate) {
         take('(');
         if (variant.type) {
           const key = id();
-          expect(!scope.has(key) && !data.has(key) && key !== 'match', 'Duplicate');
+          expect(!scope.has(key) && !data.has(key) && !constants.has(key) && key !== 'match', 'Duplicate');
           scope.set(key, { index: scope.size, type: variant.type });
         }
         take(')'); take('->');
@@ -221,6 +432,7 @@ function parseProgram(source, aggregate) {
       take('('); const count = next(); take(','); const seed = next(); take(',');
       const fn = functions.get(id());
       expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
       take(')');
       expect(count.type === 'Int' && fn.types.length === 2 && fn.types[0] === seed.type &&
         fn.types[1] === 'Int' && fn.body.type === seed.type, 'Type');
@@ -228,9 +440,11 @@ function parseProgram(source, aggregate) {
     }
     if (ops.has(word)) p++;
     else id();
-    if (params.has(word) && peek() !== '(')
+    if (params.has(word) && peek() !== '(' && peek() !== '<')
       return { kind: 'param', ...params.get(word), height: 1 };
-    const fn = functions.get(word);
+    let fn = functions.get(word);
+    if (fn?.generic) fn = specialize(fn);
+    else expect(peek() !== '<', 'NotGeneric');
     const types = fn?.types ?? ops.get(word);
     expect(types, 'Unknown');
     const args = list(next);
@@ -238,26 +452,106 @@ function parseProgram(source, aggregate) {
     return node(fn ? 'call' : word, fn?.body.type ?? (['lt','eq','not'].includes(word) ? 'Bool' : 'Int'), args, fn);
   }
 
-  take('program');
-  if (peek() === 'input') {
+  // Headers establish types for forward references. Parse every initializer
+  // once, then fill its shared literal only after all dependencies are ready.
+  function constantDeclarations() {
+    while (keyword() === 'const') {
+      const at = tokens[p++].line;
+      if (constants.size >= 32) throw new Fault('ConstantLimit',at);
+      const name = id();
+      expect(!['Int','Bool','match','result','const'].includes(name), 'Reserved');
+      expect(!constants.has(name) && !functions.has(name), 'Duplicate');
+      take(':');
+      expect(['Int','Bool'].includes(peek()), 'ConstantType');
+      const declared = type();
+      take('=');
+      const start = p;
+      while (peek() && peek() !== ';') p++;
+      const end = p;
+      take(';');
+      constants.set(name,{ at, start, end, dependencies: new Map(),
+        literal: { kind: 'const', type: declared, height: 1 } });
+    }
+    const resume = p;
+    for (const binding of constants.values()) {
+      initializing = binding;
+      p = binding.start;
+      binding.body = expr(new Map());
+      expect(p === binding.end);
+      if (binding.body.type !== binding.literal.type) throw new Fault('ConstantType',binding.at);
+    }
+    initializing = undefined;
+    p = resume;
+    const order = [];
+    function schedule(binding,at) {
+      if (binding.active) throw new Fault('ConstantCycle',at);
+      if (binding.done) return;
+      binding.active = true;
+      for (const [dependency,where] of binding.dependencies) schedule(dependency,where);
+      binding.active = false;
+      binding.done = true;
+      order.push(binding);
+    }
+    for (const binding of constants.values()) schedule(binding,binding.at);
+    for (const binding of order) {
+      try {
+        binding.literal.value = evaluate(binding.body,[]);
+      } catch (error) {
+        if (!(error instanceof Fault)) throw error;
+        throw new Fault('Constant' + error.detail.code,binding.at);
+      }
+    }
+  }
+
+  if (library) {
+    take(themed ? 'domain' : 'module');
+    take(library);
+  } else take(themed ? 'system' : 'program');
+  if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
   }
-  while (['struct','enum','collection'].includes(peek())) declaration();
-  while (peek() === 'fn') {
+  if (peek() === 'strings') {
     p++;
+    hasStrings = true;
+  }
+  while (keyword() === 'import') {
+    const at = tokens[p++].line;
+    const from = id();
+    take('.');
+    const keyLine = tokens[p]?.line;
+    const key = id();
+    if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
+    functions.set(key, resolve(from,key,at));
+  }
+  if (keyword() === 'const') constantDeclarations();
+  while (['struct','enum','collection'].includes(keyword())) declaration();
+  for (const name of functions.keys())
+    expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export')) {
+    if (peek() === 'trait') { traitDefinition(); continue; }
+    if (keyword() === 'impl') { implementation(); continue; }
+    const visible = peek() === 'export';
+    if (visible) p++;
+    expect(keyword() === 'fn'); p++;
     const name = id();
-    expect(!functions.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+    expect(!traits.has(name), 'Duplicate');
+    expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+    if (peek() === '<') {
+      genericDefinition(name,visible);
+      continue;
+    }
     const params = new Map();
     const types = list(() => {
       const key = id();
-      expect(!params.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
+      expect(!params.has(key) && !constants.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
       take(':');
       const t = type();
       params.set(key, { index: params.size, type: t });
       return t;
     });
     take('->'); const result = type();
+    if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
     if (peek() === 'requires' || peek() === 'ensures') {
       expect(!params.has('result'), 'Reserved');
@@ -277,18 +571,30 @@ function parseProgram(source, aggregate) {
     expect(body.type === result, 'Type');
     take('}');
     functions.set(name, { index: functions.size, types, body, requires, ensures });
+    if (visible) exposed.set(name,functions.get(name));
+  }
+  if (library) {
+    expect(!peek());
+    return { functions, exposed };
   }
   take('return');
   const root = expr(new Map());
   expect(!peek());
-  if (!aggregate) expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
-  return { functions, root, data, hasInput };
+  if (!aggregate) expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
+  return { functions, root, data, hasInput, hasStrings, hasTraits: traits.size > 0,
+    hasGenerics: genericCount > 0, hasConstants: constants.size > 0 };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
-  const program = parse(source);
+  const unit = strings.tokenizePure(source);
+  if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
+  const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
+  if (program.hasTraits) throw new Fault('UnsupportedTraits');
+  if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
+  if (program.hasStrings) throw new Fault('UnsupportedStrings');
+  if (program.hasConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
   if (program.hasInput) throw new Fault('UnsupportedBytes');
@@ -299,6 +605,7 @@ function parseScalar(source) {
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
   let slots = COLLECTION_SLOTS;
+  let remainingText = strings.MAX_TEXT;
   function visit(n, env) {
     if (!fuel--) throw new Fault('Limit');
     if (n.kind === 'const') return n.value;
@@ -313,6 +620,15 @@ function evaluate(root, inputs, snapshot) {
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'string': {
+        let size = n.bytes;
+        for (let i = 0; i < args.length; i++) size += strings.width(n.args[i].type,args[i]);
+        if (size > remainingText) throw new Fault('StringLimit',n.line);
+        if (size > fuel) throw new Fault('Limit',n.line);
+        remainingText -= size;
+        fuel -= size;
+        return strings.render(n,args);
+      }
       case 'empty': return [];
       case 'size': return a.length;
       case 'push': {
@@ -326,6 +642,29 @@ function evaluate(root, inputs, snapshot) {
       case 'at':
         if (b < 0 || b >= a.length) throw new Fault('Bounds');
         return a[b];
+      case 'map':
+      case 'filter': {
+        // Only this invocation sees the builder. Its length cannot exceed
+        // the receiver's capacity. Charge each retained reference once.
+        const kept = [];
+        for (let i = 0; i < a.length; i++) {
+          const item = visit(n.fn.body, [a[i],i]);
+          if (n.kind === 'filter' && !item) continue;
+          if (!slots) throw new Fault('Storage');
+          slots--;
+          kept.push(n.kind === 'map' ? item : a[i]);
+        }
+        return kept;
+      }
+      case 'any':
+      case 'all': {
+        // Bool values are 0 or 1. Visit only the required prefix using the
+        // same evaluator (and budgets) as the receiver and enclosing calls.
+        const decisive = n.kind === 'any' ? 1 : 0;
+        for (let i = 0; i < a.length; i++)
+          if (visit(n.fn.body, [a[i],i]) === decisive) return decisive;
+        return 1 - decisive;
+      }
       case 'fold':
         value = b;
         for (let i = 0; i < a.length; i++) value = visit(n.fn.body, [value,a[i],i]);
@@ -380,14 +719,15 @@ function snapshotInput(hasInput, input) {
   return snapshot;
 }
 
-function run(source, input) {
-  const { root, hasInput } = parse(source);
+function run(source, input, sources = []) {
+  const { root, hasInput } = parse(source, sources);
   const value = evaluate(root, [], snapshotInput(hasInput,input));
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
 function runResult(source, input, expectedType) {
-  const { root, hasInput, data } = parseProgram(source, true);
+  const { root, hasInput, data } = require('./modules').link(source, [],
+    (unit, library, resolve) => parseUnit(unit, library, resolve, true));
   if (typeof expectedType !== 'string' || root.type !== expectedType || !data.has(root.type))
     throw new Fault('ResultType');
   return require('./result').detach(data,root.type,

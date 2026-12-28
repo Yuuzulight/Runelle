@@ -1,0 +1,30 @@
+program input Bytes strings
+import ascii.isDigit
+struct Sample(code:Int)
+collection Samples(Sample,16)
+collection Values(Int,16)
+struct Batch(pos:Int,items:Samples)
+struct Stats(count:Int,sum:Int)
+fn readNext(b:Batch,i:Int)->Batch {
+  return Batch(add(b.pos,1),b.items.push(Sample(byte(input(),b.pos))))
+}
+fn digit(s:Sample,i:Int)->Bool { return isDigit(s.code) }
+fn value(s:Sample,i:Int)->Int { return sub(s.code,48) }
+fn plus(total:Int,v:Int,i:Int)->Int { return add(total,v) }
+fn combine(old:Stats,vs:Values)->Stats {
+  return Stats(add(old.count,vs.size()),vs.fold(old.sum,plus))
+}
+fn collect(old:Stats,start:Int,n:Int)->Stats {
+  return combine(old,repeat(n,Batch(start,Samples()),readNext).items.filter(digit).map(Values,value))
+}
+fn block(old:Stats,i:Int)->Stats { return collect(old,mul(i,16),16) }
+fn finish(n:Int,blocks:Int,start:Int)->Stats {
+  return collect(repeat(blocks,Stats(0,0),block),start,sub(n,start))
+}
+fn scan(n:Int,blocks:Int)->Stats { return finish(n,blocks,mul(blocks,16)) }
+fn format(n:Int,digits:Int,sum:Int)->String {
+  return "bytes=${n} digits=${digits} digitSum=${sum}"
+}
+fn report(n:Int,s:Stats)->String { return format(n,s.count,s.sum) }
+fn summary(n:Int)->String { return report(n,scan(n,div(n,16))) }
+return summary(length(input()))

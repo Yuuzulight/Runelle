@@ -1,0 +1,6 @@
+program
+struct Span(start:Int,width:Int)
+fn pick<Item>(second:Bool,a:Item,b:Item)->Item {
+  return if second { b } else { a }
+}
+return pick<Span>(true,Span(0,2),Span(2,5)).width

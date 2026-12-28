@@ -18,23 +18,49 @@ function read(file, limit, binary = false) {
   } finally { fs.closeSync(fd); }
   if (n === bytes.length) throw new Error(binary ? 'InputLimit' : 'Source');
   if (binary) return bytes.subarray(0,n);
+  if (!require('node:buffer').isUtf8(bytes.subarray(0,n))) throw new Error('InvalidUtf8');
   return bytes.toString('utf8', 0, n);
 }
 
 async function main([mode, file, ...extra]) {
+  if (mode === 'invoke') mode = 'run';
+  if (mode === 'inspect') mode = 'check';
+  if (mode === 'run-modules' || mode === 'check-modules') {
+    const { MAX_MODULES } = require('./runelle/modules');
+    let inputPath;
+    if (mode === 'run-modules' && extra[0] === '--input') {
+      extra.shift();
+      inputPath = extra.shift();
+      if (!inputPath) throw new Error('Usage: run-modules ENTRY --input INPUT LIBRARY ...');
+    }
+    if (!file || !extra.length || extra.length > MAX_MODULES)
+      throw new Error('Usage: node cli.js run-modules|check-modules ENTRY LIBRARY ... (1-16 libraries)');
+    const pure = require('./runelle/pure');
+    const source = read(file,32768);
+    const sources = extra.map(path => read(path,32768));
+    if (mode === 'run-modules') {
+      if (inputPath && !pure.parse(source,sources).hasInput) throw new Error('UnexpectedInput');
+      const input = inputPath ? read(inputPath,pure.MAX_BYTES,true) : undefined;
+      return console.log(pure.run(source,input,sources));
+    }
+    pure.parse(source,sources);
+    return console.log('OK');
+  }
   if (!file || (mode === 'run' ? extra.length > 1 : extra.length !== Number(mode === 'replay')) ||
-      !['check','run','verify','replay'].includes(mode))
-    throw new Error('Usage: node cli.js check|verify FILE or run FILE [INPUT] or replay FILE EVIDENCE');
+      !['native','check','run','verify','replay'].includes(mode))
+    throw new Error('Usage: node cli.js check|verify|native FILE or run FILE [INPUT] or replay FILE EVIDENCE');
   const source = read(file,32768);
+  if (mode === 'native') return console.log(require('./compiler/native').native(source));
   if (mode === 'verify' || mode === 'replay') {
-    if (!/^[ \t\r\n]*program\b/.test(source)) throw new Error('UnsupportedJob');
+    if (/^[ \t\r\n]*(?:module|domain)\b/.test(source)) throw new Error('UnsupportedModules');
+    if (!/^[ \t\r\n]*(?:program|system)\b/.test(source)) throw new Error('UnsupportedJob');
     const report = mode === 'verify' ? require('./runelle/verify').verify(source)
       : require('./runelle/replay').replayReport(source, JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, '')));
     console.log(JSON.stringify(report));
     if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
     return;
   }
-  if (/^[ \t\r\n]*program\b/.test(source)) {
+  if (/^[ \t\r\n]*(?:program|system)\b/.test(source)) {
     const pure = require("./runelle/pure");
     if (mode === 'run') {
       if (!extra.length) return console.log(pure.run(source));
@@ -57,6 +83,10 @@ async function main([mode, file, ...extra]) {
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error(error.code || error.message);
+  const d = error.detail;
+  if (d?.module || d?.reference)
+    console.error(d.code, d.module ?? '<entry>', 'line', d.line, ...(d.reference ? [d.reference] : []));
+  else if (d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
+  else console.error(error.code || error.message);
   process.exitCode = 1;
 });

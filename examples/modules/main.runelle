@@ -1,0 +1,3 @@
+program
+import scoring.score
+return score(20,true)

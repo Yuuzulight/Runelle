@@ -8,32 +8,10 @@ const { execFileSync } = require('node:child_process');
 const { run } = require('../runelle/pure');
 const { emitPure } = require('./pure');
 
-const step = 'fn step(x:Int,i:Int)->Int{return x} return repeat(';
-const cases = [
-  [fs.readFileSync('sum.runelle','utf8'), 10],
-  ['return if not(false) { eq(div(-7,2),-3) } else { eq(div(1,0),0) }', true],
-  ['return sub(-2147483648,0)', -2147483648],
-  ['return add(2147483647,1)', 'Overflow'],
-  ['return mul(65536,65536)', 'Overflow'],
-  ['return div(-2147483648,-1)', 'Overflow'],
-  ['return add(div(0,0),add(2147483647,1))', 'Division'],
-  [step + '9997,42,step)', 42],
-  [step + '9998,42,step)', 'Limit'],
-  [step + '-1,42,step)', 'Limit'],
-  [step + '10000,42,step)', 'Limit'],
-  [step + '10001,div(1,0),step)', 'Division'],
-];
-for (const [bad,code] of [
-  ['return if true { 1 } else { false }','Type'],
-  ['return 2147483648','Range'],
-  ['fn f(x:Int,x:Int)->Int{return x} return 1','Duplicate'],
-  ['fn f()->Int{return f()} return 1','Unknown'],
-  ['fn f(x:Int)->Int{return x} return f()','Type'],
-  [step + '2,true,step)','Type'],
-  ['return add(true,2)','Type'],
-  ['return 0 job','Syntax'],
-]) {
-  for (const target of [run,emitPure])
+const direct = process.argv.includes('--native') ? [require('./native').native] : [];
+const { cases, invalid } = require('./scalar-cases');
+for (const [bad,code] of invalid) {
+  for (const target of [run,emitPure,...direct])
     assert.throws(() => target('program ' + bad), e => e.detail?.code === code && e.detail.line === 1);
 }
 
@@ -43,8 +21,10 @@ try {
   const flags = ['--edition=2021','-Dwarnings','-Ccodegen-units=1','pure.rs'];
   for (const [text,expected] of cases) {
     const source = text.startsWith('program') ? text : 'program ' + text;
-    if (typeof expected === 'string') assert.throws(() => run(source), e => e.detail?.code === expected);
-    else assert.equal(run(source),expected);
+    for (const target of [run,...direct]) {
+      if (typeof expected === 'string') assert.throws(() => target(source), e => e.detail?.code === expected);
+      else assert.equal(target(source),expected);
+    }
     const raw = BigInt(({Overflow:2147483648,Division:2147483649,Limit:2147483650})[expected] ?? expected);
     const rust = emitPure(source);
     assert.equal(emitPure(source),rust);

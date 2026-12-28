@@ -1,0 +1,4 @@
+program input Bytes
+import bounds.validIndex
+import ascii.isIdentStart
+return if validIndex(0,length(input())) { isIdentStart(byte(input(),0)) } else { false }

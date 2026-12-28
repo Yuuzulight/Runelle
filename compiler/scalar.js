@@ -1,9 +1,9 @@
 'use strict';
 
-const { parse } = require('../runelle/pure');
+const { parseScalar } = require('../runelle/pure');
 
 function lower(source) {
-  const { functions, root } = parse(source);
+  const { functions, root } = parseScalar(source);
   function tree(n) {
     return [n.kind, n.type, n.fn?.index ?? n.index ?? n.value ?? null,
       (n.args || []).map(tree)];

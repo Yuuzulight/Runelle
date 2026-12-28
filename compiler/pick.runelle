@@ -1,0 +1,4 @@
+program
+fn flip(x:Bool,i:Int)->Bool{return not(x)}
+fn pick(t:Bool,x:Int,y:Int)->Int{return if t {x} else {y}}
+return pick(repeat(3,false,flip),div(-9,2),7)

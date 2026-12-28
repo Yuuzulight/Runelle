@@ -1,0 +1,6 @@
+program
+struct Token(width:Int,hidden:Bool)
+collection Tokens(Token,8)
+fn visible(t:Token,i:Int)->Bool { return not(t.hidden) }
+fn width(total:Int,t:Token,i:Int)->Int { return add(total,t.width) }
+return Tokens().push(Token(3,false)).push(Token(1,true)).push(Token(2,false)).filter(visible).fold(0,width)
