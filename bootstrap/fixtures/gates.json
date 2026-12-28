@@ -1,0 +1,7 @@
+[
+  {"source":"program form A(x:Int) return generate A(42).x","invalid":true},
+  {"source":"program fn main()->Int{bind x=42 return x}","invalid":true},
+  {"source":"system art main()->Int{bind x=lt(1,2) return x}","invalid":true},
+  {"source":"system art main()->Int{bind x=42 return x}","input":"","output":"","status":42},
+  {"source":"system form A(x:Int) return generate A(42).x","input":"","output":"","status":42}
+]

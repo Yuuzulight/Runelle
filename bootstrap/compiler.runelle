@@ -300,6 +300,7 @@ art stmt()->Int {
     scan()
     while space() { bump() }
     if band(lt(256,tok()),eq(ch(),61)) {
+      if eq(get(17),1876) {} else { bad() }
       if lt(get(40),16) {} else { bad() }
       put(8,tok()) push()
       if add(add(eq(top(),550),eq(top(),24389253)),eq(top(),609900366)) { bad() } else {}
@@ -376,8 +377,28 @@ art finish()->Int {
   } else { put(4,195) emit() }
   return put(80,0)
 }
+art header()->Int {
+  bump()
+  while space() { bump() }
+  if eq(ch(),112) {
+    bump()
+    if eq(ch(),114) { bump() } else { bad() }
+    if eq(ch(),111) { bump() } else { bad() }
+    if eq(ch(),103) { bump() } else { bad() }
+    if eq(ch(),114) { bump() } else { bad() }
+    if eq(ch(),97) { bump() } else { bad() }
+    if eq(ch(),109) { bump() } else { bad() }
+    if space() {} else { bad() }
+    put(17,462)
+  } else {
+    scan()
+    if eq(tok(),664392109) {} else { bad() }
+    put(17,1876)
+  }
+  return scan()
+}
 art decl()->Int {
-  if eq(tok(),1876) { scan() } else { bad() }
+  if eq(tok(),get(17)) { scan() } else { bad() }
   if lt(tok(),257) { bad() } else {}
   put(72,eq(tok(),427566))
   put(12,tok())
@@ -398,10 +419,10 @@ art decl()->Int {
   return 0
 }
 art main()->Int {
-  bump() scan() if eq(tok(),664392109) { scan() } else { bad() }
+  header()
   put(4,233) emit() put(6,0) imm()
-  while add(eq(tok(),1876),eq(tok(),212813)) {
-    if eq(tok(),1876) { decl() } else { record() }
+  while add(eq(tok(),get(17)),eq(tok(),212813)) {
+    if eq(tok(),get(17)) { decl() } else { if eq(get(17),1876) { record() } else { bad() } }
   }
   put(12,427566)
   if eq(tok(),609900366) {

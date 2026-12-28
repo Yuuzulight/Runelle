@@ -1,0 +1,20 @@
+[
+  {"source":" \tprogram\r\nreturn 0","input":"","output":"","status":0},
+  {"source":"program fn main()->Int{return -42}","input":"","output":"","status":-42},
+  {"source":"program fn subx(a:Int,b:Int)->Int{return sub(a,b)} fn main()->Int{return subx(50,8)}","input":"","output":"","status":42},
+  {"source":"program fn diff(a:Int,b:Int)->Int{return sub(a,b)} return diff(diff(read(),read()),diff(read(),read()))","input":"3c0a0c04","output":"","status":42},
+  {"source":"program fn art(fn:Int)->Int{return fn} return art(42)","input":"","output":"","status":42},
+  {"source":"system art fn(art:Int)->Int{return art} return fn(42)","input":"","output":"","status":42},
+  {"source":"program fn f(x:Int)->Int{write(65) return add(x,1)} return f(2147483647)","input":"","output":"41","status":3},
+  {"source":"progra return 42","invalid":true},
+  {"source":"programreturn 42","invalid":true},
+  {"source":"programs return 42","invalid":true},
+  {"source":"program art f()->Int{return 42} return f()","invalid":true},
+  {"source":"system fn f()->Int{return 42} return f()","invalid":true},
+  {"source":"program fn main()->Int{return 0} return 42","invalid":true},
+  {"source":"program fn main(x:Int)->Int{return x}","invalid":true},
+  {"source":"program fn f()->Int{return 42}","invalid":true},
+  {"source":"program return 42 fn f()->Int{return 0}","invalid":true},
+  {"source":"program fn f(x:Int)->Int{return x} return x","invalid":true},
+  {"source":"program fn f(x:Int)->Int{return x} return f()","invalid":true}
+]
