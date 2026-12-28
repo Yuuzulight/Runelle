@@ -5,8 +5,7 @@ These are source expectations only. The first case matches 8297010
 overlap/native/typed.runelle. The swapped and nested cases wrap the
 pure/system expressions in main and expect signed process status instead
 of printed text. The arity, duplicate, scope and type rejects use the same
-adaptation. Keep the original overlap matrix independent. Top-level return
-and distinct Bool result checking are outside this variant.
+adaptation. Keep the original overlap matrix independent. Direct returns are covered in roots.json. Distinct Bool checking remains outside this profile.
 
 Each art has zero to four name:Int formals. Bare names resolve only in
 that art. Calls use the existing builtin and declared-art namespace.

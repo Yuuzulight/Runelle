@@ -1,0 +1,16 @@
+[
+  {"source":"system return add(21,21)","input":"","status":42,"output":""},
+  {"source":"system art diff(a:Int,b:Int)->Int{return sub(a,b)} return diff(diff(50,10),2)","input":"","status":38,"output":""},
+  {"source":"system art diff(a:Int,b:Int)->Int{return sub(a,b)} return diff(50,diff(10,2))","input":"","status":42,"output":""},
+  {"source":"system art diff(a:Int,b:Int)->Int{return sub(a,b)} return diff(diff(read(),read()),diff(read(),read()))","input":"3c0a0c04","status":42,"output":""},
+  {"source":"system art diff(a:Int,b:Int)->Int{return sub(a,b)} return diff(-2147483648,1)","input":"","status":3,"output":""},
+  {"source":"system art main()->Int{return 0} return 42","invalid":true},
+  {"source":"system return 42 return 1","invalid":true},
+  {"source":"system return","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return id(1,)","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return id(1","invalid":true},
+  {"source":"system art id(x:Int,)->Int{return x} return id(1)","invalid":true},
+  {"source":"system art id(x:Bool)->Int{return x} return id(1)","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return id(x)","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return id(miss())","invalid":true}
+]

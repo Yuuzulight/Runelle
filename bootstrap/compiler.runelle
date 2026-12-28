@@ -259,10 +259,17 @@ art main()->Int {
   bump() scan() if eq(tok(),664392109) { scan() } else { bad() }
   put(4,233) emit() put(6,0) imm()
   while eq(tok(),1876) { decl() }
-  if eq(tok(),-1) {  } else { bad() }
   put(12,427566)
-  if lookup() {} else { bad() }
-  put(5,1) put(6,sub(get(13),5)) word()
+  if eq(tok(),609900366) {
+    if lookup() { bad() } else {}
+    scan()
+    put(5,1) put(6,sub(pc(),5)) word()
+    expr() put(4,195) emit()
+  } else {
+    if lookup() {} else { bad() }
+    put(5,1) put(6,sub(get(13),5)) word()
+  }
+  if eq(tok(),-1) {} else { bad() }
   put(16,0)
   while lt(get(16),pc()) {
     write(get(add(4096,get(16))))

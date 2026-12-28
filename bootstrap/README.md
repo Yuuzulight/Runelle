@@ -1,9 +1,43 @@
 # Runelle native bootstrap profile
 
-The complete compiler in compiler.runelle compiles itself and pack.runelle.
+This source-only extension awaits native verification. The complete compiler in compiler.runelle compiles itself and pack.runelle.
 This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
 Loops and recursion have no runtime fuel limit or native stack guard.
+
+## Typed calls and entry points
+
+The integrated grammar accepts zero to four named Int parameters per art.
+Choose exactly one entry, either a zero-argument main or a final top-level
+return expression after declarations. Both return EAX as the process
+status without printing. A declaration ends its parameter scope before
+the next art or the root. The main name cannot take arguments. For example
+
+    system
+    art diff(x:Int,y:Int)->Int { return sub(x,y) }
+    return diff(50,diff(10,2))
+
+This should return 42. Switching to diff(diff(50,10),2) should return 38.
+Use fixtures/PARAMS.md for the frame contract. The compiler source itself
+uses only PR 38 syntax. The old seed is for bootstrapping trusted sources
+written in that earlier grammar. The packer and runtime are unchanged.
+
+For locals, resolve bare names in expr before falling back to param.
+Keep the callee address and arity on the parse stack across argument
+evaluation. Reserve positive RBP offsets for parameters. Locals need
+negative offsets and a frame even in a zero-argument art that uses them.
+Restore RSP before finish and clear all bindings before the root.
+For forms, extend formal and params with type metadata and validate values
+before pushing each argument. Preserve one eight-byte slot per argument
+if using checked handles. Do not overwrite cells 80..87 or 2500..3523,
+which hold parameter state and arities. The code buffer starts at 4096.
+
+The overlap suite copies all 39 source files byte for byte. Its matrix
+describes older compilers. The new expected successes are native value,
+byte and typed, plus system value, typed, swapped and nested. One known
+divergence, reject/system/result.runelle, returns 0 because lt produces
+Int in this profile. No distinct Bool, value-producing if, local bindings,
+forms, classic header or printed result convention is implemented here.
 
 ## Normal rebuild
 
@@ -14,6 +48,15 @@ Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
+
+Start with the verified PR 38 native tools. Use separate fresh directories
+for rebuild and replay. Omit seed.js and runtime assembly from the input
+copies. After both compiler and packer stage comparisons pass, use the
+new stage3.exe and pack3.exe for verification. Require the original 22
+outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
+14 direct-root cases and all 39 overlap rows per stage. The historical
+hashes below identify prior tools only. Capture new hashes and the parent
+exit separately. No new measurements are claimed here.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with
 the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
@@ -43,8 +86,7 @@ Always discard failed output. The drivers retain fresh private workspaces.
     art twice()->Int { return mul(get(0),2) }
     art main()->Int { put(0,21) return write(twice()) }
 
-This writes byte 42. Declare zero-argument arts before use, including
-exactly one main. Self calls are possible. Bodies contain expression
+This writes byte 42. Declare arts before use. Self calls are possible. Bodies contain expression
 statements, while condition { statements }, and if condition { statements }
 else { statements }, then one final return expression. No semicolons.
 Conditions use nonzero Int. Names use one to six lowercase ASCII letters.
@@ -62,12 +104,11 @@ compiler patches relative jumps and calls and emits only after full parse.
 Syntax failure exits 2 with empty output. Generated bounds failures exit 2,
 checked overflow and I/O failure exit 3. Interpret statuses by phase.
 
-This is self-hosting for this compiler profile. Full language work includes
-typed arguments and locals, the pure return entry, Bool checking, aggregate
+This is self-hosting for this compiler profile. Full language work includes locals, distinct Bool checking, aggregate
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Observed evidence
+## Historical PR 38 evidence only
 
 Initial seed Node 22.23.4, ml64 and link 14.51.36246.0, x64 SDK 10.0.26100.0.
 The first working-tree compiler and seed used mixed line endings, SHA256

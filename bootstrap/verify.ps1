@@ -67,13 +67,41 @@ try {
   }
   if ($BuildOnly) { Write-Host 'Complete build only'; return }
   function Invoke-Cases($manifest) {
-    $cases=Get-Content "$PSScriptRoot/fixtures/$manifest.json" -Raw | ConvertFrom-Json
+    if ($manifest -eq 'overlap') {
+      # Keep the original matrix pinned to its historical grammar.
+      $base="$PSScriptRoot/fixtures/overlap"
+      $matrix=Get-Content "$base/matrix.json" -Raw | ConvertFrom-Json
+      if ($matrix.Count -ne 39) { throw 'unexpected overlap matrix' }
+      $cases=foreach ($row in $matrix) {
+        $case=@{path=$row.path;input='';output=''}
+        switch ($row.path) {
+          'native/byte.runelle' { $case.status=0; $case.output='2a' }
+          'native/value.runelle' { $case.status=42 }
+          'native/typed.runelle' { $case.status=$row.targetValue }
+          'pure/system/value.runelle' { $case.status=$row.targetValue }
+          'pure/system/typed.runelle' { $case.status=$row.targetValue }
+          'pure/system/swapped.runelle' { $case.status=$row.targetValue }
+          'pure/system/nested.runelle' { $case.status=$row.targetValue }
+          # The bootstrap still represents comparisons as Int.
+          'reject/system/result.runelle' { $case.status=0 }
+          default { $case.invalid=$true }
+        }
+        $case
+      }
+    } else {
+      $cases=Get-Content "$PSScriptRoot/fixtures/$manifest.json" -Raw | ConvertFrom-Json
+    }
     $i=0
     foreach ($case in $cases) {
       if ($i % 4 -eq 0) { Assert-Idle }
       $i++
       $id="$manifest$i"
-      [IO.File]::WriteAllText("$dir/$id.src",$case.source)
+      if ($manifest -eq 'overlap') {
+        Copy-Item -LiteralPath "$base/$($case.path)" -Destination "$dir/$id.src"
+        Write-Host "$id source=$($case.path)"
+      } else {
+        [IO.File]::WriteAllText("$dir/$id.src",$case.source)
+      }
       foreach ($stage in 'stage2','stage3') {
         $name="$id-$stage"
         $status=Invoke-Blob $stage "$id.src" "$name.bin"
@@ -119,10 +147,13 @@ try {
   }
   Compare-File io-stage2.bin io-stage3.bin
   Compare-File io-stage2.exe io-stage3.exe
+  Invoke-Cases params
+  Invoke-Cases roots
+  Invoke-Cases overlap
   foreach ($f in 'changed.src','changed.bin','changed.exe','mutant.bin','mutant.exe') {
     Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
   }
   Write-Host 'Complete full replay'
 } finally { Pop-Location; Stop-Transcript | Out-Null
-  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(overlap[0-9]+|params[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
 }
