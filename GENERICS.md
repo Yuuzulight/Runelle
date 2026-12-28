@@ -65,4 +65,5 @@ parameter in addition to the if node. Existing if expressions remain lazy.
 
 The focused fixtures are in generics.test.js. This subset does not provide
 inference, generic data declarations, multiple type parameters, arbitrary
-generic function bodies, traits, generic contracts or compiled instances.
+generic function bodies, generic contracts or compiled instances.
+See [trait-constrained selection](TRAITS.md) for the additional binary predicate form.

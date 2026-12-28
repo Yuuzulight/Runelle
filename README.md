@@ -249,3 +249,6 @@ escapes and cumulative UTF-8 and fuel limits.
 
 See [generic identity and selection](GENERICS.md) for the interpreter's
 two supported generic function shapes and specialization limits.
+
+See [trait-constrained selection](TRAITS.md) for explicit type-specific
+comparisons in the pure interpreter.
