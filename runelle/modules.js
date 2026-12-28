@@ -19,6 +19,13 @@ function link(source, sources, parseUnit) {
     const [keyword,name] = unit.tokens;
     if (!['module','domain'].includes(keyword?.word) || !/^[A-Za-z_]\w*$/.test(name?.word ?? ''))
       throw new Fault('ModuleHeader',name?.line ?? 1);
+    // A classic importer can legally spell names reserved in a domain.
+    // Check the defining header before indexing it, even if it is unused.
+    if (keyword.word === 'domain' && ['generate','authority','requires'].includes(name.word)) {
+      const error = new Fault('Reserved',name.line);
+      error.detail.module = name.word;
+      throw error;
+    }
     if (units.has(name.word)) throw new Fault('DuplicateModule',name.line);
     units.set(name.word,unit);
   }

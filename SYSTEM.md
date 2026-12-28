@@ -50,6 +50,6 @@ output is bytes=10 digits=4 digitSum=12.
 
     node cli.js run-modules examples/system/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
 
-The parity test compares exit status and both streams for empty, mixed,
+The parity test compares exit status and both streams for empty, mixed, valid multibyte UTF-8,
 raw binary, 256-byte and rejected 257-byte inputs against the original CLI
 entry and independent expected results.

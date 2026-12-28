@@ -25,6 +25,19 @@ for (const name of 'system art form element domain access rune bind grant genera
 assert.equal(run('program fn f(x:Int)->Int requires true { return x } return f(2)'),2);
 fails(() => parse('system\nart f(x:Int)->Int requires true { return x } return f(2)'), 'Reserved',2);
 fails(() => parse('system\nrune authority:Int = 1; return 0'),'Reserved',2);
+for (const name of ['generate','authority','requires']) {
+  const importer = 'program import '+name+'.x return x()';
+  const body = name+' export fn x()->Int { return 7 }';
+  assert.equal(run(importer,undefined,['module '+body]),7);
+  for (const [separator,line] of [[' ',1],['\n\n',3]]) {
+    assert.throws(() => parse(importer,['domain'+separator+body]),e =>
+      e.detail?.code === 'Reserved' && e.detail.module === name && e.detail.line === line);
+  }
+  fails(() => parse('system\nart '+name+'()->Int { return 1 } return 0'),'Reserved',2);
+  fails(() => parse('system\naccess '+name+'.x return x()'),'Reserved',2);
+}
+for (const name of ['authority','requires'])
+  fails(() => check(example('greet').replaceAll('greeting',name)),'Reserved',3);
 fails(() => parse('system return generate add(1,2)'), 'Type');
 fails(() => parse('system form P(x:Int) return generate P(true).x'), 'Type');
 fails(() => parse('system return 0'+' '.repeat(8192)), 'Source');
@@ -33,7 +46,7 @@ fails(() => parseScalar(example('earliest')), 'UnsupportedTraits');
 fails(() => parseScalar(example('main')), 'UnsupportedModules');
 fails(() => parseScalar(example('math')), 'UnsupportedModules');
 for (const [mode,out] of [['inspect','OK'],['invoke','42'],['generate'],['build'],['enhance'],['release']]) {
-  const result = spawnSync(process.execPath,['cli.js',mode,'examples/system/earliest.runelle'],{encoding:'utf8'});
+  const result = spawnSync(process.execPath,['--permission','--allow-fs-read=.','cli.js',mode,'examples/system/earliest.runelle'],{encoding:'utf8'});
   assert.equal(result.status,out ? 0 : 1,result.stderr);
   if (out) assert.equal(result.stdout.trim(),out);
   else assert.match(result.stderr,/Usage/);
@@ -46,7 +59,7 @@ const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'runelle-system
 const input = path.join(dir,'input.bin');
 function statistics(folder) {
   const {status,stdout,stderr} = spawnSync(process.execPath,[
-    'cli.js','run-modules','examples/'+folder+'/digits.runelle','--input',input,
+    '--permission','--allow-fs-read=.','--allow-fs-read='+input,'cli.js','run-modules','examples/'+folder+'/digits.runelle','--input',input,
     'stdlib/ascii.runelle','stdlib/bounds.runelle',
   ],{encoding:'utf8'});
   return {status,stdout,stderr};
@@ -55,6 +68,7 @@ try {
   for (const [bytes,expected] of [
     [Buffer.alloc(0),'bytes=0 digits=0 digitSum=0'],
     [readFileSync('examples/statistics/sample.txt'),'bytes=10 digits=4 digitSum=12'],
+    [Buffer.from('\u00e97\u732b2'),'bytes=7 digits=2 digitSum=9'],
     [Buffer.from([255,49,0,57,128]),'bytes=5 digits=2 digitSum=10'],
     [Buffer.alloc(256,57),'bytes=256 digits=256 digitSum=2304'],
     [Buffer.alloc(257,57),null],
