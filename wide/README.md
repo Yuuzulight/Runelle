@@ -59,5 +59,10 @@ After clearance, run separately under fresh serial offline guards.
 The new suite specifies exact rows and IR independently, checks arithmetic
 with BigInt and the existing interpreter, and includes malformed operands,
 offsets above 32, exact 43/44-byte and 16/17-token boundaries and legacy
-rejection. Measure linked source length and pin last passing and first
-failing identity counts after execution. All new fixtures await clearance.
+rejection. The linked producer measures 6813 ASCII bytes. Padding to 8192
+passes and 8193 fails with Source. Under the shared 10000 fuel cap, the
+test wrapper repeats an identity step after lowering. Last passing and
+first Limit counts are 4567/4568 for edge, 4456/4457 for shifted,
+5854/5855 for the numeric lookahead fault and 5655/5656 for MAX minus
+negative one. These counts include wrapper overhead and apply only to
+those fixtures. Arithmetic overflow occurs when running the target.

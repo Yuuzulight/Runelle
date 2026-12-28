@@ -99,20 +99,20 @@ for (const [text,code,a,b] of [
 reject(() => compile(Buffer.alloc(257)),'InputLimit');
 assert.throws(() => adapt(moved.records,44),/Invalid lowering/);
 assert.throws(() => legacy.adapt(moved.records,43),/Invalid lowering/);
-assert.ok(source.length <= 8192);
+assert.equal(source.length,6813);
 assert.equal(runResult(source.padEnd(8192),raw(edge),'Output').code.length,3);
 reject(() => runResult(source.padEnd(8193),raw(edge),'Output'),'Source');
 
-for (const text of [edge,shifted,sixteen+'123ms','program return sub(2147483647,-1)']) {
+for (const [text,last,first] of [
+  [edge,4567,4568],
+  [shifted,4456,4457],
+  [sixteen+'123ms',5854,5855],
+  ['program return sub(2147483647,-1)',5655,5656],
+]) {
+  assert.equal(first,last+1);
   const charged = n => runResult(prefix+
     'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
     raw(text),'Output');
-  let last = 0, first = 10000;
-  while (first-last > 1) {
-    const n = Math.floor((last+first)/2);
-    try { charged(n); last = n; }
-    catch (e) { if (e.detail?.code !== 'Limit') throw e; first = n; }
-  }
   assert.deepEqual(charged(last),runResult(source,raw(text),'Output'));
   reject(() => charged(first),'Limit');
   console.log('Last extra step and first Limit',text,last,first);
