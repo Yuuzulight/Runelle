@@ -177,6 +177,19 @@ assert.equal(run(convert+'at(0)'),false);
 assert.equal(run(convert+'at(1)'),true);
 assert.equal(run(convert+'size()'),3);
 rejects('Type',() => parse(convert.replace('->B','->A')));
+// Equal element types and capacities do not make A and B interchangeable.
+const nominal = 'program collection A(Int,2) collection B(Int,2) '+
+  'fn copy(v:Int,i:Int)->Int{return v} fn change(xs:A)->B{return xs.map(B,copy)} '+
+  'return change(A().push(7)).at(0)';
+assert.equal(run(nominal),7);
+rejects('Type',() => parse(nominal.replace('->B','->A')));
+rejects('Type',() => parse(nominal.replace('map(B,copy)','map(copy)')));
+for (const [mode,dest] of [['strings','String'],['input Bytes','Bytes']]) {
+  const source = ints+test+'return N().map('+dest+',zero).size()';
+  rejects('Reserved',() => parse(source.replace('program','program '+mode)));
+  rejects('Type',() => parse(source));
+}
+rejects('Type',() => parse(ints+'struct Row(v:Int) '+test+'return N().map(Row,zero).size()'));
 rejects('Capacity',() => parse(ints+'collection Tiny(Bool,1) '+test+
   'return if false { N().map(Tiny,zero).size() } else { 0 }'));
 for (const [decl,call,code] of [
@@ -221,7 +234,7 @@ assert.equal(run(mapImport,undefined,['module m export fn pred(v:Int,i:Int)->Int
 rejects('PrivateExport',() => parse(mapImport,['module m fn pred(v:Int,i:Int)->Int{return v}']));
 
 const evidence = verify('program fn f(x:Int)->Int ensures true {return x} return 0');
-for (const source of [read('empty-span'),read('sequential'),read('visible-width'),read('end-offsets')]) {
+for (const source of [read('empty-span'),read('sequential'),read('visible-width'),read('end-offsets'),mapped]) {
   for (const target of [verify,s => replay(s,evidence),emitPure])
     rejects('UnsupportedCollection',() => target(source));
   for (const target of [emitRust,compileWasm]) rejects('Syntax',() => target(source));

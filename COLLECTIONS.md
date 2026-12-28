@@ -30,8 +30,11 @@ The program root returns Int, Bool or String with strings enabled.
 The program maps two Span records to Int end offsets 3 and 6, then checks
 their spacing with all. Use the explicit destination form to change the
 element or nominal type. Destination names a declared collection in the
-current module and has no runtime cost. A missing or noncollection type
-gives Type. A smaller declared capacity gives Capacity during checking,
+current module and has no runtime cost. The checker validates the destination
+identifier before looking up its type. `String` with `program strings` and
+`Bytes` with `program input Bytes` therefore give `Reserved`. An ordinary
+undeclared name or a noncollection such as `Int` or a struct gives `Type`.
+A smaller declared capacity gives Capacity during checking,
 even on an empty receiver or in a dead branch.
 
 The named function must be previously declared or explicitly imported.
