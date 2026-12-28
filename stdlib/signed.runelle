@@ -1,0 +1,38 @@
+module signed
+import decimal.decodeDigit
+import scalar.remainder
+import scalar.absolute
+import bounds.validIndex
+
+struct Width(rest:Int,count:Int)
+
+fn append(prefix:Int,digit:Int)->Int {
+  return if lt(digit,0) { 1 } else { sub(mul(prefix,10),digit) }
+}
+export fn parseByte(prefix:Int,c:Int)->Int {
+  return if lt(0,prefix) { 1 } else {
+    if eq(c,48) { mul(prefix,10) } else { append(prefix,decodeDigit(c)) }
+  }
+}
+export fn finishDecimal(prefix:Int,negative:Bool)->Int {
+  return if negative { prefix } else { sub(0,prefix) }
+}
+
+fn advance(w:Width,i:Int)->Width {
+  return if eq(w.rest,0) { w } else { Width(div(w.rest,10),add(w.count,1)) }
+}
+export fn decimalWidth(x:Int)->Int {
+  return if eq(x,0) { 1 } else {
+    repeat(10,Width(x,if lt(x,0) { 1 } else { 0 }),advance).count
+  }
+}
+fn shift(x:Int,i:Int)->Int { return div(x,10) }
+fn signAt(x:Int,i:Int)->Bool { return if eq(i,0) { lt(x,0) } else { false } }
+fn at(x:Int,i:Int,width:Int)->Int {
+  return if validIndex(i,width) {
+    if signAt(x,i) { 45 } else {
+      add(48,absolute(remainder(repeat(sub(sub(width,1),i),x,shift),10)))
+    }
+  } else { -1 }
+}
+export fn decimalByte(x:Int,i:Int)->Int { return at(x,i,decimalWidth(x)) }

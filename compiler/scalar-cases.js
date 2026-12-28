@@ -20,6 +20,7 @@ const cases = [
   [step + '10000,42,step)', 'Limit'],
   [step + '9998,42,step)', 'Limit'],
   [step + '-1,42,step)', 'Limit'],
+  ...require('../examples/system/scalar-cases'),
 ];
 const invalid = [
   ['return if true { 1 } else { false }','Type'],
