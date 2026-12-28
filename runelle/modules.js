@@ -17,7 +17,7 @@ function link(source, sources, parseUnit) {
     total += text.length;
     if (total > MAX_SOURCE) throw new Fault('ModuleLimit');
     const [keyword,name] = unit.tokens;
-    if (keyword?.word !== 'module' || !/^[A-Za-z_]\w*$/.test(name?.word ?? ''))
+    if (!['module','domain'].includes(keyword?.word) || !/^[A-Za-z_]\w*$/.test(name?.word ?? ''))
       throw new Fault('ModuleHeader',name?.line ?? 1);
     if (units.has(name.word)) throw new Fault('DuplicateModule',name.line);
     units.set(name.word,unit);

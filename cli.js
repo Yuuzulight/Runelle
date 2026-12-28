@@ -23,6 +23,8 @@ function read(file, limit, binary = false) {
 }
 
 async function main([mode, file, ...extra]) {
+  if (mode === 'invoke') mode = 'run';
+  if (mode === 'inspect') mode = 'check';
   if (mode === 'run-modules' || mode === 'check-modules') {
     const { MAX_MODULES } = require('./runelle/modules');
     let inputPath;
@@ -49,15 +51,15 @@ async function main([mode, file, ...extra]) {
     throw new Error('Usage: node cli.js check|verify FILE or run FILE [INPUT] or replay FILE EVIDENCE');
   const source = read(file,32768);
   if (mode === 'verify' || mode === 'replay') {
-    if (/^[ \t\r\n]*module\b/.test(source)) throw new Error('UnsupportedModules');
-    if (!/^[ \t\r\n]*program\b/.test(source)) throw new Error('UnsupportedJob');
+    if (/^[ \t\r\n]*(?:module|domain)\b/.test(source)) throw new Error('UnsupportedModules');
+    if (!/^[ \t\r\n]*(?:program|system)\b/.test(source)) throw new Error('UnsupportedJob');
     const report = mode === 'verify' ? require('./runelle/verify').verify(source)
       : require('./runelle/replay').replayReport(source, JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, '')));
     console.log(JSON.stringify(report));
     if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
     return;
   }
-  if (/^[ \t\r\n]*program\b/.test(source)) {
+  if (/^[ \t\r\n]*(?:program|system)\b/.test(source)) {
     const pure = require("./runelle/pure");
     if (mode === 'run') {
       if (!extra.length) return console.log(pure.run(source));

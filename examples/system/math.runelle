@@ -1,0 +1,2 @@
+domain math
+export art twice(x:Int)->Int { return add(x,x) }

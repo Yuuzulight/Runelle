@@ -1,6 +1,6 @@
 'use strict';
 
-const { Fault } = require('./check');
+const { Fault, rejectPermissions } = require('./check');
 const strings = require('./strings');
 const MAX_BYTES = 256;
 const MAX_CAPACITY = 64;
@@ -26,11 +26,20 @@ function parseUnit({ tokens, line }, library, resolve) {
   let hasInput = false, hasStrings = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
+  const themed = peek() === (library ? 'domain' : 'system');
+  if (themed) rejectPermissions(tokens);
+  // Interpret aliases only at grammar positions that consume keywords.
+  const aliases = new Map([
+    ['art','fn'], ['form','struct'], ['element','enum'],
+    ['access','import'], ['rune','const'], ['grant','impl'],
+  ]);
+  const keyword = () => (themed && aliases.get(peek())) || peek();
   function expect(ok, code = 'Syntax') {
     if (!ok) throw new Fault(code, tokens[p]?.line ?? line);
   }
   function take(word) { expect(peek() === word); p++; }
   function id() {
+    expect(!themed || peek() !== 'generate', 'Reserved');
     expect(/^[A-Za-z_]\w*$/.test(peek() ?? ''));
     expect(!['true','false','if','else','repeat'].includes(peek()) && !ops.has(peek()), 'Reserved');
     expect(!hasStrings || peek() !== 'String', 'Reserved');
@@ -57,7 +66,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   // Publish each definition only after checking its fields. This excludes
   // recursive layouts and keeps constructor types nominal.
   function declaration() {
-    const kind = tokens[p++].word;
+    const kind = keyword(); p++;
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
     expect(!data.has(name) && !constants.has(name), 'Duplicate');
@@ -103,7 +112,7 @@ function parseUnit({ tokens, line }, library, resolve) {
     expect(traits.size < 8, 'TraitLimit');
     expect(!['Self','Int','Bool','Bytes','String'].includes(name) &&
       !functions.has(name) && !constants.has(name) && !data.has(name), 'Duplicate');
-    take('{'); take('fn');
+    take('{'); expect(keyword() === 'fn'); p++;
     const method = id();
     for (const part of ['(','Self',',','Self',')','->','Bool','}']) {
       expect(peek() === part, 'TraitSignature');
@@ -113,7 +122,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   }
 
   function implementation() {
-    take('impl');
+    expect(keyword() === 'impl'); p++;
     const trait = traits.get(id());
     expect(trait, 'UnknownTrait');
     take('for');
@@ -305,6 +314,10 @@ function parseUnit({ tokens, line }, library, resolve) {
   function primary(params, depth) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
+    if (themed && peek() === 'generate' && !initializing) {
+      p++;
+      expect(data.has(peek()), 'Type');
+    }
     const word = peek();
     if (initializing) {
       if (constantNodes-- <= 0) throw new Fault('ConstantLimit',tokens[p]?.line ?? line);
@@ -442,7 +455,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   // Headers establish types for forward references. Parse every initializer
   // once, then fill its shared literal only after all dependencies are ready.
   function constantDeclarations() {
-    while (peek() === 'const') {
+    while (keyword() === 'const') {
       const at = tokens[p++].line;
       if (constants.size >= 32) throw new Fault('ConstantLimit',at);
       const name = id();
@@ -491,9 +504,9 @@ function parseUnit({ tokens, line }, library, resolve) {
   }
 
   if (library) {
-    take('module');
+    take(themed ? 'domain' : 'module');
     take(library);
-  } else take('program');
+  } else take(themed ? 'system' : 'program');
   if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
@@ -502,7 +515,7 @@ function parseUnit({ tokens, line }, library, resolve) {
     p++;
     hasStrings = true;
   }
-  while (peek() === 'import') {
+  while (keyword() === 'import') {
     const at = tokens[p++].line;
     const from = id();
     take('.');
@@ -511,16 +524,16 @@ function parseUnit({ tokens, line }, library, resolve) {
     if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
     functions.set(key, resolve(from,key,at));
   }
-  if (peek() === 'const') constantDeclarations();
-  while (['struct','enum','collection'].includes(peek())) declaration();
+  if (keyword() === 'const') constantDeclarations();
+  while (['struct','enum','collection'].includes(keyword())) declaration();
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
-  while (['fn','trait','impl'].includes(peek()) || (library && peek() === 'export')) {
+  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export')) {
     if (peek() === 'trait') { traitDefinition(); continue; }
-    if (peek() === 'impl') { implementation(); continue; }
+    if (keyword() === 'impl') { implementation(); continue; }
     const visible = peek() === 'export';
     if (visible) p++;
-    take('fn');
+    expect(keyword() === 'fn'); p++;
     const name = id();
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
@@ -576,7 +589,7 @@ function parseUnit({ tokens, line }, library, resolve) {
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
   const unit = strings.tokenizePure(source);
-  if (unit.tokens[0]?.word === 'module') throw new Fault('UnsupportedModules');
+  if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
   if (program.hasTraits) throw new Fault('UnsupportedTraits');
   if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
