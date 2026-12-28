@@ -1,0 +1,21 @@
+[
+  {"source":"system art id(x:Int)->Int{return lt(x,0)} return id(42)","invalid":true},
+  {"source":"system art id(x:Int)->Int{return sub(x,0)} return id(42)","input":"","output":"","status":42},
+  {"source":"system art id(x:Int)->Int{return eq(x,0)} art main()->Int{return id(42)}","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return id(lt(1,2))","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} return eq(id(42),42)","input":"","output":"","status":1},
+  {"source":"system return lt(42,0)","input":"","output":"","status":0},
+  {"source":"system return add(eq(1,1),41)","invalid":true},
+  {"source":"system art f()->Int{return sub(43,lt(1,2))} return f()","invalid":true},
+  {"source":"system return eq(1,lt(0,2))","invalid":true},
+  {"source":"system return write(eq(1,1))","invalid":true},
+  {"source":"system art main()->Int{write(eq(1,1)) return lt(2,1)}","input":"","output":"01","status":0},
+  {"source":"system art test()->Int{return band(lt(1,2),eq(1,1))} art main()->Int{return add(test(),41)}","input":"","output":"","status":42},
+  {"source":"system art f(x:Int)->Int{if lt(x,1) {write(65)} else {write(66)} while eq(x,1) {abort(2)} return x} return f(42)","input":"","output":"42","status":42},
+  {"source":"system art f(x:Int)->Int{if x {write(65)} else {} return x} return f(42)","input":"","output":"41","status":42},
+  {"source":"system form A(x:Int) return generate A(eq(1,1)).x","invalid":true},
+  {"source":"system form A(x:Int) art f(a:A)->Int{if a {} else {} return a.x} return f(generate A(42))","invalid":true},
+  {"source":"system form A(x:Int) art f(a:A)->Int{return a.x} return eq(f(generate A(42)),42)","input":"","output":"","status":1},
+  {"source":"system return eq(1,1).x","invalid":true},
+  {"source":"system form Bool(x:Int) return generate Bool(1).x","invalid":true}
+]

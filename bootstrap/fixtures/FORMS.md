@@ -12,8 +12,8 @@ names by negating their lowercase token, and reserves -2 for generate.
 The six-letter prefix genera has raw base-32 value 240588353.
 
 Tags 1 through 32 denote declaration identity. Zero denotes the existing
-integer representation, including legacy comparison results. Art and
-root results remain Int. A field selection checks its name and clears
+integer representation. Tag 63 denotes Bool (see RESULTS.md). Art and
+root results follow the comparison compatibility rules. A field selection checks its name and clears
 the tag. Construction and projection need no extra machine instructions.
 The payload stays in EAX or one eight-byte argument slot.
 
