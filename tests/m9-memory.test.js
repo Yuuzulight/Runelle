@@ -1,0 +1,323 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  verifyMemory,
+  verifyRunelleJob,
+  BoundedArena,
+} = require('../runelle/memory');
+
+function expectFault(fn, code, checkDetail) {
+  assert.throws(fn, err => {
+    if (err?.detail?.code !== code) return false;
+    return checkDetail ? checkDetail(err.detail) : true;
+  }, `expected Fault(${code})`);
+}
+
+test('M9 positive: ownership move, shared/mut borrows, nested scopes, loops, and return', () => {
+  const result = verifyMemory({
+    params: [
+      { name: 'input', kind: 'shared_ref', line: 1 },
+      { name: 'seed', kind: 'owned', size: 32, copyable: true, line: 1 },
+    ],
+    body: [
+      { op: 'alloc', name: 'buf', size: 64, copyable: true, line: 2 },
+      // Multiple simultaneous immutable borrows are allowed
+      { op: 'borrow', mode: 'shared', target: 'buf', as: 'r1', line: 3 },
+      { op: 'borrow', mode: 'shared', target: 'buf', as: 'r2', line: 4 },
+      { op: 'read', target: 'r1', line: 5 },
+      { op: 'read', target: 'r2', line: 6 },
+      { op: 'endBorrow', name: 'r2', line: 7 },
+      { op: 'endBorrow', name: 'r1', line: 8 },
+      // Exclusive mutable borrow inside a nested scope auto-releases on scope exit
+      {
+        op: 'block',
+        label: 'mutate',
+        line: 9,
+        body: [
+          { op: 'borrow', mode: 'mut', target: 'buf', as: 'm1', line: 10 },
+          { op: 'write', target: 'm1', line: 11 },
+          { op: 'reborrow', mode: 'shared', from: 'm1', as: 'sub', line: 12 },
+          { op: 'read', target: 'sub', line: 13 },
+        ],
+      },
+      // Copyable owned value can be explicitly copied within budget
+      { op: 'copy', from: 'seed', to: 'seedCopy', bytes: 32, line: 14 },
+      { op: 'drop', target: 'seedCopy', line: 15 },
+      // Bounded loop with local temporary allocation & automatic cleanup
+      {
+        op: 'loop',
+        iterations: 5,
+        line: 16,
+        body: [
+          { op: 'alloc', name: 'tmp', size: 16, copyable: true, line: 17 },
+          { op: 'copy', from: 'tmp', to: 'tmp2', bytes: 16, line: 18 },
+        ],
+      },
+      // Move buf to out (zero extra copy cost)
+      { op: 'move', from: 'buf', to: 'out', line: 19 },
+    ],
+    return: { kind: 'owned', target: 'out', line: 20 },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.return.target, 'out');
+  assert.equal(result.stats.liveBytes, 0);
+  assert.equal(result.stats.activeSlots, 0);
+  assert.equal(result.stats.moves, 2); // buf -> out, out -> return
+  assert.equal(result.stats.copyBytes, 32 + 5 * 16);
+  assert.equal(result.stats.peakLiveBytes, 32 + 64 + 32);
+});
+
+test('M9 positive: returning caller-derived borrow is allowed', () => {
+  const result = verifyMemory({
+    params: [{ name: 'callerRef', kind: 'shared_ref', line: 1 }],
+    body: [
+      { op: 'reborrow', mode: 'shared', from: 'callerRef', as: 'slice', line: 2 },
+      { op: 'read', target: 'slice', line: 3 },
+    ],
+    return: { kind: 'ref', target: 'slice', line: 4 },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.return.kind, 'ref');
+  assert.equal(result.return.target, 'slice');
+});
+
+test('M9 negative: use-after-move, use-after-drop, and branch conditional move', () => {
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'a', size: 32, line: 2 },
+      { op: 'move', from: 'a', to: 'b', line: 3 },
+      { op: 'read', target: 'a', line: 4 },
+    ],
+    return: { kind: 'owned', target: 'b', line: 5 },
+  }), 'OWN02', d => d.line === 4 && d.droppedAt === 3);
+
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'a', size: 32, line: 2 },
+      { op: 'drop', target: 'a', line: 3 },
+      { op: 'drop', target: 'a', line: 4 },
+    ],
+  }), 'OWN02', d => d.line === 4 && d.droppedAt === 3);
+
+  // Moved in only one branch -> unavailable after branch join
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'a', size: 16, line: 2 },
+      {
+        op: 'branch',
+        line: 3,
+        then: [{ op: 'move', from: 'a', to: 'b', line: 4 }],
+        else: [{ op: 'read', target: 'a', line: 5 }],
+      },
+      { op: 'read', target: 'a', line: 6 },
+    ],
+  }), 'OWN02', d => d.line === 6 && d.droppedAt === 4);
+
+  // Moving an outer owned value inside a multi-iteration loop is forbidden
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'outer', size: 16, line: 2 },
+      {
+        op: 'loop',
+        iterations: 3,
+        line: 3,
+        body: [{ op: 'move', from: 'outer', to: 'inner', line: 4 }],
+      },
+    ],
+  }), 'OWN05', d => d.line === 4);
+});
+
+test('M9 negative: aliased mutable borrows and mutation/move while borrowed', () => {
+  // Two simultaneous &mut borrows
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'mut', target: 'x', as: 'm1', line: 3 },
+      { op: 'borrow', mode: 'mut', target: 'x', as: 'm2', line: 4 },
+    ],
+  }), 'OWN03', d => d.line === 4);
+
+  // Shared borrow followed by mutable borrow
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'shared', target: 'x', as: 'r1', line: 3 },
+      { op: 'borrow', mode: 'mut', target: 'x', as: 'm1', line: 4 },
+    ],
+  }), 'OWN03', d => d.line === 4);
+
+  // Mutable borrow followed by shared borrow
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'mut', target: 'x', as: 'm1', line: 3 },
+      { op: 'borrow', mode: 'shared', target: 'x', as: 'r1', line: 4 },
+    ],
+  }), 'OWN03', d => d.line === 4);
+
+  // Move while borrowed
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'shared', target: 'x', as: 'r1', line: 3 },
+      { op: 'move', from: 'x', to: 'y', line: 4 },
+    ],
+  }), 'OWN04', d => d.line === 4);
+
+  // Write through shared borrow
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'shared', target: 'x', as: 'r1', line: 3 },
+      { op: 'write', target: 'r1', line: 4 },
+    ],
+  }), 'OWN08', d => d.line === 4);
+
+  // Copy of non-copyable owned value
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'secret', size: 16, copyable: false, line: 2 },
+      { op: 'copy', from: 'secret', to: 'leak', line: 3 },
+    ],
+  }), 'OWN07', d => d.line === 3);
+});
+
+test('M9 negative: escaping references, lifetime outlives, and dangling drop', () => {
+  // Returning a reference to a local variable
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'local', size: 16, line: 2 },
+      { op: 'borrow', mode: 'shared', target: 'local', as: 'ref', line: 3 },
+    ],
+    return: { kind: 'ref', target: 'ref', line: 4 },
+  }), 'ESC01', d => d.line === 4);
+
+  // Storing inner-scope reference into an outer-scope slot
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'outerSlot', size: 8, line: 2 },
+      {
+        op: 'block',
+        label: 'inner',
+        line: 3,
+        body: [
+          { op: 'alloc', name: 'innerVal', size: 16, line: 4 },
+          { op: 'borrow', mode: 'shared', target: 'innerVal', as: 'innerRef', line: 5 },
+          { op: 'storeRef', slot: 'outerSlot', ref: 'innerRef', line: 6 },
+        ],
+      },
+    ],
+  }), 'ESC02', d => d.line === 6);
+
+  // Returning an owned container that holds a reference to a local binding
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'holder', size: 8, line: 2 },
+      { op: 'alloc', name: 'local', size: 16, line: 3 },
+      { op: 'borrow', mode: 'shared', target: 'local', as: 'r', line: 4 },
+      { op: 'storeRef', slot: 'holder', ref: 'r', line: 5 },
+      { op: 'endBorrow', name: 'r', line: 6 },
+    ],
+    return: { kind: 'owned', target: 'holder', line: 7 },
+  }), 'ESC01', d => d.line === 7);
+
+  // Dropping referent while active borrow exists
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'x', size: 16, line: 2 },
+      { op: 'borrow', mode: 'shared', target: 'x', as: 'r', line: 3 },
+      { op: 'drop', target: 'x', line: 4 },
+    ],
+  }), 'ESC03', d => d.line === 4);
+});
+
+test('M9 negative: live, copy, traversal, slot, and scope-depth budgets fail closed', () => {
+  // Live byte budget exceeded
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 'a', size: 40, line: 2 },
+      { op: 'alloc', name: 'b', size: 40, line: 3 },
+    ],
+  }, { limits: { maxLiveBytes: 64 } }), 'MEM_BUDGET_LIVE', d => d.used === 80 && d.limit === 64);
+
+  // Copy byte budget exceeded inside loop
+  expectFault(() => verifyMemory({
+    body: [
+      {
+        op: 'loop',
+        iterations: 10,
+        line: 2,
+        body: [
+          { op: 'alloc', name: 'buf', size: 32, copyable: true, line: 3 },
+          { op: 'copy', from: 'buf', to: 'dup', bytes: 32, line: 4 },
+        ],
+      },
+    ],
+  }, { limits: { maxCopyBytes: 128 } }), 'MEM_BUDGET_COPY', d => d.limit === 128);
+
+  // Traversal node budget exceeded
+  expectFault(() => verifyMemory({
+    body: [
+      {
+        op: 'loop',
+        iterations: 100,
+        line: 2,
+        body: [{ op: 'alloc', name: 'x', size: 1, line: 3 }],
+      },
+    ],
+  }, { limits: { maxTraversalNodes: 20 } }), 'MEM_BUDGET_TRAVERSAL', d => d.limit === 20);
+
+  // Slot budget exceeded
+  expectFault(() => verifyMemory({
+    body: [
+      { op: 'alloc', name: 's1', size: 1, line: 2 },
+      { op: 'alloc', name: 's2', size: 1, line: 3 },
+      { op: 'alloc', name: 's3', size: 1, line: 4 },
+    ],
+  }, { limits: { maxSlots: 2 } }), 'MEM_BUDGET_SLOTS', d => d.used === 3 && d.limit === 2);
+
+  // Scope depth budget exceeded
+  expectFault(() => verifyMemory({
+    body: [
+      {
+        op: 'block',
+        line: 2,
+        body: [{ op: 'block', line: 3, body: [] }],
+      },
+    ],
+  }, { limits: { maxScopeDepth: 2 } }), 'MEM_BUDGET_DEPTH', d => d.limit === 2);
+});
+
+test('M9: GC-free BoundedArena compaction, zero-fill, and real Runelle job verification', () => {
+  const arena = new BoundedArena(32, { maxCopyBytes: 64, maxSlots: 4 });
+  const a = arena.alloc(Buffer.from('hello'));
+  const b = arena.alloc(Buffer.from('world'));
+  assert.equal(Buffer.from(arena.slice(a)).toString('utf8'), 'hello');
+  assert.equal(Buffer.from(arena.slice(b)).toString('utf8'), 'world');
+
+  // Releasing `a` compacts `b` to offset 0 and zeroes freed tail bytes
+  arena.release(a);
+  expectFault(() => arena.slice(a), 'OWN02');
+  assert.equal(Buffer.from(arena.slice(b)).toString('utf8'), 'world');
+  assert.deepEqual([...arena.buffer.subarray(5, 10)], [0, 0, 0, 0, 0]);
+  assert.equal(arena.budget.copyBytes, 15); // 5 + 5 alloc copies + 5 compaction bytes
+
+  arena.dropAll();
+  assert.equal(arena.buffer.every(byte => byte === 0), true);
+  assert.equal(arena.budget.liveBytes, 0);
+
+  // Verify real Runelle job files through M9 bridge
+  const root = path.resolve(__dirname, '..');
+  for (const rel of ['example.runelle', 'compiler/compare.runelle', 'compiler/parallel.runelle', 'examples/system/greet.runelle']) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    const report = verifyRunelleJob(src);
+    assert.equal(report.memory.ok, true, rel);
+    assert.equal(report.memory.stats.liveBytes, 0, rel);
+    assert.equal(report.memory.stats.activeSlots, 0, rel);
+  }
+});
