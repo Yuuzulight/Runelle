@@ -1,0 +1,1 @@
+system art main()->Int{put(0,read()) while lt(sub(0,1),get(0)) { write(get(0)) put(0,read()) } return eq(read(),0)}

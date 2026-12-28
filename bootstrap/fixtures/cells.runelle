@@ -1,0 +1,1 @@
+system art main()->Int{write(get(1048575)) write(put(1048575,255)) write(get(1048575)) return get(0)}
