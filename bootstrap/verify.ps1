@@ -1,27 +1,22 @@
-param([Alias('PriorCompiler')][string]$Prior,[switch]$BuildOnly)
+param([Alias('PriorCompiler')][string]$Prior,[switch]$BuildOnly,
+      [string]$NativeDir,[string]$Linker,[string]$Library)
 if ($BuildOnly -and !$Prior) { throw 'BuildOnly requires a prior native compiler' }
-$ErrorActionPreference='Stop'
-function Assert-Idle {
-$free=(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
-$load=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
-$busy=Get-CimInstance Win32_Process | Where-Object {$_.Name -match 'ffxiv|genshin|starrail|wuthering|valorant|fortnite|win64-shipping|eldenring|overwatch|cs2\.exe|dota2|league of legends|warframe|zenless|^(rustc|cargo|link|cl|main|ninja|cmake|msbuild|ffmpeg|blender|llama-server|ml64|stage\d+)\.exe$' -or $_.ExecutablePath -match '\\steamapps\\common\\' -or ($_.Name -match '^(node|python|python3)\.exe$' -and $_.CommandLine -notmatch 'mashironlabs\\runelle-optional\\.*astro\.mjs" dev\b' -and $_.CommandLine -match 'verify-|runelle|benchmark|test.js|render|train')}
-"free=$free load=$load busy=$($busy.Count)" | Write-Host
-if (!$free -or $free -lt 4194304 -or $null -eq $load -or $load -gt 80 -or $busy){$busy.Name;throw 'guard'}
-}
-
-function Invoke-Blob($program,$file,$out) {
-  if ($file -eq 'badhandle') { $file='&1' }
-  if (Test-Path $out) { throw "Existing $out" }
-  $p=Start-Process -FilePath $env:ComSpec -ArgumentList "/d /c .\$program.exe > $out <$file" -WindowStyle Hidden -PassThru
-  if (!$p.WaitForExit(15000)) { taskkill /PID $p.Id /T /F; throw 'timeout' }
-  return $p.ExitCode
+. "$PSScriptRoot/guard.ps1"
+function Publish-Blob($name) {
+  if (!$NativeDir) {
+    & "$PSScriptRoot/runtime/package.ps1" -Blob "$name.bin" -Out "$name.exe"
+    return
+  }
+  if ((Invoke-Blob pack "$name.bin" "$name.obj") -ne 0) { throw 'pack failed' }
+  & $Linker /nologo /machine:x64 /nodefaultlib /entry:start /subsystem:console /incremental:no /Brepro /WX "/out:$name.exe" runtime.obj "$name.obj" $Library
+  if ($LASTEXITCODE) { throw 'link failed' }
 }
 function Build-Stage($compiler,$file,$name) {
   Assert-Idle
   $status=Invoke-Blob $compiler $file "$name.bin"
   Write-Host "$compiler $file -> $name status=$status"
   if ($status -ne 0) { throw "$compiler rejected $file with $status" }
-  & "$PSScriptRoot/runtime/package.ps1" -Blob "$name.bin" -Out "$name.exe"
+  Publish-Blob $name
 }
 function Compare-File($a,$b) {
   if ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) { throw "$a differs from $b" }
@@ -30,6 +25,13 @@ $dir=Join-Path $env:TEMP ("runelle-" + [guid]::NewGuid())
 New-Item -Type Directory -Path $dir | Out-Null
 Write-Host $dir
 if ($Prior) { $Prior=(Get-Item -LiteralPath $Prior).FullName }
+if ($NativeDir) {
+  if (!$Prior) { throw 'Native replay requires Prior' }
+  $Linker=(Get-Item -LiteralPath $Linker).FullName
+  $Library=(Get-Item -LiteralPath $Library).FullName
+  Copy-Item "$NativeDir/pack3.exe" "$dir/pack.exe"
+  Copy-Item "$NativeDir/runtime.obj" $dir
+}
 Start-Transcript -Path "$dir/replay.log" -NoClobber | Out-Null
 Push-Location $dir
 try {
@@ -53,7 +55,17 @@ try {
     Get-FileHash "stage2.$suffix","stage3.$suffix" | Format-List
   }
 
-  if ($BuildOnly) { return }
+  if ($NativeDir) {
+    Compare-File stage2.obj stage3.obj
+    Write-Host "Tool link.exe $((Get-Item $Linker).VersionInfo.FileVersion)"
+    foreach ($f in $Linker,$Library,'pack.exe','runtime.obj','stage2.obj','stage3.obj') {
+      Write-Host "Artifact $(Split-Path $f -Leaf) $((Get-FileHash $f).Hash)"
+    }
+  }
+  foreach ($f in 'compiler.runelle','stage1.exe','stage2.bin','stage2.exe','stage3.bin','stage3.exe') {
+    Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
+  }
+  if ($BuildOnly) { Write-Host 'Complete build only'; return }
   function Invoke-Cases($manifest) {
     $cases=Get-Content "$PSScriptRoot/fixtures/$manifest.json" -Raw | ConvertFrom-Json
     $i=0
@@ -71,7 +83,7 @@ try {
           continue
         }
         if ($status -ne 0) { throw "$name compile=$status" }
-        & "$PSScriptRoot/runtime/package.ps1" -Blob "$name.bin" -Out "$name.exe" | Out-Null
+        Publish-Blob $name | Out-Null
         $bytes=[byte[]]@([regex]::Matches($case.input,'..') | ForEach-Object { [Convert]::ToByte($_.Value,16) })
         [IO.File]::WriteAllBytes("$dir/$name.in",$bytes)
         $status=Invoke-Blob $name "$name.in" "$name.out"
@@ -107,6 +119,10 @@ try {
   }
   Compare-File io-stage2.bin io-stage3.bin
   Compare-File io-stage2.exe io-stage3.exe
+  foreach ($f in 'changed.src','changed.bin','changed.exe','mutant.bin','mutant.exe') {
+    Write-Host "Artifact $f $((Get-FileHash $f).Hash)"
+  }
+  Write-Host 'Complete full replay'
 } finally { Pop-Location; Stop-Transcript | Out-Null
-  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(cases[0-9]+-|strict[0-9]+-|stage[123] |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
 }
