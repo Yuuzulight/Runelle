@@ -64,4 +64,21 @@ for (const [row,col,value] of [
 const bad = reference(source);
 bad[0][2][3][0][1] = 'Bool';
 assert.throws(() => verify(bad),/Invalid scalar IR/);
-console.log('Runelle lowering checks passed');
+const query = prefix+'return inspect(lower(tree()),3,7)';
+assert.ok(query.length <= 8192);
+assert.equal(run(query.padEnd(8192),bytes),23);
+assert.throws(() => run(query.padEnd(8193),bytes),e => e.detail?.code === 'Source');
+function boundary(text,id,f,last,value) {
+  const execute = n => run(prefix+'fn keep(x:Int,i:Int)->Int{return x}return repeat('+
+    n+',inspect(lower(tree()),'+id+','+f+'),keep)',Buffer.from(text));
+  assert.equal(execute(last),value);
+  assert.throws(() => execute(last+1),e => e.detail?.code === 'Limit');
+}
+boundary('program return 1',1,3,8170,1);
+boundary('program return add ( 001 , 02 ) ',3,7,4289,31);
+boundary('program return add ( 1 , 2 ) 9ms',0,0,4308,-800073);
+for (const rows of [[],expected.slice(0,2),[[]],[expected[0].slice(1)]])
+  assert.throws(() => adapt(rows,bytes.length),/Invalid lowering/);
+for (const size of [22,33,-1,23.5])
+  assert.throws(() => adapt(expected,size),/Invalid lowering/);
+console.log('Runelle lowering checks passed, query characters',query.length);

@@ -37,13 +37,43 @@ as an independent oracle. The verifier checks types and operand shape.
 The IR retains add rather than folding the result. This grammar cannot
 reach signed overflow, and this lane does not execute native code.
 
-After clearance run the following serially under fresh resource guards
+## Reference bridge interface
+
+Use CommonJS `const { compile, adapt, prefix } = require('./lowering/bridge')`
+from the repository root. Pass a nonshared Uint8Array or Buffer to
+`compile(bytes)`. Success returns `{ records, ir }`. Each record is a dense
+array in the order [op, ty, imm, l, r, start, stop]. The last row is the
+root. `adapt(records, bytes.length)` returns the verified IR directly.
+Pass the returned `ir` to a consumer of PR 9 scalar IR without calling
+the JS source lowerer. Spans remain in records, outside the nested IR.
+
+Failure returns only `{ fault }`, where -1 indicates invalid structure and
+other negatives encode -(code * 257 * 257 + start * 257 + stop). InputType
+and InputLimit are thrown for invalid byte containers and over 256 bytes.
+Interpreter, adapter and verifier failures propagate as exceptions.
+The parser's 32-byte source cap is separate from the byte container cap.
+
+The trusted `prefix` ends before the scalar entry. Append
+`return inspect(lower(tree()),0,0)` for count or use 1-based instruction
+and field IDs. This is a reference path for comparing future aggregate
+results. No aggregate API is required.
+
+## Guarded checks
+
+The ordinary query measured 6978 characters. Padding to 8192 succeeded
+and 8193 raised Source. With the identity repeat wrapper in the test,
+the literal value selector passed at 8170 extra steps, the 32-byte
+addition end selector at 4289 and the record-17 diagnostic at 4308.
+One additional step raised Limit in each case. Counts apply to these
+fixtures and this linked source only.
+
+Run the following serially under fresh resource guards
 from the repository root.
 
     node --permission --allow-fs-read=. parser/parser.test.js
     node --permission --allow-fs-read=. lowering/lowering.test.js
 
-Checks are pending. Remaining bootstrap work includes module linking,
+Remaining bootstrap work includes module linking,
 single-evaluation aggregate export, replacing the JS bridge and verifier,
 expanding the grammar, native lowering for compiler data types, object
 emission in Runelle and reproducible compiler self-builds.
