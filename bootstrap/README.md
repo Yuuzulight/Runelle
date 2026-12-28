@@ -1,0 +1,91 @@
+# Runelle native bootstrap profile
+
+The complete compiler in compiler.runelle compiles itself and pack.runelle.
+This separate Windows x64 profile leaves the existing pure interpreter,
+wide frontend and sandbox limits unchanged. Only run trusted programs.
+Loops and recursion have no runtime fuel limit or native stack guard.
+
+## Normal rebuild
+
+Start from a trusted native compiler, packer, fixed runtime.obj and x64
+MSVC linker and SDK import library. Verify hashes against native-replay.txt
+for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
+Use Windows PowerShell from the repository root with absolute paths.
+Set $prior, $packer, $runtime, $link and $lib to those five files.
+
+    ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
+
+Set $dir to the fresh printed directory. The driver builds stage2 with
+the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
+with the new tools. It compares SHA256 separately for raw code, objects
+and linked executables. Every compilation reads source bytes from stdin
+and writes raw position-independent x64 on stdout. The packer converts
+those bytes to COFF. Only successful outputs advance. PowerShell drives
+processes and checks files. No JS, Rust, C compiler or assembler runs here.
+The native rebuild needs only guard.ps1, rebuild.ps1 and both Runelle
+sources alongside the declared binaries. See PACK.md and runtime/README.md
+for the blob entry, service table and one-time tool preparation.
+
+    ./bootstrap/check-pack.ps1 -Packer "$dir/pack3.exe"
+    powershell.exe -NoProfile -File bootstrap/verify.ps1 -Prior "$dir/stage3.exe" -NativeDir $dir -Linker $link -Library $lib
+
+Require exit 0 and Complete full replay in status.log. Keep replay.log
+private as it includes machine paths. The native verifier also needs
+fixtures and verify.ps1. Omitting NativeDir selects the older PowerShell
+packaging and assembly route. Omitting Prior as well runs the initial
+trusted-source JS seed compiler. The seed performs direct emission and
+assumes well-formed compiler input. It is unsuitable for validation.
+Always discard failed output. The drivers retain fresh private workspaces.
+
+## Language and implementation
+
+    system
+    art twice()->Int { return mul(get(0),2) }
+    art main()->Int { put(0,21) return write(twice()) }
+
+This writes byte 42. Declare zero-argument arts before use, including
+exactly one main. Self calls are possible. Bodies contain expression
+statements, while condition { statements }, and if condition { statements }
+else { statements }, then one final return expression. No semicolons.
+Conditions use nonzero Int. Names use one to six lowercase ASCII letters.
+Calls evaluate left to right. Signed decimal literals, checked add/sub/mul,
+eq/lt returning 0 or 1, band and logical shr (low five count bits) operate
+on Int32. read returns -1 at EOF. write accepts 0..255. get and put access
+zero-initialized indexed cells. Writes return zero. abort exits immediately.
+
+Compiler cells 0..16 hold scanner and emission state, 100..227 a bounded
+parse stack, 300..1323 and 1400..2423 name and code tables, 4096 onward
+buffered code. Names encode letters 1..26 base 32 plus 256. Token 0
+starts a decimal, 255 means Int and -1 means EOF. Source is capped at
+65536 bytes, with 1024 declarations and 128 saved parser entries. The
+compiler patches relative jumps and calls and emits only after full parse.
+Syntax failure exits 2 with empty output. Generated bounds failures exit 2,
+checked overflow and I/O failure exit 3. Interpret statuses by phase.
+
+This is self-hosting for this compiler profile. Full language work includes
+typed arguments and locals, the pure return entry, Bool checking, aggregate
+types, modules, precise diagnostics and a bounded execution model. The
+native profile uses direct code generation without the scalar IR verifier.
+
+## Observed evidence
+
+Initial seed Node 22.23.4, ml64 and link 14.51.36246.0, x64 SDK 10.0.26100.0.
+The first working-tree compiler and seed used mixed line endings, SHA256
+F53F17BB12FB68BDE02A872251836CF339BEE0877E094AA67941B227DB81BB94 and
+57DA677DF9DFBE35D9D9837E686863BFEB532B3E63B15D0A469E56A509A7D8C6.
+The committed sources use LF. baseline.txt records the later 211bb8b
+seed-free replay using the original native compiler and assembly route.
+Hash order is compiler source, prior PE, two raw stages, two packaged stages.
+Historical logs do not establish parent exit status.
+
+The isolated native rebuild used the fixed runtime object assembled from
+runtime/runtime.asm and the Runelle packer bootstrapped via package.ps1.
+Compiler and packer stage pairs matched separately (native-build.txt).
+Pack inputs of 0, 1, 1048572 and 1048573 bytes returned 4, 0, 0 and 5.
+Successful objects matched independent header, payload and symbol checks.
+Failures emitted zero bytes. The fresh native-replay.txt records a separate
+parent-observed run without seed or runtime assembly sources in its input
+directory. Each stage passed 17 original cases, four strict cases and a
+read from a write-only handle. The changed compiler emits overflow exit 4
+instead of 3 and the mutant program preserved prefix 41. Equality applies
+to these inputs and tools only.
