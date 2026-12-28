@@ -1,7 +1,7 @@
 # Experimental Int calls
 
 Use bootstrap/fixtures/params.json with the existing Invoke-Cases schema.
-These are source expectations only. The first case matches 8297010
+Both stages met these expectations in typed-replay.txt. The first case matches 8297010
 overlap/native/typed.runelle. The swapped and nested cases wrap the
 pure/system expressions in main and expect signed process status instead
 of printed text. The arity, duplicate, scope and type rejects use the same

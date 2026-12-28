@@ -1,6 +1,6 @@
 # Runelle native bootstrap profile
 
-This source-only extension awaits native verification. The complete compiler in compiler.runelle compiles itself and pack.runelle.
+The complete compiler in compiler.runelle compiles itself and pack.runelle.
 This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
 Loops and recursion have no runtime fuel limit or native stack guard.
@@ -17,7 +17,7 @@ the next art or the root. The main name cannot take arguments. For example
     art diff(x:Int,y:Int)->Int { return sub(x,y) }
     return diff(50,diff(10,2))
 
-This should return 42. Switching to diff(diff(50,10),2) should return 38.
+This returned 42. Switching to diff(diff(50,10),2) returned 38.
 Use fixtures/PARAMS.md for the frame contract. The compiler source itself
 uses only PR 38 syntax. The old seed is for bootstrapping trusted sources
 written in that earlier grammar. The packer and runtime are unchanged.
@@ -56,7 +56,7 @@ new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. No new measurements are claimed here.
+exit separately. See typed-build.txt and typed-replay.txt for this revision.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with
 the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
@@ -107,6 +107,29 @@ checked overflow and I/O failure exit 3. Interpret statuses by phase.
 This is self-hosting for this compiler profile. Full language work includes locals, distinct Bool checking, aggregate
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
+
+## Typed native evidence at de882113
+
+Both parent processes observed exit 0. Fresh input directories contained
+the driver scripts, fixtures and Runelle sources without the seed or runtime
+assembly. The first build used the PR 38 stage3 compiler. Its output became
+the prior compiler for a separate full replay. The recorded hashes cover
+the fixed runtime object, packer, SDK import library, linker and compiler.
+Both builds matched raw, COFF and PE stage pairs on this Windows toolchain.
+
+Each replay stage met 90 profile expectations, including 22 original
+cases, 15 parameter cases, 14 direct cases and 39 overlap rows. Changing
+the compiler overflow status produced exit 4 after output byte 41.
+
+Of the 39 rows, seven supported programs produced the expected values or
+bytes, including swapped subtraction at -42. Fourteen unsupported inputs
+were rejected (all pure/classic, system choose, point and changed, and
+all four extension rows). Another 17 rejected inputs were the two malformed
+native programs and 15 reject rows. Some fail at unsupported syntax before
+the underlying semantic error. The remaining row, reject/system/result,
+compiled and returned 0 on both stages. This is the known Int comparison
+divergence from the pure language. No unexpected profile outcomes occurred.
+Comparison to PR 37 uses the independent matrix, without rerunning PR 37.
 
 ## Historical PR 38 evidence only
 
