@@ -18,10 +18,15 @@ function createRunner({ page, note, compareDouble, completion, authorize,
     policy[key] = Math.min(n, cap);
   }
   const bound = { snapshot: page, read: note, compare: compareDouble, cue: completion };
+  function clock() {
+    const time = now();
+    if (!Number.isFinite(time)) throw new TypeError('Invalid clock');
+    return time;
+  }
   let busy = false;
   async function run(source, { signal } = {}) {
     let start;
-    try { start = now(); }
+    try { start = clock(); }
     catch { return { error: { code: 'Engine' } }; }
     let job;
     try { job = check(source); }
@@ -55,7 +60,7 @@ function createRunner({ page, note, compareDouble, completion, authorize,
     const cancel = () => fail('Cancelled');
     function guard() {
       if (signal?.aborted) cancel();
-      if (now() >= deadline) fail('Deadline');
+      if (clock() >= deadline) fail('Deadline');
       if (terminal) throw new Fault('Cancelled');
     }
     function permit(op) {
@@ -114,7 +119,7 @@ function createRunner({ page, note, compareDouble, completion, authorize,
       try {
         // Setup shares the same cleanup path as dispatch, even if the clock throws.
         if (signal) subscription = addAbortListener(signal, cancel);
-        const delay = Math.max(0, deadline - now());
+        const delay = Math.max(0, deadline - clock());
         if (terminal) return;
         timer = setTimeout(() => fail('Deadline'), delay);
         for (const op of job.required) permit(op);

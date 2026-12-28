@@ -68,6 +68,28 @@ test('typed comparisons, token caps, drops and completion', async () => {
       await q.cue(Completion)?
       return Ok(move x)`);
   assert.throws(() => check(text.replace('&s', '&greeting')), /Type/);
+  const capped = text.replace('tokens = 2', 'tokens = 512').replace('2tok', '512tok');
+  const effects = [];
+  const adapters = {
+    note: { read: () => { effects.push('read'); return 'abc'; } },
+    page: { snapshot: () => { effects.push('snapshot'); return 'a'; } },
+    compareDouble: () => { effects.push('compare'); return { text: 'ok', tokens: 512 }; },
+    completion: () => { effects.push('cue'); return true; },
+    limits: { tokens: 513 },
+  };
+  for (const denied of ['read', 'snapshot', 'compare', 'cue']) {
+    const runner = createRunner({ ...adapters, authorize: op => op !== denied });
+    const blocked = await runner.run(capped);
+    await blocked.drained;
+    assert.equal(blocked.error.code, 'Denied');
+    assert.deepEqual(blocked.stats, { calls: 0, peak: 0, charged: 0 });
+  }
+  const runner = createRunner({ ...adapters, authorize: () => true });
+  assert.equal((await runner.run(capped.replaceAll('512', '513'))).error.code, 'Limit');
+  assert.equal((await runner.run(capped.replace('Host.Read<Snapshot>', 'Arcana.Read<Folio,Fixture>'))).error.code, 'Denied');
+  assert.deepEqual(effects, []);
+  assert.equal((await runner.run(capped)).value, 'ok');
+  assert.deepEqual(effects, ['read', 'snapshot', 'compare', 'cue']);
   let cues = 0;
   for (const tokens of [3, 2]) {
     const out = await createRunner({ ...host, page: { snapshot: () => 'a' },
@@ -198,4 +220,54 @@ test('drop after two moves frees exact UTF-8 capacity for a second read', async 
   assert.equal(full.error.code, 'Limit');
   assert.deepEqual(full.stats, { calls: 1, peak: 3, charged: 0 });
   assert.deepEqual([reads, cues], [3, 1]);
+});
+
+test('invalid clock before setup, after subscription and after timer rolls back', async () => {
+  for (const badTick of [1, 2, 3]) {
+    let ticks = 0, reads = 0;
+    const { signal } = new AbortController();
+    const runner = createRunner({ ...host, now: () => ++ticks === badTick ? NaN : 0,
+      note: { read() { reads++; return 'ok'; } } });
+    const out = await runner.run(source, { signal });
+    assert.equal(out.error.code, 'Engine');
+    if (badTick > 1) {
+      await out.drained;
+      assert.deepEqual(out.stats, { calls: 0, charged: 0, peak: 0 });
+    }
+    assert.equal(reads, 0);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+    assert.equal((await runner.run(source, { signal })).value, 'ok');
+    assert.equal(reads, 1);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  }
+});
+
+test('absolute caps apply even with higher host limits', async () => {
+  let time = 0, reads = 0, cues = 0;
+  const runner = createRunner({ ...host, now: () => time,
+    limits: { calls: 17, live: 3 * 2 ** 20, elapsed: 11000 },
+    note: { read() { reads++; return 'ok'; } },
+    completion() { cues++; return true; } });
+  const exact = withCue.replace('calls = 2', 'calls = 16')
+    .replace('return', 'await q.cue(Completion)? '.repeat(14) + 'return')
+    .replaceAll('64B', '2MiB').padEnd(8192);
+  for (const [program, code] of [
+    [exact + ' ', 'Source'],
+    [exact.replaceAll('2MiB', '3MiB'), 'Limit'],
+    [exact.trim().replace('16', '17').replace('return', 'await q.cue(Completion)? return'), 'Limit'],
+  ]) assert.equal((await runner.run(program)).error.code, code);
+  assert.deepEqual([reads, cues], [0, 0]);
+  const out = await runner.run(exact);
+  await out.drained;
+  assert.equal(out.value, 'ok');
+  assert.deepEqual(out.stats, { calls: 16, peak: 2 ** 21, charged: 0 });
+  assert.deepEqual([reads, cues], [1, 15]);
+  for (const delta of [9999, 10000]) {
+    const timed = createRunner({ ...host, now: () => time, limits: { elapsed: 11000 },
+      note: { read() { time += delta; return 'ok'; } } });
+    const result = await timed.run(source.replace('2s', '11s'));
+    await result.drained;
+    assert.equal(result.error?.code ?? result.value, delta === 9999 ? 'ok' : 'Deadline');
+    assert.equal(result.stats.charged, 0);
+  }
 });
