@@ -58,7 +58,20 @@ function charged(count,expr,text) {
     count + ',' + expr + ',identity)';
   return run(prefix+root,Buffer.from(text));
 }
-assert.equal(charged(100,'parsePage(scan(0))','program return add(1,2)'),3);
-assert.equal(charged(9890,'resume(scan(0))',''),0);
-assert.throws(() => charged(9890,'parsePage(scan(0))',''),e => e.detail?.code === 'Limit');
+const full = source.slice(source.indexOf('return if lt(length(input()),33)') + 'return '.length);
+function boundary(expr,text,last,value) {
+  assert.equal(charged(last,expr,text),value);
+  assert.throws(() => charged(last+1,expr,text),e => e.detail?.code === 'Limit');
+}
+const sixteen = 'program return add ( 1 , 2 ) ';
+boundary('resume(scan(0))',sixteen,7920,21);
+boundary('parsePage(scan(0))',sixteen,4954,3);
+boundary(full,sixteen,4949,3);
+boundary(full,'program return add(1,2)',6735,3);
+boundary('resume(scan(0))','',9892,0);
+boundary('parsePage(scan(0))','',9806,-257*257);
+// The comma is the eighth record. A non-digit in record nine must
+// be reported at its own position on page two.
+diagnostic('program return add(1,xx)',7,21,23);
+diagnostic('program return add(1,2) 3',9,24,25);
 console.log('Runelle parser checks passed');

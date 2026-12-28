@@ -61,7 +61,7 @@ either just the lexer or the combined parser on empty input. Standalone
 lexer success cannot establish combined fuel sufficiency. There is no
 exhaustive fuel proof, compiled backend or compiler self-build here.
 
-## Pending serial verification
+## Serial verification
 
 After clearance, apply fresh resource and contention checks before each
 command from the repository root in the guarded offline Node environment.
@@ -75,4 +75,12 @@ The lexer fixtures separately exercise 100-byte numeric mixes and late
 digit-to-letter transitions at 256 bytes. Those inputs exceed this parser's
 32-byte bound. The parser fixtures check complete values, malformed syntax,
 trailing tokens, absent tokens, EOF, page transitions, subset exclusions
-and precise fault spans. These are expectations pending execution.
+and precise fault spans. The sample CLI returned 42 in the guarded interpreter run.
+
+For the 16-record fixture `program return add ( 1 , 2 ) ` (including the
+final space), the first page resumes at byte 21. The regression wraps
+each expression as the seed of an identity repeat. The largest passing
+extra counts were 7920 for the first page cursor, 4954 for parsing both
+pages and 4949 for the complete parser including its input guard. One
+more iteration in each case raised Limit. These counts include the test
+wrapper and apply only to this input and interpreter revision.
