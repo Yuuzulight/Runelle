@@ -9,7 +9,7 @@ Each collection is a distinct nominal type. Its element type must already exist.
 The capacity is a decimal literal from 1 through 64. Collections can contain
 scalars, records, enums, earlier collections and Bytes when enabled. They can
 be parameters, return values, fields, enum payloads and fold accumulators.
-The program root still returns Int or Bool.
+The program root returns Int, Bool or String with strings enabled.
 
 | Expression | Result |
 | --- | --- |
@@ -18,6 +18,37 @@ The program root still returns Int or Bool.
 | `xs.size()` | Current element count as Int |
 | `xs.at(i)` | Element at zero-based Int index i |
 | `xs.fold(seed,step)` | Final accumulator after visiting each element once |
+| `xs.any(pred)` | Stop at the first true result, otherwise false (including empty) |
+| `xs.all(pred)` | Stop at the first false result, otherwise true (including empty) |
+
+### Short-circuit predicates
+
+Use a previously declared or explicitly imported ordinary function of type
+`(Element,Int)->Bool`. The second argument is the zero-based index. The
+checker resolves the name in the declaring module even for empty receivers.
+Missing names give Unknown, generic callbacks give GenericCallback and
+incorrect signatures give Type. Private helpers stay local to each module.
+
+The interpreter evaluates the entire receiver once before visiting elements
+in insertion order. Receiver faults and faults in the visited prefix propagate.
+Skipped calls cannot fault or spend fuel. Unlike fold, these methods need no
+seed and can skip the tail. Neither creates an intermediate collection.
+
+The method costs one expression visit plus the receiver and visited predicate
+bodies. Each body shares the enclosing 10,000 fuel units, 4,096 copied slots
+and 4,096 UTF-8 output bytes for string construction. The usual height limit
+of 64 includes the callback body. At most 64 calls occur per traversal.
+
+- `node cli.js run examples/iterators/empty-span.runelle` should print `true`
+  because the second span has zero width.
+- `node cli.js run examples/iterators/sequential.runelle` should print `false`
+  because offset 3 occurs at index 2.
+
+Run `node --permission --allow-fs-read=. iterators.test.js` under the serial
+guards. Collection target restrictions below also apply to both methods.
+The separate job compiler entry points reject pure program syntax with Syntax.
+
+### Fold and storage
 
 The step must be a previously declared function with signature
 `(acc:A, item:Token, index:Int) -> A` for a Tokens collection and seed of type A.

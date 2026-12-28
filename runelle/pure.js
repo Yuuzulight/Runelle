@@ -232,12 +232,21 @@ function parseUnit({ tokens, line }, library, resolve) {
 
   function collectionOp(base, def, params, depth) {
     const op = peek();
-    expect(['size','push','at','fold'].includes(op), 'UnknownMethod');
+    expect(['size','push','at','fold','any','all'].includes(op), 'UnknownMethod');
     p++;
     take('(');
     if (op === 'size') {
       take(')');
       return node('size', 'Int', [base]);
+    }
+    if (op === 'any' || op === 'all') {
+      const fn = functions.get(id());
+      expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
+      take(')');
+      expect(fn.types.length === 2 && fn.types[0] === def.element &&
+        fn.types[1] === 'Int' && fn.body.type === 'Bool', 'Type');
+      return node(op, 'Bool', [base], fn);
     }
     const arg = expr(params, depth + 1);
     if (op === 'fold') {
@@ -606,6 +615,15 @@ function evaluate(root, inputs, snapshot) {
       case 'at':
         if (b < 0 || b >= a.length) throw new Fault('Bounds');
         return a[b];
+      case 'any':
+      case 'all': {
+        // Bool values are 0 or 1. Visit only the required prefix using the
+        // same evaluator (and budgets) as the receiver and enclosing calls.
+        const decisive = n.kind === 'any' ? 1 : 0;
+        for (let i = 0; i < a.length; i++)
+          if (visit(n.fn.body, [a[i],i]) === decisive) return decisive;
+        return 1 - decisive;
+      }
       case 'fold':
         value = b;
         for (let i = 0; i < a.length; i++) value = visit(n.fn.body, [value,a[i],i]);
