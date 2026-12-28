@@ -354,3 +354,52 @@ test('regression R3-P2-3: publishDiagnostics preserves exact full URI whenever i
   assert.equal(pub.params.diagnostics[0].code, 'Type');
   assert.equal(Buffer.byteLength(JSON.stringify(pub), 'utf8') <= 1048576, true);
 });
+
+test('regression R4-2: near-max URI omits optional diagnostic fields before falling back to empty array', async () => {
+  const binPath = path.join(__dirname, 'bin.js');
+  const child = spawn(process.execPath, [binPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const messages = [];
+  const parser = createMessageParser(msg => messages.push(msg));
+  child.stdout.on('data', chunk => parser.feed(chunk));
+
+  const uri = 'file:///' + 'a'.repeat(1048358);
+  const didOpen = {
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri,
+        languageId: 'runelle',
+        version: 1,
+        text: 'program\nreturn add(1, true)',
+      },
+    },
+  };
+  assert.equal(Buffer.byteLength(JSON.stringify(didOpen), 'utf8') <= 1048576, true);
+
+  for (const req of [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    { jsonrpc: '2.0', method: 'initialized', params: {} },
+    didOpen,
+    { jsonrpc: '2.0', id: 2, method: 'shutdown' },
+    { jsonrpc: '2.0', method: 'exit' },
+  ]) {
+    child.stdin.write(encodeMessage(req));
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve(code));
+  });
+  assert.equal(exitCode, 0);
+
+  const pub = messages.find(m => m.method === 'textDocument/publishDiagnostics');
+  assert.ok(pub);
+  assert.equal(pub.params.uri, uri);
+  assert.equal(pub.params.diagnostics.length, 1);
+  assert.equal(pub.params.diagnostics[0].code, 'Type');
+  assert.equal(Buffer.byteLength(JSON.stringify(pub), 'utf8') <= 1048576, true);
+});

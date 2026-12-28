@@ -310,15 +310,18 @@ class TaskGraphScheduler {
   }
 
   _cancelSubtree(taskId, reason = 'Cancelled') {
-    const doomed = this._collectSubtree(taskId);
-    // Pass 1: detach all doomed waiters before any generator finally/cleanup hook runs.
-    for (const task of doomed) this._detachWaiters(task);
-    // Pass 2: run generator finally blocks and LIFO cleanups.
-    for (const task of doomed) {
-      this._settleTask(task, 'cancelled', {
-        error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
-        reason,
-      });
+    while (true) {
+      const doomed = this._collectSubtree(taskId);
+      if (doomed.length === 0) break;
+      // Pass 1: detach all doomed waiters before any generator finally/cleanup hook runs.
+      for (const task of doomed) this._detachWaiters(task);
+      // Pass 2: run generator finally blocks and LIFO cleanups.
+      for (const task of doomed) {
+        this._settleTask(task, 'cancelled', {
+          error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
+          reason,
+        });
+      }
     }
   }
 
@@ -498,22 +501,27 @@ class TaskGraphScheduler {
   }
 
   _cleanupAllRemaining(reason) {
-    const doomed = [];
-    for (const task of this._tasks.values()) {
-      if (!['completed', 'cancelled', 'failed'].includes(task.state)) {
-        doomed.push(task);
+    // Loop until no non-terminal tasks remain, cancelling any tasks added during
+    // a doomed task's finally or cleanup hook.
+    while (true) {
+      const doomed = [];
+      for (const task of this._tasks.values()) {
+        if (!['completed', 'cancelled', 'failed'].includes(task.state)) {
+          doomed.push(task);
+        }
       }
-    }
-    // Pass 1: detach ALL doomed waiters across all tasks before ANY finally/cleanup hook runs.
-    for (const task of doomed) {
-      this._detachWaiters(task);
-    }
-    // Pass 2: settle every doomed task and execute its finally/cleanup hooks.
-    for (const task of doomed) {
-      this._settleTask(task, 'cancelled', {
-        error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
-        reason,
-      });
+      if (doomed.length === 0) break;
+      // Pass 1: detach ALL doomed waiters across all tasks before ANY finally/cleanup hook runs.
+      for (const task of doomed) {
+        this._detachWaiters(task);
+      }
+      // Pass 2: settle every doomed task and execute its finally/cleanup hooks.
+      for (const task of doomed) {
+        this._settleTask(task, 'cancelled', {
+          error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
+          reason,
+        });
+      }
     }
   }
 

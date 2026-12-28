@@ -41,22 +41,23 @@ function fitNotificationPayload(method, params) {
     return withCompactDiags;
   }
 
-  // Step 2: preserve exact full URI identity with a single minimal diagnostic record.
-  const minimalDiags = compactDiags.length
-    ? [{
-        range: compactDiags[0].range,
-        severity: compactDiags[0].severity,
-        code: compactDiags[0].code,
-        message: String(compactDiags[0].code ?? 'Error'),
-      }]
-    : [];
-  const withMinimalDiag = {
-    jsonrpc: '2.0',
-    method,
-    params: { uri: params?.uri, diagnostics: minimalDiags },
-  };
-  if (Buffer.byteLength(JSON.stringify(withMinimalDiag), 'utf8') <= MAX_MESSAGE_BYTES) {
-    return withMinimalDiag;
+  // Step 2: preserve exact full URI identity, progressively omitting optional diagnostic
+  // fields (severity, verbose message) before ever falling back to empty diagnostics.
+  if (compactDiags.length) {
+    const d0 = compactDiags[0];
+    const codeStr = String(d0.code ?? 'Error');
+    const candidates = [
+      [{ range: d0.range, severity: d0.severity, code: d0.code, message: codeStr }],
+      [{ range: d0.range, code: d0.code, message: codeStr }],
+      [{ range: d0.range, code: d0.code, message: 'E' }],
+      [{ range: d0.range, message: 'E' }],
+    ];
+    for (const diagnostics of candidates) {
+      const candidate = { jsonrpc: '2.0', method, params: { uri: params?.uri, diagnostics } };
+      if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= MAX_MESSAGE_BYTES) {
+        return candidate;
+      }
+    }
   }
 
   // Step 3: preserve exact full URI identity with empty diagnostics if full URI still fits.
@@ -70,8 +71,11 @@ function fitNotificationPayload(method, params) {
   }
 
   // Step 4: last resort when the URI alone exceeds MAX_MESSAGE_BYTES minus JSON envelope.
+  const fallbackDiags = compactDiags.length
+    ? [{ range: compactDiags[0].range, code: compactDiags[0].code, message: String(compactDiags[0].code ?? 'Error') }]
+    : [];
   const envelopeOverhead = Buffer.byteLength(
-    JSON.stringify({ jsonrpc: '2.0', method, params: { uri: '', diagnostics: minimalDiags } }),
+    JSON.stringify({ jsonrpc: '2.0', method, params: { uri: '', diagnostics: fallbackDiags } }),
     'utf8',
   );
   const maxUriBytes = Math.max(16, MAX_MESSAGE_BYTES - envelopeOverhead);
@@ -81,7 +85,7 @@ function fitNotificationPayload(method, params) {
   return {
     jsonrpc: '2.0',
     method,
-    params: { uri: safeUri, diagnostics: minimalDiags },
+    params: { uri: safeUri, diagnostics: fallbackDiags },
   };
 }
 const LSP_SEVERITY = Object.freeze({

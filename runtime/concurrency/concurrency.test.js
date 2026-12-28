@@ -302,3 +302,32 @@ test('regression R3-P1-2: two deadlocked receivers detach all waiters before any
   assert.deepEqual(ext.tryRecv(), { ok: true, value: 'from-r1' });
   assert.deepEqual(ext.tryRecv(), { ok: true, value: 'from-r2' });
 });
+
+test('regression R4-1: tasks added from a deadlocked receiver finally hook are also cancelled during teardown', () => {
+  const ext = new BoundedChannel('ext-readd', 1);
+  const sched = new TaskGraphScheduler({ maxFuel: 200 });
+  let sneakyRan = false;
+
+  sched.addTask('blocker', function* (ctx) {
+    try {
+      yield ctx.recv(ext);
+    } finally {
+      sched.addTask('sneaky', function* () {
+        sneakyRan = true;
+        return 'should-never-run';
+      });
+    }
+  });
+
+  const first = sched.run();
+  assert.equal(first.ok, false);
+  assert.equal(first.fault.code, 'Deadlock');
+  assert.equal(first.tasks.blocker.state, 'cancelled');
+  assert.equal(first.tasks.sneaky.state, 'cancelled');
+  assert.equal(sneakyRan, false);
+
+  // Subsequent run must NOT execute the cleanup-time added task.
+  const second = sched.run();
+  assert.equal(second.ok, true);
+  assert.equal(sneakyRan, false);
+});
