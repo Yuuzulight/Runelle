@@ -75,8 +75,54 @@ async function compareInterpreter(source, line, paired) {
   }
 }
 
-async function verify(paired, reversed = false, reuse = false, readsOnly = false) {
-  const original = fs.readFileSync(path.join(__dirname, readsOnly ? 'reads.runelle' : paired ? 'parallel.runelle' : 'compare.runelle'), 'utf8');
+async function terminalInterpreter(source, line) {
+  const [mode, order] = line.split(':');
+  const calls = [];
+  let grants = 0, attestations = 0, retry = false, cancelledReads = 0;
+  function immediate(signal, op, text) {
+    // The runner aborts the scope on fault. Count only cancellation of live reads.
+    if (signal.aborted) cancelledReads++;
+    calls.push(op);
+    return text;
+  }
+  const host = createRunner({
+    now: () => 0,
+    authorize(op) {
+      if (op === 'snapshot') grants++;
+      return retry || mode !== 'joined' || grants !== 6;
+    },
+    page: {
+      get backend() {
+        attestations++;
+        return !retry && (mode === 'attest-denied' || (mode === 'attest-revoked' && attestations === 6))
+          ? 'Other' : 'Folio';
+      },
+      snapshot({ signal }) { return immediate(signal, 'snapshot', 'page'); },
+    },
+    note: { read({ signal }) { return immediate(signal, 'read', 'note'); } },
+  });
+  const result = await host.run(source);
+  await result.drained;
+  assert.equal(result.error.code, 'Denied');
+  assert.equal(result.value, undefined);
+  assert.equal(grants, order ? 6 : 1);
+  if (mode !== 'joined') assert.equal(attestations, grants);
+  assert.equal(calls.join(','), order);
+  assert.deepEqual(result.stats, { calls: order ? 2 : 0, peak: order ? 32 : 0, charged: 0 });
+  retry = true;
+  calls.length = 0;
+  const next = await host.run(source);
+  await next.drained;
+  assert.equal(next.value, 'page');
+  assert.equal(next.stats.charged, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(cancelledReads, 0);
+}
+
+async function verify(paired, reversed = false, reuse = false, readsOnly = false, terminal = false, legacy = false) {
+  const file = terminal ? 'terminal.runelle' : readsOnly ? 'reads.runelle' : paired ? 'parallel.runelle' : 'compare.runelle';
+  const fixture = fs.readFileSync(path.join(__dirname, file), 'utf8');
+  const original = legacy ? fixture.replace('Host.Read<Snapshot>', 'Arcana.Read<Folio,Fixture>') : fixture;
   // The 6-byte answer survives two compactions. Only dropping the moved
   // prior slot makes the entire remaining 58-byte reservation available.
   const source = reuse ? original.replace('await view.cue(Completion)?',
@@ -87,7 +133,7 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
   assert.equal(generated, emitRust(source.replaceAll('snapshot =', 'snapshot = ')));
   assert.equal(generated, emitRust(source.replace(/\r?\n/g, '\r\n')));
   assert.equal(generated, emitRust(source.replaceAll('\r\n', '\n')));
-  if (!readsOnly) assert.throws(() => emitRust(source.replace('let answer', 'drop snapshot let answer')), /OWN02/);
+  if (!readsOnly && !terminal) assert.throws(() => emitRust(source.replace('let answer', 'drop snapshot let answer')), /OWN02/);
   assert.throws(() => emitRust(source + ' fn main() {}'), /Syntax/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-'));
   try {
@@ -99,6 +145,7 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
     const exe = path.join(dir, process.platform === 'win32' ? 'mock.exe' : 'mock');
     rust(dir, path.join(__dirname, 'mock.rs'), '--extern', 'job=libjob.rlib', '-o', exe,
       ...(readsOnly ? ['--cfg', 'reads_only'] : []),
+      ...(terminal ? ['--cfg', 'terminal'] : []), ...(legacy ? ['--cfg', 'legacy'] : []),
       ...(paired ? ['--cfg', 'paired'] : []), ...(reversed ? ['--cfg', 'reversed'] : []));
     const native = execFileSync(exe, [], { cwd: dir, encoding: 'utf8', timeout: 5000, windowsHide: true });
     if (reuse) assert.equal(native.trim().split('\n').at(-1), 'ok:snapshot,read,compare,snapshot:answer');
@@ -108,16 +155,22 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
       'joined-read:snapshot,read:Denied', 'ok:snapshot,read:note',
     ]);
     const seen = [];
+    if (terminal) {
+      const order = reversed ? 'read,snapshot' : 'snapshot,read';
+      assert.deepEqual(native.trim().split(/\r?\n/), ['joined:' + order + ':Denied',
+        ...(legacy ? ['attest-denied::Denied', 'attest-revoked:' + order + ':Denied'] : [])]);
+    }
     for (const line of native.trim().split(/\r?\n/)) {
       const mode = line.split(':')[0];
-      if (modes.includes(mode)) {
+      if (terminal) await terminalInterpreter(source, line);
+      else if (modes.includes(mode)) {
         seen.push(mode);
         assert.equal(await verifyRead(source, reversed, mode), line);
       } else await compareInterpreter(source, line, paired);
     }
-    assert.deepEqual(seen, paired && !readsOnly ? modes : []);
+    assert.deepEqual(seen, paired && !readsOnly && !terminal ? modes : []);
     process.stdout.write(native);
-    if (process.argv.includes('--wasm')) require('./verify-wasm').verifyWasm(source, paired, native, reversed);
+    if (process.argv.includes('--wasm')) require('./verify-wasm').verifyWasm(source, paired, native, reversed, terminal, legacy);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -126,4 +179,8 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
 verify(false).then(() => verify(true)).then(() => verify(true, true))
   .then(() => verify(false, false, true))
   .then(() => verify(true, false, false, true))
+  .then(async () => {
+    for (const legacy of [false, true]) for (const reversed of [false, true])
+      await verify(true, reversed, false, false, true, legacy);
+  })
   .catch(error => { console.error(error); process.exitCode = 1; });

@@ -10,14 +10,15 @@ const faults = ['', 'Denied', 'Limit', 'Deadline', 'Cancelled', 'Missing', 'Prot
 
 // Synchronous, synthetic imports. Only the generated module chooses operations,
 // owns the storage, checks grants and joins pending children.
-function verifyWasm(source, paired, native, reversed) {
+function verifyWasm(source, paired, native, reversed, terminal = false, legacy = false) {
   const order = reversed ? ['read', 'snapshot'] : ['snapshot', 'read'];
   const bytes = compileWasm(source);
   assert.deepEqual(compileWasm(source), bytes);
   const module = new WebAssembly.Module(bytes);
   assert.deepEqual(WebAssembly.Module.imports(module).map(i => [i.module, i.name, i.kind].join('.')).sort(),
-    ['aborted', 'clock_ms', 'deliver', 'dispatch', 'grant', 'stop'].map(n => 'runelle.' + n + '.function'));
-  let mode, calls, cancels, polls, delivered, ranges, drained, grants;
+    ['aborted', ...(legacy ? ['attest'] : []), 'clock_ms', 'deliver', 'dispatch', 'grant', 'stop']
+      .map(n => 'runelle.' + n + '.function'));
+  let mode, calls, cancels, polls, delivered, ranges, drained, grants, attestations;
   function view(ptr, len) { return Buffer.from(memory.buffer, ptr, len); }
   const { exports: { execute, memory } } = new WebAssembly.Instance(module, { runelle: {
     clock_ms: () => mode === 'expired' && polls ? 8001n : 0n,
@@ -25,7 +26,11 @@ function verifyWasm(source, paired, native, reversed) {
     grant: kind => Number(!!operations[kind] && mode !== 'deny' && !(mode === 'unknown' && kind === 1) &&
       !(mode === 'revoke' && polls) &&
       !(mode.startsWith('joined') && kind === 1 && ++grants >= (mode === 'joined' ? 6 : 7))),
-    attest: () => Number(mode !== 'unknown'),
+    attest() {
+      attestations++;
+      return Number(mode !== 'unknown' && mode !== 'attest-denied' &&
+        !(mode === 'attest-revoked' && attestations === 6));
+    },
     stop() { cancels++; },
     deliver(ptr, len) { delivered.push(view(ptr, len).toString()); },
     dispatch(kind, first, p, pl, n, nl, max, dst, cap, deadline) {
@@ -83,7 +88,7 @@ function verifyWasm(source, paired, native, reversed) {
     calls = [];
     delivered = [];
     ranges = [];
-    cancels = polls = drained = grants = 0;
+    cancels = polls = drained = grants = attestations = 0;
     const code = execute(mode === 'small' ? 15 : mode === 'edge' ? 31 : 64, mode === 'calls' ? 3 : 4,
       mode === 'budget' ? 127 : 128, 8000);
     assert.equal(delivered.length, code ? 0 : 1);
@@ -93,6 +98,20 @@ function verifyWasm(source, paired, native, reversed) {
     }
     assert.equal([mode, calls.join(','), code ? faults[code] : delivered[0]].join(':'), line);
     assert.ok(ranges.every(bytes => bytes.every(byte => byte === 0)), mode + ' cleanup');
+    if (terminal) {
+      const count = mode === 'attest-denied' ? 0 : 2;
+      assert.deepEqual([code, polls, cancels, delivered.length], [1, count, 0, 0]);
+      assert.equal(mode === 'joined' ? grants : attestations, count ? 6 : 1);
+      assert.equal(ranges.reduce((sum, bytes) => sum + bytes.length, 0), count * 16);
+      mode = 'retry';
+      calls = [];
+      ranges = [];
+      assert.equal(execute(32, 2, 0, 8000), 0);
+      assert.deepEqual(delivered, ['page']);
+      assert.deepEqual(calls, order);
+      assert.equal(cancels, 0);
+      assert.ok(ranges.every(bytes => bytes.every(byte => byte === 0)));
+    }
   }
   console.log('Wasm SHA-256', createHash('sha256').update(bytes).digest('hex'));
 }

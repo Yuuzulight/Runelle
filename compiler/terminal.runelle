@@ -1,0 +1,8 @@
+job terminal(page: Host.Read<Snapshot>, note: Host.Read<Text>) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 8s, live = 32B, calls = 2, tokens = 0 } {
+  parallel {
+    let snapshot = await page.snapshot(max = 16B)?
+    let prior = await note.read(max = 16B)?
+  }
+  return Ok(move snapshot)
+}

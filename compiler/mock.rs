@@ -9,6 +9,7 @@ struct Mock {
     cancels: usize,
     drained: usize,
     grants: std::cell::Cell<usize>,
+    attestations: std::cell::Cell<usize>,
 }
 
 impl Host for Mock {
@@ -31,7 +32,9 @@ impl Host for Mock {
         !(self.mode == "unknown" && op == Op::Snapshot) && self.mode != "deny" && !(self.mode == "revoke" && self.polls > 0)
     }
     fn legacy_attested(&self) -> bool {
-        self.mode != "unknown"
+        self.attestations.set(self.attestations.get() + 1);
+        !matches!(self.mode, "unknown" | "attest-denied")
+            && !(self.mode == "attest-revoked" && self.attestations.get() == 6)
     }
     fn cancel(&mut self) {
         self.cancels += 1;
@@ -148,7 +151,37 @@ fn order() -> [&'static str; 2] {
     }
 }
 
+fn terminal_cases() {
+    let mut arena = [0u8; 32];
+    for mode in ["joined", "attest-denied", "attest-revoked"] {
+        if mode != "joined" && !cfg!(legacy) { continue; }
+        let mut host = Mock { mode, ..Mock::default() };
+        let limits = || Limits { live: 32, calls: 2, tokens: 0, elapsed_ms: 8000 };
+        let result = job::run(&mut host, limits(), &mut arena).map(|lease| lease.text().to_owned());
+        assert_eq!(result, Err(Fault::Denied));
+        let count = if mode == "attest-denied" { 0 } else { 2 };
+        assert_eq!(host.calls, &order()[..count]);
+        assert_eq!((host.polls, host.cancels), (count, 0));
+        if mode == "joined" {
+            assert_eq!(host.grants.get(), 6);
+        } else {
+            assert_eq!(host.attestations.get(), if count == 0 { 1 } else { 6 });
+        }
+        assert_eq!(arena, [0; 32]);
+        println!("{}:{}:Denied", mode, host.calls.join(","));
+        host.mode = "retry";
+        host.calls.clear();
+        let output = job::run(&mut host, limits(), &mut arena).unwrap();
+        assert_eq!(output.text(), "page");
+        drop(output);
+        assert_eq!(host.calls, order());
+        assert_eq!(host.cancels, 0);
+        assert_eq!(arena, [0; 32]);
+    }
+}
+
 fn main() {
+    if cfg!(terminal) { return terminal_cases(); }
     let mut arena = [0u8; 64];
     for mode in [
         "busy",
