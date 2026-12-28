@@ -1,6 +1,10 @@
 [
   {"source":"system form Point(x:Int) art twice(p:Point)->Int { return add(p.x,p.x) } return twice(generate Point(21))","input":"","output":"","status":42},
   {"source":"system form Box(value:Int) return generate Box(42).value","input":"","output":"","status":42},
+  {"source":"system form P(x:Int) art f(bind:P)->Int{bind.x return bind.x} return f(generate P(42))","input":"","output":"","status":42},
+  {"source":"system form P(x:Int) art f(p:P)->Int{p.x return p.x} return f(generate P(42))","input":"","output":"","status":42},
+  {"source":"system form P(x:Int) art f(bind:P)->Int{bind.y return bind.x} return f(generate P(42))","invalid":true},
+  {"source":"system form P(x:Int) art f(p:P)->Int{p.y return p.x} return f(generate P(42))","invalid":true},
   {"source":"system form Box(n:Int) art unbox(b:Box)->Int{return b.n} art pass(p:Box)->Int{return unbox(p)} return pass(generate Box(unbox(generate Box(42))))","input":"","output":"","status":42},
   {"source":"system form A(x:Int) form B(x:Int) art diff(a:A,b:B)->Int{return sub(a.x,b.x)} art mix(a:A,n:Int,b:B,m:Int)->Int{return add(diff(a,b),sub(n,m))} return mix(generate A(48),6,generate B(8),4)","input":"","output":"","status":42},
   {"source":"system form Pair(y:Int) art take(p:Pair)->Int{return p.y} art main()->Int{return take(generate Pair(42))}","input":"","output":"","status":42},

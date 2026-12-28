@@ -325,7 +325,7 @@ art stmt()->Int {
       put(add(3700,get(40)),top()) pop()
       put(40,add(get(40),1))
     } else {
-      if eq(tok(),40) { put(44,1) expr() } else {
+      if add(eq(tok(),40),eq(tok(),46)) { put(44,1) expr() } else {
         put(8,75460) push() value() pop()
       }
     }

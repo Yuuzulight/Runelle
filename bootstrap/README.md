@@ -83,7 +83,7 @@ preserving EAX. The last slot also releases a lazy frame. Parameter frames
 remain until finish. The final expression can still see the art's bindings.
 
 Cells 40..42 hold live count, lookup index and result. Cell 44 replays a
-statement call to bind after lookahead. Cells 3700..3715 hold names and
+statement-leading bind call or field access after lookahead. Cells 3700..3715 hold names and
 3800..3928 store entry counts indexed by saved parser depth. Every recursive
 body has at least one pending jump, so its mark is distinct from its parent.
 The compiler itself stays in the earlier grammar. The 20 locals.json cases
