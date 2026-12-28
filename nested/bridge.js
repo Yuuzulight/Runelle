@@ -36,10 +36,13 @@ function adapt(records,size) {
 function adaptInt32(records,size) {
   return adaptRows(records,size,true);
 }
-function adaptRows(records,size,wide) {
+function adaptWide(records,size) {
+  return adaptRows(records,size,true,43);
+}
+function adaptRows(records,size,wide,limit=32) {
   function check(ok) { if (!ok) throw new Error('Invalid lowering'); }
   check(Array.isArray(records) && [1,3,5].includes(records.length));
-  check(Number.isInteger(size) && size >= 0 && size <= 32);
+  check(Number.isInteger(size) && size >= 0 && size <= limit);
   const values = [];
   const stack = [];
   for (const [i,row] of records.entries()) {
@@ -74,4 +77,4 @@ function compile(bytes) {
   const records = out.code.map(n => [n.op,n.ty,n.imm,n.l,n.r,n.start,n.stop]);
   return { records, ir:adapt(records,lengthOf.call(bytes)) };
 }
-module.exports = { compile, adapt, adaptInt32, prefix, source };
+module.exports = { compile, adapt, adaptInt32, adaptWide, prefix, source };

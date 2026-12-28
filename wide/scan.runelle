@@ -1,0 +1,47 @@
+fn kind(c:Int)->Int {
+  return if digit(c) { 2 } else {
+    if word(c) { 1 } else {
+      if space(c) { 3 } else {
+        if lt(c,32) { 5 } else { if lt(c,127) { 4 } else { 5 } }
+      }
+    }
+  }
+}
+fn grow(t:Token,c:Int)->Bool {
+  return if eq(t.kind,1) { word(c) } else {
+    if eq(t.kind,2) {
+      if digit(c) { digit(byte(input(),sub(t.stop,1))) } else { letter(c) }
+    } else {
+      if eq(t.kind,3) { space(c) } else {
+        if eq(t.kind,4) {
+          if eq(c,62) { eq(byte(input(),sub(t.stop,1)),45) } else { false }
+        } else { false }
+      }
+    }
+  }
+}
+fn flush(w:Walk)->Parse {
+  return if lt(w.state.fault,0) { w.state } else {
+    if eq(w.pending.kind,0) { w.state } else {
+      if lt(16,w.count) { fail(12,w.pending) } else {
+        step(w.state,w.pending,sub(w.count,1))
+      }
+    }
+  }
+}
+fn feed(w:Walk,i:Int,c:Int)->Walk {
+  return if grow(w.pending,c) {
+    Walk(w.state,Token(w.pending.kind,w.pending.start,add(i,1)),w.count)
+  } else {
+    Walk(flush(w),Token(kind(c),i,add(i,1)),add(w.count,1))
+  }
+}
+fn scanByte(w:Walk,i:Int)->Walk {
+  return if lt(w.state.fault,0) { w } else { feed(w,i,byte(input(),i)) }
+}
+fn tree()->Parse {
+  return if lt(length(input()),44) {
+    step(flush(repeat(length(input()),Walk(Parse(0,Nodes(),0,0),Token(0,0,0),0),scanByte)),
+      Token(0,length(input()),length(input())),16)
+  } else { fail(11,Token(0,43,length(input()))) }
+}
