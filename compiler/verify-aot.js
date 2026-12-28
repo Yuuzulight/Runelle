@@ -4,14 +4,29 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { createRunner } = require('../runelle');
 const { Fault } = require('../runelle/check');
 const { emitRust } = require('./aot');
 const { modes, reverseReads, verifyRead } = require('./read-cases');
 
+function remapArgs(...pairs) {
+  const seen = new Set();
+  const args = [];
+  for (const [from, to] of pairs) {
+    for (const candidate of [from, fs.realpathSync(from)]) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      args.push('--remap-path-prefix', candidate + '=' + to);
+    }
+  }
+  return args;
+}
+
 function rust(cwd, ...args) {
-  execFileSync('rustc', ['--edition=2021', '-Ccodegen-units=1', '-Dwarnings', ...args],
+  execFileSync('rustc', ['--edition=2021', '-Ccodegen-units=1', '-Dwarnings',
+    ...remapArgs([cwd, '/runelle'], [__dirname, '/runelle/compiler']), ...args],
     { cwd, timeout: 30000, windowsHide: true });
 }
 
@@ -136,12 +151,18 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
   if (!readsOnly && !terminal) assert.throws(() => emitRust(source.replace('let answer', 'drop snapshot let answer')), /OWN02/);
   assert.throws(() => emitRust(source + ' fn main() {}'), /Syntax/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-'));
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-repeat-'));
   try {
     fs.writeFileSync(path.join(dir, 'job.rs'), generated);
     rust(dir, '--crate-type=rlib', 'job.rs');
     const library = fs.readFileSync(path.join(dir, 'libjob.rlib'));
-    rust(dir, '--crate-type=rlib', 'job.rs');
-    assert.deepEqual(fs.readFileSync(path.join(dir, 'libjob.rlib')), library);
+    fs.writeFileSync(path.join(dir2, 'job.rs'), generated);
+    rust(dir2, '--crate-type=rlib', 'job.rs');
+    const repeated = fs.readFileSync(path.join(dir2, 'libjob.rlib'));
+    assert.deepEqual(repeated, library);
+    assert.equal(library.includes(dir), false);
+    assert.equal(library.includes(fs.realpathSync(dir)), false);
+    const rlibSha = createHash('sha256').update(library).digest('hex');
     const exe = path.join(dir, process.platform === 'win32' ? 'mock.exe' : 'mock');
     rust(dir, path.join(__dirname, 'mock.rs'), '--extern', 'job=libjob.rlib', '-o', exe,
       ...(readsOnly ? ['--cfg', 'reads_only'] : []),
@@ -170,9 +191,11 @@ async function verify(paired, reversed = false, reuse = false, readsOnly = false
     }
     assert.deepEqual(seen, paired && !readsOnly && !terminal ? modes : []);
     process.stdout.write(native);
+    console.log('AOT rlib SHA-256', rlibSha);
     if (process.argv.includes('--wasm')) require('./verify-wasm').verifyWasm(source, paired, native, reversed, terminal, legacy);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir2, { recursive: true, force: true });
   }
 }
 

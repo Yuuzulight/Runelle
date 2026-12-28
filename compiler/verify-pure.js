@@ -9,16 +9,28 @@ const { run } = require('../runelle/pure');
 const { emitPure } = require('./pure');
 
 const direct = process.argv.includes('--native') ? [require('./native').native] : [];
+const useWasmtime = process.argv.includes('--wasmtime');
 const { cases, invalid } = require('./scalar-cases');
 for (const [bad,code] of invalid) {
   for (const target of [run,emitPure,...direct])
     assert.throws(() => target('program ' + bad), e => e.detail?.code === code && e.detail.line === 1);
 }
 
+function remapArgs(dir) {
+  const seen = new Set();
+  const args = [];
+  for (const candidate of [dir, fs.realpathSync(dir)]) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    args.push('--remap-path-prefix', candidate + '=/runelle');
+  }
+  return args;
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(),'runelle-pure-'));
 try {
   const invoke = (cmd,args) => execFileSync(cmd,args,{ cwd:dir, timeout:30000, windowsHide:true });
-  const flags = ['--edition=2021','-Dwarnings','-Ccodegen-units=1','pure.rs'];
+  const flags = ['--edition=2021','-Dwarnings','-Ccodegen-units=1',...remapArgs(dir),'pure.rs'];
   for (const [text,expected] of cases) {
     const source = text.startsWith('program') ? text : 'program ' + text;
     for (const target of [run,...direct]) {
@@ -38,8 +50,13 @@ try {
     const instance = new WebAssembly.Instance(mod);
     assert.equal(instance.exports.execute(),raw);
     assert.equal(instance.exports.execute(),raw);
+    if (useWasmtime) {
+      const wtOut = execFileSync('wasmtime', ['run', '--invoke', 'execute', path.join(dir, 'pure.wasm')],
+        { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true }).trim();
+      assert.equal(BigInt(wtOut), raw);
+    }
   }
-  console.log('Pure parity passed', cases.length);
+  console.log('Pure parity passed', cases.length, ...(useWasmtime ? ['wasmtime'] : []));
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }

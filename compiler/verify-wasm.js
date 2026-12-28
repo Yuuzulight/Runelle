@@ -116,4 +116,15 @@ function verifyWasm(source, paired, native, reversed, terminal = false, legacy =
   console.log('Wasm SHA-256', createHash('sha256').update(bytes).digest('hex'));
 }
 
+if (require.main === module) {
+  const { spawnSync } = require('node:child_process');
+  const path = require('node:path');
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'verify-aot.js'), '--wasm'], {
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+}
+
 module.exports = { verifyWasm };
