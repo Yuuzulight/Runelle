@@ -7,7 +7,7 @@ Loops and recursion have no runtime fuel limit or native stack guard.
 
 ## Typed calls and entry points
 
-The integrated grammar accepts zero to four named Int parameters per art.
+The integrated grammar accepts zero to four named Int or form parameters per art.
 Choose exactly one entry, either a zero-argument main or a final top-level
 return expression after declarations. Both return EAX as the process
 status without printing. A declaration ends its parameter scope before
@@ -47,38 +47,39 @@ statement call to bind after lookahead. Cells 3700..3715 hold names and
 3800..3928 store entry counts indexed by saved parser depth. Every recursive
 body has at least one pending jump, so its mark is distinct from its parent.
 The compiler itself stays in the earlier grammar. The 20 locals.json cases
-are source expectations pending replay.
+cover scope, order, cleanup and the 16-slot boundary.
 
-For forms, extend formal and params with type metadata and validate values
-before pushing each argument. Preserve one eight-byte slot per argument
-if using checked handles. Do not overwrite cells 80..87 or 2500..3523,
-which hold parameter state and arities. The code buffer starts at 4096.
+## Single-field forms
 
-The overlap suite copies all 39 source files byte for byte. Its matrix
-describes older compilers. The new expected successes are native value,
-byte and typed, plus system value, typed, swapped and nested, plus extension/system/local.runelle. One known
-divergence, reject/system/result.runelle, returns 0 because lt produces
-Int in this profile. No distinct Bool, value-producing if,
-forms, classic header or printed result convention is implemented here.
+    system form Point(x:Int)
+    art twice(p:Point)->Int { bind y=p.x return add(y,y) }
+    return twice(generate Point(21))
+
+Declare up to 32 nominal forms with one Int field apiece. A form argument
+uses the existing eight-byte slot. Construction and projection change
+the compile-time tag while leaving the payload in EAX. Only projected
+Int values can initialize locals or be returned. See fixtures/FORMS.md
+for signature encoding and cell assignments. This profile lacks general
+aggregates, value-producing if and distinct Bool results.
 
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against native-replay.txt
+MSVC linker and SDK import library. Verify hashes against combined-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 38 native tools. Use separate fresh directories
+Start with the verified PR 39 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See typed-build.txt and typed-replay.txt for this revision.
+exit separately. See combined-build.txt and combined-replay.txt for this revision.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with
 the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
@@ -130,7 +131,18 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Typed native evidence at de882113
+## Forms and bindings evidence
+
+The build at a4e156a and replay at 40e2d0d both exited 0. The compiler
+and packer matched across stages for raw code, COFF and PE. Both stages
+met 156 expectations each, the previous 90 plus 23 forms, 20 locals and
+23 combined. Three overlap rejections became successes, system Point
+42, changed Point 40 and system local 42. The requested Point program
+is combined row 1. Row 5 still returned 1 and overlap row 28 returned 0
+despite both returning a comparison from an Int helper. These are known
+divergences. The overflow mutation returned 4 after byte 41.
+
+## Historical typed native evidence at de882113
 
 Both parent processes observed exit 0. Fresh input directories contained
 the driver scripts, fixtures and Runelle sources without the seed or runtime
