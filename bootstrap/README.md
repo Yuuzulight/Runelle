@@ -22,11 +22,33 @@ Use fixtures/PARAMS.md for the frame contract. The compiler source itself
 uses only PR 38 syntax. The old seed is for bootstrapping trusted sources
 written in that earlier grammar. The packer and runtime are unchanged.
 
-For locals, resolve bare names in expr before falling back to param.
-Keep the callee address and arity on the parse stack across argument
-evaluation. Reserve positive RBP offsets for parameters. Locals need
-negative offsets and a frame even in a zero-argument art that uses them.
-Restore RSP before finish and clear all bindings before the root.
+## Immutable Int locals
+
+    system art twice(x:Int)->Int { bind y = add(x,x) return y } return twice(21)
+
+The host job spelling bind name = ... inspires this bootstrap extension.
+Pure Int initializers inside art bodies and control blocks are new here.
+Use no semicolon, annotation or reassignment. Top-level bind and classic let
+are outside the grammar. Calls retain their own namespace, including bind().
+Bare values resolve from live locals then parameters. A new name must be
+distinct from all live values and is installed only after its initializer.
+Evaluation is eager, once per execution in source order, even for unused
+bindings. Sibling blocks may reuse names. A loop starts fresh each iteration.
+
+The limit is 16 live locals across enclosing blocks. Each push reserves eight
+bytes. Loads use signed disp8 at RBP-8 through RBP-128. Zero-argument arts
+save RBP and establish a frame on the first live binding. Each scope drops
+its slots into RCX before the branch join, loop back edge or function finish,
+preserving EAX. The last slot also releases a lazy frame. Parameter frames
+remain until finish. The final expression can still see the art's bindings.
+
+Cells 40..42 hold live count, lookup index and result. Cell 44 replays a
+statement call to bind after lookahead. Cells 3700..3715 hold names and
+3800..3928 store entry counts indexed by saved parser depth. Every recursive
+body has at least one pending jump, so its mark is distinct from its parent.
+The compiler itself stays in the earlier grammar. The 20 locals.json cases
+are source expectations pending replay.
+
 For forms, extend formal and params with type metadata and validate values
 before pushing each argument. Preserve one eight-byte slot per argument
 if using checked handles. Do not overwrite cells 80..87 or 2500..3523,
@@ -34,9 +56,9 @@ which hold parameter state and arities. The code buffer starts at 4096.
 
 The overlap suite copies all 39 source files byte for byte. Its matrix
 describes older compilers. The new expected successes are native value,
-byte and typed, plus system value, typed, swapped and nested. One known
+byte and typed, plus system value, typed, swapped and nested, plus extension/system/local.runelle. One known
 divergence, reject/system/result.runelle, returns 0 because lt produces
-Int in this profile. No distinct Bool, value-producing if, local bindings,
+Int in this profile. No distinct Bool, value-producing if,
 forms, classic header or printed result convention is implemented here.
 
 ## Normal rebuild

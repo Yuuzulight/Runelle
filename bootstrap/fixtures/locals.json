@@ -1,0 +1,22 @@
+[
+  {"source":"system art inc(x:Int)->Int{bind y = add(x,1) return y} art main()->Int{bind a = inc(19) bind b = inc(inc(a)) return add(a,b)}","input":"","output":"","status":42},
+  {"source":"system art pick(x:Int)->Int{bind a=20 if x {bind b=21 write(b)} else {bind b=22 write(b)} bind b=1 return add(a,b)} return add(pick(0),pick(1))","input":"","output":"1615","status":42},
+  {"source":"system art main()->Int{put(0,4096) while get(0) {bind n=sub(get(0),1) put(0,n)} return 42}","input":"","output":"","status":42},
+  {"source":"system art main()->Int{bind a=40 while lt(get(0),3){bind b=get(0) if b {bind c=add(a,b) write(c)} else {bind c=a write(c)} put(0,add(b,1))} return add(a,2)}","input":"","output":"28292a","status":42},
+  {"source":"system art bind()->Int{return write(65)} art main()->Int{bind() return 42}","input":"","output":"41","status":42},
+  {"source":"system art id(bind:Int)->Int{bind return bind} return id(42)","input":"","output":"","status":42},
+  {"source":"system art main()->Int{write(65) bind a=add(2147483647,1) bind b=write(256) return 0}","input":"","output":"41","status":3},
+  {"source":"system art main()->Int{write(65) bind a=write(256) bind b=add(2147483647,1) return 0}","input":"","output":"41","status":2},
+  {"source":"system art main()->Int{bind a=1 bind a=2 return a}","invalid":true},
+  {"source":"system art f(a:Int)->Int{bind a=2 return a} return f(0)","invalid":true},
+  {"source":"system art main()->Int{bind a=1 if 1 {bind a=2} else {} return a}","invalid":true},
+  {"source":"system art main()->Int{if 1 {bind a=1} else {write(a)} return 0}","invalid":true},
+  {"source":"system art main()->Int{while 0 {bind a=1} return a}","invalid":true},
+  {"source":"system art f()->Int{bind a=1 return a} return a","invalid":true},
+  {"source":"system art main()->Int{bind a=missing return a}","invalid":true},
+  {"source":"system art main()->Int{bind a=add(a,1) return a}","invalid":true},
+  {"source":"system art main()->Int{bind a 42 return a}","invalid":true},
+  {"source":"system art main()->Int{bind a= return a}","invalid":true},
+  {"source":"system art main()->Int{bind a=1 bind b=2 bind c=3 bind d=4 bind e=5 bind f=6 bind g=7 bind h=8 bind i=9 bind j=10 bind k=11 bind l=12 bind m=13 bind n=14 bind o=15 bind p=41 return add(a,p)}","input":"","output":"","status":42},
+  {"source":"system art main()->Int{bind a=1 bind b=2 bind c=3 bind d=4 bind e=5 bind f=6 bind g=7 bind h=8 bind i=9 bind j=10 bind k=11 bind l=12 bind m=13 bind n=14 bind o=15 bind p=16 if 1 {bind q=17} else {} return 0}","invalid":true}
+]
