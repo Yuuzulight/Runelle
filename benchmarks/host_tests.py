@@ -4,6 +4,7 @@ import sys
 import unittest
 import uuid
 import io
+import tempfile
 from unittest.mock import patch
 from pathlib import Path
 
@@ -25,21 +26,40 @@ class HostTests(unittest.TestCase):
             bad = (10**9, counters, *first[2:])
             out, err = io.StringIO(), io.StringIO()
             with self.subTest(reason=reason, counters=counters), \
-                 patch('sys.stdin', io.StringIO('check\ncheck\ncheck\n')), \
+                 patch('sys.stdin', io.StringIO('check\nreaped\ncheck\ncheck\n')), \
+                 tempfile.TemporaryDirectory() as directory, \
                  patch('sys.stdout', out), patch('sys.stderr', err), \
                  patch('host_gate.sample', side_effect=[first, good, first, bad]), \
                  patch('host_gate.time.sleep'), \
                  patch('host_gate.time.monotonic_ns', side_effect=[10**9, 10**9 + age]), \
                  self.assertRaises(SystemExit) as stopped:
-                serve()
+                serve(Path(directory) / 'active')
             self.assertEqual(stopped.exception.code, 1)
-            self.assertEqual(out.getvalue(), 'locked\nclear\n')
+            self.assertEqual(out.getvalue(), 'locked\nclear\nidle\n')
             line = err.getvalue()
             self.assertLessEqual(len(line), 320)
             self.assertEqual(line, f'host_gate slot=2 exit=1 reason={reason} '
                              f'counters_valid={int(cpu != "na")} idle_delta={counters[0]} '
                              f'kernel_delta={counters[1]} user_delta={counters[2]} '
                              f'span_ns=1000000000 age_ns={age} cpu_pct={cpu} limit_pct=25\n')
+
+    def test_helper_loss_blocks_contender(self):
+        # Simulate helper EOF, then a new process with the mutex but no
+        # shared guest socket. Use a disposable marker, never the live one.
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / 'active'
+            with patch('sys.stdin', io.StringIO('check\n')), \
+                 patch('sys.stdout', io.StringIO()), patch('host_gate.guard'), \
+                 self.assertRaisesRegex(RuntimeError, 'missing reap'):
+                serve(marker)
+            # Model a second namespace with a fresh kernel mutex and the
+            # same host-visible marker. Use production acquisition logic.
+            name = 'Global\\RunelleTest' + uuid.uuid4().hex
+            with patch('host_gate.ACTIVE', marker), patch('host_gate.LOCK', name), \
+                 self.assertRaisesRegex(BlockingIOError, 'unresolved benchmark child'), \
+                 exclusive(name):
+                self.fail('contender admitted')
+            self.assertTrue(marker.is_dir())
 
     def test_admission(self):
         gib = 1024**3

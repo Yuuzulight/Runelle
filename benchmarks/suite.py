@@ -38,9 +38,12 @@ def main(mode):
             guard()
             child = sp.run([node, *args], cwd=root, capture_output=True, timeout=5)
             if (child.returncode, child.stdout, child.stderr) != (0, expected, b''):
-                raise RuntimeError((args, child.stdout, child.stderr))
-            print('PASS', args)
+                raise RuntimeError('Windows oracle rejected')
+            print('PASS')
 
 
 if __name__ == '__main__':
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except (Exception, KeyboardInterrupt):
+        raise SystemExit('Windows check failed') from None

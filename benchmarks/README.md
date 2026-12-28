@@ -56,6 +56,18 @@ mode also requires an exact local executable hash. Stop on any gate failure.
 
 A Windows global named mutex covers the entire run, including the WSL
 helper lifetime, across cooperating guest namespaces and Windows runners.
+Before each WSL clearance the helper also creates an empty directory at
+%PUBLIC%\RunelleBenchV1.active (fixed C:\Users\Public path). It removes
+the directory only after the guest acknowledges a verified wait4 reap.
+If the helper dies, another updated runner must refuse the surviving
+marker even after acquiring the mutex. The guest monitors helper pipe
+closure alongside the child pidfd. On failure it requests termination
+and allows one second for nonblocking reap. Helper shutdown allows four
+seconds plus one after a kill request. No automatic stale-marker expiry.
+If cleanup is uncertain, stop. An operator must independently establish
+that the helper and workload have exited and been reaped before clearing
+an orphan marker. This protocol assumes cooperating updated runners,
+trusted local users and single-process workloads without descendants.
 A guest abstract Unix socket also excludes local peers. Neither mechanism
 excludes unrelated software or separate hosts. Windows samples the process
 list at both ends of its CPU interval. Guest checks the process names in

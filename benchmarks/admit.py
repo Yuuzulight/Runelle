@@ -4,9 +4,12 @@ import base64
 import time
 import hashlib
 import os
+import resource
 from pathlib import Path
+from types import SimpleNamespace
 import runpy
 import select
+import signal
 import shutil
 import subprocess
 import sys
@@ -16,36 +19,105 @@ from manifest import verify, checked, FIXTURES
 from paired import plan
 
 
-def capture(root, cmd, payload, expected, restrict):
+class Stop(RuntimeError):
+    """Only constant, redacted diagnostics belong here."""
+
+
+def reap(proc, deadline):
+    while True:
+        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+        if pid == proc.pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return usage.ru_maxrss
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Stop('child reap deadline')
+        time.sleep(min(.01, remaining))
+
+
+def supervise(proc, monitor, acknowledge):
+    fd = None
+    try:
+        deadline = time.monotonic() + 5
+        fd = os.pidfd_open(proc.pid)
+        ready = select.select([fd, monitor], [], [], max(0, deadline - time.monotonic()))[0]
+        if monitor in ready:
+            raise Stop('lease lost during capture')
+        if fd not in ready or time.monotonic() > deadline:
+            raise Stop('child timeout')
+        return reap(proc, deadline)
+    finally:
+        try:
+            if proc.returncode is None:
+                deadline = time.monotonic() + 1
+                try:
+                    if fd is not None:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    else:
+                        os.kill(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                reap(proc, deadline)
+            acknowledge()
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+
+def capture(root, cmd, payload, expected, restrict, monitor, acknowledge):
     with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         src.write(payload)
         src.seek(0)
-        with subprocess.Popen(cmd, cwd=root, stdin=src, stdout=out, stderr=err,
-                              env={'PATH': '/usr/bin:/bin', 'HOME': str(root), 'LANG': 'C.UTF-8'},
-                              preexec_fn=restrict) as proc:
-            fd = os.pidfd_open(proc.pid)
+        # The driver is single threaded. Supervise setup as well as exec:
+        # Popen(preexec_fn=...) can block waiting for the exec handshake.
+        proc = SimpleNamespace(pid=None, returncode=None)
+        proc.pid = os.fork()
+        if proc.pid == 0:
             try:
-                if not select.select([fd], [], [], 5)[0]:
-                    proc.kill()
-                    raise TimeoutError('child timeout')
-                _, status, usage = os.wait4(proc.pid, 0)
-                proc.returncode = os.waitstatus_to_exitcode(status)
+                for number, stream in enumerate((src, out, err)):
+                    os.dup2(stream.fileno(), number)
+                os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+                os.chdir(root)
+                restrict()
+                os.execve(cmd[0], cmd, {'PATH': '/usr/bin:/bin', 'HOME': str(root), 'LANG': 'C.UTF-8'})
             finally:
-                os.close(fd)
+                os._exit(127)
+        rss = supervise(proc, monitor, acknowledge)
         out.seek(0)
         err.seek(0)
         actual = (proc.returncode, out.read(), err.read())
-        if actual != (0, expected, b'') or usage.ru_maxrss <= 0:
-            raise RuntimeError((cmd, actual))
-        return usage.ru_maxrss
+        if actual != (0, expected, b'') or rss <= 0:
+            raise Stop('child oracle or RSS rejected')
+        return rss
+
+
+def stop_helper(proc):
+    try:
+        proc.stdin.close()
+        code = proc.wait(timeout=4)
+    except BaseException:
+        try:
+            proc.kill()
+            proc.wait(timeout=1)
+        except BaseException:
+            raise Stop('helper cleanup unconfirmed') from None
+        raise Stop('helper shutdown failed') from None
+    finally:
+        proc.stdout.close()
+    if code != 0:
+        raise Stop('host gate stopped')
 
 
 @contextmanager
 def lease(root):
     source = checked(root, 'host_gate.py', FIXTURES['host_gate.py'])
     code = "import base64;exec(base64.b64decode('" + base64.b64encode(source).decode() + "'))"
-    with subprocess.Popen(['/mnt/c/Python314/python.exe', '-I', '-S', '-c', code, 'serve'],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
+    try:
+        proc = subprocess.Popen(['/mnt/c/Python314/python.exe', '-I', '-S', '-c', code, 'serve'],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    except BaseException:
+        raise Stop('helper launch failed') from None
+    try:
         def receive(message, timeout):
             deadline = time.monotonic() + timeout
             line = bytearray()
@@ -62,12 +134,19 @@ def lease(root):
             if line not in (message + b'\n', message + b'\r\n') or proc.poll() is not None:
                 raise RuntimeError('Windows lease or clearance unavailable')
 
+        def acknowledge():
+            if proc.stdin.write(b'reaped\n') != 7:
+                raise Stop('acknowledgement failed')
+            receive(b'idle', 2)
+
         def clearance():
             start = time.monotonic()
-            proc.stdin.write(b'check\n')
+            if proc.stdin.write(b'check\n') != 6:
+                raise Stop('host request failed')
             receive(b'clear', 2)
             if not .9 <= time.monotonic() - start <= 1.75:
                 raise RuntimeError('stale host clearance')
+            return proc.stdout, acknowledge
 
         try:
             receive(b'locked', 5)
@@ -75,22 +154,20 @@ def lease(root):
             if proc.poll() is not None:
                 raise RuntimeError('Windows lease lost')
         finally:
-            proc.stdin.close()
-            try:
-                if proc.wait(timeout=4) != 0:
-                    raise RuntimeError('host gate stopped')
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                raise
+            stop_helper(proc)
+    except Stop as error:
+        raise Stop(str(error)) from None
+    except BaseException:
+        raise Stop('lease or guarded operation failed') from None
 
 
 def dispatch(clearance, root, cmd, data, oracle, preflight, restrict):
     start = time.monotonic()
     preflight()
-    clearance()
+    monitor, acknowledge = clearance()
     if time.monotonic() - start > 3:
         raise RuntimeError('stale guest clearance')
-    return capture(root, cmd, data, oracle, restrict)
+    return capture(root, cmd, data, oracle, restrict, monitor, acknowledge)
 
 
 def control_arms(arms, baseline):
@@ -124,10 +201,10 @@ def correctness(root, mode, preflight, restrict, clearance):
         binary.chmod(0o500)
         hashes[binary] = '56ee892c025f9dbf88e45353e639c53547663dad8a6dd36a909ca6c7f0f15b95'
         arms.append(([binary], b'', greeting))
-    for cmd, data, oracle in arms:
+    for slot, (cmd, data, oracle) in enumerate(arms, 1):
         verify(root)
         with cmd[0].open('rb') as exe:
             if hashlib.file_digest(exe, 'sha256').hexdigest() != hashes[cmd[0]]:
                 raise RuntimeError('tool mismatch')
         rss = dispatch(clearance, root, cmd, data, oracle, preflight, restrict)
-        print('PASS', cmd, 'launcher-inclusive peak RSS KiB', rss, flush=True)
+        print('PASS', slot, 'launcher-inclusive peak RSS KiB', rss, flush=True)

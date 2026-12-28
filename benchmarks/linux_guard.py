@@ -7,7 +7,8 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch, call
 import admit
 import tempfile
 import socket
@@ -129,7 +130,7 @@ class Tests(unittest.TestCase):
             pass
 
     def test_host_failure_stops_dispatch(self):
-        gate = unittest.mock.Mock(side_effect=[None, RuntimeError('busy')])
+        gate = Mock(side_effect=[(9, Mock()), RuntimeError('busy')])
         with patch.object(admit, 'capture', return_value=1) as launch:
             admit.dispatch(gate, HERE, [], b'', b'', lambda: None, restrict)
             with self.assertRaises(RuntimeError):
@@ -140,8 +141,54 @@ class Tests(unittest.TestCase):
         with patch.object(admit.time, 'monotonic', side_effect=[0, 4]), \
              patch.object(admit, 'capture') as launch:
             with self.assertRaises(RuntimeError):
-                admit.dispatch(lambda: None, HERE, [], b'', b'', lambda: None, restrict)
+                admit.dispatch(lambda: (9, Mock()), HERE, [], b'', b'', lambda: None, restrict)
             launch.assert_not_called()
+
+    def test_supervision_faults(self):
+        for case in ('pidfd', 'select', 'interrupt', 'timeout', 'helper-loss'):
+            child = SimpleNamespace(pid=123, returncode=None)
+            events = []
+            def collected(pid, flags):
+                self.assertEqual((pid, flags), (123, os.WNOHANG))
+                events.append('reap')
+                return pid, 9, SimpleNamespace(ru_maxrss=12)
+            def ready(*args):
+                if case == 'select':
+                    raise OSError('select')
+                if case == 'interrupt':
+                    raise KeyboardInterrupt
+                return ([7, 8] if case == 'helper-loss' else [], [], [])
+            with self.subTest(case=case), \
+                 patch('admit.os.pidfd_open', return_value=7,
+                       side_effect=OSError() if case == 'pidfd' else None), \
+                 patch('admit.os.close'), patch('admit.os.wait4', side_effect=collected), \
+                 patch('admit.os.kill', side_effect=lambda *_: events.append('kill')), \
+                 patch('admit.signal.pidfd_send_signal', side_effect=lambda *_: events.append('kill')), \
+                 patch('admit.select.select', side_effect=ready), \
+                 self.assertRaises((KeyboardInterrupt, OSError, admit.Stop)):
+                admit.supervise(child, 8, lambda: events.append('ack'))
+            self.assertEqual(events, ['kill', 'reap', 'ack'])
+
+    def test_unconfirmed_child_never_acknowledged(self):
+        child = SimpleNamespace(pid=123, returncode=None)
+        ack = Mock()
+        with patch('admit.os.pidfd_open', side_effect=OSError()), \
+             patch('admit.os.kill'), patch('admit.os.wait4', return_value=(0, 0, None)), \
+             patch('admit.time.monotonic', side_effect=[0, 0, 1]), \
+             self.assertRaisesRegex(admit.Stop, 'child reap deadline'):
+            admit.supervise(child, 8, ack)
+        ack.assert_not_called()
+
+    def test_helper_timeout_redaction(self):
+        for final in (1, subprocess.TimeoutExpired('private command', 1)):
+            helper = Mock()
+            helper.wait.side_effect = [subprocess.TimeoutExpired('private command', 4), final]
+            with self.assertRaises(admit.Stop) as stopped:
+                admit.stop_helper(helper)
+            self.assertEqual(helper.wait.call_args_list, [call(timeout=4), call(timeout=1)])
+            helper.kill.assert_called_once_with()
+            self.assertNotIn('private', str(stopped.exception))
+            self.assertLess(len(str(stopped.exception)), 80)
 
     def test_control_mapping(self):
         for name, index in [('node', 4), ('python', 5)]:
@@ -175,11 +222,14 @@ if __name__ == '__main__':
             if not 0 <= soft <= hard <= cap:
                 raise RuntimeError('limit mismatch')
     elif sys.argv[1:] in (['correctness'], ['private'], ['control-node'], ['control-python']):
-        with exclusive(), tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            stage(HERE, root)
-            with admit.lease(root) as clearance:
-                correctness(root, sys.argv[1], preflight, restrict, clearance)
+        try:
+            with exclusive(), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stage(HERE, root)
+                with admit.lease(root) as clearance:
+                    correctness(root, sys.argv[1], preflight, restrict, clearance)
+        except (Exception, KeyboardInterrupt):
+            raise SystemExit('guarded run failed; verify child and lease state') from None
     elif sys.argv[1:]:
         raise SystemExit('timing disabled')
     else:

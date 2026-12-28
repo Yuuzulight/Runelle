@@ -1,11 +1,21 @@
 """Windows admission and cross-distro lease for offline correctness."""
 from contextlib import contextmanager
 import ctypes as c
+from pathlib import Path
 import sys
 import time
 
 LOCK = r'Global\RunelleBenchV1'
+ACTIVE = Path(r'C:\Users\Public\RunelleBenchV1.active')
 BUILDERS = set('cl clang clang-cl clang++ gcc g++ cc1 cc1plus rustc cargo link lld-link ninja msbuild cmake make blood'.split())
+
+
+def require_idle(marker):
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return
+    raise BlockingIOError('unresolved benchmark child')
 
 
 @contextmanager
@@ -21,6 +31,8 @@ def exclusive(name=LOCK):
         if status:
             raise BlockingIOError('host benchmark lease unavailable')
         try:
+            if name == LOCK:
+                require_idle(ACTIVE)
             yield
         finally:
             if not api.ReleaseMutex(c.c_void_p(handle)):
@@ -110,7 +122,7 @@ def guard():
     validate(before, sample(), time.monotonic_ns())
 
 
-def serve():
+def serve(marker=ACTIVE):
     print('locked', flush=True)
     for slot, line in enumerate(sys.stdin, 1):
         if line.strip() != 'check':
@@ -121,10 +133,17 @@ def serve():
             # Avoid a traceback containing the entire encoded -c script.
             print(f'host_gate slot={slot} exit=1 {error}'[:319], file=sys.stderr, flush=True)
             raise SystemExit(1) from None
+        # The mutex handles concurrent admission. This marker outlives a
+        # dead helper, broken pipe or guest with an unverified child.
+        marker.mkdir()
         print('clear', flush=True)
+        if sys.stdin.readline() != 'reaped\n':
+            raise RuntimeError('missing reap acknowledgement')
+        marker.rmdir()
+        print('idle', flush=True)
 
 
-if __name__ == '__main__':
+def main():
     with exclusive():
         if sys.argv[1:] == ['serve']:
             serve()
@@ -133,3 +152,11 @@ if __name__ == '__main__':
             print('clear')
         else:
             raise SystemExit('unsupported mode')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (Exception, KeyboardInterrupt):
+        print('host_gate exit=1 reason=lease_or_protocol_failure', file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
