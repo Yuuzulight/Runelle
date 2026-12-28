@@ -235,17 +235,39 @@ test('fuel exhaustion in requires, body, and ensures with independent clause bud
   const ensRepeatReport = verify(ensRepeatFuel);
   assert.equal(ensRepeatReport[0].status, 'refuted');
   assert.deepEqual(ensRepeatReport[0].witness, { inputs: [], stage: 'ensures-0', fault: 'Limit' });
+  assert.deepEqual(replay(ensRepeatFuel, ensRepeatReport), ['refuted']);
 
   // Independent 10,000-unit budgets: body consumes exact 10,000, ensures-0 gets fresh 10,000.
   const budgetTightFail = `program ${stepHelper} fn f()->Int ensures eq(repeat(9996,0,s),0) { return repeat(9997,0,s) } return 0`;
   const budgetFailReport = verify(budgetTightFail);
   assert.equal(budgetFailReport[0].status, 'refuted');
   assert.deepEqual(budgetFailReport[0].witness, { inputs: [], stage: 'ensures-0', fault: 'Limit' });
+  assert.deepEqual(replay(budgetTightFail, budgetFailReport), ['refuted']);
 
   const budgetTightOk = `program ${stepHelper} fn f()->Int ensures eq(repeat(9995,0,s),0) { return repeat(9997,0,s) } return 0`;
   const budgetOkReport = verify(budgetTightOk);
   assert.equal(budgetOkReport[0].status, 'unknown');
   assert.equal(budgetOkReport[0].reason, 'Unsupported-repeat');
+
+  // Two-postcondition (ensures-0 + ensures-1) independent 10,000-unit fuel accounting:
+  // body spends exact 10,000 (repeat 9997), ensures-0 spends exact 10,000 (eq + repeat 9995),
+  // and ensures-1 starts with its own fresh 10,000-unit budget.
+  const twoEnsuresFail = `program ${stepHelper} fn f()->Int ensures eq(repeat(9995,0,s),0) ensures eq(repeat(9996,0,s),0) { return repeat(9997,0,s) } return 0`;
+  const twoEnsuresFailReport = verify(twoEnsuresFail);
+  assert.equal(twoEnsuresFailReport[0].status, 'refuted');
+  assert.deepEqual(twoEnsuresFailReport[0].witness, { inputs: [], stage: 'ensures-1', fault: 'Limit' });
+  assert.deepEqual(replay(twoEnsuresFail, twoEnsuresFailReport), ['refuted']);
+
+  const twoEnsuresOk = `program ${stepHelper} fn f()->Int ensures eq(repeat(9995,0,s),0) ensures eq(repeat(9995,0,s),0) { return repeat(9997,0,s) } return 0`;
+  const twoEnsuresOkReport = verify(twoEnsuresOk);
+  assert.equal(twoEnsuresOkReport[0].status, 'unknown');
+  assert.equal(twoEnsuresOkReport[0].reason, 'Unsupported-repeat');
+
+  const twoEnsuresFalse = `program ${stepHelper} fn f()->Int ensures eq(repeat(9995,0,s),0) ensures eq(repeat(9995,0,s),1) { return repeat(9997,0,s) } return 0`;
+  const twoEnsuresFalseReport = verify(twoEnsuresFalse);
+  assert.equal(twoEnsuresFalseReport[0].status, 'refuted');
+  assert.deepEqual(twoEnsuresFalseReport[0].witness, { inputs: [], stage: 'ensures-1', value: 0 });
+  assert.deepEqual(replay(twoEnsuresFalse, twoEnsuresFalseReport), ['refuted']);
 
   // Call-graph fuel exhaustion without repeat (2^14 binary call tree exceeds 10,000 visits).
   const callBody = `program ${callChain} fn f()->Int ensures true { return c14() } return 0`;
@@ -433,12 +455,17 @@ test('duplicate keys, malformed JSON, invalid UTF-8, and oversized evidence fail
     assert.throws(() => parseEvidence('{"a":}'), SyntaxError);
 
     // Malformed JSON payloads must fail closed with exit 1 and empty stdout.
+    const trailingCommaObject = validProofJson.replace(/\}\]/, ',}]');
+    assert.ok(trailingCommaObject.endsWith(',}]') && !trailingCommaObject.includes(',,'));
+    const trailingCommaStatusObject = '[{"name":"increment","obligations":["consistent","requires-total","body-safe-within-fuel","ensures-0"],"tree":[0,2147483646,[0,99,"safe","safe"],"excluded"],"status":"proved",}]';
+    assert.ok(trailingCommaStatusObject.endsWith('"status":"proved",}]') && !trailingCommaStatusObject.includes(',,'));
     const malformedPayloads = [
       ['empty', ''],
       ['whitespace only', '   \n\t  '],
       ['truncated', validProofJson.slice(0, -3)],
       ['trailing comma in array', validProofJson.replace('}]', '},]')],
-      ['trailing comma in object', validProofJson.replace('"status":"proved"', '"status":"proved",')],
+      ['trailing comma in object', trailingCommaObject],
+      ['trailing comma after status in object', trailingCommaStatusObject],
       ['comment prefix', '/* ok */ ' + validProofJson],
       ['trailing garbage', validProofJson + ' {}'],
       ['NaN literal', '[{"name":"increment","status":NaN}]'],
@@ -645,5 +672,118 @@ test('explicit Unsupported* rejection gates, ScalarRoot, and themed requires rej
         assertFaultCode(() => emitPure(source), code);
       }
     }
+  });
+});
+
+function detectCompiledToolchain() {
+  const probe = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  if (probe('rustc', ['--version']).status !== 0) {
+    return { rustc: false, wasm32: false, wasmtime: false };
+  }
+  const targetDir = probe('rustc', ['--print', 'target-libdir', '--target', 'wasm32-unknown-unknown']);
+  const libdir = targetDir.status === 0 ? targetDir.stdout.trim() : '';
+  const wasm32 = Boolean(libdir && fs.existsSync(libdir) && fs.readdirSync(libdir).some(f => f.startsWith('libcore')));
+  const wasmtime = probe('wasmtime', ['--version']).status === 0;
+  return { rustc: true, wasm32, wasmtime };
+}
+
+test('compiled WebAssembly (rustc + wasmtime) and native execution parity', t => {
+  const tools = detectCompiledToolchain();
+  if (!tools.rustc) {
+    t.skip('rustc toolchain absent');
+    return;
+  }
+
+  const faultRaw = { Overflow: 2147483648n, Division: 2147483649n, Limit: 2147483650n };
+  const parityCases = [
+    {
+      label: 'proved INT_MIN truncating division',
+      source: scalar('requires eq(x,-2147483648) ensures eq(result,-1073741824)', 'div(x,2)', 'x:Int', 'Int', 'f(-2147483648)'),
+      expected: -1073741824,
+      status: 'proved',
+    },
+    {
+      label: 'proved lazy if guarded INT_MIN / -1 (classic vs themed)',
+      source: 'program fn f(x:Int)->Int ensures true { return if eq(x,-2147483648) { 0 } else { div(x,-1) } } return f(-2147483648)',
+      themed: 'system art f(x:Int)->Int ensures true { return if eq(x,-2147483648) { 0 } else { div(x,-1) } } return f(-2147483648)',
+      expected: 0,
+      status: 'proved',
+    },
+    {
+      label: 'refuted INT_MIN / -1 overflow fault parity',
+      source: scalar('ensures true', 'div(x,-1)', 'x:Int', 'Int', 'f(-2147483648)'),
+      expected: 'Overflow',
+      status: 'refuted',
+    },
+    {
+      label: 'refuted repeat(9998) fuel Limit fault parity',
+      source: 'program fn s(x:Int,i:Int)->Int { return x } fn f()->Int ensures true { return repeat(9998,0,s) } return f()',
+      expected: 'Limit',
+      status: 'refuted',
+    },
+  ];
+
+  const nativeName = process.platform === 'win32' ? 'pure.exe' : 'pure';
+  const baseFlags = ['--edition=2021', '-Dwarnings', '-Ccodegen-units=1'];
+
+  withTempDir(dir => {
+    let executedTargets = 0;
+    for (const item of parityCases) {
+      if (typeof item.expected === 'string') {
+        assertFaultCode(() => run(item.source), item.expected);
+      } else {
+        assert.equal(run(item.source), item.expected, item.label);
+      }
+      const report = verify(item.source);
+      assert.equal(report[0].status, item.status, item.label);
+      assert.deepEqual(replay(item.source, report), [item.status], item.label);
+
+      const rust = emitPure(item.source);
+      if (item.themed) {
+        assert.equal(run(item.themed), item.expected, `${item.label}: themed run`);
+        assert.equal(emitPure(item.themed), rust, `${item.label}: themed Rust emission`);
+      }
+
+      const rawExpected = typeof item.expected === 'string' ? faultRaw[item.expected] : BigInt(item.expected);
+      const rsPath = path.join(dir, 'pure.rs');
+      const nativePath = path.join(dir, nativeName);
+      const wasmPath = path.join(dir, 'pure.wasm');
+      fs.writeFileSync(rsPath, rust, 'utf8');
+
+      const nativeCompile = spawnSync('rustc', [...baseFlags, '-o', nativePath, rsPath], {
+        cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 30000,
+      });
+      assert.equal(nativeCompile.status, 0, `${item.label}: rustc native failed: ${nativeCompile.stderr}`);
+      const nativeRun = spawnSync(nativePath, [], {
+        cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 10000,
+      });
+      assert.equal(nativeRun.status, 0, `${item.label}: native execution failed: ${nativeRun.stderr}`);
+      assert.equal(BigInt(nativeRun.stdout.trim()), rawExpected, `${item.label}: native parity`);
+      executedTargets++;
+
+      if (tools.wasm32) {
+        const wasmCompile = spawnSync('rustc', [
+          ...baseFlags, '--target=wasm32-unknown-unknown', '--crate-type=cdylib',
+          '-Clink-arg=--threads=1', '-Cpanic=abort', '-o', wasmPath, rsPath,
+        ], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+        assert.equal(wasmCompile.status, 0, `${item.label}: rustc wasm32 failed: ${wasmCompile.stderr}`);
+
+        const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));
+        assert.deepEqual(WebAssembly.Module.imports(mod), [], `${item.label}: wasm zero imports`);
+        const instance = new WebAssembly.Instance(mod);
+        assert.equal(instance.exports.execute(), rawExpected, `${item.label}: V8 WebAssembly parity`);
+        executedTargets++;
+
+        if (tools.wasmtime) {
+          const wtRun = spawnSync('wasmtime', ['--invoke', 'execute', wasmPath], {
+            cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 15000,
+          });
+          assert.equal(wtRun.status, 0, `${item.label}: wasmtime failed: ${wtRun.stderr}`);
+          assert.equal(BigInt(wtRun.stdout.trim()), rawExpected, `${item.label}: wasmtime parity`);
+          executedTargets++;
+        }
+      }
+    }
+    assert.ok(executedTargets >= parityCases.length, 'expected compiled target execution');
   });
 });
