@@ -1,13 +1,18 @@
 [
   ["scalar","minimum",[-2147483648,2147483647],-2147483648],
+  ["scalar","minimum",[2147483647,-2147483648],-2147483648],
   ["scalar","maximum",[-2147483648,2147483647],2147483647],
+  ["scalar","maximum",[2147483647,-2147483648],2147483647],
+  ["scalar","absolute",[42],42],
   ["scalar","absolute",[-2147483647],2147483647],
   ["scalar","absolute",[-2147483648],"Overflow"],
   ["scalar","multiplyAdd",[214748364,10,7],2147483647],
   ["scalar","multiplyAdd",[214748364,10,8],"Overflow"],
+  ["scalar","multiplyAdd",[-214748364,10,-9],"Overflow"],
   ["scalar","multiplyAdd",[1073741824,2,-1],"Overflow"],
   ["scalar","remainder",[-7,3],-1],
   ["scalar","remainder",[7,-3],1],
+  ["scalar","remainder",[12,3],0],
   ["scalar","remainder",[1,0],"Division"],
   ["scalar","remainder",[-2147483648,-1],"Overflow"],
   ["bounds","inRange",[-3,-3,0],true],
@@ -22,6 +27,7 @@
   ["bounds","validSpan",[-2147483648,0,2147483647],false],
   ["bounds","validSpan",[1,-1,2],false],
   ["bounds","validSpan",[1,2,3],true],
+  ["bounds","validSpan",[4,0,3],false],
   ["bounds","validSpan",[2147483647,0,2147483647],true],
   ["bounds","validSpan",[2147483647,1,2147483647],false]
 ]
