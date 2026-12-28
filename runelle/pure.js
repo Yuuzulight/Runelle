@@ -1,6 +1,7 @@
 'use strict';
 
-const { tokenize, Fault } = require('./check');
+const { Fault } = require('./check');
+const strings = require('./strings');
 const MAX_BYTES = 256;
 const MAX_CAPACITY = 64;
 const COLLECTION_SLOTS = 4096;
@@ -18,7 +19,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false;
+  let hasInput = false, hasStrings = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
   function expect(ok, code = 'Syntax') {
@@ -28,11 +29,13 @@ function parseUnit({ tokens, line }, library, resolve) {
   function id() {
     expect(/^[A-Za-z_]\w*$/.test(peek() ?? ''));
     expect(!['true','false','if','else','repeat'].includes(peek()) && !ops.has(peek()), 'Reserved');
+    expect(!hasStrings || peek() !== 'String', 'Reserved');
     expect(!hasInput || (!bytes.has(peek()) && peek() !== 'Bytes'), 'Reserved');
     return tokens[p++].word;
   }
   function type() {
-    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes'), 'Type');
+    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes') ||
+      (hasStrings && peek() === 'String'), 'Type');
     return tokens[p++].word;
   }
   function list(read) {
@@ -148,6 +151,18 @@ function parseUnit({ tokens, line }, library, resolve) {
           tokens[p+1]?.word === '(';
         throw new Fault(effect ? 'ConstantEffect' : 'Unknown',tokens[p]?.line ?? line);
       }
+    }
+    if (hasStrings && word === '"') {
+      const token = tokens[p++];
+      const { names, parts, bytes } = token.template;
+      const args = names.map(name => {
+        const ref = params.has(name) ? { kind: 'param', ...params.get(name), height: 1 } :
+          constants.get(name)?.literal;
+        if (!ref) throw new Fault('Unknown',token.line);
+        if (ref.type !== 'Int' && ref.type !== 'Bool') throw new Fault('InterpolationType',token.line);
+        return ref;
+      });
+      return { ...node('string', 'String', args), parts, bytes, line: token.line };
     }
     if (constants.has(word)) {
       const binding = constants.get(word);
@@ -316,6 +331,10 @@ function parseUnit({ tokens, line }, library, resolve) {
     take('input'); take('Bytes');
     hasInput = true;
   }
+  if (peek() === 'strings') {
+    p++;
+    hasStrings = true;
+  }
   while (peek() === 'import') {
     const at = tokens[p++].line;
     const from = id();
@@ -374,16 +393,17 @@ function parseUnit({ tokens, line }, library, resolve) {
   take('return');
   const root = expr(new Map());
   expect(!peek());
-  expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
-  return { functions, root, data, hasInput, hasConstants: constants.size > 0 };
+  expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
+  return { functions, root, data, hasInput, hasStrings, hasConstants: constants.size > 0 };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
-  const unit = tokenize(source);
+  const unit = strings.tokenizePure(source);
   if (unit.tokens[0]?.word === 'module') throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
+  if (program.hasStrings) throw new Fault('UnsupportedStrings');
   if (program.hasConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
@@ -395,6 +415,7 @@ function parseScalar(source) {
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
   let slots = COLLECTION_SLOTS;
+  let remainingText = strings.MAX_TEXT;
   function visit(n, env) {
     if (!fuel--) throw new Fault('Limit');
     if (n.kind === 'const') return n.value;
@@ -409,6 +430,15 @@ function evaluate(root, inputs, snapshot) {
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'string': {
+        let size = n.bytes;
+        for (let i = 0; i < args.length; i++) size += strings.width(n.args[i].type,args[i]);
+        if (size > remainingText) throw new Fault('StringLimit',n.line);
+        if (size > fuel) throw new Fault('Limit',n.line);
+        remainingText -= size;
+        fuel -= size;
+        return strings.render(n,args);
+      }
       case 'empty': return [];
       case 'size': return a.length;
       case 'push': {

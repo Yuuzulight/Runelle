@@ -243,3 +243,6 @@ storage, diagnostics and a policy for larger inputs.
 
 See [scalar constants](CONSTANTS.md) for typed compile-time expressions,
 dependency checks and evaluation limits in pure programs.
+
+See [immutable strings](STRINGS.md) for opt-in typed interpolation, Unicode
+escapes and cumulative UTF-8 and fuel limits.

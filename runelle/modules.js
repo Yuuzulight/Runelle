@@ -1,6 +1,7 @@
 'use strict';
 
-const { tokenize, Fault } = require('./check');
+const { Fault } = require('./check');
+const { tokenizePure: tokenize } = require('./strings');
 const MAX_MODULES = 16;
 const MAX_SOURCE = 32768;
 

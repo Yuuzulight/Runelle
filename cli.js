@@ -18,6 +18,7 @@ function read(file, limit, binary = false) {
   } finally { fs.closeSync(fd); }
   if (n === bytes.length) throw new Error(binary ? 'InputLimit' : 'Source');
   if (binary) return bytes.subarray(0,n);
+  if (!require('node:buffer').isUtf8(bytes.subarray(0,n))) throw new Error('InvalidUtf8');
   return bytes.toString('utf8', 0, n);
 }
 

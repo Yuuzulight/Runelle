@@ -22,6 +22,9 @@ try {
     fs.writeFileSync(file,bytes);
     invoke(['run','scan.runelle',file],value,error);
   }
+  fs.writeFileSync(file,Buffer.concat([Buffer.from('program strings return "'),Buffer.from([0xc3,0x28,34])]));
+  invoke(['check',file],'','InvalidUtf8');
+  invoke(['run','examples/strings/label.runelle'],'item #7');
   console.log('CLI byte input checks passed');
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
