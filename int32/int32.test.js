@@ -45,6 +45,29 @@ for (const [expr,value] of [
   assert.equal(run(text),value);
 }
 
+const compact = 'program return-2147483648';
+assert.equal(Buffer.byteLength('program return'),14);
+assert.deepEqual(once(compact),{records:[lit(min,14,25)],ir:[[[],'Int',int(min)]]});
+assert.equal(run(compact),min);
+
+// The minus ends page one. Whitespace and digits are on page two.
+const split = 'program return add( - 1,2)';
+const firstPage = runResult(prefix+'return scan(0)',Buffer.from(split),'Page');
+assert.equal(firstPage.items.length,8);
+assert.equal(firstPage.cursor,21);
+assert.deepEqual({...firstPage.items[7]},{kind:4,start:20,stop:21});
+const secondPage = runResult(prefix+'return scan(21)',Buffer.from(split),'Page');
+assert.deepEqual(secondPage.items.slice(0,2).map(t => [t.kind,t.start,t.stop]),
+  [[3,21,22],[2,22,23]]);
+const signed = once(split);
+assert.deepEqual(signed.records,[
+  [10,1,-1,0,0,20,23],[10,1,2,0,0,24,25],[11,1,0,1,2,15,26],
+]);
+assert.deepEqual(signed.ir,[[[],'Int',call('add',-1,2)]]);
+assert.deepEqual(signed.ir,lower(split));
+verify(signed.ir);
+assert.equal(run(split),1);
+
 for (const [expr,body,rows,value] of [
   ['sub( -2,1)',call('sub',-2,1),[lit(-2,20,22),lit(1,23,24),op(12,15,25)],-3],
   ['sub(1,-2)',call('sub',1,-2),[lit(1,19,20),lit(-2,21,23),op(12,15,24)],3],

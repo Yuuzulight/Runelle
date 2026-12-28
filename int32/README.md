@@ -29,8 +29,11 @@ before negation. Negative zero becomes zero.
 ## What can reach runtime
 
 The raw container limit remains 256 bytes. Within it the parser permits
-32 bytes, 16 non-EOF records, two binary calls, five nodes and up to three operands. The smallest header
-`program return ` uses 15 bytes. A binary expression needs six punctuation
+32 bytes, 16 non-EOF records, two binary calls, five nodes and up to three
+operands. A standalone negative can follow the 14-byte prefix `program return`
+without whitespace before the minus, as in `program return-2147483648`.
+A call or unsigned literal requires a separator after return, bringing the
+shortest prefix to 15 bytes. A binary expression needs six punctuation
 and operator bytes plus its two operands. There are 11 operand bytes left.
 Two nested calls leave five bytes for all three operands combined.
 
@@ -71,6 +74,8 @@ All four focused suites passed. The linked compiler measured 7654
 characters, accepted padding to 8192 and rejected 8193 with Source.
 The identity repeat shares fuel with the compiler producer. These counts
 are extra iterations for the indicated fixtures, including wrapper cost.
+Every table input uses the 15-byte prefix with a space after return.
+The counts do not apply to the compact negative or to other whitespace.
 
 | Expression | Last pass | First Limit |
 | --- | ---: | ---: |
