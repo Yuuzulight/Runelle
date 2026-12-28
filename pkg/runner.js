@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
 const pure = require('../runelle/pure');
@@ -32,72 +31,17 @@ function decodeUtf8Source(bytes, label) {
   return bytes.toString('utf8');
 }
 
-function findCommonAncestor(pathA, pathB) {
-  const parsedA = path.parse(pathA);
-  const parsedB = path.parse(pathB);
-  if (parsedA.root !== parsedB.root) return parsedB.root;
-  const partsA = pathA.slice(parsedA.root.length).split(path.sep).filter(Boolean);
-  const partsB = pathB.slice(parsedB.root.length).split(path.sep).filter(Boolean);
-  const common = [];
-  const n = Math.min(partsA.length, partsB.length);
-  for (let i = 0; i < n; i++) {
-    if (partsA[i] !== partsB[i]) break;
-    common.push(partsA[i]);
-  }
-  return parsedB.root + common.join(path.sep);
-}
-
-// Walk EVERY ancestor path component from the base directory down to the target using lstatSync
-// and refuse if ANY ancestor or the target itself is a symbolic link, then open with O_NOFOLLOW.
-function writeFileNoSymlink(targetPath, content, rootDir) {
+// Walk EVERY path component from filesystem root down to the output target using lstatSync
+// and refuse if ANY ancestor component or the target itself is a symbolic link, then open with O_NOFOLLOW.
+function writeFileNoSymlink(targetPath, content) {
   const resolvedTarget = path.resolve(targetPath);
-  const resolvedRoot = rootDir ? path.resolve(rootDir) : null;
-
-  let walkBase;
-  const fsRoot = path.parse(resolvedTarget).root;
-  if (resolvedRoot) {
-    const relFromRoot = path.relative(resolvedRoot, resolvedTarget);
-    if (relFromRoot === '' || (!relFromRoot.startsWith('..') && !path.isAbsolute(relFromRoot))) {
-      walkBase = resolvedRoot;
-    } else {
-      walkBase = findCommonAncestor(resolvedRoot, resolvedTarget);
-    }
-  } else {
-    walkBase = fsRoot;
-  }
-  if (walkBase === fsRoot) {
-    const tmpBase = path.resolve(os.tmpdir());
-    const relFromTmp = path.relative(tmpBase, resolvedTarget);
-    if (relFromTmp && !relFromTmp.startsWith('..') && !path.isAbsolute(relFromTmp)) {
-      walkBase = tmpBase;
-    }
-  }
-
-  // Verify walkBase itself when it is not the filesystem root.
-  if (walkBase !== fsRoot) {
-    let baseStat;
-    try {
-      baseStat = fs.lstatSync(walkBase);
-    } catch (err) {
-      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-        throw new PkgFault('FileNotFound', `output base directory does not exist: ${path.basename(walkBase)}`);
-      }
-      throw err;
-    }
-    if (baseStat.isSymbolicLink()) {
-      throw new PkgFault('PathEscape', 'refusing to write lockfile inside symbolic link directory');
-    }
-    if (!baseStat.isDirectory()) {
-      throw new PkgFault('FileInvalid', 'output base path is not a directory');
-    }
-  }
-
-  const rel = path.relative(walkBase, resolvedTarget);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+  const parsed = path.parse(resolvedTarget);
+  const segments = resolvedTarget.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  if (segments.length === 0) {
     throw new PkgFault('FileInvalid', 'invalid output lockfile path');
   }
-  const segments = rel.split(path.sep).filter(Boolean);
-  let cur = walkBase;
+
+  let cur = parsed.root;
   for (let i = 0; i < segments.length; i++) {
     cur = path.join(cur, segments[i]);
     const isFinal = i === segments.length - 1;
@@ -230,7 +174,7 @@ function buildLockfile(options) {
   const generated = generateLockfile({ rootDir, storeDir, stdlibDir, lockfilePath });
   if (write) {
     const target = lockfilePath || path.join(rootDir, LOCKFILE_FILENAME);
-    writeFileNoSymlink(target, generated.text, rootDir);
+    writeFileNoSymlink(target, generated.text);
   }
   return generated;
 }

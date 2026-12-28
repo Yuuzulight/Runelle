@@ -539,7 +539,11 @@ function canonicalStringify(value, options = {}) {
   const active = new Set();
   const chunks = [];
   let totalKeys = 0;
-  let totalNodes = 0;
+  // Count every node when committed (including root and all pending siblings on the stack).
+  let committedNodes = 1;
+  if (committedNodes > opts.maxNodes) {
+    throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
+  }
   let totalBytes = 0;
 
   function emitAscii(str) {
@@ -571,7 +575,7 @@ function canonicalStringify(value, options = {}) {
 
   // Stack frames:
   //   { kind: 'value', val, depth }
-  //   { kind: 'array', val, depth, index }
+  //   { kind: 'array', val, length, depth, index }
   //   { kind: 'object', val, depth, keys, index }
   const stack = [{ kind: 'value', val: value, depth: 1 }];
 
@@ -582,10 +586,6 @@ function canonicalStringify(value, options = {}) {
       stack.pop();
       const val = frame.val;
       const depth = frame.depth;
-      totalNodes++;
-      if (totalNodes > opts.maxNodes) {
-        throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
-      }
       if (val === null) { emitAscii('null'); continue; }
       const t = typeof val;
       if (t === 'boolean') { emitAscii(val ? 'true' : 'false'); continue; }
@@ -611,7 +611,7 @@ function canonicalStringify(value, options = {}) {
           emitAscii('[]');
           continue;
         }
-        if (totalNodes + len > opts.maxNodes) {
+        if (committedNodes + len > opts.maxNodes) {
           throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
         }
         // Lower bound for non-empty array of length len: '[' + ']' + len * 1-byte values + (len - 1) commas = 1 + 2 * len
@@ -620,6 +620,7 @@ function canonicalStringify(value, options = {}) {
             limit: opts.maxBytes,
           });
         }
+        committedNodes += len;
         active.add(val);
         emitAscii('[');
         stack.push({ kind: 'array', val, length: len, depth, index: 0 });
@@ -631,21 +632,36 @@ function canonicalStringify(value, options = {}) {
         throw new StdlibFault('JsonType', 'only plain objects and arrays can be serialized');
       }
 
-      // Collect own enumerable keys incrementally, enforcing maxKeys, maxNodes, and lower-bound
-      // maxBytes BEFORE collecting all keys or calling keys.sort()!
+      // Collect own enumerable keys incrementally, enforcing maxKeys, maxNodes (including all
+      // pending siblings), maxStringBytes, and exact lower-bound serialized key bytes BEFORE keys.sort()!
       const keys = [];
+      let minObjBytes = 2; // '{' + '}'
       for (const k in val) {
         if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
         totalKeys++;
         if (totalKeys > opts.maxKeys) {
           throw new StdlibFault('JsonKeyLimit', `document exceeds maxKeys (${opts.maxKeys})`);
         }
-        const n = keys.length + 1;
-        if (totalNodes + n > opts.maxNodes) {
+        committedNodes++;
+        if (committedNodes > opts.maxNodes) {
           throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
         }
-        // Lower bound for n object entries: '{' + '}' + n * ('""' + ':' + 1-byte value) + (n - 1) commas = 1 + 5 * n
-        if (totalBytes + 1 + 5 * n > opts.maxBytes) {
+        const commaBytes = keys.length > 0 ? 1 : 0;
+        // O(1) lower-bound check before computing UTF-8 byteLength: each UTF-16 unit is >= 1 UTF-8 byte.
+        if (totalBytes + minObjBytes + commaBytes + k.length + 4 > opts.maxBytes) {
+          throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+            limit: opts.maxBytes,
+          });
+        }
+        const keyUtf8Bytes = Buffer.byteLength(k, 'utf8');
+        if (keyUtf8Bytes > opts.maxStringBytes) {
+          throw new StdlibFault('JsonLimit', `string exceeds maxStringBytes (${opts.maxStringBytes})`, {
+            limit: opts.maxStringBytes,
+          });
+        }
+        // Each entry requires at least comma + '"' + keyUtf8Bytes + '"' + ':' + 1-byte value = comma + keyUtf8Bytes + 4.
+        minObjBytes += commaBytes + keyUtf8Bytes + 4;
+        if (totalBytes + minObjBytes > opts.maxBytes) {
           throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
             limit: opts.maxBytes,
           });

@@ -313,6 +313,59 @@ function writeFiles(baseDir, files) {
     assert.equal(fastResolved.byName.get('z_pin').version, '1.1.0');
   }
 
+  // Regression R3 P2 #4: 40-package GraphLimit forced downgrade with 12 unrelated two-version leaves
+  // and a late two-version pin must backjump past the 12 leaves well within maxSteps=200!
+  {
+    const rootDeps = { a00: '^1.0.0', z_pin: '^1.0.0' };
+    const cat40 = {};
+    for (let i = 1; i <= 12; i++) {
+      const name = 'b' + String(i).padStart(2, '0');
+      rootDeps[name] = '^1.0.0';
+      cat40[name] = [
+        { name, version: '1.1.0', dependencies: {} },
+        { name, version: '1.0.0', dependencies: {} },
+      ];
+    }
+    const bloatDeps = {};
+    for (let i = 0; i < 25; i++) {
+      const name = 'x' + String(i).padStart(2, '0');
+      bloatDeps[name] = '^1.0.0';
+      cat40[name] = [{ name, version: '1.0.0', dependencies: {} }];
+    }
+    const leanDeps = {};
+    for (let i = 0; i < 10; i++) {
+      const name = 'y' + String(i).padStart(2, '0');
+      leanDeps[name] = '^1.0.0';
+      cat40[name] = [{ name, version: '1.0.0', dependencies: {} }];
+    }
+    const pinDeps = {};
+    for (let i = 0; i < 15; i++) {
+      const name = 'p' + String(i).padStart(2, '0');
+      pinDeps[name] = '^1.0.0';
+      cat40[name] = [{ name, version: '1.0.0', dependencies: {} }];
+    }
+    cat40.a00 = [
+      { name: 'a00', version: '1.2.0', dependencies: bloatDeps },
+      { name: 'a00', version: '1.1.0', dependencies: leanDeps },
+    ];
+    cat40.z_pin = [
+      { name: 'z_pin', version: '1.1.0', dependencies: pinDeps },
+      { name: 'z_pin', version: '1.0.0', dependencies: pinDeps },
+    ];
+    // Total with a00@1.2.0 = 1(app)+1(a00)+12(b)+1(z_pin)+25(x)+15(p) = 55 > 40
+    // Total with a00@1.1.0 = 1(app)+1(a00)+12(b)+1(z_pin)+10(y)+15(p) = 40 <= 40
+    const res40 = semver.resolveGraph({
+      root: { name: 'app', version: '1.0.0', dependencies: rootDeps },
+      catalog: cat40,
+      maxPackages: 40,
+      maxSteps: 200,
+    });
+    assert.equal(res40.byName.get('a00').version, '1.1.0');
+    assert.equal(res40.byName.get('z_pin').version, '1.1.0');
+    assert.equal(res40.byName.get('b12').version, '1.1.0');
+    assert.equal(res40.order.length, 40);
+  }
+
   // Regression P2 #7 & P2 #8 (R2): shared leaf aaa_leaf sorts BEFORE z_a so DFS visits aaa_leaf FIRST
   // at depth 2, then must still enforce maxDepth=3 when reaching aaa_leaf at depth 4 via z_a -> z_b -> aaa_leaf!
   expectPkgFault(() => semver.resolveGraph({
@@ -329,7 +382,7 @@ function writeFiles(baseDir, files) {
 // =========================================================================
 // 3. Offline Lockfile & Build/Check/Run Runner Tests (Positive & Negative)
 // =========================================================================
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-pkg-test-'));
+const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-pkg-test-')));
 try {
   const storeDir = path.join(tmpRoot, 'store');
   const appDir = path.join(tmpRoot, 'app');
@@ -638,6 +691,35 @@ try {
       write: true,
     }), 'PathEscape');
     assert.equal(fs.readFileSync(nestedExternalLock, 'utf8'), 'KEEP_ANCESTOR_INTACT');
+
+    // Regression R3 P1 #1: symlink ABOVE rootDir MUST be rejected BEFORE any write-open!
+    const realParent = path.join(tmpRoot, 'real-parent');
+    const realAppInside = path.join(realParent, 'app');
+    writeFiles(realAppInside, {
+      'runelle.pkg.json': JSON.stringify({
+        schemaVersion: 1, name: 'above-root-app', version: '1.0.0', entry: 'main.runelle', dependencies: {},
+      }),
+      'main.runelle': 'program return 5\n',
+      'runelle.lock.json': 'KEEP_ABOVE_ROOT_INTACT',
+    });
+    const linkAbove = path.join(tmpRoot, 'link-above-root');
+    fs.symlinkSync(realParent, linkAbove);
+    const origOpen = fs.openSync;
+    let writeOpens = 0;
+    fs.openSync = function checkNoWriteOpen(p, flags, ...rest) {
+      if (typeof flags === 'number' && (flags & fs.constants.O_WRONLY)) writeOpens++;
+      return origOpen.call(fs, p, flags, ...rest);
+    };
+    try {
+      expectPkgFault(() => runner.buildLockfile({
+        rootDir: path.join(linkAbove, 'app'),
+        write: true,
+      }), 'PathEscape');
+    } finally {
+      fs.openSync = origOpen;
+    }
+    assert.equal(writeOpens, 0, 'symlink above rootDir must be rejected before write-open');
+    assert.equal(fs.readFileSync(path.join(realAppInside, 'runelle.lock.json'), 'utf8'), 'KEEP_ABOVE_ROOT_INTACT');
   }
 
   // Regression R2 P1 #2: non-array modules / stdlib in lockfile MUST be rejected with LockfileSchema
@@ -679,6 +761,20 @@ try {
     assert.equal(lockedFiles.includes('locks/custom.lock.json'), false);
     const customRun = runner.runPackage({ rootDir: customApp, lockfilePath: customLockPath });
     assert.equal(customRun.value, 77);
+
+    // Regression R3 P2 #3a: valid filename starting with ".." (e.g. "..local.json") is accepted,
+    // not misclassified as path traversal by startsWith("..")
+    const dotdotLock = path.join(customApp, '..local.json');
+    const gDotDot = runner.buildLockfile({ rootDir: customApp, lockfilePath: dotdotLock, write: true });
+    assert.equal(gDotDot.lockfile.packages[0].files.map(f => f.path).includes('..local.json'), false);
+    const dotdotRun = runner.runPackage({ rootDir: customApp, lockfilePath: dotdotLock });
+    assert.equal(dotdotRun.value, 77);
+
+    // Regression R3 P2 #3b: passing a directory path as lockfilePath must NEVER exclude that directory
+    const dirAsLock = path.join(customApp, 'src');
+    const genWithDirLock = runner.buildLockfile({ rootDir: customApp, lockfilePath: dirAsLock, write: false });
+    assert.equal(genWithDirLock.lockfile.packages[0].files.map(f => f.path).includes('src/main.runelle'), true);
+    expectPkgFault(() => runner.buildLockfile({ rootDir: customApp, lockfilePath: dirAsLock, write: true }), 'FileInvalid');
   }
 
   // Regression R2 P2 #6: generated large lockfiles (~110 KB, > 2048 keys) re-parse cleanly with consistent limits

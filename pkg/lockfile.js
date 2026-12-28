@@ -42,13 +42,19 @@ const ALLOWED_PACKAGE_KEYS = new Set([
   'stdlib',
 ]);
 
+function escapesBase(rel) {
+  if (path.isAbsolute(rel)) return true;
+  const firstSeg = rel.split(path.sep)[0];
+  return firstSeg === '..';
+}
+
 function computeExcludedRootPaths(rootDir, lockfilePath) {
   const excluded = new Set([LOCKFILE_FILENAME]);
   if (lockfilePath) {
     const resolvedRoot = path.resolve(rootDir);
     const resolvedLock = path.resolve(lockfilePath);
     const rel = path.relative(resolvedRoot, resolvedLock);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    if (rel && !escapesBase(rel)) {
       excluded.add(rel.split(path.sep).join('/'));
     }
   }
@@ -86,7 +92,7 @@ function readPackageFileSafe(baseDir, relPath, maxBytes = MAX_SOURCE_FILE_BYTES,
     }
   }
   const relCheck = path.relative(resolvedBase, cur);
-  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+  if (escapesBase(relCheck)) {
     throw new PkgFault('PathEscape', `path escapes package root: ${relPath}`, { path: relPath });
   }
   return readBoundedFile(cur, maxBytes);
@@ -112,7 +118,6 @@ function readPackageInventory(pkgDir, { excludeLockfile = false, excludeRelPaths
     const entries = fs.readdirSync(dirPath).sort(compareStrings);
     for (const entryName of entries) {
       const rel = relPrefix ? `${relPrefix}/${entryName}` : entryName;
-      if (excluded.has(rel)) continue;
       const full = path.join(dirPath, entryName);
       const lst = fs.lstatSync(full);
       if (lst.isSymbolicLink()) {
@@ -121,6 +126,8 @@ function readPackageInventory(pkgDir, { excludeLockfile = false, excludeRelPaths
       if (lst.isDirectory()) {
         walk(full, rel);
       } else if (lst.isFile()) {
+        // Only exclude exact regular file paths (never a directory or symlink).
+        if (excluded.has(rel)) continue;
         relPaths.push(rel);
         if (relPaths.length > MAX_PACKAGE_FILES) {
           throw new PkgFault('FileLimit', `package exceeds max file count (${MAX_PACKAGE_FILES})`);

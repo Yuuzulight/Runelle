@@ -190,7 +190,9 @@ function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
 
   function dfs(name, depth) {
     if (depth > maxDepth) {
-      throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`);
+      throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`, {
+        path: [...stack, name],
+      });
     }
     color.set(name, 1);
     stack.push(name);
@@ -212,7 +214,9 @@ function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
         childHeight = subtreeHeight.get(dep);
         // Enforce maxDepth even when reaching an already-visited shared leaf via a deeper path!
         if (depth + 1 + childHeight > maxDepth) {
-          throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`);
+          throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`, {
+            path: [...stack, dep],
+          });
         }
       } else {
         childHeight = dfs(dep, depth + 1);
@@ -296,7 +300,12 @@ function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth 
       if (!sizeFailure) {
         sizeFailure = new PkgFault('GraphLimit', `resolved package count exceeds maxPackages (${maxPackages})`);
       }
-      return { ok: false, blame: new Set(pruned.keys()) };
+      // Blame ONLY packages currently introducing dependencies (0-dep leaves can never reduce graph size).
+      const blame = new Set();
+      for (const [pkgName, pkg] of pruned.entries()) {
+        if (Object.keys(pkg.dependencies || {}).length > 0) blame.add(pkgName);
+      }
+      return { ok: false, blame };
     }
 
     // Check for any cycle or depth overflow among currently assigned packages first.
@@ -309,7 +318,7 @@ function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth 
       }
       if (err instanceof PkgFault && err.code === 'GraphLimit') {
         if (!depthFailure) depthFailure = err;
-        return { ok: false, blame: new Set(pruned.keys()) };
+        return { ok: false, blame: new Set(err.detail.path || pruned.keys()) };
       }
       throw err;
     }

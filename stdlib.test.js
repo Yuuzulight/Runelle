@@ -114,7 +114,16 @@ function expectFault(fn, code) {
     expectFault(() => json.canonicalStringify(hugeObj, { maxKeys: 5 }), 'JsonKeyLimit');
     expectFault(() => json.canonicalStringify(hugeObj, { maxNodes: 5 }), 'JsonLimit');
     expectFault(() => json.canonicalStringify(hugeObj, { maxBytes: 16 }), 'JsonLimit');
+    // Regression R3 P1 #2 & P2 #5: two 129-byte keys at maxBytes=16 must fail BEFORE keys.sort()!
+    const twoLongKeys = { ['a'.repeat(129)]: 1, ['b'.repeat(129)]: 2 };
+    expectFault(() => json.canonicalStringify(twoLongKeys, { maxBytes: 16 }), 'JsonLimit');
     assert.equal(sortCalls, 0, 'canonicalStringify must reject cap overflow BEFORE sorting keys');
+
+    // Pending siblings must be counted in maxNodes BEFORE sorting inner object keys:
+    // root ({a, b}) sorts once (sortCalls -> 1), then inner {x, y} sees committedNodes=5 > 4 BEFORE sort!
+    const pendingSiblingObj = { a: { x: 1, y: 2 }, b: 3 };
+    expectFault(() => json.canonicalStringify(pendingSiblingObj, { maxNodes: 4 }), 'JsonLimit');
+    assert.equal(sortCalls, 1, 'inner object must fail maxNodes with pending sibling BEFORE sorting inner keys');
   } finally {
     Array.prototype.sort = origSort;
   }
