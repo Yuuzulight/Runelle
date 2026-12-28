@@ -35,10 +35,10 @@ adapter checks for one or three rows. Each success returns records and ir.
 A diagnostic returns fault alone. The interpreter retains 10000 fuel units,
 4096 collection slots and existing detached-result quotas.
 
-## Verification pending
+## Guarded Node verification
 
-After clearance run the following separately with fresh serial offline
-resource guards. No execution evidence is claimed for this revision.
+Run the following separately with fresh serial offline
+resource guards. The four focused suites passed on this topic.
 
     node --permission --allow-fs-read=. parser/parser.test.js
     node --permission --allow-fs-read=. lowering/lowering.test.js
@@ -48,5 +48,10 @@ resource guards. No execution evidence is claimed for this revision.
 The nested suite specifies exact records for both orders, independent JS
 frontend IR comparisons, single producer counts, malformed constructors,
 diagnostic spans, EOF and the combined 32-byte / 16-record boundary.
-Recheck linked source length and shared fuel under the guard before use.
+The linked source measured 7293 characters. Padding to 8192 succeeded and
+8193 raised Source. With an identity repeat around lower(tree()), both
+30-byte nesting directions passed at 4426 extra steps. The combined
+32-byte, 16-record case passed at 4007 and the depth rejection fixture
+returned its expected fault at 7008. Each next step raised Limit. These
+are fixture-specific interpreter boundaries including the test wrapper.
 See [native compatibility](NATIVE.md) for the separate backend handoff.

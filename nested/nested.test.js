@@ -30,6 +30,13 @@ const sum = (l,r,a,b) => [11,1,0,l,r,a,b];
 const leftRows = [lit(1,23),lit(2,25),sum(1,2,19,27),lit(3,28),sum(3,4,15,30)];
 const rightRows = [lit(1,19),lit(2,25),lit(3,27),sum(2,3,21,29),sum(1,4,15,30)];
 assert.equal(combined.length,32);
+// Test-only evaluator for the two permitted verified IR operations.
+function value([op,type,imm,args]) {
+  assert.equal(type,'Int');
+  if (op === 'const') return imm;
+  assert.equal(op,'add');
+  return value(args[0])+value(args[1]);
+}
 for (const [text,expected,rows] of [
   [left,6,leftRows], [right,6,rightRows],
   [combined,6,[lit(1,23,2),lit(2,26),sum(1,2,19,28),lit(3,30),sum(3,4,15,32)]],
@@ -39,6 +46,7 @@ for (const [text,expected,rows] of [
   if (rows) assert.deepEqual(records,rows);
   assert.deepEqual(ir,lower(text));
   verify(ir);
+  assert.equal(value(ir[0][2]),expected);
   assert.equal(run(text),expected);
   assert.equal(runResult(prefix+'return tree()',Buffer.from(text),'Parse').nodes.length,5);
 }
@@ -76,5 +84,20 @@ for (const [rows,i,j,v] of [
   const output = injected(bad);
   assert.equal(output.fault,-1);
   assert.equal(output.code.length,0);
+}
+const input = Buffer.from(combined);
+assert.equal(runResult(source.padEnd(8192),input,'Output').code.length,5);
+assert.throws(() => runResult(source.padEnd(8193),input,'Output'),e => e.detail?.code === 'Source');
+for (const [text,last,fault] of [
+  [left,4426,0],[right,4426,0],[combined,4007,0],
+  ['program return add(add(add',7008,-930623],
+]) {
+  const charged = n => runResult(prefix+
+    'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
+    Buffer.from(text),'Output');
+  const output = charged(last);
+  assert.equal(output.fault,fault);
+  assert.equal(output.code.length,fault ? 0 : 5);
+  assert.throws(() => charged(last+1),e => e.detail?.code === 'Limit');
 }
 console.log('Nested lowering checks passed',source.length);
