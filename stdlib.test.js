@@ -100,11 +100,49 @@ function expectFault(fn, code) {
   cyclic.self = cyclic;
   expectFault(() => json.canonicalStringify(cyclic), 'JsonCycle');
 
-  // Regression P1 #5: incremental key/byte cap enforcement before sorting/allocating escaped strings
+  // Regression P1 #3 & #5 & P2 #8: incremental key/node/byte cap enforcement BEFORE sorting keys
+  // and snapshotted maxArrayLength against getter-mutating arrays
   const hugeObj = {};
   for (let i = 0; i < 5000; i++) hugeObj['k' + i] = i;
-  expectFault(() => json.canonicalStringify(hugeObj, { maxKeys: 5 }), 'JsonKeyLimit');
-  expectFault(() => json.canonicalStringify('\x00'.repeat(1000), { maxBytes: 32 }), 'JsonLimit');
+  let sortCalls = 0;
+  const origSort = Array.prototype.sort;
+  Array.prototype.sort = function instrumentedSort(...args) {
+    sortCalls++;
+    return origSort.apply(this, args);
+  };
+  try {
+    expectFault(() => json.canonicalStringify(hugeObj, { maxKeys: 5 }), 'JsonKeyLimit');
+    expectFault(() => json.canonicalStringify(hugeObj, { maxNodes: 5 }), 'JsonLimit');
+    expectFault(() => json.canonicalStringify(hugeObj, { maxBytes: 16 }), 'JsonLimit');
+    assert.equal(sortCalls, 0, 'canonicalStringify must reject cap overflow BEFORE sorting keys');
+  } finally {
+    Array.prototype.sort = origSort;
+  }
+
+  // Getter on array index 0 grows array mid-serialization; snapshotted length must prevent bypassing maxArrayLength
+  const growingArr = [0];
+  Object.defineProperty(growingArr, '0', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      growingArr.push(1, 2, 3, 4);
+      return 0;
+    },
+  });
+  assert.equal(json.canonicalStringify(growingArr, { maxArrayLength: 1 }), '[0]');
+  assert.equal(growingArr.length, 5);
+
+  // Escaped string byte cap triggers incrementally without reading subsequent properties
+  let touchedSecond = false;
+  const escapedObj = {
+    a: '\x00'.repeat(1000),
+    get b() {
+      touchedSecond = true;
+      return 1;
+    },
+  };
+  expectFault(() => json.canonicalStringify(escapedObj, { maxBytes: 32 }), 'JsonLimit');
+  assert.equal(touchedSecond, false);
 
   // Regression P2 #8: iterative depth guard (no RangeError at depth 10000) & reparseable 1e20 numbers
   const deep10k = '['.repeat(10000) + ']'.repeat(10000);
@@ -326,24 +364,55 @@ function expectFault(fn, code) {
   expectFault(() => codec.decodeFrame(fCrc.subarray(0, fCrc.length - 2)), 'CodecTruncated');
   expectFault(() => codec.sha256Hex('not-a-buffer'), 'CodecType');
 
-  // Regression P1 #4: input bytes are snapshotted into owned memory (resizable/shared buffer isolation)
+  // Regression P1 #4 & P2 #8: genuine mid-call snapshot mutation test (mutate & shrink resizable
+  // ArrayBuffer BETWEEN pass 1 and pass 2 when output buffer is allocated)
   const resizable = new ArrayBuffer(10, { maxByteLength: 64 });
   const rView = new Uint8Array(resizable);
   rView.set([0x04, 0x41, 0x42, 0x43, 0x44, 0x45, 0x82, 0x5A, 0x00, 0x21]); // "ABCDEZZZZ!"
-  const rDecoded = codec.decodeRle(rView);
-  rView.fill(0x00);
-  resizable.resize(2);
+  const origBufAlloc = Buffer.alloc;
+  let allocCount = 0;
+  let mutatedMidCall = false;
+  Buffer.alloc = function hookedAlloc(size, ...rest) {
+    allocCount++;
+    // Second Buffer.alloc inside decodeRle is the output buffer allocation (between Pass 1 and Pass 2).
+    if (allocCount === 2 && !mutatedMidCall) {
+      mutatedMidCall = true;
+      rView.fill(0xFF);
+      resizable.resize(0);
+    }
+    return origBufAlloc.call(Buffer, size, ...rest);
+  };
+  let rDecoded;
+  try {
+    rDecoded = codec.decodeRle(rView);
+  } finally {
+    Buffer.alloc = origBufAlloc;
+  }
+  assert.equal(mutatedMidCall, true);
   assert.equal(rDecoded.toString('ascii'), 'ABCDEZZZZ!');
+
   const rawSrc = Buffer.from('immutable-payload', 'ascii');
   const rawFrame = codec.encodeFrame(rawSrc, { mode: 'raw', checksum: 'crc32' });
   const rawDec = codec.decodeFrame(rawFrame);
   rawSrc.fill(0x58);
   assert.equal(rawDec.data.toString('ascii'), 'immutable-payload');
 
-  // Regression P1 #5: encodeFrame enforces caller maxOutputBytes incrementally without overriding upward
+  // Regression P1 #5 & P2 #8: encodeFrame enforces caller maxOutputBytes incrementally without
+  // allocating an oversized RLE output buffer
   const incompressible500 = Buffer.from(Array.from({ length: 500 }, (_, i) => (i * 37 + 13) & 0xFF));
-  expectFault(() => codec.encodeFrame(incompressible500, { mode: 'auto', maxOutputBytes: 64 }), 'CodecOutputLimit');
-  expectFault(() => codec.encodeFrame(incompressible500, { mode: 'rle', maxOutputBytes: 64 }), 'CodecOutputLimit');
+  const origBufFrom = Buffer.from;
+  let maxRleFromLen = 0;
+  Buffer.from = function hookedFrom(val, ...rest) {
+    if (Array.isArray(val) && val.length > maxRleFromLen) maxRleFromLen = val.length;
+    return origBufFrom.call(Buffer, val, ...rest);
+  };
+  try {
+    expectFault(() => codec.encodeFrame(incompressible500, { mode: 'auto', maxOutputBytes: 64 }), 'CodecOutputLimit');
+    expectFault(() => codec.encodeFrame(incompressible500, { mode: 'rle', maxOutputBytes: 64 }), 'CodecOutputLimit');
+  } finally {
+    Buffer.from = origBufFrom;
+  }
+  assert.equal(maxRleFromLen, 0, 'encodeFrame must abort RLE incrementally before allocating oversized RLE buffer');
 
   // Regression P2 #9: checksum maxInputBytes cap AND default 129-zero frame decodes cleanly under default limits
   expectFault(() => codec.sha256Hex(Buffer.alloc(32), { maxInputBytes: 16 }), 'CodecInputLimit');

@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
 const pure = require('../runelle/pure');
@@ -31,43 +32,105 @@ function decodeUtf8Source(bytes, label) {
   return bytes.toString('utf8');
 }
 
-// Refuse symbolic links on output path and its immediate parent directory so external files
-// can never be truncated or overwritten via symlink redirection.
-function writeFileNoSymlink(targetPath, content) {
-  const parentDir = path.dirname(targetPath);
-  let parentStat;
-  try {
-    parentStat = fs.lstatSync(parentDir);
-  } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-      throw new PkgFault('FileNotFound', `output parent directory does not exist: ${path.basename(parentDir)}`);
+function findCommonAncestor(pathA, pathB) {
+  const parsedA = path.parse(pathA);
+  const parsedB = path.parse(pathB);
+  if (parsedA.root !== parsedB.root) return parsedB.root;
+  const partsA = pathA.slice(parsedA.root.length).split(path.sep).filter(Boolean);
+  const partsB = pathB.slice(parsedB.root.length).split(path.sep).filter(Boolean);
+  const common = [];
+  const n = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < n; i++) {
+    if (partsA[i] !== partsB[i]) break;
+    common.push(partsA[i]);
+  }
+  return parsedB.root + common.join(path.sep);
+}
+
+// Walk EVERY ancestor path component from the base directory down to the target using lstatSync
+// and refuse if ANY ancestor or the target itself is a symbolic link, then open with O_NOFOLLOW.
+function writeFileNoSymlink(targetPath, content, rootDir) {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedRoot = rootDir ? path.resolve(rootDir) : null;
+
+  let walkBase;
+  const fsRoot = path.parse(resolvedTarget).root;
+  if (resolvedRoot) {
+    const relFromRoot = path.relative(resolvedRoot, resolvedTarget);
+    if (relFromRoot === '' || (!relFromRoot.startsWith('..') && !path.isAbsolute(relFromRoot))) {
+      walkBase = resolvedRoot;
+    } else {
+      walkBase = findCommonAncestor(resolvedRoot, resolvedTarget);
     }
-    throw err;
+  } else {
+    walkBase = fsRoot;
   }
-  if (parentStat.isSymbolicLink()) {
-    throw new PkgFault('PathEscape', 'refusing to write lockfile inside symbolic link directory');
-  }
-  if (!parentStat.isDirectory()) {
-    throw new PkgFault('FileInvalid', 'output parent path is not a directory');
+  if (walkBase === fsRoot) {
+    const tmpBase = path.resolve(os.tmpdir());
+    const relFromTmp = path.relative(tmpBase, resolvedTarget);
+    if (relFromTmp && !relFromTmp.startsWith('..') && !path.isAbsolute(relFromTmp)) {
+      walkBase = tmpBase;
+    }
   }
 
-  try {
-    const targetStat = fs.lstatSync(targetPath);
-    if (targetStat.isSymbolicLink()) {
-      throw new PkgFault('PathEscape', 'refusing to write lockfile through symbolic link');
+  // Verify walkBase itself when it is not the filesystem root.
+  if (walkBase !== fsRoot) {
+    let baseStat;
+    try {
+      baseStat = fs.lstatSync(walkBase);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        throw new PkgFault('FileNotFound', `output base directory does not exist: ${path.basename(walkBase)}`);
+      }
+      throw err;
     }
-    if (!targetStat.isFile()) {
-      throw new PkgFault('FileInvalid', 'refusing to overwrite non-regular output file');
+    if (baseStat.isSymbolicLink()) {
+      throw new PkgFault('PathEscape', 'refusing to write lockfile inside symbolic link directory');
     }
-  } catch (err) {
-    if (!(err && err.code === 'ENOENT')) throw err;
+    if (!baseStat.isDirectory()) {
+      throw new PkgFault('FileInvalid', 'output base path is not a directory');
+    }
+  }
+
+  const rel = path.relative(walkBase, resolvedTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new PkgFault('FileInvalid', 'invalid output lockfile path');
+  }
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cur = walkBase;
+  for (let i = 0; i < segments.length; i++) {
+    cur = path.join(cur, segments[i]);
+    const isFinal = i === segments.length - 1;
+    let st;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        if (isFinal) break;
+        throw new PkgFault('FileNotFound', `output ancestor directory does not exist: ${segments[i]}`);
+      }
+      if (err && err.code === 'ENOTDIR') {
+        throw new PkgFault('FileInvalid', `output ancestor is not a directory: ${segments[i]}`);
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new PkgFault('PathEscape', `refusing to write lockfile through symbolic link: ${segments[i]}`);
+    }
+    if (isFinal) {
+      if (!st.isFile()) {
+        throw new PkgFault('FileInvalid', 'refusing to overwrite non-regular output file');
+      }
+    } else if (!st.isDirectory()) {
+      throw new PkgFault('FileInvalid', `output ancestor is not a directory: ${segments[i]}`);
+    }
   }
 
   const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | noFollow;
   let fd;
   try {
-    fd = fs.openSync(targetPath, flags, 0o644);
+    fd = fs.openSync(resolvedTarget, flags, 0o644);
   } catch (err) {
     if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) {
       throw new PkgFault('PathEscape', 'refusing to write lockfile through symbolic link');
@@ -100,9 +163,9 @@ function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockf
       const targetLockPath = lockfilePath || path.join(rootDir, LOCKFILE_FILENAME);
       rawLockText = readBoundedFile(targetLockPath, MAX_LOCKFILE_BYTES);
     }
-    verified = verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText: rawLockText });
+    verified = verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText: rawLockText, lockfilePath });
   } else {
-    verified = generateLockfile({ rootDir, storeDir, stdlibDir });
+    verified = generateLockfile({ rootDir, storeDir, stdlibDir, lockfilePath });
   }
 
   const { rootManifest, verifiedPackageFiles, verifiedStdlibFiles } = verified;
@@ -134,8 +197,11 @@ function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockf
 
   // Load package library modules strictly from verified in-memory bytes in deterministic topological order.
   for (const pkg of verified.lockfile.packages) {
+    if (!Array.isArray(pkg.modules)) {
+      throw new PkgFault('LockfileSchema', `lockfile package ${pkg.name} modules must be an array`);
+    }
     const pkgFiles = verifiedPackageFiles.get(pkg.name);
-    for (const modPath of (pkg.modules || [])) {
+    for (const modPath of pkg.modules) {
       const bytes = pkgFiles && pkgFiles.get(modPath);
       if (!bytes) {
         throw new PkgFault('TamperedDigest', `verified module bytes missing for ${pkg.name}/${modPath}`);
@@ -161,10 +227,10 @@ function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockf
 function buildLockfile(options) {
   assertOfflineOptions(options);
   const { rootDir, storeDir, stdlibDir, write = false, lockfilePath } = options;
-  const generated = generateLockfile({ rootDir, storeDir, stdlibDir });
+  const generated = generateLockfile({ rootDir, storeDir, stdlibDir, lockfilePath });
   if (write) {
     const target = lockfilePath || path.join(rootDir, LOCKFILE_FILENAME);
-    writeFileNoSymlink(target, generated.text);
+    writeFileNoSymlink(target, generated.text, rootDir);
   }
   return generated;
 }

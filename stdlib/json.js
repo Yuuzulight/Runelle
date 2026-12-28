@@ -602,19 +602,27 @@ function canonicalStringify(value, options = {}) {
       }
 
       if (Array.isArray(val)) {
-        if (val.length > opts.maxArrayLength) {
+        // Snapshot array length once so a mutating getter cannot grow past maxArrayLength.
+        const len = val.length;
+        if (len > opts.maxArrayLength) {
           throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
         }
-        if (val.length === 0) {
+        if (len === 0) {
           emitAscii('[]');
           continue;
         }
-        if (totalNodes + val.length > opts.maxNodes) {
+        if (totalNodes + len > opts.maxNodes) {
           throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
+        }
+        // Lower bound for non-empty array of length len: '[' + ']' + len * 1-byte values + (len - 1) commas = 1 + 2 * len
+        if (totalBytes + 1 + 2 * len > opts.maxBytes) {
+          throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+            limit: opts.maxBytes,
+          });
         }
         active.add(val);
         emitAscii('[');
-        stack.push({ kind: 'array', val, depth, index: 0 });
+        stack.push({ kind: 'array', val, length: len, depth, index: 0 });
         continue;
       }
 
@@ -623,13 +631,24 @@ function canonicalStringify(value, options = {}) {
         throw new StdlibFault('JsonType', 'only plain objects and arrays can be serialized');
       }
 
-      // Collect own enumerable keys incrementally, enforcing maxKeys BEFORE collecting/sorting all keys!
+      // Collect own enumerable keys incrementally, enforcing maxKeys, maxNodes, and lower-bound
+      // maxBytes BEFORE collecting all keys or calling keys.sort()!
       const keys = [];
       for (const k in val) {
         if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
         totalKeys++;
         if (totalKeys > opts.maxKeys) {
           throw new StdlibFault('JsonKeyLimit', `document exceeds maxKeys (${opts.maxKeys})`);
+        }
+        const n = keys.length + 1;
+        if (totalNodes + n > opts.maxNodes) {
+          throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
+        }
+        // Lower bound for n object entries: '{' + '}' + n * ('""' + ':' + 1-byte value) + (n - 1) commas = 1 + 5 * n
+        if (totalBytes + 1 + 5 * n > opts.maxBytes) {
+          throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+            limit: opts.maxBytes,
+          });
         }
         keys.push(k);
       }
@@ -645,12 +664,15 @@ function canonicalStringify(value, options = {}) {
     }
 
     if (frame.kind === 'array') {
-      if (frame.index >= frame.val.length) {
+      if (frame.index >= frame.length) {
         stack.pop();
         active.delete(frame.val);
         if (indentStep) emitAscii(makePad(frame.depth - 1));
         emitAscii(']');
         continue;
+      }
+      if (frame.index >= opts.maxArrayLength) {
+        throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
       }
       const idx = frame.index++;
       if (idx > 0) emitAscii(',');

@@ -238,13 +238,89 @@ function writeFiles(baseDir, files) {
   assert.equal(buildOrder1.byName.get('lib').version, '1.0.0+build.a');
   assert.equal(buildOrder2.byName.get('lib').version, '1.0.0+build.a');
 
-  // Shared leaf visited first at depth 2 via root -> leaf, then reached at depth 4 via root -> a -> b -> leaf
-  expectPkgFault(() => semver.resolveGraph({
-    root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', leaf: '^1.0.0' } },
+  // Regression P1 #4 (R2): discarded branch nodes must NOT abort GraphLimit on a valid 3-package forced downgrade
+  // (both at maxPackages=3 and at default maxPackages=64!)
+  const downgradeMax3 = semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', b: '^1.0.0' } },
     catalog: {
-      a: [{ name: 'a', version: '1.0.0', dependencies: { b: '^1.0.0' } }],
-      b: [{ name: 'b', version: '1.0.0', dependencies: { leaf: '^1.0.0' } }],
-      leaf: [{ name: 'leaf', version: '1.0.0', dependencies: {} }],
+      a: [
+        { name: 'a', version: '1.2.0', dependencies: { extra: '^1.0.0' } },
+        { name: 'a', version: '1.1.0', dependencies: {} },
+      ],
+      b: [{ name: 'b', version: '1.0.0', dependencies: {} }],
+      extra: [{ name: 'extra', version: '1.0.0', dependencies: {} }],
+    },
+    maxPackages: 3,
+  });
+  assert.equal(downgradeMax3.byName.get('a').version, '1.1.0');
+  assert.equal(downgradeMax3.order.length, 3);
+
+  {
+    const extraDeps = {};
+    const cat64 = {
+      b: [{ name: 'b', version: '1.0.0', dependencies: {} }],
+    };
+    for (let i = 0; i < 63; i++) {
+      const name = 'e' + String(i).padStart(2, '0');
+      extraDeps[name] = '^1.0.0';
+      cat64[name] = [{ name, version: '1.0.0', dependencies: {} }];
+    }
+    cat64.a = [
+      { name: 'a', version: '1.2.0', dependencies: extraDeps },
+      { name: 'a', version: '1.1.0', dependencies: {} },
+    ];
+    const downgradeDefault64 = semver.resolveGraph({
+      root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', b: '^1.0.0' } },
+      catalog: cat64,
+    });
+    assert.equal(downgradeDefault64.byName.get('a').version, '1.1.0');
+    assert.equal(downgradeDefault64.order.length, 3);
+  }
+
+  // Regression P2 #7 (R2): 12 unrelated two-version leaves before a late pin resolves well within step cap
+  {
+    const rootDeps = { a00: '^1.0.0', z_pin: '^1.0.0' };
+    const catLeaves = {
+      a00: [
+        { name: 'a00', version: '1.2.0', dependencies: { z_shared: '^2.0.0' } },
+        { name: 'a00', version: '1.1.0', dependencies: { z_shared: '^1.0.0' } },
+      ],
+      z_pin: [
+        { name: 'z_pin', version: '1.1.0', dependencies: { z_shared: '^1.0.0' } },
+        { name: 'z_pin', version: '1.0.0', dependencies: { z_shared: '^1.0.0' } },
+      ],
+      z_shared: [
+        { name: 'z_shared', version: '2.0.0', dependencies: {} },
+        { name: 'z_shared', version: '1.0.0', dependencies: {} },
+      ],
+    };
+    for (let i = 1; i <= 12; i++) {
+      const name = 'b' + String(i).padStart(2, '0');
+      rootDeps[name] = '^1.0.0';
+      catLeaves[name] = [
+        { name, version: '1.1.0', dependencies: {} },
+        { name, version: '1.0.0', dependencies: {} },
+      ];
+    }
+    const fastResolved = semver.resolveGraph({
+      root: { name: 'app', version: '1.0.0', dependencies: rootDeps },
+      catalog: catLeaves,
+      maxSteps: 200,
+    });
+    assert.equal(fastResolved.byName.get('a00').version, '1.1.0');
+    assert.equal(fastResolved.byName.get('z_shared').version, '1.0.0');
+    assert.equal(fastResolved.byName.get('b12').version, '1.1.0');
+    assert.equal(fastResolved.byName.get('z_pin').version, '1.1.0');
+  }
+
+  // Regression P2 #7 & P2 #8 (R2): shared leaf aaa_leaf sorts BEFORE z_a so DFS visits aaa_leaf FIRST
+  // at depth 2, then must still enforce maxDepth=3 when reaching aaa_leaf at depth 4 via z_a -> z_b -> aaa_leaf!
+  expectPkgFault(() => semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { aaa_leaf: '^1.0.0', z_a: '^1.0.0' } },
+    catalog: {
+      aaa_leaf: [{ name: 'aaa_leaf', version: '1.0.0', dependencies: {} }],
+      z_a: [{ name: 'z_a', version: '1.0.0', dependencies: { z_b: '^1.0.0' } }],
+      z_b: [{ name: 'z_b', version: '1.0.0', dependencies: { aaa_leaf: '^1.0.0' } }],
     },
     maxDepth: 3,
   }), 'GraphLimit');
@@ -526,7 +602,8 @@ try {
     assert.equal(runRes.value, 42);
   }
 
-  // Regression P1 #2 (output symlink truncation): refuse symlinks on lockfile output path
+  // Regression P1 #2 (output symlink truncation) & R2 P1 #1 (output ancestor symlinks):
+  // refuse symlinks on BOTH the target AND any ancestor path component
   {
     const outApp = path.join(tmpRoot, 'out-symlink-app');
     const secretExternal = path.join(tmpRoot, 'external-secret.txt');
@@ -540,6 +617,97 @@ try {
     fs.symlinkSync(secretExternal, path.join(outApp, 'runelle.lock.json'));
     expectPkgFault(() => runner.buildLockfile({ rootDir: outApp, write: true }), 'PathEscape');
     assert.equal(fs.readFileSync(secretExternal, 'utf8'), 'KEEP_INTACT');
+
+    // Ancestor symlink redirection: clean rootDir so generateLockfile succeeds and writeFileNoSymlink
+    // MUST walk ancestors and reject extlink before opening nested/out.lock.json!
+    const cleanOutApp = path.join(tmpRoot, 'clean-out-app');
+    writeFiles(cleanOutApp, {
+      'runelle.pkg.json': JSON.stringify({
+        schemaVersion: 1, name: 'clean-out-app', version: '1.0.0', entry: 'main.runelle', dependencies: {},
+      }),
+      'main.runelle': 'program return 1\n',
+    });
+    const externalDir = path.join(tmpRoot, 'external-dir');
+    const nestedExternalLock = path.join(externalDir, 'nested', 'out.lock.json');
+    fs.mkdirSync(path.dirname(nestedExternalLock), { recursive: true });
+    fs.writeFileSync(nestedExternalLock, 'KEEP_ANCESTOR_INTACT', 'utf8');
+    fs.symlinkSync(externalDir, path.join(tmpRoot, 'extlink'));
+    expectPkgFault(() => runner.buildLockfile({
+      rootDir: cleanOutApp,
+      lockfilePath: path.join(tmpRoot, 'extlink', 'nested', 'out.lock.json'),
+      write: true,
+    }), 'PathEscape');
+    assert.equal(fs.readFileSync(nestedExternalLock, 'utf8'), 'KEEP_ANCESTOR_INTACT');
+  }
+
+  // Regression R2 P1 #2: non-array modules / stdlib in lockfile MUST be rejected with LockfileSchema
+  {
+    const nonArrayModsLock = JSON.parse(JSON.stringify(lockObj));
+    nonArrayModsLock.packages.find(p => p.name === 'demo-app').modules = 'src/main.runelle';
+    expectPkgFault(() => lockfile.parseLockfile(JSON.stringify(nonArrayModsLock)), 'LockfileSchema');
+    expectPkgFault(() => runner.checkPackage({
+      rootDir: appDir,
+      storeDir,
+      stdlibDir: localStdlibDir,
+      lockfileText: JSON.stringify(nonArrayModsLock),
+    }), 'LockfileSchema');
+
+    const objModsLock = JSON.parse(JSON.stringify(lockObj));
+    objModsLock.packages.find(p => p.name === 'demo-app').modules = {};
+    expectPkgFault(() => lockfile.parseLockfile(JSON.stringify(objModsLock)), 'LockfileSchema');
+
+    const nonArrayStdlibLock = JSON.parse(JSON.stringify(lockObj));
+    nonArrayStdlibLock.packages.find(p => p.name === 'demo-app').stdlib = 'bounds';
+    expectPkgFault(() => lockfile.parseLockfile(JSON.stringify(nonArrayStdlibLock)), 'LockfileSchema');
+  }
+
+  // Regression R2 P2 #5: in-root custom lockfilePath is excluded from package file inventory (no self-inclusion)
+  {
+    const customApp = path.join(tmpRoot, 'custom-lock-app');
+    writeFiles(customApp, {
+      'runelle.pkg.json': JSON.stringify({
+        schemaVersion: 1, name: 'custom-lock-app', version: '1.0.0', entry: 'src/main.runelle', dependencies: {},
+      }),
+      'src/main.runelle': 'program return 77\n',
+    });
+    const customLockPath = path.join(customApp, 'locks', 'custom.lock.json');
+    fs.mkdirSync(path.dirname(customLockPath), { recursive: true });
+    const g1 = runner.buildLockfile({ rootDir: customApp, lockfilePath: customLockPath, write: true });
+    const g2 = runner.buildLockfile({ rootDir: customApp, lockfilePath: customLockPath, write: false });
+    assert.equal(g1.text, g2.text);
+    const lockedFiles = g1.lockfile.packages[0].files.map(f => f.path);
+    assert.equal(lockedFiles.includes('locks/custom.lock.json'), false);
+    const customRun = runner.runPackage({ rootDir: customApp, lockfilePath: customLockPath });
+    assert.equal(customRun.value, 77);
+  }
+
+  // Regression R2 P2 #6: generated large lockfiles (~110 KB, > 2048 keys) re-parse cleanly with consistent limits
+  {
+    const manyFiles = [];
+    for (let i = 0; i < 750; i++) {
+      manyFiles.push({
+        path: `src/mod_${String(i).padStart(4, '0')}.runelle`,
+        sha256: 'a'.repeat(64),
+        size: 100 + i,
+      });
+    }
+    const largeLock = {
+      lockVersion: 1,
+      offline: true,
+      root: { name: 'big-app', version: '1.0.0' },
+      packages: [{
+        name: 'big-app',
+        version: '1.0.0',
+        digest: 'sha256:' + 'b'.repeat(64),
+        dependencies: {},
+        files: manyFiles,
+        modules: [],
+      }],
+    };
+    const formatted = lockfile.formatLockfile(largeLock);
+    assert.ok(Buffer.byteLength(formatted, 'utf8') > 100000, 'lockfile should exceed 100 KB');
+    const reparsed = lockfile.parseLockfile(formatted);
+    assert.equal(reparsed.packages[0].files.length, 750);
   }
 
   // Regression P1 #3: reject unreachable packages, omitted/extra package files, and undeclared stdlib modules

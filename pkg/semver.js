@@ -229,9 +229,11 @@ function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
   dfs(rootName, 1);
 }
 
-// Deterministic bounded backtracking resolver:
-// - Discards stale dependencies cleanly when backtracking / forcing a downgrade.
-// - Selects highest compatible versions deterministically in lexicographical package order.
+// Deterministic bounded backtracking resolver with MRV/unit propagation and
+// conflict-directed backjumping (CBJ):
+// - Discards stale branch dependencies & package counts cleanly on backtrack.
+// - Never blows up exponentially over unrelated multi-version leaves before a late pin.
+// - Selects highest compatible versions deterministically with lexicographical tie-breaking.
 // - Enforces cycle detection, conflict detection, missing-dep detection, maxPackages, and maxDepth.
 function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth = 32, maxSteps = 4096 }) {
   if (!root || typeof root !== 'object' || !root.name || !root.version) {
@@ -243,6 +245,7 @@ function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth 
   let steps = 0;
   let cycleFailure = null;
   let depthFailure = null;
+  let sizeFailure = null;
   let missingFailure = null;
   let conflictFailure = null;
 
@@ -283,21 +286,30 @@ function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth 
       pruned.set(name, assignment.get(name));
     }
 
-    if (pruned.size > maxPackages) {
-      throw new PkgFault('GraphLimit', `resolved package count exceeds maxPackages (${maxPackages})`);
+    // Backtrackable maxPackages check (including required unassigned reachable deps):
+    // a discarded branch must not abort a valid forced downgrade or branch into oversized subtrees.
+    let unassignedCount = 0;
+    for (const depName of constraints.keys()) {
+      if (depName !== root.name && !pruned.has(depName)) unassignedCount++;
+    }
+    if (pruned.size + unassignedCount > maxPackages) {
+      if (!sizeFailure) {
+        sizeFailure = new PkgFault('GraphLimit', `resolved package count exceeds maxPackages (${maxPackages})`);
+      }
+      return { ok: false, blame: new Set(pruned.keys()) };
     }
 
-    // Check for any cycle among currently assigned packages first (catches root cycles immediately).
+    // Check for any cycle or depth overflow among currently assigned packages first.
     try {
       verifyAcyclicAndDepth(pruned, root.name, maxDepth);
     } catch (err) {
       if (err instanceof PkgFault && err.code === 'DependencyCycle') {
         if (!cycleFailure) cycleFailure = err;
-        return null;
+        return { ok: false, blame: new Set(err.detail.cycle || pruned.keys()) };
       }
       if (err instanceof PkgFault && err.code === 'GraphLimit') {
         if (!depthFailure) depthFailure = err;
-        return null;
+        return { ok: false, blame: new Set(pruned.keys()) };
       }
       throw err;
     }
@@ -317,60 +329,85 @@ function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth 
               available: (catalog.get(depName) || []).map(c => c.version),
             });
           }
-          return null;
+          const blame = new Set([depName]);
+          for (const r of reqs) blame.add(r.from);
+          return { ok: false, blame };
         }
       }
     }
 
-    // Find the lexicographically first unassigned reachable dependency.
-    const nextDep = depNames.find(name => name !== root.name && !pruned.has(name));
-    if (!nextDep) {
-      return pruned;
-    }
+    // Forward-check ALL unassigned reachable dependencies and pick the most constrained (MRV /
+    // unit propagation) with deterministic lexicographical tie-breaking!
+    let bestDep = null;
+    let bestMatching = null;
+    let bestReqs = null;
 
-    const candidates = catalog.get(nextDep);
-    const reqs = constraints.get(nextDep);
-    if (!candidates || candidates.length === 0) {
-      if (!missingFailure) {
-        missingFailure = new PkgFault('MissingDependency', `missing offline package: ${nextDep}`, {
-          package: nextDep,
-          requiredBy: reqs.map(r => r.from),
-        });
+    for (const depName of depNames) {
+      if (depName === root.name || pruned.has(depName)) continue;
+      const candidates = catalog.get(depName);
+      const reqs = constraints.get(depName);
+      if (!candidates || candidates.length === 0) {
+        if (!missingFailure) {
+          missingFailure = new PkgFault('MissingDependency', `missing offline package: ${depName}`, {
+            package: depName,
+            requiredBy: reqs.map(r => r.from),
+          });
+        }
+        return { ok: false, blame: new Set(reqs.map(r => r.from)) };
       }
-      return null;
-    }
-
-    const matching = candidates.filter(cand =>
-      reqs.every(req => satisfies(cand._parsedVersion, req.parsed))
-    );
-    if (matching.length === 0) {
-      if (!conflictFailure) {
-        conflictFailure = new PkgFault('VersionConflict', `no version of ${nextDep} satisfies all constraints`, {
-          package: nextDep,
-          constraints: reqs.map(r => ({ from: r.from, spec: r.spec })),
-          available: candidates.map(c => c.version),
-        });
+      const matching = candidates.filter(cand =>
+        reqs.every(req => satisfies(cand._parsedVersion, req.parsed))
+      );
+      if (matching.length === 0) {
+        if (!conflictFailure) {
+          conflictFailure = new PkgFault('VersionConflict', `no version of ${depName} satisfies all constraints`, {
+            package: depName,
+            constraints: reqs.map(r => ({ from: r.from, spec: r.spec })),
+            available: candidates.map(c => c.version),
+          });
+        }
+        return { ok: false, blame: new Set(reqs.map(r => r.from)) };
       }
-      return null;
+      if (bestDep === null || matching.length < bestMatching.length) {
+        bestDep = depName;
+        bestMatching = matching;
+        bestReqs = reqs;
+      }
     }
 
-    for (const cand of matching) {
+    if (bestDep === null) {
+      return { ok: true, assignment: pruned };
+    }
+
+    const combinedBlame = new Set(bestReqs.map(r => r.from));
+    for (const cand of bestMatching) {
       const nextAssignment = new Map(pruned);
-      nextAssignment.set(nextDep, cand);
+      nextAssignment.set(bestDep, cand);
       const result = solve(nextAssignment);
-      if (result) return result;
+      if (result.ok) return result;
+
+      // Conflict-directed backjumping: if bestDep was not involved in the failure,
+      // trying alternative versions of bestDep cannot resolve the conflict.
+      if (!result.blame.has(bestDep)) {
+        return result;
+      }
+      for (const b of result.blame) combinedBlame.add(b);
     }
-    return null;
+
+    combinedBlame.delete(bestDep);
+    return { ok: false, blame: combinedBlame };
   }
 
-  const selected = solve(new Map([[root.name, rootWithVersion]]));
-  if (!selected) {
+  const solved = solve(new Map([[root.name, rootWithVersion]]));
+  if (!solved.ok) {
     if (cycleFailure) throw cycleFailure;
     if (depthFailure) throw depthFailure;
+    if (sizeFailure) throw sizeFailure;
     if (missingFailure) throw missingFailure;
     if (conflictFailure) throw conflictFailure;
     throw new PkgFault('VersionConflict', 'unable to resolve dependency graph');
   }
+  const selected = solved.assignment;
 
   // Final verification of cycle-freedom and longest-path maxDepth on winning assignment.
   verifyAcyclicAndDepth(selected, root.name, maxDepth);
