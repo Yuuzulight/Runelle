@@ -29,10 +29,11 @@ The grammar still accepts at most 32 bytes and 16 non-EOF tokens. The
 byte-input container limit remains 256. No new aggregate types, expanded
 grammar, native emission or self-build are part of this checkpoint.
 
-## Pending verification
+## Guarded verification
 
-After clearance, run these separately under fresh serial offline guards.
+Run these separately under fresh serial offline guards.
 
+    node --permission --allow-fs-read=. collections.test.js
     node --permission --allow-fs-read=. result.test.js
     node --permission --allow-fs-read=. parser/parser.test.js
     node --permission --allow-fs-read=. lowering/lowering.test.js
@@ -42,4 +43,7 @@ The standalone comparison instruments the real detach producer and counts
 reference run calls. It expects one producer and zero scalar calls versus
 8 scalar calls for a literal, 22 for addition or 1 for a diagnostic. It
 checks exact records, IR, negative faults, invalid input, frozen shapes
-and shared fuel. Runtime counts, parity and fuel behavior await execution.
+and shared fuel. The guarded run passed six successful cases and eight diagnostics with
+exact parity. The linked source measured 6965 characters. For the 32-byte
+addition fixture the identity repeat around lower(tree()) passed at 4349
+extra steps and raised Limit at 4350. These counts include the wrapper.

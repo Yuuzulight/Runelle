@@ -85,9 +85,9 @@ try {
     'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
     Buffer.from('program return add ( 001 , 02 ) '),'Output');
   producers = 0;
-  assert.equal(charged(1).code.length,3);
+  assert.equal(charged(4349).code.length,3);
   assert.equal(producers,1);
-  reject('Limit',() => charged(9999));
+  reject('Limit',() => charged(4350));
   assert.equal(producers,2);
   console.log('Single producer fixtures passed',single.source.length);
 } finally {
