@@ -1,0 +1,20 @@
+system input Bytes strings
+access signed.parseByte
+access signed.finishDecimal
+access signed.decimalWidth
+
+art unsignedStep(p:Int,i:Int)->Int { return parseByte(p,byte(input(),i)) }
+art negativeStep(p:Int,i:Int)->Int { return parseByte(p,byte(input(),add(i,1))) }
+art display(value:Int,width:Int)->String { return "value=${value} width=${width}" }
+art report(value:Int)->String { return display(value,decimalWidth(value)) }
+art finish(p:Int,negative:Bool)->String {
+  return if lt(0,p) { "invalid" } else { report(finishDecimal(p,negative)) }
+}
+art parseNumber(n:Int)->String {
+  return if eq(n,0) { "invalid" } else {
+    if eq(byte(input(),0),45) {
+      if eq(n,1) { "invalid" } else { finish(repeat(sub(n,1),0,negativeStep),true) }
+    } else { finish(repeat(n,0,unsignedStep),false) }
+  }
+}
+return parseNumber(length(input()))

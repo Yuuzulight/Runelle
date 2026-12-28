@@ -1,0 +1,10 @@
+module scalar
+export fn minimum(a:Int,b:Int)->Int { return if lt(a,b) { a } else { b } }
+export fn maximum(a:Int,b:Int)->Int { return if lt(a,b) { b } else { a } }
+export fn absolute(x:Int)->Int { return if lt(x,0) { sub(0,x) } else { x } }
+export fn multiplyAdd(x:Int,scale:Int,offset:Int)->Int {
+  return add(mul(x,scale),offset)
+}
+export fn remainder(x:Int,y:Int)->Int {
+  return sub(x,mul(div(x,y),y))
+}
