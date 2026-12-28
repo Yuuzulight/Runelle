@@ -149,6 +149,24 @@ function expectFault(fn, code) {
   assert.equal(json.canonicalStringify(growingArr, { maxArrayLength: 1 }), '[0]');
   assert.equal(growingArr.length, 5);
 
+  // Regression R5: hostile Proxy array reporting fractional (0.5) or negative (-100) length
+  // must be rejected BEFORE reserving bytes/nodes so maxBytes cannot be bypassed
+  const fracProxy = new Proxy([0], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return 0.5;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  expectFault(() => json.canonicalStringify(fracProxy, { maxBytes: 2 }), 'JsonType');
+
+  const negProxy = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return -100;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  expectFault(() => json.canonicalStringify([negProxy, 'a'.repeat(100)], { maxBytes: 5 }), 'JsonType');
+
   // Escaped string byte cap triggers incrementally without reading subsequent properties
   let touchedSecond = false;
   const escapedObj = {

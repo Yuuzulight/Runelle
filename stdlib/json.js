@@ -609,8 +609,12 @@ function canonicalStringify(value, options = {}) {
       }
 
       if (Array.isArray(val)) {
-        // Snapshot array length once so a mutating getter cannot grow past maxArrayLength.
+        // Snapshot and validate array length once so a mutating getter or hostile Proxy
+        // cannot report a negative, fractional, or growing length to bypass caps.
         const len = val.length;
+        if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+          throw new StdlibFault('JsonType', 'array length must be a non-negative safe integer');
+        }
         if (len > opts.maxArrayLength) {
           throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
         }
