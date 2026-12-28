@@ -13,6 +13,7 @@ import tempfile
 import socket
 from manifest import stage
 from admit import correctness
+from host_gate import BUILDERS
 
 HERE = Path(__file__).resolve().parent
 LIMITS = {resource.RLIMIT_CPU: 4, resource.RLIMIT_NOFILE: 128,
@@ -38,6 +39,7 @@ def counters():
 
 
 def preflight():
+    started = time.monotonic()
     before = counters()
     time.sleep(1)
     mem = next(line.split() for line in Path('/proc/meminfo').read_text().splitlines()
@@ -56,6 +58,15 @@ def preflight():
     if len(mount) != 1 or mount[0][3] != '/':
         raise RuntimeError('unknown cgroup hierarchy')
     validate(before, counters(), headroom(directory, root, available))
+    for path in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            name = path.read_text().strip().lower()
+        except FileNotFoundError:
+            continue  # Process exited during enumeration.
+        if name in BUILDERS or name.startswith(('clang-', 'gcc-', 'g++-')):
+            raise RuntimeError('guest build contention')
+    if not .9 <= time.monotonic() - started <= 1.5:
+        raise RuntimeError('stale guest sample')
 
 
 def headroom(directory, root, available):
@@ -118,12 +129,24 @@ class Tests(unittest.TestCase):
             pass
 
     def test_host_failure_stops_dispatch(self):
-        with patch.object(admit, 'host', side_effect=[None, RuntimeError('busy')]) as gate, \
-             patch.object(admit, 'capture', return_value=1) as launch:
-            admit.dispatch(HERE, [], b'', b'', lambda: None, restrict)
+        gate = unittest.mock.Mock(side_effect=[None, RuntimeError('busy')])
+        with patch.object(admit, 'capture', return_value=1) as launch:
+            admit.dispatch(gate, HERE, [], b'', b'', lambda: None, restrict)
             with self.assertRaises(RuntimeError):
-                admit.dispatch(HERE, [], b'', b'', lambda: None, restrict)
+                admit.dispatch(gate, HERE, [], b'', b'', lambda: None, restrict)
             self.assertEqual((gate.call_count, launch.call_count), (2, 1))
+
+    def test_stale_dispatch(self):
+        with patch.object(admit.time, 'monotonic', side_effect=[0, 4]), \
+             patch.object(admit, 'capture') as launch:
+            with self.assertRaises(RuntimeError):
+                admit.dispatch(lambda: None, HERE, [], b'', b'', lambda: None, restrict)
+            launch.assert_not_called()
+
+    def test_control_mapping(self):
+        for name, index in [('node', 4), ('python', 5)]:
+            self.assertEqual(admit.control_arms(list(range(7)), name),
+                             [3] * 40 + [3, index, index, 3] * 10)
 
     def test_root(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,11 +174,12 @@ if __name__ == '__main__':
             soft, hard = resource.getrlimit(kind)
             if not 0 <= soft <= hard <= cap:
                 raise RuntimeError('limit mismatch')
-    elif sys.argv[1:] in (['correctness'], ['private']):
+    elif sys.argv[1:] in (['correctness'], ['private'], ['control-node'], ['control-python']):
         with exclusive(), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stage(HERE, root)
-            correctness(root, sys.argv[1] == 'private', preflight, restrict)
+            with admit.lease(root) as clearance:
+                correctness(root, sys.argv[1], preflight, restrict, clearance)
     elif sys.argv[1:]:
         raise SystemExit('timing disabled')
     else:

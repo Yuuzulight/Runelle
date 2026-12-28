@@ -47,11 +47,21 @@ The harness itself must come from a trusted reviewed commit. No arbitrary
 working directory files are loaded as runtime dependencies. The private
 mode also requires an exact local executable hash. Stop on any gate failure.
 
-One abstract Unix socket excludes peers across directories in the same
-Linux network namespace. This cannot exclude unrelated work, Windows
-processes or separate VMs. Every arm checks one second of guest CPU then
-one second of Windows CPU via /mnt/c/Python314/python.exe. Both must be
-below 25%. Guest available memory and all finite cgroup v2 ancestor
+A Windows global named mutex covers the entire run, including the WSL
+helper lifetime, across cooperating guest namespaces and Windows runners.
+A guest abstract Unix socket also excludes local peers. Neither mechanism
+excludes unrelated software or separate hosts. Windows samples the process
+list at both ends of its CPU interval. Guest checks the process names in
+/proc. Known compiler and build tool names block admission even if idle.
+This conservative list cannot identify every competing workload.
+
+Each Linux arm checks one second of guest CPU then one second of Windows
+CPU via /mnt/c/Python314/python.exe. Both must be below 25%. Windows also
+requires at least 2 GiB and 10% available physical memory and reported
+load below 90% at both endpoints. These are provisional safety thresholds.
+Reject missing or stale data, loss of the helper, or a combined guest and
+host check exceeding three seconds. Discard interrupted runs. No retries.
+Guest available memory and all finite cgroup v2 ancestor
 headrooms must reach 2 GiB. Reject CPU quotas. Check root controls too.
 The true hierarchy root can omit both files when the mount starts at /
 and root controllers and absence of cgroup.type agree. Missing partial
@@ -64,7 +74,15 @@ not a hard memory bound or a comparable runtime-only measurement.
 
 ## Measurement and publication gates
 
-No timing path is enabled. paired.py exercises synthetic fresh and resident
+No timing path is enabled. Run python benchmarks/host_tests.py on a
+cleared Windows host for synthetic admission cases and a separate-process
+mutex conflict with injected failure and reacquisition. Only run guest
+tests after fresh clearance. Stop at the first failure. The Linux
+control-node and control-python modes are prepared for separately cleared
+correctness replay only. Each maps 40 A/A slots to the same staged
+intersection command and 40 ABBA slots to the actual runtime and baseline
+commands. Every slot passes through both guards and the output oracle.
+No resident execution adapter or timing series is available. paired.py exercises synthetic fresh and resident
 plans independently for each script baseline. Ten four-slot blocks per
 control use identical executables for A/A then ABBA for comparison.
 The statistic is median outer-pair sum divided by inner-pair sum, with

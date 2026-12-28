@@ -15,7 +15,7 @@ CASES = {
 }
 
 
-from host_gate import guard
+from host_gate import guard, exclusive
 from manifest import stage, verify
 
 
@@ -30,7 +30,7 @@ def main(mode):
     if not node or hashlib.sha256(Path(node).read_bytes()).hexdigest() != (
             'dccc52de28d8df2ee22d2062424f8c563070d95d8ad70c54c4bf01d590dec14f'):
         raise SystemExit('requires pinned Node 22.23.4')
-    with tempfile.TemporaryDirectory() as directory:
+    with exclusive(), tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         stage(HERE, root, git=True)
         for args, expected in [(['replay.js'], b'PASS\n'), *CASES.values()]:
