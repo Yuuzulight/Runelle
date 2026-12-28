@@ -149,7 +149,7 @@ but have no job calls, owned values or host access.
 
 Interpreter data types are described below. Compiled layouts and ownership rules remain open.
 Collections need allocation budgets and drop semantics before bounded iterators.
-Modules need name resolution and visibility. Generics need type substitution and
+See [pure modules](MODULES.md) for explicit function imports and exports. Generics need type substitution and
 instantiation limits before trait resolution. Compile-time evaluation needs separate
 fuel and diagnostic rules. Interpolation needs bounded text construction and formatting.
 A standard library depends on modules, generic collections and a defined effect boundary.
@@ -192,7 +192,7 @@ The program root must still produce Int or Bool.
 The interpreter uses internal JavaScript objects with no stable layout or
 byte-level allocation accounting. Recursive trees need an arena or another
 bounded representation. Mutation, aggregate equality, generic
-types, text input, module boundaries and integration with job ownership
+types, text input, exported aggregate types and integration with job ownership
 remain open. Native and Wasm emission, proof search and replay reject any
 program declaring data with UnsupportedData, even for unused types,
 unless a more specific Bytes or collection diagnostic takes precedence.

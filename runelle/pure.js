@@ -6,9 +6,13 @@ const MAX_CAPACITY = 64;
 const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
-function parse(source) {
-  const { tokens, line } = tokenize(source);
+function parse(source, sources = []) {
+  return require('./modules').link(source, sources, parseUnit);
+}
+
+function parseUnit({ tokens, line }, library, resolve) {
   const functions = new Map();
+  const exposed = new Map();
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
   let hasInput = false;
@@ -234,14 +238,29 @@ function parse(source) {
     return node(fn ? 'call' : word, fn?.body.type ?? (['lt','eq','not'].includes(word) ? 'Bool' : 'Int'), args, fn);
   }
 
-  take('program');
-  if (peek() === 'input') {
+  if (library) {
+    take('module');
+    take(library);
+  } else take('program');
+  if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
   }
+  while (peek() === 'import') {
+    const at = tokens[p++].line;
+    const from = id();
+    take('.');
+    const key = id();
+    expect(!functions.has(key), 'DuplicateImport');
+    functions.set(key, resolve(from,key,at));
+  }
   while (['struct','enum','collection'].includes(peek())) declaration();
-  while (peek() === 'fn') {
-    p++;
+  for (const name of functions.keys())
+    expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+  while (peek() === 'fn' || (library && peek() === 'export')) {
+    const visible = peek() === 'export';
+    if (visible) p++;
+    take('fn');
     const name = id();
     expect(!functions.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     const params = new Map();
@@ -254,6 +273,7 @@ function parse(source) {
       return t;
     });
     take('->'); const result = type();
+    if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
     if (peek() === 'requires' || peek() === 'ensures') {
       expect(!params.has('result'), 'Reserved');
@@ -273,6 +293,11 @@ function parse(source) {
     expect(body.type === result, 'Type');
     take('}');
     functions.set(name, { index: functions.size, types, body, requires, ensures });
+    if (visible) exposed.set(name,functions.get(name));
+  }
+  if (library) {
+    expect(!peek());
+    return { functions, exposed };
   }
   take('return');
   const root = expr(new Map());
@@ -284,7 +309,9 @@ function parse(source) {
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
-  const program = parse(source);
+  const unit = tokenize(source);
+  if (unit.tokens[0]?.word === 'module') throw new Fault('UnsupportedModules');
+  const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
   if (program.hasInput) throw new Fault('UnsupportedBytes');
@@ -356,8 +383,8 @@ function evaluate(root, inputs, snapshot) {
   return visit(root, inputs);
 }
 
-function run(source, input) {
-  const { root, hasInput } = parse(source);
+function run(source, input, sources = []) {
+  const { root, hasInput } = parse(source, sources);
   if (hasInput && input === undefined) throw new Fault('MissingInput');
   if (!hasInput && input !== undefined) throw new Fault('UnexpectedInput');
   let snapshot;

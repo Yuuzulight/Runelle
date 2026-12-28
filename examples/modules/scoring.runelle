@@ -1,0 +1,5 @@
+module scoring
+import arithmetic.scale
+export fn score(n:Int,bonus:Bool)->Int {
+  return if bonus { add(scale(n),1) } else { scale(n) }
+}
