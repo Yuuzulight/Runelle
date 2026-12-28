@@ -35,6 +35,7 @@ foreach ($stage in 'stage2','stage3') {
       throw "$stage invalid branch or call target $target"
     }
   }
+  Write-Host "R14 $stage decoded=$($starts.Count) targets=$($targets.Count) bytes=$pc"
   $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
   foreach ($key in $names.Keys) {
     $label=$names[$key]
