@@ -120,6 +120,15 @@ art check()->Int {
   put(4,113) emit() put(4,9) emit() put(4,185) emit() put(4,3) emit() put(4,0) emit() put(4,0) emit() put(4,0) emit() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,32) emit()
   return 0
 }
+art guard()->Int {
+  put(4,65) emit() put(4,255) emit() put(4,206) emit()
+  put(4,121) emit() put(4,9) emit()
+  put(4,185) emit() put(6,5) imm()
+  put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,32) emit()
+  return 0
+}
+art hold()->Int { put(4,65) emit() put(4,86) emit() return 0 }
+art load()->Int { put(4,65) emit() put(4,94) emit() return 0 }
 art binary()->Int {
   put(4,137) emit() put(4,194) emit() put(4,88) emit()
   if eq(top(),1412) { put(4,1) emit() put(4,208) emit() check() } else {}
@@ -127,7 +136,7 @@ art binary()->Int {
   if eq(top(),14252) { put(4,15) emit() put(4,175) emit() put(4,194) emit() check() } else {}
   if eq(top(),67268) { put(4,33) emit() put(4,208) emit() } else {}
   if eq(top(),19986) { put(4,137) emit() put(4,209) emit() put(4,211) emit() put(4,232) emit() } else {}
-  if eq(top(),17332) { put(4,137) emit() put(4,193) emit() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,24) emit() } else {}
+  if eq(top(),17332) { put(4,137) emit() put(4,193) emit() hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,24) emit() load() } else {}
   if eq(top(),433) { put(4,57) emit() put(4,208) emit() put(4,15) emit() put(4,148) emit() put(4,192) emit() put(4,15) emit() put(4,182) emit() put(4,192) emit() } else {}
   if eq(top(),660) { put(4,57) emit() put(4,208) emit() put(4,15) emit() put(4,156) emit() put(4,192) emit() put(4,15) emit() put(4,182) emit() put(4,192) emit() } else {}
   return 0
@@ -250,12 +259,13 @@ art expr()->Int {
           if add(eq(top(),433),eq(top(),660)) { put(60,63) } else {}
         } else {
           if one() {
-            expr() numarg() put(4,137) emit() put(4,193) emit() put(4,65) emit() put(4,255) emit() put(4,87) emit()
+            expr() numarg() put(4,137) emit() put(4,193) emit() hold() put(4,65) emit() put(4,255) emit() put(4,87) emit()
             if eq(top(),1130324) { put(4,32) emit() } else {
               if eq(top(),7604) { put(4,16) emit() } else { put(4,8) emit() }
             }
+            load()
           } else {
-            if eq(top(),595236) { put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() } else {
+            if eq(top(),595236) { hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() load() } else {
               put(12,top())
               if lookup() {} else { bad() }
               put(add(99,sp()),shr(get(65),3))
@@ -274,8 +284,9 @@ art expr()->Int {
               }
               if eq(tok(),41) {} else { arity() }
               pop()
-              put(4,232) emit()
+              guard() put(4,232) emit()
               put(6,sub(top(),add(pc(),4))) imm()
+              put(4,65) emit() put(4,255) emit() put(4,198) emit()
               pop()
             }
           }
@@ -420,6 +431,7 @@ art decl()->Int {
 }
 art main()->Int {
   header()
+  put(4,65) emit() put(4,190) emit() put(6,512) imm()
   put(4,233) emit() put(6,0) imm()
   while add(eq(tok(),get(17)),eq(tok(),212813)) {
     if eq(tok(),get(17)) { decl() } else { if eq(get(17),1876) { record() } else { bad() } }
@@ -428,13 +440,13 @@ art main()->Int {
   if eq(tok(),609900366) {
     if lookup() { bad() } else {}
     scan()
-    put(5,1) put(6,sub(pc(),5)) word()
+    put(5,7) put(6,sub(pc(),11)) word()
     expr() truth()
     if get(71) { bad() } else {}
     put(4,195) emit()
   } else {
     if lookup() {} else { bad() }
-    put(5,1) put(6,sub(get(13),5)) word()
+    put(5,7) put(6,sub(get(13),11)) word()
   }
   if eq(tok(),-1) {} else { bad() }
   put(16,0)

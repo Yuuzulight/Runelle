@@ -1,0 +1,7 @@
+[
+  {"source":"system art dive(n:Int,x:Int)->Int{bind y=add(x,1) put(1,y) if n {dive(sub(n,1),x)} else {write(get(1))} return add(x,y)} return dive(511,21)","input":"","output":"16","status":43},
+  {"source":"system art dive(n:Int,x:Int)->Int{bind y=add(x,1) put(1,y) if n {dive(sub(n,1),x)} else {write(get(1))} return add(x,y)} return dive(512,21)","input":"","output":"","status":5},
+  {"source":"system art step(x:Int)->Int{bind y=add(x,1) put(0,y) return y} art main()->Int{while lt(get(0),4096){step(get(0))} return sub(get(0),4054)}","input":"","output":"","status":42},
+  {"source":"system art dive(n:Int)->Int{bind x=read() if n {dive(sub(n,1))} else {write(add(x,43))} return n} return dive(511)","input":"","output":"2a","status":511},
+  {"source":"system art dive(n:Int)->Int{bind x=read() if n {dive(sub(n,1))} else {write(add(x,43))} return n} return dive(512)","input":"","output":"","status":5}
+]
