@@ -3,7 +3,35 @@
 The complete compiler in compiler.runelle compiles itself and pack.runelle.
 This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
-Loops and recursion have no runtime fuel limit or native stack guard.
+Loops have no fuel limit. Newly emitted blobs bound active art calls.
+
+## Depth limits
+
+The parser shares 128 saved entries across blocks and expressions.
+A builtin saves one name, an art with pending arguments saves three
+entries, and control flow also saves branch locations. Every recursive
+descent holds at least one entry. Push 129 rejects with compiler status
+2 before output. A literal needs no entry.
+
+Entry initializes the private R14D counter to 512 before jumping to main or the
+root expression. Each art call after argument evaluation decrements it.
+JNS skips the nine-byte abort(5) sequence on success. A normal return
+refunds one call. Returning services save and restore the counter on
+the caller stack. No cell, parameter offset or RBP slot is reserved.
+The initial jump costs no call. Attempt 513 exits with runtime status 5
+and preserves prior output. Older blobs and the JS seed emission are
+unchanged.
+
+Each pending binary operand costs one saved parser entry. An unfinished
+outer art call can hold three earlier arguments against three entries.
+Allow one extra push for the final argument of the innermost call.
+That gives at most 129 pending pushes. Adding four incoming arguments,
+saved RBP, return address, up to 16 scoped local slots and two slots
+for service spill and call fits within 160 eight-byte slots per frame.
+513 activations use at most 641.25 KiB of generated stack under the
+usual 1 MiB reserve, excluding host and Windows service internals.
+This is a logical depth check, not an OS stack probe. See fixtures/depth.json
+for parser boundaries, sibling reuse, typed recursion and zero-arity recursion.
 
 ## Classic entry and comparison results
 
@@ -74,27 +102,36 @@ Int values can initialize locals or be returned. See fixtures/FORMS.md
 for signature encoding and cell assignments. This profile lacks general
 aggregates and value-producing if.
 
+## Emitter transition
+
+PR 41 emits unguarded code. When using that prior, -TransitionEmitter
+first compiles the new source with the old emitter and records its distinct
+raw, COFF and executable hashes. This transition compiler emits guarded
+stage 2. Stage 2 emits guarded stage 3. Compare only these last two for
+equality. With a prior already using the guarded emitter, omit the switch.
+Older unguarded executables remain unchanged. See depth.json and frames.json
+in fixtures for independent parser nesting and run-time call boundaries.
+
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against classic-build.txt
+MSVC linker and SDK import library. Verify hashes against depth-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
-    ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
+    ./bootstrap/rebuild.ps1 -TransitionEmitter -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 40 native tools. Use separate fresh directories
+Start with the verified PR 41 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See classic-build.txt and classic-replay.txt for this revision.
+exit separately. See depth-build.txt and depth-replay.txt for this revision.
 
-Set $dir to the fresh printed directory. The driver builds stage2 with
-the prior compiler, builds pack2 with stage2, then builds stage3 and pack3
+Set $dir to the fresh printed directory. The driver builds stage2 with the transition compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
 and linked executables. Every compilation reads source bytes from stdin
 and writes raw position-independent x64 on stdout. The packer converts
@@ -143,7 +180,18 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Classic and comparison evidence
+## Guarded stage evidence
+
+At a0d1cc2 the build and separate replay exited 0. The compiler and
+packer matched guarded raw, COFF and PE pairs. Both stages met 208 cases,
+including all 198 earlier cases and the mutation check alongside them.
+Parser depth 128 succeeded and 129 rejected before emission. Two sibling
+512-call chains returned 84 together. Attempt 513 exited 5, including with
+locals, typed arguments and service calls. The 4096 shallow calls returned
+42. Both compiler blobs contained push R14 and pop R14 around each of
+read, write, get and put. See depth-build.txt and depth-replay.txt.
+
+## Historical classic and comparison evidence
 
 At 8f6a6c6 both parent exits were 0. Each stage met 198 expectations
 including 156 earlier rows, 19 comparison cases, 18 classic cases and
