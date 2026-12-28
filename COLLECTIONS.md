@@ -21,6 +21,35 @@ The program root returns Int, Bool or String with strings enabled.
 | `xs.any(pred)` | Stop at the first true result, otherwise false (including empty) |
 | `xs.all(pred)` | Stop at the first false result, otherwise true (including empty) |
 | `xs.filter(pred)` | New collection of matching elements in insertion order |
+| `xs.map(fnName)` | Transform every element into the same nominal collection type |
+| `xs.map(Destination,fnName)` | Transform into a named collection of the same or larger capacity |
+
+### Mapping
+
+`node cli.js run examples/iterators/end-offsets.runelle` should print `true`.
+The program maps two Span records to Int end offsets 3 and 6, then checks
+their spacing with all. Use the explicit destination form to change the
+element or nominal type. Destination names a declared collection in the
+current module and has no runtime cost. A missing or noncollection type
+gives Type. A smaller declared capacity gives Capacity during checking,
+even on an empty receiver or in a dead branch.
+
+The named function must be previously declared or explicitly imported.
+It takes the source element and its zero-based Int index and returns the
+destination element type. Signature mismatches give Type, missing callbacks
+give Unknown and generic callbacks give GenericCallback. The method name
+does not reserve identifiers elsewhere.
+
+Map evaluates the receiver once before visiting every element in insertion
+order. The original remains unchanged. Each callback runs once and its
+result, including false or zero, costs one shared slot before appending.
+The private builder stores references directly, with no intermediate
+collection copies or deduplication. Empty inputs invoke no callbacks and
+cost no output slots. The method costs one expression visit. All callbacks
+share fuel, storage and string budgets with the caller. A callback fault
+precedes the slot check for that element. A failed slot charge stops later
+calls. No partial result escapes. The collection proof and compilation
+restrictions below also apply to map.
 
 ### Filtering
 

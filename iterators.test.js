@@ -159,10 +159,71 @@ const filterImport = imported.replace('all(pred)','filter(pred).size()');
 assert.equal(run(filterImport,undefined,['module m export fn pred(v:Int,i:Int)->Bool{return eq(v,i)}']),1);
 rejects('PrivateExport',() => parse(filterImport,['module m fn pred(v:Int,i:Int)->Bool{return true}']));
 
+assert.equal(run(read('end-offsets')),true);
+const mapped = ints+'fn shift(v:Int,i:Int)->Int{return add(v,i)} '+
+  'fn digits(a:Int,v:Int,i:Int)->Int{return add(mul(a,10),v)} '+
+  'fn inspect(xs:N)->Int{return add(mul(xs.map(shift).fold(0,digits),1000),xs.fold(0,digits))} '+
+  'return inspect(N().push(3).push(0).push(4))';
+assert.equal(run(mapped),316304);
+assert.equal(run(ints+'struct Box(map:Int) return Box(7).map'),7);
+// One construction of the full receiver costs 2080 slots. Two cannot fit.
+const mapFull = full.replace('fn same','fn index(v:Int,i:Int)->Int{return i} fn same');
+assert.equal(run(mapFull+'map(index).all(same)'),true);
+assert.equal(run(mapFull+'map(index).size()'),64);
+rejects('Capacity',() => run(mapFull+'map(index).push(1).size()'));
+const convert = 'program collection A(Int,2) collection B(Bool,3) '+test+
+  'fn convert(xs:A)->B{return xs.map(B,zero)} return convert(A().push(1).push(0)).push(false).';
+assert.equal(run(convert+'at(0)'),false);
+assert.equal(run(convert+'at(1)'),true);
+assert.equal(run(convert+'size()'),3);
+rejects('Type',() => parse(convert.replace('->B','->A')));
+rejects('Capacity',() => parse(ints+'collection Tiny(Bool,1) '+test+
+  'return if false { N().map(Tiny,zero).size() } else { 0 }'));
+for (const [decl,call,code] of [
+  [test,'zero','Type'], [test,'Int,zero','Type'], [test,'Missing,zero','Type'],
+  ['', 'absent','Unknown'], ['fn id<T>(x:T)->T{return x} ','id','GenericCallback'],
+  ['fn f(v:Int)->Int{return v} ','f','Type'],
+  ['fn f(v:Bool,i:Int)->Int{return i} ','f','Type'],
+  ['fn f(v:Int,i:Bool)->Int{return v} ','f','Type'],
+]) rejects(code,() => parse(ints+decl+'return N().map('+call+').size()'));
+
+const mapFault = xs => run(ints+'fn risk(v:Int,i:Int)->Int{return if eq(i,0) { div(1,v) } else { add(v,1) }} '+
+  'return '+xs+'.map(risk).size()');
+assert.equal(mapFault('N()'),0);
+rejects('Overflow',() => mapFault('N().push(0).push(add(2147483647,1))'));
+rejects('Division',() => mapFault('N().push(0).push(2147483647)'));
+rejects('Overflow',() => mapFault('N().push(1).push(2147483647)'));
+assert.equal(run(filterFuel(9989).replace('filter(flag)','map(flag)')),2);
+rejects('Limit',() => run(filterFuel(9990).replace('filter(flag)','map(flag)')));
+rejects('StringLimit',() => run(text.replace('collection N','collection B(Bool,2) collection N')+
+  'map(B,pred).size()'));
+
+// 2080 inner slots + 1953 outer + 1 padding + 62 mapped references = 4096.
+// A second singleton before map forces Storage on its very last append.
+const mapRows = pad => ints+'collection Rows(N,64) struct State(row:N,rows:Rows) '+
+  'fn append(a:N,i:Int)->N{return a.push(i)} '+
+  'fn share(s:State,i:Int)->State{return State(s.row,s.rows.push(s.row))} '+
+  'fn copy(row:N,i:Int)->N{return row} '+
+  'fn inspect(pad:Int,r:Rows)->Int{return r.map(copy).at(61).at(63)} '+
+  'return inspect('+pad+',repeat(62,State(repeat(64,N(),append),Rows()),share).rows)';
+assert.equal(run(mapRows('N().push(0).size()')),63);
+rejects('Storage',() => run(mapRows('add(N().push(0).size(),N().push(0).size())')));
+const exhausted = body => budget(63,body).replace('->Bool','->Int').replace('filter(choose)','map(choose)');
+rejects('Division',() => run(exhausted('div(1,0)')));
+rejects('Storage',() => run(exhausted('if eq(i,0) { 1 } else { div(1,0) }')));
+
+const mapLibs = libs.map(s => s.replace('fn pred','collection B(Bool,1) fn pred')
+  .replace('any(pred)','map(B,pred).at(0)'));
+for (const sources of [mapLibs,[...mapLibs].reverse()])
+  assert.equal(run('program import one.one import two.two return if one() { not(two()) } else { false }',undefined,sources),true);
+const mapImport = imported.replace('all(pred)','map(pred).at(0)');
+assert.equal(run(mapImport,undefined,['module m export fn pred(v:Int,i:Int)->Int{return add(v,7)}']),7);
+rejects('PrivateExport',() => parse(mapImport,['module m fn pred(v:Int,i:Int)->Int{return v}']));
+
 const evidence = verify('program fn f(x:Int)->Int ensures true {return x} return 0');
-for (const source of [read('empty-span'),read('sequential'),read('visible-width')]) {
+for (const source of [read('empty-span'),read('sequential'),read('visible-width'),read('end-offsets')]) {
   for (const target of [verify,s => replay(s,evidence),emitPure])
     rejects('UnsupportedCollection',() => target(source));
   for (const target of [emitRust,compileWasm]) rejects('Syntax',() => target(source));
 }
-console.log('Collection predicate and filter checks passed');
+console.log('Collection iterator checks passed');
