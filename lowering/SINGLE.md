@@ -1,0 +1,45 @@
+# Single-evaluation lowering checkpoint
+
+This topic imports the detached result API from Firefish commit
+6f80b18a839c49405ae962dfb2dd6da5d0061f34. The [scalar reference](bridge.js)
+remains unchanged. In CommonJS use
+`const { compile } = require('./lowering/single')` with the same nonshared
+Buffer or Uint8Array input as the reference.
+
+The linked root is `return lower(tree())`. Runelle consumes the byte input,
+constructs Parse, checks its negative fault before accessing the nodes and
+folds valid postorder nodes into Code. One runResult call requests nominal
+Output. No intermediate Parse crosses the host boundary. The bridge checks
+the detached fault before accessing code. It copies already lowered fields
+in [op,ty,imm,l,r,start,stop] order and passes the rows to the existing
+adapter and verifier. Success yields {records,ir}. A negative diagnostic
+yields only {fault}. Input and interpreter exceptions propagate as Fault
+objects with detail.code. The reference wrapper instead throws plain errors
+for invalid byte containers and lengths above 256.
+
+The detached Output record, its Code array and null-prototype instruction
+records are frozen. The reference-compatible rows and nested IR returned
+by compile are fresh ordinary JS arrays. Revalidate after any mutation.
+
+One producer shares 10000 expression units and 4096 collection slots
+across the entire compiler evaluation. Detachment retains depth 8, 512
+visits and 4096 compact JSON bytes. Three instructions require 27 visits
+(Output, Code, three groups of one record and seven integers, and fault).
+The grammar still accepts at most 32 bytes and 16 non-EOF tokens. The
+byte-input container limit remains 256. No new aggregate types, expanded
+grammar, native emission or self-build are part of this checkpoint.
+
+## Pending verification
+
+After clearance, run these separately under fresh serial offline guards.
+
+    node --permission --allow-fs-read=. result.test.js
+    node --permission --allow-fs-read=. parser/parser.test.js
+    node --permission --allow-fs-read=. lowering/lowering.test.js
+    node --permission --allow-fs-read=. lowering/single.test.js
+
+The standalone comparison instruments the real detach producer and counts
+reference run calls. It expects one producer and zero scalar calls versus
+8 scalar calls for a literal, 22 for addition or 1 for a diagnostic. It
+checks exact records, IR, negative faults, invalid input, frozen shapes
+and shared fuel. Runtime counts, parity and fuel behavior await execution.
