@@ -174,6 +174,7 @@ try {
   Invoke-Cases params
   Invoke-Cases roots
   Invoke-Cases forms
+  Invoke-Cases halves
   Invoke-Cases locals
   Invoke-Cases combined
   Invoke-Cases results
@@ -188,5 +189,5 @@ try {
   }
   Write-Host 'Complete full replay'
 } finally { Pop-Location; Stop-Transcript | Out-Null
-  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(R14 |pressure[0-9]+-|depth[0-9]+-|frames[0-9]+-|Pair |gates[0-9]+-|results[0-9]+-|classic[0-9]+-|overlap[0-9]+|params[0-9]+-|forms[0-9]+-|combined[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
+  Get-Content "$dir/replay.log" | Where-Object { $_ -match '^(halves[0-9]+-|R14 |pressure[0-9]+-|depth[0-9]+-|frames[0-9]+-|Pair |gates[0-9]+-|results[0-9]+-|classic[0-9]+-|overlap[0-9]+|params[0-9]+-|forms[0-9]+-|combined[0-9]+-|locals[0-9]+-|roots[0-9]+-|cases[0-9]+-|strict[0-9]+-|stage[123] |Artifact |Tool |Complete |Mutation |changed |Hash +:)' } | Set-Content "$dir/status.log" -Encoding ascii
 }

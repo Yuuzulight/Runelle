@@ -2,7 +2,7 @@
 # as indivisible so a direct edge cannot skip the save or enter the restore.
 param([Parameter(Mandatory)][string]$Directory)
 $ErrorActionPreference='Stop'
-$instruction=[regex]'\G(?:415641FF57(?:00|08|10|18|20)415E|41FF5720|41BE.{8}|41FF(?:CE|C6)|(?:E8|E9|0F84|B8|B9).{8}|(?:71|79).{2}|4889E5|8B45.{2}|C2.{4}|0FAFC2|0F94C0|0F9CC0|0FB6C0|89(?:C1|C2|D1)|(?:01|29|21|39)D0|D3E8|85C0|50|55|58|59|5D|C3)'
+$instruction=[regex]'\G(?:415641FF57(?:00|08|10|18|20)415E|41FF5720|41BE.{8}|41FF(?:CE|C6)|(?:E8|E9|0F84|B8|B9).{8}|(?:71|79).{2}|4889E5|488B45.{2}|89442404|89C0|48C1E820|8B45.{2}|C2.{4}|0FAFC2|0F94C0|0F9CC0|0FB6C0|89(?:C1|C2|D1)|(?:01|29|21|39)D0|D3E8|85C0|50|55|58|59|5D|C3)'
 $names=[ordered]@{'00'='read';'08'='write';'10'='get';'18'='put'}
 foreach ($stage in 'stage2','stage3') {
   $path=Join-Path $Directory "$stage.bin"
