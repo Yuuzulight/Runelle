@@ -83,3 +83,11 @@ After clearance run the existing fixtures and then
 same scratch constraints. The latter compares verified rows and exact bytes
 across API and CLI calls, counts single.compile calls, checks malformed spans,
 preflight failures, existing destinations and simulated late cleanup failure.
+
+The lowering fixtures also check raw high-bit bytes and inject compiler and
+verifier exceptions and oversized records in the dedicated test process.
+The failed-link child preloads fixture-late.js against a real existing
+destination. It expects exit 1, primary EEXIST despite simulated late SIGINT,
+and one unlink diagnostic naming the only residual staging file. The fixture
+checks that file byte for byte and verifies the original destination sentinel
+before removing scratch. These injected failures exercise host error handling.
