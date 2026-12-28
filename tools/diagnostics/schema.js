@@ -225,6 +225,12 @@ const FAULT_METADATA = Object.freeze({
   },
 });
 
+function clampText(value, maxLen) {
+  const str = String(value);
+  if (str.length <= maxLen) return str;
+  return str.slice(0, maxLen - 3) + '...';
+}
+
 function fromRunelleFault(fault, { file = '<memory>', source = '' } = {}) {
   const detail = fault?.detail ?? {};
   const code = typeof detail.code === 'string' && CODE_PATTERN.test(detail.code)
@@ -239,11 +245,12 @@ function fromRunelleFault(fault, { file = '<memory>', source = '' } = {}) {
     message += ' (previously moved or dropped at line ' + detail.droppedAt + ')';
   }
   if (detail.module) {
-    message += ' [module: ' + detail.module + ']';
+    message += ' [module: ' + clampText(detail.module, 128) + ']';
   }
   if (detail.reference) {
-    message += ' [ref: ' + detail.reference + ']';
+    message += ' [ref: ' + clampText(detail.reference, 128) + ']';
   }
+  message = clampText(message, MAX_MESSAGE_LENGTH);
   const span = lineSpanFromSource(source, detail.line ?? 1, detail.module ? detail.module + '.runelle' : file);
   return createDiagnostic({
     code,

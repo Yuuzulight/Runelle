@@ -3,9 +3,53 @@
 const { check } = require('../../runelle/check');
 const { parse } = require('../../runelle/pure');
 const { fromRunelleFault } = require('../diagnostics');
-const { encodeMessage, createMessageParser } = require('./protocol');
+const { encodeMessage, createMessageParser, MAX_MESSAGE_BYTES } = require('./protocol');
 
 const MAX_DOCUMENTS = 64;
+const MAX_URI_BYTES = 65536;
+
+function truncateUtf8(str, maxBytes) {
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  const buf = Buffer.from(str, 'utf8');
+  let end = Math.max(0, maxBytes - 3);
+  // Avoid splitting a multi-byte UTF-8 code point (continuation bytes 10xxxxxx).
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8') + '...';
+}
+
+function fitNotificationPayload(method, params) {
+  const payload = { jsonrpc: '2.0', method, params };
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return payload;
+  }
+  // Shrink URI and strip optional fix_hint data if needed so outgoing LSP frames
+  // never exceed MAX_MESSAGE_BYTES even on max-size didOpen notifications.
+  const safeUri = typeof params?.uri === 'string'
+    ? truncateUtf8(params.uri, MAX_URI_BYTES)
+    : params?.uri;
+  const compactDiags = Array.isArray(params?.diagnostics)
+    ? params.diagnostics.map(d => ({
+        range: d.range,
+        severity: d.severity,
+        code: d.code,
+        source: d.source,
+        message: typeof d.message === 'string' ? truncateUtf8(d.message, 512) : 'Diagnostic',
+      }))
+    : [];
+  const shrunk = {
+    jsonrpc: '2.0',
+    method,
+    params: { ...params, uri: safeUri, diagnostics: compactDiags },
+  };
+  if (Buffer.byteLength(JSON.stringify(shrunk), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return shrunk;
+  }
+  return {
+    jsonrpc: '2.0',
+    method,
+    params: { uri: safeUri, diagnostics: compactDiags.slice(0, 1) },
+  };
+}
 const LSP_SEVERITY = Object.freeze({
   error: 1,
   warning: 2,
@@ -49,7 +93,8 @@ function diagnoseDocument(uri, text) {
         let probeName = '__lsp_probe';
         while (trimmed.includes(probeName)) probeName += '_';
         probeRef = match[1] + '.' + probeName;
-        parse('program import ' + probeRef + ' return 0', [trimmed]);
+        const entryProbe = 'program import ' + probeRef + ' return 0';
+        parse(entryProbe, [trimmed]);
       } else {
         parse(trimmed);
       }
@@ -98,7 +143,8 @@ function createLspServer({ send, onExit } = {}) {
 
   function publishDiagnostics(uri, text) {
     const diagnostics = text === null ? [] : diagnoseDocument(uri, text);
-    notify('textDocument/publishDiagnostics', { uri, diagnostics });
+    const bounded = fitNotificationPayload('textDocument/publishDiagnostics', { uri, diagnostics });
+    send(bounded);
   }
 
   function handleMessage(msg) {
@@ -188,24 +234,53 @@ function createLspServer({ send, onExit } = {}) {
 }
 
 function startStdioServer(stdin = process.stdin, stdout = process.stdout, { onExit } = {}) {
-  const server = createLspServer({
-    send(payload) {
+  const safeWrite = payload => {
+    try {
       stdout.write(encodeMessage(payload));
-    },
+    } catch {
+      const fallback = {
+        jsonrpc: '2.0',
+        id: Object.hasOwn(payload ?? {}, 'id') ? payload.id : null,
+        error: { code: -32603, message: 'Response exceeded protocol frame limit' },
+      };
+      stdout.write(encodeMessage(fallback));
+    }
+  };
+
+  const server = createLspServer({
+    send: safeWrite,
     onExit(code) {
-      if (onExit) onExit(code);
-      else process.exit(code);
+      if (onExit) {
+        onExit(code);
+        return;
+      }
+      stdin.pause();
+      if (typeof stdout.end === 'function') {
+        stdout.end(() => process.exit(code));
+      } else {
+        process.exit(code);
+      }
     },
   });
 
   const parser = createMessageParser(
-    msg => server.handleMessage(msg),
+    msg => {
+      try {
+        server.handleMessage(msg);
+      } catch {
+        safeWrite({
+          jsonrpc: '2.0',
+          id: Object.hasOwn(msg ?? {}, 'id') ? msg.id : null,
+          error: { code: -32603, message: 'Internal server error' },
+        });
+      }
+    },
     err => {
-      stdout.write(encodeMessage({
+      safeWrite({
         jsonrpc: '2.0',
         id: null,
         error: { code: -32700, message: 'Parse error: ' + err.message },
-      }));
+      });
     },
   );
 

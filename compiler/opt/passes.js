@@ -276,7 +276,7 @@ function eliminateDeadCode(ir) {
 
 const CSE_ELIGIBLE = new Set([
   'add', 'sub', 'mul', 'div', 'lt', 'eq', 'not',
-  'construct', 'field', 'size', 'length', 'at', 'byte',
+  'construct', 'field',
 ]);
 
 // Returns true if `node` (or any transitively invoked function) performs
@@ -309,15 +309,13 @@ function hasResourceEffect(node, functions, seen = new Set()) {
   }
 }
 
-// Exact straight-line fuel/step cost, or null if evaluation cost is dynamic/allocating.
+// Exact straight-line fuel/step cost, or null if evaluation cost is dynamic/allocating/reads bytes.
 function staticEvalCost(node) {
   if (!node) return null;
   switch (node.kind) {
     case 'const':
     case 'param':
     case 'var':
-    case 'input':
-    case 'empty':
       return node.fuelCost ?? 1;
     case 'add':
     case 'sub':
@@ -327,11 +325,7 @@ function staticEvalCost(node) {
     case 'eq':
     case 'not':
     case 'construct':
-    case 'field':
-    case 'size':
-    case 'length':
-    case 'at':
-    case 'byte': {
+    case 'field': {
       let total = node.fuelCost ?? 1;
       for (const a of node.args ?? []) {
         const sub = staticEvalCost(a);
@@ -343,6 +337,111 @@ function staticEvalCost(node) {
     default:
       return null;
   }
+}
+
+function collectAllVarNames(ir) {
+  const names = new Set();
+  function walk(n) {
+    if (!n) return;
+    if (n.kind === 'var') names.add(n.name);
+    if (n.kind === 'let') {
+      names.add(n.name);
+      walk(n.value);
+      walk(n.body);
+      return;
+    }
+    if (n.args) {
+      for (const a of n.args) walk(a);
+    }
+  }
+  for (const fn of ir.functions.values()) walk(fn.body);
+  walk(ir.root);
+  return names;
+}
+
+// Verify the very first left-to-right occurrence of `targetKey` inside `node`
+// is in an unconditional position (never inside a conditional or match arm).
+function isFirstOccurrenceUnconditional(node, targetKey) {
+  let result = null;
+  function walk(n, inConditional, blockedVars) {
+    if (result !== null || !n) return;
+    if (n.kind === 'let') {
+      walk(n.value, inConditional, blockedVars);
+      if (result !== null) return;
+      const nextBlocked = new Set(blockedVars);
+      nextBlocked.add(n.name);
+      walk(n.body, inConditional, nextBlocked);
+      return;
+    }
+    const fvs = freeVars(n);
+    let shadowed = false;
+    for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+    if (!shadowed && exprKey(n) === targetKey) {
+      result = inConditional ? 'conditional' : 'unconditional';
+      return;
+    }
+    if (n.kind === 'if') {
+      walk(n.args[0], inConditional, blockedVars);
+      walk(n.args[1], true, blockedVars);
+      walk(n.args[2], true, blockedVars);
+      return;
+    }
+    if (n.kind === 'match') {
+      walk(n.args[0], inConditional, blockedVars);
+      return;
+    }
+    if (n.args) {
+      for (const a of n.args) {
+        walk(a, inConditional, blockedVars);
+        if (result !== null) return;
+      }
+    }
+  }
+  walk(node, false, new Set());
+  return result === 'unconditional';
+}
+
+// Move fuelCost from unconditional spine/prefix nodes visited before the first
+// unconditional occurrence of `targetKey` into the hoisted `let`, preserving
+// exact Limit vs trap ordering at every fuel budget.
+function shiftPrefixFuel(node, targetKey) {
+  let shifted = 0;
+  let reached = false;
+  function walk(n, blockedVars) {
+    if (reached || !n) return n;
+    if (n.kind === 'let') {
+      const own = n.fuelCost ?? 1;
+      shifted += own;
+      const val = walk(n.value, blockedVars);
+      if (reached) return { ...n, fuelCost: 0, value: val };
+      const nextBlocked = new Set(blockedVars);
+      nextBlocked.add(n.name);
+      const body = walk(n.body, nextBlocked);
+      return { ...n, fuelCost: 0, value: val, body };
+    }
+    const fvs = freeVars(n);
+    let shadowed = false;
+    for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+    if (!shadowed && exprKey(n) === targetKey) {
+      reached = true;
+      return n;
+    }
+    const own = n.fuelCost ?? 1;
+    shifted += own;
+    if (n.kind === 'if' || n.kind === 'match') {
+      const cond = walk(n.args[0], blockedVars);
+      return { ...n, fuelCost: 0, args: [cond, ...n.args.slice(1)] };
+    }
+    if (!n.args) return { ...n, fuelCost: 0 };
+    const nextArgs = [];
+    for (const a of n.args) {
+      if (reached) nextArgs.push(a);
+      else nextArgs.push(walk(a, blockedVars));
+    }
+    return { ...n, fuelCost: 0, args: nextArgs };
+  }
+  const rewritten = walk(node, new Set());
+  return { node: rewritten, prefixFuel: shifted };
 }
 
 // Minimum number of times `targetKey` executes across every control-flow path of `node`.
@@ -480,32 +579,42 @@ function replaceExprByKey(node, targetKey, varNode, blockedVars = new Set(), sta
   };
 }
 
-// Check if `targetKey` can be hoisted to the front of `node` without changing trap order.
+// Check if `targetKey` can be hoisted to the front of `node` without changing trap or fuel order.
 function canHoistSafely(node, targetNode, targetKey, functions) {
-  if (!mayTrap(targetNode, functions)) return true;
-  // Walk strictly left-to-right; succeed iff we reach targetKey before any trapping sibling.
+  if (!isFirstOccurrenceUnconditional(node, targetKey)) return false;
+  const candMayTrap = mayTrap(targetNode, functions);
+  // Walk strictly left-to-right to the first occurrence of targetKey:
+  // every preceding sibling must have deterministic straight-line cost (and be non-trapping if cand may trap).
   let found = false;
-  function check(n) {
+  function check(n, blockedVars) {
     if (found) return true;
-    if (exprKey(n) === targetKey) { found = true; return true; }
     if (n.kind === 'let') {
-      if (!check(n.value)) return false;
+      if (!check(n.value, blockedVars)) return false;
       if (found) return true;
-      return !mayTrap(n.value, functions) && check(n.body);
+      if (staticEvalCost(n.value) === null) return false;
+      if (candMayTrap && mayTrap(n.value, functions)) return false;
+      const nextBlocked = new Set(blockedVars);
+      nextBlocked.add(n.name);
+      return check(n.body, nextBlocked);
     }
+    const fvs = freeVars(n);
+    let shadowed = false;
+    for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+    if (!shadowed && exprKey(n) === targetKey) { found = true; return true; }
     if (n.kind === 'if' || n.kind === 'match') {
-      return check(n.args[0]);
+      return check(n.args[0], blockedVars);
     }
     if (n.args) {
       for (const a of n.args) {
-        if (!check(a)) return false;
+        if (!check(a, blockedVars)) return false;
         if (found) return true;
-        if (mayTrap(a, functions)) return false;
+        if (staticEvalCost(a) === null) return false;
+        if (candMayTrap && mayTrap(a, functions)) return false;
       }
     }
-    return !mayTrap(n, functions);
+    return !candMayTrap || !mayTrap(n, functions);
   }
-  return check(node) && found;
+  return check(node, new Set()) && found;
 }
 
 function cseExpr(node, functions, available, nextTemp, stats) {
@@ -566,15 +675,16 @@ function cseExpr(node, functions, available, nextTemp, stats) {
     // Require step non-inflation on every path: 1 (let) + candCost + minPath <= minPath * candCost.
     if (minPath < 2 || (1 + candCost + minPath) > (minPath * candCost)) continue;
     if (canHoistSafely(node, cand, key, functions)) {
-      const tempName = '__cse_' + nextTemp();
+      const tempName = nextTemp();
       const varNode = { kind: 'var', type: cand.type, name: tempName };
-      const replaced = replaceExprByKey(node, key, varNode, new Set(), { count: 0, dupFuelCost: candCost });
+      const { node: shiftedNode, prefixFuel } = shiftPrefixFuel(node, key);
+      const replaced = replaceExprByKey(shiftedNode, key, varNode, new Set(), { count: 0, dupFuelCost: candCost });
       stats.cseEliminations += total - 1;
       const innerAvail = new Map(available);
       innerAvail.set(key, { varNode, deps: freeVars(cand) });
       const optVal = cseExpr(cand, functions, available, nextTemp, stats);
       const optBody = cseExpr(replaced, functions, innerAvail, nextTemp, stats);
-      return { kind: 'let', type: optBody.type, name: tempName, value: optVal, body: optBody, fuelCost: 0 };
+      return { kind: 'let', type: optBody.type, name: tempName, value: optVal, body: optBody, fuelCost: prefixFuel };
     }
   }
 
@@ -600,8 +710,16 @@ function cseExpr(node, functions, available, nextTemp, stats) {
 function eliminateCommonSubexpressions(ir) {
   const next = cloneIR(ir);
   const stats = { cseEliminations: 0 };
+  const usedNames = collectAllVarNames(next);
   let tempId = 0;
-  const nextTemp = () => tempId++;
+  const nextTemp = () => {
+    let name;
+    do {
+      name = '__cse_' + (tempId++);
+    } while (usedNames.has(name));
+    usedNames.add(name);
+    return name;
+  };
 
   for (const fn of next.functions.values()) {
     fn.body = cseExpr(fn.body, next.functions, new Map(), nextTemp, stats);

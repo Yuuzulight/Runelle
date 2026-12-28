@@ -220,3 +220,57 @@ test('regression P1-3: deadlocked receiver on external channel detaches cleanly 
   assert.equal(ext.size, 1);
   assert.deepEqual(ext.tryRecv(), { ok: true, value: 'preserved' });
 });
+
+test('regression R2-P1-2: deadlocked receiver detaches before generator finally runs', () => {
+  const ext = new BoundedChannel('ext-finally', 1);
+  const sched = new TaskGraphScheduler({ maxFuel: 100 });
+  sched.addTask('with-finally', function* (ctx) {
+    try {
+      yield ctx.recv(ext);
+    } finally {
+      ext.trySend('from-finally');
+    }
+  });
+
+  const report = sched.run();
+  assert.equal(report.ok, false);
+  assert.equal(report.fault.code, 'Deadlock');
+  assert.equal(ext.pendingReceivers, 0);
+  // The send performed inside finally must NOT be swallowed by the dead task's own waiter.
+  assert.equal(ext.size, 1);
+  assert.deepEqual(ext.tryRecv(), { ok: true, value: 'from-finally' });
+});
+
+test('regression R2-P2-6: waiter removal matches object reference so same-ID external waiters survive', () => {
+  // Case A: failed registration (ChannelLimit) must not evict an existing same-ID waiter.
+  const chFull = new BoundedChannel('shared-limit', 1, { maxWaiters: 1 });
+  const receivedA = [];
+  chFull.enqueueReceiver('dup', res => receivedA.push(res));
+
+  const s1 = new TaskGraphScheduler({ maxFuel: 100 });
+  s1.addTask('dup', function* (ctx) {
+    yield ctx.recv(chFull);
+  });
+  const r1 = s1.run();
+  assert.equal(r1.ok, false);
+  assert.equal(r1.fault.code, 'ChannelLimit');
+  assert.equal(chFull.pendingReceivers, 1);
+  chFull.trySend('for-external-A');
+  assert.deepEqual(receivedA, [{ ok: true, value: 'for-external-A' }]);
+
+  // Case B: deadlocked task cleanup removes only its own waiter entry, keeping unrelated same-ID waiter.
+  const chTwo = new BoundedChannel('shared-two', 1, { maxWaiters: 2 });
+  const receivedB = [];
+  chTwo.enqueueReceiver('dup', res => receivedB.push(res));
+
+  const s2 = new TaskGraphScheduler({ maxFuel: 100 });
+  s2.addTask('dup', function* (ctx) {
+    yield ctx.recv(chTwo);
+  });
+  const r2 = s2.run();
+  assert.equal(r2.ok, false);
+  assert.equal(r2.fault.code, 'Deadlock');
+  assert.equal(chTwo.pendingReceivers, 1);
+  chTwo.trySend('for-external-B');
+  assert.deepEqual(receivedB, [{ ok: true, value: 'for-external-B' }]);
+});

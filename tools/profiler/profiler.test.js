@@ -93,3 +93,25 @@ test('regression P1-5: rejects spoofed input length, SharedArrayBuffer, and non-
     );
   }
 });
+
+test('regression R2-P2-4: rejects detached and out-of-bounds resizable ArrayBuffer views with InputType', () => {
+  const bytesSrc = 'program input Bytes return length(input())';
+
+  // Out-of-bounds view after shrinking a resizable ArrayBuffer
+  const resizable = new ArrayBuffer(16, { maxByteLength: 32 });
+  const oobView = new Uint8Array(resizable, 8, 4);
+  resizable.resize(4);
+  assert.throws(
+    () => profilePure(bytesSrc, { input: oobView }),
+    err => err.detail?.code === 'InputType',
+  );
+
+  // Detached ArrayBuffer view after transfer()
+  const detachable = new ArrayBuffer(8);
+  const detachedView = new Uint8Array(detachable);
+  detachable.transfer();
+  assert.throws(
+    () => profilePure(bytesSrc, { input: detachedView }),
+    err => err.detail?.code === 'InputType',
+  );
+});

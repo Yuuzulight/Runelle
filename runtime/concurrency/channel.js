@@ -136,13 +136,17 @@ class BoundedChannel {
     return entry;
   }
 
-  cancelWaiter(taskId) {
+  cancelWaiter(target) {
+    if (!target) return 0;
+    const keep = typeof target === 'object'
+      ? w => w !== target
+      : w => w.taskId !== target;
     let removed = 0;
     const beforeSend = this._sendWaiters.length;
-    this._sendWaiters = this._sendWaiters.filter(w => w.taskId !== taskId);
+    this._sendWaiters = this._sendWaiters.filter(keep);
     removed += beforeSend - this._sendWaiters.length;
     const beforeRecv = this._recvWaiters.length;
-    this._recvWaiters = this._recvWaiters.filter(w => w.taskId !== taskId);
+    this._recvWaiters = this._recvWaiters.filter(keep);
     removed += beforeRecv - this._recvWaiters.length;
     this._stats.cancelledWaiters += removed;
     return removed;

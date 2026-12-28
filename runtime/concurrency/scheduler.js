@@ -104,6 +104,7 @@ class TaskGraphScheduler {
       readySinceStep: null,
       blockedOn: null,
       blockedChannel: null,
+      blockedWaiter: null,
       awaitingTaskId: null,
       awaiters: [],
       cleanups: [],
@@ -183,6 +184,7 @@ class TaskGraphScheduler {
     task.state = 'ready';
     task.blockedOn = null;
     task.blockedChannel = null;
+    task.blockedWaiter = null;
     task.awaitingTaskId = null;
     if (task.readySinceStep === null) task.readySinceStep = this._steps;
     this._ready.push(task);
@@ -217,22 +219,24 @@ class TaskGraphScheduler {
     task.fuel += cost;
   }
 
-  _runCleanups(task, reason) {
-    if (task.cleanupRan) return;
-    task.cleanupRan = true;
-    // Detach from any blocked channel (including externally constructed channels).
-    if (task.blockedChannel) {
-      task.blockedChannel.cancelWaiter(task.id);
-      task.blockedChannel = null;
+  _detachWaiters(task) {
+    if (task.blockedChannel && task.blockedWaiter) {
+      task.blockedChannel.cancelWaiter(task.blockedWaiter);
     }
+    task.blockedChannel = null;
+    task.blockedWaiter = null;
     if (task.awaitingTaskId) {
       const target = this._tasks.get(task.awaitingTaskId);
       if (target) target.awaiters = target.awaiters.filter(id => id !== task.id);
       task.awaitingTaskId = null;
     }
-    // Remove from any scheduler-owned channels and ready queue.
-    for (const ch of this._channels.values()) ch.cancelWaiter(task.id);
     this._ready = this._ready.filter(t => t.id !== task.id);
+  }
+
+  _runCleanups(task, reason) {
+    if (task.cleanupRan) return;
+    task.cleanupRan = true;
+    this._detachWaiters(task);
     // Execute registered cleanup callbacks in LIFO order with bounded cleanup fuel.
     let budget = this.limits.cleanupFuel;
     for (let i = task.cleanups.length - 1; i >= 0; i--) {
@@ -257,6 +261,9 @@ class TaskGraphScheduler {
     task.readySinceStep = null;
     task.result = result;
     task.error = error ?? null;
+    // Detach all channel/awaiter/ready registrations BEFORE running generator
+    // finally blocks or cleanup hooks so a task cannot swallow its own sends.
+    this._detachWaiters(task);
     // Close generator cleanly if still suspended.
     if (task.gen && typeof task.gen.return === 'function') {
       try { task.gen.return(); } catch { /* ignore cleanup close errors */ }
@@ -397,15 +404,18 @@ class TaskGraphScheduler {
           this._enqueueReady(task);
           return;
         }
-        task.state = 'blocked';
-        task.readySinceStep = null;
-        task.blockedOn = { kind: 'send', channel: ch.name };
-        task.blockedChannel = ch;
-        ch.enqueueSender(task.id, cmd.value, res => {
+        const entry = ch.enqueueSender(task.id, cmd.value, res => {
           if (task.state !== 'blocked') return;
           task.resumeValue = res;
           this._enqueueReady(task);
         });
+        if (entry) {
+          task.state = 'blocked';
+          task.readySinceStep = null;
+          task.blockedOn = { kind: 'send', channel: ch.name };
+          task.blockedChannel = ch;
+          task.blockedWaiter = entry;
+        }
         return;
       }
       case 'recv': {
@@ -421,15 +431,18 @@ class TaskGraphScheduler {
           this._enqueueReady(task);
           return;
         }
-        task.state = 'blocked';
-        task.readySinceStep = null;
-        task.blockedOn = { kind: 'recv', channel: ch.name };
-        task.blockedChannel = ch;
-        ch.enqueueReceiver(task.id, res => {
+        const entry = ch.enqueueReceiver(task.id, res => {
           if (task.state !== 'blocked') return;
           task.resumeValue = res;
           this._enqueueReady(task);
         });
+        if (entry) {
+          task.state = 'blocked';
+          task.readySinceStep = null;
+          task.blockedOn = { kind: 'recv', channel: ch.name };
+          task.blockedChannel = ch;
+          task.blockedWaiter = entry;
+        }
         return;
       }
       case 'awaitTask': {

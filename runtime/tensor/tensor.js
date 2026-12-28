@@ -149,16 +149,16 @@ class Tensor {
   }
 
   static zeros(shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
-    const { size } = validateShape(shape, maxElements);
+    const { shape: dims, size } = validateShape(shape, maxElements);
     const data = dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
-    return new Tensor(shape, data, dtype, { maxElements });
+    return new Tensor(dims, data, dtype, { maxElements });
   }
 
   static ones(shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
-    const { size } = validateShape(shape, maxElements);
+    const { shape: dims, size } = validateShape(shape, maxElements);
     const data = dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
     data.fill(1);
-    return new Tensor(shape, data, dtype, { maxElements });
+    return new Tensor(dims, data, dtype, { maxElements });
   }
 
   get rank() { return this.shape.length; }
@@ -183,11 +183,11 @@ class Tensor {
   }
 
   reshape(newShape, { maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
-    const { size } = validateShape(newShape, maxElements);
+    const { shape: dims, size } = validateShape(newShape, maxElements);
     if (size !== this.size) {
-      throw new TensorFault('ShapeMismatch', { from: this.shape, to: newShape });
+      throw new TensorFault('ShapeMismatch', { from: this.shape, to: dims });
     }
-    return new Tensor(newShape, this._data, this.dtype, { maxElements });
+    return new Tensor(dims, this._data, this.dtype, { maxElements });
   }
 
   transpose({ maxElements = DEFAULT_MAX_ELEMENTS } = {}) {

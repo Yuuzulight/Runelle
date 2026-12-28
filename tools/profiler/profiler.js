@@ -60,10 +60,12 @@ function profilePure(source, {
     const buffer = Object.getOwnPropertyDescriptor(proto, 'buffer').get.call(input);
     if (types.isSharedArrayBuffer(buffer)) throw new Fault('InputType');
     const size = Object.getOwnPropertyDescriptor(proto, 'length').get.call(input);
-    const byteOffset = Object.getOwnPropertyDescriptor(proto, 'byteOffset').get.call(input);
     if (size > MAX_BYTES) throw new Fault('InputLimit');
     try {
-      storage.set(new Uint8Array(buffer, byteOffset, size));
+      // Directly calling TypedArray.prototype.set(input) rejects detached and
+      // out-of-bounds resizable ArrayBuffer views with TypeError while reading
+      // internal typed-array storage rather than overridden JS properties.
+      storage.set(input);
     } catch {
       throw new Fault('InputType');
     }

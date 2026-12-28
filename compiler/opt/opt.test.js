@@ -271,3 +271,72 @@ test('regression P1-2: CSE preserves fuel (Limit vs Overflow) and collection Sto
   const storageCheck = assertSemanticEquivalence(storageSrc);
   assert.deepEqual(storageCheck.optRes, { ok: false, code: 'Storage' });
 });
+
+test('regression R2-P1-1: CSE avoids conditional-first/byte-read hoisting and uses hygienic temp names', () => {
+  // 1a. Conditional-first occurrence must not be hoisted or over-charge fuel by CSE.
+  const condFirstSrc = `
+    program
+    fn f(c: Bool, x: Int) -> Int {
+      return add(if c { add(x, 1) } else { add(x, 1) }, add(x, 1))
+    }
+    return add(f(true, 10), f(false, 20))
+  `;
+  const cfIr = lowerFromPure(condFirstSrc);
+  const cfCse = eliminateCommonSubexpressions(cfIr);
+  assert.equal(cfCse.stats.cseEliminations, 0);
+  assert.equal(evalIR(cfCse.ir).value, evalIR(cfIr).value);
+  assert.equal(evalIR(cfCse.ir).fuelUsed, evalIR(cfIr).fuelUsed);
+
+  const condMixedSrc = `
+    program
+    fn g(c: Bool, x: Int) -> Int {
+      return add(if c { add(x, 1) } else { add(x, 2) }, add(x, 1))
+    }
+    return add(g(true, 10), g(false, 20))
+  `;
+  const cmIr = lowerFromPure(condMixedSrc);
+  const { ir: cmOpt } = optimize(cmIr);
+  assert.equal(evalIR(cmOpt).value, evalIR(cmIr).value);
+  assert.equal(evalIR(cmOpt).fuelUsed, evalIR(cmIr).fuelUsed);
+
+  // 1b. Byte/bounds reads must not be hoisted and change Limit into Bounds at tight fuel.
+  const byteSrc = `
+    program input Bytes
+    return add(byte(input(), 0), byte(input(), 0))
+  `;
+  const byteIr = lowerFromPure(byteSrc);
+  const { ir: byteOpt } = optimize(byteIr);
+  for (let fuel = 0; fuel <= 10; fuel++) {
+    const unopt = runCapture(() => evalIR(byteIr, { snapshot: new Uint8Array(0), maxFuel: fuel }).value);
+    const opt = runCapture(() => evalIR(byteOpt, { snapshot: new Uint8Array(0), maxFuel: fuel }).value);
+    assert.deepEqual(opt, unopt, 'fuel=' + fuel + ' must preserve Limit vs Bounds');
+  }
+
+  // 1c. Hygienic temp names must never capture an existing user binding named __cse_0.
+  const p0 = { kind: 'param', type: 'Int', index: 0 };
+  const addP1 = () => ({ kind: 'add', type: 'Int', args: [p0, { kind: 'const', type: 'Int', value: 1 }] });
+  const hygienicIr = {
+    functions: new Map(),
+    root: {
+      kind: 'let',
+      type: 'Int',
+      name: '__cse_0',
+      value: { kind: 'const', type: 'Int', value: 100 },
+      body: {
+        kind: 'add',
+        type: 'Int',
+        args: [
+          { kind: 'var', type: 'Int', name: '__cse_0' },
+          { kind: 'mul', type: 'Int', args: [addP1(), addP1()] },
+        ],
+      },
+    },
+    hasInput: false,
+    hasStrings: false,
+  };
+  const cseOnly = eliminateCommonSubexpressions(hygienicIr);
+  assert.equal(cseOnly.stats.cseEliminations >= 1, true);
+  // 100 + (4 + 1) * (4 + 1) = 125; capturing __cse_0 would wrongly yield 5 + 25 = 30.
+  assert.equal(evalIR(hygienicIr, { inputs: [4] }).value, 125);
+  assert.equal(evalIR(cseOnly.ir, { inputs: [4] }).value, 125);
+});

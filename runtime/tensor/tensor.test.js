@@ -124,3 +124,36 @@ test('regression P1-4: hostile shape iterator cannot diverge from indexed dimens
   assert.equal(t.size, 4);
   assert.equal(t.at(1, 1), 4);
 });
+
+test('regression R2-P2-5: zeros, ones, and reshape read shape getters only once', () => {
+  function makeCountingShape(values) {
+    const reads = new Array(values.length).fill(0);
+    const arr = new Array(values.length);
+    for (let i = 0; i < values.length; i++) {
+      Object.defineProperty(arr, i, {
+        enumerable: true,
+        get() {
+          reads[i]++;
+          // Return a huge dimension on any second read to prove getters are never re-read.
+          return reads[i] === 1 ? values[i] : 999999;
+        },
+      });
+    }
+    return { arr, reads };
+  }
+
+  const s1 = makeCountingShape([2, 3]);
+  const z = Tensor.zeros(s1.arr, { dtype: 'i32' });
+  assert.deepEqual(s1.reads, [1, 1]);
+  assert.deepEqual(z.shape, [2, 3]);
+
+  const s2 = makeCountingShape([2, 3]);
+  const o = Tensor.ones(s2.arr, { dtype: 'i32' });
+  assert.deepEqual(s2.reads, [1, 1]);
+  assert.deepEqual(o.shape, [2, 3]);
+
+  const s3 = makeCountingShape([3, 2]);
+  const r = o.reshape(s3.arr);
+  assert.deepEqual(s3.reads, [1, 1]);
+  assert.deepEqual(r.shape, [3, 2]);
+});

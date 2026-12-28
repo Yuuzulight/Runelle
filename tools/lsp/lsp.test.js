@@ -261,3 +261,68 @@ test('regression P2-8 & P2-9: module return-type checking emits diagnostic and d
   }
   assert.equal(server.getState().openDocuments, 64);
 });
+
+test('regression R2-P1-3: stdio LSP handles 1024-char module names and max-size didOpen without crashing', async () => {
+  const binPath = path.join(__dirname, 'bin.js');
+  const child = spawn(process.execPath, [binPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const messages = [];
+  const parser = createMessageParser(msg => messages.push(msg));
+  child.stdout.on('data', chunk => parser.feed(chunk));
+
+  const longModName = 'm'.repeat(1024);
+  const longModSrc = 'module ' + longModName + '\nexport fn f() -> Int { return false }';
+  // Construct a didOpen notification near MAX_MESSAGE_BYTES (1 MiB) using a huge URI.
+  const hugeUri = 'file:///' + 'u'.repeat(1048000) + '.runelle';
+  const hugeDidOpen = {
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri: hugeUri,
+        languageId: 'runelle',
+        version: 1,
+        text: 'program\nreturn add(1, true)',
+      },
+    },
+  };
+  assert.equal(Buffer.byteLength(JSON.stringify(hugeDidOpen), 'utf8') <= 1048576, true);
+
+  for (const req of [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    { jsonrpc: '2.0', method: 'initialized', params: {} },
+    {
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: 'file:///mod/long_name.runelle',
+          languageId: 'runelle',
+          version: 1,
+          text: longModSrc,
+        },
+      },
+    },
+    hugeDidOpen,
+    { jsonrpc: '2.0', id: 2, method: 'shutdown' },
+    { jsonrpc: '2.0', method: 'exit' },
+  ]) {
+    child.stdin.write(encodeMessage(req));
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve(code));
+  });
+  assert.equal(exitCode, 0);
+
+  const pubs = messages.filter(m => m.method === 'textDocument/publishDiagnostics');
+  assert.equal(pubs.length, 2);
+  assert.equal(pubs[0].params.diagnostics.length, 1);
+  assert.equal(pubs[0].params.diagnostics[0].code, 'Type');
+  assert.equal(pubs[0].params.diagnostics[0].message.length <= 1024, true);
+  assert.equal(pubs[1].params.diagnostics.length, 1);
+  assert.equal(pubs[1].params.diagnostics[0].code, 'Type');
+});
