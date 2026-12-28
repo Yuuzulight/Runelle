@@ -25,6 +25,14 @@ function read(file, limit, binary = false) {
 async function main([mode, file, ...extra]) {
   if (mode === 'invoke') mode = 'run';
   if (mode === 'inspect') mode = 'check';
+  if (mode === 'build' || (mode === 'native' && process.platform === 'darwin')) {
+    if (!file || (mode === 'build' ? extra.length !== 1 || !extra[0] : extra.length !== 0))
+      throw new Error('Usage: build FILE NEW_OUTPUT or native FILE');
+    const app = require('./tools/macos/app');
+    const source = read(file,32768);
+    if (mode === 'build') return app.build(source,extra[0]);
+    return console.log(app.native(source));
+  }
   if (mode === 'run-modules' || mode === 'check-modules') {
     const { MAX_MODULES } = require('./runelle/modules');
     let inputPath;
