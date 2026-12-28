@@ -7,6 +7,10 @@ const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
 function parse(source) {
+  return parseProgram(source, false);
+}
+
+function parseProgram(source, aggregate) {
   const { tokens, line } = tokenize(source);
   const functions = new Map();
   const data = new Map();
@@ -277,7 +281,7 @@ function parse(source) {
   take('return');
   const root = expr(new Map());
   expect(!peek());
-  expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
+  if (!aggregate) expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
   return { functions, root, data, hasInput };
 }
 
@@ -356,8 +360,7 @@ function evaluate(root, inputs, snapshot) {
   return visit(root, inputs);
 }
 
-function run(source, input) {
-  const { root, hasInput } = parse(source);
+function snapshotInput(hasInput, input) {
   if (hasInput && input === undefined) throw new Fault('MissingInput');
   if (!hasInput && input !== undefined) throw new Fault('UnexpectedInput');
   let snapshot;
@@ -374,8 +377,21 @@ function run(source, input) {
     try { storage.set(input); } catch { throw new Fault('InputType'); }
     snapshot = storage.subarray(0,size);
   }
-  const value = evaluate(root, [], snapshot);
+  return snapshot;
+}
+
+function run(source, input) {
+  const { root, hasInput } = parse(source);
+  const value = evaluate(root, [], snapshotInput(hasInput,input));
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
-module.exports = { parse, parseScalar, run, evaluate, MAX_BYTES };
+function runResult(source, input, expectedType) {
+  const { root, hasInput, data } = parseProgram(source, true);
+  if (typeof expectedType !== 'string' || root.type !== expectedType || !data.has(root.type))
+    throw new Fault('ResultType');
+  return require('./result').detach(data,root.type,
+    () => evaluate(root, [], snapshotInput(hasInput,input)));
+}
+
+module.exports = { parse, parseScalar, run, runResult, evaluate, MAX_BYTES };
