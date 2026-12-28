@@ -14,14 +14,16 @@ in pure Node before linking, without requiring Windows MSVC `link.exe`.
   relocatable `.obj` files.
 - **Section header table:** `20 + NumberOfSections * 40 <= fileSize`.
 - **Section raw data and alignment:** valid alignment nibble (`0..14`; `0x0f`
-  rejected), `PointerToRawData` 4-byte aligned when `SizeOfRawData > 0`,
-  in-bounds after the section header table, and zero overlap across all
-  sections, headers, relocations, symbol table, and string table.
-- **Relocation tables:** bounds-checked (`10` bytes/entry, including
-  `IMAGE_SCN_LNK_NRELOC_OVFL` extended counts), valid AMD64 relocation type
-  (`0x00..0x11`), offset within `SizeOfRawData`, and `SymbolTableIndex`
-  pointing to a valid primary symbol record (never out-of-range or inside an
-  auxiliary symbol slot).
+  rejected), `PointerToRawData` in-bounds after the section header table
+  (without falsely rejecting valid non-4-byte-aligned Clang-emitted `.obj`
+  section offsets), and zero overlap across all sections, headers, relocations,
+  symbol table, and string table.
+- **Relocation tables:** bounds-checked (`10` bytes/entry, including strict
+  `IMAGE_SCN_LNK_NRELOC_OVFL` overflow header validation), valid AMD64
+  relocation type (`0x00..0x11`, rejecting orphaned `PAIR`), full relocation
+  width (`rAddr + width <= SizeOfRawData`), and `SymbolTableIndex` pointing to
+  a valid primary symbol record (never out-of-range or inside an auxiliary
+  symbol slot).
 - **Symbol & string tables:** `PointerToSymbolTable + NumberOfSymbols * 18`
   in bounds, valid `SectionNumber` (`-2`, `-1`, `0`, or `1..NumberOfSections`),
   auxiliary symbol count walk (`idx + 1 + auxCount <= NumberOfSymbols`),
@@ -41,10 +43,14 @@ in pure Node before linking, without requiring Windows MSVC `link.exe`.
   segment and file bounds with matching `(offset - fileoff) == (addr - vmaddr)`,
   and zero overlap across all sections, headers, relocations, symbol table, and
   string table.
-- **`LC_SYMTAB` & relocations:** single `LC_SYMTAB` (`cmdsize == 24`),
-  `nlist_64` array (`16` bytes/entry) and NUL-terminated string table in file
-  bounds, every `n_strx < strsize`, `N_SECT` section indices in `1..nsects`,
-  and relocation targets validated against `nsyms` or section indices.
+- **`LC_SYMTAB`, `LC_DYSYMTAB` & relocations:** single `LC_SYMTAB`
+  (`cmdsize == 24`, required whenever `LC_DYSYMTAB` or external relocations
+  exist), `nlist_64` array (`16` bytes/entry) and NUL-terminated string table
+  in file bounds, every `n_strx < strsize`, `N_SECT` section indices in
+  `1..nsects`, valid ARM64 relocation types (`0..11`, rejecting reserved types
+  and orphaned `ADDEND`/`SUBTRACTOR`), full width
+  (`r_address + (1 << r_length) <= section.size`), and relocation targets
+  validated against `nsyms` or 1-based section indices.
 
 ## Bootstrap Packer Check
 

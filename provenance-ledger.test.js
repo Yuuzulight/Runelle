@@ -304,3 +304,135 @@ test('strict RFC 8259 JSON, recursive duplicate keys, invalid UTF-8 and oversize
   assert.equal(badCheck.ok, false);
   assert.equal(badCheck.code, 'InvalidUtf8');
 });
+
+test('rejects missing stage inputs, mismatched outputs, and tampered buffers with fake digest properties', () => {
+  const input = sampleLedgerInput();
+  const ledger = buildLedger(input);
+  const canonical = serializeLedger(ledger);
+
+  function rehash(obj) {
+    const core = { ...obj };
+    delete core.ledgerSha256;
+    obj.ledgerSha256 = sha256Hex(canonicalizeJson(core));
+    return JSON.stringify(obj);
+  }
+
+  // 1. Missing stage input (undeclared source or stage output).
+  const missingStageInput = JSON.parse(canonical);
+  missingStageInput.stages[0].inputs = ['bootstrap/compiler.runelle', 'bootstrap/nonexistent.runelle'];
+  reject('StageReference', () => verifyLedger(rehash(missingStageInput)));
+
+  // 2. Forward/cyclic stage input referencing a later stage's output.
+  const forwardStageInput = JSON.parse(canonical);
+  forwardStageInput.stages[0].inputs = ['bootstrap/compiler.runelle', 'build/stage1.obj'];
+  reject('StageReference', () => verifyLedger(rehash(forwardStageInput)));
+
+  // 3. Mismatched artifact output path vs stage.output.
+  const mismatchedOutput = JSON.parse(canonical);
+  mismatchedOutput.stages[1].output = 'build/other.obj';
+  reject('StageReference', () => verifyLedger(rehash(mismatchedOutput)));
+
+  // 4. Stage output missing from artifacts entirely.
+  const missingArtifact = JSON.parse(canonical);
+  missingArtifact.artifacts = [missingArtifact.artifacts[0]];
+  reject('StageReference', () => verifyLedger(rehash(missingArtifact)));
+
+  // 5. Stage output colliding with a declared source path.
+  const sourceCollision = JSON.parse(canonical);
+  sourceCollision.stages[1].output = 'bootstrap/pack.runelle';
+  reject('StageReference', () => verifyLedger(rehash(sourceCollision)));
+
+  // 6. Tampered Buffer carrying fake .sha256 and .bytes properties must ALWAYS hash actual bytes.
+  const stage1Entry = ledger.artifacts.find(a => a.path === 'build/stage1.bin');
+  const forgedBuf = Buffer.from([0xff, 0xee, 0xdd]);
+  forgedBuf.sha256 = stage1Entry.sha256;
+  forgedBuf.bytes = stage1Entry.bytes;
+  const forgedMap = new Map(input.fileMap);
+  forgedMap.set('build/stage1.bin', forgedBuf);
+  reject('FileDigestMismatch', () => verifyLedger(canonical, { files: forgedMap }));
+
+  // Same check for a raw Uint8Array with fake .sha256/.bytes properties.
+  const forgedU8 = new Uint8Array([0xaa, 0xbb]);
+  forgedU8.sha256 = stage1Entry.sha256;
+  forgedU8.bytes = stage1Entry.bytes;
+  const forgedObj = Object.fromEntries(input.fileMap);
+  forgedObj['build/stage1.bin'] = forgedU8;
+  reject('FileDigestMismatch', () => verifyLedger(canonical, { files: forgedObj }));
+});
+
+test('rejects fractional/unsafe byte counts and returns structured fail-closed errors on malformed bindings', () => {
+  const input = sampleLedgerInput();
+  const ledger = buildLedger(input);
+  const canonical = serializeLedger(ledger);
+  const stage1Entry = ledger.artifacts.find(a => a.path === 'build/stage1.bin');
+
+  // 1. Fractional JSON numbers (including .0, .5, scientific notation, -0, unsafe integers) fail closed.
+  const target = `"bytes":${stage1Entry.bytes}`;
+  assert.ok(canonical.includes(target));
+  for (const badNum of [`${stage1Entry.bytes}.0`, `${stage1Entry.bytes}.5`, '6e0', '-0', '9007199254740993']) {
+    const mutated = canonical.replace(target, `"bytes":${badNum}`);
+    const res = checkLedger(mutated);
+    assert.equal(res.ok, false, `expected failure for bytes=${badNum}`);
+    assert.equal(res.code, 'InvalidSchema');
+  }
+
+  // 2. buildLedger rejects fractional byte counts directly.
+  reject('InvalidSchema', () => buildLedger({
+    sources: [{ path: 'src/a.js', sha256: 'a'.repeat(64), bytes: 4.5 }],
+    stages: [{ name: 's0', path: 'src/a.js', sha256: 'a'.repeat(64), bytes: 4, inputs: ['src/a.js'], output: 'out/b.bin' }],
+    artifacts: [{ path: 'out/b.bin', kind: 'raw-x64', stage: 's0', sha256: 'b'.repeat(64), bytes: 4 }],
+  }));
+
+  // 3. Malformed file bindings return structured errors instead of throwing raw RangeError/ENOENT.
+  const malformedBindings = [
+    { sha256: 'not-valid-hex', bytes: stage1Entry.bytes },
+    { sha256: 'abcd', bytes: stage1Entry.bytes },
+    { sha256: stage1Entry.sha256, bytes: 6.5 },
+    { sha256: stage1Entry.sha256, bytes: -1 },
+    { sha256: stage1Entry.sha256, bytes: Number.MAX_SAFE_INTEGER + 1 },
+    12345,
+    null,
+    ['not', 'a', 'buffer'],
+    new Uint16Array([1, 2]),
+  ];
+  for (const bad of malformedBindings) {
+    const badFiles = new Map(input.fileMap);
+    badFiles.set('build/stage1.bin', bad);
+    const res = checkLedger(canonical, { files: badFiles });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'FileDigestMismatch');
+  }
+
+  // Throwing getter on files object fails closed cleanly.
+  const hostileFiles = Object.fromEntries(input.fileMap);
+  Object.defineProperty(hostileFiles, 'build/stage1.bin', {
+    enumerable: true,
+    get() { throw new Error('getter explosion'); },
+  });
+  const hostileRes = checkLedger(canonical, { files: hostileFiles });
+  assert.equal(hostileRes.ok, false);
+  assert.equal(hostileRes.code, 'FileDigestMismatch');
+
+  // Invalid options.files container returns structured InvalidSchema.
+  for (const badContainer of [null, 42, 'bad', [], Buffer.from('x')]) {
+    const res = checkLedger(canonical, { files: badContainer });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'InvalidSchema');
+  }
+
+  // Nonexistent rootDir and missing files on disk return structured errors, never raw ENOENT.
+  const missingDirRes = checkLedger(canonical, {
+    rootDir: path.join(os.tmpdir(), 'runelle-prov-does-not-exist-999999'),
+  });
+  assert.equal(missingDirRes.ok, false);
+  assert.equal(missingDirRes.code, 'InvalidPath');
+
+  const emptyTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-prov-empty-'));
+  try {
+    const missingFileRes = checkLedger(canonical, { rootDir: emptyTmp });
+    assert.equal(missingFileRes.ok, false);
+    assert.equal(missingFileRes.code, 'FileDigestMismatch');
+  } finally {
+    fs.rmSync(emptyTmp, { recursive: true, force: true });
+  }
+});

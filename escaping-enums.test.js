@@ -447,3 +447,51 @@ test('runtime invalid/unknown tags and corrupt internal enum values fail closed'
   reject('InvalidEnumTag', () => evaluate(body, [{ tag: 0, fields: [1] }]));
   reject('InvalidEnumTag', () => evaluate(body, [{ tag: 1, fields: [] }]));
 });
+
+test('corrupt sparse arrays cannot bypass 4096-byte limit or validation in detach', () => {
+  const data = new Map([
+    ['Ints', { kind: 'collection', element: 'Int', capacity: 64 }],
+    ['Bools', { kind: 'collection', element: 'Bool', capacity: 64 }],
+    ['E', {
+      kind: 'enum',
+      members: new Map([
+        ['Unit', { index: 0, type: undefined }],
+        ['Num', { index: 1, type: 'Int' }],
+        ['Flag', { index: 2, type: 'Bool' }],
+      ]),
+    }],
+    ['Pair', {
+      kind: 'struct',
+      members: new Map([
+        ['a', { index: 0, type: 'Int' }],
+        ['b', { index: 1, type: 'Bool' }],
+      ]),
+    }],
+  ]);
+
+  // Large sparse collection whose JSON serialization would exceed 4096 bytes.
+  reject('ResultValue', () => bridge.detach(data, 'Ints', () => new Array(2000)));
+  reject('ResultValue', () => bridge.detach(data, 'Bools', () => new Array(1024)));
+  reject('ResultSize', () => bridge.detach(data, 'Ints', () => new Array(5000)));
+
+  // Collection with a single interior sparse hole.
+  const withHole = [1, 2, 3];
+  delete withHole[1];
+  reject('ResultValue', () => bridge.detach(data, 'Ints', () => withHole));
+
+  // Sparse fields array on payload enum variants (both Int and Bool payloads).
+  reject('InvalidEnumTag', () => bridge.detach(
+    data, 'E', () => ({ tag: 1, fields: new Array(1) }), { allowEnums: true }
+  ));
+  reject('InvalidEnumTag', () => bridge.detach(
+    data, 'E', () => ({ tag: 2, fields: new Array(1) }), { allowEnums: true }
+  ));
+
+  // Sparse fields array on struct and corrupt non-boolean Bool payload.
+  const sparseStructFields = [7, 1];
+  delete sparseStructFields[1];
+  reject('ResultValue', () => bridge.detach(data, 'Pair', () => ({ fields: sparseStructFields })));
+  reject('ResultValue', () => bridge.detach(data, 'Pair', () => ({ fields: new Array(2) })));
+  reject('ResultValue', () => bridge.detach(data, 'Pair', () => ({ fields: [7, undefined] })));
+  reject('ResultValue', () => bridge.detach(data, 'Pair', () => ({ fields: [7, 'yes'] })));
+});

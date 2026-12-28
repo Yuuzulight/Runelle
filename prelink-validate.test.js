@@ -13,6 +13,7 @@ const {
   MH_OBJECT,
   LC_SEGMENT_64,
   LC_SYMTAB,
+  LC_DYSYMTAB,
   PrelinkValidationError,
   validateCoffX64,
   validateMachoArm64,
@@ -368,15 +369,62 @@ test('COFF x64 positive fixture with relocations, aux symbols, and long string n
   overlap.writeUInt32LE(60, 44);
   reject('OverlappingRegion', () => validateCoffX64(overlap));
 
-  // Unaligned PointerToRawData (61 is not 4-byte aligned).
-  const unaligned = Buffer.from(buf);
-  unaligned.writeUInt32LE(61, 40);
-  reject('InvalidAlignment', () => validateCoffX64(unaligned));
-
   // Invalid alignment code 0x0f in section characteristics.
   const badAlignBits = Buffer.from(buf);
   badAlignBits.writeUInt32LE(0x60f00020, 56);
   reject('InvalidAlignment', () => validateCoffX64(badAlignBits));
+
+  // COFF REL32 (width 4) at byte 3 of a 4-byte section overflows section bounds.
+  const relocWidthOob = Buffer.from(buf);
+  relocWidthOob.writeUInt32LE(3, relocOff);
+  reject('RelocationOutOfBounds', () => validateCoffX64(relocWidthOob));
+
+  // COFF ADDR64 (width 8) at byte 0 of a 4-byte section overflows section bounds.
+  const addr64Oob = Buffer.from(buf);
+  addr64Oob.writeUInt16LE(0x0001, relocOff + 8);
+  reject('RelocationOutOfBounds', () => validateCoffX64(addr64Oob));
+
+  // COFF SECTION (width 2) at byte 3 of a 4-byte section overflows section bounds.
+  const secRelocOob = Buffer.from(buf);
+  secRelocOob.writeUInt32LE(3, relocOff);
+  secRelocOob.writeUInt16LE(0x000a, relocOff + 8);
+  reject('RelocationOutOfBounds', () => validateCoffX64(secRelocOob));
+
+  // COFF orphaned IMAGE_REL_AMD64_PAIR (0x000f) without preceding SREL32/SSPAN32.
+  const orphanPair = Buffer.from(buf);
+  orphanPair.writeUInt16LE(0x000f, relocOff + 8);
+  reject('InvalidRelocationType', () => validateCoffX64(orphanPair));
+
+  // Invalid COFF relocation overflow: flag set with NumberOfRelocations != 0xffff.
+  const badOvflFlag = Buffer.from(buf);
+  badOvflFlag.writeUInt32LE(0x61500020, 56); // set IMAGE_SCN_LNK_NRELOC_OVFL (0x01000000)
+  reject('RelocationOutOfBounds', () => validateCoffX64(badOvflFlag));
+
+  // Invalid COFF relocation overflow: NumberOfRelocations=0xffff but count < 0x10000 (e.g. 2).
+  const badOvflSmall = Buffer.from(buf);
+  badOvflSmall.writeUInt32LE(0x61500020, 56);
+  badOvflSmall.writeUInt16LE(0xffff, 52);
+  badOvflSmall.writeUInt32LE(1, relocOff);     // count=1 (< 0x10000)
+  badOvflSmall.writeUInt32LE(0, relocOff + 4);
+  badOvflSmall.writeUInt16LE(0, relocOff + 8);
+  reject('RelocationOutOfBounds', () => validateCoffX64(badOvflSmall));
+
+  // Invalid COFF relocation overflow: non-zero SymbolTableIndex or Type in overflow header.
+  const badOvflMeta = Buffer.from(buf);
+  badOvflMeta.writeUInt32LE(0x61500020, 56);
+  badOvflMeta.writeUInt16LE(0xffff, 52);
+  badOvflMeta.writeUInt32LE(0x10000, relocOff);
+  badOvflMeta.writeUInt32LE(1, relocOff + 4);  // must be 0
+  badOvflMeta.writeUInt16LE(0, relocOff + 8);
+  reject('RelocationOutOfBounds', () => validateCoffX64(badOvflMeta));
+
+  const badOvflType = Buffer.from(buf);
+  badOvflType.writeUInt32LE(0x61500020, 56);
+  badOvflType.writeUInt16LE(0xffff, 52);
+  badOvflType.writeUInt32LE(0x10000, relocOff);
+  badOvflType.writeUInt32LE(0, relocOff + 4);
+  badOvflType.writeUInt16LE(0x04, relocOff + 8); // must be 0
+  reject('RelocationOutOfBounds', () => validateCoffX64(badOvflType));
 
   // Out-of-bounds relocation table.
   const oobReloc = Buffer.from(buf);
@@ -438,6 +486,81 @@ test('COFF x64 positive fixture with relocations, aux symbols, and long string n
   const res = checkCoffX64(wrongMachine);
   assert.equal(res.ok, false);
   assert.equal(res.code, 'InvalidMachine');
+});
+
+test('accepts genuine Clang-style COFF section offsets (including offset 223) without false rejection', () => {
+  // Construct a valid 5-section COFF x64 object where section 2 starts at offset 223 (223 % 4 === 3),
+  // matching LLVM/Clang's packing of odd-sized .text followed by .rdata/.debug$S sections.
+  const numSections = 5;
+  const headerEnd = 20 + numSections * 40; // 220
+  const textOff = 220;
+  const textBytes = Buffer.from([0x31, 0xc0, 0xc3]); // 3 bytes -> ends at 223
+  const rdataOff = 223; // non-4-byte-aligned offset (223)
+  const rdataBytes = Buffer.from('hi!\0', 'ascii'); // 4 bytes -> ends at 227
+  const symOff = 227;
+  const strOff = symOff + 18;
+  const buf = Buffer.alloc(strOff + 4);
+
+  buf.writeUInt16LE(IMAGE_FILE_MACHINE_AMD64, 0);
+  buf.writeUInt16LE(numSections, 2);
+  buf.writeUInt32LE(symOff, 8);
+  buf.writeUInt32LE(1, 12);
+
+  // Section 1: .text (3 bytes at 220)
+  buf.write('.text', 20, 'ascii');
+  buf.writeUInt32LE(textBytes.length, 36);
+  buf.writeUInt32LE(textOff, 40);
+  buf.writeUInt32LE(0x60500020, 56);
+  textBytes.copy(buf, textOff);
+
+  // Section 2: .rdata (4 bytes at offset 223)
+  buf.write('.rdata', 60, 'ascii');
+  buf.writeUInt32LE(rdataBytes.length, 76);
+  buf.writeUInt32LE(rdataOff, 80);
+  buf.writeUInt32LE(0x40100040, 96);
+  rdataBytes.copy(buf, rdataOff);
+
+  // Sections 3-5: empty metadata sections at offset 227
+  for (let i = 2; i < numSections; i++) {
+    const sOff = 20 + i * 40;
+    buf.write(`.sec${i}`, sOff, 'ascii');
+    buf.writeUInt32LE(0, sOff + 16);
+    buf.writeUInt32LE(rdataOff + rdataBytes.length, sOff + 20);
+    buf.writeUInt32LE(0x40100040, sOff + 36);
+  }
+
+  buf.write('entry', symOff, 'ascii');
+  buf.writeInt16LE(1, symOff + 12);
+  buf.writeUInt16LE(0x20, symOff + 14);
+  buf[symOff + 16] = 2;
+  buf.writeUInt32LE(4, strOff);
+
+  const parsed = validateCoffX64(buf);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.sections[1].pointerToRawData, 223);
+  assert.equal(parsed.sections[1].sizeOfRawData, 4);
+
+  // Also validate a real Clang-emitted Windows x64 COFF object when clang is available.
+  if (process.platform === 'darwin') {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-prelink-clang-coff-'));
+    try {
+      const cPath = path.join(tmp, 'unit.c');
+      const oPath = path.join(tmp, 'unit.obj');
+      fs.writeFileSync(cPath, [
+        'extern int ext_fn(int x);',
+        'const char msg[] = "hi!";',
+        'int add_msg(int a) { return ext_fn(a + msg[0]); }',
+        '',
+      ].join('\n'));
+      execFileSync('clang', ['--target=x86_64-pc-windows-msvc', '-c', '-O2', cPath, '-o', oPath], { stdio: 'pipe' });
+      const coffRes = validateCoffX64(fs.readFileSync(oPath));
+      assert.equal(coffRes.ok, true);
+      assert.ok(coffRes.sections.some(s => s.sizeOfRawData > 0 && (s.pointerToRawData % 4) !== 0));
+      assert.ok(coffRes.totalRelocations >= 1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 });
 
 test('Mach-O arm64 positive and corrupt negative fixture validation', () => {
@@ -522,6 +645,200 @@ test('Mach-O arm64 positive and corrupt negative fixture validation', () => {
   const res = checkMachoArm64(badCpu);
   assert.equal(res.ok, false);
   assert.equal(res.code, 'InvalidCpuType');
+});
+
+test('Mach-O arm64 enforces relocation widths, LC_SYMTAB requirements, and reserved/orphaned relocations', () => {
+  function encodeRelocWord({ symNum, pcrel = 0, length = 2, extern = 1, type = 0 }) {
+    return ((symNum & 0x00ffffff) |
+      ((pcrel & 1) << 24) |
+      ((length & 3) << 25) |
+      ((extern & 1) << 27) |
+      ((type & 0x0f) << 28)) >>> 0;
+  }
+
+  function buildMachoWithRelocs({
+    relocs = [],
+    includeSymtab = true,
+    includeDysymtab = false,
+    dysymtabNlocalsym = 1,
+  } = {}) {
+    const segCmdSize = 72 + 80; // 152 (1 section: 8 bytes)
+    const symCmdSize = includeSymtab ? 24 : 0;
+    const dysymCmdSize = includeDysymtab ? 80 : 0;
+    const ncmds = 1 + (includeSymtab ? 1 : 0) + (includeDysymtab ? 1 : 0);
+    const sizeofcmds = segCmdSize + symCmdSize + dysymCmdSize;
+    const fileoff = 32 + sizeofcmds;
+    const textBytes = Buffer.alloc(8, 0);
+    const reloff = relocs.length > 0 ? fileoff + textBytes.length : 0;
+    const relBytes = relocs.length * 8;
+    const symoff = fileoff + textBytes.length + relBytes;
+    const nsyms = includeSymtab ? 1 : 0;
+    const symBytes = nsyms * 16;
+    const stroff = symoff + symBytes;
+    const strBuf = includeSymtab ? Buffer.from('\0_fn\0', 'ascii') : Buffer.alloc(0);
+    const totalSize = stroff + strBuf.length;
+    const buf = Buffer.alloc(totalSize);
+
+    buf.writeUInt32LE(MH_MAGIC_64, 0);
+    buf.writeUInt32LE(CPU_TYPE_ARM64, 4);
+    buf.writeUInt32LE(0, 8);
+    buf.writeUInt32LE(MH_OBJECT, 12);
+    buf.writeUInt32LE(ncmds, 16);
+    buf.writeUInt32LE(sizeofcmds, 20);
+    buf.writeUInt32LE(0x2000, 24);
+
+    let pos = 32;
+    buf.writeUInt32LE(LC_SEGMENT_64, pos);
+    buf.writeUInt32LE(segCmdSize, pos + 4);
+    buf.writeBigUInt64LE(0n, pos + 24);
+    buf.writeBigUInt64LE(BigInt(textBytes.length), pos + 32);
+    buf.writeBigUInt64LE(BigInt(fileoff), pos + 40);
+    buf.writeBigUInt64LE(BigInt(textBytes.length), pos + 48);
+    buf.writeUInt32LE(7, pos + 56);
+    buf.writeUInt32LE(7, pos + 60);
+    buf.writeUInt32LE(1, pos + 64);
+
+    const s1 = pos + 72;
+    buf.write('__text', s1, 'ascii');
+    buf.write('__TEXT', s1 + 16, 'ascii');
+    buf.writeBigUInt64LE(0n, s1 + 32);
+    buf.writeBigUInt64LE(BigInt(textBytes.length), s1 + 40);
+    buf.writeUInt32LE(fileoff, s1 + 48);
+    buf.writeUInt32LE(3, s1 + 52); // align 8
+    buf.writeUInt32LE(reloff, s1 + 56);
+    buf.writeUInt32LE(relocs.length, s1 + 60);
+    buf.writeUInt32LE(0x80000400, s1 + 64);
+    pos += segCmdSize;
+
+    if (includeSymtab) {
+      buf.writeUInt32LE(LC_SYMTAB, pos);
+      buf.writeUInt32LE(symCmdSize, pos + 4);
+      buf.writeUInt32LE(symoff, pos + 8);
+      buf.writeUInt32LE(nsyms, pos + 12);
+      buf.writeUInt32LE(stroff, pos + 16);
+      buf.writeUInt32LE(strBuf.length, pos + 20);
+      pos += symCmdSize;
+    }
+
+    if (includeDysymtab) {
+      buf.writeUInt32LE(LC_DYSYMTAB, pos);
+      buf.writeUInt32LE(dysymCmdSize, pos + 4);
+      buf.writeUInt32LE(0, pos + 8);
+      buf.writeUInt32LE(dysymtabNlocalsym, pos + 12);
+      pos += dysymCmdSize;
+    }
+
+    textBytes.copy(buf, fileoff);
+    for (let i = 0; i < relocs.length; i++) {
+      const rOff = reloff + i * 8;
+      buf.writeInt32LE(relocs[i].addr, rOff);
+      buf.writeUInt32LE(encodeRelocWord(relocs[i]), rOff + 4);
+    }
+    if (includeSymtab) {
+      buf.writeUInt32LE(1, symoff);
+      buf[symoff + 4] = 0x0f;
+      buf[symoff + 5] = 1;
+      strBuf.copy(buf, stroff);
+    }
+    return buf;
+  }
+
+  // Valid 8-byte relocation at offset 0 of an 8-byte section passes.
+  assert.equal(validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 0, symNum: 0, length: 3, extern: 1, type: 0 }],
+  })).ok, true);
+
+  // 8-byte relocation (r_length=3 -> width 8) at byte 7 of an 8-byte section (7 + 8 > 8) fails.
+  reject('RelocationOutOfBounds', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 7, symNum: 0, length: 3, extern: 1, type: 0 }],
+  })));
+
+  // 4-byte relocation (r_length=2 -> width 4) at byte 6 of an 8-byte section (6 + 4 > 8) fails.
+  reject('RelocationOutOfBounds', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 6, symNum: 0, length: 2, extern: 1, type: 2 }],
+  })));
+
+  // Missing LC_SYMTAB when an external relocation exists fails with MissingSymbolTable.
+  reject('MissingSymbolTable', () => validateMachoArm64(buildMachoWithRelocs({
+    includeSymtab: false,
+    relocs: [{ addr: 0, symNum: 0, length: 2, extern: 1, type: 2 }],
+  })));
+
+  // Missing LC_SYMTAB when LC_DYSYMTAB declares symbols fails with MissingSymbolTable.
+  reject('MissingSymbolTable', () => validateMachoArm64(buildMachoWithRelocs({
+    includeSymtab: false,
+    includeDysymtab: true,
+    dysymtabNlocalsym: 1,
+  })));
+
+  // LC_DYSYMTAB symbol count exceeding LC_SYMTAB nsyms fails with TruncatedSymbolTable.
+  reject('TruncatedSymbolTable', () => validateMachoArm64(buildMachoWithRelocs({
+    includeSymtab: true,
+    includeDysymtab: true,
+    dysymtabNlocalsym: 5,
+  })));
+
+  // Reserved ARM64 relocation types (12..15) fail with InvalidRelocationType.
+  for (const reservedType of [12, 15]) {
+    reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+      relocs: [{ addr: 0, symNum: 0, length: 2, extern: 1, type: reservedType }],
+    })));
+  }
+
+  // Orphaned ARM64_RELOC_ADDEND (end of table, wrong follower, mismatched addr, or extern=1) fails.
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 0, symNum: 16, pcrel: 0, length: 2, extern: 0, type: 10 }],
+  })));
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 16, pcrel: 0, length: 2, extern: 0, type: 10 },
+      { addr: 0, symNum: 0, pcrel: 0, length: 2, extern: 1, type: 0 }, // UNSIGNED cannot pair with ADDEND
+    ],
+  })));
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 16, pcrel: 0, length: 2, extern: 0, type: 10 },
+      { addr: 4, symNum: 0, pcrel: 1, length: 2, extern: 1, type: 3 }, // mismatched r_address
+    ],
+  })));
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 0, pcrel: 0, length: 2, extern: 1, type: 10 }, // ADDEND must have r_extern=0
+      { addr: 0, symNum: 0, pcrel: 1, length: 2, extern: 1, type: 3 },
+    ],
+  })));
+
+  // Valid paired ARM64_RELOC_ADDEND + ARM64_RELOC_PAGE21 passes.
+  assert.equal(validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 16, pcrel: 0, length: 2, extern: 0, type: 10 },
+      { addr: 0, symNum: 0, pcrel: 1, length: 2, extern: 1, type: 3 },
+    ],
+  })).ok, true);
+
+  // Orphaned ARM64_RELOC_SUBTRACTOR (end of table or non-UNSIGNED follower) fails.
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 0, symNum: 0, length: 3, extern: 1, type: 1 }],
+  })));
+  reject('InvalidRelocationType', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 0, length: 3, extern: 1, type: 1 },
+      { addr: 0, symNum: 0, length: 2, extern: 1, type: 2 },
+    ],
+  })));
+
+  // Valid paired ARM64_RELOC_SUBTRACTOR + ARM64_RELOC_UNSIGNED passes.
+  assert.equal(validateMachoArm64(buildMachoWithRelocs({
+    relocs: [
+      { addr: 0, symNum: 0, length: 3, extern: 1, type: 1 },
+      { addr: 0, symNum: 0, length: 3, extern: 1, type: 0 },
+    ],
+  })).ok, true);
+
+  // Internal relocation targeting section ordinal 0 fails with InvalidRelocationSymbol.
+  reject('InvalidRelocationSymbol', () => validateMachoArm64(buildMachoWithRelocs({
+    relocs: [{ addr: 0, symNum: 0, length: 3, extern: 0, type: 0 }],
+  })));
 });
 
 test('validates real clang-compiled Darwin arm64 Mach-O object in temp dir', { skip: !(process.platform === 'darwin' && process.arch === 'arm64') }, () => {

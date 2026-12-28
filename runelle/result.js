@@ -85,6 +85,8 @@ function detach(data, type, produce, options) {
       return value;
     }
     if (name === 'Bool') {
+      if (value !== 0 && value !== 1 && typeof value !== 'boolean')
+        throw new Fault('ResultValue');
       charge(value ? 4 : 5);
       return Boolean(value);
     }
@@ -92,7 +94,12 @@ function detach(data, type, produce, options) {
     if (def.kind === 'collection') {
       if (!Array.isArray(value)) throw new Fault('ResultValue');
       charge(2 + Math.max(0, value.length - 1));
-      return Object.freeze(value.map(item => copy(def.element, item)));
+      const out = [];
+      for (let i = 0; i < value.length; i++) {
+        if (!Object.hasOwn(value, i)) throw new Fault('ResultValue');
+        out.push(copy(def.element, value[i]));
+      }
+      return Object.freeze(out);
     }
     if (def.kind === 'enum') {
       if (!value || typeof value !== 'object' || !Number.isInteger(value.tag) ||
@@ -109,7 +116,8 @@ function detach(data, type, produce, options) {
         out.tag = variant.name;
         return Object.freeze(out);
       }
-      if (value.fields.length !== 1) throw new Fault('InvalidEnumTag');
+      if (value.fields.length !== 1 || !Object.hasOwn(value.fields, 0))
+        throw new Fault('InvalidEnumTag');
       // Compact JSON: {"tag":"<name>","value":<payload>} -> 19 + name.length + payload bytes.
       charge(19 + variant.name.length);
       const out = Object.create(null);
@@ -123,6 +131,7 @@ function detach(data, type, produce, options) {
     charge(2 + def.members.size - 1);
     const out = Object.create(null);
     for (const [key, field] of def.members) {
+      if (!Object.hasOwn(value.fields, field.index)) throw new Fault('ResultValue');
       charge(key.length + 3);
       out[key] = copy(field.type, value.fields[field.index]);
     }

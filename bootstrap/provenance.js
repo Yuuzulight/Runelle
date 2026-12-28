@@ -63,7 +63,7 @@ function validateRelativePosixPath(value, label = 'path') {
 }
 
 function decodeStrictUtf8(input, maxBytes = MAX_PAYLOAD_BYTES) {
-  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PAYLOAD_BYTES)
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PAYLOAD_BYTES)
     fail('InvalidSchema', 'invalid maxBytes option');
 
   if (typeof input === 'string') {
@@ -197,6 +197,11 @@ function parseStrictJson(input, options = {}) {
     const raw = text.slice(start, pos);
     const num = Number(raw);
     if (!Number.isFinite(num)) fail('MalformedJson', 'non-finite number');
+    if (options.integersOnly === true) {
+      if (raw.includes('.') || raw.includes('e') || raw.includes('E') ||
+          !Number.isSafeInteger(num) || String(num) !== raw)
+        fail('InvalidSchema', `number "${raw}" must be a safe integer`);
+    }
     return Object.is(num, -0) ? 0 : num;
   }
 
@@ -328,6 +333,7 @@ function validateCoreLedger(core) {
   if (!Array.isArray(core.sources) || core.sources.length === 0)
     fail('InvalidSchema', 'sources must be a non-empty array');
   const seenSources = new Set();
+  const pathDigests = new Map();
   let prevSource = null;
   for (let i = 0; i < core.sources.length; i++) {
     const entry = core.sources[i];
@@ -340,22 +346,35 @@ function validateCoreLedger(core) {
       fail('InvalidSchema', 'sources must be sorted canonically by path');
     prevSource = entry.path;
     seenSources.add(entry.path);
+    pathDigests.set(entry.path, { sha256: entry.sha256, bytes: entry.bytes });
   }
 
   if (!Array.isArray(core.stages) || core.stages.length === 0)
     fail('InvalidSchema', 'stages must be a non-empty array');
-  const stageNames = new Set();
+  const stageByName = new Map();
+  const stageOutputs = new Set();
+  const availableInputs = new Set(seenSources);
   for (let i = 0; i < core.stages.length; i++) {
     const entry = core.stages[i];
     assertExactKeys(entry, ['name', 'path', 'sha256', 'bytes', 'inputs', 'output'], `stages[${i}]`);
     if (typeof entry.name !== 'string' || !NAME_RE.test(entry.name))
       fail('InvalidSchema', `stages[${i}].name is invalid`);
-    if (stageNames.has(entry.name)) fail('DuplicateEntry', `duplicate stage name "${entry.name}"`);
-    stageNames.add(entry.name);
+    if (stageByName.has(entry.name)) fail('DuplicateEntry', `duplicate stage name "${entry.name}"`);
     validateRelativePosixPath(entry.path, `stages[${i}].path`);
     assertHex64(entry.sha256, `stages[${i}].sha256`);
     assertNonNegInt(entry.bytes, `stages[${i}].bytes`);
     validateRelativePosixPath(entry.output, `stages[${i}].output`);
+    if (seenSources.has(entry.output))
+      fail('StageReference', `stages[${i}].output "${entry.output}" collides with a declared source`);
+    if (stageOutputs.has(entry.output))
+      fail('DuplicateEntry', `duplicate stage output "${entry.output}"`);
+    if (pathDigests.has(entry.path)) {
+      const prev = pathDigests.get(entry.path);
+      if (prev.sha256 !== entry.sha256 || prev.bytes !== entry.bytes)
+        fail('DigestMismatch', `stages[${i}].path "${entry.path}" conflicts with earlier digest/size`);
+    } else {
+      pathDigests.set(entry.path, { sha256: entry.sha256, bytes: entry.bytes });
+    }
     if (!Array.isArray(entry.inputs) || entry.inputs.length === 0)
       fail('InvalidSchema', `stages[${i}].inputs must be a non-empty array`);
     const seenInputs = new Set();
@@ -366,14 +385,20 @@ function validateCoreLedger(core) {
       if (seenInputs.has(inp)) fail('DuplicateEntry', `duplicate input "${inp}" in stages[${i}]`);
       if (prevInput !== null && cmp(prevInput, inp) >= 0)
         fail('InvalidSchema', `stages[${i}].inputs must be sorted canonically`);
+      if (!availableInputs.has(inp))
+        fail('StageReference', `stages[${i}].inputs[${j}] "${inp}" is not a declared source or prior stage output`);
       prevInput = inp;
       seenInputs.add(inp);
     }
+    stageByName.set(entry.name, entry);
+    stageOutputs.add(entry.output);
+    availableInputs.add(entry.output);
   }
 
   if (!Array.isArray(core.artifacts) || core.artifacts.length === 0)
     fail('InvalidSchema', 'artifacts must be a non-empty array');
   const seenArtifacts = new Set();
+  const matchedStages = new Set();
   let prevArtifact = null;
   for (let i = 0; i < core.artifacts.length; i++) {
     const entry = core.artifacts[i];
@@ -381,16 +406,31 @@ function validateCoreLedger(core) {
     validateRelativePosixPath(entry.path, `artifacts[${i}].path`);
     if (typeof entry.kind !== 'string' || !KIND_RE.test(entry.kind))
       fail('InvalidSchema', `artifacts[${i}].kind is invalid`);
-    if (typeof entry.stage !== 'string' || !stageNames.has(entry.stage))
+    const stage = typeof entry.stage === 'string' ? stageByName.get(entry.stage) : undefined;
+    if (!stage)
       fail('StageReference', `artifacts[${i}].stage "${entry.stage}" does not match any stage`);
+    if (entry.path !== stage.output)
+      fail('StageReference', `artifacts[${i}].path "${entry.path}" does not match stage "${entry.stage}" output "${stage.output}"`);
     assertHex64(entry.sha256, `artifacts[${i}].sha256`);
     assertNonNegInt(entry.bytes, `artifacts[${i}].bytes`);
     if (seenArtifacts.has(entry.path))
       fail('DuplicateEntry', `duplicate artifact path "${entry.path}"`);
     if (prevArtifact !== null && cmp(prevArtifact, entry.path) >= 0)
       fail('InvalidSchema', 'artifacts must be sorted canonically by path');
+    if (pathDigests.has(entry.path)) {
+      const prev = pathDigests.get(entry.path);
+      if (prev.sha256 !== entry.sha256 || prev.bytes !== entry.bytes)
+        fail('DigestMismatch', `artifacts[${i}].path "${entry.path}" conflicts with earlier digest/size`);
+    } else {
+      pathDigests.set(entry.path, { sha256: entry.sha256, bytes: entry.bytes });
+    }
     prevArtifact = entry.path;
     seenArtifacts.add(entry.path);
+    matchedStages.add(entry.stage);
+  }
+  for (const st of core.stages) {
+    if (!matchedStages.has(st.name))
+      fail('StageReference', `stage "${st.name}" output "${st.output}" is missing from artifacts`);
   }
 
   assertExactKeys(core.verification, TARGETS, 'verification');
@@ -425,19 +465,36 @@ function hashFile(rootDir, relPath) {
   if (typeof rootDir !== 'string' || rootDir.length === 0)
     fail('InvalidPath', 'rootDir must be a non-empty string');
   validateRelativePosixPath(relPath, 'relPath');
-  const rootReal = fs.realpathSync(rootDir);
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync(rootDir);
+  } catch (err) {
+    fail('InvalidPath', `rootDir is inaccessible (${err.code || 'error'})`);
+  }
   const joined = path.resolve(rootReal, ...relPath.split('/'));
-  const targetReal = fs.realpathSync(joined);
+  let targetReal;
+  try {
+    targetReal = fs.realpathSync(joined);
+  } catch (err) {
+    fail('FileDigestMismatch', `unable to resolve "${relPath}" (${err.code || 'error'})`);
+  }
   if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep))
     fail('InvalidPath', `path "${relPath}" escapes rootDir`);
-  const stat = fs.statSync(targetReal);
-  if (!stat.isFile()) fail('InvalidPath', `path "${relPath}" is not a regular file`);
-  const buf = fs.readFileSync(targetReal);
+  let stat;
+  let buf;
+  try {
+    stat = fs.statSync(targetReal);
+    if (!stat.isFile()) fail('InvalidPath', `path "${relPath}" is not a regular file`);
+    buf = fs.readFileSync(targetReal);
+  } catch (err) {
+    if (err instanceof ProvenanceError) throw err;
+    fail('FileDigestMismatch', `unable to read "${relPath}" (${err.code || 'error'})`);
+  }
   return { path: relPath, sha256: sha256Hex(buf), bytes: buf.byteLength };
 }
 
 function resolveDigestEntry(entry, label) {
-  if (entry === null || typeof entry !== 'object' || Array.isArray(entry))
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry) || ArrayBuffer.isView(entry))
     fail('InvalidSchema', `${label} must be an object`);
   if (Object.prototype.hasOwnProperty.call(entry, 'content')) {
     const raw = typeof entry.content === 'string'
@@ -527,34 +584,61 @@ function serializeLedger(ledger) {
 function verifyFileBindings(ledger, options) {
   const { rootDir, files } = options;
   if (rootDir === undefined && files === undefined) return;
+  if (rootDir !== undefined && (typeof rootDir !== 'string' || rootDir.length === 0))
+    fail('InvalidPath', 'rootDir must be a non-empty string');
+  if (files !== undefined) {
+    const isValidFiles = files instanceof Map ||
+      (files !== null && typeof files === 'object' && !Array.isArray(files) && !ArrayBuffer.isView(files));
+    if (!isValidFiles)
+      fail('InvalidSchema', 'options.files must be a Map or plain object');
+  }
 
   function lookupBytes(relPath) {
     if (files !== undefined) {
       if (files instanceof Map) {
         if (files.has(relPath)) return files.get(relPath);
-      } else if (files !== null && typeof files === 'object' && Object.prototype.hasOwnProperty.call(files, relPath)) {
+      } else if (Object.prototype.hasOwnProperty.call(files, relPath)) {
         return files[relPath];
       }
       if (rootDir === undefined)
         fail('FileDigestMismatch', `missing content for "${relPath}"`);
     }
-    const info = hashFile(rootDir, relPath);
-    return info;
+    return hashFile(rootDir, relPath);
   }
 
   function checkEntry(entry, label) {
-    const resolved = lookupBytes(entry.path);
+    let resolved;
+    try {
+      resolved = lookupBytes(entry.path);
+    } catch (err) {
+      if (err instanceof ProvenanceError) throw err;
+      fail('FileDigestMismatch', `invalid content binding for ${label} "${entry.path}"`);
+    }
     let actualSha, actualBytes;
-    if (resolved && typeof resolved === 'object' && typeof resolved.sha256 === 'string' && typeof resolved.bytes === 'number') {
-      actualSha = resolved.sha256;
-      actualBytes = resolved.bytes;
-    } else if (types.isUint8Array(resolved) && !types.isSharedArrayBuffer(resolved.buffer)) {
+    // Always hash raw byte buffers directly; never trust attached properties on Buffers/Uint8Arrays.
+    if (types.isUint8Array(resolved)) {
+      if (types.isSharedArrayBuffer(resolved.buffer))
+        fail('FileDigestMismatch', `SharedArrayBuffer binding is not allowed for ${label} "${entry.path}"`);
       actualSha = sha256Hex(resolved);
       actualBytes = resolved.byteLength;
     } else if (typeof resolved === 'string') {
       const buf = Buffer.from(resolved, 'utf8');
       actualSha = sha256Hex(buf);
       actualBytes = buf.byteLength;
+    } else if (resolved !== null && typeof resolved === 'object' && !Array.isArray(resolved) &&
+               !ArrayBuffer.isView(resolved) && !(resolved instanceof ArrayBuffer)) {
+      let shaVal, bytesVal;
+      try {
+        shaVal = resolved.sha256;
+        bytesVal = resolved.bytes;
+      } catch {
+        fail('FileDigestMismatch', `invalid content binding for ${label} "${entry.path}"`);
+      }
+      if (typeof shaVal !== 'string' || !HEX64_RE.test(shaVal) ||
+          !Number.isSafeInteger(bytesVal) || bytesVal < 0)
+        fail('FileDigestMismatch', `malformed digest binding for ${label} "${entry.path}"`);
+      actualSha = shaVal;
+      actualBytes = bytesVal;
     } else {
       fail('FileDigestMismatch', `invalid content binding for ${label} "${entry.path}"`);
     }
@@ -571,7 +655,10 @@ function verifyFileBindings(ledger, options) {
 function verifyLedger(rawInput, options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options))
     fail('InvalidSchema', 'options must be an object');
-  const { value: parsed, text } = parseStrictJson(rawInput, { maxBytes: options.maxBytes });
+  const { value: parsed, text } = parseStrictJson(rawInput, {
+    maxBytes: options.maxBytes,
+    integersOnly: true,
+  });
 
   assertExactKeys(parsed, ['schema', 'sources', 'stages', 'artifacts', 'verification', 'ledgerSha256'], 'ledger');
   assertHex64(parsed.ledgerSha256, 'ledgerSha256');

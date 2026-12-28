@@ -12,6 +12,21 @@ const COFF_MAX_SECTIONS = 65279;
 const IMAGE_SCN_CNT_UNINITIALIZED_DATA = 0x00000080;
 const IMAGE_SCN_LNK_NRELOC_OVFL = 0x01000000;
 const COFF_MAX_AMD64_RELOC_TYPE = 0x0011;
+const IMAGE_REL_AMD64_ABSOLUTE = 0x0000;
+const IMAGE_REL_AMD64_ADDR64 = 0x0001;
+const IMAGE_REL_AMD64_SECTION = 0x000a;
+const IMAGE_REL_AMD64_SECREL7 = 0x000c;
+const IMAGE_REL_AMD64_SREL32 = 0x000e;
+const IMAGE_REL_AMD64_PAIR = 0x000f;
+const IMAGE_REL_AMD64_SSPAN32 = 0x0010;
+
+function coffAmd64RelocWidth(rType) {
+  if (rType === IMAGE_REL_AMD64_ABSOLUTE) return 0;
+  if (rType === IMAGE_REL_AMD64_ADDR64) return 8;
+  if (rType === IMAGE_REL_AMD64_SECTION) return 2;
+  if (rType === IMAGE_REL_AMD64_SECREL7) return 1;
+  return 4;
+}
 
 // Mach-O arm64 constants (<mach-o/loader.h>, <mach-o/nlist.h>, <mach-o/arm64/reloc.h>).
 const MH_MAGIC_64 = 0xfeedfacf;
@@ -19,16 +34,29 @@ const CPU_TYPE_ARM64 = 0x0100000c;
 const MH_OBJECT = 0x00000001;
 const MACH_HEADER_64_SIZE = 32;
 const LC_SYMTAB = 0x00000002;
+const LC_DYSYMTAB = 0x0000000b;
 const LC_SEGMENT_64 = 0x00000019;
 const LC_SEGMENT_64_HEADER_SIZE = 72;
 const MACH_SECTION_64_SIZE = 80;
 const LC_SYMTAB_SIZE = 24;
+const LC_DYSYMTAB_SIZE = 80;
 const NLIST_64_SIZE = 16;
 const MACH_RELOC_SIZE = 8;
 const S_ZEROFILL = 0x01;
 const S_GB_ZEROFILL = 0x0c;
 const S_THREAD_LOCAL_ZEROFILL = 0x12;
+const ARM64_RELOC_UNSIGNED = 0;
+const ARM64_RELOC_SUBTRACTOR = 1;
+const ARM64_RELOC_BRANCH26 = 2;
+const ARM64_RELOC_PAGE21 = 3;
+const ARM64_RELOC_PAGEOFF12 = 4;
 const ARM64_RELOC_ADDEND = 10;
+const ARM64_RELOC_AUTHENTICATED_POINTER = 11;
+const ARM64_ADDEND_TARGETS = new Set([
+  ARM64_RELOC_BRANCH26,
+  ARM64_RELOC_PAGE21,
+  ARM64_RELOC_PAGEOFF12,
+]);
 const N_STAB = 0xe0;
 const N_TYPE = 0x0e;
 const N_SECT = 0x0e;
@@ -230,14 +258,16 @@ function validateCoffX64(input) {
         fail(format, 'SectionOutOfBounds', `section ${i} (${name}) raw offset ${pointerToRawData} precedes section table end ${sectionTableEnd}`);
       if (pointerToRawData + sizeOfRawData > buf.byteLength)
         fail(format, 'SectionOutOfBounds', `section ${i} (${name}) raw range [${pointerToRawData}, ${pointerToRawData + sizeOfRawData}) exceeds file size ${buf.byteLength}`);
-      if (sizeOfRawData > 0 && (pointerToRawData % 4) !== 0)
-        fail(format, 'InvalidAlignment', `section ${i} (${name}) PointerToRawData=${pointerToRawData} is not 4-byte aligned`);
       if (sizeOfRawData > 0)
         regions.push({ start: pointerToRawData, end: pointerToRawData + sizeOfRawData, label: `section[${i}]:${name}` });
     }
 
     if (numberOfLinenumbers > 0 && pointerToLinenumbers === 0)
       fail(format, 'InvalidSectionHeader', `section ${i} (${name}) has line numbers without pointer`);
+
+    const hasRelocOvfl = (secChars & IMAGE_SCN_LNK_NRELOC_OVFL) !== 0;
+    if (hasRelocOvfl && numberOfRelocations !== 0xffff)
+      fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) sets IMAGE_SCN_LNK_NRELOC_OVFL with NumberOfRelocations=${numberOfRelocations} != 0xffff`);
 
     let relocCount = numberOfRelocations;
     let firstRelocIdx = 0;
@@ -247,12 +277,14 @@ function validateCoffX64(input) {
     } else {
       if (pointerToRelocations === 0 || pointerToRelocations < sectionTableEnd)
         fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) invalid PointerToRelocations=${pointerToRelocations}`);
-      if ((secChars & IMAGE_SCN_LNK_NRELOC_OVFL) !== 0 && numberOfRelocations === 0xffff) {
+      if (hasRelocOvfl) {
         if (pointerToRelocations + COFF_RELOC_SIZE > buf.byteLength)
           fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) truncated extended relocation header`);
         relocCount = buf.readUInt32LE(pointerToRelocations);
-        if (relocCount < 1)
-          fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) invalid extended relocation count ${relocCount}`);
+        const ovflSymIdx = buf.readUInt32LE(pointerToRelocations + 4);
+        const ovflType = buf.readUInt16LE(pointerToRelocations + 8);
+        if (relocCount < 0x10000 || ovflSymIdx !== 0 || ovflType !== IMAGE_REL_AMD64_ABSOLUTE)
+          fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) invalid extended relocation header (count=${relocCount}, sym=${ovflSymIdx}, type=0x${ovflType.toString(16)})`);
         firstRelocIdx = 1;
       }
       const relocBytes = relocCount * COFF_RELOC_SIZE;
@@ -261,6 +293,7 @@ function validateCoffX64(input) {
         fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) relocations end at ${relocEnd}, file size is ${buf.byteLength}`);
       regions.push({ start: pointerToRelocations, end: relocEnd, label: `relocs[${i}]:${name}` });
 
+      let prevRelocType = -1;
       for (let r = firstRelocIdx; r < relocCount; r++) {
         const rOff = pointerToRelocations + r * COFF_RELOC_SIZE;
         const rAddr = buf.readUInt32LE(rOff);
@@ -270,8 +303,14 @@ function validateCoffX64(input) {
           fail(format, 'InvalidRelocationSymbol', `section ${i} (${name}) reloc ${r} targets invalid symbol index ${rSymIdx}`);
         if (rType > COFF_MAX_AMD64_RELOC_TYPE)
           fail(format, 'InvalidRelocationType', `section ${i} (${name}) reloc ${r} has invalid AMD64 type 0x${rType.toString(16)}`);
-        if (rType !== 0 && sizeOfRawData > 0 && rAddr >= sizeOfRawData)
-          fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) reloc ${r} offset ${rAddr} >= SizeOfRawData ${sizeOfRawData}`);
+        if (rType === IMAGE_REL_AMD64_PAIR &&
+            prevRelocType !== IMAGE_REL_AMD64_SREL32 &&
+            prevRelocType !== IMAGE_REL_AMD64_SSPAN32)
+          fail(format, 'InvalidRelocationType', `section ${i} (${name}) reloc ${r} orphaned IMAGE_REL_AMD64_PAIR`);
+        const relocWidth = coffAmd64RelocWidth(rType);
+        if (relocWidth > 0 && (pointerToRawData === 0 || rAddr + relocWidth > sizeOfRawData))
+          fail(format, 'RelocationOutOfBounds', `section ${i} (${name}) reloc ${r} range [${rAddr}, ${rAddr + relocWidth}) exceeds SizeOfRawData ${sizeOfRawData}`);
+        prevRelocType = rType;
       }
       totalRelocations += relocCount - firstRelocIdx;
     }
@@ -337,6 +376,7 @@ function validateMachoArm64(input) {
   const sections = [];
   const pendingRelocs = [];
   let symtab = null;
+  let dysymtab = null;
 
   let pos = MACH_HEADER_64_SIZE;
   let sumCmdSize = 0;
@@ -412,6 +452,8 @@ function validateMachoArm64(input) {
         }
 
         if (nreloc > 0) {
+          if (isZerofill)
+            fail(format, 'RelocationOutOfBounds', `zerofill section ${sSegname},${sectname} cannot carry relocations`);
           const relBytes = nreloc * MACH_RELOC_SIZE;
           if (reloff < cmdsEnd || reloff + relBytes > buf.byteLength)
             fail(format, 'RelocationOutOfBounds', `section ${sSegname},${sectname} relocations out of bounds`);
@@ -463,6 +505,25 @@ function validateMachoArm64(input) {
         regions.push({ start: stroff, end: stroff + strsize, label: 'strtab' });
       }
       symtab = { symoff, nsyms, stroff, strsize, symbols: [] };
+    } else if (cmd === LC_DYSYMTAB) {
+      if (dysymtab !== null)
+        fail(format, 'DuplicateLoadCommand', 'multiple LC_DYSYMTAB commands in one object');
+      if (cmdsize !== LC_DYSYMTAB_SIZE)
+        fail(format, 'InvalidLoadCommandSize', `LC_DYSYMTAB cmdsize ${cmdsize} != ${LC_DYSYMTAB_SIZE}`);
+      dysymtab = {
+        ilocalsym: buf.readUInt32LE(pos + 8),
+        nlocalsym: buf.readUInt32LE(pos + 12),
+        iextdefsym: buf.readUInt32LE(pos + 16),
+        nextdefsym: buf.readUInt32LE(pos + 20),
+        iundefsym: buf.readUInt32LE(pos + 24),
+        nundefsym: buf.readUInt32LE(pos + 28),
+        indirectsymoff: buf.readUInt32LE(pos + 56),
+        nindirectsyms: buf.readUInt32LE(pos + 60),
+        extreloff: buf.readUInt32LE(pos + 64),
+        nextrel: buf.readUInt32LE(pos + 68),
+        locreloff: buf.readUInt32LE(pos + 72),
+        nlocrel: buf.readUInt32LE(pos + 76),
+      };
     }
 
     pos += cmdsize;
@@ -471,6 +532,30 @@ function validateMachoArm64(input) {
 
   if (sumCmdSize !== sizeofcmds)
     fail(format, 'SizeOfCmdsMismatch', `sum of cmdsize (${sumCmdSize}) != header sizeofcmds (${sizeofcmds})`);
+
+  if (dysymtab !== null) {
+    if (symtab === null)
+      fail(format, 'MissingSymbolTable', 'LC_DYSYMTAB requires LC_SYMTAB');
+    if ((dysymtab.nlocalsym > 0 && dysymtab.ilocalsym + dysymtab.nlocalsym > symtab.nsyms) ||
+        (dysymtab.nextdefsym > 0 && dysymtab.iextdefsym + dysymtab.nextdefsym > symtab.nsyms) ||
+        (dysymtab.nundefsym > 0 && dysymtab.iundefsym + dysymtab.nundefsym > symtab.nsyms))
+      fail(format, 'TruncatedSymbolTable', 'LC_DYSYMTAB symbol range exceeds LC_SYMTAB nsyms');
+    if (dysymtab.nindirectsyms > 0) {
+      const end = dysymtab.indirectsymoff + dysymtab.nindirectsyms * 4;
+      if (dysymtab.indirectsymoff < cmdsEnd || end > buf.byteLength)
+        fail(format, 'TruncatedSymbolTable', 'LC_DYSYMTAB indirect symbol table out of bounds');
+    }
+    if (dysymtab.nextrel > 0) {
+      const end = dysymtab.extreloff + dysymtab.nextrel * MACH_RELOC_SIZE;
+      if (dysymtab.extreloff < cmdsEnd || end > buf.byteLength)
+        fail(format, 'RelocationOutOfBounds', 'LC_DYSYMTAB external relocations out of bounds');
+    }
+    if (dysymtab.nlocrel > 0) {
+      const end = dysymtab.locreloff + dysymtab.nlocrel * MACH_RELOC_SIZE;
+      if (dysymtab.locreloff < cmdsEnd || end > buf.byteLength)
+        fail(format, 'RelocationOutOfBounds', 'LC_DYSYMTAB local relocations out of bounds');
+    }
+  }
 
   // Validate symbol table entries against section count and string table.
   if (symtab !== null && symtab.nsyms > 0) {
@@ -496,23 +581,54 @@ function validateMachoArm64(input) {
     }
   }
 
-  // Validate section relocation symbol/section references.
+  // Validate section relocation widths, types, pairing, and symbol/section references.
   for (const rel of pendingRelocs) {
     for (let r = 0; r < rel.nreloc; r++) {
       const rOff = rel.reloff + r * MACH_RELOC_SIZE;
       const rAddr = buf.readInt32LE(rOff);
       const word = buf.readUInt32LE(rOff + 4);
       const rSymNum = word & 0x00ffffff;
+      const rPcrel = (word >>> 24) & 1;
+      const rLength = (word >>> 25) & 0x03;
       const rExtern = (word >>> 27) & 1;
       const rType = (word >>> 28) & 0x0f;
+      const relocWidth = 1 << rLength;
 
-      if (rAddr < 0 || BigInt(rAddr) >= rel.size)
-        fail(format, 'RelocationOutOfBounds', `${rel.label} reloc ${r} r_address=${rAddr} outside section size ${rel.size}`);
+      if (rType > ARM64_RELOC_AUTHENTICATED_POINTER)
+        fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} has reserved ARM64 type ${rType}`);
+      if (rAddr < 0 || BigInt(rAddr) + BigInt(relocWidth) > rel.size)
+        fail(format, 'RelocationOutOfBounds', `${rel.label} reloc ${r} range [${rAddr}, ${BigInt(rAddr) + BigInt(relocWidth)}) outside section size ${rel.size}`);
+
+      if (rType === ARM64_RELOC_ADDEND) {
+        if (rExtern !== 0 || rPcrel !== 0 || rLength !== 2)
+          fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} malformed ARM64_RELOC_ADDEND`);
+        if (r + 1 >= rel.nreloc)
+          fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} orphaned ARM64_RELOC_ADDEND at end of table`);
+        const nextOff = rel.reloff + (r + 1) * MACH_RELOC_SIZE;
+        const nextAddr = buf.readInt32LE(nextOff);
+        const nextWord = buf.readUInt32LE(nextOff + 4);
+        const nextType = (nextWord >>> 28) & 0x0f;
+        if (nextAddr !== rAddr || !ARM64_ADDEND_TARGETS.has(nextType))
+          fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} orphaned ARM64_RELOC_ADDEND not paired with BRANCH26/PAGE21/PAGEOFF12`);
+      } else if (rType === ARM64_RELOC_SUBTRACTOR) {
+        if (r + 1 >= rel.nreloc)
+          fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} orphaned ARM64_RELOC_SUBTRACTOR at end of table`);
+        const nextOff = rel.reloff + (r + 1) * MACH_RELOC_SIZE;
+        const nextAddr = buf.readInt32LE(nextOff);
+        const nextWord = buf.readUInt32LE(nextOff + 4);
+        const nextLength = (nextWord >>> 25) & 0x03;
+        const nextType = (nextWord >>> 28) & 0x0f;
+        if (nextAddr !== rAddr || nextLength !== rLength || nextType !== ARM64_RELOC_UNSIGNED)
+          fail(format, 'InvalidRelocationType', `${rel.label} reloc ${r} orphaned ARM64_RELOC_SUBTRACTOR not paired with ARM64_RELOC_UNSIGNED`);
+      }
+
       if (rExtern === 1) {
-        if (!symtab || rSymNum >= symtab.nsyms)
+        if (!symtab)
+          fail(format, 'MissingSymbolTable', `${rel.label} reloc ${r} requires LC_SYMTAB`);
+        if (rSymNum >= symtab.nsyms)
           fail(format, 'InvalidRelocationSymbol', `${rel.label} reloc ${r} targets invalid symbol ${rSymNum}`);
       } else if (rType !== ARM64_RELOC_ADDEND) {
-        if (rSymNum > sections.length)
+        if (rSymNum === 0 || rSymNum > sections.length)
           fail(format, 'InvalidRelocationSymbol', `${rel.label} reloc ${r} targets invalid section ${rSymNum}`);
       }
     }
@@ -564,6 +680,7 @@ module.exports = {
   MH_OBJECT,
   LC_SEGMENT_64,
   LC_SYMTAB,
+  LC_DYSYMTAB,
   PrelinkValidationError,
   validateCoffX64,
   validateMachoArm64,
