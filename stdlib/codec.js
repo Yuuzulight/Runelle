@@ -27,14 +27,6 @@ for (let i = 0; i < 256; i++) {
   CRC32_TABLE[i] = c >>> 0;
 }
 
-function asBytes(input, name = 'input') {
-  if (Buffer.isBuffer(input)) return input;
-  if (input instanceof Uint8Array) {
-    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new StdlibFault('CodecType', `${name} must be a Buffer or Uint8Array`);
-}
-
 function resolveCodecLimits(options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
     throw new StdlibFault('CodecOption', 'options must be a plain object');
@@ -52,28 +44,48 @@ function resolveCodecLimits(options = {}) {
   return merged;
 }
 
+// Snapshot caller bytes into a freshly allocated owned Buffer AFTER checking maxInputBytes,
+// so shared/resizable backing buffers cannot mutate or shrink between validation and decoding.
+function snapshotBytes(input, maxInputBytes, name = 'input') {
+  if (!(input instanceof Uint8Array)) {
+    throw new StdlibFault('CodecType', `${name} must be a Buffer or Uint8Array`);
+  }
+  const len = input.byteLength;
+  if (len > maxInputBytes) {
+    throw new StdlibFault('CodecInputLimit', `${name} exceeds maxInputBytes (${maxInputBytes})`, {
+      limit: maxInputBytes,
+      actual: len,
+    });
+  }
+  const owned = Buffer.alloc(len);
+  if (len > 0) {
+    owned.set(new Uint8Array(input.buffer, input.byteOffset, len));
+  }
+  return owned;
+}
+
 // --- Offline Deterministic Checksums ---
 
-function sha256Bytes(input) {
-  const buf = asBytes(input);
+function sha256Bytes(input, options = {}) {
+  const opts = resolveCodecLimits(options);
+  const buf = snapshotBytes(input, opts.maxInputBytes);
   return crypto.createHash('sha256').update(buf).digest();
 }
 
-function sha256Hex(input) {
-  return sha256Bytes(input).toString('hex');
+function sha256Hex(input, options = {}) {
+  return sha256Bytes(input, options).toString('hex');
 }
 
-function verifySha256(input, expectedHex) {
+function verifySha256(input, expectedHex, options = {}) {
   if (typeof expectedHex !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHex)) {
     throw new StdlibFault('CodecDigestFormat', 'expected SHA-256 must be 64 lowercase hex characters');
   }
-  const actual = sha256Bytes(input);
+  const actual = sha256Bytes(input, options);
   const expected = Buffer.from(expectedHex, 'hex');
   return crypto.timingSafeEqual(actual, expected);
 }
 
-function crc32(input) {
-  const buf = asBytes(input);
+function crc32Raw(buf) {
   let crc = 0xFFFFFFFF;
   for (let i = 0; i < buf.length; i++) {
     crc = CRC32_TABLE[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);
@@ -81,22 +93,28 @@ function crc32(input) {
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
-function crc32Hex(input) {
-  return crc32(input).toString(16).padStart(8, '0');
+function crc32(input, options = {}) {
+  const opts = resolveCodecLimits(options);
+  const buf = snapshotBytes(input, opts.maxInputBytes);
+  return crc32Raw(buf);
 }
 
-function verifyCrc32(input, expected) {
+function crc32Hex(input, options = {}) {
+  return crc32(input, options).toString(16).padStart(8, '0');
+}
+
+function verifyCrc32(input, expected, options = {}) {
   if (typeof expected === 'number') {
     if (!Number.isInteger(expected) || expected < 0 || expected > 0xFFFFFFFF) {
       throw new StdlibFault('CodecDigestFormat', 'expected CRC32 must be uint32 or 8-char lowercase hex');
     }
-    return crc32(input) === (expected >>> 0);
+    return crc32(input, options) === (expected >>> 0);
   }
   if (typeof expected === 'string') {
     if (!/^[0-9a-f]{8}$/.test(expected)) {
       throw new StdlibFault('CodecDigestFormat', 'expected CRC32 hex must be 8 lowercase hex characters');
     }
-    return crc32Hex(input) === expected;
+    return crc32Hex(input, options) === expected;
   }
   throw new StdlibFault('CodecDigestFormat', 'expected CRC32 must be uint32 or 8-char lowercase hex');
 }
@@ -106,56 +124,60 @@ function verifyCrc32(input, expected) {
 //   0x00..0x7F => literal run of (h + 1) bytes (1..128 bytes follow)
 //   0x80..0xFF => repeat run of (h - 0x80 + 2) copies (2..129 copies of next 1 byte)
 
-function encodeRle(input, options = {}) {
-  const opts = resolveCodecLimits(options);
-  const src = asBytes(input);
-  if (src.length > opts.maxInputBytes) {
-    throw new StdlibFault('CodecInputLimit', `input exceeds maxInputBytes (${opts.maxInputBytes})`, {
-      limit: opts.maxInputBytes,
-      actual: src.length,
-    });
-  }
+function encodeRleFromOwned(src, opts) {
   if (src.length === 0) return Buffer.alloc(0);
+
+  // Cap repeat-packet length so encoded output stays within opts.maxExpansionRatio
+  // (a 2-byte repeat packet expanding to maxRun bytes has ratio maxRun / 2 <= maxExpansionRatio).
+  const maxRunByRatio = Math.floor(opts.maxExpansionRatio * 2);
+  const maxRun = Math.min(129, Math.max(0, maxRunByRatio));
+  const useRepeat = maxRun >= 3;
 
   const out = [];
   let i = 0;
   while (i < src.length) {
-    // Measure run of identical bytes starting at i (max 129).
     let run = 1;
-    while (i + run < src.length && run < 129 && src[i + run] === src[i]) {
-      run++;
+    if (useRepeat) {
+      while (i + run < src.length && run < maxRun && src[i + run] === src[i]) {
+        run++;
+      }
     }
-    if (run >= 3) {
+    if (useRepeat && run >= 3) {
+      if (out.length + 2 > opts.maxOutputBytes) {
+        throw new StdlibFault('CodecOutputLimit', `encoded output exceeds maxOutputBytes (${opts.maxOutputBytes})`);
+      }
       out.push(0x80 | (run - 2), src[i]);
       i += run;
     } else {
       const litStart = i;
-      while (i < src.length && (i - litStart) < 128) {
-        if (i + 2 < src.length && src[i] === src[i + 1] && src[i] === src[i + 2]) {
+      const maxLit = Math.min(128, opts.maxOutputBytes - out.length - 1);
+      if (maxLit <= 0) {
+        throw new StdlibFault('CodecOutputLimit', `encoded output exceeds maxOutputBytes (${opts.maxOutputBytes})`);
+      }
+      while (i < src.length && (i - litStart) < maxLit) {
+        if (useRepeat && i + 2 < src.length && src[i] === src[i + 1] && src[i] === src[i + 2]) {
           break;
         }
         i++;
       }
       const litLen = i - litStart;
+      if (out.length + 1 + litLen > opts.maxOutputBytes) {
+        throw new StdlibFault('CodecOutputLimit', `encoded output exceeds maxOutputBytes (${opts.maxOutputBytes})`);
+      }
       out.push(litLen - 1);
       for (let j = litStart; j < i; j++) out.push(src[j]);
-    }
-    if (out.length > opts.maxOutputBytes) {
-      throw new StdlibFault('CodecOutputLimit', `encoded output exceeds maxOutputBytes (${opts.maxOutputBytes})`);
     }
   }
   return Buffer.from(out);
 }
 
-function decodeRle(input, options = {}) {
+function encodeRle(input, options = {}) {
   const opts = resolveCodecLimits(options);
-  const src = asBytes(input);
-  if (src.length > opts.maxInputBytes) {
-    throw new StdlibFault('CodecInputLimit', `input exceeds maxInputBytes (${opts.maxInputBytes})`, {
-      limit: opts.maxInputBytes,
-      actual: src.length,
-    });
-  }
+  const src = snapshotBytes(input, opts.maxInputBytes);
+  return encodeRleFromOwned(src, opts);
+}
+
+function decodeRleFromOwned(src, opts) {
   if (src.length === 0) return Buffer.alloc(0);
 
   const maxAllowedByRatio = Math.floor(Math.max(src.length, 1) * opts.maxExpansionRatio);
@@ -196,8 +218,8 @@ function decodeRle(input, options = {}) {
     }
   }
 
-  // Second pass: allocate exact verified buffer and materialize bytes.
-  const out = Buffer.allocUnsafe(totalOut);
+  // Second pass: allocate zero-initialized exact buffer and materialize from owned snapshot.
+  const out = Buffer.alloc(totalOut);
   pos = 0;
   let dst = 0;
   while (pos < src.length) {
@@ -214,10 +236,16 @@ function decodeRle(input, options = {}) {
       dst += count;
     }
   }
-  if (dst > hardCap) {
-    throw new StdlibFault('CodecOutputLimit', 'decoded length exceeded cap');
+  if (dst !== totalOut || dst > hardCap) {
+    throw new StdlibFault('CodecLengthMismatch', 'decoded length mismatch');
   }
   return out;
+}
+
+function decodeRle(input, options = {}) {
+  const opts = resolveCodecLimits(options);
+  const src = snapshotBytes(input, opts.maxInputBytes);
+  return decodeRleFromOwned(src, opts);
 }
 
 // --- Bounded Framed Byte-Codec ---
@@ -245,45 +273,79 @@ function encodeFrame(input, options = {}) {
     throw new StdlibFault('CodecOption', `unsupported checksum mode: ${checksumOpt}`);
   }
 
-  const src = asBytes(input);
-  if (src.length > opts.maxInputBytes) {
-    throw new StdlibFault('CodecInputLimit', `input exceeds maxInputBytes (${opts.maxInputBytes})`);
+  const flags = checksumOpt === 'sha256' ? CHECKSUM_SHA256 : CHECKSUM_CRC32;
+  const trailerLen = flags === CHECKSUM_SHA256 ? 32 : 4;
+  const maxPayloadBytes = opts.maxOutputBytes - FRAME_HEADER_BYTES - trailerLen;
+  if (maxPayloadBytes < 0) {
+    throw new StdlibFault('CodecOutputLimit', `maxOutputBytes (${opts.maxOutputBytes}) cannot fit frame overhead`);
   }
+
+  const src = snapshotBytes(input, opts.maxInputBytes);
 
   let modeByte = MODE_RAW;
   let payload = src;
-  if (modeOpt === 'rle' || modeOpt === 'auto') {
-    const rle = encodeRle(src, {
-      maxInputBytes: opts.maxInputBytes,
-      maxOutputBytes: Math.max(opts.maxOutputBytes, src.length + Math.ceil(src.length / 128) + 2),
-      maxExpansionRatio: opts.maxExpansionRatio,
+
+  if (modeOpt === 'raw') {
+    if (src.length > maxPayloadBytes) {
+      throw new StdlibFault('CodecOutputLimit', `raw frame exceeds maxOutputBytes (${opts.maxOutputBytes})`);
+    }
+  } else if (modeOpt === 'rle') {
+    const rle = encodeRleFromOwned(src, {
+      ...opts,
+      maxOutputBytes: maxPayloadBytes,
     });
-    if (modeOpt === 'rle' || rle.length < src.length) {
+    modeByte = MODE_RLE;
+    payload = rle;
+  } else {
+    // modeOpt === 'auto': enforce caller's maxPayloadBytes incrementally;
+    // only pick RLE if it is strictly smaller than raw and fits within maxPayloadBytes.
+    const rleBudget = src.length <= maxPayloadBytes
+      ? Math.max(0, src.length - 1)
+      : maxPayloadBytes;
+    let rle = null;
+    try {
+      rle = encodeRleFromOwned(src, {
+        ...opts,
+        maxOutputBytes: rleBudget,
+      });
+    } catch (err) {
+      if (!(err instanceof StdlibFault && err.code === 'CodecOutputLimit')) throw err;
+      if (src.length > maxPayloadBytes) throw err;
+    }
+    if (rle !== null && rle.length < src.length &&
+        src.length <= Math.floor(Math.max(rle.length, 1) * opts.maxExpansionRatio)) {
       modeByte = MODE_RLE;
       payload = rle;
+    } else if (src.length > maxPayloadBytes) {
+      throw new StdlibFault('CodecOutputLimit', `frame exceeds maxOutputBytes (${opts.maxOutputBytes})`);
     }
   }
 
-  const flags = checksumOpt === 'sha256' ? CHECKSUM_SHA256 : CHECKSUM_CRC32;
-  const trailer = flags === CHECKSUM_SHA256 ? sha256Bytes(src) : (() => {
-    const b = Buffer.allocUnsafe(4);
-    b.writeUInt32BE(crc32(src), 0);
-    return b;
-  })();
+  if (src.length > Math.floor(Math.max(payload.length, 1) * opts.maxExpansionRatio)) {
+    throw new StdlibFault('CodecBomb', `encoded frame exceeds maxExpansionRatio (${opts.maxExpansionRatio})`);
+  }
+
+  const trailer = flags === CHECKSUM_SHA256
+    ? crypto.createHash('sha256').update(src).digest()
+    : (() => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(crc32Raw(src), 0);
+      return b;
+    })();
 
   const totalLen = FRAME_HEADER_BYTES + payload.length + trailer.length;
   if (totalLen > opts.maxOutputBytes) {
     throw new StdlibFault('CodecOutputLimit', `frame exceeds maxOutputBytes (${opts.maxOutputBytes})`);
   }
 
-  const frame = Buffer.allocUnsafe(totalLen);
+  const frame = Buffer.alloc(totalLen);
   FRAME_MAGIC.copy(frame, 0);
   frame[4] = FRAME_VERSION;
   frame[5] = modeByte;
   frame.writeUInt16BE(flags, 6);
   frame.writeUInt32BE(src.length >>> 0, 8);
   frame.writeUInt32BE(payload.length >>> 0, 12);
-  frame.writeUInt32BE(crc32(frame.subarray(0, 16)), 16);
+  frame.writeUInt32BE(crc32Raw(frame.subarray(0, 16)), 16);
   payload.copy(frame, FRAME_HEADER_BYTES);
   trailer.copy(frame, FRAME_HEADER_BYTES + payload.length);
   return frame;
@@ -291,10 +353,7 @@ function encodeFrame(input, options = {}) {
 
 function decodeFrame(input, options = {}) {
   const opts = resolveCodecLimits(options);
-  const frame = asBytes(input);
-  if (frame.length > opts.maxInputBytes) {
-    throw new StdlibFault('CodecInputLimit', `frame exceeds maxInputBytes (${opts.maxInputBytes})`);
-  }
+  const frame = snapshotBytes(input, opts.maxInputBytes, 'frame');
   if (frame.length < FRAME_HEADER_BYTES + 4) {
     throw new StdlibFault('CodecTruncated', 'frame shorter than minimum header + trailer');
   }
@@ -313,7 +372,7 @@ function decodeFrame(input, options = {}) {
     throw new StdlibFault('CodecFormat', `unsupported frame flags: ${flags}`);
   }
   const declaredHeaderCrc = frame.readUInt32BE(16);
-  const actualHeaderCrc = crc32(frame.subarray(0, 16));
+  const actualHeaderCrc = crc32Raw(frame.subarray(0, 16));
   if (declaredHeaderCrc !== actualHeaderCrc) {
     throw new StdlibFault('CodecChecksum', 'frame header CRC32 mismatch');
   }
@@ -356,20 +415,20 @@ function decodeFrame(input, options = {}) {
     }
     output = Buffer.from(payload);
   } else {
-    output = decodeRle(payload, opts);
+    output = decodeRleFromOwned(payload, opts);
     if (output.length !== uncompressedLen) {
       throw new StdlibFault('CodecLengthMismatch', 'decoded RLE length does not match declared length');
     }
   }
 
   if (flags === CHECKSUM_SHA256) {
-    const actualDigest = sha256Bytes(output);
+    const actualDigest = crypto.createHash('sha256').update(output).digest();
     if (!crypto.timingSafeEqual(actualDigest, trailer)) {
       throw new StdlibFault('CodecChecksum', 'frame SHA-256 digest mismatch');
     }
   } else {
     const expectedCrc = trailer.readUInt32BE(0);
-    if (crc32(output) !== expectedCrc) {
+    if (crc32Raw(output) !== expectedCrc) {
       throw new StdlibFault('CodecChecksum', 'frame CRC32 mismatch');
     }
   }

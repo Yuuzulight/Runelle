@@ -16,6 +16,10 @@ export fn abs(x:Int)->Int {
   return if lt(x, 0) { sub(0, x) } else { x }
 }
 
+fn negAbs(x:Int)->Int {
+  return if lt(x, 0) { x } else { sub(0, x) }
+}
+
 export fn clamp(x:Int, low:Int, high:Int)->Int {
   return if lt(high, low) { div(1, 0) } else {
     if lt(x, low) { low } else {
@@ -25,7 +29,7 @@ export fn clamp(x:Int, low:Int, high:Int)->Int {
 }
 
 export fn rem(a:Int, b:Int)->Int {
-  return sub(a, mul(div(a, b), b))
+  return if eq(b, -1) { 0 } else { sub(a, mul(div(a, b), b)) }
 }
 
 fn gcdStep(s:Pair, i:Int)->Pair {
@@ -33,7 +37,7 @@ fn gcdStep(s:Pair, i:Int)->Pair {
 }
 
 export fn gcd(a:Int, b:Int)->Int {
-  return repeat(48, Pair(abs(a), abs(b)), gcdStep).a
+  return sub(0, repeat(48, Pair(negAbs(a), negAbs(b)), gcdStep).a)
 }
 
 export fn lcm(a:Int, b:Int)->Int {

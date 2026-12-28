@@ -69,14 +69,17 @@ function decodeInput(input, maxBytes) {
     return input;
   }
   if (input instanceof Uint8Array) {
-    if (input.byteLength > maxBytes) {
-      throw new StdlibFault('JsonLimit', `input exceeds maxBytes (${maxBytes})`, { limit: maxBytes, actual: input.byteLength });
+    const len = input.byteLength;
+    if (len > maxBytes) {
+      throw new StdlibFault('JsonLimit', `input exceeds maxBytes (${maxBytes})`, { limit: maxBytes, actual: len });
     }
-    const buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-    if (!isUtf8(buf)) {
+    // Snapshot into an owned Buffer so caller mutations cannot race validation/decode.
+    const owned = Buffer.alloc(len);
+    owned.set(new Uint8Array(input.buffer, input.byteOffset, len));
+    if (!isUtf8(owned)) {
       throw new StdlibFault('JsonUtf8', 'input is not valid UTF-8');
     }
-    return buf.toString('utf8');
+    return owned.toString('utf8');
   }
   throw new StdlibFault('JsonType', 'input must be a UTF-8 string or Uint8Array');
 }
@@ -87,6 +90,7 @@ function isHexDigit(code) {
          (code >= 0x61 && code <= 0x66);
 }
 
+// Fully iterative RFC 8259 parser: zero JS call-stack recursion (no RangeError at deep nesting).
 function parseJson(input, options = {}) {
   const opts = resolveOptions(options);
   const text = decodeInput(input, opts.maxBytes);
@@ -260,7 +264,6 @@ function parseJson(input, options = {}) {
         fail('JsonNumberRange', `number is not a safe integer: ${raw}`);
       }
     } else if (!isFloat && raw.length >= 16) {
-      // Reject integer literals that lose precision in binary64.
       const bi = BigInt(raw);
       if (bi < BigInt(Number.MIN_SAFE_INTEGER) || bi > BigInt(Number.MAX_SAFE_INTEGER)) {
         fail('JsonNumberRange', `integer exceeds safe IEEE-754 range: ${raw}`);
@@ -273,224 +276,407 @@ function parseJson(input, options = {}) {
     return normalized;
   }
 
-  function parseArray(depth) {
-    if (depth > opts.maxDepth) fail('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
-    pos++; // '['
-    skipWs();
-    const arr = [];
-    if (pos < len && text.charCodeAt(pos) === 0x5D) {
-      pos++;
-      return arr;
-    }
-    for (;;) {
-      if (arr.length >= opts.maxArrayLength) {
-        fail('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
-      }
-      arr.push(parseValue(depth + 1));
-      skipWs();
-      if (pos >= len) fail('JsonSyntax', 'unterminated array');
-      const sep = text.charCodeAt(pos);
-      if (sep === 0x5D) {
-        pos++;
-        return arr;
-      }
-      if (sep !== 0x2C) fail('JsonSyntax', 'expected comma or closing bracket');
-      pos++;
-      skipWs();
-    }
-  }
+  // Iterative state machine:
+  // mode === 'value': expect any JSON value
+  // mode === 'afterValue': we have a completed value to attach to top container (or root)
+  // mode === 'objectKey': inside object after ',' expecting key string
+  const stack = [];
+  let mode = 'value';
+  let currentValue;
+  let hasRoot = false;
 
-  function parseObject(depth) {
-    if (depth > opts.maxDepth) fail('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
-    pos++; // '{'
-    skipWs();
-    const obj = Object.create(null);
-    const seen = new Set();
-    if (pos < len && text.charCodeAt(pos) === 0x7D) {
-      pos++;
-      return obj;
-    }
-    for (;;) {
+  for (;;) {
+    if (mode === 'value') {
       skipWs();
-      if (pos >= len || text.charCodeAt(pos) !== 0x22) fail('JsonSyntax', 'expected object key string');
+      if (pos >= len) fail('JsonSyntax', 'unexpected end of input');
+      countNode();
+      const c = text.charCodeAt(pos);
+      if (c === 0x5B) {
+        const nextDepth = stack.length + 1;
+        if (nextDepth > opts.maxDepth) {
+          fail('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
+        }
+        pos++;
+        skipWs();
+        if (pos < len && text.charCodeAt(pos) === 0x5D) {
+          pos++;
+          currentValue = [];
+          mode = 'afterValue';
+          continue;
+        }
+        stack.push({ kind: 'array', value: [] });
+        mode = 'value';
+        continue;
+      }
+      if (c === 0x7B) {
+        const nextDepth = stack.length + 1;
+        if (nextDepth > opts.maxDepth) {
+          fail('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
+        }
+        pos++;
+        skipWs();
+        if (pos < len && text.charCodeAt(pos) === 0x7D) {
+          pos++;
+          currentValue = Object.create(null);
+          mode = 'afterValue';
+          continue;
+        }
+        stack.push({ kind: 'object', value: Object.create(null), seen: new Set(), key: null });
+        mode = 'objectKey';
+        continue;
+      }
+      if (c === 0x22) {
+        currentValue = parseString();
+        mode = 'afterValue';
+        continue;
+      }
+      if (c === 0x2D || (c >= 0x30 && c <= 0x39)) {
+        currentValue = parseNumber();
+        mode = 'afterValue';
+        continue;
+      }
+      if (c === 0x74 && text.startsWith('true', pos)) {
+        pos += 4;
+        currentValue = true;
+        mode = 'afterValue';
+        continue;
+      }
+      if (c === 0x66 && text.startsWith('false', pos)) {
+        pos += 5;
+        currentValue = false;
+        mode = 'afterValue';
+        continue;
+      }
+      if (c === 0x6E && text.startsWith('null', pos)) {
+        pos += 4;
+        currentValue = null;
+        mode = 'afterValue';
+        continue;
+      }
+      fail('JsonSyntax', 'unexpected token');
+    }
+
+    if (mode === 'objectKey') {
+      skipWs();
+      if (pos >= len || text.charCodeAt(pos) !== 0x22) {
+        fail('JsonSyntax', 'expected object key string');
+      }
+      const frame = stack[stack.length - 1];
       const key = parseString();
-      if (seen.has(key)) {
+      if (frame.seen.has(key)) {
         throw new StdlibFault('JsonDuplicateKey', `duplicate object key: ${key}`, { key, offset: pos });
       }
-      seen.add(key);
+      frame.seen.add(key);
       totalKeys++;
       if (totalKeys > opts.maxKeys) {
         fail('JsonKeyLimit', `document exceeds maxKeys (${opts.maxKeys})`);
       }
       skipWs();
-      if (pos >= len || text.charCodeAt(pos) !== 0x3A) fail('JsonSyntax', 'expected colon after object key');
-      pos++;
-      const val = parseValue(depth + 1);
-      Object.defineProperty(obj, key, { value: val, enumerable: true, writable: true, configurable: true });
-      skipWs();
-      if (pos >= len) fail('JsonSyntax', 'unterminated object');
-      const sep = text.charCodeAt(pos);
-      if (sep === 0x7D) {
-        pos++;
-        return obj;
+      if (pos >= len || text.charCodeAt(pos) !== 0x3A) {
+        fail('JsonSyntax', 'expected colon after object key');
       }
-      if (sep !== 0x2C) fail('JsonSyntax', 'expected comma or closing brace');
       pos++;
+      frame.key = key;
+      mode = 'value';
+      continue;
     }
-  }
 
-  function parseValue(depth) {
+    // mode === 'afterValue'
+    if (stack.length === 0) {
+      hasRoot = true;
+      break;
+    }
+    const frame = stack[stack.length - 1];
+    if (frame.kind === 'array') {
+      if (frame.value.length >= opts.maxArrayLength) {
+        fail('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
+      }
+      frame.value.push(currentValue);
+      skipWs();
+      if (pos >= len) fail('JsonSyntax', 'unterminated array');
+      const sep = text.charCodeAt(pos);
+      if (sep === 0x5D) {
+        pos++;
+        stack.pop();
+        currentValue = frame.value;
+        mode = 'afterValue';
+        continue;
+      }
+      if (sep !== 0x2C) fail('JsonSyntax', 'expected comma or closing bracket');
+      pos++;
+      mode = 'value';
+      continue;
+    }
+    // object frame
+    Object.defineProperty(frame.value, frame.key, {
+      value: currentValue,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    frame.key = null;
     skipWs();
-    if (pos >= len) fail('JsonSyntax', 'unexpected end of input');
-    countNode();
-    const c = text.charCodeAt(pos);
-    if (c === 0x7B) return parseObject(depth);
-    if (c === 0x5B) return parseArray(depth);
-    if (c === 0x22) return parseString();
-    if (c === 0x2D || (c >= 0x30 && c <= 0x39)) return parseNumber();
-    if (c === 0x74 && text.startsWith('true', pos)) { pos += 4; return true; }
-    if (c === 0x66 && text.startsWith('false', pos)) { pos += 5; return false; }
-    if (c === 0x6E && text.startsWith('null', pos)) { pos += 4; return null; }
-    fail('JsonSyntax', 'unexpected token');
+    if (pos >= len) fail('JsonSyntax', 'unterminated object');
+    const sep = text.charCodeAt(pos);
+    if (sep === 0x7D) {
+      pos++;
+      stack.pop();
+      currentValue = frame.value;
+      mode = 'afterValue';
+      continue;
+    }
+    if (sep !== 0x2C) fail('JsonSyntax', 'expected comma or closing brace');
+    pos++;
+    mode = 'objectKey';
   }
 
-  const value = parseValue(1);
+  if (!hasRoot) fail('JsonSyntax', 'empty input');
   skipWs();
   if (pos !== len) fail('JsonSyntax', 'trailing characters after JSON value');
-  return value;
+  return currentValue;
 }
 
-function escapeJsonString(str, maxStringBytes) {
-  if (hasLoneSurrogate(str)) {
-    throw new StdlibFault('JsonUtf8', 'string contains lone UTF-16 surrogate');
+// Incrementally escape a string while enforcing BOTH maxStringBytes AND remaining maxBytes
+// BEFORE allocating an oversized escaped string.
+function escapeJsonStringBounded(str, maxStringBytes, remainingBytes) {
+  if (remainingBytes < 2) {
+    throw new StdlibFault('JsonLimit', 'serialized output exceeds maxBytes');
   }
-  const utf8Bytes = Buffer.byteLength(str, 'utf8');
-  if (utf8Bytes > maxStringBytes) {
-    throw new StdlibFault('JsonLimit', `string exceeds maxStringBytes (${maxStringBytes})`, { limit: maxStringBytes, actual: utf8Bytes });
+  if (str.length + 2 > remainingBytes && str.length > 0) {
+    // Even if every UTF-16 code unit were a 1-byte ASCII char (or surrogate pair = 2 units -> 4 UTF-8 bytes >= 2),
+    // encoded UTF-8 byte length is always >= str.length + 2.
+    throw new StdlibFault('JsonLimit', 'serialized output exceeds maxBytes');
   }
   let out = '"';
+  let rawUtf8 = 0;
+  let outBytes = 2; // opening + closing quotes
   for (let i = 0; i < str.length; i++) {
     const c = str.charCodeAt(i);
-    if (c === 0x22) out += '\\"';
-    else if (c === 0x5C) out += '\\\\';
-    else if (c === 0x08) out += '\\b';
-    else if (c === 0x0C) out += '\\f';
-    else if (c === 0x0A) out += '\\n';
-    else if (c === 0x0D) out += '\\r';
-    else if (c === 0x09) out += '\\t';
-    else if (c < 0x20) out += '\\u' + c.toString(16).padStart(4, '0');
-    else out += str[i];
+    let chunk;
+    let rawInc;
+    let outInc;
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      if (i + 1 >= str.length) {
+        throw new StdlibFault('JsonUtf8', 'string contains lone UTF-16 surrogate');
+      }
+      const lo = str.charCodeAt(i + 1);
+      if (lo < 0xDC00 || lo > 0xDFFF) {
+        throw new StdlibFault('JsonUtf8', 'string contains lone UTF-16 surrogate');
+      }
+      chunk = str.slice(i, i + 2);
+      i++;
+      rawInc = 4;
+      outInc = 4;
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      throw new StdlibFault('JsonUtf8', 'string contains lone UTF-16 surrogate');
+    } else if (c === 0x22) {
+      chunk = '\\"'; rawInc = 1; outInc = 2;
+    } else if (c === 0x5C) {
+      chunk = '\\\\'; rawInc = 1; outInc = 2;
+    } else if (c === 0x08) {
+      chunk = '\\b'; rawInc = 1; outInc = 2;
+    } else if (c === 0x0C) {
+      chunk = '\\f'; rawInc = 1; outInc = 2;
+    } else if (c === 0x0A) {
+      chunk = '\\n'; rawInc = 1; outInc = 2;
+    } else if (c === 0x0D) {
+      chunk = '\\r'; rawInc = 1; outInc = 2;
+    } else if (c === 0x09) {
+      chunk = '\\t'; rawInc = 1; outInc = 2;
+    } else if (c < 0x20) {
+      chunk = '\\u' + c.toString(16).padStart(4, '0'); rawInc = 1; outInc = 6;
+    } else if (c <= 0x7F) {
+      chunk = str[i]; rawInc = 1; outInc = 1;
+    } else if (c <= 0x7FF) {
+      chunk = str[i]; rawInc = 2; outInc = 2;
+    } else {
+      chunk = str[i]; rawInc = 3; outInc = 3;
+    }
+    rawUtf8 += rawInc;
+    if (rawUtf8 > maxStringBytes) {
+      throw new StdlibFault('JsonLimit', `string exceeds maxStringBytes (${maxStringBytes})`, {
+        limit: maxStringBytes,
+      });
+    }
+    outBytes += outInc;
+    if (outBytes > remainingBytes) {
+      throw new StdlibFault('JsonLimit', 'serialized output exceeds maxBytes');
+    }
+    out += chunk;
   }
   out += '"';
-  return out;
+  return { text: out, bytes: outBytes };
 }
 
 function compareKeys(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function formatJsonNumber(val, opts) {
+  if (!Number.isFinite(val)) {
+    throw new StdlibFault('JsonNumberRange', 'non-finite number cannot be serialized to JSON');
+  }
+  if (opts.safeIntegersOnly && !Number.isSafeInteger(val)) {
+    throw new StdlibFault('JsonNumberRange', 'number is not a safe integer');
+  }
+  const norm = Object.is(val, -0) ? 0 : val;
+  if (norm < opts.minNumber || norm > opts.maxNumber) {
+    throw new StdlibFault('JsonNumberRange', 'number out of configured bounds');
+  }
+  // Ensure every emitted number is strictly reparseable under parseJson's integer safety rules:
+  // integers beyond MAX_SAFE_INTEGER (e.g. 1e20) emit in exponential notation so parseJson accepts them as floats.
+  if (Math.abs(norm) > Number.MAX_SAFE_INTEGER) {
+    return norm.toExponential();
+  }
+  return String(norm);
+}
+
+// Fully iterative canonical JSON serializer: enforces depth, key, node, and byte caps incrementally
+// BEFORE allocating escaped strings or sorting oversized key lists, with zero call-stack recursion.
 function canonicalStringify(value, options = {}) {
   const opts = resolveOptions(options);
   const indentStep = opts.indent ?? 0;
   const active = new Set();
+  const chunks = [];
   let totalKeys = 0;
   let totalNodes = 0;
   let totalBytes = 0;
 
-  function emit(chunk) {
-    totalBytes += Buffer.byteLength(chunk, 'utf8');
+  function emitAscii(str) {
+    totalBytes += str.length;
     if (totalBytes > opts.maxBytes) {
-      throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, { limit: opts.maxBytes });
+      throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+        limit: opts.maxBytes,
+      });
     }
-    return chunk;
+    chunks.push(str);
   }
 
-  function serialize(val, depth) {
-    totalNodes++;
-    if (totalNodes > opts.maxNodes) {
-      throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
+  function emitString(str) {
+    const escaped = escapeJsonStringBounded(str, opts.maxStringBytes, opts.maxBytes - totalBytes);
+    totalBytes += escaped.bytes;
+    chunks.push(escaped.text);
+  }
+
+  function makePad(level) {
+    if (!indentStep) return '';
+    const needed = 1 + indentStep * level;
+    if (totalBytes + needed > opts.maxBytes) {
+      throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+        limit: opts.maxBytes,
+      });
     }
-    if (val === null) return emit('null');
-    const t = typeof val;
-    if (t === 'boolean') return emit(val ? 'true' : 'false');
-    if (t === 'number') {
-      if (!Number.isFinite(val)) {
-        throw new StdlibFault('JsonNumberRange', 'non-finite number cannot be serialized to JSON');
+    return '\n' + ' '.repeat(indentStep * level);
+  }
+
+  // Stack frames:
+  //   { kind: 'value', val, depth }
+  //   { kind: 'array', val, depth, index }
+  //   { kind: 'object', val, depth, keys, index }
+  const stack = [{ kind: 'value', val: value, depth: 1 }];
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+
+    if (frame.kind === 'value') {
+      stack.pop();
+      const val = frame.val;
+      const depth = frame.depth;
+      totalNodes++;
+      if (totalNodes > opts.maxNodes) {
+        throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
       }
-      if (opts.safeIntegersOnly && !Number.isSafeInteger(val)) {
-        throw new StdlibFault('JsonNumberRange', 'number is not a safe integer');
+      if (val === null) { emitAscii('null'); continue; }
+      const t = typeof val;
+      if (t === 'boolean') { emitAscii(val ? 'true' : 'false'); continue; }
+      if (t === 'number') { emitAscii(formatJsonNumber(val, opts)); continue; }
+      if (t === 'string') { emitString(val); continue; }
+      if (t !== 'object') {
+        throw new StdlibFault('JsonType', `unsupported JSON value type: ${t}`);
       }
-      const norm = Object.is(val, -0) ? 0 : val;
-      if (norm < opts.minNumber || norm > opts.maxNumber) {
-        throw new StdlibFault('JsonNumberRange', 'number out of configured bounds');
+      if (depth > opts.maxDepth) {
+        throw new StdlibFault('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
       }
-      return emit(String(norm));
-    }
-    if (t === 'string') {
-      return emit(escapeJsonString(val, opts.maxStringBytes));
-    }
-    if (t !== 'object') {
-      throw new StdlibFault('JsonType', `unsupported JSON value type: ${t}`);
-    }
-    if (depth > opts.maxDepth) {
-      throw new StdlibFault('JsonDepth', `nesting exceeds maxDepth (${opts.maxDepth})`);
-    }
-    if (active.has(val)) {
-      throw new StdlibFault('JsonCycle', 'circular reference in JSON value');
-    }
-    active.add(val);
-    try {
+      if (active.has(val)) {
+        throw new StdlibFault('JsonCycle', 'circular reference in JSON value');
+      }
+
       if (Array.isArray(val)) {
         if (val.length > opts.maxArrayLength) {
           throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
         }
-        if (val.length === 0) return emit('[]');
-        const parts = [];
-        const pad = indentStep ? '\n' + ' '.repeat(indentStep * depth) : '';
-        const closePad = indentStep ? '\n' + ' '.repeat(indentStep * (depth - 1)) : '';
-        emit('[');
-        for (let i = 0; i < val.length; i++) {
-          if (i > 0) emit(',');
-          if (pad) emit(pad);
-          parts.push((i > 0 ? ',' : '') + pad + serialize(val[i], depth + 1));
+        if (val.length === 0) {
+          emitAscii('[]');
+          continue;
         }
-        if (closePad) emit(closePad);
-        emit(']');
-        return '[' + parts.join('') + closePad + ']';
+        if (totalNodes + val.length > opts.maxNodes) {
+          throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
+        }
+        active.add(val);
+        emitAscii('[');
+        stack.push({ kind: 'array', val, depth, index: 0 });
+        continue;
       }
+
       const proto = Object.getPrototypeOf(val);
       if (proto !== null && proto !== Object.prototype) {
         throw new StdlibFault('JsonType', 'only plain objects and arrays can be serialized');
       }
-      const keys = Object.keys(val).sort(compareKeys);
-      totalKeys += keys.length;
-      if (totalKeys > opts.maxKeys) {
-        throw new StdlibFault('JsonKeyLimit', `document exceeds maxKeys (${opts.maxKeys})`);
+
+      // Collect own enumerable keys incrementally, enforcing maxKeys BEFORE collecting/sorting all keys!
+      const keys = [];
+      for (const k in val) {
+        if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
+        totalKeys++;
+        if (totalKeys > opts.maxKeys) {
+          throw new StdlibFault('JsonKeyLimit', `document exceeds maxKeys (${opts.maxKeys})`);
+        }
+        keys.push(k);
       }
-      if (keys.length === 0) return emit('{}');
-      const parts = [];
-      const pad = indentStep ? '\n' + ' '.repeat(indentStep * depth) : '';
-      const closePad = indentStep ? '\n' + ' '.repeat(indentStep * (depth - 1)) : '';
-      const sep = indentStep ? ': ' : ':';
-      emit('{');
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
-        if (i > 0) emit(',');
-        if (pad) emit(pad);
-        const kStr = emit(escapeJsonString(k, opts.maxStringBytes));
-        emit(sep);
-        const vStr = serialize(val[k], depth + 1);
-        parts.push((i > 0 ? ',' : '') + pad + kStr + sep + vStr);
+      if (keys.length === 0) {
+        emitAscii('{}');
+        continue;
       }
-      if (closePad) emit(closePad);
-      emit('}');
-      return '{' + parts.join('') + closePad + '}';
-    } finally {
-      active.delete(val);
+      keys.sort(compareKeys);
+      active.add(val);
+      emitAscii('{');
+      stack.push({ kind: 'object', val, depth, keys, index: 0 });
+      continue;
     }
+
+    if (frame.kind === 'array') {
+      if (frame.index >= frame.val.length) {
+        stack.pop();
+        active.delete(frame.val);
+        if (indentStep) emitAscii(makePad(frame.depth - 1));
+        emitAscii(']');
+        continue;
+      }
+      const idx = frame.index++;
+      if (idx > 0) emitAscii(',');
+      if (indentStep) emitAscii(makePad(frame.depth));
+      stack.push({ kind: 'value', val: frame.val[idx], depth: frame.depth + 1 });
+      continue;
+    }
+
+    // frame.kind === 'object'
+    if (frame.index >= frame.keys.length) {
+      stack.pop();
+      active.delete(frame.val);
+      if (indentStep) emitAscii(makePad(frame.depth - 1));
+      emitAscii('}');
+      continue;
+    }
+    const idx = frame.index++;
+    const k = frame.keys[idx];
+    if (idx > 0) emitAscii(',');
+    if (indentStep) emitAscii(makePad(frame.depth));
+    emitString(k);
+    emitAscii(indentStep ? ': ' : ':');
+    stack.push({ kind: 'value', val: frame.val[k], depth: frame.depth + 1 });
   }
 
-  return serialize(value, 1);
+  return chunks.join('');
 }
 
 function canonicalizeJson(input, options = {}) {

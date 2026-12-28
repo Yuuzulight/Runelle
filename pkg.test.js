@@ -178,6 +178,76 @@ function writeFiles(baseDir, files) {
   }
   assert.ok(cycleErr instanceof PkgFault && cycleErr.code === 'DependencyCycle');
   assert.deepEqual(cycleErr.detail.cycle, ['a', 'b', 'c', 'a']);
+
+  // Regression P1 #6: forced downgrade prunes discarded version's dependencies cleanly
+  const downgrade1 = semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', b: '^1.0.0' } },
+    catalog: {
+      a: [
+        { name: 'a', version: '1.2.0', dependencies: { extra: '^1.0.0', c: '^2.0.0' } },
+        { name: 'a', version: '1.1.0', dependencies: { c: '^1.0.0' } },
+      ],
+      b: [{ name: 'b', version: '1.0.0', dependencies: { c: '^1.0.0' } }],
+      c: [
+        { name: 'c', version: '2.0.0', dependencies: {} },
+        { name: 'c', version: '1.2.0', dependencies: {} },
+      ],
+      extra: [{ name: 'extra', version: '1.0.0', dependencies: {} }],
+    },
+  });
+  assert.equal(downgrade1.byName.get('a').version, '1.1.0');
+  assert.equal(downgrade1.byName.get('c').version, '1.2.0');
+  assert.equal(downgrade1.byName.has('extra'), false);
+
+  const downgrade2 = semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', b: '^1.0.0' } },
+    catalog: {
+      a: [
+        { name: 'a', version: '1.2.0', dependencies: { only12: '^1.0.0' } },
+        { name: 'a', version: '1.1.0', dependencies: {} },
+      ],
+      b: [{ name: 'b', version: '1.0.0', dependencies: { a: '>=1.0.0 <1.2.0' } }],
+      only12: [{ name: 'only12', version: '1.0.0', dependencies: {} }],
+    },
+  });
+  assert.equal(downgrade2.byName.get('a').version, '1.1.0');
+  assert.equal(downgrade2.byName.has('only12'), false);
+
+  // Regression P2 #7: BigInt prerelease numeric IDs, deterministic build-metadata tie-break, shared-leaf maxDepth
+  assert.equal(semver.compareVersion('1.0.0-9007199254740992', '1.0.0-9007199254740993'), -1);
+  assert.equal(semver.formatVersion('1.0.0-9007199254740993'), '1.0.0-9007199254740993');
+
+  const buildOrder1 = semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { lib: '^1.0.0' } },
+    catalog: {
+      lib: [
+        { name: 'lib', version: '1.0.0+build.b', dependencies: {} },
+        { name: 'lib', version: '1.0.0+build.a', dependencies: {} },
+      ],
+    },
+  });
+  const buildOrder2 = semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { lib: '^1.0.0' } },
+    catalog: {
+      lib: [
+        { name: 'lib', version: '1.0.0+build.a', dependencies: {} },
+        { name: 'lib', version: '1.0.0+build.b', dependencies: {} },
+      ],
+    },
+  });
+  assert.equal(buildOrder1.byName.get('lib').version, '1.0.0+build.a');
+  assert.equal(buildOrder2.byName.get('lib').version, '1.0.0+build.a');
+
+  // Shared leaf visited first at depth 2 via root -> leaf, then reached at depth 4 via root -> a -> b -> leaf
+  expectPkgFault(() => semver.resolveGraph({
+    root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', leaf: '^1.0.0' } },
+    catalog: {
+      a: [{ name: 'a', version: '1.0.0', dependencies: { b: '^1.0.0' } }],
+      b: [{ name: 'b', version: '1.0.0', dependencies: { leaf: '^1.0.0' } }],
+      leaf: [{ name: 'leaf', version: '1.0.0', dependencies: {} }],
+    },
+    maxDepth: 3,
+  }), 'GraphLimit');
 }
 
 // =========================================================================
@@ -412,6 +482,133 @@ try {
   });
   fs.symlinkSync(outsideFile, path.join(symApp, 'main.runelle'));
   expectPkgFault(() => runner.buildLockfile({ rootDir: symApp }), 'PathEscape');
+
+  // Regression P1 #1 (TOCTOU): verify and execute from the SAME in-memory verified bytes (zero reopens)
+  {
+    const toctouApp = path.join(tmpRoot, 'toctou-app');
+    writeFiles(toctouApp, {
+      'runelle.pkg.json': JSON.stringify({
+        schemaVersion: 1, name: 'toctou-app', version: '1.0.0', entry: 'src/main.runelle', dependencies: {},
+      }),
+      'src/main.runelle': 'program return 42\n',
+    });
+    runner.buildLockfile({ rootDir: toctouApp, write: true });
+    const entryFull = path.resolve(toctouApp, 'src/main.runelle');
+    let entryOpens = 0;
+    const origOpenSync = fs.openSync;
+    const origCloseSync = fs.closeSync;
+    let entryFd = -1;
+    fs.openSync = function patchedOpen(p, ...rest) {
+      const fd = origOpenSync.call(fs, p, ...rest);
+      if (path.resolve(String(p)) === entryFull) {
+        entryOpens++;
+        entryFd = fd;
+      }
+      return fd;
+    };
+    fs.closeSync = function patchedClose(fd) {
+      const res = origCloseSync.call(fs, fd);
+      if (fd === entryFd) {
+        entryFd = -1;
+        // Mutate entry file on disk immediately after its single verified read completes!
+        fs.writeFileSync(entryFull, 'program return 999\n', 'utf8');
+      }
+      return res;
+    };
+    let runRes;
+    try {
+      runRes = runner.runPackage({ rootDir: toctouApp });
+    } finally {
+      fs.openSync = origOpenSync;
+      fs.closeSync = origCloseSync;
+    }
+    assert.equal(entryOpens, 1);
+    assert.equal(runRes.value, 42);
+  }
+
+  // Regression P1 #2 (output symlink truncation): refuse symlinks on lockfile output path
+  {
+    const outApp = path.join(tmpRoot, 'out-symlink-app');
+    const secretExternal = path.join(tmpRoot, 'external-secret.txt');
+    fs.writeFileSync(secretExternal, 'KEEP_INTACT', 'utf8');
+    writeFiles(outApp, {
+      'runelle.pkg.json': JSON.stringify({
+        schemaVersion: 1, name: 'out-symlink-app', version: '1.0.0', entry: 'main.runelle', dependencies: {},
+      }),
+      'main.runelle': 'program return 1\n',
+    });
+    fs.symlinkSync(secretExternal, path.join(outApp, 'runelle.lock.json'));
+    expectPkgFault(() => runner.buildLockfile({ rootDir: outApp, write: true }), 'PathEscape');
+    assert.equal(fs.readFileSync(secretExternal, 'utf8'), 'KEEP_INTACT');
+  }
+
+  // Regression P1 #3: reject unreachable packages, omitted/extra package files, and undeclared stdlib modules
+  {
+    // 3a: Unreachable package in lockfile -> LockfileMismatch
+    const extraPkgLock = JSON.parse(JSON.stringify(lockObj));
+    extraPkgLock.packages.push({
+      name: 'unreachable-pkg',
+      version: '1.0.0',
+      digest: 'sha256:' + 'a'.repeat(64),
+      dependencies: {},
+      files: [{ path: 'runelle.pkg.json', sha256: 'a'.repeat(64), size: 10 }],
+      modules: [],
+    });
+    expectPkgFault(() => runner.checkPackage({
+      rootDir: appDir,
+      storeDir,
+      stdlibDir: localStdlibDir,
+      lockfileText: lockfile.formatLockfile(extraPkgLock),
+    }), 'LockfileMismatch');
+
+    // 3b: Omitted file record in lockfile -> TamperedDigest
+    const omittedFileLock = JSON.parse(JSON.stringify(lockObj));
+    const appLocked = omittedFileLock.packages.find(p => p.name === 'demo-app');
+    appLocked.files = appLocked.files.filter(f => f.path !== 'src/main.runelle');
+    expectPkgFault(() => runner.checkPackage({
+      rootDir: appDir,
+      storeDir,
+      stdlibDir: localStdlibDir,
+      lockfileText: lockfile.formatLockfile(omittedFileLock),
+    }), 'TamperedDigest');
+
+    // 3c: Extra untracked file dropped into package dir -> TamperedDigest
+    const extraFile = path.join(appDir, 'src', 'untracked.runelle');
+    fs.writeFileSync(extraFile, 'module rogue export fn x()->Int { return 0 }\n', 'utf8');
+    try {
+      expectPkgFault(() => runner.checkPackage({
+        rootDir: appDir,
+        storeDir,
+        stdlibDir: localStdlibDir,
+      }), 'TamperedDigest');
+    } finally {
+      fs.rmSync(extraFile, { force: true });
+    }
+
+    // 3d: Undeclared stdlib module in lockfile -> LockfileMismatch
+    const asciiSrc = fs.readFileSync(path.join(__dirname, 'stdlib', 'ascii.runelle'));
+    fs.writeFileSync(path.join(localStdlibDir, 'ascii.runelle'), asciiSrc);
+    const undeclaredStdLock = JSON.parse(JSON.stringify(lockObj));
+    undeclaredStdLock.stdlib.push({
+      name: 'ascii',
+      path: 'ascii.runelle',
+      sha256: require('./stdlib/codec').sha256Hex(asciiSrc),
+      size: asciiSrc.length,
+    });
+    expectPkgFault(() => runner.checkPackage({
+      rootDir: appDir,
+      storeDir,
+      stdlibDir: localStdlibDir,
+      lockfileText: lockfile.formatLockfile(undeclaredStdLock),
+    }), 'LockfileMismatch');
+  }
+
+  // Regression P2 #11: compiler/verify.ps1 includes stdlib.test.js and pkg.test.js
+  {
+    const verifyPs1 = fs.readFileSync(path.join(__dirname, 'compiler', 'verify.ps1'), 'utf8');
+    assert.ok(verifyPs1.includes("'stdlib.test.js'"), 'compiler/verify.ps1 must include stdlib.test.js');
+    assert.ok(verifyPs1.includes("'pkg.test.js'"), 'compiler/verify.ps1 must include pkg.test.js');
+  }
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

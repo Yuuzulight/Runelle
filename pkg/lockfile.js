@@ -10,6 +10,7 @@ const {
   MANIFEST_FILENAME,
   MAX_MANIFEST_BYTES,
   validateRelativeRunellePath,
+  parseManifest,
   loadManifestFromDir,
   readBoundedFile,
 } = require('./manifest');
@@ -19,6 +20,7 @@ const LOCKFILE_FILENAME = 'runelle.lock.json';
 const LOCK_VERSION = 1;
 const MAX_LOCKFILE_BYTES = 262144;
 const MAX_SOURCE_FILE_BYTES = 32768;
+const MAX_PACKAGE_FILES = 256;
 const SHA256_PREFIX_RE = /^sha256:[0-9a-f]{64}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -27,14 +29,17 @@ function compareStrings(a, b) {
 }
 
 // Safely resolve and read a regular file strictly inside baseDir (no symlink escape).
-function readPackageFileSafe(baseDir, relPath, maxBytes = MAX_SOURCE_FILE_BYTES) {
-  if (relPath !== MANIFEST_FILENAME) {
+function readPackageFileSafe(baseDir, relPath, maxBytes = MAX_SOURCE_FILE_BYTES, allowAnyFilename = false) {
+  if (!allowAnyFilename && relPath !== MANIFEST_FILENAME) {
     validateRelativeRunellePath(relPath, 'file');
   }
   const resolvedBase = path.resolve(baseDir);
   const segments = relPath.split('/');
   let cur = resolvedBase;
   for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      throw new PkgFault('PathEscape', `invalid relative path segment: ${relPath}`, { path: relPath });
+    }
     cur = path.join(cur, seg);
     let lst;
     try {
@@ -56,18 +61,67 @@ function readPackageFileSafe(baseDir, relPath, maxBytes = MAX_SOURCE_FILE_BYTES)
   return readBoundedFile(cur, maxBytes);
 }
 
-function collectDeclaredFiles(manifest) {
-  const set = new Set([MANIFEST_FILENAME]);
-  if (manifest.entry) set.add(manifest.entry);
-  for (const mod of manifest.modules) set.add(mod);
-  return [...set].sort(compareStrings);
+// Recursively scan and read EVERY file inside pkgDir ONCE into an in-memory Map<relPath, Buffer>.
+// Rejects symlinks and non-regular files anywhere under pkgDir.
+function readPackageInventory(pkgDir, { excludeLockfile = false } = {}) {
+  const resolvedBase = path.resolve(pkgDir);
+  const baseStat = fs.lstatSync(resolvedBase);
+  if (baseStat.isSymbolicLink()) {
+    throw new PkgFault('PathEscape', 'package directory cannot be a symbolic link');
+  }
+  if (!baseStat.isDirectory()) {
+    throw new PkgFault('FileInvalid', 'package path is not a directory');
+  }
+
+  const relPaths = [];
+  function walk(dirPath, relPrefix) {
+    const entries = fs.readdirSync(dirPath).sort(compareStrings);
+    for (const entryName of entries) {
+      const rel = relPrefix ? `${relPrefix}/${entryName}` : entryName;
+      if (excludeLockfile && rel === LOCKFILE_FILENAME) continue;
+      const full = path.join(dirPath, entryName);
+      const lst = fs.lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        throw new PkgFault('PathEscape', `symbolic link forbidden in package: ${rel}`, { path: rel });
+      }
+      if (lst.isDirectory()) {
+        walk(full, rel);
+      } else if (lst.isFile()) {
+        relPaths.push(rel);
+        if (relPaths.length > MAX_PACKAGE_FILES) {
+          throw new PkgFault('FileLimit', `package exceeds max file count (${MAX_PACKAGE_FILES})`);
+        }
+      } else {
+        throw new PkgFault('FileInvalid', `unsupported non-regular file in package: ${rel}`, { path: rel });
+      }
+    }
+  }
+  walk(resolvedBase, '');
+  relPaths.sort(compareStrings);
+
+  const fileBytes = new Map();
+  for (const rel of relPaths) {
+    const limit = rel === MANIFEST_FILENAME ? MAX_MANIFEST_BYTES : MAX_SOURCE_FILE_BYTES;
+    const bytes = readPackageFileSafe(resolvedBase, rel, limit, true);
+    fileBytes.set(rel, bytes);
+  }
+  return fileBytes;
 }
 
-function computePackageContentRecord(pkgDir, manifest) {
-  const filePaths = collectDeclaredFiles(manifest);
+function computePackageContentRecordFromBytes(manifest, fileBytes) {
+  // Ensure every declared manifest file is present in the scanned inventory.
+  const required = [MANIFEST_FILENAME];
+  if (manifest.entry) required.push(manifest.entry);
+  for (const mod of manifest.modules) required.push(mod);
+  for (const reqPath of required) {
+    if (!fileBytes.has(reqPath)) {
+      throw new PkgFault('FileNotFound', `missing declared package file: ${reqPath}`, { path: reqPath });
+    }
+  }
+
+  const filePaths = [...fileBytes.keys()].sort(compareStrings);
   const files = filePaths.map(relPath => {
-    const limit = relPath === MANIFEST_FILENAME ? MAX_MANIFEST_BYTES : MAX_SOURCE_FILE_BYTES;
-    const bytes = readPackageFileSafe(pkgDir, relPath, limit);
+    const bytes = fileBytes.get(relPath);
     return {
       path: relPath,
       sha256: sha256Hex(bytes),
@@ -81,6 +135,12 @@ function computePackageContentRecord(pkgDir, manifest) {
   });
   const digest = 'sha256:' + sha256Hex(Buffer.from(preimage, 'utf8'));
   return { files, digest };
+}
+
+function computePackageContentRecord(pkgDir, manifest, options = {}) {
+  const fileBytes = readPackageInventory(pkgDir, options);
+  const record = computePackageContentRecordFromBytes(manifest, fileBytes);
+  return { ...record, fileBytes };
 }
 
 function discoverOfflineCatalog(storeDir) {
@@ -141,11 +201,13 @@ function collectStdlibRecords(packages, stdlibDir) {
     for (const name of (pkg.stdlib || [])) names.add(name);
   }
   const sorted = [...names].sort(compareStrings);
-  if (sorted.length === 0) return [];
+  const verifiedStdlibFiles = new Map();
+  if (sorted.length === 0) return { records: [], verifiedStdlibFiles };
   const baseDir = stdlibDir || path.resolve(__dirname, '..', 'stdlib');
-  return sorted.map(name => {
+  const records = sorted.map(name => {
     const relPath = `${name}.runelle`;
     const bytes = readPackageFileSafe(baseDir, relPath, MAX_SOURCE_FILE_BYTES);
+    verifiedStdlibFiles.set(name, bytes);
     return {
       name,
       path: relPath,
@@ -153,6 +215,7 @@ function collectStdlibRecords(packages, stdlibDir) {
       size: bytes.length,
     };
   });
+  return { records, verifiedStdlibFiles };
 }
 
 function formatLockfile(lockObj) {
@@ -160,17 +223,28 @@ function formatLockfile(lockObj) {
 }
 
 function generateLockfile({ rootDir, storeDir, stdlibDir }) {
-  const { manifest: rootManifest } = loadManifestFromDir(rootDir);
+  // Read root package inventory ONCE and parse root manifest directly from verified bytes.
+  const rootInventory = readPackageInventory(rootDir, { excludeLockfile: true });
+  const rootManifestBytes = rootInventory.get(MANIFEST_FILENAME);
+  if (!rootManifestBytes) {
+    throw new PkgFault('FileNotFound', `missing ${MANIFEST_FILENAME}`);
+  }
+  const rootManifest = parseManifest(rootManifestBytes);
+
   const { catalog, packageDirs } = discoverOfflineCatalog(storeDir);
   const resolved = resolveGraph({ root: rootManifest, catalog });
 
+  const verifiedPackageFiles = new Map();
   const lockPackages = resolved.packages.map(pkg => {
     const isRoot = pkg.name === rootManifest.name;
     const pkgDir = isRoot ? rootDir : packageDirs.get(`${pkg.name}@${pkg.version}`);
     if (!pkgDir) {
       throw new PkgFault('MissingDependency', `cannot locate directory for ${pkg.name}@${pkg.version}`);
     }
-    const { files, digest } = computePackageContentRecord(pkgDir, pkg);
+    const fileBytes = isRoot ? rootInventory : readPackageInventory(pkgDir, { excludeLockfile: false });
+    const { files, digest } = computePackageContentRecordFromBytes(pkg, fileBytes);
+    verifiedPackageFiles.set(pkg.name, fileBytes);
+
     const deps = Object.create(null);
     for (const depName of Object.keys(pkg.dependencies || {}).sort(compareStrings)) {
       const depPkg = resolved.byName.get(depName);
@@ -191,7 +265,7 @@ function generateLockfile({ rootDir, storeDir, stdlibDir }) {
     };
   });
 
-  const stdlibRecords = collectStdlibRecords(resolved.packages, stdlibDir);
+  const { records: stdlibRecords, verifiedStdlibFiles } = collectStdlibRecords(resolved.packages, stdlibDir);
 
   const lockfile = {
     lockVersion: LOCK_VERSION,
@@ -208,10 +282,13 @@ function generateLockfile({ rootDir, storeDir, stdlibDir }) {
   const lockfileDigest = 'sha256:' + sha256Hex(Buffer.from(text, 'utf8'));
   return {
     lockfile,
+    rootManifest,
     text,
     lockfileDigest,
     resolvedOrder: resolved.order,
     packageDirs,
+    verifiedPackageFiles,
+    verifiedStdlibFiles,
   };
 }
 
@@ -268,12 +345,17 @@ function parseLockfile(input) {
     if (!Array.isArray(pkg.files) || pkg.files.length === 0) {
       throw new PkgFault('LockfileSchema', `lockfile package ${pkg.name} missing files list`);
     }
+    const seenFiles = new Set();
     for (const f of pkg.files) {
       if (!f || typeof f !== 'object' || typeof f.path !== 'string' ||
           typeof f.sha256 !== 'string' || !SHA256_HEX_RE.test(f.sha256) ||
           !Number.isInteger(f.size) || f.size < 0) {
         throw new PkgFault('LockfileSchema', `invalid file record in ${pkg.name}`);
       }
+      if (seenFiles.has(f.path)) {
+        throw new PkgFault('LockfileSchema', `duplicate file record ${f.path} in ${pkg.name}`);
+      }
+      seenFiles.add(f.path);
       assertNoNetworkSpec(f.path, `lockfile.${pkg.name}.files`);
     }
     if (!pkg.dependencies || typeof pkg.dependencies !== 'object' || Array.isArray(pkg.dependencies)) {
@@ -292,12 +374,17 @@ function parseLockfile(input) {
     if (!Array.isArray(raw.stdlib)) {
       throw new PkgFault('LockfileSchema', 'lockfile stdlib must be an array');
     }
+    const seenStd = new Set();
     for (const entry of raw.stdlib) {
       if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string' ||
           typeof entry.path !== 'string' || typeof entry.sha256 !== 'string' ||
           !SHA256_HEX_RE.test(entry.sha256) || !Number.isInteger(entry.size) || entry.size < 0) {
         throw new PkgFault('LockfileSchema', 'invalid stdlib record in lockfile');
       }
+      if (seenStd.has(entry.name)) {
+        throw new PkgFault('LockfileSchema', `duplicate stdlib record in lockfile: ${entry.name}`);
+      }
+      seenStd.add(entry.name);
     }
   }
   return raw;
@@ -305,7 +392,15 @@ function parseLockfile(input) {
 
 function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
   const lock = parseLockfile(lockfileText);
-  const { manifest: rootManifest } = loadManifestFromDir(rootDir);
+
+  // Read root package inventory ONCE (single-read TOCTOU prevention).
+  const rootInventory = readPackageInventory(rootDir, { excludeLockfile: true });
+  const rootManifestBytes = rootInventory.get(MANIFEST_FILENAME);
+  if (!rootManifestBytes) {
+    throw new PkgFault('FileNotFound', `missing ${MANIFEST_FILENAME}`);
+  }
+  const rootManifest = parseManifest(rootManifestBytes);
+
   if (lock.root.name !== rootManifest.name || lock.root.version !== rootManifest.version) {
     throw new PkgFault('LockfileMismatch', 'lockfile root does not match runelle.pkg.json');
   }
@@ -325,7 +420,8 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
     throw new PkgFault('LockfileMismatch', 'root manifest dependencies differ from lockfile');
   }
 
-  // Verify every locked dependency exists, satisfies its constraint, and forms a DAG.
+  // Verify every locked dependency exists, satisfies its constraint, forms a DAG,
+  // and EVERY package listed in lock.packages is reachable from root.
   const color = new Map();
   const stack = [];
   function checkDag(name) {
@@ -356,9 +452,17 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
   }
   checkDag(rootManifest.name);
 
-  // Locate offline store packages and verify every single file & package SHA-256 digest!
+  if (color.size !== lock.packages.length) {
+    const unreachable = lock.packages.map(p => p.name).filter(name => !color.has(name));
+    throw new PkgFault('LockfileMismatch', `lockfile contains unreachable package(s): ${unreachable.join(', ')}`, {
+      unreachable,
+    });
+  }
+
+  // Locate offline store packages and verify complete file inventory & SHA-256 digests from single-read bytes!
   const { packageDirs } = discoverOfflineCatalog(storeDir);
   const resolvedDirs = new Map();
+  const verifiedPackageFiles = new Map();
 
   for (const lockedPkg of lock.packages) {
     const isRoot = lockedPkg.name === rootManifest.name;
@@ -371,10 +475,24 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
     }
     resolvedDirs.set(lockedPkg.name, pkgDir);
 
-    // Verify each locked file's exact SHA-256 and byte length BEFORE trusting manifest/sources.
+    // Single-read full directory inventory for this package.
+    const pkgFileBytes = isRoot ? rootInventory : readPackageInventory(pkgDir, { excludeLockfile: false });
+
+    // Require complete 1-to-1 file inventory matching package directory (no omitted or extra files).
+    const actualPaths = [...pkgFileBytes.keys()].sort(compareStrings);
+    const lockedPaths = lockedPkg.files.map(f => f.path).slice().sort(compareStrings);
+    if (actualPaths.length !== lockedPaths.length ||
+        actualPaths.some((p, i) => p !== lockedPaths[i])) {
+      throw new PkgFault('TamperedDigest', `file inventory mismatch in ${lockedPkg.name}`, {
+        package: lockedPkg.name,
+        expected: lockedPaths,
+        actual: actualPaths,
+      });
+    }
+
+    // Verify each locked file's exact SHA-256 and byte length from the SAME in-memory Buffer!
     for (const expectedFile of lockedPkg.files) {
-      const limit = expectedFile.path === MANIFEST_FILENAME ? MAX_MANIFEST_BYTES : MAX_SOURCE_FILE_BYTES;
-      const actualBytes = readPackageFileSafe(pkgDir, expectedFile.path, limit);
+      const actualBytes = pkgFileBytes.get(expectedFile.path);
       const actualSha = sha256Hex(actualBytes);
       if (actualBytes.length !== expectedFile.size || actualSha !== expectedFile.sha256) {
         throw new PkgFault('TamperedDigest', `file digest mismatch in ${lockedPkg.name}: ${expectedFile.path}`, {
@@ -386,8 +504,12 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
       }
     }
 
-    // Re-load live manifest and verify file set, metadata & canonical package digest match exactly.
-    const { manifest: liveManifest } = loadManifestFromDir(pkgDir);
+    // Parse live manifest directly from the ALREADY-VERIFIED in-memory manifest bytes (no disk re-read).
+    const manifestBytes = pkgFileBytes.get(MANIFEST_FILENAME);
+    if (!manifestBytes) {
+      throw new PkgFault('TamperedDigest', `missing ${MANIFEST_FILENAME} in ${lockedPkg.name}`);
+    }
+    const liveManifest = isRoot ? rootManifest : parseManifest(manifestBytes);
     if (liveManifest.name !== lockedPkg.name || liveManifest.version !== lockedPkg.version) {
       throw new PkgFault('TamperedDigest', `manifest identity mismatch for ${lockedPkg.name}`);
     }
@@ -410,7 +532,8 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
         liveStdlib.some((s, i) => s !== lockedStdlib[i])) {
       throw new PkgFault('LockfileMismatch', `manifest stdlib differs from lockfile for ${lockedPkg.name}`);
     }
-    const recomputed = computePackageContentRecord(pkgDir, liveManifest);
+
+    const recomputed = computePackageContentRecordFromBytes(liveManifest, pkgFileBytes);
     if (recomputed.digest !== lockedPkg.digest) {
       throw new PkgFault('TamperedDigest', `package content digest mismatch for ${lockedPkg.name}@${lockedPkg.version}`, {
         package: lockedPkg.name,
@@ -418,24 +541,39 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
         actual: recomputed.digest,
       });
     }
+
+    verifiedPackageFiles.set(lockedPkg.name, pkgFileBytes);
   }
 
-  // Verify every declared stdlib module across all packages is locked and verified.
+  // Verify declared stdlib modules match lock.stdlib 1-to-1 (reject both missing AND undeclared stdlib modules!).
   const requiredStdlib = new Set();
   for (const lockedPkg of lock.packages) {
     for (const name of (lockedPkg.stdlib || [])) requiredStdlib.add(name);
   }
-  const lockedStdlibMap = new Map((lock.stdlib || []).map(e => [e.name, e]));
+  const lockedStdlibEntries = lock.stdlib || [];
+  const lockedStdlibMap = new Map(lockedStdlibEntries.map(e => [e.name, e]));
   for (const reqName of requiredStdlib) {
     if (!lockedStdlibMap.has(reqName)) {
       throw new PkgFault('LockfileMismatch', `required stdlib module missing from lockfile: ${reqName}`);
     }
   }
+  for (const entry of lockedStdlibEntries) {
+    if (!requiredStdlib.has(entry.name)) {
+      throw new PkgFault('LockfileMismatch', `undeclared stdlib module in lockfile: ${entry.name}`, {
+        stdlib: entry.name,
+      });
+    }
+  }
 
-  // Verify declared stdlib modules against local stdlibDir digests.
-  if (lock.stdlib && lock.stdlib.length > 0) {
+  // Read each declared stdlib module ONCE, verify its digest, and retain its verified in-memory bytes.
+  const verifiedStdlibFiles = new Map();
+  if (lockedStdlibEntries.length > 0) {
     const baseDir = stdlibDir || path.resolve(__dirname, '..', 'stdlib');
-    for (const entry of lock.stdlib) {
+    for (const entry of lockedStdlibEntries) {
+      const expectedPath = `${entry.name}.runelle`;
+      if (entry.path !== expectedPath) {
+        throw new PkgFault('LockfileSchema', `stdlib path mismatch for ${entry.name}: ${entry.path}`);
+      }
       const actualBytes = readPackageFileSafe(baseDir, entry.path, MAX_SOURCE_FILE_BYTES);
       const actualSha = sha256Hex(actualBytes);
       if (actualBytes.length !== entry.size || actualSha !== entry.sha256) {
@@ -445,6 +583,7 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
           actual: actualSha,
         });
       }
+      verifiedStdlibFiles.set(entry.name, actualBytes);
     }
   }
 
@@ -452,9 +591,12 @@ function verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText }) {
   const lockfileDigest = 'sha256:' + sha256Hex(Buffer.from(canonicalText, 'utf8'));
   return {
     lockfile: lock,
+    rootManifest,
     lockfileDigest,
     resolvedOrder: lock.packages.map(p => p.name),
     packageDirs: resolvedDirs,
+    verifiedPackageFiles,
+    verifiedStdlibFiles,
   };
 }
 
@@ -463,7 +605,9 @@ module.exports = {
   LOCK_VERSION,
   MAX_LOCKFILE_BYTES,
   readPackageFileSafe,
+  readPackageInventory,
   computePackageContentRecord,
+  computePackageContentRecordFromBytes,
   discoverOfflineCatalog,
   formatLockfile,
   generateLockfile,

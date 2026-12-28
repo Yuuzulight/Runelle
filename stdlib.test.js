@@ -99,6 +99,25 @@ function expectFault(fn, code) {
   const cyclic = {};
   cyclic.self = cyclic;
   expectFault(() => json.canonicalStringify(cyclic), 'JsonCycle');
+
+  // Regression P1 #5: incremental key/byte cap enforcement before sorting/allocating escaped strings
+  const hugeObj = {};
+  for (let i = 0; i < 5000; i++) hugeObj['k' + i] = i;
+  expectFault(() => json.canonicalStringify(hugeObj, { maxKeys: 5 }), 'JsonKeyLimit');
+  expectFault(() => json.canonicalStringify('\x00'.repeat(1000), { maxBytes: 32 }), 'JsonLimit');
+
+  // Regression P2 #8: iterative depth guard (no RangeError at depth 10000) & reparseable 1e20 numbers
+  const deep10k = '['.repeat(10000) + ']'.repeat(10000);
+  expectFault(() => json.parseJson(deep10k, { maxBytes: 30000, maxNodes: 30000 }), 'JsonDepth');
+  expectFault(() => json.parseJson(deep10k, { maxDepth: 9999, maxBytes: 30000, maxNodes: 30000 }), 'JsonDepth');
+  const parsedDeep = json.parseJson(deep10k, { maxDepth: 10000, maxBytes: 30000, maxNodes: 30000 });
+  assert.equal(json.canonicalStringify(parsedDeep, { maxDepth: 10000, maxBytes: 30000, maxNodes: 30000 }), deep10k);
+  for (const bigNum of [1e20, -1e20, 9007199254740992]) {
+    const serialized = json.canonicalStringify(bigNum);
+    assert.equal(json.parseJson(serialized), bigNum);
+    assert.equal(json.canonicalizeJson(serialized), serialized);
+  }
+  expectFault(() => json.canonicalStringify(1e20, { safeIntegersOnly: true }), 'JsonNumberRange');
 }
 
 // =========================================================================
@@ -202,6 +221,17 @@ function expectFault(fn, code) {
   assert.throws(() => evalMath('import math.pow', 'pow(2, 31)'), e => e.detail?.code === 'Overflow');
   assert.throws(() => evalMath('import math.abs', 'abs(-2147483648)'), e => e.detail?.code === 'Overflow');
   assert.throws(() => evalMath('import math.isqrt', 'isqrt(-1)'), e => e.detail?.code === 'Division');
+
+  // Regression P2 #10: INT_MIN rem -1 and gcd(INT_MIN, ...) parity between stdlib/math.runelle and JS math
+  assert.equal(math.rem32(-2147483648, -1), 0);
+  assert.equal(evalMath('import math.rem', 'rem(-2147483648, -1)'), 0);
+  assert.equal(math.gcd32(-2147483648, 1), 1);
+  assert.equal(evalMath('import math.gcd', 'gcd(-2147483648, 1)'), 1);
+  assert.equal(math.gcd32(-2147483648, 4), 4);
+  assert.equal(evalMath('import math.gcd', 'gcd(-2147483648, 4)'), 4);
+  expectFault(() => math.gcd32(-2147483648, 0), 'MathOverflow');
+  assert.throws(() => evalMath('import math.gcd', 'gcd(-2147483648, 0)'), e => e.detail?.code === 'Overflow');
+  assert.throws(() => evalMath('import math.gcd', 'gcd(-2147483648, -2147483648)'), e => e.detail?.code === 'Overflow');
 }
 
 // =========================================================================
@@ -295,6 +325,34 @@ function expectFault(fn, code) {
 
   expectFault(() => codec.decodeFrame(fCrc.subarray(0, fCrc.length - 2)), 'CodecTruncated');
   expectFault(() => codec.sha256Hex('not-a-buffer'), 'CodecType');
+
+  // Regression P1 #4: input bytes are snapshotted into owned memory (resizable/shared buffer isolation)
+  const resizable = new ArrayBuffer(10, { maxByteLength: 64 });
+  const rView = new Uint8Array(resizable);
+  rView.set([0x04, 0x41, 0x42, 0x43, 0x44, 0x45, 0x82, 0x5A, 0x00, 0x21]); // "ABCDEZZZZ!"
+  const rDecoded = codec.decodeRle(rView);
+  rView.fill(0x00);
+  resizable.resize(2);
+  assert.equal(rDecoded.toString('ascii'), 'ABCDEZZZZ!');
+  const rawSrc = Buffer.from('immutable-payload', 'ascii');
+  const rawFrame = codec.encodeFrame(rawSrc, { mode: 'raw', checksum: 'crc32' });
+  const rawDec = codec.decodeFrame(rawFrame);
+  rawSrc.fill(0x58);
+  assert.equal(rawDec.data.toString('ascii'), 'immutable-payload');
+
+  // Regression P1 #5: encodeFrame enforces caller maxOutputBytes incrementally without overriding upward
+  const incompressible500 = Buffer.from(Array.from({ length: 500 }, (_, i) => (i * 37 + 13) & 0xFF));
+  expectFault(() => codec.encodeFrame(incompressible500, { mode: 'auto', maxOutputBytes: 64 }), 'CodecOutputLimit');
+  expectFault(() => codec.encodeFrame(incompressible500, { mode: 'rle', maxOutputBytes: 64 }), 'CodecOutputLimit');
+
+  // Regression P2 #9: checksum maxInputBytes cap AND default 129-zero frame decodes cleanly under default limits
+  expectFault(() => codec.sha256Hex(Buffer.alloc(32), { maxInputBytes: 16 }), 'CodecInputLimit');
+  expectFault(() => codec.crc32(Buffer.alloc(32), { maxInputBytes: 16 }), 'CodecInputLimit');
+  const zeros129 = Buffer.alloc(129, 0);
+  const defaultFrame129 = codec.encodeFrame(zeros129);
+  const decoded129 = codec.decodeFrame(defaultFrame129);
+  assert.equal(decoded129.mode, 'rle');
+  assert.deepEqual(decoded129.data, zeros129);
 }
 
 console.log('Stdlib M12 checks passed');

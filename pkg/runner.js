@@ -6,16 +6,13 @@ const { isUtf8 } = require('node:buffer');
 const pure = require('../runelle/pure');
 const { MAX_MODULES } = require('../runelle/modules');
 const { PkgFault, assertNoNetworkKeys } = require('./errors');
-const { loadManifestFromDir, readBoundedFile } = require('./manifest');
+const { readBoundedFile } = require('./manifest');
 const {
   LOCKFILE_FILENAME,
   MAX_LOCKFILE_BYTES,
-  readPackageFileSafe,
   generateLockfile,
   verifyLockfile,
 } = require('./lockfile');
-
-const MAX_UNIT_BYTES = 32768;
 
 function assertOfflineOptions(options) {
   if (!options || typeof options !== 'object') {
@@ -34,12 +31,68 @@ function decodeUtf8Source(bytes, label) {
   return bytes.toString('utf8');
 }
 
-function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockfileText, requireLockfile = true }) {
-  const { manifest: rootManifest } = loadManifestFromDir(rootDir);
-  if (!rootManifest.entry) {
-    throw new PkgFault('ManifestSchema', 'root package manifest must specify an entry .runelle file');
+// Refuse symbolic links on output path and its immediate parent directory so external files
+// can never be truncated or overwritten via symlink redirection.
+function writeFileNoSymlink(targetPath, content) {
+  const parentDir = path.dirname(targetPath);
+  let parentStat;
+  try {
+    parentStat = fs.lstatSync(parentDir);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      throw new PkgFault('FileNotFound', `output parent directory does not exist: ${path.basename(parentDir)}`);
+    }
+    throw err;
+  }
+  if (parentStat.isSymbolicLink()) {
+    throw new PkgFault('PathEscape', 'refusing to write lockfile inside symbolic link directory');
+  }
+  if (!parentStat.isDirectory()) {
+    throw new PkgFault('FileInvalid', 'output parent path is not a directory');
   }
 
+  try {
+    const targetStat = fs.lstatSync(targetPath);
+    if (targetStat.isSymbolicLink()) {
+      throw new PkgFault('PathEscape', 'refusing to write lockfile through symbolic link');
+    }
+    if (!targetStat.isFile()) {
+      throw new PkgFault('FileInvalid', 'refusing to overwrite non-regular output file');
+    }
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) throw err;
+  }
+
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | noFollow;
+  let fd;
+  try {
+    fd = fs.openSync(targetPath, flags, 0o644);
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) {
+      throw new PkgFault('PathEscape', 'refusing to write lockfile through symbolic link');
+    }
+    throw err;
+  }
+  try {
+    const openedStat = fs.fstatSync(fd);
+    if (!openedStat.isFile()) {
+      throw new PkgFault('FileInvalid', 'opened output descriptor is not a regular file');
+    }
+    const buf = Buffer.from(content, 'utf8');
+    fs.ftruncateSync(fd, 0);
+    let written = 0;
+    while (written < buf.length) {
+      written += fs.writeSync(fd, buf, written, buf.length - written);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Verify and load ALL sources exclusively from the in-memory verified byte maps returned
+// by lockfile verification/generation — NEVER reopening files from disk after digest checks.
+function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockfileText, requireLockfile = true }) {
   let verified;
   if (requireLockfile) {
     let rawLockText = lockfileText;
@@ -49,41 +102,44 @@ function loadVerifiedSources({ rootDir, storeDir, stdlibDir, lockfilePath, lockf
     }
     verified = verifyLockfile({ rootDir, storeDir, stdlibDir, lockfileText: rawLockText });
   } else {
-    const generated = generateLockfile({ rootDir, storeDir, stdlibDir });
-    const resolvedDirs = new Map();
-    for (const pkg of generated.lockfile.packages) {
-      const isRoot = pkg.name === rootManifest.name;
-      resolvedDirs.set(pkg.name, isRoot ? rootDir : generated.packageDirs.get(`${pkg.name}@${pkg.version}`));
-    }
-    verified = {
-      lockfile: generated.lockfile,
-      lockfileDigest: generated.lockfileDigest,
-      resolvedOrder: generated.resolvedOrder,
-      packageDirs: resolvedDirs,
-    };
+    verified = generateLockfile({ rootDir, storeDir, stdlibDir });
   }
 
-  const entryBytes = readPackageFileSafe(rootDir, rootManifest.entry, MAX_UNIT_BYTES);
+  const { rootManifest, verifiedPackageFiles, verifiedStdlibFiles } = verified;
+  if (!rootManifest.entry) {
+    throw new PkgFault('ManifestSchema', 'root package manifest must specify an entry .runelle file');
+  }
+
+  const rootFiles = verifiedPackageFiles.get(rootManifest.name);
+  const entryBytes = rootFiles && rootFiles.get(rootManifest.entry);
+  if (!entryBytes) {
+    throw new PkgFault('TamperedDigest', `verified entry bytes missing for ${rootManifest.entry}`);
+  }
   const entrySource = decodeUtf8Source(entryBytes, rootManifest.entry);
 
   const librarySources = [];
   const checkedModules = [];
 
-  // Load declared local stdlib modules first in deterministic sorted order.
+  // Load declared local stdlib modules strictly from verified in-memory bytes.
   if (verified.lockfile.stdlib && verified.lockfile.stdlib.length > 0) {
-    const baseStdlibDir = stdlibDir || path.resolve(__dirname, '..', 'stdlib');
     for (const stdEntry of verified.lockfile.stdlib) {
-      const bytes = readPackageFileSafe(baseStdlibDir, stdEntry.path, MAX_UNIT_BYTES);
+      const bytes = verifiedStdlibFiles.get(stdEntry.name);
+      if (!bytes) {
+        throw new PkgFault('TamperedDigest', `verified stdlib bytes missing for ${stdEntry.name}`);
+      }
       librarySources.push(decodeUtf8Source(bytes, `stdlib/${stdEntry.path}`));
       checkedModules.push(`stdlib/${stdEntry.name}`);
     }
   }
 
-  // Load package library modules in deterministic topological order.
+  // Load package library modules strictly from verified in-memory bytes in deterministic topological order.
   for (const pkg of verified.lockfile.packages) {
-    const pkgDir = verified.packageDirs.get(pkg.name);
+    const pkgFiles = verifiedPackageFiles.get(pkg.name);
     for (const modPath of (pkg.modules || [])) {
-      const bytes = readPackageFileSafe(pkgDir, modPath, MAX_UNIT_BYTES);
+      const bytes = pkgFiles && pkgFiles.get(modPath);
+      if (!bytes) {
+        throw new PkgFault('TamperedDigest', `verified module bytes missing for ${pkg.name}/${modPath}`);
+      }
       librarySources.push(decodeUtf8Source(bytes, `${pkg.name}/${modPath}`));
       checkedModules.push(`${pkg.name}@${pkg.version}:${modPath}`);
     }
@@ -108,7 +164,7 @@ function buildLockfile(options) {
   const generated = generateLockfile({ rootDir, storeDir, stdlibDir });
   if (write) {
     const target = lockfilePath || path.join(rootDir, LOCKFILE_FILENAME);
-    fs.writeFileSync(target, generated.text, 'utf8');
+    writeFileNoSymlink(target, generated.text);
   }
   return generated;
 }
