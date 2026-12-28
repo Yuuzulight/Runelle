@@ -20,6 +20,12 @@ async function main([mode, file, ...extra]) {
   } finally { fs.closeSync(fd); }
   if (n === bytes.length) throw new Error('Source');
   const source = bytes.toString('utf8', 0, n);
+  if (/^[ \t\r\n]*program\b/.test(source)) {
+    const pure = require("./runelle/pure");
+    if (mode === "run") return console.log(pure.run(source));
+    pure.parse(source);
+    return console.log("OK");
+  }
   check(source);
   if (mode === 'check') return console.log('OK');
   const runner = createRunner({

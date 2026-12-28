@@ -1,0 +1,8 @@
+program
+fn choose(flag: Bool, a: Int, b: Int) -> Int {
+  return if flag { a } else { b }
+}
+fn step(sum: Int, i: Int) -> Int {
+  return add(sum, choose(lt(i, 5), i, 0))
+}
+return repeat(10, 0, step)

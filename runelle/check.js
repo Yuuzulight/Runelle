@@ -20,7 +20,7 @@ class Fault extends Error {
 }
 
 // Parse and type-check together. Only the resulting closed instruction list runs.
-function check(source) {
+function tokenize(source) {
   if (typeof source !== 'string' || source.length > 8192) throw new Fault('Source');
   const tokens = [];
   let line = 1;
@@ -28,6 +28,11 @@ function check(source) {
     if (word === '\n') line++;
     else if (!/^[ \t\r]/.test(word)) tokens.push({ word, line });
   }
+  return { tokens, line };
+}
+
+function check(source) {
+  const { tokens, line } = tokenize(source);
   let pos = 0;
   const peek = () => tokens[pos]?.word;
   const here = () => tokens[pos]?.line ?? line;
@@ -205,4 +210,4 @@ function check(source) {
   return { legacyPage, steps, result, elapsed, live, count, total, required: [...grants.values()] };
 }
 
-module.exports = { check, Fault };
+module.exports = { check, Fault, tokenize };

@@ -115,3 +115,42 @@ Ported from Yuuzulight's committed Runelle files at
 6c75eb82144767e7efac40b88473a0d01ee718df under node-bot/runelle and
 node-bot/test/runelle-lifecycle.test.js. The imported files carried no
 license or copyright headers. No application adapters or history included.
+
+## Phase 3 first increment
+
+Run `node cli.js check sum.runelle` and `node cli.js run sum.runelle` with Node alone.
+The [example](sum.runelle) sums indices below five and prints 10. A smaller program is
+`program return if lt(-1, 0) { true } else { false }`.
+
+The Phase 2 checker accepts unary private-text identity functions only. A call moves
+the existing slot and marks the old binding dropped. Those jobs retain their grants,
+budgets and cleanup. Standalone scalar programs share the tokenizer and Fault format
+but have no job calls, owned values or host access.
+
+- Declare functions before use with 0 to 16 named Int or Bool parameters and one
+  typed return expression. Calls evaluate arguments left to right. Recursion and
+  forward references fail checking. Both if branches must agree in type. Only the
+  selected branch runs.
+- Int is signed 32-bit. add, sub, mul and div check overflow. Division truncates
+  toward zero and faults on zero. lt and eq compare integers. not negates a Bool.
+- repeat(count, seed, step) folds indices from zero up to count exclusive, calling
+  step(accumulator, index) with the seed type as its result type. Counts outside
+  0 through 10000 fault after evaluating count and seed. Each evaluated expression
+  costs one of 10000 shared units, including every step body. The checker caps
+  source at 8192 UTF-16 units, expression nesting at 32 and expanded depth at 64.
+- Run `powershell -File compiler/verify.ps1` with the existing Rust and Wasm
+  prerequisites. The scalar harness uses runelle/pure.js and compiler/pure.js
+  to compare values and faults. Native stdout and import-free Wasm execute()
+  encode results as signed i64, with Bool as 0/1 and Overflow, Division and Limit
+  as 2147483648 through 2147483650 respectively. The caller knows the static type.
+  This internal test convention is provisional.
+
+### Remaining dependencies for issue #1
+
+Structs and enums need layout and ownership rules before exhaustive pattern matching.
+Collections need allocation budgets and drop semantics before bounded iterators.
+Modules need name resolution and visibility. Generics need type substitution and
+instantiation limits before trait resolution. Compile-time evaluation needs separate
+fuel and diagnostic rules. Interpolation needs bounded text construction and formatting.
+A standard library depends on modules, generic collections and a defined effect boundary.
+Integration of scalar functions into jobs remains open.
