@@ -56,6 +56,29 @@ function check(source) {
   let legacyPage = false;
   const grants = new Map();
   const values = new Map();
+  // Pure functions are checked once and erased to ownership transfers.
+  const functions = new Set();
+  function ownedText() {
+    for (const t of ['Owned', '<', 'PrivateText', '>']) take(t);
+  }
+  while (peek() === 'fn') {
+    take('fn');
+    const fn = name();
+    requireRule(!functions.has(fn) && fn !== 'await', 'Duplicate');
+    take('(');
+    const parameter = name();
+    take(':');
+    ownedText();
+    take(')');
+    take('->');
+    ownedText();
+    take('{');
+    take('return');
+    take('move');
+    requireRule(name() === parameter, 'Type');
+    take('}');
+    functions.add(fn);
+  }
   take('job');
   name();
   take('(');
@@ -73,7 +96,7 @@ function check(source) {
     }
     take('>');
     const op = operations.get(engine + '.' + action + '<' + target + '>');
-    requireRule(op && !grants.has(id) && ![...grants.values()].includes(op), 'Grant');
+    requireRule(op && !functions.has(id) && !grants.has(id) && ![...grants.values()].includes(op), 'Grant');
     if (engine === 'Arcana') legacyPage = true;
     grants.set(id, op);
     if (peek() === ')') break;
@@ -97,14 +120,15 @@ function check(source) {
     const value = values.get(id);
     if (value?.drop) throw new Fault('OWN02', at, value.drop);
     requireRule(value && (!kind || value.op === kind), 'Type');
-    return id;
+    return value.slot ?? id;
   }
   while (peek() !== 'return') {
     const at = here();
     if (peek() === 'drop') {
       take('drop');
+      const binding = peek();
       const id = use();
-      values.get(id).drop = at;
+      values.get(binding).drop = at;
       steps.push({ op: 'drop', id, at });
       continue;
     }
@@ -112,8 +136,20 @@ function check(source) {
     if (peek() === 'let') {
       take('let');
       id = name();
-      requireRule(!values.has(id) && !grants.has(id), 'Duplicate');
+      requireRule(!functions.has(id) && !values.has(id) && !grants.has(id), 'Duplicate');
       take('=');
+    }
+    if (id && functions.has(peek())) {
+      name();
+      take('(');
+      take('move');
+      const binding = peek();
+      const slot = use();
+      take(')');
+      const previous = values.get(binding);
+      previous.drop = at;
+      values.set(id, { op: previous.op, slot });
+      continue;
     }
     take('await');
     const op = grants.get(name());

@@ -78,3 +78,21 @@ test('typed comparisons, token caps, drops and completion', async () => {
   }
   assert.equal(cues, 1);
 });
+
+test('pure moves preserve checked plan, ownership and budgets', async () => {
+  const fn = 'fn pass(x: Owned<PrivateText>) -> Owned<PrivateText> { return move x } ';
+  const moved = fn + source.replace('return Ok(move greeting)',
+    'let a = pass(move greeting) let b = pass(move a) return Ok(move b)');
+  assert.deepEqual(check(moved), check(source));
+  const out = await createRunner(host).run(moved);
+  assert.equal(out.value, 'abc');
+  assert.equal(out.stats.calls, 1);
+  assert.equal(out.stats.peak, 64);
+  assert.throws(() => check(moved.replace('Ok(move b)', 'Ok(move a)')), /OWN02/);
+  assert.throws(() => check(moved.replace('return Ok', 'drop b return Ok')), /OWN02/);
+  assert.throws(() => check(fn + moved), /Duplicate/);
+  assert.throws(() => check(moved.replace('move x', 'move greeting')), /Type/);
+  for (const invalid of ['await input.read()', 'pass(move x)', 'move x drop x'])
+    assert.throws(() => check(moved.replace('move x', invalid)), /Syntax/);
+  assert.throws(() => check(moved.replace('PrivateText', 'Bool')), /Syntax/);
+});

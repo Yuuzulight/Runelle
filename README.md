@@ -53,3 +53,16 @@ Targets are provisional. Phase 1 has local evidence only.
 - Phase 9 (0.9) Bootstrap the compiler and establish reproducible builds.
 
 1.0 requires a stable specification and compatibility policy. No release yet.
+
+### Phase 3 experiment
+
+Prefix a job with this typed identity function:
+
+    fn pass(x: Owned<PrivateText>) -> Owned<PrivateText> { return move x }
+
+Inside the job use `let next = pass(move greeting)` and return
+`Ok(move next)`. The old binding becomes unusable. The checker retains
+the original slot and operation type, so there is no new opcode, allocation
+of text, call charge or runtime recursion. Only unary identity bodies are
+accepted. Captures, effects, composition inside bodies and other types are
+unsupported. All other phase 3 work remains open.
