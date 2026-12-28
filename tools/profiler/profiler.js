@@ -44,15 +44,30 @@ function profilePure(source, {
   maxFuel = DEFAULT_FUEL,
   maxTraceEvents = DEFAULT_MAX_TRACE_EVENTS,
 } = {}) {
+  if (!Number.isSafeInteger(maxFuel) || maxFuel < 0 || maxFuel > 1000000) {
+    throw new Fault('Limit');
+  }
   const program = parse(source, sources);
   if (program.hasInput && input === undefined) throw new Fault('MissingInput');
   if (!program.hasInput && input !== undefined) throw new Fault('UnexpectedInput');
 
   let snapshot;
   if (program.hasInput) {
-    if (!require('node:util').types.isUint8Array(input)) throw new Fault('InputType');
-    if (input.length > MAX_BYTES) throw new Fault('InputLimit');
-    snapshot = new Uint8Array(input);
+    const { types } = require('node:util');
+    if (!types.isUint8Array(input)) throw new Fault('InputType');
+    const storage = new Uint8Array(MAX_BYTES);
+    const proto = Object.getPrototypeOf(Uint8Array.prototype);
+    const buffer = Object.getOwnPropertyDescriptor(proto, 'buffer').get.call(input);
+    if (types.isSharedArrayBuffer(buffer)) throw new Fault('InputType');
+    const size = Object.getOwnPropertyDescriptor(proto, 'length').get.call(input);
+    const byteOffset = Object.getOwnPropertyDescriptor(proto, 'byteOffset').get.call(input);
+    if (size > MAX_BYTES) throw new Fault('InputLimit');
+    try {
+      storage.set(new Uint8Array(buffer, byteOffset, size));
+    } catch {
+      throw new Fault('InputType');
+    }
+    snapshot = storage.subarray(0, size);
   }
 
   const fnNameByObj = new Map();
@@ -118,7 +133,8 @@ function profilePure(source, {
   }
 
   function visit(n, env) {
-    if (!fuel--) throw new Fault('Limit');
+    if (fuel <= 0) throw new Fault('Limit');
+    fuel--;
     steps++;
     bumpOp(n.kind);
     evalDepth++;

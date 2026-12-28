@@ -37,15 +37,19 @@ function diagnoseDocument(uri, text) {
   const trimmed = typeof text === 'string' ? text : '';
   const isPureProgram = /^[ \t\r\n]*(?:program|system)\b/.test(trimmed);
   const isPureModule = /^[ \t\r\n]*(?:module|domain)\b/.test(trimmed);
+  let probeRef = null;
   try {
     if (isPureProgram) {
       parse(trimmed);
     } else if (isPureModule) {
-      // Check standalone library unit by wrapping it with a minimal empty importer if needed,
-      // or parse via modules header + unit check.
+      // Force full module parsing and type checking via a synthetic import probe
+      // so all function bodies, signatures, and return types are validated.
       const match = /^[ \t\r\n]*(?:module|domain)\s+([A-Za-z_]\w*)/.exec(trimmed);
       if (match) {
-        parse('program return 0', [trimmed]);
+        let probeName = '__lsp_probe';
+        while (trimmed.includes(probeName)) probeName += '_';
+        probeRef = match[1] + '.' + probeName;
+        parse('program import ' + probeRef + ' return 0', [trimmed]);
       } else {
         parse(trimmed);
       }
@@ -54,8 +58,10 @@ function diagnoseDocument(uri, text) {
     }
     return [];
   } catch (err) {
-    // Ignore UnusedModule when checking a standalone library module in isolation.
-    if (isPureModule && err?.detail?.code === 'UnusedModule') {
+    // Only ignore the synthetic probe MissingExport after the module itself type-checked cleanly.
+    if (isPureModule && probeRef &&
+        err?.detail?.code === 'MissingExport' &&
+        err?.detail?.reference === probeRef) {
       return [];
     }
     return [toLspDiagnostic(fromRunelleFault(err, { file: uri, source: trimmed }))];
@@ -80,6 +86,14 @@ function createLspServer({ send, onExit } = {}) {
 
   function notify(method, params) {
     send({ jsonrpc: '2.0', method, params });
+  }
+
+  function setDocument(uri, text) {
+    if (!documents.has(uri) && documents.size >= MAX_DOCUMENTS) {
+      const oldest = documents.keys().next().value;
+      documents.delete(oldest);
+    }
+    documents.set(uri, text);
   }
 
   function publishDiagnostics(uri, text) {
@@ -137,11 +151,7 @@ function createLspServer({ send, onExit } = {}) {
       case 'textDocument/didOpen': {
         const doc = params?.textDocument;
         if (!doc || typeof doc.uri !== 'string' || typeof doc.text !== 'string') return;
-        if (!documents.has(doc.uri) && documents.size >= MAX_DOCUMENTS) {
-          const oldest = documents.keys().next().value;
-          documents.delete(oldest);
-        }
-        documents.set(doc.uri, doc.text);
+        setDocument(doc.uri, doc.text);
         publishDiagnostics(doc.uri, doc.text);
         return;
       }
@@ -151,7 +161,7 @@ function createLspServer({ send, onExit } = {}) {
         if (typeof uri !== 'string' || !Array.isArray(changes) || !changes.length) return;
         const nextText = changes[changes.length - 1]?.text;
         if (typeof nextText !== 'string') return;
-        documents.set(uri, nextText);
+        setDocument(uri, nextText);
         publishDiagnostics(uri, nextText);
         return;
       }

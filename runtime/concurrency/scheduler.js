@@ -103,6 +103,8 @@ class TaskGraphScheduler {
       fuel: 0,
       readySinceStep: null,
       blockedOn: null,
+      blockedChannel: null,
+      awaitingTaskId: null,
       awaiters: [],
       cleanups: [],
       cleanupRan: false,
@@ -180,6 +182,8 @@ class TaskGraphScheduler {
     }
     task.state = 'ready';
     task.blockedOn = null;
+    task.blockedChannel = null;
+    task.awaitingTaskId = null;
     if (task.readySinceStep === null) task.readySinceStep = this._steps;
     this._ready.push(task);
   }
@@ -216,7 +220,17 @@ class TaskGraphScheduler {
   _runCleanups(task, reason) {
     if (task.cleanupRan) return;
     task.cleanupRan = true;
-    // Remove from any channels and ready queue.
+    // Detach from any blocked channel (including externally constructed channels).
+    if (task.blockedChannel) {
+      task.blockedChannel.cancelWaiter(task.id);
+      task.blockedChannel = null;
+    }
+    if (task.awaitingTaskId) {
+      const target = this._tasks.get(task.awaitingTaskId);
+      if (target) target.awaiters = target.awaiters.filter(id => id !== task.id);
+      task.awaitingTaskId = null;
+    }
+    // Remove from any scheduler-owned channels and ready queue.
     for (const ch of this._channels.values()) ch.cancelWaiter(task.id);
     this._ready = this._ready.filter(t => t.id !== task.id);
     // Execute registered cleanup callbacks in LIFO order with bounded cleanup fuel.
@@ -386,6 +400,7 @@ class TaskGraphScheduler {
         task.state = 'blocked';
         task.readySinceStep = null;
         task.blockedOn = { kind: 'send', channel: ch.name };
+        task.blockedChannel = ch;
         ch.enqueueSender(task.id, cmd.value, res => {
           if (task.state !== 'blocked') return;
           task.resumeValue = res;
@@ -409,6 +424,7 @@ class TaskGraphScheduler {
         task.state = 'blocked';
         task.readySinceStep = null;
         task.blockedOn = { kind: 'recv', channel: ch.name };
+        task.blockedChannel = ch;
         ch.enqueueReceiver(task.id, res => {
           if (task.state !== 'blocked') return;
           task.resumeValue = res;
@@ -438,6 +454,7 @@ class TaskGraphScheduler {
         task.state = 'blocked';
         task.readySinceStep = null;
         task.blockedOn = { kind: 'awaitTask', targetId: target.id };
+        task.awaitingTaskId = target.id;
         target.awaiters.push(task.id);
         return;
       }

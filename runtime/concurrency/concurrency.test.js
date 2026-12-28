@@ -200,3 +200,23 @@ test('channel capacity validation rejects invalid bounds', () => {
   assert.throws(() => new BoundedChannel('bad', 99999), err => err.detail.code === 'Limit');
   assert.throws(() => new TaskGraphScheduler({ maxFuel: 0 }), err => err.detail.code === 'Limit');
 });
+
+test('regression P1-3: deadlocked receiver on external channel detaches cleanly without swallowing next send', () => {
+  const ext = new BoundedChannel('external', 1);
+  const sched = new TaskGraphScheduler({ maxFuel: 100 });
+  sched.addTask('orphan', function* (ctx) {
+    yield ctx.recv(ext);
+    return 'unreachable';
+  });
+
+  const report = sched.run();
+  assert.equal(report.ok, false);
+  assert.equal(report.fault.code, 'Deadlock');
+  assert.equal(ext.pendingReceivers, 0);
+
+  // Subsequent external send must buffer normally instead of being swallowed by the dead task.
+  const sent = ext.trySend('preserved');
+  assert.equal(sent.ok, true);
+  assert.equal(ext.size, 1);
+  assert.deepEqual(ext.tryRecv(), { ok: true, value: 'preserved' });
+});

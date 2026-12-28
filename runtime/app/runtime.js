@@ -105,7 +105,7 @@ class BoundedEventQueue {
 
   get size() { return this._items.length; }
 
-  enqueue(event) {
+  enqueue(event, { preserveSeq = false } = {}) {
     if (!event || typeof event !== 'object' || typeof event.type !== 'string' || !event.type.length) {
       throw new AppFault('InvalidAction', { reason: 'EventRequiresType' });
     }
@@ -116,8 +116,15 @@ class BoundedEventQueue {
       this._items.shift();
       this._dropped++;
     }
+    let seq;
+    if (preserveSeq && Number.isSafeInteger(event.seq) && event.seq >= 0) {
+      seq = event.seq;
+      if (seq >= this._seq) this._seq = seq + 1;
+    } else {
+      seq = this._seq++;
+    }
     const record = deepFreezeClone({
-      seq: this._seq++,
+      seq,
       type: event.type,
       payload: event.payload === undefined ? null : event.payload,
     });
@@ -314,8 +321,8 @@ function createApp({ initialState, reducer, view, limits = {}, overflow = 'rejec
   let frameIndex = 0;
   const frames = [];
 
-  function dispatch(event) {
-    return queue.enqueue(event);
+  function dispatch(event, opts) {
+    return queue.enqueue(event, opts);
   }
 
   function stepFrame({ maxEventsPerFrame = resolved.maxEventsPerFrame } = {}) {
@@ -400,7 +407,7 @@ function createApp({ initialState, reducer, view, limits = {}, overflow = 'rejec
       initialState: frozenInitial,
       frames: frames.map(f => ({
         frameIndex: f.frameIndex,
-        events: f.events.map(e => ({ type: e.type, payload: e.payload })),
+        events: f.events.map(e => ({ seq: e.seq, type: e.type, payload: e.payload })),
         stateHash: f.stateHash,
         commandsHash: f.commandsHash,
         commandCount: f.stats.commandCount,
@@ -433,7 +440,7 @@ function replayTrace(trace, { reducer, view }) {
   const replayedFrames = [];
   for (const expected of trace.frames) {
     for (const ev of expected.events) {
-      app.dispatch(ev);
+      app.dispatch(ev, { preserveSeq: true });
     }
     const actual = app.stepFrame({
       maxEventsPerFrame: Math.max(1, expected.events.length),

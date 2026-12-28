@@ -276,8 +276,103 @@ function eliminateDeadCode(ir) {
 
 const CSE_ELIGIBLE = new Set([
   'add', 'sub', 'mul', 'div', 'lt', 'eq', 'not',
-  'construct', 'field', 'size', 'length', 'at', 'byte', 'call',
+  'construct', 'field', 'size', 'length', 'at', 'byte',
 ]);
+
+// Returns true if `node` (or any transitively invoked function) performs
+// storage/text allocations or dynamic loops that affect resource traps.
+function hasResourceEffect(node, functions, seen = new Set()) {
+  if (!node) return false;
+  switch (node.kind) {
+    case 'push':
+    case 'map':
+    case 'filter':
+    case 'string':
+    case 'repeat':
+    case 'fold':
+    case 'any':
+    case 'all':
+      return true;
+    case 'let':
+      return hasResourceEffect(node.value, functions, seen) ||
+        hasResourceEffect(node.body, functions, seen);
+    case 'call': {
+      if ((node.args ?? []).some(a => hasResourceEffect(a, functions, seen))) return true;
+      if (!functions || !functions.has(node.fnId) || seen.has(node.fnId)) return true;
+      seen.add(node.fnId);
+      const res = hasResourceEffect(functions.get(node.fnId).body, functions, seen);
+      seen.delete(node.fnId);
+      return res;
+    }
+    default:
+      return (node.args ?? []).some(a => hasResourceEffect(a, functions, seen));
+  }
+}
+
+// Exact straight-line fuel/step cost, or null if evaluation cost is dynamic/allocating.
+function staticEvalCost(node) {
+  if (!node) return null;
+  switch (node.kind) {
+    case 'const':
+    case 'param':
+    case 'var':
+    case 'input':
+    case 'empty':
+      return node.fuelCost ?? 1;
+    case 'add':
+    case 'sub':
+    case 'mul':
+    case 'div':
+    case 'lt':
+    case 'eq':
+    case 'not':
+    case 'construct':
+    case 'field':
+    case 'size':
+    case 'length':
+    case 'at':
+    case 'byte': {
+      let total = node.fuelCost ?? 1;
+      for (const a of node.args ?? []) {
+        const sub = staticEvalCost(a);
+        if (sub === null) return null;
+        total += sub;
+      }
+      return total;
+    }
+    default:
+      return null;
+  }
+}
+
+// Minimum number of times `targetKey` executes across every control-flow path of `node`.
+function minPathOccurrences(node, targetKey, blockedVars = new Set()) {
+  if (!node) return 0;
+  if (node.kind === 'let') {
+    const inVal = minPathOccurrences(node.value, targetKey, blockedVars);
+    const nextBlocked = new Set(blockedVars);
+    nextBlocked.add(node.name);
+    return inVal + minPathOccurrences(node.body, targetKey, nextBlocked);
+  }
+  if (node.kind === 'if') {
+    return minPathOccurrences(node.args[0], targetKey, blockedVars) +
+      Math.min(
+        minPathOccurrences(node.args[1], targetKey, blockedVars),
+        minPathOccurrences(node.args[2], targetKey, blockedVars),
+      );
+  }
+  if (node.kind === 'match') {
+    return minPathOccurrences(node.args[0], targetKey, blockedVars);
+  }
+  const fvs = freeVars(node);
+  for (const v of fvs) if (blockedVars.has(v)) return 0;
+  if (exprKey(node) === targetKey) return 1;
+  let sum = 0;
+  if (node.args) {
+    for (const a of node.args) sum += minPathOccurrences(a, targetKey, blockedVars);
+  }
+  return sum;
+}
 
 function freeVars(node, out = new Set()) {
   if (!node) return out;
@@ -354,31 +449,34 @@ function countOccurrences(node, targetKey, blockedVars = new Set()) {
   return count;
 }
 
-function replaceExprByKey(node, targetKey, varNode, blockedVars = new Set()) {
+function replaceExprByKey(node, targetKey, varNode, blockedVars = new Set(), state = { count: 0, dupFuelCost: 1 }) {
   if (!node) return node;
   if (node.kind === 'let') {
-    const value = replaceExprByKey(node.value, targetKey, varNode, blockedVars);
+    const value = replaceExprByKey(node.value, targetKey, varNode, blockedVars, state);
     const nextBlocked = new Set(blockedVars);
     nextBlocked.add(node.name);
-    const body = replaceExprByKey(node.body, targetKey, varNode, nextBlocked);
+    const body = replaceExprByKey(node.body, targetKey, varNode, nextBlocked, state);
     return { ...node, value, body };
   }
   if (node.kind === 'match') {
     return {
       ...node,
-      args: [replaceExprByKey(node.args[0], targetKey, varNode, blockedVars), ...node.args.slice(1)],
+      args: [replaceExprByKey(node.args[0], targetKey, varNode, blockedVars, state), ...node.args.slice(1)],
     };
   }
   const fvs = freeVars(node);
   let shadowed = false;
   for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
   if (!shadowed && exprKey(node) === targetKey) {
-    return cloneNode(varNode);
+    const isFirst = state.count++ === 0;
+    const replacement = cloneNode(varNode);
+    replacement.fuelCost = isFirst ? 0 : state.dupFuelCost;
+    return replacement;
   }
   if (!node.args) return node;
   return {
     ...node,
-    args: node.args.map(a => replaceExprByKey(a, targetKey, varNode, blockedVars)),
+    args: node.args.map(a => replaceExprByKey(a, targetKey, varNode, blockedVars, state)),
   };
 }
 
@@ -417,19 +515,37 @@ function cseExpr(node, functions, available, nextTemp, stats) {
 
   // First check if the entire expression is already available in scope.
   const fullKey = exprKey(node);
-  if (CSE_ELIGIBLE.has(node.kind) && available.has(fullKey)) {
-    stats.cseEliminations++;
-    return cloneNode(available.get(fullKey));
+  if (CSE_ELIGIBLE.has(node.kind) && available.has(fullKey) && !hasResourceEffect(node, functions)) {
+    const entry = available.get(fullKey);
+    const origCost = staticEvalCost(node);
+    if (origCost !== null) {
+      stats.cseEliminations++;
+      const reused = cloneNode(entry.varNode);
+      if (origCost !== 1) reused.fuelCost = origCost;
+      return reused;
+    }
   }
 
   if (node.kind === 'let') {
     const value = cseExpr(node.value, functions, available, nextTemp, stats);
     const innerAvail = new Map();
-    for (const [k, v] of available.entries()) {
-      if (v.name !== node.name && !k.includes(':' + node.name)) innerAvail.set(k, v);
+    for (const [k, entry] of available.entries()) {
+      // Drop any entry whose bound variable or free-variable dependencies are shadowed.
+      if (entry.varNode.name !== node.name && !entry.deps.has(node.name)) {
+        innerAvail.set(k, entry);
+      }
     }
-    if (CSE_ELIGIBLE.has(value.kind)) {
-      innerAvail.set(exprKey(value), { kind: 'var', type: value.type, name: node.name });
+    const valDeps = freeVars(value);
+    // Never bind `exprKey(value) -> var(node.name)` when `value` itself references
+    // the shadowed outer binding `node.name`, or when `value` has resource/dynamic effects.
+    if (CSE_ELIGIBLE.has(value.kind) &&
+        !valDeps.has(node.name) &&
+        !hasResourceEffect(value, functions) &&
+        staticEvalCost(value) !== null) {
+      innerAvail.set(exprKey(value), {
+        varNode: { kind: 'var', type: value.type, name: node.name },
+        deps: valDeps,
+      });
     }
     const body = cseExpr(node.body, functions, innerAvail, nextTemp, stats);
     return { ...node, value, body };
@@ -441,17 +557,24 @@ function cseExpr(node, functions, available, nextTemp, stats) {
     const key = exprKey(cand);
     if (key === fullKey) continue;
     if (available.has(key)) continue;
+    if (hasResourceEffect(cand, functions)) continue;
+    const candCost = staticEvalCost(cand);
+    if (candCost === null) continue;
     const total = countOccurrences(node, key);
-    if (total >= 2 && canHoistSafely(node, cand, key, functions)) {
+    if (total < 2) continue;
+    const minPath = minPathOccurrences(node, key);
+    // Require step non-inflation on every path: 1 (let) + candCost + minPath <= minPath * candCost.
+    if (minPath < 2 || (1 + candCost + minPath) > (minPath * candCost)) continue;
+    if (canHoistSafely(node, cand, key, functions)) {
       const tempName = '__cse_' + nextTemp();
       const varNode = { kind: 'var', type: cand.type, name: tempName };
-      const replaced = replaceExprByKey(node, key, varNode);
+      const replaced = replaceExprByKey(node, key, varNode, new Set(), { count: 0, dupFuelCost: candCost });
       stats.cseEliminations += total - 1;
       const innerAvail = new Map(available);
-      innerAvail.set(key, varNode);
+      innerAvail.set(key, { varNode, deps: freeVars(cand) });
       const optVal = cseExpr(cand, functions, available, nextTemp, stats);
       const optBody = cseExpr(replaced, functions, innerAvail, nextTemp, stats);
-      return { kind: 'let', type: optBody.type, name: tempName, value: optVal, body: optBody };
+      return { kind: 'let', type: optBody.type, name: tempName, value: optVal, body: optBody, fuelCost: 0 };
     }
   }
 
@@ -460,8 +583,8 @@ function cseExpr(node, functions, available, nextTemp, stats) {
     const subject = cseExpr(node.args[0], functions, available, nextTemp, stats);
     // Payload shifts param indices inside arms; only propagate param-free available entries.
     const armAvail = new Map();
-    for (const [k, v] of available.entries()) {
-      if (!k.includes('P:')) armAvail.set(k, v);
+    for (const [k, entry] of available.entries()) {
+      if (!k.includes('P:')) armAvail.set(k, entry);
     }
     const arms = node.args.slice(1).map(arm => cseExpr(arm, functions, armAvail, nextTemp, stats));
     return { ...node, args: [subject, ...arms] };

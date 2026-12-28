@@ -109,3 +109,18 @@ test('elementwise arithmetic and global/axis reductions are deterministic and ch
   assert.equal(reduce(f, 'mean'), 2.5);
   assert.deepEqual(reduce(f, 'mean', { axis: 1 }).toArray(), [1.5, 3.5]);
 });
+
+test('regression P1-4: hostile shape iterator cannot diverge from indexed dimensions', () => {
+  const hostileShape = [2, 2];
+  let iteratorCalled = false;
+  hostileShape[Symbol.iterator] = function* () {
+    iteratorCalled = true;
+    yield 100000;
+    yield 100000;
+  };
+  const t = Tensor.from([1, 2, 3, 4], hostileShape, { dtype: 'i32' });
+  assert.equal(iteratorCalled, false);
+  assert.deepEqual(t.shape, [2, 2]);
+  assert.equal(t.size, 4);
+  assert.equal(t.at(1, 1), 4);
+});

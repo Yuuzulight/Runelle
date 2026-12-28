@@ -79,13 +79,18 @@ function lowerFromPure(sourceOrProgram, sources = []) {
 }
 
 function evalIR(ir, { inputs = [], snapshot = undefined, maxFuel = 10000 } = {}) {
+  if (!Number.isSafeInteger(maxFuel) || maxFuel < 0) {
+    throw new Fault('Limit');
+  }
   let fuel = maxFuel;
   let steps = 0;
   let slots = COLLECTION_SLOTS;
   let remainingText = strings.MAX_TEXT;
 
   function visit(n, env, locals) {
-    if (!fuel--) throw new Fault('Limit');
+    const cost = n.fuelCost ?? 1;
+    if (fuel < cost) throw new Fault('Limit');
+    fuel -= cost;
     steps++;
     switch (n.kind) {
       case 'const':

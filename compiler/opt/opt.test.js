@@ -212,3 +212,62 @@ test('semantic equivalence holds across repository Runelle programs and edge-cas
     }
   }
 });
+
+test('regression P1-1: CSE never reuses outer shadowed let binding', () => {
+  // let x = p + 1 in let x = x + 1 in x + 1
+  const addNode = (a, b) => ({ kind: 'add', type: 'Int', args: [a, b] });
+  const c1 = () => ({ kind: 'const', type: 'Int', value: 1 });
+  const varX = () => ({ kind: 'var', type: 'Int', name: 'x' });
+  const param0 = { kind: 'param', type: 'Int', index: 0 };
+
+  const ir = {
+    functions: new Map(),
+    root: {
+      kind: 'let',
+      type: 'Int',
+      name: 'x',
+      value: addNode(param0, c1()),
+      body: {
+        kind: 'let',
+        type: 'Int',
+        name: 'x',
+        value: addNode(varX(), c1()),
+        body: addNode(varX(), c1()),
+      },
+    },
+    hasInput: false,
+    hasStrings: false,
+  };
+
+  const { ir: optIr } = optimize(ir);
+  // At p = 2147483645: x1 = 2147483646, x2 = 2147483647, x2 + 1 => Overflow (not 2147483647).
+  assert.deepEqual(runCapture(() => evalIR(ir, { inputs: [2147483645] }).value), { ok: false, code: 'Overflow' });
+  assert.deepEqual(runCapture(() => evalIR(optIr, { inputs: [2147483645] }).value), { ok: false, code: 'Overflow' });
+  // Normal input p = 10 => 13 (not 12).
+  assert.equal(evalIR(ir, { inputs: [10] }).value, 13);
+  assert.equal(evalIR(optIr, { inputs: [10] }).value, 13);
+});
+
+test('regression P1-2: CSE preserves fuel (Limit vs Overflow) and collection Storage traps', () => {
+  // 1800 repeats of add(length(input()), length(input())) + INT_MAX must preserve Overflow (not Limit).
+  const fuelSrc = `
+    program input Bytes
+    fn step(acc: Int, i: Int) -> Int {
+      return add(length(input()), length(input()))
+    }
+    return add(repeat(1800, 0, step), 2147483647)
+  `;
+  const fuelCheck = assertSemanticEquivalence(fuelSrc, { input: Buffer.from('a') });
+  assert.deepEqual(fuelCheck.optRes, { ok: false, code: 'Overflow' });
+
+  // Two identical 64-push collections exceed COLLECTION_SLOTS (4096) => must preserve Storage (not 128).
+  const storageSrc = `
+    program
+    collection Bag(Int, 64)
+    fn add_one(b: Bag, i: Int) -> Bag { return b.push(i) }
+    fn fill(x: Int) -> Bag { return repeat(64, Bag(), add_one) }
+    return add(fill(0).size(), fill(0).size())
+  `;
+  const storageCheck = assertSemanticEquivalence(storageSrc);
+  assert.deepEqual(storageCheck.optRes, { ok: false, code: 'Storage' });
+});

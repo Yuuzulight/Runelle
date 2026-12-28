@@ -69,3 +69,27 @@ test('records faults and enforces trace event truncation deterministically', () 
   assert.equal(capped.trace.truncated, true);
   assert.equal(capped.trace.totalRecorded > 2, true);
 });
+
+test('regression P1-5: rejects spoofed input length, SharedArrayBuffer, and non-integer fuel', () => {
+  const bytesSrc = 'program input Bytes return length(input())';
+  const spoofed = new Uint8Array(300);
+  Object.defineProperty(spoofed, 'length', { value: 1 });
+  assert.throws(
+    () => profilePure(bytesSrc, { input: spoofed }),
+    err => err.detail?.code === 'InputLimit',
+  );
+
+  const shared = new Uint8Array(new SharedArrayBuffer(4));
+  assert.throws(
+    () => profilePure(bytesSrc, { input: shared }),
+    err => err.detail?.code === 'InputType',
+  );
+
+  // Non-integer and negative fuel must be rejected instead of bypassing decrement checks.
+  for (const badFuel of [0.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => profilePure('program return 1', { maxFuel: badFuel }),
+      err => err.detail?.code === 'Limit',
+    );
+  }
+});

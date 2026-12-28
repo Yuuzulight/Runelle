@@ -163,3 +163,101 @@ test('stdio LSP fixture test spawns offline server process and exchanges framed 
   assert.equal(messages[3].id, 2);
   assert.equal(messages[3].result, null);
 });
+
+test('regression P1-6: stdio LSP handles >260-char URI with errors cleanly and exits 0', async () => {
+  const binPath = path.join(__dirname, 'bin.js');
+  const child = spawn(process.execPath, [binPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const messages = [];
+  const parser = createMessageParser(msg => messages.push(msg));
+  child.stdout.on('data', chunk => parser.feed(chunk));
+
+  const longUri = 'file:///' + 'nested_dir/'.repeat(30) + 'broken.runelle';
+  assert.equal(longUri.length > 300, true);
+
+  for (const req of [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    { jsonrpc: '2.0', method: 'initialized', params: {} },
+    {
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: longUri,
+          languageId: 'runelle',
+          version: 1,
+          text: 'program\nreturn add(1, true)',
+        },
+      },
+    },
+    { jsonrpc: '2.0', id: 2, method: 'shutdown' },
+    { jsonrpc: '2.0', method: 'exit' },
+  ]) {
+    child.stdin.write(encodeMessage(req));
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve(code));
+  });
+  assert.equal(exitCode, 0);
+  const pub = messages.find(m => m.method === 'textDocument/publishDiagnostics');
+  assert.ok(pub);
+  assert.equal(pub.params.uri, longUri);
+  assert.equal(pub.params.diagnostics.length, 1);
+  assert.equal(pub.params.diagnostics[0].code, 'Type');
+});
+
+test('regression P2-8 & P2-9: module return-type checking emits diagnostic and didChange enforces 64-doc cap', () => {
+  const out = [];
+  const server = createLspServer({ send: msg => out.push(msg) });
+  server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+
+  // P2-8: Module exporting an Int function returning false MUST emit a Type diagnostic.
+  server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri: 'file:///mod/bad_module.runelle',
+        languageId: 'runelle',
+        version: 1,
+        text: 'module badmod\nexport fn f() -> Int { return false }',
+      },
+    },
+  });
+  const badPub = out[out.length - 1];
+  assert.equal(badPub.method, 'textDocument/publishDiagnostics');
+  assert.equal(badPub.params.diagnostics.length, 1);
+  assert.equal(badPub.params.diagnostics[0].code, 'Type');
+
+  // Valid module emits zero diagnostics.
+  server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri: 'file:///mod/good_module.runelle',
+        languageId: 'runelle',
+        version: 1,
+        text: 'module goodmod\nexport fn f(x: Int) -> Int { return add(x, 1) }',
+      },
+    },
+  });
+  assert.deepEqual(out[out.length - 1].params.diagnostics, []);
+
+  // P2-9: didChange must enforce MAX_DOCUMENTS (64) cap even for previously unopened URIs.
+  for (let i = 0; i < 80; i++) {
+    server.handleMessage({
+      jsonrpc: '2.0',
+      method: 'textDocument/didChange',
+      params: {
+        textDocument: { uri: 'file:///cap/doc_' + i + '.runelle', version: 1 },
+        contentChanges: [{ text: 'program return ' + i }],
+      },
+    });
+  }
+  assert.equal(server.getState().openDocuments, 64);
+});

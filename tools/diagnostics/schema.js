@@ -4,6 +4,7 @@ const SCHEMA_VERSION = 'runelle.diagnostics/v1';
 const SEVERITIES = Object.freeze(['error', 'warning', 'info', 'hint']);
 const SEVERITY_ORDER = Object.freeze({ error: 0, warning: 1, info: 2, hint: 3 });
 const CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const MAX_FILE_LENGTH = 2048;
 const MAX_MESSAGE_LENGTH = 1024;
 const MAX_HINT_LENGTH = 512;
 
@@ -32,8 +33,8 @@ function validateSpan(span, label, errors) {
     errors.push(label + ' must be an object');
     return;
   }
-  if (typeof span.file !== 'string' || !span.file.length || span.file.length > 256) {
-    errors.push(label + '.file must be a non-empty string (<= 256 chars)');
+  if (typeof span.file !== 'string' || !span.file.length || span.file.length > MAX_FILE_LENGTH) {
+    errors.push(label + '.file must be a non-empty string (<= ' + MAX_FILE_LENGTH + ' chars)');
   }
   const startOk = validatePosition(span.start, label + '.start', errors);
   const endOk = validatePosition(span.end, label + '.end', errors);
@@ -137,8 +138,15 @@ function createDiagnostic({ code, severity = 'error', span, message, fix_hint = 
   return Object.freeze(record);
 }
 
+function clampFileName(file) {
+  if (typeof file !== 'string' || !file.length) return '<memory>';
+  if (file.length <= MAX_FILE_LENGTH) return file;
+  return file.slice(0, MAX_FILE_LENGTH - 3) + '...';
+}
+
 function lineSpanFromSource(source, lineNumber, file = '<memory>') {
   const text = typeof source === 'string' ? source : '';
+  const safeFile = clampFileName(file);
   const lines = text.split('\n');
   const clampedLine = Math.max(1, Math.min(Number.isSafeInteger(lineNumber) ? lineNumber : 1, Math.max(1, lines.length)));
   let offset = 0;
@@ -152,7 +160,7 @@ function lineSpanFromSource(source, lineNumber, file = '<memory>') {
   const endCol = Math.max(startCol, lineText.trimEnd().length + 1);
   const endOffset = offset + Math.max(trimmedStart >= 0 ? trimmedStart : 0, lineText.trimEnd().length);
   return {
-    file,
+    file: safeFile,
     start: { line: clampedLine, column: startCol, offset: startOffset },
     end: { line: clampedLine, column: endCol, offset: endOffset },
   };

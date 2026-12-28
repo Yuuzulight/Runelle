@@ -34,21 +34,25 @@ function validateShape(shape, maxElements = DEFAULT_MAX_ELEMENTS) {
   if (!Array.isArray(shape)) {
     throw new TensorFault('DimensionError', { reason: 'ShapeMustBeArray' });
   }
-  if (shape.length > MAX_RANK) {
-    throw new TensorFault('RankLimit', { rank: shape.length, maxRank: MAX_RANK });
+  const rank = shape.length;
+  if (!Number.isSafeInteger(rank) || rank < 0 || rank > MAX_RANK) {
+    throw new TensorFault('RankLimit', { rank, maxRank: MAX_RANK });
   }
+  // Materialize dimensions once via indexed access without invoking Symbol.iterator.
+  const dims = new Array(rank);
   let size = 1;
-  for (let i = 0; i < shape.length; i++) {
+  for (let i = 0; i < rank; i++) {
     const dim = shape[i];
     if (!Number.isSafeInteger(dim) || dim < 1) {
       throw new TensorFault('DimensionError', { axis: i, dim });
     }
+    dims[i] = dim;
     if (size > Math.floor(cap / dim)) {
-      throw new TensorFault('ElementLimit', { shape: [...shape], maxElements: cap });
+      throw new TensorFault('ElementLimit', { shape: dims.slice(0, i + 1), maxElements: cap });
     }
     size *= dim;
   }
-  return { shape: Object.freeze([...shape]), size };
+  return { shape: Object.freeze(dims), size };
 }
 
 function checkedValue(dtype, value) {
@@ -137,7 +141,11 @@ class Tensor {
     if (!Array.isArray(values) && !ArrayBuffer.isView(values)) {
       throw new TensorFault('DimensionError', { reason: 'ExpectedSequence' });
     }
-    return new Tensor([values.length], values, dtype, { maxElements });
+    const len = values.length;
+    const { size } = validateShape([len], maxElements);
+    const copy = new Array(size);
+    for (let i = 0; i < size; i++) copy[i] = values[i];
+    return new Tensor([size], copy, dtype, { maxElements });
   }
 
   static zeros(shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {

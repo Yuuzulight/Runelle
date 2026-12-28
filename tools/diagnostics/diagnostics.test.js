@@ -111,3 +111,19 @@ test('converts real Runelle job and pure faults into validated JSON diagnostic f
   assert.equal(parsed.diagnostics[0].span.file, 'bad_type.runelle');
   assert.equal(createDiagnosticReport([...collected].reverse(), { pretty: true }), json);
 });
+
+test('regression P1-6: handles URIs longer than 260 and 2048 chars cleanly without throwing', () => {
+  let fault;
+  const src = 'program\nreturn add(1, true)';
+  try { parse(src); } catch (err) { fault = err; }
+  const uri300 = 'file:///' + 'segment/'.repeat(38) + 'file.runelle';
+  assert.equal(uri300.length > 260, true);
+  const d300 = fromRunelleFault(fault, { file: uri300, source: src });
+  assert.deepEqual(validateDiagnostic(d300), { valid: true, errors: [] });
+
+  const uri3000 = 'file:///' + 'longdir/'.repeat(380) + 'file.runelle';
+  assert.equal(uri3000.length > 2048, true);
+  const d3000 = fromRunelleFault(fault, { file: uri3000, source: src });
+  assert.deepEqual(validateDiagnostic(d3000), { valid: true, errors: [] });
+  assert.equal(d3000.span.file.length <= 2048, true);
+});

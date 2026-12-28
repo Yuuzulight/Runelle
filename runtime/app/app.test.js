@@ -147,3 +147,36 @@ test('state size limit rejects unbounded state growth', () => {
     err => err instanceof AppFault && err.detail.code === 'StateLimit',
   );
 });
+
+test('regression P2-7: drop_oldest trace replay preserves original event seq numbers and stateHash', () => {
+  const seqReducer = (state, ev) => ({
+    lastSeq: ev.seq,
+    seqs: [...state.seqs, ev.seq],
+    values: [...state.values, ev.payload],
+  });
+  const seqView = (state, cmd) => {
+    cmd.text('seq', { x: 0, y: 0, width: 100, height: 20 }, 'last=' + state.lastSeq);
+  };
+
+  const app = createApp({
+    initialState: { lastSeq: -1, seqs: [], values: [] },
+    reducer: seqReducer,
+    view: seqView,
+    limits: { maxEvents: 2, maxEventsPerFrame: 2 },
+    overflow: 'drop_oldest',
+  });
+
+  // Event 0 is dropped; events 1 and 2 remain with seq=1 and seq=2.
+  app.dispatch({ type: 'push', payload: 'dropped' });
+  app.dispatch({ type: 'push', payload: 'first-kept' });
+  app.dispatch({ type: 'push', payload: 'second-kept' });
+  const frame = app.stepFrame();
+  assert.deepEqual(frame.state.seqs, [1, 2]);
+  assert.equal(frame.state.lastSeq, 2);
+
+  const trace = JSON.parse(JSON.stringify(app.exportTrace()));
+  const replayed = replayTrace(trace, { reducer: seqReducer, view: seqView });
+  assert.equal(replayed.verified, true);
+  assert.deepEqual(replayed.finalState, app.getState());
+  assert.equal(replayed.frames[0].stateHash, frame.stateHash);
+});
