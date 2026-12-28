@@ -544,39 +544,46 @@ function canonicalStringify(value, options = {}) {
   if (committedNodes > opts.maxNodes) {
     throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
   }
-  let totalBytes = 0;
+  // Track exact minimum serialized UTF-8 bytes committed so far (1 byte reserved per pending value,
+  // plus exact structural bytes and exact escaped key bytes for all open containers).
+  let committedBytes = 1;
+  if (committedBytes > opts.maxBytes) {
+    throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
+      limit: opts.maxBytes,
+    });
+  }
 
-  function emitAscii(str) {
-    totalBytes += str.length;
-    if (totalBytes > opts.maxBytes) {
+  function reserveAdditional(delta) {
+    committedBytes += delta;
+    if (committedBytes > opts.maxBytes) {
       throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
         limit: opts.maxBytes,
       });
     }
+  }
+
+  function emitReservedValue(str) {
+    // Replaces this value's 1-byte reservation with its exact ASCII length.
+    reserveAdditional(str.length - 1);
     chunks.push(str);
   }
 
-  function emitString(str) {
-    const escaped = escapeJsonStringBounded(str, opts.maxStringBytes, opts.maxBytes - totalBytes);
-    totalBytes += escaped.bytes;
+  function emitStringValue(str) {
+    // This string replaces its 1-byte reservation, so available budget is (maxBytes - committedBytes + 1).
+    const remaining = opts.maxBytes - committedBytes + 1;
+    const escaped = escapeJsonStringBounded(str, opts.maxStringBytes, remaining);
+    committedBytes += escaped.bytes - 1;
     chunks.push(escaped.text);
   }
 
   function makePad(level) {
-    if (!indentStep) return '';
-    const needed = 1 + indentStep * level;
-    if (totalBytes + needed > opts.maxBytes) {
-      throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
-        limit: opts.maxBytes,
-      });
-    }
-    return '\n' + ' '.repeat(indentStep * level);
+    return indentStep ? '\n' + ' '.repeat(indentStep * level) : '';
   }
 
   // Stack frames:
   //   { kind: 'value', val, depth }
   //   { kind: 'array', val, length, depth, index }
-  //   { kind: 'object', val, depth, keys, index }
+  //   { kind: 'object', val, depth, entries, index }
   const stack = [{ kind: 'value', val: value, depth: 1 }];
 
   while (stack.length > 0) {
@@ -586,11 +593,11 @@ function canonicalStringify(value, options = {}) {
       stack.pop();
       const val = frame.val;
       const depth = frame.depth;
-      if (val === null) { emitAscii('null'); continue; }
+      if (val === null) { emitReservedValue('null'); continue; }
       const t = typeof val;
-      if (t === 'boolean') { emitAscii(val ? 'true' : 'false'); continue; }
-      if (t === 'number') { emitAscii(formatJsonNumber(val, opts)); continue; }
-      if (t === 'string') { emitString(val); continue; }
+      if (t === 'boolean') { emitReservedValue(val ? 'true' : 'false'); continue; }
+      if (t === 'number') { emitReservedValue(formatJsonNumber(val, opts)); continue; }
+      if (t === 'string') { emitStringValue(val); continue; }
       if (t !== 'object') {
         throw new StdlibFault('JsonType', `unsupported JSON value type: ${t}`);
       }
@@ -608,21 +615,20 @@ function canonicalStringify(value, options = {}) {
           throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
         }
         if (len === 0) {
-          emitAscii('[]');
+          emitReservedValue('[]');
           continue;
         }
         if (committedNodes + len > opts.maxNodes) {
           throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
         }
-        // Lower bound for non-empty array of length len: '[' + ']' + len * 1-byte values + (len - 1) commas = 1 + 2 * len
-        if (totalBytes + 1 + 2 * len > opts.maxBytes) {
-          throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
-            limit: opts.maxBytes,
-          });
-        }
+        // Replace array's 1-byte reservation with: '[' + ']' (2) + (len - 1) commas + len*1 value bytes + indent pads.
+        const indentBytes = indentStep
+          ? len * (1 + indentStep * depth) + (1 + indentStep * (depth - 1))
+          : 0;
+        reserveAdditional(2 * len + indentBytes);
         committedNodes += len;
         active.add(val);
-        emitAscii('[');
+        chunks.push('[');
         stack.push({ kind: 'array', val, length: len, depth, index: 0 });
         continue;
       }
@@ -632,10 +638,13 @@ function canonicalStringify(value, options = {}) {
         throw new StdlibFault('JsonType', 'only plain objects and arrays can be serialized');
       }
 
-      // Collect own enumerable keys incrementally, enforcing maxKeys, maxNodes (including all
-      // pending siblings), maxStringBytes, and exact lower-bound serialized key bytes BEFORE keys.sort()!
-      const keys = [];
-      let minObjBytes = 2; // '{' + '}'
+      // Collect own enumerable keys incrementally, reserving exact escaped key bytes, structural
+      // bytes, and 1-byte pending sibling value reservations BEFORE calling entries.sort()!
+      const entries = [];
+      const closePadBytes = indentStep ? (1 + indentStep * (depth - 1)) : 0;
+      const itemPadBytes = indentStep ? (1 + indentStep * depth) : 0;
+      const colonBytes = indentStep ? 2 : 1;
+
       for (const k in val) {
         if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
         totalKeys++;
@@ -646,36 +655,27 @@ function canonicalStringify(value, options = {}) {
         if (committedNodes > opts.maxNodes) {
           throw new StdlibFault('JsonLimit', `document exceeds maxNodes (${opts.maxNodes})`);
         }
-        const commaBytes = keys.length > 0 ? 1 : 0;
-        // O(1) lower-bound check before computing UTF-8 byteLength: each UTF-16 unit is >= 1 UTF-8 byte.
-        if (totalBytes + minObjBytes + commaBytes + k.length + 4 > opts.maxBytes) {
+        const firstOverhead = entries.length === 0 ? (1 + closePadBytes) : 0;
+        const commaBytes = entries.length > 0 ? 1 : 0;
+        const entryFixedBytes = firstOverhead + commaBytes + itemPadBytes + colonBytes + 1;
+        const remainingForKey = opts.maxBytes - (committedBytes + entryFixedBytes);
+        if (remainingForKey < 2) {
           throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
             limit: opts.maxBytes,
           });
         }
-        const keyUtf8Bytes = Buffer.byteLength(k, 'utf8');
-        if (keyUtf8Bytes > opts.maxStringBytes) {
-          throw new StdlibFault('JsonLimit', `string exceeds maxStringBytes (${opts.maxStringBytes})`, {
-            limit: opts.maxStringBytes,
-          });
-        }
-        // Each entry requires at least comma + '"' + keyUtf8Bytes + '"' + ':' + 1-byte value = comma + keyUtf8Bytes + 4.
-        minObjBytes += commaBytes + keyUtf8Bytes + 4;
-        if (totalBytes + minObjBytes > opts.maxBytes) {
-          throw new StdlibFault('JsonLimit', `serialized output exceeds maxBytes (${opts.maxBytes})`, {
-            limit: opts.maxBytes,
-          });
-        }
-        keys.push(k);
+        const escapedKey = escapeJsonStringBounded(k, opts.maxStringBytes, remainingForKey);
+        committedBytes += entryFixedBytes + escapedKey.bytes;
+        entries.push({ key: k, text: escapedKey.text });
       }
-      if (keys.length === 0) {
-        emitAscii('{}');
+      if (entries.length === 0) {
+        emitReservedValue('{}');
         continue;
       }
-      keys.sort(compareKeys);
+      entries.sort((a, b) => compareKeys(a.key, b.key));
       active.add(val);
-      emitAscii('{');
-      stack.push({ kind: 'object', val, depth, keys, index: 0 });
+      chunks.push('{');
+      stack.push({ kind: 'object', val, depth, entries, index: 0 });
       continue;
     }
 
@@ -683,35 +683,35 @@ function canonicalStringify(value, options = {}) {
       if (frame.index >= frame.length) {
         stack.pop();
         active.delete(frame.val);
-        if (indentStep) emitAscii(makePad(frame.depth - 1));
-        emitAscii(']');
+        if (indentStep) chunks.push(makePad(frame.depth - 1));
+        chunks.push(']');
         continue;
       }
       if (frame.index >= opts.maxArrayLength) {
         throw new StdlibFault('JsonLimit', `array exceeds maxArrayLength (${opts.maxArrayLength})`);
       }
       const idx = frame.index++;
-      if (idx > 0) emitAscii(',');
-      if (indentStep) emitAscii(makePad(frame.depth));
+      if (idx > 0) chunks.push(',');
+      if (indentStep) chunks.push(makePad(frame.depth));
       stack.push({ kind: 'value', val: frame.val[idx], depth: frame.depth + 1 });
       continue;
     }
 
     // frame.kind === 'object'
-    if (frame.index >= frame.keys.length) {
+    if (frame.index >= frame.entries.length) {
       stack.pop();
       active.delete(frame.val);
-      if (indentStep) emitAscii(makePad(frame.depth - 1));
-      emitAscii('}');
+      if (indentStep) chunks.push(makePad(frame.depth - 1));
+      chunks.push('}');
       continue;
     }
     const idx = frame.index++;
-    const k = frame.keys[idx];
-    if (idx > 0) emitAscii(',');
-    if (indentStep) emitAscii(makePad(frame.depth));
-    emitString(k);
-    emitAscii(indentStep ? ': ' : ':');
-    stack.push({ kind: 'value', val: frame.val[k], depth: frame.depth + 1 });
+    const entry = frame.entries[idx];
+    if (idx > 0) chunks.push(',');
+    if (indentStep) chunks.push(makePad(frame.depth));
+    chunks.push(entry.text);
+    chunks.push(indentStep ? ': ' : ':');
+    stack.push({ kind: 'value', val: frame.val[entry.key], depth: frame.depth + 1 });
   }
 
   return chunks.join('');

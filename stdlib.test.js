@@ -117,6 +117,9 @@ function expectFault(fn, code) {
     // Regression R3 P1 #2 & P2 #5: two 129-byte keys at maxBytes=16 must fail BEFORE keys.sort()!
     const twoLongKeys = { ['a'.repeat(129)]: 1, ['b'.repeat(129)]: 2 };
     expectFault(() => json.canonicalStringify(twoLongKeys, { maxBytes: 16 }), 'JsonLimit');
+    // Regression R4 #1a: two escaped NUL/SOH keys (6 bytes each escaped) at maxBytes=16 must fail BEFORE keys.sort()!
+    const escapedNulSohKeys = { '\u0000': 1, '\u0001': 2 };
+    expectFault(() => json.canonicalStringify(escapedNulSohKeys, { maxBytes: 16 }), 'JsonLimit');
     assert.equal(sortCalls, 0, 'canonicalStringify must reject cap overflow BEFORE sorting keys');
 
     // Pending siblings must be counted in maxNodes BEFORE sorting inner object keys:
@@ -124,6 +127,11 @@ function expectFault(fn, code) {
     const pendingSiblingObj = { a: { x: 1, y: 2 }, b: 3 };
     expectFault(() => json.canonicalStringify(pendingSiblingObj, { maxNodes: 4 }), 'JsonLimit');
     assert.equal(sortCalls, 1, 'inner object must fail maxNodes with pending sibling BEFORE sorting inner keys');
+
+    // Regression R4 #1b: pending sibling bytes must be reserved BEFORE sorting inner object keys:
+    // root ({a, b}) sorts once (sortCalls -> 2), then inner {x, y} sees committedBytes=19 > 18 BEFORE sort!
+    expectFault(() => json.canonicalStringify(pendingSiblingObj, { maxBytes: 18 }), 'JsonLimit');
+    assert.equal(sortCalls, 2, 'inner object must fail maxBytes with pending sibling BEFORE sorting inner keys');
   } finally {
     Array.prototype.sort = origSort;
   }
@@ -152,6 +160,13 @@ function expectFault(fn, code) {
   };
   expectFault(() => json.canonicalStringify(escapedObj, { maxBytes: 32 }), 'JsonLimit');
   assert.equal(touchedSecond, false);
+
+  // Regression R4 #3: prove string escaper aborts incrementally as soon as remaining maxBytes is exceeded
+  // (an eager escaper scanning/validating the full string first would hit the trailing lone surrogate and throw JsonUtf8!)
+  expectFault(() => json.canonicalStringify('\x00'.repeat(10) + '\uD800', { maxBytes: 27 }), 'JsonLimit');
+  expectFault(() => json.canonicalStringify('\x00'.repeat(6000) + '\uD800', { maxBytes: 27 }), 'JsonLimit');
+  // Control case: 4 NULs = 26 bytes <= 27, so escaper DOES reach index 4 and catches the lone surrogate!
+  expectFault(() => json.canonicalStringify('\x00'.repeat(4) + '\uD800', { maxBytes: 27 }), 'JsonUtf8');
 
   // Regression P2 #8: iterative depth guard (no RangeError at depth 10000) & reparseable 1e20 numbers
   const deep10k = '['.repeat(10000) + ']'.repeat(10000);

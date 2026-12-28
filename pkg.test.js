@@ -377,6 +377,30 @@ function writeFiles(baseDir, files) {
     },
     maxDepth: 3,
   }), 'GraphLimit');
+
+  // Regression R4 #2: shared-subtree depth culprit attribution retains b in blame set so
+  // app -> a -> b -> c AND app -> z -> a at maxDepth=4 downgrades b@1.1.0 -> b@1.0.0 instead of GraphLimit!
+  {
+    const sharedDepthFix = semver.resolveGraph({
+      root: { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', z: '^1.0.0' } },
+      catalog: {
+        a: [{ name: 'a', version: '1.0.0', dependencies: { b: '^1.0.0' } }],
+        b: [
+          { name: 'b', version: '1.1.0', dependencies: { c: '^1.0.0' } },
+          { name: 'b', version: '1.0.0', dependencies: {} },
+        ],
+        c: [{ name: 'c', version: '1.0.0', dependencies: {} }],
+        z: [
+          { name: 'z', version: '1.1.0', dependencies: { a: '^1.0.0' } },
+          { name: 'z', version: '1.0.0', dependencies: { a: '^1.0.0' } },
+        ],
+      },
+      maxDepth: 4,
+    });
+    assert.equal(sharedDepthFix.byName.get('b').version, '1.0.0');
+    assert.equal(sharedDepthFix.byName.get('z').version, '1.1.0');
+    assert.equal(sharedDepthFix.byName.has('c'), false);
+  }
 }
 
 // =========================================================================

@@ -183,10 +183,23 @@ function normalizeCatalog(catalogInput) {
 }
 
 // Verify DAG acyclicity AND longest-path depth (including through shared leaves) in O(V + E).
+// Tracks deepestChild per node so a shared-subtree depth violation reconstructs the COMPLETE
+// deep path (e.g. app -> z -> a -> b -> c) for accurate conflict-directed backjumping blame.
 function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
   const color = new Map(); // 0=white, 1=gray, 2=black
   const subtreeHeight = new Map(); // longest downward path length from node (leaf = 0)
+  const deepestChild = new Map(); // child achieving subtreeHeight (undefined for leaf)
   const stack = [];
+
+  function buildFullPath(prefix, startNode) {
+    const full = [...prefix];
+    let cur = startNode;
+    while (cur !== undefined) {
+      full.push(cur);
+      cur = deepestChild.get(cur);
+    }
+    return full;
+  }
 
   function dfs(name, depth) {
     if (depth > maxDepth) {
@@ -199,6 +212,7 @@ function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
     const pkg = selected.get(name);
     const deps = Object.keys(pkg.dependencies || {}).sort(compareStrings);
     let maxChildHeight = -1;
+    let bestChild;
     for (const dep of deps) {
       if (!selected.has(dep)) continue;
       const state = color.get(dep) || 0;
@@ -212,21 +226,26 @@ function verifyAcyclicAndDepth(selected, rootName, maxDepth) {
       let childHeight;
       if (state === 2) {
         childHeight = subtreeHeight.get(dep);
-        // Enforce maxDepth even when reaching an already-visited shared leaf via a deeper path!
+        // Enforce maxDepth even when reaching an already-visited shared subtree via a deeper path,
+        // and include the ENTIRE deepest tail below dep in path for culprit attribution!
         if (depth + 1 + childHeight > maxDepth) {
           throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`, {
-            path: [...stack, dep],
+            path: buildFullPath(stack, dep),
           });
         }
       } else {
         childHeight = dfs(dep, depth + 1);
       }
-      if (childHeight > maxChildHeight) maxChildHeight = childHeight;
+      if (childHeight > maxChildHeight) {
+        maxChildHeight = childHeight;
+        bestChild = dep;
+      }
     }
     stack.pop();
     color.set(name, 2);
     const height = maxChildHeight + 1;
     subtreeHeight.set(name, height);
+    if (bestChild !== undefined) deepestChild.set(name, bestChild);
     return height;
   }
 
