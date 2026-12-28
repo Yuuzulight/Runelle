@@ -20,8 +20,19 @@ function outcome(fn) {
   }
 }
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+function reportDifference(a,b) {
+  const timestamp = pe => pe.readUInt32LE(0x3c) + 8;
+  const ta = timestamp(a), tb = timestamp(b);
+  console.error('PE lengths',a.length,b.length,'COFF TimeDateStamp offsets',ta,tb,
+    'values',a.readUInt32LE(ta),b.readUInt32LE(tb));
+  for (let i = 0; i < Math.max(a.length,b.length); i++) {
+    if (a[i] === b[i]) continue;
+    const field = ta === tb && i >= ta && i < ta+4 ? 'COFF TimeDateStamp' : 'unclassified';
+    console.error('PE byte',i.toString(16),field,a[i],b[i]);
+  }
+}
 let equal = 0;
-for (const [text,expected] of cases) {
+for (const [index,[text,expected]] of cases.entries()) {
   const source = text.startsWith('program') ? text : 'program ' + text;
   const reference = outcome(() => run(source));
   assert.equal(reference,expected);
@@ -33,10 +44,12 @@ for (const [text,expected] of cases) {
   const [a,b] = builds;
   assert.deepEqual(a.obj,b.obj);
   if (a.pe.equals(b.pe)) equal++;
-  if (text.startsWith('program')) console.log('COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
+  console.log('Case',index+1,'COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
+  if (!a.pe.equals(b.pe)) reportDifference(a.pe,b.pe);
 }
 console.log('Interpreter and two PE runs per case passed, identical COFF pairs',cases.length);
-console.log('PE byte equality observed',equal,'of',cases.length,'pairs (informational only)');
+console.log('PE byte equality observed',equal,'of',cases.length,'pairs');
+assert.equal(equal,cases.length,'Linked PE bytes differ');
 for (const [file,status,output] of [
   ['sum.runelle',0,'10'], ['compiler/pick.runelle',0,'-4'],
   ['compiler/digit.runelle',0,'true'], ['example.runelle',1,'Syntax'],

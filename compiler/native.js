@@ -24,7 +24,7 @@ function native(source, observe) {
     const opts = { cwd, windowsHide:true, timeout:30000 };
     fs.writeFileSync(path.join(cwd,'main.obj'),bytes);
     execFileSync(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console',
-      '/machine:x64','/incremental:no','/out:main.exe','main.obj',lib],opts);
+      '/machine:x64','/incremental:no','/Brepro','/WX','/out:main.exe','main.obj',lib],opts);
     if (observe) observe(bytes, fs.readFileSync(path.join(cwd,'main.exe')));
     const out = execFileSync(path.join(cwd,'main.exe'),[],opts);
     if (out.length !== 8) throw new Error('Native output');

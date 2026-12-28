@@ -19,12 +19,27 @@ kernel32.lib as above. No Rust or Wasm toolchain is needed.
 
 Each valid fixture is interpreted and independently compiled, linked and
 executed twice in fresh directories. Outcomes must match the fixture and
-interpreter, and COFF bytes must match across builds. PE equality is reported
-separately because linker metadata such as timestamps can vary. Even matching
+interpreter, and COFF bytes must match across builds. PE equality is required
+separately with /Brepro and /WX. No fields are masked. Even matching
 pairs may share a timestamp. CLI subprocesses check three examples and job
 rejection. The default verify.ps1 suite retains Rust and Wasm checks.
 For four-way parity use `node compiler/verify-pure.js --native` with installed
 rustc and wasm32-unknown-unknown under the same resource limits.
+
+### Linked byte regression procedure
+
+In an authorized guarded window, use the same pinned linker, SDK library
+and Node version throughout. First run the native lane in a disposable copy
+with only /Brepro and /WX removed to reproduce the previous linker settings.
+Save the complete output including any failures. Repeat with the proposed
+flags in two clean directories in different wall-clock seconds. Compare both
+raw PE hashes per case across runs as well as within each pair. Require all
+COFF and PE bytes to agree for the proposed flags and all execution checks
+to pass. The baseline may fail the new equality assertion. Inspect every
+reported hexadecimal offset and both byte values before attributing cause.
+Only the four bytes starting at e_lfanew + 8 are labeled COFF TimeDateStamp.
+Investigate unclassified differences separately. A new baseline observation
+cannot establish the cause of previously discarded differences.
 
 ## Scalar IR v1
 
@@ -85,4 +100,4 @@ on success or respectively 2147483648, 2147483649,
    and timestamps, use deterministic linking and compare stage 2/3 object
    and executable bytes and hashes across clean directories. Require matching
    positive and negative conformance results before claiming self-hosting.
-   Current tests check deterministic object bytes only, not PE reproducibility.
+   Pairwise checks alone cannot establish reproducible compiler self-builds.
