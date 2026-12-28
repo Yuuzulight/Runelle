@@ -121,3 +121,11 @@ otherwise scalar annotations and unused data declarations. An UnsupportedData
 error carries no proof status. Adding aggregate proofs requires domains for
 products and tagged sums, evidence for exhaustive case splits, payload binding
 and evaluation costs. The scalar backend uses the same admission check.
+
+## Byte input boundary
+
+A program declaring input Bytes fails scalar proof search, certificate replay
+and native or Wasm source generation with UnsupportedBytes, even if input is
+unused or appears alongside aggregate declarations. Verification would need
+an explicit input domain, immutable snapshot assumptions, byte-index bounds
+and a cost model. File acquisition is a separate host operation.

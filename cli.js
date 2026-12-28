@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { check } = require('./runelle/check');
 const { createRunner } = require('./runelle');
 
-function read(file, limit) {
+function read(file, limit, binary = false) {
   const fd = fs.openSync(file, 'r');
   const bytes = Buffer.alloc(limit + 1);
   let n = 0;
@@ -16,13 +16,15 @@ function read(file, limit) {
       n += size;
     }
   } finally { fs.closeSync(fd); }
-  if (n === bytes.length) throw new Error('Source');
+  if (n === bytes.length) throw new Error(binary ? 'InputLimit' : 'Source');
+  if (binary) return bytes.subarray(0,n);
   return bytes.toString('utf8', 0, n);
 }
 
 async function main([mode, file, ...extra]) {
-  if (!file || extra.length !== Number(mode === 'replay') || !['check','run','verify','replay'].includes(mode))
-    throw new Error('Usage: node cli.js check|run|verify FILE or replay FILE EVIDENCE');
+  if (!file || (mode === 'run' ? extra.length > 1 : extra.length !== Number(mode === 'replay')) ||
+      !['check','run','verify','replay'].includes(mode))
+    throw new Error('Usage: node cli.js check|verify FILE or run FILE [INPUT] or replay FILE EVIDENCE');
   const source = read(file,32768);
   if (mode === 'verify' || mode === 'replay') {
     if (!/^[ \t\r\n]*program\b/.test(source)) throw new Error('UnsupportedJob');
@@ -34,10 +36,15 @@ async function main([mode, file, ...extra]) {
   }
   if (/^[ \t\r\n]*program\b/.test(source)) {
     const pure = require("./runelle/pure");
-    if (mode === "run") return console.log(pure.run(source));
+    if (mode === 'run') {
+      if (!extra.length) return console.log(pure.run(source));
+      if (!pure.parse(source).hasInput) throw new Error('UnexpectedInput');
+      return console.log(pure.run(source,read(extra[0],pure.MAX_BYTES,true)));
+    }
     pure.parse(source);
     return console.log("OK");
   }
+  if (extra.length) throw new Error('UnexpectedInput');
   check(source);
   if (mode === 'check') return console.log('OK');
   const runner = createRunner({

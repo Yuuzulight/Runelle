@@ -195,3 +195,44 @@ bounded representation. Collections, mutation, aggregate equality, generic
 types, text input, module boundaries and integration with job ownership
 remain open. Native and Wasm emission, proof search and replay reject any
 program declaring data with UnsupportedData, even for unused types.
+
+## Read-only byte input for a lexer
+
+Run `node cli.js run scan.runelle digits.txt` to print 5 for the leading
+digits in `12345+6`. Use `node cli.js check scan.runelle` without an input
+file. The CLI reads raw bytes from one explicitly supplied regular file,
+reads at most 257 bytes to detect overflow and closes it before evaluation.
+No path, stream, file operations or host callbacks are available to the program.
+
+An embedding can call `require('./runelle/pure').run(source, bytes)` with
+a Buffer or non-shared Uint8Array view. The interpreter snapshots the view
+once before evaluation. The exported MAX_BYTES is 256. Empty input is valid.
+A missing argument raises MissingInput, an unexpected argument raises
+UnexpectedInput, an invalid view raises InputType and 257 or more bytes
+raise InputLimit. Input is never silently truncated or UTF-8 decoded.
+
+Declare `program input Bytes` before any types and functions. In this mode
+Bytes, input, length and byte are reserved. Ordinary scalar programs keep
+their existing names. Bytes can pass through parameters, returns and fields.
+The program root remains Int or Bool.
+
+| Expression | Meaning |
+| --- | --- |
+| `input()` | The same immutable host snapshot on every call |
+| `length(b)` | Int byte count, 0 through 256 |
+| `byte(b,i)` | Unsigned Int from 0 through 255, or Bounds if i is negative or at least length(b) |
+
+Indices are zero-based byte offsets. Even index zero faults for empty input.
+Arguments run left to right before bounds checking. Each primitive costs one
+fuel unit plus its evaluated arguments. The 10000-unit budget is unchanged.
+For an identity step, `repeat(9996,length(input()),f)` uses all 10000 units
+and 9997 iterations raise Limit. The byte cap does not guarantee sufficient
+fuel for an arbitrary scanner.
+
+[scan.runelle](scan.runelle) folds a Span state over byte indices. It stops
+extending the leading digit span at the first non-digit and skips later byte
+loads while the remaining repeat steps still consume fuel. The result is a
+typed Token with Empty, Digits or Other variants. The scalar demonstration
+returns 0 for empty, the width for Digits and -1 for Other. This recognizes
+one prefix. A full lexer still needs a cursor for successive spans, token
+storage, diagnostics and a policy for larger inputs.

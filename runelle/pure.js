@@ -1,12 +1,15 @@
 'use strict';
 
 const { tokenize, Fault } = require('./check');
+const MAX_BYTES = 256;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
 function parse(source) {
   const { tokens, line } = tokenize(source);
   const functions = new Map();
   const data = new Map();
+  const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
+  let hasInput = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
   function expect(ok, code = 'Syntax') {
@@ -16,10 +19,11 @@ function parse(source) {
   function id() {
     expect(/^[A-Za-z_]\w*$/.test(peek() ?? ''));
     expect(!['true','false','if','else','repeat'].includes(peek()) && !ops.has(peek()), 'Reserved');
+    expect(!hasInput || (!bytes.has(peek()) && peek() !== 'Bytes'), 'Reserved');
     return tokens[p++].word;
   }
   function type() {
-    expect(['Int','Bool'].includes(peek()) || data.has(peek()), 'Type');
+    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes'), 'Type');
     return tokens[p++].word;
   }
   function list(read) {
@@ -91,6 +95,13 @@ function parse(source) {
       const height = 1 + Math.max(fn?.body.height ?? 0, ...args.map(a => a.height));
       expect(height <= 64, 'Limit');
       return { kind, type, args, fn, height };
+    }
+    if (hasInput && bytes.has(word)) {
+      p++;
+      const args = list(next);
+      const types = bytes.get(word);
+      expect(args.length === types.length && args.every((a,i) => a.type === types[i]), 'Type');
+      return node(word, word === 'input' ? 'Bytes' : 'Int', args);
     }
     if (data.size && word === 'match') {
       p++;
@@ -172,6 +183,10 @@ function parse(source) {
   }
 
   take('program');
+  if (peek() === 'input') {
+    take('input'); take('Bytes');
+    hasInput = true;
+  }
   while (peek() === 'struct' || peek() === 'enum') declaration();
   while (peek() === 'fn') {
     p++;
@@ -210,19 +225,20 @@ function parse(source) {
   take('return');
   const root = expr(new Map());
   expect(!peek());
-  expect(!data.has(root.type), 'ScalarRoot');
-  return { functions, root, data };
+  expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
+  return { functions, root, data, hasInput };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
   const program = parse(source);
+  if (program.hasInput) throw new Fault('UnsupportedBytes');
   if (program.data.size) throw new Fault('UnsupportedData');
   return program;
 }
 
-function evaluate(root, inputs) {
+function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
   function visit(n, env) {
     if (!fuel--) throw new Fault('Limit');
@@ -238,6 +254,11 @@ function evaluate(root, inputs) {
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'input': return snapshot;
+      case 'length': return a.length;
+      case 'byte':
+        if (b < 0 || b >= a.length) throw new Fault('Bounds');
+        return a[b];
       case 'construct': return { tag: n.tag, fields: args };
       case 'field': return a.fields[n.index];
       case 'call': return visit(n.fn.body, args);
@@ -263,10 +284,26 @@ function evaluate(root, inputs) {
   return visit(root, inputs);
 }
 
-function run(source) {
-  const { root } = parse(source);
-  const value = evaluate(root, []);
+function run(source, input) {
+  const { root, hasInput } = parse(source);
+  if (hasInput && input === undefined) throw new Fault('MissingInput');
+  if (!hasInput && input !== undefined) throw new Fault('UnexpectedInput');
+  let snapshot;
+  if (hasInput) {
+    if (!require('node:util').types.isUint8Array(input)) throw new Fault('InputType');
+    // Copy internal typed-array storage into a fixed buffer. Neither an
+    // overridden length getter nor a custom iterator controls allocation.
+    const storage = new Uint8Array(MAX_BYTES);
+    const proto = Object.getPrototypeOf(Uint8Array.prototype);
+    const buffer = Object.getOwnPropertyDescriptor(proto,'buffer').get.call(input);
+    if (require('node:util').types.isSharedArrayBuffer(buffer)) throw new Fault('InputType');
+    const size = Object.getOwnPropertyDescriptor(proto,'length').get.call(input);
+    if (size > MAX_BYTES) throw new Fault('InputLimit');
+    try { storage.set(input); } catch { throw new Fault('InputType'); }
+    snapshot = storage.subarray(0,size);
+  }
+  const value = evaluate(root, [], snapshot);
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
-module.exports = { parse, parseScalar, run, evaluate };
+module.exports = { parse, parseScalar, run, evaluate, MAX_BYTES };
