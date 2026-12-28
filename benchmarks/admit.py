@@ -23,6 +23,22 @@ class Stop(RuntimeError):
     """Only constant, redacted diagnostics belong here."""
 
 
+@contextmanager
+def defer_interrupts():
+    # Single-threaded Linux driver. Leave synchronous faults and SIGCHLD
+    # alone. Keep the caller's dispositions, including ignored signals.
+    signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT,
+               signal.SIGALRM, signal.SIGUSR1, signal.SIGUSR2}
+    signals.update(sig for sig in signal.valid_signals()
+                   if sig != signal.SIGCHLD and callable(signal.getsignal(sig)))
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    try:
+        yield previous, signals - previous
+    finally:
+        # Deliver pending interrupts only after cleanup and any verified ack.
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 def reap(proc, deadline):
     while True:
         pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
@@ -35,16 +51,24 @@ def reap(proc, deadline):
         time.sleep(min(.01, remaining))
 
 
-def supervise(proc, monitor, acknowledge):
+def supervise(proc, monitor, acknowledge, deferred=frozenset()):
     fd = None
     try:
         deadline = time.monotonic() + 5
         fd = os.pidfd_open(proc.pid)
-        ready = select.select([fd, monitor], [], [], max(0, deadline - time.monotonic()))[0]
-        if monitor in ready:
-            raise Stop('lease lost during capture')
-        if fd not in ready or time.monotonic() > deadline:
-            raise Stop('child timeout')
+        while True:
+            if deferred and signal.sigpending() & deferred:
+                raise Stop('capture interrupted')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Stop('child timeout')
+            ready = select.select([fd, monitor], [], [], min(.05, remaining) if deferred else remaining)[0]
+            if monitor in ready:
+                raise Stop('lease lost during capture')
+            if fd in ready and time.monotonic() <= deadline:
+                break
+            if not deferred:
+                raise Stop('child timeout')
         return reap(proc, deadline)
     finally:
         try:
@@ -71,18 +95,20 @@ def capture(root, cmd, payload, expected, restrict, monitor, acknowledge):
         # The driver is single threaded. Supervise setup as well as exec:
         # Popen(preexec_fn=...) can block waiting for the exec handshake.
         proc = SimpleNamespace(pid=None, returncode=None)
-        proc.pid = os.fork()
-        if proc.pid == 0:
-            try:
-                for number, stream in enumerate((src, out, err)):
-                    os.dup2(stream.fileno(), number)
-                os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
-                os.chdir(root)
-                restrict()
-                os.execve(cmd[0], cmd, {'PATH': '/usr/bin:/bin', 'HOME': str(root), 'LANG': 'C.UTF-8'})
-            finally:
-                os._exit(127)
-        rss = supervise(proc, monitor, acknowledge)
+        with defer_interrupts() as (previous, deferred):
+            proc.pid = os.fork()
+            if proc.pid == 0:
+                try:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+                    for number, stream in enumerate((src, out, err)):
+                        os.dup2(stream.fileno(), number)
+                    os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+                    os.chdir(root)
+                    restrict()
+                    os.execve(cmd[0], cmd, {'PATH': '/usr/bin:/bin', 'HOME': str(root), 'LANG': 'C.UTF-8'})
+                finally:
+                    os._exit(127)
+            rss = supervise(proc, monitor, acknowledge, deferred)
         out.seek(0)
         err.seek(0)
         actual = (proc.returncode, out.read(), err.read())

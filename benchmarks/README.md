@@ -64,6 +64,11 @@ marker even after acquiring the mutex. The guest monitors helper pipe
 closure alongside the child pidfd. On failure it requests termination
 and allows one second for nonblocking reap. Helper shutdown allows four
 seconds plus one after a kill request. No automatic stale-marker expiry.
+The single-threaded supervisor masks catchable interrupts before fork.
+The child restores the incoming mask before setup. The parent checks for
+new pending interrupts at most 50 ms apart during its readiness wait,
+keeps them blocked through termination and confirmed reap, then restores
+the incoming mask. Unconfirmed cleanup never sends a reap acknowledgement.
 If cleanup is uncertain, stop. An operator must independently establish
 that the helper and workload have exited and been reaped before clearing
 an orphan marker. This protocol assumes cooperating updated runners,

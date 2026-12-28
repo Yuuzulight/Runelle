@@ -3,6 +3,7 @@ from contextlib import contextmanager, chdir
 import os
 from pathlib import Path
 import resource
+import signal
 import subprocess
 import sys
 import time
@@ -178,6 +179,71 @@ class Tests(unittest.TestCase):
              self.assertRaisesRegex(admit.Stop, 'child reap deadline'):
             admit.supervise(child, 8, ack)
         ack.assert_not_called()
+
+    def test_interrupt_at_fork_and_during_kill(self):
+        # Deliver real SIGINT to this thread at both ownership boundaries,
+        # with no real PID targeted by the simulated cleanup.
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        handler = signal.getsignal(signal.SIGINT)
+        try:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+            before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+            expected = before | {signal.SIGUSR2}
+            for point in ('fork', 'kill'):
+                events = []
+
+                def interrupt(*_):
+                    events.append('interrupt')
+                    raise KeyboardInterrupt
+
+                def fork():
+                    events.append('fork')
+                    if point == 'fork':
+                        signal.raise_signal(signal.SIGINT)
+                    return 123
+
+                def kill(fd, sig):
+                    self.assertEqual(sig, signal.SIGKILL)
+                    events.append('kill')
+                    if point == 'kill':
+                        signal.raise_signal(signal.SIGINT)
+
+                def collect(pid, flags):
+                    self.assertEqual((pid, flags), (123, os.WNOHANG))
+                    events.append('reap')
+                    return pid, 9, SimpleNamespace(ru_maxrss=12)
+
+                signal.signal(signal.SIGINT, interrupt)
+                with self.subTest(point=point), patch('admit.os.fork', side_effect=fork), \
+                     patch('admit.os.pidfd_open', side_effect=lambda _: os.dup(0)), \
+                     patch('admit.signal.pidfd_send_signal', side_effect=kill), \
+                     patch('admit.select.select', return_value=([99], [], [])), \
+                     patch('admit.os.wait4', side_effect=collect), \
+                     self.assertRaises(KeyboardInterrupt):
+                    admit.capture(HERE, [], b'', b'', restrict, 99, lambda: events.append('ack'))
+                self.assertEqual(events, ['fork', 'kill', 'reap', 'ack', 'interrupt'])
+                self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), expected)
+                self.assertIs(signal.getsignal(signal.SIGINT), interrupt)
+        finally:
+            signal.signal(signal.SIGINT, handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, original)
+
+    def test_child_preserves_original_mask(self):
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        try:
+            expected = sorted(map(int, original | {signal.SIGUSR2}))
+            script = ('import signal; print(sorted(map(int, '
+                      'signal.pthread_sigmask(signal.SIG_BLOCK, set()))))')
+            ack = Mock()
+            reader, writer = socket.socketpair()
+            with reader, writer:
+                admit.capture(HERE, [sys.executable, '-I', '-c', script], b'',
+                              (str(expected) + '\n').encode(), restrict, reader, ack)
+            ack.assert_called_once_with()
+            self.assertEqual(sorted(map(int, signal.pthread_sigmask(signal.SIG_BLOCK, set()))),
+                             expected)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, original)
 
     def test_helper_timeout_redaction(self):
         for final in (1, subprocess.TimeoutExpired('private command', 1)):
