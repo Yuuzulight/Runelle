@@ -1,0 +1,359 @@
+'use strict';
+
+const { PkgFault, assertNoNetworkSpec } = require('./errors');
+
+const SEMVER_RE = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+function parseVersion(text) {
+  if (typeof text !== 'string' || text.length === 0 || text.length > 128) {
+    throw new PkgFault('SemverFormat', `invalid version string: ${String(text)}`);
+  }
+  assertNoNetworkSpec(text, 'version');
+  const m = SEMVER_RE.exec(text);
+  if (!m) {
+    throw new PkgFault('SemverFormat', `invalid SemVer 2.0.0 version: ${text}`, { version: text });
+  }
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  const prerelease = m[4] ? m[4].split('.').map(id => {
+    if (/^\d+$/.test(id)) {
+      if (id.length > 1 && id[0] === '0') {
+        throw new PkgFault('SemverFormat', `numeric prerelease identifier cannot have leading zero: ${text}`);
+      }
+      return Number(id);
+    }
+    return id;
+  }) : [];
+  const build = m[5] ? m[5].split('.') : [];
+  return Object.freeze({ major, minor, patch, prerelease, build, raw: text });
+}
+
+function compareIdentifiers(a, b) {
+  const aNum = typeof a === 'number';
+  const bNum = typeof b === 'number';
+  if (aNum && bNum) return a < b ? -1 : a > b ? 1 : 0;
+  if (aNum) return -1;
+  if (bNum) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareVersion(aInput, bInput) {
+  const a = typeof aInput === 'string' ? parseVersion(aInput) : aInput;
+  const b = typeof bInput === 'string' ? parseVersion(bInput) : bInput;
+  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
+  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
+  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
+  const aPre = a.prerelease;
+  const bPre = b.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const cmp = compareIdentifiers(aPre[i], bPre[i]);
+    if (cmp !== 0) return cmp;
+  }
+  return aPre.length < bPre.length ? -1 : aPre.length > bPre.length ? 1 : 0;
+}
+
+function formatVersion(v) {
+  const parsed = typeof v === 'string' ? parseVersion(v) : v;
+  let out = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  if (parsed.prerelease.length) out += '-' + parsed.prerelease.join('.');
+  if (parsed.build.length) out += '+' + parsed.build.join('.');
+  return out;
+}
+
+function makeSimpleVersion(major, minor, patch) {
+  return Object.freeze({ major, minor, patch, prerelease: [], build: [], raw: `${major}.${minor}.${patch}` });
+}
+
+function expandTerm(term) {
+  const m = /^(\^|~|>=|<=|>|<|=)?(.+)$/.exec(term);
+  if (!m) throw new PkgFault('SemverConstraint', `invalid constraint term: ${term}`);
+  const op = m[1] || '=';
+  const ver = parseVersion(m[2]);
+  if (op === '^') {
+    let upper;
+    if (ver.major > 0) upper = makeSimpleVersion(ver.major + 1, 0, 0);
+    else if (ver.minor > 0) upper = makeSimpleVersion(0, ver.minor + 1, 0);
+    else upper = makeSimpleVersion(0, 0, ver.patch + 1);
+    return [
+      { op: '>=', version: ver },
+      { op: '<', version: upper },
+    ];
+  }
+  if (op === '~') {
+    return [
+      { op: '>=', version: ver },
+      { op: '<', version: makeSimpleVersion(ver.major, ver.minor + 1, 0) },
+    ];
+  }
+  return [{ op, version: ver }];
+}
+
+function parseConstraint(spec) {
+  if (typeof spec !== 'string') {
+    throw new PkgFault('SemverConstraint', 'constraint must be a string');
+  }
+  assertNoNetworkSpec(spec, 'dependency constraint');
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed.length > 256) {
+    throw new PkgFault('SemverConstraint', `empty or oversized constraint: ${spec}`);
+  }
+  if (trimmed.includes('||') || trimmed.includes('*')) {
+    throw new PkgFault('SemverConstraint', `unsupported wildcard or disjunction in constraint: ${spec}`);
+  }
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 8) {
+    throw new PkgFault('SemverConstraint', `invalid constraint term count: ${spec}`);
+  }
+  const comparators = [];
+  for (const token of tokens) {
+    comparators.push(...expandTerm(token));
+  }
+  return Object.freeze({ raw: trimmed, comparators });
+}
+
+function satisfiesComparator(ver, comp) {
+  const cmp = compareVersion(ver, comp.version);
+  switch (comp.op) {
+    case '=': return cmp === 0;
+    case '>=': return cmp >= 0;
+    case '<=': return cmp <= 0;
+    case '>': return cmp > 0;
+    case '<': return cmp < 0;
+    default: throw new PkgFault('SemverConstraint', `unknown comparator: ${comp.op}`);
+  }
+}
+
+function satisfies(versionInput, constraintInput) {
+  const ver = typeof versionInput === 'string' ? parseVersion(versionInput) : versionInput;
+  const constraint = typeof constraintInput === 'string' ? parseConstraint(constraintInput) : constraintInput;
+  for (const comp of constraint.comparators) {
+    if (!satisfiesComparator(ver, comp)) return false;
+  }
+  if (ver.prerelease.length > 0) {
+    const allowedByTuple = constraint.comparators.some(comp =>
+      comp.version.prerelease.length > 0 &&
+      comp.version.major === ver.major &&
+      comp.version.minor === ver.minor &&
+      comp.version.patch === ver.patch
+    );
+    if (!allowedByTuple) return false;
+  }
+  return true;
+}
+
+function compareStrings(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function normalizeCatalog(catalogInput) {
+  const catalog = new Map();
+  const entries = catalogInput instanceof Map
+    ? [...catalogInput.entries()]
+    : Object.entries(catalogInput || {});
+  for (const [name, list] of entries) {
+    if (!Array.isArray(list)) {
+      throw new PkgFault('CatalogFormat', `catalog entry for ${name} must be an array`);
+    }
+    const seenVersions = new Set();
+    const sorted = list.map(pkg => {
+      const ver = parseVersion(pkg.version);
+      if (pkg.name !== name) {
+        throw new PkgFault('CatalogFormat', `catalog package name mismatch: ${pkg.name} !== ${name}`);
+      }
+      if (seenVersions.has(pkg.version)) {
+        throw new PkgFault('CatalogDuplicate', `duplicate version ${name}@${pkg.version} in catalog`);
+      }
+      seenVersions.add(pkg.version);
+      return { ...pkg, _parsedVersion: ver };
+    }).sort((a, b) => compareVersion(b._parsedVersion, a._parsedVersion)); // highest first
+    catalog.set(name, sorted);
+  }
+  return catalog;
+}
+
+// Deterministic constraint-intersection resolver with cycle & conflict detection
+// and lexicographically tie-broken Kahn topological sort (dependencies first, root last).
+function resolveGraph({ root, catalog: catalogInput, maxPackages = 64, maxDepth = 32 }) {
+  if (!root || typeof root !== 'object' || !root.name || !root.version) {
+    throw new PkgFault('ManifestSchema', 'root package manifest is required');
+  }
+  parseVersion(root.version);
+  const catalog = normalizeCatalog(catalogInput);
+
+  const selected = new Map([[root.name, root]]);
+  const maxIterations = maxPackages * 8;
+  let converged = false;
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    const constraints = new Map(); // name -> Array<{ from, spec, parsed }>
+    const visited = new Set([root.name]);
+    const queue = [root.name];
+
+    while (queue.length > 0) {
+      const currentName = queue.shift();
+      const currentPkg = selected.get(currentName);
+      if (!currentPkg) continue;
+      const deps = currentPkg.dependencies || {};
+      const depNames = Object.keys(deps).sort(compareStrings);
+      for (const depName of depNames) {
+        const spec = deps[depName];
+        const parsed = parseConstraint(spec);
+        if (!constraints.has(depName)) constraints.set(depName, []);
+        constraints.get(depName).push({ from: currentName, spec, parsed });
+        if (selected.has(depName) && !visited.has(depName)) {
+          visited.add(depName);
+          queue.push(depName);
+        }
+      }
+    }
+
+    let changed = false;
+    const reachableNames = new Set([root.name]);
+    const depNames = [...constraints.keys()].sort(compareStrings);
+
+    for (const depName of depNames) {
+      if (depName === root.name) {
+        // Root cycle will be diagnosed with exact cycle path in DFS below once edges stabilize.
+        continue;
+      }
+      reachableNames.add(depName);
+      const candidates = catalog.get(depName);
+      const reqs = constraints.get(depName);
+      if (!candidates || candidates.length === 0) {
+        throw new PkgFault('MissingDependency', `missing offline package: ${depName}`, {
+          package: depName,
+          requiredBy: reqs.map(r => r.from),
+        });
+      }
+      const match = candidates.find(cand =>
+        reqs.every(req => satisfies(cand._parsedVersion, req.parsed))
+      );
+      if (!match) {
+        throw new PkgFault('VersionConflict', `no version of ${depName} satisfies all constraints`, {
+          package: depName,
+          constraints: reqs.map(r => ({ from: r.from, spec: r.spec })),
+          available: candidates.map(c => c.version),
+        });
+      }
+      const prev = selected.get(depName);
+      if (!prev || prev.version !== match.version) {
+        selected.set(depName, match);
+        changed = true;
+      }
+    }
+
+    // Prune packages no longer reachable after a version downgrade/change.
+    for (const key of [...selected.keys()]) {
+      if (!reachableNames.has(key)) {
+        selected.delete(key);
+        changed = true;
+      }
+    }
+
+    if (selected.size > maxPackages) {
+      throw new PkgFault('GraphLimit', `resolved package count exceeds maxPackages (${maxPackages})`);
+    }
+    if (!changed) {
+      converged = true;
+      break;
+    }
+  }
+
+  if (!converged) {
+    throw new PkgFault('VersionConflict', 'dependency constraints did not converge within deterministic bound');
+  }
+
+  // Verify exact cycle-freedom & maxDepth via 3-color DFS from root in sorted order.
+  const color = new Map(); // 0/undefined=white, 1=gray, 2=black
+  const stack = [];
+  function dfs(name, depth) {
+    if (depth > maxDepth) {
+      throw new PkgFault('GraphLimit', `dependency depth exceeds maxDepth (${maxDepth})`);
+    }
+    color.set(name, 1);
+    stack.push(name);
+    const pkg = selected.get(name);
+    const deps = Object.keys(pkg.dependencies || {}).sort(compareStrings);
+    for (const dep of deps) {
+      const state = color.get(dep) || 0;
+      if (state === 1) {
+        const idx = stack.indexOf(dep);
+        const cycle = [...stack.slice(idx), dep];
+        throw new PkgFault('DependencyCycle', `dependency cycle detected: ${cycle.join(' -> ')}`, {
+          cycle,
+        });
+      }
+      if (state === 0) dfs(dep, depth + 1);
+    }
+    stack.pop();
+    color.set(name, 2);
+  }
+  dfs(root.name, 1);
+
+  // Deterministic topological sort (Kahn's algorithm, dependencies before dependents,
+  // lexicographical tie-breaking by package name).
+  const remainingDeps = new Map();
+  const dependents = new Map();
+  for (const name of selected.keys()) {
+    remainingDeps.set(name, 0);
+    dependents.set(name, []);
+  }
+  for (const [name, pkg] of selected.entries()) {
+    const deps = Object.keys(pkg.dependencies || {}).sort(compareStrings);
+    remainingDeps.set(name, deps.length);
+    for (const dep of deps) {
+      dependents.get(dep).push(name);
+    }
+  }
+  const ready = [...remainingDeps.entries()]
+    .filter(([, count]) => count === 0)
+    .map(([name]) => name)
+    .sort(compareStrings);
+
+  const order = [];
+  while (ready.length > 0) {
+    const next = ready.shift();
+    order.push(next);
+    const parents = dependents.get(next).sort(compareStrings);
+    for (const parent of parents) {
+      const nextCount = remainingDeps.get(parent) - 1;
+      remainingDeps.set(parent, nextCount);
+      if (nextCount === 0) {
+        ready.push(parent);
+        ready.sort(compareStrings);
+      }
+    }
+  }
+
+  if (order.length !== selected.size) {
+    throw new PkgFault('DependencyCycle', 'graph contains an unresolved cycle');
+  }
+
+  const packages = order.map(name => {
+    const pkg = selected.get(name);
+    const copy = { ...pkg };
+    delete copy._parsedVersion;
+    return copy;
+  });
+
+  return {
+    root: root.name,
+    order,
+    packages,
+    byName: new Map(packages.map(p => [p.name, p])),
+  };
+}
+
+module.exports = {
+  parseVersion,
+  compareVersion,
+  formatVersion,
+  parseConstraint,
+  satisfies,
+  resolveGraph,
+};
