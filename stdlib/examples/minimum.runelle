@@ -1,0 +1,7 @@
+program
+import decimal.appendDecimal
+fn push(prefix:Int,c:Int)->Int { return appendDecimal(prefix,c,true) }
+fn firstFive()->Int {
+  return push(push(push(push(push(0,50),49),52),55),52)
+}
+return push(push(push(push(push(firstFive(),56),51),54),52),56)

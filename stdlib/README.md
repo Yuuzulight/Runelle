@@ -10,7 +10,8 @@ From the repository root, the decimal example appends ASCII 50 to 4 and
 should print 42. Run the offline driver separately under the serial guard.
 
 ```sh
-node cli.js run-modules stdlib/examples/decimal.runelle stdlib/ascii.runelle stdlib/bounds.runelle stdlib/scalar.runelle
+node cli.js run-modules stdlib/examples/decimal.runelle stdlib/decimal.runelle stdlib/ascii.runelle stdlib/bounds.runelle stdlib/scalar.runelle
+node cli.js run-modules stdlib/examples/minimum.runelle stdlib/decimal.runelle stdlib/ascii.runelle stdlib/bounds.runelle stdlib/scalar.runelle
 node --permission --allow-fs-read=. stdlib/stdlib.test.js
 ```
 
@@ -20,7 +21,29 @@ The first.runelle example uses the run API with a byte buffer (maximum
 256 bytes). Its lazy guard avoids reading an empty input. See the driver
 for the host call and [module rules](../MODULES.md) for shared limits.
 
-## Contracts
+## Signed decimal accumulation
+
+Import decimal.decodeDigit and decimal.appendDecimal. Supply decimal,
+ascii, bounds and scalar. Both functions return Int.
+
+- decodeDigit(c) maps ASCII 48 through 57 to 0 through 9. Every other
+  Int returns -1. Check this result to reject invalid input or stop a token.
+- appendDecimal(prefix,c,negative) leaves the prefix unchanged on an invalid
+  code, skipping multiplication. An unchanged value alone cannot signal an
+  error because a leading zero also leaves zero unchanged.
+- Start at zero, consume the sign separately and keep the Bool negative
+  fixed for the token. Each valid step multiplies the signed prefix by ten
+  and adds the digit for false or subtracts it for true. The caller owns
+  sign consistency. Either checked operation can raise Overflow.
+
+The minimum example prints -2147483648. Its final step adds -8 to
+-2147483640, so no positive magnitude outside Int is needed.
+The negative example consumes unsigned digit bytes via the run API and
+returns their nonpositive value. Empty input or the first invalid byte
+produces 1, outside that result range. Earlier overflow still faults.
+See stdlib.test.js for byte inputs and expected results.
+
+## Scalar, bounds and ASCII contracts
 
 All arguments are signed 32-bit Int values. Scalar functions return Int.
 Bounds and ASCII predicates return Bool.
@@ -44,4 +67,4 @@ Bounds and ASCII predicates return Bool.
 
 The boundary fixture rows contain module, function, arguments and expected
 value or fault code. The driver also compares every byte against independent
-character classes and checks out-of-range integers and both examples.
+character classes and checks out-of-range integers and all examples.

@@ -7,7 +7,8 @@ const read = name => fs.readFileSync(path.join(__dirname, name + '.runelle'), 'u
 const scalar = read('scalar');
 const bounds = read('bounds');
 const ascii = read('ascii');
-const graph = { scalar: [scalar], bounds: [bounds], ascii: [ascii, bounds] };
+const decimal = [read('decimal'), ascii, bounds, scalar];
+const graph = { scalar: [scalar], bounds: [bounds], ascii: [ascii, bounds], decimal };
 
 function check(unit, name, args, expected) {
   const entry = 'program import ' + unit + '.' + name + ' return ' + name + '(' + args.join(',') + ')';
@@ -32,7 +33,15 @@ for (const [name, pattern] of Object.entries(patterns)) {
   for (const c of [-2147483648, -1, 256, 65536 + 65, 2147483647]) check('ascii', name, [c], false);
 }
 
-assert.equal(run(read('examples/decimal'), undefined, [bounds, scalar, ascii]), 42);
+assert.equal(run(read('examples/decimal'), undefined, decimal), 42);
+assert.equal(run(read('examples/minimum'), undefined, decimal), -2147483648);
+const negative = read('examples/negative');
+for (const [digits, expected] of [['', 1], ['0', 0], ['00042', -42], ['1x2', 1],
+  ['-1', 1], ['2147483648', -2147483648]]) {
+  assert.equal(run(negative, Buffer.from(digits), decimal), expected);
+}
+assert.throws(() => run(negative, Buffer.from('2147483649'), decimal),
+  error => error.detail?.code === 'Overflow');
 const first = read('examples/first');
 for (const [bytes, expected] of [[[], false], [[95], true], [[48], false], [[255], false]]) {
   assert.equal(run(first, Buffer.from(bytes), graph.ascii), expected);
