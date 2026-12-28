@@ -10,12 +10,21 @@ The CLI creates a temporary COFF object and PE console executable, runs it
 and removes both. No assembler, Rust or C compiler participates. This runs
 native code with the caller's privileges. Use trusted inputs and tools.
 
-Run from the repository root under compiler/verify.ps1 resource limits
-(4 GiB free, CPU at most 80 percent, offline Rust, one worker) with
-`node --permission --allow-fs-read=. compiler/scalar.test.js` and
-`node compiler/verify-pure.js --native` serially. The latter additionally
-requires installed rustc and wasm32-unknown-unknown for independent outputs.
-Without --native the reference suite still works without the direct target.
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File compiler/verify.ps1 -NativeOnly`
+from the repository root. This serial offline lane checks at least 4 GiB free
+and CPU load at most 80 percent before each script. It runs scalar.test.js
+under Node permissions for malformed IR and object checks, then verify-native.js
+with only Windows System32 on PATH. Stage 0 still needs Node, link.exe and
+kernel32.lib as above. No Rust or Wasm toolchain is needed.
+
+Each valid fixture is interpreted and independently compiled, linked and
+executed twice in fresh directories. Outcomes must match the fixture and
+interpreter, and COFF bytes must match across builds. PE equality is reported
+separately because linker metadata such as timestamps can vary. Even matching
+pairs may share a timestamp. CLI subprocesses check three examples and job
+rejection. The default verify.ps1 suite retains Rust and Wasm checks.
+For four-way parity use `node compiler/verify-pure.js --native` with installed
+rustc and wasm32-unknown-unknown under the same resource limits.
 
 ## Scalar IR v1
 

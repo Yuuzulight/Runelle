@@ -7,7 +7,7 @@ const { lower } = require('./scalar');
 const { object } = require('./x64');
 const { Fault } = require('../runelle/check');
 
-function native(source) {
+function native(source, observe) {
   const ir = lower(source);
   const bytes = object(ir);
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Requires Windows x64');
@@ -25,6 +25,7 @@ function native(source) {
     fs.writeFileSync(path.join(cwd,'main.obj'),bytes);
     execFileSync(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console',
       '/machine:x64','/incremental:no','/out:main.exe','main.obj',lib],opts);
+    if (observe) observe(bytes, fs.readFileSync(path.join(cwd,'main.exe')));
     const out = execFileSync(path.join(cwd,'main.exe'),[],opts);
     if (out.length !== 8) throw new Error('Native output');
     const n = Number(out.readBigInt64LE());

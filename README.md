@@ -159,3 +159,4 @@ Integration of scalar functions into jobs remains open.
 On Windows x64 try `node cli.js native sum.runelle` (10) or
 `node cli.js native compiler/pick.runelle` (-4). See the
 [IR, ABI, prerequisites and bootstrap plan](compiler/scalar.md).
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File compiler/verify.ps1 -NativeOnly` for guarded verification without Rust or Wasm.
