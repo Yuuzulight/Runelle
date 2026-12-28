@@ -15,6 +15,10 @@ const KIND_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const TARGETS = Object.freeze(['darwin-arm64', 'darwin-x86_64', 'windows-x64-msvc']);
 const STATUSES = new Set(['verified', 'unverified']);
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'buffer').get;
+const TYPED_ARRAY_BYTE_OFFSET = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'byteOffset').get;
+const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'byteLength').get;
 
 class ProvenanceError extends Error {
   constructor(code, message) {
@@ -77,17 +81,31 @@ function decodeStrictUtf8(input, maxBytes = MAX_PAYLOAD_BYTES) {
 
   if (!types.isUint8Array(input))
     fail('InvalidUtf8', 'input must be a Uint8Array, Buffer, or string');
-  if (types.isSharedArrayBuffer(input.buffer))
-    fail('InvalidUtf8', 'SharedArrayBuffer input is not allowed');
-  if (input.byteLength === 0) fail('EmptyPayload', 'payload is empty');
-  if (input.byteLength > maxBytes)
+  let rawBuf, rawLen, view;
+  try {
+    rawBuf = input.buffer;
+    rawLen = input.byteLength;
+    const intrinsicBuf = TYPED_ARRAY_BUFFER.call(input);
+    const intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(input);
+    const intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(input);
+    if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
+      fail('InvalidUtf8', 'SharedArrayBuffer input is not allowed');
+    if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
+      fail('InvalidUtf8', 'invalid byte buffer input');
+    view = new Uint8Array(intrinsicBuf, intrinsicOff, intrinsicLen);
+  } catch (err) {
+    if (err instanceof ProvenanceError) throw err;
+    fail('InvalidUtf8', 'invalid byte buffer input');
+  }
+  if (view.byteLength === 0) fail('EmptyPayload', 'payload is empty');
+  if (view.byteLength > maxBytes)
     fail('OversizedPayload', `payload exceeds ${maxBytes} bytes`);
-  if (input.byteLength >= 3 && input[0] === 0xef && input[1] === 0xbb && input[2] === 0xbf)
+  if (view.byteLength >= 3 && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf)
     fail('InvalidUtf8', 'UTF-8 BOM is forbidden');
 
   let text;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(input);
+    text = new TextDecoder('utf-8', { fatal: true }).decode(view);
   } catch {
     fail('InvalidUtf8', 'invalid UTF-8 byte sequence');
   }
@@ -617,10 +635,23 @@ function verifyFileBindings(ledger, options) {
     let actualSha, actualBytes;
     // Always hash raw byte buffers directly; never trust attached properties on Buffers/Uint8Arrays.
     if (types.isUint8Array(resolved)) {
-      if (types.isSharedArrayBuffer(resolved.buffer))
-        fail('FileDigestMismatch', `SharedArrayBuffer binding is not allowed for ${label} "${entry.path}"`);
-      actualSha = sha256Hex(resolved);
-      actualBytes = resolved.byteLength;
+      try {
+        const rawBuf = resolved.buffer;
+        const rawLen = resolved.byteLength;
+        const intrinsicBuf = TYPED_ARRAY_BUFFER.call(resolved);
+        const intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(resolved);
+        const intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(resolved);
+        if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
+          fail('FileDigestMismatch', `SharedArrayBuffer binding is not allowed for ${label} "${entry.path}"`);
+        if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
+          fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
+        const copyBuf = Buffer.from(intrinsicBuf, intrinsicOff, intrinsicLen);
+        actualSha = sha256Hex(copyBuf);
+        actualBytes = copyBuf.byteLength;
+      } catch (err) {
+        if (err instanceof ProvenanceError) throw err;
+        fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
+      }
     } else if (typeof resolved === 'string') {
       const buf = Buffer.from(resolved, 'utf8');
       actualSha = sha256Hex(buf);
