@@ -274,3 +274,31 @@ test('regression R2-P2-6: waiter removal matches object reference so same-ID ext
   chTwo.trySend('for-external-B');
   assert.deepEqual(receivedB, [{ ok: true, value: 'for-external-B' }]);
 });
+
+test('regression R3-P1-2: two deadlocked receivers detach all waiters before any finally send runs', () => {
+  const ext = new BoundedChannel('ext-cap2', 2);
+  const sched = new TaskGraphScheduler({ maxFuel: 200 });
+
+  sched.addTask('r1', function* (ctx) {
+    try {
+      yield ctx.recv(ext);
+    } finally {
+      ext.trySend('from-r1');
+    }
+  });
+  sched.addTask('r2', function* (ctx) {
+    try {
+      yield ctx.recv(ext);
+    } finally {
+      ext.trySend('from-r2');
+    }
+  });
+
+  const report = sched.run();
+  assert.equal(report.ok, false);
+  assert.equal(report.fault.code, 'Deadlock');
+  assert.equal(ext.pendingReceivers, 0);
+  assert.equal(ext.size, 2);
+  assert.deepEqual(ext.tryRecv(), { ok: true, value: 'from-r1' });
+  assert.deepEqual(ext.tryRecv(), { ok: true, value: 'from-r2' });
+});

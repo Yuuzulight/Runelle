@@ -579,20 +579,28 @@ function replaceExprByKey(node, targetKey, varNode, blockedVars = new Set(), sta
   };
 }
 
+function hasCustomFuel(node) {
+  if (!node) return false;
+  if (node.fuelCost !== undefined) return true;
+  if (node.kind === 'let') return hasCustomFuel(node.value) || hasCustomFuel(node.body);
+  return (node.args ?? []).some(hasCustomFuel);
+}
+
 // Check if `targetKey` can be hoisted to the front of `node` without changing trap or fuel order.
 function canHoistSafely(node, targetNode, targetKey, functions) {
   if (!isFirstOccurrenceUnconditional(node, targetKey)) return false;
-  const candMayTrap = mayTrap(targetNode, functions);
+  if (hasCustomFuel(targetNode)) return false;
   // Walk strictly left-to-right to the first occurrence of targetKey:
-  // every preceding sibling must have deterministic straight-line cost (and be non-trapping if cand may trap).
+  // EVERY preceding sibling/binding must have deterministic straight-line cost
+  // AND must not be able to trap (otherwise hoisting runs target's fuel before
+  // the preceding sibling's trap, turning e.g. Division into Limit).
   let found = false;
   function check(n, blockedVars) {
     if (found) return true;
     if (n.kind === 'let') {
       if (!check(n.value, blockedVars)) return false;
       if (found) return true;
-      if (staticEvalCost(n.value) === null) return false;
-      if (candMayTrap && mayTrap(n.value, functions)) return false;
+      if (staticEvalCost(n.value) === null || mayTrap(n.value, functions)) return false;
       const nextBlocked = new Set(blockedVars);
       nextBlocked.add(n.name);
       return check(n.body, nextBlocked);
@@ -608,13 +616,32 @@ function canHoistSafely(node, targetNode, targetKey, functions) {
       for (const a of n.args) {
         if (!check(a, blockedVars)) return false;
         if (found) return true;
-        if (staticEvalCost(a) === null) return false;
-        if (candMayTrap && mayTrap(a, functions)) return false;
+        if (staticEvalCost(a) === null || mayTrap(a, functions)) return false;
       }
     }
-    return !candMayTrap || !mayTrap(n, functions);
+    return !mayTrap(n, functions);
   }
   return check(node, new Set()) && found;
+}
+
+function allOccurrencesHaveCleanFuel(node, targetKey, blockedVars = new Set()) {
+  if (!node) return true;
+  if (node.kind === 'let') {
+    if (!allOccurrencesHaveCleanFuel(node.value, targetKey, blockedVars)) return false;
+    const nextBlocked = new Set(blockedVars);
+    nextBlocked.add(node.name);
+    return allOccurrencesHaveCleanFuel(node.body, targetKey, nextBlocked);
+  }
+  if (node.kind === 'match') {
+    return allOccurrencesHaveCleanFuel(node.args[0], targetKey, blockedVars);
+  }
+  const fvs = freeVars(node);
+  let shadowed = false;
+  for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+  if (!shadowed && exprKey(node) === targetKey) {
+    return !hasCustomFuel(node);
+  }
+  return (node.args ?? []).every(a => allOccurrencesHaveCleanFuel(a, targetKey, blockedVars));
 }
 
 function cseExpr(node, functions, available, nextTemp, stats) {
@@ -661,18 +688,23 @@ function cseExpr(node, functions, available, nextTemp, stats) {
   }
 
   // Look for unconditionally evaluated subexpressions repeated within `node`.
-  const mustEval = collectMustEval(node);
-  for (const cand of mustEval) {
+  // Prefer largest/outermost eligible subexpressions first so inner CSE never
+  // interferes with or inflates fuel of larger repeated subtrees.
+  const mustEval = collectMustEval(node)
+    .map((cand, idx) => ({ cand, idx, cost: staticEvalCost(cand) }))
+    .filter(item => item.cost !== null)
+    .sort((a, b) => (b.cost - a.cost) || (a.idx - b.idx));
+
+  for (const { cand, cost: candCost } of mustEval) {
     const key = exprKey(cand);
     if (key === fullKey) continue;
     if (available.has(key)) continue;
     if (hasResourceEffect(cand, functions)) continue;
-    const candCost = staticEvalCost(cand);
-    if (candCost === null) continue;
+    if (!allOccurrencesHaveCleanFuel(node, key)) continue;
     const total = countOccurrences(node, key);
     if (total < 2) continue;
     const minPath = minPathOccurrences(node, key);
-    // Require step non-inflation on every path: 1 (let) + candCost + minPath <= minPath * candCost.
+    // Require hoisted let + references to consume <= unoptimized steps on every path.
     if (minPath < 2 || (1 + candCost + minPath) > (minPath * candCost)) continue;
     if (canHoistSafely(node, cand, key, functions)) {
       const tempName = nextTemp();

@@ -326,3 +326,31 @@ test('regression R2-P1-3: stdio LSP handles 1024-char module names and max-size 
   assert.equal(pubs[1].params.diagnostics.length, 1);
   assert.equal(pubs[1].params.diagnostics[0].code, 'Type');
 });
+
+test('regression R3-P2-3: publishDiagnostics preserves exact full URI whenever it fits in frame limit', () => {
+  const out = [];
+  const server = createLspServer({ send: msg => out.push(msg) });
+  server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+
+  // URI > 65536 bytes that fits in MAX_MESSAGE_BYTES once optional fix_hint data is compacted.
+  const largeValidUri = 'file:///' + 'a'.repeat(1048250) + '.runelle';
+  server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri: largeValidUri,
+        languageId: 'runelle',
+        version: 1,
+        text: 'program\nreturn add(1, true)',
+      },
+    },
+  });
+
+  const pub = out.find(m => m.method === 'textDocument/publishDiagnostics');
+  assert.ok(pub);
+  assert.equal(pub.params.uri, largeValidUri);
+  assert.equal(pub.params.diagnostics.length, 1);
+  assert.equal(pub.params.diagnostics[0].code, 'Type');
+  assert.equal(Buffer.byteLength(JSON.stringify(pub), 'utf8') <= 1048576, true);
+});

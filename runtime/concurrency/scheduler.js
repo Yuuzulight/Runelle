@@ -298,17 +298,28 @@ class TaskGraphScheduler {
     }
   }
 
-  _cancelSubtree(taskId, reason = 'Cancelled') {
+  _collectSubtree(taskId, out = []) {
     const task = this._tasks.get(taskId);
-    if (!task || ['completed', 'cancelled', 'failed'].includes(task.state)) return;
-    // Cancel children first (structured teardown order) then parent.
+    if (!task || ['completed', 'cancelled', 'failed'].includes(task.state)) return out;
+    // Children first (structured teardown order), then parent.
     for (const childId of task.children) {
-      this._cancelSubtree(childId, reason);
+      this._collectSubtree(childId, out);
     }
-    this._settleTask(task, 'cancelled', {
-      error: new ConcurrencyFault('Cancelled', { taskId, reason }),
-      reason,
-    });
+    out.push(task);
+    return out;
+  }
+
+  _cancelSubtree(taskId, reason = 'Cancelled') {
+    const doomed = this._collectSubtree(taskId);
+    // Pass 1: detach all doomed waiters before any generator finally/cleanup hook runs.
+    for (const task of doomed) this._detachWaiters(task);
+    // Pass 2: run generator finally blocks and LIFO cleanups.
+    for (const task of doomed) {
+      this._settleTask(task, 'cancelled', {
+        error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
+        reason,
+      });
+    }
   }
 
   _makeContext(task) {
@@ -487,13 +498,22 @@ class TaskGraphScheduler {
   }
 
   _cleanupAllRemaining(reason) {
+    const doomed = [];
     for (const task of this._tasks.values()) {
       if (!['completed', 'cancelled', 'failed'].includes(task.state)) {
-        this._settleTask(task, 'cancelled', {
-          error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
-          reason,
-        });
+        doomed.push(task);
       }
+    }
+    // Pass 1: detach ALL doomed waiters across all tasks before ANY finally/cleanup hook runs.
+    for (const task of doomed) {
+      this._detachWaiters(task);
+    }
+    // Pass 2: settle every doomed task and execute its finally/cleanup hooks.
+    for (const task of doomed) {
+      this._settleTask(task, 'cancelled', {
+        error: new ConcurrencyFault('Cancelled', { taskId: task.id, reason }),
+        reason,
+      });
     }
   }
 

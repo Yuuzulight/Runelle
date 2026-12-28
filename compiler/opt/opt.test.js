@@ -340,3 +340,41 @@ test('regression R2-P1-1: CSE avoids conditional-first/byte-read hoisting and us
   assert.equal(evalIR(hygienicIr, { inputs: [4] }).value, 125);
   assert.equal(evalIR(cseOnly.ir, { inputs: [4] }).value, 125);
 });
+
+test('regression R3-P1-1: nested CSE never inflates fuel and never hoists past a trapping sibling', () => {
+  // 1a. Nested repeated expression add(mul(add(x, 1), y), mul(add(x, 1), y)) must never turn 8 into Limit.
+  const nestedSrc = `
+    program
+    fn f(x: Int, y: Int) -> Int {
+      return add(mul(add(x, 1), y), mul(add(x, 1), y))
+    }
+    return f(1, 2)
+  `;
+  const nestedIr = lowerFromPure(nestedSrc);
+  const { ir: nestedOpt } = optimize(nestedIr);
+  assert.equal(evalIR(nestedIr).value, 8);
+  assert.equal(evalIR(nestedOpt).value, 8);
+  assert.equal(evalIR(nestedOpt).fuelUsed <= evalIR(nestedIr).fuelUsed, true);
+  for (let fuel = 0; fuel <= 20; fuel++) {
+    const unopt = runCapture(() => evalIR(nestedIr, { maxFuel: fuel }).value);
+    const opt = runCapture(() => evalIR(nestedOpt, { maxFuel: fuel }).value);
+    assert.deepEqual(opt, unopt, 'nested fuel=' + fuel + ' must match unoptimized');
+  }
+
+  // 1b. Non-trapping repeated lt(x, y) after trapping div(x, y) must never turn Division into Limit.
+  const trapSiblingSrc = `
+    program
+    fn g(a: Int, b: Bool, c: Bool) -> Int { return a }
+    fn f(x: Int, y: Int) -> Int {
+      return g(div(x, y), lt(x, y), lt(x, y))
+    }
+    return f(1, 0)
+  `;
+  const trapIr = lowerFromPure(trapSiblingSrc);
+  const { ir: trapOpt } = optimize(trapIr);
+  for (let fuel = 0; fuel <= 20; fuel++) {
+    const unopt = runCapture(() => evalIR(trapIr, { maxFuel: fuel }).value);
+    const opt = runCapture(() => evalIR(trapOpt, { maxFuel: fuel }).value);
+    assert.deepEqual(opt, unopt, 'trap sibling fuel=' + fuel + ' must preserve Division vs Limit');
+  }
+});

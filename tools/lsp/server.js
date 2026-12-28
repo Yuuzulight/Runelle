@@ -6,7 +6,6 @@ const { fromRunelleFault } = require('../diagnostics');
 const { encodeMessage, createMessageParser, MAX_MESSAGE_BYTES } = require('./protocol');
 
 const MAX_DOCUMENTS = 64;
-const MAX_URI_BYTES = 65536;
 
 function truncateUtf8(str, maxBytes) {
   if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
@@ -18,36 +17,71 @@ function truncateUtf8(str, maxBytes) {
 }
 
 function fitNotificationPayload(method, params) {
-  const payload = { jsonrpc: '2.0', method, params };
-  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= MAX_MESSAGE_BYTES) {
-    return payload;
+  const full = { jsonrpc: '2.0', method, params };
+  if (Buffer.byteLength(JSON.stringify(full), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return full;
   }
-  // Shrink URI and strip optional fix_hint data if needed so outgoing LSP frames
-  // never exceed MAX_MESSAGE_BYTES even on max-size didOpen notifications.
-  const safeUri = typeof params?.uri === 'string'
-    ? truncateUtf8(params.uri, MAX_URI_BYTES)
-    : params?.uri;
+
+  // Step 1: preserve exact full URI identity; strip optional data/fix_hint and shorten messages.
   const compactDiags = Array.isArray(params?.diagnostics)
     ? params.diagnostics.map(d => ({
         range: d.range,
         severity: d.severity,
         code: d.code,
         source: d.source,
-        message: typeof d.message === 'string' ? truncateUtf8(d.message, 512) : 'Diagnostic',
+        message: typeof d.message === 'string' ? truncateUtf8(d.message, 256) : 'Diagnostic',
       }))
     : [];
-  const shrunk = {
+  const withCompactDiags = {
     jsonrpc: '2.0',
     method,
-    params: { ...params, uri: safeUri, diagnostics: compactDiags },
+    params: { ...params, diagnostics: compactDiags },
   };
-  if (Buffer.byteLength(JSON.stringify(shrunk), 'utf8') <= MAX_MESSAGE_BYTES) {
-    return shrunk;
+  if (Buffer.byteLength(JSON.stringify(withCompactDiags), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return withCompactDiags;
   }
+
+  // Step 2: preserve exact full URI identity with a single minimal diagnostic record.
+  const minimalDiags = compactDiags.length
+    ? [{
+        range: compactDiags[0].range,
+        severity: compactDiags[0].severity,
+        code: compactDiags[0].code,
+        message: String(compactDiags[0].code ?? 'Error'),
+      }]
+    : [];
+  const withMinimalDiag = {
+    jsonrpc: '2.0',
+    method,
+    params: { uri: params?.uri, diagnostics: minimalDiags },
+  };
+  if (Buffer.byteLength(JSON.stringify(withMinimalDiag), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return withMinimalDiag;
+  }
+
+  // Step 3: preserve exact full URI identity with empty diagnostics if full URI still fits.
+  const withEmptyDiags = {
+    jsonrpc: '2.0',
+    method,
+    params: { uri: params?.uri, diagnostics: [] },
+  };
+  if (Buffer.byteLength(JSON.stringify(withEmptyDiags), 'utf8') <= MAX_MESSAGE_BYTES) {
+    return withEmptyDiags;
+  }
+
+  // Step 4: last resort when the URI alone exceeds MAX_MESSAGE_BYTES minus JSON envelope.
+  const envelopeOverhead = Buffer.byteLength(
+    JSON.stringify({ jsonrpc: '2.0', method, params: { uri: '', diagnostics: minimalDiags } }),
+    'utf8',
+  );
+  const maxUriBytes = Math.max(16, MAX_MESSAGE_BYTES - envelopeOverhead);
+  const safeUri = typeof params?.uri === 'string'
+    ? truncateUtf8(params.uri, maxUriBytes)
+    : params?.uri;
   return {
     jsonrpc: '2.0',
     method,
-    params: { uri: safeUri, diagnostics: compactDiags.slice(0, 1) },
+    params: { uri: safeUri, diagnostics: minimalDiags },
   };
 }
 const LSP_SEVERITY = Object.freeze({
