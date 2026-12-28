@@ -3,7 +3,9 @@ struct Token(kind:Int,start:Int,stop:Int)
 collection Tokens(Token,9)
 struct Page(items:Tokens,cursor:Int)
 
-struct Parse(phase:Int,a:Int,b:Int,fault:Int)
+struct Node(kind:Int,start:Int,stop:Int,value:Int,left:Int,right:Int)
+collection Nodes(Node,3)
+struct Parse(phase:Int,nodes:Nodes,begin:Int,fault:Int)
 
 fn digit(c:Int)->Bool {
   return if lt(c,48) { false } else { lt(c,58) }
@@ -128,10 +130,10 @@ fn error(code:Int,t:Token)->Int {
   return sub(0,pack(Token(code,t.start,t.stop)))
 }
 fn fail(code:Int,t:Token)->Parse {
-  return Parse(0,0,0,error(code,t))
+  return Parse(0,Nodes(),0,error(code,t))
 }
 fn expectToken(s:Parse,t:Token,ok:Bool)->Parse {
-  return if ok { Parse(add(s.phase,1),s.a,s.b,0) } else { fail(add(s.phase,1),t) }
+  return if ok { Parse(add(s.phase,1),s.nodes,s.begin,0) } else { fail(add(s.phase,1),t) }
 }
 fn decimal(p:Int,n:Int)->Int {
   return if eq(n,1) { sub(byte(input(),p),48) } else {
@@ -143,15 +145,19 @@ fn decimal(p:Int,n:Int)->Int {
     }
   }
 }
-fn store(s:Parse,v:Int)->Parse {
-  return if eq(s.phase,2) { Parse(8,v,0,0) } else {
-    if eq(s.phase,4) { Parse(5,v,0,0) } else { Parse(7,s.a,v,0) }
-  }
+fn store(s:Parse,t:Token,v:Int)->Parse {
+  return Parse(if eq(s.phase,2) { 8 } else { add(s.phase,1) },
+    s.nodes.push(Node(1,t.start,t.stop,v,0,0)),s.begin,0)
+}
+fn close(s:Parse,t:Token)->Parse {
+  return if symbol(t,41) {
+    Parse(8,s.nodes.push(Node(2,s.begin,t.stop,0,1,2)),s.begin,0)
+  } else { fail(8,t) }
 }
 fn number(s:Parse,t:Token)->Parse {
   return if eq(t.kind,2) {
     if digit(byte(input(),sub(t.stop,1))) {
-      if lt(width(t),4) { store(s,decimal(t.start,width(t))) } else { fail(13,t) }
+      if lt(width(t),4) { store(s,t,decimal(t.start,width(t))) } else { fail(13,t) }
     } else { fail(add(s.phase,1),t) }
   } else { fail(add(s.phase,1),t) }
 }
@@ -159,11 +165,11 @@ fn consume(s:Parse,t:Token)->Parse {
   return if eq(s.phase,0) { expectToken(s,t,programWord(t)) } else {
     if eq(s.phase,1) { expectToken(s,t,returnWord(t)) } else {
       if eq(s.phase,2) {
-        if addWord(t) { Parse(3,0,0,0) } else { number(s,t) }
+        if addWord(t) { Parse(3,Nodes(),t.start,0) } else { number(s,t) }
       } else {
         if eq(s.phase,3) { expectToken(s,t,symbol(t,40)) } else {
           if eq(s.phase,5) { expectToken(s,t,symbol(t,44)) } else {
-            if eq(s.phase,7) { expectToken(s,t,symbol(t,41)) } else {
+            if eq(s.phase,7) { close(s,t) } else {
               if eq(s.phase,8) { expectToken(s,t,eq(t.kind,0)) } else { number(s,t) }
             }
           }
@@ -179,22 +185,54 @@ fn step(s:Parse,t:Token,i:Int)->Parse {
     }
   }
 }
-fn resultOf(s:Parse,p:Int)->Int {
-  return if lt(s.fault,0) { s.fault } else {
-    if eq(s.phase,9) { add(s.a,s.b) } else { error(12,next(p)) }
+fn resultOf(s:Parse,p:Int)->Parse {
+  return if lt(s.fault,0) { s } else {
+    if eq(s.phase,9) { s } else { fail(12,next(p)) }
   }
 }
-fn second(s:Parse,page:Page)->Int {
+fn second(s:Parse,page:Page)->Parse {
   return resultOf(page.items.fold(s,step),page.cursor)
 }
-fn more(s:Parse,p:Int)->Int {
-  return if lt(s.fault,0) { s.fault } else {
-    if eq(s.phase,9) { add(s.a,s.b) } else { second(s,scan(p)) }
+fn more(s:Parse,p:Int)->Parse {
+  return if lt(s.fault,0) { s } else {
+    if eq(s.phase,9) { s } else { second(s,scan(p)) }
   }
 }
-fn parsePage(page:Page)->Int {
-  return more(page.items.fold(Parse(0,0,0,0),step),page.cursor)
+fn parsePage(page:Page)->Parse {
+  return more(page.items.fold(Parse(0,Nodes(),0,0),step),page.cursor)
 }
-return if lt(length(input()),33) { parsePage(scan(0)) } else {
-  error(11,Token(0,32,length(input())))
+fn tree()->Parse {
+  return if lt(length(input()),33) { parsePage(scan(0)) } else {
+    fail(11,Token(0,32,length(input())))
+  }
 }
+fn evaluate(ns:Nodes,n:Node)->Int {
+  return if eq(n.kind,1) { n.value } else {
+    add(ns.at(sub(n.left,1)).value,ns.at(sub(n.right,1)).value)
+  }
+}
+fn field(n:Node,f:Int)->Int {
+  return if eq(f,1) { n.kind } else {
+    if eq(f,2) { n.start } else {
+      if eq(f,3) { n.stop } else {
+        if eq(f,4) { n.value } else {
+          if eq(f,5) { n.left } else { if eq(f,6) { n.right } else { -1 } }
+        }
+      }
+    }
+  }
+}
+fn observe(s:Parse,id:Int,f:Int)->Int {
+  return if lt(s.fault,0) { s.fault } else {
+    if eq(id,0) {
+      if eq(f,0) { evaluate(s.nodes,s.nodes.at(sub(s.nodes.size(),1))) } else {
+        if eq(f,1) { s.nodes.size() } else { -1 }
+      }
+    } else {
+      if lt(id,1) { -1 } else {
+        if lt(s.nodes.size(),id) { -1 } else { field(s.nodes.at(sub(id,1)),f) }
+      }
+    }
+  }
+}
+return observe(tree(),0,0)

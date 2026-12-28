@@ -115,3 +115,7 @@ const late = Buffer.from('9'.repeat(254)+'a1');
 page(late,0,[[2,0,255]],255);
 page(late,255,[[2,255,256],[0,256,256]],0);
 console.log('Late numeric transition checks passed');
+const farEdge = Buffer.from(' '.repeat(255)+'0');
+page(farEdge,0,[[3,0,255]],255);
+page(farEdge,255,[[2,255,256],[0,256,256]],0);
+page(farEdge,256,[[0,256,256]],0);

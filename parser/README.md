@@ -15,10 +15,35 @@ groups decimal digits with a letter suffix, which this grammar rejects.
 Identifiers, negative literals, other operations, nesting, declarations
 and comments are outside the grammar.
 
-Parse holds the next grammar position, two integer operands and the first
-fault. A literal supplies the first operand and zero for the second.
-The parser returns their sum only after consuming EOF. This is a recognizer
-with direct evaluation and no exported syntax tree. The sample expects 42.
+## Expression tree and scalar observation
+
+The parser builds an immutable postorder collection of up to three nodes.
+A node ID is its one-based position. Zero means no child. The root ID equals
+the node count. Kind 1 is a literal with a decimal value and no children.
+Kind 2 is addition with ordered left and right child IDs and zero in its
+unused value field. Spans are half-open byte ranges. A literal includes
+leading zeroes. Addition starts at add and ends after the closing parenthesis.
+The tree represents the expression only, excluding the program header.
+
+The default entry `return observe(tree(),0,0)` evaluates the root after EOF.
+The sample expects 42. For source-level inspection, replace that last line
+with a call using constant integer selectors. Every call parses the same
+raw input again in a fresh evaluation. No host code needs to parse tokens.
+
+| Node ID | Field | Result |
+| --- | --- | --- |
+| 0 | 0 | Scalar value |
+| 0 | 1 | Root ID / node count |
+| 1 through root ID | 1, 2, 3 | Kind, start, exclusive stop |
+| 1 through root ID | 4, 5, 6 | Literal value, left ID, right ID |
+
+For example, `return observe(tree(),0,1)` gives 1 for `program return 1`
+and 3 for `program return add(1,0)`. Both expressions evaluate to 1.
+The latter root has children 1 and 2, including a real zero-valued literal.
+Invalid selectors return -1 after a successful parse. On failure the parser
+discards partial nodes and returns the original packed diagnostic for every
+selector. No host aggregate API, recursive expressions, native lowering
+or compiler self-build is included.
 
 ## Limits and diagnostics
 
@@ -53,34 +78,24 @@ cover the offending token, including both bytes of an arrow.
 | 12 | Token bound exceeded |
 | 13 | More than three decimal digits |
 
-Both scans, the folds, conversion and error lookahead share the interpreter
-budget of 10000 expressions. The byte and token limits are separate from
-fuel. Exhaustion raises Limit without a parser span. The tests include a
-fitting two-page parse and a synthetic identity repeat sharing fuel with
-either just the lexer or the combined parser on empty input. Standalone
-lexer success cannot establish combined fuel sufficiency. There is no
-exhaustive fuel proof, compiled backend or compiler self-build here.
+Both scans, the folds, conversion, node allocation, lookahead and observation
+share the 10000-expression budget. Exhaustion raises Limit without a parser
+span. Tests use a one-unit identity repeat to bracket the last passing and
+first failing extra step for each seed. Earlier direct evaluation thresholds
+are upper bounds to check, not verified AST thresholds. There is no general
+fuel proof.
 
-## Serial verification
+## Pending guarded serial verification
 
 After clearance, apply fresh resource and contention checks before each
-command from the repository root in the guarded offline Node environment.
+command in the offline Node environment.
 
     node --permission --allow-fs-read=. collections.test.js
     node --permission --allow-fs-read=. lexer/lexer.test.js
     node --permission --allow-fs-read=. parser/parser.test.js
     node --permission --allow-fs-read=. cli.js run parser/parser.runelle parser/sample.txt
 
-The lexer fixtures separately exercise 100-byte numeric mixes and late
-digit-to-letter transitions at 256 bytes. Those inputs exceed this parser's
-32-byte bound. The parser fixtures check complete values, malformed syntax,
-trailing tokens, absent tokens, EOF, page transitions, subset exclusions
-and precise fault spans. The sample CLI returned 42 in the guarded interpreter run.
-
-For the 16-record fixture `program return add ( 1 , 2 ) ` (including the
-final space), the first page resumes at byte 21. The regression wraps
-each expression as the seed of an identity repeat. The largest passing
-extra counts were 7920 for the first page cursor, 4954 for parsing both
-pages and 4949 for the complete parser including its input guard. One
-more iteration in each case raised Limit. These counts include the test
-wrapper and apply only to this input and interpreter revision.
+Fixtures cover the 32-byte and 16-record limits together, numeric record 17
+including a unit suffix, the byte-256 lexer and diagnostic endpoints, malformed
+input, exact node fields, invalid selectors and the shared fuel boundary.
+These cases await execution on the AST revision.
