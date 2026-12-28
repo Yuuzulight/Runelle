@@ -1,0 +1,15 @@
+module ascii
+import bounds.inRange
+export fn isDigit(c:Int)->Bool { return inRange(c,48,58) }
+export fn isAlpha(c:Int)->Bool {
+  return if inRange(c,65,91) { true } else { inRange(c,97,123) }
+}
+export fn isSpace(c:Int)->Bool {
+  return if eq(c,32) { true } else { inRange(c,9,14) }
+}
+export fn isIdentStart(c:Int)->Bool {
+  return if eq(c,95) { true } else { isAlpha(c) }
+}
+export fn isIdentContinue(c:Int)->Bool {
+  return if isDigit(c) { true } else { isIdentStart(c) }
+}

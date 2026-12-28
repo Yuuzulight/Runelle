@@ -14,8 +14,10 @@ of filenames and library argument order. Omitting arithmetic produces
 `MissingModule scoring line 2 arithmetic.scale` even beside the original file.
 
 Embedders can pass strings directly. The optional second argument of run
-remains the byte input for an entry declaring input Bytes. The module CLI
-has no byte-file argument. Use the API for that combination.
+remains the byte input for an entry declaring input Bytes. For such entries
+use `node cli.js run-modules ENTRY --input INPUT LIBRARY ...`. The host
+checks the module graph before opening the explicit binary file. The same
+256-byte limit as standalone run applies. See [input statistics](examples/statistics/README.md).
 
 ```js
 const { parse, run } = require('./runelle/pure');

@@ -1,0 +1,12 @@
+module bounds
+export fn inRange(x:Int,low:Int,high:Int)->Bool {
+  return if lt(x,low) { false } else { lt(x,high) }
+}
+export fn validIndex(i:Int,size:Int)->Bool { return inRange(i,0,size) }
+export fn validSpan(start:Int,width:Int,size:Int)->Bool {
+  return if lt(start,0) { false } else {
+    if lt(width,0) { false } else {
+      if lt(size,start) { false } else { not(lt(sub(size,start),width)) }
+    }
+  }
+}

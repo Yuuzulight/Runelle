@@ -25,12 +25,22 @@ function read(file, limit, binary = false) {
 async function main([mode, file, ...extra]) {
   if (mode === 'run-modules' || mode === 'check-modules') {
     const { MAX_MODULES } = require('./runelle/modules');
+    let inputPath;
+    if (mode === 'run-modules' && extra[0] === '--input') {
+      extra.shift();
+      inputPath = extra.shift();
+      if (!inputPath) throw new Error('Usage: run-modules ENTRY --input INPUT LIBRARY ...');
+    }
     if (!file || !extra.length || extra.length > MAX_MODULES)
       throw new Error('Usage: node cli.js run-modules|check-modules ENTRY LIBRARY ... (1-16 libraries)');
     const pure = require('./runelle/pure');
     const source = read(file,32768);
     const sources = extra.map(path => read(path,32768));
-    if (mode === 'run-modules') return console.log(pure.run(source,undefined,sources));
+    if (mode === 'run-modules') {
+      if (inputPath && !pure.parse(source,sources).hasInput) throw new Error('UnexpectedInput');
+      const input = inputPath ? read(inputPath,pure.MAX_BYTES,true) : undefined;
+      return console.log(pure.run(source,input,sources));
+    }
     pure.parse(source,sources);
     return console.log('OK');
   }
