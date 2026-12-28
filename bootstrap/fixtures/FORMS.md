@@ -1,6 +1,6 @@
 # Native forms with one or two Int fields
 
-Two-field extension based on a418507c. The compiler itself uses only the prior grammar. The
+Typed return extension based on b0dd9f1e. The compiler itself uses only the prior grammar. The
 forms.json cases use the existing native status and hex-output schema.
 They are independent expectations. The overlap matrix still describes
 the earlier compiler. Its Point example here expects process status 42.
@@ -14,7 +14,7 @@ The six-letter prefix genera has raw base-32 value 240588353.
 Tags 1 through 32 denote declaration identity. Zero denotes the existing
 integer representation. Tag 63 denotes Bool (see RESULTS.md). Art and
 root results follow the comparison compatibility rules. Form values are
-supported as arguments and expression temporaries. Locals remain Int.
+supported as arguments, non-entry art results and expression temporaries. Locals remain Int.
 The existing limit of four arguments per call is unchanged.
 
 ## Native layout
@@ -49,6 +49,7 @@ either field. Historical replay logs predate these expectations.
 | 64..65 | Shifted argument signature and resolved signature |
 | 66..69 | Current parameter tags in declaration order |
 | 70 | Signature accumulator |
+| 1400..2423 | Low 24 bits are the code offset, upper byte is the result tag |
 | 2500..3523 | Existing arity in low three bits plus six bits per parameter above it |
 | 3600..3631 and 3632..3663 | Type names and first field names by tag minus one |
 | 3664..3695 | Second field names by tag minus one, zero for single-field forms |
@@ -59,3 +60,41 @@ in the former callee-name stack cell below target and remaining count,
 so inner lookups cannot overwrite it. Cell 83 still holds only arity.
 For integration with Int locals, call scalar() after each initializer
 and set cell 60 to zero on local loads. No runtime or seed changes.
+
+## Nominal returns and integration
+
+A non-entry art may declare Int or a previously declared form. The
+compiler records the result before parsing the body so recursive calls
+see the same signature. It checks the final expression against that exact
+tag. The entry art still declares Int, so its jump target has tag zero.
+A direct root must project or consume a returned form before exit.
+
+The address table stores offset + tag * 2^24. Declaration rejects an
+offset that cannot fit. The largest tag is 32, so packing stays within
+signed Int32. This encoding does not extend the runtime code buffer.
+Nested calls preserve the packed target in the existing parser slot.
+Only the low 24 bits enter rel32 arithmetic, and the upper byte supplies
+cell 60 before projection. Returning a pair requires the complete RAX.
+Local cleanup pops RCX, frame cleanup restores RBP, and the call-depth
+increment touches R14D. None of these operations overwrite RAX.
+
+Keep the loop-budget implementation's dynamic entry displacement, cells
+18 and 19, R13D budget and runtime save/restore sequence. The return
+patch adds no counter, register or stack slot. Apply only the loop changes
+from an older one-field branch so the pair loads and projections survive.
+A normal call still consumes one depth unit and restores it on return.
+Only loop iterations should consume loop budget.
+
+### Pending verification
+
+Use the prior native compiler for the first build and compare stages two
+and three. Replay forms.json through the existing forms suite, including
+two successive 512-deep calls and the 513th-call failure (status 5).
+Replay depth, frames, results and the complete bootstrap suite. The final two forms.json fixtures cover loop
+integration using the following source with hex input 0100. Expect hex
+output 41 and status 42 with limit 1. With limit 0 expect empty output
+and status 6.
+
+    system limit 1 form P(x:Int,y:Int)
+    art make()->P{while read(){write(65)} return generate P(1,42)}
+    return make().y

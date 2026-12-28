@@ -303,9 +303,9 @@ art expr()->Int {
             if eq(top(),1130324) { put(4,32) emit() } else {
               if eq(top(),7604) { put(4,16) emit() } else { put(4,8) emit() }
             }
-            load()
+            load() put(60,0)
           } else {
-            if eq(top(),595236) { hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() load() } else {
+            if eq(top(),595236) { hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() load() put(60,0) } else {
               put(12,top())
               if lookup() {} else { bad() }
               put(add(99,sp()),shr(get(65),3))
@@ -325,12 +325,12 @@ art expr()->Int {
               if eq(tok(),41) {} else { arity() }
               pop()
               guard() put(4,232) emit()
-              put(6,sub(top(),add(pc(),4))) imm()
+              put(6,sub(band(top(),16777215),add(pc(),4))) imm()
+              put(60,shr(top(),24))
               put(4,65) emit() put(4,255) emit() put(4,198) emit()
               pop()
             }
           }
-          put(60,0)
         }
         if eq(tok(),41) { scan() } else { bad() }
       } else { value() }
@@ -456,6 +456,14 @@ art header()->Int {
   }
   return scan()
 }
+art result()->Int {
+  if eq(tok(),255) { scan() } else {
+    if get(72) { bad() } else {}
+    named()
+    put(add(1399,get(11)),add(get(add(1399,get(11))),mul(get(63),16777216)))
+  }
+  return 0
+}
 art decl()->Int {
   if eq(tok(),get(17)) { scan() } else { bad() }
   if lt(tok(),257) { bad() } else {}
@@ -467,13 +475,17 @@ art decl()->Int {
   if add(add(eq(top(),550),eq(top(),24389253)),eq(top(),609900366)) { bad() } else {}
   pop()
   if lt(get(11),1024) {} else { bad() }
+  if lt(pc(),16777216) {} else { bad() }
   put(add(300,get(11)),tok()) put(add(1400,get(11)),pc())
   put(11,add(get(11),1))
   scan() if eq(tok(),40) { scan() } else { bad() }
   params()
-  if eq(tok(),41) { scan() } else { bad() } if eq(tok(),45) { scan() } else { bad() } if eq(tok(),62) { scan() } else { bad() } if eq(tok(),255) { scan() } else { bad() }
+  if eq(tok(),41) { scan() } else { bad() } if eq(tok(),45) { scan() } else { bad() } if eq(tok(),62) { scan() } else { bad() }
+  result()
   if eq(tok(),123) { scan() } else { bad() } body() if eq(tok(),609900366) { scan() } else { bad() } expr()
-  if get(72) { truth() } else { scalar() }
+  if get(72) { truth() } else {
+    if eq(get(60),shr(get(add(1399,get(11))),24)) {} else { bad() }
+  }
   leave() finish() if eq(tok(),125) { scan() } else { bad() }
   return 0
 }
