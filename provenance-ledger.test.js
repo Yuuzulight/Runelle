@@ -413,27 +413,42 @@ test('rejects fractional/unsafe byte counts and returns structured fail-closed e
   assert.equal(hostileRes.ok, false);
   assert.equal(hostileRes.code, 'FileDigestMismatch');
 
-  // Throwing buffer getter on a byte binding fails closed with structured FileDigestMismatch.
-  const throwingBufferBuf = Buffer.from(input.fileMap.get('build/stage1.bin'));
-  Object.defineProperty(throwingBufferBuf, 'buffer', {
-    get() { throw new Error('buffer getter explosion'); },
-  });
-  const throwingBufFiles = new Map(input.fileMap);
-  throwingBufFiles.set('build/stage1.bin', throwingBufferBuf);
-  const throwingBufRes = checkLedger(canonical, { files: throwingBufFiles });
-  assert.equal(throwingBufRes.ok, false);
-  assert.equal(throwingBufRes.code, 'FileDigestMismatch');
+  // Throwing buffer getter on Buffer and Uint8Array byte bindings fails closed with FileDigestMismatch,
+  // including when the getter throws a forged ProvenanceError.
+  for (const makeView of [
+    () => Buffer.from(input.fileMap.get('build/stage1.bin')),
+    () => new Uint8Array(input.fileMap.get('build/stage1.bin')),
+  ]) {
+    for (const makeErr of [
+      () => new Error('buffer getter explosion'),
+      () => new ProvenanceError('InvalidPath', 'forged error'),
+    ]) {
+      const throwingBufferView = makeView();
+      Object.defineProperty(throwingBufferView, 'buffer', {
+        get() { throw makeErr(); },
+      });
+      const throwingBufFiles = new Map(input.fileMap);
+      throwingBufFiles.set('build/stage1.bin', throwingBufferView);
+      const throwingBufRes = checkLedger(canonical, { files: throwingBufFiles });
+      assert.equal(throwingBufRes.ok, false);
+      assert.equal(throwingBufRes.code, 'FileDigestMismatch');
+    }
 
-  // Throwing byteLength getter on a byte binding fails closed with structured FileDigestMismatch.
-  const throwingLenBuf = Buffer.from(input.fileMap.get('build/stage1.bin'));
-  Object.defineProperty(throwingLenBuf, 'byteLength', {
-    get() { throw new Error('byteLength getter explosion'); },
-  });
-  const throwingLenFiles = new Map(input.fileMap);
-  throwingLenFiles.set('build/stage1.bin', throwingLenBuf);
-  const throwingLenRes = checkLedger(canonical, { files: throwingLenFiles });
-  assert.equal(throwingLenRes.ok, false);
-  assert.equal(throwingLenRes.code, 'FileDigestMismatch');
+    for (const makeErr of [
+      () => new Error('byteLength getter explosion'),
+      () => new ProvenanceError('InvalidPath', 'forged error'),
+    ]) {
+      const throwingLenView = makeView();
+      Object.defineProperty(throwingLenView, 'byteLength', {
+        get() { throw makeErr(); },
+      });
+      const throwingLenFiles = new Map(input.fileMap);
+      throwingLenFiles.set('build/stage1.bin', throwingLenView);
+      const throwingLenRes = checkLedger(canonical, { files: throwingLenFiles });
+      assert.equal(throwingLenRes.ok, false);
+      assert.equal(throwingLenRes.code, 'FileDigestMismatch');
+    }
+  }
 
   // Invalid options.files container returns structured InvalidSchema.
   for (const badContainer of [null, 42, 'bad', [], Buffer.from('x')]) {

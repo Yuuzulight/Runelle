@@ -81,20 +81,24 @@ function decodeStrictUtf8(input, maxBytes = MAX_PAYLOAD_BYTES) {
 
   if (!types.isUint8Array(input))
     fail('InvalidUtf8', 'input must be a Uint8Array, Buffer, or string');
-  let rawBuf, rawLen, view;
+  let rawBuf, rawLen, intrinsicBuf, intrinsicOff, intrinsicLen;
   try {
     rawBuf = input.buffer;
     rawLen = input.byteLength;
-    const intrinsicBuf = TYPED_ARRAY_BUFFER.call(input);
-    const intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(input);
-    const intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(input);
-    if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
-      fail('InvalidUtf8', 'SharedArrayBuffer input is not allowed');
-    if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
-      fail('InvalidUtf8', 'invalid byte buffer input');
+    intrinsicBuf = TYPED_ARRAY_BUFFER.call(input);
+    intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(input);
+    intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(input);
+  } catch {
+    fail('InvalidUtf8', 'invalid byte buffer input');
+  }
+  if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
+    fail('InvalidUtf8', 'SharedArrayBuffer input is not allowed');
+  if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
+    fail('InvalidUtf8', 'invalid byte buffer input');
+  let view;
+  try {
     view = new Uint8Array(intrinsicBuf, intrinsicOff, intrinsicLen);
-  } catch (err) {
-    if (err instanceof ProvenanceError) throw err;
+  } catch {
     fail('InvalidUtf8', 'invalid byte buffer input');
   }
   if (view.byteLength === 0) fail('EmptyPayload', 'payload is empty');
@@ -613,11 +617,19 @@ function verifyFileBindings(ledger, options) {
 
   function lookupBytes(relPath) {
     if (files !== undefined) {
-      if (files instanceof Map) {
-        if (files.has(relPath)) return files.get(relPath);
-      } else if (Object.prototype.hasOwnProperty.call(files, relPath)) {
-        return files[relPath];
+      let found = false;
+      let val;
+      try {
+        if (files instanceof Map) {
+          if (files.has(relPath)) { found = true; val = files.get(relPath); }
+        } else if (Object.prototype.hasOwnProperty.call(files, relPath)) {
+          found = true;
+          val = files[relPath];
+        }
+      } catch {
+        fail('FileDigestMismatch', `invalid content binding for "${relPath}"`);
       }
+      if (found) return val;
       if (rootDir === undefined)
         fail('FileDigestMismatch', `missing content for "${relPath}"`);
     }
@@ -625,31 +637,29 @@ function verifyFileBindings(ledger, options) {
   }
 
   function checkEntry(entry, label) {
-    let resolved;
-    try {
-      resolved = lookupBytes(entry.path);
-    } catch (err) {
-      if (err instanceof ProvenanceError) throw err;
-      fail('FileDigestMismatch', `invalid content binding for ${label} "${entry.path}"`);
-    }
+    const resolved = lookupBytes(entry.path);
     let actualSha, actualBytes;
     // Always hash raw byte buffers directly; never trust attached properties on Buffers/Uint8Arrays.
     if (types.isUint8Array(resolved)) {
+      let rawBuf, rawLen, intrinsicBuf, intrinsicOff, intrinsicLen;
       try {
-        const rawBuf = resolved.buffer;
-        const rawLen = resolved.byteLength;
-        const intrinsicBuf = TYPED_ARRAY_BUFFER.call(resolved);
-        const intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(resolved);
-        const intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(resolved);
-        if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
-          fail('FileDigestMismatch', `SharedArrayBuffer binding is not allowed for ${label} "${entry.path}"`);
-        if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
-          fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
+        rawBuf = resolved.buffer;
+        rawLen = resolved.byteLength;
+        intrinsicBuf = TYPED_ARRAY_BUFFER.call(resolved);
+        intrinsicOff = TYPED_ARRAY_BYTE_OFFSET.call(resolved);
+        intrinsicLen = TYPED_ARRAY_BYTE_LENGTH.call(resolved);
+      } catch {
+        fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
+      }
+      if (types.isSharedArrayBuffer(rawBuf) || types.isSharedArrayBuffer(intrinsicBuf))
+        fail('FileDigestMismatch', `SharedArrayBuffer binding is not allowed for ${label} "${entry.path}"`);
+      if (rawBuf !== intrinsicBuf || rawLen !== intrinsicLen)
+        fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
+      try {
         const copyBuf = Buffer.from(intrinsicBuf, intrinsicOff, intrinsicLen);
         actualSha = sha256Hex(copyBuf);
         actualBytes = copyBuf.byteLength;
-      } catch (err) {
-        if (err instanceof ProvenanceError) throw err;
+      } catch {
         fail('FileDigestMismatch', `invalid byte binding for ${label} "${entry.path}"`);
       }
     } else if (typeof resolved === 'string') {
