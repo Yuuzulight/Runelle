@@ -185,7 +185,8 @@ function parseProgram(source, aggregate) {
       take('}');
       expect(arms.size === def.members.size, 'NonExhaustive');
       const ordered = Array.from({ length: arms.size }, (_,i) => arms.get(i));
-      return node('match', result, [subject,...ordered]);
+      const arities = Array.from(def.members.values(), v => v.type ? 1 : 0);
+      return { ...node('match', result, [subject,...ordered]), arities };
     }
     if (data.has(word)) {
       p++;
@@ -307,6 +308,11 @@ function evaluate(root, inputs, snapshot) {
     if (n.kind === 'if') return at(0) ? at(1) : at(2);
     if (n.kind === 'match') {
       const subject = at(0);
+      if (!subject || typeof subject !== 'object' || !Number.isInteger(subject.tag) ||
+          subject.tag < 0 || subject.tag >= n.args.length - 1 ||
+          !Array.isArray(subject.fields) ||
+          (n.arities && subject.fields.length !== n.arities[subject.tag]))
+        throw new Fault('InvalidEnumTag');
       return visit(n.args[1 + subject.tag], env.concat(subject.fields));
     }
     const args = n.args.map((_,i) => at(i));
@@ -386,12 +392,19 @@ function run(source, input) {
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
-function runResult(source, input, expectedType) {
+function runResult(source, input, expectedType, options) {
   const { root, hasInput, data } = parseProgram(source, true);
   if (typeof expectedType !== 'string' || root.type !== expectedType || !data.has(root.type))
     throw new Fault('ResultType');
-  return require('./result').detach(data,root.type,
-    () => evaluate(root, [], snapshotInput(hasInput,input)));
+  const produce = () => evaluate(root, [], snapshotInput(hasInput,input));
+  const { detach } = require('./result');
+  return options === undefined ?
+    detach(data,root.type,produce) :
+    detach(data,root.type,produce,options);
 }
 
-module.exports = { parse, parseScalar, run, runResult, evaluate, MAX_BYTES };
+function runEnumResult(source, input, expectedType) {
+  return runResult(source, input, expectedType, { allowEnums: true });
+}
+
+module.exports = { parse, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };

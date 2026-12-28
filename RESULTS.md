@@ -57,3 +57,20 @@ ScalarRoot for aggregate roots. Job backends reject program syntax.
 There is no aggregate ABI, proof claim or change to the parser source.
 The focused fixtures in result.test.js compare detached fields with scalar
 queries and check producer counts, limits and rejection paths.
+
+## Opt-in escaping enum results
+
+To detach enum roots or structs/collections containing enums without changing
+the default `runResult` contract, pass `{ allowEnums: true }` as the fourth
+argument to `runResult` or call `runEnumResult(source, input, expectedType)`.
+
+- Unit variants detach as frozen null-prototype objects `{ tag: '<Variant>' }`.
+- Payload variants detach as frozen null-prototype objects
+  `{ tag: '<Variant>', value: <detachedPayload> }`.
+- Schema validation checks every declared variant (including unselected arms)
+  before evaluation; `Bytes` remains rejected with `UnsupportedResult`.
+- Depth (8 levels, unit enums count as 1 level, payload enums count as
+  `1 + height(payload)`), traversal (512 visits), and compact JSON byte size
+  (4096 bytes) apply identically, with shared enum values copied independently.
+- Corrupt or out-of-range runtime tags or payload arities fail closed with
+  `InvalidEnumTag`.
