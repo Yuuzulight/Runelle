@@ -1,0 +1,165 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const {
+  encodeMessage,
+  createMessageParser,
+  createLspServer,
+} = require('./index');
+
+test('Content-Length JSON-RPC framing handles chunked UTF-8 streams and multiple messages', () => {
+  const received = [];
+  const errors = [];
+  const parser = createMessageParser(
+    msg => received.push(msg),
+    err => errors.push(err),
+  );
+
+  const m1 = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { note: '\u20ac' } };
+  const m2 = { jsonrpc: '2.0', id: 2, method: 'shutdown' };
+  const combined = Buffer.concat([encodeMessage(m1), encodeMessage(m2)]);
+
+  // Feed 5 bytes at a time to exercise partial header & partial multi-byte body buffering.
+  for (let i = 0; i < combined.length; i += 5) {
+    parser.feed(combined.subarray(i, i + 5));
+  }
+  assert.equal(errors.length, 0);
+  assert.deepEqual(received, [m1, m2]);
+});
+
+test('offline LSP handler enforces initialize/shutdown lifecycle and publishes Runelle diagnostics', () => {
+  const out = [];
+  let exitCode = null;
+  const server = createLspServer({
+    send: msg => out.push(msg),
+    onExit: code => { exitCode = code; },
+  });
+
+  // Request before initialize returns -32002 ServerNotInitialized
+  server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'shutdown' });
+  assert.equal(out[0].error.code, -32002);
+
+  // Initialize
+  server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
+  assert.equal(out[1].id, 2);
+  assert.equal(out[1].result.serverInfo.name, 'runelle-lsp');
+  assert.equal(out[1].result.capabilities.textDocumentSync, 1);
+
+  server.handleMessage({ jsonrpc: '2.0', method: 'initialized', params: {} });
+
+  // Open broken pure program -> publishDiagnostics with Type error + fix_hint
+  server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'textDocument/didOpen',
+    params: {
+      textDocument: {
+        uri: 'file:///workspace/bad.runelle',
+        languageId: 'runelle',
+        version: 1,
+        text: 'program\nreturn add(1, true)',
+      },
+    },
+  });
+  const pubBad = out[2];
+  assert.equal(pubBad.method, 'textDocument/publishDiagnostics');
+  assert.equal(pubBad.params.uri, 'file:///workspace/bad.runelle');
+  assert.equal(pubBad.params.diagnostics.length, 1);
+  assert.equal(pubBad.params.diagnostics[0].code, 'Type');
+  assert.equal(pubBad.params.diagnostics[0].range.start.line, 1);
+  assert.ok(pubBad.params.diagnostics[0].data.fix_hint.summary);
+
+  // Edit document to fix error -> publishDiagnostics clears to []
+  server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'textDocument/didChange',
+    params: {
+      textDocument: { uri: 'file:///workspace/bad.runelle', version: 2 },
+      contentChanges: [{ text: 'program\nreturn add(1, 2)\n' }],
+    },
+  });
+  assert.deepEqual(out[3].params.diagnostics, []);
+
+  // Shutdown & exit
+  server.handleMessage({ jsonrpc: '2.0', id: 3, method: 'shutdown' });
+  assert.equal(out[4].id, 3);
+  assert.equal(out[4].result, null);
+  server.handleMessage({ jsonrpc: '2.0', method: 'exit' });
+  assert.equal(exitCode, 0);
+});
+
+test('stdio LSP fixture test spawns offline server process and exchanges framed JSON-RPC messages', async () => {
+  const binPath = path.join(__dirname, 'bin.js');
+  const child = spawn(process.execPath, [binPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const messages = [];
+  const parser = createMessageParser(msg => messages.push(msg));
+  child.stdout.on('data', chunk => parser.feed(chunk));
+
+  const fixtureRequests = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { processId: null, rootUri: null, capabilities: {} } },
+    { jsonrpc: '2.0', method: 'initialized', params: {} },
+    {
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: 'file:///fixture/invalid.runelle',
+          languageId: 'runelle',
+          version: 1,
+          text: 'program\nreturn unknown_fn(1)\n',
+        },
+      },
+    },
+    {
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: 'file:///fixture/valid.runelle',
+          languageId: 'runelle',
+          version: 1,
+          text: 'program\nreturn add(20, 22)\n',
+        },
+      },
+    },
+    { jsonrpc: '2.0', id: 2, method: 'shutdown' },
+    { jsonrpc: '2.0', method: 'exit' },
+  ];
+
+  for (const req of fixtureRequests) {
+    child.stdin.write(encodeMessage(req));
+  }
+  child.stdin.end();
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve(code));
+  });
+
+  assert.equal(exitCode, 0);
+  assert.equal(messages.length, 4);
+
+  // 1. initialize response
+  assert.equal(messages[0].id, 1);
+  assert.equal(messages[0].result.serverInfo.name, 'runelle-lsp');
+
+  // 2. publishDiagnostics for invalid.runelle
+  assert.equal(messages[1].method, 'textDocument/publishDiagnostics');
+  assert.equal(messages[1].params.uri, 'file:///fixture/invalid.runelle');
+  assert.equal(messages[1].params.diagnostics.length, 1);
+  assert.equal(messages[1].params.diagnostics[0].code, 'Unknown');
+
+  // 3. publishDiagnostics for valid.runelle
+  assert.equal(messages[2].method, 'textDocument/publishDiagnostics');
+  assert.equal(messages[2].params.uri, 'file:///fixture/valid.runelle');
+  assert.deepEqual(messages[2].params.diagnostics, []);
+
+  // 4. shutdown response
+  assert.equal(messages[3].id, 2);
+  assert.equal(messages[3].result, null);
+});

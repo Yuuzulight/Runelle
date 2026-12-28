@@ -1,0 +1,390 @@
+'use strict';
+
+const MAX_RANK = 4;
+const DEFAULT_MAX_ELEMENTS = 4096;
+const HARD_MAX_ELEMENTS = 65536;
+const DEFAULT_MAX_FUEL = 1000000;
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
+
+class TensorFault extends Error {
+  constructor(code, detail = {}) {
+    super(code);
+    this.name = 'TensorFault';
+    this.detail = { code, ...detail };
+  }
+}
+
+function resolveMaxElements(cap = DEFAULT_MAX_ELEMENTS) {
+  if (!Number.isSafeInteger(cap) || cap < 1 || cap > HARD_MAX_ELEMENTS) {
+    throw new TensorFault('ElementLimit', { maxElements: cap, hardMax: HARD_MAX_ELEMENTS });
+  }
+  return cap;
+}
+
+function resolveMaxFuel(cap = DEFAULT_MAX_FUEL) {
+  if (!Number.isSafeInteger(cap) || cap < 1 || cap > DEFAULT_MAX_FUEL) {
+    throw new TensorFault('FuelExhausted', { maxFuel: cap });
+  }
+  return cap;
+}
+
+function validateShape(shape, maxElements = DEFAULT_MAX_ELEMENTS) {
+  const cap = resolveMaxElements(maxElements);
+  if (!Array.isArray(shape)) {
+    throw new TensorFault('DimensionError', { reason: 'ShapeMustBeArray' });
+  }
+  if (shape.length > MAX_RANK) {
+    throw new TensorFault('RankLimit', { rank: shape.length, maxRank: MAX_RANK });
+  }
+  let size = 1;
+  for (let i = 0; i < shape.length; i++) {
+    const dim = shape[i];
+    if (!Number.isSafeInteger(dim) || dim < 1) {
+      throw new TensorFault('DimensionError', { axis: i, dim });
+    }
+    if (size > Math.floor(cap / dim)) {
+      throw new TensorFault('ElementLimit', { shape: [...shape], maxElements: cap });
+    }
+    size *= dim;
+  }
+  return { shape: Object.freeze([...shape]), size };
+}
+
+function checkedValue(dtype, value) {
+  if (typeof value !== 'number') {
+    throw new TensorFault('DTypeMismatch', { dtype, value });
+  }
+  if (dtype === 'i32') {
+    if (!Number.isInteger(value)) {
+      throw new TensorFault('DTypeMismatch', { dtype, value });
+    }
+    if (value < INT32_MIN || value > INT32_MAX) {
+      throw new TensorFault('Overflow', { value });
+    }
+    return value | 0;
+  }
+  if (!Number.isFinite(value)) {
+    throw new TensorFault('NonFinite', { value: String(value) });
+  }
+  // Canonicalize -0 to +0 for deterministic equality and JSON serialization.
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function checkedAdd(dtype, a, b) {
+  return checkedValue(dtype, a + b);
+}
+
+function checkedSub(dtype, a, b) {
+  return checkedValue(dtype, a - b);
+}
+
+function checkedMul(dtype, a, b) {
+  return checkedValue(dtype, a * b);
+}
+
+function computeStrides(shape) {
+  const strides = new Array(shape.length);
+  let stride = 1;
+  for (let i = shape.length - 1; i >= 0; i--) {
+    strides[i] = stride;
+    stride *= shape[i];
+  }
+  return Object.freeze(strides);
+}
+
+function assertCompatibleDTypes(a, b) {
+  if (!(a instanceof Tensor) || !(b instanceof Tensor)) {
+    throw new TensorFault('DTypeMismatch', { reason: 'ExpectedTensor' });
+  }
+  if (a.dtype !== b.dtype) {
+    throw new TensorFault('DTypeMismatch', { left: a.dtype, right: b.dtype });
+  }
+}
+
+function assertSameShape(a, b) {
+  if (a.shape.length !== b.shape.length || a.shape.some((d, i) => d !== b.shape[i])) {
+    throw new TensorFault('ShapeMismatch', { left: a.shape, right: b.shape });
+  }
+}
+
+class Tensor {
+  constructor(shape, data, dtype = 'f64', { maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    if (dtype !== 'i32' && dtype !== 'f64') {
+      throw new TensorFault('DTypeMismatch', { dtype });
+    }
+    const { shape: validatedShape, size } = validateShape(shape, maxElements);
+    if (!data || data.length !== size) {
+      throw new TensorFault('ShapeMismatch', { expected: size, actual: data?.length ?? -1 });
+    }
+    const storage = dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+    for (let i = 0; i < size; i++) {
+      storage[i] = checkedValue(dtype, data[i]);
+    }
+    this.dtype = dtype;
+    this.shape = validatedShape;
+    this.strides = computeStrides(validatedShape);
+    this.size = size;
+    this._data = storage;
+    Object.freeze(this);
+  }
+
+  static from(data, shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    return new Tensor(shape, data, dtype, { maxElements });
+  }
+
+  static vector(values, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    if (!Array.isArray(values) && !ArrayBuffer.isView(values)) {
+      throw new TensorFault('DimensionError', { reason: 'ExpectedSequence' });
+    }
+    return new Tensor([values.length], values, dtype, { maxElements });
+  }
+
+  static zeros(shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    const { size } = validateShape(shape, maxElements);
+    const data = dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+    return new Tensor(shape, data, dtype, { maxElements });
+  }
+
+  static ones(shape, { dtype = 'f64', maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    const { size } = validateShape(shape, maxElements);
+    const data = dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+    data.fill(1);
+    return new Tensor(shape, data, dtype, { maxElements });
+  }
+
+  get rank() { return this.shape.length; }
+
+  at(...indices) {
+    if (indices.length !== this.shape.length) {
+      throw new TensorFault('IndexBounds', { expectedRank: this.shape.length, actual: indices.length });
+    }
+    let flat = 0;
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i];
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= this.shape[i]) {
+        throw new TensorFault('IndexBounds', { axis: i, index: idx, dim: this.shape[i] });
+      }
+      flat += idx * this.strides[i];
+    }
+    return this._data[flat];
+  }
+
+  toArray() {
+    return Array.from(this._data);
+  }
+
+  reshape(newShape, { maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    const { size } = validateShape(newShape, maxElements);
+    if (size !== this.size) {
+      throw new TensorFault('ShapeMismatch', { from: this.shape, to: newShape });
+    }
+    return new Tensor(newShape, this._data, this.dtype, { maxElements });
+  }
+
+  transpose({ maxElements = DEFAULT_MAX_ELEMENTS } = {}) {
+    if (this.shape.length !== 2) {
+      throw new TensorFault('ShapeMismatch', { reason: 'TransposeRequires2D', shape: this.shape });
+    }
+    const [rows, cols] = this.shape;
+    const out = this.dtype === 'i32' ? new Int32Array(this.size) : new Float64Array(this.size);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        out[c * rows + r] = this._data[r * cols + c];
+      }
+    }
+    return new Tensor([cols, rows], out, this.dtype, { maxElements });
+  }
+
+  equals(other) {
+    if (!(other instanceof Tensor)) return false;
+    if (this.dtype !== other.dtype || this.size !== other.size) return false;
+    if (this.shape.length !== other.shape.length) return false;
+    for (let i = 0; i < this.shape.length; i++) {
+      if (this.shape[i] !== other.shape[i]) return false;
+    }
+    for (let i = 0; i < this.size; i++) {
+      if (this._data[i] !== other._data[i]) return false;
+    }
+    return true;
+  }
+
+  toJSON() {
+    return {
+      backend: 'cpu',
+      dtype: this.dtype,
+      shape: [...this.shape],
+      data: this.toArray(),
+    };
+  }
+}
+
+function elementwise(a, b, fn, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  assertCompatibleDTypes(a, b);
+  assertSameShape(a, b);
+  const fuel = resolveMaxFuel(maxFuel);
+  if (a.size > fuel) {
+    throw new TensorFault('FuelExhausted', { required: a.size, maxFuel: fuel });
+  }
+  const out = a.dtype === 'i32' ? new Int32Array(a.size) : new Float64Array(a.size);
+  for (let i = 0; i < a.size; i++) {
+    out[i] = fn(a.dtype, a._data[i], b._data[i]);
+  }
+  return new Tensor(a.shape, out, a.dtype, { maxElements });
+}
+
+function add(a, b, opts) { return elementwise(a, b, checkedAdd, opts); }
+function sub(a, b, opts) { return elementwise(a, b, checkedSub, opts); }
+function mul(a, b, opts) { return elementwise(a, b, checkedMul, opts); }
+
+function scale(a, factor, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  if (!(a instanceof Tensor)) throw new TensorFault('DTypeMismatch', { reason: 'ExpectedTensor' });
+  const checkedFactor = checkedValue(a.dtype, factor);
+  const fuel = resolveMaxFuel(maxFuel);
+  if (a.size > fuel) throw new TensorFault('FuelExhausted', { required: a.size, maxFuel: fuel });
+  const out = a.dtype === 'i32' ? new Int32Array(a.size) : new Float64Array(a.size);
+  for (let i = 0; i < a.size; i++) {
+    out[i] = checkedMul(a.dtype, a._data[i], checkedFactor);
+  }
+  return new Tensor(a.shape, out, a.dtype, { maxElements });
+}
+
+function dot(a, b, { maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  assertCompatibleDTypes(a, b);
+  if (a.shape.length !== 1 || b.shape.length !== 1 || a.shape[0] !== b.shape[0]) {
+    throw new TensorFault('ShapeMismatch', { op: 'dot', left: a.shape, right: b.shape });
+  }
+  const fuel = resolveMaxFuel(maxFuel);
+  if (a.size > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'dot', required: a.size, maxFuel: fuel });
+  }
+  let acc = 0;
+  for (let i = 0; i < a.size; i++) {
+    const prod = checkedMul(a.dtype, a._data[i], b._data[i]);
+    acc = checkedAdd(a.dtype, acc, prod);
+  }
+  return acc;
+}
+
+function matmul(a, b, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  assertCompatibleDTypes(a, b);
+  if (a.shape.length !== 2 || b.shape.length !== 2) {
+    throw new TensorFault('ShapeMismatch', { op: 'matmul', left: a.shape, right: b.shape });
+  }
+  const [m, k1] = a.shape;
+  const [k2, n] = b.shape;
+  if (k1 !== k2) {
+    throw new TensorFault('ShapeMismatch', { op: 'matmul', left: a.shape, right: b.shape });
+  }
+  const outShape = [m, n];
+  const { size: outSize } = validateShape(outShape, maxElements);
+  const fuel = resolveMaxFuel(maxFuel);
+  const opsRequired = m * n * k1;
+  if (opsRequired > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'matmul', required: opsRequired, maxFuel: fuel });
+  }
+  const out = a.dtype === 'i32' ? new Int32Array(outSize) : new Float64Array(outSize);
+  // Fixed i-j-k accumulation order guarantees deterministic CPU outputs.
+  for (let i = 0; i < m; i++) {
+    const rowOffset = i * k1;
+    const outRow = i * n;
+    for (let j = 0; j < n; j++) {
+      let acc = 0;
+      for (let k = 0; k < k1; k++) {
+        const prod = checkedMul(a.dtype, a._data[rowOffset + k], b._data[k * n + j]);
+        acc = checkedAdd(a.dtype, acc, prod);
+      }
+      out[outRow + j] = acc;
+    }
+  }
+  return new Tensor(outShape, out, a.dtype, { maxElements });
+}
+
+function reduceSlice(values, dtype, op) {
+  if (op === 'sum') {
+    let acc = 0;
+    for (let i = 0; i < values.length; i++) acc = checkedAdd(dtype, acc, values[i]);
+    return acc;
+  }
+  if (op === 'min') {
+    let best = values[0];
+    for (let i = 1; i < values.length; i++) if (values[i] < best) best = values[i];
+    return best;
+  }
+  if (op === 'max') {
+    let best = values[0];
+    for (let i = 1; i < values.length; i++) if (values[i] > best) best = values[i];
+    return best;
+  }
+  if (op === 'mean') {
+    if (dtype !== 'f64') {
+      throw new TensorFault('DTypeMismatch', { op: 'mean', dtype });
+    }
+    let acc = 0;
+    for (let i = 0; i < values.length; i++) acc = checkedAdd('f64', acc, values[i]);
+    return checkedValue('f64', acc / values.length);
+  }
+  if (op === 'argmax') {
+    let bestIdx = 0;
+    let bestVal = values[0];
+    for (let i = 1; i < values.length; i++) {
+      if (values[i] > bestVal) {
+        bestVal = values[i];
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+  throw new TensorFault('DimensionError', { op });
+}
+
+function reduce(a, op, { axis = null, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  if (!(a instanceof Tensor)) throw new TensorFault('DTypeMismatch', { reason: 'ExpectedTensor' });
+  const fuel = resolveMaxFuel(maxFuel);
+  if (a.size > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'reduce:' + op, required: a.size, maxFuel: fuel });
+  }
+  if (axis === null) {
+    return reduceSlice(a._data, a.dtype, op);
+  }
+  if (!Number.isSafeInteger(axis) || axis < 0 || axis >= a.shape.length) {
+    throw new TensorFault('DimensionError', { axis, rank: a.shape.length });
+  }
+  const outShape = a.shape.filter((_, idx) => idx !== axis);
+  const { size: outSize } = validateShape(outShape, maxElements);
+  const outDType = op === 'argmax' ? 'i32' : a.dtype;
+  const out = outDType === 'i32' ? new Int32Array(outSize) : new Float64Array(outSize);
+
+  const axisLen = a.shape[axis];
+  const outerSize = a.shape.slice(0, axis).reduce((acc, d) => acc * d, 1);
+  const innerSize = a.shape.slice(axis + 1).reduce((acc, d) => acc * d, 1);
+  const slice = a.dtype === 'i32' ? new Int32Array(axisLen) : new Float64Array(axisLen);
+
+  let outIdx = 0;
+  for (let outer = 0; outer < outerSize; outer++) {
+    for (let inner = 0; inner < innerSize; inner++) {
+      for (let k = 0; k < axisLen; k++) {
+        const flat = (outer * axisLen + k) * innerSize + inner;
+        slice[k] = a._data[flat];
+      }
+      out[outIdx++] = reduceSlice(slice, a.dtype, op);
+    }
+  }
+  return new Tensor(outShape, out, outDType, { maxElements });
+}
+
+module.exports = {
+  Tensor,
+  TensorFault,
+  add,
+  sub,
+  mul,
+  scale,
+  dot,
+  matmul,
+  reduce,
+  MAX_RANK,
+  DEFAULT_MAX_ELEMENTS,
+  HARD_MAX_ELEMENTS,
+  DEFAULT_MAX_FUEL,
+};

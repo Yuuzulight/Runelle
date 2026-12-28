@@ -1,0 +1,111 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  Tensor,
+  TensorFault,
+  add,
+  sub,
+  mul,
+  scale,
+  dot,
+  matmul,
+  reduce,
+} = require('./index');
+
+test('CPU tensor shape validation, rank limits, and max-element caps', () => {
+  const t = Tensor.from([1, 2, 3, 4, 5, 6], [2, 3], { dtype: 'i32' });
+  assert.deepEqual(t.shape, [2, 3]);
+  assert.equal(t.at(1, 2), 6);
+  assert.deepEqual(t.reshape([3, 2]).shape, [3, 2]);
+  assert.deepEqual(t.transpose().toArray(), [1, 4, 2, 5, 3, 6]);
+  assert.equal(t.toJSON().backend, 'cpu');
+
+  assert.throws(
+    () => Tensor.zeros([1, 2, 3, 4, 5]),
+    err => err instanceof TensorFault && err.detail.code === 'RankLimit',
+  );
+  assert.throws(
+    () => Tensor.zeros([10, 10], { maxElements: 50 }),
+    err => err instanceof TensorFault && err.detail.code === 'ElementLimit',
+  );
+  assert.throws(
+    () => Tensor.from([1, 2], [3]),
+    err => err instanceof TensorFault && err.detail.code === 'ShapeMismatch',
+  );
+  assert.throws(
+    () => t.at(2, 0),
+    err => err instanceof TensorFault && err.detail.code === 'IndexBounds',
+  );
+});
+
+test('checked dot and matmul enforce shape rules, i32 overflow, f64 finiteness, and output caps', () => {
+  const v1 = Tensor.vector([1, 2, 3], { dtype: 'i32' });
+  const v2 = Tensor.vector([4, 5, 6], { dtype: 'i32' });
+  assert.equal(dot(v1, v2), 32);
+
+  // i32 overflow in dot product
+  const big = Tensor.vector([2147483647, 1], { dtype: 'i32' });
+  const ones = Tensor.vector([1, 1], { dtype: 'i32' });
+  assert.throws(
+    () => dot(big, ones),
+    err => err instanceof TensorFault && err.detail.code === 'Overflow',
+  );
+
+  // 2D matmul
+  const a = Tensor.from([1, 2, 3, 4, 5, 6], [2, 3], { dtype: 'i32' });
+  const b = Tensor.from([7, 8, 9, 10, 11, 12], [3, 2], { dtype: 'i32' });
+  const c = matmul(a, b);
+  assert.deepEqual(c.shape, [2, 2]);
+  assert.deepEqual(c.toArray(), [58, 64, 139, 154]);
+
+  // Output element cap checked before allocation
+  assert.throws(
+    () => matmul(a, b, { maxElements: 3 }),
+    err => err instanceof TensorFault && err.detail.code === 'ElementLimit',
+  );
+  // Fuel cap checked before execution
+  assert.throws(
+    () => matmul(a, b, { maxFuel: 11 }),
+    err => err instanceof TensorFault && err.detail.code === 'FuelExhausted',
+  );
+  // Incompatible inner dimensions
+  assert.throws(
+    () => matmul(a, a),
+    err => err instanceof TensorFault && err.detail.code === 'ShapeMismatch',
+  );
+
+  // Non-finite f64 rejected and -0 canonicalized to +0
+  assert.throws(
+    () => Tensor.vector([1, Number.NaN], { dtype: 'f64' }),
+    err => err instanceof TensorFault && err.detail.code === 'NonFinite',
+  );
+  assert.throws(
+    () => add(Tensor.vector([1e308]), Tensor.vector([1e308])),
+    err => err instanceof TensorFault && err.detail.code === 'NonFinite',
+  );
+  const negZero = scale(Tensor.vector([-1]), 0);
+  assert.equal(Object.is(negZero.at(0), 0), true);
+});
+
+test('elementwise arithmetic and global/axis reductions are deterministic and checked', () => {
+  const m = Tensor.from([1, 4, 2, 8, 3, 6], [2, 3], { dtype: 'i32' });
+  const n = Tensor.from([10, 10, 10, 10, 10, 10], [2, 3], { dtype: 'i32' });
+  assert.deepEqual(add(m, n).toArray(), [11, 14, 12, 18, 13, 16]);
+  assert.deepEqual(sub(n, m).toArray(), [9, 6, 8, 2, 7, 4]);
+  assert.deepEqual(mul(m, Tensor.ones([2, 3], { dtype: 'i32' })).toArray(), m.toArray());
+
+  assert.equal(reduce(m, 'sum'), 24);
+  assert.equal(reduce(m, 'min'), 1);
+  assert.equal(reduce(m, 'max'), 8);
+  assert.equal(reduce(m, 'argmax'), 3);
+
+  assert.deepEqual(reduce(m, 'sum', { axis: 0 }).toArray(), [9, 7, 8]);
+  assert.deepEqual(reduce(m, 'sum', { axis: 1 }).toArray(), [7, 17]);
+  assert.deepEqual(reduce(m, 'argmax', { axis: 1 }).toArray(), [1, 0]);
+
+  const f = Tensor.from([1, 2, 3, 4], [2, 2], { dtype: 'f64' });
+  assert.equal(reduce(f, 'mean'), 2.5);
+  assert.deepEqual(reduce(f, 'mean', { axis: 1 }).toArray(), [1.5, 3.5]);
+});

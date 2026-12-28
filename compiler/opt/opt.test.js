@@ -1,0 +1,214 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { run: runPure } = require('../../runelle/pure');
+const {
+  lowerFromPure,
+  evalIR,
+  foldConstants,
+  eliminateDeadCode,
+  eliminateCommonSubexpressions,
+  optimize,
+} = require('./index');
+
+function runCapture(fn) {
+  try {
+    return { ok: true, value: fn() };
+  } catch (err) {
+    return { ok: false, code: err.detail?.code ?? err.message };
+  }
+}
+
+function assertSemanticEquivalence(source, { input, sources = [] } = {}) {
+  const pureRes = runCapture(() => runPure(source, input, sources));
+  const ir = lowerFromPure(source, sources);
+  const unoptRes = runCapture(() => evalIR(ir, { snapshot: input }).value);
+  const { ir: optIr, stats } = optimize(ir);
+  const optRes = runCapture(() => evalIR(optIr, { snapshot: input }).value);
+
+  assert.deepEqual(unoptRes, pureRes, 'unoptimized IR must match pure interpreter');
+  assert.deepEqual(optRes, unoptRes, 'optimized IR must match unoptimized IR');
+  return { unoptRes, optRes, optIr, stats };
+}
+
+test('constant folding evaluates arithmetic while preserving checked overflow and division traps', () => {
+  // Normal constant folding
+  const okSrc = 'program return add(mul(6, 7), sub(10, 10))';
+  const okIr = lowerFromPure(okSrc);
+  const folded = foldConstants(okIr);
+  assert.equal(folded.ir.root.kind, 'const');
+  assert.equal(folded.ir.root.value, 42);
+  assertSemanticEquivalence(okSrc);
+
+  // Checked i32 overflow preserved (2147483647 + 1)
+  const ovfSrc = 'program return add(2147483647, 1)';
+  const ovfFolded = foldConstants(lowerFromPure(ovfSrc));
+  assert.equal(ovfFolded.ir.root.kind, 'trap');
+  assert.equal(ovfFolded.ir.root.code, 'Overflow');
+  const ovfCheck = assertSemanticEquivalence(ovfSrc);
+  assert.deepEqual(ovfCheck.optRes, { ok: false, code: 'Overflow' });
+
+  // Checked INT32_MIN / -1 overflow preserved
+  const divOvfSrc = 'program return div(-2147483648, -1)';
+  const divOvfCheck = assertSemanticEquivalence(divOvfSrc);
+  assert.deepEqual(divOvfCheck.optRes, { ok: false, code: 'Overflow' });
+
+  // Division by zero preserved
+  const divZeroSrc = 'program return div(10, 0)';
+  const divZeroCheck = assertSemanticEquivalence(divZeroSrc);
+  assert.deepEqual(divZeroCheck.optRes, { ok: false, code: 'Division' });
+
+  // Trapping expression multiplied by 0 MUST still trap (not folded to 0)
+  const trapMulZero = 'program return mul(div(1, 0), 0)';
+  const trapMulCheck = assertSemanticEquivalence(trapMulZero);
+  assert.deepEqual(trapMulCheck.optRes, { ok: false, code: 'Division' });
+});
+
+test('dead code elimination prunes untaken branches, unreachable functions, and preserves live traps', () => {
+  // Dead branch contains overflow trap -> eliminated safely because branch is untaken!
+  const deadTrapSrc = `
+    program
+    fn unused(x: Int) -> Int { return add(x, 1) }
+    fn dead_helper(a: Int) -> Int { return unused(a) }
+    return if false { add(2147483647, 1) } else { 99 }
+  `;
+  const { optIr, stats, optRes } = assertSemanticEquivalence(deadTrapSrc);
+  assert.deepEqual(optRes, { ok: true, value: 99 });
+  assert.equal(optIr.root.kind, 'const');
+  assert.equal(optIr.functions.size, 0);
+  assert.equal(stats.eliminatedBranches >= 1, true);
+  assert.equal(stats.eliminatedFunctions, 2);
+
+  // Taken branch contains overflow trap -> MUST still trap!
+  const liveTrapSrc = 'program return if true { add(2147483647, 1) } else { 99 }';
+  const liveRes = assertSemanticEquivalence(liveTrapSrc);
+  assert.deepEqual(liveRes.optRes, { ok: false, code: 'Overflow' });
+
+  // Dead repeat(0, seed, fn) eliminated
+  const zeroRepeatSrc = `
+    program
+    fn bump(acc: Int, i: Int) -> Int { return add(acc, i) }
+    return repeat(0, 77, bump)
+  `;
+  const zeroRes = assertSemanticEquivalence(zeroRepeatSrc);
+  assert.deepEqual(zeroRes.optRes, { ok: true, value: 77 });
+  assert.equal(zeroRes.optIr.functions.size, 0);
+
+  // Dead pure let eliminated, dead trapping let preserved
+  const pureLet = {
+    functions: new Map(),
+    root: {
+      kind: 'let',
+      type: 'Int',
+      name: 'unused',
+      value: { kind: 'const', type: 'Int', value: 5 },
+      body: { kind: 'const', type: 'Int', value: 12 },
+    },
+  };
+  const dcePure = eliminateDeadCode(pureLet);
+  assert.equal(dcePure.ir.root.kind, 'const');
+  assert.equal(dcePure.ir.root.value, 12);
+
+  const trappingLet = {
+    functions: new Map(),
+    root: {
+      kind: 'let',
+      type: 'Int',
+      name: 'mustRun',
+      value: {
+        kind: 'div',
+        type: 'Int',
+        args: [
+          { kind: 'const', type: 'Int', value: 1 },
+          { kind: 'const', type: 'Int', value: 0 },
+        ],
+      },
+      body: { kind: 'const', type: 'Int', value: 12 },
+    },
+  };
+  const dceTrap = eliminateDeadCode(trappingLet);
+  assert.equal(dceTrap.ir.root.kind, 'let');
+  assert.deepEqual(runCapture(() => evalIR(dceTrap.ir).value), { ok: false, code: 'Division' });
+});
+
+test('common subexpression elimination deduplicates repeated computations while preserving trap order', () => {
+  const src = `
+    program
+    fn square_sum(x: Int, y: Int) -> Int {
+      return mul(add(x, y), add(x, y))
+    }
+    return square_sum(3, 4)
+  `;
+  const ir = lowerFromPure(src);
+  const cse = eliminateCommonSubexpressions(ir);
+  assert.equal(cse.stats.cseEliminations >= 1, true);
+  assert.equal(cse.ir.functions.get(0).body.kind, 'let');
+
+  // Verify fewer evaluation steps after CSE AND identical result.
+  const unopt = evalIR(ir);
+  const opt = evalIR(cse.ir);
+  assert.equal(opt.value, 49);
+  assert.equal(unopt.value, 49);
+  assert.equal(opt.steps <= unopt.steps, true);
+
+  // Trap-order preservation: Division in arg0 MUST happen before Overflow in repeated arg1!
+  const trapOrderSrc = `
+    program
+    fn f(a: Int, b: Int) -> Int {
+      return add(div(1, a), mul(add(b, 1), add(b, 1)))
+    }
+    return f(0, 2147483647)
+  `;
+  const trapCheck = assertSemanticEquivalence(trapOrderSrc);
+  assert.deepEqual(trapCheck.optRes, { ok: false, code: 'Division' });
+
+  // Dominance across if-condition: expression in condition reused in both branches.
+  const ifDomSrc = `
+    program
+    fn clamp_plus(x: Int) -> Int {
+      return if lt(add(x, 1), 10) { add(add(x, 1), 5) } else { add(add(x, 1), 2) }
+    }
+    return add(clamp_plus(3), clamp_plus(20))
+  `;
+  const domIr = lowerFromPure(ifDomSrc);
+  const domCse = eliminateCommonSubexpressions(domIr);
+  assert.equal(domCse.stats.cseEliminations >= 2, true);
+  assertSemanticEquivalence(ifDomSrc);
+});
+
+test('semantic equivalence holds across repository Runelle programs and edge-case corpus', () => {
+  const rootDir = path.join(__dirname, '..', '..');
+  const programs = [
+    { file: 'sum.runelle' },
+    { file: 'span.runelle' },
+    { file: 'token.runelle' },
+    { file: 'records.runelle' },
+    { file: 'contract.runelle' },
+    { file: 'scan.runelle', input: Buffer.from('12345+6') },
+  ];
+  for (const entry of programs) {
+    const src = fs.readFileSync(path.join(rootDir, entry.file), 'utf8');
+    assertSemanticEquivalence(src, { input: entry.input });
+  }
+
+  // Edge-case arithmetic & branching equivalence matrix (including overflows & division traps)
+  const edgeValues = [-2147483648, -1, 0, 1, 2, 2147483647];
+  for (const a of edgeValues) {
+    for (const b of edgeValues) {
+      const exprs = [
+        `add(${a}, ${b})`,
+        `sub(${a}, ${b})`,
+        `mul(${a}, ${b})`,
+        `div(${a}, ${b})`,
+        `if lt(${a}, ${b}) { add(${a}, 1) } else { sub(${b}, 1) }`,
+      ];
+      for (const e of exprs) {
+        const src = `program return ${e}`;
+        assertSemanticEquivalence(src);
+      }
+    }
+  }
+});

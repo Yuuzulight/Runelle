@@ -1,0 +1,546 @@
+'use strict';
+
+const {
+  INT32_MIN,
+  INT32_MAX,
+  countIRNodes,
+  exprKey,
+  mayTrap,
+  cloneNode,
+  cloneIR,
+} = require('./ir');
+
+function substituteVar(node, name, replacement) {
+  if (node.kind === 'var') {
+    return node.name === name ? cloneNode(replacement) : node;
+  }
+  if (node.kind === 'let') {
+    const value = substituteVar(node.value, name, replacement);
+    const body = node.name === name ? node.body : substituteVar(node.body, name, replacement);
+    return { ...node, value, body };
+  }
+  if (!node.args) return node;
+  return { ...node, args: node.args.map(a => substituteVar(a, name, replacement)) };
+}
+
+function countVarRefs(node, name) {
+  if (node.kind === 'var') return node.name === name ? 1 : 0;
+  if (node.kind === 'let') {
+    const inVal = countVarRefs(node.value, name);
+    const inBody = node.name === name ? 0 : countVarRefs(node.body, name);
+    return inVal + inBody;
+  }
+  let count = 0;
+  if (node.args) {
+    for (const a of node.args) count += countVarRefs(a, name);
+  }
+  return count;
+}
+
+function foldExpr(node, functions, stats) {
+  if (node.kind === 'const' || node.kind === 'param' || node.kind === 'var' || node.kind === 'trap') {
+    return node;
+  }
+  if (node.kind === 'let') {
+    const value = foldExpr(node.value, functions, stats);
+    if (value.kind === 'trap') {
+      stats.folded++;
+      return { kind: 'trap', type: node.type, code: value.code };
+    }
+    if (value.kind === 'const') {
+      stats.folded++;
+      return foldExpr(substituteVar(node.body, node.name, value), functions, stats);
+    }
+    const body = foldExpr(node.body, functions, stats);
+    return { ...node, value, body };
+  }
+
+  const args = (node.args ?? []).map(a => foldExpr(a, functions, stats));
+  const rebuilt = { ...node, args };
+
+  // Strict left-to-right trap propagation for eager operators.
+  const eager = [
+    'add', 'sub', 'mul', 'div', 'lt', 'eq', 'not',
+    'construct', 'field', 'size', 'length', 'at', 'byte', 'push', 'call',
+  ];
+  if (eager.includes(rebuilt.kind)) {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i].kind === 'trap') {
+        const prefixPure = args.slice(0, i).every(prev => !mayTrap(prev, functions));
+        if (prefixPure) {
+          stats.folded++;
+          return { kind: 'trap', type: rebuilt.type, code: args[i].code };
+        }
+        break;
+      }
+    }
+  }
+
+  if (rebuilt.kind === 'if' && args[0].kind === 'trap') {
+    stats.folded++;
+    return { kind: 'trap', type: rebuilt.type, code: args[0].code };
+  }
+  if (rebuilt.kind === 'match' && args[0].kind === 'trap') {
+    stats.folded++;
+    return { kind: 'trap', type: rebuilt.type, code: args[0].code };
+  }
+
+  if (rebuilt.kind === 'not') {
+    const [a] = args;
+    if (a.kind === 'const') {
+      stats.folded++;
+      return { kind: 'const', type: 'Bool', value: 1 - a.value };
+    }
+    if (a.kind === 'not') {
+      stats.folded++;
+      return a.args[0];
+    }
+    return rebuilt;
+  }
+
+  if (rebuilt.kind === 'lt' || rebuilt.kind === 'eq') {
+    const [a, b] = args;
+    if (a.kind === 'const' && b.kind === 'const') {
+      stats.folded++;
+      const res = rebuilt.kind === 'lt' ? Number(a.value < b.value) : Number(a.value === b.value);
+      return { kind: 'const', type: 'Bool', value: res };
+    }
+    return rebuilt;
+  }
+
+  if (['add', 'sub', 'mul', 'div'].includes(rebuilt.kind)) {
+    const [a, b] = args;
+    if (a.kind === 'const' && b.kind === 'const') {
+      stats.folded++;
+      if (rebuilt.kind === 'div' && b.value === 0) {
+        return { kind: 'trap', type: 'Int', code: 'Division' };
+      }
+      let res;
+      if (rebuilt.kind === 'add') res = a.value + b.value;
+      else if (rebuilt.kind === 'sub') res = a.value - b.value;
+      else if (rebuilt.kind === 'mul') res = a.value * b.value;
+      else res = Math.trunc(a.value / b.value);
+      if (res < INT32_MIN || res > INT32_MAX) {
+        return { kind: 'trap', type: 'Int', code: 'Overflow' };
+      }
+      return { kind: 'const', type: 'Int', value: res | 0 };
+    }
+    // Trap-preserving algebraic identities.
+    if (rebuilt.kind === 'add') {
+      if (b.kind === 'const' && b.value === 0) { stats.folded++; return a; }
+      if (a.kind === 'const' && a.value === 0) { stats.folded++; return b; }
+    }
+    if (rebuilt.kind === 'sub') {
+      if (b.kind === 'const' && b.value === 0) { stats.folded++; return a; }
+    }
+    if (rebuilt.kind === 'mul') {
+      if (b.kind === 'const' && b.value === 1) { stats.folded++; return a; }
+      if (a.kind === 'const' && a.value === 1) { stats.folded++; return b; }
+      if (b.kind === 'const' && b.value === 0 && !mayTrap(a, functions)) {
+        stats.folded++;
+        return { kind: 'const', type: 'Int', value: 0 };
+      }
+      if (a.kind === 'const' && a.value === 0 && !mayTrap(b, functions)) {
+        stats.folded++;
+        return { kind: 'const', type: 'Int', value: 0 };
+      }
+    }
+    if (rebuilt.kind === 'div') {
+      if (b.kind === 'const' && b.value === 1) { stats.folded++; return a; }
+      if (b.kind === 'const' && b.value === 0 && !mayTrap(a, functions)) {
+        stats.folded++;
+        return { kind: 'trap', type: 'Int', code: 'Division' };
+      }
+    }
+    return rebuilt;
+  }
+
+  if (rebuilt.kind === 'field' && args[0].kind === 'construct') {
+    const fields = args[0].args;
+    const othersPure = fields.every((f, idx) => idx === rebuilt.index || !mayTrap(f, functions));
+    if (othersPure) {
+      stats.folded++;
+      return fields[rebuilt.index];
+    }
+  }
+
+  return rebuilt;
+}
+
+function foldConstants(ir) {
+  const next = cloneIR(ir);
+  const stats = { folded: 0 };
+  for (const fn of next.functions.values()) {
+    fn.body = foldExpr(fn.body, next.functions, stats);
+  }
+  next.root = foldExpr(next.root, next.functions, stats);
+  return { ir: next, stats };
+}
+
+function dceExpr(node, functions, stats) {
+  if (node.kind === 'const' || node.kind === 'param' || node.kind === 'var' || node.kind === 'trap') {
+    return node;
+  }
+  if (node.kind === 'let') {
+    const value = dceExpr(node.value, functions, stats);
+    const body = dceExpr(node.body, functions, stats);
+    const refs = countVarRefs(body, node.name);
+    if (refs === 0 && !mayTrap(value, functions)) {
+      stats.eliminatedBindings++;
+      return body;
+    }
+    if (refs === 1 && ['const', 'param', 'var'].includes(value.kind)) {
+      stats.eliminatedBindings++;
+      return substituteVar(body, node.name, value);
+    }
+    return { ...node, value, body };
+  }
+
+  const args = (node.args ?? []).map(a => dceExpr(a, functions, stats));
+  const rebuilt = { ...node, args };
+
+  if (rebuilt.kind === 'if') {
+    const [cond, yes, no] = args;
+    if (cond.kind === 'const') {
+      stats.eliminatedBranches++;
+      return cond.value ? yes : no;
+    }
+    if (exprKey(yes) === exprKey(no) && !mayTrap(cond, functions)) {
+      stats.eliminatedBranches++;
+      return yes;
+    }
+    return rebuilt;
+  }
+
+  if (rebuilt.kind === 'match') {
+    const [subject, ...arms] = args;
+    if (subject.kind === 'construct' && subject.args.length === 0) {
+      stats.eliminatedBranches++;
+      return arms[subject.tag];
+    }
+    return rebuilt;
+  }
+
+  if (rebuilt.kind === 'repeat') {
+    const [count, seed] = args;
+    if (count.kind === 'const' && count.value === 0) {
+      stats.eliminatedLoops++;
+      return seed;
+    }
+    return rebuilt;
+  }
+
+  return rebuilt;
+}
+
+function collectReachableFns(node, functions, reachable) {
+  if (!node) return;
+  if (node.kind === 'let') {
+    collectReachableFns(node.value, functions, reachable);
+    collectReachableFns(node.body, functions, reachable);
+    return;
+  }
+  if (node.fnId !== undefined && !reachable.has(node.fnId)) {
+    reachable.add(node.fnId);
+    const fn = functions.get(node.fnId);
+    if (fn) collectReachableFns(fn.body, functions, reachable);
+  }
+  if (node.args) {
+    for (const arg of node.args) collectReachableFns(arg, functions, reachable);
+  }
+}
+
+function eliminateDeadCode(ir) {
+  const next = cloneIR(ir);
+  const stats = {
+    eliminatedBranches: 0,
+    eliminatedBindings: 0,
+    eliminatedLoops: 0,
+    eliminatedFunctions: 0,
+  };
+  for (const fn of next.functions.values()) {
+    fn.body = dceExpr(fn.body, next.functions, stats);
+  }
+  next.root = dceExpr(next.root, next.functions, stats);
+
+  const reachable = new Set();
+  collectReachableFns(next.root, next.functions, reachable);
+  for (const id of [...next.functions.keys()]) {
+    if (!reachable.has(id)) {
+      next.functions.delete(id);
+      stats.eliminatedFunctions++;
+    }
+  }
+  return { ir: next, stats };
+}
+
+const CSE_ELIGIBLE = new Set([
+  'add', 'sub', 'mul', 'div', 'lt', 'eq', 'not',
+  'construct', 'field', 'size', 'length', 'at', 'byte', 'call',
+]);
+
+function freeVars(node, out = new Set()) {
+  if (!node) return out;
+  if (node.kind === 'var') { out.add(node.name); return out; }
+  if (node.kind === 'let') {
+    freeVars(node.value, out);
+    const inner = freeVars(node.body, new Set());
+    inner.delete(node.name);
+    for (const v of inner) out.add(v);
+    return out;
+  }
+  if (node.args) {
+    for (const a of node.args) freeVars(a, out);
+  }
+  return out;
+}
+
+function containsParam(node) {
+  if (!node) return false;
+  if (node.kind === 'param') return true;
+  if (node.kind === 'let') return containsParam(node.value) || containsParam(node.body);
+  return (node.args ?? []).some(containsParam);
+}
+
+// Collect subexpressions that are unconditionally evaluated when `node` runs,
+// in exact left-to-right execution order (do not descend into conditional arms or match arms).
+function collectMustEval(node, out = [], blockedVars = new Set()) {
+  if (!node) return out;
+  if (node.kind === 'let') {
+    collectMustEval(node.value, out, blockedVars);
+    const nextBlocked = new Set(blockedVars);
+    nextBlocked.add(node.name);
+    collectMustEval(node.body, out, nextBlocked);
+    return out;
+  }
+  if (node.kind === 'if' || node.kind === 'match') {
+    collectMustEval(node.args[0], out, blockedVars);
+    return out;
+  }
+  if (node.args) {
+    for (const a of node.args) collectMustEval(a, out, blockedVars);
+  }
+  if (CSE_ELIGIBLE.has(node.kind)) {
+    const fvs = freeVars(node);
+    let shadowed = false;
+    for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+    if (!shadowed) out.push(node);
+  }
+  return out;
+}
+
+function countOccurrences(node, targetKey, blockedVars = new Set()) {
+  if (!node) return 0;
+  if (node.kind === 'let') {
+    const inVal = countOccurrences(node.value, targetKey, blockedVars);
+    const nextBlocked = new Set(blockedVars);
+    nextBlocked.add(node.name);
+    return inVal + countOccurrences(node.body, targetKey, nextBlocked);
+  }
+  if (node.kind === 'match') {
+    // Do not cross match arm boundaries for expressions with params (payload shifts env).
+    return countOccurrences(node.args[0], targetKey, blockedVars);
+  }
+  const fvs = freeVars(node);
+  let shadowed = false;
+  for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+  if (!shadowed && exprKey(node) === targetKey) {
+    return 1;
+  }
+  let count = 0;
+  if (node.args) {
+    for (const a of node.args) count += countOccurrences(a, targetKey, blockedVars);
+  }
+  return count;
+}
+
+function replaceExprByKey(node, targetKey, varNode, blockedVars = new Set()) {
+  if (!node) return node;
+  if (node.kind === 'let') {
+    const value = replaceExprByKey(node.value, targetKey, varNode, blockedVars);
+    const nextBlocked = new Set(blockedVars);
+    nextBlocked.add(node.name);
+    const body = replaceExprByKey(node.body, targetKey, varNode, nextBlocked);
+    return { ...node, value, body };
+  }
+  if (node.kind === 'match') {
+    return {
+      ...node,
+      args: [replaceExprByKey(node.args[0], targetKey, varNode, blockedVars), ...node.args.slice(1)],
+    };
+  }
+  const fvs = freeVars(node);
+  let shadowed = false;
+  for (const v of fvs) if (blockedVars.has(v)) { shadowed = true; break; }
+  if (!shadowed && exprKey(node) === targetKey) {
+    return cloneNode(varNode);
+  }
+  if (!node.args) return node;
+  return {
+    ...node,
+    args: node.args.map(a => replaceExprByKey(a, targetKey, varNode, blockedVars)),
+  };
+}
+
+// Check if `targetKey` can be hoisted to the front of `node` without changing trap order.
+function canHoistSafely(node, targetNode, targetKey, functions) {
+  if (!mayTrap(targetNode, functions)) return true;
+  // Walk strictly left-to-right; succeed iff we reach targetKey before any trapping sibling.
+  let found = false;
+  function check(n) {
+    if (found) return true;
+    if (exprKey(n) === targetKey) { found = true; return true; }
+    if (n.kind === 'let') {
+      if (!check(n.value)) return false;
+      if (found) return true;
+      return !mayTrap(n.value, functions) && check(n.body);
+    }
+    if (n.kind === 'if' || n.kind === 'match') {
+      return check(n.args[0]);
+    }
+    if (n.args) {
+      for (const a of n.args) {
+        if (!check(a)) return false;
+        if (found) return true;
+        if (mayTrap(a, functions)) return false;
+      }
+    }
+    return !mayTrap(n, functions);
+  }
+  return check(node) && found;
+}
+
+function cseExpr(node, functions, available, nextTemp, stats) {
+  if (node.kind === 'const' || node.kind === 'param' || node.kind === 'var' || node.kind === 'trap') {
+    return node;
+  }
+
+  // First check if the entire expression is already available in scope.
+  const fullKey = exprKey(node);
+  if (CSE_ELIGIBLE.has(node.kind) && available.has(fullKey)) {
+    stats.cseEliminations++;
+    return cloneNode(available.get(fullKey));
+  }
+
+  if (node.kind === 'let') {
+    const value = cseExpr(node.value, functions, available, nextTemp, stats);
+    const innerAvail = new Map();
+    for (const [k, v] of available.entries()) {
+      if (v.name !== node.name && !k.includes(':' + node.name)) innerAvail.set(k, v);
+    }
+    if (CSE_ELIGIBLE.has(value.kind)) {
+      innerAvail.set(exprKey(value), { kind: 'var', type: value.type, name: node.name });
+    }
+    const body = cseExpr(node.body, functions, innerAvail, nextTemp, stats);
+    return { ...node, value, body };
+  }
+
+  // Look for unconditionally evaluated subexpressions repeated within `node`.
+  const mustEval = collectMustEval(node);
+  for (const cand of mustEval) {
+    const key = exprKey(cand);
+    if (key === fullKey) continue;
+    if (available.has(key)) continue;
+    const total = countOccurrences(node, key);
+    if (total >= 2 && canHoistSafely(node, cand, key, functions)) {
+      const tempName = '__cse_' + nextTemp();
+      const varNode = { kind: 'var', type: cand.type, name: tempName };
+      const replaced = replaceExprByKey(node, key, varNode);
+      stats.cseEliminations += total - 1;
+      const innerAvail = new Map(available);
+      innerAvail.set(key, varNode);
+      const optVal = cseExpr(cand, functions, available, nextTemp, stats);
+      const optBody = cseExpr(replaced, functions, innerAvail, nextTemp, stats);
+      return { kind: 'let', type: optBody.type, name: tempName, value: optVal, body: optBody };
+    }
+  }
+
+  // Otherwise recurse into children.
+  if (node.kind === 'match') {
+    const subject = cseExpr(node.args[0], functions, available, nextTemp, stats);
+    // Payload shifts param indices inside arms; only propagate param-free available entries.
+    const armAvail = new Map();
+    for (const [k, v] of available.entries()) {
+      if (!k.includes('P:')) armAvail.set(k, v);
+    }
+    const arms = node.args.slice(1).map(arm => cseExpr(arm, functions, armAvail, nextTemp, stats));
+    return { ...node, args: [subject, ...arms] };
+  }
+
+  if (!node.args) return node;
+  return {
+    ...node,
+    args: node.args.map(a => cseExpr(a, functions, available, nextTemp, stats)),
+  };
+}
+
+function eliminateCommonSubexpressions(ir) {
+  const next = cloneIR(ir);
+  const stats = { cseEliminations: 0 };
+  let tempId = 0;
+  const nextTemp = () => tempId++;
+
+  for (const fn of next.functions.values()) {
+    fn.body = cseExpr(fn.body, next.functions, new Map(), nextTemp, stats);
+  }
+  next.root = cseExpr(next.root, next.functions, new Map(), nextTemp, stats);
+  return { ir: next, stats };
+}
+
+function irFingerprint(ir) {
+  const fnParts = [...ir.functions.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([id, fn]) => id + ':' + exprKey(fn.body));
+  return exprKey(ir.root) + '|' + fnParts.join('|');
+}
+
+function optimize(ir, { maxIterations = 8, passes = ['fold', 'dce', 'cse'] } = {}) {
+  const nodesBefore = countIRNodes(ir);
+  let current = cloneIR(ir);
+  const totals = {
+    iterations: 0,
+    folded: 0,
+    eliminatedBranches: 0,
+    eliminatedBindings: 0,
+    eliminatedLoops: 0,
+    eliminatedFunctions: 0,
+    cseEliminations: 0,
+    nodesBefore,
+    nodesAfter: nodesBefore,
+  };
+
+  for (let i = 0; i < maxIterations; i++) {
+    const beforeKey = irFingerprint(current);
+    totals.iterations++;
+    if (passes.includes('fold')) {
+      const r = foldConstants(current);
+      current = r.ir;
+      totals.folded += r.stats.folded;
+    }
+    if (passes.includes('dce')) {
+      const r = eliminateDeadCode(current);
+      current = r.ir;
+      totals.eliminatedBranches += r.stats.eliminatedBranches;
+      totals.eliminatedBindings += r.stats.eliminatedBindings;
+      totals.eliminatedLoops += r.stats.eliminatedLoops;
+      totals.eliminatedFunctions += r.stats.eliminatedFunctions;
+    }
+    if (passes.includes('cse')) {
+      const r = eliminateCommonSubexpressions(current);
+      current = r.ir;
+      totals.cseEliminations += r.stats.cseEliminations;
+    }
+    if (irFingerprint(current) === beforeKey) break;
+  }
+
+  totals.nodesAfter = countIRNodes(current);
+  return { ir: current, stats: totals };
+}
+
+module.exports = {
+  foldConstants,
+  eliminateDeadCode,
+  eliminateCommonSubexpressions,
+  optimize,
+  containsParam,
+};
