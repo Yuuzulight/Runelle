@@ -104,3 +104,14 @@ const numeric = Buffer.from('1,2,3,4,' + '9'.repeat(40));
 page(numeric,0,[[2,0,1],[4,1,2],[2,2,3],[4,3,4],[2,4,5],[4,5,6],[2,6,7],[4,7,8]],8);
 page(numeric,8,[[2,8,48],[0,48,48]],0);
 console.log('Runelle token page checks passed');
+
+const mixed100 = Buffer.from('1a2b3c' + '4'.repeat(94));
+page(mixed100,0,[[2,0,2],[2,2,4],[2,4,6]],6);
+page(mixed100,6,[[2,6,100],[0,100,100]],0);
+const numeric100 = Buffer.from('9'.repeat(49) + ',' + '7'.repeat(47) + 'abc');
+page(numeric100,0,[[2,0,49],[4,49,50],[2,50,100],[0,100,100]],0);
+page(Buffer.from('9'.repeat(255)+'z'),0,[[2,0,256],[0,256,256]],0);
+const late = Buffer.from('9'.repeat(254)+'a1');
+page(late,0,[[2,0,255]],255);
+page(late,255,[[2,255,256],[0,256,256]],0);
+console.log('Late numeric transition checks passed');
