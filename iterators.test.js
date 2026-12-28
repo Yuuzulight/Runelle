@@ -30,6 +30,15 @@ for (const [op,stop,go] of [['any',1,2],['all',2,1]]) {
   rejects('Division',() => evaluate('N().push(0).push('+stop+')'));
   // Receiver construction is eager even if its first value would decide.
   rejects('Overflow',() => evaluate('N().push('+stop+').push(add(2147483647,1))'));
+  rejects('Overflow',() => evaluate('N().push(0).push(add(2147483647,1))'));
+  // Expanded height = leaf 32 + wrapper call + n negations + predicate call + method.
+  const negate = (n,x) => 'not('.repeat(n)+x+')'.repeat(n);
+  const deep = n => ints+'fn leaf(v:Int,i:Int)->Bool{return '+negate(30,'eq(v,i)')+'} '+
+    'fn wrap(v:Int,i:Int)->Bool{return '+negate(n,'leaf(v,i)')+'} '+
+    'fn pred(v:Int,i:Int)->Bool{return wrap(v,i)} return N().push(0).'+op+'(pred)';
+  assert.equal(parse(deep(29)).root.height,64);
+  assert.equal(run(deep(29)),false);
+  rejects('Limit',() => parse(deep(30)));
   for (const [decl,code] of [
     ['', 'Unknown'],
     ['fn pred(x:Int)->Bool{return true} ', 'Type'],
@@ -66,10 +75,18 @@ const storage = ints+'fn append(a:N,i:Int)->N{return a.push(i)} '+
   'fn pred(v:Int,i:Int)->Bool{return eq(repeat(64,N(),append).size(),v)} return N().push(64).push(64).';
 assert.equal(run(storage+'any(pred)'),true);
 rejects('Storage',() => run(storage+'all(pred)'));
+const mismatch = storage.replaceAll('push(64)','push(63)');
+assert.equal(run(mismatch+'all(pred)'),false);
+rejects('Storage',() => run(mismatch+'any(pred)'));
+// One receiver costs 2080 slots. A second evaluation would exceed 4096.
+assert.equal(run(full+'any(same)'),true);
 const text = 'program strings collection N(Int,2) fn yes(s:String)->Bool{return true} '+
   'fn pred(v:Int,i:Int)->Bool{return yes("'+'x'.repeat(2049)+'")} return N().push(1).push(2).';
 assert.equal(run(text+'any(pred)'),true);
 rejects('StringLimit',() => run(text+'all(pred)'));
+const negative = text.replace('return true','return false');
+assert.equal(run(negative+'all(pred)'),false);
+rejects('StringLimit',() => run(negative+'any(pred)'));
 
 const lib = (name,value) => 'module '+name+' collection N(Int,1) '+
   'fn pred(v:Int,i:Int)->Bool{return eq(v,'+value+')} export fn '+name+'()->Bool{return N().push(1).any(pred)}';
