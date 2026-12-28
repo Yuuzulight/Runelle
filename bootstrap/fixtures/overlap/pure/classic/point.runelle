@@ -1,0 +1,1 @@
+program struct Point(x:Int) fn twice(p:Point)->Int { return add(p.x,p.x) } return twice(Point(21))

@@ -1,0 +1,1 @@
+program fn id(x:Int)->Int{return lt(x,0)} return id(42)

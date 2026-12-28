@@ -1,0 +1,1 @@
+system art id(x:Int)->Int{return x} return x
