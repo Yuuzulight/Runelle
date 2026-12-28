@@ -25,6 +25,9 @@ assert.equal(run(program('first<Int>(9,4)')),4);
 assert.equal(run(program('first<Int>(4,9)')),4);
 const reversed = base.replace('before(a,b)','before(b,a)');
 assert.equal(run('program '+reversed+'return first<Int>(4,9)'),9);
+const swapped = base.replace('{a}else{b}','{b}else{a}');
+for (const args of ['4,9','9,4'])
+  assert.equal(run('program '+swapped+'return first<Int>('+args+')'),9);
 const checked = parse(program('add(first<Int>(1,2),first<Int>(3,4))'));
 assert.equal(checked.root.args[0].fn,checked.root.args[1].fn);
 assert.equal(checked.root.args[0].fn.body.args[0].fn,checked.functions.get('lower'));
@@ -40,6 +43,9 @@ rejects('GenericSignature',trait+choose.replace('b:T','b:Bool')+'return 0');
 rejects('UnknownImplementation',trait+bind+'return 0');
 rejects('DuplicateImplementation',base+bind+'return 0');
 rejects('MissingImplementation',trait+choose+'return first<Int>(1,2)');
+const use = 'fn use()->Int{return first<Int>(1,2)} ';
+rejects('MissingImplementation',trait+less+choose+use+bind+'return use()');
+assert.equal(run('program '+trait+less+choose+bind+use+'return use()'),1);
 rejects('MissingImplementation',base+'return if true { true } else { first<Bool>(true,false) }');
 rejects('Type',base+'return first<Int>(1,false)');
 rejects('MissingImplementation','struct A(x:Int) struct B(x:Int) '+trait+
@@ -70,11 +76,28 @@ const full = 'struct S(x:Int) '+less+'fn flag(a:Bool,b:Bool)->Bool{return a} '+
 assert.equal(run('program '+full+'return 1'),1);
 rejects('TraitLimit',full+trait+'return 0');
 rejects('ImplementationLimit',full+'impl R0 for S=cmp; return 0');
+rejects('DuplicateImplementation',full+'impl R0 for Int=lower; return 0');
 const many = n => Array.from({length:n},(_,i) => choose.replace('first','pick'+i)+
   'fn call'+i+'()->Int{return pick'+i+'<Int>(1,2)} ').join('');
 const saturated = trait+less+bind+'fn flag(a:Bool,b:Bool)->Bool{return a} impl Order for Bool=flag; '+many(16);
 assert.equal(run('program '+saturated+'return pick0<Int>(2,1)'),1);
 rejects('InstantiationLimit',saturated+'return pick0<Bool>(true,false)');
+rejects('MissingImplementation',trait+less+bind+many(16)+'return pick0<Bool>(true,false)');
+// Fifteen constrained instances and one identity fill the same table.
+const mixed = trait+less+bind+many(15)+'fn id<T>(x:T)->T{return x} '+
+  'fn last()->Int{return id<Int>(5)} ';
+assert.equal(run('program '+mixed+'return id<Int>(last())'),5);
+rejects('InstantiationLimit',mixed+'return id<Bool>(true)');
+
+// Predicate leaf height 32. Wrapper call, negations, method call, if and
+// selector call give 32 + 1 + n + 3. Both source bodies fit depth 32.
+const negate = (n,expr) => 'not('.repeat(n)+expr+')'.repeat(n);
+const deep = n => trait+'fn leaf(a:Int,b:Int)->Bool{return '+negate(30,'lt(a,b)')+'} '+
+  'fn lower(a:Int,b:Int)->Bool{return '+negate(n,'leaf(a,b)')+'} '+
+  bind+choose+'return first<Int>(2,3)';
+assert.equal(parse('program '+deep(28)).root.height,64);
+assert.equal(run('program '+deep(28)),2);
+rejects('Limit',deep(29));
 
 // 13 fixed visits including the comparison call, its two arguments and lt body.
 const fuel = n => 'program '+base+'fn step(x:Int,i:Int)->Int{return x} '+
@@ -85,10 +108,17 @@ assert.throws(() => run(program('first<Int>(div(1,0),add(2147483647,1))')),
   e => e.detail?.code === 'Division');
 assert.throws(() => run(program('first<Int>(1,0)').replace('lt(a,b)','lt(div(a,b),0)')),
   e => e.detail?.code === 'Division');
-for (const source of [read('earliest'),'program '+trait+'return 0']) {
+const faulting = arg => program('first<Int>(1,'+arg+')').replace('lt(a,b)','lt(div(a,0),b)');
+assert.throws(() => run(faulting('add(2147483647,1)')),e => e.detail?.code === 'Overflow');
+assert.throws(() => run(faulting('2')),e => e.detail?.code === 'Division');
+const combined = 'program input Bytes strings const n:Int=1; collection C(Int,2) '+base+'return n';
+for (const source of [read('earliest'),'program '+trait+'return 0',combined]) {
   for (const target of [verify,s => replay(s,[]),emitPure])
     assert.throws(() => target(source), e => e.detail?.code === 'UnsupportedTraits');
   for (const target of [emitRust,compileWasm])
     assert.throws(() => target(source), e => e.detail?.code === 'Syntax');
 }
+for (const source of [libs[0],'program import small.small '+trait+'return 0'])
+  for (const target of [verify,s => replay(s,[]),emitPure])
+    assert.throws(() => target(source),e => e.detail?.code === 'UnsupportedModules');
 console.log('Trait selector checks passed');
