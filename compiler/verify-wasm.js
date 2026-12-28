@@ -1,0 +1,95 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { compileWasm } = require('./wasm');
+const { modes } = require('./read-cases');
+
+const operations = ['', 'snapshot', 'read', 'compare', 'cue'];
+const faults = ['', 'Denied', 'Limit', 'Deadline', 'Cancelled', 'Missing', 'Protocol', 'Engine', 'Unavailable'];
+
+// Synchronous, synthetic imports. Only the generated module chooses operations,
+// owns the storage, checks grants and joins pending children.
+function verifyWasm(source, paired, native, reversed) {
+  const order = reversed ? ['read', 'snapshot'] : ['snapshot', 'read'];
+  const bytes = compileWasm(source);
+  assert.deepEqual(compileWasm(source), bytes);
+  const module = new WebAssembly.Module(bytes);
+  assert.deepEqual(WebAssembly.Module.imports(module).map(i => [i.module, i.name, i.kind].join('.')).sort(),
+    ['aborted', 'clock_ms', 'deliver', 'dispatch', 'grant', 'stop'].map(n => 'runelle.' + n + '.function'));
+  let mode, calls, cancels, polls, delivered, ranges, drained;
+  function view(ptr, len) { return Buffer.from(memory.buffer, ptr, len); }
+  const { exports: { execute, memory } } = new WebAssembly.Instance(module, { runelle: {
+    clock_ms: () => mode === 'expired' && polls ? 8001n : 0n,
+    aborted: () => Number(mode.startsWith('late') && polls > 0),
+    grant: kind => Number(!!operations[kind] && mode !== 'deny' && !(mode === 'unknown' && kind === 1) && !(mode === 'revoke' && polls)),
+    attest: () => Number(mode !== 'unknown'),
+    stop() { cancels++; },
+    deliver(ptr, len) { delivered.push(view(ptr, len).toString()); },
+    dispatch(kind, first, p, pl, n, nl, max, dst, cap, deadline) {
+      polls++;
+      assert.equal(deadline, 8000n);
+      const op = operations[kind];
+      assert.ok(op);
+      if (first) calls.push(op);
+      const out = view(dst, cap);
+      ranges.push(out);
+      if (modes.includes(mode)) {
+        if (!mode.startsWith(op)) {
+          if (!cancels) { out[0] = 42; return -1n; }
+          assert.equal(first, 0);
+          assert.equal(out[0], 42);
+          drained++;
+          return -3n;
+        }
+        if (first && mode.endsWith('-later')) return -1n;
+        out[0] = 255;
+        return mode.includes('invalid') ? 1n : BigInt(cap + 1);
+      }
+      if (paired && ['ok', 'sibling'].includes(mode)) {
+        if (op === 'snapshot') {
+          if (first) return -1n;
+          assert.deepEqual(calls, order);
+          assert.equal(cancels, Number(mode === 'sibling'));
+        }
+        if (op === 'read' && mode === 'sibling') return -2n;
+      }
+      if (mode.startsWith('late')) {
+        if (first) { out[0] = 42; return -1n; }
+        assert.equal(cancels, 1);
+        assert.equal(out[0], 42);
+        if (polls === 2) return -1n;
+      }
+      if (['late-error', 'expired', 'revoke', 'engine'].includes(mode)) return -3n;
+      if (mode === 'invalid') { out[0] = 255; return 1n; }
+      if (mode === 'overflow') return BigInt(cap + 1);
+      if (op === 'compare') {
+        assert.deepEqual([view(p, pl).toString(), view(n, nl).toString(), max], ['page', 'note', 128]);
+      }
+      const text = ['', 'page', 'note', 'answer', ''][kind];
+      const tokens = op === 'compare' ? (mode === 'tokens' ? 129n : 1n) : 0n;
+      return (tokens << 32n) | BigInt(out.write(text));
+    },
+  } });
+  assert.equal(memory.buffer.byteLength, 5242880);
+  assert.throws(() => memory.grow(1), RangeError);
+  for (const line of native.trim().split(/\r?\n/)) {
+    mode = line.split(':')[0];
+    calls = [];
+    delivered = [];
+    ranges = [];
+    cancels = polls = drained = 0;
+    const code = execute(mode === 'small' ? 15 : 64, mode === 'calls' ? 3 : 4,
+      mode === 'budget' ? 127 : 128, 8000);
+    assert.equal(delivered.length, code ? 0 : 1);
+    if (modes.includes(mode)) {
+      const both = mode.endsWith('-later') || mode.startsWith(order[1]);
+      assert.deepEqual([cancels, drained], [Number(both), Number(both)]);
+    }
+    assert.equal([mode, calls.join(','), code ? faults[code] : delivered[0]].join(':'), line);
+    assert.ok(ranges.every(bytes => bytes.every(byte => byte === 0)), mode + ' cleanup');
+  }
+  console.log('Wasm SHA-256', createHash('sha256').update(bytes).digest('hex'));
+}
+
+module.exports = { verifyWasm };

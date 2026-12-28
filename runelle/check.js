@@ -122,15 +122,14 @@ function check(source) {
     requireRule(value && (!kind || value.op === kind), 'Type');
     return value.slot ?? id;
   }
-  while (peek() !== 'return') {
+  function statement(parallel = false) {
     const at = here();
     if (peek() === 'drop') {
       take('drop');
       const binding = peek();
       const id = use();
       values.get(binding).drop = at;
-      steps.push({ op: 'drop', id, at });
-      continue;
+      return { op: 'drop', id, at };
     }
     let id;
     if (peek() === 'let') {
@@ -140,6 +139,7 @@ function check(source) {
       take('=');
     }
     if (id && functions.has(peek())) {
+      requireRule(!parallel, 'Conflict');
       name();
       take('(');
       take('move');
@@ -149,7 +149,7 @@ function check(source) {
       const previous = values.get(binding);
       previous.drop = at;
       values.set(id, { op: previous.op, slot });
-      continue;
+      return;
     }
     take('await');
     const op = grants.get(name());
@@ -174,8 +174,25 @@ function check(source) {
     }
     take(')');
     take('?');
-    steps.push({ op, id, args, max, at });
     requireRule(++count <= calls && total <= tokensMax, 'Limit');
+    return { op, id, args, max, at };
+  }
+  while (peek() !== 'return') {
+    if (peek() !== 'parallel') {
+      const step = statement();
+      if (step) steps.push(step);
+      continue;
+    }
+    const at = here();
+    take('parallel');
+    take('{');
+    const children = [statement(true), statement(true)];
+    take('}');
+    const kinds = new Set(children.map(child => child.op));
+    requireRule(kinds.has('snapshot') && kinds.has('read'), 'Conflict');
+    const max = children[0].max + children[1].max;
+    requireRule(max <= live, 'Limit');
+    steps.push({ op: 'parallel', children, max, at });
   }
   take('return');
   take('Ok');

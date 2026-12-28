@@ -66,3 +66,52 @@ the original slot and operation type, so there is no new opcode, allocation
 of text, call charge or runtime recursion. Only unary identity bodies are
 accepted. Captures, effects, composition inside bodies and other types are
 unsupported. All other phase 3 work remains open.
+
+## Phase 2 preview
+
+The standalone checker now accepts a parallel block containing exactly
+one snapshot and one read in either order. Both reservations must fit
+before dispatch. A plain invalid result prevents the next dispatch.
+A promise counts as pending even when already fulfilled. The first
+observed fault stops the scope. Outstanding reads retain their reservations
+and the runner lease until both settle. Typed moves outside the block
+still lower to existing slots.
+
+With installed Node 22.23.4, rustc 1.99.0, the native MSVC toolchain and
+wasm32-unknown-unknown, run from the root on Windows:
+
+    powershell -NoProfile -File compiler/verify.ps1
+    node cli.js check compiler/parallel.runelle
+    node compiler/aot.js compiler/compare.runelle
+
+The last command prints Rust. The CLI demo host only grants read. The
+verifier supplies synthetic hosts, uses temporary build directories and
+runs stages serially with strict rejection handling, one codegen unit and
+offline toolchain settings. Each stage requires at least 4 GiB free RAM
+and at most 80 percent sampled CPU load. No dependencies are installed.
+
+Local evidence covers 18 Node tests and 60 three-way comparisons of
+operation order and fault code or delivered text. The four programs are
+serial (14), paired (23), reversed paired (9) and serial with reuse after
+compaction (14). Each rebuild compares Rust library and Wasm bytes twice
+on the same toolchain. This does not establish cross-toolchain or native
+executable reproducibility. The examples exercise typed moves before
+drop and return. The verifier checks arena cleanup and fixed 5 MiB Wasm
+memory. The generated no_std job forbids unsafe code and uses a caller
+arena and 16 fixed slots. The mock, JS runtime and host may allocate.
+The separate Wasm bridge uses unsafe foreign calls in the runelle namespace.
+Hosts must enforce target consent and legacy snapshot attestation when
+requested, respect borrowed buffers, avoid reentry and acknowledge stops.
+
+Parity assumes matching readiness and authority observations. Rust polls
+synchronously through drain. JavaScript can deliver a fault before drain.
+A pending host that never cooperates can block native or Wasm execution.
+The invalid-result fixtures use wrong JS types versus malformed UTF-8.
+Oversized static jobs can fail during emission instead of execution.
+Real adapters, arbitrary schedules, trap recovery and stable ABI guarantees
+remain unverified.
+
+Ported from Yuuzulight's committed Runelle files at
+6c75eb82144767e7efac40b88473a0d01ee718df under node-bot/runelle and
+node-bot/test/runelle-lifecycle.test.js. The imported files carried no
+license or copyright headers. No application adapters or history included.

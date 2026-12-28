@@ -1,0 +1,215 @@
+use job::{Fault, Host, Limits, Op, Request, Written};
+use std::task::Poll;
+
+#[derive(Default)]
+struct Mock {
+    mode: &'static str,
+    calls: Vec<&'static str>,
+    polls: usize,
+    cancels: usize,
+    drained: usize,
+}
+
+impl Host for Mock {
+    fn now_ms(&self) -> u64 {
+        if self.mode == "expired" && self.polls > 0 {
+            8001
+        } else {
+            0
+        }
+    }
+    fn cancelled(&self) -> bool {
+        self.mode.starts_with("late") && self.polls > 0
+    }
+    fn permits(&self, op: Op) -> bool {
+        !(self.mode == "unknown" && op == Op::Snapshot) && self.mode != "deny" && !(self.mode == "revoke" && self.polls > 0)
+    }
+    fn legacy_attested(&self) -> bool {
+        self.mode != "unknown"
+    }
+    fn cancel(&mut self) {
+        self.cancels += 1;
+    }
+    fn poll(
+        &mut self,
+        first: bool,
+        request: Request<'_>,
+        out: &mut [u8],
+        _: u64,
+    ) -> Poll<Result<Written, Fault>> {
+        self.polls += 1;
+        let (name, text, tokens) = match request {
+            Request::Snapshot => ("snapshot", "page", 0),
+            Request::Read => ("read", "note", 0),
+            Request::Compare {
+                page,
+                note,
+                max_tokens,
+            } => {
+                assert_eq!((page, note, max_tokens), ("page", "note", 128));
+                (
+                    "compare",
+                    "answer",
+                    if self.mode == "tokens" { 129 } else { 1 },
+                )
+            }
+            Request::CueCompletion => ("cue", "", 0),
+        };
+        if first {
+            self.calls.push(name);
+        }
+        if self.mode.ends_with("-now") || self.mode.ends_with("-later") {
+            if !self.mode.starts_with(name) {
+                if self.cancels == 0 {
+                    out[0] = 42;
+                    return Poll::Pending;
+                }
+                assert!(!first);
+                assert_eq!(out[0], 42);
+                self.drained += 1;
+                return Poll::Ready(Err(Fault::Engine));
+            }
+            if first && self.mode.ends_with("-later") {
+                return Poll::Pending;
+            }
+            out[0] = 255;
+            let bytes = if self.mode.contains("invalid") {
+                1
+            } else {
+                out.len() + 1
+            };
+            return Poll::Ready(Ok(Written { bytes, tokens: 0 }));
+        }
+        if cfg!(paired) && matches!(self.mode, "ok" | "sibling") {
+            if name == "snapshot" {
+                if first {
+                    return Poll::Pending;
+                }
+                assert_eq!(self.calls, order());
+                assert_eq!(self.cancels, usize::from(self.mode == "sibling"));
+            }
+            if name == "read" && self.mode == "sibling" {
+                return Poll::Ready(Err(Fault::Missing));
+            }
+        }
+        if self.mode.starts_with("late") {
+            if first {
+                out[0] = 42;
+                return Poll::Pending;
+            }
+            assert_eq!((out[0], self.cancels), (42, 1));
+            if self.polls == 2 {
+                return Poll::Pending;
+            }
+        }
+        if matches!(self.mode, "late-error" | "expired" | "revoke" | "engine") {
+            return Poll::Ready(Err(Fault::Engine));
+        }
+        if self.mode == "invalid" {
+            out[0] = 255;
+            return Poll::Ready(Ok(Written {
+                bytes: 1,
+                tokens: 0,
+            }));
+        }
+        if self.mode == "overflow" {
+            return Poll::Ready(Ok(Written {
+                bytes: out.len() + 1,
+                tokens: 0,
+            }));
+        }
+        out[..text.len()].copy_from_slice(text.as_bytes());
+        Poll::Ready(Ok(Written {
+            bytes: text.len(),
+            tokens,
+        }))
+    }
+}
+
+fn order() -> [&'static str; 2] {
+    if cfg!(reversed) {
+        ["read", "snapshot"]
+    } else {
+        ["snapshot", "read"]
+    }
+}
+
+fn main() {
+    let mut arena = [0u8; 64];
+    for mode in [
+        "deny",
+        "unknown",
+        "small",
+        "calls",
+        "budget",
+        "revoke",
+        "expired",
+        "engine",
+        "invalid",
+        "overflow",
+        "tokens",
+        "late-ok",
+        "late-error",
+        "sibling",
+        "snapshot-invalid-now",
+        "snapshot-invalid-later",
+        "snapshot-overflow-now",
+        "snapshot-overflow-later",
+        "read-invalid-now",
+        "read-invalid-later",
+        "read-overflow-now",
+        "read-overflow-later",
+        "ok",
+    ] {
+        let matrix = mode.ends_with("-now") || mode.ends_with("-later");
+        if (!cfg!(paired) && (matrix || mode == "sibling"))
+            || (cfg!(reversed) && !matrix && mode != "ok")
+        {
+            continue;
+        }
+        let mut host = Mock {
+            mode,
+            ..Mock::default()
+        };
+        let limits = Limits {
+            live: 64,
+            elapsed_ms: 8000,
+            calls: if mode == "calls" { 3 } else { 4 },
+            tokens: if mode == "budget" { 127 } else { 128 },
+        };
+        let size = if mode == "small" { 15 } else { 64 };
+        let value =
+            job::run(&mut host, limits, &mut arena[..size]).map(|lease| lease.text().to_owned());
+        assert!(arena.iter().all(|&b| b == 0));
+        if matrix {
+            let both = mode.ends_with("-later") || mode.starts_with(order()[1]);
+            assert_eq!(host.calls, &order()[..if both { 2 } else { 1 }]);
+            assert_eq!((host.cancels, host.drained), (both as usize, both as usize));
+        }
+        match mode {
+            "deny" | "unknown" | "small" | "calls" | "budget" => assert!(host.calls.is_empty()),
+            "late-ok" | "late-error" => {
+                assert_eq!((host.cancels, host.polls, host.calls.len()), (1, 3, 1))
+            }
+            _ => {}
+        }
+        let expected = match mode {
+            "deny" | "unknown" | "revoke" => Err(Fault::Denied),
+            "expired" => Err(Fault::Deadline),
+            "engine" => Err(Fault::Engine),
+            "sibling" => Err(Fault::Missing),
+            "invalid" => Err(Fault::Protocol),
+            bad if bad.contains("-invalid-") => Err(Fault::Protocol),
+            "late-ok" | "late-error" => Err(Fault::Cancelled),
+            "ok" => Ok("answer".to_owned()),
+            _ => Err(Fault::Limit),
+        };
+        assert_eq!(value, expected, "{mode}");
+        println!(
+            "{}:{}:{}",
+            mode,
+            host.calls.join(","),
+            value.unwrap_or_else(|e| format!("{e:?}"))
+        );
+    }
+}
