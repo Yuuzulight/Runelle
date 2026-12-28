@@ -10,14 +10,15 @@ function requireTrue(ok, code) {
 }
 
 // One trusted private local working directory. No path traversal or streams.
-function validate(names) {
-  requireTrue(names.length === 3, 'Usage: node host-io/cli.js PROGRAM INPUT NEW_OUTPUT');
+function validate(names, lowering = false) {
+  if (lowering) requireTrue(names.length === 2, 'Usage: node host-io/lower.js SOURCE NEW_OUTPUT');
+  else requireTrue(names.length === 3, 'Usage: node host-io/cli.js PROGRAM INPUT NEW_OUTPUT');
   for (const name of names) {
     requireTrue(/^[a-z0-9][a-z0-9_.-]{0,119}$/i.test(name) &&
       !name.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(name),
       'UnsafeName');
   }
-  requireTrue(new Set(names.map(n => n.toLowerCase())).size === 3, 'Alias');
+  requireTrue(new Set(names.map(n => n.toLowerCase())).size === names.length, 'Alias');
 }
 
 function regular(s) {
@@ -91,10 +92,18 @@ async function publish(name, bytes, signal, state) {
   }
 }
 
-async function compileFiles(names, signal = new AbortController().signal) {
+function compileFiles(names, signal) {
+  return transaction(execute, names, signal);
+}
+
+function lowerFiles(names, signal) {
+  return transaction(lower, names, signal);
+}
+
+async function transaction(action, names, signal = new AbortController().signal) {
   const state = { committed: false, cleanup: [] };
   try {
-    await execute(names, signal, state);
+    await action(names, signal, state);
   } catch (cause) {
     const message = cause?.name === 'AbortError' || (signal.aborted && cause === signal.reason)
       ? 'Cancelled' : cause?.detail?.code || cause?.code || cause?.message || 'Failure';
@@ -120,13 +129,31 @@ async function execute(names, signal, state) {
   await publish(output, bytes, signal, state);
 }
 
-module.exports = { compileFiles };
-if (require.main === module) {
+async function lower(names, signal, state) {
+  validate(names, true);
+  const [source, output] = names;
+  const raw = await read(source, MAX_BYTES, signal, state);
+  signal.throwIfAborted();
+  const result = require('../lowering/single').compile(raw.data);
+  if (result.fault < 0) {
+    const packed = -result.fault;
+    const stop = packed % 257;
+    const pair = Math.floor(packed / 257);
+    const start = pair % 257;
+    const code = Math.floor(pair / 257);
+    throw new Error(JSON.stringify({ fault: result.fault, code, start, stop }));
+  }
+  const bytes = Buffer.from(JSON.stringify({ records: result.records }) + '\n');
+  requireTrue(bytes.length <= 256, 'OutputLimit');
+  await publish(output, bytes, signal, state);
+}
+
+function main(action) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
-  compileFiles(process.argv.slice(2), controller.signal).catch(error => {
+  action(process.argv.slice(2), controller.signal).catch(error => {
     console.error(error.committed ? 'Committed' : 'NotCommitted', error.message);
     for (const item of error.cleanup) {
       console.error('Cleanup', item.operation, item.error.code || item.error.message,
@@ -138,3 +165,6 @@ if (require.main === module) {
     process.off('SIGTERM', cancel);
   });
 }
+
+module.exports = { compileFiles, lowerFiles, main };
+if (require.main === module) main(compileFiles);
