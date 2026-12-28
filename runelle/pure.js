@@ -250,8 +250,9 @@ function parseUnit({ tokens, line }, library, resolve) {
     const at = tokens[p++].line;
     const from = id();
     take('.');
+    const keyLine = tokens[p]?.line;
     const key = id();
-    expect(!functions.has(key), 'DuplicateImport');
+    if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
     functions.set(key, resolve(from,key,at));
   }
   while (['struct','enum','collection'].includes(peek())) declaration();

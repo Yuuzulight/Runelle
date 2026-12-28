@@ -31,11 +31,19 @@ reject('MissingExport','program import arithmetic.nope return 1',math);
 reject('Unknown','program import arithmetic.scale return twice(1)',math);
 reject('DuplicateModule',simple,lib,lib);
 reject('DuplicateImport','program import a.f import b.f return f()',lib,lib.replace('module a','module b'));
+const duplicate = 'program\nimport a.f\nimport b.\nf\nreturn f()';
+assert.throws(() => parse(duplicate,[lib,lib.replace('module a','module b')]),
+  e => e.detail?.code === 'DuplicateImport' && e.detail.line === 4);
+reject('Syntax','program import a.f as renamed return renamed()',lib);
 reject('Duplicate','program import a.f fn f()->Int{return 1} return 0',lib);
 reject('Duplicate',simple,lib+' export fn f()->Int{return 8}');
-reject('ModuleCycle',simple,'module a import a.f export fn f()->Int{return 1}');
-reject('ModuleCycle',simple,'module a import b.g export fn f()->Int{return g()}',
-  'module b import a.f export fn g()->Int{return f()}');
+const cycle = (from,line) => e => e.detail?.code === 'ModuleCycle' &&
+  e.detail.module === from && e.detail.reference === 'a.f' && e.detail.line === line;
+assert.throws(() => parse(simple,['module a\nimport a.f\nexport fn f()->Int{return 1}']),cycle('a',2));
+assert.throws(() => parse(simple,[
+  'module a\nimport b.g\nexport fn f()->Int{return g()}',
+  'module b\n\nimport a.f\nexport fn g()->Int{return f()}',
+]),cycle('b',3));
 reject('ModuleHeader',simple,'module ./a');
 reject('UnusedModule',simple,lib,math);
 reject('Type',main.replace('true','42'),score,math);
@@ -50,6 +58,15 @@ assert.equal(exec(start,...chain),1);
 const padded = chain.map(s => s.padEnd(2046));
 assert.equal(exec(start.padEnd(32),...padded),1);
 reject('ModuleLimit',start.padEnd(33),...padded);
+// Heights: leaf body 32, imported call 33, wrapper body 63, entry call 64.
+const wrap = (n,expr) => 'not('.repeat(n) + expr + ')'.repeat(n);
+const deep = [
+  'module leaf export fn bit()->Bool{return ' + wrap(31,'true') + '}',
+  'module a import leaf.bit export fn f()->Bool{return ' + wrap(30,'bit()') + '}',
+];
+assert.equal(parse(simple,deep).root.height,64);
+assert.equal(exec(simple,...deep),false);
+reject('Limit','program import a.f return not(f())',...deep);
 const work = n => 'module a fn step(x:Int,i:Int)->Int{return x} export fn f()->Int{return repeat('+n+',7,step)}';
 assert.equal(exec(simple,work(9996)),7);
 reject('Limit',simple,work(9997));
