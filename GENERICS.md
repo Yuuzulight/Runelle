@@ -48,8 +48,14 @@ parameter in addition to the if node. Existing if expressions remain lazy.
   parameters, incorrect type argument counts and unsupported signatures.
   GenericBody or Syntax rejects unsupported bodies, including recursion.
 - GenericArgument requires an explicit call type. NotGeneric rejects type
-  arguments on ordinary functions and operators. Type rejects mismatched
-  values and unknown concrete types. Duplicate rejects name collisions.
+  arguments on ordinary functions and scalar operators such as `add<Int>`.
+  With `program input Bytes`, the built-in `byte` expects an opening
+  parenthesis immediately after its name, so `byte<Int>(input(),0)` raises
+  Syntax. Without that header, an ordinary function named `byte` follows
+  the ordinary call rule and `byte<Int>(1)` raises NotGeneric.
+- Type rejects mismatched values, extra value arguments and unknown concrete
+  types. Built-in Bytes and String require their respective headers.
+  Duplicate rejects name collisions.
 - GenericLimit and InstantiationLimit bound declarations and concrete pairs.
 - GenericExport and GenericCallback reject direct exports and direct use
   as repeat or fold steps. Use a typed ordinary wrapper where appropriate.
