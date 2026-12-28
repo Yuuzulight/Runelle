@@ -54,7 +54,7 @@ async function main([mode, file, ...extra]) {
     if (/^[ \t\r\n]*(?:module|domain)\b/.test(source)) throw new Error('UnsupportedModules');
     if (!/^[ \t\r\n]*(?:program|system)\b/.test(source)) throw new Error('UnsupportedJob');
     const report = mode === 'verify' ? require('./runelle/verify').verify(source)
-      : require('./runelle/replay').replayReport(source, JSON.parse(read(extra[0],262144).replace(/^\uFEFF/, '')));
+      : require('./runelle/replay').replayJson(source, read(extra[0],262144));
     console.log(JSON.stringify(report));
     if (report.some(item => item.status !== 'proved')) process.exitCode = 1;
     return;

@@ -130,8 +130,72 @@ function replayReport(source, evidence) {
   });
 }
 
+function parseEvidence(text) {
+  valid(typeof text === 'string');
+  const clean = text.replace(/^\uFEFF/, '');
+  const value = JSON.parse(clean);
+  // Reject duplicate object keys (including Unicode-escaped equivalents).
+  const stack = [];
+  let i = 0;
+  const readString = () => {
+    const start = i++;
+    while (i < clean.length) {
+      const ch = clean[i++];
+      if (ch === '\\') i++;
+      else if (ch === '"') return JSON.parse(clean.slice(start, i));
+    }
+    throw new Error('InvalidCertificate');
+  };
+  while (i < clean.length) {
+    const ch = clean[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { i++; continue; }
+    if (ch === '{') {
+      i++;
+      stack.push({ type: 'object', keys: new Set(), expectKey: true });
+    } else if (ch === '}') {
+      i++;
+      stack.pop();
+      const top = stack[stack.length - 1];
+      if (top?.type === 'object') top.expectKey = false;
+    } else if (ch === '[') {
+      i++;
+      stack.push({ type: 'array' });
+    } else if (ch === ']') {
+      i++;
+      stack.pop();
+      const top = stack[stack.length - 1];
+      if (top?.type === 'object') top.expectKey = false;
+    } else if (ch === ',') {
+      i++;
+      const top = stack[stack.length - 1];
+      if (top?.type === 'object') top.expectKey = true;
+    } else if (ch === ':') {
+      i++;
+      const top = stack[stack.length - 1];
+      if (top?.type === 'object') top.expectKey = false;
+    } else if (ch === '"') {
+      const top = stack[stack.length - 1];
+      if (top?.type === 'object' && top.expectKey) {
+        const key = readString();
+        valid(!top.keys.has(key));
+        top.keys.add(key);
+        top.expectKey = false;
+      } else {
+        readString();
+      }
+    } else {
+      i++;
+    }
+  }
+  return value;
+}
+
+function replayJson(source, text) {
+  return replayReport(source, parseEvidence(text));
+}
+
 function replay(source, evidence) {
   return replayReport(source, evidence).map(item => item.status);
 }
 
-module.exports = { replayReport, annotated, obligations, domain, split, leaf, witness, replay };
+module.exports = { replayReport, replayJson, parseEvidence, annotated, obligations, domain, split, leaf, witness, replay };
