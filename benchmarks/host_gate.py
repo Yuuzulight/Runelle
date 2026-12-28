@@ -75,17 +75,33 @@ def sample():
             mem.total, mem.available, mem.load, names)
 
 
+class Rejected(RuntimeError):
+    """Only fixed labels and numeric counters may cross the helper boundary."""
+
+
 def validate(first, last, now):
-    if not 900_000_000 <= last[0] - first[0] <= 1_500_000_000 or not 0 <= now-last[0] <= 250_000_000:
-        raise RuntimeError('stale host sample')
+    span, age = last[0] - first[0], now - last[0]
+    idle, kernel, user = [b-a for a, b in zip(first[1], last[1], strict=True)]
+    total_ticks = kernel + user
+    valid = min(idle, kernel, user) >= 0 and idle <= kernel and total_ticks > 0
+
+    def reject(reason):
+        cpu = f'{100 * (total_ticks - idle) / total_ticks:.6f}' if valid else 'na'
+        raise Rejected(f'reason={reason} counters_valid={int(valid)} '
+                       f'idle_delta={idle} kernel_delta={kernel} user_delta={user} '
+                       f'span_ns={span} age_ns={age} cpu_pct={cpu} limit_pct=25')
+
+    if not 900_000_000 <= span <= 1_500_000_000 or not 0 <= age <= 250_000_000:
+        reject('stale_sample')
     for _, _, total, available, load, names in (first, last):
         if not 2 * 1024**3 <= available <= total or not 0 <= load < 90 or available * 10 < total:
-            raise RuntimeError('insufficient host RAM')
+            reject('ram')
         if not names or names & BUILDERS:
-            raise RuntimeError('unknown or competing host processes')
-    idle, kernel, user = [b-a for a, b in zip(first[1], last[1], strict=True)]
-    if min(idle, kernel, user) < 0 or idle > kernel or 4 * idle <= 3 * (kernel + user):
-        raise RuntimeError('host CPU unavailable or >=25%')
+            reject('contention_or_unknown')
+    if not valid:
+        reject('invalid_counters')
+    if 4 * idle <= 3 * total_ticks:
+        reject('cpu_threshold')
 
 
 def guard():
@@ -94,15 +110,24 @@ def guard():
     validate(before, sample(), time.monotonic_ns())
 
 
+def serve():
+    print('locked', flush=True)
+    for slot, line in enumerate(sys.stdin, 1):
+        if line.strip() != 'check':
+            raise RuntimeError('unexpected request')
+        try:
+            guard()
+        except Rejected as error:
+            # Avoid a traceback containing the entire encoded -c script.
+            print(f'host_gate slot={slot} exit=1 {error}'[:319], file=sys.stderr, flush=True)
+            raise SystemExit(1) from None
+        print('clear', flush=True)
+
+
 if __name__ == '__main__':
     with exclusive():
         if sys.argv[1:] == ['serve']:
-            print('locked', flush=True)
-            for line in sys.stdin:
-                if line.strip() != 'check':
-                    raise RuntimeError('unexpected request')
-                guard()
-                print('clear', flush=True)
+            serve()
         elif not sys.argv[1:]:
             guard()
             print('clear')

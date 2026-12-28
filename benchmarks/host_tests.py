@@ -3,12 +3,44 @@ import subprocess
 import sys
 import unittest
 import uuid
+import io
+from unittest.mock import patch
 from pathlib import Path
 
-from host_gate import exclusive, guard, validate
+from host_gate import exclusive, guard, validate, serve
 
 
 class HostTests(unittest.TestCase):
+    def test_rejected_slot(self):
+        first = (0, [0, 0, 0], 16 << 30, 4 << 30, 75, {'private-name'})
+        good = (10**9, [76, 90, 10], *first[2:])
+        for counters, age, reason, cpu in [
+            ([75, 90, 10], 42, 'cpu_threshold', '25.000000'),
+            ([60, 90, 10], 42, 'cpu_threshold', '40.000000'),
+            ([-1, 90, 10], 42, 'invalid_counters', 'na'),
+            ([91, 90, 10], 42, 'invalid_counters', 'na'),
+            ([0, 0, 0], 42, 'invalid_counters', 'na'),
+            ([76, 90, 10], 250000001, 'stale_sample', '24.000000'),
+        ]:
+            bad = (10**9, counters, *first[2:])
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(reason=reason, counters=counters), \
+                 patch('sys.stdin', io.StringIO('check\ncheck\ncheck\n')), \
+                 patch('sys.stdout', out), patch('sys.stderr', err), \
+                 patch('host_gate.sample', side_effect=[first, good, first, bad]), \
+                 patch('host_gate.time.sleep'), \
+                 patch('host_gate.time.monotonic_ns', side_effect=[10**9, 10**9 + age]), \
+                 self.assertRaises(SystemExit) as stopped:
+                serve()
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertEqual(out.getvalue(), 'locked\nclear\n')
+            line = err.getvalue()
+            self.assertLessEqual(len(line), 320)
+            self.assertEqual(line, f'host_gate slot=2 exit=1 reason={reason} '
+                             f'counters_valid={int(cpu != "na")} idle_delta={counters[0]} '
+                             f'kernel_delta={counters[1]} user_delta={counters[2]} '
+                             f'span_ns=1000000000 age_ns={age} cpu_pct={cpu} limit_pct=25\n')
+
     def test_admission(self):
         gib = 1024**3
         first = (0, [0, 0, 0], 16*gib, 4*gib, 75, {'system'})

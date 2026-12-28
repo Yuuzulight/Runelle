@@ -30,6 +30,13 @@ and [private engineering](blood/) for separate Linux native smoke evidence.
 
 ## Linux correctness safeguards
 
+On sample rejection the Windows helper writes one bounded stderr line
+with the one-based slot, exit status, reason, counter validity, raw
+GetSystemTimes deltas (100 ns units), span and age in ns. Invalid counters
+report cpu_pct=na. The displayed percentage is rounded. Admission uses
+the exact integer comparison and rejects equality at 25%. No process
+names, paths or workload data are included. A rejected slot stops the run.
+
 See [intersect/v1](workflows/) for the serial three-arm workflow.
 In fresh Linux scratch place the contents of benchmarks/ from the reviewed
 commit and overlay only cli.js, example.runelle and runelle/ from
