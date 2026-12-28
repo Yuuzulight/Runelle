@@ -38,3 +38,34 @@ for (const [mode,out] of [['inspect','OK'],['invoke','42'],['generate'],['build'
   if (out) assert.equal(result.stdout.trim(),out);
   else assert.match(result.stderr,/Usage/);
 }
+
+// Exercise the same binary CLI path for both sources and the original libraries.
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'runelle-system-'));
+const input = path.join(dir,'input.bin');
+function statistics(folder) {
+  const {status,stdout,stderr} = spawnSync(process.execPath,[
+    'cli.js','run-modules','examples/'+folder+'/digits.runelle','--input',input,
+    'stdlib/ascii.runelle','stdlib/bounds.runelle',
+  ],{encoding:'utf8'});
+  return {status,stdout,stderr};
+}
+try {
+  for (const [bytes,expected] of [
+    [Buffer.alloc(0),'bytes=0 digits=0 digitSum=0'],
+    [readFileSync('examples/statistics/sample.txt'),'bytes=10 digits=4 digitSum=12'],
+    [Buffer.from([255,49,0,57,128]),'bytes=5 digits=2 digitSum=10'],
+    [Buffer.alloc(256,57),'bytes=256 digits=256 digitSum=2304'],
+    [Buffer.alloc(257,57),null],
+  ]) {
+    fs.writeFileSync(input,bytes);
+    const classic = statistics('statistics');
+    assert.deepEqual(statistics('system'),classic);
+    assert.equal(classic.status,expected === null ? 1 : 0);
+    assert.equal(classic.stdout.trim(),expected ?? '');
+    assert.equal(classic.stderr.trim(),expected === null ? 'InputLimit' : '');
+  }
+} finally {
+  fs.rmSync(dir,{recursive:true,force:true});
+}
