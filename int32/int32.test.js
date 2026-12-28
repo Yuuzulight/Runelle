@@ -59,7 +59,15 @@ for (const [expr,body,rows,value] of [
   assert.deepEqual(got.ir,[[[],'Int',body]]);
   assert.deepEqual(got.ir,lower(text));
   verify(got.ir);
-  if (value === 'Overflow') fault(() => run(text),'Overflow');
+  const [name,,,args] = got.ir[0][2];
+  const [a,b] = args.map(node => BigInt(node[2]));
+  const exact = name === 'add' ? a+b : a-b;
+  assert.equal(exact < BigInt(min) || exact > BigInt(max) ? 'Overflow' : Number(exact),value);
+  if (value === 'Overflow') {
+    assert.equal(Buffer.byteLength(text),32);
+    assert.equal(exact,2147483648n);
+    fault(() => run(text),'Overflow');
+  }
   else assert.equal(run(text),value);
 }
 const nested = program('add(-1,sub(2,3))');
@@ -78,26 +86,37 @@ for (const [expr,code,a,b] of [
   assert.deepEqual(once(text),{fault:-((code*257+a)*257+b)},expr);
   if (code === 13) fault(() => parse(text),'Range');
 }
+// The larger interpreter can execute these. The bounded frontend must
+// stop before emitting any rows, even if the arithmetic would overflow.
+for (const [expr,size] of [
+  ['sub(0,-2147483648)',33],['sub(2147483647,-1)',33],
+  ['add(-2147483648,-1)',34],['sub(-2147483648,1)',33],
+]) {
+  const text = program(expr);
+  assert.equal(Buffer.byteLength(text),size);
+  assert.deepEqual(once(text),{fault:-((11*257+32)*257+size)});
+  fault(() => run(text),'Overflow');
+}
 for (const expr of ['1','add(1,2)','sub(1,sub(2,3))','add(add(1,2),3)','add(1,','sub(sub(sub'])
   assert.deepEqual(once(program(expr)),old.compile(Buffer.from(program(expr))));
 for (const row of [lit(min-1,15,26),lit(max+1,15,25),lit(min,15,25),lit(max,15,24)])
   assert.throws(() => adapt([row],26),/Invalid lowering/);
 assert.throws(() => old.adapt([lit(max,15,25)],25),/Invalid lowering/);
 const bytes = Buffer.from(program('add(2147483647,1)'));
-assert.ok(source.length <= 8192);
+assert.equal(source.length,7654);
 assert.equal(runResult(source.padEnd(8192),bytes,'Output').code.length,3);
 fault(() => runResult(source.padEnd(8193),bytes,'Output'),'Source');
-for (const expr of ['-2147483648','2147483648','add(2147483647,1)','add(-1,sub(2,3))']) {
+for (const [expr,last,first] of [
+  ['-2147483648',7264,7265],['2147483647',7454,7455],
+  ['-2147483649',7418,7419],['2147483648',7601,7602],
+  ['add(2147483647,1)',5405,5406],['add(1,2147483647)',5405,5406],
+  ['add(-1,sub(2,3))',3959,3960],
+]) {
+  assert.equal(first,last+1);
   const input = Buffer.from(program(expr));
   const charged = n => runResult(prefix+
     'fn keep(o:Output,i:Int)->Output{return o}return repeat('+n+',lower(tree()),keep)',
     input,'Output');
-  let last = 0, first = 10000;
-  while (first-last > 1) {
-    const mid = Math.floor((first+last)/2);
-    try { charged(mid); last = mid; }
-    catch (e) { if (e.detail?.code !== 'Limit') throw e; first = mid; }
-  }
   assert.deepEqual(charged(last),runResult(source,input,'Output'));
   fault(() => charged(first),'Limit');
   console.log('Last extra step and first Limit',expr,last,first);

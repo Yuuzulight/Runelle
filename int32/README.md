@@ -52,7 +52,7 @@ Interpreter quota exhaustion throws Limit and has no source span. The
 native harness should branch on fault before emission and compare signed
 results and Overflow independently.
 
-## Pending guarded verification
+## Guarded verification
 
 Each compile uses one Output producer with 10000 expression units and
 4096 collection slots. Decimal accumulation spends fuel per digit, including
@@ -60,15 +60,37 @@ leading zeroes. The linked compiler still has an 8192-character source cap.
 Result depth, traversal and JSON budgets remain 8, 512 and 4096 bytes
 respectively. PR 30 fuel figures do not apply to this entry.
 
-After clearance run the following separately under fresh offline guards.
+Run the following separately under fresh offline guards.
 
     node --permission --allow-fs-read=. lowering/lowering.test.js
     node --permission --allow-fs-read=. lowering/single.test.js
     node --permission --allow-fs-read=. nested/nested.test.js
     node --permission --allow-fs-read=. int32/int32.test.js
 
-Measure and pin the linked size and last successful and first failing
-identity repeat counts for MIN, range rejection, reachable overflow IR
-and a signed nested expression. The wrapper shares the compiler budget.
-The differential tests use the existing frontend only as an independent
-oracle. All expected results in this document await execution.
+All four focused suites passed. The linked compiler measured 7654
+characters, accepted padding to 8192 and rejected 8193 with Source.
+The identity repeat shares fuel with the compiler producer. These counts
+are extra iterations for the indicated fixtures, including wrapper cost.
+
+| Expression | Last pass | First Limit |
+| --- | ---: | ---: |
+| -2147483648 | 7264 | 7265 |
+| 2147483647 | 7454 | 7455 |
+| -2147483649 (range diagnostic) | 7418 | 7419 |
+| 2147483648 (range diagnostic) | 7601 | 7602 |
+| add(2147483647,1) | 5405 | 5406 |
+| add(1,2147483647) | 5405 | 5406 |
+| add(-1,sub(2,3)) | 3959 | 3960 |
+
+Both overflow inputs produced ordered, verified IR. Independent BigInt
+arithmetic on the emitted operands gave 2147483648 and the reference
+interpreter raised Overflow. The 33-byte subtraction and 34-byte negative
+addition fixtures returned diagnostic 11 without rows even though the
+larger reference interpreter raised Overflow. These checks cover the
+frontend and interpreter only.
+
+For a native follow-up, import compile from int32/bridge.js, pass raw bytes,
+stop on fault and pass the verified ir to the x64 object emitter. Preserve
+signed constants including MIN. Compare both reachable overflow orders,
+zero and MAX, and check zero emission attempts for out-of-range literals.
+Use exact bytes without a trailing newline for the 32-byte inputs.
