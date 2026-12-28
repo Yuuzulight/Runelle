@@ -1,0 +1,16 @@
+program
+fn mix(acc:Int,i:Int)->Int {
+  return if eq(sub(i,mul(div(i,2),2)),0) {
+    add(sub(acc,div(sub(0,add(i,7)),2)),mul(sub(i,200),3))
+  } else {
+    if lt(i,200) {
+      sub(add(acc,div(add(i,11),3)),sub(i,100))
+    } else {
+      add(sub(acc,div(add(i,5),3)),sub(i,150))
+    }
+  }
+}
+fn boundary(v:Int)->Int {
+  return add(v,add(div(sub(-2147483648,0),2),sub(add(2147483647,0),1073741823)))
+}
+return boundary(repeat(350,17,mix))

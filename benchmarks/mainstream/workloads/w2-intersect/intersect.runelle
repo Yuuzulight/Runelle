@@ -1,0 +1,15 @@
+job intersect(
+  page: Host.Read<Snapshot>,
+  note: Host.Read<Text>,
+  model: Host.Transform<Compare>,
+  view: Host.Notify<Completion>
+) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 8s, live = 1024B, calls = 4, tokens = 128 } {
+  let snapshot = await page.snapshot(max = 256B)?
+  let prior = await note.read(max = 256B)?
+  let answer = await model.compare(&snapshot, &prior, max = 128tok)?
+  drop snapshot
+  drop prior
+  await view.cue(Completion)?
+  return Ok(move answer)
+}

@@ -1,0 +1,4 @@
+results/
+.build/
+workloads/*/rust/target/
+workloads/*/rust/Cargo.lock

@@ -1,0 +1,107 @@
+[
+  {
+    "id": "basic_overlap",
+    "snapshot": "alpha,beta,gamma",
+    "note": "beta,gamma,delta",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "beta,gamma", "calls": 4, "cued": true }
+  },
+  {
+    "id": "disjoint_sets",
+    "snapshot": "alpha,beta",
+    "note": "gamma,delta",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "", "calls": 4, "cued": true }
+  },
+  {
+    "id": "identical_sets",
+    "snapshot": "a,b,c",
+    "note": "a,b,c",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "a,b,c", "calls": 4, "cued": true }
+  },
+  {
+    "id": "duplicates_and_order",
+    "snapshot": "c,a,b,a",
+    "note": "b,c,c,d",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "b,c", "calls": 4, "cued": true }
+  },
+  {
+    "id": "empty_snapshot",
+    "snapshot": "",
+    "note": "a,b",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "", "calls": 4, "cued": true }
+  },
+  {
+    "id": "empty_note",
+    "snapshot": "a,b",
+    "note": "",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "", "calls": 4, "cued": true }
+  },
+  {
+    "id": "whitespace_trimmed",
+    "snapshot": " red , blue , green ",
+    "note": "green, yellow, red",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "green,red", "calls": 4, "cued": true }
+  },
+  {
+    "id": "utf8_items",
+    "snapshot": "café,naïve,東京",
+    "note": "東京,café,osaka",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "café,東京", "calls": 4, "cued": true }
+  },
+  {
+    "id": "max_boundary_256b",
+    "snapshot": "k01,k02,k03,k04,k05,k06,k07,k08,k09,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19,k20,k21,k22,k23,k24,k25,k26,k27,k28,k29,k30,k31,k32,k33,k34,k35,k36,k37,k38,k39,k40,k41,k42,k43,k44,k45,k46,k47,k48,k49,k50,k51,k52,k53,k54,k55,k56,k57,k58,k59,k60,k61,k62,k63,k64x",
+    "note": "k64x,k32,k01,missing",
+    "mode": "ok",
+    "expected": { "status": "ok", "value": "k01,k32,k64x", "calls": 4, "cued": true }
+  },
+  {
+    "id": "missing_note",
+    "snapshot": "alpha,beta",
+    "note": null,
+    "mode": "ok",
+    "expected": { "status": "fault", "code": "Missing", "calls": 2, "cued": false }
+  },
+  {
+    "id": "snapshot_byte_limit",
+    "snapshot": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "note": "x",
+    "mode": "ok",
+    "expected": { "status": "fault", "code": "Limit", "calls": 1, "cued": false }
+  },
+  {
+    "id": "token_budget_exceeded",
+    "snapshot": "alpha,beta",
+    "note": "beta",
+    "mode": "tokens_over",
+    "expected": { "status": "fault", "code": "Limit", "calls": 3, "cued": false }
+  },
+  {
+    "id": "auth_denied_initial",
+    "snapshot": "alpha,beta",
+    "note": "beta",
+    "mode": "deny_initial",
+    "expected": { "status": "fault", "code": "Denied", "calls": 0, "cued": false }
+  },
+  {
+    "id": "auth_revoked_midflight",
+    "snapshot": "alpha,beta",
+    "note": "beta",
+    "mode": "revoke_midflight",
+    "expected": { "status": "fault", "code": "Denied", "calls": 1, "cued": false }
+  },
+  {
+    "id": "logical_clock_expired",
+    "snapshot": "alpha,beta",
+    "note": "beta",
+    "mode": "expire_logical",
+    "expected": { "status": "fault", "code": "Deadline", "calls": 1, "cued": false }
+  }
+]
