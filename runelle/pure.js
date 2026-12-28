@@ -13,6 +13,9 @@ function parse(source, sources = []) {
 function parseUnit({ tokens, line }, library, resolve) {
   const functions = new Map();
   const exposed = new Map();
+  const constants = new Map();
+  let initializing;
+  let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
   let hasInput = false;
@@ -50,7 +53,7 @@ function parseUnit({ tokens, line }, library, resolve) {
     const kind = tokens[p++].word;
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
-    expect(!data.has(name), 'Duplicate');
+    expect(!data.has(name) && !constants.has(name), 'Duplicate');
     if (kind === 'collection') {
       take('(');
       const element = type();
@@ -136,6 +139,22 @@ function parseUnit({ tokens, line }, library, resolve) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
     const word = peek();
+    if (initializing) {
+      if (constantNodes-- <= 0) throw new Fault('ConstantLimit',tokens[p]?.line ?? line);
+      // Admit only scalar syntax, even when a new runtime form is added.
+      if (!ops.has(word) && !constants.has(word) &&
+          !['true','false','if','-'].includes(word) && !/^\d+$/.test(word)) {
+        const effect = word === 'repeat' || (hasInput && bytes.has(word)) ||
+          tokens[p+1]?.word === '(';
+        throw new Fault(effect ? 'ConstantEffect' : 'Unknown',tokens[p]?.line ?? line);
+      }
+    }
+    if (constants.has(word)) {
+      const binding = constants.get(word);
+      if (initializing) initializing.dependencies.set(binding,tokens[p].line);
+      p++;
+      return binding.literal;
+    }
     if (word === 'true' || word === 'false') {
       p++;
       return { kind: 'const', type: 'Bool', value: Number(word === 'true'), height: 1 };
@@ -173,7 +192,7 @@ function parseUnit({ tokens, line }, library, resolve) {
         take('(');
         if (variant.type) {
           const key = id();
-          expect(!scope.has(key) && !data.has(key) && key !== 'match', 'Duplicate');
+          expect(!scope.has(key) && !data.has(key) && !constants.has(key) && key !== 'match', 'Duplicate');
           scope.set(key, { index: scope.size, type: variant.type });
         }
         take(')'); take('->');
@@ -238,6 +257,57 @@ function parseUnit({ tokens, line }, library, resolve) {
     return node(fn ? 'call' : word, fn?.body.type ?? (['lt','eq','not'].includes(word) ? 'Bool' : 'Int'), args, fn);
   }
 
+  // Headers establish types for forward references. Parse every initializer
+  // once, then fill its shared literal only after all dependencies are ready.
+  function constantDeclarations() {
+    while (peek() === 'const') {
+      const at = tokens[p++].line;
+      if (constants.size >= 32) throw new Fault('ConstantLimit',at);
+      const name = id();
+      expect(!['Int','Bool','match','result','const'].includes(name), 'Reserved');
+      expect(!constants.has(name) && !functions.has(name), 'Duplicate');
+      take(':');
+      expect(['Int','Bool'].includes(peek()), 'ConstantType');
+      const declared = type();
+      take('=');
+      const start = p;
+      while (peek() && peek() !== ';') p++;
+      const end = p;
+      take(';');
+      constants.set(name,{ at, start, end, dependencies: new Map(),
+        literal: { kind: 'const', type: declared, height: 1 } });
+    }
+    const resume = p;
+    for (const binding of constants.values()) {
+      initializing = binding;
+      p = binding.start;
+      binding.body = expr(new Map());
+      expect(p === binding.end);
+      if (binding.body.type !== binding.literal.type) throw new Fault('ConstantType',binding.at);
+    }
+    initializing = undefined;
+    p = resume;
+    const order = [];
+    function schedule(binding,at) {
+      if (binding.active) throw new Fault('ConstantCycle',at);
+      if (binding.done) return;
+      binding.active = true;
+      for (const [dependency,where] of binding.dependencies) schedule(dependency,where);
+      binding.active = false;
+      binding.done = true;
+      order.push(binding);
+    }
+    for (const binding of constants.values()) schedule(binding,binding.at);
+    for (const binding of order) {
+      try {
+        binding.literal.value = evaluate(binding.body,[]);
+      } catch (error) {
+        if (!(error instanceof Fault)) throw error;
+        throw new Fault('Constant' + error.detail.code,binding.at);
+      }
+    }
+  }
+
   if (library) {
     take('module');
     take(library);
@@ -255,6 +325,7 @@ function parseUnit({ tokens, line }, library, resolve) {
     if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
     functions.set(key, resolve(from,key,at));
   }
+  if (peek() === 'const') constantDeclarations();
   while (['struct','enum','collection'].includes(peek())) declaration();
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
@@ -263,11 +334,11 @@ function parseUnit({ tokens, line }, library, resolve) {
     if (visible) p++;
     take('fn');
     const name = id();
-    expect(!functions.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+    expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     const params = new Map();
     const types = list(() => {
       const key = id();
-      expect(!params.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
+      expect(!params.has(key) && !constants.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
       take(':');
       const t = type();
       params.set(key, { index: params.size, type: t });
@@ -304,7 +375,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   const root = expr(new Map());
   expect(!peek());
   expect(['Int','Bool'].includes(root.type), 'ScalarRoot');
-  return { functions, root, data, hasInput };
+  return { functions, root, data, hasInput, hasConstants: constants.size > 0 };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
@@ -313,6 +384,7 @@ function parseScalar(source) {
   const unit = tokenize(source);
   if (unit.tokens[0]?.word === 'module') throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
+  if (program.hasConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
   if (program.hasInput) throw new Fault('UnsupportedBytes');

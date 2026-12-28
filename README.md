@@ -240,3 +240,6 @@ typed Token with Empty, Digits or Other variants. The scalar demonstration
 returns 0 for empty, the width for Digits and -1 for Other. This recognizes
 one prefix. A full lexer still needs a cursor for successive spans, token
 storage, diagnostics and a policy for larger inputs.
+
+See [scalar constants](CONSTANTS.md) for typed compile-time expressions,
+dependency checks and evaluation limits in pure programs.
