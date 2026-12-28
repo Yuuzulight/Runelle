@@ -112,3 +112,12 @@ foreign calls, ownership, cleanup and scheduling are outside this proof.
    a standard library with explicit file capabilities. Track compile-time
    evaluation separately for generated tables. Establish a reproducible seed,
    stage comparisons and independent validation before claiming self-hosting.
+
+## Interpreter data boundary
+
+Scalar proof search and certificate replay reject programs containing any
+struct or enum declaration before constructing input domains. This includes
+otherwise scalar annotations and unused data declarations. An UnsupportedData
+error carries no proof status. Adding aggregate proofs requires domains for
+products and tagged sums, evidence for exhaustive case splits, payload binding
+and evaluation costs. The scalar backend uses the same admission check.

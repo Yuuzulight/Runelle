@@ -147,7 +147,7 @@ but have no job calls, owned values or host access.
 
 ### Remaining dependencies for issue #1
 
-Structs and enums need layout and ownership rules before exhaustive pattern matching.
+Interpreter data types are described below. Compiled layouts and ownership rules remain open.
 Collections need allocation budgets and drop semantics before bounded iterators.
 Modules need name resolution and visibility. Generics need type substitution and
 instantiation limits before trait resolution. Compile-time evaluation needs separate
@@ -159,3 +159,39 @@ Integration of scalar functions into jobs remains open.
 
 See [the verification guide](VERIFICATION.md) and [a checked example](contract.runelle).
 Contracts are static specifications. Running a program does not enforce them.
+
+## Interpreter data types
+
+The two examples use the standalone CLI. Expected outputs are shown below.
+
+| Command | Expected value | Bootstrap use |
+| --- | --- | --- |
+| `node cli.js run span.runelle` | 13 | Compute the end of a source span from its start and width |
+| `node cli.js run token.runelle` | 5 | Dispatch on lexer tokens and extract a word span |
+
+Declare data types after `program` and before functions. Each definition has
+1 to 16 members. Types are nominal and may mention only Int, Bool and earlier
+definitions. Structs use positional construction in declaration order and
+named projection, as in `Span(8,5).width`. Enum variants carry zero or one
+value. Use `Token.End()` or `Token.Word(Span(8,5))`.
+
+A match names each variant of its subject exactly once in any order.
+The subject determines the enum. Payload bindings are local to the arm
+and cannot shadow existing bindings. Every arm is checked and must have
+the same result type. There are no wildcard, guard or nested patterns.
+In programs declaring data, match is reserved for expressions and type
+names cannot be reused for functions or local bindings.
+
+A constructor evaluates its arguments left to right. Projection evaluates
+the complete receiver. Match evaluates the subject once and then only the
+selected arm. Each constructor, projection and match consumes one fuel unit
+in addition to evaluated subexpressions. Tag selection and binding are free.
+Values are immutable and may pass through functions and repeat accumulators.
+The program root must still produce Int or Bool.
+
+The interpreter uses internal JavaScript objects with no stable layout or
+byte-level allocation accounting. Recursive trees need an arena or another
+bounded representation. Collections, mutation, aggregate equality, generic
+types, text input, module boundaries and integration with job ownership
+remain open. Native and Wasm emission, proof search and replay reject any
+program declaring data with UnsupportedData, even for unused types.

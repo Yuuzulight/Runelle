@@ -6,6 +6,7 @@ const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k ===
 function parse(source) {
   const { tokens, line } = tokenize(source);
   const functions = new Map();
+  const data = new Map();
   let p = 0;
   const peek = () => tokens[p]?.word;
   function expect(ok, code = 'Syntax') {
@@ -18,7 +19,7 @@ function parse(source) {
     return tokens[p++].word;
   }
   function type() {
-    expect(['Int','Bool'].includes(peek()), 'Type');
+    expect(['Int','Bool'].includes(peek()) || data.has(peek()), 'Type');
     return tokens[p++].word;
   }
   function list(read) {
@@ -33,7 +34,44 @@ function parse(source) {
     take(')');
     return items;
   }
+  // Publish each definition only after checking its fields. This excludes
+  // recursive layouts and keeps constructor types nominal.
+  function declaration() {
+    const kind = tokens[p++].word;
+    const name = id();
+    expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
+    expect(!data.has(name), 'Duplicate');
+    const members = new Map();
+    list(() => {
+      const key = id();
+      expect(!members.has(key), 'Duplicate');
+      let payload;
+      if (kind === 'struct' || peek() === ':') {
+        take(':');
+        payload = type();
+      }
+      members.set(key, { index: members.size, type: payload });
+    });
+    expect(members.size, 'EmptyType');
+    data.set(name, { kind, members });
+  }
+
   function expr(params, depth = 1) {
+    let base = primary(params, depth);
+    while (peek() === '.') {
+      p++;
+      const def = data.get(base.type);
+      expect(def?.kind === 'struct', 'Type');
+      const field = def.members.get(id());
+      expect(field, 'UnknownField');
+      expect(base.height < 64, 'Limit');
+      base = { kind: 'field', type: field.type, index: field.index,
+        args: [base], height: base.height + 1 };
+    }
+    return base;
+  }
+
+  function primary(params, depth) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
     const word = peek();
@@ -53,6 +91,55 @@ function parse(source) {
       const height = 1 + Math.max(fn?.body.height ?? 0, ...args.map(a => a.height));
       expect(height <= 64, 'Limit');
       return { kind, type, args, fn, height };
+    }
+    if (data.size && word === 'match') {
+      p++;
+      take('('); const subject = next(); take(')');
+      const def = data.get(subject.type);
+      expect(def?.kind === 'enum', 'Type');
+      take('{');
+      const arms = new Map();
+      let result;
+      while (peek() !== '}') {
+        if (arms.size) take(',');
+        const tag = id();
+        const variant = def.members.get(tag);
+        expect(variant, 'UnknownVariant');
+        expect(!arms.has(variant.index), 'Duplicate');
+        const scope = new Map(params);
+        take('(');
+        if (variant.type) {
+          const key = id();
+          expect(!scope.has(key) && !data.has(key) && key !== 'match', 'Duplicate');
+          scope.set(key, { index: scope.size, type: variant.type });
+        }
+        take(')'); take('->');
+        const arm = expr(scope, depth + 1);
+        result ??= arm.type;
+        expect(arm.type === result, 'Type');
+        arms.set(variant.index, arm);
+      }
+      take('}');
+      expect(arms.size === def.members.size, 'NonExhaustive');
+      const ordered = Array.from({ length: arms.size }, (_,i) => arms.get(i));
+      return node('match', result, [subject,...ordered]);
+    }
+    if (data.has(word)) {
+      p++;
+      const def = data.get(word);
+      let tag, types;
+      if (def.kind === 'enum') {
+        take('.');
+        const variant = def.members.get(id());
+        expect(variant, 'UnknownVariant');
+        tag = variant.index;
+        types = variant.type ? [variant.type] : [];
+      } else {
+        types = [...def.members.values()].map(field => field.type);
+      }
+      const args = list(next);
+      expect(args.length === types.length && args.every((a,i) => a.type === types[i]), 'Type');
+      return { ...node('construct', word, args), tag };
     }
     if (word === 'if') {
       p++;
@@ -85,14 +172,15 @@ function parse(source) {
   }
 
   take('program');
+  while (peek() === 'struct' || peek() === 'enum') declaration();
   while (peek() === 'fn') {
     p++;
     const name = id();
-    expect(!functions.has(name), 'Duplicate');
+    expect(!functions.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     const params = new Map();
     const types = list(() => {
       const key = id();
-      expect(!params.has(key), 'Duplicate');
+      expect(!params.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
       take(':');
       const t = type();
       params.set(key, { index: params.size, type: t });
@@ -122,7 +210,16 @@ function parse(source) {
   take('return');
   const root = expr(new Map());
   expect(!peek());
-  return { functions, root };
+  expect(!data.has(root.type), 'ScalarRoot');
+  return { functions, root, data };
+}
+
+// Reject entire programs, including unused declarations and dead branches,
+// before entering the scalar prover, evidence checker or code generator.
+function parseScalar(source) {
+  const program = parse(source);
+  if (program.data.size) throw new Fault('UnsupportedData');
+  return program;
 }
 
 function evaluate(root, inputs) {
@@ -133,10 +230,16 @@ function evaluate(root, inputs) {
     if (n.kind === 'param') return env[n.index];
     const at = i => visit(n.args[i], env);
     if (n.kind === 'if') return at(0) ? at(1) : at(2);
+    if (n.kind === 'match') {
+      const subject = at(0);
+      return visit(n.args[1 + subject.tag], env.concat(subject.fields));
+    }
     const args = n.args.map((_,i) => at(i));
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'construct': return { tag: n.tag, fields: args };
+      case 'field': return a.fields[n.index];
       case 'call': return visit(n.fn.body, args);
       case 'repeat':
         if (a < 0 || a > 10000) throw new Fault('Limit');
@@ -166,4 +269,4 @@ function run(source) {
   return root.type === 'Bool' ? Boolean(value) : value;
 }
 
-module.exports = { parse, run, evaluate };
+module.exports = { parse, parseScalar, run, evaluate };

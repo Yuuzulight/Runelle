@@ -1,10 +1,10 @@
 'use strict';
 
-const { parse } = require('../runelle/pure');
+const { parseScalar } = require('../runelle/pure');
 
 // All names are numeric slots. Bool is represented internally by 0 or 1.
 function emitPure(source) {
-  const { functions, root } = parse(source);
+  const { functions, root } = parseScalar(source);
   function emit(n) {
     function value() {
       if (n.kind === 'const') return n.value + 'i32';

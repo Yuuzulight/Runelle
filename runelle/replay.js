@@ -1,7 +1,7 @@
 'use strict';
 
 // Trusted replay kernel. No search heuristics or user-supplied interval bounds.
-const { parse, evaluate } = require('./pure');
+const { parseScalar, evaluate } = require('./pure');
 const { Fault } = require('./check');
 const MIN = -2147483648, MAX = 2147483647;
 const point = x => [x,x];
@@ -95,7 +95,7 @@ function witness(fn, inputs) {
 }
 
 function replayReport(source, evidence) {
-  const entries = [...parse(source).functions].filter(([,fn]) => annotated(fn));
+  const entries = [...parseScalar(source).functions].filter(([,fn]) => annotated(fn));
   valid(entries.length && Array.isArray(evidence) && entries.length === evidence.length);
   let remaining = 511;
   return entries.map(([name,fn],i) => {

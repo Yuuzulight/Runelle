@@ -1,6 +1,6 @@
 'use strict';
 
-const { parse } = require('./pure');
+const { parseScalar } = require('./pure');
 const { annotated, obligations, domain, split, leaf, witness, replay } = require('./replay');
 
 // Search hints only. Replay derives both children from the parent domain.
@@ -23,7 +23,7 @@ function cuts(fn) {
 function verify(source) {
   const report = [];
   let nodes = 511, attempts = 128;
-  for (const [name,fn] of parse(source).functions) {
+  for (const [name,fn] of parseScalar(source).functions) {
     if (!annotated(fn)) continue;
     const item = { name, obligations: obligations(fn) };
     const hints = cuts(fn);
