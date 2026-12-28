@@ -96,3 +96,106 @@ test('pure moves preserve checked plan, ownership and budgets', async () => {
     assert.throws(() => check(moved.replace('move x', invalid)), /Syntax/);
   assert.throws(() => check(moved.replace('PrivateText', 'Bool')), /Syntax/);
 });
+
+const { getEventListeners } = require('node:events');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const withCue = source.replace('input:', 'q: Host.Notify<Completion>, input:')
+  .replace('calls = 1', 'calls = 2')
+  .replace('return', 'await q.cue(Completion)? return');
+
+test('clock failure rolls back subscription and lease before retry', async () => {
+  let ticks = 0, reads = 0, cues = 0;
+  const { signal } = new AbortController();
+  const runner = createRunner({
+    ...host,
+    now() {
+      if (++ticks === 2) throw Error('private clock failure');
+      return 0;
+    },
+    note: { read() { reads++; return 'ok'; } },
+    completion() { cues++; return true; },
+  });
+  const out = await runner.run(withCue, { signal });
+  assert.equal(out.error.code, 'Engine');
+  await out.drained;
+  assert.deepEqual(out.stats, { calls: 0, peak: 0, charged: 0 });
+  assert.deepEqual([ticks, reads, cues, getEventListeners(signal, 'abort').length], [2, 0, 0, 0]);
+  const retry = await runner.run(withCue, { signal });
+  await retry.drained;
+  assert.equal(retry.value, 'ok');
+  assert.deepEqual(retry.stats, { calls: 2, peak: 64, charged: 0 });
+  assert.deepEqual([reads, cues, getEventListeners(signal, 'abort').length], [1, 1, 0]);
+});
+
+for (const scenario of ['blocked abort', 'timer', 'completion race']) {
+  test(scenario + ' preserves lease and drains exactly once', { timeout: 5000 }, async () => {
+    let reads = 0, cues = 0, pending, internal;
+    const runner = createRunner({
+      ...host,
+      // Freeze guard time so only the real timer can expire.
+      now: () => 0,
+      note: { read({ signal }) {
+        reads++;
+        internal = signal;
+        pending = Promise.withResolvers();
+        return pending.promise;
+      } },
+      completion() { cues++; return true; },
+    });
+    for (let i = 0; i < 3; i++) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      signal.addEventListener('abort', event => event.stopImmediatePropagation());
+      const program = scenario === 'timer' ? withCue.replace('2s', '10ms') : withCue;
+      const result = runner.run(program, { signal });
+      if (scenario === 'completion race') pending.resolve('too late');
+      if (scenario !== 'timer') controller.abort();
+      const out = await result;
+      assert.equal(out.error.code, scenario === 'timer' ? 'Deadline' : 'Cancelled');
+      assert.equal(internal.aborted, true);
+      assert.equal(getEventListeners(signal, 'abort').length, 1);
+      if (scenario !== 'completion race') {
+        let drained = false;
+        out.drained.then(() => { drained = true; });
+        await nextTurn();
+        assert.equal(drained, false);
+        assert.deepEqual(out.stats, { calls: 1, peak: 64, charged: 64 });
+        assert.equal((await runner.run(withCue)).error.code, 'Unavailable');
+        pending.reject(Error('late rejection'));
+      }
+      await out.drained;
+      await nextTurn();
+      assert.deepEqual(out.stats, { calls: 1, peak: 64, charged: 0 });
+      assert.deepEqual([reads, cues], [2 * i + 1, i]);
+      const retry = runner.run(withCue);
+      pending.resolve('ok');
+      const success = await retry;
+      await success.drained;
+      assert.equal(success.value, 'ok');
+      assert.deepEqual(success.stats, { calls: 2, peak: 64, charged: 0 });
+      assert.deepEqual([reads, cues], [2 * i + 2, i + 1]);
+    }
+  });
+}
+
+test('drop after two moves frees exact UTF-8 capacity for a second read', async () => {
+  const fn = 'fn pass(x: Owned<PrivateText>) -> Owned<PrivateText> { return move x } ';
+  const program = fn + withCue.replaceAll('64B', '3B').replace('calls = 2', 'calls = 3')
+    .replace('await q.', 'let a = pass(move greeting) let b = pass(move a) drop b let c = await input.read(max = 3B)? await q.')
+    .replace('Ok(move greeting)', 'Ok(move c)');
+  let reads = 0, cues = 0;
+  const runner = createRunner({ ...host,
+    note: { read() { return ++reads % 2 ? '\u20ac' : 'abc'; } },
+    completion() { cues++; return true; },
+  });
+  const out = await runner.run(program);
+  await out.drained;
+  assert.equal(out.value, 'abc');
+  assert.deepEqual(out.stats, { calls: 3, peak: 3, charged: 0 });
+  assert.deepEqual([reads, cues], [2, 1]);
+  const full = await runner.run(program.replace('drop b', ''));
+  await full.drained;
+  assert.equal(full.error.code, 'Limit');
+  assert.deepEqual(full.stats, { calls: 1, peak: 3, charged: 0 });
+  assert.deepEqual([reads, cues], [3, 1]);
+});

@@ -3,6 +3,8 @@
 const { check, Fault } = require('./check');
 const { performance } = require('node:perf_hooks');
 
+const { addAbortListener } = require('node:events');
+
 const caps = { live: 2 ** 21, calls: 16, tokens: 512, elapsed: 10000 };
 
 // One host owns one pre-bound set of targets. Reuse it across submissions.
@@ -18,7 +20,9 @@ function createRunner({ page, note, compareDouble, completion, authorize,
   const bound = { snapshot: page, read: note, compare: compareDouble, cue: completion };
   let busy = false;
   async function run(source, { signal } = {}) {
-    const start = now();
+    let start;
+    try { start = now(); }
+    catch { return { error: { code: 'Engine' } }; }
     let job;
     try { job = check(source); }
     catch (e) { return { error: e instanceof Fault ? e.detail : { code: 'Syntax' } }; }
@@ -30,7 +34,6 @@ function createRunner({ page, note, compareDouble, completion, authorize,
         job.steps.some(s => s.max > live && ['snapshot','read'].includes(s.op)))
       return { error: { code: 'Limit' } };
 
-    busy = true;
     const controller = new AbortController();
     const values = new Map();
     const stats = { calls: 0, peak: 0, charged: 0 };
@@ -38,19 +41,18 @@ function createRunner({ page, note, compareDouble, completion, authorize,
     const result = new Promise(resolve => { finish = resolve; });
     let release;
     const drained = new Promise(resolve => { release = resolve; });
+    let timer, subscription;
     function settle(out) {
       if (terminal) return;
       terminal = true;
       clearTimeout(timer);
-      signal?.removeEventListener('abort', cancel);
+      subscription?.[Symbol.dispose]();
       // Each read snapshots the current ledger, including any pending drain.
       finish({ ...out, get stats() { return { ...stats }; }, drained });
       if (out.error) controller.abort();
     }
     function fail(code) { settle({ error: { code, line: at } }); }
     const cancel = () => fail('Cancelled');
-    const timer = setTimeout(() => fail('Deadline'), Math.max(0, deadline - now()));
-    signal?.addEventListener('abort', cancel, { once: true });
     function guard() {
       if (signal?.aborted) cancel();
       if (now() >= deadline) fail('Deadline');
@@ -69,7 +71,13 @@ function createRunner({ page, note, compareDouble, completion, authorize,
       stats.peak = Math.max(stats.peak, stats.charged);
     }
     async function execute() {
+      busy = true;
       try {
+        // Setup shares the same cleanup path as dispatch, even if the clock throws.
+        if (signal) subscription = addAbortListener(signal, cancel);
+        const delay = Math.max(0, deadline - now());
+        if (terminal) return;
+        timer = setTimeout(() => fail('Deadline'), delay);
         for (const op of job.required) permit(op);
         for (const step of job.steps) {
           const { op, id, args, max } = step;
