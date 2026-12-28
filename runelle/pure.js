@@ -2,6 +2,8 @@
 
 const { tokenize, Fault } = require('./check');
 const MAX_BYTES = 256;
+const MAX_CAPACITY = 64;
+const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
 function parse(source) {
@@ -45,6 +47,18 @@ function parse(source) {
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
     expect(!data.has(name), 'Duplicate');
+    if (kind === 'collection') {
+      take('(');
+      const element = type();
+      take(',');
+      expect(/^\d+$/.test(peek()), 'Capacity');
+      const capacity = Number(peek());
+      expect(capacity >= 1 && capacity <= MAX_CAPACITY, 'Capacity');
+      p++;
+      take(')');
+      data.set(name, { kind, element, capacity });
+      return;
+    }
     const members = new Map();
     list(() => {
       const key = id();
@@ -60,11 +74,50 @@ function parse(source) {
     data.set(name, { kind, members });
   }
 
+  function node(kind, type, args, fn) {
+    const height = 1 + Math.max(fn?.body.height ?? 0, ...args.map(a => a.height));
+    expect(height <= 64, 'Limit');
+    return { kind, type, args, fn, height };
+  }
+
+  function collectionOp(base, def, params, depth) {
+    const op = peek();
+    expect(['size','push','at','fold'].includes(op), 'UnknownMethod');
+    p++;
+    take('(');
+    if (op === 'size') {
+      take(')');
+      return node('size', 'Int', [base]);
+    }
+    const arg = expr(params, depth + 1);
+    if (op === 'fold') {
+      take(',');
+      const fn = functions.get(id());
+      expect(fn, 'Unknown');
+      take(')');
+      expect(fn.types.length === 3 && fn.types[0] === arg.type &&
+        fn.types[1] === def.element && fn.types[2] === 'Int' &&
+        fn.body.type === arg.type, 'Type');
+      return node('fold', arg.type, [base,arg], fn);
+    }
+    take(')');
+    if (op === 'at') {
+      expect(arg.type === 'Int', 'Type');
+      return node('at', def.element, [base,arg]);
+    }
+    expect(arg.type === def.element, 'Type');
+    return { ...node('push', base.type, [base,arg]), capacity: def.capacity };
+  }
+
   function expr(params, depth = 1) {
     let base = primary(params, depth);
     while (peek() === '.') {
       p++;
       const def = data.get(base.type);
+      if (def?.kind === 'collection') {
+        base = collectionOp(base, def, params, depth);
+        continue;
+      }
       expect(def?.kind === 'struct', 'Type');
       const field = def.members.get(id());
       expect(field, 'UnknownField');
@@ -90,11 +143,6 @@ function parse(source) {
       expect(value >= -2147483648 && value <= 2147483647, 'Range');
       p++;
       return { kind: 'const', type: 'Int', value: value | 0, height: 1 };
-    }
-    function node(kind, type, args, fn) {
-      const height = 1 + Math.max(fn?.body.height ?? 0, ...args.map(a => a.height));
-      expect(height <= 64, 'Limit');
-      return { kind, type, args, fn, height };
     }
     if (hasInput && bytes.has(word)) {
       p++;
@@ -138,6 +186,10 @@ function parse(source) {
     if (data.has(word)) {
       p++;
       const def = data.get(word);
+      if (def.kind === 'collection') {
+        take('('); take(')');
+        return node('empty', word, []);
+      }
       let tag, types;
       if (def.kind === 'enum') {
         take('.');
@@ -187,7 +239,7 @@ function parse(source) {
     take('input'); take('Bytes');
     hasInput = true;
   }
-  while (peek() === 'struct' || peek() === 'enum') declaration();
+  while (['struct','enum','collection'].includes(peek())) declaration();
   while (peek() === 'fn') {
     p++;
     const name = id();
@@ -233,6 +285,8 @@ function parse(source) {
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
   const program = parse(source);
+  if ([...program.data.values()].some(def => def.kind === 'collection'))
+    throw new Fault('UnsupportedCollection');
   if (program.hasInput) throw new Fault('UnsupportedBytes');
   if (program.data.size) throw new Fault('UnsupportedData');
   return program;
@@ -240,6 +294,7 @@ function parseScalar(source) {
 
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
+  let slots = COLLECTION_SLOTS;
   function visit(n, env) {
     if (!fuel--) throw new Fault('Limit');
     if (n.kind === 'const') return n.value;
@@ -254,6 +309,23 @@ function evaluate(root, inputs, snapshot) {
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'empty': return [];
+      case 'size': return a.length;
+      case 'push': {
+        if (a.length >= n.capacity) throw new Fault('Capacity');
+        // Charge all copied references, even if a previous version is dead.
+        const cost = a.length + 1;
+        if (cost > slots) throw new Fault('Storage');
+        slots -= cost;
+        return [...a,b];
+      }
+      case 'at':
+        if (b < 0 || b >= a.length) throw new Fault('Bounds');
+        return a[b];
+      case 'fold':
+        value = b;
+        for (let i = 0; i < a.length; i++) value = visit(n.fn.body, [value,a[i],i]);
+        return value;
       case 'input': return snapshot;
       case 'length': return a.length;
       case 'byte':

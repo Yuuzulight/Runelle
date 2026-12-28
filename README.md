@@ -191,10 +191,14 @@ The program root must still produce Int or Bool.
 
 The interpreter uses internal JavaScript objects with no stable layout or
 byte-level allocation accounting. Recursive trees need an arena or another
-bounded representation. Collections, mutation, aggregate equality, generic
+bounded representation. Mutation, aggregate equality, generic
 types, text input, module boundaries and integration with job ownership
 remain open. Native and Wasm emission, proof search and replay reject any
-program declaring data with UnsupportedData, even for unused types.
+program declaring data with UnsupportedData, even for unused types,
+unless a more specific Bytes or collection diagnostic takes precedence.
+
+See [bounded collections](COLLECTIONS.md) for typed immutable sequences,
+checked indexing and ordered folds.
 
 ## Read-only byte input for a lexer
 
