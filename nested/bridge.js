@@ -31,7 +31,14 @@ const source = prefix+'return lower(tree())';
 // shapes have fixed postorder child IDs. All spans remain in records.
 function adapt(records,size) {
   if (!Array.isArray(records) || ![3,5].includes(records.length)) return flat(records,size);
+  return adaptRows(records,size,false);
+}
+function adaptInt32(records,size) {
+  return adaptRows(records,size,true);
+}
+function adaptRows(records,size,wide) {
   function check(ok) { if (!ok) throw new Error('Invalid lowering'); }
+  check(Array.isArray(records) && [1,3,5].includes(records.length));
   check(Number.isInteger(size) && size >= 0 && size <= 32);
   const values = [];
   const stack = [];
@@ -40,7 +47,9 @@ function adapt(records,size) {
     const [op,ty,imm,l,r,start,stop] = row;
     check(ty === 1 && start >= 0 && start < stop && stop <= size);
     if (op === 10) {
-      check(imm >= 0 && imm <= 999 && l === 0 && r === 0 && stop-start <= 3);
+      check(l === 0 && r === 0);
+      if (wide) check((imm|0) === imm && String(imm).length <= stop-start);
+      else check(imm >= 0 && imm <= 999 && stop-start <= 3);
       values.push(['const','Int',imm,[]]);
     } else {
       check((op === 11 || op === 12) && imm === 0 && stack.length >= 2);
@@ -65,4 +74,4 @@ function compile(bytes) {
   const records = out.code.map(n => [n.op,n.ty,n.imm,n.l,n.r,n.start,n.stop]);
   return { records, ir:adapt(records,lengthOf.call(bytes)) };
 }
-module.exports = { compile, adapt, prefix, source };
+module.exports = { compile, adapt, adaptInt32, prefix, source };
