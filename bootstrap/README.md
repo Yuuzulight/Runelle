@@ -115,23 +115,23 @@ in fixtures for independent parser nesting and run-time call boundaries.
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against depth-build.txt
+MSVC linker and SDK import library. Verify hashes against projection-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
-    ./bootstrap/rebuild.ps1 -TransitionEmitter -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
+    ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 41 native tools. Use separate fresh directories
+Start with the verified PR 42 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See depth-build.txt and depth-replay.txt for this revision.
+exit separately. See projection-build.txt and projection-replay.txt for this revision.
 
-Set $dir to the fresh printed directory. The driver builds stage2 with the transition compiler, builds pack2 with stage2, then builds stage3 and pack3
+Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
 and linked executables. Every compilation reads source bytes from stdin
 and writes raw position-independent x64 on stdout. The packer converts
@@ -180,7 +180,22 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Guarded stage evidence
+## Statement projection replay
+
+Before the fix, both guarded stages rejected a statement beginning with
+bind.x while the identical p.x case returned 42. See projection-before.txt.
+Cell 44 now replays the consumed name before either a call or a dot.
+In forms.json rows 3 and 4 both returned 42. Rows 5 and 6 both rejected
+unknown fields with empty compiler output. Row 28 combined a projection,
+a call named bind and a declaration, wrote byte 41 and returned 42.
+Row 29 rejected a projection on an Int local.
+
+At 0cefb85 the build and separate replay exited 0. Each stage passed
+214 expectations. Raw code, COFF and PE matched across both compiler
+and packer generations. The mutation still returned 4 after byte 41.
+See projection-build.txt and projection-replay.txt.
+
+## Historical guarded stage evidence
 
 At a0d1cc2 the build and separate replay exited 0. The compiler and
 packer matched guarded raw, COFF and PE pairs. Both stages met 208 cases,
