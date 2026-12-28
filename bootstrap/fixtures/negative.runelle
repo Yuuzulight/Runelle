@@ -1,0 +1,1 @@
+system art main()->Int{write(65) write(sub(0,1)) return write(66)}
