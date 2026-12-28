@@ -106,29 +106,12 @@ function boundary(expr,text,last,value) {
 }
 boundary('resume(scan(0))',sixteen,7920,21);
 boundary('resume(scan(0))','',9892,0);
-function astBoundary(text,expr,value,max) {
-  // Narrow the interval using fuel only. No clock or throughput measurement.
-  let lo = 0, hi = max;
-  assert.equal(charged(lo,expr,text),value);
-  assert.throws(() => charged(hi,expr,text),e => e.detail?.code === 'Limit');
-  while (hi-lo > 1) {
-    const mid = Math.floor((lo+hi)/2);
-    try {
-      assert.equal(charged(mid,expr,text),value);
-      lo = mid;
-    } catch (e) {
-      if (e.detail?.code !== 'Limit') throw e;
-      hi = mid;
-    }
-  }
-  boundary(expr,text,lo,value);
-  console.log('Last passing extra steps',text.length,expr,lo);
-}
-astBoundary(sixteen,'observe(tree(),0,0)',3,4949);
-astBoundary(combined,'observe(tree(),3,6)',2,7920);
-astBoundary('program return add(1,2)','observe(tree(),0,0)',3,6735);
-astBoundary('','observe(tree(),0,0)',-257*257,9892);
-astBoundary(lookahead,'observe(tree(),0,0)',interpret(lookahead),7920);
+// Pin both sides of each measured boundary, including selector overhead.
+boundary('observe(tree(),0,0)',sixteen,4877,3);
+boundary('observe(tree(),3,6)',combined,4563,2);
+boundary('observe(tree(),0,0)','program return add(1,2)',6663,3);
+boundary('observe(tree(),0,0)','',9791,-257*257);
+boundary('observe(tree(),0,0)',lookahead,4318,-(12*257*257+29*257+32));
 // The comma is the eighth record. A non-digit in record nine must
 // be reported at its own position on page two.
 diagnostic('program return add(1,xx)',7,21,23);

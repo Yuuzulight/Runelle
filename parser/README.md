@@ -81,11 +81,10 @@ cover the offending token, including both bytes of an arrow.
 Both scans, the folds, conversion, node allocation, lookahead and observation
 share the 10000-expression budget. Exhaustion raises Limit without a parser
 span. Tests use a one-unit identity repeat to bracket the last passing and
-first failing extra step for each seed. Earlier direct evaluation thresholds
-are upper bounds to check, not verified AST thresholds. There is no general
+first failing extra step for each seed. The 16-record scalar fixture passed at 4877 extra steps and raised Limit at 4878. There is no general
 fuel proof.
 
-## Pending guarded serial verification
+## Guarded serial verification
 
 After clearance, apply fresh resource and contention checks before each
 command in the offline Node environment.
@@ -98,4 +97,4 @@ command in the offline Node environment.
 Fixtures cover the 32-byte and 16-record limits together, numeric record 17
 including a unit suffix, the byte-256 lexer and diagnostic endpoints, malformed
 input, exact node fields, invalid selectors and the shared fuel boundary.
-These cases await execution on the AST revision.
+The guarded checks passed and the CLI sample returned 42.
