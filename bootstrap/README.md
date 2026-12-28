@@ -25,7 +25,7 @@ This differs from interpreter fuel. Calls, straight-line work, condition
 evaluation itself and blocking I/O have no iteration cost. Keep external
 timeouts and the independent depth guard.
 
-Integration notes for the source-only patch follow. Reserve compiler cell
+The compiler uses cell
 18 for opt-in and 19 for the entry jump displacement position. The optional
 six-byte mov R13D,imm32 moves that position from 7 to 13. Both root paths
 patch relative to the end of the displacement. After the false jump, a
@@ -35,7 +35,7 @@ Keep the back edge targeting condition evaluation. Only returning services
 spill and restore R13 alongside R14. Generated calls share R13 directly.
 No guest cell, runtime change or packer change is needed. Keep normal
 self-build sources without a directive. Replay fixtures/loops.json with
-both stages alongside depth and frames when execution is authorized.
+both stages alongside depth and frames.
 
 ## Depth limits
 
@@ -175,21 +175,21 @@ in fixtures for independent parser nesting and run-time call boundaries.
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against paired-build.txt
+MSVC linker and SDK import library. Verify hashes against loop-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 44 native tools. Use separate fresh directories
+Start with the verified PR 45 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See paired-build.txt and paired-replay.txt for this revision.
+exit separately. See loop-build.txt and loop-partial.txt for the incomplete replay.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
@@ -240,7 +240,17 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Paired field evidence at 426d96d
+## Partial loop evidence at 045d05b
+
+The seed-free build and inert controls exited 0. Compiler and packer
+matched raw, COFF and PE pairs. The verifier exited 1 when the CPU guard
+reported 100 percent before overlap. Each stage completed 225 manifest
+rows and the failed-read case, including all 25 loop fixtures. Loop 12
+decoded both tick sites and all four R13/R14 service wrappers. Mutation
+returned 4 after byte 41. The 39 overlap rows and dialect comparisons
+still require a fresh full replay. This is not a passing verification.
+
+## Historical paired field evidence at 426d96d
 
 Both parents exited 0. Compiler and packer outputs matched across stages
 for raw, COFF and PE. Each stage passed 240 cases. Forms row 23 changed
