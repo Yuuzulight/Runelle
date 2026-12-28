@@ -114,18 +114,21 @@ body has at least one pending jump, so its mark is distinct from its parent.
 The compiler itself stays in the earlier grammar. The 20 locals.json cases
 cover scope, order, cleanup and the 16-slot boundary.
 
-## Single-field forms
+## Single and paired Int fields
 
     system form Point(x:Int)
     art twice(p:Point)->Int { bind y=p.x return add(y,y) }
     return twice(generate Point(21))
 
-Declare up to 32 nominal forms with one Int field apiece. A form argument
-uses the existing eight-byte slot. Construction and projection change
-the compile-time tag while leaving the payload in EAX. Only projected
-Int values can initialize locals or be returned. See fixtures/FORMS.md
-for signature encoding and cell assignments. This profile lacks general
-aggregates and value-producing if.
+Declare up to 32 nominal forms with one or two distinct Int fields.
+Both layouts occupy one eight-byte argument slot. A single field uses
+EAX. A pair packs the first Int32 into the low half and the second into
+the high half of RAX. Parameter forwarding loads the full 64-bit slot.
+Projection selects the low half through EAX or shifts the high half down
+32 bits. Both yield the original signed Int32 bit pattern. Constructor
+arguments run left to right even if only one field is selected. Only Int
+values may initialize locals. Form results and nested field types remain
+unsupported. See fixtures/FORMS.md for signature and cell assignments.
 
 ## Emitter transition
 
@@ -140,21 +143,21 @@ in fixtures for independent parser nesting and run-time call boundaries.
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against r14-build.txt
+MSVC linker and SDK import library. Verify hashes against paired-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 43 native tools. Use separate fresh directories
+Start with the verified PR 44 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See r14-build.txt and r14-replay.txt for this revision.
+exit separately. See paired-build.txt and paired-replay.txt for this revision.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
@@ -205,7 +208,17 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## R14 and pressure evidence at 99039cd
+## Paired field evidence at 426d96d
+
+Both parents exited 0. Compiler and packer outputs matched across stages
+for raw, COFF and PE. Each stage passed 240 cases. Forms row 23 changed
+from compile rejection to status 0. Rows 30..48 cover paired layouts,
+including the left and right faults in rows 36 and 37 (only 36 wrote 41).
+Halves rows 1..4 returned MIN, MAX, MIN, MAX through nested forwarding.
+Row 5 selected the 32nd nominal type and returned 42. Pressure, mutation
+and register checks remained active. See paired-build.txt and paired-replay.txt.
+
+## Historical R14 and pressure evidence at 99039cd
 
 Both stages passed 216 cases. Each decoded 7608 instruction groups with
 1500 valid direct targets. The returning service counts were read 1,
