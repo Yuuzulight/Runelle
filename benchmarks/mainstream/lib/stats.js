@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { PLATFORM_LABEL } = require('./env');
 
 const MIB = 1048576;
 
@@ -48,9 +47,10 @@ function aggregateRecords(records) {
     const key = `${row.workload_id}|${row.mode}|${row.arm}`;
     if (!groups.has(key)) {
       groups.set(key, {
-        platform: row.platform || PLATFORM_LABEL,
+        platform: row.platform,
         workload_id: row.workload_id,
         mode: row.mode,
+        measurement_scope: row.measurement_scope || 'process_end_to_end',
         arm: row.arm,
         units: row.units || null,
         unit_label: row.unit_label || null,
@@ -95,6 +95,7 @@ function aggregateRecords(records) {
       platform: group.platform,
       workload_id: group.workload_id,
       mode: group.mode,
+      measurement_scope: group.measurement_scope,
       arm: group.arm,
       status,
       trials_ok: okRows.length,
@@ -133,6 +134,7 @@ function writeSummaryCsv(filePath, summaries) {
     'platform',
     'workload_id',
     'mode',
+    'measurement_scope',
     'arm',
     'status',
     'trials_ok',
@@ -159,12 +161,12 @@ function writeSummaryCsv(filePath, summaries) {
 function writeSummaryMarkdown(filePath, manifest, summaries) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const lines = [];
-  lines.push(`# Runelle Mainstream Benchmark Summary — ${PLATFORM_LABEL}`);
+  lines.push(`# Runelle Mainstream Benchmark Summary — ${manifest.platform}`);
   lines.push('');
   lines.push(`- **Platform:** ${manifest.platform}`);
   lines.push(`- **Commit SHA:** \`${manifest.commit_sha}\``);
   lines.push(`- **Timestamp (UTC):** ${manifest.run_timestamp_utc}`);
-  lines.push(`- **OS / Arch:** ${manifest.os_version} (\`${manifest.arch}\`)`);
+  lines.push(`- **OS / Arch:** ${manifest.os_version} (\`${manifest.arch}\`, node \`${manifest.node_arch}\`)`);
   lines.push(`- **CPU / RAM:** ${manifest.cpu_brand} / ${manifest.memory_gib ?? 'unknown'} GiB`);
   lines.push(`- **Power State:** ${manifest.power_state}`);
   lines.push(
@@ -176,9 +178,10 @@ function writeSummaryMarkdown(filePath, manifest, summaries) {
   }
   lines.push('');
   lines.push('> **Measurement notes:**');
-  lines.push('> - All numbers apply strictly to **Apple Silicon macOS (MacBook Pro, arm64)** on the pinned commit and inputs above.');
+  lines.push(`> - All numbers apply strictly to **${manifest.platform}** on the pinned commit and inputs above.`);
+  lines.push('> - `cold_exec` (single invocation) and `batch_end_to_end` (fresh child process executing N repeats) both have `measurement_scope = process_end_to_end`: wall-clock times include child process spawn, `/usr/bin/time -l` wrapper, and launcher/VM startup plus batch work. They are not startup-free in-process steady-state measurements.');
   lines.push('> - Peak RSS (MiB) is parsed from macOS `/usr/bin/time -l` (`maximum resident set size` in bytes / `1048576`) and includes launcher/VM overhead for interpreted or Wasm-runtime arms (`node`, `python3`, `wasmtime`, `runelle-node`, `runelle-wasm`).');
-  lines.push('> - Wall-clock times are measured per process around `/usr/bin/time -l` in interleaved forward/reversed trial order. Wins, ties, losses, and `unsupported` arms are reported side by side.');
+  lines.push('> - Trials run in interleaved forward/reversed arm order. Wins, ties, losses, and `unsupported` arms are reported side by side.');
   lines.push('');
 
   const byWorkload = new Map();
@@ -191,13 +194,13 @@ function writeSummaryMarkdown(filePath, manifest, summaries) {
     lines.push(`## ${workloadId}`);
     lines.push('');
     lines.push(
-      '| Mode | Arm | Status | OK / Fail | Median (ms) | p95 (ms) | IQR (ms) | Min (ms) | Max (ms) | Median RSS (MiB) | Throughput | Notes |'
+      '| Mode | Scope | Arm | Status | OK / Fail | Median (ms) | p95 (ms) | IQR (ms) | Min (ms) | Max (ms) | Median RSS (MiB) | End-to-End Rate | Notes |'
     );
-    lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    lines.push('| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const r of rows) {
       const tp = r.throughput ? `${fmt(r.throughput, 1)} ${r.unit_label}` : 'n/a';
       lines.push(
-        `| ${r.mode} | \`${r.arm}\` | ${r.status} | ${r.trials_ok}/${r.trials_failed} | ${fmt(r.median_ms)} | ${fmt(r.p95_ms)} | ${fmt(r.iqr_ms)} | ${fmt(r.min_ms)} | ${fmt(r.max_ms)} | ${fmt(r.median_rss_mib, 2)} | ${tp} | ${r.note} |`
+        `| ${r.mode} | ${r.measurement_scope} | \`${r.arm}\` | ${r.status} | ${r.trials_ok}/${r.trials_failed} | ${fmt(r.median_ms)} | ${fmt(r.p95_ms)} | ${fmt(r.iqr_ms)} | ${fmt(r.min_ms)} | ${fmt(r.max_ms)} | ${fmt(r.median_rss_mib, 2)} | ${tp} | ${r.note} |`
       );
     }
     lines.push('');

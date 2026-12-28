@@ -7,9 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  PLATFORM_LABEL,
   REPO_ROOT,
   buildToolEnv,
+  assertSupportedDarwinArm64Host,
   collectEnvironment,
   runMeasured,
   sha256,
@@ -154,15 +154,34 @@ function buildRunelleWasm(runellePath, outPath, env, useTimeL = false) {
   });
 }
 
-function assertOk(res, expectedStdout, label) {
+function assertBuildOk(res, label) {
+  assert.equal(res.signal, null, `${label}: terminated by signal ${res.signal}`);
   assert.equal(res.exitCode, 0, `${label}: expected exit 0, got ${res.exitCode} (stderr=${res.stderr.trim()})`);
-  assert.equal(res.stdout.trim(), expectedStdout, `${label}: stdout mismatch`);
 }
 
-function assertFail(res, expectedCode, label) {
-  assert.notEqual(res.exitCode, 0, `${label}: expected non-zero exit, got 0 (stdout=${res.stdout.trim()})`);
-  assert.equal(res.stdout.trim(), '', `${label}: expected empty stdout on failure`);
-  assert.equal(res.stderr.trim(), expectedCode, `${label}: stderr mismatch`);
+function assertOk(res, expectedStdout, label) {
+  assert.equal(res.signal, null, `${label}: terminated by signal ${res.signal}`);
+  assert.equal(res.exitCode, 0, `${label}: expected exit 0, got ${res.exitCode} (stderr=${res.stderr.trim()})`);
+  assert.ok(
+    typeof expectedStdout === 'string' && expectedStdout.trim().length > 0,
+    `${label}: expectedStdout must be non-empty`
+  );
+  assert.equal(res.stdout, expectedStdout + '\n', `${label}: exact stdout mismatch`);
+}
+
+function assertFail(res, expectedCode, label, expectedExitCode = 1) {
+  assert.equal(res.signal, null, `${label}: terminated by signal ${res.signal}`);
+  assert.equal(
+    res.exitCode,
+    expectedExitCode,
+    `${label}: expected exact exit ${expectedExitCode}, got ${res.exitCode} (stdout=${JSON.stringify(res.stdout)} stderr=${JSON.stringify(res.stderr)})`
+  );
+  assert.equal(res.stdout, '', `${label}: expected strictly empty stdout on failure`);
+  assert.ok(
+    typeof expectedCode === 'string' && expectedCode.trim().length > 0,
+    `${label}: expected fault token must be non-empty`
+  );
+  assert.equal(res.stderr, expectedCode + '\n', `${label}: exact stderr fault token mismatch`);
 }
 
 function verifyW1(selectedArms, env, receipts) {
@@ -259,8 +278,10 @@ function verifyW2(selectedArms, env, receipts) {
       env,
       useTimeL: false,
     });
+    assert.equal(res.signal, null, `w2-intersect ${arm}: terminated by signal ${res.signal}`);
     assert.equal(res.exitCode, 0, `w2-intersect ${arm}: exit=${res.exitCode} stderr=${res.stderr}`);
-    const lines = res.stdout.trim().split(/\r?\n/);
+    assert.ok(res.stdout.endsWith('\n'), `w2-intersect ${arm}: stdout must end with newline`);
+    const lines = res.stdout.slice(0, -1).split('\n');
     assert.equal(lines.length, 30, `w2-intersect ${arm}: expected 30 lines (15 fwd + 15 rev)`);
     assert.ok(lines.includes('forward:auth_revoked_midflight:fault:Denied'), `${arm} revocation fwd`);
     assert.ok(lines.includes('reversed:auth_revoked_midflight:fault:Denied'), `${arm} revocation rev`);
@@ -288,7 +309,7 @@ function verifyW3(selectedArms, env, scratchDir, receipts) {
   if (selectedArms.includes('c-clang-o2')) {
     const out = path.join(scratchDir, 'w3-digits-c');
     const buildRes = buildC(path.join(dir, 'digits_stats.c'), out, env, false);
-    assert.equal(buildRes.exitCode, 0, `w3 c-clang-o2 build failed: ${buildRes.stderr}`);
+    assertBuildOk(buildRes, 'w3 c-clang-o2 build');
     compiled['c-clang-o2'] = out;
   }
   if (selectedArms.includes('rust-release')) {
@@ -299,7 +320,7 @@ function verifyW3(selectedArms, env, scratchDir, receipts) {
       env,
       false
     );
-    assert.equal(res.exitCode, 0, `w3 rust-release build failed: ${res.stderr}`);
+    assertBuildOk(res, 'w3 rust-release build');
     compiled['rust-release'] = binPath;
   }
 
@@ -416,7 +437,7 @@ function verifyW4(selectedArms, env, scratchDir, receipts) {
   if (selectedArms.includes('c-clang-o2')) {
     const out = path.join(scratchDir, 'w4-checked-c');
     const buildRes = buildC(path.join(dir, 'checked_int.c'), out, env, false);
-    assert.equal(buildRes.exitCode, 0, `w4 c-clang-o2 build failed: ${buildRes.stderr}`);
+    assertBuildOk(buildRes, 'w4 c-clang-o2 build');
     compiled['c-clang-o2'] = out;
   }
 
@@ -428,7 +449,7 @@ function verifyW4(selectedArms, env, scratchDir, receipts) {
       env,
       false
     );
-    assert.equal(res.exitCode, 0, `w4 rust-release build failed: ${res.stderr}`);
+    assertBuildOk(res, 'w4 rust-release build');
     compiled['rust-release'] = binPath;
   }
 
@@ -439,7 +460,7 @@ function verifyW4(selectedArms, env, scratchDir, receipts) {
     for (const item of w4Cases.CASES) {
       const out = path.join(binDir, item.id);
       const res = buildRunelleArm64(item.programPath, out, env, false);
-      assert.equal(res.exitCode, 0, `w4 runelle-arm64-clang build ${item.id} failed: ${res.stderr}`);
+      assertBuildOk(res, `w4 runelle-arm64-clang build ${item.id}`);
       runelleNativeBins[item.id] = out;
     }
     const lipo = runMeasured('/usr/bin/lipo', ['-archs', runelleNativeBins.valid], {
@@ -457,7 +478,7 @@ function verifyW4(selectedArms, env, scratchDir, receipts) {
     for (const item of w4Cases.CASES) {
       const out = path.join(wasmDir, item.id + '.wasm');
       const res = buildRunelleWasm(item.programPath, out, env, false);
-      assert.equal(res.exitCode, 0, `w4 runelle-wasm build ${item.id} failed: ${res.stderr}`);
+      assertBuildOk(res, `w4 runelle-wasm build ${item.id}`);
       runelleWasmMods[item.id] = out;
     }
     compiled['runelle-wasm'] = runelleWasmMods.valid;
@@ -551,7 +572,7 @@ function verifyW4(selectedArms, env, scratchDir, receipts) {
 
 function makeRecord(manifest, fields) {
   return {
-    platform: PLATFORM_LABEL,
+    platform: manifest.platform,
     commit_sha: manifest.commit_sha,
     run_timestamp_utc: manifest.run_timestamp_utc,
     tool_versions: manifest.tool_versions,
@@ -560,11 +581,14 @@ function makeRecord(manifest, fields) {
     workload_id: fields.workload_id,
     arm: fields.arm,
     mode: fields.mode,
+    measurement_scope: fields.measurement_scope ?? 'process_end_to_end',
+    time_wrapper: fields.time_wrapper ?? 'none',
     trial_index: fields.trial_index,
     order_pass: fields.order_pass,
     wall_ms: fields.wall_ms ?? null,
     peak_rss_bytes: fields.peak_rss_bytes ?? null,
     exit_code: fields.exit_code ?? null,
+    signal: fields.signal ?? null,
     output_sha256: fields.output_sha256 ?? null,
     status: fields.status,
     units: fields.units ?? null,
@@ -592,6 +616,8 @@ function runInterleavedTrials({
         workload_id: workloadId,
         arm: spec.arm,
         mode,
+        measurement_scope: 'process_end_to_end',
+        time_wrapper: 'none',
         trial_index: 0,
         order_pass: 'none',
         status: 'unsupported',
@@ -611,30 +637,38 @@ function runInterleavedTrials({
     }
   }
 
-  // Timed trials interleaved forward / reversed
+  // Timed trials interleaved forward / reversed (each trial spawns a fresh child process)
   for (let t = 0; t < trials; t++) {
     const orderPass = t % 2 === 0 ? 'forward' : 'reversed';
     const ordered = orderPass === 'forward' ? supported : [...supported].reverse();
     for (const spec of ordered) {
       const res = runMeasured(spec.cmd, spec.args, { env, useTimeL: true });
-      const ok = res.exitCode === 0 && res.stdout.trim() === spec.expectedStdout;
+      const ok =
+        res.signal === null &&
+        res.exitCode === 0 &&
+        typeof spec.expectedStdout === 'string' &&
+        spec.expectedStdout.trim().length > 0 &&
+        res.stdout === spec.expectedStdout + '\n';
       records.push(
         makeRecord(manifest, {
           workload_id: workloadId,
           arm: spec.arm,
           mode,
+          measurement_scope: res.measurementScope,
+          time_wrapper: res.timeWrapper,
           trial_index: t,
           order_pass: orderPass,
           wall_ms: Number(res.wallMs.toFixed(4)),
           peak_rss_bytes: res.peakRssBytes,
           exit_code: res.exitCode,
+          signal: res.signal,
           output_sha256: res.outputSha256,
           status: ok ? 'ok' : 'failed',
           units: spec.units ?? null,
           unit_label: spec.unitLabel ?? null,
           detail: ok
             ? spec.note || ''
-            : `exit=${res.exitCode} stderr=${res.stderr.trim().slice(0, 120)}`,
+            : `exit=${res.exitCode} signal=${res.signal} stderr=${res.stderr.trim().slice(0, 120)}`,
         })
       );
     }
@@ -706,20 +740,25 @@ function runColdBuilds({ manifest, opts, env, scratchDir, records }) {
       const buildDir = fs.mkdtempSync(path.join(scratchDir, `cold-${spec.workload_id}-${spec.arm}-`));
       try {
         const res = spec.build(buildDir);
-        const ok = res.exitCode === 0;
+        const ok = res.signal === null && res.exitCode === 0;
         records.push(
           makeRecord(manifest, {
             workload_id: spec.workload_id,
             arm: spec.arm,
             mode: 'cold_build',
+            measurement_scope: res.measurementScope,
+            time_wrapper: res.timeWrapper,
             trial_index: b,
             order_pass: orderPass,
             wall_ms: Number(res.wallMs.toFixed(4)),
             peak_rss_bytes: res.peakRssBytes,
             exit_code: res.exitCode,
+            signal: res.signal,
             output_sha256: sha256(res.stdout),
             status: ok ? 'ok' : 'failed',
-            detail: ok ? spec.note : res.stderr.trim().slice(0, 120),
+            detail: ok
+              ? spec.note
+              : `exit=${res.exitCode} signal=${res.signal} stderr=${res.stderr.trim().slice(0, 120)}`,
           })
         );
       } finally {
@@ -760,6 +799,7 @@ function main() {
   const opts = parseArgs(process.argv.slice(2));
   const env = buildToolEnv();
   const manifest = collectEnvironment(env);
+  assertSupportedDarwinArm64Host(manifest);
 
   if (!opts.verifyOnly) {
     if (opts.requireAc && manifest.power_state !== 'AC Power') {
@@ -808,8 +848,9 @@ function main() {
 
     if (opts.workloads.includes('w1-greet')) {
       const dir = path.join(WORKLOADS_DIR, 'w1-greet');
-      const makeSpecs = (mode, iters) =>
-        opts.arms.map(arm => {
+      const makeSpecs = (mode, iters) => {
+        const prefix = iters === 1 ? 'single process' : `process startup + ${iters} repeats`;
+        return opts.arms.map(arm => {
           if (arm === 'runelle-node') {
             return {
               arm,
@@ -819,7 +860,7 @@ function main() {
               expectedStdout: 'Hello, Runelle!',
               units: iters,
               unitLabel: 'ops/s',
-              note: 'includes Node VM + Runelle runner',
+              note: `${prefix} (includes Node VM + Runelle runner)`,
             };
           }
           if (arm === 'node') {
@@ -831,7 +872,7 @@ function main() {
               expectedStdout: 'Hello, Runelle!',
               units: iters,
               unitLabel: 'ops/s',
-              note: 'includes Node VM',
+              note: `${prefix} (includes Node VM)`,
             };
           }
           if (arm === 'python3') {
@@ -843,7 +884,7 @@ function main() {
               expectedStdout: 'Hello, Runelle!',
               units: iters,
               unitLabel: 'ops/s',
-              note: 'includes Python 3 VM',
+              note: `${prefix} (includes Python 3 VM)`,
             };
           }
           return {
@@ -852,6 +893,7 @@ function main() {
             reason: 'Host-job workflow compares JS/Python host runtimes only',
           };
         });
+      };
 
       runInterleavedTrials({
         manifest,
@@ -866,7 +908,7 @@ function main() {
       runInterleavedTrials({
         manifest,
         workloadId: 'w1-greet',
-        mode: 'warm_exec',
+        mode: 'batch_end_to_end',
         armSpecs: makeSpecs('loop', 200),
         warmup: opts.warmup,
         trials: opts.trials,
@@ -877,15 +919,20 @@ function main() {
 
     if (opts.workloads.includes('w2-intersect')) {
       const dir = path.join(WORKLOADS_DIR, 'w2-intersect');
-      const refOut = runMeasured(
+      const refRes = runMeasured(
         process.execPath,
         [path.join(dir, 'node.js'), '--order', 'both', '--iters', '1'],
         { env, useTimeL: false }
-      ).stdout.trim();
+      );
+      assert.equal(refRes.signal, null, 'w2-intersect reference signal');
+      assert.equal(refRes.exitCode, 0, 'w2-intersect reference exit');
+      assert.ok(refRes.stdout.endsWith('\n'), 'w2-intersect reference newline');
+      const refOut = refRes.stdout.slice(0, -1);
 
-      const makeSpecs = iters =>
-        opts.arms.map(arm => {
-          const units = iters * 30;
+      const makeSpecs = iters => {
+        const units = iters * 30;
+        const prefix = iters === 1 ? 'single process (30 cases)' : `process startup + ${iters}x30 cases`;
+        return opts.arms.map(arm => {
           if (arm === 'runelle-node') {
             return {
               arm,
@@ -895,7 +942,7 @@ function main() {
               expectedStdout: refOut,
               units,
               unitLabel: 'cases/s',
-              note: 'includes Node VM + Runelle runner',
+              note: `${prefix} (includes Node VM + Runelle runner)`,
             };
           }
           if (arm === 'node') {
@@ -907,7 +954,7 @@ function main() {
               expectedStdout: refOut,
               units,
               unitLabel: 'cases/s',
-              note: 'includes Node VM',
+              note: `${prefix} (includes Node VM)`,
             };
           }
           if (arm === 'python3') {
@@ -919,7 +966,7 @@ function main() {
               expectedStdout: refOut,
               units,
               unitLabel: 'cases/s',
-              note: 'includes Python 3 VM',
+              note: `${prefix} (includes Python 3 VM)`,
             };
           }
           return {
@@ -928,6 +975,7 @@ function main() {
             reason: 'Host-job workflow compares JS/Python host runtimes only',
           };
         });
+      };
 
       runInterleavedTrials({
         manifest,
@@ -942,7 +990,7 @@ function main() {
       runInterleavedTrials({
         manifest,
         workloadId: 'w2-intersect',
-        mode: 'warm_exec',
+        mode: 'batch_end_to_end',
         armSpecs: makeSpecs(10),
         warmup: opts.warmup,
         trials: opts.trials,
@@ -954,9 +1002,10 @@ function main() {
     if (opts.workloads.includes('w3-digits-stats')) {
       const dir = path.join(WORKLOADS_DIR, 'w3-digits-stats');
       const boundary256 = w3State.fixtures.find(f => f.id === 'boundary_256_nines');
-      const makeSpecs = repeat =>
-        opts.arms.map(arm => {
-          const bytesTotal = 256 * repeat;
+      const makeSpecs = repeat => {
+        const bytesTotal = 256 * repeat;
+        const prefix = repeat === 1 ? 'single process' : `process startup + ${repeat} repeats`;
+        return opts.arms.map(arm => {
           if (arm === 'runelle-node') {
             return {
               arm,
@@ -972,7 +1021,7 @@ function main() {
               expectedStdout: boundary256.expected.stdout,
               units: bytesTotal,
               unitLabel: 'B/s',
-              note: 'includes Node VM + Runelle pure interpreter',
+              note: `${prefix} (includes Node VM + Runelle pure interpreter)`,
             };
           }
           if (arm === 'node') {
@@ -990,7 +1039,7 @@ function main() {
               expectedStdout: boundary256.expected.stdout,
               units: bytesTotal,
               unitLabel: 'B/s',
-              note: 'includes Node VM',
+              note: `${prefix} (includes Node VM)`,
             };
           }
           if (arm === 'python3') {
@@ -1008,7 +1057,7 @@ function main() {
               expectedStdout: boundary256.expected.stdout,
               units: bytesTotal,
               unitLabel: 'B/s',
-              note: 'includes Python 3 VM',
+              note: `${prefix} (includes Python 3 VM)`,
             };
           }
           if (arm === 'c-clang-o2') {
@@ -1020,7 +1069,7 @@ function main() {
               expectedStdout: boundary256.expected.stdout,
               units: bytesTotal,
               unitLabel: 'B/s',
-              note: 'native arm64 Mach-O (clang -O2)',
+              note: `${prefix} (native arm64 Mach-O, clang -O2)`,
             };
           }
           if (arm === 'rust-release') {
@@ -1032,7 +1081,7 @@ function main() {
               expectedStdout: boundary256.expected.stdout,
               units: bytesTotal,
               unitLabel: 'B/s',
-              note: 'native arm64 Mach-O (cargo --release)',
+              note: `${prefix} (native arm64 Mach-O, cargo --release)`,
             };
           }
           return {
@@ -1041,6 +1090,7 @@ function main() {
             reason: 'Pinned scalar compiler refuses modules/bytes (UnsupportedModules/UnsupportedBytes)',
           };
         });
+      };
 
       runInterleavedTrials({
         manifest,
@@ -1055,7 +1105,7 @@ function main() {
       runInterleavedTrials({
         manifest,
         workloadId: 'w3-digits-stats',
-        mode: 'warm_exec',
+        mode: 'batch_end_to_end',
         armSpecs: makeSpecs(200),
         warmup: opts.warmup,
         trials: opts.trials,
@@ -1077,7 +1127,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'includes Node VM + Runelle pure interpreter',
+              note: 'single process (includes Node VM + Runelle pure interpreter)',
             };
           }
           if (arm === 'runelle-arm64-clang') {
@@ -1089,7 +1139,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'native arm64 Mach-O (cli.js build / emitPure)',
+              note: 'single process (native arm64 Mach-O, cli.js build / emitPure)',
             };
           }
           if (arm === 'runelle-wasm') {
@@ -1101,7 +1151,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'includes wasmtime CLI startup',
+              note: 'single process (includes wasmtime CLI startup)',
             };
           }
           if (arm === 'node') {
@@ -1113,7 +1163,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'includes Node VM',
+              note: 'single process (includes Node VM)',
             };
           }
           if (arm === 'python3') {
@@ -1125,7 +1175,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'includes Python 3 VM',
+              note: 'single process (includes Python 3 VM)',
             };
           }
           if (arm === 'c-clang-o2') {
@@ -1137,7 +1187,7 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'native arm64 Mach-O (clang -O2)',
+              note: 'single process (native arm64 Mach-O, clang -O2)',
             };
           }
           if (arm === 'rust-release') {
@@ -1149,20 +1199,20 @@ function main() {
               expectedStdout: '8184',
               units: 350,
               unitLabel: 'steps/s',
-              note: 'native arm64 Mach-O (cargo --release)',
+              note: 'single process (native arm64 Mach-O, cargo --release)',
             };
           }
           return { arm, supported: false, reason: 'Unknown arm' };
         });
 
-      const makeWarmSpecs = repeat =>
+      const makeBatchSpecs = repeat =>
         opts.arms.map(arm => {
           const stepsTotal = 350 * repeat;
           if (arm === 'runelle-arm64-clang' || arm === 'runelle-wasm') {
             return {
               arm,
               supported: false,
-              reason: 'Closed scalar program capped at 10000 fuel per invocation; see cold_exec for single-invocation comparison',
+              reason: 'missing loop driver (single-shot cli.js build / wasmtime --invoke CLI; see cold_exec)',
             };
           }
           if (arm === 'runelle-node') {
@@ -1174,7 +1224,7 @@ function main() {
               expectedStdout: '8184',
               units: stepsTotal,
               unitLabel: 'steps/s',
-              note: 'pre-parsed Runelle evaluate() loop inside Node VM',
+              note: `process startup + ${repeat} repeats (includes Node VM + pre-parsed Runelle evaluate)`,
             };
           }
           if (arm === 'node') {
@@ -1186,7 +1236,7 @@ function main() {
               expectedStdout: '8184',
               units: stepsTotal,
               unitLabel: 'steps/s',
-              note: 'in-process steady-state loop in Node VM',
+              note: `process startup + ${repeat} repeats (includes Node VM)`,
             };
           }
           if (arm === 'python3') {
@@ -1198,7 +1248,7 @@ function main() {
               expectedStdout: '8184',
               units: stepsTotal,
               unitLabel: 'steps/s',
-              note: 'in-process steady-state loop in Python 3 VM',
+              note: `process startup + ${repeat} repeats (includes Python 3 VM)`,
             };
           }
           if (arm === 'c-clang-o2') {
@@ -1210,7 +1260,7 @@ function main() {
               expectedStdout: '8184',
               units: stepsTotal,
               unitLabel: 'steps/s',
-              note: 'in-process steady-state loop (clang -O2)',
+              note: `process startup + ${repeat} repeats (native arm64 Mach-O, clang -O2)`,
             };
           }
           if (arm === 'rust-release') {
@@ -1222,7 +1272,7 @@ function main() {
               expectedStdout: '8184',
               units: stepsTotal,
               unitLabel: 'steps/s',
-              note: 'in-process steady-state loop (cargo --release)',
+              note: `process startup + ${repeat} repeats (native arm64 Mach-O, cargo --release)`,
             };
           }
           return { arm, supported: false, reason: 'Unknown arm' };
@@ -1241,8 +1291,8 @@ function main() {
       runInterleavedTrials({
         manifest,
         workloadId: 'w4-checked-int',
-        mode: 'warm_exec',
-        armSpecs: makeWarmSpecs(200),
+        mode: 'batch_end_to_end',
+        armSpecs: makeBatchSpecs(200),
         warmup: opts.warmup,
         trials: opts.trials,
         env,

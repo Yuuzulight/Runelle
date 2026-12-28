@@ -63,13 +63,15 @@ fn run() -> Result<(), String> {
     let path = input_path.ok_or_else(|| "Missing --input FILE".to_string())?;
     let data = read_bounded(&path).map_err(|e| e.to_string())?;
 
-    let mut last = (0i32, 0i32);
+    let mut last = String::new();
     for _ in 0..repeat {
-        last = scan_bytes(black_box(&data));
-        black_box(last);
+        let (digits, sum) = scan_bytes(black_box(&data));
+        let formatted = format!("bytes={} digits={} digitSum={}", data.len(), digits, sum);
+        black_box(formatted.as_bytes());
+        last = formatted;
     }
 
-    println!("bytes={} digits={} digitSum={}", data.len(), last.0, last.1);
+    println!("{}", last);
     Ok(())
 }
 

@@ -9,7 +9,7 @@
 
 #define MAX_BYTES 256
 
-static volatile int64_t g_sink = 0;
+static volatile uint64_t g_sink = 0;
 
 static void scan_bytes(const uint8_t *buf, size_t len, int32_t *out_digits, int32_t *out_sum) {
     int32_t digits = 0;
@@ -85,11 +85,29 @@ int main(int argc, char **argv) {
 
     int32_t digits = 0;
     int32_t sum = 0;
+    char formatted[64];
+    formatted[0] = '\0';
     for (long r = 0; r < repeat; r++) {
         scan_bytes(buf, total, &digits, &sum);
-        g_sink = ((int64_t)digits << 32) ^ (int64_t)sum;
+        int written = snprintf(
+            formatted,
+            sizeof(formatted),
+            "bytes=%zu digits=%d digitSum=%d",
+            total,
+            digits,
+            sum
+        );
+        if (written < 0 || (size_t)written >= sizeof(formatted)) {
+            fprintf(stderr, "FormatError\n");
+            return 1;
+        }
+        uint64_t acc = 0;
+        for (int k = 0; k < written; k++) {
+            acc = (acc * 131u) + (unsigned char)formatted[k];
+        }
+        g_sink = acc;
     }
 
-    printf("bytes=%zu digits=%d digitSum=%d\n", total, digits, sum);
+    printf("%s\n", formatted);
     return 0;
 }
