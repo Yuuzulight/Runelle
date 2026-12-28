@@ -3,7 +3,39 @@
 The complete compiler in compiler.runelle compiles itself and pack.runelle.
 This separate Windows x64 profile leaves the existing pure interpreter,
 wide frontend and sandbox limits unchanged. Only run trusted programs.
-Loops have no fuel limit. Newly emitted blobs bound active art calls.
+Loops are unlimited by default. Newly emitted blobs bound active art calls.
+
+## Optional loop iteration budget
+
+    system limit 2 art main()->Int { while read() { write(65) } return 42 }
+
+For input hex 010100 this should write 4141 and return 42. With limit 1
+it should write 41 and exit 6. Use a single whitespace-delimited limit
+and unsigned decimal count (0 through 2147483647) immediately after system
+or program. This is a bootstrap extension. Omitting it leaves the normal
+entry and loop instructions unchanged, including for compiler and packer.
+
+Each true while condition spends one unit before any body instruction.
+False conditions cost nothing. All loops in the generated process share
+one count, including loops in conditions, nested calls and recursion.
+Returns never refund iterations. A condition fault takes precedence over
+exhaustion. An exhausted loop aborts before body effects or faults.
+Status 6 can also be returned explicitly, so check output and phase.
+This differs from interpreter fuel. Calls, straight-line work, condition
+evaluation itself and blocking I/O have no iteration cost. Keep external
+timeouts and the independent depth guard.
+
+The compiler uses cell
+18 for opt-in and 19 for the entry jump displacement position. The optional
+six-byte mov R13D,imm32 moves that position from 7 to 13. Both root paths
+patch relative to the end of the displacement. After the false jump, a
+while emits dec R13D and jns over nine bytes of abort(6). Zero decrements
+to -1 and aborts immediately. The signed maximum cannot wrap on this path.
+Keep the back edge targeting condition evaluation. Only returning services
+spill and restore R13 alongside R14. Generated calls share R13 directly.
+No guest cell, runtime change or packer change is needed. Keep normal
+self-build sources without a directive. Replay fixtures/loops.json with
+both stages alongside depth and frames.
 
 ## Depth limits
 
@@ -27,7 +59,7 @@ outer art call can hold three earlier arguments against three entries.
 Allow one extra push for the final argument of the innermost call.
 That gives at most 129 pending pushes. Adding four incoming arguments,
 saved RBP, return address, up to 16 scoped local slots and two slots
-for service spill and call fits within 160 eight-byte slots per frame.
+for service spill and call (three with limit) fits within 160 eight-byte slots per frame.
 513 activations use at most 641.25 KiB of generated stack under the
 usual 1 MiB reserve, excluding host and Windows service internals.
 This is a logical depth check, not an OS stack probe. See fixtures/depth.json
@@ -143,21 +175,21 @@ in fixtures for independent parser nesting and run-time call boundaries.
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against paired-build.txt
+MSVC linker and SDK import library. Verify hashes against loop-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 44 native tools. Use separate fresh directories
+Start with the verified PR 45 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See paired-build.txt and paired-replay.txt for this revision.
+exit separately. See loop-build.txt and loop-partial.txt for the incomplete replay.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
@@ -208,7 +240,38 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Paired field evidence at 426d96d
+## Completed traced loop replay
+
+See loop-replay.txt for staged byte hashes and selected results. The compiler,
+packer, decoder and case inputs are from 0bf59e54. Local driver dc182e0
+instrumented guard, rebuild and verify with phase timing and aggregate CPU
+deltas at existing checks. Those scripts stayed local. This run establishes
+coverage with tracing enabled. Timing and CPU load can differ without it.
+
+Three earlier attempts stopped at CPU readings of 100%, 99% and 91% before
+overlap1, params5 and combined9 respectively. Their cause remains unknown.
+Before the fresh launch the operator corrected the hash lookup to use the
+previous stage output instead of its predecessor and supplied explicit
+Select-String path arguments. Neither error started a build. The fresh run
+used the stage and pack executable hashes in loop-build.txt as prior tools.
+Peak sampled load was 61%. No thresholds changed or cases resumed.
+
+Both stages completed 264 manifest cases each, including 25 loop and 39
+overlap cases, plus the failed read. All four dialect pairs matched on
+both stages. All 16 inert controls were rejected. The mutant exited 4
+after byte 41. Compiler and packer raw, COFF and PE pairs matched.
+
+## Partial loop evidence at 045d05b
+
+The seed-free build and inert controls exited 0. Compiler and packer
+matched raw, COFF and PE pairs. The verifier exited 1 when the CPU guard
+reported 100 percent before overlap. Each stage completed 225 manifest
+rows and the failed-read case, including all 25 loop fixtures. Loop 12
+decoded both tick sites and all four R13/R14 service wrappers. Mutation
+returned 4 after byte 41. The 39 overlap rows and dialect comparisons
+were outstanding at that stop. See the separate completed replay above.
+
+## Historical paired field evidence at 426d96d
 
 Both parents exited 0. Compiler and packer outputs matched across stages
 for raw, COFF and PE. Each stage passed 240 cases. Forms row 23 changed
