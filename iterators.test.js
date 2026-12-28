@@ -113,6 +113,9 @@ const ordered = ints+'fn keep(v:Int,i:Int)->Bool{return not(eq(i,1))} '+
   'return inspect(N().push(7).push(8).push(3))';
 assert.equal(run(ordered),373);
 assert.equal(run(ordered.replace('xs.filter(keep).fold','xs.filter(keep).filter(keep).fold')),307);
+// Read the entire original after filtering, including the rejected middle value.
+assert.equal(run(ordered.replace('mul(xs.size(),100)',
+  'mul(add(mul(xs.size(),1000),xs.fold(0,digits)),100)')),378373);
 assert.equal(run(ints+'struct Row(filter:Int) return Row(9).filter'),9);
 rejects('Unknown',() => parse(ints+'return N().filter(absent).size()'));
 rejects('GenericCallback',() => parse(ints+'fn id<T>(x:T)->T{return x} return N().filter(id).size()'));
@@ -135,6 +138,16 @@ const budget = (n,body) => ints+'fn append(a:N,i:Int)->N{return a.push(i)} '+
   'return count(repeat('+n+',N(),append),repeat(64,N(),append))';
 assert.equal(run(budget(62,'lt(i,63)')),63);
 rejects('Storage',() => run(budget(62,'true')));
+// One 62-element inner collection (1953 slots), 64 references to it
+// (2080 slots), then 63 or 64 retained references (4096 or 4097 total).
+const sharedRows = ints+'collection Rows(N,64) struct State(row:N,rows:Rows) '+
+  'fn append(a:N,i:Int)->N{return a.push(i)} '+
+  'fn share(s:State,i:Int)->State{return State(s.row,s.rows.push(s.row))} '+
+  'fn retain(row:N,i:Int)->Bool{return lt(i,63)} '+
+  'fn inspect(r:Rows)->Int{return add(mul(r.size(),100),r.at(62).at(61))} '+
+  'return inspect(repeat(64,State(repeat(62,N(),append),Rows()),share).rows.filter(retain))';
+assert.equal(run(sharedRows),6361);
+rejects('Storage',() => run(sharedRows.replace('lt(i,63)','true')));
 assert.equal(run(budget(63,'false')),0);
 rejects('Storage',() => run(budget(63,'if eq(i,0) { true } else { eq(div(1,0),0) }')));
 rejects('Division',() => run(budget(63,'eq(div(1,0),0)')));
