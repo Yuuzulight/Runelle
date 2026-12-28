@@ -14,4 +14,3 @@ function Invoke-Blob($program,$file,$out) {
   if (!$p.WaitForExit(15000)) { taskkill /PID $p.Id /T /F; throw 'timeout' }
   return $p.ExitCode
 }
-
