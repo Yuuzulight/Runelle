@@ -37,7 +37,7 @@ for parser boundaries, sibling reuse, typed recursion and zero-arity recursion.
 
 The verifier runs check-r14.ps1 on stage2.bin and stage3.bin before
 the build-only exit. It also accepts a native rebuild directory directly
-via -Directory. Each R14 line identifies a stage, SHA256, service, exact
+via -Directory. Each R14 service line identifies a stage, SHA256, service, exact
 bytes, count and hexadecimal call offsets from blob start. Replay retains
 these lines in status.log. Require all four services in each stage.
 
@@ -140,21 +140,21 @@ in fixtures for independent parser nesting and run-time call boundaries.
 ## Normal rebuild
 
 Start from a trusted native compiler, packer, fixed runtime.obj and x64
-MSVC linker and SDK import library. Verify hashes against projection-build.txt
+MSVC linker and SDK import library. Verify hashes against r14-build.txt
 for the recorded toolchain. Clear inherited LINK, _LINK_ and ML options.
 Use Windows PowerShell from the repository root with absolute paths.
 Set $prior, $packer, $runtime, $link and $lib to those five files.
 
     ./bootstrap/rebuild.ps1 -Prior $prior -Packer $packer -Runtime $runtime -Linker $link -Library $lib
 
-Start with the verified PR 42 native tools. Use separate fresh directories
+Start with the verified PR 43 native tools. Use separate fresh directories
 for rebuild and replay. Omit seed.js and runtime assembly from the input
 copies. After both compiler and packer stage comparisons pass, use the
 new stage3.exe and pack3.exe for verification. Require the original 22
 outcomes per stage, mutation exit 4 with byte 41, 15 parameter cases,
 14 direct-root cases and all 39 overlap rows per stage. The historical
 hashes below identify prior tools only. Capture new hashes and the parent
-exit separately. See projection-build.txt and projection-replay.txt for this revision.
+exit separately. See r14-build.txt and r14-replay.txt for this revision.
 
 Set $dir to the fresh printed directory. The driver builds stage2 with the prior guarded compiler, builds pack2 with stage2, then builds stage3 and pack3
 with the new tools. It compares SHA256 separately for raw code, objects
@@ -205,7 +205,21 @@ This is self-hosting for this compiler profile. Full language work includes loca
 types, modules, precise diagnostics and a bounded execution model. The
 native profile uses direct code generation without the scalar IR verifier.
 
-## Statement projection replay
+## R14 and pressure evidence at 99039cd
+
+Both stages passed 216 cases. Each decoded 7608 instruction groups with
+1500 valid direct targets. The returning service counts were read 1,
+write 1, get 127 and put 229. Pressure cases returned 42 with byte 2a
+and 5 with empty output. Compiler and packer raw, COFF and PE pairs
+matched. The mutation exited 4 after byte 41. All three parent exits were 0.
+
+    ./bootstrap/check-r14-controls.ps1 -Directory $dir
+
+Run the controls on the rebuild output. They first check the originals
+in a fresh copy, then alter only inert copies and require eight specific
+rejections per stage. See r14-controls.txt, r14-build.txt and r14-replay.txt.
+
+## Historical statement projection replay
 
 Before the fix, both guarded stages rejected a statement beginning with
 bind.x while the identical p.x case returned 42. See projection-before.txt.

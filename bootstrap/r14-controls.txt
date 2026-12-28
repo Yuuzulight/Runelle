@@ -1,0 +1,19 @@
+Driver 99039cd8c8d65513cc62dd780bbae58a0c2293d0
+Parent observed exit 0
+Control stage2 save rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 restore rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 bare rejected stage2 unsupported, truncated or unguarded instruction at 67
+Control stage2 target-call rejected stage2 invalid branch or call target 67
+Control stage2 target-pop rejected stage2 invalid branch or call target 71
+Control stage2 outside rejected stage2 invalid branch or call target 25822
+Control stage2 truncated rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 missing rejected stage2 missing R14 coverage for read
+Control stage3 save rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 restore rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 bare rejected stage3 unsupported, truncated or unguarded instruction at 67
+Control stage3 target-call rejected stage3 invalid branch or call target 67
+Control stage3 target-pop rejected stage3 invalid branch or call target 71
+Control stage3 outside rejected stage3 invalid branch or call target 25822
+Control stage3 truncated rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 missing rejected stage3 missing R14 coverage for read
+Complete inert controls
