@@ -14,7 +14,12 @@ $files = if ($NativeOnly) {
 foreach ($file in $files) {
     $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
     $load = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
-    if (!$free -or $free -lt 4194304 -or $null -eq $load -or $load -gt 80) { throw 'Resource guard' }
+    if (!$free -or $free -lt 4194304 -or $null -eq $load -or $load -gt 80) {
+        # Report only the fixed suite name and the samples that triggered this check.
+        $freeKiB = if ($null -eq $free) { 'missing' } else { [uint64]$free }
+        $cpuPercent = if ($null -eq $load) { 'missing' } else { [double]$load }
+        throw "Resource guard phase=$file freeKiB=$freeKiB minFreeKiB=4194304 cpuPercent=$cpuPercent maxCpuPercent=80"
+    }
     if ($file -like '*.test.js') {
         node --permission --allow-fs-read=. $file
     } else {
