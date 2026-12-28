@@ -1,0 +1,75 @@
+Driver b64c0c67a5cd4a116bde155a369ee9d18189ad3e
+Parent observed exit 0
+PowerShell 5.1.26100.10248
+Prior native stage3 from native-c141b9b7 run
+SDK 10.0.26100.0 x64
+stage1 compiler.runelle -> stage2 status=0
+stage2 compiler.runelle -> stage3 status=0
+Tool link.exe 14.51.36246.0
+Artifact link.exe 3E173CDF4A8EA9493D26CE007DA3DBA0E053F4002FA981FB47699DB0F1DA91A3
+Artifact kernel32.lib 341C7D56125A03B458E4D5093E4C79B33123CCFDFD610FE236937B8E6F3134BB
+Artifact pack.exe FDA3BC391F517D31F338E68DF62EFACEBEB6696099690E08C932031BF1E0A2D9
+Artifact runtime.obj 9308036006261B77D63CAC0DA5DDBB4D1976564B25A5DAC60AFDDEF509B96C69
+Artifact stage2.obj 024C9A6F28FBEB0FCADD50D2576E6039DC0FD66CF84511830892DFAF5268AA0B
+Artifact stage3.obj 024C9A6F28FBEB0FCADD50D2576E6039DC0FD66CF84511830892DFAF5268AA0B
+Artifact compiler.runelle DCA9B563D1659A2BA42945B245E311370B972CCA36ED5566930808578A43627C
+Artifact stage1.exe F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+Artifact stage2.bin 410C8A6CDE82F005A508D48AA14C1FB068B2B423987CAB5C0B0A208E7402000D
+Artifact stage2.exe F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+Artifact stage3.bin 410C8A6CDE82F005A508D48AA14C1FB068B2B423987CAB5C0B0A208E7402000D
+Artifact stage3.exe F2A9B33AC5261D11B9F2727927F06390AFB75D0233F6205C99E7EBA9127BE4B8
+cases1-stage2 compile=0 status=0 hex=2a
+cases1-stage3 compile=0 status=0 hex=2a
+cases2-stage2 compile=0 status=0 hex=2b
+cases2-stage3 compile=0 status=0 hex=2b
+cases3-stage2 compile=0 status=0 hex=41
+cases3-stage3 compile=0 status=0 hex=41
+cases4-stage2 compile=0 status=0 hex=42
+cases4-stage3 compile=0 status=0 hex=42
+cases5-stage2 compile=0 status=0 hex=000102
+cases5-stage3 compile=0 status=0 hex=000102
+cases6-stage2 compile=0 status=0 hex=0080ff0d0a1a7f
+cases6-stage3 compile=0 status=0 hex=0080ff0d0a1a7f
+cases7-stage2 compile=0 status=0 hex=
+cases7-stage3 compile=0 status=0 hex=
+cases8-stage2 compile=0 status=0 hex=052701
+cases8-stage3 compile=0 status=0 hex=052701
+cases9-stage2 compile=0 status=7 hex=2b
+cases9-stage3 compile=0 status=7 hex=2b
+cases10-stage2 compile=0 status=0 hex=0000ff
+cases10-stage3 compile=0 status=0 hex=0000ff
+cases11-stage2 compile=0 status=2 hex=41
+cases11-stage3 compile=0 status=2 hex=41
+cases12-stage2 compile=0 status=2 hex=41
+cases12-stage3 compile=0 status=2 hex=41
+cases13-stage2 compile=0 status=3 hex=41
+cases13-stage3 compile=0 status=3 hex=41
+cases14-stage2 compile=0 status=3 hex=41
+cases14-stage3 compile=0 status=3 hex=41
+cases15-stage2 compile=2 empty
+cases15-stage3 compile=2 empty
+cases16-stage2 compile=2 empty
+cases16-stage3 compile=2 empty
+cases17-stage2 compile=2 empty
+cases17-stage3 compile=2 empty
+stage2 changed.src -> changed status=0
+changed cases13.src -> mutant status=0
+Mutation exit 4 prefix 41
+strict1-stage2 compile=0 status=0 hex=0101
+strict1-stage3 compile=0 status=0 hex=0101
+strict2-stage2 compile=0 status=2 hex=41
+strict2-stage3 compile=0 status=2 hex=41
+strict3-stage2 compile=0 status=2 hex=41
+strict3-stage3 compile=0 status=2 hex=41
+strict4-stage2 compile=0 status=3 hex=41
+strict4-stage3 compile=0 status=3 hex=41
+stage2 failed.src -> io-stage2 status=0
+stage2 failed read 3 41
+stage3 failed.src -> io-stage3 status=0
+stage3 failed read 3 41
+Artifact changed.src 8FAE4C3A8270D845E3C4663EF3FD5D0AE006AAABC65464FF926F341DFD06A42E
+Artifact changed.bin 92A094BFCE6993E88C3701653E019203C5B5CA2A132E9BE4B51DD28EA4AAD21A
+Artifact changed.exe 6F8E9258DE08A7C7A755D19C3CA2DB6117F9E9290456A9B11F88A954DDF925CD
+Artifact mutant.bin 6CC30F96F4724708930ECBCF07C9A561D9B58FB4AAA14F06966323EBD38BB098
+Artifact mutant.exe CF537D0908FB9C5E0D4F6E96EE2D9E9D607B221843255BEE6BBE0A995C1864DA
+Complete full replay

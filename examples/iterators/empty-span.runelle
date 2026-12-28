@@ -1,0 +1,5 @@
+program
+struct Span(start:Int,width:Int)
+collection Spans(Span,8)
+fn empty(span:Span,index:Int)->Bool { return eq(span.width,0) }
+return Spans().push(Span(0,4)).push(Span(4,0)).any(empty)

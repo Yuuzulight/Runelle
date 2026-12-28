@@ -1,0 +1,623 @@
+Compiler revision 0bf59e54d81a3bf2d9401d990f7ab148b506bc65
+Local traced driver dc182e0cacefad535a85b098afa5ecf4f2087f49
+SHA256 of staged replay inputs
+compiler.runelle 425784824C648A7D80AEDA9D3E5522110EF38D77836D75629458E8301C055935
+pack.runelle BFC00014E598157B5FADD44B4B96BC0F5B1FE3AB7B6C6FB54F52E74AFCA803B6
+guard.ps1 72D3BE3B637276328D303A34C607266FF666ADAB0A992772D428150D7BFFA524
+untraced guard.ps1 284DB547799B060817546A55F45BB174F2D9EB64C29B54C4DDDE46076CE35806
+verify.ps1 F919D703909A16571C384C25A4D6CAFBB44D2EEA3EF838BF43DB9D14250B160C
+untraced verify.ps1 5E9966B92CB5A3A339AC0C46622F1443D3E1ABA345B16B6FB04D1E5FAB9F3218
+rebuild.ps1 11191297988EC314363112D91A65330C51F4925793AD8EA40711350AB0D67D69
+untraced rebuild.ps1 7F50BDCC245FB278D2FA607875DD89198DCB2177309BC9F2B9A23815191C3DA7
+check-r14.ps1 82D2E05F5F000D8FFCB6E6D0B71E96B179C7282A445D2D36570AFB738026534B
+check-r14-controls.ps1 9683B4E0AF3EBF40D239F35DC93B5B2920440F160221093A0BCB9C9C49C1EBAF
+fixtures/loops.json ECA0E2BA8C00B6621E2CE5200E39F7C35051F8EA02162AF1BD3A57DBC0AA6B3E
+rebuild exit=0
+check-r14-controls exit=0
+verify exit=0
+Outer exit 0
+prior.exe 4B4347F3FAED32E8498401495487B98FB41D308BCB10E60FD9CD43507EBA40AB
+pack.exe 1A609E725F28556EBE345B29749905DF24F9C1AFA7CDDCF821E2633C24049B77
+runtime.obj 9308036006261B77D63CAC0DA5DDBB4D1976564B25A5DAC60AFDDEF509B96C69
+link.exe 3E173CDF4A8EA9493D26CE007DA3DBA0E053F4002FA981FB47699DB0F1DA91A3
+kernel32.lib 341C7D56125A03B458E4D5093E4C79B33123CCFDFD610FE236937B8E6F3134BB
+stage 2=3 bin ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C
+stage 2=3 obj DA6A4EF78C2DE6FD29D9D629427A98187AFAFA56207F80A5F4521B274F574D53
+stage 2=3 exe 4B4347F3FAED32E8498401495487B98FB41D308BCB10E60FD9CD43507EBA40AB
+pack 2=3 bin 60685BF5B8F87EF376870647794C1D67EFAA0741027495BD750EAD0F382F2177
+pack 2=3 obj 3FA30CA2B60A95CB16A84EB7D266FA2C28FC6A9088D420C5C16C930936968E5A
+pack 2=3 exe 1A609E725F28556EBE345B29749905DF24F9C1AFA7CDDCF821E2633C24049B77
+Control stage2 save rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 restore rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 bare rejected stage2 unsupported, truncated or unguarded instruction at 67
+Control stage2 target-call rejected stage2 invalid branch or call target 67
+Control stage2 target-pop rejected stage2 invalid branch or call target 71
+Control stage2 outside rejected stage2 invalid branch or call target 28880
+Control stage2 truncated rejected stage2 unsupported, truncated or unguarded instruction at 65
+Control stage2 missing rejected stage2 missing R14 coverage for read
+Control stage3 save rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 restore rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 bare rejected stage3 unsupported, truncated or unguarded instruction at 67
+Control stage3 target-call rejected stage3 invalid branch or call target 67
+Control stage3 target-pop rejected stage3 invalid branch or call target 71
+Control stage3 outside rejected stage3 invalid branch or call target 28880
+Control stage3 truncated rejected stage3 unsupported, truncated or unguarded instruction at 65
+Control stage3 missing rejected stage3 missing R14 coverage for read
+Complete inert controls
+Artifact link.exe 3E173CDF4A8EA9493D26CE007DA3DBA0E053F4002FA981FB47699DB0F1DA91A3
+Artifact kernel32.lib 341C7D56125A03B458E4D5093E4C79B33123CCFDFD610FE236937B8E6F3134BB
+Artifact pack.exe 1A609E725F28556EBE345B29749905DF24F9C1AFA7CDDCF821E2633C24049B77
+Artifact runtime.obj 9308036006261B77D63CAC0DA5DDBB4D1976564B25A5DAC60AFDDEF509B96C69
+Artifact stage2.obj DA6A4EF78C2DE6FD29D9D629427A98187AFAFA56207F80A5F4521B274F574D53
+Artifact stage3.obj DA6A4EF78C2DE6FD29D9D629427A98187AFAFA56207F80A5F4521B274F574D53
+Artifact compiler.runelle 425784824C648A7D80AEDA9D3E5522110EF38D77836D75629458E8301C055935
+Artifact stage1.exe 4B4347F3FAED32E8498401495487B98FB41D308BCB10E60FD9CD43507EBA40AB
+Artifact stage2.bin ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C
+Artifact stage2.exe 4B4347F3FAED32E8498401495487B98FB41D308BCB10E60FD9CD43507EBA40AB
+Artifact stage3.bin ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C
+Artifact stage3.exe 4B4347F3FAED32E8498401495487B98FB41D308BCB10E60FD9CD43507EBA40AB
+R14 stage2 ticks=0 decoded=8474 targets=1669 bytes=28880
+R14 stage2 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=read bytes=415641FF5700415E count=1 calls=0x43
+R14 stage2 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=write bytes=415641FF5708415E count=1 calls=0x7087
+R14 stage2 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=get bytes=415641FF5710415E count=150 calls=0x24,0x34,0x65,0x9D,0x86A,0x8A7,0x909,0x929,0x956,0x976,0x9B0,0x9D0,0xA0A,0xA2A,0xAD3,0xB5A,0xBDD,0xDA8,0xE5A,0xE9D,0xECB,0xF3A,0xFC5,0xFED,0x10A8,0x10B8,0x10E0,0x10FA,0x110A,0x1138,0x1152,0x117A,0x1194,0x11B6,0x11E3,0x120A,0x1241,0x18DC,0x195A,0x2594,0x25A4,0x25CC,0x25E6,0x2625,0x2635,0x266C,0x26A3,0x26B3,0x26EB,0x274A,0x282F,0x2863,0x2880,0x289A,0x28D9,0x2918,0x294F,0x2AA1,0x2B23,0x2C2C,0x2D31,0x2D4B,0x2D8E,0x2DF2,0x2E2A,0x2F07,0x2F17,0x2F41,0x2F5D,0x2F7A,0x2F94,0x3051,0x30C8,0x30E4,0x3101,0x311B,0x315A,0x3199,0x31D0,0x3284,0x331F,0x332F,0x3385,0x33B7,0x33C7,0x34D6,0x35FF,0x36CE,0x3F12,0x3F41,0x3F79,0x4056,0x40BD,0x40CD,0x44C9,0x4522,0x4587,0x45A1,0x45C9,0x45E3,0x4666,0x4680,0x46CF,0x46E9,0x48F1,0x4934,0x4B72,0x4B82,0x4C9A,0x4CF9,0x4E72,0x50D2,0x5109,0x5280,0x52CA,0x531F,0x5474,0x562E,0x5809,0x5852,0x5978,0x5998,0x59BA,0x59E1,0x5AED,0x5BEE,0x5C0E,0x5C35,0x5C62,0x5CE1,0x616E,0x644E,0x6497,0x64E0,0x6529,0x6853,0x697D,0x6C2F,0x6CA0,0x6CDD,0x6DD7,0x6E10,0x6E94,0x6F38,0x6F5A,0x6F6A,0x7024,0x7063,0x707D,0x709C
+R14 stage2 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=put bytes=415641FF5718415E count=263 calls=0x50,0x88,0x3A9,0x475,0x4CF,0x53F,0x590,0x630,0x6A3,0x731,0x77D,0x83F,0x8B4,0x8F3,0x941,0x99B,0x9F5,0xA44,0xA6E,0xAC3,0xB67,0xBA6,0xC1D,0xC47,0xC8C,0xCCC,0xD32,0xD99,0xE2D,0xF9B,0x100A,0x103E,0x1099,0x115F,0x11A1,0x11CE,0x11F0,0x122D,0x125A,0x1289,0x12B7,0x12E5,0x1313,0x1341,0x136F,0x139D,0x13CB,0x13F9,0x1427,0x1455,0x1489,0x14B7,0x14E5,0x1513,0x1541,0x156F,0x159D,0x15CB,0x15F9,0x1627,0x1655,0x1689,0x16B7,0x16E5,0x1713,0x1741,0x176F,0x179D,0x17CB,0x17F9,0x1827,0x1855,0x1889,0x18B7,0x18FC,0x192A,0x197A,0x19A8,0x19DB,0x1A09,0x1A3D,0x1A6B,0x1A99,0x1AF6,0x1B24,0x1B9C,0x1BCA,0x1C42,0x1C70,0x1C9E,0x1D16,0x1D44,0x1DA6,0x1DD4,0x1E02,0x1E30,0x1E92,0x1EC0,0x1F04,0x1F32,0x1F60,0x1F8E,0x2006,0x2034,0x2062,0x2090,0x20BE,0x20EC,0x211A,0x2148,0x21AA,0x21D8,0x2206,0x2234,0x2262,0x2290,0x22BE,0x22EC,0x256D,0x2585,0x2652,0x268F,0x277B,0x283C,0x2854,0x28E6,0x28FE,0x293B,0x2B57,0x2C60,0x2DC2,0x2E15,0x2E4D,0x2F4E,0x2FB4,0x2FEC,0x301A,0x307F,0x30B3,0x30D5,0x3167,0x317F,0x31BC,0x3207,0x321F,0x324D,0x32B2,0x335A,0x33A8,0x33FC,0x3445,0x34F6,0x350E,0x3552,0x360C,0x374E,0x37A8,0x37D6,0x3804,0x3832,0x3860,0x3904,0x3A10,0x3A80,0x3AFF,0x3B6B,0x3B99,0x3BDD,0x3C0B,0x3C39,0x3C96,0x3CF8,0x3D2B,0x3DB9,0x3DE7,0x3E15,0x3E43,0x3E9D,0x3F2C,0x3F4E,0x3F86,0x40AE,0x411E,0x419A,0x42B0,0x432C,0x435A,0x4388,0x43B6,0x43FA,0x4603,0x4631,0x472F,0x475D,0x478B,0x47B9,0x47FD,0x4991,0x4BB7,0x4BE5,0x4C13,0x4C41,0x4C6F,0x4CCE,0x4D1C,0x4DA0,0x4DD3,0x4E7F,0x4F9D,0x500D,0x503B,0x5069,0x5097,0x528D,0x52A5,0x5369,0x53EF,0x5407,0x5481,0x56D5,0x583D,0x5875,0x5932,0x59A5,0x59FE,0x5A1C,0x5A34,0x5B39,0x5B67,0x5B95,0x5BC3,0x5C52,0x5C82,0x5CB0,0x5CFF,0x5D2D,0x5D60,0x5D8E,0x60B4,0x6131,0x6236,0x625F,0x62C1,0x64CB,0x6514,0x654C,0x696E,0x6A85,0x6AB3,0x6B12,0x6B40,0x6B6E,0x6B9C,0x6BDB,0x6BF3,0x6D44,0x6DE4,0x6E43,0x6ECF,0x6F45,0x6F9D,0x7015,0x70BF
+R14 stage3 ticks=0 decoded=8474 targets=1669 bytes=28880
+R14 stage3 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=read bytes=415641FF5700415E count=1 calls=0x43
+R14 stage3 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=write bytes=415641FF5708415E count=1 calls=0x7087
+R14 stage3 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=get bytes=415641FF5710415E count=150 calls=0x24,0x34,0x65,0x9D,0x86A,0x8A7,0x909,0x929,0x956,0x976,0x9B0,0x9D0,0xA0A,0xA2A,0xAD3,0xB5A,0xBDD,0xDA8,0xE5A,0xE9D,0xECB,0xF3A,0xFC5,0xFED,0x10A8,0x10B8,0x10E0,0x10FA,0x110A,0x1138,0x1152,0x117A,0x1194,0x11B6,0x11E3,0x120A,0x1241,0x18DC,0x195A,0x2594,0x25A4,0x25CC,0x25E6,0x2625,0x2635,0x266C,0x26A3,0x26B3,0x26EB,0x274A,0x282F,0x2863,0x2880,0x289A,0x28D9,0x2918,0x294F,0x2AA1,0x2B23,0x2C2C,0x2D31,0x2D4B,0x2D8E,0x2DF2,0x2E2A,0x2F07,0x2F17,0x2F41,0x2F5D,0x2F7A,0x2F94,0x3051,0x30C8,0x30E4,0x3101,0x311B,0x315A,0x3199,0x31D0,0x3284,0x331F,0x332F,0x3385,0x33B7,0x33C7,0x34D6,0x35FF,0x36CE,0x3F12,0x3F41,0x3F79,0x4056,0x40BD,0x40CD,0x44C9,0x4522,0x4587,0x45A1,0x45C9,0x45E3,0x4666,0x4680,0x46CF,0x46E9,0x48F1,0x4934,0x4B72,0x4B82,0x4C9A,0x4CF9,0x4E72,0x50D2,0x5109,0x5280,0x52CA,0x531F,0x5474,0x562E,0x5809,0x5852,0x5978,0x5998,0x59BA,0x59E1,0x5AED,0x5BEE,0x5C0E,0x5C35,0x5C62,0x5CE1,0x616E,0x644E,0x6497,0x64E0,0x6529,0x6853,0x697D,0x6C2F,0x6CA0,0x6CDD,0x6DD7,0x6E10,0x6E94,0x6F38,0x6F5A,0x6F6A,0x7024,0x7063,0x707D,0x709C
+R14 stage3 sha256=ED725A7DE5747DBDCEE94A0B8EC835A7AF7C73C39712D1D1470194B365A7460C service=put bytes=415641FF5718415E count=263 calls=0x50,0x88,0x3A9,0x475,0x4CF,0x53F,0x590,0x630,0x6A3,0x731,0x77D,0x83F,0x8B4,0x8F3,0x941,0x99B,0x9F5,0xA44,0xA6E,0xAC3,0xB67,0xBA6,0xC1D,0xC47,0xC8C,0xCCC,0xD32,0xD99,0xE2D,0xF9B,0x100A,0x103E,0x1099,0x115F,0x11A1,0x11CE,0x11F0,0x122D,0x125A,0x1289,0x12B7,0x12E5,0x1313,0x1341,0x136F,0x139D,0x13CB,0x13F9,0x1427,0x1455,0x1489,0x14B7,0x14E5,0x1513,0x1541,0x156F,0x159D,0x15CB,0x15F9,0x1627,0x1655,0x1689,0x16B7,0x16E5,0x1713,0x1741,0x176F,0x179D,0x17CB,0x17F9,0x1827,0x1855,0x1889,0x18B7,0x18FC,0x192A,0x197A,0x19A8,0x19DB,0x1A09,0x1A3D,0x1A6B,0x1A99,0x1AF6,0x1B24,0x1B9C,0x1BCA,0x1C42,0x1C70,0x1C9E,0x1D16,0x1D44,0x1DA6,0x1DD4,0x1E02,0x1E30,0x1E92,0x1EC0,0x1F04,0x1F32,0x1F60,0x1F8E,0x2006,0x2034,0x2062,0x2090,0x20BE,0x20EC,0x211A,0x2148,0x21AA,0x21D8,0x2206,0x2234,0x2262,0x2290,0x22BE,0x22EC,0x256D,0x2585,0x2652,0x268F,0x277B,0x283C,0x2854,0x28E6,0x28FE,0x293B,0x2B57,0x2C60,0x2DC2,0x2E15,0x2E4D,0x2F4E,0x2FB4,0x2FEC,0x301A,0x307F,0x30B3,0x30D5,0x3167,0x317F,0x31BC,0x3207,0x321F,0x324D,0x32B2,0x335A,0x33A8,0x33FC,0x3445,0x34F6,0x350E,0x3552,0x360C,0x374E,0x37A8,0x37D6,0x3804,0x3832,0x3860,0x3904,0x3A10,0x3A80,0x3AFF,0x3B6B,0x3B99,0x3BDD,0x3C0B,0x3C39,0x3C96,0x3CF8,0x3D2B,0x3DB9,0x3DE7,0x3E15,0x3E43,0x3E9D,0x3F2C,0x3F4E,0x3F86,0x40AE,0x411E,0x419A,0x42B0,0x432C,0x435A,0x4388,0x43B6,0x43FA,0x4603,0x4631,0x472F,0x475D,0x478B,0x47B9,0x47FD,0x4991,0x4BB7,0x4BE5,0x4C13,0x4C41,0x4C6F,0x4CCE,0x4D1C,0x4DA0,0x4DD3,0x4E7F,0x4F9D,0x500D,0x503B,0x5069,0x5097,0x528D,0x52A5,0x5369,0x53EF,0x5407,0x5481,0x56D5,0x583D,0x5875,0x5932,0x59A5,0x59FE,0x5A1C,0x5A34,0x5B39,0x5B67,0x5B95,0x5BC3,0x5C52,0x5C82,0x5CB0,0x5CFF,0x5D2D,0x5D60,0x5D8E,0x60B4,0x6131,0x6236,0x625F,0x62C1,0x64CB,0x6514,0x654C,0x696E,0x6A85,0x6AB3,0x6B12,0x6B40,0x6B6E,0x6B9C,0x6BDB,0x6BF3,0x6D44,0x6DE4,0x6E43,0x6ECF,0x6F45,0x6F9D,0x7015,0x70BF
+cases1-stage2 compile=0 status=0 hex=2a
+cases1-stage3 compile=0 status=0 hex=2a
+cases2-stage2 compile=0 status=0 hex=2b
+cases2-stage3 compile=0 status=0 hex=2b
+cases3-stage2 compile=0 status=0 hex=41
+cases3-stage3 compile=0 status=0 hex=41
+cases4-stage2 compile=0 status=0 hex=42
+cases4-stage3 compile=0 status=0 hex=42
+cases5-stage2 compile=0 status=0 hex=000102
+cases5-stage3 compile=0 status=0 hex=000102
+cases6-stage2 compile=0 status=0 hex=0080ff0d0a1a7f
+cases6-stage3 compile=0 status=0 hex=0080ff0d0a1a7f
+cases7-stage2 compile=0 status=0 hex=
+cases7-stage3 compile=0 status=0 hex=
+cases8-stage2 compile=0 status=0 hex=052701
+cases8-stage3 compile=0 status=0 hex=052701
+cases9-stage2 compile=0 status=7 hex=2b
+cases9-stage3 compile=0 status=7 hex=2b
+cases10-stage2 compile=0 status=0 hex=0000ff
+cases10-stage3 compile=0 status=0 hex=0000ff
+cases11-stage2 compile=0 status=2 hex=41
+cases11-stage3 compile=0 status=2 hex=41
+cases12-stage2 compile=0 status=2 hex=41
+cases12-stage3 compile=0 status=2 hex=41
+cases13-stage2 compile=0 status=3 hex=41
+cases13-stage3 compile=0 status=3 hex=41
+cases14-stage2 compile=0 status=3 hex=41
+cases14-stage3 compile=0 status=3 hex=41
+cases15-stage2 compile=2 empty
+cases15-stage3 compile=2 empty
+cases16-stage2 compile=2 empty
+cases16-stage3 compile=2 empty
+cases17-stage2 compile=2 empty
+cases17-stage3 compile=2 empty
+Mutation exit 4 prefix 41
+strict1-stage2 compile=0 status=0 hex=0101
+strict1-stage3 compile=0 status=0 hex=0101
+strict2-stage2 compile=0 status=2 hex=41
+strict2-stage3 compile=0 status=2 hex=41
+strict3-stage2 compile=0 status=2 hex=41
+strict3-stage3 compile=0 status=2 hex=41
+strict4-stage2 compile=0 status=3 hex=41
+strict4-stage3 compile=0 status=3 hex=41
+stage2 failed read 3 41
+stage3 failed read 3 41
+params1-stage2 compile=0 status=42 hex=
+params1-stage3 compile=0 status=42 hex=
+params2-stage2 compile=0 status=-42 hex=
+params2-stage3 compile=0 status=-42 hex=
+params3-stage2 compile=0 status=42 hex=
+params3-stage3 compile=0 status=42 hex=
+params4-stage2 compile=0 status=42 hex=
+params4-stage3 compile=0 status=42 hex=
+params5-stage2 compile=0 status=42 hex=
+params5-stage3 compile=0 status=42 hex=
+params6-stage2 compile=0 status=42 hex=
+params6-stage3 compile=0 status=42 hex=
+params7-stage2 compile=2 empty
+params7-stage3 compile=2 empty
+params8-stage2 compile=2 empty
+params8-stage3 compile=2 empty
+params9-stage2 compile=2 empty
+params9-stage3 compile=2 empty
+params10-stage2 compile=2 empty
+params10-stage3 compile=2 empty
+params11-stage2 compile=2 empty
+params11-stage3 compile=2 empty
+params12-stage2 compile=2 empty
+params12-stage3 compile=2 empty
+params13-stage2 compile=2 empty
+params13-stage3 compile=2 empty
+params14-stage2 compile=2 empty
+params14-stage3 compile=2 empty
+params15-stage2 compile=2 empty
+params15-stage3 compile=2 empty
+roots1-stage2 compile=0 status=42 hex=
+roots1-stage3 compile=0 status=42 hex=
+roots2-stage2 compile=0 status=38 hex=
+roots2-stage3 compile=0 status=38 hex=
+roots3-stage2 compile=0 status=42 hex=
+roots3-stage3 compile=0 status=42 hex=
+roots4-stage2 compile=0 status=42 hex=
+roots4-stage3 compile=0 status=42 hex=
+roots5-stage2 compile=0 status=3 hex=
+roots5-stage3 compile=0 status=3 hex=
+roots6-stage2 compile=2 empty
+roots6-stage3 compile=2 empty
+roots7-stage2 compile=2 empty
+roots7-stage3 compile=2 empty
+roots8-stage2 compile=2 empty
+roots8-stage3 compile=2 empty
+roots9-stage2 compile=2 empty
+roots9-stage3 compile=2 empty
+roots10-stage2 compile=2 empty
+roots10-stage3 compile=2 empty
+roots11-stage2 compile=2 empty
+roots11-stage3 compile=2 empty
+roots12-stage2 compile=2 empty
+roots12-stage3 compile=2 empty
+roots13-stage2 compile=2 empty
+roots13-stage3 compile=2 empty
+roots14-stage2 compile=2 empty
+roots14-stage3 compile=2 empty
+forms1-stage2 compile=0 status=42 hex=
+forms1-stage3 compile=0 status=42 hex=
+forms2-stage2 compile=0 status=42 hex=
+forms2-stage3 compile=0 status=42 hex=
+forms3-stage2 compile=0 status=42 hex=
+forms3-stage3 compile=0 status=42 hex=
+forms4-stage2 compile=0 status=42 hex=
+forms4-stage3 compile=0 status=42 hex=
+forms5-stage2 compile=2 empty
+forms5-stage3 compile=2 empty
+forms6-stage2 compile=2 empty
+forms6-stage3 compile=2 empty
+forms7-stage2 compile=0 status=42 hex=
+forms7-stage3 compile=0 status=42 hex=
+forms8-stage2 compile=0 status=42 hex=
+forms8-stage3 compile=0 status=42 hex=
+forms9-stage2 compile=0 status=42 hex=
+forms9-stage3 compile=0 status=42 hex=
+forms10-stage2 compile=2 empty
+forms10-stage3 compile=2 empty
+forms11-stage2 compile=2 empty
+forms11-stage3 compile=2 empty
+forms12-stage2 compile=2 empty
+forms12-stage3 compile=2 empty
+forms13-stage2 compile=2 empty
+forms13-stage3 compile=2 empty
+forms14-stage2 compile=2 empty
+forms14-stage3 compile=2 empty
+forms15-stage2 compile=2 empty
+forms15-stage3 compile=2 empty
+forms16-stage2 compile=2 empty
+forms16-stage3 compile=2 empty
+forms17-stage2 compile=2 empty
+forms17-stage3 compile=2 empty
+forms18-stage2 compile=2 empty
+forms18-stage3 compile=2 empty
+forms19-stage2 compile=2 empty
+forms19-stage3 compile=2 empty
+forms20-stage2 compile=2 empty
+forms20-stage3 compile=2 empty
+forms21-stage2 compile=2 empty
+forms21-stage3 compile=2 empty
+forms22-stage2 compile=2 empty
+forms22-stage3 compile=2 empty
+forms23-stage2 compile=0 status=0 hex=
+forms23-stage3 compile=0 status=0 hex=
+forms24-stage2 compile=2 empty
+forms24-stage3 compile=2 empty
+forms25-stage2 compile=2 empty
+forms25-stage3 compile=2 empty
+forms26-stage2 compile=0 status=42 hex=
+forms26-stage3 compile=0 status=42 hex=
+forms27-stage2 compile=2 empty
+forms27-stage3 compile=2 empty
+forms28-stage2 compile=0 status=42 hex=41
+forms28-stage3 compile=0 status=42 hex=41
+forms29-stage2 compile=2 empty
+forms29-stage3 compile=2 empty
+forms30-stage2 compile=0 status=42 hex=
+forms30-stage3 compile=0 status=42 hex=
+forms31-stage2 compile=0 status=42 hex=
+forms31-stage3 compile=0 status=42 hex=
+forms32-stage2 compile=0 status=42 hex=
+forms32-stage3 compile=0 status=42 hex=
+forms33-stage2 compile=0 status=-42 hex=
+forms33-stage3 compile=0 status=-42 hex=
+forms34-stage2 compile=0 status=42 hex=
+forms34-stage3 compile=0 status=42 hex=
+forms35-stage2 compile=0 status=42 hex=
+forms35-stage3 compile=0 status=42 hex=
+forms36-stage2 compile=0 status=3 hex=41
+forms36-stage3 compile=0 status=3 hex=41
+forms37-stage2 compile=0 status=3 hex=
+forms37-stage3 compile=0 status=3 hex=
+forms38-stage2 compile=2 empty
+forms38-stage3 compile=2 empty
+forms39-stage2 compile=2 empty
+forms39-stage3 compile=2 empty
+forms40-stage2 compile=2 empty
+forms40-stage3 compile=2 empty
+forms41-stage2 compile=2 empty
+forms41-stage3 compile=2 empty
+forms42-stage2 compile=2 empty
+forms42-stage3 compile=2 empty
+forms43-stage2 compile=2 empty
+forms43-stage3 compile=2 empty
+forms44-stage2 compile=2 empty
+forms44-stage3 compile=2 empty
+forms45-stage2 compile=2 empty
+forms45-stage3 compile=2 empty
+forms46-stage2 compile=2 empty
+forms46-stage3 compile=2 empty
+forms47-stage2 compile=2 empty
+forms47-stage3 compile=2 empty
+forms48-stage2 compile=2 empty
+forms48-stage3 compile=2 empty
+halves1-stage2 compile=0 status=-2147483648 hex=
+halves1-stage3 compile=0 status=-2147483648 hex=
+halves2-stage2 compile=0 status=2147483647 hex=
+halves2-stage3 compile=0 status=2147483647 hex=
+halves3-stage2 compile=0 status=-2147483648 hex=
+halves3-stage3 compile=0 status=-2147483648 hex=
+halves4-stage2 compile=0 status=2147483647 hex=
+halves4-stage3 compile=0 status=2147483647 hex=
+halves5-stage2 compile=0 status=42 hex=
+halves5-stage3 compile=0 status=42 hex=
+locals1-stage2 compile=0 status=42 hex=
+locals1-stage3 compile=0 status=42 hex=
+locals2-stage2 compile=0 status=42 hex=1615
+locals2-stage3 compile=0 status=42 hex=1615
+locals3-stage2 compile=0 status=42 hex=
+locals3-stage3 compile=0 status=42 hex=
+locals4-stage2 compile=0 status=42 hex=28292a
+locals4-stage3 compile=0 status=42 hex=28292a
+locals5-stage2 compile=0 status=42 hex=41
+locals5-stage3 compile=0 status=42 hex=41
+locals6-stage2 compile=0 status=42 hex=
+locals6-stage3 compile=0 status=42 hex=
+locals7-stage2 compile=0 status=3 hex=41
+locals7-stage3 compile=0 status=3 hex=41
+locals8-stage2 compile=0 status=2 hex=41
+locals8-stage3 compile=0 status=2 hex=41
+locals9-stage2 compile=2 empty
+locals9-stage3 compile=2 empty
+locals10-stage2 compile=2 empty
+locals10-stage3 compile=2 empty
+locals11-stage2 compile=2 empty
+locals11-stage3 compile=2 empty
+locals12-stage2 compile=2 empty
+locals12-stage3 compile=2 empty
+locals13-stage2 compile=2 empty
+locals13-stage3 compile=2 empty
+locals14-stage2 compile=2 empty
+locals14-stage3 compile=2 empty
+locals15-stage2 compile=2 empty
+locals15-stage3 compile=2 empty
+locals16-stage2 compile=2 empty
+locals16-stage3 compile=2 empty
+locals17-stage2 compile=2 empty
+locals17-stage3 compile=2 empty
+locals18-stage2 compile=2 empty
+locals18-stage3 compile=2 empty
+locals19-stage2 compile=0 status=42 hex=
+locals19-stage3 compile=0 status=42 hex=
+locals20-stage2 compile=2 empty
+locals20-stage3 compile=2 empty
+combined1-stage2 compile=0 status=42 hex=
+combined1-stage3 compile=0 status=42 hex=
+combined2-stage2 compile=0 status=40 hex=
+combined2-stage3 compile=0 status=40 hex=
+combined3-stage2 compile=2 empty
+combined3-stage3 compile=2 empty
+combined4-stage2 compile=2 empty
+combined4-stage3 compile=2 empty
+combined5-stage2 compile=2 empty
+combined5-stage3 compile=2 empty
+combined6-stage2 compile=2 empty
+combined6-stage3 compile=2 empty
+combined7-stage2 compile=0 status=42 hex=
+combined7-stage3 compile=0 status=42 hex=
+combined8-stage2 compile=0 status=42 hex=16
+combined8-stage3 compile=0 status=42 hex=16
+combined9-stage2 compile=0 status=42 hex=1516
+combined9-stage3 compile=0 status=42 hex=1516
+combined10-stage2 compile=0 status=42 hex=
+combined10-stage3 compile=0 status=42 hex=
+combined11-stage2 compile=2 empty
+combined11-stage3 compile=2 empty
+combined12-stage2 compile=2 empty
+combined12-stage3 compile=2 empty
+combined13-stage2 compile=2 empty
+combined13-stage3 compile=2 empty
+combined14-stage2 compile=2 empty
+combined14-stage3 compile=2 empty
+combined15-stage2 compile=2 empty
+combined15-stage3 compile=2 empty
+combined16-stage2 compile=2 empty
+combined16-stage3 compile=2 empty
+combined17-stage2 compile=2 empty
+combined17-stage3 compile=2 empty
+combined18-stage2 compile=0 status=42 hex=
+combined18-stage3 compile=0 status=42 hex=
+combined19-stage2 compile=2 empty
+combined19-stage3 compile=2 empty
+combined20-stage2 compile=2 empty
+combined20-stage3 compile=2 empty
+combined21-stage2 compile=0 status=42 hex=
+combined21-stage3 compile=0 status=42 hex=
+combined22-stage2 compile=2 empty
+combined22-stage3 compile=2 empty
+combined23-stage2 compile=0 status=3 hex=41
+combined23-stage3 compile=0 status=3 hex=41
+results1-stage2 compile=2 empty
+results1-stage3 compile=2 empty
+results2-stage2 compile=0 status=42 hex=
+results2-stage3 compile=0 status=42 hex=
+results3-stage2 compile=2 empty
+results3-stage3 compile=2 empty
+results4-stage2 compile=2 empty
+results4-stage3 compile=2 empty
+results5-stage2 compile=0 status=1 hex=
+results5-stage3 compile=0 status=1 hex=
+results6-stage2 compile=0 status=0 hex=
+results6-stage3 compile=0 status=0 hex=
+results7-stage2 compile=2 empty
+results7-stage3 compile=2 empty
+results8-stage2 compile=2 empty
+results8-stage3 compile=2 empty
+results9-stage2 compile=2 empty
+results9-stage3 compile=2 empty
+results10-stage2 compile=2 empty
+results10-stage3 compile=2 empty
+results11-stage2 compile=0 status=0 hex=01
+results11-stage3 compile=0 status=0 hex=01
+results12-stage2 compile=0 status=42 hex=
+results12-stage3 compile=0 status=42 hex=
+results13-stage2 compile=0 status=42 hex=42
+results13-stage3 compile=0 status=42 hex=42
+results14-stage2 compile=0 status=42 hex=41
+results14-stage3 compile=0 status=42 hex=41
+results15-stage2 compile=2 empty
+results15-stage3 compile=2 empty
+results16-stage2 compile=2 empty
+results16-stage3 compile=2 empty
+results17-stage2 compile=0 status=1 hex=
+results17-stage3 compile=0 status=1 hex=
+results18-stage2 compile=2 empty
+results18-stage3 compile=2 empty
+results19-stage2 compile=2 empty
+results19-stage3 compile=2 empty
+classic1-stage2 compile=0 status=0 hex=
+classic1-stage3 compile=0 status=0 hex=
+classic2-stage2 compile=0 status=-42 hex=
+classic2-stage3 compile=0 status=-42 hex=
+classic3-stage2 compile=0 status=42 hex=
+classic3-stage3 compile=0 status=42 hex=
+classic4-stage2 compile=0 status=42 hex=
+classic4-stage3 compile=0 status=42 hex=
+classic5-stage2 compile=0 status=42 hex=
+classic5-stage3 compile=0 status=42 hex=
+classic6-stage2 compile=0 status=42 hex=
+classic6-stage3 compile=0 status=42 hex=
+classic7-stage2 compile=0 status=3 hex=41
+classic7-stage3 compile=0 status=3 hex=41
+classic8-stage2 compile=2 empty
+classic8-stage3 compile=2 empty
+classic9-stage2 compile=2 empty
+classic9-stage3 compile=2 empty
+classic10-stage2 compile=2 empty
+classic10-stage3 compile=2 empty
+classic11-stage2 compile=2 empty
+classic11-stage3 compile=2 empty
+classic12-stage2 compile=2 empty
+classic12-stage3 compile=2 empty
+classic13-stage2 compile=2 empty
+classic13-stage3 compile=2 empty
+classic14-stage2 compile=2 empty
+classic14-stage3 compile=2 empty
+classic15-stage2 compile=2 empty
+classic15-stage3 compile=2 empty
+classic16-stage2 compile=2 empty
+classic16-stage3 compile=2 empty
+classic17-stage2 compile=2 empty
+classic17-stage3 compile=2 empty
+classic18-stage2 compile=2 empty
+classic18-stage3 compile=2 empty
+gates1-stage2 compile=2 empty
+gates1-stage3 compile=2 empty
+gates2-stage2 compile=2 empty
+gates2-stage3 compile=2 empty
+gates3-stage2 compile=2 empty
+gates3-stage3 compile=2 empty
+gates4-stage2 compile=0 status=42 hex=
+gates4-stage3 compile=0 status=42 hex=
+gates5-stage2 compile=0 status=42 hex=
+gates5-stage3 compile=0 status=42 hex=
+depth1-stage2 compile=0 status=0 hex=
+depth1-stage3 compile=0 status=0 hex=
+depth2-stage2 compile=2 empty
+depth2-stage3 compile=2 empty
+depth3-stage2 compile=0 status=84 hex=
+depth3-stage3 compile=0 status=84 hex=
+depth4-stage2 compile=0 status=5 hex=41
+depth4-stage3 compile=0 status=5 hex=41
+depth5-stage2 compile=0 status=5 hex=
+depth5-stage3 compile=0 status=5 hex=
+loops1-stage2 compile=0 status=6 hex=41
+loops1-stage3 compile=0 status=6 hex=41
+loops2-stage2 compile=0 status=42 hex=41
+loops2-stage3 compile=0 status=42 hex=41
+loops3-stage2 compile=0 status=6 hex=41
+loops3-stage3 compile=0 status=6 hex=41
+loops4-stage2 compile=0 status=42 hex=4141
+loops4-stage3 compile=0 status=42 hex=4141
+loops5-stage2 compile=0 status=6 hex=41
+loops5-stage3 compile=0 status=6 hex=41
+loops6-stage2 compile=0 status=9 hex=41
+loops6-stage3 compile=0 status=9 hex=41
+loops7-stage2 compile=0 status=42 hex=2a2a
+loops7-stage3 compile=0 status=42 hex=2a2a
+loops8-stage2 compile=0 status=6 hex=2a
+loops8-stage3 compile=0 status=6 hex=2a
+loops9-stage2 compile=0 status=42 hex=4141
+loops9-stage3 compile=0 status=42 hex=4141
+loops10-stage2 compile=0 status=6 hex=41
+loops10-stage3 compile=0 status=6 hex=41
+loops11-stage2 compile=0 status=6 hex=4142
+loops11-stage3 compile=0 status=6 hex=4142
+loops12-stage2 compile=0 status=6 hex=41
+loops12-stage3 compile=0 status=6 hex=41
+loops13-stage2 compile=0 status=3 hex=41
+loops13-stage3 compile=0 status=3 hex=41
+loops14-stage2 compile=0 status=6 hex=41
+loops14-stage3 compile=0 status=6 hex=41
+loops15-stage2 compile=0 status=2 hex=41
+loops15-stage3 compile=0 status=2 hex=41
+loops16-stage2 compile=0 status=5 hex=41
+loops16-stage3 compile=0 status=5 hex=41
+loops17-stage2 compile=0 status=42 hex=41
+loops17-stage3 compile=0 status=42 hex=41
+loops18-stage2 compile=0 status=42 hex=4141
+loops18-stage3 compile=0 status=42 hex=4141
+loops19-stage2 compile=2 empty
+loops19-stage3 compile=2 empty
+loops20-stage2 compile=2 empty
+loops20-stage3 compile=2 empty
+loops21-stage2 compile=2 empty
+loops21-stage3 compile=2 empty
+loops22-stage2 compile=2 empty
+loops22-stage3 compile=2 empty
+loops23-stage2 compile=2 empty
+loops23-stage3 compile=2 empty
+loops24-stage2 compile=2 empty
+loops24-stage3 compile=2 empty
+loops25-stage2 compile=2 empty
+loops25-stage3 compile=2 empty
+R14 loops12-stage2 ticks=2 decoded=36 targets=7 bytes=181
+R14 loops12-stage2 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=read bytes=4156415541FF5700415D415E count=2 calls=0x15,0x79
+R14 loops12-stage2 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=write bytes=4156415541FF5708415D415E count=2 calls=0x68,0xA2
+R14 loops12-stage2 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=get bytes=4156415541FF5710415D415E count=1 calls=0x5A
+R14 loops12-stage2 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=put bytes=4156415541FF5718415D415E count=1 calls=0x47
+R14 loops12-stage3 ticks=2 decoded=36 targets=7 bytes=181
+R14 loops12-stage3 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=read bytes=4156415541FF5700415D415E count=2 calls=0x15,0x79
+R14 loops12-stage3 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=write bytes=4156415541FF5708415D415E count=2 calls=0x68,0xA2
+R14 loops12-stage3 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=get bytes=4156415541FF5710415D415E count=1 calls=0x5A
+R14 loops12-stage3 sha256=5D5F8C0FC7F124CD6E6E00CF556AE4070CFE4C43ED71A97E8A2558EE72BFFF3F service=put bytes=4156415541FF5718415D415E count=1 calls=0x47
+frames1-stage2 compile=0 status=43 hex=16
+frames1-stage3 compile=0 status=43 hex=16
+frames2-stage2 compile=0 status=5 hex=
+frames2-stage3 compile=0 status=5 hex=
+frames3-stage2 compile=0 status=42 hex=
+frames3-stage3 compile=0 status=42 hex=
+frames4-stage2 compile=0 status=511 hex=2a
+frames4-stage3 compile=0 status=511 hex=2a
+frames5-stage2 compile=0 status=5 hex=
+frames5-stage3 compile=0 status=5 hex=
+pressure1-stage2 compile=0 status=42 hex=2a
+pressure1-stage3 compile=0 status=42 hex=2a
+pressure2-stage2 compile=0 status=5 hex=
+pressure2-stage3 compile=0 status=5 hex=
+overlap1-stage2 compile=0 status=42 hex=
+overlap1-stage3 compile=0 status=42 hex=
+overlap2-stage2 compile=0 status=0 hex=2a
+overlap2-stage3 compile=0 status=0 hex=2a
+overlap3-stage2 compile=2 empty
+overlap3-stage3 compile=2 empty
+overlap4-stage2 compile=2 empty
+overlap4-stage3 compile=2 empty
+overlap5-stage2 compile=0 status=42 hex=
+overlap5-stage3 compile=0 status=42 hex=
+overlap6-stage2 compile=0 status=42 hex=
+overlap6-stage3 compile=0 status=42 hex=
+overlap7-stage2 compile=0 status=42 hex=
+overlap7-stage3 compile=0 status=42 hex=
+overlap8-stage2 compile=0 status=42 hex=
+overlap8-stage3 compile=0 status=42 hex=
+overlap9-stage2 compile=0 status=42 hex=
+overlap9-stage3 compile=0 status=42 hex=
+overlap10-stage2 compile=0 status=-42 hex=
+overlap10-stage3 compile=0 status=-42 hex=
+overlap11-stage2 compile=0 status=-42 hex=
+overlap11-stage3 compile=0 status=-42 hex=
+overlap12-stage2 compile=0 status=42 hex=
+overlap12-stage3 compile=0 status=42 hex=
+overlap13-stage2 compile=0 status=42 hex=
+overlap13-stage3 compile=0 status=42 hex=
+overlap14-stage2 compile=2 empty
+overlap14-stage3 compile=2 empty
+overlap15-stage2 compile=2 empty
+overlap15-stage3 compile=2 empty
+overlap16-stage2 compile=0 status=42 hex=
+overlap16-stage3 compile=0 status=42 hex=
+overlap17-stage2 compile=2 empty
+overlap17-stage3 compile=2 empty
+overlap18-stage2 compile=0 status=40 hex=
+overlap18-stage3 compile=0 status=40 hex=
+overlap19-stage2 compile=2 empty
+overlap19-stage3 compile=2 empty
+overlap20-stage2 compile=2 empty
+overlap20-stage3 compile=2 empty
+overlap21-stage2 compile=2 empty
+overlap21-stage3 compile=2 empty
+overlap22-stage2 compile=2 empty
+overlap22-stage3 compile=2 empty
+overlap23-stage2 compile=2 empty
+overlap23-stage3 compile=2 empty
+overlap24-stage2 compile=2 empty
+overlap24-stage3 compile=2 empty
+overlap25-stage2 compile=2 empty
+overlap25-stage3 compile=2 empty
+overlap26-stage2 compile=2 empty
+overlap26-stage3 compile=2 empty
+overlap27-stage2 compile=2 empty
+overlap27-stage3 compile=2 empty
+overlap28-stage2 compile=2 empty
+overlap28-stage3 compile=2 empty
+overlap29-stage2 compile=2 empty
+overlap29-stage3 compile=2 empty
+overlap30-stage2 compile=2 empty
+overlap30-stage3 compile=2 empty
+overlap31-stage2 compile=2 empty
+overlap31-stage3 compile=2 empty
+overlap32-stage2 compile=2 empty
+overlap32-stage3 compile=2 empty
+overlap33-stage2 compile=2 empty
+overlap33-stage3 compile=2 empty
+overlap34-stage2 compile=2 empty
+overlap34-stage3 compile=2 empty
+overlap35-stage2 compile=2 empty
+overlap35-stage3 compile=2 empty
+overlap36-stage2 compile=0 status=42 hex=
+overlap36-stage3 compile=0 status=42 hex=
+overlap37-stage2 compile=2 empty
+overlap37-stage3 compile=2 empty
+overlap38-stage2 compile=2 empty
+overlap38-stage3 compile=2 empty
+overlap39-stage2 compile=2 empty
+overlap39-stage3 compile=2 empty
+Pair value stage2 matched
+Pair value stage3 matched
+Pair typed stage2 matched
+Pair typed stage3 matched
+Pair swapped stage2 matched
+Pair swapped stage3 matched
+Pair nested stage2 matched
+Pair nested stage3 matched
+Artifact changed.src 543451D58122F8CFAF97DF681EE3E96CF30F67B1D65F6F46281928EB68BC8BF7
+Artifact changed.bin C92BD615E7E4D236373508553CE2C2FEBF277C8812A18DC681F087E86C0C0845
+Artifact changed.exe F99732B040F12022738A26863F32AD41B8FF0C3D4D3E35F10876AF530B7E3DB7
+Artifact mutant.bin 5AEC3D66B2EB5AB4173529042624C16661B5797E444AA0B3FC8100D5951592C1
+Artifact mutant.exe 6A5FEA83E3D06D0A0236B8A622819F82D3EF430A8FD4EBA7D0D83AEB0854CA7E
+Complete full replay

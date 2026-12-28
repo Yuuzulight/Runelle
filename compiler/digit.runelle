@@ -1,0 +1,3 @@
+program
+fn digit(c:Int)->Bool{return if lt(c,48) {false} else {lt(c,58)}}
+return if digit(47) {false} else {if digit(48) {if digit(57) {not(digit(58))} else {false}} else {false}}

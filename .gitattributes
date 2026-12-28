@@ -1,0 +1,11 @@
+*.runelle text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.S text eol=lf
+*.c text eol=lf
+*.txt text eol=lf
+tools/macos/SHA256SUMS text eol=lf
+bootstrap/darwin/.gitattributes text eol=lf

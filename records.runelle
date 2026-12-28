@@ -1,0 +1,11 @@
+program
+enum Kind(Name,Plus)
+struct Token(kind:Kind,start:Int,width:Int)
+collection Tokens(Token,8)
+fn end(previous:Int,t:Token,index:Int)->Int {
+  return if eq(previous,t.start) { add(t.start,t.width) } else { -1 }
+}
+fn check(tokens:Tokens)->Int {
+  return if eq(tokens.at(1).start,3) { tokens.fold(0,end) } else { -1 }
+}
+return check(Tokens().push(Token(Kind.Name(),0,3)).push(Token(Kind.Plus(),3,1)))

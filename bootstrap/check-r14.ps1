@@ -1,0 +1,62 @@
+# Decode only the emitter's x64 subset. Treat each returning service triplet
+# as indivisible so a direct edge cannot skip the save or enter the restore.
+param([Parameter(Mandatory)][string]$Directory,[switch]$Limited)
+$ErrorActionPreference='Stop'
+$pattern='\G(?:415641FF57(?:00|08|10|18|20)415E|41FF5720|41BE.{8}|41FF(?:CE|C6)|(?:E8|E9|0F84|B8|B9).{8}|(?:71|79).{2}|4889E5|488B45.{2}|89442404|89C0|48C1E820|8B45.{2}|C2.{4}|0FAFC2|0F94C0|0F9CC0|0FB6C0|89(?:C1|C2|D1)|(?:01|29|21|39)D0|D3E8|85C0|50|55|58|59|5D|C3)'
+$save='4156'
+$restore='415E'
+$offset=2
+if ($Limited) {
+  # Fixture 12 exercises all returning services and two limited loops.
+  $save='41564155'
+  $restore='415D415E'
+  $offset=4
+  $pattern=$pattern.Replace('415641FF57','4156415541FF57').Replace('415E|','415D415E|').Replace('41BE','41BD.{8}|41FFCD|41BE')
+}
+$instruction=[regex]$pattern
+$names=[ordered]@{'00'='read';'08'='write';'10'='get';'18'='put'}
+foreach ($stage in 'stage2','stage3') {
+  if ($Limited) { $stage="loops12-$stage" }
+  $path=Join-Path $Directory "$stage.bin"
+  $bytes=[IO.File]::ReadAllBytes($path)
+  $hex=[BitConverter]::ToString($bytes).Replace('-','')
+  $ticks=0
+  if ($Limited -and !$hex.StartsWith("41BD0100000041BE00020000")) { throw "Limited entry" }
+  $starts=[Collections.Generic.HashSet[int]]::new()
+  $targets=[Collections.Generic.List[long]]::new()
+  $sites=@{}
+  foreach ($key in $names.Keys) { $sites[$key]=[Collections.Generic.List[string]]::new() }
+  $pc=0
+  while ($pc -lt $bytes.Length) {
+    $m=$instruction.Match($hex,2*$pc)
+    if (!$m.Success) { throw "$stage unsupported, truncated or unguarded instruction at $pc" }
+    if ($m.Value -eq "41FFCD") { $ticks++ }
+    [void]$starts.Add($pc)
+    $next=$pc+[int]($m.Length/2)
+    if ($m.Value.StartsWith('4156')) {
+      $key=$m.Value.Substring((2*$offset+6),2)
+      if ($key -ne '20') { $sites[$key].Add(('0x{0:X}' -f ($pc+$offset))) }
+    } elseif ($m.Value -match '^(E8|E9|0F84)') {
+      $targets.Add([long]$next+[BitConverter]::ToInt32($bytes,($next-4)))
+    } elseif ($m.Value -match '^(71|79)') {
+      $delta=[int]$bytes[$pc+1]
+      if ($delta -ge 128) { $delta-=256 }
+      $targets.Add($next+$delta)
+    }
+    $pc=$next
+  }
+  foreach ($target in $targets) {
+    if ($target -lt 0 -or $target -ge $bytes.Length -or !$starts.Contains([int]$target)) {
+      throw "$stage invalid branch or call target $target"
+    }
+  }
+  if ($Limited -and $ticks -ne 2) { throw "Limited loop sites" }
+  Write-Host "R14 $stage ticks=$ticks decoded=$($starts.Count) targets=$($targets.Count) bytes=$pc"
+  $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  foreach ($key in $names.Keys) {
+    $label=$names[$key]
+    $count=$sites[$key].Count
+    if (!$count) { throw "$stage missing R14 coverage for $label" }
+    Write-Host "R14 $stage sha256=$hash service=$label bytes=${save}41FF57${key}${restore} count=$count calls=$($sites[$key] -join ',')"
+  }
+}

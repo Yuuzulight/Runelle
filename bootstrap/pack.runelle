@@ -1,0 +1,59 @@
+system
+art size()->Int { return get(0) }
+art load()->Int {
+  put(1,read())
+  while lt(-1,get(1)) {
+    if lt(size(),1048572) {} else { abort(5) }
+    put(add(4,size()),get(1))
+    put(0,add(size(),1))
+    put(1,read())
+  }
+  if eq(size(),0) { abort(4) } else {}
+  return 0
+}
+art zero()->Int {
+  write(0) write(0) write(0) write(0)
+  return 0
+}
+art word()->Int {
+  write(band(get(3),255))
+  write(band(shr(get(3),8),255))
+  write(band(shr(get(3),16),255))
+  write(shr(get(3),24))
+  return 0
+}
+art head()->Int {
+  write(100) write(134) write(1) write(0)
+  zero()
+  put(3,add(60,size())) word()
+  put(3,1) word()
+  zero()
+  return 0
+}
+art sect()->Int {
+  write(46) write(116) write(101) write(120) write(116) write(0) write(0) write(0)
+  zero() zero()
+  put(3,size()) word()
+  put(3,60) word()
+  zero() zero() zero()
+  write(32) write(0) write(80) write(96)
+  return 0
+}
+art sym()->Int {
+  write(98) write(108) write(111) write(98) write(99) write(111) write(100) write(101)
+  zero()
+  write(1) write(0) write(32) write(0) write(2) write(0)
+  put(3,4) word()
+  return 0
+}
+art main()->Int {
+  load()
+  head()
+  sect()
+  put(2,0)
+  while lt(get(2),size()) {
+    write(get(add(4,get(2))))
+    put(2,add(get(2),1))
+  }
+  return sym()
+}

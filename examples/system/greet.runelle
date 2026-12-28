@@ -1,0 +1,5 @@
+job greet(input: Host.Read<Text>) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 2s, live = 64B, calls = 1, tokens = 0 } {
+  bind greeting = await input.read(max = 64B)?
+  return Ok(move greeting)
+}

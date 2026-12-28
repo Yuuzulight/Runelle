@@ -1,0 +1,31 @@
+fn pushDigit(v:Int,d:Int)->Int {
+  return if lt(v,-214748364) { 1 } else {
+    if lt(0,v) { 1 } else {
+      if if eq(v,-214748364) { lt(8,d) } else { false } {
+        1
+      } else { sub(mul(v,10),d) }
+    }
+  }
+}
+fn accumulate(a:Acc,i:Int)->Acc {
+  return Acc(a.p,pushDigit(a.v,sub(byte(input(),add(a.p,i)),48)))
+}
+fn signed(s:Parse,t:Token,v:Int)->Parse {
+  return if lt(0,v) { fail(13,t) } else {
+    if lt(0,s.fault) { store(s,t,v) } else {
+      if eq(v,-2147483648) { fail(13,t) } else { store(s,t,sub(0,v)) }
+    }
+  }
+}
+fn number(s:Parse,t:Token)->Parse {
+  return if eq(t.kind,2) {
+    if digit(byte(input(),sub(t.stop,1))) {
+      signed(s,Token(2,if eq(s.fault,0) { t.start } else { sub(s.fault,1) },t.stop),
+        repeat(width(t),Acc(t.start,0),accumulate).v)
+    } else { fail(add(s.phase,1),t) }
+  } else {
+    if if eq(s.fault,0) { symbol(t,45) } else { false } {
+      Parse(s.phase,s.nodes,s.begin,add(t.start,1))
+    } else { fail(add(s.phase,1),t) }
+  }
+}

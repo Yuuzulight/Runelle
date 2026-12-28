@@ -1,0 +1,13 @@
+program input Bytes
+import decimal.decodeDigit
+fn consume(prefix:Int,digit:Int)->Int {
+  return if lt(digit,0) { 1 } else { sub(mul(prefix,10),digit) }
+}
+fn step(prefix:Int,i:Int)->Int {
+  return if lt(0,prefix) { prefix } else {
+    consume(prefix,decodeDigit(byte(input(),i)))
+  }
+}
+return if eq(length(input()),0) { 1 } else {
+  repeat(length(input()),0,step)
+}

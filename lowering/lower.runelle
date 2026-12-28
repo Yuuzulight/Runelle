@@ -1,0 +1,79 @@
+fn span(n:Node)->Bool {
+  return if lt(n.start,0) { false } else {
+    if lt(n.start,n.stop) { not(lt(length(input()),n.stop)) } else { false }
+  }
+}
+fn literal(n:Node)->Bool {
+  return if span(n) {
+    if eq(n.kind,1) {
+      if eq(n.left,0) {
+        if eq(n.right,0) {
+          if lt(n.value,0) { false } else {
+            if lt(n.value,1000) { lt(sub(n.stop,n.start),4) } else { false }
+          }
+        } else { false }
+      } else { false }
+    } else { false }
+  } else { false }
+}
+fn ordered(a:Node,b:Node,n:Node)->Bool {
+  return if lt(n.start,a.start) {
+    if lt(a.stop,b.start) { lt(b.stop,n.stop) } else { false }
+  } else { false }
+}
+fn sumNode(ns:Nodes,n:Node)->Bool {
+  return if span(n) {
+    if eq(n.kind,2) {
+      if eq(n.value,0) {
+        if eq(n.left,1) {
+          if eq(n.right,2) { ordered(ns.at(0),ns.at(1),n) } else { false }
+        } else { false }
+      } else { false }
+    } else { false }
+  } else { false }
+}
+fn valid(ns:Nodes)->Bool {
+  return if eq(ns.size(),1) { literal(ns.at(0)) } else {
+    if eq(ns.size(),3) {
+      if literal(ns.at(0)) {
+        if literal(ns.at(1)) { sumNode(ns,ns.at(2)) } else { false }
+      } else { false }
+    } else { false }
+  }
+}
+fn emit(c:Code,n:Node,i:Int)->Code {
+  return if eq(n.kind,1) {
+    c.push(Inst(10,1,n.value,0,0,n.start,n.stop))
+  } else {
+    c.push(Inst(11,1,0,n.left,n.right,n.start,n.stop))
+  }
+}
+fn lower(s:Parse)->Output {
+  return if lt(s.fault,0) { Output(Code(),s.fault) } else {
+    if eq(s.phase,9) {
+      if valid(s.nodes) { Output(s.nodes.fold(Code(),emit),0) } else { Output(Code(),-1) }
+    } else { Output(Code(),-1) }
+  }
+}
+fn readInst(n:Inst,f:Int)->Int {
+  return if eq(f,1) { n.op } else {
+    if eq(f,2) { n.ty } else {
+      if eq(f,3) { n.imm } else {
+        if eq(f,4) { n.l } else {
+          if eq(f,5) { n.r } else {
+            if eq(f,6) { n.start } else { if eq(f,7) { n.stop } else { -1 } }
+          }
+        }
+      }
+    }
+  }
+}
+fn inspect(o:Output,id:Int,f:Int)->Int {
+  return if lt(o.fault,0) { o.fault } else {
+    if eq(id,0) { if eq(f,0) { o.code.size() } else { -1 } } else {
+      if lt(id,1) { -1 } else {
+        if lt(o.code.size(),id) { -1 } else { readInst(o.code.at(sub(id,1)),f) }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+system
+form Weapon(attack:Int, durability:Int)
+
+art choose<T>(second:Bool, a:T, b:T)->T {
+  return if second { b } else { a }
+}
+
+return choose<Weapon>(true, generate Weapon(120, 80), generate Weapon(250, 60)).attack

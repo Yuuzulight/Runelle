@@ -1,0 +1,4 @@
+program
+struct Span(start:Int, width:Int)
+fn end(span:Span)->Int { return add(span.start,span.width) }
+return end(Span(8,5))

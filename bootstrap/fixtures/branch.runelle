@@ -1,0 +1,1 @@
+system art main()->Int{if eq(read(),0) { write(65) } else { write(66) } return 0}

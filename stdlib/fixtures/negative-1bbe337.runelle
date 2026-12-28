@@ -1,0 +1,13 @@
+program input Bytes
+import decimal.appendDecimal
+import decimal.decodeDigit
+fn step(prefix:Int,i:Int)->Int {
+  return if lt(0,prefix) { prefix } else {
+    if lt(decodeDigit(byte(input(),i)),0) { 1 } else {
+      appendDecimal(prefix,byte(input(),i),true)
+    }
+  }
+}
+return if eq(length(input()),0) { 1 } else {
+  repeat(length(input()),0,step)
+}

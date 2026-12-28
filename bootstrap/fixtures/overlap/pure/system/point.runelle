@@ -1,0 +1,1 @@
+system form Point(x:Int) art twice(p:Point)->Int { return add(p.x,p.x) } return twice(generate Point(21))

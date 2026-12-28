@@ -1,0 +1,1 @@
+system art pick(x:Int,y:Int)->Int{return if lt(x,y) { x } else { y }} return pick(43,42)

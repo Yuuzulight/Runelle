@@ -1,0 +1,3 @@
+struct Inst(op:Int,ty:Int,imm:Int,l:Int,r:Int,start:Int,stop:Int)
+collection Code(Inst,3)
+struct Output(code:Code,fault:Int)

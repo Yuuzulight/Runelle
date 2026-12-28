@@ -1,0 +1,1 @@
+system art twice(x:Int)->Int{bind y = add(x,x) return y} return twice(21)

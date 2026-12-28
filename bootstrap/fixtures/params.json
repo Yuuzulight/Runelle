@@ -1,0 +1,17 @@
+[
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(50,8)}","input":"","output":"","status":42},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(8,50)}","input":"","output":"","status":-42},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(50,diff(10,2))}","input":"","output":"","status":42},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(read(),read())}","input":"3208","output":"","status":42},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art mix(a:Int,b:Int,c:Int,d:Int)->Int{return diff(diff(a,b),diff(c,d))} art main()->Int{return mix(60,10,12,4)}","input":"","output":"","status":42},
+  {"source":"system art val()->Int{return 21} art twice(x:Int)->Int{return add(x,x)} art main()->Int{return twice(val())}","input":"","output":"","status":42},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(50)}","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} art main()->Int{return id(1,2)}","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} art main()->Int{return id()}","invalid":true},
+  {"source":"system art diff(x:Int,x:Int)->Int{return sub(x,x)} art main()->Int{return diff(50,8)}","invalid":true},
+  {"source":"system art id(x:Int)->Int{return x} art main()->Int{return x}","invalid":true},
+  {"source":"system art diff(x:Int,y:Int)->Int{return sub(x,y)} art main()->Int{return diff(50,true)}","invalid":true},
+  {"source":"system art id(x)->Int{return x} art main()->Int{return id(1)}","invalid":true},
+  {"source":"system art main(x:Int)->Int{return x}","invalid":true},
+  {"source":"system art many(a:Int,b:Int,c:Int,d:Int,e:Int)->Int{return a} art main()->Int{return 0}","invalid":true}
+]

@@ -1,0 +1,11 @@
+program
+struct Span(start:Int, width:Int)
+enum Token(End, Number:Int, Word:Span)
+fn width(token:Token)->Int {
+  return match(token) {
+    Word(span) -> span.width,
+    End() -> 0,
+    Number(value) -> if lt(value,10) { 1 } else { 2 }
+  }
+}
+return width(Token.Word(Span(8,5)))

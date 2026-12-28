@@ -1,0 +1,1 @@
+program return add(mul(6,8),sub(1,7))

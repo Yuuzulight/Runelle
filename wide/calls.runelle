@@ -1,0 +1,17 @@
+fn enter(s:Parse,t:Token)->Parse {
+  return if lt(43,s.begin) { fail(14,t) } else {
+    if lt(1,s.nodes.size()) { fail(14,t) } else {
+      Parse(3,s.nodes,add(mul(s.begin,44),t.start),0)
+    }
+  }
+}
+fn finishCall(s:Parse,t:Token,k:Int,parent:Int)->Parse {
+  return Parse(if eq(parent,0) { 8 } else { if eq(k,2) { 5 } else { 7 } },
+    s.nodes.push(callNode(sub(s.begin,mul(parent,44)),t.stop,left(s.nodes,k),k)),
+    if eq(parent,0) { s.begin } else { parent },0)
+}
+fn close(s:Parse,t:Token)->Parse {
+  return if symbol(t,41) {
+    finishCall(s,t,s.nodes.size(),div(s.begin,44))
+  } else { fail(8,t) }
+}

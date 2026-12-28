@@ -1,0 +1,4 @@
+program
+collection Offsets(Int,8)
+fn sequential(offset:Int,index:Int)->Bool { return eq(offset,index) }
+return Offsets().push(0).push(1).push(3).all(sequential)

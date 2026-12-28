@@ -1,0 +1,19 @@
+[
+  {"source":"system art main()->Int{return write(42)}","input":"","output":"2a","status":0},
+  {"source":"system art main()->Int{return write(43)}","input":"","output":"2b","status":0},
+  {"source":"system art main()->Int{if eq(read(),0) { write(65) } else { write(66) } return 0}","input":"00","output":"41","status":0},
+  {"source":"system art main()->Int{if eq(read(),0) { write(65) } else { write(66) } return 0}","input":"01","output":"42","status":0},
+  {"source":"system art main()->Int{while lt(get(0),3) { write(get(0)) put(0,add(get(0),1)) } return 0}","input":"","output":"000102","status":0},
+  {"source":"system art main()->Int{put(0,read()) while lt(sub(0,1),get(0)) { write(get(0)) put(0,read()) } return eq(read(),0)}","input":"0080ff0d0a1a7f","output":"0080ff0d0a1a7f","status":0},
+  {"source":"system art main()->Int{put(0,read()) while lt(sub(0,1),get(0)) { write(get(0)) put(0,read()) } return eq(read(),0)}","input":"","output":"","status":0},
+  {"source":"system art main()->Int{write(sub(read(),read())) write(add(mul(6,7),sub(2,5))) write(lt(sub(0,1),0)) return 0}","input":"0904","output":"052701","status":0},
+  {"source":"system art base()->Int{return 42} art next()->Int{return add(base(),1)} art main()->Int{write(next()) return 7}","input":"","output":"2b","status":7},
+  {"source":"system art main()->Int{write(get(1048575)) write(put(1048575,255)) write(get(1048575)) return get(0)}","input":"","output":"0000ff","status":0},
+  {"source":"system art main()->Int{write(65) put(1048576,1) return write(66)}","input":"","output":"41","status":"nonzero"},
+  {"source":"system art main()->Int{write(65) write(get(sub(0,1))) return write(66)}","input":"","output":"41","status":"nonzero"},
+  {"source":"system art main()->Int{write(65) write(add(2147483647,1)) return write(66)}","input":"","output":"41","status":3},
+  {"source":"system art main()->Int{write(65) write(mul(65536,65536)) return write(66)}","input":"","output":"41","status":3},
+  {"source":"system art main()->Int{write(65) put(0,1) return write(66}","invalid":true},
+  {"source":"system art main()->Int{return write(42);}","invalid":true},
+  {"source":"system art main()->Int{return add(1)}","invalid":true}
+]

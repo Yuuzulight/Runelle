@@ -1,0 +1,30 @@
+system input Bytes strings
+access ascii.isDigit
+form Sample(code:Int)
+collection Samples(Sample,16)
+collection Values(Int,16)
+form Batch(pos:Int,items:Samples)
+form Stats(count:Int,sum:Int)
+art readNext(b:Batch,i:Int)->Batch {
+  return generate Batch(add(b.pos,1),b.items.push(generate Sample(byte(input(),b.pos))))
+}
+art digit(s:Sample,i:Int)->Bool { return isDigit(s.code) }
+art value(s:Sample,i:Int)->Int { return sub(s.code,48) }
+art plus(total:Int,v:Int,i:Int)->Int { return add(total,v) }
+art combine(old:Stats,vs:Values)->Stats {
+  return generate Stats(add(old.count,vs.size()),vs.fold(old.sum,plus))
+}
+art collect(old:Stats,start:Int,n:Int)->Stats {
+  return combine(old,repeat(n,generate Batch(start,generate Samples()),readNext).items.filter(digit).map(Values,value))
+}
+art block(old:Stats,i:Int)->Stats { return collect(old,mul(i,16),16) }
+art finish(n:Int,blocks:Int,start:Int)->Stats {
+  return collect(repeat(blocks,generate Stats(0,0),block),start,sub(n,start))
+}
+art scan(n:Int,blocks:Int)->Stats { return finish(n,blocks,mul(blocks,16)) }
+art format(n:Int,digits:Int,sum:Int)->String {
+  return "bytes=${n} digits=${digits} digitSum=${sum}"
+}
+art report(n:Int,s:Stats)->String { return format(n,s.count,s.sum) }
+art summary(n:Int)->String { return report(n,scan(n,div(n,16))) }
+return summary(length(input()))

@@ -1,0 +1,1 @@
+program fn twice(x:Int)->Int{let y = add(x,x) return y} return twice(21)
