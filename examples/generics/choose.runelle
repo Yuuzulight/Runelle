@@ -1,0 +1,6 @@
+program
+fn identity<T>(value:T)->T { return value }
+fn choose<T>(flag:Bool,yes:T,no:T)->T {
+  return if flag { yes } else { no }
+}
+return choose<Int>(identity<Bool>(true),identity<Int>(42),0)

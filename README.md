@@ -246,3 +246,6 @@ dependency checks and evaluation limits in pure programs.
 
 See [immutable strings](STRINGS.md) for opt-in typed interpolation, Unicode
 escapes and cumulative UTF-8 and fuel limits.
+
+See [generic identity and selection](GENERICS.md) for the interpreter's
+two supported generic function shapes and specialization limits.

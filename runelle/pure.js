@@ -14,6 +14,8 @@ function parse(source, sources = []) {
 function parseUnit({ tokens, line }, library, resolve) {
   const functions = new Map();
   const exposed = new Map();
+  let genericCount = 0;
+  let instanceCount = 0;
   const constants = new Map();
   let initializing;
   let constantNodes = 256;
@@ -90,6 +92,76 @@ function parseUnit({ tokens, line }, library, resolve) {
     return { kind, type, args, fn, height };
   }
 
+  // Parse the restricted body directly, so even unused templates are checked.
+  // Store parameter slots only. No source rewriting or recursive expansion.
+  function genericDefinition(name,visible) {
+    expect(!visible, 'GenericExport');
+    expect(++genericCount <= 16, 'GenericLimit');
+    take('<');
+    const variable = id();
+    expect(!['Int','Bool','Bytes','String','match'].includes(variable) &&
+      !data.has(variable) && variable !== name, 'GenericParameter');
+    expect(peek() === '>', 'GenericArity');
+    take('>');
+    const params = new Map();
+    const types = list(() => {
+      const key = id();
+      expect(!params.has(key) && !constants.has(key) && !data.has(key) &&
+        key !== variable && !(data.size && key === 'match'), 'Duplicate');
+      take(':');
+      expect(peek() === variable || peek() === 'Bool', 'GenericSignature');
+      const type = tokens[p++].word;
+      params.set(key,{ index: params.size, type });
+      return type;
+    });
+    const identity = types.length === 1 && types[0] === variable;
+    const selection = types.length === 3 && types[0] === 'Bool' &&
+      types[1] === variable && types[2] === variable;
+    expect(identity || selection, 'GenericSignature');
+    take('->');
+    expect(peek() === variable, 'GenericSignature');
+    take(variable);
+    expect(peek() === '{', 'GenericBody');
+    take('{'); take('return');
+    function slot(required) {
+      const param = params.get(peek());
+      expect(param && param.type === required, 'GenericBody');
+      p++;
+      return param.index;
+    }
+    let slots;
+    if (identity) slots = [slot(variable)];
+    else {
+      take('if');
+      const flag = slot('Bool');
+      take('{'); const yes = slot(variable); take('}');
+      take('else'); take('{'); const no = slot(variable); take('}');
+      expect(yes !== no, 'GenericBody');
+      slots = [flag,yes,no];
+    }
+    expect(peek() === '}', 'GenericBody');
+    take('}');
+    functions.set(name,{ generic: true, slots, instances: new Map() });
+  }
+
+  function specialize(template) {
+    expect(peek() === '<', 'GenericArgument');
+    take('<');
+    expect(peek() !== '>', 'GenericArity');
+    const concrete = type();
+    expect(peek() === '>', 'GenericArity');
+    take('>');
+    const { instances, slots } = template;
+    if (instances.has(concrete)) return instances.get(concrete);
+    expect(++instanceCount <= 16, 'InstantiationLimit');
+    const types = slots.length === 1 ? [concrete] : ['Bool',concrete,concrete];
+    const refs = slots.map(index => ({ kind: 'param', type: types[index], index, height: 1 }));
+    const body = refs.length === 1 ? refs[0] : node('if',concrete,refs);
+    const instance = { types, body };
+    instances.set(concrete,instance);
+    return instance;
+  }
+
   function collectionOp(base, def, params, depth) {
     const op = peek();
     expect(['size','push','at','fold'].includes(op), 'UnknownMethod');
@@ -104,6 +176,7 @@ function parseUnit({ tokens, line }, library, resolve) {
       take(',');
       const fn = functions.get(id());
       expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
       take(')');
       expect(fn.types.length === 3 && fn.types[0] === arg.type &&
         fn.types[1] === def.element && fn.types[2] === 'Int' &&
@@ -255,6 +328,7 @@ function parseUnit({ tokens, line }, library, resolve) {
       take('('); const count = next(); take(','); const seed = next(); take(',');
       const fn = functions.get(id());
       expect(fn, 'Unknown');
+      expect(!fn.generic, 'GenericCallback');
       take(')');
       expect(count.type === 'Int' && fn.types.length === 2 && fn.types[0] === seed.type &&
         fn.types[1] === 'Int' && fn.body.type === seed.type, 'Type');
@@ -262,9 +336,11 @@ function parseUnit({ tokens, line }, library, resolve) {
     }
     if (ops.has(word)) p++;
     else id();
-    if (params.has(word) && peek() !== '(')
+    if (params.has(word) && peek() !== '(' && peek() !== '<')
       return { kind: 'param', ...params.get(word), height: 1 };
-    const fn = functions.get(word);
+    let fn = functions.get(word);
+    if (fn?.generic) fn = specialize(fn);
+    else expect(peek() !== '<', 'NotGeneric');
     const types = fn?.types ?? ops.get(word);
     expect(types, 'Unknown');
     const args = list(next);
@@ -354,6 +430,10 @@ function parseUnit({ tokens, line }, library, resolve) {
     take('fn');
     const name = id();
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
+    if (peek() === '<') {
+      genericDefinition(name,visible);
+      continue;
+    }
     const params = new Map();
     const types = list(() => {
       const key = id();
@@ -394,7 +474,7 @@ function parseUnit({ tokens, line }, library, resolve) {
   const root = expr(new Map());
   expect(!peek());
   expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
-  return { functions, root, data, hasInput, hasStrings, hasConstants: constants.size > 0 };
+  return { functions, root, data, hasInput, hasStrings, hasGenerics: genericCount > 0, hasConstants: constants.size > 0 };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
@@ -403,6 +483,7 @@ function parseScalar(source) {
   const unit = strings.tokenizePure(source);
   if (unit.tokens[0]?.word === 'module') throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
+  if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
   if (program.hasStrings) throw new Fault('UnsupportedStrings');
   if (program.hasConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
