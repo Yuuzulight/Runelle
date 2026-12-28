@@ -28,6 +28,24 @@ and [private engineering](blood/) for separate Linux native smoke evidence.
   Compute stays unsupported until arithmetic and iteration exist. First target
   is a seeded integer sum over 256 bytes, then a separate upstream kernel port.
 
+## Linux correctness safeguards
+
+See [intersect/v1](workflows/) for the serial three-arm workflow.
+On WSL first call the Windows suite guard from the repository root with
+`python -c "import runpy; runpy.run_path('benchmarks/suite.py')['guard']()"`.
+Stop on nonzero status. The Linux driver locks the scratch directory
+against cooperating peers. Before each arm it checks aggregate guest CPU
+over one second (<25%, iowait counted busy), at least 2 GiB available
+including cgroup v2 ancestor headroom, and rejects finite CPU quotas.
+Each child gets at most four CPU seconds, five seconds wall time, 128
+descriptors, 1 MiB regular-file size and no core dump. These are ceilings,
+not an RSS limit or pipe cap. Only trusted, bounded fixtures are supported.
+Synthetic tests check threshold decisions, lock contention and release,
+and child limit readback without stressing the machine. This does not
+establish host exclusivity across scratch directories or ongoing host
+headroom. Fresh host clearance per timed arm and Linux peak RSS collection
+remain required before measurement. Private native coverage remains greet only.
+
 ## Measurement gate
 
 Timing is disabled until separate clearance and a reviewed change. On an otherwise

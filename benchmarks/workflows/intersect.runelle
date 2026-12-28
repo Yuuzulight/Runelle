@@ -1,0 +1,9 @@
+job intersect(input: Host.Read<Text>, p: Host.Read<Snapshot>, c: Host.Transform<Compare>, q: Host.Notify<Completion>) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 2s, live = 80B, calls = 4, tokens = 3 } {
+  let note = await input.read(max = 32B)?
+  let page = await p.snapshot(max = 32B)?
+  let answer = await c.compare(&page, &note, max = 3tok)?
+  drop page
+  await q.cue(Completion)?
+  return Ok(move answer)
+}
