@@ -186,3 +186,5 @@ The comparison measures the complete leaf transformation, including
 the terminal fuel check. It does not isolate call overhead or establish
 a general ordering of compilers. Timed batches exercise successful sums
 only. Fault paths are qualified separately.
+
+See [dynamic threshold and weighted recurrence](WORKLOADS.md) for additional fixed-cost pair steps and their checked fallback.

@@ -87,6 +87,69 @@ function encode(ir, sysv, pair=false) {
         mark('Limit'); emit('b8'); word(0x80000002); emit('c3');
         return finish();
       }
+      // A compound step can use a single accumulator when each right
+      // operand is a leaf. Keep the original parameters live until commit.
+      // Exclude simple one-operation steps handled by the prior paths.
+      const atom = n => n[0] === 'param' || n[0] === 'const';
+      // A positive cost proves that every successful path through the
+      // step visits exactly this many nodes. Reject unequal arms and
+      // variable division. All eligibility checks follow typed verification.
+      function cost(node) {
+        if (atom(node)) return 1;
+        const [op,,,args] = node;
+        if (op === 'if') {
+          if (args[0][0] !== 'lt' || !args[0][3].every(atom)) return 0;
+          const yes = cost(args[1]);
+          return yes && yes === cost(args[2]) ? 4+yes : 0;
+        }
+        if (!['add','sub','mul','div'].includes(op) || !atom(args[1])) return 0;
+        if (op === 'div' && (args[1][0] !== 'const' || args[1][2] <= 0)) return 0;
+        const left = cost(args[0]);
+        return left ? left+2 : 0;
+      }
+      const price = cost(step);
+      if (price > 3) {
+        // The entire terminal loop must fit. Otherwise use the unmodified
+        // wrapper with original arguments to preserve first-fault order.
+        const swapped = inputs[0][2] === 1;
+        emit(swapped ? '81fe' : '81ff'); word(Math.floor((10000-6)/price));
+        branch('0f87','generic');
+        if (swapped) emit('87fe');
+        emit('4531c0'); // r8d = index
+        mark('test');
+        emit('4139f8'); branch('0f84','done'); // cmp r8d,edi
+        function load([op,,value],right) {
+          if (op === 'const') { emit(right ? 'b9' : 'b8'); word(value); }
+          else if (value === 0) emit(right ? '89f1' : '89f0'); // esi
+          else emit(right ? '4489c1' : '4489c0'); // r8d
+        }
+        function evaluate(node) {
+          if (atom(node)) return load(node,false);
+          const [op,,,args] = node;
+          if (op === 'if') {
+            const other = Symbol(), end = Symbol();
+            const [left,right] = args[0][3];
+            load(left,false);
+            load(right,true);
+            emit('39c8'); branch('0f8d',other);
+            evaluate(args[1]); branch('e9',end);
+            mark(other); evaluate(args[2]); mark(end);
+            return;
+          }
+          evaluate(args[0]);
+          load(args[1],true);
+          if (op === 'div') emit('99f7f9'); // positive literal excludes both idiv faults
+          else {
+            emit({add:'01c8',sub:'29c8',mul:'0fafc1'}[op]);
+            branch('0f80','stepOverflow');
+          }
+        }
+        evaluate(step);
+        emit('89c641ffc0'); branch('e9','test'); // esi = eax; ++r8d
+        mark('done'); emit('4863c6c3'); // movsxd rax,esi; ret
+        mark('stepOverflow'); emit('b8'); word(0x80000000); emit('c3');
+        mark('generic');
+      }
     }
   }
 
