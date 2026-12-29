@@ -6,6 +6,8 @@ const {join}=require('node:path');
 const {createHash}=require('node:crypto');
 const {run}=require('../../../runelle/pure');
 const {pack,open}=require('./model');
+const ir=require('./ir');
+const wire=ir.lower(24);
 const bytes=Buffer.alloc(2772);
 assert.equal(fs.readSync(0,bytes,0,bytes.length,null),2771);
 const source=bytes.subarray(0,2771);
@@ -23,8 +25,10 @@ try {
 const chart=fs.readFileSync(join(__dirname,'../chart-witness/chart.runelle'),'utf8');
 let batches=0,entries=0,valid=0,invalid=0,absent=0,charts=0;
 function compare(...texts) {
-  const owner=open(pack(...texts));
-  const {kind,results}=owner.scan(24,256);
+  const frame=pack(...texts);
+  const outcome=ir.prepare(wire,frame).run(256);
+  assert.deepEqual(outcome,open(frame).scan(24,256));
+  const {kind,results}=outcome;
   assert.equal(kind,'Complete');
   // Unique legal names expose the actual decoder's acceptance, even
   // for empty data. The synthetic domain cannot hit Mana's byte caps.
