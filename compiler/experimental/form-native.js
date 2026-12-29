@@ -22,7 +22,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
   const extended=batch || version==='SixteenSlots1';
   const span=extended?80:48;
-  const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
+  const wide=extended||version==='CollectionSlots2'||version==='AnySlots1'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
   const collections=wide || version==='CollectionSlots1';
   // A carrier has a 16-byte scalar header and an aligned collection.
   const carrier=t=>batch && fields.get(t)?.[1]?.[3]===80;
@@ -288,7 +288,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           emit('ff442404'); jump('e9',alt);
           mark(end); return drop();
         }
-        case 'fold': case 'all': {
+        case 'fold': case 'any': case 'all': {
           const folding=op==='fold';
           visit(args[0]); spill(true);
           if (folding) visit(args[1]); // seed even when empty, carried in xmm0
@@ -308,10 +308,10 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
               drop(); drop();
             }
             if (folding) drop();
-            else { low(); emit('85c0'); jump('0f84',end); }
+            else { low(); emit('85c0'); jump(op==='any'?'0f85':'0f84',end); }
           }
           mark(alt);
-          if (!folding) { emit('b8'); word(1); scalar(); }
+          if (!folding) { emit('b8'); word(op==='any'?0:1); scalar(); }
           mark(end); return drop(true);
         }
         case 'size': visit(args[0]); low(); return scalar();
@@ -570,6 +570,7 @@ module.exports={
   compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
+  compileAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').anyLayout),
   compileAll:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').allLayout),
   compileWide:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').layout),
   compileCollection:(source,wire,target)=>encode(source,wire,target,require('./form-collection-layout').layout),
