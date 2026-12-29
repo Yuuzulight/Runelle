@@ -269,7 +269,9 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      tool('as',['--64','-o','ref.o'],reference(source,linkedSource,compile===require('./form-native').compileDirectText));
+      const borrowed=compile===require('./form-native').compileBorrowText;
+      tool('as',['--64','-o','ref.o'],reference(source,linkedSource,
+        borrowed || compile===require('./form-native').compileDirectText,borrowed));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -701,6 +703,57 @@ test('forwarded scalar and aligned collection fields keep old values and ordered
       for (let i=spent-Buffer.byteLength(value||'')-1;i<=spent+1;i++) if (i>128) cuts.add(i);
     }
     qualify(sources,null,moduleText,compileDirectText,'UnsupportedModules',null,new Map(),
+      [...cuts],require('./form-text').decode,true,b);
+  }
+});
+
+test('Borrow1 static callback frame views, packed reads and detached returns',()=>{
+  const {moduleText:m}=require('./form-ir');
+  const {compileBorrowText:compile}=require('./form-native');
+  const life=require('./form-lifetime');
+  const {full,scans}=require('./form-text-cases');
+  const {format}=require('./form-text-cases');
+  const mixed=full.replace('return sub(s.code,48)','return if digit(s,i){sub(s.code,48)}else{0}');
+  assert.throws(()=>compile(full,m.lower(full),'linux-arm64'));
+  assert.throws(()=>compile(mixed,m.lower(mixed),'linux-x64'),/Invalid callback frame/);
+  const replace=(s,body)=>s.replace('Batch(add(b.pos,1),b.items.push(Sample(byte(input(),b.pos))))',body);
+  const prefix='repeat(10000,Batch(length(input()),Samples()'+'.push(Sample(42))'.repeat(15)+'),readNext).pos';
+  const deep=replace(format('${a}',prefix+',0,0'),'b');
+  const storage=replace(format('${a}',prefix+',0,0').replace('fn readNext','fn keep(b:Batch,v:Samples)->Batch{return b} fn readNext'),
+    'keep(b,b.items.push(Sample(i)))');
+  const alias=full.replace('fn collect','fn both(a:Batch,b:Batch)->Samples{return if eq(a.pos,0){b.items}else{a.items}} fn collect')
+    .replace('repeat(n,Batch(start,Samples()),readNext).items','both(Batch(0,Samples()),repeat(n,Batch(start,Samples()),readNext))');
+  const indexed=full.replace('return isDigit(s.code)','return if isDigit(s.code){lt(i,16)}else{false}')
+    .replace('sub(s.code,48)','add(i,sub(s.code,48))').replace('add(total,v)','add(add(total,v),i)')
+    .replace('add(b.pos,1)','add(b.pos,if lt(i,16){1}else{div(1,0)})');
+  const old=format('${a}','repeat(2,Batch(1,Samples()),readNext).pos,length(input()),0')
+    .replace('fn print','fn retain(b:Batch,n:Batch)->Int{return add(mul(b.pos,10),n.pos)} '+
+      'fn fork(b:Batch)->Int{return retain(b,repeat(2,b,readNext))} fn print')
+    .replace('repeat(2,Batch(1,Samples()),readNext).pos','fork(Batch(1,Samples()))');
+  for (const b of scans) {
+    const sources=[full];
+    if (!b.length) sources.push(storage,deep,format('${a}','repeat(-1,Batch(div(1,0),Samples()),readNext).pos,0,0'));
+    if (b.length===17) sources.push(alias,indexed,old,
+      full.replace('sub(s.code,48)','if eq(i,1){div(1,0)}else{sub(s.code,48)}'),
+      full.replace('add(total,v)','if eq(i,2){add(2147483647,v)}else{add(total,v)}'),
+      format('${a}','repeat(17,Batch(0,Samples()),readNext).pos,0,0'),
+      format('${a}','repeat(17,Batch(1,Samples()),readNext).pos,0,0'));
+    const cuts=new Set(),frame=require('./form-input').encode(b);
+    for (const src of sources) {
+      const wire=m.lower(src),model=life.prepare(src,wire,life.plan(src,wire),frame);
+      const {result,trace}=model();
+      const ref=m.prepare(src,wire,frame);
+      assert.deepEqual(result,ref());
+      if (src===storage) assert.equal(result.fault,'Storage');
+      if (src===old) assert.equal(result.value,'13');
+      for (const op of ['read','repeat','filter','map','fold']) {
+        const at=trace.findLast(e=>e[0]===op)?.at(-1);
+        if (at>129 && at<9998) for (const d of [-1,0,1]) cuts.add(at+d);
+      }
+      for (let i=result.spent-Buffer.byteLength(result.value||'')-1;i<=result.spent;i++)
+        if (i>128 && i<9999) cuts.add(i);
+    }
+    qualify(sources,deep,m,compile,'UnsupportedModules',null,new Map(),
       [...cuts],require('./form-text').decode,true,b);
   }
 });

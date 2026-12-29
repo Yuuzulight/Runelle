@@ -2,7 +2,7 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source,linked=false,direct=false) {
+module.exports=function reference(source,linked=false,direct=false,borrow=false) {
   const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
@@ -66,6 +66,28 @@ module.exports=function reference(source,linked=false,direct=false) {
     if (count<1 || count>4) throw Error('Field bound');
     return count;
   }
+  // Derive frame views from source calls alone. Check every path which
+  // could overwrite the unrolled lane selector while it is live.
+  const views=new Map();
+  if (borrow) {
+    const clobbers=new Set(),ordinary=new Set();
+    for (const f of routines) {
+      function scan(n) {
+        for (const a of n.args||[]) scan(a);
+        if (!n.fn) return;
+        if (clobbers.has(n.fn)) clobbers.add(f);
+        if (n.kind==='call') { ordinary.add(n.fn); return; }
+        if (n.kind!=='repeat') {
+          if (clobbers.has(n.fn)) throw Error('Nested selector');
+          clobbers.add(f);
+        }
+        if (views.has(n.fn) && views.get(n.fn)!==n.kind) throw Error('Conflicting view');
+        views.set(n.fn,n.kind);
+      }
+      scan(f.body);
+    }
+    for (const f of ordinary) if (views.has(f)) throw Error('Mixed ABI');
+  }
   let serial=0;
   for (const [id,fn] of routines.entries()) {
     emit('F'+id+':','push rbp','mov rbp,rsp');
@@ -92,6 +114,21 @@ module.exports=function reference(source,linked=false,direct=false) {
       emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
       switch (n.kind) {
         case 'param':
+          if (views.has(fn)) {
+            const role=views.get(fn),state=size(fn.types[0]);
+            if (role==='repeat' && n.index===1)
+              return emit('movd xmm0,[rbp+'+(16+state+4)+']');
+            if (role!=='repeat') {
+              if (n.index===fn.types.length-1) return emit('movd xmm0,r9d');
+              if (n.index===fn.types.length-2) {
+                const receiver=16+(role==='fold'?state:bytesPerCollection);
+                return emit('movd xmm0,[rbp+r9*4+'+(receiver+4)+']');
+              }
+            }
+            if (n.index!==0) throw Error('Borrowed state');
+            for (let off=0;off<state;off+=16) emit('movdqa xmm'+off/16+',[rbp+'+(16+off)+']');
+            return;
+          }
           if (n.index>=fn.types.length) {
             const saved=bindings[n.index-fn.types.length];
             if (!saved || saved>depth) throw Error('Invalid arm binding');
@@ -122,11 +159,14 @@ module.exports=function reference(source,linked=false,direct=false) {
           for (let slot=1;slot<=d.capacity;slot++) {
             const skip='Skip'+serial++,at=width+4*slot;
             if (at+4>width*2 || 4*slot+4>width) throw Error('Builder bounds');
-            emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a,
-              'mov eax,[rsp+'+at+']','movd xmm0,eax');
-            save(d.element);
-            emit('mov eax,'+(slot-1),'movd xmm0,eax');
-            save('Int'); emit('call F'+target); release('Int'); release(d.element);
+            emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a);
+            if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
+            else {
+              emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
+              save(d.element);
+              emit('mov eax,'+(slot-1),'movd xmm0,eax');
+              save('Int'); emit('call F'+target); release('Int'); release(d.element);
+            }
             if (mapping) {
               emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage',
                 'mov [rsp+'+4*slot+'],eax','inc DWORD PTR [rsp]');
@@ -191,8 +231,12 @@ module.exports=function reference(source,linked=false,direct=false) {
           emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0',
             a+':','mov eax,[rsp+4]','cmp eax,[rsp]','{disp32} jae '+b);
           save(seed.type);
-          emit('movd xmm0,eax');
-          save('Int'); emit('call F'+target); release('Int'); release(seed.type);
+          if (borrow) emit('call F'+target);
+          else {
+            emit('movd xmm0,eax');
+            save('Int'); emit('call F'+target); release('Int');
+          }
+          release(seed.type);
           emit('inc DWORD PTR [rsp+4]','{disp32} jmp '+a,b+':');
           return release(count.type);
         }
@@ -207,12 +251,16 @@ module.exports=function reference(source,linked=false,direct=false) {
           for (let slot=1;slot<=d.capacity;slot++) {
             emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
             save(seed.type);
-            emit('mov eax,[rsp+'+(size(seed.type)+4*slot)+']','movd xmm0,eax');
-            save(d.element);
-            emit('mov eax,'+(slot-1),'movd xmm0,eax');
-            save('Int');
-            emit('call F'+target);
-            release('Int'); release(d.element); release(seed.type);
+            if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
+            else {
+              emit('mov eax,[rsp+'+(size(seed.type)+4*slot)+']','movd xmm0,eax');
+              save(d.element);
+              emit('mov eax,'+(slot-1),'movd xmm0,eax');
+              save('Int');
+              emit('call F'+target);
+              release('Int'); release(d.element);
+            }
+            release(seed.type);
           }
           emit(a+':');
           return release(base.type);
