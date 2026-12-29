@@ -22,8 +22,9 @@ function timed(fn,reps,expected) {
   return elapsed/reps;
 }
 
-function profile(api,corpus,mana,allocated) {
-  console.log('kind,round,order,reps,executed,view_ns,prepare_ns,copy_result_ns,read_ns,kernel_prefix_ns,mana_ns,allocated_ns');
+function profile(api,corpus,mana,allocated,compact) {
+  console.log('kind,round,order,reps,executed,view_ns,prepare_ns,copy_result_ns,read_ns,kernel_prefix_ns,mana_ns,allocated_ns'+
+    (compact?',compact_ns':''));
   for (const [idx,{kind,input,regions}] of corpus.entries()) {
     const decision=mana(input), blocks=[];
     const outputs=regions.map(r=>api.batch(r));
@@ -57,6 +58,7 @@ function profile(api,corpus,mana,allocated) {
       ()=>timed(()=>mana(input),reps,decision),
       ()=>timed(()=>allocated(input),reps,decision),
     ];
+    if (compact) methods.push(()=>timed(()=>compact(input),reps,decision));
     methods.forEach(f=>f());
     for (let i=0;i<6;i++) {
       const order=shuffle(methods.map((_,j)=>j),0x15ca71+idx*701+i*123457);
