@@ -135,6 +135,23 @@ async function runCommand(positional, format) {
     return;
   }
 
+  if (mode === 'enhance' && extra.includes('--report')) {
+    if (!file || file.startsWith('-') || extra.length !== 1 || extra[0] !== '--report')
+      throw new Error('Usage: node cli.js enhance FILE --report');
+    // The experimental report is available only in a full source checkout.
+    // Do not import optional optimizer code when running any other command.
+    let tool;
+    try { tool = require.resolve('./tools/enhance'); }
+    catch (error) {
+      if (error.code === 'MODULE_NOT_FOUND') throw new Error('UnsupportedEnhance');
+      throw error;
+    }
+    const report = require(tool).enhanceReport(read(file, 32768));
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: report });
+    return emitJson(report);
+  }
+
   if (mode === 'pkg') {
     const sub = file;
     const usage = 'Usage: node cli.js pkg lock|check|run ROOT_DIR [--store DIR] [--stdlib DIR] [--lockfile PATH] [--input FILE] [--write] [--no-lockfile]';
