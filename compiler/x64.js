@@ -26,7 +26,7 @@ function coff(code, imports) {
   return out;
 }
 
-function encode(ir, sysv, pair=false) {
+function encode(ir, sysv, pair=false, rotation=false) {
   verify(ir);
   if (pair) {
     // The closed root is a signature witness. Only its two literal
@@ -143,13 +143,34 @@ function encode(ir, sysv, pair=false) {
               compareSeed(lo); branch('0f8c','test');
               compareSeed(hi); branch('0f8f','test');
               emit('85ff'); branch('0f84','done');
-              mark('bounded');
-              emit(test[3][0][2] === 0 ? '4439c6' : '4139f0');
-              emit('8d86'); word(a); // lea eax,[rsi+a]
-              emit('8db6'); word(b); // lea esi,[rsi+b], preserves flags
-              emit('0f4cf0'); // cmovl esi,eax
-              emit('41ffc04139f8'); branch('0f82','bounded');
-              emit('4863c6c3'); // movsxd rax,esi; ret
+              // For d=x-i the two updates are +A and -B. Inside
+              // [-B,A) this rotates modulo A+B. Outside, a single arm
+              // repeats until entry. See experimental/ROTATION.md for the range proof.
+              if (rotation && test[3][0][2] === 0 && a>1 && b<=0 &&
+                  maxSteps*(a-b)<=2147483647) {
+                function product(reg,k) {
+                  const short = k>=-128 && k<=127;
+                  emit((short?'6b':'69')+reg);
+                  if (short) bytes.push(k&255); else word(k);
+                }
+                product('c7',a); emit('01f039f8'); // eax=seed+n*a
+                branch('0f8c','positive_only');
+                product('cf',b); emit('01f139f9'); // ecx=seed+n*b
+                branch('0f8d','negative_only');
+                emit('29f8b9'); word(1-b); // eax-=n, ecx=B
+                emit('01c829cfb9'); word(a-b); // eax+=B, edi-=B, ecx=W
+                emit('31d2f7f18d0417'); // unsigned remainder + n-B
+                mark('positive_only'); emit('4898c3');
+                mark('negative_only'); emit('4863c1c3');
+              } else {
+                mark('bounded');
+                emit(test[3][0][2] === 0 ? '4439c6' : '4139f0');
+                emit('8d86'); word(a); // lea eax,[rsi+a]
+                emit('8db6'); word(b); // lea esi,[rsi+b], preserves flags
+                emit('0f4cf0'); // cmovl esi,eax
+                emit('41ffc04139f8'); branch('0f82','bounded');
+                emit('4863c6c3'); // movsxd rax,esi; ret
+              }
             }
           }
         }
@@ -323,4 +344,5 @@ function encode(ir, sysv, pair=false) {
 }
 
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
+  sysvRotationText: ir => encode(ir,true,true,true),
   sysvPairText: ir => encode(ir,true,true) };

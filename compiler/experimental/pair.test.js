@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { compilePair } = require('./linux-x64');
+const { compilePair,compilePairRotation } = require('./linux-x64');
 const { verify,lower } = require('../scalar');
 const { run } = require('../../runelle/pure');
 const { assembly } = require('./reference');
@@ -18,7 +18,9 @@ const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
 const division=['--division','--division-triage','--division-confirm'].includes(mode);
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
 const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
-const workloads = bounded || selection || division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
+const audit=mode==='--rotation-audit';
+const rotation=audit || ['--rotation','--rotation-profile','--rotation-triage','--rotation-confirm'].includes(mode);
+const workloads = rotation || bounded || selection || division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
 assert(process.argv.length<=3 && (workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
@@ -193,6 +195,25 @@ const feedback=[
 ];
 const corpus=[...fixtures,...additional,...feedback];
 const records=corpus.map(([source,rows])=>pack(source,rows));
+const rotated={
+  build:s=>compilePairRotation(s,'linux-x64'),
+  assembly:ir=>assembly(ir,true,true),
+};
+
+// Even foreign hosts exercise the opt-in encoder without staging.
+for (const target of ['win32-x64','darwin-arm64','darwin-x64','linux-arm64',undefined])
+  assert.throws(()=>compilePairRotation(sum,target),/Unsupported target/);
+for (const [source] of corpus) {
+  const result=rotated.build(source);
+  if (source!==feedback[0][0]) assert.deepEqual(result,build(source));
+  else {
+    const ir=lower(source);
+    validate(result.object,require('../x64').sysvRotationText(ir),true);
+    assert.deepEqual(result,rotated.build(source));
+    assert.notDeepEqual(result,build(source));
+    assert.equal(rotated.assembly(ir),rotated.assembly(lower(source)));
+  }
+}
 qualifyHost(corpus.map(([source])=>source),true,nativeQualification,mode);
 
 function nativeQualification() {
@@ -205,6 +226,8 @@ function nativeQualification() {
       check(records[i]);
       if (source===sum) checkPrefixes();
     }
+    qualify(feedback[0][0],rotated);
+    check(pack(...feedback[0]));
     console.error(feedback.length,'feedback objects,',feedback.flatMap(f=>f[1]).length,'cases');
     console.error(extra.length,'additional objects,',extra.flatMap(f=>f[2]).length,'step cases');
     for (const length of [0,15,17,4097]) {
@@ -441,10 +464,136 @@ function checkBounds(prior) {
   console.error(tests.length,'guard programs,',total,'cases per revision');
 }
 
+function checkRotation(original) {
+  for (const [source] of corpus) assert.deepEqual(build(source),original.build(source));
+  const patterns=[
+    [17,-13,false,true], [2,0,true,true], [129,-128,true,true],
+    [5,-129,false,true], [1504893,0,false,true], [2,-1504891,true,true],
+    [1504894,0,false,false], [1,-3,true,false], [3,1,false,false],
+    [-1,1,false,false], [17,-13,true,false,true],
+  ];
+  let count=0;
+  for (const [a,b,swap,changed,reverse=false] of patterns) {
+    const body='if lt('+(reverse?'i,x':'x,i')+') {add(x,'+a+')} else {sub(x,'+(-b)+')}';
+    const source=closed(swap?'repeat(b,a,s)':'repeat(a,b,s)',
+      'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    assert.equal(rotated.build(source).object.equals(original.build(source).object),!changed,body);
+    const rows=[];
+    for (const n of [-1,0,1,2,3,29,30,31,1426,1427,1428,10000,10001]) {
+      const seeds=new Set([min,min+1,max,max-1,-1,0,1,Math.imul(n,0x9e3779b1)]);
+      for (const t of [min-1427*Math.min(0,a,b),max-1427*Math.max(0,a,b),
+        n*(1-a),n*(1-b),n*(1-a)+a-1,n*(1-b)+b-1]) {
+        for (const v of [t-1,t,t+1]) if (v>=min && v<=max) seeds.add(v);
+      }
+      for (const seed of seeds) {
+        let x=BigInt(seed),fault=n<0 || n>10000 ? Limit : 0;
+        for (let i=0;i<n && !fault;i++) {
+          if (i===1427) { fault=Limit; break; }
+          const selected=reverse ? BigInt(i)<x : x<BigInt(i);
+          x+=BigInt(selected?a:b);
+          if (BigInt.asIntN(32,x)!==x) fault=Overflow;
+        }
+        rows.push([...(swap?[seed,n]:[n,seed]),fault||Number(x)]);
+      }
+    }
+    if (reverse) rows.push([max-17*1426,1428,Overflow],[max-17*1427,1428,Limit]);
+    const data=pack(source,rows);
+    for (const version of [original,rotated]) {
+      qualify(source,version);
+      for (let p=0;p<data.length;p+=4096) check(data.subarray(p,p+4096));
+    }
+    count+=rows.length;
+  }
+  console.error(patterns.length,'rotation patterns,',count,'pairs per revision');
+}
+
+// Independent derivation: count positive updates, without using the
+// encoder's endpoint branches or the modular rotation construction.
+function auditRotation(original) {
+  function eligible(a,b,swap) {
+    const rows=[];
+    function add(n,seed) {
+      if (seed<min || seed>max) return;
+      let want=Limit;
+      if (n>=0 && n<=10000) {
+        let fuel=10000-6, x=BigInt(seed);
+        for (let i=0;i<n;i++) {
+          fuel-=7;
+          if (fuel<0) break;
+          x+=BigInt(x<BigInt(i)?a:b);
+          assert.equal(BigInt.asIntN(32,x),x);
+        }
+        if (fuel>=0) {
+          const q=BigInt(n-1)*BigInt(1-b)-BigInt(seed), w=BigInt(a-b);
+          const k=q<=0n ? 0n : (q+w-1n)/w;
+          const count=k>BigInt(n) ? BigInt(n) : k;
+          assert.equal(x,BigInt(seed)+BigInt(n)*BigInt(b)+count*w);
+          want=Number(x);
+        }
+      }
+      rows.push([...(swap?[seed,n]:[n,seed]),want]);
+    }
+    // Exercise every affordable length with a changing seed near
+    // the last selected-arm threshold, including exact equality.
+    for (let n=0;n<=1427;n++) {
+      const k=(n*79+31)%(n+1);
+      add(n,(n-1)*(1-b)-k*(a-b)+(n%3)-1);
+    }
+    for (const n of [min,-1,0,1,2,7,8,9,127,128,129,1426,1427,1428,9999,10000,10001,max]) {
+      for (const t of [min,max,0,min-1427*b,max-1427*a,n*(1-a),n*(1-b)]) {
+        for (let offset=-2;offset<=2;offset++) add(n,t+offset);
+      }
+    }
+    return rows;
+  }
+  function checkBoth(source,rows,changed) {
+    assert.equal(rotated.build(source).object.equals(original.build(source).object),!changed,source);
+    const data=pack(source,rows);
+    for (const version of [original,rotated]) {
+      qualify(source,version);
+      verifyBatch(data);
+    }
+    return data;
+  }
+  const step=(body,entry='repeat(a,b,s)')=>closed(entry,'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+  const refill='if lt(x,i) {sub(x,-8)} else {add(x,0)}';
+  // Eight-unit replenishment below a moving demand threshold.
+  const replenished=checkBoth(step(refill,'repeat(b,a,s)'),eligible(8,0,true),true);
+  // This interior result needs an unsigned dividend above INT_MAX.
+  const wide=eligible(2,-1504891,false);
+  const seed=max-1427*2;
+  assert(seed<1427*1504892 && seed+1427+1504892>max);
+  checkBoth(step('if lt(x,i) {add(x,2)} else {add(x,-1504891)}'),wide,true);
+  const misses=[
+    [step('if lt(x,i) {add(x,8)} else {x}'),
+      [[1998,max,max],[1999,max,Limit],[1427,min,min+1427*8],[1428,min,Limit]]],
+    [step('if lt(x,i) {div(x,0)} else {sub(x,13)}'),
+      [[1,min,Division],[1,0,-13],[2,0,Division],[1428,-1,Division],[10001,-1,Limit]]],
+    [step('if lt(x,i) {sub(x,-2147483648)} else {add(x,0)}'),
+      [[1,min,0],[1,-1,max],[1,max,max]]],
+    [step('if lt(x,i) {add(i,8)} else {add(x,0)}'),
+      [[1,min,8],[1,0,0],[2,0,9]]],
+    [step(refill,'add(repeat(a,b,s),1)'),
+      [[0,max,Overflow],[1427,max,Overflow],[1428,max,Limit]]],
+    [step(refill,'repeat(a,add(b,1),s)'),
+      [[-1,max,Overflow],[10001,max,Overflow],[10001,0,Limit]]],
+    [step('if lt(i,x) {add(x,8)} else {sub(x,3)}'),
+      [[1428,max-1426*8,Overflow],[1428,max-1427*8,Limit],[10001,max,Limit]]],
+  ];
+  for (const [source,rows] of misses) checkBoth(source,rows,false);
+  console.error('Audit: refill',replenished.length/16,'wide',wide.length,'fallback',misses.length,
+    'programs',misses.reduce((s,[,r])=>s+r.length,0),'pairs each revision');
+  return pack(feedback[0][0],eligible(17,-13,false));
+}
+function verifyBatch(data) {
+  for (let p=0;p<data.length;p+=4096) check(data.subarray(p,p+4096));
+}
+
 function compareWorkloads(extraSources) {
-  const base=join(__dirname,bounded ? '../../../Runelle-123' :
+  const base=join(__dirname,rotation ? '../../../Runelle-port' : bounded ? '../../../Runelle-123' :
     selection ? '../../../Runelle-122' : division ? '../../../Runelle-119' : '../../../Runelle-leaf');
   assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+    rotation ? '95acd83d2a45d04283cafa77c4332f56e5ff898c' :
     bounded ? '87aeda00b585bc778b1f36522deb90525f9abd82' :
     selection ? '8f69fc5984bf93ec3b80ec5652dfecefc668f037' :
     division ? 'e60b4a3ee0951dcbc1960d07afdff7fd952d16c8' : 'ff690aff86a80baf9c745ad69602c1b38babaaae');
@@ -461,15 +610,18 @@ function compareWorkloads(extraSources) {
     if (bounded) checkBounds(original);
     if (mode==='--division' || mode==='--selection' || mode==='--bounded') return;
   }
+  if (rotation && mode!=='--rotation-profile') checkRotation(original);
+  if (mode==='--rotation') return;
+  const adversarial=audit && auditRotation(original);
   const sequence=Array.from({length:256},(_,k)=>[1+(k*811+211)%1427,(k*157+73)%257-128]);
   for (const col of [0,1]) assert.equal(new Set(sequence.map(r=>r[col])).size,256);
   const bounds=[[0,min],[0,max],[1,min],[1,max],[1,715827882],[1,715827883],
     [1,-715827882],[1,-715827883],[2,-1],[2,0],[2,1],[2,-17],[2,13],
     [1427,0],[1428,0],[10000,max],[10000,0],[10001,max],[-1,min],[min,0],[max,0]];
   const rounds=mode.endsWith('-confirm')?12:6;
-  console.log('workload,round,name,ns_per_call,checksum');
+  if (!audit) console.log('workload,round,name,ns_per_call,checksum');
   const confirmation=division ? 'weighted' : 'branch';
-  for (const kind of rounds===12 ? [confirmation] : ['branch','weighted']) {
+  for (const kind of rounds===12 || rotation ? [confirmation] : ['branch','weighted']) {
     const branch=kind==='branch';
     const body=branch?'if lt(x,i) {add(x,17)} else {sub(x,13)}':'div(add(mul(x,3),i),4)';
     const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
@@ -497,23 +649,31 @@ function compareWorkloads(extraSources) {
     assert(rows.every(r=>r[2]>=min && r[2]<=max));
     const data=pack(source,rows), faults=pack(source,bounds.map(record));
     const checksum=BigInt.asUintN(64,256n*rows.reduce((s,r)=>s+BigInt(r[2]),0n));
-    const names=mode==='--workloads'?['Prior','C','Rust']:['Prior','Runelle','C','Rust'];
+    const names=mode==='--workloads'||mode==='--rotation-profile'?['Prior','C','Rust']:['Prior','Runelle','C','Rust'];
+    if (rotation && mode!=='--rotation-profile') names.push('CFormula','RustFormula');
     for (const name of names) {
       if (name==='Prior') qualify(source,original);
-      else if (name==='Runelle') qualify(source);
+      else if (name==='Runelle') qualify(source,rotation ? rotated : undefined);
       else {
-        if (name==='C') tool('cc',['-std=c11','-O3',...(branch?['-DBRANCH']:[]),
-          '-c',join(__dirname,'workload.c'),'-o','main.o']);
+        const control=name.endsWith('Formula')?'rotation':'workload';
+        if (name.startsWith('C')) tool('cc',['-std=c11','-O3',...(branch?['-DBRANCH']:[]),
+          '-c',join(__dirname,control+'.c'),'-o','main.o']);
         else tool('rustc',['--crate-type=lib','--emit=obj','-O','-C','overflow-checks=yes',
           '-C','panic=abort',...(branch?['--cfg','branch']:[]),
-          join(__dirname,'workload.rs'),'-o','main.o']);
+          join(__dirname,control+'.rs'),'-o','main.o']);
         link();
       }
       check(faults);
       check(data);
+      if (audit) {
+        verifyBatch(adversarial);
+        console.error(name,adversarial.length/16,'adversarial pairs + 21 edges + 256 timed-input pairs');
+        continue;
+      }
       console.error(kind,name,tool('objdump',['-d','--disassemble=pairi32','main']).toString());
       fs.renameSync(join(cwd,'main'),join(cwd,name));
     }
+    if (audit) return;
     for (let round=0;round<rounds;round++) {
       const offset=Math.floor(round/2)%names.length;
       const order=names.slice(offset).concat(names.slice(0,offset));

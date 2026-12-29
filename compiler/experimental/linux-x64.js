@@ -1,16 +1,16 @@
 'use strict';
 
 const { lower } = require('../scalar');
-const { sysvText, sysvPairText } = require('../x64');
+const { sysvText, sysvPairText, sysvRotationText } = require('../x64');
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
 // Section headers follow the ELF header, then symbols, strings and code.
-function build(source, target, pair) {
+function build(source, target, pair, rotation=false) {
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
   const ir = lower(source);
-  const text = pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
+  const text = rotation ? sysvRotationText(ir) : pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
   const symbol = pair ? 'pairi32' : 'execute';
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0'+symbol+'\0';
@@ -46,4 +46,6 @@ function build(source, target, pair) {
 function compile(source,target) { return build(source,target,false); }
 function compilePair(source,target) { return build(source,target,true); }
 
-module.exports = { compile, compilePair };
+function compilePairRotation(source,target) { return build(source,target,true,true); }
+
+module.exports = { compile, compilePair, compilePairRotation };

@@ -2,7 +2,7 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir,pair=false) {
+function assembly(ir,pair=false,rotation=false) {
   const out = [];
   const emit = (...instructions) => out.push(...instructions);
   emit('.intel_syntax noprefix','.text','push rbp','push r12','sub rsp,8',
@@ -73,7 +73,21 @@ function assembly(ir,pair=false) {
                     code.splice(code.indexOf('test_index: cmp r8d,edi'),0,
                       'cmp esi,'+low,'{disp32} jl test_index',
                       'cmp esi,'+high,'{disp32} jg test_index',
-                      'test edi,edi','{disp32} je finish','bounded:',
+                      'test edi,edi','{disp32} je finish');
+                    const up=values[0]-1n, down=1n-values[1];
+                    const steps=9994n/BigInt(minimum);
+                    const span=steps*values[0]-steps*values[1];
+                    if (rotation && !order && up>0n && down>0n &&
+                        BigInt.asIntN(32,span)===span && span+down<=0xffffffffn) {
+                      code.splice(code.indexOf('test_index: cmp r8d,edi'),0,
+                        'imul eax,edi,'+values[0],'add eax,esi','cmp eax,edi',
+                        '{disp32} jl upper_result',
+                        'imul ecx,edi,'+values[1],'add ecx,esi','cmp ecx,edi',
+                        '{disp32} jge lower_result',
+                        'sub eax,edi','mov ecx,'+down,'add eax,ecx','sub edi,ecx',
+                        'mov ecx,'+(up+down),'xor edx,edx','div ecx','lea eax,[rdi+rdx]',
+                        'upper_result: cdqe','ret','lower_result: movsxd rax,ecx','ret');
+                    } else code.splice(code.indexOf('test_index: cmp r8d,edi'),0,'bounded:',
                       order ? 'cmp r8d,esi' : 'cmp esi,r8d',
                       '{disp32} lea eax,'+address(values[0]),
                       '{disp32} lea esi,'+address(values[1]),
