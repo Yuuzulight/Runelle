@@ -2,7 +2,7 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir,pair=false,rotation=false) {
+function assembly(ir,pair=false,rotation=false,decision=false) {
   const out = [];
   const emit = (...instructions) => out.push(...instructions);
   emit('.intel_syntax noprefix','.text','push rbp','push r12','sub rsp,8',
@@ -16,6 +16,68 @@ function assembly(ir,pair=false,rotation=false) {
     const { isDeepStrictEqual: same } = require('node:util');
     const parameter = i => ['param','Int',i,[]];
     const orders = [[parameter(0),parameter(1)],[parameter(1),parameter(0)]];
+    if (decision && entry===1 && same(ir[0].slice(0,2),[['Int'],'Int'])) {
+      const lines=['.intel_syntax noprefix','.text'];
+      let serial=0;
+      function atom(t) {
+        if (same(t,parameter(0))) return 'edi';
+        if (same(t,parameter(1))) return 'esi';
+        if (same(t,['const','Int',t[2],[]])) return String(t[2]);
+      }
+      // Independently intersect signed intervals and exact exclusions
+      // along the path. Parameter-to-parameter comparisons give no facts.
+      function canFault(path) {
+        let lo=-2147483648n, hi=2147483647n;
+        const excluded=new Set();
+        for (const [cond,truth] of path) {
+          const [x,y]=cond[3];
+          if (!same(x,parameter(1)) || y[0]!=='const') continue;
+          const k=BigInt(y[2]);
+          if (cond[0]==='eq' && !truth) excluded.add(k);
+          else {
+            if ((cond[0]==='eq'||!truth) && lo<k) lo=k;
+            const upper=cond[0]==='eq'?k:k-1n;
+            if (truth && hi>upper) hi=upper;
+          }
+        }
+        return [0n,-1n].some(k=>lo<=k && k<=hi && !excluded.has(k));
+      }
+      function renderTree(t,root,path=[]) {
+        const value=atom(t);
+        if (value!==undefined) {
+          if (value==='esi' || value==='edi') lines.push('movsxd rax,'+value);
+          else lines.push('mov eax,'+value,'cdqe');
+          lines.push('ret');
+          return true;
+        }
+        if (t[0]==='if') {
+          const [cond,l,r]=t[3], tag='else'+serial++;
+          const [x,y]=cond[3].map(atom);
+          if (!['edi','esi'].includes(x) || y===undefined || !['eq','lt'].includes(cond[0])) return false;
+          lines.push('cmp '+x+','+y,'{disp32} '+(cond[0]==='eq'?'jne ':'jge ')+tag);
+          if (!renderTree(l,root,[...path,[cond,true]])) return false;
+          lines.push(tag+':');
+          return renderTree(r,root,[...path,[cond,false]]);
+        }
+        for (const op of ['add','sub','mul','div']) {
+          if (!root || !same(t,['call','Int',0,[[op,'Int',null,orders[0]]]])) continue;
+          const label='ok'+serial++;
+          if (op==='div') {
+            if (canFault(path)) lines.push('test esi,esi','{disp32} je zero','cmp esi,-1',
+              '{disp32} jne '+label,'cmp edi,-2147483648','{disp32} je overflow',label+':');
+            lines.push('mov eax,edi','cdq','idiv esi','mov edi,eax');
+          } else lines.push((op==='mul'?'imul':op)+' edi,esi','{disp32} jo overflow');
+          lines.push('{disp32} jmp classify');
+          return true;
+        }
+        return false;
+      }
+      if (renderTree(ir[entry][2],true)) {
+        lines.push('classify:');
+        if (renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
+          'ret','overflow: mov eax,2147483648','ret','').join('\n');
+      }
+    }
     const target = ir[entry][2][2];
     const order = orders.findIndex(args=>same(ir[entry][2],['repeat','Int',target,args]));
     if (order >= 0 && orders.some(args=>same(ir[target],

@@ -26,7 +26,7 @@ function coff(code, imports) {
   return out;
 }
 
-function encode(ir, sysv, pair=false, rotation=false) {
+function encode(ir, sysv, pair=false, rotation=false, decision=false) {
   verify(ir);
   if (pair) {
     // The closed root is a signature witness. Only its two literal
@@ -53,6 +53,75 @@ function encode(ir, sysv, pair=false, rotation=false) {
       code.writeInt32LE(labels.get(key)-at-4,at);
     }
     return sysv ? code : coff(code,imports);
+  }
+
+  if (pair && decision && ir.length===3 && ir[0][0].length===1 &&
+      ir[0][0][0]==='Int' && ir[0][1]==='Int') {
+    // Only a terminal call with a single checked binary argument can
+    // transfer control to the unary classifier. Both trees are lazy.
+    // Verified depth <=32, so even 32 tests per tree cost at most
+    // 3 root visits + 64*4 + 4 (call + argument) + 1 (result).
+    const param=t=>t[0]==='param';
+    function eligible([op,,id,args],entry) {
+      if (op==='param' || op==='const') return true;
+      if (op==='if') {
+        const [test,left,right]=args;
+        const [x,y]=test[3];
+        return (test[0]==='lt' || test[0]==='eq') && param(x) &&
+          (param(y) || y[0]==='const') && eligible(left,entry) && eligible(right,entry);
+      }
+      if (!entry || op!=='call' || id!==0) return false;
+      const [kind,,,terms]=args[0];
+      return ['add','sub','mul','div'].includes(kind) &&
+        terms.every(param) && terms[0][2]===0 && terms[1][2]===1;
+    }
+    // Track the only two hazardous divisors down the verified tree.
+    // Bit 0 represents zero, bit 1 represents -1. ESI is the unchanged
+    // signed second parameter until the terminal arithmetic executes.
+    function tree([op,,id,args],hazards=3) {
+      if (op==='const') { emit('b8'); word(id); emit('4898c3'); return; }
+      if (op==='param') { emit(id===0?'4863c7c3':'4863c6c3'); return; }
+      if (op==='if') {
+        const [test,left,right]=args;
+        const [x,y]=test[3], other=Symbol();
+        if (param(y)) { emit('39'); bytes.push(0xc0+8*(7-y[2])+7-x[2]); }
+        else {
+          const k=y[2], short=k>=-128 && k<=127;
+          emit(short?'83':'81'); bytes.push(0xff-x[2]);
+          if (short) bytes.push(k&255); else word(k);
+        }
+        branch(test[0]==='lt'?'0f8d':'0f85',other);
+        let yes=hazards, no=hazards;
+        if (x[2]===1 && y[0]==='const') {
+          const passes=v=>test[0]==='lt' ? v<y[2] : v===y[2];
+          const selected=(passes(0)?1:0) | (passes(-1)?2:0);
+          yes &= selected;
+          no &= ~selected;
+        }
+        tree(left,yes); mark(other); tree(right,no); return;
+      }
+      const kind=args[0][0];
+      if (kind==='div') {
+        if (hazards) {
+          const safe=Symbol();
+          emit('85f6'); branch('0f84','zero');
+          emit('83feff'); branch('0f85',safe);
+          emit('81ff00000080'); branch('0f84','overflow');
+          mark(safe);
+        }
+        emit('89f899f7fe89c7');
+      } else {
+        emit({add:'01f7',sub:'29f7',mul:'0faffe'}[kind]);
+        branch('0f80','overflow');
+      }
+      branch('e9','classify');
+    }
+    if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
+      tree(ir[1][2]); mark('classify'); tree(ir[0][2]);
+      mark('zero'); emit('b801000080c3');
+      mark('overflow'); emit('b800000080c3');
+      return finish();
+    }
   }
 
   if (pair) {
@@ -366,5 +435,6 @@ function encode(ir, sysv, pair=false, rotation=false) {
 }
 
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
+  sysvDecisionText: ir => encode(ir,true,true,false,true),
   sysvRotationText: ir => encode(ir,true,true,true),
   sysvPairText: ir => encode(ir,true,true) };
