@@ -40,7 +40,7 @@ function validate(input,fail,wire) {
 // Independent prefix oracle. Derive the key from the collected letters,
 // including partial keys visible when the next read fails. The source
 // computes the same value incrementally with checked multiply/add.
-function oracle(input,fail,trace=null,decimal=null,capacity=undefined,limit=false) {
+function oracle(input,fail,trace=null,decimal=null,capacity=undefined,limit=false,fix=null) {
   let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
   const reject = () => { throw 2; };
   function read() {
@@ -97,7 +97,27 @@ function oracle(input,fail,trace=null,decimal=null,capacity=undefined,limit=fals
     if (limit && ![9,10,13,32].includes(look)) reject();
     scan();
     if (limit && key !== 0) reject();
-    if (decimal) {
+    if (fix) {
+      const {state,word} = fix;
+      // cell 19 and word index become one after the jump opcode.
+      // The initial word must finish before the skipped ret can append.
+      state[6] = Math.min(capacity,6);
+      if (!capacity) reject();
+      state[4] = state[5] = state[7] = 1;
+      if (capacity < 5) reject();
+      state[5] = 5;
+      if (capacity < 6) reject();
+      state[5] = 6;
+      if (key !== 609900366) reject();
+      scan();
+      state.writeInt32LE(word.readInt32LE(1),0);
+      state[16] = 4; // Completed rewrite, no change to pc or length.
+      if (capacity < 7) reject();
+      state[5] = state[6] = 7;
+      if (key !== -1) reject();
+      state.set(word,8);
+      state[15] = 7;
+    } else if (decimal) {
       // Unsigned, unbounded reference with a single magnitude test. The
       // source instead protects each signed operation before executing it.
       const negative = key === 45;
@@ -206,7 +226,7 @@ module.exports = function tokens() {
   assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
   console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
   const decimals = decimalRows();
-  return {rows,fields:fieldRows(),decimals,numbers:numberRows(decimals),prefixes:limitRows()};
+  return {rows,fields:fieldRows(),decimals,numbers:numberRows(decimals),prefixes:limitRows(),fixes:fixRows()};
 };
 
 function fieldRows() {
@@ -361,5 +381,36 @@ function limitRows() {
     for (const length of [65536,65537,65538]) add(' '.repeat(length-2)+'1 ',fail,6);
   }
   assert.equal(hash.digest('hex'),'d70c274152f83d3410909745fad36720d92453c3981d4b1eceeeeb1a0d5f7fc9');
+  return rows;
+}
+
+function fixRows() {
+  const word = require('./fix-check')();
+  const rows = [], hash = createHash('sha256');
+  function add(text,fail,capacity) {
+    assert(Number.isInteger(capacity) && capacity>=0 && capacity<=7);
+    const input = Buffer.from(text,'latin1');
+    const frame = validate(input,fail,frameOf(input,fail));
+    const state = Buffer.alloc(32), completed = [];
+    const result = oracle(input,fail,completed,null,capacity,false,{state,word});
+    assert(completed.length <= 2);
+    if (result[0]) assert.equal(state.readBigUInt64LE(8),0n);
+    else assert.deepEqual([...state.subarray(4,17)],[1,7,7,1,233,1,0,0,0,195,195,7,4]);
+    const trace = Buffer.concat([state,Buffer.alloc(16*(2-completed.length)),...completed]);
+    hash.update(Buffer.of(capacity)).update(frame).update(result).update(trace);
+    rows.push({n:'fix',capacity,frame,result,trace});
+  }
+  for (const capacity of [0,1,2,3,4,5,6,7]) {
+    add('return',false,capacity);
+    add('return ',true,capacity);
+    add('return extra',false,capacity);
+    add('retur',false,capacity);
+  }
+  for (const fail of [false,true]) {
+    for (const input of ['', 'return\t\n', ' return', 'return;', 'return 0','return \xff',
+      'returnx','generate','return generatea','\x00']) add(input,fail,7);
+    for (const length of [65536,65537,65538]) add('return'+' '.repeat(length-6),fail,7);
+  }
+  assert.equal(hash.digest('hex'),'24a8b6eb008fba7bac98a8beb313d5d25cd5a078e688569382b526c6e3171452');
   return rows;
 }

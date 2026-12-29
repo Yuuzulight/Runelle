@@ -122,6 +122,9 @@ snapshot:
     pxor xmm12,xmm12
     mov eax,CAPACITY
     movd xmm13,eax
+.if OUTLEN == 7
+    pxor xmm15,xmm15
+.endif
 .endif
 .endif
 .if PROFILE == 1 || PROFILE == 3
@@ -211,6 +214,11 @@ snapshot:
     movd esi,xmm8
     cmp esi,OUTLEN
     jne .Linvalid
+.if OUTLEN == 7
+    movd edi,xmm15
+    cmp edi,4
+    jne .Linvalid
+.endif
     movq rdx,xmm11
     bswap rdx
     shr rdx,(64-8*OUTLEN)
@@ -219,6 +227,9 @@ snapshot:
     or rdx,rsi
     movq xmm3,rdx
 .Ldiscard:
+.if OUTLEN == 7
+    movdqa xmm2,xmm15
+.endif
     pxor xmm11,xmm11
     pxor xmm14,xmm14
     punpcklqdq xmm4,xmm3

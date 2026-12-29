@@ -1022,8 +1022,48 @@ The 77 snapshots run twice each. Explicit vectors check 41 BD followed by
 zero, one, 01020304 and 7FFFFFFF in little-endian order. Tests cover
 invalid capacities, every partial boundary, input overflow, incomplete
 tokens, scanner failure and the read limit. Each native build rejects
-154 malformed lowering inputs. Forward fixups, arbitrary output storage
-and scalar self-compilation remain unqualified.
+154 malformed lowering inputs.
+
+### One checked entry jump
+
+Base `fa84204b9d1a8e5319259b1d2f764fa3e8a2233c` contains two different
+forward fixup paths. This probe takes the direct entry path in
+bootstrap/compiler.runelle lines 505, 510, 512–513, 516 and 521 with
+the exact helpers at lines 1–71. A synthetic main scans once, reserves
+the word, emits one skipped ret using line 516, then takes the return
+branch only. The entry starts at pc zero. A second ret marks the target.
+This omits declaration compilation, lookup and expression lowering.
+The skipped ret is a fixed stand-in for a declaration. The probe does
+not call hole() or the stack-based fix() at lines 81–87.
+
+The generated E9 occupies offset zero. Cell 19 saves pc one and imm()
+appends four zero bytes. The skipped ret advances pc to six. After the
+second scan, cell 5 receives the saved site and cell 6 receives the
+checked signed displacement 6 − (1 + 4) = 1. word() rewrites bytes
+1–4 in order without changing pc. A final ret advances pc to seven.
+Independent assembly of the destination and displacement must agree
+with E9 01 00 00 00 C3 C3. These seven bytes are comparison data only.
+
+The native Runelle pass uses fix-sites.inc and fix-buffer.inc with
+input cells 64–3421 and output cells 3712–7374. The exact 3358-byte
+closure lowers to 3663 bytes. XMM7 holds cell 19 and XMM15 counts
+completed rewrite bytes. The helper requires the exact reservation,
+pc, site, next index and displacement. Only the first zero byte can
+change, via a fixed shift and register OR. The other three writes
+must be zero. A repeated index, a fifth rewrite or an early final ret
+fails. There are no destination pointers or executable writes.
+
+Capacities zero through seven exercise each append boundary. Capacity
+six allows the rewrite but rejects the target ret. Extra tokens block
+commit even after seven bytes. The trace reports displacement, saved
+site, pc, staged length, index and completed rewrite count. Output
+bytes and length are zero on every failure. Each of 58 snapshots runs
+twice. The harness rejects 38 malformed plans in the data-only model,
+including duplicate slots, bad targets and signed offset bounds.
+Those plans cannot enter the fixed native closure. Each native replay
+also rejects 138 malformed lowering inputs without output. General
+fixups, arbitrary output storage and scalar self-compilation remain
+unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1081,7 +1121,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The seven lowering sources are pinned separately.
+manifest of these 1018 files. The eight lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -1096,7 +1136,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twelve raw and linked programs and
+oracles. The two runs must agree on all thirteen raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

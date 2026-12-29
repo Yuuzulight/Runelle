@@ -5,13 +5,13 @@
 const assert = require('node:assert/strict');
 const textVA = 0x401000;
 function instructions(n,linked,reader,capacity,frameVA) {
-  const prefix = n === 'prefix', number = prefix || n === 'number';
-  const width = prefix ? 6 : 5;
+  const fix = n === 'fix', prefix = n === 'prefix', number = fix || prefix || n === 'number';
+  const width = fix ? 7 : prefix ? 6 : 5;
   if (number) assert(Number.isInteger(capacity) && capacity >= 0 && capacity <= width);
   else assert.equal(capacity,undefined);
   const decimal = number || n === 'decimal';
   const trace = decimal || n === 'field', token = trace || n === 'token';
-  assert(token ? reader?.length === (prefix ? 4008 : number ? 3792 : decimal ? 3011 : trace ? 2599 : 2236) : [null,0,1,264,265].includes(n));
+  assert(token ? reader?.length === (fix ? 3663 : prefix ? 4008 : number ? 3792 : decimal ? 3011 : trace ? 2599 : 2236) : [null,0,1,264,265].includes(n));
   const scan = n === null;
   const code = [], labels = new Map(), edges = [];
   const emit = hex => code.push(...Buffer.from(hex,'hex'));
@@ -75,6 +75,7 @@ function instructions(n,linked,reader,capacity,frameVA) {
     }
     code.push(0xb8,capacity,0,0,0);
     emit('66440f6ee8');
+    if (fix) emit('66450fefff');
   }
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
@@ -119,12 +120,17 @@ function instructions(n,linked,reader,capacity,frameVA) {
     branch('75','discard');
     emit('83ff'); code.push(width); branch('75','invalid');
     emit('66440f7ec683fe'); code.push(width); branch('75','invalid');
+    if (fix) {
+      emit('66440f7eff83ff04');
+      branch('75','invalid');
+    }
     // Reverse only the committed bytes and append the exact length.
     emit('664c0f7eda480fca48c1ea');
     code.push(64-8*width,0xbe,width,0,0,0);
     emit('48c1e6'); code.push(8*width);
     emit('4809f266480f6eda');
     mark('discard');
+    if (fix) emit('66410f6fd7');
     emit('66450fefdb66450feff6660f6ce3660f6fdc');
   } else if (decimal) emit('660f6fde660f62df');
   emit(token ? '41c1e3104409d84529c141c1e1084409c849c1e0204c09c089ca48c1e2204c09d2c3' : '49c1e3204c09d84489d248c1e2104c09ca48c1e2104809ca48c1e2104c09c2c3');
@@ -140,8 +146,8 @@ function instructions(n,linked,reader,capacity,frameVA) {
 
 const align = value => Math.ceil(value/8)*8;
 module.exports = function image(n,frame,linked,reader,capacity) {
-  const frameVA = n === 'prefix' || n === 'number' ? 0x403000 : 0x402000;
-  assert.equal(frame.length,n === 'prefix' || n === 'number' || n === 'decimal' || n === 'token' || n === 'field' ? 65552 : n === null ? 8208 : 288);
+  const frameVA = n === 'fix' || n === 'prefix' || n === 'number' ? 0x403000 : 0x402000;
+  assert.equal(frame.length,n === 'fix' || n === 'prefix' || n === 'number' || n === 'decimal' || n === 'token' || n === 'field' ? 65552 : n === null ? 8208 : 288);
   const {bytes,entry,relocation} = instructions(n,linked,reader,capacity,frameVA);
   assert(textVA+bytes.length <= frameVA);
   const text = linked ? 4096 : 64;

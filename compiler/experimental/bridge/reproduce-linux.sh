@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and seven pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and eight pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -210,6 +210,31 @@ package prefixes aebe5854d885fb3ace14fb77af19944ba071127c3fd8ab5f312f75546dfe247
 for stage in stage2 stage3; do
     timeout 5 ./prefixes < "prefix.$stage" > "prefix.out.$stage"
     check c44b7c6c13eab32135e2e4dbbb0e0b57e21eaf07cafac46b383238f76fefdcbc "prefix.out.$stage"
+done
+
+# Single entry jump. A fixed ret stands in for the skipped declaration.
+{
+    sed -n '1,71p' ../input/compiler.runelle
+    printf '%s\n' 'art main()->Int{ bump() scan()'
+    sed -n '505p;516p' ../input/compiler.runelle
+    sed -n '510p;512,513p;516p' ../input/compiler.runelle
+    printf '%s\n' ' } else { bad() }'
+    sed -n '521p' ../input/compiler.runelle
+    printf '%s\n' ' return 0 }'
+} > fix.runelle
+check 33646d048cccb261de21fc97a173deb5faf569bc65cd0eac163cebf7982ba5ee fix.runelle
+check 9adec791a412ed5a02d57302e80f53ed2833dbd6abc7e3f6b781019566f1c869 ../fixes.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../fixes.runelle > "fixes.$stage"
+    timeout 5 "./$stage" < fix.runelle > "fix.$stage"
+    check 6e2a344a1e3e18a16fd1d4c9caeb1279508a3c726e149e3ecfe4b79cce411d7c "fix.$stage"
+done
+cmp fixes.stage2 fixes.stage3
+cp fixes.stage3 fixes.bin
+package fixes 5c27936735857fc5ddf21ea8e74520d33f77b65fcb384637905783f4eba1eee7
+for stage in stage2 stage3; do
+    timeout 5 ./fixes < "fix.$stage" > "fix.out.$stage"
+    check 7f94d055edfe4b7d1973c3905632a19a656a263b988ce56cdae3734a86a109ed "fix.out.$stage"
 done
 
 for source in ../input/good-*; do

@@ -159,11 +159,21 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const prefixCheck = decode(compilerBytes,true)(pin(prefixes,'93d2c621ea45dfece7380483c208459db32c5880ffbfb7d4901b1de0e309ed61'));
     assert.equal(prefixCheck.status,0);
     decode(pin(prefixCheck.bytes,'aebe5854d885fb3ace14fb77af19944ba071127c3fd8ab5f312f75546dfe2474'),true);
+    const fixBuffer = read(join(__dirname,'fix-buffer.inc'),'3e25bd61acdb86f0ec6fa42fd0b8c50f58b7dde697e71e47c1550bd5c161cbb5');
+    const fixSites = read(join(__dirname,'fix-sites.inc'),'6557b07028b4a1f9a7040e3bdc582df225835f914c2c0c515d387884d13d7bc5');
+    const fixes = Buffer.from(numbers.toString()
+      .replaceAll('3631','3358').replaceAll('3635','3362').replaceAll('3792','3663')
+      .replaceAll('3672','3399').replaceAll('3719','3446')
+      .replace(/art buffer\(\)[^]*?(?=art main\(\))/,fixBuffer.toString())
+      .replace(/ put\(4,2773\)[^]*?(?= put\(4,3358\))/,fixSites.toString()));
+    const fixCheck = decode(compilerBytes,true)(pin(fixes,'9adec791a412ed5a02d57302e80f53ed2833dbd6abc7e3f6b781019566f1c869'));
+    assert.equal(fixCheck.status,0);
+    decode(pin(fixCheck.bytes,'5c27936735857fc5ddf21ea8e74520d33f77b65fcb384637905783f4eba1eee7'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

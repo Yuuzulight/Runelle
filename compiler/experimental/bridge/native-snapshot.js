@@ -69,9 +69,9 @@ module.exports = function prepare(fixtures,spaces) {
   return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
-    const source = pinned('snapshot-probe.S','eec378782ad177f70efef5d4afdf77a7e637c52c2a458a2c7365e767cedaea51');
+    const source = pinned('snapshot-probe.S','3781ee1b026d39cb04b5f0be79df5e5249dc8f5a43ffc1d6c2bfa962f785dcf0');
     const script = pinned('snapshot-probe.ld','b1f1bd0c518835da5cd211d953d04b8eed3c0e8c85446edc091871f1a1637825');
-    const {rows:tokenRows,fields:fieldRows,decimals:decimalRows,numbers:numberRows,prefixes:limitRows} = require('./token-snapshot')();
+    const {rows:tokenRows,fields:fieldRows,decimals:decimalRows,numbers:numberRows,prefixes:limitRows,fixes:fixRows} = require('./token-snapshot')();
     const cwd = fs.mkdtempSync('/tmp/runelle-snapshot-');
     function run(file,args,input) {
       return execFileSync(file,args,{cwd,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
@@ -117,12 +117,24 @@ module.exports = function prepare(fixtures,spaces) {
       const numbers = numberRows.map(row=>({...row,body:number.expected,probe:number}));
       const limit = specialize(reader.prefix,cwd,run,pinned,7);
       const limits = limitRows.map(row=>({...row,body:limit.expected,probe:limit}));
-      const suite = [...rows,...generated,...whitespace,...tokens,...fields,...decimals,...numbers,...limits];
+      const fix = specialize(reader.fix,cwd,run,pinned,8);
+      // Assemble an independent expected jump as data only. No fixture
+      // bytes enter the assembler and this reference is never linked.
+      run('as',['--64','-o','jump.o'],'.text\n{disp32} jmp 1f\nret\n1: ret\n');
+      assert.match(run('readelf',['-r','jump.o']).toString(),/no relocations/);
+      run('objcopy',['-O','binary','-j','.text','jump.o','jump.bin']);
+      const jump = fs.readFileSync(join(cwd,'jump.bin'));
+      assert.equal(jump.toString('hex'),'e901000000c3c3');
+      for (const row of fixRows) {
+        if (!row.result[0]) assert.deepEqual(row.trace.subarray(8,15),jump);
+      }
+      const fixes = fixRows.map(row=>({...row,body:fix.expected,probe:fix}));
+      const suite = [...rows,...generated,...whitespace,...tokens,...fields,...decimals,...numbers,...limits,...fixes];
       const tested = new Set();
       let negatives = 0;
       for (const [i,{frame,n,body,capacity,probe=lowered}] of suite.entries()) {
-        const output = n === 'number' || n === 'prefix';
-        const width = n === 'prefix' ? 6 : 5;
+        const output = n === 'fix' || n === 'number' || n === 'prefix';
+        const width = n === 'fix' ? 7 : n === 'prefix' ? 6 : 5;
         if (output) assert(Number.isInteger(capacity) && capacity>=0 && capacity<=width);
         const asm = (body ? adapted.replace('reader.bin',probe.file) : source)
           .replaceAll('OUTLEN',String(width))
@@ -146,14 +158,14 @@ module.exports = function prepare(fixtures,spaces) {
         if (body) probe.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,13);
+      assert.equal(tested.size,14);
       for (const [i,{frame,n,result,body,trace,capacity}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
         exact(fs.readFileSync(path),image(n,frame,true,body,capacity));
         const out = run(path,[]);
         assert.deepEqual(out,Buffer.concat(trace ? [result,result,trace,trace] : [result,result]));
       }
-      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token and',fields.length,'field and',decimals.length,'decimal and',numbers.length,'number and',limits.length,'limit probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token and',fields.length,'field and',decimals.length,'decimal and',numbers.length,'number and',limits.length,'limit and',fixes.length,'fixup probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }
