@@ -54,12 +54,20 @@ function assembly(ir,pair=false) {
           code.push('end'+label+':');
           return true;
         }
-        if (!['add','sub','mul','div'].includes(op) || !render(a[0]) || !render(a[1],'ecx'))
-          return false;
+        if (!['add','sub','mul','div'].includes(op) || !render(a[0])) return false;
         if (op === 'div') {
-          if (a[1][0] !== 'const' || a[1][2] <= 0) return false;
-          code.push('cdq','idiv ecx');
-        } else code.push((op==='mul'?'imul':op)+' eax,ecx','{disp32} jo step_overflow');
+          const divisor=a[1][2];
+          if (!leaf(a[1]) || a[1][0] !== 'const' || divisor <= 0) return false;
+          let shift=0;
+          while (2**shift < divisor) shift++;
+          if (2**shift === divisor) {
+            if (shift) code.push('test eax,eax','lea ecx,[rax+'+(divisor-1)+']',
+              'cmovs eax,ecx','sar eax,'+shift);
+          } else code.push('mov ecx,'+divisor,'cdq','idiv ecx');
+        } else {
+          if (!render(a[1],'ecx')) return false;
+          code.push((op==='mul'?'imul':op)+' eax,ecx','{disp32} jo step_overflow');
+        }
         return true;
       }
       // Compute min/max visits separately from instruction selection.
