@@ -8,7 +8,8 @@ const {statistics,ascii,bounds}=require('../form-module-cases');
 const {full}=require('../form-text-cases');
 const m=require('../form-ir').moduleText;
 const {compileText,compileDirectText}=require('../form-native');
-const borrow=process.argv.includes('--borrow');
+const generation=process.argv.includes('--generation');
+const borrow=generation||process.argv.includes('--borrow');
 const paired=borrow || process.argv.includes('--direct');
 const baseline=borrow?compileDirectText:compileText;
 const candidate=borrow?require('../form-native').compileBorrowText:compileDirectText;
@@ -94,22 +95,30 @@ function build() {
       meta.base='e10473141166cf4264a28dd449893e241ebf9e92';
       assert.equal(meta.object,'d1c2153977bed4bed04aa2efb41cfbb1ec0f42286fd059e1a5a73f69183eacbe');
     }
-    const alt=candidate(full,wire,'linux-x64');
-    assert.deepEqual(alt,candidate(full,wire,'linux-x64'));
-    tool('as',['--64','-o','alt.o'],require('../form-reference')(full,true,true,borrow));
-    assert.match(String(tool('readelf',['-r','alt.o'])),/There are no relocations/);
-    tool('objcopy',['-O','binary','-j','.text','alt.o','alt.bin']);
-    const text=read('alt.bin');
-    validate(alt,text);
-    meta.directObject=hash(alt);
-    meta.directTextBytes=text.length;
-    fs.writeFileSync(path.join(cwd,'direct.o'),alt);
-    tool('cc',['host.o','probe.o','probe_c.o','probe_rust.o','direct.o','control.o',
-      'control.a','-ldl','-lpthread','-lm','-Wl,-z,noexecstack,--fatal-warnings','-o','direct']);
-    const image=read('direct'),sym=String(tool('nm',['-S','direct'])),sec=String(tool('objdump',['-h','direct']));
-    const start=linked(image,sym,sec,text);
-    image[start]^=1;
-    assert.throws(()=>linked(image,sym,sec,text));
+    function alternative(build,exeName,key,delta) {
+      const alt=build(full,wire,'linux-x64');
+      assert.deepEqual(alt,build(full,wire,'linux-x64'));
+      tool('as',['--64','-o','alt.o'],require('../form-reference')(full,true,true,borrow,delta));
+      assert.match(String(tool('readelf',['-r','alt.o'])),/There are no relocations/);
+      tool('objcopy',['-O','binary','-j','.text','alt.o','alt.bin']);
+      const text=read('alt.bin');
+      validate(alt,text);
+      meta[key+'Object']=hash(alt);
+      meta[key+'TextBytes']=text.length;
+      fs.writeFileSync(path.join(cwd,'direct.o'),alt);
+      tool('cc',['host.o','probe.o','probe_c.o','probe_rust.o','direct.o','control.o',
+        'control.a','-ldl','-lpthread','-lm','-Wl,-z,noexecstack,--fatal-warnings','-o',exeName]);
+      const image=read(exeName),sym=String(tool('nm',['-S',exeName])),sec=String(tool('objdump',['-h',exeName]));
+      const start=linked(image,sym,sec,text);
+      image[start]^=1;
+      assert.throws(()=>linked(image,sym,sec,text));
+    }
+    alternative(candidate,'direct',generation?'borrow':'direct',false);
+    if (generation) {
+      meta.profile='Generation1';
+      assert.equal(meta.borrowObject,'0f7e6117a858f35a7e5ed6278c79d71481d1151b6e855fc156d872211c7a22e9');
+      alternative(require('../form-native').compileGenerationText,'generation','generation',true);
+    }
   }
   measure('spawnEmptyHost',()=>tool('./bench'));
   return wire;
@@ -143,7 +152,11 @@ function verify(wire) {
   assert.equal(out.length,expected.length*3*80);
   if (paired) {
     assert.deepEqual(tool('./direct',['check'],Buffer.concat([raw,cuts])),out);
-    meta.directRecords=expected.length;
+    meta[generation?'borrowRecords':'directRecords']=expected.length;
+    if (generation) {
+      assert.deepEqual(tool('./generation',['check'],Buffer.concat([raw,cuts])),out);
+      meta.generationRecords=expected.length;
+    }
   }
   let pos=0;
   for (const {answer,fuel,idx} of expected) for (const lang of ['runelle','c','rust']) {
@@ -171,6 +184,7 @@ function benchmark(root) {
   const labels=['runelle','c','rust','interpreter'],groups=['small','middle','large'];
   if (paired) labels[3]='direct';
   if (borrow) { labels[0]='direct'; labels[3]='borrow'; }
+  if (generation) labels.push('generation');
   const rows=['round,group,mode,order,implementation,calls,elapsed_ns,ns_per_call,checksum'];
   const js=(group,mode,repeats)=>{
     const start=time();
@@ -194,7 +208,7 @@ function benchmark(root) {
     return [Number(time()-start),checksum/repeats];
   };
   const trial=(impl,g,mode,repeats)=>{
-    if (paired && impl===3) return String(tool('./direct',['0',g,mode,repeats].map(String),raw))
+    if (paired && impl>=3) return String(tool(impl===4?'./generation':'./direct',['0',g,mode,repeats].map(String),raw))
       .trim().split(' ').map(Number);
     if (impl===3) return js(g,mode,repeats);
     return String(tool('./bench',[impl,g,mode,repeats].map(String),raw)).trim().split(' ').map(Number);
@@ -203,9 +217,9 @@ function benchmark(root) {
   if (!paired) for (const [g,mode] of pairs) js(g,mode,3);
   for (let round=1;round<=rounds;round++) {
     for (const [g,mode] of shuffle(pairs)) {
-      const order=shuffle([0,1,2,3]);
+      const order=shuffle(labels.map((_,i)=>i));
       for (const [i,impl] of order.entries()) {
-        const n=paired?(rounds===12?3:1)*(impl===0 || impl===3?[3600,1200,400][g]:[8000,4800,2000][g]):
+        const n=paired?(rounds===12?3:1)*(impl===0 || impl>=3?[3600,1200,400][g]:[8000,4800,2000][g]):
           impl===3?[12,4,2][g]:impl===0?[900,300,100][g]:[4000,2400,1000][g];
         const [elapsed,checksum]=trial(impl,g,mode,n);
         const expected=inputs.slice(g*12,g*12+12).reduce((total,{value,spent})=>
@@ -218,7 +232,7 @@ function benchmark(root) {
     }
     console.log('round',round);
   }
-  const prefix=(borrow?'borrow-':paired?'direct-':'')+(rounds===7?'quick':'confirm');
+  const prefix=(generation?'generation-':borrow?'borrow-':paired?'direct-':'')+(rounds===7?'quick':'confirm');
   fs.writeFileSync(prefix+'.csv',rows.join('\n')+'\n');
   fs.writeFileSync(prefix+'.json',JSON.stringify(meta,null,2)+'\n');
 }

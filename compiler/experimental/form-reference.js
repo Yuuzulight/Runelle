@@ -2,7 +2,7 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source,linked=false,direct=false,borrow=false) {
+module.exports=function reference(source,linked=false,direct=false,borrow=false,generation=false) {
   const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
@@ -87,6 +87,21 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false)
       scan(f.body);
     }
     for (const f of ordinary) if (views.has(f)) throw Error('Mixed ABI');
+  }
+  const deltas=new Map();
+  if (generation) for (const [fn,mode] of views) {
+    const ctor=fn.body;
+    if (mode!=='repeat'||ctor.kind!=='construct'||size(ctor.type)!==96) continue;
+    const append=ctor.args[1];
+    if (append.kind!=='push') continue;
+    const origin=append.args[0];
+    if (origin.kind!=='field'||origin.index!==1||origin.args[0].kind!=='param'||
+        origin.args[0].index!==0) continue;
+    const seq=p.data.get(origin.type);
+    if (origin.args[0].type!==ctor.type||seq.kind!=='collection'||
+        !packed(seq.element)||seq.element!==append.args[1].type||seq.capacity>16)
+      throw Error('Invalid append origin');
+    deltas.set(fn,seq.capacity);
   }
   let serial=0;
   for (const [id,fn] of routines.entries()) {
@@ -228,6 +243,17 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false)
               n.fn.types[1]!=='Int' || n.fn.body.type!==seed.type)
             throw Error('Invalid state callback');
           tree(count); save(count.type); tree(seed);
+          if (deltas.has(n.fn)) {
+            const w=size(seed.type),cap=deltas.get(n.fn);
+            emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0');
+            save(seed.type);
+            emit(a+':','mov eax,[rsp+'+(w+4)+']','cmp eax,[rsp+'+w+']','{disp32} jae '+b,
+              'call F'+target,'mov eax,[rsp+16]','cmp eax,'+cap,'{disp32} jae capacity',
+              'movdqa [rsp],xmm0','movd [rsp+rax*4+20],xmm1','inc DWORD PTR [rsp+16]',
+              'inc DWORD PTR [rsp+'+(w+4)+']','{disp32} jmp '+a,b+':');
+            for (let off=0;off<w;off+=16) emit('movdqa xmm'+off/16+',[rsp+'+off+']');
+            release(seed.type); return release(count.type);
+          }
           emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0',
             a+':','mov eax,[rsp+4]','cmp eax,[rsp]','{disp32} jae '+b);
           save(seed.type);
@@ -434,7 +460,20 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false)
       }
       emit('movd xmm0,eax');
     }
-    tree(fn.body);
+    if (deltas.has(fn)) {
+      const [head,append]=fn.body.args;
+      emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
+      tree(head); emit('movd eax,xmm0','movd xmm0,eax'); save(head.type);
+      for (const node of [append,append.args[0],append.args[0].args[0]]) {
+        if (!['push','field','param'].includes(node.kind)) throw Error('Invalid tail');
+        emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
+      }
+      tree(append.args[1]);
+      emit('mov eax,[rbp+32]','cmp eax,'+deltas.get(fn),'{disp32} jae capacity',
+        'lea edx,[rax+1]','sub r11d,edx','{disp32} jb storage',
+        'movdqa xmm1,xmm0','movdqa xmm0,[rsp]');
+      release(head.type);
+    } else tree(fn.body);
     emit('pop rbp','ret');
   }
   return out.join('\n')+'\n';

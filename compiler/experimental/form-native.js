@@ -3,12 +3,13 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind each value to one, three, five or six 16-byte blocks.
 // Only the private fixture harness links these objects.
-function encode(source,wire,target,profile,borrow=false) {
+function encode(source,wire,target,profile,borrow=false,generation=false) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
   const bindings=borrow?JSON.parse(require('./form-borrow').plan(source,wire))[3]:null;
+  const commits=generation?JSON.parse(require('./form-generation').plan(source,wire))[2]:null;
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
@@ -116,9 +117,10 @@ function encode(source,wire,target,profile,borrow=false) {
     mark(id); emit('554889e5');
     peak=0;
     const slots=calls[id][0].map(row=>row[1]);
+    function charge() { emit('4139fa'); jump('0f83','limit'); emit('41ffc2'); }
     function visit([op,t,k,args]) {
       const alt=Symbol(),end=Symbol();
-      emit('4139fa'); jump('0f83','limit'); emit('41ffc2');
+      charge();
       switch (op) {
         case 'const': emit('b8'); word(k); return scalar();
         case 'param':
@@ -240,6 +242,28 @@ function encode(source,wire,target,profile,borrow=false) {
           // seed/result in XMM registers across the loop test.
           emit('813c24'); word(10000); jump('0f87','limit');
           emit('c7442404'); word(0);
+          if (commits?.[target]) {
+            const [state,,,cap,,[head,len,first,stride,count,index]]=commits[target];
+            if (kind!=='carrier'||state!==t||head!==0||stride!==4||first+cap*stride>count)
+              throw Error('Generation region');
+            // Pin one private seed. No borrowed address survives the call.
+            spill(kind);
+            mark(alt);
+            emit('8b4424'); bytes.push(index);
+            emit('3b4424'); bytes.push(count); jump('0f83',end);
+            peak=Math.max(peak,depth*16+32+peaks[target]);
+            jump('e8',target);
+            // Recheck the private cursor before the first write. The
+            // complete old prefix stays in place, including tail padding.
+            emit('8b4424'); bytes.push(len); emit('83f8'); bytes.push(cap);
+            jump('0f83','capacity');
+            emit('660f7f0424660f7e4c84'); bytes.push(first);
+            emit('ff4424'); bytes.push(len); emit('ff4424'); bytes.push(index);
+            jump('e9',alt);
+            mark(end);
+            reloadCollection(); emit('660f6f6c2450');
+            drop(kind); return drop();
+          }
           mark(alt); emit('8b4424043b0424'); jump('0f83',end);
           // One pinned state generation. The index already lives in
           // the control block above it. Retire only after XMM copy-out.
@@ -409,7 +433,24 @@ function encode(source,wire,target,profile,borrow=false) {
       }
       scalar();
     }
-    visit(body);
+    if (commits?.[id]) {
+      const [,,,[head,tail]]=body;
+      const [,collection,,cap]=commits[id];
+      if (bindings[id][0]!=='repeat'||fields.get(collection)[1]!==cap)
+        throw Error('Generation callback');
+      charge(); // construct
+      visit(head); low(); scalar(); spill();
+      // Resolve the tail to the pinned immutable slot. These three visits
+      // cannot fault except for fuel. The item can still read the old state.
+      charge(); charge(); charge(); // push, field, parameter
+      // Charge the omitted five-block copy in the conservative certificate.
+      depth+=5; peak=Math.max(peak,16*depth);
+      visit(tail[3][1]);
+      depth-=5;
+      emit('8b452083f8'); bytes.push(cap); jump('0f83','capacity');
+      emit('8d50014129d3'); jump('0f82','storage');
+      emit('660f6fc8660f6f0424'); drop();
+    } else visit(body);
     if (wide && peak!==peaks[id]) throw Error('Stack peak mismatch');
     if (depth || slots.length!==calls[id][0].length) throw Error('Unbalanced slots');
     emit('5dc3');
@@ -475,6 +516,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileGenerationText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true),
   compileBorrowText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true),
   compileDirectText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout),
   compileText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').textLayout),
