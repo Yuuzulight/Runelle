@@ -2548,11 +2548,43 @@ byte at every offset, framing errors and the valid bootstrap forms with
 no budget or limit 257 outside this fixed whitelist. None of these
 controls enters linking. Prior profiles and their limits are unchanged.
 
-The pinned native bootstrap still compiles these sources. The bounded
-live declaration slice does not yet compile general while statements,
-the limit header, or scanner services. Its next dependencies are the
-saved loop-head entry, a checked backward displacement paired with a
-forward exit and integration of this budget and service convention.
+The pinned native bootstrap compiles these scanner sources.
+
+### Optional budget in the native declaration compiler
+
+LIV8 includes the optional directive from bootstrap/compiler.runelle
+lines 494–503 verbatim in the restricted Runelle compiler. Its native
+pass reuses the first 672 unchanged service sites from BLOCK and checks
+the suffix against header-sites.inc. The 18284-byte compiler has 730
+service sites. Both native stages must reproduce the compiler and pass.
+Earlier versions retain their own source hashes and entry layouts.
+
+After system, limit requires whitespace, unsigned decimal digits in
+0–2147483647 and whitespace before the declaration. Leading zeroes
+are legal. An explicit zero still emits 41 bd and four little-endian
+bytes for R13D. Cell 18 records presence before emission. Cell 19
+holds the entry displacement position after the checked depth prefix
+and jump opcode. The only valid positions are 7 without the directive
+and 13 with it. The four ordered writes must cover that reservation
+and encode the exact positive difference from its end to the root.
+The 256-byte source and 1024-byte image bounds stay fixed. Adding the
+header to a full 1024-byte image is a private refusal even though the
+hosted compiler can emit the 1030 bytes.
+
+The independent decimal model and GNU assembler check complete images
+against the hosted compiler and the native declaration traces. The
+linked witness verifies the entry, calls, branch destinations, depth,
+stack and return value. With a directive it also compares R13D on
+return to the verified immediate. Nested branches and calls consume
+no ticks. Each build checks 28 successful traces, 154 empty refusals,
+733 malformed lowerings and 14 linked results. The 85 first-fault
+token and stack observations are hosted diagnostics only. The 1067
+damaged record variants and 228 invalid fixups remain data.
+
+Exhaustion is still exercised separately by the scanner proof above.
+LIV8 refuses while. It still needs a saved loop head, checked backward
+displacement paired with a forward exit, a tick on the taken path,
+and the scanner's private services before it can compile that traversal.
 
 ### Native bootstrap depth boundary
 
@@ -2685,7 +2717,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-three raw and linked programs and
+oracles. The two runs must agree on all sixty-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -564,3 +564,15 @@ done
 cmp tick.stage2 tick.stage3
 cp tick.stage3 tick.bin
 package tick 29dccec3ae1dec5424737fcf7074174f705313650d417f5aac05404a41a931a0
+
+check ad7dfd47717e163707c50974f1a002e6ce4038b49cea76a4e91466c508df96e5 ../header.runelle
+check a1bcbbf75a7e0d9650e5a539aa4119d205aa7a42e048394044b456a66c71fd07 ../header-lower.runelle
+mkdir header
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../header.runelle > "header/body.$stage"
+    timeout 5 "./$stage" < ../header-lower.runelle > "header/special.$stage"
+done
+cmp header/special.stage2 header/special.stage3
+cmp header/body.stage2 header/body.stage3
+cp header/special.stage3 header/special.bin
+package header/special ead50cebb42c33ab324b4b88395b4f64d9a76aa4cd1d92ca893a60834c63f72f

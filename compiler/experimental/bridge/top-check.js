@@ -71,7 +71,8 @@ function inspect(cwd,expected,run) {
   const start=full.length-29;
   const object=fs.readFileSync(join(cwd,'object.text'));
   assert.equal(object.length,256+full.length);
-  assert.equal(hash(object.subarray(0,254)),expected.wide ?
+  assert.equal(hash(object.subarray(0,254)),expected.loads?.budget!==undefined ?
+    'c2fdca3d8999daeeaf080b772753c6155dc9a98749dd84bb15dde5f55b460c8a' : expected.wide ?
     '9ba7fabcca2e45540b9c0f7f71d6701d499d95060a8d0104a4d2ad5caaadc6ab' : expected.tree ?
     '38481e2e1bcccd93c0446a5cac636f4dee44a5ddea6360462eb34bf567c1129b' :
     'b457f77c2478185553e6a56cb946d47cc16a652c6df97e28b700c9eefabfb40b');
@@ -114,8 +115,11 @@ function inspect(cwd,expected,run) {
   assert.deepEqual(syscalls,[0x87,0xf2]);
   if (expected.loads) {
     const {root,targets,refs,guards,returns,peak}=expected.loads;
-    assert.equal(ops.get(0),'mov r14d,0x200');
-    assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',root],...targets]);
+    const {budget}=expected.loads;
+    const bias=budget===undefined ? 0 : 6;
+    if (bias) assert.equal(ops.get(0),'mov r13d,0x'+budget.toString(16));
+    assert.equal(ops.get(bias),'mov r14d,0x200');
+    assert.deepEqual(direct,[[-212,'call',0],[6+bias,'jmp',root],...targets]);
     assert.deepEqual(calls,guards);
     assert(peak<=96 && expected.wide && expected.tree && !site && !depth);
     const memory=[];
@@ -156,7 +160,13 @@ function execute(expected,record,check=validate) {
   const run=(tool,...argv)=>execFileSync(tool,argv,{cwd,env,timeout:2000,maxBuffer:65536}).toString();
   try {
     fs.writeFileSync(join(cwd,'verified.bin'),bytes,{flag:'wx'});
-    fs.writeFileSync(join(cwd,'runtime.S'),expected.tree ? runtime.toString().replaceAll('-80',expected.wide ? '-104' : '-96') : runtime,{flag:'wx'});
+    let harness=expected.tree ? runtime.toString().replaceAll('-80',expected.wide ? '-104' : '-96') : runtime;
+    // Non-trapping LIV8 paths must preserve even an explicitly zero budget.
+    if (expected.loads?.budget!==undefined) {
+      assert.equal(expected.depth|expected.site|expected.status,0);
+      harness=harness.replace('cmp WORD PTR [rip+.Lexpected],0','cmp r13d,DWORD PTR [rip+.Limage+2]\n    nop');
+    }
+    fs.writeFileSync(join(cwd,'runtime.S'),harness,{flag:'wx'});
     run('as','--64','--defsym','depth='+expected.depth,'--defsym','site='+expected.site,
       '-o','witness.o','runtime.S');
     run('objcopy','-O','binary','-j','.text','witness.o','object.text');
@@ -170,7 +180,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
-  if (['pair','series','deep'].includes(graph)) return require('./live-check')(compile,interpret,execute,true,true,graph);
+  if (['pair','series','deep','header'].includes(graph)) return require('./live-check')(compile,interpret,execute,true,true,graph);
   if (graph==='block') return require('./live-check')(compile,interpret,execute,true,true);
   if (graph==='scoped') return require('./live-check')(compile,interpret,execute,true);
   if (graph==='loads') return require('./live-check')(compile,interpret,execute);

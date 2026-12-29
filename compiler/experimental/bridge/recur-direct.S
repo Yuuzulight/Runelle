@@ -45,7 +45,11 @@
 .ifdef LOADS
 .ifdef SCOPED
 .ifdef BLOCK
+.ifdef HEADER
+.set endcode,18284
+.else
 .set endcode,17830
+.endif
 .else
 .set endcode,16160
 .endif
@@ -99,6 +103,17 @@
 .ifdef LOADS
 .ifdef SCOPED
 .ifdef BLOCK
+.ifdef HEADER
+    # main() now includes the pinned limit arm. Give the new service
+    # sites disjoint keys and translate only the unchanged suffix.
+    cmp r8d,16821
+    jb 5f
+    cmp r8d,17275
+    jae 6f
+    jmp 9f
+6:  sub r8d,454
+5:
+.endif
     cmp r8d,10500
     jb 5f
     cmp r8d,12461
@@ -192,6 +207,9 @@
 .ifdef LOADS
 .ifdef SCOPED
 .ifdef BLOCK
+.ifdef HEADER
+    fixed 18,16875
+.endif
     fixed 40,10931
     fixed 15,12019
     cmp r8d,11786
@@ -465,6 +483,47 @@
 .ifdef LOADS
 .ifdef SCOPED
 .ifdef BLOCK
+.ifdef HEADER
+    fixed 4,17139,17185
+    cmp r8d,16860
+    jne 1f
+    cmp ecx,18
+    jne .Linvalid
+    cmp DWORD PTR [r15+report+8],0
+    jne .Linvalid
+    xor eax,eax
+    cmp DWORD PTR [r15+cells+4],12891700
+    sete al
+    cmp edx,eax
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,12425
+    jne 1f
+    # Entry reservation follows the optional budget and mandatory depth.
+    cmp ecx,19
+    jne .Linvalid
+    cmp edx,[r15+report+8]
+    jne .Linvalid
+    xor eax,eax
+    cmp DWORD PTR [r15+cells+72],0
+    je 2f
+    cmp WORD PTR [r15+image],0xbd41
+    jne .Linvalid
+    cmp DWORD PTR [r15+image+2],0
+    jl .Linvalid
+    mov eax,6
+2:  cmp WORD PTR [r15+image+rax],0xbe41
+    jne .Linvalid
+    cmp DWORD PTR [r15+image+rax+2],512
+    jne .Linvalid
+    cmp BYTE PTR [r15+image+rax+6],233
+    jne .Linvalid
+    add eax,7
+    cmp edx,eax
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
     fixed 8,11174,12032
     fixed 4,11286,11332,11378,11424,11823
     fixed 14,11799
@@ -1006,8 +1065,13 @@
     cmp ecx,[r15+report+8]
     je 1f
 .ifdef BLOCK
+.ifdef HEADER
+    cmp ecx,17
+    jb 2f
+.else
     cmp ecx,11
     jb 2f
+.endif
     mov edi,[r15+phase]
     sub edi,2
     cmp edi,1
@@ -1094,6 +1158,21 @@
     mov edi,[r15+table+28]
     cmp edi,4
     jae .Linvalid
+.ifdef HEADER
+    # Only the reservation validated at put(19,pc()) may be filled.
+    mov eax,[r15+cells+76]
+    cmp eax,[r15+cells+20]
+    jne .Linvalid
+    lea r8d,[rax+rdi]
+    cmp r8d,ecx
+    jne .Linvalid
+    cmp BYTE PTR [r15+image+rcx],0
+    jne .Linvalid
+    lea r8d,[rax+4]
+    mov eax,[r15+report+8]
+    sub eax,r8d
+    jbe .Linvalid
+.else
     lea eax,[rdi+7]
     cmp eax,ecx
     jne .Linvalid
@@ -1103,6 +1182,7 @@
     jbe .Linvalid
     mov eax,[r15+report+8]
     sub eax,11
+.endif
     cmp eax,[r15+cells+24]
     jne .Linvalid
     mov [r15+image+rcx],dl
@@ -1169,7 +1249,11 @@ _start:
 .ifdef PAIR
 .ifdef SERIES
 .ifdef DEEP
+.ifdef HEADER
+    cmp DWORD PTR [r15],0x3856494c
+.else
     cmp DWORD PTR [r15],0x3756494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3656494c
 .endif

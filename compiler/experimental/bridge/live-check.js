@@ -1,5 +1,5 @@
 'use strict';
-// Closed fixtures. Only pinned LIV2 through LIV7 subsets reach linked execution.
+// Closed fixtures. Only pinned LIV2 through LIV8 subsets reach linked execution.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -349,9 +349,25 @@ function rejectFixups(plan,series,deep) {
   }
   return rejected;
 }
-function frame(text,loads,scoped,block,pair,series,deep) {
+// LIV8 keeps the prior declaration language and the exact optional
+// bootstrap limit directive. It does not admit loops or spend ticks.
+const headerCases=[
+  identity,
+  ...[0,1,255,256,2147483646,2147483647].map(n=>'limit '+n+' '+identity),
+  'limit 0 '+deepCases[6],'limit 2147483647 '+deepCases[7],
+  'limit 1 '+runOf(8),'limit\t000002\r\n'+identity,
+  fullImage,('limit 0 '+identity).padEnd(249),'limit 0002147483647 '+deepCases[0],
+];
+const headerErrors=[
+  ...['-1','-0','+1','2147483648','4294967296','1x','0.0','2 3','0 limit 1',''].map(n=>'limit '+n+' '+identity),
+  'limit0 '+identity,'limit 1'+identity,'limit','limit 1','limit 1 ',
+  'limit 2147483648 '+invalid[1],'limit 0 '+invalid[1],
+];
+const headerExcluded=['limit 0 '+fullImage,'limit 0 '+wrap('while a{} return b')];
+
+function frame(text,loads,scoped,block,pair,series,deep,header) {
   const data=Buffer.alloc(264);
-  data.write(deep ? 'LIV7' : series ? 'LIV6' : pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
+  data.write(header ? 'LIV8' : deep ? 'LIV7' : series ? 'LIV6' : pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
@@ -361,10 +377,19 @@ function frame(text,loads,scoped,block,pair,series,deep) {
 function model(dir,text,plan) {
   // Single-pass symbol resolution. A name becomes available only after
   // its body, epilogue and closing brace have been consumed.
+  let budget;
+  if (plan?.header && text.startsWith('system limit')) {
+    const match=/^system[ \t\r\n]+limit[ \t\r\n]+([0-9]+)[ \t\r\n]+/.exec(text);
+    assert(match);
+    budget=Number(match[1]);
+    assert(Number.isInteger(budget) && budget>=0 && budget<=2147483647);
+    text='system '+text.slice(match[0].length);
+  }
+  const bias=budget===undefined ? 0 : 6;
   const tokens=text.match(/[a-z]+|Int|-?\d+|\S/g);
   const table=new Map(), report=Buffer.alloc(816);
-  const asm=['.intel_syntax noprefix','.text','mov r14d,512','{disp32} jmp .Lroot'];
-  let at=0,pc=11,events=0;
+  const asm=['.intel_syntax noprefix','.text',...(bias ? ['mov r13d,'+budget] : []),'mov r14d,512','{disp32} jmp .Lroot'];
+  let at=0,pc=11+bias,events=0;
   const take=s=>assert.equal(tokens[at++],s);
   function name() {
     const id=tokens[at++];
@@ -569,7 +594,7 @@ function model(dir,text,plan) {
   run('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const bytes=fs.readFileSync(join(dir,'ref.bin'));
   assert.equal(bytes.length,pc);
-  assert.equal(bytes.readInt32LE(7)+11,root);
+  assert.equal(bytes.readInt32LE(7+bias)+11+bias,root);
   if (plan) {
     const output=Buffer.alloc(4);
     output.writeInt32LE(evaluate([],8,0));
@@ -577,18 +602,18 @@ function model(dir,text,plan) {
     if (plan.pair) checkFixups(bytes,targets);
     if (plan.dataOnly) assert(peak>96); else assert(peak<=96);
     Object.assign(plan,{full:bytes,output,depth:0,site:0,status:0,tree:true,wide:true,
-      loads:{refs,cleanup,targets,guards,returns,root,peak}});
+      loads:{budget,refs,cleanup,targets,guards,returns,root,peak}});
   }
   return Buffer.concat([report,bytes]);
 }
 
 module.exports=function fixtures(compile,source,execute,scoped=false,block=false,profile=null) {
-  const deep=profile==='deep',series=deep || profile==='series',pair=series || profile==='pair';
+  const header=profile==='header',deep=header || profile==='deep',series=deep || profile==='series',pair=series || profile==='pair';
   const loads=!!execute;
   const plans=[];
-  const positive=deep ? deepCases.concat(deepData) : series ? seriesCases : pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
-  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : [],series ? seriesErrors : [],deep ? deepErrors : []) : loads ? invalid.concat(badReads) : invalid;
-  const outside=loads ? excluded.filter(s=>s!==identity).concat(deep ? deepExcluded : series ? seriesExcluded : pair ? pairExcluded : block ? blockExcluded : []) : excluded;
+  const positive=header ? headerCases : deep ? deepCases.concat(deepData) : series ? seriesCases : pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
+  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : [],series ? seriesErrors : [],deep ? deepErrors : [],header ? headerErrors : []) : loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity).concat(header ? headerExcluded.concat(deepExcluded) : deep ? deepExcluded : series ? seriesExcluded : pair ? pairExcluded : block ? blockExcluded : []) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -600,13 +625,13 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   try {
     for (const spec of positive) {
       const text='system '+spec;
-      const plan=loads ? {scoped,block,pair,series,deep,dataOnly:deep ? deepData.includes(spec) : block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
+      const plan=loads ? {scoped,block,pair,series,deep,header,dataOnly:deep ? deepData.includes(spec) : block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
       const bytes=model(dir,text,plan);
       if (deep && spec===deepCalls(40)) assert.equal(bytes[48],127);
       if (series && spec===fullImage) assert.equal(plan.full.length,1024);
       if (loads && !plan.dataOnly) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text,loads,scoped,block,pair,series,deep),bytes,status:0});
+      rows.push({input:frame(text,loads,scoped,block,pair,series,deep,header),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
     for (const spec of [...negative,...outside]) {
@@ -614,9 +639,21 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
       const r=compile(Buffer.from(text));
       assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
+      if (header && spec===headerExcluded[0]) assert.equal(r.bytes.length,1030);
       if (series && spec===tooLarge) assert.equal(r.bytes.length,1026);
-      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair,series,deep} : null),assert.AssertionError,text);
-      reject(frame(text,loads,scoped,block,pair,series,deep));
+      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair,series,deep,header} : null),assert.AssertionError,text);
+      reject(frame(text,loads,scoped,block,pair,series,deep,header));
+    }
+    if (header) {
+      // Every header error precedes any declaration work. The last control
+      // has a valid zero header and instead reaches a failing argument.
+      const tokens=[45,45,43,0,0,0,0,0,12891700,1876,12891700,0,12891700,0,-1,0,41];
+      assert.equal(tokens.length,headerErrors.length);
+      tokens.forEach((token,i)=>{
+        const input=Buffer.from('system '+headerErrors[i]);
+        const sp=i===tokens.length-1 ? 1 : 0;
+        assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},headerErrors[i]);
+      });
     }
     if (deep) {
       const faults=[[259,7],[257,3],[280,7],[125,6],[125,3],[123,4],[0,5],
@@ -691,7 +728,8 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   if (loads) {
     const digest=require('node:crypto').createHash('sha256');
     plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
-    if (deep) assert.equal(digest.digest('hex'),'91f14a4e7c3d8d2ce68bf2ba4355f8eca3f8b351dfe098b19592bf4796b5d6a3');
+    if (header) assert.equal(digest.digest('hex'),'08135499c24bee12808e6c27c6f88659d2e78abe66cf7826fad484a0e69a31f1');
+    else if (deep) assert.equal(digest.digest('hex'),'91f14a4e7c3d8d2ce68bf2ba4355f8eca3f8b351dfe098b19592bf4796b5d6a3');
     else if (series) assert.equal(digest.digest('hex'),'5ca8ec4c3afa38f296fa6aa6c047b25fd9e79f0d38cdab2fa19390789d9a7d26');
     else if (pair) assert.equal(digest.digest('hex'),'dc78b0620431089465ba80175beb6fd4644d65e0181bb331c2e4e4a2ac4d84c0');
     else if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
@@ -700,6 +738,7 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
     const wrongVersion=Buffer.from(sample);
     wrongVersion.write('LIV1');
     reject(wrongVersion);
+    if (header) { const old=Buffer.from(sample); old.write('LIV7'); reject(old); }
     if (deep) { const old=Buffer.from(sample); old.write('LIV6'); reject(old); }
     if (series) { const old=Buffer.from(sample); old.write('LIV5'); reject(old); }
     if (pair) { const old=Buffer.from(sample); old.write('LIV4'); reject(old); }
@@ -709,12 +748,12 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p,series,deep),0),'invalid fixups rejected as data');
   const failures=rows.length-positive.length;
   rows.push(...rows.slice(0,positive.length));
-  console.log(positive.length,deep ? 'deep images, 68 hosted first faults,' : series ? 'series images, 56 hosted first faults,' : pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  console.log(positive.length,header ? 'header images, 85 hosted first faults,' : deep ? 'deep images, 68 hosted first faults,' : series ? 'series images, 56 hosted first faults,' : pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
   function witness(i,record) {
     if (i>=plans.length) return;
     assert.deepEqual(record,rows[i].bytes);
     execute(plans[i],record,b=>b.subarray(816));
-    if (i===plans.length-1) console.log(deep ? 'Verified deep returns:' : series ? 'Verified series returns:' : pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
+    if (i===plans.length-1) console.log(header ? 'Verified header returns:' : deep ? 'Verified deep returns:' : series ? 'Verified series returns:' : pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
   }
   return {rows,validate,successes:2*positive.length,failures,witness};
 };
