@@ -13,24 +13,30 @@ function wideProbe(argument){
   if(!Buffer.isBuffer(argument)||argument.length!==80)throw Error('Invalid caller slot');
   return emitProbe(require('./form-win64-wide').wideInputs,argument);
 }
+function blockProbe(argument){
+  if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
+  return emitProbe(require('./form-win64-block').budgets,argument);
+}
 function emitProbe(inputs,argument){
+  const frame=argument?.length===264;
   const stride=argument?88:24;
   const setup=[],verify=[],save=[];
   if(argument){
-    // 32 home + 32 guard + 80 source + 16 guard + 80 output + 16 guard.
-    for(const offset of [48,56,144,152,240,248]){
+    // Two disjoint aligned copies with a guard on both sides.
+    const dest=frame?352:160;
+    for(const offset of frame?[48,56,328,336,344,432,440]:[48,56,144,152,240,248]){
       const v=imm(canary(offset));
       setup.push('mov r10,'+v,'mov QWORD PTR [rsp+'+offset+'],r10');
       verify.push('mov r10,'+v,'cmp QWORD PTR [rsp+'+offset+'],r10','jne failed');
     }
-    for(let i=0;i<80;i+=8){
+    for(let i=0;i<argument.length;i+=8){
       const v=imm(argument.readBigUInt64LE(i)),slot='QWORD PTR [rsp+'+(64+i)+']';
-      setup.push('mov r10,'+v,'mov '+slot+',r10','mov r10,'+imm(canary(i)),
-        'mov QWORD PTR [rsp+'+(160+i)+'],r10');
+      setup.push('mov r10,'+v,'mov '+slot+',r10');
+      if(i<80)setup.push('mov r10,'+imm(canary(i)),'mov QWORD PTR [rsp+'+(dest+i)+'],r10');
       verify.push('mov r10,'+v,'cmp '+slot+',r10','jne failed');
     }
-    setup.push('lea rdx,[rsp+64]','lea r8,[rsp+160]');
-    for(let i=0;i<80;i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(160+i)+']',
+    setup.push('lea rdx,[rsp+64]','lea r8,[rsp+'+dest+']');
+    for(let i=0;i<80;i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(dest+i)+']',
       'movdqu XMMWORD PTR [r11+r10+'+(8+i)+'],xmm0');
   }else save.push('movdqa xmm0,XMMWORD PTR [rsp]','movdqu XMMWORD PTR [r11+r10+8],xmm0');
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
@@ -39,7 +45,7 @@ function emitProbe(inputs,argument){
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
   a.push('budgets LABEL QWORD',...inputs.map(n=>'QWORD '+imm(n)),'.data',
     'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*stride+' DUP(0)',
-    '.code','start PROC','and rsp,-16',argument?'sub rsp,100h':'sub rsp,80h','again:');
+    '.code','start PROC','and rsp,-16',frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
   for(const [i,r] of regs.entries())a.push('mov '+r+','+imm(canary(i)));
   for(let i=6;i<=15;i++)a.push('movdqu xmm'+i+',XMMWORD PTR [vec'+i+']');
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
@@ -59,4 +65,4 @@ function emitProbe(inputs,argument){
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs,wideProbe};
+module.exports={probe,inputs,mapInputs,wideProbe,blockProbe};

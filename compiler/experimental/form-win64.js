@@ -257,4 +257,76 @@ function compileWideMap(source,wire,target){
   }
   return {type:out,object:coff(bytes),argument};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap};
+
+// ModuleInput1 block reader. Only the reachable closed expression and
+// its exact readNext callback can run. The source chooses no addresses.
+function compileByteBlock(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const {plan}=require('./form-wide-layout').inputLayout(source,wire);
+  const [version,,functions]=JSON.parse(wire),[layout,rows]=JSON.parse(plan);
+  function check(ok){if(!ok)throw Error('Unsupported Win64 byte block');}
+  const same=(a,b)=>check(JSON.stringify(a)===JSON.stringify(b));
+  check(version==='ModuleInput1'&&layout==='InputSlots1');
+  const [,,root]=functions.at(-1);
+  check(root[0]==='size'&&root[3][0][0]==='field');
+  const collection=root[2],repeat=root[3][0][3][0];
+  check(repeat[0]==='repeat');
+  const [,batch,id,[count,seed]]=repeat;
+  const types=new Map(rows),fields=types.get(batch),[item,cap,base,offsets]=types.get(collection);
+  check(fields.length===2&&cap===16&&base===0&&offsets.length===16&&
+    offsets.every((n,i)=>n===4*(i+1)));
+  same(fields.map(f=>f.slice(1)),[['Int',0,4],[collection,16,80]]);
+  same(types.get(item).map(f=>f.slice(1)),[['Int',0,4]]);
+  const int=x=>['const','Int',x,[]],input=['input','Bytes',null,[]];
+  const construct=(t,...args)=>['construct',t,null,args];
+  const field=(t,i,x)=>['field',t,[batch,i],[x]];
+  const param=['param',batch,0,[]],pos=field('Int',0,param);
+  const byte=['byte','Int',null,[input,pos]];
+  const push=['push',collection,collection,[field(collection,1,param),construct(item,byte)]];
+  same(functions[id],[[batch,'Int'],batch,construct(batch,['add','Int',null,[pos,int(1)]],push)]);
+  same(functions.at(-1),[[],'Int',['size','Int',collection,[field(collection,1,repeat)]]]);
+  check(seed[0]==='construct'&&seed[3][0][0]==='const');
+  const start=seed[3][0][2],dynamic=count[0]==='length';
+  same(seed,construct(batch,int(start),['empty',collection,null,[]]));
+  if(dynamic)same(count,['length','Int',null,[input]]);
+  else {same(count,int(count[2]));check(count[2]>=0&&count[2]<=17);}
+  // Up to 16 successful pushes charge 136 copies. Any further attempt
+  // faults before publication. No Batch alias or position escapes.
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const imm=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  const mark=k=>labels.set(k,bytes.length);
+  function jump(op,k){emit(op);branches.push([bytes.length,k]);bytes.push(0);}
+  function charge(n){emit('83442408');bytes.push(n);emit('3b4c2408');jump('72','limit');}
+  // RDX points to a trusted 264-byte copy, R8 to a distinct 80-byte slot.
+  emit('33c041b914000000');
+  mark('clear');emit('41ffc943890488');jump('75','clear');
+  emit('833a01');jump('75','invalid');
+  emit('448b5a044181fb00010000');jump('77','invalid');
+  emit('418bc3');
+  mark('padding');emit('3d00010000');jump('73','valid');
+  emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
+  mark('invalid');emit('b8ffffffffc3');
+  mark('valid');
+  if(!dynamic){emit('41bb');imm(count[2]);}
+  emit('41ba');imm(start);
+  emit('c7442408');imm(dynamic?8:7);
+  emit('3b4c2408');jump('73','loop');
+  mark('limit');emit('b80000030003c148c1e020c3');
+  mark('loop');emit('453bcb');jump('73','success');
+  charge(5);emit('418bc283c001');jump('70','overflow');
+  charge(8);emit('443b5204');jump('73','bounds');
+  emit('420fb64412084183f910');jump('73','capacity');
+  emit('438944880441ffc145890841ffc2');jump('eb','loop');
+  mark('success');emit('44894c24108b44240889442414488b442410c3');
+  for(const [name,tag] of [['overflow',1],['bounds',4],['capacity',5]]){
+    mark(name);emit('b8');imm(tag<<16);emit('0344240848c1e020c3');
+  }
+  for(const [p,key] of branches){
+    const d=labels.get(key)-p-1;
+    if(!Number.isInteger(d)||d< -128||d>127)throw Error('Byte block branch');
+    bytes[p]=d&255;
+  }
+  return {type:'Int',object:coff(bytes)};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock};
