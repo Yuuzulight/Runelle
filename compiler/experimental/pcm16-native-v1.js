@@ -27,7 +27,7 @@ function expressionText(wire) {
   verify(wire);
   const functions = JSON.parse(wire)[1];
   const allowed = new Set(['const','param','input','length','byte','call',
-    'if','lt','eq','add','sub','mul','div']);
+    'if','lt','eq','add','sub','mul','div','repeat']);
   function check([op,,,args]) {
     if (!allowed.has(op)) throw Error('Unsupported Bytes operation: '+op);
     args.forEach(check);
@@ -81,10 +81,14 @@ function emit(functions,pcm) {
         child(1); branch(end); label(no); child(2); label(end); return;
       }
       case 'repeat': {
-        if (!pcm) throw Error('Unsupported repeat');
         const loop=Symbol(), end=Symbol();
         child(0); save(d); child(1,d+1); save(d+1);
-        // count = validated length / 2, always in 0..128
+        // The seed can fault before an invalid count. One unsigned
+        // comparison rejects negatives and counts above 10000. Only
+        // pinned PCM has a statically proven count in 0..128.
+        if (!pcm) {
+          put(0x81,0x7c,0x24,slot(d)); word(10000); branch('limit',0x87);
+        }
         constant(0); save(d+2); label(loop);
         load(d+2); put(0x3b,0x44,0x24,slot(d)); branch(end,0x8d);
         visit(functions[k][2],d+1,d+3); save(d+1);

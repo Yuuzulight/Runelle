@@ -178,6 +178,30 @@ const divisions = [
   ['return add(div(17,-3),div(-19,4))'],
 ].map(([body,fault])=>({source:prefix+body,fault}));
 
+const sum = 'fn step(a:Int,i:Int)->Int{return add(a,byte(input(),i))} ';
+const repeats = [
+  ...[-2147483648,-1,0,1,2,9997,9998,10000,10001,2147483647].map(n=>
+    [pair+'return repeat('+n+',-7,first)',()=>[n<0 || n>10000 ? 3 : 10000,0]]),
+  [sum+'return repeat(length(input()),0,step)'],
+  [sum+'return repeat(add(length(input()),1),0,step)',b=>[6+5*(b.length+1),b.length]],
+  [pair+'return repeat(sub(length(input()),1),42,first)',()=>[6,0]],
+  [pair+'return repeat(mul(length(input()),100),42,first)',()=>[6,0]],
+  ['fn read(a:Int,i:Int)->Int{return byte(input(),0)} return repeat(4000,0,read)',
+    b=>b.length ? [10000,3332] : [6,0]],
+  [pair+'return repeat(div(1,0),byte(input(),256),first)',()=>[4,0]],
+  [pair+'return repeat(-1,div(1,0),first)',()=>[5,0]],
+  [pair+'return repeat(10001,byte(input(),256),first)',()=>[5,0]],
+  ['fn up(a:Int,i:Int)->Int{return add(a,1)} return repeat(2,2147483646,up)',()=>[9,0]],
+  ['fn down(a:Int,i:Int)->Int{return sub(a,1)} return repeat(1,-2147483648,down)',()=>[6,0]],
+  ['fn q(a:Int,i:Int)->Int{return div(a,i)} return repeat(10000,7,q)',()=>[6,0]],
+  ['fn q(a:Int,i:Int)->Int{return div(a,i)} return repeat(0,7,q)'],
+  ['fn inc(a:Int,i:Int)->Int{return add(a,i)} '+
+    'fn nest(a:Int,i:Int)->Int{return repeat(i,a,inc)} return repeat(5,1,nest)'],
+  ...[9993,9994].map(n=>[pair+'return add(repeat('+n+',0,first),div(1,0))',()=>[10000,0]]),
+].map(([body,fault])=>({source:prefix+body,fault}));
+
+const reusablePCM = [{source:fs.readFileSync(join(__dirname,'silent-pcm16-v1.runelle'),'utf8')}];
+
 function expressionInputs() {
   return [undefined,Buffer.alloc(0),Buffer.from([0]),Buffer.from([1]),
     Buffer.from([1,127]),Buffer.from([1,128]),Buffer.from([2,0,255]),
@@ -188,10 +212,13 @@ function expressionInputs() {
 test('expression subset rejects invalid IR, unsupported dead code and excess expansion',()=>{
   const {expressionText} = require('./pcm16-native-v1');
   assert.throws(()=>expressionText('[]'),e=>e.detail?.code==='InvalidBytesIR');
+  const malformedStep = JSON.parse(lower(prefix+pair+'return repeat(2,0,first)'));
+  malformedStep[1][0][0][1]='Bool';
+  assert.throws(()=>expressionText(JSON.stringify(malformedStep)),e=>e.detail?.code==='InvalidBytesIR');
   assert.throws(()=>compileExpression('program return 1'),e=>e.detail?.code==='UnsupportedBytes');
   for (const body of ['fn dead()->Bool{return not(true)} return 1',
     'return if true {true} else {not(false)}','return not(false)',
-    pair+'return repeat(2,0,first)'])
+    'fn flip(a:Bool,i:Int)->Bool{return not(a)} return repeat(0,true,flip)'])
     assert.throws(()=>compileExpression(prefix+body),/Unsupported Bytes operation/);
   const doubling = Array.from({length:13},(_,i)=>'fn f'+i+'()->Int{return '+
     (i?'add(f'+(i-1)+'(),f'+(i-1)+'())':'0')+'} ').join('');
@@ -212,10 +239,12 @@ for (const [name,ids] of [
   ['native #83 PCM16',['pcm16']],
   ['native expression subset',expressions],
   ['native expression division',divisions],
+  ['native expression repeat',repeats],
+  ['reusable #83 PCM16',reusablePCM],
 ])
 test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
-  const pcm = ids[0]==='pcm16';
-  const general = ids===expressions || ids===divisions;
+  const pcm = ids[0]==='pcm16' || ids===reusablePCM;
+  const general = typeof ids[0]==='object';
   assert.equal(process.argv.length,2);
   const cwd = fs.mkdtempSync('/tmp/runelle-extract-');
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
@@ -230,6 +259,12 @@ test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
   let calls=0, missing=0, rejected=0;
   for (const id of ids) {
     const {source,wire,object} = general ? compileExpression(id.source) : compile(id);
+    if (ids===reusablePCM) {
+      const pinned = compile('pcm16');
+      assert.equal(source,pinned.source);
+      assert.equal(wire,pinned.wire);
+      assert(!object.equals(pinned.object),'expected independent general lowering');
+    }
     tool('as',['--64','-o','ref.o'],general ? require('./bytes-expression-reference').reference(source) :
       pcm ? require('./pcm16-reference-v1') : assembly(id));
     assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
@@ -257,7 +292,7 @@ test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
       assert.equal(tool('./main',[],frame,2).length,0);
       rejected++;
     }
-    const inputs = general ? expressionInputs() : pcm ? pcmInputs() : [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
+    const inputs = pcm ? pcmInputs() : general ? expressionInputs() : [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
       Buffer.from([1,0]),Buffer.from([1,128])];
     if (!general && !pcm) for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
     for (const input of inputs) {
