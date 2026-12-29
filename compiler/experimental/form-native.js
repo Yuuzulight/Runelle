@@ -36,12 +36,28 @@ function encode(source,wire,target,profile) {
         case 'construct':
           emit('660fefc0'); spill();
           args.forEach((child,i)=>{
-            visit(child); low(); emit('898424'); word(fields.get(t)[i][2]);
+            visit(child);
+            const [,,start,width=4]=fields.get(t)[i];
+            for (let j=0;j<width;j+=4) {
+              if (j) emit('660f73d804'); // consume the next child lane
+              low(); emit('898424'); word(start+j);
+            }
           });
           emit('660f6f0424'); return drop();
-        case 'field':
+        case 'field': {
           visit(args[0]);
-          emit('660f70c0'); bytes.push(k[1]); low(); return scalar();
+          const [,,start,width=4]=fields.get(k[0])[k[1]];
+          if (width===4) {
+            emit('660f70c0'); bytes.push(start/4); low(); return scalar();
+          }
+          // Move the child to lane zero and clear all trailing siblings.
+          if (start) { emit('660f73d8'); bytes.push(start); }
+          if (width<16) {
+            emit('660f73f8'); bytes.push(16-width);
+            emit('660f73d8'); bytes.push(16-width);
+          }
+          return;
+        }
         case 'if':
           visit(args[0]); low(); emit('85c0'); jump('0f84',alt);
           visit(args[1]); jump('e9',end); mark(alt); visit(args[2]); return mark(end);
@@ -123,6 +139,7 @@ function compileSourceBody(source,wire,target) {
 
 module.exports={
   compileSourceBody,compileBody,
+  compileNested:(source,wire,target)=>encode(source,wire,target,require('./form-nested-layout').layout),
   compile:(source,wire,target)=>encode(source,wire,target,layout),
   compileMono:(source,wire,target)=>encode(source,wire,target,monoLayout),
   compileGrant:(source,wire,target)=>encode(source,wire,target,grantLayout),

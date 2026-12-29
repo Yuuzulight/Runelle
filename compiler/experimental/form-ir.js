@@ -11,11 +11,12 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-// [version, [[nominal name, [[field name, scalar type], ...]], ...],
+// [version, [[nominal name, [[field name, field type], ...]], ...],
 //  [[parameter types, return type, expression], ...]] with entry last.
 // Expressions are [opcode, type, immediate, ordered children].
 function verifyProgram(wire,version) {
-  const selectors=version!=='Forms1';
+  const nested=version==='Nested1';
+  const selectors=version!=='Forms1' && !nested;
   check(typeof wire==='string' && wire.length<=65536);
   let nesting=0;
   for (const c of wire) {
@@ -29,17 +30,24 @@ function verifyProgram(wire,version) {
   check(tuple(ir,version==='Grant1'?5:selectors?4:3) && ir[0]===version && JSON.stringify(ir)===wire);
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
-  const forms=new Map();
+  const forms=new Map(),shapes=new Map();
   for (const layout of layouts) {
     check(tuple(layout,2));
     const [id,members]=layout;
     check(name(id) && !scalar(id) && !forms.has(id));
     check(Array.isArray(members) && members.length>=1 && members.length<=16);
+    let lanes=0,depth=1;
     const seen=new Set();
     for (const field of members) {
-      check(tuple(field,2) && name(field[0]) && !seen.has(field[0]) && scalar(field[1]));
+      check(tuple(field,2) && name(field[0]) && !seen.has(field[0]));
+      const child=shapes.get(field[1]);
+      check(scalar(field[1]) || (nested && child));
+      lanes+=child?child.lanes:1;
+      if (child) depth=Math.max(depth,1+child.depth);
       seen.add(field[0]);
     }
+    if (nested) check(depth<=2 && lanes<=4);
+    shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
   const type=t=>scalar(t)||forms.has(t);
@@ -160,7 +168,8 @@ function verifyClosure(tables,functions,called) {
 }
 
 function lowerProgram(source,version) {
-  const selectors=version!=='Forms1';
+  const nested=version==='Nested1';
+  const selectors=version!=='Forms1' && !nested;
   const p=parse(source);
   if (p.hasTraits && version!=='Grant1' && version!=='Mono1') throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
@@ -169,7 +178,7 @@ function lowerProgram(source,version) {
   const forms=Array.from(p.data,([name,def])=>{
     if (def.kind!=='struct') throw new Fault('UnsupportedFormProfile');
     return [name,Array.from(def.members,([field,m])=>{
-      if (!scalar(m.type)) throw new Fault('UnsupportedFormProfile');
+      if (!nested && !scalar(m.type)) throw new Fault('UnsupportedFormProfile');
       return [field,m.type];
     })];
   });
@@ -240,4 +249,4 @@ function profile(version) {
     prepare:(source,wire)=>prepareProgram(source,wire,version)
   });
 }
-module.exports={...profile('Forms1'),selectors:profile('Choose1'),grants:profile('Grant1'),mono:profile('Mono1')};
+module.exports={...profile('Forms1'),nested:profile('Nested1'),selectors:profile('Choose1'),grants:profile('Grant1'),mono:profile('Mono1')};

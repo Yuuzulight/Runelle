@@ -296,3 +296,16 @@ int main(void) {
   assert.equal(records,native?fixtures.length*131:0);
   console.log({native,fixtures:fixtures.length,records,counts});
 }
+
+test('nested by-value children and projections through private Slots ABI',()=>{
+  const {cases,deep,spell,sibling}=require('./form-nested-cases');
+  const {nested}=require('./form-ir');
+  const {compileNested}=require('./form-native');
+  const wire=nested.lower(spell);
+  assert.throws(()=>compileNested(spell,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileNested(sibling,nested.lower(sibling.replace('.a.x','.b.x')),'linux-x64'),/Invalid form IR/);
+  const bad=JSON.parse(wire);
+  bad[1][1][1].push(['extra','Int']);
+  assert.throws(()=>compileNested(spell,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),deep,nested,compileNested,'UnsupportedData',new Map([[spell,16]]));
+});

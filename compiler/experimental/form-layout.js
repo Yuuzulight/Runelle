@@ -122,5 +122,5 @@ module.exports={
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
   grantLayout:(source,wire)=>build(source,wire,grants.prepare),
   monoLayout:(source,wire)=>build(source,wire,mono.prepare),
-  validate,decode,result
+  copy,validate,decode,result
 };
