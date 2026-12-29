@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 83 raw and linked
-programs. It also checks the ordered digest of the 82 earlier linked
-hashes from `9b611bb`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 84 raw and linked
+programs. It also checks the ordered digest of the 83 earlier linked
+hashes from `e424707`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3112,6 +3112,48 @@ losing the existing lookahead, numeric consumption and the rest of
 the compiler still require integration. The restricted compiler
 does not compile itself.
 
+### Three token positions with checked decimal consumption
+
+Run the focused `--bridge-scan` command above. The sequence profile
+uses the original scanner and compiler.runelle lines 88–103 (digits).
+The small next helper takes the numeric discriminator from expr,
+consumes digits instead of emitting a number instruction, then calls
+scan. The driver uses one bump and three outer scans. A minus triggers
+the helper's extra scan, so spaces after a minus share the same fuel.
+The third position is lookahead. A digit there is still unconsumed.
+
+The restricted compiler supports the existing signed accumulator
+and sign literals (cells 6 and 9) in addition to cells 0–2. The exact
+fixed source has 12 declarations and occupies at most 1951 bytes.
+The image is 3262 bytes with checked emit and word bounds. The earlier
+profiles retain their original limits and hashes. The private harness
+uses a 160-byte frame, a separate read-only snapshot with at most 256
+bytes of input and no write service. The deepest checked path goes
+through next, digits, scan, suffix, alpha and ch. Only the two guard
+loads and the final tok call can record a checkpoint. Each records
+token, lookahead, completed reads, cursor, remaining ticks and cell 6.
+Cell 6 retains the prior number until digits resets it. On any failure
+the harness returns a status and no checkpoint bytes.
+
+A digest-pinned hosted decoder and an independent magnitude-based model
+compare every outcome with the verified native driver. The model
+resumes from the already loaded byte. The source uses a negative
+accumulator, checks each digit before multiply and subtract, and
+negates only nonnegative results. Out-of-range decimal input aborts
+with status 2. Insufficient fuel for that digit fails earlier with 6.
+An error on the following read gives 3 only after a valid digit.
+Status 99 is a harness failure, including unexpected machine overflow.
+
+Per build, 11 budgets cover 326 executions with 98 successes, 46
+syntax or range aborts, 102 read errors and 80 tick traps. Cases
+include both Int32 limits, both one-past values, reset between numbers,
+EOF, punctuation, the special suffix and full snapshots. Nineteen
+malformed compiler inputs produce no bytes. All 3262 damaged images
+stay outside linking and execution. The next parser dependency is
+number() composing the checked value with emit(), imm() and the
+following scan on this same cursor. No general parser or self-hosting
+claim follows from this fixed driver.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3250,7 +3292,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-three raw and linked programs and
+oracles. The two runs must agree on all eighty-four raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -689,3 +689,11 @@ done
 cmp accumulate.stage2 accumulate.stage3
 cp accumulate.stage3 accumulate.bin
 package accumulate b9d09803cb4d6110ac0b556246acdd91ba3f1c309839f8d22504661c55f7e7f3
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check f17f74a67cb979b2420769a4c174b320e4c2251005389af9c9b7037beae5d65f ../sequence.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../sequence.runelle > "sequence.$stage"
+done
+cmp sequence.stage2 sequence.stage3
+cp sequence.stage3 sequence.bin
+package sequence 9b9d32f430c4f7f923725ecf7e02021023cf50410a11d6826910364c3121636b

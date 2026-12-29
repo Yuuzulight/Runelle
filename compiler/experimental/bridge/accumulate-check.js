@@ -162,4 +162,4 @@ function prepare(src,compilerBytes,slice) {
   }
   return {source,verify};
 }
-module.exports={prepare};
+module.exports={prepare,oracle};

@@ -6,6 +6,24 @@
 const assert = require('node:assert/strict');
 
 function decode(blob, guarded) {
+  return templatesFor(blob, guarded, null);
+}
+
+// Only the pinned three-position driver can enter this budgeted decoder.
+// Its extra instrumentation is private to the hosted oracle.
+function decodeSequence(blob) {
+  assert.equal(blob.length,3262);
+  const normalized=Buffer.from(blob);
+  const budget=normalized.readUInt32LE(2);
+  assert([0,1,2,3,4,9,10,11,12,255,256].includes(budget));
+  normalized.writeUInt32LE(0,2);
+  assert.equal(require('node:crypto').createHash('sha256').update(normalized).digest('hex'),
+    '9632b685862fdd7edc75b488c6afa2bfcc90a807bff096d4db024ce85cbd5e1e');
+  return templatesFor(normalized,true,budget);
+}
+
+function templatesFor(blob, guarded, budget) {
+  const sequence=budget!==null;
   assert(blob.length > 0 && blob.length <= 65536);
   const save = guarded ? '4156' : '', restore = guarded ? '415e' : '';
   const service = offset => save+'41ff57'+offset+restore;
@@ -20,12 +38,18 @@ function decode(blob, guarded) {
     band:binary+'21d0', shr:binary+'89d1d3e8',
     eq:binary+'39d00f94c00fb6c0', lt:binary+'39d00f9cc00fb6c0',
   };
+  if (sequence) {
+    for (const op of ['read','put','get','abort'])
+      templates[op]=templates[op].replace('415641ff57','4156415541ff57').replace(/415e$/,'415d415e');
+    delete templates.write;
+    templates.tick='41ffcd7909b90600000041ff5720';
+  }
   const patterns = Object.entries(templates).map(([op,hex]) => [op,Buffer.from(hex,'hex')]);
   const code = [];
-  let pc = 0;
+  let pc = sequence ? 6 : 0;
   if (guarded) {
-    assert.equal(blob.subarray(0,6).toString('hex'),'41be00020000');
-    pc = 6;
+    assert.equal(blob.subarray(pc,pc+6).toString('hex'),'41be00020000');
+    pc += 6;
   }
   while (pc < blob.length) {
     const at = pc;
@@ -45,13 +69,15 @@ function decode(blob, guarded) {
     }
     code[at] = { op,arg,next:pc };
   }
-  const entry = guarded ? 6 : 0;
+  const entry = sequence ? 12 : guarded ? 6 : 0;
   assert.equal(code[entry].op,'jump');
   for (const {op,arg,next} of Object.values(code)) {
     if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
     if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
   }
-  return function interpret(input) {
+  return function interpret(input,terminalError=false) {
+    let fuel=budget;
+    if (sequence) assert(Buffer.isBuffer(input) && input.length<=256 && typeof terminalError==='boolean');
     assert(input.length <= 65536);
     const cells = new Int32Array(65536), out = [], calls = [], values = [];
     let pc = entry, i = 0, a = 0;
@@ -74,25 +100,40 @@ function decode(blob, guarded) {
           values.push(a); break;
         case 'jump': pc = arg; break;
         case 'zero': if (!a) pc = arg; break;
+        case 'tick':
+          if (!fuel--) return {status:6,bytes:Buffer.alloc(0)};
+          break;
         case 'call':
+          if (sequence && arg===57 && (next===3020 || next===3261)) {
+            for (const word of [cells[1],cells[0],cells[2],i,fuel,cells[6]]) {
+              for (let j=0;j<32;j+=8) out.push((word>>>j)&255);
+            }
+          }
           if (calls.length >= 512) throw Error('bootstrap depth');
           calls.push([next,values.length]); pc = arg; break;
         case 'ret': {
           if (!calls.length) {
             assert.equal(values.length,0);
+            if (sequence) {
+              assert.equal(a,cells[1]);
+              assert.equal(out.length,72);
+              return {status:0,bytes:Buffer.from(out)};
+            }
             return { status:a, bytes:Buffer.from(out) };
           }
           const [resume,depth] = calls.pop();
           assert.equal(values.length,depth);
           pc = resume; break;
         }
-        case 'read': a = i < input.length ? input[i++] : -1; break;
+        case 'read':
+          if (sequence && i===input.length && terminalError) return {status:3,bytes:Buffer.alloc(0)};
+          a = i < input.length ? input[i++] : -1; break;
         case 'write':
           assert(a >= 0 && a <= 255 && out.length < 65536);
           out.push(a); a = 0; break;
         case 'get': a = cells[index(a)]; break;
         case 'put': cells[index(pop())] = a; a = 0; break;
-        case 'abort': return { status:a, bytes:Buffer.from(out) };
+        case 'abort': return { status:a, bytes:sequence ? Buffer.alloc(0) : Buffer.from(out) };
         case 'add': a = pop()+a; break;
         case 'sub': a = pop()-a; break;
         case 'mul': a = pop()*a; break;
@@ -108,4 +149,4 @@ function decode(blob, guarded) {
   };
 }
 
-module.exports = { decode };
+module.exports = { decode, decodeSequence };

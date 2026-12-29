@@ -1,0 +1,152 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const {join}=require('node:path');
+const {createHash}=require('node:crypto');
+const {spawnSync}=require('node:child_process');
+const {decode,decodeSequence}=require('./hosted');
+const stack=require('./stack-check');
+const {snapshot,validateSnapshot}=require('./walk-check').helpers;
+const {oracle:one}=require('./accumulate-check');
+const execute=require('./snapshot-witness');
+const digest=b=>createHash('sha256').update(b).digest('hex');
+const budgets=[0,1,2,3,4,9,10,11,12,255,256];
+
+// Compose the spelling oracle at the already loaded lookahead. Its
+// initial free read represents that same byte (or EOF), not a new bump.
+function oracle(data,error,fuel) {
+  let at=0,c,token,value=0;
+  const words=[];
+  function scan() {
+    const [fault,state]=one(data.subarray(at),error,fuel);
+    if (fault) throw fault;
+    at+=state.readInt32LE(4)-1;
+    c=state.readInt32LE();
+    token=state.readInt32LE(16);
+    fuel=state.readInt32LE(12);
+  }
+  function digits() {
+    const negative=token===45;
+    if (negative) scan();
+    if (token!==0) throw 2;
+    let magnitude=0;
+    while (c>=48 && c<=57) {
+      if (!fuel) throw 6;
+      fuel--;
+      magnitude=magnitude*10+c-48;
+      if (magnitude>(negative ? 2147483648 : 2147483647)) throw 2;
+      if (++at===data.length && error) throw 3;
+      c=data[at]??-1;
+    }
+    value=negative ? -magnitude : magnitude;
+  }
+  try {
+    for (let i=0;i<3;i++) {
+      scan();
+      words.push(token,c,at+1,Math.min(data.length,at+1),fuel,value);
+      if (i<2 && (token===0 || token===45)) digits();
+    }
+    const bytes=Buffer.alloc(72);
+    words.forEach((v,i)=>bytes.writeInt32LE(v,4*i));
+    return {status:0,bytes};
+  } catch (status) {
+    if (![2,3,6].includes(status)) throw status;
+    return {status,bytes:Buffer.alloc(0)};
+  }
+}
+
+function witness(image,expected,n) {
+  const hosted=decodeSequence(expected);
+  const counts={0:0,2:0,3:0,6:0};
+  function check(data,error) {
+    const result=oracle(data,error,n);
+    try {
+      assert.deepEqual(hosted(data,error),result);
+      execute(image,expected,snapshot(data,error),[result.status,result.bytes],validateSnapshot,'sequence');
+    } catch(e) { throw Error(JSON.stringify([n,data.toString('hex'),error]),{cause:e}); }
+    counts[result.status]++;
+  }
+  const cases=['0','-1','9!a','1 2!','a0b','- 0!','2147483647','2147483648','-2147483648','-2147483649'];
+  if (n===256) cases.push('',' ','!','!!','!!!','!0?','!\tInt\n?','a,b','a  b  c','0-1x',
+    '-0-0+','-  12 -\t34a','-\r\n1!','23 42 1','12 -22 a','generate78A','A!generate','Int1!',
+    '-','--','-a','-!','a-','! -\t','-generate','-Int','12 2147483648','0 -2147483649',
+    '21474836470','-21474836480','000002147483647a','2147483647-2147483648!',
+    '0000000000000000000000001Z','0123abc456','123abcdefg','a!abcdefg','12ß','1\0','!a\0');
+  for (const text of cases) for (const fail of [false,true]) check(Buffer.from(text),fail);
+  if (n>=255) for (const tail of ['','1','1!','1 2','-0','a','!']) for (const fail of [false,true])
+    check(Buffer.from(tail.padStart(256,tail===''?'0':' ')),fail);
+  assert.deepEqual([counts[0],counts[2],counts[3],counts[6]],[
+    [0,0,0,20],[2,0,2,16],[4,0,4,12],[6,0,6,8],[6,0,6,8],[6,0,6,8],
+    [8,4,8,0],[8,4,8,0],[8,4,8,0],[11,4,11,8],[39,30,43,0],
+  ][budgets.indexOf(n)]);
+  console.log('Native consecutive scans',n,counts);
+}
+
+function prepare(src,compilerBytes,slice) {
+  assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
+  assert.equal(digest(slice),'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0');
+  assert.equal(digest(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
+  const lines=src.toString().split('\n');
+  // Pinned scan/suffix and digits. Use expr's numeric discriminator,
+  // stopping before number's code emission. Retain its following scan.
+  const driver=n=>['system limit '+n,...lines.slice(1,55),...lines.slice(87,103),
+    'art next()->Int {',lines[274].replace('number()','digits()')+'}', 'return scan() }',
+    'art main()->Int { bump() scan() next() next() return tok() }'].join('\n');
+  const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,'sequence'));
+  assert.equal(digest(source),'f17f74a67cb979b2420769a4c174b320e4c2251005389af9c9b7037beae5d65f');
+  const hosted=decode(compilerBytes,true);
+  const {status,bytes}=hosted(source);
+  assert.equal(status,0);
+  assert.equal(digest(bytes),'9b9d32f430c4f7f923725ecf7e02021023cf50410a11d6826910364c3121636b');
+  stack.checkAssembly(source,bytes,'tokcell');
+  const restricted=decode(bytes,true);
+  const rows=budgets.map(n=>{
+    const input=Buffer.from(driver(n));
+    assert.equal(input.length,1948+String(n).length);
+    const ref=hosted(input);
+    assert.equal(ref.status,0);
+    assert.equal(ref.bytes.length,3262);
+    assert.deepEqual(restricted(input),ref);
+    stack.checkAssembly(input,ref.bytes,'sequence');
+    return {input,n,ref};
+  });
+  const base=driver(256),small=base.replace(/\s+/g,' ');
+  const bad=[base+' ',driver(257),small.replace('limit 256',''),small.replace('limit 256','limit -1'),
+    ...['3','5','7','8','10','-1','ch()'].map(key=>small.replace('get(9)','get('+key+')')),
+    small.replace('put(6,0)','put(8,0)'),small.replace('put(9,','put(10,'),
+    small.replace('next() next()', 'next()'),small.replace('next() next()', 'next() next() next()'),
+    small.replace('return tok()', 'return tok(1)'),small.replace('return tok()', 'return 0'),
+    small+' art f()->Int{return 0}',small.slice(0,-1)].map(text=>{
+      assert.notEqual(text,small);
+      const input=Buffer.from(text);
+      const ref=restricted(input);
+      assert.deepEqual(ref,{status:2,bytes:Buffer.alloc(0)},text);
+      return {input,ref};
+    });
+  const validate=(image,expected)=>assert.deepEqual(image,expected);
+  for (let i=0;i<3262;i++) {
+    const image=Buffer.from(rows[0].ref.bytes);
+    image[i]^=1;
+    assert.throws(()=>validate(image,rows[0].ref.bytes),assert.AssertionError);
+  }
+  function verify(dir) {
+    for (const stage of ['stage2','stage3'])
+      assert.deepEqual(fs.readFileSync(join(dir,'sequence.'+stage)),bytes);
+    stack.linked(dir,bytes,'sequence');
+    const images=[];
+    for (const {input,n,ref} of [...bad,...rows]) {
+      const r=spawnSync('./sequence',[],{cwd:dir,input,timeout:3000,maxBuffer:4096,
+        env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+      if (r.error) throw r.error;
+      assert.deepEqual([r.status,r.stderr.length],[ref.status,0]);
+      validate(r.stdout,ref.bytes);
+      if (ref.status) continue;
+      witness(r.stdout,ref.bytes,n);
+      images.push(r.stdout);
+    }
+    console.log('Native sequence',images.length,'images,',bad.length,'empty rejections');
+    return images;
+  }
+  return {source,verify};
+}
+module.exports={prepare};
