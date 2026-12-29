@@ -7,32 +7,35 @@ Run the fixed, test-only experiment from a trusted checkout with Node 24.
 The emitter in `root.runelle` is a Runelle program in the existing trusted
 bootstrap profile. It emits a private x64 root function for a small checked
 expression. JS still handles source parsing, IR verification, serialization,
-the public SysV wrapper and ELF packaging. The experiment does not add a
-CLI command or require Rust, a linker, or native execution of generated code.
+the public SysV wrapper and ELF packaging. The hosted test needs no Rust or
+linker. The ordinary CLI and compiler defaults are unchanged.
 
 ## Wire format and bounds
 
 Version byte 1 precedes exactly one tree. Tag 0 takes four little-endian
-signed Int32 bytes. Tag 1 takes two trees, left then right. Every four-byte
+signed Int32 bytes. Tags 1 (add), 2 (subtract) and 3 (multiply) each take
+two trees, left then right. Every four-byte
 payload is valid, including zero and INT_MIN. EOF is the separate read
 result -1. Unknown versions or tags, incomplete data, trailing input, depth
 above 16 (root at 1), or more than 63 nodes abort with status 2 before
-any write. At most 32 leaves and 31 additions fit, so the input occupies
+any write. At most 32 leaves and 31 binary operations fit, so the input occupies
 at most 192 bytes plus one EOF check.
 
 Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
 the output count, pending byte, target and displacement. Cells 6 through 8
-hold depth, node count and the final write cursor. A zero-initialized cell
+hold depth, node count and the final write cursor. Cells 9 through 24
+save operator tags by depth while both children emit. A zero-initialized cell
 array buffers the result starting at 32. Six frame bytes, 14 bytes per
-literal and 21 per addition bound the output at 1105 bytes.
+literal and up to 22 per operator bound the output at 1136 bytes.
+Addition and subtraction cost 21 bytes each. Multiplication costs 22.
 
 ## Code contract
 
 The sole function starts at .text+69 in the pinned Linux wrapper. Each
 node decrements r11d before evaluating children and branches on sign to
-Limit at +48. Addition pushes both results in source order, pops right
-into rcx and left into rax, then adds ecx to eax and branches on overflow
-to +28. Both targets precede every site. The emitter therefore resolves
+Limit at +48. Each binary operation pushes both results in source order,
+pops right into rcx and left into rax, then uses add, sub or signed imul
+with destination eax and source ecx. Overflow branches to +28. Both targets precede every site. The emitter therefore resolves
 each reference immediately, without accepting labels or offsets from input.
 After the two-byte branch opcode, the signed displacement equals the target
 minus (69 + current body position + 4). The bounded buffer keeps this
@@ -63,4 +66,19 @@ does a JS event model compare results with the stable pure interpreter.
 With 63 nodes, real 10000-step exhaustion is unreachable. A separate
 four-unit model probe distinguishes left overflow from exhaustion before
 the right operand finishes. Corrupted bodies are decoder negatives only.
-No generated function is mapped, linked or executed natively.
+The hosted test executes no generated function natively. A pinned digest
+checks the exact bytes of all ten original literal and addition roots.
+
+## Optional Linux x64 qualification
+
+From the checkout root with the trusted tools in the parent README, run
+
+    (ulimit -c 0 -t 30 && timeout 30 node compiler/experimental/linux-x64.test.js --bridge)
+
+This repeats the hosted checks before taking only the fixed stage-three
+emitter outputs. Each root must match an independent GNU assembly reference.
+The test joins the root to the existing ELF header and SysV wrapper, checks
+the full object, links the fixed C host and checks the linked symbol bytes
+before execution. It compares signed results and fault sentinels against
+the interpreter and known answers. Only these roots run natively.
+The compiler and emitter remain hosted.

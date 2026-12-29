@@ -121,7 +121,7 @@ int main(void) {
       // Assemble the reference independently and compare the entire root
       // before combining it with the wrapper. Never substitute the JS body.
       assert.equal(type,'Int');
-      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1105);
+      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1136);
       assert.deepEqual(root,code.subarray(69));
       object = Buffer.concat([direct.object.subarray(0,480+69),root]);
       assert.deepEqual(object,direct.object);

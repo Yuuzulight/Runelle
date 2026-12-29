@@ -8,7 +8,7 @@ art byte()->Int {
   return get(1)
 }
 art emit()->Int {
-  if lt(get(2),1105) {} else { bad() }
+  if lt(get(2),1136) {} else { bad() }
   put(add(32,get(2)),get(3))
   return put(2,add(get(2),1))
 }
@@ -39,11 +39,21 @@ art expr()->Int {
     put(3,byte()) emit() put(3,byte()) emit()
     put(3,byte()) emit() put(3,byte()) emit()
   } else {
-    if eq(get(1),1) {} else { bad() }
+    if lt(get(1),4) {} else { bad() }
+    put(add(8,get(6)),get(1))
     expr() put(3,80) emit()
     expr() put(3,80) emit()
     put(3,89) emit() put(3,88) emit()
-    put(3,1) emit() put(3,200) emit()
+    if eq(get(add(8,get(6))),1) {
+      put(3,1) emit() put(3,200) emit()
+    } else {
+      if eq(get(add(8,get(6))),2) {
+        put(3,41) emit() put(3,200) emit()
+      } else {
+        if eq(get(add(8,get(6))),3) {} else { bad() }
+        put(3,15) emit() put(3,175) emit() put(3,193) emit()
+      }
+    }
     put(4,28) jump()
   }
   return put(6,sub(get(6),1))
