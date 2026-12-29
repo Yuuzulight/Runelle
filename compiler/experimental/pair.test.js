@@ -884,6 +884,23 @@ function checkDivisorProof(source) {
     if (!removed) assert.deepEqual(after,before);
     assert.equal(before.object.length-after.object.length,removed*29);
   }
+  if (mode==='--proof') {
+    const held=require('./decision-holdout')();
+    let total=0;
+    for (const {source:s,removed,rows} of held) {
+      const generic=build(s), current=optimized.build(s);
+      if (removed<0) assert.deepEqual(current,generic);
+      else assert.notDeepEqual(current,generic);
+      checkBytes(s,Math.max(removed,0));
+      const data=pack(s,rows);
+      for (const version of [undefined,prior,optimized]) {
+        qualify(s,version);
+        verifyBatch(data);
+      }
+      total+=rows.length;
+    }
+    console.error(held.length,'held-out trees,',total,'pairs per emitter');
+  }
   checkBytes(source,1);
   for (const [body,removed,expected] of cases) {
     const s=closed(body,'fn g(t:Int)->Int{return t} ');

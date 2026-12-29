@@ -81,6 +81,31 @@ candidate. The paired comparison is the evidence for this change.
 The candidate remains behind both matched trees and both formulas.
 No application-level improvement or foreign-host execution is inferred.
 
+## Review checks and interpretation
+
+The ten [held-out trees](decision-holdout.js) were written after both
+compiler commits. Each uses a 30 by 30 signed grid including both Int32
+extremes, neighbors, signed immediate boundaries and values bracketing
+the square-root overflow threshold. BigInt arithmetic checks the interpreter
+before the independent GNU assembly, ELF and linked-byte checks and the
+direct and ABI-probe calls. All 9000 cases passed on each of the generic,
+first decision and proved emitters. Four trees remove six guard sequences
+across disjoint or nested paths. Two retain all original checks. Four
+unsupported shapes match the generic object exactly, including arithmetic
+denominators, reversed operands and post-call arithmetic. Separate tests
+exercise fuel exhaustion and first-fault ordering.
+
+The earlier 8.670 ns decision result belongs to a separate measurement
+session. The reported CPU model and toolchain versions match, but the
+physical VM host and scheduling conditions cannot be assumed identical.
+Do not compare across hosts or multiply the two paired speedups. In
+this confirmation the candidate beat the GCC and Rust matched trees
+in 2/12 rounds each, and the two formula controls in 1/12 each.
+These are compiler improvements within the same Runelle algorithm.
+The native bit-scan formulas use a different algorithm and remain useful
+controls for the original source operation. The review pass recalculated
+the summaries from the CSVs without running any new timings.
+
 ## Reproduce from a trusted checkout
 
 The proof modes require a clean sibling worktree. If absent, create it

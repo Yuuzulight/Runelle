@@ -1,5 +1,36 @@
 # Experimental Linux x64 scalar objects
 
+## Review the opt-in decision emitter
+
+Only `compilePairDecision(source, 'linux-x64')` opts into these two
+changes. It returns the existing [pair object and ABI](PAIR.md). Existing
+entry points and CLI defaults do not select this emitter.
+
+1. [Partition witness and checked register lowering](PARTITION.md) at
+   `28700c20d4d14a5de13a3b497008607bf8927087` uses terminal decision
+   trees with a verified fuel bound. Other shapes retain ordinary pair emission.
+2. [Path proof and independent assembler checks](DIVISOR.md) at
+   `3c1a0e7a514ef2c27ff2d3578ead41201445d667` remove the division
+   guards only where both zero and minus one are excluded.
+3. The review commit adds [held-out cases](decision-holdout.js) and
+   documentation. It changes neither emitter nor recorded measurements.
+
+For correctness only, run these commands in a trusted Linux x64 checkout
+with Node, GNU binutils, GCC and rustc on PATH. Create the sibling only
+if it does not already exist. The harness checks its revision and clean
+status. No timing or network access is required for these tests once
+the commits and toolchains are present.
+
+    git worktree add --detach ../Runelle-cost 28700c20d4d14a5de13a3b497008607bf8927087
+    node --test --test-concurrency=1 compiler/experimental/linux-x64.test.js compiler/experimental/pair.test.js m1-m2-parity.test.js
+    node compiler/experimental/pair.test.js --partition
+    node compiler/experimental/pair.test.js --proof
+
+The first standalone mode compares the current opt-in path with generic
+emission. The second compares it with the first decision emitter. Both
+include the matched C and Rust trees and the formula controls.
+Only the standalone `--proof` mode adds the fresh held-out suite.
+
 ## Qualification boundary for the performance stack
 
 The baseline is #126 at `3425ea6487c5ce41cbae372a81b3f01f7013f0e8`,

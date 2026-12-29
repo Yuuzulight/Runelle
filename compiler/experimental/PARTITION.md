@@ -105,7 +105,14 @@ The candidate won 12/12 over the prior emitter, median paired ratio
 formula and 0/12 against Rust's formula. VM timing varied considerably.
 The synthetic distribution carries no production-frequency weighting.
 
-## Reproduce from this trusted checkout
+## Reproduce the original comparison
+
+Use the clean 28700c2 worktree for the timing commands below. Later
+revisions of the decision emitter also implement the [divisor proof](DIVISOR.md).
+From the review checkout, create the sibling as described in the
+[review guide](README.md) and change into it first.
+
+    cd ../Runelle-cost
 
     node --test --test-concurrency=1 compiler/experimental/linux-x64.test.js compiler/experimental/pair.test.js m1-m2-parity.test.js
     node compiler/experimental/pair.test.js --partition
