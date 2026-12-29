@@ -556,3 +556,11 @@ cmp block/special.stage2 block/special.stage3
 cmp block/body.stage2 block/body.stage3
 cp block/special.stage3 block/special.bin
 package block/special 70af3ef414ce5fda9822bd39dbedc46f4e41f0c8b2a4ac11e030a5a15792ee3b
+
+check 686c216c2af149cba752e4201783527348c683a10437037e9fe1ec23d7ec86bf ../tick.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../tick.runelle > "tick.$stage"
+done
+cmp tick.stage2 tick.stage3
+cp tick.stage3 tick.bin
+package tick 29dccec3ae1dec5424737fcf7074174f705313650d417f5aac05404a41a931a0

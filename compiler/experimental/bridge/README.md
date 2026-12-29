@@ -2492,6 +2492,68 @@ invalid fixup controls and 1061 report mutations stay data. The same
 layouts. Loops, deeper nesting and general compiler services remain
 outside this slice. Native stage reproduction still needs the seed.
 
+### Taken-iteration budget for scanner traversal
+
+The bootstrap scanner uses while, including the loop over space() at
+bootstrap/compiler.runelle line 30. The scalar repeat in version 4
+requires a pure Int step and charges expression visits. It cannot
+perform bump() or express a shared budget on taken while iterations.
+The separate optional bootstrap directive system limit N (lines
+494–503) initializes R13D. In body() lines 385–394 the condition and
+false jump precede tick() (lines 134–140). A true condition decrements
+R13D. A negative result traps with status 6 before the body. The back
+edge reevaluates the condition. Calls preserve the shared budget across
+returns and retain the distinct R14D call-depth checks.
+
+tick-check.js takes bad(), ch(), bump(), space() and that while line
+verbatim from the pinned compiler. A small driver calls bump(), skips
+whitespace, consumes one delimiter with bump() and skips again. It
+returns the final lookahead. The two calls share one limit. Empty input
+and EOF still count the explicit bumps. The closed Linux harness admits
+only 256 bytes per immutable snapshot, so at most 256 taken iterations
+can consume whitespace. A completely blank snapshot reaches that bound.
+The source budgets are 0, 1, 2, 255, 256 and 2147483647. The last checks
+the legal directive maximum with bounded input. No test runs billions
+of iterations. The original 65537 bump check remains in the source.
+
+This is a new specialization of mixed-lower.runelle. Node prepares a
+fixed Runelle source schedule from the hashed and independently assembled
+629-byte template. The pass compares every input byte, including an
+exact four-byte budget whitelist, before specializing. It converts the
+12-byte R14/R13 service wrappers into direct calls with padding. The
+private targets preserve both registers. The four overflow, twelve
+depth and one tick traps keep the same positions and become direct
+jumps. Both native stages compile the same checked pass and six scanner
+sources. Node compares their bytes and supplies each unchanged native
+image to the native pass. The linked pass and all six linked scanner
+hashes must match across two fresh builds.
+
+The independent tick-reference.S assembles both forms from labels.
+The execution gate also checks the pinned runtime, relocations, ELF
+segments, linked text, service targets, conditional exits, tick and
+sole backward jump. tick-runtime.S reads exactly one private test
+record with a length and terminal error bit (two little-endian u32s),
+256 payload bytes and zero padding. It has no external destination
+or caller-provided pointer. Only lookahead and count cells are mapped.
+The signed budget, depth restoration and stack sentinel are checked.
+Success publishes four words (lookahead, bump count, cursor and budget).
+A simulated read failure exits 3. An exhausted true condition exits 6
+even when the following read would fail. Faults publish no record.
+
+Each build checks 192 runs against an independent two-pass cursor model,
+including 108 successes, 36 simulated read failures and 48 exhaustions.
+There are also 36 malformed frames, seven malformed directives per
+compiler stage, and 634 refused lowerings. The latter include a changed
+byte at every offset, framing errors and the valid bootstrap forms with
+no budget or limit 257 outside this fixed whitelist. None of these
+controls enters linking. Prior profiles and their limits are unchanged.
+
+The pinned native bootstrap still compiles these sources. The bounded
+live declaration slice does not yet compile general while statements,
+the limit header, or scanner services. Its next dependencies are the
+saved loop-head entry, a checked backward displacement paired with a
+forward exit and integration of this budget and service convention.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2623,7 +2685,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-two raw and linked programs and
+oracles. The two runs must agree on all sixty-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
