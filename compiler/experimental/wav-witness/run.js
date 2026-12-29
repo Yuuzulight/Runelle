@@ -8,7 +8,7 @@ const {pcmOracle,malformed}=require('../bytes-native-checks');
 const {replay}=require('../bytes-explicit-v3');
 const {run}=require('../../../runelle/pure');
 const max=8*1024*1024;
-assert(process.argv.length===2 || (process.argv.length===3 && ['--result','--result-confirm','--diagnose','--measure','--batch','--confirm','--allocation','--allocation-confirm'].includes(process.argv[2])));
+assert(process.argv.length===2 || (process.argv.length===3 && ['--input-profile','--result','--result-confirm','--diagnose','--measure','--batch','--confirm','--allocation','--allocation-confirm'].includes(process.argv[2])));
 
 // Only the reviewed, pinned function is loaded. Keep Mana private and
 // outside the checkout. Consume at most one byte beyond the expected size.
@@ -208,6 +208,8 @@ try {
   if (process.argv[2]?.startsWith('--result'))
     require('./diagnose').compare(corpus.concat(sizesCorpus),[mana,allocated,decisionOnly],
       process.argv[2]==='--result-confirm'?12:6);
+  if (process.argv[2]==='--input-profile')
+    require('./diagnose').profile(trial.api,corpus,mana,allocated,decisionOnly);
   if (process.argv[2]==='--diagnose')
     require('./diagnose').profile(trial.api,corpus.concat(sizesCorpus),mana,allocated);
   if (process.argv[2]?.startsWith('--allocation')) {
