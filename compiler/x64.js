@@ -137,6 +137,22 @@ function encode(ir, sysv, pair=false) {
             return;
           }
           evaluate(args[0]);
+          if (op === 'div') {
+            // cost() proves a positive Int literal. The original tree
+            // still pays for both operands. Bias negative numerators
+            // before sar so signed division truncates towards zero.
+            const d = args[1][2];
+            if ((d & (d-1)) === 0) {
+              if (d === 1) return;
+              emit('85c0'); // test eax,eax
+              if (d-1 <= 127) { emit('8d48'); bytes.push(d-1); }
+              else { emit('8d88'); word(d-1); } // lea ecx,[rax+d-1], flags preserved
+              emit('0f48c1'); // cmovs eax,ecx
+              if (d === 2) emit('d1f8');
+              else { emit('c1f8'); bytes.push(31-Math.clz32(d)); }
+              return;
+            }
+          }
           load(args[1],true);
           if (op === 'div') emit('99f7f9'); // positive literal excludes both idiv faults
           else {

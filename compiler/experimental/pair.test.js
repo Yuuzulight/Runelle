@@ -16,7 +16,8 @@ assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
 const mode = process.argv[2];
 const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
-const workloads = ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
+const division=['--division','--division-triage','--division-confirm'].includes(mode);
+const workloads = division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
 assert(process.argv.length<=3 && (workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
@@ -184,9 +185,11 @@ try {
     ['div(add(x,i),i)',false,[[1,0,Division],[0,max,max]]],
     ['div(add(x,i),-1)',false,[[1,min,Overflow],[1,1,-1]]],
   ];
+  const extraSources=[];
   for (const [body,swapped,rows] of extra) {
     const source=closed(swapped?'repeat(b,a,s)':'repeat(a,b,s)',
       'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    extraSources.push(source);
     const data=pack(source,rows);
     qualify(source);
     check(data);
@@ -196,7 +199,7 @@ try {
     assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
   }
   console.error(fixtures.length,'objects,',fixtures.flatMap(f=>f[1]).length,'pairs verified directly and via ABI probe');
-  if (workloads) compareWorkloads();
+  if (workloads) compareWorkloads(extraSources);
   else if (mode) benchmark();
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
@@ -273,28 +276,82 @@ function benchmark() {
   }
 }
 
-function compareWorkloads() {
-  const base=join(__dirname,'../../../Runelle-leaf');
+// A fixed set of trusted syntax trees. Only the signed numeric pairs
+// change at runtime. BigInt division supplies independent truncation.
+function divisionChecks(prior) {
+  const divisions=[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,
+    32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,
+    16777216,33554432,67108864,134217728,268435456,536870912,1073741824];
+  const unchanged=[0,-1,-2,min,3,127,129,255,257,1073741823,1073741825,max];
+  function quotient(n,x,d) {
+    let v=BigInt(x);
+    for (let i=0;i<n;i++) {
+      v+=BigInt(i);
+      if (v>BigInt(max) || v<BigInt(min)) return Overflow;
+      if (!d) return Division;
+      v/=BigInt(d);
+      if (v>BigInt(max)) return Overflow;
+    }
+    return Number(v);
+  }
+  function exercise(body,rows,changed) {
+    const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    assert.equal(build(source).object.equals(prior.build(source).object),!changed,body);
+    const data=pack(source,rows);
+    for (const version of [prior,undefined]) {
+      qualify(source,version);
+      check(data);
+    }
+  }
+  for (const d of [...divisions,...unchanged]) {
+    const near=[min,min+1,max,max-1,-1,0,1,-d-1,-d,1-d,d-1,d,d+1]
+      .filter(x=>x>=min && x<=max);
+    const rows=Array.from({length:256},(_,j)=>{
+      const x=j<near.length ? near[j] : Math.imul(j+13,0x9e3779b1);
+      const n=j<near.length ? 1 : j%9;
+      return [n,x,quotient(n,x,d)];
+    });
+    exercise('div(add(x,i),'+d+')',rows,divisions.includes(d));
+  }
+  // The last partial step can overflow at add before the divisor's
+  // literal fuel charge. Division by one must still charge that node.
+  exercise('div(add(x,i),1)',[[1998,2145488644,max],[1999,2145488644,Overflow],
+    [1999,0,Limit],[10001,max,Limit],[-1,min,Limit]],true);
+  exercise('div(mul(x,2),0)',[[1,max,Overflow],[1,0,Division],[0,min,min]],false);
+  exercise('div(div(add(x,i),4),2)',[[1,-15,-1],[1,min,-268435456],[1,max,268435455]],true);
+  exercise('if lt(i,1) {div(x,4)} else {mul(x,2)}',
+    [[1,max,536870911],[1,min,-536870912],[2,-7,-2],[4,max,Overflow]],true);
+  console.error('47 division programs, 11023 pairs per revision, checked directly and via probe');
+}
+
+function compareWorkloads(extraSources) {
+  const base=join(__dirname,division ? '../../../Runelle-119' : '../../../Runelle-leaf');
   assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
-    'ff690aff86a80baf9c745ad69602c1b38babaaae');
+    division ? 'e60b4a3ee0951dcbc1960d07afdff7fd952d16c8' : 'ff690aff86a80baf9c745ad69602c1b38babaaae');
   assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
   const path=join(base,'compiler/experimental');
   const prior=require(join(path,'linux-x64'));
   const original={build:s=>prior.compilePair(s,'linux-x64'),
     assembly:require(join(path,'reference')).assembly};
   for (const [source] of fixtures) assert.deepEqual(build(source),original.build(source));
+  if (division) {
+    for (const source of extraSources) assert.deepEqual(build(source),original.build(source));
+    divisionChecks(original);
+    if (mode==='--division') return;
+  }
   const sequence=Array.from({length:256},(_,k)=>[1+(k*811+211)%1427,(k*157+73)%257-128]);
   for (const col of [0,1]) assert.equal(new Set(sequence.map(r=>r[col])).size,256);
   const bounds=[[0,min],[0,max],[1,min],[1,max],[1,715827882],[1,715827883],
     [1,-715827882],[1,-715827883],[2,-1],[2,0],[2,1],[2,-17],[2,13],
     [1427,0],[1428,0],[10000,max],[10000,0],[10001,max],[-1,min],[min,0],[max,0]];
-  const rounds=mode==='--workloads-confirm'?12:6;
+  const rounds=mode.endsWith('-confirm')?12:6;
   console.log('workload,round,name,ns_per_call,checksum');
-  // Only the branch workload showed a decisive screening improvement.
-  for (const kind of rounds===12 ? ['branch'] : ['branch','weighted']) {
+  const confirmation=division ? 'weighted' : 'branch';
+  for (const kind of rounds===12 ? [confirmation] : ['branch','weighted']) {
     const branch=kind==='branch';
     const body=branch?'if lt(x,i) {add(x,17)} else {sub(x,13)}':'div(add(mul(x,3),i),4)';
     const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    if (division) assert.equal(build(source).object.equals(original.build(source).object),branch);
     // Independent mathematical oracle. After a successful weighted step
     // |x| <= 536870912, so later iterations cannot overflow for i < 10000.
     function record([n,seed]) {
