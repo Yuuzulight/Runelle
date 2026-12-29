@@ -11,7 +11,9 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const isFold=v=>v==='Fold1'||v==='ModuleFold1';
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1';
+const filtering=v=>v==='Filter1'||v==='ModuleFilter1';
+const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
   const tagged=version==='TaggedMono1';
   const mixed=version==='Mono1'||version==='NestedMono1'||tagged;
@@ -39,8 +41,8 @@ function verifyProgram(wire,version) {
   }
   let ir;
   try { ir=JSON.parse(wire); } catch { check(false); }
-  check(tuple(ir,version==='Grant1'?5:(selectors||version==='ModuleFold1')?4:3) && ir[0]===version && JSON.stringify(ir)===wire);
-  if (version==='ModuleFold1') check(typeof ir[3]==='string' && /^[0-9a-f]{64}$/.test(ir[3]));
+  check(tuple(ir,version==='Grant1'?5:(selectors||linked(version))?4:3) && ir[0]===version && JSON.stringify(ir)===wire);
+  if (linked(version)) check(typeof ir[3]==='string' && /^[0-9a-f]{64}$/.test(ir[3]));
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
   const sequences=new Map();
@@ -114,11 +116,12 @@ function verifyProgram(wire,version) {
             signature[2]==='Int' && output===t);
           height=heights[target];
           types=[owner,t];
-          iterations++;
+          if (!filtering(version)) iterations++;
           break;
         }
-        case 'all': {
-          check(version==='All1' && t==='Bool' && tuple(k,2));
+        case 'filter': case 'all': {
+          check(tuple(k,2));
+          check(op==='filter'?filtering(version) && t===k[0]:version==='All1' && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
           const [signature,output]=functions[target];
@@ -252,7 +255,7 @@ function verifyClosure(tables,functions,called) {
 
 function lowerProgram(source,version) {
   const {mixed,nested,selectors,elements,payloads,collections}=features(version);
-  const p=version==='ModuleFold1'?require('./form-module-fold').link(source):parse(source);
+  const p=linked(version)?require('./form-module-fold').link(source):parse(source);
   if (p.hasTraits && version!=='Grant1' && !mixed) throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
   if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
@@ -276,7 +279,7 @@ function lowerProgram(source,version) {
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
-    if ((version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
+    if ((filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
@@ -291,7 +294,7 @@ function lowerProgram(source,version) {
   const functions=[...ids.keys(),{types:[],body:p.root}]
     .map(f=>[f.types,f.body.type,tree(f.body)]);
   const ir=[version,forms,functions];
-  if (version==='ModuleFold1') ir.push(p.identity);
+  if (linked(version)) ir.push(p.identity);
   if (selectors) ir.push(instances);
   if (grants) ir.push(grants);
   const wire=JSON.stringify(ir);
@@ -335,6 +338,18 @@ function prepareProgram(source,wire,version) {
           for (const [i,item] of a.items.entries())
             acc=visit(functions[target][2],[acc,item,BigInt(i)]);
           return acc;
+        }
+        case 'filter': {
+          const [owner,target]=k;
+          check(a.type===owner && a.items.length<=capacities.get(owner));
+          const kept=[];
+          for (const [i,item] of a.items.entries()) {
+            if (!visit(functions[target][2],[item,BigInt(i)])) continue;
+            if (!storage) stop('Storage');
+            storage--;
+            kept.push(item);
+          }
+          return sequence(owner,kept);
         }
         case 'all': {
           const [owner,target]=k;
@@ -394,5 +409,6 @@ module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),
-  fold:profile('Fold1'),moduleFold:profile('ModuleFold1')
+  fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
+  filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1')
 };

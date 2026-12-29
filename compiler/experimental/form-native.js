@@ -8,7 +8,7 @@ function encode(source,wire,target,profile) {
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1';
+  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1';
   const collections=wide || version==='CollectionSlots1';
   const large=t=>wide && fields.has(t);
   const functions=JSON.parse(wire)[2];
@@ -60,6 +60,32 @@ function encode(source,wire,target,profile) {
           }
           return;
         case 'empty': return emit(wide?'660fefc0660fefc9660fefd2':'660fefc0');
+        case 'filter': {
+          visit(args[0]); spill(true);
+          // Fresh 48-byte builder below the immutable receiver.
+          emit('660fefc0660fefc9660fefd2'); spill(true);
+          const [routine,owner,target,steps]=sites[site++];
+          if (routine!==id || owner!==k[0] || target!==k[1] || owner!==t)
+            throw Error('Filter site mismatch');
+          for (const [i,offset] of steps) {
+            const next=Symbol();
+            emit('837c2430'); bytes.push(i); jump('0f86',end);
+            emit('8b4424'); bytes.push(48+offset); scalar(); spill();
+            emit('b8'); word(i); scalar(); spill();
+            peak=Math.max(peak,depth*16+16+peaks[target]);
+            jump('e8',target);
+            drop(); drop(); low(); emit('85c0'); jump('0f84',next);
+            emit('4183eb01'); jump('0f82','storage');
+            // At most i earlier successes. Bound the internal write cursor
+            // before indexing the result and reload the original scalar.
+            emit('8b042483f8'); bytes.push(i); jump('0f87','capacity');
+            emit('8b4c24'); bytes.push(48+offset);
+            emit('894c8404ff0424');
+            mark(next);
+          }
+          mark(end); emit('660f6f0424660f6f4c2410660f6f542420');
+          drop(true); return drop(true);
+        }
         case 'fold': case 'all': {
           const folding=op==='fold';
           visit(args[0]); spill(true);
@@ -258,6 +284,8 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').filterLayout),
+  compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
   compileAll:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').allLayout),

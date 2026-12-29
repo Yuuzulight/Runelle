@@ -462,3 +462,25 @@ test('closed scalar exports and private dependencies through ModuleFold1',()=>{
     new Map([[direct,{value:10,spent:13}],[digits,{value:9,spent:85}],
       [collision,{value:-2,spent:43}],[diamond,{value:9,spent:24}]]),[],collectionResult,true);
 });
+
+test('stable bounded filter with independent receiver, builder and callback slots',()=>{
+  const {cases,limit,ordered,exact,storage,redirect}=require('./form-filter-cases');
+  const {filter}=require('./form-ir');
+  const {compileFilter}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=filter.lower(redirect);
+  assert.throws(()=>compileFilter(redirect,w,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileFilter(redirect.replace('filter(p)','filter(q)'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,filter,compileFilter,'UnsupportedCollection',null,
+    new Map([[ordered,{value:373,spent:39}],[exact,{value:1,spent:3065}],[storage,{fault:'Storage',spent:3061}]]),
+    [3060,3061,3062,3064,3065,3066,3071,3072,3073,3074,3075],collectionResult);
+});
+
+test('module filter with imported predicates and the statistics digit range',()=>{
+  const {modules,digits}=require('./form-filter-cases');
+  const {moduleFilter}=require('./form-ir');
+  const {compileModuleFilter}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleFilter,compileModuleFilter,'UnsupportedModules',null,
+    new Map([[digits,{value:4,spent:119}]]),[],collectionResult,true);
+});
