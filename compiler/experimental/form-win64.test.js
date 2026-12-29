@@ -24,9 +24,21 @@ const transfers=require('./form-win64-transfer-cases');
 const all=cases.concat(transfers);
 const {texts,invalidTexts,textRecord,checkText,checkTemplate,firstReference,textReference}=require('./form-win64-text');
 const {textProbe}=require('./form-win64-host');
-const {compileStatistics}=require('./form-win64');
+const {compileStatistics,compileFusedStatistics,compileFusedScan}=require('./form-win64');
 const {moduleText}=require('./form-ir');
 const target='windows-x64';
+const {schedule}=require('./form-win64-scan');
+const fused=scans.concat(invalidScans,texts.filter(f=>!f.values),invalidTexts)
+  .map(f=>({...f,fused:true}));
+// Different library constants, callback names, offsets and lengths.
+// Include the largest possible per-block delta and both LEA encodings.
+for(const [lo,hi,input] of [[0,16,Buffer.alloc(256,15)],[65,81,Buffer.from('A@POQBPA01234567N')],
+  [239,255,Buffer.from([0,238,239,240,254,255])],[128,129,Buffer.alloc(16,128)]]){
+  const source=scans.find(f=>f.field==='sum').source.replace('c,48,58','c,'+lo+','+hi)
+    .replace('sub(s.code,48)','sub(s.code,'+lo+')').replaceAll('readNext','sampleNext');
+  const {checkpoints,cuts}=schedule(input,lo,hi);
+  fused.push({fused:true,lo,hi,scan:true,field:'sum',input,source,checkpoints,cuts,batch:cuts.map(BigInt)});
+}
 
 function slots(f,budget){
   // Independent mathematical values including partially built slots.
@@ -141,21 +153,21 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
     assemble('host',probe());
     assemble('maphost',probe(true));
     const invalid=[17,0xffffffff].map(length=>({...wide[0],invalid:length}));
-    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits,combines,invalidCombines,scans,invalidScans,texts,invalidTexts).entries()){
+    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits,combines,invalidCombines,scans,invalidScans,texts,invalidTexts,fused).entries()){
       const reader=f.input!==undefined;
       const full=i>=all.length+mapped.length;
       const mapping=i>=all.length;
-      const compile=f.text?compileStatistics:f.scan?compileScan:f.combine?compileCombine:reader?(f.digits?compileDigitMap:compileByteBlock):
+      const compile=f.fused?(f.text?compileFusedStatistics:compileFusedScan):f.text?compileStatistics:f.scan?compileScan:f.combine?compileCombine:reader?(f.digits?compileDigitMap:compileByteBlock):
         full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
       const s=f.source,w=f.text?moduleText.lower(s):reader?moduleInput.lower(s):mapping?sixteen.lower(s):lower(s);
       const model=f.text?moduleText.prepare(s,w,encode(f.input)):reader?moduleInput.prepare(s,w,encode(f.input)):mapping?sixteen.prepare(s,w):prepare(s,w);
       const compiled=compile(s,w,target),{object,argument,foldObject}=compiled,code=objectText(object);
       if(f.text){
         checkTemplate(f,compiled);
-        assemble('widehost',textProbe(f.invalidFrame??Buffer.from(encode(f.input)),f.batch,compiled));
+        assemble('widehost',textProbe(f.invalidFrame??Buffer.from(encode(f.input)),f.batch,compiled,f.fused));
       }else if(reader){
         const caller=f.scan?scanProbe:f.combine?combineProbe:f.digits?digitProbe:blockProbe;
-        assemble('widehost',caller(f.invalidFrame??Buffer.from(encode(f.input)),f.batch));
+        assemble('widehost',caller(f.invalidFrame??Buffer.from(encode(f.input)),f.batch,f.fused));
       }else if(full){
         checkArgument(f,argument);
         if(f.invalid)argument.writeUInt32LE(f.invalid);
@@ -214,6 +226,8 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       }
     }
     const records=cases=>cases.reduce((n,f)=>n+f.batch.length,0);
+    console.log(fused.length,'Win64 fused fixtures,',records(fused.filter(f=>!f.invalidFrame)),'records,',
+      records(fused.filter(f=>f.invalidFrame)),'malformed frame refusals');
     console.log(texts.length,'Win64 Text1 fixtures,',records(texts),'records,',records(invalidTexts),'malformed frame refusals');
     console.log(scans.length,'Win64 scan inputs,',records(scans),'records,',
       records(invalidScans),'malformed frame refusals');
@@ -578,6 +592,7 @@ test('Win64 scan binds block stride, state seed, tail, callbacks, length and pro
     assert.throws(()=>compileScan(bad,w,target));
     const changed=moduleInput.lower(bad);
     assert.throws(()=>compileScan(bad,changed,target));
+    assert.throws(()=>compileFusedScan(bad,changed,target));
   }
 });
 
@@ -642,4 +657,40 @@ test('Win64 Text1 refuses changed graphs, mismatched wire and unsupported argume
     assert.throws(()=>compileStatistics(s,moduleText.lower(s),target));
   }
   assert.throws(()=>encode(Buffer.alloc(257)));
+});
+
+test('fused block eligibility binds normalization, width and all publication cuts',()=>{
+  const {run}=require('../../runelle/pure');
+  for(const f of fused){
+    const {source:s,input}=f,ir=f.text?moduleText:moduleInput,w=ir.lower(s);
+    const c=(f.text?compileFusedStatistics:compileFusedScan)(s,w,target);
+    objectText(c.object);
+    if(f.text){
+      const old=compileStatistics(s,w,target);
+      assert.deepEqual(c.foldObject,old.foldObject);
+      assert.deepEqual(c.template,old.template);
+    }
+    if(f.invalidFrame)continue;
+    const model=ir.prepare(s,w,encode(input));
+    const [main,units]=JSON.parse(s);
+    assert.equal(run(main,input,units),model(10000).value);
+    for(const fuel of f.batch)if(fuel<=10000n){
+      const b=Number(fuel);
+      if(f.text)checkText(f,textRecord(f,b),b,model);
+      else checkScan(f,scanRecord(f,b),b,model);
+    }
+  }
+  const s=scans[0].source,w=moduleInput.lower(s);
+  assert.throws(()=>compileFusedScan(s,w,'linux-x64'));
+  for(const bad of [s.replace('c,48,58','c,48,65'),s.replace('c,48,58','c,48,48'),
+    s.replace('sub(s.code,48)','sub(s.code,47)'),s.replace('add(total,v)','div(total,v)'),
+    s.replace('add(total,v)','add(total,2147483647)')]){
+    assert.notEqual(bad,s);
+    assert.throws(()=>compileFusedScan(bad,w,target));
+    const changed=moduleInput.lower(bad);
+    assert.throws(()=>compileFusedScan(bad,changed,target));
+  }
+  const {controls}=require('./form-text-cases');
+  for(const [source] of controls.slice(0,7))
+    assert.throws(()=>compileFusedStatistics(source,moduleText.lower(source),target));
 });
