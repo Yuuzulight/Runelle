@@ -1953,10 +1953,58 @@ Per build the gate also requires 70 empty rejections and 41 invalid
 lowerings. The 50 hosted controls include the actual formal packing
 expressions and both lookup misses. Missing and swapped events give
 65 additional data-only trace rejections. The earlier 30 hosted shift
-observations remain separate. The next dependency is lines 312–313,
-which push the resolved descriptor and remaining arity, followed by
-the live signature read at 97+sp() in line 317. General state access
+observations remain separate. PUSHES below covers lines 312–313,
+which push the resolved descriptor and remaining arity. General state access
 and compiler self-compilation remain outside this test.
+
+### Native descriptor and arity pushes
+
+PUSHES extends the previous probe through lines 312–313 and includes
+the actual push() at lines 73–77. Its private SIG2 snapshot retains
+the SIG1 offsets and size. Bytes 28 and 29 hold the declared result
+tags of f and g, respectively. Both must be in 0..types and the
+last two bytes must be zero. The adapter combines each tag with the
+fixed opaque PC 11 or 22 in the low 24 bits. The hosted controls use
+the result packing expression at line 463. The resulting positive
+Int32 descriptor is data throughout this probe.
+
+Stack entries have positional meaning. Starting with depth s in
+cell 7, lookup replaces the name at 99+s with the six-bit formal
+fields. The probe stages the descriptor from 13 in cell 8 and calls
+push(). It then stages the remaining arity from 83 and calls push()
+even for zero arguments. Each push checks depth below 128, computes
+100+depth before reading cell 8, stores the staged value there and
+only then rereads and increments depth. The final two cells are
+100+s and 101+s. No lower stack value is accessible.
+
+A depth of zero has no name and fails admission. No pop occurs in
+this closure. A lookup miss aborts before either push. Depth 126
+fits exactly. At 127 only the first push fits and at 128 neither
+fits. The private adapter checks the abort phase and full depth for
+capacity failures. Source failures and invalid snapshots return 2
+with empty output. Adapter invariant failures after admission return
+99. Neither a staged value nor a partial trace escapes on failure.
+
+Each invocation owns 512 zeroed bytes. Input and the excess-byte
+check precede scratch at offsets 40–79. The current depth, staging
+cell and two new slots occupy fixed words at 64–79. Logical stack
+indices are checked against the site and phase and never used as
+addresses. A trace of up to 49 pairs fits 52 slots at 96–511. The
+1,107-byte probe retains the two guarded call bound (main to push
+to sp or bad), the sentinel and the restored RSP and depth checks.
+There is no tick in these statements. GNU assembly, pinned object
+and linked text, segment permissions, disassembly and the three
+allowed syscall locations are checked before the fixed fixtures run.
+
+Each fresh build checks 96 native traces including replay, 76 empty
+refusals and 56 malformed lowerings. The 54 hosted controls check
+packing, final slots and depth or abort. Deleting or swapping events
+gives 95 rejected traces kept as data. SIG1 remains independently
+pinned. The next dependency is the argument loop at lines 314–318.
+It checks for a premature closing parenthesis, evaluates expr() and
+uses the restored stack at 97+sp() to compare the next six-bit tag
+with cell 60. This probe stops before that loop and never calls a
+resolved descriptor. It does not establish self-compilation.
 
 ### Native bootstrap depth boundary
 
@@ -2089,7 +2137,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-six raw and linked programs and
+oracles. The two runs must agree on all forty-eight raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

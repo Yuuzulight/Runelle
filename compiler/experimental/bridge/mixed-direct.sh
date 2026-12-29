@@ -241,10 +241,26 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 35efbde15ddff27897f5fd32a8aa9c9a0042f36704bb611a1642e56a3c499906 ../../signature-direct.S
+check 55527df20dd5c5cf83d923dcc2dd5473d663cdf9f4495545d86e52426beb8d53 ../../signature-direct.S
 as --64 -o direct.o ../../signature-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check e6f4c0985bcb1ca969b8e80dad600e659b9c70b5796995ec6ed55a746e028e9c direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text
+
+cd ../pushes
+for stage in stage2 stage3; do
+    check 230659e9f0a0e9b76129fad2a26b88f739faa11cfa22330fb4b5d903ece83aa3 "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check b77948c7071b1490aa486c15319bc3ecf75c8acdba85297210b88bb21388f2c7 "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+check 55527df20dd5c5cf83d923dcc2dd5473d663cdf9f4495545d86e52426beb8d53 ../../signature-direct.S
+as --64 --defsym PUSHES=1 -o direct.o ../../signature-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check cb150ba44045dabfe45336eec34929ef17ff3509d32173588049a901391e43f8 direct.object
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text

@@ -476,3 +476,15 @@ cmp signature/special.stage2 signature/special.stage3
 cmp signature/body.stage2 signature/body.stage3
 cp signature/special.stage3 signature/special.bin
 package signature/special b3262dc71f59d1f4db5b9488e2a07148201efa21cd2dfbb17b5cc80d2850de9c
+
+check f95277cf3138cb0cdc153aa635e233e2633eb9cabf810609190559918b53e00b ../pushes.runelle
+check 361667670f43e8335081fabc1b54c96c994f8b5096a64d5650ae8d0b8ae117a3 ../pushes-lower.runelle
+mkdir pushes
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../pushes.runelle > "pushes/body.$stage"
+    timeout 5 "./$stage" < ../pushes-lower.runelle > "pushes/special.$stage"
+done
+cmp pushes/special.stage2 pushes/special.stage3
+cmp pushes/body.stage2 pushes/body.stage3
+cp pushes/special.stage3 pushes/special.bin
+package pushes/special a21134b95b34e1632e6206be7e47de099053132bfd490727e312e7190a752a25

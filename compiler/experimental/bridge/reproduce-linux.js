@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -94,6 +94,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const math = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'math');
   const shift = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'shift');
   const signature = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'signature');
+  const pushes = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'pushes');
   const wide = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'wide');
   assert.deepEqual(wide.pass,math.pass);
   const depthReplay = require('./depth-check').prepare(compilerBytes);
@@ -144,6 +145,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'math.runelle'),math.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'shift.runelle'),shift.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'signature.runelle'),signature.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'pushes.runelle'),pushes.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'wide.runelle'),wide.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'bind-lower.runelle'),bind.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'value-lower.runelle'),value.lower,{flag:'wx'});
@@ -159,6 +161,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'math-lower.runelle'),math.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'shift-lower.runelle'),shift.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'signature-lower.runelle'),signature.lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'pushes-lower.runelle'),pushes.lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -187,6 +190,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const mathDir = join(outDir,'math');
       const shiftDir = join(outDir,'shift');
       const signatureDir = join(outDir,'signature');
+      const pushesDir = join(outDir,'pushes');
       const wideDir = join(outDir,'wide');
       stackCheck.linked(bindDir,bind.pass,'bind');
       stackCheck.linked(valueDir,value.pass,'value');
@@ -202,6 +206,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       stackCheck.linked(mathDir,math.pass,'math');
       stackCheck.linked(shiftDir,shift.pass,'shift');
       stackCheck.linked(signatureDir,signature.pass,'signature');
+      stackCheck.linked(pushesDir,pushes.pass,'pushes');
       for (const stage of ['stage2','stage3']) {
         assert.deepEqual(read('special.'+stage),special.pass);
         assert.deepEqual(read('bind/special.'+stage),bind.pass);
@@ -218,6 +223,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('math/special.'+stage),math.pass);
         assert.deepEqual(read('shift/special.'+stage),shift.pass);
         assert.deepEqual(read('signature/special.'+stage),signature.pass);
+        assert.deepEqual(read('pushes/special.'+stage),pushes.pass);
         assert.deepEqual(read('wide/special.'+stage),wide.pass);
         assert.deepEqual(read('bind/body.'+stage),bind.bytes);
         assert.deepEqual(read('value/body.'+stage),value.bytes);
@@ -233,6 +239,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('math/body.'+stage),math.bytes);
         assert.deepEqual(read('shift/body.'+stage),shift.bytes);
         assert.deepEqual(read('signature/body.'+stage),signature.bytes);
+        assert.deepEqual(read('pushes/body.'+stage),pushes.bytes);
         assert.deepEqual(read('wide/body.'+stage),wide.bytes);
         assert.deepEqual(read('mixed.'+stage),mixed.bytes);
       }
@@ -242,6 +249,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       });
       require('./mixed-special').verify(outDir,special,mixed);
       require('./bind-check').verify(signatureDir,signature,'signature');
+      require('./bind-check').verify(pushesDir,pushes,'pushes');
       require('./bind-check').verify(bindDir,bind);
       require('./bind-check').verify(valueDir,value,true);
       require('./bind-check').verify(paramDir,param,'param');
