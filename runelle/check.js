@@ -136,8 +136,11 @@ function check(source) {
   }
   function statement(parallel = false) {
     const at = here();
-    if (peek() === 'drop') {
-      take('drop');
+    // Only a parsed art or bind opts the job into themed spellings. At
+    // statement position release follows the exact existing ownership path.
+    // In identifier positions (including the binding itself) it stays a name.
+    if (peek() === 'drop' || (themed && peek() === 'release')) {
+      pos++;
       const binding = peek();
       const id = use();
       values.get(binding).drop = at;
