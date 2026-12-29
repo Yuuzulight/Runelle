@@ -45,12 +45,13 @@ the static count. Existing source, module and expression depth limits apply.
   ConstantOverflow and ConstantDivision identify the faulting declaration.
 - Scalar proof search, replay and the shared scalar emitter (`emitPure`)
   reject otherwise valid standalone constant programs with
-  `UnsupportedConstants`. Module sources and importing entries retain
+  `UnsupportedConstants` in the default APIs. Module sources and importing entries retain
   `UnsupportedModules`.
 - The separate job entry points `emitRust` and `compileWasm` reject the
   pure `program` grammar with `Syntax` before compilation. Runtime constants
   carry no proof guarantee.
 
 The focused fixtures are in constants.test.js. Open work includes exporting
-constants, aggregate values, bounded user-function evaluation, proof rules
-and verified lowering.
+constants, aggregate values, bounded user-function evaluation and proof rules.
+The separate experimental API-only compiled literal profile is documented in
+[COMPILED_CONSTANTS_EXPERIMENT.md](COMPILED_CONSTANTS_EXPERIMENT.md).

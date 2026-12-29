@@ -1,10 +1,9 @@
 'use strict';
 
-const { parseScalar } = require('../runelle/pure');
+const { parseScalar, parseScalarConstants } = require('../runelle/pure');
 
 // All names are numeric slots. Bool is represented internally by 0 or 1.
-function emitPure(source) {
-  const { functions, root } = parseScalar(source);
+function emitProgram({ functions, root }) {
   function emit(n) {
     function value() {
       if (n.kind === 'const') return n.value + 'i32';
@@ -40,4 +39,6 @@ function emitPure(source) {
     '#[cfg(not(target_arch="wasm32"))] fn main(){ println!("{}",execute()); }');
   return lines.join('\n');
 }
-module.exports = { emitPure };
+function emitPure(source) { return emitProgram(parseScalar(source)); }
+function emitPureConstants(source) { return emitProgram(parseScalarConstants(source)); }
+module.exports = { emitPure, emitPureConstants };
