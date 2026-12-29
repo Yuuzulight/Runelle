@@ -1,5 +1,5 @@
 'use strict';
-const {prepare,selectors}=require('./form-ir');
+const {prepare,selectors,grants}=require('./form-ir');
 const {parse}=require('../../runelle/pure');
 const {types}=require('node:util');
 const typed=Object.getPrototypeOf(Uint8Array.prototype);
@@ -55,8 +55,19 @@ function validate(source,plan) {
   }
   const routines=[];
   for (const declaration of p.functions.values()) {
-    if (!declaration.generic) routines.push(declaration);
-    else for (const instance of declaration.instances.values()) routines.push(instance);
+    if (declaration.generic) {
+      if (!declaration.trait) routines.push(...declaration.instances.values());
+      continue;
+    }
+    routines.push(declaration);
+    if (p.hasTraits) {
+      for (const template of p.functions.values()) {
+        if (!template.trait) continue;
+        for (const instance of template.instances.values()) {
+          if (instance.body.args[0].fn===declaration) routines.push(instance);
+        }
+      }
+    }
   }
   for (const f of routines) {
     const slots=[];
@@ -109,5 +120,6 @@ function result(bytes,type,fuel) {
 module.exports={
   layout:(source,wire)=>build(source,wire,prepare),
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
+  grantLayout:(source,wire)=>build(source,wire,grants.prepare),
   validate,decode,result
 };

@@ -1,5 +1,5 @@
 'use strict';
-const {layout,selectorLayout}=require('./form-layout');
+const {layout,selectorLayout,grantLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind every use of a 16-byte slot.
 // Only the private fixture harness links these objects.
@@ -110,5 +110,6 @@ function elf(text) {
 }
 module.exports={
   compile:(source,wire,target)=>encode(source,wire,target,layout),
+  compileGrant:(source,wire,target)=>encode(source,wire,target,grantLayout),
   compileSelector:(source,wire,target)=>encode(source,wire,target,selectorLayout)
 };

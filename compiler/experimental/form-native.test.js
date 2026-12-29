@@ -131,7 +131,27 @@ test('fixed Choose1 selectors through private Slots1 calls',()=>{
   const big=choose.replace('stability:Int','stability:Int,a:Int,b:Int,c:Int')
     .replace('120, 80','120, 80,1,2,3').replace('250, 60','250, 60,1,2,3');
   assert.throws(()=>compileSelector(big,selectors.lower(big),'linux-x64'),/Invalid form layout/);
-  qualify(cases.map(([source])=>source),deep,selectors,compileSelector,'UnsupportedGenerics',choose);
+  qualify(cases.map(([source])=>source),deep,selectors,compileSelector,'UnsupportedGenerics',{source:choose,spent:12});
+});
+
+test('fixed Grant1 selectors through private Slots1 calls',()=>{
+  const {strongest,cases,deep}=require('./form-grant-cases');
+  const {grants}=require('./form-ir');
+  const {compileGrant,compileSelector}=require('./form-native');
+  const wire=grants.lower(strongest);
+  assert.equal(require('node:crypto').createHash('sha256').update(strongest).digest('hex'),
+    '7700a736a8e436d5f2c273408e2e68f9fd1bfa81e01eddadb6da9aaf956191fa');
+  assert.throws(()=>compileSelector(strongest,wire,'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileGrant(strongest,wire,'win32-x64'),/Unsupported target/);
+  const wrong=JSON.parse(wire);
+  wrong[4][0][3]=0;
+  assert.throws(()=>compileGrant(strongest,JSON.stringify(wrong),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileGrant(strongest.replace('120, 80','120, 81'),wire,'linux-x64'),/Invalid form IR/);
+  const big=strongest.replace('stability:Int','stability:Int,a:Int,b:Int,c:Int')
+    .replace('120, 80','120, 80,1,2,3').replace('250, 60','250, 60,1,2,3');
+  assert.throws(()=>compileGrant(big,grants.lower(big),'linux-x64'),/Invalid form layout/);
+  qualify(cases.map(([source])=>source),deep,grants,compileGrant,'UnsupportedTraits',
+    {source:strongest,spent:18});
 });
 
 function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact) {
@@ -197,9 +217,9 @@ int main(void) {
         const fuel=i===130?10000:i===129?9999:i;
         const record=result(out.subarray(i*16,i*16+16),type,fuel);
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
-        if (source===exact && fuel===10000) {
-          assert.deepEqual(record,{value:250,spent:12});
-          console.log({chooseCatalyst:record});
+        if (source===exact?.source && fuel===10000) {
+          assert.deepEqual(record,{value:250,spent:exact.spent});
+          console.log({profile:JSON.parse(wire)[0],catalyst:record});
         }
         const key=record.fault||'success';
         counts[key]=(counts[key]||0)+1;

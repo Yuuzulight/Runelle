@@ -2,6 +2,7 @@
 
 // Closed, opt-in model. The wire is a primitive canonical JSON string so
 // verification never walks caller-owned arrays, aliases, getters or proxies.
+const grantProfile=require('./form-grants');
 const {parse}=require('../../runelle/pure');
 const {Fault}=require('../../runelle/check');
 const scalar=t=>t==='Int'||t==='Bool';
@@ -13,7 +14,8 @@ const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 // [version, [[nominal name, [[field name, scalar type], ...]], ...],
 //  [[parameter types, return type, expression], ...]] with entry last.
 // Expressions are [opcode, type, immediate, ordered children].
-function verifyProgram(wire,selectors) {
+function verifyProgram(wire,version) {
+  const selectors=version!=='Forms1';
   check(typeof wire==='string' && wire.length<=65536);
   let nesting=0;
   for (const c of wire) {
@@ -24,7 +26,7 @@ function verifyProgram(wire,selectors) {
   }
   let ir;
   try { ir=JSON.parse(wire); } catch { check(false); }
-  check(tuple(ir,selectors?4:3) && ir[0]===(selectors?'Choose1':'Forms1') && JSON.stringify(ir)===wire);
+  check(tuple(ir,version==='Grant1'?5:selectors?4:3) && ir[0]===version && JSON.stringify(ir)===wire);
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
   const forms=new Map();
@@ -91,7 +93,8 @@ function verifyProgram(wire,selectors) {
     }
     heights.push(visit(body,result,1));
   }
-  if (selectors) verifyInstances(ir[3],functions,called);
+  if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
+  else if (selectors) verifyInstances(ir[3],functions,called);
   return functions;
 }
 
@@ -120,19 +123,7 @@ function verifyInstances(entries,functions,called) {
   }
 }
 
-function lowerProgram(source,selectors) {
-  const p=parse(source);
-  if (p.hasTraits) throw new Fault('UnsupportedTraits');
-  if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
-  if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
-    throw new Fault('UnsupportedFormProfile');
-  const forms=Array.from(p.data,([name,def])=>{
-    if (def.kind!=='struct') throw new Fault('UnsupportedFormProfile');
-    return [name,Array.from(def.members,([field,m])=>{
-      if (!scalar(m.type)) throw new Fault('UnsupportedFormProfile');
-      return [field,m.type];
-    })];
-  });
+function ordinary(p) {
   // Preserve source declaration order. Each template owns its own cache,
   // including calls in unused functions and in unchosen branches.
   const ids=new Map(),instances=[];
@@ -144,6 +135,24 @@ function lowerProgram(source,selectors) {
       ids.set(instance,ids.size);
     }
   }
+  return {ids,instances};
+}
+
+function lowerProgram(source,version) {
+  const selectors=version!=='Forms1';
+  const p=parse(source);
+  if (p.hasTraits && version!=='Grant1') throw new Fault('UnsupportedTraits');
+  if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
+  if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
+    throw new Fault('UnsupportedFormProfile');
+  const forms=Array.from(p.data,([name,def])=>{
+    if (def.kind!=='struct') throw new Fault('UnsupportedFormProfile');
+    return [name,Array.from(def.members,([field,m])=>{
+      if (!scalar(m.type)) throw new Fault('UnsupportedFormProfile');
+      return [field,m.type];
+    })];
+  });
+  const {ids,instances,grants}=version==='Grant1'?grantProfile.schedule(p):ordinary(p);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
     if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
@@ -152,16 +161,19 @@ function lowerProgram(source,selectors) {
   }
   const functions=[...ids.keys(),{types:[],body:p.root}]
     .map(f=>[f.types,f.body.type,tree(f.body)]);
-  const wire=JSON.stringify(selectors?['Choose1',forms,functions,instances]:['Forms1',forms,functions]);
-  verifyProgram(wire,selectors);
+  const ir=[version,forms,functions];
+  if (selectors) ir.push(instances);
+  if (grants) ir.push(grants);
+  const wire=JSON.stringify(ir);
+  verifyProgram(wire,version);
   return wire;
 }
 
 // Shape verification cannot distinguish two well-typed, different programs.
 // Bind to the checked source before interpreting any supplied wire.
-function prepareProgram(source,wire,selectors) {
-  const functions=verifyProgram(wire,selectors);
-  check(wire===lowerProgram(source,selectors));
+function prepareProgram(source,wire,version) {
+  const functions=verifyProgram(wire,version);
+  check(wire===lowerProgram(source,version));
   return function run(fuel=10000) {
     check(index(fuel,10001));
     let spent=0;
@@ -200,11 +212,11 @@ function prepareProgram(source,wire,selectors) {
     }
   };
 }
-function profile(selectors) {
+function profile(version) {
   return Object.freeze({
-    lower:source=>lowerProgram(source,selectors),
-    verify:wire=>verifyProgram(wire,selectors),
-    prepare:(source,wire)=>prepareProgram(source,wire,selectors)
+    lower:source=>lowerProgram(source,version),
+    verify:wire=>verifyProgram(wire,version),
+    prepare:(source,wire)=>prepareProgram(source,wire,version)
   });
 }
-module.exports={...profile(false),selectors:profile(true)};
+module.exports={...profile('Forms1'),selectors:profile('Choose1'),grants:profile('Grant1')};
