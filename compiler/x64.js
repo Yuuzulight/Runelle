@@ -86,6 +86,20 @@ function encode(ir, sysv) {
         // Stack top to bottom: index, accumulator, count. First two are
         // already in the callee argument layout.
         emit('817c240810270000'); branch('0f87','Limit');
+        // Inline a pure two-parameter sum. The three charges precede
+        // the only possible arithmetic fault. No calls clobber registers.
+        const [step,,,terms] = ir[k][2];
+        if (sysv && step === 'add' && terms.every(t => t[0] === 'param')) {
+          emit('585a31c9'); // eax = seed, edx = count, ecx = index
+          mark(alt); emit('39d1'); branch('0f84',end);
+          emit('4183eb03'); branch('0f88','Limit');
+          const indexUses = terms[0][2]+terms[1][2];
+          if (indexUses === 2) emit('89c8'); // mov eax,ecx for i+i
+          emit(indexUses === 0 ? '01c0' : '01c8'); // x+x or eax+i
+          branch('0f80','Overflow');
+          emit('ffc1'); branch('e9',alt);
+          mark(end); return;
+        }
         emit('6a00'); mark(alt);
         emit('8b04243b442410'); branch('0f84',end);
         branch('e8',k); emit('89442408ff0424'); branch('e9',alt);
