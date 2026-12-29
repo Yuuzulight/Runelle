@@ -105,7 +105,8 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   }
   assert.deepEqual(raw(Buffer.alloc(0)),{status:-1,bytes:Buffer.alloc(0)});
 
-  const compare = require('./reader-state')(parser,root,probe);
+  const state = require('./reader-state')(parser,root,probe);
+  const compare = require('./compiler-snapshot')(state);
   let observations = 0, fixtures = 0;
   function check(input,count,status,bytes) {
     const expected = {status,bytes:Buffer.from(bytes)};

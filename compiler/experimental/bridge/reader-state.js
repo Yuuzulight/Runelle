@@ -238,6 +238,6 @@ module.exports = function stateChecks(parser,root,probe) {
       const hosted = isScan ? scanner : packers.get(n);
       assert.deepEqual(hosted(input),{status:expected,bytes:Buffer.from(bytes)});
     }
-    return bytes.length/5;
+    return {bytes:Buffer.from(bytes),end};
   };
 };

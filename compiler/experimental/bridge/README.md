@@ -607,14 +607,92 @@ against source order in the model only, including six short fault cases
 and four full-limit cases. A terminated hosted program cannot expose
 those final cells. Simulated I/O failure never uses an OS handle.
 
-The next dependency is an independently verified immutable snapshot
-boundary with profile-specific length, cursor, terminal errors and fresh
-private slots. It must distinguish parser transport from counted bytes
-and the packager's trailing check from a required byte. The current
-scalar wrapper accepts no input and provides no service table. No native
-reader, public service, new fuel schedule or alternate input ABI is used.
-The public scalar parser and both hosted version 4 parsers still reject
-all five services.
+### Compiler snapshot v1
+
+`compiler-snapshot.js` is a private test model for the reader profiles
+at commit `8a32fc3520819375c0789413e41aabe1945201fb`. Only fixed synthetic
+buffers enter this check. It has no connection to the 256-byte PCM ABI.
+No source bytes are interpreted as instructions or compiled by this model.
+
+| Offset | Width | Required value |
+|---|---:|---|
+| 0 | 4 | ASCII RNSB |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Parser 1 or packager 2, as selected by the harness |
+| 6 | 1 | Terminal EOF 0 or simulated read failure 3 |
+| 7 | 1 | Zero |
+| 8 | 2 | Exact unsigned little-endian byte count N |
+| 10 | 2 | Zero |
+| 12 | N | Original bytes, including any parser mode byte |
+| 12 + N | remainder | All zero through the end of the fixed frame |
+
+The parser frame is exactly 8208 bytes. With no mode N may reach 8193.
+If the first byte is 1, 2 or 3, N may reach 8194. One byte beyond the
+8192-byte source limit must remain observable. The packager frame is
+exactly 288 bytes and N may reach 265. Its byte 265 is available only
+to a trailing read after 264 required bytes. A required byte at that
+position fails the helper's count guard first. Inputs beyond the capture
+bounds fail at construction. Nothing is truncated or padded into the
+logical input. No strings, byte arrays with coercible values or decoded
+text are accepted. Zero and 255 are data. EOF is the signed result −1.
+
+The host makes a fresh zero-filled frame and copies only the selected
+Buffer bytes. The validator requires exact backing extent and offset
+zero for the wire, with storage distinct from the source. Shared,
+resizable and detached buffers are rejected. It copies into a fresh
+private byte array before decoding. It checks header bytes, independently
+recomputes the length bound, compares N, payload and terminal kind to
+the known fixture and verifies every padding byte. Matching the source
+matters because padding alone cannot distinguish trailing zeros from
+a longer input. This is a consistency check for trusted fixtures, with
+no authentication claim. Neither the wire nor the original buffer can
+change an opened reader. No mutable view of its private data escapes.
+
+Each open resets the cursor and attempts. Only a read at N sees the
+terminal condition. The model checks up to 8195 parser attempts or
+265 packager attempts, including repeated EOF or the trailing check.
+These are harness bounds. There is no new runtime fuel rule. The snapshot
+observer independently constructs the five-byte diagnostic records and
+final status, cursor, attempts, count, mode and lookahead. They must
+match the reader-state model. Returning steps for ordinary EOF fixtures
+also match pinned hosted helpers. Faults at simulated I/O boundaries and
+state after termination are compared between models only.
+
+The original 75091 observations, 27 framing fixtures and eight simulated
+failure cases still run. An additional 36 cases cover limit minus one,
+limit and limit plus one for both terminal kinds, all four parser mode
+choices and packager requests for 264 or 265 required bytes. Another
+70 controls reject malformed frames or storage. Tests also check all
+256 byte values in interleaved readers, source and wire mutation after
+open, repeated EOF and an empty invocation after a populated frame.
+
+### Proposed native snapshot probe (design only)
+
+A future Linux x64 test could link one fixed verified frame into a
+dedicated read-only, non-executable section for each trusted fixture.
+Use one profile-specific, no-argument SysV entry with a fixed RIP-relative
+reference to that section. Fix the packager demand in the test entry.
+No address, length, callback or service-table pointer comes from a caller
+or the frame. The host must verify the section against the original
+fixture before execution. The entry must check the profile, frame fields,
+bounds and padding before reading input. Compare the cursor to N before
+every payload access. Reserve fresh zeroed private slots for state and
+never write to the frame. No actual host I/O is required.
+
+For a compact test result, a SysV pair of unsigned 64-bit words could
+return status and signed lookahead bits in the low and high halves of
+RAX, with count, cursor, attempts and mode in successive 16-bit fields
+of RDX from low to high. Status 0, 2 or 3 describes the reader outcome.
+Malformed frames stay outside execution. Independent assembly, branch
+and access validation, exact ELF sections and relocations, linked bytes,
+segment permissions, register preservation and stack balance all need
+proof before any such probe runs. No native reader was added here.
+
+The current scalar wrapper accepts no input and provides no service
+table. The public scalar parser and both hosted version 4 parsers still
+reject all five services. Actual compilation also requires checked
+scanner and emitter cells beyond the reader subset, bounded output
+buffering and the compiler-only write and abort paths.
 
 ## Native compiler checks
 
