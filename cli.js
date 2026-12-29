@@ -352,6 +352,22 @@ async function runCommand(positional, format) {
     return console.log(`OK ${summary.format} sections=${summary.sections} symbols=${summary.symbols}`);
   }
 
+  if (process.platform === 'linux' && (mode === 'build' || mode === 'native')) {
+    if (!file || (mode === 'build' ? extra.length !== 1 || !extra[0] : extra.length !== 0))
+      throw new Error('Usage: build FILE NEW_OUTPUT or native FILE');
+    const app = require('./tools/linux/app');
+    const source = read(file, 32768);
+    if (mode === 'build') {
+      app.build(source, extra[0]);
+      if (format === 'json')
+        return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: extra[0] });
+      return;
+    }
+    const value = app.native(source);
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
+    return console.log(value);
+  }
   if (mode === 'build' || (mode === 'native' && process.platform === 'darwin')) {
     if (!file || (mode === 'build' ? extra.length !== 1 || !extra[0] : extra.length !== 0))
       throw new Error('Usage: build FILE NEW_OUTPUT or native FILE');
