@@ -44,7 +44,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const expectsInputPath = positional.length === 3 &&
-      positional[0] === 'run-modules' && positional[2] === '--input';
+      (positional[0] === 'run-modules' || positional[0] === 'experimental-win64-statistics') &&
+      positional[2] === '--input';
     if (!expectsInputPath && (arg === '--format' || arg.startsWith('--format='))) {
       if (formatSeen) throw new Error('InvalidFormat: duplicate --format option');
       formatSeen = true;
@@ -401,6 +402,23 @@ async function runCommand(positional, format) {
       return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
     return console.log(value);
   }
+  if (mode === 'experimental-win64-statistics') {
+    if (extra.length !== 4 || extra[0] !== '--input' ||
+        [file, ...extra.slice(1)].some(p => !p || p.startsWith('-')))
+      throw new Error('Usage: experimental-win64-statistics ENTRY --input INPUT ASCII BOUNDS');
+    if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('UnsupportedTarget');
+    let backend;
+    try { backend = require.resolve('./compiler/experimental/statistics-cli'); }
+    catch { throw new Error('UnsupportedProfile'); }
+    const { runStatistics } = require(backend);
+    const sources = [file, extra[2], extra[3]].map(p => read(p, 32768));
+    const input = read(extra[1], require('./runelle/pure').MAX_BYTES, true);
+    const result = runStatistics(sources, input);
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result });
+    return console.log(result);
+  }
+
   if (mode === 'run-modules' || mode === 'check-modules') {
     const { MAX_MODULES } = require('./runelle/modules');
     let inputPath;

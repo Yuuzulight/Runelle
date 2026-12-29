@@ -33,7 +33,11 @@ function textProbe(argument,batch,text,fused=false){
   if(!Buffer.isBuffer(argument)||argument.length!==264||text.template.length!==65)throw Error('Invalid text caller');
   return emitProbe(batch,argument,false,false,true,text,fused);
 }
-function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=null,fused=false){
+// The CLI uses one fixed caller. No input bytes enter the assembler.
+function statisticsCaller(template){
+  return emitProbe([10000n],Buffer.alloc(264),false,false,true,{template},true,true);
+}
+function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=null,fused=false,stdin=false){
   const frame=argument?.length===264;
   const stride=text?240:scan?144:digits?168:argument?88:24;
   const setup=[],verify=[],save=[];
@@ -53,10 +57,11 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=nu
     }
     for(let i=0;i<argument.length;i+=8){
       const v=imm(argument.readBigUInt64LE(i)),slot='QWORD PTR [rsp+'+(64+i)+']';
-      setup.push('mov r10,'+v,'mov '+slot+',r10');
+      const load=stdin?'mov r10,QWORD PTR [framebytes+'+i+']':'mov r10,'+v;
+      setup.push(load,'mov '+slot+',r10');
       if(scan&&i<136)setup.push('mov QWORD PTR [rsp+'+(dest+i)+'],-1');
       if(!scan&&i<80)setup.push('mov r10,'+imm(canary(i)),'mov QWORD PTR [rsp+'+(dest+i)+'],r10');
-      verify.push('mov r10,'+v,'cmp '+slot+',r10','jne failed');
+      verify.push(load,'cmp '+slot+',r10','jne failed');
     }
     setup.push('lea rdx,[rsp+64]','lea r8,[rsp+'+dest+']');
     for(let i=0;i<(scan?128:80);i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(dest+i)+']',
@@ -78,14 +83,20 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=nu
     'mov rcx,QWORD PTR [r11+r10*8]','call formfold',
     'cmp rsp,QWORD PTR [savedStack]','jne failed','end_pair:']:[];
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
+    ...(stdin?['EXTERN ReadFile:PROC']:[]),
     ...(combine||text?['EXTERN formfold:PROC']:[]),
     'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC',
     '.const','ALIGN 16'];
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
   if(text)a.push('formatbytes LABEL BYTE',...Array.from(text.template,x=>'BYTE '+x),'ALIGN 8');
   a.push('budgets LABEL QWORD',...inputs.map(n=>'QWORD '+imm(n)),'.data',
+    ...(stdin?['framebytes BYTE 264 DUP(0)']:[]),
     'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*stride+' DUP(0)',
-    '.code','start PROC','and rsp,-16',text?'sub rsp,280h':scan?'sub rsp,200h':digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
+    '.code','start PROC','and rsp,-16',text?'sub rsp,280h':scan?'sub rsp,200h':digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h');
+  if(stdin)a.push('mov ecx,-10','call GetStdHandle','mov rcx,rax','lea rdx,framebytes',
+    'mov r8d,264','lea r9,[rsp+48]','mov QWORD PTR [rsp+32],0','call ReadFile',
+    'test eax,eax','je failed','cmp DWORD PTR [rsp+48],264','jne failed');
+  a.push('again:');
   for(const [i,r] of regs.entries())a.push('mov '+r+','+imm(canary(i)));
   for(let i=6;i<=15;i++)a.push('movdqu xmm'+i+',XMMWORD PTR [vec'+i+']');
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
@@ -154,4 +165,4 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=nu
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe,scanProbe,textProbe};
+module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe,scanProbe,textProbe,statisticsCaller};
