@@ -12,7 +12,7 @@ const {validate,linked,pcmInputs,pcmOracle,malformed} = require('../bytes-native
 assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
 const args=process.argv.slice(2).join(' ');
-assert(['','--confirm','--fuel','--fuel --confirm'].includes(args));
+assert(['','--confirm','--fuel','--fuel --confirm','--grouped'].includes(args));
 const compare=args.startsWith('--fuel');
 const rounds=args.endsWith('--confirm') ? 12 : 6;
 const cwd=fs.mkdtempSync('/tmp/runelle-pcm-');
@@ -76,8 +76,10 @@ try {
     fs.writeFileSync(join(cwd,name+'.o'),renamed);
     checked.push({name,code});
   }
-  stage('extract',compileExpression(source,compare),reference(source,compare));
+  const grouped=compare || args==='--grouped';
+  stage('extract',compileExpression(source,grouped),reference(source,grouped));
   const flags=['-std=c11','-O3','-Wall','-Werror','-c'];
+  if (args==='--grouped') flags.push('-DGROUPED_COMPARE');
   const others=[];
   if (compare) {
     flags.push('-DFUEL_COMPARE');

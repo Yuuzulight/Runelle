@@ -6,7 +6,7 @@ GCC 14.2 and binutils 2.44).
     node --test compiler/experimental/bytes-native-v1.test.js
 
 The closed execution set contains 14 extraction programs, the pinned #83
-PCM16 consumer and 64 programs for the reusable expression subset below.
+PCM16 consumer and 67 programs for the reusable expression subset below.
 The original fixture compiler accepts only internal fixture names. It lowers the corresponding source, validates the complete
 canonical Bytes IR and separately compares it with a hand-built expected
 tree for that name. Specializations such as the true conditional, division
@@ -110,7 +110,7 @@ Calls inline with left-to-right argument evaluation. Emission stops at
 one unit of the shared 10000 fuel budget. Successful results sign-extend EAX before the common return.
 Fault words bypass sign extension. The frame host and ABI remain unchanged.
 
-The expression harness runs only the 64 internal programs. A separate GNU as printer
+The expression harness runs only the 67 internal programs. A separate GNU as printer
 traverses the checked source AST for these tests, independently of the IR
 and byte encoder. Every program passes the same complete ELF and linked
 symbol checks as the pinned fixtures. Inputs exercise nested calls, changed
@@ -146,7 +146,7 @@ step body with the previous accumulator and zero-based index, sharing the
 same fuel and read counters. Three fixed slots hold count, accumulator and
 index. Nested loops allocate distinct slots subject to the same spill limit.
 
-The 31 repeat programs include exact fuel success and exhaustion, exhaustion
+The 34 repeat programs include exact fuel success and exhaustion, exhaustion
 after 3332 reads, count and seed faults, dynamic counts, nested loops, and
 competing arithmetic and bounds faults. The exact #83 source is also compiled
 with compileExpression. The test requires the same source and IR as the
@@ -172,3 +172,54 @@ The largest possible sum is 10000 plus 10001, safely within uint32. Six
 additional programs exercise exact and insufficient fuel on byte reads,
 overflow and comparisons. The original accounting remains available to
 the private benchmark and the pinned control is unchanged.
+
+### First-fault review for grouped visits
+
+The observable state here is the result or fault word, charged visits and
+completed payload reads. The validated frame is immutable. Neither private
+registers nor spill slots are observable. Protocol errors and missing input
+are settled before entry. This argument assumes the verified V1 subset,
+trusted host and private SysV convention. It makes no timing equivalence claim.
+
+Take a reachable control-flow entry with matching charged count u, read
+count and live values in the grouped and per-visit executions. Initially
+u is zero. Consider the next straight-line sequence with k pending visits.
+
+* A visit starts before its children. The only work allowed with unpaid
+  visits is copying constants, parameters or the always-valid length word,
+  bookkeeping for input, and private temporary storage. Each parameter
+  is initialized by the caller, each fixed slot is checked at emission,
+  and each call is inlined. There is no dynamic stack addressing, payload
+  access, arithmetic fault, branch decision, callback or observable write
+  within this unpaid work. An inline call can end inside the sequence
+  because it has no runtime return edge or other effect.
+* Byte settles after the index and before signed bounds and the payload
+  load. Binary operators settle after their right operand and before
+  comparison, overflow or division checks. Any nested child fault first
+  settles its own prefix, including the pending parent. No later child
+  has executed on that fault path. A read increments R8D only on success.
+* If settles before testing and at the end of each arm. Repeat settles
+  after count and seed, before count validation, and at the end of each
+  iteration before the back edge. Thus both branch targets, loop entry,
+  back edge and all joins have zero pending visits. An invalid count
+  returns Limit with actual visits. It does not take the exhaustion exit.
+  The zero-iteration path pays for both initial values. The root settles
+  before success. The separate pinned path still charges one visit at a time.
+* If u+k is at most 10000, all k visits succeed, including equality. The
+  same live values reach the same next operation with u+k charged. If
+  u+k exceeds 10000, the first insufficient visit is number 10001-u in
+  this group. Only private infallible work could have run beyond that point.
+  The grouped exit returns Limit with exactly 10000 visits and unchanged
+  reads before any competing fault. The emitter flushes at k=10001, so
+  u+k cannot exceed 20001. The short add uses positive immediates through
+  127 only. Larger increments use imm32. No sign extension or wrap changes
+  the unsigned comparison. A zero-size flush is an identity.
+
+This reestablishes the entry invariant or returns the same first observable
+fault. Induction on executed groups includes nested calls and all taken
+loop iterations. bytes-fuel-proof.test.js independently enumerates the
+100020001 nonempty (u,k) combinations against successive single charges.
+It checks the local arithmetic, not machine-code correctness. The separate
+native tests check the emitted code and include exact-budget competing
+faults. Any new operation with an observable effect must be reviewed
+against the unpaid-work list before this argument can be reused.

@@ -99,6 +99,8 @@ int main(void) {
         int k=(round+pos)%4;
 #ifdef FUEL_COMPARE
         int batches=k==3?512:128;
+#elif defined(GROUPED_COMPARE)
+        int batches=256;
 #else
         int batches=k==0?64:512;
 #endif
