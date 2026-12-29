@@ -7,6 +7,7 @@ const { run } = require('../runelle/pure');
 const { native } = require('./native');
 const { cases, invalid } = require('./scalar-cases');
 const spellCases = require('../examples/system/spell-scalar-cases');
+const weaveCases = require('../examples/system/weave-scalar-cases');
 
 // Only system tools on PATH. Use absolute Node and linker paths.
 process.env.PATH = process.env.SystemRoot + '\\System32';
@@ -55,6 +56,7 @@ function verifyCases(controls, label = '') {
 }
 verifyCases(cases);
 verifyCases(spellCases, 'Spell alias: ');
+verifyCases(weaveCases, 'Weave: ');
 for (const [file,status,output] of [
   ['sum.runelle',0,'10'], ['compiler/pick.runelle',0,'-4'],
   ['compiler/digit.runelle',0,'true'], ['example.runelle',1,'Syntax'],

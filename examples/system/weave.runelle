@@ -1,0 +1,5 @@
+system weaves
+art kindle(x:Int)->Int { return add(x,1) }
+art shape(x:Int)->Int { return mul(x,2) }
+weave combination(x:Int)->Int = kindle -> shape;
+return invoke combination(20)

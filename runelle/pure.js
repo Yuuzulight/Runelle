@@ -23,7 +23,8 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false, hasStrings = false, hasWards = false, inContract = false;
+  let hasInput = false, hasStrings = false, hasWards = false, hasWeaves = false, inContract = false;
+  let woven;
   let p = 0;
   const peek = () => tokens[p]?.word;
   const themed = peek() === (library ? 'domain' : 'system');
@@ -532,6 +533,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     // This opt-in experiment is standalone scalar source only.
     expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WardProfile');
   }
+  if (themed && !library && peek() === 'weaves' && !hasWards) {
+    p++;
+    hasWeaves = true;
+    woven = new Set();
+    expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WeaveProfile');
+  }
   if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
@@ -553,18 +560,22 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   while (['struct','enum','collection'].includes(keyword())) declaration();
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
-  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export')) {
+  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export') ||
+      (hasWeaves && peek() === 'weave')) {
+    const weaving = hasWeaves && peek() === 'weave';
     if (hasWards) expect(keyword() === 'fn', 'WardProfile');
+    if (hasWeaves && !weaving) expect(keyword() === 'fn', 'WeaveProfile');
     if (peek() === 'trait') { traitDefinition(); continue; }
     if (keyword() === 'impl') { implementation(); continue; }
     const visible = peek() === 'export';
     if (visible) p++;
-    expect(keyword() === 'fn'); p++;
+    expect(weaving || keyword() === 'fn'); p++;
     const name = id();
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     if (peek() === '<') {
       expect(!hasWards, 'WardProfile');
+      expect(!hasWeaves, 'WeaveProfile');
       genericDefinition(name,visible);
       continue;
     }
@@ -580,6 +591,35 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('->'); const result = type();
     if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
+    if (weaving) {
+      expect(types.length === 1, 'Type');
+      take('=');
+      // The chain is exactly the nested scalar call expression. The leftmost
+      // input parameter is read once, all stages use the ordinary call node
+      // and fuel/height rules, and there is no separate runtime opcode.
+      let body = { kind: 'param', ...params.values().next().value, height: 1 };
+      let stageCount = 0;
+      for (;;) {
+        expect(++stageCount <= 31, 'Limit'); // nested calls + parameter depth <= 32
+        const at = tokens[p]?.line ?? line;
+        const key = id();
+        const fn = functions.get(key);
+        if (!fn) throw new Fault('Unknown',at);
+        if (woven.has(key) || fn.generic || fn.requires.length || fn.ensures.length)
+          throw new Fault('WeaveStage',at);
+        if (fn.types.length !== 1 || fn.types[0] !== body.type)
+          throw new Fault('Type',at);
+        body = node('call',fn.body.type,[body],fn);
+        if (peek() !== '->') break;
+        p++;
+      }
+      expect(stageCount >= 2, 'WeaveStage');
+      expect(body.type === result, 'Type');
+      take(';');
+      functions.set(name, { index: functions.size, types, body, requires, ensures });
+      woven.add(name);
+      continue;
+    }
     // Geis is contextual at this ordinary function's contract position. Store
     // it in the existing precondition AST; evaluation and proof are unchanged.
     const precondition = themed ? 'geis' : 'requires';

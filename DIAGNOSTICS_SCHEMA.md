@@ -92,7 +92,7 @@ The `diagnostic.code` field preserves existing Runelle error and fault codes wit
 | Domain | Representative codes |
 | --- | --- |
 | CLI & I/O | `Usage`, `InvalidFormat`, `File`, `Source`, `InvalidUtf8`, `InputLimit`, `UnexpectedInput`, `MissingInput`, `InputType`, `InvalidEvidence`, Node FS codes (e.g. `ENOENT`, `EEXIST`, `ERR_ACCESS_DENIED`) |
-| Syntax & grammar | `Syntax`, `Reserved`, `Duplicate`, `Range`, `Unit`, `Limit`, `WardProfile`, `WardContext` (experimental wards profile) |
+| Syntax & grammar | `Syntax`, `Reserved`, `Duplicate`, `Range`, `Unit`, `Limit`, `WardProfile`, `WardContext` (experimental wards profile), `WeaveProfile`, `WeaveStage` (experimental weaves profile) |
 | Types & data | `Type`, `EmptyType`, `Unknown`, `UnknownField`, `UnknownVariant`, `NonExhaustive`, `ScalarRoot`, `Capacity`, `UnknownMethod` |
 | Ownership & host jobs | `OWN02`, `Grant`, `Conflict`, `Denied`, `Missing`, `Protocol`, `Deadline`, `Cancelled`, `Unavailable`, `Engine` |
 | Pure modules | `ModuleLimit`, `ModuleHeader`, `DuplicateModule`, `UnusedModule`, `MissingModule`, `ModuleCycle`, `MissingExport`, `PrivateExport`, `DuplicateImport`, `ExportType` |

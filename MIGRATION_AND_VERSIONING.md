@@ -20,6 +20,8 @@ Existing classic Runelle files remain supported alongside the opt-in `system`/`d
 
 - **Experimental `system wards`:** Separately opted-in standalone scalar interpreter/profile support only. Existing `program`, `system`, modules and identifier meanings remain unchanged; all scalar compiler/proof/replay paths reject with `UnsupportedWard`. A future stable opt-in requires the minor feature gate below; an ABI or IR layout change requires the separate major gate. See [EXPERIMENTAL_WARDS.md](EXPERIMENTAL_WARDS.md).
 
+- **Experimental `system weaves`:** Standalone scalar explicit typed composition with ordinary nested-call lowering, no ABI/IR change or hidden effects. Old grammar and identifiers remain unchanged; the ordinary compiled source paths are eligible only under existing scalar limitations (not an independent native bootstrap feature). See [EXPERIMENTAL_WEAVES.md](EXPERIMENTAL_WEAVES.md).
+
 ### 2.2 CLI Alias & Subcommand Policy
 - `node cli.js inspect` is a supported alias for `node cli.js check`.
 - `node cli.js invoke` is a supported alias for `node cli.js run`.

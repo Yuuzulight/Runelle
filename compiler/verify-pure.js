@@ -12,6 +12,7 @@ const direct = process.argv.includes('--native') ? [require('./native').native] 
 const useWasmtime = process.argv.includes('--wasmtime');
 const { cases, invalid } = require('./scalar-cases');
 const spellCases = require('../examples/system/spell-scalar-cases');
+const weaveCases = require('../examples/system/weave-scalar-cases');
 for (const [bad,code] of invalid) {
   for (const target of [run,emitPure,...direct])
     assert.throws(() => target('program ' + bad), e => e.detail?.code === code && e.detail.line === 1);
@@ -32,7 +33,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(),'runelle-pure-'));
 try {
   const invoke = (cmd,args) => execFileSync(cmd,args,{ cwd:dir, timeout:30000, windowsHide:true });
   const flags = ['--edition=2021','-Dwarnings','-Ccodegen-units=1',...remapArgs(dir),'pure.rs'];
-  for (const [label, controls] of [['Pure', cases], ['Spell alias pure', spellCases]]) {
+  for (const [label, controls] of [['Pure', cases], ['Spell alias pure', spellCases], ['Weave pure', weaveCases]]) {
     for (const [text,expected] of controls) {
       const source = /^(?:program|system)\b/.test(text) ? text : 'program ' + text;
       for (const target of [run,...direct]) {
