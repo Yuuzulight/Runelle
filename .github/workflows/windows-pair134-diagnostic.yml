@@ -2,7 +2,7 @@ name: 'Windows matched #132 to #134 checked adjustment'
 on:
   workflow_dispatch:
   push:
-    branches: [nova/windows-competitor-benchmark-20261229]
+    branches: [nova/windows-competitor-benchmark-20261229, codex/pair134-wrapped-proof]
     paths:
       - 'benchmarks/windows/pair134-*'
       - '.github/workflows/windows-pair134-diagnostic.yml'
@@ -45,6 +45,8 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
           if not defined VSPATH exit /b 1
           call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          node harness\benchmarks\windows\pair134-check.js baseline-src
           if errorlevel 1 exit /b 1
           python -c "import sys,subprocess;sys.path.insert(0,r'harness\benchmarks\windows');import bench;bench.discover_msvc();subprocess.check_call(['node',r'harness\benchmarks\windows\pair134-bench.js','baseline-src','candidate-src','pair134-results.json'])"
       - uses: actions/upload-artifact@v4

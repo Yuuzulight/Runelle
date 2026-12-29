@@ -121,34 +121,15 @@ try{
     const sym=[...map.matchAll(/^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+pairi32\s+([0-9a-fA-F]+)\s+.*$/gm)];assert.equal(sym.length,1);
     const va=BigInt('0x'+sym[0][1]),end=va+BigInt(leaf.length)-1n;
     const listing=tool(path.join(path.dirname(link),'dumpbin.exe'),['/DISASM:BYTES','/RANGE:0x'+va.toString(16)+',0x'+end.toString(16),arm+'.exe']).toString('utf8');
-    assert.ok(listing.length<16000);
-    const instructions=[],rawRows=[];let position=va;
+    const plain=tool(path.join(path.dirname(link),'dumpbin.exe'),['/DISASM:NOBYTES','/RANGE:0x'+va.toString(16)+',0x'+end.toString(16),arm+'.exe']).toString('utf8');
+    let instructions,rawRows;
     try {
-      for(const row of listing.split(/\r?\n/)){
-        const address=row.match(/^\s*([0-9a-fA-F]{8,16}):\s*(.*?)\s*$/);
-        if(!address)continue;
-        const addr=BigInt('0x'+address[1]);
-        // /RANGE can include adjacent complete instructions; retain only
-        // rows starting inside the independently mapped, verified symbol.
-        if(addr<va||addr>end)continue;
-        // DUMPBIN separates its byte column and mnemonic with padding.
-        // Single-space byte tokens, then >=2 spaces (or a tab), are exact;
-        // this avoids consuming a mnemonic such as "db" as another byte.
-        const m=address[2].match(/^([0-9a-fA-F]{2}(?: [0-9a-fA-F]{2})*)(?: {2,}|\t+)(.+)$/);
-        assert.ok(m,'unrecognized in-range byte column at 0x'+addr.toString(16)+': '+row);
-        const bytes=Buffer.from(m[1].replace(/ /g,''),'hex');
-        assert.equal(addr,position,'noncontiguous linked row: '+row+' expected 0x'+position.toString(16));
-        assert.ok(bytes.length>0&&addr+BigInt(bytes.length)<=end+1n,'row extends linked symbol: '+row);
-        assert.deepEqual(bytes,leaf.subarray(Number(addr-va),Number(addr-va)+bytes.length),'linked row byte mismatch: '+row);
-        position+=BigInt(bytes.length);
-        rawRows.push(row);instructions.push({offset:Number(addr-va),bytes:bytes.toString('hex'),instruction:m[2].trim()});
-      }
-      assert.equal(position,end+1n,'complete linked symbol disassembly: '+arm+' start='+va.toString(16)+' end='+end.toString(16));
+      ({instructions,rawRows}=require('./pair134-listing').parseListing(listing,plain,va,leaf));
     }catch(err){
-      console.error('Bounded DUMPBIN listing '+arm+' verified symbol 0x'+va.toString(16)+'..0x'+end.toString(16)+'\n'+listing);
+      console.error('Bounded DUMPBIN listing '+arm+' verified symbol 0x'+va.toString(16)+'..0x'+end.toString(16)+'\n'+listing+'\nByte-free witness\n'+plain);
       throw err;
     }
-    const disassembly={virtual_address:va.toString(16),bytes:leaf.length,instructions,raw_rows:rawRows};
+    const disassembly={virtual_address:va.toString(16),bytes:leaf.length,instructions,raw_rows:rawRows,byte_free_listing:plain};
     for(const [payload,n]of [[faults,edges.length],[data,rows.length]]){
       assert.equal(tool(path.join(dir,arm+'.exe'),['verify'],payload).toString().trim(),String(n));verified+=n;
     }
