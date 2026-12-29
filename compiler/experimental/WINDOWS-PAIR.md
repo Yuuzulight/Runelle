@@ -12,8 +12,16 @@ placeholders, two Int parameters and an Int result. Supported shapes:
 
 * direct checked add/sub/mul/div of two bare Int parameters, including
   swapped or repeated parameters;
+* direct Int atom (literal or parameter) or a checked add/sub/mul leaf
+  with one Int literal and one bare parameter;
 * signed division of a bare parameter by a positive power-of-two Int literal
   (1 through 2^30), truncating toward zero with a sign-selected bias;
+* terminal lazy conditional comparing two Int atoms with signed `lt` or
+  `eq`, and each arm exactly one of the non-repeat leaf forms above.
+  The comparison uses EAX/R8D and does not modify RCX/RDX parameters.
+  Emit a conditional branch before evaluating either arm; only the chosen
+  arm can return or fault. No nested conditionals, user calls, compound
+  expressions or loops in the arms;
 * terminal repeat of the two distinct parameters as count and seed, with
   exactly one step art adding its distinct accumulator/index formals.
   No continuation or other operation follows the repeat.
@@ -32,7 +40,12 @@ mean Overflow/Division/Limit. Only volatile EAX, ECX, EDX, R8D and R9D are
 used; the leaf never reads or writes stack or memory, invokes another
 function, or uses caller shadow space. LEA is register arithmetic only.
 
-Direct forms spend six nodes from the fresh 10000 fuel budget. The
+Direct arithmetic forms spend six nodes from the fresh 10000 fuel budget;
+identity or constant uses fewer. A terminal simple conditional with one
+binary comparison and one selected binary operation spends at most ten
+nodes. The unselected arm is never evaluated, including any division or
+overflow fault, and no continuation observes fuel. There is no stack,
+call or speculative branchless evaluation in these forms. The
 terminal repeat shape is the same mathematical special case as the
 verified Linux terminal-leaf draft #116. The root, arguments, repeat and
 inputs spend six units; each successful step spends three. A count
@@ -49,7 +62,9 @@ truncates toward zero. No general division guard or fuel rule is weakened.
 
 The regular x64.js object emitter is untouched. Compare all 27 closed
 objects to the historical native COFF SHA256s in CI run 52444713445,
-Windows job 162236071880 (#63). The new module checks every COFF field,
+Windows job 162236071880 (#63), and preserve all 15 previous private
+leaf COFF and instruction SHA256s from exact #128 run 52479906600,
+Windows job 162351638000. The new module checks every COFF field,
 a single RX-compatible .text section, no relocations/imports and exactly
 one pairi32 symbol. An independently authored trusted MASM reference is
 assembled by ML64. The independent bounded instruction decoder compares
@@ -59,9 +74,14 @@ forms. The linked map plus PE section mapping must identify the original
 bytes of both leaf functions before the trusted executable can run.
 
 Only fixed trusted numeric fixtures are executed. The independent BigInt
-oracle and source interpreter match 285 numeric pairs across 15 leaf
+oracle and source interpreter cover 523 numeric pairs across 25 leaf
 objects, including signed extrema, negative/nondivisible values, zero,
-first overflow/division/limit faults and count/step fuel boundaries. The
+first overflow/division/limit faults, count/step fuel boundaries and
+both outcomes of every lazy conditional. Explicit witnesses verify
+unchosen division-by-zero and underflow are inert, while selected faults
+return their original codes. Compare all old fixture bytes, exact
+instruction groups/relative targets for new fixtures, and inert malformed
+controls before executing native code. The
 trusted caller probes both candidate and reference with clean and dirty
 upper input halves. It reserves and checks 32-byte Windows caller shadow
 space and pre-call 16-byte alignment; checks exact RSP preservation;

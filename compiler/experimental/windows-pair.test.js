@@ -11,8 +11,9 @@ const {object:closedObject}=require('../x64');
 const {cases:closedCases}=require('../scalar-cases');
 const {compilePair}=require('./windows-pair');
 const {validateObject,referenceText,decode,verifyLinked}=require('./windows-pair-validate');
-const {fixtures,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
+const {fixtures,baseFixtures,extraFixtures,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
 const historic=require('./windows-pair-closed.json');
+const previous=require('./windows-pair-previous.json');
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const mode='windows-x64';
 test('Windows private pair: preserved closed COFF bytes from #63 native log',()=>{
@@ -25,26 +26,55 @@ test('Windows private pair: preserved closed COFF bytes from #63 native log',()=
   console.log('Windows pair historical closed COFF parity:',closedCases.length+'/'+closedCases.length);
 });
 test('Windows private pair: narrow leaf gate, independent decoder and interpreter',()=>{
-  let pairs=0;
+  let pairs=0,unchanged=0;
+  assert.equal(previous.head,'2f8e0252929ba1f2734b7401eec9a1ddf160f699');
   for(const f of fixtures){
     const result=compilePair(f.source,mode);assert.equal(result.type,'Int');
     assert.deepEqual(compilePair(f.source,mode),result,'deterministic private COFF');
     const bytes=validateObject(result.object),ops=decode(bytes);
     assert.equal(ops.at(-1),'ret');
+    if(baseFixtures.includes(f)){
+      const prior=previous.rows.find(r=>r.name===f.name);assert.ok(prior);
+      assert.equal(hash(result.object),prior.coff,'previous native COFF '+f.name);
+      assert.equal(hash(bytes),prior.text,'previous native instruction bytes '+f.name);unchanged++;
+    }
+    if(f.kind==='conditional'){
+      const value=(x,v)=>x==='a'?v[0]:x==='b'?v[1]:x;
+      const taken=f.pairs.map(v=>{const [a,b]=f.test.map(x=>value(x,v));return f.cmp==='lt'?a<b:a===b;});
+      assert.ok(taken.includes(true)&&taken.includes(false),'both lazy arms exercised '+f.name);
+    }
     for(const t of f.pairs){assert.equal(interpreted(f,...t),expected(f,t),f.name+' '+t);pairs++;}
   }
+  assert.equal(unchanged,previous.rows.length);
+  // Explicit successful cases whose unchosen operation would fault, and
+  // selected equivalents that must still produce the exact fault word.
+  const lazy=(name,v)=>expected(extraFixtures.find(f=>f.name===name),v);
+  assert.equal(lazy('lazy-lt-div-add',[0,0]),0n); // unchosen division by zero
+  assert.equal(lazy('lazy-lt-div-add',[-2147483648,-2]),1073741824n); // unchosen underflow
+  assert.equal(lazy('lazy-lt-div-add',[-1,0]),2147483649n);
+  assert.equal(lazy('lazy-lt-div-add',[-2147483648,-1]),2147483648n);
+  assert.equal(lazy('lazy-eq-zero',[0,-2147483648]),0n);
+  assert.equal(lazy('lazy-eq-zero',[-1,-2147483648]),2147483648n);
+  assert.equal(lazy('lazy-power2',[-2147483648,-2147483648]),-1073741824n);
+  assert.equal(lazy('lazy-adjust',[1,2]),2147483648n);
   const rejected=[
     'program return 0',
     'program fn f(a:Int,b:Int)->Int{return add(a,b)} return f(1,0)',
     'program fn f(a:Bool,b:Int)->Int{return b} return f(false,0)',
     'program fn f(a:Int,b:Int)->Bool{return lt(a,b)} return f(0,0)',
-    'program fn f(a:Int,b:Int)->Int{return add(a,1)} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return add(add(a,1),b)} return f(0,0)',
     'program fn f(a:Int,b:Int)->Int{return div(a,3)} return f(0,0)',
     'program fn f(a:Int,b:Int)->Int{return div(a,-2)} return f(0,0)',
     'program fn s(x:Int,i:Int)->Int{return add(x,x)} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)',
     'program fn s(x:Int,i:Int)->Int{return add(x,i)} fn f(a:Int,b:Int)->Int{return repeat(a,a,s)} return f(0,0)',
     'program fn s(x:Int,i:Int)->Int{return div(add(x,i),2)} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)',
-    'program fn u()->Int{return 0} fn f(a:Int,b:Int)->Int{return add(a,b)} return f(0,0)'
+    'program fn u()->Int{return 0} fn f(a:Int,b:Int)->Int{return add(a,b)} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return if lt(add(a,1),b) { a } else { b }} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return if lt(a,b) { add(add(a,b),1) } else { b }} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return if lt(a,b) { if eq(a,0) { a } else { b } } else { b }} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return if lt(a,b) { div(a,3) } else { b }} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return if not(eq(a,b)) { a } else { b }} return f(0,0)',
+    'program fn u(a:Int)->Int{return a} fn f(a:Int,b:Int)->Int{return if lt(a,b) { u(a) } else { b }} return f(0,0)'
   ];
   for(const s of rejected)assert.throws(()=>compilePair(s,mode),s);
   assert.throws(()=>compilePair(fixtures[0].source,'linux-x64'));
@@ -60,7 +90,13 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
   forged[0]=0x53;assert.throws(()=>decode(forged),'nonvolatile push rejected');
   const j=code.indexOf(0x70);assert.ok(j>=0);const mid=Buffer.from(code);mid[j+1]=1;
   assert.throws(()=>decode(mid),'branch into instruction interior');
-  console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, 13 gate and 8 inert decoder controls');
+  const lazyCode=validateObject(compilePair(extraFixtures.find(f=>f.name==='lazy-min').source,mode).object),cond=lazyCode.indexOf(0x7d);
+  assert.ok(cond>=0);const inner=Buffer.from(lazyCode);inner[cond+1]=1;
+  assert.throws(()=>decode(inner),'conditional into instruction interior');
+  const wrong=Buffer.from(lazyCode);wrong[cond]=0x75;
+  assert.notDeepEqual(decode(wrong),decode(lazyCode),'valid opcode wrong signed comparison must disagree with independent reference');
+  console.log('Windows pair prior #128 parity:',unchanged+'/'+previous.rows.length,'COFF and text hashes');
+  console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, '+(rejected.length+2)+' gate and 10 inert decoder controls');
 });
 
 // Register native-only test on the platform it actually qualifies; the
