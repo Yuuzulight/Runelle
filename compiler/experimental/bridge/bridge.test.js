@@ -144,16 +144,17 @@ function validate(input,body) {
     assert.equal(69+pc+4+body.readInt32LE(pc),target);
     pc += 4;
   }
-  function expr(depth,guard=false,initializer=false) {
+  function expr(depth,guard=false,initializer=false,nested=false) {
     assert(depth <= 16 && ++nodes <= 63);
     take('41ffcb');
     branch('0f88',48);
     events.push('fuel');
     const tag = input[i++];
     const statement = tag === 11 || tag === 12;
+    if (nested) assert(statement && depth === 2);
     if (guard || statement) {
       if (statement) {
-        assert(version === 4 && initializer && depth === 1);
+        assert(version === 4 && (nested || (initializer && depth === 1)));
         nodes += 3;
       }
       assert(statement || tag === 7 || tag === 8);
@@ -171,6 +172,7 @@ function validate(input,body) {
       function arm() {
         if (!statement) return expr(depth+1);
         const id = input[i++];
+        if (id === 254) return expr(depth+1,false,false,true);
         if (id === 255) {
           take('90');
           events.push(0); // discarded anonymous value
@@ -802,10 +804,15 @@ const finalFault = seed => 'system art tick()->Int{return 1} art step(x:Int,i:In
 const faultAt = finalFault('add(0,0)'), faultAfter = finalFault('seed()');
 assert.deepEqual(inspect(faultAt,true).measure(),['Overflow',10000]);
 assert.deepEqual(inspect(faultAfter,true).measure(),['Overflow',10001]);
-assert.deepEqual(require('./inventory').inventory().map(r =>
+const census = require('./inventory').inventory();
+assert.deepEqual(census.map(r =>
   [r.arts,r.expressions,r.statements,r.discarded,r.earlier,r.branches,r.loops,r.binds,r.repeat]),[
-  [34,1244,331,187,179,78,11,0,0],[26,1443,434,170,162,55,4,0,0],
+  [36,1272,327,179,170,81,12,0,0],[27,1457,435,169,161,58,4,0,0],
   [55,2167,655,396,388,149,15,0,0],[8,184,68,16,16,2,2,0,0],
+]);
+assert.deepEqual(census.map(({shapes:s}) =>
+  [s.single,s.shallow,s.sequence,s.long,s.nested,s.other]),[
+  [22,1,1,0,20,37],[26,0,0,0,19,13],[67,2,0,0,29,51],[0,0,0,0,0,2],
 ]);
 const sequences = [
   [faultAt,'Overflow'],[faultAfter,'Limit'],
@@ -852,7 +859,34 @@ for (const [s,value,n] of [[exactJoin,42,10000],[lateJoin,42,10001],[endFault,'O
 // Ten guards occupy 60 static units, plus two returns and the root call.
 const fullJoin = 'system art a()->Int{'+'if eq(0,0){}else{} '.repeat(8)+
   'return 42} art b()->Int{'+'if lt(0,1){a()}else{a()} '.repeat(2)+'return a()} return b()';
+// The digit guard and declaration dispatch mirror real compiler syntax.
+const digitGuard = (x,y) => seq('bind sign=1 if eq(x,-214748364){if lt(add(55,sign),y){bad()}else{}}else{} return add(sign,41)',
+  explode.replace('fail','bad'),'calc('+x+','+y+')').replace('calc()','calc(x:Int,y:Int)');
+const dispatch = token => guarded('bind kind=1876 if eq('+token+',kind){decl()}else{if eq(kind,1876){record()}else{bad()}}',
+  'return 42','art decl()->Int{return 1} art record()->Int{return 2} '+explode.replace('fail','bad'));
+const acceptedGuard = guarded('if lt(1,2){if eq(0,1){}else{}}else{}');
+const twoGuards = guarded('bind x=42 if eq(x,42){if eq(42,x){}else{fail()}}else{if eq(x,42){fail()}else{}}','bind y=0 return add(x,y)');
+const wideArm = guarded('if eq(1,2){if eq('+'add(1,'.repeat(10)+'1'+')'.repeat(10)+',11){fail()}else{}}else{}');
+const tightGuard = lateJoin.replace('2498,seed()', '2497,seed()').replace('if eq(x,42){}','if eq(x,42){if eq(42,x){}else{fail()}}');
+const tightFault = endFault.replace('seed(),step','42,step').replace('if eq(x,42){}','if eq(x,42){if eq(42,x){}else{fail()}}').replace('2497,42','2496,add(21,21)');
+for (const [s,value] of [[tightGuard,42],[tightFault,'Overflow']]) {
+  assert.deepEqual(inspect(s,true).measure(),[value,10000]);
+  assert.deepEqual(inspect(s.replace('if eq(42,x)','if eq(seed(),x)'),true).measure(),[value,10001]);
+}
+const shallowCases = [
+  [acceptedGuard,42],[digitGuard(-214748364,56),42],[digitGuard(-214748364,57),'Overflow'],
+  [digitGuard(0,57),42],[dispatch(1876),42],[dispatch(1875),42],
+  [dispatch(1875).replace('kind=1876','kind=0'),'Overflow'],
+  [twoGuards,42],[twoGuards.replace('x=42','x=41'),41],[wideArm,42],
+  [guarded('if eq(0,0){}else{if eq('+overflow+',0){}else{}}'),42],
+  [guarded('if eq(0,1){}else{if eq('+overflow+',0){}else{}}'),'Overflow'],
+  [guarded('if eq(1,1){if eq(0,0){fail()}else{m()}}else{}','m() return 0',levels+explode),'Overflow'],
+  [guarded('if eq(1,1){if eq(0,1){fail()}else{m()}}else{}','fail() return 0',levels+explode),'Limit'],
+  [tightGuard,42],[tightGuard.replace('if eq(42,x)','if eq(seed(),x)'),'Limit'],
+  [tightFault,'Overflow'],[tightFault.replace('if eq(42,x)','if eq(seed(),x)'),'Limit'],
+];
 const joined = [
+  ...shallowCases,
   [fullJoin,42],
   [pattern,42],[both,42],[both.replace('x=20','x=21'),'Overflow'],
   [guarded('if eq(1,2){fail()}else{}'),42],
@@ -872,11 +906,17 @@ const joined = [
   [stepGuard+'return repeat(0,42,step)',42],
 ];
 const badGuards = [
+  ...['if eq(0,0){if eq(0,0){}else{}}else{}','if eq(0,0){missing()}else{}',
+      'if eq(0,0){fail() fail()}else{}','if eq(0,0){bind x=1}else{}',
+      'if eq(0,0){read()}else{}','if eq(0,0){calc()}else{}',
+      'if eq(0,0){}','if eq(0,0){}else{fail(1)}','if lt(x,1){}else{}',
+      'if eq(0,0){}else{} fail()'].map(s=>guarded('if eq(1,1){}else{'+s+'}')),
+  fullJoin.replace('if eq(0,0){}','if eq(0,0){if lt(1,2){}else{}}'),
   fullJoin.replace('return a()', 'a() return a()'),
   ...['if eq(1,1){}','if eq(1,1){}else','if eq(1,1){}else{missing()}',
       'if eq(1,1){}else{calc()}','if eq(1,1){}else{read()}','if eq(1,1){}else{fail(1)}',
       'if eq(1,1){fail() fail()}else{}','if lt(0,1){return 1}else{}',
-      'if lt(0,1){bind x=1}else{}','if lt(1,2){if eq(0,1){}else{}}else{}',
+      'if lt(0,1){bind x=1}else{}',
       'if 1{}else{}','if add(1,1){}else{}','if eq(1){}else{}','if lt(x,1){}else{} bind x=1',
       'if eq(0,0){}else{} '.repeat(9)].map(s=>guarded(s)),
   guarded('if eq(0,0){}else{fail()}','return 42','art fail(a:Int,b:Int)->Int{return a} '),
@@ -917,7 +957,7 @@ for (const [source,want] of directCases) {
       assert.deepEqual(result.bytes,compile(source,'linux-x64').object);
     if (statements && !loop)
       assert.deepEqual(inspect(source).measure(),measure());
-    if (source === both || source === pattern || source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
+    if (source === twoGuards || source === wideArm || source === both || source === pattern || source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
       for (let at=0; at<body.length; at++) {
         const bad = Buffer.from(body);
         bad[at] ^= 1;
@@ -928,6 +968,7 @@ for (const [source,want] of directCases) {
   }
 }
 const directBad = [
+  acceptedGuard,'\x01'+acceptedGuard,'\x02'+acceptedGuard,
   ...badGuards.map(s=>'\x03'+s),pattern,'\x01'+pattern,'\x02'+pattern,
   ...badStatements.map(s => '\x03'+s),burst(1),'\x01'+burst(1),'\x02'+burst(1),
   ...badRepeat.map(s => '\x03'+s),'\x02'+addIndex,'\x01'+addIndex,
@@ -946,7 +987,15 @@ const maxLoop = locals.reference(fullLoop).prefix;
 assert.equal(maxLoop[6],0); // no locals on first of four declarations
 const guardTree = locals.reference(pattern).prefix;
 const fullGuardTree = locals.reference(fullJoin).prefix;
+const shallowTree = locals.reference(acceptedGuard).prefix;
+const marker = shallowTree.indexOf(254);
+assert(marker > 0);
 const malformedLocals = [
+  ...Array.from({length:shallowTree.length-marker},(_,j)=>shallowTree.subarray(0,marker+j)),
+  ...[0,4,6,7,10,13,254,255].map(tag=>Buffer.concat([shallowTree.subarray(0,marker+1),Buffer.of(tag),shallowTree.subarray(marker+2)])),
+  Buffer.of(4,1,0,1,11,...lit,...lit,254,...lit,255,...lit,...lit),
+  Buffer.of(4,1,0,1,11,...lit,...lit,254,12,...lit,...lit,254,11,...lit,...lit,255,255,255,255,...lit,...lit),
+  Buffer.of(4,1,0,1,11,...lit,...lit,254,12,9,0,...lit,255,255,255,...lit,...lit),
   Buffer.concat([fullGuardTree.subarray(0,-2),Buffer.of(1,4,1,4,1)]),
   ...Array.from({length:guardTree.length-1},(_,j)=>guardTree.subarray(0,j+1)),
   ...[1,2,254].map(id=>Buffer.of(4,1,0,1,11,...lit,...lit,255,id,...lit,...lit)),

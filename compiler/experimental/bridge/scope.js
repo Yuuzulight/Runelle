@@ -83,37 +83,47 @@ function inspect(source,version4=false) {
     }
     take(')'); take('->'); take('Int'); take('{');
     const count = data.push(0)-1;
+    function guard(depth) {
+      assert(depth <= 2);
+      take('if');
+      statements = true;
+      const tag = words[i++] === 'lt' ? 11 : 12;
+      assert(tag === 11 || words[i-1] === 'eq');
+      // Reserve one extra code unit for the join and one per arm.
+      nodes += 4;
+      data.push(tag);
+      take('(');
+      const left = expr(params,locals,depth+1);
+      take(',');
+      const right = expr(params,locals,depth+1);
+      take(')');
+      function arm() {
+        take('{');
+        if (words[i] === 'if') {
+          data.push(254);
+          const nested = guard(depth+1);
+          take('}');
+          return nested;
+        }
+        let value = 255;
+        if (words[i] !== '}') {
+          value = names.get(name());
+          assert(Number.isInteger(value) && !frames[value].params.length);
+          take('('); take(')');
+        }
+        take('}');
+        data.push(value);
+        return value === 255 ? null : {tag:4,value,args:[]};
+      }
+      const yes = arm();
+      take('else');
+      const no = arm();
+      return {tag,args:[left,right],yes,no,discard:true};
+    }
     while (words[i] !== 'return') {
       assert(inits.length < 8);
       if (words[i] === 'if') {
-        take('if');
-        statements = true;
-        const tag = words[i++] === 'lt' ? 11 : 12;
-        assert(tag === 11 || words[i-1] === 'eq');
-        // Reserve one extra code unit for the join and one per arm.
-        nodes += 4;
-        data.push(tag);
-        take('(');
-        const left = expr(params,locals,2);
-        take(',');
-        const right = expr(params,locals,2);
-        take(')');
-        function arm() {
-          take('{');
-          let value = 255;
-          if (words[i] !== '}') {
-            value = names.get(name());
-            assert(Number.isInteger(value) && !frames[value].params.length);
-            take('('); take(')');
-          }
-          take('}');
-          data.push(value);
-          return value === 255 ? null : {tag:4,value,args:[]};
-        }
-        const yes = arm();
-        take('else');
-        const no = arm();
-        inits.push({tag,args:[left,right],yes,no,discard:true});
+        inits.push(guard(1));
         if (version4) locals.push(null);
         continue;
       }
@@ -154,6 +164,10 @@ function inspect(source,version4=false) {
   const bytes = [], starts = [];
   const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
   const word = n => bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  function fix(site) {
+    const displacement = bytes.length-site-4;
+    for (let j=0; j<4; j++) bytes[site+j] = (displacement >>> (j*8)) & 255;
+  }
   function code({tag,value,args,yes,no},arity) {
     if (!tag) { emit('b8'); word(value); return; }
     if (tag === 5 || tag === 9) {
@@ -177,9 +191,9 @@ function inspect(source,version4=false) {
       emit('e9');
       const end = bytes.length;
       word(0);
-      bytes[alt] = bytes.length-alt-4; // each arm has at most one call
+      fix(alt);
       if (no) code(no,arity);
-      bytes[end] = bytes.length-end-4;
+      fix(end);
       return;
     }
     emit('89c258'+['','01d0','29d0','0fafc2'][tag]+'7109b90300000041ff5720');
