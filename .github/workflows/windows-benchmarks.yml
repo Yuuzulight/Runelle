@@ -39,6 +39,7 @@ jobs:
       - name: Run same-host serial benchmark
         shell: cmd
         env:
+          PYTHONUTF8: '1'
           BENCH_TRIALS: ${{ inputs.mode == 'confirmation' && 15 || 7 }}
           BUILD_TRIALS: ${{ inputs.mode == 'confirmation' && 5 || 3 }}
         run: |
@@ -50,6 +51,7 @@ jobs:
           if errorlevel 1 exit /b 1
           python benchmarks/windows/bench-runtime.py --trials %BENCH_TRIALS% --output runtime-benchmark-results.json --services-output service-benchmark-results.json
       - name: Retain raw benchmark observations
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-benchmark-results

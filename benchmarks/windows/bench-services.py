@@ -222,7 +222,7 @@ def main():
     for arm, by_size in result["results"].items():
         for n, row in by_size.items():
             d = row["paired_delta_ms"]
-            ns = f"{row['median_incremental_ns_per_added_service_average']:.3f}" if int(n) else "—"
+            ns = f"{row['median_incremental_ns_per_added_service_average']:.3f}" if int(n) else "n/a"
             report.append(f"| {arm} | {int(n):,} | {row['baseline']['median_ms']:.3f} | {row['variant']['median_ms']:.3f} | {d['median']:.3f} [{d['min']:.3f},{d['max']:.3f}] | {d['positive']}/7 | {ns} |")
     report.append("\nIncremental end-to-end cost; no isolated call/kernel timing or separate write-cost claim.")
     summary = "\n".join(report) + "\n"

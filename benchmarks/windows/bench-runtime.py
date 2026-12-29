@@ -198,7 +198,9 @@ def main():
             _, services = child([sys.executable, str(HERE / "bench-services.py"),
                                  "--toolchain-directory", str(work), "--baseline", str(exe),
                                  "--output", str(args.services_output.resolve())], cwd=work)
-            print(services.decode("utf-8", errors="replace"), end="")
+            sys.stdout.flush()
+            sys.stdout.buffer.write(services)
+            sys.stdout.buffer.flush()
     summarized = {}
     for arm, by_size in raw.items():
         summarized[arm] = {}
