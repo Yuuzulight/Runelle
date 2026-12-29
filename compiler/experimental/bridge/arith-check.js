@@ -60,16 +60,33 @@ const choiceFixtures=[
   [['eq',['mul',1,2],['mul',1,2]],product,product,7],
   [['lt',['mul',1,2],['mul',1,2]],product,['add',product[1],product[2]],-7],
 ];
+const safe=['x',-1,2],high=['x',2147483647,1],low=['y',-2147483648,-1];
+const armsFixtures=[
+  [['lt',-2147483648,0],safe,high,-2147483648],
+  [['eq',1,2],low,safe,2147483647],
+  [['eq',1,1],high,safe,1],
+  [['lt',2,1],safe,low,2],
+  [['lt',overflow,1],high,low,3],
+  [['eq',0,['add',2147483647,1]],safe,safe,4],
+  [['eq',['mul',1,2],['mul',1,2]],['abcdef',0,0],low,5],
+  [['lt',['mul',1,2],['add',1,1]],high,['add',1,-1],-6],
+];
+function boundStatement([test,left,right,last]) {
+  const arm=([name,x,y])=>'bind '+name+'='+x+' add('+name+','+y+')';
+  return 'if '+spelling(test)+' { '+arm(left)+' } else { '+arm(right)+' } return '+last;
+}
+
 function statement([test,left,right,last]) {
   return 'if '+spelling(test)+' { '+spelling(left)+' } else { '+spelling(right)+' } return '+last;
 }
 
 function evaluate(row,body,compile) {
   const typed=typedFixtures.includes(row);
-  const choice=choiceFixtures.includes(row);
+  const arms=armsFixtures.includes(row);
+  const choice=arms || choiceFixtures.includes(row);
   assert(choice || typed || fixtures.includes(row) || nestedFixtures.includes(row));
   const {status,bytes}=compile(Buffer.from(typed ? 'system return '+spelling(row) :
-    'system art main()->Int { '+(choice ? statement(row) : 'return '+spelling(row))+' }'));
+    'system art main()->Int { '+(arms ? boundStatement(row) : choice ? statement(row) : 'return '+spelling(row))+' }'));
   assert.equal(status,0);
   const full=Buffer.concat([Buffer.from('41be00020000e900000000','hex'),body,Buffer.from([195])]);
   assert.deepEqual(full,bytes);
@@ -78,6 +95,11 @@ function evaluate(row,body,compile) {
   const assembly=[],targets=[];
   let pc=11,depth=0,site=0;
   function visit(tree,held,level,active=true) {
+    if (arms && tree.slot===1) {
+      assembly.push('mov eax,DWORD PTR [rbp-8]');
+      pc+=3;
+      return BigInt(tree.value);
+    }
     if (Number.isInteger(tree)) {
       assembly.push('mov eax,'+tree);
       pc+=5;
@@ -106,21 +128,33 @@ function evaluate(row,body,compile) {
     }
     return z;
   }
+  const offsets=[];
+  function arm(tree,active) {
+    if (!arms) return visit(tree,0,0,active);
+    const [,x,y]=tree;
+    visit(x,0,0,active);
+    assembly.push('push rbp','mov rbp,rsp','push rax');
+    pc+=5;
+    offsets.push(pc+2);
+    visit(['add',{slot:1,value:x},y],2,0,active);
+    assembly.push('pop rcx','pop rbp');
+    pc+=2;
+  }
   let value,otherwise,resume;
   if (choice) {
     const taken=Boolean(visit(row[0],0,0));
     assembly.push('test eax,eax','{disp32} je .Lelse');
     pc+=8;
     const conditional=pc-4;
-    visit(row[1],0,0,taken);
+    arm(row[1],taken);
     assembly.push('{disp32} jmp .Lend','.Lelse:');
     pc+=5;
     otherwise=pc;
-    visit(row[2],0,0,!taken);
+    arm(row[2],!taken);
     assembly.push('.Lend:');
     resume=pc;
     value=visit(row[3],0,0);
-    assert(full.length<=246 && site<=255);
+    assert(full.length<=(arms ? 172 : 246) && site<=255);
     for (const [field,target] of [[conditional,otherwise],[otherwise-4,resume]]) {
       const validate=buf=>{
         assert(field>=11 && field+4<target && target+5<buf.length);
@@ -148,17 +182,29 @@ function evaluate(row,body,compile) {
       ...assembly,'ret',''].join('\n'));
     run('as','--64','-o','ref.o','ref.S');
     run('objcopy','-O','binary','-j','.text','ref.o','ref.bin');
-    assert.deepEqual(read('ref.bin'),full);
+    const assembled=read('ref.bin');
+    assert.deepEqual(assembled,full);
+    for (const offset of offsets) {
+      assert.equal(full.readInt8(offset),-8);
+      for (const invalid of [-16,-1,0,8]) {
+        const damaged=Buffer.from(full);
+        damaged.writeInt8(invalid,offset);
+        assert.throws(()=>assert.deepEqual(damaged,assembled),assert.AssertionError);
+      }
+    }
     const runtime=fs.readFileSync(join(__dirname,'top-runtime.S'));
     assert.equal(digest(runtime),'d99ec83ef3da7c5db6c21158f44961e6d39aa2b7caead60ead9e8332eef7b75b');
-    // No child function frame. Two pushes plus return use at most 24 bytes.
+    // A selected add traps after popping its operand, with the saved
+    // RBP and the one live local still below the entry return address.
+    const live=arms && depth===32;
     write('runtime.S',runtime.toString().replace('cmp r14d,511','cmp r14d,512')
-      .replace('lea rax,[r12-32]','xor eax,eax'));
+      .replace('lea rax,[r12-32]',live ? 'lea rax,[r12-16]' : 'xor eax,eax'));
     write('verified.bin',full);
     run('as','--64','--defsym','depth='+depth,'--defsym','site='+site,'-o','w.o','runtime.S');
     run('objcopy','-O','binary','-j','.text','w.o','text');
     const text=read('text');
-    assert.equal(digest(text.subarray(0,254)),'f4ee7874d5e2559cd4dcfa8a9150d4ce8d3696acb3538ae2315b140cd586e5c1');
+    assert.equal(digest(text.subarray(0,254)),live ?
+      '1401e76cc4f3f309e59cb1bbf840e10ade17d8ea9011167d01d5e352c68b2da9' : 'f4ee7874d5e2559cd4dcfa8a9150d4ce8d3696acb3538ae2315b140cd586e5c1');
     assert.deepEqual(text.subarray(254),Buffer.concat([Buffer.from([depth,site]),full]));
     run('ld','-nostdlib','-z','noexecstack','-Ttext=0x401000','-o','witness','w.o');
     for (const f of ['ref.o','w.o','witness']) assert.match(run('readelf','-r',f),/no relocations/);
@@ -173,6 +219,10 @@ function evaluate(row,body,compile) {
     ]);
     assert.deepEqual(read('witness').subarray(4096,4096+text.length),text);
     const listing=run('objdump','-d','--start-address=0x401100','-Mintel','--no-show-raw-insn','witness');
+    if (arms) {
+      assert.equal([...listing.matchAll(/mov\s+eax,DWORD PTR \[rbp-0x8\]/g)].length,2);
+      assert.equal([...listing.matchAll(/pop\s+rbp/g)].length,2);
+    }
     if (choice) {
       assert.deepEqual([...listing.matchAll(/(je|jmp)\s+([a-f0-9]+) /g)].map(m=>[m[1],parseInt(m[2],16)]),
         [['jmp',0x40110b],['je',0x401100+otherwise],['jmp',0x401100+resume]]);
@@ -330,12 +380,17 @@ function typedWitness(image,expected,n,compile) {
   console.log('Native typed comparison',n,counts);
 }
 
-function choiceWitness(image,expected,n,compile) {
+function armsWitness(image,expected,n,compile) {
+  return choiceWitness(image,expected,n,compile,true);
+}
+
+function choiceWitness(image,expected,n,compile,arms=false) {
+  const family=arms?'arms':'choice';
   const hosted=decodeSequence(expected),short=decodeSequence(expected,true);
   const counts={0:0,2:0,3:0,6:0};
   let runs=0,traps=0;
   function check(text,error,small=false) {
-    const data=Buffer.from(text),profile=small?'choice-short':'choice';
+    const data=Buffer.from(text),profile=small?family+'-short':family;
     const result=oracle(data,error,n,profile);
     try {
       assert.deepEqual((small?short:hosted)(data,error),result);
@@ -343,7 +398,7 @@ function choiceWitness(image,expected,n,compile) {
       if (small) return result;
       counts[result.status]++;
       if (n===256 && !error) {
-        const row=choiceFixtures.find(f=>statement(f)===text);
+        const row=arms ? armsFixtures.find(f=>boundStatement(f)===text) : choiceFixtures.find(f=>statement(f)===text);
         if (row) {
           assert(body);
           if (evaluate(row,body,compile)) traps++;
@@ -352,6 +407,53 @@ function choiceWitness(image,expected,n,compile) {
       }
     } catch (e) { throw Error(JSON.stringify([n,text,error,small]),{cause:e}); }
     return result;
+  }
+  if (arms) {
+    const minimal='if eq(1,2){bind x=1 add(x,2)}else{bind x=3 add(x,4)}return 1';
+    const cases=[minimal,minimal.replace('eq','lt').replace('x=1','x =1')];
+    if (n===256) {
+      const refused=[
+        minimal.replace('x=1','x=x'),minimal.replace('x=1','x=1 bind x=1'),
+        minimal.replace('x=1','x=1 if eq(1,1){bind x=1}else{}'),
+        minimal.replace('x=3','y=3'),minimal.replace('add(x,2)','add(y,2)'),
+        minimal.replace('return 1','return x'),
+        ...['if','while','return'].map(name=>minimal.replace('x=1',name+'=1')),
+      ];
+      for (const text of refused) {
+        assert.deepEqual(compile(Buffer.from('system art main()->Int { '+text+' }')),{status:2,bytes:Buffer.alloc(0)});
+        assert.equal(oracle(Buffer.from(text),false,n,family).status,2);
+      }
+      cases.push(...armsFixtures.map(boundStatement),...refused,'',minimal+'!',minimal.padStart(256),
+        minimal.replace('eq(1,2)','1'),minimal.replace('x=1','x=2147483648'),
+        minimal.replace('x=3','x=-2147483649'),minimal.replace('x=3','x=eq(1,1)'),
+        minimal.replace('x=1','x=add(1,1)'),minimal.replace('x=1','a =-1').replace('x,2','a,2'),
+        minimal.replace('x=1','x=1 bind z=2'),minimal.replace('x=1','x==1'),
+        minimal.replace('x=1','abcdefg=1'),minimal.replace('x=1','1=1'),
+        minimal.replace('x=1','X=1'),minimal.replace('x,4','1,4'),
+        minimal.replace('add(x,2)','x'),minimal.replace('x,2','x,x'),
+        minimal.replace('x,4','x,2147483648'),minimal.replace('x,4','x,-2147483649'),
+        ...['if','{','}','else','return','return 1'].map(part=>minimal.replace(part,'')));
+    }
+    for (const text of cases) for (const error of [false,true]) check(text,error);
+    if (n===256) {
+      const max=boundStatement(armsFixtures[6]);
+      assert.equal(check(boundStatement(armsFixtures[7]),false,true).bytes.length,159);
+      assert.deepEqual(check(max,false,true),{status:2,bytes:Buffer.alloc(0)});
+      assert.deepEqual(check(max,true,true),{status:3,bytes:Buffer.alloc(0)});
+      assert.deepEqual(check(max+' ',true,true),{status:2,bytes:Buffer.alloc(0)});
+      assert.deepEqual([runs,traps],[8,4]);
+    }
+    assert.deepEqual([counts[0],counts[2],counts[3],counts[6]],
+      n===256 ? [12,60,16,0] : n<49 ? [0,0,0,4] : n===49 ? [1,0,1,2] : [2,0,2,0]);
+    if (n>=19 && n<=22) {
+      // The failed lookup needs tick 20. At truncated EOF the scan
+      // can report a read error before leave charges tick 22.
+      const miss=minimal.replace('x,2','y,2'),truncated=minimal.split('}')[0];
+      assert.deepEqual([miss,truncated].flatMap(t=>[false,true].map(e=>check(t,e).status)),
+        [[6,6,6,6],[2,2,6,6],[2,2,6,3],[2,2,2,3]][n-19]);
+    }
+    console.log('Native scoped branch',n,counts,runs,traps);
+    return;
   }
   const minimal='if eq(1,2){1}else{2}return 1';
   const cases=[minimal,'if lt(1,2){1}else{2}return -1'];
@@ -377,8 +479,8 @@ function choiceWitness(image,expected,n,compile) {
 }
 
 function prepare(src,compilerBytes,slice,mode=false) {
-  const choice=mode==='choice',typed=choice || mode==='typed',nested=typed || mode===true;
-  const profile=choice?'choice':typed?'typed':nested?'nested':'arith',size=choice?10483:typed?8587:nested?7363:7289;
+  const arms=mode==='arms',choice=arms || mode==='choice',typed=choice || mode==='typed',nested=typed || mode===true;
+  const profile=arms?'arms':choice?'choice':typed?'typed':nested?'nested':'arith',size=arms?13335:choice?10483:typed?8587:nested?7363:7289;
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
   assert.equal(digest(slice),'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0');
   assert.equal(digest(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
@@ -396,35 +498,34 @@ function prepare(src,compilerBytes,slice,mode=false) {
     'if add(add(eq(top(),1412),eq(top(),20386)),eq(top(),14252)) {} else { '+
       (typed?'if add(eq(top(),433),eq(top(),660)) {} else { bad() }':'bad()')+' }',
     ...lines.slice(296,typed?299:298),'} else { bad() }',lines[334],'} else { bad() }',lines[337],
-    // Specialize body() to a single if with two unbound expression
-    // statements. No locals enter or leave either arm. Cell 14 sets
-    // the absolute expression ceiling above each saved control stack.
-    ...(choice ? [' } return 0 }',...lines.slice(79,87),
+    // Cell 14 sets the expression ceiling above each saved control
+    // stack. Only the arms profile introduces a binding and calls leave.
+    ...(choice ? [' } return 0 }',...lines.slice(79,87),...(arms ? require('./arm-source')(lines) : []),
       'art main()->Int { bump() scan()',
       'if eq(tok(),550) {} else { bad() }',lines[385],
       'put(14,4)',lines[386].replace('truth()', 'truth() if eq(get(60),63) {} else { bad() }'),
-      lines[388].replace('body() leave()', 'put(14,5) expr() scalar()'),
+      lines[388].replace('body() leave()', 'put(14,5) '+(arms ? 'stmt() leave()' : 'expr() scalar()')),
       lines[390],...lines.slice(395,398),
-      lines[398].replace('body() leave()', 'put(14,3) expr() scalar()'),
+      lines[398].replace('body() leave()', 'put(14,3) '+(arms ? 'stmt() leave()' : 'expr() scalar()')),
       'if eq(tok(),609900366) { scan() } else { bad() } number()',lines[514]] :
       typed ? [' } return 0 }','art main()->Int { bump() scan()',lines[513],lines[514]] :
       nested ? [' } return 0 }','art main()->Int { bump() scan() expr()'] : []),
     lines[520].trim(),'return tok() }'].join('\n');
   const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,profile));
-  assert.equal(digest(source),choice ? 'd763bd3ffd2dc35e81218c46df00e66f2c000d560dd1f745a7c8dcfac882e461' : typed ? '0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2' :
+  assert.equal(digest(source),arms ? '1f5d27624819d9d5f1f676f95b8a1578bf5384895ffcd5dba1e64960b889cf3f' : choice ? 'd763bd3ffd2dc35e81218c46df00e66f2c000d560dd1f745a7c8dcfac882e461' : typed ? '0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2' :
     nested ? '05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24' :
     'c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417');
   const hosted=decode(compilerBytes,true);
   const {status,bytes}=hosted(source);
   assert.equal(status,0);
-  assert.equal(digest(bytes),choice ? 'd0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d' : typed ? '31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da' :
+  assert.equal(digest(bytes),arms ? 'd83fefb74f205fa7434b02280f2bede01394fb64f83055303666991d247a4dfe' : choice ? 'd0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d' : typed ? '31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da' :
     nested ? 'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7' :
     'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623');
   stack.checkAssembly(source,bytes,'tokcell');
   const restricted=decode(bytes,true);
-  const rows=(choice ? [0,1,2,3,4,19,20,21,22,255,256] : budgets).map(n=>{
+  const rows=(arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : budgets).map(n=>{
     const input=Buffer.from(driver(n));
-    assert.equal(input.length,(choice?5422:typed?4566:nested?4060:4026)+String(n).length);
+    assert.equal(input.length,(arms?6811:choice?5422:typed?4566:nested?4060:4026)+String(n).length);
     const ref=hosted(input);
     assert.equal(ref.status,0);
     assert.equal(ref.bytes.length,size);
@@ -454,6 +555,9 @@ function prepare(src,compilerBytes,slice,mode=false) {
       small.replace('expr() truth()','expr()'),small.replace('if get(71) { bad() } else {}','')] : []),
     ...(choice ? [small.replace('put(14,4)','put(16,4)'),small.replace('put(15,pc())','put(16,pc())'),
       small.replace('put(5,top())','put(5,top(1))'),small.replace('push() scan()', 'push(1) scan()')] : []),
+    ...(arms ? [small.replace('put(3700,top())','put(3701,top())'),small.replace('get(3700)','get(3699)'),
+      small.replace('get(40)','get(43)'),small.replace('put(42,0)','put(43,0)'),
+      small.replace('stmt() leave()', 'stmt() leave(1)')] : []),
     small+' art f()->Int{return 0}',small.slice(0,-1)].map(text=>{
       assert.notEqual(text,small);
       const input=Buffer.from(text);
@@ -461,8 +565,10 @@ function prepare(src,compilerBytes,slice,mode=false) {
       assert.deepEqual(ref,{status:2,bytes:Buffer.alloc(0)},text);
       return {input,ref};
     });
-  assert.equal(bad.length,choice ? 45 : typed ? 41 : nested ? 37 : 34);
-  const validate=(image,expected)=>assert.deepEqual(image,expected);
+  assert.equal(bad.length,arms ? 50 : choice ? 45 : typed ? 41 : nested ? 37 : 34);
+  // Compare every byte without constructing a full binary diff for
+  // every intentionally damaged driver.
+  const validate=(image,expected)=>assert(Buffer.isBuffer(image) && image.equals(expected));
   if (nested) {
     // Equal-length changed guards compile, but can never enter the ELF gate.
     for (const replacement of ['1','3']) {
@@ -482,13 +588,13 @@ function prepare(src,compilerBytes,slice,mode=false) {
     stack.linked(dir,bytes,profile);
     const images=[];
     for (const {input,n,ref} of [...bad,...rows]) {
-      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:choice?10483:typed?8587:8192,
+      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:arms?13335:choice?10483:typed?8587:8192,
         env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
       if (r.error) throw r.error;
       assert.deepEqual([r.status,r.stderr.length],[ref.status,0]);
       validate(r.stdout,ref.bytes);
       if (ref.status) continue;
-      (choice?choiceWitness:typed?typedWitness:nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
+      (arms?armsWitness:choice?choiceWitness:typed?typedWitness:nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
       images.push(r.stdout);
     }
     console.log('Native '+profile,images.length,'images,',bad.length,'empty rejections');

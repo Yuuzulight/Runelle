@@ -12,7 +12,8 @@ function decode(blob, guarded) {
 // Only the pinned sequence and literal drivers can enter this budgeted decoder.
 // Its extra instrumentation is private to the hosted oracle.
 function decodeSequence(blob,short=false) {
-  const choice=blob.length===10483;
+  const arms=blob.length===13335;
+  const choice=arms || blob.length===10483;
   const typed=choice || blob.length===8587;
   const nested=typed || blob.length===7363;
   const arith=nested || blob.length===7289;
@@ -22,9 +23,10 @@ function decodeSequence(blob,short=false) {
   assert(literal || blob.length===3262);
   const normalized=Buffer.from(blob);
   const budget=normalized.readUInt32LE(2);
-  assert((choice ? [0,1,2,3,4,19,20,21,22,255,256] : [0,1,2,3,4,9,10,11,12,255,256]).includes(budget));
+  assert((arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : [0,1,2,3,4,9,10,11,12,255,256]).includes(budget));
   normalized.writeUInt32LE(0,2);
   assert.equal(require('node:crypto').createHash('sha256').update(normalized).digest('hex'),
+    arms ? '111dddfba98c889954be475ec40d4c465c6ce083b50922ea35ed5bd2bcb09640' :
     choice ? '79c34fc18103bffbd08402a261a0de18a8ac51c875af5966e4f18c1d0ecd3794' :
     typed ? '16e2436a8a2669adef124156f56bbf013ae60b75f7fe11936270119d78fcf5dc' :
     nested ? '53bba176a1328a47973a2da9626dcfafe361b1126f7e35b69a4f5e73ca255bda' :
@@ -37,7 +39,8 @@ function decodeSequence(blob,short=false) {
 
 function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false) {
   const sequence=budget!==null;
-  const choice=nested && blob.length===10483;
+  const arms=nested && blob.length===13335;
+  const choice=arms || nested && blob.length===10483;
   const typed=choice || nested && blob.length===8587;
   assert(blob.length > 0 && blob.length <= 65536);
   const save = guarded ? '4156' : '', restore = guarded ? '415e' : '';
@@ -134,12 +137,13 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
               assert.equal(a,-1);
               if (arith) assert.equal(cells[7],0);
               if (choice) {
+                if (arms) assert.equal(cells[40],0);
                 assert.deepEqual([fixes,patch,cells[71],cells[60]],[2,-1,0,0]);
               } else if (typed) {
                 assert.equal(cells[71],0);
                 assert.equal(cells[60],out.length>5 && out.at(-1)===192 ? 63 : 0);
               }
-              if (nested) assert(cells[3]>=5 && cells[3]<=(choice ? 234 : 74));
+              if (nested) assert(cells[3]>=5 && cells[3]<=(arms ? 160 : choice ? 234 : 74));
               else assert.equal(cells[3],arith ? (cells[8]===14252 ? 28 : 27) : pair ? 11 : 5);
               assert.equal(out.length,cells[3]);
               return {status:0,bytes:Buffer.from(out)};
@@ -162,12 +166,15 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
           assert(a >= 0 && a <= 255 && out.length < 65536);
           out.push(a); a = 0; break;
         case 'get':
-          if (nested && a>=100) assert(a===99+cells[7] && a>=100 && a<=(choice?104:101));
+          if (arms && a===3700) assert.equal(cells[40],1);
+          else if (nested && a>=100) assert(a===99+cells[7] && a>=100 && a<=(choice?104:101));
           a = cells[index(a)]; break;
         case 'put': {
           const k=index(pop());
           if (nested && k===7) assert(a>=0 && a<=(choice?5:2) && Math.abs(a-cells[7])===1);
-          if (nested && k>=100 && k<4096) assert(k===100+cells[7] && k<=(choice?104:101));
+          if (arms && k===40) assert.equal(a,1-cells[40]);
+          if (arms && k===3700) assert(cells[40]===0 && a>256);
+          else if (nested && k>=100 && k<4096) assert(k===100+cells[7] && k<=(choice?104:101));
           if (choice && k===5 && a<out.length) {
             assert(fixes<2 && patch===-1 && a>=4 && a+4<out.length);
             assert.equal(out[a-1],fixes ? 233 : 132);
@@ -185,8 +192,8 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
               patch=-1;
             }
           } else if (literal && k>=4096) {
-            assert(k===4096+out.length && out.length<(choice ? 234 : nested ? 74 : arith ? 28 : pair ? 11 : 5) && a>=0 && a<=255);
-            if (short && out.length===(choice ? 233 : typed ? 67 : nested ? 73 : arith ? 26 : 10)) return {status:2,bytes:Buffer.alloc(0)};
+            assert(k===4096+out.length && out.length<(arms ? 160 : choice ? 234 : nested ? 74 : arith ? 28 : pair ? 11 : 5) && a>=0 && a<=255);
+            if (short && out.length===(arms ? 159 : choice ? 233 : typed ? 67 : nested ? 73 : arith ? 26 : 10)) return {status:2,bytes:Buffer.alloc(0)};
             out.push(a);
           }
           cells[k]=a; a=0; break;

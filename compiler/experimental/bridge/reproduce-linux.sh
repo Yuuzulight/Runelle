@@ -745,3 +745,11 @@ done
 cmp choice.stage2 choice.stage3
 cp choice.stage3 choice.bin
 package choice d0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 1f5d27624819d9d5f1f676f95b8a1578bf5384895ffcd5dba1e64960b889cf3f ../arms.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../arms.runelle > "arms.$stage"
+done
+cmp arms.stage2 arms.stage3
+cp arms.stage3 arms.bin
+package arms d83fefb74f205fa7434b02280f2bede01394fb64f83055303666991d247a4dfe

@@ -14,7 +14,15 @@
 .ifdef NESTED
 .ifdef TYPED
 .ifdef CHOICE
+.ifdef ARMS
+.org 13335
+.set .LmainShift,2852
+.set .LmaxBody,160
+.else
 .org 10483
+.set .LmainShift,0
+.set .LmaxBody,234
+.endif
 .else
 .org 8587
 .endif
@@ -44,7 +52,11 @@
 .endif
 .ifdef ARITH
 .ifdef CHOICE
+.ifdef ARMS
+.set .Ldata,0x406000
+.else
 .set .Ldata,0x405000
+.endif
 .else
 .set .Ldata,0x404000
 .endif
@@ -73,9 +85,9 @@
 .ifdef NESTED
 .ifdef CHOICE
 .ifdef SHORT
-.set .Lcapacity,233
+.set .Lcapacity,.LmaxBody-1
 .else
-.set .Lcapacity,234
+.set .Lcapacity,.LmaxBody
 .endif
 .else
 .ifdef SHORT
@@ -186,6 +198,14 @@ _start:
 .ifdef NESTED
 .ifdef CHOICE
     # Exactly two closed reservations, empty stack, no sticky mismatch.
+.ifdef ARMS
+    cmp DWORD PTR [r15+308],2
+    jne .Lbad
+    cmp DWORD PTR [r15+292],0
+    jne .Lbad
+    cmp DWORD PTR [r15+304],0
+    jne .Lbad
+.endif
     cmp DWORD PTR [r15+276],2
     jne .Lbad
     mov eax,[r15+180]
@@ -200,7 +220,7 @@ _start:
     cmp edx,[r15+72]
     jne .Lbad
     mov edi,[r15+284]
-    cmp edi,229
+    cmp edi,.LmaxBody-5
     ja .Lbad
     lea eax,[rdi+5]
     cmp eax,edx
@@ -396,10 +416,35 @@ _start:
     ret
 1:
 .endm
+.ifdef ARMS
+    # Fixed local count, search cursor, result index and one live name.
+    loadCell 8748,40,292
+    loadCell 8784,41,296
+    loadCell 8892,41,296
+    loadCell 8967,41,296
+    loadCell 9030,42,300
+    loadCell 9356,40,292
+    loadCell 9464,40,292
+    loadCell 9522,40,292
+    loadCell 9847,40,292
+    loadCell 10674,40,292
+    cmp r9,8825
+    jne 1f
+    cmp DWORD PTR [r15+292],1
+    jne .Lbad
+    cmp DWORD PTR [r15+296],1
+    jne .Lbad
+1:  loadCell 8825,3700,304
+    cmp r9,9226
+    jne 1f
+    cmp DWORD PTR [r15+300],1
+    jne .Lbad
+1:  loadCell 9226,42,300
+.endif
     loadCell 7232,14,264
-    loadCell 9789,15,268
-    loadCell 9015,60,212
-    loadCell 10347,71,172
+    loadCell 9789+.LmainShift,15,268
+    loadCell 9015+.LmainShift,60,212
+    loadCell 10347+.LmainShift,71,172
 .endif
 .ifdef CHOICE
 .set .Lslots,224
@@ -542,7 +587,7 @@ _start:
 3:  mov eax,[r15+80]
     dec eax
 .ifdef CHOICE
-    cmp eax,230
+    cmp eax,.LmaxBody-4
 .else
     cmp eax,70
 .endif
@@ -659,6 +704,83 @@ _start:
     cmp edi,.LcountMax
     ja .Lbad
 .ifdef CHOICE
+.ifdef ARMS
+    # Fixed write sites. No local name or cell number selects an address.
+    cmp r9,10627
+    jne 1f
+    cmp ecx,3700
+    jne .Lbad
+    cmp DWORD PTR [r15+292],0
+    jne .Lbad
+    cmp DWORD PTR [r15+304],0
+    jne .Lbad
+    cmp edx,256
+    jle .Lbad
+    test edi,edi
+    je .Lbad
+    cmp edx,[r15+.Lslots-4+rdi*4]
+    jne .Lbad
+    mov [r15+304],edx
+    jmp .Lnok
+1:  cmp ecx,40
+    jne 1f
+    cmp r9,10713
+    jne 2f
+    cmp edx,1
+    jne .Lbad
+    cmp DWORD PTR [r15+292],0
+    jne .Lbad
+    cmp DWORD PTR [r15+304],256
+    jle .Lbad
+    mov [r15+292],edx
+    jmp .Lnok
+2:  cmp r9,9503
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    cmp DWORD PTR [r15+292],1
+    jne .Lbad
+    cmp DWORD PTR [r15+300],1
+    jne .Lbad
+    cmp DWORD PTR [r15+296],0
+    jne .Lbad
+    mov [r15+292],edx
+    mov [r15+304],edx
+    inc DWORD PTR [r15+308]
+    jmp .Lnok
+1:  cmp ecx,41
+    jne 1f
+    cmp edx,[r15+292]
+    ja .Lbad
+    mov [r15+296],edx
+    jmp .Lnok
+1:  cmp ecx,42
+    jne 1f
+    cmp edx,[r15+292]
+    ja .Lbad
+    mov [r15+300],edx
+    jmp .Lnok
+1:  cmp r9,9089
+    jne 1f
+    cmp ecx,60
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    mov [r15+212],edx
+    jmp .Lnok
+1:  cmp r9,9927
+    je 2f
+    cmp r9,10886
+    je 2f
+    cmp r9,11145
+    jne 1f
+2:  cmp edx,[r15+56]
+    jne .Lbad
+    cmp edi,[r15+264]
+    jae .Lbad
+    jmp .LprepareSlot
+1:
+.endif
     cmp r9,8403
     jne 2f
     cmp eax,edx
@@ -669,14 +791,14 @@ _start:
     jne .Lbad
     mov [r15+272],eax
     jmp .LprepareSlot
-2:  cmp r9,8880
+2:  cmp r9,8880+.LmainShift
     jne 2f
     cmp edi,1
     jne .Lbad
     cmp edx,550
     jne .Lbad
     jmp .LprepareSlot
-2:  cmp r9,9806
+2:  cmp r9,9806+.LmainShift
     jne 2f
     test edi,edi
     jne .Lbad
@@ -767,6 +889,36 @@ _start:
     jne .Lbad
     jmp .LclearSlot
 .Loperator:
+.ifdef ARMS
+    # Return PC of stmt's pop distinguishes binding, lookup and
+    # binary reduction even when the local itself is named add.
+    mov rsi,[rsp+24]
+    sub rsi,r8
+    cmp rsi,8353
+    je .LexprPop
+    mov ecx,[r15+.Lreads+rdi*4]
+    cmp rsi,10650
+    jne 2f
+    cmp ecx,4
+    jne .Lbad
+    jmp .LclearSlot
+2:  cmp rsi,11234
+    jne 2f
+    cmp ecx,1
+    jne .Lbad
+    mov esi,[r15+304]
+    cmp [r15+.Lslots+rdi*4],esi
+    jne .Lbad
+    jmp .LclearSlot
+2:  cmp rsi,11542
+    jne .Lbad
+    cmp ecx,5
+    jne .Lbad
+    cmp DWORD PTR [r15+.Lslots+rdi*4],1412
+    jne .Lbad
+    jmp .LclearSlot
+.LexprPop:
+.endif
 .endif
     mov esi,[r15+.Lslots+rdi*4]
     cmp esi,433
@@ -811,7 +963,7 @@ _start:
     mov [r15+264],edx
     mov DWORD PTR [r15+88],0
     jmp .Lnok
-1:  cmp r9,9648
+1:  cmp r9,9648+.LmainShift
     jne 1f
     cmp ecx,15
     jne .Lbad
@@ -821,7 +973,7 @@ _start:
     jmp .Lnok
 1:  cmp r9,8476
     je 2f
-    cmp r9,9676
+    cmp r9,9676+.LmainShift
     jne 1f
 2:  cmp ecx,6
     jne .Lbad
@@ -837,7 +989,7 @@ _start:
     ja .Lbad
     cmp edx,4
     jb .Lbad
-    cmp edx,230
+    cmp edx,.LmaxBody-4
     ja .Lbad
     lea esi,[rdx+4]
     cmp esi,eax
@@ -1320,6 +1472,14 @@ _start:
     je 1f
     cmp rdx,1346
     je 1f
+.ifdef ARMS
+    cmp rdx,8810
+    je 1f
+    cmp rdx,9393
+    je 1f
+    cmp rdx,9713
+    je 1f
+.endif
     cmp rdx,2513
     jne .Lbad
 .ifdef PAIR

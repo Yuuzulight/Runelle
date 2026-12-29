@@ -13,11 +13,12 @@ function tools(cwd) {
 }
 module.exports=function execute(record,expected,wire,result,validateSnapshot,profile=false) {
   const mask=profile==='mask', classifier=profile==='alpha' || profile==='digit';
-  const choice=profile==='choice' || profile==='choice-short';
+  const arms=profile==='arms' || profile==='arms-short';
+  const choice=arms || profile==='choice' || profile==='choice-short';
   const typed=choice || profile==='typed' || profile==='typed-short';
   const nested=typed || profile==='nested' || profile==='nested-short';
   const arith=nested || profile==='arith' || profile==='arith-short';
-  const short=profile==='choice-short' || profile==='typed-short' || profile==='nested-short' || profile==='arith-short' || profile==='pair-short';
+  const short=profile==='arms-short' || profile==='choice-short' || profile==='typed-short' || profile==='nested-short' || profile==='arith-short' || profile==='pair-short';
   const pair=arith || short || profile==='pair';
   const literal=pair || profile==='litnum';
   const sequence=literal || profile==='sequence';
@@ -29,8 +30,8 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   const extra=token ? 20 : classifier ? 85 : mask ? 17 : 0;
   const guard=profile===true, predicate=profile==='predicate';
   const start=scan || dispatch ? 0 : walk ? 864 : predicate ? 832 : 816;
-  const size=choice ? 10483 : typed ? 8587 : nested ? 7363 : arith ? 7289 : pair ? 4607 : literal ? 3967 : sequence ? 3262 : scan ? 2318 : dispatch ? 1310 : walk ? 557+extra+store : predicate ? 303 : guard ? 236 : 299;
-  const extent=choice ? '0x0037c9' : typed ? '0x002d47' : nested ? '0x00278a' : arith ? '0x0026ea' : pair ? '0x001a6b' : literal ? '0x0017b8' : sequence ? '0x0012f8' : scan ? '0x000dfe' : dispatch ? '0x00110f' : token ? byte ? '0x0009e5' : '0x000989' : classifier ? '0x000a01' : mask ? '0x000878' : walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
+  const size=arms ? 13335 : choice ? 10483 : typed ? 8587 : nested ? 7363 : arith ? 7289 : pair ? 4607 : literal ? 3967 : sequence ? 3262 : scan ? 2318 : dispatch ? 1310 : walk ? 557+extra+store : predicate ? 303 : guard ? 236 : 299;
+  const extent=arms ? '0x0046d8' : choice ? '0x0037c9' : typed ? '0x002d47' : nested ? '0x00278a' : arith ? '0x0026ea' : pair ? '0x001a6b' : literal ? '0x0017b8' : sequence ? '0x0012f8' : scan ? '0x000dfe' : dispatch ? '0x00110f' : token ? byte ? '0x0009e5' : '0x000989' : classifier ? '0x000a01' : mask ? '0x000878' : walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
   const dataSize=guard ? '0x00010c' : '0x000108';
   assert.deepEqual(record,expected);
   // Independently bind the shared linker to the closed images.
@@ -38,9 +39,11 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   assert.equal(record.length,start+size);
   const normalized=Buffer.from(record.subarray(start));
   const budget=normalized.readUInt32LE(2);
-  assert((choice ? [0,1,2,3,4,19,20,21,22,255,256] : sequence ? [0,1,2,3,4,9,10,11,12,255,256] : scan ? [0,1,2,3,5,6,7,8,255,256] : mask ? [0] : classifier || token ? [0,1,255,256] : walk ? [0,1,4,255,256] : predicate || guard ? [0,256] : [0,1,2,3,254,255,256]).includes(budget));
+  assert((arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : sequence ? [0,1,2,3,4,9,10,11,12,255,256] : scan ? [0,1,2,3,5,6,7,8,255,256] : mask ? [0] : classifier || token ? [0,1,255,256] : walk ? [0,1,4,255,256] : predicate || guard ? [0,256] : [0,1,2,3,254,255,256]).includes(budget));
   normalized.writeUInt32LE(0,2);
-  if (choice) {
+  if (arms) {
+    assert.equal(hash(normalized),'111dddfba98c889954be475ec40d4c465c6ce083b50922ea35ed5bd2bcb09640');
+  } else if (choice) {
     assert.equal(hash(normalized),'79c34fc18103bffbd08402a261a0de18a8ac51c875af5966e4f18c1d0ecd3794');
   } else if (typed) {
     assert.equal(hash(normalized),'16e2436a8a2669adef124156f56bbf013ae60b75f7fe11936270119d78fcf5dc');
@@ -87,7 +90,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   const read=name=>fs.readFileSync(join(dir,name));
   try {
     const runtime=fs.readFileSync(join(__dirname,scan ? 'scan-runtime.S' : walk ? 'walk-runtime.S' : predicate ? 'predicate-runtime.S' : guard ? 'guard-runtime.S' : 'cursor-runtime.S'));
-    assert.equal(hash(runtime),scan ? '78bfc6116d43e9b1b5c768268eaa4dc903f694b8be6300aea18b7f47ae7f70a5' : walk ? '471a22a97131ab4f14f21632d9a4433cbc9fb834cab00c8a52128e3defa1d712'
+    assert.equal(hash(runtime),scan ? 'd0083e7903a15d97117a7cfc7c825946e560e1a9024c2564056d8fec4a3ad745' : walk ? '471a22a97131ab4f14f21632d9a4433cbc9fb834cab00c8a52128e3defa1d712'
        : predicate ? '3959bd8908375b6005f5de22c9fc5df6487caf897f924cb93d16ca6d2ca5511a' :
       guard ? 'beafa1dec8435a34a5d9a4504c74a0504057799871a801e1f552e0dd7777d40c' :
       '758788e8f69b6a2786ed1438df95e1c6262fcbc6a361446a7aacf4ca8b8ac913');
@@ -96,6 +99,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     fs.writeFileSync(join(dir,'snapshot.bin'),wire,{flag:'wx'});
     const flags=extra ? ['--defsym','CLASSIFY=1'] : [];
     if (token) flags.push('--defsym','TOKCELL=1');
+    if (arms) flags.push('--defsym','ARMS=1');
     if (choice) flags.push('--defsym','CHOICE=1');
     if (typed) flags.push('--defsym','TYPED=1');
     if (nested) flags.push('--defsym','NESTED=1');
@@ -114,6 +118,8 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     const text=read('object.text');
     assert.deepEqual(text.subarray(0,size),expected.subarray(start));
     assert.equal(hash(text.subarray(size)),
+      arms ? (short ? '1411630ab740449cd6f592f821a51f74d3e4db7b411fb9be845b3991a6e743b5' :
+        '7519f604c9c582c96fb3c9702bbc6815202b3dc64bc39a937cea33c603783d9f') :
       choice ? (short ? '069f231e0a407c6bc2eafd4f5a8ce8493e609e98a9f8f482c4b9352fc4a573e5' :
         '4aa03e670a4076ad6d3e651f8b02487363aaff5e00cda2e070580e79c4322099') :
       typed ? (short ? 'b7b2b323dcda9194e4f1beea875aeb0b8a988e951b4b7d61c82d431f6efebe24' :
@@ -139,16 +145,16 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     run('ld','-nostdlib','-z','noexecstack','-Ttext=0x401000','-o','witness','witness.o');
     for (const name of ['witness.o','witness']) assert.match(run('readelf','-r',name),/no relocations/);
     const ph=run('readelf','-lW','witness');
-    assert.match(ph,choice ? /Entry point 0x4038f3/ : typed ? /Entry point 0x40318b/ : nested ? /Entry point 0x402cc3/ : arith ? /Entry point 0x402c79/ : pair ? /Entry point 0x4021ff/ : literal ? /Entry point 0x401f7f/ : sequence ? /Entry point 0x401cbe/ : scan ? /Entry point 0x40190e/ : dispatch ? /Entry point 0x40151e/ : byte ? /Entry point 0x40126e/ : token ? /Entry point 0x40125d/ : classifier ? /Entry point 0x401282/ : mask ? /Entry point 0x40123e/ : walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
+    assert.match(ph,arms ? /Entry point 0x404417/ : choice ? /Entry point 0x4038f3/ : typed ? /Entry point 0x40318b/ : nested ? /Entry point 0x402cc3/ : arith ? /Entry point 0x402c79/ : pair ? /Entry point 0x4021ff/ : literal ? /Entry point 0x401f7f/ : sequence ? /Entry point 0x401cbe/ : scan ? /Entry point 0x40190e/ : dispatch ? /Entry point 0x40151e/ : byte ? /Entry point 0x40126e/ : token ? /Entry point 0x40125d/ : classifier ? /Entry point 0x401282/ : mask ? /Entry point 0x40123e/ : walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
     assert.match(ph,/There are 4 program headers/);
     assert.match(ph,/GNU_STACK.* RW /);
     const loads=ph.split('\n').filter(s=>/^  LOAD /.test(s)).map(s=>s.trim().split(/\s+/));
-    const dataOffset=choice ? 20480 : arith ? 16384 : sequence || dispatch ? 12288 : 8192;
-    const address=choice ? '0x0000000000405000' : arith ? '0x0000000000404000' : sequence || dispatch ? '0x0000000000403000' : '0x0000000000402000';
+    const dataOffset=arms ? 24576 : choice ? 20480 : arith ? 16384 : sequence || dispatch ? 12288 : 8192;
+    const address=arms ? '0x0000000000406000' : choice ? '0x0000000000405000' : arith ? '0x0000000000404000' : sequence || dispatch ? '0x0000000000403000' : '0x0000000000402000';
     assert.deepEqual(loads,[
       ['LOAD','0x000000','0x0000000000400000','0x0000000000400000','0x000120','0x000120','R','0x1000'],
       ['LOAD','0x001000','0x0000000000401000','0x0000000000401000',extent,extent,'R','E','0x1000'],
-      ['LOAD',choice ? '0x005000' : arith ? '0x004000' : sequence || dispatch ? '0x003000' : '0x002000',address,address,dataSize,dataSize,'R','0x1000'],
+      ['LOAD',arms ? '0x006000' : choice ? '0x005000' : arith ? '0x004000' : sequence || dispatch ? '0x003000' : '0x002000',address,address,dataSize,dataSize,'R','0x1000'],
     ]);
     const elf=read('witness');
     assert.deepEqual(elf.subarray(4096,4096+text.length),text);
@@ -176,8 +182,9 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
       else if (jump[1]==='call') assert.equal(dest,classifier && pc===0x374 ? 441 : 0);
       else assert(dest>=size);
     }
+    const boundArms=arms;
     if (scan) {
-      assert.deepEqual(sys,choice ? [0x2ab5,0x37c5] : typed ? [0x236c,0x2d43] : nested ? [0x1e72,0x2786] : arith ? [0x1e3b,0x26e6] : pair ? [0x138b,0x1a67] : literal ? [0x10dc,0x17b4] : sequence ? [0xdc4,0x12f4] : [0xa06,0xdfa]);
+      assert.deepEqual(sys,boundArms ? [0x3603,0x46d4] : choice ? [0x2ab5,0x37c5] : typed ? [0x236c,0x2d43] : nested ? [0x1e72,0x2786] : arith ? [0x1e3b,0x26e6] : pair ? [0x138b,0x1a67] : literal ? [0x10dc,0x17b4] : sequence ? [0xdc4,0x12f4] : [0xa06,0xdfa]);
       // Each invocation has a depth trap. Only recursive profiles have
       // self calls, exactly the two operands targeting expr at 6132 or 7036.
       const calls=[[234,17],[273,37],[307,37],[358,37],[392,37],[437,37],[477,37],[533,37],[573,37],
@@ -299,9 +306,42 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
         checked.splice(checked.findIndex(pc=>pc>7208),Infinity,
           7554,7610,7718,8132,8610,8626);
       }
+      if (boundArms) {
+        // The four local helpers occupy [8699,11551). The main arm
+        // calls now enter stmt and leave. No new recursive edges.
+        jumps[0][1]=11551;
+        calls.splice(calls.findIndex(([pc])=>pc>=8699),Infinity,
+          [8844,4289],[9049,8699],[9135,3018],[9185,3018],[9294,3018],[9321,17],[9435,3018],[9581,3018],
+          [9614,57],[9661,1302],[9683,423],[9727,77],[9760,57],[9794,37],[9873,17],[9906,57],
+          [9945,4066],[9967,4289],[10007,4289],[10063,4289],[10126,17],[10153,8699],[10183,17],[10210,1302],
+          [10232,57],[10279,1302],[10306,17],[10328,3687],[10378,3018],[10428,3018],[10478,3018],[10528,3018],
+          [10578,3018],[10606,4289],[10645,4348],[10736,17],[10763,17],[10785,57],[10837,17],[10865,57],
+          [10904,4066],[10926,1302],[10948,57],[10995,1302],[11022,17],[11050,57],[11096,17],[11124,57],
+          [11163,4066],[11185,1302],[11207,9035],[11229,4348],[11251,57],[11298,1302],[11325,17],[11375,3018],
+          [11397,3687],[11419,4972],[11441,57],[11488,1302],[11515,17],[11537,4348],[11565,77],[11587,1302],
+          [11609,57],[11661,17],[11683,8362],[11711,57],[11750,4066],[11772,1302],[11822,7036],[11844,3864],
+          [11915,17],[11965,3018],[12015,3018],[12065,3018],[12115,3018],[12137,8430],[12159,57],[12206,1302],
+          [12233,17],[12283,9600],[12305,9335],[12327,57],[12374,1302],[12401,17],[12451,3018],[12479,2998],
+          [12546,3552],[12568,8503],[12590,4348],[12612,4348],[12676,4066],[12698,57],[12745,1302],[12772,17],
+          [12794,57],[12841,1302],[12868,17],[12918,9600],[12940,9335],[12962,57],[13009,1302],[13036,17],
+          [13058,8503],[13080,57],[13127,1302],[13154,17],[13176,3687],[13225,17],[13252,57],[13304,17],
+          [13326,57]);
+        arms.splice(arms.findIndex(([pc])=>pc>=8699),Infinity,
+          [8790,9015],[8865,8946],[9059,9307],[9373,9594],[9528,9539],[9641,10749],[9693,9740],[9826,10722],
+          [9853,9886],[10106,10139],[10163,10196],[10259,10292],[10812,10823],[10975,11008],[11071,11082],[11278,11311],
+          [11468,11501],[11636,11647],[11890,11901],[12186,12219],[12354,12387],[12725,12758],[12821,12854],[12989,13022],
+          [13107,13140],[13205,13238],[13279,13290]);
+        jumps.splice(jumps.findIndex(([pc])=>pc>=8699),Infinity,
+          [8941,9010],[9010,8769],[9302,9329],[9534,9589],[9589,9335],[9735,9669],[9881,9886],[10134,10139],
+          [10191,10196],[10287,10314],[10717,10744],[10744,10771],[10818,10845],[11003,11030],[11077,11104],[11306,11333],
+          [11496,11523],[11642,11669],[11896,11923],[12214,12241],[12382,12409],[12753,12780],[12849,12876],[13017,13044],
+          [13135,13162],[13233,13238],[13285,13312]);
+        checked.push(
+          8982,9236,9252,9479,10037,10093,10689);
+      }
       const edges=(kind,pairs)=>pairs.map(([a,b])=>[a,kind,b]);
       assert.deepEqual(control,[...edges('jmp',jumps),...edges('je',arms),...edges('call',calls),
-        ...edges('jns',calls.map(([a])=>[a-11,a])),[664,'jns',675],[1335,'jns',1346],...(sequence ? [[2502,'jns',2513]] : []),
+        ...edges('jns',calls.map(([a])=>[a-11,a])),...(boundArms ? [8799,9382,9702].map(pc=>[pc,'jns',pc+11]) : []),[664,'jns',675],[1335,'jns',1346],...(sequence ? [[2502,'jns',2513]] : []),
         ...checked.map(a=>[a,'jno',a+11])].sort((a,b)=>a[0]-b[0]));
       assert.deepEqual(services,[[87,0],...[48,68,129,193].map(a=>[a,16]),
         ...[104,168,991,1199,1293,1423,1508,1672,1791,1937,2017,2215].map(a=>[a,24]),
@@ -310,17 +350,19 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
         ...(literal ? [3009,3074,3184,3220,3273,3309,3375,3411,3477,3513].map(a=>[a,16]) : []),
         ...(literal ? [3091,3158,3248,3350,3452,3543,3589,3678,3729].map(a=>[a,24]) : []),
         ...(pair ? [3815,3875,3974].map(a=>[a,16]) : []),
-        ...(choice ? [7228,9011,9785,10343].map(a=>[a,16]) : typed ? [[8447,16]] : []),
+        ...(boundArms ? [7228,8744,8780,8821,8888,8963,9026,9222,9352,9460,9518,9843,10670,11863,12637,13195].map(a=>[a,16]) : choice ? [7228,9011,9785,10343].map(a=>[a,16]) : typed ? [[8447,16]] : []),
         ...(nested ? [4057,4196,4339].map(a=>[a,16]) : arith ? [4243,4382,4525].map(a=>[a,16]) : []),
         ...(nested ? [4027,4213,4280,4407,...Array.from({length:11},(_,i)=>4436+50*i),
           4992,5042,5092,5189,5239,5363,5413,5537,5587,5637,
           ...(typed ? [...Array.from({length:8},(_,i)=>5761+i*50),...Array.from({length:8},(_,i)=>6213+i*50),
-            7056,...(choice ? [7319,7924,8040,8171,8399,8472,8540,8646,8876,8948,9091,9141,9191,9241,
+            7056,...(boundArms ? [7319,7924,8040,8171,8399,8472,8540,8646,8719,8761,8905,8933,9002,9085,
+              9113,9163,9272,9413,9499,9559,9923,10356,10406,10456,10506,10556,10623,10709,10882,11141,11353,
+              11728,11800,11943,11993,12043,12093,12261,12429,12496,12524,12654,12896] : choice ? [7319,7924,8040,8171,8399,8472,8540,8646,8876,8948,9091,9141,9191,9241,
               9409,9577,9644,9672,9802,10044] : [7305,7910,8026,8157])] : [6152,6401,6898,7014])].map(a=>[a,24]) :
           arith ? [4027,4066,4399,4466,4593,...Array.from({length:11},(_,i)=>4622+50*i),
           5178,5228,5278,5375,5425,5549,5599,5723,5773,5823,6399,6896,7012].map(a=>[a,24]) :
           pair ? [4027,4066,4436].map(a=>[a,24]) : []),
-        ...[28,671,1342,...(sequence?[2509]:[]),...calls.map(([a])=>a-4),...checked.map(a=>a+7)].map(a=>[a,32])]
+        ...[28,671,1342,...(sequence?[2509]:[]),...(boundArms?[8806,9389,9709]:[]),...calls.map(([a])=>a-4),...checked.map(a=>a+7)].map(a=>[a,32])]
         .sort((a,b)=>a[0]-b[0]));
       assert.equal(ops.get(1115),'imul eax,edx');
       for (const pc of [661,1332]) assert.equal(ops.get(pc),'dec r13d');
@@ -397,7 +439,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
         [229,'jmp',144],[237,'jns',248],[248,'call',17],[279,'jns',290],[290,'call',122]]);
       assert.equal(ops.get(193),'dec r13d');
     }
-    const r=spawnSync('./witness',[],{cwd:dir,env,stdio:['ignore','pipe','pipe'],timeout:2000,maxBuffer:choice ? 234 : nested ? 74 : sequence ? 72 : 64});
+    const r=spawnSync('./witness',[],{cwd:dir,env,stdio:['ignore','pipe','pipe'],timeout:2000,maxBuffer:arms ? 160 : choice ? 234 : nested ? 74 : sequence ? 72 : 64});
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stdout,r.stderr.length],[...result,0]);
     if (arith && !r.status) return r.stdout;

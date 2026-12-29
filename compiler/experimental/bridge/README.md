@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 90 raw and linked
-programs. It also checks the ordered hashes of the 89 earlier linked
-programs through `f5480ef`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 91 raw and linked
+programs. It also checks the ordered hashes of the 90 earlier linked
+programs through `4fd9d07`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3353,9 +3353,47 @@ expected first overflow site. Eighty damaged branch targets receive
 static checks only. Run the existing Linux x64 `--bridge` entry point
 for both builds and the historical replay.
 
-The next step is to carry the live local table and leave through this
-scanner-driven branch. Multiple statements, nested bodies, compiler
-services beyond this specialization and self-compilation remain open.
+### One immutable local per arm
+
+The private arms driver compiles a fixed two-statement sequence in
+each arm of the typed branch. For example,
+
+    if eq(1,2){bind x=1 add(x,2)}else{bind x=3 add(x,4)}return 1
+
+The nullary frame starts empty. The specialization in arm-source.js
+uses the bootstrap stmt binding path, number for each signed literal,
+and the existing local, value, binary and leave routines. The only
+reachable name entry is 3700. There are no formal parameters to fall
+back to. The runtime maps cells 40–42 to offsets 292–303, the name to
+304 and the completed release count to 308. Declaration happens after
+initialization. Lookup searches the live slot once. The load uses
+[rbp-8]. Both branches emit pop rcx and pop rbp before transfer and
+leave clears the live name before the next arm. Stack occupancy peaks
+at five entries including the condition hole, add token and reference.
+
+At most 6814 source bytes and 34 declarations produce 13335 driver
+bytes. The 160-byte output bound includes a 68-byte predicate, 13
+branch bytes, two 37-byte arms and a five-byte return literal. A second
+159-byte harness verifies exact fit, refusal and terminal error order.
+
+Run `--bridge-scan` for two clean builds. Each covers 144 cases across
+11 budgets with 17 successful bodies, 67 aborts, 23 read errors and
+37 fuel traps, plus four short-buffer cases. Lookup needs tick 20 on
+the first miss fixture. On truncated input a read error precedes the
+first leave tick at 22. The minimal whole example needs 49 ticks.
+There are 50 malformed compiler inputs, two changed guards and 13335
+static driver mutations. Eight fixed outputs match the full hosted
+compiler and independent GNU assembly. Four return, two trap in the
+predicate and two trap in a live local addition. The latter check RBP
+16 bytes below the entry stack pointer and a 32-byte trap depth.
+Eighty damaged jumps and 64 invalid slot displacements stay unexecuted.
+
+Nine rejected bodies also match the hosted bootstrap, including
+duplicate, shadowing and out-of-scope examples. The restricted native
+driver refuses additional declarations, nested blocks and nonliteral
+returns by shape. Only lookup misses inside add exercise live native
+name resolution. General sequencing, simultaneous live bindings and
+self-compilation remain open.
 
 ### Native bootstrap depth boundary
 
@@ -3495,7 +3533,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ninety raw and linked programs and
+oracles. The two runs must agree on all ninety-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
