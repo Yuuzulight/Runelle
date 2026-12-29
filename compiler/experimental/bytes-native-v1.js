@@ -135,4 +135,7 @@ function compileExpression(source,group=true) {
   const text = require('./pcm16-native-v1').expressionText(wire,group);
   return {source,wire,object:objectFile(text)};
 }
-module.exports = {compile,identify,compileExpression};
+function compileExplicit(wire,plan) {
+  return objectFile(require('./bytes-explicit-native-v1').explicitText(wire,plan));
+}
+module.exports = {compile,identify,compileExpression,compileExplicit};
