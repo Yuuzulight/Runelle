@@ -8,11 +8,11 @@ const {pcmOracle,malformed}=require('../bytes-native-checks');
 const {replay}=require('../bytes-explicit-v3');
 const {run}=require('../../../runelle/pure');
 const max=8*1024*1024;
-assert(process.argv.length===2 || (process.argv.length===3 && process.argv[2]==='--measure'));
+assert(process.argv.length===2 || (process.argv.length===3 && ['--measure','--batch','--confirm'].includes(process.argv[2])));
 
 // Only the reviewed, pinned function is loaded. Keep Mana private and
 // outside the checkout. Consume at most one byte beyond the expected size.
-function guards(cwd,scan) {
+function guards(cwd,scan,batch) {
   const bytes=Buffer.alloc(2706);
   const n=fs.readSync(0,bytes,0,bytes.length,null);
   assert.equal(n,2705,'Supply the pinned Mana blob on stdin by file redirection');
@@ -28,7 +28,7 @@ function guards(cwd,scan) {
   const path=join(cwd,'pinned.cjs');
   fs.writeFileSync(path,'module.exports = scan => ['+fn+','+changed+'];');
   const [mana,chunked]=require(path)(scan);
-  return [mana,chunked].map(fn=>wav=>wav.length<=max && fn(wav));
+  return [mana,chunked,require(path)(batch)[1]].map(fn=>wav=>wav.length<=max && fn(wav));
 }
 function chunk(id,payload) {
   const out=Buffer.alloc(8+payload.length+(payload.length&1));
@@ -88,13 +88,17 @@ try {
     }
     return true;
   }
-  const [mana,candidate]=guards(cwd,scan);
+  const batching=require('./batch')(api);
+  const [mana,candidate,batched]=guards(cwd,scan,batching.scan);
   function compare(b,decision,lengths) {
     trace=[];
     assert.equal(mana(b),decision);
     assert.equal(candidate(b),decision);
     assert.deepEqual(trace,lengths);
     trace=null;
+    batching.begin();
+    assert.equal(batched(b),decision);
+    assert.deepEqual(batching.end(),lengths);
     cases++;
     positive+=Number(decision);
   }
@@ -140,9 +144,22 @@ try {
     compare(input,kind==='quiet',Array(n).fill(256));
     const frames=Buffer.concat(Array.from({length:n},(_,i)=>
       encodeFrame(payload.subarray(i*256,(i+1)*256))));
-    corpus.push({kind,input,frames,n});
+    corpus.push({kind,input,frames,n,regions:[input.subarray(44)]});
   }
-  console.error(JSON.stringify({cases,positive,calls,unique:checked.size}));
+  assert.equal(cases,76);
+  assert.equal(batching.counts().executed,calls);
+  console.error(JSON.stringify({cases,positive,calls,unique:checked.size,...batching.counts()}));
+  const sizesCorpus=[254,256,258].map(n=>{
+    const input=wav(samples(n));
+    return {kind:'bytes'+n,input,regions:[input.subarray(44)]};
+  });
+  const multi=riff(meta,fmt(),a,meta,b);
+  const start=12+meta.length+fmt().length+8;
+  sizesCorpus.push({kind:'multi',input:multi,regions:[multi.subarray(start,start+254),multi.subarray(-258)]});
+  for (const {input} of sizesCorpus)
+    for (const fn of [mana,candidate,batched]) assert.equal(fn(input),true);
+  if (process.argv[2]==='--batch'||process.argv[2]==='--confirm')
+    require('./batch').measure(api,corpus.concat(sizesCorpus),[mana,candidate,batched],process.argv[2]==='--confirm');
   if (process.argv[2]==='--measure') {
     function wrapper(fn,input,n) {
       const expected=mana(input);
@@ -165,6 +182,16 @@ try {
       }
     }
   }
+  // Cross a dispatch boundary with a final two-byte frame. A false in
+  // the first batch must prevent even submitting the next batch.
+  for (const at of [0,8190,8192,-1]) {
+    const before=batching.counts().dispatches;
+    const lengths=Array(at===0?1:32).fill(256);
+    if (at===8192 || at===-1) lengths.push(2);
+    compare(wav(samples(8194,at)),at===-1,lengths);
+    assert.equal(batching.counts().dispatches-before,lengths.length===33?2:1);
+  }
+  console.error('Four additional cross-batch prefix checks passed');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
 }

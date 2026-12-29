@@ -15,6 +15,7 @@ extern int napi_get_typedarray_info(env,value,int*,size_t*,void**,value*,size_t*
 extern int napi_is_arraybuffer(env,value,bool*);
 extern int napi_create_function(env,const char*,size_t,callback,void*,value*);
 extern int napi_set_named_property(env,value,const char*,value);
+extern int napi_create_buffer_copy(env,size_t,const void*,void**,value*);
 extern int napi_create_double(env,double,value*);
 extern int napi_throw_error(env,const char*,const char*);
 
@@ -32,7 +33,7 @@ static value number(env e,double x) {
     value v;
     return napi_create_double(e,x,&v) ? fail(e) : v;
 }
-static size_t unpack(env e,info args,frame *owned,size_t cap) {
+static size_t view(env e,info args,const unsigned char **bytes) {
     size_t argc=2,n,offset;
     value argv[2],storage;
     int type;
@@ -40,17 +41,27 @@ static size_t unpack(env e,info args,frame *owned,size_t cap) {
     void *data;
     if (napi_get_cb_info(e,args,&argc,argv,NULL,NULL) || argc!=1 ||
         napi_get_typedarray_info(e,argv[0],&type,&n,&data,&storage,&offset) ||
-        type!=1 || !data || !n || n>cap*frame_size || n%frame_size ||
+        type!=1 || !data || !n ||
         napi_is_arraybuffer(e,storage,&ordinary) || !ordinary) return 0;
-    memcpy(owned,data,n);
-    for (size_t i=0;i<n/frame_size;i++) {
+    *bytes=data;
+    return n;
+}
+static bool valid(const frame *owned,size_t count) {
+    for (size_t i=0;i<count;i++) {
         uint32_t version,len;
         memcpy(&version,owned[i],4);
         memcpy(&len,owned[i]+4,4);
         if (version!=1 || !len || len>256 || len%2) return 0;
         for (size_t j=8+len;j<frame_size;j++) if (owned[i][j]) return 0;
     }
-    return n/frame_size;
+    return true;
+}
+static size_t unpack(env e,info args,frame *owned,size_t cap) {
+    const unsigned char *data;
+    size_t n=view(e,args,&data);
+    if (!n || n>cap*frame_size || n%frame_size) return 0;
+    memcpy(owned,data,n);
+    return valid(owned,n/frame_size) ? n/frame_size : 0;
 }
 static value scan(env e,info args) {
     frame owned;
@@ -59,6 +70,56 @@ static value scan(env e,info args) {
     uint32_t visits=r.counters, reads=r.counters>>32;
     if ((uint64_t)r.word>1 || visits>10000 || reads>256) return fail(e);
     return number(e,r.word+2*visits+32768*reads);
+}
+
+// Synchronous private transport. No callbacks or borrowed addresses after
+// copying. Both the measured transport control and batch use this routine.
+__attribute__((noinline))
+static size_t prepare(env e,info args,frame *owned) {
+    const unsigned char *data;
+    size_t n=view(e,args,&data);
+    if (!n || n>256*max_frames || n%2) return 0;
+    size_t count=(n+255)/256;
+    for (size_t i=0;i<count;i++) {
+        uint32_t version=1,len=n>256?256:n;
+        memcpy(owned[i],&version,4);
+        memcpy(owned[i]+4,&len,4);
+        memcpy(owned[i]+8,data,len);
+        memset(owned[i]+8+len,0,256-len);
+        n-=len;
+        data+=len;
+    }
+    return valid(owned,count) ? count : 0;
+}
+static value dispatch(env e,const frame *owned,size_t n) {
+    if (!n) return fail(e);
+    struct result records[max_frames];
+    _Static_assert(sizeof(struct result)==16,"private result");
+    size_t used=0;
+    while (used<n) {
+        struct result r=extract(owned[used]);
+        records[used++]=r;
+        // Both false and a language fault terminate the prefix.
+        if (r.word!=1) break;
+    }
+    value out;
+    if (napi_create_buffer_copy(e,used*sizeof *records,records,NULL,&out)) return fail(e);
+    return out;
+}
+static value batch(env e,info args) {
+    frame owned[max_frames];
+    size_t n=prepare(e,args,owned);
+    return dispatch(e,owned,n);
+}
+static value packed(env e,info args) {
+    frame owned[max_frames];
+    size_t n=unpack(e,args,owned,max_frames);
+    return dispatch(e,owned,n);
+}
+static value transport(env e,info args) {
+    frame owned[max_frames];
+    size_t n=prepare(e,args,owned);
+    return n ? number(e,n) : fail(e);
 }
 
 static uint64_t now(void) {
@@ -92,9 +153,9 @@ static value current(env e,info args) { return measure(e,args,extract); }
 static value prior(env e,info args) { return measure(e,args,classic); }
 
 value napi_register_module_v1(env e,value exports) {
-    const char *names[]={"scan","current","prior"};
-    callback funcs[]={scan,current,prior};
-    for (int i=0;i<3;i++) {
+    const char *names[]={"scan","current","prior","batch","packed","transport"};
+    callback funcs[]={scan,current,prior,batch,packed,transport};
+    for (int i=0;i<6;i++) {
         value fn;
         if (napi_create_function(e,names[i],strlen(names[i]),funcs[i],NULL,&fn) ||
             napi_set_named_property(e,exports,names[i],fn)) return fail(e);
