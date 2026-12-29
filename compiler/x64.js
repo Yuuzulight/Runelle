@@ -75,7 +75,10 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
       return ['add','sub','mul','div'].includes(kind) &&
         terms.every(param) && terms[0][2]===0 && terms[1][2]===1;
     }
-    function tree([op,,id,args]) {
+    // Track the only two hazardous divisors down the verified tree.
+    // Bit 0 represents zero, bit 1 represents -1. ESI is the unchanged
+    // signed second parameter until the terminal arithmetic executes.
+    function tree([op,,id,args],hazards=3) {
       if (op==='const') { emit('b8'); word(id); emit('4898c3'); return; }
       if (op==='param') { emit(id===0?'4863c7c3':'4863c6c3'); return; }
       if (op==='if') {
@@ -88,15 +91,25 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
           if (short) bytes.push(k&255); else word(k);
         }
         branch(test[0]==='lt'?'0f8d':'0f85',other);
-        tree(left); mark(other); tree(right); return;
+        let yes=hazards, no=hazards;
+        if (x[2]===1 && y[0]==='const') {
+          const passes=v=>test[0]==='lt' ? v<y[2] : v===y[2];
+          const selected=(passes(0)?1:0) | (passes(-1)?2:0);
+          yes &= selected;
+          no &= ~selected;
+        }
+        tree(left,yes); mark(other); tree(right,no); return;
       }
       const kind=args[0][0];
       if (kind==='div') {
-        const safe=Symbol();
-        emit('85f6'); branch('0f84','zero');
-        emit('83feff'); branch('0f85',safe);
-        emit('81ff00000080'); branch('0f84','overflow');
-        mark(safe); emit('89f899f7fe89c7');
+        if (hazards) {
+          const safe=Symbol();
+          emit('85f6'); branch('0f84','zero');
+          emit('83feff'); branch('0f85',safe);
+          emit('81ff00000080'); branch('0f84','overflow');
+          mark(safe);
+        }
+        emit('89f899f7fe89c7');
       } else {
         emit({add:'01f7',sub:'29f7',mul:'0faffe'}[kind]);
         branch('0f80','overflow');

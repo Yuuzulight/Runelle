@@ -18,7 +18,8 @@ const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
 const division=['--division','--division-triage','--division-confirm'].includes(mode);
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
 const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
-const partition=['--partition','--partition-profile','--partition-triage','--partition-confirm'].includes(mode);
+const proof=['--proof','--proof-triage','--proof-confirm'].includes(mode);
+const partition=proof || ['--partition','--partition-profile','--partition-triage','--partition-confirm'].includes(mode);
 const cursor=['--cursor','--cursor-triage','--cursor-confirm'].includes(mode);
 const audit=mode==='--rotation-audit';
 const rotation=audit || ['--rotation','--rotation-profile','--rotation-triage','--rotation-confirm'].includes(mode);
@@ -846,6 +847,57 @@ function compareCursor() {
   }
 }
 
+function checkDivisorProof(source) {
+  const base=join(__dirname,'../../../Runelle-cost');
+  assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+    '28700c20d4d14a5de13a3b497008607bf8927087');
+  assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
+  const path=join(base,'compiler/experimental');
+  const prior={
+    build:s=>require(join(path,'linux-x64')).compilePairDecision(s,'linux-x64'),
+    assembly:ir=>require(join(path,'reference')).assembly(ir,true,false,true),
+  };
+  for (const [s] of corpus) assert.deepEqual(optimized.build(s),prior.build(s));
+  const quotient=(a,b)=>b===0 ? Division : a===min && b===-1 ? Overflow : Number(BigInt(a)/BigInt(b));
+  const cases=[
+    ['if lt(b,1) {a} else {g(div(a,b))}',1,(a,b)=>b<1?a:quotient(a,b)],
+    ['if lt(b,-1) {g(div(a,b))} else {b}',1,(a,b)=>b< -1?quotient(a,b):b],
+    ['if eq(b,-2) {g(div(a,b))} else {a}',1,(a,b)=>b===-2?quotient(a,b):a],
+    ['if eq(b,0) {a} else {if eq(b,-1) {b} else {g(div(a,b))}}',1,
+      (a,b)=>b===0?a:b===-1?b:quotient(a,b)],
+    ['if lt(b,0) {if eq(b,-1) {a} else {g(div(a,b))}} else {g(div(a,b))}',1,
+      (a,b)=>b===-1?a:quotient(a,b)],
+    ['if lt(b,1) {g(div(a,b))} else {g(div(a,b))}',1,quotient],
+    ['if eq(b,-2147483648) {g(div(a,b))} else {b}',1,(a,b)=>b===min?quotient(a,b):b],
+    ['if eq(b,2147483647) {g(div(a,b))} else {b}',1,(a,b)=>b===max?quotient(a,b):b],
+    ['if lt(b,0) {g(div(a,b))} else {a}',0,(a,b)=>b<0?quotient(a,b):a],
+    ['if lt(b,-1) {a} else {g(div(a,b))}',0,(a,b)=>b< -1?a:quotient(a,b)],
+    ['if eq(b,-1) {a} else {g(div(a,b))}',0,(a,b)=>b===-1?a:quotient(a,b)],
+    ['if eq(b,0) {a} else {g(div(a,b))}',0,(a,b)=>b===0?a:quotient(a,b)],
+    ['if lt(a,1) {g(div(a,b))} else {a}',0,(a,b)=>a<1?quotient(a,b):a],
+    ['if lt(b,a) {g(div(a,b))} else {b}',0,(a,b)=>b<a?quotient(a,b):b],
+    ['g(div(a,b))',0,quotient],
+  ];
+  const values=[min,min+1,-129,-128,-3,-2,-1,0,1,2,3,127,128,max-1,max];
+  function checkBytes(s,removed) {
+    const before=prior.build(s), after=optimized.build(s);
+    if (!removed) assert.deepEqual(after,before);
+    assert.equal(before.object.length-after.object.length,removed*29);
+  }
+  checkBytes(source,1);
+  for (const [body,removed,expected] of cases) {
+    const s=closed(body,'fn g(t:Int)->Int{return t} ');
+    const data=pack(s,values.flatMap(a=>values.map(b=>[a,b,expected(a,b)])));
+    checkBytes(s,removed);
+    for (const version of [prior,optimized]) {
+      qualify(s,version);
+      check(data);
+    }
+  }
+  console.error(cases.length,'decision trees,',cases.length*values.length**2,'pairs per revision');
+  return prior;
+}
+
 function comparePartition() {
   const fixture=fs.readFileSync(join(__dirname,'partition.runelle'),'utf8').replaceAll('\r\n','\n');
   assert.equal(require('node:crypto').createHash('sha256').update(fixture).digest('hex'),
@@ -871,10 +923,11 @@ function comparePartition() {
   const data=pack(source,rows), boundaries=pack(source,edges);
   const profile=mode==='--partition-profile';
   if (!profile) checkDecision(source);
+  const baseline=proof ? checkDivisorProof(source) : undefined;
   const names=[...(profile?[]:['Prior']),'Runelle','C','Rust','CFormula','RustFormula'];
   for (const name of names) {
     const formula=name.endsWith('Formula');
-    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?undefined:optimized);
+    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?baseline:optimized);
     else {
       if (name.startsWith('C')) tool('cc',['-O3','-std=c11','-Wall','-Werror',...(formula?['-DFORMULA']:[]),
         '-c',join(__dirname,'partition.c'),'-o','main.o']);
@@ -890,7 +943,7 @@ function comparePartition() {
       tool('objdump',['-d','--disassemble=pairi32','main']).toString());
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
-  if (mode==='--partition') return;
+  if (mode==='--partition' || mode==='--proof') return;
   const rounds=mode.endsWith('confirm')?12:6;
   const checksum=2048n*rows.reduce((s,r)=>s+BigInt(r[2]),0n);
   console.log('round,name,ns_per_call,checksum');
