@@ -48,18 +48,18 @@ function canonicalGraph(g){
     edges:[...g.edges].sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0),
     entries:[...g.entries].sort()};
 }
-function expression(e,st,mut,claims){
+function expression(e,st,mut,claims,summaries){
   if(e.kind==='literal')return{st,b:[BigInt(e.value),BigInt(e.value)]};
   if(e.kind==='param')return{st,b:full()};
   if(e.kind==='local'){assert.ok(st.has(e.decl),'unknown lexical state');return{st,b:[...st.get(e.decl)]};}
   assert.ok(e.kind==='call'||e.kind==='builtin','unsupported proof expression');
   const bs=[];
   for(const a of e.args){
-    const r=expression(a,st,mut,claims);
+    const r=expression(a,st,mut,claims,summaries);
     if(!r.st)return{st:null,b:full()};
     st=r.st;bs.push(r.b);
   }
-  if(e.kind==='call'){for(const id of st.keys())if(mut.has(id))st.set(id,full());return{st,b:full()};}
+  if(e.kind==='call'){for(const id of st.keys())if(mut.has(id))st.set(id,full());return{st,b:[...(summaries?.get(e.target)||full())]};}
   const [a,b]=bs,op=e.op;
   if(op==='abort')return{st:null,b:full()};
   if(op==='read')return{st,b:[-1n,255n]};
@@ -108,13 +108,14 @@ function transfer(g,node,input,claims){
   const st=copy(input);if(node.kind==='entry')return {normal:st};
   if(node.kind==='kill'){for(const id of node.kills){assert.ok(st.has(id),'kill dead slot');st.delete(id);}return{normal:st};}
   if(node.kind==='branch'){
-    const r=expression(node.condition,st,g.mut,claims);
+    const r=expression(node.condition,st,g.mut,claims,g.summaries);
     if(!r.st)return{};
     return {true:narrow(r.st,node.condition,r.b,true),false:narrow(r.st,node.condition,r.b,false)};
   }
   const e=node.kind==='return'?node.value:node.statement.value;
-  const r=expression(e,st,g.mut,claims);
-  if(!r.st||node.kind==='return')return {};
+  const r=expression(e,st,g.mut,claims,g.summaries);
+  if(!r.st)return {};
+  if(node.kind==='return')return {result:r.b};
   if(node.kind==='decl'){
     const id=node.statement.id;assert.ok(!r.st.has(id),'duplicate live declaration');r.st.set(id,r.b);
   }else if(node.kind==='set'){
@@ -147,6 +148,9 @@ function solve(source,raw,events,{maxNodes=512,maxTransfers=10000,widenAfter=8}=
   const IR=validate(source,raw,events).ir;
   let g;
   try{g=graph(IR);}catch(e){return fallback('unsupported CFG: '+e.message);}
+  return solveGraph(source,raw,events,g,{maxNodes,maxTransfers,widenAfter});
+}
+function solveGraph(source,raw,events,g,{maxNodes,maxTransfers,widenAfter}){
   if(g.nodes.size>maxNodes)return fallback('node cap');
   const states=new Map([...g.nodes.keys()].map(id=>[id,null])),updates=new Map();
   const queue=[],pending=new Set();
@@ -179,4 +183,39 @@ function solve(source,raw,events,{maxNodes=512,maxTransfers=10000,widenAfter=8}=
       states:serialize(states),candidates,transfers,widenings};
   }catch(e){return fallback('unsupported transfer: '+e.message);}
 }
-module.exports={solve};
+// Version 2 is a proof-only experiment. Keep v1 default and the Stage C
+// compactor's certificate format untouched. Each art is solved in prior
+// definition order with parameters at Top and no self-recursive summary.
+function solveSummaries(source,raw,events,{maxNodes=512,maxTransfers=10000,widenAfter=8,maxArts=32}={}){
+  assert.ok(Number.isInteger(maxNodes)&&maxNodes>=0&&maxNodes<=512);
+  assert.ok(Number.isInteger(maxTransfers)&&maxTransfers>=0&&maxTransfers<=10000);
+  assert.ok(Number.isInteger(widenAfter)&&widenAfter>=0&&widenAfter<=32);
+  assert.ok(Number.isInteger(maxArts)&&maxArts>=0&&maxArts<=32);
+  if(!events||typeof source!=='string'||source.length>65536||!raw||raw.length>262144||!Array.isArray(events)||events.length>1024)return fallback('summary trace bounds');
+  const IR=validate(source,raw,events).ir;
+  if(IR.arts.length>maxArts)return fallback('summary art cap');
+  const complete=new Map(),arts=[],candidates=[];
+  let transfers=0,widenings=0,nodes=0;
+  for(const a of IR.arts){
+    const g=graph({arts:[a]});g.summaries=complete;
+    const p=solveGraph(source,raw,events,g,{maxNodes:maxNodes-nodes,maxTransfers:maxTransfers-transfers,widenAfter});
+    if(p.status!=='solved')return fallback(p.reason);
+    nodes+=g.nodes.size;transfers+=p.transfers;widenings+=p.widenings;
+    // Recursive arts cannot publish a bounded summary. All call nodes
+    // were validated against the exact compiled destination by Stage A.
+    const hasSelf=x=>x&&typeof x==='object'&&(x.kind==='call'&&x.target===a.id||Object.values(x).some(hasSelf));
+    let result=full();
+    const ret='r'+a.return.id,serialized=p.states[ret];
+    if(!hasSelf(a)&&serialized!==null){
+      const st=new Map(Object.entries(serialized).map(([k,v])=>[Number(k),v.map(BigInt)]));
+      result=transfer(g,g.nodes.get(ret),st,null).result||full();
+    }
+    const pc=a.name==='!root'?events[a.id-1][3]:events[a.id-1][6];
+    arts.push({art:a.id,pc,result:result.map(String),graph:p.graph,states:p.states});
+    if(a.name!=='!root')complete.set(a.id,result);
+    candidates.push(...p.candidates);
+  }
+  candidates.sort((a,b)=>a.guard-b.guard);
+  return{status:'solved',version:2,identity:bind(source,raw,events),arts,candidates,transfers,widenings};
+}
+module.exports={solve,solveSummaries};

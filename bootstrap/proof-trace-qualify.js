@@ -106,6 +106,7 @@ function prepare({dir,compilerSource,baseline,baseline2,compile,build,run}){
     console.log('Proof trace Stage A validation complete.');
     require('./proof-flow-qualify').qualifyLoopProof(active,disabled);
     require('./proof-compact-qualify').qualifyCompaction(active,{dir,baseline2,compile,buildRaw,run});
+    require('./proof-summaries-qualify').qualifySummaries({baseline,baseline2,diagnostic:diagnostic.exe,normal3:normal3.exe,compile,buildRaw,run});
   }
   return {compare,finish};
 }

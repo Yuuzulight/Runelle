@@ -47,7 +47,7 @@ function reconstruct(ir){
 }
 const clone=s=>Object.fromEntries(Object.entries(s).map(([k,r])=>[k,[r[0],r[1]]]));
 const loOf=xs=>xs.reduce((x,y)=>x<y?x:y),hiOf=xs=>xs.reduce((x,y)=>x>y?x:y);
-function expression(e,memory,mut,claims){
+function expression(e,memory,mut,claims,summaries){
   if(e.kind==='literal')return {normal:true,range:[BigInt(e.value),BigInt(e.value)]};
   if(e.kind==='param')return{normal:true,range:whole()};
   if(e.kind==='local'){
@@ -55,12 +55,12 @@ function expression(e,memory,mut,claims){
   }
   assert.ok(e.kind==='builtin'||e.kind==='call','unknown expression in checker');
   const values=[];
-  for(const arg of e.args){const v=expression(arg,memory,mut,claims);if(!v.normal)return{normal:false};values.push(v.range);}
+  for(const arg of e.args){const v=expression(arg,memory,mut,claims,summaries);if(!v.normal)return{normal:false};values.push(v.range);}
   if(e.kind==='call'){
     // Unknown user art is not a terminal path and does not convey any
     // argument-specific normal-return range. Erase mutable caller facts.
     for(const id of Object.keys(memory))if(mut.has(Number(id)))memory[id]=whole();
-    return{normal:true,range:whole()};
+    return{normal:true,range:[...(summaries?.get(e.target)||whole())]};
   }
   const op=e.op;
   if(op==='abort')return{normal:false};
@@ -124,13 +124,14 @@ function execute(node,input,g,claims){
     return{normal:mem};
   }
   if(node.kind==='condition'){
-    const r=expression(node.expr,mem,g.mutable,claims);
+    const r=expression(node.expr,mem,g.mutable,claims,g.summaries);
     if(!r.normal)return{};
     return {true:edgeState(mem,node.expr,r.range,true),false:edgeState(mem,node.expr,r.range,false)};
   }
   const value=node.kind==='return'?node.expr:node.statement.value;
-  const r=expression(value,mem,g.mutable,claims);
-  if(!r.normal||node.kind==='return')return{};
+  const r=expression(value,mem,g.mutable,claims,g.summaries);
+  if(!r.normal)return{};
+  if(node.kind==='return')return{result:r.range};
   if(node.kind==='decl'){
     assert.ok(!Object.hasOwn(mem,node.statement.id),'duplicate live proof slot');mem[node.statement.id]=r.range;
   }else if(node.kind==='set'){
@@ -195,4 +196,58 @@ function verify(source,raw,events,certificate){
   assert.deepEqual(certificate.candidates,claims,'candidate list differs from independently proved retained guards');
   return{nodes:visited.size,edges:verifiedEdges,backedges:verifiedBackedges,candidates:claims.length};
 }
-module.exports={verify};
+// Independent v2 checker derives prior summaries from verified CFG
+// post-fixpoints, never consumes a claimed interval as an assumption.
+// Keep verify() v1-only; Stage C cannot accept these new certificates.
+function verifySummaries(source,raw,events,cert,anchor){
+  require('./proof-native-anchor').checkAnchor(anchor,source,raw,events);
+  assert.ok(cert?.status==='solved'&&cert.version===2,'no solved summary certificate');
+  assert.ok(typeof source==='string'&&source.length<=65536&&raw&&raw.length<=262144&&Array.isArray(events)&&events.length<=1024,'summary trace bounds');
+  assert.deepEqual(cert.identity,{source:hash(source),raw:hash(raw),trace:hash(JSON.stringify(events))},'exact summary identity');
+  const ir=validate(source,raw,events).ir;
+  assert.ok(ir.arts.length<=32&&Array.isArray(cert.arts)&&cert.arts.length===ir.arts.length,'art cap / certificate topology');
+  assert.ok(Array.isArray(cert.candidates)&&cert.candidates.length<=events.length,'candidate cap');
+  const complete=new Map(),claims=[];let nodes=0,verifiedEdges=0,verifiedBackedges=0,reachable=0;
+  for(let i=0;i<ir.arts.length;i++){
+    const a=ir.arts[i],p=cert.arts[i],g=reconstruct({arts:[a]});g.summaries=complete;
+    nodes+=g.nodes.size;assert.ok(nodes<=512,'summary graph cap');
+    const pc=a.name==='!root'?events[a.id-1][3]:events[a.id-1][6];
+    assert.equal(p.art,a.id,'ordered exact art identity');assert.equal(p.pc,pc,'actual art entry PC');
+    const graph={nodes:[...g.nodes.keys()].sort(),edges:[...g.edges].sort(order),entries:[...g.entries].sort()};
+    assert.ok(Array.isArray(p.graph?.nodes)&&p.graph.nodes.length<=512&&Array.isArray(p.graph.edges)&&p.graph.edges.length<=1024&&Array.isArray(p.graph.entries)&&p.graph.entries.length<=512,'summary topology cap');
+    assert.ok(Array.isArray(p.result)&&p.result.length===2&&p.result.every(v=>typeof v==='string'&&v.length<=11),'summary bound shape');
+    assert.deepEqual(p.graph,graph,'summary CFG topology');
+    const states=decodeStates(g,p),work=[],seen=new Set(),results=[];
+    for(const e of g.entries){included({},states.get(e),e);work.push(e);}
+    while(work.length){
+      const id=work.shift();if(seen.has(id))continue;seen.add(id);reachable++;
+      const input=states.get(id);assert.ok(input,'summary missing reachable input');
+      const out=execute(g.nodes.get(id),input,g,claims);
+      if(out.result)results.push(out.result);
+      for(const e of g.edges.filter(x=>x.from===id)){
+        const result=e.kind==='true'||e.kind==='false'?out[e.kind]:out.normal;
+        if(!result)continue;
+        included(result,states.get(e.to),e.to);verifiedEdges++;if(e.kind==='backward')verifiedBackedges++;
+        if(!seen.has(e.to))work.push(e.to);
+      }
+    }
+    for(const [id,s]of states)if(s!==null)assert.ok(seen.has(id),'summary spurious disconnected state');
+    // Walk the independent source/trace IR, not claimed call graph.
+    const stack=[a.body,a.return],called=new Set();
+    while(stack.length){
+      const x=stack.pop();if(!x||typeof x!=='object')continue;
+      if(x.kind==='call')called.add(x.target);
+      stack.push(...Object.values(x));
+    }
+    for(const id of called)assert.ok(id===a.id||complete.has(id),'nonprior/cyclic call summary');
+    const result=called.has(a.id)||!results.length?whole():
+      [loOf(results.map(x=>x[0])),hiOf(results.map(x=>x[1]))];
+    assert.deepEqual(p.result,result.map(String),'forged art normal-return summary');
+    if(a.name!=='!root')complete.set(a.id,result);
+  }
+  claims.sort((a,b)=>a.guard-b.guard);
+  assert.equal(new Set(claims.map(x=>x.guard)).size,claims.length,'duplicate verified summary guard');
+  assert.deepEqual(cert.candidates,claims,'independently proved summary candidate list');
+  return {arts:ir.arts.length,nodes:reachable,edges:verifiedEdges,backedges:verifiedBackedges,candidates:claims.length};
+}
+module.exports={verify,verifySummaries};
