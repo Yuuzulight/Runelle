@@ -37,3 +37,13 @@ For the checked-in `paired-fixed-inputs.json` manifest, the fixture count (0 / 3
     python benchmarks/windows/bench-paired-build.py --baseline-root baseline-src --candidate-root candidate-src --baseline-sha BASE_SHA --candidate-sha CANDIDATE_SHA --output-directory paired-results
 
 The driver verifies both checkout IDs, independently bootstraps each compiler, checks stage parity and identical stage2/stage3 output for the same trusted fixture, preserves hashes and sizes, and invokes the fixed-input paired replay. The raw result and build provenance files distinguish code generation changes from execution time and from host differences.
+
+### Incremental cell service diagnostic
+
+The original checked loop remains unchanged. The regular Windows benchmark job additionally calls:
+
+    python benchmarks/windows/bench-runtime.py --trials 7 --output runtime-benchmark-results.json --services-output service-benchmark-results.json
+
+It reuses the already-built original bootstrap compiler and baseline native fixture from the dynamic benchmark, creates two one-statement variants in the same loop (`get(1)` with its value discarded, and identity `put(1,get(1))`), compiles each through both self-hosted stages, and asserts stage output parity. Both additions read an in-range initialized cell; the identity pair writes its unchanged value back. The fixture's normal true loop iteration already contains six get and three put services, including the condition. Variant source changes are restricted to those inserted statements.
+
+A static decode of the original limited x64 instruction subset checks guard wrappers, direct transfer boundaries and one loop-tick site; the diagnostic requires exactly one extra guarded get or one extra guarded get and put. All inputs are the checked-in prior fixed manifest, with 7 alternating paired rounds, randomized interleaving across sizes and variants and correctness validated on every observation. The raw JSON retains source/code/PE hashes and sizes, extra static sites, seed and count schedule, per-pair wall times, delta range and signs. Primary comparison is 3,568,000 iterations; zero loops is a launch/noise control. The marginal difference per added service includes the corresponding argument setup, register guards, call and generated-code effects. It is not isolated service-function profiling. The read/write pair's two-call average is not a separate put cost.

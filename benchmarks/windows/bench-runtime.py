@@ -101,6 +101,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--trials", type=int, default=7)
     parser.add_argument("--output", type=Path, default=ROOT / "runtime-benchmark-results.json")
+    parser.add_argument("--services-output", type=Path, help="Run fixed cell-service pairs using the already-built baseline")
     args = parser.parse_args()
     if not 5 <= args.trials <= 30: parser.error("trials 5..30")
     if os.name != "nt" or platform.machine().upper() not in {"AMD64", "X86_64"}:
@@ -193,6 +194,11 @@ def main():
                          "--candidate", str(exe), "--smoke", "--output",
                          str(work / "paired-smoke-results.json")], cwd=work)
         print(smoke.decode("utf-8"), end="")
+        if args.services_output:
+            _, services = child([sys.executable, str(HERE / "bench-services.py"),
+                                 "--toolchain-directory", str(work), "--baseline", str(exe),
+                                 "--output", str(args.services_output.resolve())], cwd=work)
+            print(services.decode("utf-8", errors="replace"), end="")
     summarized = {}
     for arm, by_size in raw.items():
         summarized[arm] = {}

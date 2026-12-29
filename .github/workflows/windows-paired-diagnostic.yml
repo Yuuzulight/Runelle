@@ -1,11 +1,8 @@
 name: Windows paired compiler diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-paired-build.py'
-      - 'benchmarks/windows/paired-fixed-inputs.json'
-      - '.github/workflows/windows-paired-diagnostic.yml'
+  # The pinned comparison already ran in 52446700417; replay only when requested.
+  workflow_dispatch:
 
 permissions:
   contents: read
