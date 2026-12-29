@@ -18,6 +18,21 @@ int main(int argc,char **argv) {
   Record records[256];
   if (argc==1) { puts("ready"); return 0; }
   if (argc!=2) return 1;
+#ifdef PARTITION_BATCH
+  if (!strcmp(argv[1],"grid")) {
+    int count=0;
+    for (int groups=1;groups<=255;groups++) {
+      for (int atoms=groups;atoms<=8192;atoms++) {
+        int expected=0;
+        for (int units=groups*4;units<=atoms;units*=2) expected++;
+        if (pairi32(atoms,groups)!=expected || probe(atoms,groups)!=expected) return 7;
+        count++;
+      }
+    }
+    printf("%d\n",count);
+    return 0;
+  }
+#endif
   size_t n=fread(records,1,sizeof records,stdin);
   if (!n || n%sizeof(Record) || getchar()!=EOF || ferror(stdin)) return 2;
   n/=sizeof(Record);
@@ -32,7 +47,7 @@ int main(int argc,char **argv) {
   if (strcmp(argv[1],"batch") || n!=256) return 4;
   int64_t start=now();
   uint64_t sum=0;
-#ifdef CURSOR_BATCH
+#if defined(CURSOR_BATCH) || defined(PARTITION_BATCH)
   const int passes=2048;
 #elif defined(LEAF_BATCH)
   const int passes=16384;

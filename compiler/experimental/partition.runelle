@@ -1,0 +1,27 @@
+program
+fn rank(q:Int)->Int{return
+  if lt(q,128) {
+    if lt(q,16) {
+      if lt(q,4) {0} else {if lt(q,8) {1} else {2}}
+    } else {
+      if lt(q,32) {3} else {if lt(q,64) {4} else {5}}
+    }
+  } else {
+    if lt(q,1024) {
+      if lt(q,256) {6} else {if lt(q,512) {7} else {8}}
+    } else {
+      if lt(q,4096) {if lt(q,2048) {9} else {10}}
+      else {if lt(q,8192) {11} else {12}}
+    }
+  }
+}
+fn f(a:Int,b:Int)->Int{return
+  if lt(b,1) {-1} else {
+    if lt(b,256) {
+      if lt(a,b) {-1} else {
+        if lt(a,8193) {rank(div(a,b))} else {-1}
+      }
+    } else {-1}
+  }
+}
+return f(0,0)
