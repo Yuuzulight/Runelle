@@ -1,8 +1,10 @@
-# Experimental numeric_v1 decision draft
+# Experimental numeric_v1 interpreter prototype
 
-Base [Yuuzulight/Runelle main fc568f752a98d31c1ed78c643219c28623324f89](https://github.com/Yuuzulight/Runelle/tree/fc568f752a98d31c1ed78c643219c28623324f89). All file references below use that tree. This directory adds only specifications and tests.
+Base [Yuuzulight/Runelle main fc568f752a98d31c1ed78c643219c28623324f89](https://github.com/Yuuzulight/Runelle/tree/fc568f752a98d31c1ed78c643219c28623324f89). Line references in the evidence section use that tree. This prototype builds on [draft #99](https://github.com/Yuuzulight/Runelle/pull/99) at ca955b3427d875c8a94be55ebd4f863e1b59d0f3.
 
-**First release gate** — allow checked signed Int64 intermediates in explicitly opted-in, classic pure programs on Node. Keep all external results Int or Bool. This lets a caller compute a difference above 2^53 exactly and return a checked small quantity. It avoids changing CLI JSON, the scalar ABI, module exports or the verifier. Example for the future CLI, expected result 1:
+Only the classic Node pure interpreter accepts this experimental spelling. Save the example as offset.runelle and run `node cli.js check offset.runelle` then `node cli.js run offset.runelle`. Function parameters are local bindings. No new statement syntax is introduced. The scalar parser, optimizer, profiler and aggregate APIs reject the marked profile even when it uses only Int. Float64 and the native boundary below remain proposals.
+
+**First release gate** — allow checked signed Int64 intermediates in explicitly opted-in, classic pure programs on Node. Keep all external results Int or Bool. This lets a caller compute a difference above 2^53 exactly and return a checked small quantity. It avoids changing CLI JSON, the scalar ABI, module exports or the verifier. The example prints 1.
 
 ```runelle
 program numeric_v1
@@ -26,16 +28,18 @@ From repository root on Node 24, run:
 node drafts/numeric-v1/check.cjs
 RN_STATIC_C=1 node drafts/numeric-v1/check.cjs
 node --test bytes.test.js tests/m8-types.test.js tests/m11-abi.test.js
-node drafts/numeric-v1/check.cjs --candidate
+node --test drafts/numeric-v1/interpreter.test.js
 ```
 
-The first command checks hand-derived decimal and little-endian goldens against public library exports and invokes the real CLI in JSON mode. The second adds Clang C11 static assertions on three triples. The existing M11 suite needs Clang and runs its native round trip only on Apple arm64. The final command is **intentionally red** on this base. It swaps today's Syntax expectations for the future results. Keep it outside CI until the feature lands. Thereafter use candidate mode and retire only the old header rejection cases. Keep the legacy controls.
+The first command checks hand-derived decimal and little-endian goldens against public library exports and invokes the real CLI in JSON mode. The second adds Clang C11 static assertions on three triples. The existing M11 suite needs Clang and runs its native round trip only on Apple arm64. The final command runs interpreter, boundary and CLI tests under normal Node test discovery. The #99 `--candidate` command now runs by default, preserving the legacy controls. Its header rejection cases remain reproducible on #99. The arithmetic oracle uses independent signed-width round trips and cancellation cases to detect intermediate overflow even when a later operation would hide it.
+
+## Acceptance criteria
 
 1. Freeze the candidate corpus before implementation. Also test leading zeros, 20-digit magnitudes, invalid literal grammar, argument order with Division first, unused ill-typed branches, unmarked identifier collisions, depth 32/33 and height 64/65. Check text and JSON exit code, fault code and line. Require zero policy calls and no host imports.
 2. Recognize numeric_v1 immediately after program only. Reserve Int64, i64, widen64, add64 and narrow64 locally. Reject unknown numeric versions and combinations with input, strings, imports, constants, data, generics, traits, contracts or jobs. Leave system, module and unmarked programs untouched. Reject the marker in aggregate result paths and in parseScalar with UnsupportedNumericV1 before lowering, even when unused. Add denial tests for verify, replay, Rust emission and direct lowering.
 3. Add a typed literal i64(optional minus and 1–19 decimal digits). Reject longer digit strings with Range before BigInt conversion. Allow leading zeros within that cap. Parse the sign together with the magnitude, accepting −2^63 through 2^63−1. Ordinary literals still obey Int32. Require widen64(Int) → Int64, add64(Int64,Int64) → Int64 and narrow64(Int64) → Int. Allow exact local parameter, return, if and repeat seed types. No implicit conversion, Bool cast, comparison overload, BigInt JSON or Int64 root. Wrong type/arity gives Type. Invalid root gives ScalarRoot.
 4. Evaluate distinct nodes before the existing Int coercion. Each visit costs one including an i64 literal. Operands run once in source order. No folding away faults or fuel. A repeat with identity body inside narrow64 costs four plus count, so 9996 succeeds and 9997 faults Limit. Check every addition and narrowing before conversion. Normalize both out-of-range directions to Overflow in this source profile only. No wrapping, saturation, allocation proportional to numeric value or new effects. Future signed division guards zero then MIN/-1 before truncation. Leave unsigned arithmetic for a separately tested profile.
-5. Before promoting any backend, compare result, first fault and fuel against an independent bounded mathematical model using arbitrary-precision integers and explicit signed limits. Use fixed expected vectors in check.cjs as seeds. Cover both extrema ±1, 2^31 and 2^53 neighborhoods, nested calls, skipped faults and exact exhaustion. Mutations that coerce to Number, wrap or evaluate both branches must fail. The present fixed goldens are a small oracle, not differential execution of future source.
+5. Before promoting any backend, compare result, first fault and fuel against an independent bounded mathematical model using arbitrary-precision integers and explicit signed limits. Use fixed expected vectors in check.cjs as seeds. Cover both extrema ±1, 2^31 and 2^53 neighborhoods, nested calls, skipped faults and exact exhaustion. Mutations that coerce to Number, wrap or evaluate both branches must fail. The interpreter tests cover the source profile. Compiled parity remains unverified.
 
 ## Follow-on Float64 gate
 

@@ -17,6 +17,7 @@ function lowerFromPure(sourceOrProgram, sources = []) {
   const program = typeof sourceOrProgram === 'string'
     ? parse(sourceOrProgram, sources)
     : sourceOrProgram;
+  if (program.numericV1) throw new Fault('UnsupportedNumericV1');
 
   const fnIds = new Map();
   const fnNames = new Map();

@@ -1,5 +1,5 @@
 'use strict';
-// Run directly. --candidate switches the CLI expectations to the proposed feature.
+// This stack runs the #99 candidate corpus by default. Keep its explicit command working.
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -80,8 +80,19 @@ try {
     ['return if false { narrow64(i64(2147483648)) } else { 4 }','OK',4],
     ['return narrow64(add64(add64(i64(9223372036854775807),i64(1)),widen64(div(1,0))))','OK','Overflow'],
     ...[9996,9997].map(n => ['fn f(x:Int64,i:Int)->Int64{return x} return narrow64(repeat('+n+',i64(0),f))','OK',n===9996?0:'Limit']),
-  ]) exercise('program numeric_v1 '+body, candidate ? check : 'Syntax', candidate ? run : 'Syntax');
+  ]) exercise('program numeric_v1 '+body, check, run);
+  fs.writeFileSync(file, 'program numeric_v1\nreturn narrow64(\n add64(i64(9223372036854775807),i64(1)))');
+  for (const json of [false,true]) {
+    const args = [path.resolve(__dirname,'../../cli.js'),'run',file];
+    if (json) args.push('--format','json');
+    const p = spawnSync(process.execPath, args, {encoding:'utf8',timeout:5000});
+    assert.equal(p.status,1);
+    const output = (p.stdout || p.stderr).trim();
+    if (json) assert.deepEqual(JSON.parse(output).diagnostic, {code:'Overflow',message:'Overflow',line:3});
+    else assert.equal(output,'Overflow');
+    calls++;
+  }
 } finally {
   fs.rmSync(dir, {recursive:true,force:true});
 }
-console.log('Library goldens and '+calls+' CLI checks passed ('+(candidate?'candidate':'baseline')+').');
+console.log('Library goldens and '+calls+' CLI checks passed (candidate).');
