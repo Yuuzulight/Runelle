@@ -553,7 +553,12 @@ function compileFusedScan(source,wire,target){
   const {lane,range}=scanProjection(source,wire,false,true);
   return encodeScan(lane,false,range);
 }
-function encodeScan(lane,text,range=null){
+function compileWordScan(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const {lane,range}=scanProjection(source,wire,false,true);
+  return encodeScan(lane,false,range,true);
+}
+function encodeScan(lane,text,range=null,words=false){
   const bytes=[],labels=new Map(),branches=[];
   const emit=h=>bytes.push(...Buffer.from(h,'hex'));
   const mark=k=>labels.set(k,bytes.length);
@@ -563,8 +568,19 @@ function encodeScan(lane,text,range=null){
   }
   // Validate the owned 264-byte frame before any trace write.
   emit('833a01');jump('75','invalid');emit('8b4204');
-  mark('padding');emit('3d00010000');jump('77','invalid');jump('74','valid');
-  emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
+  if(words){
+    // Unsigned n <= 256 before the first load. Peel only padding bytes
+    // to the next multiple of 8. Since 256 is a multiple of 8, the last
+    // possible word begins at 248 and ends at frame offset 263.
+    emit('3d00010000');jump('77','invalid');jump('74','valid');
+    mark('peel');emit('a807');jump('74','word');
+    emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','peel');
+    mark('word');emit('3d00010000');jump('74','valid');
+    emit('48837c020800');jump('75','invalid');emit('83c008');jump('eb','word');
+  }else{
+    mark('padding');emit('3d00010000');jump('77','invalid');jump('74','valid');
+    emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
+  }
   mark('invalid');emit('b8ffffffffc3');
   // Home area: fuel, tail flag, Stats pair, 16 private bytes.
   mark('valid');emit('894c240833c08944240c4889442410448bd041b9');bytes.push(text?22:21,0,0,0);
@@ -651,7 +667,10 @@ function compileStatistics(source,wire,target){
 function compileFusedStatistics(source,wire,target){
   return buildStatistics(source,wire,target,true);
 }
-function buildStatistics(source,wire,target,fuse){
+function compileWordStatistics(source,wire,target){
+  return buildStatistics(source,wire,target,true,true);
+}
+function buildStatistics(source,wire,target,fuse,words=false){
   if(target!=='windows-x64')throw Error('Unsupported target');
   const {format,args,range}=scanProjection(source,wire,true,fuse);
   const [,,parts,holes]=format,tokens=[];
@@ -670,7 +689,7 @@ function buildStatistics(source,wire,target,fuse){
   if(tokens.length+10*holes.length>64)throw Error('Text capacity');
   const template=Buffer.alloc(65,255);
   template.set(tokens);
-  const first=args?literalText(args,holes.length):encodeScan(0,true,range);
+  const first=args?literalText(args,holes.length):encodeScan(0,true,range,words);
   return {...first,type:'String',template,foldObject:encodeFormatter(args?0:10)};
 }
 
@@ -717,4 +736,4 @@ function encodeFormatter(extra){
   }
   return coff(bytes,true);
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine,compileScan,compileStatistics,compileFusedScan,compileFusedStatistics};
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine,compileScan,compileStatistics,compileFusedScan,compileFusedStatistics,compileWordScan,compileWordStatistics};
