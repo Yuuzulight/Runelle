@@ -359,3 +359,15 @@ cmp args/special.stage2 args/special.stage3
 cmp args/body.stage2 args/body.stage3
 cp args/special.stage3 args/special.bin
 package args/special 47911275f16afb24e068ed5122a34646b447a688f34969deb7cf25e44aac7c4c
+
+check 346513a05e2c03015ebee3640d3927ad7cbb1aeb68d974a07c94728c0af42e9e ../decl.runelle
+check 7f2e4e246ac2e81e9eadc2200c609f8a92408fa1fe0fe9ac4eaaf51541a185f5 ../decl-lower.runelle
+mkdir decl
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../decl.runelle > "decl/body.$stage"
+    timeout 5 "./$stage" < ../decl-lower.runelle > "decl/special.$stage"
+done
+cmp decl/special.stage2 decl/special.stage3
+cmp decl/body.stage2 decl/body.stage3
+cp decl/special.stage3 decl/special.bin
+package decl/special 3b59d071c77925245c3eee7604d65f5adb847087f86a9300f928e140d53c9c8c

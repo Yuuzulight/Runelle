@@ -7,9 +7,9 @@ const prefix='system art f(a:Int,b:Int)->Int { return a } art g(x:Int)->Int { bi
 const hex=s=>Buffer.from(s,'hex');
 
 // Assemble complete fixed programs from fixture descriptors only.
-function assemble(cwd,args) {
+function assemble(cwd,args,second=false) {
   const lines=['.intel_syntax noprefix','.text','mov r14d,512','{disp32} jmp 2f',
-    '1: push rbp','mov rbp,rsp','mov eax,[rbp+24]','pop rbp','ret 16',
+    '1: push rbp','mov rbp,rsp',second ? 'mov eax,[rbp+16]' : 'mov eax,[rbp+24]','pop rbp','ret 16',
     'push rbp','mov rbp,rsp','mov eax,[rbp+16]','push rax'];
   for (const [name,k] of args) {
     lines.push(name==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
@@ -100,19 +100,20 @@ function validate(record,base) {
 
 // y is bound to x. Compare the decoded Int32 overflow condition with
 // exact source arithmetic, including both additions competing with depth.
-function faults(record,args) {
+function faults(record,args,second=false,offset=24) {
+  assert(offset===16 || offset===24);
   const constants=validate(record,0);
   for (const x of [-2147483648,-1,0,1,2147483647]) for (const depth of [0,1,512]) {
     const sums=args.map(([,k])=>BigInt(x)+BigInt(k??0));
     const first=sums.findIndex(v=>BigInt.asIntN(32,v)!==v);
-    const expected=first>=0 ? [3,first] : depth ? [0,Number(sums[0]),depth] : [5];
+    const expected=first>=0 ? [3,first] : depth ? [0,Number(sums[second ? 1 : 0]),depth] : [5];
     const stack=[];
     for (const k of constants) {
       const result=(x+k)|0;
       if (((x^result)&(k^result))<0) break;
       stack.push(result);
     }
-    const observed=stack.length<2 ? [3,stack.length] : depth ? [0,stack[0],depth] : [5];
+    const observed=stack.length<2 ? [3,stack.length] : depth ? [0,stack[(24-offset)/8],depth] : [5];
     assert.deepEqual(observed,expected);
   }
 }
@@ -175,3 +176,5 @@ module.exports=function fixtures(compile,interpret) {
   rows.push(...rows.slice(0,successes));
   return {rows,successes:successes*2,failures,validate};
 };
+
+module.exports.oracles = {assemble,reference,validate,faults};

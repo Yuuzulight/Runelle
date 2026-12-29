@@ -1390,8 +1390,8 @@ other lookup targets. It starts output at PC 30, after the g prologue
 and initializer. No prefix bytes can be read or written. Only the
 expression through the closing brace is supplied in the RNSB frame.
 The cursor and 8193-byte input ceiling therefore apply to this suffix.
-Native prefix parsing and transfer of live scope from a declaration to
-this expression are still missing.
+This original probe remains a separate regression for the preloaded
+suffix. DECL below also parses the surrounding declarations.
 
 * `args-probe.inc` specializes the pinned expr path (lines 294–331)
   and the add arm of binary (151–153). Each argument loads x at RBP+16
@@ -1421,8 +1421,57 @@ this expression are still missing.
   source, stack exhaustion and terminal read errors competing with
   decimal range checks. The previous literal-only probe stays pinned.
 
-The next dependency is carrying the live frame from a parsed declaration
-into the caller. General operand trees, nested calls, named types,
+### Declaration to caller scope (DECL)
+
+The Linux DECL probe reads a complete fixed `system` program in one
+private RNSB invocation. Only the two declarations shown above, in that
+order, and the final `return 0` shape are eligible. Both declarations
+use Int. Formal and local names vary, including swapped spellings across
+functions. The first function may return either parameter. The second
+must bind exactly one local from its parameter and call f once with
+the two ARGS expressions. The entire source fits the 8193-byte profile.
+
+`decl-probe.inc` specializes the bootstrap decl path (lines 467–490).
+`bind-check.js` joins it to the existing formal, params, finish, expr and
+stmt routines from CALLER and atom, arg and caller from ARGS. The native
+compiler reads each identity, computes its table entry at the current
+PC, and derives its arity and signature from the parsed formals. It
+requires f then g and checks the call against the first declaration
+before lookup. Recursive, unknown, nested and additional targets fail.
+The private service bounds both entries and checks their exact PCs
+11 and 22 and signatures 2 and 1. No caller supplies a symbol table.
+
+The parameter count resets between declarations. The second formal of
+f is inaccessible in g. The initializer resolves with no local visible,
+then emits the load and push before publishing the name at PC 30.
+The argument trace tracks the live names through the two ordered pushes.
+The sole release must follow the guard, call and depth restoration.
+There is no loop tick. The private 178-byte record contains 98 bytes
+for both function bodies including zero padding, the two 24-byte ARGS
+observations and eight little-endian Int32 values covering three formal
+names, local name, f result, initializer, publication read count and
+release PC. The bootstrap entry, jump and top-level return are checked
+by the complete hosted image and GNU assembly only. The probe publishes
+only the function bodies after the trailing zero and EOF are accepted.
+Generated fragments are never linked or executed.
+
+* A separate source parser models positions and lexical resolution.
+  All 52 programs match the hosted compiler, independent assembler and
+  scope model. The 780 modeled outcomes use the callee load displacement
+  to select the result. Checks cover both arguments competing with depth
+  exhaustion and each other. These are data comparisons.
+* Every fresh build checks the 17696-byte probe and 52277-byte pass,
+  with 703 direct service and trap sites and 706 malformed lowerings.
+  Each build matches 208 native traces with replay at two stack bases
+  and rejects 264 records without output. Controls include truncation,
+  overlength, every short capacity, bad scopes and types, stack limits,
+  and decimal overflow before a terminal input error. Fifteen shared
+  source errors also fail in the full hosted compiler. Seventeen corrupt
+  trace records are rejected without execution.
+
+A next step is emitting the fixed entry and final return together with
+these bodies and checking the initial jump fixup in the same invocation.
+General operand trees, multiple call targets, nested calls, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1496,7 +1545,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twenty-seven raw and linked programs and
+oracles. The two runs must agree on all twenty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
