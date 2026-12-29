@@ -46,17 +46,17 @@ def child(args, *, data=None, cwd=ROOT, expect=0):
         raise RuntimeError(f"{args!r} exit {result.returncode} != {expect}: {result.stderr!r}, {result.stdout[:500]!r}")
     return ms, result.stdout
 
-def build_toolchain(work, link, sdk):
-    compiler = ROOT / "bootstrap" / "compiler.runelle"
+def build_toolchain(work, link, sdk, source_root=ROOT, source=HERE / "runtime-loop.runelle"):
+    compiler = source_root / "bootstrap" / "compiler.runelle"
     compiler_bytes = compiler.read_bytes()
-    pack = ROOT / "bootstrap" / "runtime" / "package.ps1"
+    pack = source_root / "bootstrap" / "runtime" / "package.ps1"
     def package(blob, exe):
         child(["pwsh", "-NoProfile", "-File", str(pack), "-Blob", str(blob), "-Out",
                str(exe), "-ToolDir", str(Path(link).parent), "-Kernel32", sdk])
     start = time.perf_counter_ns()
     seed_bin = work / "stage1.bin"
     seed_exe = work / "stage1.exe"
-    child(["node", str(ROOT / "bootstrap" / "seed.js"), str(compiler), str(seed_bin)])
+    child(["node", str(source_root / "bootstrap" / "seed.js"), str(compiler), str(seed_bin)])
     package(seed_bin, seed_exe)
     _, stage2 = child([str(seed_exe)], data=compiler_bytes)
     if not stage2: raise RuntimeError("empty stage2")
@@ -71,7 +71,6 @@ def build_toolchain(work, link, sdk):
     stage3_exe = work / "stage3.exe"
     package(stage3_bin, stage3_exe)
     print("Bootstrap stage2 == stage3:", sha256(stage2_bin), flush=True)
-    source = HERE / "runtime-loop.runelle"
     _, raw2 = child([str(stage2_exe)], data=source.read_bytes())
     _, raw3 = child([str(stage3_exe)], data=source.read_bytes())
     if not raw2 or raw2 != raw3: raise RuntimeError("dynamic fixture code differs across stages")
@@ -87,8 +86,12 @@ def build_toolchain(work, link, sdk):
         "stage2_stage3_raw_equal": True,
         "stage2_stage3_pe_equal": sha256(stage2_exe) == sha256(stage3_exe),
         "fixture_blob_sha256": sha256(fixture),
+        "fixture_blob_bytes": fixture.stat().st_size,
         "fixture_stage2_stage3_raw_equal": True,
         "fixture_pe_sha256": sha256(runelle),
+        "fixture_pe_bytes": runelle.stat().st_size,
+        "stage2_blob_bytes": stage2_bin.stat().st_size,
+        "stage3_blob_bytes": stage3_bin.stat().st_size,
         "bootstrap_plus_fixture_build_ms": elapsed,
         "note": "One-time setup recorded separately, not comparable with single-file C/Rust compile time."
     }

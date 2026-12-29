@@ -1,0 +1,194 @@
+{
+  "protocol": "windows-bootstrap-dynamic-loop-v1",
+  "provenance": {
+    "run": "https://github.com/Yuuzulight/Runelle/actions/runs/52445632079",
+    "head": "f116222b85bfb25640d66e342bcfc871089d9eb6",
+    "note": "Fixed input counts and seed sequence from validated Windows baseline; host timings intentionally omitted."
+  },
+  "source_hashes": {
+    "runtime-loop.runelle": "532da2821c5eefd75b8a3f47acf7198a37a2aae9dc15b6991b47557e1bdefd12"
+  },
+  "selected_iteration_counts": [
+    0,
+    356800,
+    3568000
+  ],
+  "random_seed": 20261230,
+  "preflight_cases": [
+    {
+      "input_hex": "0000007b00c801",
+      "expected_hex": "7b00c801",
+      "status": 0
+    },
+    {
+      "input_hex": "000000ffff0100",
+      "expected_hex": "ffff0100",
+      "status": 0
+    },
+    {
+      "input_hex": "000000a9c003d9",
+      "expected_hex": "a9c003d9",
+      "status": 0
+    },
+    {
+      "input_hex": "0100007b00c801",
+      "expected_hex": "ad10f52e",
+      "status": 0
+    },
+    {
+      "input_hex": "010000ffff0100",
+      "expected_hex": "e2fff3ff",
+      "status": 0
+    },
+    {
+      "input_hex": "010000a9c003d9",
+      "expected_hex": "7a2dad96",
+      "status": 0
+    },
+    {
+      "input_hex": "2500007b00c801",
+      "expected_hex": "d5c88de4",
+      "status": 0
+    },
+    {
+      "input_hex": "250000ffff0100",
+      "expected_hex": "e2bd0bd1",
+      "status": 0
+    },
+    {
+      "input_hex": "250000a9c003d9",
+      "expected_hex": "1a7b551a",
+      "status": 0
+    },
+    {
+      "input_hex": "c07105ffff0100",
+      "expected_hex": "e47603cb",
+      "status": 0
+    },
+    {
+      "input_hex": "807136ffff0100",
+      "expected_hex": "e40b83c9",
+      "status": 0
+    },
+    {
+      "input_hex": "",
+      "expected_hex": "",
+      "status": 4
+    },
+    {
+      "input_hex": "010000020003",
+      "expected_hex": "",
+      "status": 4
+    },
+    {
+      "input_hex": "0100000200030078",
+      "expected_hex": "",
+      "status": 4
+    },
+    {
+      "input_hex": "81969802000300",
+      "expected_hex": "",
+      "status": 4
+    }
+  ],
+  "results": {
+    "runelle-bootstrap-native": {
+      "0": {
+        "samples": [
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          }
+        ]
+      },
+      "356800": {
+        "samples": [
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          }
+        ]
+      },
+      "3568000": {
+        "samples": [
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          },
+          {
+            "seed_x": 65535,
+            "seed_y": 1
+          },
+          {
+            "seed_x": 49321,
+            "seed_y": 55555
+          },
+          {
+            "seed_x": 123,
+            "seed_y": 456
+          }
+        ]
+      }
+    }
+  }
+}

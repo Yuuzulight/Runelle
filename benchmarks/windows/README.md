@@ -31,3 +31,9 @@ Save the raw `runtime-benchmark-results.json` from a baseline run. Build both tr
     python benchmarks/windows/bench-paired.py --manifest runtime-benchmark-results.json --baseline baseline.exe --candidate candidate.exe --output paired-results.json
 
 The replay harness uses the manifest's exact loop counts and seed sequence (no new adaptive pilot), validates the original preflight cases independently, interleaves identical-input baseline/candidate pairs with alternating order, and records every timing and executable hash. Both are timed as fresh processes. The median of paired speedups is diagnostic, not an isolated kernel metric. A 3-second process timeout bounds runaway regressions. The regular workflow exercises a same-binary one-round smoke for the paired harness, checking output only; those timings are not a performance gain.
+
+For the checked-in `paired-fixed-inputs.json` manifest, the fixture count (0 / 356,800 / 3,568,000) and seed order were captured from the verified Intel Windows baseline in [run 52445632079](https://github.com/Yuuzulight/Runelle/actions/runs/52445632079). Timings are deliberately excluded from that manifest. Build an exact checkout of each revision once and compare them on a single Windows x64 Developer Command Prompt:
+
+    python benchmarks/windows/bench-paired-build.py --baseline-root baseline-src --candidate-root candidate-src --baseline-sha BASE_SHA --candidate-sha CANDIDATE_SHA --output-directory paired-results
+
+The driver verifies both checkout IDs, independently bootstraps each compiler, checks stage parity and identical stage2/stage3 output for the same trusted fixture, preserves hashes and sizes, and invokes the fixed-input paired replay. The raw result and build provenance files distinguish code generation changes from execution time and from host differences.
