@@ -26,7 +26,7 @@ function coff(code, imports) {
   return out;
 }
 
-function object(ir) {
+function encode(ir, sysv) {
   verify(ir);
   const bytes = [], labels = new Map(), refs = [], imports = [];
   const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
@@ -38,6 +38,9 @@ function object(ir) {
   function system(name) {
     emit('e8'); imports.push([bytes.length,name]); word(0);
   }
+  // SysV execute(void) preserves the caller's frame and r12. Align before
+  // calling the private root. r12 anchors recovery through nested faults.
+  if (sysv) emit('5541544883ec08'); // push rbp; push r12; sub rsp,8
   emit('4989e441bb10270000'); // r12 = initial rsp, r11d = fuel
   branch('e8',ir.length-1);
   emit('4898'); // sign extend eax
@@ -46,15 +49,19 @@ function object(ir) {
     mark(key); emit('b8'); word(0x80000000+i); branch('e9','write');
   }
   mark('write');
-  // Restore stack even after nonlocal faults. Shadow space, fifth argument,
-  // result at +40, bytes written at +48. Exit with WriteFile failure status.
-  emit('4c89e44883e4f04883ec404889442428b9f5ffffff');
-  system('GetStdHandle');
-  emit('4889c1488d54242841b8080000004c8d4c243048c744242000000000');
-  system('WriteFile');
-  emit('31c985c00f94c1');
-  system('ExitProcess');
-  emit('0f0b');
+  if (sysv) {
+    emit('4c89e44883c408415c5dc3'); // rsp=r12; add rsp,8; pop r12; pop rbp; ret
+  } else {
+    // Restore stack even after nonlocal faults. Shadow space, fifth argument,
+    // result at +40, bytes written at +48. Exit with WriteFile failure status.
+    emit('4c89e44883e4f04883ec404889442428b9f5ffffff');
+    system('GetStdHandle');
+    emit('4889c1488d54242841b8080000004c8d4c243048c744242000000000');
+    system('WriteFile');
+    emit('31c985c00f94c1');
+    system('ExitProcess');
+    emit('0f0b');
+  }
 
   for (const [id,[params,,body]] of ir.entries()) {
     mark(id);
@@ -105,7 +112,7 @@ function object(ir) {
     if (!labels.has(key)) throw new Error('Missing label');
     code.writeInt32LE(labels.get(key)-at-4,at);
   }
-  return coff(code,imports);
+  return sysv ? code : coff(code,imports);
 }
 
-module.exports = { object };
+module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true) };
