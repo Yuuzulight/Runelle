@@ -76,14 +76,14 @@ const fixtures=[
 
 // Spend an exact prefix of the unchanged interpreter's 10,000 visits.
 // This repeat is only in the oracle, never in a compiled source.
-function oracle(source,type,budget) {
+function oracle(source,type,budget,units=[]) {
   if (budget!==10000) {
     const at=source.lastIndexOf('return');
     source=source.slice(0,at)+(source.startsWith('system')?'art':'fn')+
       ' pad(x:Bool,i:Int)->Bool{return x} return if repeat('+(9996-budget)+',true,pad) {'+
       source.slice(at+6)+'} else {'+(type==='Bool'?'false':'0')+'}';
   }
-  try { return {value:run(source)}; }
+  try { return {value:run(source,undefined,units)}; }
   catch (e) {
     if (!['Limit','Overflow','Division','Bounds','Capacity','Storage'].includes(e.detail?.code)) throw e;
     return {fault:e.detail.code};
@@ -216,7 +216,7 @@ test('checked source templates, static grants and exact limits through Slots1',(
     ]));
 });
 
-function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result) {
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false) {
   const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
   assert(budgets.every(x=>Number.isInteger(x) && x>=0 && x<=10000));
   const native=process.platform==='linux' && process.arch==='x64';
@@ -247,20 +247,21 @@ int main(void) {
 `);
     }
     for (const source of fixtures) {
+      const [entry,units]=linkedSource?JSON.parse(source):[source,[]];
       const wire=lower(source),model=prepare(source,wire),type=JSON.parse(wire)[2].at(-1)[1];
       const {spent,...expected}=model();
-      assert.deepEqual(expected,oracle(source,type,10000));
+      assert.deepEqual(expected,oracle(entry,type,10000,units));
       if (source!==deep && boundaries.get(source)?.spent!==10000) {
         assert(spent<=128 || (extra.includes(spent-1) && extra.includes(spent)));
-        assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
-        assert.deepEqual(oracle(source,type,spent),expected);
+        assert.deepEqual(oracle(entry,type,spent-1,units),{fault:'Limit'});
+        assert.deepEqual(oracle(entry,type,spent,units),expected);
       } else assert.equal(spent,10000);
-      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code===(typeof rejection==='function'?rejection(source):rejection));
+      assert.throws(()=>require('./linux-x64').compile(entry,target),e=>e.detail?.code===(typeof rejection==='function'?rejection(source):rejection));
       const obj=compile(source,wire,target);
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      tool('as',['--64','-o','ref.o'],reference(source));
+      tool('as',['--64','-o','ref.o'],reference(source,linkedSource));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -446,4 +447,18 @@ test('static scalar fold carries the callback result across live lanes',()=>{
     new Map([[ordered,{value:37,spent:21}],[digits,{value:41,spent:46}],
       [storage,{fault:'Storage',spent:3067}],[filled,{value:4065,spent:3070}]]),
     [3066,3067,3068,3069,3070,3071],collectionResult);
+});
+
+test('closed scalar exports and private dependencies through ModuleFold1',()=>{
+  const {cases,direct,collision,diamond,digits,limit}=require('./form-module-cases');
+  const {moduleFold}=require('./form-ir');
+  const {compileModuleFold}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const wire=moduleFold.lower(direct);
+  assert.throws(()=>compileModuleFold(direct,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileModuleFold(direct.replace('sums','other').replace('module sums','module other'),
+    wire,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,moduleFold,compileModuleFold,'UnsupportedModules',null,
+    new Map([[direct,{value:10,spent:13}],[digits,{value:9,spent:85}],
+      [collision,{value:-2,spent:43}],[diamond,{value:9,spent:24}]]),[],collectionResult,true);
 });
