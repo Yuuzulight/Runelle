@@ -1,0 +1,58 @@
+'use strict';
+
+// Independent GNU as reference from the checked source AST, without IR,
+// register encoder or branch patcher. Used only on trusted test programs.
+const {parseScalarBytesV1} = require('../../runelle/pure');
+function reference(source) {
+  const {root} = parseScalarBytesV1(source);
+  const lines = ['.intel_syntax noprefix','.text','xor edx,edx','xor r8d,r8d'];
+  let next=0;
+  const spill = offset=>'DWORD PTR [rsp-'+offset+']';
+  function walk(node,env,offset) {
+    const {kind,args} = node;
+    lines.push('cmp edx,10000','{disp32} jae limit','inc edx');
+    if (kind==='const') return lines.push('mov eax,'+node.value);
+    if (kind==='param') return lines.push('mov eax,'+env[node.index]);
+    if (kind==='input') return;
+    if (kind==='call') {
+      const params=[];
+      for (const arg of args) {
+        walk(arg,env,offset);
+        params.push(spill(offset));
+        lines.push('mov '+spill(offset)+',eax');
+        offset+=4;
+      }
+      return walk(node.fn.body,params,offset);
+    }
+    walk(args[0],env,offset);
+    if (kind==='length') return lines.push('mov eax,[rdi+4]');
+    if (kind==='byte') {
+      walk(args[1],env,offset);
+      return lines.push('test eax,eax','{disp32} js bounds','cmp eax,[rdi+4]',
+        '{disp32} jge bounds','movzx eax,BYTE PTR [rdi+rax+8]','inc r8d');
+    }
+    if (kind==='if') {
+      const n=next++;
+      lines.push('test eax,eax','{disp32} je no'+n);
+      walk(args[1],env,offset);
+      lines.push('{disp32} jmp end'+n,'no'+n+':');
+      walk(args[2],env,offset);
+      return lines.push('end'+n+':');
+    }
+    lines.push('mov '+spill(offset)+',eax');
+    walk(args[1],env,offset+4);
+    lines.push('mov ecx,'+spill(offset));
+    if (kind==='eq'||kind==='lt')
+      return lines.push('cmp ecx,eax',kind==='lt'?'setl al':'sete al','movzx eax,al');
+    const op = {add:'add',sub:'sub',mul:'imul'}[kind];
+    if (!op) throw Error('Unexpected reference operation');
+    lines.push(op+' ecx,eax','{disp32} jo overflow','mov eax,ecx');
+  }
+  walk(root,[],4);
+  lines.push('cdqe','done: shl r8,32','or rdx,r8','ret',
+    'bounds: mov eax,2147483651','{disp32} jmp done',
+    'overflow: mov eax,2147483648','{disp32} jmp done',
+    'limit: mov eax,2147483650','{disp32} jmp done');
+  return lines.join('\n')+'\n';
+}
+module.exports = {reference};

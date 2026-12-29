@@ -1,6 +1,6 @@
 'use strict';
 
-// Private, finite fixture compiler. No source, object, or instruction input.
+// Private fixture compiler and separate in-memory expression compiler.
 const { lower, verify } = require('./bytes-ir-v1');
 const int = (op,k,...args) => [op,'Int',k,args];
 const input = ['input','Bytes',null,[]];
@@ -129,4 +129,10 @@ function compile(id) {
   identify(id,wire);
   return {source,wire,object:objectFile(emit(JSON.parse(wire)[1]))};
 }
-module.exports = {compile,identify};
+// No linking or execution here. Only the closed tests may execute fixtures.
+function compileExpression(source) {
+  const wire = lower(source);
+  const text = require('./pcm16-native-v1').expressionText(wire);
+  return {source,wire,object:objectFile(text)};
+}
+module.exports = {compile,identify,compileExpression};
