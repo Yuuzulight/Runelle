@@ -1,0 +1,1192 @@
+# Runelle scalar emitter bridge
+
+## Which compiler is being reproduced?
+
+This test-only bridge freezes #106 at
+`e85369c4dfcb8675a6742d46a69b18c4450c1552` over #148 at
+`3dab650e66f12e64a104212e65088fca375e0f6b`. The working compiler
+remains in place. The two witnesses have distinct purposes.
+
+| Witness | Source SHA-256 | Stage two raw SHA-256 |
+| --- | --- | --- |
+| Frozen | `17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a` | `718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895` |
+| Current | `6f2e675d1905c79dc40d2333cdc3d7da2939ef9a01b5d3b7513287ccb78d5c61` | `3b5925c8ddcf01233167feb499df7b78ef509d96f687694a0a88127901904aaf` |
+
+The original #106 path `bootstrap/compiler.runelle` at the pinned revision
+and the existing `bootstrap/darwin/compiler-f8228236.runelle` archive
+are Git blob `9bd771bb6a59c03bf53ceeb0288bbd27460117f2`.
+The Darwin verifier separately pins the historical source and raw output.
+The census, line extracts, hosted stages and native bridge all use that
+archive. Inside the isolated replay it retains the name `compiler.runelle`,
+so the original input-manifest digest and every native pin remain intact.
+
+For the **current** `bootstrap/compiler.runelle`, the hosted test builds
+two translators, one with the JS seed and one via both frozen stages.
+They must produce identical current compiler, parser and emitter bytes.
+The current compiler result must also match the independent native
+[Windows stage two and three receipt](https://github.com/Yuuzulight/Runelle/actions/runs/52496034064/job/162405828642).
+The current output includes immediate operands outside the frozen decoder's
+templates. It is comparison data only and cannot enter the historical
+native replay. This experiment leaves the CLI, target defaults and
+ordinary scalar permissions unchanged.
+
+## Entry points
+
+Run the fixed, test-only experiment from a trusted checkout with Node 24.
+
+    node compiler/experimental/bridge/bridge.test.js
+
+Two Runelle programs in the trusted bootstrap profile translate a closed
+program. `parse.runelle` scans source and serializes typed Int expressions.
+`root.runelle` consumes that exact buffer and emits a complete Linux x64
+ELF64 relocatable object, including the private root and SysV entry.
+The JS host compares each prefix byte with an independent serialization
+from the checked scalar frontend. The direct JS object writer serves as a byte-for-byte oracle. The native checks below require local build tools. No Rust is needed. The ordinary CLI and compiler defaults are unchanged.
+
+## Private source subset
+
+The parser accepts up to 8192 ASCII bytes containing `program` or `system`,
+up to 16 Int definitions with zero or two Int parameters, then `return` and one expression. Tokens use space, tab, CR or LF
+as whitespace. The minus sign can touch `return` or be separated from its
+decimal digits. Leading zeroes are valid. Literals accumulate as negative
+Int32 values with a precheck before each multiply and subtract, so the most
+negative value fits. Out-of-range literals fail during parsing. Operations
+remain in the tree, including those that will overflow at run time.
+
+Each of `add`, `sub` and `mul` takes two comma-separated arguments in
+parentheses. Nesting specifies precedence and associativity. For example,
+`sub(sub(10,4),1)` gives 5 and `sub(10,sub(4,1))` gives 7. The reference
+grammar rejects infix operators and bare grouping parentheses.
+
+`if lt(x,y) { x } else { y }` compares signed Int values. A guard must be
+`lt` or `eq` with two Int expressions. Both arms must be Int expressions.
+The guard alone has type Bool. Both arms are checked even when unreachable.
+For example, an unchosen overflowing addition is safe, while an unknown
+function, out-of-range literal or unsupported operation in either arm rejects
+the whole program. Only the chosen arm consumes runtime fuel.
+
+For example, `system art base()->Int{return 21} return add(base(),base())`
+returns 42. The standard spelling is `program fn base()->Int{return 21} return base()`.
+Names contain one to six lowercase ASCII letters. Each letter maps to
+1 through 26 in base 32, so keys are unique and fit in 30 bits. The reserved
+keys correspond to add, sub, mul, div, eq, lt, not, true, false, if, else
+and repeat. Parser cells 10 through 16 hold spelling, key and lookup state.
+Cells 300 through 315 store declarations in order. Only completed bodies
+are visible. Duplicates, unknown names, forward references, recursion,
+wrong arity, contracts, non-Int types and effectful constructs fail closed.
+Unused bodies are checked but consume no execution fuel.
+
+`program fn diff(x:Int,y:Int)->Int{return sub(x,y)} return diff(9,4)`
+returns 5. A bare name resolves to one of two distinct parameters of the
+current body. A call resolves to an earlier function even if a parameter
+has the same name. Cells 18 and 19 hold the local keys and are cleared
+after each body. Cells 320 through 335 hold declaration arities and cell
+17 holds the arity before descending into arguments. Unary declarations
+remain outside the subset, preserving the earlier rejection corpus.
+
+The scanner holds one byte of lookahead. Parser cells 0 through 2 track
+the byte, input count and expected character. Cells 3 through 6 hold the
+prefix count, pending byte, sign and accumulator. Cells 7 through 9 hold
+depth, node count and the output cursor. Output starts at cell 32 and
+is written only after EOF and all bounds checks. The two programs run
+with separate fresh cells. Rejection uses status 2 and empty output.
+The comparison checks acceptance and exact successful bytes within this
+subset. It does not reproduce the frontend's diagnostic codes or locations.
+
+## Binding budgets and private input modes
+
+Ordinary input rejects every binding. Three private transport modes exist
+only for the fixed tests. The first byte selects the mode before source
+parsing and is excluded from the source byte count. No mode adds a
+language keyword or changes the public frontend.
+
+The native bootstrap's optional limit charges only taken loop iterations.
+See `bootstrap/README.md` under Optional loop iteration budget and the
+single tick site in `bootstrap/darwin/compiler-f8228236.runelle` in body. Straight-line
+bindings have no iteration cost. The separate 512-active-call guard is
+unreachable for these acyclic fixtures. In contrast, `compiler/scalar.md`
+and `runelle/pure.js` charge one visit per expression before its children.
+The scalar interpreter rejects bind, so it supplies no bind fuel contract.
+
+Version 4 counts original expressions in initializer and return trees.
+The historical replay includes synthetic work.
+
+| Fixture | Version 4 direct slots | Private helper replay |
+| --- | --- | --- |
+| 20 then add(x,2), returning add(x,y) | 42 at visit 8 | 42 at visit 12 |
+| boundExact | 0 at visit 9996 | 0 at visit 10000 |
+| boundOver | 0 at visit 9997 | Limit at 10000 fuel, 0 with 10001 |
+| hiddenOverflow | Overflow at visit 9998 | Limit with 10000 or 10001, Overflow with 10002 |
+
+These observed cost differences rule out treating the helper replay as
+a source-preserving lowering. Never compensate by globally adding four
+units. Skipped calls, repeated calls and early faults have different costs.
+
+### Scope inspection only, transport byte 2
+
+In this mode the Runelle parser records zero through eight immutable
+bindings in each nullary or two-Int art. Eight is a test cap within the
+bootstrap's 16 live slots. This path keeps the existing 16 declarations,
+63 total expression nodes, 16 levels and 248 buffered bytes including
+two header bytes and per-art counts. Only straight-line direct-return
+system units are included. A name becomes visible after its initializer.
+A local cannot shadow a parameter or another live local. Calls retain
+their own namespace. A new art starts with zero locals and the root
+has none. Cells 340 through 347 store the keys, cell 29 holds the mode,
+30 the lookup cursor and 31 the live count.
+
+The record starts with byte 128, declaration count and all arities. Each
+art has a local count, ordered initializer trees and return tree. A final
+tree holds the root. Tag 9 reads an earlier local by zero-based index.
+Every record must fail ELF emission with status 2 and empty output.
+
+`scope.js` independently tokenizes fixed sources and checks the records.
+It also constructs the expected bootstrap x64 bytes for these sources,
+including signed RBP offsets, cleanup, call guards and overflow traps.
+Hosted stage three must match with and without a zero loop limit. Only
+the initialization of the loop register differs. Both native Linux
+replays compare stage two and three output to the same reference.
+These raw comparison files are never linked or executed. Runtime outcomes
+for scope inspection come from the bounded source model. Version 4 has a distinct executable path.
+
+### Experimental direct local slots, transport byte 3 and wire version 4
+
+A separate request parses the system subset from mode 2 plus standalone nullary calls, statement branches and one optional repeat.
+The parser emits a fresh version 4 record with the same scope layout.
+The emitter still rejects every inspection record. The private contract
+for this version starts each execution with 10000 shared visits. Charge
+one on entry to each expression, including each literal, parameter, local
+read and call, before visiting children. At zero, the next visit faults
+Limit. Evaluate operands and arguments left to right. Inside each called
+art evaluate every initializer exactly once in declaration order before
+the result, even when unused. Storing the result costs no extra visits.
+Checked arithmetic faults immediately after its operands. No call, slot
+or discarded expression refunds fuel. The first fault ends execution.
+There is no public scalar bind contract.
+
+Each frame starts with push rbp and mov rbp,rsp. Each successful
+initializer pushes rax and only then increments the live slot count.
+A local load uses the low 32 bits at rbp minus 8 times the one-based slot
+number, a signed displacement from −8 through −64. No offset is accepted
+from the input. A reference must be strictly below the live count.
+Cells 2160 through 2162 hold the version flag, declared count and live
+count. The latter resets on frame completion. The root has zero locals.
+Frames with slots use leave and ret, preserving eax. Frames without slots
+retain pop rbp and ret. The shared fault path restores rsp from r12.
+At most 17 frames are active. Each has two words for frame and return,
+at most eight locals and conservatively 32 pending expression words for
+depth 16. This bounds private stack use by 5712 bytes plus the wrapper.
+
+With L initializers, B binary nodes, N expression nodes and F frames,
+N = 2B + F + L. A local read costs 12 instruction bytes. Allowing 21
+per leaf, 23 per binary node, six per frame and one push per initializer
+gives 22N + 5F ≤ 1471 bytes. The input cap is 248 plus the declaration
+count. The repeat-specific static limit is described below.
+
+The source oracle in `scope.js` evaluates the parsed trees. A second model
+runs events reconstructed from checked machine instructions. The tests
+compare tight budgets, including overflow on visit 10000 and Limit when
+the last operand requires visit 10001. On Linux, `locals.js` generates
+GNU assembly independently from the source trees. The existing ELF layout
+with the assembled text must match the entire object. The harness checks
+symbol bounds and linked bytes before execution. The 33 inspection files
+and their bootstrap comparison blobs never enter this execution path.
+
+### Discarded calls in version 4
+
+The bootstrap statement grammar (bootstrap/README.md and the stmt and
+body arts in bootstrap/darwin/compiler-f8228236.runelle) permits standalone expressions.
+Only calls of earlier pure nullary arts are added here. For example,
+
+    system art ping()->Int{return 7}
+    art calc()->Int{ping() bind x=20 ping() return add(x,22)}
+    return calc()
+
+An art may mix up to eight bindings and calls total before return.
+Each standalone call runs once in source order on each invocation,
+including inside a repeat step. Its ordinary call and body visits apply.
+An unchosen arm or zero iterations cannot invoke it. Overflow on the
+10000th visit wins, but one more visit before the last operand gives
+Limit. No extra charge applies for discarding a value.
+
+The parser uses an ordinary initializer containing a tag 4 call, with
+zero as its inaccessible name key. All source names have positive keys.
+The slot is live for stack layout but unavailable to source lookup.
+The wire carries no names, so only the independent source comparison
+establishes this property. No external records are executed. The raw
+bootstrap comparison for non-loop sources models that compiler's different
+choice to overwrite eax and allocate slots only for named bindings.
+Ordinary input and historical replay and inspection modes stay gated.
+
+### Statement branches in version 4
+
+The bootstrap compiler's body art accepts empty blocks and resumes
+after either arm. The private subset now accepts this common parser
+guard pattern, here with a checked arithmetic fault in place of abort.
+
+    system art bad()->Int{return add(2147483647,1)}
+    art calc()->Int{if eq(1,1) {}else{bad()} return 42}
+    return calc()
+
+Only signed lt and eq comparisons qualify. At either depth a block
+can contain zero through three earlier pure nullary calls. An outer
+arm may instead contain one complete inner guard. Both arms are checked.
+The comparison can read parameters and preceding locals. Neither arm
+introduces names. Branch-local declarations, deeper nesting, mixed
+calls and guards, early returns and effects are rejected. Only the outer
+guard occupies an anonymous slot. Expression if remains unavailable here.
+
+The parser's decl art contains this exact choice.
+
+    if eq(ch(),98){binds()}else{ scan() result() expr() }
+
+Fixed tests supply pure Int stand-ins for those five arts. The selected
+calls run from left to right. The next call overwrites the previous
+result in eax without pushing a local. A fault at any position skips
+all later calls and the continuation. Separate fixtures reach a middle
+call overflow at visit 10000 and exhaust fuel just before it at 10001.
+
+Spend one visit on the comparison and evaluate both operands once in
+order. Spend the normal call and body visits only in the selected arm.
+Blocks and the join have no expression charge. Both paths converge on
+one push before the next statement or return. Any fault jumps past this
+continuation to the shared exit. Fixed cases put completion and overflow
+on visit 10000 and force Limit with one extra visit.
+
+Tags 11 and 12 encode lt and eq at the top of an initializer or
+immediately after arm marker 254. Two operand trees precede two arms.
+An arm is 255 for empty, 254 followed by a complete inner guard, or
+one to three function indices. The low four bits identify an earlier
+nullary art. Bit 4 means another call follows. The last index must be
+unmarked. Two bounded extensions are possible. The parser updates
+the previous buffered index using the resolved id in cell 14. The
+emitter subtracts 16 for each marked call and checks the resulting
+index and arity before invoking it. Sentinels inside a sequence fail
+the index check. Existing encodings stay unchanged.
+
+ Parser cells 351 and 352 count remaining arms separately.
+Emitter cell 2163 requires exactly a depth-two guard after 254 and clears
+before its operands. The parser's bounded internal recursion does not
+enable recursive calls in the compiled subset.
+
+Inner and outer jumps use separate depth-indexed patch locations.
+An empty block emits a nop to preserve positive displacements. Only
+a selected inner comparison spends visits. It reads the enclosing
+frame and rejoins without pushing a slot. One outer push precedes the
+shared continuation. The tests check both edges against the decoded
+instruction boundaries, independent assembly and linked bytes. They
+include an outer jump over 255 bytes and mutations at every byte of
+that fixture. The raw bootstrap comparison writes all four displacement
+bytes, including for branches too large for a single byte.
+
+Each guard costs 34 bytes for comparison and jumps excluding operands.
+Allow 21 bytes for the first call per arm and account for inner guards separately
+with the same bound. Each guard reserves one binary node and three extra
+static units, covering 76 bytes within 23 + 3 × 22. The outer reservation
+for a nested arm stays unused. Each additional call costs 21 bytes
+and reserves one more 22-byte unit. Static reservations spend no fuel.
+Six guards with three calls in both arms plus three return expressions
+fill all 63 units. An extra statement fails both source and wire checks.
+
+### One bounded repeat in version 4
+
+Only transport byte 3 accepts the existing pure expression
+`repeat(count,seed,step)`. For example, the following returns 42.
+
+    system art step(x:Int,i:Int)->Int{return add(x,i)}
+    return repeat(4,36,step)
+
+The step must name a completed two-Int art returning Int. There is at
+most one syntactic repeat per unit, including unused declarations.
+This rules out nested repeats through helpers as well as direct nesting.
+The parser tracks the site in cell 15. Emitter cell 2160 has bit zero
+set for version 4 and bit one set after the repeat tag. Tag 10 contains
+the count tree, seed tree and one zero-based step index byte, in order.
+The step name is a reference and costs no expression visit.
+
+Spend one visit on repeat, then evaluate count and seed left to right.
+Only then check that the count is in 0 through 10000. A seed fault
+therefore precedes an out-of-range count fault. For zero iterations the
+result is the seed and no step runs. Each iteration evaluates the step
+body with fresh locals, the current accumulator and a zero-based index.
+Only visited expressions consume the shared budget. There is no charge
+for a synthetic call, loop comparison or counter update. With an identity
+step and literal arguments, 9997 iterations consume exactly 10000 visits.
+The next visit would fault Limit. Other fixtures distinguish overflow
+on visit 10000 from overflow prevented by exhaustion on visit 10001.
+
+After the two operands are pushed, an unsigned comparison against 10000
+rejects both negative and too-large counts. Pushing the initial zero
+index leaves index, accumulator and count at rsp, rsp+8 and rsp+16.
+The first two are already in the private calling convention. The step
+returns in eax. The loop updates only its own accumulator and index.
+On exit three pops preserve the result in eax and restore the stack.
+The existing fault path restores the stack even on a step fault.
+No source-level mutation or new service is available.
+
+The fixed little-endian words in `root.runelle` encode the same sequence
+as `compiler/x64.js`. The exit displacement is +17 and the back edge is
+−30. The call and Limit displacements depend on the checked frame starts
+and current position. The independent decoder checks each target. The
+repeat node costs 60 bytes including fuel and both operand pushes, 37
+more than the binary-call allowance. Reserving two static nodes reduces
+the limit to 61 expressions for units containing repeat. This bounds
+private code by 22 × 61 + 5 × 17 + 37 = 1464 bytes. Static reservations
+never affect runtime fuel.
+
+The 23 cases without bindings also compare the public scalar interpreter
+and direct JS ELF object. The six cases with bindings use the private
+source model. All 29 require matching GNU assembly, ELF and linked bytes.
+Repeat is outside the raw bootstrap grammar. The native parser and emitter
+are built with the bootstrap compiler, which never receives a repeat
+fixture as a compiler source. Inspection and legacy helper modes reject it.
+
+### Historical two-binding replay only, transport byte 1
+
+The final nullary art of a direct-return system may contain exactly two
+bootstrap bindings followed by return, as in
+
+    system
+    art calc()->Int {
+      bind x = 20
+      bind y = add(x,2)
+      return add(x,y)
+    }
+    return calc()
+
+This is the syntax in `bootstrap/README.md` under Immutable Int locals.
+The bootstrap compiler in `bootstrap/darwin/compiler-f8228236.runelle` implements it in
+`stmt`, `local`, `value` and `leave`. The old JS seed handles the compiler
+sources, which do not themselves use bind. The ordinary scalar frontend
+in `runelle/pure.js` still requires return immediately after the opening
+brace. Each new positive fixture checks rejection at that public gate.
+
+The bridge installs a name only after its initializer and clears both names
+at the closing brace. The second initializer can read the first binding.
+Duplicate names, self and forward reads, and reads after scope exit fail.
+An earlier art and a bare local can share a name. Calls still resolve only
+to completed arts. The narrow path excludes parameters on the binding art,
+additional declarations after it, classic fn syntax, expression if, main,
+bootstrap service and bitwise operation declarations, and statement keywords
+while and return as identifiers. Both initializers run once per invocation,
+in order, even if the final expression ignores their values.
+
+The Runelle parser emits three frames in dependency order. For the example
+their scalar comparison definitions are
+
+    art finish(x:Int,y:Int)->Int{return add(x,y)}
+    art step(x:Int,pad:Int)->Int{return finish(x,add(x,2))}
+    art calc()->Int{return step(20,0)}
+
+Only calc enters the source name table. The first two frames have anonymous
+indices, and the unused padding argument cannot be named by the source.
+Both calls reuse the verified two-argument convention. Parser cell 20 saves
+the pending key, 21 through 26 hold byte ranges and copy cursors, and 27
+and 28 track binding and incompatible syntax. Cells 400 through 647 stage
+the initializer trees while the return tree is emitted first. At most 13
+preceding arts fit. Both initializer roots start at depth two. The extra
+two calls, forwarding read and zero literal count toward the 63 nodes and
+cost four shared scalar fuel visits per completed binding pair. The example
+needs exactly 12 visits including the root call.
+
+For each fixed positive source, the hosted stage-three bootstrap compiler
+independently checks the original syntax. The raw output is comparison data.
+The JS tests construct the helper program separately from the fixture
+expressions. The stable interpreter, checked IR, direct ELF writer and GNU
+assembler use that helper program. Both native replays receive the
+framed binding source. Their exact prefix and object bytes must match the scalar
+reference before linking. The bootstrap compiler uses its own local stack
+slots and execution budget. Only the lowered scalar path is tested against
+the 10000-visit boundary here. No new wire tag or machine instruction is
+needed.
+
+## Wire format and bounds
+
+Version byte 1 precedes exactly one tree. Tag 0 takes four little-endian
+signed Int32 bytes. Tags 1 (add), 2 (subtract) and 3 (multiply) each take
+two trees, left then right. Every four-byte
+payload is valid, including zero and INT_MIN. EOF is the separate read
+result -1. Unknown versions or tags, incomplete data, trailing input, depth
+above 16 (root at 1), or more than 63 nodes abort with status 2 before
+any write. Without conditionals at most 32 leaves and 31 binary operations fit, so the input occupies
+at most 192 bytes plus one EOF check.
+
+Version 2 starts with a declaration count byte (1 to 16), one prefix tree
+per declaration and the final return tree. Tag 4 takes a zero-based byte
+index strictly below the current frame index. Both versions share the
+63-node aggregate bound and depth 16 per tree. Without conditionals and with 17 trees the maximum
+is 40 leaves and 23 binary nodes, or 225 bytes including the header.
+Call leaves are shorter than literals. The declaration-free version stays
+byte-identical and cannot refer to any function.
+
+Version 3 adds one arity byte per declaration after the count, each 0 or
+2 with at least one 2. Tag 4 now includes the indicated number of argument
+trees after its index. Tag 5 takes a slot byte less than the current
+arity. The final frame always has arity zero. The same depth and total node
+limits apply.
+
+Versions 1 through 3 support tag 6, followed by a comparison, then two Int trees.
+Tag 7 (signed less than) or 8 (integer equality) is legal only at that
+comparison position and takes two Int trees. Both the conditional and
+comparison count separately for depth, nodes and fuel.
+
+For N nodes, F frames including the final return, B binary nodes and T
+conditionals, N = F + 2B + 3T. Each conditional requires its own comparison,
+so B ≥ T. The number of leaves is (N + F + T)/2. With five bytes per leaf
+and one per internal node, the first two versions use at most 3N + 2F + 2T
+bytes plus their header, at most 216 and 243 respectively. Version 3
+allows two bytes per binary call, but each comparison still takes one.
+Including arities the maximum is 1 + 3.5N + 2.5F − 0.5T ≤ 264 bytes.
+The parser buffers up to 248 bytes and inserts the arities on output.
+
+Cells 28 through 30 in the emitter track the arity table flag, the table cursor and
+whether any pair was seen. Arity cells 2120 through 2136 include the root.
+
+Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
+the output count, pending byte, target and displacement. Cells 6 through 8
+hold depth, node count and the final write cursor. Cells 9 through 24
+save operator tags or callee indices by depth while both children emit. A zero-initialized cell
+array buffers the object at cell 32 and private code at 581. A frame costs
+six bytes, a literal 14, a nullary call 21, addition and subtraction 21 each, and
+multiplication 22. Version 1 still fits 1136 bytes. Version 2 reserves
+17 × 6 + 63 × 22 = 1488 bytes. Version 3 uses the same storage.
+A slot load costs 15 bytes and a binary call costs 23 plus its children.
+A comparison costs 21 bytes and an if costs 22. The upper bound is
+23B + 22T + 21(N − B − T) + 6F = 22N + 5F − 2T ≤ 1471 bytes. Counts and the final frame offset use
+cells 25 through 27. Frame starts occupy cells 2100 through 2116, above
+the buffer ending at cell 2068.
+
+## Code contract
+
+The first frame starts at .text+69. The wrapper calls the last frame using
+a signed rel32 displacement of 48 plus the final frame offset. Each call
+targets the exact start of an earlier frame. The private convention returns
+eax. Arguments evaluate strictly left to right even for unused slots.
+Each result is pushed as eight bytes. The callee reads the low signed
+32 bits at rbp+24 for slot zero and rbp+16 for slot one. The caller
+discards 16 bytes after return or zero for a nullary call. Calls
+share r11d, including deeply reused callees. Across all frames each
+node decrements r11d before evaluating children and branches on sign to
+Limit at +48. Each binary operation pushes both results in source order,
+pops right into rcx and left into rax, then uses add, sub or signed imul
+with destination eax and source ecx. Overflow branches to +28. Both fault targets precede every site. The emitter therefore resolves
+each reference immediately, without accepting labels or offsets from input.
+After a two-byte fault branch opcode, the signed displacement equals the target
+minus (69 + current body position + 4). The bounded buffer keeps this
+subtraction inside Int32. The test pins the wrapper bytes and independently
+checks all instruction boundaries, targets, immediates and the exact end.
+
+A comparison evaluates left then right and uses cmp, setl or sete and
+movzx. The emitter reserves a zero rel32 for the conditional jump after
+test eax,eax. Once the first arm and its jump are emitted, the emitter
+patches the first displacement to the start of the second arm. It then
+reuses the same depth slot for the jump to the join. Cells 2141 through
+2156 hold patch offsets and cell 31 holds the current site. The 1488-byte
+bound keeps both positive offsets within two bytes. The decoder checks
+all four bytes against the independently decoded arm boundaries and
+models only the selected path.
+
+## Fixed object layout
+
+The packager shares the emitter's private cells. It never reads an object,
+wrapper, machine-code body or relocation from input. After the complete
+prefix stream and EOF check, the emitter fills the reserved space before the
+root and writes the entire buffer in order. Invalid trees produce no output.
+
+| File offset | Contents |
+| --- | --- |
+| 0 | 64-byte little-endian ET_REL header for EM_X86_64 |
+| 64 | Five section headers for null, .text, .symtab, .strtab and empty non-executable .note.GNU-stack |
+| 384 | Null symbol and global function execute |
+| 432 | Shared section and symbol names, then one byte of padding |
+| 480 | 69-byte SysV entry with the fixed fault and recovery labels |
+| 549 | Private frames, ending at or before byte 2037 exclusive |
+
+Cells 9 through 11 hold the metadata cursor, value and halfword scratch.
+Fixed metadata bytes, including string table characters, are written
+directly at cell 32 plus their file offset. Unwritten bytes are zero in each fresh cell array. Every nonzero numeric
+field fits in the low two bytes. Both the .text size and the execute
+symbol size equal 69 plus the combined frame lengths. Every branch resolves within
+.text, so the object needs no relocations.
+
+## Hosted evidence
+
+The harness runs the existing `bootstrap/seed.js` on fixed repository
+sources. `hosted.js` recognizes only the nullary compiler instruction
+templates, validates branch destinations and interprets them with bounded
+arrays. The five services are in-memory read, write, get, put and abort.
+Each invocation allows at most 30 million template steps, 512 calls,
+4096 saved values, 65536 cells and 65536 bytes each of input and output.
+Unsupported templates and host budget exhaustion fail the test.
+
+The seed-built compiler translates `bootstrap/darwin/compiler-f8228236.runelle` into
+stage two. Interpreting stage two on the same source must reproduce its
+raw bytes as stage three. All three compiler stages must agree on the
+parser and emitter blobs. Directly seeded and compiler-built programs must
+agree on output and rejection. This checks a hosted fixed point for the
+existing bootstrap compiler. It does not verify a native bootstrap or
+establish that the scalar compiler can compile itself.
+
+For versions 1 through 3 both hosted builds must match the direct ELF object
+byte for byte. Only after structural validation
+does a JS event model compare results with the stable pure interpreter.
+The shared-call fixture doubles a previous call at each level. Calling
+level i visits 4 × 2^i − 2 nodes. Levels 11, 8, 7, 6, 2, 0 and 0 joined
+by six additions spend exactly 10000 visits. Wrapping one leaf in a
+further call spends 10001 and faults with Limit. Reversing overflow and
+fuel-exhausting operands checks which fault wins on real native code. Corrupted bodies are decoder negatives only.
+The hosted test executes no generated function natively. Pinned digests
+check the original ten roots, all 29 pre-parser roots, and all 39 roots
+and complete reference objects recorded before the packager change.
+
+### Private reader comparison
+
+Run `node compiler/experimental/bridge/bridge.test.js` from the repository
+root. The Runelle helper probes are hosted only on all platforms. The existing
+native corpus and its input manifest are unchanged. The starting sources
+and contracts below are from commit
+`eda734eff25a7ef107e3e7a2daa579e307139231`.
+
+* `bootstrap/runtime/runtime.asm` (readByte, getCell and putCell) and
+  `bootstrap/darwin/runtime.c` (runelle_read, runelle_get and runelle_put)
+  define a one-byte read returning unsigned 0 through 255 or signed −1 at
+  EOF. Windows maps a zero-byte read, broken pipe and handle EOF to −1.
+  The C runtime retries EINTR and returns −1 for zero bytes. Other read
+  errors exit 3. A read has no built-in source length or fuel limit.
+* Native processes start with 1048576 zeroed Int32 cells. Unsigned indices
+  outside 0 through 1048575, including negative Int32 values, exit 2.
+  A successful put returns zero. The hosted decoder uses only 65536
+  private cells and raises on invalid access. The probes use fixed cells
+  0, 1, 2 and 29. The new model has no general cell interface.
+* `parse.runelle` ch and bump store each read in cell 0 before inspecting
+  cell 1. EOF leaves the count unchanged. Data after 8192 counted bytes
+  calls bad and exits 2. The initial main logic treats only a first byte
+  of 1, 2 or 3 as a mode and resets the count before reading again.
+  The parser therefore attempts another read at the limit. A failed read
+  there wins over the size check. A returned excess byte wins over any
+  subsequent error.
+* `root.runelle` byte checks cell 0 against 264 before incrementing and
+  reading into cell 1. An attempted 265th byte rejects before any read.
+  EOF during a required byte rejects. Main performs a separate raw EOF
+  check after validation. A trailing byte rejects, and a failed final
+  read exits 3. The probes isolate framing from grammar and ELF checks.
+* `bootstrap/README.md` and `bootstrap/darwin/compiler-f8228236.runelle` body and tick
+  define an optional shared limit on taken while iterations. The condition
+  runs before the budget check, which precedes the body. Exhaustion exits
+  6. The guards on active calls allow 512 and exit 5 on the next call.
+  Neither component requests an iteration limit. The hosted instruction
+  ceiling is a test safeguard. No version 4 service visit rule exists.
+
+`reader-check.js` copies a fixed snapshot and keeps a private cursor per
+invocation. Fixtures allow space for one excess byte, up to 8194 bytes
+including a mode or 265 bytes for the packager. The independent model
+compares known outcomes with hosted probes using the pinned helper bodies.
+Both pinned bootstrap builds must emit identical probe templates before
+decoding. The four test-only observation bytes encode mode, length low,
+length high and last data byte (zero when empty). Only successful probes
+emit observations. The runtime itself does not roll back writes on failure.
+The signed raw-read result is observed directly inside the interpreter.
+Terminal I/O faults are simulated only in the model. No OS error path is
+exercised. Those helper blobs never enter a packager, linker or native execution list.
+
+### Invocation-local reader state
+
+The test-only model in `reader-state.js` projects the bootstrap read,
+get and put services (table offsets 0, 16 and 24) onto fixed slots.
+There is no general access to the service table or arbitrary cells.
+Every invocation starts with its own copied bytes, zero cursor, zero
+attempt count, zeroed Int32 slots and no terminal status.
+
+| Profile | Cell 0 | Cell 1 | Cell 29 |
+|---|---|---|---|
+| Parser | lookahead −1 through 255 | count 0 through 8192 | mode 0 through 3 |
+| Packager | count 0 through 264 | last required byte −1 through 255 | unavailable |
+
+Only the parser maps physical cell 29 to private slot 2. Writes check
+the profile, index and integer range before Int32 conversion. Increment
+follows a strict bound check, so signed overflow cannot occur in these
+helpers. Invalid descriptors and unsupported operations fail the test
+without a runtime status. The private test operations below are labels
+for existing helper sequences. They add no syntax or executable IR.
+
+* Parser start executes the initial bump and optional marker reset from
+  main once. Bump stores the read result before checking the count. On
+  I/O failure no new lookahead is stored. An excess data byte replaces
+  lookahead, then rejects without incrementing. EOF stores −1. End tests
+  the cached lookahead. The harness bounds total attempts at 8195,
+  including a marker and two EOF observations.
+* Packager byte increments before a required read. A failed read leaves
+  the prior byte intact. Premature EOF stores −1 and then rejects.
+  The count guard rejects a 265th byte before a read or state change.
+  End instead makes a raw trailing read without updating either slot.
+* Only data advances the cursor. Completion or the first failure closes
+  the frame. No more operations are permitted. A fresh invocation is
+  the only reset. The parser mode reset affects its count alone.
+
+The two pinned compiler builds agree on the trace probes. They record
+mode, count low and high, an EOF flag and the low byte of lookahead.
+The parser records after startup and each subsequent successful bump.
+The packager records its initial state and each successful byte. Across
+27 fixtures all 75091 observations and terminal statuses match the
+model. The traces include successful steps preceding an abort and are
+private diagnostics. The earlier framing probes still require empty
+output on rejection. No trace data reaches the native gate.
+
+The tests also cover 18 invalid slot descriptors, 11 invalid operation
+sequences, five invalid frame requests, mutation of source buffers and
+returned views, interleaving and reset. State after an abort is checked
+against source order in the model only, including six short fault cases
+and four full-limit cases. A terminated hosted program cannot expose
+those final cells. Simulated I/O failure never uses an OS handle.
+
+### Compiler snapshot v1
+
+`compiler-snapshot.js` is a private test model for the reader profiles
+at commit `8a32fc3520819375c0789413e41aabe1945201fb`. Only fixed synthetic
+buffers enter this check. It has no connection to the 256-byte PCM ABI.
+No source bytes are interpreted as instructions or compiled by this model.
+
+| Offset | Width | Required value |
+|---|---:|---|
+| 0 | 4 | ASCII RNSB |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Parser 1 or packager 2, as selected by the harness |
+| 6 | 1 | Terminal EOF 0 or simulated read failure 3 |
+| 7 | 1 | Zero |
+| 8 | 2 | Exact unsigned little-endian byte count N |
+| 10 | 2 | Zero |
+| 12 | N | Original bytes, including any parser mode byte |
+| 12 + N | remainder | All zero through the end of the fixed frame |
+
+The parser frame is exactly 8208 bytes. With no mode N may reach 8193.
+If the first byte is 1, 2 or 3, N may reach 8194. One byte beyond the
+8192-byte source limit must remain observable. The packager frame is
+exactly 288 bytes and N may reach 265. Its byte 265 is available only
+to a trailing read after 264 required bytes. A required byte at that
+position fails the helper's count guard first. Inputs beyond the capture
+bounds fail at construction. Nothing is truncated or padded into the
+logical input. No strings, byte arrays with coercible values or decoded
+text are accepted. Zero and 255 are data. EOF is the signed result −1.
+
+The host makes a fresh zero-filled frame and copies only the selected
+Buffer bytes. The validator requires exact backing extent and offset
+zero for the wire, with storage distinct from the source. Shared,
+resizable and detached buffers are rejected. It copies into a fresh
+private byte array before decoding. It checks header bytes, independently
+recomputes the length bound, compares N, payload and terminal kind to
+the known fixture and verifies every padding byte. Matching the source
+matters because padding alone cannot distinguish trailing zeros from
+a longer input. This is a consistency check for trusted fixtures, with
+no authentication claim. Neither the wire nor the original buffer can
+change an opened reader. No mutable view of its private data escapes.
+
+Each open resets the cursor and attempts. Only a read at N sees the
+terminal condition. The model checks up to 8195 parser attempts or
+265 packager attempts, including repeated EOF or the trailing check.
+These are harness bounds. There is no new runtime fuel rule. The snapshot
+observer independently constructs the five-byte diagnostic records and
+final status, cursor, attempts, count, mode and lookahead. They must
+match the reader-state model. Returning steps for ordinary EOF fixtures
+also match pinned hosted helpers. Faults at simulated I/O boundaries and
+state after termination are compared between models here. The separate
+Linux probe below checks the final state against native assembly.
+
+The original 75091 observations, 27 framing fixtures and eight simulated
+failure cases still run. An additional 36 cases cover limit minus one,
+limit and limit plus one for both terminal kinds, all four parser mode
+choices and packager requests for 264 or 265 required bytes. Another
+70 controls reject malformed frames or storage. Tests also check all
+256 byte values in interleaved readers, source and wire mutation after
+open, repeated EOF and an empty invocation after a populated frame.
+
+### Private native snapshot probe on Linux x64
+
+Run `timeout 120 node compiler/experimental/linux-x64.test.js --bridge`
+from the checkout root. This also runs the original 249 scalar executions
+and two fresh compiler builds. The original probes use hand-written assembly and a JS reference.
+A separate generated parser path below also consumes the two native
+compiler builds. Neither path changes the public compiler.
+
+After the hosted checks, `native-snapshot.js` verifies a fixed SHA256
+manifest of 71 synthetic frames, demands and independently modeled results.
+These are the 27 framing cases, eight terminal failure controls and 36
+limit cases. Demand is a build-time choice of 0, 1, 264 or 265 required
+packager bytes. The parser has no demand argument. Only valid RNSB frames
+can reach this point, including valid frames describing excess bytes or
+simulated failures. The 70 malformed frame controls are never executed.
+
+The harness pins `snapshot-probe.S` and `snapshot-probe.ld`, copies each
+frame into a private directory and invokes GNU as and ld. A separate
+reference in `snapshot-elf.js` computes the exact driver and leaf
+instructions, signed displacements from labels, ELF headers, section and
+symbol tables, relocation and all padding. The whole relocatable file
+must match before linking. The only relocation is R_X86_64_PC32 against
+.rodata with addend −4. The static linked file must also match in full.
+It has an RX code segment at 0x401000, an R-only frame at 0x402000 and
+a non-executable RW stack. No dynamic loader or writable load segment
+is present. All six code layouts undergo single-bit mutations at every
+byte plus truncation and extension of both images. Mutated buffers stay
+in memory. Every fixture is verified before the first launch, with a
+second whole-file check immediately before each invocation. Exact layout
+checks intentionally fail closed if another toolchain emits different
+metadata. The local system tools and private directory remain trusted.
+
+The no-argument SysV leaf takes its sole address from the resolved
+RIP-relative reference. It checks magic, profile, version and terminal
+kind. Loading length as an unsigned 32-bit word also rejects nonzero
+reserved upper bytes. A parser length of 8194 requires a mode at byte
+zero, which is safe to inspect at that exact length. Only accepted
+lengths reach the padding loop. It begins at N and checks through the
+last frame byte, with at least two padding bytes for either profile.
+After padding, the leaf clears all state registers. In each profile
+the indexed load at offset 12 + cursor is dominated by cursor < N.
+Only consumed bytes advance the cursor. The parser checks the count
+after loading. The packager checks before incrementing and reading.
+Its trailing check can account for a byte merely by comparing cursor
+with N. It never changes lookahead. Terminal failure is a frame flag,
+with no OS read. The parser can count a repeated EOF without a load.
+The count, cursor and attempts never exceed 8192, 8194 and 8195
+respectively. An impossible header or padding mismatch would trap.
+No test launches such a frame.
+
+The original assembly leaf uses only volatile registers and leaves the stack untouched
+except for ret. It returns two SysV INTEGER words. RAX contains status
+in bits 0 to 31 and signed lookahead bits in the high half. RDX holds
+count, cursor, attempts and mode in consecutive 16-bit fields from low
+to high. The separate test driver reserves 32 bytes on the aligned
+process stack and checks RSP against R12 after each of two calls.
+Its only system calls write the fixed 32-byte report to stdout and
+exit. Both reports must equal the model byte for byte, including on
+errors. Intermediate native cell traces are not observed. The existing
+hosted trace comparison still covers 75091 observations.
+
+### Runelle-generated parser service lowering
+
+On Linux x64 the same command additionally runs 43 parser fixtures twice
+with the handwritten bump loop removed. Both native stage-two and
+stage-three compilers in both fresh builds compile these fixed inputs.
+
+* `reproduce-linux.sh` extracts lines 1–11 and 316–318 of the pinned
+  `parse.runelle` at commit `a29952eafa0cf100ae3b1fb01f991f501c7c073c`.
+  These are the actual bad, ch and bump arts and the start of main through
+  mode reset. The test suffix drains input with the same helpers, repeats
+  the EOF read once and returns zero. The first 240 bytes after the entry
+  jump must equal the same bodies in the complete native parser build.
+* `lower-reader.runelle` is a private specialization pass for that one
+  559-byte bootstrap program. The source and compiler outputs are pinned
+  separately from the unchanged 1018-file scalar manifest. Both fresh
+  builds must also match each other. The pass uses 14 nullary Int arts,
+  if/else, while, checked add/sub, band, shr, eq, lt and the existing
+  read/write/get/put/abort services. Its scratch cells occupy 0–10,
+  input 64–622 and output 640–1239. The bootstrap grammar and private
+  service table already cover the entire pass.
+
+Before either build, the hosted bootstrap compiler supplies a reference
+for template and branch-target checks against the pinned pass digest.
+This preflight never runs the pass. Each shell builds the pass from
+source twice, compares the two programs and packages the stage-three
+copy with the same R15 service table and guarded R14 depth convention
+as the native compiler. It checks the linked section before launch.
+Two fresh processes consume the matching stage-two and stage-three
+probe files. Their 600-byte results must match each other and the
+historical hosted SHA256 from `dc534227e646934f1d26468e202641c1797a312f`.
+Only the second build's native result supplies the linked reader body
+after independent assembly and disassembly checks.
+
+The host checks the entire raw compiler output by digest, full template
+decoding and an independent GNU assembly of `reader-reference.S` in RAW
+mode. The Runelle pass checks the nine eight-byte service sites and
+eleven nine-byte trap sites. It copies arithmetic, control transfers and
+ordinary calls between sites. It buffers all bytes until successful
+completion. The fixed offsets depend on the exact compiler and source.
+The pass alone cannot authenticate copied regions. It has no public
+input path. Only the pinned program can reach native packaging. The
+174 truncated, extended or altered controls run only as stdin data for
+the pinned native pass after each build and must exit 2 with empty output.
+
+* The pass replaces get and put at statically known indices with moves.
+  R11D, R8D and R10D represent cells 0, 1 and 29. Put returns zero.
+  Immediate indices and call sites are verified by the whole raw program
+  comparison. This does not support computed cell addresses.
+* The read site becomes a direct call to the Runelle-emitted tail at
+  offset 563. R13D is the cursor. R9D counts attempts. The only indexed
+  load follows the unsigned cursor comparison against ESI. An exhausted
+  cursor reads the terminal flag. Failure exits 3 before the generated
+  put executes. Data reaches cell 0 before the generated size check.
+  The original generated comparison, count update, mode reset, loop,
+  signed overflow checks and R14D depth checks stay in the program.
+* Fixed-width replacements preserve branch positions. Trap destinations
+  use a common exit at offset 559. The adapter saves RBP, R13 and R14,
+  initializes the cursor and fixes RBP at the generated call's return
+  slot. A fault restores RSP to that slot before ret, discarding nested
+  frames and temporaries. Normal returns balance their own stack.
+  The adapter restores all saved registers on either path, transfers
+  the cursor to ECX and jumps directly to the original result encoding.
+  No indirect service call or mutable service table remains.
+
+GNU assembly in the second reference mode must match every emitted byte.
+The linked body comes from the Runelle output file. It is checked against
+the independent reference as part of the complete ELF comparison. GNU
+objdump also checks direct target boundaries and the two memory operands
+on the emitted and linked bodies. Each call must match all six modeled
+result fields, including error fixtures. No corrupted image runs.
+
+The static frame validator, SysV adapter and reporting driver remain
+assembly. Generated lowering covers the reader and whitespace slices.
+Packager probes still use the original assembly. Real OS failures,
+full scanner state and general service lowering remain unqualified. This is separate from the bootstrap
+compiler's own fixed point.
+
+### Whitespace before token recognition
+
+The next two probes preserve the reader at `41ca185f6f61beb3fe9d523f35dada301ecc498d`.
+Both run the scalar parser's mode reset and stop just before header().
+One uses parse.runelle lines 16–22 and the skip() call from line 319.
+The other substitutes bootstrap/darwin/compiler-f8228236.runelle line 13 and the first
+while statement of scan() at line 30 into the same wrapper. Both inspect
+32 and 9, then 10 and 13 in opposite orders. Neither consumes the first
+non-space lookahead. No new service or cell is needed.
+
+Before replay the harness stages a fixed second Runelle source using the
+original pass with skip-sites.inc, adjusted sizes and disjoint input
+cells 64–819 and output cells 832–1628. Both source and executable digests
+are pinned. Both native stages compile both 756-byte inputs. The native
+pass checks nine service and eighteen trap sites and emits 797 bytes
+with the fault exit at 756 and read at 760. Copied regions still depend
+on exact whole-program checks. Each build tests 237 additional malformed
+data controls against the common site layout. The independent assembler
+checks the two literal orders, checked sums, loop and call targets.
+
+Each closure runs twice on 54 pinned snapshots. Prefixes of a mixed mode,
+tab, space, CR, LF and letter sequence expose the scanner state at each
+cut. Additional inputs cover other control bytes, high bytes, terminal
+errors before and after stopping, and 8191–8193 bytes with and without
+mode reset. A first-non-space index oracle and a separate read loop must
+agree on all six fields before the native comparisons. These are final
+states per prefix. Invalid token bytes remain lookahead here.
+
+The bootstrap compiler's own bump increments cell 2 even at EOF and
+rejects above 65537. It cannot use this 8192-byte scalar profile unchanged.
+The rest of bootstrap scan needs token cell 1, alpha, digit and suffix,
+including checked base-32 accumulation and special token handling.
+Scalar scan instead needs cells 11 and 12 for its six-letter key and
+length. The separate single-token qualification below covers bootstrap scan().
+
+### One native bootstrap token
+
+At base `7fe996c523f2ff9c13d38cd66d5ec3c23d2342dd` the bootstrap compiler
+defines the entire closure on lines 1–55. Both native stages compile
+those lines with a fixed main calling bump() then scan() once. Bytes
+11–2144 must also match the full compiler. The preflight stages a third
+pinned Runelle pass from lower-reader.runelle and token-sites.inc. It
+uses cells 64–2258 for the 2195-byte input and 2304–4539 for output.
+The native pass checks 18 fixed services and 58 traps, preserves guarded
+calls, loop targets and arithmetic, and emits 2236 bytes. Each fresh build
+rejects 79 malformed inputs without output. Whole-file pins and independent
+assembly of both forms cover copied regions. The GNU reference uses
+token-reference.S with common service and tail macros. Only the native
+pass result enters the verified test wrapper.
+
+Private RNSB v1 profile 3 has 65552 bytes. It retains the first eight
+header bytes with profile 3 and uses a little-endian unsigned 32-bit
+length at offset 8. The host copies and verifies at most 65538 payload
+bytes, then zero padding through the end. There is no marker. The fixed
+read-only ELF section owns the snapshot. Profiles 1 and 2 remain separate.
+The 65538th read is observable. A successful read stores lookahead and
+increments cell 2 even on EOF, then rejects a count above 65537. A terminal
+error exits 3 before either store. R11D, R10D and R8D represent cells
+0, 1 and 2. R13D and R9D retain the cursor and attempt count. The SysV
+result encodes status, attempts minus count, signed 16-bit lookahead and
+32-bit count in RAX, then signed 32-bit token and unsigned cursor in RDX.
+The attempt difference is zero or one. Both calls reset all five registers.
+
+The 120 prefix and boundary snapshots cover base-32 accumulation,
+six-letter checks, generate, Int, uppercase names, digits left in
+lookahead, punctuation, EOF, non-ASCII, error and limit ordering. An
+independent oracle recomputes keys by positional weights. The tests
+compare end states at each selected prefix, including partially formed
+tokens on faults. The 19 malformed frame controls never run. Repeated
+scan calls on a shared cursor, numeric literal consumption and downstream
+parsing remain outside this single-token test. The scalar compiler's
+different name scanner and self-compilation remain unqualified.
+
+### Consecutive scans on one bootstrap cursor
+
+The field probe uses bootstrap/darwin/compiler-f8228236.runelle lines 1–55, the complete
+field() at 208–213 and the name check and field call from record() at
+221 and 223. One bump and scan supply the field name. The name guard
+requires a key of at least 257. The next scans require colon and Int
+before scanning one following token. The last token belongs to the
+caller, so this probe does not require comma or closing parenthesis.
+It excludes the record table write and all record allocation.
+
+Both native stages compile the 2511-byte closure. Its helper bytes
+11–2144 match the original single-token witness. The native pass uses
+field-sites.inc with the pinned token lowering source, input cells
+64–2574 and output cells 2592–5190. It checks all six bytes of the
+successful scan return and replaces them with a direct jump and nop.
+The register-only trace tail at 2552 shifts completed scans through
+XMM0–3 and packs token, lookahead, count and cursor as four Int32
+values. XMM4 and XMM5 are scratch. The tail returns zero. Faults still
+bypass it. No new memory operand or service is needed in the body.
+
+Only the fixed Linux x64 test driver observes these caller-saved SSE2
+registers. It zeros the trace before each invocation, retains the original
+two 16-byte results and appends two 64-byte traces in chronological order
+with unused slots zeroed on the left. All stores use constant offsets
+in a 160-byte aligned stack allocation. Profile 3 ownership, limits,
+read order and the final register pair are unchanged. The independent
+assembler and ELF encoder cover the entire driver and 2599-byte body.
+Both emitted and linked disassembly must match.
+
+Each of 126 fixtures runs twice. The oracle carries the same cursor
+through all calls, recording only completed scans and separately checking
+the final state even on a fault. Prefixes, missing separators, invalid
+types, adjacent tokens, failed reads and the 65537 boundary are covered.
+Each build rejects 95 malformed lowering inputs with no output.
+
+### Signed decimal consumption on the same cursor
+
+At base `cea6462f59cc2f0be8f8b4a672855852156f791d` the probe extracts
+bootstrap/darwin/compiler-f8228236.runelle lines 1–55 and 88–103 verbatim. The fixed main
+calls bump(), scan(), digits() and the trailing scan from number(). It
+omits the intervening output operations. The first scan leaves a digit
+in lookahead with token zero. Minus sets cell 9 and triggers another
+scan, so whitespace after minus is accepted. Other tokens reject.
+Leading zeroes and negative zero are valid.
+
+Cell 6 accumulates a negative prefix. Values below -214748364 reject
+before another digit. At equality the maximum next digit is 7 or 8
+according to the sign. Rejection returns status 2 with the offending
+digit still in lookahead and the previous prefix intact. A valid digit
+commits before bump, so a terminal error can leave a negative prefix
+even for positive input. Only after a non-digit or EOF does positive
+sign correction run. The trailing scan can independently fail or leave
+the next number's first digit unconsumed.
+
+The native pass shares the scanner and register trace with the field
+probe. The pinned decimal-cells.inc and decimal-sites.inc map only cells
+6 and 9 to XMM6 and XMM7. The pass uses input cells 64–2986 and output
+cells 3008–6018. Every approved get and put slot remains eight bytes.
+Profile 3 retains its counter, immutable ownership and status pair.
+The fixed driver clears both extra caller-saved registers at entry and
+reports the two Int32 cells in the unused fourth trace slot. Up to three
+completed scans occupy the other slots. The 2923-byte raw and 3011-byte
+lowered programs must match the independent assembly including checked
+math, depth guards, branch destinations and the abort path.
+
+The oracle tests unsigned BigInt magnitude and records the signed state
+at each observable exit. Seven explicit state vectors anchor the 147
+snapshots, each invoked twice. The corpus includes prefixes, extrema,
+one-past-limit digits, malformed signs, mixed tokens, simulated failure
+and the 65537 counter boundary. Each replay rejects 113 malformed
+lowering inputs with empty output.
+
+### A single bounded number output
+
+From base `0a8b80880b42ea3436e412085a870047a2088b13` the number probe
+extracts bootstrap/darwin/compiler-f8228236.runelle lines 1–71 and 88–109 verbatim.
+Its fixed main calls bump(), scan() and number(). Both stages must
+match the full compiler's helper bytes 11–2761. The pinned Runelle
+lowering source combines number-cells.inc and number-sites.inc with
+the earlier numeric pass. Input cells 64–3694 and output cells
+3712–7503 hold the 3631-byte raw and 3792-byte lowered programs.
+
+Every invocation starts with an empty private five-byte register queue.
+XMM8–10 represent cells 3–5 (pc, opcode and word index). The five
+output put sites call the same checked append helper. ECX must equal
+4096 plus the staged count, EDX must fit an unsigned byte and the count
+must be below both five and the fixture capacity. Logical indices never
+become addresses. The capacity is a verified driver immediate from zero
+through five, independent of profile 3 input. XMM11 holds staged bytes,
+XMM12 the count and XMM13 the capacity. There is no write service.
+
+emit() appends 184 before advancing pc to one. imm() saves that index
+and word() appends four little-endian immediate bytes. Only a completed
+word advances pc to five. Exhaustion returns status 2 before a further
+append or scan. The original trailing scan can still fail. The driver
+publishes a length of five only on status zero with both count and pc
+equal to five. Otherwise length and all output bytes remain zero. The
+queue and scratch register are cleared before return. Bytes are only
+comparison data and never enter a linker, an executable or another stage.
+
+The free trace slot contains the signed accumulator, then one byte each
+for sign, pc, staged count and word index, then five output bytes, length
+and two zero bytes. The other three scan slots and the final status pair
+are unchanged. The fixed driver and body now span two code pages so
+the separate read-only frame starts at 0x403000 only for this probe.
+
+All 147 decimal cases retain their cursor, token, sign and accumulator
+results at capacity five. Six known byte strings and 42 capacity cases
+bring the total to 195, each called twice. Seven invalid capacities are
+rejected before assembly. Each native build also rejects 147 malformed
+lowering inputs. The oracle uses signed little-endian serialization and
+independent state checks for the two pc advances and final commit.
+
+This covers one number at pc zero. General expression output needs a
+shared nonzero pc across emissions. Forward fixups require independently
+checked rewrites of reserved word slots. Neither general storage nor
+scalar self-compilation is qualified.
+
+The current scalar wrapper accepts no input and provides no service
+table. The public scalar parser and both hosted version 4 parsers still
+reject all five services. Actual compilation also requires checked
+scanner and emitter cells beyond the reader subset, bounded output
+buffering and the compiler-only write and abort paths.
+
+## Native compiler checks
+
+On Windows x64 and native Apple Silicon, the ordinary bridge test also
+builds and runs the compiler, parser and emitter in separate native processes.
+On Linux x64 this additional check is part of the explicit command below.
+Use a trusted checkout, local tools and an external time limit. The harness
+pins the seed, compiler stages and component bytes. Each of the three
+compiler executables must compile both fixed components identically.
+Stage three supplies the programs used for 249 executable fixtures, 33 scope records,
+378 parser rejections and 319 emitter rejections. Every prefix and ELF byte must match
+the hosted path. Malformed inputs must exit 2 with empty output.
+
+* Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
+  The x64 service table in r15 takes arguments in ecx and edx. The CI
+  tool paths RUNELLE_LINK and RUNELLE_KERNEL32 select the installed tools.
+* Apple Silicon uses the existing `arm64/repro-check.js` native fixed point,
+  validated Mach-O objects and signing path. The A64 table in x28 uses
+  w0 and w1. A separate hosted translation of the A64 compiler source
+  pins the raw A64 comparison bytes before packaging the components.
+* Linux x64 uses the same pinned x64 compiler blobs as Windows and the
+  existing Darwin x64 service bridge and C runtime with ELF symbol names
+  and GNU assembler macro spelling. Each linked blob must match verbatim.
+
+No new typed operation or service is required. All three use byte read
+(EOF -1), byte write, zero-initialized Int32 cells, and abort. On Windows and Darwin, Node
+seeds and coordinates the processes. Linux uses the replay below. These programs emit Linux objects
+even on Windows and macOS. Those hosts check cross-compilation and reject
+local execution of Linux objects. Only Linux runs the final scalar code.
+The closed arithmetic subset cannot express its own compiler.
+
+## Optional Linux x64 qualification
+
+From the checkout root with the trusted tools in the parent README, run
+
+    (ulimit -c 0 -t 60 && timeout 120 node compiler/experimental/linux-x64.test.js --bridge)
+
+This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
+The test checks every header, symbol, name, padding byte and instruction,
+confirms the absence of relocations with readelf, links the unmodified
+Runelle object with the fixed C host and checks the linked symbol bytes
+before execution. It compares signed results and fault sentinels against
+the appropriate reference model and known answers. The test accepts no additional arguments.
+
+## Isolated Linux replay
+
+The same `--bridge` command invokes `reproduce-linux.js`. The harness checks
+the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
+the bootstrap templates and stages a private directory. Two fresh directories
+each receive a copy of the same seed blob, three Runelle sources, entry stub,
+runtime and fixed corpus. Node and the shell independently verify the SHA256
+manifest of these 1018 files. The six lowering sources are pinned separately.
+A separate negative control appends one space
+to a fixture and requires rejection before any build artifact appears.
+
+One shell process per replay performs all generation using fixed names and
+file redirection. There is no Node process between native stages. Stage one
+compiles the bootstrap source, stage two recompiles it, and all three stages
+compile both component sources. Each raw executable input must match a pinned
+digest before linking and the linked .runelle section must match that input
+before execution. Stage two and three must match as raw bytes and linked
+executables. Stage three's native parser and packager produce 249 prefixes
+and objects. Every rejection requires exit 2 and zero bytes. The harness also
+requires the arithmetic parser to reject its own and the packager's sources.
+
+After each shell exits, Node compares the results with the independent
+oracles. The two runs must agree on all eleven raw and linked programs and
+all 249 objects. Linked hashes are reported for the installed toolchain.
+They are not portable pins across libc or linker versions. Only the second
+run's validated objects proceed to the existing assembler and native checks.
+
+### Dependency boundary
+
+* Seed and verification use Node built-ins and the checked repository
+  sources. No npm installation, Rust, network or external byte input is used.
+* The replay uses Linux x64, /bin/sh, mkdir, cp, sed, sha256sum, cmp, timeout,
+  cc with the system assembler and linker, objcopy, the C runtime and loader,
+  and private temporary storage. The shell gets only PATH and LC_ALL from the
+  harness. The compiler programs use the five existing bootstrap services.
+* Final verification also needs GNU as, objdump and readelf, the system C linker
+  driver and the fixed eight-byte result host. Toolchain and kernel remain
+  trusted. The private directory and time limits do not provide a sandbox.
+
+### Preserved comparison
+
+Commit `c69a397aa052a51ab2d30155a03188bcbe171169` records the earlier
+39-object, 44-source-rejection and 54-prefix-rejection corpus and the
+original component hashes. Commit `6cab3c04a3b55645c517b5d46ed87d3f1b8ebe99`
+extended that baseline to 52 objects and 136 rejections. All still run.
+The two-parameter cases add 14 objects and 59 rejections. They test
+nested argument evaluation, swapped and shadowed names, overflow, the
+10000/10001 visit boundary and both orders of competing faults.
+Commit `360f2483e55ca7a1363b0923153fa7f511009798` records that 66-object
+and 195-rejection baseline. The conditional cases add 18 objects and 55
+rejections, including malformed unchosen arms and truncated branches.
+Commit `24a83eda654f7802302f2cfa13ac434744522270` records those 84
+objects and 250 rejections. Two-binding tests add 19 objects and 42
+source rejections. Commit `0ea845c68a8c670fd648ea8089db87bc8bcf064e`
+records that 103-object and 292-rejection baseline. The gated replay adds
+one fault-order case. The original 84 ordinary fixtures and 20 helper
+replays are counted separately from the 33 scope comparisons.
+Commit `214ca33fb9f79d7fec7b54eb5c0b155a1fc65f26` records the 104
+executions and 417 rejections. Version 4 adds 37 executions, 32 parser
+rejections and 25 malformed records. Commit
+`e9486675716bf826d8a30edb64f4809514fcf091` records those 141 executions
+and 474 rejections. Repeat adds 29 executions and 44 rejections.
+Commit `a3e1460e30f7bfb60dcfac63591abbc4b4677cc0` records those 170
+executions and 518 rejections. Standalone calls add 21 executions and
+25 parser rejections. Commit `96f4dc1e4e79008c7adffa975fa7d2351bde84bd`
+records those 191 executions and 543 rejections. Statement branches add
+22 executions, 21 parser rejections and 44 malformed records.
+Commit `ae8d0be947b4ea0b75a0311363f5c6e65c11058c` records those 213
+executions, 344 source and 264 prefix rejections. Shallow guards add
+18 executions, moving one previously rejected nested source into the
+version 4 positives. Its ordinary and other private modes still reject.
+There are 14 new source and 33 new prefix rejections.
+Commit `4789231951902fc532888ebda9dcf5edbe3571ff` records the 231
+executions and 357 source and 297 prefix rejections. Ordered arms add
+18 executions including two former source negatives with two calls in
+one block. Both still fail outside version 4. There are 23 new source
+and 22 new prefix negatives. The x64 seed and fixed-point pins are unchanged.
+
+### What the arithmetic compiler still lacks
+
+Run `node compiler/experimental/bridge/inventory.js` for the fixed source
+census including per-operation counts. Count syntax once, including unused
+bodies. Statements here are standalone expressions. The earlier column
+counts standalone calls to previously declared arts, excluding self calls.
+
+| Source | Bytes | Nullary arts | Expressions | Statements | Earlier | if | while | Self calls |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| parse.runelle | 8174 | 41 | 1269 | 323 | 171 | 79 | 12 | 9 |
+| root.runelle | 8174 | 31 | 1433 | 435 | 165 | 59 | 4 | 8 |
+| bootstrap/darwin/compiler-f8228236.runelle | 15986 | 55 | 2167 | 655 | 388 | 149 | 15 | 8 |
+| bootstrap/pack.runelle | 1229 | 8 | 184 | 68 | 16 | 2 | 2 | 0 |
+
+At commit 4789231, 118 of 290 if sites matched the available shapes.
+The current files have 289 sites. Of these, 115 have at most one call
+in each flat arm, one has a longer flat sequence and four have a shallow
+guard, giving 120 matching sites. Count each if separately, including
+inner sites. The census checks comparison operators and arm syntax only.
+It ignores operand services, callee bodies and global limits. No complete
+compiler source is accepted. None uses bind or repeat. The real parser
+still requires compiler-only cells and input, including ch() reading
+cell zero. All four files also need a main entry in place of the scalar
+top-level return.
+
+Both component files fit the 8192-byte source bound individually. They use
+nullary `art` definitions, names and calls including recursive `expr()`,
+statement sequencing, return, if/else and while. The arithmetic grammar allows
+nonrecursive calls. Bindings remain isolated in the private test modes above. Further requirements are
+bounded recursion, general statement sequencing, deeper branches, while loops, bitwise AND, logical right shift, and the restricted
+compiler-only cell and byte services. Neither file needs generic types,
+parameters or heap allocation. The 63-node tree format and expression-only
+ELF entry also need a separate bounded program representation and compiler
+entry ABI. Keep those privileges out of ordinary scalar programs. A native
+fixed point for the existing bootstrap does not close these gaps.
