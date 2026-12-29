@@ -20,10 +20,10 @@ function parse(wire,version) {
   return ir;
 }
 
-function abstract(fn,nominal,targets) {
+function abstract(fn,nominal,targets,children=new Set()) {
   function type(t) {
-    check(t===nominal || scalar(t));
-    return scalar(t)?t:variable;
+    check(t===nominal || scalar(t) || children.has(t));
+    return t===nominal?variable:t;
   }
   function lift([op,t,k,args]) {
     if (op==='field') k=[type(k[0]),k[1]];
@@ -36,10 +36,10 @@ function abstract(fn,nominal,targets) {
   return [fn[0].map(type),type(fn[1]),lift(fn[2])];
 }
 
-function substitute(template,t,budget,resolve) {
+function substitute(template,t,budget,resolve,children=new Set()) {
   check(tuple(template,3) && bounded(template[0],16));
   const type=x=>{
-    check(x===variable || scalar(x));
+    check(x===variable || scalar(x) || children.has(x));
     return x===variable?t:x;
   };
   function instantiate(node,depth) {
@@ -48,8 +48,8 @@ function substitute(template,t,budget,resolve) {
     check(bounded(args,16));
     let k=key;
     if (op==='field') {
-      check(tuple(key,2) && key[0]===variable);
-      k=[t,key[1]];
+      check(tuple(key,2) && (key[0]===variable || children.has(key[0])));
+      k=[type(key[0]),key[1]];
     }
     if (op==='call') {
       k=resolve(key,result);
