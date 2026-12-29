@@ -178,7 +178,78 @@ test('explicit conditional static ELF identity',()=>{
   assert.equal(hash.digest('hex'),conditionalDigest);
 });
 
-function qualify(t,host=process,conditional=false) {
+const v3=require('./bytes-explicit-v3');
+const {compileRepeat,compile:fixed}=require('./bytes-native-v1');
+const {pcmInputs,pcmOracle}=require('./bytes-native-checks');
+const pcmSource=reusablePCM[0].source;
+const loopPrograms=repeats.map(f=>f.source).concat([
+  'fn step(a:Int,i:Int)->Int{return if eq(byte(input(),i),0) {add(a,i)} else {div(a,0)}} '+
+    'return repeat(4,1,step)',
+  'fn alt(a:Int,i:Int)->Int{return if eq(i,1) {mul(a,3)} else {add(a,i)}} '+
+    'return add(repeat(4,1,alt),repeat(2,3,alt))',
+  'fn inner(a:Int,i:Int)->Int{return add(a,i)} '+
+    'fn outer(a:Int,i:Int)->Int{return if lt(i,2) {repeat(i,a,inner)} else {add(i,a)}} '+
+    'return repeat(5,10,outer)',
+  'fn step(a:Int,i:Int)->Int{return if eq(i,2) {div(-2147483648,-1)} else {byte(input(),i)}} '+
+    'return repeat(length(input()),0,step)',
+].map(s=>prefix+s),pcmSource);
+function buildRepeat(source) {
+  const wire=lower(source), plan=v3.expand(wire);
+  return {wire,plan,object:compileRepeat(wire,plan)};
+}
+
+test('native V3 rejects stale loop values, wrong exits, forged counts and charge edits',()=>{
+  const {wire,plan}=buildRepeat(loopPrograms[repeats.length+1]);
+  const edits=[
+    (l,n,e,s,p)=>p[0]=2, (l,n,e,s,p)=>p[2]=n[0][2],
+    l=>l[0][4].reverse(), l=>l[0][5]=l[0][6], l=>l[1][6]=l[0][6],
+    l=>l[0][2]='Bool', l=>l[0][3]=1, (l,n)=>l[0][4][1]=n[0][2],
+    (l,n,e,s)=>s.find(r=>r[0]==='param')[4][0]=l[0][5],
+    (l,n,e,s)=>s.filter(r=>r[0]==='param').at(-1)[4][0]=l[0][6],
+    (l,n)=>n[0][2]=l[0][5], (l,n)=>n[1][2]=n[0][2],
+    (l,n)=>n[0][3]=l[0][5], (l,n)=>n[1][1]=n[0][1],
+    (l,n,e)=>e[0][3]=n[0][2], (l,n,e)=>e[1][2]='Bool',
+    (l,n,e,s)=>s.at(-1)[4][0]=n[0][2], (l,n,e,s)=>s.at(-1)[4][1]=l[1][6],
+    (l,n,e,s)=>s.splice(s.indexOf(l[1])+1,1),
+    (l,n,e,s)=>s.splice(s.indexOf(n[0]),1),
+    (l,n,e,s)=>s.splice(s.indexOf(e[0]),0,e[0]),
+    (l,n,e,s)=>s.splice(s.indexOf(l[0]),0,['visit',l[0][1]]),
+    (l,n,e,s)=>s.splice(s.indexOf(n[0]),2,e[0],n[0]),
+    (l,n,e,s)=>n[0][2]=s.find(r=>r[0]==='yield')[3],
+    l=>l[0].push(999),
+  ];
+  for (const edit of edits) {
+    const p=JSON.parse(plan), s=p[1], rows=op=>s.filter(r=>r[0]===op);
+    edit(rows('loop'),rows('next'),rows('exit'),s,p);
+    const bad=JSON.stringify(p);
+    assert.notEqual(bad,plan);
+    assert.throws(()=>compileRepeat(wire,bad),fault('InvalidExplicitValues'));
+  }
+  const bad=JSON.parse(wire);
+  bad[1][0][0][1]='Bool';
+  assert.throws(()=>compileRepeat(JSON.stringify(bad),plan),fault('InvalidBytesIR'));
+  const many=Array.from({length:8},(_,i)=>'fn g'+i+'()->Int{return '+
+    (i?'add(g'+(i-1)+'(),g'+(i-1)+'())':'length(input())')+'} ').join('');
+  assert.throws(()=>buildRepeat(prefix+many+'fn step(a:Int,i:Int)->Int{return g7()} '+
+    'return repeat(0,0,step)'),/Explicit slot limit/);
+});
+
+const loopDigest='283c1f7ac61cda0ebca2758930df4fa0da48d3c4cad861334c0c1ef6c09e3a7d';
+test('explicit repeat static ELF identity including full pinned PCM',()=>{
+  const hash=createHash('sha256');
+  const pinned=fixed('pcm16');
+  assert.equal(pcmSource,pinned.source);
+  for (const source of loopPrograms) {
+    const {wire,object}=buildRepeat(source), code=buildRepeat(source).object.subarray(480);
+    if (source===pcmSource) assert.equal(wire,pinned.wire);
+    validate(object,code);
+    record(hash,code);
+  }
+  assert.equal(hash.digest('hex'),loopDigest);
+});
+
+function qualify(t,host=process,version=1) {
+  const conditional=version>=2, repeat=version===3;
   for (const target of [host,process])
     if (target.platform!=='linux'||target.arch!=='x64') throw Error('Requires Linux x64');
   assert.equal(process.argv.length,2);
@@ -214,14 +285,21 @@ function qualify(t,host=process,conditional=false) {
     exe[offset]^=1;
     assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
   }
-  const corpus=conditional?conditionalPrograms:programs;
-  const compile=conditional?buildConditional:build;
-  const replayPlan=conditional?v2.replay:replay;
+  const corpus=repeat?loopPrograms:conditional?conditionalPrograms:programs;
+  const compile=repeat?buildRepeat:conditional?buildConditional:build;
+  const replayPlan=repeat?v3.replay:conditional?v2.replay:replay;
+  let special=0;
   let calls=0, paired=0, missing=0, rejected=0, faults=0;
   for (const source of corpus) {
     const {wire,plan,object}=compile(source);
-    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional));
-    const compare=(conditional?branches:shared).includes(source);
+    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional,repeat));
+    const pcm=repeat && source===pcmSource;
+    if (pcm) {
+      const pinned=fixed('pcm16');
+      assert.equal(wire,pinned.wire);
+      verifyBinary('special',pinned.object,require('./pcm16-reference-v1'));
+    }
+    const compare=repeat || (conditional?branches:shared).includes(source);
     if (compare) verifyBinary('classic',compileExpression(source).object,
       require('./bytes-expression-reference').reference(source));
     for (const frame of malformed()) {
@@ -229,9 +307,11 @@ function qualify(t,host=process,conditional=false) {
       assert.equal(tool('./explicit',[],frame,2).length,0);
       rejected++;
     }
-    for (const b of [undefined,Buffer.alloc(0),Buffer.from([0]),Buffer.from([1]),
+    const inputs=pcm?pcmInputs():[undefined,Buffer.alloc(0),Buffer.from([0]),Buffer.from([1]),
       Buffer.from([1,127]),Buffer.from([1,128]),Buffer.from([2,0,255]),Buffer.from([128,1]),
-      Buffer.alloc(255,255),Buffer.alloc(256,255),Buffer.from(Array.from({length:256},(_,i)=>255-i))]) {
+      Buffer.alloc(255,255),Buffer.alloc(256,255),Buffer.from(Array.from({length:256},(_,i)=>255-i))];
+    if (repeat && !pcm) inputs.push(Buffer.alloc(4),Buffer.from([0,0,0,1]));
+    for (const b of inputs) {
       const frame=encodeFrame(b);
       let expected;
       if (b===undefined) {
@@ -250,7 +330,12 @@ function qualify(t,host=process,conditional=false) {
         assert.equal(run(source,b),expected.value);
         assert.deepEqual(model(wire,b),expected);
       }
+      if (pcm) assert.deepEqual(b===undefined?expected.fault:expected,pcmOracle(b));
       const out=tool('./explicit',[],frame);
+      if (pcm) {
+        assert.deepEqual(tool('./special',[],frame),out);
+        special++;
+      }
       assert.equal(out.length,16);
       const tag=['Overflow','Division','Limit','Bounds','MissingInput'].indexOf(expected.fault);
       assert.equal(Number(out.readBigInt64LE()),tag<0?Number(expected.value):0x80000000+tag);
@@ -263,7 +348,11 @@ function qualify(t,host=process,conditional=false) {
     }
   }
   t.diagnostic(JSON.stringify({programs:corpus.length,calls,faults,paired,missing,rejected}));
-  assert.equal(hash.digest('hex'),conditional?conditionalDigest:digest);
+  if (repeat) {
+    assert.equal(special,577);
+    t.diagnostic(special+' records also matched specialized PCM');
+  }
+  assert.equal(hash.digest('hex'),repeat?loopDigest:conditional?conditionalDigest:digest);
 }
 test('explicit native host gate',()=>{
   for (const [platform,arch] of [['linux','arm64'],['darwin','x64'],['win32','x64']])
@@ -274,7 +363,13 @@ if (process.platform==='linux' && process.arch==='x64')
 else test('explicit host refuses execution locally',t=>assert.throws(()=>qualify(t),/Requires Linux x64/));
 
 if (process.platform==='linux' && process.arch==='x64')
-  test('verified native conditional and classic results',t=>qualify(t,process,true));
+  test('verified native conditional and classic results',t=>qualify(t,process,2));
 else test('conditional host refuses execution locally',t=>{
-  assert.throws(()=>qualify(t,process,true),/Requires Linux x64/);
+  assert.throws(()=>qualify(t,process,2),/Requires Linux x64/);
+});
+
+if (process.platform==='linux' && process.arch==='x64')
+  test('verified native repeat and full PCM results',t=>qualify(t,process,3));
+else test('repeat host refuses execution locally',t=>{
+  assert.throws(()=>qualify(t,process,3),/Requires Linux x64/);
 });

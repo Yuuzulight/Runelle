@@ -141,4 +141,7 @@ function compileExplicit(wire,plan) {
 function compileConditional(wire,plan) {
   return objectFile(require('./bytes-explicit-native-v1').conditionalText(wire,plan));
 }
-module.exports = {compile,identify,compileExpression,compileExplicit,compileConditional};
+function compileRepeat(wire,plan) {
+  return objectFile(require('./bytes-explicit-native-v1').repeatText(wire,plan));
+}
+module.exports = {compile,identify,compileExpression,compileExplicit,compileConditional,compileRepeat};
