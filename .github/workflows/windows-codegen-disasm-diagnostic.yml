@@ -1,10 +1,7 @@
 name: Windows branch codegen disassembly only
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/inspect-branch-codegen.py'
-      - '.github/workflows/windows-codegen-disasm-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
