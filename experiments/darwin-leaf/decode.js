@@ -1,0 +1,78 @@
+'use strict';
+// Read fields from the bytes only. No access to the encoder, IR or evaluator.
+const assert = require('node:assert/strict');
+
+module.exports = function decode(bytes) {
+  assert.ok(bytes.length && bytes.length <= 1024 && bytes.length % 4 === 0);
+  const count = bytes.length / 4;
+  const code = Array.from({length: count}, (_, pc) => {
+    const w = bytes.readUInt32LE(4 * pc);
+    const d = w & 31, n = w >>> 5 & 31, m = w >>> 16 & 31;
+    const imm = w >>> 5 & 65535;
+    const reg = r => r >= 3 && r <= 15;
+    if (w === 0xd65f03c0) return ['ret'];
+    if (w >>> 21 === 0x294 && (reg(d) || d === 0 || d === 2)) return ['low',d,imm];
+    if (w >>> 21 === 0x395 && reg(d)) return ['high',d,imm];
+    if (w >>> 22 === 0x1c4 && n === 0 && d === 0) return ['fuel',w >>> 10 & 4095];
+    if (w >>> 24 === 0x54 && (d === 3 || d === 6)) {
+      const target = pc + ((w << 8) >> 13);
+      assert.ok(target > pc && target < count);
+      return [d === 3 ? 'lo' : 'vs',target];
+    }
+    if ((w & 0xffe0ffff) === 0x2a0003e1 && reg(m)) return ['result',m];
+    if (reg(d) && reg(n) && w >>> 10 === 0x148000) return ['flip',d,n];
+    if (reg(n) && reg(m) && (w >>> 10 & 63) === 0) {
+      if (w >>> 21 === 0x158 && reg(d)) return ['plus',d,n,m];
+      if (w >>> 21 === 0x358 && (reg(d) || d === 31)) return ['minus',d,n,m];
+    }
+    if (reg(d) && (w & 0xffff0fe0) === 0x1a9f07e0) {
+      const cond = w >>> 12 & 15;
+      if (cond === 10 || cond === 1) return [cond === 10 ? 'lt' : 'eq',d];
+    }
+    throw Error('unknown word ' + w.toString(16));
+  });
+
+  for (const [pc, [op,d]] of code.entries()) {
+    const next = code[pc + 1]?.[0];
+    if (op === 'fuel') assert.equal(next, 'lo');
+    if (op === 'minus' && d === 31) assert.ok(['lt','eq'].includes(next));
+    else if (op === 'plus' || op === 'minus') assert.equal(next, 'vs');
+  }
+
+  return fuel => {
+    const r = [fuel];
+    let carry, overflow, negative, zero;
+    for (let pc = 0; pc < count;) {
+      const [op,a,b,c] = code[pc++];
+      switch (op) {
+        case 'low': r[a] = b; break;
+        case 'high': r[a] = (r[a] & 65535) | b << 16; break;
+        case 'fuel':
+          carry = r[0] >= a;
+          r[0] = (r[0] - a) >>> 0;
+          break;
+        case 'lo': if (!carry) pc = a; break;
+        case 'vs': if (overflow) pc = a; break;
+        case 'plus':
+        case 'minus': {
+          const x = r[b], y = r[c];
+          const z = (op === 'plus' ? x + y : x - y) | 0;
+          const signs = op === 'plus' ? ~(x ^ y) : x ^ y;
+          overflow = (signs & (x ^ z)) < 0;
+          negative = z < 0;
+          zero = z === 0;
+          if (a !== 31) r[a] = z;
+          break;
+        }
+        case 'lt': r[a] = Number(negative !== overflow); break;
+        case 'eq': r[a] = Number(zero); break;
+        case 'flip': r[a] = r[b] ^ 1; break;
+        case 'result': r[1] = r[a]; break;
+        case 'ret':
+          assert.ok([0,1,3].includes(r[2]));
+          return [r[0], r[2] === 0 ? r[1] : r[2] === 1 ? 'Overflow' : 'Limit'];
+      }
+    }
+    throw Error('missing return');
+  };
+};
