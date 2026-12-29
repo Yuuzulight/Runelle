@@ -3,6 +3,9 @@
 .intel_syntax noprefix
 .text
 .global _start
+.ifdef CALLER
+.set PARAM,1
+.endif
 .Lprobe:
 .incbin "direct.bin"
 .ifdef PARAM
@@ -11,8 +14,13 @@
 .ifdef VALUE
 .set BIND,1
 .ifdef PARAM
+.ifdef CALLER
+.set endcode,15265
+.set capacity,74
+.else
 .set endcode,11138
 .set capacity,16
+.endif
 .else
 .set endcode,8635
 .set capacity,120
@@ -97,7 +105,24 @@
     ret
 
 # Only the pinned scalar cells, scope snapshots and emitted bytes.
+.ifdef CALLER
+.set phase,changes+4
+.set arguments,changes+8
+.endif
 .Lallowed:
+.ifdef CALLER
+    cmp ecx,10
+    je .Lok
+    cmp ecx,13
+    je .Lok
+    cmp ecx,19
+    je .Lok
+    lea eax,[rcx-64]
+    cmp eax,1
+    jbe .Lok
+    cmp ecx,83
+    je .Lok
+.endif
 .ifdef PARAM
     lea eax,[rcx-11]
     cmp eax,1
@@ -158,6 +183,14 @@
     jae .Lbad
     jmp .Lload
 .Lscalar:
+.ifdef CALLER
+    cmp ecx,300
+    je .Lload
+    cmp ecx,1400
+    je .Lload
+    cmp ecx,2500
+    je .Lload
+.endif
 .ifdef PARAM
     lea eax,[rcx-84]
     cmp eax,4
@@ -190,12 +223,80 @@
     cmp eax,128
     jae .Lother
     cmp eax,[r15+28]
+.ifdef CALLER
+    jb .Lupdate
+.endif
     jne .Lbad
     cmp DWORD PTR [r15+pending],0
     jne .Lbad
     mov DWORD PTR [r15+pending],1
     jmp .Lstore
+.ifdef CALLER
+# Only two in-place operations: consume the known name as signature,
+# or decrement the remaining count on the live third entry.
+.Lupdate:
+    mov edi,[r15+phase]
+    test edi,edi
+    je .Lbad
+    cmp DWORD PTR [r15+pending],0
+    jne .Lbad
+    lea esi,[rax+1]
+    cmp esi,[r15+28]
+    jne .Lbad
+    sub eax,r12d
+    je .Lsignature
+    cmp eax,2
+    jne .Lbad
+    add edi,3
+    cmp edi,[r15+steps]
+    jne .Lbad
+    mov eax,[r15+arguments]
+    cmp eax,4
+    jae .Lbad
+    mov esi,[r15+10000]
+    sub esi,eax
+    jbe .Lbad
+    cmp [r15+rcx*4],esi
+    jne .Lbad
+    dec esi
+    cmp esi,edx
+    jne .Lbad
+    imul eax,eax,12
+    lea rdi,[r15+rax+slots+8]
+    mov [rdi],edx
+    mov eax,[r15+12]
+    mov [rdi+4],eax
+    mov eax,[r15+8]
+    mov [rdi+8],eax
+    inc DWORD PTR [r15+arguments]
+    jmp .Lstore
+.Lsignature:
+    inc edi
+    cmp edi,[r15+steps]
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4],262
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    jmp .Lstore
+.endif
 .Lother:
+.ifdef CALLER
+    cmp ecx,300
+    jne .Laddr
+    cmp edx,262
+    jne .Lbad
+    jmp .Lstore
+.Laddr:
+    cmp ecx,1400
+    jne .Lmeta
+    cmp edx,11
+    jne .Lbad
+    cmp edx,[r15+12]
+    jne .Lbad
+    jmp .Lstore
+.Lmeta:
+.endif
 .ifdef PARAM
     # Exactly one signature. Slots and type words must be dense.
     cmp ecx,2500
@@ -225,6 +326,17 @@
     jne .Lbad
     jmp .Lstore
 .Larity:
+.ifdef CALLER
+    test edx,edx
+    jnz .Lformal
+    cmp DWORD PTR [r15+10000],0
+    je .Lformal
+    cmp DWORD PTR [r15+phase],0
+    jne .Lbad
+    mov eax,[r15+steps]
+    mov [r15+phase],eax
+.Lformal:
+.endif
     cmp edx,4
     ja .Lbad
     test edx,edx
@@ -343,6 +455,46 @@
     mov edi,[r15+rax*4+400]
 .ifdef BIND
 .ifdef VALUE
+.ifdef CALLER
+    mov r8d,[r15+phase]
+    test r8d,r8d
+    je .Ldecl
+    mov r9d,esi
+    sub r9d,r8d
+    sub eax,r12d
+    cmp r9d,5
+    ja .Lbad
+    cmp r9d,3
+    jb .Lout
+    mov r8d,5
+    sub r8d,r9d
+    cmp eax,r8d
+    jne .Lbad
+    cmp eax,1
+    je .Ltarget
+    test edi,edi
+    jne .Lbad
+    jmp .Lmark
+.Lout:
+    cmp eax,r9d
+    jne .Lbad
+    test eax,eax
+    je .Lsymbol
+    cmp eax,1
+    je .Ltarget
+    cmp edi,[r15+10000]
+    jne .Lbad
+    jmp .Lmark
+.Lsymbol:
+    cmp edi,257
+    jl .Lbad
+    jmp .Lmark
+.Ltarget:
+    cmp edi,11
+    jne .Lbad
+    jmp .Lmark
+.Ldecl:
+.endif
     # One declaration name and at most one initializer name above it.
     sub eax,r12d
     cmp eax,1
@@ -549,6 +701,12 @@ _start:
     ja .Lbad
     add edi,edi
     mov eax,[r15+steps]
+.ifdef CALLER
+    sub eax,6
+    jb .Lbad
+    cmp eax,[r15+phase]
+    jne .Lbad
+.endif
     sub eax,edi
     jb .Lbad
     mov esi,[r15+refs]
@@ -569,6 +727,13 @@ _start:
     jne .Lbad
     mov eax,11
 .Lcount:
+.ifdef CALLER
+    mov edi,[r15+arguments]
+    cmp edi,[r15+10000]
+    jne .Lbad
+    imul edi,edi,6
+    lea eax,[rax+rdi+34]
+.endif
 .else
     mov eax,[r15+steps]
     test eax,eax

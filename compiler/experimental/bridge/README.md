@@ -1329,9 +1329,54 @@ before and after failures, including every parameter position at each
 arity. Each build requires 100 exact traces, 95 empty failures and 449
 invalid lowerings. Ten corrupted records reach the checker only.
 
-The next dependency is native call-site lookup and checked argument
-lowering. General calls, named types, nested scope release, recursive
-bodies, tick() and scalar self-compilation remain unqualified.
+### One earlier Int call
+
+The CALLER profile reads a complete fixed system program with one
+earlier art f and one top-level return f(...). The declaration has
+the PARAM restrictions. Arguments are one to four signed decimal
+literals. The native specialization emits the complete program into
+private data. The test never executes or links those bytes.
+
+* The only symbol is token 262 at byte 11. The source registers it in
+  cells 300 and 1400 and seals the Int signature at 2500. The real
+  find()/lookup() from compiler.runelle lines 110–122 can fail before
+  argument parsing. There is no caller-selected target.
+* call-probe.inc takes lines 309–331 with the recursive expr() call
+  restricted to the signed literal path. The compiler stack holds the
+  packed type tags, callee address and remaining count. In-place writes
+  are confined to replacing the live f token with its zero Int signature
+  and decrementing the third live slot once per checked argument. The
+  trace captures remaining count, PC and read count after each push.
+* The compiler scans and checks each argument left to right, including
+  the next delimiter, then emits PUSH RAX. Missing and extra arguments
+  fail. Nonliteral expressions fail closed. The complete hosted compiler
+  separately rejects a Bool comparison supplied to an Int parameter.
+  The native subset does not type-check general expression trees.
+* The guard from lines 127–133 decrements R14D and traps with status 5
+  on exhaustion. The signed rel32 reaches byte 11 from the end of CALL.
+  RET removes 8*n argument bytes. The caller restores R14D before RET.
+  These are byte and target checks only. No generated call is executed
+  and runtime depth exhaustion is untested in this profile.
+
+The 15265-byte probe and 46257-byte lowering pass have independent
+assembly references. The standalone ELF has 617 direct sites including
+303 depth and 78 arithmetic guards. The 1930-byte record extends PARAM
+with a 74-byte program area and up to four argument observations in the
+unused portion of the slot trace. Tests compare every byte with the
+complete hosted compiler, a source-position model and a separate GNU
+assembly of each fixed program. No returned bytes enter that assembler.
+
+Each fresh build checks 29 programs at bases 0 and 125 before and after
+failure controls, totaling 116 native traces. All 212 invalid records
+must produce empty output, including overflow before a subsequent
+terminal read error, wrong arity, stack exhaustion and every short
+capacity. The gate rejects 620 malformed lowering inputs and separately
+checks 13 corrupt diagnostic records, including invalid displacements.
+
+The next dependency is checked nonliteral argument evaluation, starting
+with the pinned binary arithmetic path. Multiple target declarations,
+nested calls, named types, recursive bodies, tick() and scalar
+self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1404,7 +1449,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twenty-three raw and linked programs and
+oracles. The two runs must agree on all twenty-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

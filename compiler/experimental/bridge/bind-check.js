@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  call: {
+    cells:15400, spans:[[109,122],[126,133],[234,272]],
+    source:'015647b85b338219e974033ee7c800ef1c509d480ced275e1b61f3bd0c148cf3',
+    raw:'dc839646a5c2402afb62689c98ee030769d7daadff0fbddd50f2e56f24a4366b',
+    lower:'8c1d7eff14e8b6b2ee9682767b168a8b29641e14f9e2b943429ac5671a435b65',
+    pass:'45fac0755c1302adff897c6b5afe9d0d958ae3014f32073a1fa89f39eca68df0',
+    direct:'8060bc08ab68e96bb6d299b230a714ad878e46597888c300a73e4120d1307adc',
+    cases:require('./call-check'),
+  },
   param: {
     cells:11300, spans:[[234,272]],
     source:'cc34a013f89c523671c77a3320aa4b76f8697dd30ada3628be7d93f0acfccf5d',
@@ -144,7 +153,7 @@ const profiles = {
   },
 };
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = live === 'param' ? live : live ? 'value' : 'bind';
+  const profile = ['call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
@@ -171,7 +180,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = live === 'param' ? live : live ? 'value' : 'bind';
+  const profile = ['call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{

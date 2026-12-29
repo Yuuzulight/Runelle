@@ -335,3 +335,15 @@ cmp param/special.stage2 param/special.stage3
 cmp param/body.stage2 param/body.stage3
 cp param/special.stage3 param/special.bin
 package param/special 8e04429224b250d191cff5d5877a0ebee8ed17fb8f29fd948466fd66f6e9e476
+
+check 015647b85b338219e974033ee7c800ef1c509d480ced275e1b61f3bd0c148cf3 ../call.runelle
+check 8c1d7eff14e8b6b2ee9682767b168a8b29641e14f9e2b943429ac5671a435b65 ../call-lower.runelle
+mkdir call
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../call.runelle > "call/body.$stage"
+    timeout 5 "./$stage" < ../call-lower.runelle > "call/special.$stage"
+done
+cmp call/special.stage2 call/special.stage3
+cmp call/body.stage2 call/body.stage3
+cp call/special.stage3 call/special.bin
+package call/special 45fac0755c1302adff897c6b5afe9d0d958ae3014f32073a1fa89f39eca68df0

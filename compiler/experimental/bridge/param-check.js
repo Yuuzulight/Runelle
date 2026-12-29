@@ -186,3 +186,6 @@ module.exports = function fixtures(compile,interpret) {
   rows.push(...rows.slice(0,successes));
   return {rows,successes:successes*2,failures,validate};
 };
+
+module.exports.model = model;
+module.exports.program = program;
