@@ -103,3 +103,5 @@ compiler/experimental/linux-x64.test.js modes (35 ordinary, 249 --bridge),
 and node linux-native-cli.test.js passed. Bridge replay checked historical
 stage equality and all three current bootstrap pins. The fixture also
 passed node cli.js check and printed 179700 via node cli.js native.
+
+See [the separate repeated-build experiment](BATCH.md) for process reuse.
