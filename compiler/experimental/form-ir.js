@@ -11,11 +11,12 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1';
+const batch=v=>v==='Batch1'||v==='ModuleBatch1';
+const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1';
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -51,13 +52,13 @@ function verifyProgram(wire,version) {
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
   const sequences=new Map(),capacities=new Map();
   const forms=new Map(),shapes=new Map(),sums=new Set();
-  let carriesForm=false;
+  let carriesForm=false,carriesCollection=false;
   for (const layout of layouts) {
     if (collections && !(records(version) && tuple(layout,2))) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
-      check(scalar(element) || (records(version) && forms.has(element)));
+      check(scalar(element) || (records(version) && forms.get(element)?.length===1));
       if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
       sequences.set(id,element);
@@ -70,7 +71,7 @@ function verifyProgram(wire,version) {
     const sum=elements && (!payloads || kind==='enum');
     check(name(id) && !scalar(id) && !forms.has(id));
     check(Array.isArray(members) && members.length>=1 && members.length<=16);
-    if (records(version)) check(!sequences.has(id) && members.length===1);
+    if (records(version)) check(!sequences.has(id) && members.length<=(batch(version)?2:1));
     if (sum) check(members.length<=4);
     if (payloads && !sum) check(members.length<=3);
     let lanes=sum?1:0,depth=1;
@@ -79,6 +80,13 @@ function verifyProgram(wire,version) {
       check(tuple(field,2) && name(field[0]) && !seen.has(field[0]));
       const child=shapes.get(field[1]);
       const formPayload=payloads && sum && child && !sums.has(field[1]);
+      // State owns one scalar followed by one previously declared
+      // collection. Only single-scalar forms may themselves be elements.
+      if (batch(version) && seen.size===1 && sequences.has(field[1])) {
+        carriesCollection=true;
+        seen.add(field[0]);
+        continue;
+      }
       check(scalar(field[1]) || (nested && child) || (sum && field[1]===null) || formPayload);
       if (formPayload) {
         check(child.depth===1 && child.lanes<=3);
@@ -97,6 +105,7 @@ function verifyProgram(wire,version) {
   if (version==='Collection2'||version==='All1'||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
   else if (records(version)) check(carriesForm);
+  if (batch(version)) check(carriesCollection);
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
@@ -284,7 +293,7 @@ function lowerProgram(source,version) {
     }
     if (def.kind!==(elements?'enum':'struct')) throw new Fault('UnsupportedFormProfile');
     return [name,Array.from(def.members,([field,m])=>{
-      if (!nested && !scalar(m.type) && !(elements && m.type===undefined)) throw new Fault('UnsupportedFormProfile');
+      if (!nested && !scalar(m.type) && !(batch(version) && p.data.get(m.type)?.kind==='collection') && !(elements && m.type===undefined)) throw new Fault('UnsupportedFormProfile');
       return [field,m.type??null];
     })];
   });
@@ -429,5 +438,6 @@ module.exports={
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),
-  sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1')
+  sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1'),
+  batch:profile('Batch1'),moduleBatch:profile('ModuleBatch1')
 };
