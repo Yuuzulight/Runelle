@@ -15,15 +15,16 @@ function unpack(text) {
   return pair;
 }
 
-function link(text,input=false) {
+function link(text,input=false,strings=false) {
   const [source,units]=unpack(text);
   const p=parse(source,units);
-  const words=tokenize(source).tokens.map(t=>t.word);
+  const words=(strings?require('../../runelle/strings').tokenizePure:tokenize)(source).tokens.map(t=>t.word);
   if (input) {
     check(p.hasInput && words[1]==='input' && words[2]==='Bytes');
     // Only the scalar import audit sees this header. Entry AST and
     // identity still come from the entire original checked text.
-    words.splice(1,2);
+    if (strings) check(p.hasStrings && words[3]==='strings');
+    words.splice(1,strings?3:2);
   }
   check(words[0]==='program' && words[1]==='import');
   let end=1;

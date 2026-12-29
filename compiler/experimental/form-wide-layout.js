@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -10,6 +10,7 @@ const scalar=t=>t==='Int'||t==='Bool';
 function peaks(functions,width) {
   const sizes=[];
   function peak([op,t,k,args]) {
+    if (op==='string') return 80; // 16 digit scratch + 64 output
     if (op==='construct') return width(t)+Math.max(...args.map(peak));
     // Builders retain a separate owned result across each callback.
     if (op==='filter'||op==='map') return Math.max(peak(args[0]),width(k[0])+width(t)+32+16+sizes[k[1]]);
@@ -34,7 +35,7 @@ function peaks(functions,width) {
 
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
-function checkPlan(source,plan,iteration,linked=false,input=false) {
+function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   const state=(iteration==='batch'||iteration==='repeat'),extended=state || iteration==='sixteen';
   const owners=new Set();
   const forms=extended || iteration==='records';
@@ -42,7 +43,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false) {
   let required=false;
   check(typeof plan==='string' && plan.length<=65536);
   const p=linked?require('./form-module-reference')(source):parse(source),rows=[],calls=[],highs=[],limits=new Map();
-  check(Boolean(p.hasInput)===input);
+  check(Boolean(p.hasInput)===input && Boolean(p.hasStrings)===text);
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
   for (const [name,d] of p.data) {
     if (forms && d.kind==='struct') {
@@ -72,7 +73,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false) {
   }
   check(rows.some(([,d])=>d[1]>3));
   if (state) check(owners.size>0);
-  const blocks=t=>owners.has(t)?6:p.data.get(t)?.kind==='collection'?(extended?5:3):1;
+  const blocks=t=>text && t==='String'?5:owners.has(t)?6:p.data.get(t)?.kind==='collection'?(extended?5:3):1;
   const routines=[...p.functions.values(),{types:[],body:p.root}];
   for (const [id,f] of routines.entries()) {
     const slots=[];
@@ -83,6 +84,13 @@ function checkPlan(source,plan,iteration,linked=false,input=false) {
     }
     calls.push([slots,f.body.type,16*blocks(f.body.type)]);
     function walk(n,live) {
+      if (n.kind==='string') {
+        check(text && n===f.body && n.args.length<=3 && n.parts.length===n.args.length+1 &&
+          n.args.every(a=>a.kind==='param' && a.type==='Int') &&
+          n.bytes+11*n.args.length<=64);
+        high=Math.max(high,live+5);
+        return;
+      }
       if (n.kind==='construct') {
         check(forms && n.args.length===p.data.get(n.type).members.size);
         live+=blocks(n.type);
@@ -150,25 +158,28 @@ function checkPlan(source,plan,iteration,linked=false,input=false) {
     // Wrapper saves 24 bytes below its return address, then R12
     // remains fixed. The entire by-value frame lies above the call.
     const frame=24+8;
-    check(plan===JSON.stringify(['InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]]));
+    const expected=[text?'TextSlots1':'InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]];
+    if (text) expected.push([0,8,16,64]);
+    check(plan===JSON.stringify(expected));
     return;
   }
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
-function build(source,wire,iteration,linked=false,input=false) {
+function build(source,wire,iteration,linked=false,input=false,text=false) {
   const profiles=linked?
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
     {repeat,batch,sixteen,records,map,filter,fold,all};
-  if (input) moduleInput.validate(source,wire);
+  if (text) moduleText.validate(source,wire);
+  else if (input) moduleInput.validate(source,wire);
   else (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
     t.map(([key,type],i)=>scalar(type)?[key,type,4*i,4]:[key,type,16,80]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const table=new Map(rows);
   const span=iteration==='sixteen'||(iteration==='batch'||iteration==='repeat')?80:48;
-  const width=t=>table.get(t)?.length===4?span:table.get(t)?.[1]?.[3]===80?96:16;
+  const width=t=>text && t==='String'?80:table.get(t)?.length===4?span:table.get(t)?.[1]?.[3]===80?96:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
@@ -191,11 +202,12 @@ function build(source,wire,iteration,linked=false,input=false) {
     record.push(sites);
   }
   if (input) {
-    record[0]='InputSlots1';
+    record[0]=text?'TextSlots1':'InputSlots1';
     record.push([36,40,256]);
+    if (text) record.push([0,8,16,64]);
   }
   const plan=JSON.stringify(record);
-  checkPlan(source,plan,iteration,linked,input);
+  checkPlan(source,plan,iteration,linked,input,text);
   function encode(owner,...items) {
     check(table.get(owner)?.length===4);
     const [type,capacity,start,offsets]=table.get(owner);
@@ -264,6 +276,8 @@ function decodeState(source,owner,actual,input) {
     Object.freeze([key,field.type==='Bool'?Boolean(first):first]),Object.freeze([label,items])])});
 }
 module.exports={
+  textLayout:(s,w)=>build(s,w,'repeat',true,true,true),
+  validateText:(s,p)=>checkPlan(s,p,'repeat',true,true,true),
   inputLayout:(s,w)=>build(s,w,'repeat',true,true),
   validateInput:(s,p)=>checkPlan(s,p,'repeat',true,true),
   repeatLayout:(s,w)=>build(s,w,'repeat'),validateRepeat:(s,p)=>checkPlan(s,p,'repeat'),

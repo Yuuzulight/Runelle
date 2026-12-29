@@ -6,9 +6,9 @@ const {parse,parseScalarModules}=require('../../runelle/pure');
 const {tokenize}=require('../../runelle/check');
 module.exports=function resolve(text) {
   const [source,units]=JSON.parse(text);
-  const p=parse(source,units),tokens=tokenize(source).tokens;
+  const p=parse(source,units),tokens=(p.hasStrings?require('../../runelle/strings').tokenizePure:tokenize)(source).tokens;
   const imports=[];
-  const start=p.hasInput?3:1;
+  const start=(p.hasInput?3:1)+(p.hasStrings?1:0);
   let i=start;
   for (;tokens[i].word==='import';i+=4) imports.push(tokens[i+3].word);
   const header=[tokens[0],...tokens.slice(start,i)].map(t=>t.word).join(' ');

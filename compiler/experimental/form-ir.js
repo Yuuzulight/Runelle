@@ -11,7 +11,8 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const inputProfile=v=>v==='ModuleInput1';
+const textProfile=v=>v==='ModuleText1';
+const inputProfile=v=>textProfile(v)||v==='ModuleInput1';
 const repeating=v=>inputProfile(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
@@ -56,6 +57,7 @@ function verifyProgram(wire,version) {
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false,carriesCollection=false;
   for (const layout of layouts) {
+    if (textProfile(version)) check(layout?.[0]!=='String');
     if (inputProfile(version)) check(layout?.[0]!=='Bytes');
     if (collections && !(records(version) && tuple(layout,2))) {
       check(tuple(layout,3));
@@ -112,23 +114,39 @@ function verifyProgram(wire,version) {
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
-  let remaining=1024,iterations=0,repeats=0,reads=0;
+  let remaining=1024,iterations=0,repeats=0,reads=0,templates=0;
   const heights=[],called=new Set();
   for (const [id,fn] of functions.entries()) {
     check(tuple(fn,3));
     const [params,result,body]=fn;
-    check(Array.isArray(params) && params.length<=16 && params.every(type) && type(result));
-    if (id===functions.length-1) check(!params.length && scalar(result));
+    check(Array.isArray(params) && params.length<=16 && params.every(type) && (type(result)||textProfile(version) && result==='String'));
+    if (id===functions.length-1) check(!params.length && (textProfile(version)?result==='String':scalar(result)));
     function visit(node,expected,depth,scope=params) {
       check(--remaining>=0 && depth<=64 && tuple(node,4));
       const [op,t,k,args]=node;
       check(t===expected && Array.isArray(args));
+      // Text can only be produced at a routine return, then forwarded.
+      if (t==='String' && textProfile(version)) check(depth===1 && (op==='string'||op==='call'));
       let types=[],height=0;
       switch (op) {
         case 'const':
           check(t==='Bool'?index(k,2):t==='Int' && Number.isInteger(k) && (k|0)===k);
           break;
         case 'param': check(index(k,scope.length) && scope[k]===t); break;
+        case 'string': {
+          check(textProfile(version) && t==='String' && args.length<=3 && tuple(k,args.length+1));
+          let bound=11*args.length;
+          for (const part of k) {
+            check(typeof part==='string' && part.length<=128 && /^(?:[a-f0-9]{2})*$/.test(part));
+            const bytes=Buffer.from(part,'hex');
+            check(Buffer.from(bytes.toString()).equals(bytes));
+            bound+=bytes.length;
+          }
+          check(bound<=64 && args.every(a=>a?.[0]==='param'));
+          types=args.map(()=>'Int');
+          templates++;
+          break;
+        }
         case 'input':
           check(inputProfile(version) && t==='Bytes' && k===null);
           reads++;
@@ -228,6 +246,7 @@ function verifyProgram(wire,version) {
   }
   if (repeating(version)) check(repeats>0);
   if (inputProfile(version)) check(reads>0);
+  if (textProfile(version)) check(templates===1);
   if (!records(version) && (version==='All1'||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
@@ -297,10 +316,10 @@ function verifyClosure(tables,functions,called) {
 
 function lowerProgram(source,version) {
   const {mixed,nested,selectors,elements,payloads,collections}=features(version);
-  const p=linked(version)?require('./form-module-fold').link(source,inputProfile(version)):parse(source);
+  const p=linked(version)?require('./form-module-fold').link(source,inputProfile(version),textProfile(version)):parse(source);
   if (p.hasTraits && version!=='Grant1' && !mixed) throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
-  if ((!selectors && !p.data.size) || Boolean(p.hasInput)!==inputProfile(version) || p.hasStrings || p.hasConstants || p.hasWards)
+  if ((!selectors && !p.data.size) || Boolean(p.hasInput)!==inputProfile(version) || Boolean(p.hasStrings)!==textProfile(version) || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
     if (collections && !(records(version) && def.kind==='struct')) {
@@ -324,6 +343,8 @@ function lowerProgram(source,version) {
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
+    if (n.kind==='string' && textProfile(version))
+      return ['string','String',n.parts.map(part=>Buffer.from(part).toString('hex')),n.args.map(tree)];
     if ((mapping(version) && n.kind==='map') ||
         (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
@@ -383,6 +404,15 @@ function prepareProgram(source,wire,version,frame) {
       const [a,b]=values;
       let v;
       switch (op) {
+        case 'string': {
+          // The sole template has a static maximum below MAX_TEXT.
+          const text=k.map((hex,i)=>Buffer.from(hex,'hex').toString()+
+            (i<values.length?values[i].toString(10):'')).join('');
+          const cost=Buffer.byteLength(text);
+          if (spent+cost>fuel) stop('Limit');
+          spent+=cost;
+          return text;
+        }
         case 'input': return snapshot;
         case 'length': return BigInt(a.length);
         case 'byte':
@@ -482,6 +512,9 @@ module.exports={
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),
   sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1'),
+  moduleText:Object.freeze({...profile('ModuleText1'),
+    prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleText1',frame),
+    validate:(source,wire)=>{ bind(source,wire,'ModuleText1'); }}),
   moduleInput:Object.freeze({...profile('ModuleInput1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleInput1',frame),
     validate:(source,wire)=>{ bind(source,wire,'ModuleInput1'); }}),

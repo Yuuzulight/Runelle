@@ -55,7 +55,9 @@ module.exports=function reference(source,linked=false) {
       'bounds: mov eax,2147483651','{disp32} jmp done',
       'capacity: mov eax,2147483652','{disp32} jmp done',
       'storage: mov eax,2147483653','{disp32} jmp done']:[]),
-    'done: mov edx,r10d','mov rsp,r12','add rsp,8','pop r12','pop rbp','ret');
+    'done:',...(p.hasStrings?['test eax,eax','{disp32} jns success',
+      'pxor xmm1,xmm1','pxor xmm2,xmm2','pxor xmm3,xmm3','pxor xmm4,xmm4','success:']:[]),
+    'mov edx,r10d','mov rsp,r12','add rsp,8','pop r12','pop rbp','ret');
   function lanes(type,depth=0) {
     if (type==='Int'||type==='Bool') return 1;
     if (depth>=2) throw Error('Field depth');
@@ -138,6 +140,33 @@ module.exports=function reference(source,linked=false) {
           emit(a+':');
           for (let r=0;r<width/16;r++) emit('movdqa xmm'+r+',[rsp+'+16*r+']');
           release(n.type); return release(base.type);
+        }
+        case 'string': {
+          if (n!==fn.body || n.args.length>3 || n.bytes+11*n.args.length>64 ||
+              n.args.some(x=>x.type!=='Int'||x.kind!=='param')) throw Error('Invalid text return');
+          for (const [i,x] of n.args.entries()) {
+            tree(x); emit('movdqa xmm'+(5+i)+',xmm0');
+          }
+          emit('pxor xmm0,xmm0');
+          for (let i=0;i<5;i++) save('Int');
+          emit('xor ecx,ecx');
+          for (const [i,part] of n.parts.entries()) {
+            for (const c of new TextEncoder().encode(part))
+              emit('mov BYTE PTR [rsp+rcx+16],'+c,'inc ecx');
+            if (i===n.args.length) break;
+            const tag='decimal'+serial+++'_';
+            emit('movd eax,xmm'+(5+i),'test eax,eax','{disp32} jns '+tag+'unsigned',
+              'neg eax','mov BYTE PTR [rsp+rcx+16],45','inc ecx',
+              tag+'unsigned:','xor r8d,r8d','mov esi,10',
+              tag+'divide:','xor edx,edx','div esi','add dl,48','mov [rsp+r8],dl',
+              'inc r8d','test eax,eax','{disp32} jne '+tag+'divide',
+              tag+'reverse:','dec r8d','mov dl,[rsp+r8]','mov [rsp+rcx+16],dl',
+              'inc ecx','test r8d,r8d','{disp32} jne '+tag+'reverse');
+          }
+          emit('lea eax,[r10+rcx]','cmp eax,edi','{disp32} ja limit','mov r10d,eax','movd xmm0,ecx');
+          for (let j=1;j<=4;j++) emit('movdqa xmm'+j+',[rsp+'+16*j+']');
+          for (let j=0;j<5;j++) release('Int');
+          return;
         }
         case 'input':
           if (!p.hasInput || n.type!=='Bytes') throw Error('Invalid snapshot');

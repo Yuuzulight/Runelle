@@ -30,6 +30,14 @@ probe:
   .endr
   .endif
   call execute
+  .ifdef TEXT_RESULT
+  # Test-only, process-local capture of the four private return lanes.
+  .hidden text_copy
+  movdqu [rip+text_copy],xmm1
+  movdqu [rip+text_copy+16],xmm2
+  movdqu [rip+text_copy+32],xmm3
+  movdqu [rip+text_copy+48],xmm4
+  .endif
   .ifdef INPUT_FRAME
   cmp QWORD PTR [rsp+264],-8
   jne fail

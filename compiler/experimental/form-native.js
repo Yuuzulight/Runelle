@@ -6,9 +6,11 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
-  const [version,rows,calls,peaks,sites,frame]=JSON.parse(plan),fields=new Map(rows);
+  const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const input=version==='InputSlots1';
+  const formatted=version==='TextSlots1';
+  if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
+  const input=formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
   const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
@@ -92,7 +94,13 @@ function encode(source,wire,target,profile) {
   for (const [i,label] of faults.entries()) {
     mark(label); emit('b8'); word(0x80000000+i); jump('e9','done');
   }
-  mark('done'); emit('4489d24c89e44883c408415c5dc3');
+  mark('done');
+  if (formatted) {
+    emit('85c0'); jump('0f89','return'); // fault words have bit 31 set
+    emit('660fefc9660fefd2660fefdb660fefe4');
+    mark('return');
+  }
+  emit('4489d24c89e44883c408415c5dc3');
 
   for (const [id,[,,body]] of functions.entries()) {
     mark(id); emit('554889e5');
@@ -116,6 +124,37 @@ function encode(source,wire,target,profile) {
             }
           }
           return;
+        case 'string': {
+          if (!formatted || args.length>3 || args.some(a=>a[0]!=='param') ||
+              k.reduce((size,h)=>size+h.length/2,11*args.length)>64)
+            throw Error('Invalid text bound');
+          // Only parameter visits intervene. XMM5..7 retain their values.
+          for (const [i,arg] of args.entries()) {
+            visit(arg); emit(['660f6fe8','660f6ff0','660f6ff8'][i]);
+          }
+          emit('660fefc0');
+          for (let i=0;i<5;i++) spill();
+          emit('31c9'); // ecx is the UTF-8 cursor in the upper 64 bytes
+          function append(c) { emit('c6440c10'); bytes.push(c); emit('ffc1'); }
+          for (const [i,h] of k.entries()) {
+            for (const c of Buffer.from(h,'hex')) append(c);
+            if (i===args.length) break;
+            const positive=Symbol(),divide=Symbol(),copy=Symbol();
+            emit(['660f7ee8','660f7ef0','660f7ef8'][i]);
+            emit('85c0'); jump('0f89',positive);
+            // Negation modulo 2^32 gives the unsigned magnitude even for MIN.
+            emit('f7d8'); append(45);
+            mark(positive); emit('4531c0be'); word(10);
+            mark(divide); emit('31d2f7f680c2304288140441ffc085c0'); jump('0f85',divide);
+            mark(copy); emit('41ffc8428a140488540c10ffc14585c0'); jump('0f85',copy);
+          }
+          // Atomic byte charge. Publish only after the entire charge fits.
+          emit('418d040a39f8'); jump('0f87','limit');
+          emit('4189c2660f6ec1');
+          emit('660f6f4c2410660f6f542420660f6f5c2430660f6f642440');
+          for (let i=0;i<5;i++) drop();
+          return;
+        }
         case 'input':
           if (!input) throw Error('Undeclared input');
           // The only Bytes value is the fixed snapshot. Carry its length.
@@ -391,6 +430,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').textLayout),
   compileInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').inputLayout),
   compileRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').repeatLayout),
   compileModuleRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleRepeatLayout),
