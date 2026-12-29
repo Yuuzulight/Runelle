@@ -4,11 +4,19 @@ const {Fault}=require('../../runelle/check');
 // A template can precede its comparator. Place each concrete selector
 // immediately after the ordinary function supplied by its explicit grant.
 // The parser requires that grant to exist before the first specialization.
-function schedule(program) {
+function schedule(program,version='Grant1') {
   const groups=new Map(),ids=new Map(),instances=[],grants=[];
+  const identities=[],choices=[];
+  const mixed=version==='Mono1';
   for (const [key,f] of program.functions) {
     if (!f.generic) continue;
-    if (!f.trait || f.slots.length!==4) throw new Fault('UnsupportedGrantProfile');
+    if (!f.trait) {
+      if (version==='Grant1') throw new Fault('UnsupportedGrantProfile');
+      if (f.slots.length!==3 && !(mixed && f.slots.length===1))
+        throw new Fault('UnsupportedSelector');
+      continue;
+    }
+    if (f.slots.length!==4) throw new Fault('UnsupportedGrantProfile');
     for (const [type,instance] of f.instances) {
       const impl=f.trait.implementations.get(type);
       if (!impl || impl!==instance.body.args[0].fn) throw new Fault('MissingImplementation');
@@ -16,8 +24,17 @@ function schedule(program) {
       groups.get(impl).push({key,type,instance,template:f});
     }
   }
-  for (const impl of program.functions.values()) {
-    if (impl.generic) continue;
+  // One numeric namespace for every concrete body. Unconstrained
+  // instances occupy their declaration's position in first-use order.
+  for (const [key,impl] of program.functions) {
+    if (impl.generic) {
+      if (!impl.trait) for (const [type,instance] of impl.instances) {
+        if (impl.slots.length===1) identities.push([ids.size,key,type]);
+        else choices.push([ids.size,key,type,impl.slots[1]]);
+        ids.set(instance,ids.size);
+      }
+      continue;
+    }
     ids.set(impl,ids.size);
     for (const {key,type,instance,template} of groups.get(impl)||[]) {
       const {trait,slots}=template;
@@ -27,6 +44,8 @@ function schedule(program) {
       ids.set(instance,ids.size);
     }
   }
+  if (mixed) return {ids,instances:[identities,choices,instances,grants]};
+  if (version!=='Grant1') return {ids,instances:choices};
   if (!instances.length) throw new Fault('UnsupportedGrantProfile');
   return {ids,instances,grants};
 }

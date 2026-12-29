@@ -7,14 +7,18 @@ module.exports=function reference(source) {
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
   // created by specialize(). Never use the encoder's instance table.
-  const routines=Array.from(p.functions.values()).flatMap(f=>
-    f.generic?Array.from(f.instances.values()):[f]);
-  if (p.hasTraits) {
-    // Ordinary declarations have a parser index. Specializations have
-    // none. Sort each directly behind the checked method it actually calls.
-    const rank=f=>f.index===undefined?2*f.body.args[0].fn.index+1:2*f.index;
-    routines.sort((a,b)=>rank(a)-rank(b));
+  // Rank unconstrained instances by their owning declaration. A bound
+  // instance follows its comparator, even for late grants. Stable sorting
+  // preserves declaration and first-use order for equal ranks.
+  const ranked=[];
+  for (const [i,f] of Array.from(p.functions.values()).entries()) {
+    if (!f.generic) ranked.push([2*i,f]);
+    else for (const instance of f.instances.values()) {
+      const rank=f.trait?2*instance.body.args[0].fn.index+1:2*i;
+      ranked.push([rank,instance]);
+    }
   }
+  const routines=ranked.sort((a,b)=>a[0]-b[0]).map(row=>row[1]);
   routines.push({body:p.root,types:[]});
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d',
     'call F'+(routines.length-1),'movd eax,xmm0','cdqe','{disp32} jmp done',

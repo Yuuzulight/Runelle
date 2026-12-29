@@ -93,7 +93,8 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
-  if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
+  if (version==='Mono1') verifyClosure(ir[3],functions,called);
+  else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
   return functions;
 }
@@ -123,25 +124,45 @@ function verifyInstances(entries,functions,called) {
   }
 }
 
-function ordinary(p) {
-  // Preserve source declaration order. Each template owns its own cache,
-  // including calls in unused functions and in unchosen branches.
-  const ids=new Map(),instances=[];
-  for (const [key,f] of p.functions) {
-    if (!f.generic) { ids.set(f,ids.size); continue; }
-    if (f.trait || f.slots.length!==3) throw new Fault('UnsupportedSelector');
-    for (const [concrete,instance] of f.instances) {
-      instances.push([ids.size,key,concrete,f.slots[1]]);
-      ids.set(instance,ids.size);
+// All three source shapes share one instance budget. A declaration
+// cannot own two kinds of instance, even if their concrete types coincide.
+function verifyClosure(tables,functions,called) {
+  check(tuple(tables,4) && tables.every(t=>Array.isArray(t) && t.length<=16));
+  const [identities,choices,bound,grants]=tables;
+  check(identities.length+choices.length+bound.length<=16);
+  if (choices.length) verifyInstances(choices,functions,called);
+  if (bound.length) grantProfile.verify(bound,grants,functions,called,name);
+  else check(!grants.length);
+
+  let last=-1,previous;
+  const types=new Map();
+  for (const row of identities) {
+    check(tuple(row,3));
+    const [id,key,type]=row;
+    check(index(id,functions.length-1) && id>last && called.has(id) && name(key));
+    if (types.has(key)) check(previous===key && last+1===id);
+    else types.set(key,new Set());
+    check(!types.get(key).has(type));
+    types.get(key).add(type);
+    const [params,result,body]=functions[id];
+    check(tuple(params,1) && params[0]===type && result===type &&
+      body[0]==='param' && body[2]===0);
+    last=id; previous=key;
+  }
+  const owners=new Map(),seen=new Set();
+  for (const table of [identities,choices,bound]) {
+    for (const [id,key] of table) {
+      check(!seen.has(id) && (!owners.has(key)||owners.get(key)===table));
+      owners.set(key,table);
+      seen.add(id);
     }
   }
-  return {ids,instances};
 }
 
 function lowerProgram(source,version) {
   const selectors=version!=='Forms1';
   const p=parse(source);
-  if (p.hasTraits && version!=='Grant1') throw new Fault('UnsupportedTraits');
+  if (p.hasTraits && version!=='Grant1' && version!=='Mono1') throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
   if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
@@ -152,7 +173,7 @@ function lowerProgram(source,version) {
       return [field,m.type];
     })];
   });
-  const {ids,instances,grants}=version==='Grant1'?grantProfile.schedule(p):ordinary(p);
+  const {ids,instances,grants}=grantProfile.schedule(p,version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
     if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
@@ -219,4 +240,4 @@ function profile(version) {
     prepare:(source,wire)=>prepareProgram(source,wire,version)
   });
 }
-module.exports={...profile('Forms1'),selectors:profile('Choose1'),grants:profile('Grant1')};
+module.exports={...profile('Forms1'),selectors:profile('Choose1'),grants:profile('Grant1'),mono:profile('Mono1')};
