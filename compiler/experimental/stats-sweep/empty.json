@@ -1,0 +1,44 @@
+{
+  "cpu": "2",
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "kernel": "6.18.64",
+  "node": "v24.22.3",
+  "sizes": [
+    0,
+    1,
+    2,
+    4,
+    8,
+    16,
+    64,
+    128,
+    256
+  ],
+  "rounds": 12,
+  "seed": 21803,
+  "forward": "7b6b05d666f622e7de8c8bd5284d72e0a6616433",
+  "lastUse": "c10452b5275cf423b6ba872a7ac193c3d278aa88",
+  "corpus": "74a83924d10670efb3dab7da82034281247c36f4bd7182957a01443e818d4ea3",
+  "tools": [
+    "cc (Debian 14.2.0-19) 14.2.0",
+    "GNU assembler (GNU Binutils for Debian) 2.44",
+    "GNU ld (GNU Binutils for Debian) 2.44",
+    "GNU objdump (GNU Binutils for Debian) 2.44"
+  ],
+  "meter": {
+    "source": "39ddb36e6ca9cdb344fde093682ef6820c236c7e1c4c7ceb0b5c5546aef0aa32",
+    "oracle": 1728,
+    "limits": 1500,
+    "native": 3456,
+    "forward": "69b9f9ca2c64814199157e462c3c43559c1585542d82024801aaefa6189d0390",
+    "last-use": "f52ef6d2574d731d49f4983310811eb2241fac67732aba2b8c4e31a2d847dfea"
+  },
+  "scan": {
+    "source": "85e4d89870b677f853c945b7a9d1f4868a1ab8234183f384eaa3d07d065b9d98",
+    "oracle": 1728,
+    "limits": 1472,
+    "native": 3456,
+    "forward": "118c575bc5cd0ea920298cb2004cd2615b068ab7e1a775f487ab62fe77b168b3",
+    "last-use": "3ae03522fa2b071aabf1b7043723d5031f5f2315979aa769c319ed69a788fa8c"
+  }
+}
