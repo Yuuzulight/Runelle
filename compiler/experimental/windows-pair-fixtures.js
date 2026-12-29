@@ -16,6 +16,7 @@ const sumPairs=[
  [3331,2147483647-3331*3330/2+1],[3331,0],[3332,0],[3332,-2147483648],
  [3332,2147483647],[10000,0],[10000,2147483647],[10001,2147483647],[-1,0],[-2147483648,1],[2147483647,0]
 ];
+const lazyPairs=[...arithmeticPairs,[-2147483648,-2],[-1,-2147483648],[2147483647,0],[0,2147483647],[-2147483648,2147483647],[2147483647,-2147483648],[1,0],[-1,0]];
 const swap=xs=>xs.map(([a,b])=>[b,a]);
 const p=(i)=>i===0?'a':'b', reg=i=>i===0?'ecx':'edx';
 const f=(tree)=>'program fn f(a:Int,b:Int)->Int{return '+tree+'} return f(0,0)';
@@ -28,15 +29,53 @@ function power(name,left,divisor){
 function sum(name,count,seed,step){
   return{name,kind:'sum',count,seed,source:'program fn s(x:Int,i:Int)->Int{return '+step+'} fn f(a:Int,b:Int)->Int{return repeat('+p(count)+','+p(seed)+',s)} return f(0,0)',pairs:count===0?sumPairs:swap(sumPairs)};
 }
-const fixtures=[
+const baseFixtures=[
  direct('add','add',0,1),direct('sub-swapped','sub',1,0),direct('mul-repeat','mul',0,0),
  direct('mul','mul',0,1),direct('div','div',0,1),direct('div-swapped','div',1,0),
  power('pow1',0,1),power('pow2',1,2),power('pow16',0,16),power('pow128',1,128),
  power('pow256',0,256),power('pow65536',1,65536),power('pow1073741824',0,1073741824),
  sum('sum',0,1,'add(x,i)'),sum('sum-swapped',1,0,'add(i,x)')
 ];
+// Metadata for the new trusted source/assembly/oracle fixtures is
+// authored independently of the emitter's verified IR.
+const arm=(op,left,right)=>({op,args:[left,right]});
+const textArm=v=>typeof v==='object'?v.op+'('+v.args.join(',')+')':String(v);
+function adjustment(name,v){
+  return{name,kind:'result',value:v,source:f(textArm(v)),pairs:arithmeticPairs};
+}
+function conditional(name,cmp,left,right,yes,no){
+  return{name,kind:'conditional',cmp,test:[left,right],yes,no,
+    source:f('if '+cmp+'('+left+','+right+') { '+textArm(yes)+' } else { '+textArm(no)+' }'),pairs:lazyPairs};
+}
+const extraFixtures=[
+ adjustment('identity','a'),
+ adjustment('adjust-add',arm('add','a',1)),
+ adjustment('adjust-left-sub',arm('sub',-2147483648,'a')),
+ adjustment('adjust-mul',arm('mul','b',-2)),
+ conditional('lazy-lt-div-add','lt','a',0,arm('div','a','b'),arm('add','a','b')),
+ conditional('lazy-eq-zero','eq','a',0,0,arm('div','b','a')),
+ conditional('lazy-min','lt','a','b','a','b'),
+ conditional('lazy-adjust','lt','a','b',arm('add','a',2147483647),arm('sub','b',2147483647)),
+ conditional('lazy-power2','lt','a',-1,arm('div','a',2),arm('mul','b',-2)),
+ conditional('lazy-two-div','lt','a','b',arm('div','a','b'),arm('div','b','a'))
+];
+const fixtures=[...baseFixtures,...extraFixtures];
 function expected(f,values){
   const v=values.map(BigInt),checked=x=>x<MIN||x>MAX?O:x;
+  const atom=n=>n==='a'?v[0]:n==='b'?v[1]:BigInt(n);
+  function evaluate(n){
+    if(typeof n!=='object')return atom(n);
+    const [x,y]=n.args.map(atom);
+    if(n.op==='add')return checked(x+y);
+    if(n.op==='sub')return checked(x-y);
+    if(n.op==='mul')return checked(x*y);
+    if(y===0n)return D;if(x===MIN&&y===-1n)return O;return x/y;
+  }
+  if(f.kind==='result')return evaluate(f.value);
+  if(f.kind==='conditional'){
+    const [a,b]=f.test.map(atom);
+    return evaluate((f.cmp==='lt'?a<b:a===b)?f.yes:f.no);
+  }
   if(f.kind==='sum'){
     const n=v[f.count];if(n<0n||n>10000n)return L;
     let x=v[f.seed];
@@ -67,7 +106,29 @@ function reference(f){
   const head=['OPTION CASEMAP:NONE','PUBLIC pairref','PUBLIC pairref_end','.code','pairref PROC'];
   const tail=['pairref ENDP','pairref_end LABEL BYTE','END'];
   let body=[];
-  if(f.kind==='sum'){
+  const load=(v,right)=>'mov '+(right?'r8d':'eax')+','+(v==='a'?'ecx':v==='b'?'edx':String(v));
+  function asmArm(v,prefix){
+    if(typeof v!=='object')return[load(v,false),'cdqe','ret'];
+    const [a,b]=v.args,op=v.op,out=[load(a,false)];
+    if(op==='div'&&typeof b==='number'){
+      if(b!==1)out.push('test eax,eax','lea edx,[rax+'+(b-1)+']','cmovs eax,edx','sar eax,'+Math.log2(b));
+      out.push('cdqe','ret');return out;
+    }
+    out.push(load(b,true));
+    const o=prefix+'overflow',d=prefix+'division',q=prefix+'divide';
+    if(op==='div'){
+      out.push('test r8d,r8d','je short '+d,'cmp r8d,-1','jne short '+q,'cmp eax,80000000h','je short '+o,q+':','cdq','idiv r8d');
+    }else out.push(({add:'add',sub:'sub',mul:'imul'}[op])+' eax,r8d','jo short '+o);
+    out.push('cdqe','ret',o+':','mov eax,80000000h','ret');
+    if(op==='div')out.push(d+':','mov eax,80000001h','ret');
+    return out;
+  }
+  if(f.kind==='result')body=asmArm(f.value,'result_');
+  else if(f.kind==='conditional'){
+    body=[load(f.test[0],false),load(f.test[1],true),'cmp eax,r8d',
+      (f.cmp==='lt'?'jge':'jne')+' short other',
+      ...asmArm(f.yes,'yes_'),'other:',...asmArm(f.no,'no_')];
+  }else if(f.kind==='sum'){
     body=[
       'mov r8d,'+reg(f.count),'mov r9d,'+reg(f.seed),'cmp r8d,3331','ja short slow',
       'lea eax,[r8-1]','imul eax,r8d','shr eax,1','add eax,r9d','jo short slow','cdqe','ret',
@@ -129,4 +190,4 @@ function caller(pairs){
     'failed:','mov ecx,111','call ExitProcess','int 3','start ENDP','END');
   return {source:lines.join('\n')+'\n',inputs};
 }
-module.exports={fixtures,expected,interpreted,reference,caller};
+module.exports={fixtures,baseFixtures,extraFixtures,expected,interpreted,reference,caller};

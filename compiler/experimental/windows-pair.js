@@ -13,14 +13,31 @@ function pairIR(source,target){
     !args.every(([o,t,v])=>o==='const'&&t==='Int'&&v===0)||
     ir[id][0].length!==2||ir[id][0].some(t=>t!=='Int'))throw new Error('Invalid pair entry');
   const param=n=>n[0]==='param'&&n[1]==='Int';
+  const atom=n=>param(n)||(n[0]==='const'&&n[1]==='Int');
   const [kind,,stepId,terms]=ir[id][2];
-  // Only one function for direct arithmetic. Division by a positive
-  // power of two has exactly the signed truncation semantics of idiv.
-  if(ir.length===2&&['add','sub','mul','div'].includes(kind)&&terms.every(param))
-    return{kind,left:terms[0][2],right:terms[1][2]};
-  if(ir.length===2&&kind==='div'&&param(terms[0])&&terms[1][0]==='const'){
-    const d=terms[1][2];
-    if(d>0&&(d&(d-1))===0)return{kind:'power2',left:terms[0][2],divisor:d};
+  function terminal(node){
+    const [op,,,xs]=node;
+    if(atom(node))return{kind:'atom',value:node};
+    if(['add','sub','mul','div'].includes(op)&&xs.every(param))
+      return{kind:op,left:xs[0][2],right:xs[1][2]};
+    if(op==='div'&&param(xs[0])&&xs[1][0]==='const'){
+      const d=xs[1][2];
+      if(d>0&&(d&(d-1))===0)return{kind:'power2',left:xs[0][2],divisor:d};
+    }
+    if(['add','sub','mul'].includes(op)&&xs.every(atom)&&xs.some(param))
+      return{kind:'adjust',op,leftAtom:xs[0],rightAtom:xs[1]};
+    return null;
+  }
+  if(ir.length===2){
+    const leaf=terminal(ir[id][2]);
+    if(leaf)return leaf;
+    // Only a terminal lazy conditional, with a comparison of two Int
+    // atoms and terminal leaf results. No nested control, call or loop
+    // in an arm. A complete path spends at most ten fuel nodes.
+    if(kind==='if'&&['lt','eq'].includes(terms[0][0])&&terms[0][3].every(atom)){
+      const yes=terminal(terms[1]),no=terminal(terms[2]);
+      if(yes&&no)return{kind:'conditional',compare:terms[0][0],test:terms[0][3],yes,no};
+    }
   }
   // Exactly the terminal sum shape qualified in Linux #116: count and
   // seed are distinct formals, and the step adds accumulator and index.
@@ -41,6 +58,44 @@ function emitPair(shape){
   const fromR9=i=>emit(i===0?'448bc9':'448bca');
   const ok=()=>emit('4898c3'); // sign extend result, RET
   function fault(label,value){mark(label);emit('b8');imm(value);emit('c3');}
+  function loadAtom(node,right){
+    if(node[0]==='param'){if(right)fromR8(node[2]);else fromEax(node[2]);}
+    else{emit(right?'41b8':'b8');imm(node[2]);}
+  }
+  // Shared leaf result emitter. Prefix labels per selected arm so only
+  // its checked operation can fault. Parameter registers remain intact
+  // through the comparison; division may clobber EDX only after choice.
+  function result(s,prefix=''){
+    const over=prefix+'overflow',divide=prefix+'divide',division=prefix+'division';
+    if(s.kind==='atom'){
+      loadAtom(s.value,false);ok();return;
+    }
+    if(s.kind==='power2'){
+      fromEax(s.left);const d=s.divisor;
+      if(d!==1){
+        emit('85c0');
+        if(d-1<=127){emit('8d50');bytes.push(d-1);}
+        else{emit('8d90');imm(d-1);}
+        emit('0f48c2');
+        if(d===2)emit('d1f8');else{emit('c1f8');bytes.push(31-Math.clz32(d));}
+      }
+      ok();return;
+    }
+    const op=s.kind==='adjust'?s.op:s.kind;
+    if(s.kind==='adjust'){loadAtom(s.leftAtom,false);loadAtom(s.rightAtom,true);}
+    else{fromEax(s.left);fromR8(s.right);}
+    if(op==='div'){
+      emit('4585c0');branch(0x74,division);
+      emit('4183f8ff');branch(0x75,divide);
+      emit('3d');imm(0x80000000);branch(0x74,over);
+      mark(divide);emit('9941f7f8');
+    }else{
+      emit({add:'4103c0',sub:'412bc0',mul:'410fafc0'}[op]);
+      branch(0x70,over);
+    }
+    ok();fault(over,0x80000000);
+    if(op==='div')fault(division,0x80000001);
+  }
   if(shape.kind==='sum'){
     // Windows x64 has RCX/RDX arguments and RDI/RSI are nonvolatile.
     // Use R8D/R9D and ECX as index, all volatile. No shadow-space use or
@@ -57,32 +112,13 @@ function emitPair(shape){
     emit('03c1');branch(0x70,'overflow');
     emit('ffc1413bc8');branch(0x72,'next');
     ok();fault('overflow',0x80000000);fault('limit',0x80000002);
-  }else if(shape.kind==='power2'){
-    fromEax(shape.left);const d=shape.divisor;
-    if(d!==1){
-      emit('85c0');
-      if(d-1<=127){emit('8d50');bytes.push(d-1);}
-      else{emit('8d90');imm(d-1);}
-      emit('0f48c2'); // cmovs eax,edx; negative input only
-      if(d===2)emit('d1f8');else{emit('c1f8');bytes.push(31-Math.clz32(d));}
-    }
-    ok();
-  }else{
-    // A fixed six-node root/body expression cannot exhaust 10000 fuel.
-    // The right parameter is captured before CDQ overwrites EDX.
-    fromEax(shape.left);fromR8(shape.right);
-    if(shape.kind==='div'){
-      emit('4585c0');branch(0x74,'division');
-      emit('4183f8ff');branch(0x75,'divide');
-      emit('3d');imm(0x80000000);branch(0x74,'overflow');
-      mark('divide');emit('9941f7f8');
-    }else{
-      emit({add:'4103c0',sub:'412bc0',mul:'410fafc0'}[shape.kind]);
-      branch(0x70,'overflow');
-    }
-    ok();fault('overflow',0x80000000);
-    if(shape.kind==='div')fault('division',0x80000001);
-  }
+  }else if(shape.kind==='conditional'){
+    loadAtom(shape.test[0],false);loadAtom(shape.test[1],true);
+    emit('413bc0'); // signed cmp eax,r8d
+    branch(shape.compare==='lt'?0x7d:0x75,'else');
+    result(shape.yes,'yes-');
+    mark('else');result(shape.no,'no-');
+  }else result(shape);
   const out=Buffer.from(bytes);
   for(const [at,key]of refs){
     if(!labels.has(key))throw new Error('Missing branch target');

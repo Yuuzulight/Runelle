@@ -60,11 +60,11 @@ function decode(code){
     ['412bc0','sub eax,r8d'],['4429c0','sub eax,r8d'],['410fafc0','imul eax,r8d'],
     ['418d40ff','lea eax,[r8-1]'],['d1e8','shr eax,1'],['4103c1','add eax,r9d'],['4401c8','add eax,r9d'],
     ['33c9','xor ecx,ecx'],['31c9','xor ecx,ecx'],['03c1','add eax,ecx'],['01c8','add eax,ecx'],
-    ['ffc1','inc ecx'],['413bc8','cmp ecx,r8d'],['4439c1','cmp ecx,r8d'],
+    ['ffc1','inc ecx'],['413bc8','cmp ecx,r8d'],['4439c1','cmp ecx,r8d'],['413bc0','cmp eax,r8d'],['4439c0','cmp eax,r8d'],
     ['4585c0','test r8d,r8d'],['9941f7f8','cdq;idiv r8d'],['85c0','test eax,eax'],
     ['0f48c2','cmovs eax,edx'],['d1f8','sar eax,1'],['4898','cdqe'],['c3','ret']
   ]);
-  const branches=new Map([[0x77,'ja'],[0x70,'jo'],[0x74,'je'],[0x75,'jne'],[0x72,'jb']]);
+  const branches=new Map([[0x77,'ja'],[0x70,'jo'],[0x74,'je'],[0x75,'jne'],[0x72,'jb'],[0x7d,'jge']]);
   const records=[];let p=0;
   const has=(h)=>code.subarray(p,p+h.length/2).toString('hex')===h;
   while(p<code.length){
@@ -76,6 +76,7 @@ function decode(code){
     else if(has('81f9')){n=6;assert.ok(p+n<=code.length);name='cmp ecx,'+code.readInt32LE(p+2);}
     else if(has('3d')){n=5;assert.ok(p+n<=code.length);name='cmp eax,'+code.readInt32LE(p+1);}
     else if(has('81f8')){n=6;assert.ok(p+n<=code.length);name='cmp eax,'+code.readInt32LE(p+2);}
+    else if(has('41b8')){n=6;assert.ok(p+n<=code.length);name='mov r8d,'+code.readUInt32LE(p+2);}
     else if(has('b8')){n=5;assert.ok(p+n<=code.length);name='mov eax,'+code.readUInt32LE(p+1);}
     else if(has('8d50')){n=3;assert.ok(p+n<=code.length);name='lea edx,[rax+'+code.readInt8(p+2)+']';}
     else if(has('8d90')){n=6;assert.ok(p+n<=code.length);name='lea edx,[rax+'+code.readInt32LE(p+2)+']';}
