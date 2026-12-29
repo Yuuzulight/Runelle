@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 91 raw and linked
-programs. It also checks the ordered hashes of the 90 earlier linked
-programs through `4fd9d07`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 92 raw and linked
+programs. It also checks the ordered hashes of the 91 earlier linked
+programs through `0cb95ca`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3064,7 +3064,7 @@ separate from the focused command.
 
 The focused developer command from the trusted root is
 
-    (ulimit -c 0 -t 210 && timeout 430 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-scan)
+    (ulimit -c 0 -t 480 && timeout 1150 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-scan)
 
 It reproduces the native stages and scanner twice with a shorter
 snapshot corpus. Use the separate full command below to include
@@ -3392,8 +3392,51 @@ Nine rejected bodies also match the hosted bootstrap, including
 duplicate, shadowing and out-of-scope examples. The restricted native
 driver refuses additional declarations, nested blocks and nonliteral
 returns by shape. Only lookup misses inside add exercise live native
-name resolution. General sequencing, simultaneous live bindings and
-self-compilation remain open.
+name resolution.
+
+### Two simultaneous immutable locals
+
+The separate dual profile calls the same specialized stmt twice per
+branch, then emits a checked sum of two live references. For example,
+
+    if eq(1,2){bind x=1 bind y=x add(x,y)}else{bind x=3 bind y=4 add(y,x)}return 1
+
+The name search in compiler.runelle lines 245–255 checks the newest
+slot first. Each visit charges one tick, including a failed match.
+The second declaration searches for a duplicate before consuming the
+equals token. Its initializer can be a signed literal or the first
+name. Publication follows successful initialization. The two allowed
+name cells are 3700 and 3701, stored at fixed frame offsets 304 and
+312. A name never supplies an address. The five-entry compiler stack
+still holds the branch state plus either the declaration and reference
+or the operator and reference. Leave ticks once for each live slot,
+clears the names in reverse order and emits two pops and a frame
+restore before control leaves either branch.
+
+The 36 nullary declarations fit 7171 bytes and produce 13940 driver
+bytes. A maximum 68-byte predicate, 13 branch bytes, two 42-byte arms
+and a five-byte literal fit 170 bytes. A dependent initializer uses
+three bytes instead of five. The 169-byte variant checks exact fit
+and refusal with terminal read errors on either side of the last write.
+
+Each build covers 224 cases across 13 budgets, with 21 successful
+bodies, 107 aborts, 34 read errors and 62 fuel traps. Four extra
+short-buffer controls check transactional output. The duplicate
+fixture reaches rejection at tick 22 and the missing reference at
+tick 30. Truncating the first arm exposes read error before release
+ticks 33 and 34. The minimal literal pair needs 73 ticks and copying
+the first name into the second needs 74. Thirteen rejection cases also
+match the full hosted bootstrap. Duplicate resolution is native.
+Nested shadowing and nonliteral returns still fail by shape.
+
+The native pass refuses 53 malformed lowerings. Two changed guards
+and 13940 mutated drivers stay outside execution. Twelve fixed bodies
+match hosted and GNU assembler bytes, including loads at RBP minus
+eight and sixteen. Six return, two trap in the predicate and four
+trap during the selected sum with two live locals and a 40-byte trap
+depth. Mutated slot displacements and branch targets are static
+checks only. General statement lists, nested scopes in this scanner
+path and compilation of the whole compiler remain open.
 
 ### Native bootstrap depth boundary
 
@@ -3495,7 +3538,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 720 && timeout 1800 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 1050 && timeout 3100 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
 
 The limit on CPU seconds applies per process. The parent uses a 256 MiB
 V8 old-space ceiling. Each profile checks its three framing failures
@@ -3533,7 +3576,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ninety-one raw and linked programs and
+oracles. The two runs must agree on all ninety-two raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

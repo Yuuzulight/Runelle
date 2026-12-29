@@ -753,3 +753,11 @@ done
 cmp arms.stage2 arms.stage3
 cp arms.stage3 arms.bin
 package arms d83fefb74f205fa7434b02280f2bede01394fb64f83055303666991d247a4dfe
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check e85c870a47a93c573b2584216b76eac686abb95d5db3fcd345ded89f4d58879b ../dual.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../dual.runelle > "dual.$stage"
+done
+cmp dual.stage2 dual.stage3
+cp dual.stage3 dual.bin
+package dual b111d3d4e70229fc1eb0fce8f60b5d28259e773bfe5eea479edc36e88ecc83b8

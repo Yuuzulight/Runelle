@@ -15,9 +15,15 @@
 .ifdef TYPED
 .ifdef CHOICE
 .ifdef ARMS
+.ifdef DUAL
+.org 13940
+.set .LmainShift,3457
+.set .LmaxBody,170
+.else
 .org 13335
 .set .LmainShift,2852
 .set .LmaxBody,160
+.endif
 .else
 .org 10483
 .set .LmainShift,0
@@ -199,8 +205,15 @@ _start:
 .ifdef CHOICE
     # Exactly two closed reservations, empty stack, no sticky mismatch.
 .ifdef ARMS
+.ifdef DUAL
+    cmp DWORD PTR [r15+312],0
+    jne .Lbad
+    cmp DWORD PTR [r15+308],4
+    jne .Lbad
+.else
     cmp DWORD PTR [r15+308],2
     jne .Lbad
+.endif
     cmp DWORD PTR [r15+292],0
     jne .Lbad
     cmp DWORD PTR [r15+304],0
@@ -417,6 +430,46 @@ _start:
 1:
 .endm
 .ifdef ARMS
+.ifdef DUAL
+    # Fixed name cells only. The search cursor must name a live slot.
+    loadCell 8748,40,292
+    loadCell 8784,41,296
+    loadCell 8825,41,296
+    loadCell 8936,41,296
+    loadCell 9011,41,296
+    loadCell 9141,41,296
+    loadCell 9216,41,296
+    loadCell 9279,42,300
+    loadCell 9605,40,292
+    loadCell 9713,40,292
+    loadCell 9771,40,292
+    loadCell 10309,40,292
+    loadCell 10960,40,292
+    loadCell 11242,40,292
+    loadCell 11414,40,292
+    cmp r9,8869
+    jne 1f
+    cmp DWORD PTR [r15+292],1
+    jb .Lbad
+    cmp DWORD PTR [r15+296],1
+    jne .Lbad
+1:  loadCell 8869,3700,304
+    cmp r9,9074
+    jne 1f
+    cmp DWORD PTR [r15+292],2
+    jne .Lbad
+    cmp DWORD PTR [r15+296],2
+    jne .Lbad
+1:  loadCell 9074,3701,312
+    cmp r9,9475
+    jne 1f
+    mov eax,[r15+300]
+    test eax,eax
+    je .Lbad
+    cmp eax,[r15+292]
+    ja .Lbad
+1:  loadCell 9475,42,300
+.else
     # Fixed local count, search cursor, result index and one live name.
     loadCell 8748,40,292
     loadCell 8784,41,296
@@ -440,6 +493,7 @@ _start:
     cmp DWORD PTR [r15+300],1
     jne .Lbad
 1:  loadCell 9226,42,300
+.endif
 .endif
     loadCell 7232,14,264
     loadCell 9789+.LmainShift,15,268
@@ -705,6 +759,82 @@ _start:
     ja .Lbad
 .ifdef CHOICE
 .ifdef ARMS
+.ifdef DUAL
+    # Staged name at the top is published only after initialization.
+    # Count 0 writes 3700, count 1 writes 3701. Leave reverses this.
+    cmp r9,11367
+    je .Lpublish
+    cmp r9,11295
+    jne .LlocalCount
+.Lpublish:
+    cmp edx,256
+    jle .Lbad
+    test edi,edi
+    je .Lbad
+    cmp edx,[r15+.Lslots-4+rdi*4]
+    jne .Lbad
+    cmp r9,11367
+    jne .Lsecond
+    cmp ecx,3700
+    jne .Lbad
+    cmp DWORD PTR [r15+292],0
+    jne .Lbad
+    cmp DWORD PTR [r15+304],0
+    jne .Lbad
+    mov [r15+304],edx
+    jmp .Lnok
+.Lsecond:
+    cmp ecx,3701
+    jne .Lbad
+    cmp DWORD PTR [r15+292],1
+    jne .Lbad
+    cmp DWORD PTR [r15+312],0
+    jne .Lbad
+    cmp edx,[r15+304]
+    je .Lbad
+    mov [r15+312],edx
+    jmp .Lnok
+.LlocalCount:
+    cmp ecx,40
+    jne 1f
+    mov esi,[r15+292]
+    cmp r9,11453
+    jne .Lrelease
+    inc esi
+    cmp esi,edx
+    jne .Lbad
+    cmp edx,2
+    ja .Lbad
+    cmp DWORD PTR [r15+304],256
+    jle .Lbad
+    cmp edx,1
+    je .Lpublished
+    cmp DWORD PTR [r15+312],256
+    jle .Lbad
+.Lpublished:
+    mov [r15+292],edx
+    jmp .Lnok
+.Lrelease:
+    cmp r9,9752
+    jne .Lbad
+    dec esi
+    cmp esi,edx
+    jne .Lbad
+    cmp DWORD PTR [r15+296],0
+    jne .Lbad
+    test edx,edx
+    je .LreleaseFirst
+    cmp edx,1
+    jne .Lbad
+    mov DWORD PTR [r15+312],0
+    jmp .Lreleased
+.LreleaseFirst:
+    mov DWORD PTR [r15+304],0
+.Lreleased:
+    mov [r15+292],edx
+    inc DWORD PTR [r15+308]
+    jmp .Lnok
+.else
     # Fixed write sites. No local name or cell number selects an address.
     cmp r9,10627
     jne 1f
@@ -748,6 +878,7 @@ _start:
     mov [r15+304],edx
     inc DWORD PTR [r15+308]
     jmp .Lnok
+.endif
 1:  cmp ecx,41
     jne 1f
     cmp edx,[r15+292]
@@ -760,7 +891,11 @@ _start:
     ja .Lbad
     mov [r15+300],edx
     jmp .Lnok
+.ifdef DUAL
+1:  cmp r9,9338
+.else
 1:  cmp r9,9089
+.endif
     jne 1f
     cmp ecx,60
     jne .Lbad
@@ -768,11 +903,19 @@ _start:
     jne .Lbad
     mov [r15+212],edx
     jmp .Lnok
+.ifdef DUAL
+1:  cmp r9,9964
+    je 2f
+    cmp r9,10406
+    je 2f
+    cmp r9,11676
+.else
 1:  cmp r9,9927
     je 2f
     cmp r9,10886
     je 2f
     cmp r9,11145
+.endif
     jne 1f
 2:  cmp edx,[r15+56]
     jne .Lbad
@@ -897,6 +1040,41 @@ _start:
     cmp rsi,8353
     je .LexprPop
     mov ecx,[r15+.Lreads+rdi*4]
+.ifdef DUAL
+    cmp rsi,11390
+    jne .LsecondPop
+    cmp ecx,4
+    jne .Lbad
+    jmp .LclearSlot
+.LsecondPop:
+    cmp rsi,11318
+    jne .LreferencePop
+    cmp ecx,5
+    jne .Lbad
+    jmp .LclearSlot
+.LreferencePop:
+    cmp rsi,10053
+    jne .LsumPop
+    mov esi,[r15+300]
+    test esi,esi
+    je .Lbad
+    cmp esi,[r15+292]
+    ja .Lbad
+    add esi,ecx
+    dec esi
+    cmp esi,[r15+292]
+    jne .Lbad
+    mov esi,[r15+304]
+    cmp DWORD PTR [r15+300],1
+    je .LcheckLive
+    mov esi,[r15+312]
+.LcheckLive:
+    cmp [r15+.Lslots+rdi*4],esi
+    jne .Lbad
+    jmp .LclearSlot
+.LsumPop:
+    cmp rsi,12147
+.else
     cmp rsi,10650
     jne 2f
     cmp ecx,4
@@ -911,6 +1089,7 @@ _start:
     jne .Lbad
     jmp .LclearSlot
 2:  cmp rsi,11542
+.endif
     jne .Lbad
     cmp ecx,5
     jne .Lbad
@@ -1410,7 +1589,12 @@ _start:
 .ifdef CHOICE
     # Three trees, delimiters, return and EOF. Count token writes
     # independently of the bounded scanner fuel.
+.ifdef DUAL
+    # Two six-letter declarations and two references per arm.
+    cmp eax,208
+.else
     cmp eax,144
+.endif
 .else
     # At most three outer scans and two additional scans after minus.
     cmp eax,50
@@ -1475,9 +1659,15 @@ _start:
 .ifdef ARMS
     cmp rdx,8810
     je 1f
+.ifdef DUAL
+    cmp rdx,9642
+    je 1f
+    cmp rdx,10175
+.else
     cmp rdx,9393
     je 1f
     cmp rdx,9713
+.endif
     je 1f
 .endif
     cmp rdx,2513

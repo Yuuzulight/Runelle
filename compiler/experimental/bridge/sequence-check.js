@@ -41,14 +41,15 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    const arms=literal==='arms' || literal==='arms-short';
+    const dual=literal==='dual' || literal==='dual-short';
+    const arms=dual || literal==='arms' || literal==='arms-short';
     const choice=arms || literal==='choice' || literal==='choice-short';
     const typed=choice || literal==='typed' || literal==='typed-short';
     if (typed || literal==='nested' || literal==='nested-short') {
       const out=[];
       let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
       function expression(depth) {
@@ -98,34 +99,57 @@ function oracle(data,error,fuel,literal=false) {
               append(184,...imm);
               scan();
             };
-            take(75460);
-            const name=token;
-            // stmt checks lookahead before rejecting a reserved name.
-            while ([9,10,13,32].includes(c)) {
-              tick();
-              if (++at===data.length && error) throw 3;
-              c=data[at]??-1;
+            const names=[];
+            function lookup(name) {
+              for (let i=names.length-1;i>=0;i--) {
+                tick();
+                if (names[i]===name) return i;
+              }
+              return -1;
             }
-            if (name<=256 || c!==61 || [550,24389253,609900366].includes(name)) throw 2;
-            scan();
-            take(61);
-            number();
-            append(85,72,137,229,80);
+            function reference() {
+              const name=token;
+              if (name<=256) throw 2;
+              scan();
+              const index=lookup(name);
+              if (index<0) throw 2;
+              append(139,69,256-8*(index+1));
+            }
+            for (let i=0;i<(dual?2:1);i++) {
+              take(75460);
+              const name=token;
+              // stmt checks lookahead before rejecting a reserved name.
+              while ([9,10,13,32].includes(c)) {
+                tick();
+                if (++at===data.length && error) throw 3;
+                c=data[at]??-1;
+              }
+              if (name<=256 || c!==61 || [550,24389253,609900366].includes(name)) throw 2;
+              if (lookup(name)>=0) throw 2;
+              scan();
+              take(61);
+              if (dual && token!==0 && token!==45) reference();
+              else number();
+              if (!i) append(85,72,137,229);
+              append(80);
+              names.push(name);
+            }
             take(1412);
             take(40);
-            const reference=token;
-            if (reference<=256) throw 2;
-            scan();
-            tick(); // One live local is searched even on a miss.
-            if (reference!==name) throw 2;
-            append(139,69,248);
+            reference();
             take(44);
             append(80);
-            number();
+            if (dual) reference();
+            else number();
             append(...Buffer.from('89c25801d07109b90300000041ff5720','hex'));
             take(41);
-            tick(); // leave runs before the closing brace check.
-            append(89,93);
+            // Each live slot incurs a leave tick before the brace check.
+            while (names.length) {
+              tick();
+              append(89);
+              names.pop();
+            }
+            append(93);
           }
           take(125);
         }
