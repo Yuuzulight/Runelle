@@ -462,4 +462,103 @@ function compileCombine(source,wire,target){
   }
   return {...encodeDigitMap(4),foldObject:coff(bytes,true)};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine};
+
+// The bounded scan is total on a valid frame, except for fuel. Verify
+// the entire reachable graph, including both libraries and the zero
+// seed, before using that stronger condition. Names are immaterial.
+function scanProjection(source,wire){
+  const {plan}=require('./form-wide-layout').inputLayout(source,wire);
+  const [version,defs,fn]=JSON.parse(wire),[slots,rows]=JSON.parse(plan);
+  const check=ok=>{if(!ok)throw Error('Unsupported Win64 scan');};
+  const same=(x,y)=>check(JSON.stringify(x)===JSON.stringify(y));
+  check(version==='ModuleInput1'&&slots==='InputSlots1'&&defs.length===5&&fn.length===13);
+  const [sample,samples,values,batch,stats]=defs.map(d=>d[0]);
+  const types=new Map(rows),I='Int',B='Bool',offsets=Array.from({length:16},(_,i)=>4*i+4);
+  same(types.get(sample).map(x=>x.slice(1)),[[I,0,4]]);
+  same(types.get(samples),[sample,16,0,offsets]);
+  same(types.get(values),[I,16,0,offsets]);
+  same(types.get(batch).map(x=>x.slice(1)),[[I,0,4],[samples,16,80]]);
+  same(types.get(stats).map(x=>x.slice(1)),[[I,0,4],[I,4,4]]);
+  const lane=fn[11][2][2]?.[1];
+  check(lane===0||lane===1);
+  const p=(i,t=I)=>['param',t,i,[]],num=n=>['const',I,n,[]];
+  const field=(x,i,t=I)=>['field',t,[x[1],i],[x]];
+  const make=(t,...xs)=>['construct',t,null,xs],call=(t,i,...xs)=>['call',t,i,xs];
+  const op=(name,a,b)=>[name,name==='lt'?B:I,null,[a,b]];
+  const add=(a,b)=>op('add',a,b),times16=x=>op('mul',x,num(16));
+  const input=['input','Bytes',null,[]],code=field(p(0,sample),0);
+  const pos=field(p(0,batch),0),items=field(p(0,batch),1,samples);
+  const pushed=['push',samples,samples,[items,make(sample,['byte',I,null,[input,pos]])]];
+  const old=p(0,stats),vs=p(1,values);
+  const count=add(field(old,0),['size',I,values,[vs]]);
+  const sum=['fold',I,[values,5],[vs,field(old,1)]];
+  const seed=make(batch,p(1),['empty',samples,null,[]]);
+  const raw=field(['repeat',batch,2,[p(2),seed]],1,samples);
+  const mapped=['map',values,[samples,4],[['filter',samples,[samples,3],[raw]]]];
+  const blocks=['repeat',stats,8,[p(1),make(stats,num(0),num(0))]];
+  same(fn,[
+    [[I,I,I],B,['if',B,null,[op('lt',p(0),p(1)),['const',B,0,[]],op('lt',p(0),p(2))]]],
+    [[I],B,call(B,0,p(0),num(48),num(58))],
+    [[batch,I],batch,make(batch,add(pos,num(1)),pushed)],
+    [[sample,I],B,call(B,1,code)],
+    [[sample,I],I,op('sub',code,num(48))],
+    [[I,I,I],I,add(p(0),p(1))],
+    [[stats,values],stats,make(stats,count,sum)],
+    [[stats,I,I],stats,call(stats,6,old,mapped)],
+    [[stats,I],stats,call(stats,7,old,times16(p(1)),num(16))],
+    [[I,I,I],stats,call(stats,7,blocks,p(2),op('sub',p(0),p(2)))],
+    [[I,I],stats,call(stats,9,p(0),p(1),times16(p(1)))],
+    [[I],I,field(call(stats,10,p(0),op('div',p(0),num(16))),lane)],
+    [[],I,call(I,11,['length',I,null,[input]])]
+  ]);
+  return lane;
+}
+
+function compileScan(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const lane=scanProjection(source,wire);
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const mark=k=>labels.set(k,bytes.length);
+  function jump(op,k,width=1){
+    emit(op);branches.push([bytes.length,k,width]);
+    for(let i=0;i<width;i++)bytes.push(0);
+  }
+  // Validate the owned 264-byte frame before any trace write.
+  emit('833a01');jump('75','invalid');emit('8b4204');
+  mark('padding');emit('3d00010000');jump('77','invalid');jump('74','valid');
+  emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
+  mark('invalid');emit('b8ffffffffc3');
+  // Home area: fuel, tail flag, Stats pair, 16 private bytes.
+  mark('valid');emit('894c240833c08944240c4889442410448bd041b915000000');
+  mark('block');emit('458d5a10443b5a04');jump('77','tail');
+  emit('4181c1aa010000');jump('eb','filter'); // 26 + 25*16
+  mark('tail');emit('ff44240c448b5a04418bc383e00f6bc01983c0184403c8'); // 24 + 25*(n%16)
+  mark('filter');emit('33c9');
+  mark('read');emit('453bd3');jump('73','charge');
+  emit('420fb64412083c30');jump('72','advance');
+  emit('4183c1023c3a');jump('73','advance');
+  emit('88440c18ffc1');
+  mark('advance');emit('41ffc2');jump('eb','read');
+  // Extra two visits per byte >=48, four map and three fold visits
+  // per digit. Only a completed block may change the carried state.
+  mark('charge');emit('6bc1074403c8443b4c2408');jump('77','limit');
+  emit('4533db');
+  mark('map');emit('443bd9');jump('73','count');
+  emit('42806c1c183041ffc3');jump('eb','map');
+  mark('count');emit('014c24104533db');
+  mark('fold');emit('443bd9');jump('73','publish');
+  emit('420fb6441c180144241441ffc3');jump('eb','fold');
+  // At most 16 full blocks plus the mandatory tail. Each snapshot
+  // remains detached. Count <=256, sum <=2304, spent <=9165.
+  mark('publish');emit('488b4424104989004983c008837c240c00');jump('0f84','block',4);
+  emit('8b4424');bytes.push(16+4*lane);emit('49c1e120490bc1c3');
+  mark('limit');emit('b8000003000344240848c1e020c3');
+  for(const [p,k,width] of branches){
+    const d=labels.get(k)-p-width;
+    if(!Number.isInteger(d)||(width===1&&(d< -128||d>127)))throw Error('Scan branch');
+    for(let i=0;i<width;i++)bytes[p+i]=(d>>>(i*8))&255;
+  }
+  return {type:'Int',object:coff(bytes)};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine,compileScan};

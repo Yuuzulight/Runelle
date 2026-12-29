@@ -25,14 +25,18 @@ function combineProbe(argument){
   if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
   return emitProbe(require('./form-win64-combine').combineBudgets,argument,true,true);
 }
-function emitProbe(inputs,argument,digits=false,combine=false){
+function scanProbe(argument,batch){
+  if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
+  return emitProbe(batch,argument,false,false,true);
+}
+function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
   const frame=argument?.length===264;
-  const stride=digits?168:argument?88:24;
+  const stride=scan?144:digits?168:argument?88:24;
   const setup=[],verify=[],save=[];
   if(argument){
     // Disjoint aligned copies with a guard on both sides.
     const dest=frame?352:160;
-    const guards=frame?[48,56,328,336,344,432,440]:[48,56,144,152,240,248];
+    const guards=scan?[48,56,328,336,344,488,496,504]:frame?[48,56,328,336,344,432,440]:[48,56,144,152,240,248];
     if(digits)guards.push(528,536);
     for(const offset of guards){
       const v=imm(canary(offset));
@@ -42,12 +46,14 @@ function emitProbe(inputs,argument,digits=false,combine=false){
     for(let i=0;i<argument.length;i+=8){
       const v=imm(argument.readBigUInt64LE(i)),slot='QWORD PTR [rsp+'+(64+i)+']';
       setup.push('mov r10,'+v,'mov '+slot+',r10');
-      if(i<80)setup.push('mov r10,'+imm(canary(i)),'mov QWORD PTR [rsp+'+(dest+i)+'],r10');
+      if(scan&&i<136)setup.push('mov QWORD PTR [rsp+'+(dest+i)+'],-1');
+      if(!scan&&i<80)setup.push('mov r10,'+imm(canary(i)),'mov QWORD PTR [rsp+'+(dest+i)+'],r10');
       verify.push('mov r10,'+v,'cmp '+slot+',r10','jne failed');
     }
     setup.push('lea rdx,[rsp+64]','lea r8,[rsp+'+dest+']');
-    for(let i=0;i<80;i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(dest+i)+']',
+    for(let i=0;i<(scan?128:80);i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(dest+i)+']',
       'movdqu XMMWORD PTR [r11+r10+'+(8+i)+'],xmm0');
+    if(scan)save.push('mov r9,QWORD PTR [rsp+480]','mov QWORD PTR [r11+r10+136],r9');
     if(digits){
       setup.push('lea r9,[rsp+448]');
       for(let i=0;i<80;i+=8)setup.push('mov r10,'+imm(canary(80+i)),'mov QWORD PTR [rsp+'+(448+i)+'],r10');
@@ -70,7 +76,7 @@ function emitProbe(inputs,argument,digits=false,combine=false){
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
   a.push('budgets LABEL QWORD',...inputs.map(n=>'QWORD '+imm(n)),'.data',
     'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*stride+' DUP(0)',
-    '.code','start PROC','and rsp,-16',digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
+    '.code','start PROC','and rsp,-16',scan?'sub rsp,200h':digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
   for(const [i,r] of regs.entries())a.push('mov '+r+','+imm(canary(i)));
   for(let i=6;i<=15;i++)a.push('movdqu xmm'+i+',XMMWORD PTR [vec'+i+']');
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
@@ -90,4 +96,4 @@ function emitProbe(inputs,argument,digits=false,combine=false){
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe};
+module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe,scanProbe};

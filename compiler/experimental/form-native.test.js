@@ -745,3 +745,13 @@ test('Linux ModuleInput1 and Windows checked combine shared source corpus',()=>{
     qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
       new Map(),extra,repeatResult,true,input);
 });
+
+test('Linux ModuleInput1 and Windows multi-block scan shared source corpus',()=>{
+  const {scans}=require('./form-win64-scan');
+  const {moduleInput}=require('./form-ir');
+  const {compileInput}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  for(const {source,input,cuts} of scans)
+    qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
+      new Map(),cuts.filter(b=>b>128&&b<9999),repeatResult,true,input);
+});
