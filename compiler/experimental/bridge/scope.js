@@ -1,6 +1,6 @@
 'use strict';
 
-// Independent oracle for fixed, straight-line bootstrap sources. Its only
+// Independent oracle for fixed, bounded bootstrap sources. Its only
 // products are comparison data and a bounded model. No host operations.
 const assert = require('node:assert/strict');
 const { tokenizePure } = require('../../../runelle/strings');
@@ -85,6 +85,38 @@ function inspect(source,version4=false) {
     const count = data.push(0)-1;
     while (words[i] !== 'return') {
       assert(inits.length < 8);
+      if (words[i] === 'if') {
+        take('if');
+        statements = true;
+        const tag = words[i++] === 'lt' ? 11 : 12;
+        assert(tag === 11 || words[i-1] === 'eq');
+        // Reserve one extra code unit for the join and one per arm.
+        nodes += 4;
+        data.push(tag);
+        take('(');
+        const left = expr(params,locals,2);
+        take(',');
+        const right = expr(params,locals,2);
+        take(')');
+        function arm() {
+          take('{');
+          let value = 255;
+          if (words[i] !== '}') {
+            value = names.get(name());
+            assert(Number.isInteger(value) && !frames[value].params.length);
+            take('('); take(')');
+          }
+          take('}');
+          data.push(value);
+          return value === 255 ? null : {tag:4,value,args:[]};
+        }
+        const yes = arm();
+        take('else');
+        const no = arm();
+        inits.push({tag,args:[left,right],yes,no,discard:true});
+        if (version4) locals.push(null);
+        continue;
+      }
       if (words[i+1] === '(') {
         const call = expr(params,locals);
         assert(call.tag === 4 && call.args.length === 0);
@@ -122,7 +154,7 @@ function inspect(source,version4=false) {
   const bytes = [], starts = [];
   const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
   const word = n => bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
-  function code({tag,value,args},arity) {
+  function code({tag,value,args,yes,no},arity) {
     if (!tag) { emit('b8'); word(value); return; }
     if (tag === 5 || tag === 9) {
       emit('8b45');
@@ -137,6 +169,19 @@ function inspect(source,version4=false) {
       return;
     }
     code(args[0],arity); emit('50'); code(args[1],arity);
+    if (tag === 11 || tag === 12) {
+      emit('89c25839d00f'+(tag === 11 ? '9c' : '94')+'c00fb6c085c00f84');
+      const alt = bytes.length;
+      word(0);
+      if (yes) code(yes,arity);
+      emit('e9');
+      const end = bytes.length;
+      word(0);
+      bytes[alt] = bytes.length-alt-4; // each arm has at most one call
+      if (no) code(no,arity);
+      bytes[end] = bytes.length-end-4;
+      return;
+    }
     emit('89c258'+['','01d0','29d0','0fafc2'][tag]+'7109b90300000041ff5720');
   }
   for (const {params,inits,result} of frames) {
@@ -166,7 +211,7 @@ function inspect(source,version4=false) {
   // has no such charge. Its depth and loop guards cannot fire in this DAG.
   function measure(budget=Infinity) {
     let visits = 0;
-    function visit({tag,value,args},params=[],locals=[]) {
+    function visit({tag,value,args,yes,no},params=[],locals=[]) {
       assert(visits < 100000);
       if (visits === budget) throw 'Limit';
       visits++;
@@ -185,6 +230,10 @@ function inspect(source,version4=false) {
       }
       if (tag === 4) return invoke(values);
       const [a,b] = values;
+      if (tag === 11 || tag === 12) {
+        const chosen = (tag === 11 ? a < b : a === b) ? yes : no;
+        return chosen ? visit(chosen,params,locals) : 0n;
+      }
       if (tag === 10) {
         if (a < 0n || a > 10000n) throw 'Limit';
         let accumulator = b;

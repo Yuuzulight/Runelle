@@ -144,27 +144,51 @@ function validate(input,body) {
     assert.equal(69+pc+4+body.readInt32LE(pc),target);
     pc += 4;
   }
-  function expr(depth,guard=false) {
+  function expr(depth,guard=false,initializer=false) {
     assert(depth <= 16 && ++nodes <= 63);
     take('41ffcb');
     branch('0f88',48);
     events.push('fuel');
     const tag = input[i++];
-    if (guard) {
-      assert(tag === 7 || tag === 8);
+    const statement = tag === 11 || tag === 12;
+    if (guard || statement) {
+      if (statement) {
+        assert(version === 4 && initializer && depth === 1);
+        nodes += 3;
+      }
+      assert(statement || tag === 7 || tag === 8);
       expr(depth+1); take('50');
       expr(depth+1); take('50595839c8');
-      take(tag === 7 ? '0f9cc00fb6c0' : '0f94c00fb6c0');
-      events.push(tag === 7 ? 'lt' : 'eq');
-    } else if (tag === 6) {
-      assert(version !== 4);
-      expr(depth+1,true);
+      take(tag === 7 || tag === 11 ? '0f9cc00fb6c0' : '0f94c00fb6c0');
+      events.push(tag === 7 || tag === 11 ? 'lt' : 'eq');
+      if (guard) return;
+    }
+    if (tag === 6 || statement) {
+      if (!statement) {
+        assert(version !== 4);
+        expr(depth+1,true);
+      }
+      function arm() {
+        if (!statement) return expr(depth+1);
+        const id = input[i++];
+        if (id === 255) {
+          take('90');
+          events.push(0); // discarded anonymous value
+          return;
+        }
+        assert(id < frames.length && arities[id] === 0);
+        take('41ffcb');
+        branch('0f88',48);
+        branch('e8',69+starts[id]);
+        take('4881c400000000');
+        events.push('fuel',{call:id,arity:0});
+      }
       take('85c00f84');
       const alt = pc+4+body.readInt32LE(pc);
       pc += 4;
       const test = {};
       events.push(test);
-      expr(depth+1);
+      arm();
       take('e9');
       const end = pc+4+body.readInt32LE(pc);
       pc += 4;
@@ -172,7 +196,7 @@ function validate(input,body) {
       events.push(jump);
       assert.equal(pc,alt);
       test.alt = events.length;
-      expr(depth+1);
+      arm();
       assert.equal(pc,end);
       jump.end = events.length;
     } else if (tag === 0) {
@@ -241,7 +265,7 @@ function validate(input,body) {
     const slots = version === 4 && id < count ? input[i++] : 0;
     assert(slots <= 8);
     while (live < slots) {
-      expr(1);
+      expr(1,false,true);
       take('50');
       events.push('bind');
       live++;
@@ -780,7 +804,7 @@ assert.deepEqual(inspect(faultAt,true).measure(),['Overflow',10000]);
 assert.deepEqual(inspect(faultAfter,true).measure(),['Overflow',10001]);
 assert.deepEqual(require('./inventory').inventory().map(r =>
   [r.arts,r.expressions,r.statements,r.discarded,r.earlier,r.branches,r.loops,r.binds,r.repeat]),[
-  [32,1174,303,168,160,73,11,0,0],[24,1367,420,161,153,46,4,0,0],
+  [34,1244,331,187,179,78,11,0,0],[26,1443,434,170,162,55,4,0,0],
   [55,2167,655,396,388,149,15,0,0],[8,184,68,16,16,2,2,0,0],
 ]);
 const sequences = [
@@ -813,7 +837,54 @@ const badStatements = [
   'system art ping()->Int{return 1} ping() return 0',
 ];
 for (const source of badStatements) assert.throws(() => locals.reference(source));
+const guarded = (stmt,tail='return 42',prior=explode) => seq(stmt+' '+tail,prior);
+const pattern = guarded('if eq(1,1) {}else{bad()}','return 42',explode.replace('fail','bad'));
+const both = guarded('bind x=20 if lt(x,21){ping()}else{fail()}',
+  'bind y=add(x,2) ping() return add(x,y)',explode+'art ping()->Int{return 1} ');
+const stepGuard = 'system art fail()->Int{return '+overflow+'} art step(x:Int,i:Int)->Int{'+
+  'if lt(i,2498){}else{fail()} return x} ';
+const exactJoin = stepGuard+'art calc()->Int{bind x=repeat(2498,42,step) if eq(x,42){}else{fail()} return x} return calc()';
+const lateJoin = exactJoin.replace('art calc','art seed()->Int{return 42} art calc').replace('2498,42','2498,seed()');
+const endFault = lateJoin.replace('2498,seed','2497,seed').replace('return x} return calc','fail() return x} return calc');
+const delayed = endFault.replace('2497,seed()','2497,add(21,21)');
+for (const [s,value,n] of [[exactJoin,42,10000],[lateJoin,42,10001],[endFault,'Overflow',10000],[delayed,'Overflow',10001]])
+  assert.deepEqual(inspect(s,true).measure(),[value,n]);
+// Ten guards occupy 60 static units, plus two returns and the root call.
+const fullJoin = 'system art a()->Int{'+'if eq(0,0){}else{} '.repeat(8)+
+  'return 42} art b()->Int{'+'if lt(0,1){a()}else{a()} '.repeat(2)+'return a()} return b()';
+const joined = [
+  [fullJoin,42],
+  [pattern,42],[both,42],[both.replace('x=20','x=21'),'Overflow'],
+  [guarded('if eq(1,2){fail()}else{}'),42],
+  [guarded('if lt(-2147483648,2147483647){}else{fail()}'),42],
+  [guarded('if lt(0,-1){}else{fail()}'),'Overflow'],
+  [guarded('if eq(1,1){fail()}else{}'),'Overflow'],
+  [guarded('if eq('+overflow+',1){}else{}'),'Overflow'],
+  [guarded('if lt(1,'+overflow+'){}else{}'),'Overflow'],
+  [guarded('if eq(1,1){}else{}','fail() return 1'),'Overflow'],
+  [guarded('if eq(1,1){fail()}else{}','m() return 0',levels+explode),'Overflow'],
+  [guarded('if eq(1,1){m()}else{}','fail() return 0',levels+explode),'Limit'],
+  [guarded('if eq(1,1){}else{m()}','fail() return 0',levels+explode),'Overflow'],
+  [guarded('if eq(0,0){}else{} '.repeat(8)),42],
+  [guarded('if eq(1,2){fail()}else{} if lt(0,1){}else{fail()}'),42],
+  [seq('bind y=add(a,b) if eq(y,42){}else{fail()} return y',explode,'calc(2,40)').replace('calc()','calc(a:Int,b:Int)'),42],
+  [exactJoin,42],[lateJoin,'Limit'],[endFault,'Overflow'],[delayed,'Limit'],
+  [stepGuard+'return repeat(0,42,step)',42],
+];
+const badGuards = [
+  fullJoin.replace('return a()', 'a() return a()'),
+  ...['if eq(1,1){}','if eq(1,1){}else','if eq(1,1){}else{missing()}',
+      'if eq(1,1){}else{calc()}','if eq(1,1){}else{read()}','if eq(1,1){}else{fail(1)}',
+      'if eq(1,1){fail() fail()}else{}','if lt(0,1){return 1}else{}',
+      'if lt(0,1){bind x=1}else{}','if lt(1,2){if eq(0,1){}else{}}else{}',
+      'if 1{}else{}','if add(1,1){}else{}','if eq(1){}else{}','if lt(x,1){}else{} bind x=1',
+      'if eq(0,0){}else{} '.repeat(9)].map(s=>guarded(s)),
+  guarded('if eq(0,0){}else{fail()}','return 42','art fail(a:Int,b:Int)->Int{return a} '),
+  guarded('if eq(0,0){bind x=1}else{}','return x'),
+];
+for (const s of badGuards) assert.throws(() => locals.reference(s));
 const directCases = [
+  ...joined,
   ...sequences,
   ...repeated,
   ...scopeRows.map(({source}) => [source,inspect(source).measure(10000)[0]]),
@@ -846,7 +917,7 @@ for (const [source,want] of directCases) {
       assert.deepEqual(result.bytes,compile(source,'linux-x64').object);
     if (statements && !loop)
       assert.deepEqual(inspect(source).measure(),measure());
-    if (source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
+    if (source === both || source === pattern || source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
       for (let at=0; at<body.length; at++) {
         const bad = Buffer.from(body);
         bad[at] ^= 1;
@@ -857,6 +928,7 @@ for (const [source,want] of directCases) {
   }
 }
 const directBad = [
+  ...badGuards.map(s=>'\x03'+s),pattern,'\x01'+pattern,'\x02'+pattern,
   ...badStatements.map(s => '\x03'+s),burst(1),'\x01'+burst(1),'\x02'+burst(1),
   ...badRepeat.map(s => '\x03'+s),'\x02'+addIndex,'\x01'+addIndex,
   ...scopeRejected.filter(s => s.startsWith('\x02')).map(s => '\x03'+s.slice(1)),
@@ -872,7 +944,16 @@ const lit = [0,1,0,0,0];
 const loopTree = locals.reference(addIndex).prefix;
 const maxLoop = locals.reference(fullLoop).prefix;
 assert.equal(maxLoop[6],0); // no locals on first of four declarations
+const guardTree = locals.reference(pattern).prefix;
+const fullGuardTree = locals.reference(fullJoin).prefix;
 const malformedLocals = [
+  Buffer.concat([fullGuardTree.subarray(0,-2),Buffer.of(1,4,1,4,1)]),
+  ...Array.from({length:guardTree.length-1},(_,j)=>guardTree.subarray(0,j+1)),
+  ...[1,2,254].map(id=>Buffer.of(4,1,0,1,11,...lit,...lit,255,id,...lit,...lit)),
+  Buffer.of(4,2,2,0,0,...lit,1,12,...lit,...lit,0,255,...lit,...lit),
+  Buffer.of(4,1,0,0,...lit,11,...lit,...lit,255,255),
+  Buffer.of(4,1,0,1,1,11,...lit,...lit,255,255,...lit,...lit,...lit),
+  Buffer.of(1,12,...lit,...lit,255,255),
   Buffer.concat([maxLoop.subarray(0,6),Buffer.of(1,...lit),maxLoop.subarray(7)]),
   ...Array.from({length:loopTree.length-1},(_,j) => loopTree.subarray(0,j+1)),
   ...[1,255].map(index => Buffer.concat([loopTree.subarray(0,-1),Buffer.of(index)])),

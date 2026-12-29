@@ -119,7 +119,7 @@ for scope inspection come from the bounded source model. Version 4 has a distinc
 
 ### Experimental direct local slots, transport byte 3 and wire version 4
 
-A separate request parses the system subset from mode 2 plus standalone nullary calls and one optional repeat.
+A separate request parses the system subset from mode 2 plus standalone nullary calls, statement branches and one optional repeat.
 The parser emits a fresh version 4 record with the same scope layout.
 The emitter still rejects every inspection record. The private contract
 for this version starts each execution with 10000 shared visits. Charge
@@ -185,6 +185,41 @@ establishes this property. No external records are executed. The raw
 bootstrap comparison for non-loop sources models that compiler's different
 choice to overwrite eax and allocate slots only for named bindings.
 Ordinary input and historical replay and inspection modes stay gated.
+
+### Statement branches in version 4
+
+The bootstrap compiler's body art accepts empty blocks and resumes
+after either arm. The private subset now accepts this common parser
+guard pattern, here with a checked arithmetic fault in place of abort.
+
+    system art bad()->Int{return add(2147483647,1)}
+    art calc()->Int{if eq(1,1) {}else{bad()} return 42}
+    return calc()
+
+Only signed lt and eq comparisons qualify. Each arm is empty or calls
+one earlier pure nullary art. Both arms are checked. The comparison
+can read parameters and preceding locals. Neither arm introduces names.
+Branch-local declarations, nested statements, early returns and effects
+are rejected. A branch uses one anonymous slot, as for discarded calls.
+The existing expression if remains unavailable in this mode.
+
+Spend one visit on the comparison and evaluate both operands once in
+order. Spend the normal call and body visits only in the selected arm.
+Blocks and the join have no expression charge. Both paths converge on
+one push before the next statement or return. Any fault jumps past this
+continuation to the shared exit. Fixed cases put completion and overflow
+on visit 10000 and force Limit with one extra visit.
+
+Tags 11 and 12 encode lt and eq at the top of an initializer only.
+Two operand trees precede two one-byte arm selectors. Each is 255
+for an empty block or an earlier nullary function index. The empty
+arm emits a nop so the existing positive displacement check still
+applies. Both targets are verified against decoded boundaries and GNU
+assembly. The comparison and jumps take 34 bytes excluding operands.
+Each arm takes at most 21 bytes. Treat the comparison as a binary
+node and reserve three additional static units per branch, so the
+76-byte worst case fits within 23 + 3 × 22. These reservations do
+not spend runtime visits. A ten-guard case fills all 63 static units.
 
 ### One bounded repeat in version 4
 
@@ -445,8 +480,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for 191 executable fixtures, 33 scope records,
-323 parser rejections and 220 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for 213 executable fixtures, 33 scope records,
+344 parser rejections and 264 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -487,7 +522,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 806 files. A separate negative control appends one space
+manifest of these 893 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -496,13 +531,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 191 prefixes
+executables. Stage three's native parser and packager produce 213 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 191 objects. Linked hashes are reported for the installed toolchain.
+all 213 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -543,7 +578,9 @@ rejections and 25 malformed records. Commit
 and 474 rejections. Repeat adds 29 executions and 44 rejections.
 Commit `a3e1460e30f7bfb60dcfac63591abbc4b4677cc0` records those 170
 executions and 518 rejections. Standalone calls add 21 executions and
-25 parser rejections. The x64 seed and fixed-point compiler
+25 parser rejections. Commit `96f4dc1e4e79008c7adffa975fa7d2351bde84bd`
+records those 191 executions and 543 rejections. Statement branches add
+22 executions, 21 parser rejections and 44 malformed records. The x64 seed and fixed-point compiler
 pins are unchanged.
 
 ### What the arithmetic compiler still lacks
@@ -555,23 +592,22 @@ counts standalone calls to previously declared arts, excluding self calls.
 
 | Source | Bytes | Nullary arts | Expressions | Statements | Earlier | if | while | Self calls |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| parse.runelle | 8076 | 32 | 1174 | 303 | 160 | 73 | 11 | 8 |
-| root.runelle | 8181 | 24 | 1367 | 420 | 153 | 46 | 4 | 8 |
+| parse.runelle | 8100 | 34 | 1244 | 331 | 179 | 78 | 11 | 8 |
+| root.runelle | 8105 | 26 | 1443 | 434 | 162 | 55 | 4 | 8 |
 | bootstrap/compiler.runelle | 15986 | 55 | 2167 | 655 | 388 | 149 | 15 | 8 |
 | bootstrap/pack.runelle | 1229 | 8 | 184 | 68 | 16 | 2 | 2 | 0 |
 
-Before this change the parser had 152 such earlier calls. None of the
+None of the
 four files uses bind or repeat. These counts identify relevant syntax,
 not compilable calls. The actual callees use services. The next control
-flow gap is statement if/else with empty or nonempty blocks and a shared
-continuation. All four sources also require a main entry instead of the
+flow gap is a block with multiple statements or nested guards. All four sources also require a main entry instead of the
 scalar top-level return.
 
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
 nonrecursive calls. Bindings remain isolated in the private test modes above. Further requirements are
-bounded recursion, general statement sequencing, statement-level branches, while loops, bitwise AND, logical right shift, and the restricted
+bounded recursion, general statement sequencing, nested branches, while loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
 ELF entry also need a separate bounded program representation and compiler

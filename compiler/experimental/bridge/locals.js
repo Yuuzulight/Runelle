@@ -11,7 +11,8 @@ function reference(source) {
   const {tree:prefix,frames,root,measure,loop,statements} = inspect(source,true);
   const wrapper = assembly([[[],'Int',['const','Int',0,[]]]]).split('F0:')[0];
   const lines = [wrapper.replace('call F0','call F'+frames.length)];
-  function visit({tag,value,args},arity) {
+  let serial = 0;
+  function visit({tag,value,args,yes,no},arity) {
     lines.push('dec r11d','{disp32} js limit');
     if (tag === 0) return lines.push('mov eax,'+value);
     if (tag === 5) return lines.push('{disp32} mov eax,[rbp+'+8*(arity+1-value)+']');
@@ -19,6 +20,16 @@ function reference(source) {
     for (const arg of args) {
       visit(arg,arity);
       lines.push('push rax');
+    }
+    if (tag === 11 || tag === 12) {
+      const id = serial++;
+      lines.push('pop rcx','pop rax','cmp eax,ecx',tag === 11 ? 'setl al' : 'sete al',
+        'movzx eax,al','test eax,eax','{disp32} je alt'+id);
+      if (yes) visit(yes,arity); else lines.push('nop');
+      lines.push('{disp32} jmp join'+id,'alt'+id+':');
+      if (no) visit(no,arity); else lines.push('nop');
+      lines.push('join'+id+':');
+      return;
     }
     if (tag === 10) {
       lines.push('cmp DWORD PTR [rsp+8],10000','{disp32} ja limit','push 0',
