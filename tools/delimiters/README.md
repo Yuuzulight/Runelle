@@ -28,3 +28,26 @@ for syntax and type checks. This helper never resolves imports,
 executes source or edits files. The tokenizer discards whitespace and masks
 string spellings, so the tool uses original positions and avoids rebuilding
 source from tokens.
+
+## Opt-in recovery for editors
+
+Use the separate in-memory API to find more than one error in a buffer.
+The stdin command and `diagnoseDelimiters` still stop after one finding.
+
+```js
+const { recoverDelimiters } = require('./tools/delimiters');
+const source = 'system\nart f(x:Int)->Int { return add(x,mul(2,3}\nreturn f(1]';
+const findings = recoverDelimiters(source);
+```
+
+Here the brace closes the function body. The first finding suggests inserting
+`))` immediately before it. The second highlights the bracket on line 3.
+Use the zero-width `fix_hint.span` for insertion and the diagnostic span
+for highlighting. Review suggestions before applying them.
+
+Recovery matches the nearest enclosing opener and suggests the intervening
+closers in stack order. Insertions longer than the schema's 512-unit limit
+are omitted. With no matching ancestor, recovery treats a mismatch as a
+substitution or skips a stray closer on an empty stack. At EOF it reports
+remaining openers innermost first. Results stop at 16 findings in discovery
+order. A tokenizer fault still returns a single diagnostic without recovery.

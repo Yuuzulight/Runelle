@@ -6,8 +6,15 @@ const { createDiagnostic, fromRunelleFault } = require('../diagnostics');
 
 const pairs = new Map([['(', ')'], ['{', '}'], ['[', ']']]);
 
-// Return at most one finding. A missing closer can make later errors misleading.
 function diagnoseDelimiters(source) {
+  return scan(source, false);
+}
+
+function recoverDelimiters(source) {
+  return scan(source, true);
+}
+
+function scan(source, recover) {
   let tokens;
   try {
     ({ tokens } = tokenizePure(source));
@@ -18,10 +25,12 @@ function diagnoseDelimiters(source) {
   }
 
   const stack = [];
+  const findings = [];
+  const limit = recover ? 16 : 1;
   let offset = 0, currentLine = 1, lineStart = 0;
-  function report(code, start, message) {
+  function report(code, start, message, fix_hint = null) {
     const end = { ...start, column: start.column + 1, offset: start.offset + 1 };
-    return [createDiagnostic({ code, span: { file: '<memory>', start, end }, message })];
+    findings.push(createDiagnostic({ code, span: { file: '<memory>', start, end }, message, fix_hint }));
   }
 
   for (const { word, line, template } of tokens) {
@@ -42,19 +51,41 @@ function diagnoseDelimiters(source) {
     } else if (pairs.has(word)) {
       stack.push({ word, start });
     } else if (word === ')' || word === '}' || word === ']') {
-      const open = stack.pop();
-      if (!open) return report('UnexpectedCloser', start, `Unexpected '${word}' with no opening delimiter.`);
-      const expected = pairs.get(open.word);
-      if (word !== expected) {
-        return report('MismatchedCloser', start,
-          `Expected '${expected}' for '${open.word}' at ${open.start.line}:${open.start.column}, found '${word}'.`);
+      const open = stack.at(-1);
+      if (!open) {
+        report('UnexpectedCloser', start, `Unexpected '${word}' with no opening delimiter.`);
+      } else if (word === pairs.get(open.word)) {
+        stack.pop();
+      } else {
+        const expected = pairs.get(open.word);
+        // An outer closer can synchronize the scan. Keep it intact and
+        // suggest closing the intervening forms together, innermost first.
+        const match = recover ? stack.findLastIndex(item => pairs.get(item.word) === word) : -1;
+        let hint = null;
+        if (match >= 0) {
+          const missing = stack.splice(match + 1).reverse().map(item => pairs.get(item.word)).join('');
+          if (missing.length <= 512) {
+            hint = {
+              summary: `Close nested forms before '${word}'`,
+              replacement: missing,
+              span: { file: '<memory>', start, end: { ...start } },
+            };
+          }
+        }
+        // With no matching ancestor, treat the closer as a substitution.
+        stack.pop();
+        report('MismatchedCloser', start,
+          `Expected '${expected}' for '${open.word}' at ${open.start.line}:${open.start.column}, found '${word}'.`, hint);
       }
+      if (findings.length === limit) return findings;
     }
   }
-  const open = stack.pop();
-  if (!open) return [];
-  return report('UnclosedDelimiter', open.start,
-    `Missing '${pairs.get(open.word)}' for this '${open.word}' before end of input.`);
+  while (stack.length && findings.length < limit) {
+    const open = stack.pop();
+    report('UnclosedDelimiter', open.start,
+      `Missing '${pairs.get(open.word)}' for this '${open.word}' before end of input.`);
+  }
+  return findings;
 }
 
-module.exports = { diagnoseDelimiters };
+module.exports = { diagnoseDelimiters, recoverDelimiters };
