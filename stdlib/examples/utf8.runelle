@@ -1,0 +1,6 @@
+program input Bytes
+import utf8.utf8_init
+import utf8.utf8_step
+import utf8.utf8_finish
+fn feed(s:Int,i:Int)->Int { return utf8_step(s,byte(input(),i)) }
+return utf8_finish(repeat(length(input()),utf8_init(),feed))

@@ -102,3 +102,10 @@ Bounds and ASCII predicates return Bool.
 The boundary fixture rows contain module, function, arguments and expected
 value or fault code. The driver also compares every byte against independent
 character classes and checks out-of-range integers and all examples.
+
+## Additional deterministic libraries
+
+- [Strict UTF-8 validation](UTF8.md): a scalar, byte-at-a-time UTF-8
+  well-formedness validator with no host access.
+- [Library roadmap](ROADMAP.md): current boundaries and prioritized
+  library/runtime dependencies.
