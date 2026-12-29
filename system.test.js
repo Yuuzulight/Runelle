@@ -12,23 +12,26 @@ const fails = (fn,code,line) => assert.throws(fn,e => e.detail?.code === code &&
 
 assert.deepEqual(parse(example('earliest')),parse(read('examples/traits/earliest')));
 assert.equal(run(example('earliest')),42);
-const hero = example('hero');
+const incantation = example('incantation');
+assert.equal(example('hero'),incantation,'The previous CLI path must stay in sync');
 const choose = example('choose');
 const strongest = example('strongest');
-for (const source of [hero,choose,strongest]) assert.equal(run(source),250);
-assert.equal(run(hero.replace('Hero(25, 100, 50)','Hero(7, 100, 50)')),70);
+for (const source of [incantation,choose,strongest]) assert.equal(run(source),250);
+assert.equal(run(incantation.replace('Incantation(25, 100, 50)','Incantation(7, 100, 50)')),70);
+assert.equal(run(incantation.replace('spell.tier','spell.mana')),1000);
+assert.equal(run(incantation.replace('spell.tier','spell.duration')),500);
 assert.equal(run(choose.replace('true,','false,')),120);
-assert.equal(run(choose.replace('.attack','.durability')),60);
+assert.equal(run(choose.replace('.potency','.stability')),60);
 
 // Exercise both grants in one program, with both argument orders. Equal
-// attacks select the second weapon, observable through its durability.
-const grants = strongest.slice(0,strongest.lastIndexOf('return strongest<Weapon>'));
-for (const [ints,weapons,expected] of [
-  ['17, 3','generate Weapon(99, 5), generate Weapon(20, 8)',1705],
-  ['4, 23','generate Weapon(20, 8), generate Weapon(99, 6)',2306],
-  ['-2, -7','generate Weapon(40, 1), generate Weapon(40, 9)',-191],
+// potencies select the second catalyst, observable through its stability.
+const grants = strongest.slice(0,strongest.lastIndexOf('return strongest<Catalyst>'));
+for (const [ints,catalysts,expected] of [
+  ['17, 3','generate Catalyst(99, 5), generate Catalyst(20, 8)',1705],
+  ['4, 23','generate Catalyst(20, 8), generate Catalyst(99, 6)',2306],
+  ['-2, -7','generate Catalyst(40, 1), generate Catalyst(40, 9)',-191],
 ]) {
-  const expr = 'add(mul(strongest<Int>('+ints+'),100),strongest<Weapon>('+weapons+').durability)';
+  const expr = 'add(mul(strongest<Int>('+ints+'),100),strongest<Catalyst>('+catalysts+').stability)';
   assert.equal(run(grants+'return '+expr),expected);
 }
 assert.deepEqual(check(example('greet')),check(read('example')));

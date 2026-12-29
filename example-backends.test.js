@@ -22,7 +22,7 @@ console.log(controls.length,'scalar controls checked through lowering and emissi
 const libraries = ['signed','decimal','scalar','ascii','bounds'].map(n => read('stdlib/'+n+'.runelle'));
 const input = readFileSync('examples/system/decimal.txt');
 const originals = [
-  ['hero',250,'UnsupportedData'],
+  ['incantation',250,'UnsupportedData'],
   ['choose',250,'UnsupportedGenerics'],
   ['strongest',250,'UnsupportedTraits'],
   ['decimal','value=-42 width=3','UnsupportedModules'],
