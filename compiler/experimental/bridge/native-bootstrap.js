@@ -67,9 +67,6 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
       const nativeObject = run(backend,[],tree);
       assert.deepEqual(nativeObject,object);
       assert.deepEqual(nativeObject.subarray(549),root);
-      // On Linux --bridge, link this native compiler output after all
-      // independent assembler, ELF and symbol checks in linux-x64.test.js.
-      row[3] = nativeObject;
     }
     for (const source of rejected)
       assert.equal(run(frontend,[],Buffer.from(source),2).length,0);
@@ -99,37 +96,25 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
 
   assert.equal(process.arch,'x64');
   assert(win || process.platform === 'linux');
+  if (!win) {
+    for (const bytes of [compilerBytes,parserBytes,emitterBytes]) decode(bytes,true);
+    return require('./reproduce-linux').reproduce({
+      'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
+      'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
+      'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
+    },fixtures,rejected,invalid);
+  }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {
-    if (!win) {
-      // Reuse the repository's x64 Darwin runtime on Linux. Adapt the C
-      // symbol spellings and macro terminator for GNU as.
-      const services = ['start','read','write','get','put','abort'];
-      run('cc',['-O2','-c',join(darwin,'runtime.c'),'-o',join(dir,'runtime.o')]);
-      const entry = read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4');
-      run('cc',['-c','-x','assembler-with-cpp','-','-D__exit=_exit',
-        ...services.map(s => '-D_runelle_'+s+'=runelle_'+s),'-o',join(dir,'entry.o')],
-        entry.toString().replace('.endmacro','.endm'));
-    }
     function pack(bytes,name) {
       decode(bytes,name !== 'stage1');
-      const exe = join(dir,name+(win ? '.exe' : ''));
+      const exe = join(dir,name+'.exe');
       const blob = exe+'.bin';
       fs.writeFileSync(blob,bytes,{flag:'wx'});
-      if (win) {
-        const args = ['-NoProfile','-NonInteractive','-File',join(boot,'runtime/package.ps1'),
-          '-Blob',blob,'-Out',exe];
-        if (process.env.RUNELLE_LINK) args.push('-ToolDir',dirname(process.env.RUNELLE_LINK));
-        run('powershell.exe',args);
-      } else {
-        const asm = '.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "'+name+'.bin"\n';
-        const result = spawnSync('cc',['runtime.o','entry.o','-Wl,-z,noexecstack','-x','assembler','-','-o',name],
-          {input:asm,cwd:dir,timeout:15000,maxBuffer:65536});
-        if (result.error) throw result.error;
-        assert.equal(result.status,0,result.stderr.toString());
-        run('objcopy',['-O','binary','-j','.runelle',exe,exe+'.text']);
-        assert.deepEqual(fs.readFileSync(exe+'.text'),bytes);
-      }
+      const args = ['-NoProfile','-NonInteractive','-File',join(boot,'runtime/package.ps1'),
+        '-Blob',blob,'-Out',exe];
+      if (process.env.RUNELLE_LINK) args.push('-ToolDir',dirname(process.env.RUNELLE_LINK));
+      run('powershell.exe',args);
       assert(fs.readFileSync(exe).includes(bytes));
       return exe;
     }

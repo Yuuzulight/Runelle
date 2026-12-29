@@ -141,8 +141,8 @@ the hosted path. Malformed inputs must exit 2 with empty output.
   and GNU assembler macro spelling. Each linked blob must match verbatim.
 
 No new typed operation or service is required. All three use byte read
-(EOF -1), byte write, zero-initialized Int32 cells, and abort. Node still
-seeds and coordinates the processes. These programs emit Linux objects
+(EOF -1), byte write, zero-initialized Int32 cells, and abort. On Windows and Darwin, Node
+seeds and coordinates the processes. Linux uses the replay below. These programs emit Linux objects
 even on Windows and macOS. Those hosts check cross-compilation and reject
 local execution of Linux objects. Only Linux runs the final scalar code.
 The closed arithmetic subset cannot express its own compiler.
@@ -159,3 +159,56 @@ confirms the absence of relocations with readelf, links the unmodified
 Runelle object with the fixed C host and checks the linked symbol bytes
 before execution. It compares signed results and fault sentinels against
 the interpreter and known answers. The test accepts no additional arguments.
+
+## Isolated Linux replay
+
+The same `--bridge` command invokes `reproduce-linux.js`. The harness checks
+the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
+the bootstrap templates and stages a private directory. Two fresh directories
+each receive a copy of the same seed blob, three Runelle sources, entry stub,
+runtime and fixed corpus. Node and the shell independently verify the SHA256
+manifest of these 143 files. A separate negative control appends one space
+to a fixture and requires rejection before any build artifact appears.
+
+One shell process per replay performs all generation using fixed names and
+file redirection. There is no Node process between native stages. Stage one
+compiles the bootstrap source, stage two recompiles it, and all three stages
+compile both component sources. Each raw executable input must match a pinned
+digest before linking and the linked .runelle section must match that input
+before execution. Stage two and three must match as raw bytes and linked
+executables. Stage three's native parser and packager produce 39 prefixes
+and objects. Every rejection requires exit 2 and zero bytes. The harness also
+requires the arithmetic parser to reject its own and the packager's sources.
+
+After each shell exits, Node compares the results with the independent
+oracles. The two runs must agree on all five raw and linked programs and
+all 39 objects. Linked hashes are reported for the installed toolchain.
+They are not portable pins across libc or linker versions. Only the second
+run's validated objects proceed to the existing assembler and native checks.
+
+### Dependency boundary
+
+* Seed and verification use Node built-ins and the checked repository
+  sources. No npm installation, Rust, network or external byte input is used.
+* The replay uses Linux x64, /bin/sh, mkdir, cp, sed, sha256sum, cmp, timeout,
+  cc with the system assembler and linker, objcopy, the C runtime and loader,
+  and private temporary storage. The shell gets only PATH and LC_ALL from the
+  harness. The compiler programs use the five existing bootstrap services.
+* Final verification also needs GNU as and readelf, the system C linker
+  driver and the fixed eight-byte result host. Toolchain and kernel remain
+  trusted. The private directory and time limits do not provide a sandbox.
+
+### What the arithmetic compiler still lacks
+
+Both component files fit the 8192-byte source bound individually. They use
+nullary `art` definitions, names and calls including recursive `expr()`,
+statement sequencing, return, if/else and while. The arithmetic grammar
+currently accepts only one closed expression. The smallest syntax step is
+a resolved nullary function definition and call with explicit frame and
+depth checks. Further requirements are branch and loop lowering, signed
+comparisons, equality, bitwise AND, logical right shift, and the restricted
+compiler-only cell and byte services. Neither file needs generic types,
+parameters or heap allocation. The 63-node tree format and expression-only
+ELF entry also need a separate bounded program representation and compiler
+entry ABI. Keep those privileges out of ordinary scalar programs. A native
+fixed point for the existing bootstrap does not close these gaps.
