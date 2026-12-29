@@ -1,0 +1,53 @@
+module utf8
+
+export fn utf8_init()->Int { return 0 }
+
+fn lead(b:Int)->Int {
+  return if lt(b,128) {
+    if lt(b,0) { -1 } else { 0 }
+  } else {
+    if lt(b,194) { -1 } else {
+      if lt(b,224) { 1 } else {
+        if lt(b,240) {
+          if eq(b,224) { 4 } else {
+            if eq(b,237) { 5 } else { 2 }
+          }
+        } else {
+          if lt(b,245) {
+            if eq(b,240) { 6 } else {
+              if eq(b,244) { 7 } else { 3 }
+            }
+          } else { -1 }
+        }
+      }
+    }
+  }
+}
+export fn utf8_step(s:Int,b:Int)->Int {
+  return if eq(s,0) { lead(b) } else {
+    if lt(s,1) { -1 } else {
+      if lt(b,128) { -1 } else {
+        if lt(191,b) { -1 } else {
+          if lt(s,4) { sub(s,1) } else {
+            if eq(s,4) {
+              if lt(b,160) { -1 } else { 1 }
+            } else {
+              if eq(s,5) {
+                if lt(159,b) { -1 } else { 1 }
+              } else {
+                if eq(s,6) {
+                  if lt(b,144) { -1 } else { 2 }
+                } else {
+                  if eq(s,7) {
+                    if lt(143,b) { -1 } else { 2 }
+                  } else { -1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+export fn utf8_finish(s:Int)->Bool { return eq(s,0) }
