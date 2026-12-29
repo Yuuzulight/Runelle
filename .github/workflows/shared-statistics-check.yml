@@ -1,0 +1,41 @@
+name: Shared statistics CLI qualification
+on:
+  push:
+    branches: [codex/shared-statistics-check]
+    paths: ['.github/workflows/shared-statistics-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: linux
+          - os: windows-latest
+            host: win32
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 957117043e0269130c3d99ae7d4824399bbca0e4
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check exact draft, host and package
+        shell: bash
+        run: |
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD)" = 957117043e0269130c3d99ae7d4824399bbca0e4
+          test "$(git rev-parse HEAD^{tree})" = f650326f0b9cf8deed5c247499e50c7280fea891
+          node -e "if(process.platform !== '${{ matrix.host }}' || process.arch !== 'x64') process.exit(1)"
+          sha256sum --check tools/macos/SHA256SUMS
+          node --permission --allow-fs-read=. cli.js run-modules examples/statistics/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+      - name: Shared invocation, pinned platform commands and refusals
+        run: node --test --test-reporter=tap --test-concurrency=1 compiler/experimental/statistics-cli.test.js compiler/experimental/statistics-linux-cli.test.js compiler/experimental/statistics-shared-cli.test.js
+      - name: Offline package
+        if: runner.os == 'Linux'
+        run: node --test --test-reporter=tap tools/macos/offline-package.test.js
