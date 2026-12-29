@@ -260,7 +260,7 @@ function compileWideMap(source,wire,target){
 
 // ModuleInput1 block reader. Only the reachable closed expression and
 // its exact readNext callback can run. The source chooses no addresses.
-function compileByteBlock(source,wire,target){
+function readerShape(source,wire,target,digits){
   if(target!=='windows-x64')throw Error('Unsupported target');
   const {plan}=require('./form-wide-layout').inputLayout(source,wire);
   const [version,,functions]=JSON.parse(wire),[layout,rows]=JSON.parse(plan);
@@ -268,8 +268,12 @@ function compileByteBlock(source,wire,target){
   const same=(a,b)=>check(JSON.stringify(a)===JSON.stringify(b));
   check(version==='ModuleInput1'&&layout==='InputSlots1');
   const [,,root]=functions.at(-1);
-  check(root[0]==='size'&&root[3][0][0]==='field');
-  const collection=root[2],repeat=root[3][0][3][0];
+  check(root[0]==='size');
+  const receiver=root[3][0];
+  if(digits)check(receiver[0]==='map'&&receiver[3][0][0]==='filter');
+  const projection=digits?receiver[3][0][3][0]:receiver;
+  check(projection[0]==='field');
+  const collection=projection[1],repeat=projection[3][0];
   check(repeat[0]==='repeat');
   const [,batch,id,[count,seed]]=repeat;
   const types=new Map(rows),fields=types.get(batch),[item,cap,base,offsets]=types.get(collection);
@@ -284,12 +288,34 @@ function compileByteBlock(source,wire,target){
   const byte=['byte','Int',null,[input,pos]];
   const push=['push',collection,collection,[field(collection,1,param),construct(item,byte)]];
   same(functions[id],[[batch,'Int'],batch,construct(batch,['add','Int',null,[pos,int(1)]],push)]);
-  same(functions.at(-1),[[],'Int',['size','Int',collection,[field(collection,1,repeat)]]]);
+  same(projection,field(collection,1,repeat));
+  if(!digits)same(functions.at(-1),[[],'Int',['size','Int',collection,[projection]]]);
   check(seed[0]==='construct'&&seed[3][0][0]==='const');
   const start=seed[3][0][2],dynamic=count[0]==='length';
   same(seed,construct(batch,int(start),['empty',collection,null,[]]));
   if(dynamic)same(count,['length','Int',null,[input]]);
   else {same(count,int(count[2]));check(count[2]>=0&&count[2]<=17);}
+  if(digits){
+    check(start===0&&dynamic);
+    const values=root[2],filter=receiver[3][0],digit=filter[2][1],value=receiver[2][1];
+    same(types.get(values),['Int',16,0,offsets]);
+    same(filter,['filter',collection,[collection,digit],[projection]]);
+    same(receiver,['map',values,[collection,value],[filter]]);
+    same(functions.at(-1),[[],'Int',['size','Int',values,[receiver]]]);
+    // Match both linked calls, including the short lower-bound arm.
+    const code=['field','Int',[item,0],[['param',item,0,[]]]];
+    const ascii=functions[digit][2][2],range=functions[ascii][2][2];
+    const arg=i=>['param','Int',i,[]],lt=i=>['lt','Bool',null,[arg(0),arg(i)]];
+    same(functions[digit],[[item,'Int'],'Bool',['call','Bool',ascii,[code]]]);
+    same(functions[ascii],[['Int'],'Bool',['call','Bool',range,[arg(0),int(48),int(58)]]]);
+    same(functions[range],[['Int','Int','Int'],'Bool',
+      ['if','Bool',null,[lt(1),['const','Bool',0,[]],lt(2)]]]);
+    same(functions[value],[[item,'Int'],'Int',['sub','Int',null,[code,int(48)]]]);
+  }
+  return {dynamic,count,start};
+}
+function compileByteBlock(source,wire,target){
+  const {dynamic,count,start}=readerShape(source,wire,target,false);
   // Up to 16 successful pushes charge 136 copies. Any further attempt
   // faults before publication. No Batch alias or position escapes.
   const bytes=[],labels=new Map(),branches=[];
@@ -329,4 +355,48 @@ function compileByteBlock(source,wire,target){
   }
   return {type:'Int',object:coff(bytes)};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock};
+
+// One owned frame and two independent 80-byte outputs. With start=0
+// and n=length, all indices up to and including the first excess push
+// are in range. There is no escape of the raw Samples. Their immutable
+// bytes stay in the input frame until filtering completes.
+function compileDigitMap(source,wire,target){
+  readerShape(source,wire,target,true);
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const mark=k=>labels.set(k,bytes.length);
+  function jump(op,k){emit(op);branches.push([bytes.length,k]);bytes.push(0);}
+  function charge(n){emit('83442408');bytes.push(n);emit('3b4c2408');jump('72','limit');}
+  emit('33c041ba14000000');
+  mark('clear');emit('41ffca4389049043890491');jump('75','clear');
+  emit('833a01');jump('75','invalid');
+  emit('8b42043d00010000');jump('77','invalid');
+  mark('padding');emit('3d00010000');jump('73','valid');
+  emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
+  mark('invalid');emit('b8ffffffffc3');
+  // 10 prefix visits and 13 per iteration. At n>16 the reader
+  // must return Capacity at visit 231 before either callback runs.
+  mark('valid');emit('837a0410');jump('76','read');
+  emit('81f9e7000000');jump('72','limit');
+  emit('b8e700050048c1e020c3');
+  mark('read');emit('6b42040d83c00a894424083b4c2408');jump('73','filter');
+  mark('limit');emit('b80000030003c148c1e020c3');
+  mark('filter');emit('443b5204');jump('73','filtered');
+  charge(12);emit('420fb644120883f830');jump('72','next');
+  charge(2);emit('83f83a');jump('73','next');
+  emit('458b19438944990441ff01');
+  mark('next');emit('41ffc2');jump('eb','filter');
+  // Each surviving code is in [48,57]. The exact subtraction cannot
+  // overflow. No map callback is evaluated before the last filter.
+  mark('filtered');emit('41ba00000000');
+  mark('map');emit('453b11');jump('73','done');
+  charge(4);emit('438b44910483e830438944900441ffc2458910');jump('eb','map');
+  mark('done');emit('44895424108b44240889442414488b442410c3');
+  for(const [p,key] of branches){
+    const d=labels.get(key)-p-1;
+    if(!Number.isInteger(d)||d< -128||d>127)throw Error('Digit map branch');
+    bytes[p]=d&255;
+  }
+  return {type:'Int',object:coff(bytes)};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap};

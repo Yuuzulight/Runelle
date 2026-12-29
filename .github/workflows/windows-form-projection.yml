@@ -1,7 +1,7 @@
-name: Windows x64 private Forms and dynamic Bytes block
+name: Windows x64 private Forms with runtime digit filter and map
 on:
   push:
-    branches: [codex/win64-byte-block]
+    branches: [codex/win64-digit-map]
     paths:
       - 'compiler/experimental/form-win64*'
       - '.github/workflows/windows-form-projection.yml'
@@ -55,5 +55,12 @@ jobs:
             if ("$invoke" -cne "$n") { throw 'Unexpected block size' }
             Write-Host "Block $inspect $invoke"
           }
+          $source = 'compiler/experimental/form-win64-digits.runelle'
+          $inspect = node cli.js check-modules $source stdlib/ascii.runelle stdlib/bounds.runelle
+          if ("$inspect" -cne 'OK') { throw 'Unexpected digit check' }
+          [IO.File]::WriteAllBytes($file, [byte[]]@(0,47,48,57,58,255,51))
+          $invoke = node cli.js run-modules $source --input $file stdlib/ascii.runelle stdlib/bounds.runelle
+          if ("$invoke" -cne '3') { throw 'Unexpected digit count' }
+          Write-Host "Digits $inspect $invoke"
       - name: Check fixed witnesses, MSVC objects, PE links and ABI records
         run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/experimental/form-sixteen.test.js compiler/experimental/form-input.test.js compiler/windows-toolchain.test.js

@@ -723,3 +723,14 @@ test('Linux ModuleInput1 and Windows readNext block shared source corpus',()=>{
     qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
       new Map(),extra,repeatResult,true,input);
 });
+
+test('Linux ModuleInput1 and Windows runtime filter and map shared source corpus',()=>{
+  const {digits}=require('./form-win64-digits');
+  const {moduleInput}=require('./form-ir');
+  const {compileInput}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  const extra=Array.from({length:379},(_,i)=>i+129);
+  for(const {source,input} of digits)
+    qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
+      new Map(),extra,repeatResult,true,input);
+});
