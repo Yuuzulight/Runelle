@@ -1,0 +1,114 @@
+'use strict';
+const {wide}=require('./form-ir');
+const {copyWide}=require('./form-layout');
+const {parse}=require('../../runelle/pure');
+function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
+const width=t=>t==='Int'||t==='Bool'?16:48;
+
+// Count the simultaneous live bytes below each routine's frame pointer.
+// A call keeps all arguments plus the return address and saved RBP live.
+function peaks(functions) {
+  const sizes=[];
+  function peak([op,,k,args]) {
+    if (op==='call') {
+      let live=0,high=0;
+      for (const child of args) {
+        high=Math.max(high,live+peak(child));
+        live+=width(child[1]);
+      }
+      return Math.max(high,live+16+sizes[k]);
+    }
+    if (args.length===2) return Math.max(peak(args[0]),width(args[0][1])+peak(args[1]));
+    return Math.max(0,...args.map(peak));
+  }
+  for (const [,,body] of functions) sizes.push(peak(body));
+  return sizes;
+}
+
+// Count in 16-byte blocks by replaying the checked source evaluation
+// schedule. Include each callee's own frame even for a zero-argument call.
+function validate(source,plan) {
+  check(typeof plan==='string' && plan.length<=65536);
+  const p=parse(source),rows=[],calls=[],highs=[],limits=new Map();
+  check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
+  for (const [name,d] of p.data) {
+    check(d.kind==='collection' && (d.element==='Int'||d.element==='Bool') &&
+      d.capacity>=1 && d.capacity<=8);
+    const offsets=[];
+    for (let i=1;i<=d.capacity;i++) offsets.push(4*i);
+    rows.push([name,[d.element,d.capacity,0,offsets]]);
+  }
+  check(rows.some(([,d])=>d[1]>3));
+  const blocks=t=>p.data.has(t)?3:1;
+  for (const f of [...p.functions.values(),{types:[],body:p.root}]) {
+    const slots=[];
+    let address=1,high=0;
+    for (const t of f.types.slice().reverse()) {
+      slots.unshift([t,address*16,16*blocks(t)]);
+      address+=blocks(t);
+    }
+    calls.push([slots,f.body.type,16*blocks(f.body.type)]);
+    function walk(n,live) {
+      high=Math.max(high,live);
+      for (const child of n.args||[]) {
+        walk(child,live);
+        if (n.kind==='call' || (n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
+      }
+      if (n.kind==='call') {
+        check(limits.has(n.fn));
+        high=Math.max(high,live+1+limits.get(n.fn));
+      }
+    }
+    walk(f.body,0);
+    limits.set(f,high);
+    highs.push(16*high);
+    check(24+16+16*high<=65536);
+  }
+  check(plan===JSON.stringify(['CollectionSlots2',rows,calls,highs]));
+}
+
+function layout(source,wire) {
+  wide.prepare(source,wire);
+  const [,defs,fns]=JSON.parse(wire);
+  const rows=defs.map(([owner,t,n])=>[owner,[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
+  const calls=fns.map(([params,t])=>{
+    let end=16+params.reduce((n,p)=>n+width(p),0);
+    return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
+  });
+  const plan=JSON.stringify(['CollectionSlots2',rows,calls,peaks(fns)]);
+  validate(source,plan);
+  const table=new Map(rows);
+  function encode(owner,...items) {
+    check(table.has(owner));
+    const [type,capacity,start,offsets]=table.get(owner);
+    check(items.length<=capacity);
+    const bytes=new Uint8Array(48),view=new DataView(bytes.buffer);
+    view.setUint32(start,items.length,true);
+    items.forEach((v,i)=>{
+      check(type==='Bool'?typeof v==='boolean':Number.isInteger(v) && (v|0)===v);
+      view.setInt32(offsets[i],Number(v),true);
+    });
+    return bytes;
+  }
+  return Object.freeze({plan,encode});
+}
+
+function decode(source,expected,actual,bytes) {
+  const d=parse(source).data.get(expected);
+  check(expected===actual && d?.kind==='collection' && d.capacity<=8 &&
+    (d.element==='Int'||d.element==='Bool'));
+  const b=Buffer.from(copyWide(bytes)),length=b.readUInt32LE();
+  check(length<=d.capacity);
+  const items=[];
+  for (let i=1;i<12;i++) {
+    const v=b.readInt32LE(4*i);
+    if (i>length) check(v===0);
+    else if (d.element==='Int') items.push(v);
+    else {
+      check(v===0||v===1);
+      items.push(Boolean(v));
+    }
+  }
+  return Object.freeze({type:expected,items:Object.freeze(items)});
+}
+module.exports={layout,validate,decode};

@@ -395,3 +395,21 @@ test('bounded immutable collection slots and shared copy charges',()=>{
       [offsets,{value:11,spent:20}]]),
     [8183,8184,8185,8188,8189,8190,8213,8214,8215],collectionResult);
 });
+
+test('wide immutable collections in three SSE2 registers and mixed-width slots',()=>{
+  const {cases,filled,over,capacityFirst,limit,offsets,alias}=require('./form-wide-cases');
+  const {wide}=require('./form-ir');
+  const {compileWide}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=wide.lower(offsets);
+  assert.throws(()=>compileWide(offsets,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[1][0][2]=9;
+  assert.throws(()=>compileWide(offsets,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileWide(offsets.replace('Int,8','Int,7'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,wide,compileWide,'UnsupportedCollection',null,
+    new Map([[filled,{value:4068,spent:3069}],[over,{fault:'Storage',spent:3074}],
+      [capacityFirst,{fault:'Capacity',spent:3049}],[alias,{value:723,spent:52}],
+      [offsets,{value:7,spent:33}]]),
+    [3048,3049,3050,3068,3069,3070,3073,3074,3075],collectionResult);
+});

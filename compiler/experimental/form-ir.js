@@ -17,7 +17,7 @@ function features(version) {
   const nested=version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const collections=version==='Collection1';
+  const collections=version==='Collection1'||version==='Collection2';
   const selectors=tagged || !collections && version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads,collections};
 }
@@ -49,7 +49,7 @@ function verifyProgram(wire,version) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && scalar(element));
-      check(Number.isInteger(capacity) && capacity>=1 && capacity<=3);
+      check(Number.isInteger(capacity) && capacity>=1 && capacity<=(version==='Collection2'?8:3));
       sequences.set(id,element);
       continue;
     }
@@ -82,6 +82,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
+  if (version==='Collection2') check(layouts.some(row=>row[2]>3));
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
@@ -231,7 +232,7 @@ function lowerProgram(source,version) {
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
     if (collections) {
-      if (def.kind!=='collection' || !scalar(def.element) || def.capacity>3)
+      if (def.kind!=='collection' || !scalar(def.element) || def.capacity>(version==='Collection2'?8:3))
         throw new Fault('UnsupportedCollectionProfile');
       return [name,def.element,def.capacity];
     }
@@ -273,7 +274,7 @@ function lowerProgram(source,version) {
 function prepareProgram(source,wire,version) {
   const functions=verifyProgram(wire,version);
   check(wire===lowerProgram(source,version));
-  const capacities=version==='Collection1'?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
+  const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
   const variants=features(version).elements?new Map(JSON.parse(wire)[1]):null;
   return function run(fuel=10000) {
     check(index(fuel,10001));
@@ -346,5 +347,5 @@ function profile(version) {
 module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
-  taggedMono:profile('TaggedMono1'),collections:profile('Collection1')
+  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2')
 };
