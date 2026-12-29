@@ -35,6 +35,8 @@
 .elseif \slot == 16
 .if \cell == 0
     mov eax,r11d
+.elseif (\cell == 1) && TOKEN
+    mov eax,r10d
 .else
     mov eax,r8d
 .endif
@@ -44,7 +46,7 @@
 .elseif \slot == 24
 .if \cell == 0
     mov r11d,edx
-.elseif \cell == 1
+.elseif (\cell == 1 + TOKEN)
     mov r8d,edx
 .else
     mov r10d,edx

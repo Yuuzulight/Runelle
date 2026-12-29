@@ -35,16 +35,24 @@ function disassemble(run,name,base) {
 }
 
 module.exports = function specialize({raw,pass,specialized},cwd,run,pinned,variant=0) {
-  assert([0,1,2].includes(variant));
-  const file = ['reader.bin','skip.bin','scan.bin'][variant];
+  assert([0,1,2,3].includes(variant));
+  const file = ['reader.bin','skip.bin','scan.bin','token.bin'][variant];
   assert.equal(digest(raw),[
     '743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4',
     '016d26610622e8b44f686331a34c62b127fb6a4bb9fa132b79790c710ad8816c',
-    '4b7de87915683b41d5c775621f63fec51ae10a9aab5f94069b26bcd230877bf6'][variant]);
-  assert.equal(digest(pass),variant ? '35d6a4e414e732ad1a6cd77cb41ed8ddf2f3ac53504533fa6134ae8c6042ed9c' : '30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504');
-  const reference = pinned('reader-reference.S','ffb28f7c7e9406a10b7ba18bd509201123978bcb386c14d2e56321825b43ca23');
+    '4b7de87915683b41d5c775621f63fec51ae10a9aab5f94069b26bcd230877bf6',
+    '056a8d36c1d5fedaeac7e946eb12a3f8c559735facd3f31d51cb9a4a34204aff'][variant]);
+  assert.equal(digest(pass),variant === 3 ? '4eac3ff990376f6768aa26576e1d19aecaffeba4ca46ff0bc0d7b10a16cb6ade' :
+    variant ? '35d6a4e414e732ad1a6cd77cb41ed8ddf2f3ac53504533fa6134ae8c6042ed9c' : '30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504');
+  let reference = pinned('reader-reference.S','22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
+  if (variant === 3) {
+    reference = reference.slice(0,reference.indexOf('    mov r14d,512')) +
+      pinned('token-reference.S','10e4aedb2d76d6c99d7f9bb138de78c43db9e33cfb06d8c199fa3950966d85f3') +
+      reference.slice(reference.indexOf('.if !RAW'));
+  }
   function assemble(flag) {
-    run('as',['--64','--defsym','RAW='+flag,...(variant ? ['--defsym','SKIP='+variant] : []),'-o','ref.o'],reference);
+    run('as',['--64','--defsym','RAW='+flag,'--defsym','TOKEN='+Number(variant === 3),
+      ...(variant === 1 || variant === 2 ? ['--defsym','SKIP='+variant] : []),'-o','ref.o'],reference);
     assert.match(run('readelf',['-r','ref.o']).toString(),/no relocations/);
     run('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     return fs.readFileSync(join(cwd,'ref.bin'));
@@ -56,14 +64,16 @@ module.exports = function specialize({raw,pass,specialized},cwd,run,pinned,varia
   assert.equal(digest(expected),[
     '72d14528c9ffbdde661ea5d6398e63d75ff85db6e3a17258839886ffd60bc3f9',
     '566c0992ebcc660c19cea4be926b2c5593c856a01fc1f5acc5542f8172ad633b',
-    'af54dff990c5aa06919b1223b5651fc9c23b556ef5c1efe3330f0df46ddc0608'][variant]);
+    'af54dff990c5aa06919b1223b5651fc9c23b556ef5c1efe3330f0df46ddc0608',
+    '6dbf40ef9a21f8dc79447c005585731130fbca050c9011e1ed55d7a62e6cfe50'][variant]);
   assert.deepEqual(specialized,expected);
   fs.writeFileSync(join(cwd,file),specialized,{flag:'wx',mode:0o400});
   const instructions = disassemble(run,file,raw.length);
   console.log('Verified native-generated reader instructions',instructions.size);
   return {file,expected,verifyLinked(linked) {
     // 206 bytes through register initialization, then 31 adapter bytes.
-    const start = 4096+206+31;
+    // Profile 3 has no marker extension check.
+    const start = 4096+(variant === 3 ? 183 : 206)+31;
     const text = linked.subarray(start,start+expected.length);
     assert.deepEqual(text,expected);
     fs.writeFileSync(join(cwd,'reader.linked'),text);

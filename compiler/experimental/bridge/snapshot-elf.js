@@ -5,7 +5,8 @@
 const assert = require('node:assert/strict');
 const textVA = 0x401000, frameVA = 0x402000;
 function instructions(n,linked,reader) {
-  assert([null,0,1,264,265].includes(n));
+  const token = n === 'token';
+  assert(token ? reader?.length === 2236 : [null,0,1,264,265].includes(n));
   const scan = n === null;
   const code = [], labels = new Map(), edges = [];
   const emit = hex => code.push(...Buffer.from(hex,'hex'));
@@ -37,23 +38,23 @@ function instructions(n,linked,reader) {
   // Check magic, version/profile, terminal with reserved byte, then
   // unsigned N including both upper reserved bytes.
   emit('813f524e5342'); branch('0f85','invalid');
-  emit(scan ? '66817f040101' : '66817f040102'); branch('0f85','invalid');
+  emit(token ? '66817f040103' : scan ? '66817f040101' : '66817f040102'); branch('0f85','invalid');
   emit('0fb7470685c0'); branch('74','length');
   emit('83f803'); branch('0f85','invalid');
   mark('length'); emit('8b7708');
-  emit(scan ? '81fe02200000' : '81fe09010000'); branch('0f87','invalid');
+  emit(token ? '81fe02000100' : scan ? '81fe02200000' : '81fe09010000'); branch('0f87','invalid');
   if (scan) {
     emit('81fe01200000'); branch('76','zero');
     emit('0fb6470cffc883f802'); branch('0f87','invalid');
   }
   mark('zero'); emit('89f1');
   mark('pad'); emit('807c0f0c00'); branch('0f85','invalid');
-  emit(scan ? 'ffc181f904200000' : 'ffc181f914010000'); branch('72','pad');
+  emit(token ? 'ffc181f904000100' : scan ? 'ffc181f904200000' : 'ffc181f914010000'); branch('72','pad');
   emit('31c94531c04531c94531d24531db');
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
   if (reader) {
-    assert(scan && [600,797].includes(reader.length));
+    assert(token || (scan && [600,797].includes(reader.length)));
     // Save rbp, r13, r14. RBP points at the generated call's return
     // address for nonlocal fault return. No pointer comes from a fixture.
     emit('55415541564531ed488d6c24f8');
@@ -85,7 +86,7 @@ function instructions(n,linked,reader) {
   emit('31c0'); branch('eb','result');
   mark('reject'); emit('b802000000'); branch('eb','result');
   mark('error'); emit('b803000000');
-  mark('result'); emit('49c1e3204c09d84489d248c1e2104c09ca48c1e2104809ca48c1e2104c09c2c3');
+  mark('result'); emit(token ? '41c1e3104409d84529c141c1e1084409c849c1e0204c09c089ca48c1e2204c09d2c3' : '49c1e3204c09d84489d248c1e2104c09ca48c1e2104809ca48c1e2104c09c2c3');
   mark('invalid'); emit('0f0b');
   const bytes = Buffer.from(code);
   for (const [site,width,name] of edges) {
@@ -98,7 +99,7 @@ function instructions(n,linked,reader) {
 
 const align = value => Math.ceil(value/8)*8;
 module.exports = function image(n,frame,linked,reader) {
-  assert.equal(frame.length,n === null ? 8208 : 288);
+  assert.equal(frame.length,n === 'token' ? 65552 : n === null ? 8208 : 288);
   const {bytes,entry,relocation} = instructions(n,linked,reader);
   const text = linked ? 4096 : 64;
   const data = linked ? 8192 : text+bytes.length;

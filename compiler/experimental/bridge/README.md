@@ -838,7 +838,45 @@ rejects above 65537. It cannot use this 8192-byte scalar profile unchanged.
 The rest of bootstrap scan needs token cell 1, alpha, digit and suffix,
 including checked base-32 accumulation and special token handling.
 Scalar scan instead needs cells 11 and 12 for its six-letter key and
-length. Neither full scanner is covered.
+length. The separate single-token qualification below covers bootstrap scan().
+
+### One native bootstrap token
+
+At base `7fe996c523f2ff9c13d38cd66d5ec3c23d2342dd` the bootstrap compiler
+defines the entire closure on lines 1–55. Both native stages compile
+those lines with a fixed main calling bump() then scan() once. Bytes
+11–2144 must also match the full compiler. The preflight stages a third
+pinned Runelle pass from lower-reader.runelle and token-sites.inc. It
+uses cells 64–2258 for the 2195-byte input and 2304–4539 for output.
+The native pass checks 18 fixed services and 58 traps, preserves guarded
+calls, loop targets and arithmetic, and emits 2236 bytes. Each fresh build
+rejects 79 malformed inputs without output. Whole-file pins and independent
+assembly of both forms cover copied regions. The GNU reference uses
+token-reference.S with common service and tail macros. Only the native
+pass result enters the verified test wrapper.
+
+Private RNSB v1 profile 3 has 65552 bytes. It retains the first eight
+header bytes with profile 3 and uses a little-endian unsigned 32-bit
+length at offset 8. The host copies and verifies at most 65538 payload
+bytes, then zero padding through the end. There is no marker. The fixed
+read-only ELF section owns the snapshot. Profiles 1 and 2 remain separate.
+The 65538th read is observable. A successful read stores lookahead and
+increments cell 2 even on EOF, then rejects a count above 65537. A terminal
+error exits 3 before either store. R11D, R10D and R8D represent cells
+0, 1 and 2. R13D and R9D retain the cursor and attempt count. The SysV
+result encodes status, attempts minus count, signed 16-bit lookahead and
+32-bit count in RAX, then signed 32-bit token and unsigned cursor in RDX.
+The attempt difference is zero or one. Both calls reset all five registers.
+
+The 120 prefix and boundary snapshots cover base-32 accumulation,
+six-letter checks, generate, Int, uppercase names, digits left in
+lookahead, punctuation, EOF, non-ASCII, error and limit ordering. An
+independent oracle recomputes keys by positional weights. The tests
+compare end states at each selected prefix, including partially formed
+tokens on faults. The 19 malformed frame controls never run. Repeated
+scan calls on a shared cursor, numeric literal consumption and downstream
+parsing remain outside this single-token test. The scalar compiler's
+different name scanner and self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -896,7 +934,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The two lowering sources are pinned separately.
+manifest of these 1018 files. The three lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -911,7 +949,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seven raw and linked programs and
+oracles. The two runs must agree on all eight raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

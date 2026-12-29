@@ -23,8 +23,12 @@ function pair({status,look,count,cursor,attempts,mode}) {
   return bytes;
 }
 
+function matches(actual,expected) {
+  return actual.equals(expected);
+}
+
 function exact(actual,expected) {
-  assert(actual.equals(expected),'unexpected snapshot probe image');
+  assert(matches(actual,expected),'unexpected snapshot probe image');
 }
 
 // Every byte, including headers, access instructions, displacement fields,
@@ -34,7 +38,7 @@ function mutations(expected) {
   const bad = Buffer.from(expected);
   for (let i=0; i<bad.length; i++) {
     bad[i] ^= 1;
-    assert.throws(()=>exact(bad,expected),assert.AssertionError);
+    assert.equal(matches(bad,expected),false);
     bad[i] ^= 1;
   }
   assert.throws(()=>exact(bad.subarray(1),expected),assert.AssertionError);
@@ -65,8 +69,9 @@ module.exports = function prepare(fixtures,spaces) {
   return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
-    const source = pinned('snapshot-probe.S','8d49ae67a2f29493b4c0e126fda5429afe39c8276e53e4104577f08be03d14a7');
+    const source = pinned('snapshot-probe.S','7a3385ec8b876759e6c44abdf1d3876a5ed654b520b19b0fb1cd3f32d15398af');
     const script = pinned('snapshot-probe.ld','b1f1bd0c518835da5cd211d953d04b8eed3c0e8c85446edc091871f1a1637825');
+    const tokenRows = require('./token-snapshot')();
     const cwd = fs.mkdtempSync('/tmp/runelle-snapshot-');
     function run(file,args,input) {
       return execFileSync(file,args,{cwd,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
@@ -101,11 +106,13 @@ module.exports = function prepare(fixtures,spaces) {
       const generated = rows.filter(row=>row.n === null).map(row=>({...row,body:lowered.expected}));
       assert.equal(generated.length,43);
       const whitespace = scanners.flatMap(probe=>prefixes.map(row=>({...row,body:probe.expected,probe})));
-      const suite = [...rows,...generated,...whitespace];
+      const token = specialize(reader.token,cwd,run,pinned,3);
+      const tokens = tokenRows.map(row=>({...row,body:token.expected,probe:token}));
+      const suite = [...rows,...generated,...whitespace,...tokens];
       const tested = new Set();
       let negatives = 0;
       for (const [i,{frame,n,body,probe=lowered}] of suite.entries()) {
-        const asm = (body ? adapted.replace('reader.bin',probe.file) : source).replaceAll('PROFILE',n === null ? '1' : '2').replaceAll('DEMAND',String(n ?? 0));
+        const asm = (body ? adapted.replace('reader.bin',probe.file) : source).replaceAll('PROFILE',n === 'token' ? '3' : n === null ? '1' : '2').replaceAll('DEMAND',String(Number.isInteger(n) ? n : 0));
         const object = image(n,frame,false,body);
         const linked = image(n,frame,true,body);
         const layout = body ? probe.file : n;
@@ -123,14 +130,14 @@ module.exports = function prepare(fixtures,spaces) {
         if (body) probe.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,8);
+      assert.equal(tested.size,9);
       for (const [i,{frame,n,result,body}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
         exact(fs.readFileSync(path),image(n,frame,true,body));
         const out = run(path,[]);
         assert.deepEqual(out,Buffer.concat([result,result]));
       }
-      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }

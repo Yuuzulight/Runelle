@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and two pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and three pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -112,6 +112,24 @@ for stage in stage2 stage3; do
     timeout 5 ./spaces < "scan.$stage" > "scan.out.$stage"
     check 566c0992ebcc660c19cea4be926b2c5593c856a01fc1f5acc5542f8172ad633b "skip.out.$stage"
     check af54dff990c5aa06919b1223b5651fc9c23b556ef5c1efe3330f0df46ddc0608 "scan.out.$stage"
+done
+
+# Exact bootstrap scanner through scan(), with a single invocation.
+sed -n '1,55p' ../input/compiler.runelle > token.runelle
+printf '%s\n' 'art main()->Int{ bump() scan() return 0 }' >> token.runelle
+check 2e613c683a89805125cfaeec72bec691e9396934c14b92a96184ce1c0ecdac1b token.runelle
+check 4f77cde79f42e02a190ce78c67d28bd4dd14589eaa5a7239a3e77d8b44b5fb34 ../tokens.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../tokens.runelle > "tokens.$stage"
+    timeout 5 "./$stage" < token.runelle > "token.$stage"
+    check 056a8d36c1d5fedaeac7e946eb12a3f8c559735facd3f31d51cb9a4a34204aff "token.$stage"
+done
+cmp tokens.stage2 tokens.stage3
+cp tokens.stage3 tokens.bin
+package tokens 4eac3ff990376f6768aa26576e1d19aecaffeba4ca46ff0bc0d7b10a16cb6ade
+for stage in stage2 stage3; do
+    timeout 5 ./tokens < "token.$stage" > "token.out.$stage"
+    check 6dbf40ef9a21f8dc79447c005585731130fbca050c9011e1ed55d7a62e6cfe50 "token.out.$stage"
 done
 
 for source in ../input/good-*; do

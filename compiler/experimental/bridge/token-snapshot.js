@@ -1,0 +1,143 @@
+'use strict';
+
+// Private, fixed bootstrap scan corpus. Profile 3 has a full u32 extent,
+// no mode marker and at most one byte beyond the last permitted read.
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const {isArrayBuffer} = require('node:util').types;
+const size = 65552, max = 65538;
+
+function owned(b) {
+  assert(Buffer.isBuffer(b) && Object.getPrototypeOf(b) === Buffer.prototype);
+  for (const k of ['length','buffer','byteOffset','byteLength']) assert(!Object.hasOwn(b,k));
+  assert(isArrayBuffer(b.buffer) && !b.buffer.resizable && !b.buffer.detached);
+}
+function frameOf(input,fail) {
+  owned(input);
+  assert(input.length <= max && typeof fail === 'boolean');
+  const frame = Buffer.alloc(size);
+  frame.write('RNSB','ascii');
+  frame.set([1,3,fail ? 3 : 0,0],4);
+  frame.writeUInt32LE(input.length,8);
+  frame.set(input,12);
+  return frame;
+}
+function validate(input,fail,wire) {
+  owned(input);
+  owned(wire);
+  assert(typeof fail === 'boolean' && wire.buffer !== input.buffer);
+  assert(wire.byteOffset === 0 && wire.length === size && wire.buffer.byteLength === size);
+  const copy = Buffer.alloc(size);
+  copy.set(wire);
+  assert.deepEqual([...copy.subarray(0,8)],[82,78,83,66,1,3,fail ? 3 : 0,0]);
+  const length = copy.readUInt32LE(8);
+  assert(length <= max && length === input.length);
+  assert(copy.subarray(12,12+length).equals(input));
+  for (let i=12+length;i<size;i++) assert.equal(copy[i],0);
+  return copy;
+}
+
+// Independent prefix oracle. Derive the key from the collected letters,
+// including partial keys visible when the next read fails. The source
+// computes the same value incrementally with checked multiply/add.
+function oracle(input,fail) {
+  let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
+  const reject = () => { throw 2; };
+  function read() {
+    attempts++;
+    if (cursor === input.length && fail) throw 3;
+    look = cursor === input.length ? -1 : input[cursor++];
+    if (++count > 65537) reject();
+  }
+  const lower = () => look >= 97 && look <= 122;
+  function suffix(word) {
+    while (lower()) {
+      if (word === 'genera') {
+        for (const c of 'te') {
+          if (look !== c.charCodeAt(0)) reject();
+          read();
+        }
+        if (lower()) reject();
+        key = -2;
+        return;
+      }
+      if (word.length === 6) reject();
+      word += String.fromCharCode(look);
+      key = [...word].reduce((sum,c,i)=>sum+(c.charCodeAt(0)-96)*32**(word.length-i-1),0);
+      read();
+    }
+    key += 256;
+  }
+  try {
+    do { read(); } while ([9,10,13,32].includes(look));
+    if (lower()) suffix('');
+    else if (look >= 48 && look <= 57) key = 0;
+    else if (look >= 65 && look <= 90) {
+      key = look-64;
+      const first = String.fromCharCode(look+32);
+      read();
+      suffix(first);
+      if (key === 9940) key = 255;
+      else if (key < 257) reject();
+      else key = -key;
+    } else if (look === -1) key = -1;
+    else {
+      if (look < 33 || look > 126) reject();
+      key = look;
+      read();
+    }
+  } catch (e) {
+    if (e !== 2 && e !== 3) throw e;
+    status = e;
+  }
+  assert(attempts <= max && attempts-count === Number(status === 3));
+  const result = Buffer.alloc(16);
+  result[0] = status;
+  result[1] = attempts-count;
+  result.writeInt16LE(look,2);
+  result.writeUInt32LE(count,4);
+  result.writeInt32LE(key,8);
+  result.writeUInt32LE(cursor,12);
+  return result;
+}
+
+module.exports = function tokens() {
+  const input = Buffer.of(97), wire = frameOf(input,false);
+  const snapshot = validate(input,false,wire);
+  wire[12] = 98;
+  input[0] = 99;
+  assert.equal(snapshot[12],97);
+  const original = Buffer.of(97);
+  const controls = [()=>frameOf(Buffer.alloc(max+1),false),()=>frameOf(original,1),
+    ()=>validate(snapshot,false,snapshot),()=>validate(original,false,snapshot.subarray(1)),
+    ()=>validate(original,false,Buffer.alloc(size+1).subarray(0,size)),
+    ()=>validate(original,true,snapshot),()=>validate(original,false,new Uint8Array(size))];
+  for (const i of [0,4,5,6,7,8,9,10,11,12,13,size-1]) {
+    const bad = Buffer.alloc(size);
+    bad.set(snapshot);
+    bad[i] ^= 1;
+    controls.push(()=>validate(original,false,bad));
+  }
+  for (const invalid of controls) assert.throws(invalid,assert.AssertionError);
+
+  const rows = [], hash = createHash('sha256');
+  function add(data,fail) {
+    const frame = validate(data,fail,frameOf(data,fail));
+    const result = oracle(data,fail);
+    hash.update(frame).update(result);
+    rows.push({frame,result,n:'token'});
+  }
+  for (const fail of [false,true]) {
+    for (const text of ['generate!','Int ',' \t\r\nabcdeZ']) {
+      for (let i=0;i<=text.length;i++) add(Buffer.from(text.slice(0,i)),fail);
+    }
+    for (const text of ['generax','generatx','generatea','Generate','generA','zzzzzz','zzzzzzz',
+      'Zzzzzz!','Intx','AbC','A','0','9a','!', '~',';foo']) add(Buffer.from(text),fail);
+    for (const b of [0,1,2,3,11,31,127,128,255]) add(Buffer.of(b),fail);
+    for (const n of [65535,65536,65537,65538]) add(Buffer.alloc(n,32),fail);
+    for (const tail of ['a','a!','+','0',' ']) add(Buffer.concat([Buffer.alloc(65536,9),Buffer.from(tail)]),fail);
+  }
+  assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
+  console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
+  return rows;
+};

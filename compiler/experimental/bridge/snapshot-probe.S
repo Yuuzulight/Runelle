@@ -48,7 +48,10 @@ snapshot:
     {disp32} jne .Linvalid
 .Llength:
     mov esi,DWORD PTR [rdi+8]
-.if PROFILE == 1
+.if PROFILE == 3
+    cmp esi,65538
+    {disp32} ja .Linvalid
+.elseif PROFILE == 1
     cmp esi,8194
     {disp32} ja .Linvalid
     cmp esi,8193
@@ -67,7 +70,9 @@ snapshot:
     cmp BYTE PTR [rdi+rcx+12],0
     {disp32} jne .Linvalid
     inc ecx
-.if PROFILE == 1
+.if PROFILE == 3
+    cmp ecx,(65552-12)
+.elseif PROFILE == 1
     cmp ecx,(8208-12)
 .else
     cmp ecx,(288-12)
@@ -78,7 +83,7 @@ snapshot:
     xor r9d,r9d
     xor r10d,r10d
     xor r11d,r11d
-.if PROFILE == 1
+.if PROFILE == 1 || PROFILE == 3
 # bump consumes first, including the excess byte. Only byte one may
 # reset the source count. EOF and failure do not advance the cursor.
 .Lbump:
@@ -142,6 +147,18 @@ snapshot:
 .Lerror:
     mov eax,3
 .Lresult:
+.if PROFILE == 3
+    shl r11d,16
+    or eax,r11d
+    sub r9d,r8d
+    shl r9d,8
+    or eax,r9d
+    shl r8,32
+    or rax,r8
+    mov edx,ecx
+    shl rdx,32
+    or rdx,r10
+.else
     shl r11,32
     or rax,r11
     mov edx,r10d
@@ -151,6 +168,7 @@ snapshot:
     or rdx,rcx
     shl rdx,16
     or rdx,r8
+.endif
     ret
 .Linvalid:
     ud2
