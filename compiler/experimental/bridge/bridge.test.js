@@ -74,9 +74,14 @@ function encode(source) {
   assert(functions.size <= 16);
   for (const [name,fn] of functions) {
     assert(/^[a-z]{1,6}$/.test(name));
-    assert(!fn.types.length && !fn.requires.length && !fn.ensures.length);
+    assert([0,2].includes(fn.types.length) && fn.types.every(t => t === 'Int'));
+    assert(!fn.requires.length && !fn.ensures.length);
   }
-  const bytes = functions.size ? [2,functions.size] : [1];
+  const {tokens} = require('../../../runelle/strings').tokenizePure(source);
+  for (const [i,t] of tokens.entries())
+    if (t.word === ':') assert(/^[a-z]{1,6}$/.test(tokens[i-1].word));
+  const arities = ir.slice(0,-1).map(([params]) => params.length);
+  const bytes = arities.includes(2) ? [3,functions.size,...arities] : functions.size ? [2,functions.size] : [1];
   let nodes = 0;
   function walk([op,type,n,args],depth) {
     assert(type === 'Int' && depth <= 16 && ++nodes <= 63);
@@ -85,8 +90,11 @@ function encode(source) {
       value.writeInt32LE(n);
       bytes.push(0,...value);
     } else if (op === 'call') {
-      assert.equal(args.length,0);
+      assert.equal(args.length,arities[n]);
       bytes.push(4,n);
+      for (const arg of args) walk(arg,depth+1);
+    } else if (op === 'param') {
+      bytes.push(5,n);
     } else {
       assert(['add','sub','mul'].includes(op));
       bytes.push({add:1,sub:2,mul:3}[op]);
@@ -94,7 +102,7 @@ function encode(source) {
     }
   }
   for (const [,,body] of ir) walk(body,1);
-  assert(bytes.length <= (functions.size ? 225 : 192));
+  assert(bytes.length <= (bytes[0] === 3 ? 264 : functions.size ? 225 : 192));
   return Buffer.from(bytes);
 }
 for (const s of ['return true','return div(1,1)','fn f(x:Int)->Int{return x} return f(1)'])
@@ -103,10 +111,18 @@ for (const s of ['return true','return div(1,1)','fn f(x:Int)->Int{return x} ret
 // Independent prefix reader and instruction decoder. Consume both streams
 // exactly, including unreachable right operands. Only record abstract events.
 function validate(input,body) {
-  const count = input[0] === 2 ? input[1] : 0;
-  assert(input[0] === 1 || (input[0] === 2 && count >= 1 && count <= 16));
-  assert(input.length <= (count ? 225 : 192) && body.length <= (count ? 1488 : 1136));
+  const version = input[0], count = version === 1 ? 0 : input[1];
+  assert(version === 1 || ([2,3].includes(version) && count >= 1 && count <= 16));
+  assert(input.length <= [0,192,225,264][version] && body.length <= (count ? 1488 : 1136));
   let i = count ? 2 : 1, pc = 0, nodes = 0;
+  const arities = Array(count+1).fill(0);
+  if (version === 3) {
+    for (let j=0; j<count; j++) {
+      arities[j] = input[i++];
+      assert([0,2].includes(arities[j]));
+    }
+    assert(arities.includes(2));
+  }
   const starts = [], frames = [];
   let events;
   function take(hex) {
@@ -134,9 +150,20 @@ function validate(input,body) {
     } else if (tag === 4) {
       const id = input[i++];
       assert(id < frames.length);
+      for (let j=0; j<arities[id]; j++) {
+        expr(depth+1);
+        take('50');
+      }
       branch('e8',69+starts[id]);
-      take('4881c400000000');
-      events.push({call:id});
+      take(arities[id] ? '4881c410000000' : '4881c400000000');
+      events.push({call:id,arity:arities[id]});
+    } else if (tag === 5) {
+      const slot = input[i++];
+      assert(slot < arities[frames.length]);
+      take('8b85');
+      assert.equal(body.readInt32LE(pc),8*(1+arities[frames.length]-slot));
+      pc += 4;
+      events.push({slot});
     } else {
       assert(tag === 1 || tag === 2 || tag === 3);
       expr(depth+1); take('50');
@@ -160,7 +187,7 @@ function validate(input,body) {
 }
 
 function model({frames},fuel) {
-  function visit(id) {
+  function visit(id,args) {
     const stack = [];
     for (const event of frames[id]) {
       if (event === 'fuel') {
@@ -168,7 +195,13 @@ function model({frames},fuel) {
       } else if (typeof event === 'number') {
         stack.push(BigInt(event));
       } else if (typeof event === 'object') {
-        const result = visit(event.call);
+        if (Object.hasOwn(event,'slot')) {
+          assert(event.slot < args.length);
+          stack.push(args[event.slot]);
+          continue;
+        }
+        assert(stack.length >= event.arity);
+        const result = visit(event.call,stack.splice(stack.length-event.arity));
         if (typeof result === 'string') return result;
         stack.push(result);
       } else {
@@ -181,7 +214,7 @@ function model({frames},fuel) {
     assert.equal(stack.length,1);
     return stack[0];
   }
-  const result = visit(frames.length-1);
+  const result = visit(frames.length-1,[]);
   return typeof result === 'string' ? result : Number(result);
 }
 function oracle(source) {
@@ -256,9 +289,40 @@ const calls = [
   [program(fan,'add(m(),err())'),'Limit'],
   [full,24],
 ];
-const cases = [...arithmetic,...calls];
+const diff = 'fn diff(x:Int,y:Int)->Int{return sub(x,y)} ';
+const firstArg = 'fn first(x:Int,y:Int)->Int{return x} ';
+const two = program(diff,'diff(9,4)');
+const almost = [...'lihgca'].map(c => c+'()').reduce((x,y) => 'add('+x+','+y+')');
+const atBudget = program(fan+firstArg,'first('+almost+',0)');
+const pastBudget = program(fan+firstArg,'first('+almost+',a())');
+const maxWire = program('fn pair(a:Int,b:Int)->Int{return 0} '+defs(15),
+  ('add('+tree(4)+','+tree(3)+')').replaceAll('add','pair'));
+const params = [
+  [two,5],[program(diff,'diff(4,9)'),-5],
+  [program(diff,'diff(diff(9,3),diff(7,2))'),1],
+  [program(diff,'diff(-2147483648,1)'),'Overflow'],
+  [program(firstArg,'first(-2147483648,2147483647)'),-2147483648],
+  [program(firstArg,'first(42,add(2147483647,1))'),'Overflow'],
+  [program(diff+'fn swap(x:Int,y:Int)->Int{return diff(y,x)} ','swap(2,9)'),7],
+  [program(fn('x','40')+'fn plus(x:Int,xx:Int)->Int{return add(x(),sub(xx,x))} ','plus(1,3)'),42],
+  ['system art scale ( a : Int , b : Int ) -> Int { return mul(a,b) } return scale(6,7)',42],
+  [program(fan+firstArg,'first(err(),m())'),'Overflow'],
+  [program(fan+firstArg,'first(m(),err())'),'Limit'],
+  [atBudget,0],[pastBudget,'Limit'],[maxWire,0],
+];
+const cases = [...arithmetic,...calls,...params];
 assert.equal(arithmetic.length,39);
 const rejected = [
+  program(diff,'diff()'),program(diff,'diff(1)'),program(diff,'diff(1,2,3)'),
+  program(diff,'diff(1,)'),program(diff,'diff(1,true)'),program(diff,'diff(1,x)'),
+  program(diff,'x'),program(diff+fn('other','y'),'other()'),
+  program(diff+'fn next(a:Int,b:Int)->Int{return x} ','next(1,2)'),
+  program(diff+diff,'diff(1,2)'),program(diff+fn('diff','1'),'1'),
+  ...['x:Int,x:Int','x:Int,y:Bool','x:Int,y:Int,z:Int','x:Int,','x,y:Int',
+      'add:Int,y:Int','true:Int,y:Int','toolong:Int,y:Int','X:Int,y:Int',
+      'x1:Int,y:Int','x:Int y:Int'].map(args => program('fn f('+args+')->Int{return 1} ','1')),
+  ...['missing','f(x,y)','diff(x,y)','read()','x()','x(1,2)'].map(body =>
+    program('fn f(x:Int,y:Int)->Int{return '+body+'} '+diff,'1')),
   program(once,'missing()'),program(once+once,'base()'),
   program(fn('f','f()'),'f()'),program(fn('f','g()')+fn('g','f()'),'f()'),
   program(fn('f','g()')+fn('g','1'),'f()'),program(once,'base(1)'),
@@ -322,6 +386,9 @@ for (const [expression,want,shortFuel] of cases) {
     if (expression === program(fan,near)) assert.equal(model(events,10001),0);
     assert.deepEqual(bytes,object.subarray(text+69));
     if (host === stageThreeEmitter) roots.push([source,want,bytes,packed,input]);
+    if (expression === maxWire) assert.equal(input.length,264);
+    if (expression === atBudget) assert.equal(model(events,9999),'Limit');
+    if (expression === pastBudget) assert.equal(model(events,10001),0);
     if (expression === full) assert.equal(input.length,225);
     if (expression === left) assert.equal(model(events,4),'Overflow');
     if (expression === right) assert.equal(model(events,4),'Limit');
@@ -334,7 +401,7 @@ for (const [expression,want,shortFuel] of cases) {
       assert.equal(input.length,192);
       assert.equal(bytes.length,1105);
     }
-    if (expression === left || expression === 'sub(mul(6,8),add(9,-3))' || expression === calls[0][0]) {
+    if (expression === left || expression === 'sub(mul(6,8),add(9,-3))' || expression === calls[0][0] || expression === two) {
       for (let at = 0; at < bytes.length; at++) {
         const bad = Buffer.from(bytes);
         bad[at] ^= 1;
@@ -363,7 +430,15 @@ assert.equal(digest(Buffer.concat(roots.slice(0,arithmetic.length).map(row => ro
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');
 const validCall = encode(calls[0][0]);
+const pair = encode(two);
 const invalid = [
+  Buffer.of(3,0),Buffer.of(3,17),Buffer.of(3,1,1),Buffer.of(3,1,3),
+  Buffer.of(3,1,0,0,0,0,0,0,0,0,0,0,0),
+  Buffer.of(1,5,0),Buffer.of(2,1,5,0,4,0),Buffer.of(3,1,2,5,2,5,0),
+  Buffer.of(3,1,2,5,0,5,1),Buffer.of(3,1,2,5,0,4,0,5,0,5,1),
+  Buffer.of(3,1,2,4,0,5,0,5,1,0,0,0,0,0),
+  Buffer.concat([pair,Buffer.of(0,1,0,0,0)]),
+  ...Array.from({length:pair.length-1},(_,n) => pair.subarray(0,n+1)),
   Buffer.concat([encode(full),Buffer.of(0)]),
   Buffer.of(2,17),Buffer.of(2,1,4,0,4,0),Buffer.of(2,1,4,1,4,0),
   Buffer.of(1,4,0),Buffer.concat([validCall,Buffer.of(0)]),

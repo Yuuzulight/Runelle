@@ -39,7 +39,7 @@ art result()->Int {
   return 0
 }
 art emit()->Int {
-  if lt(get(3),225) {} else { bad() }
+  if lt(get(3),248) {} else { bad() }
   put(add(32,get(3)),get(4))
   return put(3,add(get(3),1))
 }
@@ -93,6 +93,25 @@ art op()->Int {
   if eq(key(),13996) { put(4,3) } else {}
   return get(4)
 }
+art ident()->Int {
+  name()
+  if op() { bad() } else {}
+  if add(eq(key(),4406),eq(key(),177)) { bad() } else {}
+  if add(eq(key(),404),eq(key(),14836)) { bad() } else {}
+  if add(eq(key(),674469),eq(key(),6337125)) { bad() } else {}
+  if add(eq(key(),294),eq(key(),176741)) { bad() } else {}
+  if eq(key(),609752116) { bad() } else {}
+  return key()
+}
+art type()->Int {
+  put(2,73) take() put(2,110) take() put(2,116) take()
+  return skip()
+}
+art formal()->Int {
+  ident()
+  put(2,58) take() skip() type()
+  return key()
+}
 art expr()->Int {
   if lt(get(7),16) {} else { bad() }
   if lt(get(8),63) {} else { bad() }
@@ -102,15 +121,25 @@ art expr()->Int {
   if add(digit(),eq(ch(),45)) {
     number()
   } else {
-    name() put(2,40) take()
-    if op() {
-      emit() expr() put(2,44) take() expr()
+    name()
+    if eq(ch(),40) {
+      bump() skip()
+      if op() {
+        emit() put(17,2)
+      } else {
+        if lt(find(),get(13)) {} else { bad() }
+        put(4,4) emit() put(4,get(14)) emit()
+        put(17,get(add(320,get(14))))
+      }
+      if get(17) { expr() put(2,44) take() expr() } else {}
+      put(2,41) take()
     } else {
-      if lt(find(),get(13)) {} else { bad() }
-      put(4,4) emit() put(4,get(14)) emit()
-      skip()
+      put(4,5) emit()
+      if eq(key(),get(18)) { put(4,0) } else {
+        if eq(key(),get(19)) { put(4,1) } else { bad() }
+      }
+      emit()
     }
-    put(2,41) take()
   }
   skip()
   return put(7,sub(get(7),1))
@@ -124,19 +153,20 @@ art decl()->Int {
     put(2,97) take() put(2,114) take() put(2,116) take()
   }
   if space() { skip() } else { bad() }
-  name()
-  if op() { bad() } else {}
-  if add(eq(key(),4406),eq(key(),177)) { bad() } else {}
-  if add(eq(key(),404),eq(key(),14836)) { bad() } else {}
-  if add(eq(key(),674469),eq(key(),6337125)) { bad() } else {}
-  if add(eq(key(),294),eq(key(),176741)) { bad() } else {}
-  if eq(key(),609752116) { bad() } else {}
+  ident()
   if lt(find(),get(13)) { bad() } else {}
   put(add(300,get(13)),key())
-  put(2,40) take() skip() put(2,41) take() skip()
-  put(2,45) take() put(2,62) take() skip()
-  put(2,73) take() put(2,110) take() put(2,116) take() skip()
+  put(2,40) take() skip()
+  if eq(ch(),41) {} else {
+    put(18,formal()) put(2,44) take() skip() put(19,formal())
+    if eq(get(18),get(19)) { bad() } else {}
+    put(add(320,get(13)),2)
+    put(32,3)
+  }
+  put(2,41) take() skip()
+  put(2,45) take() put(2,62) take() skip() type()
   put(2,123) take() skip() result() expr() put(2,125) take() skip()
+  put(18,0) put(19,0)
   return put(13,add(get(13),1))
 }
 art main()->Int {
@@ -151,6 +181,14 @@ art main()->Int {
   }
   result() expr()
   if eq(ch(),-1) {} else { bad() }
+  if eq(get(32),3) {
+    write(3) write(get(13))
+    while lt(get(9),get(13)) {
+      write(get(add(320,get(9))))
+      put(9,add(get(9),1))
+    }
+    put(9,2)
+  } else {}
   while lt(get(9),get(3)) {
     write(get(add(32,get(9))))
     put(9,add(get(9),1))

@@ -14,7 +14,7 @@ from the checked scalar frontend. The direct JS object writer serves as a byte-f
 ## Private source subset
 
 The parser accepts up to 8192 ASCII bytes containing `program` or `system`,
-up to 16 nullary Int definitions, then `return` and one expression. Tokens use space, tab, CR or LF
+up to 16 Int definitions with zero or two Int parameters, then `return` and one expression. Tokens use space, tab, CR or LF
 as whitespace. The minus sign can touch `return` or be separated from its
 decimal digits. Leading zeroes are valid. Literals accumulate as negative
 Int32 values with a precheck before each multiply and subtract, so the most
@@ -34,8 +34,16 @@ keys correspond to add, sub, mul, div, eq, lt, not, true, false, if, else
 and repeat. Parser cells 10 through 16 hold spelling, key and lookup state.
 Cells 300 through 315 store declarations in order. Only completed bodies
 are visible. Duplicates, unknown names, forward references, recursion,
-parameters, contracts, non-Int types and effectful constructs fail closed.
+wrong arity, contracts, non-Int types and effectful constructs fail closed.
 Unused bodies are checked but consume no execution fuel.
+
+`program fn diff(x:Int,y:Int)->Int{return sub(x,y)} return diff(9,4)`
+returns 5. A bare name resolves to one of two distinct parameters of the
+current body. A call resolves to an earlier function even if a parameter
+has the same name. Cells 18 and 19 hold the local keys and are cleared
+after each body. Cells 320 through 335 hold declaration arities and cell
+17 holds the arity before descending into arguments. Unary declarations
+remain outside the subset, preserving the earlier rejection corpus.
 
 The scanner holds one byte of lookahead. Parser cells 0 through 2 track
 the byte, input count and expected character. Cells 3 through 6 hold the
@@ -65,14 +73,27 @@ is 40 leaves and 23 binary nodes, or 225 bytes including the header.
 Call leaves are shorter than literals. The declaration-free version stays
 byte-identical and cannot refer to any function.
 
+Version 3 adds one arity byte per declaration after the count, each 0 or
+2 with at least one 2. Tag 4 now includes the indicated number of argument
+trees after its index. Tag 5 takes a slot byte less than the current
+arity. The final frame always has arity zero. The same depth and total node
+limits apply. At most 40 five-byte leaves and 23 two-byte binary calls
+fit with 17 trees, so the parser buffers at most 248 bytes including the
+two-byte header and inserts up to 16 arities on output (264 bytes total).
+Cells 28 through 30 in the emitter track version 3, the table cursor and
+whether any pair was seen. Arity cells 2120 through 2136 include the root.
+
 Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
 the output count, pending byte, target and displacement. Cells 6 through 8
 hold depth, node count and the final write cursor. Cells 9 through 24
-save operator tags by depth while both children emit. A zero-initialized cell
+save operator tags or callee indices by depth while both children emit. A zero-initialized cell
 array buffers the object at cell 32 and private code at 581. A frame costs
-six bytes, a literal 14, a call 21, addition and subtraction 21 each, and
+six bytes, a literal 14, a nullary call 21, addition and subtraction 21 each, and
 multiplication 22. Version 1 still fits 1136 bytes. Version 2 reserves
-17 × 6 + 63 × 22 = 1488 bytes. Counts and the final frame offset use
+17 × 6 + 63 × 22 = 1488 bytes. Version 3 uses the same storage.
+A slot load costs 15 bytes and a binary call costs 23 plus its children.
+For N nodes in F frames there are (N − F)/2 binary nodes and (N + F)/2
+leaves. The bound is 22N + 5F ≤ 1471 bytes including frame overhead. Counts and the final frame offset use
 cells 25 through 27. Frame starts occupy cells 2100 through 2116, above
 the buffer ending at cell 2068.
 
@@ -81,7 +102,10 @@ the buffer ending at cell 2068.
 The first frame starts at .text+69. The wrapper calls the last frame using
 a signed rel32 displacement of 48 plus the final frame offset. Each call
 targets the exact start of an earlier frame. The private convention returns
-eax and retains the reference encoder's zero-byte stack adjustment. Calls
+eax. Arguments evaluate strictly left to right even for unused slots.
+Each result is pushed as eight bytes. The callee reads the low signed
+32 bits at rbp+24 for slot zero and rbp+16 for slot one. The caller
+discards 16 bytes after return or zero for a nullary call. Calls
 share r11d, including deeply reused callees. Across all frames each
 node decrements r11d before evaluating children and branches on sign to
 Limit at +48. Each binary operation pushes both results in source order,
@@ -153,8 +177,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for all 52 sources, 66 source
-rejections and 70 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for all 66 sources, 94 source
+rejections and 101 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -195,7 +219,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 194 files. A separate negative control appends one space
+manifest of these 267 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -204,13 +228,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 52 prefixes
+executables. Stage three's native parser and packager produce 66 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 52 objects. Linked hashes are reported for the installed toolchain.
+all 66 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -230,7 +254,11 @@ run's validated objects proceed to the existing assembler and native checks.
 
 Commit `c69a397aa052a51ab2d30155a03188bcbe171169` records the earlier
 39-object, 44-source-rejection and 54-prefix-rejection corpus and the
-original component hashes. Those fixtures still run. The x64 seed
+original component hashes. Commit `6cab3c04a3b55645c517b5d46ed87d3f1b8ebe99`
+extended that baseline to 52 objects and 136 rejections. All still run.
+The two-parameter cases add 14 objects and 59 rejections. They test
+nested argument evaluation, swapped and shadowed names, overflow, the
+10000/10001 visit boundary and both orders of competing faults. The x64 seed
 and fixed-point compiler pins are unchanged. The parser and emitter
 source and executable pins changed together with the new grammar.
 
