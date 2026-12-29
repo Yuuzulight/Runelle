@@ -1,10 +1,7 @@
 name: Windows shared overflow trap diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-shared-trap.py'
-      - '.github/workflows/windows-shared-trap-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
