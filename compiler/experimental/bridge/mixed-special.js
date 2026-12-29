@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'classify') return {
+    end:22323,entry:'409c98',extent:'008f30',sites:[890,462,101],
+    syscalls:[0x8cc2,0x8f09,0x8f2c],
+    hash:'50147769586f3f4c5a936faaabffd57743e028fd250bc3fd2061a2b34ff3df81',
+  };
   if (profile === 'walk') return {
     end:22123,entry:'409b6a',extent:'008dd6',sites:[883,458,100],
     syscalls:[0x8b94,0x8daf,0x8dd2],

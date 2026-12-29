@@ -2919,6 +2919,58 @@ the token cell and tok(), the classification and suffix helpers and
 a separately checked source and declaration layout for that closure.
 The public language and host capabilities remain unchanged.
 
+### Native byte classification after whitespace
+
+Run the focused Linux x64 test from the trusted checkout root with
+`node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
+It rebuilds the pinned stages twice and compares all 79 raw and linked
+programs. It also checks the ordered digest of the 77 earlier linked
+hashes from `9a5b2c2`. The focused run exercises the five-declaration
+whitespace driver and the six-declaration classifier. Use `--bridge`
+for full historical replay, including the scalar executions and reader
+mutation suite.
+
+The private LST6 source frame adds exactly one nullary declaration to
+LST5. The ordered names are bad, ch, bump, space, alpha or digit, and
+main. Each driver takes the original classifier from compiler.runelle
+and calls it after the existing budgeted whitespace loop. The compiler
+includes the original binary arm for token 67268. It evaluates both
+Int operands in order, restores the saved left operand and emits
+`21 d0` for the bitwise intersection of the two 32-bit patterns.
+There is no arithmetic overflow trap for this operation. Signed lt
+still produces a canonical zero or one. No additional effect is needed.
+
+At limit 256 the digit driver occupies 410 ASCII bytes and alpha takes
+411. The eight-byte header and excess-byte check end before offset 432.
+The 100 private cells and 128 stack words end at 1344. Three six-word
+arrays and two four-byte counters end at 1424. The report precedes the
+unchanged 1024-byte image area at 2208 in a 3376-byte private frame.
+Assembly assertions enforce separation. The distinct read-only runtime
+snapshot still holds at most 256 bytes. Its first read is free and each
+whitespace byte costs one tick before the next read. Exhaustion prevents
+a pending terminal error. EOF presents -1 to both classifiers.
+
+Per build the native pass checks 890 sites and refuses 893 corrupt
+lowerings. Four budgets per classifier and six signed mask controls
+give 14 fixed images. Independent GNU assembly and the hosted compiler
+must agree with the complete native output before linking. Each image
+is compiled twice around 24 empty-output rejections. All 1506 single-byte
+record mutations stay outside execution. The ELF verifier pins each
+image family and checks service and branch sites and linked bytes.
+For single-byte inputs the harness additionally calls the verified
+classifier with the original byte so all 256 values, including skipped
+whitespace, reach both predicates. The harness checks both ch calls,
+their saved operands, return addresses, depth, fuel and stack restoration.
+The independent model checks lookahead, count, cursor, remaining fuel
+and both results. Per build the 646 classifier and mask runs cover
+578 successes, 20 terminal errors and 48 fuel traps.
+
+This qualifies the lowercase and digit decisions individually. The
+next dependency is the compiler-owned token cell 1, including tok()
+and the initial put before suffix(). Accumulating names still needs
+checked multiply and subtract, the pinned name bound and the special
+suffix path. Full scan dispatch and compiler self-compilation remain open.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3057,7 +3109,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventy-seven raw and linked programs and
+oracles. The two runs must agree on all seventy-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

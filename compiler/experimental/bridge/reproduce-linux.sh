@@ -648,3 +648,15 @@ cmp walk/special.stage2 walk/special.stage3
 cmp walk/body.stage2 walk/body.stage3
 cp walk/special.stage3 walk/special.bin
 package walk/special 1926ec9142b4ee723672e84754fd103e0b17d62205b3258c99db81773df3ddd6
+
+check fca1bf77a156527e97cc645b19f20a7d71d116a41cbb7fa626fc7a63bf5e11cc ../classify.runelle
+check 1320e1ee2fe759bef42a0a9e36463344738981477058122a1346e11ccda28f50 ../classify-lower.runelle
+mkdir classify
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../classify.runelle > "classify/body.$stage"
+    timeout 5 "./$stage" < ../classify-lower.runelle > "classify/special.$stage"
+done
+cmp classify/special.stage2 classify/special.stage3
+cmp classify/body.stage2 classify/body.stage3
+cp classify/special.stage3 classify/special.bin
+package classify/special f0c620f107243e06526d8a8aa70eaa4dcabfff4778bbd30fad0fcaf94b653148

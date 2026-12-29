@@ -10,20 +10,32 @@
 .endif
 .ifdef WALK
 .set .LhasLoop,1
+.ifdef CLASSIFY
+.set .Ldelta,144
+.else
 .set .Ldelta,80
+.endif
 .else
 .set .Ldelta,0
 .endif
 .ifdef LIVE
 .ifdef WALK
+.ifdef CLASSIFY
+.set cells,432
+.else
 .set cells,368
+.endif
 .else
 .set cells,320
 .endif
 # Finished descriptors are three parallel arrays of 32-bit words.
 .ifdef PREDICATE
 .ifdef WALK
+.ifdef CLASSIFY
+.set .Lslots,6
+.else
 .set .Lslots,5
+.endif
 .set table,cells+4*(100+128)
 .else
 .set .Lslots,3
@@ -100,7 +112,11 @@
 .ifdef GUARD
 .ifdef PREDICATE
 .ifdef WALK
+.ifdef CLASSIFY
+.set endcode,22323
+.else
 .set endcode,22123
+.endif
 .set headpc,savedJoin+4
 .set .LguardDone,headpc+4
 .if (image-report!=784) || (image+1024>headpc) || (locals+64>active) || (completed+2>size) || (size%16!=0)
@@ -132,7 +148,11 @@
 .set endcode,13228
 .endif
 .ifdef WALK
+.ifdef CLASSIFY
+.set .Lbytes,411
+.else
 .set .Lbytes,349
+.endif
 .else
 .set .Lbytes,256
 .endif
@@ -246,6 +266,18 @@
 .ifdef GUARD
 .ifdef PREDICATE
 .ifdef WALK
+.ifdef CLASSIFY
+    # The band arm adds two emit sites. Adjust the suffix for its
+    # 144 bytes and the additional 56 bytes of expression dispatch.
+    cmp r8d,8772
+    jbe 5f
+    cmp r8d,9816
+    ja 6f
+    sub r8d,144
+    jmp 5f
+6:  sub r8d,200
+5:
+.endif
     # Normalize unchanged regions to predicate positions. Extra lt,
     # tick and while services have separate keys. The linked image
     # verifier checks the exact service schedule before execution.
@@ -911,7 +943,7 @@
     jmp 7f
 6:  cmp DWORD PTR [r15+cells+4],24389253
     jne .Lreject
-    cmp DWORD PTR [r15+.Lfinished],4
+    cmp DWORD PTR [r15+.Lfinished],.Lslots-1
     jne .Lreject
     cmp DWORD PTR [r15+.LguardDone],1
     jne .Lreject
@@ -1725,7 +1757,11 @@ _start:
 .ifdef GUARD
 .ifdef PREDICATE
 .ifdef WALK
+.ifdef CLASSIFY
+    cmp DWORD PTR [r15],0x3654534c
+.else
     cmp DWORD PTR [r15],0x3554534c
+.endif
 .else
     cmp DWORD PTR [r15],0x3454534c
 .endif
@@ -1837,9 +1873,9 @@ _start:
     je .Lreject
 .endif
 .ifdef WALK
-    cmp DWORD PTR [r15+.Lfinished],5
+    cmp DWORD PTR [r15+.Lfinished],.Lslots
     jne .Lreject
-    # Only the five pinned names, in order, with nullary signatures.
+    # Only the pinned names, in order, with nullary signatures.
     .irp pair,0,1,2,3,4
     cmp DWORD PTR [r15+.Lsignatures+4*\pair],0
     jne .Lreject
@@ -1852,7 +1888,18 @@ _start:
     jne .Lreject
     cmp DWORD PTR [r15+table+12],20448613
     jne .Lreject
+.ifdef CLASSIFY
+    cmp DWORD PTR [r15+.Lsignatures+20],0
+    jne .Lreject
+    cmp DWORD PTR [r15+table+16],1458689
+    je .Lclassifier
+    cmp DWORD PTR [r15+table+16],4496948
+    jne .Lreject
+.Lclassifier:
+    cmp DWORD PTR [r15+table+20],427566
+.else
     cmp DWORD PTR [r15+table+16],427566
+.endif
     jne .Lreject
 .endif
     cmp DWORD PTR [r15+.Lentrybytes],4

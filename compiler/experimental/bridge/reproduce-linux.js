@@ -8,7 +8,8 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','traversal'];
+const focused = process.argv[2] === '--bridge-classify';
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','classify/special','classify/direct','traversal'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -107,6 +108,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const guard = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'guard');
   const predicate = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'predicate');
   const walk = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'walk');
+  const classify = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'classify');
   const wide = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'wide');
   assert.deepEqual(wide.pass,math.pass);
   const traversal = require('./argument-check').prepare(inputs['compiler.runelle'],compilerBytes);
@@ -175,6 +177,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'guard.runelle'),guard.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'predicate.runelle'),predicate.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'walk.runelle'),walk.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'classify.runelle'),classify.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'wide.runelle'),wide.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'bind-lower.runelle'),bind.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'value-lower.runelle'),value.lower,{flag:'wx'});
@@ -203,6 +206,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'guard-lower.runelle'),guard.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'predicate-lower.runelle'),predicate.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'walk-lower.runelle'),walk.lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'classify-lower.runelle'),classify.lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -216,7 +220,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const read = name => fs.readFileSync(join(cwd,'out',name));
       assert.deepEqual(read('inputs.sha256'),Buffer.from(manifest));
       const outDir = join(cwd,'out');
-      traversal.replay(outDir);
+      if (!focused) traversal.replay(outDir);
       stackCheck.linked(outDir,special.pass,'lower');
       const bindDir = join(outDir,'bind');
       const valueDir = join(outDir,'value');
@@ -245,6 +249,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const guardDir = join(outDir,'guard');
       const predicateDir = join(outDir,'predicate');
       const walkDir = join(outDir,'walk');
+      const classifyDir = join(outDir,'classify');
       const wideDir = join(outDir,'wide');
       stackCheck.linked(bindDir,bind.pass,'bind');
       stackCheck.linked(valueDir,value.pass,'value');
@@ -273,6 +278,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       stackCheck.linked(guardDir,guard.pass,'guard');
       stackCheck.linked(predicateDir,predicate.pass,'predicate');
       stackCheck.linked(walkDir,walk.pass,'walk');
+      stackCheck.linked(classifyDir,classify.pass,'classify');
       for (const stage of ['stage2','stage3']) {
         assert.deepEqual(read('special.'+stage),special.pass);
         assert.deepEqual(read('bind/special.'+stage),bind.pass);
@@ -302,6 +308,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('guard/special.'+stage),guard.pass);
         assert.deepEqual(read('predicate/special.'+stage),predicate.pass);
         assert.deepEqual(read('walk/special.'+stage),walk.pass);
+        assert.deepEqual(read('classify/special.'+stage),classify.pass);
         assert.deepEqual(read('wide/special.'+stage),wide.pass);
         assert.deepEqual(read('bind/body.'+stage),bind.bytes);
         assert.deepEqual(read('value/body.'+stage),value.bytes);
@@ -330,6 +337,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('guard/body.'+stage),guard.bytes);
         assert.deepEqual(read('predicate/body.'+stage),predicate.bytes);
         assert.deepEqual(read('walk/body.'+stage),walk.bytes);
+        assert.deepEqual(read('classify/body.'+stage),classify.bytes);
         assert.deepEqual(read('wide/body.'+stage),wide.bytes);
         assert.deepEqual(read('mixed.'+stage),mixed.bytes);
       }
@@ -337,6 +345,16 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         cwd:outDir,input:fs.readFileSync(join(__dirname,'mixed-direct.sh')),
         timeout:15000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
+      const binaries = {};
+      for (const name of programs) {
+        binaries[name] = read(name);
+        binaries[name+'.bin'] = read(name+'.bin');
+      }
+      if (focused) {
+        require('./bind-check').verify(walkDir,walk,'walk');
+        require('./bind-check').verify(classifyDir,classify,'classify');
+        return {binaries};
+      }
       require('./mixed-special').verify(outDir,special,mixed);
       require('./bind-check').verify(signatureDir,signature,'signature');
       require('./bind-check').verify(pushesDir,pushes,'pushes');
@@ -352,6 +370,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       require('./bind-check').verify(guardDir,guard,'guard');
       require('./bind-check').verify(predicateDir,predicate,'predicate');
       require('./bind-check').verify(walkDir,walk,'walk');
+      require('./bind-check').verify(classifyDir,classify,'classify');
       require('./bind-check').verify(bindDir,bind);
       require('./bind-check').verify(valueDir,value,true);
       require('./bind-check').verify(paramDir,param,'param');
@@ -368,11 +387,6 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       require('./bind-check').verify(wideDir,wide,'wide');
       const tickImages = tick.replay(outDir);
       const depthImages = depthReplay(outDir);
-      const binaries = {};
-      for (const name of programs) {
-        binaries[name] = read(name);
-        binaries[name+'.bin'] = read(name+'.bin');
-      }
       const objects = fixtures.map(([,,root,expected,prefix],i) => {
         assert.deepEqual(read('good-'+i+'.tree'),prefix);
         const object = read('good-'+i+'.o');
@@ -478,8 +492,17 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const first = once(), second = once();
   assert.deepEqual(first,second);
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
+  // Preserve the ordered linked hashes from the 9a5b2c2 full replay.
+  const prior = programs.filter(k => !k.startsWith('classify/'));
+  assert.equal(prior.length,77);
+  assert.equal(digest(prior.map(k => digest(second.binaries[k])).join('')),
+    '7c7d3eef661ecfe92d694d45607ef8e9a228090f23291d77688b7babd74d15bd');
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
+  if (focused) {
+    console.log('Focused scanner and stage reproduction passed. Full --bridge confirmation pending.');
+    return 'classify verified';
+  }
   console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 reader and 237 whitespace and 79 token and 95 field and 113 decimal and 147 number and 154 limit-prefix and 138 fixup lowering rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
   console.log('Reproduction parent CPU us and peak KiB',process.cpuUsage(),process.resourceUsage().maxRSS);

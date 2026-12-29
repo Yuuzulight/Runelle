@@ -48,7 +48,7 @@ function model(n,data,error) {
     .forEach((v,i)=>output.writeInt32LE(v,4*i));
   return [0,output];
 }
-function reference(dir,n) {
+function reference(dir,n,kind,pair) {
   const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:dir,env,timeout:3000,maxBuffer:131072}).toString();
   const service=k=>['push r14','push r13','.byte 0x41,0xff,0x57,'+k,'pop r13','pop r14'];
   const invoke=label=>['dec r14d','jns 1f','mov ecx,5','call [r15+32]','1: call '+label,'inc r14d'];
@@ -59,25 +59,36 @@ function reference(dir,n) {
   const asm=['.intel_syntax noprefix','.text','mov r13d,'+n,'mov r14d,512','{disp32} jmp main'];
   const get=k=>['mov eax,'+k,'mov ecx,eax',...service(16)];
   const put=(k,body)=>['mov eax,'+k,'push rax',...body,'mov edx,eax','pop rax','mov ecx,eax',...service(24)];
+  const insert=[];
+  const extra=kind ? pair ? 17 : 85 : 0;
+  if (kind) {
+    const [low,high]=kind==='alpha' ? [96,123] : [47,58];
+    const lt=(left,right)=>[...left,'push rax',...right,'mov edx,eax','pop rax','cmp eax,edx','setl al','movzx eax,al'];
+    const literal=x=>['mov eax,'+x];
+    const left=pair ? literal(pair[0]) : lt(literal(low),invoke('look'));
+    const right=pair ? literal(pair[1]) : lt(invoke('look'),literal(high));
+    insert.push('classify:',...left,'push rax',...right,'mov edx,eax','pop rax','and eax,edx','ret');
+  }
   asm.push('bad:','mov eax,2','mov ecx,eax',...service(32),'ret',
     'look:',...get(0),'ret','bump:',...put(0,service(0)),...put(2,add(get(2),['mov eax,1'])),
     'mov eax,65537','push rax',...get(2),'mov edx,eax','pop rax','cmp eax,edx',
     'setl al','movzx eax,al','test eax,eax','{disp32} je ok',...invoke('bad'),
     '{disp32} jmp ok','ok:','mov eax,0','ret',
     'space:',...add(add(test(32),test(9)),add(test(13),test(10))),'ret',
-    'main:',...invoke('bump'),'head:',...invoke('space'),'test eax,eax','{disp32} je done',
+    ...insert,'main:',...invoke('bump'),'head:',...invoke('space'),'test eax,eax','{disp32} je done',
     'dec r13d','jns body','mov ecx,6','call [r15+32]','body:',...invoke('bump'),
-    '{disp32} jmp head','done:',...invoke('look'),'ret');
+    '{disp32} jmp head','done:',...invoke(kind ? 'classify' : 'look'),'ret');
   fs.writeFileSync(join(dir,'ref.S'),asm.join('\n')+'\n');
   run('as','--64','-o','ref.o','ref.S');
   assert.match(run('readelf','-r','ref.o'),/no relocations/);
   run('objcopy','-O','binary','-j','.text','ref.o','ref.bin');
   const full=fs.readFileSync(join(dir,'ref.bin'));
-  assert.equal(full.length,557);
+  assert.equal(full.length,557+extra);
   const report=Buffer.alloc(864);
-  // Names, offsets, five nullary signatures, finished and patched counts.
-  [2340,360,87728,20448613,427566,17,37,57,233,441,0,0,0,0,0,5,4]
-    .forEach((value,i)=>report.writeUInt32LE(value,4*i));
+  // Names, offsets, nullary signatures, finished and patched counts.
+  const fields=kind ? [2340,360,87728,20448613,kind==='alpha'?1458689:4496948,427566,17,37,57,233,441,441+extra,0,0,0,0,0,0,6,4]
+    : [2340,360,87728,20448613,427566,17,37,57,233,441,0,0,0,0,0,5,4];
+  fields.forEach((value,i)=>report.writeUInt32LE(value,4*i));
   report.writeUInt32LE(full.length,88);
   return Buffer.concat([report,full]);
 }
@@ -158,3 +169,4 @@ module.exports=function fixtures(compile,lines) {
     console.log('Native whitespace skip at budget',budgets[i],counts);
   }};
 };
+module.exports.helpers={snapshot,validateSnapshot,model,reference};

@@ -7,7 +7,16 @@
 .global _start
 .Limage:
 .incbin "verified.bin"
-.org 557
+.ifdef CLASSIFY
+.ifdef MASK
+.set .Lextra,17
+.else
+.set .Lextra,85
+.endif
+.else
+.set .Lextra,0
+.endif
+.org 557+.Lextra
 _start:
     sub rsp,64
     mov r15,rsp
@@ -46,22 +55,71 @@ _start:
     jne .Lbad
     cmp r15,r12
     jne .Lbad
+.ifdef CLASSIFY
+.ifdef MASK
+    cmp DWORD PTR [r15+56],9
+.else
+    cmp DWORD PTR [r15+56],11
+.endif
+    jne .Lbad
+    mov [r15+60],eax
+.else
     cmp eax,[r15+40]
     jne .Lbad
+.endif
     cmp r14d,512
     jne .Lbad
     cmp r13d,[r15+52]
     jne .Lbad
+.ifdef CLASSIFY
+    # Report the result after skipping and a separate raw classification.
+    # A single input byte also exercises the four whitespace values
+    # directly, using the same independently verified function at 441.
+    mov DWORD PTR [r15+56],-1
+.ifndef MASK
+    cmp DWORD PTR [rbp],1
+    jne .Lresult
+    mov DWORD PTR [r15+56],12
+    dec r14d
+    js .Lbad
+    push r12 # match the occupied driver return slot
+    call .Limage+441
+.LafterRaw:
+    pop r12
+    inc r14d
+    cmp r14d,512
+    jne .Lbad
+    cmp rsp,r12
+    jne .Lbad
+    cmp r13d,[r15+52]
+    jne .Lbad
+    cmp DWORD PTR [r15+56],14
+    jne .Lbad
+    cmp eax,1
+    ja .Lbad
+    mov [r15+56],eax
+.Lresult:
+.endif
+.else
     cmp DWORD PTR [r15+56],10
     jne .Lbad
+.endif
     cmp DWORD PTR [rsp-104],0x524e5342
     jne .Lbad
     mov eax,1
     mov edi,1
     lea rsi,[r15+40]
+.ifdef CLASSIFY
+    mov edx,24
+.else
     mov edx,16
+.endif
     syscall
+.ifdef CLASSIFY
+    cmp rax,24
+.else
     cmp rax,16
+.endif
     jne .Lbad
     xor edi,edi
     jmp .Lexit
@@ -117,10 +175,10 @@ _start:
     sub rax,r8
     cmp DWORD PTR [r15+56],0
     jne 1f
-    cmp rax,460
+    cmp rax,460+.Lextra
     jne .Lbad
     jmp 2f
-1:  cmp rax,526
+1:  cmp rax,526+.Lextra
     jne .Lbad
     decision 1
     dec DWORD PTR [r15+52]
@@ -226,7 +284,7 @@ _start:
     lea rax,[r8+\pc]
     cmp [rsp+24],rax
     jne .Lbad
-    lea rax,[r8+482]
+    lea rax,[r8+482+.Lextra]
     cmp [rsp+32+\pending],rax
     jne .Lbad
     inc DWORD PTR [r15+56]
@@ -239,6 +297,54 @@ _start:
     observe 6,292,8
     observe 7,348,8
     observe 8,388,16
+.ifdef CLASSIFY
+.ifndef MASK
+    # Each comparison has one saved operand. Check both calls and
+    # the exact outer return site before exposing any lookahead.
+    at 52,56,510
+    mov eax,[r15+56]
+    cmp eax,12
+    jae .Lraw
+    cmp eax,9
+    je .Lfirst
+    cmp eax,10
+    jne .Lbad
+    lea rax,[r8+500]
+    jmp .Lnormal
+.Lfirst:
+    decision 0
+    lea rax,[r8+466]
+.Lnormal:
+    cmp [rsp+24],rax
+    jne .Lbad
+    lea rax,[r8+638]
+    cmp [rsp+40],rax
+    jne .Lbad
+    inc DWORD PTR [r15+56]
+    mov eax,[r15+40]
+    ret
+.Lraw:
+    cmp DWORD PTR [rbp],1
+    jne .Lbad
+    lea rdx,[r8+466]
+    cmp eax,12
+    je .LrawPC
+    cmp eax,13
+    jne .Lbad
+    lea rdx,[r8+500]
+.LrawPC:
+    cmp [rsp+24],rdx
+    jne .Lbad
+    lea rax,[rip+.LafterRaw]
+    cmp [rsp+40],rax
+    jne .Lbad
+    inc DWORD PTR [r15+56]
+    movzx eax,BYTE PTR [rbp+8]
+    ret
+.else
+    jmp .Lbad
+.endif
+.else
     at 52,40,511
     lea rax,[r8+553]
     cmp [rsp+24],rax
@@ -247,6 +353,7 @@ _start:
     mov DWORD PTR [r15+56],10
     mov eax,[r15+40]
     ret
+.endif
 .Ltrap:
     # Only tick can trap on these images. The depth is at most two
     # and the maximum bump count is 257.
@@ -257,7 +364,7 @@ _start:
     lea rax,[rsp+16]
     cmp rax,r12
     jne .Lbad
-    lea rax,[rip+.Limage+507]
+    lea rax,[rip+.Limage+507+.Lextra]
     cmp [rsp],rax
     jne .Lbad
     cmp r14d,512

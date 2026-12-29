@@ -12,11 +12,13 @@ function tools(cwd) {
   return (cmd,...args)=>execFileSync(cmd,args,{cwd,env,timeout:3000,maxBuffer:131072}).toString();
 }
 module.exports=function execute(record,expected,wire,result,validateSnapshot,profile=false) {
-  const walk=profile==='walk';
+  const mask=profile==='mask', classifier=profile==='alpha' || profile==='digit';
+  const walk=profile==='walk' || classifier || mask;
+  const extra=classifier ? 85 : mask ? 17 : 0;
   const guard=profile===true, predicate=profile==='predicate';
   const start=walk ? 864 : predicate ? 832 : 816;
-  const size=walk ? 557 : predicate ? 303 : guard ? 236 : 299;
-  const extent=walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
+  const size=walk ? 557+extra : predicate ? 303 : guard ? 236 : 299;
+  const extent=classifier ? '0x000a01' : mask ? '0x000878' : walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
   const dataSize=guard ? '0x00010c' : '0x000108';
   assert.deepEqual(record,expected);
   // Independently bind the shared linker to the closed images.
@@ -24,9 +26,22 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   assert.equal(record.length,start+size);
   const normalized=Buffer.from(record.subarray(start));
   const budget=normalized.readUInt32LE(2);
-  assert((walk ? [0,1,4,255,256] : predicate || guard ? [0,256] : [0,1,2,3,254,255,256]).includes(budget));
+  assert((mask ? [0] : classifier ? [0,1,255,256] : walk ? [0,1,4,255,256] : predicate || guard ? [0,256] : [0,1,2,3,254,255,256]).includes(budget));
   normalized.writeUInt32LE(0,2);
-  assert.equal(hash(normalized),walk ? 'ecec7756dbb89168a1e71e86cb0ff7ee62147d72b54146222060279c80d5fcf1'
+  if (mask) {
+    assert([
+      'b8e495f95159c9fadf4849ee0fc9cda15363019690f4aaa9eede78945ec08cc7',
+      '153597a19b56fe27b1dff53c97931c6e61f178efc9638cff3fef88ec91a821b1',
+      'f302a88233b8ed0971530ae4f934f0c1c6264fea3a8054f237305771d1e44bca',
+      '967d23bc58ea8cb29b7275a4e3eb9eebe27d0df3d34112ad150fc785e2cd4669',
+      'c61c3d001cfcdb4d31fee1a1b31f06c4ce2cd35549bb3893d5ce8d0f6dcd70ed',
+      '8166fb4eada752429a2135fde8f2eda71d1bfe79e26289067c305dfe66f93b77',
+    ].includes(hash(normalized)));
+  } else if (classifier) {
+    assert.equal(hash(normalized),profile==='alpha'
+      ? '5a1da5d8ba1aaba7b71a5facfb163233d2d2b408fa87c9ec81c0ac2156f625e6'
+      : 'eedba5a878eb227e35042bd2e3ae11632b4679f2d1269b067b8d7aa2336b7f05');
+  } else assert.equal(hash(normalized),walk ? 'ecec7756dbb89168a1e71e86cb0ff7ee62147d72b54146222060279c80d5fcf1'
      : predicate ? 'cb991c60f266bcb2b0ce3d1e48aa02b96389b32023d89aafc299576581b013c4' :
     guard ? '599a814a69874e58247159f14a9c6348b4227a848491182ffa2ffed530735a63' :
     '2ad417f6bc8880b835c01fd8eb7bb2f7eceeeb5e937c3cbe34f0ed45de191135');
@@ -36,27 +51,32 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   const read=name=>fs.readFileSync(join(dir,name));
   try {
     const runtime=fs.readFileSync(join(__dirname,walk ? 'walk-runtime.S' : predicate ? 'predicate-runtime.S' : guard ? 'guard-runtime.S' : 'cursor-runtime.S'));
-    assert.equal(hash(runtime),walk ? '72fedaf2adb53aad40187621972a6b9107af613b81852062735edbbe3cd20935'
+    assert.equal(hash(runtime),walk ? '14ac6f474633c4069ddae3cc097b73d69458f446d51832483df7698db9a4fdbf'
        : predicate ? '3959bd8908375b6005f5de22c9fc5df6487caf897f924cb93d16ca6d2ca5511a' :
       guard ? 'beafa1dec8435a34a5d9a4504c74a0504057799871a801e1f552e0dd7777d40c' :
       '758788e8f69b6a2786ed1438df95e1c6262fcbc6a361446a7aacf4ca8b8ac913');
     fs.writeFileSync(join(dir,'runtime.S'),runtime,{flag:'wx'});
     fs.writeFileSync(join(dir,'verified.bin'),record.subarray(start),{flag:'wx'});
     fs.writeFileSync(join(dir,'snapshot.bin'),wire,{flag:'wx'});
-    run('as','--64','-o','witness.o','runtime.S');
+    const flags=extra ? ['--defsym','CLASSIFY=1'] : [];
+    if (mask) flags.push('--defsym','MASK=1');
+    run('as','--64',...flags,'-o','witness.o','runtime.S');
     run('objcopy','-O','binary','-j','.text','witness.o','object.text');
     run('objcopy','-O','binary','-j','.rodata','witness.o','object.data');
     assert.deepEqual(read('object.data'),wire);
     const text=read('object.text');
     assert.deepEqual(text.subarray(0,size),expected.subarray(start));
-    assert.equal(hash(text.subarray(size)),walk ? 'f42debe7619326741f9649a40dbff882bc101f33f233c8d95559105553056bc0'
+    assert.equal(hash(text.subarray(size)),
+      classifier ? 'eaea7883b37a4ce2e6a49e79c57d3a2c53591b15f8c1f3c904dcd4d08acc15e9' :
+      mask ? 'b02fdf0facdc688cea514649eed434aec6e82d673f469a292da01388a2e6a45b' :
+      walk ? 'f42debe7619326741f9649a40dbff882bc101f33f233c8d95559105553056bc0'
        : predicate ? '756736df38a0d67f8d94c5ed503af5923920e417240c318b59eb447e4195a570' :
       guard ? 'ea4e40acffd73e3e688d166b2abd13c57024d93db34458bba103bc952788603c' :
       '8e680146e560a0ea1db29efe7f3b5953b34f34f10eeea23b86a644bbb96e8e51');
     run('ld','-nostdlib','-z','noexecstack','-Ttext=0x401000','-o','witness','witness.o');
     for (const name of ['witness.o','witness']) assert.match(run('readelf','-r',name),/no relocations/);
     const ph=run('readelf','-lW','witness');
-    assert.match(ph,walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
+    assert.match(ph,classifier ? /Entry point 0x401282/ : mask ? /Entry point 0x40123e/ : walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
     assert.match(ph,/There are 4 program headers/);
     assert.match(ph,/GNU_STACK.* RW /);
     const loads=ph.split('\n').filter(s=>/^  LOAD /.test(s)).map(s=>s.trim().split(/\s+/));
@@ -88,21 +108,32 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
       const dest=parseInt(jump[2],16)-0x401000;
       assert(ops.has(dest));
       if (pc<size) control.push([pc,jump[1],dest]);
-      else if (jump[1]==='call') assert.equal(dest,0);
+      else if (jump[1]==='call') assert.equal(dest,classifier && pc===0x374 ? 441 : 0);
       else assert(dest>=size);
     }
     if (walk) {
-      assert.deepEqual(sys,[0x325,0x8d1]);
+      assert.deepEqual(sys,classifier ? [0x3d7,0x9fd] : mask ? [0x338,0x874] : [0x325,0x8d1]);
+      const shift=pc=>pc+extra;
+      if (classifier) {
+        assert.match(ops.get(0x374),/^call 4011b9 /);
+        for (const pc of [474,514]) {
+          assert.equal(ops.get(pc),'setl al');
+          assert.equal(ops.get(pc+3),'movzx eax,al');
+        }
+      }
+      if (extra) assert.equal(ops.get(shift(438)),'and eax,edx');
       assert.deepEqual(services,[[28,32],[48,16],[67,0],[84,24],[109,16],[135,32],[148,24],
         [173,16],[210,32],[243,32],[283,32],[324,32],[339,32],[379,32],[420,32],[436,32],
-        [451,32],[473,32],[503,32],[517,32],[544,32]]);
-      assert.deepEqual(control,[[12,'jmp',441],[128,'jno',139],[194,'je',227],[203,'jns',214],
+        ...(classifier ? [[457,32],[491,32]] : []),...[451,473,503,517,544].map(pc=>[shift(pc),32])]);
+      assert.deepEqual(control,[[12,'jmp',shift(441)],[128,'jno',139],[194,'je',227],[203,'jns',214],
         [214,'call',17],[222,'jmp',227],[236,'jns',247],[247,'call',37],[276,'jns',287],
         [287,'call',37],[317,'jno',328],[332,'jns',343],[343,'call',37],[372,'jns',383],
-        [383,'call',37],[413,'jno',424],[429,'jno',440],[444,'jns',455],[455,'call',57],
-        [466,'jns',477],[477,'call',233],[487,'je',534],[496,'jns',507],[510,'jns',521],
-        [521,'call',57],[529,'jmp',463],[537,'jns',548],[548,'call',37]]);
-      assert.equal(ops.get(493),'dec r13d');
+        [383,'call',37],[413,'jno',424],[429,'jno',440],
+        ...(classifier ? [[450,'jns',461],[461,'call',37],[484,'jns',495],[495,'call',37]] : []),
+        ...[[444,'jns',455],[455,'call',57],[466,'jns',477],[477,'call',233],[487,'je',534],
+          [496,'jns',507],[510,'jns',521],[521,'call',57],[529,'jmp',463],[537,'jns',548],
+          [548,'call',extra ? 441 : 37]].map(([pc,op,to])=>[shift(pc),op,op==='call' ? to : shift(to)])]);
+      assert.equal(ops.get(shift(493)),'dec r13d');
       assert.equal(ops.get(186),'setl al');
       for (const pc of [266,306,362,402]) assert.equal(ops.get(pc),'sete al');
     } else if (predicate) {

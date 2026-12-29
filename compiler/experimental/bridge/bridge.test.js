@@ -10,7 +10,8 @@ const { run,parseScalar } = require('../../../runelle/pure');
 const { compile } = require('../linux-x64');
 const { decode } = require('./hosted');
 
-assert.deepEqual(process.argv.slice(2),require.main === module ? [] : ['--bridge']);
+const focused = process.argv[2] === '--bridge-classify';
+assert.deepEqual(process.argv.slice(2),require.main === module ? [] : [focused ? '--bridge-classify' : '--bridge']);
 const bootstrap = join(__dirname,'../../../bootstrap');
 const compiler = join(bootstrap,'compiler.runelle');
 const bridge = join(__dirname,'root.runelle');
@@ -1151,7 +1152,8 @@ if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,
     fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree),...malformedLocals],scopeRows,
   });
-  if (hostTarget === 'linux-x64') qualifySnapshot(reader);
+  if (focused) assert.equal(reader,'classify verified');
+  else if (hostTarget === 'linux-x64') qualifySnapshot(reader);
   if (hostTarget === 'linux-x64') console.log('Bridge parent CPU us and peak KiB',process.cpuUsage(),process.resourceUsage().maxRSS);
 }
 // Restore the checked source for assembly comparison after both replays.
