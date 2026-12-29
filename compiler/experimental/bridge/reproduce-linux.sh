@@ -672,3 +672,12 @@ cmp tokcell/special.stage2 tokcell/special.stage3
 cmp tokcell/body.stage2 tokcell/body.stage3
 cp tokcell/special.stage3 tokcell/special.bin
 package tokcell/special f0c620f107243e06526d8a8aa70eaa4dcabfff4778bbd30fad0fcaf94b653148
+
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 30878759c07a072d8d7b99bb5037e822f2a12d1b660d4bbf763d24f60daaad1c ../dispatch.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../dispatch.runelle > "dispatch.$stage"
+done
+cmp dispatch.stage2 dispatch.stage3
+cp dispatch.stage3 dispatch.bin
+package dispatch cb4daef11433ffda2f57cf0d4ed7f1daa8eb9027c9c006229c1d9364f5bf0ad3

@@ -1,4 +1,9 @@
-# The linker maps the single verified snapshot read-only at 0x402000.
+.ifdef DISPATCH
+.set .Lsnapshot,0x403000
+.else
+.set .Lsnapshot,0x402000
+.endif
+# The linker maps the single verified snapshot read-only at .Lsnapshot.
 # No stdin or caller-provided addresses. Slot 8 (write) is never installed.
 .intel_syntax noprefix
 .section .rodata
@@ -7,6 +12,10 @@
 .global _start
 .Limage:
 .incbin "verified.bin"
+.ifdef DISPATCH
+.set .Lextra,190
+.set .Lstore,563
+.else
 .ifdef TOKCELL
 .set .Lextra,20
 .ifdef TOKCH
@@ -26,6 +35,7 @@
 .endif
 .set .Lstore,0
 .endif
+.endif
 .org 557+.Lextra+.Lstore
 _start:
 .ifdef TOKCELL
@@ -40,7 +50,7 @@ _start:
     xor eax,eax
     mov ecx,8
     rep stosq
-    mov ebp,0x402000
+    mov ebp,.Lsnapshot
     mov ecx,[rbp]
     cmp ecx,256
     ja .Lbad
@@ -154,7 +164,7 @@ _start:
 .macro service
     cmp r15,r12
     jne .Lbad
-    cmp rbp,0x402000
+    cmp rbp,.Lsnapshot
     jne .Lbad
     cmp [rsp+8],r13
     jne .Lbad
@@ -236,6 +246,47 @@ _start:
 .ifdef TOKCELL
     cmp ecx,1
     jne .LotherPut
+.ifdef DISPATCH
+    # The four decision levels lead to exactly five possible stores.
+    cmp DWORD PTR [r15+64],0
+    jne .Lbad
+    mov eax,[r15+56]
+    cmp eax,11
+    jne 1f
+    at 778,32,512
+    jmp .Lzero
+1:  cmp eax,13
+    jne 2f
+    at 841,32,512
+.Lzero:
+    test edx,edx
+    jne .Lbad
+    jmp .Lstored
+2:  cmp eax,16
+    jne 3f
+    at 1005,32,512
+    lea eax,[rdx-1]
+    cmp eax,25
+    ja .Lbad
+    lea eax,[rdx+64]
+    cmp eax,[r15+40]
+    jne .Lbad
+    jmp .Lstored
+3:  cmp eax,17
+    jne 4f
+    at 1085,32,512
+    cmp edx,-1
+    jne .Lbad
+    cmp edx,[r15+40]
+    jne .Lbad
+    jmp .Lstored
+4:  cmp eax,20
+    jne .Lbad
+    at 1283,32,512
+    cmp edx,[r15+40]
+    jne .Lbad
+.Lstored:
+.else
     at 550+.Lstore,32,512
     cmp DWORD PTR [r15+64],0
     jne .Lbad
@@ -248,6 +299,7 @@ _start:
     decision 0
     cmp edx,[r8+561]
     jne .Lbad
+.endif
 .endif
     mov [r15+64],edx
     mov DWORD PTR [r15+56],10
@@ -310,7 +362,11 @@ _start:
     cmp ecx,1
     jne .LotherGet
     at 456,40,511
+.ifdef DISPATCH
+    lea rax,[r8+1306]
+.else
     lea rax,[r8+573+.Lstore]
+.endif
     cmp [rsp+24],rax
     jne .Lbad
     cmp DWORD PTR [r15+56],10
@@ -359,6 +415,46 @@ _start:
     observe 6,292,8
     observe 7,348,8
     observe 8,388,16
+.ifdef DISPATCH
+    # Only the pinned lookahead return PCs. Each row verifies the
+    # predecessor phase, live operand depth and optional outer caller.
+    cmp DWORD PTR [r15+56],9
+    jne .Lstarted
+    decision 0
+.Lstarted:
+    mov rax,[rsp+24]
+    sub rax,r8
+.macro loadch site,before,after,depth,outer=0
+    cmp eax,\site
+    jne 1f
+    cmp DWORD PTR [r15+56],\before
+    jne .Lbad
+.if \outer
+    at 52,\depth,510
+    lea rdx,[r8+\outer]
+    cmp [rsp+40],rdx
+    jne .Lbad
+.else
+    at 52,\depth,511
+.endif
+    mov DWORD PTR [r15+56],\after
+    mov eax,[r15+40]
+    ret
+1:
+.endm
+    loadch 486,9,10,56,743
+    loadch 520,10,11,56,743
+    loadch 571,11,12,56,806
+    loadch 605,12,13,56,806
+    loadch 875,13,14,48
+    loadch 909,14,15,48
+    loadch 967,15,16,48
+    loadch 1033,15,17,40
+    loadch 1113,17,18,40
+    loadch 1193,18,19,48
+    loadch 1267,19,20,48
+    jmp .Lbad
+.else
 .ifdef TOKCELL
 .ifdef TOKCH
     at 52,48,511
@@ -433,8 +529,36 @@ _start:
     ret
 .endif
 .endif
+.endif
 .Ltrap:
-    # Only tick can trap on these images. The depth is at most two
+.ifdef DISPATCH
+    cmp ecx,2
+    jne .Ltick
+    service
+    at 32,40,511
+    cmp r13d,[r15+52]
+    jne .Lbad
+    mov eax,[r15+40]
+    cmp eax,33
+    jae .Lhigh
+    cmp DWORD PTR [r15+56],18
+    jne .Lbad
+    lea rax,[r8+1160]
+    jmp .Lsyntax
+.Lhigh:
+    cmp eax,126
+    jbe .Lbad
+    cmp DWORD PTR [r15+56],19
+    jne .Lbad
+    lea rax,[r8+1234]
+.Lsyntax:
+    cmp [rsp+24],rax
+    jne .Lbad
+    mov edi,2
+    jmp .Lcheck
+.Ltick:
+.endif
+    # Remaining traps must come from tick. The depth is at most two
     # and the maximum bump count is 257.
     cmp ecx,6
     jne .Lbad

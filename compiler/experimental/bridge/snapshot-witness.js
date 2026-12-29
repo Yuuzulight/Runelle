@@ -13,14 +13,15 @@ function tools(cwd) {
 }
 module.exports=function execute(record,expected,wire,result,validateSnapshot,profile=false) {
   const mask=profile==='mask', classifier=profile==='alpha' || profile==='digit';
-  const byte=profile==='tokch', token=byte || profile==='tokzero' || profile==='tokeof';
+  const dispatch=profile==='dispatch';
+  const byte=profile==='tokch', token=dispatch || byte || profile==='tokzero' || profile==='tokeof';
   const store=token ? byte ? 45 : 28 : 0;
   const walk=token || profile==='walk' || classifier || mask;
   const extra=token ? 20 : classifier ? 85 : mask ? 17 : 0;
   const guard=profile===true, predicate=profile==='predicate';
-  const start=walk ? 864 : predicate ? 832 : 816;
-  const size=walk ? 557+extra+store : predicate ? 303 : guard ? 236 : 299;
-  const extent=token ? byte ? '0x0009e5' : '0x000989' : classifier ? '0x000a01' : mask ? '0x000878' : walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
+  const start=dispatch ? 0 : walk ? 864 : predicate ? 832 : 816;
+  const size=dispatch ? 1310 : walk ? 557+extra+store : predicate ? 303 : guard ? 236 : 299;
+  const extent=dispatch ? '0x00110f' : token ? byte ? '0x0009e5' : '0x000989' : classifier ? '0x000a01' : mask ? '0x000878' : walk ? '0x0008d5' : predicate ? '0x000598' : guard ? '0x0005b4' : '0x0005f9';
   const dataSize=guard ? '0x00010c' : '0x000108';
   assert.deepEqual(record,expected);
   // Independently bind the shared linker to the closed images.
@@ -30,7 +31,9 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   const budget=normalized.readUInt32LE(2);
   assert((mask ? [0] : classifier || token ? [0,1,255,256] : walk ? [0,1,4,255,256] : predicate || guard ? [0,256] : [0,1,2,3,254,255,256]).includes(budget));
   normalized.writeUInt32LE(0,2);
-  if (token) {
+  if (dispatch) {
+    assert.equal(hash(normalized),'015efb2f3f6ccd5b517f48ba1dd1209081ef746adc7c20c54923670216664d82');
+  } else if (token) {
     assert.equal(hash(normalized),{
       tokch:'9d651d00887d87c3c2c53ebb15d6ca3dba3e72d268044879437125bc5c6a0292',
       tokzero:'5544b38a95b8bc99fbf2ba0c46f4b19c0d058ef176260812b4c1e1ed9f1fe147',
@@ -59,7 +62,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
   const read=name=>fs.readFileSync(join(dir,name));
   try {
     const runtime=fs.readFileSync(join(__dirname,walk ? 'walk-runtime.S' : predicate ? 'predicate-runtime.S' : guard ? 'guard-runtime.S' : 'cursor-runtime.S'));
-    assert.equal(hash(runtime),walk ? '0203245409e2232cca5e5a088542a51db29c54fc6dd0109a79cfc91f33c45dc4'
+    assert.equal(hash(runtime),walk ? '471a22a97131ab4f14f21632d9a4433cbc9fb834cab00c8a52128e3defa1d712'
        : predicate ? '3959bd8908375b6005f5de22c9fc5df6487caf897f924cb93d16ca6d2ca5511a' :
       guard ? 'beafa1dec8435a34a5d9a4504c74a0504057799871a801e1f552e0dd7777d40c' :
       '758788e8f69b6a2786ed1438df95e1c6262fcbc6a361446a7aacf4ca8b8ac913');
@@ -68,6 +71,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     fs.writeFileSync(join(dir,'snapshot.bin'),wire,{flag:'wx'});
     const flags=extra ? ['--defsym','CLASSIFY=1'] : [];
     if (token) flags.push('--defsym','TOKCELL=1');
+    if (dispatch) flags.push('--defsym','DISPATCH=1');
     if (byte) flags.push('--defsym','TOKCH=1');
     if (mask) flags.push('--defsym','MASK=1');
     run('as','--64',...flags,'-o','witness.o','runtime.S');
@@ -77,6 +81,7 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     const text=read('object.text');
     assert.deepEqual(text.subarray(0,size),expected.subarray(start));
     assert.equal(hash(text.subarray(size)),
+      dispatch ? 'd11996613618de2dc010f791765f717bdeb657af97bb1fed88143bafcef39349' :
       byte ? 'df6b759dfe2314d30ebeeba2746557cdd3b6b711c9f5c3eac5351ff3b8d2e7e5' :
       token ? '1a6e501e220599810f62a132e2314f4a081595c9b51c60dfc84bc0162932ddcd' :
       classifier ? 'eaea7883b37a4ce2e6a49e79c57d3a2c53591b15f8c1f3c904dcd4d08acc15e9' :
@@ -88,18 +93,20 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
     run('ld','-nostdlib','-z','noexecstack','-Ttext=0x401000','-o','witness','witness.o');
     for (const name of ['witness.o','witness']) assert.match(run('readelf','-r',name),/no relocations/);
     const ph=run('readelf','-lW','witness');
-    assert.match(ph,byte ? /Entry point 0x40126e/ : token ? /Entry point 0x40125d/ : classifier ? /Entry point 0x401282/ : mask ? /Entry point 0x40123e/ : walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
+    assert.match(ph,dispatch ? /Entry point 0x40151e/ : byte ? /Entry point 0x40126e/ : token ? /Entry point 0x40125d/ : classifier ? /Entry point 0x401282/ : mask ? /Entry point 0x40123e/ : walk ? /Entry point 0x40122d/ : predicate ? /Entry point 0x40112f/ : guard ? /Entry point 0x4010ec/ : /Entry point 0x40112b/);
     assert.match(ph,/There are 4 program headers/);
     assert.match(ph,/GNU_STACK.* RW /);
     const loads=ph.split('\n').filter(s=>/^  LOAD /.test(s)).map(s=>s.trim().split(/\s+/));
+    const dataOffset=dispatch ? 12288 : 8192;
+    const address=dispatch ? '0x0000000000403000' : '0x0000000000402000';
     assert.deepEqual(loads,[
       ['LOAD','0x000000','0x0000000000400000','0x0000000000400000','0x000120','0x000120','R','0x1000'],
       ['LOAD','0x001000','0x0000000000401000','0x0000000000401000',extent,extent,'R','E','0x1000'],
-      ['LOAD','0x002000','0x0000000000402000','0x0000000000402000',dataSize,dataSize,'R','0x1000'],
+      ['LOAD',dispatch ? '0x003000' : '0x002000',address,address,dataSize,dataSize,'R','0x1000'],
     ]);
     const elf=read('witness');
     assert.deepEqual(elf.subarray(4096,4096+text.length),text);
-    assert.deepEqual(elf.subarray(8192,8192+wire.length),wire);
+    assert.deepEqual(elf.subarray(dataOffset,dataOffset+wire.length),wire);
     const listing=run('objdump','-d','-Mintel','--no-show-raw-insn','witness');
     const ops=new Map();
     for (const [,address,op] of listing.matchAll(/^\s*([a-f0-9]+):\s+(.+)$/gm))
@@ -123,7 +130,26 @@ module.exports=function execute(record,expected,wire,result,validateSnapshot,pro
       else if (jump[1]==='call') assert.equal(dest,classifier && pc===0x374 ? 441 : 0);
       else assert(dest>=size);
     }
-    if (walk) {
+    if (dispatch) {
+      assert.deepEqual(sys,[0x626,0x110b]);
+      const traps=[28,135,210,243,283,324,339,379,420,436,477,511,562,596,641,663,
+        693,707,734,797,866,900,958,988,1024,1104,1151,1184,1225,1258,1297];
+      assert.deepEqual(services,[...[48,109,173,452].map(pc=>[pc,16]),
+        [67,0],...[84,148,774,837,1001,1081,1279].map(pc=>[pc,24]),
+        ...traps.map(pc=>[pc,32])].sort((a,b)=>a[0]-b[0]));
+      const calls=[[214,17],[247,37],[287,37],[343,37],[383,37],[481,37],[515,37],[566,37],[600,37],
+        [645,57],[667,233],[711,57],[738,461],[801,546],[870,37],[904,37],[962,37],[1028,37],
+        [1108,37],[1155,17],[1188,37],[1229,17],[1262,37],[1301,441]];
+      const jumps=[[12,631],[222,227],[719,653],[782,1287],[845,1287],[1009,1287],
+        [1089,1287],[1163,1168],[1237,1242]];
+      const branches=[[194,227],[677,724],[748,787],[811,850],[936,1014],[1055,1094],[1135,1168],[1209,1242]];
+      const edges=(kind,pairs)=>pairs.map(([a,b])=>[a,kind,b]);
+      assert.deepEqual(control,[...edges('jmp',jumps),...edges('je',branches),...edges('call',calls),
+        ...edges('jns',calls.map(([a])=>[a-11,a])),[686,'jns',697],
+        ...[128,317,413,429,981].map(a=>[a,'jno',a+11])].sort((a,b)=>a[0]-b[0]));
+      assert.equal(ops.get(683),'dec r13d');
+      assert.equal(ops.get(979),'sub eax,edx');
+    } else if (walk) {
       assert.deepEqual(sys,byte ? [0x376,0x9e1] : token ? [0x365,0x985] : classifier ? [0x3d7,0x9fd] : mask ? [0x338,0x874] : [0x325,0x8d1]);
       const shift=pc=>pc+extra;
       if (classifier) {

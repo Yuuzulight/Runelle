@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 81 raw and linked
-programs. It also checks the ordered digest of the 79 earlier linked
-hashes from `87aa19b`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 82 raw and linked
+programs. It also checks the ordered digest of the 81 earlier linked
+hashes from `f478f88`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3009,6 +3009,56 @@ The next step is to select the initial store inside the compiled
 scanner and qualify repeated token updates in suffix(). Checked
 multiply and subtract, name limits and the special suffix path
 remain outside this closure. No public mutable binding is introduced.
+
+### Native initial token dispatch
+
+The focused test now includes a single scanner driver for every
+category. It enters bump, runs the pinned whitespace loop and takes
+the actual nested tests from scan in source order. It stops each arm
+after its first store and returns tok(). The same verified image
+handles every byte at a given budget. Lowercase letters and digits
+store zero, uppercase letters store 1 through 26 by checked subtraction,
+EOF stores -1 and printable punctuation stores its byte. Other bytes
+after whitespace call bad(). Neither punctuation nor uppercase consumes
+its following byte at this boundary. In particular the test does not
+establish the final uppercase token, suffix, or next-token cursor.
+
+The six-slot direct adapter checks a specific guard and loop layout
+and cannot encode the nested scan arms. The separate compiler in
+dispatch-check.js derives from the pinned TKT6 Runelle slice. It
+uses the original subtraction arm and final bootstrap output loop.
+Both native stages compile this slice. It runs with the existing
+private bootstrap test runtime, independently checked against hosted
+compilation, GNU assembly and linked section bytes. The scanner images
+it produces run with the private snapshot harness and no write slot.
+This step does not extend the six-slot direct adapter.
+
+The fixed driver adds alpha and digit to the previous six declarations.
+At budget 256 it needs exactly 839 ASCII bytes and 1310 code bytes,
+including 8 nullary declarations and the five nested levels reached
+by a punctuation guard. Only the separate compiler slice gets these
+bounds. Its read count includes the final EOF, so count 841 fails.
+Before writing it checks each byte position or four-byte word range.
+It requires the final size and declaration count, a restored expression
+stack and EOF before serializing output. Stack capacity stays at 128,
+call depth at 512 and the snapshot and budget at 256. These checks are
+for the fixed corpus only. Equal-sized code is never sufficient for
+execution. The independent assembler, image digest, linked control
+targets, runtime digest and separate read-only data segment must agree.
+The larger harness places this segment at 0x403000.
+
+Budgets 0, 1, 255 and 256 give four images per build. The same native
+compiler refuses 14 controls with empty output, including excess input,
+an extra declaration, invalid cell access and both short and oversized
+images. All 1310 single-byte image mutations stay outside the linker.
+The 336 executions include every byte, 136 successful results, 164
+invalid-byte aborts, 10 read errors and 26 tick traps. Each live
+lookahead load checks the saved operands, phase, call depth and return
+address. The runtime verifies the selected store and subsequent tok()
+read, and faults expose no result. The next dependency is repeated
+checked multiply, subtract and add in suffix(), including the name
+bound and special suffix handling. Full historical replay remains
+separate from the focused command.
 
 ### Native bootstrap depth boundary
 
@@ -3148,7 +3198,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-one raw and linked programs and
+oracles. The two runs must agree on all eighty-two raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
