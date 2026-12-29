@@ -1,0 +1,35 @@
+--- a/benchmarks/windows/pair134-bench.js
++++ b/benchmarks/windows/pair134-bench.js
+@@ -3,3 +3,3 @@
+ const {spawnSync}=require('node:child_process'),{createHash}=require('node:crypto');
+-const BASE='78343140c43cd5a33df013b165dd7cc74688de08',SHA='9b1319e44c0f7390734372828ec5422526706dc9';
++const BASE='9b1319e44c0f7390734372828ec5422526706dc9',SHA='f9e47a12820f993bc3597bf8e2beb5fcf51843f7';
+ const [baselineCheckout,checkout,out]=process.argv.slice(2).map(x=>path.resolve(x));assert.equal(process.argv.length,5);
+@@ -62,4 +62,4 @@
+   const oldObj=prevCompile(f.source,'windows-x64').object,oldCode=prevValidate.validateObject(oldObj);
+-  assert.equal(oldCode.length,92);assert.equal(hash(oldCode),'54d7d4be3624b392fbc90dc27ccd3b97da854bb187e379c8c7fb9ea967be6642');
+-  assert.equal(hash(oldObj),'481510a3161d93dad844c609e89d5f1975d44380f8fb8d420ac97cea88e4b12b');
++  assert.equal(oldCode.length,80);assert.equal(hash(oldCode),'22cc5be58bbc614cfc6158695e94d52d1a17f5f8885e246477f0089ae3a14d1f');
++  assert.equal(hash(oldObj),'a52480686d6f5fc59e48a6f5306169e00da1bc89ce68b10585e43786a633354b');
+   assert.deepEqual(prevCompile(f.source,'windows-x64').object,oldObj);
+@@ -70,5 +70,5 @@
+   assert.deepEqual(compilePair(f.source,'windows-x64').object,candidateObj);
+-  const code=validateObject(candidateObj);assert.equal(code.length,80);
+-  assert.equal(hash(code),'22cc5be58bbc614cfc6158695e94d52d1a17f5f8885e246477f0089ae3a14d1f');
+-  assert.equal(hash(candidateObj),'a52480686d6f5fc59e48a6f5306169e00da1bc89ce68b10585e43786a633354b');
++  const code=validateObject(candidateObj);assert.equal(code.length,130);
++  assert.equal(hash(code),'3221bde3e6986bc57b375dfc3d2e3285ffdb5cc03e5db8d5e6ad82df1d367083');
++  assert.equal(hash(candidateObj),'75b3ba6d927b7d96b79bb424c009a74f6628eac047b274a067844a31bdacf6bb');
+   write('Candidate.obj',candidateObj);write('reference.asm',reference(f));
+@@ -157,4 +157,4 @@
+   }
+-  const ret={protocol:'windows-pair134-matched-mixed-threshold-v1',baseline_head:BASE,exact_head:SHA,source:f.source,source_sha256:hash(f.source),
+-    harness_head:tool('git',['-C',__dirname,'rev-parse','HEAD']).toString().trim(),input_sha256:hash(data),
++  const ret={protocol:'windows-range-matched-mixed-threshold-v1',baseline_head:BASE,exact_head:SHA,source:f.source,source_sha256:hash(f.source),
++    campaign_head:process.env.GITHUB_SHA,harness_head:tool('git',['-C',__dirname,'rev-parse','HEAD']).toString().trim(),input_sha256:hash(data),
+     fixtures:rows.map(([n,x,y])=>[n,x,y.toString()]),fault_inputs:edges.map(([n,x,y])=>[n,x,y.toString()]),
+@@ -165,3 +165,3 @@
+     source_hashes:{host:hash(fs.readFileSync(H)),c:hash(fs.readFileSync(C)),rust:hash(fs.readFileSync(R))},
+-    limitations:['Exact #132 and #134 matched repeat-mixed-threshold private leaves; not #119 Linux threshold algorithm, not general throughput.','QPC in-process batch includes identical external call/checksum/check overhead; startup excluded.','Checks all runtime values; all timed inputs succeed; faults separately tested.','Seven interleaved rounds on hosted VM, not dedicated hardware; 256 passes per batch, same tool-specific controls.']};
++    limitations:['Exact #134 and monotone range matched repeat-mixed-threshold private leaves; not #119 Linux threshold algorithm, not general throughput.','QPC in-process batch includes identical external call/checksum/check overhead; startup excluded.','Checks all runtime values; all timed inputs succeed; faults separately tested.','Seven interleaved rounds on hosted VM, not dedicated hardware; 256 passes per batch, same tool-specific controls.']};
+   fs.writeFileSync(out,JSON.stringify(ret,null,2)+'\n');
