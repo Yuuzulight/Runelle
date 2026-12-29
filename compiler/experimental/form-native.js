@@ -8,7 +8,8 @@ function encode(source,wire,target,profile) {
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const formatted=version==='TextSlots1';
+  const direct=version==='DirectTextSlots1';
+  const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
   const input=formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
@@ -302,6 +303,17 @@ function encode(source,wire,target,profile) {
           // on an impossible tag, without any payload load or jump table.
           emit('0f0b'); return mark(end);
         case 'construct':
+          if (direct && (args.length===1 || carrier(t))) {
+            // One whole scalar block, optionally followed by an entire
+            // collection. Preserve the first child across arbitrary calls.
+            visit(args[0]); low(); scalar();
+            if (args.length===1) return;
+            spill();
+            visit(args[1]);
+            // XMM0..4 -> XMM1..5 from high to low, then restore the head.
+            emit('660f6fec660f6fe3660f6fda660f6fd1660f6fc8');
+            emit('660f6f0424'); return drop();
+          }
           if (carrier(t)) {
             clearCollection(); emit('660fefed'); spill('carrier');
             visit(args[0]); low(); emit('890424');
@@ -430,6 +442,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileDirectText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout),
   compileText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').textLayout),
   compileInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').inputLayout),
   compileRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').repeatLayout),
