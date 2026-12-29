@@ -529,3 +529,27 @@ test('closed Sample collection with original digit, value and plus callbacks',()
   qualify(modules.map(([s])=>s),null,moduleRecords,compileModuleRecords,'UnsupportedModules',null,
     new Map([[digits,{value:13,spent:165}]]),[152,153,154,164,165,166],collectionResult,true);
 });
+
+test('capacity sixteen with five-register returns and mixed aligned calls',()=>{
+  const {cases,limit,alias,flags,filled,over}=require('./form-sixteen-cases');
+  const {sixteen}=require('./form-ir');
+  const {compileSixteen}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=sixteen.lower(alias);
+  assert.throws(()=>compileSixteen(alias,w,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileSixteen(alias.replace('Int,16','Int,15'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,sixteen,compileSixteen,'UnsupportedCollection',null,
+    new Map([[alias,{value:1523,spent:68}],[flags,{value:true,spent:150}],
+      [filled,{value:3976,spent:1425}],[over,{fault:'Storage',spent:1430}]]),
+    [149,150,151,1424,1425,1426,1429,1430,1431],collectionResult);
+});
+
+test('actual capacity sixteen statistics collection declarations and callbacks',()=>{
+  const {modules,digits}=require('./form-sixteen-cases');
+  const {moduleSixteen}=require('./form-ir');
+  const {compileModuleSixteen}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleSixteen,compileModuleSixteen,'UnsupportedModules',null,
+    new Map([[digits,{value:60,spent:389}]]),
+    [165,309,339,341,389].flatMap(n=>[n-1,n,n+1]),collectionResult,true);
+});

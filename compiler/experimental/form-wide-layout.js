@@ -1,6 +1,6 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords}=require('./form-ir');
-const {copyWide}=require('./form-layout');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen}=require('./form-ir');
+const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
 const scalar=t=>t==='Int'||t==='Bool';
@@ -9,12 +9,12 @@ const scalar=t=>t==='Int'||t==='Bool';
 // A call keeps all arguments plus the return address and saved RBP live.
 function peaks(functions,width) {
   const sizes=[];
-  function peak([op,,k,args]) {
+  function peak([op,t,k,args]) {
     if (op==='construct') return 16+peak(args[0]);
-    // Builders retain a separate 48-byte result across each callback.
-    if (op==='filter'||op==='map') return Math.max(peak(args[0]),96+32+16+sizes[k[1]]);
-    if (op==='all') return Math.max(peak(args[0]),48+32+16+sizes[k[1]]);
-    if (op==='fold') return Math.max(peak(args[0]),48+peak(args[1]),48+48+16+sizes[k[1]]);
+    // Builders retain a separate owned result across each callback.
+    if (op==='filter'||op==='map') return Math.max(peak(args[0]),width(k[0])+width(t)+32+16+sizes[k[1]]);
+    if (op==='all') return Math.max(peak(args[0]),width(k[0])+32+16+sizes[k[1]]);
+    if (op==='fold') return Math.max(peak(args[0]),width(k[0])+peak(args[1]),width(k[0])+48+16+sizes[k[1]]);
     if (op==='call') {
       let live=0,high=0;
       for (const child of args) {
@@ -33,7 +33,8 @@ function peaks(functions,width) {
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
 function checkPlan(source,plan,iteration,linked=false) {
-  const forms=iteration==='records';
+  const extended=iteration==='sixteen';
+  const forms=extended || iteration==='records';
   const sites=[];
   let required=false;
   check(typeof plan==='string' && plan.length<=65536);
@@ -48,14 +49,14 @@ function checkPlan(source,plan,iteration,linked=false) {
       continue;
     }
     const record=forms && p.data.get(d.element)?.kind==='struct';
-    check(d.kind==='collection' && (scalar(d.element)||record) && d.capacity>=1 && d.capacity<=8);
-    if (record) required=true;
+    check(d.kind==='collection' && (scalar(d.element)||record) && d.capacity>=1 && d.capacity<=(extended?16:8));
+    if (extended?d.capacity>8:record) required=true;
     const offsets=[];
     for (let i=1;i<=d.capacity;i++) offsets.push(4*i);
     rows.push([name,[d.element,d.capacity,0,offsets]]);
   }
   check(rows.some(([,d])=>d[1]>3));
-  const blocks=t=>p.data.get(t)?.kind==='collection'?3:1;
+  const blocks=t=>p.data.get(t)?.kind==='collection'?(extended?5:3):1;
   const routines=[...p.functions.values(),{types:[],body:p.root}];
   for (const [id,f] of routines.entries()) {
     const slots=[];
@@ -100,7 +101,7 @@ function checkPlan(source,plan,iteration,linked=false) {
         if (n.kind==='map') site.push(n.type);
         sites.push(site);
         // Fold's receiver is already live during seed evaluation.
-        const extra=n.kind==='fold'?4:n.kind==='all'?6:9;
+        const extra=n.kind==='fold'?4:blocks(owner)+3+(n.kind==='all'?0:blocks(n.type));
         high=Math.max(high,live+extra+limits.get(n.fn));
       }
       if (n.kind==='call') {
@@ -114,24 +115,27 @@ function checkPlan(source,plan,iteration,linked=false) {
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
-  const version={records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  const version={sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
 function build(source,wire,iteration,linked=false) {
-  const profiles=linked?{records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:{records,map,filter,fold,all};
+  const profiles=linked?
+    {sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
+    {sixteen,records,map,filter,fold,all};
   (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
     t.map(([key,type])=>[key,type,0,4]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const table=new Map(rows);
-  const width=t=>table.get(t)?.length===4?48:16;
+  const span=iteration==='sixteen'?80:48;
+  const width=t=>table.get(t)?.length===4?span:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const version=iteration?{records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns,width)];
   if (iteration) {
@@ -153,7 +157,7 @@ function build(source,wire,iteration,linked=false) {
     check(table.get(owner)?.length===4);
     const [type,capacity,start,offsets]=table.get(owner);
     check(items.length<=capacity);
-    const bytes=new Uint8Array(48),view=new DataView(bytes.buffer);
+    const bytes=new Uint8Array(span),view=new DataView(bytes.buffer);
     view.setUint32(start,items.length,true);
     items.forEach((v,i)=>{
       if (!scalar(type)) {
@@ -169,16 +173,17 @@ function build(source,wire,iteration,linked=false) {
   return Object.freeze({plan,encode});
 }
 
-function decode(source,expected,actual,bytes,record=false) {
+function decode(source,expected,actual,bytes,record=false,extended=false) {
   const data=parse(source).data,d=data.get(expected);
+  if (extended) record=!scalar(d?.element);
   const fields=record && data.get(d?.element)?.kind==='struct'?Array.from(data.get(d.element).members):null;
   if (record) check(fields && fields.length===1 && scalar(fields[0][1].type));
-  check(expected===actual && d?.kind==='collection' && d.capacity<=8 &&
+  check(expected===actual && d?.kind==='collection' && d.capacity<=(extended?16:8) &&
     (record || scalar(d.element)));
-  const b=Buffer.from(copyWide(bytes)),length=b.readUInt32LE();
+  const b=Buffer.from(extended?copySixteen(bytes):copyWide(bytes)),length=b.readUInt32LE();
   check(length<=d.capacity);
   const items=[];
-  for (let i=1;i<12;i++) {
+  for (let i=1;i<b.length/4;i++) {
     const v=b.readInt32LE(4*i);
     if (i>length) check(v===0);
     else {
@@ -191,8 +196,11 @@ function decode(source,expected,actual,bytes,record=false) {
   return Object.freeze({type:expected,items:Object.freeze(items)});
 }
 module.exports={
-  layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
+  layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
+  sixteenLayout:(s,w)=>build(s,w,'sixteen'),validateSixteen:(s,p)=>checkPlan(s,p,'sixteen'),
+  moduleSixteenLayout:(s,w)=>build(s,w,'sixteen',true),
+  decodeSixteen:(s,t,a,b)=>decode(s,t,a,b,false,true),
   recordLayout:(s,w)=>build(s,w,'records'),validateRecords:(s,p)=>checkPlan(s,p,'records'),
   moduleRecordLayout:(s,w)=>build(s,w,'records',true),
   decodeRecords:(s,t,a,b)=>decode(s,t,a,b,true),
