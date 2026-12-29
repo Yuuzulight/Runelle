@@ -69,9 +69,9 @@ module.exports = function prepare(fixtures,spaces) {
   return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
-    const source = pinned('snapshot-probe.S','7a3385ec8b876759e6c44abdf1d3876a5ed654b520b19b0fb1cd3f32d15398af');
+    const source = pinned('snapshot-probe.S','ee77fca4d8723a26d0dac7fe3e2f23afa443c5a948de8e594fac6f5f2ed51b38');
     const script = pinned('snapshot-probe.ld','b1f1bd0c518835da5cd211d953d04b8eed3c0e8c85446edc091871f1a1637825');
-    const tokenRows = require('./token-snapshot')();
+    const {rows:tokenRows,fields:fieldRows} = require('./token-snapshot')();
     const cwd = fs.mkdtempSync('/tmp/runelle-snapshot-');
     function run(file,args,input) {
       return execFileSync(file,args,{cwd,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
@@ -108,11 +108,15 @@ module.exports = function prepare(fixtures,spaces) {
       const whitespace = scanners.flatMap(probe=>prefixes.map(row=>({...row,body:probe.expected,probe})));
       const token = specialize(reader.token,cwd,run,pinned,3);
       const tokens = tokenRows.map(row=>({...row,body:token.expected,probe:token}));
-      const suite = [...rows,...generated,...whitespace,...tokens];
+      const field = specialize(reader.field,cwd,run,pinned,4);
+      const fields = fieldRows.map(row=>({...row,body:field.expected,probe:field}));
+      const suite = [...rows,...generated,...whitespace,...tokens,...fields];
       const tested = new Set();
       let negatives = 0;
       for (const [i,{frame,n,body,probe=lowered}] of suite.entries()) {
-        const asm = (body ? adapted.replace('reader.bin',probe.file) : source).replaceAll('PROFILE',n === 'token' ? '3' : n === null ? '1' : '2').replaceAll('DEMAND',String(Number.isInteger(n) ? n : 0));
+        const asm = (body ? adapted.replace('reader.bin',probe.file) : source)
+          .replaceAll('TRACE',n === 'field' ? '1' : '0')
+          .replaceAll('PROFILE',n === 'token' || n === 'field' ? '3' : n === null ? '1' : '2').replaceAll('DEMAND',String(Number.isInteger(n) ? n : 0));
         const object = image(n,frame,false,body);
         const linked = image(n,frame,true,body);
         const layout = body ? probe.file : n;
@@ -130,14 +134,14 @@ module.exports = function prepare(fixtures,spaces) {
         if (body) probe.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,9);
-      for (const [i,{frame,n,result,body}] of suite.entries()) {
+      assert.equal(tested.size,10);
+      for (const [i,{frame,n,result,body,trace}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
         exact(fs.readFileSync(path),image(n,frame,true,body));
         const out = run(path,[]);
-        assert.deepEqual(out,Buffer.concat([result,result]));
+        assert.deepEqual(out,Buffer.concat(trace ? [result,result,trace,trace] : [result,result]));
       }
-      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token and',fields.length,'field probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }

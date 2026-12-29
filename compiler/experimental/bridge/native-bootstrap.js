@@ -121,11 +121,17 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const tokenCheck = decode(compilerBytes,true)(pin(tokens,'4f77cde79f42e02a190ce78c67d28bd4dd14589eaa5a7239a3e77d8b44b5fb34'));
     assert.equal(tokenCheck.status,0);
     decode(pin(tokenCheck.bytes,'4eac3ff990376f6768aa26576e1d19aecaffeba4ca46ff0bc0d7b10a16cb6ade'),true);
+    const fieldSites = read(join(__dirname,'field-sites.inc'),'518ffb4caece161b237b0eaabe72fbd8865a0158e506b32fd1ab8b34e85be5bd');
+    const fields = Buffer.from(tokens.toString().replace(/ put\(4,2150\)[^]*?(?= if eq\(get\(2\),2236)/,fieldSites.toString())
+      .replaceAll('2195','2511').replaceAll('2199','2515').replaceAll('2236','2599').replaceAll('2304','2592'));
+    const fieldCheck = decode(compilerBytes,true)(pin(fields,'4bade7c4d2654bc087a8d99b7b51687c20a02f4260ebd8d8886418b1f8ea1074'));
+    assert.equal(fieldCheck.status,0);
+    decode(pin(fieldCheck.bytes,'2ff5622ae457ae70e362d0b545a1dfc4defdabb343d61d84ebd84691f7e0c9d1'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

@@ -4,24 +4,46 @@
 .global _start
 .type _start,@function
 _start:
+.if TRACE
+    sub rsp,160
+.else
     sub rsp,32
+.endif
     mov r12,rsp
     call .Lentry
     cmp rsp,r12
     jne .Lbroken
     mov [rsp],rax
     mov [rsp+8],rdx
+.if TRACE
+    movdqa [rsp+32],xmm3
+    movdqa [rsp+48],xmm2
+    movdqa [rsp+64],xmm1
+    movdqa [rsp+80],xmm0
+.endif
     call .Lentry
     cmp rsp,r12
     jne .Lbroken
     mov [rsp+16],rax
     mov [rsp+24],rdx
+.if TRACE
+    movdqa [rsp+96],xmm3
+    movdqa [rsp+112],xmm2
+    movdqa [rsp+128],xmm1
+    movdqa [rsp+144],xmm0
+.endif
     mov eax,1
     mov edi,1
     mov rsi,rsp
+.if TRACE
+    mov edx,160
+    syscall
+    cmp rax,160
+.else
     mov edx,32
     syscall
     cmp rax,32
+.endif
     jne .Lbroken
     xor edi,edi
     mov eax,60
@@ -83,6 +105,12 @@ snapshot:
     xor r9d,r9d
     xor r10d,r10d
     xor r11d,r11d
+.if TRACE
+    pxor xmm0,xmm0
+    pxor xmm1,xmm1
+    pxor xmm2,xmm2
+    pxor xmm3,xmm3
+.endif
 .if PROFILE == 1 || PROFILE == 3
 # bump consumes first, including the excess byte. Only byte one may
 # reset the source count. EOF and failure do not advance the cursor.

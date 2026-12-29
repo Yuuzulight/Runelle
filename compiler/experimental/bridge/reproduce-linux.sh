@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and three pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and four pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -130,6 +130,28 @@ package tokens 4eac3ff990376f6768aa26576e1d19aecaffeba4ca46ff0bc0d7b10a16cb6ade
 for stage in stage2 stage3; do
     timeout 5 ./tokens < "token.$stage" > "token.out.$stage"
     check 6dbf40ef9a21f8dc79447c005585731130fbca050c9011e1ed55d7a62e6cfe50 "token.out.$stage"
+done
+
+# Record field guard and field() itself. Omit record table writes.
+{
+    sed -n '1,55p;208,213p' ../input/compiler.runelle
+    printf '%s\n' 'art main()->Int{ bump() scan()'
+    sed -n '221p;223p' ../input/compiler.runelle
+    printf '%s\n' ' return 0 }'
+} > field.runelle
+check 41890841b4244d30153a3ad5394d63396f7afa9821321af18b9eddabd4f6c9cb field.runelle
+check 4bade7c4d2654bc087a8d99b7b51687c20a02f4260ebd8d8886418b1f8ea1074 ../fields.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../fields.runelle > "fields.$stage"
+    timeout 5 "./$stage" < field.runelle > "field.$stage"
+    check e87c07d615c6dd5802b3e8a3aaec298383c5287b2ebad7b7fc775b203f7cfeb9 "field.$stage"
+done
+cmp fields.stage2 fields.stage3
+cp fields.stage3 fields.bin
+package fields 2ff5622ae457ae70e362d0b545a1dfc4defdabb343d61d84ebd84691f7e0c9d1
+for stage in stage2 stage3; do
+    timeout 5 ./fields < "field.$stage" > "field.out.$stage"
+    check 2319e606fb125d09d44439dd487cf2832be6771399613671efa59f197b8868de "field.out.$stage"
 done
 
 for source in ../input/good-*; do

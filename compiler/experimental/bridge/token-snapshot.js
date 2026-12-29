@@ -40,7 +40,7 @@ function validate(input,fail,wire) {
 // Independent prefix oracle. Derive the key from the collected letters,
 // including partial keys visible when the next read fails. The source
 // computes the same value incrementally with checked multiply/add.
-function oracle(input,fail) {
+function oracle(input,fail,trace=null) {
   let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
   const reject = () => { throw 2; };
   function read() {
@@ -68,9 +68,9 @@ function oracle(input,fail) {
     }
     key += 256;
   }
-  try {
-    do { read(); } while ([9,10,13,32].includes(look));
-    if (lower()) suffix('');
+  function scan() {
+    while ([9,10,13,32].includes(look)) read();
+    if (lower()) { key = 0; suffix(''); }
     else if (look >= 48 && look <= 57) key = 0;
     else if (look >= 65 && look <= 90) {
       key = look-64;
@@ -85,6 +85,23 @@ function oracle(input,fail) {
       if (look < 33 || look > 126) reject();
       key = look;
       read();
+    }
+    if (trace) {
+      const row = Buffer.alloc(16);
+      [key,look,count,cursor].forEach((x,i)=>row.writeInt32LE(x,4*i));
+      trace.push(row);
+    }
+  }
+  try {
+    read();
+    scan();
+    if (trace) {
+      if (key < 257) reject();
+      scan();
+      if (key !== 58) reject();
+      scan();
+      if (key !== 255) reject();
+      scan();
     }
   } catch (e) {
     if (e !== 2 && e !== 3) throw e;
@@ -139,5 +156,36 @@ module.exports = function tokens() {
   }
   assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
   console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
-  return rows;
+  return {rows,fields:fieldRows()};
 };
+
+function fieldRows() {
+  const rows = [], hash = createHash('sha256');
+  function add(input,fail) {
+    const frame = validate(input,fail,frameOf(input,fail));
+    const completed = [];
+    const result = oracle(input,fail,completed);
+    assert(completed.length <= 4);
+    const trace = Buffer.concat([Buffer.alloc(16*(4-completed.length)),...completed]);
+    hash.update(frame).update(result).update(trace);
+    rows.push({n:'field',frame,result,trace});
+  }
+  for (const failed of [false,true]) {
+    const path = Buffer.from('alpha:Int,');
+    for (let i=0;i<=path.length;i++) add(path.subarray(0,i),failed);
+    for (const text of ['name : Int )','a:Int','a:Int!','zzzzzz:Int foo','a:Int Int','ab:Int 9',
+      'a:Int generate','a:Int generaX','x:Int generatx','x:Int zzzzzzz','x:Int AbC',
+      ' \tx\n:\rInt\tother','x:Int:','generate:Int','Int:Int','0:Int','x:Intx','x:int',
+      'x;Int','x::Int','x:0','x:','x:In','x:Int1','x:IntZ','x:Int\x00','x:Int\xff',
+      'x\x00:Int','x:\xff','x:Int abcdef','x:Int abcdefg']) add(Buffer.from(text,'latin1'),failed);
+    // The failing read can occur while scanning the name, colon,
+    // type or following token. A completed digit leaves lookahead intact.
+    for (const text of ['a:', 'a:I','a:Int','a:Int,','a:Int,!', 'a:Int 1','a:Int a']) {
+      const tail = Buffer.from(text);
+      for (const length of [65536,65537,65538])
+        add(Buffer.concat([Buffer.alloc(length-tail.length,32),tail]),failed);
+    }
+  }
+  assert.equal(hash.digest('hex'),'16ceec0debe28f8471f1001c051a2e3f7004aba4645a5a74d2fc467e42960d52');
+  return rows;
+}

@@ -5,8 +5,8 @@
 const assert = require('node:assert/strict');
 const textVA = 0x401000, frameVA = 0x402000;
 function instructions(n,linked,reader) {
-  const token = n === 'token';
-  assert(token ? reader?.length === 2236 : [null,0,1,264,265].includes(n));
+  const trace = n === 'field', token = trace || n === 'token';
+  assert(token ? reader?.length === (trace ? 2599 : 2236) : [null,0,1,264,265].includes(n));
   const scan = n === null;
   const code = [], labels = new Map(), edges = [];
   const emit = hex => code.push(...Buffer.from(hex,'hex'));
@@ -21,13 +21,23 @@ function instructions(n,linked,reader) {
     code.push(...Array(width).fill(0));
   }
   // Only the test driver touches stack storage and writes stdout.
-  emit('4883ec204989e4');
+  emit(trace ? '4881eca00000004989e4' : '4883ec204989e4');
+  let base = 32;
   for (const stores of ['488904244889542408','48894424104889542418']) {
     branch('e8','entry');
     emit('4c39e4'); branch('75','broken');
     emit(stores);
+    if (trace) {
+      // Four fixed, aligned movdqa stores, oldest first, no input offset.
+      for (let reg=3;reg>=0;reg--,base+=16) {
+        emit('660f7f');
+        code.push((base<128 ? 0x44 : 0x84)+reg*8,0x24,base);
+        if (base>=128) code.push(0,0,0);
+      }
+    }
   }
-  emit('b801000000bf010000004889e6ba200000000f054883f820');
+  emit('b801000000bf010000004889e6ba');
+  emit(trace ? 'a00000000f05483da0000000' : '200000000f054883f820');
   branch('75','broken');
   emit('31ffb83c0000000f05');
   mark('broken'); emit('0f0b');
@@ -51,6 +61,7 @@ function instructions(n,linked,reader) {
   mark('pad'); emit('807c0f0c00'); branch('0f85','invalid');
   emit(token ? 'ffc181f904000100' : scan ? 'ffc181f904200000' : 'ffc181f914010000'); branch('72','pad');
   emit('31c94531c04531c94531d24531db');
+  if (trace) emit('660fefc0660fefc9660fefd2660fefdb'); // Clear the four trace lanes.
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
   if (reader) {
@@ -99,7 +110,7 @@ function instructions(n,linked,reader) {
 
 const align = value => Math.ceil(value/8)*8;
 module.exports = function image(n,frame,linked,reader) {
-  assert.equal(frame.length,n === 'token' ? 65552 : n === null ? 8208 : 288);
+  assert.equal(frame.length,n === 'token' || n === 'field' ? 65552 : n === null ? 8208 : 288);
   const {bytes,entry,relocation} = instructions(n,linked,reader);
   const text = linked ? 4096 : 64;
   const data = linked ? 8192 : text+bytes.length;

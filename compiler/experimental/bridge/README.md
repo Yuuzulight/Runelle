@@ -878,6 +878,48 @@ scan calls on a shared cursor, numeric literal consumption and downstream
 parsing remain outside this single-token test. The scalar compiler's
 different name scanner and self-compilation remain unqualified.
 
+### Consecutive scans on one bootstrap cursor
+
+The field probe uses bootstrap/compiler.runelle lines 1–55, the complete
+field() at 208–213 and the name check and field call from record() at
+221 and 223. One bump and scan supply the field name. The name guard
+requires a key of at least 257. The next scans require colon and Int
+before scanning one following token. The last token belongs to the
+caller, so this probe does not require comma or closing parenthesis.
+It excludes the record table write and all record allocation.
+
+Both native stages compile the 2511-byte closure. Its helper bytes
+11–2144 match the original single-token witness. The native pass uses
+field-sites.inc with the pinned token lowering source, input cells
+64–2574 and output cells 2592–5190. It checks all six bytes of the
+successful scan return and replaces them with a direct jump and nop.
+The register-only trace tail at 2552 shifts completed scans through
+XMM0–3 and packs token, lookahead, count and cursor as four Int32
+values. XMM4 and XMM5 are scratch. The tail returns zero. Faults still
+bypass it. No new memory operand or service is needed in the body.
+
+Only the fixed Linux x64 test driver observes these caller-saved SSE2
+registers. It zeros the trace before each invocation, retains the original
+two 16-byte results and appends two 64-byte traces in chronological order
+with unused slots zeroed on the left. All stores use constant offsets
+in a 160-byte aligned stack allocation. Profile 3 ownership, limits,
+read order and the final register pair are unchanged. The independent
+assembler and ELF encoder cover the entire driver and 2599-byte body.
+Both emitted and linked disassembly must match.
+
+Each of 126 fixtures runs twice. The oracle carries the same cursor
+through all calls, recording only completed scans and separately checking
+the final state even on a fault. Prefixes, missing separators, invalid
+types, adjacent tokens, failed reads and the 65537 boundary are covered.
+Each build rejects 95 malformed lowering inputs with no output.
+
+The next dependency is digits() at lines 88–103. Token zero leaves the
+first digit in lookahead. Minus triggers another scan. Cell 9 holds the
+sign, cell 6 accumulates a negative value and a sign-dependent final
+digit check precedes bump(). Full number() also needs emit(), imm()
+and a trailing scan. This witness qualifies none of those numeric or
+output operations, general record parsing or scalar self-compilation.
+
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
 reject all five services. Actual compilation also requires checked
@@ -934,7 +976,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The three lowering sources are pinned separately.
+manifest of these 1018 files. The four lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -949,7 +991,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eight raw and linked programs and
+oracles. The two runs must agree on all nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
