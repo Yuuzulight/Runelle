@@ -6,7 +6,8 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
-  const [,rows,calls]=JSON.parse(plan),fields=new Map(rows);
+  const [version,rows,calls]=JSON.parse(plan),fields=new Map(rows);
+  const collections=version==='CollectionSlots1';
   const functions=JSON.parse(wire)[2];
   const bytes=[],refs=[],labels=new Map();
   const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
@@ -22,9 +23,12 @@ function encode(source,wire,target,profile) {
     emit('4883c410');
   }
   emit('5541544883ec084989e44531d2');
+  if (collections) emit('41bb00100000'); // r11d = remaining copy slots
   jump('e8',functions.length-1);
   low(); emit('4898'); jump('e9','done');
-  for (const [i,label] of ['overflow','division','limit'].entries()) {
+  const faults=['overflow','division','limit'];
+  if (collections) faults.push('bounds','capacity','storage');
+  for (const [i,label] of faults.entries()) {
     mark(label); emit('b8'); word(0x80000000+i); jump('e9','done');
   }
   mark('done'); emit('4489d24c89e44883c408415c5dc3');
@@ -40,6 +44,32 @@ function encode(source,wire,target,profile) {
         case 'param':
           if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
           emit('660f6f85'); return word(slots[k]);
+        case 'empty': return emit('660fefc0');
+        case 'size': visit(args[0]); low(); return scalar();
+        case 'push': case 'at': {
+          const [,capacity,,offsets]=fields.get(k);
+          const push=op==='push';
+          visit(args[0]); spill(); visit(args[1]);
+          emit('660f7ec1'); // ecx = value or signed index
+          if (push) {
+            emit('8b042483f8'); bytes.push(capacity); jump('0f83','capacity');
+            emit('8d50014129d3'); jump('0f82','storage'); // charge length+1
+            emit('891424'); // update only the owned spill
+          } else {
+            emit('3b0c24'); jump('0f83','bounds'); // unsigned rejects negative
+          }
+          // The source integer is never an address or displacement.
+          for (const [i,offset] of offsets.entries()) {
+            const next=Symbol();
+            emit(push?'83f8':'83f9'); bytes.push(i); jump('0f85',next);
+            emit(push?'894c24':'8b4424'); bytes.push(offset);
+            jump('e9',end); mark(next);
+          }
+          emit('0f0b'); mark(end);
+          if (push) emit('660f6f0424');
+          else scalar();
+          return drop();
+        }
         case 'variant': {
           const [,tag,payload,start,width]=fields.get(t)[k];
           if (width!==undefined) {
@@ -185,6 +215,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileCollection:(source,wire,target)=>encode(source,wire,target,require('./form-collection-layout').layout),
   compilePayload:(source,wire,target)=>encode(source,wire,target,require('./form-payload-layout').layout),
   compileElement:(source,wire,target)=>encode(source,wire,target,require('./form-element-layout').layout),
   compileComposed(source,wire,target) {

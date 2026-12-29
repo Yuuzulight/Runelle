@@ -85,7 +85,7 @@ function oracle(source,type,budget) {
   }
   try { return {value:run(source)}; }
   catch (e) {
-    if (!['Limit','Overflow','Division'].includes(e.detail?.code)) throw e;
+    if (!['Limit','Overflow','Division','Bounds','Capacity','Storage'].includes(e.detail?.code)) throw e;
     return {fault:e.detail.code};
   }
 }
@@ -216,7 +216,9 @@ test('checked source templates, static grants and exact limits through Slots1',(
     ]));
 });
 
-function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map()) {
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result) {
+  const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
+  assert(budgets.every(x=>Number.isInteger(x) && x>=0 && x<=10000));
   const native=process.platform==='linux' && process.arch==='x64';
   const target='linux-x64';
   const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'forms-'));
@@ -235,8 +237,9 @@ struct result { int64_t word; uint64_t spent; };
 _Static_assert(sizeof(struct result)==16,"return layout");
 extern struct result probe(uint32_t);
 int main(void) {
-  for (unsigned i=0;i<=130;i++) {
-    unsigned budget=i<=128?i:i==129?9999:10000;
+  static const unsigned budgets[]={${budgets.join(',')}};
+  for (unsigned i=0;i<sizeof budgets/sizeof *budgets;i++) {
+    unsigned budget=budgets[i];
     struct result r=probe(budget);
     if (fwrite(&r,16,1,stdout)!=1) return 1;
   }
@@ -248,7 +251,7 @@ int main(void) {
       const {spent,...expected}=model();
       assert.deepEqual(expected,oracle(source,type,10000));
       if (source!==deep && boundaries.get(source)?.spent!==10000) {
-        assert(spent<=128);
+        assert(spent<=128 || (extra.includes(spent-1) && extra.includes(spent)));
         assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
         assert.deepEqual(oracle(source,type,spent),expected);
       } else assert.equal(spent,10000);
@@ -274,10 +277,9 @@ int main(void) {
       exe[offset]^=1;
       assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
       const out=tool('./main',[]);
-      assert.equal(out.length,131*16);
-      for (let i=0;i<131;i++) {
-        const fuel=i===130?10000:i===129?9999:i;
-        const record=result(out.subarray(i*16,i*16+16),type,fuel);
+      assert.equal(out.length,budgets.length*16);
+      for (const [i,fuel] of budgets.entries()) {
+        const record=decodeResult(out.subarray(i*16,i*16+16),type,fuel);
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
         if (boundaries.has(source) && fuel===10000) {
           assert.deepEqual(record,boundaries.get(source));
@@ -293,7 +295,7 @@ int main(void) {
       }
     }
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
-  assert.equal(records,native?fixtures.length*131:0);
+  assert.equal(records,native?fixtures.length*budgets.length:0);
   console.log({native,fixtures:fixtures.length,records,counts});
 }
 
@@ -374,4 +376,22 @@ test('tagged sums through generic arts and static match grants',()=>{
   }
   qualify(cases.map(([s])=>s),deep,tagged,compileTagged,refusal,
     new Map([[spell,15],[cast,48]]),new Map([[token,{value:5,spent:9}]]));
+});
+
+test('bounded immutable collection slots and shared copy charges',()=>{
+  const {cases,filled,over,capacityFirst,deep,limit,offsets}=require('./form-collection-cases');
+  const {collections}=require('./form-ir');
+  const {compileCollection}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=collections.lower(offsets);
+  assert.throws(()=>compileCollection(offsets,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[1][0][2]=4;
+  assert.throws(()=>compileCollection(offsets,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileCollection(offsets.replace('Int,3','Int,2'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,collections,compileCollection,'UnsupportedCollection',null,
+    new Map([[filled,{value:4093,spent:8184}],[over,{fault:'Storage',spent:8189}],
+      [capacityFirst,{fault:'Capacity',spent:8184}],[deep,{fault:'Storage',spent:8214}],
+      [offsets,{value:11,spent:20}]]),
+    [8183,8184,8185,8188,8189,8190,8213,8214,8215],collectionResult);
 });

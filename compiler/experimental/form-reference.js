@@ -20,11 +20,17 @@ module.exports=function reference(source) {
   }
   const routines=ranked.sort((a,b)=>a[0]-b[0]).map(row=>row[1]);
   routines.push({body:p.root,types:[]});
-  emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d',
-    'call F'+(routines.length-1),'movd eax,xmm0','cdqe','{disp32} jmp done',
+  const collections=Array.from(p.data.values()).some(d=>d.kind==='collection');
+  emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d');
+  if (collections) emit('mov r11d,4096');
+  emit('call F'+(routines.length-1),'movd eax,xmm0','cdqe','{disp32} jmp done',
     'overflow: mov eax,2147483648','{disp32} jmp done',
     'division: mov eax,2147483649','{disp32} jmp done',
     'limit: mov eax,2147483650','{disp32} jmp done',
+    ...(collections?[
+      'bounds: mov eax,2147483651','{disp32} jmp done',
+      'capacity: mov eax,2147483652','{disp32} jmp done',
+      'storage: mov eax,2147483653','{disp32} jmp done']:[]),
     'done: mov edx,r10d','mov rsp,r12','add rsp,8','pop r12','pop rbp','ret');
   function lanes(type,depth=0) {
     if (type==='Int'||type==='Bool') return 1;
@@ -64,6 +70,32 @@ module.exports=function reference(source) {
           }
           return emit('{disp32} movdqa xmm0,[rbp+'+(fn.types.length-n.index)*16+']');
         case 'const': return emit('mov eax,'+n.value,'movd xmm0,eax');
+        case 'empty': return emit('pxor xmm0,xmm0');
+        case 'size': tree(n.args[0]); return emit('movd eax,xmm0','movd xmm0,eax');
+        case 'at': case 'push': {
+          const [base,arg]=n.args,d=p.data.get(base.type);
+          if (d.kind!=='collection' || d.capacity<1 || d.capacity>3 ||
+              (d.element!=='Int' && d.element!=='Bool')) throw Error('Unsupported collection');
+          tree(base); save(); tree(arg);
+          emit('movd ecx,xmm0');
+          const append=n.kind==='push';
+          if (append) {
+            if (n.capacity!==d.capacity || arg.type!==d.element) throw Error('Invalid push');
+            emit('mov eax,[rsp]','cmp eax,'+n.capacity,'{disp32} jae capacity',
+              'lea edx,[rax+1]','sub r11d,edx','{disp32} jb storage','mov [rsp],edx');
+          } else {
+            if (arg.type!=='Int' || n.type!==d.element) throw Error('Invalid at');
+            emit('cmp ecx,[rsp]','{disp32} jae bounds');
+          }
+          for (let lane=1;lane<=d.capacity;lane++) {
+            const label=a+'skip'+lane;
+            const slot='[rsp+'+4*lane+']';
+            emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label,
+              append?'mov '+slot+',ecx':'mov eax,'+slot,'{disp32} jmp '+b,label+':');
+          }
+          emit('ud2',b+':',append?'movdqa xmm0,[rsp]':'movd xmm0,eax');
+          return release();
+        }
         case 'match': {
           const [subject,...arms]=n.args;
           tree(subject);
