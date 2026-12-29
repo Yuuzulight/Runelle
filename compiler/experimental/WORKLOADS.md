@@ -202,3 +202,83 @@ mode runs qualification alone. Both timing modes repeat qualification.
     (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --division-triage > /tmp/div6.csv 2> /tmp/div6.asm)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --division-confirm > /tmp/div12.csv 2> /tmp/div12.asm)
+
+## Select the adjustment before checked arithmetic
+
+This follow-up to #122 targets the directional branch inside the fixed-cost
+register loop. The linked #122 entry compared the two step parameters,
+jumped to one of two checked updates, and jumped over the other update
+on the first path. The new entry uses cmp, two immediate mov instructions,
+cmovge, one add and jo. Loop control and the overflow branch remain.
+
+### Eligibility and fault order
+
+The existing step verifier must accept the full expression. The new case
+requires signed less-than comparing both distinct step parameters in
+either order. Each arm must add or subtract an Int literal from the same
+step parameter. That base can be the accumulator or the index. No literal
+value or name from the measured program is required.
+
+For addition the adjustment is the original literal. For subtraction
+it is the mathematical negation, provided this fits Int32. Subtracting
+INT_MIN keeps the previous path. Selection uses the original signed
+comparison flags, which the two moves preserve. Only the chosen adjustment
+is added to the base. The discarded arm performs no arithmetic, so even
+an overflow in that arm cannot surface. The one add overflows exactly
+when the chosen mathematical result lies outside signed Int32. The
+overflow check precedes any enclosing expression. The assembly oracle
+independently matches typed trees and checks representability with BigInt.
+
+The source cost is still one conditional, three comparison nodes and three
+nodes for the selected arm. The original whole-step cost and count guard
+are unchanged. If fuel might run out, the original wrapper executes from
+untouched inputs, observing first-fault order. All unsupported patterns
+keep their old code.
+
+### Qualification and results
+
+Measured implementation 70cd1fbaa8e73c795b54bcec3de8f6f0e57b830a versus
+8f69fc5984bf93ec3b80ec5652dfecefc668f037 on Debian 13.7 Linux 6.18.64,
+Xeon Platinum 8573C VM pinned to CPU 2, Node 24.22.3, GNU binutils 2.44,
+GCC 14.2.0 -O3 and rustc 1.85.0 -O with checked overflow and panic abort.
+This uses the same controls, host, 256 changing pairs, rotated and reversed
+order and timing boundaries as the workload protocol above.
+
+Eleven selection batches covered 1053 cases per revision. Four 256-pair
+batches compare stepwise BigInt results with the interpreter and both
+native builds. Directed cases include equality, both comparison orders,
+reversed entry parameters, signed extremes, an overflowing unchosen arm,
+a checked continuation and competing overflow and fuel faults at steps
+1427 and 1428. Five near misses matched #122 bytes. Both builds passed
+independent GNU assembly, ELF, linked-symbol, direct and ABI probe checks
+before timing. The 61 closed objects passed their pinned digest. All
+24 prior pair fixtures, 47 division fixtures and the weighted workload
+matched #122 bytes. Earlier sum boundary and division checks also passed.
+
+[Six-round screening](selection-triage.csv) covered both workloads.
+[12-round confirmation](selection-confirmation.csv) covered only the
+changed branch program. Times are median ± MAD in ns per checked call.
+
+| Workload | #122 | Candidate | GCC | Rust |
+|---|---:|---:|---:|---:|
+| Branch, 6 rounds | 1420 ± 20 | 883 ± 18 | 683 ± 15 | 525 ± 15 |
+| Weighted, 6 rounds | 2224 ± 66 | 2183 ± 50 | 2388 ± 90 | 2619 ± 37 |
+| Branch, 12 rounds | 1466 ± 42 | 873 ± 40 | 742 ± 53 | 506 ± 25 |
+
+All 6291456 timed calls passed. The branch candidate was faster than
+#122 in 12/12 confirmation pairs, GCC in 1/12 and Rust in 0/12. Median
+paired #122/candidate time was 1.66x. The candidate took 1.18x GCC and
+1.73x Rust time by ratio of medians. The byte-identical weighted objects
+illustrate timing variability. No weighted improvement is claimed.
+These results cover the successful threshold workload on this machine.
+
+### Reproduce the selection comparison
+
+Use a trusted checkout with the toolchain above and a clean #122 sibling.
+Each timing mode also runs the differential qualification. The standalone
+--selection mode runs qualification without timing.
+
+    git worktree add --detach ../Runelle-122 8f69fc5984bf93ec3b80ec5652dfecefc668f037
+    (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --selection-triage > /tmp/sel6.csv 2> /tmp/sel6.asm)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --selection-confirm > /tmp/sel12.csv 2> /tmp/sel12.asm)
