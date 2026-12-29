@@ -8,11 +8,11 @@ const {pcmOracle,malformed}=require('../bytes-native-checks');
 const {replay}=require('../bytes-explicit-v3');
 const {run}=require('../../../runelle/pure');
 const max=8*1024*1024;
-assert(process.argv.length===2 || (process.argv.length===3 && ['--result','--result-confirm','--diagnose','--measure','--batch','--confirm','--allocation','--allocation-confirm'].includes(process.argv[2])));
+assert(process.argv.length===2 || (process.argv.length===3 && ['--range','--range-confirm','--result','--result-confirm','--diagnose','--measure','--batch','--confirm','--allocation','--allocation-confirm'].includes(process.argv[2])));
 
 // Only the reviewed, pinned function is loaded. Keep Mana private and
 // outside the checkout. Consume at most one byte beyond the expected size.
-function guards(cwd,scan,batch,trial,compact) {
+function guards(cwd,scan,...others) {
   const bytes=Buffer.alloc(2706);
   const n=fs.readSync(0,bytes,0,bytes.length,null);
   assert.equal(n,2705,'Supply the pinned Mana blob on stdin by file redirection');
@@ -28,7 +28,8 @@ function guards(cwd,scan,batch,trial,compact) {
   const path=join(cwd,'pinned.cjs');
   fs.writeFileSync(path,'module.exports = scan => ['+fn+','+changed+'];');
   const [mana,chunked]=require(path)(scan);
-  return [mana,chunked,require(path)(batch)[1],require(path)(trial)[1],require(path)(compact)[1]].map(fn=>wav=>wav.length<=max && fn(wav));
+  return [mana,chunked,...others.map(f=>require(path)(f)[1])]
+    .map(fn=>wav=>wav.length<=max && fn(wav));
 }
 function chunk(id,payload) {
   const out=Buffer.alloc(8+payload.length+(payload.length&1));
@@ -95,7 +96,14 @@ try {
   assert.equal(trial.plan,plan);
   const assigned=require('./batch')(trial.api);
   const compact=require('./decision')(trial.api);
-  const [mana,candidate,batched,allocated,decisionOnly]=guards(cwd,scan,batching.scan,assigned.scan,compact.scan);
+  const rangeDir=join(cwd,'ranged');
+  fs.mkdirSync(rangeDir);
+  const ranged=require('./native')(rangeDir,true,true);
+  assert.equal(ranged.plan,plan);
+  const checkedBatch=require('./batch')(ranged.api);
+  const checkedDecision=require('./decision')(ranged.api);
+  const [mana,candidate,batched,allocated,decisionOnly,rangeBatch,rangeDecision]=guards(
+    cwd,scan,batching.scan,assigned.scan,compact.scan,checkedBatch.scan,checkedDecision.scan);
   function compare(b,decision,lengths) {
     trace=[];
     assert.equal(mana(b),decision);
@@ -112,6 +120,13 @@ try {
     compact.begin();
     assert.equal(decisionOnly(b),decision);
     assert.deepEqual(compact.end(),lengths);
+    checkedBatch.begin();
+    assert.equal(rangeBatch(b),decision);
+    assert.deepEqual(checkedBatch.end(),lengths);
+    assert.deepEqual(checkedBatch.counts(),assigned.counts());
+    checkedDecision.begin();
+    assert.equal(rangeDecision(b),decision);
+    assert.deepEqual(checkedDecision.end(),lengths);
     cases++;
     positive+=Number(decision);
   }
@@ -170,7 +185,7 @@ try {
   const start=12+meta.length+fmt().length+8;
   sizesCorpus.push({kind:'multi',input:multi,regions:[multi.subarray(start,start+254),multi.subarray(-258)]});
   for (const {input} of sizesCorpus)
-    for (const fn of [mana,candidate,batched,allocated,decisionOnly]) assert.equal(fn(input),true);
+    for (const fn of [mana,candidate,batched,allocated,decisionOnly,rangeBatch,rangeDecision]) assert.equal(fn(input),true);
   if (process.argv[2]==='--batch'||process.argv[2]==='--confirm')
     require('./batch').measure(api,corpus.concat(sizesCorpus),[mana,candidate,batched],process.argv[2]==='--confirm');
   if (process.argv[2]==='--measure') {
@@ -205,6 +220,9 @@ try {
     assert.equal(batching.counts().dispatches-before,lengths.length===33?2:1);
   }
   console.error('Four additional cross-batch prefix checks passed');
+  if (process.argv[2]?.startsWith('--range'))
+    require('./diagnose').range(corpus,[mana,decisionOnly,rangeDecision],[trial.api,ranged.api],
+      process.argv[2]==='--range-confirm'?12:6);
   if (process.argv[2]?.startsWith('--result'))
     require('./diagnose').compare(corpus.concat(sizesCorpus),[mana,allocated,decisionOnly],
       process.argv[2]==='--result-confirm'?12:6);

@@ -6,7 +6,7 @@ const v1=require('./bytes-explicit-v1');
 const v2=require('./bytes-explicit-v2');
 
 const v3=require('./bytes-explicit-v3');
-function encode(wire,plan,profile,homes) {
+function encode(wire,plan,profile,homes,proof) {
   profile.check(wire,plan);
   const conditional=profile!==v1;
   const [,rows,root]=JSON.parse(plan);
@@ -64,8 +64,10 @@ function encode(wire,plan,profile,homes) {
     if (!conditional || !fuel) return;
     if (fuel<=127) put(0x41,0x83,0xc1,fuel);
     else { put(0x41,0x81,0xc1); word(fuel); }
-    put(0x41,0x81,0xf9); word(10000);
-    jump('exhausted',0x0f,0x87);
+    if (!proof?.fuel) {
+      put(0x41,0x81,0xf9); word(10000);
+      jump('exhausted',0x0f,0x87);
+    }
     fuel=0;
   }
   const scopes=[];
@@ -154,8 +156,10 @@ function encode(wire,plan,profile,homes) {
       load(refs[1],0);
       count();
       // Unsigned index >= validated length also rejects negative i32.
-      put(0x3b,0x47,4);
-      jump('Bounds',0x0f,0x83);
+      if (proof?.omit.get(id)!=='byte') {
+        put(0x3b,0x47,4);
+        jump('Bounds',0x0f,0x83);
+      }
       put(0x0f,0xb6,0x44,0x07,8,0x41,0xff,0xc0);
     } else {
       load(refs[0],0);
@@ -178,7 +182,7 @@ function encode(wire,plan,profile,homes) {
         else if (op==='sub') put(0x29,0xc8);
         else if (op==='mul') put(0x0f,0xaf,0xc1);
         else throw Error('Unexpected explicit operation');
-        jump('Overflow',0x0f,0x80);
+        if (proof?.omit.get(id)!==op) jump('Overflow',0x0f,0x80);
       }
     }
     save(id);
@@ -214,6 +218,11 @@ module.exports={
   explicitText:(wire,plan)=>encode(wire,plan,v1),
   conditionalText:(wire,plan)=>encode(wire,plan,v2),
   repeatText:(wire,plan)=>encode(wire,plan,v3),
+  rangedText(wire,plan,allocation,certificate) {
+    const homes=require('./bytes-allocation').verifyAllocation(wire,plan,allocation);
+    const proof=require('./bytes-ranges').verifyRanges(wire,plan,certificate);
+    return encode(wire,plan,v3,homes,proof);
+  },
   allocatedText(wire,plan,allocation) {
     const homes=require('./bytes-allocation').verifyAllocation(wire,plan,allocation);
     return encode(wire,plan,v3,homes);

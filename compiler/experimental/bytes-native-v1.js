@@ -147,4 +147,7 @@ function compileRepeat(wire,plan) {
 function compileAllocated(wire,plan,allocation) {
   return objectFile(require('./bytes-explicit-native-v1').allocatedText(wire,plan,allocation));
 }
-module.exports = {compile,identify,compileExpression,compileExplicit,compileConditional,compileRepeat,compileAllocated};
+function compileRanged(wire,plan,allocation,certificate) {
+  return objectFile(require('./bytes-explicit-native-v1').rangedText(wire,plan,allocation,certificate));
+}
+module.exports = {compile,identify,compileExpression,compileExplicit,compileConditional,compileRepeat,compileAllocated,compileRanged};
