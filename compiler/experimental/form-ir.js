@@ -11,8 +11,9 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const mapping=v=>v==='Map1'||v==='ModuleMap1';
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1';
+const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1';
+const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -50,10 +51,12 @@ function verifyProgram(wire,version) {
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false;
   for (const layout of layouts) {
-    if (collections) {
+    if (collections && !(records(version) && tuple(layout,2))) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
-      check(name(id) && !scalar(id) && !sequences.has(id) && scalar(element));
+      check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
+      check(scalar(element) || (records(version) && forms.has(element)));
+      if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=(version==='Collection1'?3:8));
       sequences.set(id,element);
       capacities.set(id,capacity);
@@ -65,6 +68,7 @@ function verifyProgram(wire,version) {
     const sum=elements && (!payloads || kind==='enum');
     check(name(id) && !scalar(id) && !forms.has(id));
     check(Array.isArray(members) && members.length>=1 && members.length<=16);
+    if (records(version)) check(!sequences.has(id) && members.length===1);
     if (sum) check(members.length<=4);
     if (payloads && !sum) check(members.length<=3);
     let lanes=sum?1:0,depth=1;
@@ -89,6 +93,7 @@ function verifyProgram(wire,version) {
     forms.set(id,members);
   }
   if (version==='Collection2'||version==='All1'||isFold(version)) check(layouts.some(row=>row[2]>3));
+  if (records(version)) check(carriesForm);
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
@@ -189,7 +194,7 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
-  if (version==='All1'||isFold(version)) check(iterations>0);
+  if (!records(version) && (version==='All1'||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
@@ -264,8 +269,9 @@ function lowerProgram(source,version) {
   if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
-    if (collections) {
-      if (def.kind!=='collection' || !scalar(def.element) || def.capacity>(version==='Collection1'?3:8))
+    if (collections && !(records(version) && def.kind==='struct')) {
+      const record=records(version) && p.data.get(def.element)?.kind==='struct';
+      if (def.kind!=='collection' || (!scalar(def.element) && !record) || def.capacity>(version==='Collection1'?3:8))
         throw new Fault('UnsupportedCollectionProfile');
       return [name,def.element,def.capacity];
     }
@@ -279,6 +285,8 @@ function lowerProgram(source,version) {
       return [field,m.type??null];
     })];
   });
+  if (records(version) && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
+    throw new Fault('UnsupportedFormProfile');
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
@@ -416,5 +424,6 @@ module.exports={
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),
   fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
-  map:profile('Map1'),moduleMap:profile('ModuleMap1')
+  map:profile('Map1'),moduleMap:profile('ModuleMap1'),
+  records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1')
 };

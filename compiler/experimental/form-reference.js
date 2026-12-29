@@ -21,7 +21,20 @@ module.exports=function reference(source,linked=false) {
   const routines=ranked.sort((a,b)=>a[0]-b[0]).map(row=>row[1]);
   routines.push({body:p.root,types:[]});
   const wide=Array.from(p.data.values()).some(d=>d.kind==='collection' && d.capacity>3);
-  const size=t=>wide && p.data.has(t)?48:16;
+  const size=t=>wide && p.data.get(t)?.kind==='collection'?48:16;
+  function packed(t) {
+    if (t==='Int'||t==='Bool') return true;
+    const form=p.data.get(t);
+    if (!wide || form?.kind!=='struct' || form.members.size!==1) return false;
+    const field=Array.from(form.members.values())[0];
+    return field.index===0 && (field.type==='Int'||field.type==='Bool');
+  }
+  if (wide) for (const [name,d] of p.data) {
+    if (d.kind==='collection') {
+      if (!packed(d.element) || d.capacity<1 || d.capacity>8 ||
+          4+4*d.capacity>size(name)) throw Error('Invalid packed collection');
+    } else if (!packed(name)) throw Error('Invalid record layout');
+  }
   const collections=Array.from(p.data.values()).some(d=>d.kind==='collection');
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d');
   if (collections) emit('mov r11d,4096');
@@ -162,7 +175,7 @@ module.exports=function reference(source,linked=false) {
         case 'at': case 'push': {
           const [base,arg]=n.args,d=p.data.get(base.type);
           if (d.kind!=='collection' || d.capacity<1 || d.capacity>(wide?8:3) ||
-              (d.element!=='Int' && d.element!=='Bool')) throw Error('Unsupported collection');
+              !packed(d.element)) throw Error('Unsupported collection');
           tree(base); save(base.type); tree(arg);
           emit('movd ecx,xmm0');
           const append=n.kind==='push';

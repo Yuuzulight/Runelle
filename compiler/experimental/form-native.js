@@ -8,9 +8,23 @@ function encode(source,wire,target,profile) {
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1';
+  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
   const collections=wide || version==='CollectionSlots1';
-  const large=t=>wide && fields.has(t);
+  // Only collections take three registers. Each supported record owns
+  // a single named field at byte zero in a padded 16-byte value.
+  const large=t=>wide && fields.get(t)?.length===4;
+  if (version==='RecordSlots1') {
+    for (const [,row] of rows) {
+      if (row.length===4) {
+        const [element,capacity,,offsets]=row;
+        if (element!=='Int' && element!=='Bool' && fields.get(element)?.length!==1)
+          throw Error('Invalid element width');
+        if (capacity!==offsets.length || offsets.some((at,i)=>at!==4*(i+1) || at+4>48))
+          throw Error('Invalid collection span');
+      } else if (row.length!==1 || row[0][2]!==0 || row[0][3]!==4)
+        throw Error('Invalid record span');
+    }
+  }
   const functions=JSON.parse(wire)[2];
   const bytes=[],refs=[],labels=new Map();
   const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
@@ -293,6 +307,8 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileRecords:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').recordLayout),
+  compileModuleRecords:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleRecordLayout),
   compileMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').mapLayout),
   compileModuleMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleMapLayout),
   compileFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').filterLayout),
