@@ -572,3 +572,20 @@ test('Win64 scan binds block stride, state seed, tail, callbacks, length and pro
     assert.throws(()=>compileScan(bad,changed,target));
   }
 });
+
+test('scan caller guards the untouched suffix of all 16 home-space lanes',()=>{
+  for(const n of [0,1,8,9,15,16]){
+    const frame=Buffer.from(encode(Buffer.alloc(n,57)));
+    const host=scanProbe(frame,[10000n]);
+    assert(!host.includes('cmp QWORD PTR [rsp+24],r10'));
+    for(let i=0;i<16;i++)
+      assert.equal(host.includes('cmp BYTE PTR [rsp+'+(16+i)+'],'),i>=n);
+    for(const offset of [32,40,48,56,328,336,344,488,496,504])
+      assert(host.includes('cmp QWORD PTR [rsp+'+offset+'],r10'));
+  }
+  assert(probe().includes('cmp QWORD PTR [rsp+24],r10'));
+  for(const {invalidFrame} of invalidScans){
+    const host=scanProbe(invalidFrame,[10000n]);
+    for(let i=16;i<32;i++)assert(host.includes('cmp BYTE PTR [rsp+'+i+'],'));
+  }
+});

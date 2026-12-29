@@ -88,7 +88,24 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
   for(const [i,r] of regs.entries())a.push('mov r10,'+imm(canary(i)),'cmp '+r+',r10','jne failed');
   for(let i=6;i<=15;i++)a.push('movdqu xmm0,XMMWORD PTR [vec'+i+']','pcmpeqb xmm0,xmm'+i,
     'pmovmskb r10d,xmm0','cmp r10d,0FFFFh','jne failed');
-  for(let i=3;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],r10','jne failed');
+  // Only the scan uses all 32 home bytes. Its last eight scratch
+  // bytes overlap the older probes' optional guard at offset 24.
+  // Keep all other guards and check every untouched scratch byte.
+  if(scan){
+    let max=0;
+    const length=argument.readUInt32LE(4);
+    if(argument.readUInt32LE()===1&&length<=256&&argument.subarray(8+length).every(x=>x===0)){
+      for(let i=0;i<length;i+=16){
+        const codes=argument.subarray(8+i,8+Math.min(i+16,length));
+        max=Math.max(max,codes.filter(x=>x>=48&&x<=57).length);
+      }
+    }
+    for(let i=max;i<16;i++){
+      const byte=Number((canary(22+(i>>3))>>BigInt((i%8)*8))&255n);
+      a.push('cmp BYTE PTR [rsp+'+(16+i)+'],'+byte,'jne failed');
+    }
+  }
+  for(let i=scan?4:3;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],r10','jne failed');
   a.push('inc QWORD PTR [ordinal]','cmp QWORD PTR [ordinal],'+inputs.length,'jb again',
     'mov ecx,-11','call GetStdHandle','mov rcx,rax','lea rdx,results','mov r8d,'+inputs.length*stride,
     'lea r9,[rsp+48]','mov QWORD PTR [rsp+32],0','call WriteFile','test eax,eax','je failed',
