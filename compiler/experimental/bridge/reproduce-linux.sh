@@ -624,3 +624,15 @@ cmp guard/special.stage2 guard/special.stage3
 cmp guard/body.stage2 guard/body.stage3
 cp guard/special.stage3 guard/special.bin
 package guard/special 6cdc8bf8ae6912661ceac7f6b1a0f9fbdf795116b63104c0f206d506d8765fda
+
+check 9c11fc98d1e3387ee26bdc2f32ea8046e4710b3993a5c9130130c588c2702957 ../predicate.runelle
+check 2104a825e35ff75bde9d565f6d3e6fff8e7c79d55f3c0b3a5d4d5791d49a18c3 ../predicate-lower.runelle
+mkdir predicate
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../predicate.runelle > "predicate/body.$stage"
+    timeout 5 "./$stage" < ../predicate-lower.runelle > "predicate/special.$stage"
+done
+cmp predicate/special.stage2 predicate/special.stage3
+cmp predicate/body.stage2 predicate/body.stage3
+cp predicate/special.stage3 predicate/special.bin
+package predicate/special 99747a1516d500d995c24f39db18b2e4e62ed3b1af836c5c17f8adc4cf59a8aa

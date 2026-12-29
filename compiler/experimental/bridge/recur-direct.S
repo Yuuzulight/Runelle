@@ -7,7 +7,21 @@
 .endif
 .ifdef LIVE
 .set cells,320
+# Finished descriptors are three parallel arrays of 32-bit words.
+.ifdef PREDICATE
+.set .Lslots,3
+.set table,1232
+.else
+.set .Lslots,2
 .set table,1248
+.endif
+.set .Loffsets,table+4*.Lslots
+.set .Lsignatures,.Loffsets+4*.Lslots
+.set .Lfinished,.Lsignatures+4*.Lslots
+.set .Lentrybytes,.Lfinished+4
+.if (cells+4*(100+128)>table) || (.Lentrybytes+4>1280)
+.error "declarations overlap expression stack or report"
+.endif
 .set report,1280
 .set image,2064
 .ifdef SCOPED
@@ -66,7 +80,11 @@
 .set .Lkeyword,24389253
 .else
 .ifdef GUARD
+.ifdef PREDICATE
+.set endcode,22017
+.else
 .set endcode,22260
+.endif
 .else
 .set endcode,18284
 .endif
@@ -188,6 +206,15 @@
 5:
 .endif
 .ifdef GUARD
+.ifdef PREDICATE
+    # Main resolves the completed descriptor instead of appending
+    # a top-level expression. Only five services follow lookup.
+    cmp r8d,21741
+    jbe 5f
+    add r8d,100000
+    jmp 9f
+5:
+.endif
     # Guard-only intrinsic sites have private keys. Translate the
     # ordinary call arm and stmt/body suffix back to HEADER offsets.
     cmp r8d,6587
@@ -290,6 +317,10 @@
 
 .Lget:
     caller
+.ifdef PREDICATE
+    fixed 19,121806,121856
+    fixed 13,121840
+.endif
     fixed 0,34
     fixed 1,50
     fixed 2,99,155
@@ -418,14 +449,14 @@
     cmp r8d,25403
     jne 1f
     # Only an active, unfinished Int declaration owns these slots.
-    mov edi,[r15+table+24]
-    cmp edi,1
+    mov edi,[r15+.Lfinished]
+    cmp edi,.Lslots-1
     ja .Linvalid
     lea eax,[rdi+1]
     cmp eax,[r15+cells+44]
     jne .Linvalid
     mov eax,[r15+cells+320]
-    cmp eax,[r15+table+16+rdi*4]
+    cmp eax,[r15+.Lsignatures+rdi*4]
     jne .Linvalid
     mov edi,[r15+cells+328]
     test edi,edi
@@ -473,12 +504,12 @@
     jne 1f
     mov edi,[r15+cells+44]
     dec edi
-    cmp edi,1
+    cmp edi,.Lslots-1
     ja .Linvalid
     lea eax,[rdi+1400]
     cmp ecx,eax
     jne .Linvalid
-    mov eax,[r15+table+8+rdi*4]
+    mov eax,[r15+.Loffsets+rdi*4]
     ret
 1:
 .else
@@ -509,7 +540,11 @@
 8:  mov eax,[r15+cells+rcx*4]
     ret
 2:  mov edi,[r15+cells+40]
+.ifdef LIVE
+    cmp edi,.Lslots-1
+.else
     cmp edi,1
+.endif
     ja .Linvalid
 .ifdef LIVE
     cmp edi,[r15+cells+44]
@@ -526,21 +561,21 @@
     jne .Linvalid
     # Names are visible for duplicate checks. Only finished bodies
     # may provide a callable descriptor.
-    cmp edi,[r15+table+24]
+    cmp edi,[r15+.Lfinished]
     jae .Lreject
     cmp r8d,4111
     jne 4f
     lea eax,[rdi+1400]
     cmp eax,ecx
     jne .Linvalid
-    mov eax,[r15+table+8+rdi*4]
+    mov eax,[r15+.Loffsets+rdi*4]
     ret
 4:  cmp r8d,4177
     jne .Linvalid
     lea eax,[rdi+2500]
     cmp eax,ecx
     jne .Linvalid
-    mov eax,[r15+table+16+rdi*4]
+    mov eax,[r15+.Lsignatures+rdi*4]
     ret
 .else
     cmp r8d,4023
@@ -612,6 +647,10 @@
 
 .Lput:
     caller
+.ifdef PREDICATE
+    fixed 5,121819
+    fixed 6,121907
+.endif
 .ifdef GUARD
     fixed 4,96587,96633,96679,96725,96771,96817,96863,96909,96955
     fixed 4,97001,97047,97099,97145,97214,97260,97340,97386,97437
@@ -619,6 +658,15 @@
     fixed 4,98024,98070,98116,98162,98208,98306,98352,98420,98466
     fixed 4,98512,98558,99762,100182,100228,100296,100342,100388,100548
     fixed 4,100599,100765,100811,100857,100903
+.ifdef PREDICATE
+    cmp r8d,98828
+    jne 1f
+    cmp DWORD PTR [r15+cells+240],63
+    jne .Linvalid
+    cmp edx,1
+    jne .Linvalid
+1:
+.endif
     fixed 71,98828
     fixed 60,99081,99874,100001,100667,100971
     fixed 8,99252
@@ -1169,13 +1217,13 @@
     test edx,edx
     jne .Linvalid
     jmp 8f
-1:  mov edi,[r15+table+24]
+1:  mov edi,[r15+.Lfinished]
     cmp r8d,11218
     jne 1f
     cmp ecx,11
     jne .Linvalid
     inc edi
-    cmp edi,2
+    cmp edi,.Lslots
     ja .Linvalid
     cmp edx,edi
     jne .Linvalid
@@ -1189,11 +1237,11 @@
     inc edi
     cmp edi,[r15+cells+44]
     jne .Linvalid
-    mov [r15+table+24],edi
+    mov [r15+.Lfinished],edi
     jmp 8f
 1:  cmp r8d,11089
     jne 1f
-    cmp edi,1
+    cmp edi,.Lslots-1
     ja .Linvalid
     lea eax,[rdi+300]
     cmp ecx,eax
@@ -1205,19 +1253,19 @@
     ret
 1:  cmp r8d,11162
     jne 1f
-    cmp edi,1
+    cmp edi,.Lslots-1
     ja .Linvalid
     lea eax,[rdi+1400]
     cmp ecx,eax
     jne .Linvalid
     cmp edx,[r15+report+8]
     jne .Linvalid
-    mov [r15+table+8+rdi*4],edx
+    mov [r15+.Loffsets+rdi*4],edx
     xor eax,eax
     ret
 1:  cmp r8d,9475
     jne 1f
-    cmp edi,1
+    cmp edi,.Lslots-1
     ja .Linvalid
     lea eax,[rdi+2500]
     cmp ecx,eax
@@ -1226,7 +1274,7 @@
     ja .Linvalid
     cmp edx,[r15+cells+320]
     jne .Linvalid
-    mov [r15+table+16+rdi*4],edx
+    mov [r15+.Lsignatures+rdi*4],edx
     xor eax,eax
     ret
 1:
@@ -1401,7 +1449,7 @@
 2:
 .endif
     # Only the four consecutive entry displacement bytes, once.
-    mov edi,[r15+table+28]
+    mov edi,[r15+.Lentrybytes]
     cmp edi,4
     jae .Linvalid
 .ifdef HEADER
@@ -1415,9 +1463,34 @@
     cmp BYTE PTR [r15+image+rcx],0
     jne .Linvalid
     lea r8d,[rax+4]
+.ifdef PREDICATE
+    # Dispatch only to a completed, nullary main. Recheck identity,
+    # offset and signature independently of the lookup result.
+    mov eax,[r15+cells+52]
+    cmp eax,[r15+report+8]
+    jae .Linvalid
+    xor r9d,r9d
+.LmainSlot:
+    cmp r9d,[r15+.Lfinished]
+    jae .Linvalid
+    cmp r9d,.Lslots
+    jae .Linvalid
+    cmp DWORD PTR [r15+table+r9*4],427566
+    je .LmainFound
+    inc r9d
+    jmp .LmainSlot
+.LmainFound:
+    cmp DWORD PTR [r15+.Lsignatures+r9*4],0
+    jne .Lreject
+    cmp eax,[r15+.Loffsets+r9*4]
+    jne .Linvalid
+    sub eax,r8d
+    jb .Linvalid
+.else
     mov eax,[r15+report+8]
     sub eax,r8d
     jbe .Linvalid
+.endif
 .else
     lea eax,[rdi+7]
     cmp eax,ecx
@@ -1432,7 +1505,7 @@
     cmp eax,[r15+cells+24]
     jne .Linvalid
     mov [r15+image+rcx],dl
-    inc DWORD PTR [r15+table+28]
+    inc DWORD PTR [r15+.Lentrybytes]
     xor eax,eax
     ret
 1:
@@ -1508,7 +1581,11 @@ _start:
 .endif
 .else
 .ifdef GUARD
+.ifdef PREDICATE
+    cmp DWORD PTR [r15],0x3454534c
+.else
     cmp DWORD PTR [r15],0x3354534c
+.endif
 .else
     cmp DWORD PTR [r15],0x3856494c
 .endif
@@ -1613,9 +1690,9 @@ _start:
     cmp DWORD PTR [r15+headpc],0
     je .Lreject
 .endif
-    cmp DWORD PTR [r15+table+28],4
+    cmp DWORD PTR [r15+.Lentrybytes],4
     jne .Linvalid
-    mov eax,[r15+table+24]
+    mov eax,[r15+.Lfinished]
     cmp eax,[r15+cells+44]
     jne .Linvalid
     cmp DWORD PTR [r15+cells+320],0

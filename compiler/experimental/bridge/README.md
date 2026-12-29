@@ -2802,6 +2802,54 @@ token cell, classification and suffix accumulation. Neither the
 standalone scanner witnesses nor these profiles compile the compiler
 itself.
 
+### Equality and named entry for the whitespace predicate
+
+LST4 compiles these three fixed declarations under explicit limits 0
+and 256. The first two are lines 3 and 13 of bootstrap/compiler.runelle.
+
+    system limit 0
+    art ch()->Int { return get(0) }
+    art space()->Int { return add(add(eq(ch(),32),eq(ch(),9)),add(eq(ch(),13),eq(ch(),10))) }
+    art main()->Int { put(0,read()) return space() }
+
+The restricted compiler uses the original eq arm at line 159. It
+compares two 32-bit operands, zero-extends the equality flag to 0
+or 1 and marks the result with Bool tag 63. The checked add operations
+consume those flags in source order and produce an Int. numarg() marks
+cell 71. The named entry uses lines 518–519, which allow this compiler
+pattern. The top-level expression entry is unavailable in LST4.
+
+The 22017-byte compiler and 57287-byte lowering pass share the first
+863 service positions with LST3. In the existing 3232-byte frame,
+the expression stack ends at exclusive offset 1232. Three names,
+three offsets and three signatures occupy bytes 1232–1267, followed
+by the finished count and patch count. Four padding bytes precede the
+unchanged report at 1280. The entry patch rechecks the nullary main
+token (427566), completed slot, code extent and displacement from PC
+17. The fixed scanner declarations start at PCs 17, 37 and 245.
+Single-slot signed Int32 comparisons and a two-slot program with main
+first check zero displacement. Those seven images stay data.
+
+Each build compares nine images and their reports before and after
+31 empty refusals. GNU assembly and the hosted compiler must agree.
+All 1135 single-byte mutations of one complete report and image,
+four damaged snapshots and 877 malformed lowering controls remain
+outside execution. Only the two 303-byte predicate images pass the
+closed linker gate. The harness checks the read and store before
+the four ordered lookahead loads, their return addresses and saved
+operands, depth restoration, stack sentinel and unchanged budget.
+No loop tick occurs. EOF stores -1. Empty input with a pending error
+exits 3 before the store. A real byte precedes any pending error.
+
+The 278 runs per build include every byte at budget 0, whitespace
+neighbors at 256 and terminal and maximum-length cases at both.
+Only tab, LF, CR and space match. This classifies one lookahead.
+Skipping a run still requires combining the guarded bump, equality
+and signed comparison, and the budgeted while path. The unmodified
+helper graph needs at least bad, ch, bump, space and a driver, plus
+room beyond this profile's 256-byte source frame. Token storage and
+suffix recognition remain separate work.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2940,7 +2988,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventy-three raw and linked programs and
+oracles. The two runs must agree on all seventy-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
