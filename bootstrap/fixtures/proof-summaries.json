@@ -1,0 +1,58 @@
+[
+  {
+    "name": "loop-returns",
+    "source": "system limit 2 mut art by()->Int{bind b=read() if lt(b,0){abort(4)}else{} return b} art word()->Int{bind a=by() bind b=by() return add(a,mul(b,256))} art main()->Int{bind count=by() bind seed=word() var n=count var acc=seed while n{set acc=band(add(mul(acc,31),17),65535) set n=sub(n,1)} return write(band(acc,255))}",
+    "input": "020100",
+    "output": "e1",
+    "status": 0
+  },
+  {
+    "name": "normal-join",
+    "source": "system limit 0 mut art choose()->Int{var x=10 if read(){set x=20}else{} return x} art main()->Int{bind x=choose() return write(band(mul(x,2),255))}",
+    "input": "01",
+    "output": "28",
+    "status": 0
+  },
+  {
+    "name": "param-unknown",
+    "source": "system limit 0 mut art same(p:Int)->Int{return p} art main()->Int{bind x=same(3) return write(band(mul(x,2),255))}",
+    "input": "",
+    "output": "06",
+    "status": 0
+  },
+  {
+    "name": "self-recursive",
+    "source": "system limit 0 mut art rec()->Int{if 0{rec()}else{} return 1} art main()->Int{bind x=rec() return write(band(mul(x,2),255))}",
+    "input": "",
+    "output": "02",
+    "status": 0
+  },
+  {
+    "name": "terminal-art",
+    "source": "system limit 0 mut art fail()->Int{write(65) abort(4) return 1} art main()->Int{return fail()}",
+    "input": "",
+    "output": "41",
+    "status": 4
+  },
+  {
+    "name": "call-invalidation",
+    "source": "system limit 0 mut art val()->Int{write(65) return band(read(),255)} art main()->Int{var n=1 bind x=val() return write(band(add(n,x),255))}",
+    "input": "02",
+    "output": "4103",
+    "status": 0
+  },
+  {
+    "name": "same-local-spelling",
+    "source": "system limit 0 mut art first()->Int{bind x=3 return x} art second()->Int{bind x=5 return x} art main()->Int{bind x=first() bind y=second() return write(add(x,y))}",
+    "input": "",
+    "output": "08",
+    "status": 0
+  },
+  {
+    "name": "fault-in-return",
+    "source": "system limit 0 mut art over(p:Int)->Int{return add(p,1)} art main()->Int{write(65) return over(2147483647)}",
+    "input": "",
+    "output": "41",
+    "status": 3
+  }
+]
