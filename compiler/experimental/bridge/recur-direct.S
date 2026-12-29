@@ -22,6 +22,16 @@
 # Last word split into two unsigned 16-bit fields (PC <= 1024).
 .set completed,3230
 .set branchcap,8
+.ifdef DEEP
+# One suspended outer branch between the output buffer and local names.
+.set parent,image+1024
+.set base,parent+16
+.set savedCount,parent+20
+.set savedJoin,parent+24
+.if savedJoin+4 > 3136
+.error "branch state overlaps locals"
+.endif
+.endif
 .endif
 .endif
 .else
@@ -186,11 +196,24 @@
     fixed 15,12019
     cmp r8d,11786
     jne 1f
+.ifdef DEEP
+    mov eax,[r15+base]
+    cmp eax,3
+    ja .Linvalid
+    lea edi,[rax+101]
+    cmp ecx,edi
+    jne .Linvalid
+    add eax,3
+    cmp r10d,eax
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+rcx*4],550
+.else
     cmp ecx,101
     jne .Linvalid
     cmp r10d,3
     jne .Linvalid
     cmp DWORD PTR [r15+cells+404],550
+.endif
     jne .Linvalid
     jmp 8f
 1:
@@ -451,10 +474,63 @@
     jne 2f
     cmp ecx,8
     jne .Linvalid
+.ifdef DEEP
+    cmp edx,[r15+report+8]
+    jne .Linvalid
+    cmp DWORD PTR [r15+phase],1
+    je 1f
+    test r10d,r10d
+    jz .Louter
+    # save() inside an arm. Reserve one completion for the parent.
+    cmp DWORD PTR [r15+base],0
+    jne .Lreject
+    cmp WORD PTR [r15+completed],branchcap-1
+    jae .Lreject
+    cmp DWORD PTR [r15+patched],0
+    jne .Linvalid
+    cmp r10d,[r15+level]
+    jne .Linvalid
+    cmp r10d,3
+    je .Lthen
+    cmp r10d,1
+    jne .Linvalid
+    cmp DWORD PTR [r15+phase],3
+    jne .Linvalid
+    mov eax,[r15+second]
+    jmp .Lsuspend
+.Lthen:
+    cmp DWORD PTR [r15+phase],2
+    jne .Linvalid
+    mov eax,[r15+first]
+.Lsuspend:
+    cmp eax,[r15+cells+396+r10*4]
+    jne .Linvalid
+    add eax,4
+    cmp eax,edx
+    ja .Linvalid
+    mov eax,[r15+cells+160]
+    cmp eax,[r15+floor]
+    jb .Linvalid
+    cmp eax,16
+    ja .Linvalid
+    mov [r15+savedCount],eax
+    movzx eax,WORD PTR [r15+priorjoin]
+    mov [r15+savedJoin],eax
+    mov rax,[r15+phase]
+    mov [r15+parent],rax
+    mov rax,[r15+second]
+    mov [r15+parent+8],rax
+    mov [r15+base],r10d
+    mov QWORD PTR [r15+first],0
+    mov [r15+priorjoin],dx
+    jmp .Lbegin
+.Louter:
+.else
     cmp edx,[r15+report+8]
     jne .Linvalid
     test r10d,r10d
     jne 1f
+.endif
 .ifdef PAIR
     # A second statement can start only after both fields were patched.
     # Keep the old join as a lower bound until this function finishes.
@@ -499,11 +575,19 @@
 .Lbegin:
     mov DWORD PTR [r15+phase],1
     jmp 8f
+.ifdef DEEP
+1:  mov eax,[r15+base]
+    add eax,2
+    cmp eax,r10d
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+396+r10*4],550
+.else
 1:  cmp r10d,2
     jne .Lreject
     cmp DWORD PTR [r15+phase],1
     jne .Linvalid
     cmp DWORD PTR [r15+cells+404],550
+.endif
     jne .Linvalid
     cmp edx,15
     jb .Linvalid
@@ -594,12 +678,23 @@
     jne .Linvalid
     cmp DWORD PTR [r15+active],1
     jne .Linvalid
+.ifdef DEEP
+    mov eax,r10d
+    sub eax,[r15+base]
+    cmp eax,3
+    jne 2f
+    cmp DWORD PTR [r15+phase],2
+    jne .Linvalid
+    jmp 1f
+2:  cmp eax,1
+.else
     cmp r10d,3
     jne 2f
     cmp DWORD PTR [r15+phase],2
     jne .Linvalid
     jmp 1f
 2:  cmp r10d,1
+.endif
     jne .Linvalid
     cmp DWORD PTR [r15+phase],3
     jne .Linvalid
@@ -636,6 +731,10 @@
 .ifdef BLOCK
     cmp DWORD PTR [r15+level],0
     jne .Linvalid
+.ifdef DEEP
+    cmp DWORD PTR [r15+base],0
+    jne .Linvalid
+.endif
     test DWORD PTR [r15+phase],3
     jne .Linvalid
     mov DWORD PTR [r15+phase],0
@@ -946,6 +1045,42 @@
     jae .Linvalid
     mov [r15+priorjoin],ax
     inc WORD PTR [r15+completed]
+.ifdef DEEP
+    # fix() already popped the inner JMP. The outer reservation must
+    # still occupy its original stack slot and be entirely unpatched.
+    mov eax,[r15+base]
+    cmp eax,r10d
+    jne .Linvalid
+    test eax,eax
+    jz .LclearPatch
+    mov edi,[r15+savedCount]
+    cmp edi,[r15+cells+160]
+    jne .Linvalid
+    mov [r15+level],eax
+    mov rdi,[r15+parent]
+    mov [r15+phase],rdi
+    mov rdi,[r15+parent+8]
+    mov [r15+second],rdi
+    mov edi,[r15+savedJoin]
+    mov [r15+priorjoin],di
+    mov edi,[r15+phase]
+    sub edi,2
+    cmp edi,1
+    ja .Linvalid
+    mov edi,[r15+first+rdi*4]
+    cmp edi,[r15+cells+396+r10*4]
+    jne .Linvalid
+    cmp edi,1020
+    ja .Linvalid
+    cmp DWORD PTR [r15+image+rdi],0
+    jne .Linvalid
+    mov QWORD PTR [r15+parent],0
+    mov QWORD PTR [r15+parent+8],0
+    mov QWORD PTR [r15+base],0
+    mov DWORD PTR [r15+savedJoin],0
+    mov DWORD PTR [r15+patched],0
+    jmp 3f
+.endif
 .LclearPatch:
 .endif
     mov DWORD PTR [r15+patched],0
@@ -1033,7 +1168,11 @@ _start:
 .ifdef BLOCK
 .ifdef PAIR
 .ifdef SERIES
+.ifdef DEEP
+    cmp DWORD PTR [r15],0x3756494c
+.else
     cmp DWORD PTR [r15],0x3656494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3556494c
 .endif

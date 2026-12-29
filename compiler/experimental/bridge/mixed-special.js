@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'deep') return {
+    end:17830,entry:'407a3b',extent:'006bec',sites:[713,367,95],
+    syscalls:[0x6a65,0x6bc5,0x6be8],
+    hash:'844a69188495c01b47ba442d71122103e85efb4dceafb60ecb0b2da2bef77137',
+  };
   if (profile === 'series') return {
     end:17830,entry:'40782c',extent:'0069dd',sites:[713,367,95],
     syscalls:[0x6856,0x69b6,0x69d9],
@@ -193,7 +198,7 @@ function verify(dir,special,mixed,bind=false) {
   const calls=verifyImage(dir,special,bind);
   if (bind==='block') {
     // All linked adapters must recover exactly the same pass sites.
-    for (const name of ['pair','series'])
+    for (const name of ['pair','series','deep'])
       assert.deepEqual(verifyImage(join(dir,'..',name),special,name),calls);
   }
   rejectLowerings(dir,mixed,calls);

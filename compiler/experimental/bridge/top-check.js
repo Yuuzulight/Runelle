@@ -170,7 +170,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
-  if (graph==='pair' || graph==='series') return require('./live-check')(compile,interpret,execute,true,true,graph);
+  if (['pair','series','deep'].includes(graph)) return require('./live-check')(compile,interpret,execute,true,true,graph);
   if (graph==='block') return require('./live-check')(compile,interpret,execute,true,true);
   if (graph==='scoped') return require('./live-check')(compile,interpret,execute,true);
   if (graph==='loads') return require('./live-check')(compile,interpret,execute);

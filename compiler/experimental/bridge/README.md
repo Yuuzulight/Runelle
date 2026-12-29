@@ -2444,6 +2444,54 @@ Nine and ten branches, a branch within an arm, and while remain
 excluded. Nested branches would need separate pending fields and
 scope floors for each active level. The bootstrap remains a dependency.
 
+### Two active branch levels
+
+The LIV7 adapter (DEEP) retains the eight-statement budget per
+function. It counts both arms at compile time. Each arm may contain
+sequential branches but a third active level is refused. The pinned
+Runelle body() already calls itself. Its source, compiler output and
+lowering pass remain unchanged. Four nested fixtures refused by LIV6
+are now positive cases in LIV7. The earlier layouts stay pinned.
+
+One suspended parent uses bytes 3088–3115 of the existing 3232-byte
+private frame. The output buffer ends at 3088 exclusive and local
+name storage starts at 3136. The adapter saves the phase, two field
+positions, lexical floor, parent stack depth, live count and previous
+join. The completed count remains shared. Before admitting a child,
+the adapter reserves one completion for its parent and checks that
+the parent field is still at the stack top. No child can suspend a
+second parent.
+
+The first arm adds three compiler entries and the other adds one.
+The inner condition runs at parent depth plus two. The inner arms
+therefore save their floors at logical cells 3806 or 3804 in an outer
+then arm, and 3804 or 3802 in an outer else arm. Those reused indices
+are never simultaneously active. The inner JMP must finish its four
+checked writes and restore the live count and stack depth. Only then
+does the adapter restore the outer fields, verify the outstanding
+zero placeholder against the actual top and clear the saved state.
+Separate join checks allow an inner else and its parent to finish
+at the same PC. An independent walk of the emitted control targets
+checks that both children fit inside each matching JE/JMP interval.
+
+Each fresh build checks 23 complete images against hosted compilation
+and independent assembly, with 46 compiler traces including replay.
+Twenty-one pass the linked execution gate. The 15- and 16-local cases
+stay data under the existing 96-byte runtime cap. The nested binding
+case with 40 unary calls consumes six branch entries, one pending
+binding, 120 argument entries and one formal name. This fills the
+128-entry compiler stack. A 41st call fails. Cases also include
+earlier-function calls in conditions, both arms, released name reuse,
+the full 1024-byte output and the shared eight-branch boundary.
+
+All 134 native refusals require exit 2 and empty output (90 shared
+source errors, 26 restricted profile exclusions and 18 frame controls).
+The 68 detailed first-fault observations remain hosted only. All 936
+invalid fixup controls and 1061 report mutations stay data. The same
+713 service sites and 716 shared lowering refusals cover the four
+layouts. Loops, deeper nesting and general compiler services remain
+outside this slice. Native stage reproduction still needs the seed.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2575,7 +2623,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-one raw and linked programs and
+oracles. The two runs must agree on all sixty-two raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

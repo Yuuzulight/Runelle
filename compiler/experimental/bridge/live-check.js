@@ -1,5 +1,5 @@
 'use strict';
-// Closed fixtures. Only pinned LIV2 through LIV6 subsets reach linked execution.
+// Closed fixtures. Only pinned LIV2 through LIV7 subsets reach linked execution.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -222,6 +222,79 @@ const seriesExcluded=[
   tooLarge,
 ];
 
+const deepLimit=n=>nestedLimit(n).replace('if x {','if x{if x{').replace('else {} return','else{}}else{}return');
+const deepData=[deepLimit(15),deepLimit(16)];
+// Two then arms (6), pending bind (1), 40 descriptors (120) and
+// the innermost formal name (1) consume exactly 128 compiler entries.
+const deepCalls=n=>'art f(a:Int)->Int{return a}art g(a:Int)->Int{if a{if a{bind x='+
+  'f('.repeat(n)+'a'+')'.repeat(n)+'}else{}}else{}return a}return g(1)';
+const deepCases=[
+  ...[0,1].flatMap(a=>[0,-1].map(b=>
+    'art f(a:Int,b:Int)->Int{bind x=a if x{bind c=b if c{bind d=c}else{bind d=x}bind d=c}'+
+    'else{bind c=a if b{bind d=c}else{bind d=b}}bind c=b return c}return f('+a+','+b+')')),
+  ...[0,1].map(n=>'art f()->Int{if '+n+'{if 1{bind a=1 bind b=a}else{}}else{if 0{}else{bind a=2 bind b=a}}bind a=-8 return a}return f()'),
+  ...[0,1].map(n=>'art f(x:Int)->Int{return x}art g(a:Int)->Int{if a{bind b=a if f(b){bind c=f(b)}else{}}'+
+    'else{bind b=a if f(b){}else{bind c=f(b)}}return f(a)}return g('+n+')'),
+  wrap('if a{'+empty(7)+'}else{}return b'),
+  wrap('if a{}else{'+empty(7)+'}return b'),
+  wrap(empty(3)+'if b{if a{}else{}}else{if b{}else{}}'+empty(2)+'return b'),
+  wrap('if a{if b{}else{}}else{} if b{}else{if a{}else{}} return b'),
+  // Four inputs refused by LIV6 now have checked two-level layouts.
+  ...[...blockExcluded,...pairExcluded.slice(3,5)].filter(s=>s.includes('{ if ')),
+  deepLimit(9),deepCalls(39),deepCalls(40),
+  runOf(8),
+  fullImage,
+];
+const deepErrors=[
+  wrap('if a{bind c=b if c{bind c=2147483648}else{}}else{}return b'),
+  wrap('if a{}else{if b{}else{bind a=missing}}return b'),
+  wrap('if a{if b{bind x=a bind x=b}else{}}else{}return b'),
+  wrap('if a{if b{bind c=a}else{bind d=c}}else{}return b'),
+  wrap('if a{}else{if b{}else{bind c=a}bind d=c}return b'),
+  wrap('if a{bind c=a if b{bind x=c}else{}}else{if c{}else{}}return b'),
+  wrap('if a{if b{}else{bind c=-2147483649}}else{}return b'),
+  wrap('if a{if b{}}else{}return b'),
+  wrap('if a{}else{if a{}else{bind x=b}return b'),
+  wrap('if a{if b{bind x=b}else{}}else{}return x'),
+  deepLimit(17),deepCalls(41),
+];
+const deepExcluded=[
+  ...seriesExcluded.filter(s=>!deepCases.includes(s)),
+  ...['if a{}else{}','while a{}'].flatMap(inner=>[
+    wrap('if a{if b{'+inner+'}else{}}else{}return b'),
+    wrap('if a{if b{}else{'+inner+'}}else{}return b'),
+    wrap('if a{}else{if b{'+inner+'}else{}}return b'),
+    wrap('if a{}else{if b{}else{'+inner+'}}return b'),
+  ]),
+  wrap('if a{'+empty(8)+'}else{}return b'),
+  wrap('if a{}else{'+empty(8)+'}return b'),
+  wrap('if a{'+empty(4)+'}else{'+empty(4)+'}return b'),
+];
+
+// Reconstruct intervals from the ordered control targets. JE lands
+// immediately after its matching JMP. Both children must fit their arm.
+function checkIntervals(jumps,returns) {
+  let index=0;
+  for (const [ret] of returns) {
+    let count=0;
+    function walk(start,end,depth) {
+      while (index<jumps.length && jumps[index][0]<end) {
+        const [pc,op,alt]=jumps[index++];
+        assert(op==='je' && start<=pc && depth<2 && ++count<=branchCap);
+        assert(pc+6<=alt-5 && alt<=end);
+        walk(pc+6,alt-5,depth+1);
+        assert(index<jumps.length);
+        const [skip,jump,join]=jumps[index++];
+        assert(jump==='jmp' && skip===alt-5 && alt<=join && join<=end);
+        walk(alt,join,depth+1);
+        start=join;
+      }
+    }
+    walk(11,ret,0);
+  }
+  assert.equal(index,jumps.length);
+}
+
 // Jump destinations are independent source labels. A forward but wrong
 // target, a backward edge or an incomplete field must never reach linking.
 function checkFixups(bytes,targets) {
@@ -236,10 +309,11 @@ function checkFixups(bytes,targets) {
     end=field+4;
   }
 }
-function rejectFixups(plan,series) {
+function rejectFixups(plan,series,deep) {
   const {full,loads:{targets}}=plan;
   const jumps=targets.filter(t=>t[1]!=='call');
-  if (series) {
+  if (deep) checkIntervals(jumps,plan.loads.returns);
+  else if (series) {
     let index=0;
     for (const [ret] of plan.loads.returns) {
       let count=0;
@@ -260,7 +334,9 @@ function rejectFixups(plan,series) {
     const field=pc+(op==='je' ? 2 : 1);
     // Empty arms can share a target. For a single statement substitute
     // the opposite opcode address instead of a valid shared destination.
-    const other=!series ? jumps[i^2][2] : jumps.length===2 ? jumps[i^1][0] : jumps[(i+2)%jumps.length][2];
+    const other=deep ? (jumps.find(j=>j[2]!==target)?.[2] ?? jumps[i^1][0])
+      : !series ? jumps[i^2][2]
+      : jumps.length===2 ? jumps[i^1][0] : jumps[(i+2)%jumps.length][2];
     assert.notEqual(other,target);
     for (const dest of [pc,field+1,target+1,full.length+1,other]) {
       const copy=Buffer.from(full);
@@ -273,9 +349,9 @@ function rejectFixups(plan,series) {
   }
   return rejected;
 }
-function frame(text,loads,scoped,block,pair,series) {
+function frame(text,loads,scoped,block,pair,series,deep) {
   const data=Buffer.alloc(264);
-  data.write(series ? 'LIV6' : pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
+  data.write(deep ? 'LIV7' : series ? 'LIV6' : pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
@@ -412,45 +488,53 @@ function model(dir,text,plan) {
       }
       if (saved && !floor && !arity) { cleanup.push([pc++,'pop rbp']); asm.push('pop rbp'); }
     }
-    const steps=[bindings(0)];
     let branches=0;
-    while (plan?.block && tokens[at]==='if') {
-      assert(++branches<=(plan.series ? branchCap : plan.pair ? 2 : 1));
-      const label=id+'_'+branches;
-      take('if');
-      const condition=expr(2);
-      const floor=locals.length;
-      const arm=base=>{
-        take('{');
-        const run=bindings(base);
-        leave(floor);
-        take('}');
-        return run;
-      };
-      asm.push('test eax,eax','{disp32} je .Lelse_'+label);
-      const skip=[pc+2,'je'];
-      targets.push(skip);
-      pc+=8;
-      const yes=arm(3);
-      asm.push('{disp32} jmp .Lend_'+label,'.Lelse_'+label+':');
-      const join=[pc,'jmp'];
-      targets.push(join);
-      pc+=5;
-      skip.push(pc);
-      take('else');
-      const no=arm(1);
-      asm.push('.Lend_'+label+':');
-      join.push(pc);
-      steps.push((values,used,depth)=>{
-        const selected=condition(values,used,depth) ? yes : no;
-        selected(values.slice(),used,depth);
+    function sequence(base,depth) {
+      const steps=[bindings(base)];
+      while (plan?.block && tokens[at]==='if') {
+        assert(depth<(plan.deep ? 2 : 1));
+        assert(++branches<=(plan.series ? branchCap : plan.pair ? 2 : 1));
+        const label=id+'_'+branches;
+        take('if');
+        const condition=expr(base+2);
+        const floor=locals.length;
+        const arm=shift=>{
+          take('{');
+          const run=sequence(base+shift,depth+1);
+          leave(floor);
+          take('}');
+          return run;
+        };
+        asm.push('test eax,eax','{disp32} je .Lelse_'+label);
+        const skip=[pc+2,'je'];
+        targets.push(skip);
+        pc+=8;
+        const yes=arm(3);
+        asm.push('{disp32} jmp .Lend_'+label,'.Lelse_'+label+':');
+        const join=[pc,'jmp'];
+        targets.push(join);
+        pc+=5;
+        skip.push(pc);
+        take('else');
+        const no=arm(1);
+        asm.push('.Lend_'+label+':');
+        join.push(pc);
+        steps.push((values,used,depth)=>{
+          const selected=condition(values,used,depth) ? yes : no;
+          selected(values.slice(),used,depth);
+          return used;
+        },bindings(base));
+      }
+      return (values,used,callDepth)=>{
+        for (const step of steps) used=step(values,used,callDepth);
         return used;
-      },bindings(0));
+      };
     }
+    const statements=sequence(0,0);
     take('return');
     const result=expr(0);
     const body=(values,used,depth)=>{
-      for (const step of steps) used=step(values,used,depth);
+      used=statements(values,used,depth);
       return result(values,used,depth);
     };
     leave(0);
@@ -499,12 +583,12 @@ function model(dir,text,plan) {
 }
 
 module.exports=function fixtures(compile,source,execute,scoped=false,block=false,profile=null) {
-  const series=profile==='series',pair=series || profile==='pair';
+  const deep=profile==='deep',series=deep || profile==='series',pair=series || profile==='pair';
   const loads=!!execute;
   const plans=[];
-  const positive=series ? seriesCases : pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
-  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : [],series ? seriesErrors : []) : loads ? invalid.concat(badReads) : invalid;
-  const outside=loads ? excluded.filter(s=>s!==identity).concat(series ? seriesExcluded : pair ? pairExcluded : block ? blockExcluded : []) : excluded;
+  const positive=deep ? deepCases.concat(deepData) : series ? seriesCases : pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
+  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : [],series ? seriesErrors : [],deep ? deepErrors : []) : loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity).concat(deep ? deepExcluded : series ? seriesExcluded : pair ? pairExcluded : block ? blockExcluded : []) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -516,12 +600,13 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   try {
     for (const spec of positive) {
       const text='system '+spec;
-      const plan=loads ? {scoped,block,pair,series,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
+      const plan=loads ? {scoped,block,pair,series,deep,dataOnly:deep ? deepData.includes(spec) : block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
       const bytes=model(dir,text,plan);
+      if (deep && spec===deepCalls(40)) assert.equal(bytes[48],127);
       if (series && spec===fullImage) assert.equal(plan.full.length,1024);
       if (loads && !plan.dataOnly) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text,loads,scoped,block,pair,series),bytes,status:0});
+      rows.push({input:frame(text,loads,scoped,block,pair,series,deep),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
     for (const spec of [...negative,...outside]) {
@@ -530,8 +615,17 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
       assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
       if (series && spec===tooLarge) assert.equal(r.bytes.length,1026);
-      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair,series} : null),assert.AssertionError,text);
-      reject(frame(text,loads,scoped,block,pair,series));
+      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair,series,deep} : null),assert.AssertionError,text);
+      reject(frame(text,loads,scoped,block,pair,series,deep));
+    }
+    if (deep) {
+      const faults=[[259,7],[257,3],[280,7],[125,6],[125,3],[123,4],[0,5],
+        [125,4],[609900366,1],[125,1],[282,6],[257,128]];
+      assert.equal(faults.length,deepErrors.length);
+      for (const [i,[token,sp]] of faults.entries()) {
+        const input=Buffer.from('system '+deepErrors[i]);
+        assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},deepErrors[i]);
+      }
     }
     if (series) {
       const faults=[[258,4],[257,2],[280,4],[125,3],[0,2],[609900366,1],[123,3],[125,1]];
@@ -597,7 +691,8 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   if (loads) {
     const digest=require('node:crypto').createHash('sha256');
     plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
-    if (series) assert.equal(digest.digest('hex'),'5ca8ec4c3afa38f296fa6aa6c047b25fd9e79f0d38cdab2fa19390789d9a7d26');
+    if (deep) assert.equal(digest.digest('hex'),'91f14a4e7c3d8d2ce68bf2ba4355f8eca3f8b351dfe098b19592bf4796b5d6a3');
+    else if (series) assert.equal(digest.digest('hex'),'5ca8ec4c3afa38f296fa6aa6c047b25fd9e79f0d38cdab2fa19390789d9a7d26');
     else if (pair) assert.equal(digest.digest('hex'),'dc78b0620431089465ba80175beb6fd4644d65e0181bb331c2e4e4a2ac4d84c0');
     else if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
     else if (scoped) assert.equal(digest.digest('hex'),'55a4b02ef9cd2296a998d41b3eddb599c35eb552c758eccd633c1239962e7eef');
@@ -605,20 +700,21 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
     const wrongVersion=Buffer.from(sample);
     wrongVersion.write('LIV1');
     reject(wrongVersion);
+    if (deep) { const old=Buffer.from(sample); old.write('LIV6'); reject(old); }
     if (series) { const old=Buffer.from(sample); old.write('LIV5'); reject(old); }
     if (pair) { const old=Buffer.from(sample); old.write('LIV4'); reject(old); }
     if (block) { const old=Buffer.from(sample); old.write('LIV3'); reject(old); }
     if (scoped) { const old=Buffer.from(sample); old.write('LIV2'); reject(old); }
   }
-  if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p,series),0),'invalid fixups rejected as data');
+  if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p,series,deep),0),'invalid fixups rejected as data');
   const failures=rows.length-positive.length;
   rows.push(...rows.slice(0,positive.length));
-  console.log(positive.length,series ? 'series images, 56 hosted first faults,' : pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  console.log(positive.length,deep ? 'deep images, 68 hosted first faults,' : series ? 'series images, 56 hosted first faults,' : pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
   function witness(i,record) {
     if (i>=plans.length) return;
     assert.deepEqual(record,rows[i].bytes);
     execute(plans[i],record,b=>b.subarray(816));
-    if (i===plans.length-1) console.log(series ? 'Verified series returns:' : pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
+    if (i===plans.length-1) console.log(deep ? 'Verified deep returns:' : series ? 'Verified series returns:' : pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
   }
   return {rows,validate,successes:2*positive.length,failures,witness};
 };
