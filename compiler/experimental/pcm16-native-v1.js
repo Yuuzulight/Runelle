@@ -27,7 +27,7 @@ function expressionText(wire) {
   verify(wire);
   const functions = JSON.parse(wire)[1];
   const allowed = new Set(['const','param','input','length','byte','call',
-    'if','lt','eq','add','sub','mul']);
+    'if','lt','eq','add','sub','mul','div']);
   function check([op,,,args]) {
     if (!allowed.has(op)) throw Error('Unsupported Bytes operation: '+op);
     args.forEach(check);
@@ -98,9 +98,21 @@ function emit(functions,pcm) {
       case 'lt': case 'eq':
         put(0x39,0xc1,0x0f,op==='lt'?0x9c:0x94,0xc0,0x0f,0xb6,0xc0);
         return;
-      case 'div': // only nonnegative length divided by literal 2
-        if (!pcm) throw Error('Unsupported div');
-        put(0xd1,0xe9,0x89,0xc8); return;
+      case 'div': {
+        if (pcm) { // pinned nonnegative length divided by literal 2
+          put(0xd1,0xe9,0x89,0xc8); return;
+        }
+        // Both operands have completed. Guard both IDIV traps before
+        // borrowing EDX for the sign extension and resulting remainder.
+        const safe = Symbol();
+        put(0x91); // xchg eax,ecx (dividend, divisor)
+        put(0x85,0xc9); branch('division',0x84);
+        put(0x3d); word(0x80000000); branch(safe,0x85);
+        put(0x83,0xf9,0xff); branch('overflow',0x84);
+        label(safe);
+        put(0x41,0x89,0xd1,0x99,0xf7,0xf9,0x44,0x89,0xca); // save fuel in R9D, cdq, idiv ecx, restore
+        return;
+      }
       case 'add': put(0x01,0xc1); break;
       case 'sub': put(0x29,0xc1); break;
       case 'mul': put(0x0f,0xaf,0xc8); break;
@@ -114,6 +126,9 @@ function emit(functions,pcm) {
   label('done'); put(0x49,0xc1,0xe0,32,0x4c,0x09,0xc2,0xc3);
   for (const [name,id] of [['bounds',3],['overflow',0],['limit',2]]) {
     label(name); constant(0x80000000+id); branch('done');
+  }
+  if (jumps.some(([,key])=>key==='division')) {
+    label('division'); constant(0x80000001); branch('done');
   }
   const text = Buffer.from(code);
   for (const [at,key] of jumps) {
