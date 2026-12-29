@@ -356,3 +356,22 @@ test('tagged flat forms including the pinned token.runelle source',()=>{
   qualify(cases.map(([s])=>s),deep,payloads,compilePayload,'UnsupportedData',
     new Map([[spell,15]]),new Map([[token,{value:5,spent:9}]]));
 });
+
+test('tagged sums through generic arts and static match grants',()=>{
+  const {cases,cast,twins,deep}=require('./form-tagged-cases');
+  const {token,spell}=require('./form-payload-cases');
+  const {tagged}=require('./form-source');
+  const {compileTagged}=require('./form-native');
+  const w=tagged.lower(twins);
+  assert.throws(()=>compileTagged(twins,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[4][0][3]=1;
+  assert.throws(()=>compileTagged(twins,JSON.stringify(bad),'linux-x64'),/Invalid body IR/);
+  assert.throws(()=>compileTagged(twins.replace('lt(p.x,q.x)','lt(q.x,p.x)'),w,'linux-x64'),/Invalid body IR/);
+  function refusal(s) {
+    const p=require('../../runelle/pure').parse(s);
+    return p.hasTraits?'UnsupportedTraits':p.hasGenerics?'UnsupportedGenerics':'UnsupportedData';
+  }
+  qualify(cases.map(([s])=>s),deep,tagged,compileTagged,refusal,
+    new Map([[spell,15],[cast,48]]),new Map([[token,{value:5,spent:9}]]));
+});

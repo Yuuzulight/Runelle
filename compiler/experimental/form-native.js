@@ -180,6 +180,11 @@ function compileSourceBody(source,wire,target) {
 
 module.exports={
   compileSourceBody,compileBody,
+  compileTagged(source,wire,target) {
+    if (target!=='linux-x64') throw Error('Unsupported target');
+    const concrete=require('./form-source').tagged.bind(source,wire);
+    return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
+  },
   compilePayload:(source,wire,target)=>encode(source,wire,target,require('./form-payload-layout').layout),
   compileElement:(source,wire,target)=>encode(source,wire,target,require('./form-element-layout').layout),
   compileComposed(source,wire,target) {
