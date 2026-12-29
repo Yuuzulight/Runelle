@@ -10,7 +10,7 @@ const { run } = require('../../../runelle/pure');
 const { compile } = require('../linux-x64');
 const { decode } = require('./hosted');
 
-assert.equal(process.argv.length,2);
+assert.deepEqual(process.argv.slice(2),require.main === module ? [] : ['--bridge']);
 const bootstrap = join(__dirname,'../../../bootstrap');
 const compiler = join(bootstrap,'compiler.runelle');
 const bridge = join(__dirname,'root.runelle');
@@ -44,7 +44,9 @@ assert.deepEqual(build(second,bridge),emitter);
 assert.deepEqual(build(first,bridge),emitter);
 console.log('Hosted compiler fixed point',thirdBytes.length,digest(thirdBytes));
 console.log('Hosted Runelle emitter',emitter.length,digest(emitter));
-const hosts = [decode(seed(bridge),false),decode(emitter,true)];
+const stageThreeEmitter = decode(emitter,true);
+const hosts = [decode(seed(bridge),false),stageThreeEmitter];
+const roots = [];
 for (const at of [0,7,11]) {
   const damaged = Buffer.from(emitter);
   damaged[at] = 0xff;
@@ -172,6 +174,7 @@ for (const [expression,want] of cases) {
     assert.equal(model(events,10000),want);
     assert.deepEqual(bytes,object.subarray(text+69));
     assert.deepEqual(host(input).bytes,bytes);
+    if (host === stageThreeEmitter) roots.push([source,want,bytes]);
     if (expression === left) assert.equal(model(events,4),'Overflow');
     if (expression === right) assert.equal(model(events,4),'Limit');
     if (expression === tree(5)) {
@@ -204,3 +207,8 @@ for (const input of invalid) {
   for (const host of hosts) assert.deepEqual(host(input),{status:2,bytes:Buffer.alloc(0)});
 }
 console.log(cases.length,'valid and',invalid.length,'invalid fixtures passed on both hosted builds');
+
+// The optional Linux test consumes only these fixed compiler outputs after
+// all hosted checks, including every malformed-input rejection, have passed.
+assert.equal(roots.length,cases.length);
+module.exports = roots;

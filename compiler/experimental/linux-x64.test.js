@@ -14,7 +14,9 @@ const { compile } = require('./linux-x64');
 
 assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
-assert.equal(process.argv.length,2);
+// From the checkout root: node compiler/experimental/linux-x64.test.js --bridge
+const bridge = process.argv[2] === '--bridge';
+assert.equal(process.argv.length,bridge ? 3 : 2);
 const build = source => compile(source,'linux-x64');
 assert.throws(() => compile('program return 0','linux-arm64'),/Unsupported target/);
 for (const bad of [null,Buffer.alloc(1),' '.repeat(65537)])
@@ -53,7 +55,7 @@ function validate(obj,code) {
 }
 
 const params = Array.from({length:16},(_,i) => 'x'+i+':Int');
-const fixtures = [...cases,
+const fixtures = bridge ? require('./bridge/bridge.test') : [...cases,
   ['fn last('+params.join(',')+')->Int{return sub(x0,x15)} return last(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)',-15],
   ['system art double(x:Int)->Int{return add(x,x)} return double(5)',10],
   ['return div(7,-2)',-3],
@@ -98,7 +100,7 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
-  for (const [s,want] of fixtures) {
+  for (const [s,want,root] of fixtures) {
     const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
     const oracle = expected(source);
     assert.equal(oracle,want,source);
@@ -110,8 +112,23 @@ int main(void) {
     assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     const code = fs.readFileSync(join(cwd,'ref.bin'));
-    const { object,type } = build(source);
-    assert.deepEqual(build(source),{ object,type });
+    const direct = build(source);
+    assert.deepEqual(build(source),direct);
+    const { type } = direct;
+    let object = direct.object;
+    if (bridge) {
+      // Keep only the ELF metadata and the fixed 69-byte SysV wrapper.
+      // Assemble the reference independently and compare the entire root
+      // before combining it with the wrapper. Never substitute the JS body.
+      assert.equal(type,'Int');
+      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1105);
+      assert.deepEqual(root,code.subarray(69));
+      object = Buffer.concat([direct.object.subarray(0,480+69),root]);
+      assert.deepEqual(object,direct.object);
+      const bad = Buffer.from(object);
+      bad[480+69+9] ^= 1; // displacement of first js Limit
+      assert.throws(() => validate(bad,code),assert.AssertionError);
+    }
     validate(object,code);
     for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
       const bad = Buffer.from(object);
@@ -133,6 +150,7 @@ int main(void) {
     assert(exe.subarray(offset,offset+code.length).equals(code));
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
+  if (bridge) console.log('Validated Runelle roots from the hosted stage-three emitter');
   console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
