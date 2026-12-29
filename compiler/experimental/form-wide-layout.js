@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -10,7 +10,7 @@ const scalar=t=>t==='Int'||t==='Bool';
 function peaks(functions,width) {
   const sizes=[];
   function peak([op,t,k,args]) {
-    if (op==='construct') return 16+peak(args[0]);
+    if (op==='construct') return width(t)+Math.max(...args.map(peak));
     // Builders retain a separate owned result across each callback.
     if (op==='filter'||op==='map') return Math.max(peak(args[0]),width(k[0])+width(t)+32+16+sizes[k[1]]);
     if (op==='all') return Math.max(peak(args[0]),width(k[0])+32+16+sizes[k[1]]);
@@ -33,7 +33,8 @@ function peaks(functions,width) {
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
 function checkPlan(source,plan,iteration,linked=false) {
-  const extended=iteration==='sixteen';
+  const state=iteration==='batch',extended=state || iteration==='sixteen';
+  const owners=new Set();
   const forms=extended || iteration==='records';
   const sites=[];
   let required=false;
@@ -42,21 +43,33 @@ function checkPlan(source,plan,iteration,linked=false) {
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
   for (const [name,d] of p.data) {
     if (forms && d.kind==='struct') {
-      check(d.members.size===1);
-      const [[key,field]]=d.members;
+      check(d.members.size===1 || state && d.members.size===2);
+      const [[key,field],second]=d.members;
       check(scalar(field.type));
-      rows.push([name,[[key,field.type,0,4]]]);
+      const layout=[[key,field.type,0,4]];
+      if (second) {
+        const [label,{type}]=second;
+        if (scalar(type)) layout.push([label,type,4,4]);
+        else {
+          check(p.data.get(type)?.kind==='collection');
+          owners.add(name);
+          layout.push([label,type,16,80]);
+        }
+      }
+      rows.push([name,layout]);
       continue;
     }
     const record=forms && p.data.get(d.element)?.kind==='struct';
     check(d.kind==='collection' && (scalar(d.element)||record) && d.capacity>=1 && d.capacity<=(extended?16:8));
+    if (record) check(p.data.get(d.element).members.size===1);
     if (extended?d.capacity>8:record) required=true;
     const offsets=[];
     for (let i=1;i<=d.capacity;i++) offsets.push(4*i);
     rows.push([name,[d.element,d.capacity,0,offsets]]);
   }
   check(rows.some(([,d])=>d[1]>3));
-  const blocks=t=>p.data.get(t)?.kind==='collection'?(extended?5:3):1;
+  if (state) check(owners.size>0);
+  const blocks=t=>owners.has(t)?6:p.data.get(t)?.kind==='collection'?(extended?5:3):1;
   const routines=[...p.functions.values(),{types:[],body:p.root}];
   for (const [id,f] of routines.entries()) {
     const slots=[];
@@ -68,13 +81,13 @@ function checkPlan(source,plan,iteration,linked=false) {
     calls.push([slots,f.body.type,16*blocks(f.body.type)]);
     function walk(n,live) {
       if (n.kind==='construct') {
-        check(forms && n.args.length===1);
-        live++;
+        check(forms && n.args.length===p.data.get(n.type).members.size);
+        live+=blocks(n.type);
       }
       high=Math.max(high,live);
       for (const child of n.args||[]) {
         walk(child,live);
-        if (n.kind==='call' || (n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
+        if (n.kind==='call' || (n.kind!=='construct' && n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
       }
       if (['all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
@@ -115,27 +128,27 @@ function checkPlan(source,plan,iteration,linked=false) {
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
-  const version={sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  const version={batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
 function build(source,wire,iteration,linked=false) {
   const profiles=linked?
-    {sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
-    {sixteen,records,map,filter,fold,all};
+    {batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
+    {batch,sixteen,records,map,filter,fold,all};
   (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
-    t.map(([key,type])=>[key,type,0,4]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
+    t.map(([key,type],i)=>scalar(type)?[key,type,4*i,4]:[key,type,16,80]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const table=new Map(rows);
-  const span=iteration==='sixteen'?80:48;
-  const width=t=>table.get(t)?.length===4?span:16;
+  const span=iteration==='sixteen'||iteration==='batch'?80:48;
+  const width=t=>table.get(t)?.length===4?span:table.get(t)?.[1]?.[3]===80?96:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const version=iteration?{sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns,width)];
   if (iteration) {
@@ -170,6 +183,18 @@ function build(source,wire,iteration,linked=false) {
     });
     return bytes;
   }
+  if (iteration==='batch') {
+    function encodeState(owner,first,values) {
+      const row=table.get(owner);
+      check(row?.length===2 && row[1][3]===80 && Array.isArray(values) && values.length<=16);
+      check(row[0][1]==='Bool'?typeof first==='boolean':Number.isInteger(first) && (first|0)===first);
+      const bytes=new Uint8Array(96);
+      new DataView(bytes.buffer).setInt32(0,Number(first),true);
+      bytes.set(encode(row[1][1],...values),16);
+      return bytes;
+    }
+    return Object.freeze({plan,encode,encodeState});
+  }
   return Object.freeze({plan,encode});
 }
 
@@ -195,7 +220,22 @@ function decode(source,expected,actual,bytes,record=false,extended=false) {
   }
   return Object.freeze({type:expected,items:Object.freeze(items)});
 }
+function decodeState(source,owner,actual,input) {
+  const d=parse(source).data.get(owner);
+  check(actual===owner && d?.kind==='struct' && d.members.size===2);
+  const [[key,field],[label,child]]=d.members;
+  check(scalar(field.type));
+  const b=Buffer.from(require('./form-layout').copyState(input));
+  check(b.subarray(4,16).every(v=>v===0));
+  const first=b.readInt32LE();
+  if (field.type==='Bool') check(first===0||first===1);
+  const items=decode(source,child.type,child.type,b.subarray(16),false,true);
+  return Object.freeze({type:owner,fields:Object.freeze([
+    Object.freeze([key,field.type==='Bool'?Boolean(first):first]),Object.freeze([label,items])])});
+}
 module.exports={
+  batchLayout:(s,w)=>build(s,w,'batch'),validateBatch:(s,p)=>checkPlan(s,p,'batch'),decodeState,
+  moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
   sixteenLayout:(s,w)=>build(s,w,'sixteen'),validateSixteen:(s,p)=>checkPlan(s,p,'sixteen'),

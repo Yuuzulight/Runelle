@@ -23,7 +23,8 @@ module.exports=function reference(source,linked=false) {
   const largest=Math.max(0,...Array.from(p.data.values(),d=>d.kind==='collection'?d.capacity:0));
   const wide=largest>3,limit=largest>8?16:wide?8:3;
   const bytesPerCollection=Math.ceil((limit+1)/4)*16;
-  const size=t=>p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
+  const carriers=new Set();
+  const size=t=>carriers.has(t)?96:p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
     if (t==='Int'||t==='Bool') return true;
     const form=p.data.get(t);
@@ -35,7 +36,13 @@ module.exports=function reference(source,linked=false) {
     if (d.kind==='collection') {
       if (!packed(d.element) || d.capacity<1 || d.capacity>limit ||
           4+4*d.capacity>size(name)) throw Error('Invalid packed collection');
-    } else if (!packed(name)) throw Error('Invalid record layout');
+    } else if (!packed(name)) {
+      if (limit!==16 || d.kind!=='struct' || d.members.size!==2) throw Error('Invalid record layout');
+      const [a,b]=d.members.values();
+      if (!['Int','Bool'].includes(a.type)) throw Error('Invalid first field');
+      if (p.data.get(b.type)?.kind==='collection') carriers.add(name);
+      else if (!['Int','Bool'].includes(b.type)) throw Error('Invalid second field');
+    }
   }
   const collections=Array.from(p.data.values()).some(d=>d.kind==='collection');
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d');
@@ -220,6 +227,18 @@ module.exports=function reference(source,linked=false) {
           return emit('ud2',b+':');
         }
         case 'construct': {
+          if (carriers.has(n.type)) {
+            const [head,tail]=n.args;
+            if (size(head.type)+size(tail.type)!==size(n.type)) throw Error('State width');
+            for (let i=0;i<size(n.type)/16;i++) emit('pxor xmm'+i+',xmm'+i);
+            save(n.type);
+            tree(head); emit('movd eax,xmm0','mov [rsp],eax');
+            tree(tail);
+            for (let i=0;i<size(tail.type)/16;i++)
+              emit('movdqa [rsp+'+(size(head.type)+16*i)+'],xmm'+i);
+            for (let i=0;i<size(n.type)/16;i++) emit('movdqa xmm'+i+',[rsp+'+16*i+']');
+            return release(n.type);
+          }
           if (p.data.get(n.type).kind==='enum') {
             const variant=Array.from(p.data.get(n.type).members.values())[n.tag];
             if (!variant || n.args.length!==Number(!!variant.type)) throw Error('Invalid variant');
@@ -249,6 +268,12 @@ module.exports=function reference(source,linked=false) {
         case 'field': {
           tree(n.args[0]);
           const fields=Array.from(p.data.get(n.args[0].type).members.values());
+          if (carriers.has(n.args[0].type) && n.index===1) {
+            const start=size(fields[0].type);
+            if (start+size(n.type)>size(n.args[0].type)) throw Error('State projection');
+            for (let i=0;i<size(n.type)/16;i++) emit('movdqa xmm'+i+',xmm'+(i+start/16));
+            return;
+          }
           const first=fields.slice(0,n.index).reduce((sum,m)=>sum+lanes(m.type),0);
           const count=lanes(n.type);
           if (first+count>4) throw Error('Projection bound');

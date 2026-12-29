@@ -1,20 +1,21 @@
 'use strict';
 const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
-// Direct SSE2 encoding. Static types bind each value to one, three or five 16-byte blocks.
+// Direct SSE2 encoding. Static types bind each value to one, three, five or six 16-byte blocks.
 // Only the private fixture harness links these objects.
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const extended=version==='SixteenSlots1';
+  const batch=version==='BatchSlots1';
+  const extended=batch || version==='SixteenSlots1';
   const span=extended?80:48;
   const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
   const collections=wide || version==='CollectionSlots1';
-  // Only collections take multiple registers. Each supported record owns
-  // a single named field at byte zero in a padded 16-byte value.
-  const large=t=>wide && fields.get(t)?.length===4;
+  // A carrier has a 16-byte scalar header and an aligned collection.
+  const carrier=t=>batch && fields.get(t)?.[1]?.[3]===80;
+  const argumentKind=t=>carrier(t)?'carrier':wide && fields.get(t)?.length===4;
   if (extended || version==='RecordSlots1') {
     for (const [,row] of rows) {
       if (row.length===4) {
@@ -24,8 +25,15 @@ function encode(source,wire,target,profile) {
         if (capacity>(extended?16:8) || capacity!==offsets.length ||
             offsets.some((at,i)=>at!==4*(i+1) || at+4>span))
           throw Error('Invalid collection span');
-      } else if (row.length!==1 || row[0][2]!==0 || row[0][3]!==4)
-        throw Error('Invalid record span');
+      } else {
+        if (row[0][2]!==0 || row[0][3]!==4 || row.length>(batch?2:1))
+          throw Error('Invalid record span');
+        if (row.length===2) {
+          const [,type,offset,bytes]=row[1];
+          if (fields.get(type)?.length===4 ? offset!==16 || bytes!==80 : offset!==4 || bytes!==4)
+            throw Error('Invalid second field span');
+        }
+      }
     }
   }
   const functions=JSON.parse(wire)[2];
@@ -37,20 +45,22 @@ function encode(source,wire,target,profile) {
   const scalar=()=>emit('660f6ec0'); // movd xmm0,eax clears upper lanes
   const low=()=>emit('660f7ec0');
   let depth=0,peak=0;
+  const slotBytes=kind=>kind==='carrier'?96:kind?span:16;
   function spill(collection=false) {
-    depth+=collection?span/16:1;
+    depth+=slotBytes(collection)/16;
     peak=Math.max(peak,depth*16);
-    emit('4883ec'); bytes.push(collection?span:16);
+    emit('4883ec'); bytes.push(slotBytes(collection));
     emit('660f7f0424');
     if (collection) {
       emit('660f7f4c2410660f7f542420');
       if (extended) emit('660f7f5c2430660f7f642440');
+      if (collection==='carrier') emit('660f7f6c2450');
     }
   }
   function drop(collection=false) {
-    depth-=collection?span/16:1;
+    depth-=slotBytes(collection)/16;
     if (depth<0) throw Error('Slot underflow');
-    emit('4883c4'); bytes.push(collection?span:16);
+    emit('4883c4'); bytes.push(slotBytes(collection));
   }
   function clearCollection() {
     emit('660fefc0');
@@ -93,12 +103,13 @@ function encode(source,wire,target,profile) {
         case 'param':
           if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
           emit('660f6f85'); word(slots[k]);
-          if (large(t)) {
+          if (argumentKind(t)) {
             emit('660f6f8d'); word(slots[k]+16);
             emit('660f6f95'); word(slots[k]+32);
             if (extended) {
               emit('660f6f9d'); word(slots[k]+48);
               emit('660f6fa5'); word(slots[k]+64);
+              if (carrier(t)) { emit('660f6fad'); word(slots[k]+80); }
             }
           }
           return;
@@ -219,6 +230,14 @@ function encode(source,wire,target,profile) {
           // on an impossible tag, without any payload load or jump table.
           emit('0f0b'); return mark(end);
         case 'construct':
+          if (carrier(t)) {
+            clearCollection(); emit('660fefed'); spill('carrier');
+            visit(args[0]); low(); emit('890424');
+            visit(args[1]);
+            // Copy all five aligned blocks into the reserved tail.
+            emit('660f7f442410660f7f4c2420660f7f542430660f7f5c2440660f7f642450');
+            reloadCollection(); emit('660f6f6c2450'); return drop('carrier');
+          }
           emit('660fefc0'); spill();
           args.forEach((child,i)=>{
             visit(child);
@@ -232,6 +251,11 @@ function encode(source,wire,target,profile) {
         case 'field': {
           visit(args[0]);
           const [,,start,width=4]=fields.get(k[0])[k[1]];
+          if (carrier(k[0]) && k[1]===1) {
+            if (start!==16 || width!==80) throw Error('Invalid projection');
+            // Shift low to high so each source survives until read.
+            return emit('660f6fc1660f6fca660f6fd3660f6fdc660f6fe5');
+          }
           if (width===4) {
             emit('660f70c0'); bytes.push(start/4); low(); return scalar();
           }
@@ -247,10 +271,10 @@ function encode(source,wire,target,profile) {
           visit(args[0]); low(); emit('85c0'); jump('0f84',alt);
           visit(args[1]); jump('e9',end); mark(alt); visit(args[2]); return mark(end);
         case 'call':
-          for (const child of args) { visit(child); spill(large(child[1])); }
+          for (const child of args) { visit(child); spill(argumentKind(child[1])); }
           if (wide) peak=Math.max(peak,depth*16+16+peaks[k]);
           jump('e8',k);
-          for (let i=args.length-1;i>=0;i--) drop(large(args[i][1]));
+          for (let i=args.length-1;i>=0;i--) drop(argumentKind(args[i][1]));
           return;
         case 'not': visit(args[0]); low(); emit('83f001'); return scalar();
       }
@@ -334,6 +358,8 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileBatch:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').batchLayout),
+  compileModuleBatch:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleBatchLayout),
   compileSixteen:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').sixteenLayout),
   compileModuleSixteen:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleSixteenLayout),
   compileRecords:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').recordLayout),

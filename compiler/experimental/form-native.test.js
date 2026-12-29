@@ -553,3 +553,27 @@ test('actual capacity sixteen statistics collection declarations and callbacks',
     new Map([[digits,{value:60,spent:389}]]),
     [165,309,339,341,389].flatMap(n=>[n-1,n,n+1]),collectionResult,true);
 });
+
+test('aligned collection-bearing state and immutable mixed-width copies',()=>{
+  const {cases,limit,alias,pick,filled,storage}=require('./form-batch-cases');
+  const {batch}=require('./form-ir');
+  const {compileBatch}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=batch.lower(pick);
+  assert.throws(()=>compileBatch(pick,w,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileBatch(pick.replace('false','true'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,batch,compileBatch,'UnsupportedCollection',null,
+    new Map([[alias,{value:2523,spent:99}],[pick,{value:53,spent:66}],
+      [filled,{value:3976,spent:1430}],[storage,{fault:'Storage',spent:1435}]]),
+    [1429,1430,1431,1434,1435,1436],collectionResult);
+});
+
+test('statistics state with original combine and separate count and sum projections',()=>{
+  const {modules,digits,count}=require('./form-batch-cases');
+  const {moduleBatch}=require('./form-ir');
+  const {compileModuleBatch}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleBatch,compileModuleBatch,'UnsupportedModules',null,
+    new Map([[digits,{value:60,spent:408}],[count,{value:16,spent:408}]]),
+    [357,358,359,407,408,409],collectionResult,true);
+});
