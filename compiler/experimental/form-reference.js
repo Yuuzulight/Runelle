@@ -82,6 +82,26 @@ module.exports=function reference(source) {
         case 'empty':
           for (let i=0;i<size(n.type)/16;i++) emit('pxor xmm'+i+',xmm'+i);
           return;
+        case 'all': {
+          const [base]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
+          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
+              target<0 || target>=id || n.fn.generic || n.fn.types.length!==2 ||
+              n.fn.types[0]!==d.element || n.fn.types[1]!=='Int' || n.fn.body.type!=='Bool')
+            throw Error('Invalid predicate');
+          tree(base); save(base.type);
+          for (let slot=1;slot<=d.capacity;slot++) {
+            emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a,
+              'mov eax,[rsp+'+4*slot+']','movd xmm0,eax');
+            save(d.element);
+            emit('mov eax,'+(slot-1),'movd xmm0,eax');
+            save('Int');
+            emit('call F'+target);
+            release('Int'); release(d.element);
+            emit('movd eax,xmm0','test eax,eax','{disp32} jz '+b);
+          }
+          emit(a+':','mov eax,1','movd xmm0,eax',b+':');
+          return release(base.type);
+        }
         case 'size': tree(n.args[0]); return emit('movd eax,xmm0','movd xmm0,eax');
         case 'at': case 'push': {
           const [base,arg]=n.args,d=p.data.get(base.type);
