@@ -24,7 +24,7 @@ module.exports=armSource;
 // Two-slot specialization of the same declaration, live name search,
 // frame-relative value load and lexical release. Select literal cells
 // only, with no indirect service address supplied by the source.
-module.exports.dual=function dual(lines,outer=false) {
+module.exports.dual=function dual(lines,outer=false,init=false) {
   const compare=cell=>[lines[248].replace('add(3699,get(41))',cell),...lines.slice(249,252)];
   const publish=cell=>lines[371].replace('add(3700,get(40))',cell);
   return [
@@ -38,7 +38,9 @@ module.exports.dual=function dual(lines,outer=false) {
     ...lines.slice(355,360),
     'if lt(get(40),2) {} else { bad() }',
     lines[362],lines[363],lines[364].replace('add(local(),slot())','local()'),lines[365],
-    'if add(eq(tok(),0),eq(tok(),45)) { number() } else { ref() }',
+    // The pending name occupies slot zero. Only older names have
+    // been published when stmt enters the pinned expr/scalar pair.
+    ...(init ? ['put(14,3)',lines[366]] : ['if add(eq(tok(),0),eq(tok(),45)) { number() } else { ref() }']),
     lines[367].replace('add(get(40),get(80))','get(40)'),...lines.slice(368,371),
     'if get(40) {',publish('3701'),'} else {',publish('3700'),'}',lines[372],
     '} else { bad() } } else { bad() } return 0 }',

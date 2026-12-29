@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 93 raw and linked
+It rebuilds the pinned stages twice and compares all 94 raw and linked
 programs. It also checks the ordered hashes of all 93 linked
-programs through `4f2a72a`. The focused run exercises the five-declaration
+programs through `96dd0ed`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3508,10 +3508,52 @@ guards and 14411 corrupted images are checked only as data.
 
 Sixteen fixed programs match full hosted and independent assembly
 bytes before execution. Nine return and seven trap at the expected
-first overflow with the verified live frame. Next, the same typed
-expression path could replace the literal or copy restriction on
-initializers, with the new name hidden until initialization succeeds.
-Arbitrary interleaving and full self-compilation remain open.
+first overflow with the verified live frame.
+
+### Checked binding initializers
+
+The private `init` driver replaces the literal or copy choice with
+`expr() scalar()` from bootstrap/compiler.runelle line 367. It uses
+the same two-level expression parser for both initializers and the
+predicate. For example, `bind x=add(2,3) bind y=mul(x,sub(4,2))`
+leaves five and ten available to the conditional and shared return.
+The pending name stays off the live list until its initializer and
+type check finish. A Bool root fails at scalar. A Bool child sets
+the existing mismatch flag checked at the end, so an intervening
+read error or fuel trap still wins. The hosted system dialect allows
+some mixed expressions that this private profile refuses.
+
+The driver has 38 declarations, at most 7394 source bytes and
+14331 image bytes. The new sequence occupies 72 bytes in place
+of the previous 152. The compiler stack holds one pending name
+and two operators before leaf lookup. Predicate compilation keeps
+its existing two reservation records. Both paths fit five entries.
+Each initializer resets the seven-node counter and uses the shared
+scanner fuel. The program body must fit 195 bytes in total, even
+when each individual tree fits the depth limit. A reservation at
+offset 192 fails before writing any of its four displacement bytes.
+
+For this driver only, begin and stmt add two private calls to the
+deepest scanner path. Eleven checked calls plus four pending operands
+and four entry and service words use at most 152 bytes inside the
+existing 160-byte canary. The bootstrap depth limit remains 512.
+The assembler checks RBP is zero for overflow before the first
+publication and points to the saved frame thereafter. It verifies
+the exact first trap instruction and pending operand depth.
+
+Each clean build checks 350 cases across 20 budgets, with 33 bodies,
+154 aborts, 43 read errors and 120 fuel traps. Three more short-buffer
+checks cover exact fit and empty output. Fourteen invalid sources
+also fail in the full hosted compiler. Six additional refusals reflect
+private limits. The pass rejects 58 malformed lowerings. Two changed
+guards and 14331 mutated driver images stay outside execution.
+Eighteen fixed programs match hosted and GNU assembler bytes before
+execution. Eight return and ten trap on the expected overflow.
+
+The next step is a typed Int expression at the shared return, before
+lexical teardown. The driver still requires a bare live name there
+and one or two discarded additions in each arm. It cannot compile
+the full bootstrap compiler.
 
 ### Native bootstrap depth boundary
 
@@ -3651,7 +3693,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ninety-three raw and linked programs and
+oracles. The two runs must agree on all ninety-four raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -12,7 +12,8 @@ function decode(blob, guarded) {
 // Only the pinned sequence and literal drivers can enter this budgeted decoder.
 // Its extra instrumentation is private to the hosted oracle.
 function decodeSequence(blob,short=false) {
-  const outer=blob.length===14411;
+  const init=blob.length===14331;
+  const outer=init || blob.length===14411;
   const dual=outer || blob.length===13940;
   const arms=dual || blob.length===13335;
   const choice=arms || blob.length===10483;
@@ -25,11 +26,12 @@ function decodeSequence(blob,short=false) {
   assert(literal || blob.length===3262);
   const normalized=Buffer.from(blob);
   const budget=normalized.readUInt32LE(2);
-  assert((outer ? [0,16,17,23,24,43,44,45,46,57,58,59,60,61,255,256] : dual ? [0,21,22,29,30,32,33,34,72,73,74,255,256] : arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : [0,1,2,3,4,9,10,11,12,255,256]).includes(budget));
+  assert((init ? [0,10,11,16,17,23,24,25,49,50,51,52,63,64,66,67,68,70,71,256] : outer ? [0,16,17,23,24,43,44,45,46,57,58,59,60,61,255,256] : dual ? [0,21,22,29,30,32,33,34,72,73,74,255,256] : arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : [0,1,2,3,4,9,10,11,12,255,256]).includes(budget));
   normalized.writeUInt32LE(0,2);
   const digest=require('node:crypto').createHash('sha256').update(normalized).digest('hex');
   const localPredicate=outer && digest==='5d8165cf754d9c079ffbb2ab317429786963ed09b2efe6dcf598fef2dac4114e';
-  if (!localPredicate) assert.equal(digest,
+  if (init) assert.equal(digest,'2fea3ac47908d055a11562149849c1ca3b5bed5ac5914d259364187958c3d82a');
+  else if (!localPredicate) assert.equal(digest,
     outer ? '4c56b8144a19a7c7afbda3bb7722b3d768bfc3b65589351179bc47105791237d' :
     dual ? '0b78318f830b3b7ca1a1eca465ec08e6ba835db6f85f0f520a462e0f5ce7cca0' :
     arms ? '111dddfba98c889954be475ec40d4c465c6ce083b50922ea35ed5bd2bcb09640' :
@@ -45,7 +47,8 @@ function decodeSequence(blob,short=false) {
 
 function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false) {
   const sequence=budget!==null;
-  const outer=nested && blob.length===14411;
+  const init=nested && blob.length===14331;
+  const outer=init || nested && blob.length===14411;
   const dual=outer || nested && blob.length===13940;
   const arms=dual || nested && blob.length===13335;
   const choice=arms || nested && blob.length===10483;
@@ -203,6 +206,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
               patch=-1;
             }
           } else if (literal && k>=4096) {
+            if (init && out.length===195) return {status:2,bytes:Buffer.alloc(0)};
             assert(k===4096+out.length && out.length<(outer ? 195 : dual ? 170 : arms ? 160 : choice ? 234 : nested ? 74 : arith ? 28 : pair ? 11 : 5) && a>=0 && a<=255);
             if (short && out.length===(outer ? 194 : dual ? 169 : arms ? 159 : choice ? 233 : typed ? 67 : nested ? 73 : arith ? 26 : 10)) return {status:2,bytes:Buffer.alloc(0)};
             out.push(a);

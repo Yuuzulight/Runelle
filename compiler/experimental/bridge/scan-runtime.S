@@ -1,3 +1,4 @@
+.set .LstmtMove,0
 # LIVE moves local/value ahead of expr so calls resolve backwards.
 # The operator ceiling check moves after lookahead. Leave and later
 # routines retain their positions. These deltas are assembly constants.
@@ -31,8 +32,14 @@
 .ifdef ARMS
 .ifdef DUAL
 .ifdef OUTER
+.ifdef INIT
+.org 14331
+.set .LstmtMove,-80
+.else
 .org 14411
-.set .LmainShift,3922
+.set .LstmtMove,0
+.endif
+.set .LmainShift,3922+.LstmtMove
 .set .LmaxBody,195
 .else
 .org 13940
@@ -98,7 +105,14 @@
 .endif
 .ifdef PAIR
 .ifdef NESTED
+.ifdef INIT
+# begin -> stmt -> expr x3 -> number -> digits -> scan -> suffix
+# -> alpha -> ch. 11 calls + 4 operands + 4 entry/service words
+# use at most 152 bytes above the existing 160-byte canary.
+.set .Ldepth,11
+.else
 .set .Ldepth,9
+.endif
 .else
 .set .Ldepth,7
 .endif
@@ -498,9 +512,9 @@ _start:
     loadCell 9713,40,292
     loadCell 9771,40,292
     loadCell 10309,40,292
-    loadCell 10960,40,292
-    loadCell 11242,40,292
-    loadCell 11414,40,292
+    loadCell 10960+.LstmtMove,40,292
+    loadCell 11242+.LstmtMove,40,292
+    loadCell 11414+.LstmtMove,40,292
     cmp r9,8869+.LlocalMove
     jne 1f
     cmp DWORD PTR [r15+292],1
@@ -551,13 +565,13 @@ _start:
 .endif
     loadCell 7232+.LguardMove,14,264
 .ifdef OUTER
-    loadCell 12265,40,292
-    loadCell 12414,43,316
-    loadCell 12513,43,316
-    loadCell 12576,43,316
-    loadCell 13689,15,268
-    loadCell 12937,60,212
-    loadCell 14275,71,172
+    loadCell 12265+.LstmtMove,40,292
+    loadCell 12414+.LstmtMove,43,316
+    loadCell 12513+.LstmtMove,43,316
+    loadCell 12576+.LstmtMove,43,316
+    loadCell 13689+.LstmtMove,15,268
+    loadCell 12937+.LstmtMove,60,212
+    loadCell 14275+.LstmtMove,71,172
 .else
     loadCell 9789+.LmainShift,15,268
     loadCell 9015+.LmainShift,60,212
@@ -830,14 +844,14 @@ _start:
     jne .Lbindings
     cmp DWORD PTR [r15+292],0
     je .Lbad
-    cmp r9,12334
+    cmp r9,12334+.LstmtMove
     jne .LnextSum
     test edx,edx
     jne .Lbad
     mov [r15+316],edx
     jmp .Lnok
 .LnextSum:
-    cmp r9,12552
+    cmp r9,12552+.LstmtMove
     jne .Lbad
     mov esi,[r15+316]
     inc esi
@@ -851,9 +865,9 @@ _start:
 .endif
     # Staged name at the top is published only after initialization.
     # Count 0 writes 3700, count 1 writes 3701. Leave reverses this.
-    cmp r9,11367
+    cmp r9,11367+.LstmtMove
     je .Lpublish
-    cmp r9,11295
+    cmp r9,11295+.LstmtMove
     jne .LlocalCount
 .Lpublish:
     cmp edx,256
@@ -862,7 +876,7 @@ _start:
     je .Lbad
     cmp edx,[r15+.Lslots-4+rdi*4]
     jne .Lbad
-    cmp r9,11367
+    cmp r9,11367+.LstmtMove
     jne .Lsecond
     cmp ecx,3700
     jne .Lbad
@@ -887,7 +901,7 @@ _start:
     cmp ecx,40
     jne 1f
     mov esi,[r15+292]
-    cmp r9,11453
+    cmp r9,11453+.LstmtMove
     jne .Lrelease
     inc esi
     cmp esi,edx
@@ -998,7 +1012,7 @@ _start:
     cmp r9,10406
     je 2f
 .ifdef OUTER
-    cmp r9,11632
+    cmp r9,11632+.LstmtMove
 .else
     cmp r9,11676
 .endif
@@ -1035,7 +1049,7 @@ _start:
     jne .Lbad
     jmp .LprepareSlot
 .ifdef OUTER
-2:  cmp r9,13706
+2:  cmp r9,13706+.LstmtMove
 .else
 2:  cmp r9,9806+.LmainShift
 .endif
@@ -1051,11 +1065,25 @@ _start:
     # Two reservations and at most two pending operators. The last
     # slot may hold a name only. A third call aborts before descent.
     cmp DWORD PTR [r15+264],4
+.ifdef INIT
+    je .LpredicateToken
+    # stmt owns the pending name, which is still unpublished.
+    cmp DWORD PTR [r15+264],3
     jne .Lbad
+    cmp edi,1
+    jb .Lbad
+    cmp edi,3
+    ja .Lbad
+    jmp .LcheckToken
+.LpredicateToken:
+.else
+    jne .Lbad
+.endif
     cmp edi,2
     jb .Lbad
     cmp edi,4
     ja .Lbad
+.LcheckToken:
 .else
     cmp edi,[r15+264]
     jae .Lbad
@@ -1127,6 +1155,19 @@ _start:
     jne .Lbad
 .ifdef TYPED
 .ifdef CHOICE
+.ifdef INIT
+    # Publication pops the sole pending declaration at depth zero.
+    # A branch fix with the same ceiling still uses control checks.
+    test edi,edi
+    jne .LcontrolPop
+    mov rsi,[rsp+24]
+    sub rsi,r8
+    cmp rsi,11390+.LstmtMove
+    je .Loperator
+    cmp rsi,11318+.LstmtMove
+    je .Loperator
+.LcontrolPop:
+.endif
     lea esi,[rdi+2]
     cmp esi,[r15+264]
     jae .Loperator
@@ -1157,7 +1198,11 @@ _start:
     jne .Lbad
     jmp .Lresolved
 .Lreduction:
+.ifdef INIT
+    cmp edi,[r15+264]
+.else
     cmp edi,4
+.endif
     jae .Lbad
     jmp .LexprPop
 .LnotExpr:
@@ -1166,13 +1211,13 @@ _start:
 .endif
     mov ecx,[r15+.Lreads+rdi*4]
 .ifdef DUAL
-    cmp rsi,11390
+    cmp rsi,11390+.LstmtMove
     jne .LsecondPop
     cmp ecx,4
     jne .Lbad
     jmp .LclearSlot
 .LsecondPop:
-    cmp rsi,11318
+    cmp rsi,11318+.LstmtMove
     jne .LreferencePop
     cmp ecx,5
     jne .Lbad
@@ -1200,7 +1245,7 @@ _start:
     jmp .LclearSlot
 .LsumPop:
 .ifdef OUTER
-    cmp rsi,12103
+    cmp rsi,12103+.LstmtMove
 .else
     cmp rsi,12147
 .endif
@@ -1273,7 +1318,7 @@ _start:
     mov DWORD PTR [r15+88],0
     jmp .Lnok
 .ifdef OUTER
-1:  cmp r9,13548
+1:  cmp r9,13548+.LstmtMove
 .else
 1:  cmp r9,9648+.LmainShift
 .endif
@@ -1287,7 +1332,7 @@ _start:
 1:  cmp r9,8476+.LexprMove
     je 2f
 .ifdef OUTER
-    cmp r9,13576
+    cmp r9,13576+.LstmtMove
 .else
     cmp r9,9676+.LmainShift
 .endif
@@ -1589,6 +1634,14 @@ _start:
     jne .Lbad
     cmp edx,eax
     jne .Lbad
+.ifdef INIT
+    # Refuse a partial imm before word reads its base.
+    cmp eax,.Lcapacity-4
+    jbe .LfitsWord
+    mov edi,2
+    jmp .Lfault
+.LfitsWord:
+.endif
     mov [r15+80],edx
     xor eax,eax
     ret
@@ -1811,9 +1864,9 @@ _start:
     je 1f
 .ifdef ARMS
 .ifdef OUTER
-    cmp rdx,12223
+    cmp rdx,12223+.LstmtMove
     je 1f
-    cmp rdx,12399
+    cmp rdx,12399+.LstmtMove
     je 1f
 .endif
     cmp rdx,8810+.LlocalMove
@@ -1833,7 +1886,11 @@ _start:
     jne .Lbad
 .ifdef PAIR
 .ifdef NESTED
+.ifdef INIT
+    cmp r14d,505
+.else
     cmp r14d,507
+.endif
     jb .Lbad
 .ifdef CHOICE
     cmp r14d,510
@@ -1853,7 +1910,11 @@ _start:
 1:  mov eax,512
     sub eax,r14d
 .ifdef NESTED
+.ifdef INIT
+    cmp eax,9
+.else
     cmp eax,7
+.endif
 .else
 .ifdef PAIR
     cmp eax,5
