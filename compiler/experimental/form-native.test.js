@@ -81,7 +81,7 @@ function oracle(source,type,budget,units=[],input) {
     const at=source.lastIndexOf('return');
     source=source.slice(0,at)+(source.startsWith('system')?'art':'fn')+
       ' pad(x:Bool,i:Int)->Bool{return x} return if repeat('+(9996-budget)+',true,pad) {'+
-      source.slice(at+6)+'} else {'+(type==='Bool'?'false':'0')+'}';
+      source.slice(at+6)+'} else {'+(type==='Bool'?'false':type==='String'?'""':'0')+'}';
   }
   try { return {value:run(source,input,units)}; }
   catch (e) {
@@ -217,6 +217,8 @@ test('checked source templates, static grants and exact limits through Slots1',(
 });
 
 function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false,input) {
+  const text=decodeResult===require('./form-text').decode;
+  const stride=text?80:16;
   const frame=input===undefined?undefined:require('./form-input').encode(input);
   if (frame) assert.deepEqual(require('./form-input').decode(frame),Array.from(input));
   const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
@@ -231,12 +233,14 @@ function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundarie
   const counts={};
   try {
     if (native) {
-      tool('as',['--64',...(frame?['--defsym','INPUT_FRAME=1']:[]),'-o','probe.o',join(__dirname,'form-probe.s')]);
+      tool('as',['--64',...(frame?['--defsym','INPUT_FRAME=1']:[]),
+        ...(text?['--defsym','TEXT_RESULT=1']:[]),'-o','probe.o',join(__dirname,'form-probe.s')]);
       tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
 #include <stdint.h>
 #include <stdio.h>
 struct result { int64_t word; uint64_t spent; };
 _Static_assert(sizeof(struct result)==16,"return layout");
+${text?'unsigned char text_copy[64];':''}
 struct frame { uint32_t version,length; uint8_t bytes[256]; };
 _Static_assert(sizeof(struct frame)==264,"frame size");
 _Static_assert(__builtin_offsetof(struct frame,bytes)==8,"frame displacement");
@@ -270,8 +274,10 @@ int main(void) {
       if (valid(bad)) return 5;
     }
     `:''}
+    ${text?'__builtin_memset(text_copy,0xff,sizeof text_copy);':''}
     struct result r=probe(budget${frame?',owned':''});
     if (fwrite(&r,16,1,stdout)!=1) return 1;
+    ${text?'if (fwrite(text_copy,64,1,stdout)!=1) return 6;':''}
   }
 }
 `);
@@ -308,9 +314,11 @@ int main(void) {
       exe[offset]^=1;
       assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
       const out=tool('./main',[]);
-      assert.equal(out.length,budgets.length*16);
+      assert.equal(out.length,budgets.length*stride);
       for (const [i,fuel] of budgets.entries()) {
-        const record=decodeResult(out.subarray(i*16,i*16+16),type,fuel);
+        const raw=out.subarray(i*stride,(i+1)*stride);
+        const record=decodeResult(raw,type,fuel);
+        if (text) assert.deepEqual(raw,require('./form-text').encode(model(fuel)));
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
         if (boundaries.has(source) && fuel===10000) {
           assert.deepEqual(record,boundaries.get(source));
@@ -659,5 +667,25 @@ test('owned Bytes input through aggregate statistics and checked byte access',()
     }
     qualify(sources,null,moduleInput,compileInput,'UnsupportedModules',null,
       expected,[...cuts],repeatResult,true,input);
+  }
+});
+
+test('complete statistics source and canonical signed text returns',()=>{
+  const {full,scans,controls,signed}=require('./form-text-cases');
+  const {moduleText}=require('./form-ir');
+  const {compileText}=require('./form-native');
+  const {decode}=require('./form-text');
+  const wire=moduleText.lower(full);
+  assert.throws(()=>compileText(full,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileText(signed,wire,'linux-x64'),/Invalid form IR/);
+  for (const b of scans) {
+    const frame=require('./form-input').encode(b);
+    const {value,spent}=moduleText.prepare(full,wire,frame)();
+    const cuts=[];
+    for (let i=spent-Buffer.byteLength(value)-1;i<=spent+1;i++) if (i>128) cuts.push(i);
+    const expected=new Map();
+    if (b.length===35) expected.set(full,{value:'bytes=35 digits=23 digitSum=93',spent:1244});
+    const sources=b.length?[full]:[full,...controls.map(([s])=>s)];
+    qualify(sources,null,moduleText,compileText,'UnsupportedModules',null,expected,cuts,decode,true,b);
   }
 });
