@@ -32,7 +32,9 @@ int main(int argc,char **argv) {
   if (strcmp(argv[1],"batch") || n!=256) return 4;
   int64_t start=now();
   uint64_t sum=0;
-#ifdef LEAF_BATCH
+#ifdef CURSOR_BATCH
+  const int passes=2048;
+#elif defined(LEAF_BATCH)
   const int passes=16384;
 #else
   const int passes=256;

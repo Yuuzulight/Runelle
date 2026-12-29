@@ -18,10 +18,11 @@ const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
 const division=['--division','--division-triage','--division-confirm'].includes(mode);
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
 const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
+const cursor=['--cursor','--cursor-triage','--cursor-confirm'].includes(mode);
 const audit=mode==='--rotation-audit';
 const rotation=audit || ['--rotation','--rotation-profile','--rotation-triage','--rotation-confirm'].includes(mode);
 const workloads = rotation || bounded || selection || division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
-assert(process.argv.length<=3 && (workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
+assert(process.argv.length<=3 && (cursor || workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
 const Overflow=max+1, Division=max+2, Limit=max+3;
@@ -214,18 +215,28 @@ for (const [source] of corpus) {
     assert.equal(rotated.assembly(ir),rotated.assembly(lower(source)));
   }
 }
+const cursorSource=closed('repeat(a,b,s)',
+  'fn s(x:Int,i:Int)->Int{return if lt(x,511) {add(x,1)} else {sub(x,511)}} ');
+const cursorObject=rotated.build(cursorSource);
+assert.notDeepEqual(cursorObject,build(cursorSource));
+validate(cursorObject.object,require('../x64').sysvRotationText(lower(cursorSource)),true);
+assert.deepEqual(rotated.build(cursorSource),cursorObject);
+assert.equal(rotated.assembly(lower(cursorSource)),rotated.assembly(lower(cursorSource)));
 qualifyHost(corpus.map(([source])=>source),true,nativeQualification,mode);
 
 function nativeQualification() {
   cwd=fs.mkdtempSync('/tmp/runelle-i32-');
   try {
-    tool('cc',[...(leaf?['-DLEAF_BATCH']:[]),'-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
+    tool('cc',[...(cursor?['-DCURSOR_BATCH']:leaf?['-DLEAF_BATCH']:[]),'-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
     tool('as',['--64','-o','probe.o',join(__dirname,'pair-probe.s')]);
     for (const [i,[source]] of corpus.entries()) {
       qualify(source);
       check(records[i]);
       if (source===sum) checkPrefixes();
     }
+    qualify(cursorSource,rotated);
+    check(pack(cursorSource,[[0,511,511],[1,511,0],[512,13,13],[1427,0,403],
+      [1428,0,Limit],[1,min,min+1],[1,max,max-511]]));
     qualify(feedback[0][0],rotated);
     check(pack(...feedback[0]));
     console.error(feedback.length,'feedback objects,',feedback.flatMap(f=>f[1]).length,'cases');
@@ -234,7 +245,8 @@ function nativeQualification() {
       assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
     }
     console.error(fixtures.length,'objects,',fixtures.flatMap(f=>f[1]).length,'pairs verified directly and via ABI probe');
-    if (workloads) compareWorkloads(extraSources);
+    if (cursor) compareCursor();
+    else if (workloads) compareWorkloads(extraSources);
     else if (mode) benchmark();
   } finally {
     fs.rmSync(cwd,{recursive:true,force:true});
@@ -684,6 +696,106 @@ function compareWorkloads(extraSources) {
         assert(Number(ns)>0);
         console.log([kind,round,name,Number(ns)/65536,total].join(','));
       }
+    }
+  }
+}
+
+// Fixed public cursor projection only. No application data or callbacks.
+function compareCursor() {
+  const base=join(__dirname,'../../../Runelle-188');
+  assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+    '641bfe2b95457dce6e7b91ebdc14a4a407793459');
+  assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
+  const path=join(base,'compiler/experimental');
+  const prior={build:s=>require(join(path,'linux-x64')).compilePairRotation(s,'linux-x64'),
+    assembly:ir=>require(join(path,'reference')).assembly(ir,true,true)};
+  for (const [source] of corpus) assert.deepEqual(rotated.build(source),prior.build(source));
+  const make=(body,swap=false)=>closed(swap?'repeat(b,a,s)':'repeat(a,b,s)',
+    'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+  const source=cursorSource;
+  // Step oracle with an independent modular identity on canonical positions.
+  function record(n,p,k,swap=false) {
+    let x=BigInt(p), fuel=9994, fault=n<0 || n>10000 ? Limit : 0;
+    for (let i=0;i<n && !fault;i++) {
+      if ((fuel-=7)<0) { fault=Limit; break; }
+      x=x<BigInt(k) ? x+1n : x-BigInt(k);
+      assert.equal(BigInt.asIntN(32,x),x);
+    }
+    if (!fault && p>=0 && p<=k) assert.equal(x,
+      (BigInt(p)+BigInt(n))%(BigInt(k)+1n));
+    return [...(swap?[p,n]:[n,p]),fault||Number(x)];
+  }
+  function checkVersions(program,rows,changed) {
+    assert.equal(rotated.build(program).object.equals(prior.build(program).object),!changed);
+    const data=pack(program,rows);
+    for (const version of [prior,rotated]) {
+      qualify(program,version);
+      verifyBatch(data);
+    }
+  }
+  let general=0;
+  for (const k of [1,2,126,127,128,255,256,510,512,65535,max-1,max]) {
+    const swap=k%2===0;
+    const program=make('if lt(x,'+k+') {sub(x,-1)} else {add(x,'+(-k)+')}',swap);
+    const rows=[];
+    for (const n of [min,-1,0,1,2,127,512,1427,1428,10000,10001,max]) {
+      for (const p of new Set([min,-1,0,1,k-1,k,Math.min(k+1,max),max]))
+        rows.push(record(n,p,k,swap));
+    }
+    checkVersions(program,rows,true);
+    general+=rows.length;
+  }
+  const misses=[
+    ['if lt(x,511) {add(x,2)} else {sub(x,511)}',[[1,510,512],[2,510,1]]],
+    ['if lt(x,511) {add(x,1)} else {sub(x,510)}',[[1,511,1],[2,511,2]]],
+    ['if lt(x,511) {add(x,1)} else {sub(i,511)}',[[1,511,-511],[2,511,-510]]],
+    ['if lt(x,511) {add(x,1)} else {x}',[[1998,511,511],[1999,511,Limit]]],
+    ['if lt(x,511) {add(x,1)} else {div(x,0)}',[[1,510,511],[2,510,Division],[1428,511,Division]]],
+    ['if lt(x,511) {add(x,1)} else {add(x,1)}',
+      [[1428,max-1426,Overflow],[1428,max-1427,Limit],[10001,max,Limit]]],
+  ];
+  for (const [body,rows] of misses) checkVersions(make(body),rows,false);
+  console.error(general,'general cases and',misses.length,'byte-identical fallback programs per revision');
+  assert.notDeepEqual(rotated.build(source),prior.build(source));
+  const rows=[];
+  for (let n=0;n<=1427;n++) rows.push(record(n,(n*101+23)%512,511));
+  for (let p=0;p<512;p++) rows.push(record(512-p,p,511));
+  for (const n of [min,-1,0,1,2,510,511,512,513,1024,1427,1428,10000,10001,max])
+    for (const p of [min,-1,0,1,510,511,512,max]) rows.push(record(n,p,511));
+  const cases=pack(source,rows);
+  const timed=Array.from({length:256},(_,i)=>record(1+(i*811+211)%1427,(i*157+73)%512,511));
+  for (const col of [0,1]) assert.equal(new Set(timed.map(r=>r[col])).size,256);
+  const data=pack(source,timed);
+  const names=['Prior','Runelle','C','Rust','CFormula','RustFormula'];
+  for (const name of names) {
+    const formula=name.endsWith('Formula');
+    if (name==='Prior' || name==='Runelle') qualify(source,name==='Prior'?prior:rotated);
+    else {
+      if (name.startsWith('C')) tool('cc',['-O3','-std=c11','-Wall','-Werror',...(formula?['-DFORMULA']:[]),
+        '-c',join(__dirname,'cursor.c'),'-o','main.o']);
+      else tool('rustc',['--crate-type=lib','--emit=obj','-O','-C','overflow-checks=yes','-C','panic=abort',
+        ...(formula?['--cfg','formula']:[]),join(__dirname,'cursor.rs'),'-o','main.o']);
+      link();
+    }
+    verifyBatch(cases);
+    check(data);
+    console.error(name,rows.length,'edge +',timed.length,'runtime cases',
+      tool('objdump',['-d','--disassemble=pairi32','main']).toString());
+    fs.renameSync(join(cwd,'main'),join(cwd,name));
+  }
+  if (mode==='--cursor') return;
+  const rounds=mode.endsWith('confirm')?12:6;
+  const checksum=2048n*timed.reduce((sum,row)=>sum+BigInt(row[2]),0n);
+  console.log('round,name,ns_per_call,checksum');
+  for (let r=0;r<rounds;r++) {
+    const offset=Math.floor(r/2);
+    const order=names.slice(offset).concat(names.slice(0,offset));
+    if (r%2) order.reverse();
+    for (const name of order) {
+      const [total,ns]=tool('./'+name,['batch'],data).toString().trim().split(' ');
+      assert.equal(BigInt(total),checksum);
+      assert(Number(ns)>0);
+      console.log([r,name,Number(ns)/524288,total].join(','));
     }
   }
 }

@@ -124,6 +124,28 @@ function encode(ir, sysv, pair=false, rotation=false) {
           if (op === 'sub' && k === -2147483648) return;
           return op === 'add' ? k : -k;
         }
+        // Fixed circular successor. The count gate above pays all
+        // seven visits. Reject noncanonical signed seeds to index zero.
+        if (rotation && step[0]==='if') {
+          const [test,yes,no]=step[3];
+          const [x,last]=test[3];
+          const k=last[2];
+          if (x[0]==='param' && x[2]===0 && last[0]==='const' && k>0 &&
+              delta(yes)===1 && delta(no)===-k && yes[3][0][2]===0 && no[3][0][2]===0) {
+            if (k<=127) { emit('83fe'); bytes.push(k); }
+            else { emit('81fe'); word(k); }
+            branch('0f87','test');
+            emit('8d0437'); // unsigned seed+n <= INT_MAX+1427
+            if ((k & (k+1))===0) {
+              if (k<=127) { emit('83e0'); bytes.push(k); }
+              else { emit('25'); word(k); }
+            } else {
+              emit('b9'); word(k+1);
+              emit('31d2f7f189d0'); // unsigned remainder
+            }
+            emit('c3'); // eax is in [0,k], already zero extended
+          }
+        }
         // Only the entire step may use this guard. For any sequence of
         // k choices, total displacement lies between k*min(a,b,0) and
         // k*max(a,b,0). Include either next choice, even the untaken one.
