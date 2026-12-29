@@ -7,7 +7,7 @@ ulimit -f 512
 check() {
     printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict --status
 }
-check a4cc3100a9e558acb0f2a683a07fd49bc287c9a1f3ded38857067907cb00330c ../mixed-direct.S
+check 6228d48766823a03bcdbae767182ebb3e6684e183852111f006d9c1b3abcbcc0 ../mixed-direct.S
 for stage in stage2 stage3; do
     check 94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5 "mixed.$stage"
     timeout 5 ./special < "mixed.$stage" > "direct.$stage"
@@ -168,6 +168,21 @@ cp direct.stage3 direct.bin
 as --64 --defsym NEST=1 -o direct.o ../../mixed-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 24f496c2bf257bec16ec0996338563a717ff956db791327891326e8d6f8f03b5 direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text
+
+cd ../tree
+for stage in stage2 stage3; do
+    check fc8ae36ccba55d8ee5c301e6e5ee121f0fb55ef66c28809ee2c29c218ebf9ecb "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check 9af05441399135e2a2dbb1649d43e8d8abf514ccef971341bf07dc81eb11a9df "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+as --64 --defsym TREE=1 -o direct.o ../../mixed-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check 8250dd255f399e51dadeee69507a9c4c8ec301ff3879ab1e85bdc1d2be8826fc direct.object
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text

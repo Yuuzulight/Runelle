@@ -1667,6 +1667,62 @@ rejections and 825 malformed lowerings. The 32 executions give 20
 returns and 12 empty overflow traps. This fixed shape excludes a second
 nested call, general expression trees, recursion and indirect targets.
 
+### Bounded call trees in the restricted reader
+
+TREE keeps the same f, g, h declarations, live x and y, and literal
+root argument as NEST. The return expression of h can be any call
+tree within the bounds below. Only the earlier two-Int f and unary
+Int g are callable. An argument is another call, x, y or the existing
+checked add of x or y and a signed literal. For example, one test uses
+`f(f(x,add(y,2)),g(g(add(x,3))))`. Choosing f's first formal returns
+8 for x equal to 8. Choosing its second returns 11.
+
+`tree-call.inc` turns the recursion at `bootstrap/compiler.runelle`
+lines 309–331 into a loop. Cell 20 counts call and leaf nodes, 21
+counts open calls and 22 distinguishes entering a child from returning
+a value. Each call retains the packed argument types, target PC and
+remaining arity in three checked cells. The loop either consumes one
+of six non-root nodes or closes one open call. With seven nodes and
+at least one leaf there are at most twelve iterations per traversal.
+The independent oracle walks a recursive syntax tree. No fixture
+supplies a traversal plan, signature or target address.
+
+Four pending calls need at most twelve compiler slots. The deepest
+checked leaf can use two more for add and its reference. The reader
+checks this against the 128-cell stack, including the initial base.
+The 460-byte record has 248 image bytes and 212 observation bytes.
+Each of up to six argument edges records its target, remaining arity,
+post-push PC and scanner count in completion order. The native gate
+requires the entire record to match the fixture oracle, including
+unused zeroes. The final h call has a separate literal-only traversal.
+
+With C calls and L leaves, the image takes at most
+`75 + 22*C + 25*L + (C+L-1)` bytes. Since L is one more than the
+number of binary calls and C+L is at most seven, L is at most four.
+The maximum is 247 bytes. All 247 shorter capacities fail for a
+maximum fixture. Failed reads and malformed trees produce no image.
+
+At runtime, evaluation is eager and left to right. Only a completed
+argument is pushed. A returning g removes one word and f removes two.
+At most four leaf results can be live. The 40 bytes through h's local
+plus four words, return address and saved frame pointer total 88
+bytes. The separately pinned TREE wrapper checks a sentinel at 96.
+Checked additions reuse the pending leaf's space. The trap checks
+the first failing instruction, stack position and remaining depth 511.
+Call guards still charge immediately before transfer and refund after
+return. Runtime depth reaches 510 even for four nested g expressions.
+No conditional or loop tick is emitted by these fixtures. The separate
+bootstrap depth and scalar fuel tests retain their own contracts.
+
+Each fresh Linux build checks 761 service sites, 764 malformed
+lowerings, 104 native records including tight stack fits and replay,
+and 304 empty rejections. The 26 fixed trusted images must agree with
+the hosted compiler, independent byte model and GNU assembly before
+the object, linked disassembly, ABI and execution checks. There are
+16 normal returns and 10 overflow traps. All 5194 one-bit mutations
+stay outside execution. Arbitrary arithmetic operands, recursive
+functions and compiler self-compilation are outside this profile.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -1724,7 +1780,7 @@ empty-output traps per build are additional to TOP and the scalar cases.
 This checks fixed bootstrap images. The smaller Runelle probe still
 cannot compile a general declaration graph.
 
-General operand trees, multiple targets at one call site, deeper nesting, named types,
+General operand trees, dynamic call targets, nesting beyond four calls, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1798,7 +1854,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirty-seven raw and linked programs and
+oracles. The two runs must agree on all thirty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

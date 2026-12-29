@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef TREE
+.set GRAPH,1
+.endif
 .ifdef NEST
 .set GRAPH,1
 .endif
@@ -28,6 +31,12 @@
 .ifdef ENTRY
 .ifdef TOP
 .ifdef GRAPH
+.ifdef TREE
+.set endcode,18974
+.set capacity,248
+.set origin,0
+.set observations,212
+.else
 .ifdef NEST
 .set endcode,20642
 .set capacity,172
@@ -38,6 +47,7 @@
 .set capacity,197
 .set origin,0
 .set observations,116
+.endif
 .endif
 .else
 .set endcode,18456
@@ -65,7 +75,11 @@
 .endif
 .ifdef TOP
 .ifdef GRAPH
+.ifdef TREE
+.set meta,17408
+.else
 .set meta,17184
+.endif
 .else
 .set meta,16944
 .endif
@@ -178,6 +192,11 @@
 # Each result records the resolved token, remaining arity, pc, scanner
 # count, delimiter and lookahead. No prefix bytes are addressable.
 .Lscalar:
+.ifdef TREE
+    lea eax,[rcx-20]
+    cmp eax,2
+    jbe .Lok
+.endif
 .ifdef GRAPH
     .irp idx,302,1402,2502
     cmp ecx,\idx
@@ -485,12 +504,22 @@
     jne .Lbad
     cmp DWORD PTR [r15+76],7
     jne .Lbad
+.ifdef TREE
+    mov edi,[r15+steps]
+    inc edi
+    cmp edi,[r15+80]
+    jne .Lbad
+    mov [r15+trace+112],edi
+    cmp DWORD PTR [r15+84],0
+    jne .Lbad
+.else
 .ifdef GRAPH
     cmp DWORD PTR [r15+steps],3
 .else
     cmp DWORD PTR [r15+steps],2
 .endif
     jne .Lbad
+.endif
     cmp [r15+28],r12d
     jne .Lbad
     cmp DWORD PTR [r15+160],0
@@ -504,6 +533,12 @@
     add edi,4
     cmp eax,edi
     jne .Lbad
+.ifdef TREE
+    cmp eax,72
+    jb .Lbad
+    cmp eax,capacity-29
+    ja .Lbad
+.else
 .ifdef NEST
     cmp eax,99
     je 1f
@@ -529,6 +564,7 @@
 .endif
     jne .Lbad
 1:
+.endif
     mov [r15+trace+80],eax
     sub eax,11
     cmp eax,[r15+24]
@@ -620,6 +656,11 @@
 1:
     cmp esi,edi
     jne .Lbad
+.ifdef TREE
+    # Live x/y only. Every completed edge records its emitted PC below.
+    cmp DWORD PTR [r15+84],0
+    je .Lbad
+.else
     mov eax,[r15+steps]
 .ifdef GRAPH
     cmp eax,3
@@ -633,6 +674,7 @@
     cmp DWORD PTR [r15+rax+trace],0
     jne .Lbad
     mov [r15+rax+trace],esi
+.endif
     jmp .Lstore
 .LstackWrite:
     cmp eax,r12d
@@ -643,6 +685,83 @@
     cmp eax,[r15+28]
     jne .Lbad
     sub eax,r12d
+.ifdef TREE
+    # Only the signature and the remaining arity of the live frame
+    # can be replaced. A frame owns exactly three consecutive cells.
+    mov esi,[r15+84]
+    dec esi
+    cmp esi,3
+    ja .Lbad
+    lea esi,[rsi+rsi*2+1]
+    cmp eax,esi
+    jne .Ledge
+    mov edi,[r15+rcx*4]
+    sub edi,262
+    cmp DWORD PTR [r15+trace+88],0
+    jne .LtreeRoot
+    cmp edi,1
+    ja .Lbad
+    jmp .LresolveTree
+.LtreeRoot:
+    cmp edi,2
+    jne .Lbad
+    cmp esi,1
+    jne .Lbad
+.LresolveTree:
+    imul eax,edi,11
+    add eax,11
+    cmp [r15+52],eax
+    jne .Lbad
+    cmp edi,1
+    mov eax,1
+    adc eax,0
+    cmp eax,[r15+332]
+    jne .Lbad
+    jmp .Lzero
+.Ledge:
+    add esi,2
+    cmp eax,esi
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-8],0
+    jne .Lbad
+    mov esi,[r15+rcx*4-4]
+    mov edi,[r15+rcx*4]
+    dec edi
+    cmp edi,edx
+    jne .Lbad
+    cmp DWORD PTR [r15+trace+88],4
+    je .Lterminal
+    cmp esi,11
+    je 1f
+    cmp esi,22
+    jne .Lbad
+    test edi,edi
+    jne .Lbad
+1:
+    cmp edi,1
+    ja .Lbad
+    mov eax,[r15+steps]
+    cmp eax,6
+    jae .Lbad
+    shl eax,4
+    mov [r15+rax+trace+116],esi
+    mov [r15+rax+trace+120],edi
+    mov esi,[r15+12]
+    mov [r15+rax+trace+124],esi
+    mov esi,[r15+8]
+    mov [r15+rax+trace+128],esi
+    inc DWORD PTR [r15+steps]
+    jmp .Lstore
+.Lterminal:
+    cmp esi,33
+    jne .Lbad
+    mov eax,[r15+trace+80]
+    add eax,6
+    cmp eax,[r15+12]
+    jne .Lbad
+    mov [r15+trace+96],eax
+    jmp .Lzero
+.else
 .ifdef NEST
     # Depth is relative to this invocation's stack base. Name-to-type
     # substitution at 1 or 4. Remaining-arity stores at 3 or 6 only.
@@ -876,6 +995,7 @@
 .endif
     inc DWORD PTR [r15+steps]
     jmp .Lstore
+.endif
 .Lpush:
     cmp DWORD PTR [r15+pending],0
     jne .Lbad
@@ -886,6 +1006,14 @@
     ja .Lbad
     mov eax,edx
     sub eax,r12d
+.ifdef TREE
+    cmp eax,14
+    ja .Lbad
+    cmp eax,[r15+trace+108]
+    jbe 1f
+    mov [r15+trace+108],eax
+1:
+.else
 .ifdef NEST
     cmp eax,8
     ja .Lbad
@@ -896,6 +1024,7 @@
 .else
     cmp eax,5
     ja .Lbad
+.endif
 .endif
     mov eax,[r15+pending]
     lea eax,[rax+rax-1]
@@ -1506,11 +1635,15 @@ _start:
     jne .Lbad
     cmp DWORD PTR [r15+320],0
     jne .Lbad
+.ifdef TREE
+    cmp DWORD PTR [r15+84],0
+.else
 .ifdef GRAPH
     cmp DWORD PTR [r15+steps],3
 .else
     cmp DWORD PTR [r15+steps],2
 .endif
+ .endif
     jne .Lbad
 .ifdef ENTRY
     cmp DWORD PTR [r15+trace+88],4

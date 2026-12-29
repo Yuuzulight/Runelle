@@ -61,8 +61,10 @@ function assemble(cwd,{result,calls,x}) {
   function invoke(name) {
     lines.push('dec r14d','jns 1f','mov ecx,5','call [r15+32]','1: call .L'+name,'inc r14d');
   }
-  for (const {name,args} of calls) {
-    for (const {id,k,nested} of args) {
+  function emitCall({name,args}) {
+    for (const arg of args) {
+      if (arg.args) { emitCall(arg); lines.push('push rax'); continue; }
+      const {id,k,nested}=arg;
       lines.push(id==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
       if (k!==undefined) lines.push('push rax','mov eax,'+k,'mov edx,eax','pop rax',
         'add eax,edx','jno 2f','mov ecx,3','call [r15+32]','2:');
@@ -71,6 +73,7 @@ function assemble(cwd,{result,calls,x}) {
     }
     invoke(name);
   }
+  calls.forEach(emitCall);
   lines.push('pop rcx','pop rbp','ret 8','.Lroot: mov eax,'+x,'push rax');
   invoke('h');
   lines.push('ret');

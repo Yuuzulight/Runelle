@@ -419,3 +419,15 @@ cmp nest/special.stage2 nest/special.stage3
 cmp nest/body.stage2 nest/body.stage3
 cp nest/special.stage3 nest/special.bin
 package nest/special 5b0910b84dccc0fdbbe66ead5d601c0c742725e9b8fb1839413fa9fa2d0360cb
+
+check 6e62cafcc5c455ff5337356090c109ebeca42204c9013a0a9ddd108868b61ead ../tree.runelle
+check 22c8c7fbc2387e4caf887c5570be1fe0985410b1f55c75ee693c33dcf66ae434 ../tree-lower.runelle
+mkdir tree
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../tree.runelle > "tree/body.$stage"
+    timeout 5 "./$stage" < ../tree-lower.runelle > "tree/special.$stage"
+done
+cmp tree/special.stage2 tree/special.stage3
+cmp tree/body.stage2 tree/body.stage3
+cp tree/special.stage3 tree/special.bin
+package tree/special 4889a21517efc7a99b4cc166a3f54111010d1f499c9af9a0b10ff09c2dc7208f

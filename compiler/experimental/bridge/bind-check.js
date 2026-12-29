@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  tree: {
+    cells:23000, spans:[[182,191],[109,133],[234,272]],
+    source:'6e62cafcc5c455ff5337356090c109ebeca42204c9013a0a9ddd108868b61ead',
+    raw:'fc8ae36ccba55d8ee5c301e6e5ee121f0fb55ef66c28809ee2c29c218ebf9ecb',
+    lower:'22c8c7fbc2387e4caf887c5570be1fe0985410b1f55c75ee693c33dcf66ae434',
+    pass:'4889a21517efc7a99b4cc166a3f54111010d1f499c9af9a0b10ff09c2dc7208f',
+    direct:'9af05441399135e2a2dbb1649d43e8d8abf514ccef971341bf07dc81eb11a9df',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,'tree'),
+  },
   nest: {
     cells:21000, spans:[[182,191],[109,133],[234,272]],
     source:'506ac08448d37a228b7df184a3d768816935bd303cea5906ecb1fef0372f0a61',
@@ -222,12 +231,23 @@ function nestSource(read) {
   return base.slice(0,base.indexOf('art arg()'))+unary+read('nest-arg.inc')+
     caller+read('nest-probe.inc');
 }
+// Keep the same declaration scope, replacing recursive argument descent
+// with an explicit stack of signature, target and remaining arity.
+function treeSource(read) {
+  const base=topSource(read);
+  const decl=read('nest-probe.inc')
+    .replace('if eq(tok(),get(300)) {} else { bad() }',
+      'if add(eq(tok(),get(300)),eq(tok(),get(301))) {} else { bad() }')
+    .replace('    if eq(get(12),get(301)) {} else { bad() }','');
+  return base.slice(0,base.indexOf('art arg()'))+read('tree-call.inc')+decl;
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'nest' ? nestSource(read)
+  const body = profile === 'tree' ? treeSource(read)
+    : profile === 'nest' ? nestSource(read)
     : profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
     : profile === 'top' ? topSource(read) : profile === 'entry'
     ? read('decl-probe.inc').split('art main()')[0]+read('entry-probe.inc')
@@ -259,7 +279,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -269,7 +289,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['top','graph','nest'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['top','graph','nest','tree'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

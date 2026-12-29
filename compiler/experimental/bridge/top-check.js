@@ -71,7 +71,9 @@ function inspect(cwd,expected,run) {
   const start=full.length-29;
   const object=fs.readFileSync(join(cwd,'object.text'));
   assert.equal(object.length,256+full.length);
-  assert.equal(hash(object.subarray(0,254)),'b457f77c2478185553e6a56cb946d47cc16a652c6df97e28b700c9eefabfb40b');
+  assert.equal(hash(object.subarray(0,254)),expected.tree ?
+    '38481e2e1bcccd93c0446a5cac636f4dee44a5ddea6360462eb34bf567c1129b' :
+    'b457f77c2478185553e6a56cb946d47cc16a652c6df97e28b700c9eefabfb40b');
   assert.deepEqual(object.subarray(254),Buffer.concat([Buffer.of(depth,site),full]));
   for (const f of ['witness.o','witness']) assert.match(run('readelf','-r',f),/no relocations/);
   const headers=run('readelf','-lW','witness');
@@ -111,7 +113,7 @@ function inspect(cwd,expected,run) {
   assert.deepEqual(syscalls,[0x87,0xf2]);
   if (expected.targets) {
     assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],...expected.targets,[start+20,'call',33]]);
-    assert.equal(calls.length,3+(start-(expected.nested ? 99 : 102))/22);
+    assert.equal(calls.length,expected.tree ? expected.guards : 3+(start-(expected.nested ? 99 : 102))/22);
     assert.equal(ops.get(30),'ret 0x8');
     assert.equal(ops.get(33),'push rbp');
   } else {
@@ -134,7 +136,7 @@ function execute(expected,record,check=validate) {
   const run=(tool,...argv)=>execFileSync(tool,argv,{cwd,env,timeout:2000,maxBuffer:65536}).toString();
   try {
     fs.writeFileSync(join(cwd,'verified.bin'),bytes,{flag:'wx'});
-    fs.writeFileSync(join(cwd,'runtime.S'),runtime,{flag:'wx'});
+    fs.writeFileSync(join(cwd,'runtime.S'),expected.tree ? runtime.toString().replaceAll('-80','-96') : runtime,{flag:'wx'});
     run('as','--64','--defsym','depth='+expected.depth,'--defsym','site='+expected.site,
       '-o','witness.o','runtime.S');
     run('objcopy','-O','binary','-j','.text','witness.o','object.text');
@@ -148,6 +150,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='tree') return require('./tree-check')(compile,interpret,execute);
   if (graph==='nest') return require('./nest-check')(compile,interpret,execute);
   if (graph) return require('./graph-check')(compile,interpret,execute);
   const rows=[],trusted=new Map();
