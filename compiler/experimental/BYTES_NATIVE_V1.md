@@ -6,7 +6,7 @@ GCC 14.2 and binutils 2.44).
     node --test compiler/experimental/bytes-native-v1.test.js
 
 The closed execution set contains 14 extraction programs, the pinned #83
-PCM16 consumer and 32 programs for the reusable expression subset below.
+PCM16 consumer and 58 programs for the reusable expression subset below.
 The original fixture compiler accepts only internal fixture names. It lowers the corresponding source, validates the complete
 canonical Bytes IR and separately compares it with a hand-built expected
 tree for that name. Specializations such as the true conditional, division
@@ -100,18 +100,17 @@ lowers through the Bytes V1 frontend. It never links or runs anything.
 The shared emitter in pcm16-native-v1.js independently verifies the wire
 and checks every function and branch against the subset before emission.
 It accepts Int and Bool literals and parameters, calls, if, lt, eq, add,
-sub, mul, div, length and byte with their required input child. The emitted
+sub, mul, div, repeat, length and byte with their required input child. The emitted
 code depends on the typed tree without fixture identity or hash checks.
-Only the separate pinned PCM path may specialize div and repeat. General
-repeat needs count validation after the seed. Boolean not is also excluded.
+Only the separate pinned PCM path may specialize div and repeat.
+Boolean not remains excluded and is unnecessary for PCM16.
 
 Calls inline with left-to-right argument evaluation. Emission stops at
 64 KiB of text or 32 four-byte red-zone slots. Each visited node charges
-fuel, though the size cap and absence of loops keep this subset below
-10000 visits. Successful results sign-extend EAX before the common return.
+one unit of the shared 10000 fuel budget. Successful results sign-extend EAX before the common return.
 Fault words bypass sign extension. The frame host and ABI remain unchanged.
 
-The expression harness runs only the 32 internal programs. A separate GNU as printer
+The expression harness runs only the 58 internal programs. A separate GNU as printer
 traverses the checked source AST for these tests, independently of the IR
 and byte encoder. Every program passes the same complete ELF and linked
 symbol checks as the pinned fixtures. Inputs exercise nested calls, changed
@@ -134,5 +133,24 @@ dead code, nested operations, competing faults, a runtime divisor, and a
 length-derived byte index. Previously rejected division in unused functions
 and lazy arms now compiles. Unsupported Boolean not still exercises both
 rejection paths. The pinned PCM consumer keeps its original independent
-assembly and specialization. General repeat is the remaining operation
-needed by that source. No general PCM execution is claimed here.
+assembly and specialization.
+
+### Bounded repeat and reusable PCM16
+
+    node --test --test-name-pattern='repeat|reusable' compiler/experimental/bytes-native-v1.test.js
+
+The reusable path evaluates count then seed before testing count as unsigned
+against 10000. Negative Int32 counts therefore fail alongside oversized
+counts. Zero returns the evaluated seed. Each iteration visits the verified
+step body with the previous accumulator and zero-based index, sharing the
+same fuel and read counters. Three fixed slots hold count, accumulator and
+index. Nested loops allocate distinct slots subject to the same spill limit.
+
+The 25 repeat programs include exact fuel success and exhaustion, exhaustion
+after 3332 reads, count and seed faults, dynamic counts, nested loops, and
+competing arithmetic and bounds faults. The exact #83 source is also compiled
+with compileExpression. The test requires the same source and IR as the
+pinned fixture but different objects. It verifies the reusable text against
+the source-tree assembler and runs all 576 PCM inputs plus missing and
+malformed frames through the same host and signed sample oracle. The pinned
+path remains a separate control. These are closed qualification runs only.

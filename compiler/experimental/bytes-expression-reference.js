@@ -25,6 +25,18 @@ function reference(source) {
       return walk(node.fn.body,params,offset);
     }
     walk(args[0],env,offset);
+    if (kind==='repeat') {
+      const n=next++;
+      const count=spill(offset), acc=spill(offset+4), index=spill(offset+8);
+      lines.push('mov '+count+',eax');
+      walk(args[1],env,offset+4);
+      lines.push('mov '+acc+',eax','cmp '+count+',10000','{disp32} ja limit',
+        'mov eax,0','mov '+index+',eax','loop'+n+': mov eax,'+index,
+        'cmp eax,'+count,'{disp32} jge finish'+n);
+      walk(node.fn.body,[acc,index],offset+12);
+      return lines.push('mov '+acc+',eax','inc '+index,'{disp32} jmp loop'+n,
+        'finish'+n+': mov eax,'+acc);
+    }
     if (kind==='length') return lines.push('mov eax,[rdi+4]');
     if (kind==='byte') {
       walk(args[1],env,offset);
