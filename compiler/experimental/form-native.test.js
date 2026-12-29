@@ -131,7 +131,7 @@ test('fixed Choose1 selectors through private Slots1 calls',()=>{
   const big=choose.replace('stability:Int','stability:Int,a:Int,b:Int,c:Int')
     .replace('120, 80','120, 80,1,2,3').replace('250, 60','250, 60,1,2,3');
   assert.throws(()=>compileSelector(big,selectors.lower(big),'linux-x64'),/Invalid form layout/);
-  qualify(cases.map(([source])=>source),deep,selectors,compileSelector,'UnsupportedGenerics',{source:choose,spent:12});
+  qualify(cases.map(([source])=>source),deep,selectors,compileSelector,'UnsupportedGenerics',new Map([[choose,12]]));
 });
 
 test('fixed Grant1 selectors through private Slots1 calls',()=>{
@@ -151,7 +151,28 @@ test('fixed Grant1 selectors through private Slots1 calls',()=>{
     .replace('120, 80','120, 80,1,2,3').replace('250, 60','250, 60,1,2,3');
   assert.throws(()=>compileGrant(big,grants.lower(big),'linux-x64'),/Invalid form layout/);
   qualify(cases.map(([source])=>source),deep,grants,compileGrant,'UnsupportedTraits',
-    {source:strongest,spent:18});
+    new Map([[strongest,18]]));
+});
+
+test('fixed Mono1 identity and mixed programs through private Slots1 calls',()=>{
+  const {mixed,cases,deep,incantation,choose,strongest}=require('./form-mono-cases');
+  const {mono}=require('./form-ir');
+  const {compileMono}=require('./form-native');
+  const wire=mono.lower(mixed);
+  assert.throws(()=>compileMono(mixed,wire,'darwin-x64'),/Unsupported target/);
+  assert.throws(()=>compileMono(incantation,lower(incantation),'linux-x64'),/Invalid form IR/);
+  const missing=JSON.parse(wire);
+  missing[3][0].pop();
+  assert.throws(()=>compileMono(mixed,JSON.stringify(missing),'linux-x64'),/Invalid form IR/);
+  const big='program struct S(a:Int,b:Int,c:Int,d:Int,e:Int) fn hold<T>(x:T)->T{return x} '+
+    'return hold<S>(S(1,2,3,4,5)).a';
+  assert.throws(()=>compileMono(big,mono.lower(big),'linux-x64'),/Invalid form layout/);
+  const refusal=source=>{
+    const p=require('../../runelle/pure').parse(source);
+    return p.hasTraits?'UnsupportedTraits':p.hasGenerics?'UnsupportedGenerics':'UnsupportedData';
+  };
+  qualify(cases.map(([s])=>s),deep,mono,compileMono,refusal,
+    new Map([[incantation,9],[choose,12],[strongest,18]]));
 });
 
 function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact) {
@@ -190,7 +211,7 @@ int main(void) {
         assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
         assert.deepEqual(oracle(source,type,spent),expected);
       } else assert.equal(spent,10000);
-      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code===rejection);
+      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code===(typeof rejection==='function'?rejection(source):rejection));
       const obj=compile(source,wire,target);
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
@@ -217,9 +238,9 @@ int main(void) {
         const fuel=i===130?10000:i===129?9999:i;
         const record=result(out.subarray(i*16,i*16+16),type,fuel);
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
-        if (source===exact?.source && fuel===10000) {
-          assert.deepEqual(record,{value:250,spent:exact.spent});
-          console.log({profile:JSON.parse(wire)[0],catalyst:record});
+        if (exact?.has(source) && fuel===10000) {
+          assert.deepEqual(record,{value:250,spent:exact.get(source)});
+          console.log({profile:JSON.parse(wire)[0],spell:record});
         }
         const key=record.fault||'success';
         counts[key]=(counts[key]||0)+1;

@@ -1,5 +1,5 @@
 'use strict';
-const {prepare,selectors,grants}=require('./form-ir');
+const {prepare,selectors,grants,mono}=require('./form-ir');
 const {parse}=require('../../runelle/pure');
 const {types}=require('node:util');
 const typed=Object.getPrototypeOf(Uint8Array.prototype);
@@ -121,5 +121,6 @@ module.exports={
   layout:(source,wire)=>build(source,wire,prepare),
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
   grantLayout:(source,wire)=>build(source,wire,grants.prepare),
+  monoLayout:(source,wire)=>build(source,wire,mono.prepare),
   validate,decode,result
 };
