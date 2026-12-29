@@ -8,7 +8,10 @@ const {statistics,ascii,bounds}=require('../form-module-cases');
 const {full}=require('../form-text-cases');
 const m=require('../form-ir').moduleText;
 const {compileText,compileDirectText}=require('../form-native');
-const paired=process.argv.includes('--direct');
+const borrow=process.argv.includes('--borrow');
+const paired=borrow || process.argv.includes('--direct');
+const baseline=borrow?compileDirectText:compileText;
+const candidate=borrow?require('../form-native').compileBorrowText:compileDirectText;
 const {validate,linked}=require('../form-object-check');
 const {encode,decode}=require('../form-text');
 const frame=require('../form-input').encode;
@@ -55,9 +58,9 @@ function build() {
   meta.rust=String(tool(rust,['-vV'])).trim();
   meta.tools=['as','ld','objdump'].map(c=>String(tool(c,['--version'])).split('\n')[0]);
   const wire=measure('lower',()=>m.lower(full));
-  const obj=measure('compileAndBind',()=>compileText(full,wire,'linux-x64'));
-  assert.deepEqual(obj,compileText(full,wire,'linux-x64'));
-  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true));
+  const obj=measure('compileAndBind',()=>baseline(full,wire,'linux-x64'));
+  assert.deepEqual(obj,baseline(full,wire,'linux-x64'));
+  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,borrow));
   assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=read('ref.bin');
@@ -83,11 +86,17 @@ function build() {
   exe[offset]^=1;
   assert.throws(()=>linked(exe,symbols,sections,code));
   if (paired) {
-    meta.base='e10473141166cf4264a28dd449893e241ebf9e92';
-    assert.equal(meta.object,'d1c2153977bed4bed04aa2efb41cfbb1ec0f42286fd059e1a5a73f69183eacbe');
-    const alt=compileDirectText(full,wire,'linux-x64');
-    assert.deepEqual(alt,compileDirectText(full,wire,'linux-x64'));
-    tool('as',['--64','-o','alt.o'],require('../form-reference')(full,true,true));
+    if (borrow) {
+      meta.base='4305c92c58974ae504245b48b45c0915206ded61';
+      meta.profile='Borrow1';
+      assert.equal(meta.object,'4d69e681b827d8d207f66e7c85fbc3ad1d6218680da6b01b3d94c7d040b9e20b');
+    } else {
+      meta.base='e10473141166cf4264a28dd449893e241ebf9e92';
+      assert.equal(meta.object,'d1c2153977bed4bed04aa2efb41cfbb1ec0f42286fd059e1a5a73f69183eacbe');
+    }
+    const alt=candidate(full,wire,'linux-x64');
+    assert.deepEqual(alt,candidate(full,wire,'linux-x64'));
+    tool('as',['--64','-o','alt.o'],require('../form-reference')(full,true,true,borrow));
     assert.match(String(tool('readelf',['-r','alt.o'])),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','alt.o','alt.bin']);
     const text=read('alt.bin');
@@ -161,6 +170,7 @@ function benchmark(root) {
   const rounds=process.argv.includes('--confirm')?12:7;
   const labels=['runelle','c','rust','interpreter'],groups=['small','middle','large'];
   if (paired) labels[3]='direct';
+  if (borrow) { labels[0]='direct'; labels[3]='borrow'; }
   const rows=['round,group,mode,order,implementation,calls,elapsed_ns,ns_per_call,checksum'];
   const js=(group,mode,repeats)=>{
     const start=time();
@@ -208,7 +218,7 @@ function benchmark(root) {
     }
     console.log('round',round);
   }
-  const prefix=(paired?'direct-':'')+(rounds===7?'quick':'confirm');
+  const prefix=(borrow?'borrow-':paired?'direct-':'')+(rounds===7?'quick':'confirm');
   fs.writeFileSync(prefix+'.csv',rows.join('\n')+'\n');
   fs.writeFileSync(prefix+'.json',JSON.stringify(meta,null,2)+'\n');
 }

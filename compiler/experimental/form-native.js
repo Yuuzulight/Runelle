@@ -3,11 +3,12 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind each value to one, three, five or six 16-byte blocks.
 // Only the private fixture harness links these objects.
-function encode(source,wire,target,profile) {
+function encode(source,wire,target,profile,borrow=false) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
+  const bindings=borrow?JSON.parse(require('./form-borrow').plan(source,wire))[3]:null;
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
@@ -68,6 +69,14 @@ function encode(source,wire,target,profile) {
     if (depth<0) throw Error('Slot underflow');
     emit('4883c4'); bytes.push(slotBytes(collection));
   }
+  // Keep the exact #185 conservative peak certificate, charging even the
+  // two omitted argument blocks. Neither is addressed by the callback.
+  function packedCall(target,i) {
+    if (!bindings[target] || i<0 || i>=16) throw Error('Invalid packed call');
+    peak=Math.max(peak,depth*16+32+16+peaks[target]);
+    emit('41b9'); word(i);
+    jump('e8',target);
+  }
   function clearCollection() {
     emit('660fefc0');
     if (wide) emit('660fefc9660fefd2');
@@ -113,6 +122,19 @@ function encode(source,wire,target,profile) {
       switch (op) {
         case 'const': emit('b8'); word(k); return scalar();
         case 'param':
+          if (bindings?.[id]) {
+            const [origin,at,width]=bindings[id][2][k];
+            if (origin==='r9d') return emit('66410f6ec1');
+            if (origin==='lane') {
+              emit('66420f6e448d'); bytes.push(at); return;
+            }
+            if (origin==='word') { emit('660f6e45'); bytes.push(at); return; }
+            if (origin!=='block' || width!==slotBytes(argumentKind(t))) throw Error('Invalid borrow');
+            for (let j=0;j<width/16;j++) {
+              emit('660f6f'); bytes.push(0x45+8*j,at+16*j);
+            }
+            return;
+          }
           if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
           emit('660f6f85'); word(slots[k]);
           if (argumentKind(t)) {
@@ -179,11 +201,15 @@ function encode(source,wire,target,profile) {
           for (const [i,offset] of steps) {
             const next=Symbol();
             emit('837c24'); bytes.push(span,i); jump('0f86',end);
-            readReceiver(offset); scalar(); spill();
-            emit('b8'); word(i); scalar(); spill();
-            peak=Math.max(peak,depth*16+16+peaks[target]);
-            jump('e8',target);
-            drop(); drop(); low();
+            if (borrow) packedCall(target,i);
+            else {
+              readReceiver(offset); scalar(); spill();
+              emit('b8'); word(i); scalar(); spill();
+              peak=Math.max(peak,depth*16+16+peaks[target]);
+              jump('e8',target);
+              drop(); drop();
+            }
+            low();
             if (!mapping) { emit('85c0'); jump('0f84',next); }
             emit('4183eb01'); jump('0f82','storage');
             if (mapping) {
@@ -215,10 +241,14 @@ function encode(source,wire,target,profile) {
           emit('813c24'); word(10000); jump('0f87','limit');
           emit('c7442404'); word(0);
           mark(alt); emit('8b4424043b0424'); jump('0f83',end);
-          spill(kind); scalar(); spill(); // previous state then index in eax
-          peak=Math.max(peak,depth*16+16+peaks[k]);
+          // One pinned state generation. The index already lives in
+          // the control block above it. Retire only after XMM copy-out.
+          spill(kind);
+          if (!borrow) { scalar(); spill(); }
+          peak=Math.max(peak,depth*16+(borrow?16:0)+16+peaks[k]);
           jump('e8',k);
-          drop(); drop(kind);
+          if (!borrow) drop();
+          drop(kind);
           emit('ff442404'); jump('e9',alt);
           mark(end); return drop();
         }
@@ -233,11 +263,14 @@ function encode(source,wire,target,profile) {
             // below the by-value arguments across the direct call.
             emit('833c24'); bytes.push(i); jump('0f86',alt);
             if (folding) spill(); // accumulator shifts receiver up by 16
-            emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); spill();
-            emit('b8'); word(i); scalar(); spill();
-            peak=Math.max(peak,depth*16+16+peaks[target]);
-            jump('e8',target);
-            drop(); drop();
+            if (borrow) packedCall(target,i);
+            else {
+              emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); spill();
+              emit('b8'); word(i); scalar(); spill();
+              peak=Math.max(peak,depth*16+16+peaks[target]);
+              jump('e8',target);
+              drop(); drop();
+            }
             if (folding) drop();
             else { low(); emit('85c0'); jump('0f84',end); }
           }
@@ -442,6 +475,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileBorrowText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true),
   compileDirectText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout),
   compileText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').textLayout),
   compileInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').inputLayout),
