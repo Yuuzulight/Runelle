@@ -41,4 +41,7 @@ function emitProgram({ functions, root }) {
 }
 function emitPure(source) { return emitProgram(parseScalar(source)); }
 function emitPureConstants(source) { return emitProgram(parseScalarConstants(source)); }
-module.exports = { emitPure, emitPureConstants };
+function emitPureModules(source, sources) {
+  return emitProgram(require('./scalar').checkedModules(source,sources).program);
+}
+module.exports = { emitPure, emitPureConstants, emitPureModules };

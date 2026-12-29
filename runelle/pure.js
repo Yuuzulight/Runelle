@@ -11,7 +11,7 @@ function parse(source, sources = []) {
   return require('./modules').link(source, sources, parseUnit);
 }
 
-function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
+function parseUnit({ tokens, line }, library, resolve, aggregate = false, scalarModules = false) {
   const functions = new Map();
   const exposed = new Map();
   const traits = new Map();
@@ -528,22 +528,26 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take(library);
   } else take(themed ? 'system' : 'program');
   if (themed && !library && peek() === 'wards') {
+    expect(!scalarModules, 'UnsupportedWard');
     p++;
     hasWards = true;
     // This opt-in experiment is standalone scalar source only.
     expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WardProfile');
   }
   if (themed && !library && peek() === 'weaves' && !hasWards) {
+    expect(!scalarModules, 'UnsupportedWeave');
     p++;
     hasWeaves = true;
     woven = new Set();
     expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WeaveProfile');
   }
   if (!library && peek() === 'input') {
+    expect(!scalarModules, 'UnsupportedBytes');
     take('input'); take('Bytes');
     hasInput = true;
   }
   if (peek() === 'strings') {
+    expect(!scalarModules, 'UnsupportedStrings');
     p++;
     hasStrings = true;
   }
@@ -556,8 +560,14 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
     functions.set(key, resolve(from,key,at));
   }
-  if (keyword() === 'const') constantDeclarations();
-  while (['struct','enum','collection'].includes(keyword())) declaration();
+  if (keyword() === 'const') {
+    expect(!scalarModules, 'UnsupportedConstants');
+    constantDeclarations();
+  }
+  while (['struct','enum','collection'].includes(keyword())) {
+    expect(!scalarModules, keyword() === 'collection' ? 'UnsupportedCollection' : 'UnsupportedData');
+    declaration();
+  }
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
   while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export') ||
@@ -565,8 +575,8 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     const weaving = hasWeaves && peek() === 'weave';
     if (hasWards) expect(keyword() === 'fn', 'WardProfile');
     if (hasWeaves && !weaving) expect(keyword() === 'fn', 'WeaveProfile');
-    if (peek() === 'trait') { traitDefinition(); continue; }
-    if (keyword() === 'impl') { implementation(); continue; }
+    if (peek() === 'trait') { expect(!scalarModules, 'UnsupportedTraits'); traitDefinition(); continue; }
+    if (keyword() === 'impl') { expect(!scalarModules, 'UnsupportedTraits'); implementation(); continue; }
     const visible = peek() === 'export';
     if (visible) p++;
     expect(weaving || keyword() === 'fn'); p++;
@@ -574,6 +584,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     if (peek() === '<') {
+      expect(!scalarModules, 'UnsupportedGenerics');
       expect(!hasWards, 'WardProfile');
       expect(!hasWeaves, 'WeaveProfile');
       genericDefinition(name,visible);
@@ -624,6 +635,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     // it in the existing precondition AST; evaluation and proof are unchanged.
     const precondition = themed ? 'geis' : 'requires';
     if (peek() === precondition || peek() === 'ensures') {
+      expect(!scalarModules, 'UnsupportedContracts');
       expect(!params.has('result'), 'Reserved');
       const post = new Map(params);
       post.set('result', { index: params.size, type: result });
@@ -679,6 +691,11 @@ function scalarProgram(source, allowConstants) {
 function parseScalar(source) { return scalarProgram(source, false); }
 // Explicit experimental compiler profile. Verification and replay keep parseScalar.
 function parseScalarConstants(source) { return scalarProgram(source, true); }
+// The closed module profile does not alter the ordinary interpreter's linker.
+function parseScalarModules(source, sources) {
+  return require('./scalar-modules').linkScalar(source,sources,
+    (unit,library,resolve) => parseUnit(unit,library,resolve,false,true));
+}
 
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
@@ -828,4 +845,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, parseScalarConstants, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseScalar, parseScalarConstants, parseScalarModules, run, runResult, runEnumResult, evaluate, MAX_BYTES };

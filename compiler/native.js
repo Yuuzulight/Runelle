@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { lower, lowerConstants } = require('./scalar');
+const { lower, lowerConstants, lowerModules } = require('./scalar');
 const { object } = require('./x64');
 const { Fault } = require('../runelle/check');
 
@@ -39,4 +39,5 @@ function nativeIR(ir, observe) {
 
 function native(source, observe) { return nativeIR(lower(source), observe); }
 function nativeConstants(source, observe) { return nativeIR(lowerConstants(source), observe); }
-module.exports = { native, nativeConstants };
+function nativeModules(source, sources, observe) { return nativeIR(lowerModules(source,sources), observe); }
+module.exports = { native, nativeConstants, nativeModules };

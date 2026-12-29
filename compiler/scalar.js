@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseScalar, parseScalarConstants } = require('../runelle/pure');
+const { parseScalar, parseScalarConstants, parseScalarModules } = require('../runelle/pure');
 
 function lowerProgram({ functions, root }) {
   function tree(n) {
@@ -65,4 +65,11 @@ function verify(ir) {
 
 function lower(source) { return lowerProgram(parseScalar(source)); }
 function lowerConstants(source) { return lowerProgram(parseScalarConstants(source)); }
-module.exports = { lower, lowerConstants, verify };
+function checkedModules(source, sources) {
+  const program = parseScalarModules(source,sources);
+  const ir = lowerProgram(program);
+  verify(ir);
+  return { program, ir };
+}
+function lowerModules(source, sources) { return checkedModules(source,sources).ir; }
+module.exports = { lower, lowerConstants, lowerModules, checkedModules, verify };

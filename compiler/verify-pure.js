@@ -6,9 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { run } = require('../runelle/pure');
-const { emitPure, emitPureConstants } = require('./pure');
-const { nativeConstants } = require('./native');
+const { emitPure, emitPureConstants, emitPureModules } = require('./pure');
+const { nativeConstants, nativeModules } = require('./native');
 const constantCases = require('../examples/constants/compiled-cases');
+const moduleCases = require('../examples/modules/compiled-cases');
 
 const direct = process.argv.includes('--native') ? [require('./native').native] : [];
 const useWasmtime = process.argv.includes('--wasmtime');
@@ -65,21 +66,27 @@ try {
   }
   // Keep the existing corpus and controls unchanged. This distinct, explicit
   // profile checks equivalent inline literals through real target artifacts.
-  for (const {name,source,inline,expected} of constantCases) {
+  for (const [label,controls,emit,execute] of [
+    ['Compiled constant',constantCases,emitPureConstants,nativeConstants],
+    ['Compiled module',moduleCases,
+      (source,sources)=>emitPureModules(source,sources),
+      (source,observe,sources)=>nativeModules(source,sources,observe)],
+  ]) {
+  for (const {name,source,sources,inline,expected} of controls) {
     const runExpected = target => {
       if (typeof expected === 'string')
         assert.throws(target,e=>e.detail?.code===expected,name);
       else assert.equal(target(),expected,name);
     };
-    runExpected(()=>run(source)); runExpected(()=>run(inline));
+    runExpected(()=>run(source,undefined,sources)); runExpected(()=>run(inline));
     if (direct.length) {
       let a,b;
-      runExpected(()=>nativeConstants(source,(obj,pe)=>{a=[obj,pe]}));
+      runExpected(()=>execute(source,(obj,pe)=>{a=[obj,pe]},sources));
       runExpected(()=>direct[0](inline,(obj,pe)=>{b=[obj,pe]}));
       assert.ok(a&&b,name); assert.deepEqual(a,b,name);
     }
     const raw=BigInt(({Overflow:2147483648,Division:2147483649,Limit:2147483650})[expected]??expected);
-    const rust=emitPureConstants(source), control=emitPure(inline);
+    const rust=emit(source,sources), control=emitPure(inline);
     assert.equal(rust,control,name);
     function build(text) {
       fs.writeFileSync(path.join(dir,'pure.rs'),text);
@@ -105,7 +112,8 @@ try {
     // carry platform linker metadata, so compare its result, not its bytes.
     assert.deepEqual(build(rust),build(control),name);
   }
-  console.log('Compiled constant parity passed',constantCases.length,...(useWasmtime?['wasmtime']:[]));
+  console.log(label+' parity passed',controls.length,...(useWasmtime?['wasmtime']:[]));
+  }
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }
