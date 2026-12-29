@@ -6,10 +6,20 @@ All arms compute the same integer: start at seven, for i = 0..511 add i×3 when 
 
 Run in a Windows x64 MSVC Developer Command Prompt with Node 22, Python 3.12, Rust stable and wasm32-unknown-unknown target installed, and Wasmtime on PATH:
 
-    python benchmarks/windows/bench.py --trials 15 --build-trials 5 --output benchmark-results.json
+    python benchmarks/windows/bench.py --trials 7 --build-trials 3 --output benchmark-results.json
 
-The script resolves the linker and kernel32 import library from the developer environment. It validates all arms before timing, uses 15 serial interleaved fresh-process executions per arm and 5 clean build directories per AOT arm, and validates each execution and freshly built artifact. The seeded shuffled schedule, exact commands, versions, runner metadata, file hashes, raw trial observations, median and nearest-rank p95 are retained in JSON.
+The script resolves the linker and kernel32 import library from the developer environment. It validates all arms before timing, defaults to 7 serial interleaved fresh-process executions per arm and 3 clean build directories per AOT arm, and validates each execution and freshly built artifact. The seeded shuffled schedule, exact commands, versions, runner metadata, file hashes, raw trial observations, median and nearest-rank p95 are retained in JSON.
 
 The workload is fixed and small, so optimizing compilers may simplify it and startup dominates. The measurement includes launch and stdout, not warmed in-process algorithm throughput. Build steps are clean single-file compile/link operations (no project/package-manager overhead). Runtime/OS caches are not flushed. No peak memory is claimed. For CI-VM results, repeat on a controlled physical Windows host before making broad performance claims. Do not compare these results directly with the prior Apple Silicon numbers.
 
-The workflow uploads raw JSON and writes the summary to the job log and GitHub step summary. No generated binaries or benchmark results are committed automatically.
+The workflow opts into 15 execution trials and 5 builds with the confirmation mode; quick is the default. It uploads raw JSON and writes the summary to the job log and GitHub step summary. No generated binaries or benchmark results are committed automatically.
+
+## Dynamic input: distinct Windows native bootstrap profile
+
+The ordinary scalar native/wasm backend rejects `program input Bytes` (`runelle/pure.js:parseScalar`); it has no dynamic input ABI. The separate native bootstrap profile, documented in `bootstrap/README.md` and `bootstrap/runtime/README.md`, permits byte stdin/stdout, cells, and bounded while loops. Run this additional, separate experiment:
+
+    python benchmarks/windows/bench-runtime.py --trials 7 --output runtime-benchmark-results.json
+
+The harness seeds the trusted compiler, verifies stage2/stage3 raw equality, verifies matching emitted fixture bytes across both stages, and packages the native PE using the repository's MSVC runtime packager. It compares that executable with optimized C and Rust executables reading the same seven-byte protocol (24-bit iteration count, then two 16-bit seeds) and emitting the same two little-endian 16-bit state words. It checks valid cases including zero, one, 37 and pilot-selected representative iteration counts; rejects truncated, excess and over-budget input; and checks every timed trial against an independent matrix-power oracle. The count and seeds arrive at runtime so the whole recurrence cannot be folded to one constant output.
+
+Seven quick randomized rounds (15 with confirmation) interleave all three arms at zero and two dynamically chosen nonzero loop counts, alternating input seeds. A pilot targets a maximum of about 500 ms per trial and caps count at ten million; if the pilot exceeds one second, reduce the count before timing. Zero-loop launch and I/O are measured separately. Reported effective iteration throughput includes process creation and I/O, without baseline subtraction. The dynamically bounded checked recurrence is the same across arms, although only Runelle uses its cell-service ABI and explicit loop-budget mechanism. This is not a statement about other Runelle backends or a general C/Rust speed claim. Compiler setup/provenance and raw samples are preserved in the JSON; no peak working set is measured.

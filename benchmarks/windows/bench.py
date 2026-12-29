@@ -83,12 +83,12 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--trials", type=int, default=15)
-    parser.add_argument("--build-trials", type=int, default=5)
+    parser.add_argument("--trials", type=int, default=7)
+    parser.add_argument("--build-trials", type=int, default=3)
     parser.add_argument("--output", type=Path, default=ROOT / "benchmark-results.json")
     args = parser.parse_args()
-    if not 10 <= args.trials <= 40 or not 3 <= args.build_trials <= 10:
-        parser.error("trials 10..40; build trials 3..10")
+    if not 5 <= args.trials <= 40 or not 3 <= args.build_trials <= 10:
+        parser.error("trials 5..40; build trials 3..10")
     if sys.platform != "win32" or platform.machine().upper() not in {"AMD64", "X86_64"}:
         raise RuntimeError("Use a Windows x64 runner")
     # Independent oracle alongside literal expected value.
