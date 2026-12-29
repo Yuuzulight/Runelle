@@ -380,9 +380,80 @@ const branches = [
   [budgetIf,0],[overIf,'Limit'],[nestedIf(12),1],
   ['if eq(1,2){'+tree(4)+'}else{42}',42],
 ];
-const cases = [...arithmetic,...calls,...params,...branches];
+// The hosted stage-three bootstrap parser checks the actual system syntax. Independently
+// spell its two continuations as checked scalar functions for the JS oracles.
+// Private names here are test data only. The Runelle parser uses indices.
+const equivalents = new Map();
+function pairBind(first,second,body,want,prior='',root='calc()',a='x',b='y') {
+  const head = 'system '+prior;
+  const source = head+'art calc()->Int{bind '+a+' = '+first+'\n bind '+b+'='+second+' return '+body+'} return '+root;
+  const scalar = head+'art finish('+a+':Int,'+b+':Int)->Int{return '+body+'} '+
+    'art step('+a+':Int,pad:Int)->Int{return finish('+a+','+second+')} '+
+    'art calc()->Int{return step('+first+',0)} return '+root;
+  assert.throws(() => parseScalar(source));
+  assert.equal(third(Buffer.from(source)).status,0,source);
+  assert(!equivalents.has(source));
+  equivalents.set(source,scalar);
+  return [source,want];
+}
+const levels = fan.slice(0,fan.indexOf('fn extra')).replaceAll('fn ','art ');
+const expensive = [...'lihgc'].map(c => c+'()').reduce((x,y) => 'add('+x+','+y+')');
+const boundExact = pairBind(expensive.replace('c()','add(b(),b())'),'x','y',0,levels);
+const boundOver = pairBind(expensive,'x','y','Limit',levels);
+const overflow = 'add(2147483647,1)';
+const bindings = [
+  pairBind('20','add(x,2)','add(x,y)',42),
+  pairBind('6','mul(x,7)','y',42),
+  pairBind('-2147483648','2147483647','x',-2147483648),
+  pairBind('9','sub(4,x)','sub(y,x)',-14),
+  pairBind('21','x','add(x,y)',42,'','add(calc(),0)'),
+  pairBind('21','xx','add(xx,x)',42,'','calc()','xx','x'),
+  pairBind('x()','add(x,x())','y',42,'art x()->Int{return 21} '),
+  pairBind('bind()','add(x,1)','y',42,'art bind()->Int{return 41} '),
+  pairBind('1','add(x,1)','add(x,y)',6,'','add(calc(),calc())'),
+  pairBind('prev(6,7)','x','y',42,'art prev(x:Int,y:Int)->Int{return mul(x,y)} '),
+  pairBind(overflow,'0','1','Overflow'),
+  pairBind('1',overflow,'x','Overflow'),
+  pairBind('2147483647','1','add(x,y)','Overflow'),
+  pairBind(overflow,'m()','1','Overflow',levels),
+  pairBind('m()',overflow,'1','Limit',levels),
+  pairBind('l()','add(x,x)','add(y,y)',0,levels),
+  pairBind(overflow,'0','x',42,'','42'),
+  boundExact,boundOver,
+];
+const cases = [...arithmetic,...calls,...params,...branches,...bindings];
 assert.equal(arithmetic.length,39);
+const block = body => 'system art calc()->Int{'+body+'} return calc()';
+const badScope = [
+  ...['bind x=x bind y=0 return y','bind x=y bind y=0 return y',
+      'bind x=0 bind y=y return x','bind x=0 bind x=1 return x',
+      'bind x=0 bind y=1 return z',
+      'bind x=0 bind y=eq(x,0) return x','bind x=lt(1,2) bind y=0 return y',
+      'bind x=1; bind y=2 return x','bind x:Int=1 bind y=2 return y',
+      'let x=1 bind y=2 return y','bind x=1 bind y=2 x=3 return x',
+      'bind x=1 bind y=2 return','bind x=1 bind y=2 return y()',
+      'bind while=1 bind x=2 return x','bind return=0 bind y=1 return y',
+      'bind x=1 bind y=2 return step()'].map(block),
+  'system art calc()->Int{bind x=1 bind y=x return y} return x',
+  'system art calc()->Int{bind x=1 bind y=x return y} return finish(1,2)',
+  'system art calc(x:Int,z:Int)->Int{bind x=1 bind y=x return y} return calc(0,1)',
+  'program fn calc()->Int{bind x=1 bind y=2 return x} return calc()',
+  'system bind x=0 bind y=1 return y',
+];
+for (const source of badScope) assert.notEqual(third(Buffer.from(source)).status,0,source);
 const rejected = [
+  ...['read','write','get','put','abort','band','shr','main'].map(name =>
+    'system art '+name+'()->Int{return 0} '+block('bind x=1 bind y=2 return y').slice(7)),
+  'system fn prev()->Int{return 1} '+block('bind x=1 bind y=x return x').slice(7),
+  ...badScope,block('bind x=0 bind y=calc() return x'),
+  ...['bind x=1 return x','bind x=1 bind y=x bind z=y return z',
+      'bind x=read() bind y=2 return y','bind x=1 bind y=put(1,x) return x',
+      'bind x=1 bind y=2 return if eq(0,0){x}else{y}',
+      'bind toolong=1 bind y=2 return y','bind x='+chain(15)+' bind y=0 return y',
+      'bind x='+tree(5)+' bind y=0 return y'].map(block),
+  'system art calc()->Int{bind x=1 bind y=x return y} art f()->Int{return x} return calc()',
+  'system art calc(a:Int,b:Int)->Int{bind x=a bind y=b return y} return calc(1,2)',
+  'system '+defs(14).replaceAll('fn ','art ')+block('bind x=1 bind y=2 return y').slice(7),
   ...['lt(1,2)','eq(0,0)','if 1{1}else{2}','if lt(true,1){1}else{2}',
       'if eq(true,true){1}else{2}','if eq(1,2){true}else{2}',
       'if eq(1,1){1}else{lt(1,2)}','if eq(1,1){1}else{missing()}',
@@ -439,11 +510,12 @@ for (const [expression,want,shortFuel] of cases) {
   assert.deepEqual(parse(raw),parsed);
   assert.deepEqual(seededParse(raw),parsed);
   const input = parsed.bytes;
-  const reference = encode(source);
-  assert.deepEqual(encode(source),reference);
+  const scalar = equivalents.get(source) ?? source;
+  const reference = encode(scalar);
+  assert.deepEqual(encode(scalar),reference);
   assert.deepEqual(input,reference);
-  assert.equal(oracle(source),want);
-  const { object,type } = compile(source,'linux-x64');
+  assert.equal(oracle(scalar),want);
+  const { object,type } = compile(scalar,'linux-x64');
   assert.equal(type,'Int');
   const text = Number(object.readBigUInt64LE(152));
   assert.equal(text,480);
@@ -466,6 +538,12 @@ for (const [expression,want,shortFuel] of cases) {
     if (expression === program(fan,near)) assert.equal(model(events,10001),0);
     assert.deepEqual(bytes,object.subarray(text+69));
     if (host === stageThreeEmitter) roots.push([source,want,bytes,packed,input]);
+    if (expression === bindings[0][0]) {
+      assert.equal(model(events,11),'Limit');
+      assert.equal(model(events,12),42);
+    }
+    if (expression === boundExact[0]) assert.equal(model(events,9999),'Limit');
+    if (expression === boundOver[0]) assert.equal(model(events,10001),0);
     if (expression === budgetIf) assert.equal(model(events,9999),'Limit');
     if (expression === overIf) assert.equal(model(events,10001),0);
     if (expression === maxWire) assert.equal(input.length,264);
@@ -564,4 +642,7 @@ if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     fixtures:roots,rejected,invalid,
   });
 }
+// Replay consumes the original bind sources. Only after comparing the
+// complete returned objects does #104 receive their scalar oracle spelling.
+for (const row of roots) row[0] = equivalents.get(row[0]) ?? row[0];
 module.exports = roots;

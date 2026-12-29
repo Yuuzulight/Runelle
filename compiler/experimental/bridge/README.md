@@ -61,6 +61,65 @@ with separate fresh cells. Rejection uses status 2 and empty output.
 The comparison checks acceptance and exact successful bytes within this
 subset. It does not reproduce the frontend's diagnostic codes or locations.
 
+## Two immutable Int bindings
+
+The final nullary art of a direct-return system may contain exactly two
+bootstrap bindings followed by return, as in
+
+    system
+    art calc()->Int {
+      bind x = 20
+      bind y = add(x,2)
+      return add(x,y)
+    }
+    return calc()
+
+This is the syntax in `bootstrap/README.md` under Immutable Int locals.
+The bootstrap compiler in `bootstrap/compiler.runelle` implements it in
+`stmt`, `local`, `value` and `leave`. The old JS seed handles the compiler
+sources, which do not themselves use bind. The ordinary scalar frontend
+in `runelle/pure.js` still requires return immediately after the opening
+brace. Each new positive fixture checks rejection at that public gate.
+
+The bridge installs a name only after its initializer and clears both names
+at the closing brace. The second initializer can read the first binding.
+Duplicate names, self and forward reads, and reads after scope exit fail.
+An earlier art and a bare local can share a name. Calls still resolve only
+to completed arts. The narrow path excludes parameters on the binding art,
+additional declarations after it, classic fn syntax, expression if, main,
+bootstrap service and bitwise operation declarations, and statement keywords
+while and return as identifiers. Both initializers run once per invocation,
+in order, even if the final expression ignores their values.
+
+The Runelle parser emits three frames in dependency order. For the example
+their equivalent scalar definitions are
+
+    art finish(x:Int,y:Int)->Int{return add(x,y)}
+    art step(x:Int,pad:Int)->Int{return finish(x,add(x,2))}
+    art calc()->Int{return step(20,0)}
+
+Only calc enters the source name table. The first two frames have anonymous
+indices, and the unused padding argument cannot be named by the source.
+Both calls reuse the verified two-argument convention. Parser cell 20 saves
+the pending key, 21 through 26 hold byte ranges and copy cursors, and 27
+and 28 track binding and incompatible syntax. Cells 400 through 647 stage
+the initializer trees while the return tree is emitted first. At most 13
+preceding arts fit. Both initializer roots start at depth two. The extra
+two calls, forwarding read and zero literal count toward the 63 nodes and
+cost four shared scalar fuel visits per completed binding pair. The example
+needs exactly 12 visits including the root call.
+
+For each fixed positive source, the hosted stage-three bootstrap compiler
+independently checks the original syntax. Its raw output is discarded.
+The JS tests construct the scalar equivalent separately from the fixture
+expressions. The stable interpreter, checked IR, direct ELF writer and GNU
+assembler use that equivalent. Both native replays receive the original
+binding source. Their exact prefix and object bytes must match the scalar
+reference before linking. The bootstrap compiler uses its own local stack
+slots and execution budget. Only the lowered scalar path is tested against
+the 10000-visit boundary here. No new wire tag or machine instruction is
+needed.
+
 ## Wire format and bounds
 
 Version byte 1 precedes exactly one tree. Tag 0 takes four little-endian
@@ -207,7 +266,7 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for all 84 sources, 116 source
+Stage three supplies the programs used for all 103 sources, 158 source
 rejections and 134 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
@@ -249,7 +308,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 340 files. A separate negative control appends one space
+manifest of these 401 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -258,13 +317,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 84 prefixes
+executables. Stage three's native parser and packager produce 103 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 84 objects. Linked hashes are reported for the installed toolchain.
+all 103 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -291,17 +350,19 @@ nested argument evaluation, swapped and shadowed names, overflow, the
 10000/10001 visit boundary and both orders of competing faults.
 Commit `360f2483e55ca7a1363b0923153fa7f511009798` records that 66-object
 and 195-rejection baseline. The conditional cases add 18 objects and 55
-rejections, including malformed unchosen arms and truncated branches. The x64 seed
-and fixed-point compiler pins are unchanged. The parser and emitter
-source and executable pins changed together with the new grammar.
+rejections, including malformed unchosen arms and truncated branches.
+Commit `24a83eda654f7802302f2cfa13ac434744522270` records those 84
+objects and 250 rejections. Two-binding tests add 19 objects and 42
+source rejections. The x64 seed
+and fixed-point compiler pins are unchanged. Only the parser and corpus pins changed for the binding extension.
 
 ### What the arithmetic compiler still lacks
 
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
-only nonrecursive calls with expression bodies. Further requirements are
-bounded recursion, statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
+nonrecursive calls and one restricted pair of immutable bindings. Further requirements are
+bounded recursion, general statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
 ELF entry also need a separate bounded program representation and compiler
