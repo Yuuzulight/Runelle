@@ -2,10 +2,11 @@
 
 // Private Linux x64 text only. Never accepts addresses or code.
 // Every reached V1 visit has one fixed ordinal, even on a faulting prefix.
-const {check}=require('./bytes-explicit-v1');
+const v1=require('./bytes-explicit-v1');
+const v2=require('./bytes-explicit-v2');
 
-function explicitText(wire,plan) {
-  check(wire,plan);
+function encode(wire,plan,conditional) {
+  (conditional?v2:v1).check(wire,plan);
   const [,rows,root]=JSON.parse(plan);
   const bytes=[], labels=new Map(), fixups=[], locations=[];
   let slots=0, fuel=0;
@@ -32,12 +33,26 @@ function explicitText(wire,plan) {
     locations[id]={offset};
     put(0x89,0x84,0x24); word(offset);
   }
-  function count() { put(0x41,0xb9); word(fuel); } // r9d survives idiv
+  // V1 has a constant reached ordinal. V2 keeps a runtime total across
+  // joins and settles each straight prefix before any operation or edge.
+  function count() {
+    if (!conditional) { put(0x41,0xb9); word(fuel); }
+  }
+  function settle() {
+    if (!conditional || !fuel) return;
+    if (fuel<=127) put(0x41,0x83,0xc1,fuel);
+    else { put(0x41,0x81,0xc1); word(fuel); }
+    put(0x41,0x81,0xf9); word(10000);
+    jump('exhausted',0x0f,0x87);
+    fuel=0;
+  }
+  const scopes=[];
   put(0x48,0x81,0xec); word(1024);
   put(0x45,0x31,0xc0);
-  for (const [op,id,,k,refs] of rows) {
+  if (conditional) put(0x45,0x31,0xc9);
+  for (const [op,id,type,k,refs] of rows) {
     if (op==='visit') {
-      if (fuel===10000) {
+      if (!conditional && fuel===10000) {
         count();
         jump('Limit',0xe9);
         break;
@@ -48,6 +63,31 @@ function explicitText(wire,plan) {
     if (op==='bind' || op==='input') continue;
     if (op==='const') { locations[id]={constant:k}; continue; }
     if (op==='param' || op==='call') { locations[id]=locations[refs[0]]; continue; }
+    settle();
+    if (op==='branch') {
+      load(type,0); // branch row's third field is the predicate ID
+      put(0x85,0xc0);
+      jump('else'+id,0x0f,0x84);
+      scopes.push(locations.length);
+      continue;
+    }
+    if (op==='yield') {
+      load(k,0);
+      // IDs increase in visit order. Remove arm-local definitions but
+      // never recycle their physical slots. EAX alone crosses this edge.
+      locations.length=scopes.at(-1);
+      if (type===0) {
+        jump('join'+id,0xe9);
+        label('else'+id);
+      }
+      continue;
+    }
+    if (op==='merge') {
+      scopes.pop();
+      label('join'+id);
+      save(id);
+      continue;
+    }
     if (op==='length') {
       put(0x8b,0x47,4);
     } else if (op==='byte') {
@@ -83,6 +123,7 @@ function explicitText(wire,plan) {
     }
     save(id);
   }
+  settle();
   if (locations[root]) {
     load(root,0);
     count();
@@ -96,6 +137,11 @@ function explicitText(wire,plan) {
     put(0xb8); word(0x80000000+i);
     jump('done',0xe9);
   }
+  if (conditional) {
+    label('exhausted');
+    put(0x41,0xb9); word(10000);
+    jump('Limit',0xe9);
+  }
   const code=Buffer.from(bytes);
   if (code.length>65536) throw Error('Explicit text limit');
   for (const [at,name] of fixups) {
@@ -104,4 +150,7 @@ function explicitText(wire,plan) {
   }
   return code;
 }
-module.exports={explicitText};
+module.exports={
+  explicitText:(wire,plan)=>encode(wire,plan,false),
+  conditionalText:(wire,plan)=>encode(wire,plan,true),
+};

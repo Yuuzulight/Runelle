@@ -2,21 +2,50 @@
 
 // Independent source AST to GNU as. No plan, IR, encoder or allocation tables.
 const {parseScalarBytesV1}=require('../../runelle/pure');
-function reference(source) {
+function reference(source,conditional=false) {
   const {root}=parseScalarBytesV1(source);
   const lines=['.intel_syntax noprefix','.text','sub rsp,1024','xor r8d,r8d'];
   const emit=(...xs)=>lines.push(...xs);
   let visits=0, offset=128;
   const exhausted=Symbol();
+  function store() {
+    if (offset+4>1024) throw Error('Reference stack limit');
+    const home='DWORD PTR [rsp+'+offset+']';
+    emit('mov '+home+',eax');
+    offset+=4;
+    return home;
+  }
+  let branch=0;
+  if (conditional) emit('xor r9d,r9d');
+  function charge() {
+    if (conditional && visits) {
+      emit('add r9d,'+visits,'cmp r9d,10000','{disp32} ja exhausted');
+      visits=0;
+    }
+  }
   function walk(n,args) {
-    if (++visits>10000) throw exhausted;
+    if (++visits>10000 && !conditional) throw exhausted;
     if (n.kind==='param') return args[n.index];
     if (n.kind==='const') return String(Number(n.value));
     if (n.kind==='input') return null;
+    if (conditional && n.kind==='if') {
+      const id=branch++;
+      const pred=walk(n.args[0],args);
+      charge();
+      emit('mov eax,'+pred,'test eax,eax','{disp32} je no'+id);
+      const yes=walk(n.args[1],args);
+      charge();
+      emit('mov eax,'+yes,'{disp32} jmp end'+id,'no'+id+':');
+      const no=walk(n.args[2],args);
+      charge();
+      emit('mov eax,'+no,'end'+id+':');
+      return store();
+    }
     const inputs=n.args.map(a=>walk(a,args));
     if (n.kind==='call') return walk(n.fn.body,inputs);
     const [a,b]=inputs;
-    const fuel='mov r9d,'+visits;
+    charge();
+    const fuel=conditional?'':'mov r9d,'+visits;
     if (n.kind==='length') emit('mov eax,[rdi+4]');
     else if (n.kind==='byte') {
       emit('mov eax,'+b,fuel,'cmp eax,[rdi+4]','{disp32} jae bounds',
@@ -37,15 +66,12 @@ function reference(source) {
         default: throw Error('Unsupported reference');
       }
     }
-    if (offset+4>1024) throw Error('Reference stack limit');
-    const home='DWORD PTR [rsp+'+offset+']';
-    emit('mov '+home+',eax');
-    offset+=4;
-    return home;
+    return store();
   }
   try {
     const result=walk(root,[]);
-    emit('mov eax,'+result,'mov r9d,'+visits,'cdqe');
+    charge();
+    emit('mov eax,'+result,conditional?'':'mov r9d,'+visits,'cdqe');
   } catch (e) {
     if (e!==exhausted) throw e;
     emit('mov r9d,10000','{disp32} jmp limit');
@@ -55,6 +81,7 @@ function reference(source) {
     'division: mov eax,2147483649','{disp32} jmp done',
     'limit: mov eax,2147483650','{disp32} jmp done',
     'bounds: mov eax,2147483651','{disp32} jmp done');
+  if (conditional) emit('exhausted: mov r9d,10000','{disp32} jmp limit');
   return lines.join('\n')+'\n';
 }
 module.exports={reference};

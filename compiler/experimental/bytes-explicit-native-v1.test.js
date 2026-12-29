@@ -79,6 +79,77 @@ test('native V1 rejects structured, forged, unavailable and excessive locations'
   }
 });
 
+const v2=require('./bytes-explicit-v2');
+const {compileConditional}=require('./bytes-native-v1');
+const pcmHead=reusablePCM[0].source.split('fn silent_pcm16_chunk')[0];
+const branches=[...expressions,...divisions].filter(f=>/\bif\b/.test(f.source)).map(f=>f.source)
+  .concat([
+    'return if eq(length(input()),0) {17} else {byte(input(),0)}',
+    'return if lt(length(input()),2) {byte(input(),-1)} else {length(input())}',
+    'return if eq(byte(input(),0),1) {div(1,0)} else {add(2147483647,1)}',
+    'return if eq(length(input()),0) {div(-2147483648,-1)} else {-2147483648}',
+    'return if lt(0,length(input())) {sub(length(input()),1)} else {mul(2147483647,2)}',
+    'return if eq(div(1,0),0) {byte(input(),-1)} else {add(2147483647,1)}',
+    'return if if eq(length(input()),0) {false} else {lt(byte(input(),0),2)} {5} else {-6}',
+    'fn pick(x:Int)->Int{return if eq(x,0) {7} else {byte(input(),1)}} '+
+      'return add(pick(0),pick(length(input())))',
+    'fn choose(a:Int,b:Int)->Int{return if lt(a,b) {sub(b,a)} else {sub(a,b)}} '+
+      'return choose(length(input()),if eq(length(input()),0) {4} else {byte(input(),0)})',
+    pair+'return first(if true {div(1,0)} else {0},byte(input(),-1))',
+    pair+'return first(byte(input(),-1),if true {div(1,0)} else {0})',
+  ].map(s=>prefix+s),[0,127].map(i=>pcmHead+'return step(lt(0,length(input())),'+i+')'));
+// Before the selected arm, add, if, eq, length, input and zero cost six.
+// The division after the join adds three. Empty input takes the long arm.
+const tight=[9991,9992].map(n=>prefix+defs+'return add(if eq(length(input()),0) {'+
+  burn(n)+'} else {1},div(1,0))').concat([
+  prefix+defs+'return if eq(length(input()),0) {42} else {f11()}',
+  prefix+defs+'return if eq(length(input()),0) {f11()} else {byte(input(),0)}',
+]);
+const conditionalPrograms=[...branches,...tight];
+function buildConditional(source) {
+  const wire=lower(source), plan=v2.expand(wire);
+  return {wire,plan,object:compileConditional(wire,plan)};
+}
+test('native V2 rejects stale locations, false joins, reordered visits and loops',()=>{
+  const {wire,plan}=buildConditional(prefix+'return add(if true {add(1,2)} else {sub(5,2)},7)');
+  const edits=[
+    (s,b,y,m,p)=>p[0]=1,(s,b,y,m,p)=>p[2]=y[0][3],
+    (s,b,y)=>b[2]=y[0][3],(s,b)=>b.push(-8),
+    (s,b,y)=>y[1][3]=y[0][3],(s,b,y)=>y[0][3]=y[1][3],
+    (s,b,y)=>y[1][2]=0,(s,b,y,m)=>m[2]='Bool',
+    (s,b,y,m)=>s.splice(s.indexOf(m),1),(s,b,y,m)=>s.splice(s.indexOf(m),0,m),
+    (s,b,y)=>s.at(-1)[4][0]=y[0][3],(s,b,y)=>s.at(-1)[4][0]=y[1][3],
+    (s,b,y)=>s.find(r=>r[0]==='sub')[4][0]=y[0][3],
+    (s,b)=>s.splice(s.indexOf(b)+1,1),
+    (s,b,y)=>s.splice(s.indexOf(y[0])+1,1),
+    (s,b)=>{const i=s.indexOf(b);[s[i],s[i-1]]=[s[i-1],s[i]];},
+  ];
+  for (const edit of edits) {
+    const p=JSON.parse(plan), s=p[1];
+    edit(s,s.find(r=>r[0]==='branch'),s.filter(r=>r[0]==='yield'),s.find(r=>r[0]==='merge'),p);
+    assert.throws(()=>compileConditional(wire,JSON.stringify(p)),fault('InvalidExplicitValues'));
+  }
+  const bad=JSON.parse(wire);
+  bad[1][0][2][3][0][3][0][1]='Int';
+  assert.throws(()=>compileConditional(JSON.stringify(bad),plan),fault('InvalidBytesIR'));
+  for (const {source} of [...repeats,...reusablePCM]) {
+    const loop=lower(source);
+    assert.throws(()=>compileConditional(loop,require('./bytes-explicit-v3').expand(loop)),
+      fault('UnsupportedExplicitOperation'));
+  }
+  for (const [i,source] of tight.entries()) {
+    const {wire,plan}=buildConditional(source);
+    const empty=v2.replay(wire,plan,Buffer.alloc(0)), one=v2.replay(wire,plan,Buffer.from([7]));
+    if (i<2) {
+      assert.deepEqual(empty,{fault:i?'Limit':'Division',fuel:10000,byteReads:0});
+      assert.deepEqual(one,{fault:'Division',fuel:10,byteReads:0});
+    } else {
+      assert.deepEqual(i===2?one:empty,{fault:'Limit',fuel:10000,byteReads:0});
+      assert.deepEqual(i===2?empty:one,i===2?{value:42,fuel:6,byteReads:0}:{value:7,fuel:8,byteReads:1});
+    }
+  }
+});
+
 // Ordered size-prefixed GNU as text for the closed corpus.
 const digest='7577455644a6bb64df6a7a8db5152449a415d9f40df2ee3e1062e1bc0f4ba52b';
 function record(hash,code) {
@@ -96,7 +167,18 @@ test('explicit static ELF identity for the closed Linux x64 corpus',()=>{
   assert.equal(hash.digest('hex'),digest);
 });
 
-function qualify(t,host=process) {
+const conditionalDigest='9b18e1682113cd9e55c386df6aac8b521c4fb7d19c5b05376a767bcfaf3285d6';
+test('explicit conditional static ELF identity',()=>{
+  const hash=createHash('sha256');
+  for (const source of conditionalPrograms) {
+    const {object}=buildConditional(source), code=buildConditional(source).object.subarray(480);
+    validate(object,code);
+    record(hash,code);
+  }
+  assert.equal(hash.digest('hex'),conditionalDigest);
+});
+
+function qualify(t,host=process,conditional=false) {
   for (const target of [host,process])
     if (target.platform!=='linux'||target.arch!=='x64') throw Error('Requires Linux x64');
   assert.equal(process.argv.length,2);
@@ -132,11 +214,14 @@ function qualify(t,host=process) {
     exe[offset]^=1;
     assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
   }
+  const corpus=conditional?conditionalPrograms:programs;
+  const compile=conditional?buildConditional:build;
+  const replayPlan=conditional?v2.replay:replay;
   let calls=0, paired=0, missing=0, rejected=0, faults=0;
-  for (const source of programs) {
-    const {wire,plan,object}=build(source);
-    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source));
-    const compare=shared.includes(source);
+  for (const source of corpus) {
+    const {wire,plan,object}=compile(source);
+    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional));
+    const compare=(conditional?branches:shared).includes(source);
     if (compare) verifyBinary('classic',compileExpression(source).object,
       require('./bytes-expression-reference').reference(source));
     for (const frame of malformed()) {
@@ -150,11 +235,11 @@ function qualify(t,host=process) {
       const frame=encodeFrame(b);
       let expected;
       if (b===undefined) {
-        assert.throws(()=>replay(wire,plan,b),fault('MissingInput'));
+        assert.throws(()=>replayPlan(wire,plan,b),fault('MissingInput'));
         expected={fault:'MissingInput',fuel:0,byteReads:0};
         missing++;
       } else {
-        expected=replay(wire,plan,b);
+        expected=replayPlan(wire,plan,b);
         calls++;
         if (expected.fault) faults++;
       }
@@ -177,8 +262,8 @@ function qualify(t,host=process) {
       }
     }
   }
-  t.diagnostic(JSON.stringify({programs:programs.length,calls,faults,paired,missing,rejected}));
-  assert.equal(hash.digest('hex'),digest);
+  t.diagnostic(JSON.stringify({programs:corpus.length,calls,faults,paired,missing,rejected}));
+  assert.equal(hash.digest('hex'),conditional?conditionalDigest:digest);
 }
 test('explicit native host gate',()=>{
   for (const [platform,arch] of [['linux','arm64'],['darwin','x64'],['win32','x64']])
@@ -187,3 +272,9 @@ test('explicit native host gate',()=>{
 if (process.platform==='linux' && process.arch==='x64')
   test('verified native explicit and classic results',qualify);
 else test('explicit host refuses execution locally',t=>assert.throws(()=>qualify(t),/Requires Linux x64/));
+
+if (process.platform==='linux' && process.arch==='x64')
+  test('verified native conditional and classic results',t=>qualify(t,process,true));
+else test('conditional host refuses execution locally',t=>{
+  assert.throws(()=>qualify(t,process,true),/Requires Linux x64/);
+});
