@@ -1,0 +1,32 @@
+name: Windows x64 private Forms projection
+on:
+  push:
+    branches: [codex/win64-form-projection]
+    paths:
+      - 'compiler/experimental/form-win64*'
+      - '.github/workflows/windows-form-projection.yml'
+permissions:
+  contents: read
+jobs:
+  projection:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Require Windows x64 and run the same closed example
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node -e "if(process.platform !== 'win32' || process.arch !== 'x64')process.exit(1)"
+          $source = 'compiler/experimental/form-win64-catalyst.runelle'
+          $inspect = node cli.js inspect $source
+          $invoke = node cli.js invoke $source
+          if ("$inspect" -cne 'OK' -or "$invoke" -cne '250') { throw 'Unexpected Catalyst result' }
+          Write-Host "Catalyst $inspect $invoke"
+      - name: Check fixed witnesses, MSVC objects, PE links and ABI records
+        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/windows-toolchain.test.js

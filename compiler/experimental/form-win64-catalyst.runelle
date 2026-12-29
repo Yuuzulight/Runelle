@@ -1,0 +1,1 @@
+system form Catalyst(potency:Int, stability:Int) return generate Catalyst(250,60).potency
