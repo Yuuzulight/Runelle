@@ -15,8 +15,12 @@ function encode(source,wire,target,profile) {
   function jump(hex,key) { emit(hex); refs.push([key,bytes.length]); word(0); }
   const scalar=()=>emit('660f6ec0'); // movd xmm0,eax clears upper lanes
   const low=()=>emit('660f7ec0');
-  const spill=()=>emit('4883ec10660f7f0424');
-  const drop=()=>emit('4883c410');
+  let depth=0;
+  function spill() { depth++; emit('4883ec10660f7f0424'); }
+  function drop() {
+    if (--depth<0) throw Error('Slot underflow');
+    emit('4883c410');
+  }
   emit('5541544883ec084989e44531d2');
   jump('e8',functions.length-1);
   low(); emit('4898'); jump('e9','done');
@@ -27,12 +31,37 @@ function encode(source,wire,target,profile) {
 
   for (const [id,[,,body]] of functions.entries()) {
     mark(id); emit('554889e5');
+    const slots=calls[id][0].map(row=>row[1]);
     function visit([op,t,k,args]) {
       const alt=Symbol(),end=Symbol();
       emit('4139fa'); jump('0f83','limit'); emit('41ffc2');
       switch (op) {
         case 'const': emit('b8'); word(k); return scalar();
-        case 'param': emit('660f6f85'); return word(calls[id][0][k][1]);
+        case 'param':
+          if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
+          emit('660f6f85'); return word(slots[k]);
+        case 'variant':
+          if (!args.length) { emit('b8'); word(k); return scalar(); }
+          visit(args[0]);
+          emit('660f73f804'); // shift canonical scalar up one lane
+          emit('b8'); word(k); emit('660f6ec8660febc1'); // merge low tag
+          return;
+        case 'match':
+          visit(args[0]); low();
+          for (const [,tag,payload] of fields.get(k)) {
+            const next=Symbol();
+            emit('83f8'); bytes.push(tag); jump('0f85',next);
+            if (payload) {
+              emit('660f73d804'); spill();
+              slots.push(-16*depth);
+            }
+            visit(args[tag+1]);
+            if (payload) { slots.pop(); drop(); }
+            jump('e9',end); mark(next);
+          }
+          // Only checked constructors can supply subjects. Fail closed
+          // on an impossible tag, without any payload load or jump table.
+          emit('0f0b'); return mark(end);
         case 'construct':
           emit('660fefc0'); spill();
           args.forEach((child,i)=>{
@@ -82,7 +111,9 @@ function encode(source,wire,target,profile) {
       }
       scalar();
     }
-    visit(body); emit('5dc3');
+    visit(body);
+    if (depth || slots.length!==calls[id][0].length) throw Error('Unbalanced slots');
+    emit('5dc3');
   }
   if (bytes.length>65536) throw Error('Form text limit');
   const text=Buffer.from(bytes);
@@ -139,6 +170,7 @@ function compileSourceBody(source,wire,target) {
 
 module.exports={
   compileSourceBody,compileBody,
+  compileElement:(source,wire,target)=>encode(source,wire,target,require('./form-element-layout').layout),
   compileComposed(source,wire,target) {
     if (target!=='linux-x64') throw Error('Unsupported target');
     const concrete=require('./form-source').composed.bind(source,wire);

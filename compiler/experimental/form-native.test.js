@@ -329,3 +329,16 @@ test('closed source specializations through nested slots and static grants',()=>
   qualify(cases.map(([s])=>s),deep,composed,compileComposed,refusal,
     new Map([[incantation,9],[choose,12],[strongest,18],[spell,16],[cast,48]]));
 });
+
+test('element tags and lexical arm bindings through private slots',()=>{
+  const {cases,deep,spell}=require('./form-element-cases');
+  const {elements}=require('./form-ir');
+  const {compileElement}=require('./form-native');
+  const w=elements.lower(spell);
+  assert.throws(()=>compileElement(spell,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[2][1][2][3][0][2]=3;
+  assert.throws(()=>compileElement(spell,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileElement(spell.replace('25','26'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),deep,elements,compileElement,'UnsupportedData',new Map([[spell,8]]));
+});

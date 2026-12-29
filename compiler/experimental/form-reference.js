@@ -38,6 +38,7 @@ module.exports=function reference(source) {
   for (const [id,fn] of routines.entries()) {
     emit('F'+id+':','push rbp','mov rbp,rsp');
     let depth=0;
+    const bindings=[];
     function save() {
       depth++;
       emit('sub rsp,16','movdqa [rsp],xmm0');
@@ -56,9 +57,40 @@ module.exports=function reference(source) {
       emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
       switch (n.kind) {
         case 'param':
+          if (n.index>=fn.types.length) {
+            const saved=bindings[n.index-fn.types.length];
+            if (!saved || saved>depth) throw Error('Invalid arm binding');
+            return emit('{disp32} movdqa xmm0,[rbp-'+16*saved+']');
+          }
           return emit('{disp32} movdqa xmm0,[rbp+'+(fn.types.length-n.index)*16+']');
         case 'const': return emit('mov eax,'+n.value,'movd xmm0,eax');
+        case 'match': {
+          const [subject,...arms]=n.args;
+          tree(subject);
+          emit('movd eax,xmm0');
+          for (const [i,arm] of arms.entries()) {
+            const label=a+'skip'+i;
+            emit('cmp eax,'+i,'{disp32} jne '+label);
+            if (n.arities[i]) {
+              emit('psrldq xmm0,4');
+              save();
+              bindings.push(depth);
+            }
+            tree(arm);
+            if (n.arities[i]) { bindings.pop(); release(); }
+            emit('{disp32} jmp '+b,label+':');
+          }
+          return emit('ud2',b+':');
+        }
         case 'construct': {
+          if (p.data.get(n.type).kind==='enum') {
+            const variant=Array.from(p.data.get(n.type).members.values())[n.tag];
+            if (!variant || n.args.length!==Number(!!variant.type)) throw Error('Invalid variant');
+            if (!variant.type) return emit('mov eax,'+n.tag,'movd xmm0,eax');
+            if (lanes(variant.type)!==1) throw Error('Invalid payload');
+            tree(n.args[0]);
+            return emit('pslldq xmm0,4','mov eax,'+n.tag,'movd xmm1,eax','por xmm0,xmm1');
+          }
           emit('pxor xmm0,xmm0'); save();
           let cursor=0;
           for (const arg of n.args) {
