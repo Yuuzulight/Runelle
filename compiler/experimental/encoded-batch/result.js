@@ -90,4 +90,5 @@ function prepare(wire,frame,budget) {
     }
   });
 }
-module.exports={prepare};
+// Structural decoder for trusted native output only. prepare().read still replays the model.
+module.exports={prepare,decode};
