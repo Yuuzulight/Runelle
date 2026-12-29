@@ -40,12 +40,22 @@ function encode(source,wire,target,profile) {
         case 'param':
           if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
           emit('660f6f85'); return word(slots[k]);
-        case 'variant':
+        case 'variant': {
+          const [,tag,payload,start,width]=fields.get(t)[k];
+          if (width!==undefined) {
+            // PayloadSlots1 reserves lane zero for the tag. A left shift
+            // discards only the proven zero high lane of a flat form.
+            const size=payload===null?0:fields.has(payload)?4*fields.get(payload).length:4;
+            if (tag!==k || width!==size || size>12 || start!==(size?4:null) ||
+                args.length!==Number(size>0) || (size && args[0][1]!==payload))
+              throw Error('Invalid payload span');
+          }
           if (!args.length) { emit('b8'); word(k); return scalar(); }
           visit(args[0]);
-          emit('660f73f804'); // shift canonical scalar up one lane
+          emit('660f73f804'); // shift canonical payload up one lane
           emit('b8'); word(k); emit('660f6ec8660febc1'); // merge low tag
           return;
+        }
         case 'match':
           visit(args[0]); low();
           for (const [,tag,payload] of fields.get(k)) {
@@ -170,6 +180,7 @@ function compileSourceBody(source,wire,target) {
 
 module.exports={
   compileSourceBody,compileBody,
+  compilePayload:(source,wire,target)=>encode(source,wire,target,require('./form-payload-layout').layout),
   compileElement:(source,wire,target)=>encode(source,wire,target,require('./form-element-layout').layout),
   compileComposed(source,wire,target) {
     if (target!=='linux-x64') throw Error('Unsupported target');
