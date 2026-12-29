@@ -10,8 +10,8 @@ const root = join(__dirname,'../..');
 assert.equal(process.cwd(),root);
 assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
-const base = join(root,'../Runelle-base');
-const sha = 'bc0848bb7c91c918e9e410c19b12d0c9476a4d70';
+const base = join(root,'../Runelle-register');
+const sha = '2746925d025e6870288160794afd4663f08f96ee';
 const source = 'program fn step(x:Int,i:Int)->Int{return add(x,i)} return repeat(3000,17,step)';
 const want = 4498517;
 const hosts = { base, candidate:root };
@@ -40,6 +40,9 @@ int main(int argc, char **argv) {
   printf("%lld %lld\\n",(long long)sum,(long long)(end-start));
   return 0;
 }`;
+// Optional separate control. Give both source languages the same
+// algebraic shortcut by hand, keeping inputs, checked fallback and ABI.
+const control = process.argv[2] === '--control';
 const c = `
 #include <stdint.h>
 int64_t execute(void) {
@@ -47,6 +50,13 @@ int64_t execute(void) {
   int32_t x=17;
   fuel-=3; // repeat, count, seed
   if ((unsigned)count>10000) return 2147483650LL;
+  ${control ? `if (fuel >= 3*count) {
+    int32_t sum;
+    if (!__builtin_add_overflow(x,count*(count-1)/2,&sum)) {
+      fuel-=3*count;
+      return sum;
+    }
+  }` : ''}
   for (int32_t i=0;i<count;i++) {
     if ((fuel-=3)<0) return 2147483650LL; // add and two params
     if (__builtin_add_overflow(x,i,&x)) return 2147483648LL;
@@ -62,6 +72,12 @@ pub extern "C" fn execute() -> i64 {
     let mut x=17i32;
     fuel-=3;
     if count as u32 > 10000 { return 2147483650; }
+    ${control ? `if fuel >= 3*count {
+        if let Some(sum) = x.checked_add(count*(count-1)/2) {
+            fuel-=3*count;
+            return sum as i64;
+        }
+    }` : ''}
     for i in 0..count {
         fuel-=3;
         if fuel<0 { return 2147483650; }
@@ -110,7 +126,8 @@ try {
   tool('cc',['-O2','-std=c11','-c','-x','c','-','-o','host.o'],host);
   const refs={base:reference(base),candidate:reference(root)};
   const rows=[];
-  for (let round=0;round<12;round++) {
+  const rounds = control || process.argv[2] === '--triage' ? 6 : 12;
+  for (let round=0;round<rounds;round++) {
     const order=['base','candidate','C','Rust'];
     order.push(...order.splice(0,Math.floor(round/2)));
     if (round%2) order.reverse();
@@ -137,7 +154,7 @@ try {
   }
   const median=values=>{
     const sorted=values.slice().sort((a,b)=>a-b);
-    return (sorted[5]+sorted[6])/2;
+    return (sorted[rounds/2-1]+sorted[rounds/2])/2;
   };
   const stats={};
   for (const name of ['base','candidate','C','Rust']) {
@@ -148,7 +165,7 @@ try {
       stats[name][field]={median:m,mad:median(values.map(x=>Math.abs(x-m)))};
     }
   }
-  console.log(JSON.stringify({rows,stats},null,2));
+  console.log(JSON.stringify({control,rows,stats},null,2));
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
 }

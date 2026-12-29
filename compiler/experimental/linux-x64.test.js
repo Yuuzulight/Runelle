@@ -36,7 +36,42 @@ for (const node of [['call','Int',0,[]],['const','Bool',2,[]],
 const { validate, validateLinked } = require('./validate');
 
 const params = Array.from({length:16},(_,i) => 'x'+i+':Int');
+// Independent prefix oracle, no machine execution. For each legal n,
+// compare the candidate's 32-bit delta and cost to stepwise accumulation.
+// The overflow threshold partitions all signed seeds, and the fuel
+// threshold partitions all remaining budgets. Both are monotone.
+let delta = 0, cost = 0;
+for (let n=0;n<=10000;n++) {
+  const product = Math.imul(n-1,n);
+  assert(product >= 0 && product % 2 === 0);
+  assert.equal(product >>> 1,delta);
+  assert.equal((n+n*2)|0,cost);
+  const lastSafe = 2147483647-delta;
+  assert.equal((lastSafe+delta)|0,2147483647);
+  if (n >= 2) assert.equal((lastSafe+1+delta)|0,-2147483648);
+  delta += n;
+  cost += 1+1+1;
+}
+
+const sum = 'fn s(x:Int,i:Int)->Int{return add(x,i)} ';
 const fixtures = [...cases,
+  [sum+'return repeat(1,2147483647,s)',2147483647],
+  [sum+'return repeat(4,2147483641,s)',2147483647],
+  [sum+'return repeat(4,2147483642,s)','Overflow'],
+  [sum+'return repeat(10000,2147483647,s)','Overflow'],
+  [sum+'return repeat(10000,-2147483648,s)','Limit'],
+  [sum+'return repeat(3332,-2147483648,s)',-2141934202],
+  // After 3332 steps one fuel unit remains. An overflow on step 3332
+  // wins, but one on step 3333 loses to fuel exhaustion.
+  [sum+'return repeat(3333,2141934202,s)','Overflow'],
+  [sum+'return repeat(3333,2141934201,s)','Limit'],
+  [sum+'fn f()->Int{return repeat(3332,2141934201,s)} return f()',2147483647],
+  [sum+'return add(0,repeat(3332,2141934202,s))','Limit'],
+  [sum+'fn f(n:Int,a:Int)->Int{return repeat(n,a,s)} return add(f(5,-6),f(8,2))',34],
+  [sum+'return repeat(repeat(4,1,s),sub(0,21),s)',0],
+  [sum+'return repeat(div(1,0),add(2147483647,1),s)','Division'],
+  ['fn s(x:Int,i:Int)->Int{return add(i,x)} return repeat(3,2147483645,s)','Overflow'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,add(i,1))} return repeat(4,5,s)',15],
   ['fn s(x:Int,i:Int)->Int{return add(i,x)} return repeat(4,-5,s)',1],
   ['fn s(x:Int,i:Int)->Int{return add(i,i)} return repeat(4,100,s)',6],
   ['fn s(x:Int,i:Int)->Int{return add(x,x)} return repeat(4,-3,s)',-48],

@@ -38,7 +38,13 @@ function assembly(ir) {
         const body = ir[value][2];
         if (body[0] === 'add' && body[3].every(x => x[0] === 'param')) {
           const indices = body[3].map(x => x[2]).join('');
-          emit('pop rax','pop rdx','xor ecx,ecx',next+':','cmp ecx,edx',
+          emit('pop rax','pop rdx','xor ecx,ecx');
+          if (indices === '01' || indices === '10') {
+            emit('lea r8d,[rdx+rdx*2]','cmp r11d,r8d','{disp32} jb '+next,
+              'lea r9d,[rdx-1]','imul r9d,edx','shr r9d,1','add r9d,eax',
+              '{disp32} jo '+next,'sub r11d,r8d','mov eax,r9d','{disp32} jmp '+end);
+          }
+          emit(next+':','cmp ecx,edx',
             '{disp32} je '+end,'sub r11d,3','{disp32} js limit');
           if (indices === '11') emit('mov eax,ecx');
           return emit(indices === '00' ? 'add eax,eax' : 'add eax,ecx',
