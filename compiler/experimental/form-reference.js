@@ -9,6 +9,12 @@ module.exports=function reference(source) {
   // created by specialize(). Never use the encoder's instance table.
   const routines=Array.from(p.functions.values()).flatMap(f=>
     f.generic?Array.from(f.instances.values()):[f]);
+  if (p.hasTraits) {
+    // Ordinary declarations have a parser index. Specializations have
+    // none. Sort each directly behind the checked method it actually calls.
+    const rank=f=>f.index===undefined?2*f.body.args[0].fn.index+1:2*f.index;
+    routines.sort((a,b)=>rank(a)-rank(b));
+  }
   routines.push({body:p.root,types:[]});
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d',
     'call F'+(routines.length-1),'movd eax,xmm0','cdqe','{disp32} jmp done',
