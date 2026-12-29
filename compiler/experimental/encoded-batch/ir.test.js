@@ -4,13 +4,14 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {pack,open}=require('./model');
 const {lower,verify,prepare}=require('./ir');
-const {compile}=require('./single');
+const {compile,compileBatch}=require('./single');
 const wire=lower(24);
 
 test('wire rejects stale or mistyped values, forged tokens and noncanonical encodings before input',t=>{
   const reject=w=>{
     assert.throws(()=>prepare(w,null),/InvalidBatchIR/);
     assert.throws(()=>compile(w),/InvalidBatchIR/);
+    assert.throws(()=>compileBatch(w),/InvalidBatchIR/);
   };
   const invalid=[null,{},[],false,'',wire+' ',wire.replace('24','24.0'),
     wire.replace(',0,',',-0,'),'['.repeat(513),wire.slice(1)];
@@ -51,6 +52,7 @@ test('every legal projection schedule preserves scan order and terminal prefix',
     if (items.length===4) {
       const w=JSON.stringify(['EBIR1',2,rows,['return','Outcome',4,items]]);
       assert.deepEqual(compile(w),compile(lower(2)));
+      assert.deepEqual(compileBatch(w),compileBatch(lower(2)));
       const exec=prepare(w,frame);
       for (let budget=0;budget<=10;budget++) {
         const outcome=model.scan(2,budget);

@@ -1,6 +1,14 @@
-# Independent GNU as reference for the count=1 specialization.
+# GNU as oracle for the original single slot and shared-budget loop.
 .intel_syntax noprefix
 .text
+.ifdef BATCH
+push r12
+push r13
+push r14
+mov r12,rdi
+mov r13,rsi
+xor r14d,r14d
+.endif
 pxor xmm0,xmm0
 .irp offset,0,16,32,48,64,80,96,112
   movdqu [rsi+\offset],xmm0
@@ -11,15 +19,31 @@ cmp ecx,CAP
 {disp32} jne refuse
 cmp DWORD PTR [rdi],0x31304245
 {disp32} jne refuse
+.ifdef BATCH
+cmp DWORD PTR [rdi+4],4
+{disp32} ja refuse
+mov [rsi+8],dx
+slot:
+cmp r14d,[r12+4]
+{disp32} jae finish
+movzx r8d,WORD PTR [r12+r14*2+8]
+.else
 cmp DWORD PTR [rdi+4],1
 {disp32} jne refuse
 movzx r8d,WORD PTR [rdi+8]
+.endif
 xor r9d,r9d
 xor r11d,r11d
 cmp r8d,65535
 {disp32} je absent
 cmp r8d,128
 {disp32} ja refuse
+.ifdef BATCH
+lea rax,[rdi+r8*2]
+lea r10,[r12+512]
+cmp rax,r10
+{disp32} ja refuse
+.endif
 test r8b,3
 {disp32} jne invalid
 group:
@@ -109,9 +133,56 @@ cmova r11d,ecx
 mov [rsi+18],r11b
 {disp32} jmp complete
 absent:
+.ifdef BATCH
+xor r8d,r8d
+.endif
 mov BYTE PTR [rsi+16],1
 {disp32} jmp complete
 invalid:
+.ifdef BATCH
+movdqu [rsi+16],xmm0
+movdqu [rsi+28],xmm0
+mov BYTE PTR [rsi+16],2
+complete:
+sub edx,r9d
+lea rdi,[rdi+r8*2]
+add rsi,28
+inc r14d
+{disp32} jmp slot
+finish:
+mov rsi,r13
+mov BYTE PTR [rsi+4],1
+mov [rsi+5],r14b
+movzx r9d,WORD PTR [rsi+8]
+sub r9d,edx
+{disp32} jmp done
+limit:
+mov rsi,r13
+.irp offset,16,32,48,64,80,96,112
+  movdqu [rsi+\offset],xmm0
+.endr
+mov BYTE PTR [rsi+4],2
+mov [rsi+12],r14b
+mov [rsi+13],r9b
+movzx r9d,WORD PTR [rsi+8]
+done:
+mov DWORD PTR [rsi],0x31305245
+mov [rsi+6],cl
+mov [rsi+10],r9w
+xor eax,eax
+{disp32} jmp restore
+refuse:
+mov rsi,r13
+.irp offset,0,16,32,48,64,80,96,112
+  movdqu [rsi+\offset],xmm0
+.endr
+mov eax,1
+restore:
+pop r14
+pop r13
+pop r12
+ret
+.else
 movdqu [rsi+16],xmm0
 movdqu [rsi+32],xmm0
 mov BYTE PTR [rsi+16],2
@@ -133,3 +204,4 @@ ret
 refuse:
 mov eax,1
 ret
+.endif

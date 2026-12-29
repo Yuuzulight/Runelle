@@ -2,21 +2,55 @@
 const assert=require('node:assert/strict');
 
 // Check the independently assembled reference after byte equality.
-// The only dynamic addresses are the two guarded loads and six stores.
-module.exports=function bounds(disassembly) {
+// The batch also indexes the checked length table and advances frame cursors.
+module.exports=function bounds(disassembly,batch=false) {
   const ins=disassembly.split('\n').map(s=>s.match(/^\s*([0-9a-f]+):\s+(.+)$/))
     .filter(Boolean).map(m=>[parseInt(m[1],16),m[2].replace(/\s+/g,' ')]);
   const ops=ins.map(x=>x[1]),targets=new Set();
+  if (batch) {
+    assert.deepEqual(ops.slice(0,6),['push r12','push r13','push r14',
+      'mov r12,rdi','mov r13,rsi','xor r14d,r14d']);
+    assert.deepEqual(ops.slice(-4),['pop r14','pop r13','pop r12','ret']);
+    assert.deepEqual(ops.filter(op=>/^(push|pop|ret)/.test(op)),[...ops.slice(0,3),...ops.slice(-4)]);
+    const index=ops.indexOf('movzx r8d,WORD PTR [r12+r14*2+0x8]');
+    assert.equal(ops[index-2],'cmp r14d,DWORD PTR [r12+0x4]');
+    assert.match(ops[index-1],/^jae .*<finish>$/);
+    const next=ops.indexOf('sub edx,r9d');
+    assert.deepEqual(ops.slice(next+1,next+4),['lea rdi,[rdi+r8*2]','add rsi,0x1c','inc r14d']);
+    assert.equal(parseInt(ops[next+4].split(' ')[1],16),ins[index-2][0]);
+    const guard=ops.indexOf('lea rax,[rdi+r8*2]');
+    assert.deepEqual(ops.slice(guard+1,guard+3),['lea r10,[r12+0x200]','cmp rax,r10']);
+    assert.match(ops[guard+3],/^ja .*<refuse>$/);
+    assert.equal(ops.filter(op=>op==='mov rsi,r13').length,3);
+    assert.equal(ops.filter(op=>op==='movdqu XMMWORD PTR [rsi+0x1c],xmm0').length,1);
+    for (let i=0;i<4;i++) {
+      assert(8+2*i+2<=16);
+      assert(28*i+28+16<=128);
+      for (let k=0;k<24;k++) assert(28*i+20+k<16+28*(i+1));
+    }
+    for (let base=0;base<=256;base++) for (let n=0;n<=128 && base+n<=256;n++)
+      assert(16+2*(base+n)<=528);
+  }
   for (const op of ops) {
-    assert.doesNotMatch(op,/\b(call|push|pop|rsp|rbp|rbx|r1[2-5]|rip)\b/);
+    if (batch) assert.doesNotMatch(op,/\b(call|rsp|rbp|rbx|r15|rip)\b/);
+    else assert.doesNotMatch(op,/\b(call|push|pop|rsp|rbp|rbx|r1[2-5]|rip)\b/);
     if (op.startsWith('j')) {
       const addr=parseInt(op.split(' ')[1],16);
       assert(ins.some(([pc])=>pc===addr));
       targets.add(addr);
     }
   }
+  if (batch) {
+    const i=ops.indexOf('movzx r8d,WORD PTR [r12+r14*2+0x8]');
+    assert(!targets.has(ins[i][0]) && !targets.has(ins[i-1][0]));
+  }
+  const extra=new Set(['cmp r14d,DWORD PTR [r12+0x4]','movzx r8d,WORD PTR [r12+r14*2+0x8]',
+    'lea rax,[rdi+r8*2]','lea r10,[r12+0x200]','lea rdi,[rdi+r8*2]',
+    'movzx r9d,WORD PTR [rsi+0x8]']);
+  const first=ops.indexOf('xor r11d,r11d'),last=ops.indexOf('sub edx,r9d');
   let reads=0,writes=0;
   for (const [i,[pc,op]] of ins.entries()) {
+    if (batch && extra.has(op)) continue;
     if (!op.includes('[') || op==='lea eax,[r9+0x1]') continue;
     if (op==='movzx eax,WORD PTR [rdi+r9*2+0x10]') {
       reads++;
@@ -37,7 +71,7 @@ module.exports=function bounds(disassembly) {
       const input=m[3]==='rdi';
       assert.equal(input,m[1].startsWith('cmp')||m[1].startsWith('movzx'));
       const width={XMMWORD:16,DWORD:4,WORD:2,BYTE:1}[m[2]];
-      assert(Number(m[4]||0)+width<=(input?10:128));
+      assert(Number(m[4]||0)+width<=(input?10:batch && i>=first && i<last?44:128));
     }
   }
   assert.equal(reads,2);
