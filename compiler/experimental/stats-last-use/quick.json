@@ -1,0 +1,46 @@
+{
+  "base": "2752a4bb4318ce0d7678e11205b57b16843576fd",
+  "cpu": "2",
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "kernel": "6.18.64",
+  "node": "v24.22.3",
+  "rounds": 7,
+  "corpus": "5f3e260421c960dc022465fc762c589540bf6904a7a5c8dc479e8a038bc9c287",
+  "forwardBase": "7b6b05d666f622e7de8c8bd5284d72e0a6616433",
+  "tools": [
+    "cc (Debian 14.2.0-19) 14.2.0",
+    "GNU assembler (GNU Binutils for Debian) 2.44",
+    "GNU ld (GNU Binutils for Debian) 2.44",
+    "GNU objdump (GNU Binutils for Debian) 2.44"
+  ],
+  "statistics": {
+    "source": "6bf4e8d35caadebda3eccd812d0647a301c6ee3a6b5a4439183d8e62c8449c5d",
+    "generation": "401af379a3b0b03759c1c6092f70e063123ffab30c8d999b341df8fbd424c31a",
+    "last-use": "634484beb2b94ae572428514a3fe94d054aa690bb0d6f4d264eb3e72705454f3",
+    "checks": 1152,
+    "sums": [
+      74591,
+      105625
+    ]
+  },
+  "meter": {
+    "source": "39ddb36e6ca9cdb344fde093682ef6820c236c7e1c4c7ceb0b5c5546aef0aa32",
+    "forward": "69b9f9ca2c64814199157e462c3c43559c1585542d82024801aaefa6189d0390",
+    "last-use": "f52ef6d2574d731d49f4983310811eb2241fac67732aba2b8c4e31a2d847dfea",
+    "checks": 1152,
+    "sums": [
+      50108,
+      59928
+    ]
+  },
+  "scan": {
+    "source": "85e4d89870b677f853c945b7a9d1f4868a1ab8234183f384eaa3d07d065b9d98",
+    "forward": "118c575bc5cd0ea920298cb2004cd2615b068ab7e1a775f487ab62fe77b168b3",
+    "last-use": "3ae03522fa2b071aabf1b7043723d5031f5f2315979aa769c319ed69a788fa8c",
+    "checks": 1152,
+    "sums": [
+      41464,
+      47251
+    ]
+  }
+}

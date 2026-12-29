@@ -269,11 +269,12 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      const forward=compile===require('./form-native').compileForwardText;
+      const lastUse=compile===require('./form-native').compileLastUseText;
+      const forward=lastUse||compile===require('./form-native').compileForwardText;
       const generation=forward||compile===require('./form-native').compileGenerationText;
       const borrowed=generation||compile===require('./form-native').compileBorrowText;
       tool('as',['--64','-o','ref.o'],reference(source,linkedSource,
-        borrowed || compile===require('./form-native').compileDirectText,borrowed,generation,forward));
+        borrowed || compile===require('./form-native').compileDirectText,borrowed,generation,forward,lastUse));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -799,5 +800,39 @@ test('Forward1 ordinary immutable calls, repeat owners and detached record repla
     }
     qualify(sources,null,m,compileForwardText,'UnsupportedModules',null,new Map(),
       [...cuts],require('./form-text').decode,true,input);
+  }
+});
+
+test('LastUse1 commit only after all aliases return, with detached state and tight cuts',()=>{
+  const {moduleText:m}=require('./form-ir');
+  const {compileLastUseText:compile,compileForwardText:previous}=require('./form-native');
+  const {cases}=require('./form-forward-cases');
+  const {scan,seed,aliases,escape,wrong}=require('./form-last-use-cases');
+  const {full,scans}=require('./form-text-cases');
+  const life=require('./form-lifetime');
+  for (const src of [full,escape,wrong,cases.computed,cases.ordinary,cases.replace,cases.shared]) {
+    const w=m.lower(src);
+    assert.deepEqual(compile(src,w,'linux-x64'),previous(src,w,'linux-x64'));
+  }
+  assert.throws(()=>compile(scan,m.lower(scan),'linux-arm64'));
+  assert.throws(()=>compile(scan,m.lower(seed),'linux-x64'));
+  const deep=scan.replace('repeat(length(input())','repeat(10000').replace('byte(input(),i)','length(input())');
+  for (const b of [...scans,Buffer.from([3,200,8,10])]) {
+    const sources=b.length===4?[seed,aliases,escape,wrong,cases.broken,cases.bounds,cases.overflow,
+      cases.replace,deep,scan.replace('byte(input(),i)','byte(input(),add(i,1))'),
+      scan.replace('repeat(length(input())','repeat(-1')]:[full,scan,cases.meter];
+    const cuts=new Set();
+    for (const src of sources) {
+      const wire=m.lower(src),frame=require('./form-input').encode(b);
+      const {trace,result}=life.prepare(src,wire,life.plan(src,wire),frame)();
+      assert.deepEqual(result,m.prepare(src,wire,frame)());
+      if (result.spent===129) cuts.add(128);
+      const last=trace.findLast(e=>e[0]==='repeat');
+      if (last && last[3]>129 && last[3]<9998) cuts.add(last[3]);
+      for (let i=result.spent-Buffer.byteLength(result.value||'')-4;i<=result.spent+1;i++)
+        if (i>128 && i<9999) cuts.add(i);
+    }
+    qualify(sources,deep,m,compile,'UnsupportedModules',null,new Map(),
+      [...cuts],require('./form-text').decode,true,b);
   }
 });

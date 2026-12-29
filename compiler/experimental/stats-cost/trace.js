@@ -3,7 +3,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const meter=process.argv.includes('--meter');
-const full=meter?require('../form-forward-cases').meter:require('../form-text-cases').full;
+const scan=process.argv.includes('--scan');
+assert(!(scan&&meter));
+const full=scan?require('../form-last-use-cases').scan:meter?require('../form-forward-cases').meter:require('../form-text-cases').full;
 const [source,units]=JSON.parse(full);
 const m=require('../form-ir').moduleText;
 const {validate,linked}=require('../form-object-check');
@@ -13,13 +15,14 @@ const at=f=>path.join(cwd,f),read=f=>fs.readFileSync(at(f));
 const vg=process.env.VALGRIND||'valgrind';
 const version=String(tool(vg,['--version'])).trim();
 try {
-  const forward=process.argv.includes('--forward');
+  const lastUse=process.argv.includes('--last-use');
+  const forward=lastUse||process.argv.includes('--forward');
   const generation=forward||process.argv.includes('--generation');
   const borrow=generation||process.argv.includes('--borrow');
   const direct=borrow||process.argv.includes('--direct');
   const w=m.lower(full),compiler=require('../form-native');
-  const obj=(forward?compiler.compileForwardText:generation?compiler.compileGenerationText:borrow?compiler.compileBorrowText:direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
-  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct,borrow,generation,forward));
+  const obj=(lastUse?compiler.compileLastUseText:forward?compiler.compileForwardText:generation?compiler.compileGenerationText:borrow?compiler.compileBorrowText:direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
+  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct,borrow,generation,forward,lastUse));
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=read('ref.bin');
   validate(obj,code);
@@ -40,7 +43,7 @@ int main(void) {
   const symbols=String(tool('nm',['-S','host']));
   linked(read('host'),symbols,String(tool('objdump',['-h','host'])),code);
   const base=parseInt(symbols.match(/^([0-9a-f]+) \w+ T execute$/m)[1],16);
-  const names=meter?['period','update','tick','display','price','root']:['inRange','isDigit','readNext','digit','value','plus','combine','collect','block',
+  const names=scan?['above','observe','render','root']:meter?['period','update','tick','display','price','root']:['inRange','isDigit','readNext','digit','value','plus','combine','collect','block',
     'finish','scan','format','report','summary','root'];
   const funcs=new Map(Array.from(String(tool('nm',['ref.o'])).matchAll(/^(\w+) t F(\d+)$/gm),
     x=>[parseInt(x[1],16),names[Number(x[2])]]));
@@ -88,6 +91,6 @@ int main(void) {
     rows.push([key,'total',...total].join(','));
   }
   console.log(version,code.length);
-  const file=forward?'forward-trace.csv':generation?'generation-trace.csv':borrow?'borrow-trace.csv':direct?'direct-trace.csv':'trace.csv';
-  fs.writeFileSync((meter?'meter-':'')+file,rows.join('\n')+'\n');
+  const file=lastUse?'last-use-trace.csv':forward?'forward-trace.csv':generation?'generation-trace.csv':borrow?'borrow-trace.csv':direct?'direct-trace.csv':'trace.csv';
+  fs.writeFileSync((scan?'scan-':meter?'meter-':'')+file,rows.join('\n')+'\n');
 } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
