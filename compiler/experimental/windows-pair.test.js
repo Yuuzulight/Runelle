@@ -1,0 +1,110 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const os=require('node:os');
+const {createHash}=require('node:crypto');
+const {spawnSync}=require('node:child_process');
+const {lower}=require('../scalar');
+const {object:closedObject}=require('../x64');
+const {cases:closedCases}=require('../scalar-cases');
+const {compilePair}=require('./windows-pair');
+const {validateObject,referenceText,decode,verifyLinked}=require('./windows-pair-validate');
+const {fixtures,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
+const historic=require('./windows-pair-closed.json');
+const hash=x=>createHash('sha256').update(x).digest('hex');
+const mode='windows-x64';
+test('Windows private pair: preserved closed COFF bytes from #63 native log',()=>{
+  assert.equal(historic.compilerBlob,'069991533bbb9d0a53536130cad70ce7518406f8');
+  assert.equal(historic.hashes.length,closedCases.length);
+  for(const [i,[s]] of closedCases.entries()){
+    const source=s.startsWith('program')?s:'program '+s;
+    assert.equal(hash(closedObject(lower(source))),historic.hashes[i],'historical closed COFF case '+(i+1));
+  }
+  console.log('Windows pair historical closed COFF parity:',closedCases.length+'/'+closedCases.length);
+});
+test('Windows private pair: narrow leaf gate, independent decoder and interpreter',()=>{
+  let pairs=0;
+  for(const f of fixtures){
+    const result=compilePair(f.source,mode);assert.equal(result.type,'Int');
+    assert.deepEqual(compilePair(f.source,mode),result,'deterministic private COFF');
+    const bytes=validateObject(result.object),ops=decode(bytes);
+    assert.equal(ops.at(-1),'ret');
+    for(const t of f.pairs){assert.equal(interpreted(f,...t),expected(f,t),f.name+' '+t);pairs++;}
+  }
+  const rejected=[
+    'program return 0',
+    'program fn f(a:Int,b:Int)->Int{return add(a,b)} return f(1,0)',
+    'program fn f(a:Bool,b:Int)->Int{return b} return f(false,0)',
+    'program fn f(a:Int,b:Int)->Bool{return lt(a,b)} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return add(a,1)} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return div(a,3)} return f(0,0)',
+    'program fn f(a:Int,b:Int)->Int{return div(a,-2)} return f(0,0)',
+    'program fn s(x:Int,i:Int)->Int{return add(x,x)} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)',
+    'program fn s(x:Int,i:Int)->Int{return add(x,i)} fn f(a:Int,b:Int)->Int{return repeat(a,a,s)} return f(0,0)',
+    'program fn s(x:Int,i:Int)->Int{return div(add(x,i),2)} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)',
+    'program fn u()->Int{return 0} fn f(a:Int,b:Int)->Int{return add(a,b)} return f(0,0)'
+  ];
+  for(const s of rejected)assert.throws(()=>compilePair(s,mode),s);
+  assert.throws(()=>compilePair(fixtures[0].source,'linux-x64'));
+  assert.throws(()=>compilePair(Buffer.from(fixtures[0].source),mode));
+  // Inert malformed object/instruction controls, never packaged or run.
+  const raw=compilePair(fixtures[0].source,mode).object;
+  for(const mutate of [
+    b=>{b.writeUInt16LE(2,2)},b=>{b.writeUInt32LE(1,44)},b=>{b.writeUInt16LE(1,52)},
+    b=>{b.writeUInt32LE(0xe0500020,56)},b=>{b[b.readUInt32LE(8)]=0x78},
+    b=>{b.writeUInt32LE(5,b.readUInt32LE(8)+18)}
+  ]){const b=Buffer.from(raw);mutate(b);assert.throws(()=>validateObject(b));}
+  const code=validateObject(raw),forged=Buffer.from(code);
+  forged[0]=0x53;assert.throws(()=>decode(forged),'nonvolatile push rejected');
+  const j=code.indexOf(0x70);assert.ok(j>=0);const mid=Buffer.from(code);mid[j+1]=1;
+  assert.throws(()=>decode(mid),'branch into instruction interior');
+  console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, 13 gate and 8 inert decoder controls');
+});
+
+test('Windows private pair: ML64 reference, linked-byte validation and native ABI caller',{
+  skip:process.platform!=='win32'||process.arch!=='x64'
+},()=>{
+  const link=process.env.RUNELLE_LINK,sdk=process.env.RUNELLE_KERNEL32;
+  assert.ok(link&&path.isAbsolute(link)&&fs.statSync(link).isFile(),'Set RUNELLE_LINK');
+  assert.ok(sdk&&path.isAbsolute(sdk)&&fs.statSync(sdk).isFile(),'Set RUNELLE_KERNEL32');
+  const ml=path.join(path.dirname(link),'ml64.exe');
+  assert.ok(fs.statSync(ml).isFile(),'MSVC x64 ml64');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'runelle-win-pair-'));let logical=0,probes=0;
+  function tool(exe,args){
+    const r=spawnSync(exe,args,{cwd:dir,windowsHide:true,timeout:30000,maxBuffer:4*1024*1024});
+    if(r.error)throw r.error;
+    assert.equal(r.status,0,exe+' '+r.stderr.toString()+' '+r.stdout.toString());return r.stdout;
+  }
+  const read=n=>fs.readFileSync(path.join(dir,n));
+  const write=(n,b)=>fs.writeFileSync(path.join(dir,n),b);
+  try{
+    for(const f of fixtures){
+      const o=compilePair(f.source,mode).object,code=validateObject(o);
+      write('pair.obj',o);write('reference.asm',reference(f));
+      const host=caller(f.pairs);write('host.asm',host.source);
+      tool(ml,['/nologo','/c','/Foreference.obj','reference.asm']);
+      tool(ml,['/nologo','/c','/Fohost.obj','host.asm']);
+      const ref=referenceText(read('reference.obj'));
+      // Both generated and independently assembled instruction streams
+      // decode to identical normalized instructions and target indices.
+      assert.deepEqual(decode(code),decode(ref),f.name+' ML64 reference semantics/layout');
+      tool(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console','/machine:x64',
+        '/incremental:no','/Brepro','/WX','/map:main.map','/out:main.exe','pair.obj','reference.obj','host.obj',sdk]);
+      const pe=read('main.exe'),map=read('main.map').toString('utf8');
+      verifyLinked(pe,map,'pairi32',code);verifyLinked(pe,map,'pairref',ref);
+      // Only the two approved linked symbols in this trusted host run
+      // after independent source/decoder/assembler and PE byte validation.
+      const bytes=tool(path.join(dir,'main.exe'),[]);
+      assert.equal(bytes.length,host.inputs.length*8);
+      for(const [i,[a,b]]of host.inputs.entries()){
+        assert.equal(bytes.readBigInt64LE(i*8),expected(f,[a,b]),f.name+' native pair '+a+','+b);
+      }
+      logical+=f.pairs.length;probes+=host.inputs.length*2;
+      console.log('Windows pair native case:',f.name,'COFF SHA256',hash(o),'code SHA256',hash(code),'reference SHA256',hash(ref),'PE SHA256',hash(pe),'probes='+host.inputs.length*2);
+      for(const n of ['pair.obj','reference.asm','host.asm','reference.obj','host.obj','main.map','main.exe'])fs.rmSync(path.join(dir,n),{force:true});
+    }
+    console.log('Windows pair native ABI qualification:',fixtures.length+'/'+fixtures.length,'objects',logical+' logical inputs',probes+' direct calls (candidate/reference, clean/dirty upper halves), shadow/alignment/RSP/GPR/XMM probes');
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

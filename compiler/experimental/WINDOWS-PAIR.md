@@ -1,0 +1,74 @@
+# Experimental Windows x64 private Int32 pair leaf
+
+This is a deliberately narrow opt-in native experiment:
+`compilePair(source,'windows-x64')` in `windows-pair.js` produces a COFF
+object and an Int type. It does not execute source, expose the default CLI,
+change the closed native emitter, import host services, accept pointers,
+or promise the more general Linux experimental pair implementation.
+
+The existing scalar parser and typed IR verifier run first. The closed
+root must be a direct call to the last function, with two literal Int zero
+placeholders, two Int parameters and an Int result. Supported shapes:
+
+* direct checked add/sub/mul/div of two bare Int parameters, including
+  swapped or repeated parameters;
+* signed division of a bare parameter by a positive power-of-two Int literal
+  (1 through 2^30), truncating toward zero with a sign-selected bias;
+* terminal repeat of the two distinct parameters as count and seed, with
+  exactly one step art adding its distinct accumulator/index formals.
+  No continuation or other operation follows the repeat.
+
+Other shapes reject rather than fall back to a not-yet-qualified ABI port.
+In particular, general function calls, compound loop steps, arbitrary
+divisors as literals, Bool results, effects and external inputs are
+outside this private leaf experiment.
+
+## ABI and checked semantics
+
+`int64_t pairi32(int32_t a, int32_t b)` uses the Windows x64 calling
+convention: low halves of RCX and RDX carry signed Int32 inputs. The result
+is sign-extended in RAX. Positive 64-bit words 2147483648/2147483649/2147483650
+mean Overflow/Division/Limit. Only volatile EAX, ECX, EDX, R8D and R9D are
+used; the leaf never reads or writes stack or memory, invokes another
+function, or uses caller shadow space. LEA is register arithmetic only.
+
+Direct forms spend six nodes from the fresh 10000 fuel budget. The
+terminal repeat shape is the same mathematical special case as the
+verified Linux terminal-leaf draft #116. The root, arguments, repeat and
+inputs spend six units; each successful step spends three. A count
+greater than 10000 (including negative signed counts via unsigned
+comparison) faults before the loop. At count <=3331, triangular
+`n*(n-1)/2` is representable as Int32. Monotonic prefix sums and a checked
+final addition prove all step additions safe. Potential overflow or fuel
+exhaustion takes the bounded checked replay, preserving the first fault.
+The signed positive power-of-two bias follows #122's verified rule; only
+negative dividends select the bias, then arithmetic right shift
+truncates toward zero. No general division guard or fuel rule is weakened.
+
+## Qualification
+
+The regular x64.js object emitter is untouched. Compare all 27 closed
+objects to the historical native COFF SHA256s in CI run 52444713445,
+Windows job 162236071880 (#63). The new module checks every COFF field,
+a single RX-compatible .text section, no relocations/imports and exactly
+one pairi32 symbol. An independently authored trusted MASM reference is
+assembled by ML64. The independent bounded instruction decoder compares
+normalized machine instruction streams and each relative branch's exact
+instruction-boundary target; it permits only equivalent exact scalar
+forms. The linked map plus PE section mapping must identify the original
+bytes of both leaf functions before the trusted executable can run.
+
+Only fixed trusted numeric fixtures are executed. The independent BigInt
+oracle and source interpreter match 285 numeric pairs across 15 leaf
+objects, including signed extrema, negative/nondivisible values, zero,
+first overflow/division/limit faults and count/step fuel boundaries. The
+trusted caller probes both candidate and reference with clean and dirty
+upper input halves. It reserves and checks 32-byte Windows caller shadow
+space and pre-call 16-byte alignment; checks exact RSP preservation;
+checks distinct full-width RBX, RBP, RSI, RDI, R12–R15 and XMM6–15 lane
+canaries on each call. The caller uses a fixed table, not external
+executables, files or byte inputs. Malformed object/decoder controls are
+never packaged or executed. MSVC and Windows SDK absolute tool paths
+come from the existing CI discovery step. No performance timing is
+collected, no generic Windows pair support is claimed, and no production
+compiler/CLI behavior changes.
