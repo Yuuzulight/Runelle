@@ -55,7 +55,7 @@ module.exports = function prepare(fixtures) {
     return {frame,n,result};
   });
   assert.equal(digest.digest('hex'),'3294650bf2525bb643d2d850224cbfd7c474beaed486af285cd455a3fd8f4d8c');
-  return function qualify() {
+  return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
     const source = pinned('snapshot-probe.S','8d49ae67a2f29493b4c0e126fda5429afe39c8276e53e4104577f08be03d14a7');
@@ -67,32 +67,59 @@ module.exports = function prepare(fixtures) {
     }
     try {
       fs.writeFileSync(join(cwd,'layout.ld'),script,{flag:'wx',mode:0o400});
+      const lowered = require('./snapshot-lowering')(reader,cwd,run,pinned);
+      // Replace only the original handwritten parser loop. All header and
+      // padding checks, the driver and the returned pair remain unchanged.
+      const start = source.indexOf('# bump consumes first');
+      const stop = source.indexOf('.else',start);
+      assert(start > 0 && stop > start);
+      const adapted = source.slice(0,start)+`
+    push rbp
+    push r13
+    push r14
+    xor r13d,r13d
+    lea rbp,[rsp-8]
+    call .Lreader
+    mov ecx,r13d
+    pop r14
+    pop r13
+    pop rbp
+    {disp32} jmp .Lresult
+.Lreader:
+    .incbin "reader.bin"
+`+source.slice(stop);
+      const generated = rows.filter(row=>row.n === null).map(row=>({...row,body:lowered.expected}));
+      assert.equal(generated.length,43);
+      const suite = [...rows,...generated];
       const tested = new Set();
       let negatives = 0;
-      for (const [i,{frame,n}] of rows.entries()) {
-        const asm = source.replaceAll('PROFILE',n === null ? '1' : '2').replaceAll('DEMAND',String(n ?? 0));
-        const object = image(n,frame,false);
-        const linked = image(n,frame,true);
-        if (!tested.has(n)) {
+      for (const [i,{frame,n,body}] of suite.entries()) {
+        const asm = (body ? adapted : source).replaceAll('PROFILE',n === null ? '1' : '2').replaceAll('DEMAND',String(n ?? 0));
+        const object = image(n,frame,false,body);
+        const linked = image(n,frame,true,body);
+        const layout = body ? 'reader' : n;
+        if (!tested.has(layout)) {
           negatives += mutations(object)+mutations(linked);
-          tested.add(n);
+          tested.add(layout);
         }
         fs.writeFileSync(join(cwd,'frame.bin'),frame,{mode:0o600});
         run('as',['--64','-o','probe.o'],asm);
         exact(fs.readFileSync(join(cwd,'probe.o')),object);
         run('ld',['-s','--build-id=none','-T','layout.ld','probe.o','-o','probe'+i]);
         const path = join(cwd,'probe'+i);
-        exact(fs.readFileSync(path),linked);
+        const actual = fs.readFileSync(path);
+        exact(actual,linked);
+        if (body) lowered.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,5);
-      for (const [i,{frame,n,result}] of rows.entries()) {
+      assert.equal(tested.size,6);
+      for (const [i,{frame,n,result,body}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
-        exact(fs.readFileSync(path),image(n,frame,true));
+        exact(fs.readFileSync(path),image(n,frame,true,body));
         const out = run(path,[]);
         assert.deepEqual(out,Buffer.concat([result,result]));
       }
-      console.log(rows.length,'validated Linux snapshot probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }

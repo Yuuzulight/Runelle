@@ -55,6 +55,21 @@ done
 package parse dc2c9675f72273d402415e70286d0d656cbe5d5d903fe940ba512e4891c6abc3
 package root fa638f426061b68f8c925027f75282f5937f5431413a1da877aac3b400bd911a
 
+# Extract the pinned bad, ch, bump and real mode reset. The fixed suffix
+# drains the same reader and observes one repeated EOF. No raw probe runs.
+sed -n '1,11p;316,318p' ../input/parse.runelle > reader.runelle
+printf '%s\n' ' while lt(-1,ch()){bump()}' ' bump()' ' return 0' '}' >> reader.runelle
+check 75640e62fbb3e965288935a88f917c2473f83c23b5d46344ac24856b718dc81d reader.runelle
+check 89eac0a5ad7279339c0158ca4f624e589f424ae4590d6de47f71aed6a48f9c8e ../lower.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < reader.runelle > "reader.$stage"
+    timeout 5 "./$stage" < ../lower.runelle > "lower.$stage"
+    check 743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4 "reader.$stage"
+    check 30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504 "lower.$stage"
+done
+cmp reader.stage2 reader.stage3
+cmp lower.stage2 lower.stage3
+
 for source in ../input/good-*; do
     id=${source##*/}
     timeout 5 ./parse < "$source" > "$id.tree"

@@ -29,6 +29,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
       fs.mkdirSync(join(cwd,'input'));
       for (const [name,bytes] of Object.entries(inputs))
         fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'lower.runelle'),fs.readFileSync(join(__dirname,'lower-reader.runelle')),{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -58,7 +59,11 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
         assert.deepEqual(read('scope-'+i+'.tree'),tree);
         assert.deepEqual(read('direct-'+i+'.raw'),blob);
       });
-      return {binaries,objects};
+      const reader = {raw:read('reader.stage3'),pass:read('lower.stage3')};
+      // The complete experimental parser and the extracted probe begin with the
+      // same three helper bodies after the 11-byte entry jump.
+      assert.deepEqual(reader.raw.subarray(11,251),binaries['parse.bin'].subarray(11,251));
+      return {binaries,objects,reader};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }
@@ -71,6 +76,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
     Object.fromEntries(['stage1','stage2','stage3','parse','root'].map(k => [k,digest(second.binaries[k])])));
   console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
+  return second.reader;
 }
 
 module.exports = { reproduce };

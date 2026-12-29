@@ -671,9 +671,9 @@ open, repeated EOF and an empty invocation after a populated frame.
 
 Run `timeout 90 node compiler/experimental/linux-x64.test.js --bridge`
 from the checkout root. This also runs the original 249 scalar executions
-and two fresh compiler builds. The snapshot qualification is separate
-from those builds. It uses hand-written assembly and a JS reference.
-The Runelle compiler still does not lower services to this entry.
+and two fresh compiler builds. The original probes use hand-written assembly and a JS reference.
+A separate generated parser path below also consumes the two native
+compiler builds. Neither path changes the public compiler.
 
 After the hosted checks, `native-snapshot.js` verifies a fixed SHA256
 manifest of 71 synthetic frames, demands and independently modeled results.
@@ -692,7 +692,7 @@ must match before linking. The only relocation is R_X86_64_PC32 against
 .rodata with addend −4. The static linked file must also match in full.
 It has an RX code segment at 0x401000, an R-only frame at 0x402000 and
 a non-executable RW stack. No dynamic loader or writable load segment
-is present. All five code layouts undergo single-bit mutations at every
+is present. All six code layouts undergo single-bit mutations at every
 byte plus truncation and extension of both images. Mutated buffers stay
 in memory. Every fixture is verified before the first launch, with a
 second whole-file check immediately before each invocation. Exact layout
@@ -717,7 +717,7 @@ The count, cursor and attempts never exceed 8192, 8194 and 8195
 respectively. An impossible header or padding mismatch would trap.
 No test launches such a frame.
 
-The leaf uses only volatile registers and leaves the stack untouched
+The original assembly leaf uses only volatile registers and leaves the stack untouched
 except for ret. It returns two SysV INTEGER words. RAX contains status
 in bits 0 to 31 and signed lookahead bits in the high half. RDX holds
 count, cursor, attempts and mode in consecutive 16-bit fields from low
@@ -727,6 +727,70 @@ Its only system calls write the fixed 32-byte report to stdout and
 exit. Both reports must equal the model byte for byte, including on
 errors. Intermediate native cell traces are not observed. The existing
 hosted trace comparison still covers 75091 observations.
+
+### Runelle-generated parser service lowering
+
+On Linux x64 the same command additionally runs 43 parser fixtures twice
+with the handwritten bump loop removed. Both native stage-two and
+stage-three compilers in both fresh builds compile these fixed inputs.
+
+* `reproduce-linux.sh` extracts lines 1–11 and 316–318 of the pinned
+  `parse.runelle` at commit `a29952eafa0cf100ae3b1fb01f991f501c7c073c`.
+  These are the actual bad, ch and bump arts and the start of main through
+  mode reset. The test suffix drains input with the same helpers, repeats
+  the EOF read once and returns zero. The first 240 bytes after the entry
+  jump must equal the same bodies in the complete native parser build.
+* `lower-reader.runelle` is a private specialization pass for that one
+  559-byte bootstrap program. The source and compiler outputs are pinned
+  separately from the unchanged 1018-file scalar manifest. Both fresh
+  builds must also match each other. The stage-three pass runs in the
+  existing hosted template interpreter. It has no native execution
+  privilege. Its 600-byte result supplies the actual linked reader body.
+
+The host checks the entire raw compiler output by digest, full template
+decoding and an independent GNU assembly of `reader-reference.S` in RAW
+mode. The Runelle pass checks the nine eight-byte service sites and
+eleven nine-byte trap sites. It copies arithmetic, control transfers and
+ordinary calls between sites. It buffers all bytes until successful
+completion. The fixed offsets depend on the exact compiler and source.
+The pass alone cannot authenticate copied regions. It has no public
+input path. Only the pinned program can reach native packaging. The
+174 truncated, extended or altered controls run only as data in the
+hosted pass and must exit 2 with empty output.
+
+* The pass replaces get and put at statically known indices with moves.
+  R11D, R8D and R10D represent cells 0, 1 and 29. Put returns zero.
+  Immediate indices and call sites are verified by the whole raw program
+  comparison. This does not support computed cell addresses.
+* The read site becomes a direct call to the Runelle-emitted tail at
+  offset 563. R13D is the cursor. R9D counts attempts. The only indexed
+  load follows the unsigned cursor comparison against ESI. An exhausted
+  cursor reads the terminal flag. Failure exits 3 before the generated
+  put executes. Data reaches cell 0 before the generated size check.
+  The original generated comparison, count update, mode reset, loop,
+  signed overflow checks and R14D depth checks stay in the program.
+* Fixed-width replacements preserve branch positions. Trap destinations
+  use a common exit at offset 559. The adapter saves RBP, R13 and R14,
+  initializes the cursor and fixes RBP at the generated call's return
+  slot. A fault restores RSP to that slot before ret, discarding nested
+  frames and temporaries. Normal returns balance their own stack.
+  The adapter restores all saved registers on either path, transfers
+  the cursor to ECX and jumps directly to the original result encoding.
+  No indirect service call or mutable service table remains.
+
+GNU assembly in the second reference mode must match every emitted byte.
+The linked body comes from the Runelle output file. It is checked against
+the independent reference as part of the complete ELF comparison. GNU
+objdump also checks direct target boundaries and the two memory operands
+on the emitted and linked bodies. Each call must match all six modeled
+result fields, including error fixtures. No corrupted image runs.
+
+The static frame validator, SysV adapter and reporting driver remain
+assembly. Only the parser helper slice has generated reader lowering.
+Packager probes still use the original assembly. Real OS failures,
+native execution of the pass itself, full scanner state and general
+service lowering remain unqualified. This is separate from the bootstrap
+compiler's own fixed point.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still

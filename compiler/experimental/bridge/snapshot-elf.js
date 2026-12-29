@@ -4,7 +4,7 @@
 // No assembler output, external bytecode or paths enter the encoder.
 const assert = require('node:assert/strict');
 const textVA = 0x401000, frameVA = 0x402000;
-function instructions(n,linked) {
+function instructions(n,linked,reader) {
   assert([null,0,1,264,265].includes(n));
   const scan = n === null;
   const code = [], labels = new Map(), edges = [];
@@ -15,7 +15,7 @@ function instructions(n,linked) {
   }
   function branch(op,name) {
     emit(op);
-    const width = op.length === 4 || op === 'e8' ? 4 : 1;
+    const width = op.length === 4 || op === 'e8' || op === 'e9' ? 4 : 1;
     edges.push([code.length,width,name]);
     code.push(...Array(width).fill(0));
   }
@@ -52,7 +52,17 @@ function instructions(n,linked) {
   emit('31c94531c04531c94531d24531db');
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
-  if (scan) {
+  if (reader) {
+    assert(scan && reader.length === 600);
+    // Save rbp, r13, r14. RBP points at the generated call's return
+    // address for nonlocal fault return. No pointer comes from a fixture.
+    emit('55415541564531ed488d6c24f8');
+    branch('e8','reader');
+    emit('4489e9415e415d5d');
+    branch('e9','result');
+    mark('reader');
+    code.push(...reader);
+  } else if (scan) {
     mark('bump'); emit('41ffc139f1'); branch('73','eof');
     emit(load); emit('4181f800200000'); branch('74','reject');
     emit('41ffc083f901'); branch('75','bump');
@@ -87,9 +97,9 @@ function instructions(n,linked) {
 }
 
 const align = value => Math.ceil(value/8)*8;
-module.exports = function image(n,frame,linked) {
+module.exports = function image(n,frame,linked,reader) {
   assert.equal(frame.length,n === null ? 8208 : 288);
-  const {bytes,entry,relocation} = instructions(n,linked);
+  const {bytes,entry,relocation} = instructions(n,linked,reader);
   const text = linked ? 4096 : 64;
   const data = linked ? 8192 : text+bytes.length;
   const end = data+frame.length;
