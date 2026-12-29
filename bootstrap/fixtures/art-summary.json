@@ -1,0 +1,174 @@
+[
+  {
+    "source": "system limit 0 mut art main()->Int{write(65) return add(read(),1)}",
+    "input": "",
+    "output": "41",
+    "status": 0,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80",
+    "readError": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{write(65) return add(read(),1)}",
+    "input": "00",
+    "output": "41",
+    "status": 1,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{write(65) return add(read(),1)}",
+    "input": "ff",
+    "output": "41",
+    "status": 256,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(read(),2147483647)",
+    "input": "01",
+    "output": "",
+    "status": 3,
+    "bytes": "05ffffff7f0f80"
+  },
+  {
+    "source": "system limit 0 mut return add(read(),2147483647)",
+    "input": "00",
+    "output": "",
+    "status": 2147483647,
+    "bytes": "05ffffff7f0f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(-2147483648,read())",
+    "input": "01",
+    "output": "",
+    "status": 3,
+    "bytes": "29d00f80"
+  },
+  {
+    "source": "system limit 0 mut art q()->Int{return band(read(),255)} art main()->Int{return add(q(),1)}",
+    "input": "ff",
+    "output": "",
+    "status": 256,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{return read()} art b()->Int{return add(a(),1)} art main()->Int{return add(b(),1)}",
+    "output": "",
+    "status": 1,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{return read()} art b()->Int{return add(a(),1)} art main()->Int{return add(b(),1)}",
+    "input": "ff",
+    "output": "",
+    "status": 257,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art q(p:Int)->Int{return band(p,255)} art main()->Int{return add(q(2147483647),1)}",
+    "output": "",
+    "status": 256,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art q(p:Int)->Int{return p} art main()->Int{return add(q(41),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art small(p:Int)->Int{return 1} art huge(p:Int)->Int{return 2147483647} art main()->Int{return add(huge(small(40)),1)}",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art huge()->Int{return 2147483647} art smal(p:Int)->Int{return 41} art main()->Int{return add(smal(huge()),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int,q:Int)->Int{return band(add(p,q),255)} art main()->Int{return add(f(40,1),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "01d00f80",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int,q:Int)->Int{return band(add(p,q),255)} art main()->Int{return add(f(2147483647,1),1)}",
+    "output": "",
+    "status": 3,
+    "bytes": "01d00f80",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art rec(n:Int)->Int{var x=0 if lt(0,n){set x=rec(sub(n,1))} else{set x=40} return band(x,255)} art main()->Int{return add(rec(2),1)}",
+    "output": "",
+    "status": 41,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art rec()->Int{return add(rec(),1)} art main()->Int{return rec()}",
+    "output": "",
+    "status": 5,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{return 0} art b()->Int{return 1} art c()->Int{return 2} art d()->Int{return 3} art e()->Int{return 4} art f()->Int{return 5} art g()->Int{return 6} art h()->Int{return 7} art i()->Int{return 8} art j()->Int{return 9} art k()->Int{return 10} art l()->Int{return 41} art m()->Int{return 41} art main()->Int{return add(m(),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{return 0} art b()->Int{return 1} art c()->Int{return 2} art d()->Int{return 3} art e()->Int{return 4} art f()->Int{return 5} art g()->Int{return 6} art h()->Int{return 7} art i()->Int{return 8} art j()->Int{return 9} art k()->Int{return 10} art l()->Int{return 41} art m()->Int{return 41} art main()->Int{return add(l(),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{write(65) if read(){abort(4)} else{} return 40} art main()->Int{return add(f(),2)}",
+    "input": "00",
+    "output": "41",
+    "status": 42,
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{write(65) if read(){abort(4)} else{} return 40} art main()->Int{return add(f(),2)}",
+    "input": "01",
+    "output": "41",
+    "status": 4,
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{write(65) return add(2147483647,1)} art main()->Int{return add(f(),0)}",
+    "output": "41",
+    "status": 3,
+    "bytes": "05010000000f80",
+    "absent": "05000000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{return 1} art f()->Int{return 2} art main()->Int{return f()}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 art f()->Int{return 41} art main()->Int{return add(f(),1)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05010000007109b90300000041ff5720",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 art main()->Int{return add(read(),1)}",
+    "input": "29",
+    "output": "",
+    "status": 42,
+    "bytes": "05010000007109b90300000041ff5720",
+    "absent": "05010000000f80"
+  }
+]

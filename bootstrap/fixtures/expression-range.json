@@ -211,21 +211,24 @@
     "input": "2a",
     "output": "",
     "status": 43,
-    "bytes": "05010000000f80"
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
   },
   {
     "source": "system limit 0 mut return add(read(),read())",
     "input": "2a00",
     "output": "",
     "status": 42,
-    "bytes": "01d00f80"
+    "bytes": "01d0c3",
+    "absent": "01d00f80"
   },
   {
     "source": "system limit 0 mut return mul(read(),read())",
     "input": "0607",
     "output": "",
     "status": 42,
-    "bytes": "0fafc20f80"
+    "bytes": "0fafc2c3",
+    "absent": "0fafc20f80"
   },
   {
     "source": "system limit 0 mut return add(band(read(),65535),1)",

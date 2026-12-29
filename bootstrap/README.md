@@ -299,8 +299,10 @@ Only in the experimental bounded mutable profile, a normal-return scalar
 expression carries a conservative inclusive signed Int32 interval.
 Unknown means the full signed range, not a promise of a narrower value.
 The compiler tracks literal bounds, nonnegative bitwise mask bounds,
-Bool comparison results, and proven checked arithmetic results. Reads, service calls, user arts, parameters and projections remain unknown;
-the original expression-only stage also treated local reads as unknown. The subsequent bounded local-state experiment below adds lexical assignment
+Bool comparison results, and proven checked arithmetic results. The original expression-only stage treated reads, service calls, user arts,
+parameters, projections and local reads as unknown. Lexical flow and the
+separate bounded normal-return summary step below increase precision without
+using branch-truth or loop invariants. The subsequent bounded local-state experiment below adds lexical assignment
 facts and conservative arm joins, but still infers no loop invariants,
 call summaries or branch-truth refinements. The parser retains each binary left
 interval keyed by its existing expression depth, without changing the
@@ -369,6 +371,39 @@ reuse, direct register and spilled-frame RHS, snapshot fallback, effects,
 later-iteration overflow and fuel. Prior fixtures and decoder controls
 remain. A true loop invariant pass needs control-flow fixed points and
 sound normal-return summaries; it is not implemented here.
+
+### Bounded normal-return scalar art summaries (stacked experiment)
+
+The fixed Windows bootstrap runtime `runtime.asm` readByte service returns
+a normal Int32 in [-1,255]: a byte 0..255, or −1 on EOF/closed input pipe.
+Other ReadFile failures terminate with status 3 and are not normal returns.
+Only the opt-in proof profile attaches this interval to read; the service
+call and its effect order and all error handling remain unchanged. Native
+fixtures exercise EOF, zero, 255 and an actual write-only inherited input
+handle failure, verifying that prior output is preserved and no proved
+arithmetic is reached after the I/O fault.
+
+Completed nonrecursive Int arts may record an unconditional normal-return
+interval from their one final return expression after ordinary lexical
+flow. Parameters are full-range unknown. The analysis does not prune
+abort/terminal source paths or refine branch truth. Recursive definitions
+and full-range results are not summarized. Summary capacity is twelve useful
+records in disjoint cells 4059..4094 (exact compiled art PC, low, high).
+At a user art call after arguments and original guard/call emission, retrieve
+the summary only by its exact encoded target PC and scalar Int result type.
+Missing, recursive, full-range, non-Int and capacity-exhausted records fall
+back to full range. Unknown calls still conservatively erase caller mutable
+facts; no arguments/effects skipped, no source name or fixture special case.
+Other runtime services, records/projections and loop backedges stay as
+before. No branch-return/abort inference or loop invariant is added.
+
+Qualification independently walks a restricted multi-art scalar source CFG
+using BigInt normal-return intervals and checks each emitted arithmetic
+site. It decodes actual direct call destinations and matches them to art
+boundaries in source declaration order, including nested argument calls,
+recursion, distinct helpers, and bounded-table fallback. Existing semantic
+and strict decoder controls remain. Proof/call summaries do not establish
+a runtime speedup on their own.
 
 ## Single and paired Int fields
 

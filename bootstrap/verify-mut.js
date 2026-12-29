@@ -75,7 +75,7 @@ function proofOracle(source, raw) {
       return [n, n];
     }
     assert.equal(tokens[pos++], '(');
-    if (op === 'read') { assert.equal(tokens[pos++], ')'); return full(); }
+    if (op === 'read') { assert.equal(tokens[pos++], ')'); return [-1n,255n]; }
     const a = parse();
     assert.equal(tokens[pos++], ',');
     const b = parse();
@@ -153,7 +153,7 @@ function flowOracle(source, raw) {
     if (/^-?\d+$/.test(t)) { const n=BigInt(t); assert.ok(n>=I32_MIN&&n<=I32_MAX); return [n,n]; }
     if(tokens[pos]!=='(') { assert.ok(env.has(t),'unknown proof local '+t); return [...env.get(t).bounds]; }
     take('(');
-    if(t==='read') { take(')'); return full(); }
+    if(t==='read') { take(')'); return [-1n,255n]; }
     let a=expression(env);
     if(['write','get','abort'].includes(t)) { take(')'); return full(); }
     take(',');const b=expression(env);take(')');
@@ -236,6 +236,112 @@ function flowOracle(source, raw) {
   return {omitted,retained,bytes:raw.length};
 }
 
+// Independent source-level normal-return summary witness. It matches
+// decoded direct CALL target addresses to actual art definition boundaries,
+// rather than trusting emitter-side summary metadata or source names alone.
+function summaryOracle(source,raw) {
+  const m=/^system limit \d+ mut ([\s\S]*)$/.exec(source);
+  if(!m)return null;
+  const text=m[1],tokens=text.match(/Int|[a-z]+|-?\d+|[(){},=:>-]/g);
+  if(!tokens||tokens.join('')!==text.replace(/\s/g,''))return null;
+  let pos=0,current=null,recursive=false,hasRoot=false;
+  const defs=[],complete=new Map(),params=new Map(),events=[];
+  const full=()=>[I32_MIN,I32_MAX];
+  const min=xs=>xs.reduce((a,b)=>a<b?a:b),max=xs=>xs.reduce((a,b)=>a>b?a:b);
+  const clone=env=>new Map([...env].map(([k,v])=>[k,{bounds:[...v.bounds],mutable:v.mutable}]));
+  const widen=env=>{for(const v of env.values())if(v.mutable)v.bounds=full();};
+  function take(t){assert.equal(tokens[pos++],t,source);}
+  function expr(env){
+    const t=tokens[pos++];
+    if(/^-?\d+$/.test(t)){const n=BigInt(t);assert.ok(n>=I32_MIN&&n<=I32_MAX);return[n,n];}
+    if(tokens[pos]!=='('){assert.ok(env.has(t),'unknown summary local '+t);return[...env.get(t).bounds];}
+    take('(');const a=[];
+    if(tokens[pos]!==')'){a.push(expr(env));while(tokens[pos]===','){pos++;a.push(expr(env));}}
+    take(')');
+    if(t==='read'){assert.equal(a.length,0,source);return[-1n,255n];}
+    if(['get','write','abort','put','shr'].includes(t))return full();
+    if(t==='eq'||t==='lt')return[0n,1n];
+    if(t==='band'){
+      const hi=a.filter(x=>x[0]>=0n).map(x=>x[1]);return hi.length?[0n,min(hi)]:full();
+    }
+    if(t==='add'||t==='sub'||t==='mul'){
+      assert.equal(a.length,2,source);const[l,r]=a;let lo,hi;
+      if(t==='add')[lo,hi]=[l[0]+r[0],l[1]+r[1]];
+      else if(t==='sub')[lo,hi]=[l[0]-r[1],l[1]-r[0]];
+      else{const p=[l[0]*r[0],l[0]*r[1],l[1]*r[0],l[1]*r[1]];lo=min(p);hi=max(p);}
+      const safe=lo>=I32_MIN&&hi<=I32_MAX;events.push({op:t,safe});return safe?[lo,hi]:full();
+    }
+    assert.ok(params.has(t),'unknown art '+t);
+    assert.equal(a.length,params.get(t),source);events.push({op:'call',name:t});widen(env);
+    if(t===current){recursive=true;return full();}
+    return complete.has(t)?[...complete.get(t)]:full();
+  }
+  function block(env,art=false){
+    take('{');const declared=[];
+    while(tokens[pos]!=='}'&&tokens[pos]!=='return'){
+      const t=tokens[pos];
+      if(t==='var'||t==='bind'||t==='set'){
+        pos++;const name=tokens[pos++];take('=');const bounds=expr(env);
+        if(t==='set'){assert.ok(env.get(name)?.mutable,source);env.get(name).bounds=bounds;}
+        else{assert.ok(!env.has(name),source);env.set(name,{bounds,mutable:t==='var'});declared.push(name);}
+      }else if(t==='if'){
+        pos++;expr(env);const left=clone(env),right=clone(env);block(left);take('else');block(right);
+        for(const[name,val]of env){const a=left.get(name).bounds,b=right.get(name).bounds;val.bounds=[min([a[0],b[0]]),max([a[1],b[1]])];}
+      }else if(t==='while'){pos++;widen(env);expr(env);block(clone(env));widen(env);}
+      else expr(env);
+    }
+    let ret=full();if(art){take('return');ret=expr(env);}take('}');
+    for(const name of declared)env.delete(name);return ret;
+  }
+  while(tokens[pos]==='art'){
+    pos++;current=tokens[pos++];recursive=false;assert.ok(!params.has(current),source);
+    take('(');const env=new Map();
+    if(tokens[pos]!==')'){
+      do{const name=tokens[pos++];take(':');take('Int');assert.ok(!env.has(name));env.set(name,{bounds:full(),mutable:false});if(tokens[pos]!==',')break;pos++;}while(true);
+    }
+    take(')');take('-');take('>');take('Int');params.set(current,env.size);defs.push(current);
+    const ret=block(env,true);
+    if(!recursive&&complete.size<12&&(ret[0]!==I32_MIN||ret[1]!==I32_MAX))complete.set(current,ret);
+  }
+  current=null;
+  if(tokens[pos]==='return'){pos++;expr(new Map());hasRoot=true;}
+  assert.equal(pos,tokens.length,source);
+  const names=hasRoot?[...defs,'!root']:defs;
+  assert.ok(names.length,source);
+  assert.equal(raw.subarray(17,26).toString('hex'),'b90300000041ff5720');assert.equal(raw[12],0xe9);
+  const entry=17+raw.readInt32LE(13);
+  const hex=raw.toString('hex');
+  const instrs=/(?:5356574156415541ff57(?:00|08|10|18|20)415d415e5f5e5b|b90300000041ff5720|5389c3|5689c6|5789c7|39d00f(?:85|8d)[0-9a-f]{8}|(?:e8|e9|0f84|0f80|b8|b9)[0-9a-f]{8}|(?:05|2d|25|69c0)[0-9a-f]{8}|79[0-9a-f]{2}|4889e5|8b45(?:10|18|20|28|80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|8945(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|(?:03|2b|23|0faf)45(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|89(?:c1|c2|d1|c3|c6|c7|d8|f0|f8)|(?:01|29|21)(?:d0|d8|f0|f8)|0faf(?:c2|c3|c6|c7)|41ff(?:cd|ce|c6)|41ff5720|39d0|0f94c0|0f9cc0|0fb6c0|d3e8|85c0|c2[0-9a-f]{4}|50|55|58|59|5b|5d|5e|5f|c3)/gy;
+  let pc=26,ix=0,di=0,omitted=0,retained=0,calls=0;
+  const starts=new Set([17]),targets=[],callTargets=[],artPC=new Map([[names[0],26]]);
+  while(pc<raw.length){
+    starts.add(pc);instrs.lastIndex=pc*2;
+    const m=instrs.exec(hex);assert.ok(m,'unexpected summary fixture instruction '+pc+': '+source);
+    const ins=m[0];pc+=ins.length/2;let op;
+    if(ins.startsWith('05')||/^(?:01(?:d0|d8|f0|f8)|0345)/.test(ins))op='add';
+    if(ins.startsWith('2d')||/^(?:29(?:d0|d8|f0|f8)|2b45)/.test(ins))op='sub';
+    if(ins.startsWith('69c0')||ins.startsWith('0faf'))op='mul';
+    if(op){
+      const proof=events[ix++];assert.equal(proof?.op,op,source);
+      if(raw.subarray(pc,pc+2).toString('hex')==='0f80'){
+        assert.equal(pc+6+raw.readInt32LE(pc+2),17,source);retained++;starts.add(pc);pc+=6;
+      }else{assert.equal(proof.safe,true,'unproved summary guard omission: '+source);omitted++;}
+    }else if(ins.startsWith('e8')){
+      const call=events[ix++];assert.equal(call?.op,'call',source);
+      callTargets.push([call.name,pc+raw.readInt32LE(pc-4)]);calls++;
+    }else if(/^(?:e9|0f84|39d00f(?:85|8d))/.test(ins))targets.push(pc+raw.readInt32LE(pc-4));
+    else if(ins.startsWith('79')){const d=raw[pc-1]<128?raw[pc-1]:raw[pc-1]-256;targets.push(pc+d);}
+    else if(ins==='c3'||ins.startsWith('c2')){
+      di++;if(di<names.length)artPC.set(names[di],pc);
+    }else assert.ok(!ins.startsWith('0f80'),'detached summary overflow branch: '+source);
+  }
+  assert.equal(di,names.length,source);assert.equal(ix,events.length,source);
+  assert.equal(entry,artPC.get(hasRoot?'!root':'main'),source);
+  for(const t of targets)assert.ok(starts.has(t),'invalid branch target '+t+': '+source);
+  for(const[name,target]of callTargets)assert.equal(target,artPC.get(name),'wrong direct call target for '+name+': '+source);
+  return {omitted,retained,bytes:raw.length,calls};
+}
+
 try {
   const stages = [1, 2, 3].map(n => ({
     bin: path.join(dir, 'stage' + n + '.bin'), exe: path.join(dir, 'stage' + n + '.exe'),
@@ -265,11 +371,13 @@ try {
     ['register-cache', require('./fixtures/register-cache.json')],
     ['expression-range', require('./fixtures/expression-range.json')],
     ['local-flow', require('./fixtures/local-flow.json')],
+    ['art-summary', require('./fixtures/art-summary.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
   let proofCases = 0, omittedGuards = 0, retainedGuards = 0, proofBytes = 0;
   let flowCases=0,flowOmitted=0,flowRetained=0,flowBytes=0;
+  let summaryCases=0,summaryOmitted=0,summaryRetained=0,summaryBytes=0,summaryCalls=0;
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
@@ -290,6 +398,10 @@ try {
             flowRetained+=proof.retained;flowBytes+=proof.bytes;
           }
         }
+        if(suite==='art-summary') {
+          const proof=summaryOracle(item.source,outputs[1]);
+          if(proof){summaryCases++;summaryOmitted+=proof.omitted;summaryRetained+=proof.retained;summaryBytes+=proof.bytes;summaryCalls+=proof.calls;}
+        }
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
         if (item.absent) assert.ok(!outputs[1].includes(Buffer.from(item.absent, 'hex')), label);
         const bin = path.join(dir, suite + '-case' + i + '.bin');
@@ -298,6 +410,19 @@ try {
         build(bin, exe);
         const actual = run(exe, [], Buffer.from(item.input || '', 'hex'), item.status);
         assert.equal(actual.toString('hex'), item.output, label);
+        if(item.readError){
+          // A write-only file descriptor inherited as stdin causes a real
+          // Windows ReadFile error, not the closed-pipe/EOF normal path.
+          const fd=fs.openSync(path.join(dir,'write-only-stdin'),'w');
+          try {
+            const result=spawnSync(exe,[],{cwd:dir,stdio:[fd,'pipe','pipe'],windowsHide:true,timeout:120000,maxBuffer:16*1024*1024});
+            if(result.error)throw result.error;
+            assert.equal(result.status|0,3,'non-EOF read failure must abort before proved arithmetic');
+            assert.equal(result.stdout.toString('hex'),'41','prior output survives read failure');
+            assert.equal(result.stderr.length,0);
+            console.log('ReadByte non-EOF write-only stdin error: status3, prior output 41');
+          }finally{fs.closeSync(fd);}
+        }
       }
       total++;
     }
@@ -313,6 +438,11 @@ try {
   console.log('Local-state proof oracle:', flowCases + '/' + flowCases,
     'omitted JO=' + flowOmitted,'retained JO=' + flowRetained,
     'raw candidate bytes=' + flowBytes,'omitted guard bytes=' + (6*flowOmitted));
+
+  assert.ok(summaryCases > 18 && summaryOmitted > 8 && summaryRetained > 8 && summaryCalls > 10);
+  console.log('Art-summary proof oracle:',summaryCases+'/'+summaryCases,
+    'omitted JO='+summaryOmitted,'retained JO='+summaryRetained,
+    'raw candidate bytes='+summaryBytes,'exact direct call targets='+summaryCalls);
 
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture
