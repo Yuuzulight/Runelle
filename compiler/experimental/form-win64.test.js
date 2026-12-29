@@ -7,10 +7,12 @@ const {prepare,lower}=require('./form-ir');
 const {decode}=require('./form-layout');
 const {compileProjection,compileTransfer}=require('./form-win64');
 const {reference,objectText,masmText,linked}=require('./form-win64-proof');
-const {sixteen}=require('./form-ir');
+const {blocks,invalidFrames,budgets,blockReference,blockRecord,checkBlock,block}=require('./form-win64-block');
+const {encode,decode:decodeFrame}=require('./form-input');
+const {moduleInput,sixteen}=require('./form-ir');
 const {wide,wideInputs,wideReference}=require('./form-win64-wide');
-const {wideProbe}=require('./form-win64-host');
-const {compileBoundedMap,compileWideMap}=require('./form-win64');
+const {wideProbe,blockProbe}=require('./form-win64-host');
+const {compileBoundedMap,compileWideMap,compileByteBlock}=require('./form-win64');
 const {fixture,mapped}=require('./form-win64-map-cases');
 const {mapRecord,mapReference,checkMap}=require('./form-win64-map-proof');
 const {probe,inputs,mapInputs}=require('./form-win64-host');
@@ -132,18 +134,22 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
     assemble('host',probe());
     assemble('maphost',probe(true));
     const invalid=[17,0xffffffff].map(length=>({...wide[0],invalid:length}));
-    for(const [i,f] of all.concat(mapped,wide,invalid).entries()){
+    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames).entries()){
+      const reader=f.input!==undefined;
       const full=i>=all.length+mapped.length;
       const mapping=i>=all.length;
-      const compile=full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
-      const s=f.source,w=mapping?sixteen.lower(s):lower(s),model=mapping?sixteen.prepare(s,w):prepare(s,w);
+      const compile=reader?compileByteBlock:full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
+      const s=f.source,w=reader?moduleInput.lower(s):mapping?sixteen.lower(s):lower(s);
+      const model=reader?moduleInput.prepare(s,w,encode(f.input)):mapping?sixteen.prepare(s,w):prepare(s,w);
       const {object,argument}=compile(s,w,target),code=objectText(object);
-      if(full){
+      if(reader){
+        assemble('widehost',blockProbe(f.invalidFrame??Buffer.from(encode(f.input))));
+      }else if(full){
         checkArgument(f,argument);
         if(f.invalid)argument.writeUInt32LE(f.invalid);
         assemble('widehost',wideProbe(argument));
       }
-      assemble('ref',full?wideReference(f):mapping?mapReference(f):reference(f));
+      assemble('ref',reader?blockReference(f):full?wideReference(f):mapping?mapReference(f):reference(f));
       const witness=masmText(read('ref.obj'));
       assert.deepEqual(code,witness,'independent ML64 bytes '+s);
       for(const offset of [5,22,code.length-1]){
@@ -161,7 +167,8 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       assert.throws(()=>linked(pe,map+map,code),assert.AssertionError);
       // Only the original, verified executable from this fixed fixture.
       const out=tool(path.join(cwd,name+'.exe'),[]);
-      const batch=full?wideInputs:mapping?mapInputs:inputs,compare=mapping?checkMap:checkRecord;
+      const batch=reader?budgets:full?wideInputs:mapping?mapInputs:inputs;
+      const compare=reader?checkBlock:mapping?checkMap:checkRecord;
       const stride=full?88:24;
       assert.equal(out.length,stride*batch.length);
       for(const [j,b] of batch.entries()){
@@ -173,6 +180,8 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
         }else compare(f,record,Number(BigInt.asUintN(32,b)),model,full);
       }
     }
+    console.log(blocks.length,'Win64 readNext blocks,',blocks.length*budgets.length,'records,',
+      invalidFrames.length*budgets.length,'malformed frame refusals');
     console.log(wide.length,'Win64 full slots,',wide.length*wideInputs.length,'records,',
       invalid.length*wideInputs.length,'malformed-length refusals');
     console.log(mapped.length,'Win64 verified maps,',mapped.length*mapInputs.length,'native ABI records');
@@ -317,5 +326,58 @@ test('Win64 full slots reject unsupported construction, layout, wire and target'
   for(const pos of [0,68,79]){
     const bad=Buffer.from(argument);bad[pos]^=1;
     assert.throws(()=>require('./form-wide-layout').decodeSixteen(s,'Samples','Samples',bad));
+  }
+});
+
+test('Win64 readNext matches runtime input, all visit cuts, partial copies and source calls',()=>{
+  const sha=require('node:crypto').createHash('sha256');
+  for(const {source:s} of wide)sha.update(compileWideMap(s,sixteen.lower(s),target).object);
+  assert.equal(sha.digest('hex'),'7947b35fe16236445af80871ff2e8bcb45c20ef549b138de991ebb2784b05eb9');
+  const {run}=require('../../runelle/pure');
+  const [main]=JSON.parse(blocks[0].source);
+  assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-block.runelle'),'utf8'),main);
+  let common;
+  for(const f of blocks){
+    const s=f.source,w=moduleInput.lower(s),frame=encode(f.input);
+    const model=moduleInput.prepare(s,w,frame);
+    const {object}=compileByteBlock(s,w,target);
+    objectText(object);
+    if(f.start===0&&f.count===null){
+      common??=object;
+      assert.deepEqual(object,common);
+    }
+    const [source,units]=JSON.parse(s);
+    const {spent,...want}=model(10000);
+    for(const budget of [0,spent-1,spent,10000]){
+      const at=source.lastIndexOf('return');
+      const padded=budget===10000?source:source.slice(0,at)+
+        'fn pad(v:Bool,i:Int)->Bool{return v} return if repeat('+(9996-budget)+
+        ',true,pad){'+source.slice(at+6)+'}else{0}';
+      const expected=budget<spent?{fault:'Limit'}:want;
+      if(expected.fault)assert.throws(()=>run(padded,f.input,units),e=>e.detail?.code===expected.fault);
+      else assert.equal(run(padded,f.input,units),expected.value);
+    }
+    for(const n of budgets)if(n<=10000n){
+      const b=Number(n);
+      checkBlock(f,blockRecord(f,b),b,model);
+    }
+  }
+});
+
+test('Win64 readNext rejects malformed frames, changed callbacks, unsupported targets and counts',()=>{
+  const s=blocks[0].source,w=moduleInput.lower(s);
+  for(const {invalidFrame} of invalidFrames)assert.throws(()=>decodeFrame(invalidFrame));
+  for(const n of [263,265])assert.throws(()=>blockProbe(Buffer.alloc(n)));
+  assert.throws(()=>encode(Buffer.alloc(257)));
+  assert.throws(()=>encode(undefined));
+  assert.throws(()=>compileByteBlock(s,w,'linux-x64'),/Unsupported target/);
+  assert.throws(()=>compileByteBlock(s,w+' ',target));
+  assert.throws(()=>compileByteBlock(s,moduleInput.lower(blocks[7].source),target));
+  for(const bad of [block(Buffer.alloc(0),0,18).source,block(Buffer.alloc(0),0,-1).source,
+    s.replace('add(b.pos,1)','add(b.pos,2)'),s.replace('byte(input(),b.pos)','byte(input(),i)'),
+    s.replace('repeat(length(input()),','repeat(add(length(input()),0),'),
+    s.replace('Sample,16','Sample,15'),s.replace('Batch(0,Samples())','Batch(0,Samples().push(Sample(1)))')]){
+    assert.notEqual(s,bad);
+    assert.throws(()=>compileByteBlock(bad,moduleInput.lower(bad),target));
   }
 });

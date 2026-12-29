@@ -712,3 +712,14 @@ test('Linux Sixteen1 and Windows full slot shared source corpus',()=>{
   qualify(wide.map(f=>f.source),null,sixteen,compileSixteen,'UnsupportedCollection',
     null,new Map([[wide[0].source,{value:3,spent:116}]]),[],collectionResult);
 });
+
+test('Linux ModuleInput1 and Windows readNext block shared source corpus',()=>{
+  const {blocks}=require('./form-win64-block');
+  const {moduleInput}=require('./form-ir');
+  const {compileInput}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  const extra=Array.from({length:102},(_,i)=>i+129);
+  for(const {source,input} of blocks)
+    qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
+      new Map(),extra,repeatResult,true,input);
+});
