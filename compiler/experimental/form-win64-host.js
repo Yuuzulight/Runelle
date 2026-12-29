@@ -1,6 +1,6 @@
 'use strict';
-// Fixed trusted caller. Emit a 24-byte record per call: RAX followed by
-// the first 16 bytes of caller-owned home space after the leaf returns.
+// Fixed trusted caller. Compact probes emit RAX followed by
+// the first 16 bytes of caller-owned home space. Wide probes capture RAX and the entire 80-byte destination.
 const budgets=[...Array.from({length:17},(_,i)=>i),127,128,9999,10000];
 const inputs=budgets.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 const imm=n=>'0'+BigInt.asUintN(64,n).toString(16)+'h';
@@ -9,32 +9,54 @@ const canary=i=>0x134689ac5427bd10n+BigInt(i)*0x0101010101010101n;
 const mapInputs=[...Array.from({length:27},(_,i)=>i),127,128,9999,10000]
   .flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 function probe(mapping=false){return emitProbe(mapping?mapInputs:inputs);}
-function emitProbe(inputs){
+function wideProbe(argument){
+  if(!Buffer.isBuffer(argument)||argument.length!==80)throw Error('Invalid caller slot');
+  return emitProbe(require('./form-win64-wide').wideInputs,argument);
+}
+function emitProbe(inputs,argument){
+  const stride=argument?88:24;
+  const setup=[],verify=[],save=[];
+  if(argument){
+    // 32 home + 32 guard + 80 source + 16 guard + 80 output + 16 guard.
+    for(const offset of [48,56,144,152,240,248]){
+      const v=imm(canary(offset));
+      setup.push('mov r10,'+v,'mov QWORD PTR [rsp+'+offset+'],r10');
+      verify.push('mov r10,'+v,'cmp QWORD PTR [rsp+'+offset+'],r10','jne failed');
+    }
+    for(let i=0;i<80;i+=8){
+      const v=imm(argument.readBigUInt64LE(i)),slot='QWORD PTR [rsp+'+(64+i)+']';
+      setup.push('mov r10,'+v,'mov '+slot+',r10','mov r10,'+imm(canary(i)),
+        'mov QWORD PTR [rsp+'+(160+i)+'],r10');
+      verify.push('mov r10,'+v,'cmp '+slot+',r10','jne failed');
+    }
+    setup.push('lea rdx,[rsp+64]','lea r8,[rsp+160]');
+    for(let i=0;i<80;i+=16)save.push('movdqa xmm0,XMMWORD PTR [rsp+'+(160+i)+']',
+      'movdqu XMMWORD PTR [r11+r10+'+(8+i)+'],xmm0');
+  }else save.push('movdqa xmm0,XMMWORD PTR [rsp]','movdqu XMMWORD PTR [r11+r10+8],xmm0');
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
     'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC',
     '.const','ALIGN 16'];
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
   a.push('budgets LABEL QWORD',...inputs.map(n=>'QWORD '+imm(n)),'.data',
-    'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*24+' DUP(0)',
-    '.code','start PROC','and rsp,-16','sub rsp,80h','again:');
+    'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*stride+' DUP(0)',
+    '.code','start PROC','and rsp,-16',argument?'sub rsp,100h':'sub rsp,80h','again:');
   for(const [i,r] of regs.entries())a.push('mov '+r+','+imm(canary(i)));
   for(let i=6;i<=15;i++)a.push('movdqu xmm'+i+',XMMWORD PTR [vec'+i+']');
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
-  a.push('mov QWORD PTR [savedStack],rsp','test rsp,15','jne failed',
+  a.push(...setup,'mov QWORD PTR [savedStack],rsp','test rsp,15','jne failed',
     'mov r10,QWORD PTR [ordinal]','lea r11,budgets','mov rcx,QWORD PTR [r11+r10*8]',
     'call formleaf','cmp rsp,QWORD PTR [savedStack]','jne failed',
-    'mov r10,QWORD PTR [ordinal]','imul r10,r10,24','lea r11,results',
-    'mov QWORD PTR [r11+r10],rax','movdqa xmm0,XMMWORD PTR [rsp]',
-    'movdqu XMMWORD PTR [r11+r10+8],xmm0');
+    'mov r10,QWORD PTR [ordinal]','imul r10,r10,'+stride,'lea r11,results',
+    'mov QWORD PTR [r11+r10],rax',...save,...verify);
   for(const [i,r] of regs.entries())a.push('mov r10,'+imm(canary(i)),'cmp '+r+',r10','jne failed');
   for(let i=6;i<=15;i++)a.push('movdqu xmm0,XMMWORD PTR [vec'+i+']','pcmpeqb xmm0,xmm'+i,
     'pmovmskb r10d,xmm0','cmp r10d,0FFFFh','jne failed');
   for(let i=3;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],r10','jne failed');
   a.push('inc QWORD PTR [ordinal]','cmp QWORD PTR [ordinal],'+inputs.length,'jb again',
-    'mov ecx,-11','call GetStdHandle','mov rcx,rax','lea rdx,results','mov r8d,'+inputs.length*24,
+    'mov ecx,-11','call GetStdHandle','mov rcx,rax','lea rdx,results','mov r8d,'+inputs.length*stride,
     'lea r9,[rsp+48]','mov QWORD PTR [rsp+32],0','call WriteFile','test eax,eax','je failed',
-    'cmp DWORD PTR [rsp+48],'+inputs.length*24,'jne failed','xor ecx,ecx','call ExitProcess',
+    'cmp DWORD PTR [rsp+48],'+inputs.length*stride,'jne failed','xor ecx,ecx','call ExitProcess',
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs};
+module.exports={probe,inputs,mapInputs,wideProbe};

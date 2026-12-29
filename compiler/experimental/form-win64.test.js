@@ -8,7 +8,9 @@ const {decode}=require('./form-layout');
 const {compileProjection,compileTransfer}=require('./form-win64');
 const {reference,objectText,masmText,linked}=require('./form-win64-proof');
 const {sixteen}=require('./form-ir');
-const {compileBoundedMap}=require('./form-win64');
+const {wide,wideInputs,wideReference}=require('./form-win64-wide');
+const {wideProbe}=require('./form-win64-host');
+const {compileBoundedMap,compileWideMap}=require('./form-win64');
 const {fixture,mapped}=require('./form-win64-map-cases');
 const {mapRecord,mapReference,checkMap}=require('./form-win64-map-proof');
 const {probe,inputs,mapInputs}=require('./form-win64-host');
@@ -129,12 +131,19 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
   try{
     assemble('host',probe());
     assemble('maphost',probe(true));
-    for(const [i,f] of all.concat(mapped).entries()){
+    const invalid=[17,0xffffffff].map(length=>({...wide[0],invalid:length}));
+    for(const [i,f] of all.concat(mapped,wide,invalid).entries()){
+      const full=i>=all.length+mapped.length;
       const mapping=i>=all.length;
-      const compile=mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
+      const compile=full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
       const s=f.source,w=mapping?sixteen.lower(s):lower(s),model=mapping?sixteen.prepare(s,w):prepare(s,w);
-      const {object}=compile(s,w,target),code=objectText(object);
-      assemble('ref',mapping?mapReference(f):reference(f));
+      const {object,argument}=compile(s,w,target),code=objectText(object);
+      if(full){
+        checkArgument(f,argument);
+        if(f.invalid)argument.writeUInt32LE(f.invalid);
+        assemble('widehost',wideProbe(argument));
+      }
+      assemble('ref',full?wideReference(f):mapping?mapReference(f):reference(f));
       const witness=masmText(read('ref.obj'));
       assert.deepEqual(code,witness,'independent ML64 bytes '+s);
       for(const offset of [5,22,code.length-1]){
@@ -144,7 +153,7 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       const name='case'+i;
       fs.writeFileSync(path.join(cwd,name+'.obj'),object);
       tool(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console','/machine:x64',
-        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj',mapping?'maphost.obj':'host.obj',lib]);
+        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj',full?'widehost.obj':mapping?'maphost.obj':'host.obj',lib]);
       const pe=read(name+'.exe'),map=read(name+'.map').toString('utf8');
       const pos=linked(pe,map,code);
       const bad=Buffer.from(pe);bad[pos]^=1;
@@ -152,11 +161,20 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       assert.throws(()=>linked(pe,map+map,code),assert.AssertionError);
       // Only the original, verified executable from this fixed fixture.
       const out=tool(path.join(cwd,name+'.exe'),[]);
-      const batch=mapping?mapInputs:inputs,compare=mapping?checkMap:checkRecord;
-      assert.equal(out.length,24*batch.length);
-      for(const [j,b] of batch.entries())
-        compare(f,out.subarray(24*j,24*j+24),Number(BigInt.asUintN(32,b)),model);
+      const batch=full?wideInputs:mapping?mapInputs:inputs,compare=mapping?checkMap:checkRecord;
+      const stride=full?88:24;
+      assert.equal(out.length,stride*batch.length);
+      for(const [j,b] of batch.entries()){
+        const record=out.subarray(stride*j,stride*(j+1));
+        if(f.invalid){
+          const refusal=Buffer.alloc(88);
+          refusal.writeUInt32LE(0xffffffff);
+          assert.deepEqual(record,refusal);
+        }else compare(f,record,Number(BigInt.asUintN(32,b)),model,full);
+      }
     }
+    console.log(wide.length,'Win64 full slots,',wide.length*wideInputs.length,'records,',
+      invalid.length*wideInputs.length,'malformed-length refusals');
     console.log(mapped.length,'Win64 verified maps,',mapped.length*mapInputs.length,'native ABI records');
     console.log(transfers.length,'Win64 verified transfers,',transfers.length*inputs.length,'native ABI records');
     console.log(cases.length,'Win64 verified projections,',cases.length*inputs.length,'native ABI records');
@@ -243,4 +261,61 @@ test('Win64 map binds statistics source, fuel, first fault and private layout',(
     s.replace('code:Int','code:Int,x:Int').replace(/Sample\((\d+)\)/g,'Sample($1,0)'),
     s.replace('.map(Values,value).at(1)','.size()')])
     assert.throws(()=>compileBoundedMap(src,sixteen.lower(src),target));
+});
+
+function checkArgument(f,argument){
+  const expected=Buffer.alloc(80);
+  expected.writeUInt32LE(f.codes.length);
+  f.codes.forEach((v,i)=>expected.writeInt32LE(v,4*i+4));
+  assert.deepEqual(argument,expected);
+  assert.equal(require('./form-wide-layout').decodeSixteen(f.source,'Samples','Samples',argument).items.length,f.codes.length);
+}
+
+test('Win64 full slots reuse one loop across all lengths and preserve bounded objects',()=>{
+  const sha=require('node:crypto').createHash('sha256');
+  for(const {source:s} of mapped)sha.update(compileBoundedMap(s,sixteen.lower(s),target).object);
+  assert.equal(sha.digest('hex'),'b2a3652409176bb3783847406b8c80df2fa69c214b187b09ac20e4d4edc0f9f0');
+  const {run}=require('../../runelle/pure');
+  assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-wide.runelle'),'utf8'),wide[0].source);
+  const lengths=new Set();
+  let common;
+  for(const f of wide){
+    const s=f.source,w=sixteen.lower(s),model=sixteen.prepare(s,w);
+    const {object,argument}=compileWideMap(s,w,target);
+    objectText(object);
+    checkArgument(f,argument);
+    if(f.at===15&&f.delta===48){
+      lengths.add(f.codes.length);
+      common??=object;
+      assert.deepEqual(object,common);
+    }
+    const outcome=model(10000);
+    if(outcome.fault)assert.throws(()=>run(s),e=>e.detail?.code===outcome.fault);
+    else assert.equal(run(s),outcome.value);
+    for(const b of wideInputs){
+      if(b>10000n)continue;
+      const budget=Number(b);
+      checkMap(f,mapRecord(f,budget,true),budget,model,true);
+    }
+  }
+  assert.equal(lengths.size,17);
+});
+
+test('Win64 full slots reject unsupported construction, layout, wire and target',()=>{
+  const s=wide[0].source,w=sixteen.lower(s),model=sixteen.prepare(s,w);
+  assert.deepEqual(model(115),{fault:'Limit',spent:115});
+  assert.deepEqual(model(116),{value:3,spent:116});
+  assert.throws(()=>compileBoundedMap(s,w,target));
+  assert.throws(()=>compileWideMap(s,w,'linux-x64'));
+  assert.throws(()=>compileWideMap(s,sixteen.lower(wide[1].source),target));
+  assert.throws(()=>wideProbe(Buffer.alloc(79)));
+  for(const src of [fixture(Array(17).fill(1),0).source,s.replace('sub(','add('),
+    s.replace('at(15)','at(add(1,1))'),s.replace('Sample,16','Sample,15'),
+    s.replace('Sample(51)','Sample(div(1,0))'),s.replace('Int,16','Int,15')])
+    assert.throws(()=>compileWideMap(src,sixteen.lower(src),target));
+  const {argument}=compileWideMap(s,w,target);
+  for(const pos of [0,68,79]){
+    const bad=Buffer.from(argument);bad[pos]^=1;
+    assert.throws(()=>require('./form-wide-layout').decodeSixteen(s,'Samples','Samples',bad));
+  }
 });

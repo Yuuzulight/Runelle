@@ -1,7 +1,7 @@
 'use strict';
 
-// Private, closed Forms1 leaf. No calls, imports, pointers or stack adjustment.
-// The only dynamic input is a budget in ECX (trusted caller, 0..10000).
+// Private Forms1 leaves. The separate Sixteen1 wide ABI is described below.
+// Forms1 takes only a budget in ECX (trusted caller, 0..10000).
 const {layout}=require('./form-layout');
 
 function compileProjection(source,wire,target) {
@@ -135,7 +135,7 @@ function coff(bytes) {
 
 // Closed Sixteen1 push chain followed by one map and a terminal size
 // or checked literal at. No alias of the input or result can escape.
-function compileBoundedMap(source,wire,target){
+function mapShape(source,wire,target,limit){
   if(target!=='windows-x64')throw Error('Unsupported target');
   const {plan}=require('./form-wide-layout').sixteenLayout(source,wire);
   const [version,defs,fns]=JSON.parse(wire),[slots,rows]=JSON.parse(plan);
@@ -163,12 +163,17 @@ function compileBoundedMap(source,wire,target){
   let receiver=map[3][0];
   while(receiver[0]==='push'){
     const [prev,record]=receiver[3];
-    check(codes.length<3&&receiver[1]===src&&record[0]==='construct'&&
+    check(codes.length<limit&&receiver[1]===src&&record[0]==='construct'&&
       record[1]===item&&record[3].length===1&&record[3][0][0]==='const');
     codes.unshift(record[3][0][2]);
     receiver=prev;
   }
   check(receiver[0]==='empty'&&receiver[1]===src);
+  return {out,codes,rhs,at,dst,src,types};
+}
+
+function compileBoundedMap(source,wire,target){
+  const {out,codes,rhs,at,dst,types}=mapShape(source,wire,target,3);
   // Literal receiver construction is total. At most 1+2+3 push slots
   // and three map copies, well below 4096. Never truncate a wider input.
   const bytes=[],emit=h=>bytes.push(...Buffer.from(h,'hex'));
@@ -202,4 +207,54 @@ function compileBoundedMap(source,wire,target){
   emit('89442418c744241c');imm(visits);emit('488b442418c3');
   return {type:out,object:coff(bytes)};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap};
+
+// Private Win64 call boundary. Caller supplies an aligned by-value copy
+// (RDX) and a distinct aligned destination (R8). No retained references.
+// Source construction is total for n<=16 with at most 136+16 copies.
+// Bind its data separately so lengths and codes never specialize the loop.
+function compileWideMap(source,wire,target){
+  const {out,codes,rhs,at,src}=mapShape(source,wire,target,16);
+  const argument=Buffer.alloc(80);
+  argument.writeUInt32LE(codes.length);
+  codes.forEach((v,i)=>argument.writeInt32LE(v,4+4*i));
+  require('./form-wide-layout').decodeSixteen(source,src,src,argument);
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const imm=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  const mark=name=>labels.set(name,bytes.length);
+  function jump(op,name){emit(op);branches.push([bytes.length,name]);bytes.push(0);}
+  function guard(){emit('3b4c2408');jump('72','limit');}
+  function fault(tag){emit('b8');imm(tag<<16);emit('0344240848c1e020c3');}
+  // Zero all 20 output words, including padding. R9D ends at zero.
+  emit('33c041b914000000');
+  mark('clear');emit('41ffc943890488');jump('75','clear');
+  emit('833a10');jump('76','valid');
+  emit('b8ffffffffc3'); // reserved ABI refusal, never a source fault
+  mark('valid');
+  emit('6b020383c00389442408');guard(); // 3 + 3*length
+  mark('next');emit('443b0a');jump('73','done');
+  emit('8344240804');guard();
+  emit('428b448a04'); // input[index]
+  if(rhs[0]==='const'){emit('41ba');imm(rhs[2]);emit('412bc2');}
+  else emit('412bc1');
+  jump('70','overflow');
+  emit('438944880441ffc1458908'); // store, then publish new count
+  jump('eb','next');
+  mark('done');
+  if(at){
+    emit('ff442408');guard();
+    emit('41ba');imm(at[2]);emit('453b10');jump('73','bounds');
+    emit('438b449004');
+  }else emit('418b00');
+  emit('894424108b44240889442414488b442410c3'); // pack result and cost
+  mark('limit');emit('b80000030003c148c1e020c3');
+  mark('overflow');fault(1);
+  if(at){mark('bounds');fault(4);}
+  for(const [p,label] of branches){
+    const d=labels.get(label)-p-1;
+    if(!Number.isInteger(d)||d< -128||d>127)throw Error('Wide map branch');
+    bytes[p]=d&255;
+  }
+  return {type:out,object:coff(bytes),argument};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap};

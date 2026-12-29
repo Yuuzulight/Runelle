@@ -31,8 +31,8 @@ function mapReference({codes,at,delta}){
 
 // Interpret visits one at a time. Check the observed partial destination
 // independently from the packed result and from the source evaluator.
-function mapRecord({codes,at,delta},budget){
-  const record=Buffer.alloc(24);
+function mapRecord({codes,at,delta},budget,wide=false){
+  const record=Buffer.alloc(wide?88:24);
   let spent=0;
   function tick(){if(spent===budget)throw 3;spent++;}
   try{
@@ -62,12 +62,12 @@ function mapRecord({codes,at,delta},budget){
   return record;
 }
 
-function checkMap(f,record,budget,model){
-  assert.deepEqual(record,mapRecord(f,budget));
+function checkMap(f,record,budget,model,wide=false){
+  assert.deepEqual(record,mapRecord(f,budget,wide));
   const slot=Buffer.alloc(80);
-  record.copy(slot,0,8,24);
+  record.copy(slot,0,8,wide?88:24);
   const count=record.readUInt32LE(8);
-  assert(count<=f.codes.length&&count<=3);
+  assert(count<=f.codes.length&&count<=(wide?16:3));
   assert.equal(decodeSixteen(f.source,'Values','Values',slot).items.length,count);
   const spent=record.readUInt16LE(4),tag=record.readUInt16LE(6);
   const got=tag?{fault:({1:'Overflow',3:'Limit',4:'Bounds'})[tag],spent}:
