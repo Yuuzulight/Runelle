@@ -1,0 +1,31 @@
+name: Experimental Windows x64 statistics CLI
+on:
+  push:
+    branches: [codex/win64-statistics-cli]
+    paths:
+      - 'cli.js'
+      - 'compiler/experimental/statistics-cli*.js'
+      - 'compiler/experimental/form-win64-host.js'
+      - '.github/workflows/windows-statistics-cli.yml'
+permissions:
+  contents: read
+jobs:
+  native-cli:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check original source and unmodified object emitter
+        shell: pwsh
+        run: |
+          git log -1 --format="%H %T"
+          node -e "if(process.platform !== 'win32' || process.arch !== 'x64') process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { throw 'Expected Windows x64' }
+          node cli.js check-modules examples/statistics/digits.runelle stdlib/ascii.runelle stdlib/bounds.runelle
+      - name: Check exact objects, native ABI, CLI parity and refusals
+        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/statistics-cli.test.js compiler/experimental/form-text.test.js compiler/windows-toolchain.test.js cli-diagnostics-stdlib.test.js
