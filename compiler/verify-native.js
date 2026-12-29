@@ -63,3 +63,26 @@ for (const [file,status,output] of [
   assert.equal(p.stderr.trim(),status ? output : '');
 }
 console.log('Native CLI passed');
+
+// Normal users should not need the CI-provided toolchain overrides. Exercise
+// the native CLI from a separate working directory with an ordinary file path.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Runelle user workspace '));
+try {
+  const file = path.join(dir, 'sum example.runelle');
+  fs.copyFileSync(path.resolve(__dirname, '../sum.runelle'), file);
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (['RUNELLE_LINK', 'RUNELLE_KERNEL32'].includes(key.toUpperCase())) delete env[key];
+  }
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../cli.js'), 'native', file], {
+    cwd: dir, env, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '10');
+  assert.equal(result.stderr.trim(), '');
+  console.log('Native CLI automatic toolchain discovery passed: sum example.runelle -> 10');
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
