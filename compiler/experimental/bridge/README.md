@@ -2000,11 +2000,78 @@ Each fresh build checks 96 native traces including replay, 76 empty
 refusals and 56 malformed lowerings. The 54 hosted controls check
 packing, final slots and depth or abort. Deleting or swapping events
 gives 95 rejected traces kept as data. SIG1 remains independently
-pinned. The next dependency is the argument loop at lines 314–318.
+pinned. The bootstrap witness below covers the argument loop at lines 314–318.
 It checks for a premature closing parenthesis, evaluates expr() and
 uses the restored stack at 97+sp() to compare the next six-bit tag
 with cell 60. This probe stops before that loop and never calls a
 resolved descriptor. It does not establish self-compilation.
+
+### Native recursive argument traversal in the bootstrap
+
+The TRAVERSAL test uses the full pinned Linux x64 bootstrap compiler
+and its existing private runtime. It leaves SIG2, the direct service
+specializations and the restricted scalar compiler unchanged. Both
+fresh stage-two and stage-three binaries compile the same 11 fixed
+programs with two one-field forms, five earlier arts and a closed root.
+A separate observation build inserts a buffered snapshot immediately
+after line 318 and a flush after line 526. All the original statements
+run, including scan(), recursive expr(), the type test and emit().
+The fixture images are compared as data and never run.
+
+At entry the three live cells at 97+sp(), 98+sp() and 99+sp() hold
+the formal fields, descriptor and remaining count. With count zero the
+loop consumes no argument. Otherwise a closing parenthesis fails before
+recursion. The child consumes its expression and leaves its result tag
+in 60. A nested lookup can overwrite 65, 13 and 83. The parent instead
+reads its stack copy after sp() has been restored. It shifts by six
+times (remaining minus one), in 0..18. Cell 64 holds the entire shifted
+prefix. Only its low six bits are compared with 60. Formal zero means
+Int. The two declared tags are 1 and 2. Comparison result 63 fails.
+Only a match emits the argument push and decrements remaining. Another
+argument requires a comma. Count zero requires the closing parenthesis
+before cleanup, guarded call emission and result-tag restoration.
+
+Each fixture is at most 1024 bytes. Each recursive descent consumes
+a token before its child and each successful iteration decreases a
+count initially at most four. No fixture contains a recursive art,
+loop or recursive body. A pending ordinary call occupies three compiler
+cells, a one-field constructor one and a literal none. Depths 41 and
+42 use 123 and 126 cells. At 43 the name and descriptor fit but the
+remaining count would need cell 129 of the 128-slot stack. The other
+fixtures have at most 17 pending four-argument calls plus a constructor.
+Recursive edges in this corpus suspend a standalone expr() statement,
+with one native return address and no operand temporarily pushed by
+the parent. There are fewer than 50 such edges. All other active arts
+are distinct in the 55-art compiler, well inside its 512-call budget.
+Even charging one eight-byte temporary per byte of the 30639-byte
+compiler for those distinct frames bounds the private operand stack
+below 246 KiB. Runtime bridges realign the system stack separately.
+
+The independent parser derives expected argument order, signature
+prefix, descriptor, remaining count, tag, depth and pre-push PC.
+GNU assembly resolves all fixture call targets and cleanup sizes.
+All original compiled images fit below 4096 bytes at cell base 4096.
+Trace scratch uses fresh zeroed cells 60000–60449. A count below 64
+permits seven stores at 60001+7*count through 60007+7*count. The last
+cell is flush scratch. A 60-event and a 64-event image fit. A 68-event
+program succeeds on both unchanged stages and fails closed on the
+observer before event 65. Each build replays a successful fixture
+after rejection to check isolation.
+
+All 17 malformed, arity, type, numeric and stack failures require
+status 2 and zero output on all three native binaries. A separate
+hosted diagnostic encodes the first failing token, depth and completed
+comparisons in the abort status. Native failures expose only status
+and empty output. The independent assembler checks both full compiler
+blobs, permitting self references only for the pinned expr and body
+definitions. The linked gate checks the toolchain-specific executable
+hashes, section bytes, permissions, service ABI and branch targets
+before these tests. A changed toolchain needs separate qualification.
+
+The next direct-service dependency is a checked recursive scanner and
+stack frame transition across line 316, including restoration before
+the live formal read. The full-bootstrap witness still depends on the
+private runtime. It does not establish direct scalar self-compilation.
 
 ### Native bootstrap depth boundary
 
@@ -2137,7 +2204,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-eight raw and linked programs and
+oracles. The two runs must agree on all forty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

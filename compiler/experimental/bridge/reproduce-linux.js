@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','traversal'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -97,6 +97,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const pushes = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'pushes');
   const wide = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'wide');
   assert.deepEqual(wide.pass,math.pass);
+  const traversal = require('./argument-check').prepare(inputs['compiler.runelle'],compilerBytes);
   const depthReplay = require('./depth-check').prepare(compilerBytes);
   const stack = stackCheck.prepare(inputs['compiler.runelle'],compilerBytes);
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
@@ -117,6 +118,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.mkdirSync(join(cwd,'input'));
       for (const [name,bytes] of Object.entries(inputs))
         fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'traversal.runelle'),traversal.probe,{flag:'wx'});
       fs.writeFileSync(join(cwd,'lower.runelle'),lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'spaces.runelle'),skip,{flag:'wx'});
       fs.writeFileSync(join(cwd,'tokens.runelle'),tokens,{flag:'wx'});
@@ -175,6 +177,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const read = name => fs.readFileSync(join(cwd,'out',name));
       assert.deepEqual(read('inputs.sha256'),Buffer.from(manifest));
       const outDir = join(cwd,'out');
+      traversal.replay(outDir);
       stackCheck.linked(outDir,special.pass,'lower');
       const bindDir = join(outDir,'bind');
       const valueDir = join(outDir,'value');

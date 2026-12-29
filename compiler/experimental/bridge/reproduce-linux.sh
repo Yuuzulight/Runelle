@@ -488,3 +488,11 @@ cmp pushes/special.stage2 pushes/special.stage3
 cmp pushes/body.stage2 pushes/body.stage3
 cp pushes/special.stage3 pushes/special.bin
 package pushes/special a21134b95b34e1632e6206be7e47de099053132bfd490727e312e7190a752a25
+
+check a362d78e05c323b290ebf236315d58986dc1e275d990cd9732b578f66d469c5d ../traversal.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../traversal.runelle > "traversal.$stage"
+done
+cmp traversal.stage2 traversal.stage3
+cp traversal.stage3 traversal.bin
+package traversal 7cd28e486c57d3cf00a0afb5b225fbdb36269444e438cd425eae45eb4e374e4a
