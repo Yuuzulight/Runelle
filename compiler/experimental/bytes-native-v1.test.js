@@ -159,6 +159,25 @@ const expressions = [
     b=>b.length ? [5,1] : [4,0]]),
 ].map(([body,fault])=>({source:prefix+body,fault}));
 
+const divisions = [
+  ...[[7,3],[-7,3],[7,-3],[-7,-3],[-1,2],[0,-1],[-2147483648,1],
+    [-2147483648,-1],[-2147483648,0],[-2147483648,-2147483648],
+    [2147483647,-2147483648],[2147483647,-1]]
+    .map(([a,b])=>['return div('+a+','+b+')',()=>[3,0]]),
+  ['fn dead()->Int{return div(1,2)} return 1'],
+  ['return if true {1} else {div(1,0)}'],
+  ['return div(length(input()),2)'],
+  ['fn q(a:Int,b:Int)->Int{return div(a,b)} return q(-2147483648,sub(length(input()),1))',
+    ()=>[9,0]],
+  ['return div(byte(input(),0),0)',b=>b.length ? [5,1] : [4,0]],
+  ['return div(add(2147483647,1),div(1,0))',()=>[4,0]],
+  ['return div(div(1,0),byte(input(),0))',()=>[4,0]],
+  ['return div(-2147483648,byte(input(),256))',()=>[5,0]],
+  ['return if eq(length(input()),0) {0} else {div(-7,byte(input(),0))}',()=>[10,1]],
+  ['return byte(input(),div(length(input()),2))',()=>[6,0]],
+  ['return add(div(17,-3),div(-19,4))'],
+].map(([body,fault])=>({source:prefix+body,fault}));
+
 function expressionInputs() {
   return [undefined,Buffer.alloc(0),Buffer.from([0]),Buffer.from([1]),
     Buffer.from([1,127]),Buffer.from([1,128]),Buffer.from([2,0,255]),
@@ -170,8 +189,8 @@ test('expression subset rejects invalid IR, unsupported dead code and excess exp
   const {expressionText} = require('./pcm16-native-v1');
   assert.throws(()=>expressionText('[]'),e=>e.detail?.code==='InvalidBytesIR');
   assert.throws(()=>compileExpression('program return 1'),e=>e.detail?.code==='UnsupportedBytes');
-  for (const body of ['fn dead()->Int{return div(1,2)} return 1',
-    'return if true {1} else {div(1,0)}','return not(false)',
+  for (const body of ['fn dead()->Bool{return not(true)} return 1',
+    'return if true {true} else {not(false)}','return not(false)',
     pair+'return repeat(2,0,first)'])
     assert.throws(()=>compileExpression(prefix+body),/Unsupported Bytes operation/);
   const doubling = Array.from({length:13},(_,i)=>'fn f'+i+'()->Int{return '+
@@ -192,10 +211,11 @@ for (const [name,ids] of [
   ['closed native Bytes fixtures',[...programs.keys()]],
   ['native #83 PCM16',['pcm16']],
   ['native expression subset',expressions],
+  ['native expression division',divisions],
 ])
 test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
   const pcm = ids[0]==='pcm16';
-  const general = ids===expressions;
+  const general = ids===expressions || ids===divisions;
   assert.equal(process.argv.length,2);
   const cwd = fs.mkdtempSync('/tmp/runelle-extract-');
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));

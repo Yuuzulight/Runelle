@@ -6,7 +6,7 @@ GCC 14.2 and binutils 2.44).
     node --test compiler/experimental/bytes-native-v1.test.js
 
 The closed execution set contains 14 extraction programs, the pinned #83
-PCM16 consumer and nine programs for the reusable expression subset below.
+PCM16 consumer and 32 programs for the reusable expression subset below.
 The original fixture compiler accepts only internal fixture names. It lowers the corresponding source, validates the complete
 canonical Bytes IR and separately compares it with a hand-built expected
 tree for that name. Specializations such as the true conditional, division
@@ -100,10 +100,9 @@ lowers through the Bytes V1 frontend. It never links or runs anything.
 The shared emitter in pcm16-native-v1.js independently verifies the wire
 and checks every function and branch against the subset before emission.
 It accepts Int and Bool literals and parameters, calls, if, lt, eq, add,
-sub, mul, length and byte with their required input child. The emitted
+sub, mul, div, length and byte with their required input child. The emitted
 code depends on the typed tree without fixture identity or hash checks.
 Only the separate pinned PCM path may specialize div and repeat. General
-division would need signed truncation, zero and INT_MIN/-1 checks. General
 repeat needs count validation after the seed. Boolean not is also excluded.
 
 Calls inline with left-to-right argument evaluation. Emission stops at
@@ -112,10 +111,28 @@ fuel, though the size cap and absence of loops keep this subset below
 10000 visits. Successful results sign-extend EAX before the common return.
 Fault words bypass sign extension. The frame host and ABI remain unchanged.
 
-The harness runs only the nine internal programs. A separate GNU as printer
+The expression harness runs only the 32 internal programs. A separate GNU as printer
 traverses the checked source AST for these tests, independently of the IR
 and byte encoder. Every program passes the same complete ELF and linked
 symbol checks as the pinned fixtures. Inputs exercise nested calls, changed
 constants, signed outputs, lazy branches, data-dependent indexes, checked
 arithmetic and competing Bounds and Overflow faults in both argument orders.
 The in-memory compiler has wider coverage than this finite execution set.
+
+### Checked signed division
+
+    node --test --test-name-pattern=division compiler/experimental/bytes-native-v1.test.js
+
+Both operands evaluate left to right before the divisor check. Zero raises
+Division. INT_MIN divided by -1 raises Overflow. These branches precede
+CDQ and IDIV, which truncate the signed quotient toward zero. R9D saves
+the fuel counter across the EDX clobber. R8D and RDI retain the read count
+and snapshot address. Fault branches retain the exact visited prefix.
+
+The 23 division programs include signed extrema, all sign combinations,
+dead code, nested operations, competing faults, a runtime divisor, and a
+length-derived byte index. Previously rejected division in unused functions
+and lazy arms now compiles. Unsupported Boolean not still exercises both
+rejection paths. The pinned PCM consumer keeps its original independent
+assembly and specialization. General repeat is the remaining operation
+needed by that source. No general PCM execution is claimed here.

@@ -6,7 +6,7 @@ const {parseScalarBytesV1} = require('../../runelle/pure');
 function reference(source) {
   const {root} = parseScalarBytesV1(source);
   const lines = ['.intel_syntax noprefix','.text','xor edx,edx','xor r8d,r8d'];
-  let next=0;
+  let next=0, divides=false;
   const spill = offset=>'DWORD PTR [rsp-'+offset+']';
   function walk(node,env,offset) {
     const {kind,args} = node;
@@ -44,6 +44,13 @@ function reference(source) {
     lines.push('mov ecx,'+spill(offset));
     if (kind==='eq'||kind==='lt')
       return lines.push('cmp ecx,eax',kind==='lt'?'setl al':'sete al','movzx eax,al');
+    if (kind==='div') {
+      divides=true;
+      const ok='divide'+next++;
+      return lines.push('xchg eax,ecx','test ecx,ecx','{disp32} je division',
+        'cmp eax,-2147483648','{disp32} jne '+ok,'cmp ecx,-1','{disp32} je overflow',
+        ok+': mov r9d,edx','cdq','idiv ecx','mov edx,r9d');
+    }
     const op = {add:'add',sub:'sub',mul:'imul'}[kind];
     if (!op) throw Error('Unexpected reference operation');
     lines.push(op+' ecx,eax','{disp32} jo overflow','mov eax,ecx');
@@ -53,6 +60,7 @@ function reference(source) {
     'bounds: mov eax,2147483651','{disp32} jmp done',
     'overflow: mov eax,2147483648','{disp32} jmp done',
     'limit: mov eax,2147483650','{disp32} jmp done');
+  if (divides) lines.push('division: mov eax,2147483649','{disp32} jmp done');
   return lines.join('\n')+'\n';
 }
 module.exports = {reference};
