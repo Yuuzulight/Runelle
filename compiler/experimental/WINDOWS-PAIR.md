@@ -143,3 +143,83 @@ never packaged or executed. MSVC and Windows SDK absolute tool paths
 come from the existing CI discovery step. No performance timing is
 collected, no generic Windows pair support is claimed, and no production
 compiler/CLI behavior changes.
+
+### Monotone signed threshold experiment on #134
+
+For a terminal compound repeat, each complete step still costs seven nodes
+and whole-call overhead is six. The only potentially failing part of a step
+is its selected checked integer operation. With an unsigned count at most
+1,427, all steps fit. An invalid count or a larger count enters the original
+checked loop with the original arguments. An earlier overflow can still win
+over exhaustion.
+
+For a strict comparison between the accumulator and a fixed signed cut,
+the upper side must add a nonnegative constant or the zero-based index.
+The lower side must add a nonpositive constant. Equality belongs to the
+side determined by the original operand order. Successful updates stay
+on the selected side by induction. The mathematical delta is then either
+n times a constant or n times (n - 1) divided by two. Constant magnitudes
+above 1,504,893 are excluded because the product must fit at every legal
+fast count. The largest index product before division is 2,034,902.
+
+A zero count gives zero delta. For other counts every partial sum is between
+the seed and the mathematical endpoint. A fitting endpoint proves every
+step fits. On signed overflow the original loop replays from the untouched
+seed and count, preserving the first fault. All unproved shapes retain
+the previous code. This private leaf exposes only the final result or fault.
+
+The tests pin #134 output for all 36 previous fixtures and 11 new cases.
+Four shapes receive a prefix after the argument loads. Removing just that
+prefix must recover the exact prior text. The other 43 require exact COFF
+and text equality. The original #134 benchmark fixture stays unchanged.
+Additional native probes cover the last successful step and overflow on
+either side of exhaustion. Run from the repository root with
+`node --test compiler/experimental/windows-pair.test.js`. Native execution
+requires Windows x64, ML64, RUNELLE_LINK and RUNELLE_KERNEL32.
+
+#### Measured scope
+
+[Windows job 162516260852](https://github.com/Yuuzulight/Runelle/actions/runs/52528698586/job/162516260852)
+ran campaign `12a60549ede5d158b27decb788dd6561a1efaa31` using
+candidate `f9e47a12820f993bc3597bf8e2beb5fcf51843f7`, #134
+`9b1319e44c0f7390734372828ec5422526706dc9` and the #187 harness
+`ac23802e22e8cd46da3e8276a7c2824d68688b94` with the checked-in
+pin and metadata patch. The [raw results](https://github.com/Yuuzulight/Runelle/actions/runs/52528698586/artifacts/18148350880)
+are also in the job log. The earlier #187 run used a different CPU.
+
+The #134 linked loop loaded the threshold, moved the accumulator,
+compared and selected an addend on every iteration. The previous Rust
+control used a sign test and direct decrement or checked add. This
+experiment removes the repeated decision and linear replay for all
+256 successful benchmark inputs. The retained slow path increases
+the measured leaf from 80 to 130 bytes (26 to 42 instructions).
+
+Windows x64, hosted Xeon Platinum 8573C, QPC nanoseconds per call.
+Seven interleaved rounds include call, result validation and checksum.
+Every arm used 256 passes over identical data in each round.
+
+| Round | #134 | Range | Checked C loop | Checked Rust loop |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 702.589 | 1.682 | 573.567 | 491.602 |
+| 2 | 675.008 | 2.191 | 576.503 | 494.722 |
+| 3 | 689.482 | 1.671 | 581.084 | 494.209 |
+| 4 | 677.448 | 1.683 | 572.893 | 493.138 |
+| 5 | 689.626 | 2.142 | 573.039 | 580.919 |
+| 6 | 690.117 | 1.671 | 577.257 | 493.224 |
+| 7 | 674.750 | 1.680 | 566.623 | 496.223 |
+| Median | 689.482 | 1.682 | 573.567 | 494.209 |
+
+The median paired #134/range ratio was 402.5. All 28 batches produced
+checksum 10813636864. The benchmark retained 496 ABI calls, 1,148
+preflight comparisons and 1,835,008 timed checks. Separate native
+tests verified 47 objects, 1,782 inputs and 7,128 calls with MASM,
+COFF, linked PE and ABI checks. Overflow and exhaustion are tested
+outside the timed samples. No timing claim applies to those paths.
+
+This compares different algorithms. A separate Linux x64 check with
+the same leaf bytes under the Microsoft calling convention gave medians
+of 738.68 ns for #134 and 1.86 ns for range. A GCC 14.2 C version using
+the same closed form and checked replay took 1.73 ns under the host ABI.
+The two constant-time cases used 16,384 passes per batch and #134 used
+256. This check supports the effect of eliminating the loop. It cannot
+establish a general advantage over equivalent C or Rust code.

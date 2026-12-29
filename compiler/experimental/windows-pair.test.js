@@ -12,6 +12,8 @@ const {cases:closedCases}=require('../scalar-cases');
 const {compilePair}=require('./windows-pair');
 const {validateObject,referenceText,decode,verifyLinked}=require('./windows-pair-validate');
 const {fixtures,baseFixtures,extraFixtures,compoundFixtures,adjustmentFixtures,adjustmentEligible,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
+const {rangeFixtures,reduced}=require('./windows-pair-fixtures');
+const previous134=require('./windows-pair-range-previous.json');
 const historic=require('./windows-pair-closed.json');
 const previous=require('./windows-pair-previous.json');
 const previous131=require('./windows-pair-compound-previous.json');
@@ -42,7 +44,22 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
       assert.equal(hash(result.object),prior.coff,'previous native COFF '+f.name);
       assert.equal(hash(bytes),prior.text,'previous native instruction bytes '+f.name);unchanged++;
     }
-    if(!adjustmentFixtures.includes(f)){
+    const [,coff134,text134,size]=previous134.rows.find(([name])=>name===f.name);
+    if(reduced.has(f.name)){
+      assert.ok(bytes.length>size);
+      // Strip only the prefix inserted after the two register loads.
+      const replay=Buffer.concat([bytes.subarray(0,6),bytes.subarray(6+bytes.length-size)]);
+      assert.equal(hash(replay),text134,'exact #134 replay '+f.name);
+      assert.equal(ops[2],'cmp r8d,1427');
+      const slow=ops.indexOf('cmp r8d,10000');
+      assert.equal(ops[3],'ja '+slow);
+      assert.equal(ops[slow-3],'jo '+slow);
+      assert.deepEqual(ops.slice(slow-2,slow),['cdqe','ret']);
+    }else{
+      assert.equal(hash(result.object),coff134,'exact #134 fallback '+f.name);
+      assert.equal(hash(bytes),text134);
+    }
+    if(!adjustmentFixtures.includes(f)&&!rangeFixtures.includes(f)){
       const prior=previous132.rows.find(r=>r.name===f.name);assert.ok(prior);
       if(adjustmentEligible(f)){
         assert.notEqual(hash(result.object),prior.coff,'#132 selected adjustment COFF must change '+f.name);
@@ -98,9 +115,9 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
       }
       const valid=singleAddend(step[3][1])&&singleAddend(step[3][2]);
       assert.equal(valid,adjustmentEligible(f),'independent affine selected-adjustment proof '+f.name);
-      assert.equal(ops.filter(x=>x.startsWith('jo ')).length,valid?1:2,'exact selected operation guard count');
+      assert.equal(ops.filter(x=>x.startsWith('jo ')).length,(valid?1:2)+Number(reduced.has(f.name)),'exact selected operation guard count');
       assert.equal(ops.includes('add r9d,ecx'),valid,'single checked accumulator ADD or original separate arms');
-      if(valid)selected++;
+      if(valid&&!rangeFixtures.includes(f))selected++;
       assert.ok(ops.includes('cmp r10d,1427'),'exact step fuel boundary');
     }
     if(f.kind==='conditional'){
@@ -110,6 +127,9 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
     }
     for(const t of f.pairs){assert.equal(interpreted(f,...t),expected(f,t),f.name+' '+t);pairs++;}
   }
+  assert.equal(previous134.head,'9b1319e44c0f7390734372828ec5422526706dc9');
+  assert.equal(previous134.rows.length,fixtures.length);
+  assert.equal(reduced.size,4);
   assert.equal(unchanged,previous.rows.length);
   assert.equal(unchanged131,previous131.rows.length);
   assert.equal(unchanged132+changed132,previous132.rows.length);
@@ -218,10 +238,30 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
   console.log('Windows pair prior #128 parity:',unchanged+'/'+previous.rows.length,'COFF and text hashes');
   console.log('Windows pair prior #131 parity:',unchanged131+'/'+previous131.rows.length,'COFF and text hashes');
   console.log('Windows pair prior #132 parity:',unchanged132+'/'+previous132.rows.length,'unchanged COFF/text hashes, '+changed132+' eligible previous objects changed');
-  console.log('Windows compound repeat: both path costs=7, exact 1427-step boundary; '+selected+' independently proven single checked adjustment shapes, remaining compound shapes exact fallback');
+  console.log('Windows original compound corpus: both path costs=7, exact 1427-step boundary; '+selected+' independently proven single checked adjustment shapes, remaining compound shapes exact fallback');
   console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, '+(rejected.length+2)+' gate and 15 inert decoder controls');
 });
 
+// Include last-success, last-overflow and one-step-too-late overflow
+// in native probes without changing the pinned benchmark edge inputs.
+const edgePairs=[];
+for(const n of [0,1,2,1426,1427,1428,10000,10001,-1]){
+  const k=Math.min(1427,Math.max(n,0)),sum=k*(k-1)/2;
+  for(const seed of [-1,0,1,2147483647-sum,2147483648-sum,-2147483648+k,-2147483649+k])
+    if(seed<=2147483647&&seed>=-2147483648)edgePairs.push([n,seed]);
+}
+const inputsFor=f=>f.name==='repeat-mixed-threshold'?f.pairs.concat(edgePairs):f.pairs;
+test('Monotone range, checked replay and seven-node exhaustion',()=>{
+  const f=fixtures.find(v=>v.name==='repeat-mixed-threshold');
+  for(const p of edgePairs)assert.equal(interpreted(f,...p),expected(f,p));
+  const sum=1427*1426/2,top=2147483647-sum,bottom=-2147483648+1427;
+  for(const [x,delta,end] of [[top,1,2147483647n],[bottom,-1,-2147483648n]]){
+    assert.equal(interpreted(f,1427,x),end);
+    assert.equal(interpreted(f,1428,x),2147483650n);
+    for(const n of [1427,1428,10000])assert.equal(interpreted(f,n,x+delta),2147483648n);
+    assert.equal(interpreted(f,10001,x+delta),2147483650n);
+  }
+});
 // Register native-only test on the platform it actually qualifies; the
 // static compiler/decoder/interpreter tests above run on every platform.
 if(process.platform==='win32'&&process.arch==='x64')test('Windows private pair: ML64 reference, linked-byte validation and native ABI caller',()=>{
@@ -242,7 +282,7 @@ if(process.platform==='win32'&&process.arch==='x64')test('Windows private pair: 
     for(const f of fixtures){
       const o=compilePair(f.source,mode).object,code=validateObject(o);
       write('pair.obj',o);write('reference.asm',reference(f));
-      const host=caller(f.pairs);write('host.asm',host.source);
+      const host=caller(inputsFor(f));write('host.asm',host.source);
       tool(ml,['/nologo','/c','/Foreference.obj','reference.asm']);
       tool(ml,['/nologo','/c','/Fohost.obj','host.asm']);
       const ref=referenceText(read('reference.obj'));
@@ -260,7 +300,7 @@ if(process.platform==='win32'&&process.arch==='x64')test('Windows private pair: 
       for(const [i,[a,b]]of host.inputs.entries()){
         assert.equal(bytes.readBigInt64LE(i*8),expected(f,[a,b]),f.name+' native pair '+a+','+b);
       }
-      logical+=f.pairs.length;probes+=host.inputs.length*2;
+      logical+=inputsFor(f).length;probes+=host.inputs.length*2;
       console.log('Windows pair native case:',f.name,'COFF SHA256',hash(o),'code SHA256',hash(code),'reference SHA256',hash(ref),'PE SHA256',hash(pe),'probes='+host.inputs.length*2);
       for(const n of ['pair.obj','reference.asm','host.asm','reference.obj','host.obj','main.map','main.exe'])fs.rmSync(path.join(dir,n),{force:true});
     }

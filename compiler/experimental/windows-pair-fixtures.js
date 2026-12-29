@@ -109,7 +109,26 @@ const adjustmentFixtures=[
 // Extra selected overflow/Limit witnesses; prior fixture corpora remain
 // byte-for-byte unchanged and continue their existing coverage.
 for(const f of adjustmentFixtures)f.pairs=[...f.pairs,[1,-1],[2,-1],[1,0],[2,0]];
-const fixtures=[...baseFixtures,...extraFixtures,...compoundFixtures,...adjustmentFixtures];
+// Author reference eligibility explicitly, independently of the IR matcher.
+const rangeFixtures=[
+ compound('range-swapped',1,0,'lt','x',17,arm('sub','x',3),arm('add','i','x')),
+ compound('range-constants',0,1,'lt',-23,'x',arm('add',1504893,'x'),arm('add','x',-1504893)),
+ compound('range-zero',0,1,'lt',0,'x',arm('add','x',0),arm('sub','x',0)),
+ compound('cross-low',0,1,'lt',-1,'x',arm('add','x','i'),arm('add','x',1)),
+ compound('cross-high',0,1,'lt',-1,'x',arm('sub','x',1),arm('sub','x',2)),
+ compound('unsafe-product',0,1,'lt',0,'x',arm('add','x',1504894),arm('sub','x',1)),
+ compound('unsafe-negative',0,1,'lt',0,'x',arm('add','x','i'),arm('sub','x',1504894)),
+ compound('unsafe-double',0,1,'lt',0,'x',arm('add','x','x'),arm('sub','x',1)),
+ compound('unsafe-equal',0,1,'eq',0,'x',arm('add','x','i'),arm('sub','x',1)),
+ compound('unsafe-min',0,1,'lt',0,'x',arm('add','x','i'),arm('sub','x',-2147483648)),
+ compound('unsafe-index',0,1,'lt',-1,'x',arm('sub','x','i'),arm('sub','x',1))
+];
+const reduced=new Set(['repeat-mixed-threshold','range-swapped','range-constants','range-zero']);
+for(const f of rangeFixtures){
+  const more=[16,17,18,-24,-23,-22,0,-1,1].flatMap(x=>[0,1,2,1427,1428].map(n=>[n,x]));
+  f.pairs=f.pairs.concat(f.count===0?more:swap(more));
+}
+const fixtures=[...baseFixtures,...extraFixtures,...compoundFixtures,...adjustmentFixtures,...rangeFixtures];
 function expected(f,values){
   const v=values.map(BigInt),checked=x=>x<MIN||x>MAX?O:x;
   const atom=n=>n==='a'?v[0]:n==='b'?v[1]:BigInt(n);
@@ -203,6 +222,14 @@ function reference(f){
     body=['mov r8d,'+reg(f.count),'mov r9d,'+reg(f.seed),'cmp r8d,10000','ja short limit',
       'xor r10d,r10d','loop_again:','cmp r10d,r8d','je short done','cmp r10d,1427','je short limit',
       loadStep(f.test[0],false),loadStep(f.test[1],true),'cmp eax,ecx',(f.cmp==='lt'?'jge':'jne')+' short other_step'];
+    if(reduced.has(f.name)){
+      const total=d=>d==='i'?['lea eax,[r8-1]','imul eax,r8d','shr eax,1']:
+        ['mov eax,'+d,'imul eax,r8d'];
+      body.splice(2,0,'cmp r8d,1427','ja short replay_step',
+        loadStep(f.test[0],false),loadStep(f.test[1],true),'cmp eax,ecx','jge short alternate_delta',
+        ...total(addend(f.yes)),'jmp short apply_delta','alternate_delta:',...total(addend(f.no)),
+        'apply_delta:','add eax,r9d','jo short replay_step','cdqe','ret','replay_step:');
+    }
     if(adjustmentEligible(f)){
       body.push(loadStep(addend(f.yes),true),'jmp short commit_step','other_step:',
         loadStep(addend(f.no),true),'commit_step:','add r9d,ecx','jo short overflow');
@@ -276,4 +303,4 @@ function caller(pairs){
     'failed:','mov ecx,111','call ExitProcess','int 3','start ENDP','END');
   return {source:lines.join('\n')+'\n',inputs};
 }
-module.exports={fixtures,baseFixtures,extraFixtures,compoundFixtures,adjustmentFixtures,adjustmentEligible,expected,interpreted,reference,caller};
+module.exports={fixtures,rangeFixtures,reduced,baseFixtures,extraFixtures,compoundFixtures,adjustmentFixtures,adjustmentEligible,expected,interpreted,reference,caller};
