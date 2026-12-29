@@ -9,20 +9,22 @@ function decode(blob, guarded) {
   return templatesFor(blob, guarded, null);
 }
 
-// Only the pinned three-position driver can enter this budgeted decoder.
+// Only the pinned sequence and literal drivers can enter this budgeted decoder.
 // Its extra instrumentation is private to the hosted oracle.
 function decodeSequence(blob) {
-  assert.equal(blob.length,3262);
+  const literal=blob.length===3967;
+  assert(literal || blob.length===3262);
   const normalized=Buffer.from(blob);
   const budget=normalized.readUInt32LE(2);
   assert([0,1,2,3,4,9,10,11,12,255,256].includes(budget));
   normalized.writeUInt32LE(0,2);
   assert.equal(require('node:crypto').createHash('sha256').update(normalized).digest('hex'),
+    literal ? 'd566751544c2c04101d7dde6b06200a7b5a2944d2d04dbd17a94e33111f9e891' :
     '9632b685862fdd7edc75b488c6afa2bfcc90a807bff096d4db024ce85cbd5e1e');
-  return templatesFor(normalized,true,budget);
+  return templatesFor(normalized,true,budget,literal);
 }
 
-function templatesFor(blob, guarded, budget) {
+function templatesFor(blob, guarded, budget, literal=false) {
   const sequence=budget!==null;
   assert(blob.length > 0 && blob.length <= 65536);
   const save = guarded ? '4156' : '', restore = guarded ? '415e' : '';
@@ -104,7 +106,7 @@ function templatesFor(blob, guarded, budget) {
           if (!fuel--) return {status:6,bytes:Buffer.alloc(0)};
           break;
         case 'call':
-          if (sequence && arg===57 && (next===3020 || next===3261)) {
+          if (sequence && !literal && arg===57 && (next===3020 || next===3261)) {
             for (const word of [cells[1],cells[0],cells[2],i,fuel,cells[6]]) {
               for (let j=0;j<32;j+=8) out.push((word>>>j)&255);
             }
@@ -114,6 +116,12 @@ function templatesFor(blob, guarded, budget) {
         case 'ret': {
           if (!calls.length) {
             assert.equal(values.length,0);
+            if (literal) {
+              assert.equal(a,-1);
+              assert.equal(cells[3],5);
+              assert.equal(out.length,5);
+              return {status:0,bytes:Buffer.from(out)};
+            }
             if (sequence) {
               assert.equal(a,cells[1]);
               assert.equal(out.length,72);
@@ -132,7 +140,14 @@ function templatesFor(blob, guarded, budget) {
           assert(a >= 0 && a <= 255 && out.length < 65536);
           out.push(a); a = 0; break;
         case 'get': a = cells[index(a)]; break;
-        case 'put': cells[index(pop())] = a; a = 0; break;
+        case 'put': {
+          const k=index(pop());
+          if (literal && k>=4096) {
+            assert(k===4096+out.length && out.length<5 && a>=0 && a<=255);
+            out.push(a);
+          }
+          cells[k]=a; a=0; break;
+        }
         case 'abort': return { status:a, bytes:sequence ? Buffer.alloc(0) : Buffer.from(out) };
         case 'add': a = pop()+a; break;
         case 'sub': a = pop()-a; break;

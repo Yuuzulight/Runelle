@@ -14,7 +14,7 @@ const budgets=[0,1,2,3,4,9,10,11,12,255,256];
 
 // Compose the spelling oracle at the already loaded lookahead. Its
 // initial free read represents that same byte (or EOF), not a new bump.
-function oracle(data,error,fuel) {
+function oracle(data,error,fuel,literal=false) {
   let at=0,c,token,value=0;
   const words=[];
   function scan() {
@@ -41,6 +41,16 @@ function oracle(data,error,fuel) {
     value=negative ? -magnitude : magnitude;
   }
   try {
+    if (literal) {
+      scan();
+      digits();
+      const bytes=Buffer.alloc(5);
+      bytes[0]=184;
+      bytes.writeInt32LE(value,1);
+      scan();
+      if (token!==-1) throw 2;
+      return {status:0,bytes};
+    }
     for (let i=0;i<3;i++) {
       scan();
       words.push(token,c,at+1,Math.min(data.length,at+1),fuel,value);
@@ -149,4 +159,4 @@ function prepare(src,compilerBytes,slice) {
   }
   return {source,verify};
 }
-module.exports={prepare};
+module.exports={prepare,oracle};

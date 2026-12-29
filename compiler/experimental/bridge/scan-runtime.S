@@ -8,14 +8,23 @@
 .Limage:
 .incbin "verified.bin"
 .ifdef SEQUENCE
+.ifdef LITNUM
+.org 3967
+.else
 .org 3262
+.endif
 .set .Lframe,160
 .set .Ldata,0x403000
 .set .Lphase,152
 .set .Lcanary,128
 .set .Ldepth,6
+.ifdef LITNUM
+.set .Loutput,5
+.set .Lstart,96
+.else
 .set .Loutput,72
 .set .Lstart,80
+.endif
 .else
 .org 2318
 .set .Lframe,128
@@ -73,7 +82,29 @@ _start:
     cmp DWORD PTR [rsp-.Lcanary],0x524e5342
     jne .Lbad
 .ifdef SEQUENCE
+.ifdef LITNUM
+    cmp eax,-1
+    jne .Lbad
+    cmp DWORD PTR [r15+40],-1
+    jne .Lbad
+    mov eax,[rbp]
+    cmp [r15+48],eax
+    jne .Lbad
+    inc eax
+    cmp [r15+44],eax
+    jne .Lbad
+    cmp DWORD PTR [r15+72],5
+    jne .Lbad
+    cmp DWORD PTR [r15+84],5
+    jne .Lbad
+    cmp BYTE PTR [r15+96],184
+    jne .Lbad
+    mov eax,[r15+64]
+    cmp [r15+97],eax
+    jne .Lbad
+.else
     cmp DWORD PTR [r15+72],3
+.endif
     jne .Lbad
 .endif
     mov [r15+52],r13d
@@ -150,6 +181,36 @@ _start:
     cmp r9,72
     je .Ltok
 .ifdef SEQUENCE
+.ifdef LITNUM
+    # Cells 3..5 at fixed offsets. Only the verified pc, emit and word sites.
+    cmp r9,3013
+    jne 1f
+    cmp ecx,3
+    jne .Lbad
+    mov eax,[r15+72]
+    ret
+1:  cmp r9,3078
+    jne 2f
+    cmp ecx,4
+    jne .Lbad
+    mov eax,[r15+76]
+    ret
+2:  cmp ecx,5
+    jne 4f
+    cmp r9,3188
+    je 3f
+    cmp r9,3277
+    je 3f
+    cmp r9,3379
+    je 3f
+    cmp r9,3481
+    jne .Lbad
+3:  mov eax,[r15+80]
+    cmp eax,1
+    jne .Lbad
+    ret
+4:
+.endif
     cmp ecx,6
     jne 3f
     mov eax,[r15+64]
@@ -188,6 +249,7 @@ _start:
     cmp DWORD PTR [r15+60],0
     je .Lbad
 .ifdef SEQUENCE
+.ifndef LITNUM
     # Only the first guard load in next() and the final return in main
     # observe a boundary. Internal tok calls do not advance this count.
     mov rdx,[rsp+24]
@@ -224,6 +286,7 @@ _start:
     inc DWORD PTR [r15+72]
 3:
 .endif
+.endif
     mov eax,[r15+56]
     ret
 .Lput:
@@ -235,6 +298,48 @@ _start:
     cmp r9,172
     je .Lcount
 .ifdef SEQUENCE
+.ifdef LITNUM
+    # Staging count +84 selects no addresses. Every store uses a
+    # constant displacement into the fresh frame, never the caller key.
+.macro stage site,key,value,progress,slot
+    cmp r9,\site
+    jne 1f
+    cmp ecx,\key
+    jne .Lbad
+    cmp edx,\value
+    jne .Lbad
+    cmp DWORD PTR [r15+84],\progress
+    jne .Lbad
+    mov [r15+\slot],edx
+    xor eax,eax
+    ret
+1:
+.endm
+    stage 3733,4,184,0,76
+    stage 3162,3,1,1,72
+    stage 3593,5,1,1,80
+    stage 3682,3,5,5,72
+.macro append site,idx
+    cmp r9,\site
+    jne 1f
+    cmp ecx,4096+\idx
+    jne .Lbad
+    cmp DWORD PTR [r15+84],\idx
+    jne .Lbad
+    cmp edx,255
+    ja .Lbad
+    mov [r15+96+\idx],dl
+    inc DWORD PTR [r15+84]
+    xor eax,eax
+    ret
+1:
+.endm
+    append 3095,0
+    append 3252,1
+    append 3354,2
+    append 3456,3
+    append 3547,4
+.endif
     cmp ecx,9
     jne 1f
     cmp r9,2309

@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 84 raw and linked
-programs. It also checks the ordered digest of the 83 earlier linked
-hashes from `e424707`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 85 raw and linked
+programs. It also checks the ordered hashes of the 84 earlier linked
+programs through `ed79722`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3154,6 +3154,35 @@ number() composing the checked value with emit(), imm() and the
 following scan on this same cursor. No general parser or self-hosting
 claim follows from this fixed driver.
 
+### Native literal emission on the scanner cursor
+
+Run `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-scan`
+from the trusted checkout. The litnum profile keeps the original
+number(), digits(), pc(), emit(), imm(), word() and scanner bodies.
+Its private main calls bump, scan and number, then applies the pinned
+outer EOF guard. number itself scans once after emission. The guard
+belongs to this single-literal driver, so a second token is refused.
+
+The compiler admits 16 declarations and at most 2350 source bytes.
+The final image must occupy exactly 3967 bytes. Compiler cell 90 tracks
+the ordered address bases 4096, 4096, 4097, 4098 and 4099, outside the
+128-entry stack starting at 100. Only the first destination uses pc().
+The remaining four use get(5). The private Linux harness checks the
+service sites and keys against fixed frame offsets. It stages opcode B8
+and four little-endian bytes at offsets 96–100 in the zeroed 160-byte
+frame. It verifies the accumulator, PC, EOF and cursor before returning
+any data. No write service or executable output mapping is available.
+
+Per build, the hosted decoder and independent magnitude oracle check
+290 native results across 11 budgets. There are 69 five-byte returns,
+66 aborts, 85 read errors and 70 fuel traps. All failures yield zero
+bytes, including a tick trap on trailing whitespace after staging and
+terminal read failure while consuming punctuation. Twenty-four invalid
+compiler inputs also yield no output. All 3967 single-byte image changes
+are checked as data only. The bytes remain data even on success.
+General expr dispatch and composing multiple emissions at a nonzero
+PC on this scanner path remain unqualified.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3292,7 +3321,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-four raw and linked programs and
+oracles. The two runs must agree on all eighty-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
