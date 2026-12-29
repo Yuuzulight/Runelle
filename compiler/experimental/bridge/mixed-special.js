@@ -17,19 +17,20 @@ function tool(cwd,cmd,args,input) {
 
 // Assemble from the original source tree. GNU as derives all displacements
 // from labels, independently of the pass's fixed service-site schedule.
-function oracle(source) {
+function oracle(source,bind=false) {
+  const end = bind ? 7685 : 6975;
   const cwd = fs.mkdtempSync('/tmp/runelle-direct-');
   try {
-    const original = stack.assembly(source,true);
+    const original = stack.assembly(source,bind ? 'bind' : true);
     const input = original.slice(0,original.indexOf('.macro trap'))+String.raw`
 .macro trap status
     push \status
     pop rcx
     nop
-    {disp32} jmp .Lbase+7007
+    {disp32} jmp .Lbase+${end+32}
 .endm
 .macro service slot,cell=0
-    call .Lbase+6975+\slot
+    call .Lbase+${end}+\slot
     nop
     nop
     nop
@@ -58,25 +59,26 @@ function prepare(mixed,compilerBytes) {
   return {source,pass:pass.bytes,direct:direct.bytes};
 }
 
-function verify(dir,special,mixed) {
+function verify(dir,special,mixed,bind=false) {
+  const end = bind ? 7685 : 6975;
   const read = name=>fs.readFileSync(join(dir,name));
   for (const stage of ['stage2','stage3']) {
     assert.deepEqual(read('special.'+stage),special.pass);
     assert.deepEqual(read('direct.'+stage),special.direct);
   }
-  const text = pin(read('direct.text'),'f8b09ed5d902a7ffa14eecccf5e951322dbafbee99ff4d65bb57e87cf98db063');
-  assert.deepEqual(text.subarray(0,6975),special.direct);
+  const text = pin(read('direct.text'),bind ? '046b90eddadaa28c546adc1b742a5cb71234277e2c6a4667ad4dacafeaa011ec' : 'f8b09ed5d902a7ffa14eecccf5e951322dbafbee99ff4d65bb57e87cf98db063');
+  assert.deepEqual(text.subarray(0,end),special.direct);
   assert.deepEqual(read('direct.object'),text);
   for (const name of ['direct.o','direct'])
     assert.match(tool(dir,'readelf',['-r',name]),/no relocations/);
   const elf = read('direct');
   const segments = tool(dir,'readelf',['-lW','direct']);
-  assert.match(segments,/Entry point 0x402da8/);
+  assert.match(segments,bind ? /Entry point 0x4030f5/ : /Entry point 0x402da8/);
   assert.match(segments,/GNU_STACK.* RW /);
   const loads = segments.split('\n').filter(line=>/^  LOAD /.test(line));
   assert.equal(loads.length,2);
   assert.match(loads[0],/ R +0x1000$/);
-  assert.match(loads[1],/0x001000 +0x0+401000 +0x0+401000 +0x001f46 +0x001f46 R E +0x1000$/);
+  assert.match(loads[1],bind ? /0x001000 +0x0+401000 +0x0+401000 +0x0022a4 +0x0022a4 R E +0x1000$/ : /0x001000 +0x0+401000 +0x0+401000 +0x001f46 +0x001f46 R E +0x1000$/);
   assert.deepEqual(elf.subarray(4096,4096+text.length),text);
   const listing = tool(dir,'objdump',['-d','-Mintel','--no-show-raw-insn','direct']);
   const ops = new Map();
@@ -87,16 +89,16 @@ function verify(dir,special,mixed) {
   assert.equal(text.subarray(0,6).toString('hex'),'41be00020000');
   for (const [pc,op] of ops) {
     assert(!/\(bad\)|\(null\)/.test(op));
-    if (pc<6975) assert(!op.includes('['));
+    if (pc<end) assert(!op.includes('['));
     if (op==='syscall') syscalls.push(pc);
     if (!/^(?:j|call)/.test(op)) continue;
     const m = /^(call|j\w+) ([a-f0-9]+) /.exec(op);
     assert(m,op);
     const target = parseInt(m[2],16)-0x401000;
     assert(ops.has(target));
-    if (pc<6975 && target>=6975) {
-      assert([6975,6983,6991,6999,7007].includes(target));
-      assert(m[1]==='call' || (m[1]==='jmp' && target===7007));
+    if (pc<end && target>=end) {
+      assert([0,8,16,24,32].includes(target-end));
+      assert(m[1]==='call' || (m[1]==='jmp' && target===end+32));
       if (m[1]==='jmp') {
         // Short guard branches must still skip exactly nine bytes.
         const start = pc-4;
@@ -114,8 +116,8 @@ function verify(dir,special,mixed) {
       calls.push(m[1]==='jmp' ? pc-4 : pc);
     }
   }
-  assert.deepEqual(syscalls,[0x1dd9,0x1f26,0x1f42]);
-  assert.deepEqual([calls.length,depth,arithmetic],[278,142,42]);
+  assert.deepEqual(syscalls,bind ? [0x2126,0x2284,0x22a0] : [0x1dd9,0x1f26,0x1f42]);
+  assert.deepEqual([calls.length,depth,arithmetic],bind ? [305,142,47] : [278,142,42]);
 
   // Reject a damaged template at every independently recovered site.
   const controls = [mixed.bytes.subarray(1),mixed.bytes.subarray(0,-1),Buffer.concat([mixed.bytes,Buffer.of(0)])];
@@ -131,4 +133,4 @@ function verify(dir,special,mixed) {
   }
   console.log(calls.length,'direct service sites,',controls.length,'invalid lowerings rejected');
 }
-module.exports = {prepare,verify};
+module.exports = {prepare,verify,oracle};

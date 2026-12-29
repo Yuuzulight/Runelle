@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -80,6 +80,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const stackCheck = require('./stack-check');
   const mixed = require('./mixed-check').prepare(inputs['compiler.runelle'],compilerBytes);
   const special = require('./mixed-special').prepare(mixed,compilerBytes);
+  const bind = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes);
   const stack = stackCheck.prepare(inputs['compiler.runelle'],compilerBytes);
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
@@ -112,6 +113,8 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.copyFileSync(join(__dirname,'mixed-runtime.c'),join(cwd,'mixed-runtime.c'));
       fs.writeFileSync(join(cwd,'mixed-lower.runelle'),special.source,{flag:'wx'});
       fs.copyFileSync(join(__dirname,'mixed-direct.S'),join(cwd,'mixed-direct.S'));
+      fs.writeFileSync(join(cwd,'bind.runelle'),bind.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'bind-lower.runelle'),bind.lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -126,8 +129,12 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       assert.deepEqual(read('inputs.sha256'),Buffer.from(manifest));
       const outDir = join(cwd,'out');
       stackCheck.linked(outDir,special.pass,'lower');
+      const bindDir = join(outDir,'bind');
+      stackCheck.linked(bindDir,bind.pass,'bind');
       for (const stage of ['stage2','stage3']) {
         assert.deepEqual(read('special.'+stage),special.pass);
+        assert.deepEqual(read('bind/special.'+stage),bind.pass);
+        assert.deepEqual(read('bind/body.'+stage),bind.bytes);
         assert.deepEqual(read('mixed.'+stage),mixed.bytes);
       }
       execFileSync('/bin/sh',['-s'],{
@@ -135,6 +142,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         timeout:15000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
       require('./mixed-special').verify(outDir,special,mixed);
+      require('./bind-check').verify(bindDir,bind);
       const binaries = {};
       for (const name of programs) {
         binaries[name] = read(name);

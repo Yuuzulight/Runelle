@@ -299,3 +299,15 @@ done
 cmp special.stage2 special.stage3
 cp special.stage3 special.bin
 package special 8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e
+
+check ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca ../bind.runelle
+check 0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa ../bind-lower.runelle
+mkdir bind
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../bind.runelle > "bind/body.$stage"
+    timeout 5 "./$stage" < ../bind-lower.runelle > "bind/special.$stage"
+done
+cmp bind/special.stage2 bind/special.stage3
+cmp bind/body.stage2 bind/body.stage3
+cp bind/special.stage3 bind/special.bin
+package bind/special 4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6

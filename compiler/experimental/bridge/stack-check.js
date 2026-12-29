@@ -80,7 +80,7 @@ function assembly(source,mixed=false,pass=false) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : mixed ? 27 : 18);
+  assert.equal(labels.size,pass ? 11 : mixed === 'bind' ? 29 : mixed ? 27 : 18);
   return out.join('\n')+'\n';
 }
 
@@ -109,7 +109,7 @@ function reference(base) {
 }
 
 function checkAssembly(source,bytes,branch,pass=false) {
-  const mixed = !!branch;
+  const mixed = branch === 'bind' ? 'bind' : !!branch;
   const cwd = fs.mkdtempSync('/tmp/runelle-stack-check-');
   function assemble(input) {
     const run = (tool,args,input) => execFileSync(tool,args,{cwd,env,input,timeout:2000,maxBuffer:65536});
@@ -120,6 +120,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
+    if (mixed === 'bind') return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -164,8 +165,8 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = mixed === 'lower' ? 'special' : mixed ? 'mixed' : 'stack';
-  assert.equal(hash(bytes),mixed === 'lower' ? '8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e' : mixed ? '94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5' : codeHash);
+  const file = ['lower','bind'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  assert.equal(hash(bytes),mixed === 'bind' ? '4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6' : mixed === 'lower' ? '8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e' : mixed ? '94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5' : codeHash);
   function inspect(tool,args) {
     return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:524288}).toString();
   }

@@ -1190,10 +1190,58 @@ bootstrap runtime. The emitted 18-byte branch fragments remain data.
   budget or execute any generated loop. New maximum-length cases cover
   8193 bytes, terminal errors and rejection of 8194 ordinary bytes.
 
-The next source dependency is a nonempty body with stmt()/expr() and
-a checked local release in leave(). The fixed schedule and allowed cells
-cannot handle that larger source. Recursive bodies, tick(), general
-patching and scalar self-compilation remain unqualified.
+### Nonempty bind block and local release
+
+Two further Linux programs exercise one nonrecursive braced block with
+1–16 immutable scalar bindings and signed decimal initializers. This is
+the inner statement slice of a bootstrap system art body. There are no
+parameters or inherited locals. Cell 17 starts in the pinned system mode.
+The probe takes lines 1–109, 168–182, 245–255 and 264–271 verbatim from
+bootstrap/compiler.runelle. In bind-probe.inc the declaration path is
+lines 356–373. Other statements and nonliteral expr() cases fail closed.
+The block saves the local count at 3800+sp and calls the real leave()
+before scanning past its closing brace, as in lines 383 and 389.
+
+A declaration pushes its name while checking duplicates and evaluating
+the initializer. The first literal precedes the frame prologue. Each
+name enters cell 3700+count before the temporary stack pop, then the
+count advances. Only active names can be read. Release emits POP RCX
+before each decrement and POP RBP after the last local. Stale cells
+are inaccessible. With n bindings the resulting fragment is 7n+5 bytes.
+The 117-byte maximum is separate from the old 18-byte mixed profile.
+For each positive case, an independent byte model must also agree with
+the full hosted pinned compiler on a complete system program containing
+the same block inside a while. Neither output is executed.
+
+The fixed pass uses the earlier lowering routines with a separate
+305-site schedule. The 7685-byte probe and 24417-byte pass are independently
+assembled. Two native stages must agree on each input and specialized
+output. Each Linux build checks 308 invalid lowering inputs and verifies
+the relocation-free ELF, permissions, linked bytes, direct targets,
+142 call-depth guards and 47 checked arithmetic traps before running
+the fixed probe. The same 512-depth counter must be restored on success.
+There is no optional loop tick or public scalar fuel contract here.
+
+The BIND assembly profile owns 26400 bytes. Its 4213 cells end at 16852,
+metadata starts at 16856 and the zero-padded 1141-byte record starts at
+16880. The record holds up to 117 output bytes, 32 stack snapshots
+(depth, name, PC, token, lookahead, count), and 32 local count/PC pairs.
+The lifetime counter follows the record. The separate RNSB envelope at
+18048 includes room to detect excess input. Success requires a balanced
+stack, zero locals, the exact PC and write count, and complete EOF.
+The previous mixed profile retains its pinned binary hash.
+
+Each build checks 24 traces (six blocks at two stack bases before and
+after failures) and 161 empty failures. Cases include all 117 short
+capacities for 16 bindings, the seventeenth name, reserved and duplicate
+names, signed limits, an 8193-byte snapshot and terminal read failures.
+When number() scans a closing brace it reads one byte ahead. At capacity
+11 for a single binding a terminal fault here precedes release. With a
+trailing space the last frame pop fails first, before scanning past it.
+
+Next comes value() for a live local reference and its checked negative
+frame offset. Parameters, nested scope release, general expr()/stmt(),
+recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1266,7 +1314,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventeen raw and linked programs and
+oracles. The two runs must agree on all nineteen raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

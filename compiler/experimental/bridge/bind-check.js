@@ -1,0 +1,152 @@
+'use strict';
+
+// One checked block of literal initializers. No supplied source, external
+// plan, branch target, executable data or prepopulated locals.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {join} = require('node:path');
+const {createHash} = require('node:crypto');
+const {spawnSync} = require('node:child_process');
+const {decode} = require('./hosted');
+const stack = require('./stack-check');
+const special = require('./mixed-special');
+const read = file => fs.readFileSync(join(__dirname,file),'utf8');
+function pin(bytes,hash) {
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),hash);
+  return bytes;
+}
+
+// Build positions from fixture tokens, without running the bootstrap scanner.
+function model(text,base) {
+  const names = new Set(), data = [], stackTrace = [], life = [];
+  const statements = [...text.matchAll(/bind\s+([a-z]+)\s*=\s*(-?\d+)/g)];
+  assert(statements.length && statements.length<=16 && base<=127);
+  function event(depth,name,tok,pos) {
+    stackTrace.push(base+depth,name,data.length,tok,text.charCodeAt(pos)||-1,pos+1);
+  }
+  for (const [i,m] of statements.entries()) {
+    let name = 0;
+    for (const c of m[1]) name = name*32+c.charCodeAt(0)-96;
+    name+=256;
+    assert(!names.has(name));
+    names.add(name);
+    event(1,name,name,text.indexOf('=',m.index));
+    const imm = Buffer.alloc(4);
+    imm.writeInt32LE(Number(m[2]));
+    data.push(184,...imm);
+    if (!i) data.push(85,72,137,229);
+    data.push(80);
+    const next = statements[i+1];
+    event(0,name,next ? 75460 : 125,next ? next.index+4 : text.indexOf('}')+1);
+    life.push(i+1,data.length);
+  }
+  for (let i=names.size;i>0;i--) {
+    data.push(89);
+    life.push(i-1,data.length);
+  }
+  data.push(93);
+  const record = Buffer.alloc(1141);
+  record.set(data);
+  stackTrace.forEach((n,i)=>record.writeInt32LE(n,117+4*i));
+  life.forEach((n,i)=>record.writeInt32LE(n,885+4*i));
+  return {bytes:Buffer.from(data),record};
+}
+function fixtures(compile,interpret) {
+  const rows = [];
+  function frame(text,base=0,cap=117,error=false) {
+    const wire = Buffer.alloc(8210);
+    wire.set([base,cap,82,78,83,66,1,1,error ? 3 : 0]);
+    wire.writeUInt16LE(text.length,10);
+    wire.write(text,14,'ascii');
+    return wire;
+  }
+  const reject = (input,status=2)=>rows.push({input,status,bytes:Buffer.alloc(0)});
+  const many = n=>'{'+Array.from({length:n},(_,i)=>' bind '+String.fromCharCode(97+i)+'='+i).join('')+'}';
+  const one = '{bind x=1}';
+  const good = [one,'{ bind abc = -2147483648 bind xyz = 2147483647 }',
+    '{\n bind x=0000\tbind xx = -0 bind xxx = 17 }',many(15),many(16),one.padStart(8193)];
+  for (const text of good) {
+    const {bytes} = model(text,0);
+    assert.deepEqual(interpret(Buffer.from(text)),{status:0,bytes});
+    // The complete pinned compiler emits this block between the while
+    // guard and the backward E9. Its output only enters this comparison.
+    const full = compile(Buffer.from('system art main()->Int { while 0 '+text+' return 0 }'));
+    assert.equal(full.status,0);
+    const expected = Buffer.concat([Buffer.from('41be00020000e900000000b80000000085c00f8400000000','hex'),
+      bytes,Buffer.from('e900000000b800000000c3','hex')]);
+    expected.writeInt32LE(bytes.length+5,20);
+    expected.writeInt32LE(-18-bytes.length,25+bytes.length);
+    assert.deepEqual(full.bytes,expected);
+    for (const base of [0,127]) rows.push({
+      input:frame(text,base,bytes.length),status:0,bytes:model(text,base).record,
+    });
+  }
+  const n = rows.length;
+  for (const text of ['{}','{1}','{bind x=}','{bind x=-}','{bind x=1 bind x=2}',
+    '{bind a=1 bind b=2 bind a=3}','{bind return=1}','{bind if=1}','{bind while=0}',
+    '{bind x=2147483648}','{bind z=-2147483649}','{bind a=1 bind b=2147483648}',
+    '{bind a=1 bind b=a}','{bind a=1.x}','{bind x=1 return 0}','{bind x=1}x',
+    '{bind z=1','{bind x=1}{}',many(17)]) {
+    assert.deepEqual(interpret(Buffer.from(text)),{status:2,bytes:Buffer.alloc(0)},text);
+    reject(frame(text));
+  }
+  for (let i=0;i<117;i++) reject(frame(many(16),127,i));
+  for (let i=0;i<one.length;i++) reject(frame(one.slice(0,i)));
+  for (const base of [128,129,255]) reject(frame(one,base));
+  reject(frame(one,0,118));
+  reject(frame(one,0,12,true),3);
+  // number() scans '}' and fetches one lookahead before leave().
+  reject(frame(one,0,11,true),3);
+  reject(frame(one+' ',0,11,true)); // final release fails before the next scan
+  reject(frame(one+' ',0,12,true),3);
+  reject(frame(one,0,4,true)); // immediate cannot fit before scanning '}'
+  reject(frame('{bind x=2147483648',0,117,true)); // digit fault before bump
+  reject(frame('{bind x=2147483647',0,117,true),3);
+  reject(frame('{bind a=1 bind a=',0,117,true)); // duplicate before '=' consumption
+  reject(frame(one.padStart(8194),0,117,true));
+  reject(frame(one).subarray(0,-1));
+  const dirty = frame(one);
+  dirty[8209]=1;
+  reject(dirty);
+  const failures = rows.length-n;
+  rows.push(...rows.slice(0,n));
+  return {rows,successes:n*2,failures};
+}
+
+function prepare(compiler,compilerBytes) {
+  const lines = compiler.toString().split('\n');
+  const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
+    ...lines.slice(244,255),...lines.slice(263,271),read('bind-probe.inc')].join('\n')),
+    'ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca');
+  const compile = decode(compilerBytes,true);
+  const raw = compile(source);
+  assert.equal(raw.status,0);
+  const bytes = pin(raw.bytes,'910121f280e390826061b0521eece5057dd5e880d834ca78fd38fc92a01c7ec9');
+  stack.checkAssembly(source,bytes,'bind');
+  const template = read('mixed-lower.runelle').split('\n');
+  const size = s=>s.replaceAll('6975','7685').replaceAll('7007','7717').replaceAll('7100','7800');
+  const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read('bind-sites.inc')+
+    size(template.slice(-7).join('\n'))),'0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa');
+  const pass = compile(lower);
+  assert.equal(pass.status,0);
+  pin(pass.bytes,'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6');
+  stack.checkAssembly(lower,pass.bytes,null,true);
+  const direct = decode(pass.bytes,true)(bytes);
+  assert.equal(direct.status,0);
+  pin(direct.bytes,'cee4ef2b45d515b9243ae637e6aff4c608c43dbdcfeafd90646ff37c40d35b6b');
+  assert.deepEqual(direct.bytes,special.oracle(source,true));
+  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...fixtures(compile,decode(bytes,true))};
+}
+function verify(dir,bind) {
+  special.verify(dir,bind,bind,true);
+  for (const [i,{input,status,bytes}] of bind.rows.entries()) {
+    const r = spawnSync('./direct',[],{
+      cwd:dir,input,timeout:2000,maxBuffer:2048,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
+    });
+    if (r.error) throw r.error;
+    assert.deepEqual([r.status,r.stderr.length],[status,0],'bind row '+i);
+    assert.deepEqual(r.stdout,bytes,'bind trace '+i);
+  }
+  console.log(bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
+}
+module.exports = {prepare,verify};
