@@ -432,7 +432,7 @@ art regend()->Int {
   } else { put(4,89) emit() }
   return 0
 }
-art flowclr()->Int {
+art flclr()->Int {
   if get(45) {
     put(21,0)
     while lt(get(21),get(40)) {
@@ -444,19 +444,19 @@ art flowclr()->Int {
   } else {}
   return 0
 }
-art flownew()->Int {
+art flnew()->Int {
   if get(45) {
     put(add(3756,get(40)),get(55)) put(add(3772,get(40)),get(56))
   } else {}
   return 0
 }
-art flowset()->Int {
+art flset()->Int {
   if get(45) {
     put(add(3755,top()),get(55)) put(add(3771,top()),get(56))
   } else {}
   return 0
 }
-art flowend()->Int {
+art flend()->Int {
   if get(45) {
     put(add(3755,get(40)),-2147483648) put(add(3771,get(40)),2147483647)
   } else {}
@@ -478,7 +478,7 @@ art flsnap()->Int {
         put(add(add(get(22),16),get(21)),get(add(3772,get(21))))
         put(21,add(get(21),1))
       }
-    } else { flowclr() }
+    } else { flclr() }
   } else {}
   return 0
 }
@@ -494,7 +494,7 @@ art flthen()->Int {
         put(add(3772,get(21)),get(add(add(get(22),16),get(21))))
         put(21,add(get(21),1))
       }
-    } else { flowclr() }
+    } else { flclr() }
   } else {}
   return 0
 }
@@ -510,7 +510,7 @@ art fljoin()->Int {
         if lt(get(add(3772,get(21))),get(23)) { put(add(3772,get(21)),get(23)) } else {}
         put(21,add(get(21),1))
       }
-    } else { flowclr() }
+    } else { flclr() }
     put(20,sub(get(20),1))
   } else {}
   return 0
@@ -555,7 +555,7 @@ art value()->Int {
 }
 art leave()->Int {
   while lt(get(add(3800,sp())),get(40)) {
-    regend() flowend()
+    regend() flend()
     put(40,sub(get(40),1))
     if add(get(40),get(80)) {} else { put(4,93) emit() }
   }
@@ -633,7 +633,7 @@ art expr()->Int {
               pop()
               guard() put(4,232) emit()
               put(6,sub(band(top(),16777215),add(pc(),4))) imm()
-              put(60,shr(top(),24)) rngunk() flowclr()
+              put(60,shr(top(),24)) rngunk() flclr()
               put(4,65) emit() put(4,255) emit() put(4,198) emit()
               pop()
             }
@@ -673,7 +673,7 @@ art setv()->Int {
   if get(53) { regput() } else {
     put(4,137) emit() put(4,69) emit() put(4,sub(256,mul(8,top()))) emit()
   }
-  flowset() pop()
+  flset() pop()
   return 0
 }
 art stmt()->Int {
@@ -693,7 +693,7 @@ art stmt()->Int {
       if add(get(40),get(80)) {} else {
         put(4,85) emit() put(4,72) emit() put(4,137) emit() put(4,229) emit()
       }
-      regnew() flownew()
+      regnew() flnew()
       put(add(3700,get(40)),top()) pop()
       put(add(3721,get(40)),get(46))
       put(40,add(get(40),1))
@@ -743,7 +743,7 @@ art body()->Int {
   while eq(add(eq(tok(),125),eq(tok(),609900366)),0) {
     if add(eq(tok(),24389253),eq(tok(),550)) {
       save() put(8,tok()) push() scan()
-      if eq(top(),24389253) { flowclr() } else {}
+      if eq(top(),24389253) { flclr() } else {}
       cond()
       if eq(get(add(98,sp())),550) { flsnap() } else {}
       if band(get(18),eq(get(add(98,sp())),24389253)) { tick() } else {}
@@ -751,7 +751,7 @@ art body()->Int {
       put(14,get(sub(add(99,sp()),1)))
       put(4,233) emit()
       if eq(get(14),24389253) {
-        flowclr()
+        flclr()
         put(6,sub(get(add(97,sp())),add(pc(),4))) imm()
         fix() pop() pop()
       } else {
