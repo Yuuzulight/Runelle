@@ -1109,8 +1109,56 @@ Both native stages must reproduce the same bytes. The harness checks
 the linked AX section, stack permissions, direct branch targets and
 five R15 service offsets before launch. The modeled output must match
 independent GNU assembly of the two branches. The reference objects
-are never linked. Full body() control flow, mixed stack entries,
-general patching and scalar self-compilation remain unqualified.
+are never linked.
+
+### One mixed body frame over RNSB
+
+The fifteenth Linux program uses the pinned compiler.runelle lines
+1–109, 179–186 and 264–271 verbatim, followed by mixed-probe.inc.
+The suffix restricts lines 382–404 to one if/else or while with a
+decimal condition (lines 274–275), no tick (cell 18 is zero), empty
+braces and the enclosing right brace followed immediately by EOF.
+The scanner consumes the enclosing brace into tok(), leaving EOF in
+ch(). The fixed probes include spaces, signed extrema and negative zero.
+This is a source slice, not execution of the complete recursive body().
+
+* Cell 7 counts active entries. Push writes cell 100+sp before advancing
+  depth, with 128 as the maximum. The private binding fences reads to
+  live entries above the fixture base and checks every depth transition.
+  The base is reserved space, never populated with caller values.
+* Before scan(), save the starting PC (0) and keyword (24389253 for
+  while or 550 for if). The literal takes five bytes. TEST and JE take
+  four more. Push the reservation site (9) while tok() is the opening
+  brace. An empty body records the local count at 3800+sp, then leave()
+  has nothing to release. Scan past the closing brace before fixing.
+* The conditional displacement is 18 − 13 = 5. For while, the E9 word
+  is 0 − 18 = −18. For if, reserve its word in cell 15, fix the first
+  hole, pop keyword and PC, then push 14 before checking else (176997).
+  Fix the replacement hole to 18 − 18 = 0 after scanning the second arm.
+  The resulting 18 bytes remain data, including the backward jump.
+
+Two native compiler stages must match independent assembly of the
+6975-byte probe. The linked section, permissions, direct targets and
+R15 service offsets pass the same checks as the nested probe. A private
+C adapter binds those services to an owned 8208-byte parser RNSB v1
+snapshot, restricted cells, a maximum 18-byte output and eight trace
+events. A two-byte fixture envelope sets base depth and capacity only.
+The pinned bump() counts reads including EOF and has its own 65537
+limit, unreachable here. The RNSB terminal fault exits 3 before storing
+a lookahead. Syntax and bounds errors exit 2. Publication waits until
+normal return with balanced stack and complete output.
+
+Each build compares 36 fresh-process traces (six sources at three
+depths before and after failures) with independent depth, slot, PC,
+token, lookahead, count and byte predictions. All 100 negative records
+must exit with empty output. Another 22 malformed plans exercise the
+independent checker only. No plan or target enters the native interface.
+
+The service binding still uses bootstrap calls. Direct RNSB instruction
+specialization would need dynamic checked slot addressing for the live
+stack, local-depth snapshots and emitted words. Nonempty recursive
+bodies, scoped local release, general expr()/stmt(), tick(), general
+patching and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1183,7 +1231,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fourteen raw and linked programs and
+oracles. The two runs must agree on all fifteen raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -78,6 +78,7 @@ function rejectTokens(cwd,raw,kind='token') {
 // the finished files after each isolated shell process has exited.
 function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes,compilerBytes) {
   const stackCheck = require('./stack-check');
+  const mixed = require('./mixed-check').prepare(inputs['compiler.runelle'],compilerBytes);
   const stack = stackCheck.prepare(inputs['compiler.runelle'],compilerBytes);
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
@@ -106,6 +107,8 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'prefixes.runelle'),prefixes,{flag:'wx'});
       fs.writeFileSync(join(cwd,'fixes.runelle'),fixes,{flag:'wx'});
       fs.writeFileSync(join(cwd,'stack.runelle'),stack.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'mixed.runelle'),mixed.source,{flag:'wx'});
+      fs.copyFileSync(join(__dirname,'mixed-runtime.c'),join(cwd,'mixed-runtime.c'));
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -197,6 +200,21 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(result.stdout,expected.bytes);
       }
       console.log(ops,'linked stack probe instructions, 8 successful traces and 45 empty rejections');
+      for (const name of ['mixed.stage2','mixed.stage3','mixed.bin','mixed.text'])
+        assert.deepEqual(read(name),mixed.bytes);
+      const count = stackCheck.linked(dir,mixed.bytes,true);
+      for (const [i,{input,expected}] of mixed.rows.entries()) {
+        const result = spawnSync('./mixed',[],{
+          cwd:dir,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},input,timeout:2000,maxBuffer:256,
+        });
+        if (result.error) throw result.error;
+        assert.equal(result.status,expected.status,'mixed row '+i);
+        assert.equal(result.stderr.length,0);
+        if (!result.status)
+          require('./mixed-check').validate(result.stdout,input[0],expected.bytes.length===162);
+        assert.deepEqual(result.stdout,expected.bytes,'mixed trace '+i);
+      }
+      console.log(count,'linked mixed instructions,',mixed.successes,'traces and',mixed.failures,'empty rejections');
       return {binaries,objects,reader};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});

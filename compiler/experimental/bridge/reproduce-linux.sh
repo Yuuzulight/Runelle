@@ -247,6 +247,25 @@ cmp stack.stage2 stack.stage3
 cp stack.stage3 stack.bin
 package stack c88056ce59e40503a0c84d3e18b65248d4d02eb70c0778cf3900b70d4b19ffb1
 
+# Separate service binding for the immutable RNSB fixture. Do not run
+# here. The verifier inspects the linked probe before starting any case.
+check 8577de3e65b357d1ee13c03ac0a4ae4895e68ac26ae4fd7d95de60c0ac965d45 ../mixed.runelle
+check 086b822db558fa50bd887c72e66be0d47b4b71914ca637fa7d1578f33cc1fc0c ../mixed-runtime.c
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../mixed.runelle > "mixed.$stage"
+done
+cmp mixed.stage2 mixed.stage3
+cp mixed.stage3 mixed.bin
+check 94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5 mixed.bin
+cp mixed.bin code.bin
+cc -c entry.S -D__exit=mixed_done -D_runelle_start=runelle_start \
+    -D_runelle_read=runelle_read -D_runelle_write=runelle_write \
+    -D_runelle_get=runelle_get -D_runelle_put=runelle_put \
+    -D_runelle_abort=runelle_abort -o mixed-entry.o
+cc -O2 ../mixed-runtime.c mixed-entry.o blob.s -Wl,-z,noexecstack -o mixed
+objcopy -O binary -j .runelle mixed mixed.text
+cmp mixed.bin mixed.text
+
 for source in ../input/good-*; do
     id=${source##*/}
     timeout 5 ./parse < "$source" > "$id.tree"

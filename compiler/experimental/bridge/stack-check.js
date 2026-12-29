@@ -14,7 +14,7 @@ const env = {PATH:'/usr/bin:/bin',LC_ALL:'C'};
 
 // Independent assembly of this pinned nullary source. GNU as resolves
 // all direct calls and branch displacements. Never link this object.
-function assembly(source) {
+function assembly(source,mixed=false) {
   const macros = fs.readFileSync(join(__dirname,'reader-reference.S'));
   assert.equal(hash(macros),'22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
   const text = macros.toString();
@@ -44,8 +44,8 @@ function assembly(source) {
         if (t === 'shr') out.push('mov ecx,edx','shr eax,cl');
         else if (t === 'band') out.push('and eax,edx');
         else {
-          assert(t === 'add' || t === 'sub');
-          out.push(t+' eax,edx','jno 2f','trap 3','2:');
+          assert(t === 'add' || t === 'sub' || (mixed && t === 'mul'));
+          out.push((t === 'mul' ? 'imul' : t)+' eax,edx','jno 2f','trap 3','2:');
         }
       }
     }
@@ -80,7 +80,7 @@ function assembly(source) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,18);
+  assert.equal(labels.size,mixed ? 27 : 18);
   return out.join('\n')+'\n';
 }
 
@@ -108,6 +108,31 @@ function reference(base) {
   return Buffer.from([...trace,...bytes]);
 }
 
+function checkAssembly(source,bytes,branch) {
+  const mixed = !!branch;
+  const cwd = fs.mkdtempSync('/tmp/runelle-stack-check-');
+  function assemble(input) {
+    const run = (tool,args,input) => execFileSync(tool,args,{cwd,env,input,timeout:2000,maxBuffer:65536});
+    run('as',['--64','--defsym','RAW=1','-o','oracle.o'],input);
+    assert.match(run('readelf',['-r','oracle.o']).toString(),/no relocations/);
+    run('objcopy',['-O','binary','-j','.text','oracle.o','oracle.bin']);
+    return fs.readFileSync(join(cwd,'oracle.bin'));
+  }
+  try {
+    assert.deepEqual(assemble(assembly(source,mixed)),bytes);
+    if (mixed) {
+      for (const loop of [true,false]) {
+        const jump = loop ? '1b' : '2f';
+        const data = assemble('.intel_syntax noprefix\n.text\n1: mov eax,0\ntest eax,eax\n{disp32} je 2f\n{disp32} jmp '+jump+'\n2:\n');
+        assert.deepEqual(data,branch(loop,0));
+      }
+      return;
+    }
+    const data = assemble('.intel_syntax noprefix\n.text\ntest eax,eax\n{disp32} je 2f\ntest eax,eax\n{disp32} je 1f\nret\n1: ret\n2: ret\n');
+    assert.deepEqual(data,reference(0).subarray(20));
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+}
+
 function prepare(compiler,compilerBytes) {
   assert.equal(hash(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
   const compile = decode(compilerBytes,true);
@@ -120,20 +145,7 @@ function prepare(compiler,compilerBytes) {
   assert.equal(status,0);
   assert.equal(hash(bytes),codeHash);
   const interpret = decode(bytes,true);
-  const cwd = fs.mkdtempSync('/tmp/runelle-stack-check-');
-  function assemble(input) {
-    const run = (tool,args,input) => execFileSync(tool,args,{cwd,env,input,timeout:2000,maxBuffer:65536});
-    run('as',['--64','--defsym','RAW=1','-o','oracle.o'],input);
-    assert.match(run('readelf',['-r','oracle.o']).toString(),/no relocations/);
-    run('objcopy',['-O','binary','-j','.text','oracle.o','oracle.bin']);
-    return fs.readFileSync(join(cwd,'oracle.bin'));
-  }
-  try {
-    assert.deepEqual(assemble(assembly(source)),bytes);
-    const data = assemble('.intel_syntax noprefix\n.text\ntest eax,eax\n{disp32} je 2f\ntest eax,eax\n{disp32} je 1f\nret\n1: ret\n2: ret\n');
-    assert.deepEqual(data,reference(0).subarray(20));
-  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
-
+  checkAssembly(source,bytes);
   const rows = [];
   function add(record,success=false) {
     const input = Buffer.from(record);
@@ -151,22 +163,23 @@ function prepare(compiler,compilerBytes) {
 
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
-function linked(dir,bytes) {
-  assert.equal(hash(bytes),codeHash);
+function linked(dir,bytes,mixed=false) {
+  const file = mixed ? 'mixed' : 'stack';
+  assert.equal(hash(bytes),mixed ? '94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5' : codeHash);
   function inspect(tool,args) {
     return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:524288}).toString();
   }
-  const sections = inspect('readelf',['-SW','stack']);
+  const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));
   assert.equal(section.length,1);
   const match = /\.runelle\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)\s+00\s+AX\s/.exec(section[0]);
   assert(match);
   const [start,offset,length] = match.slice(1).map(s=>parseInt(s,16));
-  assert.deepEqual(fs.readFileSync(join(dir,'stack')).subarray(offset,offset+length),bytes);
-  const segments = inspect('readelf',['-lW','stack']);
+  assert.deepEqual(fs.readFileSync(join(dir,file)).subarray(offset,offset+length),bytes);
+  const segments = inspect('readelf',['-lW',file]);
   assert.match(segments,/GNU_STACK.* RW /);
   assert(!/LOAD.*RWE/.test(segments));
-  const listing = inspect('objdump',['-d','-j','.runelle','-Mintel','--no-show-raw-insn','stack']);
+  const listing = inspect('objdump',['-d','-j','.runelle','-Mintel','--no-show-raw-insn',file]);
   const ops = new Map();
   for (const line of listing.split('\n')) {
     const m = /^\s*([a-f0-9]+):\s+(.+)$/.exec(line);
@@ -188,4 +201,4 @@ function linked(dir,bytes) {
   assert.deepEqual(services,new Set([0,8,16,24,32]));
   return ops.size;
 }
-module.exports = {prepare,linked};
+module.exports = {prepare,linked,checkAssembly};
