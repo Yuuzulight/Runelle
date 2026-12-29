@@ -1,0 +1,62 @@
+system
+art bad()->Int { return abort(2) }
+art byte()->Int {
+  if lt(get(0),192) {} else { bad() }
+  put(0,add(get(0),1))
+  put(1,read())
+  if lt(get(1),0) { bad() } else {}
+  return get(1)
+}
+art emit()->Int {
+  if lt(get(2),1105) {} else { bad() }
+  put(add(32,get(2)),get(3))
+  return put(2,add(get(2),1))
+}
+art jump()->Int {
+  put(3,15) emit()
+  if eq(get(4),48) {
+    put(3,136) emit()
+  } else {
+    if eq(get(4),28) {} else { bad() }
+    put(3,128) emit()
+  }
+  put(5,sub(get(4),add(73,get(2))))
+  put(3,band(get(5),255)) emit()
+  put(3,band(shr(get(5),8),255)) emit()
+  put(3,band(shr(get(5),16),255)) emit()
+  put(3,shr(get(5),24)) emit()
+  return 0
+}
+art expr()->Int {
+  if lt(get(6),16) {} else { bad() }
+  if lt(get(7),63) {} else { bad() }
+  put(6,add(get(6),1))
+  put(7,add(get(7),1))
+  put(3,65) emit() put(3,255) emit() put(3,203) emit()
+  put(4,48) jump()
+  if eq(byte(),0) {
+    put(3,184) emit()
+    put(3,byte()) emit() put(3,byte()) emit()
+    put(3,byte()) emit() put(3,byte()) emit()
+  } else {
+    if eq(get(1),1) {} else { bad() }
+    expr() put(3,80) emit()
+    expr() put(3,80) emit()
+    put(3,89) emit() put(3,88) emit()
+    put(3,1) emit() put(3,200) emit()
+    put(4,28) jump()
+  }
+  return put(6,sub(get(6),1))
+}
+art main()->Int {
+  if eq(byte(),1) {} else { bad() }
+  put(3,85) emit() put(3,72) emit() put(3,137) emit() put(3,229) emit()
+  expr()
+  if eq(read(),-1) {} else { bad() }
+  put(3,93) emit() put(3,195) emit()
+  while lt(get(8),get(2)) {
+    write(get(add(32,get(8))))
+    put(8,add(get(8),1))
+  }
+  return 0
+}
