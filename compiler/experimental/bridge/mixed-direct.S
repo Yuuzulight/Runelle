@@ -8,15 +8,25 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef ENTRY
+.set DECL,1
+.endif
 .ifdef DECL
 .set ARGS,1
 .endif
 .ifdef ARGS
 .ifdef DECL
+.ifdef ENTRY
+.set endcode,18409
+.set capacity,115
+.set origin,0
+.set observations,96
+.else
 .set endcode,17696
 .set capacity,98
 .set origin,11
 .set observations,80
+.endif
 .else
 .set endcode,12416
 .set capacity,79
@@ -130,6 +140,12 @@
 # Each result records the resolved token, remaining arity, pc, scanner
 # count, delimiter and lookahead. No prefix bytes are addressable.
 .Lscalar:
+.ifdef ENTRY
+    cmp ecx,19
+    je .Lok
+    cmp ecx,71
+    je .Lok
+.endif
 .ifdef DECL
     .irp idx,17,63,67,70,85,301,1401,2501
     cmp ecx,\idx
@@ -228,6 +244,19 @@
     jmp .Lstore
 1:
     .endm
+.ifdef ENTRY
+    fixed 71,0
+    cmp ecx,19
+    jne 1f
+    cmp edx,7
+    jne .Lbad
+    cmp DWORD PTR [r15+76],0
+    jne .Lbad
+    cmp DWORD PTR [r15+12],7
+    jne .Lbad
+    jmp .Lstore
+1:
+.endif
     fixed 300,262
     fixed 1400,11
     fixed 2500,2
@@ -330,12 +359,14 @@
     jne .Lbad
     jmp .Lstore
 .Ladvance:
+.ifndef ENTRY
     mov eax,[r15+12]
     test eax,eax
     jnz 1f
     cmp edx,origin
     jne .Lbad
 1:
+.endif
     cmp edx,r13d
     ja .Lbad
     mov eax,[r15+produced]
@@ -347,6 +378,21 @@
     lea eax,[rcx-4096]
     cmp eax,r13d
     jae .Lbad
+.ifdef ENTRY
+    # The sole overwrite is word() at the E9 placeholder. Require the
+    # completed declarations, exact target and four ordered byte stores.
+    cmp eax,[r15+produced]
+    jb .Lpatch
+    cmp eax,7
+    jb 1f
+    cmp eax,11
+    jae 1f
+    cmp DWORD PTR [r15+76],7
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+1:
+.endif
     sub eax,origin
     cmp eax,[r15+produced]
     jne .Lbad
@@ -354,6 +400,58 @@
     ja .Lbad
     inc DWORD PTR [r15+produced]
     jmp .Lstore
+.ifdef ENTRY
+.Lpatch:
+    mov esi,[r15+trace+88]
+    cmp esi,4
+    jae .Lbad
+    lea edi,[rsi+7]
+    cmp eax,edi
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4],0
+    jne .Lbad
+    cmp DWORD PTR [r15+20],7
+    jne .Lbad
+    cmp DWORD PTR [r15+76],7
+    jne .Lbad
+    cmp DWORD PTR [r15+steps],2
+    jne .Lbad
+    cmp [r15+28],r12d
+    jne .Lbad
+    cmp DWORD PTR [r15+160],0
+    jne .Lbad
+    cmp DWORD PTR [r15+320],0
+    jne .Lbad
+    mov eax,[r15+12]
+    cmp eax,[r15+produced]
+    jne .Lbad
+    mov edi,[r15+trace+76]
+    add edi,4
+    cmp eax,edi
+    jne .Lbad
+    cmp eax,65
+    je 1f
+    cmp eax,87
+    je 1f
+    cmp eax,109
+    jne .Lbad
+1:
+    mov [r15+trace+80],eax
+    sub eax,11
+    cmp eax,[r15+24]
+    jne .Lbad
+    mov [r15+trace+84],eax
+    test esi,esi
+    jz 2f
+    xor eax,eax
+2:
+    cmp edx,eax
+    jne .Lbad
+    mov eax,[r15+8]
+    mov [r15+trace+92],eax
+    inc DWORD PTR [r15+trace+88]
+    jmp .Lstore
+.endif
 .Lmatch:
     test edx,edx
     jz .Lstore
@@ -1033,7 +1131,11 @@ _start:
     mov [r15+28],r12d
     movzx r13d,BYTE PTR [rbx+1]
 .ifdef ARGS
+.ifdef ENTRY
+    cmp r13d,capacity
+.else
     cmp r13d,109
+.endif
 .else
     cmp r13d,capacity
 .endif
@@ -1083,6 +1185,14 @@ _start:
     jne .Lbad
     cmp DWORD PTR [r15+steps],2
     jne .Lbad
+.ifdef ENTRY
+    cmp DWORD PTR [r15+trace+88],4
+    jne .Lbad
+    mov eax,[r15+trace+80]
+    add eax,6
+    cmp eax,[r15+produced]
+    jne .Lbad
+.endif
     mov eax,[r15+produced]
     cmp eax,[r15+writes]
     jne .Lbad

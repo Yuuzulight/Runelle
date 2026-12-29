@@ -1469,8 +1469,54 @@ Generated fragments are never linked or executed.
   source errors also fail in the full hosted compiler. Seventeen corrupt
   trace records are rejected without execution.
 
-A next step is emitting the fixed entry and final return together with
-these bodies and checking the initial jump fixup in the same invocation.
+### Complete bootstrap image (ENTRY)
+
+The ENTRY probe keeps the same 52 programs and declaration code as DECL.
+Its main specializes the pinned bootstrap compiler lines 492–526 to
+the system header without a loop budget and the explicit final
+`return 0`. The terminal number path accepts exactly one ASCII zero.
+It checks the following character, emits MOV EAX,0, scans for EOF and
+emits RET before requiring EOF and publishing the result. This preserves
+the order of capacity failures and terminal input errors. The original
+body-only DECL probe remains independently pinned.
+
+The image starts with MOV R14D,512. E9 at offset 6 reserves four zero
+bytes using cell 19 and imm(). The compiler emits both declarations
+starting at PC 11, rules out a declared main and scans the return operand.
+The sole word() overwrite must visit offsets 7 through 10 in order, with
+PC unchanged and the compiler stack, live locals and formals released.
+The private service checks that this PC follows the release and epilogue
+of g and that the signed displacement is PC minus 11. No other overwrite
+is admitted. The successful 211-byte record contains 115 bytes for the
+image with zero padding, 80 bytes of DECL observations, then the fixup
+PC, displacement, store count and scanner read count as little-endian
+Int32 values.
+
+| Checked additions | Return PC | Displacement | Total bytes |
+| --- | --- | --- | --- |
+| 0 | 65 | 54 | 71 |
+| 1 | 87 | 76 | 93 |
+| 2 | 109 | 98 | 115 |
+
+The 18409-byte probe and 54517-byte lowering pass have independent
+assembly oracles. Each fresh build checks 735 sites and rejects 738
+malformed lowerings. The 208 native traces include replay at two stack
+bases. All 280 failing inputs must leave stdout empty. Cases include
+every short capacity for the largest image, the smaller epilogues and
+terminal errors before or after emitting the immediate. Twenty-five
+corrupt records are rejected during data inspection.
+
+`entry-check.js` compares the entire image with the hosted compiler and
+a separately assembled program. Only the independent GNU object enters
+ld. The tests inspect its ELF segments, relocations, linked bytes,
+instruction boundaries, guards, call target and stack cleanup. Neither
+the reference ELF nor the generated image runs. The entry requires a
+private bootstrap caller with a return address and trap ABI. The scalar
+execution gate does not provide that contract. The fixed entry also
+jumps over both functions, so it cannot exercise g at runtime. A separate
+qualification would need a checked top-level call and a verified private
+caller before making any runtime claim.
+
 General operand trees, multiple call targets, nested calls, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
@@ -1545,7 +1591,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twenty-nine raw and linked programs and
+oracles. The two runs must agree on all thirty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

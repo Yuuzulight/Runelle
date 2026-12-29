@@ -108,9 +108,11 @@ function validate(record,base) {
   return suffix;
 }
 
-module.exports=function fixtures(compile,interpret) {
+module.exports=function fixtures(compile,interpret,entry=null) {
+  const capacity=entry ? 115 : 109;
+  const verify=entry ? (record,base)=>entry.validate(record,base,validate) : validate;
   const rows=[];
-  function frame(text,base=0,cap=109,error=false) {
+  function frame(text,base=0,cap=capacity,error=false) {
     const wire=Buffer.alloc(8210);
     wire.set([base,cap,82,78,83,66,1,1,error ? 3 : 0]);
     wire.writeUInt16LE(text.length,10);
@@ -123,12 +125,13 @@ module.exports=function fixtures(compile,interpret) {
     function positive(text) {
       const {args,second,bytes,full,record}=model(text);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:full});
-      assert.deepEqual(interpret(Buffer.from(text)),{status:0,bytes});
+      assert.deepEqual(interpret(Buffer.from(text)),{status:0,bytes:entry ? full : bytes});
       assert.deepEqual(assemble(cwd,args,second),full);
       faults(validate(record,0),args,second,record[6]);
+      const expected=entry ? entry.image(cwd,text,full,record) : record;
       const limit=args.every(a=>a.length===1) ? 124 : 123;
       for (const base of [0,limit])
-        rows.push({input:frame(text,base,11+bytes.length),status:0,bytes:record});
+        rows.push({input:frame(text,base,entry ? full.length : 11+bytes.length),status:0,bytes:expected});
     }
     for (const [a,b,x,y] of [['a','b','x','y'],['x','y','y','x'],['aa','bb','aa','tmp'],
       ['alpha','beta','input','local'],['z','a','zzzzzz','a']]) {
@@ -143,7 +146,8 @@ module.exports=function fixtures(compile,interpret) {
     positive(sample.padStart(8193));
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
   const successes=rows.length;
-  for (const pos of [0,6,9,17,18,21,29,39,42,98,122,146,154,162,166,170,174]) {
+  if (entry) entry.corrupt(rows,verify);
+  else for (const pos of [0,6,9,17,18,21,29,39,42,98,122,146,154,162,166,170,174]) {
     const copy=Buffer.from(rows[0].bytes);
     copy.writeInt32LE(0,pos);
     assert.throws(()=>validate(copy,0),assert.AssertionError);
@@ -166,15 +170,16 @@ module.exports=function fixtures(compile,interpret) {
       assert.deepEqual(compile(Buffer.from(text)),{status:2,bytes:Buffer.alloc(0)},text);
     reject(frame(text));
   }
-  for (let cap=0;cap<109;cap++) reject(frame(sample,123,cap));
+  for (let cap=0;cap<capacity;cap++) reject(frame(sample,123,cap));
   for (let i=0;i<sample.length;i++) reject(frame(sample.slice(0,i)));
   for (const base of [124,125,126,127,128,129]) reject(frame(sample,base));
-  reject(frame(sample,0,110));
+  reject(frame(sample,0,capacity+1));
   reject(frame(sample.padStart(8194)));
   for (const [partial,status] of [[sample,3],[sample.split('y=x')[0]+'y=y return ',2],
     [sample.split('x,1')[0]+'x,2147483648',2],[sample.split('x,1')[0]+'x,2147483647',3],
-    [sample.split('x,1')[0]+'x,1),add(y,-2147483649',2]]) reject(frame(partial,0,109,true),status);
+    [sample.split('x,1')[0]+'x,1),add(y,-2147483649',2]]) reject(frame(partial,0,capacity,true),status);
+  if (entry) entry.boundaries(sample,frame,reject);
   const failures=rows.length-successes;
   rows.push(...rows.slice(0,successes));
-  return {rows,successes:successes*2,failures,validate};
+  return {rows,successes:successes*2,failures,validate:verify};
 };

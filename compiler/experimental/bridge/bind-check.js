@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  entry: {
+    cells:21000, spans:[[182,191],[109,133],[234,272]],
+    source:'f683d653475351d983c5876e905bbbf2cd07dcbad493299c58a3911fb1110ae1',
+    raw:'0f0226fabdd27d3f26935931a1f7013fecb5e22e1d1637a28b42246aa9943ee7',
+    lower:'7a4461d835011ea39f17a0bdb6699e79714cb84831f46bc069d5006eac9d5c6d',
+    pass:'665e02cd537963103bb131c6f673335d2045d61426ed01c9d4ca192c0e96c94c',
+    direct:'f3f4cf7f7074851a930afd46b9f2d345939b0fdc3b1750e13d1a146bca2a2192',
+    cases:require('./entry-check'),
+  },
   decl: {
     cells:21000, spans:[[182,191],[109,133],[234,272]],
     source:'346513a05e2c03015ebee3640d3927ad7cbb1aeb68d974a07c94728c0af42e9e',
@@ -171,13 +180,16 @@ const profiles = {
   },
 };
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const probe = profile === 'decl'
-    ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+read('decl-probe.inc')
+  const body = profile === 'entry'
+    ? read('decl-probe.inc').split('art main()')[0]+read('entry-probe.inc')
     : read(profile+'-probe.inc');
+  const probe = profile === 'decl' || profile === 'entry'
+    ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
+    : body;
   const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
@@ -202,7 +214,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
