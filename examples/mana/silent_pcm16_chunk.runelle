@@ -1,0 +1,19 @@
+program input Bytes
+fn decode(lo:Int,hi:Int)->Int {
+  return if lt(hi,128) {add(lo,mul(hi,256))}
+    else {sub(add(lo,mul(hi,256)),65536)}
+}
+fn nearZero(x:Int)->Bool {
+  return if lt(x,-1) {false} else {lt(x,2)}
+}
+fn step(ok:Bool,i:Int)->Bool {
+  return if ok {
+    nearZero(decode(byte(input(),mul(i,2)),byte(input(),add(mul(i,2),1))))
+  } else {false}
+}
+fn silent_pcm16_chunk(n:Int)->Bool {
+  return if eq(n,0) {false} else {
+    if eq(mul(div(n,2),2),n) {repeat(div(n,2),true,step)} else {false}
+  }
+}
+return silent_pcm16_chunk(length(input()))
