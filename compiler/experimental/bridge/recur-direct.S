@@ -50,7 +50,11 @@
 .ifdef BLOCK
 .ifdef HEADER
 .ifdef LOOP
+.ifdef STATE
+.set endcode,21714
+.else
 .set endcode,18649
+.endif
 .set headpc,savedJoin+4
 .if headpc+4 > locals
 .error "loop head overlaps locals"
@@ -117,6 +121,29 @@
 .ifdef BLOCK
 .ifdef HEADER
 .ifdef LOOP
+.ifdef STATE
+    # New intrinsic helpers, then the original expr prologue, inserted
+    # Int dispatch, ordinary call arm and the old declaration suffix.
+    cmp r8d,6587
+    jb 5f
+    cmp r8d,8827
+    jb 6f
+    cmp r8d,8998
+    ja 7f
+    sub r8d,2240
+    jmp 5f
+7:  cmp r8d,10060
+    jbe 6f
+    cmp r8d,11476
+    ja 7f
+    sub r8d,3194
+    jmp 5f
+7:  sub r8d,3065
+    jmp 5f
+6:  add r8d,70000
+    jmp 9f
+5:
+.endif
     # Map the unchanged body prefix and leave sequence to their BLOCK
     # sites. Isolate tick and the loop-specific stack accesses.
     cmp r8d,10895
@@ -246,6 +273,11 @@
 .ifdef HEADER
     fixed 18,16875
 .ifdef LOOP
+.ifdef STATE
+    fixed 18,77182,77308
+    fixed 60,78374,78430,78525
+    fixed 6,78696,78729
+.endif
     fixed 18,61995
     fixed 14,62499
     cmp r8d,62050
@@ -585,6 +617,17 @@
 1:
 .endif
 .ifdef LOOP
+.ifdef STATE
+    fixed 4,76587,76633,76679,76725,76771,76817,76863,76909,76955,77001,77047
+    fixed 4,77099,77145,77214,77260,77340,77386,77437,77483
+    fixed 4,77535,77581,77627,77720,77766,77886,77932,78052,78098,78166,78212,78258,78304
+    fixed 4,79508,79740,79786,79854,79900,79946,79992
+    fixed 60,79620,80060
+    # No Bool expressions in this slice. The optional numarg marker
+    # may never be set.
+    cmp r8d,78574
+    je .Linvalid
+.endif
     fixed 4,60895,60941,60987,61033,61079,61125,61217,61263,61309,61355
     fixed 6,61171
     cmp r8d,62658
@@ -1390,7 +1433,11 @@ _start:
 .ifdef DEEP
 .ifdef HEADER
 .ifdef LOOP
+.ifdef STATE
+    cmp DWORD PTR [r15],0x3154534c
+.else
     cmp DWORD PTR [r15],0x3956494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3856494c
 .endif

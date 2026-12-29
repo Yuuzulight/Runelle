@@ -2631,10 +2631,72 @@ hosted and GNU assembly bytes, the linked image, control targets,
 stack accesses and private ABI are checked before execution. The 45
 bad displacement cases and 102 byte mutations stay data.
 
-The earlier scanner witness remains separate. Compiling a traversal
-that can turn its condition false requires the private lookahead and
-count cells, checked read and bump services, scanner predicates and
-statement calls. General loops and self-compilation remain unverified.
+### Changing the loop condition through private compiler cells
+
+LST1 extends the restricted loop compiler with a closed family of
+bootstrap system programs. For example, this fixture takes the back
+edge twice and returns 2 with zero ticks left.
+
+    system limit 2 art f()->Int{
+      put(0,2) put(2,0)
+      while get(0){
+        put(0,sub(get(0),1))
+        put(2,add(get(2),1))
+      }
+      return get(2)
+    }return f()
+
+Cell 0 holds a synthetic byte countdown. Cell 2 uses the count update
+from bump(). The pinned compiler supplies check(), hold(), load(),
+the selected binary() arms, get emission and the expression statement
+path. The restricted Runelle compiler itself requires a nonnegative
+literal index equal to 0 or 2 before emitting the service call. It
+refuses computed indices, read, write and unsupported operations.
+Public bindings remain immutable. This proof does not consume input
+bytes or advance a scanner cursor.
+
+Both native stages reproduce the 21714-byte compiler. The first 275
+and last 373 service sites reuse the LIV9 schedule with the suffix
+shifted by 3065 bytes. The pass omits redundant consecutive writes of
+the same site kind to cell 7, which bind() only reads. This keeps the
+pass at 57061 bytes within the bootstrap output span starting at cell
+4096. The pass uses disjoint source and output spans beginning at
+cells 64 and 24000, both inside the existing 65536-cell store.
+
+The native compiler writes a record with a complete 290-byte image.
+Each image must match the pinned hosted compiler, independent GNU
+assembly and family digest. Before execution the harness checks the
+runtime hash, object, linked ELF, relocations, control destinations,
+service sites and syscall locations. It excludes all 290 one-byte
+mutations of the first image. Each execution starts in a fresh process
+with no stdin and a cleared private frame. The only populated service
+slots are get, put and trap. The harness checks call-site identity,
+cell order, stack depth, saved registers and exact state transitions.
+There are no caller-provided addresses.
+
+The private envelope uses budgets 0–256, byte values 0–255 and
+counts 0–258, the last matching the scanner fixture's two extra
+bumps. A false test leaves the budget unchanged. A true test ticks
+before either update. Exhaustion exits 6, even when the count is
+already 258. With a tick left, exceeding 258 exits 2 at the count
+store. This is a private capacity refusal. The full bootstrap's
+65537 check and EOF handling are outside this fixture. Checked signed
+arithmetic guards are verified in the assembled bytes. The envelope
+makes signed overflow unreachable. A fault publishes nothing, while
+success publishes the final byte, count and remaining budget.
+
+Each build checks 32 native traces including a replay after 34 empty
+refusals, 870 malformed lowerings and 16 linked executions. Eight exit
+normally, five exhaust the budget and three reach the count cap. The
+six out-of-envelope seeds are rejected by the model before linking.
+The largest successful countdown performs 255 updates. The separate
+scanner proof still owns actual reads and simulated I/O faults.
+
+For scan() to run through this path the next dependencies are a
+verified private snapshot read with EOF and error ordering, bump()
+with its original bound and bad() path, the space() predicate and
+ordinary helper calls across that larger declaration set. General
+loops and scalar self-compilation remain unverified.
 
 ### Native bootstrap depth boundary
 
@@ -2767,7 +2829,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-seven raw and linked programs and
+oracles. The two runs must agree on all sixty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

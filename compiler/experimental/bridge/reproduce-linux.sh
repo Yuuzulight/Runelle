@@ -588,3 +588,15 @@ cmp loop/special.stage2 loop/special.stage3
 cmp loop/body.stage2 loop/body.stage3
 cp loop/special.stage3 loop/special.bin
 package loop/special b7bb331dcd3d8a56abab35d18b20405497818494381b23128d628d6dd5b70143
+
+check ce3af5c0c0051b9394144fe05b829061b63b35d890a2709eaa17af8456d1c4b5 ../state.runelle
+check 8466c736f2be1aeb68e75a9c54ca1e3889ce5f42a28747bde68a57526d7d979f ../state-lower.runelle
+mkdir state
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../state.runelle > "state/body.$stage"
+    timeout 5 "./$stage" < ../state-lower.runelle > "state/special.$stage"
+done
+cmp state/special.stage2 state/special.stage3
+cmp state/body.stage2 state/body.stage3
+cp state/special.stage3 state/special.bin
+package state/special 8a4aa78e688616fa3c4e1bc19c694f69b3e2dcf7fca08953ac34893c547a11da

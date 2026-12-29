@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  state: {
+    cells:24000,
+    source:'ce3af5c0c0051b9394144fe05b829061b63b35d890a2709eaa17af8456d1c4b5',
+    raw:'70904c97e2fc96d58521cb5a11d7ca82a64104de801cfa26aa2d7ffc0dd5b202',
+    lower:'8466c736f2be1aeb68e75a9c54ca1e3889ce5f42a28747bde68a57526d7d979f',
+    pass:'8a4aa78e688616fa3c4e1bc19c694f69b3e2dcf7fca08953ac34893c547a11da',
+    direct:'76121db874e3f0513b49bf4db268719d95b5bca87f4248e30c8689a89cc2ff12',
+    cases:(compile,source)=>require('./cell-check')(compile),
+  },
   loop: {
     cells:20000,
     source:'f62d01fe53850f305cc1a2f4be515ef2d865167fa22ab7b602735d4754807b06',
@@ -363,6 +372,23 @@ function shiftSource(read,lines) {
     .replace('add(eq(tok(),20386),eq(tok(),14252))',
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
+function stateSource(lines) {
+  // Only a literal index can be parsed here. number() leaves the
+  // checked immediate in cell 6 even after scan().
+  const helpers=[...lines.slice(122,126),...lines.slice(140,154),lines[157],...lines.slice(160,162),
+    ...lines.slice(178,191),'art cell()->Int {',' if eq(tok(),0) {} else { bad() } number()',
+    ' if add(eq(get(6),0),eq(get(6),2)) {} else { bad() } return 0','}'];
+  const intrinsic=[
+    'if add(add(eq(top(),1412),eq(top(),20386)),eq(top(),17332)) {',
+    lines[296].replace('expr()', 'if eq(top(),17332) { cell() } else { expr() }'),lines[297],
+    '} else { if eq(top(),7604) {',lines[301].replace('expr()','cell()'),
+    'put(4,16) emit()',lines[305],lines[306]];
+  return loopSource(lines).replace(lines.slice(178,186).join('\n')+'\n','')
+    .replace('art expr()',helpers.join('\n')+'\nart expr()')
+    .replace(lines[308],intrinsic.join('\n')+'\n'+lines[308])
+    .replace(lines[330]+'\n'+lines[334],lines[330]+'\n} }\n'+lines[334])
+    .replace('  } else { bad() }\n  return 0\n}\nart save()',lines[378]+'\n  return 0\n}\nart save()');
+}
 function loopSource(lines) {
   // body() takes only the while arm. Keep tick, leave and both
   // displacement calculations verbatim from the pinned compiler.
@@ -445,7 +471,7 @@ function signatureSource(lines) {
     'art main()->Int {',...lines.slice(308,311),'  return 0','}'].join('\n');
 }
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -455,7 +481,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'loop' ? loopSource(lines)
+  const body = profile === 'state' ? stateSource(lines)
+    : profile === 'loop' ? loopSource(lines)
     : profile === 'header' ? blockSource(lines).replace(lines[503],lines.slice(493,504).join('\n'))
     : profile === 'block' ? blockSource(lines)
     : profile === 'scoped' ? scopedSource(lines)
@@ -476,7 +503,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const probe = profile === 'decl' || profile === 'entry'
     ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
     : body;
-  const source = pin(Buffer.from(['signature','pushes','recur','live','loads','scoped','block','header','loop'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
+  const source = pin(Buffer.from(['signature','pushes','recur','live','loads','scoped','block','header','loop','state'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
@@ -487,14 +514,25 @@ function prepare(compiler,compilerBytes,live=false) {
   const size = s=>s.replaceAll('6975',String(bytes.length)).replaceAll('7007',String(bytes.length+32))
     .replaceAll('7100',String(pins.cells));
   // The limit arm changes only main. Reuse the identical service sites before it.
-  let sites=read((profile==='wide' ? 'math' : profile)+'-sites.inc');
-  if (profile==='header' || profile==='loop') {
+  let sites=read((profile==='state' ? 'loop' : profile==='wide' ? 'math' : profile)+'-sites.inc');
+  if (profile==='header' || profile==='loop' || profile==='state') {
     const original=read('block-sites.inc').split('\n').slice(0,672).join('\n')+'\n'+read('header-sites.inc');
     const rows=original.split('\n');
     // tick and the while arm replace sites 443–504. All subsequent
     // service positions move by the same 365 bytes.
     sites=profile==='header' ? original : rows.slice(0,442).join('\n')+'\n'+sites+
       rows.slice(504).join('\n').replace(/put\(4,(\d+)\)/g,(_,pc)=>'put(4,'+(Number(pc)+365)+')');
+  }
+  if (profile==='state') {
+    const rows=sites.split('\n');
+    // New intrinsic dispatch replaces the expr region. The suffix
+    // retains all its old service kinds, shifted by 3065 bytes.
+    sites=rows.slice(0,275).join('\n')+'\n'+read('state-sites.inc')+
+      rows.slice(375).join('\n').replace(/put\(4,(\d+)\)/g,(_,pc)=>'put(4,'+(Number(pc)+3065)+')');
+    // bind() never writes cell 7. Reuse consecutive equal kinds to
+    // keep the pass below the bootstrap's 61440-byte output ceiling.
+    let last;
+    sites=sites.replace(/ put\(7,(-?\d+)\)/g,(m,k)=>last===k ? '' : (last=k,m));
   }
   const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+sites+
     size(template.slice(-7).join('\n'))),pins.lower);
@@ -510,10 +548,10 @@ function prepare(compiler,compilerBytes,live=false) {
   const extra={};
   if (profile==='block') for (const name of ['pair','series','deep'])
     extra[name]=require('./top-check')(compile,source,name);
-  return {extra,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['loop','header','block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
+  return {extra,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['state','loop','header','block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   verifyRows(dir,bind,profile,live);
   if (profile==='block') for (const name of ['pair','series','deep'])
@@ -526,11 +564,11 @@ function verifyRows(dir,bind,profile,live) {
     });
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
-    if (['pair','series','deep','header','loop'].includes(profile) && !status) bind.validate(r.stdout,input[0],i);
+    if (['pair','series','deep','header','loop','state'].includes(profile) && !status) bind.validate(r.stdout,input[0],i);
     else if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['loop','header','deep','series','pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['state','loop','header','deep','series','pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['loop','header','deep','series','pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['state','loop','header','deep','series','pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};
