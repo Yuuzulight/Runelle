@@ -515,6 +515,7 @@ function profilePure(source, {
     throw new Fault('Limit');
   }
   const program = parse(source, sources);
+  if (program.numericV1) throw new Fault('UnsupportedNumericV1');
   if (program.hasInput && input === undefined) throw new Fault('MissingInput');
   if (!program.hasInput && input !== undefined) throw new Fault('UnexpectedInput');
 

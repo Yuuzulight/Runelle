@@ -7,11 +7,18 @@ const MAX_CAPACITY = 64;
 const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
 
+// Experimental, classic pure interpreter only. Keep ordinary identifiers untouched.
+const numericOps = new Map([
+  ['widen64', ['Int']], ['add64', ['Int64','Int64']], ['narrow64', ['Int64']],
+]);
+const fits64 = value => value >= -9223372036854775808n && value <= 9223372036854775807n;
+
 function parse(source, sources = []) {
-  return require('./modules').link(source, sources, parseUnit);
+  return require('./modules').link(source, sources,
+    (unit, library, resolve) => parseUnit(unit, library, resolve, false, sources.length === 0));
 }
 
-function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
+function parseUnit({ tokens, line }, library, resolve, aggregate = false, allowNumeric = false) {
   const functions = new Map();
   const exposed = new Map();
   const traits = new Map();
@@ -23,7 +30,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false, hasStrings = false;
+  let hasInput = false, hasStrings = false, numeric = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
   const themed = peek() === (library ? 'domain' : 'system');
@@ -42,12 +49,14 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     expect(!themed || peek() !== 'generate', 'Reserved');
     expect(/^[A-Za-z_]\w*$/.test(peek() ?? ''));
     expect(!['true','false','if','else','repeat'].includes(peek()) && !ops.has(peek()), 'Reserved');
+    expect(!numeric || (peek() !== 'Int64' && peek() !== 'i64' && !numericOps.has(peek())), 'Reserved');
     expect(!hasStrings || peek() !== 'String', 'Reserved');
     expect(!hasInput || (!bytes.has(peek()) && peek() !== 'Bytes'), 'Reserved');
     return tokens[p++].word;
   }
   function type() {
-    expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes') ||
+    expect(['Int','Bool'].includes(peek()) || (numeric && peek() === 'Int64') ||
+      data.has(peek()) || (hasInput && peek() === 'Bytes') ||
       (hasStrings && peek() === 'String'), 'Type');
     return tokens[p++].word;
   }
@@ -351,6 +360,27 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       p++;
       return { kind: 'const', type: 'Bool', value: Number(word === 'true'), height: 1 };
     }
+    if (numeric && word === 'i64') {
+      p++;
+      take('(');
+      const negative = peek() === '-';
+      if (negative) p++;
+      const digits = peek();
+      expect(/^\d+$/.test(digits));
+      expect(digits.length <= 19, 'Range');
+      const value = BigInt(negative ? '-' + digits : digits);
+      expect(fits64(value), 'Range');
+      p++;
+      take(')');
+      return { kind: 'const', type: 'Int64', value, height: 1 };
+    }
+    if (numeric && numericOps.has(word)) {
+      const at = tokens[p++].line;
+      const args = list(next);
+      const types = numericOps.get(word);
+      expect(args.length === types.length && args.every((a,i) => a.type === types[i]), 'Type');
+      return { ...node(word, word === 'narrow64' ? 'Int' : 'Int64', args), line: at };
+    }
     if (word === '-' || /^\d+$/.test(word)) {
       if (word === '-') p++;
       expect(/^\d+$/.test(peek()));
@@ -508,6 +538,16 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take(themed ? 'domain' : 'module');
     take(library);
   } else take(themed ? 'system' : 'program');
+  if (/^numeric_v[0-9]+$/.test(peek())) {
+    expect(allowNumeric && !library && !themed && peek() === 'numeric_v1', 'UnsupportedNumericV1');
+    numeric = true;
+    p++;
+  }
+  // At each declaration boundary only ordinary functions or the root may follow.
+  function numericBoundary() {
+    if (numeric) expect(peek() === 'fn' || peek() === 'return', 'UnsupportedNumericV1');
+  }
+  numericBoundary();
   if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
@@ -516,6 +556,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     p++;
     hasStrings = true;
   }
+  if (!library && peek() === 'numeric_v1') throw new Fault('UnsupportedNumericV1',tokens[p].line);
   while (keyword() === 'import') {
     const at = tokens[p++].line;
     const from = id();
@@ -539,6 +580,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     if (peek() === '<') {
+      expect(!numeric, 'UnsupportedNumericV1');
       genericDefinition(name,visible);
       continue;
     }
@@ -555,6 +597,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
     if (peek() === 'requires' || peek() === 'ensures') {
+      expect(!numeric, 'UnsupportedNumericV1');
       expect(!params.has('result'), 'Reserved');
       const post = new Map(params);
       post.set('result', { index: params.size, type: result });
@@ -573,6 +616,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('}');
     functions.set(name, { index: functions.size, types, body, requires, ensures });
     if (visible) exposed.set(name,functions.get(name));
+    numericBoundary();
   }
   if (library) {
     expect(!peek());
@@ -582,7 +626,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   const root = expr(new Map());
   expect(!peek());
   if (!aggregate) expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
-  return { functions, root, data, hasInput, hasStrings, hasTraits: traits.size > 0,
+  return { functions, root, data, ...(numeric ? { numericV1: true } : {}), hasInput, hasStrings, hasTraits: traits.size > 0,
     hasGenerics: genericCount > 0, hasConstants: constants.size > 0 };
 }
 
@@ -626,6 +670,15 @@ function evaluate(root, inputs, snapshot) {
     const [a,b] = args;
     let value;
     switch (n.kind) {
+      case 'widen64': return BigInt(a);
+      case 'add64': {
+        const sum = a + b;
+        if (!fits64(sum)) throw new Fault('Overflow',n.line);
+        return sum;
+      }
+      case 'narrow64':
+        if (a < -2147483648n || a > 2147483647n) throw new Fault('Overflow',n.line);
+        return Number(a);
       case 'string': {
         let size = n.bytes;
         for (let i = 0; i < args.length; i++) size += strings.width(n.args[i].type,args[i]);
