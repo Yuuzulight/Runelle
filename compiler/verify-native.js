@@ -4,11 +4,12 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { run } = require('../runelle/pure');
-const { native, nativeConstants } = require('./native');
+const { native, nativeConstants, nativeModules } = require('./native');
 const { cases, invalid } = require('./scalar-cases');
 const spellCases = require('../examples/system/spell-scalar-cases');
 const weaveCases = require('../examples/system/weave-scalar-cases');
 const constantCases = require('../examples/constants/compiled-cases');
+const moduleCases = require('../examples/modules/compiled-cases');
 
 // Only system tools on PATH. Use absolute Node and linker paths.
 process.env.PATH = process.env.SystemRoot + '\\System32';
@@ -75,6 +76,21 @@ for (const {name,source,inline,expected} of constantCases) {
 }
 console.log('Compiled constant: PE byte equality observed',constantEqual,'of',constantCases.length,'pairs');
 assert.equal(constantEqual,constantCases.length,'Compiled constant linked PE bytes differ');
+
+for (const {name,source,sources,inline,expected} of moduleCases) {
+  assert.equal(outcome(()=>run(source,undefined,sources)),expected,name);
+  assert.equal(outcome(()=>run(inline)),expected,name);
+  const builds=[];
+  assert.equal(outcome(()=>nativeModules(source,[...sources].reverse(),(obj,pe)=>builds.push({obj,pe}))),expected,name);
+  assert.equal(outcome(()=>native(inline,(obj,pe)=>builds.push({obj,pe}))),expected,name);
+  const [a,b]=builds;
+  assert.deepEqual(a.obj,b.obj,name);
+  if (!a.pe.equals(b.pe)) reportDifference(a.pe,b.pe);
+  assert.deepEqual(a.pe,b.pe,name);
+  console.log('Module',name,'COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
+}
+console.log('Compiled module and equivalent inline PE parity passed',moduleCases.length);
+
 for (const [file,status,output] of [
   ['sum.runelle',0,'10'], ['compiler/pick.runelle',0,'-4'],
   ['compiler/digit.runelle',0,'true'], ['example.runelle',1,'Syntax'],
