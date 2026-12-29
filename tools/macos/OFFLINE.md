@@ -10,7 +10,9 @@ binaries are needed.
 The manifest (`tools/macos/SHA256SUMS`) pins:
 
 * Core interpreter and CLI (`cli.js`, `runelle/*.js`, `compiler/pure.js`,
-  `stdlib/ascii.runelle`, `stdlib/bounds.runelle`, examples, and fixtures).
+  examples, and fixtures).
+* Offline package runner, standard library JavaScript and Runelle modules,
+  diagnostics, language server, and profiler.
 * macOS CLI installer and smoke suite (`tools/macos/{setup.js,app.js,smoke.js,README.md,OFFLINE.md}`).
 * Darwin runtime, stage 0 `arm64` seed, `x86_64` reference compiler, and the
   native Apple Silicon `arm64` 3-stage self-hosting compiler and verifier
