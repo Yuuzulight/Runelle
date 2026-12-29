@@ -1,0 +1,17 @@
+fixture,routine,instructions,calls,branches,fuelChecks,stackVectorLoads,stackVectorStores,bytesRead,pushLaneTests
+empty,entry,18,0,2,0,0,0,0,0
+empty,root,96,1,16,10,6,8,0,0
+empty,render,66,1,6,2,5,5,0,0
+empty,total,180,2,24,12,11,13,0,0
+binary,entry,18,0,2,0,0,0,0,0
+binary,root,3680,1,528,10,6,1544,0,0
+binary,observe,34432,256,5376,3840,4864,2432,256,0
+binary,above,6144,256,768,768,512,256,0,0
+binary,render,92,1,10,2,5,5,0,0
+binary,total,44366,514,6684,4620,5387,4237,256,0
+digits,entry,18,0,2,0,0,0,0,0
+digits,root,3680,1,528,10,6,1544,0,0
+digits,observe,32256,256,4864,3584,4864,2304,256,0
+digits,above,6144,256,768,768,512,256,0,0
+digits,render,66,1,6,2,5,5,0,0
+digits,total,42164,514,6168,4364,5387,4109,256,0

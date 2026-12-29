@@ -3,7 +3,7 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind each value to one, three, five or six 16-byte blocks.
 // Only the private fixture harness links these objects.
-function encode(source,wire,target,profile,borrow=false,generation=false,forward=false) {
+function encode(source,wire,target,profile,borrow=false,generation=false,forward=false,lastUse=false) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
@@ -11,6 +11,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   const bindings=borrow?JSON.parse(require('./form-borrow').plan(source,wire))[3]:null;
   const commits=generation?JSON.parse(require('./form-generation').plan(source,wire))[2]:null;
   const transfers=forward?JSON.parse(require('./form-forward').plan(source,wire))[2]:null;
+  const reuse=lastUse?JSON.parse(require('./form-last-use').plan(source,wire))[2]:null;
+  const heads=new Set((reuse||[]).filter(Boolean).map(r=>r[0]));
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
@@ -243,9 +245,10 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           // seed/result in XMM registers across the loop test.
           emit('813c24'); word(10000); jump('0f87','limit');
           emit('c7442404'); word(0);
-          if (commits?.[target]) {
-            const [state,,,cap,,[head,len,first,stride,count,index]]=commits[target];
-            if (kind!=='carrier'||state!==t||head!==0||stride!==4||first+cap*stride>count)
+          if (commits?.[target] || reuse?.[target]) {
+            const replace=reuse?.[target];
+            const count=control[1],index=count+control[3];
+            if (kind!=='carrier'||count!==96||(replace&&replace[1]!==t))
               throw Error('Generation region');
             // Pin one private seed. No borrowed address survives the call.
             spill(kind);
@@ -254,12 +257,20 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
             emit('3b4424'); bytes.push(count); jump('0f83',end);
             peak=Math.max(peak,depth*16+32+peaks[target]);
             jump('e8',target);
-            // Recheck the private cursor before the first write. The
-            // complete old prefix stays in place, including tail padding.
-            emit('8b4424'); bytes.push(len); emit('83f8'); bytes.push(cap);
-            jump('0f83','capacity');
-            emit('660f7f0424660f7e4c84'); bytes.push(first);
-            emit('ff4424'); bytes.push(len); emit('ff4424'); bytes.push(index);
+            if (replace) {
+              // The helper and callback have returned. All read-only aliases
+              // are dead. Change only the head of the private seed copy.
+              emit('660f7f0424');
+            } else {
+              const [state,,,cap,,[head,len,first,stride,limit,cursor]]=commits[target];
+              if (state!==t||head!==0||stride!==4||first+cap*stride>count||limit!==count||cursor!==index)
+                throw Error('Generation append span');
+              emit('8b4424'); bytes.push(len); emit('83f8'); bytes.push(cap);
+              jump('0f83','capacity');
+              emit('660f7f0424660f7e4c84'); bytes.push(first);
+              emit('ff4424'); bytes.push(len);
+            }
+            emit('ff4424'); bytes.push(index);
             jump('e9',alt);
             mark(end);
             reloadCollection(); emit('660f6f6c2450');
@@ -448,7 +459,14 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
       }
       scalar();
     }
-    if (commits?.[id]) {
+    if (heads.has(id)) {
+      // This private continuation returns only the staged first field.
+      // Keep the old head spill in the conservative stack certificate.
+      charge();
+      visit(body[3][0]); low(); scalar();
+      peak=Math.max(peak,16);
+      charge(); charge(); // tail field, old-record parameter
+    } else if (commits?.[id]) {
       const [,,,[head,tail]]=body;
       const [,collection,,cap]=commits[id];
       if (bindings[id][0]!=='repeat'||fields.get(collection)[1]!==cap)
@@ -531,6 +549,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileLastUseText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true,true,true),
   compileForwardText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true,true),
   compileGenerationText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true),
   compileBorrowText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true),

@@ -2,7 +2,7 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source,linked=false,direct=false,borrow=false,generation=false,forward=false) {
+module.exports=function reference(source,linked=false,direct=false,borrow=false,generation=false,forward=false,lastUse=false) {
   const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
@@ -133,6 +133,28 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
       }
       forwarded.set(n.fn,{refs,offsets});
     }
+  }
+  // Derive the two ends of a private continuation independently.
+  // Whole-state uses must be projections or direct forwarded arguments.
+  const owners=new Set(),heads=new Set();
+  if (lastUse) for (const [callback,kind] of views) {
+    if (kind!=='repeat'||size(callback.types[0])!==96) continue;
+    const root=callback.body,via=root.kind==='call';
+    const leaf=via?root.fn:callback,ctor=leaf.body;
+    if (ctor.kind!=='construct'||(via&&!forwarded.has(leaf))) continue;
+    const alias=i=>via?forwarded.get(leaf).refs[i]&&root.args[i].index===0:i===0;
+    const tail=ctor.args[1];
+    if (tail.kind!=='field'||tail.index!==1||tail.args[0].kind!=='param'||
+        !alias(tail.args[0].index)) continue;
+    function closed(n,tracks) {
+      if (n.kind==='field'&&n.args[0].kind==='param') return true;
+      if (n.kind==='param') return !tracks(n.index);
+      return (n.args||[]).every(child=>closed(child,tracks));
+    }
+    if (via && !root.args.every((a,i)=>alias(i)||closed(a,j=>j===0))) continue;
+    if (!closed(ctor,alias)) continue;
+    owners.add(callback);
+    heads.add(leaf);
   }
   let serial=0;
   for (const [id,fn] of routines.entries()) {
@@ -275,6 +297,17 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               n.fn.types[1]!=='Int' || n.fn.body.type!==seed.type)
             throw Error('Invalid state callback');
           tree(count); save(count.type); tree(seed);
+          if (owners.has(n.fn)) {
+            const w=size(seed.type);
+            emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0');
+            save(seed.type);
+            emit(a+':','mov eax,[rsp+'+(w+4)+']','cmp eax,[rsp+'+w+']','{disp32} jae '+b,
+              'call F'+target,'movdqa [rsp],xmm0','inc DWORD PTR [rsp+'+(w+4)+']',
+              '{disp32} jmp '+a,b+':');
+            for (let off=0;off<w;off+=16) emit('movdqa xmm'+off/16+',[rsp+'+off+']');
+            release(seed.type);
+            return release(count.type);
+          }
           if (deltas.has(n.fn)) {
             const w=size(seed.type),cap=deltas.get(n.fn);
             emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0');
@@ -497,7 +530,15 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
       }
       emit('movd xmm0,eax');
     }
-    if (deltas.has(fn)) {
+    if (heads.has(fn)) {
+      emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
+      tree(fn.body.args[0]);
+      emit('movd eax,xmm0','movd xmm0,eax');
+      for (const node of [fn.body.args[1],fn.body.args[1].args[0]]) {
+        if (!['field','param'].includes(node.kind)) throw Error('Unverified tail');
+        emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
+      }
+    } else if (deltas.has(fn)) {
       const [head,append]=fn.body.args;
       emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
       tree(head); emit('movd eax,xmm0','movd xmm0,eax'); save(head.type);
