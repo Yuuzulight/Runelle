@@ -1,0 +1,322 @@
+'use strict';
+// Offline qualification only. No input, exported compiler, linker or executable.
+const assert = require('node:assert/strict');
+const { lower } = require('../../compiler/scalar');
+const { fromScalarIR } = require('../../ir/schema');
+const { validateModule } = require('../../ir/validator');
+const { evaluateModule } = require('../../ir/evaluator');
+const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
+const { run } = require('../../runelle/pure');
+const decode = require('./decode');
+
+function leaf(mod) {
+  validateModule(mod);
+  const entry = mod.functions[mod.entry].body;
+  const helper = mod.functions[0];
+  const call = entry.instructions.at(-1);
+  if (mod.functions.length !== 1) {
+    // Only a final call or repeat may use the earlier two-Int helper.
+    assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
+      helper.params.length === 2 && helper.params.every(p => p.type === 'Int') &&
+      helper.returnType === 'Int' && ['call','repeat'].includes(call?.op) && call.callee === 0 &&
+      entry.terminator.value === call.id, 'unsupported functions');
+  }
+  let instructionsLeft = 32;
+  const words = [], edges = [], regs = new Map();
+  const put = w => words.push(w);
+  const mov = (d, n) => put(0x52800000 + (n & 65535) * 32 + d);
+  function branch(cond) {
+    edges.push([words.length, cond]);
+    put(0);
+  }
+  function repeat(i) {
+    // IR has already evaluated count, then seed. Unsigned HI catches negatives too.
+    put(0x2a0003e2 + regs.get(i.count) * 65536);
+    put(0x2a0003e1 + regs.get(i.seed) * 65536);
+    mov(15, 10000);
+    put(0x6b0f005f); // cmp w2,w15
+    put(0x54000069); // b.ls valid
+    mov(2, 3);       // invalid count retains remaining fuel
+    put(0xd65f03c0);
+    put(0x35000042); // valid: cbnz w2,enter
+    put(0xd65f03c0); // zero count returns seed, status already zero
+
+    put(0xa9bf7bfd); // enter: save fp/lr
+    put(0x910003fd);
+    put(0xa9bf53f3); // stp x19,x20,[sp,#-16]!
+    put(0x2a0203f3); // mov w19,w2 (count)
+    mov(20, 0);      // i
+    put(0x2a1403e2); // loop: mov w2,w20 (w0 fuel, w1 acc)
+    put(0x94000008); // bl helper
+    put(0x35000082); // cbnz w2,restore on first fault
+    put(0x11000694); // add w20,w20,#1, proven i < count <= 10000
+    put(0x6b13029f); // cmp w20,w19
+    put(0x54ffff63); // b.lo loop (-5 words)
+    put(0xa8c153f3); // restore: ldp x19,x20,[sp],#16
+    put(0xa8c17bfd);
+    put(0xd65f03c0);
+  }
+  function block({instructions, terminator}, destination) {
+    instructionsLeft -= instructions.length;
+    assert.ok(instructionsLeft >= 0, 'instruction cap');
+    for (const i of instructions) {
+      assert.ok(i.cost <= 4095, 'imm12');
+      if (i.cost) {
+        put(0x71000000 + i.cost * 1024); // subs w0,w0,#cost
+        branch(3); // lo
+      }
+      if (i.op === 'charge') continue;
+      if (i.op === 'repeat') {
+        assert.ok(i === call && instructions === entry.instructions, 'unsupported repeat');
+        return repeat(i);
+      }
+      if (i.op === 'call') {
+        assert.ok(i === call && instructions === entry.instructions, 'unsupported call');
+        // w0 retains shared fuel. Arguments have already evaluated in IR order.
+        put(0x2a0003e1 + regs.get(i.args[0]) * 65536);
+        put(0x2a0003e2 + regs.get(i.args[1]) * 65536);
+        put(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
+        put(0x910003fd); // mov x29,sp
+        put(0x94000003); // bl helper, immediately after restore and ret
+        put(0xa8c17bfd); // ldp x29,x30,[sp],#16
+        put(0xd65f03c0); // forward w0/w1/w2 unchanged on success or fault
+        return;
+      }
+      const d = 3 + regs.size;
+      assert.ok(d <= 15, 'register cap');
+      regs.set(i.id, d);
+      if (i.op === 'param') {
+        put(0x2a0003e0 + (1 + i.index) * 65536 + d);
+      } else if (i.op === 'const') {
+        mov(d, i.value);
+        put(0x72a00000 + (i.value >>> 16) * 32 + d);
+      } else if (i.op === 'if') {
+        // The validator guarantees unique SSA ids and lexical dominance.
+        // Allocate both arms statically, debit only the arm actually entered.
+        const test = words.length;
+        put(0);
+        block(i.then, d);
+        const jump = words.length;
+        put(0);
+        const offset = words.length - test;
+        assert.ok(offset > 0 && offset < 2 ** 18);
+        words[test] = 0x34000000 + offset * 32 + regs.get(i.cond); // cbz
+        block(i.else, d);
+        const skip = words.length - jump;
+        assert.ok(skip > 0 && skip < 2 ** 25);
+        words[jump] = 0x14000000 + skip; // b
+      } else if (['add','sub','mul','lt','eq'].includes(i.op)) {
+        const operands = regs.get(i.rhs) * 65536 + regs.get(i.lhs) * 32;
+        if (i.op === 'add' || i.op === 'sub') {
+          put((i.op === 'add' ? 0x2b000000 : 0x6b000000) + operands + d);
+          branch(6); // vs
+        } else if (i.op === 'mul') {
+          put(0x9b207c00 + operands + d); // smull xd,wn,wm
+          put(0xeb20c01f + d * 65536 + d * 32); // cmp xd,wd,sxtw
+          branch(1); // ne
+        } else {
+          put(0x6b00001f + operands); // cmp
+          put((i.op === 'lt' ? 0x1a9fa7e0 : 0x1a9f17e0) + d); // cset
+        }
+      } else if (i.op === 'not') {
+        put(0x52000000 + regs.get(i.operand) * 32 + d); // eor #1
+      } else throw Error('unsupported ' + i.op);
+    }
+    put(0x2a0003e0 + regs.get(terminator.value) * 65536 + destination);
+  }
+  function finish(status) {
+    mov(2, status);
+    put(0xd65f03c0);
+  }
+  block(entry, 1);
+  if (mod.functions.length === 2) {
+    regs.clear(); // SSA names and register allocation are function-local
+    block(helper.body, 1);
+  }
+  finish(0);
+  const limit = words.length;
+  mov(0, 0);
+  finish(3);
+  const overflow = words.length;
+  finish(1);
+  for (const [at, cond] of edges) {
+    const delta = (cond === 3 ? limit : overflow) - at;
+    assert.ok(delta > 0 && delta < 2 ** 18);
+    words[at] = 0x54000000 + delta * 32 + cond;
+  }
+  const text = Buffer.alloc(words.length * 4);
+  words.forEach((w, j) => text.writeUInt32LE(w, j * 4));
+  return text;
+}
+
+// Minimal in-memory MH_OBJECT specimen, no relocations or external references.
+function specimen(text) {
+  const sym = Math.ceil((232 + text.length) / 8) * 8;
+  const b = Buffer.alloc(sym + 32);
+  function fields(off, ...values) {
+    values.forEach((v, j) => b.writeUInt32LE(v, off + j * 4));
+  }
+  fields(0, 0xfeedfacf, 0x0100000c, 0, 1, 3, 200);
+  fields(32, 0x19, 152);
+  fields(64, text.length, 0, 232, 0, text.length, 0, 5, 5, 1);
+  b.write('__text', 104);
+  b.write('__TEXT', 120);
+  fields(144, text.length, 0, 232, 2, 0, 0, 0x80000400);
+  fields(184, 0x32, 24, 1, 11 << 16); // macOS 11
+  fields(208, 2, 24, sym, 1, sym + 16, 16);
+  text.copy(b, 232);
+  fields(sym, 1, 0x10f); // external N_SECT, section 1, offset zero
+  b.write('_runelle_leaf', sym + 17);
+  return b;
+}
+
+const fixtures = [
+  ['repeat(0,10,step)', 10], ['repeat(1,-7,step)', -7],
+  ['repeat(3,10,step)', 7], ['repeat(2,-2147483648,step)', 'Overflow'],
+  ['repeat(-1,10,step)', 'Limit'], ['repeat(10001,10,step)', 'Limit'],
+  ['repeat(10001,add(2147483647,1),step)', 'Overflow'],
+  ['repeat(0,add(2147483647,1),step)', 'Overflow'],
+  ['repeat(10000,10,step)', 'Limit'],
+  ['repeat(add(1,2),sub(5,2),step)', 0],
+  ['step(10,4)', 6],
+  ['step(-2147483648,1)', 'Overflow'],
+  ['step(add(2147483647,1),4)', 'Overflow'],
+  ['step(0,mul(65536,65536))', 'Overflow'],
+  ['step(add(40,4),mul(1,2))', 42],
+  ['step(if false { mul(65536,65536) } else { 1 },2)', -1],
+  ['sub(5,12)', -7],
+  ['mul(-32768,65536)', -2147483648], ['mul(65536,65536)', 'Overflow'],
+  ['mul(-2147483648,-1)', 'Overflow'], ['mul(46340,46340)', 2147395600],
+  ['mul(46341,46341)', 'Overflow'], ['mul(-2147483648,0)', 0],
+  ['mul(-2147483648,2147483647)', 'Overflow'],
+  ['if true { 7 } else { mul(65536,65536) }', 7],
+  ['if false { 7 } else { mul(65536,65536) }', 'Overflow'],
+  ['if lt(-1,0) { mul(3,4) } else { sub(-2147483648,1) }', 12],
+  ['if false { mul(65536,65536) } else { -8 }', -8],
+  ['add(if false { 8 } else { if true { 9 } else { 10 } },1)', 10],
+  ['not(if false { true } else { eq(4,5) })', true],
+  ['add(21,21)', 42], ['add(2147483647,1)', 'Overflow'],
+  ['sub(-2147483648,1)', 'Overflow'], ['sub(-2147483648,0)', -2147483648],
+  ['sub(2147483647,-1)', 'Overflow'], ['add(-2147483648,-1)', 'Overflow'],
+  ['add(2147483647,0)', 2147483647], ['sub(add(-5,10),12)', -7],
+  ['lt(-2147483648,2147483647)', true], ['lt(2147483647,-1)', false],
+  ['not(eq(-7,-7))', false], ['not(eq(0,1))', true],
+  ['add(add(2147483647,1),sub(1,2))', 'Overflow'],
+];
+function source(expr, system = false) {
+  const decl = /^(step|repeat)\(/.test(expr)
+    ? (system ? 'art' : 'fn') + ' step(x:Int,i:Int)->Int{return sub(x,i)} ' : '';
+  return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
+}
+const checked = expr => fromScalarIR(lower(source(expr)));
+let comparisons = 0;
+for (const [expr, expected] of fixtures) {
+  const mod = checked(expr);
+  assert.deepEqual(fromScalarIR(lower(source(expr, true))), mod);
+  if (typeof expected === 'string') assert.throws(() => run(source(expr)), e => e.detail.code === expected);
+  else assert.equal(run(source(expr)), expected);
+  const text = leaf(mod), obj = specimen(text);
+  assert.deepEqual(obj, specimen(leaf(checked(expr))));
+  const { sections, symtab } = validateMachoArm64(obj);
+  assert.equal(sections.length, 1);
+  const s = sections[0];
+  assert.deepEqual([s.segname,s.sectname,s.align,s.nreloc,symtab.nsyms], ['__TEXT','__text',2,0,1]);
+  assert.deepEqual(symtab.symbols[0], {
+    index: 0, name: '_runelle_leaf', type: 15, sect: 1, desc: 0, value: 0n,
+  });
+  const bytes = obj.subarray(s.offset, s.offset + Number(s.size));
+  assert.deepEqual(bytes, text);
+  const model = decode(bytes);
+  for (const fuel of [0,1,2,3,4,5,6,7,8,9,10,11,12,10000]) {
+    const ref = evaluateModule(mod, {fuel});
+    const got = model(fuel);
+    assert.deepEqual(got, [ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], expr + ' fuel ' + fuel);
+    if (ref.ok && ref.returnType === 'Bool') assert.ok(got[1] === 0 || got[1] === 1);
+    comparisons++;
+  }
+}
+// Offline only. This custom evaluator budget reaches the maximum legal count.
+// The last index is 9999, so 10 - sum(0..9999) = -49994990.
+const maximum = checked('repeat(10000,10,step)');
+const modelMaximum = decode(leaf(maximum));
+for (const [fuel, expected] of [[30002,'Limit'], [30003,-49994990]]) {
+  const ref = evaluateModule(maximum, {fuel});
+  assert.deepEqual([ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], [0,expected]);
+  assert.deepEqual(modelMaximum(fuel), [0,expected]);
+  comparisons++;
+}
+for (const expr of ['div(1,0)','if true { 1 } else { div(1,0) }'])
+  assert.throws(() => leaf(checked(expr)), /unsupported/);
+assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x} return id(7)'))),
+  /unsupported functions/);
+const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
+for (const expr of ['add(step(2,1),3)', 'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
+  assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
+const boolStep = 'program fn step(x:Bool,i:Int)->Bool{return not(x)} return repeat(3,true,step)';
+assert.throws(() => leaf(fromScalarIR(lower(boolStep))), /unsupported functions/);
+const recursive = checked('step(10,4)');
+recursive.functions[1].body.instructions.at(-1).callee = 1;
+assert.throws(() => leaf(recursive), e => e.code === 'INVALID_CONTROL_FLOW');
+assert.throws(() => leaf(checked('not('.repeat(13) + 'true' + ')'.repeat(13))), /register cap/);
+const bad = checked('true');
+bad.functions[0].body.instructions[0].value = 2;
+assert.throws(() => leaf(bad), e => e.code === 'TYPE_ERROR');
+const large = checked('1');
+large.functions[0].body.instructions[0].cost = 4096;
+assert.throws(() => leaf(large), /imm12/);
+// Unreachable arms still need validation and count against the static cap.
+const oversized = checked('if true { 1 } else { 0 }');
+const otherwise = oversized.functions[0].body.instructions.at(-1).else;
+for (let i = 0; i < 28; i++) otherwise.instructions.push({op:'charge', cost:1});
+assert.throws(() => leaf(oversized), /instruction cap/);
+
+// Decode-only tampering. No mutated buffer reaches the hosted fixture list.
+const loop = leaf(checked('repeat(3,10,step)'));
+const back = loop.indexOf(Buffer.from('63ffff54','hex'));
+assert.ok(back > 0);
+for (const [relative, mutation] of [[0,0x54ffff83], [4,0xd65f03c0], [-12,0x35000062]]) {
+  const corrupt = Buffer.from(loop);
+  corrupt.writeUInt32LE(mutation, back + relative);
+  assert.throws(() => decode(corrupt));
+}
+const brokenCall = leaf(checked('step(10,4)'));
+assert.equal(brokenCall.readUInt32LE(56), 0x94000003);
+brokenCall.writeUInt32LE(0x94000002, 56); // would land on the caller's ret
+assert.throws(() => decode(brokenCall));
+brokenCall.writeUInt32LE(0x94000003, 56);
+brokenCall.writeUInt32LE(0xd65f03c0, 60); // missing frame restore
+assert.throws(() => decode(brokenCall));
+const product = leaf(checked('mul(65536,65536)'));
+assert.equal(product.readUInt32LE(44), 0xeb25c0bf); // cmp x5,w5,sxtw
+product.writeUInt32LE(0xeb24c0bf, 44); // wrong sign-extension source
+assert.throws(() => decode(product), /unknown word/);
+const choice = leaf(checked('if true { 1 } else { 0 }'));
+assert.equal(choice.readUInt32LE(24) >>> 24, 0x34);
+choice.writeUInt32LE(0x34000003, 24); // cbz w3 to itself
+assert.throws(() => decode(choice));
+const bytes = leaf(checked('add(21,21)'));
+assert.throws(() => validateMachoArm64(specimen(bytes).subarray(0, 233)));
+assert.throws(() => decode(bytes.subarray(1)));
+bytes.writeUInt32LE(0x54000003, 4); // self edge
+assert.throws(() => decode(bytes));
+bytes.writeUInt32LE(0xffffffff, 4);
+assert.throws(() => decode(bytes));
+console.log(fixtures.length, 'objects,', comparisons, 'decoded outcomes matched, no native execution');
+
+// Only these trusted fixtures are available to the hosted hardware check.
+module.exports = [
+  'add(21,21)', 'add(2147483647,1)', 'lt(-2147483648,2147483647)',
+  'sub(5,12)', 'sub(-2147483648,1)',
+  'mul(-32768,65536)', 'mul(65536,65536)', 'mul(-2147483648,-1)',
+  'if true { 7 } else { mul(65536,65536) }',
+  'if false { 7 } else { mul(65536,65536) }',
+  'step(10,4)', 'step(-2147483648,1)', 'step(add(2147483647,1),4)',
+  'repeat(0,10,step)', 'repeat(3,10,step)', 'repeat(2,-2147483648,step)',
+  'repeat(-1,10,step)', 'repeat(10001,10,step)', 'repeat(10001,add(2147483647,1),step)',
+].map(expr => {
+  const mod = checked(expr);
+  return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {
+    const r = evaluateModule(mod, { fuel });
+    return [fuel, r.fuelRemaining, r.ok ? 0 : r.fault === 'Limit' ? 3 : 1, r.ok ? r.raw : 0].join(' ');
+  }).join('\n') + '\n' };
+});

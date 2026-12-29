@@ -1,0 +1,182 @@
+'use strict';
+// Every host runs the structural and differential checks. No skipped tests.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
+
+const fixtures = require('./check');
+test('A64 typed leaf offline encodings and evaluator parity', () => {
+  assert.deepEqual(fixtures.map(f => f.expr), [...references.keys()]);
+  assert.equal(fixtures.length, 19);
+  for (const f of fixtures) {
+    assert.equal(f.expected.trim().split('\n').length, 11);
+    const source = reference(references.get(f.expr));
+    const instructions = source.split('\n').filter(line => /^[a-z]/.test(line));
+    assert.equal(instructions.length * 4, f.text.length, f.expr);
+  }
+});
+
+// Independent mnemonic recipes. No instruction fields come from the JS emitter.
+const subtract = 'subs w5,w3,w4\nb.vs Loverflow';
+const multiply = 'smull x5,w3,w4\ncmp x5,w5,sxtw\nb.ne Loverflow';
+const references = new Map([
+  ['add(21,21)', [21, 0, 21, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
+  ['add(2147483647,1)', [65535, 32767, 1, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
+  ['lt(-2147483648,2147483647)', [0, 32768, 65535, 32767, 'cmp w3,w4\ncset w5,lt']],
+  ['sub(5,12)', [5, 0, 12, 0, subtract]],
+  ['sub(-2147483648,1)', [0, 32768, 1, 0, subtract]],
+  ['mul(-32768,65536)', [32768, 65535, 0, 1, multiply]],
+  ['mul(65536,65536)', [0, 1, 0, 1, multiply]],
+  ['mul(-2147483648,-1)', [0, 32768, 65535, 65535, multiply]],
+  ['if true { 7 } else { mul(65536,65536) }', true],
+  ['if false { 7 } else { mul(65536,65536) }', false],
+  ['step(10,4)', 'difference'],
+  ['step(-2147483648,1)', 'helperOverflow'],
+  ['step(add(2147483647,1),4)', 'argumentOverflow'],
+  ['repeat(0,10,step)', {count:0, seed:10}],
+  ['repeat(3,10,step)', {count:3, seed:10}],
+  ['repeat(2,-2147483648,step)', {count:2, seed:-2147483648}],
+  ['repeat(-1,10,step)', {count:-1, seed:10}],
+  ['repeat(10001,10,step)', {count:10001, seed:10}],
+  ['repeat(10001,add(2147483647,1),step)', {count:10001, fault:true}],
+]);
+const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
+function reference(recipe) {
+  const debit = 'subs w0,w0,#1\nb.lo Llimit\n';
+  const exits = 'movz w2,#0\nret\nLlimit:\nmovz w0,#0\nmovz w2,#3\nret\nLoverflow:\nmovz w2,#1\nret\n';
+  if (Object.hasOwn(recipe, 'count')) {
+    const literal = (reg, v) => debit + 'movz ' + reg + ',#' + (v & 65535) +
+      '\nmovk ' + reg + ',#' + (v >>> 16) + ',lsl #16\n';
+    const seed = recipe.fault
+      ? debit + literal('w4',2147483647) + literal('w5',1) +
+        'adds w6,w4,w5\nb.vs Loverflow\nmov w2,w3\nmov w1,w6\n'
+      : literal('w4',recipe.seed) + 'mov w2,w3\nmov w1,w4\n';
+    return header + debit + literal('w3',recipe.count) + seed +
+      'movz w15,#10000\ncmp w2,w15\nb.ls Lvalid\nmovz w2,#3\nret\n' +
+      'Lvalid:\ncbnz w2,Lenter\nret\nLenter:\nstp x29,x30,[sp,#-16]!\nmov x29,sp\n' +
+      'stp x19,x20,[sp,#-16]!\nmov w19,w2\nmovz w20,#0\n' +
+      'Lloop:\nmov w2,w20\nbl Lstep\ncbnz w2,Lrestore\nadd w20,w20,#1\n' +
+      'cmp w20,w19\nb.lo Lloop\nLrestore:\nldp x19,x20,[sp],#16\n' +
+      'ldp x29,x30,[sp],#16\nret\nLstep:\n' +
+      debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
+      subtract + '\nmov w1,w5\n' + exits;
+  }
+  if (typeof recipe === 'string') {
+    const argumentsByCase = {
+      difference: debit + 'movz w3,#10\nmovk w3,#0,lsl #16\n' +
+        debit + 'movz w4,#4\nmovk w4,#0,lsl #16\nmov w1,w3\nmov w2,w4\n',
+      helperOverflow: debit + 'movz w3,#0\nmovk w3,#32768,lsl #16\n' +
+        debit + 'movz w4,#1\nmovk w4,#0,lsl #16\nmov w1,w3\nmov w2,w4\n',
+      argumentOverflow: debit + debit + 'movz w3,#65535\nmovk w3,#32767,lsl #16\n' +
+        debit + 'movz w4,#1\nmovk w4,#0,lsl #16\nadds w5,w3,w4\nb.vs Loverflow\n' +
+        debit + 'movz w6,#4\nmovk w6,#0,lsl #16\nmov w1,w5\nmov w2,w6\n',
+    };
+    return header + debit + argumentsByCase[recipe] +
+      'stp x29,x30,[sp,#-16]!\nmov x29,sp\nbl Lstep\nldp x29,x30,[sp],#16\nret\n' +
+      'Lstep:\n' + debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
+      subtract + '\nmov w1,w5\n' + exits;
+  }
+  if (typeof recipe === 'boolean') {
+    return header + debit + debit +
+      'movz w3,#' + Number(recipe) + '\nmovk w3,#0,lsl #16\ncbz w3,Lelse\n' +
+      debit + 'movz w5,#7\nmovk w5,#0,lsl #16\nmov w4,w5\nb Ljoin\nLelse:\n' +
+      debit + debit + 'movz w6,#0\nmovk w6,#1,lsl #16\n' +
+      debit + 'movz w7,#0\nmovk w7,#1,lsl #16\n' +
+      'smull x8,w6,w7\ncmp x8,w8,sxtw\nb.ne Loverflow\nmov w4,w8\nLjoin:\nmov w1,w4\n' + exits;
+  }
+  const [lo, hi, lo2, hi2, operation] = recipe;
+  return header + debit + debit +
+    'movz w3,#' + lo + '\nmovk w3,#' + hi + ',lsl #16\n' + debit +
+    'movz w4,#' + lo2 + '\nmovk w4,#' + hi2 + ',lsl #16\n' + operation +
+    '\nmov w1,w5\n' + exits;
+}
+
+function checkLinked(b, address, text) {
+  const u32 = off => b.readUInt32LE(off);
+  assert.deepEqual([u32(0), u32(4), u32(12)], [0xfeedfacf, 0x100000c, 2]);
+  const end = 32 + u32(20);
+  assert.ok(end <= b.length);
+  let p = 32, found = 0;
+  const name = off => b.toString('ascii', off, off + 16).replace(/\0+$/, '');
+  for (let i = 0; i < u32(16); i++) {
+    const size = u32(p + 4);
+    assert.ok(size >= 8 && size % 8 === 0 && p + size <= end);
+    if (u32(p) === 0x19 && name(p + 8) === '__TEXT') {
+      assert.equal(size, 72 + 80 * u32(p + 64));
+      assert.equal(u32(p + 60), 5); // initial protection RX
+      for (let s = p + 72; s < p + size; s += 80) {
+        if (name(s) !== '__text' || name(s + 16) !== '__TEXT') continue;
+        const delta = address - b.readBigUInt64LE(s + 32);
+        const length = b.readBigUInt64LE(s + 40);
+        assert.ok(delta >= 0n && delta % 4n === 0n && delta + BigInt(text.length) <= length);
+        assert.ok(BigInt(u32(s + 48)) + length <= BigInt(b.length));
+        const start = u32(s + 48) + Number(delta);
+        assert.deepEqual(b.subarray(start, start + text.length), text);
+        found++;
+      }
+    }
+    p += size;
+  }
+  assert.equal(p, end);
+  assert.equal(found, 1);
+}
+
+function qualify({expr, text, expected}) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-'));
+  const env = { PATH: '/usr/bin:/bin' };
+  const run = (tool, ...args) => execFileSync(tool, args, {cwd, env, encoding:'utf8', timeout:30000});
+  const clang = (...args) => run('/usr/bin/xcrun','--sdk','macosx','clang','-arch','arm64',
+    '-mmacosx-version-min=11.0', ...args);
+  const read = file => fs.readFileSync(path.join(cwd, file));
+  try {
+    const words = Array.from({length: text.length / 4}, (_, i) =>
+      '.long 0x' + text.readUInt32LE(i * 4).toString(16) + '\n').join('');
+    function assemble(base, source) {
+      fs.writeFileSync(path.join(cwd, base + '.s'), source, {flag:'wx'});
+      const file = base + '.o';
+      clang('-c', base + '.s', '-o', file);
+      const b = read(file);
+      const {sections, symtab} = validateMachoArm64(b);
+      assert.equal(sections.length, 1);
+      const [s] = sections;
+      assert.deepEqual([s.segname,s.sectname,s.nreloc,s.align], ['__TEXT','__text',0,2]);
+      assert.ok(symtab.symbols.some(x => x.name === '_runelle_leaf' && x.sect === 1 && x.value === 0n));
+      assert.deepEqual(b.subarray(s.offset, s.offset + Number(s.size)), text);
+      const lines = run('/usr/bin/otool','-tv',file).split('\n').filter(l => /^\s*[0-9a-f]{16}\s/i.test(l));
+      assert.equal(lines.length, text.length / 4);
+      assert.doesNotMatch(lines.join('\n'), /unknown|\.long|\.word|\.byte/i);
+      return lines;
+    }
+    assert.deepEqual(assemble('raw', header + words), assemble('reference', reference(references.get(expr))));
+    for (const file of ['bridge.s','probe.c']) {
+      clang('-c', path.join(__dirname, file), '-o', file + '.o');
+      validateMachoArm64(read(file + '.o'));
+    }
+    clang('raw.o','bridge.s.o','probe.c.o','-o','program');
+    run('/usr/bin/codesign','--force','--sign','-','--timestamp=none','program');
+    run('/usr/bin/codesign','--verify','--strict','program');
+    assert.equal(run('/usr/bin/lipo','-archs','program').trim(), 'arm64');
+    const libs = run('/usr/bin/otool','-L','program').trim().split('\n').slice(1);
+    assert.deepEqual(libs.map(l => l.trim().split(' ')[0]), ['/usr/lib/libSystem.B.dylib']);
+    const symbols = [...run('/usr/bin/nm','-n','program').matchAll(/^([\da-f]+) T _runelle_leaf$/gmi)];
+    assert.equal(symbols.length, 1);
+    checkLinked(read('program'), BigInt('0x' + symbols[0][1]), text);
+    assert.equal(run(path.join(cwd, 'program')), expected);
+  } finally {
+    fs.rmSync(cwd, {recursive:true, force:true});
+  }
+}
+
+if (process.platform === 'darwin' && process.arch === 'arm64' &&
+    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 209 native outcomes', () => {
+    const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
+    assert.equal(sysctl('hw.optional.arm64'), '1');
+    assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));
+    for (const fixture of fixtures) qualify(fixture);
+  });
+}
