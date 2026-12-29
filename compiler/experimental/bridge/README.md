@@ -1720,8 +1720,56 @@ and 304 empty rejections. The 26 fixed trusted images must agree with
 the hosted compiler, independent byte model and GNU assembly before
 the object, linked disassembly, ABI and execution checks. There are
 16 normal returns and 10 overflow traps. All 5194 one-bit mutations
-stay outside execution. Arbitrary arithmetic operands, recursive
-functions and compiler self-compilation are outside this profile.
+stay outside execution. The following profile expands arithmetic operands. Recursive functions
+and compiler self-compilation remain outside both profiles.
+
+### Checked arithmetic throughout the bounded tree
+
+MATH keeps TREE's declarations, two earlier targets and fixed root call.
+It counts every literal, reference, call and operator as one node.
+The return expression in h starts with f, g, add, sub or mul. Each
+operand may be another such expression, x, y or a signed Int32 literal.
+For example, `sub(f(x,1),f(8,y))` at x equal to -2 gives -10 when f
+returns a, and 3 when it returns b. The reader rejects other operators,
+unknown names, calls to h, effects and extra arguments.
+
+The source builder takes the common setup and exactly three cases from
+`bootstrap/compiler.runelle` lines 151–155 and 161–162. The iterative
+reader in `math-call.inc` shares the same three-cell frame discipline
+for both calls and arithmetic. A binary frame holds zero, the actual
+operator token and the remaining operand count. Tokens 1412, 20386
+and 14252 can label arithmetic edges only. They never enter the call
+displacement calculation. Target PCs remain 11 and 22, plus 33 for
+the terminal literal call. The native record retains the same shape
+and reports the completion PC for each child.
+
+The compiler saves the left result with PUSH and leaves the right
+result in EAX. The pinned binary routine moves it into EDX and pops
+the left into RAX before ADD, SUB or signed IMUL. The first overflow
+traps with status 3 and empty output, including in an unused argument
+or the right operand of multiplication by zero. The independent model
+uses BigInt before checking signed range and records the exact trap
+return PC and stack position after the pop. Arithmetic consumes no call
+depth. The earlier guarded calls retain their depth charge and refund.
+No generated source loop or additional tick is involved.
+
+Seven nodes and four open frames allow at most thirteen compiler cells
+including a temporary reference. The existing 88-byte runtime bound
+holds since there are still at most four leaves. For two or more leaves
+there are at most five internal nodes. Each costs at most 22 bytes plus
+at most one push per edge. A literal costs five bytes and a reference
+three. Replacing an internal node by a leaf only reduces the bound.
+The largest image is `75 + 5*22 + 6 + 2*5 = 201` bytes. A single
+leaf admits only four unary calls. The tests check all shorter
+capacities on the largest image and one compiler cell too few per case.
+
+Each fresh build checks 768 service sites, 771 malformed lowerings,
+184 native records and 279 empty rejections. The 46 fixed images must
+match the hosted compiler, recursive byte model and GNU assembly.
+After object, ELF, linked instruction and ABI checks, 26 executions
+return normally and 20 trap on overflow. All 6160 one-bit mutations
+remain data. The previous TREE profile still replays its original
+fixtures and bound, including its compact checked-add leaves.
 
 ### Native bootstrap depth boundary
 
@@ -1854,7 +1902,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirty-nine raw and linked programs and
+oracles. The two runs must agree on all forty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

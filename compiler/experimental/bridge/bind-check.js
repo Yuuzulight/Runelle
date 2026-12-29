@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  math: {
+    cells:23000, spans:[[182,191],[109,133],[234,272]],
+    source:'07edba0ff0026552a48ce60de0db90f0cc60ae2535dd52548319ca9b8fcbbd9f',
+    raw:'cda17bbc430055970084e882227962bb850231e1a56e3bc0e8bcdf6abfca2a0f',
+    lower:'1b6aac40f7b1c15acb8facdef2d85b96e2fffdc0674616cc8602ef53cb3e11c1',
+    pass:'6fdbeea8f3abcf6250d3b8f0709655e3a42aebacf34f3f91f928f9675839f9c4',
+    direct:'91149f1fabf96be79ba371c6e27d8b1153d46997213cf51c97712f34dc40f98c',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,'math'),
+  },
   tree: {
     cells:23000, spans:[[182,191],[109,133],[234,272]],
     source:'6e62cafcc5c455ff5337356090c109ebeca42204c9013a0a9ddd108868b61ead',
@@ -241,12 +250,22 @@ function treeSource(read) {
     .replace('    if eq(get(12),get(301)) {} else { bad() }','');
   return base.slice(0,base.indexOf('art arg()'))+read('tree-call.inc')+decl;
 }
+// Same declarations and leaf reference routine as TREE. Include only
+// the three checked arithmetic cases of the pinned binary() routine.
+function mathSource(read,lines) {
+  const base=treeSource(read);
+  const decl=base.slice(base.indexOf('art decl()'))
+    .replace('if add(eq(tok(),get(300)),eq(tok(),get(301)))','if branch()');
+  const binary=[...lines.slice(150,155),...lines.slice(160,162)].join('\n')+'\n';
+  return base.slice(0,base.indexOf('art inner()'))+binary+read('math-call.inc')+decl;
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'tree' ? treeSource(read)
+  const body = profile === 'math' ? mathSource(read,lines)
+    : profile === 'tree' ? treeSource(read)
     : profile === 'nest' ? nestSource(read)
     : profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
     : profile === 'top' ? topSource(read) : profile === 'entry'
@@ -279,7 +298,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -289,7 +308,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['top','graph','nest','tree'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['top','graph','nest','tree','math'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

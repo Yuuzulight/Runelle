@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef MATH
+.set TREE,1
+.endif
 .ifdef TREE
 .set GRAPH,1
 .endif
@@ -32,7 +35,11 @@
 .ifdef TOP
 .ifdef GRAPH
 .ifdef TREE
+.ifdef MATH
+.set endcode,19130
+.else
 .set endcode,18974
+.endif
 .set capacity,248
 .set origin,0
 .set observations,212
@@ -534,7 +541,11 @@
     cmp eax,edi
     jne .Lbad
 .ifdef TREE
+.ifdef MATH
+    cmp eax,69
+.else
     cmp eax,72
+.endif
     jb .Lbad
     cmp eax,capacity-29
     ja .Lbad
@@ -731,6 +742,16 @@
     jne .Lbad
     cmp DWORD PTR [r15+trace+88],4
     je .Lterminal
+.ifdef MATH
+    # Operator tokens only identify arithmetic edges. The two
+    # direct call destinations still have their original arities.
+    cmp esi,1412
+    je 1f
+    cmp esi,20386
+    je 1f
+    cmp esi,14252
+    je 1f
+.endif
     cmp esi,11
     je 1f
     cmp esi,22
@@ -1007,7 +1028,11 @@
     mov eax,edx
     sub eax,r12d
 .ifdef TREE
+.ifdef MATH
+    cmp eax,13
+.else
     cmp eax,14
+.endif
     ja .Lbad
     cmp eax,[r15+trace+108]
     jbe 1f

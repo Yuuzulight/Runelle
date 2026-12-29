@@ -150,6 +150,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='math') return require('./tree-check')(compile,interpret,execute,true);
   if (graph==='tree') return require('./tree-check')(compile,interpret,execute);
   if (graph==='nest') return require('./nest-check')(compile,interpret,execute);
   if (graph) return require('./graph-check')(compile,interpret,execute);

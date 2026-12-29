@@ -431,3 +431,15 @@ cmp tree/special.stage2 tree/special.stage3
 cmp tree/body.stage2 tree/body.stage3
 cp tree/special.stage3 tree/special.bin
 package tree/special 4889a21517efc7a99b4cc166a3f54111010d1f499c9af9a0b10ff09c2dc7208f
+
+check 07edba0ff0026552a48ce60de0db90f0cc60ae2535dd52548319ca9b8fcbbd9f ../math.runelle
+check 1b6aac40f7b1c15acb8facdef2d85b96e2fffdc0674616cc8602ef53cb3e11c1 ../math-lower.runelle
+mkdir math
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../math.runelle > "math/body.$stage"
+    timeout 5 "./$stage" < ../math-lower.runelle > "math/special.$stage"
+done
+cmp math/special.stage2 math/special.stage3
+cmp math/body.stage2 math/body.stage3
+cp math/special.stage3 math/special.bin
+package math/special 6fdbeea8f3abcf6250d3b8f0709655e3a42aebacf34f3f91f928f9675839f9c4

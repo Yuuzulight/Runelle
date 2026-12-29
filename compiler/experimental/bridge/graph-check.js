@@ -61,16 +61,30 @@ function assemble(cwd,{result,calls,x}) {
   function invoke(name) {
     lines.push('dec r14d','jns 1f','mov ecx,5','call [r15+32]','1: call .L'+name,'inc r14d');
   }
-  function emitCall({name,args}) {
-    for (const arg of args) {
-      if (arg.args) { emitCall(arg); lines.push('push rax'); continue; }
-      const {id,k,nested}=arg;
-      lines.push(id==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
-      if (k!==undefined) lines.push('push rax','mov eax,'+k,'mov edx,eax','pop rax',
-        'add eax,edx','jno 2f','mov ecx,3','call [r15+32]','2:');
-      if (nested) { lines.push('push rax'); invoke('g'); }
-      lines.push('push rax');
+  function operand(arg) {
+    if (arg.args) return emitCall(arg);
+    if (arg.literal!==undefined) {
+      assert.equal(arg.literal|0,arg.literal);
+      lines.push('mov eax,'+arg.literal);
+      return;
     }
+    const {id,k,nested}=arg;
+    lines.push(id==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
+    if (k!==undefined) lines.push('push rax','mov eax,'+k,'mov edx,eax','pop rax',
+      'add eax,edx','jno 2f','mov ecx,3','call [r15+32]','2:');
+    if (nested) { lines.push('push rax'); invoke('g'); }
+  }
+  function emitCall({name,args}) {
+    if (['add','sub','mul'].includes(name)) {
+      operand(args[0]);
+      lines.push('push rax');
+      operand(args[1]);
+      lines.push('mov edx,eax','pop rax',({add:'add',sub:'sub',mul:'imul'})[name]+' eax,edx',
+        'jno 2f','mov ecx,3','call [r15+32]','2:');
+      return;
+    }
+    assert(name==='f'||name==='g');
+    for (const arg of args) { operand(arg); lines.push('push rax'); }
     invoke(name);
   }
   calls.forEach(emitCall);
