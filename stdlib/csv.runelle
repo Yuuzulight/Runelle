@@ -1,0 +1,55 @@
+module csv
+
+export fn csv_init()->Int { return 0 }
+
+fn plain(s:Int,b:Int)->Int {
+  return if eq(b,44) { 0 } else {
+    if eq(b,13) { 4 } else {
+      if eq(b,34) {
+        if eq(s,0) { 2 } else { -1 }
+      } else {
+        if lt(b,32) { -1 } else {
+          if lt(b,127) { 1 } else { -1 }
+        }
+      }
+    }
+  }
+}
+fn quoted(b:Int)->Int {
+  return if eq(b,34) { 3 } else {
+    if lt(b,32) {
+      if eq(b,13) { 2 } else { if eq(b,10) { 2 } else { -1 } }
+    } else {
+      if lt(b,127) { 2 } else { -1 }
+    }
+  }
+}
+fn after_quote(b:Int)->Int {
+  return if eq(b,34) { 2 } else {
+    if eq(b,44) { 0 } else { if eq(b,13) { 4 } else { -1 } }
+  }
+}
+export fn csv_step(s:Int,b:Int)->Int {
+  return if lt(s,0) { -1 } else {
+    if lt(s,2) { plain(s,b) } else {
+      if eq(s,2) { quoted(b) } else {
+        if eq(s,3) { after_quote(b) } else {
+          if eq(s,4) { if eq(b,10) { 0 } else { -1 } } else { -1 }
+        }
+      }
+    }
+  }
+}
+export fn csv_finish(s:Int)->Bool {
+  return if eq(s,0) { true } else {
+    if eq(s,1) { true } else { eq(s,3) }
+  }
+}
+export fn csv_field_break(s:Int,b:Int)->Bool {
+  return if eq(b,44) {
+    if eq(s,0) { true } else { if eq(s,1) { true } else { eq(s,3) } }
+  } else { false }
+}
+export fn csv_record_break(s:Int,b:Int)->Bool {
+  return if eq(s,4) { eq(b,10) } else { false }
+}

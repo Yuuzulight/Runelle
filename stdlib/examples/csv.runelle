@@ -1,0 +1,6 @@
+program input Bytes
+import csv.csv_init
+import csv.csv_step
+import csv.csv_finish
+fn feed(s:Int,i:Int)->Int { return csv_step(s,byte(input(),i)) }
+return csv_finish(repeat(length(input()),csv_init(),feed))
