@@ -11,7 +11,16 @@ const decode = require('./decode');
 
 function leaf(mod) {
   validateModule(mod);
-  assert.equal(mod.functions.length, 1, 'unsupported functions');
+  const entry = mod.functions[mod.entry].body;
+  const helper = mod.functions[0];
+  const call = entry.instructions.at(-1);
+  if (mod.functions.length !== 1) {
+    // Exactly one direct result call. No caller temporaries live across BL.
+    assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
+      helper.params.length === 2 && helper.params.every(p => p.type === 'Int') &&
+      helper.returnType === 'Int' && call?.op === 'call' && call.callee === 0 &&
+      entry.terminator.value === call.id, 'unsupported functions');
+  }
   let instructionsLeft = 32;
   const words = [], edges = [], regs = new Map();
   const put = w => words.push(w);
@@ -30,10 +39,24 @@ function leaf(mod) {
         branch(3); // lo
       }
       if (i.op === 'charge') continue;
+      if (i.op === 'call') {
+        assert.ok(i === call && instructions === entry.instructions, 'unsupported call');
+        // w0 retains shared fuel. Arguments have already evaluated in IR order.
+        put(0x2a0003e1 + regs.get(i.args[0]) * 65536);
+        put(0x2a0003e2 + regs.get(i.args[1]) * 65536);
+        put(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
+        put(0x910003fd); // mov x29,sp
+        put(0x94000003); // bl helper, immediately after restore and ret
+        put(0xa8c17bfd); // ldp x29,x30,[sp],#16
+        put(0xd65f03c0); // forward w0/w1/w2 unchanged on success or fault
+        return;
+      }
       const d = 3 + regs.size;
       assert.ok(d <= 15, 'register cap');
       regs.set(i.id, d);
-      if (i.op === 'const') {
+      if (i.op === 'param') {
+        put(0x2a0003e0 + (1 + i.index) * 65536 + d);
+      } else if (i.op === 'const') {
         mov(d, i.value);
         put(0x72a00000 + (i.value >>> 16) * 32 + d);
       } else if (i.op === 'if') {
@@ -74,7 +97,11 @@ function leaf(mod) {
     mov(2, status);
     put(0xd65f03c0);
   }
-  block(mod.functions[0].body, 1);
+  block(entry, 1);
+  if (mod.functions.length === 2) {
+    regs.clear(); // SSA names and register allocation are function-local
+    block(helper.body, 1);
+  }
   finish(0);
   const limit = words.length;
   mov(0, 0);
@@ -113,6 +140,12 @@ function specimen(text) {
 }
 
 const fixtures = [
+  ['step(10,4)', 6],
+  ['step(-2147483648,1)', 'Overflow'],
+  ['step(add(2147483647,1),4)', 'Overflow'],
+  ['step(0,mul(65536,65536))', 'Overflow'],
+  ['step(add(40,4),mul(1,2))', 42],
+  ['step(if false { mul(65536,65536) } else { 1 },2)', -1],
   ['sub(5,12)', -7],
   ['mul(-32768,65536)', -2147483648], ['mul(65536,65536)', 'Overflow'],
   ['mul(-2147483648,-1)', 'Overflow'], ['mul(46340,46340)', 2147395600],
@@ -132,13 +165,18 @@ const fixtures = [
   ['not(eq(-7,-7))', false], ['not(eq(0,1))', true],
   ['add(add(2147483647,1),sub(1,2))', 'Overflow'],
 ];
-const checked = expr => fromScalarIR(lower('program return ' + expr));
+function source(expr, system = false) {
+  const decl = expr.startsWith('step(')
+    ? (system ? 'art' : 'fn') + ' step(x:Int,i:Int)->Int{return sub(x,i)} ' : '';
+  return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
+}
+const checked = expr => fromScalarIR(lower(source(expr)));
 let comparisons = 0;
 for (const [expr, expected] of fixtures) {
   const mod = checked(expr);
-  assert.deepEqual(fromScalarIR(lower('system return ' + expr)), mod);
-  if (expected === 'Overflow') assert.throws(() => run('program return ' + expr), e => e.detail.code === expected);
-  else assert.equal(run('program return ' + expr), expected);
+  assert.deepEqual(fromScalarIR(lower(source(expr, true))), mod);
+  if (expected === 'Overflow') assert.throws(() => run(source(expr)), e => e.detail.code === expected);
+  else assert.equal(run(source(expr)), expected);
   const text = leaf(mod), obj = specimen(text);
   assert.deepEqual(obj, specimen(leaf(checked(expr))));
   const { sections, symtab } = validateMachoArm64(obj);
@@ -163,6 +201,12 @@ for (const expr of ['div(1,0)','if true { 1 } else { div(1,0) }'])
   assert.throws(() => leaf(checked(expr)), /unsupported/);
 assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x} return id(7)'))),
   /unsupported functions/);
+const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
+for (const expr of ['add(step(2,1),3)', 'repeat(2,1,step)', 'step(step(2,1),1)'])
+  assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
+const recursive = checked('step(10,4)');
+recursive.functions[1].body.instructions.at(-1).callee = 1;
+assert.throws(() => leaf(recursive), e => e.code === 'INVALID_CONTROL_FLOW');
 assert.throws(() => leaf(checked('not('.repeat(13) + 'true' + ')'.repeat(13))), /register cap/);
 const bad = checked('true');
 bad.functions[0].body.instructions[0].value = 2;
@@ -177,6 +221,13 @@ for (let i = 0; i < 28; i++) otherwise.instructions.push({op:'charge', cost:1});
 assert.throws(() => leaf(oversized), /instruction cap/);
 
 // Decode-only tampering. No mutated buffer reaches the hosted fixture list.
+const brokenCall = leaf(checked('step(10,4)'));
+assert.equal(brokenCall.readUInt32LE(56), 0x94000003);
+brokenCall.writeUInt32LE(0x94000002, 56); // would land on the caller's ret
+assert.throws(() => decode(brokenCall));
+brokenCall.writeUInt32LE(0x94000003, 56);
+brokenCall.writeUInt32LE(0xd65f03c0, 60); // missing frame restore
+assert.throws(() => decode(brokenCall));
 const product = leaf(checked('mul(65536,65536)'));
 assert.equal(product.readUInt32LE(44), 0xeb25c0bf); // cmp x5,w5,sxtw
 product.writeUInt32LE(0xeb24c0bf, 44); // wrong sign-extension source
@@ -201,9 +252,10 @@ module.exports = [
   'mul(-32768,65536)', 'mul(65536,65536)', 'mul(-2147483648,-1)',
   'if true { 7 } else { mul(65536,65536) }',
   'if false { 7 } else { mul(65536,65536) }',
+  'step(10,4)', 'step(-2147483648,1)', 'step(add(2147483647,1),4)',
 ].map(expr => {
   const mod = checked(expr);
-  return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 10000].map(fuel => {
+  return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 10000].map(fuel => {
     const r = evaluateModule(mod, { fuel });
     return [fuel, r.fuelRemaining, r.ok ? 0 : r.fault === 'Limit' ? 3 : 1, r.ok ? r.raw : 0].join(' ');
   }).join('\n') + '\n' };

@@ -27,11 +27,29 @@ const references = new Map([
   ['mul(-2147483648,-1)', [0, 32768, 65535, 65535, multiply]],
   ['if true { 7 } else { mul(65536,65536) }', true],
   ['if false { 7 } else { mul(65536,65536) }', false],
+  ['step(10,4)', 'difference'],
+  ['step(-2147483648,1)', 'helperOverflow'],
+  ['step(add(2147483647,1),4)', 'argumentOverflow'],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
 function reference(recipe) {
   const debit = 'subs w0,w0,#1\nb.lo Llimit\n';
   const exits = 'movz w2,#0\nret\nLlimit:\nmovz w0,#0\nmovz w2,#3\nret\nLoverflow:\nmovz w2,#1\nret\n';
+  if (typeof recipe === 'string') {
+    const argumentsByCase = {
+      difference: debit + 'movz w3,#10\nmovk w3,#0,lsl #16\n' +
+        debit + 'movz w4,#4\nmovk w4,#0,lsl #16\nmov w1,w3\nmov w2,w4\n',
+      helperOverflow: debit + 'movz w3,#0\nmovk w3,#32768,lsl #16\n' +
+        debit + 'movz w4,#1\nmovk w4,#0,lsl #16\nmov w1,w3\nmov w2,w4\n',
+      argumentOverflow: debit + debit + 'movz w3,#65535\nmovk w3,#32767,lsl #16\n' +
+        debit + 'movz w4,#1\nmovk w4,#0,lsl #16\nadds w5,w3,w4\nb.vs Loverflow\n' +
+        debit + 'movz w6,#4\nmovk w6,#0,lsl #16\nmov w1,w5\nmov w2,w6\n',
+    };
+    return header + debit + argumentsByCase[recipe] +
+      'stp x29,x30,[sp,#-16]!\nmov x29,sp\nbl Lstep\nldp x29,x30,[sp],#16\nret\n' +
+      'Lstep:\n' + debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
+      subtract + '\nmov w1,w5\n' + exits;
+  }
   if (typeof recipe === 'boolean') {
     return header + debit + debit +
       'movz w3,#' + Number(recipe) + '\nmovk w3,#0,lsl #16\ncbz w3,Lelse\n' +
@@ -125,7 +143,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 60 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 91 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));

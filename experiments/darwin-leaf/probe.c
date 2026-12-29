@@ -5,7 +5,7 @@ typedef struct { uint64_t state, value; } Result;
 extern Result probe(uint32_t fuel);
 
 int main(void) {
-    const uint32_t budgets[] = {0, 2, 3, 4, 5, 10000};
+    const uint32_t budgets[] = {0, 2, 3, 4, 5, 6, 10000};
     for (unsigned i = 0; i < sizeof budgets / sizeof budgets[0]; i++) {
         Result r = probe(budgets[i]);
         printf("%u %u %u %d\n", budgets[i], (uint32_t)r.state,

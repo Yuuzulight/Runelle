@@ -10,6 +10,14 @@ module.exports = function decode(bytes) {
     const d = w & 31, n = w >>> 5 & 31, m = w >>> 16 & 31;
     const imm = w >>> 5 & 65535;
     const reg = r => r >= 3 && r <= 15;
+    if (w === 0xa9bf7bfd) return ['save'];
+    if (w === 0x910003fd) return ['frame'];
+    if (w === 0xa8c17bfd) return ['restore'];
+    if (w >>> 26 === 37) {
+      const target = pc + ((w << 6) >> 6);
+      assert.ok(target > pc && target < count);
+      return ['bl',target];
+    }
     if (w === 0xd65f03c0) return ['ret'];
     if (w >>> 21 === 0x294 && (reg(d) || d === 0 || d === 2)) return ['low',d,imm];
     if (w >>> 21 === 0x395 && reg(d)) return ['high',d,imm];
@@ -33,7 +41,7 @@ module.exports = function decode(bytes) {
       assert.ok(target > pc && target < count);
       return [{1:'ne',3:'lo',6:'vs'}[d],target];
     }
-    if ((w & 0xffe0ffe0) === 0x2a0003e0 && reg(m) && (d === 1 || reg(d))) return ['move',d,m];
+    if ((w & 0xffe0ffe0) === 0x2a0003e0 && m >= 1 && m <= 15 && d >= 1 && d <= 15) return ['move',d,m];
     if (reg(d) && reg(n) && w >>> 10 === 0x148000) return ['flip',d,n];
     if (reg(n) && reg(m) && (w >>> 10 & 63) === 0) {
       if (w >>> 21 === 0x158 && reg(d)) return ['plus',d,n,m];
@@ -46,7 +54,16 @@ module.exports = function decode(bytes) {
     throw Error('unknown word ' + w.toString(16));
   });
 
+  const calls = code.filter(([op]) => op === 'bl');
+  assert.ok(calls.length <= 1);
+  for (const name of ['save','frame','restore'])
+    assert.equal(code.filter(([op]) => op === name).length, calls.length);
   for (const [pc, [op,d]] of code.entries()) {
+    if (op === 'bl') {
+      assert.equal(d, pc + 3);
+      assert.deepEqual(code.slice(pc - 2, pc + 3).map(x => x[0]),
+        ['save','frame','bl','restore','ret']);
+    }
     const next = code[pc + 1]?.[0];
     if (op === 'fuel') assert.equal(next, 'lo');
     if (op === 'smull') assert.deepEqual(code[pc + 1], ['fit',d]);
@@ -58,9 +75,27 @@ module.exports = function decode(bytes) {
   return fuel => {
     const r = [fuel];
     let carry, overflow, negative, zero, product;
+    let saved = false, framed = false, link = null, steps = 0;
     for (let pc = 0; pc < count;) {
+      assert.ok(++steps <= count, 'non-forward execution');
       const [op,a,b,c] = code[pc++];
       switch (op) {
+        case 'save':
+          assert.ok(!saved && !framed && link === null);
+          saved = true;
+          break;
+        case 'frame': assert.ok(saved); framed = true; break;
+        case 'bl':
+          assert.ok(framed && link === null);
+          link = pc;
+          pc = a;
+          r.length = 3; // no hidden caller temporaries
+          break;
+        case 'restore':
+          assert.ok(saved && framed && link === pc - 1);
+          saved = framed = false;
+          link = null;
+          break;
         case 'low': r[a] = b; break;
         case 'high': r[a] = (r[a] & 65535) | b << 16; break;
         case 'fuel':
@@ -91,9 +126,14 @@ module.exports = function decode(bytes) {
         case 'lt': r[a] = Number(negative !== overflow); break;
         case 'eq': r[a] = Number(zero); break;
         case 'flip': r[a] = r[b] ^ 1; break;
-        case 'move': r[a] = r[b]; break;
+        case 'move':
+          assert.ok(Number.isInteger(r[b]));
+          r[a] = r[b];
+          break;
         case 'ret':
           assert.ok([0,1,3].includes(r[2]));
+          if (link !== null) { pc = link; break; }
+          assert.ok(!saved && !framed);
           return [r[0], r[2] === 0 ? r[1] : r[2] === 1 ? 'Overflow' : 'Limit'];
       }
     }
