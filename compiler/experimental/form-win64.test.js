@@ -9,11 +9,12 @@ const {compileProjection,compileTransfer}=require('./form-win64');
 const {reference,objectText,masmText,linked}=require('./form-win64-proof');
 const {blocks,invalidFrames,budgets,blockReference,blockRecord,checkBlock,block}=require('./form-win64-block');
 const {digits,invalidDigits,digitBudgets,digitReference,digitRecord,checkDigits}=require('./form-win64-digits');
+const {combines,invalidCombines,combineBudgets,foldReference,combineRecord,checkCombine}=require('./form-win64-combine');
 const {encode,decode:decodeFrame}=require('./form-input');
 const {moduleInput,sixteen}=require('./form-ir');
 const {wide,wideInputs,wideReference}=require('./form-win64-wide');
-const {wideProbe,blockProbe,digitProbe}=require('./form-win64-host');
-const {compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap}=require('./form-win64');
+const {wideProbe,blockProbe,digitProbe,combineProbe}=require('./form-win64-host');
+const {compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine}=require('./form-win64');
 const {fixture,mapped}=require('./form-win64-map-cases');
 const {mapRecord,mapReference,checkMap}=require('./form-win64-map-proof');
 const {probe,inputs,mapInputs}=require('./form-win64-host');
@@ -135,43 +136,64 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
     assemble('host',probe());
     assemble('maphost',probe(true));
     const invalid=[17,0xffffffff].map(length=>({...wide[0],invalid:length}));
-    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits).entries()){
+    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits,combines,invalidCombines).entries()){
       const reader=f.input!==undefined;
       const full=i>=all.length+mapped.length;
       const mapping=i>=all.length;
-      const compile=reader?(f.digits?compileDigitMap:compileByteBlock):
+      const compile=f.combine?compileCombine:reader?(f.digits?compileDigitMap:compileByteBlock):
         full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
       const s=f.source,w=reader?moduleInput.lower(s):mapping?sixteen.lower(s):lower(s);
       const model=reader?moduleInput.prepare(s,w,encode(f.input)):mapping?sixteen.prepare(s,w):prepare(s,w);
-      const {object,argument}=compile(s,w,target),code=objectText(object);
+      const {object,argument,foldObject}=compile(s,w,target),code=objectText(object);
       if(reader){
-        const caller=f.digits?digitProbe:blockProbe;
+        const caller=f.combine?combineProbe:f.digits?digitProbe:blockProbe;
         assemble('widehost',caller(f.invalidFrame??Buffer.from(encode(f.input))));
       }else if(full){
         checkArgument(f,argument);
         if(f.invalid)argument.writeUInt32LE(f.invalid);
         assemble('widehost',wideProbe(argument));
       }
-      assemble('ref',reader?(f.digits?digitReference():blockReference(f)):full?wideReference(f):mapping?mapReference(f):reference(f));
+      assemble('ref',reader?(f.digits?digitReference(f.combine):blockReference(f)):full?wideReference(f):mapping?mapReference(f):reference(f));
       const witness=masmText(read('ref.obj'));
       assert.deepEqual(code,witness,'independent ML64 bytes '+s);
       for(const offset of [5,22,code.length-1]){
         const damaged=Buffer.from(object);damaged[60+offset]^=1;
         assert.throws(()=>assert.deepEqual(objectText(damaged),witness),assert.AssertionError);
       }
+      const extraObjects=[];
+      if(f.combine){
+        assemble('foldref',foldReference(f));
+        const expected=masmText(read('foldref.obj'));
+        assert.deepEqual(objectText(foldObject,true),expected);
+        assert.throws(()=>objectText(foldObject),assert.AssertionError);
+        for(const offset of [0,22,expected.length-1]){
+          const damaged=Buffer.from(foldObject);damaged[60+offset]^=1;
+          assert.throws(()=>assert.deepEqual(objectText(damaged,true),expected),assert.AssertionError);
+        }
+        fs.writeFileSync(path.join(cwd,'fold.obj'),foldObject);
+        extraObjects.push('fold.obj');
+      }
       const name='case'+i;
       fs.writeFileSync(path.join(cwd,name+'.obj'),object);
       tool(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console','/machine:x64',
-        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj',full?'widehost.obj':mapping?'maphost.obj':'host.obj',lib]);
+        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj',...extraObjects,full?'widehost.obj':mapping?'maphost.obj':'host.obj',lib]);
       const pe=read(name+'.exe'),map=read(name+'.map').toString('utf8');
       const pos=linked(pe,map,code);
       const bad=Buffer.from(pe);bad[pos]^=1;
       assert.throws(()=>linked(bad,map,code),assert.AssertionError);
       assert.throws(()=>linked(pe,map+map,code),assert.AssertionError);
+      if(f.combine){
+        const foldCode=objectText(foldObject,true);
+        const start=linked(pe,map,foldCode,true);
+        assert(start>=pos+code.length||pos>=start+foldCode.length);
+        const broken=Buffer.from(pe);broken[start]^=1;
+        assert.throws(()=>linked(broken,map,foldCode,true),assert.AssertionError);
+        assert.throws(()=>linked(pe,map+map,foldCode,true),assert.AssertionError);
+      }
       // Only the original, verified executable from this fixed fixture.
       const out=tool(path.join(cwd,name+'.exe'),[]);
-      const batch=reader?(f.digits?digitBudgets:budgets):full?wideInputs:mapping?mapInputs:inputs;
-      const compare=reader?(f.digits?checkDigits:checkBlock):mapping?checkMap:checkRecord;
+      const batch=f.combine?combineBudgets:reader?(f.digits?digitBudgets:budgets):full?wideInputs:mapping?mapInputs:inputs;
+      const compare=f.combine?checkCombine:reader?(f.digits?checkDigits:checkBlock):mapping?checkMap:checkRecord;
       const stride=f.digits?168:full?88:24;
       assert.equal(out.length,stride*batch.length);
       for(const [j,b] of batch.entries()){
@@ -183,6 +205,8 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
         }else compare(f,record,Number(BigInt.asUintN(32,b)),model,full);
       }
     }
+    console.log(combines.length,'Win64 combine inputs,',combines.length*combineBudgets.length,'records,',
+      invalidCombines.length*combineBudgets.length,'malformed frame refusals');
     console.log(digits.length,'Win64 filter/map inputs,',digits.length*digitBudgets.length,'records,',
       invalidDigits.length*digitBudgets.length,'malformed frame refusals');
     console.log(blocks.length,'Win64 readNext blocks,',blocks.length*budgets.length,'records,',
@@ -434,5 +458,55 @@ test('Win64 digit map binds both library calls and refuses other block shapes',(
     assert.throws(()=>compileDigitMap(bad,w,target));
     const other=moduleInput.lower(bad);
     assert.throws(()=>compileDigitMap(bad,other,target));
+  }
+});
+
+test('Win64 checked combine preserves prior objects and evaluates both fields before projection',()=>{
+  const sha=require('node:crypto').createHash('sha256');
+  for(const {source:s} of digits)sha.update(compileDigitMap(s,moduleInput.lower(s),target).object);
+  assert.equal(sha.digest('hex'),'49af6da07386fbdb9157f8393a906fd655f100625a6bbf2c13c23f445b2428f5');
+  const {run}=require('../../runelle/pure');
+  for(const f of combines.slice(0,2))
+    assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-'+f.field+'.runelle'),'utf8'),JSON.parse(f.source)[0]);
+  for(const f of combines){
+    const s=f.source,w=moduleInput.lower(s),model=moduleInput.prepare(s,w,encode(f.input));
+    const {object,foldObject}=compileCombine(s,w,target);
+    objectText(object);objectText(foldObject,true);
+    assert.throws(()=>objectText(object,true));
+    assert.throws(()=>objectText(foldObject));
+    const [main,units]=JSON.parse(s),{spent,...answer}=model(10000);
+    for(const b of [0,spent-1,spent,10000]){
+      const at=main.lastIndexOf('return');
+      const padded=b===10000?main:main.slice(0,at)+
+        'fn pad(v:Bool,i:Int)->Bool{return v} return if repeat('+(9996-b)+
+        ',true,pad){'+main.slice(at+6)+'}else{0}';
+      const expected=b<spent?{fault:'Limit'}:answer;
+      if(expected.fault)assert.throws(()=>run(padded,f.input,units),e=>e.detail?.code===expected.fault);
+      else assert.equal(run(padded,f.input,units),expected.value);
+    }
+    for(let b=0;b<=569;b++)checkCombine(f,combineRecord(f,b),b,model);
+  }
+  for(const [count,field,spent] of [[2147483647,'sum',51],[0,'count',58]]){
+    const f=combines.find(f=>f.input.toString()==='9'&&f.sum===2147483647&&f.count===count&&f.field===field);
+    const model=moduleInput.prepare(f.source,moduleInput.lower(f.source),encode(f.input));
+    assert.deepEqual(model(spent-1),{fault:'Limit',spent:spent-1});
+    assert.deepEqual(model(spent),{fault:'Overflow',spent});
+  }
+});
+
+test('Win64 combine requires the original count and plus expressions',()=>{
+  const s=combines[0].source,w=moduleInput.lower(s);
+  for(const {invalidFrame} of invalidCombines)assert.throws(()=>decodeFrame(invalidFrame));
+  for(const n of [263,265])assert.throws(()=>combineProbe(Buffer.alloc(n)));
+  assert.throws(()=>compileDigitMap(s,w,target));
+  assert.throws(()=>compileCombine(s,w,'linux-x64'));
+  assert.throws(()=>compileCombine(s,w+' ',target));
+  for(const other of [s.replace('add(total,v)','add(total,i)'),s.replace('add(total,v)','sub(total,v)'),
+    s.replace('add(old.count,vs.size())','add(old.sum,vs.size())'),s.replace('fold(old.sum','fold(old.count'),
+    s.replace('combine(Stats(0,0)','combine(Stats(0,div(1,0))'),s.replace('c,48,58','c,48,59')]){
+    assert.notEqual(s,other);
+    assert.throws(()=>compileCombine(other,w,target));
+    const changed=moduleInput.lower(other);
+    assert.throws(()=>compileCombine(other,changed,target));
   }
 });

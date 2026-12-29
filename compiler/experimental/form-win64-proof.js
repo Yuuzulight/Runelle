@@ -46,14 +46,14 @@ function reference({values,lane,transfer}){
   return finish();
 }
 
-function objectText(obj){
+function objectText(obj,fold=false){
   const n=obj.length-82;
   assert(n>0&&n<=256);
   const words=(start,count)=>Array.from({length:count},(_,i)=>obj.readUInt32LE(start+4*i));
   assert.deepEqual(words(0,5),[0x18664,0,60+n,1,0]);
   assert.equal(obj.toString('hex',20,28),'2e74657874000000');
   assert.deepEqual(words(28,8),[0,0,n,60,0,0,0,0x60500020]);
-  assert.equal(obj.toString('latin1',60+n,68+n),'formleaf');
+  assert.equal(obj.toString('latin1',60+n,68+n),fold?'formfold':'formleaf');
   assert.deepEqual(words(68+n,2),[0,0x200001]);
   assert.equal(obj.readUInt16LE(76+n),2);
   assert.equal(obj.readUInt32LE(78+n),4);
@@ -86,8 +86,9 @@ function masmText(obj){
   return obj.subarray(offset,offset+end);
 }
 
-function linked(pe,map,code){
-  const symbols=[...map.matchAll(/^\s*([\da-f]{4}):([\da-f]{8})\s+formleaf\s+([\da-f]{16})\s+/gim)];
+function linked(pe,map,code,fold=false){
+  const symbols=fold?[...map.matchAll(/^\s*([\da-f]{4}):([\da-f]{8})\s+formfold\s+([\da-f]{16})\s+/gim)]:
+    [...map.matchAll(/^\s*([\da-f]{4}):([\da-f]{8})\s+formleaf\s+([\da-f]{16})\s+/gim)];
   assert.equal(symbols.length,1);
   assert.equal(pe.toString('latin1',0,2),'MZ');
   const p=pe.readUInt32LE(60);

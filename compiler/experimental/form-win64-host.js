@@ -21,7 +21,11 @@ function digitProbe(argument){
   if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
   return emitProbe(require('./form-win64-digits').digitBudgets,argument,true);
 }
-function emitProbe(inputs,argument,digits=false){
+function combineProbe(argument){
+  if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
+  return emitProbe(require('./form-win64-combine').combineBudgets,argument,true,true);
+}
+function emitProbe(inputs,argument,digits=false,combine=false){
   const frame=argument?.length===264;
   const stride=digits?168:argument?88:24;
   const setup=[],verify=[],save=[];
@@ -51,7 +55,16 @@ function emitProbe(inputs,argument,digits=false){
         'movdqu XMMWORD PTR [r11+r10+'+(88+i)+'],xmm0');
     }
   }else save.push('movdqa xmm0,XMMWORD PTR [rsp]','movdqu XMMWORD PTR [r11+r10+8],xmm0');
+  // A zero upper word denotes frame refusal. Source faults have a
+  // nonzero tag above the visit count. Neither may enter the fold.
+  const resume=combine?[
+    'mov r8,rax','shr r8,32','test r8d,r8d','jz end_pair',
+    'cmp r8d,0FFFFh','ja end_pair','cmp eax,DWORD PTR [rsp+352]','jne failed',
+    'lea rdx,[rsp+352]','mov r10,QWORD PTR [ordinal]','lea r11,budgets',
+    'mov rcx,QWORD PTR [r11+r10*8]','call formfold',
+    'cmp rsp,QWORD PTR [savedStack]','jne failed','end_pair:']:[];
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
+    ...(combine?['EXTERN formfold:PROC']:[]),
     'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC',
     '.const','ALIGN 16'];
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
@@ -63,7 +76,7 @@ function emitProbe(inputs,argument,digits=false){
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
   a.push(...setup,'mov QWORD PTR [savedStack],rsp','test rsp,15','jne failed',
     'mov r10,QWORD PTR [ordinal]','lea r11,budgets','mov rcx,QWORD PTR [r11+r10*8]',
-    'call formleaf','cmp rsp,QWORD PTR [savedStack]','jne failed',
+    'call formleaf','cmp rsp,QWORD PTR [savedStack]','jne failed',...resume,
     'mov r10,QWORD PTR [ordinal]','imul r10,r10,'+stride,'lea r11,results',
     'mov QWORD PTR [r11+r10],rax',...save,...verify);
   for(const [i,r] of regs.entries())a.push('mov r10,'+imm(canary(i)),'cmp '+r+',r10','jne failed');
@@ -77,4 +90,4 @@ function emitProbe(inputs,argument,digits=false){
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe};
+module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe};

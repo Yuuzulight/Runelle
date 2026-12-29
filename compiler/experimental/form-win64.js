@@ -120,14 +120,14 @@ function encode(type,fields,index,ctor,transfer){
   return {type,object:coff(bytes)};
 }
 
-function coff(bytes) {
+function coff(bytes,fold=false) {
   if(bytes.length<1 || bytes.length>256)throw Error('Win64 projection size');
   const sym=60+bytes.length,out=Buffer.alloc(sym+22);
   out.writeUInt16LE(0x8664,0);out.writeUInt16LE(1,2);
   out.writeUInt32LE(sym,8);out.writeUInt32LE(1,12);
   out.write('.text',20);out.writeUInt32LE(bytes.length,36);
   out.writeUInt32LE(60,40);out.writeUInt32LE(0x60500020,56);
-  out.set(bytes,60);out.write('formleaf',sym);
+  out.set(bytes,60);out.write(fold?'formfold':'formleaf',sym);
   out.writeUInt16LE(1,sym+12);out.writeUInt16LE(0x20,sym+14);
   out[sym+16]=2;out.writeUInt32LE(4,sym+18);
   return out;
@@ -260,7 +260,7 @@ function compileWideMap(source,wire,target){
 
 // ModuleInput1 block reader. Only the reachable closed expression and
 // its exact readNext callback can run. The source chooses no addresses.
-function readerShape(source,wire,target,digits){
+function readerShape(source,wire,target,digits,combine=false){
   if(target!=='windows-x64')throw Error('Unsupported target');
   const {plan}=require('./form-wide-layout').inputLayout(source,wire);
   const [version,,functions]=JSON.parse(wire),[layout,rows]=JSON.parse(plan);
@@ -268,8 +268,10 @@ function readerShape(source,wire,target,digits){
   const same=(a,b)=>check(JSON.stringify(a)===JSON.stringify(b));
   check(version==='ModuleInput1'&&layout==='InputSlots1');
   const [,,root]=functions.at(-1);
-  check(root[0]==='size');
-  const receiver=root[3][0];
+  check(root[0]===(combine?'field':'size'));
+  const call=root[3][0];
+  if(combine)check(call[0]==='call'&&call[3].length===2);
+  const receiver=combine?call[3][1]:call;
   if(digits)check(receiver[0]==='map'&&receiver[3][0][0]==='filter');
   const projection=digits?receiver[3][0][3][0]:receiver;
   check(projection[0]==='field');
@@ -297,11 +299,11 @@ function readerShape(source,wire,target,digits){
   else {same(count,int(count[2]));check(count[2]>=0&&count[2]<=17);}
   if(digits){
     check(start===0&&dynamic);
-    const values=root[2],filter=receiver[3][0],digit=filter[2][1],value=receiver[2][1];
+    const values=receiver[1],filter=receiver[3][0],digit=filter[2][1],value=receiver[2][1];
     same(types.get(values),['Int',16,0,offsets]);
     same(filter,['filter',collection,[collection,digit],[projection]]);
     same(receiver,['map',values,[collection,value],[filter]]);
-    same(functions.at(-1),[[],'Int',['size','Int',values,[receiver]]]);
+    if(!combine)same(functions.at(-1),[[],'Int',['size','Int',values,[receiver]]]);
     // Match both linked calls, including the short lower-bound arm.
     const code=['field','Int',[item,0],[['param',item,0,[]]]];
     const ascii=functions[digit][2][2],range=functions[ascii][2][2];
@@ -311,6 +313,25 @@ function readerShape(source,wire,target,digits){
     same(functions[range],[['Int','Int','Int'],'Bool',
       ['if','Bool',null,[lt(1),['const','Bool',0,[]],lt(2)]]]);
     same(functions[value],[[item,'Int'],'Int',['sub','Int',null,[code,int(48)]]]);
+    if(combine){
+      const stats=call[1],lane=root[2][1],old=call[3][0];
+      check(lane===0||lane===1);
+      same(types.get(stats).map(f=>f.slice(1)),[['Int',0,4],['Int',4,4]]);
+      check(old[0]==='construct'&&old[3].every(x=>x[0]==='const'));
+      const [initialCount,initialSum]=old[3].map(x=>x[2]);
+      same(old,construct(stats,int(initialCount),int(initialSum)));
+      const get=(i,x)=>['field','Int',[stats,i],[x]];
+      same(functions.at(-1),[[],'Int',get(lane,['call',stats,call[2],[old,receiver]])]);
+      const fn=functions[call[2]],fold=fn[2][3][1];
+      check(fold[0]==='fold');
+      const plus=fold[2][1],vs=['param',values,1,[]],prior=['param',stats,0,[]];
+      const add=(x,y)=>['add','Int',null,[x,y]];
+      same(functions[plus],[['Int','Int','Int'],'Int',add(arg(0),arg(1))]);
+      same(fn,[[stats,values],stats,construct(stats,
+        add(get(0,prior),['size','Int',values,[vs]]),
+        ['fold','Int',[values,plus],[vs,get(1,prior)]])]);
+      return {lane,initialCount,initialSum};
+    }
   }
   return {dynamic,count,start};
 }
@@ -362,6 +383,11 @@ function compileByteBlock(source,wire,target){
 // bytes stay in the input frame until filtering completes.
 function compileDigitMap(source,wire,target){
   readerShape(source,wire,target,true);
+  return encodeDigitMap(0);
+}
+function encodeDigitMap(extra){
+  // A combine projection visits field, call and the three seed nodes
+  // instead of the single terminal size before reaching map.
   const bytes=[],labels=new Map(),branches=[];
   const emit=h=>bytes.push(...Buffer.from(h,'hex'));
   const mark=k=>labels.set(k,bytes.length);
@@ -374,12 +400,12 @@ function compileDigitMap(source,wire,target){
   mark('padding');emit('3d00010000');jump('73','valid');
   emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
   mark('invalid');emit('b8ffffffffc3');
-  // 10 prefix visits and 13 per iteration. At n>16 the reader
-  // must return Capacity at visit 231 before either callback runs.
+  // 10 + extra prefix visits and 13 per iteration. At n>16 the reader
+  // must return Capacity at visit 231 + extra before either callback runs.
   mark('valid');emit('837a0410');jump('76','read');
-  emit('81f9e7000000');jump('72','limit');
-  emit('b8e700050048c1e020c3');
-  mark('read');emit('6b42040d83c00a894424083b4c2408');jump('73','filter');
+  emit('81f9');bytes.push(231+extra,0,0,0);jump('72','limit');
+  emit('b8');bytes.push(231+extra);emit('00050048c1e020c3');
+  mark('read');emit('6b42040d83c0');bytes.push(10+extra);emit('894424083b4c2408');jump('73','filter');
   mark('limit');emit('b80000030003c148c1e020c3');
   mark('filter');emit('443b5204');jump('73','filtered');
   charge(12);emit('420fb644120883f830');jump('72','next');
@@ -399,4 +425,41 @@ function compileDigitMap(source,wire,target){
   }
   return {type:'Int',object:coff(bytes)};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap};
+
+// Two private leaves. The fixed caller forwards only a successful map's
+// read-only Values in RDX, its visit count in R8D and original fuel in ECX.
+function compileCombine(source,wire,target){
+  const {lane,initialCount,initialSum}=readerShape(source,wire,target,true,true);
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const imm=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  const mark=k=>labels.set(k,bytes.length);
+  function jump(op,k){emit(op);branches.push([bytes.length,k]);bytes.push(0);}
+  function charge(n){emit('83442408');bytes.push(n);emit('3b4c2408');jump('72','limit');}
+  emit('833a10');jump('77','invalid');
+  emit('4183f80e');jump('72','invalid');
+  emit('4181f8fe010000');jump('77','invalid'); // 14..510 map visits
+  emit('44894424083b4c2408');jump('72','invalid');
+  charge(6); // Stats, checked count addition, old.count and vs.size()
+  emit('41b9');imm(initialCount);emit('44030a');jump('70','overflow');
+  charge(4); // fold, Values, old.sum
+  emit('41ba');imm(initialSum);
+  emit('41bb00000000');
+  mark('loop');emit('443b1a');jump('73','done');
+  charge(3); // plus: checked addition of two parameters
+  emit('4603549a04');jump('70','overflow');
+  emit('41ffc3');jump('eb','loop');
+  // Projection is delayed until BOTH fields have succeeded.
+  mark('done');emit(lane?'4489542410':'44894c2410');
+  emit('8b44240889442414488b442410c3');
+  mark('invalid');emit('b8ffffffffc3');
+  mark('limit');emit('b80000030003c148c1e020c3');
+  mark('overflow');emit('b8000001000344240848c1e020c3');
+  for(const [p,key] of branches){
+    const d=labels.get(key)-p-1;
+    if(!Number.isInteger(d)||d< -128||d>127)throw Error('Combine branch');
+    bytes[p]=d&255;
+  }
+  return {...encodeDigitMap(4),foldObject:coff(bytes,true)};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine};
