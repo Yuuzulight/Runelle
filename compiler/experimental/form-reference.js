@@ -26,6 +26,14 @@ module.exports=function reference(source) {
     'division: mov eax,2147483649','{disp32} jmp done',
     'limit: mov eax,2147483650','{disp32} jmp done',
     'done: mov edx,r10d','mov rsp,r12','add rsp,8','pop r12','pop rbp','ret');
+  function lanes(type,depth=0) {
+    if (type==='Int'||type==='Bool') return 1;
+    if (depth>=2) throw Error('Field depth');
+    const fields=Array.from(p.data.get(type).members.values());
+    const count=fields.reduce((sum,m)=>sum+lanes(m.type,depth+1),0);
+    if (count<1 || count>4) throw Error('Field bound');
+    return count;
+  }
   let serial=0;
   for (const [id,fn] of routines.entries()) {
     emit('F'+id+':','push rbp','mov rbp,rsp');
@@ -50,17 +58,33 @@ module.exports=function reference(source) {
         case 'param':
           return emit('{disp32} movdqa xmm0,[rbp+'+(fn.types.length-n.index)*16+']');
         case 'const': return emit('mov eax,'+n.value,'movd xmm0,eax');
-        case 'construct':
+        case 'construct': {
           emit('pxor xmm0,xmm0'); save();
-          for (const [i,arg] of n.args.entries()) {
-            if (i>=4) throw Error('Field bound');
+          let cursor=0;
+          for (const arg of n.args) {
             tree(arg);
-            emit('movd eax,xmm0','{disp32} mov [rsp+'+i*4+'],eax');
+            const count=lanes(arg.type);
+            for (let j=0;j<count;j++) {
+              if (cursor>=4) throw Error('Field bound');
+              if (j) emit('psrldq xmm0,4');
+              emit('movd eax,xmm0','{disp32} mov [rsp+'+4*cursor+'],eax');
+              cursor++;
+            }
           }
           emit('movdqa xmm0,[rsp]'); return release();
-        case 'field':
+        }
+        case 'field': {
           tree(n.args[0]);
-          return emit('pshufd xmm0,xmm0,'+n.index,'movd eax,xmm0','movd xmm0,eax');
+          const fields=Array.from(p.data.get(n.args[0].type).members.values());
+          const first=fields.slice(0,n.index).reduce((sum,m)=>sum+lanes(m.type),0);
+          const count=lanes(n.type);
+          if (first+count>4) throw Error('Projection bound');
+          if (count===1) return emit('pshufd xmm0,xmm0,'+first,'movd eax,xmm0','movd xmm0,eax');
+          if (first) emit('psrldq xmm0,'+4*first);
+          const clear=4*(4-count);
+          if (clear) emit('pslldq xmm0,'+clear,'psrldq xmm0,'+clear);
+          return;
+        }
         case 'call':
           for (const arg of n.args) { tree(arg); save(); }
           if (routines.indexOf(n.fn)<0 || routines.indexOf(n.fn)>=id)
