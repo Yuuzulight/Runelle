@@ -1,5 +1,5 @@
 'use strict';
-const {prepare}=require('./form-ir');
+const {prepare,selectors}=require('./form-ir');
 const {parse}=require('../../runelle/pure');
 const {types}=require('node:util');
 const typed=Object.getPrototypeOf(Uint8Array.prototype);
@@ -16,8 +16,8 @@ function copy(bytes) {
 
 // Type tags are static and local to a single verified program. No external
 // byte sequence is accepted as an argument by generated code.
-function layout(source,wire) {
-  prepare(source,wire);
+function build(source,wire,profile) {
+  profile(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([id,fields])=>[id,fields.map(([key,t],i)=>[key,t,4*i])]);
   const calls=fns.map(([params,t])=>[params.map((p,i)=>[p,16*(params.length-i)]),t]);
@@ -53,7 +53,12 @@ function validate(source,plan) {
     }
     rows.push([name,members]);
   }
-  for (const f of p.functions.values()) {
+  const routines=[];
+  for (const declaration of p.functions.values()) {
+    if (!declaration.generic) routines.push(declaration);
+    else for (const instance of declaration.instances.values()) routines.push(instance);
+  }
+  for (const f of routines) {
     const slots=[];
     let address=16;
     for (const t of f.types.slice().reverse()) {
@@ -101,4 +106,8 @@ function result(bytes,type,fuel) {
     (type==='Int'||n===0n||n===1n));
   return {value:type==='Int'?Number(n):Boolean(n),spent};
 }
-module.exports={layout,validate,decode,result};
+module.exports={
+  layout:(source,wire)=>build(source,wire,prepare),
+  selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
+  validate,decode,result
+};

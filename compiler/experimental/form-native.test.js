@@ -104,12 +104,7 @@ function linked(exe,symbols,sections,code) {
 }
 
 test('fixed Forms1 private ABI, object and interpreter qualification',()=>{
-  const native=process.platform==='linux' && process.arch==='x64';
   const target='linux-x64';
-  const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'forms-'));
-  const read=name=>fs.readFileSync(join(cwd,name));
-  const tool=(file,args,input)=>execFileSync(file,args,{cwd,input,timeout:5000,
-    env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
   assert.equal(require('node:crypto').createHash('sha256').update(incantation).digest('hex'),
     '14156eb5cf402d5d37d2a4209a996297c786f527e1375b7c27abcc63345d136d');
   for (const bad of [undefined,'darwin-x64','linux-arm64','win32-x64'])
@@ -117,6 +112,35 @@ test('fixed Forms1 private ABI, object and interpreter qualification',()=>{
   assert.throws(()=>compile(incantation,lower(inline),target),/Invalid form IR/);
   const big='program struct A(a:Int,b:Int,c:Int,d:Int,e:Int) return 1';
   assert.throws(()=>compile(big,lower(big),target),/Invalid form layout/);
+  qualify(fixtures,deep,{lower,prepare},compile,'UnsupportedData');
+});
+
+test('fixed Choose1 selectors through private Slots1 calls',()=>{
+  const {choose,cases,deep}=require('./form-choose-cases');
+  const {selectors}=require('./form-ir');
+  const {compileSelector}=require('./form-native');
+  const wire=selectors.lower(choose);
+  assert.equal(require('node:crypto').createHash('sha256').update(choose).digest('hex'),
+    '05aa4b64b1bba617cee1f54727a5370ba5bfd3b1f3ff35be6ea63632082795d7');
+  assert.throws(()=>compile(choose,wire,'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileSelector(choose,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileSelector(choose,lower(inline),'linux-x64'),/Invalid form IR/);
+  const changed=JSON.parse(wire);
+  changed[3][0][3]=1;
+  assert.throws(()=>compileSelector(choose,JSON.stringify(changed),'linux-x64'),/Invalid form IR/);
+  const big=choose.replace('stability:Int','stability:Int,a:Int,b:Int,c:Int')
+    .replace('120, 80','120, 80,1,2,3').replace('250, 60','250, 60,1,2,3');
+  assert.throws(()=>compileSelector(big,selectors.lower(big),'linux-x64'),/Invalid form layout/);
+  qualify(cases.map(([source])=>source),deep,selectors,compileSelector,'UnsupportedGenerics',choose);
+});
+
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact) {
+  const native=process.platform==='linux' && process.arch==='x64';
+  const target='linux-x64';
+  const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'forms-'));
+  const read=name=>fs.readFileSync(join(cwd,name));
+  const tool=(file,args,input)=>execFileSync(file,args,{cwd,input,timeout:5000,
+    env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
   let records=0;
   const counts={};
   try {
@@ -146,7 +170,7 @@ int main(void) {
         assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
         assert.deepEqual(oracle(source,type,spent),expected);
       } else assert.equal(spent,10000);
-      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code==='UnsupportedData');
+      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code===rejection);
       const obj=compile(source,wire,target);
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
@@ -173,6 +197,10 @@ int main(void) {
         const fuel=i===130?10000:i===129?9999:i;
         const record=result(out.subarray(i*16,i*16+16),type,fuel);
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
+        if (source===exact && fuel===10000) {
+          assert.deepEqual(record,{value:250,spent:12});
+          console.log({chooseCatalyst:record});
+        }
         const key=record.fault||'success';
         counts[key]=(counts[key]||0)+1;
         records++;
@@ -181,4 +209,4 @@ int main(void) {
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
   assert.equal(records,native?fixtures.length*131:0);
   console.log({native,fixtures:fixtures.length,records,counts});
-});
+}

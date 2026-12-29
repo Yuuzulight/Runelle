@@ -13,7 +13,7 @@ const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 // [version, [[nominal name, [[field name, scalar type], ...]], ...],
 //  [[parameter types, return type, expression], ...]] with entry last.
 // Expressions are [opcode, type, immediate, ordered children].
-function verify(wire) {
+function verifyProgram(wire,selectors) {
   check(typeof wire==='string' && wire.length<=65536);
   let nesting=0;
   for (const c of wire) {
@@ -24,9 +24,9 @@ function verify(wire) {
   }
   let ir;
   try { ir=JSON.parse(wire); } catch { check(false); }
-  check(tuple(ir,3) && ir[0]==='Forms1' && JSON.stringify(ir)===wire);
+  check(tuple(ir,selectors?4:3) && ir[0]===(selectors?'Choose1':'Forms1') && JSON.stringify(ir)===wire);
   const [,layouts,functions]=ir;
-  check(Array.isArray(layouts) && layouts.length>=1 && layouts.length<=16);
+  check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
   const forms=new Map();
   for (const layout of layouts) {
     check(tuple(layout,2));
@@ -43,7 +43,7 @@ function verify(wire) {
   const type=t=>scalar(t)||forms.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
   let remaining=1024;
-  const heights=[];
+  const heights=[],called=new Set();
   for (const [id,fn] of functions.entries()) {
     check(tuple(fn,3));
     const [params,result,body]=fn;
@@ -72,6 +72,7 @@ function verify(wire) {
         }
         case 'call':
           check(index(k,id) && functions[k][1]===t);
+          called.add(k);
           types=functions[k][0];
           height=heights[k];
           break;
@@ -90,14 +91,40 @@ function verify(wire) {
     }
     heights.push(visit(body,result,1));
   }
+  if (selectors) verifyInstances(ir[3],functions,called);
   return functions;
 }
 
-function lower(source) {
+// After specialization the scalar IR type checker sees only Bool types.
+// Even at T=Bool, the selector must use the flag and each arm exactly once.
+function verifyInstances(entries,functions,called) {
+  check(Array.isArray(entries) && entries.length>0 && entries.length<=16);
+  let previous=-1,priorKey;
+  const templates=new Map();
+  for (const entry of entries) {
+    check(tuple(entry,4));
+    const [id,key,type,yes]=entry;
+    check(name(key) && index(id,functions.length-1) && id>previous && called.has(id));
+    check(yes===1 || yes===2);
+    if (!templates.has(key)) templates.set(key,{yes,types:new Set()});
+    const template=templates.get(key);
+    if (template.types.size) check(previous===id-1 && priorKey===key);
+    check(template.yes===yes && !template.types.has(type));
+    template.types.add(type);
+    const [params,result,body]=functions[id];
+    check(result===type && tuple(params,3) && params[0]==='Bool' && params[1]===type && params[2]===type);
+    check(body[0]==='if');
+    const order=[0,yes,3-yes];
+    check(body[3].every(([op,,k],i)=>op==='param' && k===order[i]));
+    previous=id; priorKey=key;
+  }
+}
+
+function lowerProgram(source,selectors) {
   const p=parse(source);
   if (p.hasTraits) throw new Fault('UnsupportedTraits');
-  if (p.hasGenerics) throw new Fault('UnsupportedGenerics');
-  if (!p.data.size || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
+  if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
+  if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
     if (def.kind!=='struct') throw new Fault('UnsupportedFormProfile');
@@ -106,23 +133,35 @@ function lower(source) {
       return [field,m.type];
     })];
   });
+  // Preserve source declaration order. Each template owns its own cache,
+  // including calls in unused functions and in unchosen branches.
+  const ids=new Map(),instances=[];
+  for (const [key,f] of p.functions) {
+    if (!f.generic) { ids.set(f,ids.size); continue; }
+    if (f.trait || f.slots.length!==3) throw new Fault('UnsupportedSelector');
+    for (const [concrete,instance] of f.instances) {
+      instances.push([ids.size,key,concrete,f.slots[1]]);
+      ids.set(instance,ids.size);
+    }
+  }
+  if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
     if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
-    const k=n.kind==='field'?[n.args[0].type,n.index]:n.fn?.index??n.index??n.value??null;
+    const k=n.kind==='field'?[n.args[0].type,n.index]:n.fn?ids.get(n.fn):n.index??n.value??null;
     return [n.kind,n.type,k,(n.args||[]).map(tree)];
   }
-  const functions=[...p.functions.values(),{types:[],body:p.root}]
+  const functions=[...ids.keys(),{types:[],body:p.root}]
     .map(f=>[f.types,f.body.type,tree(f.body)]);
-  const wire=JSON.stringify(['Forms1',forms,functions]);
-  verify(wire);
+  const wire=JSON.stringify(selectors?['Choose1',forms,functions,instances]:['Forms1',forms,functions]);
+  verifyProgram(wire,selectors);
   return wire;
 }
 
 // Shape verification cannot distinguish two well-typed, different programs.
 // Bind to the checked source before interpreting any supplied wire.
-function prepare(source,wire) {
-  const functions=verify(wire);
-  check(wire===lower(source));
+function prepareProgram(source,wire,selectors) {
+  const functions=verifyProgram(wire,selectors);
+  check(wire===lowerProgram(source,selectors));
   return function run(fuel=10000) {
     check(index(fuel,10001));
     let spent=0;
@@ -161,4 +200,11 @@ function prepare(source,wire) {
     }
   };
 }
-module.exports={lower,verify,prepare};
+function profile(selectors) {
+  return Object.freeze({
+    lower:source=>lowerProgram(source,selectors),
+    verify:wire=>verifyProgram(wire,selectors),
+    prepare:(source,wire)=>prepareProgram(source,wire,selectors)
+  });
+}
+module.exports={...profile(false),selectors:profile(true)};
