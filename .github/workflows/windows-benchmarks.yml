@@ -1,0 +1,47 @@
+name: Windows competitor benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/windows/**'
+      - '.github/workflows/windows-benchmarks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checked-loop:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: Run same-host serial benchmark
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python benchmarks/windows/bench.py --trials 15 --build-trials 5 --output benchmark-results.json
+      - name: Retain raw benchmark observations
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-checked-loop-results
+          path: benchmark-results.json
+          if-no-files-found: error
+          retention-days: 14
