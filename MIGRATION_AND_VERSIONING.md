@@ -1,5 +1,7 @@
 # Runelle Migration, Versioning & 1.0 RC Support Policy
 
+> **Released baseline note:** Historical RC policy: the v1.0.0 tag and release are now published. See [Supported profiles and targets](SUPPORTED_PROFILES.md) for the exact release support evidence and source/asset boundary. The release tag is not a new license grant; a root `LICENSE` file is absent in the pinned release source. This note does not amend licensing or versioning policy.
+
 - **Status:** Runelle 1.0 Release Candidate (`1.0-rc`) migration, versioning, and support policy.
 - **Primary Sources:** `README.md`, `SPEC_1_0.md`, `COMPATIBILITY_1_0.md`, `DIAGNOSTICS_SCHEMA.md`, `PRELINK_VALIDATION.md`, `PROVENANCE.md`, `bootstrap/darwin/arm64/REPRODUCIBLE.md`, and `cli.js`.
 

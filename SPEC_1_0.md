@@ -1,5 +1,7 @@
 # Runelle 1.0 Release Candidate Specification
 
+> **Released baseline note:** This is the historical RC specification. v1.0.0 has since been published; for the exact released source, profile-specific support and actual CI evidence, see [Supported profiles and targets](SUPPORTED_PROFILES.md). The narrower compiler/target boundaries in that document do not change the specification of the individual integrated libraries.
+
 - **Status:** Runelle 1.0 Release Candidate (`1.0-rc`) specification.
 - **Organization:** Mashiron Labs (`https://github.com/Yuuzulight/Runelle`)
 - **Primary Sources:** `README.md`, `SYSTEM.md`, `MODULES.md`, `CONSTANTS.md`, `STRINGS.md`, `GENERICS.md`, `TRAITS.md`, `VERIFICATION.md`, `RESULTS.md`, `DIAGNOSTICS_SCHEMA.md`, `PRELINK_VALIDATION.md`, `PROVENANCE.md`, `bootstrap/darwin/arm64/REPRODUCIBLE.md`, and `cli.js`.
