@@ -19,7 +19,7 @@ function assembly(source,mixed=false,pass=false) {
   assert.equal(hash(macros),'22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
   const text = macros.toString();
   const out = [text.slice(0,text.indexOf('.Lbad:'))];
-  const sequence=mixed==='sequence' || mixed==='litnum' || mixed==='pair' || mixed==='arith' || mixed==='nested' || mixed==='typed';
+  const sequence=mixed==='sequence' || mixed==='litnum' || mixed==='pair' || mixed==='arith' || mixed==='nested' || mixed==='typed' || mixed==='choice';
   const dispatch=mixed==='initial' || mixed==='scan' || sequence;
   const tokens = source.toString().match(/[a-z]+|Int|-?\d+|[^ \t\r\n]/g);
   const labels = new Set();
@@ -77,7 +77,7 @@ function assembly(source,mixed=false,pass=false) {
   if (dispatch) {
     take('limit');
     const n=tokens[i++];
-    assert((sequence ? ['0','1','2','3','4','9','10','11','12','255','256'] : mixed==='scan' ? ['0','1','2','3','5','6','7','8','255','256'] : ['0','1','255','256']).includes(n));
+    assert((mixed==='choice' ? ['0','1','2','3','4','19','20','21','22','255','256'] : sequence ? ['0','1','2','3','4','9','10','11','12','255','256'] : mixed==='scan' ? ['0','1','2','3','5','6','7','8','255','256'] : ['0','1','255','256']).includes(n));
     out[0]=out[0].replace('push r14','push r14\n    push r13')
       .replace('pop r14','pop r13\n    pop r14')
       .replace('mov r14d,512','mov r13d,'+n+'\n    mov r14d,512');
@@ -90,11 +90,11 @@ function assembly(source,mixed=false,pass=false) {
     out.push('.L'+name+':');
     // The bootstrap and its block slice have recursive expr and body arts.
     if (['compiler','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) && ['expr','body'].includes(name)) labels.add(name);
-    if (['typed','nested','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) && name==='expr') labels.add(name);
+    if (['choice','typed','nested','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) && name==='expr') labels.add(name);
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({typed:27,nested:27,arith:27,pair:20,litnum:16,sequence:12,scan:10,initial:8,compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,loop:46,state:52,cursor:52,guard:51,predicate:51,walk:52,classify:52,tokcell:52,wide:49})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({choice:30,typed:27,nested:27,arith:27,pair:20,litnum:16,sequence:12,scan:10,initial:8,compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,loop:46,state:52,cursor:52,guard:51,predicate:51,walk:52,classify:52,tokcell:52,wide:49})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -134,7 +134,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['typed','nested','arith','pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
+    if (['choice','typed','nested','arith','pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -179,8 +179,9 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
+    choice:'d0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d',
     typed:'31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da',
     nested:'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7',
     arith:'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623',
@@ -228,7 +229,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));

@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 89 raw and linked
-programs. It also checks the ordered hashes of the 88 earlier linked
-programs through `7ea28fb`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 90 raw and linked
+programs. It also checks the ordered hashes of the 89 earlier linked
+programs through `f5480ef`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3316,9 +3316,46 @@ hosted bootstrap. Fourteen fixed comparison outputs pass the second
 gate against system return and GNU assembly. Ten return canonical
 Bool results and four trap at the first overflowing operand.
 
-The next dependency for compiling the parser is using a typed
-predicate in statement control flow with checked branch fixups.
-General compiler services and self-compilation remain outside this test.
+### One typed statement branch
+
+The private choice driver consumes the body of a fixed main art. For
+example, `if lt(1,2) { add(1,2) } else { sub(2,1) } return 7`.
+It specializes compiler.runelle lines 386–399 with the original save,
+hole, fix and word routines. The predicate must yield Bool. Bootstrap
+truth alone admits Int, so the driver checks cell 60 explicitly and
+retains the stricter system return guard on cell 71 after scanning the
+signed literal continuation. Each arm contains exactly one discarded
+Int expression. No bindings are admitted, so leave has no slots to
+release. Both arms compile before publication. Only the selected arm
+runs and an earlier arithmetic trap bypasses the continuation.
+
+Thirty nullary declarations fit 5425 source bytes and compile to 10483
+bytes. Cell 14 sets an absolute two-operator ceiling above each saved
+stack base. The predicate has the start and if tag below it, the first
+arm also has the conditional hole, and the second arm has only the jump
+hole saved via cell 15. The runtime checks five slots, their top reads,
+ordered release and two forward rel32 writes into zero reservations.
+Inside a fresh 560-byte frame the slots and read counts occupy bytes
+224–263, bookkeeping ends at 292 and output occupies 320–553. The
+maximum is 68 predicate bytes, 8 conditional bytes, two 74-byte arms,
+a 5-byte jump and a 5-byte return literal. The first displacement
+includes the jump. The second ends at the final mov. An independent
+233-byte variant tests exact fit and transactional refusal.
+
+Per build 138 cases across eleven budgets give 17 complete bodies, 68
+aborts, 25 read failures and 28 fuel traps. The shortest fixtures need
+21 scanner ticks. Four additional short-buffer checks cover the last
+read before and after capacity failure. All 45 malformed lowerings
+produce empty output. Two changed guards and 10483 byte mutations stay
+outside the execution gate. Eight fixed images match the full hosted
+art and GNU assembly before linking. Four return and four trap at the
+expected first overflow site. Eighty damaged branch targets receive
+static checks only. Run the existing Linux x64 `--bridge` entry point
+for both builds and the historical replay.
+
+The next step is to carry the live local table and leave through this
+scanner-driven branch. Multiple statements, nested bodies, compiler
+services beyond this specialization and self-compilation remain open.
 
 ### Native bootstrap depth boundary
 
@@ -3458,7 +3495,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-nine raw and linked programs and
+oracles. The two runs must agree on all ninety raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

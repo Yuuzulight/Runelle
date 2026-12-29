@@ -13,7 +13,11 @@
 .ifdef ARITH
 .ifdef NESTED
 .ifdef TYPED
+.ifdef CHOICE
+.org 10483
+.else
 .org 8587
+.endif
 .else
 .org 7363
 .endif
@@ -30,12 +34,20 @@
 .org 3262
 .endif
 .ifdef NESTED
+.ifdef CHOICE
+.set .Lframe,560
+.else
 .set .Lframe,224
+.endif
 .else
 .set .Lframe,160
 .endif
 .ifdef ARITH
+.ifdef CHOICE
+.set .Ldata,0x405000
+.else
 .set .Ldata,0x404000
+.endif
 .else
 .set .Ldata,0x403000
 .endif
@@ -59,6 +71,13 @@
 .ifdef PAIR
 .ifdef ARITH
 .ifdef NESTED
+.ifdef CHOICE
+.ifdef SHORT
+.set .Lcapacity,233
+.else
+.set .Lcapacity,234
+.endif
+.else
 .ifdef SHORT
 .ifdef TYPED
 .set .Lcapacity,67
@@ -67,6 +86,7 @@
 .endif
 .else
 .set .Lcapacity,74
+.endif
 .endif
 .else
 .ifdef SHORT
@@ -86,7 +106,11 @@
 .else
 .set .Loutput,5
 .endif
+.ifdef CHOICE
+.set .Lstart,320
+.else
 .set .Lstart,96
+.endif
 .else
 .set .Loutput,72
 .set .Lstart,80
@@ -160,6 +184,33 @@ _start:
     cmp [r15+44],eax
     jne .Lbad
 .ifdef NESTED
+.ifdef CHOICE
+    # Exactly two closed reservations, empty stack, no sticky mismatch.
+    cmp DWORD PTR [r15+276],2
+    jne .Lbad
+    mov eax,[r15+180]
+    or eax,[r15+200]
+    or eax,[r15+172]
+    or eax,[r15+212]
+    or eax,[r15+288]
+    jne .Lbad
+    mov edx,[r15+84]
+    cmp edx,.Lcapacity
+    ja .Lbad
+    cmp edx,[r15+72]
+    jne .Lbad
+    mov edi,[r15+284]
+    cmp edi,229
+    ja .Lbad
+    lea eax,[rdi+5]
+    cmp eax,edx
+    jne .Lbad
+    cmp BYTE PTR [r15+320+rdi],184
+    jne .Lbad
+    mov eax,[r15+64]
+    cmp [r15+321+rdi],eax
+    jne .Lbad
+.else
     # A complete tree has two children per operator. Each contributes
     # a push, another five-byte literal and a 16 or 17 byte reduction.
     cmp DWORD PTR [r15+180],0
@@ -198,6 +249,7 @@ _start:
     jne .Lbad
     cmp edx,[r15+84]
     jne .Lbad
+.endif
 .else
 .ifdef PAIR
     cmp DWORD PTR [r15+88],2
@@ -332,13 +384,38 @@ _start:
 .ifdef PAIR
 .ifdef ARITH
 .ifdef NESTED
-    # +176 pending token, +180 SP, +184 slots, +192 read counts.
+.ifdef CHOICE
+    # Five slots +224, read counters +244, expression ceiling +264,
+    # jump fields +268/+272, completed count +276, targets +280/+284.
+.macro loadCell site,key,off
+    cmp r9,\site
+    jne 1f
+    cmp ecx,\key
+    jne .Lbad
+    mov eax,[r15+\off]
+    ret
+1:
+.endm
+    loadCell 7232,14,264
+    loadCell 9789,15,268
+    loadCell 9015,60,212
+    loadCell 10347,71,172
+.endif
+.ifdef CHOICE
+.set .Lslots,224
+.set .Lreads,244
+.set .LcountMax,5
+.else
+.set .Lslots,184
+.set .Lreads,192
+.set .LcountMax,2
+.endif
     cmp r9,4061
     jne 1f
     cmp ecx,7
     jne .Lbad
     mov eax,[r15+180]
-    cmp eax,2
+    cmp eax,.LcountMax
     ja .Lbad
     ret
 1:  cmp r9,4200
@@ -353,20 +430,20 @@ _start:
     jne 1f
     mov edi,[r15+180]
     dec edi
-    cmp edi,1
+    cmp edi,.LcountMax-1
     ja .Lbad
     sub ecx,100
     cmp ecx,edi
     jne .Lbad
-    inc DWORD PTR [r15+192+rdi*4]
+    inc DWORD PTR [r15+.Lreads+rdi*4]
 .ifdef TYPED
-    cmp DWORD PTR [r15+192+rdi*4],20
+    cmp DWORD PTR [r15+.Lreads+rdi*4],20
     ja .Lbad
 .else
-    cmp DWORD PTR [r15+192+rdi*4],14
+    cmp DWORD PTR [r15+.Lreads+rdi*4],14
     ja .Lbad
 .endif
-    mov eax,[r15+184+rdi*4]
+    mov eax,[r15+.Lslots+rdi*4]
     ret
 1:
 .else
@@ -464,7 +541,11 @@ _start:
 .ifdef NESTED
 3:  mov eax,[r15+80]
     dec eax
+.ifdef CHOICE
+    cmp eax,230
+.else
     cmp eax,70
+.endif
     jae .Lbad
     inc eax
     ret
@@ -575,19 +656,55 @@ _start:
 .ifdef NESTED
     # +200 push phase, +204 completed operators, +208 multiplies.
     mov edi,[r15+180]
-    cmp edi,2
+    cmp edi,.LcountMax
     ja .Lbad
+.ifdef CHOICE
+    cmp r9,8403
+    jne 2f
+    cmp eax,edx
+    jne .Lbad
+    test edi,edi
+    je .LprepareSlot
+    cmp edi,2
+    jne .Lbad
+    mov [r15+272],eax
+    jmp .LprepareSlot
+2:  cmp r9,8880
+    jne 2f
+    cmp edi,1
+    jne .Lbad
+    cmp edx,550
+    jne .Lbad
+    jmp .LprepareSlot
+2:  cmp r9,9806
+    jne 2f
+    test edi,edi
+    jne .Lbad
+    cmp edx,[r15+268]
+    jne .Lbad
+    jmp .LprepareSlot
+2:  cmp r9,7323
+    jne 1f
+    cmp edi,[r15+264]
+    jae .Lbad
+    cmp edx,[r15+56]
+    jne .Lbad
+.LprepareSlot:
+.else
 .ifdef TYPED
     cmp r9,7309
 .else
     cmp r9,6405
 .endif
     jne 1f
+.endif
     cmp ecx,8
     jne .Lbad
+.ifndef CHOICE
     cmp edx,[r15+56]
     jne .Lbad
-    cmp edi,2
+.endif
+    cmp edi,.LcountMax
     jae .Lbad
     cmp DWORD PTR [r15+200],0
     jne .Lbad
@@ -596,7 +713,7 @@ _start:
     jmp .Lnok
 1:  cmp r9,4217
     jne 1f
-    cmp edi,2
+    cmp edi,.LcountMax
     jae .Lbad
     sub ecx,100
     cmp ecx,edi
@@ -605,9 +722,9 @@ _start:
     jne .Lbad
     cmp DWORD PTR [r15+200],1
     jne .Lbad
-    cmp DWORD PTR [r15+184+rdi*4],0
+    cmp DWORD PTR [r15+.Lslots+rdi*4],0
     jne .Lbad
-    mov [r15+184+rdi*4],edx
+    mov [r15+.Lslots+rdi*4],edx
     mov DWORD PTR [r15+200],2
     jmp .Lnok
 1:  cmp r9,4284
@@ -617,7 +734,7 @@ _start:
     cmp DWORD PTR [r15+200],2
     jne .Lbad
     inc edi
-    cmp edi,2
+    cmp edi,.LcountMax
     ja .Lbad
     cmp edi,edx
     jne .Lbad
@@ -629,44 +746,141 @@ _start:
     cmp ecx,7
     jne .Lbad
     dec edi
-    cmp edi,1
+    cmp edi,.LcountMax-1
     ja .Lbad
     cmp edx,edi
     jne .Lbad
     cmp DWORD PTR [r15+200],0
     jne .Lbad
 .ifdef TYPED
-    mov esi,[r15+184+rdi*4]
+.ifdef CHOICE
+    lea esi,[rdi+2]
+    cmp esi,[r15+264]
+    jae .Loperator
+    # Control entries are read twice for fix(), never for discarded tags.
+    inc esi
+    cmp esi,[r15+264]
+    sete sil
+    movzx esi,sil
+    add esi,esi
+    cmp [r15+.Lreads+rdi*4],esi
+    jne .Lbad
+    jmp .LclearSlot
+.Loperator:
+.endif
+    mov esi,[r15+.Lslots+rdi*4]
     cmp esi,433
     je .Lbool
     cmp esi,660
     je .Lbool
-    cmp DWORD PTR [r15+192+rdi*4],18
+    cmp DWORD PTR [r15+.Lreads+rdi*4],18
     jne .Lbad
     cmp DWORD PTR [r15+212],0
     jne .Lbad
     jmp .Ltyped
 .Lbool:
-    cmp DWORD PTR [r15+192+rdi*4],20
+    cmp DWORD PTR [r15+.Lreads+rdi*4],20
     jne .Lbad
     cmp DWORD PTR [r15+212],63
     jne .Lbad
     inc DWORD PTR [r15+52]
 .Ltyped:
 .else
-    cmp DWORD PTR [r15+192+rdi*4],14
+    cmp DWORD PTR [r15+.Lreads+rdi*4],14
     jne .Lbad
 .endif
-    cmp DWORD PTR [r15+184+rdi*4],14252
+    cmp DWORD PTR [r15+.Lslots+rdi*4],14252
     jne 2f
     inc DWORD PTR [r15+208]
 2:  inc DWORD PTR [r15+204]
-    mov DWORD PTR [r15+184+rdi*4],0
-    mov DWORD PTR [r15+192+rdi*4],0
+.LclearSlot:
+    mov DWORD PTR [r15+.Lslots+rdi*4],0
+    mov DWORD PTR [r15+.Lreads+rdi*4],0
     mov [r15+180],edi
     jmp .Lnok
 .ifdef TYPED
-1:  cmp r9,4031
+1:
+.ifdef CHOICE
+    cmp ecx,14
+    jne 1f
+    lea esi,[rdi+2]
+    cmp esi,edx
+    jne .Lbad
+    cmp edx,5
+    ja .Lbad
+    mov [r15+264],edx
+    mov DWORD PTR [r15+88],0
+    jmp .Lnok
+1:  cmp r9,9648
+    jne 1f
+    cmp ecx,15
+    jne .Lbad
+    cmp edx,eax
+    jne .Lbad
+    mov [r15+268],eax
+    jmp .Lnok
+1:  cmp r9,8476
+    je 2f
+    cmp r9,9676
+    jne 1f
+2:  cmp ecx,6
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    mov [r15+64],edx
+    jmp .Lnok
+1:  cmp r9,8544
+    jne 1f
+    cmp ecx,5
+    jne .Lbad
+    cmp eax,.Lcapacity
+    ja .Lbad
+    cmp edx,4
+    jb .Lbad
+    cmp edx,230
+    ja .Lbad
+    lea esi,[rdx+4]
+    cmp esi,eax
+    jae .Lbad
+    cmp DWORD PTR [r15+320+rdx],0
+    jne .Lbad
+    cmp DWORD PTR [r15+276],0
+    jne 2f
+    cmp edx,[r15+272]
+    jne .Lbad
+    cmp DWORD PTR [r15+316+rdx],0x840fc085
+    jne .Lbad
+    mov esi,[r15+268]
+    add esi,4
+    cmp esi,eax
+    jne .Lbad
+    mov [r15+280],eax
+    jmp 3f
+2:  cmp DWORD PTR [r15+276],1
+    jne .Lbad
+    cmp edx,[r15+268]
+    jne .Lbad
+    cmp BYTE PTR [r15+319+rdx],233
+    jne .Lbad
+    mov [r15+284],eax
+3:  mov [r15+80],edx
+    jmp .Lnok
+1:  cmp r9,8650
+    jne 1f
+    cmp ecx,6
+    jne .Lbad
+    sub eax,[r15+80]
+    sub eax,4
+    cmp edx,eax
+    jne .Lbad
+    cmp edx,79
+    ja .Lbad
+    mov [r15+64],eax
+    mov DWORD PTR [r15+288],1
+    jmp .Lnok
+1:
+.endif
+    cmp r9,4031
     jne 2f
     cmp ecx,71
     jne .Lbad
@@ -678,7 +892,11 @@ _start:
     jmp .Lnok
 2:  cmp ecx,60
     jne 1f
+.ifdef CHOICE
+    cmp r9,8175
+.else
     cmp r9,8161
+.endif
     jne 2f
     cmp edx,63
     jne .Lbad
@@ -687,7 +905,11 @@ _start:
 2:  test edx,edx
     jne .Lbad
     mov [r15+212],edx
+.ifdef CHOICE
+    cmp r9,8044
+.else
     cmp r9,8030
+.endif
     je .Lnok
     cmp r9,7060
     jne .Lbad
@@ -714,10 +936,19 @@ _start:
     cmp edx,184
     jne .Lbad
     jmp .Lopcode
-2:  test edi,edi
+2:
+.ifdef CHOICE
+    cmp r9,9095
+    jae .Lopcode
+.endif
+    test edi,edi
     je .Lbad
 .ifdef TYPED
+.ifdef CHOICE
+    cmp r9,7928
+.else
     cmp r9,7914
+.endif
 .else
     cmp r9,6902
 .endif
@@ -901,7 +1132,37 @@ _start:
     inc edi
     cmp r9,3547
     jne 3f
-2:  cmp eax,edi
+2:
+.ifdef CHOICE
+    mov esi,[r15+288]
+    test esi,esi
+    je 2f
+    dec esi
+    cmp esi,3
+    ja .Lbad
+    add esi,[r15+80]
+    cmp esi,edi
+    jne .Lbad
+    cmp edi,eax
+    jae .Lbad
+    sub ecx,4096
+    cmp ecx,edi
+    jne .Lbad
+    cmp edx,255
+    ja .Lbad
+    mov [r15+320+rdi],dl
+    inc DWORD PTR [r15+288]
+    cmp DWORD PTR [r15+288],5
+    jne .Lnok
+    mov esi,[r15+64]
+    cmp [r15+317+rdi],esi
+    jne .Lbad
+    inc DWORD PTR [r15+276]
+    mov DWORD PTR [r15+288],0
+    jmp .Lnok
+2:
+.endif
+    cmp eax,edi
     jne .Lbad
 .Lappend:
     sub ecx,4096
@@ -913,7 +1174,7 @@ _start:
     jb 1f
     mov edi,2
     jmp .Lfault
-1:  mov [r15+96+rax],dl
+1:  mov [r15+.Lstart+rax],dl
     inc DWORD PTR [r15+84]
     xor eax,eax
     ret
@@ -994,8 +1255,14 @@ _start:
     jne .Lbad
     mov eax,[r15+60]
 .ifdef SEQUENCE
+.ifdef CHOICE
+    # Three trees, delimiters, return and EOF. Count token writes
+    # independently of the bounded scanner fuel.
+    cmp eax,144
+.else
     # At most three outer scans and two additional scans after minus.
     cmp eax,50
+.endif
     jae .Lbad
 .else
     cmp eax,10
@@ -1059,8 +1326,13 @@ _start:
 .ifdef NESTED
     cmp r14d,507
     jb .Lbad
+.ifdef CHOICE
+    cmp r14d,510
+    ja .Lbad
+.else
     cmp r14d,509
     ja .Lbad
+.endif
     jmp 1f
 .else
     cmp r14d,509

@@ -41,12 +41,13 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    const typed=literal==='typed' || literal==='typed-short';
+    const choice=literal==='choice' || literal==='choice-short';
+    const typed=choice || literal==='typed' || literal==='typed-short';
     if (typed || literal==='nested' || literal==='nested-short') {
       const out=[];
       let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
       function expression(depth) {
@@ -81,7 +82,32 @@ function oracle(data,error,fuel,literal=false) {
         return compare;
       }
       scan();
-      expression(0);
+      if (choice) {
+        const take=t=>{ if (token!==t) throw 2; scan(); };
+        function arm() {
+          take(123);
+          if (expression(0)) throw 2;
+          take(125);
+        }
+        take(550);
+        if (!expression(0)) throw 2;
+        append(133,192,15,132,0,0,0,0);
+        const yes=out.length;
+        arm();
+        append(233,0,0,0,0);
+        const no=out.length;
+        // Even maximum displacements fit in a single low byte.
+        out[yes-4]=no-yes;
+        take(176997);
+        arm();
+        out[no-4]=out.length-no;
+        take(609900366);
+        digits();
+        const imm=Buffer.alloc(4);
+        imm.writeInt32LE(value);
+        append(184,...imm);
+        scan();
+      } else expression(0);
       if (mismatch || token!==-1) throw 2;
       return {status:0,bytes:Buffer.from(out)};
     }
