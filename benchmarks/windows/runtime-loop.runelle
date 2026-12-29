@@ -1,20 +1,20 @@
 system limit 10000000
-art nextbyte()->Int {
+art nb()->Int {
   bind b=read()
   if lt(b,0) { abort(4) } else {}
   return b
 }
-art readtwo()->Int {
-  bind a=nextbyte()
-  bind b=nextbyte()
+art rd()->Int {
+  bind a=nb()
+  bind b=nb()
   return add(a,mul(b,256))
 }
 art main()->Int {
-  bind lo=readtwo()
-  bind hi=nextbyte()
+  bind lo=rd()
+  bind hi=nb()
   bind n=add(lo,mul(hi,65536))
-  bind x=readtwo()
-  bind y=readtwo()
+  bind x=rd()
+  bind y=rd()
   if lt(10000000,n) { abort(4) } else {}
   if lt(read(),0) {} else { abort(4) }
   put(0,n)
