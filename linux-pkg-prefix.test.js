@@ -53,11 +53,23 @@ function inventory(dir, parent = '') {
   }).sort();
 }
 
-test('Linux staged pkg resolves and verifies default bundled stdlib without checkout', {
-  skip: process.platform !== 'linux' || process.arch !== 'x64',
-}, () => {
+const supported = process.platform === 'linux' && process.arch === 'x64';
+
+test(supported ? 'Linux staged pkg resolves and verifies default bundled stdlib without checkout' :
+  'Linux package-prefix qualification refuses unsupported target '+process.platform+'/'+process.arch, () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'Runelle package prefix ')));
   try {
+    if (!supported) {
+      const app = require('./tools/linux/app');
+      // The production platform guard must stop this Linux-only qualification
+      // before the package prefix or executable is staged. No package/stdlib
+      // compatibility is inferred for this unsupported host.
+      assert.throws(() => app.target(), {message:'UnsupportedLinuxTarget'});
+      const output = path.join(root,'staged package prefix','must not exist');
+      assert.throws(() => app.build('program return 42',output), {message:'UnsupportedLinuxTarget'});
+      assert.deepEqual(fs.readdirSync(root),[]);
+      return;
+    }
     const actual = path.join(root,'prefix parent');
     const alias = path.join(root,'prefix alias');
     fs.mkdirSync(actual,{mode:0o700});
