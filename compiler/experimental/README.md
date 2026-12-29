@@ -226,3 +226,5 @@ had the same outcome before adding a debug assertion to silence a rustc
 unused-fuel warning. The fast batches last only tens of microseconds and
 include call and result-check overhead. A comparison with changing seeds
 and counts requires an independently validated parameterized entry point.
+
+See [the private signed pair experiment](PAIR.md) for a separate runtime-input ABI and dynamic measurements.
