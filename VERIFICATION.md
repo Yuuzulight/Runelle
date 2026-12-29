@@ -22,12 +22,19 @@ Run compiler/verify.ps1 for negative, runtime and cross-target regression tests.
 
 ## Judgment
 
-After the return type write zero or more requires followed by zero or more
-ensures, each followed by a Bool expression. At least one clause selects a
-function. Parameters are in scope. Only ensures adds result of the declared
-return type. An annotated parameter cannot be named result. An empty conjunction
-is true. Clauses are ghost expressions erased by run and code generation.
-No caller precondition, program root or unannotated function is certified.
+After the return type write zero or more requires (classic pure source) or
+geis (themed pure source) followed by zero or more ensures, each followed
+by a Bool expression. Geis occupies the same contextual precondition
+position and uses the same checked requires AST, proof obligations and
+evidence format. At least one clause selects a function. Parameters are in
+scope. Only ensures adds result of the declared return type. An annotated
+parameter cannot be named result. An empty conjunction is true. Clauses
+are ghost expressions erased by run and code generation. A call outside
+a geis/requires assumption still executes normally; it is not a runtime
+guard, capability check or automatic fault. No caller precondition, program
+root or unannotated function is certified. Raw requires and authority
+remain reserved in themed files. This is still the existing scalar proof
+subset, not a new proof system.
 
 For all tuples of declared types, each requires must evaluate without fault.
 At least one tuple must satisfy all requires. For every such tuple the body

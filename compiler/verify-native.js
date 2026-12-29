@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { run } = require('../runelle/pure');
 const { native } = require('./native');
 const { cases, invalid } = require('./scalar-cases');
+const spellCases = require('../examples/system/spell-scalar-cases');
 
 // Only system tools on PATH. Use absolute Node and linker paths.
 process.env.PATH = process.env.SystemRoot + '\\System32';
@@ -31,25 +32,29 @@ function reportDifference(a,b) {
     console.error('PE byte',i.toString(16),field,a[i],b[i]);
   }
 }
-let equal = 0;
-for (const [index,[text,expected]] of cases.entries()) {
-  const source = text.startsWith('program') ? text : 'program ' + text;
-  const reference = outcome(() => run(source));
-  assert.equal(reference,expected);
-  const builds = [];
-  for (let i = 0; i < 2; i++) {
-    const result = outcome(() => native(source,(obj,pe) => builds.push({obj,pe})));
-    assert.equal(result,reference,source);
+function verifyCases(controls, label = '') {
+  let equal = 0;
+  for (const [index,[text,expected]] of controls.entries()) {
+    const source = /^(?:program|system)\b/.test(text) ? text : 'program ' + text;
+    const reference = outcome(() => run(source));
+    assert.equal(reference,expected);
+    const builds = [];
+    for (let i = 0; i < 2; i++) {
+      const result = outcome(() => native(source,(obj,pe) => builds.push({obj,pe})));
+      assert.equal(result,reference,source);
+    }
+    const [a,b] = builds;
+    assert.deepEqual(a.obj,b.obj);
+    if (a.pe.equals(b.pe)) equal++;
+    console.log(label+'Case',index+1,'COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
+    if (!a.pe.equals(b.pe)) reportDifference(a.pe,b.pe);
   }
-  const [a,b] = builds;
-  assert.deepEqual(a.obj,b.obj);
-  if (a.pe.equals(b.pe)) equal++;
-  console.log('Case',index+1,'COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
-  if (!a.pe.equals(b.pe)) reportDifference(a.pe,b.pe);
+  console.log(label+'Interpreter and two PE runs per case passed, identical COFF pairs',controls.length);
+  console.log(label+'PE byte equality observed',equal,'of',controls.length,'pairs');
+  assert.equal(equal,controls.length,'Linked PE bytes differ');
 }
-console.log('Interpreter and two PE runs per case passed, identical COFF pairs',cases.length);
-console.log('PE byte equality observed',equal,'of',cases.length,'pairs');
-assert.equal(equal,cases.length,'Linked PE bytes differ');
+verifyCases(cases);
+verifyCases(spellCases, 'Spell alias: ');
 for (const [file,status,output] of [
   ['sum.runelle',0,'10'], ['compiler/pick.runelle',0,'-4'],
   ['compiler/digit.runelle',0,'true'], ['example.runelle',1,'Syntax'],
