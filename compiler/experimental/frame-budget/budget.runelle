@@ -1,0 +1,57 @@
+program
+fn budget(h:Int,l:Int)->Int{return
+  if lt(h,0) {8} else {
+    if eq(h,0) {if eq(l,0) {8} else {1}} else {
+      if lt(h,2146435072) {
+        if lt(h,1078607872) {
+          if lt(h,1074266112) {
+            if lt(h,1073217536) {
+              if lt(h,1072693248) {1} else {2}
+            } else {
+              if lt(h,1073741824) {
+                3
+              } else {
+                if lt(h,1074003968) {4} else {5}
+              }
+            }
+          } else {
+            if lt(h,1074790400) {
+              if lt(h,1074528256) {6} else {7}
+            } else {
+              if lt(h,1078280192) {
+                8
+              } else {
+                if lt(h,1078444032) {9} else {10}
+              }
+            }
+          }
+        } else {
+          if lt(h,1079205888) {
+            if lt(h,1078935552) {
+              if lt(h,1078771712) {11} else {12}
+            } else {
+              if lt(h,1079042048) {
+                13
+              } else {
+                if lt(h,1079123968) {14} else {15}
+              }
+            }
+          } else {
+            if lt(h,1079369728) {
+              if lt(h,1079287808) {16} else {17}
+            } else {
+              if lt(h,1079451648) {
+                18
+              } else {
+                if lt(h,1079533568) {19} else {20}
+              }
+            }
+          }
+        }
+      } else {
+        if eq(h,2146435072) {if eq(l,0) {20} else {8}} else {8}
+      }
+    }
+  }
+}
+return budget(0,0)

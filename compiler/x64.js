@@ -55,8 +55,9 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
     return sysv ? code : coff(code,imports);
   }
 
-  if (pair && decision && ir.length===3 && ir[0][0].length===1 &&
-      ir[0][0][0]==='Int' && ir[0][1]==='Int') {
+  const standalone = ir.length===2 && ir[0][2][0]==='if';
+  if (pair && decision && (standalone || (ir.length===3 && ir[0][0].length===1 &&
+      ir[0][0][0]==='Int' && ir[0][1]==='Int'))) {
     // Only a terminal call with a single checked binary argument can
     // transfer control to the unary classifier. Both trees are lazy.
     // Verified depth <=32, so even 32 tests per tree cost at most
@@ -116,7 +117,14 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
       }
       branch('e9','classify');
     }
-    if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
+    if (standalone) {
+      // Disable calls. Only total comparisons and atomic returns remain.
+      // At most 3 root visits + 32*4 per path + one selected leaf.
+      if (eligible(ir[0][2],false)) {
+        tree(ir[0][2]);
+        return finish();
+      }
+    } else if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
       tree(ir[1][2]); mark('classify'); tree(ir[0][2]);
       mark('zero'); emit('b801000080c3');
       mark('overflow'); emit('b800000080c3');

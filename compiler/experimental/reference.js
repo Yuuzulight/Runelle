@@ -16,7 +16,8 @@ function assembly(ir,pair=false,rotation=false,decision=false) {
     const { isDeepStrictEqual: same } = require('node:util');
     const parameter = i => ['param','Int',i,[]];
     const orders = [[parameter(0),parameter(1)],[parameter(1),parameter(0)]];
-    if (decision && entry===1 && same(ir[0].slice(0,2),[['Int'],'Int'])) {
+    if (decision && ((entry===0 && ir[entry][2][0]==='if') ||
+        (entry===1 && same(ir[0].slice(0,2),[['Int'],'Int'])))) {
       const lines=['.intel_syntax noprefix','.text'];
       let serial=0;
       function atom(t) {
@@ -72,7 +73,9 @@ function assembly(ir,pair=false,rotation=false,decision=false) {
         }
         return false;
       }
-      if (renderTree(ir[entry][2],true)) {
+      if (entry===0) {
+        if (renderTree(ir[entry][2],false)) return lines.concat('').join('\n');
+      } else if (renderTree(ir[entry][2],true)) {
         lines.push('classify:');
         if (renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
           'ret','overflow: mov eax,2147483648','ret','').join('\n');
