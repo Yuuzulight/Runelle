@@ -40,7 +40,7 @@ function validate(input,fail,wire) {
 // Independent prefix oracle. Derive the key from the collected letters,
 // including partial keys visible when the next read fails. The source
 // computes the same value incrementally with checked multiply/add.
-function oracle(input,fail,trace=null) {
+function oracle(input,fail,trace=null,decimal=null) {
   let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
   const reject = () => { throw 2; };
   function read() {
@@ -95,7 +95,26 @@ function oracle(input,fail,trace=null) {
   try {
     read();
     scan();
-    if (trace) {
+    if (decimal) {
+      // Unsigned, unbounded reference with a single magnitude test. The
+      // source instead protects each signed operation before executing it.
+      const negative = key === 45;
+      decimal.writeInt32LE(Number(negative),4);
+      if (negative) scan();
+      if (key !== 0) reject();
+      const maximum = negative ? 2147483648n : 2147483647n;
+      let magnitude = 0n;
+      while (look >= 48 && look <= 57) {
+        const candidate = magnitude*10n + BigInt(look-48);
+        if (candidate > maximum) reject();
+        magnitude = candidate;
+        // A failed bump exposes the committed negative prefix.
+        decimal.writeInt32LE(Number(-magnitude),0);
+        read();
+      }
+      if (!negative) decimal.writeInt32LE(Number(magnitude),0);
+      scan();
+    } else if (trace) {
       if (key < 257) reject();
       scan();
       if (key !== 58) reject();
@@ -156,7 +175,7 @@ module.exports = function tokens() {
   }
   assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
   console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
-  return {rows,fields:fieldRows()};
+  return {rows,fields:fieldRows(),decimals:decimalRows()};
 };
 
 function fieldRows() {
@@ -187,5 +206,45 @@ function fieldRows() {
     }
   }
   assert.equal(hash.digest('hex'),'16ceec0debe28f8471f1001c051a2e3f7004aba4645a5a74d2fc467e42960d52');
+  return rows;
+}
+
+function decimalRows() {
+  const rows = [], hash = createHash('sha256');
+  function add(input,fail,known) {
+    const frame = validate(input,fail,frameOf(input,fail));
+    const cells = Buffer.alloc(16), completed = [];
+    const result = oracle(input,fail,completed,cells);
+    assert(completed.length <= 3);
+    const trace = Buffer.concat([cells,Buffer.alloc(16*(3-completed.length)),...completed]);
+    if (known) assert.deepEqual([result[0],cells.readInt32LE(0),cells.readInt32LE(4),
+      result.readInt16LE(2),result.readUInt32LE(4),result.readInt32LE(8),result.readUInt32LE(12)],known);
+    hash.update(frame).update(result).update(trace);
+    rows.push({n:'decimal',frame,result,trace});
+  }
+  // Explicit final states include errors before and after sign correction.
+  add(Buffer.from('2147483647'),false,[0,2147483647,0,-1,11,-1,10]);
+  add(Buffer.from('-2147483648'),false,[0,-2147483648,1,-1,12,-1,11]);
+  add(Buffer.from('2147483648'),true,[2,-214748364,0,56,10,0,10]);
+  add(Buffer.from('-2147483649'),true,[2,-214748364,1,57,11,0,11]);
+  add(Buffer.from('42'),true,[3,-42,0,50,2,0,2]);
+  add(Buffer.from('42 '),true,[3,42,0,32,3,0,3]);
+  add(Buffer.from('-0 7'),true,[0,0,1,55,4,0,4]);
+  for (const fail of [false,true]) {
+    for (const path of ['2147483648!','-2147483649!']) {
+      for (let i=0;i<=path.length;i++) add(Buffer.from(path.slice(0,i)),fail);
+    }
+    for (const text of ['0','-0','00','- 0','000000000002147483647','-0002147483648',
+      '2147483646','-2147483647','2147483650','-2147483650','999999999999',
+      '+1','--1','- -1','- ','-.','-Int','abc',' \t\r\n- \t17,foo','7 Int','-8a',
+      '1.2','7-8','1 23','42 generate','42 generatea','4\xff','\x00','1\x00'])
+      add(Buffer.from(text,'latin1'),fail);
+    for (const suffix of ['0','-1','2147483648','-2147483648','1 2']) {
+      for (const length of [65536,65537,65538])
+        add(Buffer.concat([Buffer.alloc(length-suffix.length,32),Buffer.from(suffix)]),fail);
+    }
+    add(Buffer.alloc(65538,48),fail);
+  }
+  assert.equal(hash.digest('hex'),'fab796b5c05c2f1f7441e76acb09ceb5016fa73e3f3760a31fd7863629a5d526');
   return rows;
 }

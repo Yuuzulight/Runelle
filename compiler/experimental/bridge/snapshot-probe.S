@@ -110,6 +110,10 @@ snapshot:
     pxor xmm1,xmm1
     pxor xmm2,xmm2
     pxor xmm3,xmm3
+.if TRACE == 2
+    pxor xmm6,xmm6
+    pxor xmm7,xmm7
+.endif
 .endif
 .if PROFILE == 1 || PROFILE == 3
 # bump consumes first, including the excess byte. Only byte one may
@@ -175,6 +179,11 @@ snapshot:
 .Lerror:
     mov eax,3
 .Lresult:
+.if TRACE == 2
+    # digits has at most three scans. Use the free lane for cells 6,9.
+    movdqa xmm3,xmm6
+    punpckldq xmm3,xmm7
+.endif
 .if PROFILE == 3
     shl r11d,16
     or eax,r11d

@@ -127,11 +127,21 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const fieldCheck = decode(compilerBytes,true)(pin(fields,'4bade7c4d2654bc087a8d99b7b51687c20a02f4260ebd8d8886418b1f8ea1074'));
     assert.equal(fieldCheck.status,0);
     decode(pin(fieldCheck.bytes,'2ff5622ae457ae70e362d0b545a1dfc4defdabb343d61d84ebd84691f7e0c9d1'),true);
+    const cells = read(join(__dirname,'decimal-cells.inc'),'fb2efb87779fc95d2c4352aac9e729de7745b1e6dfe6f5074d943505a02c6147');
+    const decimalSites = read(join(__dirname,'decimal-sites.inc'),'21d8c8088e233b43d82c36d107842442f1dda3bc3ad5705e2dee7894f1a85d4c');
+    const decimals = Buffer.from(fields.toString()
+      .replaceAll('2511','2923').replaceAll('2515','2927').replaceAll('2599','3011')
+      .replaceAll('2592','3008').replaceAll('2552','2964')
+      .replace('art main()',cells.toString()+'art main()')
+      .replace(/ put\(4,2150\)[^]*?(?= put\(4,2923\))/,decimalSites.toString()));
+    const decimalCheck = decode(compilerBytes,true)(pin(decimals,'1cece546a674627c58659cc7048f7f8897da928e5184b067679c781662695d62'));
+    assert.equal(decimalCheck.status,0);
+    decode(pin(decimalCheck.bytes,'a2c2bfc69cc002f27bf222c51574d7f701d7e70395e7a26a729c3252139c86dc'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

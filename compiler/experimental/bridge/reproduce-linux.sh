@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and four pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and five pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -152,6 +152,24 @@ package fields 2ff5622ae457ae70e362d0b545a1dfc4defdabb343d61d84ebd84691f7e0c9d1
 for stage in stage2 stage3; do
     timeout 5 ./fields < "field.$stage" > "field.out.$stage"
     check 2319e606fb125d09d44439dd487cf2832be6771399613671efa59f197b8868de "field.out.$stage"
+done
+
+# Actual bootstrap digits with number()'s trailing scan, without output.
+sed -n '1,55p;88,103p' ../input/compiler.runelle > decimal.runelle
+printf '%s\n' 'art main()->Int{ bump() scan() digits() return scan() }' >> decimal.runelle
+check 5bae405eddef68c4d584e4b38e4bcd4e9e9e66035f1155e672db3dc16fbf7fe3 decimal.runelle
+check 1cece546a674627c58659cc7048f7f8897da928e5184b067679c781662695d62 ../decimals.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../decimals.runelle > "decimals.$stage"
+    timeout 5 "./$stage" < decimal.runelle > "decimal.$stage"
+    check 9bc77aff8ac94835ea050299d3e4e03a8cb2891deb6f36a712cd822062eaba20 "decimal.$stage"
+done
+cmp decimals.stage2 decimals.stage3
+cp decimals.stage3 decimals.bin
+package decimals a2c2bfc69cc002f27bf222c51574d7f701d7e70395e7a26a729c3252139c86dc
+for stage in stage2 stage3; do
+    timeout 5 ./decimals < "decimal.$stage" > "decimal.out.$stage"
+    check 133b79b885c7d968b9d815d1d9d3a40aded015df4ed05110ea186695a6b04165 "decimal.out.$stage"
 done
 
 for source in ../input/good-*; do

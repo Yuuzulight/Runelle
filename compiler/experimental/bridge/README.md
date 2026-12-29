@@ -913,12 +913,48 @@ the final state even on a fault. Prefixes, missing separators, invalid
 types, adjacent tokens, failed reads and the 65537 boundary are covered.
 Each build rejects 95 malformed lowering inputs with no output.
 
-The next dependency is digits() at lines 88–103. Token zero leaves the
-first digit in lookahead. Minus triggers another scan. Cell 9 holds the
-sign, cell 6 accumulates a negative value and a sign-dependent final
-digit check precedes bump(). Full number() also needs emit(), imm()
-and a trailing scan. This witness qualifies none of those numeric or
-output operations, general record parsing or scalar self-compilation.
+### Signed decimal consumption on the same cursor
+
+At base `cea6462f59cc2f0be8f8b4a672855852156f791d` the probe extracts
+bootstrap/compiler.runelle lines 1–55 and 88–103 verbatim. The fixed main
+calls bump(), scan(), digits() and the trailing scan from number(). It
+omits the intervening output operations. The first scan leaves a digit
+in lookahead with token zero. Minus sets cell 9 and triggers another
+scan, so whitespace after minus is accepted. Other tokens reject.
+Leading zeroes and negative zero are valid.
+
+Cell 6 accumulates a negative prefix. Values below -214748364 reject
+before another digit. At equality the maximum next digit is 7 or 8
+according to the sign. Rejection returns status 2 with the offending
+digit still in lookahead and the previous prefix intact. A valid digit
+commits before bump, so a terminal error can leave a negative prefix
+even for positive input. Only after a non-digit or EOF does positive
+sign correction run. The trailing scan can independently fail or leave
+the next number's first digit unconsumed.
+
+The native pass shares the scanner and register trace with the field
+probe. The pinned decimal-cells.inc and decimal-sites.inc map only cells
+6 and 9 to XMM6 and XMM7. The pass uses input cells 64–2986 and output
+cells 3008–6018. Every approved get and put slot remains eight bytes.
+Profile 3 retains its counter, immutable ownership and status pair.
+The fixed driver clears both extra caller-saved registers at entry and
+reports the two Int32 cells in the unused fourth trace slot. Up to three
+completed scans occupy the other slots. The 2923-byte raw and 3011-byte
+lowered programs must match the independent assembly including checked
+math, depth guards, branch destinations and the abort path.
+
+The oracle tests unsigned BigInt magnitude and records the signed state
+at each observable exit. Seven explicit state vectors anchor the 147
+snapshots, each invoked twice. The corpus includes prefixes, extrema,
+one-past-limit digits, malformed signs, mixed tokens, simulated failure
+and the 65537 counter boundary. Each replay rejects 113 malformed
+lowering inputs with empty output.
+
+The next dependency is bounded output for number() at lines 104–109.
+The real emit(), imm() and word() at 56–71 require cells 3–5 and checked
+indexed stores of opcode 184 and four little-endian bytes from cell 6
+at the output area starting at 4096. No such store or output capability
+is enabled here. Full number() and scalar self-compilation remain open.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -976,7 +1012,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The four lowering sources are pinned separately.
+manifest of these 1018 files. The five lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -991,7 +1027,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all nine raw and linked programs and
+oracles. The two runs must agree on all ten raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
