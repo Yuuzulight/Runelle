@@ -248,7 +248,25 @@ test('explicit repeat static ELF identity including full pinned PCM',()=>{
   assert.equal(hash.digest('hex'),loopDigest);
 });
 
-function qualify(t,host=process,version=1) {
+const allocatedPrograms=[...programs,...conditionalPrograms,...loopPrograms];
+const allocatedDigest='a0153e139726c54c3ecb2a011d27be7b9cd434b8909e80d44e91743bcc6d61f2';
+function buildAllocated(source) {
+  const wire=lower(source), plan=v3.expand(wire);
+  const allocation=require('./bytes-allocation').allocate(wire,plan);
+  const object=require('./bytes-native-v1').compileAllocated(wire,plan,allocation);
+  return {wire,plan,object,allocation};
+}
+test('allocated ELF identity for all three explicit corpora',()=>{
+  const hash=createHash('sha256');
+  for (const source of allocatedPrograms) {
+    const {object}=buildAllocated(source), code=buildAllocated(source).object.subarray(480);
+    validate(object,code);
+    record(hash,code);
+  }
+  assert.equal(hash.digest('hex'),allocatedDigest);
+});
+
+function qualify(t,host=process,version=1,allocated=false) {
   const conditional=version>=2, repeat=version===3;
   for (const target of [host,process])
     if (target.platform!=='linux'||target.arch!=='x64') throw Error('Requires Linux x64');
@@ -285,14 +303,14 @@ function qualify(t,host=process,version=1) {
     exe[offset]^=1;
     assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
   }
-  const corpus=repeat?loopPrograms:conditional?conditionalPrograms:programs;
-  const compile=repeat?buildRepeat:conditional?buildConditional:build;
+  const corpus=allocated?allocatedPrograms:repeat?loopPrograms:conditional?conditionalPrograms:programs;
+  const compile=allocated?buildAllocated:repeat?buildRepeat:conditional?buildConditional:build;
   const replayPlan=repeat?v3.replay:conditional?v2.replay:replay;
   let special=0;
   let calls=0, paired=0, missing=0, rejected=0, faults=0;
   for (const source of corpus) {
-    const {wire,plan,object}=compile(source);
-    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional,repeat));
+    const {wire,plan,object,allocation}=compile(source);
+    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional,repeat,allocation));
     const pcm=repeat && source===pcmSource;
     if (pcm) {
       const pinned=fixed('pcm16');
@@ -300,7 +318,9 @@ function qualify(t,host=process,version=1) {
       verifyBinary('special',pinned.object,require('./pcm16-reference-v1'));
     }
     const compare=repeat || (conditional?branches:shared).includes(source);
-    if (compare) verifyBinary('classic',compileExpression(source).object,
+    if (allocated) verifyBinary('classic',compileRepeat(wire,plan),
+      require('./bytes-explicit-reference').reference(source,true,true));
+    else if (compare) verifyBinary('classic',compileExpression(source).object,
       require('./bytes-expression-reference').reference(source));
     for (const frame of malformed()) {
       assert.throws(()=>executeWire(wire,frame),fault('InvalidBytesFrame'));
@@ -352,7 +372,7 @@ function qualify(t,host=process,version=1) {
     assert.equal(special,577);
     t.diagnostic(special+' records also matched specialized PCM');
   }
-  assert.equal(hash.digest('hex'),repeat?loopDigest:conditional?conditionalDigest:digest);
+  assert.equal(hash.digest('hex'),allocated?allocatedDigest:repeat?loopDigest:conditional?conditionalDigest:digest);
 }
 test('explicit native host gate',()=>{
   for (const [platform,arch] of [['linux','arm64'],['darwin','x64'],['win32','x64']])
@@ -372,4 +392,10 @@ if (process.platform==='linux' && process.arch==='x64')
   test('verified native repeat and full PCM results',t=>qualify(t,process,3));
 else test('repeat host refuses execution locally',t=>{
   assert.throws(()=>qualify(t,process,3),/Requires Linux x64/);
+});
+
+if (process.platform==='linux' && process.arch==='x64')
+  test('checked allocation matches native V3 over all explicit corpora',t=>qualify(t,process,3,true));
+else test('allocated host refuses execution locally',t=>{
+  assert.throws(()=>qualify(t,process,3,true),/Requires Linux x64/);
 });

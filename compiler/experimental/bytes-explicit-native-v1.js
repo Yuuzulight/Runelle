@@ -6,7 +6,7 @@ const v1=require('./bytes-explicit-v1');
 const v2=require('./bytes-explicit-v2');
 
 const v3=require('./bytes-explicit-v3');
-function encode(wire,plan,profile) {
+function encode(wire,plan,profile,homes) {
   profile.check(wire,plan);
   const conditional=profile!==v1;
   const [,rows,root]=JSON.parse(plan);
@@ -24,17 +24,33 @@ function encode(wire,plan,profile) {
   function load(id,reg) {
     const loc=locations[id];
     if (!loc) throw Error('Missing scalar location');
-    if ('constant' in loc) {
+    if ('reg' in loc) {
+      if (loc.reg>=8) put(0x44);
+      put(0x89,0xc0+8*(loc.reg&7)+reg);
+    } else if ('constant' in loc) {
       put(0xb8+reg); word(loc.constant);
     } else {
       put(0x8b,0x84+8*reg,0x24); word(loc.offset);
     }
   }
   function write(id) {
-    put(0x89,0x84,0x24); word(locations[id].offset);
+    const loc=locations[id];
+    if ('reg' in loc) {
+      if (loc.reg>=8) put(0x41);
+      put(0x89,0xc0+(loc.reg&7));
+    } else {
+      put(0x89,0x84,0x24); word(loc.offset);
+    }
   }
   function save(id) {
-    const offset=128+4*slots++;
+    const home=homes?homes.get(id):slots++;
+    if (typeof home==='string') {
+      locations[id]={reg:{esi:6,r10d:10,r11d:11}[home]};
+      write(id);
+      return;
+    }
+    if (!Number.isInteger(home)||home<0) throw Error('Missing spill');
+    const offset=128+4*home;
     if (offset>1020) throw Error('Explicit slot limit');
     locations[id]={offset};
     write(id);
@@ -76,7 +92,7 @@ function encode(wire,plan,profile) {
       load(refs[1],1);
       put(0x3d); word(10000);
       jump('Limit',0x0f,0x87);
-      const limit=Symbol();
+      const limit='n'+id;
       loops.push({outer:locations,limit,acc,index});
       locations=[];
       save(limit);
@@ -198,4 +214,8 @@ module.exports={
   explicitText:(wire,plan)=>encode(wire,plan,v1),
   conditionalText:(wire,plan)=>encode(wire,plan,v2),
   repeatText:(wire,plan)=>encode(wire,plan,v3),
+  allocatedText(wire,plan,allocation) {
+    const homes=require('./bytes-allocation').verifyAllocation(wire,plan,allocation);
+    return encode(wire,plan,v3,homes);
+  },
 };

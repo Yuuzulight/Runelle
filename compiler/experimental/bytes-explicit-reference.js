@@ -1,14 +1,24 @@
 'use strict';
 
-// Independent source AST to GNU as. No plan, IR, encoder or allocation tables.
+// Independent source AST to GNU as. No schedule, IR, encoder or branch patcher.
+// The allocation variant consumes the checked assignment as a constraint.
 const {parseScalarBytesV1}=require('../../runelle/pure');
-function reference(source,conditional=false,repeat=false) {
+function reference(source,conditional=false,repeat=false,allocation=null) {
   const {root}=parseScalarBytesV1(source);
   const lines=['.intel_syntax noprefix','.text','sub rsp,1024','xor r8d,r8d'];
   const emit=(...xs)=>lines.push(...xs);
   let visits=0, offset=128;
   const exhausted=Symbol();
-  function store() {
+  const assignments=allocation && JSON.parse(allocation)[2];
+  let serial=0,used=0;
+  function store(id) {
+    if (assignments) {
+      const [key,where]=assignments[used++];
+      if (key!==id) throw Error('Source allocation mismatch');
+      const target=typeof where==='string'?where:'DWORD PTR [rsp+'+(128+where*4)+']';
+      emit('mov '+target+',eax');
+      return target;
+    }
     if (offset+4>1024) throw Error('Reference stack limit');
     const home='DWORD PTR [rsp+'+offset+']';
     emit('mov '+home+',eax');
@@ -24,6 +34,7 @@ function reference(source,conditional=false,repeat=false) {
     }
   }
   function walk(n,args) {
+    const owner=serial++;
     if (++visits>10000 && !conditional) throw exhausted;
     if (n.kind==='param') return args[n.index];
     if (n.kind==='const') return String(Number(n.value));
@@ -39,7 +50,7 @@ function reference(source,conditional=false,repeat=false) {
       const no=walk(n.args[2],args);
       charge();
       emit('mov eax,'+no,'end'+id+':');
-      return store();
+      return store(owner);
     }
     const inputs=n.args.map(a=>walk(a,args));
     if (n.kind==='call') return walk(n.fn.body,inputs);
@@ -48,17 +59,17 @@ function reference(source,conditional=false,repeat=false) {
     if (repeat && n.kind==='repeat') {
       const id=branch++;
       emit('mov eax,'+a,'mov ecx,'+b,'cmp eax,10000','{disp32} ja limit');
-      const total=store();
+      const total=store('n'+owner);
       emit('mov eax,ecx');
-      const acc=store();
+      const acc=store(-2*owner-1);
       emit('xor eax,eax');
-      const index=store();
+      const index=store(-2*owner-2);
       emit('test'+id+': cmp eax,'+total,'{disp32} jae exit'+id);
       const value=walk(n.fn.body,[acc,index]);
       charge();
       emit('mov eax,'+value,'mov '+acc+',eax','mov eax,'+index,'inc eax',
         'mov '+index+',eax','{disp32} jmp test'+id,'exit'+id+': mov eax,'+acc);
-      return store();
+      return store(owner);
     }
     const fuel=conditional?'':'mov r9d,'+visits;
     if (n.kind==='length') emit('mov eax,[rdi+4]');
@@ -81,7 +92,7 @@ function reference(source,conditional=false,repeat=false) {
         default: throw Error('Unsupported reference');
       }
     }
-    return store();
+    return store(owner);
   }
   try {
     const result=walk(root,[]);
@@ -97,6 +108,7 @@ function reference(source,conditional=false,repeat=false) {
     'limit: mov eax,2147483650','{disp32} jmp done',
     'bounds: mov eax,2147483651','{disp32} jmp done');
   if (conditional) emit('exhausted: mov r9d,10000','{disp32} jmp limit');
+  if (assignments && used!==assignments.length) throw Error('Unused assignments');
   return lines.join('\n')+'\n';
 }
 module.exports={reference};

@@ -8,11 +8,11 @@ const {pcmOracle,malformed}=require('../bytes-native-checks');
 const {replay}=require('../bytes-explicit-v3');
 const {run}=require('../../../runelle/pure');
 const max=8*1024*1024;
-assert(process.argv.length===2 || (process.argv.length===3 && ['--measure','--batch','--confirm'].includes(process.argv[2])));
+assert(process.argv.length===2 || (process.argv.length===3 && ['--measure','--batch','--confirm','--allocation','--allocation-confirm'].includes(process.argv[2])));
 
 // Only the reviewed, pinned function is loaded. Keep Mana private and
 // outside the checkout. Consume at most one byte beyond the expected size.
-function guards(cwd,scan,batch) {
+function guards(cwd,scan,batch,trial) {
   const bytes=Buffer.alloc(2706);
   const n=fs.readSync(0,bytes,0,bytes.length,null);
   assert.equal(n,2705,'Supply the pinned Mana blob on stdin by file redirection');
@@ -28,7 +28,7 @@ function guards(cwd,scan,batch) {
   const path=join(cwd,'pinned.cjs');
   fs.writeFileSync(path,'module.exports = scan => ['+fn+','+changed+'];');
   const [mana,chunked]=require(path)(scan);
-  return [mana,chunked,require(path)(batch)[1]].map(fn=>wav=>wav.length<=max && fn(wav));
+  return [mana,chunked,require(path)(batch)[1],require(path)(trial)[1]].map(fn=>wav=>wav.length<=max && fn(wav));
 }
 function chunk(id,payload) {
   const out=Buffer.alloc(8+payload.length+(payload.length&1));
@@ -89,7 +89,12 @@ try {
     return true;
   }
   const batching=require('./batch')(api);
-  const [mana,candidate,batched]=guards(cwd,scan,batching.scan);
+  const dir=join(cwd,'allocated');
+  fs.mkdirSync(dir);
+  const trial=require('./native')(dir,true);
+  assert.equal(trial.plan,plan);
+  const assigned=require('./batch')(trial.api);
+  const [mana,candidate,batched,allocated]=guards(cwd,scan,batching.scan,assigned.scan);
   function compare(b,decision,lengths) {
     trace=[];
     assert.equal(mana(b),decision);
@@ -99,6 +104,10 @@ try {
     batching.begin();
     assert.equal(batched(b),decision);
     assert.deepEqual(batching.end(),lengths);
+    assigned.begin();
+    assert.equal(allocated(b),decision);
+    assert.deepEqual(assigned.end(),lengths);
+    assert.deepEqual(assigned.counts(),batching.counts());
     cases++;
     positive+=Number(decision);
   }
@@ -157,7 +166,7 @@ try {
   const start=12+meta.length+fmt().length+8;
   sizesCorpus.push({kind:'multi',input:multi,regions:[multi.subarray(start,start+254),multi.subarray(-258)]});
   for (const {input} of sizesCorpus)
-    for (const fn of [mana,candidate,batched]) assert.equal(fn(input),true);
+    for (const fn of [mana,candidate,batched,allocated]) assert.equal(fn(input),true);
   if (process.argv[2]==='--batch'||process.argv[2]==='--confirm')
     require('./batch').measure(api,corpus.concat(sizesCorpus),[mana,candidate,batched],process.argv[2]==='--confirm');
   if (process.argv[2]==='--measure') {
@@ -192,6 +201,30 @@ try {
     assert.equal(batching.counts().dispatches-before,lengths.length===33?2:1);
   }
   console.error('Four additional cross-batch prefix checks passed');
+  if (process.argv[2]?.startsWith('--allocation')) {
+    const rounds=process.argv[2]==='--allocation-confirm'?12:6;
+    console.log('kind,round,order,calls,wrapper_reps,prior_ns_per_call,allocated_ns_per_call,prior_ns_per_wav,allocated_ns_per_wav');
+    for (const {kind,input,frames,n} of corpus) {
+      const reps=n===1?5000:750;
+      const expected=Number(mana(input))*reps;
+      function wrapper(fn) {
+        let sum=0;
+        const start=process.hrtime.bigint();
+        for (let i=0;i<reps;i++) sum+=fn(input);
+        const elapsed=Number(process.hrtime.bigint()-start);
+        assert.equal(sum,expected);
+        return elapsed/reps;
+      }
+      const methods=[()=>api.current(frames),()=>trial.api.current(frames),
+        ()=>wrapper(batched),()=>wrapper(allocated)];
+      methods.forEach(f=>f());
+      for (let round=0;round<rounds;round++) {
+        const results=[];
+        for (const j of round%2?[1,0,3,2]:[0,1,2,3]) results[j]=methods[j]();
+        console.log([kind,round+1,round%2?'BA':'AB',n,reps,...results].join(','));
+      }
+    }
+  }
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
 }
