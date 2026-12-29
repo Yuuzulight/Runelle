@@ -497,6 +497,7 @@ try {
   verifyDecoder();
   run('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14-controls.ps1'), '-Directory', dir]);
 
+  const proofTrace = require('./proof-trace-qualify').prepare({dir,compilerSource,baseline:stages[2].exe,compile,build,run});
   const cases = require('./fixtures/mut.json');
   // Verify existing scope/type/loop/classic regression manifests as well as the
   // opt-in feature. These are trusted fixtures, not arbitrary submitted source.
@@ -521,7 +522,10 @@ try {
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
+      const before = process.hrtime.bigint();
       const outputs = stages.slice(1).map(stage => compile(stage.exe, item.source, Boolean(item.invalid)));
+      const baseAverageMs = Number(process.hrtime.bigint()-before)/2e6;
+      proofTrace.compare(item.source,Boolean(item.invalid),outputs[1],baseAverageMs);
       assert.deepEqual(outputs[0], outputs[1], label);
       if (!item.invalid) {
         if (suite === 'expression-range') {
@@ -761,6 +765,7 @@ try {
   verifyDecoder(true);
   console.log('Mutable-local total:', total + '/' + total,
     'fixtures, strict decoder, limited wrappers and all inert controls passed');
+  proofTrace.finish();
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
