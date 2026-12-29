@@ -11,7 +11,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
 function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
-  assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[104,250,167,33]);
+  assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[141,282,192,33]);
   scopeRows.forEach(({source},i) => {
     inputs['scope-'+i] = Buffer.from('\x02'+source);
     inputs['direct-'+i] = Buffer.from(source);
@@ -21,7 +21,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
   invalid.forEach((prefix,i) => { inputs['invalid-'+i] = prefix; });
   const manifest = Object.keys(inputs).sort().map(name =>
     digest(inputs[name])+'  ../input/'+name+'\n').join('');
-  assert.equal(digest(manifest),'23099dc7cb4a167762acbc4aeffd132a6862401b96af43ce7bbbf7c09aa7bdf3');
+  assert.equal(digest(manifest),'efdce9b4e566c3bded19a30ba4bbf298cf09a0294cf72b69051ac4f247aeb40e');
   const script = fs.readFileSync(join(__dirname,'reproduce-linux.sh'));
   function once(tamper=false) {
     const cwd = fs.mkdtempSync('/tmp/runelle-reproduce-');
@@ -69,7 +69,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(['stage1','stage2','stage3','parse','root'].map(k => [k,digest(second.binaries[k])])));
-  console.log('Each reproduced 104 objects, 33 scope and raw bootstrap pairs, 250 parser and 167 prefix rejections');
+  console.log('Each reproduced 141 objects, 33 scope and raw bootstrap pairs, 282 parser and 192 prefix rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
 }
 

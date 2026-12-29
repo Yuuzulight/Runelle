@@ -1,0 +1,54 @@
+'use strict';
+
+// Version 4 test oracles only. The assembler sees numeric immediates,
+// checked frame indices and fixed instruction strings, never source text.
+const assert = require('node:assert/strict');
+const { assembly } = require('../reference');
+const { compile } = require('../linux-x64');
+const { inspect } = require('./scope');
+
+function reference(source) {
+  const {tree,frames,root,measure} = inspect(source);
+  const prefix = Buffer.from(tree);
+  prefix[0] = 4;
+  const wrapper = assembly([[[],'Int',['const','Int',0,[]]]]).split('F0:')[0];
+  const lines = [wrapper.replace('call F0','call F'+frames.length)];
+  function visit({tag,value,args},arity) {
+    lines.push('dec r11d','{disp32} js limit');
+    if (tag === 0) return lines.push('mov eax,'+value);
+    if (tag === 5) return lines.push('{disp32} mov eax,[rbp+'+8*(arity+1-value)+']');
+    if (tag === 9) return lines.push('mov eax,[rbp-'+8*(value+1)+']');
+    for (const arg of args) {
+      visit(arg,arity);
+      lines.push('push rax');
+    }
+    if (tag === 4) {
+      lines.push('call F'+value,'.byte 0x48,0x81,0xc4','.long '+8*args.length);
+      return;
+    }
+    assert([1,2,3].includes(tag));
+    lines.push('pop rcx','pop rax',['','add','sub','imul'][tag]+' eax,ecx','{disp32} jo overflow');
+  }
+  [...frames,{params:[],inits:[],result:root}].forEach(({params,inits,result},id) => {
+    lines.push('F'+id+':','push rbp','mov rbp,rsp');
+    for (const init of inits) {
+      visit(init,params.length);
+      lines.push('push rax');
+    }
+    visit(result,params.length);
+    lines.push(inits.length ? 'leave' : 'pop rbp','ret');
+  });
+  return {prefix,measure,asm:lines.join('\n')+'\n'};
+}
+
+// The existing ELF writer establishes all constant metadata. Only sizes
+// and the wrapper's call displacement vary across closed Int objects.
+function envelope(body,start) {
+  const head = compile('program return 0','linux-x64').object.subarray(0,549);
+  head.writeBigUInt64LE(BigInt(body.length+69),160);
+  head.writeBigUInt64LE(BigInt(body.length+69),424);
+  head.writeInt32LE(48+start,497);
+  return Buffer.concat([head,body]);
+}
+
+module.exports = {reference,envelope};

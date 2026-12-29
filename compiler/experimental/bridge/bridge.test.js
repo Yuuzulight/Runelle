@@ -121,19 +121,19 @@ for (const s of ['return true','return div(1,1)','fn f(x:Int)->Int{return x} ret
 // exactly, including unreachable right operands. Only record abstract events.
 function validate(input,body) {
   const version = input[0], count = version === 1 ? 0 : input[1];
-  assert(version === 1 || ([2,3].includes(version) && count >= 1 && count <= 16));
-  assert(input.length <= [0,216,243,264][version] && body.length <= (count ? 1488 : 1136));
+  assert(version === 1 || ([2,3,4].includes(version) && count >= 1 && count <= 16));
+  assert(input.length <= [0,216,243,264,248+count][version] && body.length <= (count ? 1488 : 1136));
   let i = count ? 2 : 1, pc = 0, nodes = 0;
   const arities = Array(count+1).fill(0);
-  if (version === 3) {
+  if (version >= 3) {
     for (let j=0; j<count; j++) {
       arities[j] = input[i++];
       assert([0,2].includes(arities[j]));
     }
-    assert(arities.includes(2));
+    if (version === 3) assert(arities.includes(2));
   }
   const starts = [], frames = [];
-  let events;
+  let events,live;
   function take(hex) {
     const end = pc+hex.length/2;
     assert.equal(body.toString('hex',pc,end),hex);
@@ -157,6 +157,7 @@ function validate(input,body) {
       take(tag === 7 ? '0f9cc00fb6c0' : '0f94c00fb6c0');
       events.push(tag === 7 ? 'lt' : 'eq');
     } else if (tag === 6) {
+      assert(version !== 4);
       expr(depth+1,true);
       take('85c00f84');
       const alt = pc+4+body.readInt32LE(pc);
@@ -190,6 +191,12 @@ function validate(input,body) {
       branch('e8',69+starts[id]);
       take(arities[id] ? '4881c410000000' : '4881c400000000');
       events.push({call:id,arity:arities[id]});
+    } else if (tag === 9) {
+      const local = input[i++];
+      assert(version === 4 && local < live);
+      take('8b45');
+      assert.equal(body.readInt8(pc++),-8*(local+1));
+      events.push({local});
     } else if (tag === 5) {
       const slot = input[i++];
       assert(slot < arities[frames.length]);
@@ -210,8 +217,17 @@ function validate(input,body) {
     starts.push(pc);
     events = [];
     take('554889e5');
+    live = 0;
+    const slots = version === 4 && id < count ? input[i++] : 0;
+    assert(slots <= 8);
+    while (live < slots) {
+      expr(1);
+      take('50');
+      events.push('bind');
+      live++;
+    }
     expr(1);
-    take('5dc3');
+    take(slots ? 'c9c3' : '5dc3');
     frames.push(events);
   }
   assert.equal(i,input.length);
@@ -221,11 +237,14 @@ function validate(input,body) {
 
 function model({frames},fuel) {
   function visit(id,args) {
-    const stack = [];
+    const stack = [], locals = [];
     for (let cursor=0; cursor<frames[id].length;) {
       const event = frames[id][cursor++];
       if (event === 'fuel') {
         if (--fuel < 0) return 'Limit';
+      } else if (event === 'bind') {
+        assert.equal(stack.length,1);
+        locals.push(stack.pop());
       } else if (typeof event === 'number') {
         stack.push(BigInt(event));
       } else if (typeof event === 'object') {
@@ -237,6 +256,11 @@ function model({frames},fuel) {
         }
         if (event.end) {
           cursor = event.end;
+          continue;
+        }
+        if (Object.hasOwn(event,'local')) {
+          assert(event.local < locals.length);
+          stack.push(locals[event.local]);
           continue;
         }
         if (Object.hasOwn(event,'slot')) {
@@ -659,6 +683,72 @@ assert.equal(digest(Buffer.concat(roots.slice(0,arithmetic.length).map(row => ro
 assert.equal(digest(Buffer.concat(roots.slice(0,arithmetic.length).map(row => row[3]))),
   'dbed627cb1c144a84753d9b86557f66b70ee2add5363dfe693f3ca526bde8f57');
 
+// Version 4 uses a separate request. An inspection record (128) remains
+// invalid emitter input even if the source has no local declarations.
+const locals = require('./locals');
+const atFault = sourceBoundary(overflow).replace(',a()) bind y=',',0) bind y=');
+const afterFault = sourceBoundary(overflow);
+assert.deepEqual(inspect(atFault).measure(),['Overflow',10000]);
+assert.deepEqual(inspect(afterFault).measure(),['Overflow',10001]);
+const directCases = [
+  ...scopeRows.map(({source}) => [source,inspect(source).measure(10000)[0]]),
+  [atFault,'Overflow'],[afterFault,'Limit'],
+  ['system art a(x:Int,y:Int)->Int{bind p=add(x,y) bind q=mul(p,y) return sub(q,x)} '+
+   'art b()->Int{bind x=3 bind z=a(x,4) return add(a(x,4),z)} return b()',50],
+  [block('bind a=1 bind b=a bind c=b bind d=c bind e=d bind f=e bind g=f bind h=g return add(a,h)'),2],
+];
+for (const [source,want] of directCases) {
+  const raw = '\x03'+source;
+  const {prefix,measure} = locals.reference(source);
+  assert.equal(measure(10000)[0],want);
+  assert.deepEqual(third(Buffer.from(source)),{status:0,bytes:inspect(source).blob});
+  for (const frontend of [parse,seededParse])
+    assert.deepEqual(frontend(Buffer.from(raw)),{status:0,bytes:prefix});
+  for (const host of hosts) {
+    const result = host(prefix);
+    assert.equal(result.status,0);
+    assert.deepEqual(host(prefix),result);
+    const body = result.bytes.subarray(549);
+    const events = validate(prefix,body);
+    assert.deepEqual(result.bytes,locals.envelope(body,events.start));
+    const [,cost] = measure();
+    for (const fuel of new Set([0,1,cost-1,cost,9997,9999,10000,10001]))
+      assert.equal(model(events,fuel),measure(fuel)[0],source);
+    if (source === directCases.at(-1)[0]) {
+      for (let at=0; at<body.length; at++) {
+        const bad = Buffer.from(body);
+        bad[at] ^= 1;
+        assert.throws(() => validate(prefix,bad));
+      }
+    }
+    if (host === stageThreeEmitter) roots.push([raw,want,body,result.bytes,prefix,source]);
+  }
+}
+const directBad = [
+  ...scopeRejected.filter(s => s.startsWith('\x02')).map(s => '\x03'+s.slice(1)),
+  ...['bind x=1 return if eq(x,1){x}else{0}','bind x=1 while x{} return x',
+      'bind x=0 bind y=write(x) return y','bind x=0 x=1 return x'].map(body => '\x03'+block(body)),
+];
+for (const raw of directBad)
+  for (const frontend of [parse,seededParse])
+    assert.deepEqual(frontend(Buffer.from(raw)),{status:2,bytes:Buffer.alloc(0)});
+scopeRejected.push(...directBad);
+const single = locals.reference(block('bind x=1 return x')).prefix;
+const lit = [0,1,0,0,0];
+const malformedLocals = [
+  Buffer.of(4,0),Buffer.of(4,17),Buffer.of(4,1,1),Buffer.of(4,1,0,9),
+  Buffer.of(4,1,0,1,9,0,...lit,4,0), // reads its own unfinished slot
+  Buffer.of(4,1,0,2,...lit,9,1,...lit,4,0),
+  Buffer.of(4,1,0,1,...lit,9,1,4,0),
+  Buffer.of(4,1,0,1,...lit,9,255,4,0),
+  Buffer.of(4,1,0,1,...lit,9,0,9,0), // root cannot read an art's slot
+  Buffer.of(4,2,0,0,1,...lit,9,0,0,9,0,4,1), // stale earlier frame
+  Buffer.of(4,1,0,0,6,7,...lit,...lit,...lit,...lit,4,0),
+  Buffer.of(1,9,0),Buffer.concat([single,Buffer.of(0)]),
+  ...Array.from({length:single.length-1},(_,i) => single.subarray(0,i+1)),
+];
+console.log(directCases.length,'direct local objects,',directBad.length,'source and',malformedLocals.length,'prefix rejections');
+
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');
 const validCall = encode(calls[0][0]);
@@ -698,23 +788,23 @@ const invalid = [
   Buffer.concat([Buffer.of(1,1),encode('program return '+tree(5)).subarray(1)]),
   ...Array.from({length:valid.length},(_,n) => valid.subarray(0,n)),
 ];
-for (const input of invalid) {
+for (const input of [...invalid,...malformedLocals]) {
   for (const host of hosts) assert.deepEqual(host(input),{status:2,bytes:Buffer.alloc(0)});
 }
 console.log(cases.length,'valid and',invalid.length,'invalid fixtures passed on both hosted builds');
 
 // The optional Linux test consumes only these fixed compiler outputs after
 // all hosted checks, including every malformed-input rejection, have passed.
-assert.equal(roots.length,cases.length);
+assert.equal(roots.length,cases.length+directCases.length);
 const hostTarget = process.platform+'-'+process.arch;
 if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     (hostTarget === 'linux-x64' && require.main !== module)) {
   require('./native-bootstrap').qualify({
     seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,
-    fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree)],scopeRows,
+    fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree),...malformedLocals],scopeRows,
   });
 }
-// Replay consumes the original bind sources. Only after comparing the
-// complete returned objects does #104 receive their scalar oracle spelling.
+// Restore the checked source for assembly comparison after both replays.
+// Only the historical helper cases use a transformed scalar source.
 for (const row of roots) row[0] = row[5];
 module.exports = roots;

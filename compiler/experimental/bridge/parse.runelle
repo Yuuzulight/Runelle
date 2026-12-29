@@ -257,7 +257,7 @@ art decl()->Int {
   put(2,41) take() skip()
   put(2,45) take() put(2,62) take() skip() type()
   put(2,123) take() skip()
-  if eq(get(29),2) { scope() } else {
+  if lt(1,get(29)) { scope() } else {
     if eq(ch(),98) { binds() } else { result() expr() }
   }
   put(2,125) take() skip()
@@ -266,7 +266,7 @@ art decl()->Int {
 }
 art main()->Int {
   bump()
-  if add(eq(ch(),1),eq(ch(),2)) { put(29,ch()) put(1,0) bump() } else {}
+  if band(lt(0,ch()),lt(ch(),4)) { put(29,ch()) put(1,0) bump() } else {}
   skip() header()
   if eq(ch(),114) {
     put(4,1) emit()
@@ -286,7 +286,7 @@ art main()->Int {
     put(32,3)
   } else {}
   if eq(get(32),3) {
-    if eq(get(29),2) { write(128) } else { write(3) } write(get(13))
+    if eq(get(29),2) { write(128) } else { write(add(3,eq(get(29),3))) } write(get(13))
     while lt(get(9),get(13)) {
       write(get(add(320,get(9))))
       put(9,add(get(9),1))

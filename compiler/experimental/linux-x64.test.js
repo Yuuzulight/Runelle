@@ -121,20 +121,34 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
-  for (const [s,want,root,packed] of fixtures) {
+  for (const [s,want,root,packed,prefix] of fixtures) {
     const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
-    const oracle = expected(source);
+    const local = bridge && prefix[0] === 4;
+    let oracle,asm;
+    if (local) {
+      const {reference} = require('./bridge/locals');
+      const checked = reference(source);
+      assert.deepEqual(checked.prefix,prefix);
+      oracle = checked.measure(10000)[0];
+      asm = checked.asm;
+      assert.equal(asm,reference(source).asm);
+    } else {
+      oracle = expected(source);
+      const ir = lower(source);
+      verify(ir);
+      asm = assembly(ir);
+      assert.equal(asm,assembly(lower(source)));
+    }
     assert.equal(oracle,want,source);
-    const ir = lower(source);
-    verify(ir);
-    const asm = assembly(ir);
-    assert.equal(asm,assembly(lower(source)));
     tool('as',['--64','-o','ref.o'],asm);
     assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     const code = fs.readFileSync(join(cwd,'ref.bin'));
-    const direct = build(source);
-    assert.deepEqual(build(source),direct);
+    // Version 4 has no public scalar equivalent. Derive its complete
+    // expected object from the independently assembled text and ELF layout.
+    const direct = local ? {type:'Int',object:require('./bridge/locals').envelope(
+      code.subarray(69),code.readInt32LE(17)-48)} : build(source);
+    if (!local) assert.deepEqual(build(source),direct);
     const { type } = direct;
     // The bridge supplies every byte, including the ELF metadata and wrapper.
     // The direct JS compiler and GNU assembler are comparison oracles only.
@@ -174,7 +188,7 @@ int main(void) {
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
   if (bridge) console.log('Validated complete Runelle ELF objects from the native stage-three emitter');
-  console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
+  console.log(fixtures.length,'validated Linux x64 executions matched their reference models');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
 }

@@ -21,6 +21,7 @@ function inspect(source) {
     assert(++nodes <= 63 && depth <= 16);
     const token = words[i++];
     if (token === '-' || /^\d+$/.test(token)) {
+      if (token === '-') assert(/^\d+$/.test(words[i]));
       const value = token === '-' ? -Number(words[i++]) : Number(token);
       const bytes = Buffer.alloc(4);
       bytes.writeInt32LE(value);
@@ -130,7 +131,7 @@ function inspect(source) {
   code(root,0); emit('c3');
   const blob = Buffer.concat([entry,Buffer.from(bytes)]);
 
-  // Optional per-expression count is a diagnostic projection. Bootstrap
+  // Version 4 charges one visit per expression before children. Bootstrap
   // has no such charge. Its depth and loop guards cannot fire in this DAG.
   function measure(budget=Infinity) {
     let visits = 0;
@@ -158,7 +159,7 @@ function inspect(source) {
       return [fault,visits];
     }
   }
-  return {tree,blob,measure};
+  return {tree,blob,measure,frames,root};
 }
 
 module.exports = { inspect };

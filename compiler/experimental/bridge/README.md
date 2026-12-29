@@ -63,9 +63,9 @@ subset. It does not reproduce the frontend's diagnostic codes or locations.
 
 ## Binding budgets and private input modes
 
-Ordinary input rejects every binding. Two private transport modes exist
+Ordinary input rejects every binding. Three private transport modes exist
 only for the fixed tests. The first byte selects the mode before source
-parsing and is excluded from the source byte count. Neither mode adds a
+parsing and is excluded from the source byte count. No mode adds a
 language keyword or changes the public frontend.
 
 The native bootstrap's optional limit charges only taken loop iterations.
@@ -76,11 +76,10 @@ unreachable for these acyclic fixtures. In contrast, `compiler/scalar.md`
 and `runelle/pure.js` charge one visit per expression before its children.
 The scalar interpreter rejects bind, so it supplies no bind fuel contract.
 
-The tests use a diagnostic projection counting only original expressions
-in initializer and return trees. This projection describes the cost of a
-possible future direct lowering. It is not an existing interpreter mode.
+Version 4 counts original expressions in initializer and return trees.
+The historical replay includes synthetic work.
 
-| Fixture | Source projection | Private helper replay |
+| Fixture | Version 4 direct slots | Private helper replay |
 | --- | --- | --- |
 | 20 then add(x,2), returning add(x,y) | 42 at visit 8 | 42 at visit 12 |
 | boundExact | 0 at visit 9996 | 0 at visit 10000 |
@@ -116,9 +115,50 @@ Hosted stage three must match with and without a zero loop limit. Only
 the initialization of the loop register differs. Both native Linux
 replays compare stage two and three output to the same reference.
 These raw comparison files are never linked or executed. Runtime outcomes
-for scope inspection come from the bounded source model. A future native
-scalar path needs an agreed fuel rule, direct local slots, verified cleanup
-and independent GNU assembly and linked checks before it can execute.
+for scope inspection come from the bounded source model. Version 4 has a distinct executable path.
+
+### Experimental direct local slots, transport byte 3 and wire version 4
+
+A separate request parses the same straight-line system subset as mode 2.
+The parser emits a fresh version 4 record with the same scope layout.
+The emitter still rejects every inspection record. The private contract
+for this version starts each execution with 10000 shared visits. Charge
+one on entry to each expression, including each literal, parameter, local
+read and call, before visiting children. At zero, the next visit faults
+Limit. Evaluate operands and arguments left to right. Inside each called
+art evaluate every initializer exactly once in declaration order before
+the result, even when unused. Storing the result costs no extra visits.
+Checked arithmetic faults immediately after its operands. No call, slot
+or discarded expression refunds fuel. The first fault ends execution.
+There is no public scalar bind contract.
+
+Each frame starts with push rbp and mov rbp,rsp. Each successful
+initializer pushes rax and only then increments the live slot count.
+A local load uses the low 32 bits at rbp minus 8 times the one-based slot
+number, a signed displacement from −8 through −64. No offset is accepted
+from the input. A reference must be strictly below the live count.
+Cells 2160 through 2162 hold the version flag, declared count and live
+count. The latter resets on frame completion. The root has zero locals.
+Frames with slots use leave and ret, preserving eax. Frames without slots
+retain pop rbp and ret. The shared fault path restores rsp from r12.
+At most 17 frames are active. Each has two words for frame and return,
+at most eight locals and conservatively 32 pending expression words for
+depth 16. This bounds private stack use by 5712 bytes plus the wrapper.
+
+With L initializers, B binary nodes, N expression nodes and F frames,
+N = 2B + F + L. A local read costs 12 instruction bytes. Allowing 21
+per leaf, 23 per binary node, six per frame and one push per initializer
+gives 22N + 5F ≤ 1471 bytes. The input cap is 248 plus the declaration
+count. The existing limits on nodes, depth and private code still apply.
+
+The source oracle in `scope.js` evaluates the parsed trees. A second model
+runs events reconstructed from checked machine instructions. The tests
+compare tight budgets, including overflow on visit 10000 and Limit when
+the last operand requires visit 10001. On Linux, `locals.js` generates
+GNU assembly independently from the source trees. The existing ELF layout
+with the assembled text must match the entire object. The harness checks
+symbol bounds and linked bytes before execution. The 33 inspection files
+and their bootstrap comparison blobs never enter this execution path.
 
 ### Historical two-binding replay only, transport byte 1
 
@@ -204,7 +244,7 @@ trees after its index. Tag 5 takes a slot byte less than the current
 arity. The final frame always has arity zero. The same depth and total node
 limits apply.
 
-All versions support tag 6, followed by a comparison, then two Int trees.
+Versions 1 through 3 support tag 6, followed by a comparison, then two Int trees.
 Tag 7 (signed less than) or 8 (integer equality) is legal only at that
 comparison position and takes two Int trees. Both the conditional and
 comparison count separately for depth, nodes and fuel.
@@ -218,7 +258,7 @@ allows two bytes per binary call, but each comparison still takes one.
 Including arities the maximum is 1 + 3.5N + 2.5F − 0.5T ≤ 264 bytes.
 The parser buffers up to 248 bytes and inserts the arities on output.
 
-Cells 28 through 30 in the emitter track version 3, the table cursor and
+Cells 28 through 30 in the emitter track the arity table flag, the table cursor and
 whether any pair was seen. Arity cells 2120 through 2136 include the root.
 
 Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
@@ -282,7 +322,8 @@ root and writes the entire buffer in order. Invalid trees produce no output.
 | 549 | Private frames, ending at or before byte 2037 exclusive |
 
 Cells 9 through 11 hold the metadata cursor, value and halfword scratch.
-Unwritten bytes are zero in each fresh cell array. Every nonzero numeric
+Fixed metadata bytes, including string table characters, are written
+directly at cell 32 plus their file offset. Unwritten bytes are zero in each fresh cell array. Every nonzero numeric
 field fits in the low two bytes. Both the .text size and the execute
 symbol size equal 69 plus the combined frame lengths. Every branch resolves within
 .text, so the object needs no relocations.
@@ -305,7 +346,7 @@ agree on output and rejection. This checks a hosted fixed point for the
 existing bootstrap compiler. It does not verify a native bootstrap or
 establish that the scalar compiler can compile itself.
 
-For each valid fixture both hosted builds must match the direct ELF object
+For versions 1 through 3 both hosted builds must match the direct ELF object
 byte for byte. Only after structural validation
 does a JS event model compare results with the stable pure interpreter.
 The shared-call fixture doubles a previous call at each level. Calling
@@ -325,8 +366,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for 104 executable fixtures, 33 scope records,
-250 parser rejections and 167 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for 141 executable fixtures, 33 scope records,
+282 parser rejections and 192 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -358,7 +399,7 @@ The test checks every header, symbol, name, padding byte and instruction,
 confirms the absence of relocations with readelf, links the unmodified
 Runelle object with the fixed C host and checks the linked symbol bytes
 before execution. It compares signed results and fault sentinels against
-the interpreter and known answers. The test accepts no additional arguments.
+the appropriate reference model and known answers. The test accepts no additional arguments.
 
 ## Isolated Linux replay
 
@@ -367,7 +408,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 593 files. A separate negative control appends one space
+manifest of these 687 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -376,13 +417,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 104 prefixes
+executables. Stage three's native parser and packager produce 141 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 104 objects. Linked hashes are reported for the installed toolchain.
+all 141 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -416,15 +457,17 @@ source rejections. Commit `0ea845c68a8c670fd648ea8089db87bc8bcf064e`
 records that 103-object and 292-rejection baseline. The gated replay adds
 one fault-order case. The original 84 ordinary fixtures and 20 helper
 replays are counted separately from the 33 scope comparisons.
-The x64 seed
-and fixed-point compiler pins are unchanged. Only the parser and corpus pins changed for the binding extension.
+Commit `214ca33fb9f79d7fec7b54eb5c0b155a1fc65f26` records the 104
+executions and 417 rejections. Version 4 adds 37 executions, 32 parser
+rejections and 25 malformed records. The x64 seed and fixed-point compiler
+pins are unchanged.
 
 ### What the arithmetic compiler still lacks
 
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
-nonrecursive calls. Bindings remain isolated in the two test modes above. Further requirements are
+nonrecursive calls. Bindings remain isolated in the private test modes above. Further requirements are
 bounded recursion, general statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
