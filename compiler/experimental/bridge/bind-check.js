@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  top: {
+    cells:21000, spans:[[182,191],[109,133],[234,272]],
+    source:'a7c339a6ce7ed51c1ac89e6025fedde5e17f4f473bae0bd24cf5f640ffe4fa42',
+    raw:'1c4f0d902ed230cc6054d5c469537c93f61c8933df8773b768cabae0b84aa717',
+    lower:'959955ead803c50de7f3896eedb74b1404f898ee36535ab57fb25c5e933bda70',
+    pass:'e6d3941d1b2489f3a74e7332586d9854e25847a85e0fc548a39a95fb808f5c4a',
+    direct:'2e5c385761a5a21429147ba80a2ab23ece1259f3181e699625e851c379fdcd32',
+    cases:require('./top-check'),
+  },
   entry: {
     cells:21000, spans:[[182,191],[109,133],[234,272]],
     source:'f683d653475351d983c5876e905bbbf2cd07dcbad493299c58a3911fb1110ae1',
@@ -179,12 +188,19 @@ const profiles = {
     cases:require('./param-check'),
   },
 };
+function topSource(read) {
+  const args=read('args-probe.inc').split('art finish()')[0]
+    .replace('art arg()', 'art inner()')
+    .replace('art caller()', read('top-probe.inc')+'art caller()');
+  return read('call-probe.inc').split('art arg()')[0]+args+
+    read('decl-probe.inc').split('art main()')[0]+read('top-main.inc');
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'entry'
+  const body = profile === 'top' ? topSource(read) : profile === 'entry'
     ? read('decl-probe.inc').split('art main()')[0]+read('entry-probe.inc')
     : read(profile+'-probe.inc');
   const probe = profile === 'decl' || profile === 'entry'
@@ -214,7 +230,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -224,6 +240,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
+    if (profile==='top' && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

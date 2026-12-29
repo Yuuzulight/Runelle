@@ -383,3 +383,15 @@ cmp entry/special.stage2 entry/special.stage3
 cmp entry/body.stage2 entry/body.stage3
 cp entry/special.stage3 entry/special.bin
 package entry/special 665e02cd537963103bb131c6f673335d2045d61426ed01c9d4ca192c0e96c94c
+
+check a7c339a6ce7ed51c1ac89e6025fedde5e17f4f473bae0bd24cf5f640ffe4fa42 ../top.runelle
+check 959955ead803c50de7f3896eedb74b1404f898ee36535ab57fb25c5e933bda70 ../top-lower.runelle
+mkdir top
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../top.runelle > "top/body.$stage"
+    timeout 5 "./$stage" < ../top-lower.runelle > "top/special.$stage"
+done
+cmp top/special.stage2 top/special.stage3
+cmp top/body.stage2 top/body.stage3
+cp top/special.stage3 top/special.bin
+package top/special e6d3941d1b2489f3a74e7332586d9854e25847a85e0fc548a39a95fb808f5c4a

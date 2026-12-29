@@ -183,3 +183,4 @@ module.exports=function fixtures(compile,interpret,entry=null) {
   rows.push(...rows.slice(0,successes));
   return {rows,successes:successes*2,failures,validate:verify};
 };
+module.exports.oracles={model,validate};

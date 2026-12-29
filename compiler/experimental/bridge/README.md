@@ -1513,11 +1513,63 @@ instruction boundaries, guards, call target and stack cleanup. Neither
 the reference ELF nor the generated image runs. The entry requires a
 private bootstrap caller with a return address and trap ABI. The scalar
 execution gate does not provide that contract. The fixed entry also
-jumps over both functions, so it cannot exercise g at runtime. A separate
-qualification would need a checked top-level call and a verified private
-caller before making any runtime claim.
+jumps over both functions, so it cannot exercise g at runtime.
 
-General operand trees, multiple call targets, nested calls, named types,
+### Private bootstrap runtime witness (TOP)
+
+TOP is a separate Linux x64 test of the pinned bootstrap calling
+convention. ENTRY still emits comparison data only. TOP changes the
+terminal expression to a call of g with one signed Int32 literal. It
+uses the same declaration code, lookup and checked caller twice. While
+g has a live formal, arguments are the existing reference or checked add
+forms. Once the frame has been released, the outer argument is restricted
+to the literal path. Each site has one allowed target. The patched jump
+lands at 65, 87 or 109 and the 29-byte tail calls g at 22. Only g can
+call f at 11. There are no calls within argument expressions.
+
+```
+system art f(a:Int,b:Int)->Int { return b }
+art g(x:Int)->Int { bind y=x return f(add(x,1),add(y,-2)) }
+return g(17)
+```
+
+The result above is 15. Changing the returned formal to a yields 18.
+The source model computes both arguments in order with exact integers.
+Even an unused argument must finish before f is called. The first
+overflow stops evaluation. No loop fuel applies here. The depth budget
+starts at 512 and reaches 510 inside f. Both guards and both restores
+are checked, but this fixed call graph cannot exhaust the budget.
+
+* The 18456-byte probe and 54587-byte pass have independent assembly
+  checks. The private 238-byte record contains at most 138 generated
+  bytes and 100 observation bytes including the PC after pushing the
+  outer argument. Each build checks 80 compiler traces, 158 empty
+  rejections and 739 malformed lowerings. Every short capacity for the
+  longest program fails. Source controls include malformed arity,
+  nonliteral arguments, range failure and terminal read ordering.
+* Only the first base-zero native record for each of 20 fixed programs
+  is eligible. Its full bytes must agree with the pinned hosted compiler,
+  the independent source model, GNU assembly and the entire expected
+  record. The 2408 one-bit image mutations remain data. The harness
+  checks its own source hash and 254-byte machine prefix, the expected
+  trap depth and site, and every linked instruction byte. It checks
+  relocation absence, the two load segments, non-executable stack,
+  direct destinations and the sole indirect trap slot before launch.
+* `top-runtime.S` is a process entry with no input and only result
+  write and exit syscalls. R15 points to private storage with one
+  non-null entry at +32. The private stack below the caller consumes
+  at most 72 bytes through f's saved RBP, including return addresses.
+  A sentinel at −80 is checked. RET 16 and RET 8 release the two argument
+  lists. A normal return must restore RSP, RBP, R15 and depth 512.
+  On overflow, the trap checks status 3, depth 511, the live g frame,
+  exact return address and 48 or 56 bytes of stack consumption. It exits
+  without publishing a result. Any mismatched trap fails the test.
+* Each fresh build runs 12 four-byte Int results and eight overflows
+  (four per argument position). This includes simultaneous overflow
+  candidates. Only the first trap is accepted. These executions are
+  separate from the 249 scalar ELF fixtures.
+
+General operand trees, multiple targets at one call site, nested argument calls, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1591,7 +1643,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirty-one raw and linked programs and
+oracles. The two runs must agree on all thirty-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

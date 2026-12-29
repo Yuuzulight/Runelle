@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef TOP
+.set ENTRY,1
+.endif
 .ifdef ENTRY
 .set DECL,1
 .endif
@@ -17,10 +20,17 @@
 .ifdef ARGS
 .ifdef DECL
 .ifdef ENTRY
+.ifdef TOP
+.set endcode,18456
+.set capacity,138
+.set origin,0
+.set observations,100
+.else
 .set endcode,18409
 .set capacity,115
 .set origin,0
 .set observations,96
+.endif
 .else
 .set endcode,17696
 .set capacity,98
@@ -33,7 +43,11 @@
 .set origin,30
 .set observations,48
 .endif
+.ifdef TOP
+.set meta,16944
+.else
 .set meta,16864
+.endif
 .set produced,meta+24+capacity+observations
 .set frame,18944
 .set alloc,27200
@@ -531,6 +545,16 @@
     sub eax,r12d
     cmp eax,1
     jne 1f
+.ifdef TOP
+    cmp DWORD PTR [r15+trace+88],4
+    jne 2f
+    cmp DWORD PTR [r15+rcx*4],263
+    jne .Lbad
+    cmp DWORD PTR [r15+52],22
+    jne .Lbad
+    jmp .Lzero
+2:
+.endif
     cmp DWORD PTR [r15+rcx*4],262
     jne .Lbad
     jmp .Lzero
@@ -539,6 +563,25 @@
     jne .Lbad
     mov eax,[r15+steps]
     cmp eax,2
+.ifdef TOP
+    jne 2f
+    # One signed literal at the outer call, after the fixup.
+    cmp DWORD PTR [r15+trace+88],4
+    jne .Lbad
+    cmp DWORD PTR [r15+trace+96],0
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4],1
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-4],22
+    jne .Lbad
+    mov eax,[r15+trace+80]
+    add eax,6
+    cmp eax,[r15+12]
+    jne .Lbad
+    mov [r15+trace+96],eax
+    jmp .Lzero
+2:
+.endif
     jae .Lbad
     mov edi,2
     sub edi,eax
@@ -1190,6 +1233,11 @@ _start:
     jne .Lbad
     mov eax,[r15+trace+80]
     add eax,6
+.ifdef TOP
+    cmp eax,[r15+trace+96]
+    jne .Lbad
+    add eax,23
+.endif
     cmp eax,[r15+produced]
     jne .Lbad
 .endif

@@ -7,10 +7,10 @@ const prefix='system art f(a:Int,b:Int)->Int { return a } art g(x:Int)->Int { bi
 const hex=s=>Buffer.from(s,'hex');
 
 // Assemble complete fixed programs from fixture descriptors only.
-function assemble(cwd,args,second=false) {
+function assemble(cwd,args,second=false,inputValue) {
   const lines=['.intel_syntax noprefix','.text','mov r14d,512','{disp32} jmp 2f',
     '1: push rbp','mov rbp,rsp',second ? 'mov eax,[rbp+16]' : 'mov eax,[rbp+24]','pop rbp','ret 16',
-    'push rbp','mov rbp,rsp','mov eax,[rbp+16]','push rax'];
+    '5: push rbp','mov rbp,rsp','mov eax,[rbp+16]','push rax'];
   for (const [name,k] of args) {
     lines.push(name==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
     if (k!==undefined) lines.push('push rax','mov eax,'+k,'mov edx,eax','pop rax',
@@ -18,7 +18,13 @@ function assemble(cwd,args,second=false) {
     lines.push('push rax');
   }
   lines.push('dec r14d','jns 4f','mov ecx,5','call [r15+32]','4: call 1b','inc r14d',
-    'pop rcx','pop rbp','ret 8','2: mov eax,0','ret');
+    'pop rcx','pop rbp','ret 8');
+  if (inputValue===undefined) lines.push('2: mov eax,0','ret');
+  else {
+    assert.equal(inputValue|0,inputValue);
+    lines.push('2: mov eax,'+inputValue,'push rax','dec r14d','jns 6f','mov ecx,5',
+      'call [r15+32]','6: call 5b','inc r14d','ret');
+  }
   function run(tool,argv,input) {
     return execFileSync(tool,argv,{cwd,input,timeout:2000,maxBuffer:65536,
       env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
