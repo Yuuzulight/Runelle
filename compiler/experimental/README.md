@@ -94,3 +94,63 @@ on fixed fixtures, including nested overflow. Require the independent
 assembly and object checks above before any execution. Then grow the opcode
 set one verified operation at a time. This first step still depends on a
 trusted bootstrap seed and the JS frontend and packager.
+
+## Checked repeat benchmark
+
+Run only from a trusted candidate checkout on Linux x86-64, with a clean
+trusted baseline worktree at the specified sibling location. The benchmark
+uses Node, cc, rustc, GNU binutils and taskset. Pick an available CPU.
+
+    git worktree add --detach ../Runelle-base bc0848bb7c91c918e9e410c19b12d0c9476a4d70
+    (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/bench.js > /tmp/measurements.json 2> /tmp/disassembly.txt)
+
+The fixed program accumulates 17 plus indices 0 through 2999. All three
+implementations start with 10000 fuel, spend 3 on repeat/count/seed and
+3 per iteration, and check signed 32-bit addition. The two parameter reads
+have no effects or faults except fuel exhaustion, so the candidate charges
+all three units before addition. Exhaustion exits immediately with Limit.
+Other step bodies and Windows keep the existing call path. The unused
+private step body is still emitted because there may be ordinary calls.
+
+The exported execute(void) has no runtime input. This compares repeated
+calls of a closed computation only. The C and Rust compilers eliminated
+the statically redundant fuel checks. GCC retained a checked loop and rustc
+unrolled four checked additions per trip, returning a constant on success.
+The Runelle baseline calls the step, decrements fuel three times and updates
+the stack on each trip. The candidate keeps state in eax/ecx/edx and uses
+sub r11d,3 followed by js, add and jo. The measurement covers the combined
+change. An earlier attempt to fold only the right operand into a memory
+add left the call intact and did not help (discarded.csv, six rounds).
+The register loop passed six-round screening (triage.csv).
+
+### Confirmation
+
+[Raw measurements](confirmation.csv) for bc0848bb7c91c918e9e410c19b12d0c9476a4d70
+and 3fd33a3d8eceb234610bfe5b5947732c01b1f32d on one Debian 13.7 VM,
+Linux 6.18.64, Xeon Platinum 8573C, CPU 2, Node 24.22.3, GCC 14.2.0
+(-O3), rustc 1.85.0 LLVM 19.1.7 (-O, overflow checks on, panic abort,
+no_std object), GNU binutils 2.44. Twelve interleaved rounds rotate and
+reverse order. Values are median ± median absolute deviation.
+
+| Compiler | Fresh build ms | Link ms | Empty process ms | ns per checked call |
+|---|---:|---:|---:|---:|
+| #104 | 46.49 ± 1.71 | 20.68 ± 0.77 | 1.71 ± 0.04 | 5598 ± 103 |
+| Candidate | 46.50 ± 1.67 | 21.10 ± 0.59 | 2.08 ± 0.34 | 2317 ± 80 |
+| C | 27.52 ± 1.10 | 21.50 ± 1.27 | 2.02 ± 0.08 | 1693 ± 47 |
+| Rust | 28.45 ± 0.94 | 21.94 ± 1.65 | 2.50 ± 0.59 | 1445 ± 93 |
+
+Build includes child launch and object output (fresh Node process invoking
+the experimental compile API for Runelle). All use the same precompiled C
+host and cc linker driver without LTO. Validation and disassembly are
+outside timers. Startup includes Node spawning a fresh no-work process,
+a ready line and exit, with warm file caches. No startup advantage inferred.
+Each binary passed a single-call check and a separately timed batch of
+10000 calls checked individually against 4498517 and by checksum, 480048
+successful calls across 48 binaries. CLOCK_MONOTONIC timing includes the
+host loop, ABI calls and checks. Both Runelle builds also matched the
+interpreter and independent assembly/object and linked-byte checks before
+execution. Native qualification passed 35 baseline and 46 candidate cases.
+The median paired compute speedup was 2.42x with 12/12 faster pairs.
+The candidate still took 1.37x C and 1.60x Rust time by ratio of medians.
+These results do not measure general throughput or production CLI behavior.
