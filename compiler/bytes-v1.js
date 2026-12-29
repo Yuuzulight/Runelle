@@ -86,8 +86,7 @@ function compile(source) {
       if (n.kind === 'param') return '_p' + n.index;
       if (n.kind === 'length') return 'tick(fuel)?; _snapshot.len as i32';
       if (n.kind === 'byte') return 'tick(fuel)?; let index = ' + emit(n.args[1]) +
-        '; if index < 0 || (index as usize) >= _snapshot.len { return Err(4) }' +
-        ' i32::from(_snapshot.data[index as usize])';
+        '; read_byte(_snapshot,index)?';
       const args = n.args.map(emit);
       const [a,b,c] = args;
       switch (n.kind) {
@@ -112,7 +111,10 @@ function compile(source) {
 
   const lines = ['#![allow(dead_code)]',
     'struct Snapshot { data: [u8;' + MAX_BYTES + '], len: usize }',
-    'fn tick(fuel:&mut u32)->Result<(),i32>{ *fuel = fuel.checked_sub(1).ok_or(3)?; Ok(()) }'];
+    'fn tick(fuel:&mut u32)->Result<(),i32>{ *fuel = fuel.checked_sub(1).ok_or(3)?; Ok(()) }',
+    'fn read_byte(snapshot:&Snapshot,index:i32)->Result<i32,i32>{',
+    'if index < 0 || (index as usize) >= snapshot.len { return Err(4) }',
+    'snapshot.data.get(index as usize).copied().map(i32::from).ok_or(4) }'];
   for (const fn of fns) {
     const params = fn.types.map((_,i) => ',_p' + i + ':i32').join('');
     lines.push('fn f' + fn.index + '(fuel:&mut u32,_snapshot:&Snapshot' + params +

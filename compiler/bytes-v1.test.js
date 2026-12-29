@@ -42,6 +42,9 @@ test('Bytes V1 host snapshot, result protocol and existing rejection gates', () 
   rejects(() => prepareBytesScalarV1(length,'abc'), 'InputType');
   rejects(() => prepareBytesScalarV1(length,new Uint8Array(new SharedArrayBuffer(1))), 'InputType');
   rejects(() => prepareBytesScalarV1(length,new Uint8Array(257)), 'InputLimit');
+  const detached = new Uint8Array(1);
+  structuredClone(detached.buffer,{transfer:[detached.buffer]});
+  rejects(() => prepareBytesScalarV1(length,detached), 'InputType');
   rejects(() => prepareBytesScalarV1(program('length(0)'),undefined), 'Type');
 
   assert.equal(decodeBytesScalarV1(-2147483648n,'Int'),-2147483648);
@@ -51,7 +54,7 @@ test('Bytes V1 host snapshot, result protocol and existing rejection gates', () 
   for (const [code,raw] of Object.entries(faults))
     rejects(() => decodeBytesScalarV1(raw,'Int'),code);
   for (const [raw,type] of [[1,'Int'],[2n,'Bool'],[-1n,'Bool'],[2147483654n,'Int'],
-      [-2147483649n,'Int'],[0n,'Bytes']])
+      [-2147483649n,'Int'],[0n,'Bytes'],[9223372036854775808n,'Int']])
     assert.throws(() => decodeBytesScalarV1(raw,type),/Invalid Bytes V1 result/);
 
   const evidence = verify('program fn f(x:Int)->Int ensures true {return x} return 0');
@@ -113,11 +116,15 @@ const cases = [
   [program('byte(input(),div(1,0))'),[[empty,'Division']]],
   [program('add(byte(input(),0),div(1,0))'),[[empty,'Bounds']]],
   [program('add(div(1,0),byte(input(),0))'),[[empty,'Division']]],
+  ['program input Bytes fn f(a:Int,b:Int)->Int{return 0} return f(byte(input(),0),div(1,0))',[[empty,'Bounds']]],
+  ['program input Bytes fn f(a:Int,b:Int)->Int{return 0} return f(div(1,0),byte(input(),0))',[[empty,'Division']]],
   [program('add(byte(input(),0),2147483647)'),[[one,'Overflow'],[Uint8Array.of(0),2147483647]]],
   [program('div(-2147483648,sub(byte(input(),0),1))'),[[Uint8Array.of(0),'Overflow'],[Uint8Array.of(1),'Division']]],
   [fuel(9996),[[empty,0],[one,1]]],
   [fuel(9997),[[empty,'Limit']]],
   [repeat('repeat(-1,byte(input(),0),step)'),[[empty,'Bounds'],[one,'Limit']]],
+  [repeat('repeat(0,byte(input(),0),step)'),[[empty,'Bounds'],[one,255]]],
+  [program('eq(byte(input(),0),255)'),[[one,true],[Uint8Array.of(0),false],[empty,'Bounds']]],
   [repeat('repeat(length(input()),0,step)'),[[empty,0],[Uint8Array.of(1,255,2),258],[one,255],
       [new Uint8Array(256).fill(255),65280]]],
   ['system input Bytes art read()->Int{return byte(input(),0)} return invoke read()',[[one,255],[empty,'Bounds']]],
