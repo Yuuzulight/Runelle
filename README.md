@@ -72,6 +72,12 @@ x64 linker and matching Windows SDK import library. The scalar native CLI is
 distinct from the interpreter, Rust/Wasm backend and platform self-hosting
 bootstrap; it does not yet support every language feature.
 
+### Experimental Windows x64 statistics CLI
+
+This draft adds a checkout-only [native statistics command](examples/statistics/README.md#experimental-windows-x64-checkout-command)
+for the exact digit statistics example and its two libraries. The existing
+`run-modules` interpreter and scalar `native` command are unchanged.
+
 ## Roadmap
 
 See [issue 1](https://github.com/Yuuzulight/Runelle/issues/1) and
