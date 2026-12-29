@@ -10,6 +10,18 @@ module.exports = function decode(bytes) {
     const d = w & 31, n = w >>> 5 & 31, m = w >>> 16 & 31;
     const imm = w >>> 5 & 65535;
     const reg = r => r >= 3 && r <= 15;
+    if (w === 0xa9bf53f3) return ['pushPair'];
+    if (w === 0xa8c153f3) return ['popPair'];
+    if (w === 0x2a0203f3) return ['count'];
+    if (w === 0x52800014) return ['init'];
+    if (w === 0x2a1403e2) return ['index'];
+    if (w === 0x11000694) return ['increment'];
+    if (w === 0x6b13029f) return ['indexCmp'];
+    if (w === 0x6b0f005f) return ['boundCmp'];
+    if (w >>> 24 === 0x35 && d === 2) return ['nonzero',pc + ((w << 8) >> 13)];
+    if (w >>> 24 === 0x54 && d === 9) return ['ls',pc + ((w << 8) >> 13)];
+    if (w >>> 24 === 0x54 && d === 3 && ((w >>> 23) & 1))
+      return ['back',pc + ((w << 8) >> 13)];
     if (w === 0xa9bf7bfd) return ['save'];
     if (w === 0x910003fd) return ['frame'];
     if (w === 0xa8c17bfd) return ['restore'];
@@ -58,8 +70,23 @@ module.exports = function decode(bytes) {
   assert.ok(calls.length <= 1);
   for (const name of ['save','frame','restore'])
     assert.equal(code.filter(([op]) => op === name).length, calls.length);
+  // Admit a single backward edge only inside this complete bounded sequence.
+  const loopOps = new Set(['pushPair','popPair','count','init','index','increment',
+    'indexCmp','boundCmp','nonzero','ls','back']);
+  const loop = code.some(([op]) => loopOps.has(op));
+  if (loop) {
+    const pc = code.findIndex(([op]) => op === 'bl');
+    assert.ok(pc >= 13 && pc + 8 < count);
+    assert.deepEqual(code.slice(pc - 13, pc + 8), [
+      ['low',15,10000], ['boundCmp'], ['ls',pc - 8], ['low',2,3], ['ret'],
+      ['nonzero',pc - 6], ['ret'], ['save'], ['frame'], ['pushPair'], ['count'],
+      ['init'], ['index'], ['bl',pc + 8], ['nonzero',pc + 5], ['increment'],
+      ['indexCmp'], ['back',pc - 1], ['popPair'], ['restore'], ['ret'],
+    ]);
+    assert.ok(code.every(([op], k) => !loopOps.has(op) || (k >= pc - 13 && k < pc + 8)));
+  }
   for (const [pc, [op,d]] of code.entries()) {
-    if (op === 'bl') {
+    if (op === 'bl' && !loop) {
       assert.equal(d, pc + 3);
       assert.deepEqual(code.slice(pc - 2, pc + 3).map(x => x[0]),
         ['save','frame','bl','restore','ret']);
@@ -76,10 +103,25 @@ module.exports = function decode(bytes) {
     const r = [fuel];
     let carry, overflow, negative, zero, product;
     let saved = false, framed = false, link = null, steps = 0;
+    let pair = false, bound, index, iterations = 0;
     for (let pc = 0; pc < count;) {
-      assert.ok(++steps <= count, 'non-forward execution');
+      assert.ok(++steps <= count * (loop ? 10001 : 1), 'execution bound');
       const [op,a,b,c] = code[pc++];
       switch (op) {
+        case 'boundCmp':
+          carry = (r[2] >>> 0) >= r[15];
+          zero = r[2] === r[15];
+          break;
+        case 'ls': if (!carry || zero) pc = a; break;
+        case 'nonzero': if (r[2] !== 0) pc = a; break;
+        case 'pushPair': assert.ok(framed && !pair); pair = true; break;
+        case 'count': bound = r[2]; assert.ok(bound > 0 && bound <= 10000); break;
+        case 'init': index = 0; break;
+        case 'index': assert.ok(pair && index < bound); r[2] = index; break;
+        case 'increment': assert.ok(index < bound); index++; break;
+        case 'indexCmp': carry = index >= bound; break;
+        case 'back': if (!carry) pc = a; break;
+        case 'popPair': assert.ok(pair && link === null); pair = false; break;
         case 'save':
           assert.ok(!saved && !framed && link === null);
           saved = true;
@@ -87,12 +129,13 @@ module.exports = function decode(bytes) {
         case 'frame': assert.ok(saved); framed = true; break;
         case 'bl':
           assert.ok(framed && link === null);
+          if (loop) assert.ok(pair && ++iterations <= bound);
           link = pc;
           pc = a;
           r.length = 3; // no hidden caller temporaries
           break;
         case 'restore':
-          assert.ok(saved && framed && link === pc - 1);
+          assert.ok(saved && framed && !pair && link === null);
           saved = framed = false;
           link = null;
           break;
@@ -132,8 +175,8 @@ module.exports = function decode(bytes) {
           break;
         case 'ret':
           assert.ok([0,1,3].includes(r[2]));
-          if (link !== null) { pc = link; break; }
-          assert.ok(!saved && !framed);
+          if (link !== null) { pc = link; link = null; break; }
+          assert.ok(!saved && !framed && !pair);
           return [r[0], r[2] === 0 ? r[1] : r[2] === 1 ? 'Overflow' : 'Limit'];
       }
     }

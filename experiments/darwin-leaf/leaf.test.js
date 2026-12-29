@@ -11,6 +11,13 @@ const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
 const fixtures = require('./check');
 test('A64 typed leaf offline encodings and evaluator parity', () => {
   assert.deepEqual(fixtures.map(f => f.expr), [...references.keys()]);
+  assert.equal(fixtures.length, 19);
+  for (const f of fixtures) {
+    assert.equal(f.expected.trim().split('\n').length, 11);
+    const source = reference(references.get(f.expr));
+    const instructions = source.split('\n').filter(line => /^[a-z]/.test(line));
+    assert.equal(instructions.length * 4, f.text.length, f.expr);
+  }
 });
 
 // Independent mnemonic recipes. No instruction fields come from the JS emitter.
@@ -30,11 +37,34 @@ const references = new Map([
   ['step(10,4)', 'difference'],
   ['step(-2147483648,1)', 'helperOverflow'],
   ['step(add(2147483647,1),4)', 'argumentOverflow'],
+  ['repeat(0,10,step)', {count:0, seed:10}],
+  ['repeat(3,10,step)', {count:3, seed:10}],
+  ['repeat(2,-2147483648,step)', {count:2, seed:-2147483648}],
+  ['repeat(-1,10,step)', {count:-1, seed:10}],
+  ['repeat(10001,10,step)', {count:10001, seed:10}],
+  ['repeat(10001,add(2147483647,1),step)', {count:10001, fault:true}],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
 function reference(recipe) {
   const debit = 'subs w0,w0,#1\nb.lo Llimit\n';
   const exits = 'movz w2,#0\nret\nLlimit:\nmovz w0,#0\nmovz w2,#3\nret\nLoverflow:\nmovz w2,#1\nret\n';
+  if (Object.hasOwn(recipe, 'count')) {
+    const literal = (reg, v) => debit + 'movz ' + reg + ',#' + (v & 65535) +
+      '\nmovk ' + reg + ',#' + (v >>> 16) + ',lsl #16\n';
+    const seed = recipe.fault
+      ? debit + literal('w4',2147483647) + literal('w5',1) +
+        'adds w6,w4,w5\nb.vs Loverflow\nmov w2,w3\nmov w1,w6\n'
+      : literal('w4',recipe.seed) + 'mov w2,w3\nmov w1,w4\n';
+    return header + debit + literal('w3',recipe.count) + seed +
+      'movz w15,#10000\ncmp w2,w15\nb.ls Lvalid\nmovz w2,#3\nret\n' +
+      'Lvalid:\ncbnz w2,Lenter\nret\nLenter:\nstp x29,x30,[sp,#-16]!\nmov x29,sp\n' +
+      'stp x19,x20,[sp,#-16]!\nmov w19,w2\nmovz w20,#0\n' +
+      'Lloop:\nmov w2,w20\nbl Lstep\ncbnz w2,Lrestore\nadd w20,w20,#1\n' +
+      'cmp w20,w19\nb.lo Lloop\nLrestore:\nldp x19,x20,[sp],#16\n' +
+      'ldp x29,x30,[sp],#16\nret\nLstep:\n' +
+      debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
+      subtract + '\nmov w1,w5\n' + exits;
+  }
   if (typeof recipe === 'string') {
     const argumentsByCase = {
       difference: debit + 'movz w3,#10\nmovk w3,#0,lsl #16\n' +
@@ -143,7 +173,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 91 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 209 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));

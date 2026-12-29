@@ -15,10 +15,10 @@ function leaf(mod) {
   const helper = mod.functions[0];
   const call = entry.instructions.at(-1);
   if (mod.functions.length !== 1) {
-    // Exactly one direct result call. No caller temporaries live across BL.
+    // Only a final call or repeat may use the earlier two-Int helper.
     assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
       helper.params.length === 2 && helper.params.every(p => p.type === 'Int') &&
-      helper.returnType === 'Int' && call?.op === 'call' && call.callee === 0 &&
+      helper.returnType === 'Int' && ['call','repeat'].includes(call?.op) && call.callee === 0 &&
       entry.terminator.value === call.id, 'unsupported functions');
   }
   let instructionsLeft = 32;
@@ -28,6 +28,33 @@ function leaf(mod) {
   function branch(cond) {
     edges.push([words.length, cond]);
     put(0);
+  }
+  function repeat(i) {
+    // IR has already evaluated count, then seed. Unsigned HI catches negatives too.
+    put(0x2a0003e2 + regs.get(i.count) * 65536);
+    put(0x2a0003e1 + regs.get(i.seed) * 65536);
+    mov(15, 10000);
+    put(0x6b0f005f); // cmp w2,w15
+    put(0x54000069); // b.ls valid
+    mov(2, 3);       // invalid count retains remaining fuel
+    put(0xd65f03c0);
+    put(0x35000042); // valid: cbnz w2,enter
+    put(0xd65f03c0); // zero count returns seed, status already zero
+
+    put(0xa9bf7bfd); // enter: save fp/lr
+    put(0x910003fd);
+    put(0xa9bf53f3); // stp x19,x20,[sp,#-16]!
+    put(0x2a0203f3); // mov w19,w2 (count)
+    mov(20, 0);      // i
+    put(0x2a1403e2); // loop: mov w2,w20 (w0 fuel, w1 acc)
+    put(0x94000008); // bl helper
+    put(0x35000082); // cbnz w2,restore on first fault
+    put(0x11000694); // add w20,w20,#1, proven i < count <= 10000
+    put(0x6b13029f); // cmp w20,w19
+    put(0x54ffff63); // b.lo loop (-5 words)
+    put(0xa8c153f3); // restore: ldp x19,x20,[sp],#16
+    put(0xa8c17bfd);
+    put(0xd65f03c0);
   }
   function block({instructions, terminator}, destination) {
     instructionsLeft -= instructions.length;
@@ -39,6 +66,10 @@ function leaf(mod) {
         branch(3); // lo
       }
       if (i.op === 'charge') continue;
+      if (i.op === 'repeat') {
+        assert.ok(i === call && instructions === entry.instructions, 'unsupported repeat');
+        return repeat(i);
+      }
       if (i.op === 'call') {
         assert.ok(i === call && instructions === entry.instructions, 'unsupported call');
         // w0 retains shared fuel. Arguments have already evaluated in IR order.
@@ -140,6 +171,13 @@ function specimen(text) {
 }
 
 const fixtures = [
+  ['repeat(0,10,step)', 10], ['repeat(1,-7,step)', -7],
+  ['repeat(3,10,step)', 7], ['repeat(2,-2147483648,step)', 'Overflow'],
+  ['repeat(-1,10,step)', 'Limit'], ['repeat(10001,10,step)', 'Limit'],
+  ['repeat(10001,add(2147483647,1),step)', 'Overflow'],
+  ['repeat(0,add(2147483647,1),step)', 'Overflow'],
+  ['repeat(10000,10,step)', 'Limit'],
+  ['repeat(add(1,2),sub(5,2),step)', 0],
   ['step(10,4)', 6],
   ['step(-2147483648,1)', 'Overflow'],
   ['step(add(2147483647,1),4)', 'Overflow'],
@@ -166,7 +204,7 @@ const fixtures = [
   ['add(add(2147483647,1),sub(1,2))', 'Overflow'],
 ];
 function source(expr, system = false) {
-  const decl = expr.startsWith('step(')
+  const decl = /^(step|repeat)\(/.test(expr)
     ? (system ? 'art' : 'fn') + ' step(x:Int,i:Int)->Int{return sub(x,i)} ' : '';
   return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
 }
@@ -175,7 +213,7 @@ let comparisons = 0;
 for (const [expr, expected] of fixtures) {
   const mod = checked(expr);
   assert.deepEqual(fromScalarIR(lower(source(expr, true))), mod);
-  if (expected === 'Overflow') assert.throws(() => run(source(expr)), e => e.detail.code === expected);
+  if (typeof expected === 'string') assert.throws(() => run(source(expr)), e => e.detail.code === expected);
   else assert.equal(run(source(expr)), expected);
   const text = leaf(mod), obj = specimen(text);
   assert.deepEqual(obj, specimen(leaf(checked(expr))));
@@ -189,7 +227,7 @@ for (const [expr, expected] of fixtures) {
   const bytes = obj.subarray(s.offset, s.offset + Number(s.size));
   assert.deepEqual(bytes, text);
   const model = decode(bytes);
-  for (const fuel of [0,1,2,3,4,5,6,7,8,9,10,10000]) {
+  for (const fuel of [0,1,2,3,4,5,6,7,8,9,10,11,12,10000]) {
     const ref = evaluateModule(mod, {fuel});
     const got = model(fuel);
     assert.deepEqual(got, [ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], expr + ' fuel ' + fuel);
@@ -197,13 +235,25 @@ for (const [expr, expected] of fixtures) {
     comparisons++;
   }
 }
+// Offline only. This custom evaluator budget reaches the maximum legal count.
+// The last index is 9999, so 10 - sum(0..9999) = -49994990.
+const maximum = checked('repeat(10000,10,step)');
+const modelMaximum = decode(leaf(maximum));
+for (const [fuel, expected] of [[30002,'Limit'], [30003,-49994990]]) {
+  const ref = evaluateModule(maximum, {fuel});
+  assert.deepEqual([ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], [0,expected]);
+  assert.deepEqual(modelMaximum(fuel), [0,expected]);
+  comparisons++;
+}
 for (const expr of ['div(1,0)','if true { 1 } else { div(1,0) }'])
   assert.throws(() => leaf(checked(expr)), /unsupported/);
 assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x} return id(7)'))),
   /unsupported functions/);
 const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
-for (const expr of ['add(step(2,1),3)', 'repeat(2,1,step)', 'step(step(2,1),1)'])
+for (const expr of ['add(step(2,1),3)', 'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
   assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
+const boolStep = 'program fn step(x:Bool,i:Int)->Bool{return not(x)} return repeat(3,true,step)';
+assert.throws(() => leaf(fromScalarIR(lower(boolStep))), /unsupported functions/);
 const recursive = checked('step(10,4)');
 recursive.functions[1].body.instructions.at(-1).callee = 1;
 assert.throws(() => leaf(recursive), e => e.code === 'INVALID_CONTROL_FLOW');
@@ -221,6 +271,14 @@ for (let i = 0; i < 28; i++) otherwise.instructions.push({op:'charge', cost:1});
 assert.throws(() => leaf(oversized), /instruction cap/);
 
 // Decode-only tampering. No mutated buffer reaches the hosted fixture list.
+const loop = leaf(checked('repeat(3,10,step)'));
+const back = loop.indexOf(Buffer.from('63ffff54','hex'));
+assert.ok(back > 0);
+for (const [relative, mutation] of [[0,0x54ffff83], [4,0xd65f03c0], [-12,0x35000062]]) {
+  const corrupt = Buffer.from(loop);
+  corrupt.writeUInt32LE(mutation, back + relative);
+  assert.throws(() => decode(corrupt));
+}
 const brokenCall = leaf(checked('step(10,4)'));
 assert.equal(brokenCall.readUInt32LE(56), 0x94000003);
 brokenCall.writeUInt32LE(0x94000002, 56); // would land on the caller's ret
@@ -253,9 +311,11 @@ module.exports = [
   'if true { 7 } else { mul(65536,65536) }',
   'if false { 7 } else { mul(65536,65536) }',
   'step(10,4)', 'step(-2147483648,1)', 'step(add(2147483647,1),4)',
+  'repeat(0,10,step)', 'repeat(3,10,step)', 'repeat(2,-2147483648,step)',
+  'repeat(-1,10,step)', 'repeat(10001,10,step)', 'repeat(10001,add(2147483647,1),step)',
 ].map(expr => {
   const mod = checked(expr);
-  return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 10000].map(fuel => {
+  return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {
     const r = evaluateModule(mod, { fuel });
     return [fuel, r.fuelRemaining, r.ok ? 0 : r.fault === 'Limit' ? 3 : 1, r.ok ? r.raw : 0].join(' ');
   }).join('\n') + '\n' };
