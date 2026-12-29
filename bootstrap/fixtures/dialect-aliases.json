@@ -26,7 +26,7 @@
     "status": 42
   },
   {
-    "source": "system limit 0 mut art alt()->Int{vessel vesse=40 alter vesse=add(vesse,2) return vesse}",
+    "source": "system limit 0 mut art alt()->Int{vessel vesse=40 alter vesse=add(vesse,2) return vesse} return alt()",
     "output": "",
     "status": 42
   },

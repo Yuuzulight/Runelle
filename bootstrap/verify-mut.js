@@ -38,7 +38,9 @@ function build(bin, exe) {
     '-Blob', bin, '-Out', exe, '-ToolDir', path.dirname(linker), '-Kernel32', sdk]);
 }
 function compile(exe, source, invalid = false) {
-  const raw = run(exe, [], Buffer.from(source), invalid ? 2 : 0);
+  let raw;
+  try { raw = run(exe, [], Buffer.from(source), invalid ? 2 : 0); }
+  catch (error) { error.message += '\nCompiling fixture: ' + source.slice(0, 300); throw error; }
   assert.equal(raw.length === 0, invalid, 'unexpected compile output length: ' + source);
   return raw;
 }
