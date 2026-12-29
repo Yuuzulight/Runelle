@@ -55,6 +55,10 @@ module.exports = function decode(bytes) {
     }
     if ((w & 0xffe0ffe0) === 0x2a0003e0 && m >= 1 && m <= 15 && d >= 1 && d <= 15) return ['move',d,m];
     if (reg(d) && reg(n) && w >>> 10 === 0x148000) return ['flip',d,n];
+    if (w >>> 10 === 0xc4001 && d === 31 && reg(n)) return ['cmnOne',n];
+    if (w >>> 21 === 0x358 && (w & 65535) === 0x3ff && reg(m)) return ['negFlags',m];
+    if (w >>> 21 === 0xd6 && (w >>> 10 & 63) === 3 && reg(d) && reg(n) && reg(m))
+      return ['sdiv',d,n,m];
     if (reg(n) && reg(m) && (w >>> 10 & 63) === 0) {
       if (w >>> 21 === 0x158 && reg(d)) return ['plus',d,n,m];
       if (w >>> 21 === 0x358 && (reg(d) || d === 31)) return ['minus',d,n,m];
@@ -90,6 +94,17 @@ module.exports = function decode(bytes) {
       assert.equal(d, pc + 3);
       assert.deepEqual(code.slice(pc - 2, pc + 3).map(x => x[0]),
         ['save','frame','bl','restore','ret']);
+    }
+    if (op === 'cmnOne') assert.equal(code[pc + 4]?.[0], 'sdiv');
+    if (op === 'negFlags') assert.equal(code[pc + 2]?.[0], 'sdiv');
+    if (op === 'sdiv') {
+      const [, ,lhs,rhs] = code[pc];
+      assert.ok(pc >= 5);
+      assert.deepEqual(code.slice(pc - 5, pc), [
+        ['cbz',count - 2,rhs], ['cmnOne',rhs], ['ne',pc],
+        ['negFlags',lhs], ['vs',count - 4],
+      ]);
+      assert.deepEqual(code.slice(-4), [['low',2,1],['ret'],['low',2,2],['ret']]);
     }
     const next = code[pc + 1]?.[0];
     if (op === 'fuel') assert.equal(next, 'lo');
@@ -150,6 +165,12 @@ module.exports = function decode(bytes) {
         case 'ne': if (!zero) pc = a; break;
         case 'jump': pc = a; break;
         case 'cbz': if (r[b] === 0) pc = a; break;
+        case 'cmnOne': zero = ((r[a] + 1) | 0) === 0; break;
+        case 'negFlags': overflow = r[a] === -2147483648; break;
+        case 'sdiv':
+          assert.ok(r[c] !== 0 && !(r[b] === -2147483648 && r[c] === -1));
+          r[a] = Number(BigInt(r[b]) / BigInt(r[c]));
+          break;
         case 'smull':
           product = BigInt(r[b]) * BigInt(r[c]);
           r[a] = Math.imul(r[b], r[c]);
@@ -174,10 +195,10 @@ module.exports = function decode(bytes) {
           r[a] = r[b];
           break;
         case 'ret':
-          assert.ok([0,1,3].includes(r[2]));
+          assert.ok([0,1,2,3].includes(r[2]));
           if (link !== null) { pc = link; link = null; break; }
           assert.ok(!saved && !framed && !pair);
-          return [r[0], r[2] === 0 ? r[1] : r[2] === 1 ? 'Overflow' : 'Limit'];
+          return [r[0], r[2] === 0 ? r[1] : [null,'Overflow','Division','Limit'][r[2]]];
       }
     }
     throw Error('missing return');

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -11,7 +12,12 @@ const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
 const fixtures = require('./check');
 test('A64 typed leaf offline encodings and evaluator parity', () => {
   assert.deepEqual(fixtures.map(f => f.expr), [...references.keys()]);
-  assert.equal(fixtures.length, 19);
+  assert.equal(fixtures.length, 25);
+  // Independent LLVM 17 and 19 assemblies in recipe order, __text bytes only.
+  const bytes = Buffer.concat(fixtures.map(f => f.text));
+  assert.equal(bytes.length, 816 * 4);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),
+    '249119c0c827deb4b45099e08174bbb2eeaf510492dc84a7c8454a69171db92b');
   for (const f of fixtures) {
     assert.equal(f.expected.trim().split('\n').length, 11);
     const source = reference(references.get(f.expr));
@@ -23,6 +29,7 @@ test('A64 typed leaf offline encodings and evaluator parity', () => {
 // Independent mnemonic recipes. No instruction fields come from the JS emitter.
 const subtract = 'subs w5,w3,w4\nb.vs Loverflow';
 const multiply = 'smull x5,w3,w4\ncmp x5,w5,sxtw\nb.ne Loverflow';
+const divide = 'cbz w4,Ldivision\ncmn w4,#1\nb.ne Ldivide\ncmp wzr,w3\nb.vs Loverflow\nLdivide:\nsdiv w5,w3,w4';
 const references = new Map([
   ['add(21,21)', [21, 0, 21, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
   ['add(2147483647,1)', [65535, 32767, 1, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
@@ -43,6 +50,12 @@ const references = new Map([
   ['repeat(-1,10,step)', {count:-1, seed:10}],
   ['repeat(10001,10,step)', {count:10001, seed:10}],
   ['repeat(10001,add(2147483647,1),step)', {count:10001, fault:true}],
+  ['div(-7,2)', [65529, 65535, 2, 0, divide]],
+  ['div(7,-2)', [7, 0, 65534, 65535, divide]],
+  ['div(-2147483648,1)', [0, 32768, 1, 0, divide]],
+  ['div(2147483647,-1)', [65535, 32767, 65535, 65535, divide]],
+  ['div(-2147483648,-1)', [0, 32768, 65535, 65535, divide]],
+  ['div(-2147483648,0)', [0, 32768, 0, 0, divide]],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
 function reference(recipe) {
@@ -92,7 +105,30 @@ function reference(recipe) {
   return header + debit + debit +
     'movz w3,#' + lo + '\nmovk w3,#' + hi + ',lsl #16\n' + debit +
     'movz w4,#' + lo2 + '\nmovk w4,#' + hi2 + ',lsl #16\n' + operation +
-    '\nmov w1,w5\n' + exits;
+    '\nmov w1,w5\n' + exits + (operation === divide ? 'Ldivision:\nmovz w2,#2\nret\n' : '');
+}
+
+// Validate the one trusted adapter before linking. The single external BL
+// is the only relocation. Pin code bytes including both save/restore pairs,
+// the alignment and sentinel probes, result packing and failure trap.
+function checkBridge(b) {
+  const {sections, symtab} = validateMachoArm64(b);
+  assert.equal(sections.length, 1);
+  const [s] = sections;
+  assert.deepEqual([s.segname,s.sectname,s.align,s.nreloc,Number(s.size)],
+    ['__TEXT','__text',2,1,80]);
+  assert.ok(symtab.symbols.some(x => x.name === '_probe' && x.type === 15 &&
+    x.sect === 1 && x.value === 0n));
+  const at = b.readUInt32LE(s.reloff);
+  const info = b.readUInt32LE(s.reloff + 4);
+  assert.equal(at, 20);
+  assert.equal(info >>> 24, 0x2d); // ARM64_RELOC_BRANCH26, external, 4 bytes, PC-relative
+  const target = symtab.symbols[info & 0xffffff];
+  assert.deepEqual([target?.name,target?.type,target?.sect], ['_runelle_leaf',1,0]);
+  assert.equal(b.subarray(s.offset, s.offset + 80).toString('hex'),
+    'fd7bbfa9fd030091f353bfa9530180927401809200000094e94300913f011deb' +
+    '610100547f2e00b1210100549f3200b1e1000054f353c1a85f00007121009f1a' +
+    '008002aafd7bc1a8c0035fd6000020d4');
 }
 
 function checkLinked(b, address, text) {
@@ -154,7 +190,8 @@ function qualify({expr, text, expected}) {
     assert.deepEqual(assemble('raw', header + words), assemble('reference', reference(references.get(expr))));
     for (const file of ['bridge.s','probe.c']) {
       clang('-c', path.join(__dirname, file), '-o', file + '.o');
-      validateMachoArm64(read(file + '.o'));
+      if (file === 'bridge.s') checkBridge(read(file + '.o'));
+      else validateMachoArm64(read(file + '.o'));
     }
     clang('raw.o','bridge.s.o','probe.c.o','-o','program');
     run('/usr/bin/codesign','--force','--sign','-','--timestamp=none','program');
@@ -173,7 +210,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 209 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 275 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));

@@ -22,7 +22,7 @@ function leaf(mod) {
       entry.terminator.value === call.id, 'unsupported functions');
   }
   let instructionsLeft = 32;
-  const words = [], edges = [], regs = new Map();
+  const words = [], edges = [], divisionEdges = [], regs = new Map();
   const put = w => words.push(w);
   const mov = (d, n) => put(0x52800000 + (n & 65535) * 32 + d);
   function branch(cond) {
@@ -105,6 +105,17 @@ function leaf(mod) {
         const skip = words.length - jump;
         assert.ok(skip > 0 && skip < 2 ** 25);
         words[jump] = 0x14000000 + skip; // b
+      } else if (i.op === 'div') {
+        const lhs = regs.get(i.lhs), rhs = regs.get(i.rhs);
+        // A64 SDIV alone reports neither fault. Check zero first. When rhs
+        // is -1, subtraction from zero sets V exactly for INT_MIN.
+        divisionEdges.push([words.length, rhs]);
+        put(0); // cbz wR,division
+        put(0x3100041f + rhs * 32);    // cmn wR,#1
+        put(0x54000061);               // b.ne divide
+        put(0x6b0003ff + lhs * 65536); // cmp wzr,wL
+        branch(6);                     // b.vs overflow
+        put(0x1ac00c00 + rhs * 65536 + lhs * 32 + d); // sdiv wD,wL,wR
       } else if (['add','sub','mul','lt','eq'].includes(i.op)) {
         const operands = regs.get(i.rhs) * 65536 + regs.get(i.lhs) * 32;
         if (i.op === 'add' || i.op === 'sub') {
@@ -144,6 +155,15 @@ function leaf(mod) {
     assert.ok(delta > 0 && delta < 2 ** 18);
     words[at] = 0x54000000 + delta * 32 + cond;
   }
+  // Leave every pre-division fixture byte-identical.
+  if (divisionEdges.length) {
+    for (const [at, rhs] of divisionEdges) {
+      const delta = words.length - at;
+      assert.ok(delta > 0 && delta < 2 ** 18);
+      words[at] = 0x34000000 + delta * 32 + rhs;
+    }
+    finish(2);
+  }
   const text = Buffer.alloc(words.length * 4);
   words.forEach((w, j) => text.writeUInt32LE(w, j * 4));
   return text;
@@ -171,6 +191,17 @@ function specimen(text) {
 }
 
 const fixtures = [
+  ['div(-7,2)', -3], ['div(7,-2)', -3], ['div(-7,-2)', 3],
+  ['div(-2147483648,1)', -2147483648], ['div(2147483647,-1)', -2147483647],
+  ['div(-2147483648,-1)', 'Overflow'], ['div(-2147483648,0)', 'Division'],
+  ['div(0,0)', 'Division'], ['div(0,-1)', 0], ['div(1,-2147483648)', 0],
+  ['div(-2147483648,-2147483648)', 1],
+  ['add(div(9,0),add(2147483647,1))', 'Division'],
+  ['add(add(2147483647,1),div(9,0))', 'Overflow'],
+  ['div(div(-17,3),sub(1,3))', 2],
+  ['if true { 1 } else { div(1,0) }', 1],
+  ['if false { div(-2147483648,-1) } else { div(1,0) }', 'Division'],
+  ['step(div(19,2),2)', 7], ['repeat(10001,div(7,0),step)', 'Division'],
   ['repeat(0,10,step)', 10], ['repeat(1,-7,step)', -7],
   ['repeat(3,10,step)', 7], ['repeat(2,-2147483648,step)', 'Overflow'],
   ['repeat(-1,10,step)', 'Limit'], ['repeat(10001,10,step)', 'Limit'],
@@ -245,8 +276,15 @@ for (const [fuel, expected] of [[30002,'Limit'], [30003,-49994990]]) {
   assert.deepEqual(modelMaximum(fuel), [0,expected]);
   comparisons++;
 }
-for (const expr of ['div(1,0)','if true { 1 } else { div(1,0) }'])
-  assert.throws(() => leaf(checked(expr)), /unsupported/);
+// The broader IR admits copy. This target still declines it, even when dead.
+const unsupported = checked('div(1,2)');
+const body = unsupported.functions[0].body;
+body.instructions.push({op:'copy', id:'extra', type:'Int', src:body.terminator.value, cost:0});
+validateModule(unsupported);
+assert.throws(() => leaf(unsupported), /unsupported copy/);
+const illTyped = checked('div(1,2)');
+illTyped.functions[0].body.instructions.at(-1).type = 'Bool';
+assert.throws(() => leaf(illTyped), e => e.code === 'TYPE_ERROR');
 assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x} return id(7)'))),
   /unsupported functions/);
 const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
@@ -277,6 +315,22 @@ assert.ok(back > 0);
 for (const [relative, mutation] of [[0,0x54ffff83], [4,0xd65f03c0], [-12,0x35000062]]) {
   const corrupt = Buffer.from(loop);
   corrupt.writeUInt32LE(mutation, back + relative);
+  assert.throws(() => decode(corrupt));
+}
+// The decoder must reject even valid opcodes with the wrong guard, operand
+// or exit status. These objects are never submitted for hardware execution.
+const quotient = leaf(checked('div(-7,2)'));
+assert.equal(quotient.readUInt32LE(60), 0x1ac40c65);
+for (const [offset, word] of [
+  [40, 0x340001c3], // cbz tests dividend
+  [48, 0x54000041], // b.ne enters overflow branch
+  [52, 0x6b0403ff], // negation tests divisor
+  [56, 0x54000066], // b.vs targets success exit
+  [60, 0x1ac40865], // unsigned udiv
+  [quotient.length - 8, 0x52800022], // Division mapped to Overflow
+]) {
+  const corrupt = Buffer.from(quotient);
+  corrupt.writeUInt32LE(word, offset);
   assert.throws(() => decode(corrupt));
 }
 const brokenCall = leaf(checked('step(10,4)'));
@@ -313,10 +367,12 @@ module.exports = [
   'step(10,4)', 'step(-2147483648,1)', 'step(add(2147483647,1),4)',
   'repeat(0,10,step)', 'repeat(3,10,step)', 'repeat(2,-2147483648,step)',
   'repeat(-1,10,step)', 'repeat(10001,10,step)', 'repeat(10001,add(2147483647,1),step)',
+  'div(-7,2)', 'div(7,-2)', 'div(-2147483648,1)', 'div(2147483647,-1)',
+  'div(-2147483648,-1)', 'div(-2147483648,0)',
 ].map(expr => {
   const mod = checked(expr);
   return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {
     const r = evaluateModule(mod, { fuel });
-    return [fuel, r.fuelRemaining, r.ok ? 0 : r.fault === 'Limit' ? 3 : 1, r.ok ? r.raw : 0].join(' ');
+    return [fuel, r.fuelRemaining, r.ok ? 0 : {Overflow:1, Division:2, Limit:3}[r.fault], r.ok ? r.raw : 0].join(' ');
   }).join('\n') + '\n' };
 });
