@@ -464,3 +464,15 @@ cmp shift/special.stage2 shift/special.stage3
 cmp shift/body.stage2 shift/body.stage3
 cp shift/special.stage3 shift/special.bin
 package shift/special b03e289d6323ffd9210755509f641b73e34da549718fa442ab643f2d1ac38a9d
+
+check 13055ee5edf5fec79f8de55df70fb4b7dc88b6b700695db7f010a36c81842a35 ../signature.runelle
+check 276ee444ada996ae3843fa99f30251a11a84a6e9b351e043a4886c498659d0bf ../signature-lower.runelle
+mkdir signature
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../signature.runelle > "signature/body.$stage"
+    timeout 5 "./$stage" < ../signature-lower.runelle > "signature/special.$stage"
+done
+cmp signature/special.stage2 signature/special.stage3
+cmp signature/body.stage2 signature/body.stage3
+cp signature/special.stage3 signature/special.bin
+package signature/special b3262dc71f59d1f4db5b9488e2a07148201efa21cd2dfbb17b5cc80d2850de9c

@@ -232,3 +232,19 @@ check 8dcd7cfd271239748743492d9daa1698f6ce1fad7f2ab36977481639303d9ada direct.ob
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text
+
+cd ../signature
+for stage in stage2 stage3; do
+    check bd70009f40585467d9f4e15147cb5e81972ee071788d00dbf2ae24c73d052c88 "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check 0c570d87692bd38dc787cb5a6e24752b004d88e250147418ecc9cf4eeacf19af "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+check 35efbde15ddff27897f5fd32a8aa9c9a0042f36704bb611a1642e56a3c499906 ../../signature-direct.S
+as --64 -o direct.o ../../signature-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check e6f4c0985bcb1ca969b8e80dad600e659b9c70b5796995ec6ed55a746e028e9c direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text

@@ -669,7 +669,7 @@ open, repeated EOF and an empty invocation after a populated frame.
 
 ### Private native snapshot probe on Linux x64
 
-Run `timeout 420 node compiler/experimental/linux-x64.test.js --bridge`
+Run `timeout 510 node compiler/experimental/linux-x64.test.js --bridge`
 from the checkout root. This also runs the original 249 scalar executions
 and two fresh compiler builds. The original probes use hand-written assembly and a JS reference.
 A separate generated parser path below also consumes the two native
@@ -1876,7 +1876,7 @@ the actual signature, remaining-arity and result-tag shifts with
 sp() and top(). Native SHIFT tests the operator on scalar operands,
 including `shr(x,mul(6,sub(y,1)))`. Native lowering of these complete
 compiler statements still requires checked compiler-cell access.
-The next small dependency is the read of the packed signature in
+The separate SIGNATURE probe below covers the packed signature in
 cell 65. The dynamic statement at line 317 also needs live stack
 reads and a larger tree or a separately verified decomposition.
 
@@ -1884,6 +1884,79 @@ Per fresh build 779 sites, 782 malformed lowerings, 274 matching
 records and 331 empty rejections cover the new reader. Full object,
 ELF, linked control, ABI and stack checks precede 56 normal returns
 and 12 overflow traps. All 7564 one-bit mutations stay data.
+
+### Native packed signature lookup
+
+The SIGNATURE probe runs exactly the three statements at
+`bootstrap/compiler.runelle` lines 309–311 with the pinned bad(), sp(),
+top(), find() and lookup() definitions. Both fresh stage-two and
+stage-three compilers produce the same 784-byte probe and the same
+Runelle lowering pass. GNU assembly independently checks both raw
+programs and the specialized instructions. The private Linux adapter
+in `signature-direct.S` supplies only the cells needed by this closure.
+The separate SHIFT fixture still rejects service calls in source.
+
+The source permits zero through four parameters (lines 405–430).
+Each formal contributes an Int tag of zero or a declared record tag
+from 1 through 32 (lines 192–233). Multiplication by 64 and addition
+append each six-bit tag in declaration order. The first formal is
+most significant. Multiplying by eight and adding the arity puts the
+count in the low three bits. Even four tags of 32 fit a positive Int32.
+The probe starts after declaration resolution. It does not construct
+records, parse declarations or invoke the function being looked up.
+
+SIG1 is private fixed test data, separate from RNSB and PCM. Its
+32 bytes are eight little-endian words.
+
+| Offset | Meaning |
+| ---: | --- |
+| 0 | ASCII SIG1 |
+| 4 | Live compiler stack depth 1–128 |
+| 8 | Top token f (262), g (263) or the miss control h (264) |
+| 12 | Number of declared tags 0–32 |
+| 16, 20 | Canonically packed f and g signatures |
+| 24 | Both table slots initialized, mask 3 |
+| 28 | Reserved zero |
+
+The adapter checks both signatures, including every active tag and
+unused high bit, before entering the probe. There are exactly two
+synthetic declarations. Cells 300–301 hold names, 1400–1401 hold
+opaque nonzero descriptor values 11 and 22, and 2500–2501 hold the
+packed words. These values never become executable addresses. No
+caller can supply an index, pointer, output location or instruction.
+The top slot is the only live stack location modeled. Depth 128 is
+legal here because this closure replaces that slot without pushing.
+
+The native code copies top() to 12 and clears 13 before the bounded
+search. Only a match writes the descriptor to 13 and its signature
+to 65. The first read of 65 masks out the arity into 83. A successful
+lookup computes the destination 99+sp() before the second read of 65,
+then logically shifts by three and replaces the name with the type
+fields. A miss takes bad() before any signature can be used. The
+hosted controls deliberately prefill 65 with stale data. A packed
+zero is a valid initialized nullary signature.
+
+The adapter checks each service return PC and cell against the pinned
+layout and enforces the phase of both signature reads. Each invocation
+owns a fresh zeroed 384-byte frame. Its immutable input and one excess
+byte precede scratch at 40 and a 320-byte trace at 64. Each trace
+pair contains the cell index (negative for stores) and value. At most
+33 pairs are needed. The deepest call chain is two guarded calls below
+main. At most three return addresses, two temporary words and a service
+return address use 48 bytes. A sentinel at 80, restored RSP and the
+restored depth budget of 512 are checked before publishing the trace.
+There is no tick in this system probe. Invalid frames and missed
+lookups exit with status 2 and empty output.
+
+The independent model checks 48 successful fixtures and their replay.
+Per build the gate also requires 70 empty rejections and 41 invalid
+lowerings. The 50 hosted controls include the actual formal packing
+expressions and both lookup misses. Missing and swapped events give
+65 additional data-only trace rejections. The earlier 30 hosted shift
+observations remain separate. The next dependency is lines 312–313,
+which push the resolved descriptor and remaining arity, followed by
+the live signature read at 97+sp() in line 317. General state access
+and compiler self-compilation remain outside this test.
 
 ### Native bootstrap depth boundary
 
@@ -1985,7 +2058,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 120 && timeout 420 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 120 && timeout 510 node compiler/experimental/linux-x64.test.js --bridge)
 
 This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,
@@ -2016,7 +2089,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-four raw and linked programs and
+oracles. The two runs must agree on all forty-six raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

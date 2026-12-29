@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  signature: {
+    cells:2000,
+    source:'13055ee5edf5fec79f8de55df70fb4b7dc88b6b700695db7f010a36c81842a35',
+    raw:'bd70009f40585467d9f4e15147cb5e81972ee071788d00dbf2ae24c73d052c88',
+    lower:'276ee444ada996ae3843fa99f30251a11a84a6e9b351e043a4886c498659d0bf',
+    pass:'b3262dc71f59d1f4db5b9488e2a07148201efa21cd2dfbb17b5cc80d2850de9c',
+    direct:'0c570d87692bd38dc787cb5a6e24752b004d88e250147418ecc9cf4eeacf19af',
+    cases:require('./signature-check'),
+  },
   shift: {
     cells:23000, spans:[[182,191],[109,133],[234,272]],
     source:'38685aea83f396d9817e42a75487e0efa9287742e9f30891a712606d4d2f88b2',
@@ -282,8 +291,12 @@ function shiftSource(read,lines) {
     .replace('add(eq(tok(),20386),eq(tok(),14252))',
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
+function signatureSource(lines) {
+  return [...lines.slice(0,2),lines[71],lines[77],...lines.slice(109,122),
+    'art main()->Int {',...lines.slice(308,311),'  return 0','}'].join('\n');
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -293,7 +306,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'shift' ? shiftSource(read,lines)
+  const body = profile === 'signature' ? signatureSource(lines)
+    : profile === 'shift' ? shiftSource(read,lines)
     : profile === 'wide' ? wideSource(read,lines)
     : profile === 'math' ? mathSource(read,lines)
     : profile === 'tree' ? treeSource(read)
@@ -305,7 +319,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const probe = profile === 'decl' || profile === 'entry'
     ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
     : body;
-  const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
+  const source = pin(Buffer.from(profile==='signature' ? probe : [...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
@@ -329,7 +343,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -341,6 +355,6 @@ function verify(dir,bind,live=false) {
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
     if (['top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};
