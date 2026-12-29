@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  tokcell: {
+    cells:24000,
+    source:'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0',
+    raw:'1f969529a6f4ee5d8bddd3d9515b0431e5e7979407525ab976607cf87ba0fdbd',
+    lower:'1320e1ee2fe759bef42a0a9e36463344738981477058122a1346e11ccda28f50',
+    pass:'f0c620f107243e06526d8a8aa70eaa4dcabfff4778bbd30fad0fcaf94b653148',
+    direct:'f851cd23119264ceee50991298ae35b75635e0e8654be8d511756817740ab113',
+    cases:require('./tokcell-check'),
+  },
   classify: {
     cells:24000,
     source:'fca1bf77a156527e97cc645b19f20a7d71d116a41cbb7fa626fc7a63bf5e11cc',
@@ -417,6 +426,12 @@ function shiftSource(read,lines) {
     .replace('add(eq(tok(),20386),eq(tok(),14252))',
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
+function tokcellSource(lines) {
+  // cell() requires the digit token before number(), excluding a sign.
+  // Reuse the exact comparison layout for nonnegative literals 0..2.
+  return classifySource(lines).replace('add(eq(get(6),0),eq(get(6),2))',
+    'add(lt(get(6),2),eq(get(6),2))');
+}
 function classifySource(lines) {
   return walkSource(lines)
     .replace(lines[158]+'\n'+lines[159],lines[158]+'\n'+lines[159]+'\n'+lines[155])
@@ -561,7 +576,7 @@ function signatureSource(lines) {
     'art main()->Int {',...lines.slice(308,311),'  return 0','}'].join('\n');
 }
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['tokcell','classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -571,7 +586,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'classify' ? classifySource(lines)
+  const body = profile === 'tokcell' ? tokcellSource(lines)
+    : profile === 'classify' ? classifySource(lines)
     : profile === 'walk' ? walkSource(lines)
     : profile === 'predicate' ? predicateSource(lines)
     : profile === 'guard' ? guardSource(lines)
@@ -598,7 +614,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const probe = profile === 'decl' || profile === 'entry'
     ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
     : body;
-  const source = pin(Buffer.from(['signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
+  const source = pin(Buffer.from(['signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
@@ -610,7 +626,7 @@ function prepare(compiler,compilerBytes,live=false) {
     .replaceAll('7100',String(pins.cells));
   // The limit arm changes only main. Reuse the identical service sites before it.
   const cells=profile==='state' || profile==='cursor';
-  const guarded=profile==='guard' || profile==='predicate' || (profile==='walk' || profile==='classify');
+  const guarded=profile==='guard' || profile==='predicate' || (profile==='walk' || profile==='classify' || profile==='tokcell');
   let sites=read((guarded ? 'guard' : cells ? 'loop' : profile==='wide' ? 'math' : profile)+'-sites.inc');
   if (profile==='header' || profile==='loop' || cells || guarded) {
     const original=read('block-sites.inc').split('\n').slice(0,672).join('\n')+'\n'+read('header-sites.inc');
@@ -636,12 +652,12 @@ function prepare(compiler,compilerBytes,live=false) {
         before.slice(409).join('\n').replace(/put\(4,(\d+)\)/g,(_,pc)=>'put(4,'+(Number(pc)+304)+')');
     }
   }
-  if (profile==='predicate' || (profile==='walk' || profile==='classify')) {
+  if (profile==='predicate' || (profile==='walk' || profile==='classify' || profile==='tokcell')) {
     // Equality has the same site layout as signed comparison. Only
     // the named main entry changes the final dispatch sequence.
     sites=sites.split('\n').slice(0,863).join('\n')+'\n'+read('predicate-sites.inc');
   }
-  if ((profile==='walk' || profile==='classify')) {
+  if ((profile==='walk' || profile==='classify' || profile==='tokcell')) {
     // Preserve predicate sites in each unchanged span around lt,
     // binary dispatch and the combined statement and loop bodies.
     const old=sites.split('\n'), added=read('walk-sites.inc').trimEnd().split('\n');
@@ -650,7 +666,7 @@ function prepare(compiler,compilerBytes,live=false) {
     sites=[...old.slice(0,345),...added.slice(0,17),...move(345,388,420),
       ...added.slice(17,27),...move(396,529,476),...added.slice(27),...move(635,874,106),''].join('\n');
   }
-  if (profile==='classify') {
+  if (profile==='classify' || profile==='tokcell') {
     // Two new emit calls and a longer dispatch expression. Preserve
     // every unchanged service kind around these seven new sites.
     const old=sites.split('\n'), added=read('classify-sites.inc').trimEnd().split('\n');
@@ -679,10 +695,10 @@ function prepare(compiler,compilerBytes,live=false) {
   const extra={};
   if (profile==='block') for (const name of ['pair','series','deep'])
     extra[name]=require('./top-check')(compile,source,name);
-  return {extra,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur'].includes(profile) ? cases(compile,profile==='cursor' || guarded ? lines : source) : cases(compile,decode(bytes,true)))};
+  return {extra,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['tokcell','classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur'].includes(profile) ? cases(compile,profile==='cursor' || guarded ? lines : source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['tokcell','classify','walk','predicate','guard','cursor','state','loop','header','block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   verifyRows(dir,bind,profile,live);
   if (profile==='block') for (const name of ['pair','series','deep'])
@@ -695,11 +711,11 @@ function verifyRows(dir,bind,profile,live) {
     });
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
-    if (['pair','series','deep','header','loop','state','cursor','guard','predicate','walk','classify'].includes(profile) && !status) bind.validate(r.stdout,input[0],i);
+    if (['pair','series','deep','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(profile) && !status) bind.validate(r.stdout,input[0],i);
     else if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['classify','walk','predicate','guard','cursor','state','loop','header','deep','series','pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['tokcell','classify','walk','predicate','guard','cursor','state','loop','header','deep','series','pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['classify','walk','predicate','guard','cursor','state','loop','header','deep','series','pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['tokcell','classify','walk','predicate','guard','cursor','state','loop','header','deep','series','pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

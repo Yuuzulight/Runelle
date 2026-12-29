@@ -2923,10 +2923,10 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 79 raw and linked
-programs. It also checks the ordered digest of the 77 earlier linked
-hashes from `9a5b2c2`. The focused run exercises the five-declaration
-whitespace driver and the six-declaration classifier. Use `--bridge`
+It rebuilds the pinned stages twice and compares all 81 raw and linked
+programs. It also checks the ordered digest of the 79 earlier linked
+hashes from `87aa19b`. The focused run exercises the five-declaration
+whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
 
@@ -2970,6 +2970,45 @@ next dependency is the compiler-owned token cell 1, including tok()
 and the initial put before suffix(). Accumulating names still needs
 checked multiply and subtract, the pinned name bound and the special
 suffix path. Full scan dispatch and compiler self-compilation remain open.
+
+### Native token cell and tok()
+
+The private TKT6 profile takes the existing six-slot compiler and
+substitutes the exact nullary tok declaration for the classifier slot.
+The identifier is 21227 including the 256 name offset. Only an unsigned
+decimal token can enter cell(), which checks for values below two or
+equal to two after checked conversion. This admits indices 0, 1 and 2.
+The earlier profiles retain their original restrictions. No dynamic
+index, pointer or external output service is added. Compiler services
+retain their existing positions and reuse the pinned native lowering
+pass. The new compiler body and linked adapter are independently pinned.
+
+Each fixed driver performs bump and the whitespace loop, then one of
+the scanner's three token stores and a call to tok(). The fixture
+selects the store before compilation. The native code does not yet
+choose between them. The zero case covers all lowercase letters and
+digits. The byte case covers the 32 printable punctuation characters
+and stops before the next bump. The EOF case stores signed -1. The
+runtime owns a separately zeroed four-byte word at offset 64 in an
+80-byte frame. Both the store and load require index 1, the expected
+phase, service return address, stack depth and call budget. Only the
+byte store evaluates ch with a pending index. Success requires the
+returned value to equal the stored token. Read error or exhaustion
+must precede the store and produce no output.
+
+Each fresh build checks 12 images at budgets 0, 1, 255 and 256 with
+the hosted compiler and GNU assembly. All 24 compiler records around
+30 empty rejections must match. The three representative records
+yield 4424 single-byte mutations rejected before linking. The native
+compiler pass rejects 893 malformed lowerings. The drivers run 196
+times per build, including 134 successes, 14 terminal errors and
+48 tick traps. The 256-byte snapshot, 411-byte source cap and
+1024-byte generated image cap are unchanged.
+
+The next step is to select the initial store inside the compiled
+scanner and qualify repeated token updates in suffix(). Checked
+multiply and subtract, name limits and the special suffix path
+remain outside this closure. No public mutable binding is introduced.
 
 ### Native bootstrap depth boundary
 
@@ -3109,7 +3148,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventy-nine raw and linked programs and
+oracles. The two runs must agree on all eighty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

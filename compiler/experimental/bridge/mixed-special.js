@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'tokcell') return {
+    end:22323,entry:'409c98',extent:'008f23',sites:[890,462,101],
+    syscalls:[0x8cc2,0x8efc,0x8f1f],
+    hash:'59cd084fa5f8dd08d12a2a30ada21aaf5d27637311de32faf1ff4fe0005e9e16',
+  };
   if (profile === 'classify') return {
     end:22323,entry:'409c98',extent:'008f30',sites:[890,462,101],
     syscalls:[0x8cc2,0x8f09,0x8f2c],

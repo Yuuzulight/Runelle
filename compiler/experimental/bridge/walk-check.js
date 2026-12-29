@@ -60,8 +60,10 @@ function reference(dir,n,kind,pair) {
   const get=k=>['mov eax,'+k,'mov ecx,eax',...service(16)];
   const put=(k,body)=>['mov eax,'+k,'push rax',...body,'mov edx,eax','pop rax','mov ecx,eax',...service(24)];
   const insert=[];
-  const extra=kind ? pair ? 17 : 85 : 0;
-  if (kind) {
+  const token=kind==='tok';
+  const extra=token ? 20 : kind ? pair ? 17 : 85 : 0;
+  if (token) insert.push('classify:',...get(1),'ret');
+  else if (kind) {
     const [low,high]=kind==='alpha' ? [96,123] : [47,58];
     const lt=(left,right)=>[...left,'push rax',...right,'mov edx,eax','pop rax','cmp eax,edx','setl al','movzx eax,al'];
     const literal=x=>['mov eax,'+x];
@@ -77,16 +79,18 @@ function reference(dir,n,kind,pair) {
     'space:',...add(add(test(32),test(9)),add(test(13),test(10))),'ret',
     ...insert,'main:',...invoke('bump'),'head:',...invoke('space'),'test eax,eax','{disp32} je done',
     'dec r13d','jns body','mov ecx,6','call [r15+32]','body:',...invoke('bump'),
-    '{disp32} jmp head','done:',...invoke(kind ? 'classify' : 'look'),'ret');
+    '{disp32} jmp head','done:',
+    ...(token ? put(1,pair==='tokch' ? invoke('look') : ['mov eax,'+(pair==='tokzero'?0:-1)]) : []),
+    ...invoke(kind ? 'classify' : 'look'),'ret');
   fs.writeFileSync(join(dir,'ref.S'),asm.join('\n')+'\n');
   run('as','--64','-o','ref.o','ref.S');
   assert.match(run('readelf','-r','ref.o'),/no relocations/);
   run('objcopy','-O','binary','-j','.text','ref.o','ref.bin');
   const full=fs.readFileSync(join(dir,'ref.bin'));
-  assert.equal(full.length,557+extra);
+  assert.equal(full.length,557+extra+(token ? pair==='tokch' ? 45 : 28 : 0));
   const report=Buffer.alloc(864);
   // Names, offsets, nullary signatures, finished and patched counts.
-  const fields=kind ? [2340,360,87728,20448613,kind==='alpha'?1458689:4496948,427566,17,37,57,233,441,441+extra,0,0,0,0,0,0,6,4]
+  const fields=kind ? [2340,360,87728,20448613,token?21227:kind==='alpha'?1458689:4496948,427566,17,37,57,233,441,441+extra,0,0,0,0,0,0,6,4]
     : [2340,360,87728,20448613,427566,17,37,57,233,441,0,0,0,0,0,5,4];
   fields.forEach((value,i)=>report.writeUInt32LE(value,4*i));
   report.writeUInt32LE(full.length,88);

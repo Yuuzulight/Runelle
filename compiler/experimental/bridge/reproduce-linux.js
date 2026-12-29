@@ -9,7 +9,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const focused = process.argv[2] === '--bridge-classify';
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','classify/special','classify/direct','traversal'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','classify/special','classify/direct','tokcell/special','tokcell/direct','traversal'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -109,6 +109,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const predicate = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'predicate');
   const walk = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'walk');
   const classify = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'classify');
+  const tokcell = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'tokcell');
   const wide = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'wide');
   assert.deepEqual(wide.pass,math.pass);
   const traversal = require('./argument-check').prepare(inputs['compiler.runelle'],compilerBytes);
@@ -178,6 +179,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'predicate.runelle'),predicate.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'walk.runelle'),walk.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'classify.runelle'),classify.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'tokcell.runelle'),tokcell.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'wide.runelle'),wide.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'bind-lower.runelle'),bind.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'value-lower.runelle'),value.lower,{flag:'wx'});
@@ -207,6 +209,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'predicate-lower.runelle'),predicate.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'walk-lower.runelle'),walk.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'classify-lower.runelle'),classify.lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'tokcell-lower.runelle'),tokcell.lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -250,6 +253,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const predicateDir = join(outDir,'predicate');
       const walkDir = join(outDir,'walk');
       const classifyDir = join(outDir,'classify');
+      const tokcellDir = join(outDir,'tokcell');
       const wideDir = join(outDir,'wide');
       stackCheck.linked(bindDir,bind.pass,'bind');
       stackCheck.linked(valueDir,value.pass,'value');
@@ -279,6 +283,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       stackCheck.linked(predicateDir,predicate.pass,'predicate');
       stackCheck.linked(walkDir,walk.pass,'walk');
       stackCheck.linked(classifyDir,classify.pass,'classify');
+      stackCheck.linked(tokcellDir,tokcell.pass,'tokcell');
       for (const stage of ['stage2','stage3']) {
         assert.deepEqual(read('special.'+stage),special.pass);
         assert.deepEqual(read('bind/special.'+stage),bind.pass);
@@ -309,6 +314,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('predicate/special.'+stage),predicate.pass);
         assert.deepEqual(read('walk/special.'+stage),walk.pass);
         assert.deepEqual(read('classify/special.'+stage),classify.pass);
+        assert.deepEqual(read('tokcell/special.'+stage),tokcell.pass);
         assert.deepEqual(read('wide/special.'+stage),wide.pass);
         assert.deepEqual(read('bind/body.'+stage),bind.bytes);
         assert.deepEqual(read('value/body.'+stage),value.bytes);
@@ -338,6 +344,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('predicate/body.'+stage),predicate.bytes);
         assert.deepEqual(read('walk/body.'+stage),walk.bytes);
         assert.deepEqual(read('classify/body.'+stage),classify.bytes);
+        assert.deepEqual(read('tokcell/body.'+stage),tokcell.bytes);
         assert.deepEqual(read('wide/body.'+stage),wide.bytes);
         assert.deepEqual(read('mixed.'+stage),mixed.bytes);
       }
@@ -353,6 +360,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       if (focused) {
         require('./bind-check').verify(walkDir,walk,'walk');
         require('./bind-check').verify(classifyDir,classify,'classify');
+        require('./bind-check').verify(tokcellDir,tokcell,'tokcell');
         return {binaries};
       }
       require('./mixed-special').verify(outDir,special,mixed);
@@ -371,6 +379,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       require('./bind-check').verify(predicateDir,predicate,'predicate');
       require('./bind-check').verify(walkDir,walk,'walk');
       require('./bind-check').verify(classifyDir,classify,'classify');
+      require('./bind-check').verify(tokcellDir,tokcell,'tokcell');
       require('./bind-check').verify(bindDir,bind);
       require('./bind-check').verify(valueDir,value,true);
       require('./bind-check').verify(paramDir,param,'param');
@@ -492,11 +501,11 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const first = once(), second = once();
   assert.deepEqual(first,second);
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
-  // Preserve the ordered linked hashes from the 9a5b2c2 full replay.
-  const prior = programs.filter(k => !k.startsWith('classify/'));
-  assert.equal(prior.length,77);
+  // Preserve the ordered linked hashes from the 87aa19b focused replay.
+  const prior = programs.filter(k => !k.startsWith('tokcell/'));
+  assert.equal(prior.length,79);
   assert.equal(digest(prior.map(k => digest(second.binaries[k])).join('')),
-    '7c7d3eef661ecfe92d694d45607ef8e9a228090f23291d77688b7babd74d15bd');
+    '73879c82bd81a6af013cd590bde420183f014311c73da10e7b2820d8c6c7106b');
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
   if (focused) {

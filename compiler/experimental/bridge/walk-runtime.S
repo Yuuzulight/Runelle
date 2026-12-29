@@ -7,6 +7,14 @@
 .global _start
 .Limage:
 .incbin "verified.bin"
+.ifdef TOKCELL
+.set .Lextra,20
+.ifdef TOKCH
+.set .Lstore,45
+.else
+.set .Lstore,28
+.endif
+.else
 .ifdef CLASSIFY
 .ifdef MASK
 .set .Lextra,17
@@ -16,9 +24,16 @@
 .else
 .set .Lextra,0
 .endif
-.org 557+.Lextra
+.set .Lstore,0
+.endif
+.org 557+.Lextra+.Lstore
 _start:
+.ifdef TOKCELL
+    sub rsp,80
+    mov DWORD PTR [rsp+64],0 # separate invocation-owned token word
+.else
     sub rsp,64
+.endif
     mov r15,rsp
     mov r12,rsp
     mov rdi,rsp
@@ -55,6 +70,14 @@ _start:
     jne .Lbad
     cmp r15,r12
     jne .Lbad
+.ifdef TOKCELL
+    cmp DWORD PTR [r15+56],11
+    jne .Lbad
+    cmp eax,[r15+64]
+    jne .Lbad
+    mov [r15+60],eax
+    mov [r15+56],eax
+.else
 .ifdef CLASSIFY
 .ifdef MASK
     cmp DWORD PTR [r15+56],9
@@ -67,10 +90,12 @@ _start:
     cmp eax,[r15+40]
     jne .Lbad
 .endif
+.endif
     cmp r14d,512
     jne .Lbad
     cmp r13d,[r15+52]
     jne .Lbad
+.ifndef TOKCELL
 .ifdef CLASSIFY
     # Report the result after skipping and a separate raw classification.
     # A single input byte also exercises the four whitespace values
@@ -103,6 +128,7 @@ _start:
 .else
     cmp DWORD PTR [r15+56],10
     jne .Lbad
+.endif
 .endif
     cmp DWORD PTR [rsp-104],0x524e5342
     jne .Lbad
@@ -207,6 +233,28 @@ _start:
     service
     cmp r13d,[r15+52]
     jne .Lbad
+.ifdef TOKCELL
+    cmp ecx,1
+    jne .LotherPut
+    at 550+.Lstore,32,512
+    cmp DWORD PTR [r15+64],0
+    jne .Lbad
+.ifdef TOKCH
+    cmp DWORD PTR [r15+56],12
+    jne .Lbad
+    cmp edx,[r15+40]
+    jne .Lbad
+.else
+    decision 0
+    cmp edx,[r8+561]
+    jne .Lbad
+.endif
+    mov [r15+64],edx
+    mov DWORD PTR [r15+56],10
+    xor eax,eax
+    ret
+.LotherPut:
+.endif
     test ecx,ecx
     jne .Lcount
     at 88,40,511
@@ -258,6 +306,20 @@ _start:
     service
     cmp r13d,[r15+52]
     jne .Lbad
+.ifdef TOKCELL
+    cmp ecx,1
+    jne .LotherGet
+    at 456,40,511
+    lea rax,[r8+573+.Lstore]
+    cmp [rsp+24],rax
+    jne .Lbad
+    cmp DWORD PTR [r15+56],10
+    jne .Lbad
+    inc DWORD PTR [r15+56]
+    mov eax,[r15+64]
+    ret
+.LotherGet:
+.endif
     test ecx,ecx
     je .Lch
     cmp ecx,2
@@ -297,6 +359,22 @@ _start:
     observe 6,292,8
     observe 7,348,8
     observe 8,388,16
+.ifdef TOKCELL
+.ifdef TOKCH
+    at 52,48,511
+    lea rax,[r8+579]
+    cmp [rsp+24],rax
+    jne .Lbad
+    cmp QWORD PTR [rsp+32],1
+    jne .Lbad
+    decision 0
+    mov DWORD PTR [r15+56],12
+    mov eax,[r15+40]
+    ret
+.else
+    jmp .Lbad
+.endif
+.else
 .ifdef CLASSIFY
 .ifndef MASK
     # Each comparison has one saved operand. Check both calls and
@@ -354,6 +432,7 @@ _start:
     mov eax,[r15+40]
     ret
 .endif
+.endif
 .Ltrap:
     # Only tick can trap on these images. The depth is at most two
     # and the maximum bump count is 257.
@@ -382,6 +461,10 @@ _start:
     jne .Lbad
     mov edi,3
 .Lcheck:
+.ifdef TOKCELL
+    cmp DWORD PTR [r12+64],0
+    jne .Lbad
+.endif
     cmp r15,r12
     jne .Lbad
     cmp DWORD PTR [r12-104],0x524e5342

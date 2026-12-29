@@ -1758,7 +1758,11 @@ _start:
 .ifdef PREDICATE
 .ifdef WALK
 .ifdef CLASSIFY
+.ifdef TOKCELL
+    cmp DWORD PTR [r15],0x36544b54 # TKT6
+.else
     cmp DWORD PTR [r15],0x3654534c
+.endif
 .else
     cmp DWORD PTR [r15],0x3554534c
 .endif
@@ -1891,11 +1895,16 @@ _start:
 .ifdef CLASSIFY
     cmp DWORD PTR [r15+.Lsignatures+20],0
     jne .Lreject
+.ifdef TOKCELL
+    cmp DWORD PTR [r15+table+16],21227 # tok
+    jne .Lreject
+.else
     cmp DWORD PTR [r15+table+16],1458689
     je .Lclassifier
     cmp DWORD PTR [r15+table+16],4496948
     jne .Lreject
 .Lclassifier:
+.endif
     cmp DWORD PTR [r15+table+20],427566
 .else
     cmp DWORD PTR [r15+table+16],427566

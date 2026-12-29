@@ -660,3 +660,15 @@ cmp classify/special.stage2 classify/special.stage3
 cmp classify/body.stage2 classify/body.stage3
 cp classify/special.stage3 classify/special.bin
 package classify/special f0c620f107243e06526d8a8aa70eaa4dcabfff4778bbd30fad0fcaf94b653148
+
+check f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0 ../tokcell.runelle
+check 1320e1ee2fe759bef42a0a9e36463344738981477058122a1346e11ccda28f50 ../tokcell-lower.runelle
+mkdir tokcell
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../tokcell.runelle > "tokcell/body.$stage"
+    timeout 5 "./$stage" < ../tokcell-lower.runelle > "tokcell/special.$stage"
+done
+cmp tokcell/special.stage2 tokcell/special.stage3
+cmp tokcell/body.stage2 tokcell/body.stage3
+cp tokcell/special.stage3 tokcell/special.bin
+package tokcell/special f0c620f107243e06526d8a8aa70eaa4dcabfff4778bbd30fad0fcaf94b653148
