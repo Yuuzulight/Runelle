@@ -116,8 +116,13 @@ function compileBody(source,wire,target) {
   return encode(source,require('./form-body').expand(wire),target,monoLayout);
 }
 
+function compileSourceBody(source,wire,target) {
+  if (target!=='linux-x64') throw Error('Unsupported target');
+  return encode(source,require('./form-source').bind(source,wire),target,monoLayout);
+}
+
 module.exports={
-  compileBody,
+  compileSourceBody,compileBody,
   compile:(source,wire,target)=>encode(source,wire,target,layout),
   compileMono:(source,wire,target)=>encode(source,wire,target,monoLayout),
   compileGrant:(source,wire,target)=>encode(source,wire,target,grantLayout),
