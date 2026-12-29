@@ -15,13 +15,33 @@ function tool(cwd,cmd,args,input) {
   return execFileSync(cmd,args,{cwd,env,input,timeout:3000,maxBuffer:1048576}).toString();
 }
 
+// Separate immutable layouts. Keep the two original images pinned.
+function layout(profile) {
+  if (profile === 'value') return {
+    end:8635,entry:'403526',extent:'002703',sites:[339,167,50],
+    syscalls:[0x2557,0x26e3,0x26ff],
+    hash:'309e43d2007b9f5ee126020a566a9fddd3e1a6351f042f172163ba4e729dfdb1',
+  };
+  if (profile === true) return {
+    end:7685,entry:'4030f5',extent:'0022a4',sites:[305,142,47],
+    syscalls:[0x2126,0x2284,0x22a0],
+    hash:'046b90eddadaa28c546adc1b742a5cb71234277e2c6a4667ad4dacafeaa011ec',
+  };
+  assert.equal(profile,false);
+  return {
+    end:6975,entry:'402da8',extent:'001f46',sites:[278,142,42],
+    syscalls:[0x1dd9,0x1f26,0x1f42],
+    hash:'f8b09ed5d902a7ffa14eecccf5e951322dbafbee99ff4d65bb57e87cf98db063',
+  };
+}
+
 // Assemble from the original source tree. GNU as derives all displacements
 // from labels, independently of the pass's fixed service-site schedule.
 function oracle(source,bind=false) {
-  const end = bind ? 7685 : 6975;
+  const {end} = layout(bind);
   const cwd = fs.mkdtempSync('/tmp/runelle-direct-');
   try {
-    const original = stack.assembly(source,bind ? 'bind' : true);
+    const original = stack.assembly(source,bind === 'value' ? bind : bind ? 'bind' : true);
     const input = original.slice(0,original.indexOf('.macro trap'))+String.raw`
 .macro trap status
     push \status
@@ -60,25 +80,26 @@ function prepare(mixed,compilerBytes) {
 }
 
 function verify(dir,special,mixed,bind=false) {
-  const end = bind ? 7685 : 6975;
+  const {end,entry,extent,hash,sites,syscalls:allowed} = layout(bind);
   const read = name=>fs.readFileSync(join(dir,name));
   for (const stage of ['stage2','stage3']) {
     assert.deepEqual(read('special.'+stage),special.pass);
     assert.deepEqual(read('direct.'+stage),special.direct);
   }
-  const text = pin(read('direct.text'),bind ? '046b90eddadaa28c546adc1b742a5cb71234277e2c6a4667ad4dacafeaa011ec' : 'f8b09ed5d902a7ffa14eecccf5e951322dbafbee99ff4d65bb57e87cf98db063');
+  const text = pin(read('direct.text'),hash);
   assert.deepEqual(text.subarray(0,end),special.direct);
   assert.deepEqual(read('direct.object'),text);
   for (const name of ['direct.o','direct'])
     assert.match(tool(dir,'readelf',['-r',name]),/no relocations/);
   const elf = read('direct');
   const segments = tool(dir,'readelf',['-lW','direct']);
-  assert.match(segments,bind ? /Entry point 0x4030f5/ : /Entry point 0x402da8/);
+  assert.equal(segments.match(/Entry point 0x([0-9a-f]+)/)[1],entry);
   assert.match(segments,/GNU_STACK.* RW /);
   const loads = segments.split('\n').filter(line=>/^  LOAD /.test(line));
   assert.equal(loads.length,2);
   assert.match(loads[0],/ R +0x1000$/);
-  assert.match(loads[1],bind ? /0x001000 +0x0+401000 +0x0+401000 +0x0022a4 +0x0022a4 R E +0x1000$/ : /0x001000 +0x0+401000 +0x0+401000 +0x001f46 +0x001f46 R E +0x1000$/);
+  assert.deepEqual(loads[1].trim().split(/\s+/),['LOAD','0x001000','0x0000000000401000',
+    '0x0000000000401000','0x'+extent,'0x'+extent,'R','E','0x1000']);
   assert.deepEqual(elf.subarray(4096,4096+text.length),text);
   const listing = tool(dir,'objdump',['-d','-Mintel','--no-show-raw-insn','direct']);
   const ops = new Map();
@@ -116,8 +137,8 @@ function verify(dir,special,mixed,bind=false) {
       calls.push(m[1]==='jmp' ? pc-4 : pc);
     }
   }
-  assert.deepEqual(syscalls,bind ? [0x2126,0x2284,0x22a0] : [0x1dd9,0x1f26,0x1f42]);
-  assert.deepEqual([calls.length,depth,arithmetic],bind ? [305,142,47] : [278,142,42]);
+  assert.deepEqual(syscalls,allowed);
+  assert.deepEqual([calls.length,depth,arithmetic],sites);
 
   // Reject a damaged template at every independently recovered site.
   const controls = [mixed.bytes.subarray(1),mixed.bytes.subarray(0,-1),Buffer.concat([mixed.bytes,Buffer.of(0)])];

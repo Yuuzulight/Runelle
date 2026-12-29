@@ -113,40 +113,45 @@ function fixtures(compile,interpret) {
   return {rows,successes:n*2,failures};
 }
 
-function prepare(compiler,compilerBytes) {
+function prepare(compiler,compilerBytes,live=false) {
+  const profile = live ? 'value' : 'bind';
   const lines = compiler.toString().split('\n');
   const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
-    ...lines.slice(244,255),...lines.slice(263,271),read('bind-probe.inc')].join('\n')),
-    'ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca');
+    ...lines.slice(244,255),...(live ? [] : lines.slice(263,271)),read(profile+'-probe.inc')].join('\n')),
+    live ? '4e210f25a2b2798c42df3e2ffe80234d851a9650b373a08f434d56efee7900c6' : 'ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca');
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
   assert.equal(raw.status,0);
-  const bytes = pin(raw.bytes,'910121f280e390826061b0521eece5057dd5e880d834ca78fd38fc92a01c7ec9');
-  stack.checkAssembly(source,bytes,'bind');
+  const bytes = pin(raw.bytes,live ? 'ed39f4e72e57aa4d0a579e0e4e1e62d440549a967f39fc072462daa71e232aaf' : '910121f280e390826061b0521eece5057dd5e880d834ca78fd38fc92a01c7ec9');
+  stack.checkAssembly(source,bytes,profile);
   const template = read('mixed-lower.runelle').split('\n');
-  const size = s=>s.replaceAll('6975','7685').replaceAll('7007','7717').replaceAll('7100','7800');
-  const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read('bind-sites.inc')+
-    size(template.slice(-7).join('\n'))),'0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa');
+  const size = s=>s.replaceAll('6975',String(bytes.length)).replaceAll('7007',String(bytes.length+32))
+    .replaceAll('7100',live ? '8800' : '7800');
+  const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read(profile+'-sites.inc')+
+    size(template.slice(-7).join('\n'))),live ? '08e744a55a61c6aafbbb11b1cfc59bfa0e5a9186e9cf91c049288a9c5d58802d' : '0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa');
   const pass = compile(lower);
   assert.equal(pass.status,0);
-  pin(pass.bytes,'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6');
+  pin(pass.bytes,live ? '46e7d1a3d38cb8c134a70f38faf50e0f5ea0b4a0b8ad2660b180883c01b66b47' : '4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6');
   stack.checkAssembly(lower,pass.bytes,null,true);
   const direct = decode(pass.bytes,true)(bytes);
   assert.equal(direct.status,0);
-  pin(direct.bytes,'cee4ef2b45d515b9243ae637e6aff4c608c43dbdcfeafd90646ff37c40d35b6b');
-  assert.deepEqual(direct.bytes,special.oracle(source,true));
-  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...fixtures(compile,decode(bytes,true))};
+  pin(direct.bytes,live ? 'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f' : 'cee4ef2b45d515b9243ae637e6aff4c608c43dbdcfeafd90646ff37c40d35b6b');
+  assert.deepEqual(direct.bytes,special.oracle(source,live ? 'value' : true));
+  const cases = live ? require('./value-check') : fixtures;
+  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
-function verify(dir,bind) {
-  special.verify(dir,bind,bind,true);
+function verify(dir,bind,live=false) {
+  const profile = live ? 'value' : 'bind';
+  special.verify(dir,bind,bind,live ? 'value' : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
       cwd:dir,input,timeout:2000,maxBuffer:2048,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
     });
     if (r.error) throw r.error;
-    assert.deepEqual([r.status,r.stderr.length],[status,0],'bind row '+i);
-    assert.deepEqual(r.stdout,bytes,'bind trace '+i);
+    assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
+    if (live && !status) bind.validate(r.stdout,input[0]);
+    assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
   }
-  console.log(bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

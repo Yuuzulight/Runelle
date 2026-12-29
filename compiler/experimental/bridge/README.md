@@ -1239,9 +1239,56 @@ When number() scans a closing brace it reads one byte ahead. At capacity
 11 for a single binding a terminal fault here precedes release. With a
 trailing space the last frame pop fails first, before scanning past it.
 
-Next comes value() for a live local reference and its checked negative
-frame offset. Parameters, nested scope release, general expr()/stmt(),
-recursive bodies, tick() and scalar self-compilation remain unqualified.
+### Live local reads through value()
+
+The VALUE profile adds a separate specialization pass and direct
+Linux probe. The mixed and literal-only images retain their binary pins.
+Each test block contains 1–16 bindings with signed literal or earlier
+local initializers, followed by one standalone local read. The final
+read exercises slot 16 without introducing a seventeenth binding.
+
+* The probe uses compiler.runelle lines 245–271 for local(), value()
+  and leave(). With zero parameters, param() checks slot() and rejects.
+  The restricted expr() keeps the push and scan from line 278 and the
+  value() and pop from lines 336–338. Calls and field access fail closed.
+* The declaration name stays on the temporary stack while its initializer
+  is processed. It becomes visible only after the initializer, name store
+  and stack pop. A read pushes a second temporary during an initializer.
+  Scan precedes lookup. A terminal read error while fetching lookahead
+  after the closing brace therefore wins over an unknown final name.
+  With a space after the brace the lookup fails first.
+* local() searches active names newest first. Cell 42 holds zero for a
+  miss or the one-based matched slot. The private runtime checks each
+  match against the live count and current stack top. The emitted data
+  is MOV EAX,[RBP-8*slot] with a signed disp8 from −8 to −128. No frame
+  address from this fragment is dereferenced by the test.
+* The owned 27200-byte allocation has 4216 cells, bookkeeping at 16864
+  and a 1976-byte record at 16888. The record holds up to 120 output
+  bytes, 64 temporary stack events, 32 publish/release events and 16
+  matched slots. The input starts at 18944. No record is published on
+  failure. The original 512-depth guard remains in force.
+
+The 22 positive blocks cover every slot, the longest reference chain,
+signed extrema, similar names and a maximum ordinary RNSB payload.
+Their bytes also match the complete hosted pinned compiler inside a
+while statement. Separate complete-program negatives check shadowing,
+use after release, self-reference and forward reference. The native
+slice stops at the block boundary. Its trailing-input rejection alone
+does not establish outer-scope lookup behavior.
+
+Each fresh build checks 88 native traces at two stack bases before and
+after 169 empty-output failures, including all short capacities and a
+nested temporary exceeding depth 128. Eight corrupt diagnostic traces
+including underflow are rejected only by the independent checker.
+The 8635-byte probe and 26797-byte pass have independent assembly
+references. The verified image has 339 direct service and trap sites,
+including 167 depth and 50 arithmetic guards. Each build rejects 342
+malformed pass inputs. Only verified probes run. Emitted bytes stay data.
+
+The next dependency is the distinct parameter path in slot() and
+param(), including formal metadata and positive offsets. Parameters,
+nested scope release, general expr()/stmt(), recursive bodies, tick()
+and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1314,7 +1361,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all nineteen raw and linked programs and
+oracles. The two runs must agree on all twenty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

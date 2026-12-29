@@ -311,3 +311,15 @@ cmp bind/special.stage2 bind/special.stage3
 cmp bind/body.stage2 bind/body.stage3
 cp bind/special.stage3 bind/special.bin
 package bind/special 4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6
+
+check 4e210f25a2b2798c42df3e2ffe80234d851a9650b373a08f434d56efee7900c6 ../value.runelle
+check 08e744a55a61c6aafbbb11b1cfc59bfa0e5a9186e9cf91c049288a9c5d58802d ../value-lower.runelle
+mkdir value
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../value.runelle > "value/body.$stage"
+    timeout 5 "./$stage" < ../value-lower.runelle > "value/special.$stage"
+done
+cmp value/special.stage2 value/special.stage3
+cmp value/body.stage2 value/body.stage3
+cp value/special.stage3 value/special.bin
+package value/special 46e7d1a3d38cb8c134a70f38faf50e0f5ea0b4a0b8ad2660b180883c01b66b47

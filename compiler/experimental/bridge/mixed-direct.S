@@ -5,6 +5,14 @@
 .global _start
 .Lprobe:
 .incbin "direct.bin"
+.ifdef VALUE
+.set BIND,1
+.set endcode,8635
+.set capacity,120
+.set meta,16864
+.set frame,18944
+.set alloc,27200
+.else
 .ifdef BIND
 .set endcode,7685
 .set capacity,117
@@ -18,6 +26,7 @@
 .set frame,16704
 .set alloc,25088
 .endif
+.endif
 .org endcode,0x90
     jmp .Lread
 .org endcode+8,0x90
@@ -30,7 +39,7 @@
     mov edi,ecx
     jmp .Lexit
 
-# r15 owns 4114 (BIND 4213) int32 cells followed by bounded bookkeeping. rbx
+# r15 owns 4114 (BIND 4213, VALUE 4216) int32 cells followed by bounded bookkeeping. rbx
 # holds the immutable envelope, r12d the base and r13d the capacity.
 # r14d remains the bootstrap depth counter. ecx and edx are arguments.
 .set cursor,meta
@@ -41,7 +50,15 @@
 .set writes,meta+20
 .set record,meta+24
 .set trace,record+capacity
+.ifdef VALUE
+.set lifetime,trace+1536
+.set slots,lifetime+256
+.set refs,slots+64
+.set changes,refs+4
+.else
 .set lifetime,trace+768
+.set changes,lifetime+256
+.endif
 .Lread:
     inc DWORD PTR [r15+attempts]
     cmp DWORD PTR [r15+attempts],8195
@@ -162,6 +179,10 @@
     jne .Lbad
     jmp .Lstore
 .Lnotname:
+.ifdef VALUE
+    cmp ecx,42
+    je .Lresolve
+.endif
     cmp ecx,40
     je .Llife
 .endif
@@ -184,11 +205,19 @@
     ja .Lbad
     mov esi,[r15+steps]
 .ifdef BIND
+.ifdef VALUE
+    cmp esi,64
+    jae .Lbad
+    mov eax,[r15+28]
+    cmp DWORD PTR [r15+pending],1
+    je .Lpush
+.else
     cmp esi,32
     jae .Lbad
     mov eax,[r15+28]
     test esi,1
     jz .Lpush
+.endif
 .else
     cmp esi,8
     jae .Lbad
@@ -214,8 +243,15 @@
     # push uses old sp, pop uses next. Both are in [base,127].
     mov edi,[r15+rax*4+400]
 .ifdef BIND
+.ifdef VALUE
+    # One declaration name and at most one initializer name above it.
+    sub eax,r12d
+    cmp eax,1
+    ja .Lbad
+.else
     cmp eax,r12d
     jne .Lbad
+.endif
     cmp edi,257
     jl .Lbad
 .else
@@ -266,6 +302,27 @@
     jmp .Lstore
 
 .ifdef BIND
+.ifdef VALUE
+# local() resets cell 42, then records the matched one-based slot.
+# Fence the candidate against both the active count and the live top.
+.Lresolve:
+    test edx,edx
+    jz .Lstore
+    cmp edx,[r15+160]
+    ja .Lbad
+    mov eax,[r15+28]
+    cmp eax,r12d
+    jbe .Lbad
+    mov edi,[r15+rax*4+396]
+    cmp edi,[r15+rdx*4+14796]
+    jne .Lbad
+    mov eax,[r15+refs]
+    cmp eax,16
+    jae .Lbad
+    mov [r15+rax*4+slots],edx
+    inc DWORD PTR [r15+refs]
+    jmp .Lstore
+.endif
 # Exactly one publish per matching push/pop, then only reverse releases.
 .Llife:
     cmp edx,16
@@ -274,6 +331,12 @@
     jne .Lbad
     mov eax,[r15+160]
     mov esi,[r15+steps]
+.ifdef VALUE
+    mov edi,[r15+refs]
+    add edi,edi
+    sub esi,edi
+    jb .Lbad
+.endif
     test esi,1
     jnz .Lbad
     lea edi,[rax+1]
@@ -288,13 +351,13 @@
     cmp eax,edx
     jne .Lbad
 .Llog:
-    mov eax,[r15+lifetime+256]
+    mov eax,[r15+changes]
     cmp eax,32
     jae .Lbad
     mov [r15+rax*8+lifetime],edx
     mov edi,[r15+12]
     mov [r15+rax*8+lifetime+4],edi
-    inc DWORD PTR [r15+lifetime+256]
+    inc DWORD PTR [r15+changes]
     jmp .Lstore
 .endif
 
@@ -377,11 +440,29 @@ _start:
     mov eax,[r15+steps]
     test eax,eax
     jz .Lbad
-    cmp eax,[r15+lifetime+256]
+.ifdef VALUE
+    mov esi,[r15+refs]
+    test esi,esi
+    je .Lbad
+    add esi,esi
+    sub eax,esi
+    jbe .Lbad
+    test eax,1
+    jnz .Lbad
+    cmp esi,eax
+    ja .Lbad
+.endif
+    cmp eax,[r15+changes]
     jne .Lbad
     shr eax,1
     imul eax,eax,7
+.ifdef VALUE
+    # Each named initializer shortens MOV by two. Last read adds three.
+    add eax,10
+    sub eax,esi
+.else
     add eax,5
+.endif
     cmp [r15+12],eax
     jne .Lbad
     cmp [r15+writes],eax
@@ -398,7 +479,11 @@ _start:
     cmp [r15+8],eax
     jne .Lbad
 .ifdef BIND
+.ifdef VALUE
+    mov edx,120+1536+256+64
+.else
     mov edx,117+768+256
+.endif
 .else
     mov eax,6
     cmp DWORD PTR [r15+56],24389253
