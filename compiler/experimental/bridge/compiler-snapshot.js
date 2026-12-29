@@ -182,6 +182,59 @@ function controls() {
   return rejected;
 }
 
+// Run both source closures on identical prefix traces. Compute the oracle
+// by first non-space index, independently of the one-byte reader below.
+function whitespace() {
+  const rows = [];
+  function add(data,failed) {
+    const wire = encode(parser,data,failed);
+    const r = open(parser,data,failed,wire);
+    const marker = [1,2,3].includes(data[0]) ? 1 : 0;
+    const first = data.subarray(marker).findIndex(b=>![9,10,13,32].includes(b));
+    const stop = first === -1 ? data.length-marker : first;
+    const excess = stop >= 8192 && data.length-marker > 8192;
+    const terminal = !excess && first === -1;
+    const cursor = marker + Math.min(stop+1,data.length-marker,8193);
+    const end = {
+      status:excess ? 2 : terminal && failed ? 3 : 0,
+      look:terminal && !failed ? -1 : data[cursor-1] ?? 0,
+      count:Math.min(cursor-marker,8192),cursor,
+      attempts:cursor+Number(terminal),mode:marker ? data[0] : 0,
+    };
+    let look = 0, count = 0, mode = 0, status = 0;
+    try {
+      for (;;) {
+        look = r.read();
+        if (look < 0) break;
+        if (count === 8192) { status = 2; break; }
+        count++;
+        if (r.position().cursor === 1 && look >= 1 && look <= 3) {
+          mode = look;
+          count = 0;
+        } else if (!/[ \t\r\n]/.test(String.fromCharCode(look))) break;
+      }
+    } catch (e) {
+      assert.equal(e,failure);
+      status = 3;
+    }
+    assert.deepEqual({status,look,count,mode,...r.position()},end);
+    rows.push({wire,end});
+  }
+  for (const failed of [false,true]) {
+    const mixed = Buffer.of(2,32,9,13,10,97,32,255);
+    for (let i=0;i<=mixed.length;i++) add(mixed.subarray(0,i),failed);
+    for (const b of [0,1,2,3,11,12,128,255]) add(Buffer.of(32,b,9),failed);
+    for (const marker of [Buffer.alloc(0),Buffer.of(3)]) {
+      for (const length of [8191,8192,8193])
+        add(Buffer.concat([marker,Buffer.alloc(length,32)]),failed);
+      add(Buffer.concat([marker,Buffer.alloc(8191,9),Buffer.of(65,10)]),failed);
+      add(Buffer.concat([marker,Buffer.alloc(8192,13),Buffer.of(255)]),failed);
+    }
+  }
+  assert.equal(rows.length,54);
+  return rows;
+}
+
 module.exports = function checkSnapshots(compare) {
   const negatives = controls();
   const fixtures = [];
@@ -213,5 +266,5 @@ module.exports = function checkSnapshots(compare) {
   assert.equal(cases,36);
   assert.equal(negatives,70);
   console.log(cases,'snapshot boundary cases and',negatives,'malformed snapshot controls');
-  return {check,prepare:()=>require('./native-snapshot')(fixtures)};
+  return {check,prepare:()=>require('./native-snapshot')(fixtures,whitespace())};
 };

@@ -800,11 +800,45 @@ on the emitted and linked bodies. Each call must match all six modeled
 result fields, including error fixtures. No corrupted image runs.
 
 The static frame validator, SysV adapter and reporting driver remain
-assembly. Only the parser helper slice has generated reader lowering.
+assembly. Generated lowering covers the reader and whitespace slices.
 Packager probes still use the original assembly. Real OS failures,
-full scanner state and general
-service lowering remain unqualified. This is separate from the bootstrap
+full scanner state and general service lowering remain unqualified. This is separate from the bootstrap
 compiler's own fixed point.
+
+### Whitespace before token recognition
+
+The next two probes preserve the reader at `41ca185f6f61beb3fe9d523f35dada301ecc498d`.
+Both run the scalar parser's mode reset and stop just before header().
+One uses parse.runelle lines 16–22 and the skip() call from line 319.
+The other substitutes bootstrap/compiler.runelle line 13 and the first
+while statement of scan() at line 30 into the same wrapper. Both inspect
+32 and 9, then 10 and 13 in opposite orders. Neither consumes the first
+non-space lookahead. No new service or cell is needed.
+
+Before replay the harness stages a fixed second Runelle source using the
+original pass with skip-sites.inc, adjusted sizes and disjoint input
+cells 64–819 and output cells 832–1628. Both source and executable digests
+are pinned. Both native stages compile both 756-byte inputs. The native
+pass checks nine service and eighteen trap sites and emits 797 bytes
+with the fault exit at 756 and read at 760. Copied regions still depend
+on exact whole-program checks. Each build tests 237 additional malformed
+data controls against the common site layout. The independent assembler
+checks the two literal orders, checked sums, loop and call targets.
+
+Each closure runs twice on 54 pinned snapshots. Prefixes of a mixed mode,
+tab, space, CR, LF and letter sequence expose the scanner state at each
+cut. Additional inputs cover other control bytes, high bytes, terminal
+errors before and after stopping, and 8191–8193 bytes with and without
+mode reset. A first-non-space index oracle and a separate read loop must
+agree on all six fields before the native comparisons. These are final
+states per prefix. Invalid token bytes remain lookahead here.
+
+The bootstrap compiler's own bump increments cell 2 even at EOF and
+rejects above 65537. It cannot use this 8192-byte scalar profile unchanged.
+The rest of bootstrap scan needs token cell 1, alpha, digit and suffix,
+including checked base-32 accumulation and special token handling.
+Scalar scan instead needs cells 11 and 12 for its six-letter key and
+length. Neither full scanner is covered.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -862,7 +896,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The lowering source is pinned separately.
+manifest of these 1018 files. The two lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -877,7 +911,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all six raw and linked programs and
+oracles. The two runs must agree on all seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

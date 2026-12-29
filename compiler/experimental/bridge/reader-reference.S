@@ -127,6 +127,49 @@
 .Ldone:
     mov eax,0
     ret
+.ifdef SKIP
+.macro equalbyte value
+    invoke .Lch
+    push rax
+    mov eax,\value
+    compare sete
+.endm
+.macro sum
+    mov edx,eax
+    pop rax
+    add eax,edx
+    jno 1f
+    trap 3
+1:
+.endm
+.Lspace:
+    equalbyte 32
+    push rax
+    equalbyte 9
+    sum
+    push rax
+.if SKIP == 1
+    equalbyte 10
+    push rax
+    equalbyte 13
+.else
+    equalbyte 13
+    push rax
+    equalbyte 10
+.endif
+    sum
+    sum
+    ret
+.Lskip:
+    invoke .Lspace
+    test eax,eax
+    {disp32} je .Lstop
+    invoke .Lbump
+    {disp32} jmp .Lskip
+.Lstop:
+    mov eax,0
+    ret
+.endif
 .Lmain:
     invoke .Lbump
     mov eax,0
@@ -154,6 +197,9 @@
     invoke .Lbump
     {disp32} jmp .Lloop
 .Lloop:
+.ifdef SKIP
+    invoke .Lskip
+.else
     mov eax,-1
     push rax
     invoke .Lch
@@ -164,6 +210,7 @@
     {disp32} jmp .Lloop
 .Leof:
     invoke .Lbump
+.endif
     mov eax,0
     ret
 .if !RAW

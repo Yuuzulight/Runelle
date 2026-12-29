@@ -42,7 +42,7 @@ function mutations(expected) {
   return bad.length+2;
 }
 
-module.exports = function prepare(fixtures) {
+module.exports = function prepare(fixtures,spaces) {
   assert.equal(fixtures.length,71);
   const digest = createHash('sha256');
   const rows = fixtures.map(({wire,n,end})=>{
@@ -55,6 +55,13 @@ module.exports = function prepare(fixtures) {
     return {frame,n,result};
   });
   assert.equal(digest.digest('hex'),'3294650bf2525bb643d2d850224cbfd7c474beaed486af285cd455a3fd8f4d8c');
+  const hash = createHash('sha256');
+  const prefixes = spaces.map(({wire,end})=>{
+    const frame = Buffer.from(wire), result = pair(end);
+    hash.update(frame).update(result);
+    return {frame,result,n:null};
+  });
+  assert.equal(hash.digest('hex'),'a4e744560e356719520656ac38eadb6d0e4af01d6ede80e81b0f0dc736662d75');
   return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
@@ -67,7 +74,10 @@ module.exports = function prepare(fixtures) {
     }
     try {
       fs.writeFileSync(join(cwd,'layout.ld'),script,{flag:'wx',mode:0o400});
-      const lowered = require('./snapshot-lowering')(reader,cwd,run,pinned);
+      const specialize = require('./snapshot-lowering');
+      const lowered = specialize(reader,cwd,run,pinned);
+      assert.equal(reader.scanners.length,2);
+      const scanners = reader.scanners.map((s,i)=>specialize(s,cwd,run,pinned,i+1));
       // Replace only the original handwritten parser loop. All header and
       // padding checks, the driver and the returned pair remain unchanged.
       const start = source.indexOf('# bump consumes first');
@@ -90,14 +100,15 @@ module.exports = function prepare(fixtures) {
 `+source.slice(stop);
       const generated = rows.filter(row=>row.n === null).map(row=>({...row,body:lowered.expected}));
       assert.equal(generated.length,43);
-      const suite = [...rows,...generated];
+      const whitespace = scanners.flatMap(probe=>prefixes.map(row=>({...row,body:probe.expected,probe})));
+      const suite = [...rows,...generated,...whitespace];
       const tested = new Set();
       let negatives = 0;
-      for (const [i,{frame,n,body}] of suite.entries()) {
-        const asm = (body ? adapted : source).replaceAll('PROFILE',n === null ? '1' : '2').replaceAll('DEMAND',String(n ?? 0));
+      for (const [i,{frame,n,body,probe=lowered}] of suite.entries()) {
+        const asm = (body ? adapted.replace('reader.bin',probe.file) : source).replaceAll('PROFILE',n === null ? '1' : '2').replaceAll('DEMAND',String(n ?? 0));
         const object = image(n,frame,false,body);
         const linked = image(n,frame,true,body);
-        const layout = body ? 'reader' : n;
+        const layout = body ? probe.file : n;
         if (!tested.has(layout)) {
           negatives += mutations(object)+mutations(linked);
           tested.add(layout);
@@ -109,17 +120,17 @@ module.exports = function prepare(fixtures) {
         const path = join(cwd,'probe'+i);
         const actual = fs.readFileSync(path);
         exact(actual,linked);
-        if (body) lowered.verifyLinked(actual);
+        if (body) probe.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,6);
+      assert.equal(tested.size,8);
       for (const [i,{frame,n,result,body}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
         exact(fs.readFileSync(path),image(n,frame,true,body));
         const out = run(path,[]);
         assert.deepEqual(out,Buffer.concat([result,result]));
       }
-      console.log(rows.length,'assembly and',generated.length,'Runelle reader probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }

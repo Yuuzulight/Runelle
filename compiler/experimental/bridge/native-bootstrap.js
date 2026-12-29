@@ -107,11 +107,19 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const oracle = decode(compilerBytes,true)(lower);
     assert.equal(oracle.status,0);
     decode(pin(oracle.bytes,'30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504'),true);
+    // Fixed source composition before replay. Retain the original pass
+    // byte-for-byte and share its checked site recognizers and read tail.
+    const sites = read(join(__dirname,'skip-sites.inc'),'b015f1326a1313662261c6d1a138642652f855320084ceb3c08625cac5faab5b');
+    const skip = Buffer.from(lower.toString().replace(/ put\(9,5\) put\(4,256\)[^]*?(?= put\(4,559\))/,sites.toString())
+      .replaceAll('559','756').replaceAll('563','760').replaceAll('600','797').replaceAll('640','832'));
+    const check = decode(compilerBytes,true)(pin(skip,'d712d6f1da6c10019df1047e68821c996430d21a406012089e2918d6e3fb27fa'));
+    assert.equal(check.status,0);
+    decode(pin(check.bytes,'35d6a4e414e732ad1a6cd77cb41ed8ddf2f3ac53504533fa6134ae8c6042ed9c'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower);
+    },fixtures,rejected,invalid,scopeRows,lower,skip);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

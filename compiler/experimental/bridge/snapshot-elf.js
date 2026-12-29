@@ -53,7 +53,7 @@ function instructions(n,linked,reader) {
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
   if (reader) {
-    assert(scan && reader.length === 600);
+    assert(scan && [600,797].includes(reader.length));
     // Save rbp, r13, r14. RBP points at the generated call's return
     // address for nonlocal fault return. No pointer comes from a fixture.
     emit('55415541564531ed488d6c24f8');

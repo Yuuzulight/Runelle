@@ -8,30 +8,30 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
-function rejectControls(cwd,raw) {
-  assert.equal(digest(raw),'743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4');
+function rejectControls(cwd,raw,spaces=false) {
+  assert.equal(digest(raw),spaces ? '016d26610622e8b44f686331a34c62b127fb6a4bb9fa132b79790c710ad8816c' : '743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4');
   const controls = [raw.subarray(1),raw.subarray(0,-1),Buffer.concat([raw,Buffer.of(0)])];
-  for (const at of [18,34,49,62,129,202,237,398,422]) {
+  for (const at of [18,34,49,62,129,202,237,...(spaces ? [669,693] : [398,422])]) {
     for (let i=at; i<at+8; i++) {
       const bad = Buffer.from(raw);
       bad[i] ^= 1;
       controls.push(bad);
     }
   }
-  for (const at of [75,172,223,256,284,318,376,435,468,509,536]) {
+  for (const at of spaces ? [75,172,223,256,296,337,352,392,433,449,464,494,527,555,589,647,706,733] : [75,172,223,256,284,318,376,435,468,509,536]) {
     for (let i=at; i<at+9; i++) {
       const bad = Buffer.from(raw);
       bad[i] ^= 1;
       controls.push(bad);
     }
   }
-  assert.equal(controls.length,174);
+  assert.equal(controls.length,spaces ? 237 : 174);
   for (const input of controls) {
-    const result = spawnSync('./lower',[],{
+    const result = spawnSync(spaces ? './spaces' : './lower',[],{
       cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
     });
     if (result.error) throw result.error;
@@ -43,7 +43,7 @@ function rejectControls(cwd,raw) {
 
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
-function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower) {
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip) {
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
     inputs['scope-'+i] = Buffer.from('\x02'+source);
@@ -63,6 +63,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower) {
       for (const [name,bytes] of Object.entries(inputs))
         fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
       fs.writeFileSync(join(cwd,'lower.runelle'),lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'spaces.runelle'),skip,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -99,6 +100,14 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower) {
       // The complete experimental parser and the extracted probe begin with the
       // same three helper bodies after the 11-byte entry jump.
       assert.deepEqual(reader.raw.subarray(11,251),binaries['parse.bin'].subarray(11,251));
+      reader.scanners = ['skip','scan'].map(name => {
+        const raw = read(name+'.stage3'), specialized = read(name+'.out.stage3');
+        assert.deepEqual(raw,read(name+'.stage2'));
+        assert.deepEqual(specialized,read(name+'.out.stage2'));
+        assert.deepEqual(raw.subarray(11,251),reader.raw.subarray(11,251));
+        return {raw,specialized,pass:binaries['spaces.bin']};
+      });
+      rejectControls(join(cwd,'out'),reader.scanners[0].raw,true);
       return {binaries,objects,reader};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
@@ -110,7 +119,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower) {
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
-  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 native lowering rejections');
+  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 reader and 237 whitespace lowering rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
   return second.reader;
 }

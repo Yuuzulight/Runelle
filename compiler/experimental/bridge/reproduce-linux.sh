@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and lower.runelle.
+# Private test body. The harness supplies a fresh directory with input/ and two pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -79,6 +79,40 @@ for stage in stage2 stage3; do
     check 72d14528c9ffbdde661ea5d6398e63d75ff85db6e3a17258839886ffd60bc3f9 "specialized.$stage"
 done
 cmp specialized.stage2 specialized.stage3
+
+# One scalar parser closure, plus the bootstrap scanner's own predicate
+# and while statement under exactly the same bounded bump contract.
+sed -n '1,11p;16,22p' ../input/parse.runelle > skip.runelle
+{
+    sed -n '1,11p' ../input/parse.runelle
+    sed -n '13p' ../input/compiler.runelle
+    sed -n '19p' ../input/parse.runelle
+    sed -n '30p' ../input/compiler.runelle
+    sed -n '21,22p' ../input/parse.runelle
+} > scan.runelle
+for probe in skip scan; do
+    sed -n '316,318p;319s/ header()//p' ../input/parse.runelle >> "$probe.runelle"
+    printf '%s\n' ' return 0' '}' >> "$probe.runelle"
+done
+check c13354f95698b76ca083e032051d680079e360a28c85f32c1fc76c377db7e1a0 skip.runelle
+check 859954c9c679f088f1492026778120b2e8291a6c16fbf374705aa781b6245835 scan.runelle
+check d712d6f1da6c10019df1047e68821c996430d21a406012089e2918d6e3fb27fa ../spaces.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../spaces.runelle > "spaces.$stage"
+    timeout 5 "./$stage" < skip.runelle > "skip.$stage"
+    timeout 5 "./$stage" < scan.runelle > "scan.$stage"
+    check 016d26610622e8b44f686331a34c62b127fb6a4bb9fa132b79790c710ad8816c "skip.$stage"
+    check 4b7de87915683b41d5c775621f63fec51ae10a9aab5f94069b26bcd230877bf6 "scan.$stage"
+done
+cmp spaces.stage2 spaces.stage3
+cp spaces.stage3 spaces.bin
+package spaces 35d6a4e414e732ad1a6cd77cb41ed8ddf2f3ac53504533fa6134ae8c6042ed9c
+for stage in stage2 stage3; do
+    timeout 5 ./spaces < "skip.$stage" > "skip.out.$stage"
+    timeout 5 ./spaces < "scan.$stage" > "scan.out.$stage"
+    check 566c0992ebcc660c19cea4be926b2c5593c856a01fc1f5acc5542f8172ad633b "skip.out.$stage"
+    check af54dff990c5aa06919b1223b5651fc9c23b556ef5c1efe3330f0df46ddc0608 "scan.out.$stage"
+done
 
 for source in ../input/good-*; do
     id=${source##*/}
