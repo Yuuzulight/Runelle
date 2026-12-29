@@ -299,10 +299,10 @@ Only in the experimental bounded mutable profile, a normal-return scalar
 expression carries a conservative inclusive signed Int32 interval.
 Unknown means the full signed range, not a promise of a narrower value.
 The compiler tracks literal bounds, nonnegative bitwise mask bounds,
-Bool comparison results, and proven checked arithmetic results. Reads,
-service calls, user arts, parameters, projections and local reads are
-unknown. No lexical assignment facts, loop invariants, call summaries or
-branch-arm range facts are inferred. The parser retains each binary left
+Bool comparison results, and proven checked arithmetic results. Reads, service calls, user arts, parameters and projections remain unknown;
+the original expression-only stage also treated local reads as unknown. The subsequent bounded local-state experiment below adds lexical assignment
+facts and conservative arm joins, but still infers no loop invariants,
+call summaries or branch-truth refinements. The parser retains each binary left
 interval keyed by its existing expression depth, without changing the
 parser stack limit. Bounds use cells 55..59, 88..98 and disjoint metadata
 ranges 3930..4058 (low), 1324..1399 and 2424..2476 (high).
@@ -329,6 +329,46 @@ order, selected arms, loop fuel, signed extrema and conservative fallback.
 This is a bounded experimental source-level proof, not a general proof
 certificate for arbitrary machine code. No claim of loop optimization
 or wall-clock speed without separately matched evidence.
+
+### Conservative lexical interval flow (stacked experiment)
+
+The opt-in proof now stores a normal-return interval for each live lexical
+Int slot. A successful bind/var initializer installs its interval after
+evaluation; a successful set replaces only its resolved mutable slot's
+interval after evaluating the RHS. Local reads, including the direct local
+RHS path, use the same facts. Scope exit clears the slot's facts before
+reuse; no live-name shadowing, pointer escape or changed frame layout.
+Parameters and called arts remain unknown. After every unknown user art
+call, mutable live facts become full range (immutable bounds survive).
+Runtime services remain independent of lexical local slots.
+
+For an if, snapshot facts after evaluating the condition, analyze the then
+arm, restore pre-arm facts for else, and join by the inclusive interval hull
+of both arms. No truth or abort-path refinement is used. Two nested
+snapshots are reserved; deeper branches conservatively clear all mutable
+facts before each arm and after the join. This is a proof precision limit,
+not a syntax or execution limit. For while, all live mutable facts become
+unknown before compiling the condition and after body/exit. Within an
+iteration, assignments and freshly initialized locals may still establish
+bounds; no bound is assumed to survive a backedge. Immutable locals remain
+known, and loop fuel/ticks and checking behavior stay unchanged.
+
+The compiler uses cells 3756..3787 for 16 interval pairs, 20..23 for
+flow scratch and nesting, and snapshot records 228..291 and 3524..3587.
+The expression proof ranges, parser stack, register cache metadata, art
+tables, scope marks and emitted byte cells are disjoint. No extra parser
+stack depth or accepted-program restriction. Unknown/fallback facts retain
+hardware checks unless an expression is provable over full signed Int32.
+
+Qualification adds an independent BigInt statement/CFG witness for a
+restricted one-main scalar fixture subset. It walks lexical blocks,
+joins both branches, widens mutable loop entry/exit, and decodes each
+actual arithmetic site and control edge; an unproved omitted JO fails.
+Additional native fixtures test unknown calls/parameters, sibling scope
+reuse, direct register and spilled-frame RHS, snapshot fallback, effects,
+later-iteration overflow and fuel. Prior fixtures and decoder controls
+remain. A true loop invariant pass needs control-flow fixed points and
+sound normal-return summaries; it is not implemented here.
 
 ## Single and paired Int fields
 

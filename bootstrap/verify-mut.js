@@ -132,6 +132,110 @@ function proofOracle(source, raw) {
   return {omitted, retained, bytes: raw.length};
 }
 
+// Independent BigInt statement/CFG witness: restrict to one main art with
+// scalar locals and known builtins. It walks lexical source blocks, joins
+// both arms, and widens mutable loop entry/exit. It never assumes branch
+// truth or a loop invariant, even if the condition is a constant.
+function flowOracle(source, raw) {
+  const match = /^system limit \d+ mut art main\(\)->Int\{([\s\S]*)\}$/.exec(source);
+  if (!match) return null;
+  const text = match[1], tokens = text.match(/[a-z]+|-?\d+|[(){},=]/g);
+  if (!tokens || tokens.join('') !== text.replace(/\s/g, '')) return null;
+  let pos=0;
+  const operations=[];
+  const full=()=>[I32_MIN,I32_MAX];
+  const min=xs=>xs.reduce((a,b)=>a<b?a:b),max=xs=>xs.reduce((a,b)=>a>b?a:b);
+  function take(t) { assert.equal(tokens[pos++],t,source); }
+  const clone=env=>new Map([...env].map(([k,v])=>[k,{bounds:[...v.bounds],mutable:v.mutable}]));
+  const widen=env=>{for(const v of env.values()) if(v.mutable)v.bounds=full();};
+  function expression(env) {
+    const t=tokens[pos++];
+    if (/^-?\d+$/.test(t)) { const n=BigInt(t); assert.ok(n>=I32_MIN&&n<=I32_MAX); return [n,n]; }
+    if(tokens[pos]!=='(') { assert.ok(env.has(t),'unknown proof local '+t); return [...env.get(t).bounds]; }
+    take('(');
+    if(t==='read') { take(')'); return full(); }
+    let a=expression(env);
+    if(['write','get','abort'].includes(t)) { take(')'); return full(); }
+    take(',');const b=expression(env);take(')');
+    if(t==='band') {
+      const bounds=[a,b].filter(x=>x[0]>=0n).map(x=>x[1]);
+      return bounds.length?[0n,min(bounds)]:full();
+    }
+    if(t==='eq'||t==='lt') return [0n,1n];
+    if(t==='shr'||t==='put') return full();
+    let lo,hi;
+    if(t==='add') [lo,hi]=[a[0]+b[0],a[1]+b[1]];
+    else if(t==='sub') [lo,hi]=[a[0]-b[1],a[1]-b[0]];
+    else {
+      assert.equal(t,'mul',source);
+      const products=[a[0]*b[0],a[0]*b[1],a[1]*b[0],a[1]*b[1]];
+      lo=min(products); hi=max(products);
+    }
+    const safe=lo>=I32_MIN&&hi<=I32_MAX;
+    operations.push({op:t,safe});
+    return safe?[lo,hi]:full();
+  }
+  function block(env, root=false) {
+    const declared=[];
+    if(!root) take('{');
+    while(pos<tokens.length && tokens[pos]!=='}' && tokens[pos]!=='return') {
+      const t=tokens[pos];
+      if(t==='var'||t==='bind'||t==='set') {
+        pos++; const name=tokens[pos++];take('=');
+        const bounds=expression(env);
+        if(t==='set') { assert.ok(env.get(name)?.mutable,source);env.get(name).bounds=bounds; }
+        else { assert.ok(!env.has(name),source);env.set(name,{bounds,mutable:t==='var'});declared.push(name); }
+      } else if(t==='if') {
+        pos++; expression(env);
+        const left=clone(env),right=clone(env);
+        block(left);take('else');block(right);
+        for(const [name,val] of env) {
+          const a=left.get(name).bounds,b=right.get(name).bounds;
+          val.bounds=[min([a[0],b[0]]),max([a[1],b[1]])];
+        }
+      } else if(t==='while') {
+        pos++;widen(env);expression(env);block(clone(env));widen(env);
+      } else { expression(env); }
+    }
+    if(root) {take('return');expression(env);}
+    else take('}');
+    for(const name of declared)env.delete(name);
+  }
+  block(new Map(),true);assert.equal(pos,tokens.length,source);
+  assert.equal(raw.subarray(17,26).toString('hex'),'b90300000041ff5720');
+  assert.equal(raw[12],0xe9);assert.equal(17+raw.readInt32LE(13),26);
+  const hex=raw.toString('hex');
+  // Decode the same concrete instruction families used by the limited
+  // emitter, including register/memory RHS forms. No byte-search guesses.
+  const instrs=/(?:5356574156415541ff57(?:00|08|10|18|20)415d415e5f5e5b|b90300000041ff5720|5389c3|5689c6|5789c7|39d00f(?:85|8d)[0-9a-f]{8}|(?:e9|0f84|0f80|b8|b9)[0-9a-f]{8}|(?:05|2d|25|69c0)[0-9a-f]{8}|79[0-9a-f]{2}|4889e5|(?:8b45|8945)(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|(?:03|2b|23|0faf)45(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|89(?:c1|c2|d1|c3|c6|c7|d8|f0|f8)|(?:01|29|21)(?:d0|d8|f0|f8)|0faf(?:c2|c3|c6|c7)|41ffcd|41ff5720|39d0|0f94c0|0f9cc0|0fb6c0|d3e8|85c0|50|55|58|59|5b|5d|5e|5f|c3)/gy;
+  let pc=26,ix=0,omitted=0,retained=0;
+  const starts=new Set([17]),targets=[];
+  while(pc<raw.length) {
+    starts.add(pc);instrs.lastIndex=pc*2;
+    const m=instrs.exec(hex);assert.ok(m,'unexpected flow fixture instruction at '+pc+': '+source);
+    const ins=m[0];pc+=ins.length/2;
+    let op;
+    if(ins.startsWith('05')||/^(?:01(?:d0|d8|f0|f8)|0345)/.test(ins))op='add';
+    if(ins.startsWith('2d')||/^(?:29(?:d0|d8|f0|f8)|2b45)/.test(ins))op='sub';
+    if(ins.startsWith('69c0')||ins.startsWith('0faf'))op='mul';
+    if(op) {
+      const proof=operations[ix++];assert.equal(proof?.op,op,source);
+      if(raw.subarray(pc,pc+2).toString('hex')==='0f80') {
+        assert.equal(pc+6+raw.readInt32LE(pc+2),17,source);retained++;
+        starts.add(pc);pc+=6;
+      } else { assert.equal(proof.safe,true,'unproved local-flow guard omission: '+source);omitted++; }
+    } else if(/^(?:e9|0f84|39d00f(?:85|8d))/.test(ins)) {
+      targets.push(pc+raw.readInt32LE(pc-4));
+    } else if(ins.startsWith('79')) {
+      const signed=raw[pc-1]<128?raw[pc-1]:raw[pc-1]-256;
+      targets.push(pc+signed);
+    } else assert.ok(!ins.startsWith('0f80'),'detached flow overflow branch: '+source);
+  }
+  assert.equal(ix,operations.length,source);
+  for(const target of targets)assert.ok(starts.has(target),'invalid flow target '+target+': '+source);
+  return {omitted,retained,bytes:raw.length};
+}
+
 try {
   const stages = [1, 2, 3].map(n => ({
     bin: path.join(dir, 'stage' + n + '.bin'), exe: path.join(dir, 'stage' + n + '.exe'),
@@ -160,10 +264,12 @@ try {
     ['compare-branch', require('./fixtures/compare-branch.json')],
     ['register-cache', require('./fixtures/register-cache.json')],
     ['expression-range', require('./fixtures/expression-range.json')],
+    ['local-flow', require('./fixtures/local-flow.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
   let proofCases = 0, omittedGuards = 0, retainedGuards = 0, proofBytes = 0;
+  let flowCases=0,flowOmitted=0,flowRetained=0,flowBytes=0;
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
@@ -175,6 +281,13 @@ try {
           if (proof) {
             proofCases++; omittedGuards += proof.omitted;
             retainedGuards += proof.retained; proofBytes += proof.bytes;
+          }
+        }
+        if (suite === 'local-flow') {
+          const proof=flowOracle(item.source,outputs[1]);
+          if(proof) {
+            flowCases++;flowOmitted+=proof.omitted;
+            flowRetained+=proof.retained;flowBytes+=proof.bytes;
           }
         }
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
@@ -195,6 +308,11 @@ try {
   console.log('Expression proof oracle:', proofCases + '/' + proofCases,
     'omitted JO=' + omittedGuards, 'retained JO=' + retainedGuards,
     'raw candidate bytes=' + proofBytes, 'omitted guard bytes=' + (6*omittedGuards));
+
+  assert.ok(flowCases > 15 && flowOmitted > 10 && flowRetained > 5);
+  console.log('Local-state proof oracle:', flowCases + '/' + flowCases,
+    'omitted JO=' + flowOmitted,'retained JO=' + flowRetained,
+    'raw candidate bytes=' + flowBytes,'omitted guard bytes=' + (6*flowOmitted));
 
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture
