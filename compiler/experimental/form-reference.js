@@ -2,7 +2,7 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source,linked=false) {
+module.exports=function reference(source,linked=false,direct=false) {
   const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
@@ -284,6 +284,20 @@ module.exports=function reference(source,linked=false) {
           return emit('ud2',b+':');
         }
         case 'construct': {
+          if (direct && p.hasStrings && (packed(n.type) || size(n.type)===96)) {
+            const [head,tail]=n.args;
+            if (!['Int','Bool'].includes(head.type) || size(n.type)!==16+(tail?size(tail.type):0))
+              throw Error('Invalid forwarded field');
+            tree(head);
+            emit('movd eax,xmm0','movd xmm0,eax');
+            if (!tail) return;
+            if (p.data.get(tail.type)?.kind!=='collection' || size(tail.type)!==80)
+              throw Error('Invalid forwarded tail');
+            save(head.type); tree(tail);
+            for (let j=size(tail.type)/16;j>0;j--) emit('movdqa xmm'+j+',xmm'+(j-1));
+            emit('movdqa xmm0,[rsp]');
+            return release(head.type);
+          }
           if (carriers.has(n.type)) {
             const [head,tail]=n.args;
             if (size(head.type)+size(tail.type)!==size(n.type)) throw Error('State width');

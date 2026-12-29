@@ -269,7 +269,7 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      tool('as',['--64','-o','ref.o'],reference(source,linkedSource));
+      tool('as',['--64','-o','ref.o'],reference(source,linkedSource,compile===require('./form-native').compileDirectText));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -659,5 +659,48 @@ test('complete statistics source and canonical signed text returns',()=>{
     if (b.length===35) expected.set(full,{value:'bytes=35 digits=23 digitSum=93',spent:1244});
     const sources=b.length?[full]:[full,...controls.map(([s])=>s)];
     qualify(sources,null,moduleText,compileText,'UnsupportedModules',null,expected,cuts,decode,true,b);
+  }
+});
+
+test('forwarded scalar and aligned collection fields keep old values and ordered faults',()=>{
+  const {moduleText}=require('./form-ir');
+  const {compileDirectText}=require('./form-native');
+  const {directTextLayout,textLayout,validateDirectText}=require('./form-wide-layout');
+  const {full,controls,scans}=require('./form-text-cases');
+  const {pack,ascii,bounds}=require('./form-module-cases');
+  const wire=moduleText.lower(full);
+  const plan=directTextLayout(full,wire).plan;
+  assert.throws(()=>validateDirectText(full,textLayout(full,wire).plan));
+  const bad=JSON.parse(plan);
+  assert.equal(bad[3][2],112);
+  bad[3][2]-=16;
+  assert.throws(()=>validateDirectText(full,JSON.stringify(bad)));
+  assert.throws(()=>compileDirectText(full,wire,'win32-x64'));
+  assert.throws(()=>compileDirectText(controls[0][0],wire,'linux-x64'));
+  const fixture=(head,tail)=>pack('program input Bytes strings import ascii.isDigit '+
+    'struct Cell(bit:Bool) collection Bits(Cell,16) struct State(ok:Bool,x:Bits) '+
+    'fn grow(s:State)->Bits{return s.x.push(Cell(not(s.ok)))} '+
+    'fn step(s:State,i:Int)->State{return State('+head+','+tail+')} '+
+    'fn score(a:State,b:State)->Int{return add(mul(a.x.size(),10),if b.ok {b.x.size()}else{0})} '+
+    'fn fork(s:State)->Int{return score(s,repeat(2,s,step))} '+
+    'fn show(x:Int)->String{return "answer=${x}"} '+
+    'return show(fork(State(true,Bits().push(Cell(isDigit(length(input())))))))',ascii,bounds);
+  const alias=fixture('not(s.ok)','grow(s)');
+  const fault=fixture('eq(div(1,0),0)','s.x.push(Cell(eq(byte(input(),0),0)))');
+  const second=fixture('true','s.x.push(Cell(eq(byte(input(),0),0)))');
+  const empty=Buffer.alloc(0);
+  const run=s=>moduleText.prepare(s,moduleText.lower(s),require('./form-input').encode(empty))();
+  assert.equal(run(alias).value,'answer=13');
+  assert.equal(run(fault).fault,'Division');
+  assert.equal(run(second).fault,'Bounds');
+  for (const b of scans) {
+    const sources=b.length?[full]:[full,alias,fault,second,...controls.map(([s])=>s)];
+    const cuts=new Set();
+    for (const s of sources) {
+      const {spent,value}=moduleText.prepare(s,moduleText.lower(s),require('./form-input').encode(b))();
+      for (let i=spent-Buffer.byteLength(value||'')-1;i<=spent+1;i++) if (i>128) cuts.add(i);
+    }
+    qualify(sources,null,moduleText,compileDirectText,'UnsupportedModules',null,new Map(),
+      [...cuts],require('./form-text').decode,true,b);
   }
 });

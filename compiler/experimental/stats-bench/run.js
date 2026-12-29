@@ -7,7 +7,8 @@ const {createHash}=require('node:crypto');
 const {statistics,ascii,bounds}=require('../form-module-cases');
 const {full}=require('../form-text-cases');
 const m=require('../form-ir').moduleText;
-const {compileText}=require('../form-native');
+const {compileText,compileDirectText}=require('../form-native');
+const paired=process.argv.includes('--direct');
 const {validate,linked}=require('../form-object-check');
 const {encode,decode}=require('../form-text');
 const frame=require('../form-input').encode;
@@ -81,6 +82,26 @@ function build() {
   const offset=linked(exe,symbols,sections,code);
   exe[offset]^=1;
   assert.throws(()=>linked(exe,symbols,sections,code));
+  if (paired) {
+    meta.base='e10473141166cf4264a28dd449893e241ebf9e92';
+    assert.equal(meta.object,'d1c2153977bed4bed04aa2efb41cfbb1ec0f42286fd059e1a5a73f69183eacbe');
+    const alt=compileDirectText(full,wire,'linux-x64');
+    assert.deepEqual(alt,compileDirectText(full,wire,'linux-x64'));
+    tool('as',['--64','-o','alt.o'],require('../form-reference')(full,true,true));
+    assert.match(String(tool('readelf',['-r','alt.o'])),/There are no relocations/);
+    tool('objcopy',['-O','binary','-j','.text','alt.o','alt.bin']);
+    const text=read('alt.bin');
+    validate(alt,text);
+    meta.directObject=hash(alt);
+    meta.directTextBytes=text.length;
+    fs.writeFileSync(path.join(cwd,'direct.o'),alt);
+    tool('cc',['host.o','probe.o','probe_c.o','probe_rust.o','direct.o','control.o',
+      'control.a','-ldl','-lpthread','-lm','-Wl,-z,noexecstack,--fatal-warnings','-o','direct']);
+    const image=read('direct'),sym=String(tool('nm',['-S','direct'])),sec=String(tool('objdump',['-h','direct']));
+    const start=linked(image,sym,sec,text);
+    image[start]^=1;
+    assert.throws(()=>linked(image,sym,sec,text));
+  }
   measure('spawnEmptyHost',()=>tool('./bench'));
   return wire;
 }
@@ -111,6 +132,10 @@ function verify(wire) {
   }
   const out=tool('./bench',['check'],Buffer.concat([raw,cuts]));
   assert.equal(out.length,expected.length*3*80);
+  if (paired) {
+    assert.deepEqual(tool('./direct',['check'],Buffer.concat([raw,cuts])),out);
+    meta.directRecords=expected.length;
+  }
   let pos=0;
   for (const {answer,fuel,idx} of expected) for (const lang of ['runelle','c','rust']) {
     const record=out.subarray(pos,pos+80);
@@ -128,13 +153,14 @@ try {
   const {root}=measure('parseInterpreter',()=>parse(statistics,units));
   verify(wire);
   if (!process.argv.includes('--check')) benchmark(root);
-  if (process.argv.includes('--confirm')) boundary();
+  if (!paired && process.argv.includes('--confirm')) boundary();
 } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 
 function benchmark(root) {
   assert(/^\d+$/.test(meta.affinity),'pin to one allowed CPU via taskset');
   const rounds=process.argv.includes('--confirm')?12:7;
   const labels=['runelle','c','rust','interpreter'],groups=['small','middle','large'];
+  if (paired) labels[3]='direct';
   const rows=['round,group,mode,order,implementation,calls,elapsed_ns,ns_per_call,checksum'];
   const js=(group,mode,repeats)=>{
     const start=time();
@@ -158,19 +184,22 @@ function benchmark(root) {
     return [Number(time()-start),checksum/repeats];
   };
   const trial=(impl,g,mode,repeats)=>{
+    if (paired && impl===3) return String(tool('./direct',['0',g,mode,repeats].map(String),raw))
+      .trim().split(' ').map(Number);
     if (impl===3) return js(g,mode,repeats);
     return String(tool('./bench',[impl,g,mode,repeats].map(String),raw)).trim().split(' ').map(Number);
   };
   const pairs=groups.flatMap((_,g)=>[[g,0],[g,1]]);
-  for (const [g,mode] of pairs) js(g,mode,3);
+  if (!paired) for (const [g,mode] of pairs) js(g,mode,3);
   for (let round=1;round<=rounds;round++) {
     for (const [g,mode] of shuffle(pairs)) {
       const order=shuffle([0,1,2,3]);
       for (const [i,impl] of order.entries()) {
-        const n=impl===3?[12,4,2][g]:impl===0?[900,300,100][g]:[4000,2400,1000][g];
+        const n=paired?(rounds===12?3:1)*(impl===0 || impl===3?[3600,1200,400][g]:[8000,4800,2000][g]):
+          impl===3?[12,4,2][g]:impl===0?[900,300,100][g]:[4000,2400,1000][g];
         const [elapsed,checksum]=trial(impl,g,mode,n);
         const expected=inputs.slice(g*12,g*12+12).reduce((total,{value,spent})=>
-          total+(impl===3?0:spent)+value.length+
+          total+(!paired && impl===3?0:spent)+value.length+
           (mode?Buffer.from(value).reduce((a,x)=>a+x,0):value.charCodeAt(0)),0);
         assert.equal(checksum,expected);
         rows.push([round,groups[g],mode?'full':'call',i,labels[impl],n*12,elapsed,
@@ -179,7 +208,7 @@ function benchmark(root) {
     }
     console.log('round',round);
   }
-  const prefix=rounds===7?'quick':'confirm';
+  const prefix=(paired?'direct-':'')+(rounds===7?'quick':'confirm');
   fs.writeFileSync(prefix+'.csv',rows.join('\n')+'\n');
   fs.writeFileSync(prefix+'.json',JSON.stringify(meta,null,2)+'\n');
 }
