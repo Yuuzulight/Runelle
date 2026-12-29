@@ -1,0 +1,171 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const fs = require('node:fs');
+const {join} = require('node:path');
+const {spawnSync} = require('node:child_process');
+const {run} = require('../../runelle/pure');
+const {model,lower} = require('./bytes-ir-v1');
+const {encodeFrame,executeWire} = require('./bytes-frame-v1');
+const {compile,identify} = require('./bytes-native-v1');
+
+// Independent symbolic programs, selected by fixture name only.
+const tick = 'cmp edx,10000; jae limit; inc edx; ';
+const read = 'test eax,eax; js bounds; cmp eax,[rdi+4]; jge bounds; '+
+  'movzx eax,BYTE PTR [rdi+rax+8]; inc r8d; ';
+const programs = new Map([
+  ['length',tick.repeat(2)+'mov eax,[rdi+4]'],
+  ['lazy',tick.repeat(2)+'mov eax,1; '+tick.repeat(2)+'mov eax,[rdi+4]'],
+  ['indirect',tick.repeat(5)+'mov eax,0; '+read+read],
+  ['ordered',tick.repeat(6)+'mov eax,0; '+read+tick+'mov eax,0; jmp division'],
+  ['division',tick.repeat(4)+'mov eax,1; '+tick+'mov eax,0; jmp division'],
+]);
+for (const i of [-2147483648,-1,0,1,255,256,2147483647])
+  programs.set(String(i),tick.repeat(3)+'mov eax,'+i+'; '+read);
+for (const n of [9995,9996])
+  programs.set('repeat'+n,tick.repeat(4)+'mov eax,'+n+'; mov ecx,eax; '+
+    tick+'mov eax,0; step: '+tick+'dec ecx; jne step; '+read);
+function assembly(id) {
+  return `.intel_syntax noprefix
+.text
+xor edx,edx
+xor r8d,r8d
+${programs.get(id)}
+done: shl r8,32
+or rdx,r8
+ret
+bounds: mov eax,2147483651
+jmp done
+division: mov eax,2147483649
+jmp done
+limit: mov eax,2147483650
+jmp done
+`;
+}
+// Decode every field as little-endian words, including zero padding and
+// high halves. No extra sections, symbols, data, relocations or trailing bytes.
+function validate(obj,code) {
+  const n = code.length;
+  assert(n > 0 && n <= 65536 && obj.length === 480+n);
+  const words = Array.from({ length:108 },(_,i) => obj.readUInt32LE(4*i));
+  assert.deepEqual(words,[
+    0x464c457f,0x10102,0,0,0x3e0001,1,0,0,0,0,64,0,0,64,64<<16,0x30005,
+    ...Array(16).fill(0),
+    1,1,6,0,0,0,480,0,n,0,0,0,16,0,0,0,
+    7,2,0,0,0,0,384,0,48,0,3,1,8,0,24,0,
+    15,3,0,0,0,0,432,0,47,0,0,0,1,0,0,0,
+    23,1,0,0,0,0,480,0,0,0,0,0,1,0,0,0,
+    0,0,0,0,0,0,39,0x10212,0,0,n,0,
+  ]);
+  assert.equal(obj.toString('latin1',432,480),'\0.text\0.symtab\0.strtab\0.note.GNU-stack\0extract\0\0');
+  assert(obj.subarray(480).equals(code),'instruction or branch mismatch');
+}
+
+function linked(exe,symbols,sections,code) {
+  const matches = symbols.split('\n').filter(line=>/\sextract$/.test(line));
+  assert.equal(matches.length,1);
+  const sym = matches[0].match(/^\s*\d+: ([0-9a-f]+)\s+(\d+) FUNC\s+(?:GLOBAL HIDDEN|LOCAL  DEFAULT)\s+(\d+) extract$/);
+  const text = sections.match(/^\s*\[\s*(\d+)\] \.text\s+PROGBITS\s+(\w+) (\w+) (\w+) 00\s+AX\s/m);
+  assert(sym && text && sym[3] === text[1] && Number(sym[2]) === code.length,matches[0]);
+  const delta = parseInt(sym[1],16)-parseInt(text[2],16);
+  assert(delta >= 0 && delta+code.length <= parseInt(text[4],16));
+  const offset = parseInt(text[3],16)+delta;
+  assert(exe.subarray(offset,offset+code.length).equals(code));
+  return offset;
+}
+function outcome(f) {
+  try { return f(); }
+  catch (e) {
+    if (!['Limit','MissingInput','Bounds','Division'].includes(e.detail?.code)) throw e;
+    return e.detail.code;
+  }
+}
+function malformed() {
+  const good = Buffer.from(encodeFrame(Buffer.alloc(0)));
+  const frames = [Buffer.alloc(0),good.subarray(0,263),Buffer.concat([good,Buffer.alloc(1)])];
+  for (const [version,n,at] of [[0,0],[2,0],[0xffffffff,0],[1,-2],[1,257],
+    [1,-2147483648],[1,2147483647],[1,-1,8],[1,0,263],[1,1,9],[1,255,263]]) {
+    const b = Buffer.alloc(264);
+    b.writeUInt32LE(version); b.writeInt32LE(n,4);
+    if (at) b[at]=1;
+    frames.push(b);
+  }
+  return frames;
+}
+
+test('shape and exact fixture identity are independent gates',()=>{
+  assert.throws(()=>identify('length','[]'),e=>e.detail?.code==='InvalidBytesIR');
+  assert.throws(()=>identify('length',compile('0').wire),/Unexpected fixture/);
+  assert.throws(()=>identify('0',lower('program input Bytes return byte(input(),2)')),/Unexpected fixture/);
+  for (const id of ['2','constructor',Buffer.alloc(264),null])
+    assert.throws(()=>compile(id),/Unexpected fixture/);
+});
+
+test('closed native Bytes fixtures', {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
+  assert.equal(process.argv.length,2);
+  const cwd = fs.mkdtempSync('/tmp/runelle-extract-');
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  function tool(file,args,input,status=0) {
+    const r = spawnSync(file,args,{cwd,input,timeout:5000,maxBuffer:262144,
+      env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+    if (r.error) throw r.error;
+    assert.equal(r.status,status,file+' '+r.stderr);
+    return r.stdout;
+  }
+  tool('cc',['-std=c11','-Wall','-Werror','-O2','-c',join(__dirname,'bytes-native-host.c'),'-o','host.o']);
+  let calls=0, missing=0, rejected=0;
+  for (const id of programs.keys()) {
+    const {source,wire,object} = compile(id);
+    tool('as',['--64','-o','ref.o'],assembly(id));
+    assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
+    tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
+    const code = fs.readFileSync(join(cwd,'ref.bin'));
+    validate(object,code);
+    for (const at of [0,18,136,152,196,232,413,414,432,479,480,object.length-1]) {
+      const bad = Buffer.from(object);
+      bad[at]^=1;
+      assert.throws(()=>validate(bad,code),assert.AssertionError);
+    }
+    assert.throws(()=>validate(Buffer.concat([object,Buffer.alloc(1)]),code),assert.AssertionError);
+    fs.writeFileSync(join(cwd,'main.o'),object);
+    tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
+    const exe = fs.readFileSync(join(cwd,'main'));
+    const symbols = String(tool('readelf',['-Ws','main']));
+    const sections = String(tool('readelf',['-WS','main']));
+    const offset = linked(exe,symbols,sections,code);
+    const changed = Buffer.from(exe);
+    changed[offset+code.length-1]^=1;
+    assert.throws(()=>linked(changed,symbols,sections,code),assert.AssertionError);
+
+    for (const frame of malformed()) {
+      assert.throws(()=>executeWire(wire,frame),e=>e.detail?.code==='InvalidBytesFrame');
+      assert.equal(tool('./main',[],frame,2).length,0);
+      rejected++;
+    }
+    const inputs = [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
+      Buffer.from([1,0]),Buffer.from([1,128])];
+    for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
+    for (const input of inputs) {
+      const frame = encodeFrame(input);
+      const expected = outcome(()=>run(source,input));
+      const ir = outcome(()=>model(wire,input));
+      assert.deepEqual(outcome(()=>executeWire(wire,frame)),ir);
+      assert.equal(ir.value ?? ir,expected);
+      const out = tool('./main',[],frame);
+      assert.equal(out.length,16);
+      const word = Number(out.readBigInt64LE());
+      const value = word>=0x80000000 ?
+        ['Overflow','Division','Limit','Bounds','MissingInput'][word-0x80000000] : word;
+      assert.equal(value,expected,source);
+      // The IR throws without counters. Count the visited prefix on fault.
+      const fuel = input===undefined ? 0 : id.startsWith('repeat') ? 10000 :
+        id==='ordered' ? (input.length ? 7 : 6) :
+        ['division','indirect'].includes(id) ? 5 : 3;
+      const reads = ['ordered','indirect'].includes(id) && input?.length ? 1 : 0;
+      assert.equal(out.readUInt32LE(8),ir.fuel ?? fuel);
+      assert.equal(out.readUInt32LE(12),ir.byteReads ?? reads);
+      if (input===undefined) missing++; else calls++;
+    }
+  }
+  t.diagnostic(JSON.stringify({fixtures:programs.size,calls,missing,rejected}));
+});
