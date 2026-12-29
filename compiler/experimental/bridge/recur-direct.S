@@ -5,12 +5,30 @@
 .ifndef LOOP
 .set .Lkeyword,550
 .endif
+.ifdef LOOP
+.set .LhasLoop,1
+.endif
+.ifdef WALK
+.set .LhasLoop,1
+.set .Ldelta,80
+.else
+.set .Ldelta,0
+.endif
 .ifdef LIVE
+.ifdef WALK
+.set cells,368
+.else
 .set cells,320
+.endif
 # Finished descriptors are three parallel arrays of 32-bit words.
 .ifdef PREDICATE
+.ifdef WALK
+.set .Lslots,5
+.set table,cells+4*(100+128)
+.else
 .set .Lslots,3
 .set table,1232
+.endif
 .else
 .set .Lslots,2
 .set table,1248
@@ -19,25 +37,25 @@
 .set .Lsignatures,.Loffsets+4*.Lslots
 .set .Lfinished,.Lsignatures+4*.Lslots
 .set .Lentrybytes,.Lfinished+4
-.if (cells+4*(100+128)>table) || (.Lentrybytes+4>1280)
+.if (cells+4*(100+128)>table) || (.Lentrybytes+4>1280+.Ldelta)
 .error "declarations overlap expression stack or report"
 .endif
-.set report,1280
-.set image,2064
+.set report,1280+.Ldelta
+.set image,2064+.Ldelta
 .ifdef SCOPED
 .ifdef BLOCK
-.set size,3232
-.set phase,3204
-.set first,3208
-.set second,3212
-.set floor,3216
-.set level,3220
-.set patched,3224
+.set size,3232+.Ldelta
+.set phase,3204+.Ldelta
+.set first,3208+.Ldelta
+.set second,3212+.Ldelta
+.set floor,3216+.Ldelta
+.set level,3220+.Ldelta
+.set patched,3224+.Ldelta
 .ifdef PAIR
-.set priorjoin,3228
+.set priorjoin,3228+.Ldelta
 .ifdef SERIES
 # Last word split into two unsigned 16-bit fields (PC <= 1024).
-.set completed,3230
+.set completed,3230+.Ldelta
 .set branchcap,8
 .ifdef DEEP
 # One suspended outer branch between the output buffer and local names.
@@ -45,19 +63,19 @@
 .set base,parent+16
 .set savedCount,parent+20
 .set savedJoin,parent+24
-.if savedJoin+4 > 3136
+.if savedJoin+4 > 3136+.Ldelta
 .error "branch state overlaps locals"
 .endif
 .endif
 .endif
 .endif
 .else
-.set size,3216
+.set size,3216+.Ldelta
 .endif
-.set locals,3136
-.set active,3200
+.set locals,3136+.Ldelta
+.set active,3200+.Ldelta
 .else
-.set size,3136
+.set size,3136+.Ldelta
 .endif
 .ifdef LOADS
 .ifdef SCOPED
@@ -81,7 +99,19 @@
 .else
 .ifdef GUARD
 .ifdef PREDICATE
+.ifdef WALK
+.set endcode,22123
+.set headpc,savedJoin+4
+.set .LguardDone,headpc+4
+.if (image-report!=784) || (image+1024>headpc) || (locals+64>active) || (completed+2>size) || (size%16!=0)
+.error "invalid walk frame layout"
+.endif
+.if .LguardDone+4>locals
+.error "loop head overlaps locals"
+.endif
+.else
 .set endcode,22017
+.endif
 .else
 .set endcode,22260
 .endif
@@ -101,10 +131,18 @@
 .else
 .set endcode,13228
 .endif
-.set frame,264
+.ifdef WALK
+.set .Lbytes,349
+.else
+.set .Lbytes,256
+.endif
+.set frame,8+.Lbytes
 .set length,4
 .set source,8
-.set capacity,256
+.set capacity,.Lbytes
+.if frame+1>cells
+.error "input excess byte overlaps cells"
+.endif
 .set origin,0
 .set startreport,table
 .else
@@ -207,6 +245,53 @@
 .endif
 .ifdef GUARD
 .ifdef PREDICATE
+.ifdef WALK
+    # Normalize unchanged regions to predicate positions. Extra lt,
+    # tick and while services have separate keys. The linked image
+    # verifier checks the exact service schedule before execution.
+    cmp r8d,8306
+    jb 5f
+    cmp r8d,8726
+    jae 6f
+    add r8d,130000
+    jmp 9f
+6:  cmp r8d,9672
+    ja 6f
+    sub r8d,420
+    jmp 5f
+6:  cmp r8d,12863
+    ja 6f
+    sub r8d,476
+    jmp 5f
+6:  cmp r8d,13946
+    ja 6f
+    add r8d,856
+    jmp 5f
+6:  cmp r8d,14475
+    ja 6f
+    add r8d,46880
+    jmp 9f
+6:  cmp r8d,14576
+    ja 6f
+    add r8d,344
+    jmp 5f
+6:  cmp r8d,15112
+    ja 6f
+    add r8d,288
+    jmp 5f
+6:  cmp r8d,15226
+    jbe 7f
+    cmp r8d,15638
+    ja 6f
+    add r8d,161
+    jmp 5f
+6:  cmp r8d,15834
+    ja 6f
+7:  add r8d,46824
+    jmp 9f
+6:  sub r8d,106
+5:
+.endif
     # Main resolves the completed descriptor instead of appending
     # a top-level expression. Only five services follow lookup.
     cmp r8d,21741
@@ -294,6 +379,19 @@
 9:
 .endif
 .endm
+.macro checkKeyword pos
+.ifdef WALK
+    cmp DWORD PTR [r15+headpc],0
+    je .Lif\@
+    cmp DWORD PTR [r15+cells+\pos],24389253
+    jmp .Lchecked\@
+.Lif\@:
+.endif
+    cmp DWORD PTR [r15+cells+\pos],.Lkeyword
+.ifdef WALK
+.Lchecked\@:
+.endif
+.endm
 .macro fixed cell,sites:vararg
     .irp pos,\sites
     cmp r8d,\pos
@@ -344,7 +442,7 @@
     fixed 60,98628,98684,98779
     fixed 6,98950,98983,100472
 .endif
-.ifdef LOOP
+.ifdef .LhasLoop
 .ifdef STATE
     fixed 18,77182,77308
     fixed 60,78374,78430,78525
@@ -358,7 +456,7 @@
     jne .Linvalid
     cmp r10d,3
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+404],.Lkeyword
+    checkKeyword 404
     jne .Linvalid
     jmp 8f
 1:  cmp r8d,62584
@@ -388,7 +486,7 @@
     add eax,3
     cmp r10d,eax
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+rcx*4],.Lkeyword
+    checkKeyword rcx*4
 .else
     cmp ecx,101
     jne .Linvalid
@@ -648,6 +746,9 @@
 .Lput:
     caller
 .ifdef PREDICATE
+.ifdef WALK
+    fixed 4,138306,138352,138398,138444,138490,138536,138582,138628
+.endif
     fixed 5,121819
     fixed 6,121907
 .endif
@@ -724,7 +825,7 @@
     jmp 8f
 1:
 .endif
-.ifdef LOOP
+.ifdef .LhasLoop
 .ifdef STATE
 .ifdef CURSOR
     fixed 4,90158,90204,90250,90296
@@ -786,7 +887,7 @@
     jne .Linvalid
     cmp DWORD PTR [r15+phase],1
     je 1f
-.ifdef LOOP
+.ifdef .LhasLoop
     # One explicit, input-independent ceiling, one loop per image.
     cmp DWORD PTR [r15+cells+72],1
     jne .Lreject
@@ -798,7 +899,25 @@
     jne .Linvalid
     cmp edx,17
     jb .Linvalid
+.ifdef WALK
+    # Require bump's guard in the third declaration and main's
+    # loop in the fifth. Both start at an empty scope floor.
+    cmp DWORD PTR [r15+phase],0
+    jne .Lreject
+    cmp DWORD PTR [r15+cells+4],550
+    jne 6f
+    cmp DWORD PTR [r15+.Lfinished],2
+    jne .Lreject
+    jmp 7f
+6:  cmp DWORD PTR [r15+cells+4],24389253
+    jne .Lreject
+    cmp DWORD PTR [r15+.Lfinished],4
+    jne .Lreject
+    cmp DWORD PTR [r15+.LguardDone],1
+    jne .Lreject
+.endif
     mov [r15+headpc],edx
+7:
 .endif
     test r10d,r10d
     jz .Louter
@@ -901,7 +1020,7 @@
     add eax,2
     cmp eax,r10d
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+396+r10*4],.Lkeyword
+    checkKeyword 396+r10*4
 .else
 1:  cmp r10d,2
     jne .Lreject
@@ -952,7 +1071,11 @@
     jmp 8f
 2:  cmp r8d,10724
     jne 2f
-.ifdef LOOP
+.ifdef .LhasLoop
+.ifdef WALK
+    cmp DWORD PTR [r15+headpc],0
+    je .Lforward
+.endif
     # fix() still owns all three entries. Verify the signed
     # rel32 before the exit field is consumed and patched.
     cmp r10d,3
@@ -971,9 +1094,10 @@
     jne .Linvalid
     cmp eax,[r15+cells+400]
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+404],.Lkeyword
+    checkKeyword 404
     jne .Linvalid
 .endif
+.Lforward:
     # fix() consumes exactly the outstanding forward field after leave.
     cmp ecx,5
     jne .Linvalid
@@ -1080,6 +1204,16 @@
 .endif
     test DWORD PTR [r15+phase],3
     jne .Linvalid
+.ifdef WALK
+    cmp DWORD PTR [r15+.Lfinished],2
+    jne .LnotBump
+    cmp DWORD PTR [r15+phase],4
+    jne .Lreject
+    cmp WORD PTR [r15+completed],1
+    jne .Linvalid
+    mov DWORD PTR [r15+.LguardDone],1
+.LnotBump:
+.endif
     mov DWORD PTR [r15+phase],0
 .ifdef PAIR
     mov QWORD PTR [r15+first],0
@@ -1374,7 +1508,14 @@
     mov edi,[r15+image+rax]
     cmp edi,[r15+cells+24]
     jne .Linvalid
-.ifdef LOOP
+.ifdef .LhasLoop
+.ifdef WALK
+    cmp DWORD PTR [r15+headpc],0
+    jne .Lbackward
+    inc DWORD PTR [r15+phase]
+    jmp .Ljoined
+.Lbackward:
+.endif
     cmp DWORD PTR [r15+phase],2
     jne .Linvalid
     lea eax,[rax+rdi+4]
@@ -1385,6 +1526,7 @@
 .else
     inc DWORD PTR [r15+phase]
 .endif
+.Ljoined:
 .ifdef SERIES
     cmp DWORD PTR [r15+phase],4
     jne .LclearPatch
@@ -1582,7 +1724,11 @@ _start:
 .else
 .ifdef GUARD
 .ifdef PREDICATE
+.ifdef WALK
+    cmp DWORD PTR [r15],0x3554534c
+.else
     cmp DWORD PTR [r15],0x3454534c
+.endif
 .else
     cmp DWORD PTR [r15],0x3354534c
 .endif
@@ -1686,9 +1832,28 @@ _start:
     cmp DWORD PTR [r15+cells+160],0
     jne .Linvalid
 .endif
-.ifdef LOOP
+.ifdef .LhasLoop
     cmp DWORD PTR [r15+headpc],0
     je .Lreject
+.endif
+.ifdef WALK
+    cmp DWORD PTR [r15+.Lfinished],5
+    jne .Lreject
+    # Only the five pinned names, in order, with nullary signatures.
+    .irp pair,0,1,2,3,4
+    cmp DWORD PTR [r15+.Lsignatures+4*\pair],0
+    jne .Lreject
+    .endr
+    cmp DWORD PTR [r15+table],2340
+    jne .Lreject
+    cmp DWORD PTR [r15+table+4],360
+    jne .Lreject
+    cmp DWORD PTR [r15+table+8],87728
+    jne .Lreject
+    cmp DWORD PTR [r15+table+12],20448613
+    jne .Lreject
+    cmp DWORD PTR [r15+table+16],427566
+    jne .Lreject
 .endif
     cmp DWORD PTR [r15+.Lentrybytes],4
     jne .Linvalid

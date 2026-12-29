@@ -2850,6 +2850,75 @@ helper graph needs at least bad, ch, bump, space and a driver, plus
 room beyond this profile's 256-byte source frame. Token storage and
 suffix recognition remain separate work.
 
+### Native whitespace skipping with the pinned bump guard
+
+LST5 compiles bad, ch, bump and space verbatim from lines 2, 3,
+5–10 and 13 of bootstrap/compiler.runelle. The fixed driver calls
+bump once, uses the exact loop from scan at line 30 and returns ch.
+
+    art main()->Int { bump()
+      while space() { bump() }
+    return ch() }
+
+The restricted Runelle compiler retains both comparison arms, the
+complete body routine, the tick and both fixup paths. Only expression
+statements are needed. Its 22123-byte output has 883 service sites.
+The 58181-byte lowering pass fits the existing 61440-byte ceiling.
+The native adapter checks the five names and nullary signatures, a
+completed guard in bump and exactly one loop in main. It checks the
+signed back edge against the saved loop head before fixing the exit.
+Every candidate record must then match the independent reference.
+Only five pinned images with budget immediates 0, 1, 4, 255 and 256
+are eligible for the shared linker.
+
+At the largest budget the exact source occupies 349 ASCII bytes.
+The little-endian length follows the four-byte LST5 tag. The complete
+357-byte frame and one excess-byte check fit below offset 368. The
+private runtime snapshot remains separate and holds up to 256 bytes.
+The 3312-byte compiler frame has these half-open ranges.
+
+| Bytes | Purpose |
+| --- | --- |
+| 368–1280 | 100 compiler cells and the original 128 stack entries |
+| 1280–1360 | Five names, PCs and signatures, two counters and padding |
+| 1360–2144 | Report header and 48 bounded observation slots |
+| 2144–3168 | Generated code data, capped at 1024 bytes |
+| 3168–3216 | Reserved branch state, loop head and guard completion |
+| 3216–3312 | Local slots and checked control state |
+
+Assembler assertions check non-overlap and alignment. The source
+length is compared unsigned before padding scans or indexed reads.
+The source frame, expression stack, declaration table, generated
+image and runtime byte cursor have independent bounds. The output
+record contains 864 bytes of metadata and a 557-byte image. The
+named entry jumps to PC 441. The backward jump at 529 targets 463,
+the exit is 534 and the tick at 493 precedes the next bump.
+
+Each build compares six source records, including lengths 347,
+348 and 349, with the hosted compiler and independent GNU assembly
+before and after 29 empty refusals. These include a 350-byte source,
+four and six declarations, wrong names, missing guard, duplicate loop,
+invalid limits and malformed inputs. All 1421 single-byte record
+mutations and four damaged snapshots stay outside the linker. The
+verified lowering pass also refuses 886 damaged compiler inputs.
+
+The first read is free. Only space, tab, CR and LF take the loop.
+Each consumes a tick before the next read. A terminal error precedes
+either store. EOF stores -1 and increments the count without moving
+the cursor. Successful runs report lookahead, count, cursor and fuel.
+The harness checks the service sequence, all four lookahead loads,
+saved registers, pending operand positions, call depth and stack
+restoration. It accepts no stdin or caller-provided addresses and
+installs no write service. Per build, 15 fixed suffixes in two terminal
+modes at five budgets yield 91 successes, 17 read errors and 42 fuel
+traps. With 256 whitespace bytes, 255 ticks exhaust before the last
+read. With 256 ticks the pending terminal outcome is observed.
+
+This is the whitespace prefix of scan. Token recognition still needs
+the token cell and tok(), the classification and suffix helpers and
+a separately checked source and declaration layout for that closure.
+The public language and host capabilities remain unchanged.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2988,7 +3057,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventy-five raw and linked programs and
+oracles. The two runs must agree on all seventy-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -636,3 +636,15 @@ cmp predicate/special.stage2 predicate/special.stage3
 cmp predicate/body.stage2 predicate/body.stage3
 cp predicate/special.stage3 predicate/special.bin
 package predicate/special 99747a1516d500d995c24f39db18b2e4e62ed3b1af836c5c17f8adc4cf59a8aa
+
+check cd61469b72045d6e60dae0fa68efa50be926f96d54b5a9f0f6dce63d8cdbfd13 ../walk.runelle
+check ac28f8588b9176884d546e5bb2c1c2bb6355549bf9de12c8ea68e32b42036f34 ../walk-lower.runelle
+mkdir walk
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../walk.runelle > "walk/body.$stage"
+    timeout 5 "./$stage" < ../walk-lower.runelle > "walk/special.$stage"
+done
+cmp walk/special.stage2 walk/special.stage3
+cmp walk/body.stage2 walk/body.stage3
+cp walk/special.stage3 walk/special.bin
+package walk/special 1926ec9142b4ee723672e84754fd103e0b17d62205b3258c99db81773df3ddd6
