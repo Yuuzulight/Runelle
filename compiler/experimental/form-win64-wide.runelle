@@ -1,0 +1,6 @@
+program
+struct Sample(code:Int)
+collection Samples(Sample,16)
+collection Values(Int,16)
+fn value(s:Sample,i:Int)->Int { return sub(s.code,48) }
+return Samples().push(Sample(51)).push(Sample(49)).push(Sample(52)).push(Sample(49)).push(Sample(53)).push(Sample(57)).push(Sample(50)).push(Sample(54)).push(Sample(53)).push(Sample(51)).push(Sample(53)).push(Sample(56)).push(Sample(57)).push(Sample(55)).push(Sample(57)).push(Sample(51)).map(Values,value).at(15)

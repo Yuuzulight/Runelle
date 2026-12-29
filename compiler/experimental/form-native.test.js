@@ -703,3 +703,12 @@ test('Linux Sixteen1 and Windows bounded map shared source corpus',()=>{
   qualify(mapped.map(f=>f.source),null,sixteen,compileSixteen,'UnsupportedCollection',
     null,new Map([[mapped[0].source,{value:3,spent:25}]]),[],collectionResult);
 });
+
+test('Linux Sixteen1 and Windows full slot shared source corpus',()=>{
+  const {wide}=require('./form-win64-wide');
+  const {sixteen}=require('./form-ir');
+  const {compileSixteen}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(wide.map(f=>f.source),null,sixteen,compileSixteen,'UnsupportedCollection',
+    null,new Map([[wide[0].source,{value:3,spent:116}]]),[],collectionResult);
+});
