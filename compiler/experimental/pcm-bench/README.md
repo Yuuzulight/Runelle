@@ -62,3 +62,42 @@ owned frames. The fourth mode independently copies a 264-byte frame and
 checks version, length and padding, consuming the returned length and one
 byte. It excludes kernel calls and frame production. No subtraction or
 synthetic end-to-end sum is used.
+
+## Matched fuel experiment
+
+    node compiler/experimental/pcm-bench/run.js --fuel
+    node compiler/experimental/pcm-bench/run.js --fuel --confirm
+
+The original commands still select the original per-visit emitter for
+the C and Rust baseline. The fuel comparison links three independently
+checked Runelle objects in one binary. Only their ELF names differ from
+the individual builds. The original and specialized control objects before
+renaming match the prior builds byte for byte. Each kernel uses exactly
+128 passes over the same 576 inputs per round (73728 calls). Snapshot
+timing stays separate. Same host, affinity, toolchain, clock and warmup
+as above. All preflight comparisons precede timing.
+
+| Mode | Quick median ns | Confirmation median ns | Confirmation min–max ns |
+|---|---:|---:|---:|
+| Original reusable | 426.42 | 514.25 | 395.69–786.32 |
+| Grouped reusable | 246.56 | 274.06 | 193.50–454.77 |
+| Pinned specialized | 414.60 | 445.30 | 361.47–631.25 |
+| Snapshot alone | 98.58 | 95.98 | 70.15–118.20 |
+
+The candidate won six of six quick rounds and eleven of twelve confirmation
+rounds against original reusable lowering. In confirmation the median of
+1 minus grouped time divided by original time within each round was 47.25%.
+The median paired speed ratio was 1.90. Raw data are in fuel-quick.csv and
+fuel-confirm.csv. One noisy confirmation round favored the original.
+
+Disassembly of the original 1618-byte function showed 63 static fuel
+checks, each a compare, conditional jump and increment (14 bytes). Its
+loop contains consecutive checks. The specialized code retained all 63
+checks while eliminating two division sites. Across one corpus pass the
+oracle counts 635201 charged nodes (1102.78 per call) and only 1021
+divisions (1.77 per call). The grouped function is 1046 bytes with 20
+static fuel checks. Both reusable versions have 59 stack references and
+two IDIV sites. The matched test isolates the change to fuel accounting,
+including the resulting code layout. It cannot separate branch cost from
+instruction footprint or prove which remaining bottleneck dominates.
+No new C or Rust comparison or application performance claim follows.

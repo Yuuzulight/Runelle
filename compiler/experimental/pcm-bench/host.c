@@ -7,8 +7,15 @@
 
 enum { N=576 };
 static frame wire[N], owned[N];
+#ifdef FUEL_COMPARE
+extern result classic(const unsigned char *) __attribute__((visibility("hidden")));
+extern result special(const unsigned char *) __attribute__((visibility("hidden")));
+static kernel kernels[] = {classic,extract,special};
+static const char *names[] = {"original","grouped","specialized","snapshot"};
+#else
 static kernel kernels[] = {extract,checked_c,checked_rust};
 static const char *names[] = {"runelle","c","rust","snapshot"};
+#endif
 static volatile uint64_t sink;
 
 static __attribute__((noinline)) int snapshot(const unsigned char *src, size_t size, frame dst) {
@@ -90,7 +97,11 @@ int main(void) {
     puts("cpu,round,position,mode,calls,elapsed_ns,checksum");
     for(int round=0;round<ROUNDS;round++) for(int pos=0;pos<4;pos++) {
         int k=(round+pos)%4;
+#ifdef FUEL_COMPARE
+        int batches=k==3?512:128;
+#else
         int batches=k==0?64:512;
+#endif
         uint64_t sum=measure(k,batches,&elapsed);
         assert(sum==(k==3?host:check)*batches);
         printf("%d,%d,%d,%s,%d,%lu,%lu\n",cpu,round+1,pos+1,names[k],N*batches,elapsed,sum);

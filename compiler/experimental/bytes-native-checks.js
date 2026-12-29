@@ -21,10 +21,11 @@ function validate(obj,code) {
   assert(obj.subarray(480).equals(code),'instruction or branch mismatch');
 }
 
-function linked(exe,symbols,sections,code) {
-  const matches = symbols.split('\n').filter(line=>/\sextract$/.test(line));
+function linked(exe,symbols,sections,code,name='extract') {
+  assert(['extract','classic','special'].includes(name));
+  const matches = symbols.split('\n').filter(line=>line.endsWith(' '+name));
   assert.equal(matches.length,1);
-  const sym = matches[0].match(/^\s*\d+: ([0-9a-f]+)\s+(\d+) FUNC\s+(?:GLOBAL HIDDEN|LOCAL  DEFAULT)\s+(\d+) extract$/);
+  const sym = matches[0].slice(0,-name.length).match(/^\s*\d+: ([0-9a-f]+)\s+(\d+) FUNC\s+(?:GLOBAL HIDDEN|LOCAL  DEFAULT)\s+(\d+) $/);
   const text = sections.match(/^\s*\[\s*(\d+)\] \.text\s+PROGBITS\s+(\w+) (\w+) (\w+) 00\s+AX\s/m);
   assert(sym && text && sym[3] === text[1] && Number(sym[2]) === code.length,matches[0]);
   const delta = parseInt(sym[1],16)-parseInt(text[2],16);

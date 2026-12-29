@@ -23,7 +23,7 @@ function compilePCM() {
 
 // The reusable subset never enters the pinned PCM specializations, even
 // for an unsupported operation in an unused function or unselected arm.
-function expressionText(wire) {
+function expressionText(wire,group=true) {
   verify(wire);
   const functions = JSON.parse(wire)[1];
   const allowed = new Set(['const','param','input','length','byte','call',
@@ -33,10 +33,10 @@ function expressionText(wire) {
     args.forEach(check);
   }
   for (const [,,body] of functions) check(body);
-  return emit(functions,false);
+  return emit(functions,false,group);
 }
 
-function emit(functions,pcm) {
+function emit(functions,pcm,group=false) {
   const code = [], labels = new Map(), jumps = [];
   function put(...xs) {
     // Backwards-only calls can still expand exponentially when inlined.
@@ -59,8 +59,22 @@ function emit(functions,pcm) {
   const save = i=>put(0x89,0x44,0x24,slot(i));
   const load = i=>put(0x8b,0x44,0x24,slot(i));
   const constant = n=>{ put(0xb8); word(n); };
+  // Delay accounting only across infallible straight-line work. Flush
+  // before every fault, payload read, control edge and successful return.
+  let pending=0;
+  function charge() {
+    if (!pending) return;
+    if (pending<=127) put(0x83,0xc2,pending);
+    else { put(0x81,0xc2); word(pending); }
+    pending=0;
+    put(0x81,0xfa); word(10000); branch('exhausted',0x87);
+  }
   function visit([op,,k,args],base,d) {
-    put(0x81,0xfa); word(10000); branch('limit',0x83); put(0xff,0xc2);
+    if (group) {
+      if (++pending>10000) charge();
+    } else {
+      put(0x81,0xfa); word(10000); branch('limit',0x83); put(0xff,0xc2);
+    }
     const child = (i,depth=d)=>visit(args[i],base,depth);
     switch(op) {
       case 'input': return;
@@ -68,7 +82,7 @@ function emit(functions,pcm) {
       case 'param': return load(base+k);
       case 'length': child(0); put(0x8b,0x47,4); return;
       case 'byte':
-        child(0); child(1);
+        child(0); child(1); charge();
         put(0x85,0xc0); branch('bounds',0x88);
         put(0x3b,0x47,4); branch('bounds',0x8d);
         put(0x0f,0xb6,0x44,0x07,8,0x41,0xff,0xc0); return;
@@ -77,12 +91,12 @@ function emit(functions,pcm) {
         return visit(functions[k][2],d,d+args.length);
       case 'if': {
         const no=Symbol(), end=Symbol();
-        child(0); put(0x85,0xc0); branch(no,0x84);
-        child(1); branch(end); label(no); child(2); label(end); return;
+        child(0); charge(); put(0x85,0xc0); branch(no,0x84);
+        child(1); charge(); branch(end); label(no); child(2); charge(); label(end); return;
       }
       case 'repeat': {
         const loop=Symbol(), end=Symbol();
-        child(0); save(d); child(1,d+1); save(d+1);
+        child(0); save(d); child(1,d+1); save(d+1); charge();
         // The seed can fault before an invalid count. One unsigned
         // comparison rejects negatives and counts above 10000. Only
         // pinned PCM has a statically proven count in 0..128.
@@ -91,12 +105,12 @@ function emit(functions,pcm) {
         }
         constant(0); save(d+2); label(loop);
         load(d+2); put(0x3b,0x44,0x24,slot(d)); branch(end,0x8d);
-        visit(functions[k][2],d+1,d+3); save(d+1);
+        visit(functions[k][2],d+1,d+3); charge(); save(d+1);
         put(0xff,0x44,0x24,slot(d+2)); branch(loop);
         label(end); load(d+1); return;
       }
     }
-    child(0); save(d); child(1,d+1);
+    child(0); save(d); child(1,d+1); charge();
     put(0x8b,0x4c,0x24,slot(d)); // ECX = left, EAX = right
     switch(op) {
       case 'lt': case 'eq':
@@ -125,7 +139,7 @@ function emit(functions,pcm) {
     branch('overflow',0x80); put(0x89,0xc8);
   }
   put(0x31,0xd2,0x45,0x31,0xc0);
-  visit(functions.at(-1)[2],0,0);
+  visit(functions.at(-1)[2],0,0); charge();
   if (!pcm) put(0x48,0x98); // cdqe only on success, faults stay positive
   label('done'); put(0x49,0xc1,0xe0,32,0x4c,0x09,0xc2,0xc3);
   for (const [name,id] of [['bounds',3],['overflow',0],['limit',2]]) {
@@ -133,6 +147,11 @@ function emit(functions,pcm) {
   }
   if (jumps.some(([,key])=>key==='division')) {
     label('division'); constant(0x80000001); branch('done');
+  }
+  if (group) {
+    // Out-of-fuel within a group consumes exactly the remaining visits.
+    // An invalid repeat count uses the distinct, unclamped Limit exit.
+    label('exhausted'); put(0xba); word(10000); branch('limit');
   }
   const text = Buffer.from(code);
   for (const [at,key] of jumps) {

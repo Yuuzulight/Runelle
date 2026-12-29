@@ -130,9 +130,9 @@ function compile(id) {
   return {source,wire,object:objectFile(emit(JSON.parse(wire)[1]))};
 }
 // No linking or execution here. Only the closed tests may execute fixtures.
-function compileExpression(source) {
+function compileExpression(source,group=true) {
   const wire = lower(source);
-  const text = require('./pcm16-native-v1').expressionText(wire);
+  const text = require('./pcm16-native-v1').expressionText(wire,group);
   return {source,wire,object:objectFile(text)};
 }
 module.exports = {compile,identify,compileExpression};

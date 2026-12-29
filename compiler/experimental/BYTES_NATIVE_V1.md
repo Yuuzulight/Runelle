@@ -6,7 +6,7 @@ GCC 14.2 and binutils 2.44).
     node --test compiler/experimental/bytes-native-v1.test.js
 
 The closed execution set contains 14 extraction programs, the pinned #83
-PCM16 consumer and 58 programs for the reusable expression subset below.
+PCM16 consumer and 64 programs for the reusable expression subset below.
 The original fixture compiler accepts only internal fixture names. It lowers the corresponding source, validates the complete
 canonical Bytes IR and separately compares it with a hand-built expected
 tree for that name. Specializations such as the true conditional, division
@@ -110,7 +110,7 @@ Calls inline with left-to-right argument evaluation. Emission stops at
 one unit of the shared 10000 fuel budget. Successful results sign-extend EAX before the common return.
 Fault words bypass sign extension. The frame host and ABI remain unchanged.
 
-The expression harness runs only the 58 internal programs. A separate GNU as printer
+The expression harness runs only the 64 internal programs. A separate GNU as printer
 traverses the checked source AST for these tests, independently of the IR
 and byte encoder. Every program passes the same complete ELF and linked
 symbol checks as the pinned fixtures. Inputs exercise nested calls, changed
@@ -146,7 +146,7 @@ step body with the previous accumulator and zero-based index, sharing the
 same fuel and read counters. Three fixed slots hold count, accumulator and
 index. Nested loops allocate distinct slots subject to the same spill limit.
 
-The 25 repeat programs include exact fuel success and exhaustion, exhaustion
+The 31 repeat programs include exact fuel success and exhaustion, exhaustion
 after 3332 reads, count and seed faults, dynamic counts, nested loops, and
 competing arithmetic and bounds faults. The exact #83 source is also compiled
 with compileExpression. The test requires the same source and IR as the
@@ -154,3 +154,21 @@ pinned fixture but different objects. It verifies the reusable text against
 the source-tree assembler and runs all 576 PCM inputs plus missing and
 malformed frames through the same host and signed sample oracle. The pinned
 path remains a separate control. These are closed qualification runs only.
+
+### Grouped visit accounting
+
+The reusable compiler now accumulates visits during emission and emits
+a single add and unsigned limit check for a straight-line group. The group
+can span constants, verified parameter moves, fixed header length loads,
+private spills and inlined argument setup. These operations cannot fault
+or increment payload reads. It ends before arithmetic, comparison, byte
+bounds checks and payload loads, before repeat count validation, at every
+control-flow edge and before returning. Thus no charge crosses a fault,
+read, branch or loop boundary. A step body pays again on each iteration.
+
+An overrun clamps the reported visit count to 10000 before returning Limit.
+An invalid repeat count uses a different exit that retains actual visits.
+The largest possible sum is 10000 plus 10001, safely within uint32. Six
+additional programs exercise exact and insufficient fuel on byte reads,
+overflow and comparisons. The original accounting remains available to
+the private benchmark and the pinned control is unchanged.
