@@ -63,9 +63,9 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
   console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, 13 gate and 8 inert decoder controls');
 });
 
-test('Windows private pair: ML64 reference, linked-byte validation and native ABI caller',{
-  skip:process.platform!=='win32'||process.arch!=='x64'
-},()=>{
+// Register native-only test on the platform it actually qualifies; the
+// static compiler/decoder/interpreter tests above run on every platform.
+if(process.platform==='win32'&&process.arch==='x64')test('Windows private pair: ML64 reference, linked-byte validation and native ABI caller',()=>{
   const link=process.env.RUNELLE_LINK,sdk=process.env.RUNELLE_KERNEL32;
   assert.ok(link&&path.isAbsolute(link)&&fs.statSync(link).isFile(),'Set RUNELLE_LINK');
   assert.ok(sdk&&path.isAbsolute(sdk)&&fs.statSync(sdk).isFile(),'Set RUNELLE_KERNEL32');
@@ -107,4 +107,16 @@ test('Windows private pair: ML64 reference, linked-byte validation and native AB
     }
     console.log('Windows pair native ABI qualification:',fixtures.length+'/'+fixtures.length,'objects',logical+' logical inputs',probes+' direct calls (candidate/reference, clean/dirty upper halves), shadow/alignment/RSP/GPR/XMM probes');
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+}); else test('Foreign host: compile-only COFF artifact and unsupported native targets',()=>{
+  // Explicitly qualify the cross-target producer without pretending to
+  // execute Windows bytes. There is no native execution API on this module.
+  const module=require('./windows-pair');
+  assert.deepEqual(Object.keys(module),['compilePair']);
+  const a=module.compilePair(fixtures[0].source,'windows-x64');
+  assert.deepEqual(Object.keys(a).sort(),['object','type']);
+  assert.ok(Buffer.isBuffer(a.object));assert.equal(a.object.readUInt16LE(0),0x8664);
+  assert.deepEqual(decode(validateObject(a.object)),decode(validateObject(module.compilePair(fixtures[0].source,'windows-x64').object)));
+  for(const target of ['linux-x64','macos-x64','macos-arm64','wasm32',undefined])
+    assert.throws(()=>module.compilePair(fixtures[0].source,target),'foreign target '+target);
+  console.log('Windows pair foreign host:',process.platform,process.arch,'compile-only COFF verified; no native execution');
 });

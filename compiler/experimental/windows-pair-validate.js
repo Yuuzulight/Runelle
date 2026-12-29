@@ -39,7 +39,7 @@ function referenceText(obj){
   const start=symbols.get('pairref'),end=symbols.get('pairref_end');
   assert.ok(start&&end&&start.section===end.section&&start.section>=1&&start.section<=count);
   const at=20+40*(start.section-1);
-  assert.equal(obj.subarray(at,at+8).toString('hex'),'2e74657874000000');
+  // ML64 uses the exact .text$mn subsection before LINK combines it\n  // into the executable .text section. No other subsection is accepted.\n  assert.ok(['2e74657874000000','2e74657874246d6e'].includes(obj.subarray(at,at+8).toString('hex')),'reference code section');\n  const flags=obj.readUInt32LE(at+36);assert.ok((flags&0x20000000)!==0&&(flags&0x80000000)===0&&(flags&0x20)!==0,'reference RX code');
   const n=obj.readUInt32LE(at+16),off=obj.readUInt32LE(at+20);
   assert.equal(obj.readUInt16LE(at+32),0,'reference has relocation');
   assert.ok(off>=20+40*count&&off+n<=obj.length);
