@@ -2752,6 +2752,56 @@ the original error path and a larger set of checked helper declarations.
 The earlier scanner proof stays independent. Public bindings and
 production entry points remain unchanged.
 
+### Complete bump guard through the restricted native compiler
+
+LST3 compiles the exact definitions of bad() and bump() from
+bootstrap/compiler.runelle lines 2 and 5–10, with system limit 0
+or 256 and a top-level return bump(). Both declaration slots are
+occupied. The 22260-byte Runelle compiler uses the if arm, signed
+lt and the existing read, put and get operations. Its abort arm
+admits only literal 2. The 57821-byte lowering pass specializes
+883 sites. The entry reservation requires an explicit limit in
+0–256 even though there is no loop head in these two functions.
+
+The harness owns a 268-byte read-only snapshot of the unread suffix.
+Three little-endian u32 words give its length, pending terminal error
+flag and count of completed bumps. The remaining 256 bytes have zero
+padding. The count is a synthetic checkpoint for one call. This tests
+the exact limit without materializing a 65538-byte input. The suffix
+cursor starts at zero. No caller addresses, stdin or write service
+are available to the image.
+
+A terminal error on an empty suffix exits with status 3 before either
+store, even at count 65537. Otherwise the read delivers an unsigned
+byte or EOF (-1). Only a byte advances the cursor. The first store
+updates cell 0. The checked increment then writes cell 2, and lt
+reads that updated count. Exactly 65537 succeeds. At 65538 the call
+to bad() aborts with status 2. Both faults leave stdout empty. A
+successful bump returns zero with the original budget and restored
+depth. The harness checks service PCs, phases, saved registers,
+stack depths and the stack sentinel, and reports lookahead, count,
+cursor and remaining budget. Only a taken loop would spend a tick.
+
+The hosted compiler and independent GNU assembly must agree on both
+236-byte images. Each native build verifies the resulting records,
+linked text, snapshot, segment permissions, dispatch slots and branch
+targets. Five starting counts (0, 1, 65535, 65536 and 65537), five
+suffixes and two terminal modes at each budget give 72 returns, 18
+guard faults and 10 read errors. There are four compiler traces with
+reset, 23 empty refusals, 886 invalid lowering controls, 236 static
+image mutations and ten damaged snapshots. No damaged image runs.
+
+The original LST2 traversal remains a separate fuel test. The full
+hosted compiler accepts ch() and space() with a main declaration.
+Direct top-level return space() fails because numarg() records Bool
+arithmetic in cell 71 and the top-level return checks that marker.
+LST3 refuses the main fixture. Actual whitespace skipping still needs
+eq, checked main entry and more declarations, and composition of the
+guard with the budgeted while arm. Token recognition also needs the
+token cell, classification and suffix accumulation. Neither the
+standalone scanner witnesses nor these profiles compile the compiler
+itself.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2852,7 +2902,14 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 165 && timeout 780 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 165 && timeout 780 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
+
+The limit on CPU seconds applies per process. The parent uses a 256 MiB
+V8 old-space ceiling. Each profile checks its three framing failures
+and every recovered service-site mutation in a separate worker with
+48 MiB of old space and a 45-second timeout. Each worker submits one
+damaged buffer at a time to the verified lowering pass. The test logs
+CPU and peak resident size separately from these heap ceilings.
 
 This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,
@@ -2883,7 +2940,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all seventy-one raw and linked programs and
+oracles. The two runs must agree on all seventy-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

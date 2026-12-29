@@ -65,7 +65,11 @@
 .endif
 .set .Lkeyword,24389253
 .else
+.ifdef GUARD
+.set endcode,22260
+.else
 .set endcode,18284
+.endif
 .endif
 .else
 .set endcode,17830
@@ -183,6 +187,22 @@
 6:  sub r8d,365
 5:
 .endif
+.ifdef GUARD
+    # Guard-only intrinsic sites have private keys. Translate the
+    # ordinary call arm and stmt/body suffix back to HEADER offsets.
+    cmp r8d,6587
+    jb 5f
+    cmp r8d,11017
+    jae 6f
+    add r8d,90000
+    jmp 9f
+6:  cmp r8d,12387
+    ja 7f
+    sub r8d,4105
+    jmp 5f
+7:  sub r8d,3976
+5:
+.endif
     # main() now includes the pinned limit arm. Give the new service
     # sites disjoint keys and translate only the unchanged suffix.
     cmp r8d,16821
@@ -288,6 +308,11 @@
 .ifdef BLOCK
 .ifdef HEADER
     fixed 18,16875
+.ifdef GUARD
+    fixed 18,97182,97308
+    fixed 60,98628,98684,98779
+    fixed 6,98950,98983,100472
+.endif
 .ifdef LOOP
 .ifdef STATE
     fixed 18,77182,77308
@@ -587,6 +612,17 @@
 
 .Lput:
     caller
+.ifdef GUARD
+    fixed 4,96587,96633,96679,96725,96771,96817,96863,96909,96955
+    fixed 4,97001,97047,97099,97145,97214,97260,97340,97386,97437
+    fixed 4,97483,97535,97581,97627,97720,97766,97886,97932,97978
+    fixed 4,98024,98070,98116,98162,98208,98306,98352,98420,98466
+    fixed 4,98512,98558,99762,100182,100228,100296,100342,100388,100548
+    fixed 4,100599,100765,100811,100857,100903
+    fixed 71,98828
+    fixed 60,99081,99874,100001,100667,100971
+    fixed 8,99252
+.endif
 .ifdef LIVE
 .ifdef LOADS
 .ifdef SCOPED
@@ -612,6 +648,14 @@
     jne .Linvalid
     cmp edx,[r15+report+8]
     jne .Linvalid
+.ifdef GUARD
+    # The guard has no loop-head service. Enforce the same mandatory
+    # budget prefix and ceiling at entry reservation.
+    cmp DWORD PTR [r15+cells+72],1
+    jne .Lreject
+    cmp DWORD PTR [r15+image+2],256
+    ja .Lreject
+.endif
     xor eax,eax
     cmp DWORD PTR [r15+cells+72],0
     je 2f
@@ -1463,7 +1507,11 @@ _start:
     cmp DWORD PTR [r15],0x3956494c
 .endif
 .else
+.ifdef GUARD
+    cmp DWORD PTR [r15],0x3354534c
+.else
     cmp DWORD PTR [r15],0x3856494c
+.endif
 .endif
 .else
     cmp DWORD PTR [r15],0x3756494c

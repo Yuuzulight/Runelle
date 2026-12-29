@@ -273,7 +273,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check aabd1ddbfec893170dbf6410363e445b8bbe55f0da8bb6fb765ccf1821968e53 direct.object
@@ -289,7 +289,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check b127cea831c0d9542eaa8d062e39a6d16822a5d8e8dec061299c4d7bc579fcbb direct.object
@@ -305,7 +305,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 9a21a17b2ba1c1936789904353f4e929ea09e5ddde15f891aff423ac59500a06 direct.object
@@ -321,7 +321,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 8a44023d4f1dec3f6eec0ce9d796a3e8ff0f23f2dfa2c45694e4be3c8119db20 direct.object
@@ -337,7 +337,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check a529a5b5a0419cc5e8230799ee5dfec65fab3be95ba8c105ab7dbad7b0d2382e direct.object
@@ -349,7 +349,7 @@ cmp direct.object direct.text
 mkdir ../pair
 cd ../pair
 cp ../block/direct.bin direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 72a138c230e485e646e2000b9d7d704fb3807625c33c24170e8e341067d146ae direct.object
@@ -360,7 +360,7 @@ cmp direct.object direct.text
 mkdir ../series
 cd ../series
 cp ../block/direct.bin direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 70023fb1e2bcf68787c81dd95455892ca69b4c6f3a2741adf8e2c098f2691aca direct.object
@@ -371,7 +371,7 @@ cmp direct.object direct.text
 mkdir ../deep
 cd ../deep
 cp ../block/direct.bin direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 844a69188495c01b47ba442d71122103e85efb4dceafb60ecb0b2da2bef77137 direct.object
@@ -387,7 +387,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 --defsym HEADER=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check bacfecfb7bd6d45c6d16d7dbdee2516904a121a584adb474e2ef2522ac2c67d7 direct.object
@@ -403,7 +403,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 --defsym HEADER=1 --defsym LOOP=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check ee615dd8d4b83d01ae043f230ca00ec65d3a77a884310d0c02a4a3aee3407a6c direct.object
@@ -419,7 +419,7 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 --defsym HEADER=1 --defsym LOOP=1 --defsym STATE=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 55ceca60ebcd620f29effff1bf8b7f0ad69cf776b9d97aa84a02e69653b4feca direct.object
@@ -435,10 +435,26 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 5930a26dfaf85b1bef8a07328274319648193b5714bfd270daceb5b5cd0d6b22 ../../recur-direct.S
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
 as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 --defsym HEADER=1 --defsym LOOP=1 --defsym STATE=1 --defsym CURSOR=1 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check 0ae20ba713ec866f4fe4192e305635d3b4ca7ce32eb86706dd3b68ddb75c8f88 direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text
+
+cd ../guard
+for stage in stage2 stage3; do
+    check 60cbe9d23e71f79945069aa1bacfac38353cc2ad53e4db5562b4d3a2d395c796 "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check d459ccfc3c6d3b873a6fdbd76d8c6d6e87884627cc970a1888f84fac56e84d92 "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+check cbcfad97f6bb3c7f54386d5ecadfbb23957f8e9ca465a12d97a8fe350efc2f44 ../../recur-direct.S
+as --64 --defsym LIVE=1 --defsym LOADS=1 --defsym SCOPED=1 --defsym BLOCK=1 --defsym PAIR=1 --defsym SERIES=1 --defsym DEEP=1 --defsym HEADER=1 --defsym GUARD=1 -o direct.o ../../recur-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check 231f4f1aeb5b47d0e9eb25a3e28da35b7d84008aad9f8e9eebfcc00b2fab4c06 direct.object
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text

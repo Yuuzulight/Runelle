@@ -1152,6 +1152,7 @@ if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree),...malformedLocals],scopeRows,
   });
   if (hostTarget === 'linux-x64') qualifySnapshot(reader);
+  if (hostTarget === 'linux-x64') console.log('Bridge parent CPU us and peak KiB',process.cpuUsage(),process.resourceUsage().maxRSS);
 }
 // Restore the checked source for assembly comparison after both replays.
 // Only the historical helper cases use a transformed scalar source.

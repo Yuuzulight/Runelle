@@ -612,3 +612,15 @@ cmp cursor/special.stage2 cursor/special.stage3
 cmp cursor/body.stage2 cursor/body.stage3
 cp cursor/special.stage3 cursor/special.bin
 package cursor/special 1bd8f0375d4c591d76e91833afd05ad7bb070947d12700efcf52fef6e9514607
+
+check f289f14fbcaebafbf5883c8d9e372b6f4e27d37ae31dc7bf98729ad4557b6a0c ../guard.runelle
+check e65aec61f8ab940f229524c0c048a705da06394fd51c835cb0b0dc81b3b0f666 ../guard-lower.runelle
+mkdir guard
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../guard.runelle > "guard/body.$stage"
+    timeout 5 "./$stage" < ../guard-lower.runelle > "guard/special.$stage"
+done
+cmp guard/special.stage2 guard/special.stage3
+cmp guard/body.stage2 guard/body.stage3
+cp guard/special.stage3 guard/special.bin
+package guard/special 6cdc8bf8ae6912661ceac7f6b1a0f9fbdf795116b63104c0f206d506d8765fda

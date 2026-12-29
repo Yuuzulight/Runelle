@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {join} = require('node:path');
-const {execFileSync,spawnSync} = require('node:child_process');
+const {execFileSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const {decode} = require('./hosted');
 const stack = require('./stack-check');
@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'guard') return {
+    end:22260,entry:'4093a7',extent:'008558',sites:[883,467,100],
+    syscalls:[0x83d1,0x8531,0x8554],
+    hash:'231f4f1aeb5b47d0e9eb25a3e28da35b7d84008aad9f8e9eebfcc00b2fab4c06',
+  };
   if (profile === 'cursor') return {
     end:22018,entry:'40967e',extent:'00883d',sites:[879,458,102],
     syscalls:[0x86a8,0x8816,0x8839],
@@ -282,19 +287,41 @@ function verifyImage(dir,special,bind) {
 
   return calls;
 }
+// One bounded process per verified profile. Stream one damaged input
+// at a time. Only the already verified special program is launched.
 function rejectLowerings(dir,mixed,calls) {
-  // Reject a damaged template at every independently recovered site.
-  const controls = [mixed.bytes.subarray(1),mixed.bytes.subarray(0,-1),Buffer.concat([mixed.bytes,Buffer.of(0)])];
-  for (const pc of calls) {
-    const copy = Buffer.from(mixed.bytes);
-    copy[pc+(copy[pc]===185 ? 1 : 5)] ^= 1;
-    controls.push(copy);
-  }
-  for (const input of controls) {
-    const r = spawnSync('./special',[],{cwd:dir,env,input,timeout:2000,maxBuffer:8192});
+  const input=JSON.stringify({hex:mixed.bytes.toString('hex'),calls});
+  const {count,cpu,rss}=JSON.parse(execFileSync(process.execPath,['--max-old-space-size=48','-e','('+rejectBatch.toString()+')()'],{
+    cwd:dir,env,input,timeout:45000,maxBuffer:2048,
+  }));
+  assert.equal(count,calls.length+3);
+  console.log(calls.length,'direct service sites,',count,'invalid lowerings rejected, batch CPU us',cpu,'peak KiB',rss);
+}
+function rejectBatch() {
+  const fs=require('node:fs');
+  const assert=require('node:assert/strict');
+  const {spawnSync}=require('node:child_process');
+  const {hex,calls}=JSON.parse(fs.readFileSync(0,'utf8'));
+  const bytes=Buffer.from(hex,'hex');
+  assert(bytes.length<=65536 && calls.length<1024);
+  let count=0;
+  function reject(input) {
+    const r=spawnSync('./special',[],{input,timeout:2000,maxBuffer:8192});
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stdout.length,r.stderr.length],[2,0,0]);
+    count++;
   }
-  console.log(calls.length,'direct service sites,',controls.length,'invalid lowerings rejected');
+  reject(bytes.subarray(1));
+  reject(bytes.subarray(0,-1));
+  reject(Buffer.concat([bytes,Buffer.of(0)]));
+  for (const pc of calls) {
+    const copy=Buffer.from(bytes);
+    const at=pc+(copy[pc]===185 ? 1 : 5);
+    assert(Number.isInteger(pc) && pc>=0 && at<copy.length);
+    copy[at]^=1;
+    reject(copy);
+  }
+  const {userCPUTime,systemCPUTime,maxRSS}=process.resourceUsage();
+  process.stdout.write(JSON.stringify({count,cpu:userCPUTime+systemCPUTime,rss:maxRSS}));
 }
 module.exports = {prepare,verify,oracle};
