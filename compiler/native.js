@@ -3,12 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { lower } = require('./scalar');
+const { lower, lowerConstants } = require('./scalar');
 const { object } = require('./x64');
 const { Fault } = require('../runelle/check');
 
-function native(source, observe) {
-  const ir = lower(source);
+function nativeIR(ir, observe) {
   const bytes = object(ir);
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Requires Windows x64');
   const root = process.env['ProgramFiles(x86)'];
@@ -38,4 +37,6 @@ function native(source, observe) {
   }
 }
 
-module.exports = { native };
+function native(source, observe) { return nativeIR(lower(source), observe); }
+function nativeConstants(source, observe) { return nativeIR(lowerConstants(source), observe); }
+module.exports = { native, nativeConstants };

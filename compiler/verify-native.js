@@ -4,10 +4,11 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { run } = require('../runelle/pure');
-const { native } = require('./native');
+const { native, nativeConstants } = require('./native');
 const { cases, invalid } = require('./scalar-cases');
 const spellCases = require('../examples/system/spell-scalar-cases');
 const weaveCases = require('../examples/system/weave-scalar-cases');
+const constantCases = require('../examples/constants/compiled-cases');
 
 // Only system tools on PATH. Use absolute Node and linker paths.
 process.env.PATH = process.env.SystemRoot + '\\System32';
@@ -57,6 +58,23 @@ function verifyCases(controls, label = '') {
 verifyCases(cases);
 verifyCases(spellCases, 'Spell alias: ');
 verifyCases(weaveCases, 'Weave: ');
+// Keep all previous corpus cases unchanged. Compare the explicitly opted-in
+// constant profile to independent inline controls as actual linked Windows PE.
+let constantEqual=0;
+for (const {name,source,inline,expected} of constantCases) {
+  assert.equal(outcome(()=>run(source)),expected,name);
+  assert.equal(outcome(()=>run(inline)),expected,name);
+  let a,b;
+  assert.equal(outcome(()=>nativeConstants(source,(obj,pe)=>{a={obj,pe}})),expected,name);
+  assert.equal(outcome(()=>native(inline,(obj,pe)=>{b={obj,pe}})),expected,name);
+  assert.ok(a&&b,name);
+  assert.deepEqual(a.obj,b.obj,name);
+  if(a.pe.equals(b.pe)) constantEqual++;
+  else reportDifference(a.pe,b.pe);
+  console.log('Compiled constant:',name,'COFF SHA256',hash(a.obj),'PE pair',hash(a.pe),hash(b.pe));
+}
+console.log('Compiled constant: PE byte equality observed',constantEqual,'of',constantCases.length,'pairs');
+assert.equal(constantEqual,constantCases.length,'Compiled constant linked PE bytes differ');
 for (const [file,status,output] of [
   ['sum.runelle',0,'10'], ['compiler/pick.runelle',0,'-4'],
   ['compiler/digit.runelle',0,'true'], ['example.runelle',1,'Syntax'],

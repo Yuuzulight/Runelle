@@ -659,7 +659,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
 
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
-function parseScalar(source) {
+function scalarProgram(source, allowConstants) {
   const unit = strings.tokenizePure(source);
   if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
     throw new Fault('UnsupportedWard',unit.tokens[1].line);
@@ -668,13 +668,17 @@ function parseScalar(source) {
   if (program.hasTraits) throw new Fault('UnsupportedTraits');
   if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
   if (program.hasStrings) throw new Fault('UnsupportedStrings');
-  if (program.hasConstants) throw new Fault('UnsupportedConstants');
+  if (program.hasConstants && !allowConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
   if (program.hasInput) throw new Fault('UnsupportedBytes');
   if (program.data.size) throw new Fault('UnsupportedData');
   return program;
 }
+
+function parseScalar(source) { return scalarProgram(source, false); }
+// Explicit experimental compiler profile. Verification and replay keep parseScalar.
+function parseScalarConstants(source) { return scalarProgram(source, true); }
 
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
@@ -824,4 +828,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseScalar, parseScalarConstants, run, runResult, runEnumResult, evaluate, MAX_BYTES };

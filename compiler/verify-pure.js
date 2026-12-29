@@ -6,7 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { run } = require('../runelle/pure');
-const { emitPure } = require('./pure');
+const { emitPure, emitPureConstants } = require('./pure');
+const { nativeConstants } = require('./native');
+const constantCases = require('../examples/constants/compiled-cases');
 
 const direct = process.argv.includes('--native') ? [require('./native').native] : [];
 const useWasmtime = process.argv.includes('--wasmtime');
@@ -61,6 +63,49 @@ try {
     }
     console.log(label + ' parity passed', controls.length, ...(useWasmtime ? ['wasmtime'] : []));
   }
+  // Keep the existing corpus and controls unchanged. This distinct, explicit
+  // profile checks equivalent inline literals through real target artifacts.
+  for (const {name,source,inline,expected} of constantCases) {
+    const runExpected = target => {
+      if (typeof expected === 'string')
+        assert.throws(target,e=>e.detail?.code===expected,name);
+      else assert.equal(target(),expected,name);
+    };
+    runExpected(()=>run(source)); runExpected(()=>run(inline));
+    if (direct.length) {
+      let a,b;
+      runExpected(()=>nativeConstants(source,(obj,pe)=>{a=[obj,pe]}));
+      runExpected(()=>direct[0](inline,(obj,pe)=>{b=[obj,pe]}));
+      assert.ok(a&&b,name); assert.deepEqual(a,b,name);
+    }
+    const raw=BigInt(({Overflow:2147483648,Division:2147483649,Limit:2147483650})[expected]??expected);
+    const rust=emitPureConstants(source), control=emitPure(inline);
+    assert.equal(rust,control,name);
+    function build(text) {
+      fs.writeFileSync(path.join(dir,'pure.rs'),text);
+      invoke('rustc',[...flags,'-o','pure.exe']);
+      assert.equal(BigInt(invoke(path.join(dir,'pure.exe'),[]).toString().trim()),raw,name);
+      invoke('rustc',[...flags,'--target=wasm32-unknown-unknown','--crate-type=cdylib',
+        '-Clink-arg=--threads=1','-Cpanic=abort','-o','pure.wasm']);
+      const blob=fs.readFileSync(path.join(dir,'pure.wasm'));
+      const mod=new WebAssembly.Module(blob);
+      assert.deepEqual(WebAssembly.Module.imports(mod),[],name);
+      const instance=new WebAssembly.Instance(mod);
+      assert.equal(instance.exports.execute(),raw,name);
+      assert.equal(instance.exports.execute(),raw,name);
+      if (useWasmtime) {
+        const out=execFileSync('wasmtime',['run','--invoke','execute',path.join(dir,'pure.wasm')],
+          {cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000,windowsHide:true}).trim();
+        assert.equal(BigInt(out),raw,name);
+      }
+      return blob;
+    }
+    // Rust text and Wasm bytes are deterministic; PE and COFF exact bytes
+    // are checked separately on actual Windows. Rust host exe format can
+    // carry platform linker metadata, so compare its result, not its bytes.
+    assert.deepEqual(build(rust),build(control),name);
+  }
+  console.log('Compiled constant parity passed',constantCases.length,...(useWasmtime?['wasmtime']:[]));
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }
