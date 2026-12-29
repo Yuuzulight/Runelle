@@ -75,6 +75,7 @@ pub extern "C" fn execute() -> i64 {
     ${control ? `if fuel >= 3*count {
         if let Some(sum) = x.checked_add(count*(count-1)/2) {
             fuel-=3*count;
+            debug_assert!(fuel >= 0);
             return sum as i64;
         }
     }` : ''}

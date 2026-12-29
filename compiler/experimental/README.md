@@ -95,7 +95,10 @@ assembly and object checks above before any execution. Then grow the opcode
 set one verified operation at a time. This first step still depends on a
 trusted bootstrap seed and the JS frontend and packager.
 
-## Checked repeat benchmark
+## Register loop benchmark (historical)
+
+For this first comparison use commit 2746925d025e6870288160794afd4663f08f96ee.
+For the current version see [Guarded sum benchmark](#guarded-sum-benchmark).
 
 Run only from a trusted candidate checkout on Linux x86-64, with a clean
 trusted baseline worktree at the specified sibling location. The benchmark
@@ -154,3 +157,72 @@ execution. Native qualification passed 35 baseline and 46 candidate cases.
 The median paired compute speedup was 2.42x with 12/12 faster pairs.
 The candidate still took 1.37x C and 1.60x Rust time by ratio of medians.
 These results do not measure general throughput or production CLI behavior.
+
+## Guarded sum benchmark
+
+Use the same trusted Linux setup as above, with the previous register-loop
+commit checked out at the fixed sibling path. Run these from the new head.
+
+    git worktree add --detach ../Runelle-register 2746925d025e6870288160794afd4663f08f96ee
+    (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/bench.js --triage > /tmp/triage.json)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/bench.js > /tmp/sum.json 2> /tmp/sum.asm)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/bench.js --control > /tmp/control.json 2> /tmp/control.asm)
+
+### Why the fast path is safe
+
+Only a verified two-parameter step adding the accumulator and index in
+either order qualifies. Count and seed evaluate once in the existing order,
+followed by the unsigned count check. The original register loop uses four
+branches per iteration including fuel, overflow and the back edge. GCC
+retains a checked loop and rustc unrolls four adds per trip. For this step
+the compiler can instead evaluate a guarded sum at runtime.
+
+* For n in [0,10000], the cost 3n is at most 30000. The product n(n-1)
+  is even and at most 99990000. At n=0 the product is zero. All these
+  intermediates fit signed 32 bits.
+* By induction after k steps the mathematical result is seed + k(k-1)/2.
+  Each increment is nonnegative. The seed is already in range, so a
+  representable final sum proves every prefix representable. The generated
+  code uses lea, imul, shr and a signed add with jo on the actual operands.
+* Only if fuel suffices and the sum fits does the code deduct 3n and commit
+  the result. Otherwise the untouched seed, count, index zero and original
+  fuel enter the old checked loop. This includes the case where an early
+  overflow beats a later Limit. No speculative arithmetic traps.
+* An independent stepwise test checks the cost, delta and overflow threshold
+  for every legal count. The 61 trusted native fixtures cover both orders,
+  nested and computed arguments, exact and insufficient budgets, competing
+  faults, overflow edges and the earlier corpus. They pass the independent
+  GNU assembler, ELF, linked-byte and interpreter checks. No change to the
+  ordinary CLI, Windows path or executable input surface.
+
+### Same-host results
+
+[Six-round screening](sum-triage.csv) and [12-round confirmation](sum-confirmation.csv)
+used the same closed 3000-step sum, 17 seed, checked host, rotating/reversing
+order and metric definitions above. Candidate code at
+9cdcc58b83d2657d4fffe9e4a9f69b8a63008096, baseline 2746925d025e6870288160794afd4663f08f96ee.
+Debian 13.7 Linux 6.18.64, Xeon Platinum 8573C VM pinned to CPU 2, Node
+24.22.3, GCC 14.2.0 -O3, rustc 1.85.0 -O with overflow checks enabled,
+GNU binutils 2.44. Confirmation medians ± MAD follow.
+
+| Compiler | Fresh build ms | Link ms | Empty process ms | ns per checked call |
+|---|---:|---:|---:|---:|
+| Register loop | 48.89 ± 3.52 | 21.98 ± 0.26 | 1.94 ± 0.20 | 2330.78 ± 68.84 |
+| Guarded sum | 46.96 ± 3.93 | 22.06 ± 1.00 | 1.91 ± 0.16 | 3.69 ± 0.33 |
+| C loop | 28.50 ± 0.91 | 21.14 ± 0.80 | 1.93 ± 0.04 | 1673.70 ± 19.32 |
+| Rust loop | 28.97 ± 2.14 | 24.51 ± 2.66 | 2.29 ± 0.29 | 1422.03 ± 18.99 |
+
+All 480048 confirmation calls matched 4498517. The guarded sum took less
+time than each loop in 12/12 rounds. Median paired speedup over the prior
+register loop was 626.57x. This measures elimination of a specific recurrence.
+It says little about other steps, dynamic inputs or compiler startup.
+
+In a [separate six-round control](sum-control.csv) the same guarded formula
+was written by hand in C and Rust. Both optimizers reduced execute to mov
+eax,4498517 and ret. C measured 1.14 ± 0.13 ns and Rust 1.15 ± 0.08 ns,
+ahead of Runelle at 3.68 ± 0.33 ns. The [initial control](sum-control-initial.csv)
+had the same outcome before adding a debug assertion to silence a rustc
+unused-fuel warning. The fast batches last only tens of microseconds and
+include call and result-check overhead. A comparison with changing seeds
+and counts requires an independently validated parameterized entry point.
