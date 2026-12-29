@@ -3,7 +3,9 @@
 const { parseScalar } = require('../runelle/pure');
 
 // All names are numeric slots. Bool is represented internally by 0 or 1.
-function emitPure(source) {
+// Return the checked root type alongside the generated Rust so a caller that
+// needs the output type does not parse and check the same source again.
+function emitPureWithType(source) {
   const { functions, root } = parseScalar(source);
   function emit(n) {
     function value() {
@@ -38,6 +40,11 @@ function emitPure(source) {
     '#[no_mangle] pub extern "C" fn execute()->i64 { match run(&mut 10000) {',
     'Ok(v) => v as i64, Err(e) => 2147483647i64 + e as i64 } }',
     '#[cfg(not(target_arch="wasm32"))] fn main(){ println!("{}",execute()); }');
-  return lines.join('\n');
+  return { rust: lines.join('\n'), rootType: root.type };
 }
-module.exports = { emitPure };
+
+// Keep the existing string-returning API for all other backends and embedders.
+function emitPure(source) {
+  return emitPureWithType(source).rust;
+}
+module.exports = { emitPure, emitPureWithType };
