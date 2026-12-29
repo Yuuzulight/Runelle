@@ -413,3 +413,20 @@ test('wide immutable collections in three SSE2 registers and mixed-width slots',
       [offsets,{value:7,spent:33}]]),
     [3048,3049,3050,3068,3069,3070,3073,3074,3075],collectionResult);
 });
+
+test('static all predicates and the original sequential iterator',()=>{
+  const {cases,sequential,alternate,storage,stop,limit}=require('./form-all-cases');
+  const {all}=require('./form-ir');
+  const {compileAll}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=all.lower(sequential);
+  assert.throws(()=>compileAll(sequential,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[2][1][2][2][1]=1;
+  assert.throws(()=>compileAll(sequential,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileAll(alternate,all.lower(alternate.replace('all(p)','all(q)')),'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,all,compileAll,'UnsupportedCollection',null,
+    new Map([[sequential,{value:false,spent:17}],[storage,{fault:'Storage',spent:3069}],
+      [stop,{value:false,spent:3064}]]),
+    [3063,3064,3065,3068,3069,3070],collectionResult);
+});

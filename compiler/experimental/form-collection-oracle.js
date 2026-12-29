@@ -24,7 +24,7 @@ module.exports=function compare({cases,filled,over,capacityFirst},{lower,prepare
     for (const b of budgets) {
       if (b>9996) continue;
       const padded=s.slice(0,start)+'fn pad(v:Bool,i:Int)->Bool{return v} return if repeat('+
-        (9996-b)+',true,pad){'+s.slice(start+6)+'}else{'+(typeof want==='boolean'?'false':'0')+'}';
+        (9996-b)+',true,pad){'+s.slice(start+6)+'}else{'+(JSON.parse(w)[2].at(-1)[1]==='Bool'?'false':'0')+'}';
       const ref=oracle(padded);
       assert.deepEqual(ref,b<spent?{fault:'Limit'}:answer);
       assert.deepEqual(evaluate(b),{...ref,spent:Math.min(b,spent)});

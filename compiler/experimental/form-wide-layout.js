@@ -1,5 +1,5 @@
 'use strict';
-const {wide}=require('./form-ir');
+const {wide,all}=require('./form-ir');
 const {copyWide}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -10,6 +10,8 @@ const width=t=>t==='Int'||t==='Bool'?16:48;
 function peaks(functions) {
   const sizes=[];
   function peak([op,,k,args]) {
+    // Receiver, two scalar arguments, return address and saved RBP.
+    if (op==='all') return Math.max(peak(args[0]),48+32+16+sizes[k[1]]);
     if (op==='call') {
       let live=0,high=0;
       for (const child of args) {
@@ -27,7 +29,8 @@ function peaks(functions) {
 
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
-function validate(source,plan) {
+function checkPlan(source,plan,iteration) {
+  const sites=[];
   check(typeof plan==='string' && plan.length<=65536);
   const p=parse(source),rows=[],calls=[],highs=[],limits=new Map();
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
@@ -40,7 +43,8 @@ function validate(source,plan) {
   }
   check(rows.some(([,d])=>d[1]>3));
   const blocks=t=>p.data.has(t)?3:1;
-  for (const f of [...p.functions.values(),{types:[],body:p.root}]) {
+  const routines=[...p.functions.values(),{types:[],body:p.root}];
+  for (const [id,f] of routines.entries()) {
     const slots=[];
     let address=1,high=0;
     for (const t of f.types.slice().reverse()) {
@@ -54,6 +58,15 @@ function validate(source,plan) {
         walk(child,live);
         if (n.kind==='call' || (n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
       }
+      if (n.kind==='all') {
+        const owner=n.args[0].type,d=p.data.get(owner);
+        check(iteration && limits.has(n.fn) && n.fn.types.length===2 &&
+          n.fn.types[0]===d.element && n.fn.types[1]==='Int' && n.fn.body.type==='Bool');
+        const steps=[];
+        for (let slot=1;slot<=d.capacity;slot++) steps.push([slot-1,4*slot]);
+        sites.push([id,owner,routines.indexOf(n.fn),steps]);
+        high=Math.max(high,live+6+limits.get(n.fn));
+      }
       if (n.kind==='call') {
         check(limits.has(n.fn));
         high=Math.max(high,live+1+limits.get(n.fn));
@@ -64,20 +77,32 @@ function validate(source,plan) {
     highs.push(16*high);
     check(24+16+16*high<=65536);
   }
-  check(plan===JSON.stringify(['CollectionSlots2',rows,calls,highs]));
+  if (iteration) check(sites.length>0);
+  check(plan===JSON.stringify(iteration?['AllSlots1',rows,calls,highs,sites]:
+    ['CollectionSlots2',rows,calls,highs]));
 }
 
-function layout(source,wire) {
-  wide.prepare(source,wire);
+function build(source,wire,iteration) {
+  (iteration?all:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const plan=JSON.stringify(['CollectionSlots2',rows,calls,peaks(fns)]);
-  validate(source,plan);
   const table=new Map(rows);
+  const record=[iteration?'AllSlots1':'CollectionSlots2',rows,calls,peaks(fns)];
+  if (iteration) {
+    const sites=[];
+    function collect(id,[op,,k,args]) {
+      for (const child of args) collect(id,child);
+      if (op==='all') sites.push([id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])]);
+    }
+    fns.forEach((fn,id)=>collect(id,fn[2]));
+    record.push(sites);
+  }
+  const plan=JSON.stringify(record);
+  checkPlan(source,plan,iteration);
   function encode(owner,...items) {
     check(table.has(owner));
     const [type,capacity,start,offsets]=table.get(owner);
@@ -111,4 +136,7 @@ function decode(source,expected,actual,bytes) {
   }
   return Object.freeze({type:expected,items:Object.freeze(items)});
 }
-module.exports={layout,validate,decode};
+module.exports={
+  layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
+  allLayout:(s,w)=>build(s,w,true),validateAll:(s,p)=>checkPlan(s,p,true)
+};
