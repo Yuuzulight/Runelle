@@ -144,3 +144,12 @@ assert.throws(() => decode(bytes));
 bytes.writeUInt32LE(0xffffffff, 4);
 assert.throws(() => decode(bytes));
 console.log(fixtures.length, 'objects,', comparisons, 'decoded outcomes matched, no native execution');
+
+// Only these trusted fixtures are available to the hosted hardware check.
+module.exports = ['add(21,21)', 'add(2147483647,1)', 'lt(-2147483648,2147483647)'].map(expr => {
+  const mod = checked(expr);
+  return { expr, text: leaf(mod), expected: [0, 2, 3, 10000].map(fuel => {
+    const r = evaluateModule(mod, { fuel });
+    return [fuel, r.fuelRemaining, r.ok ? 0 : r.fault === 'Limit' ? 3 : 1, r.ok ? r.raw : 0].join(' ');
+  }).join('\n') + '\n' };
+});

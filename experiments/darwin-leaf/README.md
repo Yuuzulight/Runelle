@@ -160,3 +160,26 @@ Structural acceptance alone does not imply Apple linker acceptance or safety.
    I/O. Port the front end in stages and compare canonical IR and emitted
    bytes. Claim broader self-hosting only when the expanded compiler builds
    its own source twice to a fresh fixed point and passes the same corpus.
+
+## Hosted qualification entry point
+
+Run `node --test experiments/darwin-leaf/leaf.test.js` for the offline
+check on every host. Only the native Darwin arm64 GitHub-hosted job adds
+a second test, named **Hosted Apple Silicon leaf disassembly, linked bytes
+and 12 native outcomes**. Require that specific passing test in the job
+log before reporting hardware evidence. The existing CI test discovery
+runs this file without workflow changes or skipped cases.
+
+That test checks hardware and translation status and uses the system
+assembler twice, once on the exact JS-emitted words and once on separate
+mnemonic recipes for add(21,21), add(2147483647,1) and
+lt(-2147483648,2147483647). It compares both real object sections to
+the encoder, compares otool disassembly, validates the trusted C and
+assembly objects, then links the raw-word object with those two objects.
+The hand-built structural specimen is never linked. It verifies signing,
+architecture, dependencies and the bytes at the linked symbol before
+running the fixed probe. bridge.s returns fuel and status packed into x0
+and the result word in x1, zeroing the result on faults. probe.c observes
+the aggregate at budgets 0, 2, 3 and 10000. Only those three fixtures
+are eligible. A pass covers neither the full scalar language nor a
+Runelle-written typed compiler.
