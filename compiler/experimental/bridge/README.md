@@ -669,7 +669,7 @@ open, repeated EOF and an empty invocation after a populated frame.
 
 ### Private native snapshot probe on Linux x64
 
-Run `timeout 510 node compiler/experimental/linux-x64.test.js --bridge`
+Run `timeout 660 node compiler/experimental/linux-x64.test.js --bridge`
 from the checkout root. This also runs the original 249 scalar executions
 and two fresh compiler builds. The original probes use hand-written assembly and a JS reference.
 A separate generated parser path below also consumes the two native
@@ -2209,10 +2209,63 @@ profile exclusions and 12 malformed frames. They include 42 versus 43
 pending calls, 48 versus 50 comparison events and images either side
 of the byte limit. Native failures require status 2 with empty output.
 Seven hosted diagnostics additionally check the first token and depth.
-The next dependency is actual parameter references via slot() and
+LOADS below adds actual parameter references via slot() and
 param() within this same live scope. Named types, local bindings and
 general statements are not supported by this path. The bootstrap seed
 and lowering pass still require their existing toolchain.
+
+### Direct formal value loads and checked fixture execution
+
+LOADS is a separate LIV2 profile. It keeps the 264-byte source frame,
+two live Int declarations, four-formal limit and all other LIVE bounds.
+Reassembling LIVE and RECUR retains both historical text hashes. The
+source moves slot() before expr() and selects the Int branch of param()
+from bootstrap/compiler.runelle lines 235–244. Without a following
+opening parenthesis, the token saved on the compiler stack is a value
+reference. Functions with local statements and named types are still
+excluded, so only the formal branch of value() is reachable here.
+
+slot() searches the active prefix of cells 84–87. For formal i counted
+from zero in a list of n, it sets cell 82 to n minus i. A miss aborts.
+param() reads cell 66+i and requires Int. The adapter checks the live
+declaration index, arity, name at the current stack top and zero type
+tag before permitting this read. It independently checks the emitted
+displacement. Left-to-right argument pushes place the last argument
+at RBP+16 after the return address and saved RBP. Thus the four
+possible signed Int32 loads use byte offsets 16, 24, 32 and 40.
+finish() still clears the active count and emits callee cleanup.
+A new declaration can reuse a name. In f(f) the call and argument
+resolve separately when the earlier function and the current formal
+are both named f. Duplicate formals, local shadowing, undeclared names
+and references after scope exit are refused.
+
+For each fresh build the compiler must return 19 exact reports and
+replay them after the refusals. The independent parser resolves values
+from an ordered formal list and evaluates calls in source order. It
+tracks argument pushes, return addresses and frame saves. A depth of
+42 nested source calls in the identity fixture still evaluates the
+inner call before entering its parent. The maximum live runtime stack
+across all 19 images is 80 bytes. The linked witness places a sentinel
+at 104 bytes and checks restored RSP, RBP, service base and depth 512.
+
+Only the first 19 exact reports can reach the execution gate. The
+ordered image digest is pinned. Both the hosted bootstrap and GNU
+assembler must match each image. Before execution the existing Linux
+x64 witness verifies the object, linked bytes and segments, direct
+targets, depth guards and trap sites. Disassembly must match the
+expected formal reads, return instructions and cleanup. All 19 signed
+results must match the source evaluator, including both Int32 extrema,
+all ten positions for arities one through four, permutation, repetition
+and nested calls that retain earlier arguments.
+
+Each build requires 52 native status-2 refusals with empty output
+(32 shared source failures, seven narrower exclusions and 13 frame
+controls) and 544 malformed lowerings. Twelve first-fault token and
+depth checks are hosted only. All 885 modified reports stay data.
+This subset has no arithmetic in the generated bodies. No new runtime
+overflow or depth trap is claimed. A next step is the pinned local
+binding and value() lookup path with checked leave() in the same live
+scope. This still depends on the bootstrap compiler and private pass.
 
 ### Native bootstrap depth boundary
 
@@ -2314,7 +2367,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 120 && timeout 510 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 120 && timeout 660 node compiler/experimental/linux-x64.test.js --bridge)
 
 This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,
@@ -2345,7 +2398,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifty-three raw and linked programs and
+oracles. The two runs must agree on all fifty-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

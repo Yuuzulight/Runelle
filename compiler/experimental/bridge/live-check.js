@@ -1,5 +1,5 @@
 'use strict';
-// Only fixed trusted compiler inputs. No generated fixture image is executed.
+// Closed fixtures. Only the LIV2 set can proceed to the linked execution gate.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -45,16 +45,46 @@ const excluded=[
   zero+'return add(1,2)',zero+'art main()->Int { return 1 }',
   two+'return '+binary(25),large(35),
 ];
-function frame(text) {
+// Exercise all ten formal positions as well as nontrivial caller frames.
+const identity=excluded[3];
+const reads=[identity];
+for (let n=1;n<=4;n++) {
+  const names=['aa','bb','cc','dd'].slice(0,n);
+  const args=['-2147483648','2147483647','-71','0'].slice(0,n);
+  for (const id of names)
+    reads.push('art pick('+names.map(x=>x+':Int').join(',')+')->Int { return '+id+' } return pick('+args.join(',')+')');
+}
+reads.push(
+  'art f(a:Int,b:Int)->Int { return a } art g(x:Int,y:Int)->Int { return f(y,x) } return g(-2,17)',
+  'art f(a:Int,b:Int)->Int { return b } art g(a:Int,b:Int)->Int { return f(f(a,b),f(b,a)) } return g(12,-99)',
+  'art f(x:Int)->Int { return x } art g(x:Int)->Int { return f(f(x)) } return f(g(f(-13)))',
+  'art f(x:Int,y:Int)->Int { return y } art g(y:Int)->Int { return f(y,y) } return g(53)',
+  'art f(x:Int)->Int { return x } art g(a:Int,b:Int,c:Int,d:Int)->Int { return f(c) } return g(1,2,-3,4)',
+  'art f(x:Int)->Int { return x } art g(f:Int)->Int { return f(f) } return g(-19)',
+  'art f(x:Int)->Int { return x } art g()->Int { return f(22) } return f(g())',
+  'art f(x:Int)->Int { return x } return '+unary(42));
+const badReads=[
+  'art f(x:Int)->Int { return y } return f(1)',
+  'art f(x:Int)->Int { return x } return x',
+  'art f(x:Int)->Int { return x } art g()->Int { return x } return g()',
+  'art f(x:Int,y:Int)->Int { return x } art g(x:Int)->Int { return f(x,y) } return g(1)',
+  'art f(x:Int)->Int { bind x=1 return x } return f(1)',
+  'art f(a:Int,b:Int,c:Int,a:Int)->Int { return a } return f(1,2,3,4)',
+  'art f(a:Int)->Int { return a } return f(z,2147483648)',
+  'art f(x:Int)->Int { return x() } return f(1)',
+  'art f(x:Int)->Int { return x } return f(2147483648)',
+  'art f(x:Int)->Int { return x } return '+unary(43),
+];
+function frame(text,loads) {
   const data=Buffer.alloc(264);
-  data.write('LIV1');
+  data.write(loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
   return data;
 }
 
-function model(dir,text) {
+function model(dir,text,plan) {
   // Single-pass symbol resolution. A name becomes available only after
   // its body, epilogue and closing brace have been consumed.
   const tokens=text.match(/[a-z]+|Int|-?\d+|\S/g);
@@ -69,23 +99,36 @@ function model(dir,text) {
       'get','put','abort','read','write'].includes(id));
     return id;
   }
+  const refs=[],targets=[],guards=[],returns=[];
+  let params=new Set(),peak=8;
   function expr(base) {
     if (/^-?\d+$/.test(tokens[at])) {
       const value=Number(tokens[at++]);
       assert.equal(value|0,value);
       asm.push('mov eax,'+value);
       pc+=5;
-      return;
+      return ()=>value;
     }
     const id=name();
+    if (plan && tokens[at]!=='(') {
+      assert(params.has(id) && base<128);
+      const index=[...params].indexOf(id);
+      const disp=8*(params.size-index+1);
+      assert([16,24,32,40].includes(disp));
+      refs.push([pc,disp]);
+      asm.push('mov eax,DWORD PTR [rbp+'+disp+']');
+      pc+=3;
+      return values=>values[index];
+    }
     assert(table.has(id));
-    const {arity,offset}=table.get(id);
+    const {arity,offset,body}=table.get(id);
+    const args=[];
     const sp=base+3;
     assert(sp<=128);
     take('(');
     for (let i=0;i<arity;i++) {
       if (i) take(',');
-      expr(sp);
+      args.push(expr(sp));
       assert(events<48);
       const pos=48+16*events++;
       report.set([sp,arity-i,0,tokens[at].charCodeAt(0)],pos);
@@ -95,15 +138,25 @@ function model(dir,text) {
       pc++;
     }
     take(')');
+    guards.push(pc+10);
+    targets.push([pc+14,'call',offset]);
     asm.push('dec r14d','jns 1f','mov ecx,5','call [r15+32]','1: call .Lfn'+id,'inc r14d');
     pc+=22;
+    return (values,used,depth)=>{
+      const actual=[];
+      for (const arg of args) actual.push(arg(values,used+8*actual.length,depth));
+      assert(depth<2);
+      const frame=used+8*arity+(arity ? 16 : 8);
+      peak=Math.max(peak,frame);
+      return body(actual,frame,depth+1);
+    };
   }
   take('system');
   while (tokens[at]==='art') {
     take('art');
     const id=name(),offset=pc;
     assert(table.size<2 && !table.has(id));
-    const params=new Set();
+    params=new Set();
     take('(');
     while (tokens[at]!==')') {
       if (params.size) take(',');
@@ -116,7 +169,9 @@ function model(dir,text) {
     for (const s of [')','-','>','Int','{','return']) take(s);
     asm.push('.Lfn'+id+':');
     if (arity) { asm.push('push rbp','mov rbp,rsp'); pc+=4; }
-    expr(0);
+    const body=expr(0);
+    params=new Set();
+    returns.push([pc+(arity?1:0),arity]);
     if (arity) { asm.push('pop rbp','ret '+8*arity); pc+=4; }
     else { asm.push('ret'); pc++; }
     take('}');
@@ -125,13 +180,13 @@ function model(dir,text) {
     report.writeUInt32LE(token,index);
     report.writeUInt32LE(offset,index+8);
     report.writeUInt32LE(arity,index+16);
-    table.set(id,{arity,offset});
+    table.set(id,{arity,offset,body});
   }
   assert(table.size);
   take('return');
   asm.push('.Lroot:');
   const root=pc;
-  expr(0);
+  const evaluate=expr(0);
   asm.push('ret');
   pc++;
   assert.equal(at,tokens.length);
@@ -147,10 +202,22 @@ function model(dir,text) {
   const bytes=fs.readFileSync(join(dir,'ref.bin'));
   assert.equal(bytes.length,pc);
   assert.equal(bytes.readInt32LE(7)+11,root);
+  if (plan) {
+    const output=Buffer.alloc(4);
+    output.writeInt32LE(evaluate([],8,0));
+    assert(refs.length && peak<=96);
+    Object.assign(plan,{full:bytes,output,depth:0,site:0,status:0,tree:true,wide:true,
+      loads:{refs,targets,guards,returns,root,peak}});
+  }
   return Buffer.concat([report,bytes]);
 }
 
-module.exports=function fixtures(compile,source) {
+module.exports=function fixtures(compile,source,execute) {
+  const loads=!!execute;
+  const plans=[];
+  const positive=loads ? reads : good;
+  const negative=loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -160,20 +227,26 @@ module.exports=function fixtures(compile,source) {
   assert.equal(diagnostic.status,0);
   const diagnose=decode(diagnostic.bytes,true);
   try {
-    for (const spec of good) {
+    for (const spec of positive) {
       const text='system '+spec;
-      const bytes=model(dir,text);
+      const plan=loads ? {} : null;
+      const bytes=model(dir,text,plan);
+      if (loads) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text),bytes,status:0});
+      rows.push({input:frame(text,loads),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
-    for (const spec of [...invalid,...excluded]) {
+    for (const spec of [...negative,...outside]) {
       const text='system '+spec;
       const r=compile(Buffer.from(text));
-      assert.equal(r.status,invalid.includes(spec)?2:0,text);
+      assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
-      assert.throws(()=>model(dir,text),assert.AssertionError,text);
-      reject(frame(text));
+      assert.throws(()=>model(dir,text,loads ? {} : null),assert.AssertionError,text);
+      reject(frame(text,loads));
+    }
+    if (loads) for (const [i,token,sp] of [[0,125,1],[1,-1,1],[2,125,1],[3,41,4],[6,44,4]]) {
+      const input=Buffer.from('system '+badReads[i]);
+      assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},badReads[i]);
     }
     for (const [i,token,sp] of [[0,262,0],[1,41,1],[2,41,1],[3,41,3],[4,0,3],[5,41,3],[11,0,128]]) {
       const input=Buffer.from('system '+invalid[i]);
@@ -195,8 +268,22 @@ module.exports=function fixtures(compile,source) {
     damaged[i]^=1;
     assert.throws(()=>validate(damaged),assert.AssertionError);
   }
-  const failures=rows.length-good.length;
-  rows.push(...rows.slice(0,good.length));
-  console.log(good.length,'live declaration images, 7 hosted first faults,',record.length,'data mutations');
-  return {rows,validate,successes:2*good.length,failures};
+  if (loads) {
+    const digest=require('node:crypto').createHash('sha256');
+    plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
+    assert.equal(digest.digest('hex'),'03586324f8660b51a82dddbbc0a3ef2512be94a1b1fa61370e7d96972359b67d');
+    const wrongVersion=Buffer.from(sample);
+    wrongVersion.write('LIV1');
+    reject(wrongVersion);
+  }
+  const failures=rows.length-positive.length;
+  rows.push(...rows.slice(0,positive.length));
+  console.log(positive.length,loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  function witness(i,record) {
+    if (i>=plans.length) return;
+    assert.deepEqual(record,rows[i].bytes);
+    execute(plans[i],record,b=>b.subarray(816));
+    if (i===plans.length-1) console.log('Verified live parameter returns:',plans.length);
+  }
+  return {rows,validate,successes:2*positive.length,failures,witness};
 };

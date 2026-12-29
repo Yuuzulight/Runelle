@@ -112,6 +112,24 @@ function inspect(cwd,expected,run) {
     } else direct.push([pc,jump[1],dest]);
   }
   assert.deepEqual(syscalls,[0x87,0xf2]);
+  if (expected.loads) {
+    const {root,targets,refs,guards,returns,peak}=expected.loads;
+    assert.equal(ops.get(0),'mov r14d,0x200');
+    assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',root],...targets]);
+    assert.deepEqual(calls,guards);
+    assert(peak<=96 && expected.wide && expected.tree && !site && !depth);
+    const memory=[];
+    for (const [pc,op] of ops) {
+      if (pc>=0 && op.includes('[') && !guards.includes(pc)) memory.push([pc,op]);
+    }
+    assert.deepEqual(memory,refs.map(([pc,disp])=>[pc,'mov eax,DWORD PTR [rbp+0x'+disp.toString(16)+']']));
+    for (const [pc,n] of returns) {
+      if (n) assert.equal(ops.get(pc-1),'pop rbp');
+      assert.equal(ops.get(pc),n ? 'ret 0x'+(8*n).toString(16) : 'ret');
+    }
+    assert.equal(ops.get(full.length-1),'ret');
+    return;
+  }
   if (expected.targets) {
     assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],...expected.targets,[start+20,'call',33]]);
     assert.equal(calls.length,expected.tree ? expected.guards : 3+(start-(expected.nested ? 99 : 102))/22);
@@ -151,6 +169,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='loads') return require('./live-check')(compile,interpret,execute);
   if (graph==='shift') return require('./tree-check')(compile,interpret,execute,true,true,true);
   if (graph==='wide') return require('./tree-check')(compile,interpret,execute,true,true);
   if (graph==='math') return require('./tree-check')(compile,interpret,execute,true);

@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','traversal'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','traversal'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -97,6 +97,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const pushes = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'pushes');
   const recur = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'recur');
   const live = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'live');
+  const loads = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'loads');
   const wide = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'wide');
   assert.deepEqual(wide.pass,math.pass);
   const traversal = require('./argument-check').prepare(inputs['compiler.runelle'],compilerBytes);
@@ -153,6 +154,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'pushes.runelle'),pushes.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'recur.runelle'),recur.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'live.runelle'),live.source,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'loads.runelle'),loads.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'wide.runelle'),wide.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'bind-lower.runelle'),bind.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'value-lower.runelle'),value.lower,{flag:'wx'});
@@ -171,6 +173,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'pushes-lower.runelle'),pushes.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'recur-lower.runelle'),recur.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'live-lower.runelle'),live.lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'loads-lower.runelle'),loads.lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -203,6 +206,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const pushesDir = join(outDir,'pushes');
       const recurDir = join(outDir,'recur');
       const liveDir = join(outDir,'live');
+      const loadsDir = join(outDir,'loads');
       const wideDir = join(outDir,'wide');
       stackCheck.linked(bindDir,bind.pass,'bind');
       stackCheck.linked(valueDir,value.pass,'value');
@@ -221,6 +225,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       stackCheck.linked(pushesDir,pushes.pass,'pushes');
       stackCheck.linked(recurDir,recur.pass,'recur');
       stackCheck.linked(liveDir,live.pass,'live');
+      stackCheck.linked(loadsDir,loads.pass,'loads');
       for (const stage of ['stage2','stage3']) {
         assert.deepEqual(read('special.'+stage),special.pass);
         assert.deepEqual(read('bind/special.'+stage),bind.pass);
@@ -240,6 +245,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('pushes/special.'+stage),pushes.pass);
         assert.deepEqual(read('recur/special.'+stage),recur.pass);
         assert.deepEqual(read('live/special.'+stage),live.pass);
+        assert.deepEqual(read('loads/special.'+stage),loads.pass);
         assert.deepEqual(read('wide/special.'+stage),wide.pass);
         assert.deepEqual(read('bind/body.'+stage),bind.bytes);
         assert.deepEqual(read('value/body.'+stage),value.bytes);
@@ -258,6 +264,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(read('pushes/body.'+stage),pushes.bytes);
         assert.deepEqual(read('recur/body.'+stage),recur.bytes);
         assert.deepEqual(read('live/body.'+stage),live.bytes);
+        assert.deepEqual(read('loads/body.'+stage),loads.bytes);
         assert.deepEqual(read('wide/body.'+stage),wide.bytes);
         assert.deepEqual(read('mixed.'+stage),mixed.bytes);
       }
@@ -270,6 +277,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       require('./bind-check').verify(pushesDir,pushes,'pushes');
       require('./bind-check').verify(recurDir,recur,'recur');
       require('./bind-check').verify(liveDir,live,'live');
+      require('./bind-check').verify(loadsDir,loads,'loads');
       require('./bind-check').verify(bindDir,bind);
       require('./bind-check').verify(valueDir,value,true);
       require('./bind-check').verify(paramDir,param,'param');

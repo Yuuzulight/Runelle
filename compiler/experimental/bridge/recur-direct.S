@@ -8,7 +8,11 @@
 .set report,1280
 .set image,2064
 .set size,3136
+.ifdef LOADS
+.set endcode,13632
+.else
 .set endcode,13228
+.endif
 .set frame,264
 .set length,4
 .set source,8
@@ -50,6 +54,26 @@
     cmp r8,endcode
     jae .Linvalid
     mov r10d,[r15+cells+28]
+.ifdef LOADS
+    # Translate only the pinned shifted regions to their LIVE sites.
+    # slot moved before expr. param sites occupy a disjoint key range.
+    cmp r8d,4950
+    jb 9f
+    cmp r8d,5260
+    ja 1f
+    add r8d,2498
+    jmp 9f
+1:  cmp r8d,5637
+    ja 1f
+    add r8d,20000
+    jmp 9f
+1:  cmp r8d,7384
+    ja 1f
+    sub r8d,739
+    jmp 9f
+1:  sub r8d,404
+9:
+.endif
 .endm
 .macro fixed cell,sites:vararg
     .irp pos,\sites
@@ -87,6 +111,41 @@
     fixed 10,3941,3997,4085,4151,4295
     fixed 11,3957,4256
 .ifdef LIVE
+.ifdef LOADS
+    fixed 80,25345
+    fixed 82,25361,25591
+    fixed 60,25431
+    cmp r8d,25403
+    jne 1f
+    # Only an active, unfinished Int declaration owns these slots.
+    mov edi,[r15+table+24]
+    cmp edi,1
+    ja .Linvalid
+    lea eax,[rdi+1]
+    cmp eax,[r15+cells+44]
+    jne .Linvalid
+    mov eax,[r15+cells+320]
+    cmp eax,[r15+table+16+rdi*4]
+    jne .Linvalid
+    mov edi,[r15+cells+328]
+    test edi,edi
+    jz .Linvalid
+    sub eax,edi
+    cmp eax,3
+    ja .Linvalid
+    lea edi,[rax+66]
+    cmp ecx,edi
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+rcx*4],0
+    jne .Linvalid
+    test r10d,r10d
+    jz .Linvalid
+    mov edi,[r15+cells+336+rax*4]
+    cmp edi,[r15+cells+396+r10*4]
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
     fixed 12,4039,9118
     fixed 11,9375,10890,11037,11110,11183,11969,12543,12637
     fixed 17,10154,12509
@@ -254,6 +313,23 @@
 .Lput:
     caller
 .ifdef LIVE
+.ifdef LOADS
+    fixed 60,25416
+    fixed 4,25490,25536
+    cmp r8d,25637
+    jne 1f
+    cmp ecx,4
+    jne .Linvalid
+    mov edi,[r15+cells+328]
+    dec edi
+    cmp edi,3
+    ja .Linvalid
+    lea eax,[rdi*8+16]
+    cmp eax,edx
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
     fixed 4,9194,9240,9286,9332,9523,9569,9648,9694,9745,12224,12270,12362,13091
     fixed 5,12856
     fixed 6,12316,12449,12951
@@ -491,7 +567,11 @@ _start:
     cmp r12d,frame
     jne .Lreject
 .ifdef LIVE
+.ifdef LOADS
+    cmp DWORD PTR [r15],0x3256494c
+.else
     cmp DWORD PTR [r15],0x3156494c
+.endif
     jne .Lreject
     xor r13d,r13d
 .else

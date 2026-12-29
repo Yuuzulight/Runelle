@@ -520,3 +520,15 @@ cmp live/special.stage2 live/special.stage3
 cmp live/body.stage2 live/body.stage3
 cp live/special.stage3 live/special.bin
 package live/special f8e1cc787db4009c3364133305286ef70df612514c226170a1cde00325721aa0
+
+check 8b6d60bc30e4c4fc076235b2ea7ffbea3a34fb272f215fe393e0f7b3c6b29c7c ../loads.runelle
+check c5609de7b6c34324016d61bb18c64f93d8f874c59d71262f56b22750541e0f65 ../loads-lower.runelle
+mkdir loads
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../loads.runelle > "loads/body.$stage"
+    timeout 5 "./$stage" < ../loads-lower.runelle > "loads/special.$stage"
+done
+cmp loads/special.stage2 loads/special.stage3
+cmp loads/body.stage2 loads/body.stage3
+cp loads/special.stage3 loads/special.bin
+package loads/special fa23e97a2715bc67e621517dcb04dcacbc54c33dc5abfb7a592d92ff0125c66c
