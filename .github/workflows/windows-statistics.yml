@@ -1,7 +1,7 @@
-name: Checked bounded padding on Windows x64
+name: Equivalent checked padding controls on Windows x64
 on:
   push:
-    branches: [codex/win64-padding-bench]
+    branches: [codex/win64-equal-padding]
     paths:
       - 'benchmarks/statistics/**'
       - '.github/workflows/windows-statistics.yml'
@@ -37,7 +37,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           git -C campaign log -2 --format="%H %T"
           git -C candidate log -2 --format="%H %T"
-          if ((git -C campaign rev-parse HEAD^) -ne '8904d90f48823ca05754bf4fed893897e6727c69') { throw 'Wrong benchmark parent' }
+          if ((git -C campaign rev-parse HEAD^) -ne '6feba58043b8b59d629662cc1e0133914a7f3c22') { throw 'Wrong benchmark parent' }
           git -C campaign diff --exit-code HEAD^ HEAD -- compiler runelle stdlib examples benchmarks/statistics/abi.h benchmarks/statistics/control.c benchmarks/statistics/control.rs
           if ((git -C baseline rev-parse HEAD) -ne 'c71c44515e2cc3131b43779fa197aca53b2cce5f') { throw 'Wrong baseline' }
           Set-Location candidate

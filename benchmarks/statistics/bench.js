@@ -106,9 +106,12 @@ function run(){
   const cl=['/nologo','/O2','/std:c11','/TC','/c','/I.','/D_CRT_SECURE_NO_WARNINGS'];
   timed('C object',()=>exec('cl.exe',[...cl,file('control.c'),'/Foc.obj']));
   timed('Rust object',()=>exec('rustc.exe',['--crate-type=lib','--emit=obj','-C','panic=abort','-O',file('control.rs'),'-o','r.obj']));
+  require('./word-controls')();
+  timed('C word object',()=>exec('cl.exe',[...cl,'/I'+__dirname,'cword.c','/Focword.obj']));
+  timed('Rust word object',()=>exec('rustc.exe',['--crate-type=lib','--emit=obj','-C','panic=abort','-O','rword.rs','-o','rword.obj']));
   timed('common driver',()=>exec('cl.exe',[...cl,file('driver.c'),'/Fodriver.obj']));
   timed('combined link',()=>exec('link.exe',['/nologo','/incremental:no','/map:bench.map','/out:bench.exe',
-    'driver.obj','fast.obj','leaf.obj','fold.obj','c.obj','r.obj','kernel32.lib']));
+    'driver.obj','fast.obj','leaf.obj','fold.obj','c.obj','r.obj','cword.obj','rword.obj','kernel32.lib']));
   const pe=read('bench.exe'),map=read('bench.map').toString('utf8');
   const [a,b]=codes.map((code,i)=>linked(pe,map,code,!!i));
   assert(a+codes[0].length<=b||b+codes[1].length<=a);
@@ -121,22 +124,30 @@ function run(){
   if(report(exec(exe),6))report(exec(exe,['confirm']),12);
 }
 function report(log,n){
-  assert(log.includes('checked '+(n*2621440)+' timed records'));
+  assert(log.includes('padding checks 3158016'));
+  assert(log.includes('guarded checks 50892'));
+  assert(log.includes('checked '+(n*4718592)+' timed records'));
   console.log('trials',n);
   console.log(log);
   const median=xs=>{assert.equal(xs.length,n);xs.sort((a,b)=>a-b);return (xs[n/2-1]+xs[n/2])/2;};
-  let consistent=true;
-  for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256','one','fifteen','sixteen','thirtyfive']){
+  let material=false;
+  for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256','one','fifteen','sixteen','thirtyfive','fullEmpty','full35','fullMixed256','fullNines256']){
     const rows=log.split(/\r?\n/).filter(s=>s.startsWith('ns ')&&s.split(' ')[2]===mode)
       .map(s=>s.split(' ').slice(3).map(Number));
-    assert(rows.every(r=>r.length===4&&r.every(x=>x>0&&Number.isFinite(x))));
-    const medians=[0,1,2,3].map(i=>median(rows.map(r=>r[i])));
-    const gaps=[1,2,3].map(i=>median(rows.map(r=>r[0]-r[i])));
-    console.log('median ns words baseline C Rust',mode,...medians,'paired deltas',...gaps);
-    if(mode==='full'||mode==='scan')
-      consistent&&=rows.every(r=>r[0]<r[1])&&medians[0]<0.95*medians[1];
+    assert(rows.every(r=>r.length===6&&r.every(x=>x>0&&Number.isFinite(x))));
+    const medians=[0,1,2,3,4,5].map(i=>median(rows.map(r=>r[i])));
+    const gaps=[1,2,3,4,5].map(i=>median(rows.map(r=>r[0]-r[i])));
+    console.log('median ns 210 209 C Rust Cword Rustword',mode,...medians,'paired deltas',...gaps);
+    // Symmetric gate: the full corpus only. Either #210 or an optimized
+    // control must lead by >5% and win at least five of six matched trials.
+    if(mode==='full')for(const i of [4,5]){
+      const a=medians[0],b=medians[i];
+      const wins=rows.filter(r=>a<b?r[0]<r[i]:r[i]<r[0]).length;
+      console.log('full faster index',a<b?0:i,'against',a<b?i:0,'wins',wins,'of',n);
+      if(Math.min(a,b)<0.95*Math.max(a,b)&&wins*6>=5*n)material=true;
+    }
   }
-  return consistent;
+  return material;
 }
 if(require.main===module){
   const old=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'stats-'));
