@@ -45,6 +45,25 @@ function assembly(ir,pair=false) {
         }
         if (t !== 'Int' || dest !== 'eax') return false;
         if (op === 'if' && a[0][0] === 'lt' && a[0][1] === 'Bool' && a[0][3].every(leaf)) {
+          const order = orders.findIndex(pair=>same(pair,a[0][3]));
+          if (order >= 0) {
+            // Recognize exact typed trees and check negation in BigInt.
+            for (const base of [0,1]) {
+              const values = a.slice(1).map(arm=>{
+                const v=arm[3][1]?.[2];
+                for (const op of ['add','sub']) {
+                  if (same(arm,[op,'Int',null,[parameter(base),['const','Int',v,[]]]]))
+                    return op==='sub' ? -BigInt(v) : BigInt(v);
+                }
+              });
+              if (values.every(v=>v!==undefined && BigInt.asIntN(32,v)===v)) {
+                code.push(order ? 'cmp r8d,esi' : 'cmp esi,r8d',
+                  'mov eax,'+values[0],'mov ecx,'+values[1],'cmovge eax,ecx',
+                  base ? 'add eax,r8d' : 'add eax,esi','{disp32} jo step_overflow');
+                return true;
+              }
+            }
+          }
           const label = ++id;
           if (!render(a[0][3][0]) || !render(a[0][3][1],'ecx')) return false;
           code.push('cmp eax,ecx','{disp32} jge else'+label);
