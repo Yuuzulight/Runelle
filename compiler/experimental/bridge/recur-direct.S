@@ -2,21 +2,43 @@
 .intel_syntax noprefix
 .text
 .global _start
+.ifdef LIVE
+.set cells,320
+.set table,1248
+.set report,1280
+.set image,2064
+.set size,3136
+.set endcode,13228
+.set frame,264
+.set length,4
+.set source,8
+.set capacity,256
+.set origin,0
+.set startreport,table
+.else
 .set cells,192
 .set report,1120
 .set image,1904
 .set size,2944
+.set endcode,7078
+.set frame,164
+.set length,32
+.set source,36
+.set capacity,128
+.set origin,32
+.set startreport,report
+.endif
 .Lprobe:
 .incbin "direct.bin"
-.org 7078,0x90
+.org endcode+0,0x90
     jmp .Lread
-.org 7086,0x90
+.org endcode+8,0x90
     jmp .Linvalid
-.org 7094,0x90
+.org endcode+16,0x90
     jmp .Lget
-.org 7102,0x90
+.org endcode+24,0x90
     jmp .Lput
-.org 7110,0x90
+.org endcode+32,0x90
     cmp ecx,2
     jne .Linvalid
     jmp .Lreject
@@ -25,7 +47,7 @@
     lea rax,[rip+.Lprobe+5]
     mov r8,[rsp]
     sub r8,rax
-    cmp r8,7078
+    cmp r8,endcode
     jae .Linvalid
     mov r10d,[r15+cells+28]
 .endm
@@ -44,9 +66,9 @@
     cmp r8d,65
     jne .Linvalid
     mov eax,-1
-    cmp r12d,[r15+32]
+    cmp r12d,[r15+length]
     jae 1f
-    movzx eax,BYTE PTR [r15+r12+36]
+    movzx eax,BYTE PTR [r15+r12+source]
     inc r12d
 1:  ret
 
@@ -64,7 +86,45 @@
     fixed 9,3173,3464,3714
     fixed 10,3941,3997,4085,4151,4295
     fixed 11,3957,4256
+.ifdef LIVE
+    fixed 12,4039,9118
+    fixed 11,9375,10890,11037,11110,11183,11969,12543,12637
+    fixed 17,10154,12509
+    fixed 19,12843,12900
+    fixed 60,7774,7830,11947
+    fixed 63,8777,8850
+    fixed 70,8811,9407
+    fixed 71,13032
+    fixed 72,11897
+    fixed 80,7503,7632,7903,8378,8451,8745,9446,9491,9618
+    fixed 81,7487,7543,7648,7703
+    fixed 82,7758
+    cmp r8d,7569
+    jne 1f
+    mov edi,[r15+cells+324]
+    cmp edi,3
+    ja .Linvalid
+    cmp edi,[r15+cells+320]
+    jae .Linvalid
+    add edi,84
+    cmp ecx,edi
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,11995
+    jne 1f
+    mov edi,[r15+cells+44]
+    dec edi
+    cmp edi,1
+    ja .Linvalid
+    lea eax,[rdi+1400]
+    cmp ecx,eax
+    jne .Linvalid
+    mov eax,[r15+table+8+rdi*4]
+    ret
+1:
+.else
     fixed 12,4039,6922
+.endif
     fixed 13,4350,5439
     fixed 65,4211,5392
     fixed 83,5495
@@ -92,6 +152,38 @@
 2:  mov edi,[r15+cells+40]
     cmp edi,1
     ja .Linvalid
+.ifdef LIVE
+    cmp edi,[r15+cells+44]
+    jae .Linvalid
+    cmp r8d,4023
+    jne 3f
+    lea eax,[rdi+300]
+    cmp eax,ecx
+    jne .Linvalid
+    mov eax,[r15+table+rdi*4]
+    ret
+3:  mov eax,[r15+table+rdi*4]
+    cmp eax,[r15+cells+48]
+    jne .Linvalid
+    # Names are visible for duplicate checks. Only finished bodies
+    # may provide a callable descriptor.
+    cmp edi,[r15+table+24]
+    jae .Lreject
+    cmp r8d,4111
+    jne 4f
+    lea eax,[rdi+1400]
+    cmp eax,ecx
+    jne .Linvalid
+    mov eax,[r15+table+8+rdi*4]
+    ret
+4:  cmp r8d,4177
+    jne .Linvalid
+    lea eax,[rdi+2500]
+    cmp eax,ecx
+    jne .Linvalid
+    mov eax,[r15+table+16+rdi*4]
+    ret
+.else
     cmp r8d,4023
     jne 3f
     lea eax,[rdi+300]
@@ -119,6 +211,7 @@
     jne .Linvalid
     mov eax,[r15+rdi*4+16]
     ret
+.endif
 
 # At the comparison, prove all three entries are live. Recompute the
 # shifted prefix and capture only complete comparisons for later replay.
@@ -160,6 +253,102 @@
 
 .Lput:
     caller
+.ifdef LIVE
+    fixed 4,9194,9240,9286,9332,9523,9569,9648,9694,9745,12224,12270,12362,13091
+    fixed 5,12856
+    fixed 6,12316,12449,12951
+    fixed 8,8070,10493
+    fixed 12,10395,12696
+    fixed 17,9991
+    fixed 19,12425
+    fixed 63,8675
+    fixed 70,8879,8909
+    fixed 72,10354
+    fixed 80,8486,8933
+    fixed 81,7448,7738
+    fixed 82,7472,7677
+    mov edi,[r15+cells+320]
+    cmp r8d,8430
+    jne 1f
+    cmp edi,3
+    ja .Linvalid
+    add edi,84
+    cmp ecx,edi
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,8790
+    jne 1f
+    dec edi
+    cmp edi,3
+    ja .Linvalid
+    add edi,66
+    cmp ecx,edi
+    jne .Linvalid
+    test edx,edx
+    jne .Linvalid
+    jmp 8f
+1:  mov edi,[r15+table+24]
+    cmp r8d,11218
+    jne 1f
+    cmp ecx,11
+    jne .Linvalid
+    inc edi
+    cmp edi,2
+    ja .Linvalid
+    cmp edx,edi
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,9791
+    jne 1f
+    cmp ecx,80
+    jne .Linvalid
+    test edx,edx
+    jne .Linvalid
+    inc edi
+    cmp edi,[r15+cells+44]
+    jne .Linvalid
+    mov [r15+table+24],edi
+    jmp 8f
+1:  cmp r8d,11089
+    jne 1f
+    cmp edi,1
+    ja .Linvalid
+    lea eax,[rdi+300]
+    cmp ecx,eax
+    jne .Linvalid
+    cmp edx,[r15+cells+4]
+    jne .Linvalid
+    mov [r15+table+rdi*4],edx
+    xor eax,eax
+    ret
+1:  cmp r8d,11162
+    jne 1f
+    cmp edi,1
+    ja .Linvalid
+    lea eax,[rdi+1400]
+    cmp ecx,eax
+    jne .Linvalid
+    cmp edx,[r15+report+8]
+    jne .Linvalid
+    mov [r15+table+8+rdi*4],edx
+    xor eax,eax
+    ret
+1:  cmp r8d,9475
+    jne 1f
+    cmp edi,1
+    ja .Linvalid
+    lea eax,[rdi+2500]
+    cmp ecx,eax
+    jne .Linvalid
+    cmp edx,4
+    ja .Linvalid
+    cmp edx,[r15+cells+320]
+    jne .Linvalid
+    mov [r15+table+16+rdi*4],edx
+    xor eax,eax
+    ret
+1:
+.endif
     fixed 0,78
     fixed 1,935,1139,1229,1341,1422,1582,1697,1839,1915,2109
     fixed 2,134
@@ -221,13 +410,38 @@
     je 1f
     .endr
     jmp .Linvalid
-1:  sub ecx,4128
+1:  sub ecx,4096+origin
     cmp ecx,1024
     jae .Lreject
     cmp edx,255
     ja .Linvalid
+.ifdef LIVE
+    cmp ecx,[r15+report+8]
+    je 1f
+    # Only the four consecutive entry displacement bytes, once.
+    mov edi,[r15+table+28]
+    cmp edi,4
+    jae .Linvalid
+    lea eax,[rdi+7]
+    cmp eax,ecx
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+20],7
+    jne .Linvalid
+    cmp DWORD PTR [r15+report+8],11
+    jbe .Linvalid
+    mov eax,[r15+report+8]
+    sub eax,11
+    cmp eax,[r15+cells+24]
+    jne .Linvalid
+    mov [r15+image+rcx],dl
+    inc DWORD PTR [r15+table+28]
+    xor eax,eax
+    ret
+1:
+.else
     cmp ecx,[r15+report+8]
     jne .Linvalid
+.endif
     mov [r15+image+rcx],dl
     inc DWORD PTR [r15+report+8]
     xor eax,eax
@@ -263,19 +477,24 @@ _start:
     xor eax,eax
     xor edi,edi
     lea rsi,[r15+r12]
-    mov edx,165
+    mov edx,frame+1
     sub edx,r12d
     syscall
     test rax,rax
     js .Lio
     jz .Lheader
     add r12d,eax
-    cmp r12d,164
+    cmp r12d,frame
     ja .Lreject
     jmp .Linput
 .Lheader:
-    cmp r12d,164
+    cmp r12d,frame
     jne .Lreject
+.ifdef LIVE
+    cmp DWORD PTR [r15],0x3156494c
+    jne .Lreject
+    xor r13d,r13d
+.else
     cmp DWORD PTR [r15],0x32474953
     jne .Lreject
     mov r13d,[r15+4]
@@ -301,21 +520,26 @@ _start:
     call .Lvalidate
     mov eax,[r15+20]
     call .Lvalidate
-    mov ecx,[r15+32]
-    cmp ecx,128
+.endif
+    mov ecx,[r15+length]
+    cmp ecx,capacity
     ja .Lreject
-1:  cmp ecx,128
+1:  cmp ecx,capacity
     je 2f
-    cmp BYTE PTR [r15+rcx+36],0
+    cmp BYTE PTR [r15+rcx+source],0
     jne .Lreject
     inc ecx
     jmp 1b
 2:  xor r12d,r12d
+.ifdef LIVE
+    # Empty table, zero PC and no caller-supplied cells.
+.else
     mov DWORD PTR [r15+cells+12],32
     mov [r15+cells+28],r13d
     mov DWORD PTR [r15+cells+44],2
     mov eax,[r15+8]
     mov [r15+cells+48],eax
+.endif
     mov DWORD PTR [rsp-4096],0x32474953
     call .Lprobe
     cmp rsp,r15
@@ -328,23 +552,32 @@ _start:
     jne .Linvalid
     cmp r13d,[r15+cells+28]
     jne .Linvalid
-    cmp r12d,[r15+32]
+    cmp r12d,[r15+length]
     jne .Linvalid
     cmp DWORD PTR [r15+cells],-1
     jne .Linvalid
     cmp DWORD PTR [r15+cells+4],-1
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+8],129
+    cmp DWORD PTR [r15+cells+8],capacity+1
     ja .Linvalid
+.ifdef LIVE
+    cmp DWORD PTR [r15+table+28],4
+    jne .Linvalid
+    mov eax,[r15+table+24]
+    cmp eax,[r15+cells+44]
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+320],0
+    jne .Linvalid
+.endif
     mov [r15+report],r13d
     mov eax,[r15+cells+240]
     mov [r15+report+4],eax
     mov edx,[r15+report+8]
-    lea eax,[rdx+32]
+    lea eax,[rdx+origin]
     cmp eax,[r15+cells+12]
     jne .Linvalid
-    add edx,image-report
-    lea rsi,[r15+report]
+    add edx,image-startreport
+    lea rsi,[r15+startreport]
     mov edi,1
     mov eax,1
     syscall

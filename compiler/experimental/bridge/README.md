@@ -2141,11 +2141,78 @@ and every generated fragment stay data. The independent assembler,
 object, linked bytes, direct target checks and ELF gates precede native
 fixture execution.
 
-The next direct dependency is replacing the fixed two-entry declaration
+LIVE below replaces the fixed two-entry declaration
 snapshot with checked live declarations and actual body offsets.
 Constructors, variable references, intrinsic dispatch and field selection
 remain outside this slice. This evidence does not establish full scalar
 self-compilation.
+
+### Direct live Int declarations and entry fixup
+
+LIVE extends the direct recursive path with the actual bootstrap scanner,
+slot(), formal(), params(), finish() and declaration and entry statements.
+The separate RECUR executable keeps its original text hash. LIVE consumes
+a private LIV1 frame with a four-byte magic, a little-endian source length
+and 256 bytes of source with zero padding. It takes no names, signatures,
+offsets, instructions or addresses from a side table. The PC, symbol count,
+formal count, stack and completion count all start at zero.
+
+The closed corpus uses the system header, one or two ordinary arts with
+zero through four Int formals and an Int result, then a top-level return.
+A body contains only a return with a signed literal or ordinary call.
+The direct source retains the compiler's reserved-name and duplicate
+checks. The named-type branch refuses input. The actual formal loop
+writes name tokens in 84–87 and Int tags in 66–69. slot() searches only
+the current parameter prefix. params() clears its counters each time.
+The six-bit tags are all zero here, so the packed word equals the arity.
+The source emits the real prologue when needed and finish() emits the
+matching frame cleanup and RET 8*n, or plain RET for a nullary art.
+These tests do not yet load formal values in the body.
+
+For each declaration the source stores the name at 300+i and the
+current PC at 1400+i before incrementing 11. It subsequently stores
+the signature at 2500+i. The adapter maps just those two slots per
+column and checks the expected index, token, current emitted length
+and arity. The current declaration can be found by name, but the
+descriptor read requires a completed body. Completion advances only
+at the final reset in finish(). This additional restricted-profile
+check rejects self-calls that the original bootstrap permits. A forward
+or unknown name fails lookup. Nested arguments use the existing RECUR
+stack and comparison checks, with the actual descriptor PC in each
+record. On return both the frame floor and the formal count must be zero.
+
+The first 11 bytes initialize depth and reserve the entry jump. A
+separate check allows only its four consecutive displacement bytes at
+offsets 7–10 to be overwritten, once, with a displacement equal to the
+current PC minus 11. All other emission appends within 1024 bytes. The
+3136-byte invocation frame holds the input and excess-byte check below
+320, cells through 1231, the table at 1248, trace header at 1280 and
+image at 2064. The first 32 report bytes contain the name, offset and
+signature columns, completed count and fixup byte count. The original
+RECUR report follows. Its 48-event limit, 128 compiler slots, guarded
+calls and empty-output abort contract remain in effect. Only expr()
+recurses, with no pending parent operand. The independent assembly
+has at most four pending operands. Even 43 recursive levels plus the
+other 35 distinct arts at six words per frame fit below the sentinel.
+
+Each fresh build checks 14 complete images and their replay. A separate
+parser derives the ordered table and expected comparison records from
+source. GNU assembly resolves calls and the entry target, and the
+unchanged hosted bootstrap must emit identical bytes. The direct pass
+specializes 522 sites in the 13228-byte slice. All 525 malformed
+lowerings and 992 mutated reports stay outside execution. Only the
+verified compiler runs on the new fixtures. The images it produces
+remain data.
+
+The 42 native refusals cover 22 shared invalid sources, eight additional
+profile exclusions and 12 malformed frames. They include 42 versus 43
+pending calls, 48 versus 50 comparison events and images either side
+of the byte limit. Native failures require status 2 with empty output.
+Seven hosted diagnostics additionally check the first token and depth.
+The next dependency is actual parameter references via slot() and
+param() within this same live scope. Named types, local bindings and
+general statements are not supported by this path. The bootstrap seed
+and lowering pass still require their existing toolchain.
 
 ### Native bootstrap depth boundary
 
@@ -2278,7 +2345,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifty-one raw and linked programs and
+oracles. The two runs must agree on all fifty-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

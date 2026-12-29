@@ -273,10 +273,26 @@ for stage in stage2 stage3; do
 done
 cmp direct.stage2 direct.stage3
 cp direct.stage3 direct.bin
-check 34cdae01ee2df80ab964636b0c002a9239712a8ff7ef6f2daa55982435ae5214 ../../recur-direct.S
+check aabfef8a36d52ec52df5e467c4daaf5821c7b68d8c88cd383da15038aa6221f5 ../../recur-direct.S
 as --64 -o direct.o ../../recur-direct.S
 objcopy -O binary -j .text direct.o direct.object
 check aabd1ddbfec893170dbf6410363e445b8bbe55f0da8bb6fb765ccf1821968e53 direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text
+
+cd ../live
+for stage in stage2 stage3; do
+    check 1d6f04524d40cf2b38c788da2224745ac38c71e483eba96b0c18293a800261a0 "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check ab31d3e4ccc8274fe649f3b5ffeb513bac7900ce2689f758ebb6d4f386a827a5 "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+check aabfef8a36d52ec52df5e467c4daaf5821c7b68d8c88cd383da15038aa6221f5 ../../recur-direct.S
+as --64 --defsym LIVE=1 -o direct.o ../../recur-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check b127cea831c0d9542eaa8d062e39a6d16822a5d8e8dec061299c4d7bc579fcbb direct.object
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text

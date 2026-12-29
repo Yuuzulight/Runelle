@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  live: {
+    cells:20000,
+    source:'ff46b38d2186f63e8b0f4bee78f3aaacc24148d986c6787776ae41a6120074da',
+    raw:'1d6f04524d40cf2b38c788da2224745ac38c71e483eba96b0c18293a800261a0',
+    lower:'a811baa541d68e41c35b857778ee35eafcdd31f01aa4d0e772d6aac6874b645e',
+    pass:'f8e1cc787db4009c3364133305286ef70df612514c226170a1cde00325721aa0',
+    direct:'ab31d3e4ccc8274fe649f3b5ffeb513bac7900ce2689f758ebb6d4f386a827a5',
+    cases:require('./live-check'),
+  },
   recur: {
     cells:12000,
     source:'6f933ba02f4a3da9bebb3420454d4d6d475be0dd7b7c13dca9e9a984fb34f13a',
@@ -309,6 +318,19 @@ function shiftSource(read,lines) {
     .replace('add(eq(tok(),20386),eq(tok(),14252))',
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
+function liveSource(lines) {
+  // Extend the pinned recursive slice with ordinary Int declarations.
+  // No statement blocks, named types, program header or implicit main.
+  return [recurSource(lines).split('art main()')[0].trimEnd(),
+    ...lines.slice(162,186),...lines.slice(404,415),lines[415].replace('named()','bad()'),
+    ...lines.slice(416,441),...lines.slice(452,455),...lines.slice(456,458),
+    lines[458],lines[459]+' bad() }',...lines.slice(464,484),
+    lines[484].replace('body() ',''),...lines.slice(485,488),
+    lines[488].replace('leave() ',''),...lines.slice(489,493),
+    ...lines.slice(503,505),' while eq(tok(),get(17)) { if lt(get(11),2) { decl() } else { bad() } }',
+    ' if get(11) {} else { bad() }',...lines.slice(508,516),
+    ' } else { bad() }',lines[520],' return 0','}'].join('\n');
+}
 function recurSource(lines) {
   // Keep the literal and ordinary call paths of the pinned expr. Remove
   // constructors, intrinsics and variable fallback. Require a full call.
@@ -329,7 +351,7 @@ function signatureSource(lines) {
     'art main()->Int {',...lines.slice(308,311),'  return 0','}'].join('\n');
 }
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -339,7 +361,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'recur' ? recurSource(lines)
+  const body = profile === 'live' ? liveSource(lines)
+    : profile === 'recur' ? recurSource(lines)
     : profile === 'pushes' ? pushesSource(lines)
     : profile === 'signature' ? signatureSource(lines)
     : profile === 'shift' ? shiftSource(read,lines)
@@ -354,7 +377,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const probe = profile === 'decl' || profile === 'entry'
     ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
     : body;
-  const source = pin(Buffer.from(['signature','pushes','recur'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
+  const source = pin(Buffer.from(['signature','pushes','recur','live'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
@@ -375,10 +398,10 @@ function prepare(compiler,compilerBytes,live=false) {
   pin(direct.bytes,pins.direct);
   assert.deepEqual(direct.bytes,special.oracle(source,live ? profile : true));
   const cases = pins.cases;
-  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(profile==='recur' ? cases(compile,source) : cases(compile,decode(bytes,true)))};
+  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -390,6 +413,6 @@ function verify(dir,bind,live=false) {
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
     if (['top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

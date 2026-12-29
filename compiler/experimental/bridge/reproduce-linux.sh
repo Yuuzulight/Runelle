@@ -508,3 +508,15 @@ cmp recur/special.stage2 recur/special.stage3
 cmp recur/body.stage2 recur/body.stage3
 cp recur/special.stage3 recur/special.bin
 package recur/special 14b66546f50e2647b1c48b63d8a41c983f0f9c63c53dcab2caf6af62a1bf636d
+
+check ff46b38d2186f63e8b0f4bee78f3aaacc24148d986c6787776ae41a6120074da ../live.runelle
+check a811baa541d68e41c35b857778ee35eafcdd31f01aa4d0e772d6aac6874b645e ../live-lower.runelle
+mkdir live
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../live.runelle > "live/body.$stage"
+    timeout 5 "./$stage" < ../live-lower.runelle > "live/special.$stage"
+done
+cmp live/special.stage2 live/special.stage3
+cmp live/body.stage2 live/body.stage3
+cp live/special.stage3 live/special.bin
+package live/special f8e1cc787db4009c3364133305286ef70df612514c226170a1cde00325721aa0
