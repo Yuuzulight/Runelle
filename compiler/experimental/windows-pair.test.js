@@ -11,9 +11,10 @@ const {object:closedObject}=require('../x64');
 const {cases:closedCases}=require('../scalar-cases');
 const {compilePair}=require('./windows-pair');
 const {validateObject,referenceText,decode,verifyLinked}=require('./windows-pair-validate');
-const {fixtures,baseFixtures,extraFixtures,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
+const {fixtures,baseFixtures,extraFixtures,compoundFixtures,expected,interpreted,reference,caller}=require('./windows-pair-fixtures');
 const historic=require('./windows-pair-closed.json');
 const previous=require('./windows-pair-previous.json');
+const previous131=require('./windows-pair-compound-previous.json');
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const mode='windows-x64';
 test('Windows private pair: preserved closed COFF bytes from #63 native log',()=>{
@@ -26,8 +27,9 @@ test('Windows private pair: preserved closed COFF bytes from #63 native log',()=
   console.log('Windows pair historical closed COFF parity:',closedCases.length+'/'+closedCases.length);
 });
 test('Windows private pair: narrow leaf gate, independent decoder and interpreter',()=>{
-  let pairs=0,unchanged=0;
+  let pairs=0,unchanged=0,unchanged131=0;
   assert.equal(previous.head,'2f8e0252929ba1f2734b7401eec9a1ddf160f699');
+  assert.equal(previous131.head,'be263b6e22ccd5ae75d52fcba93efa421e136fb2');
   for(const f of fixtures){
     const result=compilePair(f.source,mode);assert.equal(result.type,'Int');
     assert.deepEqual(compilePair(f.source,mode),result,'deterministic private COFF');
@@ -38,6 +40,33 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
       assert.equal(hash(result.object),prior.coff,'previous native COFF '+f.name);
       assert.equal(hash(bytes),prior.text,'previous native instruction bytes '+f.name);unchanged++;
     }
+    if(f.kind!=='compound'){
+      const prior=previous131.rows.find(r=>r.name===f.name);assert.ok(prior);
+      assert.equal(hash(result.object),prior.coff,'#131 prior native COFF '+f.name);
+      assert.equal(hash(bytes),prior.text,'#131 prior native text '+f.name);unchanged131++;
+    }else{
+      // Independent typed-IR path cost calculation. Count the condition
+      // and only one selected arm, with no call/subloop/other effects.
+      const ir=lower(f.source),step=ir[0][2],repeat=ir[1][2],root=ir[2][2];
+      function costs(node){
+        const [op,,,xs]=node;
+        if(op==='param'||op==='const')return [1];
+        if(op==='if'){
+          const all=[];for(const c of costs(xs[0]))for(const arm of xs.slice(1))
+            for(const a of costs(arm))all.push(1+c+a);
+          return all;
+        }
+        assert.ok(['lt','eq','add','sub','mul'].includes(op),'unsupported step cost op');
+        const out=[];for(const a of costs(xs[0]))for(const b of costs(xs[1]))out.push(1+a+b);
+        return out;
+      }
+      assert.equal(root[0],'call');assert.equal(repeat[0],'repeat');
+      assert.deepEqual(costs(step),[7,7],'all selected paths exact fuel charge');
+      assert.deepEqual(root[3].map(costs),[[1],[1]]);
+      assert.deepEqual(repeat[3].map(costs),[[1],[1]]);
+      assert.equal(ops.filter(x=>x.startsWith('jo ')).length,2,'both selected arithmetic guards retained');
+      assert.ok(ops.includes('cmp r10d,1427'),'exact step fuel boundary');
+    }
     if(f.kind==='conditional'){
       const value=(x,v)=>x==='a'?v[0]:x==='b'?v[1]:x;
       const taken=f.pairs.map(v=>{const [a,b]=f.test.map(x=>value(x,v));return f.cmp==='lt'?a<b:a===b;});
@@ -46,6 +75,7 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
     for(const t of f.pairs){assert.equal(interpreted(f,...t),expected(f,t),f.name+' '+t);pairs++;}
   }
   assert.equal(unchanged,previous.rows.length);
+  assert.equal(unchanged131,previous131.rows.length);
   // Explicit successful cases whose unchosen operation would fault, and
   // selected equivalents that must still produce the exact fault word.
   const lazy=(name,v)=>expected(extraFixtures.find(f=>f.name===name),v);
@@ -57,6 +87,24 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
   assert.equal(lazy('lazy-eq-zero',[-1,-2147483648]),2147483648n);
   assert.equal(lazy('lazy-power2',[-2147483648,-2147483648]),-1073741824n);
   assert.equal(lazy('lazy-adjust',[1,2]),2147483648n);
+  const compound=(name,v)=>expected(compoundFixtures.find(f=>f.name===name),v);
+  const max=2147483647,min=-2147483648,overflow=2147483648n,limit=2147483650n;
+  // One selected arithmetic fault can precede a later global fuel fault.
+  // If the next step would exhaust fuel, Limit wins before that add/sub.
+  assert.equal(compound('repeat-later-high',[1,max]),BigInt(max));
+  assert.equal(compound('repeat-later-high',[2,max]),overflow);
+  assert.equal(compound('repeat-later-high',[1427,max-1426]),BigInt(max));
+  assert.equal(compound('repeat-later-high',[1428,max-1426]),limit);
+  assert.equal(compound('repeat-later-high',[1428,max-1425]),overflow);
+  assert.equal(compound('repeat-later-high',[10001,max]),limit);
+  assert.equal(compound('repeat-later-low',[1,min]),BigInt(min));
+  assert.equal(compound('repeat-later-low',[2,min]),overflow);
+  assert.equal(compound('repeat-later-low',[1427,min+1426]),BigInt(min));
+  assert.equal(compound('repeat-later-low',[1428,min+1426]),limit);
+  assert.equal(compound('repeat-later-low',[1428,min+1425]),overflow);
+  assert.equal(compound('repeat-mul-swapped',[max,0]),BigInt(max));
+  assert.equal(compound('repeat-mul-swapped',[max,1]),overflow);
+  assert.equal(compound('repeat-mul-swapped',[max,10001]),limit);
   const rejected=[
     'program return 0',
     'program fn f(a:Int,b:Int)->Int{return add(a,b)} return f(1,0)',
@@ -74,7 +122,17 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
     'program fn f(a:Int,b:Int)->Int{return if lt(a,b) { if eq(a,0) { a } else { b } } else { b }} return f(0,0)',
     'program fn f(a:Int,b:Int)->Int{return if lt(a,b) { div(a,3) } else { b }} return f(0,0)',
     'program fn f(a:Int,b:Int)->Int{return if not(eq(a,b)) { a } else { b }} return f(0,0)',
-    'program fn u(a:Int)->Int{return a} fn f(a:Int,b:Int)->Int{return if lt(a,b) { u(a) } else { b }} return f(0,0)'
+    'program fn u(a:Int)->Int{return a} fn f(a:Int,b:Int)->Int{return if lt(a,b) { u(a) } else { b }} return f(0,0)',
+    ...[
+      'if lt(x,i) { add(x,1) } else { x }',
+      'if lt(x,i) { div(x,i) } else { add(x,1) }',
+      'if lt(x,i) { add(add(x,i),1) } else { sub(x,1) }',
+      'if lt(x,i) { if eq(i,0) { add(x,1) } else { sub(x,1) } } else { add(x,1) }',
+      'if lt(add(x,1),i) { add(x,1) } else { sub(x,1) }',
+      'if not(eq(x,i)) { add(x,1) } else { sub(x,1) }'
+    ].map(s=>'program fn s(x:Int,i:Int)->Int{return '+s+'} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)'),
+    'program fn s(x:Int,i:Int)->Int{return if lt(x,i) { add(x,1) } else { sub(x,1) }} fn f(a:Int,b:Int)->Int{return repeat(a,a,s)} return f(0,0)',
+    'program fn g(a:Int)->Int{return a} fn s(x:Int,i:Int)->Int{return if lt(x,i) { g(x) } else { sub(x,1) }} fn f(a:Int,b:Int)->Int{return repeat(a,b,s)} return f(0,0)'
   ];
   for(const s of rejected)assert.throws(()=>compilePair(s,mode),s);
   assert.throws(()=>compilePair(fixtures[0].source,'linux-x64'));
@@ -95,8 +153,18 @@ test('Windows private pair: narrow leaf gate, independent decoder and interprete
   assert.throws(()=>decode(inner),'conditional into instruction interior');
   const wrong=Buffer.from(lazyCode);wrong[cond]=0x75;
   assert.notDeepEqual(decode(wrong),decode(lazyCode),'valid opcode wrong signed comparison must disagree with independent reference');
+  const compoundCode=validateObject(compilePair(compoundFixtures[0].source,mode).object);
+  const bound=compoundCode.indexOf(Buffer.from('4181fa93050000','hex'));assert.ok(bound>=0);
+  const falseFuel=Buffer.from(compoundCode);falseFuel.writeUInt32LE(1428,bound+3);
+  assert.notDeepEqual(decode(falseFuel),decode(compoundCode),'altered fuel bound differs from reference');
+  const back=compoundCode.lastIndexOf(0xeb);assert.ok(back>=0);const badBack=Buffer.from(compoundCode);badBack[back+1]=1;
+  assert.throws(()=>decode(badBack),'backedge into instruction interior');
+  const guard=compoundCode.indexOf(0x70);assert.ok(guard>=0);const unguarded=Buffer.from(compoundCode);unguarded[guard]=0x75;
+  assert.notDeepEqual(decode(unguarded),decode(compoundCode),'overflow edge changed must disagree with reference');
   console.log('Windows pair prior #128 parity:',unchanged+'/'+previous.rows.length,'COFF and text hashes');
-  console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, '+(rejected.length+2)+' gate and 10 inert decoder controls');
+  console.log('Windows pair prior #131 parity:',unchanged131+'/'+previous131.rows.length,'COFF and text hashes');
+  console.log('Windows compound repeat: five typed shapes, both path costs=7, exact 1427-step boundary and selected-only checked accumulator');
+  console.log('Windows pair typed leaf/interpreter:',fixtures.length+' objects, '+pairs+' independent numeric pairs, '+(rejected.length+2)+' gate and 13 inert decoder controls');
 });
 
 // Register native-only test on the platform it actually qualifies; the

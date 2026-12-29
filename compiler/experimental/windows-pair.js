@@ -44,6 +44,15 @@ function pairIR(source,target){
   if(ir.length===3&&kind==='repeat'&&stepId===0&&terms.every(param)&&terms[0][2]!==terms[1][2]){
     const [step,,,xs]=ir[stepId][2];
     if(step==='add'&&xs.every(param)&&xs[0][2]!==xs[1][2])return{kind:'sum',count:terms[0][2],seed:terms[1][2]};
+    // One compound terminal-repeat step, checked on every iteration.
+    // The comparison and both arms have only Int atoms; each arm
+    // contains exactly one checked add/sub/mul. A complete selected
+    // step always charges seven nodes, with no earlier possible fault.
+    const checked=n=>['add','sub','mul'].includes(n[0])&&n[3].every(atom)&&n[3].some(param);
+    if(step==='if'&&['lt','eq'].includes(xs[0][0])&&xs[0][3].every(atom)&&checked(xs[1])&&checked(xs[2])){
+      return{kind:'compound',count:terms[0][2],seed:terms[1][2],
+        compare:xs[0][0],test:xs[0][3],yes:xs[1],no:xs[2]};
+    }
   }
   throw new Error('Unsupported Windows pair leaf');
 }
@@ -112,6 +121,40 @@ function emitPair(shape){
     emit('03c1');branch(0x70,'overflow');
     emit('ffc1413bc8');branch(0x72,'next');
     ok();fault('overflow',0x80000000);fault('limit',0x80000002);
+  }else if(shape.kind==='compound'){
+    // All values remain in Windows volatile registers: count R8D,
+    // accumulator R9D, index R10D. Scratch EAX/ECX evaluate a
+    // comparison or selected checked operation; no stack or calls.
+    // Repeat count validation follows input evaluation, before any
+    // step. A successful complete path costs 6 + 7*count. The only
+    // possible fault in a selected step is its final checked
+    // arithmetic. If fewer than 7 units remain, Limit precedes it.
+    // Completion must be tested *before* budget exhaustion so count
+    // exactly floor((10000-6)/7) succeeds.
+    const steps=Math.floor((10000-6)/7);
+    fromR8(shape.count);fromR9(shape.seed);
+    emit('4181f8');imm(10000);branch(0x77,'limit');
+    emit('4533d2'); // xor r10d,r10d
+    mark('loop');emit('453bd0');branch(0x74,'done');
+    emit('4181fa');imm(steps);branch(0x74,'limit');
+    function loopAtom(node,right){
+      if(node[0]==='param'){
+        if(node[2]===0)emit(right?'418bc9':'418bc1');
+        else emit(right?'418bca':'418bc2');
+      }else{emit(right?'b9':'b8');imm(node[2]);}
+    }
+    function arithmetic(node){
+      loopAtom(node[3][0],false);loopAtom(node[3][1],true);
+      emit({add:'03c1',sub:'2bc1',mul:'0fafc1'}[node[0]]);
+      branch(0x70,'overflow'); // guard cannot be omitted; arbitrary accumulator
+    }
+    loopAtom(shape.test[0],false);loopAtom(shape.test[1],true);
+    emit('3bc1');branch(shape.compare==='lt'?0x7d:0x75,'step-other');
+    arithmetic(shape.yes);branch(0xeb,'step-done');
+    mark('step-other');arithmetic(shape.no);
+    mark('step-done');emit('448bc841ffc2');branch(0xeb,'loop');
+    mark('done');emit('4963c1c3'); // sign extend accumulator, ret
+    fault('overflow',0x80000000);fault('limit',0x80000002);
   }else if(shape.kind==='conditional'){
     loadAtom(shape.test[0],false);loadAtom(shape.test[1],true);
     emit('413bc0'); // signed cmp eax,r8d

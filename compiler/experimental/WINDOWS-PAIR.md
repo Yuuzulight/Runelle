@@ -24,7 +24,13 @@ placeholders, two Int parameters and an Int result. Supported shapes:
   expressions or loops in the arms;
 * terminal repeat of the two distinct parameters as count and seed, with
   exactly one step art adding its distinct accumulator/index formals.
-  No continuation or other operation follows the repeat.
+  No continuation or other operation follows the repeat;
+* one bounded compound terminal repeat over distinct count/seed formals,
+  with an earlier two-Int step whose body is a lazy `lt`/`eq` of Int atoms
+  and both arms exactly one checked `add`/`sub`/`mul` of Int atoms
+  (at least one param in each arm). No nested control, division, extra
+  expressions or calls in the step. The same fixed cost applies on
+  every selected path.
 
 Other shapes reject rather than fall back to a not-yet-qualified ABI port.
 In particular, general function calls, compound loop steps, arbitrary
@@ -38,7 +44,9 @@ convention: low halves of RCX and RDX carry signed Int32 inputs. The result
 is sign-extended in RAX. Positive 64-bit words 2147483648/2147483649/2147483650
 mean Overflow/Division/Limit. Only volatile EAX, ECX, EDX, R8D and R9D are
 used; the leaf never reads or writes stack or memory, invokes another
-function, or uses caller shadow space. LEA is register arithmetic only.
+function, or uses caller shadow space. The compound step additionally
+uses volatile R10D for an index; R8D holds count, R9D accumulator,
+EAX/ECX scratch. LEA is register arithmetic only.
 
 Direct arithmetic forms spend six nodes from the fresh 10000 fuel budget;
 identity or constant uses fewer. A terminal simple conditional with one
@@ -58,13 +66,27 @@ The signed positive power-of-two bias follows #122's verified rule; only
 negative dividends select the bias, then arithmetic right shift
 truncates toward zero. No general division guard or fuel rule is weakened.
 
+The compound terminal repeat charges six root/repeat nodes and exactly
+seven nodes of each selected step: one `if`, one comparison and its two
+atoms, one checked arithmetic operation and its two atoms. The two arm
+costs are independently derived from verified typed IR by the fixture
+checker. As with the source semantics, count outside 0..10000 faults
+before a step. Completion is tested before exhaustion at index
+floor((10000-6)/7)=1427. At that index a further step cannot complete,
+and Limit precedes its arithmetic fault; earlier selected operations
+still perform their signed hardware overflow checks immediately after
+operation. Both arm guards remain, accumulator bounds are entirely
+unknown and no arithmetic/fuel guard is elided. The only loop is this
+fully checked replay, not a speculative range/formula optimization.
+
 ## Qualification
 
 The regular x64.js object emitter is untouched. Compare all 27 closed
 objects to the historical native COFF SHA256s in CI run 52444713445,
 Windows job 162236071880 (#63), and preserve all 15 previous private
 leaf COFF and instruction SHA256s from exact #128 run 52479906600,
-Windows job 162351638000. The new module checks every COFF field,
+Windows job 162351638000, plus all 25 prior #131 COFF and machine-code
+hashes from exact run 52482252341, Windows job 162359473017. The new module checks every COFF field,
 a single RX-compatible .text section, no relocations/imports and exactly
 one pairi32 symbol. An independently authored trusted MASM reference is
 assembled by ML64. The independent bounded instruction decoder compares
@@ -74,10 +96,13 @@ forms. The linked map plus PE section mapping must identify the original
 bytes of both leaf functions before the trusted executable can run.
 
 Only fixed trusted numeric fixtures are executed. The independent BigInt
-oracle and source interpreter cover 523 numeric pairs across 25 leaf
+oracle and source interpreter cover 678 numeric pairs across 30 leaf
 objects, including signed extrema, negative/nondivisible values, zero,
 first overflow/division/limit faults, count/step fuel boundaries and
-both outcomes of every lazy conditional. Explicit witnesses verify
+both outcomes of every lazy conditional, and compound repeat counts
+0, 1, 1427, 1428, 10000, 10001 and negative, first/later signed MAX/MIN
+faults, and first-fault order at the exact exhausted-step boundary.
+Explicit witnesses verify
 unchosen division-by-zero and underflow are inert, while selected faults
 return their original codes. Compare all old fixture bytes, exact
 instruction groups/relative targets for new fixtures, and inert malformed
