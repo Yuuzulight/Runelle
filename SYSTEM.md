@@ -56,6 +56,15 @@ expression `ward [BoolExpression] { ScalarExpression }`. This is not part of
 stable 1.0 or a compiled/proof target. See [EXPERIMENTAL_WARDS.md](EXPERIMENTAL_WARDS.md)
 for its opt-in, diagnostic, resource and compatibility rules.
 
+## Experimental weave profile
+
+The separately opted-in `system weaves` profile adds a constrained named
+composition of already-declared ordinary unary scalar arts.
+`weave combined(x:Int)->Int = first -> second;` lowers to the existing
+nested checked call expression. See [EXPERIMENTAL_WEAVES.md](EXPERIMENTAL_WEAVES.md)
+for exact stage, type, resource and target rules. No new runtime/IR effect
+or ABI is introduced.
+
 ## Examples and CLI
 
 From the repository root, expect OK, 42, 41 and the greeting respectively.

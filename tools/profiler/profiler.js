@@ -32,6 +32,8 @@ function extractUnitMeta(text) {
   const moduleName = isLibrary ? tokens[p++]?.word ?? null : null;
   const hasWards = themed && !isLibrary && peek() === 'wards';
   if (hasWards) p++;
+  const hasWeaves = themed && !isLibrary && !hasWards && peek() === 'weaves';
+  if (hasWeaves) p++;
   if (!isLibrary && peek() === 'input') {
     p += 2; // input Bytes
   }
@@ -102,7 +104,21 @@ function extractUnitMeta(text) {
   const traits = new Map();
   const localFns = new Map();
   const fnByIndex = new Map();
-  while (p < tokens.length && (['fn', 'trait', 'impl'].includes(kw()) || (isLibrary && peek() === 'export'))) {
+  while (p < tokens.length && (['fn', 'trait', 'impl'].includes(kw()) || (isLibrary && peek() === 'export') ||
+      (hasWeaves && peek() === 'weave'))) {
+    if (hasWeaves && peek() === 'weave') {
+      p++;
+      const name = tokens[p++]?.word;
+      const index = slotCount++;
+      while (p < tokens.length && peek() !== ';') p++;
+      if (peek() === ';') p++;
+      // All stages are already-known standalone scalar function objects.
+      // The checked AST holds their nested calls; no tokens need replaying.
+      const decl = { name, index, exported: false, generic: false, bodyTokens: null };
+      localFns.set(name,decl);
+      fnByIndex.set(index,decl);
+      continue;
+    }
     if (peek() === 'trait') {
       p++;
       const tname = tokens[p++]?.word;
