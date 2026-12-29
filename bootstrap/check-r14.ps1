@@ -12,6 +12,9 @@ if ($Limited) {
   $restore='415D415E'
   $offset=4
   $pattern=$pattern.Replace('415641FF57','4156415541FF57').Replace('415E|','415D415E|').Replace('41BE','41BD.{8}|41FFCD|41BE')
+  # Only limited blobs can opt in to the shared trap, with one indivisible
+  # status-3 abort sequence. Legacy unbounded decoding stays unchanged.
+  $pattern=$pattern.Replace('E8|E9|0F84|B8|B9','E8|E9|0F84|0F80|B8|B9').Replace('\G(?:','\G(?:B90300000041FF5720|')
 }
 $instruction=[regex]$pattern
 $names=[ordered]@{'00'='read';'08'='write';'10'='get';'18'='put'}
@@ -22,6 +25,12 @@ foreach ($stage in 'stage2','stage3') {
   $hex=[BitConverter]::ToString($bytes).Replace('-','')
   $ticks=0
   if ($Limited -and !$hex.StartsWith("41BD0100000041BE00020000")) { throw "Limited entry" }
+  $shared=$Limited -and $bytes.Length -ge 26 -and $hex.Substring(34,18) -eq 'B90300000041FF5720'
+  if ($shared) {
+    if ($bytes[12] -ne 233) { throw "$stage invalid overflow entry target" }
+    $entry=[long]17+[BitConverter]::ToInt32($bytes,13)
+    if ($entry -lt 26 -or $entry -ge $bytes.Length) { throw "$stage invalid overflow entry target $entry" }
+  }
   $starts=[Collections.Generic.HashSet[int]]::new()
   $targets=[Collections.Generic.List[long]]::new()
   $sites=@{}
@@ -36,6 +45,10 @@ foreach ($stage in 'stage2','stage3') {
     if ($m.Value.StartsWith('4156')) {
       $key=$m.Value.Substring((2*$offset+6),2)
       if ($key -ne '20') { $sites[$key].Add(('0x{0:X}' -f ($pc+$offset))) }
+    } elseif ($m.Value -match '^0F80') {
+      $target=[long]$next+[BitConverter]::ToInt32($bytes,($next-4))
+      if (!$shared -or $target -ne 17) { throw "$stage invalid overflow target $target" }
+      $targets.Add($target)
     } elseif ($m.Value -match '^(E8|E9|0F84)') {
       $targets.Add([long]$next+[BitConverter]::ToInt32($bytes,($next-4)))
     } elseif ($m.Value -match '^(71|79)') {

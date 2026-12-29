@@ -71,6 +71,7 @@ try {
     ['mut', cases],
     ['immediate', require('./fixtures/immediate.json')],
     ['local-rhs', require('./fixtures/local-rhs.json')],
+    ['overflow-trap', require('./fixtures/overflow-trap.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
@@ -143,6 +144,32 @@ try {
         '-Directory', dir, '-Limited']);
       assert.notEqual(result.status, 0, 'decoder accepted invalid arithmetic memory displacement');
       assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
+    }
+  } finally { fs.writeFileSync(stage2, localRaw); }
+  verifyDecoder(true);
+
+  // JO must immediately follow the checked memory arithmetic and may target
+  // only the single full status-3 trap. Never execute any of these mutations.
+  const jo = memory + 3;
+  assert.equal(localRaw.subarray(jo, jo + 2).toString('hex'), '0f80');
+  assert.equal(jo + 6 + localRaw.readInt32LE(jo + 2), 17);
+  assert.equal(localRaw.subarray(17, 26).toString('hex'), 'b90300000041ff5720');
+  assert.equal(localRaw[12], 0xe9);
+  assert.ok(17 + localRaw.readInt32LE(13) >= 26);
+  try {
+    for (const [mutate, reason] of [
+      [bytes => bytes.writeInt32LE(0 - (jo + 6), jo + 2), /invalid overflow target/],
+      [bytes => bytes.writeInt32LE(22 - (jo + 6), jo + 2), /invalid overflow target/],
+      [bytes => { bytes[18] = 4; }, /invalid overflow target/],
+      [bytes => bytes.writeInt32LE(0, 13), /invalid overflow entry target/],
+    ]) {
+      const bytes = Buffer.from(localRaw);
+      mutate(bytes);
+      fs.writeFileSync(stage2, bytes);
+      const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+        '-Directory', dir, '-Limited']);
+      assert.notEqual(result.status, 0, 'decoder accepted invalid shared overflow control');
+      assert.match(String(result.stderr), reason);
     }
   } finally { fs.writeFileSync(stage2, localRaw); }
   verifyDecoder(true);

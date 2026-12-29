@@ -1,0 +1,59 @@
+[
+  {
+    "source": "system limit 0 mut return 42",
+    "output": "",
+    "status": 42,
+    "bytes": "b90300000041ff5720"
+  },
+  {
+    "source": "system limit 0 mut return add(40,2)",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(50,8)",
+    "output": "",
+    "status": 42,
+    "bytes": "2d080000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(6,7)",
+    "output": "",
+    "status": 42,
+    "bytes": "69c0070000000f80"
+  },
+  {
+    "source": "system limit 1 mut art bump(x:Int)->Int{write(65) return add(x,1)} art main()->Int{var n=1 var x=2147483647 while n {set x=bump(x) write(66) set n=sub(n,1)} return 0}",
+    "output": "41",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=2147483647 var n=1 write(65) while n{set x=add(x,1)} return 42}",
+    "output": "41",
+    "status": 6
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=2147483647 write(65) while add(x,1){write(66)} return 42}",
+    "output": "41",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art lhs()->Int{write(65) return 2147483647} art rhs()->Int{write(66) return 1} art main()->Int{return add(lhs(),rhs())}",
+    "output": "4142",
+    "status": 3
+  },
+  {
+    "source": "system return add(40,2)",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000007109b90300000041ff5720",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 1 art main()->Int{while 1 {write(65) add(2147483647,1)} return 42}",
+    "output": "41",
+    "status": 3,
+    "bytes": "7109b90300000041ff5720"
+  }
+]

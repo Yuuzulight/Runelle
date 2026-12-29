@@ -223,6 +223,26 @@ input ordering, art/local name collisions, parameter/projection fallback,
 legacy codegen and inert invalid memory displacements. The same local-state
 source must be compared under paired measurements before stating any speedup.
 
+### Shared checked-overflow trap (stacked experiment)
+
+In the existing bounded mutable-local opt-in, checked add/sub/mul still test
+hardware overflow immediately after the arithmetic instruction. The normal
+path now falls through a JO rel32 whose overflow target is one out-of-line
+status-3 abort stub after the initial entry jump; that jump skips the stub.
+This is only a branch layout change. It does not remove checks, change the
+overflow status or stream prefix, reorder evaluation, alter loop ticks or
+service wrappers, or add language syntax. Non-opt-in code keeps its inline
+JNO/abort sequence.
+
+The strict limited-profile decoder treats the exact status-3 stub as an
+indivisible group, requires every JO to target its exact offset, verifies
+the entry jump skips it, and retains all existing branch-target checks.
+Inert mutations target another valid boundary, the middle of the stub,
+change its status, or send entry directly to the stub; none are packaged
+or executed. Focused fixtures verify normal execution, nested overflow and
+stream order, and the ordering of condition overflow versus the loop budget.
+The unchanged local source must be measured before claiming any speed gain.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)
