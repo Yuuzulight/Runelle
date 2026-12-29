@@ -294,7 +294,8 @@
     "source": "system limit 0 mut art main()->Int{var x=40 var y=2 set x=add(x,y) return x}",
     "output": "",
     "status": 42,
-    "bytes": "01f00f80"
+    "bytes": "01f089c3",
+    "absent": "01f00f80"
   },
   {
     "source": "system limit 2 mut art main()->Int{var n=2 var x=40 while n{set x=add(band(x,65535),1) set n=sub(n,1)} return x}",
