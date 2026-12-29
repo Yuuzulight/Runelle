@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with only input/.
+# Private test body. The harness supplies a fresh directory with input/ and lower.runelle.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -69,6 +69,16 @@ for stage in stage2 stage3; do
 done
 cmp reader.stage2 reader.stage3
 cmp lower.stage2 lower.stage3
+
+# The pass is identical in both stages. Package that one verified program
+# using the existing bootstrap service table. The probe is only stdin data.
+cp lower.stage3 lower.bin
+package lower 30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504
+for stage in stage2 stage3; do
+    timeout 5 ./lower < "reader.$stage" > "specialized.$stage"
+    check 72d14528c9ffbdde661ea5d6398e63d75ff85db6e3a17258839886ffd60bc3f9 "specialized.$stage"
+done
+cmp specialized.stage2 specialized.stage3
 
 for source in ../input/good-*; do
     id=${source##*/}

@@ -743,9 +743,23 @@ stage-three compilers in both fresh builds compile these fixed inputs.
 * `lower-reader.runelle` is a private specialization pass for that one
   559-byte bootstrap program. The source and compiler outputs are pinned
   separately from the unchanged 1018-file scalar manifest. Both fresh
-  builds must also match each other. The stage-three pass runs in the
-  existing hosted template interpreter. It has no native execution
-  privilege. Its 600-byte result supplies the actual linked reader body.
+  builds must also match each other. The pass uses 14 nullary Int arts,
+  if/else, while, checked add/sub, band, shr, eq, lt and the existing
+  read/write/get/put/abort services. Its scratch cells occupy 0–10,
+  input 64–622 and output 640–1239. The bootstrap grammar and private
+  service table already cover the entire pass.
+
+Before either build, the hosted bootstrap compiler supplies a reference
+for template and branch-target checks against the pinned pass digest.
+This preflight never runs the pass. Each shell builds the pass from
+source twice, compares the two programs and packages the stage-three
+copy with the same R15 service table and guarded R14 depth convention
+as the native compiler. It checks the linked section before launch.
+Two fresh processes consume the matching stage-two and stage-three
+probe files. Their 600-byte results must match each other and the
+historical hosted SHA256 from `dc534227e646934f1d26468e202641c1797a312f`.
+Only the second build's native result supplies the linked reader body
+after independent assembly and disassembly checks.
 
 The host checks the entire raw compiler output by digest, full template
 decoding and an independent GNU assembly of `reader-reference.S` in RAW
@@ -755,8 +769,8 @@ ordinary calls between sites. It buffers all bytes until successful
 completion. The fixed offsets depend on the exact compiler and source.
 The pass alone cannot authenticate copied regions. It has no public
 input path. Only the pinned program can reach native packaging. The
-174 truncated, extended or altered controls run only as data in the
-hosted pass and must exit 2 with empty output.
+174 truncated, extended or altered controls run only as stdin data for
+the pinned native pass after each build and must exit 2 with empty output.
 
 * The pass replaces get and put at statically known indices with moves.
   R11D, R8D and R10D represent cells 0, 1 and 29. Put returns zero.
@@ -788,7 +802,7 @@ result fields, including error fixtures. No corrupted image runs.
 The static frame validator, SysV adapter and reporting driver remain
 assembly. Only the parser helper slice has generated reader lowering.
 Packager probes still use the original assembly. Real OS failures,
-native execution of the pass itself, full scanner state and general
+full scanner state and general
 service lowering remain unqualified. This is separate from the bootstrap
 compiler's own fixed point.
 
@@ -848,7 +862,8 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. A separate negative control appends one space
+manifest of these 1018 files. The lowering source is pinned separately.
+A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -862,7 +877,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all five raw and linked programs and
+oracles. The two runs must agree on all six raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
@@ -875,7 +890,7 @@ run's validated objects proceed to the existing assembler and native checks.
   cc with the system assembler and linker, objcopy, the C runtime and loader,
   and private temporary storage. The shell gets only PATH and LC_ALL from the
   harness. The compiler programs use the five existing bootstrap services.
-* Final verification also needs GNU as and readelf, the system C linker
+* Final verification also needs GNU as, objdump and readelf, the system C linker
   driver and the fixed eight-byte result host. Toolchain and kernel remain
   trusted. The private directory and time limits do not provide a sandbox.
 

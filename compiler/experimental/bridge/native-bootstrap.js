@@ -1,7 +1,7 @@
 'use strict';
 
 // Test-only. Native packaging is private and limited to the pinned compiler,
-// parser and emitter. No fixture can select a file, executable or blob.
+// parser, emitter and Linux reader pass. No fixture can select a file, executable or blob.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join,dirname } = require('node:path');
@@ -100,11 +100,18 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
   assert(win || process.platform === 'linux');
   if (!win) {
     for (const bytes of [compilerBytes,parserBytes,emitterBytes]) decode(bytes,true);
+    // Preflight only. Decode the exact guarded templates and jump targets
+    // before permitting the shell to package this digest. Never interpret
+    // the lowering pass or supply its binary to the native generation path.
+    const lower = read(join(__dirname,'lower-reader.runelle'),'89eac0a5ad7279339c0158ca4f624e589f424ae4590d6de47f71aed6a48f9c8e');
+    const oracle = decode(compilerBytes,true)(lower);
+    assert.equal(oracle.status,0);
+    decode(pin(oracle.bytes,'30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows);
+    },fixtures,rejected,invalid,scopeRows,lower);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

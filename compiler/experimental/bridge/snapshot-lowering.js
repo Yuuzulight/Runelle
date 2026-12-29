@@ -34,7 +34,7 @@ function disassemble(run,name) {
   return ops;
 }
 
-module.exports = function specialize({raw,pass},cwd,run,pinned) {
+module.exports = function specialize({raw,pass,specialized},cwd,run,pinned) {
   assert.equal(digest(raw),'743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4');
   assert.equal(digest(pass),'30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504');
   const reference = pinned('reader-reference.S','9bc34fb2ad678c57b9e0d325eebd6e35d919d9d9538852a4c6f637d9981fafea');
@@ -46,34 +46,13 @@ module.exports = function specialize({raw,pass},cwd,run,pinned) {
   }
   assert.deepEqual(raw,assemble(1));
   decode(raw,true);
-  const lower = decode(pass,true);
+  decode(pass,true);
   const expected = assemble(0);
   assert.equal(digest(expected),'72d14528c9ffbdde661ea5d6398e63d75ff85db6e3a17258839886ffd60bc3f9');
-  const result = lower(raw);
-  assert.deepEqual(result,{status:0,bytes:expected});
-  assert.deepEqual(lower(raw),result);
-  // Malformed data remains in the hosted pass. Only service and trap
-  // templates are recognized here. The enclosing whole-file gate covers
-  // every copied byte, including ordinary arithmetic and branch targets.
-  const controls = [raw.subarray(1),raw.subarray(0,-1),Buffer.concat([raw,Buffer.of(0)])];
-  for (const at of [18,34,49,62,129,202,237,398,422]) {
-    for (let i=at; i<at+8; i++) {
-      const bad = Buffer.from(raw);
-      bad[i] ^= 1;
-      controls.push(bad);
-    }
-  }
-  for (const at of [75,172,223,256,284,318,376,435,468,509,536]) {
-    for (let i=at; i<at+9; i++) {
-      const bad = Buffer.from(raw);
-      bad[i] ^= 1;
-      controls.push(bad);
-    }
-  }
-  for (const bad of controls) assert.deepEqual(lower(bad),{status:2,bytes:Buffer.alloc(0)});
-  fs.writeFileSync(join(cwd,'reader.bin'),result.bytes,{flag:'wx',mode:0o400});
+  assert.deepEqual(specialized,expected);
+  fs.writeFileSync(join(cwd,'reader.bin'),specialized,{flag:'wx',mode:0o400});
   const instructions = disassemble(run,'reader.bin');
-  console.log(controls.length,'malformed hosted pass inputs rejected, verified generated reader instructions',instructions.size);
+  console.log('Verified native-generated reader instructions',instructions.size);
   return {expected,verifyLinked(linked) {
     // 206 bytes through register initialization, then 31 adapter bytes.
     const start = 4096+206+31;

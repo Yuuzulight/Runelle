@@ -4,13 +4,46 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { createHash } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const programs = ['stage1','stage2','stage3','parse','root','lower'];
+
+// Controls are data for the pinned native pass only. No returned byte
+// from a rejection can enter assembly, linking or execution.
+function rejectControls(cwd,raw) {
+  assert.equal(digest(raw),'743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4');
+  const controls = [raw.subarray(1),raw.subarray(0,-1),Buffer.concat([raw,Buffer.of(0)])];
+  for (const at of [18,34,49,62,129,202,237,398,422]) {
+    for (let i=at; i<at+8; i++) {
+      const bad = Buffer.from(raw);
+      bad[i] ^= 1;
+      controls.push(bad);
+    }
+  }
+  for (const at of [75,172,223,256,284,318,376,435,468,509,536]) {
+    for (let i=at; i<at+9; i++) {
+      const bad = Buffer.from(raw);
+      bad[i] ^= 1;
+      controls.push(bad);
+    }
+  }
+  assert.equal(controls.length,174);
+  for (const input of controls) {
+    const result = spawnSync('./lower',[],{
+      cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status,2);
+    assert.equal(result.stdout.length,0);
+    assert.equal(result.stderr.length,0);
+  }
+}
+
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
-function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower) {
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
     inputs['scope-'+i] = Buffer.from('\x02'+source);
@@ -29,7 +62,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
       fs.mkdirSync(join(cwd,'input'));
       for (const [name,bytes] of Object.entries(inputs))
         fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
-      fs.writeFileSync(join(cwd,'lower.runelle'),fs.readFileSync(join(__dirname,'lower-reader.runelle')),{flag:'wx'});
+      fs.writeFileSync(join(cwd,'lower.runelle'),lower,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -43,7 +76,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
       const read = name => fs.readFileSync(join(cwd,'out',name));
       assert.deepEqual(read('inputs.sha256'),Buffer.from(manifest));
       const binaries = {};
-      for (const name of ['stage1','stage2','stage3','parse','root']) {
+      for (const name of programs) {
         binaries[name] = read(name);
         binaries[name+'.bin'] = read(name+'.bin');
       }
@@ -59,7 +92,10 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
         assert.deepEqual(read('scope-'+i+'.tree'),tree);
         assert.deepEqual(read('direct-'+i+'.raw'),blob);
       });
-      const reader = {raw:read('reader.stage3'),pass:read('lower.stage3')};
+      const reader = {raw:read('reader.stage3'),pass:read('lower.stage3'),specialized:read('specialized.stage3')};
+      assert.deepEqual(reader.pass,read('lower.text'));
+      assert.equal(digest(reader.pass),'30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504');
+      rejectControls(join(cwd,'out'),reader.raw);
       // The complete experimental parser and the extracted probe begin with the
       // same three helper bodies after the 11-byte entry jump.
       assert.deepEqual(reader.raw.subarray(11,251),binaries['parse.bin'].subarray(11,251));
@@ -73,8 +109,8 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
   assert.deepEqual(first,second);
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
-    Object.fromEntries(['stage1','stage2','stage3','parse','root'].map(k => [k,digest(second.binaries[k])])));
-  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections');
+    Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
+  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 native lowering rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
   return second.reader;
 }
