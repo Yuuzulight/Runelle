@@ -212,6 +212,22 @@ trusted-source JS seed compiler. The seed performs direct emission and
 assumes well-formed compiler input. It is unsuitable for validation.
 Always discard failed output. The drivers retain fresh private workspaces.
 
+## Immediate right operands
+
+The x64 bootstrap emitter uses immediate operands for add, sub, mul and
+band whose right operand is a signed Int32 literal. The left expression runs
+first; add, sub and mul retain the same checked-overflow abort, band retains
+bitwise Int32 semantics. The parser enforces the existing numeric syntax,
+and nonliteral right operands continue using the existing binary path.
+No cell service, register-save wrapper, loop budget or I/O semantics change.
+
+The Windows CI step runs `node bootstrap/verify-immediate.js` using the
+discovered MSVC linker and Windows SDK to rebuild the compiler through stages
+2 and 3, compare raw and linked bytes, check the strict instruction decoder
+and inert controls, and run boundary, invalid-source, stream ordering and
+loop-budget fixtures. It does not measure performance or establish coverage of
+other compiler profiles.
+
 ## Language and implementation
 
     system

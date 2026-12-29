@@ -208,6 +208,12 @@ jobs:
           node compiler/verify-native.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify bootstrap immediate arithmetic
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node bootstrap/verify-immediate.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Verify Wasmtime CLI execution
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
