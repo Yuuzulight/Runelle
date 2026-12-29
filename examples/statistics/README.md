@@ -44,6 +44,21 @@ writes the raw bytes directly, just as it does for malformed input. Other
 cases cover argument counts, error order and legacy invocation, including a
 first library literally named `--input` passed as `./--input`.
 
+## Experimental statistics on the current host
+
+From a trusted full checkout with the platform tools described below, run
+
+    node cli.js experimental-statistics examples/statistics/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+
+Expect `bytes=10 digits=4 digitSum=12`. Append `--format=json` to get the same
+result with `command` set to `experimental-statistics`. The running Node
+process must be Windows x64 or Linux x64. macOS and other architectures
+return `UnsupportedTarget` before opening files. There is no target flag.
+Source-only installs without the backend return `UnsupportedProfile` on a
+supported host. Only the pinned entry and ordered libraries above and a
+regular input file of 0 through 256 bytes are accepted. Use `run-modules`
+for the portable interpreter.
+
 ## Experimental Windows x64 checkout command
 
 A separate opt-in command runs this one pinned program through the
@@ -104,13 +119,14 @@ match the three pinned sources, with CRLF normalization allowed.
 | Command | Host and scope |
 | --- | --- |
 | `run-modules` | Portable interpreter with its ordinary checked module profile |
+| `experimental-statistics` | Selects the Windows x64 or Linux x64 profile below |
 | `experimental-win64-statistics` | Windows x64 checkout, pinned statistics program, MSVC tools and SDK |
 | `experimental-linux-x64-statistics` | Linux x64 checkout, same pinned program, GNU ELF tools |
 
-Neither experimental command falls back to interpretation. Wrong hosts
+No experimental statistics command falls back to interpretation. Wrong hosts
 return `UnsupportedTarget` and changed programs on supported hosts return
 `UnsupportedStatisticsSource`. The existing scalar `native` and `build`
-commands retain their original scope. Neither statistics command installs
+commands retain their original scope. No statistics command installs
 an executable, exposes external object loading or changes module grants.
 
 ### Linux verification and limitations

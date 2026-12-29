@@ -37,6 +37,10 @@ function read(file, limit, binary = false) {
   return bytes.toString('utf8');
 }
 
+const statisticsCommands = new Set([
+  'experimental-statistics', 'experimental-win64-statistics', 'experimental-linux-x64-statistics'
+]);
+
 function parseArgs(argv) {
   let format = 'text';
   let formatSeen = false;
@@ -44,8 +48,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const expectsInputPath = positional.length === 3 &&
-      (positional[0] === 'run-modules' || positional[0] === 'experimental-win64-statistics' ||
-       positional[0] === 'experimental-linux-x64-statistics') &&
+      (positional[0] === 'run-modules' || statisticsCommands.has(positional[0])) &&
       positional[2] === '--input';
     if (!expectsInputPath && (arg === '--format' || arg.startsWith('--format='))) {
       if (formatSeen) throw new Error('InvalidFormat: duplicate --format option');
@@ -403,12 +406,14 @@ async function runCommand(positional, format) {
       return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
     return console.log(value);
   }
-  if (mode === 'experimental-win64-statistics' || mode === 'experimental-linux-x64-statistics') {
-    const linux = mode === 'experimental-linux-x64-statistics';
+  if (statisticsCommands.has(mode)) {
     if (extra.length !== 4 || extra[0] !== '--input' ||
         [file, ...extra.slice(1)].some(p => !p || p.startsWith('-')))
       throw new Error('Usage: ' + mode + ' ENTRY --input INPUT ASCII BOUNDS');
-    if (process.platform !== (linux ? 'linux' : 'win32') || process.arch !== 'x64')
+    const linux = process.platform === 'linux';
+    if (process.arch !== 'x64' || (!linux && process.platform !== 'win32') ||
+        (mode !== 'experimental-statistics' &&
+         mode !== (linux ? 'experimental-linux-x64-statistics' : 'experimental-win64-statistics')))
       throw new Error('UnsupportedTarget');
     let backend;
     try {
