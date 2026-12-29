@@ -506,3 +506,26 @@ test('module map with imported static callbacks and scalar statistics pipeline',
   qualify(modules.map(([s])=>s),null,moduleMap,compileModuleMap,'UnsupportedModules',null,
     new Map([[digits,{value:13,spent:145}]]),[132,133,134,144,145,146],collectionResult,true);
 });
+
+test('one-field nominal values through collection lanes, calls and projections',()=>{
+  const {cases,limit,single,alias,filled,over}=require('./form-record-cases');
+  const {records}=require('./form-ir');
+  const {compileRecords}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=records.lower(single);
+  assert.throws(()=>compileRecords(single,w,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileRecords(single.replaceAll('code','other'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,records,compileRecords,'UnsupportedCollection',null,
+    new Map([[single,{value:42,spent:7}],[alias,{value:123,spent:37}],
+      [filled,{value:4068,spent:3588}],[over,{fault:'Storage',spent:3594}]]),
+    [3587,3588,3589,3593,3594,3595],collectionResult);
+});
+
+test('closed Sample collection with original digit, value and plus callbacks',()=>{
+  const {modules,digits}=require('./form-record-cases');
+  const {moduleRecords}=require('./form-ir');
+  const {compileModuleRecords}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleRecords,compileModuleRecords,'UnsupportedModules',null,
+    new Map([[digits,{value:13,spent:165}]]),[152,153,154,164,165,166],collectionResult,true);
+});

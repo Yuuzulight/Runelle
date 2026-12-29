@@ -1,15 +1,16 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords}=require('./form-ir');
 const {copyWide}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
-const width=t=>t==='Int'||t==='Bool'?16:48;
+const scalar=t=>t==='Int'||t==='Bool';
 
 // Count the simultaneous live bytes below each routine's frame pointer.
 // A call keeps all arguments plus the return address and saved RBP live.
-function peaks(functions) {
+function peaks(functions,width) {
   const sizes=[];
   function peak([op,,k,args]) {
+    if (op==='construct') return 16+peak(args[0]);
     // Builders retain a separate 48-byte result across each callback.
     if (op==='filter'||op==='map') return Math.max(peak(args[0]),96+32+16+sizes[k[1]]);
     if (op==='all') return Math.max(peak(args[0]),48+32+16+sizes[k[1]]);
@@ -32,20 +33,29 @@ function peaks(functions) {
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
 function checkPlan(source,plan,iteration,linked=false) {
+  const forms=iteration==='records';
   const sites=[];
   let required=false;
   check(typeof plan==='string' && plan.length<=65536);
   const p=linked?require('./form-module-reference')(source):parse(source),rows=[],calls=[],highs=[],limits=new Map();
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
   for (const [name,d] of p.data) {
-    check(d.kind==='collection' && (d.element==='Int'||d.element==='Bool') &&
-      d.capacity>=1 && d.capacity<=8);
+    if (forms && d.kind==='struct') {
+      check(d.members.size===1);
+      const [[key,field]]=d.members;
+      check(scalar(field.type));
+      rows.push([name,[[key,field.type,0,4]]]);
+      continue;
+    }
+    const record=forms && p.data.get(d.element)?.kind==='struct';
+    check(d.kind==='collection' && (scalar(d.element)||record) && d.capacity>=1 && d.capacity<=8);
+    if (record) required=true;
     const offsets=[];
     for (let i=1;i<=d.capacity;i++) offsets.push(4*i);
     rows.push([name,[d.element,d.capacity,0,offsets]]);
   }
   check(rows.some(([,d])=>d[1]>3));
-  const blocks=t=>p.data.has(t)?3:1;
+  const blocks=t=>p.data.get(t)?.kind==='collection'?3:1;
   const routines=[...p.functions.values(),{types:[],body:p.root}];
   for (const [id,f] of routines.entries()) {
     const slots=[];
@@ -56,6 +66,10 @@ function checkPlan(source,plan,iteration,linked=false) {
     }
     calls.push([slots,f.body.type,16*blocks(f.body.type)]);
     function walk(n,live) {
+      if (n.kind==='construct') {
+        check(forms && n.args.length===1);
+        live++;
+      }
       high=Math.max(high,live);
       for (const child of n.args||[]) {
         walk(child,live);
@@ -65,7 +79,8 @@ function checkPlan(source,plan,iteration,linked=false) {
         const owner=n.args[0].type,d=p.data.get(owner);
         check(limits.has(n.fn) && (iteration===n.kind ||
           iteration==='filter' && n.kind==='fold' ||
-          iteration==='map' && ['filter','fold'].includes(n.kind)));
+          iteration==='map' && ['filter','fold'].includes(n.kind) ||
+          forms && ['map','filter','fold'].includes(n.kind)));
         if (iteration===n.kind) required=true;
         if (n.kind==='filter') check(n.type===owner);
         const types=n.fn.types;
@@ -99,24 +114,26 @@ function checkPlan(source,plan,iteration,linked=false) {
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
-  const version={map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  const version={records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
 function build(source,wire,iteration,linked=false) {
-  const profiles=linked?{map:moduleMap,filter:moduleFilter,fold:moduleFold}:{map,filter,fold,all};
+  const profiles=linked?{records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:{records,map,filter,fold,all};
   (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
-  const rows=defs.map(([owner,t,n])=>[owner,[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
+  const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
+    t.map(([key,type])=>[key,type,0,4]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
+  const table=new Map(rows);
+  const width=t=>table.get(t)?.length===4?48:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const table=new Map(rows);
-  const version=iteration?{all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
-  const record=[version,rows,calls,peaks(fns)];
+  const record=[version,rows,calls,peaks(fns,width)];
   if (iteration) {
     const sites=[];
     function collect(id,[op,t,k,args]) {
@@ -133,13 +150,18 @@ function build(source,wire,iteration,linked=false) {
   const plan=JSON.stringify(record);
   checkPlan(source,plan,iteration,linked);
   function encode(owner,...items) {
-    check(table.has(owner));
+    check(table.get(owner)?.length===4);
     const [type,capacity,start,offsets]=table.get(owner);
     check(items.length<=capacity);
     const bytes=new Uint8Array(48),view=new DataView(bytes.buffer);
     view.setUint32(start,items.length,true);
     items.forEach((v,i)=>{
-      check(type==='Bool'?typeof v==='boolean':Number.isInteger(v) && (v|0)===v);
+      if (!scalar(type)) {
+        const [[field,kind]]=table.get(type);
+        check(Array.isArray(v) && v.length===3 && v[0]===type && v[1]===field);
+        v=v[2];
+        check(kind==='Bool'?typeof v==='boolean':Number.isInteger(v) && (v|0)===v);
+      } else check(type==='Bool'?typeof v==='boolean':Number.isInteger(v) && (v|0)===v);
       view.setInt32(offsets[i],Number(v),true);
     });
     return bytes;
@@ -147,20 +169,23 @@ function build(source,wire,iteration,linked=false) {
   return Object.freeze({plan,encode});
 }
 
-function decode(source,expected,actual,bytes) {
-  const d=parse(source).data.get(expected);
+function decode(source,expected,actual,bytes,record=false) {
+  const data=parse(source).data,d=data.get(expected);
+  const fields=record && data.get(d?.element)?.kind==='struct'?Array.from(data.get(d.element).members):null;
+  if (record) check(fields && fields.length===1 && scalar(fields[0][1].type));
   check(expected===actual && d?.kind==='collection' && d.capacity<=8 &&
-    (d.element==='Int'||d.element==='Bool'));
+    (record || scalar(d.element)));
   const b=Buffer.from(copyWide(bytes)),length=b.readUInt32LE();
   check(length<=d.capacity);
   const items=[];
   for (let i=1;i<12;i++) {
     const v=b.readInt32LE(4*i);
     if (i>length) check(v===0);
-    else if (d.element==='Int') items.push(v);
     else {
-      check(v===0||v===1);
-      items.push(Boolean(v));
+      const kind=record?fields[0][1].type:d.element;
+      if (kind==='Bool') check(v===0||v===1);
+      const value=kind==='Bool'?Boolean(v):v;
+      items.push(record?Object.freeze([d.element,fields[0][0],value]):value);
     }
   }
   return Object.freeze({type:expected,items:Object.freeze(items)});
@@ -168,6 +193,9 @@ function decode(source,expected,actual,bytes) {
 module.exports={
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
+  recordLayout:(s,w)=>build(s,w,'records'),validateRecords:(s,p)=>checkPlan(s,p,'records'),
+  moduleRecordLayout:(s,w)=>build(s,w,'records',true),
+  decodeRecords:(s,t,a,b)=>decode(s,t,a,b,true),
   mapLayout:(s,w)=>build(s,w,'map'),validateMap:(s,p)=>checkPlan(s,p,'map'),
   moduleMapLayout:(s,w)=>build(s,w,'map',true),
   filterLayout:(s,w)=>build(s,w,'filter'),validateFilter:(s,p)=>checkPlan(s,p,'filter'),
