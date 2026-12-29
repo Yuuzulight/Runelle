@@ -72,14 +72,29 @@ try {
     ['immediate', require('./fixtures/immediate.json')],
     ['local-rhs', require('./fixtures/local-rhs.json')],
     ['overflow-trap', require('./fixtures/overflow-trap.json')],
+    ['dialect-aliases', require('./fixtures/dialect-aliases.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
+  let aliasPairs = 0;
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
       const outputs = stages.slice(1).map(stage => compile(stage.exe, item.source, Boolean(item.invalid)));
       assert.deepEqual(outputs[0], outputs[1], label);
+      // Same grammar and emitter: check every existing mutable-profile
+      // fixture's equivalent themed spelling in both self-hosted stages.
+      if (suite !== 'dialect-aliases' && /\b(var|set)\b/.test(item.source)) {
+        const themed = item.source.replace(/\bvar\b/g, 'vessel').replace(/\bset\b/g, 'alter');
+        const themedOutputs = stages.slice(1).map(stage => compile(stage.exe, themed, Boolean(item.invalid)));
+        assert.deepEqual(themedOutputs, outputs, label + ' themed alias raw parity');
+        aliasPairs++;
+      }
+      if (item.equivalent) {
+        const equivalent = stages.slice(1).map(stage => compile(stage.exe, item.equivalent, Boolean(item.invalid)));
+        assert.deepEqual(equivalent, outputs, label + ' explicit equivalent raw parity');
+        aliasPairs++;
+      }
       if (!item.invalid) {
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
         if (item.absent) assert.ok(!outputs[1].includes(Buffer.from(item.absent, 'hex')), label);
@@ -94,6 +109,8 @@ try {
     }
     console.log('Mutable-local qualification', suite + ':', items.length + '/' + items.length, 'passed');
   }
+
+  console.log('Themed mutable aliases: ' + aliasPairs + '/' + aliasPairs + ' stage2/stage3 raw parity pairs passed');
 
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture

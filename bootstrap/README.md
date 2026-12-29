@@ -173,6 +173,25 @@ address or reference escapes. Art, parameter and local names mut, var and
 set are reserved only with this opt-in; existing source remains compatible.
 Compiler metadata marks active mutable slots separately from names.
 
+The same experimental profile accepts the themed aliases `vessel name=expr`
+for `var name=expr` and `alter name=expr` for `set name=expr`. For example:
+
+    system limit 2 mut
+    art main()->Int {
+      vessel n=2
+      vessel x=40
+      while n { alter x=add(x,1) alter n=sub(n,1) }
+      return x
+    }
+
+This spelling is opt-in only and does not introduce a stable language feature.
+The aliases may be mixed with `var` and `set` and emit identical code; they
+inherit the same scope, type, overflow, fault and loop-budget checks. `bind`
+remains immutable. `vessel` and `alter` are reserved only with this opt-in;
+classic and non-opt-in system code can still use them as ordinary identifiers.
+Qualification compares both self-hosted stages' raw output for equivalent
+spellings and retains all previous execution fixtures.
+
 The emitter uses a checked live local's existing negative, aligned RBP
 slot and a single Int32 store. Calls, cell-service bounds checks, R13/R14
 wrappers, loop ticks, and the fixed runtime ABI remain unchanged. Locals
