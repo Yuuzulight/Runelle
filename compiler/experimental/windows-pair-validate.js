@@ -70,7 +70,7 @@ function decode(code){
     ['418bca','mov ecx,r10d'],['4489d1','mov ecx,r10d'],
     ['3bc1','cmp eax,ecx'],['39c8','cmp eax,ecx'],
     ['2bc1','sub eax,ecx'],['29c8','sub eax,ecx'],['0fafc1','imul eax,ecx'],
-    ['448bc8','mov r9d,eax'],['4189c1','mov r9d,eax'],
+    ['448bc8','mov r9d,eax'],['4189c1','mov r9d,eax'],['4403c9','add r9d,ecx'],['4101c9','add r9d,ecx'],
     ['41ffc2','inc r10d'],['4963c1','movsxd rax,r9d']
   ]);
   const branches=new Map([[0x77,'ja'],[0x70,'jo'],[0x74,'je'],[0x75,'jne'],[0x72,'jb'],[0x7d,'jge'],[0xeb,'jmp']]);
