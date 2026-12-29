@@ -29,14 +29,22 @@ function scanProbe(argument,batch){
   if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
   return emitProbe(batch,argument,false,false,true);
 }
-function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
+function textProbe(argument,batch,text){
+  if(!Buffer.isBuffer(argument)||argument.length!==264||text.template.length!==65)throw Error('Invalid text caller');
+  return emitProbe(batch,argument,false,false,true,text);
+}
+function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=null){
   const frame=argument?.length===264;
-  const stride=scan?144:digits?168:argument?88:24;
+  const stride=text?240:scan?144:digits?168:argument?88:24;
   const setup=[],verify=[],save=[];
   if(argument){
     // Disjoint aligned copies with a guard on both sides.
     const dest=frame?352:160;
     const guards=scan?[48,56,328,336,344,488,496,504]:frame?[48,56,328,336,344,432,440]:[48,56,144,152,240,248];
+    if(text){
+      guards.push(528,536,624,632);
+      for(let i=544;i<624;i+=8)setup.push('mov QWORD PTR [rsp+'+i+'],-1');
+    }
     if(digits)guards.push(528,536);
     for(const offset of guards){
       const v=imm(canary(offset));
@@ -70,13 +78,14 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
     'mov rcx,QWORD PTR [r11+r10*8]','call formfold',
     'cmp rsp,QWORD PTR [savedStack]','jne failed','end_pair:']:[];
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
-    ...(combine?['EXTERN formfold:PROC']:[]),
+    ...(combine||text?['EXTERN formfold:PROC']:[]),
     'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC',
     '.const','ALIGN 16'];
   for(let i=6;i<=15;i++)a.push('vec'+i+' QWORD '+imm(canary(i))+','+imm(~canary(i)));
+  if(text)a.push('formatbytes LABEL BYTE',...Array.from(text.template,x=>'BYTE '+x),'ALIGN 8');
   a.push('budgets LABEL QWORD',...inputs.map(n=>'QWORD '+imm(n)),'.data',
     'savedStack QWORD 0','ordinal QWORD 0','results BYTE '+inputs.length*stride+' DUP(0)',
-    '.code','start PROC','and rsp,-16',scan?'sub rsp,200h':digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
+    '.code','start PROC','and rsp,-16',text?'sub rsp,280h':scan?'sub rsp,200h':digits?'sub rsp,220h':frame?'sub rsp,1C0h':argument?'sub rsp,100h':'sub rsp,80h','again:');
   for(const [i,r] of regs.entries())a.push('mov '+r+','+imm(canary(i)));
   for(let i=6;i<=15;i++)a.push('movdqu xmm'+i+',XMMWORD PTR [vec'+i+']');
   for(let i=0;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');
@@ -85,10 +94,12 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
     'call formleaf','cmp rsp,QWORD PTR [savedStack]','jne failed',...resume,
     'mov r10,QWORD PTR [ordinal]','imul r10,r10,'+stride,'lea r11,results',
     'mov QWORD PTR [r11+r10],rax',...save,...verify);
+  const checksAt=a.length;
   for(const [i,r] of regs.entries())a.push('mov r10,'+imm(canary(i)),'cmp '+r+',r10','jne failed');
   for(let i=6;i<=15;i++)a.push('movdqu xmm0,XMMWORD PTR [vec'+i+']','pcmpeqb xmm0,xmm'+i,
     'pmovmskb r10d,xmm0','cmp r10d,0FFFFh','jne failed');
-  // Only the scan uses all 32 home bytes. Its last eight scratch
+  const preserved=a.slice(checksAt);
+  // The scan reserves all 32 home bytes. Its last eight scratch
   // bytes overlap the older probes' optional guard at offset 24.
   // Keep all other guards and check every untouched scratch byte.
   if(scan){
@@ -106,6 +117,36 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
     }
   }
   for(let i=scan?4:3;i<6;i++)a.push('mov r10,'+imm(canary(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],r10','jne failed');
+  if(text){
+    const locate=['mov r10,QWORD PTR [ordinal]','imul r10,r10,'+stride,'lea r11,results'];
+    // A refused frame has no Text1 result. On scan Limit, pass only
+    // the status and cleared arguments. Never read an uncommitted pair.
+    a.push(...locate,'mov rax,QWORD PTR [r11+r10]','shr rax,32','test eax,eax','jz no_text',
+      'mov DWORD PTR [rsp+524],eax');
+    if(text.values){
+      for(const [i,x] of text.values.entries())
+        a.push('mov DWORD PTR [rsp+'+(512+4*i)+'],0'+(x>>>0).toString(16)+'h');
+    }else{
+      a.push('mov edx,DWORD PTR [rsp+68]','mov DWORD PTR [rsp+512],edx',
+        'mov QWORD PTR [rsp+516],0','cmp eax,0FFFFh','ja have_args',
+        'cmp edx,256','ja failed','shr edx,4','mov rax,QWORD PTR [rsp+rdx*8+352]',
+        'cmp eax,DWORD PTR [r11+r10]','jne failed','mov QWORD PTR [rsp+516],rax','have_args:');
+    }
+    a.push('movdqa xmm0,XMMWORD PTR [rsp+512]','movdqu XMMWORD PTR [r11+r10+144],xmm0',
+      'mov r10,QWORD PTR [ordinal]','lea r11,budgets','mov rcx,QWORD PTR [r11+r10*8]',
+      'lea rdx,[rsp+512]','lea r8,[rsp+544]','lea r9,formatbytes','call formfold',
+      'cmp rsp,QWORD PTR [savedStack]','jne failed','cmp rax,QWORD PTR [rsp+544]','jne failed',
+      ...verify,...preserved,...locate);
+    for(let i=4;i<6;i++)a.push('mov rax,'+imm(canary(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],rax','jne failed');
+    // The second leaf must not alter the tuple, frame or scan snapshots.
+    for(let i=0;i<152;i+=8){
+      const slot=i<136?352+i:512+i-136;
+      a.push('mov rax,QWORD PTR [rsp+'+slot+']','cmp rax,QWORD PTR [r11+r10+'+(i+8)+']','jne failed');
+    }
+    a.push('jmp copy_text','no_text:','mov QWORD PTR [r11+r10+144],-1','mov QWORD PTR [r11+r10+152],-1','copy_text:');
+    for(let i=0;i<80;i+=16)a.push('movdqa xmm0,XMMWORD PTR [rsp+'+(544+i)+']',
+      'movdqu XMMWORD PTR [r11+r10+'+(160+i)+'],xmm0');
+  }
   a.push('inc QWORD PTR [ordinal]','cmp QWORD PTR [ordinal],'+inputs.length,'jb again',
     'mov ecx,-11','call GetStdHandle','mov rcx,rax','lea rdx,results','mov r8d,'+inputs.length*stride,
     'lea r9,[rsp+48]','mov QWORD PTR [rsp+32],0','call WriteFile','test eax,eax','je failed',
@@ -113,4 +154,4 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false){
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe,scanProbe};
+module.exports={probe,inputs,mapInputs,wideProbe,blockProbe,digitProbe,combineProbe,scanProbe,textProbe};
