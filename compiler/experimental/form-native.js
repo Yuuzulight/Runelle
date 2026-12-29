@@ -1,25 +1,28 @@
 'use strict';
 const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
-// Direct SSE2 encoding. Static types bind each value to one or three 16-byte blocks.
+// Direct SSE2 encoding. Static types bind each value to one, three or five 16-byte blocks.
 // Only the private fixture harness links these objects.
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
+  const extended=version==='SixteenSlots1';
+  const span=extended?80:48;
+  const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
   const collections=wide || version==='CollectionSlots1';
-  // Only collections take three registers. Each supported record owns
+  // Only collections take multiple registers. Each supported record owns
   // a single named field at byte zero in a padded 16-byte value.
   const large=t=>wide && fields.get(t)?.length===4;
-  if (version==='RecordSlots1') {
+  if (extended || version==='RecordSlots1') {
     for (const [,row] of rows) {
       if (row.length===4) {
         const [element,capacity,,offsets]=row;
         if (element!=='Int' && element!=='Bool' && fields.get(element)?.length!==1)
           throw Error('Invalid element width');
-        if (capacity!==offsets.length || offsets.some((at,i)=>at!==4*(i+1) || at+4>48))
+        if (capacity>(extended?16:8) || capacity!==offsets.length ||
+            offsets.some((at,i)=>at!==4*(i+1) || at+4>span))
           throw Error('Invalid collection span');
       } else if (row.length!==1 || row[0][2]!==0 || row[0][3]!==4)
         throw Error('Invalid record span');
@@ -34,16 +37,38 @@ function encode(source,wire,target,profile) {
   const scalar=()=>emit('660f6ec0'); // movd xmm0,eax clears upper lanes
   const low=()=>emit('660f7ec0');
   let depth=0,peak=0;
-  function spill(triple=false) {
-    depth+=triple?3:1;
+  function spill(collection=false) {
+    depth+=collection?span/16:1;
     peak=Math.max(peak,depth*16);
-    if (triple) emit('4883ec30660f7f0424660f7f4c2410660f7f542420');
-    else emit('4883ec10660f7f0424');
+    emit('4883ec'); bytes.push(collection?span:16);
+    emit('660f7f0424');
+    if (collection) {
+      emit('660f7f4c2410660f7f542420');
+      if (extended) emit('660f7f5c2430660f7f642440');
+    }
   }
-  function drop(triple=false) {
-    depth-=triple?3:1;
+  function drop(collection=false) {
+    depth-=collection?span/16:1;
     if (depth<0) throw Error('Slot underflow');
-    emit(triple?'4883c430':'4883c410');
+    emit('4883c4'); bytes.push(collection?span:16);
+  }
+  function clearCollection() {
+    emit('660fefc0');
+    if (wide) emit('660fefc9660fefd2');
+    if (extended) emit('660fefdb660fefe4');
+  }
+  function reloadCollection() {
+    emit('660f6f0424');
+    if (wide) emit('660f6f4c2410660f6f542420');
+    if (extended) emit('660f6f5c2430660f6f642440');
+  }
+  // RSP addresses use a signed disp8 only through byte 127. Never
+  // truncate the last five builder reads into negative displacements.
+  function readReceiver(offset,ecx=false) {
+    if (offset<4 || offset+4>span || offset%4) throw Error('Invalid builder load');
+    const at=span+offset;
+    if (at<128) { emit(ecx?'8b4c24':'8b4424'); bytes.push(at); }
+    else { emit(ecx?'8b8c24':'8b8424'); word(at); }
   }
   emit('5541544883ec084989e44531d2');
   if (collections) emit('41bb00100000'); // r11d = remaining copy slots
@@ -71,21 +96,25 @@ function encode(source,wire,target,profile) {
           if (large(t)) {
             emit('660f6f8d'); word(slots[k]+16);
             emit('660f6f95'); word(slots[k]+32);
+            if (extended) {
+              emit('660f6f9d'); word(slots[k]+48);
+              emit('660f6fa5'); word(slots[k]+64);
+            }
           }
           return;
-        case 'empty': return emit(wide?'660fefc0660fefc9660fefd2':'660fefc0');
+        case 'empty': return clearCollection();
         case 'map': case 'filter': {
           const mapping=op==='map';
           visit(args[0]); spill(true);
-          // Fresh 48-byte builder below the immutable receiver.
-          emit('660fefc0660fefc9660fefd2'); spill(true);
+          // Fresh owned builder below the immutable receiver.
+          clearCollection(); spill(true);
           const [routine,owner,target,steps,dest]=sites[site++];
           if (routine!==id || owner!==k[0] || target!==k[1] || (mapping?dest:owner)!==t ||
               steps.length>fields.get(t)[1]) throw Error('Builder site mismatch');
           for (const [i,offset] of steps) {
             const next=Symbol();
-            emit('837c2430'); bytes.push(i); jump('0f86',end);
-            emit('8b4424'); bytes.push(48+offset); scalar(); spill();
+            emit('837c24'); bytes.push(span,i); jump('0f86',end);
+            readReceiver(offset); scalar(); spill();
             emit('b8'); word(i); scalar(); spill();
             peak=Math.max(peak,depth*16+16+peaks[target]);
             jump('e8',target);
@@ -102,11 +131,11 @@ function encode(source,wire,target,profile) {
             // At most i earlier successes. Bound the internal write cursor
             // before indexing the result and reload the original scalar.
             emit('8b042483f8'); bytes.push(i); jump('0f87','capacity');
-            emit('8b4c24'); bytes.push(48+offset);
+            readReceiver(offset,true);
             emit('894c8404ff0424');
             mark(next);
           }
-          mark(end); emit('660f6f0424660f6f4c2410660f6f542420');
+          mark(end); reloadCollection();
           drop(true); return drop(true);
         }
         case 'fold': case 'all': {
@@ -153,10 +182,8 @@ function encode(source,wire,target,profile) {
             jump('e9',end); mark(next);
           }
           emit('0f0b'); mark(end);
-          if (push) {
-            emit('660f6f0424');
-            if (wide) emit('660f6f4c2410660f6f542420');
-          } else scalar();
+          if (push) reloadCollection();
+          else scalar();
           return drop(wide);
         }
         case 'variant': {
@@ -307,6 +334,8 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileSixteen:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').sixteenLayout),
+  compileModuleSixteen:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleSixteenLayout),
   compileRecords:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').recordLayout),
   compileModuleRecords:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleRecordLayout),
   compileMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').mapLayout),

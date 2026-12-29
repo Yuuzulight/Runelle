@@ -20,8 +20,10 @@ module.exports=function reference(source,linked=false) {
   }
   const routines=ranked.sort((a,b)=>a[0]-b[0]).map(row=>row[1]);
   routines.push({body:p.root,types:[]});
-  const wide=Array.from(p.data.values()).some(d=>d.kind==='collection' && d.capacity>3);
-  const size=t=>wide && p.data.get(t)?.kind==='collection'?48:16;
+  const largest=Math.max(0,...Array.from(p.data.values(),d=>d.kind==='collection'?d.capacity:0));
+  const wide=largest>3,limit=largest>8?16:wide?8:3;
+  const bytesPerCollection=Math.ceil((limit+1)/4)*16;
+  const size=t=>p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
     if (t==='Int'||t==='Bool') return true;
     const form=p.data.get(t);
@@ -31,7 +33,7 @@ module.exports=function reference(source,linked=false) {
   }
   if (wide) for (const [name,d] of p.data) {
     if (d.kind==='collection') {
-      if (!packed(d.element) || d.capacity<1 || d.capacity>8 ||
+      if (!packed(d.element) || d.capacity<1 || d.capacity>limit ||
           4+4*d.capacity>size(name)) throw Error('Invalid packed collection');
     } else if (!packed(name)) throw Error('Invalid record layout');
   }
@@ -98,8 +100,8 @@ module.exports=function reference(source,linked=false) {
         case 'map': case 'filter': {
           const mapping=n.kind==='map',dest=p.data.get(n.type);
           const base=n.args[0],d=p.data.get(base.type),target=routines.indexOf(n.fn);
-          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
-              !dest || dest.kind!=='collection' || dest.capacity<d.capacity || dest.capacity>8 ||
+          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
+              !dest || dest.kind!=='collection' || dest.capacity<d.capacity || dest.capacity>limit ||
               (!mapping && n.type!==base.type) || target<0 || target>=id || n.fn.generic ||
               n.fn.types.length!==2 || n.fn.types[0]!==d.element ||
               n.fn.types[1]!=='Int' || n.fn.body.type!==(mapping?dest.element:'Bool'))
@@ -132,7 +134,7 @@ module.exports=function reference(source,linked=false) {
         }
         case 'fold': {
           const [base,seed]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
-          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
+          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
               target<0 || target>=id || n.fn.generic || n.fn.types.length!==3 ||
               !['Int','Bool'].includes(seed.type) || n.fn.types[0]!==seed.type ||
               n.fn.types[1]!==d.element || n.fn.types[2]!=='Int' ||
@@ -153,7 +155,7 @@ module.exports=function reference(source,linked=false) {
         }
         case 'all': {
           const [base]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
-          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
+          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
               target<0 || target>=id || n.fn.generic || n.fn.types.length!==2 ||
               n.fn.types[0]!==d.element || n.fn.types[1]!=='Int' || n.fn.body.type!=='Bool')
             throw Error('Invalid predicate');
@@ -174,7 +176,7 @@ module.exports=function reference(source,linked=false) {
         case 'size': tree(n.args[0]); return emit('movd eax,xmm0','movd xmm0,eax');
         case 'at': case 'push': {
           const [base,arg]=n.args,d=p.data.get(base.type);
-          if (d.kind!=='collection' || d.capacity<1 || d.capacity>(wide?8:3) ||
+          if (d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
               !packed(d.element)) throw Error('Unsupported collection');
           tree(base); save(base.type); tree(arg);
           emit('movd ecx,xmm0');

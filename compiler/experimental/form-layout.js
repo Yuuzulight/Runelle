@@ -16,6 +16,7 @@ function snapshot(bytes,width) {
 
 const copy=bytes=>snapshot(bytes,16);
 const copyWide=bytes=>snapshot(bytes,48);
+const copySixteen=bytes=>snapshot(bytes,80);
 
 // Type tags are static and local to a single verified program. No external
 // byte sequence is accepted as an argument by generated code.
@@ -128,5 +129,5 @@ module.exports={
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
   grantLayout:(source,wire)=>build(source,wire,grants.prepare),
   monoLayout:(source,wire)=>build(source,wire,mono.prepare),
-  orderedRoutines,copy,copyWide,validate,decode,result
+  orderedRoutines,copy,copyWide,copySixteen,validate,decode,result
 };

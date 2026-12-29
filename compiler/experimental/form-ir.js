@@ -11,9 +11,11 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1';
+const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1';
+const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
+const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1';
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -57,7 +59,7 @@ function verifyProgram(wire,version) {
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
       check(scalar(element) || (records(version) && forms.has(element)));
       if (forms.has(element)) carriesForm=true;
-      check(Number.isInteger(capacity) && capacity>=1 && capacity<=(version==='Collection1'?3:8));
+      check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
       sequences.set(id,element);
       capacities.set(id,capacity);
       continue;
@@ -93,7 +95,8 @@ function verifyProgram(wire,version) {
     forms.set(id,members);
   }
   if (version==='Collection2'||version==='All1'||isFold(version)) check(layouts.some(row=>row[2]>3));
-  if (records(version)) check(carriesForm);
+  if (sixteen(version)) check(layouts.some(row=>row[2]>8));
+  else if (records(version)) check(carriesForm);
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
@@ -271,7 +274,7 @@ function lowerProgram(source,version) {
   const forms=Array.from(p.data,([name,def])=>{
     if (collections && !(records(version) && def.kind==='struct')) {
       const record=records(version) && p.data.get(def.element)?.kind==='struct';
-      if (def.kind!=='collection' || (!scalar(def.element) && !record) || def.capacity>(version==='Collection1'?3:8))
+      if (def.kind!=='collection' || (!scalar(def.element) && !record) || def.capacity>maxCapacity(version))
         throw new Fault('UnsupportedCollectionProfile');
       return [name,def.element,def.capacity];
     }
@@ -425,5 +428,6 @@ module.exports={
   fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
-  records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1')
+  records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),
+  sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1')
 };
