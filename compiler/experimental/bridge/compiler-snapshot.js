@@ -1,6 +1,6 @@
 'use strict';
 
-// Test-local RNSB v1. No files, general cell operations or native entry.
+// Test-local RNSB v1. No general cell operations or caller-selected inputs.
 // Host input is a trusted synthetic Buffer. Only byte storage is accepted.
 const assert = require('node:assert/strict');
 const {isArrayBuffer,isUint8Array} = require('node:util').types;
@@ -184,11 +184,13 @@ function controls() {
 
 module.exports = function checkSnapshots(compare) {
   const negatives = controls();
+  const fixtures = [];
   function check(input,n,fail,status) {
     const profile = n === null ? parser : packager;
     const wire = encode(profile,input,fail);
     const result = observe(open(profile,input,fail,wire),n);
     assert.deepEqual(result,compare(input,n,fail,status));
+    fixtures.push({wire,n,end:result.end});
     return result.bytes.length/5;
   }
   // Extra boundary matrix. Terminal failure is observed only if reached.
@@ -211,5 +213,5 @@ module.exports = function checkSnapshots(compare) {
   assert.equal(cases,36);
   assert.equal(negatives,70);
   console.log(cases,'snapshot boundary cases and',negatives,'malformed snapshot controls');
-  return check;
+  return {check,prepare:()=>require('./native-snapshot')(fixtures)};
 };

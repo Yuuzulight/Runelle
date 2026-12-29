@@ -1,0 +1,161 @@
+# Linux x64 test only. The harness substitutes two fixed decimal constants.
+.intel_syntax noprefix
+.text
+.global _start
+.type _start,@function
+_start:
+    sub rsp,32
+    mov r12,rsp
+    call .Lentry
+    cmp rsp,r12
+    jne .Lbroken
+    mov [rsp],rax
+    mov [rsp+8],rdx
+    call .Lentry
+    cmp rsp,r12
+    jne .Lbroken
+    mov [rsp+16],rax
+    mov [rsp+24],rdx
+    mov eax,1
+    mov edi,1
+    mov rsi,rsp
+    mov edx,32
+    syscall
+    cmp rax,32
+    jne .Lbroken
+    xor edi,edi
+    mov eax,60
+    syscall
+.Lbroken:
+    ud2
+.size _start,.-_start
+
+# No arguments. Return two SysV INTEGER words. Only caller-saved registers
+# are written. The fixed RIP-relative reference is the sole relocation.
+.global snapshot
+.type snapshot,@function
+snapshot:
+.Lentry:
+    lea rdi,[rip+.Lframe]
+    cmp DWORD PTR [rdi],0x42534e52
+    {disp32} jne .Linvalid
+    cmp WORD PTR [rdi+4],(1+256*PROFILE)
+    {disp32} jne .Linvalid
+    movzx eax,WORD PTR [rdi+6]
+    test eax,eax
+    je .Llength
+    cmp eax,3
+    {disp32} jne .Linvalid
+.Llength:
+    mov esi,DWORD PTR [rdi+8]
+.if PROFILE == 1
+    cmp esi,8194
+    {disp32} ja .Linvalid
+    cmp esi,8193
+    jbe .Lzero
+    movzx eax,BYTE PTR [rdi+12]
+    dec eax
+    cmp eax,2
+    {disp32} ja .Linvalid
+.else
+    cmp esi,265
+    {disp32} ja .Linvalid
+.endif
+.Lzero:
+    mov ecx,esi
+.Lpad:
+    cmp BYTE PTR [rdi+rcx+12],0
+    {disp32} jne .Linvalid
+    inc ecx
+.if PROFILE == 1
+    cmp ecx,(8208-12)
+.else
+    cmp ecx,(288-12)
+.endif
+    jb .Lpad
+    xor ecx,ecx
+    xor r8d,r8d
+    xor r9d,r9d
+    xor r10d,r10d
+    xor r11d,r11d
+.if PROFILE == 1
+# bump consumes first, including the excess byte. Only byte one may
+# reset the source count. EOF and failure do not advance the cursor.
+.Lbump:
+    inc r9d
+    cmp ecx,esi
+    jae .Lend
+    movzx r11d,BYTE PTR [rdi+rcx+12]
+    inc ecx
+    cmp r8d,8192
+    je .Lreject
+    inc r8d
+    cmp ecx,1
+    jne .Lbump
+    lea eax,[r11-1]
+    cmp eax,2
+    ja .Lbump
+    mov r10d,r11d
+    xor r8d,r8d
+    jmp .Lbump
+.Lend:
+    cmp BYTE PTR [rdi+6],0
+    jne .Lerror
+    mov r11d,-1
+    inc r9d
+.else
+# byte checks the count first. A failed read preserves the previous
+# lookahead, a required EOF stores -1. The trailing read changes neither.
+.Lbyte:
+    mov eax,DEMAND
+    cmp r8d,eax
+    je .Ltail
+    cmp r8d,264
+    je .Lreject
+    inc r8d
+    inc r9d
+    cmp ecx,esi
+    jae .Lmissing
+    movzx r11d,BYTE PTR [rdi+rcx+12]
+    inc ecx
+    jmp .Lbyte
+.Lmissing:
+    cmp BYTE PTR [rdi+6],0
+    jne .Lerror
+    mov r11d,-1
+    jmp .Lreject
+.Ltail:
+    inc r9d
+    cmp ecx,esi
+    jae .Lterminal
+    inc ecx
+    jmp .Lreject
+.Lterminal:
+    cmp BYTE PTR [rdi+6],0
+    jne .Lerror
+.endif
+    xor eax,eax
+    jmp .Lresult
+.Lreject:
+    mov eax,2
+    jmp .Lresult
+.Lerror:
+    mov eax,3
+.Lresult:
+    shl r11,32
+    or rax,r11
+    mov edx,r10d
+    shl rdx,16
+    or rdx,r9
+    shl rdx,16
+    or rdx,rcx
+    shl rdx,16
+    or rdx,r8
+    ret
+.Linvalid:
+    ud2
+.size snapshot,.-snapshot
+.section .rodata,"a",@progbits
+.Lframe:
+    .incbin "frame.bin"
+.section .note.GNU-stack,"",@progbits

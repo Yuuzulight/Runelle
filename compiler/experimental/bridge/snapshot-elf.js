@@ -1,0 +1,141 @@
+'use strict';
+
+// Independent, closed x86-64 and ELF64 reference for snapshot-probe.S.
+// No assembler output, external bytecode or paths enter the encoder.
+const assert = require('node:assert/strict');
+const textVA = 0x401000, frameVA = 0x402000;
+function instructions(n,linked) {
+  assert([null,0,1,264,265].includes(n));
+  const scan = n === null;
+  const code = [], labels = new Map(), edges = [];
+  const emit = hex => code.push(...Buffer.from(hex,'hex'));
+  function mark(name) {
+    assert(!labels.has(name));
+    labels.set(name,code.length);
+  }
+  function branch(op,name) {
+    emit(op);
+    const width = op.length === 4 || op === 'e8' ? 4 : 1;
+    edges.push([code.length,width,name]);
+    code.push(...Array(width).fill(0));
+  }
+  // Only the test driver touches stack storage and writes stdout.
+  emit('4883ec204989e4');
+  for (const stores of ['488904244889542408','48894424104889542418']) {
+    branch('e8','entry');
+    emit('4c39e4'); branch('75','broken');
+    emit(stores);
+  }
+  emit('b801000000bf010000004889e6ba200000000f054883f820');
+  branch('75','broken');
+  emit('31ffb83c0000000f05');
+  mark('broken'); emit('0f0b');
+  mark('entry');
+  emit('488d3d');
+  const relocation = code.length;
+  emit('00000000');
+  // Check magic, version/profile, terminal with reserved byte, then
+  // unsigned N including both upper reserved bytes.
+  emit('813f524e5342'); branch('0f85','invalid');
+  emit(scan ? '66817f040101' : '66817f040102'); branch('0f85','invalid');
+  emit('0fb7470685c0'); branch('74','length');
+  emit('83f803'); branch('0f85','invalid');
+  mark('length'); emit('8b7708');
+  emit(scan ? '81fe02200000' : '81fe09010000'); branch('0f87','invalid');
+  if (scan) {
+    emit('81fe01200000'); branch('76','zero');
+    emit('0fb6470cffc883f802'); branch('0f87','invalid');
+  }
+  mark('zero'); emit('89f1');
+  mark('pad'); emit('807c0f0c00'); branch('0f85','invalid');
+  emit(scan ? 'ffc181f904200000' : 'ffc181f914010000'); branch('72','pad');
+  emit('31c94531c04531c94531d24531db');
+  // Exactly one indexed payload load per profile, dominated by cursor < N.
+  const load = '440fb65c0f0cffc1';
+  if (scan) {
+    mark('bump'); emit('41ffc139f1'); branch('73','eof');
+    emit(load); emit('4181f800200000'); branch('74','reject');
+    emit('41ffc083f901'); branch('75','bump');
+    emit('418d43ff83f802'); branch('77','bump');
+    emit('4589da4531c0'); branch('eb','bump');
+    mark('eof'); emit('807f0600'); branch('75','error');
+    emit('41bbffffffff41ffc1');
+  } else {
+    mark('byte'); emit('b8'); code.push(n&255,n>>>8,0,0);
+    emit('4139c0'); branch('74','tail');
+    emit('4181f808010000'); branch('74','reject');
+    emit('41ffc041ffc139f1'); branch('73','missing');
+    emit(load); branch('eb','byte');
+    mark('missing'); emit('807f0600'); branch('75','error');
+    emit('41bbffffffff'); branch('eb','reject');
+    mark('tail'); emit('41ffc139f1'); branch('73','terminal');
+    emit('ffc1'); branch('eb','reject');
+    mark('terminal'); emit('807f0600'); branch('75','error');
+  }
+  emit('31c0'); branch('eb','result');
+  mark('reject'); emit('b802000000'); branch('eb','result');
+  mark('error'); emit('b803000000');
+  mark('result'); emit('49c1e3204c09d84489d248c1e2104c09ca48c1e2104809ca48c1e2104c09c2c3');
+  mark('invalid'); emit('0f0b');
+  const bytes = Buffer.from(code);
+  for (const [site,width,name] of edges) {
+    assert(labels.has(name));
+    bytes.writeIntLE(labels.get(name)-site-width,site,width);
+  }
+  if (linked) bytes.writeInt32LE(frameVA-(textVA+relocation+4),relocation);
+  return {bytes,entry:labels.get('entry'),relocation};
+}
+
+const align = value => Math.ceil(value/8)*8;
+module.exports = function image(n,frame,linked) {
+  assert.equal(frame.length,n === null ? 8208 : 288);
+  const {bytes,entry,relocation} = instructions(n,linked);
+  const text = linked ? 4096 : 64;
+  const data = linked ? 8192 : text+bytes.length;
+  const end = data+frame.length;
+  const sym = align(end), strings = sym+96, rela = align(strings+17);
+  const names = linked ? end : rela+24;
+  const table = linked ? '\0.shstrtab\0.text\0.rodata\0' :
+    '\0.symtab\0.strtab\0.shstrtab\0.rela.text\0.data\0.bss\0.rodata\0.note.GNU-stack\0';
+  const sections = align(names+table.length), count = linked ? 4 : 10;
+  const file = Buffer.alloc(sections+64*count);
+  function fields(offset,...words) {
+    for (const word of words) {
+      file.writeUInt32LE(word,offset);
+      offset += 4;
+    }
+  }
+  function section(i,name,type,flags,va,off,size,alignment,link=0,info=0,stride=0) {
+    const key = table.indexOf(name+'\0');
+    assert(key > 0);
+    fields(sections+i*64,key,type,flags,0,va,0,off,0,size,0,link,info,alignment,0,stride,0);
+  }
+  fields(0,0x464c457f,0x10102,0,0,0x3e0000+(linked ? 2 : 1),1,
+    linked ? textVA : 0,0,linked ? 64 : 0,0,sections,0,0,linked ? 0x380040 : 64,
+    0x400000+(linked ? 3 : 0),count+65536*(count-1));
+  section(1,'.text',1,6,linked ? textVA : 0,text,bytes.length,1);
+  section(linked ? 2 : 5,'.rodata',1,2,linked ? frameVA : 0,data,frame.length,1);
+  section(count-1,'.shstrtab',3,0,0,names,table.length,1);
+  if (linked) {
+    // Two disjoint PT_LOAD mappings, RX and R. RW non-executable stack.
+    fields(64,1,5,text,0,textVA,0,textVA,0,bytes.length,0,bytes.length,0,4096,0);
+    fields(120,1,4,data,0,frameVA,0,frameVA,0,frame.length,0,frame.length,0,4096,0);
+    fields(176,0x6474e551,6,0,0,0,0,0,0,0,0,0,0,8,0);
+  } else {
+    section(2,'.rela.text',4,64,0,rela,24,8,7,1,24);
+    section(3,'.data',1,3,0,data,0,1);
+    section(4,'.bss',8,3,0,data,0,1);
+    section(6,'.note.GNU-stack',1,0,0,end,0,1);
+    section(7,'.symtab',2,0,0,sym,96,8,8,2,24);
+    section(8,'.strtab',3,0,0,strings,17,1);
+    fields(sym+24,0,0x50003,0,0,0,0);
+    fields(sym+48,1,0x10012,0,0,entry,0);
+    fields(sym+72,8,0x10012,entry,0,bytes.length-entry,0);
+    file.write('\0_start\0snapshot\0',strings);
+    fields(rela,relocation,0,2,1,0xfffffffc,0xffffffff); // PC32 .rodata - 4
+  }
+  file.write(table,names);
+  bytes.copy(file,text);
+  frame.copy(file,data);
+  return file;
+};

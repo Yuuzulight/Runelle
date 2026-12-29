@@ -510,7 +510,7 @@ and complete reference objects recorded before the packager change.
 ### Private reader comparison
 
 Run `node compiler/experimental/bridge/bridge.test.js` from the repository
-root. The new reader probes are hosted only on all platforms. The existing
+root. The Runelle helper probes are hosted only on all platforms. The existing
 native corpus and its input manifest are unchanged. The starting sources
 and contracts below are from commit
 `eda734eff25a7ef107e3e7a2daa579e307139231`.
@@ -555,7 +555,7 @@ length high and last data byte (zero when empty). Only successful probes
 emit observations. The runtime itself does not roll back writes on failure.
 The signed raw-read result is observed directly inside the interpreter.
 Terminal I/O faults are simulated only in the model. No OS error path is
-exercised. Probes never enter a packager, linker or native execution list.
+exercised. Those helper blobs never enter a packager, linker or native execution list.
 
 ### Invocation-local reader state
 
@@ -656,7 +656,8 @@ observer independently constructs the five-byte diagnostic records and
 final status, cursor, attempts, count, mode and lookahead. They must
 match the reader-state model. Returning steps for ordinary EOF fixtures
 also match pinned hosted helpers. Faults at simulated I/O boundaries and
-state after termination are compared between models only.
+state after termination are compared between models here. The separate
+Linux probe below checks the final state against native assembly.
 
 The original 75091 observations, 27 framing fixtures and eight simulated
 failure cases still run. An additional 36 cases cover limit minus one,
@@ -666,27 +667,66 @@ choices and packager requests for 264 or 265 required bytes. Another
 256 byte values in interleaved readers, source and wire mutation after
 open, repeated EOF and an empty invocation after a populated frame.
 
-### Proposed native snapshot probe (design only)
+### Private native snapshot probe on Linux x64
 
-A future Linux x64 test could link one fixed verified frame into a
-dedicated read-only, non-executable section for each trusted fixture.
-Use one profile-specific, no-argument SysV entry with a fixed RIP-relative
-reference to that section. Fix the packager demand in the test entry.
-No address, length, callback or service-table pointer comes from a caller
-or the frame. The host must verify the section against the original
-fixture before execution. The entry must check the profile, frame fields,
-bounds and padding before reading input. Compare the cursor to N before
-every payload access. Reserve fresh zeroed private slots for state and
-never write to the frame. No actual host I/O is required.
+Run `timeout 90 node compiler/experimental/linux-x64.test.js --bridge`
+from the checkout root. This also runs the original 249 scalar executions
+and two fresh compiler builds. The snapshot qualification is separate
+from those builds. It uses hand-written assembly and a JS reference.
+The Runelle compiler still does not lower services to this entry.
 
-For a compact test result, a SysV pair of unsigned 64-bit words could
-return status and signed lookahead bits in the low and high halves of
-RAX, with count, cursor, attempts and mode in successive 16-bit fields
-of RDX from low to high. Status 0, 2 or 3 describes the reader outcome.
-Malformed frames stay outside execution. Independent assembly, branch
-and access validation, exact ELF sections and relocations, linked bytes,
-segment permissions, register preservation and stack balance all need
-proof before any such probe runs. No native reader was added here.
+After the hosted checks, `native-snapshot.js` verifies a fixed SHA256
+manifest of 71 synthetic frames, demands and independently modeled results.
+These are the 27 framing cases, eight terminal failure controls and 36
+limit cases. Demand is a build-time choice of 0, 1, 264 or 265 required
+packager bytes. The parser has no demand argument. Only valid RNSB frames
+can reach this point, including valid frames describing excess bytes or
+simulated failures. The 70 malformed frame controls are never executed.
+
+The harness pins `snapshot-probe.S` and `snapshot-probe.ld`, copies each
+frame into a private directory and invokes GNU as and ld. A separate
+reference in `snapshot-elf.js` computes the exact driver and leaf
+instructions, signed displacements from labels, ELF headers, section and
+symbol tables, relocation and all padding. The whole relocatable file
+must match before linking. The only relocation is R_X86_64_PC32 against
+.rodata with addend −4. The static linked file must also match in full.
+It has an RX code segment at 0x401000, an R-only frame at 0x402000 and
+a non-executable RW stack. No dynamic loader or writable load segment
+is present. All five code layouts undergo single-bit mutations at every
+byte plus truncation and extension of both images. Mutated buffers stay
+in memory. Every fixture is verified before the first launch, with a
+second whole-file check immediately before each invocation. Exact layout
+checks intentionally fail closed if another toolchain emits different
+metadata. The local system tools and private directory remain trusted.
+
+The no-argument SysV leaf takes its sole address from the resolved
+RIP-relative reference. It checks magic, profile, version and terminal
+kind. Loading length as an unsigned 32-bit word also rejects nonzero
+reserved upper bytes. A parser length of 8194 requires a mode at byte
+zero, which is safe to inspect at that exact length. Only accepted
+lengths reach the padding loop. It begins at N and checks through the
+last frame byte, with at least two padding bytes for either profile.
+After padding, the leaf clears all state registers. In each profile
+the indexed load at offset 12 + cursor is dominated by cursor < N.
+Only consumed bytes advance the cursor. The parser checks the count
+after loading. The packager checks before incrementing and reading.
+Its trailing check can account for a byte merely by comparing cursor
+with N. It never changes lookahead. Terminal failure is a frame flag,
+with no OS read. The parser can count a repeated EOF without a load.
+The count, cursor and attempts never exceed 8192, 8194 and 8195
+respectively. An impossible header or padding mismatch would trap.
+No test launches such a frame.
+
+The leaf uses only volatile registers and leaves the stack untouched
+except for ret. It returns two SysV INTEGER words. RAX contains status
+in bits 0 to 31 and signed lookahead bits in the high half. RDX holds
+count, cursor, attempts and mode in consecutive 16-bit fields from low
+to high. The separate test driver reserves 32 bytes on the aligned
+process stack and checks RSP against R12 after each of two calls.
+Its only system calls write the fixed 32-byte report to stdout and
+exit. Both reports must equal the model byte for byte, including on
+errors. Intermediate native cell traces are not observed. The existing
+hosted trace comparison still covers 75091 observations.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still

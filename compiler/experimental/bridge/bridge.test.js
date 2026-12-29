@@ -56,7 +56,7 @@ assert.deepEqual(build(second,parserFile),parser);
 console.log('Hosted Runelle parser',parser.length,digest(parser));
 const parse = decode(parser,true);
 const seededParse = decode(seed(parserFile),false);
-require('./reader-check')(seedBytes,thirdBytes);
+const qualifySnapshot = require('./reader-check')(seedBytes,thirdBytes);
 for (const service of ['read()','get(0)','put(0,42)','write(0)','abort(2)']) {
   const source = 'system art calc()->Int{return '+service+'} return calc()';
   assert.throws(()=>parseScalar(source),/Unknown/);
@@ -1147,6 +1147,7 @@ assert.equal(roots.length,cases.length+directCases.length);
 const hostTarget = process.platform+'-'+process.arch;
 if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     (hostTarget === 'linux-x64' && require.main !== module)) {
+  if (hostTarget === 'linux-x64') qualifySnapshot();
   require('./native-bootstrap').qualify({
     seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,
     fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree),...malformedLocals],scopeRows,

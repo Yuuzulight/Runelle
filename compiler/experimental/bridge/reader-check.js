@@ -1,7 +1,7 @@
 'use strict';
 
 // Private comparison test. Only the pinned bootstrap blobs and fixed source
-// fragments below enter the template interpreter. No new native execution.
+// fragments below enter the template interpreter. These blobs never run natively.
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const {readFileSync} = require('node:fs');
@@ -106,7 +106,7 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   assert.deepEqual(raw(Buffer.alloc(0)),{status:-1,bytes:Buffer.alloc(0)});
 
   const state = require('./reader-state')(parser,root,probe);
-  const compare = require('./compiler-snapshot')(state);
+  const {check:compare,prepare} = require('./compiler-snapshot')(state);
   let observations = 0, fixtures = 0;
   function check(input,count,status,bytes) {
     const expected = {status,bytes:Buffer.from(bytes)};
@@ -157,4 +157,5 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   assert.equal(observations,75091);
   console.log(observations,'hosted state observations, 18 slot, 11 operation and 5 frame rejections');
   console.log('Hosted reader checks: 256 bytes and EOF,',fixtures,'framing cases, 8 simulated faults and 8 malformed controls');
+  return prepare();
 };
