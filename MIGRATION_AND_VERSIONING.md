@@ -13,8 +13,9 @@ Existing classic Runelle files remain supported alongside the opt-in `system`/`d
 
 ### 2.1 File-by-File Dialect Opt-In (No Forced Rewrite)
 - Migrate incrementally per file by changing the header (`program -> system`, `module -> domain`). Classic and themed libraries link transparently in the same module graph (`SYSTEM.md`), and both `export fn` and `export art` work in themed `domain` libraries.
-- **Exception (contracts):** Themed files reject `requires` and `authority` in code, so scalar functions using `requires` must remain in classic syntax (`program` / `fn`), whereas themed functions using `ensures` alone work in both dialects.
-- **Identifier reservation check:** Before opting a file into `system`/`domain`, verify no local identifier uses `generate`, `authority`, or `requires`.
+- **Contracts:** Themed files continue rejecting raw `requires` and `authority` in code; change classic precondition clauses to contextual `geis` when opting a file into the themed dialect. Both dialects keep `ensures`. Geis has the same static ghost-clause meaning; it does not enforce preconditions at runtime.
+- **Optional calls:** `invoke f(args)` in a themed pure expression is the same checked ordinary function or scalar built-in call as `f(args)`. Do not rewrite constructors, collection/byte operations or host calls. Invoking the separate low-level bootstrap compilers does not admit the new aliases.
+- **Identifier reservation check:** Before opting a file into `system`/`domain`, verify no local identifier uses `generate`, `authority`, or `requires`. The contextual spellings `invoke` and `geis` remain legal identifiers.
 - **Optional `input Bytes` / `strings` headers:** `input Bytes` is entry-only (`program`/`system`, forbidden in `module`/`domain` libraries) and must appear **before** `strings` when both are present, immediately after the header and before imports. Libraries may opt into `strings` alone before imports. Without `strings`, identifiers named `String` keep their prior meaning.
 
 ### 2.2 CLI Alias & Subcommand Policy

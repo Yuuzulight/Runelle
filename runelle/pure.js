@@ -314,7 +314,13 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   function primary(params, depth) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
-    if (themed && peek() === 'generate' && !initializing) {
+    // Contextual call marker, not a reserved identifier. Existing invoke(...),
+    // invoke<T>(...), field access and bare bindings keep their old meaning.
+    const explicitCall = themed && peek() === 'invoke' &&
+      /^[A-Za-z_]\w*$/.test(tokens[p+1]?.word ?? '') &&
+      ['(', '<'].includes(tokens[p+2]?.word);
+    if (explicitCall) p++;
+    else if (themed && peek() === 'generate' && !initializing) {
       p++;
       expect(data.has(peek()), 'Type');
     }
@@ -329,6 +335,10 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
         throw new Fault(effect ? 'ConstantEffect' : 'Unknown',tokens[p]?.line ?? line);
       }
     }
+    // Only ordinary checked function calls and scalar built-ins use the marker.
+    // Do not turn constructors, byte primitives or special forms into calls.
+    // Constant-initializer restrictions above still apply unchanged.
+    if (explicitCall) expect(functions.has(word) || ops.has(word), 'Unknown');
     if (hasStrings && word === '"') {
       const token = tokens[p++];
       const { names, parts, bytes } = token.template;
@@ -554,12 +564,15 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('->'); const result = type();
     if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
-    if (peek() === 'requires' || peek() === 'ensures') {
+    // Geis is contextual at this ordinary function's contract position. Store
+    // it in the existing precondition AST; evaluation and proof are unchanged.
+    const precondition = themed ? 'geis' : 'requires';
+    if (peek() === precondition || peek() === 'ensures') {
       expect(!params.has('result'), 'Reserved');
       const post = new Map(params);
       post.set('result', { index: params.size, type: result });
-      for (const [keyword, clauses, scope] of [['requires', requires, params], ['ensures', ensures, post]]) {
-        while (peek() === keyword) {
+      for (const [clauseKeyword, clauses, scope] of [[precondition, requires, params], ['ensures', ensures, post]]) {
+        while (peek() === clauseKeyword) {
           p++;
           const clause = expr(scope);
           expect(clause.type === 'Bool', 'Type');

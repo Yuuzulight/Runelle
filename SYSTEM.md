@@ -16,15 +16,38 @@ files. In host jobs, using art or bind in keyword position opts in.
 | let (jobs only) | bind |
 | impl | grant |
 | P(1), Kind.Point(), Items() | generate P(1), generate Kind.Point(), generate Items() |
+| f(1), add(1,2) | invoke f(1), invoke add(1,2) |
+| requires predicate | geis predicate |
 
 Keep trait, return, if, else, match and type names. Generate is an optional
 constructor prefix and a reserved identifier in themed pure files.
 Grant binds a trait implementation. It gives no host privileges.
-Themed files reject authority and requires in code. Use classic syntax
-for existing requires contracts. Permission enforcement is deferred.
+
+Invoke is an optional contextual prefix for an ordinary pure function call
+(including explicit generic specialization) or scalar built-in operation.
+It is recognized in themed expressions only before a name followed by
+`(` or `<`. It does not add an evaluation step or change checking,
+argument order, fuel or faults. It is not a constructor, repeat,
+collection method, byte primitive or host-job call prefix. The identifier
+`invoke` itself is still legal: `invoke(1)` and `invoke invoke(1)` can
+both call a function named invoke.
+
+Geis is the themed spelling of requires at the contract-clause position
+after an ordinary function's return type. It maps to the same ghost
+precondition, followed by optional ensures clauses, and is erased by
+execution and code generation. It does not check callers at runtime,
+authorize host operations or turn a failed condition into a runtime fault.
+Formal proof and replay remain limited to the existing scalar subset;
+unsupported constructs retain their existing backend diagnostics.
+The identifiers `geis` and `invoke` otherwise keep their ordinary meaning.
+Themed files continue rejecting raw authority and requires tokens in code;
+classic files keep requires. Neither alias changes host-job syntax.
+
 String contents remain literal under the existing interpolation rules.
 Neither grammar supports comments. Source limits count the original text.
 Interpreter-only features retain their existing target restrictions.
+The independent low-level bootstrap compilers are not extended by these
+aliases.
 
 ## Examples and CLI
 
@@ -48,6 +71,16 @@ because its flag is true. Changing the flag to false selects attack 120.
 The constrained selector uses the Weapon grant to compare attacks, choosing
 250 even if the weapons are swapped. Equal attacks select the second weapon.
 The Int grant lets the same selector compare integers directly.
+
+Try a scalar spell with a static precondition (the call returns 4):
+
+    node cli.js inspect examples/system/geis-invoke.runelle
+    node cli.js invoke examples/system/geis-invoke.runelle
+    node cli.js verify examples/system/geis-invoke.runelle
+
+The last command checks the same scalar proof obligations as a classic
+requires contract. It does not certify call-site preconditions or the
+compiled binary.
 
 The signed decimal example reads a file containing `-00042` without a
 trailing newline. It should print `value=-42 width=3`.
