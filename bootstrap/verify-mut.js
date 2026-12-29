@@ -69,6 +69,7 @@ try {
   // opt-in feature. These are trusted fixtures, not arbitrary submitted source.
   const suites = [
     ['mut', cases],
+    ['immediate', require('./fixtures/immediate.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
