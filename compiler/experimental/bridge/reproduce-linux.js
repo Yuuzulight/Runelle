@@ -10,14 +10,18 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
-function reproduce(inputs,fixtures,rejected,invalid) {
-  assert.deepEqual([fixtures.length,rejected.length,invalid.length],[103,158,134]);
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows) {
+  assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[104,250,167,33]);
+  scopeRows.forEach(({source},i) => {
+    inputs['scope-'+i] = Buffer.from('\x02'+source);
+    inputs['direct-'+i] = Buffer.from(source);
+  });
   fixtures.forEach(([source],i) => { inputs['good-'+i] = Buffer.from(source); });
   rejected.forEach((source,i) => { inputs['bad-'+i] = Buffer.from(source); });
   invalid.forEach((prefix,i) => { inputs['invalid-'+i] = prefix; });
   const manifest = Object.keys(inputs).sort().map(name =>
     digest(inputs[name])+'  ../input/'+name+'\n').join('');
-  assert.equal(digest(manifest),'dd9ddde4445b042d2796aff4ebc6b50d0da7e8c3feb288a9884cebbcd6d679bf');
+  assert.equal(digest(manifest),'23099dc7cb4a167762acbc4aeffd132a6862401b96af43ce7bbbf7c09aa7bdf3');
   const script = fs.readFileSync(join(__dirname,'reproduce-linux.sh'));
   function once(tamper=false) {
     const cwd = fs.mkdtempSync('/tmp/runelle-reproduce-');
@@ -49,6 +53,11 @@ function reproduce(inputs,fixtures,rejected,invalid) {
         assert.deepEqual(object.subarray(549),root);
         return object;
       });
+      // Neither the bootstrap output nor the scope record enters a linker.
+      scopeRows.forEach(({tree,blob},i) => {
+        assert.deepEqual(read('scope-'+i+'.tree'),tree);
+        assert.deepEqual(read('direct-'+i+'.raw'),blob);
+      });
       return {binaries,objects};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
@@ -60,7 +69,7 @@ function reproduce(inputs,fixtures,rejected,invalid) {
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(['stage1','stage2','stage3','parse','root'].map(k => [k,digest(second.binaries[k])])));
-  console.log('Each reproduced 103 objects, 158 source and 134 prefix rejections');
+  console.log('Each reproduced 104 objects, 33 scope and raw bootstrap pairs, 250 parser and 167 prefix rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
 }
 

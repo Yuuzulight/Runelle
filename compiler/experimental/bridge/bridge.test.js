@@ -401,6 +401,7 @@ const expensive = [...'lihgc'].map(c => c+'()').reduce((x,y) => 'add('+x+','+y+'
 const boundExact = pairBind(expensive.replace('c()','add(b(),b())'),'x','y',0,levels);
 const boundOver = pairBind(expensive,'x','y','Limit',levels);
 const overflow = 'add(2147483647,1)';
+const hiddenOverflow = pairBind(expensive,overflow,'y','Limit',levels);
 const bindings = [
   pairBind('20','add(x,2)','add(x,y)',42),
   pairBind('6','mul(x,7)','y',42),
@@ -419,7 +420,7 @@ const bindings = [
   pairBind('m()',overflow,'1','Limit',levels),
   pairBind('l()','add(x,x)','add(y,y)',0,levels),
   pairBind(overflow,'0','x',42,'','42'),
-  boundExact,boundOver,
+  boundExact,boundOver,hiddenOverflow,
 ];
 const cases = [...arithmetic,...calls,...params,...branches,...bindings];
 assert.equal(arithmetic.length,39);
@@ -441,6 +442,66 @@ const badScope = [
   'system bind x=0 bind y=1 return y',
 ];
 for (const source of badScope) assert.notEqual(third(Buffer.from(source)).status,0,source);
+// Legacy helper-cost replays require an explicit private transport byte.
+// Scope inspection has a different byte and never yields executable input.
+const { inspect } = require('./scope');
+const scopeRows = [];
+const scopeRejected = [];
+const sourceBoundary = second => 'system '+levels+
+  'art calc()->Int{bind x=add('+expensive+',a()) bind y='+second+' return y} return calc()';
+const diagnostic = [
+  [sourceBoundary('x'),0],[sourceBoundary('a()'),0],
+  ...bindings.map(([source,want]) => [source,want === 'Limit' ?
+    (source === boundOver[0] ? 0 : 'Overflow') : want]),
+  ...Array.from({length:9},(_,n) => {
+    const chain = [...'abcdefgh'.slice(0,n)].map((c,i) =>
+      'bind '+c+'=add('+(i ? 'abcdefgh'[i-1] : 'x')+',y) ').join('');
+    return ['system art sum(x:Int,y:Int)->Int{'+chain+'return '+
+      (n ? 'abcdefgh'[n-1] : 'x')+'} return sum(2,5)',2+5*n];
+  }),
+  ['system art a()->Int{bind x=21 return x} art b()->Int{bind x=a() return add(x,x)} return b()',42],
+  [block('bind x=2 bind y=add(x,1) bind z=mul(y,14) return z'),42],
+];
+for (const [source,want] of diagnostic) {
+  const {tree,blob,measure} = inspect(source);
+  assert.equal(measure()[0],want,source);
+  assert.deepEqual(third(Buffer.from(source)),{status:0,bytes:blob});
+  // No while loop can spend the zero iteration budget. This prefix is
+  // the only change even for calls that visit more than 10000 expressions.
+  const limited = source.replace(/^system /,'system limit 0 ');
+  assert.deepEqual(third(Buffer.from(limited)),{status:0,
+    bytes:Buffer.concat([Buffer.from('41bd00000000','hex'),blob])});
+  const framed = Buffer.from('\x02'+source);
+  for (const host of [parse,seededParse])
+    assert.deepEqual(host(framed),{status:0,bytes:tree},source);
+  for (const host of hosts) assert.deepEqual(host(tree),{status:2,bytes:Buffer.alloc(0)});
+  scopeRows.push({source,tree,blob});
+}
+assert.deepEqual(inspect(sourceBoundary('x')).measure(10000),[0,10000]);
+assert.deepEqual(inspect(sourceBoundary('a()')).measure(10000),['Limit',10000]);
+assert.deepEqual(inspect(sourceBoundary('a()')).measure(),[0,10001]);
+const simple = inspect(bindings[0][0]);
+assert.deepEqual(simple.measure(7),['Limit',7]);
+assert.deepEqual(simple.measure(8),[42,8]);
+assert.deepEqual(inspect(boundExact[0]).measure(),[0,9996]);
+assert.deepEqual(inspect(boundOver[0]).measure(10000),[0,9997]);
+assert.deepEqual(inspect(hiddenOverflow[0]).measure(10000),['Overflow',9998]);
+const ninth = block('bind a=0 bind b=a bind c=b bind d=c bind e=d bind f=e bind g=f bind h=g bind i=h return i');
+assert.equal(third(Buffer.from(ninth)).status,0);
+for (const source of [...badScope,ninth,
+    'system art calc(x:Int,y:Int)->Int{bind y=x return y} return calc(1,2)',
+    'system art a()->Int{bind x=42 return x} art b()->Int{return x} return b()',
+    'system art a()->Int{bind x=b() return x} art b()->Int{return 1} return a()',
+    block('bind x=calc() return x'),block('bind x=read() return x')]) {
+  assert.throws(() => inspect(source));
+  scopeRejected.push('\x02'+source);
+}
+scopeRejected.push(...bindings.map(([s]) => s),'\x01system return 0','\x02program return 0','\x03system return 0');
+for (const source of scopeRejected) {
+  for (const host of [parse,seededParse])
+    assert.deepEqual(host(Buffer.from(source)),{status:2,bytes:Buffer.alloc(0)},source);
+}
+
 const rejected = [
   ...['read','write','get','put','abort','band','shr','main'].map(name =>
     'system art '+name+'()->Int{return 0} '+block('bind x=1 bind y=2 return y').slice(7)),
@@ -501,10 +562,17 @@ for (const source of rejected) {
   for (const host of [parse,seededParse])
     assert.deepEqual(host(Buffer.from(source)),{status:2,bytes:Buffer.alloc(0)},source);
 }
+for (const source of rejected.filter(s => s.includes('bind '))) {
+  const replay = '\x01'+source;
+  for (const host of [parse,seededParse])
+    assert.deepEqual(host(Buffer.from(replay)),{status:2,bytes:Buffer.alloc(0)});
+  scopeRejected.push(replay);
+}
+console.log(scopeRows.length,'scope trees and bootstrap byte comparisons,',scopeRejected.length,'gate and scope rejections');
 console.log(rejected.length,'source rejections matched the bounded reference');
 for (const [expression,want,shortFuel] of cases) {
   const source = /^(program|system)\b/.test(expression) ? expression : 'program return '+expression;
-  const raw = Buffer.from(source);
+  const raw = Buffer.from(equivalents.has(source) ? "\x01"+source : source);
   const parsed = parse(raw);
   assert.equal(parsed.status,0);
   assert.deepEqual(parse(raw),parsed);
@@ -537,10 +605,14 @@ for (const [expression,want,shortFuel] of cases) {
     if (expression === program(fan,exact)) assert.equal(model(events,9999),'Limit');
     if (expression === program(fan,near)) assert.equal(model(events,10001),0);
     assert.deepEqual(bytes,object.subarray(text+69));
-    if (host === stageThreeEmitter) roots.push([source,want,bytes,packed,input]);
+    if (host === stageThreeEmitter) roots.push([raw.toString(),want,bytes,packed,input,scalar]);
     if (expression === bindings[0][0]) {
       assert.equal(model(events,11),'Limit');
       assert.equal(model(events,12),42);
+    }
+    if (expression === hiddenOverflow[0]) {
+      assert.equal(model(events,10001),'Limit');
+      assert.equal(model(events,10002),'Overflow');
     }
     if (expression === boundExact[0]) assert.equal(model(events,9999),'Limit');
     if (expression === boundOver[0]) assert.equal(model(events,10001),0);
@@ -639,10 +711,10 @@ if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     (hostTarget === 'linux-x64' && require.main !== module)) {
   require('./native-bootstrap').qualify({
     seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,
-    fixtures:roots,rejected,invalid,
+    fixtures:roots,rejected:[...rejected,...scopeRejected],invalid:[...invalid,...scopeRows.map(r => r.tree)],scopeRows,
   });
 }
 // Replay consumes the original bind sources. Only after comparing the
 // complete returned objects does #104 receive their scalar oracle spelling.
-for (const row of roots) row[0] = equivalents.get(row[0]) ?? row[0];
+for (const row of roots) row[0] = row[5];
 module.exports = roots;

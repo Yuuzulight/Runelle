@@ -28,13 +28,13 @@ function run(cmd,args,input,status=0) {
   return result.stdout;
 }
 
-function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rejected,invalid }) {
+function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rejected,invalid,scopeRows }) {
   const src = read(join(boot,'compiler.runelle'),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
-  const parser = read(join(__dirname,'parse.runelle'),'34470e6491c436a92fac4ab38b0d2e1e59ec9198e800147475877bad0fb576d7');
+  const parser = read(join(__dirname,'parse.runelle'),'35028df91653d63122f4a06b8f4cc6fe479354f5f80ba70712c33ae12ef4908b');
   const emitter = read(join(__dirname,'root.runelle'),'344986cd3eacc7d69d01fa40d1b5b4f305ef19e0301ca25944c9786d2535ba2a');
   pin(seedBytes,'71d20ab511d44749d0b9cae9da51e0b544ec43b92b251fd05ee6184f4b0926a5');
   pin(compilerBytes,'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
-  pin(parserBytes,'a0df0fcf39f1947a4691b950633f5c26e802c9f51b7e6b2c4f125ec03da7f965');
+  pin(parserBytes,'1f39d2e64c45b836b151eac53092f92c5a76c7e4b737a9384c81715db18c35bb');
   pin(emitterBytes,'90f0b699371386b35f849635729b3adb906fa2528651f2355055df8562186362');
 
   // Cross-compile the same three inputs through the ARM compiler source
@@ -49,7 +49,7 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     return pin(result.bytes,hash);
   }
   const armStage = crossCheck(armSrc,'746ce49503a888a16d87076dec3a5bda5e0081100ae9aaeff7b641b43fdfdfb0');
-  const armParser = crossCheck(parser,'e21b6717ce556728b0aea3b9d6fe83bcc6302792db5eac9a854847131ae86505');
+  const armParser = crossCheck(parser,'118aa83abbe936b159dfa35135a39b700c1d3f4b82529b179bdadf0010b400a1');
   const armEmitter = crossCheck(emitter,'e7f050617c96db33aac0744a7e4ff047c6971bfa99313fa5275e1a0ce998e777');
   console.log('Pinned x64 stages and cross-checked A64 compiler, parser and emitter');
 
@@ -68,6 +68,8 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
       assert.deepEqual(nativeObject,object);
       assert.deepEqual(nativeObject.subarray(549),root);
     }
+    for (const {source,tree} of scopeRows)
+      assert.deepEqual(run(frontend,[],Buffer.from('\x02'+source)),tree);
     for (const source of rejected)
       assert.equal(run(frontend,[],Buffer.from(source),2).length,0);
     for (const bytes of invalid) assert.equal(run(backend,[],bytes,2).length,0);
@@ -102,7 +104,7 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid);
+    },fixtures,rejected,invalid,scopeRows);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

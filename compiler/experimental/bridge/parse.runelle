@@ -113,6 +113,15 @@ art formal()->Int {
   put(2,58) take() skip() type()
   return key()
 }
+art slot()->Int {
+  put(30,0)
+  while lt(get(30),get(31)) {
+    if eq(key(),get(add(340,get(30)))) { put(30,add(8,get(30))) } else {
+      put(30,add(get(30),1))
+    }
+  }
+  return add(0,lt(7,get(30)))
+}
 art node()->Int {
   if lt(get(7),16) {} else { bad() }
   if lt(get(8),63) {} else { bad() }
@@ -151,9 +160,11 @@ art expr()->Int {
         if get(17) { expr() put(2,44) take() expr() } else {}
         put(2,41) take()
       } else {
-        put(4,5) emit()
-        if eq(key(),get(18)) { put(4,0) } else {
-          if eq(key(),get(19)) { put(4,1) } else { bad() }
+        if slot() { put(4,9) emit() put(4,sub(get(30),8)) } else {
+          put(4,5) emit()
+          if eq(key(),get(18)) { put(4,0) } else {
+            if eq(key(),get(19)) { put(4,1) } else { bad() }
+          }
         }
         emit()
       }
@@ -165,11 +176,11 @@ art expr()->Int {
 art init()->Int {
   name() if eq(key(),75204) {} else { bad() }
   ident()
-  if add(eq(key(),24388997),eq(key(),609900110)) { bad() } else {}
+  if add(slot(),eq(key(),get(19))) { bad() } else {}
   if eq(key(),get(18)) { bad() } else {}
   put(20,key())
   put(2,61) take()
-  put(7,1) expr() put(7,0)
+  put(7,eq(get(29),1)) expr() put(7,0)
   return get(20)
 }
 art copy()->Int {
@@ -207,6 +218,17 @@ art binds()->Int {
   put(add(320,get(13)),2) put(add(321,get(13)),2)
   return put(13,add(get(13),2))
 }
+art scope()->Int {
+  put(21,get(3)) put(4,0) emit()
+  while eq(ch(),98) {
+    if lt(get(31),8) {} else { bad() }
+    put(add(340,get(31)),init())
+    put(31,add(get(31),1))
+  }
+  put(add(32,get(21)),get(31))
+  result() expr()
+  return put(31,0)
+}
 art decl()->Int {
   if get(27) { bad() } else {}
   if lt(get(13),16) {} else { bad() }
@@ -235,13 +257,17 @@ art decl()->Int {
   put(2,41) take() skip()
   put(2,45) take() put(2,62) take() skip() type()
   put(2,123) take() skip()
-  if eq(ch(),98) { binds() } else { result() expr() }
+  if eq(get(29),2) { scope() } else {
+    if eq(ch(),98) { binds() } else { result() expr() }
+  }
   put(2,125) take() skip()
   put(18,0) put(19,0)
   return put(13,add(get(13),1))
 }
 art main()->Int {
-  bump() skip() header()
+  bump()
+  if add(eq(ch(),1),eq(ch(),2)) { put(29,ch()) put(1,0) bump() } else {}
+  skip() header()
   if eq(ch(),114) {
     put(4,1) emit()
   } else {
@@ -252,9 +278,15 @@ art main()->Int {
   }
   result() expr()
   if eq(ch(),-1) {} else { bad() }
-  if band(get(27),get(28)) { bad() } else {}
+  if eq(get(27),eq(get(29),1)) {} else { bad() }
+  if get(29) {
+    if get(28) { bad() } else {}
+    if get(10) {} else { bad() }
+    if get(13) {} else { bad() }
+    put(32,3)
+  } else {}
   if eq(get(32),3) {
-    write(3) write(get(13))
+    if eq(get(29),2) { write(128) } else { write(3) } write(get(13))
     while lt(get(9),get(13)) {
       write(get(add(320,get(9))))
       put(9,add(get(9),1))

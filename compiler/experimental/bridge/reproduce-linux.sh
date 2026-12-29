@@ -15,7 +15,7 @@ check() {
 # This manifest includes the seed, three sources, runtime, entry and every
 # fixed input. Raw root and ELF negative fixtures only reach the rejection test.
 sha256sum ../input/* > inputs.sha256
-check dd9ddde4445b042d2796aff4ebc6b50d0da7e8c3feb288a9884cebbcd6d679bf inputs.sha256
+check 23099dc7cb4a167762acbc4aeffd132a6862401b96af43ce7bbbf7c09aa7bdf3 inputs.sha256
 
 # Retain the private bootstrap ABI, adapting Darwin assembler spelling.
 sed 's/^\.endmacro$/.endm/' ../input/entry.S > entry.S
@@ -52,7 +52,7 @@ for component in parse root; do
     cmp "$component.stage2" "$component.stage3"
     cp "$component.stage3" "$component.bin"
 done
-package parse a0df0fcf39f1947a4691b950633f5c26e802c9f51b7e6b2c4f125ec03da7f965
+package parse 1f39d2e64c45b836b151eac53092f92c5a76c7e4b737a9384c81715db18c35bb
 package root 90f0b699371386b35f849635729b3adb906fa2528651f2355055df8562186362
 
 for source in ../input/good-*; do
@@ -65,6 +65,15 @@ reject() {
     timeout 5 "$1" < "$2" > rejected || status=$?
     test "$status" -eq 2 && test ! -s rejected || exit 1
 }
+# Data only. Distinct files, never packaged, linked or run.
+for source in ../input/scope-*; do
+    timeout 5 ./parse < "$source" > "${source##*/}.tree"
+done
+for source in ../input/direct-*; do
+    timeout 5 ./stage2 < "$source" > "${source##*/}.raw"
+    timeout 5 ./stage3 < "$source" > "${source##*/}.check"
+    cmp "${source##*/}.raw" "${source##*/}.check"
+done
 for source in ../input/bad-*; do reject ./parse "$source"; done
 for prefix in ../input/invalid-*; do reject ./root "$prefix"; done
 

@@ -1,0 +1,164 @@
+'use strict';
+
+// Independent oracle for fixed, straight-line bootstrap sources. Its only
+// products are comparison data and a bounded model. No host operations.
+const assert = require('node:assert/strict');
+const { tokenizePure } = require('../../../runelle/strings');
+const ops = new Map([['add',1],['sub',2],['mul',3]]);
+
+function inspect(source) {
+  const words = tokenizePure(source).tokens.map(t => t.word);
+  const names = new Map(), frames = [], data = [];
+  let i = 0, nodes = 0;
+  function take(word) { assert.equal(words[i++],word); }
+  function name() {
+    const w = words[i++];
+    assert(/^[a-z]{1,6}$/.test(w ?? '') && !ops.has(w));
+    assert(!['if','else','return','while','repeat','true','false','lt','eq','div','not'].includes(w));
+    return w;
+  }
+  function expr(params=[],locals=[],depth=1) {
+    assert(++nodes <= 63 && depth <= 16);
+    const token = words[i++];
+    if (token === '-' || /^\d+$/.test(token)) {
+      const value = token === '-' ? -Number(words[i++]) : Number(token);
+      const bytes = Buffer.alloc(4);
+      bytes.writeInt32LE(value);
+      data.push(0,...bytes);
+      return {tag:0,value};
+    }
+    if (words[i] !== '(') {
+      const tag = locals.includes(token) ? 9 : 5;
+      const value = (tag === 9 ? locals : params).indexOf(token);
+      assert(value >= 0);
+      data.push(tag,value);
+      return {tag,value};
+    }
+    take('(');
+    const tag = ops.get(token) ?? 4, value = names.get(token);
+    data.push(tag);
+    if (tag === 4) {
+      assert(Number.isInteger(value));
+      data.push(value);
+    }
+    const args = [];
+    const arity = tag === 4 ? frames[value].params.length : 2;
+    for (let j=0; j<arity; j++) {
+      if (j) take(',');
+      args.push(expr(params,locals,depth+1));
+    }
+    take(')');
+    return {tag,value,args};
+  }
+  take('system');
+  while (words[i] === 'art') {
+    take('art');
+    const id = name(), params = [], locals = [], inits = [];
+    assert(!names.has(id) && frames.length < 16);
+    assert(!['main','get','put','read','write','abort','band','shr'].includes(id));
+    take('(');
+    if (words[i] !== ')') {
+      for (let n=0; n<2; n++) {
+        if (n) take(',');
+        const p = name();
+        assert(!params.includes(p));
+        params.push(p);
+        take(':'); take('Int');
+      }
+    }
+    take(')'); take('->'); take('Int'); take('{');
+    const count = data.push(0)-1;
+    while (words[i] === 'bind') {
+      take('bind');
+      const key = name();
+      assert(locals.length < 8 && !locals.includes(key) && !params.includes(key));
+      take('=');
+      inits.push(expr(params,locals));
+      locals.push(key);
+    }
+    data[count] = locals.length;
+    take('return');
+    const result = expr(params,locals);
+    take('}');
+    names.set(id,frames.length);
+    frames.push({params,inits,result});
+  }
+  take('return');
+  const root = expr();
+  assert(frames.length && i === words.length && data.length <= 246);
+  const tree = Buffer.from([128,frames.length,...frames.map(f => f.params.length),...data]);
+
+  // Match every byte of bootstrap/compiler.runelle's direct-return ABI.
+  // Never pass this reference buffer or the compiler's raw output to a linker.
+  const bytes = [], starts = [];
+  const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
+  const word = n => bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  function code({tag,value,args},arity) {
+    if (!tag) { emit('b8'); word(value); return; }
+    if (tag === 5 || tag === 9) {
+      emit('8b45');
+      bytes.push(tag === 5 ? 8*(1+arity-value) : 256-8*(1+value));
+      return;
+    }
+    if (tag === 4) {
+      for (const arg of args) { code(arg,arity); emit('50'); }
+      emit('41ffce7909b90500000041ff5720e8');
+      word(starts[value]-bytes.length-4);
+      emit('41ffc6');
+      return;
+    }
+    code(args[0],arity); emit('50'); code(args[1],arity);
+    emit('89c258'+['','01d0','29d0','0fafc2'][tag]+'7109b90300000041ff5720');
+  }
+  for (const {params,inits,result} of frames) {
+    const n = params.length;
+    starts.push(bytes.length);
+    if (n) emit('554889e5');
+    inits.forEach((init,j) => {
+      code(init,n);
+      if (!n && j === 0) emit('554889e5');
+      emit('50');
+    });
+    code(result,n);
+    emit('59'.repeat(inits.length));
+    if (n || inits.length) emit('5d');
+    emit(n ? 'c21000' : 'c3');
+  }
+  const entry = Buffer.alloc(11);
+  entry.write('41be00020000e9','hex');
+  entry.writeInt32LE(bytes.length,7);
+  code(root,0); emit('c3');
+  const blob = Buffer.concat([entry,Buffer.from(bytes)]);
+
+  // Optional per-expression count is a diagnostic projection. Bootstrap
+  // has no such charge. Its depth and loop guards cannot fire in this DAG.
+  function measure(budget=Infinity) {
+    let visits = 0;
+    function visit({tag,value,args},params=[],locals=[]) {
+      assert(visits < 100000);
+      if (visits === budget) throw 'Limit';
+      visits++;
+      if (!tag) return BigInt(value);
+      if (tag === 5) return params[value];
+      if (tag === 9) return locals[value];
+      const values = args.map(arg => visit(arg,params,locals));
+      if (tag === 4) {
+        const f = frames[value], slots = [];
+        for (const init of f.inits) slots.push(visit(init,values,slots));
+        return visit(f.result,values,slots);
+      }
+      const [a,b] = values;
+      const v = tag === 1 ? a+b : tag === 2 ? a-b : a*b;
+      if (v < -2147483648n || v > 2147483647n) throw 'Overflow';
+      return v;
+    }
+    try { return [Number(visit(root)),visits]; }
+    catch (fault) {
+      if (fault !== 'Overflow' && fault !== 'Limit') throw fault;
+      return [fault,visits];
+    }
+  }
+  return {tree,blob,measure};
+}
+
+module.exports = { inspect };

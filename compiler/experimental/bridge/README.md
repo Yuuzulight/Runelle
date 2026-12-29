@@ -61,7 +61,66 @@ with separate fresh cells. Rejection uses status 2 and empty output.
 The comparison checks acceptance and exact successful bytes within this
 subset. It does not reproduce the frontend's diagnostic codes or locations.
 
-## Two immutable Int bindings
+## Binding budgets and private input modes
+
+Ordinary input rejects every binding. Two private transport modes exist
+only for the fixed tests. The first byte selects the mode before source
+parsing and is excluded from the source byte count. Neither mode adds a
+language keyword or changes the public frontend.
+
+The native bootstrap's optional limit charges only taken loop iterations.
+See `bootstrap/README.md` under Optional loop iteration budget and the
+single tick site in `bootstrap/compiler.runelle` in body. Straight-line
+bindings have no iteration cost. The separate 512-active-call guard is
+unreachable for these acyclic fixtures. In contrast, `compiler/scalar.md`
+and `runelle/pure.js` charge one visit per expression before its children.
+The scalar interpreter rejects bind, so it supplies no bind fuel contract.
+
+The tests use a diagnostic projection counting only original expressions
+in initializer and return trees. This projection describes the cost of a
+possible future direct lowering. It is not an existing interpreter mode.
+
+| Fixture | Source projection | Private helper replay |
+| --- | --- | --- |
+| 20 then add(x,2), returning add(x,y) | 42 at visit 8 | 42 at visit 12 |
+| boundExact | 0 at visit 9996 | 0 at visit 10000 |
+| boundOver | 0 at visit 9997 | Limit at 10000 fuel, 0 with 10001 |
+| hiddenOverflow | Overflow at visit 9998 | Limit with 10000 or 10001, Overflow with 10002 |
+
+These observed cost differences rule out treating the helper replay as
+a source-preserving lowering. Never compensate by globally adding four
+units. Skipped calls, repeated calls and early faults have different costs.
+
+### Scope inspection only, transport byte 2
+
+In this mode the Runelle parser records zero through eight immutable
+bindings in each nullary or two-Int art. Eight is a test cap within the
+bootstrap's 16 live slots. This path keeps the existing 16 declarations,
+63 total expression nodes, 16 levels and 248 buffered bytes including
+two header bytes and per-art counts. Only straight-line direct-return
+system units are included. A name becomes visible after its initializer.
+A local cannot shadow a parameter or another live local. Calls retain
+their own namespace. A new art starts with zero locals and the root
+has none. Cells 340 through 347 store the keys, cell 29 holds the mode,
+30 the lookup cursor and 31 the live count.
+
+The record starts with byte 128, declaration count and all arities. Each
+art has a local count, ordered initializer trees and return tree. A final
+tree holds the root. Tag 9 reads an earlier local by zero-based index.
+Every record must fail ELF emission with status 2 and empty output.
+
+`scope.js` independently tokenizes fixed sources and checks the records.
+It also constructs the expected bootstrap x64 bytes for these sources,
+including signed RBP offsets, cleanup, call guards and overflow traps.
+Hosted stage three must match with and without a zero loop limit. Only
+the initialization of the loop register differs. Both native Linux
+replays compare stage two and three output to the same reference.
+These raw comparison files are never linked or executed. Runtime outcomes
+for scope inspection come from the bounded source model. A future native
+scalar path needs an agreed fuel rule, direct local slots, verified cleanup
+and independent GNU assembly and linked checks before it can execute.
+
+### Historical two-binding replay only, transport byte 1
 
 The final nullary art of a direct-return system may contain exactly two
 bootstrap bindings followed by return, as in
@@ -92,7 +151,7 @@ while and return as identifiers. Both initializers run once per invocation,
 in order, even if the final expression ignores their values.
 
 The Runelle parser emits three frames in dependency order. For the example
-their equivalent scalar definitions are
+their scalar comparison definitions are
 
     art finish(x:Int,y:Int)->Int{return add(x,y)}
     art step(x:Int,pad:Int)->Int{return finish(x,add(x,2))}
@@ -110,11 +169,11 @@ cost four shared scalar fuel visits per completed binding pair. The example
 needs exactly 12 visits including the root call.
 
 For each fixed positive source, the hosted stage-three bootstrap compiler
-independently checks the original syntax. Its raw output is discarded.
-The JS tests construct the scalar equivalent separately from the fixture
+independently checks the original syntax. The raw output is comparison data.
+The JS tests construct the helper program separately from the fixture
 expressions. The stable interpreter, checked IR, direct ELF writer and GNU
-assembler use that equivalent. Both native replays receive the original
-binding source. Their exact prefix and object bytes must match the scalar
+assembler use that helper program. Both native replays receive the
+framed binding source. Their exact prefix and object bytes must match the scalar
 reference before linking. The bootstrap compiler uses its own local stack
 slots and execution budget. Only the lowered scalar path is tested against
 the 10000-visit boundary here. No new wire tag or machine instruction is
@@ -266,8 +325,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for all 103 sources, 158 source
-rejections and 134 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for 104 executable fixtures, 33 scope records,
+250 parser rejections and 167 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -308,7 +367,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 401 files. A separate negative control appends one space
+manifest of these 593 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -317,13 +376,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 103 prefixes
+executables. Stage three's native parser and packager produce 104 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 103 objects. Linked hashes are reported for the installed toolchain.
+all 104 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -353,7 +412,11 @@ and 195-rejection baseline. The conditional cases add 18 objects and 55
 rejections, including malformed unchosen arms and truncated branches.
 Commit `24a83eda654f7802302f2cfa13ac434744522270` records those 84
 objects and 250 rejections. Two-binding tests add 19 objects and 42
-source rejections. The x64 seed
+source rejections. Commit `0ea845c68a8c670fd648ea8089db87bc8bcf064e`
+records that 103-object and 292-rejection baseline. The gated replay adds
+one fault-order case. The original 84 ordinary fixtures and 20 helper
+replays are counted separately from the 33 scope comparisons.
+The x64 seed
 and fixed-point compiler pins are unchanged. Only the parser and corpus pins changed for the binding extension.
 
 ### What the arithmetic compiler still lacks
@@ -361,7 +424,7 @@ and fixed-point compiler pins are unchanged. Only the parser and corpus pins cha
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
-nonrecursive calls and one restricted pair of immutable bindings. Further requirements are
+nonrecursive calls. Bindings remain isolated in the two test modes above. Further requirements are
 bounded recursion, general statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
