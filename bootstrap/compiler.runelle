@@ -110,44 +110,41 @@ art rngsav()->Int {
   if get(45) { put(add(3930,sp()),get(55)) put(hiaddr(),get(56)) } else {}
   return 0
 }
-art addok(a:Int,b:Int)->Int {
+art addok()->Int {
   put(94,1)
-  if lt(0,b) {
-    if lt(sub(2147483647,b),a) { put(94,0) } else {}
+  if lt(0,get(98)) {
+    if lt(sub(2147483647,get(98)),get(97)) { put(94,0) } else {}
   } else {
-    if lt(b,0) {
-      if lt(a,sub(-2147483648,b)) { put(94,0) } else {}
+    if lt(get(98),0) {
+      if lt(get(97),sub(-2147483648,get(98))) { put(94,0) } else {}
     } else {}
   }
   return get(94)
 }
-art subok(a:Int,b:Int)->Int {
+art subok()->Int {
   put(94,1)
-  if lt(0,b) {
-    if lt(a,add(-2147483648,b)) { put(94,0) } else {}
+  if lt(0,get(98)) {
+    if lt(get(97),add(-2147483648,get(98))) { put(94,0) } else {}
   } else {
-    if lt(b,0) {
-      if lt(add(2147483647,b),a) { put(94,0) } else {}
+    if lt(get(98),0) {
+      if lt(add(2147483647,get(98)),get(97)) { put(94,0) } else {}
     } else {}
   }
   return get(94)
 }
-art inrng(a:Int,b:Int,c:Int)->Int {
-  return band(eq(lt(a,sub(0,c)),0),eq(lt(c,b),0))
-}
-art minval(a:Int,b:Int)->Int {
-  put(96,b) if lt(a,b) { put(96,a) } else {}
-  return get(96)
-}
-art maxval(a:Int,b:Int)->Int {
-  put(96,b) if lt(b,a) { put(96,a) } else {}
-  return get(96)
+art inrng()->Int {
+  return band(eq(lt(get(97),sub(0,get(96))),0),eq(lt(get(96),get(98)),0))
 }
 art mulex()->Int {
   put(90,mul(get(57),get(88))) put(91,mul(get(57),get(89)))
   put(92,mul(get(58),get(88))) put(93,mul(get(58),get(89)))
-  put(55,minval(minval(get(90),get(91)),minval(get(92),get(93))))
-  put(56,maxval(maxval(get(90),get(91)),maxval(get(92),get(93))))
+  put(55,get(90)) put(56,get(90))
+  if lt(get(91),get(55)) { put(55,get(91)) } else {}
+  if lt(get(92),get(55)) { put(55,get(92)) } else {}
+  if lt(get(93),get(55)) { put(55,get(93)) } else {}
+  if lt(get(56),get(91)) { put(56,get(91)) } else {}
+  if lt(get(56),get(92)) { put(56,get(92)) } else {}
+  if lt(get(56),get(93)) { put(56,get(93)) } else {}
   return put(59,1)
 }
 art rngmul()->Int {
@@ -170,8 +167,11 @@ art rngmul()->Int {
               put(55,sub(0,get(58))) put(56,sub(0,get(57))) put(59,1)
             } else {}
           } else {
-            if add(band(inrng(get(57),get(58),32768),inrng(get(88),get(89),65535)),
-                   band(inrng(get(57),get(58),65535),inrng(get(88),get(89),32768))) {
+            put(97,get(57)) put(98,get(58)) put(96,32768) put(90,inrng())
+            put(96,65535) put(91,inrng())
+            put(97,get(88)) put(98,get(89)) put(96,32768) put(92,inrng())
+            put(96,65535) put(93,inrng())
+            if add(band(get(90),get(93)),band(get(91),get(92))) {
               mulex()
             } else {}
           }
@@ -187,19 +187,23 @@ art rngop()->Int {
     put(57,get(add(3930,sp()))) put(58,get(hiaddr()))
     put(88,get(55)) put(89,get(56)) rngunk()
     if eq(top(),1412) {
-      if band(addok(get(57),get(88)),addok(get(58),get(89))) {
+      put(97,get(57)) put(98,get(88)) put(90,addok())
+      put(97,get(58)) put(98,get(89))
+      if band(get(90),addok()) {
         put(55,add(get(57),get(88))) put(56,add(get(58),get(89))) put(59,1)
       } else {}
     } else {}
     if eq(top(),20386) {
-      if band(subok(get(57),get(89)),subok(get(58),get(88))) {
+      put(97,get(57)) put(98,get(89)) put(90,subok())
+      put(97,get(58)) put(98,get(88))
+      if band(get(90),subok()) {
         put(55,sub(get(57),get(89))) put(56,sub(get(58),get(88))) put(59,1)
       } else {}
     } else {}
     if eq(top(),14252) { rngmul() } else {}
     if eq(top(),67268) {
       if eq(lt(get(57),0),0) { put(55,0) put(56,get(58)) } else {}
-      if eq(lt(get(88),0),0) { put(55,0) put(56,minval(get(56),get(89))) } else {}
+      if eq(lt(get(88),0),0) { put(55,0) if lt(get(89),get(56)) { put(56,get(89)) } else {} } else {}
     } else {}
   } else { rngunk() }
   return 0

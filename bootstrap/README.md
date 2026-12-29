@@ -304,7 +304,7 @@ service calls, user arts, parameters, projections and local reads are
 unknown. No lexical assignment facts, loop invariants, call summaries or
 branch-arm range facts are inferred. The parser retains each binary left
 interval keyed by its existing expression depth, without changing the
-parser stack limit. Bounds use cells 55..59, 88..96 and disjoint metadata
+parser stack limit. Bounds use cells 55..59, 88..98 and disjoint metadata
 ranges 3930..4058 (low), 1324..1399 and 2424..2476 (high).
 
 Add/sub check mathematical extrema with sign-aware threshold comparisons
