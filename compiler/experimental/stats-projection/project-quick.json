@@ -1,0 +1,32 @@
+{
+  "base": "4305c92c58974ae504245b48b45c0915206ded61",
+  "source": "038b5b97cf6e3fc495fddd664e049931744cda60b2a374eaa5d8449f54e53062",
+  "node": "v24.22.3",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "kernel": "6.18.64",
+  "affinity": "2",
+  "corpus": "5f3e260421c960dc022465fc762c589540bf6904a7a5c8dc479e8a038bc9c287",
+  "cc": "cc (Debian 14.2.0-19) 14.2.0",
+  "rust": "rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-unknown-linux-gnu\nrelease: 1.85.1\nLLVM version: 19.1.7",
+  "tools": [
+    "GNU assembler (GNU Binutils for Debian) 2.44",
+    "GNU ld (GNU Binutils for Debian) 2.44",
+    "GNU objdump (GNU Binutils for Debian) 2.44"
+  ],
+  "lowerMs": 43.001424,
+  "compileAndBindMs": 42.646239,
+  "textBytes": 8635,
+  "object": "4d69e681b827d8d207f66e7c85fbc3ad1d6218680da6b01b3d94c7d040b9e20b",
+  "cObjectMs": 194.991891,
+  "rustStaticlibMs": 764.317949,
+  "hostObjectMs": 105.379851,
+  "linkMs": 249.851348,
+  "projectionObject": "faae1641b5ca2f242807ddd5ef458475fbc82167bbc75a29182d73525d8d09b7",
+  "projectionTextBytes": 8423,
+  "spawnEmptyHostMs": 2.70854,
+  "parseInterpreterMs": 0.514065,
+  "projectionRecords": 576,
+  "comparisons": 576,
+  "records": 1728,
+  "limits": 468
+}
