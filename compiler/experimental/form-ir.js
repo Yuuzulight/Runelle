@@ -11,13 +11,14 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const repeating=v=>v==='RepeatState1'||v==='ModuleRepeatState1';
+const inputProfile=v=>v==='ModuleInput1';
+const repeating=v=>inputProfile(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
+const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -55,6 +56,7 @@ function verifyProgram(wire,version) {
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false,carriesCollection=false;
   for (const layout of layouts) {
+    if (inputProfile(version)) check(layout?.[0]!=='Bytes');
     if (collections && !(records(version) && tuple(layout,2))) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
@@ -110,7 +112,7 @@ function verifyProgram(wire,version) {
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
-  let remaining=1024,iterations=0,repeats=0;
+  let remaining=1024,iterations=0,repeats=0,reads=0;
   const heights=[],called=new Set();
   for (const [id,fn] of functions.entries()) {
     check(tuple(fn,3));
@@ -127,6 +129,14 @@ function verifyProgram(wire,version) {
           check(t==='Bool'?index(k,2):t==='Int' && Number.isInteger(k) && (k|0)===k);
           break;
         case 'param': check(index(k,scope.length) && scope[k]===t); break;
+        case 'input':
+          check(inputProfile(version) && t==='Bytes' && k===null);
+          reads++;
+          break;
+        case 'length': case 'byte':
+          check(inputProfile(version) && t==='Int' && k===null && args[0]?.[0]==='input');
+          types=op==='length'?['Bytes']:['Bytes','Int'];
+          break;
         case 'repeat': {
           check(repeating(version) && forms.get(t)?.length===2 && index(k,id));
           const [signature,out]=functions[k];
@@ -217,6 +227,7 @@ function verifyProgram(wire,version) {
     heights.push(visit(body,result,1));
   }
   if (repeating(version)) check(repeats>0);
+  if (inputProfile(version)) check(reads>0);
   if (!records(version) && (version==='All1'||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
@@ -286,10 +297,10 @@ function verifyClosure(tables,functions,called) {
 
 function lowerProgram(source,version) {
   const {mixed,nested,selectors,elements,payloads,collections}=features(version);
-  const p=linked(version)?require('./form-module-fold').link(source):parse(source);
+  const p=linked(version)?require('./form-module-fold').link(source,inputProfile(version)):parse(source);
   if (p.hasTraits && version!=='Grant1' && !mixed) throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
-  if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
+  if ((!selectors && !p.data.size) || Boolean(p.hasInput)!==inputProfile(version) || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
     if (collections && !(records(version) && def.kind==='struct')) {
@@ -339,9 +350,15 @@ function lowerProgram(source,version) {
 
 // Shape verification cannot distinguish two well-typed, different programs.
 // Bind to the checked source before interpreting any supplied wire.
-function prepareProgram(source,wire,version) {
+function bind(source,wire,version) {
   const functions=verifyProgram(wire,version);
   check(wire===lowerProgram(source,version));
+  return functions;
+}
+
+function prepareProgram(source,wire,version,frame) {
+  const functions=bind(source,wire,version);
+  const snapshot=inputProfile(version)?require('./form-input').decode(frame):null;
   const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
   const variants=features(version).elements?new Map(JSON.parse(wire)[1]):null;
   return function run(fuel=10000) {
@@ -366,6 +383,11 @@ function prepareProgram(source,wire,version) {
       const [a,b]=values;
       let v;
       switch (op) {
+        case 'input': return snapshot;
+        case 'length': return BigInt(a.length);
+        case 'byte':
+          if (b<0n || b>=BigInt(a.length)) stop('Bounds');
+          return BigInt(a[Number(b)]);
         case 'repeat': {
           // Both children have already run, even for an invalid count.
           if (a<0n || a>10000n) stop('Limit');
@@ -460,6 +482,9 @@ module.exports={
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),
   sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1'),
+  moduleInput:Object.freeze({...profile('ModuleInput1'),
+    prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleInput1',frame),
+    validate:(source,wire)=>{ bind(source,wire,'ModuleInput1'); }}),
   repeat:profile('RepeatState1'),moduleRepeat:profile('ModuleRepeatState1'),
   batch:profile('Batch1'),moduleBatch:profile('ModuleBatch1')
 };

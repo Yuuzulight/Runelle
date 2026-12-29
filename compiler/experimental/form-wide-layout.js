@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -34,7 +34,7 @@ function peaks(functions,width) {
 
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
-function checkPlan(source,plan,iteration,linked=false) {
+function checkPlan(source,plan,iteration,linked=false,input=false) {
   const state=(iteration==='batch'||iteration==='repeat'),extended=state || iteration==='sixteen';
   const owners=new Set();
   const forms=extended || iteration==='records';
@@ -42,6 +42,7 @@ function checkPlan(source,plan,iteration,linked=false) {
   let required=false;
   check(typeof plan==='string' && plan.length<=65536);
   const p=linked?require('./form-module-reference')(source):parse(source),rows=[],calls=[],highs=[],limits=new Map();
+  check(Boolean(p.hasInput)===input);
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
   for (const [name,d] of p.data) {
     if (forms && d.kind==='struct') {
@@ -90,6 +91,10 @@ function checkPlan(source,plan,iteration,linked=false) {
       for (const child of n.args||[]) {
         walk(child,live);
         if (n.kind==='call' || (n.kind!=='construct' && n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
+      }
+      if (n.kind==='length'||n.kind==='byte') {
+        check(input && n.args[0].kind==='input' && n.args[0].type==='Bytes' &&
+          n.type==='Int' && (n.kind==='length'||n.args[1].type==='Int'));
       }
       if (n.kind==='repeat') {
         check(iteration==='repeat' && n.args.length===2 && n.args[0].type==='Int' &&
@@ -141,15 +146,23 @@ function checkPlan(source,plan,iteration,linked=false) {
   if (iteration) check(required);
   if (iteration==='repeat') check(sites.some(site=>site[3][0]==='repeat'));
   const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  if (input) {
+    // Wrapper saves 24 bytes below its return address, then R12
+    // remains fixed. The entire by-value frame lies above the call.
+    const frame=24+8;
+    check(plan===JSON.stringify(['InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]]));
+    return;
+  }
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
-function build(source,wire,iteration,linked=false) {
+function build(source,wire,iteration,linked=false,input=false) {
   const profiles=linked?
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
     {repeat,batch,sixteen,records,map,filter,fold,all};
-  (iteration?profiles[iteration]:wide).prepare(source,wire);
+  if (input) moduleInput.validate(source,wire);
+  else (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
     t.map(([key,type],i)=>scalar(type)?[key,type,4*i,4]:[key,type,16,80]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
@@ -177,8 +190,12 @@ function build(source,wire,iteration,linked=false) {
     fns.forEach((fn,id)=>collect(id,fn[2]));
     record.push(sites);
   }
+  if (input) {
+    record[0]='InputSlots1';
+    record.push([36,40,256]);
+  }
   const plan=JSON.stringify(record);
-  checkPlan(source,plan,iteration,linked);
+  checkPlan(source,plan,iteration,linked,input);
   function encode(owner,...items) {
     check(table.get(owner)?.length===4);
     const [type,capacity,start,offsets]=table.get(owner);
@@ -247,6 +264,8 @@ function decodeState(source,owner,actual,input) {
     Object.freeze([key,field.type==='Bool'?Boolean(first):first]),Object.freeze([label,items])])});
 }
 module.exports={
+  inputLayout:(s,w)=>build(s,w,'repeat',true,true),
+  validateInput:(s,p)=>checkPlan(s,p,'repeat',true,true),
   repeatLayout:(s,w)=>build(s,w,'repeat'),validateRepeat:(s,p)=>checkPlan(s,p,'repeat'),
   moduleRepeatLayout:(s,w)=>build(s,w,'repeat',true),
   batchLayout:(s,w)=>build(s,w,'batch'),validateBatch:(s,p)=>checkPlan(s,p,'batch'),decodeState,

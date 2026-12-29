@@ -76,14 +76,14 @@ const fixtures=[
 
 // Spend an exact prefix of the unchanged interpreter's 10,000 visits.
 // This repeat is only in the oracle, never in a compiled source.
-function oracle(source,type,budget,units=[]) {
+function oracle(source,type,budget,units=[],input) {
   if (budget!==10000) {
     const at=source.lastIndexOf('return');
     source=source.slice(0,at)+(source.startsWith('system')?'art':'fn')+
       ' pad(x:Bool,i:Int)->Bool{return x} return if repeat('+(9996-budget)+',true,pad) {'+
       source.slice(at+6)+'} else {'+(type==='Bool'?'false':'0')+'}';
   }
-  try { return {value:run(source,undefined,units)}; }
+  try { return {value:run(source,input,units)}; }
   catch (e) {
     if (!['Limit','Overflow','Division','Bounds','Capacity','Storage'].includes(e.detail?.code)) throw e;
     return {fault:e.detail.code};
@@ -216,7 +216,9 @@ test('checked source templates, static grants and exact limits through Slots1',(
     ]));
 });
 
-function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false) {
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false,input) {
+  const frame=input===undefined?undefined:require('./form-input').encode(input);
+  if (frame) assert.deepEqual(require('./form-input').decode(frame),Array.from(input));
   const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
   assert(budgets.every(x=>Number.isInteger(x) && x>=0 && x<=10000));
   const native=process.platform==='linux' && process.arch==='x64';
@@ -229,18 +231,46 @@ function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundarie
   const counts={};
   try {
     if (native) {
-      tool('as',['--64','-o','probe.o',join(__dirname,'form-probe.s')]);
+      tool('as',['--64',...(frame?['--defsym','INPUT_FRAME=1']:[]),'-o','probe.o',join(__dirname,'form-probe.s')]);
       tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
 #include <stdint.h>
 #include <stdio.h>
 struct result { int64_t word; uint64_t spent; };
 _Static_assert(sizeof(struct result)==16,"return layout");
-extern struct result probe(uint32_t);
+struct frame { uint32_t version,length; uint8_t bytes[256]; };
+_Static_assert(sizeof(struct frame)==264,"frame size");
+_Static_assert(__builtin_offsetof(struct frame,bytes)==8,"frame displacement");
+extern struct result probe(uint32_t${frame?',struct frame':''});
+${frame?`
+static int valid(struct frame f) {
+  if (f.version!=1 || f.length>256) return 0;
+  for (unsigned j=f.length;j<256;j++) if (f.bytes[j]) return 0;
+  return 1;
+}
+`:''}
 int main(void) {
   static const unsigned budgets[]={${budgets.join(',')}};
   for (unsigned i=0;i<sizeof budgets/sizeof *budgets;i++) {
     unsigned budget=budgets[i];
-    struct result r=probe(budget);
+    ${frame?`
+    static const unsigned char raw[]={${frame.join(',')}};
+    _Static_assert(sizeof raw==sizeof(struct frame),"copy bound");
+    struct frame owned;
+    __builtin_memcpy(&owned,raw,sizeof owned);
+    if (!valid(owned)) return 2;
+    if (!i) {
+      struct frame bad=owned;
+      bad.version=2;
+      if (valid(bad)) return 3;
+      bad=owned;
+      bad.length=257;
+      if (valid(bad)) return 4;
+      bad.length=255;
+      bad.bytes[255]=1;
+      if (valid(bad)) return 5;
+    }
+    `:''}
+    struct result r=probe(budget${frame?',owned':''});
     if (fwrite(&r,16,1,stdout)!=1) return 1;
   }
 }
@@ -248,13 +278,13 @@ int main(void) {
     }
     for (const source of fixtures) {
       const [entry,units]=linkedSource?JSON.parse(source):[source,[]];
-      const wire=lower(source),model=prepare(source,wire),type=JSON.parse(wire)[2].at(-1)[1];
+      const wire=lower(source),model=prepare(source,wire,frame),type=JSON.parse(wire)[2].at(-1)[1];
       const {spent,...expected}=model();
-      assert.deepEqual(expected,oracle(entry,type,10000,units));
+      assert.deepEqual(expected,oracle(entry,type,10000,units,input));
       if (source!==deep && boundaries.get(source)?.spent!==10000) {
         assert(spent<=128 || (extra.includes(spent-1) && extra.includes(spent)));
-        assert.deepEqual(oracle(entry,type,spent-1,units),{fault:'Limit'});
-        assert.deepEqual(oracle(entry,type,spent,units),expected);
+        assert.deepEqual(oracle(entry,type,spent-1,units,input),{fault:'Limit'});
+        assert.deepEqual(oracle(entry,type,spent,units,input),expected);
       } else assert.equal(spent,10000);
       assert.throws(()=>require('./linux-x64').compile(entry,target),e=>e.detail?.code===(typeof rejection==='function'?rejection(source):rejection));
       const obj=compile(source,wire,target);
@@ -600,4 +630,34 @@ test('aggregate repeat through original statistics collect and finish',()=>{
   qualify(modules.map(([s])=>s),null,moduleRepeat,compileModuleRepeat,'UnsupportedModules',null,
     new Map([[sum,{value:93,spent:1165}],[count,{value:23,spent:1165}]]),
     [554,587,1165,8234].flatMap(n=>[n-1,n,n+1]),repeatResult,true);
+});
+
+test('owned Bytes input through aggregate statistics and checked byte access',()=>{
+  const {scans,controls,sum,count}=require('./form-input-cases');
+  const {moduleInput}=require('./form-ir');
+  const {compileInput}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  const wire=moduleInput.lower(sum);
+  assert.throws(()=>compileInput(sum,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileInput(count,wire,'linux-x64'),/Invalid form IR/);
+  const programs=scans.map(input=>[input,[sum,count]]);
+  for (const [input,s] of controls) {
+    const group=programs.find(([b])=>b.equals(input));
+    if (group) group[1].push(s);
+    else programs.push([input,[s]]);
+  }
+  for (const [input,sources] of programs) {
+    const cuts=new Set(),expected=new Map();
+    for (const s of sources) {
+      const run=moduleInput.prepare(s,moduleInput.lower(s),require('./form-input').encode(input));
+      const {spent}=run();
+      if (spent>128) for (const c of [spent-1,spent,spent+1]) cuts.add(c);
+    }
+    if (input.length===35) {
+      expected.set(sum,{value:93,spent:1203});
+      expected.set(count,{value:23,spent:1203});
+    }
+    qualify(sources,null,moduleInput,compileInput,'UnsupportedModules',null,
+      expected,[...cuts],repeatResult,true,input);
+  }
 });
