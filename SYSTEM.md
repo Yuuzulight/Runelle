@@ -108,6 +108,9 @@ The existing verify-native and verify-pure harnesses also consume those
 controls for later executable checks. They do not compile the original
 examples. These fixtures are independent of the bootstrap cross-profile
 manifest at `b22f1b9`, which compares a different compiler and exit protocol.
+The two spell-alias controls in `examples/system/spell-scalar-cases.js`
+run separately in the existing native and pure/Wasm verifiers. They do not
+change the frozen 27-case scalar parity corpus.
 
 Inspect aliases check and invoke aliases run, with the same arguments.
 Use check-modules and run-modules for graphs. Verify and replay retain
