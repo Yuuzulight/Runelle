@@ -15,6 +15,19 @@ and CLI, independent of the checkout. Keep node on PATH. Pass caller-relative
 or absolute source paths. Package commands use the installed standard library by default. Examples remain in the checkout.
 Use a fresh directory to upgrade or retry a partial setup.
 
+## Run the statistics example
+
+On macOS, both `experimental-win64-statistics` and
+`experimental-linux-x64-statistics` report `UnsupportedTarget` for a
+well-formed invocation. Neither backend ships in this source install.
+Use the interpreter with the installed libraries. From the checkout root
+or the offline source directory, using the prefix above, run
+
+    runelle-cli run-modules examples/statistics/digits.runelle --input examples/statistics/sample.txt \
+      "$HOME/Runelle local/stdlib/ascii.runelle" "$HOME/Runelle local/stdlib/bounds.runelle"
+
+The supplied LF sample prints `bytes=10 digits=4 digitSum=12`.
+
 ## Generate a command-line application
 
 Install Xcode Command Line Tools (xcode-select --install) and native stable
