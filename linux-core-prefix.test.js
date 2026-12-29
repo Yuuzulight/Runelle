@@ -36,14 +36,17 @@ function inventory(dir, name = '') {
   }).sort();
 }
 
-test('Linux staged core source closure works outside checkout without optional tooling', { skip: !supported }, () => {
+test(supported ? 'Linux staged core source closure works outside checkout without optional tooling' :
+  'Staged Linux core refuses native output on '+process.platform+'/'+process.arch, () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'Runelle core prefix ')));
   try {
     const actual = path.join(root,'canonical parent');
     const alias = path.join(root,'parent alias');
     fs.mkdirSync(actual, { mode:0o700 });
-    fs.symlinkSync(actual,alias);
-    const prefix = path.join(alias,'staged prefix with spaces');
+    if (supported) fs.symlinkSync(actual,alias);
+    // The positive Linux qualification keeps its symlink-alias test. Other
+    // hosts stage the exact same core bytes without needing symlink privileges.
+    const prefix = path.join(supported ? alias : actual,'staged prefix with spaces');
     fs.mkdirSync(prefix, { mode:0o700 });
     const pinned = CORE_FILES.map(rel => {
       const source = path.join(__dirname,rel);
@@ -57,6 +60,25 @@ test('Linux staged core source closure works outside checkout without optional t
     });
     const canonical = fs.realpathSync(prefix);
     assert.deepEqual(inventory(canonical), [...CORE_FILES].sort());
+    if (!supported) {
+      // Import the copied module, not the checkout; the actual OS/arch must
+      // reject the Linux-only backend even if its source is staged.
+      const staged = require(path.join(canonical,'tools/linux/app.js'));
+      const caller = path.join(root,'unsupported caller with spaces');
+      fs.mkdirSync(caller,{mode:0o700});
+      assert.throws(() => staged.target(), {message:'UnsupportedLinuxTarget'});
+      assert.throws(() => staged.build('program return 42',path.join(caller,'must not exist')),
+        {message:'UnsupportedLinuxTarget'});
+      assert.throws(() => staged.native('program return 42'), {message:'UnsupportedLinuxTarget'});
+      assert.deepEqual(fs.readdirSync(caller),[]);
+      assert.deepEqual(inventory(canonical), [...CORE_FILES].sort());
+      for (const {rel,sha,length} of pinned) {
+        const bytes = fs.readFileSync(path.join(canonical,rel));
+        assert.equal(bytes.length,length,rel);
+        assert.equal(hash(bytes),sha,rel);
+      }
+      return;
+    }
 
     // A separate caller directory contains only synthetic inputs/outputs.
     // Use a defined environment (no NODE_PATH/NODE_OPTIONS, tokens, aliases

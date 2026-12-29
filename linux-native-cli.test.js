@@ -10,9 +10,20 @@ const { spawnSync } = require('node:child_process');
 const supported = process.platform === 'linux' && process.arch === 'x64';
 const cli = path.join(__dirname, 'cli.js');
 
-test('Linux x64 Rust-backed build/native CLI and exact failure boundaries', { skip: !supported }, () => {
+test(supported ? 'Linux x64 Rust-backed build/native CLI and exact failure boundaries' :
+  'Linux x64 builder refuses unsupported host '+process.platform+'/'+process.arch+' before producing output', () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'Runelle Linux CLI ')));
   try {
+    if (!supported) {
+      const app = require('./tools/linux/app');
+      const absent = path.join(dir,'must not exist');
+      // Exercise the real target gate on the actual host, not a mock or a skip.
+      assert.throws(() => app.target(), {message:'UnsupportedLinuxTarget'});
+      assert.throws(() => app.build('program return 42',absent), {message:'UnsupportedLinuxTarget'});
+      assert.throws(() => app.native('program return 42'), {message:'UnsupportedLinuxTarget'});
+      assert.deepEqual(fs.readdirSync(dir),[]);
+      return;
+    }
     const alias = path.join(dir, 'temp alias');
     fs.mkdirSync(path.join(dir, 'temp actual'));
     fs.symlinkSync(path.join(dir, 'temp actual'), alias);
