@@ -466,12 +466,15 @@ function compileCombine(source,wire,target){
 // The bounded scan is total on a valid frame, except for fuel. Verify
 // the entire reachable graph, including both libraries and the zero
 // seed, before using that stronger condition. Names are immaterial.
-function scanProjection(source,wire){
-  const {plan}=require('./form-wide-layout').inputLayout(source,wire);
+function scanProjection(source,wire,text=false){
+  const wide=require('./form-wide-layout');
+  const {plan}=(text?wide.textLayout:wide.inputLayout)(source,wire);
   const [version,defs,fn]=JSON.parse(wire),[slots,rows]=JSON.parse(plan);
   const check=ok=>{if(!ok)throw Error('Unsupported Win64 scan');};
   const same=(x,y)=>check(JSON.stringify(x)===JSON.stringify(y));
-  check(version==='ModuleInput1'&&slots==='InputSlots1'&&defs.length===5&&fn.length===13);
+  check(defs.length===5);
+  if(text)check(version==='ModuleText1'&&slots==='TextSlots1'&&(fn.length===15||fn.length===13));
+  else check(version==='ModuleInput1'&&slots==='InputSlots1'&&fn.length===13);
   const [sample,samples,values,batch,stats]=defs.map(d=>d[0]);
   const types=new Map(rows),I='Int',B='Bool',offsets=Array.from({length:16},(_,i)=>4*i+4);
   same(types.get(sample).map(x=>x.slice(1)),[[I,0,4]]);
@@ -479,7 +482,7 @@ function scanProjection(source,wire){
   same(types.get(values),[I,16,0,offsets]);
   same(types.get(batch).map(x=>x.slice(1)),[[I,0,4],[samples,16,80]]);
   same(types.get(stats).map(x=>x.slice(1)),[[I,0,4],[I,4,4]]);
-  const lane=fn[11][2][2]?.[1];
+  const lane=text?0:fn[11][2][2]?.[1];
   check(lane===0||lane===1);
   const p=(i,t=I)=>['param',t,i,[]],num=n=>['const',I,n,[]];
   const field=(x,i,t=I)=>['field',t,[x[1],i],[x]];
@@ -496,7 +499,7 @@ function scanProjection(source,wire){
   const raw=field(['repeat',batch,2,[p(2),seed]],1,samples);
   const mapped=['map',values,[samples,4],[['filter',samples,[samples,3],[raw]]]];
   const blocks=['repeat',stats,8,[p(1),make(stats,num(0),num(0))]];
-  same(fn,[
+  same(fn.slice(0,11),[
     [[I,I,I],B,['if',B,null,[op('lt',p(0),p(1)),['const',B,0,[]],op('lt',p(0),p(2))]]],
     [[I],B,call(B,0,p(0),num(48),num(58))],
     [[batch,I],batch,make(batch,add(pos,num(1)),pushed)],
@@ -507,7 +510,27 @@ function scanProjection(source,wire){
     [[stats,I,I],stats,call(stats,6,old,mapped)],
     [[stats,I],stats,call(stats,7,old,times16(p(1)),num(16))],
     [[I,I,I],stats,call(stats,7,blocks,p(2),op('sub',p(0),p(2)))],
-    [[I,I],stats,call(stats,9,p(0),p(1),times16(p(1)))],
+    [[I,I],stats,call(stats,9,p(0),p(1),times16(p(1)))]
+  ]);
+  if(text){
+    const S='String',format=fn[11][2],report=p(1,stats);
+    same(fn[11],[[I,I,I],S,format]);
+    check(format[0]==='string'&&format[1]===S);
+    if(fn.length===15){
+      same(format,['string',S,['62797465733d','206469676974733d','20646967697453756d3d',''],[p(0),p(1),p(2)]]);
+      same(fn.slice(12),[
+        [[I,stats],S,call(S,11,p(0),field(report,0),field(report,1))],
+        [[I],S,call(S,12,p(0),call(stats,10,p(0),op('div',p(0),num(16))))],
+        [[],S,call(S,13,['length',I,null,[input]])]
+      ]);
+      return {format};
+    }
+    const args=fn[12][2][3];
+    check(args.length===3);
+    same(fn[12],[[],S,call(S,11,...args)]);
+    return {format,args};
+  }
+  same(fn.slice(11),[
     [[I],I,field(call(stats,10,p(0),op('div',p(0),num(16))),lane)],
     [[],I,call(I,11,['length',I,null,[input]])]
   ]);
@@ -516,7 +539,9 @@ function scanProjection(source,wire){
 
 function compileScan(source,wire,target){
   if(target!=='windows-x64')throw Error('Unsupported target');
-  const lane=scanProjection(source,wire);
+  return encodeScan(scanProjection(source,wire),false);
+}
+function encodeScan(lane,text){
   const bytes=[],labels=new Map(),branches=[];
   const emit=h=>bytes.push(...Buffer.from(h,'hex'));
   const mark=k=>labels.set(k,bytes.length);
@@ -530,7 +555,7 @@ function compileScan(source,wire,target){
   emit('807c020800');jump('75','invalid');emit('ffc0');jump('eb','padding');
   mark('invalid');emit('b8ffffffffc3');
   // Home area: fuel, tail flag, Stats pair, 16 private bytes.
-  mark('valid');emit('894c240833c08944240c4889442410448bd041b915000000');
+  mark('valid');emit('894c240833c08944240c4889442410448bd041b9');bytes.push(text?22:21,0,0,0);
   mark('block');emit('458d5a10443b5a04');jump('77','tail');
   emit('4181c1aa010000');jump('eb','filter'); // 26 + 25*16
   mark('tail');emit('ff44240c448b5a04418bc383e00f6bc01983c0184403c8'); // 24 + 25*(n%16)
@@ -561,4 +586,98 @@ function compileScan(source,wire,target){
   }
   return {type:'Int',object:coff(bytes)};
 }
-module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine,compileScan};
+
+// The only literal test entries are three scalar arguments to a bounded
+// format. Verify even unselected arguments. Preserve the first checked
+// fault and the visits before it, including the entry call.
+function literalText(args,holes){
+  let visits=1,tag=0;
+  const values=[];
+  for(const [op,type,v,xs] of args){
+    const literal=op==='const';
+    if(type!=='Int'||(!literal&&(!['add','div'].includes(op)||xs.length!==2||
+      xs.some(x=>x[0]!=='const'||x[1]!=='Int'))))throw Error('Unsupported text argument');
+    if(tag){values.push(0);continue;}
+    visits+=literal?1:3;
+    let n=v;
+    if(!literal){
+      const [a,b]=xs.map(x=>x[2]);
+      if(op==='div'&&b===0)tag=2;
+      else n=op==='add'?a+b:Math.trunc(a/b);
+      if(!tag&&(n< -2147483648||n>2147483647))tag=1;
+    }
+    values.push(tag?0:n);
+  }
+  if(!tag)visits+=1+holes;
+  const bytes=[0x83,0xf9,visits,...Buffer.from('730cb80000030003c148c1e020c3b8','hex'),
+    visits,0,tag,0,...Buffer.from('48c1e020c3','hex')];
+  return {object:coff(bytes),values};
+}
+
+function compileStatistics(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const {format,args}=scanProjection(source,wire,true);
+  const [,,parts,holes]=format,tokens=[];
+  if(parts.length!==holes.length+1||holes.length>3)throw Error('Unsupported template');
+  for(const [i,hex] of parts.entries()){
+    const literal=Buffer.from(hex,'hex');
+    if(literal.toString('hex')!==hex||!Buffer.from(literal.toString('utf8')).equals(literal))
+      throw Error('Invalid UTF-8');
+    tokens.push(...literal);
+    if(i<holes.length){
+      const [op,t,k]=holes[i];
+      if(op!=='param'||t!=='Int'||![0,1,2].includes(k))throw Error('Unsupported interpolation');
+      tokens.push(252+k); // never a valid UTF-8 byte
+    }
+  }
+  if(tokens.length+10*holes.length>64)throw Error('Text capacity');
+  const template=Buffer.alloc(65,255);
+  template.set(tokens);
+  const first=args?literalText(args,holes.length):encodeScan(0,true);
+  return {...first,type:'String',template,foldObject:encodeFormatter(args?0:10)};
+}
+
+// Private leaf: ECX fuel, RDX three i32 fields and packed status,
+// R8 owned 80-byte Text1 destination, R9 verified read-only template.
+// No payload is observable until return. A short byte budget preserves
+// the pre-render spend and clears the complete speculative payload.
+function encodeFormatter(extra){
+  const bytes=[],labels=new Map(),branches=[];
+  const emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const mark=k=>labels.set(k,bytes.length);
+  function jump(op,k,width=1){
+    emit(op);branches.push([bytes.length,k,width]);
+    for(let i=0;i<width;i++)bytes.push(0);
+  }
+  function room(){emit('4183fa40');jump('73','bad');}
+  emit('894c24084889542410448b520c410fb7c241c1ea104585d2');jump('74','charge');
+  emit('4181c2ffffff7f');jump('e9','fault',4);
+  mark('charge');emit('83c0');bytes.push(extra);emit('3b442408');jump('76','ready');
+  emit('8b442408');jump('e9','limit',4);
+  mark('ready');emit('498940084533d241bb0a000000');
+  mark('read');emit('410fb60149ffc13cff');jump('74','finish');
+  emit('3cfc');jump('73','number');
+  room();emit('438844101041ffc2');jump('eb','read');
+  mark('bad');emit('b8ffffffffc3');
+  mark('number');emit('2dfc000000488b5424108b048285c0');jump('79','magnitude');
+  room();emit('43c64410102d41ffc2f7d8'); // unsigned magnitude includes 2^31
+  mark('magnitude');emit('33c9');
+  mark('extract');emit('33d241f7f380c23088540c18ffc185c0');jump('75','extract');
+  mark('append');emit('ffc98a440c18');room();emit('438844101041ffc285c9');
+  jump('75','append');jump('eb','read');
+  mark('finish');emit('418b40084103c23b442408');jump('77','short');
+  emit('498940084d8910418bc2');jump('eb','pad');
+  mark('short');emit('418b4008');
+  mark('limit');emit('41ba02000080');
+  mark('fault');emit('4d89104989400833c0');
+  mark('pad');emit('83f840');jump('73','done');
+  emit('41c644001000ffc0');jump('eb','pad');
+  mark('done');emit('498b00c3');
+  for(const [p,k,width] of branches){
+    const d=labels.get(k)-p-width;
+    if(!Number.isInteger(d)||(width===1&&(d< -128||d>127)))throw Error('Formatter branch');
+    for(let i=0;i<width;i++)bytes[p+i]=(d>>>(i*8))&255;
+  }
+  return coff(bytes,true);
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap,compileWideMap,compileByteBlock,compileDigitMap,compileCombine,compileScan,compileStatistics};

@@ -755,3 +755,15 @@ test('Linux ModuleInput1 and Windows multi-block scan shared source corpus',()=>
     qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
       new Map(),cuts.filter(b=>b>128&&b<9999),repeatResult,true,input);
 });
+
+test('Linux ModuleText1 and Windows bounded statistics text shared source corpus',()=>{
+  const {texts}=require('./form-win64-text');
+  const {moduleText}=require('./form-ir');
+  const {compileText}=require('./form-native');
+  const {decode}=require('./form-text');
+  for(const {source,input,batch} of texts){
+    const extra=batch.filter(n=>n>128n&&n<9999n).map(Number);
+    qualify([source],null,moduleText,compileText,'UnsupportedModules',null,
+      new Map(),extra,decode,true,input);
+  }
+});
