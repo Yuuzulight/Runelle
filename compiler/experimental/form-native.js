@@ -1,11 +1,11 @@
 'use strict';
-const {layout}=require('./form-layout');
+const {layout,selectorLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind every use of a 16-byte slot.
 // Only the private fixture harness links these objects.
-function compile(source,wire,target) {
+function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
-  const {plan}=layout(source,wire);
+  const {plan}=profile(source,wire);
   const [,rows,calls]=JSON.parse(plan),fields=new Map(rows);
   const functions=JSON.parse(wire)[2];
   const bytes=[],refs=[],labels=new Map();
@@ -108,4 +108,7 @@ function elf(text) {
   text.copy(object,start);
   return object;
 }
-module.exports={compile};
+module.exports={
+  compile:(source,wire,target)=>encode(source,wire,target,layout),
+  compileSelector:(source,wire,target)=>encode(source,wire,target,selectorLayout)
+};

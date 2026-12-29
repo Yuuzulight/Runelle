@@ -5,9 +5,13 @@ const {parse}=require('../../runelle/pure');
 module.exports=function reference(source) {
   const p=parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
-  const routines=[...p.functions.values(),{body:p.root,types:[]}];
+  // Resolve checked parser objects directly, including concrete bodies
+  // created by specialize(). Never use the encoder's instance table.
+  const routines=Array.from(p.functions.values()).flatMap(f=>
+    f.generic?Array.from(f.instances.values()):[f]);
+  routines.push({body:p.root,types:[]});
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d',
-    'call F'+p.functions.size,'movd eax,xmm0','cdqe','{disp32} jmp done',
+    'call F'+(routines.length-1),'movd eax,xmm0','cdqe','{disp32} jmp done',
     'overflow: mov eax,2147483648','{disp32} jmp done',
     'division: mov eax,2147483649','{disp32} jmp done',
     'limit: mov eax,2147483650','{disp32} jmp done',
@@ -49,7 +53,9 @@ module.exports=function reference(source) {
           return emit('pshufd xmm0,xmm0,'+n.index,'movd eax,xmm0','movd xmm0,eax');
         case 'call':
           for (const arg of n.args) { tree(arg); save(); }
-          emit('call F'+n.fn.index);
+          if (routines.indexOf(n.fn)<0 || routines.indexOf(n.fn)>=id)
+            throw Error('Unbound or recursive reference');
+          emit('call F'+routines.indexOf(n.fn));
           for (const arg of n.args) release();
           return;
         case 'if':
