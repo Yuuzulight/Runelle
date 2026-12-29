@@ -70,6 +70,7 @@ try {
   const suites = [
     ['mut', cases],
     ['immediate', require('./fixtures/immediate.json')],
+    ['local-rhs', require('./fixtures/local-rhs.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
@@ -80,6 +81,7 @@ try {
       assert.deepEqual(outputs[0], outputs[1], label);
       if (!item.invalid) {
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
+        if (item.absent) assert.ok(!outputs[1].includes(Buffer.from(item.absent, 'hex')), label);
         const bin = path.join(dir, suite + '-case' + i + '.bin');
         const exe = path.join(dir, suite + '-case' + i + '.exe');
         fs.writeFileSync(bin, outputs[1]);
@@ -118,6 +120,31 @@ try {
       assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
     }
   } finally { fs.writeFileSync(stage2, original); }
+  verifyDecoder(true);
+
+  // Exercise the same two-tick/four-service decoder boundary with a direct
+  // arithmetic memory operand in the limited profile. Keep these mutations
+  // inert; aligned negative frame slots are the only new decoded addresses.
+  const localLimited = require('./fixtures/local-rhs.json').find(item => item.memoryLimited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, localLimited.source));
+  }
+  verifyDecoder(true);
+  const localRaw = fs.readFileSync(stage2);
+  const memory = localRaw.indexOf(Buffer.from('0345f0', 'hex'));
+  assert.ok(memory >= 0, 'expected direct RHS local load');
+  try {
+    for (const bad of [0x00, 0xf9]) {
+      const bytes = Buffer.from(localRaw);
+      bytes[memory + 2] = bad;
+      fs.writeFileSync(stage2, bytes);
+      const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+        '-Directory', dir, '-Limited']);
+      assert.notEqual(result.status, 0, 'decoder accepted invalid arithmetic memory displacement');
+      assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
+    }
+  } finally { fs.writeFileSync(stage2, localRaw); }
   verifyDecoder(true);
   console.log('Mutable-local total:', total + '/' + total,
     'fixtures, strict decoder, limited wrappers and all inert controls passed');
