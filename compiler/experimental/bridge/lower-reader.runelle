@@ -1,0 +1,97 @@
+system
+art bad()->Int{ return abort(2) }
+art pos()->Int{ return get(0) }
+art at()->Int{ return get(add(64,pos())) }
+art take()->Int{
+ if eq(at(),get(1)){}else{bad()}
+ return put(0,add(pos(),1))
+}
+art emit()->Int{
+ if lt(get(2),600){}else{bad()}
+ put(add(640,get(2)),get(3))
+ return put(2,add(get(2),1))
+}
+art copy()->Int{
+ while lt(pos(),get(4)){
+  put(3,at()) emit() put(0,add(pos(),1))
+ }
+ if eq(get(2),pos()){}else{bad()}
+ return 0
+}
+art near()->Int{
+ emit()
+ put(5,sub(get(6),add(get(2),4)))
+ if lt(get(5),0){bad()}else{}
+ put(3,band(get(5),255)) emit()
+ put(3,shr(get(5),8)) emit()
+ put(3,0) emit() return emit()
+}
+art pad()->Int{ put(3,144) emit() emit() return emit() }
+art site()->Int{
+ copy()
+ put(1,65) take() put(1,86) take()
+ put(1,65) take() put(1,255) take() put(1,87) take()
+ put(1,get(7)) take()
+ put(1,65) take() put(1,94) return take()
+}
+art load()->Int{
+ put(7,16) site()
+ put(3,68) emit() put(3,137) emit() put(3,get(8)) emit()
+ pad() emit() return emit()
+}
+art store()->Int{
+ put(7,24) site()
+ put(3,65) emit() put(3,137) emit() put(3,get(8)) emit()
+ put(3,49) emit() put(3,192) emit()
+ return pad()
+}
+art trap()->Int{
+ copy()
+ put(1,185) take() put(1,get(9)) take()
+ put(1,0) take() take() take()
+ put(1,65) take() put(1,255) take() put(1,87) take() put(1,32) take()
+ put(3,106) emit() put(3,get(9)) emit() put(3,88) emit() put(3,144) emit()
+ put(3,233) put(6,559) return near()
+}
+art tail()->Int{
+ put(3,72) emit() put(3,137) emit() put(3,236) emit() put(3,195) emit()
+ put(3,65) emit() put(3,255) emit() put(3,193) emit()
+ put(3,65) emit() put(3,57) emit() put(3,245) emit()
+ put(3,115) emit() put(3,10) emit()
+ put(3,66) emit() put(3,15) emit() put(3,182) emit()
+ put(3,68) emit() put(3,47) emit() put(3,12) emit()
+ put(3,65) emit() put(3,255) emit() put(3,197) emit() put(3,195) emit()
+ put(3,128) emit() put(3,127) emit() put(3,6) emit() put(3,0) emit()
+ put(3,117) emit() put(3,6) emit()
+ put(3,184) emit() put(3,255) emit() emit() emit() emit() put(3,195) emit()
+ put(3,184) emit() put(3,3) emit() put(3,0) emit() emit() emit()
+ put(3,235) emit() put(3,215) return emit()
+}
+art main()->Int{
+ while lt(pos(),559){
+  put(1,read()) if lt(get(1),0){bad()}else{}
+  put(add(64,pos()),get(1)) put(0,add(pos(),1))
+ }
+ if eq(read(),-1){}else{bad()}
+ put(0,0)
+ put(4,18) put(7,32) site() put(3,233) put(6,559) near() pad()
+ put(4,34) put(8,216) load()
+ put(4,49) put(7,0) site() put(3,232) put(6,563) near() pad()
+ put(4,62) put(8,211) store()
+ put(9,5) put(4,75) trap()
+ put(4,129) put(8,192) load()
+ put(4,172) trap()
+ put(4,202) load()
+ put(9,3) put(4,223) trap()
+ put(4,237) put(8,208) store()
+ put(9,5) put(4,256) trap() put(4,284) trap() put(4,318) trap() put(4,376) trap()
+ put(4,398) put(8,210) store()
+ put(4,422) put(8,208) store()
+ put(4,435) trap() put(4,468) trap() put(4,509) trap() put(4,536) trap()
+ put(4,559) copy() tail()
+ if eq(get(2),600){}else{bad()}
+ while lt(get(10),600){
+  write(get(add(640,get(10)))) put(10,add(get(10),1))
+ }
+ return 0
+}

@@ -1,0 +1,217 @@
+# Private test body. The harness supplies a fresh directory with input/ and six pinned lowering sources.
+set -eu
+test "$#" -eq 0
+umask 077
+ulimit -c 0
+ulimit -t 15
+ulimit -f 512
+mkdir out
+cd out
+export TMPDIR="$PWD"
+
+check() {
+    printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict --status
+}
+# This manifest includes the seed, three sources, runtime, entry and every
+# fixed input. Raw root and ELF negative fixtures only reach the rejection test.
+sha256sum ../input/* > inputs.sha256
+check df1e2c7267e830609ad9907bac50781107d0458ebe2cdbc0171c5c120ec3c940 inputs.sha256
+
+# Retain the private bootstrap ABI, adapting Darwin assembler spelling.
+sed 's/^\.endmacro$/.endm/' ../input/entry.S > entry.S
+cc -c entry.S -D__exit=_exit -D_runelle_start=runelle_start \
+    -D_runelle_read=runelle_read -D_runelle_write=runelle_write \
+    -D_runelle_get=runelle_get -D_runelle_put=runelle_put \
+    -D_runelle_abort=runelle_abort -o entry.o
+cc -O2 -c ../input/runtime.c -o runtime.o
+printf '%s\n' '.section .runelle,"ax",@progbits' '.globl _blobcode' \
+    '_blobcode:' '.incbin "code.bin"' > blob.s
+package() {
+    check "$2" "$1.bin"
+    cp "$1.bin" code.bin
+    cc runtime.o entry.o blob.s -Wl,-z,noexecstack -o "$1"
+    objcopy -O binary -j .runelle "$1" "$1.text"
+    cmp "$1.bin" "$1.text"
+}
+
+cp ../input/seed.bin stage1.bin
+package stage1 71d20ab511d44749d0b9cae9da51e0b544ec43b92b251fd05ee6184f4b0926a5
+compiler=718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895
+timeout 5 ./stage1 < ../input/compiler.runelle > stage2.bin
+package stage2 "$compiler"
+timeout 5 ./stage2 < ../input/compiler.runelle > stage3.bin
+package stage3 "$compiler"
+cmp stage2.bin stage3.bin
+cmp stage2 stage3
+
+for component in parse root; do
+    for stage in stage1 stage2 stage3; do
+        timeout 5 "./$stage" < "../input/$component.runelle" > "$component.$stage"
+    done
+    cmp "$component.stage1" "$component.stage2"
+    cmp "$component.stage2" "$component.stage3"
+    cp "$component.stage3" "$component.bin"
+done
+package parse dc2c9675f72273d402415e70286d0d656cbe5d5d903fe940ba512e4891c6abc3
+package root fa638f426061b68f8c925027f75282f5937f5431413a1da877aac3b400bd911a
+
+# Extract the pinned bad, ch, bump and real mode reset. The fixed suffix
+# drains the same reader and observes one repeated EOF. No raw probe runs.
+sed -n '1,11p;316,318p' ../input/parse.runelle > reader.runelle
+printf '%s\n' ' while lt(-1,ch()){bump()}' ' bump()' ' return 0' '}' >> reader.runelle
+check 75640e62fbb3e965288935a88f917c2473f83c23b5d46344ac24856b718dc81d reader.runelle
+check 89eac0a5ad7279339c0158ca4f624e589f424ae4590d6de47f71aed6a48f9c8e ../lower.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < reader.runelle > "reader.$stage"
+    timeout 5 "./$stage" < ../lower.runelle > "lower.$stage"
+    check 743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4 "reader.$stage"
+    check 30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504 "lower.$stage"
+done
+cmp reader.stage2 reader.stage3
+cmp lower.stage2 lower.stage3
+
+# The pass is identical in both stages. Package that one verified program
+# using the existing bootstrap service table. The probe is only stdin data.
+cp lower.stage3 lower.bin
+package lower 30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504
+for stage in stage2 stage3; do
+    timeout 5 ./lower < "reader.$stage" > "specialized.$stage"
+    check 72d14528c9ffbdde661ea5d6398e63d75ff85db6e3a17258839886ffd60bc3f9 "specialized.$stage"
+done
+cmp specialized.stage2 specialized.stage3
+
+# One scalar parser closure, plus the bootstrap scanner's own predicate
+# and while statement under exactly the same bounded bump contract.
+sed -n '1,11p;16,22p' ../input/parse.runelle > skip.runelle
+{
+    sed -n '1,11p' ../input/parse.runelle
+    sed -n '13p' ../input/compiler.runelle
+    sed -n '19p' ../input/parse.runelle
+    sed -n '30p' ../input/compiler.runelle
+    sed -n '21,22p' ../input/parse.runelle
+} > scan.runelle
+for probe in skip scan; do
+    sed -n '316,318p;319s/ header()//p' ../input/parse.runelle >> "$probe.runelle"
+    printf '%s\n' ' return 0' '}' >> "$probe.runelle"
+done
+check c13354f95698b76ca083e032051d680079e360a28c85f32c1fc76c377db7e1a0 skip.runelle
+check 859954c9c679f088f1492026778120b2e8291a6c16fbf374705aa781b6245835 scan.runelle
+check d712d6f1da6c10019df1047e68821c996430d21a406012089e2918d6e3fb27fa ../spaces.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../spaces.runelle > "spaces.$stage"
+    timeout 5 "./$stage" < skip.runelle > "skip.$stage"
+    timeout 5 "./$stage" < scan.runelle > "scan.$stage"
+    check 016d26610622e8b44f686331a34c62b127fb6a4bb9fa132b79790c710ad8816c "skip.$stage"
+    check 4b7de87915683b41d5c775621f63fec51ae10a9aab5f94069b26bcd230877bf6 "scan.$stage"
+done
+cmp spaces.stage2 spaces.stage3
+cp spaces.stage3 spaces.bin
+package spaces 35d6a4e414e732ad1a6cd77cb41ed8ddf2f3ac53504533fa6134ae8c6042ed9c
+for stage in stage2 stage3; do
+    timeout 5 ./spaces < "skip.$stage" > "skip.out.$stage"
+    timeout 5 ./spaces < "scan.$stage" > "scan.out.$stage"
+    check 566c0992ebcc660c19cea4be926b2c5593c856a01fc1f5acc5542f8172ad633b "skip.out.$stage"
+    check af54dff990c5aa06919b1223b5651fc9c23b556ef5c1efe3330f0df46ddc0608 "scan.out.$stage"
+done
+
+# Exact bootstrap scanner through scan(), with a single invocation.
+sed -n '1,55p' ../input/compiler.runelle > token.runelle
+printf '%s\n' 'art main()->Int{ bump() scan() return 0 }' >> token.runelle
+check 2e613c683a89805125cfaeec72bec691e9396934c14b92a96184ce1c0ecdac1b token.runelle
+check 4f77cde79f42e02a190ce78c67d28bd4dd14589eaa5a7239a3e77d8b44b5fb34 ../tokens.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../tokens.runelle > "tokens.$stage"
+    timeout 5 "./$stage" < token.runelle > "token.$stage"
+    check 056a8d36c1d5fedaeac7e946eb12a3f8c559735facd3f31d51cb9a4a34204aff "token.$stage"
+done
+cmp tokens.stage2 tokens.stage3
+cp tokens.stage3 tokens.bin
+package tokens 4eac3ff990376f6768aa26576e1d19aecaffeba4ca46ff0bc0d7b10a16cb6ade
+for stage in stage2 stage3; do
+    timeout 5 ./tokens < "token.$stage" > "token.out.$stage"
+    check 6dbf40ef9a21f8dc79447c005585731130fbca050c9011e1ed55d7a62e6cfe50 "token.out.$stage"
+done
+
+# Record field guard and field() itself. Omit record table writes.
+{
+    sed -n '1,55p;208,213p' ../input/compiler.runelle
+    printf '%s\n' 'art main()->Int{ bump() scan()'
+    sed -n '221p;223p' ../input/compiler.runelle
+    printf '%s\n' ' return 0 }'
+} > field.runelle
+check 41890841b4244d30153a3ad5394d63396f7afa9821321af18b9eddabd4f6c9cb field.runelle
+check 4bade7c4d2654bc087a8d99b7b51687c20a02f4260ebd8d8886418b1f8ea1074 ../fields.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../fields.runelle > "fields.$stage"
+    timeout 5 "./$stage" < field.runelle > "field.$stage"
+    check e87c07d615c6dd5802b3e8a3aaec298383c5287b2ebad7b7fc775b203f7cfeb9 "field.$stage"
+done
+cmp fields.stage2 fields.stage3
+cp fields.stage3 fields.bin
+package fields 2ff5622ae457ae70e362d0b545a1dfc4defdabb343d61d84ebd84691f7e0c9d1
+for stage in stage2 stage3; do
+    timeout 5 ./fields < "field.$stage" > "field.out.$stage"
+    check 2319e606fb125d09d44439dd487cf2832be6771399613671efa59f197b8868de "field.out.$stage"
+done
+
+# Actual bootstrap digits with number()'s trailing scan, without output.
+sed -n '1,55p;88,103p' ../input/compiler.runelle > decimal.runelle
+printf '%s\n' 'art main()->Int{ bump() scan() digits() return scan() }' >> decimal.runelle
+check 5bae405eddef68c4d584e4b38e4bcd4e9e9e66035f1155e672db3dc16fbf7fe3 decimal.runelle
+check 1cece546a674627c58659cc7048f7f8897da928e5184b067679c781662695d62 ../decimals.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../decimals.runelle > "decimals.$stage"
+    timeout 5 "./$stage" < decimal.runelle > "decimal.$stage"
+    check 9bc77aff8ac94835ea050299d3e4e03a8cb2891deb6f36a712cd822062eaba20 "decimal.$stage"
+done
+cmp decimals.stage2 decimals.stage3
+cp decimals.stage3 decimals.bin
+package decimals a2c2bfc69cc002f27bf222c51574d7f701d7e70395e7a26a729c3252139c86dc
+for stage in stage2 stage3; do
+    timeout 5 ./decimals < "decimal.$stage" > "decimal.out.$stage"
+    check 133b79b885c7d968b9d815d1d9d3a40aded015df4ed05110ea186695a6b04165 "decimal.out.$stage"
+done
+
+# First complete number(), including its real emit/word/imm closure.
+sed -n '1,71p;88,109p' ../input/compiler.runelle > number.runelle
+printf '%s\n' 'art main()->Int{ bump() scan() return number() }' >> number.runelle
+check 1680a7a705d0d8769b83ab2ae4d2263b4278d8d6a25793d2d42907ff24c9c061 number.runelle
+check b295d02bd6eb32f7114bf8229db2913982bcddaf425ef27d05560c5267aa8905 ../numbers.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../numbers.runelle > "numbers.$stage"
+    timeout 5 "./$stage" < number.runelle > "number.$stage"
+    check 83374ae92d247e0c135d8a30bca5f370430bf128baf3a765540469716bbe2ef6 "number.$stage"
+done
+cmp numbers.stage2 numbers.stage3
+cp numbers.stage3 numbers.bin
+package numbers b0e0cb89e13119e6a1e18a4185ab2203567afea8da6e897e6ab8cdfc01a0376e
+for stage in stage2 stage3; do
+    timeout 5 ./numbers < "number.$stage" > "number.out.$stage"
+    check 87a3d2fcbbf846823dd0726a233c0287075b98d2f5e27286b9d730a4fb44d440 "number.out.$stage"
+done
+
+for source in ../input/good-*; do
+    id=${source##*/}
+    timeout 5 ./parse < "$source" > "$id.tree"
+    timeout 5 ./root < "$id.tree" > "$id.o"
+done
+reject() {
+    status=0
+    timeout 5 "$1" < "$2" > rejected || status=$?
+    test "$status" -eq 2 && test ! -s rejected || exit 1
+}
+# Data only. Distinct files, never packaged, linked or run.
+for source in ../input/scope-*; do
+    timeout 5 ./parse < "$source" > "${source##*/}.tree"
+done
+for source in ../input/direct-*; do
+    timeout 5 ./stage2 < "$source" > "${source##*/}.raw"
+    timeout 5 ./stage3 < "$source" > "${source##*/}.check"
+    cmp "${source##*/}.raw" "${source##*/}.check"
+done
+for source in ../input/bad-*; do reject ./parse "$source"; done
+for prefix in ../input/invalid-*; do reject ./root "$prefix"; done
+
+# Capability boundary: the arithmetic frontend still rejects both compiler sources.
+reject ./parse ../input/parse.runelle
+reject ./parse ../input/root.runelle
