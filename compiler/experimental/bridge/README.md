@@ -950,11 +950,51 @@ one-past-limit digits, malformed signs, mixed tokens, simulated failure
 and the 65537 counter boundary. Each replay rejects 113 malformed
 lowering inputs with empty output.
 
-The next dependency is bounded output for number() at lines 104–109.
-The real emit(), imm() and word() at 56–71 require cells 3–5 and checked
-indexed stores of opcode 184 and four little-endian bytes from cell 6
-at the output area starting at 4096. No such store or output capability
-is enabled here. Full number() and scalar self-compilation remain open.
+### A single bounded number output
+
+From base `0a8b80880b42ea3436e412085a870047a2088b13` the number probe
+extracts bootstrap/compiler.runelle lines 1–71 and 88–109 verbatim.
+Its fixed main calls bump(), scan() and number(). Both stages must
+match the full compiler's helper bytes 11–2761. The pinned Runelle
+lowering source combines number-cells.inc and number-sites.inc with
+the earlier numeric pass. Input cells 64–3694 and output cells
+3712–7503 hold the 3631-byte raw and 3792-byte lowered programs.
+
+Every invocation starts with an empty private five-byte register queue.
+XMM8–10 represent cells 3–5 (pc, opcode and word index). The five
+output put sites call the same checked append helper. ECX must equal
+4096 plus the staged count, EDX must fit an unsigned byte and the count
+must be below both five and the fixture capacity. Logical indices never
+become addresses. The capacity is a verified driver immediate from zero
+through five, independent of profile 3 input. XMM11 holds staged bytes,
+XMM12 the count and XMM13 the capacity. There is no write service.
+
+emit() appends 184 before advancing pc to one. imm() saves that index
+and word() appends four little-endian immediate bytes. Only a completed
+word advances pc to five. Exhaustion returns status 2 before a further
+append or scan. The original trailing scan can still fail. The driver
+publishes a length of five only on status zero with both count and pc
+equal to five. Otherwise length and all output bytes remain zero. The
+queue and scratch register are cleared before return. Bytes are only
+comparison data and never enter a linker, an executable or another stage.
+
+The free trace slot contains the signed accumulator, then one byte each
+for sign, pc, staged count and word index, then five output bytes, length
+and two zero bytes. The other three scan slots and the final status pair
+are unchanged. The fixed driver and body now span two code pages so
+the separate read-only frame starts at 0x403000 only for this probe.
+
+All 147 decimal cases retain their cursor, token, sign and accumulator
+results at capacity five. Six known byte strings and 42 capacity cases
+bring the total to 195, each called twice. Seven invalid capacities are
+rejected before assembly. Each native build also rejects 147 malformed
+lowering inputs. The oracle uses signed little-endian serialization and
+independent state checks for the two pc advances and final commit.
+
+This covers one number at pc zero. General expression output needs a
+shared nonzero pc across emissions. Forward fixups require independently
+checked rewrites of reserved word slots. Neither general storage nor
+scalar self-compilation is qualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1012,7 +1052,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The five lowering sources are pinned separately.
+manifest of these 1018 files. The six lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -1027,7 +1067,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ten raw and linked programs and
+oracles. The two runs must agree on all eleven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

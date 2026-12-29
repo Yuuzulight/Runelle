@@ -110,9 +110,18 @@ snapshot:
     pxor xmm1,xmm1
     pxor xmm2,xmm2
     pxor xmm3,xmm3
-.if TRACE == 2
+.if TRACE >= 2
     pxor xmm6,xmm6
     pxor xmm7,xmm7
+.endif
+.if TRACE == 3
+    pxor xmm8,xmm8
+    pxor xmm9,xmm9
+    pxor xmm10,xmm10
+    pxor xmm11,xmm11
+    pxor xmm12,xmm12
+    mov eax,CAPACITY
+    movd xmm13,eax
 .endif
 .endif
 .if PROFILE == 1 || PROFILE == 3
@@ -179,7 +188,42 @@ snapshot:
 .Lerror:
     mov eax,3
 .Lresult:
-.if TRACE == 2
+.if TRACE == 3
+    # Low half is diagnostic state. High half is the committed byte string.
+    movd esi,xmm8
+    movd edi,xmm12
+    movd edx,xmm10
+    shl edx,8
+    or edx,edi
+    shl edx,8
+    or edx,esi
+    shl edx,8
+    movd esi,xmm7
+    or edx,esi
+    movd xmm3,edx
+    movdqa xmm4,xmm6
+    punpckldq xmm4,xmm3
+    pxor xmm3,xmm3
+    test eax,eax
+    jne .Ldiscard
+    cmp edi,5
+    jne .Linvalid
+    movd esi,xmm8
+    cmp esi,5
+    jne .Linvalid
+    movq rdx,xmm11
+    bswap rdx
+    shr rdx,24
+    mov esi,5
+    shl rsi,40
+    or rdx,rsi
+    movq xmm3,rdx
+.Ldiscard:
+    pxor xmm11,xmm11
+    pxor xmm14,xmm14
+    punpcklqdq xmm4,xmm3
+    movdqa xmm3,xmm4
+.elseif TRACE == 2
     # digits has at most three scans. Use the free lane for cells 6,9.
     movdqa xmm3,xmm6
     punpckldq xmm3,xmm7

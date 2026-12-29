@@ -40,7 +40,7 @@ function validate(input,fail,wire) {
 // Independent prefix oracle. Derive the key from the collected letters,
 // including partial keys visible when the next read fails. The source
 // computes the same value incrementally with checked multiply/add.
-function oracle(input,fail,trace=null,decimal=null) {
+function oracle(input,fail,trace=null,decimal=null,capacity=undefined) {
   let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
   const reject = () => { throw 2; };
   function read() {
@@ -113,7 +113,21 @@ function oracle(input,fail,trace=null,decimal=null) {
         read();
       }
       if (!negative) decimal.writeInt32LE(Number(magnitude),0);
+      if (capacity !== undefined) {
+        // Independent logical output model. The source pc advances once
+        // after emit and again only after all four word stores succeed.
+        decimal[6] = capacity;
+        if (!capacity) reject();
+        decimal[5] = decimal[7] = 1;
+        if (capacity < 5) reject();
+        decimal[5] = 5;
+      }
       scan();
+      if (capacity !== undefined) {
+        decimal[8] = 184;
+        decimal.writeInt32LE(decimal.readInt32LE(0),9);
+        decimal[13] = 5;
+      }
     } else if (trace) {
       if (key < 257) reject();
       scan();
@@ -175,7 +189,8 @@ module.exports = function tokens() {
   }
   assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
   console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
-  return {rows,fields:fieldRows(),decimals:decimalRows()};
+  const decimals = decimalRows();
+  return {rows,fields:fieldRows(),decimals,numbers:numberRows(decimals)};
 };
 
 function fieldRows() {
@@ -246,5 +261,44 @@ function decimalRows() {
     add(Buffer.alloc(65538,48),fail);
   }
   assert.equal(hash.digest('hex'),'fab796b5c05c2f1f7441e76acb09ceb5016fa73e3f3760a31fd7863629a5d526');
+  return rows;
+}
+
+function numberRows(decimals) {
+  const rows = [], hash = createHash('sha256');
+  function add(input,fail,capacity,expected) {
+    assert(Number.isInteger(capacity) && capacity>=0 && capacity<=5);
+    const frame = validate(input,fail,frameOf(input,fail));
+    const state = Buffer.alloc(16), completed = [];
+    const result = oracle(input,fail,completed,state,capacity);
+    assert(completed.length <= 3);
+    const trace = Buffer.concat([state,Buffer.alloc(16*(3-completed.length)),...completed]);
+    if (result[0]) assert.equal(state.readBigUInt64LE(8),0n);
+    else assert.deepEqual([...state.subarray(5,8)],[5,5,1]);
+    if (expected !== undefined) assert.equal(state.subarray(8,8+state[13]).toString('hex'),expected);
+    hash.update(Buffer.of(capacity)).update(frame).update(result).update(trace);
+    rows.push({n:'number',frame,result,trace,capacity});
+  }
+  for (const capacity of [-1,6,1.5,NaN,'5',null,undefined])
+    assert.throws(()=>add(Buffer.of(48),false,capacity),assert.AssertionError);
+  // Every previous decimal prefix must retain its scanner and cell state.
+  for (const row of decimals) {
+    const size = row.frame.readUInt32LE(8);
+    add(Buffer.from(row.frame.subarray(12,12+size)),row.frame[6] === 3,5);
+    const current = rows.at(-1);
+    assert.deepEqual(current.result,row.result);
+    assert.deepEqual(current.trace.subarray(0,5),row.trace.subarray(0,5));
+    assert.deepEqual(current.trace.subarray(16),row.trace.subarray(16));
+  }
+  for (const [text,hex] of [['0','b800000000'],['-0','b800000000'],['-1','b8ffffffff'],
+    ['16909060','b804030201'],['2147483647','b8ffffff7f'],['-2147483648','b800000080']])
+    add(Buffer.from(text),false,5,hex);
+  for (let capacity=0;capacity<=5;capacity++) {
+    for (const [text,fail] of [['42 ',true],['42\xff',false],['-1,',false],['2147483648',true],
+      ['-',false],['-1',true],['0 7',true]]) {
+      add(Buffer.from(text,'latin1'),fail,capacity,capacity<5 ? '' : undefined);
+    }
+  }
+  assert.equal(hash.digest('hex'),'888fb2f5c4b77c9ae28210d594aa8aa550559808a24cab0cd70e6b57b79ef17b');
   return rows;
 }

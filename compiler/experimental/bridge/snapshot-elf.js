@@ -3,11 +3,14 @@
 // Independent, closed x86-64 and ELF64 reference for snapshot-probe.S.
 // No assembler output, external bytecode or paths enter the encoder.
 const assert = require('node:assert/strict');
-const textVA = 0x401000, frameVA = 0x402000;
-function instructions(n,linked,reader) {
-  const decimal = n === 'decimal';
+const textVA = 0x401000;
+function instructions(n,linked,reader,capacity,frameVA) {
+  const number = n === 'number';
+  if (number) assert(Number.isInteger(capacity) && capacity >= 0 && capacity <= 5);
+  else assert.equal(capacity,undefined);
+  const decimal = number || n === 'decimal';
   const trace = decimal || n === 'field', token = trace || n === 'token';
-  assert(token ? reader?.length === (decimal ? 3011 : trace ? 2599 : 2236) : [null,0,1,264,265].includes(n));
+  assert(token ? reader?.length === (number ? 3792 : decimal ? 3011 : trace ? 2599 : 2236) : [null,0,1,264,265].includes(n));
   const scan = n === null;
   const code = [], labels = new Map(), edges = [];
   const emit = hex => code.push(...Buffer.from(hex,'hex'));
@@ -64,6 +67,14 @@ function instructions(n,linked,reader) {
   emit('31c94531c04531c94531d24531db');
   if (trace) emit('660fefc0660fefc9660fefd2660fefdb'); // Clear the four trace lanes.
   if (decimal) emit('660feff6660fefff');
+  if (number) {
+    for (const reg of [0xc0,0xc9,0xd2,0xdb,0xe4]) {
+      emit('66450fef');
+      code.push(reg);
+    }
+    code.push(0xb8,capacity,0,0,0);
+    emit('66440f6ee8');
+  }
   // Exactly one indexed payload load per profile, dominated by cursor < N.
   const load = '440fb65c0f0cffc1';
   if (reader) {
@@ -100,7 +111,18 @@ function instructions(n,linked,reader) {
   mark('reject'); emit('b802000000'); branch('eb','result');
   mark('error'); emit('b803000000');
   mark('result');
-  if (decimal) emit('660f6fde660f62df');
+  if (number) {
+    // Pack index, staged count, pc and sign above the signed accumulator.
+    emit('66440f7ec666440f7ee766440f7ed2c1e20809fac1e20809f2c1e208660f7efe09f2');
+    emit('660f6eda660f6fe6660f62e3660fefdb85c0');
+    branch('75','discard');
+    emit('83ff05'); branch('75','invalid');
+    emit('66440f7ec683fe05'); branch('75','invalid');
+    // Reverse the queue into five output bytes and append length 5.
+    emit('664c0f7eda480fca48c1ea18be0500000048c1e6284809f266480f6eda');
+    mark('discard');
+    emit('66450fefdb66450feff6660f6ce3660f6fdc');
+  } else if (decimal) emit('660f6fde660f62df');
   emit(token ? '41c1e3104409d84529c141c1e1084409c849c1e0204c09c089ca48c1e2204c09d2c3' : '49c1e3204c09d84489d248c1e2104c09ca48c1e2104809ca48c1e2104c09c2c3');
   mark('invalid'); emit('0f0b');
   const bytes = Buffer.from(code);
@@ -113,11 +135,13 @@ function instructions(n,linked,reader) {
 }
 
 const align = value => Math.ceil(value/8)*8;
-module.exports = function image(n,frame,linked,reader) {
-  assert.equal(frame.length,n === 'decimal' || n === 'token' || n === 'field' ? 65552 : n === null ? 8208 : 288);
-  const {bytes,entry,relocation} = instructions(n,linked,reader);
+module.exports = function image(n,frame,linked,reader,capacity) {
+  const frameVA = n === 'number' ? 0x403000 : 0x402000;
+  assert.equal(frame.length,n === 'number' || n === 'decimal' || n === 'token' || n === 'field' ? 65552 : n === null ? 8208 : 288);
+  const {bytes,entry,relocation} = instructions(n,linked,reader,capacity,frameVA);
+  assert(textVA+bytes.length <= frameVA);
   const text = linked ? 4096 : 64;
-  const data = linked ? 8192 : text+bytes.length;
+  const data = linked ? frameVA-0x400000 : text+bytes.length;
   const end = data+frame.length;
   const sym = align(end), strings = sym+96, rela = align(strings+17);
   const names = linked ? end : rela+24;

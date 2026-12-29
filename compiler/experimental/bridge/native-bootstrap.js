@@ -137,11 +137,22 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const decimalCheck = decode(compilerBytes,true)(pin(decimals,'1cece546a674627c58659cc7048f7f8897da928e5184b067679c781662695d62'));
     assert.equal(decimalCheck.status,0);
     decode(pin(decimalCheck.bytes,'a2c2bfc69cc002f27bf222c51574d7f701d7e70395e7a26a729c3252139c86dc'),true);
+    const outputCells = read(join(__dirname,'number-cells.inc'),'6ab0f43902cda992a21b4cae9c75776124033903f76238a5d97a4024eae157ef');
+    const outputSites = read(join(__dirname,'number-sites.inc'),'5442454b4aa91fe52bbe8c7108141cd7a5ae64f6face88f89ca0980caee296f8');
+    const numbers = Buffer.from(decimals.toString()
+      .replaceAll('2923','3631').replaceAll('2927','3635').replaceAll('3011','3792')
+      .replaceAll('3008','3712').replaceAll('2964','3672')
+      .replace('art main()',outputCells.toString()+'art main()')
+      .replace(/ put\(4,2156\)[^]*?(?= put\(4,3631\))/,outputSites.toString())
+      .replace(' if eq(get(2),3792)',' buffer()\n if eq(get(2),3792)'));
+    const numberCheck = decode(compilerBytes,true)(pin(numbers,'b295d02bd6eb32f7114bf8229db2913982bcddaf425ef27d05560c5267aa8905'));
+    assert.equal(numberCheck.status,0);
+    decode(pin(numberCheck.bytes,'b0e0cb89e13119e6a1e18a4185ab2203567afea8da6e897e6ab8cdfc01a0376e'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {
