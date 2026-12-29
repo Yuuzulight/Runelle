@@ -544,3 +544,15 @@ cmp scoped/special.stage2 scoped/special.stage3
 cmp scoped/body.stage2 scoped/body.stage3
 cp scoped/special.stage3 scoped/special.bin
 package scoped/special 666a3cb16931edb930858eb92bc35fb35a00f25b4e7afa5eb432c3447df1c902
+
+check 299390c5bf8e2ef16a14c1904f72b98326fe169e94fd53fcc2e02dc1b4c59626 ../block.runelle
+check d26e1883385fe5c316ca72d786d4ae818b9d1540ad370ee4fd34fee37c7edcb5 ../block-lower.runelle
+mkdir block
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../block.runelle > "block/body.$stage"
+    timeout 5 "./$stage" < ../block-lower.runelle > "block/special.$stage"
+done
+cmp block/special.stage2 block/special.stage3
+cmp block/body.stage2 block/body.stage3
+cp block/special.stage3 block/special.bin
+package block/special 70af3ef414ce5fda9822bd39dbedc46f4e41f0c8b2a4ac11e030a5a15792ee3b

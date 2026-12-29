@@ -1,5 +1,5 @@
 'use strict';
-// Closed fixtures. Only pinned LIV2 and LIV3 subsets reach linked execution.
+// Closed fixtures. Only pinned LIV2 through LIV4 subsets reach linked execution.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -109,9 +109,47 @@ const scopedErrors=[
   one+'art g()->Int { bind a=f() return a } return g()',
   bindings(17),
 ];
-function frame(text,loads,scoped) {
+const armPairs=[
+  'bind b=a if b { bind c=b bind d=c } else { bind c=2 } bind c=b return c',
+  'if a { bind b=a } else { bind c=a bind b=c } return a',
+  'bind x=7 if a {} else { bind y=x } bind y=x return y',
+  'bind x=a if a { bind y=x } else {} return x',
+].flatMap(body=>[-1,0].map(n=>'art f(a:Int)->Int { '+body+' } return f('+n+')'));
+const nestedLimit=n=>'art f()->Int { bind x=1 if x { '+Array.from({length:n-2},(_,i)=>
+  'bind '+String.fromCharCode(97+i)+'=x ').join('')+
+  'bind z='+String.fromCharCode(94+n)+' } else {} return x } return f()';
+const blockCases=[...armPairs,
+  ...[0,1].map(n=>'art f()->Int { if '+n+' { bind a=1 bind b=a } else { bind a=2 } bind a=-9 return a } return f()'),
+  ...[0,1].map(n=>'art f(x:Int)->Int { return x } art g(a:Int)->Int { bind b=a if f(a) { bind x=f(b) } else { bind x=f(2) } return f(b) } return g('+n+')'),
+  nestedLimit(9),
+];
+const blockData=[nestedLimit(15),nestedLimit(16)];
+const wrap=body=>'art f(a:Int)->Int { bind b=a '+body+' } return f(1)';
+const blockErrors=[
+  wrap('if a { bind b=2147483648 } else {} return b'),
+  wrap('if a {} else { bind a=missing } return b'),
+  wrap('if a { bind c=b bind c=a } else {} return b'),
+  wrap('if a { bind c=b } else { bind d=c } return b'),
+  wrap('if a {} else { bind c=a } return c'),
+  wrap('if a { bind c=b } else {} bind d=c return b'),
+  wrap('if a { bind c=c } else {} return b'),
+  wrap('if a { bind return=1 } else {} return b'),
+  wrap('if a { bind c=2147483648 } else { bind d=e } return b'),
+  wrap('if a {} else { bind d=-2147483649 } return b'),
+  wrap('if a { bind c=1 } return b'),
+  wrap('if a { bind c=b else {} return b'),
+  wrap('if a { return b } else {} return b'),
+  nestedLimit(17),
+];
+const blockExcluded=[
+  wrap('if a { if a {} else {} } else {} return b'),
+  wrap('if a {} else { if a {} else {} } return b'),
+  wrap('if a {} else {} if b {} else {} return b'),
+  wrap('while a {} return b'),
+];
+function frame(text,loads,scoped,block) {
   const data=Buffer.alloc(264);
-  data.write(scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
+  data.write(block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
@@ -214,34 +252,81 @@ function model(dir,text,plan) {
     for (const s of [')','-','>','Int','{']) take(s);
     asm.push('.Lfn'+id+':');
     if (arity) { asm.push('push rbp','mov rbp,rsp'); pc+=4; }
-    const init=[];
-    while (plan?.scoped && tokens[at]==='bind') {
-      take('bind');
-      const local=name();
-      assert(locals.length<16 && !params.has(local) && !locals.includes(local));
-      take('=');
-      // The pending name occupies one compiler slot, but is not visible.
-      init.push(expr(1));
-      if (!arity && !locals.length) { asm.push('push rbp','mov rbp,rsp'); pc+=4; }
-      asm.push('push rax');
-      pc++;
-      locals.push(local);
+    function bindings(base) {
+      const init=[];
+      while (plan?.scoped && tokens[at]==='bind') {
+        take('bind');
+        const local=name();
+        assert(locals.length<16 && !params.has(local) && !locals.includes(local));
+        take('=');
+        // The pending name occupies one compiler slot but is not visible.
+        init.push(expr(base+1));
+        if (!arity && !locals.length) { asm.push('push rbp','mov rbp,rsp'); pc+=4; }
+        asm.push('push rax');
+        pc++;
+        locals.push(local);
+      }
+      return (values,used,depth)=>{
+        for (const evaluate of init) {
+          const v=evaluate(values,used,depth);
+          if (!arity && !values.length) used+=8;
+          values.push(v);
+          used+=8;
+          peak=Math.max(peak,used);
+        }
+        return used;
+      };
     }
+    function leave(floor) {
+      const saved=locals.length;
+      while (locals.length>floor) {
+        locals.pop();
+        cleanup.push([pc++,'pop rcx']);
+        asm.push('pop rcx');
+      }
+      if (saved && !floor && !arity) { cleanup.push([pc++,'pop rbp']); asm.push('pop rbp'); }
+    }
+    const before=bindings(0);
+    let branch;
+    if (plan?.block && tokens[at]==='if') {
+      take('if');
+      const condition=expr(2);
+      const floor=locals.length;
+      const arm=base=>{
+        take('{');
+        const run=bindings(base);
+        leave(floor);
+        take('}');
+        return run;
+      };
+      asm.push('test eax,eax','{disp32} je .Lelse_'+id);
+      const skip=[pc+2,'je'];
+      targets.push(skip);
+      pc+=8;
+      const yes=arm(3);
+      asm.push('{disp32} jmp .Lend_'+id,'.Lelse_'+id+':');
+      const join=[pc,'jmp'];
+      targets.push(join);
+      pc+=5;
+      skip.push(pc);
+      take('else');
+      const no=arm(1);
+      asm.push('.Lend_'+id+':');
+      join.push(pc);
+      branch=(values,used,depth)=>{
+        const selected=condition(values,used,depth) ? yes : no;
+        selected(values.slice(),used,depth);
+      };
+    }
+    const after=bindings(0);
     take('return');
     const result=expr(0);
     const body=(values,used,depth)=>{
-      for (const evaluate of init) {
-        const v=evaluate(values,used,depth);
-        if (!arity && !values.length) used+=8;
-        values.push(v);
-        used+=8;
-        peak=Math.max(peak,used);
-      }
-      return result(values,used,depth);
+      used=before(values,used,depth);
+      if (branch) branch(values,used,depth);
+      return result(values,after(values,used,depth),depth);
     };
-    for (const local of locals) { cleanup.push([pc++,'pop rcx']); asm.push('pop rcx'); }
-    if (locals.length && !arity) { cleanup.push([pc++,'pop rbp']); asm.push('pop rbp'); }
-    locals=[];
+    leave(0);
     params=new Set();
     returns.push([pc+(arity?1:0),arity]);
     if (arity) { asm.push('pop rbp','ret '+8*arity); pc+=4; }
@@ -285,12 +370,12 @@ function model(dir,text,plan) {
   return Buffer.concat([report,bytes]);
 }
 
-module.exports=function fixtures(compile,source,execute,scoped=false) {
+module.exports=function fixtures(compile,source,execute,scoped=false,block=false) {
   const loads=!!execute;
   const plans=[];
-  const positive=scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
-  const negative=scoped ? invalid.concat(badReads,scopedErrors) : loads ? invalid.concat(badReads) : invalid;
-  const outside=loads ? excluded.filter(s=>s!==identity) : excluded;
+  const positive=block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
+  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : []) : loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity).concat(block ? blockExcluded : []) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -302,11 +387,11 @@ module.exports=function fixtures(compile,source,execute,scoped=false) {
   try {
     for (const spec of positive) {
       const text='system '+spec;
-      const plan=loads ? {scoped,dataOnly:scoped && scopedData.includes(spec)} : null;
+      const plan=loads ? {scoped,block,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
       const bytes=model(dir,text,plan);
       if (loads && !plan.dataOnly) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text,loads,scoped),bytes,status:0});
+      rows.push({input:frame(text,loads,scoped,block),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
     for (const spec of [...negative,...outside]) {
@@ -314,8 +399,19 @@ module.exports=function fixtures(compile,source,execute,scoped=false) {
       const r=compile(Buffer.from(text));
       assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
-      assert.throws(()=>model(dir,text,loads ? {scoped} : null),assert.AssertionError,text);
-      reject(frame(text,loads,scoped));
+      assert.throws(()=>model(dir,text,loads ? {scoped,block} : null),assert.AssertionError,text);
+      reject(frame(text,loads,scoped,block));
+    }
+    if (block) {
+      // Token and stack depth at the pinned bad() site, including the
+      // pending name when a collision precedes a malformed initializer.
+      const faults=[[258,4],[257,2],[259,4],[125,3],[125,1],[609900366,2],
+        [125,5],[609900366,4],[0,4],[0,2],[609900366,1],[176997,3],[609900366,3],[282,3]];
+      assert.equal(faults.length,blockErrors.length);
+      for (const [i,[token,sp]] of faults.entries()) {
+        const input=Buffer.from('system '+blockErrors[i]);
+        assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},blockErrors[i]);
+      }
     }
     if (scoped) for (const [i,token,sp] of [[0,609900366,2],[1,75460,2],[2,280,1],[3,280,1],
       [4,-1,1],[5,125,1],[6,609900366,2],[7,0,1],[8,0,1],[11,41,4],[12,273,0]]) {
@@ -349,21 +445,23 @@ module.exports=function fixtures(compile,source,execute,scoped=false) {
   if (loads) {
     const digest=require('node:crypto').createHash('sha256');
     plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
-    if (scoped) assert.equal(digest.digest('hex'),'55a4b02ef9cd2296a998d41b3eddb599c35eb552c758eccd633c1239962e7eef');
+    if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
+    else if (scoped) assert.equal(digest.digest('hex'),'55a4b02ef9cd2296a998d41b3eddb599c35eb552c758eccd633c1239962e7eef');
     else assert.equal(digest.digest('hex'),'03586324f8660b51a82dddbbc0a3ef2512be94a1b1fa61370e7d96972359b67d');
     const wrongVersion=Buffer.from(sample);
     wrongVersion.write('LIV1');
     reject(wrongVersion);
+    if (block) { const old=Buffer.from(sample); old.write('LIV3'); reject(old); }
     if (scoped) { const old=Buffer.from(sample); old.write('LIV2'); reject(old); }
   }
   const failures=rows.length-positive.length;
   rows.push(...rows.slice(0,positive.length));
-  console.log(positive.length,scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  console.log(positive.length,block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
   function witness(i,record) {
     if (i>=plans.length) return;
     assert.deepEqual(record,rows[i].bytes);
     execute(plans[i],record,b=>b.subarray(816));
-    if (i===plans.length-1) console.log(scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
+    if (i===plans.length-1) console.log(block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
   }
   return {rows,validate,successes:2*positive.length,failures,witness};
 };

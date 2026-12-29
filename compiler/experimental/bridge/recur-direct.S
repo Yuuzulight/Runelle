@@ -8,7 +8,17 @@
 .set report,1280
 .set image,2064
 .ifdef SCOPED
+.ifdef BLOCK
+.set size,3232
+.set phase,3204
+.set first,3208
+.set second,3212
+.set floor,3216
+.set level,3220
+.set patched,3224
+.else
 .set size,3216
+.endif
 .set locals,3136
 .set active,3200
 .else
@@ -16,7 +26,11 @@
 .endif
 .ifdef LOADS
 .ifdef SCOPED
+.ifdef BLOCK
+.set endcode,17830
+.else
 .set endcode,16160
+.endif
 .else
 .set endcode,13632
 .endif
@@ -66,6 +80,15 @@
     mov r10d,[r15+cells+28]
 .ifdef LOADS
 .ifdef SCOPED
+.ifdef BLOCK
+    cmp r8d,10500
+    jb 5f
+    cmp r8d,12461
+    jae 6f
+    jmp 9f
+6:  sub r8d,1670
+5:
+.endif
     # Normalize the unchanged LOADS regions around local/value/leave,
     # stmt/body, the call to body and the call to leave.
     cmp r8d,5689
@@ -150,6 +173,20 @@
 .ifdef LIVE
 .ifdef LOADS
 .ifdef SCOPED
+.ifdef BLOCK
+    fixed 40,10931
+    fixed 15,12019
+    cmp r8d,11786
+    jne 1f
+    cmp ecx,101
+    jne .Linvalid
+    cmp r10d,3
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+404],550
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
     fixed 40,35710,36325,36411,36461,39490,40064,40360,40455,40610
     fixed 41,35738,35767,35856,35919
     fixed 42,35974,36154
@@ -170,6 +207,18 @@
     ret
 1:  cmp r8d,36309
     jne 1f
+.ifdef BLOCK
+    cmp DWORD PTR [r15+active],1
+    jne .Linvalid
+    cmp r10d,[r15+level]
+    jne .Linvalid
+    lea eax,[r10+3800]
+    cmp eax,ecx
+    jne .Linvalid
+    mov eax,[r15+floor]
+    cmp eax,[r15+cells+160]
+    ja .Linvalid
+.else
     cmp ecx,3800
     jne .Linvalid
     test r10d,r10d
@@ -177,6 +226,7 @@
     cmp DWORD PTR [r15+active],1
     jne .Linvalid
     xor eax,eax
+.endif
     ret
 1:
 .endif
@@ -383,6 +433,113 @@
 .ifdef LIVE
 .ifdef LOADS
 .ifdef SCOPED
+.ifdef BLOCK
+    fixed 8,11174,12032
+    fixed 4,11286,11332,11378,11424,11823
+    fixed 14,11799
+    fixed 6,10660,11910
+    # save() may start one if per function, then hole() saves the JE field.
+    cmp r8d,10591
+    jne 2f
+    cmp ecx,8
+    jne .Linvalid
+    cmp edx,[r15+report+8]
+    jne .Linvalid
+    test r10d,r10d
+    jne 1f
+    cmp DWORD PTR [r15+phase],0
+    jne .Lreject
+    mov DWORD PTR [r15+phase],1
+    jmp 8f
+1:  cmp r10d,2
+    jne .Lreject
+    cmp DWORD PTR [r15+phase],1
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+404],550
+    jne .Linvalid
+    cmp edx,15
+    jb .Linvalid
+    cmp DWORD PTR [r15+image+rdx-4],0x840fc085
+    jne .Linvalid
+    mov [r15+first],edx
+    mov DWORD PTR [r15+phase],2
+    jmp 8f
+2:  cmp r8d,11886
+    jne 2f
+    cmp ecx,15
+    jne .Linvalid
+    cmp edx,[r15+report+8]
+    jne .Linvalid
+    cmp edx,16
+    jb .Linvalid
+    cmp BYTE PTR [r15+image+rdx-1],233
+    jne .Linvalid
+    mov [r15+second],edx
+    jmp 8f
+2:  cmp r8d,10724
+    jne 2f
+    # fix() consumes exactly the outstanding forward field after leave.
+    cmp ecx,5
+    jne .Linvalid
+    cmp r10d,[r15+level]
+    jne .Linvalid
+    mov edi,[r15+floor]
+    cmp edi,[r15+cells+160]
+    jne .Linvalid
+    mov edi,[r15+phase]
+    sub edi,2
+    cmp edi,1
+    ja .Linvalid
+    cmp edx,[r15+first+rdi*4]
+    jne .Linvalid
+    cmp edx,15
+    jb .Linvalid
+    cmp edx,1020
+    ja .Linvalid
+    cmp DWORD PTR [r15+image+rdx],0
+    jne .Linvalid
+    lea eax,[rdx+4]
+    cmp eax,[r15+report+8]
+    ja .Linvalid
+    jmp 8f
+2:  cmp r8d,10826
+    jne 2f
+    cmp ecx,6
+    jne .Linvalid
+    mov eax,[r15+report+8]
+    sub eax,[r15+cells+20]
+    sub eax,4
+    cmp eax,edx
+    jne .Linvalid
+    jmp 8f
+2:  cmp r8d,10944
+    jne 3f
+    test r10d,r10d
+    jne 1f
+    mov r8d,40623
+    jmp 3f
+1:  lea eax,[r10+3800]
+    cmp ecx,eax
+    jne .Linvalid
+    cmp edx,[r15+cells+160]
+    jne .Linvalid
+    cmp DWORD PTR [r15+active],1
+    jne .Linvalid
+    cmp r10d,3
+    jne 2f
+    cmp DWORD PTR [r15+phase],2
+    jne .Linvalid
+    jmp 1f
+2:  cmp r10d,1
+    jne .Linvalid
+    cmp DWORD PTR [r15+phase],3
+    jne .Linvalid
+1:  mov [r15+level],r10d
+    mov [r15+floor],edx
+    xor eax,eax
+    ret
+3:
+.endif
     fixed 41,35723,35893,35954
     fixed 42,35689,35869
     fixed 60,36029
@@ -407,20 +564,39 @@
     jne .Linvalid
     cmp DWORD PTR [r15+active],1
     jne .Linvalid
+.ifdef BLOCK
+    cmp DWORD PTR [r15+level],0
+    jne .Linvalid
+    test DWORD PTR [r15+phase],3
+    jne .Linvalid
+    mov DWORD PTR [r15+phase],0
+.endif
     mov DWORD PTR [r15+active],0
     jmp 6f
 1:  cmp r8d,40412
     jne 1f
     cmp DWORD PTR [r15+active],1
     jne .Linvalid
+.ifdef BLOCK
+    mov eax,[r15+level]
+    inc eax
+    cmp r10d,eax
+    jne .Linvalid
+    cmp edi,15
+.else
     cmp r10d,1
     jne .Linvalid
     cmp edi,15
+.endif
     ja .Linvalid
     lea eax,[rdi+3700]
     cmp ecx,eax
     jne .Linvalid
+.ifdef BLOCK
+    cmp edx,[r15+cells+396+r10*4]
+.else
     cmp edx,[r15+cells+400]
+.endif
     jne .Linvalid
     cmp DWORD PTR [r15+locals+rdi*4],0
     jne .Linvalid
@@ -448,6 +624,10 @@
     ja .Linvalid
     cmp edi,edx
     jne .Linvalid
+.ifdef BLOCK
+    cmp edi,[r15+floor]
+    jb .Linvalid
+.endif
     mov DWORD PTR [r15+locals+rdi*4],0
     jmp 8f
 1:  cmp r8d,36200
@@ -653,6 +833,35 @@
 .ifdef LIVE
     cmp ecx,[r15+report+8]
     je 1f
+.ifdef BLOCK
+    cmp ecx,11
+    jb 2f
+    mov edi,[r15+phase]
+    sub edi,2
+    cmp edi,1
+    ja .Linvalid
+    mov eax,[r15+first+rdi*4]
+    cmp eax,[r15+cells+20]
+    jne .Linvalid
+    add eax,[r15+patched]
+    cmp eax,ecx
+    jne .Linvalid
+    mov [r15+image+rcx],dl
+    inc DWORD PTR [r15+patched]
+    cmp DWORD PTR [r15+patched],4
+    jne 3f
+    mov eax,[r15+cells+20]
+    mov edi,[r15+image+rax]
+    cmp edi,[r15+cells+24]
+    jne .Linvalid
+    inc DWORD PTR [r15+phase]
+    mov DWORD PTR [r15+patched],0
+    mov DWORD PTR [r15+floor],0
+    mov DWORD PTR [r15+level],0
+3:  xor eax,eax
+    ret
+2:
+.endif
     # Only the four consecutive entry displacement bytes, once.
     mov edi,[r15+table+28]
     cmp edi,4
@@ -728,7 +937,11 @@ _start:
 .ifdef LIVE
 .ifdef LOADS
 .ifdef SCOPED
+.ifdef BLOCK
+    cmp DWORD PTR [r15],0x3456494c
+.else
     cmp DWORD PTR [r15],0x3356494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3256494c
 .endif

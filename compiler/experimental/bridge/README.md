@@ -2313,6 +2313,56 @@ This scope excludes nested statement branches and loops. Their saved
 floors at nonzero compiler stack depths still require separate proof.
 The bootstrap compiler remains a dependency.
 
+### One level of nested lexical scopes
+
+The private BLOCK profile (LIV4) extends SCOPED with one statement
+if/else per function. It uses save(), hole(), fix() and the recursive
+if path of body() from bootstrap/compiler.runelle lines 80–87 and
+382–404. The native bootstrap compiles this source slice, then its
+native Runelle lowering pass specializes 713 service sites. Both
+stage outputs must match before linking. No fixture supplies a local
+table, scope depth, branch plan or code offset.
+
+The condition runs with two compiler stack entries, the saved PC and
+the if token. The conditional jump pushes its reserved field as a
+third entry. The first arm saves its local count in logical cell 3803.
+After leave(), the compiler emits an unconditional jump, fixes the
+conditional jump and drops all three entries. The else arm runs with
+only the new jump field on the stack and saves its count at 3801.
+Its leave() precedes the second fix. The enclosing scope still owns
+the zero floor at 3800. Both arms must compile even when the condition
+is a literal. Runtime executes one arm and resumes after the join.
+
+The private 3232-byte frame adds a phase, two reserved positions,
+the nested local count and stack depth at entry, and a byte counter
+at offsets 3204–3227. The adapter checks the JE and JMP opcodes,
+the saved top, zero placeholders and forward displacement to the
+current PC. Only four consecutive writes per field may replace
+existing bytes, in addition to the separately checked entry patch.
+The compiler must release locals back to the saved count before
+each fix. Shadowing a live formal or local fails before evaluating
+the initializer. A name released by leave() can be reused in the
+other arm or after the join. A reference to the released value fails.
+
+For each fresh build, the unmodified hosted compiler and independent
+GNU assembly check 15 full images. The independent parser tracks slot
+displacements, call argument depths, cleanup and both branch targets.
+The 13 executable fixtures cover both outcomes, including empty arms,
+outer locals, sibling name reuse, parameterless frame setup and earlier
+calls. They require the same linked text, disassembly, stack sentinel
+and return checks as SCOPED. The 15- and 16-live-local cases exceed
+the 96-byte runtime cap and stay data. A seventeenth binding fails.
+
+Each build requires 30 traces with replay, 85 status-2 refusals with
+empty output (59 shared source errors, 11 profile exclusions and
+15 framing controls), and 716 invalid lowerings. All 893 single-byte
+mutations of a sample record, including its frame and jump offsets,
+stay data. The 37 token and depth diagnostics are hosted only.
+Native first-fault evidence is limited to refusal without publication.
+Another if in either arm, a second sequential if and while remain
+excluded. Further nesting requires separately bounded outstanding
+patch pairs and live floors. This still uses the bootstrap compiler.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2444,7 +2494,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifty-seven raw and linked programs and
+oracles. The two runs must agree on all fifty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
