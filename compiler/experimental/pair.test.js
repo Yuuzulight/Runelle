@@ -16,7 +16,8 @@ assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
 const mode = process.argv[2];
 const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
-assert(process.argv.length<=3 && (leaf || [undefined,'--triage','--confirm'].includes(mode)));
+const workloads = ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
+assert(process.argv.length<=3 && (workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
 const Overflow=max+1, Division=max+2, Limit=max+3;
@@ -171,7 +172,8 @@ try {
     assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
   }
   console.error(fixtures.length,'objects,',fixtures.flatMap(f=>f[1]).length,'pairs verified directly and via ABI probe');
-  if (mode) benchmark();
+  if (workloads) compareWorkloads();
+  else if (mode) benchmark();
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
 }
@@ -243,6 +245,79 @@ function benchmark() {
       assert.equal(BigInt(total),checksum);
       assert(Number(ns)>0);
       console.log([round,name,startup,Number(ns)/(passes*256),total].join(','));
+    }
+  }
+}
+
+function compareWorkloads() {
+  const base=join(__dirname,'../../../Runelle-leaf');
+  assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+    'ff690aff86a80baf9c745ad69602c1b38babaaae');
+  assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
+  const path=join(base,'compiler/experimental');
+  const prior=require(join(path,'linux-x64'));
+  const original={build:s=>prior.compilePair(s,'linux-x64'),
+    assembly:require(join(path,'reference')).assembly};
+  for (const [source] of fixtures) assert.deepEqual(build(source),original.build(source));
+  const sequence=Array.from({length:256},(_,k)=>[1+(k*811+211)%1427,(k*157+73)%257-128]);
+  for (const col of [0,1]) assert.equal(new Set(sequence.map(r=>r[col])).size,256);
+  const bounds=[[0,min],[0,max],[1,min],[1,max],[1,715827882],[1,715827883],
+    [1,-715827882],[1,-715827883],[2,-1],[2,0],[2,1],[2,-17],[2,13],
+    [1427,0],[1428,0],[10000,max],[10000,0],[10001,max],[-1,min],[min,0],[max,0]];
+  const rounds=mode==='--workloads-confirm'?12:6;
+  console.log('workload,round,name,ns_per_call,checksum');
+  for (const kind of ['branch','weighted']) {
+    const branch=kind==='branch';
+    const body=branch?'if lt(x,i) {add(x,17)} else {sub(x,13)}':'div(add(mul(x,3),i),4)';
+    const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    // Independent mathematical oracle. After a successful weighted step
+    // |x| <= 536870912, so later iterations cannot overflow for i < 10000.
+    function record([n,seed]) {
+      let x=seed;
+      const fault=code=>[n,seed,code];
+      if (n<0 || n>10000) return fault(Limit);
+      for (let i=0;i<n;i++) {
+        if (i>=1427) return fault(Limit);
+        if (branch) x+=x<i ? 17 : -13;
+        else {
+          const p=3*x;
+          if (p<min || p>max || p+i>max) return fault(Overflow);
+          x=Math.trunc((p+i)/4);
+        }
+      }
+      return [n,seed,x || 0];
+    }
+    const rows=sequence.map(record);
+    assert(rows.every(r=>r[2]>=min && r[2]<=max));
+    const data=pack(source,rows), faults=pack(source,bounds.map(record));
+    const checksum=BigInt.asUintN(64,256n*rows.reduce((s,r)=>s+BigInt(r[2]),0n));
+    const names=mode==='--workloads'?['Prior','C','Rust']:['Prior','Runelle','C','Rust'];
+    for (const name of names) {
+      if (name==='Prior') qualify(source,original);
+      else if (name==='Runelle') qualify(source);
+      else {
+        if (name==='C') tool('cc',['-std=c11','-O3',...(branch?['-DBRANCH']:[]),
+          '-c',join(__dirname,'workload.c'),'-o','main.o']);
+        else tool('rustc',['--crate-type=lib','--emit=obj','-O','-C','overflow-checks=yes',
+          '-C','panic=abort',...(branch?['--cfg','branch']:[]),
+          join(__dirname,'workload.rs'),'-o','main.o']);
+        link();
+      }
+      check(faults);
+      check(data);
+      console.error(kind,name,tool('objdump',['-d','--disassemble=pairi32','main']).toString());
+      fs.renameSync(join(cwd,'main'),join(cwd,name));
+    }
+    for (let round=0;round<rounds;round++) {
+      const offset=Math.floor(round/2)%names.length;
+      const order=names.slice(offset).concat(names.slice(0,offset));
+      if (round%2) order.reverse();
+      for (const name of order) {
+        const [total,ns]=tool('./'+name,['batch'],data).toString().trim().split(' ');
+        assert.equal(BigInt(total),checksum);
+        assert(Number(ns)>0);
+        console.log([kind,round,name,Number(ns)/65536,total].join(','));
+      }
     }
   }
 }
