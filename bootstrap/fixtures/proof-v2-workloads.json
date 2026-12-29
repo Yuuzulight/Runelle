@@ -1,0 +1,45 @@
+{
+  "sourceCommit": "6f0c83a7d1e46c561f4d38c6814fbeaa41936495",
+  "fixtures": [
+    {
+      "name": "runtime-loop-mut.runelle",
+      "kind": "recurrence",
+      "source": "system limit 10000000 mut\nart nb()->Int {\n  bind b=read()\n  if lt(b,0) { abort(4) } else {}\n  return b\n}\nart rd()->Int {\n  bind a=nb()\n  bind b=nb()\n  return add(a,mul(b,256))\n}\nart main()->Int {\n  bind lo=rd()\n  bind hi=nb()\n  var n=add(lo,mul(hi,65536))\n  var x=rd()\n  var y=rd()\n  if lt(10000000,n) { abort(4) } else {}\n  if lt(read(),0) {} else { abort(4) }\n  while n {\n    set x=band(add(mul(x,31),y),65535)\n    set y=band(add(mul(y,17),x),65535)\n    set n=sub(n,1)\n  }\n  write(band(x,255))\n  write(shr(x,8))\n  write(band(y,255))\n  write(shr(y,8))\n  return 0\n}\n",
+      "blob": "049e2b3813061c75afea33461a83a2d7fdd81891",
+      "expectedRaw": 662,
+      "expectedHot": 2,
+      "expectedExpressions": [
+        "mul(hi,65536)",
+        "add(lo,mul(hi,65536))",
+        "mul(y,17)",
+        "add(mul(y,17),x)"
+      ]
+    },
+    {
+      "name": "runtime-branch.runelle",
+      "kind": "branch",
+      "source": "system limit 10000000 mut\nart nb()->Int {\n  bind b=read()\n  if lt(b,0) { abort(4) } else {}\n  return b\n}\nart rd()->Int {\n  bind a=nb()\n  bind b=nb()\n  return add(a,mul(b,256))\n}\nart main()->Int {\n  bind lo=rd()\n  bind hi=nb()\n  var n=add(lo,mul(hi,65536))\n  var x=rd()\n  var y=rd()\n  if lt(10000000,n) { abort(4) } else {}\n  if lt(read(),0) {} else { abort(4) }\n  while n {\n    set x=band(add(mul(x,25173),13849),65535)\n    if lt(x,32768) {\n      set y=band(add(y,x),65535)\n    } else {\n      set y=band(sub(y,x),65535)\n    }\n    set n=sub(n,1)\n  }\n  write(band(x,255))\n  write(shr(x,8))\n  write(band(y,255))\n  write(shr(y,8))\n  return 0\n}\n",
+      "blob": "b13b070fa23b7368fa46159c505659e30bb0d90a",
+      "expectedRaw": 694,
+      "expectedHot": 2,
+      "expectedExpressions": [
+        "mul(hi,65536)",
+        "add(lo,mul(hi,65536))",
+        "add(y,x)",
+        "sub(y,x)"
+      ]
+    },
+    {
+      "name": "runtime-rgb565.runelle",
+      "kind": "rgb565",
+      "source": "system limit 10000000 mut\nart nb()->Int {\n  bind b=read()\n  if lt(b,0) { abort(4) } else {}\n  return b\n}\nart rd()->Int {\n  bind a=nb()\n  bind b=nb()\n  return add(a,mul(b,256))\n}\nart main()->Int {\n  bind lo=rd()\n  bind hi=nb()\n  var n=add(lo,mul(hi,65536))\n  var x=rd()\n  var y=rd()\n  if lt(10000000,n) { abort(4) } else {}\n  if lt(read(),0) {} else { abort(4) }\n  while n {\n    set x=band(add(mul(x,25173),13849),65535)\n    set y=band(add(y,shr(add(add(mul(band(shr(x,11),31),616),mul(band(shr(x,5),63),600)),mul(band(x,31),232)),8)),65535)\n    set n=sub(n,1)\n  }\n  write(band(x,255))\n  write(shr(x,8))\n  write(band(y,255))\n  write(shr(y,8))\n  return 0\n}\n",
+      "blob": "c13b7b11c62cded7a7f8f9ca92ed6a0862fdd1e5",
+      "expectedRaw": 747,
+      "expectedHot": 0,
+      "expectedExpressions": [
+        "mul(hi,65536)",
+        "add(lo,mul(hi,65536))"
+      ]
+    }
+  ]
+}

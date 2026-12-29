@@ -29,7 +29,7 @@ function qualifySummaries({baseline,baseline2,diagnostic,normal3,compile,buildRa
     const exe=buildRaw('summary-'+f.name,raw).exe;
     const out=run(exe,[],Buffer.from(f.input,'hex'),f.status);
     assert.equal(out.toString('hex'),f.output,'unchanged native summary fixture '+f.name);
-    cases.set(f.name,{...f,raw,events,cert,anchor,ir,v1});
+    cases.set(f.name,{...f,raw,raw2,events,cert,anchor,ir,v1,baselineExe:exe,baselineOutput:out});
     candidates+=proof.candidates;edges+=proof.edges;backedges+=proof.backedges;
   }
   const need=n=>{assert.ok(cases.has(n));return cases.get(n)};
@@ -85,5 +85,6 @@ function qualifySummaries({baseline,baseline2,diagnostic,normal3,compile,buildRa
   console.log('Summary proof generic checksum: 3 retained hot guards eligible, params/self-recursive/terminal unknown and caller mut invalidation unchanged');
   console.log('Summary proof inert controls:',rejected.length+'/'+rejected.length,'rejected; caps and disabled trace no eligibility; v1 rejects all v2 certificates');
   console.log('Summary proof diagnostic only: no new candidate execution, byte compaction, production emitter change or timings.');
+  return cases;
 }
 module.exports={qualifySummaries};

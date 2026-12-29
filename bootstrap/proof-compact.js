@@ -2,9 +2,9 @@
 // Stage C diagnostic only. Remove exactly the independently certified
 // retained JO groups from a *separate* candidate. Never mutate fallback.
 const assert=require('node:assert/strict');
-const {verify}=require('./proof-flow-checker');
+const {verify,verifySummaries}=require('./proof-flow-checker');
 const {checkAnchor}=require('./proof-native-anchor');
-const {verifyCompact}=require('./proof-compact-checker');
+const {verifyCompact,verifyCompactSummaries}=require('./proof-compact-checker');
 const negativeSlots=new Set([0x80,0x88,0x90,0x98,0xa0,0xa8,0xb0,0xb8,0xc0,0xc8,0xd0,0xd8,0xe0,0xe8,0xf0,0xf8]);
 const positiveParams=new Set([0x10,0x18,0x20,0x28]);
 function decode(raw){
@@ -63,13 +63,13 @@ function decode(raw){
   }
   return groups;
 }
-function compact(source,raw,events,certificate,anchor,{maxBytes=262144}={}){
+function compactChecked(source,raw,events,certificate,anchor,checkProof,checkLayout,{maxBytes=262144}={}){
   // Make fallback first. No mutation of raw is ever permitted.
   const fallback=reason=>({status:'fallback',reason,raw:Buffer.from(raw),removed:0});
   try{
     assert.ok(Number.isInteger(maxBytes)&&maxBytes>=0&&maxBytes<=262144&&raw.length<=maxBytes,'compaction cap');
     checkAnchor(anchor,source,raw,events);
-    verify(source,raw,events,certificate);
+    checkProof(source,raw,events,certificate,anchor);
     if(!certificate.candidates.length)return fallback('no eligible retained guards');
     const groups=decode(raw),byPc=new Map(groups.map((g,i)=>[g.pc,i])),remove=new Set();
     for(const claim of certificate.candidates){
@@ -97,8 +97,16 @@ function compact(source,raw,events,certificate,anchor,{maxBytes=262144}={}){
     }
     // Do not publish or run a candidate until a second, separate decoder
     // reconstructs correspondence and validates the complete byte mapping.
-    verifyCompact(source,raw,events,certificate,candidate,anchor);
+    checkLayout(source,raw,events,certificate,candidate,anchor);
     return{status:'compacted',raw:candidate,removed:remove.size};
   }catch(e){return fallback(e.message);}
 }
-module.exports={compact};
+// Keep the original v1 entry point strictly v1-only. The separate
+// diagnostic v2 path requires the anchored independent summary verifier.
+function compact(source,raw,events,certificate,anchor,options){
+  return compactChecked(source,raw,events,certificate,anchor,verify,verifyCompact,options);
+}
+function compactSummaries(source,raw,events,certificate,anchor,options){
+  return compactChecked(source,raw,events,certificate,anchor,verifySummaries,verifyCompactSummaries,options);
+}
+module.exports={compact,compactSummaries};
