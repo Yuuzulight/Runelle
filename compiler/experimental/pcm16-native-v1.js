@@ -18,9 +18,31 @@ function compilePCM() {
   const source = bytes.toString('utf8');
   const wire = lower(source);
   identifyPCM(wire);
+  return {source,wire,text:emit(JSON.parse(wire)[1],true)};
+}
+
+// The reusable subset never enters the pinned PCM specializations, even
+// for an unsupported operation in an unused function or unselected arm.
+function expressionText(wire) {
+  verify(wire);
   const functions = JSON.parse(wire)[1];
+  const allowed = new Set(['const','param','input','length','byte','call',
+    'if','lt','eq','add','sub','mul']);
+  function check([op,,,args]) {
+    if (!allowed.has(op)) throw Error('Unsupported Bytes operation: '+op);
+    args.forEach(check);
+  }
+  for (const [,,body] of functions) check(body);
+  return emit(functions,false);
+}
+
+function emit(functions,pcm) {
   const code = [], labels = new Map(), jumps = [];
-  const put = (...xs)=>code.push(...xs);
+  function put(...xs) {
+    // Backwards-only calls can still expand exponentially when inlined.
+    if (code.length+xs.length>65536) throw Error('Bytes text limit');
+    code.push(...xs);
+  }
   const word = n=>put(n&255,n>>>8&255,n>>>16&255,n>>>24);
   const label = key=>labels.set(key,code.length);
   function branch(key,condition) {
@@ -31,7 +53,7 @@ function compilePCM() {
   }
   // Inline every call. Slots are 4-byte spills in the SysV leaf red zone.
   function slot(i) {
-    if (!Number.isInteger(i) || i<0 || i>=32) throw Error('Invalid PCM spill');
+    if (!Number.isInteger(i) || i<0 || i>=32) throw Error('Invalid Bytes spill');
     return 256-4*(i+1);
   }
   const save = i=>put(0x89,0x44,0x24,slot(i));
@@ -59,6 +81,7 @@ function compilePCM() {
         child(1); branch(end); label(no); child(2); label(end); return;
       }
       case 'repeat': {
+        if (!pcm) throw Error('Unsupported repeat');
         const loop=Symbol(), end=Symbol();
         child(0); save(d); child(1,d+1); save(d+1);
         // count = validated length / 2, always in 0..128
@@ -76,25 +99,27 @@ function compilePCM() {
         put(0x39,0xc1,0x0f,op==='lt'?0x9c:0x94,0xc0,0x0f,0xb6,0xc0);
         return;
       case 'div': // only nonnegative length divided by literal 2
+        if (!pcm) throw Error('Unsupported div');
         put(0xd1,0xe9,0x89,0xc8); return;
       case 'add': put(0x01,0xc1); break;
       case 'sub': put(0x29,0xc1); break;
       case 'mul': put(0x0f,0xaf,0xc8); break;
-      default: throw Error('Unsupported PCM operation');
+      default: throw Error('Unsupported Bytes operation');
     }
     branch('overflow',0x80); put(0x89,0xc8);
   }
   put(0x31,0xd2,0x45,0x31,0xc0);
   visit(functions.at(-1)[2],0,0);
+  if (!pcm) put(0x48,0x98); // cdqe only on success, faults stay positive
   label('done'); put(0x49,0xc1,0xe0,32,0x4c,0x09,0xc2,0xc3);
   for (const [name,id] of [['bounds',3],['overflow',0],['limit',2]]) {
     label(name); constant(0x80000000+id); branch('done');
   }
   const text = Buffer.from(code);
   for (const [at,key] of jumps) {
-    if (!labels.has(key)) throw Error('Unknown PCM branch');
+    if (!labels.has(key)) throw Error('Unknown Bytes branch');
     text.writeInt32LE(labels.get(key)-at-4,at);
   }
-  return {source,wire,text};
+  return text;
 }
-module.exports = {compilePCM,identifyPCM};
+module.exports = {compilePCM,identifyPCM,expressionText};

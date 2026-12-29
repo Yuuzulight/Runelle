@@ -7,7 +7,7 @@ const {spawnSync} = require('node:child_process');
 const {run} = require('../../runelle/pure');
 const {model,lower} = require('./bytes-ir-v1');
 const {encodeFrame,executeWire} = require('./bytes-frame-v1');
-const {compile,identify} = require('./bytes-native-v1');
+const {compile,identify,compileExpression} = require('./bytes-native-v1');
 
 // Independent symbolic programs, selected by fixture name only.
 const tick = 'cmp edx,10000; jae limit; inc edx; ';
@@ -76,7 +76,7 @@ function linked(exe,symbols,sections,code) {
 function outcome(f) {
   try { return f(); }
   catch (e) {
-    if (!['Limit','MissingInput','Bounds','Division'].includes(e.detail?.code)) throw e;
+    if (!['Overflow','Limit','MissingInput','Bounds','Division'].includes(e.detail?.code)) throw e;
     return e.detail.code;
   }
 }
@@ -141,8 +141,61 @@ function pcmOracle(input) {
   return {value,fuel,byteReads};
 }
 
-for (const pcm of [false,true])
-test(pcm ? 'native #83 PCM16' : 'closed native Bytes fixtures', {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
+// Different source shapes use one compiler and one independent AST printer.
+// The optional pair gives fuel and completed reads on a language fault.
+const prefix = 'program input Bytes ';
+const pair = 'fn first(a:Int,b:Int)->Int{return a} ';
+const expressions = [
+  ['fn last(n:Int)->Int{return if eq(n,0) {-1} else {byte(input(),sub(n,1))}} '+
+    'return last(length(input()))'],
+  ['fn delta(a:Int,b:Int)->Int{return sub(a,b)} '+
+    'fn scale(n:Int)->Int{return mul(delta(byte(input(),0),n),3)} '+
+    'return if lt(0,length(input())) {scale(length(input()))} else {-2147483648}'],
+  ['return lt(byte(input(),byte(input(),0)),128)',b=>[6,b.length ? 1 : 0]],
+  [pair+'return first(byte(input(),0),add(2147483647,1))',b=>b.length ? [7,1] : [4,0]],
+  [pair+'return first(add(2147483647,1),byte(input(),0))',()=>[4,0]],
+  ['return sub(-2147483648,length(input()))',()=>[4,0]],
+  ...[-5,1,16777216].map(k=>['return mul(byte(input(),0),'+k+')',
+    b=>b.length ? [5,1] : [4,0]]),
+].map(([body,fault])=>({source:prefix+body,fault}));
+
+function expressionInputs() {
+  return [undefined,Buffer.alloc(0),Buffer.from([0]),Buffer.from([1]),
+    Buffer.from([1,127]),Buffer.from([1,128]),Buffer.from([2,0,255]),
+    Buffer.from([128,1]),Buffer.alloc(255,255),Buffer.alloc(256,255),
+    Buffer.from(Array.from({length:256},(_,i)=>255-i))];
+}
+
+test('expression subset rejects invalid IR, unsupported dead code and excess expansion',()=>{
+  const {expressionText} = require('./pcm16-native-v1');
+  assert.throws(()=>expressionText('[]'),e=>e.detail?.code==='InvalidBytesIR');
+  assert.throws(()=>compileExpression('program return 1'),e=>e.detail?.code==='UnsupportedBytes');
+  for (const body of ['fn dead()->Int{return div(1,2)} return 1',
+    'return if true {1} else {div(1,0)}','return not(false)',
+    pair+'return repeat(2,0,first)'])
+    assert.throws(()=>compileExpression(prefix+body),/Unsupported Bytes operation/);
+  const doubling = Array.from({length:13},(_,i)=>'fn f'+i+'()->Int{return '+
+    (i?'add(f'+(i-1)+'(),f'+(i-1)+'())':'0')+'} ').join('');
+  assert.throws(()=>compileExpression(prefix+doubling+'return f12()'),/Bytes text limit/);
+  const params = Array.from({length:12},(_,i)=>'x'+i+':Int').join(',');
+  const args = '('+Array(12).fill('0').join(',')+')';
+  const wide = Array.from({length:4},(_,i)=>'fn f'+i+'('+params+')->Int{return '+
+    (i?'f'+(i-1)+args:'0')+'} ').join('');
+  assert.throws(()=>compileExpression(prefix+wide+'return f3'+args),/Invalid Bytes spill/);
+  // A fresh source outside the execution set still lowers structurally.
+  const src=prefix+'return add(7,length(input()))';
+  assert.deepEqual(compileExpression(src).object,compileExpression(src.replace('7',' 7 ')).object);
+  assert.notDeepEqual(compileExpression(src).object,compileExpression(src.replace('7','8')).object);
+});
+
+for (const [name,ids] of [
+  ['closed native Bytes fixtures',[...programs.keys()]],
+  ['native #83 PCM16',['pcm16']],
+  ['native expression subset',expressions],
+])
+test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
+  const pcm = ids[0]==='pcm16';
+  const general = ids===expressions;
   assert.equal(process.argv.length,2);
   const cwd = fs.mkdtempSync('/tmp/runelle-extract-');
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
@@ -155,10 +208,10 @@ test(pcm ? 'native #83 PCM16' : 'closed native Bytes fixtures', {skip:process.pl
   }
   tool('cc',['-std=c11','-Wall','-Werror','-O2','-c',join(__dirname,'bytes-native-host.c'),'-o','host.o']);
   let calls=0, missing=0, rejected=0;
-  const ids = pcm ? ['pcm16'] : [...programs.keys()];
   for (const id of ids) {
-    const {source,wire,object} = compile(id);
-    tool('as',['--64','-o','ref.o'],pcm ? require('./pcm16-reference-v1') : assembly(id));
+    const {source,wire,object} = general ? compileExpression(id.source) : compile(id);
+    tool('as',['--64','-o','ref.o'],general ? require('./bytes-expression-reference').reference(source) :
+      pcm ? require('./pcm16-reference-v1') : assembly(id));
     assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     const code = fs.readFileSync(join(cwd,'ref.bin'));
@@ -184,9 +237,9 @@ test(pcm ? 'native #83 PCM16' : 'closed native Bytes fixtures', {skip:process.pl
       assert.equal(tool('./main',[],frame,2).length,0);
       rejected++;
     }
-    const inputs = pcm ? pcmInputs() : [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
+    const inputs = general ? expressionInputs() : pcm ? pcmInputs() : [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
       Buffer.from([1,0]),Buffer.from([1,128])];
-    if (!pcm) for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
+    if (!general && !pcm) for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
     for (const input of inputs) {
       const frame = encodeFrame(input);
       const expected = outcome(()=>run(source,input));
@@ -201,12 +254,21 @@ test(pcm ? 'native #83 PCM16' : 'closed native Bytes fixtures', {skip:process.pl
         ['Overflow','Division','Limit','Bounds','MissingInput'][word-0x80000000] : word;
       assert.equal(value,typeof expected==='boolean' ? Number(expected) : expected,source);
       // The IR throws without counters. Count the visited prefix on fault.
-      const fuel = input===undefined ? 0 : id.startsWith('repeat') ? 10000 :
-        id==='ordered' ? (input.length ? 7 : 6) :
-        ['division','indirect'].includes(id) ? 5 : 3;
-      const reads = ['ordered','indirect'].includes(id) && input?.length ? 1 : 0;
-      assert.equal(out.readUInt32LE(8),ir.fuel ?? fuel);
-      assert.equal(out.readUInt32LE(12),ir.byteReads ?? reads);
+      let fuel=0, reads=0;
+      if (typeof ir!=='string') {
+        ({fuel,byteReads:reads}=ir);
+      } else if (input!==undefined) {
+        if (general) {
+          [fuel,reads]=id.fault(input);
+        } else {
+          fuel = id.startsWith('repeat') ? 10000 :
+            id==='ordered' ? (input.length ? 7 : 6) :
+            ['division','indirect'].includes(id) ? 5 : 3;
+          reads = ['ordered','indirect'].includes(id) && input.length ? 1 : 0;
+        }
+      }
+      assert.equal(out.readUInt32LE(8),fuel);
+      assert.equal(out.readUInt32LE(12),reads);
       if (input===undefined) missing++; else calls++;
     }
   }
