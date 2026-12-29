@@ -92,15 +92,15 @@ The `diagnostic.code` field preserves existing Runelle error and fault codes wit
 | Domain | Representative codes |
 | --- | --- |
 | CLI & I/O | `Usage`, `InvalidFormat`, `File`, `Source`, `InvalidUtf8`, `InputLimit`, `UnexpectedInput`, `MissingInput`, `InputType`, `InvalidEvidence`, Node FS codes (e.g. `ENOENT`, `EEXIST`, `ERR_ACCESS_DENIED`) |
-| Syntax & grammar | `Syntax`, `Reserved`, `Duplicate`, `Range`, `Unit`, `Limit` |
+| Syntax & grammar | `Syntax`, `Reserved`, `Duplicate`, `Range`, `Unit`, `Limit`, `WardProfile`, `WardContext` (experimental wards profile) |
 | Types & data | `Type`, `EmptyType`, `Unknown`, `UnknownField`, `UnknownVariant`, `NonExhaustive`, `ScalarRoot`, `Capacity`, `UnknownMethod` |
 | Ownership & host jobs | `OWN02`, `Grant`, `Conflict`, `Denied`, `Missing`, `Protocol`, `Deadline`, `Cancelled`, `Unavailable`, `Engine` |
 | Pure modules | `ModuleLimit`, `ModuleHeader`, `DuplicateModule`, `UnusedModule`, `MissingModule`, `ModuleCycle`, `MissingExport`, `PrivateExport`, `DuplicateImport`, `ExportType` |
 | Compile-time constants | `ConstantLimit`, `ConstantType`, `ConstantEffect`, `ConstantCycle`, `ConstantOverflow`, `ConstantDivision` |
 | Strings & interpolation | `StringControl`, `StringEscape`, `StringUnicode`, `StringHoles`, `StringLimit`, `StringEnd`, `Interpolation`, `InterpolationType` |
 | Generics & traits | `GenericExport`, `GenericLimit`, `GenericParameter`, `GenericArity`, `GenericSignature`, `GenericBody`, `GenericArgument`, `GenericCallback`, `InstantiationLimit`, `NotGeneric`, `DuplicateTrait`, `TraitLimit`, `TraitSignature`, `TraitMethod`, `UnknownTrait`, `DuplicateImplementation`, `ImplementationLimit`, `UnknownImplementation`, `ImplementationType`, `MissingImplementation` |
-| Pure runtime faults | `Overflow`, `Division`, `Bounds`, `Storage`, `Capacity`, `Limit`, `StringLimit` |
-| Contracts, verify & replay | `NoContracts`, `InvalidCertificate`, `ContractRefuted`, `ContractUnknown`, `UnsupportedModules`, `UnsupportedJob`, `UnsupportedTraits`, `UnsupportedGenerics`, `UnsupportedStrings`, `UnsupportedConstants`, `UnsupportedCollection`, `UnsupportedBytes`, `UnsupportedData` |
+| Pure runtime faults | `Overflow`, `Division`, `Bounds`, `Storage`, `Capacity`, `Limit`, `StringLimit`, `WardFailed` (experimental wards profile) |
+| Contracts, verify & replay | `NoContracts`, `InvalidCertificate`, `ContractRefuted`, `ContractUnknown`, `UnsupportedModules`, `UnsupportedJob`, `UnsupportedTraits`, `UnsupportedGenerics`, `UnsupportedStrings`, `UnsupportedConstants`, `UnsupportedCollection`, `UnsupportedBytes`, `UnsupportedData`, `UnsupportedWard` (experimental wards profile) |
 | Package, provenance & pre-link | `ManifestSchema`, `LockfileSchema`, `TamperedDigest`, `GraphLimit`, `InvalidSchema`, `InvalidPath`, `InvalidDigest`, `InvalidStatus`, `StageReference`, `DigestMismatch`, `FileDigestMismatch`, `OverlappingRegion`, `InvalidRelocationType`, `RelocationOutOfBounds`, `InvalidSymbolSection`, `MissingSymbolTable`, `TruncatedSymbolTable` |
 
 ## Examples

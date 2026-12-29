@@ -23,7 +23,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false, hasStrings = false;
+  let hasInput = false, hasStrings = false, hasWards = false, inContract = false;
   let p = 0;
   const peek = () => tokens[p]?.word;
   const themed = peek() === (library ? 'domain' : 'system');
@@ -325,6 +325,14 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       expect(data.has(peek()), 'Type');
     }
     const word = peek();
+    if (hasWards && word === 'ward' && tokens[p+1]?.word === '[') {
+      const at = tokens[p].line;
+      if (initializing || inContract) throw new Fault('WardContext',at);
+      p++; take('['); const cond = next(); take(']');
+      expect(cond.type === 'Bool', 'Type');
+      take('{'); const body = next(); take('}');
+      return { ...node('ward', body.type, [cond,body]), line: at };
+    }
     if (initializing) {
       if (constantNodes-- <= 0) throw new Fault('ConstantLimit',tokens[p]?.line ?? line);
       // Admit only scalar syntax, even when a new runtime form is added.
@@ -518,6 +526,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take(themed ? 'domain' : 'module');
     take(library);
   } else take(themed ? 'system' : 'program');
+  if (themed && !library && peek() === 'wards') {
+    p++;
+    hasWards = true;
+    // This opt-in experiment is standalone scalar source only.
+    expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WardProfile');
+  }
   if (!library && peek() === 'input') {
     take('input'); take('Bytes');
     hasInput = true;
@@ -540,6 +554,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
   while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export')) {
+    if (hasWards) expect(keyword() === 'fn', 'WardProfile');
     if (peek() === 'trait') { traitDefinition(); continue; }
     if (keyword() === 'impl') { implementation(); continue; }
     const visible = peek() === 'export';
@@ -549,6 +564,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     if (peek() === '<') {
+      expect(!hasWards, 'WardProfile');
       genericDefinition(name,visible);
       continue;
     }
@@ -574,7 +590,9 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       for (const [clauseKeyword, clauses, scope] of [[precondition, requires, params], ['ensures', ensures, post]]) {
         while (peek() === clauseKeyword) {
           p++;
+          inContract = true;
           const clause = expr(scope);
+          inContract = false;
           expect(clause.type === 'Bool', 'Type');
           clauses.push(clause);
         }
@@ -595,7 +613,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   const root = expr(new Map());
   expect(!peek());
   if (!aggregate) expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
-  return { functions, root, data, hasInput, hasStrings, hasTraits: traits.size > 0,
+  return { functions, root, data, hasInput, hasStrings, ...(hasWards ? { hasWards } : {}), hasTraits: traits.size > 0,
     hasGenerics: genericCount > 0, hasConstants: constants.size > 0 };
 }
 
@@ -603,6 +621,8 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
 // before entering the scalar prover, evidence checker or code generator.
 function parseScalar(source) {
   const unit = strings.tokenizePure(source);
+  if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
+    throw new Fault('UnsupportedWard',unit.tokens[1].line);
   if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
   if (program.hasTraits) throw new Fault('UnsupportedTraits');
@@ -626,6 +646,10 @@ function evaluate(root, inputs, snapshot) {
     if (n.kind === 'param') return env[n.index];
     const at = i => visit(n.args[i], env);
     if (n.kind === 'if') return at(0) ? at(1) : at(2);
+    if (n.kind === 'ward') {
+      if (!at(0)) throw new Fault('WardFailed',n.line);
+      return at(1);
+    }
     if (n.kind === 'match') {
       const subject = at(0);
       if (!subject || typeof subject !== 'object' || !Number.isInteger(subject.tag) ||
