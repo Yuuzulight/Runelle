@@ -14,12 +14,26 @@ module.exports = function decode(bytes) {
     if (w >>> 21 === 0x294 && (reg(d) || d === 0 || d === 2)) return ['low',d,imm];
     if (w >>> 21 === 0x395 && reg(d)) return ['high',d,imm];
     if (w >>> 22 === 0x1c4 && n === 0 && d === 0) return ['fuel',w >>> 10 & 4095];
-    if (w >>> 24 === 0x54 && (d === 3 || d === 6)) {
+    if (w >>> 21 === 0x4d9 && (w >>> 10 & 63) === 31 && reg(d) && reg(n) && reg(m))
+      return ['smull',d,n,m];
+    if (w >>> 21 === 0x759 && (w >>> 10 & 63) === 48 && d === 31 && reg(n) && n === m)
+      return ['fit',n];
+    if (w >>> 26 === 5) {
+      const target = pc + ((w << 6) >> 6);
+      assert.ok(target > pc && target < count);
+      return ['jump',target];
+    }
+    if (w >>> 24 === 0x34 && reg(d)) {
       const target = pc + ((w << 8) >> 13);
       assert.ok(target > pc && target < count);
-      return [d === 3 ? 'lo' : 'vs',target];
+      return ['cbz',target,d];
     }
-    if ((w & 0xffe0ffff) === 0x2a0003e1 && reg(m)) return ['result',m];
+    if (w >>> 24 === 0x54 && [1,3,6].includes(d)) {
+      const target = pc + ((w << 8) >> 13);
+      assert.ok(target > pc && target < count);
+      return [{1:'ne',3:'lo',6:'vs'}[d],target];
+    }
+    if ((w & 0xffe0ffe0) === 0x2a0003e0 && reg(m) && (d === 1 || reg(d))) return ['move',d,m];
     if (reg(d) && reg(n) && w >>> 10 === 0x148000) return ['flip',d,n];
     if (reg(n) && reg(m) && (w >>> 10 & 63) === 0) {
       if (w >>> 21 === 0x158 && reg(d)) return ['plus',d,n,m];
@@ -35,13 +49,15 @@ module.exports = function decode(bytes) {
   for (const [pc, [op,d]] of code.entries()) {
     const next = code[pc + 1]?.[0];
     if (op === 'fuel') assert.equal(next, 'lo');
+    if (op === 'smull') assert.deepEqual(code[pc + 1], ['fit',d]);
+    if (op === 'fit') assert.equal(next, 'ne');
     if (op === 'minus' && d === 31) assert.ok(['lt','eq'].includes(next));
     else if (op === 'plus' || op === 'minus') assert.equal(next, 'vs');
   }
 
   return fuel => {
     const r = [fuel];
-    let carry, overflow, negative, zero;
+    let carry, overflow, negative, zero, product;
     for (let pc = 0; pc < count;) {
       const [op,a,b,c] = code[pc++];
       switch (op) {
@@ -53,6 +69,14 @@ module.exports = function decode(bytes) {
           break;
         case 'lo': if (!carry) pc = a; break;
         case 'vs': if (overflow) pc = a; break;
+        case 'ne': if (!zero) pc = a; break;
+        case 'jump': pc = a; break;
+        case 'cbz': if (r[b] === 0) pc = a; break;
+        case 'smull':
+          product = BigInt(r[b]) * BigInt(r[c]);
+          r[a] = Math.imul(r[b], r[c]);
+          break;
+        case 'fit': zero = product === BigInt(r[a]); break;
         case 'plus':
         case 'minus': {
           const x = r[b], y = r[c];
@@ -67,7 +91,7 @@ module.exports = function decode(bytes) {
         case 'lt': r[a] = Number(negative !== overflow); break;
         case 'eq': r[a] = Number(zero); break;
         case 'flip': r[a] = r[b] ^ 1; break;
-        case 'result': r[1] = r[a]; break;
+        case 'move': r[a] = r[b]; break;
         case 'ret':
           assert.ok([0,1,3].includes(r[2]));
           return [r[0], r[2] === 0 ? r[1] : r[2] === 1 ? 'Overflow' : 'Limit'];

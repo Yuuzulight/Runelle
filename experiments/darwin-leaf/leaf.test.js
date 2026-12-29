@@ -14,18 +14,37 @@ test('A64 typed leaf offline encodings and evaluator parity', () => {
 });
 
 // Independent mnemonic recipes. No instruction fields come from the JS emitter.
+const subtract = 'subs w5,w3,w4\nb.vs Loverflow';
+const multiply = 'smull x5,w3,w4\ncmp x5,w5,sxtw\nb.ne Loverflow';
 const references = new Map([
   ['add(21,21)', [21, 0, 21, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
   ['add(2147483647,1)', [65535, 32767, 1, 0, 'adds w5,w3,w4\nb.vs Loverflow']],
   ['lt(-2147483648,2147483647)', [0, 32768, 65535, 32767, 'cmp w3,w4\ncset w5,lt']],
+  ['sub(5,12)', [5, 0, 12, 0, subtract]],
+  ['sub(-2147483648,1)', [0, 32768, 1, 0, subtract]],
+  ['mul(-32768,65536)', [32768, 65535, 0, 1, multiply]],
+  ['mul(65536,65536)', [0, 1, 0, 1, multiply]],
+  ['mul(-2147483648,-1)', [0, 32768, 65535, 65535, multiply]],
+  ['if true { 7 } else { mul(65536,65536) }', true],
+  ['if false { 7 } else { mul(65536,65536) }', false],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
-function reference([lo, hi, lo2, hi2, operation]) {
+function reference(recipe) {
   const debit = 'subs w0,w0,#1\nb.lo Llimit\n';
+  const exits = 'movz w2,#0\nret\nLlimit:\nmovz w0,#0\nmovz w2,#3\nret\nLoverflow:\nmovz w2,#1\nret\n';
+  if (typeof recipe === 'boolean') {
+    return header + debit + debit +
+      'movz w3,#' + Number(recipe) + '\nmovk w3,#0,lsl #16\ncbz w3,Lelse\n' +
+      debit + 'movz w5,#7\nmovk w5,#0,lsl #16\nmov w4,w5\nb Ljoin\nLelse:\n' +
+      debit + debit + 'movz w6,#0\nmovk w6,#1,lsl #16\n' +
+      debit + 'movz w7,#0\nmovk w7,#1,lsl #16\n' +
+      'smull x8,w6,w7\ncmp x8,w8,sxtw\nb.ne Loverflow\nmov w4,w8\nLjoin:\nmov w1,w4\n' + exits;
+  }
+  const [lo, hi, lo2, hi2, operation] = recipe;
   return header + debit + debit +
     'movz w3,#' + lo + '\nmovk w3,#' + hi + ',lsl #16\n' + debit +
     'movz w4,#' + lo2 + '\nmovk w4,#' + hi2 + ',lsl #16\n' + operation +
-    '\nmov w1,w5\nmovz w2,#0\nret\nLlimit:\nmovz w0,#0\nmovz w2,#3\nret\nLoverflow:\nmovz w2,#1\nret\n';
+    '\nmov w1,w5\n' + exits;
 }
 
 function checkLinked(b, address, text) {
@@ -106,7 +125,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 12 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 60 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));
