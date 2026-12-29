@@ -192,7 +192,31 @@ test('fixed Body1 expressions and static calls through private Slots1',()=>{
   qualify(cases.map(([source])=>source),null,body,compileBody,refusal);
 });
 
-function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact) {
+test('checked source templates, static grants and exact limits through Slots1',()=>{
+  const body=require('./form-source');
+  const {compileSourceBody}=require('./form-native');
+  const {cases,rich,deep,full,over}=require('./form-source-cases');
+  const {incantation,choose,strongest}=require('./form-mono-cases');
+  const wire=body.lower(rich);
+  assert.throws(()=>compileSourceBody(rich,wire,'win32-x64'),/Unsupported target/);
+  const wrong=JSON.parse(wire);
+  wrong[4][0][3]=1;
+  assert.throws(()=>compileSourceBody(rich,JSON.stringify(wrong),'linux-x64'),/Invalid body IR/);
+  assert.throws(()=>compileSourceBody(rich.replace('8,true','7,true'),wire,'linux-x64'),/Invalid body IR/);
+  const big='program struct S(a:Int,b:Int,c:Int,d:Int,e:Int) fn id<T>(x:T)->T{return x} '+
+    'return id<S>(S(1,2,3,4,5)).a';
+  assert.throws(()=>compileSourceBody(big,body.lower(big),'linux-x64'),/Invalid form layout/);
+  const refusal=s=>{
+    const p=require('../../runelle/pure').parse(s);
+    return p.hasTraits?'UnsupportedTraits':p.hasGenerics?'UnsupportedGenerics':'UnsupportedData';
+  };
+  qualify(cases.map(([s])=>s),deep,body,compileSourceBody,refusal,
+    new Map([[incantation,9],[choose,12],[strongest,18]]),new Map([
+      [full,{value:0,spent:10000}],[over,{fault:'Limit',spent:10000}],[rich,{value:4,spent:61}]
+    ]));
+});
+
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map()) {
   const native=process.platform==='linux' && process.arch==='x64';
   const target='linux-x64';
   const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'forms-'));
@@ -223,7 +247,7 @@ int main(void) {
       const wire=lower(source),model=prepare(source,wire),type=JSON.parse(wire)[2].at(-1)[1];
       const {spent,...expected}=model();
       assert.deepEqual(expected,oracle(source,type,10000));
-      if (source!==deep) {
+      if (source!==deep && boundaries.get(source)?.spent!==10000) {
         assert(spent<=128);
         assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
         assert.deepEqual(oracle(source,type,spent),expected);
@@ -255,6 +279,10 @@ int main(void) {
         const fuel=i===130?10000:i===129?9999:i;
         const record=result(out.subarray(i*16,i*16+16),type,fuel);
         assert.deepEqual(record,model(fuel),source+' budget '+fuel);
+        if (boundaries.has(source) && fuel===10000) {
+          assert.deepEqual(record,boundaries.get(source));
+          console.log({sourceBody:record});
+        }
         if (exact?.has(source) && fuel===10000) {
           assert.deepEqual(record,{value:250,spent:exact.get(source)});
           console.log({profile:JSON.parse(wire)[0],spell:record});
