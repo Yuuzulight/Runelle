@@ -1,10 +1,7 @@
 name: Windows stacked arithmetic diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-stacked.py'
-      - '.github/workflows/windows-stacked-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
