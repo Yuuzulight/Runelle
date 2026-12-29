@@ -101,8 +101,111 @@ art digits()->Int {
   if get(9) {} else { put(6,sub(0,get(6))) }
   return 0
 }
+art rngunk()->Int { put(55,-2147483648) return put(56,2147483647) }
+art hiaddr()->Int {
+  if lt(sp(),76) { put(95,add(1324,sp())) } else { put(95,add(2424,sub(sp(),76))) }
+  return get(95)
+}
+art rngsav()->Int {
+  if get(45) { put(add(3930,sp()),get(55)) put(hiaddr(),get(56)) } else {}
+  return 0
+}
+art addok(a:Int,b:Int)->Int {
+  put(94,1)
+  if lt(0,b) {
+    if lt(sub(2147483647,b),a) { put(94,0) } else {}
+  } else {
+    if lt(b,0) {
+      if lt(a,sub(-2147483648,b)) { put(94,0) } else {}
+    } else {}
+  }
+  return get(94)
+}
+art subok(a:Int,b:Int)->Int {
+  put(94,1)
+  if lt(0,b) {
+    if lt(a,add(-2147483648,b)) { put(94,0) } else {}
+  } else {
+    if lt(b,0) {
+      if lt(add(2147483647,b),a) { put(94,0) } else {}
+    } else {}
+  }
+  return get(94)
+}
+art inrng(a:Int,b:Int,c:Int)->Int {
+  return band(eq(lt(a,sub(0,c)),0),eq(lt(c,b),0))
+}
+art minval(a:Int,b:Int)->Int {
+  put(96,b) if lt(a,b) { put(96,a) } else {}
+  return get(96)
+}
+art maxval(a:Int,b:Int)->Int {
+  put(96,b) if lt(b,a) { put(96,a) } else {}
+  return get(96)
+}
+art mulex()->Int {
+  put(90,mul(get(57),get(88))) put(91,mul(get(57),get(89)))
+  put(92,mul(get(58),get(88))) put(93,mul(get(58),get(89)))
+  put(55,minval(minval(get(90),get(91)),minval(get(92),get(93))))
+  put(56,maxval(maxval(get(90),get(91)),maxval(get(92),get(93))))
+  return put(59,1)
+}
+art rngmul()->Int {
+  if add(band(eq(get(57),0),eq(get(58),0)),band(eq(get(88),0),eq(get(89),0))) {
+    put(55,0) put(56,0) put(59,1)
+  } else {
+    if band(eq(get(57),1),eq(get(58),1)) {
+      put(55,get(88)) put(56,get(89)) put(59,1)
+    } else {
+      if band(eq(get(88),1),eq(get(89),1)) {
+        put(55,get(57)) put(56,get(58)) put(59,1)
+      } else {
+        if band(eq(get(57),-1),eq(get(58),-1)) {
+          if lt(-2147483648,get(88)) {
+            put(55,sub(0,get(89))) put(56,sub(0,get(88))) put(59,1)
+          } else {}
+        } else {
+          if band(eq(get(88),-1),eq(get(89),-1)) {
+            if lt(-2147483648,get(57)) {
+              put(55,sub(0,get(58))) put(56,sub(0,get(57))) put(59,1)
+            } else {}
+          } else {
+            if add(band(inrng(get(57),get(58),32768),inrng(get(88),get(89),65535)),
+                   band(inrng(get(57),get(58),65535),inrng(get(88),get(89),32768))) {
+              mulex()
+            } else {}
+          }
+        }
+      }
+    }
+  }
+  return 0
+}
+art rngop()->Int {
+  put(59,0)
+  if get(45) {
+    put(57,get(add(3930,sp()))) put(58,get(hiaddr()))
+    put(88,get(55)) put(89,get(56)) rngunk()
+    if eq(top(),1412) {
+      if band(addok(get(57),get(88)),addok(get(58),get(89))) {
+        put(55,add(get(57),get(88))) put(56,add(get(58),get(89))) put(59,1)
+      } else {}
+    } else {}
+    if eq(top(),20386) {
+      if band(subok(get(57),get(89)),subok(get(58),get(88))) {
+        put(55,sub(get(57),get(89))) put(56,sub(get(58),get(88))) put(59,1)
+      } else {}
+    } else {}
+    if eq(top(),14252) { rngmul() } else {}
+    if eq(top(),67268) {
+      if eq(lt(get(57),0),0) { put(55,0) put(56,get(58)) } else {}
+      if eq(lt(get(88),0),0) { put(55,0) put(56,minval(get(56),get(89))) } else {}
+    } else {}
+  } else { rngunk() }
+  return 0
+}
 art number()->Int {
-  digits()
+  digits() put(55,get(6)) put(56,get(6))
   put(4,184) emit()
   imm()
   return scan()
@@ -129,6 +232,7 @@ art check()->Int {
   }
   return 0
 }
+art rcheck()->Int { if band(get(45),get(59)) {} else { check() } return 0 }
 art guard()->Int {
   put(4,65) emit() put(4,255) emit() put(4,206) emit()
   put(4,121) emit() put(4,9) emit()
@@ -156,10 +260,11 @@ art load()->Int {
   return 0
 }
 art binary()->Int {
+  rngop()
   put(4,137) emit() put(4,194) emit() put(4,88) emit()
-  if eq(top(),1412) { put(4,1) emit() put(4,208) emit() check() } else {}
-  if eq(top(),20386) { put(4,41) emit() put(4,208) emit() check() } else {}
-  if eq(top(),14252) { put(4,15) emit() put(4,175) emit() put(4,194) emit() check() } else {}
+  if eq(top(),1412) { put(4,1) emit() put(4,208) emit() rcheck() } else {}
+  if eq(top(),20386) { put(4,41) emit() put(4,208) emit() rcheck() } else {}
+  if eq(top(),14252) { put(4,15) emit() put(4,175) emit() put(4,194) emit() rcheck() } else {}
   if eq(top(),67268) { put(4,33) emit() put(4,208) emit() } else {}
   if eq(top(),19986) { put(4,137) emit() put(4,209) emit() put(4,211) emit() put(4,232) emit() } else {}
   if eq(top(),17332) { put(4,137) emit() put(4,193) emit() hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,24) emit() load() } else {}
@@ -177,13 +282,13 @@ art immop()->Int {
 }
 art immrhs()->Int {
   put(60,0)
-  digits()
+  digits() put(55,get(6)) put(56,get(6)) rngop()
   if eq(top(),1412) { put(4,5) emit() } else {}
   if eq(top(),20386) { put(4,45) emit() } else {}
   if eq(top(),14252) { put(4,105) emit() put(4,192) emit() } else {}
   if eq(top(),67268) { put(4,37) emit() } else {}
   imm()
-  if eq(top(),67268) {} else { check() }
+  if eq(top(),67268) {} else { rcheck() }
   scan()
   if eq(tok(),46) { bad() } else {}
   return 0
@@ -326,7 +431,7 @@ art regend()->Int {
 art locop()->Int {
   if band(lt(0,get(47)),lt(get(47),17)) {} else { bad() }
   if immop() {} else { bad() }
-  put(60,0)
+  put(60,0) rngunk() rngop()
   put(53,get(add(3739,get(47))))
   if get(53) {
     if eq(top(),1412) { put(4,1) emit() } else {}
@@ -343,7 +448,7 @@ art locop()->Int {
     if eq(top(),67268) { put(4,35) emit() } else {}
     put(4,69) emit() put(4,sub(256,mul(8,get(47)))) emit()
   }
-  if eq(top(),67268) {} else { check() }
+  if eq(top(),67268) {} else { rcheck() }
   scan()
   return 0
 }
@@ -368,7 +473,7 @@ art leave()->Int {
 }
 art arity()->Int { return abort(2) }
 art expr()->Int {
-  put(60,0)
+  put(60,0) rngunk()
   if add(eq(tok(),0),eq(tok(),45)) { number() } else {
     if get(44) {
       put(44,0) put(8,75460) push()
@@ -386,12 +491,12 @@ art expr()->Int {
         put(4,88) emit()
       } else {}
       if eq(tok(),41) { scan() } else { bad() }
-      put(60,top())
+      put(60,top()) rngunk()
     } else {
       if eq(tok(),40) {
         scan()
         if two() {
-          expr() numarg() if eq(tok(),44) { scan() } else { bad() }
+          expr() numarg() rngsav() if eq(tok(),44) { scan() } else { bad() }
           if band(immop(),add(eq(tok(),0),eq(tok(),45))) {
             immrhs()
           } else {
@@ -403,7 +508,7 @@ art expr()->Int {
           }
           put(60,0)
           if add(eq(top(),433),eq(top(),660)) {
-            put(60,63)
+            put(60,63) put(55,0) put(56,1)
             if get(45) {
               put(49,pc())
               if eq(top(),433) { put(50,148) } else { put(50,156) }
@@ -415,9 +520,9 @@ art expr()->Int {
             if eq(top(),1130324) { put(4,32) emit() } else {
               if eq(top(),7604) { put(4,16) emit() } else { put(4,8) emit() }
             }
-            load() put(60,0)
+            load() put(60,0) rngunk()
           } else {
-            if eq(top(),595236) { hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() load() put(60,0) } else {
+            if eq(top(),595236) { hold() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,0) emit() load() put(60,0) rngunk() } else {
               put(12,top())
               if lookup() {} else { bad() }
               put(add(99,sp()),shr(get(65),3))
@@ -438,14 +543,14 @@ art expr()->Int {
               pop()
               guard() put(4,232) emit()
               put(6,sub(band(top(),16777215),add(pc(),4))) imm()
-              put(60,shr(top(),24))
+              put(60,shr(top(),24)) rngunk()
               put(4,65) emit() put(4,255) emit() put(4,198) emit()
               pop()
             }
           }
         }
         if eq(tok(),41) { scan() } else { bad() }
-      } else { value() }
+      } else { value() rngunk() }
     }
     pop()
   }
@@ -461,7 +566,7 @@ art expr()->Int {
       put(4,72) emit() put(4,193) emit() put(4,232) emit() put(4,32) emit()
     }
     scan()
-    put(60,0)
+    put(60,0) rngunk()
   } else {}
   return 0
 }
