@@ -5,7 +5,7 @@ GCC 14.2 and binutils 2.44).
 
     node --test compiler/experimental/bytes-native-v1.test.js
 
-This is a closed test of 14 programs. The compiler accepts only internal
+This is a closed test of 14 extraction programs and the pinned #83 PCM16 consumer. The compiler accepts only internal
 fixture names. It lowers the corresponding source, validates the complete
 canonical Bytes IR and separately compares it with a hand-built expected
 tree for that name. Specializations such as the true conditional, division
@@ -21,7 +21,8 @@ and every padding byte. Invalid frames exit 2 with no output. Canonical
 missing input returns MissingInput with zero counters before evaluation.
 Only a present frame reaches the hidden function. Its address in RDI remains
 live and unchanged throughout. The leaf uses only volatile registers, with
-no calls, stack adjustment or stores. EAX holds zero-extended values, ECX
+no calls or stack adjustment. Extraction fixtures make no stores. PCM16
+uses only fixed red-zone spills as described below. EAX holds zero-extended values, ECX
 is the repeat counter, EDX counts node visits and R8D counts completed loads.
 Every payload load follows a signed nonnegative check and a strict upper
 bound against the validated length. The effective byte offset is 8..263.
@@ -44,7 +45,7 @@ extent to the reference. Negative checks corrupt copies only. The trusted
 checkout, host compiler, system linker and binutils are part of the test
 environment. This does not authenticate an arbitrary executable.
 
-Every fixture runs in fresh host processes over all 257 present lengths and
+Every extraction fixture runs in fresh host processes over all 257 present lengths and
 five additional inputs including repeated and changed contents. Tests cover
 signed extrema, dynamic indexing from a byte, lazy skipping, Bounds before
 Division, exactly 10000 visits and one visit too many. Both interpreter and
@@ -53,7 +54,38 @@ throws on faults, so the test independently counts the expected prefix for
 those paths. Fourteen malformed frames per fixture check protocol rejection
 against the frame receiver. Missing input is checked separately.
 
-No PCM, general lowering, performance or production claim follows. The new
+No general lowering, performance or production claim follows. The new
 native test skips unsupported platforms. The earlier #104 linux-x64.test.js
 still asserts Linux x64 at module load, so unfiltered test discovery elsewhere
 can fail independently. That portability change belongs to the sibling work.
+
+## Pinned PCM16 consumer
+
+    node --test --test-name-pattern='PCM16|identity' compiler/experimental/bytes-native-v1.test.js
+
+The included silent-pcm16-v1.runelle is byte-for-byte the synthetic source
+examples/mana/silent_pcm16_chunk.runelle at #83 commit
+1df08f91c66a961ee4c94b5b399b4c158306e880, Git blob
+0e51c6b3570ad308e777dac89cfca8fc3fd81d1c. The emitter checks source SHA-256,
+lowers it, verifies the typed wire, then requires its pinned SHA-256.
+Only the fixed pcm16 selector enters this path. A separate hand-written
+assembly reference needs GNU as with {disp32} support. The same complete
+object and linked symbol checks run before execution.
+
+The leaf inlines calls left to right using 4-byte temporaries at fixed
+negative offsets from RSP (maximum 32 bytes used within the 128-byte SysV
+red zone). No temporary aliases the owned frame. Checked signed add, sub
+and multiply branch on overflow. Both divisions are nonnegative length
+divided by literal two, implemented with a logical shift after charging
+both operands. Repeat count is therefore at most 128. Every index is
+checked before its byte load. A false accumulator still incurs three
+visits per remaining step. Result words are exactly zero or one on success.
+
+The PCM test checks 257 zero-filled lengths, 315 signed sample placements,
+two all-ones inputs and two first/last loud cases. In addition to the IR
+and interpreter it checks a signed little-endian oracle with independent
+visit and load counts. A valid present frame cannot trigger Bounds, Division,
+Overflow or Limit for this source. At most 4372 visits occur. Missing input
+precedes evaluation and malformed frames precede missing-input handling.
+First-fault and exhaustion tests remain in the extraction suite. No claim
+is made that unreachable PCM fault branches were dynamically exercised.

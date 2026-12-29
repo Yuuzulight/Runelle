@@ -119,6 +119,10 @@ function objectFile(text) {
   return b;
 }
 function compile(id) {
+  if (id==='pcm16') {
+    const {source,wire,text} = require('./pcm16-native-v1').compilePCM();
+    return {source,wire,object:objectFile(text)};
+  }
   if (!fixtures.has(id)) throw Error('Unexpected fixture');
   const {source} = fixtures.get(id);
   const wire = lower(source);

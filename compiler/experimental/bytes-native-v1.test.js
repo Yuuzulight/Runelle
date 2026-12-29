@@ -97,11 +97,52 @@ test('shape and exact fixture identity are independent gates',()=>{
   assert.throws(()=>identify('length','[]'),e=>e.detail?.code==='InvalidBytesIR');
   assert.throws(()=>identify('length',compile('0').wire),/Unexpected fixture/);
   assert.throws(()=>identify('0',lower('program input Bytes return byte(input(),2)')),/Unexpected fixture/);
+  const {identifyPCM} = require('./pcm16-native-v1');
+  assert.throws(()=>identifyPCM('[]'),e=>e.detail?.code==='InvalidBytesIR');
+  const {source} = compile('pcm16');
+  assert.throws(()=>identifyPCM(lower(source.replace('lt(x,2)','lt(x,3)'))),/Unexpected PCM IR/);
   for (const id of ['2','constructor',Buffer.alloc(264),null])
     assert.throws(()=>compile(id),/Unexpected fixture/);
 });
 
-test('closed native Bytes fixtures', {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
+function pcmInputs() {
+  const inputs = [undefined];
+  for (let n=0;n<=256;n++) inputs.push(Buffer.alloc(n));
+  for (const n of [1,2,3,16,31,64,127,128])
+    for (const at of new Set([0,Math.floor(n/2),n-1]))
+      for (const x of [-32768,-32767,-256,-129,-128,-2,-1,0,1,2,127,128,255,256,32767]) {
+        const b = Buffer.alloc(n*2);
+        for (let i=0;i<n;i++) b.writeInt16LE(i===at ? x : i%3-1,i*2);
+        inputs.push(b);
+      }
+  inputs.push(Buffer.alloc(256,255),Buffer.alloc(255,255));
+  for (const at of [0,254]) {
+    const b = Buffer.alloc(256);
+    b.writeInt16LE(2,at);
+    inputs.push(b);
+  }
+  return inputs;
+}
+
+// Independent signed sample oracle. Repeat still visits the false arm
+// after the first loud sample. No further loads are allowed on that path.
+function pcmOracle(input) {
+  if (input===undefined) return 'MissingInput';
+  if (!input.length || input.length%2)
+    return {value:false,fuel:input.length ? 16 : 8,byteReads:0};
+  let value=true, fuel=20, byteReads=0;
+  for (let i=0;i<input.length;i+=2) {
+    if (!value) { fuel+=3; continue; }
+    const sample=input.readInt16LE(i);
+    byteReads+=2;
+    fuel+=sample===-1 ? 34 : 32;
+    value=Math.abs(sample)<=1;
+  }
+  return {value,fuel,byteReads};
+}
+
+for (const pcm of [false,true])
+test(pcm ? 'native #83 PCM16' : 'closed native Bytes fixtures', {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
   assert.equal(process.argv.length,2);
   const cwd = fs.mkdtempSync('/tmp/runelle-extract-');
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
@@ -114,9 +155,10 @@ test('closed native Bytes fixtures', {skip:process.platform!=='linux'||process.a
   }
   tool('cc',['-std=c11','-Wall','-Werror','-O2','-c',join(__dirname,'bytes-native-host.c'),'-o','host.o']);
   let calls=0, missing=0, rejected=0;
-  for (const id of programs.keys()) {
+  const ids = pcm ? ['pcm16'] : [...programs.keys()];
+  for (const id of ids) {
     const {source,wire,object} = compile(id);
-    tool('as',['--64','-o','ref.o'],assembly(id));
+    tool('as',['--64','-o','ref.o'],pcm ? require('./pcm16-reference-v1') : assembly(id));
     assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     const code = fs.readFileSync(join(cwd,'ref.bin'));
@@ -142,21 +184,22 @@ test('closed native Bytes fixtures', {skip:process.platform!=='linux'||process.a
       assert.equal(tool('./main',[],frame,2).length,0);
       rejected++;
     }
-    const inputs = [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
+    const inputs = pcm ? pcmInputs() : [undefined,Buffer.from([0]),Buffer.from([1,128]),Buffer.from([1,255]),
       Buffer.from([1,0]),Buffer.from([1,128])];
-    for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
+    if (!pcm) for (let n=0;n<=256;n++) inputs.push(Buffer.from(Array.from({length:n},(_,i)=>(255-i)&255)));
     for (const input of inputs) {
       const frame = encodeFrame(input);
       const expected = outcome(()=>run(source,input));
       const ir = outcome(()=>model(wire,input));
       assert.deepEqual(outcome(()=>executeWire(wire,frame)),ir);
       assert.equal(ir.value ?? ir,expected);
+      if (pcm) assert.deepEqual(ir,pcmOracle(input));
       const out = tool('./main',[],frame);
       assert.equal(out.length,16);
       const word = Number(out.readBigInt64LE());
       const value = word>=0x80000000 ?
         ['Overflow','Division','Limit','Bounds','MissingInput'][word-0x80000000] : word;
-      assert.equal(value,expected,source);
+      assert.equal(value,typeof expected==='boolean' ? Number(expected) : expected,source);
       // The IR throws without counters. Count the visited prefix on fault.
       const fuel = input===undefined ? 0 : id.startsWith('repeat') ? 10000 :
         id==='ordered' ? (input.length ? 7 : 6) :
@@ -167,5 +210,5 @@ test('closed native Bytes fixtures', {skip:process.platform!=='linux'||process.a
       if (input===undefined) missing++; else calls++;
     }
   }
-  t.diagnostic(JSON.stringify({fixtures:programs.size,calls,missing,rejected}));
+  t.diagnostic(JSON.stringify({fixtures:ids.length,calls,missing,rejected}));
 });
