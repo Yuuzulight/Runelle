@@ -681,3 +681,11 @@ done
 cmp dispatch.stage2 dispatch.stage3
 cp dispatch.stage3 dispatch.bin
 package dispatch cb4daef11433ffda2f57cf0d4ed7f1daa8eb9027c9c006229c1d9364f5bf0ad3
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 5e20b3c561d229d9db80aebf4a34de3f85ddea1e56783aab4c0354b806e37348 ../accumulate.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../accumulate.runelle > "accumulate.$stage"
+done
+cmp accumulate.stage2 accumulate.stage3
+cp accumulate.stage3 accumulate.bin
+package accumulate b9d09803cb4d6110ac0b556246acdd91ba3f1c309839f8d22504661c55f7e7f3

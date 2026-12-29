@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 82 raw and linked
-programs. It also checks the ordered digest of the 81 earlier linked
-hashes from `f478f88`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 83 raw and linked
+programs. It also checks the ordered digest of the 82 earlier linked
+hashes from `9b611bb`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3060,6 +3060,58 @@ checked multiply, subtract and add in suffix(), including the name
 bound and special suffix handling. Full historical replay remains
 separate from the focused command.
 
+### Complete one-token scan
+
+The focused developer command from the trusted root is
+
+    (ulimit -c 0 -t 210 && timeout 430 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-scan)
+
+It reproduces the native stages and scanner twice with a shorter
+snapshot corpus. Use the separate full command below to include
+the byte sweep, all terminal-mode pairs and the historical tests.
+
+The driver uses compiler.runelle lines 2–55 verbatim, including suffix
+and scan. It calls bump, scan and tok once. A ten-declaration compiler
+slice adds the pinned checked multiplication arm to the dispatch
+compiler. The longest input is 1448 ASCII bytes. Count 1449 permits
+the terminating EOF and count 1450 rejects excess. The output must
+occupy exactly 2318 bytes, with each byte checked before append and
+word offsets restricted to 0 through 2314. The earlier eight- and
+six-declaration profiles keep their own bounds. The compiler still
+uses the private bootstrap test runtime. The new scanner image has
+only read, constrained get and put, and checked trap slots.
+
+The separate reference builds a spelling and recomputes its base-32
+value. A seventh ordinary lowercase character hits the source guard
+before multiplication. Even the largest permitted intermediate is
+at most 33554431 times 32 plus 26, leaving room for 256. An arithmetic
+overflow trap therefore fails the witness. The special prefix genera
+consumes te within one taken suffix iteration and rejects a trailing
+lowercase letter. The complete lowercase generate yields -2. Int maps
+to 255, other valid uppercase names negate the biased token and
+Generate fails the uppercase range check. A digit returns zero without
+consuming the digit. Punctuation and uppercase consume their initial
+byte before the next stage. Only taken whitespace and suffix iterations
+consume ticks. A missing tick can precede a terminal error or name
+guard. All failures must have empty output.
+
+The native result includes lookahead, read count, cursor, remaining
+fuel, final token and the ordered token stores. Ten trace words cover
+the initializer, six ordinary updates, special marker, bias and final
+conversion. The harness checks the read and store sequence, saved
+registers and bounded stack, with an independent image digest, GNU
+assembly, ELF, linked target, service and arithmetic checks. The
+snapshot is still a separate read-only 256-byte payload with length
+and terminal mode. Per full build, ten budgets cover 786 executions
+including 294 successes, 212 syntax aborts, 132 read errors and 148
+fuel traps. Fifteen compiler refusals emit nothing and 2318 damaged
+images are excluded before linking.
+
+This qualifies one token on a fresh cursor. Chaining scans without
+losing the existing lookahead, numeric consumption and the rest of
+the compiler still require integration. The restricted compiler
+does not compile itself.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3160,7 +3212,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 165 && timeout 780 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 390 && timeout 1800 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
 
 The limit on CPU seconds applies per process. The parent uses a 256 MiB
 V8 old-space ceiling. Each profile checks its three framing failures
@@ -3198,7 +3250,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-two raw and linked programs and
+oracles. The two runs must agree on all eighty-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

@@ -18,22 +18,27 @@ function driver(lines,n) {
     lines[10],lines[11],'art main()->Int { bump()',...lines.slice(29,32),
     ...lines.slice(33,37),...lines.slice(43,48),...lines.slice(49,53),'return tok() }'].join('\n');
 }
-function compiler(slice,lines) {
+function compiler(slice,lines,scan=false) {
   // Same expression and body parser as the token-cell profile. Use the
   // pinned sub arm and the bootstrap's existing final output loop.
   const tail=lines.slice(lines.lastIndexOf('  put(16,0)')).join('\n');
-  return slice.toString()
-    .replace('lt(65537,get(2))','lt(840,get(2))')
-    .replace('art emit()->Int {','art emit()->Int { if lt(pc(),1310) {} else { bad() }')
-    .replace('art word()->Int {','art word()->Int { if lt(get(5),0) { bad() } else {} if lt(1306,get(5)) { bad() } else {}')
+  const input=scan?1448:839, cap=scan?2318:1310, arts=scan?10:8;
+  const body=slice.toString()
+    .replace('lt(65537,get(2))','lt('+(input+1)+',get(2))')
+    .replace('art emit()->Int {','art emit()->Int { if lt(pc(),'+cap+') {} else { bad() }')
+    .replace('art word()->Int {','art word()->Int { if lt(get(5),0) { bad() } else {} if lt('+(cap-4)+',get(5)) { bad() } else {}')
     .replace('art pop()->Int {','art pop()->Int { if sp() {} else { bad() }')
     .replace(lines[152],lines[152]+'\n'+lines[153])
     .replace('add(eq(top(),1412),eq(top(),433))','add(add(eq(top(),1412),eq(top(),20386)),eq(top(),433))')
-    .replace('lt(get(11),6)','lt(get(11),8)')
-    .replace('if get(11) {} else','if eq(get(11),8) {} else')
+    .replace('lt(get(11),6)','lt(get(11),'+arts+')')
+    .replace('if get(11) {} else','if eq(get(11),'+arts+') {} else')
     .replace('if get(18) {','if get(18) {} else { bad() } if get(18) {')
     .replace('digits()\n    if space()', 'digits() if lt(256,get(6)) { bad() } else {}\n    if space()')
-    .replace(/ return 0\n\}$/, ' if sp() { bad() } else {} if eq(pc(),1310) {} else { bad() }\n'+tail);
+    .replace(/ return 0\n\}$/, ' if sp() { bad() } else {} if eq(pc(),'+cap+') {} else { bad() }\n'+tail);
+  if (!scan) return body;
+  return body.replace(lines[153],lines[153]+'\n'+lines[154])
+    .replace('add(eq(top(),1412),eq(top(),20386))',
+      'add(eq(top(),1412),add(eq(top(),20386),eq(top(),14252)))');
 }
 function prepare(src,compilerBytes,slice) {
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
@@ -131,4 +136,4 @@ function witness(image,expected,n) {
   }[n]);
   console.log('Native dispatch budget',n,counts);
 }
-module.exports={prepare};
+module.exports={prepare,compiler};

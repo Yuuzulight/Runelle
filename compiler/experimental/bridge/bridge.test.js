@@ -10,8 +10,8 @@ const { run,parseScalar } = require('../../../runelle/pure');
 const { compile } = require('../linux-x64');
 const { decode } = require('./hosted');
 
-const focused = process.argv[2] === '--bridge-classify';
-assert.deepEqual(process.argv.slice(2),require.main === module ? [] : [focused ? '--bridge-classify' : '--bridge']);
+const focused = ['--bridge-scan','--bridge-classify'].includes(process.argv[2]);
+assert.deepEqual(process.argv.slice(2),require.main === module ? [] : [focused ? process.argv[2] : '--bridge']);
 const bootstrap = join(__dirname,'../../../bootstrap');
 const compiler = join(bootstrap,'compiler.runelle');
 const bridge = join(__dirname,'root.runelle');
