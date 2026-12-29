@@ -1,7 +1,7 @@
-name: Checked block fusion on Windows x64
+name: Checked bounded padding on Windows x64
 on:
   push:
-    branches: [codex/win64-fusion-bench]
+    branches: [codex/win64-padding-bench]
     paths:
       - 'benchmarks/statistics/**'
       - '.github/workflows/windows-statistics.yml'
@@ -21,8 +21,13 @@ jobs:
         with:
           path: candidate
           persist-credentials: false
-          ref: 1018ef8908b8319a94365071b8f984ec56f2401b
+          ref: fda820a87b0801b57ecf38a1d6d7f017c0b18116
           fetch-depth: 2
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          persist-credentials: false
+          ref: c71c44515e2cc3131b43779fa197aca53b2cce5f
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -32,10 +37,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           git -C campaign log -2 --format="%H %T"
           git -C candidate log -2 --format="%H %T"
-          if ((git -C campaign rev-parse HEAD^) -ne 'd6be300a65595d62fb7aa7036ab659b20f148b78') { throw 'Wrong benchmark parent' }
+          if ((git -C campaign rev-parse HEAD^) -ne '8904d90f48823ca05754bf4fed893897e6727c69') { throw 'Wrong benchmark parent' }
           git -C campaign diff --exit-code HEAD^ HEAD -- compiler runelle stdlib examples benchmarks/statistics/abi.h benchmarks/statistics/control.c benchmarks/statistics/control.rs
+          if ((git -C baseline rev-parse HEAD) -ne 'c71c44515e2cc3131b43779fa197aca53b2cce5f') { throw 'Wrong baseline' }
           Set-Location candidate
-          if ((git rev-parse HEAD^) -ne '64a8eaf2b51cdcbbc2cc7ab5de45d91d5d600fa3') { throw 'Wrong parent' }
+          if ((git rev-parse HEAD^) -ne 'c71c44515e2cc3131b43779fa197aca53b2cce5f') { throw 'Wrong parent' }
           git diff --exit-code HEAD^ HEAD -- runelle examples stdlib
           Get-CimInstance Win32_Processor | Select-Object Name
           node --test --test-reporter=tap compiler/experimental/form-win64.test.js

@@ -23,7 +23,7 @@ static Case rows[ROWS],backup[ROWS];
 static Slot outputs[BATCH];
 static const Scan scans[]={fuseleaf,formleaf,cscan,rscan};
 static const Format formats[]={formfold,formfold,cformat,rformat};
-static const char *names[]={"Fused","Original","C","Rust"};
+static const char *names[]={"Words","Baseline","C","Rust"};
 static const char *modes[]={"full","scan","format"};
 
 static void reject(int id,int phase,int i){
@@ -75,9 +75,35 @@ static double measure(int id,int phase,int waves,int fixed){
     return (double)elapsed*1e9/((double)freq()*waves*BATCH);
 }
 
+// Every single-bit padding error must take precedence over fuel
+// and leave the entire snapshot array untouched.
+static void check_padding(void){
+    U empty[17],history[17];
+    memset(empty,255,sizeof empty);
+    unsigned checks=0;
+    for(W n=0;n<256;n++){
+        Frame frame={1,0,{0}};
+        frame.n=n;
+        memset(frame.data,255,n);
+        for(W j=n;j<256;j++) for(W bit=0;bit<8;bit++){
+            frame.data[j]=(B)(1u<<bit);
+            Frame copy=frame;
+            for(int id=0;id<4;id++) for(int mode=0;mode<2;mode++){
+                memcpy(history,empty,sizeof history);
+                if(scans[id](mode?10000:0,&frame,history)!=UINT32_MAX ||
+                   memcmp(&frame,&copy,sizeof frame) || memcmp(history,empty,sizeof history)) reject(id,1,j);
+                checks++;
+            }
+            frame.data[j]=0;
+        }
+    }
+    printf("padding checks %u\n",checks);
+}
+
 int main(int argc,char **argv){
     if(sizeof(Case)!=512 || sizeof(Record)!=240 || sizeof(Text)!=80) return 5;
     if(argc==2 && !strcmp(argv[1],"startup")) return 0;
+    check_padding();
     FILE *fp=fopen("cases.bin","rb");
     if(!fp || fread(rows,sizeof rows,1,fp)!=1 || fgetc(fp)!=EOF) return 6;
     fclose(fp); memcpy(backup,rows,sizeof rows);
@@ -97,19 +123,19 @@ int main(int argc,char **argv){
     const int order[6][4]={{0,1,2,3},{3,2,1,0},{1,3,0,2},{2,0,3,1},{0,2,3,1},{1,3,2,0}};
     const int confirm=argc==2 && !strcmp(argv[1],"confirm");
     const int trials=confirm?12:6;
-    const int indices[]={-1,-1,-1,0,13,12,10};
-    const char *labels[]={"full","scan","format","empty","zeros256","nines256","mixed256"};
-    double times[12][7][4];
-    for(int t=0;t<trials;t++) for(int j=0;j<7;j++){
-        int row=(t+j)%7;
+    const int indices[]={-1,-1,-1,0,13,12,10,1,2,3,11};
+    const char *labels[]={"full","scan","format","empty","zeros256","nines256","mixed256","one","fifteen","sixteen","thirtyfive"};
+    double times[12][11][4];
+    for(int t=0;t<trials;t++) for(int j=0;j<11;j++){
+        int row=(t+j)%11;
         for(int k=0;k<4;k++){
             int id=order[t%6][k];
             if(t>=6) id=3-id;
             times[t][row][id]=measure(id,row<3?row:1,row<3?WAVES:WAVES/4,indices[row]);
         }
     }
-    for(int t=0;t<trials;t++) for(int j=0;j<7;j++)
+    for(int t=0;t<trials;t++) for(int j=0;j<11;j++)
         printf("ns %d %s %.4f %.4f %.4f %.4f\n",t,labels[j],times[t][j][0],times[t][j][1],times[t][j][2],times[t][j][3]);
-    printf("checked %d timed records\n",trials*4*4*BATCH*WAVES);
+    printf("checked %d timed records\n",trials*4*5*BATCH*WAVES);
     return 0;
 }

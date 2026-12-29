@@ -4,10 +4,11 @@ const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
 const load=name=>require('../../compiler/experimental/form-'+name);
+const baseline=name=>require('../../../baseline/compiler/experimental/form-'+name);
 const candidate=name=>require('../../../candidate/compiler/experimental/form-'+name);
 const build=()=>{
-  const {full}=load('text-cases');
-  return load('win64').compileStatistics(full,load('ir').moduleText.lower(full),'windows-x64');
+  const {full}=baseline('text-cases');
+  return baseline('win64').compileFusedStatistics(full,baseline('ir').moduleText.lower(full),'windows-x64');
 };
 function generate(c){
   const {texts,invalidTexts,textRecord,checkText,checkTemplate}=load('win64-text');
@@ -70,25 +71,27 @@ function run(){
   assert.equal(process.arch,'x64');
   const c=timed('Runelle load + lower + emit',build);
   const {objectText,masmText,linked}=load('win64-proof');
-  const {texts,firstReference,textReference}=load('win64-text');
+  const {texts,textReference}=load('win64-text');
   const codes=[objectText(c.object),objectText(c.foldObject,true)];
-  assert.equal(hash(c.object),'a26973a348fd3c5234ea5a7536c6239964ddabde9c82fee1ccbfd93134296202');
+  assert.equal(hash(c.object),'5e8011754a0d18ab60f96b2525fbfa369a2eb661db25f9acfcc2a601f7783875');
   assert.equal(hash(c.foldObject),'ef5d2f491878086a07ab050490c44345bdfd29dd64c61846362952ed61a86335');
   const s=candidate('text-cases').full;
   assert.equal(s,load('text-cases').full);
-  const fused=timed('fusion load + lower + emit',()=>candidate('win64').compileFusedStatistics(
+  const fused=timed('word load + lower + emit',()=>candidate('win64').compileWordStatistics(
     s,candidate('ir').moduleText.lower(s),'windows-x64'));
   assert.deepEqual(fused.foldObject,c.foldObject);
   assert.deepEqual(fused.template,c.template);
-  assert.equal(hash(fused.object),'5e8011754a0d18ab60f96b2525fbfa369a2eb661db25f9acfcc2a601f7783875');
+  assert.equal(hash(fused.object),'ac477a3bf6895ff5889f4000265c9711446d415866e8ac2d08fb3fa6ab7cc66e');
   const fast=objectText(fused.object);
+  assert.deepEqual(fast.subarray(58),codes[0].subarray(34));
+  const firstReference=f=>baseline('win64-scan').scanReference({...f,fused:true});
   generate(c);
   for(const [i,ref] of [firstReference,textReference].entries()){
     fs.writeFileSync('proof.asm',ref(texts[0]));
     exec('ml64.exe',['/nologo','/c','/Foproof.obj','proof.asm']);
     assert.deepEqual(masmText(read('proof.obj')),codes[i]);
   }
-  fs.writeFileSync('proof.asm',candidate('win64-scan').scanReference({...texts[0],fused:true}));
+  fs.writeFileSync('proof.asm',candidate('win64-scan').scanReference({...texts[0],fused:true,words:true}));
   exec('ml64.exe',['/nologo','/c','/Foproof.obj','proof.asm']);
   assert.deepEqual(masmText(read('proof.obj')),fast);
   // Same process, same formatter. Rename only the eight symbol bytes,
@@ -118,18 +121,18 @@ function run(){
   if(report(exec(exe),6))report(exec(exe,['confirm']),12);
 }
 function report(log,n){
-  assert(log.includes('checked '+(n*2097152)+' timed records'));
+  assert(log.includes('checked '+(n*2621440)+' timed records'));
   console.log('trials',n);
   console.log(log);
   const median=xs=>{assert.equal(xs.length,n);xs.sort((a,b)=>a-b);return (xs[n/2-1]+xs[n/2])/2;};
   let consistent=true;
-  for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256']){
+  for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256','one','fifteen','sixteen','thirtyfive']){
     const rows=log.split(/\r?\n/).filter(s=>s.startsWith('ns ')&&s.split(' ')[2]===mode)
       .map(s=>s.split(' ').slice(3).map(Number));
     assert(rows.every(r=>r.length===4&&r.every(x=>x>0&&Number.isFinite(x))));
     const medians=[0,1,2,3].map(i=>median(rows.map(r=>r[i])));
     const gaps=[1,2,3].map(i=>median(rows.map(r=>r[0]-r[i])));
-    console.log('median ns fused original C Rust',mode,...medians,'paired deltas',...gaps);
+    console.log('median ns words baseline C Rust',mode,...medians,'paired deltas',...gaps);
     if(mode==='full'||mode==='scan')
       consistent&&=rows.every(r=>r[0]<r[1])&&medians[0]<0.95*medians[1];
   }
