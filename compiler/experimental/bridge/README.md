@@ -1771,6 +1771,73 @@ return normally and 20 trap on overflow. All 6160 one-bit mutations
 remain data. The previous TREE profile still replays its original
 fixtures and bound, including its compact checked-add leaves.
 
+### Compiler expression inventory and WIDE bounds
+
+Run `node compiler/experimental/bridge/expression-bounds.js` for the
+source inventory and independent shape enumeration. The full Linux
+bridge gate also checks the pinned compiler inventory and executes
+only the independently verified fixture images.
+
+The pinned compiler declares 55 nullary arts. Counting each complete
+statement expression, condition and return once gives 874 trees.
+A call contributes a node and a pending frame, even with no arguments.
+An integer contributes a node and no frame. The largest tree is the
+31-node operator classifier in two(). The maximum depth is five.
+There are 617 calls to declared arts, plus 266 put, 158 get, 125 eq,
+96 add, 22 sub and 9 mul sites among the builtins.
+
+| Nodes | Frames | Trees within size limits |
+| ---: | ---: | ---: |
+| 7 | 4 | 844 |
+| 8 | 4 | 850 |
+| 9 | 4 | 857 |
+| 9 | 5 | 859 |
+
+Within expr() the count rises from 158 to 160 of 161. Its remaining
+12-node expression shifts the signature by the argument index. These
+figures measure size only. The reader cannot compile those arts.
+In particular, get, put, shifts and nullary compiler calls still need
+separate lowering. The inventory derives five fixed examples from
+body, suffix, main, expr and formal. The pure f and g stand in for
+put or shr and get respectively. Scanner values use x and y. A call
+to sp or pc becomes g(x) or g(y). For example,
+`put(14,get(sub(add(99,sp()),1)))` becomes
+`f(14,g(sub(add(99,g(x)),1)))`. This uses all nine nodes and five
+frames while preserving the sub and add order. Both choices of f's
+returned parameter still evaluate the second argument.
+
+Only the two limit immediates change in the Runelle traversal. The
+same pinned MATH service-site pass and checked binary cases are reused.
+The traversal enters at most eight non-root nodes and closes at most
+seven frames in total. There are no output loop ticks in this subset.
+The existing call-depth guards charge after arguments and refund on
+return. Arithmetic still stops at the earliest signed overflow.
+
+The independent recurrence enumerates 452 ordered tree shapes. At
+five frames the deepest reference needs 16 cells including its
+temporary. The checked ABI still caps the absolute stack at 128.
+Five live arguments plus the return PC and saved frame pointer take
+56 bytes beyond h's 40 bytes. The WIDE sentinel is separately pinned
+at 104. The largest image needs 247 bytes. A tenth node could require
+270, beyond the private 248-byte capacity. The 492-byte record has
+116 fixed observation bytes and eight 16-byte edge slots after the
+image. Code cells end at byte 17376, before metadata at 17408.
+The record ends at 17924, before the produced count and the RNSB
+envelope at 18944. The 8211-byte transport read fits within 27200.
+
+The input controls use 8191 and 8192 source bytes with trailing
+whitespace. WIDE keeps the excess byte visible and rejects on reading
+byte 8193, even before a later simulated error. An error at byte
+8192's EOF stays an I/O failure. This is the private snapshot limit.
+The original bootstrap compiler has its own larger input budget.
+
+Per build, 130 native records include replay, exact fits and transport
+checks. The 299 empty rejections include all short output capacities
+for the largest fixture, stack overruns and malformed trees. All 771
+lowering controls fail closed. After independent byte, assembly, ELF,
+linked-target and ABI checks the 32 trusted images give 20 returns
+and 12 overflow traps. The 6154 mutated images remain data.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -1828,7 +1895,7 @@ empty-output traps per build are additional to TOP and the scalar cases.
 This checks fixed bootstrap images. The smaller Runelle probe still
 cannot compile a general declaration graph.
 
-General operand trees, dynamic call targets, nesting beyond four calls, named types,
+General operand trees, dynamic call targets, nesting beyond five frames, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1902,7 +1969,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-one raw and linked programs and
+oracles. The two runs must agree on all forty-two raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

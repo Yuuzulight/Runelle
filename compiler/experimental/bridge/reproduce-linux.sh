@@ -443,3 +443,12 @@ cmp math/special.stage2 math/special.stage3
 cmp math/body.stage2 math/body.stage3
 cp math/special.stage3 math/special.bin
 package math/special 6fdbeea8f3abcf6250d3b8f0709655e3a42aebacf34f3f91f928f9675839f9c4
+
+# Only two immediates differ. Reuse the independently checked MATH pass.
+check c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f ../wide.runelle
+mkdir wide
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../wide.runelle > "wide/body.$stage"
+    ln "math/special.$stage" "wide/special.$stage"
+done
+cmp wide/body.stage2 wide/body.stage3

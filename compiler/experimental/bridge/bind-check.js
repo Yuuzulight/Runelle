@@ -259,12 +259,24 @@ function mathSource(read,lines) {
   const binary=[...lines.slice(150,155),...lines.slice(160,162)].join('\n')+'\n';
   return base.slice(0,base.indexOf('art inner()'))+binary+read('math-call.inc')+decl;
 }
+function wideSource(read,lines) {
+  return mathSource(read,lines)
+    .replace('lt(get(21),4)','lt(get(21),5)')
+    .replace('lt(get(20),7)','lt(get(20),9)');
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
-  const pins = profiles[profile];
+  const profile = ['wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const pins = profile==='wide' ? {
+    ...profiles.math,
+    source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
+    raw:'57ae1b47480eccd0d289b46552708c4081280ea75aae3bbc7afe404ff3a73dec',
+    direct:'3ff45aed94d05965e3a8e7f9116d363d602e222302d2325ff7ec518f1538c117',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,'wide'),
+  } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'math' ? mathSource(read,lines)
+  const body = profile === 'wide' ? wideSource(read,lines)
+    : profile === 'math' ? mathSource(read,lines)
     : profile === 'tree' ? treeSource(read)
     : profile === 'nest' ? nestSource(read)
     : profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
@@ -284,7 +296,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const template = read('mixed-lower.runelle').split('\n');
   const size = s=>s.replaceAll('6975',String(bytes.length)).replaceAll('7007',String(bytes.length+32))
     .replaceAll('7100',String(pins.cells));
-  const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read(profile+'-sites.inc')+
+  const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read((profile==='wide' ? 'math' : profile)+'-sites.inc')+
     size(template.slice(-7).join('\n'))),pins.lower);
   const pass = compile(lower);
   assert.equal(pass.status,0);
@@ -298,7 +310,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -308,7 +320,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['top','graph','nest','tree','math'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['top','graph','nest','tree','math','wide'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

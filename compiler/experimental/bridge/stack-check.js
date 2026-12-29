@@ -80,7 +80,7 @@ function assembly(source,mixed=false,pass=false) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,wide:49})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -120,7 +120,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['bind','value','param','call','args','decl','entry','top','graph','nest','tree','math'].includes(mixed)) return;
+    if (['bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';

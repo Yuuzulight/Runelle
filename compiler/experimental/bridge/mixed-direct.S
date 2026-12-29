@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef WIDE
+.set MATH,1
+.endif
 .ifdef MATH
 .set TREE,1
 .endif
@@ -42,7 +45,11 @@
 .endif
 .set capacity,248
 .set origin,0
+.ifdef WIDE
+.set observations,244
+.else
 .set observations,212
+.endif
 .else
 .ifdef NEST
 .set endcode,20642
@@ -174,6 +181,12 @@
     jae .Leof
     inc DWORD PTR [r15+cursor]
     movzx eax,BYTE PTR [rbx+rax+14]
+.ifdef WIDE
+    # Preserve the extra byte in RNSB. Detect excess on read, never
+    # by treating a truncated snapshot as EOF.
+    cmp DWORD PTR [r15+cursor],8192
+    ja .Lbad
+.endif
     ret
 .Leof:
     cmp BYTE PTR [rbx+8],0
@@ -701,7 +714,11 @@
     # can be replaced. A frame owns exactly three consecutive cells.
     mov esi,[r15+84]
     dec esi
+.ifdef WIDE
+    cmp esi,4
+.else
     cmp esi,3
+.endif
     ja .Lbad
     lea esi,[rsi+rsi*2+1]
     cmp eax,esi
@@ -762,7 +779,11 @@
     cmp edi,1
     ja .Lbad
     mov eax,[r15+steps]
+.ifdef WIDE
+    cmp eax,8
+.else
     cmp eax,6
+.endif
     jae .Lbad
     shl eax,4
     mov [r15+rax+trace+116],esi
@@ -1029,7 +1050,11 @@
     sub eax,r12d
 .ifdef TREE
 .ifdef MATH
+.ifdef WIDE
+    cmp eax,16
+.else
     cmp eax,13
+.endif
 .else
     cmp eax,14
 .endif
