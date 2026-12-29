@@ -32,17 +32,17 @@ INSERTIONS = {"extra-get": b"    get(1)\n", "identity-get-put": b"    put(1,get(
 EXTRA = {"extra-get": {"get": 1}, "identity-get-put": {"get": 1, "put": 1}}
 COMPILER_HASH = "17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a"
 
-def decode_sites(blob):
+def decode_sites(blob, instruction=INSTRUCTION, limit=10_000_000):
     h = blob.hex().upper()
-    if not blob.startswith(b"\x41\xbd" + (10_000_000).to_bytes(4, "little")):
-        raise AssertionError("Expected original 10M limited native profile")
+    if not blob.startswith(b"\x41\xbd" + limit.to_bytes(4, "little")):
+        raise AssertionError("Expected limited native profile prefix")
     pc = 0
     starts, targets = set(), []
     ticks = 0
     counts = Counter()
     sites = []
     while pc < len(blob):
-        m = INSTRUCTION.match(h, 2 * pc)
+        m = instruction.match(h, 2 * pc)
         if not m:
             raise AssertionError(f"Unrecognized/truncated/unguarded instruction at byte {pc}")
         op = m.group()

@@ -1,10 +1,7 @@
 name: Windows competitor benchmark
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/**'
-      - '.github/workflows/windows-benchmarks.yml'
+  # Previously verified cold/dynamic/service suite; opt-in to avoid duplicate runs.
   workflow_dispatch:
     inputs:
       mode:

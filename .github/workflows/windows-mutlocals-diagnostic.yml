@@ -1,0 +1,57 @@
+name: Windows experimental mutable-local diagnostic
+
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/windows/bench-mutlocals.py'
+      - 'benchmarks/windows/runtime-loop-mut.runelle'
+      - '.github/workflows/windows-mutlocals-diagnostic.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-mutlocals-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CANDIDATE_SHA: ff202c2df703fa14fa5de8f72ffd6201bfd45f10
+
+jobs:
+  fixed-native:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate-src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build same-candidate representations once and run fixed inputs
+        shell: cmd
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python harness/benchmarks/windows/bench-mutlocals.py --candidate-root candidate-src --candidate-sha %CANDIDATE_SHA% --output mutlocals-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-experimental-mutlocals-results
+          path: mutlocals-results.json
+          if-no-files-found: error
+          retention-days: 14
