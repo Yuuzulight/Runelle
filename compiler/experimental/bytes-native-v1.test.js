@@ -80,6 +80,11 @@ const expressions = [
     b=>b.length ? [5,1] : [4,0]]),
 ].map(([body,fault])=>({source:prefix+body,fault}));
 
+const literals = ['add','sub','mul','div'].flatMap(op=>
+  [-2147483648,-129,-128,0,127,128,2147483647].map(n=>({
+    source:prefix+'return '+op+'(length(input()),'+n+')',fault:()=>[4,0]
+  })));
+
 const divisions = [
   ...[[7,3],[-7,3],[7,-3],[-7,-3],[-1,2],[0,-1],[-2147483648,1],
     [-2147483648,-1],[-2147483648,0],[-2147483648,-2147483648],
@@ -166,15 +171,40 @@ test('expression subset rejects invalid IR, unsupported dead code and excess exp
   assert.notDeepEqual(compileExpression(src).object,compileExpression(src.replace('7','8')).object);
 });
 
-for (const [name,ids] of [
+const suites = [
   ['closed native Bytes fixtures',[...programs.keys()]],
   ['native #83 PCM16',['pcm16']],
   ['native expression subset',expressions],
+  ['literal operands',literals],
   ['native expression division',divisions],
   ['native expression repeat',repeats],
   ['reusable #83 PCM16',reusablePCM],
-])
-test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
+];
+
+const {createHash}=require('node:crypto');
+function record(hash,code) {
+  const size=Buffer.alloc(4);
+  size.writeUInt32LE(code.length);
+  hash.update(size).update(code);
+}
+function checkHost({platform,arch}) {
+  if (platform!=='linux'||arch!=='x64') throw Error('Bytes native execution requires Linux x64');
+}
+
+function checkObject(object,code) {
+  validate(object,code);
+  for (const at of [0,18,136,152,196,232,413,414,432,479,480,object.length-1]) {
+    const bad = Buffer.from(object);
+    bad[at]^=1;
+    assert.throws(()=>validate(bad,code),assert.AssertionError);
+  }
+  assert.throws(()=>validate(Buffer.concat([object,Buffer.alloc(1)]),code),assert.AssertionError);
+}
+
+function runNative(t,ids,host=process) {
+  checkHost(host);
+  checkHost(process);
+  const hash=createHash('sha256');
   const pcm = ids[0]==='pcm16' || ids===reusablePCM;
   const general = typeof ids[0]==='object';
   assert.equal(process.argv.length,2);
@@ -202,13 +232,8 @@ test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
     assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
     tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
     const code = fs.readFileSync(join(cwd,'ref.bin'));
-    validate(object,code);
-    for (const at of [0,18,136,152,196,232,413,414,432,479,480,object.length-1]) {
-      const bad = Buffer.from(object);
-      bad[at]^=1;
-      assert.throws(()=>validate(bad,code),assert.AssertionError);
-    }
-    assert.throws(()=>validate(Buffer.concat([object,Buffer.alloc(1)]),code),assert.AssertionError);
+    record(hash,code);
+    checkObject(object,code);
     fs.writeFileSync(join(cwd,'main.o'),object);
     tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
     const exe = fs.readFileSync(join(cwd,'main'));
@@ -260,4 +285,53 @@ test(name, {skip:process.platform!=='linux'||process.arch!=='x64'}, t=>{
     }
   }
   t.diagnostic(JSON.stringify({fixtures:ids.length,calls,missing,rejected}));
+  return hash.digest('hex');
+}
+
+
+// GNU as 2.44 references from the independent assembly paths above.
+// Hash each ordered sequence of (uint32 LE size, .text bytes). Linux
+// reassembles and rechecks these digests as well as every linked symbol.
+// Foreign hosts check ELF output and refusal only. No toolchain fallback.
+const referenceHashes = [
+  'a44ef59c38c41b3ba9b63ac2903bbf0dcdfb86b0c09b11e5c757cabf9aa5a1a7',
+  'f2ab9aa36e1d07443adaa40272f504f89c7146d7eade7a94a8e856ac0b82f83b',
+  '217abf73f50e9e713842b1c5a0ecd18a751b630d30a370a30d8eade1f4a69884',
+  'ac789aa46ccc28354cb7da0f59152aa6fa6dd3e71a94beb7ed343bdd39129f52',
+  'ecfb73a21941e0d4890e9592bce839d14ee535a346b6cd225e0dc37ec43bb903',
+  '281eecfa9c0600c4402ee1f08a299f2d8e8b32c4dc4d3b328ae7f54cb86e8d6c',
+  '7c2865816ebae1a9188a90bd2c914e23b6a2522823cfa198139e9d4d7376db82',
+];
+
+test('Bytes native entry rejects foreign hosts before setup',()=>{
+  assert.equal(suites.length,referenceHashes.length);
+  for (const [platform,arch] of [['win32','x64'],['darwin','arm64'],['darwin','x64'],
+    ['linux','arm64'],['linux','ia32'],['freebsd','x64']])
+    assert.throws(()=>runNative(null,[],{platform,arch}),/requires Linux x64/);
 });
+
+for (const [index,[name,ids]] of suites.entries()) {
+  test('static Linux x64 ELF only / '+name,t=>{
+    const hash=createHash('sha256');
+    for (const id of ids) {
+      const build=()=>typeof id==='object' ? compileExpression(id.source) : compile(id);
+      const first=build(), second=build();
+      assert.deepEqual(first,second);
+      const text=second.object.subarray(480);
+      record(hash,text);
+      checkObject(first.object,text);
+      for (const bad of malformed())
+        assert.throws(()=>executeWire(first.wire,bad),e=>e.detail?.code==='InvalidBytesFrame');
+    }
+    assert.equal(hash.digest('hex'),referenceHashes[index]);
+    t.diagnostic(ids.length+' deterministic Linux x64 objects checked without execution');
+  });
+  if (process.platform==='linux' && process.arch==='x64') {
+    test(name,t=>assert.equal(runNative(t,ids),referenceHashes[index]));
+  } else {
+    test('native execution refused on this host / '+name,t=>{
+      assert.throws(()=>runNative(t,ids),/requires Linux x64/);
+      t.diagnostic('No native qualification on '+process.platform+' '+process.arch);
+    });
+  }
+}
