@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process'),{createHash}=require('node:crypto');
-const BASE='78343140c43cd5a33df013b165dd7cc74688de08',SHA='9b1319e44c0f7390734372828ec5422526706dc9';
+const BASE='9b1319e44c0f7390734372828ec5422526706dc9',SHA='0eea7e4d2e5eed924ad0a063909620b2d0269cee';
 const [baselineCheckout,checkout,out]=process.argv.slice(2).map(x=>path.resolve(x));assert.equal(process.argv.length,5);
 assert.equal(process.platform,'win32');assert.equal(process.arch,'x64');
 const prior=path.join(baselineCheckout,'compiler','experimental'),candidate=path.join(checkout,'compiler','experimental');
@@ -60,17 +60,17 @@ try{
   assert.equal(tool('git',['-C',checkout,'rev-parse','HEAD']).toString().trim(),SHA);
   assert.equal(tool('git',['-C',baselineCheckout,'rev-parse','HEAD']).toString().trim(),BASE);
   const oldObj=prevCompile(f.source,'windows-x64').object,oldCode=prevValidate.validateObject(oldObj);
-  assert.equal(oldCode.length,92);assert.equal(hash(oldCode),'54d7d4be3624b392fbc90dc27ccd3b97da854bb187e379c8c7fb9ea967be6642');
-  assert.equal(hash(oldObj),'481510a3161d93dad844c609e89d5f1975d44380f8fb8d420ac97cea88e4b12b');
+  assert.equal(oldCode.length,80);assert.equal(hash(oldCode),'22cc5be58bbc614cfc6158695e94d52d1a17f5f8885e246477f0089ae3a14d1f');
+  assert.equal(hash(oldObj),'a52480686d6f5fc59e48a6f5306169e00da1bc89ce68b10585e43786a633354b');
   assert.deepEqual(prevCompile(f.source,'windows-x64').object,oldObj);
   write('Baseline.obj',oldObj);write('prior-ref.asm',prevFixtures.reference(prevFixture));
   tool(ml,['/nologo','/c','/Foprior-ref.obj','prior-ref.asm']);
   const oldRef=prevValidate.referenceText(read('prior-ref.obj'));assert.deepEqual(prevValidate.decode(oldCode),prevValidate.decode(oldRef));assert.deepEqual(oldCode,oldRef);
   const candidateObj=compilePair(f.source,'windows-x64').object;
   assert.deepEqual(compilePair(f.source,'windows-x64').object,candidateObj);
-  const code=validateObject(candidateObj);assert.equal(code.length,80);
-  assert.equal(hash(code),'22cc5be58bbc614cfc6158695e94d52d1a17f5f8885e246477f0089ae3a14d1f');
-  assert.equal(hash(candidateObj),'a52480686d6f5fc59e48a6f5306169e00da1bc89ce68b10585e43786a633354b');
+  const code=validateObject(candidateObj);assert.equal(code.length,130);
+  assert.equal(hash(code),'3221bde3e6986bc57b375dfc3d2e3285ffdb5cc03e5db8d5e6ad82df1d367083');
+  assert.equal(hash(candidateObj),'75b3ba6d927b7d96b79bb424c009a74f6628eac047b274a067844a31bdacf6bb');
   write('Candidate.obj',candidateObj);write('reference.asm',reference(f));
   tool(ml,['/nologo','/c','/Foreference.obj','reference.asm']);
   const ref=referenceText(read('reference.obj'));assert.deepEqual(decode(code),decode(ref));assert.deepEqual(code,ref);
@@ -90,8 +90,25 @@ try{
   tool('cl.exe',['/nologo','/O2','/W4','/WX','/TC','/c','/GS-','/Zl','/Gy','/FoC-checked.obj',C]);
   tool('rustc',['--edition=2021','--crate-type=lib','--emit=obj','-Copt-level=3','-Coverflow-checks=yes','-Cpanic=abort',R,'-o','Rust-checked.obj']);
   tool('cl.exe',['/nologo','/O2','/W4','/WX','/std:c11','/TC','/c','/Fohost.obj',H]);
-  const arms=['Baseline','Candidate','C-checked','Rust-checked'],build={},edges=f.pairs.map(([a,b])=>[a,b,expected(f,[a,b])]);
+  const CF=path.join(__dirname,'pair191-formula.c'),RF=path.join(__dirname,'pair191-formula.rs');
+  const formulas={c:hash(fs.readFileSync(CF)),rust:hash(fs.readFileSync(RF))};
+  assert.deepEqual(formulas,{c:'047080317184718f1815b85931193770efb8bcd0266fca864203d67a3bc86a12',
+    rust:'4eb31c14def62d02024e6352bba130eb9807f79e6729c3ca997af609ada1b6cd'});
+  tool('cl.exe',['/nologo','/O2','/W4','/WX','/TC','/c','/GS-','/Zl','/Gy','/FoC-formula.obj',CF]);
+  tool('rustc',['--edition=2021','--crate-type=lib','--emit=obj','-Copt-level=3','-Coverflow-checks=yes','-Cpanic=abort',RF,'-o','Rust-formula.obj']);
+  const arms=['Baseline','Candidate','C-checked','Rust-checked','C-formula','Rust-formula'],build={},edges=f.pairs.map(([a,b])=>[a,b,expected(f,[a,b])]);
   for(const [a,b,e]of edges)assert.equal(interpreted(f,a,b),e);
+  // Untimed overflow immediately before or after the last affordable step.
+  for(const n of [-2147483648,-1,0,1,2,3,1425,1426,1427,1428,1429,9999,10000,10001,2147483647]){
+    const k=Math.min(1427,Math.max(0,n)),sum=k*(k-1)/2;
+    for(const x of [-2147483648+k-1,-2147483648+k,-2147483648+k+1,
+                    2147483647-sum-1,2147483647-sum,2147483647-sum+1,-1,0,1]){
+      if(x< -2147483648||x>2147483647)continue;
+      const e=expected(f,[n,x]);assert.equal(interpreted(f,n,x),e);
+      edges.push([n,x,e]);
+    }
+  }
+  assert.ok(edges.length<=256);
   let positive=0,negative=0;
   const rows=Array.from({length:256},(_,i)=>{
     const n=1+(i*811+211)%1427,x=(i*157+73)%257-128;
@@ -102,6 +119,8 @@ try{
   for(const col of [0,1])assert.equal(new Set(rows.map(r=>r[col])).size,256);
   assert.ok(positive>0&&negative>0);assert.equal(positive+negative,184319);
   const data=pack(rows),faults=pack(edges),checksum=BigInt.asUintN(64,256n*rows.reduce((s,r)=>s+r[2],0n));
+  assert.equal(hash(data),'9a7fdf6a2bc95171431a1fa89397025b90e2f954f23baf0379a9ffc028fa343f');
+  assert.equal(checksum,10813636864n);
   let probes=0,verified=0;
   for(const arm of arms){
     const obj=read(arm+'.obj'),leaf=arm==='Baseline'?prevValidate.validateObject(obj):arm==='Candidate'?validateObject(obj):controlText(obj);
@@ -136,9 +155,13 @@ try{
     build[arm]={object_sha256:hash(obj),code_sha256:hash(leaf),code_bytes:leaf.length,pe_sha256:hash(pe),pe_bytes:pe.length,
       probe_pe_sha256:hash(read(probeExe)),strict_shadow:strict,linked_disassembly:disassembly};
   }
+  assert.equal(probes,744);assert.equal(verified,arms.length*(edges.length+256));
   const schedule=[];
-  for(let round=0;round<7;round++){
-    const k=Math.floor(round/2)%arms.length,order=arms.slice(k).concat(arms.slice(0,k));if(round%2)order.reverse();
+  for(let round=0;round<12;round++){
+    // Balanced order. Each arm occupies each position twice and follows
+    // every other arm twice within rounds.
+    const order=[0,1,5,2,4,3].map(i=>arms[(i+round)%6]);
+    if(round>=6)order.reverse();
     const row={round,order,ns_per_call:{}};
     for(const arm of order){
       const [total,ticks,freq]=tool(path.join(dir,arm+'.exe'),['batch'],data).toString().trim().split(/\s+/).map(BigInt);
@@ -147,7 +170,7 @@ try{
     }
     schedule.push(row);
   }
-  const median=xs=>[...xs].sort((a,b)=>a-b)[Math.floor(xs.length/2)],results={};
+  const median=xs=>{const a=[...xs].sort((x,y)=>x-y);assert.equal(a.length,12);return (a[5]+a[6])/2;},results={};
   for(const arm of arms){
     const samples=schedule.map(r=>r.ns_per_call[arm].ns);
     const delta=schedule.map(r=>r.ns_per_call[arm].ns-r.ns_per_call.Candidate.ns);
@@ -155,15 +178,15 @@ try{
       paired_peer_over_candidate:median(schedule.map(r=>r.ns_per_call[arm].ns/r.ns_per_call.Candidate.ns)),
       candidate_wins:delta.filter(x=>x>0).length,delta_ns_min:Math.min(...delta),delta_ns_max:Math.max(...delta)};
   }
-  const ret={protocol:'windows-pair134-matched-mixed-threshold-v1',baseline_head:BASE,exact_head:SHA,source:f.source,source_sha256:hash(f.source),
-    harness_head:tool('git',['-C',__dirname,'rev-parse','HEAD']).toString().trim(),input_sha256:hash(data),
+  const ret={protocol:'windows-191-formulas-v1',baseline_head:BASE,exact_head:SHA,source:f.source,source_sha256:hash(f.source),
+    campaign_head:process.env.GITHUB_SHA,harness_head:tool('git',['-C',__dirname,'rev-parse','HEAD']).toString().trim(),input_sha256:hash(data),
     fixtures:rows.map(([n,x,y])=>[n,x,y.toString()]),fault_inputs:edges.map(([n,x,y])=>[n,x,y.toString()]),
     reference_code_sha256:hash(ref),reference_code_bytes:ref.length,baseline_reference_code_sha256:hash(oldRef),baseline_reference_code_bytes:oldRef.length,abi_probes:probes,preflight_checks:verified,
-    timed_checks:7*4*256*256,passes:256,branch_visits_per_pass:{positive,negative},checksum:checksum.toString(),build,schedule,results,
+    timed_checks:schedule.length*arms.length*256*256,passes:256,branch_visits_per_pass:{positive,negative},checksum:checksum.toString(),build,schedule,results,
     host:{image:process.env.ImageOS,image_version:process.env.ImageVersion,cpu:metadata('powershell.exe',['-NoProfile','-Command','(Get-CimInstance Win32_Processor).Name']).trim(),logical_cpus:os.cpus().length},
     toolchains:{node:process.version,msvc:metadata('cl.exe',['/Bv']),rust:metadata('rustc',['--version','--verbose'])},
-    source_hashes:{host:hash(fs.readFileSync(H)),c:hash(fs.readFileSync(C)),rust:hash(fs.readFileSync(R))},
-    limitations:['Exact #132 and #134 matched repeat-mixed-threshold private leaves; not #119 Linux threshold algorithm, not general throughput.','QPC in-process batch includes identical external call/checksum/check overhead; startup excluded.','Checks all runtime values; all timed inputs succeed; faults separately tested.','Seven interleaved rounds on hosted VM, not dedicated hardware; 256 passes per batch, same tool-specific controls.']};
+    source_hashes:{formulas,host:hash(fs.readFileSync(H)),c:hash(fs.readFileSync(C)),rust:hash(fs.readFileSync(R))},
+    limitations:['Exact #134 and monotone range matched repeat-mixed-threshold private leaves; not #119 Linux threshold algorithm, not general throughput.','QPC in-process batch includes identical external call/checksum/check overhead; startup excluded.','Checks all runtime values; all timed inputs succeed; faults separately tested.','Twelve interleaved rounds on hosted VM, not dedicated hardware; 256 passes per batch, same tool-specific controls.']};
   fs.writeFileSync(out,JSON.stringify(ret,null,2)+'\n');
-  console.log('PAIR134_JSON_BEGIN');console.log(JSON.stringify(ret));console.log('PAIR134_JSON_END');
+  console.log('PAIR191_JSON_BEGIN');for(const part of JSON.stringify(ret).match(/.{1,7000}/gu))console.log('PART '+part);console.log('PAIR191_JSON_END');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

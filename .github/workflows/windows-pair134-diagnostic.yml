@@ -1,15 +1,14 @@
-name: 'Windows matched #132 to #134 checked adjustment'
+name: Windows x64 matched range confirmation
 on:
-  workflow_dispatch:
   push:
-    branches: [nova/windows-competitor-benchmark-20261229, codex/pair134-wrapped-proof]
+    branches: [codex/win191-formula-confirmation]
     paths:
-      - 'benchmarks/windows/pair134-*'
-      - '.github/workflows/windows-pair134-diagnostic.yml'
+      - 'benchmarks/windows/pair191-*'
+      - '.github/workflows/windows-pair191-diagnostic.yml'
 permissions:
   contents: read
 concurrency:
-  group: windows-pair134-${{ github.ref }}
+  group: windows-pair191-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   fixed-leaf:
@@ -22,12 +21,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 9b1319e44c0f7390734372828ec5422526706dc9
+          ref: 0eea7e4d2e5eed924ad0a063909620b2d0269cee
           path: candidate-src
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 78343140c43cd5a33df013b165dd7cc74688de08
+          ref: 9b1319e44c0f7390734372828ec5422526706dc9
           path: baseline-src
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -37,7 +36,7 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
-      - name: Qualify both exact leaves and controls, capture linked disassembly, then measure seven QPC rounds
+      - name: Qualify both exact leaves and controls, capture linked disassembly, then measure twelve QPC rounds
         shell: cmd
         env:
           PYTHONUTF8: '1'
@@ -46,13 +45,11 @@ jobs:
           if not defined VSPATH exit /b 1
           call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
-          node harness\benchmarks\windows\pair134-check.js baseline-src
-          if errorlevel 1 exit /b 1
-          python -c "import sys,subprocess;sys.path.insert(0,r'harness\benchmarks\windows');import bench;bench.discover_msvc();subprocess.check_call(['node',r'harness\benchmarks\windows\pair134-bench.js','baseline-src','candidate-src','pair134-results.json'])"
+          python -c "import sys,subprocess;sys.path.insert(0,r'harness\benchmarks\windows');import bench;bench.discover_msvc();subprocess.check_call(['node','--test','compiler/experimental/windows-pair.test.js'],cwd='candidate-src');subprocess.check_call(['node',r'harness\benchmarks\windows\pair134-bench.js','baseline-src','candidate-src','pair191-results.json'])"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-pair134-results
-          path: pair134-results.json
+          name: windows-pair191-results
+          path: pair191-results.json
           if-no-files-found: error
           retention-days: 14
