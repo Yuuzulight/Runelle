@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { lower,verify } = require('../../scalar');
-const { run } = require('../../../runelle/pure');
+const { run,parseScalar } = require('../../../runelle/pure');
 const { compile } = require('../linux-x64');
 const { decode } = require('./hosted');
 
@@ -69,8 +69,14 @@ for (const at of [0,7,11]) {
 function encode(source) {
   const ir = lower(source);
   verify(ir);
-  assert.equal(ir.length,1);
-  const bytes = [1];
+  const {functions} = parseScalar(source);
+  assert.equal(ir.length,functions.size+1);
+  assert(functions.size <= 16);
+  for (const [name,fn] of functions) {
+    assert(/^[a-z]{1,6}$/.test(name));
+    assert(!fn.types.length && !fn.requires.length && !fn.ensures.length);
+  }
+  const bytes = functions.size ? [2,functions.size] : [1];
   let nodes = 0;
   function walk([op,type,n,args],depth) {
     assert(type === 'Int' && depth <= 16 && ++nodes <= 63);
@@ -78,25 +84,31 @@ function encode(source) {
       const value = Buffer.alloc(4);
       value.writeInt32LE(n);
       bytes.push(0,...value);
+    } else if (op === 'call') {
+      assert.equal(args.length,0);
+      bytes.push(4,n);
     } else {
       assert(['add','sub','mul'].includes(op));
       bytes.push({add:1,sub:2,mul:3}[op]);
       for (const arg of args) walk(arg,depth+1);
     }
   }
-  walk(ir[0][2],1);
-  assert(bytes.length <= 192);
+  for (const [,,body] of ir) walk(body,1);
+  assert(bytes.length <= (functions.size ? 225 : 192));
   return Buffer.from(bytes);
 }
-for (const s of ['return true','return div(1,1)','fn f()->Int{return 1} return f()'])
+for (const s of ['return true','return div(1,1)','fn f(x:Int)->Int{return x} return f(1)'])
   assert.throws(() => encode('program '+s));
 
 // Independent prefix reader and instruction decoder. Consume both streams
 // exactly, including unreachable right operands. Only record abstract events.
 function validate(input,body) {
-  assert(input.length <= 192 && input[0] === 1 && body.length <= 1136);
-  let i = 1, pc = 0, nodes = 0;
-  const events = [];
+  const count = input[0] === 2 ? input[1] : 0;
+  assert(input[0] === 1 || (input[0] === 2 && count >= 1 && count <= 16));
+  assert(input.length <= (count ? 225 : 192) && body.length <= (count ? 1488 : 1136));
+  let i = count ? 2 : 1, pc = 0, nodes = 0;
+  const starts = [], frames = [];
+  let events;
   function take(hex) {
     const end = pc+hex.length/2;
     assert.equal(body.toString('hex',pc,end),hex);
@@ -119,6 +131,12 @@ function validate(input,body) {
       assert.equal(value,input.readInt32LE(i));
       pc += 4; i += 4;
       events.push(value);
+    } else if (tag === 4) {
+      const id = input[i++];
+      assert(id < frames.length);
+      branch('e8',69+starts[id]);
+      take('4881c400000000');
+      events.push({call:id});
     } else {
       assert(tag === 1 || tag === 2 || tag === 3);
       expr(depth+1); take('50');
@@ -128,36 +146,49 @@ function validate(input,body) {
       events.push(tag === 1 ? 'add' : tag === 2 ? 'sub' : 'mul');
     }
   }
-  take('554889e5');
-  expr(1);
-  take('5dc3');
+  for (let id=0; id<=count; id++) {
+    starts.push(pc);
+    events = [];
+    take('554889e5');
+    expr(1);
+    take('5dc3');
+    frames.push(events);
+  }
   assert.equal(i,input.length);
   assert.equal(pc,body.length);
-  return events;
+  return {frames,start:starts.at(-1)};
 }
 
-function model(events,fuel) {
-  const stack = [];
-  for (const event of events) {
-    if (event === 'fuel') {
-      if (--fuel < 0) return 'Limit';
-    } else if (typeof event === 'number') {
-      stack.push(BigInt(event));
-    } else {
-      const b = stack.pop(), a = stack.pop();
-      const result = event === 'add' ? a+b : event === 'sub' ? a-b : a*b;
-      if (result < -2147483648n || result > 2147483647n) return 'Overflow';
-      stack.push(result);
+function model({frames},fuel) {
+  function visit(id) {
+    const stack = [];
+    for (const event of frames[id]) {
+      if (event === 'fuel') {
+        if (--fuel < 0) return 'Limit';
+      } else if (typeof event === 'number') {
+        stack.push(BigInt(event));
+      } else if (typeof event === 'object') {
+        const result = visit(event.call);
+        if (typeof result === 'string') return result;
+        stack.push(result);
+      } else {
+        const b = stack.pop(), a = stack.pop();
+        const result = event === 'add' ? a+b : event === 'sub' ? a-b : a*b;
+        if (result < -2147483648n || result > 2147483647n) return 'Overflow';
+        stack.push(result);
+      }
     }
+    assert.equal(stack.length,1);
+    return stack[0];
   }
-  assert.equal(stack.length,1);
-  return Number(stack[0]);
+  const result = visit(frames.length-1);
+  return typeof result === 'string' ? result : Number(result);
 }
 function oracle(source) {
   try { return run(source); }
   catch (e) {
-    if (e.detail?.code !== 'Overflow') throw e;
-    return 'Overflow';
+    if (!['Overflow','Limit'].includes(e.detail?.code)) throw e;
+    return e.detail.code;
   }
 }
 const chain = n => 'add(1,'.repeat(n)+'1'+')'.repeat(n);
@@ -186,7 +217,7 @@ const previous = [
   [tree(5,'mul'),1],
 ];
 // Call nesting is explicit in Runelle. Reject infix and bare grouping.
-const cases = [
+const arithmetic = [
   ...previous,
   ['add(2,mul(3,4))',14],['mul(add(2,3),4)',20],
   ['sub(sub(10,4),1)',5],['sub(10,sub(4,1))',7],
@@ -195,7 +226,50 @@ const cases = [
   [' add \t( 00005 ,\r\n mul ( - 3 , 2 ) ) ', -1],
   ['system\treturn-42',-42],['program return 1'.padEnd(8192),1],
 ];
+const fn = (name,body) => 'fn '+name+'()->Int{return '+body+'} ';
+const program = (defs,body) => 'program '+defs+'return '+body;
+const once = fn('base','-7');
+const names = 'abcdefghijklmnopq';
+const defs = n => [...names.slice(0,n)].map(name => fn(name,'1')).join('');
+// Calling level i costs 4*2^i - 2 visits, including the call itself.
+let fan = fn('a','0');
+for (let i=1; i<=12; i++) {
+  const prev = names[i-1]+'()';
+  fan += fn(names[i],'add('+prev+','+prev+')');
+}
+fan += fn('extra','a()')+fn('err','add(2147483647,1)');
+const exact = [...'lihgcaa'].map(c => c+'()').reduce((x,y) => 'add('+x+','+y+')');
+const near = exact.replace('a()','extra()');
+const full = program(defs(16),'add('+tree(4)+','+tree(3)+')');
+const calls = [
+  [program(once,'base()'),-7],
+  ['system art value ( ) -> Int { return - 42 } return value ( )',-42],
+  [program(once+fn('twice','add(base(),base())'),'sub(twice(),base())'),-7],
+  [program(fn('a','1')+fn('aa','41'),'add(a(),aa())'),42],
+  [program(fn('zzzzzz','-2147483648'),'zzzzzz()'),-2147483648],
+  [program(fn('unused','mul(65536,65536)'),'1'),1],
+  [program(fn('broken','mul(65536,65536)')+fn('nested','add(2,broken())'),'mul(0,nested())'),'Overflow'],
+  [program(defs(16),'p()'),1],
+  [program(fan,exact),0],
+  [program(fan,near),'Limit'],
+  [program(fan,'add(err(),m())'),'Overflow'],
+  [program(fan,'add(m(),err())'),'Limit'],
+  [full,24],
+];
+const cases = [...arithmetic,...calls];
+assert.equal(arithmetic.length,39);
 const rejected = [
+  program(once,'missing()'),program(once+once,'base()'),
+  program(fn('f','f()'),'f()'),program(fn('f','g()')+fn('g','f()'),'f()'),
+  program(fn('f','g()')+fn('g','1'),'f()'),program(once,'base(1)'),
+  program(fn('f','read()'),'1'),program(fn('f','write(1)'),'f()'),
+  program(fn('add','1'),'1'),program(fn('true','1'),'1'),
+  program(fn('toolong','1'),'1'),program(defs(17),'1'),
+  program(once,tree(5)),program(once,'base'),program(once,'base('),
+  'program fn f()->Int{return 1 return f()', 'program fn f()->Bool{return true} return f()',
+  'program fn f()->Int{return true} return f()', 'program fn f(x:Int)->Int{return x} return f(1)',
+  'program art f()->Int{return 1} return f()', 'program fn f()->Int requires true {return 1} return f()',
+  'system art f()->Int{write(1) return 0} return f()',
   '', 'program', 'programreturn 1', 'program return1', 'system returnadd(1,2)',
   'program return', 'system return -', 'program return 1'.padEnd(8193),
   ...['1+2*3','10-4-1','(1)','(1+2)*3','add((1),2)','add(1,2',
@@ -232,7 +306,7 @@ for (const [expression,want,shortFuel] of cases) {
   assert.equal(object.readBigUInt64LE(160),BigInt(object.length-text));
   const wrapper = '5541544883ec084989e441bb10270000e8300000004898e91e000000'+
     'b800000080e914000000b801000080e90a000000b802000080e9000000004c89e44883c408415c5dc3';
-  assert.equal(object.toString('hex',text,text+69),wrapper);
+  const entry = Buffer.from(wrapper,'hex');
   for (const host of hosts) {
     const result = host(input);
     assert.equal(result.status,0);
@@ -241,9 +315,14 @@ for (const [expression,want,shortFuel] of cases) {
     assert.deepEqual(host(input),result);
     const bytes = packed.subarray(549);
     const events = validate(input,bytes);
+    entry.writeInt32LE(48+events.start,17);
+    assert.deepEqual(packed.subarray(text,text+69),entry);
     assert.equal(model(events,10000),want);
+    if (expression === program(fan,exact)) assert.equal(model(events,9999),'Limit');
+    if (expression === program(fan,near)) assert.equal(model(events,10001),0);
     assert.deepEqual(bytes,object.subarray(text+69));
     if (host === stageThreeEmitter) roots.push([source,want,bytes,packed,input]);
+    if (expression === full) assert.equal(input.length,225);
     if (expression === left) assert.equal(model(events,4),'Overflow');
     if (expression === right) assert.equal(model(events,4),'Limit');
     if (shortFuel) assert.equal(model(events,4),shortFuel);
@@ -255,7 +334,7 @@ for (const [expression,want,shortFuel] of cases) {
       assert.equal(input.length,192);
       assert.equal(bytes.length,1105);
     }
-    if (expression === left || expression === 'sub(mul(6,8),add(9,-3))') {
+    if (expression === left || expression === 'sub(mul(6,8),add(9,-3))' || expression === calls[0][0]) {
       for (let at = 0; at < bytes.length; at++) {
         const bad = Buffer.from(bytes);
         bad[at] ^= 1;
@@ -276,14 +355,21 @@ assert.equal(digest(Buffer.concat(roots.slice(0,previous.length).map(row => row[
   'af15ad760af9e1695b42bae23a82dc0622356f66b68ee85ca668de454589c98a');
 
 // Full root and reference object corpus from 24801c0.
-assert.equal(digest(Buffer.concat(roots.map(row => row[2]))),
+assert.equal(digest(Buffer.concat(roots.slice(0,arithmetic.length).map(row => row[2]))),
   '8342b8e22f5f933666de8a35b69f6a2a6fda23b3c090efb83e50f9eb09c909b5');
-assert.equal(digest(Buffer.concat(roots.map(row => row[3]))),
+assert.equal(digest(Buffer.concat(roots.slice(0,arithmetic.length).map(row => row[3]))),
   'dbed627cb1c144a84753d9b86557f66b70ee2add5363dfe693f3ca526bde8f57');
 
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');
+const validCall = encode(calls[0][0]);
 const invalid = [
+  Buffer.concat([encode(full),Buffer.of(0)]),
+  Buffer.of(2,17),Buffer.of(2,1,4,0,4,0),Buffer.of(2,1,4,1,4,0),
+  Buffer.of(1,4,0),Buffer.concat([validCall,Buffer.of(0)]),
+  Buffer.concat([validCall.subarray(0,-1),Buffer.of(1)]),
+  Buffer.concat([validCall.subarray(0,-1),Buffer.of(255)]),
+  ...Array.from({length:validCall.length-1},(_,n) => validCall.subarray(0,n+1)),
   // The only input format is the bounded prefix tree.
   roots[0][2],roots[0][3],Buffer.concat([valid,roots[0][2]]),
   Buffer.of(1,4), Buffer.of(1,3,0,0,0,0,0,4),

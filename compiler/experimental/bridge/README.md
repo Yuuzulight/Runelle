@@ -5,7 +5,7 @@ Run the fixed, test-only experiment from a trusted checkout with Node 24.
     node compiler/experimental/bridge/bridge.test.js
 
 Two Runelle programs in the trusted bootstrap profile translate a closed
-expression. `parse.runelle` scans source and serializes a prefix tree.
+program. `parse.runelle` scans source and serializes typed Int expressions.
 `root.runelle` consumes that exact buffer and emits a complete Linux x64
 ELF64 relocatable object, including the private root and SysV entry.
 The JS host compares each prefix byte with an independent serialization
@@ -14,7 +14,7 @@ from the checked scalar frontend. The direct JS object writer serves as a byte-f
 ## Private source subset
 
 The parser accepts up to 8192 ASCII bytes containing `program` or `system`,
-then `return` and exactly one expression. Tokens use space, tab, CR or LF
+up to 16 nullary Int definitions, then `return` and one expression. Tokens use space, tab, CR or LF
 as whitespace. The minus sign can touch `return` or be separated from its
 decimal digits. Leading zeroes are valid. Literals accumulate as negative
 Int32 values with a precheck before each multiply and subtract, so the most
@@ -25,6 +25,17 @@ Each of `add`, `sub` and `mul` takes two comma-separated arguments in
 parentheses. Nesting specifies precedence and associativity. For example,
 `sub(sub(10,4),1)` gives 5 and `sub(10,sub(4,1))` gives 7. The reference
 grammar rejects infix operators and bare grouping parentheses.
+
+For example, `system art base()->Int{return 21} return add(base(),base())`
+returns 42. The standard spelling is `program fn base()->Int{return 21} return base()`.
+Names contain one to six lowercase ASCII letters. Each letter maps to
+1 through 26 in base 32, so keys are unique and fit in 30 bits. The reserved
+keys correspond to add, sub, mul, div, eq, lt, not, true, false, if, else
+and repeat. Parser cells 10 through 16 hold spelling, key and lookup state.
+Cells 300 through 315 store declarations in order. Only completed bodies
+are visible. Duplicates, unknown names, forward references, recursion,
+parameters, contracts, non-Int types and effectful constructs fail closed.
+Unused bodies are checked but consume no execution fuel.
 
 The scanner holds one byte of lookahead. Parser cells 0 through 2 track
 the byte, input count and expected character. Cells 3 through 6 hold the
@@ -46,23 +57,38 @@ above 16 (root at 1), or more than 63 nodes abort with status 2 before
 any write. At most 32 leaves and 31 binary operations fit, so the input occupies
 at most 192 bytes plus one EOF check.
 
+Version 2 starts with a declaration count byte (1 to 16), one prefix tree
+per declaration and the final return tree. Tag 4 takes a zero-based byte
+index strictly below the current frame index. Both versions share the
+63-node aggregate bound and depth 16 per tree. With 17 trees the maximum
+is 40 leaves and 23 binary nodes, or 225 bytes including the header.
+Call leaves are shorter than literals. The declaration-free version stays
+byte-identical and cannot refer to any function.
+
 Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
 the output count, pending byte, target and displacement. Cells 6 through 8
 hold depth, node count and the final write cursor. Cells 9 through 24
 save operator tags by depth while both children emit. A zero-initialized cell
-array buffers the object starting at cell 32 and the root at cell 581. Six frame bytes, 14 bytes per
-literal and up to 22 per operator bound the root at 1136 bytes.
-Addition and subtraction cost 21 bytes each. Multiplication costs 22.
+array buffers the object at cell 32 and private code at 581. A frame costs
+six bytes, a literal 14, a call 21, addition and subtraction 21 each, and
+multiplication 22. Version 1 still fits 1136 bytes. Version 2 reserves
+17 × 6 + 63 × 22 = 1488 bytes. Counts and the final frame offset use
+cells 25 through 27. Frame starts occupy cells 2100 through 2116, above
+the buffer ending at cell 2068.
 
 ## Code contract
 
-The sole function starts at .text+69 in the pinned Linux wrapper. Each
+The first frame starts at .text+69. The wrapper calls the last frame using
+a signed rel32 displacement of 48 plus the final frame offset. Each call
+targets the exact start of an earlier frame. The private convention returns
+eax and retains the reference encoder's zero-byte stack adjustment. Calls
+share r11d, including deeply reused callees. Across all frames each
 node decrements r11d before evaluating children and branches on sign to
 Limit at +48. Each binary operation pushes both results in source order,
 pops right into rcx and left into rax, then uses add, sub or signed imul
 with destination eax and source ecx. Overflow branches to +28. Both targets precede every site. The emitter therefore resolves
 each reference immediately, without accepting labels or offsets from input.
-After the two-byte branch opcode, the signed displacement equals the target
+After a two-byte fault branch opcode, the signed displacement equals the target
 minus (69 + current body position + 4). The bounded buffer keeps this
 subtraction inside Int32. The test pins the wrapper bytes and independently
 checks all instruction boundaries, targets, immediates and the exact end.
@@ -71,7 +97,7 @@ checks all instruction boundaries, targets, immediates and the exact end.
 
 The packager shares the emitter's private cells. It never reads an object,
 wrapper, machine-code body or relocation from input. After the complete
-prefix tree and EOF check, the emitter fills the reserved space before the
+prefix stream and EOF check, the emitter fills the reserved space before the
 root and writes the entire buffer in order. Invalid trees produce no output.
 
 | File offset | Contents |
@@ -81,12 +107,12 @@ root and writes the entire buffer in order. Invalid trees produce no output.
 | 384 | Null symbol and global function execute |
 | 432 | Shared section and symbol names, then one byte of padding |
 | 480 | 69-byte SysV entry with the fixed fault and recovery labels |
-| 549 | Private root, ending at or before byte 1685 exclusive |
+| 549 | Private frames, ending at or before byte 2037 exclusive |
 
 Cells 9 through 11 hold the metadata cursor, value and halfword scratch.
 Unwritten bytes are zero in each fresh cell array. Every nonzero numeric
 field fits in the low two bytes. Both the .text size and the execute
-symbol size equal 69 plus the root length. Every branch resolves within
+symbol size equal 69 plus the combined frame lengths. Every branch resolves within
 .text, so the object needs no relocations.
 
 ## Hosted evidence
@@ -110,9 +136,11 @@ establish that the scalar compiler can compile itself.
 For each valid fixture both hosted builds must match the direct ELF object
 byte for byte. Only after structural validation
 does a JS event model compare results with the stable pure interpreter.
-With 63 nodes, real 10000-step exhaustion is unreachable. A separate
-four-unit model probe distinguishes left overflow from exhaustion before
-the right operand finishes. Corrupted bodies are decoder negatives only.
+The shared-call fixture doubles a previous call at each level. Calling
+level i visits 4 × 2^i − 2 nodes. Levels 11, 8, 7, 6, 2, 0 and 0 joined
+by six additions spend exactly 10000 visits. Wrapping one leaf in a
+further call spends 10001 and faults with Limit. Reversing overflow and
+fuel-exhausting operands checks which fault wins on real native code. Corrupted bodies are decoder negatives only.
 The hosted test executes no generated function natively. Pinned digests
 check the original ten roots, all 29 pre-parser roots, and all 39 roots
 and complete reference objects recorded before the packager change.
@@ -125,8 +153,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for all 39 sources, 44 source
-rejections and 54 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for all 52 sources, 66 source
+rejections and 70 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -167,7 +195,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 143 files. A separate negative control appends one space
+manifest of these 194 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -176,13 +204,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 39 prefixes
+executables. Stage three's native parser and packager produce 52 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 39 objects. Linked hashes are reported for the installed toolchain.
+all 52 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -198,14 +226,21 @@ run's validated objects proceed to the existing assembler and native checks.
   driver and the fixed eight-byte result host. Toolchain and kernel remain
   trusted. The private directory and time limits do not provide a sandbox.
 
+### Preserved comparison
+
+Commit `c69a397aa052a51ab2d30155a03188bcbe171169` records the earlier
+39-object, 44-source-rejection and 54-prefix-rejection corpus and the
+original component hashes. Those fixtures still run. The x64 seed
+and fixed-point compiler pins are unchanged. The parser and emitter
+source and executable pins changed together with the new grammar.
+
 ### What the arithmetic compiler still lacks
 
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
-statement sequencing, return, if/else and while. The arithmetic grammar
-currently accepts only one closed expression. The smallest syntax step is
-a resolved nullary function definition and call with explicit frame and
-depth checks. Further requirements are branch and loop lowering, signed
+statement sequencing, return, if/else and while. The arithmetic grammar allows
+only nonrecursive calls with expression bodies. Further requirements are
+bounded recursion, statement sequencing, branch and loop lowering, signed
 comparisons, equality, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only

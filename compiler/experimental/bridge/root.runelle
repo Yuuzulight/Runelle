@@ -1,14 +1,14 @@
 system
 art bad()->Int { return abort(2) }
 art byte()->Int {
-  if lt(get(0),192) {} else { bad() }
+  if lt(get(0),225) {} else { bad() }
   put(0,add(get(0),1))
   put(1,read())
   if lt(get(1),0) { bad() } else {}
   return get(1)
 }
 art emit()->Int {
-  if lt(get(2),1136) {} else { bad() }
+  if lt(get(2),1488) {} else { bad() }
   put(add(581,get(2)),get(3))
   return put(2,add(get(2),1))
 }
@@ -27,6 +27,18 @@ art jump()->Int {
   put(3,shr(get(5),24)) emit()
   return 0
 }
+art invoke()->Int {
+  if lt(byte(),get(26)) {} else { bad() }
+  put(3,232) emit()
+  put(5,sub(get(add(2100,get(1))),add(get(2),4)))
+  put(3,band(get(5),255)) emit()
+  put(3,band(shr(get(5),8),255)) emit()
+  put(3,band(shr(get(5),16),255)) emit()
+  put(3,shr(get(5),24)) emit()
+  put(3,72) emit() put(3,129) emit() put(3,196) emit()
+  put(3,0) emit() emit() emit() emit()
+  return 0
+}
 art expr()->Int {
   if lt(get(6),16) {} else { bad() }
   if lt(get(7),63) {} else { bad() }
@@ -39,22 +51,24 @@ art expr()->Int {
     put(3,byte()) emit() put(3,byte()) emit()
     put(3,byte()) emit() put(3,byte()) emit()
   } else {
-    if lt(get(1),4) {} else { bad() }
-    put(add(8,get(6)),get(1))
-    expr() put(3,80) emit()
-    expr() put(3,80) emit()
-    put(3,89) emit() put(3,88) emit()
-    if eq(get(add(8,get(6))),1) {
-      put(3,1) emit() put(3,200) emit()
-    } else {
-      if eq(get(add(8,get(6))),2) {
-        put(3,41) emit() put(3,200) emit()
+    if eq(get(1),4) { invoke() } else {
+      if lt(get(1),4) {} else { bad() }
+      put(add(8,get(6)),get(1))
+      expr() put(3,80) emit()
+      expr() put(3,80) emit()
+      put(3,89) emit() put(3,88) emit()
+      if eq(get(add(8,get(6))),1) {
+        put(3,1) emit() put(3,200) emit()
       } else {
-        if eq(get(add(8,get(6))),3) {} else { bad() }
-        put(3,15) emit() put(3,175) emit() put(3,193) emit()
+        if eq(get(add(8,get(6))),2) {
+          put(3,41) emit() put(3,200) emit()
+        } else {
+          if eq(get(add(8,get(6))),3) {} else { bad() }
+          put(3,15) emit() put(3,175) emit() put(3,193) emit()
+        }
       }
+      put(4,28) jump()
     }
-    put(4,28) jump()
   }
   return put(6,sub(get(6),1))
 }
@@ -139,8 +153,8 @@ art entry()->Int {
   put(10,131) octet() put(10,236) octet() put(10,8) octet() put(10,73) octet()
   put(10,137) octet() put(10,228) octet() put(10,65) octet() put(10,187) octet()
   put(10,16) octet() put(10,39) octet() put(10,0) octet() put(10,0) octet()
-  put(10,232) octet() put(10,48) octet() put(10,0) octet() put(10,0) octet()
-  put(10,0) octet() put(10,72) octet() put(10,152) octet() put(10,233) octet()
+  put(10,232) octet() put(10,add(48,get(27))) half()
+  put(10,0) octet() octet() put(10,72) octet() put(10,152) octet() put(10,233) octet()
   put(10,30) octet() put(10,0) octet() put(10,0) octet() put(10,0) octet()
   if eq(get(9),508) {} else { bad() }
   put(10,184) octet() put(10,0) octet() put(10,0) octet() put(10,0) octet()
@@ -161,12 +175,27 @@ art entry()->Int {
   if eq(get(9),549) {} else { bad() }
   return 0
 }
-art main()->Int {
-  if eq(byte(),1) {} else { bad() }
+art frame()->Int {
+  put(add(2100,get(26)),get(2))
   put(3,85) emit() put(3,72) emit() put(3,137) emit() put(3,229) emit()
   expr()
-  if eq(read(),-1) {} else { bad() }
   put(3,93) emit() put(3,195) emit()
+  return 0
+}
+art main()->Int {
+  if eq(byte(),1) {} else {
+    if eq(get(1),2) {} else { bad() }
+    put(25,byte())
+    if get(25) {} else { bad() }
+    if lt(get(25),17) {} else { bad() }
+  }
+  while lt(get(26),get(25)) {
+    frame()
+    put(26,add(get(26),1))
+  }
+  put(27,get(2))
+  frame()
+  if eq(read(),-1) {} else { bad() }
   header() text() symtab() strtab() stack() entry()
   while lt(get(8),add(549,get(2))) {
     write(get(add(32,get(8))))

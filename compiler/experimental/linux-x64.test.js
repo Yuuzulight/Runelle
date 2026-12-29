@@ -141,7 +141,7 @@ int main(void) {
     const object = bridge ? packed : direct.object;
     if (bridge) {
       assert.equal(type,'Int');
-      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1136);
+      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1488);
       assert.deepEqual(root,code.subarray(69));
       assert.deepEqual(object.subarray(549),root);
       assert.deepEqual(object,direct.object);

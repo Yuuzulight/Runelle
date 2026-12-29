@@ -15,7 +15,7 @@ check() {
 # This manifest includes the seed, three sources, runtime, entry and every
 # fixed input. Raw root and ELF negative fixtures only reach the rejection test.
 sha256sum ../input/* > inputs.sha256
-check 971d55dc2acc412c31d1cafcabff2054588e262dcd3ce7f2fcf5cee6d70df7ab inputs.sha256
+check 5438323e4a22d4e2f7e517ae5649bf714c19e64615676d70ea8a4cd04c270c6b inputs.sha256
 
 # Retain the private bootstrap ABI, adapting Darwin assembler spelling.
 sed 's/^\.endmacro$/.endm/' ../input/entry.S > entry.S
@@ -52,8 +52,8 @@ for component in parse root; do
     cmp "$component.stage2" "$component.stage3"
     cp "$component.stage3" "$component.bin"
 done
-package parse a8ac191da3aa5664939fc1426286643952110077b1e549cc828b11a9ca76ab1c
-package root 652ea90a946963124f72141f7d48e57590cbdb6ae66a0e9f11c97891205d9bf6
+package parse 0821441d7dea427816389e4e0ff2f24a474c3607e35a3ad8a97e79ba00a3b6f8
+package root 498fb6a866fb000b7ccb7931301d1ea2463253e731173be6152825bb865c283a
 
 for source in ../input/good-*; do
     id=${source##*/}
