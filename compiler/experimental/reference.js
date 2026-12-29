@@ -57,6 +57,30 @@ function assembly(ir,pair=false) {
                 }
               });
               if (values.every(v=>v!==undefined && BigInt.asIntN(32,v)===v)) {
+                if (n === step && base === 0) {
+                  // Independently intersect the safe seed intervals for
+                  // every prefix length using exact integer arithmetic.
+                  let low=-2147483648n, high=2147483647n;
+                  for (let left=9994,k=1n; left>=minimum; left-=minimum,k++) {
+                    for (const v of values) {
+                      const lower=-2147483648n-k*v, upper=2147483647n-k*v;
+                      if (lower>low) low=lower;
+                      if (upper<high) high=upper;
+                    }
+                  }
+                  if (low<=high) {
+                    const address=v=>'[rsi'+(v<0n?'':'+')+v+']';
+                    code.splice(code.indexOf('test_index: cmp r8d,edi'),0,
+                      'cmp esi,'+low,'{disp32} jl test_index',
+                      'cmp esi,'+high,'{disp32} jg test_index',
+                      'test edi,edi','{disp32} je finish','bounded:',
+                      order ? 'cmp r8d,esi' : 'cmp esi,r8d',
+                      '{disp32} lea eax,'+address(values[0]),
+                      '{disp32} lea esi,'+address(values[1]),
+                      'cmovl esi,eax','inc r8d','cmp r8d,edi','{disp32} jb bounded',
+                      'movsxd rax,esi','ret');
+                  }
+                }
                 code.push(order ? 'cmp r8d,esi' : 'cmp esi,r8d',
                   'mov eax,'+values[0],'mov ecx,'+values[1],'cmovge eax,ecx',
                   base ? 'add eax,r8d' : 'add eax,esi','{disp32} jo step_overflow');

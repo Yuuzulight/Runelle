@@ -282,3 +282,115 @@ Each timing mode also runs the differential qualification. The standalone
     (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --selection-triage > /tmp/sel6.csv 2> /tmp/sel6.asm)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --selection-confirm > /tmp/sel12.csv 2> /tmp/sel12.asm)
+
+## Guarded accumulator updates
+
+### Linked code before and after
+
+Inspection of the linked threshold workload on #123 showed no spills,
+calls or data memory accesses in the hot loops of any implementation.
+The counts below follow the actual disassembly on the successful paths.
+They count x86 instructions, not cycles or micro-operations.
+
+| Build | Steady-state instructions | Loop-carried dependency |
+|---|---:|---|
+| #123 | 11 per step | Compare, select delta, checked add, copy accumulator |
+| GCC | 10 per step after the first | Compare and two address calculations feed a conditional move |
+| Rust | 16–17 per two steps | Two-way unrolled branch and immediate adjustment |
+| Guarded Runelle | 7 per step | Compare and two address calculations feed a conditional move |
+
+For a positive affordable count n, #123 executes 11n + 7 instructions
+including entry and return. It already guards count and fuel with one
+unsigned compare and jump at entry. The serial dependency is the choice
+of delta followed by addition. The candidate keeps that count guard and
+adds two signed seed comparisons and a zero-count test, each with a
+conditional jump. A successful guarded call executes 7n + 11 instructions.
+The hot loop is cmp, two lea, cmovl, inc, cmp and jb. Both address
+calculations use registers only and preserve compare flags. The loop
+has one back edge and no per-step overflow branch. The prior checked
+loop remains available. The measured branch function grows by 66 bytes.
+Short calls and seeds outside the proven interval may pay extra overhead.
+
+### Sufficient bound and fallback
+
+Only a complete terminal step matching the earlier literal adjustment
+pattern over the accumulator is eligible. Its comparison reads both step
+parameters in either order. Each arm is add or subtract of an Int literal
+with an exactly representable signed adjustment. The existing type,
+constant, shape and fuel checks still apply. An index base, nested update,
+unrepresentable negation, effects or any other arm shape cannot use this
+guard.
+
+Let a and b be the signed adjustments and M the maximum number of
+affordable steps, floor((10000 - 6) / step cost). The compiler computes
+the following sufficient interval without using benchmark inputs.
+
+    low  = INT_MIN - M * min(0, a, b)
+    high = INT_MAX - M * max(0, a, b)
+
+For any k from 0 through M, the displacement of any k choices lies
+between k times the smaller adjustment and k times the larger. The
+interval therefore covers every prefix including either possible next
+choice. On an accepted seed both additions fit signed Int32 and neither
+can fail. No other effects occur. Only the selected value is committed.
+Logical fuel still pays for one arm. All products are exact integers
+below 2^53 in magnitude. The independent assembly oracle uses BigInt
+to intersect safe intervals for each possible prefix length instead.
+
+An empty interval leaves #123 code unchanged. A failed seed comparison
+enters #123's checked loop with the original seed and index zero.
+A failed count or fuel comparison goes to the generic wrapper before
+any argument swap, preserving earlier overflow versus later Limit.
+Zero steps return the signed seed. For the measured program M is 1427,
+and the inclusive seed bounds are -2147465097 and 2147459388.
+
+### Qualification and measurements
+
+Implementation 32ff3c8d62e504c598ffef171cb884b53c3ddf87 compared with
+87aeda00b585bc778b1f36522deb90525f9abd82. The tests used Debian 13.7,
+Linux 6.18.64, Xeon Platinum 8573C VM, CPU 2, Node 24.22.3, GNU binutils
+2.44, GCC 14.2.0 -O3 and rustc 1.85.0 -O with overflow checks on and
+panic abort. The controls, common host, 256 changing inputs, checksums,
+rotating and reversing order and timing intervals are unchanged.
+
+Eight new fixed programs cover 940 input pairs per revision, including
+both interval endpoints and their neighbors, same-sign adjustments,
+zero, large literals, an empty interval, reversed arguments, signed
+extremes, overflow and count/fuel boundaries. A stepwise BigInt oracle
+and the interpreter check expected values and first faults. Independent
+assembly, ELF and linked-byte comparison precede direct calls and
+dirty-register probes. Earlier suites passed all 61 closed objects,
+24 private fixtures, 30001 sum boundary pairs, 11023 division cases and
+1053 selection cases. All 24 private objects, 47 division fixtures,
+unaffected selection patterns and the weighted benchmark match #123
+bytes. The [sum regression](bounded-sum-regression.csv) also passed the
+earlier #114 comparison checks.
+
+[Six-round screening](bounded-triage.csv) and
+[12-round branch confirmation](bounded-confirmation.csv) report
+median ± MAD in ns per checked call.
+
+| Workload | #123 | Guarded Runelle | GCC | Rust |
+|---|---:|---:|---:|---:|
+| Branch, 6 rounds | 885 ± 9 | 589 ± 18 | 765 ± 45 | 530 ± 14 |
+| Weighted, 6 rounds | 2339 ± 185 | 2148 ± 26 | 2349 ± 48 | 2664 ± 173 |
+| Branch, 12 rounds | 915 ± 27 | 603 ± 15 | 696 ± 27 | 520 ± 32 |
+
+All 6291456 timed calls passed across screening and confirmation.
+The branch candidate won 12/12 pairs over #123 with median paired
+speedup 1.47x. It beat GCC in 11/12 rounds and Rust in 1/12.
+Candidate median time was 13.4% below GCC and 15.9% above Rust.
+The weighted objects were identical, so their timing difference is
+noise. These measurements apply to successful calls on this host.
+The benchmark does not isolate guard misses, very short loops or faults.
+
+### Reproduce the guard comparison
+
+Use the trusted checkout root with the listed tools and a clean sibling
+worktree. The standalone --bounded mode runs all differential checks
+without timing. Both timing modes repeat those checks.
+
+    git worktree add --detach ../Runelle-123 87aeda00b585bc778b1f36522deb90525f9abd82
+    (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --bounded-triage > /tmp/bound6.csv 2> /tmp/bound6.asm)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --bounded-confirm > /tmp/bound12.csv 2> /tmp/bound12.asm)

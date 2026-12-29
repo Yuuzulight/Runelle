@@ -18,7 +18,8 @@ const mode = process.argv[2];
 const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
 const division=['--division','--division-triage','--division-confirm'].includes(mode);
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
-const workloads = selection || division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
+const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
+const workloads = bounded || selection || division || ['--workloads','--workloads-triage','--workloads-confirm'].includes(mode);
 assert(process.argv.length<=3 && (workloads || leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
@@ -297,7 +298,7 @@ function divisionChecks(prior) {
   }
   function exercise(body,rows,changed) {
     const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
-    assert.equal(build(source).object.equals(prior.build(source).object),selection || !changed,body);
+    assert.equal(build(source).object.equals(prior.build(source).object),bounded || selection || !changed,body);
     const data=pack(source,rows);
     for (const version of [prior,undefined]) {
       qualify(source,version);
@@ -331,9 +332,9 @@ function checkSelection(prior) {
   const stepSource=(body,swapped=false)=>closed(swapped?'repeat(b,a,s)':'repeat(a,b,s)',
     'fn s(x:Int,i:Int)->Int{return '+body+'} ');
   let count=0, programs=0;
-  function exercise(source,rows,changed) {
+  function exercise(source,rows,changed,boundedChange=false) {
     const data=pack(source,rows);
-    assert.equal(build(source).object.equals(prior.build(source).object),!changed,source);
+    assert.equal(build(source).object.equals(prior.build(source).object),!(bounded?boundedChange:changed),source);
     for (const version of [prior,undefined]) {
       qualify(source,version);
       check(data);
@@ -358,8 +359,8 @@ function checkSelection(prior) {
       return [n,seed,Number(x)];
     });
   }
-  exercise(stepSource(safe),rows((x,i)=>x<i?x+17n:x-13n),true);
-  exercise(stepSource(risky),rows((x,i)=>i<x?x+1n:x-1n),true);
+  exercise(stepSource(safe),rows((x,i)=>x<i?x+17n:x-13n),true,true);
+  exercise(stepSource(risky),rows((x,i)=>i<x?x+1n:x-1n),true,true);
   exercise(stepSource('if lt(x,i) {sub(i,-7)} else {add(i,-3)}',true),
     rows((x,i)=>x<i?i+7n:i-3n).map(([n,x,r])=>[x,n,r]),true);
   exercise(stepSource('if lt(i,x) {add(x,-2147483648)} else {sub(x,-2147483647)}'),
@@ -367,7 +368,7 @@ function checkSelection(prior) {
   exercise(stepSource(risky),[[0,max,max],[1,max,Overflow],[1,min,Overflow],
     [1426,max-1426,max],[1427,max-1426,Overflow],[1428,max-1426,Overflow],
     [1427,max-1427,max],[1428,max-1427,Limit],[10000,min,Overflow],
-    [10001,max,Limit],[-1,max,Limit]],true);
+    [10001,max,Limit],[-1,max,Limit]],true,true);
   exercise(stepSource('add(if lt(x,i) {sub(x,1)} else {add(x,2)},x)'),
     [[1,0,2],[1,-1,-3],[1,max-2,Overflow],[1,min,Overflow]],true);
   // Each near miss must preserve #122 bytes, including the checked
@@ -385,9 +386,55 @@ function checkSelection(prior) {
   console.error(programs,'selection batches,',count,'cases per revision');
 }
 
+// Probe both sides of each seed interval and the affordable count.
+function checkBounds(prior) {
+  const tests=[
+    ['if lt(x,i) {add(x,17)} else {sub(x,13)}',17,-13,false,false],
+    ['if lt(i,x) {add(x,1)} else {sub(x,1)}',1,-1,true,true],
+    ['if lt(x,i) {sub(x,-5)} else {add(x,11)}',5,11,false,true],
+    ['if lt(i,x) {sub(x,8)} else {add(x,-3)}',-8,-3,true,false],
+    ['if lt(i,x) {add(x,0)} else {sub(x,0)}',0,0,true,true],
+    ['if lt(x,i) {add(x,1504894)} else {sub(x,0)}',1504894,0,false,false],
+    ['if lt(x,i) {sub(x,1504894)} else {add(x,0)}',-1504894,0,false,true],
+    ['if lt(i,x) {add(x,2000000)} else {sub(x,2000000)}',2000000,-2000000,true,false],
+  ];
+  let total=0;
+  for (const [body,a,b,reverse,swap] of tests) {
+    const source=closed(swap?'repeat(b,a,s)':'repeat(a,b,s)',
+      'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    const low=min-1427*Math.min(0,a,b), high=max-1427*Math.max(0,a,b);
+    assert.equal(build(source).object.equals(prior.build(source).object),low>high,body);
+    const seeds=new Set([min,min+1,-1,0,1,2,max-1,max,low-1,low,low+1,high-1,high,high+1]);
+    const rows=[];
+    for (const seed of seeds) {
+      if (seed<min || seed>max) continue;
+      for (const n of [-1,0,1,2,31,1426,1427,1428,10000,10001]) {
+        let x=BigInt(seed), fault=0;
+        if (n<0 || n>10000) fault=Limit;
+        for (let i=0;!fault && i<n;i++) {
+          if (i>=1427) { fault=Limit; break; }
+          const yes=reverse ? BigInt(i)<x : x<BigInt(i);
+          x+=BigInt(yes?a:b);
+          if (BigInt.asIntN(32,x)!==x) fault=Overflow;
+        }
+        rows.push([...(swap?[seed,n]:[n,seed]),fault||Number(x)]);
+      }
+    }
+    const data=pack(source,rows);
+    for (const version of [prior,undefined]) {
+      qualify(source,version);
+      check(data);
+    }
+    total+=rows.length;
+  }
+  console.error(tests.length,'guard programs,',total,'cases per revision');
+}
+
 function compareWorkloads(extraSources) {
-  const base=join(__dirname,selection ? '../../../Runelle-122' : division ? '../../../Runelle-119' : '../../../Runelle-leaf');
+  const base=join(__dirname,bounded ? '../../../Runelle-123' :
+    selection ? '../../../Runelle-122' : division ? '../../../Runelle-119' : '../../../Runelle-leaf');
   assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+    bounded ? '87aeda00b585bc778b1f36522deb90525f9abd82' :
     selection ? '8f69fc5984bf93ec3b80ec5652dfecefc668f037' :
     division ? 'e60b4a3ee0951dcbc1960d07afdff7fd952d16c8' : 'ff690aff86a80baf9c745ad69602c1b38babaaae');
   assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
@@ -396,11 +443,12 @@ function compareWorkloads(extraSources) {
   const original={build:s=>prior.compilePair(s,'linux-x64'),
     assembly:require(join(path,'reference')).assembly};
   for (const [source] of fixtures) assert.deepEqual(build(source),original.build(source));
-  if (division || selection) {
+  if (division || selection || bounded) {
     for (const source of extraSources) assert.deepEqual(build(source),original.build(source));
     divisionChecks(original);
-    if (selection) checkSelection(original);
-    if (mode==='--division' || mode==='--selection') return;
+    if (selection || bounded) checkSelection(original);
+    if (bounded) checkBounds(original);
+    if (mode==='--division' || mode==='--selection' || mode==='--bounded') return;
   }
   const sequence=Array.from({length:256},(_,k)=>[1+(k*811+211)%1427,(k*157+73)%257-128]);
   for (const col of [0,1]) assert.equal(new Set(sequence.map(r=>r[col])).size,256);
@@ -414,7 +462,7 @@ function compareWorkloads(extraSources) {
     const branch=kind==='branch';
     const body=branch?'if lt(x,i) {add(x,17)} else {sub(x,13)}':'div(add(mul(x,3),i),4)';
     const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');
-    if (selection) assert.equal(build(source).object.equals(original.build(source).object),!branch);
+    if (selection || bounded) assert.equal(build(source).object.equals(original.build(source).object),!branch);
     // Both workloads have now changed relative to the #119 baseline.
     if (division) assert.notDeepEqual(build(source),original.build(source));
     // Independent mathematical oracle. After a successful weighted step
