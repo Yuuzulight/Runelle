@@ -346,6 +346,20 @@ function shiftSource(read,lines) {
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
 function blockSource(lines) {
+  // Syntactic inventory only, over the hash-pinned bootstrap source.
+  const counts=lines.join('\n').split(/^art /m).slice(1).map(fn=>{
+    let depth=0,count=0;
+    for (const token of fn.match(/\bif\b|[{}]/g)) {
+      if (token==='if' && depth===1) count++;
+      if (token==='{') depth++;
+      if (token==='}') depth--;
+    }
+    assert.equal(depth,0);
+    return [fn.split('(')[0],count];
+  });
+  assert.equal(counts.length,55);
+  assert.deepEqual(counts.filter(([,n])=>n>=8).sort(),[['binary',8],['decl',15]]);
+
   // Retain the actual if arm, excluding while and its loop budget path.
   const block=[...lines.slice(79,87),...lines.slice(381,384),
     '    if eq(tok(),550) {',...lines.slice(385,387),...lines.slice(388,391),
@@ -455,14 +469,17 @@ function prepare(compiler,compilerBytes,live=false) {
   pin(direct.bytes,pins.direct);
   assert.deepEqual(direct.bytes,special.oracle(source,live ? profile : true));
   const cases = pins.cases;
-  const pair = profile==='block' ? require('./top-check')(compile,source,'pair') : null;
-  return {pair,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
+  const extra={};
+  if (profile==='block') for (const name of ['pair','series'])
+    extra[name]=require('./top-check')(compile,source,name);
+  return {extra,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
   const profile = ['block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   verifyRows(dir,bind,profile,live);
-  if (profile==='block') verifyRows(join(dir,'..','pair'),bind.pair,'pair',true);
+  if (profile==='block') for (const name of ['pair','series'])
+    verifyRows(join(dir,'..',name),bind.extra[name],name,true);
 }
 function verifyRows(dir,bind,profile,live) {
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
@@ -471,11 +488,11 @@ function verifyRows(dir,bind,profile,live) {
     });
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
-    if (profile==='pair' && !status) bind.validate(r.stdout,input[0],i);
+    if (['pair','series'].includes(profile) && !status) bind.validate(r.stdout,input[0],i);
     else if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['series','pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['series','pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

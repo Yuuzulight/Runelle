@@ -1,5 +1,5 @@
 'use strict';
-// Closed fixtures. Only pinned LIV2 through LIV5 subsets reach linked execution.
+// Closed fixtures. Only pinned LIV2 through LIV6 subsets reach linked execution.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -174,12 +174,52 @@ const pairErrors=[
   wrap('if a {} else {} if b {} else { bind d=b return b'),
   nestedLimit(17).replace('if x','if x {} else {} if x'),
 ];
+const triple=wrap('if a {} else {} if b {} else {} if a {} else {} return b');
 const pairExcluded=[
   ...blockExcluded.filter(s=>s!==adjacent),
   wrap('if a {} else {} if b { if a {} else {} } else {} return b'),
   wrap('if a {} else {} if b {} else { if b {} else {} } return b'),
-  wrap('if a {} else {} if b {} else {} if a {} else {} return b'),
+  triple,
   wrap('if a {} else {} while b {} return b'),
+];
+
+// One pending pair, reused after the preceding join. The largest
+// non-declaration top-level if count in the pinned source is eight.
+const branchCap=8;
+const empty=n=>'if a{}else{}'.repeat(n);
+const runOf=n=>wrap(empty(n)+'return b');
+const lastArm=body=>wrap(empty(7)+body+' return b');
+const nearLimit='art f(a:Int)->Int{return a} art g()->Int{if 0{}else{}if '+
+  unary(40)+'{}else{}bind a=1 bind b=2 return ';
+const fullImage=nearLimit+'b}return g()';
+const tooLarge=nearLimit+'1}return g()';
+const seriesCases=[
+  ...Array.from({length:branchCap+1},(_,i)=>runOf(i)),
+  ...[0,-1].map(a=>'art f(a:Int)->Int{'+
+    'if a{bind x=a}else{}if a{}else{bind x=a}'.repeat(4)+'bind x=a return x}return f('+a+')'),
+  wrap(empty(3)+'bind t=b if t{bind x=t}else{}'+empty(3)+'if t{}else{bind x=t}bind x=t return x'),
+  'art f(a:Int)->Int{'+empty(8)+'return a}art g(a:Int)->Int{'+empty(3)+'return f(a)}return g(-7)',
+  'art f(a:Int)->Int{return a}art g(a:Int)->Int{'+empty(6)+'if f(a){}else{}if f(0){}else{bind x=f(a)}return a}return g(4)',
+  fullImage,
+  runOf(8).padEnd(249),
+];
+const seriesErrors=[
+  lastArm('if a { bind b=2147483648 } else {}'),
+  lastArm('if a {} else { bind a=missing }'),
+  lastArm('if a { bind x=b bind x=b } else {}'),
+  lastArm('if a { bind x=b } else { bind y=x }'),
+  lastArm('if a {} else { bind x=-2147483649 }'),
+  lastArm('if a {}'),
+  wrap(empty(6)+'if a{bind x=b}else{}if x{}else{}return b'),
+  wrap(empty(7)+'if a{bind x=b}else{}return x'),
+];
+const seriesExcluded=[
+  ...pairExcluded.filter(s=>s!==triple),
+  runOf(9),runOf(10),
+  lastArm('if a { if b {} else {} } else {}'),
+  lastArm('if a {} else { if b {} else {} }'),
+  lastArm('while b {}'),
+  tooLarge,
 ];
 
 // Jump destinations are independent source labels. A forward but wrong
@@ -196,15 +236,31 @@ function checkFixups(bytes,targets) {
     end=field+4;
   }
 }
-function rejectFixups(plan) {
+function rejectFixups(plan,series) {
   const {full,loads:{targets}}=plan;
   const jumps=targets.filter(t=>t[1]!=='call');
-  assert([4,8].includes(jumps.length));
+  if (series) {
+    let index=0;
+    for (const [ret] of plan.loads.returns) {
+      let count=0;
+      while (index<jumps.length && jumps[index][0]<ret) {
+        const [skip,join]=jumps.slice(index,index+2);
+        assert.equal(skip[1],'je');
+        assert.equal(join[1],'jmp');
+        assert.equal(skip[2],join[0]+5);
+        assert(join[2]<=ret && ++count<=branchCap);
+        index+=2;
+        if (index<jumps.length) assert(jumps[index][0]>=join[2]);
+      }
+    }
+    assert.equal(index,jumps.length);
+  } else assert([4,8].includes(jumps.length));
   let rejected=0;
   for (const [i,[pc,op,target]] of jumps.entries()) {
     const field=pc+(op==='je' ? 2 : 1);
-    // Swap the target with its counterpart in the other statement.
-    const other=jumps[i^2][2];
+    // Empty arms can share a target. For a single statement substitute
+    // the opposite opcode address instead of a valid shared destination.
+    const other=!series ? jumps[i^2][2] : jumps.length===2 ? jumps[i^1][0] : jumps[(i+2)%jumps.length][2];
     assert.notEqual(other,target);
     for (const dest of [pc,field+1,target+1,full.length+1,other]) {
       const copy=Buffer.from(full);
@@ -217,9 +273,9 @@ function rejectFixups(plan) {
   }
   return rejected;
 }
-function frame(text,loads,scoped,block,pair) {
+function frame(text,loads,scoped,block,pair,series) {
   const data=Buffer.alloc(264);
-  data.write(pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
+  data.write(series ? 'LIV6' : pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
@@ -359,7 +415,7 @@ function model(dir,text,plan) {
     const steps=[bindings(0)];
     let branches=0;
     while (plan?.block && tokens[at]==='if') {
-      assert(++branches<=(plan.pair ? 2 : 1));
+      assert(++branches<=(plan.series ? branchCap : plan.pair ? 2 : 1));
       const label=id+'_'+branches;
       take('if');
       const condition=expr(2);
@@ -442,12 +498,13 @@ function model(dir,text,plan) {
   return Buffer.concat([report,bytes]);
 }
 
-module.exports=function fixtures(compile,source,execute,scoped=false,block=false,pair=false) {
+module.exports=function fixtures(compile,source,execute,scoped=false,block=false,profile=null) {
+  const series=profile==='series',pair=series || profile==='pair';
   const loads=!!execute;
   const plans=[];
-  const positive=pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
-  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : []) : loads ? invalid.concat(badReads) : invalid;
-  const outside=loads ? excluded.filter(s=>s!==identity).concat(pair ? pairExcluded : block ? blockExcluded : []) : excluded;
+  const positive=series ? seriesCases : pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
+  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : [],series ? seriesErrors : []) : loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity).concat(series ? seriesExcluded : pair ? pairExcluded : block ? blockExcluded : []) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -459,11 +516,12 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   try {
     for (const spec of positive) {
       const text='system '+spec;
-      const plan=loads ? {scoped,block,pair,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
+      const plan=loads ? {scoped,block,pair,series,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
       const bytes=model(dir,text,plan);
+      if (series && spec===fullImage) assert.equal(plan.full.length,1024);
       if (loads && !plan.dataOnly) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text,loads,scoped,block,pair),bytes,status:0});
+      rows.push({input:frame(text,loads,scoped,block,pair,series),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
     for (const spec of [...negative,...outside]) {
@@ -471,8 +529,17 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
       const r=compile(Buffer.from(text));
       assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
-      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair} : null),assert.AssertionError,text);
-      reject(frame(text,loads,scoped,block,pair));
+      if (series && spec===tooLarge) assert.equal(r.bytes.length,1026);
+      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair,series} : null),assert.AssertionError,text);
+      reject(frame(text,loads,scoped,block,pair,series));
+    }
+    if (series) {
+      const faults=[[258,4],[257,2],[280,4],[125,3],[0,2],[609900366,1],[123,3],[125,1]];
+      assert.equal(faults.length,seriesErrors.length);
+      for (const [i,[token,sp]] of faults.entries()) {
+        const input=Buffer.from('system '+seriesErrors[i]);
+        assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},seriesErrors[i]);
+      }
     }
     if (pair) {
       const faults=[[123,3],[125,5],[259,2],[259,4],[125,1],[609900366,4],
@@ -530,26 +597,28 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   if (loads) {
     const digest=require('node:crypto').createHash('sha256');
     plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
-    if (pair) assert.equal(digest.digest('hex'),'dc78b0620431089465ba80175beb6fd4644d65e0181bb331c2e4e4a2ac4d84c0');
+    if (series) assert.equal(digest.digest('hex'),'5ca8ec4c3afa38f296fa6aa6c047b25fd9e79f0d38cdab2fa19390789d9a7d26');
+    else if (pair) assert.equal(digest.digest('hex'),'dc78b0620431089465ba80175beb6fd4644d65e0181bb331c2e4e4a2ac4d84c0');
     else if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
     else if (scoped) assert.equal(digest.digest('hex'),'55a4b02ef9cd2296a998d41b3eddb599c35eb552c758eccd633c1239962e7eef');
     else assert.equal(digest.digest('hex'),'03586324f8660b51a82dddbbc0a3ef2512be94a1b1fa61370e7d96972359b67d');
     const wrongVersion=Buffer.from(sample);
     wrongVersion.write('LIV1');
     reject(wrongVersion);
+    if (series) { const old=Buffer.from(sample); old.write('LIV5'); reject(old); }
     if (pair) { const old=Buffer.from(sample); old.write('LIV4'); reject(old); }
     if (block) { const old=Buffer.from(sample); old.write('LIV3'); reject(old); }
     if (scoped) { const old=Buffer.from(sample); old.write('LIV2'); reject(old); }
   }
-  if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p),0),'invalid fixups rejected as data');
+  if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p,series),0),'invalid fixups rejected as data');
   const failures=rows.length-positive.length;
   rows.push(...rows.slice(0,positive.length));
-  console.log(positive.length,pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  console.log(positive.length,series ? 'series images, 56 hosted first faults,' : pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
   function witness(i,record) {
     if (i>=plans.length) return;
     assert.deepEqual(record,rows[i].bytes);
     execute(plans[i],record,b=>b.subarray(816));
-    if (i===plans.length-1) console.log(pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
+    if (i===plans.length-1) console.log(series ? 'Verified series returns:' : pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
   }
   return {rows,validate,successes:2*positive.length,failures,witness};
 };

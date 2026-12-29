@@ -18,6 +18,11 @@
 .set patched,3224
 .ifdef PAIR
 .set priorjoin,3228
+.ifdef SERIES
+# Last word split into two unsigned 16-bit fields (PC <= 1024).
+.set completed,3230
+.set branchcap,8
+.endif
 .endif
 .else
 .set size,3216
@@ -455,8 +460,13 @@
     # Keep the old join as a lower bound until this function finishes.
     cmp DWORD PTR [r15+phase],4
     jne .Linitial
+.ifdef SERIES
+    cmp WORD PTR [r15+completed],branchcap
+    jae .Lreject
+.else
     cmp DWORD PTR [r15+priorjoin],0
     jne .Lreject
+.endif
     mov eax,[r15+level]
     or eax,[r15+floor]
     or eax,[r15+patched]
@@ -472,7 +482,14 @@
     lea eax,[rax+rdi+4]
     cmp eax,edx
     ja .Linvalid
+.ifdef SERIES
+    # Only a completed JMP may advance the watermark, exactly to its target.
+    movzx edi,WORD PTR [r15+priorjoin]
+    cmp eax,edi
+    jne .Linvalid
+.else
     mov [r15+priorjoin],eax
+.endif
     mov QWORD PTR [r15+first],0
     jmp .Lbegin
 .Linitial:
@@ -491,7 +508,12 @@
     cmp edx,15
     jb .Linvalid
 .ifdef PAIR
+.ifdef SERIES
+    movzx eax,WORD PTR [r15+priorjoin]
+    cmp edx,eax
+.else
     cmp edx,[r15+priorjoin]
+.endif
     jbe .Linvalid
     cmp DWORD PTR [r15+first],0
     jne .Linvalid
@@ -906,6 +928,26 @@
     cmp edi,[r15+cells+24]
     jne .Linvalid
     inc DWORD PTR [r15+phase]
+.ifdef SERIES
+    cmp DWORD PTR [r15+phase],4
+    jne .LclearPatch
+    # Reconstruct the join after checking all four displacement bytes.
+    cmp eax,[r15+second]
+    jne .Linvalid
+    cmp edi,1024
+    ja .Linvalid
+    lea eax,[rax+rdi+4]
+    cmp eax,[r15+report+8]
+    jne .Linvalid
+    movzx edi,WORD PTR [r15+priorjoin]
+    cmp eax,edi
+    jbe .Linvalid
+    cmp WORD PTR [r15+completed],branchcap
+    jae .Linvalid
+    mov [r15+priorjoin],ax
+    inc WORD PTR [r15+completed]
+.LclearPatch:
+.endif
     mov DWORD PTR [r15+patched],0
     mov DWORD PTR [r15+floor],0
     mov DWORD PTR [r15+level],0
@@ -990,7 +1032,11 @@ _start:
 .ifdef SCOPED
 .ifdef BLOCK
 .ifdef PAIR
+.ifdef SERIES
+    cmp DWORD PTR [r15],0x3656494c
+.else
     cmp DWORD PTR [r15],0x3556494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3456494c
 .endif

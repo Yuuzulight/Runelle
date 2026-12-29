@@ -2404,6 +2404,46 @@ target swaps, and 1019 single-byte report mutations stay data.
 The report check binds the bytes to the exact fixture, since changing
 one literal can produce another otherwise valid fixture.
 
+### Bounded sequential branches
+
+SERIES (private LIV6) qualifies zero through eight independent statement
+if/else branches per function. A checked inventory of top-level if
+tokens in the pinned bootstrap finds 55 functions. Only binary() and
+decl() reach eight, with eight and fifteen respectively. This motivates
+the bound and does not imply those functions compile in this subset.
+The original BLOCK and PAIR layouts and refusal sets remain pinned.
+
+The Runelle body() and lowering pass are unchanged. Sequential branches
+need one outstanding conditional and unconditional field pair. No
+per-statement fixup array is needed. The last four bytes of the existing
+3232-byte frame hold two unsigned 16-bit values, the previous join PC
+at 3228 and the completed count at 3230. The output bound of 1024 and
+branch bound of eight fit without truncation. After both arms have
+released their locals and the last displacement byte has been checked,
+the adapter reconstructs the end target. It must equal the output PC
+and strictly advance the saved join before the count increments.
+The next save checks the count, rechecks that target from the prior
+field and requires zero compiler stack depth, scope level, saved floor
+and patch progress. Only then are the two field positions reused.
+Function exit clears both halves. Earlier live bindings survive each
+join, while names released by either arm can be reused. Source, stack,
+fuel and output limits are unchanged.
+
+Each fresh build checks 16 complete hosted and independently assembled
+images, 16 linked native returns and 32 compiler traces with replay.
+The corpus exercises each count through eight, alternating arm-local
+bindings, earlier calls, interleaved outer bindings, eight branches
+followed by three in another function, a 256-byte source frame payload
+and an exact 1024-byte image. Its 1026-byte counterpart is refused.
+All 114 refusals require status 2 and empty output, including 78 shared
+source errors, 19 profile exclusions and 17 frame controls. The 56
+detailed first-fault checks are hosted only. All 1068 malformed fixup
+controls and 984 changed reports stay data. The three linked layouts
+share the same 713 verified service sites and 716 lowering refusals.
+Nine and ten branches, a branch within an arm, and while remain
+excluded. Nested branches would need separate pending fields and
+scope floors for each active level. The bootstrap remains a dependency.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2535,7 +2575,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty raw and linked programs and
+oracles. The two runs must agree on all sixty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
