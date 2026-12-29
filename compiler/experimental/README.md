@@ -75,3 +75,22 @@ linked binary reproducibility or support for arbitrary input.
    twice in fresh directories, compare stage two and three IR and objects
    byte for byte, then compare linked artifacts separately and replay the
    semantic corpus. Retain JS and Rust as transition references.
+
+### First bridge experiment
+
+Keep JS parsing, verification and ELF packaging in place. Give a small
+Runelle program in the trusted bootstrap profile a versioned, bounded
+prefix encoding of one closed Int expression. Start with signed 32-bit
+little-endian literals and checked binary addition. Reject unknown tags,
+truncation, trailing bytes and depth or size excess before writing output.
+Use compiler-only input and output to emit the private root body with the
+same per-node fuel charge, left-to-right evaluation and overflow branch.
+Keep labels symbolic in a bounded fixup table until the wrapper layout is
+known. Allow only the designated Limit and Overflow destinations, verify
+each displacement site and require signed rel32 range.
+
+First compare reconstructed text and ELF bytes with the stage-zero emitter
+on fixed fixtures, including nested overflow. Require the independent
+assembly and object checks above before any execution. Then grow the opcode
+set one verified operation at a time. This first step still depends on a
+trusted bootstrap seed and the JS frontend and packager.
