@@ -122,7 +122,8 @@ function inspect(cwd,expected,run) {
     for (const [pc,op] of ops) {
       if (pc>=0 && op.includes('[') && !guards.includes(pc)) memory.push([pc,op]);
     }
-    assert.deepEqual(memory,refs.map(([pc,disp])=>[pc,'mov eax,DWORD PTR [rbp+0x'+disp.toString(16)+']']));
+    assert.deepEqual(memory,refs.map(([pc,disp])=>[pc,'mov eax,DWORD PTR [rbp'+(disp<0?'-':'+')+'0x'+Math.abs(disp).toString(16)+']']));
+    for (const [pc,op] of expected.loads.cleanup) assert.equal(ops.get(pc),op);
     for (const [pc,n] of returns) {
       if (n) assert.equal(ops.get(pc-1),'pop rbp');
       assert.equal(ops.get(pc),n ? 'ret 0x'+(8*n).toString(16) : 'ret');
@@ -169,6 +170,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='scoped') return require('./live-check')(compile,interpret,execute,true);
   if (graph==='loads') return require('./live-check')(compile,interpret,execute);
   if (graph==='shift') return require('./tree-check')(compile,interpret,execute,true,true,true);
   if (graph==='wide') return require('./tree-check')(compile,interpret,execute,true,true);

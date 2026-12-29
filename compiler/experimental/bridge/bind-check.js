@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  scoped: {
+    cells:20000,
+    source:'4e2ad3328e6f79595aa29beb2812040513b432fdb28db1ce66ebe8f3b21ab985',
+    raw:'250b056d3f9316b4bf0a3e3c18f0d5041ede9ff36f1c44bbeea9f08ded8531c3',
+    lower:'7fe6dfa5bbb93dd5d789d031e010813d928983c7e8f151d20fa12a835030a839',
+    pass:'666a3cb16931edb930858eb92bc35fb35a00f25b4e7afa5eb432c3447df1c902',
+    direct:'8280df06b1453be865f5891632922d00ac2a61f79eed38e98b6cc9f0f8d26172',
+    cases:(compile,source)=>require('./top-check')(compile,source,'scoped'),
+  },
   loads: {
     cells:20000,
     source:'8b6d60bc30e4c4fc076235b2ea7ffbea3a34fb272f215fe393e0f7b3c6b29c7c',
@@ -327,6 +336,17 @@ function shiftSource(read,lines) {
     .replace('add(eq(tok(),20386),eq(tok(),14252))',
       'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
 }
+function scopedSource(lines) {
+  const stmt=[...lines.slice(355,373),'    } else { bad() }',
+    '  } else { bad() }',...lines.slice(379,384),'    stmt()',...lines.slice(401,404)];
+  // Keep only the pinned immutable binding arm and one function scope.
+  return loadsSource(lines)
+    .replace('art expr()',lines.slice(244,271).join('\n')+'\nart expr()')
+    .replace(' } else { param() }\n'+lines[337],lines[335]+'\n'+lines[337])
+    .replace('art formal()',stmt.join('\n')+'\nart formal()')
+    .replace(lines[484].replace('body() ',''),lines[484])
+    .replace(lines[488].replace('leave() ',''),lines[488]);
+}
 function loadsSource(lines) {
   const slot=lines.slice(167,178).join('\n');
   const param=[...lines.slice(234,237),'  if get(60) { bad() } else {}',
@@ -369,7 +389,7 @@ function signatureSource(lines) {
     'art main()->Int {',...lines.slice(308,311),'  return 0','}'].join('\n');
 }
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -379,7 +399,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'loads' ? loadsSource(lines)
+  const body = profile === 'scoped' ? scopedSource(lines)
+    : profile === 'loads' ? loadsSource(lines)
     : profile === 'live' ? liveSource(lines)
     : profile === 'recur' ? recurSource(lines)
     : profile === 'pushes' ? pushesSource(lines)
@@ -396,7 +417,7 @@ function prepare(compiler,compilerBytes,live=false) {
   const probe = profile === 'decl' || profile === 'entry'
     ? read('call-probe.inc').split('art arg()')[0]+read('args-probe.inc').split('art finish()')[0]+body
     : body;
-  const source = pin(Buffer.from(['signature','pushes','recur','live','loads'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
+  const source = pin(Buffer.from(['signature','pushes','recur','live','loads','scoped'].includes(profile) ? probe : [...lines.slice(0,109),...lines.slice(167,182),
     ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),probe].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
@@ -417,10 +438,10 @@ function prepare(compiler,compilerBytes,live=false) {
   pin(direct.bytes,pins.direct);
   assert.deepEqual(direct.bytes,special.oracle(source,live ? profile : true));
   const cases = pins.cases;
-  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
+  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -430,8 +451,8 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

@@ -79,11 +79,11 @@ function assembly(source,mixed=false,pass=false) {
     out.push('.L'+name+':');
     // Only the pinned bootstrap has recursive expr and body arts.
     if (mixed==='compiler' && ['expr','body'].includes(name)) labels.add(name);
-    if (['recur','live','loads'].includes(mixed) && name==='expr') labels.add(name);
+    if (['recur','live','loads','scoped'].includes(mixed) && name==='expr') labels.add(name);
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,wide:49})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,wide:49})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -123,7 +123,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','wide'].includes(mixed)) return;
+    if (['compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -168,12 +168,13 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
     stage2:'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895',
     stage3:'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895',
     traversal:'7cd28e486c57d3cf00a0afb5b225fbdb36269444e438cd425eae45eb4e374e4a',
     bind:'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6',
+    scoped:'666a3cb16931edb930858eb92bc35fb35a00f25b4e7afa5eb432c3447df1c902',
     loads:'fa23e97a2715bc67e621517dcb04dcacbc54c33dc5abfb7a592d92ff0125c66c',
     live:'f8e1cc787db4009c3364133305286ef70df612514c226170a1cde00325721aa0',
     recur:'14b66546f50e2647b1c48b63d8a41c983f0f9c63c53dcab2caf6af62a1bf636d',
@@ -197,7 +198,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));

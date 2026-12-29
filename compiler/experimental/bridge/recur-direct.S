@@ -7,9 +7,19 @@
 .set table,1248
 .set report,1280
 .set image,2064
+.ifdef SCOPED
+.set size,3216
+.set locals,3136
+.set active,3200
+.else
 .set size,3136
+.endif
 .ifdef LOADS
+.ifdef SCOPED
+.set endcode,16160
+.else
 .set endcode,13632
+.endif
 .else
 .set endcode,13228
 .endif
@@ -55,6 +65,33 @@
     jae .Linvalid
     mov r10d,[r15+cells+28]
 .ifdef LOADS
+.ifdef SCOPED
+    # Normalize the unchanged LOADS regions around local/value/leave,
+    # stmt/body, the call to body and the call to leave.
+    cmp r8d,5689
+    jb 5f
+    cmp r8d,6587
+    jb 6f
+    cmp r8d,9423
+    jae 1f
+    sub r8d,898
+    jmp 5f
+1:  cmp r8d,10791
+    jb 6f
+    cmp r8d,14807
+    jae 1f
+    sub r8d,2484
+    jmp 5f
+1:  cmp r8d,15156
+    jae 1f
+    sub r8d,2506
+    jmp 5f
+1:  sub r8d,2528
+    jmp 5f
+6:  add r8d,30000
+    jmp 9f
+5:
+.endif
     # Translate only the pinned shifted regions to their LIVE sites.
     # slot moved before expr. param sites occupy a disjoint key range.
     cmp r8d,4950
@@ -112,6 +149,37 @@
     fixed 11,3957,4256
 .ifdef LIVE
 .ifdef LOADS
+.ifdef SCOPED
+    fixed 40,35710,36325,36411,36461,39490,40064,40360,40455,40610
+    fixed 41,35738,35767,35856,35919
+    fixed 42,35974,36154
+    fixed 80,36477,40080
+    fixed 17,39423
+    cmp r8d,35793
+    jne 1f
+    mov edi,[r15+cells+164]
+    cmp edi,[r15+cells+160]
+    ja .Linvalid
+    dec edi
+    cmp edi,15
+    ja .Linvalid
+    lea eax,[rdi+3700]
+    cmp eax,ecx
+    jne .Linvalid
+    mov eax,[r15+locals+rdi*4]
+    ret
+1:  cmp r8d,36309
+    jne 1f
+    cmp ecx,3800
+    jne .Linvalid
+    test r10d,r10d
+    jne .Linvalid
+    cmp DWORD PTR [r15+active],1
+    jne .Linvalid
+    xor eax,eax
+    ret
+1:
+.endif
     fixed 80,25345
     fixed 82,25361,25591
     fixed 60,25431
@@ -314,6 +382,97 @@
     caller
 .ifdef LIVE
 .ifdef LOADS
+.ifdef SCOPED
+    fixed 41,35723,35893,35954
+    fixed 42,35689,35869
+    fixed 60,36029
+    fixed 4,36053,36099,36368,36530,40133,40179,40225,40271,40317
+    fixed 8,39583
+    mov edi,[r15+cells+160]
+    cmp r8d,40623
+    jne 1f
+    # A single declaration scope always enters at an empty floor.
+    cmp ecx,3800
+    jne .Linvalid
+    or edi,r10d
+    or edi,edx
+    or edi,[r15+active]
+    jne .Linvalid
+    mov DWORD PTR [r15+active],1
+    xor eax,eax
+    ret
+1:  cmp r8d,9791
+    jne 1f
+    test edi,edi
+    jne .Linvalid
+    cmp DWORD PTR [r15+active],1
+    jne .Linvalid
+    mov DWORD PTR [r15+active],0
+    jmp 6f
+1:  cmp r8d,40412
+    jne 1f
+    cmp DWORD PTR [r15+active],1
+    jne .Linvalid
+    cmp r10d,1
+    jne .Linvalid
+    cmp edi,15
+    ja .Linvalid
+    lea eax,[rdi+3700]
+    cmp ecx,eax
+    jne .Linvalid
+    cmp edx,[r15+cells+400]
+    jne .Linvalid
+    cmp DWORD PTR [r15+locals+rdi*4],0
+    jne .Linvalid
+    mov [r15+locals+rdi*4],edx
+    xor eax,eax
+    ret
+1:  cmp r8d,40490
+    jne 1f
+    cmp ecx,40
+    jne .Linvalid
+    cmp edi,15
+    ja .Linvalid
+    cmp DWORD PTR [r15+locals+rdi*4],257
+    jb .Linvalid
+    inc edi
+    cmp edi,edx
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,36446
+    jne 1f
+    cmp ecx,40
+    jne .Linvalid
+    dec edi
+    cmp edi,15
+    ja .Linvalid
+    cmp edi,edx
+    jne .Linvalid
+    mov DWORD PTR [r15+locals+rdi*4],0
+    jmp 8f
+1:  cmp r8d,36200
+    jne 6f
+    # Independently check the live token and signed disp8 encoding.
+    cmp ecx,4
+    jne .Linvalid
+    test r10d,r10d
+    jz .Linvalid
+    mov eax,[r15+cells+168]
+    cmp eax,edi
+    ja .Linvalid
+    dec eax
+    cmp eax,15
+    ja .Linvalid
+    mov edi,[r15+locals+rax*4]
+    cmp edi,[r15+cells+396+r10*4]
+    jne .Linvalid
+    shl eax,3
+    add eax,edx
+    cmp eax,248
+    jne .Linvalid
+    jmp 8f
+6:
+.endif
     fixed 60,25416
     fixed 4,25490,25536
     cmp r8d,25637
@@ -568,7 +727,11 @@ _start:
     jne .Lreject
 .ifdef LIVE
 .ifdef LOADS
+.ifdef SCOPED
+    cmp DWORD PTR [r15],0x3356494c
+.else
     cmp DWORD PTR [r15],0x3256494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3156494c
 .endif
@@ -641,6 +804,12 @@ _start:
     cmp DWORD PTR [r15+cells+8],capacity+1
     ja .Linvalid
 .ifdef LIVE
+.ifdef SCOPED
+    cmp DWORD PTR [r15+active],0
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+160],0
+    jne .Linvalid
+.endif
     cmp DWORD PTR [r15+table+28],4
     jne .Linvalid
     mov eax,[r15+table+24]

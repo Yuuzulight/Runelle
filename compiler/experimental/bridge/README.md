@@ -2263,9 +2263,55 @@ Each build requires 52 native status-2 refusals with empty output
 controls) and 544 malformed lowerings. Twelve first-fault token and
 depth checks are hosted only. All 885 modified reports stay data.
 This subset has no arithmetic in the generated bodies. No new runtime
-overflow or depth trap is claimed. A next step is the pinned local
-binding and value() lookup path with checked leave() in the same live
-scope. This still depends on the bootstrap compiler and private pass.
+overflow or depth trap is claimed.
+
+### Live local bindings and lexical cleanup
+
+SCOPED adds the immutable bind arm of stmt(), body()'s saved floor,
+local(), value() and leave() from bootstrap/compiler.runelle to LOADS.
+LIV3 keeps the same 256-byte source limit and restricts each art to one
+function scope with a final return. Initializers and returns may read
+signed literals, live Int parameters, earlier bindings and completed
+earlier functions, including nested calls. The closed fixtures use one
+or two arts with at most four Int formals each. A call must resolve to
+a completed declaration even if a value has the same spelling.
+
+The pending name occupies one of the 128 compiler stack entries.
+The compiler refuses a seventeenth live binding, a duplicate local or
+a collision with a formal before evaluating the initializer. A new
+name becomes visible only after its initializer and scalar check.
+The pinned backward search tries live locals first, then param().
+Each read uses a one-based slot k with displacement -8*k from RBP.
+The signed byte reaches -128 at slot 16. For an art without formals
+the first initializer runs before the frame pointer is saved.
+Each binding pushes RAX. After computing the return value, leave()
+pops RCX once per local, preserving EAX, then restores RBP if there
+are no formals. Otherwise finish() restores RBP and drops the arguments.
+
+The 3216-byte private frame adds sixteen zeroed token words at offsets
+3136–3199 and an active-scope flag at 3200. Only the pinned sites may
+access cells 3700–3715 and the floor at 3800. The adapter checks the
+live index, pending name, encoded displacement and exact count changes.
+Each release clears the corresponding token. A zero count and closed
+scope are required before publication. A later art can reuse a released
+name but cannot read the previous art's local.
+
+Each fresh build verifies 644 service sites, 647 malformed lowerings,
+30 compiler traces (15 images plus replay) and 66 empty-output refusals.
+The refusals include 45 shared source errors, seven profile exclusions
+and 14 framing controls. The 23 first-fault token and compiler stack
+observations are hosted only. Native refusals expose status 2 and zero
+bytes. All 971 mutated reports stay data.
+
+The full hosted compiler and independent GNU assembly must agree with
+each emitted image. Thirteen fixed images also pass the pinned digest,
+object, linked text, disassembly, call target, frame and cleanup gates.
+Their signed returns must match independent source evaluation, including
+Int32 extrema, nested calls and the nine-local 96-byte stack boundary.
+The 15- and 16-local images exceed that runtime cap and stay data.
+This scope excludes nested statement branches and loops. Their saved
+floors at nonzero compiler stack depths still require separate proof.
+The bootstrap compiler remains a dependency.
 
 ### Native bootstrap depth boundary
 
@@ -2367,7 +2413,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 120 && timeout 660 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 165 && timeout 780 node compiler/experimental/linux-x64.test.js --bridge)
 
 This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,
@@ -2398,7 +2444,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifty-five raw and linked programs and
+oracles. The two runs must agree on all fifty-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
