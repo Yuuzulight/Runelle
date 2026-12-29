@@ -41,6 +41,22 @@ and Wasmtime parity is verified on Apple Silicon macOS (`darwin-arm64`) with
 cross-platform CI workflows for Linux and Windows (see `SPEC_1_0.md` and
 `COMPATIBILITY_1_0.md` for the exact 1.0 RC parity and ABI boundaries).
 
+### Windows x64 native scalar CLI
+
+With Node 22, the Visual Studio x64 C++ build tools (Community, Professional,
+Enterprise or Build Tools) and Windows SDK installed, open PowerShell from
+this directory and run:
+
+    node cli.js native sum.runelle
+
+Expect `10`. This path compiles and runs a supported scalar program through
+the Windows x64 MSVC linker. Runelle discovers the toolchain via Visual Studio
+Installer's `vswhere` and standard installation roots. For custom toolchains,
+you can set `RUNELLE_LINK` and `RUNELLE_KERNEL32` to the absolute paths of the
+x64 linker and matching Windows SDK import library. The scalar native CLI is
+distinct from the interpreter, Rust/Wasm backend and platform self-hosting
+bootstrap; it does not yet support every language feature.
+
 ## Roadmap
 
 See [issue 1](https://github.com/Yuuzulight/Runelle/issues/1) and
