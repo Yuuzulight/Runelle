@@ -264,3 +264,19 @@ check cb150ba44045dabfe45336eec34929ef17ff3509d32173588049a901391e43f8 direct.ob
 ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
 objcopy -O binary -j .text direct direct.text
 cmp direct.object direct.text
+
+cd ../recur
+for stage in stage2 stage3; do
+    check 1c4bd4ebea93f73b4083e1fa4f4ae25d8c3b4c560fd19e14907ea187eb4280fc "body.$stage"
+    timeout 5 ./special < "body.$stage" > "direct.$stage"
+    check 5e8d6e74842e51d5e02c03599a73e1c34d096de5277e6273c9c2efff4957f958 "direct.$stage"
+done
+cmp direct.stage2 direct.stage3
+cp direct.stage3 direct.bin
+check 34cdae01ee2df80ab964636b0c002a9239712a8ff7ef6f2daa55982435ae5214 ../../recur-direct.S
+as --64 -o direct.o ../../recur-direct.S
+objcopy -O binary -j .text direct.o direct.object
+check aabd1ddbfec893170dbf6410363e445b8bbe55f0da8bb6fb765ccf1821968e53 direct.object
+ld -z noexecstack -nostdlib -Ttext=0x401000 -o direct direct.o
+objcopy -O binary -j .text direct direct.text
+cmp direct.object direct.text

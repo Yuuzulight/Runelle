@@ -2068,10 +2068,84 @@ definitions. The linked gate checks the toolchain-specific executable
 hashes, section bytes, permissions, service ABI and branch targets
 before these tests. A changed toolchain needs separate qualification.
 
-The next direct-service dependency is a checked recursive scanner and
+RECUR below adds a checked recursive scanner and
 stack frame transition across line 316, including restoration before
 the live formal read. The full-bootstrap witness still depends on the
 private runtime. It does not establish direct scalar self-compilation.
+
+### Direct SIG2 argument scanning and restoration
+
+RECUR extends the pinned SIG2 service path through recursive arguments.
+It uses the actual compiler's bump, scan, digit, number, push, pop,
+find, lookup, guard, emit and immediate writers. The source selection
+in recurSource keeps the literal path, ordinary name push, opening
+parenthesis and scan, lines 309–331 verbatim, closing scan and final
+pop. Only the selected ordinary call path can recurse. The fixed
+entry requires the root token to match the snapshot key and requires
+EOF on return. The native Runelle pass specializes 283 service and
+trap sites in the 7078-byte slice. The direct executable needs no
+libc or C service adapter. Its pass and seed still use the existing
+private bootstrap. The original SIG1, SIG2 and full traversal tests
+remain separate.
+
+The first 32 bytes use the same SIG2 header, including two canonical
+signatures, declared result tags, ready mask, f/g keys and h miss.
+The next word is the source length in 0..128, followed by exactly 128
+source bytes with zero padding. An excess byte rejects the frame.
+The scanner reads a private copy, returns -1 at exhaustion and checks
+the original compiler byte count. The adapter starts one slot below
+the supplied name depth so the source itself pushes the root name.
+It fixes the two opaque descriptors to PC 11 and PC 22 with result
+tags in the high byte. Data emission starts at PC 32. Neither target
+denotes an executable function in this test.
+
+A 2944-byte zeroed invocation frame contains input through offset 164,
+private cells from 192 through 1103, the report at 1120 and a bounded
+1024-byte fragment at 1904. The adapter checks each service site
+against its permitted cell or computed live range. It derives table
+indices only from the bounded two-entry lookup. The protected stack
+floor is the initial depth minus one. Only a push can write one slot
+above the current top, with depth below 128. Pop clears the live word
+and cannot cross the floor. A child can overwrite 13, 65 and 83. The
+parent then reads the saved fields at 97+sp() after the child's pops.
+The adapter checks that three entries remain live, recomputes the
+shifted prefix with count 1–4 and captures the actual state at get(64).
+The original source compares the low six bits with 60, emits the push
+and decrements only on success. Each report contains final depth,
+result tag, byte and record counts, then 48 fixed 16-byte slots for
+depth, remaining count, actual tag, token, formal fields, descriptor
+and pre-push PC. The emitted bytes follow. The report stays private
+until the entire call returns with balanced RSP, depth budget 512,
+intact sentinel, restored floor, EOF and matching final PC.
+
+Each descent consumes input before the recursive call, suspends no
+binary operand at line 316 and reserves three cells. Each successful
+iteration consumes one of at most four arguments. A chain of 42 calls
+fits from depth 3 and fails from depth 4. A 43rd opening also fails
+before the missing suffix in a 128-byte control. At most 43 pending
+expr frames plus 24 distinct nonrecursive arts are live. Even charging
+six eight-byte words per active art for return and pending operands
+(the selected expressions have fewer than six nested pending operands)
+fits below the 4096-byte sentinel. Stack exhaustion here concerns the
+128 compiler slots. No user-defined recursive function runs.
+
+Each build checks 15 independent parser and GNU assembler results plus
+their replay, 25 source faults, 34 framing and state refusals, and 286
+malformed lowerings. Signed extrema, nested calls in successive
+positions, nullary results, record tags 1 and 32, whitespace, bad
+arity, type order, unknown names and stale state are covered. A hosted
+initializer runs the same selected source and reports the first token
+and depth on failure. Native refusals require status 2 and empty output.
+They do not expose a diagnostic token. All 876 damaged report variants
+and every generated fragment stay data. The independent assembler,
+object, linked bytes, direct target checks and ELF gates precede native
+fixture execution.
+
+The next direct dependency is replacing the fixed two-entry declaration
+snapshot with checked live declarations and actual body offsets.
+Constructors, variable references, intrinsic dispatch and field selection
+remain outside this slice. This evidence does not establish full scalar
+self-compilation.
 
 ### Native bootstrap depth boundary
 
@@ -2204,7 +2278,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-nine raw and linked programs and
+oracles. The two runs must agree on all fifty-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

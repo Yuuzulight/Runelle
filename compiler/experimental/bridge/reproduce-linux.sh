@@ -496,3 +496,15 @@ done
 cmp traversal.stage2 traversal.stage3
 cp traversal.stage3 traversal.bin
 package traversal 7cd28e486c57d3cf00a0afb5b225fbdb36269444e438cd425eae45eb4e374e4a
+
+check 6f933ba02f4a3da9bebb3420454d4d6d475be0dd7b7c13dca9e9a984fb34f13a ../recur.runelle
+check 03d374c7390d7e03e8f2186c1ec5200fdc9e89a274a7c68e86ca7be2444c26f0 ../recur-lower.runelle
+mkdir recur
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../recur.runelle > "recur/body.$stage"
+    timeout 5 "./$stage" < ../recur-lower.runelle > "recur/special.$stage"
+done
+cmp recur/special.stage2 recur/special.stage3
+cmp recur/body.stage2 recur/body.stage3
+cp recur/special.stage3 recur/special.bin
+package recur/special 14b66546f50e2647b1c48b63d8a41c983f0f9c63c53dcab2caf6af62a1bf636d
