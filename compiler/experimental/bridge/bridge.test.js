@@ -56,7 +56,9 @@ const seededParse = decode(seed(parserFile),false);
 const roots = [];
 for (const at of [0,7,11]) {
   const damaged = Buffer.from(emitter);
-  damaged[at] = 0xff;
+  // Force a jump into its own displacement, independent of program size.
+  if (at === 7) damaged.writeInt32LE(-1,at);
+  else damaged[at] = 0xff;
   assert.throws(() => decode(damaged,true));
 }
 
@@ -229,13 +231,16 @@ for (const [expression,want,shortFuel] of cases) {
     'b800000080e914000000b801000080e90a000000b802000080e9000000004c89e44883c408415c5dc3';
   assert.equal(object.toString('hex',text,text+69),wrapper);
   for (const host of hosts) {
-    const { status,bytes } = host(input);
-    assert.equal(status,0);
+    const result = host(input);
+    assert.equal(result.status,0);
+    const packed = result.bytes;
+    assert.deepEqual(packed,object);
+    assert.deepEqual(host(input),result);
+    const bytes = packed.subarray(549);
     const events = validate(input,bytes);
     assert.equal(model(events,10000),want);
     assert.deepEqual(bytes,object.subarray(text+69));
-    assert.deepEqual(host(input).bytes,bytes);
-    if (host === stageThreeEmitter) roots.push([source,want,bytes]);
+    if (host === stageThreeEmitter) roots.push([source,want,bytes,packed]);
     if (expression === left) assert.equal(model(events,4),'Overflow');
     if (expression === right) assert.equal(model(events,4),'Limit');
     if (shortFuel) assert.equal(model(events,4),shortFuel);
@@ -267,9 +272,17 @@ assert.equal(digest(Buffer.concat(roots.slice(0,legacy.length).map(row => row[2]
 assert.equal(digest(Buffer.concat(roots.slice(0,previous.length).map(row => row[2]))),
   'af15ad760af9e1695b42bae23a82dc0622356f66b68ee85ca668de454589c98a');
 
+// Full root and reference object corpus from 24801c0.
+assert.equal(digest(Buffer.concat(roots.map(row => row[2]))),
+  '8342b8e22f5f933666de8a35b69f6a2a6fda23b3c090efb83e50f9eb09c909b5');
+assert.equal(digest(Buffer.concat(roots.map(row => row[3]))),
+  'dbed627cb1c144a84753d9b86557f66b70ee2add5363dfe693f3ca526bde8f57');
+
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');
 const invalid = [
+  // The only input format is the bounded prefix tree.
+  roots[0][2],roots[0][3],Buffer.concat([valid,roots[0][2]]),
   Buffer.of(1,4), Buffer.of(1,3,0,0,0,0,0,4),
   Buffer.concat([mixed,Buffer.of(0)]),
   ...Array.from({length:mixed.length-2},(_,n) => mixed.subarray(0,n+2)),

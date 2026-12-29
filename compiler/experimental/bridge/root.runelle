@@ -9,7 +9,7 @@ art byte()->Int {
 }
 art emit()->Int {
   if lt(get(2),1136) {} else { bad() }
-  put(add(32,get(2)),get(3))
+  put(add(581,get(2)),get(3))
   return put(2,add(get(2),1))
 }
 art jump()->Int {
@@ -58,13 +58,117 @@ art expr()->Int {
   }
   return put(6,sub(get(6),1))
 }
+art octet()->Int {
+  if lt(get(9),549) {} else { bad() }
+  if lt(get(10),0) { bad() } else {}
+  if lt(get(10),256) {} else { bad() }
+  put(add(32,get(9)),get(10))
+  return put(9,add(get(9),1))
+}
+art half()->Int {
+  put(11,get(10))
+  put(10,band(get(11),255)) octet()
+  put(10,shr(get(11),8)) octet()
+  return 0
+}
+art header()->Int {
+  put(9,0)
+  put(10,127) octet() put(10,69) octet() put(10,76) octet() put(10,70) octet()
+  put(10,2) octet() put(10,1) octet() octet()
+  put(9,16) put(10,1) half() put(10,62) half() put(10,1) half()
+  put(9,40) put(10,64) half()
+  put(9,52) put(10,64) half()
+  put(9,58) put(10,64) half() put(10,5) half() put(10,3) half()
+  return 0
+}
+art text()->Int {
+  put(9,128) put(10,1) half()
+  put(9,132) put(10,1) half()
+  put(9,136) put(10,6) half()
+  put(9,152) put(10,480) half()
+  put(9,160) put(10,add(69,get(2))) half()
+  put(9,176) put(10,16) half()
+  return 0
+}
+art symtab()->Int {
+  put(9,192) put(10,7) half()
+  put(9,196) put(10,2) half()
+  put(9,216) put(10,384) half()
+  put(9,224) put(10,48) half()
+  put(9,232) put(10,3) half()
+  put(9,236) put(10,1) half()
+  put(9,240) put(10,8) half()
+  put(9,248) put(10,24) half()
+  put(9,408) put(10,39) half()
+  put(9,412) put(10,18) half() put(10,1) half()
+  put(9,424) put(10,add(69,get(2))) half()
+  return 0
+}
+art strtab()->Int {
+  put(9,256) put(10,15) half()
+  put(9,260) put(10,3) half()
+  put(9,280) put(10,432) half()
+  put(9,288) put(10,47) half()
+  put(9,304) put(10,1) half()
+  put(9,432)
+  put(10,0) octet() put(10,46) octet() put(10,116) octet() put(10,101) octet()
+  put(10,120) octet() put(10,116) octet() put(10,0) octet() put(10,46) octet()
+  put(10,115) octet() put(10,121) octet() put(10,109) octet() put(10,116) octet()
+  put(10,97) octet() put(10,98) octet() put(10,0) octet() put(10,46) octet()
+  put(10,115) octet() put(10,116) octet() put(10,114) octet() put(10,116) octet()
+  put(10,97) octet() put(10,98) octet() put(10,0) octet() put(10,46) octet()
+  put(10,110) octet() put(10,111) octet() put(10,116) octet() put(10,101) octet()
+  put(10,46) octet() put(10,71) octet() put(10,78) octet() put(10,85) octet()
+  put(10,45) octet() put(10,115) octet() put(10,116) octet() put(10,97) octet()
+  put(10,99) octet() put(10,107) octet() put(10,0) octet() put(10,101) octet()
+  put(10,120) octet() put(10,101) octet() put(10,99) octet() put(10,117) octet()
+  put(10,116) octet() put(10,101) octet() put(10,0) octet()
+  if eq(get(9),479) {} else { bad() }
+  return 0
+}
+art stack()->Int {
+  put(9,320) put(10,23) half()
+  put(9,324) put(10,1) half()
+  put(9,344) put(10,480) half()
+  put(9,368) put(10,1) half()
+  return 0
+}
+art entry()->Int {
+  put(9,480)
+  put(10,85) octet() put(10,65) octet() put(10,84) octet() put(10,72) octet()
+  put(10,131) octet() put(10,236) octet() put(10,8) octet() put(10,73) octet()
+  put(10,137) octet() put(10,228) octet() put(10,65) octet() put(10,187) octet()
+  put(10,16) octet() put(10,39) octet() put(10,0) octet() put(10,0) octet()
+  put(10,232) octet() put(10,48) octet() put(10,0) octet() put(10,0) octet()
+  put(10,0) octet() put(10,72) octet() put(10,152) octet() put(10,233) octet()
+  put(10,30) octet() put(10,0) octet() put(10,0) octet() put(10,0) octet()
+  if eq(get(9),508) {} else { bad() }
+  put(10,184) octet() put(10,0) octet() put(10,0) octet() put(10,0) octet()
+  put(10,128) octet() put(10,233) octet() put(10,20) octet() put(10,0) octet()
+  put(10,0) octet() put(10,0) octet()
+  if eq(get(9),518) {} else { bad() }
+  put(10,184) octet() put(10,1) octet() put(10,0) octet() put(10,0) octet()
+  put(10,128) octet() put(10,233) octet() put(10,10) octet() put(10,0) octet()
+  put(10,0) octet() put(10,0) octet()
+  if eq(get(9),528) {} else { bad() }
+  put(10,184) octet() put(10,2) octet() put(10,0) octet() put(10,0) octet()
+  put(10,128) octet() put(10,233) octet() put(10,0) octet() put(10,0) octet()
+  put(10,0) octet() put(10,0) octet()
+  if eq(get(9),538) {} else { bad() }
+  put(10,76) octet() put(10,137) octet() put(10,228) octet() put(10,72) octet()
+  put(10,131) octet() put(10,196) octet() put(10,8) octet() put(10,65) octet()
+  put(10,92) octet() put(10,93) octet() put(10,195) octet()
+  if eq(get(9),549) {} else { bad() }
+  return 0
+}
 art main()->Int {
   if eq(byte(),1) {} else { bad() }
   put(3,85) emit() put(3,72) emit() put(3,137) emit() put(3,229) emit()
   expr()
   if eq(read(),-1) {} else { bad() }
   put(3,93) emit() put(3,195) emit()
-  while lt(get(8),get(2)) {
+  header() text() symtab() strtab() stack() entry()
+  while lt(get(8),add(549,get(2))) {
     write(get(add(32,get(8))))
     put(8,add(get(8),1))
   }

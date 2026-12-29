@@ -6,10 +6,10 @@ Run the fixed, test-only experiment from a trusted checkout with Node 24.
 
 Two Runelle programs in the trusted bootstrap profile translate a closed
 expression. `parse.runelle` scans source and serializes a prefix tree.
-`root.runelle` consumes that exact buffer and emits a private x64 function.
+`root.runelle` consumes that exact buffer and emits a complete Linux x64
+ELF64 relocatable object, including the private root and SysV entry.
 The JS host compares each prefix byte with an independent serialization
-from the checked scalar frontend. JS still supplies the public SysV wrapper
-and ELF packaging. The hosted test needs no Rust or
+from the checked scalar frontend. The direct JS object writer serves as a byte-for-byte oracle. The hosted test needs no Rust or
 linker. The ordinary CLI and compiler defaults are unchanged.
 
 ## Private source subset
@@ -51,8 +51,8 @@ Cells 0 and 1 hold the input count and last byte. Cells 2 through 5 hold
 the output count, pending byte, target and displacement. Cells 6 through 8
 hold depth, node count and the final write cursor. Cells 9 through 24
 save operator tags by depth while both children emit. A zero-initialized cell
-array buffers the result starting at 32. Six frame bytes, 14 bytes per
-literal and up to 22 per operator bound the output at 1136 bytes.
+array buffers the object starting at cell 32 and the root at cell 581. Six frame bytes, 14 bytes per
+literal and up to 22 per operator bound the root at 1136 bytes.
 Addition and subtraction cost 21 bytes each. Multiplication costs 22.
 
 ## Code contract
@@ -67,6 +67,28 @@ After the two-byte branch opcode, the signed displacement equals the target
 minus (69 + current body position + 4). The bounded buffer keeps this
 subtraction inside Int32. The test pins the wrapper bytes and independently
 checks all instruction boundaries, targets, immediates and the exact end.
+
+## Fixed object layout
+
+The packager shares the emitter's private cells. It never reads an object,
+wrapper, machine-code body or relocation from input. After the complete
+prefix tree and EOF check, the emitter fills the reserved space before the
+root and writes the entire buffer in order. Invalid trees produce no output.
+
+| File offset | Contents |
+| --- | --- |
+| 0 | 64-byte little-endian ET_REL header for EM_X86_64 |
+| 64 | Five section headers for null, .text, .symtab, .strtab and empty non-executable .note.GNU-stack |
+| 384 | Null symbol and global function execute |
+| 432 | Shared section and symbol names, then one byte of padding |
+| 480 | 69-byte SysV entry with the fixed fault and recovery labels |
+| 549 | Private root, ending at or before byte 1685 exclusive |
+
+Cells 9 through 11 hold the metadata cursor, value and halfword scratch.
+Unwritten bytes are zero in each fresh cell array. Every nonzero numeric
+field fits in the low two bytes. Both the .text size and the execute
+symbol size equal 69 plus the root length. Every branch resolves within
+.text, so the object needs no relocations.
 
 ## Hosted evidence
 
@@ -86,14 +108,15 @@ agree on output and rejection. This checks a hosted fixed point for the
 existing bootstrap compiler. It does not verify a native bootstrap or
 establish that the scalar compiler can compile itself.
 
-For each valid fixture the test compares the private function with the
-entire root region of the direct ELF object. Only after structural validation
+For each valid fixture both hosted builds must match the direct ELF object
+byte for byte. Only after structural validation
 does a JS event model compare results with the stable pure interpreter.
 With 63 nodes, real 10000-step exhaustion is unreachable. A separate
 four-unit model probe distinguishes left overflow from exhaustion before
 the right operand finishes. Corrupted bodies are decoder negatives only.
 The hosted test executes no generated function natively. Pinned digests
-check the ten original literal and addition roots and all 29 pre-parser roots.
+check the original ten roots, all 29 pre-parser roots, and all 39 roots
+and complete reference objects recorded before the packager change.
 
 ## Optional Linux x64 qualification
 
@@ -103,8 +126,9 @@ From the checkout root with the trusted tools in the parent README, run
 
 This repeats the hosted checks before taking only the fixed stage-three
 emitter outputs. Each root must match an independent GNU assembly reference.
-The test joins the root to the existing ELF header and SysV wrapper, checks
-the full object, links the fixed C host and checks the linked symbol bytes
+The test checks every header, symbol, name, padding byte and instruction,
+confirms the absence of relocations with readelf, links the unmodified
+Runelle object with the fixed C host and checks the linked symbol bytes
 before execution. It compares signed results and fault sentinels against
 the interpreter and known answers. Only these roots run natively.
 The compiler, parser and emitter remain hosted.

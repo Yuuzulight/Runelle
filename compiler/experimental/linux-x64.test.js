@@ -100,7 +100,7 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
-  for (const [s,want,root] of fixtures) {
+  for (const [s,want,root,packed] of fixtures) {
     const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
     const oracle = expected(source);
     assert.equal(oracle,want,source);
@@ -115,28 +115,30 @@ int main(void) {
     const direct = build(source);
     assert.deepEqual(build(source),direct);
     const { type } = direct;
-    let object = direct.object;
+    // The bridge supplies every byte, including the ELF metadata and wrapper.
+    // The direct JS compiler and GNU assembler are comparison oracles only.
+    const object = bridge ? packed : direct.object;
     if (bridge) {
-      // Keep only the ELF metadata and the fixed 69-byte SysV wrapper.
-      // Assemble the reference independently and compare the entire root
-      // before combining it with the wrapper. Never substitute the JS body.
       assert.equal(type,'Int');
       assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1136);
       assert.deepEqual(root,code.subarray(69));
-      object = Buffer.concat([direct.object.subarray(0,480+69),root]);
+      assert.deepEqual(object.subarray(549),root);
       assert.deepEqual(object,direct.object);
       const bad = Buffer.from(object);
       bad[480+69+9] ^= 1; // displacement of first js Limit
       assert.throws(() => validate(bad,code),assert.AssertionError);
     }
     validate(object,code);
-    for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
+    for (const at of [18,136,152,160,196,232,324,328,412,414,424,432,480,496,497,object.length-1]) {
       const bad = Buffer.from(object);
       bad[at] ^= 1;
       assert.throws(() => validate(bad,code),assert.AssertionError);
     }
     assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
     fs.writeFileSync(join(cwd,'main.o'),object);
+    if (bridge) {
+      assert.match(tool('readelf',['-r','main.o']).toString(),/There are no relocations/);
+    }
     tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
     // Recheck the exported function's bounds and bytes after system linking.
     const sym = tool('nm',['-S','main']).toString().match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/m);
@@ -150,7 +152,7 @@ int main(void) {
     assert(exe.subarray(offset,offset+code.length).equals(code));
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
-  if (bridge) console.log('Validated Runelle roots from the hosted stage-three emitter');
+  if (bridge) console.log('Validated complete Runelle ELF objects from the hosted stage-three emitter');
   console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});
