@@ -26,6 +26,13 @@ parentheses. Nesting specifies precedence and associativity. For example,
 `sub(sub(10,4),1)` gives 5 and `sub(10,sub(4,1))` gives 7. The reference
 grammar rejects infix operators and bare grouping parentheses.
 
+`if lt(x,y) { x } else { y }` compares signed Int values. A guard must be
+`lt` or `eq` with two Int expressions. Both arms must be Int expressions.
+The guard alone has type Bool. Both arms are checked even when unreachable.
+For example, an unchosen overflowing addition is safe, while an unknown
+function, out-of-range literal or unsupported operation in either arm rejects
+the whole program. Only the chosen arm consumes runtime fuel.
+
 For example, `system art base()->Int{return 21} return add(base(),base())`
 returns 42. The standard spelling is `program fn base()->Int{return 21} return base()`.
 Names contain one to six lowercase ASCII letters. Each letter maps to
@@ -62,13 +69,13 @@ two trees, left then right. Every four-byte
 payload is valid, including zero and INT_MIN. EOF is the separate read
 result -1. Unknown versions or tags, incomplete data, trailing input, depth
 above 16 (root at 1), or more than 63 nodes abort with status 2 before
-any write. At most 32 leaves and 31 binary operations fit, so the input occupies
+any write. Without conditionals at most 32 leaves and 31 binary operations fit, so the input occupies
 at most 192 bytes plus one EOF check.
 
 Version 2 starts with a declaration count byte (1 to 16), one prefix tree
 per declaration and the final return tree. Tag 4 takes a zero-based byte
 index strictly below the current frame index. Both versions share the
-63-node aggregate bound and depth 16 per tree. With 17 trees the maximum
+63-node aggregate bound and depth 16 per tree. Without conditionals and with 17 trees the maximum
 is 40 leaves and 23 binary nodes, or 225 bytes including the header.
 Call leaves are shorter than literals. The declaration-free version stays
 byte-identical and cannot refer to any function.
@@ -77,9 +84,22 @@ Version 3 adds one arity byte per declaration after the count, each 0 or
 2 with at least one 2. Tag 4 now includes the indicated number of argument
 trees after its index. Tag 5 takes a slot byte less than the current
 arity. The final frame always has arity zero. The same depth and total node
-limits apply. At most 40 five-byte leaves and 23 two-byte binary calls
-fit with 17 trees, so the parser buffers at most 248 bytes including the
-two-byte header and inserts up to 16 arities on output (264 bytes total).
+limits apply.
+
+All versions support tag 6, followed by a comparison, then two Int trees.
+Tag 7 (signed less than) or 8 (integer equality) is legal only at that
+comparison position and takes two Int trees. Both the conditional and
+comparison count separately for depth, nodes and fuel.
+
+For N nodes, F frames including the final return, B binary nodes and T
+conditionals, N = F + 2B + 3T. Each conditional requires its own comparison,
+so B ≥ T. The number of leaves is (N + F + T)/2. With five bytes per leaf
+and one per internal node, the first two versions use at most 3N + 2F + 2T
+bytes plus their header, at most 216 and 243 respectively. Version 3
+allows two bytes per binary call, but each comparison still takes one.
+Including arities the maximum is 1 + 3.5N + 2.5F − 0.5T ≤ 264 bytes.
+The parser buffers up to 248 bytes and inserts the arities on output.
+
 Cells 28 through 30 in the emitter track version 3, the table cursor and
 whether any pair was seen. Arity cells 2120 through 2136 include the root.
 
@@ -92,8 +112,8 @@ six bytes, a literal 14, a nullary call 21, addition and subtraction 21 each, an
 multiplication 22. Version 1 still fits 1136 bytes. Version 2 reserves
 17 × 6 + 63 × 22 = 1488 bytes. Version 3 uses the same storage.
 A slot load costs 15 bytes and a binary call costs 23 plus its children.
-For N nodes in F frames there are (N − F)/2 binary nodes and (N + F)/2
-leaves. The bound is 22N + 5F ≤ 1471 bytes including frame overhead. Counts and the final frame offset use
+A comparison costs 21 bytes and an if costs 22. The upper bound is
+23B + 22T + 21(N − B − T) + 6F = 22N + 5F − 2T ≤ 1471 bytes. Counts and the final frame offset use
 cells 25 through 27. Frame starts occupy cells 2100 through 2116, above
 the buffer ending at cell 2068.
 
@@ -110,12 +130,22 @@ share r11d, including deeply reused callees. Across all frames each
 node decrements r11d before evaluating children and branches on sign to
 Limit at +48. Each binary operation pushes both results in source order,
 pops right into rcx and left into rax, then uses add, sub or signed imul
-with destination eax and source ecx. Overflow branches to +28. Both targets precede every site. The emitter therefore resolves
+with destination eax and source ecx. Overflow branches to +28. Both fault targets precede every site. The emitter therefore resolves
 each reference immediately, without accepting labels or offsets from input.
 After a two-byte fault branch opcode, the signed displacement equals the target
 minus (69 + current body position + 4). The bounded buffer keeps this
 subtraction inside Int32. The test pins the wrapper bytes and independently
 checks all instruction boundaries, targets, immediates and the exact end.
+
+A comparison evaluates left then right and uses cmp, setl or sete and
+movzx. The emitter reserves a zero rel32 for the conditional jump after
+test eax,eax. Once the first arm and its jump are emitted, the emitter
+patches the first displacement to the start of the second arm. It then
+reuses the same depth slot for the jump to the join. Cells 2141 through
+2156 hold patch offsets and cell 31 holds the current site. The 1488-byte
+bound keeps both positive offsets within two bytes. The decoder checks
+all four bytes against the independently decoded arm boundaries and
+models only the selected path.
 
 ## Fixed object layout
 
@@ -177,8 +207,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for all 66 sources, 94 source
-rejections and 101 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for all 84 sources, 116 source
+rejections and 134 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -219,7 +249,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 267 files. A separate negative control appends one space
+manifest of these 340 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -228,13 +258,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 66 prefixes
+executables. Stage three's native parser and packager produce 84 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 66 objects. Linked hashes are reported for the installed toolchain.
+all 84 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -258,7 +288,10 @@ original component hashes. Commit `6cab3c04a3b55645c517b5d46ed87d3f1b8ebe99`
 extended that baseline to 52 objects and 136 rejections. All still run.
 The two-parameter cases add 14 objects and 59 rejections. They test
 nested argument evaluation, swapped and shadowed names, overflow, the
-10000/10001 visit boundary and both orders of competing faults. The x64 seed
+10000/10001 visit boundary and both orders of competing faults.
+Commit `360f2483e55ca7a1363b0923153fa7f511009798` records that 66-object
+and 195-rejection baseline. The conditional cases add 18 objects and 55
+rejections, including malformed unchosen arms and truncated branches. The x64 seed
 and fixed-point compiler pins are unchanged. The parser and emitter
 source and executable pins changed together with the new grammar.
 
@@ -268,8 +301,7 @@ Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
 only nonrecursive calls with expression bodies. Further requirements are
-bounded recursion, statement sequencing, branch and loop lowering, signed
-comparisons, equality, bitwise AND, logical right shift, and the restricted
+bounded recursion, statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
 ELF entry also need a separate bounded program representation and compiler
