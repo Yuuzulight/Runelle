@@ -3,7 +3,7 @@
 // decoder, mapping or copying code. Revalidate the Stage B certificate and
 // reconstruct both instruction sequences from actual original/candidate bytes.
 const assert=require('node:assert/strict');
-const {verify}=require('./proof-flow-checker');
+const {verify,verifySummaries}=require('./proof-flow-checker');
 const {checkAnchor}=require('./proof-native-anchor');
 function scan(bytes){
   assert.ok(bytes.length>=26&&bytes.length<=262144,'candidate proof-size cap');
@@ -49,9 +49,9 @@ function scan(bytes){
   }
   return{groups:out,starts};
 }
-function verifyCompact(source,original,events,certificate,candidate,anchor){
+function verifyCompactChecked(source,original,events,certificate,candidate,anchor,checkProof){
   checkAnchor(anchor,source,original,events);
-  verify(source,original,events,certificate);
+  checkProof(source,original,events,certificate,anchor);
   assert.ok(certificate.candidates.length>0,'no eligible retained guards');
   const A=scan(original),B=scan(candidate),drop=new Map();
   for(const claim of certificate.candidates){
@@ -96,4 +96,10 @@ function verifyCompact(source,original,events,certificate,candidate,anchor){
   }
   return{removed:drop.size,keptGroups:kept.length,edges,originalBytes:original.length,candidateBytes:candidate.length};
 }
-module.exports={verifyCompact};
+function verifyCompact(source,original,events,certificate,candidate,anchor){
+  return verifyCompactChecked(source,original,events,certificate,candidate,anchor,verify);
+}
+function verifyCompactSummaries(source,original,events,certificate,candidate,anchor){
+  return verifyCompactChecked(source,original,events,certificate,candidate,anchor,verifySummaries);
+}
+module.exports={verifyCompact,verifyCompactSummaries};
