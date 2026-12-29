@@ -696,6 +696,24 @@ function parseScalarBytesV1(source) {
   return program;
 }
 
+// A separate bounded aggregate Bytes development entry. The compiler owns
+// its narrower structural schema validation; no existing backend widens.
+function parseAggregateBytesV1(source) {
+  const unit = strings.tokenizePure(source);
+  if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
+    throw new Fault('UnsupportedWard',unit.tokens[1].line);
+  if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
+  const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); }, true);
+  if (program.hasTraits) throw new Fault('UnsupportedTraits');
+  if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
+  if (program.hasStrings) throw new Fault('UnsupportedStrings');
+  if (program.hasConstants) throw new Fault('UnsupportedConstants');
+  if ([...program.data.values()].some(def => def.kind === 'collection'))
+    throw new Fault('UnsupportedCollection');
+  if (!program.hasInput) throw new Fault('UnsupportedBytes');
+  return program;
+}
+
 function evaluate(root, inputs, snapshot) {
   let fuel = 10000;
   let slots = COLLECTION_SLOTS;
@@ -844,4 +862,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, parseScalarBytesV1, snapshotInput, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseScalar, parseScalarBytesV1, parseAggregateBytesV1, snapshotInput, run, runResult, runEnumResult, evaluate, MAX_BYTES };
