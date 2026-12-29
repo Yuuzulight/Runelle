@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
+const {wide,all,any,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -19,7 +19,7 @@ function peaks(functions,width,direct) {
     if (op==='construct') return width(t)+Math.max(...args.map(peak));
     // Builders retain a separate owned result across each callback.
     if (op==='filter'||op==='map') return Math.max(peak(args[0]),width(k[0])+width(t)+32+16+sizes[k[1]]);
-    if (op==='all') return Math.max(peak(args[0]),width(k[0])+32+16+sizes[k[1]]);
+    if (op==='all'||op==='any') return Math.max(peak(args[0]),width(k[0])+32+16+sizes[k[1]]);
     // One control block survives seed evaluation and every call.
     if (op==='repeat') return Math.max(peak(args[0]),16+peak(args[1]),16+width(t)+32+sizes[k]);
     if (op==='fold') return Math.max(peak(args[0]),width(k[0])+peak(args[1]),width(k[0])+48+16+sizes[k[1]]);
@@ -81,6 +81,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   const blocks=t=>text && t==='String'?5:owners.has(t)?6:p.data.get(t)?.kind==='collection'?(extended?5:3):1;
   const routines=[...p.functions.values(),{types:[],body:p.root}];
   for (const [id,f] of routines.entries()) {
+    if (iteration==='any' && f!==routines.at(-1)) check(!f.requires.length && !f.ensures.length);
     const slots=[];
     let address=1,high=0;
     for (const t of f.types.slice().reverse()) {
@@ -129,7 +130,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
         // Count is live already. Add state, index, call frame and callee.
         high=Math.max(high,live+blocks(n.type)+2+limits.get(n.fn));
       }
-      if (['all','fold','filter','map'].includes(n.kind)) {
+      if (['any','all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
         check(limits.has(n.fn) && (iteration===n.kind ||
           iteration==='filter' && n.kind==='fold' ||
@@ -154,7 +155,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
         if (n.kind==='map') site.push(n.type);
         sites.push(site);
         // Fold's receiver is already live during seed evaluation.
-        const extra=n.kind==='fold'?4:blocks(owner)+3+(n.kind==='all'?0:blocks(n.type));
+        const extra=n.kind==='fold'?4:blocks(owner)+3+(n.kind==='all'||n.kind==='any'?0:blocks(n.type));
         high=Math.max(high,live+extra+limits.get(n.fn));
       }
       if (n.kind==='call') {
@@ -169,7 +170,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   }
   if (iteration) check(required);
   if (iteration==='repeat') check(sites.some(site=>site[3][0]==='repeat'));
-  const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',any:'AnySlots1',all:'AllSlots1'}[iteration];
   if (input) {
     // Wrapper saves 24 bytes below its return address, then R12
     // remains fixed. The entire by-value frame lies above the call.
@@ -186,7 +187,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
 function build(source,wire,iteration,linked=false,input=false,text=false) {
   const profiles=linked?
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
-    {repeat,batch,sixteen,records,map,filter,fold,all};
+    {repeat,batch,sixteen,records,map,filter,fold,all,any};
   if (text) moduleText.validate(source,wire);
   else if (input) moduleInput.validate(source,wire);
   else (iteration?profiles[iteration]:wide).prepare(source,wire);
@@ -200,7 +201,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false) {
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const version=iteration?{repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',any:'AnySlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns,width,text==='direct')];
   if (iteration) {
@@ -208,7 +209,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false) {
     function collect(id,[op,t,k,args]) {
       for (const child of args) collect(id,child);
       if (op==='repeat') sites.push([id,t,k,['repeat',width(t),0,4,10000]]);
-      if (['all','fold','filter','map'].includes(op)) {
+      if (['any','all','fold','filter','map'].includes(op)) {
         const row=[id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])];
         if (op==='map') row.push(t);
         sites.push(row);
@@ -303,6 +304,7 @@ module.exports={
   batchLayout:(s,w)=>build(s,w,'batch'),validateBatch:(s,p)=>checkPlan(s,p,'batch'),decodeState,
   moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
+  anyLayout:(s,w)=>build(s,w,'any'),validateAny:(s,p)=>checkPlan(s,p,'any'),
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
   sixteenLayout:(s,w)=>build(s,w,'sixteen'),validateSixteen:(s,p)=>checkPlan(s,p,'sixteen'),
   moduleSixteenLayout:(s,w)=>build(s,w,'sixteen',true),

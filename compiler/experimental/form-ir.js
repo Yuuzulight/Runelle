@@ -28,7 +28,7 @@ function features(version) {
   const nested=version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||isFold(version);
+  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||version==='Any1'||isFold(version);
   const selectors=tagged || !collections && version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads,collections};
 }
@@ -107,7 +107,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (version==='Collection2'||version==='All1'||isFold(version)) check(layouts.some(row=>row[2]>3));
+  if (version==='Collection2'||version==='All1'||version==='Any1'||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
   else if (records(version)) check(carriesForm);
   if (batch(version)) check(carriesCollection);
@@ -176,10 +176,10 @@ function verifyProgram(wire,version) {
           if (!filtering(version)) iterations++;
           break;
         }
-        case 'map': case 'filter': case 'all': {
+        case 'map': case 'filter': case 'any': case 'all': {
           check(tuple(k,2));
           if (op==='map') check(mapping(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
-          else check(op==='filter'?filtering(version) && t===k[0]:version==='All1' && t==='Bool');
+          else check(op==='filter'?filtering(version) && t===k[0]:version===(op==='any'?'Any1':'All1') && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
           const [signature,output]=functions[target];
@@ -247,7 +247,7 @@ function verifyProgram(wire,version) {
   if (repeating(version)) check(repeats>0);
   if (inputProfile(version)) check(reads>0);
   if (textProfile(version)) check(templates===1);
-  if (!records(version) && (version==='All1'||isFold(version))) check(iterations>0);
+  if (!records(version) && (version==='All1'||version==='Any1'||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
@@ -338,7 +338,9 @@ function lowerProgram(source,version) {
       return [field,m.type??null];
     })];
   });
-  if (records(version) && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
+  if (version==='Any1' && !forms.some(row=>row[2]>3))
+    throw new Fault('UnsupportedCollectionProfile');
+  if ((records(version)||version==='Any1') && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
     throw new Fault('UnsupportedFormProfile');
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
@@ -346,7 +348,8 @@ function lowerProgram(source,version) {
     if (n.kind==='string' && textProfile(version))
       return ['string','String',n.parts.map(part=>Buffer.from(part).toString('hex')),n.args.map(tree)];
     if ((mapping(version) && n.kind==='map') ||
-        (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
+        (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') ||
+        (version==='Any1' && n.kind==='any') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
@@ -449,13 +452,14 @@ function prepareProgram(source,wire,version,frame) {
           }
           return sequence(t,kept);
         }
-        case 'all': {
+        case 'any': case 'all': {
           const [owner,target]=k;
           check(a.type===owner && a.items.length<=capacities.get(owner));
           // Enter the callback body directly, sharing both budgets.
+          const match=op==='any';
           for (let i=0;i<a.items.length;i++)
-            if (!visit(functions[target][2],[a.items[i],BigInt(i)])) return false;
-          return true;
+            if (visit(functions[target][2],[a.items[i],BigInt(i)])===match) return match;
+          return !match;
         }
         case 'empty': return sequence(t,[]);
         case 'size': check(a.type===k); return BigInt(a.items.length);
@@ -506,7 +510,7 @@ function profile(version) {
 module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
-  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),
+  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),
   fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),

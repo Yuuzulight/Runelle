@@ -356,7 +356,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           emit(a+':');
           return release(base.type);
         }
-        case 'all': {
+        case 'any': case 'all': {
+          const some=n.kind==='any';
           const [base]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
           if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
               target<0 || target>=id || n.fn.generic || n.fn.types.length!==2 ||
@@ -371,9 +372,9 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             save('Int');
             emit('call F'+target);
             release('Int'); release(d.element);
-            emit('movd eax,xmm0','test eax,eax','{disp32} jz '+b);
+            emit('movd eax,xmm0','test eax,eax',some?'{disp32} jnz '+b:'{disp32} jz '+b);
           }
-          emit(a+':','mov eax,1','movd xmm0,eax',b+':');
+          emit(a+':',some?'mov eax,0':'mov eax,1','movd xmm0,eax',b+':');
           return release(base.type);
         }
         case 'size': tree(n.args[0]); return emit('movd eax,xmm0','movd xmm0,eax');

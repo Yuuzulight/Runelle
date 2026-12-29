@@ -836,3 +836,17 @@ test('LastUse1 commit only after all aliases return, with detached state and tig
       [...cuts],require('./form-text').decode,true,b);
   }
 });
+
+test('Any1 ordered prefix, empty identity and detached receivers',()=>{
+  const {cases,alias,alternate,storage,stop,limit}=require('./form-any-cases');
+  const {any}=require('./form-ir');
+  const {compileAny}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  assert.throws(()=>compileAny(alias,any.lower(alias),'win32-x64'),/Unsupported target/);
+  const redirected=any.lower(alternate.replace('any(p)','any(q)'));
+  assert.throws(()=>compileAny(alternate,redirected,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,any,compileAny,'UnsupportedCollection',null,
+    new Map([[alias,{value:129,spent:38}],[storage,{fault:'Storage',spent:3069}],
+      [stop,{value:true,spent:3064}]]),
+    [3063,3064,3065,3068,3069,3070],collectionResult);
+});
