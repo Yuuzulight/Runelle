@@ -118,6 +118,13 @@ const repeats = [
   ['fn q(a:Int,i:Int)->Int{return div(a,i)} return repeat(0,7,q)'],
   ['fn inc(a:Int,i:Int)->Int{return add(a,i)} '+
     'fn nest(a:Int,i:Int)->Int{return repeat(i,a,inc)} return repeat(5,1,nest)'],
+  // A seed repeat must finish before allocating outer registers.
+  ['fn plus(a:Int,i:Int)->Int{return add(a,i)} '+
+    'return repeat(4,repeat(3,2,plus),plus)'],
+  ['fn q(a:Int,i:Int)->Int{return add(div(a,2),i)} return repeat(5,256,q)'],
+  ['fn plus(a:Int,i:Int)->Int{return add(a,i)} '+
+    'fn nested(a:Int,i:Int)->Int{return add(repeat(2,a,plus),i)} '+
+    'return repeat(4,0,nested)'],
   // End the budget exactly at, or inside, a grouped right operand.
   ...[9993,9994].flatMap(n=>['byte(input(),0)','add(2147483647,1)','lt(1,2)']
     .map(rhs=>[pair+(rhs.startsWith('lt') ? 'return if eq(repeat('+(n-2)+',0,first),0) {'+rhs+'} else {false}' :

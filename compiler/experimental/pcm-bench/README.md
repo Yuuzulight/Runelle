@@ -101,3 +101,49 @@ two IDIV sites. The matched test isolates the change to fuel accounting,
 including the resulting code layout. It cannot separate branch cost from
 instruction footprint or prove which remaining bottleneck dominates.
 No new C or Rust comparison or application performance claim follows.
+
+## Grouped compiler versus checked kernels
+
+    node compiler/experimental/pcm-bench/run.js --grouped
+
+On the same cloud instance described above, grouped.csv records a fresh
+six-round comparison of the grouped compiler (tree f19a5757d8d51dff90645ee8a29bd83490281a9d),
+C and Rust in one process. Each mode processed 256 passes of the same
+576 frames per round (147456 calls). Native modes use the same indirect
+call, counter checksum and prevalidated frames. The separate snapshot mode
+measures copy, validation and consumption of the length and first byte.
+All kernels matched the preflight corpus. No timing from another run enters
+this table.
+
+| Mode | Median ns | Median paired Runelle time / kernel time |
+|---|---:|---:|
+| Grouped Runelle | 431.24 | 1.00 |
+| Checked C | 68.06 | 6.68 |
+| Checked Rust | 117.70 | 3.32 |
+| Snapshot alone | 182.04 | — |
+
+This is a short noisy comparison of synthetic native calls. C and Rust use
+the PCM-specific counter formula. Runelle keeps dynamic checked arithmetic,
+bounds, per-path fuel and first-fault semantics. No end-to-end timing follows.
+
+### Rejected outer-loop register candidate
+
+The separate experiment at local 2c554931724da586a0271e9a38810fde1d0a3269
+ran with --loop. Its loop-quick.csv records five interleaved rounds in one
+binary, including contemporary C and Rust controls. The candidate freed
+ten static stack references by keeping the outer count, accumulator and
+index in ESI, R10D and R11D. Nested repeats retained stack slots. It passed
+independent AST assembly, full generated object and linked symbol checks,
+14 Bytes tests and 35 legacy cases. The median paired time was 0.75% higher
+than the grouped control. It lost four of five rounds (295.09 vs 291.75 ns
+median). No confirmation was warranted. The candidate is excluded here.
+
+The grouped disassembly has no calls, two payload load sites and 59 static
+stack references. Both reads separately form twice the loop index with
+checked multiplication. Each literal operand spills its left sibling and
+reloads it even when the right subtree contains no call or branch. A narrow
+next question is whether lowering a literal right operand directly into
+an immediate instruction can avoid that spill while retaining the literal
+visit and checked overflow edge. There is no evidence yet that this will
+improve elapsed time. The measured loop-state change did not establish a
+stack bottleneck.
