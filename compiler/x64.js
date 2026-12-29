@@ -112,10 +112,47 @@ function encode(ir, sysv, pair=false) {
         // The entire terminal loop must fit. Otherwise use the unmodified
         // wrapper with original arguments to preserve first-fault order.
         const swapped = inputs[0][2] === 1;
-        emit(swapped ? '81fe' : '81ff'); word(Math.floor((10000-6)/price));
+        const maxSteps = Math.floor((10000-6)/price);
+        emit(swapped ? '81fe' : '81ff'); word(maxSteps);
         branch('0f87','generic');
         if (swapped) emit('87fe');
         emit('4531c0'); // r8d = index
+        function delta([op,,,args]) {
+          if ((op !== 'add' && op !== 'sub') ||
+              args[0][0] !== 'param' || args[1][0] !== 'const') return;
+          const k = args[1][2];
+          if (op === 'sub' && k === -2147483648) return;
+          return op === 'add' ? k : -k;
+        }
+        // Only the entire step may use this guard. For any sequence of
+        // k choices, total displacement lies between k*min(a,b,0) and
+        // k*max(a,b,0). Include either next choice, even the untaken one.
+        // All products are exact JS integers (maxSteps <= 10000).
+        if (step[0] === 'if' && permutation(step[3][0][3])) {
+          const [test,yes,no] = step[3];
+          const a = delta(yes), b = delta(no);
+          if (a !== undefined && b !== undefined && yes[3][0][2] === 0 && no[3][0][2] === 0) {
+            const lo = -2147483648 - maxSteps*Math.min(0,a,b);
+            const hi = 2147483647 - maxSteps*Math.max(0,a,b);
+            if (lo <= hi) {
+              // Failure reaches the original checked loop at index zero.
+              function compareSeed(limit) {
+                if (limit >= -128 && limit <= 127) { emit('83fe'); bytes.push(limit&255); }
+                else { emit('81fe'); word(limit); }
+              }
+              compareSeed(lo); branch('0f8c','test');
+              compareSeed(hi); branch('0f8f','test');
+              emit('85ff'); branch('0f84','done');
+              mark('bounded');
+              emit(test[3][0][2] === 0 ? '4439c6' : '4139f0');
+              emit('8d86'); word(a); // lea eax,[rsi+a]
+              emit('8db6'); word(b); // lea esi,[rsi+b], preserves flags
+              emit('0f4cf0'); // cmovl esi,eax
+              emit('41ffc04139f8'); branch('0f82','bounded');
+              emit('4863c6c3'); // movsxd rax,esi; ret
+            }
+          }
+        }
         mark('test');
         emit('4139f8'); branch('0f84','done'); // cmp r8d,edi
         function load([op,,value],right) {
@@ -123,17 +160,9 @@ function encode(ir, sysv, pair=false) {
           else if (value === 0) emit(right ? '89f1' : '89f0'); // esi
           else emit(right ? '4489c1' : '4489c0'); // r8d
         }
-        // Select only a literal delta. Computing both results would
-        // incorrectly expose an unchosen overflow at signed extremes.
+        // Without a range proof, select only a literal delta before arithmetic.
         function selectDelta([test,yes,no]) {
           if (!permutation(test[3])) return false;
-          function delta([op,,,args]) {
-            if ((op !== 'add' && op !== 'sub') ||
-                args[0][0] !== 'param' || args[1][0] !== 'const') return;
-            const k = args[1][2];
-            if (op === 'sub' && k === -2147483648) return;
-            return op === 'add' ? k : -k;
-          }
           const a = delta(yes), b = delta(no);
           if (a === undefined || b === undefined || yes[3][0][2] !== no[3][0][2]) return false;
           emit(test[3][0][2] === 0 ? '4439c6' : '4139f0'); // cmp esi,r8d or reverse
