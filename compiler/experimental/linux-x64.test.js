@@ -12,7 +12,15 @@ const { object: coff, sysvText } = require('../x64');
 const { assembly } = require('./reference');
 const { compile } = require('./linux-x64');
 
-assert.equal(process.argv.length,2);
+function requireLinux(platform,arch) {
+  if (platform !== 'linux' || arch !== 'x64') throw Error('Requires Linux x64');
+}
+for (const [os,cpu] of [['win32','x64'],['darwin','arm64'],['darwin','x64'],['linux','arm64']])
+  assert.throws(() => requireLinux(os,cpu),/Requires Linux x64/);
+// From the checkout root: node compiler/experimental/linux-x64.test.js --bridge
+const bridge = process.argv[2] === '--bridge';
+assert.equal(process.argv.length,bridge ? 3 : 2);
+if (bridge) requireLinux(process.platform,process.arch);
 const build = source => compile(source,'linux-x64');
 for (const target of [undefined,'linux-arm64','win32-x64','darwin-x64'])
   assert.throws(() => compile('program return 0',target),/Unsupported target/);
@@ -54,7 +62,7 @@ function validate(obj,code) {
 }
 
 const params = Array.from({length:16},(_,i) => 'x'+i+':Int');
-const fixtures = [...cases,
+const fixtures = bridge ? require('./bridge/bridge.test') : [...cases,
   ['fn last('+params.join(',')+')->Int{return sub(x0,x15)} return last(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)',-15],
   ['system art double(x:Int)->Int{return add(x,x)} return double(5)',10],
   ['return div(7,-2)',-3],
@@ -90,34 +98,34 @@ const sha = bytes => require('node:crypto').createHash('sha256').update(bytes).d
 const coffHashes = cases.map(([s]) => sha(coff(lower(/^(program|system)\b/.test(s) ? s : 'program '+s))));
 assert.equal(coffHashes.length,27);
 assert.equal(sha(coffHashes.join('\n')),'17ba881d3390da3e45d7d07b61b79edde432b4a385d81159eb4e97758ad65198');
-assert.equal(fixtures.length,35);
+assert.equal(fixtures.length,bridge ? 249 : 35);
 
-if (process.platform === 'linux' && process.arch === 'x64') {
-  qualifyNative();
-} else {
-  // Cross-emission is portable. No foreign execution or toolchain probes.
+if (process.platform !== 'linux' || process.arch !== 'x64') {
+  // Explicit native requests fail. Ordinary discovery tests the rejection
+  // path and the exact ELF layout without starting Linux tools.
+  assert.throws(() => requireLinux(process.platform,process.arch),/Requires Linux x64/);
   for (const [s,want] of fixtures) {
     const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
     assert.equal(expected(source),want);
-    const ir = lower(source);
-    const result = build(source);
-    assert.deepEqual(result,build(source));
-    assert.equal(result.type,ir.at(-1)[1]);
-    validate(result.object,sysvText(ir));
+    const {object,type} = build(source);
+    assert.deepEqual(build(source),{object,type});
+    assert.equal(type,lower(source).at(-1)[1]);
+    validate(object,sysvText(lower(source)));
+    const damaged = Buffer.from(object);
+    damaged[18] ^= 1;
+    assert.throws(() => validate(damaged,sysvText(lower(source))),assert.AssertionError);
   }
-  console.log(fixtures.length,'portable ELF structure checks only, no Linux execution');
+  console.log('Rejected Linux execution on',process.platform,process.arch,'and checked',fixtures.length,'objects');
+  return;
 }
-
-function qualifyNative() {
-  assert.equal(process.platform,'linux');
-  assert.equal(process.arch,'x64');
-  const cwd = fs.mkdtempSync('/tmp/runelle-elf-');
-  function tool(file,args,input) {
-    return execFileSync(file,args,{ cwd,input,timeout:5000,maxBuffer:262144,
-      env:{ PATH:'/usr/bin:/bin', LC_ALL:'C' } });
-  }
-  try {
-    tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
+requireLinux(process.platform,process.arch);
+const cwd = fs.mkdtempSync('/tmp/runelle-elf-');
+function tool(file,args,input) {
+  return execFileSync(file,args,{ cwd,input,timeout:5000,maxBuffer:262144,
+    env:{ PATH:'/usr/bin:/bin', LC_ALL:'C' } });
+}
+try {
+  tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
 #include <stdint.h>
 #include <stdio.h>
 extern int64_t execute(void);
@@ -126,43 +134,82 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
-    for (const [s,want] of fixtures) {
-      const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
-      const oracle = expected(source);
-      assert.equal(oracle,want,source);
+  for (const [s,want,root,packed,prefix] of fixtures) {
+    const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
+    const local = bridge && prefix[0] === 4;
+    let oracle,asm;
+    if (local) {
+      const {reference} = require('./bridge/locals');
+      const checked = reference(source);
+      assert.deepEqual(checked.prefix,prefix);
+      oracle = checked.measure(10000)[0];
+      asm = checked.asm;
+      assert.equal(asm,reference(source).asm);
+    } else {
+      oracle = expected(source);
       const ir = lower(source);
       verify(ir);
-      const asm = assembly(ir);
+      asm = assembly(ir);
       assert.equal(asm,assembly(lower(source)));
-      tool('as',['--64','-o','ref.o'],asm);
-      assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
-      tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
-      const code = fs.readFileSync(join(cwd,'ref.bin'));
-      const { object,type } = build(source);
-      assert.deepEqual(build(source),{ object,type });
-      validate(object,code);
-      for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
-        const bad = Buffer.from(object);
-        bad[at] ^= 1;
-        assert.throws(() => validate(bad,code),assert.AssertionError);
-      }
-      assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
-      fs.writeFileSync(join(cwd,'main.o'),object);
-      tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
-      // Recheck the exported function's bounds and bytes after system linking.
-      const sym = tool('nm',['-S','main']).toString().match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/m);
-      const section = tool('objdump',['-h','main']).toString()
-        .match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
-      assert(sym && section && parseInt(sym[2],16) === code.length);
-      const delta = parseInt(sym[1],16)-parseInt(section[2],16);
-      assert(delta >= 0 && delta+code.length <= parseInt(section[1],16));
-      const offset = parseInt(section[3],16)+delta;
-      const exe = fs.readFileSync(join(cwd,'main'));
-      assert(exe.subarray(offset,offset+code.length).equals(code));
-      assert.equal(decode(tool('./main',[]),type),oracle,source);
     }
-    console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
-  } finally {
-    fs.rmSync(cwd,{recursive:true,force:true});
+    assert.equal(oracle,want,source);
+    tool('as',['--64','-o','ref.o'],asm);
+    assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
+    tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
+    const code = fs.readFileSync(join(cwd,'ref.bin'));
+    // Version 4 has no public scalar equivalent. Derive its complete
+    // expected object from the independently assembled text and ELF layout.
+    const direct = local ? {type:'Int',object:require('./bridge/locals').envelope(
+      code.subarray(69),code.readInt32LE(17)-48)} : build(source);
+    if (!local) assert.deepEqual(build(source),direct);
+    const { type } = direct;
+    // The bridge supplies every byte, including the ELF metadata and wrapper.
+    // The direct JS compiler and GNU assembler are comparison oracles only.
+    const object = bridge ? packed : direct.object;
+    if (bridge) {
+      assert.equal(type,'Int');
+      assert(Buffer.isBuffer(root) && root.length > 0 && root.length <= 1488);
+      assert.deepEqual(root,code.subarray(69));
+      assert.deepEqual(object.subarray(549),root);
+      assert.deepEqual(object,direct.object);
+      const bad = Buffer.from(object);
+      bad[480+69+9] ^= 1; // displacement of first js Limit
+      assert.throws(() => validate(bad,code),assert.AssertionError);
+    }
+    validate(object,code);
+    for (const at of [18,136,152,160,196,232,324,328,412,414,424,432,480,496,497,object.length-1]) {
+      const bad = Buffer.from(object);
+      bad[at] ^= 1;
+      assert.throws(() => validate(bad,code),assert.AssertionError);
+    }
+    assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
+    fs.writeFileSync(join(cwd,'main.o'),object);
+    if (bridge) {
+      assert.match(tool('readelf',['-r','main.o']).toString(),/There are no relocations/);
+    }
+    tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
+    // Recheck the exported function's bounds and bytes after system linking.
+    const info = tool('readelf',['-W','-S','-s','main']).toString();
+    const sym = info.match(/^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+FUNC\s+GLOBAL\s+DEFAULT\s+(\d+)\s+execute$/m);
+    const section = info.match(/^\s*\[\s*(\d+)\] \.text\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)\s+00\s+AX\s/m);
+    assert(sym && section && sym[3] === section[1] && Number(sym[2]) === code.length);
+    const delta = parseInt(sym[1],16)-parseInt(section[2],16);
+    assert(delta >= 0 && delta+code.length <= parseInt(section[4],16));
+    const offset = parseInt(section[3],16)+delta;
+    // Retain the independent nm/objdump address and size checks from #148.
+    const nm = tool('nm',['-S','main']).toString().match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/m);
+    const text = tool('objdump',['-h','main']).toString()
+      .match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
+    assert(nm && text && parseInt(nm[2],16) === code.length);
+    const start = parseInt(nm[1],16)-parseInt(text[2],16);
+    assert(start >= 0 && start+code.length <= parseInt(text[1],16));
+    assert.equal(offset,parseInt(text[3],16)+start);
+    const exe = fs.readFileSync(join(cwd,'main'));
+    assert(exe.subarray(offset,offset+code.length).equals(code));
+    assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
+  if (bridge) console.log('Validated complete Runelle ELF objects from the native stage-three emitter');
+  console.log(fixtures.length,'validated Linux x64 executions matched their reference models');
+} finally {
+  fs.rmSync(cwd,{recursive:true,force:true});
 }

@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const statisticsTestEnv = require('./statistics-test-env');
 const { texts } = require('./form-win64-text');
 const root = path.resolve(__dirname, '../..');
 const cli = path.join(root, 'cli.js');
@@ -14,7 +15,7 @@ const supported = process.arch === 'x64' && ['win32','linux'].includes(process.p
 
 function invoke(args, env = {}, prefix = [cli]) {
   const p = spawnSync(process.execPath, [...prefix,...args], {
-    timeout:90000, encoding:'utf8', env:{...process.env,...env}
+    timeout:90000, encoding:'utf8', env:statisticsTestEnv(env)
   });
   if (p.error) throw p.error;
   assert.equal(p.stderr,'');

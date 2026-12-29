@@ -1,0 +1,1130 @@
+{
+  "baseline": {
+    "setup": 98140773
+  },
+  "candidate": {
+    "setup": 79634504
+  },
+  "rounds": [
+    {
+      "wide-warm": {
+        "baseline": {
+          "parseScalar": 1574148,
+          "lower": 83359,
+          "verify": 2750052,
+          "object": 11592989,
+          "driver": 18466643,
+          "host": 59941643,
+          "link": 51315561,
+          "full": 129827363
+        },
+        "candidate": {
+          "parseScalar": 895587,
+          "lower": 49587,
+          "verify": 6952438,
+          "object": 1111072,
+          "driver": 9666756,
+          "host": 62954747,
+          "link": 60124949,
+          "full": 132824737
+        }
+      },
+      "dense-cold": {
+        "baseline": {
+          "parseScalar": 22190563,
+          "lower": 3518072,
+          "verify": 13459339,
+          "object": 46074978,
+          "driver": 195529521,
+          "host": 71722662,
+          "link": 48758987,
+          "full": 316148462
+        },
+        "candidate": {
+          "parseScalar": 34013104,
+          "lower": 2127135,
+          "verify": 12658824,
+          "object": 20798446,
+          "driver": 179694995,
+          "host": 54411613,
+          "link": 41933139,
+          "full": 276154084
+        }
+      },
+      "sum-warm": {
+        "baseline": {
+          "parseScalar": 143348,
+          "lower": 14275,
+          "verify": 9295,
+          "object": 125886,
+          "driver": 2987482,
+          "host": 52823358,
+          "link": 68983917,
+          "full": 124891927
+        },
+        "candidate": {
+          "parseScalar": 166507,
+          "lower": 14413,
+          "verify": 10631,
+          "object": 146209,
+          "driver": 860830,
+          "host": 57236101,
+          "link": 46811360,
+          "full": 105048440
+        }
+      },
+      "sum-cold": {
+        "baseline": {
+          "parseScalar": 3758832,
+          "lower": 163793,
+          "verify": 798326,
+          "object": 5589706,
+          "driver": 137490793,
+          "host": 51964320,
+          "link": 55712295,
+          "full": 245272596
+        },
+        "candidate": {
+          "parseScalar": 6432719,
+          "lower": 93796,
+          "verify": 294127,
+          "object": 1339996,
+          "driver": 130108103,
+          "host": 69848679,
+          "link": 52412532,
+          "full": 252468073
+        }
+      },
+      "dense-warm": {
+        "candidate": {
+          "parseScalar": 3221956,
+          "lower": 242172,
+          "verify": 6399315,
+          "object": 1344480,
+          "driver": 12352365,
+          "host": 59772827,
+          "link": 53845331,
+          "full": 126068137
+        },
+        "baseline": {
+          "parseScalar": 5253268,
+          "lower": 359340,
+          "verify": 253112,
+          "object": 24847350,
+          "driver": 31495941,
+          "host": 53224585,
+          "link": 54336650,
+          "full": 139161746
+        }
+      },
+      "wide-cold": {
+        "candidate": {
+          "parseScalar": 30310453,
+          "lower": 451911,
+          "verify": 14075414,
+          "object": 15094455,
+          "driver": 179715899,
+          "host": 68008859,
+          "link": 47500962,
+          "full": 295337379
+        },
+        "baseline": {
+          "parseScalar": 16012846,
+          "lower": 462897,
+          "verify": 9069796,
+          "object": 20580400,
+          "driver": 153044061,
+          "host": 59721962,
+          "link": 52167325,
+          "full": 265066866
+        }
+      }
+    },
+    {
+      "dense-warm": {
+        "candidate": {
+          "parseScalar": 6901296,
+          "lower": 141005,
+          "verify": 1392291,
+          "object": 4810345,
+          "driver": 13809461,
+          "host": 90295152,
+          "link": 54681926,
+          "full": 158885951
+        },
+        "baseline": {
+          "parseScalar": 1942106,
+          "lower": 233429,
+          "verify": 1578260,
+          "object": 17349739,
+          "driver": 24289599,
+          "host": 99945086,
+          "link": 68884636,
+          "full": 193245855
+        }
+      },
+      "sum-warm": {
+        "candidate": {
+          "parseScalar": 99050,
+          "lower": 14705,
+          "verify": 13682,
+          "object": 191984,
+          "driver": 1071513,
+          "host": 61773188,
+          "link": 42173352,
+          "full": 105098352
+        },
+        "baseline": {
+          "parseScalar": 114495,
+          "lower": 12988,
+          "verify": 14445,
+          "object": 124278,
+          "driver": 970482,
+          "host": 59510285,
+          "link": 76929827,
+          "full": 137476687
+        }
+      },
+      "wide-warm": {
+        "baseline": {
+          "parseScalar": 833647,
+          "lower": 62561,
+          "verify": 160604,
+          "object": 13302502,
+          "driver": 14916908,
+          "host": 63098086,
+          "link": 58418639,
+          "full": 136538400
+        },
+        "candidate": {
+          "parseScalar": 6877106,
+          "lower": 48479,
+          "verify": 191918,
+          "object": 956416,
+          "driver": 8507823,
+          "host": 47862813,
+          "link": 50764076,
+          "full": 109018629
+        }
+      },
+      "sum-cold": {
+        "baseline": {
+          "parseScalar": 7111620,
+          "lower": 119944,
+          "verify": 624981,
+          "object": 3079188,
+          "driver": 115031727,
+          "host": 60348430,
+          "link": 54273325,
+          "full": 229753002
+        },
+        "candidate": {
+          "parseScalar": 4393297,
+          "lower": 95528,
+          "verify": 328224,
+          "object": 2618597,
+          "driver": 120153510,
+          "host": 63653316,
+          "link": 51683154,
+          "full": 235586085
+        }
+      },
+      "wide-cold": {
+        "baseline": {
+          "parseScalar": 20828451,
+          "lower": 367941,
+          "verify": 5766199,
+          "object": 14449796,
+          "driver": 145355244,
+          "host": 58163561,
+          "link": 53385008,
+          "full": 257017091
+        },
+        "candidate": {
+          "parseScalar": 21993860,
+          "lower": 743697,
+          "verify": 10524855,
+          "object": 10528778,
+          "driver": 153478859,
+          "host": 68392184,
+          "link": 44283603,
+          "full": 266263720
+        }
+      },
+      "dense-cold": {
+        "baseline": {
+          "parseScalar": 33691047,
+          "lower": 6068096,
+          "verify": 12319911,
+          "object": 37676168,
+          "driver": 196233324,
+          "host": 85723172,
+          "link": 89682807,
+          "full": 371756690
+        },
+        "candidate": {
+          "parseScalar": 21334070,
+          "lower": 1242820,
+          "verify": 10140438,
+          "object": 19038373,
+          "driver": 187090456,
+          "host": 63930562,
+          "link": 44660861,
+          "full": 295793544
+        }
+      }
+    },
+    {
+      "wide-cold": {
+        "baseline": {
+          "parseScalar": 15824799,
+          "lower": 385874,
+          "verify": 5339907,
+          "object": 13762001,
+          "driver": 148761991,
+          "host": 56927560,
+          "link": 49068002,
+          "full": 254867442
+        },
+        "candidate": {
+          "parseScalar": 17515020,
+          "lower": 402621,
+          "verify": 4321119,
+          "object": 8058639,
+          "driver": 151171682,
+          "host": 58894951,
+          "link": 48362073,
+          "full": 258576464
+        }
+      },
+      "dense-warm": {
+        "candidate": {
+          "parseScalar": 3573292,
+          "lower": 89347,
+          "verify": 1832015,
+          "object": 1174291,
+          "driver": 8789111,
+          "host": 61144404,
+          "link": 56699118,
+          "full": 127104640
+        },
+        "baseline": {
+          "parseScalar": 4988961,
+          "lower": 149157,
+          "verify": 566015,
+          "object": 17207433,
+          "driver": 23907061,
+          "host": 48391721,
+          "link": 58659553,
+          "full": 131052513
+        }
+      },
+      "wide-warm": {
+        "baseline": {
+          "parseScalar": 781465,
+          "lower": 43832,
+          "verify": 191547,
+          "object": 9449645,
+          "driver": 11088451,
+          "host": 57966380,
+          "link": 49340943,
+          "full": 118501508
+        },
+        "candidate": {
+          "parseScalar": 4869303,
+          "lower": 49068,
+          "verify": 313474,
+          "object": 664910,
+          "driver": 6563064,
+          "host": 41699208,
+          "link": 55883676,
+          "full": 104225375
+        }
+      },
+      "sum-warm": {
+        "baseline": {
+          "parseScalar": 86756,
+          "lower": 11968,
+          "verify": 14596,
+          "object": 133380,
+          "driver": 3308981,
+          "host": 58741567,
+          "link": 46830883,
+          "full": 108958322
+        },
+        "candidate": {
+          "parseScalar": 87952,
+          "lower": 13090,
+          "verify": 13705,
+          "object": 106137,
+          "driver": 742057,
+          "host": 61857428,
+          "link": 36063779,
+          "full": 98731433
+        }
+      },
+      "dense-cold": {
+        "candidate": {
+          "parseScalar": 20934137,
+          "lower": 5849826,
+          "verify": 8164147,
+          "object": 23024469,
+          "driver": 177930958,
+          "host": 64399983,
+          "link": 41381406,
+          "full": 283826209
+        },
+        "baseline": {
+          "parseScalar": 31328747,
+          "lower": 822093,
+          "verify": 10574013,
+          "object": 37759382,
+          "driver": 210447611,
+          "host": 64829424,
+          "link": 52733575,
+          "full": 328125675
+        }
+      },
+      "sum-cold": {
+        "candidate": {
+          "parseScalar": 1993681,
+          "lower": 127948,
+          "verify": 375405,
+          "object": 983400,
+          "driver": 121292658,
+          "host": 48234560,
+          "link": 35521059,
+          "full": 205167978
+        },
+        "baseline": {
+          "parseScalar": 5095538,
+          "lower": 271128,
+          "verify": 339682,
+          "object": 4797702,
+          "driver": 116173778,
+          "host": 63227349,
+          "link": 49035957,
+          "full": 228534338
+        }
+      }
+    },
+    {
+      "sum-cold": {
+        "candidate": {
+          "parseScalar": 2413490,
+          "lower": 147757,
+          "verify": 686993,
+          "object": 3207061,
+          "driver": 115634289,
+          "host": 60280488,
+          "link": 34644713,
+          "full": 210660585
+        },
+        "baseline": {
+          "parseScalar": 7673423,
+          "lower": 100449,
+          "verify": 1117609,
+          "object": 3032555,
+          "driver": 114530752,
+          "host": 53278770,
+          "link": 50680780,
+          "full": 218587690
+        }
+      },
+      "wide-cold": {
+        "baseline": {
+          "parseScalar": 24593423,
+          "lower": 1991574,
+          "verify": 8442153,
+          "object": 35288690,
+          "driver": 203217586,
+          "host": 98123768,
+          "link": 49936818,
+          "full": 351482285
+        },
+        "candidate": {
+          "parseScalar": 23779066,
+          "lower": 474752,
+          "verify": 6234870,
+          "object": 13061547,
+          "driver": 163231365,
+          "host": 55914716,
+          "link": 53736251,
+          "full": 272985252
+        }
+      },
+      "dense-cold": {
+        "candidate": {
+          "parseScalar": 22472983,
+          "lower": 3908124,
+          "verify": 5699646,
+          "object": 21716353,
+          "driver": 168932972,
+          "host": 59269911,
+          "link": 62955959,
+          "full": 291272050
+        },
+        "baseline": {
+          "parseScalar": 19033849,
+          "lower": 690206,
+          "verify": 9724261,
+          "object": 27529056,
+          "driver": 164541279,
+          "host": 61692867,
+          "link": 44169443,
+          "full": 270517862
+        }
+      },
+      "wide-warm": {
+        "baseline": {
+          "parseScalar": 6351150,
+          "lower": 62528,
+          "verify": 166352,
+          "object": 6761778,
+          "driver": 17345598,
+          "host": 45133874,
+          "link": 53337317,
+          "full": 115934122
+        },
+        "candidate": {
+          "parseScalar": 4533254,
+          "lower": 55869,
+          "verify": 2013296,
+          "object": 436497,
+          "driver": 7549695,
+          "host": 56903578,
+          "link": 51272462,
+          "full": 115801193
+        }
+      },
+      "sum-warm": {
+        "baseline": {
+          "parseScalar": 86468,
+          "lower": 12660,
+          "verify": 15099,
+          "object": 121633,
+          "driver": 1723291,
+          "host": 51358552,
+          "link": 76937169,
+          "full": 130087818
+        },
+        "candidate": {
+          "parseScalar": 121898,
+          "lower": 14606,
+          "verify": 14165,
+          "object": 155879,
+          "driver": 723104,
+          "host": 58204179,
+          "link": 48380086,
+          "full": 107369501
+        }
+      },
+      "dense-warm": {
+        "baseline": {
+          "parseScalar": 1086652,
+          "lower": 82450,
+          "verify": 605581,
+          "object": 13302569,
+          "driver": 15763164,
+          "host": 61240074,
+          "link": 40440491,
+          "full": 117548637
+        },
+        "candidate": {
+          "parseScalar": 1375784,
+          "lower": 1048990,
+          "verify": 1142335,
+          "object": 8162810,
+          "driver": 12245310,
+          "host": 48404488,
+          "link": 58505190,
+          "full": 119243058
+        }
+      }
+    },
+    {
+      "dense-warm": {
+        "candidate": {
+          "parseScalar": 1882131,
+          "lower": 84146,
+          "verify": 5840608,
+          "object": 4505775,
+          "driver": 12762582,
+          "host": 52730981,
+          "link": 59420560,
+          "full": 125009908
+        },
+        "baseline": {
+          "parseScalar": 1018011,
+          "lower": 108773,
+          "verify": 4430375,
+          "object": 8275002,
+          "driver": 17140710,
+          "host": 46175176,
+          "link": 47311746,
+          "full": 110726547
+        }
+      },
+      "wide-cold": {
+        "candidate": {
+          "parseScalar": 19068389,
+          "lower": 332256,
+          "verify": 3046094,
+          "object": 7273632,
+          "driver": 139012306,
+          "host": 60577013,
+          "link": 50912190,
+          "full": 250672923
+        },
+        "baseline": {
+          "parseScalar": 17578940,
+          "lower": 335086,
+          "verify": 7872670,
+          "object": 30299071,
+          "driver": 173365086,
+          "host": 63918825,
+          "link": 51055190,
+          "full": 288444597
+        }
+      },
+      "wide-warm": {
+        "candidate": {
+          "parseScalar": 729729,
+          "lower": 44650,
+          "verify": 185158,
+          "object": 534789,
+          "driver": 5288706,
+          "host": 64071671,
+          "link": 53524041,
+          "full": 122989277
+        },
+        "baseline": {
+          "parseScalar": 963634,
+          "lower": 47756,
+          "verify": 167054,
+          "object": 15619273,
+          "driver": 19400542,
+          "host": 57524908,
+          "link": 41998247,
+          "full": 119015856
+        }
+      },
+      "sum-cold": {
+        "candidate": {
+          "parseScalar": 2866695,
+          "lower": 123335,
+          "verify": 487823,
+          "object": 3783055,
+          "driver": 131013978,
+          "host": 64133264,
+          "link": 55048866,
+          "full": 250299530
+        },
+        "baseline": {
+          "parseScalar": 2375397,
+          "lower": 130800,
+          "verify": 459352,
+          "object": 7050317,
+          "driver": 101310038,
+          "host": 46735893,
+          "link": 45543838,
+          "full": 193686366
+        }
+      },
+      "sum-warm": {
+        "candidate": {
+          "parseScalar": 87425,
+          "lower": 14446,
+          "verify": 70530,
+          "object": 97363,
+          "driver": 2859537,
+          "host": 65436464,
+          "link": 48026662,
+          "full": 116402773
+        },
+        "baseline": {
+          "parseScalar": 92226,
+          "lower": 13599,
+          "verify": 14529,
+          "object": 150379,
+          "driver": 733133,
+          "host": 58615920,
+          "link": 49833753,
+          "full": 109288098
+        }
+      },
+      "dense-cold": {
+        "baseline": {
+          "parseScalar": 27109008,
+          "lower": 930082,
+          "verify": 7926940,
+          "object": 22757735,
+          "driver": 176004067,
+          "host": 54726643,
+          "link": 40919619,
+          "full": 271767039
+        },
+        "candidate": {
+          "parseScalar": 24538155,
+          "lower": 3228444,
+          "verify": 9493906,
+          "object": 13439895,
+          "driver": 173994489,
+          "host": 64324296,
+          "link": 47349075,
+          "full": 285787266
+        }
+      }
+    },
+    {
+      "dense-cold": {
+        "candidate": {
+          "parseScalar": 18846035,
+          "lower": 803703,
+          "verify": 14736144,
+          "object": 24101186,
+          "driver": 161269465,
+          "host": 52227483,
+          "link": 46437908,
+          "full": 260047240
+        },
+        "baseline": {
+          "parseScalar": 30539709,
+          "lower": 3203870,
+          "verify": 15911571,
+          "object": 45408804,
+          "driver": 200323806,
+          "host": 58756300,
+          "link": 48379461,
+          "full": 307574122
+        }
+      },
+      "wide-warm": {
+        "candidate": {
+          "parseScalar": 2736560,
+          "lower": 51876,
+          "verify": 5050414,
+          "object": 1121410,
+          "driver": 16672838,
+          "host": 91524323,
+          "link": 55790204,
+          "full": 164106102
+        },
+        "baseline": {
+          "parseScalar": 756569,
+          "lower": 45023,
+          "verify": 241118,
+          "object": 3305317,
+          "driver": 5134551,
+          "host": 63585712,
+          "link": 43863641,
+          "full": 112689533
+        }
+      },
+      "sum-cold": {
+        "baseline": {
+          "parseScalar": 2599634,
+          "lower": 91396,
+          "verify": 2335818,
+          "object": 2021363,
+          "driver": 112265621,
+          "host": 54292705,
+          "link": 44687787,
+          "full": 211361133
+        },
+        "candidate": {
+          "parseScalar": 8347663,
+          "lower": 92307,
+          "verify": 269684,
+          "object": 938320,
+          "driver": 111216753,
+          "host": 56906502,
+          "link": 40088598,
+          "full": 208303847
+        }
+      },
+      "wide-cold": {
+        "candidate": {
+          "parseScalar": 16399442,
+          "lower": 3289121,
+          "verify": 4693791,
+          "object": 12355998,
+          "driver": 148406572,
+          "host": 63922258,
+          "link": 41995471,
+          "full": 255348481
+        },
+        "baseline": {
+          "parseScalar": 19975624,
+          "lower": 1393848,
+          "verify": 6014645,
+          "object": 16091810,
+          "driver": 159887655,
+          "host": 54933635,
+          "link": 53372927,
+          "full": 269144068
+        }
+      },
+      "sum-warm": {
+        "candidate": {
+          "parseScalar": 99902,
+          "lower": 13472,
+          "verify": 9008,
+          "object": 92470,
+          "driver": 5258750,
+          "host": 52313115,
+          "link": 51997031,
+          "full": 109642302
+        },
+        "baseline": {
+          "parseScalar": 88467,
+          "lower": 12082,
+          "verify": 8771,
+          "object": 155358,
+          "driver": 904839,
+          "host": 56451134,
+          "link": 65952549,
+          "full": 123400855
+        }
+      },
+      "dense-warm": {
+        "candidate": {
+          "parseScalar": 2291244,
+          "lower": 93750,
+          "verify": 574466,
+          "object": 2533173,
+          "driver": 5896330,
+          "host": 65296383,
+          "link": 43543685,
+          "full": 118100126
+        },
+        "baseline": {
+          "parseScalar": 7227994,
+          "lower": 80999,
+          "verify": 132470,
+          "object": 11325841,
+          "driver": 19487381,
+          "host": 55983093,
+          "link": 54618923,
+          "full": 130175817
+        }
+      }
+    },
+    {
+      "dense-cold": {
+        "baseline": {
+          "parseScalar": 21126045,
+          "lower": 3064287,
+          "verify": 8007373,
+          "object": 35912345,
+          "driver": 164908046,
+          "host": 88226480,
+          "link": 52264555,
+          "full": 305516440
+        },
+        "candidate": {
+          "parseScalar": 19649802,
+          "lower": 763289,
+          "verify": 10238416,
+          "object": 28818589,
+          "driver": 176426460,
+          "host": 58870378,
+          "link": 59671972,
+          "full": 295111144
+        }
+      },
+      "wide-cold": {
+        "baseline": {
+          "parseScalar": 17863139,
+          "lower": 354040,
+          "verify": 8398215,
+          "object": 15924976,
+          "driver": 138497588,
+          "host": 86680940,
+          "link": 44205720,
+          "full": 269495566
+        },
+        "candidate": {
+          "parseScalar": 15057251,
+          "lower": 456183,
+          "verify": 8540951,
+          "object": 4978927,
+          "driver": 126337744,
+          "host": 58558784,
+          "link": 44774271,
+          "full": 229861899
+        }
+      },
+      "sum-cold": {
+        "candidate": {
+          "parseScalar": 6808379,
+          "lower": 141949,
+          "verify": 307641,
+          "object": 2049327,
+          "driver": 112594692,
+          "host": 51549334,
+          "link": 49451365,
+          "full": 213760157
+        },
+        "baseline": {
+          "parseScalar": 5899408,
+          "lower": 153661,
+          "verify": 326587,
+          "object": 916231,
+          "driver": 108197927,
+          "host": 51620514,
+          "link": 45183326,
+          "full": 205102518
+        }
+      },
+      "wide-warm": {
+        "candidate": {
+          "parseScalar": 6063634,
+          "lower": 72965,
+          "verify": 76719,
+          "object": 2279763,
+          "driver": 10093417,
+          "host": 72264793,
+          "link": 46601028,
+          "full": 129060976
+        },
+        "baseline": {
+          "parseScalar": 6680151,
+          "lower": 46676,
+          "verify": 78387,
+          "object": 1741660,
+          "driver": 13426669,
+          "host": 58482122,
+          "link": 39937148,
+          "full": 111943844
+        }
+      },
+      "dense-warm": {
+        "baseline": {
+          "parseScalar": 956398,
+          "lower": 112465,
+          "verify": 152055,
+          "object": 12016005,
+          "driver": 19519304,
+          "host": 62502600,
+          "link": 44480153,
+          "full": 126617441
+        },
+        "candidate": {
+          "parseScalar": 2839087,
+          "lower": 220003,
+          "verify": 142669,
+          "object": 4031891,
+          "driver": 14621015,
+          "host": 76478880,
+          "link": 45770126,
+          "full": 136971386
+        }
+      },
+      "sum-warm": {
+        "candidate": {
+          "parseScalar": 84617,
+          "lower": 15748,
+          "verify": 10821,
+          "object": 97875,
+          "driver": 1194781,
+          "host": 58862741,
+          "link": 45183707,
+          "full": 105320328
+        },
+        "baseline": {
+          "parseScalar": 117078,
+          "lower": 17146,
+          "verify": 1910505,
+          "object": 158499,
+          "driver": 2819703,
+          "host": 57496580,
+          "link": 46740698,
+          "full": 107160446
+        }
+      }
+    }
+  ],
+  "cases": {
+    "sumOverflow": {
+      "nodes": 15,
+      "height": 5,
+      "functions": 2,
+      "bytes": 861,
+      "result": "Overflow",
+      "sourceBytes": 206,
+      "cBytes": 875,
+      "rustBytes": 1038,
+      "objectSHA256": "80b1363616d919000b57982b3f06d0ae38f1d4eb31e33d3a50bfcd9fd00f89cc",
+      "linkedSHA256": "2d4d2eb2abb78f5a04366a09c9a46cf1aef8d688e06eae00601b519be0149706"
+    },
+    "sumLimit": {
+      "nodes": 15,
+      "height": 5,
+      "functions": 2,
+      "bytes": 861,
+      "result": "Limit",
+      "sourceBytes": 200,
+      "cBytes": 869,
+      "rustBytes": 1032,
+      "objectSHA256": "d99c7dd4518e36db23468ed252f0dcb0da6cd3854ab322c468c9a70bd822acff",
+      "linkedSHA256": "f96d2457bc72f17b3cde574f38260e3bac4e059b2d79646ef86dc88e18ee0d6b"
+    },
+    "sum": {
+      "nodes": 15,
+      "height": 5,
+      "functions": 2,
+      "bytes": 861,
+      "result": "10",
+      "sourceBytes": 197,
+      "cBytes": 866,
+      "rustBytes": 1029,
+      "objectSHA256": "955b9a04911fe14d5fde1cc7385d184939648df57721b2e96fd2d3ba5222bcb0",
+      "linkedSHA256": "a255076c5793861c5338d3e82b470f30ebb52b72060f762c53bc2bd644cdbbb9"
+    },
+    "smallOverflow": {
+      "nodes": 94,
+      "height": 12,
+      "functions": 17,
+      "bytes": 2374,
+      "result": "Overflow",
+      "sourceBytes": 855,
+      "cBytes": 5084,
+      "rustBytes": 3432,
+      "objectSHA256": "bcdc707cd6771250f28afd9945e023d8ec9d6ed8d3ce02b892e61e138dd4905f",
+      "linkedSHA256": "a21e5fa36826afa0b3d2a203d459537609933ad3a5980308ce24c79662383cdf"
+    },
+    "smallLimit": {
+      "nodes": 94,
+      "height": 12,
+      "functions": 17,
+      "bytes": 2374,
+      "result": "Limit",
+      "sourceBytes": 849,
+      "cBytes": 5078,
+      "rustBytes": 3426,
+      "objectSHA256": "e8ffac14e9e5eb1c0e0f75eff7cbd56fedde3bb9cc098fa280d5f62d56264aa1",
+      "linkedSHA256": "d77297c097a1626b48e2995a8ae5bbe90e5eb11df073256d50f64c826164656c"
+    },
+    "small": {
+      "nodes": 94,
+      "height": 12,
+      "functions": 17,
+      "bytes": 2374,
+      "result": "94",
+      "sourceBytes": 846,
+      "cBytes": 5075,
+      "rustBytes": 3423,
+      "objectSHA256": "990ad7d68101bd903972a47abde39f049f904d112a319d173b62d790c363c63e",
+      "linkedSHA256": "1af7b27b36f5bb4cd2bc680787e9141b6e2e603d30e2d2c953b9e9f05a40ae98"
+    },
+    "mediumOverflow": {
+      "nodes": 358,
+      "height": 16,
+      "functions": 65,
+      "bytes": 7414,
+      "result": "Overflow",
+      "sourceBytes": 3087,
+      "cBytes": 19330,
+      "rustBytes": 11572,
+      "objectSHA256": "881f992e867fa44002b523634c99e0e7d3917cd84ceab7d6483db5c54dd138ab",
+      "linkedSHA256": "fa6ad26ba33d27edec7832afbc9ce192584a2bc9218b3045bb21f59a17e6fadd"
+    },
+    "mediumLimit": {
+      "nodes": 358,
+      "height": 16,
+      "functions": 65,
+      "bytes": 7414,
+      "result": "Limit",
+      "sourceBytes": 3081,
+      "cBytes": 19324,
+      "rustBytes": 11566,
+      "objectSHA256": "7660049c54d9e977f461e6423e829024f6f4cdc2cbf30ffc17c584376dc743f4",
+      "linkedSHA256": "8e69fa715b3dda3b99f5cf75152fba53792309064733a36be1df5b565e6a12e1"
+    },
+    "medium": {
+      "nodes": 358,
+      "height": 16,
+      "functions": 65,
+      "bytes": 7414,
+      "result": "390",
+      "sourceBytes": 3078,
+      "cBytes": 19321,
+      "rustBytes": 11563,
+      "objectSHA256": "cbccd172365cac9b1ae20c4413f8da8adba54751bb870fc9664449f924b16a3c",
+      "linkedSHA256": "b2be7c3c09c54cc8eaee6cf04cd918ae0143d9f7dd00235092476876b65e55a8"
+    },
+    "wideOverflow": {
+      "nodes": 710,
+      "height": 18,
+      "functions": 129,
+      "bytes": 14134,
+      "result": "Overflow",
+      "sourceBytes": 6117,
+      "cBytes": 38774,
+      "rustBytes": 22640,
+      "objectSHA256": "ff56f00ea6d43c404eddb7823b8f573b04283af0d51b4a97eee3732655ccda69",
+      "linkedSHA256": "bc32009ca8b36cc0fcfcd23fd6b0004266de7d85a31253fc9501a63ca5188301"
+    },
+    "wideLimit": {
+      "nodes": 710,
+      "height": 18,
+      "functions": 129,
+      "bytes": 14134,
+      "result": "Limit",
+      "sourceBytes": 6111,
+      "cBytes": 38768,
+      "rustBytes": 22634,
+      "objectSHA256": "3fddf974e2af7399608d50a329144e7fd69831db969d1e7bd6838f1594f4b041",
+      "linkedSHA256": "be4b21634e903f757c45db228db97d9a772b1cd5cdfe688db27e029a0e34a2ba"
+    },
+    "wide": {
+      "nodes": 710,
+      "height": 18,
+      "functions": 129,
+      "bytes": 14134,
+      "result": "850",
+      "sourceBytes": 6108,
+      "cBytes": 38765,
+      "rustBytes": 22631,
+      "objectSHA256": "871b47264b91c5e39415da103f2b097870c67baf4f274b0fd8bab8d6ad32bf55",
+      "linkedSHA256": "d708a09d2f4692d153c5e367af31d884833cb4a923ca248a1d47627a5c3637f9"
+    },
+    "denseOverflow": {
+      "nodes": 1830,
+      "height": 17,
+      "functions": 17,
+      "bytes": 33126,
+      "result": "Overflow",
+      "sourceBytes": 7054,
+      "cBytes": 71152,
+      "rustBytes": 48303,
+      "objectSHA256": "6d8e52a64ac0bfa84aa6fd50c0e62624d428bfe8d6b1b048fab15935e736c6dd",
+      "linkedSHA256": "93b5e3ac22d4bbe472d0a2f5bdb51f88da11b7b1a9ad4875b74b9f335867bd3c"
+    },
+    "denseLimit": {
+      "nodes": 1830,
+      "height": 17,
+      "functions": 17,
+      "bytes": 33126,
+      "result": "Limit",
+      "sourceBytes": 7049,
+      "cBytes": 71147,
+      "rustBytes": 48298,
+      "objectSHA256": "9a84ac449a332723e2cb6a82d5b04811b9e4a9c8fe5ac92668f0a2a1bfb3c16f",
+      "linkedSHA256": "b254628e16aa65b0e97f295064bb7fcf444f9c257c19c809f8096fbdddd0fbe9"
+    },
+    "dense": {
+      "nodes": 1830,
+      "height": 17,
+      "functions": 17,
+      "bytes": 33126,
+      "result": "626",
+      "sourceBytes": 7045,
+      "cBytes": 71143,
+      "rustBytes": 48294,
+      "objectSHA256": "aa3be18600ce7d88beddd594415c7cd620c82a36200b50a0de765bf70c322755",
+      "linkedSHA256": "0d9dcc82b3032401e81a4a03daada7566a2c4b30e52ed8f31e659d0a03c62805"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+system
+art step(x:Int,i:Int)->Int {
+  return add(x,if lt(i,600) { i } else { 0 })
+}
+return repeat(1200,0,step)

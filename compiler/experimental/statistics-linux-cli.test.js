@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const statisticsTestEnv = require('./statistics-test-env');
 const { build, prepare, result, verifyImage, runStatistics } = require('./statistics-linux-cli');
 const { validate } = require('./form-object-check');
 const { statistics, ascii, bounds } = require('./form-module-cases');
@@ -19,7 +20,7 @@ function workspace(t) {
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
   function invoke(args,env={}) {
     const p = spawnSync(process.execPath,[path.join(root,'cli.js'),...args],{
-      cwd,encoding:'utf8',timeout:30000,env:{...process.env,...env}
+      cwd,encoding:'utf8',timeout:30000,env:statisticsTestEnv(env)
     });
     if (p.error) throw p.error;
     return p;
