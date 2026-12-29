@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef SHIFT
+.set WIDE,1
+.endif
 .ifdef WIDE
 .set MATH,1
 .endif
@@ -39,7 +42,11 @@
 .ifdef GRAPH
 .ifdef TREE
 .ifdef MATH
+.ifdef SHIFT
+.set endcode,19422
+.else
 .set endcode,19130
+.endif
 .else
 .set endcode,18974
 .endif
@@ -555,7 +562,11 @@
     jne .Lbad
 .ifdef TREE
 .ifdef MATH
+.ifdef SHIFT
+    cmp eax,60
+.else
     cmp eax,69
+.endif
 .else
     cmp eax,72
 .endif
@@ -762,6 +773,10 @@
 .ifdef MATH
     # Operator tokens only identify arithmetic edges. The two
     # direct call destinations still have their original arities.
+.ifdef SHIFT
+    cmp esi,19986
+    je 1f
+.endif
     cmp esi,1412
     je 1f
     cmp esi,20386

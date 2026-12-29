@@ -452,3 +452,15 @@ for stage in stage2 stage3; do
     ln "math/special.$stage" "wide/special.$stage"
 done
 cmp wide/body.stage2 wide/body.stage3
+
+check 38685aea83f396d9817e42a75487e0efa9287742e9f30891a712606d4d2f88b2 ../shift.runelle
+check 1f1ed62222c3ab5c8475b82302b16eb60963441f3bb88ed3ffcf9d54be9635f1 ../shift-lower.runelle
+mkdir shift
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../shift.runelle > "shift/body.$stage"
+    timeout 5 "./$stage" < ../shift-lower.runelle > "shift/special.$stage"
+done
+cmp shift/special.stage2 shift/special.stage3
+cmp shift/body.stage2 shift/body.stage3
+cp shift/special.stage3 shift/special.bin
+package shift/special b03e289d6323ffd9210755509f641b73e34da549718fa442ab643f2d1ac38a9d

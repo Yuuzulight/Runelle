@@ -75,10 +75,14 @@ function assemble(cwd,{result,calls,x}) {
     if (nested) { lines.push('push rax'); invoke('g'); }
   }
   function emitCall({name,args}) {
-    if (['add','sub','mul'].includes(name)) {
+    if (['add','sub','mul','shr'].includes(name)) {
       operand(args[0]);
       lines.push('push rax');
       operand(args[1]);
+      if (name==='shr') {
+        lines.push('mov edx,eax','pop rax','mov ecx,edx','shr eax,cl');
+        return;
+      }
       lines.push('mov edx,eax','pop rax',({add:'add',sub:'sub',mul:'imul'})[name]+' eax,edx',
         'jno 2f','mov ecx,3','call [r15+32]','2:');
       return;

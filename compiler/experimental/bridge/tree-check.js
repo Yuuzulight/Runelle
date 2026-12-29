@@ -2,11 +2,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {assemble,prefix,body}=require('./graph-check').oracles;
+const shifts=require('./shift-check');
 const capacity=248;
 
 // A recursive source oracle independent of the iterative compiler.
 // Only fixed fixtures constructed below reach it.
-function parse(text,math,wide) {
+function parse(text,math,wide,shift) {
   let at=0,nodes=0,peak=0;
   function take(s) { assert(text.startsWith(s,at)); at+=s.length; }
   function literal() {
@@ -19,7 +20,7 @@ function parse(text,math,wide) {
   }
   function node(depth) {
     assert(++nodes<=(wide ? 9 : 7));
-    const op=math && ['add','sub','mul'].find(n=>text.startsWith(n+'(',at));
+    const op=math && (shift ? ['add','sub','mul','shr'] : ['add','sub','mul']).find(n=>text.startsWith(n+'(',at));
     const name=op||text[at];
     if (op||name==='f'||name==='g') {
       assert(depth<(wide ? 5 : 4));
@@ -63,8 +64,8 @@ function parse(text,math,wide) {
 // Model active machine pushes separately from the compiler's three
 // cells per pending call. After a fault keep emitting static bytes but
 // never replace the first failing PC or report a value.
-function reference(cwd,text,math,wide) {
-  const plan=parse(text,math,wide);
+function reference(cwd,text,math,wide,shift) {
+  const plan=parse(text,math,wide,shift);
   const {x,result,published,patched,nodes,peak}=plan;
   const stackLimit=wide ? 96 : 88;
   const record=Buffer.alloc(capacity+(wide ? 244 : 212)),targets=[];
@@ -105,8 +106,8 @@ function reference(cwd,text,math,wide) {
       return Number(sum);
     }
     const before=live;
-    if (['add','sub','mul'].includes(node.name)) {
-      const token={add:1412,sub:20386,mul:14252}[node.name];
+    if (['add','sub','mul','shr'].includes(node.name)) {
+      const token={add:1412,sub:20386,mul:14252,shr:19986}[node.name];
       const [a,b]=node.args;
       const left=BigInt(visit(a));
       emit('50'); live++;
@@ -116,6 +117,10 @@ function reference(cwd,text,math,wide) {
       edge(token,0,b.count);
       emit('89c258'); live--;
       assert.equal(live,before);
+      if (node.name==='shr') {
+        emit('89d1d3e8');
+        return shifts.logical(left,right);
+      }
       emit({add:'01d0',sub:'29d0',mul:'0fafc2'}[node.name]);
       const v=node.name==='add' ? left+right : node.name==='sub' ? left-right : left*right;
       emit('7109b90300000041ff5720'); guards++;
@@ -158,7 +163,8 @@ function reference(cwd,text,math,wide) {
   return {tree:true,wide,record,full,targets,depth,site,guards,peak,status:site ? 3 : 0,output};
 }
 
-module.exports=function fixtures(compile,interpret,execute,math=false,wide=false) {
+module.exports=function fixtures(compile,interpret,execute,math=false,wide=false,shift=false) {
+  if (shift) shifts.hosted(compile);
   const size=capacity+(wide ? 244 : 212);
   const rows=[],trusted=new Map(),allowed=new Map();
   function frame(text,base=0,cap=capacity,error=false) {
@@ -176,11 +182,13 @@ module.exports=function fixtures(compile,interpret,execute,math=false,wide=false
     return record.subarray(0,expected.full.length);
   }
   const source=(s,x,r='a')=>prefix+r+body+'return '+s+' } return h('+x+')';
+  if (wide && !shift) assert.deepEqual(interpret(Buffer.from(source('shr(x,3)',1))),
+    {status:2,bytes:Buffer.alloc(0)});
   const cwd=fs.mkdtempSync('/tmp/runelle-tree-ref-');
-  const maximum=math && !wide ? 201 : 247;
+  const maximum=shift ? 231 : math && !wide ? 201 : 247;
   let corrupt=0,longest='';
   try {
-    for (const [expr,x] of wide ? require('./expression-inventory').fixtures() : math ? [
+    for (const [expr,x] of shift ? shifts.valid : wide ? require('./expression-inventory').fixtures() : math ? [
       ['add(x,y)',2],['sub(y,x)',-2147483648],['mul(x,-1)',2147483647],
       ['sub(1,g(y))',17],['mul(g(x),sub(y,4))',-3],
       ['g(g(g(add(x,-1))))',1],['g(g(f(g(1),g(-2))))',0],
@@ -209,7 +217,7 @@ module.exports=function fixtures(compile,interpret,execute,math=false,wide=false
       ['f(f(add(x,0),add(y,1)),f(add(x,1),y))',2147483647],
     ]) for (const result of ['a','b']) {
       const text=source(expr,x,result);
-      const expected=reference(cwd,text,math,wide);
+      const expected=reference(cwd,text,math,wide,shift);
       const {record,full,peak}=expected;
       if (full.length===maximum) longest=text;
       for (const host of [compile,interpret])
@@ -231,7 +239,7 @@ module.exports=function fixtures(compile,interpret,execute,math=false,wide=false
   assert(longest);
   const successes=rows.length;
   const reject=(input,status=2)=>rows.push({input,status,bytes:Buffer.alloc(0)});
-  for (const bad of wide ? [
+  for (const bad of shift ? shifts.bad : wide ? [
     'g(g(g(g(g(g(x))))))', // sixth frame
     'f(g(g(g(x))),g(g(g(g(y)))))', // ten nodes, five frames
     'g(g(g(g(add(x,h(y))))))','add(g(x),q(y))','g(f(x))','f(g(x),g(y),1)',
@@ -250,7 +258,7 @@ module.exports=function fixtures(compile,interpret,execute,math=false,wide=false
     'g(read())','f(g(x),eq(x,y))','g(add(g(x),1))','g(add(x,y))','g(add(x,2147483648))',
     'g(add(y,-2147483649))','g(x).a','g(x) g(y)','g(1)']) {
     const text=source(bad,1);
-    assert.throws(()=>parse(text,math,wide),assert.AssertionError);
+    assert.throws(()=>parse(text,math,wide,shift),assert.AssertionError);
     assert.deepEqual(interpret(Buffer.from(text)),{status:2,bytes:Buffer.alloc(0)},text);
     reject(frame(text));
   }
@@ -290,8 +298,8 @@ module.exports=function fixtures(compile,interpret,execute,math=false,wide=false
       if (expected.status) traps++; else returns++;
     }
     if (i===rows.length-1) {
-      assert.deepEqual([returns,traps],wide ? [20,12] : math ? [26,20] : [16,10]);
-      console.log(wide ? 'Wide runtime:' : math ? 'Math runtime:' : 'Tree runtime:',returns,'returns and',traps,'overflow traps,',corrupt,'unexecuted mutations');
+      assert.deepEqual([returns,traps],shift ? [56,12] : wide ? [20,12] : math ? [26,20] : [16,10]);
+      console.log(shift ? 'Shift runtime:' : wide ? 'Wide runtime:' : math ? 'Math runtime:' : 'Tree runtime:',returns,'returns and',traps,'overflow traps,',corrupt,'unexecuted mutations');
       returns=traps=0;
     }
   }};

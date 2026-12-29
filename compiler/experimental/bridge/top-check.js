@@ -151,6 +151,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='shift') return require('./tree-check')(compile,interpret,execute,true,true,true);
   if (graph==='wide') return require('./tree-check')(compile,interpret,execute,true,true);
   if (graph==='math') return require('./tree-check')(compile,interpret,execute,true);
   if (graph==='tree') return require('./tree-check')(compile,interpret,execute);

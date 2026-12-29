@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  shift: {
+    cells:23000, spans:[[182,191],[109,133],[234,272]],
+    source:'38685aea83f396d9817e42a75487e0efa9287742e9f30891a712606d4d2f88b2',
+    raw:'755e762e55957a803327946caf02c517050b2ff1c05982d0e6da02379a9c0fd6',
+    lower:'1f1ed62222c3ab5c8475b82302b16eb60963441f3bb88ed3ffcf9d54be9635f1',
+    pass:'b03e289d6323ffd9210755509f641b73e34da549718fa442ab643f2d1ac38a9d',
+    direct:'e78c12c0663f3399bcf6ac787bbc8fead2ccee12e4b5cd2ee46ed51ef8b406d0',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,'shift'),
+  },
   math: {
     cells:23000, spans:[[182,191],[109,133],[234,272]],
     source:'07edba0ff0026552a48ce60de0db90f0cc60ae2535dd52548319ca9b8fcbbd9f',
@@ -264,8 +273,17 @@ function wideSource(read,lines) {
     .replace('lt(get(21),4)','lt(get(21),5)')
     .replace('lt(get(20),7)','lt(get(20),9)');
 }
+// Keep WIDE's traversal and take the logical shift case verbatim from
+// binary(). Token 19986 is a binary operator, never a call target.
+function shiftSource(read,lines) {
+  assert(lines[156].includes('if eq(top(),19986)'));
+  return wideSource(read,lines)
+    .replace(lines[154],lines[154]+'\n'+lines[156])
+    .replace('add(eq(tok(),20386),eq(tok(),14252))',
+      'add(eq(tok(),20386),add(eq(tok(),14252),eq(tok(),19986)))');
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profile==='wide' ? {
     ...profiles.math,
     source:'c409f2f8755bb2a4e3d43e1225c8cc83254ddc8ed1aa20778d2d68569507fc4f',
@@ -275,7 +293,8 @@ function prepare(compiler,compilerBytes,live=false) {
   } : profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'wide' ? wideSource(read,lines)
+  const body = profile === 'shift' ? shiftSource(read,lines)
+    : profile === 'wide' ? wideSource(read,lines)
     : profile === 'math' ? mathSource(read,lines)
     : profile === 'tree' ? treeSource(read)
     : profile === 'nest' ? nestSource(read)
@@ -310,7 +329,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -320,7 +339,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['top','graph','nest','tree','math','wide'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

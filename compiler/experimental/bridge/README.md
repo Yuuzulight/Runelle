@@ -1796,8 +1796,8 @@ There are 617 calls to declared arts, plus 266 put, 158 get, 125 eq,
 Within expr() the count rises from 158 to 160 of 161. Its remaining
 12-node expression shifts the signature by the argument index. These
 figures measure size only. The reader cannot compile those arts.
-In particular, get, put, shifts and nullary compiler calls still need
-separate lowering. The inventory derives five fixed examples from
+WIDE lacks get, put, shifts and nullary compiler calls. SHIFT below
+qualifies the shift operation separately. The inventory derives five fixed examples from
 body, suffix, main, expr and formal. The pure f and g stand in for
 put or shr and get respectively. Scanner values use x and y. A call
 to sp or pc becomes g(x) or g(y). For example,
@@ -1837,6 +1837,53 @@ for the largest fixture, stack overruns and malformed trees. All 771
 lowering controls fail closed. After independent byte, assembly, ELF,
 linked-target and ABI checks the 32 trusted images give 20 returns
 and 12 overflow traps. The 6154 mutated images remain data.
+
+### Logical right shift in the compiler reader
+
+SHIFT extends WIDE with the existing `shr` token 19986. The pinned
+compiler uses seven shifts. Three are in word(), three in expr() and
+one in decl(). The builder imports the exact binary() case from
+`bootstrap/compiler.runelle` line 157. The other operations remain
+behind the same admission checks. In particular the reader rejects
+get, put, read, other shift spellings and unsupported call targets.
+The hosted WIDE probe still refuses shr.
+
+Both arguments must be signed Int32 expressions. The left completes
+first and is saved while the right executes. The compiler emits
+`mov edx,eax`, `pop rax`, `mov ecx,edx` and `shr eax,cl`. The low
+five count bits select 0 through 31. The result is the zero-filled
+shift of a 32-bit word interpreted again as signed. For example,
+`shr(-1,-1)` gives 1 and `shr(-1,32)` gives -1. All Int32 counts are
+valid. A literal outside Int32 fails admission. The shift adds no
+overflow guard, call-depth charge or tick. Checked argument faults
+precede the shift, including a failing count with a zero left operand.
+The first fault PC, saved stack and depth remain observable.
+
+The independent reference divides an unsigned BigInt by the appropriate
+power of two. GNU assembly supplies a second byte oracle. The closing
+sequence is seven bytes with no extra push, so the prior enumeration of
+452 shapes still bounds nine nodes, five frames, sixteen compiler cells,
+96 runtime stack bytes and 247 image bytes. A tree containing a shift
+replaces at least one 24-byte binary call with eight bytes including
+the operand push. The largest such fixture reaches 231 bytes. A shift
+of two references puts the terminal root at PC 60. The native service
+accepts that lower bound only in SHIFT. Arithmetic edges can record
+19986 but the target table and all call displacements stay fixed.
+
+The hosted decoder separately tests lines 311, 317 and 329 of expr()
+verbatim on initialized internal cells. These 30 observations check
+the actual signature, remaining-arity and result-tag shifts with
+sp() and top(). Native SHIFT tests the operator on scalar operands,
+including `shr(x,mul(6,sub(y,1)))`. Native lowering of these complete
+compiler statements still requires checked compiler-cell access.
+The next small dependency is the read of the packed signature in
+cell 65. The dynamic statement at line 317 also needs live stack
+reads and a larger tree or a separately verified decomposition.
+
+Per fresh build 779 sites, 782 malformed lowerings, 274 matching
+records and 331 empty rejections cover the new reader. Full object,
+ELF, linked control, ABI and stack checks precede 56 normal returns
+and 12 overflow traps. All 7564 one-bit mutations stay data.
 
 ### Native bootstrap depth boundary
 
@@ -1969,7 +2016,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all forty-two raw and linked programs and
+oracles. The two runs must agree on all forty-four raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
