@@ -62,9 +62,18 @@ function decode(code){
     ['33c9','xor ecx,ecx'],['31c9','xor ecx,ecx'],['03c1','add eax,ecx'],['01c8','add eax,ecx'],
     ['ffc1','inc ecx'],['413bc8','cmp ecx,r8d'],['4439c1','cmp ecx,r8d'],['413bc0','cmp eax,r8d'],['4439c0','cmp eax,r8d'],
     ['4585c0','test r8d,r8d'],['9941f7f8','cdq;idiv r8d'],['85c0','test eax,eax'],
-    ['0f48c2','cmovs eax,edx'],['d1f8','sar eax,1'],['4898','cdqe'],['c3','ret']
+    ['0f48c2','cmovs eax,edx'],['d1f8','sar eax,1'],['4898','cdqe'],['c3','ret'],
+    ['4533d2','xor r10d,r10d'],['4531d2','xor r10d,r10d'],
+    ['453bd0','cmp r10d,r8d'],['4539c2','cmp r10d,r8d'],
+    ['418bc2','mov eax,r10d'],['4489d0','mov eax,r10d'],
+    ['418bc9','mov ecx,r9d'],['4489c9','mov ecx,r9d'],
+    ['418bca','mov ecx,r10d'],['4489d1','mov ecx,r10d'],
+    ['3bc1','cmp eax,ecx'],['39c8','cmp eax,ecx'],
+    ['2bc1','sub eax,ecx'],['29c8','sub eax,ecx'],['0fafc1','imul eax,ecx'],
+    ['448bc8','mov r9d,eax'],['4189c1','mov r9d,eax'],
+    ['41ffc2','inc r10d'],['4963c1','movsxd rax,r9d']
   ]);
-  const branches=new Map([[0x77,'ja'],[0x70,'jo'],[0x74,'je'],[0x75,'jne'],[0x72,'jb'],[0x7d,'jge']]);
+  const branches=new Map([[0x77,'ja'],[0x70,'jo'],[0x74,'je'],[0x75,'jne'],[0x72,'jb'],[0x7d,'jge'],[0xeb,'jmp']]);
   const records=[];let p=0;
   const has=(h)=>code.subarray(p,p+h.length/2).toString('hex')===h;
   while(p<code.length){
@@ -73,10 +82,12 @@ function decode(code){
       n=2;assert.ok(p+n<=code.length);name=branches.get(code[p]);target=p+n+code.readInt8(p+1);
     }else if(has('4181f8')){n=7;assert.ok(p+n<=code.length);name='cmp r8d,'+code.readInt32LE(p+3);}
     else if(has('4183f8')){n=4;assert.ok(p+n<=code.length);name='cmp r8d,'+code.readInt8(p+3);}
+    else if(has('4181fa')){n=7;assert.ok(p+n<=code.length);name='cmp r10d,'+code.readInt32LE(p+3);}
     else if(has('81f9')){n=6;assert.ok(p+n<=code.length);name='cmp ecx,'+code.readInt32LE(p+2);}
     else if(has('3d')){n=5;assert.ok(p+n<=code.length);name='cmp eax,'+code.readInt32LE(p+1);}
     else if(has('81f8')){n=6;assert.ok(p+n<=code.length);name='cmp eax,'+code.readInt32LE(p+2);}
     else if(has('41b8')){n=6;assert.ok(p+n<=code.length);name='mov r8d,'+code.readUInt32LE(p+2);}
+    else if(has('b9')){n=5;assert.ok(p+n<=code.length);name='mov ecx,'+code.readUInt32LE(p+1);}
     else if(has('b8')){n=5;assert.ok(p+n<=code.length);name='mov eax,'+code.readUInt32LE(p+1);}
     else if(has('8d50')){n=3;assert.ok(p+n<=code.length);name='lea edx,[rax+'+code.readInt8(p+2)+']';}
     else if(has('8d90')){n=6;assert.ok(p+n<=code.length);name='lea edx,[rax+'+code.readInt32LE(p+2)+']';}

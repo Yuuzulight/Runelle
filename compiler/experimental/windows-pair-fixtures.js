@@ -59,7 +59,33 @@ const extraFixtures=[
  conditional('lazy-power2','lt','a',-1,arm('div','a',2),arm('mul','b',-2)),
  conditional('lazy-two-div','lt','a','b',arm('div','a','b'),arm('div','b','a'))
 ];
-const fixtures=[...baseFixtures,...extraFixtures];
+// Count/fuel boundaries and potential early/later signed overflow. Each
+// fixture uses the same finite trusted corpus; swapped entry formals
+// receive the same counts/seeds in opposite order.
+const compoundPairs=[
+ [0,-2147483648],[0,2147483647],[1,2147483647],[1,-2147483648],
+ [2,2147483647],[2,-2147483648],[2,2147483646],[2,-2147483647],
+ [3,0],[5,-3],[5,3],[1426,0],[1427,0],[1428,0],[10000,0],[10001,0],
+ [-1,0],[-2147483648,2147483647],[2147483647,-2147483648],
+ [1427,2147483647-1426],[1428,2147483647-1426],[1428,2147483647-1425],
+ [1427,-2147483648+1426],[1428,-2147483648+1426],[1428,-2147483648+1425],
+ [10000,2147483647],[10000,-2147483648],[10001,2147483647],[10001,-2147483648],
+ [1,1073741824],[1,-1073741825]
+];
+function compound(name,count,seed,cmp,left,right,yes,no){
+  const body='if '+cmp+'('+left+','+right+') { '+textArm(yes)+' } else { '+textArm(no)+' }';
+  return{name,kind:'compound',count,seed,cmp,test:[left,right],yes,no,
+    source:'program fn s(x:Int,i:Int)->Int{return '+body+'} fn f(a:Int,b:Int)->Int{return repeat('+p(count)+','+p(seed)+',s)} return f(0,0)',
+    pairs:count===0?compoundPairs:swap(compoundPairs)};
+}
+const compoundFixtures=[
+ compound('repeat-alternate',0,1,'lt','x','i',arm('add','x',1),arm('sub','x',1)),
+ compound('repeat-later-high',0,1,'eq','i',0,arm('add','x',0),arm('add','x',1)),
+ compound('repeat-later-low',0,1,'eq','i',0,arm('sub','x',0),arm('sub','x',1)),
+ compound('repeat-mul-swapped',1,0,'lt','i',1,arm('mul','x',2),arm('sub','x','i')),
+ compound('repeat-mixed-threshold',0,1,'lt',-1,'x',arm('add','x','i'),arm('sub','x',1))
+];
+const fixtures=[...baseFixtures,...extraFixtures,...compoundFixtures];
 function expected(f,values){
   const v=values.map(BigInt),checked=x=>x<MIN||x>MAX?O:x;
   const atom=n=>n==='a'?v[0]:n==='b'?v[1]:BigInt(n);
@@ -70,6 +96,27 @@ function expected(f,values){
     if(n.op==='sub')return checked(x-y);
     if(n.op==='mul')return checked(x*y);
     if(y===0n)return D;if(x===MIN&&y===-1n)return O;return x/y;
+  }
+  if(f.kind==='compound'){
+    const n=v[f.count];if(n<0n||n>10000n)return L;
+    let x=v[f.seed];
+    for(let i=0n;i<n;i++){
+      // This independent step oracle does not use emitted register
+      // allocation or the folded step threshold: it counts each
+      // selected step's seven source nodes in execution order.
+      if(6n+(i+1n)*7n>10000n)return L;
+      const term=t=>t==='x'?x:t==='i'?i:BigInt(t);
+      const [a,b]=f.test.map(term);
+      const selected=(f.cmp==='lt'?a<b:a===b)?f.yes:f.no;
+      const [l,r]=selected.args.map(term);
+      let next;
+      if(selected.op==='add')next=l+r;
+      else if(selected.op==='sub')next=l-r;
+      else next=l*r;
+      if(next<MIN||next>MAX)return O;
+      x=next;
+    }
+    return x;
   }
   if(f.kind==='result')return evaluate(f.value);
   if(f.kind==='conditional'){
@@ -123,7 +170,19 @@ function reference(f){
     if(op==='div')out.push(d+':','mov eax,80000001h','ret');
     return out;
   }
-  if(f.kind==='result')body=asmArm(f.value,'result_');
+  if(f.kind==='compound'){
+    const loadStep=(v,right)=>'mov '+(right?'ecx':'eax')+','+(v==='x'?'r9d':v==='i'?'r10d':String(v));
+    function stepArm(v){
+      return [loadStep(v.args[0],false),loadStep(v.args[1],true),
+        ({add:'add',sub:'sub',mul:'imul'}[v.op])+' eax,ecx','jo short overflow'];
+    }
+    body=['mov r8d,'+reg(f.count),'mov r9d,'+reg(f.seed),'cmp r8d,10000','ja short limit',
+      'xor r10d,r10d','loop_again:','cmp r10d,r8d','je short done','cmp r10d,1427','je short limit',
+      loadStep(f.test[0],false),loadStep(f.test[1],true),'cmp eax,ecx',(f.cmp==='lt'?'jge':'jne')+' short other_step',
+      ...stepArm(f.yes),'jmp short commit_step','other_step:',...stepArm(f.no),
+      'commit_step:','mov r9d,eax','inc r10d','jmp short loop_again','done:','movsxd rax,r9d','ret',
+      'overflow:','mov eax,80000000h','ret','limit:','mov eax,80000002h','ret'];
+  }else if(f.kind==='result')body=asmArm(f.value,'result_');
   else if(f.kind==='conditional'){
     body=[load(f.test[0],false),load(f.test[1],true),'cmp eax,r8d',
       (f.cmp==='lt'?'jge':'jne')+' short other',
@@ -190,4 +249,4 @@ function caller(pairs){
     'failed:','mov ecx,111','call ExitProcess','int 3','start ENDP','END');
   return {source:lines.join('\n')+'\n',inputs};
 }
-module.exports={fixtures,baseFixtures,extraFixtures,expected,interpreted,reference,caller};
+module.exports={fixtures,baseFixtures,extraFixtures,compoundFixtures,expected,interpreted,reference,caller};
