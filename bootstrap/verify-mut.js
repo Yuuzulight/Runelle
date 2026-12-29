@@ -342,6 +342,144 @@ function summaryOracle(source,raw) {
   return {omitted,retained,bytes:raw.length,calls};
 }
 
+// Independent source control-flow witness, keeping origin information on
+// direct scalar atoms and normal reachability on paths. No branch condition
+// is re-evaluated and no user call is assumed nonreturning.
+function edgeOracle(source,raw) {
+  const m=/^system limit \d+ mut ([\s\S]*)$/.exec(source);
+  if(!m)return null;
+  const text=m[1],tokens=text.match(/Int|[a-z]+|-?\d+|[(){},=:>-]/g);
+  if(!tokens||tokens.join('')!==text.replace(/\s/g,''))return null;
+  let pos=0,current=null,recursive=false,hasRoot=false;
+  const defs=[],complete=new Map(),params=new Map(),events=[];
+  const full=()=>[I32_MIN,I32_MAX];
+  const min=xs=>xs.reduce((a,b)=>a<b?a:b),max=xs=>xs.reduce((a,b)=>a>b?a:b);
+  const unknown=()=>({bounds:full(),origin:null});
+  function clone(st){return{reachable:st.reachable,env:new Map([...st.env].map(([k,v])=>[k,{bounds:[...v.bounds],mutable:v.mutable,local:v.local}]))};}
+  function widen(st,all=false){for(const v of st.env.values())if(all||v.mutable)v.bounds=full();}
+  function take(t){assert.equal(tokens[pos++],t,source);}
+  function expr(st){
+    const t=tokens[pos++];
+    if(/^-?\d+$/.test(t)){const n=BigInt(t);assert.ok(n>=I32_MIN&&n<=I32_MAX);return{bounds:[n,n],origin:{kind:'literal',value:n}};}
+    if(tokens[pos]!=='('){assert.ok(st.env.has(t),'unknown edge local '+t);const v=st.env.get(t);return{bounds:[...v.bounds],origin:v.local?{kind:'local',name:t}:null};}
+    take('(');const a=[];
+    if(tokens[pos]!==')'){a.push(expr(st));while(tokens[pos]===','){pos++;a.push(expr(st));}}
+    take(')');
+    if(t==='read'){assert.equal(a.length,0,source);return{bounds:[-1n,255n],origin:null};}
+    if(t==='abort'){st.reachable=false;return unknown();}
+    if(['get','write','put','shr'].includes(t))return unknown();
+    if(t==='eq'||t==='lt'){
+      let origin=null;
+      if(t==='lt'){
+        if(a[0].origin?.kind==='local'&&a[1].origin?.kind==='literal')origin={kind:'compare',name:a[0].origin.name,k:a[1].origin.value,orientation:1};
+        if(a[0].origin?.kind==='literal'&&a[1].origin?.kind==='local')origin={kind:'compare',name:a[1].origin.name,k:a[0].origin.value,orientation:2};
+      }
+      return{bounds:[0n,1n],origin};
+    }
+    if(t==='band'){const hi=a.map(x=>x.bounds).filter(x=>x[0]>=0n).map(x=>x[1]);return{bounds:hi.length?[0n,min(hi)]:full(),origin:null};}
+    if(t==='add'||t==='sub'||t==='mul'){
+      assert.equal(a.length,2,source);const[l,r]=a.map(x=>x.bounds);let lo,hi;
+      if(t==='add')[lo,hi]=[l[0]+r[0],l[1]+r[1]];
+      else if(t==='sub')[lo,hi]=[l[0]-r[1],l[1]-r[0]];
+      else{const p=[l[0]*r[0],l[0]*r[1],l[1]*r[0],l[1]*r[1]];lo=min(p);hi=max(p);}
+      const safe=lo>=I32_MIN&&hi<=I32_MAX;events.push({op:t,safe:safe&&st.reachable});
+      return{bounds:safe?[lo,hi]:full(),origin:null};
+    }
+    assert.ok(params.has(t),'unknown art '+t);assert.equal(a.length,params.get(t),source);
+    events.push({op:'call',name:t});widen(st);
+    if(t===current){recursive=true;return unknown();}
+    return{bounds:complete.has(t)?[...complete.get(t)]:full(),origin:null};
+  }
+  function refine(st,origin,truth){
+    if(!st.reachable||origin?.kind!=='compare')return;
+    const v=st.env.get(origin.name);assert.ok(v?.local,source);
+    let [lo,hi]=v.bounds;const k=origin.k;
+    if(origin.orientation===1){
+      if(truth)hi=min([hi,k-1n]);else lo=max([lo,k]);
+    }else{
+      if(truth)lo=max([lo,k+1n]);else hi=min([hi,k]);
+    }
+    if(lo>hi){st.reachable=false;widen(st,true);}
+    else v.bounds=[lo,hi];
+  }
+  function join(st,a,b){
+    st.reachable=a.reachable||b.reachable;
+    for(const[name,v]of st.env){
+      if(a.reachable&&b.reachable){const l=a.env.get(name).bounds,r=b.env.get(name).bounds;v.bounds=[min([l[0],r[0]]),max([l[1],r[1]])];}
+      else if(a.reachable)v.bounds=[...a.env.get(name).bounds];
+      else if(b.reachable)v.bounds=[...b.env.get(name).bounds];
+      else v.bounds=full();
+    }
+  }
+  function block(st,art=false,depth=0){
+    take('{');const declared=[];
+    while(tokens[pos]!=='}'&&tokens[pos]!=='return'){
+      const t=tokens[pos];
+      if(t==='var'||t==='bind'||t==='set'){
+        pos++;const name=tokens[pos++];take('=');const bounds=expr(st).bounds;
+        if(t==='set'){assert.ok(st.env.get(name)?.mutable,source);st.env.get(name).bounds=bounds;}
+        else{assert.ok(!st.env.has(name),source);st.env.set(name,{bounds,mutable:t==='var',local:true});declared.push(name);}
+      }else if(t==='if'){
+        pos++;const origin=expr(st).origin;const left=clone(st),right=clone(st);
+        if(depth<2){refine(left,origin,true);refine(right,origin,false);}
+        else{widen(left,true);widen(right,true);left.reachable=right.reachable=true;}
+        block(left,false,depth+1);take('else');block(right,false,depth+1);
+        if(depth<2)join(st,left,right);else{widen(st,true);st.reachable=true;}
+      }else if(t==='while'){
+        pos++;widen(st);expr(st);block(clone(st),false,depth);widen(st,true);st.reachable=true;
+      }else expr(st);
+    }
+    let ret=full();if(art){take('return');ret=expr(st).bounds;}take('}');
+    for(const name of declared)st.env.delete(name);return ret;
+  }
+  while(tokens[pos]==='art'){
+    pos++;current=tokens[pos++];recursive=false;assert.ok(!params.has(current),source);
+    take('(');const st={reachable:true,env:new Map()};
+    if(tokens[pos]!==')'){
+      do{const name=tokens[pos++];take(':');take('Int');assert.ok(!st.env.has(name));st.env.set(name,{bounds:full(),mutable:false,local:false});if(tokens[pos]!==',')break;pos++;}while(true);
+    }
+    take(')');take('-');take('>');take('Int');params.set(current,st.env.size);defs.push(current);
+    const ret=block(st,true);
+    if(st.reachable&&!recursive&&complete.size<12&&(ret[0]!==I32_MIN||ret[1]!==I32_MAX))complete.set(current,ret);
+  }
+  current=null;
+  if(tokens[pos]==='return'){pos++;expr({reachable:true,env:new Map()});hasRoot=true;}
+  assert.equal(pos,tokens.length,source);
+  const names=hasRoot?[...defs,'!root']:defs;
+  assert.ok(names.length,source);
+  assert.equal(raw.subarray(17,26).toString('hex'),'b90300000041ff5720');assert.equal(raw[12],0xe9);
+  const entry=17+raw.readInt32LE(13);
+  const hex=raw.toString('hex');
+  const instrs=/(?:5356574156415541ff57(?:00|08|10|18|20)415d415e5f5e5b|b90300000041ff5720|5389c3|5689c6|5789c7|39d00f(?:85|8d)[0-9a-f]{8}|(?:e8|e9|0f84|0f80|b8|b9)[0-9a-f]{8}|(?:05|2d|25|69c0)[0-9a-f]{8}|79[0-9a-f]{2}|4889e5|8b45(?:10|18|20|28|80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|8945(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|(?:03|2b|23|0faf)45(?:80|88|90|98|a0|a8|b0|b8|c0|c8|d0|d8|e0|e8|f0|f8)|89(?:c1|c2|d1|c3|c6|c7|d8|f0|f8)|(?:01|29|21)(?:d0|d8|f0|f8)|0faf(?:c2|c3|c6|c7)|41ff(?:cd|ce|c6)|41ff5720|39d0|0f94c0|0f9cc0|0fb6c0|d3e8|85c0|c2[0-9a-f]{4}|50|55|58|59|5b|5d|5e|5f|c3)/gy;
+  let pc=26,ix=0,di=0,omitted=0,retained=0,calls=0;
+  const starts=new Set([17]),targets=[],callTargets=[],artPC=new Map([[names[0],26]]);
+  while(pc<raw.length){
+    starts.add(pc);instrs.lastIndex=pc*2;
+    const m=instrs.exec(hex);assert.ok(m,'unexpected edge fixture instruction '+pc+': '+source);
+    const ins=m[0];pc+=ins.length/2;let op;
+    if(ins.startsWith('05')||/^(?:01(?:d0|d8|f0|f8)|0345)/.test(ins))op='add';
+    if(ins.startsWith('2d')||/^(?:29(?:d0|d8|f0|f8)|2b45)/.test(ins))op='sub';
+    if(ins.startsWith('69c0')||ins.startsWith('0faf'))op='mul';
+    if(op){
+      const proof=events[ix++];assert.equal(proof?.op,op,source);
+      if(raw.subarray(pc,pc+2).toString('hex')==='0f80'){
+        assert.equal(pc+6+raw.readInt32LE(pc+2),17,source);retained++;starts.add(pc);pc+=6;
+      }else{assert.equal(proof.safe,true,'unproved edge guard omission: '+source);omitted++;}
+    }else if(ins.startsWith('e8')){
+      const call=events[ix++];assert.equal(call?.op,'call',source);
+      callTargets.push([call.name,pc+raw.readInt32LE(pc-4)]);calls++;
+    }else if(/^(?:e9|0f84|39d00f(?:85|8d))/.test(ins))targets.push(pc+raw.readInt32LE(pc-4));
+    else if(ins.startsWith('79')){const d=raw[pc-1]<128?raw[pc-1]:raw[pc-1]-256;targets.push(pc+d);}
+    else if(ins==='c3'||ins.startsWith('c2')){
+      di++;if(di<names.length)artPC.set(names[di],pc);
+    }else assert.ok(!ins.startsWith('0f80'),'detached edge overflow branch: '+source);
+  }
+  assert.equal(di,names.length,source);assert.equal(ix,events.length,source);
+  assert.equal(entry,artPC.get(hasRoot?'!root':'main'),source);
+  for(const t of targets)assert.ok(starts.has(t),'invalid branch target '+t+': '+source);
+  for(const[name,target]of callTargets)assert.equal(target,artPC.get(name),'wrong direct call target for '+name+': '+source);
+  return {omitted,retained,bytes:raw.length,calls};
+}
 try {
   const stages = [1, 2, 3].map(n => ({
     bin: path.join(dir, 'stage' + n + '.bin'), exe: path.join(dir, 'stage' + n + '.exe'),
@@ -372,12 +510,14 @@ try {
     ['expression-range', require('./fixtures/expression-range.json')],
     ['local-flow', require('./fixtures/local-flow.json')],
     ['art-summary', require('./fixtures/art-summary.json')],
+    ['condition-flow', require('./fixtures/condition-flow.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
   let proofCases = 0, omittedGuards = 0, retainedGuards = 0, proofBytes = 0;
   let flowCases=0,flowOmitted=0,flowRetained=0,flowBytes=0;
   let summaryCases=0,summaryOmitted=0,summaryRetained=0,summaryBytes=0,summaryCalls=0;
+  let edgeCases=0,edgeOmitted=0,edgeRetained=0,edgeBytes=0,edgeCalls=0;
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
@@ -401,6 +541,10 @@ try {
         if(suite==='art-summary') {
           const proof=summaryOracle(item.source,outputs[1]);
           if(proof){summaryCases++;summaryOmitted+=proof.omitted;summaryRetained+=proof.retained;summaryBytes+=proof.bytes;summaryCalls+=proof.calls;}
+        }
+        if(suite==='condition-flow') {
+          const proof=edgeOracle(item.source,outputs[1]);
+          if(proof){edgeCases++;edgeOmitted+=proof.omitted;edgeRetained+=proof.retained;edgeBytes+=proof.bytes;edgeCalls+=proof.calls;}
         }
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
         if (item.absent) assert.ok(!outputs[1].includes(Buffer.from(item.absent, 'hex')), label);
@@ -443,6 +587,11 @@ try {
   console.log('Art-summary proof oracle:',summaryCases+'/'+summaryCases,
     'omitted JO='+summaryOmitted,'retained JO='+summaryRetained,
     'raw candidate bytes='+summaryBytes,'exact direct call targets='+summaryCalls);
+
+  assert.ok(edgeCases > 25 && edgeOmitted > 10 && edgeRetained > 10 && edgeCalls > 15);
+  console.log('Condition-path proof oracle:',edgeCases+'/'+edgeCases,
+    'omitted JO='+edgeOmitted,'retained JO='+edgeRetained,
+    'raw candidate bytes='+edgeBytes,'exact direct call targets='+edgeCalls);
 
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture

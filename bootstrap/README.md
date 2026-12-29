@@ -385,8 +385,9 @@ arithmetic is reached after the I/O fault.
 
 Completed nonrecursive Int arts may record an unconditional normal-return
 interval from their one final return expression after ordinary lexical
-flow. Parameters are full-range unknown. The analysis does not prune
-abort/terminal source paths or refine branch truth. Recursive definitions
+flow. Parameters are full-range unknown. At this stage the analysis did not prune abort/terminal source paths or
+refine branch truth; the separate direct-condition experiment below adds
+only the bounded cases described there. Recursive definitions
 and full-range results are not summarized. Summary capacity is twelve useful
 records in disjoint cells 4059..4094 (exact compiled art PC, low, high).
 At a user art call after arguments and original guard/call emission, retrieve
@@ -404,6 +405,49 @@ boundaries in source declaration order, including nested argument calls,
 recursion, distinct helpers, and bounded-table fallback. Existing semantic
 and strict decoder controls remain. Proof/call summaries do not establish
 a runtime speedup on their own.
+
+### Direct signed-local condition refinement (stacked experiment)
+
+Only a root if condition that the actual expression parser identifies as
+built-in signed lt with one bare lexical Int local and one literal can
+refine facts. The condition is still evaluated exactly once through the
+existing emitter. Parser provenance records the direct atom's kind and
+slot/literal, only at the root condition's exact parser depth; calls,
+projections, computed expressions, parameters, comparisons as operands and
+other roots do not supply this descriptor. Both-local, both-literal and
+other comparison shapes remain outside the refinement rule.
+
+For lt(local,k), the true edge intersects the interval with
+x <= k-1 and the false with x >= k; transpose uses x >= k+1 and x <= k.
+Signed extrema are tested before computing k±1, so impossible intersections
+mark unreachable instead of overflowing proof arithmetic. The two existing
+if snapshot records additionally preserve the descriptor and pre/then
+normal reachability (cells 292..296 and 3588..3592), restoring prestate
+before the else proof. Compiler metadata cells 29..38 carry atom provenance,
+root depth, descriptor and current reachability.
+
+Only an explicit runtime abort call or an impossible proved interval
+intersection marks a normal path unreachable; runtime.asm abortRun
+terminates via ExitProcess (maps status zero to one). Unknown user arts
+are never inferred nonreturning, and no arithmetic overflow, fuel or I/O
+failure is used as a terminal-flow proof. At join, hull both normal
+paths, copy sole surviving normal path, or mark no normal path; guards
+remain on unreachable emitted operations. Capacity fallback conservatively
+clears all intervals and marks reachable. While has no induction or
+condition refinement: clear mutable facts before condition as before,
+and clear all facts with reachable fallback after the loop because
+zero iterations may occur, including immutable facts refined only inside
+the body. No effects, branch choice, checks on unproved operations,
+runtime wrappers or fuel ticks are skipped or reordered.
+
+The additional independent BigInt source/CFG witness models direct atom
+provenance, guarded signed intersections, explicit abort reachability,
+normal-path joins and zero-iteration fallback; it verifies actual decoded
+arithmetic sites and direct call destinations. Focused fixtures include
+both operand orientations, signed extrema, impossible arms, nested aborts,
+unknown calls, complex/effectful conditions, one condition evaluation,
+snapshot exhaustion and zero-loop terminal bodies. This does not infer
+loop invariants, speculate both arms, or change legacy grammar/emission.
 
 ## Single and paired Int fields
 
