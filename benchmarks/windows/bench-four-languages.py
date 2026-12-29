@@ -1,5 +1,8 @@
 """Opt-in 4-language comparison, pinned safe Zig release and exact #81."""
 import argparse
+import base64
+import re
+import shutil
 import hashlib
 import json
 import os
@@ -22,7 +25,12 @@ sha256,distribution,metadata=p["sha256"],p["distribution"],p["metadata"]
 payload,expected,checked_exec=p["payload"],p["expected"],p["checked_exec"]
 compile_fixture,describe=p["compile_fixture"],p["describe"]
 CANDIDATE="e2272934c5dd0344ca896884ce4d569a316f9594"
-ZIG_URL="https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip"
+ZIG_BASENAME="zig-x86_64-windows-0.17.1.zip"
+ZIG_OFFICIAL_URL="https://ziglang.org/download/0.17.1/"+ZIG_BASENAME
+ZIG_MIRROR="https://ziglang.freetls.fastly.net/"
+ZIG_URL=ZIG_MIRROR+ZIG_BASENAME+"?source=github-runelle-benchmark"
+ZIG_SIG_URL=ZIG_MIRROR+ZIG_BASENAME+".minisig?source=github-runelle-benchmark"
+ZIG_MINISIGN_KEY="RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
 ZIG_DIGEST="b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
 ZIG_BYTES=100343666
 SIZES=(0,356800,3568000)
@@ -30,26 +38,86 @@ ARMS=("runelle","c-msvc","rust","zig-safe")
 EXPECTED_RAW={"recurrence":"b1ab22e90bfc48e3b1396b165aa514aadb7d04e888d25f41fd92d66795a16b3e",
               "branch-reduction":"6df72ee0a3ff21448fe7466e65b99ca07404c92c3c110e6a9cc38797ae83ffc2",
               "rgb565":"140c25d42c19a1a5ea42770da0ac677521464368d014744b9f67175a57a1923e"}
+def openssl_verify(openssl, work, label, pub, message, signature):
+    # RFC 8410 SubjectPublicKeyInfo for an Ed25519 raw 32-byte public key.
+    if len(pub)!=32 or len(signature)!=64:raise RuntimeError("Malformed Ed25519 key/signature")
+    key=work/(label+".der");data=work/(label+".data");sig=work/(label+".sig")
+    key.write_bytes(bytes.fromhex("302a300506032b6570032100")+pub)
+    data.write_bytes(message);sig.write_bytes(signature)
+    r=subprocess.run([openssl,"pkeyutl","-verify","-pubin","-keyform","DER","-inkey",str(key),
+                      "-rawin","-in",str(data),"-sigfile",str(sig)],cwd=work,capture_output=True,timeout=10)
+    return r.returncode
+
+def verify_tool(work):
+    openssl=shutil.which("openssl.exe")
+    if not openssl:raise RuntimeError("Preinstalled OpenSSL unavailable; no mirror download")
+    version=subprocess.check_output([openssl,"version"],cwd=work,text=True,timeout=10).strip()
+    if not version.startswith("OpenSSL "):raise RuntimeError("Unexpected OpenSSL version")
+    # RFC 8032 section 7.1 TEST 2, positive and tampered message controls.
+    pub=bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    sig=bytes.fromhex("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+    if openssl_verify(openssl,work,"rfc-positive",pub,b"\x72",sig)!=0:
+        raise RuntimeError("Ed25519 RFC8032 positive verification failed")
+    if openssl_verify(openssl,work,"rfc-negative",pub,b"\x73",sig)==0:
+        raise RuntimeError("Ed25519 RFC8032 tampered message unexpectedly verified")
+    print("Preinstalled",version,"RFC8032 positive and negative controls passed",flush=True)
+    return openssl,version
+
+def read_minisign(openssl, work):
+    # Strict bounded four-line Ed25519 Minisign format. Authenticate the
+    # trusted comment before using its filename field. No alternate parser.
+    req=urllib.request.Request(ZIG_SIG_URL,headers={"User-Agent":"Runelle-reproducible-compiler-benchmark/1"})
+    deadline=time.monotonic()+10
+    with urllib.request.urlopen(req,timeout=10) as response:
+        if response.geturl()!=ZIG_SIG_URL:raise RuntimeError("Unexpected Minisign redirect")
+        data=response.read(4097)
+    if len(data)>4096 or time.monotonic()>deadline:raise RuntimeError("Minisign download budget exceeded")
+    lines=data.splitlines()
+    if len(lines)!=4 or not lines[0].startswith(b"untrusted comment: ") or not lines[2].startswith(b"trusted comment: "):
+        raise RuntimeError("Unexpected Minisign line format")
+    public=base64.b64decode(ZIG_MINISIGN_KEY,validate=True)
+    inner=base64.b64decode(lines[1],validate=True)
+    global_sig=base64.b64decode(lines[3],validate=True)
+    if len(public)!=42 or public[:2]!=b"Ed" or len(inner)!=74 or inner[:2]!=b"ED" or len(global_sig)!=64:
+        raise RuntimeError("Unsupported Minisign key or signature format")
+    if inner[2:10]!=public[2:10]:raise RuntimeError("Minisign key id mismatch")
+    comment=lines[2][len(b"trusted comment: "):]
+    if not comment or any(c<32 and c!=9 or c>126 for c in comment):
+        raise RuntimeError("Unexpected authenticated comment character")
+    # Minisign Ed25519 global signature signs the raw 64-byte signature
+    # followed by trusted comment (without the displayed prefix/newline).
+    if openssl_verify(openssl,work,"zig-global",public[10:],inner[10:]+comment,global_sig)!=0:
+        raise RuntimeError("Minisign authenticated comment verification failed")
+    names=re.findall(rb"(?:^|[ \t])file:([^ \t]+)(?=[ \t]|$)",comment)
+    if names!=[ZIG_BASENAME.encode("ascii")]:
+        raise RuntimeError("Authenticated Minisign filename mismatch")
+    print("Authenticated Minisign filename",ZIG_BASENAME,flush=True)
+    return public[10:],inner[10:],comment.decode("ascii")
+
 def prepare_zig(work):
-    # Official direct tagged archive, one bounded download. Fail closed:
-    # never execute if length/hash/archive member validation fails.
+    # Officially listed community mirror, one bounded request; never execute
+    # until independent official size/SHA and both Minisign signatures verify.
+    openssl,openssl_version=verify_tool(work)
+    pub,inner,comment=read_minisign(openssl,work)
     archive=work/"zig.zip"
-    sha=hashlib.sha256()
-    count=0
+    sha=hashlib.sha256();digest=hashlib.blake2b(digest_size=64);count=0
     deadline=time.monotonic()+100
     request=urllib.request.Request(ZIG_URL,headers={"User-Agent":"Runelle-reproducible-compiler-benchmark/1"})
     with urllib.request.urlopen(request,timeout=20) as response, archive.open("wb") as out:
-        if response.geturl()!=ZIG_URL:
-            raise RuntimeError("Unexpected Zig download redirect")
+        if response.geturl()!=ZIG_URL:raise RuntimeError("Unexpected Zig mirror redirect")
         while True:
-            if time.monotonic()>deadline:raise RuntimeError("Zig download exceeded total budget")
+            if time.monotonic()>deadline:raise RuntimeError("Zig mirror download exceeded total budget")
             block=response.read(1024*1024)
             if not block:break
             count+=len(block)
             if count>ZIG_BYTES:raise RuntimeError("Unexpected Zig archive size")
-            sha.update(block);out.write(block)
+            sha.update(block);digest.update(block);out.write(block)
+    if time.monotonic()>deadline:raise RuntimeError("Zig mirror download exceeded total budget")
     if count!=ZIG_BYTES or sha.hexdigest()!=ZIG_DIGEST:
-        raise RuntimeError("Zig archive checksum/length verification failed")
+        raise RuntimeError("Zig archive independent official checksum/length verification failed")
+    if openssl_verify(openssl,work,"zig-content",pub,digest.digest(),inner)!=0:
+        raise RuntimeError("Minisign archive Ed25519(BLAKE2b-512) verification failed")
+    print("Zig archive SHA and both Minisign signatures verified before extraction",flush=True)
     d=work/"zig"
     d.mkdir()
     with zipfile.ZipFile(archive) as z:
@@ -75,7 +143,9 @@ def prepare_zig(work):
     help_text=help_result.stdout+help_result.stderr
     if help_result.returncode or not all(x in help_text for x in ("-O","safe","-target","-femit-bin","-mcpu")):
         raise RuntimeError("Pinned Zig build-exe does not document required safe flags")
-    return exe,{"version":version,"archive_url":ZIG_URL,"archive_sha256":sha.hexdigest(),"archive_bytes":count,
+    return exe,{"version":version,"archive_url":ZIG_URL,"official_url":ZIG_OFFICIAL_URL,"archive_sha256":sha.hexdigest(),"archive_bytes":count,
+                "minisign_signature_url":ZIG_SIG_URL,"minisign_auth_comment":comment,"minisign_verified":True,
+                "openssl":openssl_version,"rfc8032_controls_passed":True,
                 "help_sha256":hashlib.sha256(help_text.encode("utf-8")).hexdigest(),
                 "help_relevant_lines":[l for l in help_text.splitlines() if any(k in l for k in ("-O","safe","-target","-femit-bin","-mcpu","-L","-l"))][:60],
                 "exe_sha256":sha256(exe)}
