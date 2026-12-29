@@ -2,7 +2,7 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source,linked=false,direct=false,borrow=false,generation=false) {
+module.exports=function reference(source,linked=false,direct=false,borrow=false,generation=false,forward=false) {
   const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
@@ -103,6 +103,37 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
       throw Error('Invalid append origin');
     deltas.set(fn,seq.capacity);
   }
+  // Compute physical RBP distances from the source only. At the sole
+  // root call the caller has no outstanding spill except retained args.
+  const forwarded=new Map();
+  if (forward) {
+    const counts=new Map();
+    function count(n) {
+      if (n.fn) counts.set(n.fn,1+(counts.get(n.fn)||0));
+      for (const a of n.args||[]) count(a);
+    }
+    for (const f of routines) count(f.body);
+    for (const f of routines) {
+      const n=f.body;
+      if (n.kind!=='call'||counts.get(n.fn)!==1||n.fn.body.kind!=='construct'||
+          (views.has(f)&&views.get(f)!=='repeat')) continue;
+      const refs=n.args.map(a=>a.kind==='param'&&p.data.has(a.type));
+      if (!refs.includes(true)) continue;
+      let distance=16;
+      const offsets=[];
+      for (let i=n.args.length-1;i>=0;i--) if (!refs[i]) {
+        offsets[i]=distance;
+        distance+=size(n.args[i].type);
+      }
+      for (const [i,arg] of n.args.entries()) if (refs[i]) {
+        if (views.has(f)&&arg.index!==0) throw Error('Invalid origin');
+        let offset=distance+16;
+        if (!views.has(f)) for (let j=f.types.length-1;j>arg.index;j--) offset+=size(f.types[j]);
+        offsets[i]=offset;
+      }
+      forwarded.set(n.fn,{refs,offsets});
+    }
+  }
   let serial=0;
   for (const [id,fn] of routines.entries()) {
     emit('F'+id+':','push rbp','mov rbp,rsp');
@@ -150,7 +181,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             return emit('{disp32} movdqa xmm0,[rbp-'+16*saved+']');
           }
           for (let i=0;i<size(n.type)/16;i++) {
-            const offset=fn.types.slice(n.index+1).reduce((a,t)=>a+size(t),16)+16*i;
+            const offset=forwarded.has(fn)?forwarded.get(fn).offsets[n.index]+16*i:
+              fn.types.slice(n.index+1).reduce((a,t)=>a+size(t),16)+16*i;
             emit('{disp32} movdqa xmm'+i+',[rbp+'+offset+']');
           }
           return;
@@ -428,13 +460,18 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           if (clear) emit('pslldq xmm0,'+clear,'psrldq xmm0,'+clear);
           return;
         }
-        case 'call':
-          for (const arg of n.args) { tree(arg); save(arg.type); }
+        case 'call': {
+          const skip=forwarded.get(n.fn)?.refs||[];
+          for (const [i,arg] of n.args.entries()) {
+            if (skip[i]) emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
+            else { tree(arg); save(arg.type); }
+          }
           if (routines.indexOf(n.fn)<0 || routines.indexOf(n.fn)>=id)
             throw Error('Unbound or recursive reference');
           emit('call F'+routines.indexOf(n.fn));
-          for (const arg of n.args.slice().reverse()) release(arg.type);
+          for (let i=n.args.length-1;i>=0;i--) if (!skip[i]) release(n.args[i].type);
           return;
+        }
         case 'if':
           tree(n.args[0]);
           emit('movd eax,xmm0','test eax,eax','{disp32} jz '+a);

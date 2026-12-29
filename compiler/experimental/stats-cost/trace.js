@@ -1,9 +1,10 @@
 'use strict';
-// Trace only the fixed statistics program. No generated instrumentation.
+// Trace only fixed trusted programs. No generated instrumentation.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {full}=require('../form-text-cases');
-const {ascii,bounds,statistics}=require('../form-module-cases');
+const meter=process.argv.includes('--meter');
+const full=meter?require('../form-forward-cases').meter:require('../form-text-cases').full;
+const [source,units]=JSON.parse(full);
 const m=require('../form-ir').moduleText;
 const {validate,linked}=require('../form-object-check');
 const cwd=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'trace-'));
@@ -12,12 +13,13 @@ const at=f=>path.join(cwd,f),read=f=>fs.readFileSync(at(f));
 const vg=process.env.VALGRIND||'valgrind';
 const version=String(tool(vg,['--version'])).trim();
 try {
-  const generation=process.argv.includes('--generation');
+  const forward=process.argv.includes('--forward');
+  const generation=forward||process.argv.includes('--generation');
   const borrow=generation||process.argv.includes('--borrow');
   const direct=borrow||process.argv.includes('--direct');
   const w=m.lower(full),compiler=require('../form-native');
-  const obj=(generation?compiler.compileGenerationText:borrow?compiler.compileBorrowText:direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
-  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct,borrow,generation));
+  const obj=(forward?compiler.compileForwardText:generation?compiler.compileGenerationText:borrow?compiler.compileBorrowText:direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
+  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct,borrow,generation,forward));
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=read('ref.bin');
   validate(obj,code);
@@ -38,7 +40,7 @@ int main(void) {
   const symbols=String(tool('nm',['-S','host']));
   linked(read('host'),symbols,String(tool('objdump',['-h','host'])),code);
   const base=parseInt(symbols.match(/^([0-9a-f]+) \w+ T execute$/m)[1],16);
-  const names=['inRange','isDigit','readNext','digit','value','plus','combine','collect','block',
+  const names=meter?['period','update','tick','display','price','root']:['inRange','isDigit','readNext','digit','value','plus','combine','collect','block',
     'finish','scan','format','report','summary','root'];
   const funcs=new Map(Array.from(String(tool('nm',['ref.o'])).matchAll(/^(\w+) t F(\d+)$/gm),
     x=>[parseInt(x[1],16),names[Number(x[2])]]));
@@ -56,7 +58,7 @@ int main(void) {
     ['digits',Buffer.alloc(256,57)]]) {
     const frame=require('../form-input').encode(b);
     const answer=m.prepare(full,w,frame)();
-    assert.equal(answer.value,require('../../../runelle/pure').run(statistics,b,[ascii,bounds]));
+    assert.equal(answer.value,require('../../../runelle/pure').run(source,b,units));
     const expected=require('../form-text').encode(answer);
     assert.deepEqual(tool('./host',[],frame),expected);
     assert.deepEqual(tool(vg,['--tool=lackey','--trace-mem=yes','--log-file=log','./host'],frame),expected);
@@ -82,9 +84,10 @@ int main(void) {
       row.forEach((v,i)=>total[i]+=v);
     }
     assert.equal(total[3],answer.spent-Buffer.byteLength(answer.value));
-    assert.equal(total[6],b.length);
+    assert.equal(total[6],meter?Math.min(2,b.length):b.length);
     rows.push([key,'total',...total].join(','));
   }
   console.log(version,code.length);
-  fs.writeFileSync(generation?'generation-trace.csv':borrow?'borrow-trace.csv':direct?'direct-trace.csv':'trace.csv',rows.join('\n')+'\n');
+  const file=forward?'forward-trace.csv':generation?'generation-trace.csv':borrow?'borrow-trace.csv':direct?'direct-trace.csv':'trace.csv';
+  fs.writeFileSync((meter?'meter-':'')+file,rows.join('\n')+'\n');
 } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
