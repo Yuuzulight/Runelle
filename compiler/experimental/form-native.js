@@ -8,7 +8,7 @@ function encode(source,wire,target,profile) {
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const batch=version==='BatchSlots1';
+  const batch=version==='BatchSlots1'||version==='RepeatSlots1';
   const extended=batch || version==='SixteenSlots1';
   const span=extended?80:48;
   const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
@@ -148,6 +148,25 @@ function encode(source,wire,target,profile) {
           }
           mark(end); reloadCollection();
           drop(true); return drop(true);
+        }
+        case 'repeat': {
+          visit(args[0]); spill(); visit(args[1]);
+          const [routine,type,target,control]=sites[site++],kind=argumentKind(t);
+          if (version!=='RepeatSlots1' || routine!==id || type!==t || target!==k ||
+              control[0]!=='repeat' || control[1]!==slotBytes(kind) ||
+              control[2]!==0 || control[3]!==4 || control[4]!==10000)
+            throw Error('Invalid repeat site');
+          // Unsigned comparison rejects negative counts too. Keep the
+          // seed/result in XMM registers across the loop test.
+          emit('813c24'); word(10000); jump('0f87','limit');
+          emit('c7442404'); word(0);
+          mark(alt); emit('8b4424043b0424'); jump('0f83',end);
+          spill(kind); scalar(); spill(); // previous state then index in eax
+          peak=Math.max(peak,depth*16+16+peaks[k]);
+          jump('e8',k);
+          drop(); drop(kind);
+          emit('ff442404'); jump('e9',alt);
+          mark(end); return drop();
         }
         case 'fold': case 'all': {
           const folding=op==='fold';
@@ -358,6 +377,8 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').repeatLayout),
+  compileModuleRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleRepeatLayout),
   compileBatch:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').batchLayout),
   compileModuleBatch:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleBatchLayout),
   compileSixteen:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').sixteenLayout),

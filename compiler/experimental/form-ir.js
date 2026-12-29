@@ -11,12 +11,13 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const batch=v=>v==='Batch1'||v==='ModuleBatch1';
+const repeating=v=>v==='RepeatState1'||v==='ModuleRepeatState1';
+const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1';
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -109,7 +110,7 @@ function verifyProgram(wire,version) {
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
-  let remaining=1024,iterations=0;
+  let remaining=1024,iterations=0,repeats=0;
   const heights=[],called=new Set();
   for (const [id,fn] of functions.entries()) {
     check(tuple(fn,3));
@@ -126,6 +127,15 @@ function verifyProgram(wire,version) {
           check(t==='Bool'?index(k,2):t==='Int' && Number.isInteger(k) && (k|0)===k);
           break;
         case 'param': check(index(k,scope.length) && scope[k]===t); break;
+        case 'repeat': {
+          check(repeating(version) && forms.get(t)?.length===2 && index(k,id));
+          const [signature,out]=functions[k];
+          check(tuple(signature,2) && signature[0]===t && signature[1]==='Int' && out===t);
+          types=['Int',t];
+          height=heights[k];
+          repeats++;
+          break;
+        }
         case 'fold': {
           check(isFold(version) && scalar(t) && tuple(k,2));
           const [owner,target]=k;
@@ -206,6 +216,7 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
+  if (repeating(version)) check(repeats>0);
   if (!records(version) && (version==='All1'||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
@@ -309,7 +320,7 @@ function lowerProgram(source,version) {
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
     if (collections && ['map','filter','fold','any','all'].includes(n.kind))
       throw new Fault('UnsupportedCollectionProfile');
-    if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
+    if (n.kind==='repeat' && !repeating(version)) throw new Fault('UnsupportedFormProfile');
     if (elements && n.kind==='construct' && n.tag!==undefined) return ['variant',n.type,n.tag,n.args.map(tree)];
     if (elements && n.kind==='match') return ['match',n.type,n.args[0].type,n.args.map(tree)];
     const k=n.kind==='field'?[n.args[0].type,n.index]:n.fn?ids.get(n.fn):n.index??n.value??null;
@@ -355,6 +366,16 @@ function prepareProgram(source,wire,version) {
       const [a,b]=values;
       let v;
       switch (op) {
+        case 'repeat': {
+          // Both children have already run, even for an invalid count.
+          if (a<0n || a>10000n) stop('Limit');
+          let state=b;
+          for (let i=0n;i<a;i++) {
+            check(state.type===t);
+            state=visit(functions[k][2],[state,i]);
+          }
+          return state;
+        }
         case 'fold': {
           const [owner,target]=k;
           check(a.type===owner && a.items.length<=capacities.get(owner));
@@ -439,5 +460,6 @@ module.exports={
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),
   sixteen:profile('Sixteen1'),moduleSixteen:profile('ModuleSixteen1'),
+  repeat:profile('RepeatState1'),moduleRepeat:profile('ModuleRepeatState1'),
   batch:profile('Batch1'),moduleBatch:profile('ModuleBatch1')
 };

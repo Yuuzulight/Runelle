@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -14,6 +14,8 @@ function peaks(functions,width) {
     // Builders retain a separate owned result across each callback.
     if (op==='filter'||op==='map') return Math.max(peak(args[0]),width(k[0])+width(t)+32+16+sizes[k[1]]);
     if (op==='all') return Math.max(peak(args[0]),width(k[0])+32+16+sizes[k[1]]);
+    // One control block survives seed evaluation and every call.
+    if (op==='repeat') return Math.max(peak(args[0]),16+peak(args[1]),16+width(t)+32+sizes[k]);
     if (op==='fold') return Math.max(peak(args[0]),width(k[0])+peak(args[1]),width(k[0])+48+16+sizes[k[1]]);
     if (op==='call') {
       let live=0,high=0;
@@ -33,7 +35,7 @@ function peaks(functions,width) {
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
 function checkPlan(source,plan,iteration,linked=false) {
-  const state=iteration==='batch',extended=state || iteration==='sixteen';
+  const state=(iteration==='batch'||iteration==='repeat'),extended=state || iteration==='sixteen';
   const owners=new Set();
   const forms=extended || iteration==='records';
   const sites=[];
@@ -89,6 +91,15 @@ function checkPlan(source,plan,iteration,linked=false) {
         walk(child,live);
         if (n.kind==='call' || (n.kind!=='construct' && n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
       }
+      if (n.kind==='repeat') {
+        check(iteration==='repeat' && n.args.length===2 && n.args[0].type==='Int' &&
+          n.args[1].type===n.type && p.data.get(n.type)?.members?.size===2 &&
+          limits.has(n.fn) && n.fn.types.length===2 && n.fn.types[0]===n.type &&
+          n.fn.types[1]==='Int' && n.fn.body.type===n.type);
+        sites.push([id,n.type,routines.indexOf(n.fn),['repeat',16*blocks(n.type),0,4,10000]]);
+        // Count is live already. Add state, index, call frame and callee.
+        high=Math.max(high,live+blocks(n.type)+2+limits.get(n.fn));
+      }
       if (['all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
         check(limits.has(n.fn) && (iteration===n.kind ||
@@ -128,33 +139,35 @@ function checkPlan(source,plan,iteration,linked=false) {
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
-  const version={batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  if (iteration==='repeat') check(sites.some(site=>site[3][0]==='repeat'));
+  const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
 function build(source,wire,iteration,linked=false) {
   const profiles=linked?
-    {batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
-    {batch,sixteen,records,map,filter,fold,all};
+    {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
+    {repeat,batch,sixteen,records,map,filter,fold,all};
   (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
     t.map(([key,type],i)=>scalar(type)?[key,type,4*i,4]:[key,type,16,80]):[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const table=new Map(rows);
-  const span=iteration==='sixteen'||iteration==='batch'?80:48;
+  const span=iteration==='sixteen'||(iteration==='batch'||iteration==='repeat')?80:48;
   const width=t=>table.get(t)?.length===4?span:table.get(t)?.[1]?.[3]===80?96:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const version=iteration?{batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns,width)];
   if (iteration) {
     const sites=[];
     function collect(id,[op,t,k,args]) {
       for (const child of args) collect(id,child);
+      if (op==='repeat') sites.push([id,t,k,['repeat',width(t),0,4,10000]]);
       if (['all','fold','filter','map'].includes(op)) {
         const row=[id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])];
         if (op==='map') row.push(t);
@@ -183,7 +196,7 @@ function build(source,wire,iteration,linked=false) {
     });
     return bytes;
   }
-  if (iteration==='batch') {
+  if ((iteration==='batch'||iteration==='repeat')) {
     function encodeState(owner,first,values) {
       const row=table.get(owner);
       check(row?.length===2 && row[1][3]===80 && Array.isArray(values) && values.length<=16);
@@ -234,6 +247,8 @@ function decodeState(source,owner,actual,input) {
     Object.freeze([key,field.type==='Bool'?Boolean(first):first]),Object.freeze([label,items])])});
 }
 module.exports={
+  repeatLayout:(s,w)=>build(s,w,'repeat'),validateRepeat:(s,p)=>checkPlan(s,p,'repeat'),
+  moduleRepeatLayout:(s,w)=>build(s,w,'repeat',true),
   batchLayout:(s,w)=>build(s,w,'batch'),validateBatch:(s,p)=>checkPlan(s,p,'batch'),decodeState,
   moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
