@@ -187,6 +187,22 @@ requires separate paired measurements of an explicitly local-state
 program; previously compiled cell programs do not acquire mutable locals
 or silently bypass their services.
 
+### Literal right operands in the experimental local-state branch
+
+The previously qualified immediate x64 forms for signed Int32 literal right
+operands of add, sub, mul and band also apply to local expressions in this
+stacked experiment. Evaluate the left expression first; retain exactly the
+existing checked overflow abort for add, sub and mul and bitwise Int32
+behavior for band. The right literal has no runtime effects. Nonliteral
+operands keep the prior binary emission path. This changes neither mutable
+local scope and typing nor loop ticks, call guards, cell services or ABI.
+
+The same stage2/stage3 qualification includes immediate opcode and boundary
+fixtures plus combined mutable-local arithmetic, overflow/prefix and dynamic
+operand checks. Smaller code alone is not evidence of faster execution;
+compare the same local-state source and input schedule before reporting
+a runtime difference.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)
