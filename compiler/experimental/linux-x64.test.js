@@ -127,6 +127,7 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
+  const digest = require('node:crypto').createHash('sha256');
   for (const [s,want] of fixtures) {
     const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
     const oracle = expected(source);
@@ -141,6 +142,7 @@ int main(void) {
     const code = fs.readFileSync(join(cwd,'ref.bin'));
     const { object,type } = build(source);
     assert.deepEqual(build(source),{ object,type });
+    digest.update(object);
     validate(object,code);
     for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
       const bad = Buffer.from(object);
@@ -153,6 +155,8 @@ int main(void) {
     validateLinked(cwd,tool,code);
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
+  // Concatenated execute(void) objects from #112, 58f7723.
+  assert.equal(digest.digest('hex'),'5c430efb6de19fad3c46b03cc787db5d225f66ee10bbd23dcc35cd2bb871eb65');
   console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});

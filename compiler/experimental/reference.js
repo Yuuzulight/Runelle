@@ -2,11 +2,20 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir) {
+function assembly(ir,pair=false) {
   const out = [];
   const emit = (...instructions) => out.push(...instructions);
   emit('.intel_syntax noprefix','.text','push rbp','push r12','sub rsp,8',
-    'mov r12,rsp','mov r11d,10000','call F'+(ir.length-1),'cdqe',
+    'mov r12,rsp','mov r11d,10000');
+  if (pair) {
+    const entry = ir.at(-1)[2][2];
+    require('node:assert/strict').deepEqual(ir.at(-1),[[],'Int',['call','Int',ir.length-2,
+      [['const','Int',0,[]],['const','Int',0,[]]]]]);
+    require('node:assert/strict').deepEqual(ir[entry][0],['Int','Int']);
+    emit('sub r11d,3','push rdi','push rsi','call F'+entry);
+    ir = ir.slice(0,-1);
+  } else emit('call F'+(ir.length-1));
+  emit('cdqe',
     '{disp32} jmp done',
     'overflow: mov eax,2147483648','{disp32} jmp done',
     'division: mov eax,2147483649','{disp32} jmp done',

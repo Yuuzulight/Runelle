@@ -26,8 +26,16 @@ function coff(code, imports) {
   return out;
 }
 
-function encode(ir, sysv) {
+function encode(ir, sysv, pair=false) {
   verify(ir);
+  if (pair) {
+    // The closed root is a signature witness. Only its two literal
+    // arguments may be replaced, never arbitrary expressions or effects.
+    const [op,type,id,args] = ir.at(-1)[2];
+    if (!sysv || op !== 'call' || type !== 'Int' || id !== ir.length-2 ||
+        args.length !== 2 || !args.every(([o,t,v]) => o === 'const' && t === 'Int' && v === 0))
+      throw new Error('Invalid pair entry');
+  }
   const bytes = [], labels = new Map(), refs = [], imports = [];
   const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
   const word = v => bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
@@ -42,7 +50,12 @@ function encode(ir, sysv) {
   // calling the private root. r12 anchors recovery through nested faults.
   if (sysv) emit('5541544883ec08'); // push rbp; push r12; sub rsp,8
   emit('4989e441bb10270000'); // r12 = initial rsp, r11d = fuel
-  branch('e8',ir.length-1);
+  if (pair) {
+    // Reserve the root call and two argument charges. No fault can
+    // occur in these three nodes from a fresh 10000-unit budget.
+    emit('4183eb035756'); // sub r11d,3; push rdi; push rsi
+    branch('e8',ir.length-2);
+  } else branch('e8',ir.length-1);
   emit('4898'); // sign extend eax
   branch('e9','write');
   for (const [i,key] of ['Overflow','Division','Limit'].entries()) {
@@ -64,6 +77,7 @@ function encode(ir, sysv) {
   }
 
   for (const [id,[params,,body]] of ir.entries()) {
+    if (pair && id === ir.length-1) break;
     mark(id);
     emit('554889e5'); // push rbp, mov rbp,rsp
     function expr([op,,k,args]) {
@@ -140,4 +154,5 @@ function encode(ir, sysv) {
   return sysv ? code : coff(code,imports);
 }
 
-module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true) };
+module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
+  sysvPairText: ir => encode(ir,true,true) };

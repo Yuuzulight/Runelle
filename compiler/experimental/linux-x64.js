@@ -1,18 +1,19 @@
 'use strict';
 
 const { lower } = require('../scalar');
-const { sysvText } = require('../x64');
+const { sysvText, sysvPairText } = require('../x64');
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
 // Section headers follow the ELF header, then symbols, strings and code.
-function compile(source, target) {
+function build(source, target, pair) {
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
   const ir = lower(source);
-  const text = sysvText(ir); // verifies before encoding
+  const text = pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
-  const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0';
+  const symbol = pair ? 'pairi32' : 'execute';
+  const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0'+symbol+'\0';
   const symbols = 64 + 5 * 64;
   const strings = symbols + 2 * 24;
   const start = Math.ceil((strings + names.length) / 16) * 16;
@@ -34,7 +35,7 @@ function compile(source, target) {
   word(232,3); word(236,1); wide(248,24); // string table, first global, stride
   section(3,'.strtab',3,0,strings,names.length,1);
   section(4,'.note.GNU-stack',1,0,start,0,1);
-  word(symbols+24,names.indexOf('execute'));
+  word(symbols+24,names.indexOf(symbol));
   object[symbols+28] = 0x12; // global function
   half(symbols+30,1); wide(symbols+40,text.length);
   object.write(names,strings);
@@ -42,4 +43,7 @@ function compile(source, target) {
   return { object, type:ir.at(-1)[1] };
 }
 
-module.exports = { compile };
+function compile(source,target) { return build(source,target,false); }
+function compilePair(source,target) { return build(source,target,true); }
+
+module.exports = { compile, compilePair };
