@@ -110,3 +110,63 @@ Guard misses, very short repeats and other programs may behave differently.
 
 The profile times the pinned loops only. The remaining two timing modes
 repeat qualification. For the older differential suite see [WORKLOADS.md](WORKLOADS.md).
+
+## Independent audit of 58637da
+
+Run the following with the same clean sibling checkout and toolchains.
+This verifier exercises the actual compiled entries without timing.
+
+    node compiler/experimental/pair.test.js --rotation-audit
+
+**Count the selected positive updates.** Let k_i be the number of positive
+updates completed before index i. Then x_i = seed + i*b + k_i*W.
+The exact condition for incrementing k_i is k_i < (i*B-seed)/W. Write
+T_i for the ceiling of that right side. Since 0 < B < W, T increases by
+zero or one each step. Starting at zero, k_n for n >= 1 is therefore
+T_(n-1) clipped to [0,n]. Indeed, if the previous threshold was below
+zero it remains at most zero, if above the previous count cap the next
+increment is mandatory, and otherwise k tracks each increase exactly.
+This includes equality, which chooses the other arm. At n=0 k is zero.
+
+The resulting x_n equals the emitted formula. When hi < n even all n
+positive choices leave x_n below n, and the clipped count is n. When
+lo >= n the count is zero. Otherwise d = hi-n is in [0,n*W) and
+T_(n-1) = n - floor((d+B)/W). Because d+B < (n+1)*W this lies in
+[0,n]. Substituting in x_n gives precisely n-B + ((d+B) mod W).
+The audit uses BigInt ceiling division and a separate selected-arm
+simulation with expression fuel. Both must agree with the interpreter
+before checking the native calls.
+
+**Control scope.** The C and Rust formulas share the checked result and
+fault contract of the fixed +17/-13 source for *all* signed inputs.
+Their implementation differs from the generic compiler. Widened
+endpoints cover all seeds directly. A selected positive step has
+INT_MIN <= x < i, and a negative one has i <= x <= INT_MAX.
+Thus adding 17 or subtracting 13 respectively stays in range for
+0 <= i < 10000. Each step costs seven visits. After 1427 steps only
+five visits remain, too few to complete the next arithmetic. Invalid
+counts and unaffordable counts may therefore return Limit immediately.
+The zero-count endpoints both equal the seed. The remainder dividend
+is positive on the interior path. The native compiler keeps checked
+fallbacks for guard misses. Neither the widened controls nor their
+early Limit rule is an oracle for arbitrary step bodies.
+
+**Results.** The six variants each passed 1966 adversarial records,
+21 edge records and the 256 changing benchmark records. These include
+every affordable count with seeds around the last decision threshold,
+integer extremes, both endpoint and seed guard neighborhoods and
+unaffordable counts. Records can overlap. The old and candidate entries
+also passed the existing 2975 cases each, plus the following.
+
+* An eight-unit refill when below a rising demand threshold, otherwise
+  holding inventory via add(x,0), passed 1936 cases with reversed entry
+  arguments and a positive delta spelled sub(x,-8). No extension needed.
+* A +2/-1504891 step passed 1952 cases including a dividend exceeding
+  INT_MAX in the proven unsigned remainder path.
+* Seven ineligible programs matched prior bytes and all 24 results.
+  Returning x directly in the refill's hold arm changes that path's cost
+  from seven visits to five. With seed INT_MAX it completes 1998 holds
+  and hits Limit on 1999. Applying the same count guard as a terminal
+  result would be incorrect. The fallback also preserves lazy division,
+  subtraction of INT_MIN, index operands, post-loop overflow, argument
+  faults before invalid counts and overflow before later exhaustion.
