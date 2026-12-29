@@ -14,7 +14,7 @@ if ($Limited) {
   $pattern=$pattern.Replace('415641FF57','4156415541FF57').Replace('415E|','415D415E|').Replace('41BE','41BD.{8}|41FFCD|41BE')
   # Only limited blobs can opt in to the shared trap, with one indivisible
   # status-3 abort sequence. Legacy unbounded decoding stays unchanged.
-  $pattern=$pattern.Replace('E8|E9|0F84|B8|B9','E8|E9|0F84|0F80|B8|B9').Replace('\G(?:','\G(?:5356574156415541FF57(?:00|08|10|18)415D415E5F5E5B|5389C3|5689C6|5789C7|89(?:C3|C6|C7|D8|F0|F8)|(?:01|29|21)(?:D8|F0|F8)|0FAF(?:C3|C6|C7)|5B|5E|5F|39D00F(?:85|8D).{8}|B90300000041FF5720|')
+  $pattern=$pattern.Replace('E8|E9|0F84|B8|B9','E8|E9|0F84|0F80|B8|B9').Replace('\G(?:','\G(?:5356574156415541FF57(?:00|08|10|18|20)415D415E5F5E5B|5389C3|5689C6|5789C7|89(?:C3|C6|C7|D8|F0|F8)|(?:01|29|21)(?:D8|F0|F8)|0FAF(?:C3|C6|C7)|5B|5E|5F|39D00F(?:85|8D).{8}|B90300000041FF5720|')
 }
 $instruction=[regex]$pattern
 $names=[ordered]@{'00'='read';'08'='write';'10'='get';'18'='put'}
@@ -45,7 +45,7 @@ foreach ($stage in 'stage2','stage3') {
     if ($m.Value.StartsWith('5356574156415541FF57')) {
       if (!$shared) { throw "$stage cache service wrapper requires mutable profile" }
       $key=$m.Value.Substring(20,2)
-      $sites[$key].Add(('0x{0:X}' -f ($pc+7)))
+      if ($key -ne '20') { $sites[$key].Add(('0x{0:X}' -f ($pc+7))) }
     } elseif ($m.Value.StartsWith('4156')) {
       if ($shared) { throw "$stage unguarded cached-register service" }
       $key=$m.Value.Substring((2*$offset+6),2)

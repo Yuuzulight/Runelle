@@ -128,5 +128,20 @@
     "output": "",
     "status": 42,
     "absent": "5389c3"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=65 var c=1 while eq(read(),1){set b=add(b,c) put(0,b) write(get(0))} while lt(0,read()){write(b)} if read(){abort(4)} else{} return 42}",
+    "input": "01000000",
+    "output": "42",
+    "status": 42,
+    "bytes": "5356574156415541ff5720415d415e5f5e5b",
+    "cacheAbortLimited": true
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=65 var c=1 while eq(read(),1){set b=add(b,c) put(0,b) write(get(0))} while lt(0,read()){write(b)} if read(){abort(4)} else{} return 42}",
+    "input": "01000001",
+    "output": "42",
+    "status": 4,
+    "bytes": "5356574156415541ff5720415d415e5f5e5b"
   }
 ]

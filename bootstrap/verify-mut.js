@@ -243,6 +243,28 @@ try {
     }
   } finally { fs.writeFileSync(stage2, cacheRaw); }
   verifyDecoder(true);
+  // Explicit abort is the historical one-argument service20 form. It
+  // has the same exact full save/restore group, although it never returns.
+  const abortLimited = require('./fixtures/register-cache.json').find(item => item.cacheAbortLimited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, abortLimited.source));
+  }
+  verifyDecoder(true);
+  const abortRaw = fs.readFileSync(stage2);
+  const abortWrapper = Buffer.from('5356574156415541ff5720415d415e5f5e5b', 'hex');
+  const abortSite = abortRaw.indexOf(abortWrapper);
+  assert.ok(abortSite >= 0, 'expected full explicit abort wrapper');
+  try {
+    const bytes = Buffer.from(abortRaw);
+    bytes[abortSite + abortWrapper.length - 1] = 0x5a;
+    fs.writeFileSync(stage2, bytes);
+    const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+      '-Directory', dir, '-Limited']);
+    assert.notEqual(result.status, 0, 'decoder accepted malformed explicit abort wrapper');
+    assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
+  } finally { fs.writeFileSync(stage2, abortRaw); }
+  verifyDecoder(true);
   console.log('Mutable-local total:', total + '/' + total,
     'fixtures, strict decoder, limited wrappers and all inert controls passed');
 } finally {

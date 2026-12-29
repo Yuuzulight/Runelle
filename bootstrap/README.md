@@ -277,7 +277,7 @@ reused cache register is saved on declaration and restored on every normal
 scope exit, and unused registers are untouched.
 
 The existing private runtime ABI documents other registers as volatile.
-Every returning runtime service in this opted-in profile therefore saves
+Every returning runtime service and explicit abort in this opted-in profile therefore saves
 all three full-width registers, then the existing R14 and R13, and
 restores all of them in reverse order. Saving all three even in an art
 with no cached locals is required for its caller's cached state. No
