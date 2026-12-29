@@ -60,7 +60,8 @@ constants tests and frozen scalar parity corpus remain unchanged.
 
 The separate controls in `compiler/verify-pure.js` compile and execute
 three source/control pairs through the existing Rust and import-free
-Wasm paths (Wasm byte identity); Windows `--native` additionally compares
+Wasm paths (Wasm byte identity); Windows `compiler/verify-native.js` (or
+`verify-pure.js --native`) additionally compares
 the actual linked PE and COFF bytes and results/errors using the existing
 observer. Host Rust executables are compared for behavior, not binary
 identity across linkers. Wasmtime is exercised when the normal verifier
