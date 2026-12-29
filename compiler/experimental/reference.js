@@ -45,6 +45,21 @@ function assembly(ir,pair=false,rotation=false) {
         }
         if (t !== 'Int' || dest !== 'eax') return false;
         if (op === 'if' && a[0][0] === 'lt' && a[0][1] === 'Bool' && a[0][3].every(leaf)) {
+          if (rotation && n===step) {
+            const last=a[0][3][1][2];
+            const literal=v=>['const','Int',v,[]];
+            const shifts=v=>[['add','Int',null,[parameter(0),literal(v)]],
+              ['sub','Int',null,[parameter(0),literal(-v)]]];
+            if (last>0 && same(a[0][3],[parameter(0),literal(last)]) &&
+                shifts(1).some(t=>same(t,a[1])) && shifts(-last).some(t=>same(t,a[2]))) {
+              const width=BigInt(last)+1n;
+              const mask=/^10*$/.test(width.toString(2));
+              code.splice(code.indexOf('test_index: cmp r8d,edi'),0,
+                'cmp esi,'+last,'{disp32} ja test_index','lea eax,[rdi+rsi]',
+                ...(mask ? ['and eax,'+last] :
+                  ['mov ecx,'+width,'xor edx,edx','div ecx','mov eax,edx']),'ret');
+            }
+          }
           const order = orders.findIndex(pair=>same(pair,a[0][3]));
           if (order >= 0) {
             // Recognize exact typed trees and check negation in BigInt.
