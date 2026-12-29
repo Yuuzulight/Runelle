@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 85 raw and linked
-programs. It also checks the ordered hashes of the 84 earlier linked
-programs through `ed79722`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 86 raw and linked
+programs. It also checks the ordered hashes of the 85 earlier linked
+programs through `c4ca270`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3183,6 +3183,36 @@ are checked as data only. The bytes remain data even on success.
 General expr dispatch and composing multiple emissions at a nonzero
 PC on this scanner path remain unqualified.
 
+### Native numeric operands before binary dispatch
+
+Run the same `--bridge-scan` command. The pair profile takes the numeric
+arm of bootstrap/compiler.runelle lines 273–275 and the two-operand
+sequence on line 297 through its second numarg(). The fixed driver
+starts at the first argument, rejects other expression arms and checks
+EOF. It compiles the actual scalar, truth and numarg definitions.
+Cell 60 is reset to the Int tag before each number. The Bool store to
+71 remains unreachable and the runtime rejects it. General dispatch
+still needs the operator token on the compiler stack for two() and
+binary(), then delimiter, pop and suffix handling.
+
+The profile caps source at 2758 bytes and requires 20 declarations
+and exactly 4607 image bytes. The deepest scanner call chain from
+main goes through expr, number, digits, scan, suffix, alpha and ch.
+Seven return addresses, the entry return, two pending operands and
+three service words use at most 104 bytes above the 128-byte canary
+boundary. The same 160-byte frame holds a separate checked append
+count and the saved first accumulator. Each key must match 4096 plus
+that count. Only offsets 96–106 can receive data. Two B8 immediates
+start at 0 and 6 with a 50 push at 5 (hex opcodes). No fragment runs.
+
+Per build, 288 fixed executions across 11 budgets yield 47 exact
+eleven-byte results, 78 aborts, 65 read errors and 98 fuel traps.
+Three additional executions use a separately pinned ten-byte harness.
+The final append fails before the following scan can consume fuel
+or encounter a terminal read error. Every fault returns empty output.
+Twenty-eight malformed compiler inputs emit no bytes. The 4607
+single-byte mutations stay outside linking and execution.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3321,7 +3351,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-five raw and linked programs and
+oracles. The two runs must agree on all eighty-six raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

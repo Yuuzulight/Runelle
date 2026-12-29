@@ -22,9 +22,10 @@ function compiler(slice,lines,scan=false) {
   // Same expression and body parser as the token-cell profile. Use the
   // pinned sub arm and the bootstrap's existing final output loop.
   const tail=lines.slice(lines.lastIndexOf('  put(16,0)')).join('\n');
-  const literal=scan==='litnum';
+  const pair=scan==='pair';
+  const literal=pair || scan==='litnum';
   const sequence=literal || scan==='sequence';
-  const [input,cap,arts]=literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
+  const [input,cap,arts]=pair ? [2758,4607,20] : literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
   const body=slice.toString()
     .replace('lt(65537,get(2))','lt('+(input+1)+',get(2))')
     .replace('art emit()->Int {','art emit()->Int { if lt(pc(),'+cap+') {} else { bad() }')
@@ -66,13 +67,17 @@ function compiler(slice,lines,scan=false) {
     '  numarg() binary() pop() put(90,add(get(90),1))',
     '} else { cell() }',
   ].join('\n');
-  return numeric.replace('art main()->Int {\n  header()', 'art main()->Int {\n  put(90,4095) header()')
+  const emitter=numeric.replace('art main()->Int {\n  header()', 'art main()->Int {\n  put(90,4095) header()')
     .replace('if sp() { bad()', 'if eq(get(90),4100) {} else { bad() } if sp() { bad()')
     .replace('add(lt(get(6),2),eq(get(6),2))','lt(get(6),6)')
     .replace(lines[155],lines[155]+'\n'+lines[156])
     .replace('add(eq(top(),67268),eq(top(),17332))',
       'add(add(eq(top(),67268),eq(top(),19986)),eq(top(),17332))')
     .replace('if eq(top(),17332) { cell() }','if eq(top(),17332) { '+destination+' }');
+  // The numeric arm resets the type tag. numarg also contains the
+  // unreachable Bool bookkeeping store, denied by the runtime.
+  return pair ? emitter.replace('add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9)))',
+    'add(add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9))),add(eq(get(6),60),eq(get(6),71)))') : emitter;
 }
 function prepare(src,compilerBytes,slice) {
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');

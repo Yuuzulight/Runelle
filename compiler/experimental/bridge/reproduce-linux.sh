@@ -705,3 +705,11 @@ done
 cmp litnum.stage2 litnum.stage3
 cp litnum.stage3 litnum.bin
 package litnum 865c84ea6616ed1167cf3a33e92be52cc804e00c5e3fb3d9057acb5119d76c7a
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 86f91f342417a44b52da01c4ce87c00d0568e43b2494c681af78b8a336a773f7 ../pair.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../pair.runelle > "pair.$stage"
+done
+cmp pair.stage2 pair.stage3
+cp pair.stage3 operands.bin
+package operands 730f246cb9b8588cb84217a65e255c107cf43f0c1e7142b55dc111b39bfa4e39

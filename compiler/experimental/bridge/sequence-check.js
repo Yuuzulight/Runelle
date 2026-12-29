@@ -44,10 +44,21 @@ function oracle(data,error,fuel,literal=false) {
     if (literal) {
       scan();
       digits();
-      const bytes=Buffer.alloc(5);
+      const pair=literal==='pair' || literal==='pair-short';
+      const bytes=Buffer.alloc(pair ? 11 : 5);
       bytes[0]=184;
       bytes.writeInt32LE(value,1);
       scan();
+      if (pair) {
+        if (token!==44) throw 2;
+        scan();
+        bytes[5]=80;
+        digits();
+        if (literal==='pair-short') throw 2;
+        bytes[6]=184;
+        bytes.writeInt32LE(value,7);
+        scan();
+      }
       if (token!==-1) throw 2;
       return {status:0,bytes};
     }

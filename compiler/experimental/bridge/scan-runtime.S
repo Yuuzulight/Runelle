@@ -9,7 +9,11 @@
 .incbin "verified.bin"
 .ifdef SEQUENCE
 .ifdef LITNUM
+.ifdef PAIR
+.org 4607
+.else
 .org 3967
+.endif
 .else
 .org 3262
 .endif
@@ -17,9 +21,22 @@
 .set .Ldata,0x403000
 .set .Lphase,152
 .set .Lcanary,128
+.ifdef PAIR
+.set .Ldepth,7
+.else
 .set .Ldepth,6
+.endif
 .ifdef LITNUM
+.ifdef PAIR
+.set .Loutput,11
+.ifdef SHORT
+.set .Lcapacity,10
+.else
+.set .Lcapacity,11
+.endif
+.else
 .set .Loutput,5
+.endif
 .set .Lstart,96
 .else
 .set .Loutput,72
@@ -93,13 +110,28 @@ _start:
     inc eax
     cmp [r15+44],eax
     jne .Lbad
-    cmp DWORD PTR [r15+72],5
+.ifdef PAIR
+    cmp DWORD PTR [r15+88],2
     jne .Lbad
-    cmp DWORD PTR [r15+84],5
+    cmp BYTE PTR [r15+101],80
+    jne .Lbad
+    cmp BYTE PTR [r15+102],184
+    jne .Lbad
+    mov eax,[r15+64]
+    cmp [r15+103],eax
+    jne .Lbad
+.endif
+    cmp DWORD PTR [r15+72],.Loutput
+    jne .Lbad
+    cmp DWORD PTR [r15+84],.Loutput
     jne .Lbad
     cmp BYTE PTR [r15+96],184
     jne .Lbad
+.ifdef PAIR
+    mov eax,[r15+92]
+.else
     mov eax,[r15+64]
+.endif
     cmp [r15+97],eax
     jne .Lbad
 .else
@@ -118,7 +150,7 @@ _start:
     xor edi,edi
     jmp .Lexit
 
-# Depth accounts for main, up to six checked calls, two pending
+# Depth accounts for main, up to seven checked calls, two pending
 # operands and the three words of the private service convention.
 .macro service
     cmp r15,r12
@@ -182,6 +214,22 @@ _start:
     je .Ltok
 .ifdef SEQUENCE
 .ifdef LITNUM
+.ifdef PAIR
+    # Cell 60 is always Int (0). Each expr reset must precede its reads.
+    cmp ecx,60
+    jne 4f
+    cmp r9,3819
+    je 1f
+    cmp r9,3879
+    je 1f
+    cmp r9,3978
+    jne .Lbad
+1:  cmp DWORD PTR [r15+88],0
+    je .Lbad
+    xor eax,eax
+    ret
+4:
+.endif
     # Cells 3..5 at fixed offsets. Only the verified pc, emit and word sites.
     cmp r9,3013
     jne 1f
@@ -206,9 +254,13 @@ _start:
     cmp r9,3481
     jne .Lbad
 3:  mov eax,[r15+80]
+.ifdef PAIR
+    cmp eax,7
+    je 5f
+.endif
     cmp eax,1
     jne .Lbad
-    ret
+5:  ret
 4:
 .endif
     cmp ecx,6
@@ -299,6 +351,118 @@ _start:
     je .Lcount
 .ifdef SEQUENCE
 .ifdef LITNUM
+.ifdef PAIR
+    # +72 PC, +76 opcode, +80 saved immediate base, +84 byte count,
+    # +88 numeric expressions started, +92 first accumulator, +96 data.
+    mov eax,[r15+84]
+    cmp r9,4070
+    jne 1f
+    cmp ecx,60
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    imul edi,[r15+88],6
+    cmp edi,eax
+    jne .Lbad
+    cmp eax,6
+    ja .Lbad
+    inc DWORD PTR [r15+88]
+    xor eax,eax
+    ret
+1:  cmp r9,4440
+    jne 1f
+    cmp eax,5
+    jne .Lbad
+    cmp edx,80
+    jne .Lbad
+    jmp .Lopcode
+1:  cmp r9,3733
+    jne 1f
+    test eax,eax
+    je 2f
+    cmp eax,6
+    jne .Lbad
+2:  cmp edx,184
+    jne .Lbad
+.Lopcode:
+    cmp ecx,4
+    jne .Lbad
+    cmp [r15+72],eax
+    jne .Lbad
+    mov [r15+76],edx
+    xor eax,eax
+    ret
+1:  cmp r9,3162
+    jne 1f
+    mov edi,[r15+72]
+    inc edi
+    jmp .Lpc
+1:  cmp r9,3682
+    jne 1f
+    mov edi,[r15+72]
+    add edi,4
+    cmp eax,5
+    jne .Lpc
+    mov esi,[r15+64]
+    mov [r15+92],esi
+.Lpc:
+    cmp ecx,3
+    jne .Lbad
+    cmp edx,edi
+    jne .Lbad
+    cmp eax,edx
+    jne .Lbad
+    mov [r15+72],edx
+    xor eax,eax
+    ret
+1:  cmp r9,3593
+    jne 1f
+    cmp ecx,5
+    jne .Lbad
+    cmp edx,[r15+72]
+    jne .Lbad
+    cmp edx,eax
+    jne .Lbad
+    mov [r15+80],edx
+    xor eax,eax
+    ret
+1:  cmp r9,3095
+    jne 1f
+    cmp eax,[r15+72]
+    jne .Lbad
+    cmp edx,[r15+76]
+    jne .Lbad
+    jmp .Lappend
+1:  mov edi,[r15+80]
+    cmp r9,3252
+    je 2f
+    inc edi
+    cmp r9,3354
+    je 2f
+    inc edi
+    cmp r9,3456
+    je 2f
+    inc edi
+    cmp r9,3547
+    jne 3f
+2:  cmp eax,edi
+    jne .Lbad
+.Lappend:
+    sub ecx,4096
+    cmp ecx,eax
+    jne .Lbad
+    cmp edx,255
+    ja .Lbad
+    cmp eax,.Lcapacity
+    jb 1f
+    mov edi,2
+    jmp .Lfault
+1:  mov [r15+96+rax],dl
+    inc DWORD PTR [r15+84]
+    xor eax,eax
+    ret
+3:
+.else
     # Staging count +84 selects no addresses. Every store uses a
     # constant displacement into the fresh frame, never the caller key.
 .macro stage site,key,value,progress,slot
@@ -339,6 +503,7 @@ _start:
     append 3354,2
     append 3456,3
     append 3547,4
+.endif
 .endif
     cmp ecx,9
     jne 1f
@@ -434,11 +599,19 @@ _start:
     je 1f
     cmp rdx,2513
     jne .Lbad
+.ifdef PAIR
+    cmp r14d,509
+.else
     cmp r14d,510
+.endif
     jne .Lbad
 1:  mov eax,512
     sub eax,r14d
+.ifdef PAIR
+    cmp eax,5
+.else
     cmp eax,4
+.endif
     ja .Lbad
     lea rax,[rsp+rax*8+16]
 .else
