@@ -38,7 +38,8 @@
     "input": "29",
     "output": "",
     "status": 42,
-    "bytes": "05010000000f80"
+    "bytes": "0501000000",
+    "absent": "05010000000f80"
   },
   {
     "source": "system limit 0 mut art main()->Int{var x=2147483647 set x=add(x,1) return x}",
