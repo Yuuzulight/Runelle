@@ -39,7 +39,7 @@ function prepare({dir,compilerSource,baseline,compile,build,run}){
       '(diagnostic instrumentation, not production performance)');
     const diagnostic=make('diagnostic',{diagnostic:true});
     const totals={events:0,arithmetic:0,guards:0,calls:0,controls:0};
-    const active=[];
+    const active=[],disabled=[];
     for(const [i,f]of fixtures.entries()){
       const raw=compile(baseline,f.source,Boolean(f.invalid));
       const same=compile(normal3.exe,f.source,Boolean(f.invalid));
@@ -50,8 +50,8 @@ function prepare({dir,compilerSource,baseline,compile,build,run}){
       if(e){
         const stats=validate(f.source,raw,e);
         for(const k of Object.keys(totals))totals[k]+=stats[k];
-        active.push({source:f.source,raw,events:e,trace});
-      }
+        active.push({source:f.source,raw,events:e,trace,proofCase:f.proofCase});
+      }else{disabled.push({source:f.source,raw});}
       const exe=buildRaw('case'+i,same).exe;
       const output=run(exe,[],Buffer.from(f.input||'','hex'),f.status);
       assert.equal(output.toString('hex'),f.output,'native trace fixture runtime case '+i);
@@ -102,7 +102,8 @@ function prepare({dir,compilerSource,baseline,compile,build,run}){
     for(const[f,e,kind]of cases)assert.throws(()=>validate(f.source,f.raw,e),'corrupt trace accepted: '+kind);
     assert.throws(()=>parseTrace(demo.trace.subarray(0,-1),demo.source,demo.raw),'truncated trace accepted');
     console.log('Proof-trace malformed event controls:',cases.length+1+'/'+(cases.length+1),'rejected');
-    console.log('Proof trace Stage A only: no solver, proof decisions, guard removal or compaction.');
+    console.log('Proof trace Stage A validation complete.');
+    require('./proof-flow-qualify').qualifyLoopProof(active,disabled);
   }
   return {compare,finish};
 }

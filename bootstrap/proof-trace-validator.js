@@ -56,7 +56,7 @@ function decode(raw){
 function validate(source,raw,events){
   const ts=[...source.matchAll(/[a-z]+|Int|\d+|[^\s]/g)].map(m=>({v:m[0],p:m.index,end:m.index+m[0].length}));
   const D=decode(raw);let pos=0,i=0,art=0,artEnd=26,params=[],root=0;
-  const env=new Map(),scope=[],controls=[],artByName=new Map();
+  const env=new Map(),scope=[],controls=[],artByName=new Map(),arts=[];
   const seenGuards=new Set(),seenCalls=new Set(),seenConds=new Set(),seenEdges=new Set();
   const now=()=>ts[pos]?.p??source.length, peek=()=>ts[pos]?.v;
   function take(t){const x=ts[pos++];eq(x?.v,t,'source token');return x;}
@@ -75,93 +75,103 @@ function validate(source,raw,events){
   function atomIsLiteral(){return peek()==='-'||/^\d+$/.test(peek()??'');}
   function expression(parent=0){
     const first=ts[pos],start=first.p,begin=evt(K.EXPR_BEGIN,start,start,{4:parent,5:tokenId(first.v),6:0});
-    const id=begin.id;let type=0;
+    const id=begin.id;let type=0,node;
     if(atomIsLiteral()){
       const l=literal();evt(K.LITERAL,l.start,l.end,{4:id,5:l.v,6:0});
+      node={id,kind:'literal',value:l.v};
     }else{
       const name=ts[pos++].v;
       if(peek()!=='('){
-        if(env.has(name)){const a=env.get(name);evt(K.LOCAL,start,now(),{4:id,5:a.id,6:a.slot});}
-        else {const at=params.indexOf(name);assert.ok(at>=0,'unknown source local');evt(K.PARAM,start,now(),{4:id,5:params.length-at,6:0});}
+        if(env.has(name)){const a=env.get(name);evt(K.LOCAL,start,now(),{4:id,5:a.id,6:a.slot});node={id,kind:'local',decl:a.id,slot:a.slot};}
+        else {const at=params.indexOf(name);assert.ok(at>=0,'unknown source local');evt(K.PARAM,start,now(),{4:id,5:params.length-at,6:0});node={id,kind:'param',ordinal:at};}
       }else{
         take('(');
-        let guardPos=null,args=0;
+        let guardPos=null,args=[];
         if(peek()!==')'){
-          expression(id);args++;
+          args.push(expression(id));
           while(peek()===','){
             take(',');
-            if(args===1&&immediate.has(name)&&atomIsLiteral()){
-              const l=literal();evt(K.DIRECT_LITERAL,l.start,l.end,{4:id,5:l.v,6:0});guardPos=l.guardPos;
-            }else if(args===1&&immediate.has(name)&&env.has(peek())&&ts[pos+1]?.v===')'){
-              const t=ts[pos++],a=env.get(t.v);
-              evt(K.DIRECT_LOCAL,t.p,now(),{4:id,5:a.id,6:a.slot});guardPos=t.p;
-            }else expression(id);
-            args++;
+            if(args.length===1&&immediate.has(name)&&atomIsLiteral()){
+              const l=literal(),e=evt(K.DIRECT_LITERAL,l.start,l.end,{4:id,5:l.v,6:0});
+              guardPos=l.guardPos;args.push({id:e.id,kind:'literal',value:l.v,start:l.start,end:l.end,type:0});
+            }else if(args.length===1&&immediate.has(name)&&env.has(peek())&&ts[pos+1]?.v===')'){
+              const t=ts[pos++],a=env.get(t.v),e=evt(K.DIRECT_LOCAL,t.p,now(),{4:id,5:a.id,6:a.slot});guardPos=t.p;
+              args.push({id:e.id,kind:'local',decl:a.id,slot:a.slot,start:t.p,end:now(),type:0});
+            }else args.push(expression(id));
           }
         }
         if(builtins.has(name)){
-          eq(args,builtins.get(name),'builtin arity');
+          eq(args.length,builtins.get(name),'builtin arity');let guard=null;
           if(arithmetic[name]!==undefined){
             const g=evt(K.GUARD,guardPos??now(),guardPos??now(),{4:id,5:arithmetic[name]});
             assert.ok(!seenGuards.has(g.pc),'duplicate arithmetic site');seenGuards.add(g.pc);
             eq(D.arith.get(g.pc),arithmetic[name],'arithmetic site/op');
             eq(g.e[6],D.guards.has(g.pc)?1:0,'actual JO presence');
+            guard={id:g.id,pc:g.pc,op:name,present:g.e[6]===1,art};
           }
           if(name==='eq'||name==='lt')type=63;
+          node={id,kind:'builtin',op:name,args,guard};
         }else{
           const a=artByName.get(name);assert.ok(a,'unknown direct art');
-          eq(args,a.arity,'call arity');
+          eq(args.length,a.arity,'call arity');
           const c=evt(K.CALL,now(),now(),{4:id,5:a.pc,6:a.id});
           assert.ok(!seenCalls.has(c.pc),'duplicate call site');seenCalls.add(c.pc);
           eq(D.calls.get(c.pc),a.pc,'exact native direct-call destination');
+          node={id,kind:'call',target:a.id,args,callId:c.id,pc:c.pc};
         }
         take(')');
       }
     }
     const end=evt(K.EXPR_END,start,now(),{4:id,5:type,6:0});
     assert.ok(end.pc>=begin.pc,'expression native extent');
-    return type;
+    return {...node,start,end:now(),type,art};
   }
   function enter(){const p=scope.at(-1)?.id??0,e=evt(K.SCOPE_BEGIN,now(),now(),{4:p,5:0,6:0});scope.push({id:e.id,declared:[]});return e;}
   function leave(){
-    const s=scope.pop();assert.ok(s,'scope underflow');
+    const s=scope.pop(),kills=[];assert.ok(s,'scope underflow');
     for(const name of [...s.declared].reverse()){
-      const a=env.get(name);evt(K.KILL,now(),now(),{4:a.slot,5:a.id,6:0});env.delete(name);
+      const a=env.get(name),e=evt(K.KILL,now(),now(),{4:a.slot,5:a.id,6:0});kills.push({decl:a.id,event:e.id,slot:a.slot});env.delete(name);
     }
-    evt(K.SCOPE_END,now(),now(),{4:s.id,5:0,6:0});
+    const e=evt(K.SCOPE_END,now(),now(),{4:s.id,5:0,6:0});return {scope:s.id,exit:e.id,kills};
   }
   function statements(){
+    const body=[];
     while(peek()!=='}'&&peek()!=='return'){
       const t=peek(),start=now();
       if(t==='bind'||t==='var'||t==='set'){
-        take(t);const name=ts[pos++].v;take('=');eq(expression(),0,'scalar initializer');
+        take(t);const name=ts[pos++].v;take('=');const value=expression();eq(value.type,0,'scalar initializer');
         if(t==='set'){
-          const a=env.get(name);assert.ok(a?.mutable,'invalid lexical set');evt(K.SET,start,now(),{4:a.slot,5:a.id,6:0});
+          const a=env.get(name);assert.ok(a?.mutable,'invalid lexical set');const e=evt(K.SET,start,now(),{4:a.slot,5:a.id,6:0});
+          body.push({kind:'set',id:e.id,decl:a.id,slot:a.slot,value});
         }else{
           assert.ok(!env.has(name),'live name shadowing');
           const slot=env.size+1,d=evt(K.DECL,start,now(),{4:slot,5:t==='var'?1:0,6:tokenId(name)});
           env.set(name,{id:d.id,slot,mutable:t==='var'});scope.at(-1).declared.push(name);
+          body.push({kind:'decl',id:d.id,slot,mutable:t==='var',value});
         }
       }else if(t==='if'||t==='while'){
         const parent=controls.at(-1)?.id??0,b=evt(K.CONTROL_BEGIN,start,start,{4:parent,5:tokenId(t),6:0});
-        controls.push(b);take(t);expression();
+        controls.push(b);take(t);const condition=expression();
         const q=evt(K.CONTROL_BODY,now(),now(),{4:b.id,6:0});
         const hole=q.e[5];assert.ok(D.cond.has(hole),'condition relocation site');seenConds.add(hole);
         if(t==='while'){
           eq(raw.subarray(hole+4,hole+18).toString('hex'),'41ffcd7909b90600000041ff5720','exact loop tick immediately after condition');
           eq(q.pc,hole+18,'loop body PC');
         }else eq(q.pc,hole+4,'if body PC');
-        take('{');enter();statements();leave();take('}');
+        take('{');enter();const first=statements(),firstExit=leave();take('}');
         const edge=evt(K.CONTROL_EDGE,now(),now(),{4:b.id,5:0,6:0});seenEdges.add(edge.pc);
         assert.ok(D.jumps.has(edge.pc),'edge relocation site');
-        let other=null;
-        if(t==='if'){other=evt(K.CONTROL_ELSE,now(),now(),{4:b.id,5:0,6:0});take('else');take('{');enter();statements();leave();take('}');}
+        let other=null,second=null;
+        if(t==='if'){
+          other=evt(K.CONTROL_ELSE,now(),now(),{4:b.id,5:0,6:0});take('else');take('{');enter();const stmts=statements(),exit=leave();take('}');second={...exit,stmts};
+        }
         const end=evt(K.CONTROL_END,now(),now(),{4:b.id,5:0,6:0});
         eq(D.cond.get(hole),other?other.pc:end.pc,'condition false edge');
         eq(D.jumps.get(edge.pc),other?end.pc:b.pc,'join/backedge target');
-        controls.pop();
-      }else expression();
+        controls.pop();body.push({kind:t,id:b.id,condition,first:{...firstExit,stmts:first},second,end:end.id});
+      }else {const value=expression();body.push({kind:'expr',id:value.id,value});}
     }
+    return body;
   }
   take('system');take('limit');assert.ok(/^\d+$/.test(ts[pos++].v));take('mut');
   while(peek()==='art'){
@@ -172,15 +182,15 @@ function validate(source,raw,events){
     const a=evt(K.ART_BEGIN,start,now(),{4:tokenId(name),5:params.length,6:artEnd},0);
     eq(a.e[6],artEnd,'monotonic definition PC');assert.ok(D.starts.has(artEnd),'art entry boundary');
     art=a.id;artByName.set(name,{id:art,pc:artEnd,arity:params.length});
-    take('{');enter();statements();take('return');
-    const type=expression();evt(K.ART_RETURN,now(),now(),{4:art,5:type,6:0});
-    leave();
+    take('{');enter();const stmts=statements();take('return');
+    const value=expression(),ret=evt(K.ART_RETURN,now(),now(),{4:art,5:value.type,6:0});
+    const exit=leave();arts.push({id:art,name,arity:params.length,body:{...exit,stmts},return:{id:ret.id,value}});
     const finish=evt(K.ART_END,now(),now(),{4:art,5:0,6:0});artEnd=finish.pc;
     take('}');art=0;params=[];eq(env.size,0,'lexical cleanup');
   }
   if(peek()==='return'){
     const start=now(),r=evt(K.ROOT_BEGIN,start,start,{4:0,5:0,6:0},0);art=r.id;root=r.pc;
-    take('return');expression();const end=evt(K.ROOT_END,now(),now(),{4:art,5:0,6:0});eq(end.pc,raw.length,'root extent');art=0;
+    take('return');const value=expression();const end=evt(K.ROOT_END,now(),now(),{4:art,5:0,6:0});arts.push({id:art,name:'!root',arity:0,body:{scope:0,exit:0,kills:[],stmts:[]},return:{id:end.id,value}});eq(end.pc,raw.length,'root extent');art=0;
   }
   eq(pos,ts.length,'complete source parse');eq(i,events.length,'unexpected extra or missing trace events');
   eq(scope.length,0,'scope stack');eq(controls.length,0,'control stack');eq(env.size,0,'lexical stack');
@@ -189,6 +199,6 @@ function validate(source,raw,events){
   eq(seenCalls.size,D.calls.size,'all call sites recorded');
   eq(seenConds.size,D.cond.size,'all conditional control edges recorded');
   eq(seenEdges.size,D.jumps.size,'all unconditional CFG edges recorded');
-  return {events:i,arithmetic:seenGuards.size,guards:D.guards.size,calls:seenCalls.size,controls:seenConds.size};
+  return {events:i,arithmetic:seenGuards.size,guards:D.guards.size,calls:seenCalls.size,controls:seenConds.size,ir:{version:1,arts}};
 }
 module.exports={parseTrace,validate};

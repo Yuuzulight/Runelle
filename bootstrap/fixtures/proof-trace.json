@@ -3,7 +3,8 @@
     "source": "system limit 3 mut art main()->Int{bind count=band(read(),255) var left=count var acc=band(read(),65535) while left{set acc=band(add(mul(acc,31),17),65535) set left=sub(left,1)} return write(band(acc,255))}",
     "input": "0201",
     "output": "e1",
-    "status": 0
+    "status": 0,
+    "proofCase": "checksum"
   },
   {
     "source": "system limit 0 mut art main()->Int{var count=band(read(),255) var acc=band(read(),65535) while count{set acc=band(add(mul(acc,31),17),65535) set count=sub(count,1)} return write(band(acc,255))}",
@@ -26,12 +27,14 @@
   {
     "source": "system limit 2 mut art main()->Int{var x=40 var n=1 while n{var t=1 set x=add(x,t) set n=sub(n,1)} var m=1 while m{var t=1 set x=add(x,t) set m=sub(m,1)} return x}",
     "output": "",
-    "status": 42
+    "status": 42,
+    "proofCase": "multiple"
   },
   {
     "source": "system limit 2 mut art main()->Int{var x=41 var n=1 while n{var m=1 while m{set x=add(x,1) set m=sub(m,1)} set n=sub(n,1)} return x}",
     "output": "",
-    "status": 42
+    "status": 42,
+    "proofCase": "nested"
   },
   {
     "source": "system limit 1 mut art main()->Int{var x=41 var n=1 while n{var m=1 while m{set x=add(x,1) set m=sub(m,1)} set n=sub(n,1)} return x}",
@@ -41,27 +44,32 @@
   {
     "source": "system limit 2 mut art main()->Int{var x=2147483646 var n=2 while n{write(65) set x=add(x,1) set n=sub(n,1)} return 42}",
     "output": "4141",
-    "status": 3
+    "status": 3,
+    "proofCase": "later-max"
   },
   {
     "source": "system limit 2 mut art main()->Int{var x=-2147483647 var n=2 while n{write(65) set x=sub(x,1) set n=sub(n,1)} return 42}",
     "output": "4141",
-    "status": 3
+    "status": 3,
+    "proofCase": "later-min"
   },
   {
     "source": "system limit 2 mut art nxt(p:Int)->Int{write(65) return add(p,1)} art main()->Int{var x=40 var n=2 while n{set x=nxt(x) set n=sub(n,1)} return x}",
     "output": "4141",
-    "status": 42
+    "status": 42,
+    "proofCase": "unknown-call"
   },
   {
     "source": "system limit 1 mut art main()->Int{var x=40 while 0{abort(4)} if lt(x,0){abort(5)} else{set x=add(x,2)} return x}",
     "output": "",
-    "status": 42
+    "status": 42,
+    "proofCase": "zero-loop"
   },
   {
     "source": "system limit 1 mut art main()->Int{var x=40 while x{write(65) abort(4)} return 42}",
     "output": "41",
-    "status": 4
+    "status": 4,
+    "proofCase": "abort-loop"
   },
   {
     "source": "system limit 0 mut art main()->Int{var x=0 if read(){var a=40 set x=add(a,2)} else{var a=41 set x=add(a,1)} return x}",
@@ -87,6 +95,26 @@
   },
   {
     "source": "system limit 0 mut return add(40,2)",
+    "output": "",
+    "status": 42
+  },
+  {
+    "proofCase": "backedge-constant",
+    "source": "system limit 2 mut art main()->Int{var n=band(read(),3) var acc=1 while n{set acc=band(add(mul(acc,31),17),65535) set n=sub(n,1)} return write(band(acc,255))}",
+    "input": "02",
+    "output": "e1",
+    "status": 0
+  },
+  {
+    "proofCase": "unknown-get",
+    "source": "system limit 2 mut art main()->Int{var n=band(read(),255) var x=get(1) while n{set x=add(x,1) set n=sub(n,1)} return add(x,40)}",
+    "input": "02",
+    "output": "",
+    "status": 42
+  },
+  {
+    "proofCase": "zero-unreachable",
+    "source": "system limit 0 mut art main()->Int{var n=0 while n{set n=add(2147483647,1)} return 42}",
     "output": "",
     "status": 42
   },
