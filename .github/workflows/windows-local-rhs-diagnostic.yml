@@ -1,10 +1,7 @@
 name: Windows local RHS arithmetic diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-local-rhs.py'
-      - '.github/workflows/windows-local-rhs-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
