@@ -11,7 +11,7 @@ static U freq(void){ LARGE_INTEGER x; QueryPerformanceFrequency(&x); return (U)x
 static U now(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000ull+t.tv_nsec; }
 static U freq(void){ return 1000000000ull; }
 #endif
-SCAN(formleaf);SCAN(cscan);SCAN(rscan);
+SCAN(fuseleaf);SCAN(formleaf);SCAN(cscan);SCAN(rscan);
 FORMAT(formfold);FORMAT(cformat);FORMAT(rformat);
 typedef U (ABI *Scan)(U,const Frame*,U*);
 typedef U (ABI *Format)(U,const Args*,Text*,const B*);
@@ -21,9 +21,9 @@ typedef struct { U left; Record rec; U right,echo; } Slot;
 enum { BATCH=2048, WAVES=64 };
 static Case rows[ROWS],backup[ROWS];
 static Slot outputs[BATCH];
-static const Scan scans[]={formleaf,cscan,rscan};
-static const Format formats[]={formfold,cformat,rformat};
-static const char *names[]={"Runelle","C","Rust"};
+static const Scan scans[]={fuseleaf,formleaf,cscan,rscan};
+static const Format formats[]={formfold,formfold,cformat,rformat};
+static const char *names[]={"Fused","Original","C","Rust"};
 static const char *modes[]={"full","scan","format"};
 
 static void reject(int id,int phase,int i){
@@ -81,7 +81,7 @@ int main(int argc,char **argv){
     FILE *fp=fopen("cases.bin","rb");
     if(!fp || fread(rows,sizeof rows,1,fp)!=1 || fgetc(fp)!=EOF) return 6;
     fclose(fp); memcpy(backup,rows,sizeof rows);
-    for(int id=0;id<3;id++){
+    for(int id=0;id<4;id++){
         for(int i=0;i<ROWS;i++){
             Slot o; memset(&o,255,sizeof o);
             int phase=i>=DIRECT?2:0;
@@ -92,29 +92,24 @@ int main(int argc,char **argv){
         for(int p=0;p<3;p++) measure(id,p,4,-1);
     }
     printf("preflight %d per implementation, %d full inputs, QPC %llu\n",ROWS,HOT,(unsigned long long)freq());
-    const int order[6][3]={{0,1,2},{2,1,0},{1,2,0},{0,2,1},{2,0,1},{1,0,2}};
-    double times[6][3][3];
-    for(int t=0;t<6;t++) for(int j=0;j<3;j++){
-        int phase=(t+j)%3;
-        for(int k=0;k<3;k++){
-            int id=order[t][k];
-            times[t][phase][id]=measure(id,phase,WAVES,-1);
+    // Each consecutive pair reverses all comparisons. The first four
+    // trials also put each implementation in each position once.
+    const int order[6][4]={{0,1,2,3},{3,2,1,0},{1,3,0,2},{2,0,3,1},{0,2,3,1},{1,3,2,0}};
+    const int confirm=argc==2 && !strcmp(argv[1],"confirm");
+    const int trials=confirm?12:6;
+    const int indices[]={-1,-1,-1,0,13,12,10};
+    const char *labels[]={"full","scan","format","empty","zeros256","nines256","mixed256"};
+    double times[12][7][4];
+    for(int t=0;t<trials;t++) for(int j=0;j<7;j++){
+        int row=(t+j)%7;
+        for(int k=0;k<4;k++){
+            int id=order[t%6][k];
+            if(t>=6) id=3-id;
+            times[t][row][id]=measure(id,row<3?row:1,row<3?WAVES:WAVES/4,indices[row]);
         }
     }
-    for(int t=0;t<6;t++) for(int p=0;p<3;p++)
-        printf("ns %d %s %.4f %.4f %.4f\n",t,modes[p],times[t][p][0],times[t][p][1],times[t][p][2]);
-    const int indices[]={0,13,12,10};
-    const char *labels[]={"empty","zeros256","nines256","mixed256"};
-    double single[6][4][3];
-    for(int t=0;t<6;t++) for(int j=0;j<4;j++){
-        int row=(t+j)%4;
-        for(int k=0;k<3;k++){
-            int id=order[t][k];
-            single[t][row][id]=measure(id,1,WAVES/4,indices[row]);
-        }
-    }
-    for(int t=0;t<6;t++) for(int j=0;j<4;j++)
-        printf("ns %d %s %.4f %.4f %.4f\n",t,labels[j],single[t][j][0],single[t][j][1],single[t][j][2]);
-    printf("checked %d timed records\n",6*3*4*BATCH*WAVES);
+    for(int t=0;t<trials;t++) for(int j=0;j<7;j++)
+        printf("ns %d %s %.4f %.4f %.4f %.4f\n",t,labels[j],times[t][j][0],times[t][j][1],times[t][j][2],times[t][j][3]);
+    printf("checked %d timed records\n",trials*4*4*BATCH*WAVES);
     return 0;
 }

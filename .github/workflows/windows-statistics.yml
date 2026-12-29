@@ -1,7 +1,7 @@
-name: Checked Windows x64 statistics on one host
+name: Checked block fusion on Windows x64
 on:
   push:
-    branches: [codex/win64-statistics-bench]
+    branches: [codex/win64-fusion-bench]
     paths:
       - 'benchmarks/statistics/**'
       - '.github/workflows/windows-statistics.yml'
@@ -15,6 +15,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          path: campaign
+          fetch-depth: 2
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+          ref: 1018ef8908b8319a94365071b8f984ec56f2401b
           fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
@@ -23,9 +30,13 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          git log -2 --format="%H %T"
+          git -C campaign log -2 --format="%H %T"
+          git -C candidate log -2 --format="%H %T"
+          if ((git -C campaign rev-parse HEAD^) -ne 'd6be300a65595d62fb7aa7036ab659b20f148b78') { throw 'Wrong benchmark parent' }
+          git -C campaign diff --exit-code HEAD^ HEAD -- compiler runelle stdlib examples benchmarks/statistics/abi.h benchmarks/statistics/control.c benchmarks/statistics/control.rs
+          Set-Location candidate
           if ((git rev-parse HEAD^) -ne '64a8eaf2b51cdcbbc2cc7ab5de45d91d5d600fa3') { throw 'Wrong parent' }
-          git diff --exit-code HEAD^ HEAD -- compiler runelle examples stdlib
+          git diff --exit-code HEAD^ HEAD -- runelle examples stdlib
           Get-CimInstance Win32_Processor | Select-Object Name
           node --test --test-reporter=tap compiler/experimental/form-win64.test.js
       - name: Verify the linked pair and measure six balanced orders
@@ -38,4 +49,4 @@ jobs:
           echo MSVC %VCToolsVersion%
           rustc -Vv
           if errorlevel 1 exit /b 1
-          node benchmarks/statistics/bench.js
+          node campaign/benchmarks/statistics/bench.js

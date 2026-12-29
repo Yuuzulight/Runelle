@@ -4,6 +4,7 @@ const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
 const load=name=>require('../../compiler/experimental/form-'+name);
+const candidate=name=>require('../../../candidate/compiler/experimental/form-'+name);
 const build=()=>{
   const {full}=load('text-cases');
   return load('win64').compileStatistics(full,load('ir').moduleText.lower(full),'windows-x64');
@@ -73,12 +74,29 @@ function run(){
   const codes=[objectText(c.object),objectText(c.foldObject,true)];
   assert.equal(hash(c.object),'a26973a348fd3c5234ea5a7536c6239964ddabde9c82fee1ccbfd93134296202');
   assert.equal(hash(c.foldObject),'ef5d2f491878086a07ab050490c44345bdfd29dd64c61846362952ed61a86335');
+  const s=candidate('text-cases').full;
+  assert.equal(s,load('text-cases').full);
+  const fused=timed('fusion load + lower + emit',()=>candidate('win64').compileFusedStatistics(
+    s,candidate('ir').moduleText.lower(s),'windows-x64'));
+  assert.deepEqual(fused.foldObject,c.foldObject);
+  assert.deepEqual(fused.template,c.template);
+  assert.equal(hash(fused.object),'5e8011754a0d18ab60f96b2525fbfa369a2eb661db25f9acfcc2a601f7783875');
+  const fast=objectText(fused.object);
   generate(c);
   for(const [i,ref] of [firstReference,textReference].entries()){
     fs.writeFileSync('proof.asm',ref(texts[0]));
     exec('ml64.exe',['/nologo','/c','/Foproof.obj','proof.asm']);
     assert.deepEqual(masmText(read('proof.obj')),codes[i]);
   }
+  fs.writeFileSync('proof.asm',candidate('win64-scan').scanReference({...texts[0],fused:true}));
+  exec('ml64.exe',['/nologo','/c','/Foproof.obj','proof.asm']);
+  assert.deepEqual(masmText(read('proof.obj')),fast);
+  // Same process, same formatter. Rename only the eight symbol bytes,
+  // never the instructions, to link both independently verified objects.
+  const alias=Buffer.from(fused.object);
+  alias.write('fuseleaf',60+fast.length,'ascii');
+  assert.deepEqual(alias.subarray(60,60+fast.length),fast);
+  fs.writeFileSync('fast.obj',alias);
   fs.writeFileSync('leaf.obj',c.object);
   fs.writeFileSync('fold.obj',c.foldObject);
   const file=n=>path.join(__dirname,n);
@@ -87,24 +105,35 @@ function run(){
   timed('Rust object',()=>exec('rustc.exe',['--crate-type=lib','--emit=obj','-C','panic=abort','-O',file('control.rs'),'-o','r.obj']));
   timed('common driver',()=>exec('cl.exe',[...cl,file('driver.c'),'/Fodriver.obj']));
   timed('combined link',()=>exec('link.exe',['/nologo','/incremental:no','/map:bench.map','/out:bench.exe',
-    'driver.obj','leaf.obj','fold.obj','c.obj','r.obj','kernel32.lib']));
+    'driver.obj','fast.obj','leaf.obj','fold.obj','c.obj','r.obj','kernel32.lib']));
   const pe=read('bench.exe'),map=read('bench.map').toString('utf8');
   const [a,b]=codes.map((code,i)=>linked(pe,map,code,!!i));
   assert(a+codes[0].length<=b||b+codes[1].length<=a);
-  console.log('ML64 + linked PE matched at',a,b,'sha256',hash(pe));
+  const renamed=map.replace(/\bformleaf\b/g,'original').replace(/\bfuseleaf\b/g,'formleaf');
+  const pos=linked(pe,renamed,fast);
+  for(const [i,p] of [a,b].entries())assert(pos+fast.length<=p||p+codes[i].length<=pos);
+  console.log('ML64 + linked PE matched at',a,b,pos,'sha256',hash(pe));
   const exe=path.resolve('bench.exe');
   timed('first common process launch and exit',()=>exec(exe,['startup']));
-  const log=exec(exe);
-  assert(log.includes('checked 9437184 timed records'));
+  if(report(exec(exe),6))report(exec(exe,['confirm']),12);
+}
+function report(log,n){
+  assert(log.includes('checked '+(n*2097152)+' timed records'));
+  console.log('trials',n);
   console.log(log);
-  const median=xs=>{assert.equal(xs.length,6);xs.sort((a,b)=>a-b);return (xs[2]+xs[3])/2;};
+  const median=xs=>{assert.equal(xs.length,n);xs.sort((a,b)=>a-b);return (xs[n/2-1]+xs[n/2])/2;};
+  let consistent=true;
   for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256']){
     const rows=log.split(/\r?\n/).filter(s=>s.startsWith('ns ')&&s.split(' ')[2]===mode)
       .map(s=>s.split(' ').slice(3).map(Number));
-    const medians=[0,1,2].map(i=>median(rows.map(r=>r[i])));
-    const gaps=[1,2].map(i=>median(rows.map(r=>r[0]-r[i])));
-    console.log('median ns Runelle C Rust',mode,...medians,'paired deltas',...gaps);
+    assert(rows.every(r=>r.length===4&&r.every(x=>x>0&&Number.isFinite(x))));
+    const medians=[0,1,2,3].map(i=>median(rows.map(r=>r[i])));
+    const gaps=[1,2,3].map(i=>median(rows.map(r=>r[0]-r[i])));
+    console.log('median ns fused original C Rust',mode,...medians,'paired deltas',...gaps);
+    if(mode==='full'||mode==='scan')
+      consistent&&=rows.every(r=>r[0]<r[1])&&medians[0]<0.95*medians[1];
   }
+  return consistent;
 }
 if(require.main===module){
   const old=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'stats-'));
