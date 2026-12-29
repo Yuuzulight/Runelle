@@ -2,15 +2,14 @@
 
 Run the fixed, test-only experiment from a trusted checkout with Node 24.
 
-    timeout 30 node compiler/experimental/bridge/bridge.test.js
+    node compiler/experimental/bridge/bridge.test.js
 
 Two Runelle programs in the trusted bootstrap profile translate a closed
 expression. `parse.runelle` scans source and serializes a prefix tree.
 `root.runelle` consumes that exact buffer and emits a complete Linux x64
 ELF64 relocatable object, including the private root and SysV entry.
 The JS host compares each prefix byte with an independent serialization
-from the checked scalar frontend. The direct JS object writer serves as a byte-for-byte oracle. The hosted test needs no Rust or
-linker. The ordinary CLI and compiler defaults are unchanged.
+from the checked scalar frontend. The direct JS object writer serves as a byte-for-byte oracle. The native checks below require local build tools. No Rust is needed. The ordinary CLI and compiler defaults are unchanged.
 
 ## Private source subset
 
@@ -118,17 +117,45 @@ The hosted test executes no generated function natively. Pinned digests
 check the original ten roots, all 29 pre-parser roots, and all 39 roots
 and complete reference objects recorded before the packager change.
 
+## Native compiler checks
+
+On Windows x64 and native Apple Silicon, the ordinary bridge test also
+builds and runs the compiler, parser and emitter in separate native processes.
+On Linux x64 this additional check is part of the explicit command below.
+Use a trusted checkout, local tools and an external time limit. The harness
+pins the seed, compiler stages and component bytes. Each of the three
+compiler executables must compile both fixed components identically.
+Stage three supplies the programs used for all 39 sources, 44 source
+rejections and 54 emitter rejections. Every prefix and ELF byte must match
+the hosted path. Malformed inputs must exit 2 with empty output.
+
+* Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
+  The x64 service table in r15 takes arguments in ecx and edx. The CI
+  tool paths RUNELLE_LINK and RUNELLE_KERNEL32 select the installed tools.
+* Apple Silicon uses the existing `arm64/repro-check.js` native fixed point,
+  validated Mach-O objects and signing path. The A64 table in x28 uses
+  w0 and w1. A separate hosted translation of the A64 compiler source
+  pins the raw A64 comparison bytes before packaging the components.
+* Linux x64 uses the same pinned x64 compiler blobs as Windows and the
+  existing Darwin x64 service bridge and C runtime with ELF symbol names
+  and GNU assembler macro spelling. Each linked blob must match verbatim.
+
+No new typed operation or service is required. All three use byte read
+(EOF -1), byte write, zero-initialized Int32 cells, and abort. Node still
+seeds and coordinates the processes. These programs emit Linux objects
+even on Windows and macOS. Those hosts check cross-compilation and reject
+local execution of Linux objects. Only Linux runs the final scalar code.
+The closed arithmetic subset cannot express its own compiler.
+
 ## Optional Linux x64 qualification
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 30 && timeout 30 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 60 && timeout 60 node compiler/experimental/linux-x64.test.js --bridge)
 
-This repeats the hosted checks before taking only the fixed stage-three
-emitter outputs. Each root must match an independent GNU assembly reference.
+This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,
 confirms the absence of relocations with readelf, links the unmodified
 Runelle object with the fixed C host and checks the linked symbol bytes
 before execution. It compares signed results and fault sentinels against
-the interpreter and known answers. Only these roots run natively.
-The compiler, parser and emitter remain hosted.
+the interpreter and known answers. The test accepts no additional arguments.

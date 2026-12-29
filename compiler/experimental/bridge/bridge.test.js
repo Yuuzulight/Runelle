@@ -33,7 +33,10 @@ function build(host,file) {
   assert.equal(result.status,0);
   return result.bytes;
 }
-const first = decode(seed(compiler),false);
+assert.equal(digest(fs.readFileSync(join(bootstrap,'seed.js'))),
+  '64f90acf9de7964b8bbdead732d3202c21018735eb7f98ca7126257583adb045');
+const seedBytes = seed(compiler);
+const first = decode(seedBytes,false);
 const secondBytes = build(first,compiler);
 const second = decode(secondBytes,true);
 const thirdBytes = build(second,compiler);
@@ -240,7 +243,7 @@ for (const [expression,want,shortFuel] of cases) {
     const events = validate(input,bytes);
     assert.equal(model(events,10000),want);
     assert.deepEqual(bytes,object.subarray(text+69));
-    if (host === stageThreeEmitter) roots.push([source,want,bytes,packed]);
+    if (host === stageThreeEmitter) roots.push([source,want,bytes,packed,input]);
     if (expression === left) assert.equal(model(events,4),'Overflow');
     if (expression === right) assert.equal(model(events,4),'Limit');
     if (shortFuel) assert.equal(model(events,4),shortFuel);
@@ -302,4 +305,12 @@ console.log(cases.length,'valid and',invalid.length,'invalid fixtures passed on 
 // The optional Linux test consumes only these fixed compiler outputs after
 // all hosted checks, including every malformed-input rejection, have passed.
 assert.equal(roots.length,cases.length);
+const hostTarget = process.platform+'-'+process.arch;
+if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
+    (hostTarget === 'linux-x64' && require.main !== module)) {
+  require('./native-bootstrap').qualify({
+    seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,
+    fixtures:roots,rejected,invalid,
+  });
+}
 module.exports = roots;
