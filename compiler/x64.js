@@ -86,6 +86,31 @@ function encode(ir, sysv) {
         // Stack top to bottom: index, accumulator, count. First two are
         // already in the callee argument layout.
         emit('817c240810270000'); branch('0f87','Limit');
+        // Inline a pure two-parameter sum. The three charges precede
+        // the only possible arithmetic fault. No calls clobber registers.
+        const [step,,,terms] = ir[k][2];
+        if (sysv && step === 'add' && terms.every(t => t[0] === 'param')) {
+          emit('585a31c9'); // eax = seed, edx = count, ecx = index
+          const indexUses = terms[0][2]+terms[1][2];
+          if (indexUses === 1) {
+            // x+i or i+x. At 0 <= n <= 10000 both 3*n and n*(n-1)
+            // fit i32. Prefix sums never decrease, so a checked final
+            // sum proves every addition safe. Replay either potential
+            // fault from the untouched seed, count, index and fuel.
+            emit('448d0452'); // lea r8d,[rdx+rdx*2]
+            emit('4539c3'); branch('0f82',alt); // cmp r11d,r8d; jb
+            emit('448d4aff440fafca41d1e9'); // r9d = (n-1)*n >> 1
+            emit('4101c1'); branch('0f80',alt); // add r9d,eax; jo
+            emit('4529c34489c8'); branch('e9',end); // commit fuel and sum
+          }
+          mark(alt); emit('39d1'); branch('0f84',end);
+          emit('4183eb03'); branch('0f88','Limit');
+          if (indexUses === 2) emit('89c8'); // mov eax,ecx for i+i
+          emit(indexUses === 0 ? '01c0' : '01c8'); // x+x or eax+i
+          branch('0f80','Overflow');
+          emit('ffc1'); branch('e9',alt);
+          mark(end); return;
+        }
         emit('6a00'); mark(alt);
         emit('8b04243b442410'); branch('0f84',end);
         branch('e8',k); emit('89442408ff0424'); branch('e9',alt);

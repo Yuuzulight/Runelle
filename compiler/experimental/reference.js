@@ -33,10 +33,28 @@ function assembly(ir) {
     switch (op) {
       // Explicit imm32 form even when a shorter stack adjustment fits.
       case 'call': return emit('call F'+value,'.byte 0x48,0x81,0xc4','.long '+children.length*8);
-      case 'repeat': return emit('cmp DWORD PTR [rsp+8],10000','{disp32} ja limit',
+      case 'repeat': {
+        emit('cmp DWORD PTR [rsp+8],10000','{disp32} ja limit');
+        const body = ir[value][2];
+        if (body[0] === 'add' && body[3].every(x => x[0] === 'param')) {
+          const indices = body[3].map(x => x[2]).join('');
+          emit('pop rax','pop rdx','xor ecx,ecx');
+          if (indices === '01' || indices === '10') {
+            emit('lea r8d,[rdx+rdx*2]','cmp r11d,r8d','{disp32} jb '+next,
+              'lea r9d,[rdx-1]','imul r9d,edx','shr r9d,1','add r9d,eax',
+              '{disp32} jo '+next,'sub r11d,r8d','mov eax,r9d','{disp32} jmp '+end);
+          }
+          emit(next+':','cmp ecx,edx',
+            '{disp32} je '+end,'sub r11d,3','{disp32} js limit');
+          if (indices === '11') emit('mov eax,ecx');
+          return emit(indices === '00' ? 'add eax,eax' : 'add eax,ecx',
+            '{disp32} jo overflow','inc ecx','{disp32} jmp '+next,end+':');
+        }
+        return emit(
         'push 0',next+':','mov eax,[rsp]','cmp eax,[rsp+16]','{disp32} je '+end,
         'call F'+value,'mov [rsp+8],eax','inc DWORD PTR [rsp]','{disp32} jmp '+next,
         end+':','pop rcx','pop rax','pop rcx');
+      }
       case 'not': return emit('pop rax','xor eax,1');
       case 'div': return emit('pop rcx','pop rax','test ecx,ecx','{disp32} je division',
         'cmp ecx,-1','{disp32} jne '+next,'cmp eax,-2147483648','{disp32} je overflow',

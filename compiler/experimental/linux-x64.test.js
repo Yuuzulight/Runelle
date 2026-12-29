@@ -33,27 +33,56 @@ for (const node of [['call','Int',0,[]],['const','Bool',2,[]],
   ['const','Int',2147483648,[]],['read','Int',null,[]],['param','Int',0,[]]])
   assert.throws(() => sysvText([[[],node[1],node]]),/Invalid scalar IR/);
 
-// Decode every field as little-endian words, including zero padding and
-// high halves. No extra sections, symbols, data, relocations or trailing bytes.
-function validate(obj,code) {
-  const n = code.length;
-  assert(n > 0 && n <= 65536 && obj.length === 480+n);
-  const words = Array.from({ length:108 },(_,i) => obj.readUInt32LE(4*i));
-  assert.deepEqual(words,[
-    0x464c457f,0x10102,0,0,0x3e0001,1,0,0,0,0,64,0,0,64,64<<16,0x30005,
-    ...Array(16).fill(0),
-    1,1,6,0,0,0,480,0,n,0,0,0,16,0,0,0,
-    7,2,0,0,0,0,384,0,48,0,3,1,8,0,24,0,
-    15,3,0,0,0,0,432,0,47,0,0,0,1,0,0,0,
-    23,1,0,0,0,0,480,0,0,0,0,0,1,0,0,0,
-    0,0,0,0,0,0,39,0x10012,0,0,n,0,
-  ]);
-  assert.equal(obj.toString('latin1',432,480),'\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0\0');
-  assert(obj.subarray(480).equals(code),'instruction or branch mismatch');
-}
+const { validate, validateLinked } = require('./validate');
 
 const params = Array.from({length:16},(_,i) => 'x'+i+':Int');
+// Independent prefix oracle, no machine execution. For each legal n,
+// compare the candidate's 32-bit delta and cost to stepwise accumulation.
+// The overflow threshold partitions all signed seeds, and the fuel
+// threshold partitions all remaining budgets. Both are monotone.
+let delta = 0, cost = 0;
+for (let n=0;n<=10000;n++) {
+  const product = Math.imul(n-1,n);
+  assert(product >= 0 && product % 2 === 0);
+  assert.equal(product >>> 1,delta);
+  assert.equal((n+n*2)|0,cost);
+  const lastSafe = 2147483647-delta;
+  assert.equal((lastSafe+delta)|0,2147483647);
+  if (n >= 2) assert.equal((lastSafe+1+delta)|0,-2147483648);
+  delta += n;
+  cost += 1+1+1;
+}
+
+const sum = 'fn s(x:Int,i:Int)->Int{return add(x,i)} ';
 const fixtures = [...cases,
+  [sum+'return repeat(1,2147483647,s)',2147483647],
+  [sum+'return repeat(4,2147483641,s)',2147483647],
+  [sum+'return repeat(4,2147483642,s)','Overflow'],
+  [sum+'return repeat(10000,2147483647,s)','Overflow'],
+  [sum+'return repeat(10000,-2147483648,s)','Limit'],
+  [sum+'return repeat(3332,-2147483648,s)',-2141934202],
+  // After 3332 steps one fuel unit remains. An overflow on step 3332
+  // wins, but one on step 3333 loses to fuel exhaustion.
+  [sum+'return repeat(3333,2141934202,s)','Overflow'],
+  [sum+'return repeat(3333,2141934201,s)','Limit'],
+  [sum+'fn f()->Int{return repeat(3332,2141934201,s)} return f()',2147483647],
+  [sum+'return add(0,repeat(3332,2141934202,s))','Limit'],
+  [sum+'fn f(n:Int,a:Int)->Int{return repeat(n,a,s)} return add(f(5,-6),f(8,2))',34],
+  [sum+'return repeat(repeat(4,1,s),sub(0,21),s)',0],
+  [sum+'return repeat(div(1,0),add(2147483647,1),s)','Division'],
+  ['fn s(x:Int,i:Int)->Int{return add(i,x)} return repeat(3,2147483645,s)','Overflow'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,add(i,1))} return repeat(4,5,s)',15],
+  ['fn s(x:Int,i:Int)->Int{return add(i,x)} return repeat(4,-5,s)',1],
+  ['fn s(x:Int,i:Int)->Int{return add(i,i)} return repeat(4,100,s)',6],
+  ['fn s(x:Int,i:Int)->Int{return add(x,x)} return repeat(4,-3,s)',-48],
+  ['fn s(x:Int,i:Int)->Int{return add(x,x)} return repeat(1,2147483647,s)','Overflow'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(0,-17,s)',-17],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(-1,17,s)','Limit'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(10001,div(1,0),s)','Division'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return add(1,repeat(3,repeat(2,7,s),s))',12],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(3332,0,s)',5549446],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return add(repeat(3332,0,s),0)','Limit'],
+  ['fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(3333,0,s)','Limit'],
   ['fn last('+params.join(',')+')->Int{return sub(x0,x15)} return last(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)',-15],
   ['system art double(x:Int)->Int{return add(x,x)} return double(5)',10],
   ['return div(7,-2)',-3],
@@ -121,16 +150,7 @@ int main(void) {
     assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
     fs.writeFileSync(join(cwd,'main.o'),object);
     tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
-    // Recheck the exported function's bounds and bytes after system linking.
-    const sym = tool('nm',['-S','main']).toString().match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/m);
-    const section = tool('objdump',['-h','main']).toString()
-      .match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
-    assert(sym && section && parseInt(sym[2],16) === code.length);
-    const delta = parseInt(sym[1],16)-parseInt(section[2],16);
-    assert(delta >= 0 && delta+code.length <= parseInt(section[1],16));
-    const offset = parseInt(section[3],16)+delta;
-    const exe = fs.readFileSync(join(cwd,'main'));
-    assert(exe.subarray(offset,offset+code.length).equals(code));
+    validateLinked(cwd,tool,code);
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
   console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
