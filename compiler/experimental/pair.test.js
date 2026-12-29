@@ -98,7 +98,9 @@ function pack(source,rows) {
 }
 let cwd;
 function tool(file,args,input) {
-  return execFileSync(file,args,{cwd,input,timeout:5000,maxBuffer:262144,
+  // Allow slow hosted nm inspections. Native execution still has a 5s limit.
+  const timeout = file === 'nm' ? 15000 : 5000;
+  return execFileSync(file,args,{cwd,input,timeout,maxBuffer:262144,
     env:{PATH:process.env.PATH,LC_ALL:'C'}});
 }
 function link() {

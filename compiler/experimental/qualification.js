@@ -59,7 +59,7 @@ function qualifyHost(sources,pair,stage,mode) {
   assert.equal(sources.length,pair ? 26 : 61);
   assert.equal(digest.digest('hex'),pair ? '2d5bd11a3fcf1fd8bfa86f66e689ecf16ba0d4a1255a5cad301b37127eb8d3ed' :
     'fec65dfbe0eaabe021cd4c52ad0c71327d54ce47188bb2fafc81142d702542eb');
-  console.log(sources.length,'verified Linux x64 IR, listings and ELF objects in memory');
+  if (mode === undefined) console.log(sources.length,'verified Linux x64 IR, listings and ELF objects in memory');
 
   const run = () => nativeOnly(process.platform,process.arch,stage);
   if (native || mode !== undefined) return run();
