@@ -765,7 +765,56 @@ const badRepeat = [
   fullLoop.replace('art step','art d()->Int{return 0} art step'),
 ];
 for (const source of badRepeat) assert.throws(() => locals.reference(source));
+// Bootstrap expression statements. Each call consumes its normal visit
+// and the visits of its body, even though its result is discarded.
+const seq = (body,prior='art ping()->Int{return 7} ',root='calc()') =>
+  'system '+prior+'art calc()->Int{'+body+'} return '+root;
+const explode = 'art fail()->Int{return '+overflow+'} ';
+const burst = n => seq('ping() '.repeat(n)+'return 42');
+const tick = 'system art tick()->Int{return 1} art step(x:Int,i:Int)->Int{tick() return x} return repeat(';
+const seqBudget = n => tick+n+',42,step)';
+const finalFault = seed => 'system art tick()->Int{return 1} art step(x:Int,i:Int)->Int{tick() return x} '+
+  explode+'art seed()->Int{return add(0,0)} art calc()->Int{bind x=repeat(3330,'+seed+',step) fail() return x} return calc()';
+const faultAt = finalFault('add(0,0)'), faultAfter = finalFault('seed()');
+assert.deepEqual(inspect(faultAt,true).measure(),['Overflow',10000]);
+assert.deepEqual(inspect(faultAfter,true).measure(),['Overflow',10001]);
+assert.deepEqual(require('./inventory').inventory().map(r =>
+  [r.arts,r.expressions,r.statements,r.discarded,r.earlier,r.branches,r.loops,r.binds,r.repeat]),[
+  [32,1174,303,168,160,73,11,0,0],[24,1367,420,161,153,46,4,0,0],
+  [55,2167,655,396,388,149,15,0,0],[8,184,68,16,16,2,2,0,0],
+]);
+const sequences = [
+  [faultAt,'Overflow'],[faultAfter,'Limit'],
+  [burst(1),42],[burst(8),42],
+  [seq('ping ( ) ping() return-42'),-42],
+  [seq('ping() bind x=20 ping() bind y=add(x,2) ping() return add(x,y)'),42],
+  [seq('bind ping=21 ping() return add(ping,ping)'),42],
+  [seq('bind() bind x=42 bind() return x','art bind()->Int{return 0} '),42],
+  [seq('bump() skip() header() return 42',
+    'art bump()->Int{return 0} art skip()->Int{bump() return 1} art header()->Int{return 2} '),42],
+  [seq('ping() return 21',undefined,'add(calc(),calc())'),42],
+  ['system art p()->Int{return 0} art f(x:Int,y:Int)->Int{p() bind z=sub(y,x) p() return z} return f(2,44)',42],
+  [seq('fail() return 42',explode),'Overflow'],
+  [seq('fail() return 42',explode,'42'),42],
+  [seq('fail() m() return 0',levels+explode),'Overflow'],
+  [seq('m() fail() return 0',levels+explode),'Limit'],
+  [seqBudget(0),42],[seqBudget(3332),42],[seqBudget(3333),'Limit'],
+  [seqBudget(3332).replace('3332,42','3332,add(21,21)'),'Limit'],
+  [seqBudget(3332).replace('art step','art seed()->Int{return 42} art step').replace('3332,42','3332,seed()'),42],
+  [seq('fail() return 1',explode,'repeat(0,42,step)').replace('art calc()','art step(x:Int,i:Int)'),42],
+];
+const badStatements = [
+  burst(9),seq('bind x=1 '+'ping() '.repeat(8)+'return x'),
+  ...['ping','ping(1)','ping(;','ping();','calc()','missing()','read()','write(0)',
+      'get(0)','put(0,1)','abort(2)','1','add(1,2)','while ping() {}',
+      'bind x=1 x()','bind x=1 ping() bind x=2','ping() bind x=y'].map(s => seq(s+' return 42')),
+  seq('ping() return 42','art ping(x:Int,y:Int)->Int{return x} '),
+  'system art calc()->Int{ping() return 0} art ping()->Int{return 42} return calc()',
+  'system art ping()->Int{return 1} ping() return 0',
+];
+for (const source of badStatements) assert.throws(() => locals.reference(source));
 const directCases = [
+  ...sequences,
   ...repeated,
   ...scopeRows.map(({source}) => [source,inspect(source).measure(10000)[0]]),
   [atFault,'Overflow'],[afterFault,'Limit'],
@@ -775,10 +824,10 @@ const directCases = [
 ];
 for (const [source,want] of directCases) {
   const raw = '\x03'+source;
-  const {prefix,measure,loop} = locals.reference(source);
+  const {prefix,measure,loop,statements} = locals.reference(source);
   assert.equal(measure(10000)[0],want);
   if (loop) {
-    if (source.includes('bind ')) assert.throws(() => parseScalar(source));
+    if (statements || source.includes('bind ')) assert.throws(() => parseScalar(source));
     else assert.equal(oracle(source),want);
   } else assert.deepEqual(third(Buffer.from(source)),{status:0,bytes:inspect(source).blob});
   for (const frontend of [parse,seededParse])
@@ -793,9 +842,11 @@ for (const [source,want] of directCases) {
     const [,cost] = measure();
     for (const fuel of new Set([0,1,cost-1,cost,9997,9999,10000,10001]))
       assert.equal(model(events,fuel),measure(fuel)[0],source);
-    if (loop && !source.includes('bind '))
+    if (loop && !statements && !source.includes('bind '))
       assert.deepEqual(result.bytes,compile(source,'linux-x64').object);
-    if (source === directCases.at(-1)[0] || source === addIndex) {
+    if (statements && !loop)
+      assert.deepEqual(inspect(source).measure(),measure());
+    if (source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
       for (let at=0; at<body.length; at++) {
         const bad = Buffer.from(body);
         bad[at] ^= 1;
@@ -806,6 +857,7 @@ for (const [source,want] of directCases) {
   }
 }
 const directBad = [
+  ...badStatements.map(s => '\x03'+s),burst(1),'\x01'+burst(1),'\x02'+burst(1),
   ...badRepeat.map(s => '\x03'+s),'\x02'+addIndex,'\x01'+addIndex,
   ...scopeRejected.filter(s => s.startsWith('\x02')).map(s => '\x03'+s.slice(1)),
   ...['bind x=1 return if eq(x,1){x}else{0}','bind x=1 while x{} return x',

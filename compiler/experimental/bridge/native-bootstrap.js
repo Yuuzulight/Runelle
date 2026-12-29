@@ -30,11 +30,11 @@ function run(cmd,args,input,status=0) {
 
 function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rejected,invalid,scopeRows }) {
   const src = read(join(boot,'compiler.runelle'),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
-  const parser = read(join(__dirname,'parse.runelle'),'546fb9fbba929171c174bb649f464107b74023553f5666231c283b0a50f712ab');
+  const parser = read(join(__dirname,'parse.runelle'),'1033838f7ba7c2401f99eff1730c23989c2b49982f46714c615a286e723cc7ef');
   const emitter = read(join(__dirname,'root.runelle'),'34dc1fb8cdfd9f74f36bc066b0a7804c163a2d50ab79e38185a6194c086f162f');
   pin(seedBytes,'71d20ab511d44749d0b9cae9da51e0b544ec43b92b251fd05ee6184f4b0926a5');
   pin(compilerBytes,'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
-  pin(parserBytes,'2f11251ab64121ccdf1792bd10c3bcbd7da6310f09a06c4bb50a1bf22d05a75a');
+  pin(parserBytes,'dbd35ad3e141fc653d269048d17ffad00e9be3b6801a4cce6cbab75405f6bca5');
   pin(emitterBytes,'db0627c5c81298f7af6fe6170b28317a922d1fe59396c25553dedb87629f49dc');
 
   // Cross-compile the same three inputs through the ARM compiler source
@@ -49,7 +49,7 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     return pin(result.bytes,hash);
   }
   const armStage = crossCheck(armSrc,'746ce49503a888a16d87076dec3a5bda5e0081100ae9aaeff7b641b43fdfdfb0');
-  const armParser = crossCheck(parser,'a7cdfd8b1c4b5e9d0e5d15aafb345bfee05b563d889690b60ea7ac09723b9e0e');
+  const armParser = crossCheck(parser,'447f8cbb8372695c9304bbdfb66dcbf246565683696d1a817200630210943c91');
   const armEmitter = crossCheck(emitter,'952214b2ef85c20eeb52be2bcb757e367d7c831c946a3bd654b555979af5e951');
   console.log('Pinned x64 stages and cross-checked A64 compiler, parser and emitter');
 

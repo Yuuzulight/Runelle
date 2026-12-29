@@ -9,7 +9,7 @@ const ops = new Map([['add',1],['sub',2],['mul',3]]);
 function inspect(source,version4=false) {
   const words = tokenizePure(source).tokens.map(t => t.word);
   const names = new Map(), frames = [], data = [];
-  let i = 0, nodes = 0, loop = false;
+  let i = 0, nodes = 0, loop = false, statements = false;
   function take(word) { assert.equal(words[i++],word); }
   function name() {
     const w = words[i++];
@@ -83,7 +83,18 @@ function inspect(source,version4=false) {
     }
     take(')'); take('->'); take('Int'); take('{');
     const count = data.push(0)-1;
-    while (words[i] === 'bind') {
+    while (words[i] !== 'return') {
+      assert(inits.length < 8);
+      if (words[i+1] === '(') {
+        const call = expr(params,locals);
+        assert(call.tag === 4 && call.args.length === 0);
+        statements = true;
+        inits.push({...call,discard:true});
+        // V4 holds the ignored result in an anonymous slot. The raw
+        // bootstrap machine simply overwrites eax on the next expression.
+        if (version4) locals.push(null);
+        continue;
+      }
       take('bind');
       const key = name();
       assert(locals.length < 8 && !locals.includes(key) && !params.includes(key));
@@ -102,9 +113,9 @@ function inspect(source,version4=false) {
   const root = expr();
   assert(frames.length && i === words.length && data.length <= 246);
   if (loop) assert(nodes <= 61);
-  const tree = Buffer.from([version4 ? 4 : 128,frames.length,...frames.map(f => f.params.length),...data]);
+  const tree = statements && !version4 ? undefined : Buffer.from([version4 ? 4 : 128,frames.length,...frames.map(f => f.params.length),...data]);
 
-  if (version4) return {tree,frames,root,measure,loop};
+  if (version4) return {tree,frames,root,measure,loop,statements};
 
   // Match every byte of bootstrap/compiler.runelle's direct-return ABI.
   // Never pass this reference buffer or the compiler's raw output to a linker.
@@ -132,14 +143,17 @@ function inspect(source,version4=false) {
     const n = params.length;
     starts.push(bytes.length);
     if (n) emit('554889e5');
-    inits.forEach((init,j) => {
+    let live = 0;
+    for (const init of inits) {
       code(init,n);
-      if (!n && j === 0) emit('554889e5');
+      if (init.discard) continue;
+      if (!n && live === 0) emit('554889e5');
       emit('50');
-    });
+      live++;
+    }
     code(result,n);
-    emit('59'.repeat(inits.length));
-    if (n || inits.length) emit('5d');
+    emit('59'.repeat(live));
+    if (n || live) emit('5d');
     emit(n ? 'c21000' : 'c3');
   }
   const entry = Buffer.alloc(11);
@@ -162,7 +176,11 @@ function inspect(source,version4=false) {
       const values = args.map(arg => visit(arg,params,locals));
       function invoke(actual) {
         const f = frames[value], slots = [];
-        for (const init of f.inits) slots.push(visit(init,actual,slots));
+        for (const init of f.inits) {
+          const result = visit(init,actual,slots);
+          if (!init.discard) slots.push(result);
+          else if (version4) slots.push(undefined);
+        }
         return visit(f.result,actual,slots);
       }
       if (tag === 4) return invoke(values);

@@ -8,7 +8,7 @@ const { compile } = require('../linux-x64');
 const { inspect } = require('./scope');
 
 function reference(source) {
-  const {tree:prefix,frames,root,measure,loop} = inspect(source,true);
+  const {tree:prefix,frames,root,measure,loop,statements} = inspect(source,true);
   const wrapper = assembly([[[],'Int',['const','Int',0,[]]]]).split('F0:')[0];
   const lines = [wrapper.replace('call F0','call F'+frames.length)];
   function visit({tag,value,args},arity) {
@@ -43,7 +43,7 @@ function reference(source) {
     visit(result,params.length);
     lines.push(inits.length ? 'leave' : 'pop rbp','ret');
   });
-  return {prefix,measure,loop,asm:lines.join('\n')+'\n'};
+  return {prefix,measure,loop,statements,asm:lines.join('\n')+'\n'};
 }
 
 // The existing ELF writer establishes all constant metadata. Only sizes
