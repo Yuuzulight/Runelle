@@ -44,7 +44,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const expectsInputPath = positional.length === 3 &&
-      (positional[0] === 'run-modules' || positional[0] === 'experimental-win64-statistics') &&
+      (positional[0] === 'run-modules' || positional[0] === 'experimental-win64-statistics' ||
+       positional[0] === 'experimental-linux-x64-statistics') &&
       positional[2] === '--input';
     if (!expectsInputPath && (arg === '--format' || arg.startsWith('--format='))) {
       if (formatSeen) throw new Error('InvalidFormat: duplicate --format option');
@@ -402,14 +403,21 @@ async function runCommand(positional, format) {
       return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result: value });
     return console.log(value);
   }
-  if (mode === 'experimental-win64-statistics') {
+  if (mode === 'experimental-win64-statistics' || mode === 'experimental-linux-x64-statistics') {
+    const linux = mode === 'experimental-linux-x64-statistics';
     if (extra.length !== 4 || extra[0] !== '--input' ||
         [file, ...extra.slice(1)].some(p => !p || p.startsWith('-')))
-      throw new Error('Usage: experimental-win64-statistics ENTRY --input INPUT ASCII BOUNDS');
-    if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('UnsupportedTarget');
+      throw new Error('Usage: ' + mode + ' ENTRY --input INPUT ASCII BOUNDS');
+    if (process.platform !== (linux ? 'linux' : 'win32') || process.arch !== 'x64')
+      throw new Error('UnsupportedTarget');
     let backend;
-    try { backend = require.resolve('./compiler/experimental/statistics-cli'); }
+    try {
+      backend = linux ? require.resolve('./compiler/experimental/statistics-linux-cli')
+                      : require.resolve('./compiler/experimental/statistics-cli');
+    }
     catch { throw new Error('UnsupportedProfile'); }
+    // Reject special files before opening a potentially blocking FIFO.
+    if (linux && [file, ...extra.slice(1)].some(p => !fs.statSync(p).isFile())) throw new Error('File');
     const { runStatistics } = require(backend);
     const sources = [file, extra[2], extra[3]].map(p => read(p, 32768));
     const input = read(extra[1], require('./runelle/pure').MAX_BYTES, true);
