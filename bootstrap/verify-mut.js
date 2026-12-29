@@ -164,7 +164,7 @@ try {
     for (const [mutate, reason] of [
       [bytes => bytes.writeInt32LE(0 - (jo + 6), jo + 2), /invalid overflow target/],
       [bytes => bytes.writeInt32LE(22 - (jo + 6), jo + 2), /invalid overflow target/],
-      [bytes => { bytes[18] = 4; }, /invalid overflow target/],
+      [bytes => { bytes[18] = 4; }, /cache instruction requires mutable profile/],
       [bytes => bytes.writeInt32LE(0, 13), /invalid overflow entry target/],
     ]) {
       const bytes = Buffer.from(localRaw);
