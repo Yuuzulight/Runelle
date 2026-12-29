@@ -507,6 +507,63 @@ The hosted test executes no generated function natively. Pinned digests
 check the original ten roots, all 29 pre-parser roots, and all 39 roots
 and complete reference objects recorded before the packager change.
 
+### Private reader comparison
+
+Run `node compiler/experimental/bridge/bridge.test.js` from the repository
+root. The new reader probes are hosted only on all platforms. The existing
+native corpus and its input manifest are unchanged. The starting sources
+and contracts below are from commit
+`eda734eff25a7ef107e3e7a2daa579e307139231`.
+
+* `bootstrap/runtime/runtime.asm` (readByte, getCell and putCell) and
+  `bootstrap/darwin/runtime.c` (runelle_read, runelle_get and runelle_put)
+  define a one-byte read returning unsigned 0 through 255 or signed −1 at
+  EOF. Windows maps a zero-byte read, broken pipe and handle EOF to −1.
+  The C runtime retries EINTR and returns −1 for zero bytes. Other read
+  errors exit 3. A read has no built-in source length or fuel limit.
+* Native processes start with 1048576 zeroed Int32 cells. Unsigned indices
+  outside 0 through 1048575, including negative Int32 values, exit 2.
+  A successful put returns zero. The hosted decoder uses only 65536
+  private cells and raises on invalid access. The probes use fixed cells
+  0, 1, 2 and 29. The new model has no general cell interface.
+* `parse.runelle` ch and bump store each read in cell 0 before inspecting
+  cell 1. EOF leaves the count unchanged. Data after 8192 counted bytes
+  calls bad and exits 2. The initial main logic treats only a first byte
+  of 1, 2 or 3 as a mode and resets the count before reading again.
+  The parser therefore attempts another read at the limit. A failed read
+  there wins over the size check. A returned excess byte wins over any
+  subsequent error.
+* `root.runelle` byte checks cell 0 against 264 before incrementing and
+  reading into cell 1. An attempted 265th byte rejects before any read.
+  EOF during a required byte rejects. Main performs a separate raw EOF
+  check after validation. A trailing byte rejects, and a failed final
+  read exits 3. The probes isolate framing from grammar and ELF checks.
+* `bootstrap/README.md` and `bootstrap/compiler.runelle` body and tick
+  define an optional shared limit on taken while iterations. The condition
+  runs before the budget check, which precedes the body. Exhaustion exits
+  6. The guards on active calls allow 512 and exit 5 on the next call.
+  Neither component requests an iteration limit. The hosted instruction
+  ceiling is a test safeguard. No version 4 service visit rule exists.
+
+`reader-check.js` copies a fixed snapshot and keeps a private cursor per
+invocation. Fixtures allow space for one excess byte, up to 8194 bytes
+including a mode or 265 bytes for the packager. The independent model
+compares known outcomes with hosted probes using the pinned helper bodies.
+Both pinned bootstrap builds must emit identical probe templates before
+decoding. The four test-only observation bytes encode mode, length low,
+length high and last data byte (zero when empty). Only successful probes
+emit observations. The runtime itself does not roll back writes on failure.
+The signed raw-read result is observed directly inside the interpreter.
+Terminal I/O faults are simulated only in the model. No OS error path is
+exercised. Probes never enter a packager, linker or native execution list.
+
+The next dependency is a private, invocation-local representation for
+the lookahead and count cells, with checked updates sequenced around read.
+A native implementation would also need a verified snapshot ABI, failure
+exit and independent access and control-flow checks. The current scalar
+wrapper accepts no input and provides no service table. The public scalar
+parser and both hosted version 4 parsers still reject all five services.
+
 ## Native compiler checks
 
 On Windows x64 and native Apple Silicon, the ordinary bridge test also

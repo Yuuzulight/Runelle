@@ -56,6 +56,13 @@ assert.deepEqual(build(second,parserFile),parser);
 console.log('Hosted Runelle parser',parser.length,digest(parser));
 const parse = decode(parser,true);
 const seededParse = decode(seed(parserFile),false);
+require('./reader-check')(seedBytes,thirdBytes);
+for (const service of ['read()','get(0)','put(0,42)','write(0)','abort(2)']) {
+  const source = 'system art calc()->Int{return '+service+'} return calc()';
+  assert.throws(()=>parseScalar(source),/Unknown/);
+  for (const frontend of [parse,seededParse])
+    assert.deepEqual(frontend(Buffer.from('\x03'+source)),{status:2,bytes:Buffer.alloc(0)});
+}
 const roots = [];
 for (const at of [0,7,11]) {
   const damaged = Buffer.from(emitter);
