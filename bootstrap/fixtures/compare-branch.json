@@ -1,0 +1,143 @@
+[
+  {
+    "source": "system limit 0 mut art main()->Int{if eq(7,7){write(65)} else{write(66)} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "39d00f85",
+    "absent": "0f94c00fb6c0"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if eq(7,8){write(65)} else{write(66)} return 42}",
+    "output": "42",
+    "status": 42,
+    "bytes": "39d00f85"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if lt(-2147483648,2147483647){write(65)} else{write(66)} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "39d00f8d",
+    "absent": "0f9cc00fb6c0"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if lt(2147483647,-2147483648){write(65)} else{write(66)} return 42}",
+    "output": "42",
+    "status": 42,
+    "bytes": "39d00f8d"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if lt(7,7){write(65)} else{write(66)} return 42}",
+    "output": "42",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if lt(read(),read()){write(65)} else{write(66)} return 42}",
+    "input": "012a",
+    "output": "41",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if lt(read(),read()){write(65)} else{write(66)} return 42}",
+    "input": "2a01",
+    "output": "42",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{write(65) return 1} art b()->Int{write(66) return 2} art main()->Int{if lt(a(),b()){write(67)} else{abort(4)} return 42}",
+    "output": "414243",
+    "status": 42,
+    "bytes": "39d00f8d"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if eq(add(2147483647,1),read()){write(65)} else{write(66)} return 42}",
+    "output": "",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{write(65) return 1} art b()->Int{write(66) return add(2147483647,1)} art main()->Int{if eq(a(),b()){write(67)} else{write(68)} return 42}",
+    "output": "4142",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{while lt(1,0){write(65)} return 42}",
+    "output": "",
+    "status": 42,
+    "bytes": "39d00f8d"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{while eq(1,1){write(65)} return 42}",
+    "output": "",
+    "status": 6,
+    "bytes": "39d00f85"
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var n=0 while lt(n,2){write(add(n,65)) set n=add(n,1)} return 42}",
+    "output": "4142",
+    "status": 42,
+    "bytes": "39d00f8d"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var n=0 while lt(n,2){write(add(n,65)) set n=add(n,1)} return 42}",
+    "output": "41",
+    "status": 6
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var x=65 while eq(read(),1){set x=add(x,1) put(0,x) write(get(0))} while lt(0,read()){write(x)} return 42}",
+    "input": "01000100",
+    "output": "42",
+    "status": 6,
+    "branchLimited": true,
+    "bytes": "39d00f85"
+  },
+  {
+    "source": "system limit 0 mut return eq(1,1)",
+    "output": "",
+    "status": 1,
+    "bytes": "39d00f94c00fb6c0",
+    "absent": "39d00f85"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{write(lt(1,2)) return 42}",
+    "output": "01",
+    "status": 42,
+    "bytes": "39d00f9cc00fb6c0",
+    "absent": "39d00f8d"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{return 1} art main()->Int{if f(){write(65)} else{} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "85c00f84"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if band(eq(1,1),lt(1,2)){write(65)} else{} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "85c00f84",
+    "absent": "39d00f85"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=1 if x{write(65)} else{} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "85c00f84"
+  },
+  {
+    "source": "system limit 0 art main()->Int{if eq(7,7){write(65)} else{} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "39d00f94c00fb6c085c00f84",
+    "absent": "39d00f85"
+  },
+  {
+    "source": "program fn main()->Int{if lt(1,2){write(65)} else{} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "39d00f9cc00fb6c085c00f84",
+    "absent": "39d00f8d"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if eq(1,1).x{set x=42} else{} return x}",
+    "invalid": true
+  }
+]

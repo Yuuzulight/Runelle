@@ -14,7 +14,7 @@ if ($Limited) {
   $pattern=$pattern.Replace('415641FF57','4156415541FF57').Replace('415E|','415D415E|').Replace('41BE','41BD.{8}|41FFCD|41BE')
   # Only limited blobs can opt in to the shared trap, with one indivisible
   # status-3 abort sequence. Legacy unbounded decoding stays unchanged.
-  $pattern=$pattern.Replace('E8|E9|0F84|B8|B9','E8|E9|0F84|0F80|B8|B9').Replace('\G(?:','\G(?:B90300000041FF5720|')
+  $pattern=$pattern.Replace('E8|E9|0F84|B8|B9','E8|E9|0F84|0F80|B8|B9').Replace('\G(?:','\G(?:39D00F(?:85|8D).{8}|B90300000041FF5720|')
 }
 $instruction=[regex]$pattern
 $names=[ordered]@{'00'='read';'08'='write';'10'='get';'18'='put'}
@@ -45,6 +45,9 @@ foreach ($stage in 'stage2','stage3') {
     if ($m.Value.StartsWith('4156')) {
       $key=$m.Value.Substring((2*$offset+6),2)
       if ($key -ne '20') { $sites[$key].Add(('0x{0:X}' -f ($pc+$offset))) }
+    } elseif ($m.Value -match '^39D00F(?:85|8D)') {
+      if (!$shared) { throw "$stage direct compare branch requires shared-trap profile" }
+      $targets.Add([long]$next+[BitConverter]::ToInt32($bytes,($next-4)))
     } elseif ($m.Value -match '^0F80') {
       $target=[long]$next+[BitConverter]::ToInt32($bytes,($next-4))
       if (!$shared -or $target -ne 17) { throw "$stage invalid overflow target $target" }
