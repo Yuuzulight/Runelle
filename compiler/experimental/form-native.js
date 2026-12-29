@@ -1,0 +1,111 @@
+'use strict';
+const {layout}=require('./form-layout');
+
+// Direct SSE2 encoding. Static types bind every use of a 16-byte slot.
+// Only the private fixture harness links these objects.
+function compile(source,wire,target) {
+  if (target!=='linux-x64') throw Error('Unsupported target');
+  const {plan}=layout(source,wire);
+  const [,rows,calls]=JSON.parse(plan),fields=new Map(rows);
+  const functions=JSON.parse(wire)[2];
+  const bytes=[],refs=[],labels=new Map();
+  const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
+  const word=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  const mark=key=>labels.set(key,bytes.length);
+  function jump(hex,key) { emit(hex); refs.push([key,bytes.length]); word(0); }
+  const scalar=()=>emit('660f6ec0'); // movd xmm0,eax clears upper lanes
+  const low=()=>emit('660f7ec0');
+  const spill=()=>emit('4883ec10660f7f0424');
+  const drop=()=>emit('4883c410');
+  emit('5541544883ec084989e44531d2');
+  jump('e8',functions.length-1);
+  low(); emit('4898'); jump('e9','done');
+  for (const [i,label] of ['overflow','division','limit'].entries()) {
+    mark(label); emit('b8'); word(0x80000000+i); jump('e9','done');
+  }
+  mark('done'); emit('4489d24c89e44883c408415c5dc3');
+
+  for (const [id,[,,body]] of functions.entries()) {
+    mark(id); emit('554889e5');
+    function visit([op,t,k,args]) {
+      const alt=Symbol(),end=Symbol();
+      emit('4139fa'); jump('0f83','limit'); emit('41ffc2');
+      switch (op) {
+        case 'const': emit('b8'); word(k); return scalar();
+        case 'param': emit('660f6f85'); return word(calls[id][0][k][1]);
+        case 'construct':
+          emit('660fefc0'); spill();
+          args.forEach((child,i)=>{
+            visit(child); low(); emit('898424'); word(fields.get(t)[i][2]);
+          });
+          emit('660f6f0424'); return drop();
+        case 'field':
+          visit(args[0]);
+          emit('660f70c0'); bytes.push(k[1]); low(); return scalar();
+        case 'if':
+          visit(args[0]); low(); emit('85c0'); jump('0f84',alt);
+          visit(args[1]); jump('e9',end); mark(alt); visit(args[2]); return mark(end);
+        case 'call':
+          for (const child of args) { visit(child); spill(); }
+          jump('e8',k);
+          for (let i=0;i<args.length;i++) drop();
+          return;
+        case 'not': visit(args[0]); low(); emit('83f001'); return scalar();
+      }
+      visit(args[0]); spill(); visit(args[1]);
+      emit('660f7ec18b0424'); drop();
+      switch (op) {
+        case 'div':
+          emit('85c9'); jump('0f84','division'); emit('83f9ff'); jump('0f85',alt);
+          emit('3d00000080'); jump('0f84','overflow'); mark(alt); emit('99f7f9'); break;
+        case 'lt': case 'eq':
+          emit(op==='lt'?'39c80f9cc00fb6c0':'39c80f94c00fb6c0'); break;
+        case 'add': case 'sub': case 'mul':
+          emit({add:'01c8',sub:'29c8',mul:'0fafc1'}[op]); jump('0f80','overflow'); break;
+        default: throw Error('Unsupported form operation');
+      }
+      scalar();
+    }
+    visit(body); emit('5dc3');
+  }
+  if (bytes.length>65536) throw Error('Form text limit');
+  const text=Buffer.from(bytes);
+  for (const [key,at] of refs) {
+    if (!labels.has(key)) throw Error('Unknown branch');
+    text.writeInt32LE(labels.get(key)-at-4,at);
+  }
+  return elf(text);
+}
+
+// Same fixed ELF container as linux-x64.js, kept separate from scalar dispatch.
+function elf(text) {
+  const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0';
+  const symbols = 64 + 5 * 64;
+  const strings = symbols + 2 * 24;
+  const start = Math.ceil((strings + names.length) / 16) * 16;
+  const object = Buffer.alloc(start + text.length);
+  const half = (at,n) => object.writeUInt16LE(n,at);
+  const word = (at,n) => object.writeUInt32LE(n,at);
+  const wide = (at,n) => object.writeBigUInt64LE(BigInt(n),at);
+  object.write('\x7fELF\x02\x01\x01',0);
+  half(16,1); half(18,62); word(20,1); wide(40,64);
+  half(52,64); half(58,64); half(60,5); half(62,3);
+
+  function section(i,name,type,flags,offset,size,align) {
+    const p = 64 + i * 64;
+    word(p,names.indexOf(name)); word(p+4,type); wide(p+8,flags);
+    wide(p+24,offset); wide(p+32,size); wide(p+48,align);
+  }
+  section(1,'.text',1,6,start,text.length,16);
+  section(2,'.symtab',2,0,symbols,48,8);
+  word(232,3); word(236,1); wide(248,24); // string table, first global, stride
+  section(3,'.strtab',3,0,strings,names.length,1);
+  section(4,'.note.GNU-stack',1,0,start,0,1);
+  word(symbols+24,names.indexOf('execute'));
+  object[symbols+28] = 0x12; // global function
+  half(symbols+30,1); wide(symbols+40,text.length);
+  object.write(names,strings);
+  text.copy(object,start);
+  return object;
+}
+module.exports={compile};

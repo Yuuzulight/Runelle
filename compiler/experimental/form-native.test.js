@@ -1,0 +1,184 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const {execFileSync}=require('node:child_process');
+const fs=require('node:fs');
+const {join}=require('node:path');
+const {lower,prepare}=require('./form-ir');
+const {result}=require('./form-layout');
+const {compile}=require('./form-native');
+const {run}=require('../../runelle/pure');
+const reference=require('./form-reference');
+function validate(obj,code) {
+  const n = code.length;
+  assert(n > 0 && n <= 65536 && obj.length === 480+n);
+  const words = Array.from({ length:108 },(_,i) => obj.readUInt32LE(4*i));
+  assert.deepEqual(words,[
+    0x464c457f,0x10102,0,0,0x3e0001,1,0,0,0,0,64,0,0,64,64<<16,0x30005,
+    ...Array(16).fill(0),
+    1,1,6,0,0,0,480,0,n,0,0,0,16,0,0,0,
+    7,2,0,0,0,0,384,0,48,0,3,1,8,0,24,0,
+    15,3,0,0,0,0,432,0,47,0,0,0,1,0,0,0,
+    23,1,0,0,0,0,480,0,0,0,0,0,1,0,0,0,
+    0,0,0,0,0,0,39,0x10012,0,0,n,0,
+  ]);
+  assert.equal(obj.toString('latin1',432,480),'\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0\0');
+  assert(obj.subarray(480).equals(code),'instruction or branch mismatch');
+}
+const incantation=`system
+form Incantation(tier:Int, mana:Int, duration:Int)
+
+art cast(spell:Incantation)->Int {
+  return mul(spell.tier, 10)
+}
+
+return cast(generate Incantation(25, 100, 50))
+`;
+const catalyst='system form Catalyst(potency:Int, stability:Int) ';
+const typedChoose=catalyst+
+  'art pick(second:Bool,a:Catalyst,b:Catalyst)->Catalyst{return if second {b} else {a}} '+
+  'return pick(true,generate Catalyst(120,80),generate Catalyst(250,60)).potency';
+const typedStrongest=catalyst+
+  'art higher(a:Catalyst,b:Catalyst)->Catalyst{return if lt(b.potency,a.potency){a}else{b}} '+
+  'return higher(generate Catalyst(120,80),generate Catalyst(250,60)).potency';
+const inline=catalyst+'return generate Catalyst(250,60).potency';
+
+const s='program struct S(x:Int,y:Bool) ';
+const pair='program struct P(a:Int,b:Int) fn first(x:P,y:P)->Int{return x.a} return ';
+const div='div(7,0)',ov='add(2147483647,1)';
+let deep=s+'fn f0(a:S)->Int{return a.x} ';
+for (let i=1;i<=12;i++) deep+='fn f'+i+'(a:S)->Int{return add(f'+(i-1)+'(a),f'+(i-1)+'(a))} ';
+deep+='return f12(S(0,true))';
+const many=Array.from({length:16},(_,i)=>'a'+i+':S').join(',');
+const args=Array.from({length:16},(_,i)=>'S('+i+',false)').join(',');
+const fixtures=[
+  incantation,typedChoose,typedStrongest,inline,
+  typedChoose.replace('true','false'),typedStrongest.replace('120','260'),
+  typedChoose.replace('120',div),typedChoose.replace('250',ov),
+  s+'return not(S(-2147483648,true).y)',
+  s+'return S(-2147483648,false).x',
+  s+'return S(div(-7,2),true).x',
+  s+'return S(div(-2147483648,-1),true).y',
+  s+'return S(sub(-2147483648,1),false).x',
+  s+'return S(mul(-2147483648,-2147483648),true).x',
+  s+'return if eq(1,1) {S(9,true)} else {S('+div+',false)}.x',
+  s+'fn g()->S{return S(8,false)} fn f(a:S)->S{return a} return f(f(g())).x',
+  s+'fn last('+many+')->Int{return sub(a15.x,a0.x)} return last('+args+')',
+  pair+'first(P(1,'+div+'),P('+ov+',2))',
+  pair+'first(P('+ov+','+div+'),P(1,2))',
+  pair+'first(P(1,2),P(3,'+div+'))',
+  'program struct A(x:Int,b:Bool) struct B(x:Int,b:Bool) '+
+    'fn f(a:A,b:B)->Bool{return if a.b {b.b} else {false}} return f(A(0,true),B(1,true))',
+  ...['a','b','c','d'].map(k=>'program struct R(a:Int,b:Bool,c:Int,d:Bool) '+
+    'fn echo(x:R)->R{return x} return echo(R(2147483647,false,-1,true)).'+k),
+  deep
+];
+
+// Spend an exact prefix of the unchanged interpreter's 10,000 visits.
+// This repeat is only in the oracle, never in a compiled source.
+function oracle(source,type,budget) {
+  if (budget!==10000) {
+    const at=source.lastIndexOf('return');
+    source=source.slice(0,at)+(source.startsWith('system')?'art':'fn')+
+      ' pad(x:Bool,i:Int)->Bool{return x} return if repeat('+(9996-budget)+',true,pad) {'+
+      source.slice(at+6)+'} else {'+(type==='Bool'?'false':'0')+'}';
+  }
+  try { return {value:run(source)}; }
+  catch (e) {
+    if (!['Limit','Overflow','Division'].includes(e.detail?.code)) throw e;
+    return {fault:e.detail.code};
+  }
+}
+
+function linked(exe,symbols,sections,code) {
+  const rows=symbols.split('\n').filter(line=>line.endsWith(' execute'));
+  assert.equal(rows.length,1);
+  const sym=rows[0].match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/);
+  const section=sections.match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
+  assert(sym && section && parseInt(sym[2],16)===code.length);
+  const delta=parseInt(sym[1],16)-parseInt(section[2],16);
+  assert(delta>=0 && delta+code.length<=parseInt(section[1],16));
+  const offset=parseInt(section[3],16)+delta;
+  assert(exe.subarray(offset,offset+code.length).equals(code));
+  return offset;
+}
+
+test('fixed Forms1 private ABI, object and interpreter qualification',()=>{
+  const native=process.platform==='linux' && process.arch==='x64';
+  const target='linux-x64';
+  const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'forms-'));
+  const read=name=>fs.readFileSync(join(cwd,name));
+  const tool=(file,args,input)=>execFileSync(file,args,{cwd,input,timeout:5000,
+    env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+  assert.equal(require('node:crypto').createHash('sha256').update(incantation).digest('hex'),
+    '14156eb5cf402d5d37d2a4209a996297c786f527e1375b7c27abcc63345d136d');
+  for (const bad of [undefined,'darwin-x64','linux-arm64','win32-x64'])
+    assert.throws(()=>compile(incantation,lower(incantation),bad),/Unsupported target/);
+  assert.throws(()=>compile(incantation,lower(inline),target),/Invalid form IR/);
+  const big='program struct A(a:Int,b:Int,c:Int,d:Int,e:Int) return 1';
+  assert.throws(()=>compile(big,lower(big),target),/Invalid form layout/);
+  let records=0;
+  const counts={};
+  try {
+    if (native) {
+      tool('as',['--64','-o','probe.o',join(__dirname,'form-probe.s')]);
+      tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
+#include <stdint.h>
+#include <stdio.h>
+struct result { int64_t word; uint64_t spent; };
+_Static_assert(sizeof(struct result)==16,"return layout");
+extern struct result probe(uint32_t);
+int main(void) {
+  for (unsigned i=0;i<=130;i++) {
+    unsigned budget=i<=128?i:i==129?9999:10000;
+    struct result r=probe(budget);
+    if (fwrite(&r,16,1,stdout)!=1) return 1;
+  }
+}
+`);
+    }
+    for (const source of fixtures) {
+      const wire=lower(source),model=prepare(source,wire),type=JSON.parse(wire)[2].at(-1)[1];
+      const {spent,...expected}=model();
+      assert.deepEqual(expected,oracle(source,type,10000));
+      if (source!==deep) {
+        assert(spent<=128);
+        assert.deepEqual(oracle(source,type,spent-1),{fault:'Limit'});
+        assert.deepEqual(oracle(source,type,spent),expected);
+      } else assert.equal(spent,10000);
+      assert.throws(()=>require('./linux-x64').compile(source,target),e=>e.detail?.code==='UnsupportedData');
+      const obj=compile(source,wire,target);
+      assert.deepEqual(compile(source,wire,target),obj);
+      validate(obj,obj.subarray(480));
+      if (!native) continue;
+      tool('as',['--64','-o','ref.o'],reference(source));
+      assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
+      tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
+      const code=read('ref.bin');
+      validate(obj,code);
+      for (const at of [18,136,152,196,232,414,432,480,496,497,obj.length-1]) {
+        const bad=Buffer.from(obj); bad[at]^=1;
+        assert.throws(()=>validate(bad,code),assert.AssertionError);
+      }
+      fs.writeFileSync(join(cwd,'main.o'),obj);
+      tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
+      const exe=read('main'),symbols=String(tool('nm',['-S','main']));
+      const sections=String(tool('objdump',['-h','main']));
+      const offset=linked(exe,symbols,sections,code);
+      exe[offset]^=1;
+      assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
+      const out=tool('./main',[]);
+      assert.equal(out.length,131*16);
+      for (let i=0;i<131;i++) {
+        const fuel=i===130?10000:i===129?9999:i;
+        const record=result(out.subarray(i*16,i*16+16),type,fuel);
+        assert.deepEqual(record,model(fuel),source+' budget '+fuel);
+        const key=record.fault||'success';
+        counts[key]=(counts[key]||0)+1;
+        records++;
+      }
+    }
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+  assert.equal(records,native?fixtures.length*131:0);
+  console.log({native,fixtures:fixtures.length,records,counts});
+});
