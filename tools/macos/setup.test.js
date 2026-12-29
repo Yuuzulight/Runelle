@@ -7,7 +7,7 @@ const path = require('node:path');
 const { tmpdir } = require('node:os');
 const { spawnSync } = require('node:child_process');
 
-test('macOS offline source install and default package library', { skip: process.platform !== 'darwin' }, t => {
+test('macOS offline source install and default package library', t => {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'Runelle offline '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'source');
@@ -29,6 +29,11 @@ test('macOS offline source install and default package library', { skip: process
     return (status ? p.stderr : p.stdout).trim();
   }
   const install = (dest, status) => invoke(process.execPath, [setup, dest], status);
+  if (process.platform !== 'darwin') {
+    assert.match(install(prefix, 1), /Requires macOS arm64 or x64/);
+    assert.equal(fs.existsSync(prefix), false);
+    return;
+  }
   for (const rel of ['pkg/extra.js', 'runelle/extra.js', 'stdlib/extra.runelle']) {
     fs.writeFileSync(path.join(source, rel), 'unlisted');
   }
