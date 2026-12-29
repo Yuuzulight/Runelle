@@ -196,13 +196,23 @@ guard pattern, here with a checked arithmetic fault in place of abort.
     art calc()->Int{if eq(1,1) {}else{bad()} return 42}
     return calc()
 
-Only signed lt and eq comparisons qualify. Each arm is empty, calls
-one earlier pure nullary art or contains a single nested guard.
-Inner arms must be empty or contain one earlier pure nullary call. Both arms are checked. The comparison
-can read parameters and preceding locals. Neither arm introduces names.
-Branch-local declarations, deeper nesting, sequences, early returns and effects
-are rejected. Only the outer guard occupies an anonymous slot.
-The existing expression if remains unavailable in this mode.
+Only signed lt and eq comparisons qualify. At either depth a block
+can contain zero through three earlier pure nullary calls. An outer
+arm may instead contain one complete inner guard. Both arms are checked.
+The comparison can read parameters and preceding locals. Neither arm
+introduces names. Branch-local declarations, deeper nesting, mixed
+calls and guards, early returns and effects are rejected. Only the outer
+guard occupies an anonymous slot. Expression if remains unavailable here.
+
+The parser's decl art contains this exact choice.
+
+    if eq(ch(),98){binds()}else{ scan() result() expr() }
+
+Fixed tests supply pure Int stand-ins for those five arts. The selected
+calls run from left to right. The next call overwrites the previous
+result in eax without pushing a local. A fault at any position skips
+all later calls and the continuation. Separate fixtures reach a middle
+call overflow at visit 10000 and exhaust fuel just before it at 10001.
 
 Spend one visit on the comparison and evaluate both operands once in
 order. Spend the normal call and body visits only in the selected arm.
@@ -213,9 +223,16 @@ on visit 10000 and force Limit with one extra visit.
 
 Tags 11 and 12 encode lt and eq at the top of an initializer or
 immediately after arm marker 254. Two operand trees precede two arms.
-Each starts with 255 for empty, an earlier nullary function index for
-a call or 254 followed by one complete inner guard. Existing forms keep
-their encoding. Parser cells 351 and 352 count remaining arms separately.
+An arm is 255 for empty, 254 followed by a complete inner guard, or
+one to three function indices. The low four bits identify an earlier
+nullary art. Bit 4 means another call follows. The last index must be
+unmarked. Two bounded extensions are possible. The parser updates
+the previous buffered index using the resolved id in cell 14. The
+emitter subtracts 16 for each marked call and checks the resulting
+index and arity before invoking it. Sentinels inside a sequence fail
+the index check. Existing encodings stay unchanged.
+
+ Parser cells 351 and 352 count remaining arms separately.
 Emitter cell 2163 requires exactly a depth-two guard after 254 and clears
 before its operands. The parser's bounded internal recursion does not
 enable recursive calls in the compiled subset.
@@ -231,11 +248,13 @@ that fixture. The raw bootstrap comparison writes all four displacement
 bytes, including for branches too large for a single byte.
 
 Each guard costs 34 bytes for comparison and jumps excluding operands.
-Allow 21 bytes per direct arm and account for inner guards separately
+Allow 21 bytes for the first call per arm and account for inner guards separately
 with the same bound. Each guard reserves one binary node and three extra
 static units, covering 76 bytes within 23 + 3 × 22. The outer reservation
-for a nested arm stays unused. These reservations do not spend runtime
-visits. A ten-guard case fills all 63 static units.
+for a nested arm stays unused. Each additional call costs 21 bytes
+and reserves one more 22-byte unit. Static reservations spend no fuel.
+Six guards with three calls in both arms plus three return expressions
+fill all 63 units. An extra statement fails both source and wire checks.
 
 ### One bounded repeat in version 4
 
@@ -496,8 +515,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for 231 executable fixtures, 33 scope records,
-357 parser rejections and 297 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for 249 executable fixtures, 33 scope records,
+378 parser rejections and 319 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -538,7 +557,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 957 files. A separate negative control appends one space
+manifest of these 1018 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -547,13 +566,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 231 prefixes
+executables. Stage three's native parser and packager produce 249 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 231 objects. Linked hashes are reported for the installed toolchain.
+all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -602,8 +621,11 @@ executions, 344 source and 264 prefix rejections. Shallow guards add
 18 executions, moving one previously rejected nested source into the
 version 4 positives. Its ordinary and other private modes still reject.
 There are 14 new source and 33 new prefix rejections.
-The x64 seed and fixed-point compiler
-pins are unchanged.
+Commit `4789231951902fc532888ebda9dcf5edbe3571ff` records the 231
+executions and 357 source and 297 prefix rejections. Ordered arms add
+18 executions including two former source negatives with two calls in
+one block. Both still fail outside version 4. There are 23 new source
+and 22 new prefix negatives. The x64 seed and fixed-point pins are unchanged.
 
 ### What the arithmetic compiler still lacks
 
@@ -614,26 +636,21 @@ counts standalone calls to previously declared arts, excluding self calls.
 
 | Source | Bytes | Nullary arts | Expressions | Statements | Earlier | if | while | Self calls |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| parse.runelle | 8154 | 36 | 1272 | 327 | 170 | 81 | 12 | 9 |
-| root.runelle | 8155 | 27 | 1457 | 435 | 161 | 58 | 4 | 8 |
+| parse.runelle | 8174 | 41 | 1269 | 323 | 171 | 79 | 12 | 9 |
+| root.runelle | 8174 | 31 | 1433 | 435 | 165 | 59 | 4 | 8 |
 | bootstrap/compiler.runelle | 15986 | 55 | 2167 | 655 | 388 | 149 | 15 | 8 |
 | bootstrap/pack.runelle | 1229 | 8 | 184 | 68 | 16 | 2 | 2 | 0 |
 
-At the previous commit three guards matched shallow nesting while only
-one matched two to four earlier calls in a flat arm. Two of the three
-check the final decimal digit against the signed limit. The third
-dispatches a declaration or record. The fixed tests replace service
-reads with scalar parameters or locals and use checked overflow for bad().
-
-In the current sources 115 of 290 if sites match the original single-arm
-shape and three more match the new shallow shape. Count each if separately,
-including inner sites. This classification checks the outer comparison
-operator and arm syntax only. It ignores operand services, callee bodies
-and global limits. No complete compiler source is accepted. None uses
-bind or repeat. The remaining flat call sequence is the parser's choice
-between binds() and scan() result() expr(). Supporting that else arm
-requires three ordered calls without extra local slots. All four files
-also need a main entry in place of the scalar top-level return.
+At commit 4789231, 118 of 290 if sites matched the available shapes.
+The current files have 289 sites. Of these, 115 have at most one call
+in each flat arm, one has a longer flat sequence and four have a shallow
+guard, giving 120 matching sites. Count each if separately, including
+inner sites. The census checks comparison operators and arm syntax only.
+It ignores operand services, callee bodies and global limits. No complete
+compiler source is accepted. None uses bind or repeat. The real parser
+still requires compiler-only cells and input, including ch() reading
+cell zero. All four files also need a main entry in place of the scalar
+top-level return.
 
 Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,

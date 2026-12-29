@@ -53,14 +53,14 @@ function count(file) {
           const right = block(false);
           const width = Math.max(left.size,right.size);
           const basic = left.plain && right.plain && ['lt','eq'].includes(condition);
-          shallow &&= basic && left.flat && right.flat && width <= 1;
+          shallow &&= basic && left.flat && right.flat && width <= 3;
           if (!left.flat || !right.flat) {
-            if (width <= 1 && left.shallow && right.shallow && ['lt','eq'].includes(condition)) shapes.shallow++;
+            if (left.shallow && right.shallow && ['lt','eq'].includes(condition)) shapes.shallow++;
             else shapes.nested++;
           }
           else if (!left.plain || !right.plain || !['lt','eq'].includes(condition)) shapes.other++;
           else if (width <= 1) shapes.single++;
-          else if (width <= 4) shapes.sequence++;
+          else if (width <= 3) shapes.sequence++;
           else shapes.long++;
         }
       } else {
@@ -76,7 +76,7 @@ function count(file) {
     }
     if (outer) { take('return'); expr(); }
     take('}');
-    return {flat,plain,size,shallow:shallow && plain};
+    return {flat,plain,size,shallow:shallow && plain && size <= (flat ? 3 : 1)};
   }
   take('system');
   while (i < words.length) {

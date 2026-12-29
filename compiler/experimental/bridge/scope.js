@@ -103,17 +103,23 @@ function inspect(source,version4=false) {
           data.push(254);
           const nested = guard(depth+1);
           take('}');
-          return nested;
+          return [nested];
         }
-        let value = 255;
-        if (words[i] !== '}') {
-          value = names.get(name());
+        const calls = [];
+        while (words[i] !== '}') {
+          assert(calls.length < 3);
+          const value = names.get(name());
           assert(Number.isInteger(value) && !frames[value].params.length);
           take('('); take(')');
+          calls.push({tag:4,value,args:[]});
         }
         take('}');
-        data.push(value);
-        return value === 255 ? null : {tag:4,value,args:[]};
+        if (!calls.length) data.push(255);
+        else {
+          nodes += calls.length-1;
+          calls.forEach(({value},j) => data.push(value + (j+1 < calls.length ? 16 : 0)));
+        }
+        return calls;
       }
       const yes = arm();
       take('else');
@@ -187,12 +193,12 @@ function inspect(source,version4=false) {
       emit('89c25839d00f'+(tag === 11 ? '9c' : '94')+'c00fb6c085c00f84');
       const alt = bytes.length;
       word(0);
-      if (yes) code(yes,arity);
+      for (const statement of yes) code(statement,arity);
       emit('e9');
       const end = bytes.length;
       word(0);
       fix(alt);
-      if (no) code(no,arity);
+      for (const statement of no) code(statement,arity);
       fix(end);
       return;
     }
@@ -246,7 +252,8 @@ function inspect(source,version4=false) {
       const [a,b] = values;
       if (tag === 11 || tag === 12) {
         const chosen = (tag === 11 ? a < b : a === b) ? yes : no;
-        return chosen ? visit(chosen,params,locals) : 0n;
+        for (const statement of chosen) visit(statement,params,locals);
+        return 0n;
       }
       if (tag === 10) {
         if (a < 0n || a > 10000n) throw 'Limit';

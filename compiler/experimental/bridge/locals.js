@@ -25,9 +25,11 @@ function reference(source) {
       const id = serial++;
       lines.push('pop rcx','pop rax','cmp eax,ecx',tag === 11 ? 'setl al' : 'sete al',
         'movzx eax,al','test eax,eax','{disp32} je alt'+id);
-      if (yes) visit(yes,arity); else lines.push('nop');
+      if (!yes.length) lines.push('nop');
+      for (const statement of yes) visit(statement,arity);
       lines.push('{disp32} jmp join'+id,'alt'+id+':');
-      if (no) visit(no,arity); else lines.push('nop');
+      if (!no.length) lines.push('nop');
+      for (const statement of no) visit(statement,arity);
       lines.push('join'+id+':');
       return;
     }

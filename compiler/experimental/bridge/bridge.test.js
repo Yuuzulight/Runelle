@@ -171,19 +171,30 @@ function validate(input,body) {
       }
       function arm() {
         if (!statement) return expr(depth+1);
-        const id = input[i++];
-        if (id === 254) return expr(depth+1,false,false,true);
-        if (id === 255) {
+        if (input[i] === 254) {
+          i++;
+          return expr(depth+1,false,false,true);
+        }
+        if (input[i] === 255) {
+          i++;
           take('90');
           events.push(0); // discarded anonymous value
           return;
         }
-        assert(id < frames.length && arities[id] === 0);
-        take('41ffcb');
-        branch('0f88',48);
-        branch('e8',69+starts[id]);
-        take('4881c400000000');
-        events.push('fuel',{call:id,arity:0});
+        for (let j=0; ; j++) {
+          const selector = input[i++];
+          assert(j < 3 && selector < 32);
+          const id = selector & 15;
+          assert(id < frames.length && arities[id] === 0);
+          take('41ffcb');
+          branch('0f88',48);
+          branch('e8',69+starts[id]);
+          take('4881c400000000');
+          events.push('fuel',{call:id,arity:0});
+          if (selector < 16) break;
+          nodes++;
+          events.push('discard');
+        }
       }
       take('85c00f84');
       const alt = pc+4+body.readInt32LE(pc);
@@ -289,6 +300,9 @@ function model({frames},fuel) {
       const event = frames[id][cursor++];
       if (event === 'fuel') {
         if (--fuel < 0) return 'Limit';
+      } else if (event === 'discard') {
+        assert.equal(stack.length,1);
+        stack.pop();
       } else if (event === 'bind') {
         assert.equal(stack.length,1);
         locals.push(stack.pop());
@@ -807,12 +821,12 @@ assert.deepEqual(inspect(faultAfter,true).measure(),['Overflow',10001]);
 const census = require('./inventory').inventory();
 assert.deepEqual(census.map(r =>
   [r.arts,r.expressions,r.statements,r.discarded,r.earlier,r.branches,r.loops,r.binds,r.repeat]),[
-  [36,1272,327,179,170,81,12,0,0],[27,1457,435,169,161,58,4,0,0],
+  [41,1269,323,180,171,79,12,0,0],[31,1433,435,173,165,59,4,0,0],
   [55,2167,655,396,388,149,15,0,0],[8,184,68,16,16,2,2,0,0],
 ]);
 assert.deepEqual(census.map(({shapes:s}) =>
   [s.single,s.shallow,s.sequence,s.long,s.nested,s.other]),[
-  [22,1,1,0,20,37],[26,0,0,0,19,13],[67,2,0,0,29,51],[0,0,0,0,0,2],
+  [22,2,1,0,17,37],[26,0,0,0,18,15],[67,2,0,0,29,51],[0,0,0,0,0,2],
 ]);
 const sequences = [
   [faultAt,'Overflow'],[faultAfter,'Limit'],
@@ -885,7 +899,38 @@ const shallowCases = [
   [tightGuard,42],[tightGuard.replace('if eq(42,x)','if eq(seed(),x)'),'Limit'],
   [tightFault,'Overflow'],[tightFault.replace('if eq(42,x)','if eq(seed(),x)'),'Limit'],
 ];
+// Same arm shape as parse.runelle decl(), with pure stand-ins only.
+const trio = 'scan() result() expr()';
+const parserCalls = 'art scan()->Int{return 1} art result()->Int{return 2} art expr()->Int{return 3} ';
+const parserShape = guarded('bind x=40 if eq(ch(),98){binds()}else{'+trio+'}',
+  'bind y=add(x,2) return y', parserCalls+'art ch()->Int{return 97} art binds()->Int{return 4} ');
+const twoCalls = guarded('if eq(1,1){fail() fail()}else{}');
+const innerCalls = guarded('if eq(1,1){}else{if eq(0,0){fail() fail()}else{}}');
+const highWater = seq('if eq(0,0){ping() ping() ping()}else{ping() ping() ping()} '.repeat(6)+'return 42');
+const order = arm => guarded('if eq(1,1){'+arm+'}else{}','m() return 0',levels+explode);
+const timedArm = (seed,arm) => stepGuard+parserCalls+'art zero()->Int{return 0} art seed()->Int{return 42} '+
+  'art calc()->Int{bind x=repeat(2496,'+seed+',step) if eq(x,42){'+arm+'}else{fail()} return x} return calc()';
+const trioAt = timedArm('add(0,42)',trio);
+const trioLate = timedArm('add(0,seed())',trio);
+const middleAt = timedArm('add(0,seed())','scan() fail() expr()');
+const middleLate = timedArm('add(zero(),seed())','scan() fail() expr()');
+for (const [s,value,cost] of [[trioAt,42,10000],[trioLate,42,10001],
+  [middleAt,'Overflow',10000],[middleLate,'Overflow',10001],
+  [order('fail() m() a()'),'Overflow',8],[order('a() fail() m()'),'Overflow',10]])
+  assert.deepEqual(inspect(s,true).measure(),[value,cost]);
+const armCases = [
+  [parserShape,42],[parserShape.replace('return 97','return 98'),42],
+  [twoCalls,'Overflow'],[innerCalls,42],[highWater,42],
+  [guarded('if lt(-1,0){'+trio+'}else{fail() fail() fail()}','return 42',parserCalls+explode),42],
+  [guarded('if eq(0,1){}else{if eq(1,1){'+trio+'}else{fail()}}','return 42',parserCalls+explode),42],
+  [seq('bind x=1 if eq(x,1){ping()ping()}else{} bind y=41 return add(x,y)'),42],
+  [order('fail() m() a()'),'Overflow'],[order('a() fail() m()'),'Overflow'],
+  [order('m() fail() a()'),'Limit'],[order('a() m() fail()'),'Limit'],
+  [order('a() a() fail()'),'Overflow'],[order('a() a() a()'),'Limit'],
+  [trioAt,42],[trioLate,'Limit'],[middleAt,'Overflow'],[middleLate,'Limit'],
+];
 const joined = [
+  ...armCases,
   ...shallowCases,
   [fullJoin,42],
   [pattern,42],[both,42],[both.replace('x=20','x=21'),'Overflow'],
@@ -906,8 +951,14 @@ const joined = [
   [stepGuard+'return repeat(0,42,step)',42],
 ];
 const badGuards = [
+  highWater.replace('return 42','ping() return 42'),
+  ...['fail() fail() fail() fail()','fail() missing()','fail() read()','fail() fail() calc()',
+      'fail() fail(1)','fail() fail() bind x=1','fail() if eq(1,1){}else{}',
+      'fail() fail() abort(2)','fail() fail() fail(','fail() fail() return 1',
+      'fail() fail() write(0)','fail() fail() fail();'].map(arm=>guarded('if eq(1,1){}else{'+arm+'}')),
+  guarded('if eq(1,1){}else{fail() pair()}','return 42',explode+'art pair(x:Int,y:Int)->Int{return x} '),
   ...['if eq(0,0){if eq(0,0){}else{}}else{}','if eq(0,0){missing()}else{}',
-      'if eq(0,0){fail() fail()}else{}','if eq(0,0){bind x=1}else{}',
+      'if eq(0,0){bind x=1}else{}',
       'if eq(0,0){read()}else{}','if eq(0,0){calc()}else{}',
       'if eq(0,0){}','if eq(0,0){}else{fail(1)}','if lt(x,1){}else{}',
       'if eq(0,0){}else{} fail()'].map(s=>guarded('if eq(1,1){}else{'+s+'}')),
@@ -915,7 +966,7 @@ const badGuards = [
   fullJoin.replace('return a()', 'a() return a()'),
   ...['if eq(1,1){}','if eq(1,1){}else','if eq(1,1){}else{missing()}',
       'if eq(1,1){}else{calc()}','if eq(1,1){}else{read()}','if eq(1,1){}else{fail(1)}',
-      'if eq(1,1){fail() fail()}else{}','if lt(0,1){return 1}else{}',
+      'if lt(0,1){return 1}else{}',
       'if lt(0,1){bind x=1}else{}',
       'if 1{}else{}','if add(1,1){}else{}','if eq(1){}else{}','if lt(x,1){}else{} bind x=1',
       'if eq(0,0){}else{} '.repeat(9)].map(s=>guarded(s)),
@@ -957,7 +1008,7 @@ for (const [source,want] of directCases) {
       assert.deepEqual(result.bytes,compile(source,'linux-x64').object);
     if (statements && !loop)
       assert.deepEqual(inspect(source).measure(),measure());
-    if (source === twoGuards || source === wideArm || source === both || source === pattern || source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
+    if (source === parserShape || source === twoGuards || source === wideArm || source === both || source === pattern || source === burst(8) || source === directCases.at(-1)[0] || source === addIndex) {
       for (let at=0; at<body.length; at++) {
         const bad = Buffer.from(body);
         bad[at] ^= 1;
@@ -968,6 +1019,7 @@ for (const [source,want] of directCases) {
   }
 }
 const directBad = [
+  ...[twoCalls,innerCalls,parserShape].flatMap(s=>[s,'\x01'+s,'\x02'+s]),
   acceptedGuard,'\x01'+acceptedGuard,'\x02'+acceptedGuard,
   ...badGuards.map(s=>'\x03'+s),pattern,'\x01'+pattern,'\x02'+pattern,
   ...badStatements.map(s => '\x03'+s),burst(1),'\x01'+burst(1),'\x02'+burst(1),
@@ -990,7 +1042,21 @@ const fullGuardTree = locals.reference(fullJoin).prefix;
 const shallowTree = locals.reference(acceptedGuard).prefix;
 const marker = shallowTree.indexOf(254);
 assert(marker > 0);
+const orderedTree = locals.reference(parserShape).prefix;
+const trioStart = orderedTree.indexOf(Buffer.of(16,17,2));
+assert(trioStart > 0);
+const invalidArm = (...selectors) => Buffer.concat([orderedTree.subarray(0,trioStart),
+  Buffer.from(selectors),orderedTree.subarray(trioStart+3)]);
+const fullArms = locals.reference(highWater).prefix;
+assert.equal(fullArms[10],6);
 const malformedLocals = [
+  Buffer.concat([fullArms.subarray(0,10),Buffer.of(7,4,0),fullArms.subarray(11)]),
+  ...[16,17,18,32,254,255,5,15].map(id=>invalidArm(16,17,id)),
+  ...[32,254,255,21,31].map(id=>invalidArm(16,id,2)),
+  invalidArm(16,17,18,0),invalidArm(32,0),invalidArm(16,254,11,...lit,...lit,255,255),
+  ...[1,2,3].map(n=>orderedTree.subarray(0,trioStart+n)),
+  Buffer.of(4,3,0,2,0,0,...lit,0,...lit,1,11,...lit,...lit,16,1,255,...lit,...lit),
+  Buffer.of(4,3,0,2,0,0,...lit,0,...lit,1,11,...lit,...lit,17,0,255,...lit,...lit),
   ...Array.from({length:shallowTree.length-marker},(_,j)=>shallowTree.subarray(0,marker+j)),
   ...[0,4,6,7,10,13,254,255].map(tag=>Buffer.concat([shallowTree.subarray(0,marker+1),Buffer.of(tag),shallowTree.subarray(marker+2)])),
   Buffer.of(4,1,0,1,11,...lit,...lit,254,...lit,255,...lit,...lit),
