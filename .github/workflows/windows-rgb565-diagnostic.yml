@@ -1,11 +1,7 @@
 name: Windows paired RGB565 masked arithmetic diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-rgb565.py'
-      - 'benchmarks/windows/runtime-rgb565.*'
-      - '.github/workflows/windows-rgb565-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
