@@ -1,0 +1,37 @@
+name: Experimental Linux x64 statistics CLI
+on:
+  push:
+    branches: [codex/linux-statistics-cli]
+    paths:
+      - 'cli.js'
+      - 'compiler/experimental/statistics-linux*'
+      - 'compiler/experimental/form-object-check.js'
+      - '.github/workflows/linux-statistics-cli.yml'
+permissions:
+  contents: read
+jobs:
+  native-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify base, toolchain and source graph
+        run: |
+          git log -2 --format="%H %T"
+          test "$(git rev-parse HEAD^)" = 4396f1035e5156e337b214b4b4803df693d2237d
+          git diff --exit-code HEAD^ HEAD -- runelle examples stdlib compiler/experimental/form-native.js compiler/experimental/form-reference.js compiler/experimental/form-probe.s compiler/experimental/statistics-cli.js
+          node -e "if(process.platform !== 'linux' || process.arch !== 'x64') process.exit(1)"
+          /usr/bin/as --version
+          /usr/bin/ld --version
+          sha256sum -c tools/macos/SHA256SUMS
+          node cli.js check-modules examples/statistics/digits.runelle stdlib/ascii.runelle stdlib/bounds.runelle
+      - name: Check fixed native records and fuel cutoffs
+        run: node --test --test-reporter=tap --test-name-pattern='complete statistics source and canonical|Windows bounded statistics text' compiler/experimental/form-native.test.js
+      - name: Compare actual CLI outputs and strict refusals
+        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/statistics-linux-cli.test.js compiler/experimental/statistics-cli.test.js compiler/experimental/form-text.test.js compiler/experimental/form-input.test.js cli-diagnostics-stdlib.test.js tools/macos/setup.test.js tools/macos/offline-package.test.js

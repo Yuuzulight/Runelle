@@ -87,3 +87,56 @@ Nine synthetic CLI inputs matched the interpreter, including the 35-byte
 case and three 256-byte inputs. The Linux checks cover strict refusal,
 the portable interpreter, local verification and offline package closure.
 They do not establish native CLI support on Linux or macOS.
+
+## Experimental Linux x64 checkout command
+
+From a trusted full checkout on Linux x86-64 with Node 22+ and GNU
+binutils in `/usr/bin`, run
+
+    node cli.js experimental-linux-x64-statistics examples/statistics/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+
+Expect `bytes=10 digits=4 digitSum=12`. The same 35-byte fixture from the
+Windows instructions produces `bytes=35 digits=23 digitSum=93`. Append
+`--format=json` for the standard envelope. The input is one regular binary
+file of 0 through 256 bytes. The entry and both ordered libraries must
+match the three pinned sources, with CRLF normalization allowed.
+
+| Command | Host and scope |
+| --- | --- |
+| `run-modules` | Portable interpreter with its ordinary checked module profile |
+| `experimental-win64-statistics` | Windows x64 checkout, pinned statistics program, MSVC tools and SDK |
+| `experimental-linux-x64-statistics` | Linux x64 checkout, same pinned program, GNU ELF tools |
+
+Neither experimental command falls back to interpretation. Wrong hosts
+return `UnsupportedTarget` and changed programs on supported hosts return
+`UnsupportedStatisticsSource`. The existing scalar `native` and `build`
+commands retain their original scope. Neither statistics command installs
+an executable, exposes external object loading or changes module grants.
+
+### Linux verification and limitations
+
+The Linux route retains the #183 ModuleText1 emitter, independent parser
+traversal and SysV ABI probe present in #211. Its standalone ELF object
+checker matches #196 at 2752a4bb4318ce0d7678e11205b57b16843576fd.
+The separate #196 compiler optimizations are outside this route.
+
+Every invocation compiles and links afresh. It needs a trusted system
+installation of as, readelf, objcopy, ld, nm and objdump, and an executable
+local /tmp. The runner uses absolute tool paths and a restricted child
+environment. It verifies the pinned object, compares its instructions
+with independently assembled code and checks the linked execute symbol,
+entry point, program headers, permissions and complete executable segment.
+A different toolchain layout can fail verification. The fixed static
+caller reads a 264-byte frame through standard input, checks its version,
+length and padding, then passes a by-value copy with 10,000 fuel to the
+ABI probe. The CLI checks all 80 result bytes against the source model
+before returning the decoded native string. Temporary files are removed
+on completion. There is no general native module or macOS statistics path.
+
+[Linux x64 qualification](https://github.com/Yuuzulight/Runelle/actions/runs/52550381336/job/162590854200)
+passed at 4b62c24e9a2a1009d1d50b1c17591066ede3a03d on Ubuntu 24.04 with
+GNU binutils 2.42. Both native tests and 26 CLI, profile and package tests
+passed without skips. The native suites checked 7,617 records. Sixteen
+fixed CLI inputs matched the interpreter, including empty, 35-byte and
+three different 256-byte inputs. The same checks passed locally with
+GNU binutils 2.44. This Linux job did not requalify the Windows runtime.
