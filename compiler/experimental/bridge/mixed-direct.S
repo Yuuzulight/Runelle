@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef GRAPH
+.set TOP,1
+.endif
 .ifdef TOP
 .set ENTRY,1
 .endif
@@ -21,10 +24,17 @@
 .ifdef DECL
 .ifdef ENTRY
 .ifdef TOP
+.ifdef GRAPH
+.set endcode,18741
+.set capacity,197
+.set origin,0
+.set observations,116
+.else
 .set endcode,18456
 .set capacity,138
 .set origin,0
 .set observations,100
+.endif
 .else
 .set endcode,18409
 .set capacity,115
@@ -44,7 +54,11 @@
 .set observations,48
 .endif
 .ifdef TOP
+.ifdef GRAPH
+.set meta,17184
+.else
 .set meta,16944
+.endif
 .else
 .set meta,16864
 .endif
@@ -154,6 +168,12 @@
 # Each result records the resolved token, remaining arity, pc, scanner
 # count, delimiter and lookahead. No prefix bytes are addressable.
 .Lscalar:
+.ifdef GRAPH
+    .irp idx,302,1402,2502
+    cmp ecx,\idx
+    je .Lok
+    .endr
+.endif
 .ifdef ENTRY
     cmp ecx,19
     je .Lok
@@ -275,6 +295,11 @@
     fixed 1400,11
     fixed 2500,2
 .ifdef DECL
+.ifdef GRAPH
+    fixed 302,264
+    fixed 1402,33
+    fixed 2502,1
+.endif
     fixed 301,263
     fixed 1401,22
     fixed 2501,1
@@ -285,7 +310,11 @@
     jne 1f
     mov eax,[r15+44]
     inc eax
+.ifdef GRAPH
+    cmp eax,3
+.else
     cmp eax,2
+.endif
     ja .Lbad
     cmp eax,edx
     jne .Lbad
@@ -295,8 +324,15 @@
     jne 1f
     test edx,edx
     je .Lstore
+.ifdef GRAPH
+    xor eax,eax
+    cmp DWORD PTR [r15+44],1
+    sete al
+    inc eax
+.else
     mov eax,3
     sub eax,[r15+44]
+.endif
     cmp edx,eax
     ja .Lbad
     mov eax,[r15+320]
@@ -321,6 +357,13 @@
     je 1f
     test eax,eax
     jne .Lbad
+.ifdef GRAPH
+    cmp DWORD PTR [r15+44],2
+    jne .LthirdFormal
+    mov [r15+trace+100],edx
+    jmp .Lstore
+.LthirdFormal:
+.endif
     mov eax,2
 1:
     mov [r15+rax*4+trace+48],edx
@@ -328,7 +371,11 @@
 2:
     cmp ecx,3700
     jne 1f
+.ifdef GRAPH
+    cmp DWORD PTR [r15+12],41
+.else
     cmp DWORD PTR [r15+12],30
+.endif
     jne .Lbad
     cmp DWORD PTR [r15+160],0
     jne .Lbad
@@ -428,7 +475,11 @@
     jne .Lbad
     cmp DWORD PTR [r15+76],7
     jne .Lbad
+.ifdef GRAPH
+    cmp DWORD PTR [r15+steps],3
+.else
     cmp DWORD PTR [r15+steps],2
+.endif
     jne .Lbad
     cmp [r15+28],r12d
     jne .Lbad
@@ -443,11 +494,21 @@
     add edi,4
     cmp eax,edi
     jne .Lbad
+.ifdef GRAPH
+    cmp eax,102
+    je 1f
+    cmp eax,124
+    je 1f
+    cmp eax,146
+    je 1f
+    cmp eax,168
+.else
     cmp eax,65
     je 1f
     cmp eax,87
     je 1f
     cmp eax,109
+.endif
     jne .Lbad
 1:
     mov [r15+trace+80],eax
@@ -470,8 +531,12 @@
     test edx,edx
     jz .Lstore
 .ifdef DECL
-    # The only pre-call hits are f's return and g's initializer.
+    # Pre-call lookups resolve leaf returns and the caller initializer.
+.ifdef GRAPH
+    cmp DWORD PTR [r15+12],41
+.else
     cmp DWORD PTR [r15+12],30
+.endif
     jae 2f
     cmp ecx,82
     jne .Lbad
@@ -492,7 +557,18 @@
     mov [r15+trace+64],esi
     jmp .Lstore
 1:
+.ifdef GRAPH
     cmp DWORD PTR [r15+12],26
+    jne 1f
+    cmp eax,1
+    jne .Lbad
+    mov [r15+trace+104],esi
+    jmp .Lstore
+1:
+    cmp DWORD PTR [r15+12],37
+.else
+    cmp DWORD PTR [r15+12],26
+.endif
     jne .Lbad
     cmp eax,2
     jne .Lbad
@@ -527,9 +603,15 @@
     cmp esi,edi
     jne .Lbad
     mov eax,[r15+steps]
+.ifdef GRAPH
+    cmp eax,3
+    jae .Lbad
+    imul eax,eax,16
+.else
     cmp eax,2
     jae .Lbad
     imul eax,eax,24
+.endif
     cmp DWORD PTR [r15+rax+trace],0
     jne .Lbad
     mov [r15+rax+trace],esi
@@ -548,21 +630,63 @@
 .ifdef TOP
     cmp DWORD PTR [r15+trace+88],4
     jne 2f
+.ifdef GRAPH
+    cmp DWORD PTR [r15+rcx*4],264
+    jne .Lbad
+    cmp DWORD PTR [r15+52],33
+.else
     cmp DWORD PTR [r15+rcx*4],263
     jne .Lbad
     cmp DWORD PTR [r15+52],22
+.endif
     jne .Lbad
     jmp .Lzero
 2:
 .endif
+.ifdef GRAPH
+    # Name, lookup PC and arity must describe the same earlier art.
+    mov edi,[r15+rcx*4]
+    cmp edi,262
+    jne 2f
+    cmp DWORD PTR [r15+52],11
+    jne .Lbad
+    cmp DWORD PTR [r15+332],2
+    jne .Lbad
+    jmp 3f
+2:
+    cmp edi,263
+    jne .Lbad
+    cmp DWORD PTR [r15+52],22
+    jne .Lbad
+    cmp DWORD PTR [r15+332],1
+    jne .Lbad
+3:
+    cmp DWORD PTR [r15+steps],0
+    jne 2f
+    mov [r15+trace+108],edi
+    jmp .Lzero
+2:
+    cmp edi,[r15+trace+108]
+    je .Lbad
+    mov eax,[r15+steps]
+    add eax,[r15+332]
+    cmp eax,3
+    jne .Lbad
+    mov [r15+trace+112],edi
+.else
     cmp DWORD PTR [r15+rcx*4],262
     jne .Lbad
+.endif
     jmp .Lzero
 1:
     cmp eax,3
     jne .Lbad
     mov eax,[r15+steps]
+.ifdef GRAPH
+    cmp eax,3
+.else
     cmp eax,2
+.endif
 .ifdef TOP
     jne 2f
     # One signed literal at the outer call, after the fixup.
@@ -572,7 +696,11 @@
     jne .Lbad
     cmp DWORD PTR [r15+rcx*4],1
     jne .Lbad
+.ifdef GRAPH
+    cmp DWORD PTR [r15+rcx*4-4],33
+.else
     cmp DWORD PTR [r15+rcx*4-4],22
+.endif
     jne .Lbad
     mov eax,[r15+trace+80]
     add eax,6
@@ -583,14 +711,30 @@
 2:
 .endif
     jae .Lbad
+.ifdef GRAPH
+    mov edi,[r15+332]
+    cmp DWORD PTR [r15+trace+112],0
+    je 1f
+    mov edi,3
+1:
+    sub edi,eax
+    mov esi,[r15+52]
+    cmp esi,[r15+rcx*4-4]
+    jne .Lbad
+.else
     mov edi,2
     sub edi,eax
+.endif
     cmp edi,[r15+rcx*4]
     jne .Lbad
     dec edi
     cmp edi,edx
     jne .Lbad
+.ifdef GRAPH
+    imul eax,eax,16
+.else
     imul eax,eax,24
+.endif
     lea rdi,[r15+rax+trace]
     cmp DWORD PTR [rdi],0
     je .Lbad
@@ -599,10 +743,12 @@
     mov [rdi+8],esi
     mov esi,[r15+8]
     mov [rdi+12],esi
+.ifndef GRAPH
     mov esi,[r15+4]
     mov [rdi+16],esi
     mov esi,[r15]
     mov [rdi+20],esi
+.endif
     inc DWORD PTR [r15+steps]
     jmp .Lstore
 .Lpush:
@@ -1226,7 +1372,11 @@ _start:
     jne .Lbad
     cmp DWORD PTR [r15+320],0
     jne .Lbad
+.ifdef GRAPH
+    cmp DWORD PTR [r15+steps],3
+.else
     cmp DWORD PTR [r15+steps],2
+.endif
     jne .Lbad
 .ifdef ENTRY
     cmp DWORD PTR [r15+trace+88],4

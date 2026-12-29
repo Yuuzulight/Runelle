@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  graph: {
+    cells:21000, spans:[[182,191],[109,133],[234,272]],
+    source:'7252476d912ceddf796a0ec07c1ec577c73ae730330eb320ffbc208f66f3cf42',
+    raw:'f6d551359293f82c228baf9992c8e2ac0e5cea8d400ebb82b10acfc5e5c1cb3b',
+    lower:'10789e5619de927e70d7504c167c04b8444a6777266cd581aeada77fc8694eda',
+    pass:'f51919f1d51745f239f9ca36cc7458ab81b9e36f41cef6971da4f0c078cd8ceb',
+    direct:'9aad8df7fa12ca17530eceb1b5bbc6d03e8899269bc2a41fe578f57e0f013564',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,true),
+  },
   top: {
     cells:21000, spans:[[182,191],[109,133],[234,272]],
     source:'a7c339a6ce7ed51c1ac89e6025fedde5e17f4f473bae0bd24cf5f640ffe4fa42',
@@ -196,11 +205,12 @@ function topSource(read) {
     read('decl-probe.inc').split('art main()')[0]+read('top-main.inc');
 }
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'top' ? topSource(read) : profile === 'entry'
+  const body = profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
+    : profile === 'top' ? topSource(read) : profile === 'entry'
     ? read('decl-probe.inc').split('art main()')[0]+read('entry-probe.inc')
     : read(profile+'-probe.inc');
   const probe = profile === 'decl' || profile === 'entry'
@@ -230,7 +240,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -240,7 +250,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (profile==='top' && !status) bind.witness(i,r.stdout);
+    if (['top','graph'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

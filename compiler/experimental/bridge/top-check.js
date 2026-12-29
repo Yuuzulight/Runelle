@@ -109,8 +109,15 @@ function inspect(cwd,expected,run) {
     } else direct.push([pc,jump[1],dest]);
   }
   assert.deepEqual(syscalls,[0x87,0xf2]);
-  assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],[start-13,'call',11],[start+20,'call',22]]);
-  assert.equal(calls.length,2+(start-65)/22);
+  if (expected.targets) {
+    assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],...expected.targets,[start+20,'call',33]]);
+    assert.equal(calls.length,3+(start-102)/22);
+    assert.equal(ops.get(30),'ret 0x8');
+    assert.equal(ops.get(33),'push rbp');
+  } else {
+    assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],[start-13,'call',11],[start+20,'call',22]]);
+    assert.equal(calls.length,2+(start-65)/22);
+  }
   if (site) assert(calls.includes(site-4));
   assert.equal(ops.get(0),'mov r14d,0x200');
   assert.equal(ops.get(19),'ret 0x10');
@@ -120,8 +127,8 @@ function inspect(cwd,expected,run) {
 
 // Only a byte-identical native result for a closed fixture enters the
 // object. The full linked image is checked again before process creation.
-function execute(expected,record) {
-  const bytes=validate(record,0);
+function execute(expected,record,check=validate) {
+  const bytes=check(record,0);
   assert.deepEqual(bytes,expected.full);
   const cwd=fs.mkdtempSync('/tmp/runelle-top-');
   const run=(tool,...argv)=>execFileSync(tool,argv,{cwd,env,timeout:2000,maxBuffer:65536}).toString();
@@ -140,7 +147,8 @@ function execute(expected,record) {
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 }
 
-module.exports=function fixtures(compile,interpret) {
+module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph) return require('./graph-check')(compile,interpret,execute);
   const rows=[],trusted=new Map();
   const prefix='system art f(a:Int,b:Int)->Int { return ';
   const middle=' } art g(x:Int)->Int { bind y=x return f(';

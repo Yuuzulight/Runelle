@@ -395,3 +395,15 @@ cmp top/special.stage2 top/special.stage3
 cmp top/body.stage2 top/body.stage3
 cp top/special.stage3 top/special.bin
 package top/special e6d3941d1b2489f3a74e7332586d9854e25847a85e0fc548a39a95fb808f5c4a
+
+check 7252476d912ceddf796a0ec07c1ec577c73ae730330eb320ffbc208f66f3cf42 ../graph.runelle
+check 10789e5619de927e70d7504c167c04b8444a6777266cd581aeada77fc8694eda ../graph-lower.runelle
+mkdir graph
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../graph.runelle > "graph/body.$stage"
+    timeout 5 "./$stage" < ../graph-lower.runelle > "graph/special.$stage"
+done
+cmp graph/special.stage2 graph/special.stage3
+cmp graph/body.stage2 graph/body.stage3
+cp graph/special.stage3 graph/special.bin
+package graph/special f51919f1d51745f239f9ca36cc7458ab81b9e36f41cef6971da4f0c078cd8ceb

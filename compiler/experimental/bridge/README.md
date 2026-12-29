@@ -1569,6 +1569,55 @@ are checked, but this fixed call graph cannot exhaust the budget.
   candidates. Only the first trap is accepted. These executions are
   separate from the 249 scalar ELF fixtures.
 
+### Two earlier targets in the restricted reader (GRAPH)
+
+GRAPH is a separate RNSB probe. A single generated program contains
+two sibling calls. Both must complete on a successful run.
+
+```
+system art f(a:Int,b:Int)->Int { return b }
+art g(c:Int)->Int { return c }
+art h(x:Int)->Int { bind y=x f(add(x,1),add(y,-2)) return g(add(y,7)) }
+return h(17)
+```
+
+This example returns 24. Swapping the two call expressions returns 15.
+The first call is a statement. Its result is discarded, but its argument
+checks still run. The second is the return expression. The grammar
+remains limited to f, g and h declared in that order, with two, one
+and one Int formals respectively. The first two bodies return a formal.
+The third has one local initialized from its formal. Each earlier target
+must appear exactly once, in either order. The root calls only h with a
+signed literal. No forward, recursive, indirect or nested argument calls
+are admitted.
+
+`graph-probe.inc` reuses the prior formal, binding, live reference and
+caller routines. Cell 12 retains the first resolved name until the next
+call because this subset excludes calls in arguments. The private service
+checks each table identity, signature and PC (11, 22 and 33), the active
+target during argument countdown and the two distinct earlier names.
+Three argument observations each carry resolved name, remaining arity,
+PC and read count. The 313-byte record has a 197-byte image area with
+zero padding and 116 bytes of observations. The terminal jump reaches
+102, 124, 146 or 168 according to the number of checked additions.
+
+The 18741-byte probe and 55357-byte pass have independent assembly
+oracles. Each build checks 747 sites, 750 malformed lowerings, 112
+native traces with replay and 234 empty-output rejections including all
+short capacities for the largest program. The 28 fixed sources are
+parsed independently and compared with the full hosted compiler and
+GNU assembly. All 4636 one-bit image mutations stay outside execution.
+
+Each fresh build runs one verified image per source through the pinned
+TOP runtime, including object, ELF and linked disassembly checks for both
+sibling calls. RET 16 or RET 8 cleans the matching argument list before
+the next expression. Both siblings start at depth budget 511 and reach
+510. A successful return restores 512. The maximum stack remains 72
+bytes and the trap PC identifies the failing call and operand. There
+are 16 successful results and 12 overflow traps with empty output,
+including competing faults across calls. There is no loop tick here.
+This small reader profile does not compile the depth chains below.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -1700,7 +1749,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirty-three raw and linked programs and
+oracles. The two runs must agree on all thirty-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
