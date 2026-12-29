@@ -1,0 +1,111 @@
+'use strict';
+
+// Test-only interpreter for the nullary seed/compiler subset. Decode whole
+// templates, including overflow traps and depth guards, before interpreting.
+// No executable mappings, pointers, external services or dynamic evaluation.
+const assert = require('node:assert/strict');
+
+function decode(blob, guarded) {
+  assert(blob.length > 0 && blob.length <= 65536);
+  const save = guarded ? '4156' : '', restore = guarded ? '415e' : '';
+  const service = offset => save+'41ff57'+offset+restore;
+  const trap = '7109b90300000041ff5720';
+  const binary = '89c258';
+  const templates = {
+    literal:'b8', push:'50', ret:'c3', jump:'e9', zero:'85c00f84',
+    call:(guarded ? '41ffce7909b90500000041ff5720' : '')+'e8',
+    read:service('00'), write:'89c1'+service('08'), get:'89c1'+service('10'),
+    put:binary+'89c1'+service('18'), abort:'89c1'+service('20'),
+    add:binary+'01d0'+trap, sub:binary+'29d0'+trap, mul:binary+'0fafc2'+trap,
+    band:binary+'21d0', shr:binary+'89d1d3e8',
+    eq:binary+'39d00f94c00fb6c0', lt:binary+'39d00f9cc00fb6c0',
+  };
+  const patterns = Object.entries(templates).map(([op,hex]) => [op,Buffer.from(hex,'hex')]);
+  const code = [];
+  let pc = 0;
+  if (guarded) {
+    assert.equal(blob.subarray(0,6).toString('hex'),'41be00020000');
+    pc = 6;
+  }
+  while (pc < blob.length) {
+    const at = pc;
+    const match = patterns.find(([,bytes]) => blob.subarray(pc,pc+bytes.length).equals(bytes));
+    assert(match,'unsupported bootstrap instruction at '+pc);
+    const [op,bytes] = match;
+    pc += bytes.length;
+    let arg;
+    if (['literal','jump','zero','call'].includes(op)) {
+      arg = blob.readInt32LE(pc);
+      pc += 4;
+      if (op !== 'literal') arg += pc;
+    }
+    if (op === 'call' && guarded) {
+      assert.equal(blob.subarray(pc,pc+3).toString('hex'),'41ffc6');
+      pc += 3;
+    }
+    code[at] = { op,arg,next:pc };
+  }
+  const entry = guarded ? 6 : 0;
+  assert.equal(code[entry].op,'jump');
+  for (const {op,arg,next} of Object.values(code)) {
+    if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
+    if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
+  }
+  return function interpret(input) {
+    assert(input.length <= 65536);
+    const cells = new Int32Array(65536), out = [], calls = [], values = [];
+    let pc = entry, i = 0, a = 0;
+    function pop() {
+      const floor = calls.length ? calls[calls.length-1][1] : 0;
+      if (values.length <= floor) throw Error('bootstrap stack underflow');
+      return values.pop();
+    }
+    function index(n) {
+      if (n < 0 || n >= cells.length) throw Error('bootstrap index');
+      return n;
+    }
+    for (let steps = 0; steps < 30000000; steps++) {
+      const { op,arg,next } = code[pc];
+      pc = next;
+      switch (op) {
+        case 'literal': a = arg; break;
+        case 'push':
+          if (values.length >= 4096) throw Error('bootstrap stack');
+          values.push(a); break;
+        case 'jump': pc = arg; break;
+        case 'zero': if (!a) pc = arg; break;
+        case 'call':
+          if (calls.length >= 512) throw Error('bootstrap depth');
+          calls.push([next,values.length]); pc = arg; break;
+        case 'ret': {
+          if (!calls.length) {
+            assert.equal(values.length,0);
+            return { status:a, bytes:Buffer.from(out) };
+          }
+          const [resume,depth] = calls.pop();
+          assert.equal(values.length,depth);
+          pc = resume; break;
+        }
+        case 'read': a = i < input.length ? input[i++] : -1; break;
+        case 'write':
+          assert(a >= 0 && a <= 255 && out.length < 65536);
+          out.push(a); a = 0; break;
+        case 'get': a = cells[index(a)]; break;
+        case 'put': cells[index(pop())] = a; a = 0; break;
+        case 'abort': return { status:a, bytes:Buffer.from(out) };
+        case 'add': a = pop()+a; break;
+        case 'sub': a = pop()-a; break;
+        case 'mul': a = pop()*a; break;
+        case 'band': a = pop() & a; break;
+        case 'shr': a = (pop() >>> a)|0; break;
+        case 'eq': a = Number(pop() === a); break;
+        case 'lt': a = Number(pop() < a); break;
+        default: throw Error('bootstrap opcode');
+      }
+      if (a !== (a|0)) throw Error('bootstrap overflow');
+    }
+    throw Error('bootstrap budget');
+  };
+}
+
+module.exports = { decode };

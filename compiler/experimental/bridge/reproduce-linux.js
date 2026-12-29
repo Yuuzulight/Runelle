@@ -1,0 +1,182 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { join } = require('node:path');
+const { createHash } = require('node:crypto');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers'];
+
+// Controls are data for the pinned native pass only. No returned byte
+// from a rejection can enter assembly, linking or execution.
+function rejectControls(cwd,raw,spaces=false) {
+  assert.equal(digest(raw),spaces ? '016d26610622e8b44f686331a34c62b127fb6a4bb9fa132b79790c710ad8816c' : '743d28ab030d33f8f913fb483330d04b5d0c26dcc2407f069e59a9fa3b5b47b4');
+  const controls = [raw.subarray(1),raw.subarray(0,-1),Buffer.concat([raw,Buffer.of(0)])];
+  for (const at of [18,34,49,62,129,202,237,...(spaces ? [669,693] : [398,422])]) {
+    for (let i=at; i<at+8; i++) {
+      const bad = Buffer.from(raw);
+      bad[i] ^= 1;
+      controls.push(bad);
+    }
+  }
+  for (const at of spaces ? [75,172,223,256,296,337,352,392,433,449,464,494,527,555,589,647,706,733] : [75,172,223,256,284,318,376,435,468,509,536]) {
+    for (let i=at; i<at+9; i++) {
+      const bad = Buffer.from(raw);
+      bad[i] ^= 1;
+      controls.push(bad);
+    }
+  }
+  assert.equal(controls.length,spaces ? 237 : 174);
+  for (const input of controls) {
+    const result = spawnSync(spaces ? './spaces' : './lower',[],{
+      cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status,2);
+    assert.equal(result.stdout.length,0);
+    assert.equal(result.stderr.length,0);
+  }
+}
+
+function rejectTokens(cwd,raw,kind='token') {
+  const number = kind === 'number';
+  const decimal = kind === 'decimal', field = kind === 'field';
+  assert.equal(digest(raw),number ? '83374ae92d247e0c135d8a30bca5f370430bf128baf3a765540469716bbe2ef6' :
+    decimal ? '9bc77aff8ac94835ea050299d3e4e03a8cb2891deb6f36a712cd822062eaba20' :
+    field ? 'e87c07d615c6dd5802b3e8a3aaec298383c5287b2ebad7b7fc775b203f7cfeb9' : '056a8d36c1d5fedaeac7e946eb12a3f8c559735facd3f31d51cb9a4a34204aff');
+  // One corruption per complete service or trap, plus both length errors.
+  const data = [raw.subarray(1),raw.subarray(0,-1),Buffer.concat([raw,Buffer.of(0)])];
+  for (const match of raw.toString('hex').matchAll(/415641ff57..415e|b9..00000041ff5720/g)) {
+    assert.equal(match.index%2,0);
+    const copy = Buffer.from(raw);
+    copy[match.index/2] ^= 1;
+    data.push(copy);
+  }
+  if (field || decimal || number) {
+    for (let i=2139;i<2145;i++) {
+      const copy = Buffer.from(raw);
+      copy[i] ^= 1;
+      data.push(copy);
+    }
+  }
+  assert.equal(data.length,number ? 147 : decimal ? 113 : field ? 95 : 79);
+  for (const input of data) {
+    const r = spawnSync(number ? './numbers' : decimal ? './decimals' : field ? './fields' : './tokens',[],{cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+    if (r.error) throw r.error;
+    assert.deepEqual([r.status,r.stdout.length,r.stderr.length],[2,0,0]);
+  }
+}
+
+// No generation callback. Node stages only pinned inputs, then verifies
+// the finished files after each isolated shell process has exited.
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers) {
+  assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
+  scopeRows.forEach(({source},i) => {
+    inputs['scope-'+i] = Buffer.from('\x02'+source);
+    inputs['direct-'+i] = Buffer.from(source);
+  });
+  fixtures.forEach(([source],i) => { inputs['good-'+i] = Buffer.from(source); });
+  rejected.forEach((source,i) => { inputs['bad-'+i] = Buffer.from(source); });
+  invalid.forEach((prefix,i) => { inputs['invalid-'+i] = prefix; });
+  const manifest = Object.keys(inputs).sort().map(name =>
+    digest(inputs[name])+'  ../input/'+name+'\n').join('');
+  assert.equal(digest(manifest),'df1e2c7267e830609ad9907bac50781107d0458ebe2cdbc0171c5c120ec3c940');
+  const script = fs.readFileSync(join(__dirname,'reproduce-linux.sh'));
+  function once(tamper=false) {
+    const cwd = fs.mkdtempSync('/tmp/runelle-reproduce-');
+    try {
+      fs.mkdirSync(join(cwd,'input'));
+      for (const [name,bytes] of Object.entries(inputs))
+        fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'lower.runelle'),lower,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'spaces.runelle'),skip,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'tokens.runelle'),tokens,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'fields.runelle'),fields,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'decimals.runelle'),decimals,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'numbers.runelle'),numbers,{flag:'wx'});
+      const launch = () => execFileSync('/bin/sh',['-s'],{
+        cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
+      });
+      if (tamper) {
+        fs.appendFileSync(join(cwd,'input','good-0'),' ');
+        assert.throws(launch,e => e.status === 1);
+        assert.deepEqual(fs.readdirSync(join(cwd,'out')),['inputs.sha256']);
+        return;
+      }
+      launch();
+      const read = name => fs.readFileSync(join(cwd,'out',name));
+      assert.deepEqual(read('inputs.sha256'),Buffer.from(manifest));
+      const binaries = {};
+      for (const name of programs) {
+        binaries[name] = read(name);
+        binaries[name+'.bin'] = read(name+'.bin');
+      }
+      const objects = fixtures.map(([,,root,expected,prefix],i) => {
+        assert.deepEqual(read('good-'+i+'.tree'),prefix);
+        const object = read('good-'+i+'.o');
+        assert.deepEqual(object,expected);
+        assert.deepEqual(object.subarray(549),root);
+        return object;
+      });
+      // Neither the bootstrap output nor the scope record enters a linker.
+      scopeRows.forEach(({tree,blob},i) => {
+        assert.deepEqual(read('scope-'+i+'.tree'),tree);
+        assert.deepEqual(read('direct-'+i+'.raw'),blob);
+      });
+      const reader = {raw:read('reader.stage3'),pass:read('lower.stage3'),specialized:read('specialized.stage3')};
+      assert.deepEqual(reader.pass,read('lower.text'));
+      assert.equal(digest(reader.pass),'30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504');
+      rejectControls(join(cwd,'out'),reader.raw);
+      // The complete experimental parser and the extracted probe begin with the
+      // same three helper bodies after the 11-byte entry jump.
+      assert.deepEqual(reader.raw.subarray(11,251),binaries['parse.bin'].subarray(11,251));
+      reader.scanners = ['skip','scan'].map(name => {
+        const raw = read(name+'.stage3'), specialized = read(name+'.out.stage3');
+        assert.deepEqual(raw,read(name+'.stage2'));
+        assert.deepEqual(specialized,read(name+'.out.stage2'));
+        assert.deepEqual(raw.subarray(11,251),reader.raw.subarray(11,251));
+        return {raw,specialized,pass:binaries['spaces.bin']};
+      });
+      rejectControls(join(cwd,'out'),reader.scanners[0].raw,true);
+      reader.token = {raw:read('token.stage3'),specialized:read('token.out.stage3'),pass:binaries['tokens.bin']};
+      assert.deepEqual(reader.token.raw,read('token.stage2'));
+      assert.deepEqual(reader.token.specialized,read('token.out.stage2'));
+      // The entire helper closure, excluding the entry jump and probe main,
+      // must also occur at the same offsets in the full compiler.
+      assert.deepEqual(reader.token.raw.subarray(11,2145),binaries['stage3.bin'].subarray(11,2145));
+      rejectTokens(join(cwd,'out'),reader.token.raw);
+      reader.field = {raw:read('field.stage3'),specialized:read('field.out.stage3'),pass:binaries['fields.bin']};
+      assert.deepEqual(reader.field.raw,read('field.stage2'));
+      assert.deepEqual(reader.field.specialized,read('field.out.stage2'));
+      assert.deepEqual(reader.field.raw.subarray(11,2145),reader.token.raw.subarray(11,2145));
+      rejectTokens(join(cwd,'out'),reader.field.raw,'field');
+      reader.decimal = {raw:read('decimal.stage3'),specialized:read('decimal.out.stage3'),pass:binaries['decimals.bin']};
+      assert.deepEqual(reader.decimal.raw,read('decimal.stage2'));
+      assert.deepEqual(reader.decimal.specialized,read('decimal.out.stage2'));
+      assert.deepEqual(reader.decimal.raw.subarray(11,2145),reader.token.raw.subarray(11,2145));
+      rejectTokens(join(cwd,'out'),reader.decimal.raw,'decimal');
+      reader.number = {raw:read('number.stage3'),specialized:read('number.out.stage3'),pass:binaries['numbers.bin']};
+      assert.deepEqual(reader.number.raw,read('number.stage2'));
+      assert.deepEqual(reader.number.specialized,read('number.out.stage2'));
+      assert.deepEqual(reader.number.raw.subarray(11,2762),binaries['stage3.bin'].subarray(11,2762));
+      rejectTokens(join(cwd,'out'),reader.number.raw,'number');
+      return {binaries,objects,reader};
+    } finally {
+      fs.rmSync(cwd,{recursive:true,force:true});
+    }
+  }
+  once(true); // A semantically harmless corpus change must fail before compilation.
+  const first = once(), second = once();
+  assert.deepEqual(first,second);
+  assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
+  console.log('Two fresh Linux x64 builds matched, linked SHA256',
+    Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
+  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 reader and 237 whitespace and 79 token and 95 field and 113 decimal and 147 number lowering rejections');
+  fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
+  return second.reader;
+}
+
+module.exports = { reproduce };
