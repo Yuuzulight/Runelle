@@ -121,7 +121,12 @@ art find()->Int {
 }
 art lookup()->Int { put(13,0) return find() }
 art check()->Int {
-  put(4,113) emit() put(4,9) emit() put(4,185) emit() put(4,3) emit() put(4,0) emit() put(4,0) emit() put(4,0) emit() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,32) emit()
+  if get(45) {
+    put(4,15) emit() put(4,128) emit()
+    put(6,sub(get(48),add(pc(),4))) imm()
+  } else {
+    put(4,113) emit() put(4,9) emit() put(4,185) emit() put(4,3) emit() put(4,0) emit() put(4,0) emit() put(4,0) emit() put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,32) emit()
+  }
   return 0
 }
 art guard()->Int {
@@ -578,6 +583,11 @@ art main()->Int {
   } else {}
   put(4,65) emit() put(4,190) emit() put(6,512) imm()
   put(4,233) emit() put(19,pc()) put(6,0) imm()
+  if get(45) {
+    put(48,pc())
+    put(4,185) emit() put(6,3) imm()
+    put(4,65) emit() put(4,255) emit() put(4,87) emit() put(4,32) emit()
+  } else {}
   while add(eq(tok(),get(17)),eq(tok(),212813)) {
     if eq(tok(),get(17)) { decl() } else { if eq(get(17),1876) { record() } else { bad() } }
   }
