@@ -342,3 +342,17 @@ test('element tags and lexical arm bindings through private slots',()=>{
   assert.throws(()=>compileElement(spell.replace('25','26'),w,'linux-x64'),/Invalid form IR/);
   qualify(cases.map(([s])=>s),deep,elements,compileElement,'UnsupportedData',new Map([[spell,8]]));
 });
+
+test('tagged flat forms including the pinned token.runelle source',()=>{
+  const {cases,deep,token,spell}=require('./form-payload-cases');
+  const {payloads}=require('./form-ir');
+  const {compilePayload}=require('./form-native');
+  const w=payloads.lower(token);
+  assert.throws(()=>compilePayload(token,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[2][1][2][3][0][2]=3;
+  assert.throws(()=>compilePayload(token,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compilePayload(token.replace('span.width','span.start'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),deep,payloads,compilePayload,'UnsupportedData',
+    new Map([[spell,15]]),new Map([[token,{value:5,spent:9}]]));
+});

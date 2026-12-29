@@ -87,7 +87,11 @@ module.exports=function reference(source) {
             const variant=Array.from(p.data.get(n.type).members.values())[n.tag];
             if (!variant || n.args.length!==Number(!!variant.type)) throw Error('Invalid variant');
             if (!variant.type) return emit('mov eax,'+n.tag,'movd xmm0,eax');
-            if (lanes(variant.type)!==1) throw Error('Invalid payload');
+            const child=p.data.get(variant.type);
+            if (child && (child.kind!=='struct' || Array.from(child.members.values()).some(
+              m=>m.type!=='Int' && m.type!=='Bool'))) throw Error('Invalid payload depth');
+            if (n.args[0].type!==variant.type || lanes(variant.type)+1>4)
+              throw Error('Invalid payload span');
             tree(n.args[0]);
             return emit('pslldq xmm0,4','mov eax,'+n.tag,'movd xmm1,eax','por xmm0,xmm1');
           }
