@@ -309,3 +309,23 @@ test('nested by-value children and projections through private Slots ABI',()=>{
   assert.throws(()=>compileNested(spell,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
   qualify(cases.map(([s])=>s),deep,nested,compileNested,'UnsupportedData',new Map([[spell,16]]));
 });
+
+test('closed source specializations through nested slots and static grants',()=>{
+  const {cases,deep,cast,twins}=require('./form-composed-cases');
+  const {incantation,choose,strongest}=require('./form-mono-cases');
+  const {spell}=require('./form-nested-cases');
+  const {composed}=require('./form-source');
+  const {compileComposed}=require('./form-native');
+  const w=composed.lower(twins);
+  assert.throws(()=>compileComposed(twins,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[4][0][3]=1;
+  assert.throws(()=>compileComposed(twins,JSON.stringify(bad),'linux-x64'),/Invalid body IR/);
+  assert.throws(()=>compileComposed(twins.replace('a.c.x,b.c.x','b.c.x,a.c.x'),w,'linux-x64'),/Invalid body IR/);
+  function refusal(s) {
+    const p=require('../../runelle/pure').parse(s);
+    return p.hasTraits?'UnsupportedTraits':p.hasGenerics?'UnsupportedGenerics':'UnsupportedData';
+  }
+  qualify(cases.map(([s])=>s),deep,composed,compileComposed,refusal,
+    new Map([[incantation,9],[choose,12],[strongest,18],[spell,16],[cast,48]]));
+});

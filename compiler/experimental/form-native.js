@@ -139,6 +139,11 @@ function compileSourceBody(source,wire,target) {
 
 module.exports={
   compileSourceBody,compileBody,
+  compileComposed(source,wire,target) {
+    if (target!=='linux-x64') throw Error('Unsupported target');
+    const concrete=require('./form-source').composed.bind(source,wire);
+    return encode(source,concrete,target,require('./form-nested-layout').composedLayout);
+  },
   compileNested:(source,wire,target)=>encode(source,wire,target,require('./form-nested-layout').layout),
   compile:(source,wire,target)=>encode(source,wire,target,layout),
   compileMono:(source,wire,target)=>encode(source,wire,target,monoLayout),

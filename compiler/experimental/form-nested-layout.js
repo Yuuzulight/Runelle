@@ -1,15 +1,15 @@
 'use strict';
-const {nested}=require('./form-ir');
-const {copy}=require('./form-layout');
+const {nested,nestedMono}=require('./form-ir');
+const {copy,orderedRoutines}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid nested layout'); }
 
 // Walk the source declarations independently. Enumerate scalar leaves in
 // declaration order, including both occurrences of a repeated child type.
-function validate(source,plan) {
+function checkPlan(source,plan,mixed) {
   check(typeof plan==='string' && plan.length<=65536);
   const p=parse(source),rows=[],calls=[];
-  check(!p.hasGenerics && !p.hasTraits && p.data.size>0 && p.data.size<=16);
+  check((mixed || (!p.hasGenerics && !p.hasTraits && p.data.size>0)) && p.data.size<=16);
   for (const [name,d] of p.data) {
     check(d.kind==='struct' && d.members.size>0);
     const row=[];
@@ -24,7 +24,7 @@ function validate(source,plan) {
     }
     rows.push([name,row]);
   }
-  for (const f of p.functions.values()) {
+  for (const f of orderedRoutines(p)) {
     const slots=[];
     for (const t of f.types.slice().reverse()) slots.unshift([t,16*(slots.length+1)]);
     calls.push([slots,f.body.type]);
@@ -33,8 +33,8 @@ function validate(source,plan) {
   check(plan===JSON.stringify(['NestedSlots1',rows,calls]));
 }
 
-function layout(source,wire) {
-  nested.prepare(source,wire);
+function build(source,wire,mixed) {
+  (mixed?nestedMono:nested).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const sizes=new Map([['Int',4],['Bool',4]]),rows=new Map();
   for (const [type,members] of defs) {
@@ -48,7 +48,7 @@ function layout(source,wire) {
   }
   const calls=fns.map(([params,t])=>[params.map((p,i)=>[p,16*(params.length-i)]),t]);
   const plan=JSON.stringify(['NestedSlots1',[...rows],calls]);
-  validate(source,plan);
+  checkPlan(source,plan,mixed);
 
   // Test codec only. Nested values carry a static type at each boundary.
   function encode(type,value) {
@@ -92,4 +92,7 @@ function decode(source,expected,actual,bytes) {
   while (i<16) check(b[i++]===0);
   return value;
 }
-module.exports={layout,validate,decode};
+module.exports={
+  layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
+  composedLayout:(s,w)=>build(s,w,true),validateComposed:(s,p)=>checkPlan(s,p,true)
+};

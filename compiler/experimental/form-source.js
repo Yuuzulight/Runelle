@@ -1,7 +1,7 @@
 'use strict';
 const {parse:checked}=require('../../runelle/pure');
 const {Fault}=require('../../runelle/check');
-const {mono}=require('./form-ir');
+const {mono,nestedMono}=require('./form-ir');
 const {parse,abstract,substitute,variable:T,scalar,tuple,bounded,check}=require('./form-substitution');
 
 // The parser retains declaration slots and explicit grants. Recover a
@@ -13,14 +13,29 @@ function symbolic({slots,trait}) {
   return [params,T,refs.length===1?refs[0]:['if',T,null,refs]];
 }
 
-function lower(source) {
+// Only a concrete grant's directly declared children can occur as
+// fixed nominal types in its lifted body. Never infer by layout equality.
+function children(layouts,owner,mixed) {
+  const result=new Set();
+  if (!mixed) return result;
+  check(bounded(layouts,16) && layouts.every(row=>tuple(row,2)));
+  const fields=new Map(layouts).get(owner);
+  check(bounded(fields,4));
+  for (const field of fields) {
+    check(tuple(field,2) && typeof field[1]==='string');
+    if (!scalar(field[1])) result.add(field[1]);
+  }
+  return result;
+}
+
+function lowerProgram(source,mixed) {
   const p=checked(source);
   if (p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const layouts=Array.from(p.data,([key,d])=>{
     if (d.kind!=='struct') throw new Fault('UnsupportedFormProfile');
     return [key,Array.from(d.members,([field,m])=>{
-      if (!scalar(m.type)) throw new Fault('UnsupportedFormProfile');
+      if (!mixed && !scalar(m.type)) throw new Fault('UnsupportedFormProfile');
       return [field,m.type];
     })];
   });
@@ -64,11 +79,11 @@ function lower(source) {
   const lifted=new Set();
   for (const [,,t,id] of grants) {
     if (scalar(t) || lifted.has(id)) continue;
-    functions[id]=['method',abstract(functions[id],t,new Map())];
+    functions[id]=['method',abstract(functions[id],t,new Map(),children(layouts,t,mixed))];
     lifted.add(id);
   }
-  const wire=JSON.stringify(['SourceBody1',layouts,functions,templates,requests,grants]);
-  expand(wire);
+  const wire=JSON.stringify([mixed?'SourceNested1':'SourceBody1',layouts,functions,templates,requests,grants]);
+  expandProgram(wire,mixed);
   return wire;
 }
 
@@ -98,8 +113,8 @@ function inspect(template) {
   return {kind:2,first:a[2],yes:left[2]};
 }
 
-function expand(wire) {
-  const [,layouts,functions,templates,requests,grants]=parse(wire,'SourceBody1');
+function expandProgram(wire,mixed) {
+  const [,layouts,functions,templates,requests,grants]=parse(wire,mixed?'SourceNested1':'SourceBody1');
   check(bounded(functions,33) && bounded(templates,16) && bounded(requests,16) && bounded(grants,16));
   const names=new Set(),used=new Set(),budget={nodes:1024};
   const info=templates.map(row=>{
@@ -124,7 +139,7 @@ function expand(wire) {
       const fn=functions[k];
       check(tuple(fn,3) && bounded(fn[0],16) && fn[0].every(scalar) && scalar(fn[1]));
       return k;
-    });
+    },children(layouts,t,mixed));
   }
   const tables=[[],[],[],grants];
   let previous=-1;
@@ -147,15 +162,22 @@ function expand(wire) {
     tables[kind].push(kind===0?[id,name,t]:kind===1?[id,name,t,yes]:[id,name,g,first,yes]);
   }
   check(used.size===templates.length);
-  const concrete=JSON.stringify(['Mono1',layouts,functions,tables]);
-  mono.verify(concrete);
+  const concrete=JSON.stringify([mixed?'NestedMono1':'Mono1',layouts,functions,tables]);
+  (mixed?nestedMono:mono).verify(concrete);
   return concrete;
 }
 
-function bind(source,wire) {
-  const concrete=expand(wire);
-  check(lower(source)===wire);
-  return concrete;
+function profile(mixed) {
+  const lower=source=>lowerProgram(source,mixed);
+  const expand=wire=>expandProgram(wire,mixed);
+  function bind(source,wire) {
+    const concrete=expand(wire);
+    check(lower(source)===wire);
+    return concrete;
+  }
+  function prepare(source,wire) {
+    return (mixed?nestedMono:mono).prepare(source,bind(source,wire));
+  }
+  return Object.freeze({lower,expand,bind,prepare});
 }
-function prepare(source,wire) { return mono.prepare(source,bind(source,wire)); }
-module.exports={lower,expand,bind,prepare};
+module.exports={...profile(false),composed:profile(true)};

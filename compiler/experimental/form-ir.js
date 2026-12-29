@@ -11,12 +11,18 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
+function features(version) {
+  const mixed=version==='Mono1'||version==='NestedMono1';
+  const nested=version==='Nested1'||version==='NestedMono1';
+  const selectors=version!=='Forms1' && version!=='Nested1';
+  return {mixed,nested,selectors};
+}
+
 // [version, [[nominal name, [[field name, field type], ...]], ...],
 //  [[parameter types, return type, expression], ...]] with entry last.
 // Expressions are [opcode, type, immediate, ordered children].
 function verifyProgram(wire,version) {
-  const nested=version==='Nested1';
-  const selectors=version!=='Forms1' && !nested;
+  const {mixed,nested,selectors}=features(version);
   check(typeof wire==='string' && wire.length<=65536);
   let nesting=0;
   for (const c of wire) {
@@ -101,7 +107,7 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
-  if (version==='Mono1') verifyClosure(ir[3],functions,called);
+  if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
   return functions;
@@ -168,10 +174,9 @@ function verifyClosure(tables,functions,called) {
 }
 
 function lowerProgram(source,version) {
-  const nested=version==='Nested1';
-  const selectors=version!=='Forms1' && !nested;
+  const {mixed,nested,selectors}=features(version);
   const p=parse(source);
-  if (p.hasTraits && version!=='Grant1' && version!=='Mono1') throw new Fault('UnsupportedTraits');
+  if (p.hasTraits && version!=='Grant1' && !mixed) throw new Fault('UnsupportedTraits');
   if (p.hasGenerics && !selectors) throw new Fault('UnsupportedGenerics');
   if ((!selectors && !p.data.size) || p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
@@ -182,7 +187,7 @@ function lowerProgram(source,version) {
       return [field,m.type];
     })];
   });
-  const {ids,instances,grants}=grantProfile.schedule(p,version);
+  const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
     if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
@@ -249,4 +254,7 @@ function profile(version) {
     prepare:(source,wire)=>prepareProgram(source,wire,version)
   });
 }
-module.exports={...profile('Forms1'),nested:profile('Nested1'),selectors:profile('Choose1'),grants:profile('Grant1'),mono:profile('Mono1')};
+module.exports={
+  ...profile('Forms1'),nested:profile('Nested1'),selectors:profile('Choose1'),
+  grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1')
+};

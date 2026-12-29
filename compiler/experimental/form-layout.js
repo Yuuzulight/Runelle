@@ -41,18 +41,7 @@ function build(source,wire,profile) {
 }
 
 // Derive every field and argument displacement again from the checked AST.
-function validate(source,plan) {
-  requireLayout(typeof plan==='string' && plan.length<=65536);
-  const p=parse(source),rows=[],calls=[];
-  for (const [name,d] of p.data) {
-    requireLayout(d.kind==='struct' && d.members.size<=4);
-    const members=[];
-    for (const [key,m] of d.members) {
-      requireLayout(m.type==='Int'||m.type==='Bool');
-      members.push([key,m.type,m.index<<2]);
-    }
-    rows.push([name,members]);
-  }
+function orderedRoutines(p) {
   const routines=[];
   for (const declaration of p.functions.values()) {
     if (declaration.generic) {
@@ -69,7 +58,21 @@ function validate(source,plan) {
       }
     }
   }
-  for (const f of routines) {
+  return routines;
+}
+function validate(source,plan) {
+  requireLayout(typeof plan==='string' && plan.length<=65536);
+  const p=parse(source),rows=[],calls=[];
+  for (const [name,d] of p.data) {
+    requireLayout(d.kind==='struct' && d.members.size<=4);
+    const members=[];
+    for (const [key,m] of d.members) {
+      requireLayout(m.type==='Int'||m.type==='Bool');
+      members.push([key,m.type,m.index<<2]);
+    }
+    rows.push([name,members]);
+  }
+  for (const f of orderedRoutines(p)) {
     const slots=[];
     let address=16;
     for (const t of f.types.slice().reverse()) {
@@ -122,5 +125,5 @@ module.exports={
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
   grantLayout:(source,wire)=>build(source,wire,grants.prepare),
   monoLayout:(source,wire)=>build(source,wire,mono.prepare),
-  copy,validate,decode,result
+  orderedRoutines,copy,validate,decode,result
 };
