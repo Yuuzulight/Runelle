@@ -12,8 +12,7 @@ const { assembly } = require('./reference');
 const { validate,validateLinked } = require('./validate');
 
 assert.equal(process.cwd(),join(__dirname,'../..'));
-assert.equal(process.platform,'linux');
-assert.equal(process.arch,'x64');
+const { qualifyHost } = require('./qualification');
 const mode = process.argv[2];
 const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
 const division=['--division','--division-triage','--division-confirm'].includes(mode);
@@ -97,7 +96,7 @@ function pack(source,rows) {
   });
   return data;
 }
-const cwd=fs.mkdtempSync('/tmp/runelle-i32-');
+let cwd;
 function tool(file,args,input) {
   return execFileSync(file,args,{cwd,input,timeout:5000,maxBuffer:262144,
     env:{PATH:process.env.PATH,LC_ALL:'C'}});
@@ -162,49 +161,59 @@ function checkPrefixes() {
 function check(data) {
   assert.equal(tool('./main',['verify'],data).toString(),data.length/16+'\n');
 }
-try {
-  tool('cc',[...(leaf?['-DLEAF_BATCH']:[]),'-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
-  tool('as',['--64','-o','probe.o',join(__dirname,'pair-probe.s')]);
-  for (const [source,rows] of fixtures) {
-    const data=pack(source,rows);
-    qualify(source);
-    check(data);
-    if (source===sum) checkPrefixes();
+// The last affordable add can fault before a later fuel failure.
+// The following add must lose to fuel, even with the same seed.
+const extra=[
+  ['if lt(i,1426) {add(x,0)} else {add(x,1)}',false,
+    [[1426,max,max],[1427,max,Overflow],[1428,max,Overflow],[1428,0,Limit]]],
+  ['if lt(i,1427) {add(x,0)} else {add(x,1)}',true,
+    [[max,1427,max],[max,1428,Limit],[max,-1,Limit]]],
+  ['add(mul(x,2),i)',true,[[3,3,28],[min,0,min],[max,1,Overflow],[max,10000,Overflow]]],
+  ['div(sub(x,i),3)',false,[[1,-10,-3],[2,16,1],[1,min,-715827882]]],
+  ['add(if lt(x,0) {sub(x,1)} else {add(x,1)},x)',false,
+    [[2,1,7],[1,-1,-3],[1,min,Overflow]]],
+  // Ineligible shapes retain generic fault and path-dependent charges.
+  ['if lt(x,i) {x} else {add(x,1)}',false,[[1500,-1,-1],[1500,1,Limit]]],
+  ['div(add(x,i),i)',false,[[1,0,Division],[0,max,max]]],
+  ['div(add(x,i),-1)',false,[[1,min,Overflow],[1,1,-1]]],
+];
+const additional=extra.map(([body,swapped,rows])=>[
+  closed(swapped?'repeat(b,a,s)':'repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} '),rows,
+]);
+const extraSources=additional.map(([source])=>source);
+// Exercise the #122 division and #126 guard paths in the default
+// qualification too, without requiring historical benchmark checkouts.
+const feedback=[
+  [closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return if lt(x,i) {add(x,17)} else {sub(x,13)}} '),
+    [[0,min,min],[1,min,min+17],[1,max,max-13],[2,0,4],[1428,0,Limit]]],
+  [closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return div(add(mul(x,3),i),4)} '),
+    [[1,-7,-5],[2,8,4],[1,max,Overflow],[1428,0,Limit],[10001,max,Limit]]],
+];
+const corpus=[...fixtures,...additional,...feedback];
+const records=corpus.map(([source,rows])=>pack(source,rows));
+qualifyHost(corpus.map(([source])=>source),true,nativeQualification,mode);
+
+function nativeQualification() {
+  cwd=fs.mkdtempSync('/tmp/runelle-i32-');
+  try {
+    tool('cc',[...(leaf?['-DLEAF_BATCH']:[]),'-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
+    tool('as',['--64','-o','probe.o',join(__dirname,'pair-probe.s')]);
+    for (const [i,[source]] of corpus.entries()) {
+      qualify(source);
+      check(records[i]);
+      if (source===sum) checkPrefixes();
+    }
+    console.error(feedback.length,'feedback objects,',feedback.flatMap(f=>f[1]).length,'cases');
+    console.error(extra.length,'additional objects,',extra.flatMap(f=>f[2]).length,'step cases');
+    for (const length of [0,15,17,4097]) {
+      assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
+    }
+    console.error(fixtures.length,'objects,',fixtures.flatMap(f=>f[1]).length,'pairs verified directly and via ABI probe');
+    if (workloads) compareWorkloads(extraSources);
+    else if (mode) benchmark();
+  } finally {
+    fs.rmSync(cwd,{recursive:true,force:true});
   }
-  // The last affordable add can fault before a later fuel failure.
-  // The following add must lose to fuel, even with the same seed.
-  const extra=[
-    ['if lt(i,1426) {add(x,0)} else {add(x,1)}',false,
-      [[1426,max,max],[1427,max,Overflow],[1428,max,Overflow],[1428,0,Limit]]],
-    ['if lt(i,1427) {add(x,0)} else {add(x,1)}',true,
-      [[max,1427,max],[max,1428,Limit],[max,-1,Limit]]],
-    ['add(mul(x,2),i)',true,[[3,3,28],[min,0,min],[max,1,Overflow],[max,10000,Overflow]]],
-    ['div(sub(x,i),3)',false,[[1,-10,-3],[2,16,1],[1,min,-715827882]]],
-    ['add(if lt(x,0) {sub(x,1)} else {add(x,1)},x)',false,
-      [[2,1,7],[1,-1,-3],[1,min,Overflow]]],
-    // Ineligible shapes retain generic fault and path-dependent charges.
-    ['if lt(x,i) {x} else {add(x,1)}',false,[[1500,-1,-1],[1500,1,Limit]]],
-    ['div(add(x,i),i)',false,[[1,0,Division],[0,max,max]]],
-    ['div(add(x,i),-1)',false,[[1,min,Overflow],[1,1,-1]]],
-  ];
-  const extraSources=[];
-  for (const [body,swapped,rows] of extra) {
-    const source=closed(swapped?'repeat(b,a,s)':'repeat(a,b,s)',
-      'fn s(x:Int,i:Int)->Int{return '+body+'} ');
-    extraSources.push(source);
-    const data=pack(source,rows);
-    qualify(source);
-    check(data);
-  }
-  console.error(extra.length,'additional objects,',extra.flatMap(f=>f[2]).length,'step cases');
-  for (const length of [0,15,17,4097]) {
-    assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
-  }
-  console.error(fixtures.length,'objects,',fixtures.flatMap(f=>f[1]).length,'pairs verified directly and via ABI probe');
-  if (workloads) compareWorkloads(extraSources);
-  else if (mode) benchmark();
-} finally {
-  fs.rmSync(cwd,{recursive:true,force:true});
 }
 
 function benchmark() {

@@ -1,5 +1,53 @@
 # Experimental Linux x64 scalar objects
 
+## Qualification boundary for the performance stack
+
+The baseline is #126 at `3425ea6487c5ce41cbae372a81b3f01f7013f0e8`,
+on main → #104 → #112 → #114 → #116 → #119 → #122 → #123 → #126.
+This profile excludes the separate bootstrap bridge and Bytes work.
+The JS API produces a Linux x64 object in memory on any supported Node
+host. Only a Linux x64 process can enter these tests' native stage.
+
+From a trusted checkout root with Node 22 or 24, run both test files.
+
+    node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/linux-x64.test.js compiler/experimental/pair.test.js
+
+| Host | What the default tests establish |
+|---|---|
+| All | Check known interpreter answers, deterministic typed IR, symbolic listings, full ELF bytes, malformed inputs, corruption and target rejection. The fixed corpus has 61 closed and 26 pair objects, including threshold and weighted steps. |
+| Windows x64, macOS arm64 and Intel, other foreign hosts | Reject the actual host target and Linux native staging. No temporary object directory, tool invocation, linking or executable. Explicit native benchmark modes fail on these hosts. |
+| Linux x64 | Additionally assemble the independent listing, compare every code byte before linking and after linking, execute fixed programs and exercise the pair ABI probe and prefix boundaries. Missing native tools or mismatches fail the test. |
+
+The test-only host gate rejects unsupported combinations before the callback
+that creates a staging directory. Tests also exercise Windows x64, both
+macOS architectures and Linux arm64 as rejected platform/architecture
+pairs on every host. These cases do not stand in for CI on those systems.
+No platform is excluded from discovery and the parity verifier is unchanged.
+The portable digest covers, in fixture order, UTF-8 JSON of each verified IR,
+the symbolic assembly text and the complete object. Its baseline is the
+unchanged #126 backend. The portable check shares the encoder and does
+not claim native parity or independently assembled code on foreign hosts.
+
+### Private ABI and language coverage
+
+Each ELF object exports exactly one entry. Both return an eight-byte
+SysV word in rax. Successful Int results are sign-extended and successful
+Bool results are 0 or 1. Fault words are positive 2147483648 (Overflow),
+2147483649 (Division) and 2147483650 (Limit). The JS result also records
+the static return type.
+
+| API and symbol | Supported inputs and limits |
+|---|---|
+| `compile` → `int64_t execute(void)` | Closed Int or Bool program with no runtime arguments. |
+| `compilePair` → `int64_t pairi32(int32_t a, int32_t b)` | Private experiment. The verified root calls the last declared (Int, Int) → Int function with two literal zeros. The low 32 bits of rdi and rsi replace those slots. No pointers or caller-owned buffers. See [the ABI probe and contract](PAIR.md). |
+| Shared scalar subset | Pure program and supported system scalar spelling, signed Int32 and Bool literals and parameters, checked add/subtract/multiply, truncating signed division, less-than, equality, Boolean negation, lazy if, backward calls and bounded repeat. The budget is 10000 expression visits. Counts must be in 0 through 10000 and may exhaust fuel earlier. |
+| Outside this profile | Bytes and input streams, strings, constant declarations, collections and user-defined data, traits, generics, modules, recursive calls, mutable state, host I/O and arbitrary capabilities. No native macOS, Windows or ARM object target, public pair ABI or CLI integration. |
+
+The optimized paths rely on proven bounds and retain checked fallbacks.
+See [the workload proofs and original raw measurements](WORKLOADS.md).
+Benchmark comparison modes require their documented pinned sibling
+checkouts. The default qualification has no such dependency.
+
 From the trusted checkout root on Linux x86-64 with Node 24, system cc,
 GNU binutils (tested with 2.44) and coreutils, run the fixed qualification set.
 
@@ -23,14 +71,14 @@ No Rust, Wasm, C source translation or assembler participates in emission.
   Bool and signed Int literals, parameter indices, backwards-only calls,
   repeat step types, the argument-free root and size/depth budgets.
 - `compiler/x64.js:encode` shares the expression encoder with Windows COFF.
-  Linux exports only SysV `int64_t execute(void)` per ABI_AND_INTEROP.md.
+  The closed API exports SysV `int64_t execute(void)` per ABI_AND_INTEROP.md.
   Entry rsp is 8 mod 16. Saving rbp and r12 and reserving eight bytes aligns
   the root call. The wrapper restores rsp through r12 on success and on
   nonlocal faults, then restores both saved registers. Other nonvolatile
   registers are untouched. Private calls push arguments left to right in
   eight-byte slots and read the low 32 bits. They never call host functions.
-- Each expression decrements r11d from 10000 before evaluation. Only the
-  chosen conditional arm executes. Repeat evaluates count and seed before
+- The generic path decrements r11d from 10000 per expression. Only the
+  selected arm contributes observable effects and fuel costs. Repeat evaluates count and seed before
   checking the unsigned bound. The wrapper sign extends successful eax and
   zero extends fault words 0x80000000 through 0x80000002 for Overflow,
   Division and Limit. Result type stays with the object in JS.
@@ -41,7 +89,7 @@ No Rust, Wasm, C source translation or assembler participates in emission.
 
 ## Evidence and limits
 
-The test trusts the checkout, system tools, linker and C runtime. It accepts
+The Linux native phase trusts the checkout, system tools, linker and C runtime. It accepts
 no files or source arguments. It checks repeated object bytes and independently
 assembles a symbolic instruction listing from verified IR using GNU as.
 The reference is never linked. Before linking the generated object the test

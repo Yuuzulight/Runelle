@@ -12,8 +12,7 @@ const { sysvText } = require('../x64');
 const { assembly } = require('./reference');
 const { compile } = require('./linux-x64');
 
-assert.equal(process.platform,'linux');
-assert.equal(process.arch,'x64');
+const { qualifyHost } = require('./qualification');
 assert.equal(process.argv.length,2);
 const build = source => compile(source,'linux-x64');
 assert.throws(() => compile('program return 0','linux-arm64'),/Unsupported target/);
@@ -112,13 +111,20 @@ function decode(out,type) {
 assert.throws(() => decode(Buffer.alloc(8,255),'Bool'));
 assert.throws(() => decode(Buffer.alloc(8,127),'Int'));
 
-const cwd = fs.mkdtempSync('/tmp/runelle-elf-');
-function tool(file,args,input) {
-  return execFileSync(file,args,{ cwd,input,timeout:5000,maxBuffer:262144,
-    env:{ PATH:'/usr/bin:/bin', LC_ALL:'C' } });
-}
-try {
-  tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
+const sources = fixtures.map(([s,want])=>{
+  const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
+  assert.equal(expected(source),want,source);
+  return source;
+});
+qualifyHost(sources,false,nativeQualification);
+function nativeQualification() {
+  const cwd = fs.mkdtempSync('/tmp/runelle-elf-');
+  function tool(file,args,input) {
+    return execFileSync(file,args,{ cwd,input,timeout:5000,maxBuffer:262144,
+      env:{ PATH:'/usr/bin:/bin', LC_ALL:'C' } });
+  }
+  try {
+    tool('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],`
 #include <stdint.h>
 #include <stdio.h>
 extern int64_t execute(void);
@@ -127,37 +133,36 @@ int main(void) {
   return fwrite(&result, sizeof result, 1, stdout) != 1;
 }
 `);
-  const digest = require('node:crypto').createHash('sha256');
-  for (const [s,want] of fixtures) {
-    const source = /^(program|system)\b/.test(s) ? s : 'program '+s;
-    const oracle = expected(source);
-    assert.equal(oracle,want,source);
-    const ir = lower(source);
-    verify(ir);
-    const asm = assembly(ir);
-    assert.equal(asm,assembly(lower(source)));
-    tool('as',['--64','-o','ref.o'],asm);
-    assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
-    tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
-    const code = fs.readFileSync(join(cwd,'ref.bin'));
-    const { object,type } = build(source);
-    assert.deepEqual(build(source),{ object,type });
-    digest.update(object);
-    validate(object,code);
-    for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
-      const bad = Buffer.from(object);
-      bad[at] ^= 1;
-      assert.throws(() => validate(bad,code),assert.AssertionError);
+    const digest = require('node:crypto').createHash('sha256');
+    for (const [i,source] of sources.entries()) {
+      const oracle = fixtures[i][1]; // checked against the interpreter above
+      const ir = lower(source);
+      verify(ir);
+      const asm = assembly(ir);
+      assert.equal(asm,assembly(lower(source)));
+      tool('as',['--64','-o','ref.o'],asm);
+      assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
+      tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
+      const code = fs.readFileSync(join(cwd,'ref.bin'));
+      const { object,type } = build(source);
+      assert.deepEqual(build(source),{ object,type });
+      digest.update(object);
+      validate(object,code);
+      for (const at of [18,136,152,196,232,414,432,480,496,497,object.length-1]) {
+        const bad = Buffer.from(object);
+        bad[at] ^= 1;
+        assert.throws(() => validate(bad,code),assert.AssertionError);
+      }
+      assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
+      fs.writeFileSync(join(cwd,'main.o'),object);
+      tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
+      validateLinked(cwd,tool,code);
+      assert.equal(decode(tool('./main',[]),type),oracle,source);
     }
-    assert.throws(() => validate(object.subarray(1),code),assert.AssertionError);
-    fs.writeFileSync(join(cwd,'main.o'),object);
-    tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
-    validateLinked(cwd,tool,code);
-    assert.equal(decode(tool('./main',[]),type),oracle,source);
+    // Concatenated execute(void) objects from #112, 58f7723.
+    assert.equal(digest.digest('hex'),'5c430efb6de19fad3c46b03cc787db5d225f66ee10bbd23dcc35cd2bb871eb65');
+    console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
+  } finally {
+    fs.rmSync(cwd,{recursive:true,force:true});
   }
-  // Concatenated execute(void) objects from #112, 58f7723.
-  assert.equal(digest.digest('hex'),'5c430efb6de19fad3c46b03cc787db5d225f66ee10bbd23dcc35cd2bb871eb65');
-  console.log(fixtures.length,'validated Linux x64 executions matched the interpreter');
-} finally {
-  fs.rmSync(cwd,{recursive:true,force:true});
 }
