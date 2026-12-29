@@ -25,15 +25,15 @@ function combineProbe(argument){
   if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
   return emitProbe(require('./form-win64-combine').combineBudgets,argument,true,true);
 }
-function scanProbe(argument,batch){
+function scanProbe(argument,batch,fused=false){
   if(!Buffer.isBuffer(argument)||argument.length!==264)throw Error('Invalid caller frame');
-  return emitProbe(batch,argument,false,false,true);
+  return emitProbe(batch,argument,false,false,true,null,fused);
 }
-function textProbe(argument,batch,text){
+function textProbe(argument,batch,text,fused=false){
   if(!Buffer.isBuffer(argument)||argument.length!==264||text.template.length!==65)throw Error('Invalid text caller');
-  return emitProbe(batch,argument,false,false,true,text);
+  return emitProbe(batch,argument,false,false,true,text,fused);
 }
-function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=null){
+function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=null,fused=false){
   const frame=argument?.length===264;
   const stride=text?240:scan?144:digits?168:argument?88:24;
   const setup=[],verify=[],save=[];
@@ -105,7 +105,7 @@ function emitProbe(inputs,argument,digits=false,combine=false,scan=false,text=nu
   if(scan){
     let max=0;
     const length=argument.readUInt32LE(4);
-    if(argument.readUInt32LE()===1&&length<=256&&argument.subarray(8+length).every(x=>x===0)){
+    if(!fused&&argument.readUInt32LE()===1&&length<=256&&argument.subarray(8+length).every(x=>x===0)){
       for(let i=0;i<length;i+=16){
         const codes=argument.subarray(8+i,8+Math.min(i+16,length));
         max=Math.max(max,codes.filter(x=>x>=48&&x<=57).length);

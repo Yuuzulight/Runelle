@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {sum,count}=require('./form-input-cases');
 const {encode}=require('./form-input');
 
-function scanReference({field,text}){
+function scanReference({field,text,fused,lo=48,hi=58}){
   return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     'cmp DWORD PTR [rdx],1','jne short bad_frame','mov eax,DWORD PTR [rdx+4]',
     'check_padding:','cmp eax,256','ja short bad_frame','je short begin_scan',
@@ -14,18 +14,27 @@ function scanReference({field,text}){
     'cmp r11d,DWORD PTR [rdx+4]','ja short remainder_block','add r9d,426','jmp short filter_start',
     'remainder_block:','inc DWORD PTR [rsp+12]','mov r11d,DWORD PTR [rdx+4]',
     'mov eax,r11d','and eax,15','imul eax,eax,25','add eax,24','add r9d,eax',
-    'filter_start:','xor ecx,ecx','read_next:','cmp r10d,r11d','jae short charge_digits',
-    'movzx eax,BYTE PTR [rdx+r10*1+8]','cmp al,48','jb short advance_byte',
-    'add r9d,2','cmp al,58','jae short advance_byte','mov BYTE PTR [rsp+rcx*1+24],al',
-    'inc ecx','advance_byte:','inc r10d','jmp short read_next',
-    'charge_digits:','imul eax,ecx,7','add r9d,eax','cmp r9d,DWORD PTR [rsp+8]',
-    'ja short out_of_fuel','xor r11d,r11d','map_loop:','cmp r11d,ecx','jae short count_digits',
-    'sub BYTE PTR [rsp+r11*1+24],48','inc r11d','jmp short map_loop',
-    'count_digits:','add DWORD PTR [rsp+16],ecx','xor r11d,r11d',
-    'fold_loop:','cmp r11d,ecx','jae short save_pair','movzx eax,BYTE PTR [rsp+r11*1+24]',
-    'add DWORD PTR [rsp+20],eax','inc r11d','jmp short fold_loop',
+    ...(fused?[
+      'filter_start:','xor ecx,ecx','cmp r10d,r11d','jae short charge_digits',
+      'read_next:','movzx eax,BYTE PTR [rdx+r10*1+8]','cmp al,'+lo,'jb short advance_byte',
+      'add r9d,2','cmp al,'+hi,'jae short advance_byte','add r9d,7',
+      'lea ecx,[rcx+rax*1+'+(256-lo)+']','advance_byte:','inc r10d','cmp r10d,r11d',
+      'jb short read_next','charge_digits:','cmp r9d,DWORD PTR [rsp+8]','ja short out_of_fuel',
+      'movzx eax,cl','shr ecx,8','add DWORD PTR [rsp+16],ecx','add DWORD PTR [rsp+20],eax'
+    ]:[
+      'filter_start:','xor ecx,ecx','read_next:','cmp r10d,r11d','jae short charge_digits',
+      'movzx eax,BYTE PTR [rdx+r10*1+8]','cmp al,48','jb short advance_byte',
+      'add r9d,2','cmp al,58','jae short advance_byte','mov BYTE PTR [rsp+rcx*1+24],al',
+      'inc ecx','advance_byte:','inc r10d','jmp short read_next',
+      'charge_digits:','imul eax,ecx,7','add r9d,eax','cmp r9d,DWORD PTR [rsp+8]',
+      'ja short out_of_fuel','xor r11d,r11d','map_loop:','cmp r11d,ecx','jae short count_digits',
+      'sub BYTE PTR [rsp+r11*1+24],48','inc r11d','jmp short map_loop',
+      'count_digits:','add DWORD PTR [rsp+16],ecx','xor r11d,r11d',
+      'fold_loop:','cmp r11d,ecx','jae short save_pair','movzx eax,BYTE PTR [rsp+r11*1+24]',
+      'add DWORD PTR [rsp+20],eax','inc r11d','jmp short fold_loop',
+    ]),
     'save_pair:','mov rax,QWORD PTR [rsp+16]','mov QWORD PTR [r8],rax','add r8,8',
-    'cmp DWORD PTR [rsp+12],0','je next_block',
+    'cmp DWORD PTR [rsp+12],0',fused?'je short next_block':'je next_block',
     'mov eax,DWORD PTR [rsp+'+(field==='sum'?20:16)+']','shl r9,32','or rax,r9','ret',
     'out_of_fuel:','mov eax,30000h','add eax,DWORD PTR [rsp+8]','shl rax,32','ret',
     'witness ENDP','winend LABEL BYTE','END',''].join('\n');
@@ -33,7 +42,7 @@ function scanReference({field,text}){
 
 // Count the visits of each original expression separately. A committed
 // Stats record is immutable, including when the next collect fails.
-function schedule(input){
+function schedule(input,lo=48,hi=58){
   const checkpoints=[],cuts=new Set([0,1,9999,10000]);
   let spent=0,state={count:0,sum:0};
   function visits(n){spent+=n;}
@@ -51,18 +60,18 @@ function schedule(input){
     const kept=[];
     for(const c of raw){
       visits(3);visits(4);visits(4);
-      if(c<48)visits(1);
-      else{visits(3);if(c<58)kept.push(c);}
+      if(c<lo)visits(1);
+      else{visits(3);if(c<hi)kept.push(c);}
     }
     cut();
-    const values=kept.map(c=>{visits(4);return c-48;});
+    const values=kept.map(c=>{visits(4);return c-lo;});
     cut();
     visits(6);
     const count=state.count+values.length;
     visits(4);
     let sum=state.sum;
     for(const value of values){visits(3);sum+=value;}
-    assert(count<=256&&sum<=2304);
+    assert(count<=256&&sum<=256*(hi-lo-1));
     state=Object.freeze({count,sum,spent});
     checkpoints.push(state);
     cut();
