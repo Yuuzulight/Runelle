@@ -57,8 +57,12 @@ disabled at the baseline.
    A library has no root initializer or return; host jobs are a different
    grammar, not a pure system with access to host services.
 
-The baseline [Hero example](examples/system/hero.runelle) is a real
-interpreter example with a `form`, an `art`, `generate` and a root call.
+The [incantation example](examples/system/incantation.runelle) uses a
+`form`, an `art`, `generate` and a root call to cast a spell. The
+[original baseline example](https://github.com/Yuuzulight/Runelle/blob/fc568f752a98d31c1ed78c643219c28623324f89/examples/system/hero.runelle)
+shows the same features. [Choose a catalyst](examples/system/choose.runelle)
+with a generic art or [compare potency](examples/system/strongest.runelle)
+with a trait and a grant.
 The baseline [earliest example](examples/system/earliest.runelle) also uses
 traits and grants. The supported CLI commands and expected outcomes for those
 files are in [SYSTEM.md](SYSTEM.md); their aggregate/generic/trait features
