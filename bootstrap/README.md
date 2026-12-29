@@ -146,6 +146,47 @@ body has at least one pending jump, so its mark is distinct from its parent.
 The compiler itself stays in the earlier grammar. The 20 locals.json cases
 cover scope, order, cleanup and the 16-slot boundary.
 
+## Experimental opt-in bounded mutable Int locals (post-1.0)
+
+This is a separate Windows x64 bootstrap prototype, not a 1.0 release
+promise or a feature of the standalone interpreter, Rust or Wasm backend.
+Opt in with the system header `system limit N mut`, where N is the existing
+nonnegative Int32 loop budget. Omitting the budget, using the classic
+program header, or omitting mut does not enable this syntax.
+
+    system limit 2 mut
+    art main()->Int {
+      var n=2
+      var x=40
+      while n { set x=add(x,1) set n=sub(n,1) }
+      return x
+    }
+
+Expect exit 42. `var name=expr` declares a mutable Int in one of the same
+16 active local slots used by bind. Initialization is eager and installs the
+name only after the expression. `set name=expr` is a statement that assigns
+a live mutable local. It cannot assign to a parameter, a bind local, an unknown
+or expired name, and it cannot create a new variable. Int type checks,
+checked arithmetic, evaluation order, scope cleanup and the existing loop
+budget apply unchanged; an RHS fault terminates before the store. No local
+address or reference escapes. Art, parameter and local names mut, var and
+set are reserved only with this opt-in; existing source remains compatible.
+Compiler metadata marks active mutable slots separately from names.
+
+The emitter uses a checked live local's existing negative, aligned RBP
+slot and a single Int32 store. Calls, cell-service bounds checks, R13/R14
+wrappers, loop ticks, and the fixed runtime ABI remain unchanged. Locals
+are stack-resident, not register-allocated. The ordinary scalar compiler
+and ABI/IR libraries have not been integrated with this prototype.
+
+The Windows CI qualification `node bootstrap/verify-mut.js` checks
+stage2/stage3 raw and linked equality, existing local/scope/type/loop/classic
+fixtures, new boundary and rejection cases, stream/fault order, and narrow
+store decoding with inert invalid-offset controls. A performance claim
+requires separate paired measurements of an explicitly local-state
+program; previously compiled cell programs do not acquire mutable locals
+or silently bypass their services.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)
