@@ -2,7 +2,7 @@
 # as indivisible so a direct edge cannot skip the save or enter the restore.
 param([Parameter(Mandatory)][string]$Directory,[switch]$Limited)
 $ErrorActionPreference='Stop'
-$pattern='\G(?:415641FF57(?:00|08|10|18|20)415E|41FF5720|41BE.{8}|41FF(?:CE|C6)|(?:E8|E9|0F84|B8|B9).{8}|(?:05|2D|25|69C0).{8}|(?:71|79).{2}|4889E5|488B45.{2}|89442404|8945(?:80|88|90|98|A0|A8|B0|B8|C0|C8|D0|D8|E0|E8|F0|F8)|89C0|48C1E820|8B45.{2}|C2.{4}|0FAFC2|0F94C0|0F9CC0|0FB6C0|89(?:C1|C2|D1)|(?:01|29|21|39)D0|D3E8|85C0|50|55|58|59|5D|C3)'
+$pattern='\G(?:415641FF57(?:00|08|10|18|20)415E|41FF5720|41BE.{8}|41FF(?:CE|C6)|(?:E8|E9|0F84|B8|B9).{8}|(?:05|2D|25|69C0).{8}|(?:71|79).{2}|4889E5|488B45.{2}|89442404|8945(?:80|88|90|98|A0|A8|B0|B8|C0|C8|D0|D8|E0|E8|F0|F8)|(?:03|2B|23|0FAF)45(?:80|88|90|98|A0|A8|B0|B8|C0|C8|D0|D8|E0|E8|F0|F8)|89C0|48C1E820|8B45.{2}|C2.{4}|0FAFC2|0F94C0|0F9CC0|0FB6C0|89(?:C1|C2|D1)|(?:01|29|21|39)D0|D3E8|85C0|50|55|58|59|5D|C3)'
 $save='4156'
 $restore='415E'
 $offset=2

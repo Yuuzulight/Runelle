@@ -203,6 +203,26 @@ operand checks. Smaller code alone is not evidence of faster execution;
 compare the same local-state source and input schedule before reporting
 a runtime difference.
 
+### Direct local right operands (stacked experiment)
+
+In the opt-in mutable-local profile, add/sub/mul/band may use a bare live
+Int local as the right memory operand. Evaluate the left expression first.
+Only a local identifier directly followed by the closing parenthesis
+(including intervening whitespace) qualifies. Parameters, calls, projections
+and compound operands keep the prior emission path. The compiler resolves the
+live local before emitting the same aligned negative RBP offset used by its
+ordinary load. Addition, subtraction and multiplication retain the same
+overflow abort; subtraction retains operand order. No local address escapes,
+and no cell service, runtime ABI, loop tick, call guard or bind immutability
+changes. This selection also works for an immutable bind local in opted-in
+source; source outside the opt-in uses the prior codegen.
+
+Additional fixtures verify exact instruction forms, signed boundaries,
+noncommutative subtraction, local/type/scope limits, 16th slot, arithmetic and
+input ordering, art/local name collisions, parameter/projection fallback,
+legacy codegen and inert invalid memory displacements. The same local-state
+source must be compared under paired measurements before stating any speedup.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)

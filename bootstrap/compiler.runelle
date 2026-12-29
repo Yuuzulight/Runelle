@@ -270,6 +270,30 @@ art local()->Int {
   }
   return get(42)
 }
+art locrhs()->Int {
+  put(47,0)
+  if lt(256,tok()) {
+    while space() { bump() }
+    if eq(ch(),41) {
+      put(8,tok()) push()
+      put(47,local()) pop()
+    } else {}
+  } else {}
+  return get(47)
+}
+art locop()->Int {
+  if band(lt(0,get(47)),lt(get(47),17)) {} else { bad() }
+  if immop() {} else { bad() }
+  put(60,0)
+  if eq(top(),1412) { put(4,3) emit() } else {}
+  if eq(top(),20386) { put(4,43) emit() } else {}
+  if eq(top(),14252) { put(4,15) emit() put(4,175) emit() } else {}
+  if eq(top(),67268) { put(4,35) emit() } else {}
+  put(4,69) emit() put(4,sub(256,mul(8,get(47)))) emit()
+  if eq(top(),67268) {} else { check() }
+  scan()
+  return 0
+}
 art value()->Int {
   if local() {
     put(60,0)
@@ -314,7 +338,13 @@ art expr()->Int {
           expr() numarg() if eq(tok(),44) { scan() } else { bad() }
           if band(immop(),add(eq(tok(),0),eq(tok(),45))) {
             immrhs()
-          } else { put(4,80) emit() expr() numarg() binary() }
+          } else {
+            if get(45) {
+              put(47,0)
+              if immop() { locrhs() } else {}
+              if get(47) { locop() } else { put(4,80) emit() expr() numarg() binary() }
+            } else { put(4,80) emit() expr() numarg() binary() }
+          }
           put(60,0)
           if add(eq(top(),433),eq(top(),660)) { put(60,63) } else {}
         } else {
