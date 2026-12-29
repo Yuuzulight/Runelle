@@ -121,3 +121,84 @@ also needs its clean #114 worktree as described in PAIR.md.
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --workloads > /tmp/base.csv 2> /tmp/base.asm)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --workloads-triage > /tmp/triage.csv 2> /tmp/triage.asm)
     (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --workloads-confirm > /tmp/confirm.csv 2> /tmp/confirm.asm)
+
+## Signed division by positive powers of two
+
+A follow-up to #119 changes one instruction selection in the private
+fixed-cost step evaluator. The weighted recurrence had the larger absolute
+gap. Its linked loop used cdq and idiv on every step while both controls
+adjusted the sign and shifted. The new loop retains imul and add, each
+immediately followed by jo. For the division by four, objdump shows test
+eax,eax, lea ecx,[rax+3], cmovs eax,ecx and sar eax,2. Conditional arms
+are still evaluated lazily.
+
+### Eligibility and rounding
+
+The step cost verifier already requires every divisor here to be a positive
+Int literal. For d = 2^k, k from 1 through 30, sar computes floor division.
+For negative numerator x, floor((x+d-1)/d) equals truncation toward zero.
+The selected biased sum fits Int because x is negative and d is at most
+2^30. LEA computes the low word without touching flags or memory. For
+nonnegative x the biased temporary is discarded even if its high bit is
+set. For d = 1 the evaluated numerator is already the answer. The original
+IR still charges the division and both operands, including the literal.
+
+Other positive literals retain idiv. Nonpositive or dynamic divisors use
+the original checked path, including Division on zero and Overflow on
+INT_MIN divided by -1. The original count guard branches to the unchanged
+generic wrapper before either argument is modified when fuel may run out.
+For example div(add(x,i),1) consumes five units per step. At count 1999
+the last four fuel units reach the add but cannot evaluate the divisor.
+An overflowing add wins over Limit. The suite checks both outcomes.
+
+### Evidence
+
+Candidate 29819cfe5b1caeb90224b9fa14692459434f45ac (verified tree
+e1908188da2d1c6e68a18c29c4506dbdd2d5f331) versus #119
+e60b4a3ee0951dcbc1960d07afdff7fd952d16c8 on Debian 13.7 Linux 6.18.64,
+Xeon Platinum 8573C VM pinned to CPU 2. Node 24.22.3, GNU binutils 2.44,
+GCC 14.2.0 -O3, rustc 1.85.0 -O with checked overflow and panic abort.
+The controls, 256 changing pairs, precompiled host, interleaving and
+65536-call timing interval are unchanged from the workload protocol above.
+
+All 31 representable positive powers of two and 12 other literal divisors
+were checked with 256 changing inputs each, including signed extremes and
+neighbors of multiples. Independent BigInt quotients and interpreter results
+were checked against both native versions. Four additional fixed programs
+cover partial fuel, earlier overflow, nested division and lazy branches,
+bringing the total to 47 programs and 11023 cases per revision. Both builds
+passed independent GNU assembly, ELF and linked-byte validation before
+direct and dirty-register calls. The 12 other divisors, the zero-divisor
+precedence case, all 24 earlier private fixtures and the branch workload
+retained byte-identical objects. All 61 closed objects passed the original
+digest. The 30001 sum boundary pairs and #114 leaf compatibility tests
+also passed.
+
+[Six-round screening](division-triage.csv) and
+[12-round weighted confirmation](division-confirmation.csv) give these
+median ± MAD values in ns per checked call.
+
+| Workload | #119 | Candidate | GCC | Rust |
+|---|---:|---:|---:|---:|
+| Branch, 6 rounds | 1467 ± 41 | 1511 ± 47 | 715 ± 29 | 522 ± 10 |
+| Weighted, 6 rounds | 4982 ± 41 | 2362 ± 100 | 2456 ± 102 | 2506 ± 23 |
+| Weighted, 12 rounds | 4907 ± 95 | 2170 ± 32 | 2293 ± 70 | 2566 ± 91 |
+
+All 6291456 timed calls passed. Median paired #119/candidate time was
+2.25x in confirmation. Candidate times were lower in 12/12 rounds against
+each of #119, GCC and Rust. Median paired GCC/candidate and Rust/candidate
+ratios were 1.06 and 1.17. The smaller GCC margin merits caution. In
+screening the candidate beat GCC in 4/6 rounds and Rust in 5/6. Even the
+byte-identical branch programs differed in measured time. These results
+are specific to this VM, toolchain and successful weighted updates.
+Branch performance still trails both controls.
+
+### Reproduce the division comparison
+
+Use a clean trusted sibling checkout of #119. The separate --division
+mode runs qualification alone. Both timing modes repeat qualification.
+
+    git worktree add --detach ../Runelle-119 e60b4a3ee0951dcbc1960d07afdff7fd952d16c8
+    (ulimit -c 0 -t 30 && timeout 60 node compiler/experimental/linux-x64.test.js)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --division-triage > /tmp/div6.csv 2> /tmp/div6.asm)
+    (ulimit -c 0 -t 60 && timeout 90 taskset -c 2 node compiler/experimental/pair.test.js --division-confirm > /tmp/div12.csv 2> /tmp/div12.asm)
