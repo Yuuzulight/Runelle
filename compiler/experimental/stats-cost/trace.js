@@ -12,10 +12,12 @@ const at=f=>path.join(cwd,f),read=f=>fs.readFileSync(at(f));
 const vg=process.env.VALGRIND||'valgrind';
 const version=String(tool(vg,['--version'])).trim();
 try {
-  const direct=process.argv.includes('--direct');
+  const generation=process.argv.includes('--generation');
+  const borrow=generation||process.argv.includes('--borrow');
+  const direct=borrow||process.argv.includes('--direct');
   const w=m.lower(full),compiler=require('../form-native');
-  const obj=(direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
-  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct));
+  const obj=(generation?compiler.compileGenerationText:borrow?compiler.compileBorrowText:direct?compiler.compileDirectText:compiler.compileText)(full,w,'linux-x64');
+  tool('as',['--64','-o','ref.o'],require('../form-reference')(full,true,direct,borrow,generation));
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=read('ref.bin');
   validate(obj,code);
@@ -84,5 +86,5 @@ int main(void) {
     rows.push([key,'total',...total].join(','));
   }
   console.log(version,code.length);
-  fs.writeFileSync(direct?'direct-trace.csv':'trace.csv',rows.join('\n')+'\n');
+  fs.writeFileSync(generation?'generation-trace.csv':borrow?'borrow-trace.csv':direct?'direct-trace.csv':'trace.csv',rows.join('\n')+'\n');
 } finally { fs.rmSync(cwd,{recursive:true,force:true}); }

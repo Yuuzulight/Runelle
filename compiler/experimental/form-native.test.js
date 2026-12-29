@@ -269,9 +269,10 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      const borrowed=compile===require('./form-native').compileBorrowText;
+      const generation=compile===require('./form-native').compileGenerationText;
+      const borrowed=generation||compile===require('./form-native').compileBorrowText;
       tool('as',['--64','-o','ref.o'],reference(source,linkedSource,
-        borrowed || compile===require('./form-native').compileDirectText,borrowed));
+        borrowed || compile===require('./form-native').compileDirectText,borrowed,generation));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -707,9 +708,11 @@ test('forwarded scalar and aligned collection fields keep old values and ordered
   }
 });
 
-test('Borrow1 static callback frame views, packed reads and detached returns',()=>{
+for (const generation of [false,true]) test((generation?'Generation1':'Borrow1')+
+  ' static callback frame views, packed reads and detached returns',()=>{
   const {moduleText:m}=require('./form-ir');
-  const {compileBorrowText:compile}=require('./form-native');
+  const backend=require('./form-native');
+  const compile=generation?backend.compileGenerationText:backend.compileBorrowText;
   const life=require('./form-lifetime');
   const {full,scans}=require('./form-text-cases');
   const {format}=require('./form-text-cases');
@@ -738,6 +741,23 @@ test('Borrow1 static callback frame views, packed reads and detached returns',()
       full.replace('add(total,v)','if eq(i,2){add(2147483647,v)}else{add(total,v)}'),
       format('${a}','repeat(17,Batch(0,Samples()),readNext).pos,0,0'),
       format('${a}','repeat(17,Batch(1,Samples()),readNext).pos,0,0'));
+    if (generation && b.length===17) {
+      const seed='Batch(0,Samples().push(Sample(41)))';
+      const expr=(n,f)=>format('${a}','repeat('+n+','+seed+',readNext).'+f+',0,0');
+      const burn=prefix.replace('10000','248').replace('readNext).pos','burn)');
+      const depleted=format('${a}','repeat(1,'+burn+',readNext).pos,0,0')
+        .replace('fn readNext','fn keep(b:Batch,v:Samples)->Batch{return b} '+
+          'fn burn(b:Batch,i:Int)->Batch{return keep(b,b.items.push(Sample(i)))} fn readNext')
+        .replace('Batch(length(input()),','Batch(0,');
+      assert.equal(m.prepare(depleted,m.lower(depleted),require('./form-input').encode(b))().fault,'Storage');
+      sources.push(depleted,expr(0,'items.at(0).code'),expr(1,'items.at(1).code'),
+        expr(15,'items.at(15).code'),expr(16,'pos'),
+        expr(16,'pos').replace('byte(input(),b.pos)','byte(input(),add(b.pos,2))'),
+        expr(1,'pos').replace('add(b.pos,1)','add(2147483647,1)').replace('byte(input(),b.pos)','div(length(input()),0)'),
+        expr(3,'items.at(3).code').replace('byte(input(),b.pos)','add(b.items.at(i).code,length(input()))'),
+        expr(3,'items.at(0).code').replace('b.items.push','Samples().push'),
+        expr(3,'pos').replace('byte(input(),b.pos)','if lt(i,2){b.items.size()}else{div(length(input()),0)}'));
+    }
     const cuts=new Set(),frame=require('./form-input').encode(b);
     for (const src of sources) {
       const wire=m.lower(src),model=life.prepare(src,wire,life.plan(src,wire),frame);
