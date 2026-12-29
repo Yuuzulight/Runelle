@@ -108,7 +108,16 @@ function elf(text) {
   text.copy(object,start);
   return object;
 }
+// Body1 supplies only a symbolic tree and closed substitution requests.
+// The Mono1 layout gate binds the expanded program to the checked source
+// before the direct encoder sees it.
+function compileBody(source,wire,target) {
+  if (target!=='linux-x64') throw Error('Unsupported target');
+  return encode(source,require('./form-body').expand(wire),target,monoLayout);
+}
+
 module.exports={
+  compileBody,
   compile:(source,wire,target)=>encode(source,wire,target,layout),
   compileMono:(source,wire,target)=>encode(source,wire,target,monoLayout),
   compileGrant:(source,wire,target)=>encode(source,wire,target,grantLayout),
