@@ -49,7 +49,7 @@ int main(void) {
     fn=funcs.get(offset)||fn;
     table.set(offset,{fn,ins:ins.replace(/\s+/g,' ')});
   }
-  const rows=['fixture,routine,instructions,calls,branches,fuelChecks,stackVectorLoads,stackVectorStores,bytesRead,pushLaneTests'];
+  const rows=['fixture,routine,instructions,calls,branches,fuelChecks,stackVectorLoads,stackVectorStores,bytesRead,pushLaneTests,argumentVectorLoads,argumentWordLoads,registerCopies,shuffles'];
   for (const [key,b] of [['empty',Buffer.alloc(0)],['binary',Buffer.from(Array.from({length:256},(_,i)=>i))],
     ['digits',Buffer.alloc(256,57)]]) {
     const frame=require('../form-input').encode(b);
@@ -63,7 +63,7 @@ int main(void) {
       const offset=parseInt(pc,16)-base;
       if (offset<0 || offset>=code.length) continue;
       const {fn,ins}=table.get(offset);
-      if (!stats.has(fn)) stats.set(fn,Array(8).fill(0));
+      if (!stats.has(fn)) stats.set(fn,Array(12).fill(0));
       const c=stats.get(fn);
       c[0]++;
       if (funcs.has(offset)) c[1]++;
@@ -73,8 +73,12 @@ int main(void) {
       if (/^movdqa XMMWORD PTR \[rsp/.test(ins)) c[5]++;
       if (/^movzx eax,BYTE PTR \[r12\+rax/.test(ins)) c[6]++;
       if (fn==='readNext' && /^cmp eax,0x[0-9a-f]$/.test(ins)) c[7]++;
+      if (/^movdqa xmm.*\[rbp/.test(ins)) c[8]++;
+      if (/^movd xmm.*\[rbp/.test(ins)) c[9]++;
+      if (/^movdqa xmm\d+,xmm/.test(ins)) c[10]++;
+      if (/^pshufd /.test(ins)) c[11]++;
     }
-    const total=Array(8).fill(0);
+    const total=Array(12).fill(0);
     for (const [f,row] of stats) {
       rows.push([key,f,...row].join(','));
       row.forEach((v,i)=>total[i]+=v);
@@ -84,5 +88,10 @@ int main(void) {
     rows.push([key,'total',...total].join(','));
   }
   console.log(version,code.length);
-  fs.writeFileSync(direct?'direct-trace.csv':'trace.csv',rows.join('\n')+'\n');
+  // Keep the original #185 CSVs reproducible unless the extended
+  // argument-load counters are explicitly requested.
+  const extended=process.argv.includes('--loads');
+  const csv=extended?rows:rows.map(row=>row.split(',').slice(0,10).join(','));
+  const name=(direct?'direct-':'')+(extended?'loads-':'')+'trace.csv';
+  fs.writeFileSync(name,csv.join('\n')+'\n');
 } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
