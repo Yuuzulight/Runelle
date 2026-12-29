@@ -133,21 +133,6 @@ function emitPair(shape){
     // exactly floor((10000-6)/7) succeeds.
     const steps=Math.floor((10000-6)/7);
     fromR8(shape.count);fromR9(shape.seed);
-    emit('4181f8');imm(10000);branch(0x77,'limit');
-    emit('4533d2'); // xor r10d,r10d
-    mark('loop');emit('453bd0');branch(0x74,'done');
-    emit('4181fa');imm(steps);branch(0x74,'limit');
-    function loopAtom(node,right){
-      if(node[0]==='param'){
-        if(node[2]===0)emit(right?'418bc9':'418bc1');
-        else emit(right?'418bca':'418bc2');
-      }else{emit(right?'b9':'b8');imm(node[2]);}
-    }
-    function arithmetic(node){
-      loopAtom(node[3][0],false);loopAtom(node[3][1],true);
-      emit({add:'03c1',sub:'2bc1',mul:'0fafc1'}[node[0]]);
-      branch(0x70,'overflow'); // guard cannot be omitted; arbitrary accumulator
-    }
     // Normalize only a checked adjustment of the current accumulator.
     // ADD commutes two total Int atoms, and SUB(x,k) is the exact same
     // signed Int32 operation as ADD(x,-k) when the negated literal fits.
@@ -165,6 +150,48 @@ function emitPair(shape){
       return null;
     }
     const yes=adjustment(shape.yes),no=adjustment(shape.no);
+    // A signed cut stays invariant if each successful update moves
+    // weakly away from it. The index starts at zero and never decreases.
+    // Only use a total delta representable for EVERY complete count.
+    const bounded=d=>d&&d[0]==='const'&&Math.abs(d[2])*steps<=2147483647;
+    const rising=d=>bounded(d)?d[2]>=0:d&&d[0]==='param'&&d[2]===1;
+    const falling=d=>bounded(d)&&d[2]<=0;
+    const [l,r]=shape.test;
+    if(shape.compare==='lt'&&(
+        (l[0]==='const'&&acc(r)&&rising(yes)&&falling(no))||
+        (acc(l)&&r[0]==='const'&&falling(yes)&&rising(no)))){
+      // Unsigned guard excludes negative counts. At most 1427 full
+      // steps fit (6 + 7*n). For zero steps both deltas are zero.
+      emit('4181f8');imm(steps);branch(0x77,'replay');
+      loopAtom(l,false);loopAtom(r,true);
+      emit('3bc1');branch(0x7d,'other-delta');
+      function delta(d){
+        if(d[0]==='const'){emit('b8');imm(d[2]);emit('410fafc0');}
+        else emit('418d40ff410fafc0d1e8'); // n*(n-1)/2, product <= 2034902
+      }
+      delta(yes);branch(0xeb,'apply-delta');
+      mark('other-delta');delta(no);
+      // All intermediate mathematical values lie between seed and
+      // result. On overflow replay from untouched R8D/R9D for the
+      // original first fault. No preemptive Limit on larger counts.
+      mark('apply-delta');emit('4103c1');branch(0x70,'replay');ok();
+      mark('replay');
+    }
+    emit('4181f8');imm(10000);branch(0x77,'limit');
+    emit('4533d2'); // xor r10d,r10d
+    mark('loop');emit('453bd0');branch(0x74,'done');
+    emit('4181fa');imm(steps);branch(0x74,'limit');
+    function loopAtom(node,right){
+      if(node[0]==='param'){
+        if(node[2]===0)emit(right?'418bc9':'418bc1');
+        else emit(right?'418bca':'418bc2');
+      }else{emit(right?'b9':'b8');imm(node[2]);}
+    }
+    function arithmetic(node){
+      loopAtom(node[3][0],false);loopAtom(node[3][1],true);
+      emit({add:'03c1',sub:'2bc1',mul:'0fafc1'}[node[0]]);
+      branch(0x70,'overflow'); // guard cannot be omitted; arbitrary accumulator
+    }
     loopAtom(shape.test[0],false);loopAtom(shape.test[1],true);
     emit('3bc1');branch(shape.compare==='lt'?0x7d:0x75,'step-other');
     if(yes&&no){

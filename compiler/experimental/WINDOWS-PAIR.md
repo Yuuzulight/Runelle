@@ -143,3 +143,36 @@ never packaged or executed. MSVC and Windows SDK absolute tool paths
 come from the existing CI discovery step. No performance timing is
 collected, no generic Windows pair support is claimed, and no production
 compiler/CLI behavior changes.
+
+### Monotone signed threshold experiment on #134
+
+For a terminal compound repeat, each complete step still costs seven nodes
+and whole-call overhead is six. The only potentially failing part of a step
+is its selected checked integer operation. With an unsigned count at most
+1,427, all steps fit. An invalid count or a larger count enters the original
+checked loop with the original arguments. An earlier overflow can still win
+over exhaustion.
+
+For a strict comparison between the accumulator and a fixed signed cut,
+the upper side must add a nonnegative constant or the zero-based index.
+The lower side must add a nonpositive constant. Equality belongs to the
+side determined by the original operand order. Successful updates stay
+on the selected side by induction. The mathematical delta is then either
+n times a constant or n times (n - 1) divided by two. Constant magnitudes
+above 1,504,893 are excluded because the product must fit at every legal
+fast count. The largest index product before division is 2,034,902.
+
+A zero count gives zero delta. For other counts every partial sum is between
+the seed and the mathematical endpoint. A fitting endpoint proves every
+step fits. On signed overflow the original loop replays from the untouched
+seed and count, preserving the first fault. All unproved shapes retain
+the previous code. This private leaf exposes only the final result or fault.
+
+The tests pin #134 output for all 36 previous fixtures and 11 new cases.
+Four shapes receive a prefix after the argument loads. Removing just that
+prefix must recover the exact prior text. The other 43 require exact COFF
+and text equality. The original #134 benchmark fixture stays unchanged.
+Additional native probes cover the last successful step and overflow on
+either side of exhaustion. Run from the repository root with
+`node --test compiler/experimental/windows-pair.test.js`. Native execution
+requires Windows x64, ML64, RUNELLE_LINK and RUNELLE_KERNEL32.
