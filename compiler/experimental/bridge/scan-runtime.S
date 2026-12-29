@@ -1,3 +1,17 @@
+# LIVE moves local/value ahead of expr so calls resolve backwards.
+# The operator ceiling check moves after lookahead. Leave and later
+# routines retain their positions. These deltas are assembly constants.
+.ifdef LIVE
+.set .LlocalMove,-1663
+.set .LexprMove,885
+.set .LpushMove,797
+.set .LguardMove,998
+.else
+.set .LlocalMove,0
+.set .LexprMove,0
+.set .LpushMove,0
+.set .LguardMove,0
+.endif
 # Private Linux x64 scanner harness. The ELF gate checks the fixed image,
 # every call target and the separate read-only snapshot before execution.
 .intel_syntax noprefix
@@ -472,14 +486,14 @@ _start:
 .ifdef ARMS
 .ifdef DUAL
     # Fixed name cells only. The search cursor must name a live slot.
-    loadCell 8748,40,292
-    loadCell 8784,41,296
-    loadCell 8825,41,296
-    loadCell 8936,41,296
-    loadCell 9011,41,296
-    loadCell 9141,41,296
-    loadCell 9216,41,296
-    loadCell 9279,42,300
+    loadCell 8748+.LlocalMove,40,292
+    loadCell 8784+.LlocalMove,41,296
+    loadCell 8825+.LlocalMove,41,296
+    loadCell 8936+.LlocalMove,41,296
+    loadCell 9011+.LlocalMove,41,296
+    loadCell 9141+.LlocalMove,41,296
+    loadCell 9216+.LlocalMove,41,296
+    loadCell 9279+.LlocalMove,42,300
     loadCell 9605,40,292
     loadCell 9713,40,292
     loadCell 9771,40,292
@@ -487,32 +501,32 @@ _start:
     loadCell 10960,40,292
     loadCell 11242,40,292
     loadCell 11414,40,292
-    cmp r9,8869
+    cmp r9,8869+.LlocalMove
     jne 1f
     cmp DWORD PTR [r15+292],1
     jb .Lbad
     cmp DWORD PTR [r15+296],1
     jne .Lbad
-1:  loadCell 8869,3700,304
-    cmp r9,9074
+1:  loadCell 8869+.LlocalMove,3700,304
+    cmp r9,9074+.LlocalMove
     jne 1f
     cmp DWORD PTR [r15+292],2
     jne .Lbad
     cmp DWORD PTR [r15+296],2
     jne .Lbad
-1:  loadCell 9074,3701,312
-    cmp r9,9475
+1:  loadCell 9074+.LlocalMove,3701,312
+    cmp r9,9475+.LlocalMove
     jne 1f
     mov eax,[r15+300]
     test eax,eax
     je .Lbad
     cmp eax,[r15+292]
     ja .Lbad
-1:  loadCell 9475,42,300
+1:  loadCell 9475+.LlocalMove,42,300
 .else
     # Fixed local count, search cursor, result index and one live name.
-    loadCell 8748,40,292
-    loadCell 8784,41,296
+    loadCell 8748+.LlocalMove,40,292
+    loadCell 8784+.LlocalMove,41,296
     loadCell 8892,41,296
     loadCell 8967,41,296
     loadCell 9030,42,300
@@ -521,13 +535,13 @@ _start:
     loadCell 9522,40,292
     loadCell 9847,40,292
     loadCell 10674,40,292
-    cmp r9,8825
+    cmp r9,8825+.LlocalMove
     jne 1f
     cmp DWORD PTR [r15+292],1
     jne .Lbad
     cmp DWORD PTR [r15+296],1
     jne .Lbad
-1:  loadCell 8825,3700,304
+1:  loadCell 8825+.LlocalMove,3700,304
     cmp r9,9226
     jne 1f
     cmp DWORD PTR [r15+300],1
@@ -535,7 +549,7 @@ _start:
 1:  loadCell 9226,42,300
 .endif
 .endif
-    loadCell 7232,14,264
+    loadCell 7232+.LguardMove,14,264
 .ifdef OUTER
     loadCell 12265,40,292
     loadCell 12414,43,316
@@ -967,7 +981,7 @@ _start:
     mov [r15+300],edx
     jmp .Lnok
 .ifdef DUAL
-1:  cmp r9,9338
+1:  cmp r9,9338+.LlocalMove
 .else
 1:  cmp r9,9089
 .endif
@@ -1003,7 +1017,7 @@ _start:
     jmp .LprepareSlot
 1:
 .endif
-    cmp r9,8403
+    cmp r9,8403+.LexprMove
     jne 2f
     cmp eax,edx
     jne .Lbad
@@ -1031,10 +1045,21 @@ _start:
     cmp edx,[r15+268]
     jne .Lbad
     jmp .LprepareSlot
-2:  cmp r9,7323
+2:  cmp r9,7323+.LpushMove
     jne 1f
+.ifdef LIVE
+    # Two reservations and at most two pending operators. The last
+    # slot may hold a name only. A third call aborts before descent.
+    cmp DWORD PTR [r15+264],4
+    jne .Lbad
+    cmp edi,2
+    jb .Lbad
+    cmp edi,4
+    ja .Lbad
+.else
     cmp edi,[r15+264]
     jae .Lbad
+.endif
     cmp edx,[r15+56]
     jne .Lbad
 .LprepareSlot:
@@ -1120,8 +1145,25 @@ _start:
     # binary reduction even when the local itself is named add.
     mov rsi,[rsp+24]
     sub rsi,r8
-    cmp rsi,8353
+    cmp rsi,8353+.LexprMove
+.ifdef LIVE
+    jne .LnotExpr
+    # Name search reads top once per visited slot. Check identity
+    # even for a local named add, eq or lt.
+    mov ecx,[r15+.Lreads+rdi*4]
+    cmp ecx,2
+    ja .Lreduction
+    cmp DWORD PTR [r15+212],0
+    jne .Lbad
+    jmp .Lresolved
+.Lreduction:
+    cmp edi,4
+    jae .Lbad
+    jmp .LexprPop
+.LnotExpr:
+.else
     je .LexprPop
+.endif
     mov ecx,[r15+.Lreads+rdi*4]
 .ifdef DUAL
     cmp rsi,11390
@@ -1138,6 +1180,7 @@ _start:
 .LreferencePop:
     cmp rsi,10053
     jne .LsumPop
+.Lresolved:
     mov esi,[r15+300]
     test esi,esi
     je .Lbad
@@ -1241,7 +1284,7 @@ _start:
     jne .Lbad
     mov [r15+268],eax
     jmp .Lnok
-1:  cmp r9,8476
+1:  cmp r9,8476+.LexprMove
     je 2f
 .ifdef OUTER
     cmp r9,13576
@@ -1255,7 +1298,7 @@ _start:
     jne .Lbad
     mov [r15+64],edx
     jmp .Lnok
-1:  cmp r9,8544
+1:  cmp r9,8544+.LexprMove
     jne 1f
     cmp ecx,5
     jne .Lbad
@@ -1291,7 +1334,7 @@ _start:
     mov [r15+284],eax
 3:  mov [r15+80],edx
     jmp .Lnok
-1:  cmp r9,8650
+1:  cmp r9,8650+.LexprMove
     jne 1f
     cmp ecx,6
     jne .Lbad
@@ -1319,7 +1362,7 @@ _start:
 2:  cmp ecx,60
     jne 1f
 .ifdef CHOICE
-    cmp r9,8175
+    cmp r9,8175+.LexprMove
 .else
     cmp r9,8161
 .endif
@@ -1332,12 +1375,12 @@ _start:
     jne .Lbad
     mov [r15+212],edx
 .ifdef CHOICE
-    cmp r9,8044
+    cmp r9,8044+.LexprMove
 .else
     cmp r9,8030
 .endif
     je .Lnok
-    cmp r9,7060
+    cmp r9,7060+.LexprMove
     jne .Lbad
 .else
 1:  cmp ecx,60
@@ -1364,14 +1407,24 @@ _start:
     jmp .Lopcode
 2:
 .ifdef CHOICE
+.ifdef LIVE
+    cmp r9,7703
+    je .Lopcode
+    cmp r9,7753
+    je .Lopcode
+    cmp r9,7862
+    je .Lopcode
+    cmp r9,9584
+.else
     cmp r9,9095
+.endif
     jae .Lopcode
 .endif
     test edi,edi
     je .Lbad
 .ifdef TYPED
 .ifdef CHOICE
-    cmp r9,7928
+    cmp r9,7928+.LexprMove
 .else
     cmp r9,7914
 .endif
@@ -1763,7 +1816,7 @@ _start:
     cmp rdx,12399
     je 1f
 .endif
-    cmp rdx,8810
+    cmp rdx,8810+.LlocalMove
     je 1f
 .ifdef DUAL
     cmp rdx,9642

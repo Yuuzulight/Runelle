@@ -2924,8 +2924,8 @@ The public language and host capabilities remain unchanged.
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
 It rebuilds the pinned stages twice and compares all 93 raw and linked
-programs. It also checks the ordered hashes of the 92 earlier linked
-programs through `8edbe4b`. The focused run exercises the five-declaration
+programs. It also checks the ordered hashes of all 93 linked
+programs through `4f2a72a`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3473,9 +3473,45 @@ Twelve fixed programs match full hosted and GNU assembler output
 before execution. Six return, four trap in a selected sum and two
 trap in the predicate with locals live. A right operand failure
 retains the pending left operand at a 48-byte trap depth.
-The next step is to use live slot loads in the typed expression
-parser itself. Predicate operands still require numeric leaves.
-Arbitrary statement interleaving and full self-compilation remain open.
+This earlier driver still requires numeric predicate leaves.
+
+### Live names in typed predicates
+
+Run `--bridge-scan` to exercise both the original outer driver and
+the lookup driver. Both are compiled by the same native pass with
+38 declarations, at most 7423 source bytes and 14411 image bytes.
+The lookup driver places local and value before expr and restores
+the bare-name path from bootstrap/compiler.runelle line 336.
+For example, `lt(add(x,y),mul(y,2))` resolves both live names.
+A following opening parenthesis selects operator dispatch, so a
+local named add or eq works alongside the operator of the same name.
+
+Two branch records and at most two operators occupy four stack
+entries. The fifth holds the token during lookahead. If it starts
+another call, the depth check fails before recursion. Otherwise
+value searches the live names from newest to oldest, spending one
+tick per inspected slot. The runtime checks the matching name,
+read count and Int tag before popping. The independent assembler
+checks every displacement, including loads with operands outstanding.
+The generated body still fits 195 bytes. A three-byte slot load
+replaces a five-byte literal, so the maximum with one local leaf
+is 193 bytes.
+
+Per build, 16 budgets give 230 differential cases with 29 successful
+outputs, 114 aborts, 37 read errors and 50 fuel traps. Four more
+checks use the 194-byte buffer. Ten invalid sources also fail in
+the full hosted bootstrap. Five further refusals are private profile
+limits. The hosted system dialect accepts them, while this driver
+requires a Bool predicate, Int operands and two operator levels.
+The native pass rejects 55 malformed driver sources. Two changed
+guards and 14411 corrupted images are checked only as data.
+
+Sixteen fixed programs match full hosted and independent assembly
+bytes before execution. Nine return and seven trap at the expected
+first overflow with the verified live frame. Next, the same typed
+expression path could replace the literal or copy restriction on
+initializers, with the new name hidden until initialization succeeds.
+Arbitrary interleaving and full self-compilation remain open.
 
 ### Native bootstrap depth boundary
 

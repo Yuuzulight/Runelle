@@ -115,6 +115,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const choice = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,'choice');
   const arms = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,'arms');
   const dual = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,'dual');
+  const lookup = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,'lookup');
   const outer = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,'outer');
   const nested = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source,true);
   const arith = require('./arith-check').prepare(inputs['compiler.runelle'],compilerBytes,tokcell.source);
@@ -386,20 +387,22 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const choiceImages = choice.verify(outDir);
       const armsImages = arms.verify(outDir);
       const dualImages = dual.verify(outDir);
+      assert.deepEqual(lookup.source,outer.source);
       const outerImages = outer.verify(outDir);
+      const lookupImages = lookup.verify(outDir);
       const nestedImages = nested.verify(outDir);
       const arithmeticImages = arith.verify(outDir);
       const pairImages = pair.verify(outDir);
       const literalImages = litnum.verify(outDir);
       const sequenceImages = sequence.verify(outDir);
       const scanImages = accumulate.verify(outDir,scanOnly);
-      if (scanOnly) return {binaries,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages};
+      if (scanOnly) return {binaries,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages};
       const initialImages = dispatch.verify(outDir);
       if (focused) {
         require('./bind-check').verify(walkDir,walk,'walk');
         require('./bind-check').verify(classifyDir,classify,'classify');
         require('./bind-check').verify(tokcellDir,tokcell,'tokcell');
-        return {binaries,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages};
+        return {binaries,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages};
       }
       require('./mixed-special').verify(outDir,special,mixed);
       require('./bind-check').verify(signatureDir,signature,'signature');
@@ -530,7 +533,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(direct.stdout,result.stdout,'direct trace '+i);
       }
       console.log(count,'linked mixed instructions, direct and adapter matched,',mixed.successes,'traces and',mixed.failures,'empty rejections');
-      return {binaries,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages,objects,reader,depthImages,tickImages};
+      return {binaries,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages,objects,reader,depthImages,tickImages};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }
@@ -539,9 +542,9 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const first = once(), second = once();
   assert.deepEqual(first,second);
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
-  // Preserve the ordered linked hashes through 8edbe4b.
-  const prior = programs.filter(k => k !== 'outer');
-  assert.equal(prior.length,92);
+  // Preserve the ordered linked hashes through 4f2a72a.
+  const prior = programs;
+  assert.equal(prior.length,93);
   const linked = prior.map(k => digest(second.binaries[k]));
   assert.equal(digest(linked.slice(0,82).join('')),
     '95fde177890d785c2d6cc7a894887f739866df6283eb252ce3211fbf16f0c016');
@@ -565,6 +568,8 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   assert.equal(linked[90],'93d1d56b52ae394653958bb1ccb9edc10dde811ac1416c739a0fb01ebe19edad');
   assert.equal(prior[91],'dual');
   assert.equal(linked[91],'1d747508d4ec1823ab1c6e3c9d40aa8d8af3a2cc403808673f414e07de396ddb');
+  assert.equal(prior[92],'outer');
+  assert.equal(linked[92],'34b53fb146d29fba89d70f379d0408b29ab7990bcbad7bbd4efe64bdd9bcf1a5');
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
   if (focused) {

@@ -41,7 +41,8 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    const outer=literal==='outer' || literal==='outer-short';
+    const localPredicate=literal==='lookup' || literal==='lookup-short';
+    const outer=localPredicate || literal==='outer' || literal==='outer-short';
     const dual=outer || literal==='dual' || literal==='dual-short';
     const arms=dual || literal==='arms' || literal==='arms-short';
     const choice=arms || literal==='choice' || literal==='choice-short';
@@ -50,9 +51,10 @@ function oracle(data,error,fuel,literal=false) {
       const out=[];
       let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(outer ? (literal==='outer-short'?194:195) : dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(outer ? (literal==='outer-short' || literal==='lookup-short'?194:195) : dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
+      let load;
       function expression(depth) {
         if (token===0 || token===45) {
           digits();
@@ -62,10 +64,11 @@ function oracle(data,error,fuel,literal=false) {
           scan();
           return;
         }
-        if (depth>=2) throw 2;
+        if (!localPredicate && depth>=2) throw 2;
         const op=token;
         scan();
-        if (token!==40) throw 2;
+        if (localPredicate && token!==40) return load(op);
+        if (depth>=2 || token!==40) throw 2;
         scan();
         const opcode={1412:'01d0',20386:'29d0',14252:'0fafc2'}[op];
         const compare=typed && (op===433 || op===660);
@@ -107,10 +110,13 @@ function oracle(data,error,fuel,literal=false) {
           const name=token;
           if (name<=256) throw 2;
           scan();
+          load(name);
+        }
+        load=name=>{
           const index=lookup(name);
           if (index<0) throw 2;
           append(139,69,256-8*(index+1));
-        }
+        };
         function declaration() {
           const i=names.length;
           take(75460);
