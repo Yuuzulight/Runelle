@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 92 raw and linked
-programs. It also checks the ordered hashes of the 91 earlier linked
-programs through `0cb95ca`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 93 raw and linked
+programs. It also checks the ordered hashes of the 92 earlier linked
+programs through `8edbe4b`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3438,6 +3438,45 @@ depth. Mutated slot displacements and branch targets are static
 checks only. General statement lists, nested scopes in this scanner
 path and compilation of the whole compiler remain open.
 
+### Ordered outer bindings and branch statement lists
+
+The private `outer` driver uses two token-driven loops. It accepts one
+or two immutable Int declarations before a typed conditional. The
+second initializer may copy the first slot. Each arm has its own
+one or two checked additions of live locals, with discarded results.
+Either local may supply the return value after the join. Only main
+owns this frame. It publishes a name after its initializer, loads
+the result while the frame is live and releases both slots in
+reverse order when present. Duplicate declarations, forward reads,
+unknown names and nested declarations fail with empty output.
+The last restriction follows from the supported statement shapes.
+
+The pass accepts up to 38 declarations and 7423 driver source bytes.
+Each verified driver has 14411 bytes. The private list count uses
+cell 43 at byte 316 of the 560-byte frame and resets per arm.
+The five-entry compiler stack stays fixed. At offset 320 the
+195-byte output holds up to 16 declaration bytes, 68 predicate bytes,
+13 branch bytes, four 23-byte sums and six bytes for the final load
+and cleanup. The scanner and declaration, list, lookup and leave
+loops share the driver budget. The one-slot and dependent two-slot
+controls finish at 46 and 61 ticks respectively.
+
+Each build compares 250 cases across 16 budgets with hosted execution
+and an independent model. There are 24 successes, 115 aborts, 40 read
+errors and 71 fuel traps. Five extra 194-byte controls test exact fit,
+capacity refusal and the order of terminal read errors relative to
+cleanup. Ten invalid sources also match the full hosted compiler.
+The native pass rejects 55 malformed lowerings. Two changed guards
+and 14411 single-byte driver mutations stay outside execution.
+
+Twelve fixed programs match full hosted and GNU assembler output
+before execution. Six return, four trap in a selected sum and two
+trap in the predicate with locals live. A right operand failure
+retains the pending left operand at a 48-byte trap depth.
+The next step is to use live slot loads in the typed expression
+parser itself. Predicate operands still require numeric leaves.
+Arbitrary statement interleaving and full self-compilation remain open.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3576,7 +3615,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ninety-two raw and linked programs and
+oracles. The two runs must agree on all ninety-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

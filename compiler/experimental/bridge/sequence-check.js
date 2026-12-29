@@ -41,7 +41,8 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    const dual=literal==='dual' || literal==='dual-short';
+    const outer=literal==='outer' || literal==='outer-short';
+    const dual=outer || literal==='dual' || literal==='dual-short';
     const arms=dual || literal==='arms' || literal==='arms-short';
     const choice=arms || literal==='choice' || literal==='choice-short';
     const typed=choice || literal==='typed' || literal==='typed-short';
@@ -49,7 +50,7 @@ function oracle(data,error,fuel,literal=false) {
       const out=[];
       let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(outer ? (literal==='outer-short'?194:195) : dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
       function expression(depth) {
@@ -86,72 +87,94 @@ function oracle(data,error,fuel,literal=false) {
       scan();
       if (choice) {
         const take=t=>{ if (token!==t) throw 2; scan(); };
+        const tick=()=>{ if (!fuel) throw 6; fuel--; };
+        const number=()=>{
+          digits();
+          const imm=Buffer.alloc(4);
+          imm.writeInt32LE(value);
+          append(184,...imm);
+          scan();
+        };
+        const names=[];
+        function lookup(name) {
+          for (let i=names.length-1;i>=0;i--) {
+            tick();
+            if (names[i]===name) return i;
+          }
+          return -1;
+        }
+        function reference() {
+          const name=token;
+          if (name<=256) throw 2;
+          scan();
+          const index=lookup(name);
+          if (index<0) throw 2;
+          append(139,69,256-8*(index+1));
+        }
+        function declaration() {
+          const i=names.length;
+          take(75460);
+          const name=token;
+          // stmt checks lookahead before rejecting a reserved name.
+          while ([9,10,13,32].includes(c)) {
+            tick();
+            if (++at===data.length && error) throw 3;
+            c=data[at]??-1;
+          }
+          if (name<=256 || c!==61 || [550,24389253,609900366].includes(name)) throw 2;
+          if (i>=2 || lookup(name)>=0) throw 2;
+          scan();
+          take(61);
+          if (dual && token!==0 && token!==45) reference();
+          else number();
+          if (!i) append(85,72,137,229);
+          append(80);
+          names.push(name);
+        }
+        function sum() {
+          take(1412);
+          take(40);
+          reference();
+          take(44);
+          append(80);
+          if (dual) reference();
+          else number();
+          append(...Buffer.from('89c25801d07109b90300000041ff5720','hex'));
+          take(41);
+        }
+        function leave() {
+          // Each live slot incurs a leave tick at the end of its scope.
+          while (names.length) {
+            tick();
+            append(89);
+            names.pop();
+          }
+          append(93);
+        }
         function arm() {
           take(123);
-          if (!arms) {
-            if (expression(0)) throw 2;
-          } else {
-            const tick=()=>{ if (!fuel) throw 6; fuel--; };
-            const number=()=>{
-              digits();
-              const imm=Buffer.alloc(4);
-              imm.writeInt32LE(value);
-              append(184,...imm);
-              scan();
-            };
-            const names=[];
-            function lookup(name) {
-              for (let i=names.length-1;i>=0;i--) {
-                tick();
-                if (names[i]===name) return i;
-              }
-              return -1;
-            }
-            function reference() {
-              const name=token;
-              if (name<=256) throw 2;
-              scan();
-              const index=lookup(name);
-              if (index<0) throw 2;
-              append(139,69,256-8*(index+1));
-            }
-            for (let i=0;i<(dual?2:1);i++) {
-              take(75460);
-              const name=token;
-              // stmt checks lookahead before rejecting a reserved name.
-              while ([9,10,13,32].includes(c)) {
-                tick();
-                if (++at===data.length && error) throw 3;
-                c=data[at]??-1;
-              }
-              if (name<=256 || c!==61 || [550,24389253,609900366].includes(name)) throw 2;
-              if (lookup(name)>=0) throw 2;
-              scan();
-              take(61);
-              if (dual && token!==0 && token!==45) reference();
-              else number();
-              if (!i) append(85,72,137,229);
-              append(80);
-              names.push(name);
-            }
-            take(1412);
-            take(40);
-            reference();
-            take(44);
-            append(80);
-            if (dual) reference();
-            else number();
-            append(...Buffer.from('89c25801d07109b90300000041ff5720','hex'));
-            take(41);
-            // Each live slot incurs a leave tick before the brace check.
-            while (names.length) {
+          if (outer) {
+            let count=0;
+            while (token===1412) {
               tick();
-              append(89);
-              names.pop();
+              if (++count>2) throw 2;
+              sum();
             }
-            append(93);
-          }
+            if (!count) throw 2;
+          } else if (arms) {
+            declaration();
+            if (dual) declaration();
+            sum();
+            leave();
+          } else if (expression(0)) throw 2;
           take(125);
+        }
+        if (outer) {
+          while (token===75460) {
+            tick();
+            declaration();
+          }
+          if (!names.length) throw 2;
         }
         take(550);
         if (!expression(0)) throw 2;
@@ -166,11 +189,10 @@ function oracle(data,error,fuel,literal=false) {
         arm();
         out[no-4]=out.length-no;
         take(609900366);
-        digits();
-        const imm=Buffer.alloc(4);
-        imm.writeInt32LE(value);
-        append(184,...imm);
-        scan();
+        if (outer) {
+          reference();
+          leave();
+        } else number();
       } else expression(0);
       if (mismatch || token!==-1) throw 2;
       return {status:0,bytes:Buffer.from(out)};

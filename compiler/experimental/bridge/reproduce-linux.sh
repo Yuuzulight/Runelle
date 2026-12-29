@@ -761,3 +761,11 @@ done
 cmp dual.stage2 dual.stage3
 cp dual.stage3 dual.bin
 package dual b111d3d4e70229fc1eb0fce8f60b5d28259e773bfe5eea479edc36e88ecc83b8
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check e8097384d6f807373ce30415334eb4231ca49c961f8e5f62503d51a3d3a83877 ../outer.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../outer.runelle > "outer.$stage"
+done
+cmp outer.stage2 outer.stage3
+cp outer.stage3 outer.bin
+package outer ed41ee35e3dd082a4496403ac8b95d8eb6471a9ac6b1fad0e0be03af18ad27e1

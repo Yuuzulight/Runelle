@@ -24,7 +24,7 @@ module.exports=armSource;
 // Two-slot specialization of the same declaration, live name search,
 // frame-relative value load and lexical release. Select literal cells
 // only, with no indirect service address supplied by the source.
-module.exports.dual=function dual(lines) {
+module.exports.dual=function dual(lines,outer=false) {
   const compare=cell=>[lines[248].replace('add(3699,get(41))',cell),...lines.slice(249,252)];
   const publish=cell=>lines[371].replace('add(3700,get(40))',cell);
   return [
@@ -42,10 +42,21 @@ module.exports.dual=function dual(lines) {
     lines[367].replace('add(get(40),get(80))','get(40)'),...lines.slice(368,371),
     'if get(40) {',publish('3701'),'} else {',publish('3700'),'}',lines[372],
     '} else { bad() } } else { bad() } return 0 }',
-    'art group()->Int { stmt() stmt()',
+    outer ? 'art group()->Int {' : 'art group()->Int { stmt() stmt()',
     'if eq(tok(),1412) {} else { bad() } put(8,tok()) push() scan()',
     'if eq(tok(),40) { scan() } else { bad() } ref()',
     'if eq(tok(),44) { scan() } else { bad() } put(4,80) emit() ref() binary()',
     lines[334],'pop() return 0 }',
+    ...(outer ? [
+      // Specialize the body loop to a declaration prefix and two
+      // independent lists of sums. Only main owns the local frame.
+      'art begin()->Int { scan() put(14,2)',
+      'while eq(tok(),75460) { stmt() }',
+      'if get(40) {} else { bad() } return 0 }',
+      'art list()->Int { put(43,0)',
+      'while eq(tok(),1412) {',
+      'if lt(get(43),2) {} else { bad() } group() put(43,add(get(43),1))',
+      '} if get(43) {} else { bad() } return 0 }',
+    ] : []),
   ];
 };

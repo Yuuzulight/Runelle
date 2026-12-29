@@ -91,6 +91,27 @@ const dualFixtures=[
   [['lt',2,1],ordinary,['x',2,'y',2147483647,'x','x'],9],
   [['eq',1,1],['x',0,'y',2147483647,'y','y'],ordinary,10],
 ];
+// Tuple fields are predicate, ordered sums per arm, returned name and declarations.
+const outerFixtures=[
+  [['lt',-1,0],['xx'],['xx','xx'],'x',[['x',-7]]],
+  [['eq',1,0],['xy'],['yx','xx'],'y',[['x',9],['y','x']]],
+  [['eq',2,2],['xy','yy'],['xx'],'x',[['x',2147483647],['y',-1]]],
+  [['lt',1,0],['xx'],['yx'],'x',[['x',-2147483648],['y',1]]],
+  [['eq',['mul',1,2],['mul',1,2]],['xy','yx'],['xx','yy'],'y',[['x',2],['y',3]]],
+  [['eq',['add',1,2],['mul',1,2]],['xy','yx'],['xx','yy'],'x',[['x',2],['y',3]]],
+  [['lt',0,1],['xx','xy'],['yy'],'y',[['x',2147483647],['y',1]]],
+  [['eq',0,1],['yy'],['yy','xx'],'x',[['x',-2147483648],['y',1]]],
+  [['eq',1,1],['xy'],['xx'],'y',[['x',1073741824],['y','x']]],
+  [['lt',1,0],['xx'],['xx'],'x',[['x',-2147483648]]],
+  [['eq',['sub',-2147483648,1],0],['xx'],['xx'],'x',[['x',2147483647]]],
+  [['lt',0,['mul',2147483647,2]],['xy'],['xx'],'y',[['x',2147483647],['y',1]]],
+];
+function outerStatement([test,left,right,last,bindings]) {
+  const arm=list=>list.map(([a,b])=>'add('+a+','+b+')').join(' ');
+  return bindings.map(([name,x])=>'bind '+name+'='+x).join(' ')+
+    ' if '+spelling(test)+'{'+arm(left)+'}else{'+arm(right)+'}return '+last;
+}
+
 function dualStatement([test,left,right,last]) {
   const arm=([a,x,b,y,l,r])=>'bind '+a+'='+x+' bind '+b+'='+y+' add('+l+','+r+')';
   return 'if '+spelling(test)+' { '+arm(left)+' } else { '+arm(right)+' } return '+last;
@@ -107,11 +128,11 @@ function statement([test,left,right,last]) {
 
 function evaluate(row,body,compile) {
   const typed=typedFixtures.includes(row);
-  const dual=dualFixtures.includes(row),arms=dual || armsFixtures.includes(row);
+  const outer=outerFixtures.includes(row),dual=outer || dualFixtures.includes(row),arms=dual || armsFixtures.includes(row);
   const choice=arms || choiceFixtures.includes(row);
   assert(choice || typed || fixtures.includes(row) || nestedFixtures.includes(row));
   const {status,bytes}=compile(Buffer.from(typed ? 'system return '+spelling(row) :
-    'system art main()->Int { '+(dual ? dualStatement(row) : arms ? boundStatement(row) : choice ? statement(row) : 'return '+spelling(row))+' }'));
+    'system art main()->Int { '+(outer ? outerStatement(row) : dual ? dualStatement(row) : arms ? boundStatement(row) : choice ? statement(row) : 'return '+spelling(row))+' }'));
   assert.equal(status,0);
   const full=Buffer.concat([Buffer.from('41be00020000e900000000','hex'),body,Buffer.from([195])]);
   assert.deepEqual(full,bytes);
@@ -156,7 +177,21 @@ function evaluate(row,body,compile) {
     return z;
   }
   const offsets=[];
+  const locals=new Map();
+  if (outer) for (const [name,init] of row[4]) {
+    assert(!locals.has(name) && locals.size<2);
+    const v=visit(Number.isInteger(init)?init:locals.get(init),locals.size?2:0,0);
+    if (!locals.size) { assembly.push('push rbp','mov rbp,rsp'); pc+=4; }
+    assembly.push('push rax');
+    pc++;
+    locals.set(name,{slot:locals.size+1,value:v});
+  }
+  const held=outer?1+locals.size:0;
   function arm(tree,active) {
+    if (outer) {
+      for (const [a,b] of tree) visit(['add',locals.get(a),locals.get(b)],held,0,active);
+      return;
+    }
     if (!arms) return visit(tree,0,0,active);
     const [,x,y]=tree;
     visit(x,0,0,active);
@@ -181,7 +216,7 @@ function evaluate(row,body,compile) {
   }
   let value,otherwise,resume;
   if (choice) {
-    const taken=Boolean(visit(row[0],0,0));
+    const taken=Boolean(visit(row[0],held,0));
     assembly.push('test eax,eax','{disp32} je .Lelse');
     pc+=8;
     const conditional=pc-4;
@@ -192,8 +227,13 @@ function evaluate(row,body,compile) {
     arm(row[2],!taken);
     assembly.push('.Lend:');
     resume=pc;
-    value=visit(row[3],0,0);
-    assert(full.length<=(dual ? 182 : arms ? 172 : 246) && site<=255);
+    value=visit(outer?locals.get(row[3]):row[3],held,0);
+    if (outer) {
+      for (let i=0;i<locals.size;i++) assembly.push('pop rcx');
+      assembly.push('pop rbp');
+      pc+=held;
+    }
+    assert(full.length<=(outer ? 207 : dual ? 182 : arms ? 172 : 246) && site<=255);
     for (const [field,target] of [[conditional,otherwise],[otherwise-4,resume]]) {
       const validate=buf=>{
         assert(field>=11 && field+4<target && target+5<buf.length);
@@ -235,7 +275,7 @@ function evaluate(row,body,compile) {
     assert.equal(digest(runtime),'d99ec83ef3da7c5db6c21158f44961e6d39aa2b7caead60ead9e8332eef7b75b');
     // A selected add traps after popping its operand, with the saved
     // RBP and the live locals still below the entry return address.
-    const live=arms && depth===(dual?40:32);
+    const live=outer ? trap : arms && depth===(dual?40:32);
     write('runtime.S',runtime.toString().replace('cmp r14d,511','cmp r14d,512')
       .replace('lea rax,[r12-32]',live ? 'lea rax,[r12-16]' : 'xor eax,eax'));
     write('verified.bin',full);
@@ -261,8 +301,8 @@ function evaluate(row,body,compile) {
     if (arms) {
       assert.deepEqual([...listing.matchAll(/mov\s+eax,DWORD PTR \[rbp-0x([0-9a-f]+)\]/g)]
         .map(m=>-parseInt(m[1],16)),offsets.map(([,disp])=>disp));
-      assert.equal([...listing.matchAll(/pop\s+rcx/g)].length,dual?4:2);
-      assert.equal([...listing.matchAll(/pop\s+rbp/g)].length,2);
+      assert.equal([...listing.matchAll(/pop\s+rcx/g)].length,outer?locals.size:dual?4:2);
+      assert.equal([...listing.matchAll(/pop\s+rbp/g)].length,outer?1:2);
     }
     if (choice) {
       assert.deepEqual([...listing.matchAll(/(je|jmp)\s+([a-f0-9]+) /g)].map(m=>[m[1],parseInt(m[2],16)]),
@@ -421,6 +461,10 @@ function typedWitness(image,expected,n,compile) {
   console.log('Native typed comparison',n,counts);
 }
 
+function outerWitness(image,expected,n,compile) {
+  return choiceWitness(image,expected,n,compile,true,true,true);
+}
+
 function dualWitness(image,expected,n,compile) {
   return choiceWitness(image,expected,n,compile,true,true);
 }
@@ -429,8 +473,8 @@ function armsWitness(image,expected,n,compile) {
   return choiceWitness(image,expected,n,compile,true);
 }
 
-function choiceWitness(image,expected,n,compile,arms=false,dual=false) {
-  const family=dual?'dual':arms?'arms':'choice';
+function choiceWitness(image,expected,n,compile,arms=false,dual=false,outer=false) {
+  const family=outer?'outer':dual?'dual':arms?'arms':'choice';
   const hosted=decodeSequence(expected),short=decodeSequence(expected,true);
   const counts={0:0,2:0,3:0,6:0};
   let runs=0,traps=0;
@@ -443,7 +487,7 @@ function choiceWitness(image,expected,n,compile,arms=false,dual=false) {
       if (small) return result;
       counts[result.status]++;
       if (n===256 && !error) {
-        const row=dual ? dualFixtures.find(f=>dualStatement(f)===text) : arms ? armsFixtures.find(f=>boundStatement(f)===text) : choiceFixtures.find(f=>statement(f)===text);
+        const row=outer ? outerFixtures.find(f=>outerStatement(f)===text) : dual ? dualFixtures.find(f=>dualStatement(f)===text) : arms ? armsFixtures.find(f=>boundStatement(f)===text) : choiceFixtures.find(f=>statement(f)===text);
         if (row) {
           assert(body);
           if (evaluate(row,body,compile)) traps++;
@@ -452,6 +496,50 @@ function choiceWitness(image,expected,n,compile,arms=false,dual=false) {
       }
     } catch (e) { throw Error(JSON.stringify([n,text,error,small]),{cause:e}); }
     return result;
+  }
+  if (outer) {
+    const base='bind x=1 if eq(1,2){add(x,x)}else{add(x,x)}return x';
+    const pair=base.replace(' if',' bind y=x if').replace('add(x,x)','add(x,y)').replace('return x','return y');
+    const duplicate=pair.replace('y=x','x=x'),missing=base.replace('x,x','x,y'),late=pair.replace('return y','return z');
+    const cases=[base,pair,duplicate,missing,late];
+    if (n===256) {
+      const rejected=[duplicate,missing,late,pair.replace('x=1','x=y'),pair.replace('y=x','y=y'),
+        pair.replace('x,x','x,z'),base.replace('{add','{bind x=2 add'),
+        ...['if','while','return'].map(name=>pair.replace('y=x',name+'=x'))];
+      for (const text of rejected) {
+        assert.deepEqual(compile(Buffer.from('system art main()->Int { '+text+' }')),{status:2,bytes:Buffer.alloc(0)});
+        assert.equal(oracle(Buffer.from(text),false,n,family).status,2);
+      }
+      const invalid=['',base+'!',base.slice(9),base.replace('x=1','x=2147483648'),
+        pair.replace('y=x','y=-2147483649'),pair.replace('y=x','y=add(x,1)'),pair.replace('y=x','y=eq(1,1)'),
+        pair.replace('y=x','y=x bind z=y'),pair.replace('y=x','y==x'),pair.replace('y=x','Y=x'),
+        pair.replace('y=x','1=x'),pair.replace('y=x','abcdefg=x'),base.replace('add(x,x)',''),
+        base.replace('eq(1,2)','1'),base.replace('eq(1,2)','eq(x,x)'),base.replace('add(x,x)','add(x,1)'),
+        base.replace('add(x,x)','add(x,x) add(x,x) add(x,x)'),base.replace('return x','return 1'),
+        outerStatement(outerFixtures[6]).replace('return y','return z'),
+        ...['if','{','}','else','return','return x'].map(part=>base.replace(part,''))];
+      for (const text of invalid) assert.deepEqual(oracle(Buffer.from(text),false,n,family),{status:2,bytes:Buffer.alloc(0)},text);
+      cases.push(...outerFixtures.map(outerStatement),...rejected.slice(3),...invalid,base.padStart(256));
+    }
+    for (const text of cases) for (const error of [false,true]) {
+      const {status,bytes}=check(text,error);
+      if (text===duplicate) assert.equal(status,n<17?6:2);
+      if (text===missing) assert.equal(status,n<24?6:2);
+      if (text===late) assert.equal(status,error && n>=58?3:n<60?6:2);
+      if (text===base || text===pair) assert.equal(status,error && n>=(text===base?44:58)?3:n<(text===base?46:61)?6:0);
+      if (n===256 && !error && text===outerStatement(outerFixtures[4])) assert.equal(bytes.length,195);
+    }
+    if (n===256) {
+      const max=outerStatement(outerFixtures[4]);
+      assert.equal(check(outerStatement(outerFixtures[5]),false,true).bytes.length,194);
+      assert.deepEqual(check(max,false,true),{status:2,bytes:Buffer.alloc(0)});
+      assert.deepEqual(check(max,true,true),{status:3,bytes:Buffer.alloc(0)});
+      assert.deepEqual(check(max+' ',true,true),{status:3,bytes:Buffer.alloc(0)});
+      assert.deepEqual(check(max+'! ',true,true),{status:2,bytes:Buffer.alloc(0)});
+      assert.deepEqual([runs,traps],[12,6]);
+    }
+    console.log('Native outer sequence',n,counts,runs,traps);
+    return;
   }
   if (dual) {
     const base='if eq(1,2){bind x=1 bind y=2 add(x,y)}else{bind x=3 bind y=4 add(y,x)}return 1';
@@ -565,8 +653,8 @@ function choiceWitness(image,expected,n,compile,arms=false,dual=false) {
 }
 
 function prepare(src,compilerBytes,slice,mode=false) {
-  const dual=mode==='dual',arms=dual || mode==='arms',choice=arms || mode==='choice',typed=choice || mode==='typed',nested=typed || mode===true;
-  const profile=dual?'dual':arms?'arms':choice?'choice':typed?'typed':nested?'nested':'arith',size=dual?13940:arms?13335:choice?10483:typed?8587:nested?7363:7289;
+  const outer=mode==='outer',dual=outer || mode==='dual',arms=dual || mode==='arms',choice=arms || mode==='choice',typed=choice || mode==='typed',nested=typed || mode===true;
+  const profile=outer?'outer':dual?'dual':arms?'arms':choice?'choice':typed?'typed':nested?'nested':'arith',size=outer?14411:dual?13940:arms?13335:choice?10483:typed?8587:nested?7363:7289;
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
   assert.equal(digest(slice),'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0');
   assert.equal(digest(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
@@ -586,32 +674,32 @@ function prepare(src,compilerBytes,slice,mode=false) {
     ...lines.slice(296,typed?299:298),'} else { bad() }',lines[334],'} else { bad() }',lines[337],
     // Cell 14 sets the expression ceiling above each saved control
     // stack. The local profiles call leave before either scope exits.
-    ...(choice ? [' } return 0 }',...lines.slice(79,87),...(dual ? require('./arm-source').dual(lines) : arms ? require('./arm-source')(lines) : []),
-      'art main()->Int { bump() scan()',
+    ...(choice ? [' } return 0 }',...lines.slice(79,87),...(dual ? require('./arm-source').dual(lines,outer) : arms ? require('./arm-source')(lines) : []),
+      outer ? 'art main()->Int { bump() begin()' : 'art main()->Int { bump() scan()',
       'if eq(tok(),550) {} else { bad() }',lines[385],
       'put(14,4)',lines[386].replace('truth()', 'truth() if eq(get(60),63) {} else { bad() }'),
-      lines[388].replace('body() leave()', 'put(14,5) '+(dual ? 'group() leave()' : arms ? 'stmt() leave()' : 'expr() scalar()')),
+      lines[388].replace('body() leave()', 'put(14,5) '+(outer ? 'list()' : dual ? 'group() leave()' : arms ? 'stmt() leave()' : 'expr() scalar()')),
       lines[390],...lines.slice(395,398),
-      lines[398].replace('body() leave()', 'put(14,3) '+(dual ? 'group() leave()' : arms ? 'stmt() leave()' : 'expr() scalar()')),
-      'if eq(tok(),609900366) { scan() } else { bad() } number()',lines[514]] :
+      lines[398].replace('body() leave()', 'put(14,3) '+(outer ? 'list()' : dual ? 'group() leave()' : arms ? 'stmt() leave()' : 'expr() scalar()')),
+      outer ? 'if eq(tok(),609900366) { scan() } else { bad() } put(14,2) ref() leave()' : 'if eq(tok(),609900366) { scan() } else { bad() } number()',lines[514]] :
       typed ? [' } return 0 }','art main()->Int { bump() scan()',lines[513],lines[514]] :
       nested ? [' } return 0 }','art main()->Int { bump() scan() expr()'] : []),
     lines[520].trim(),'return tok() }'].join('\n');
   const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,profile));
-  assert.equal(digest(source),dual ? 'e85c870a47a93c573b2584216b76eac686abb95d5db3fcd345ded89f4d58879b' : arms ? '1f5d27624819d9d5f1f676f95b8a1578bf5384895ffcd5dba1e64960b889cf3f' : choice ? 'd763bd3ffd2dc35e81218c46df00e66f2c000d560dd1f745a7c8dcfac882e461' : typed ? '0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2' :
+  assert.equal(digest(source),outer ? 'e8097384d6f807373ce30415334eb4231ca49c961f8e5f62503d51a3d3a83877' : dual ? 'e85c870a47a93c573b2584216b76eac686abb95d5db3fcd345ded89f4d58879b' : arms ? '1f5d27624819d9d5f1f676f95b8a1578bf5384895ffcd5dba1e64960b889cf3f' : choice ? 'd763bd3ffd2dc35e81218c46df00e66f2c000d560dd1f745a7c8dcfac882e461' : typed ? '0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2' :
     nested ? '05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24' :
     'c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417');
   const hosted=decode(compilerBytes,true);
   const {status,bytes}=hosted(source);
   assert.equal(status,0);
-  assert.equal(digest(bytes),dual ? 'b111d3d4e70229fc1eb0fce8f60b5d28259e773bfe5eea479edc36e88ecc83b8' : arms ? 'd83fefb74f205fa7434b02280f2bede01394fb64f83055303666991d247a4dfe' : choice ? 'd0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d' : typed ? '31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da' :
+  assert.equal(digest(bytes),outer ? 'ed41ee35e3dd082a4496403ac8b95d8eb6471a9ac6b1fad0e0be03af18ad27e1' : dual ? 'b111d3d4e70229fc1eb0fce8f60b5d28259e773bfe5eea479edc36e88ecc83b8' : arms ? 'd83fefb74f205fa7434b02280f2bede01394fb64f83055303666991d247a4dfe' : choice ? 'd0bfb86f20ea678ecba531cee309edb5f284aa5d67752f68ae35c8f7cb0e685d' : typed ? '31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da' :
     nested ? 'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7' :
     'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623');
   stack.checkAssembly(source,bytes,'tokcell');
   const restricted=decode(bytes,true);
-  const rows=(dual ? [0,21,22,29,30,32,33,34,72,73,74,255,256] : arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : budgets).map(n=>{
+  const rows=(outer ? [0,16,17,23,24,43,44,45,46,57,58,59,60,61,255,256] : dual ? [0,21,22,29,30,32,33,34,72,73,74,255,256] : arms ? [0,19,20,21,22,47,48,49,50,255,256] : choice ? [0,1,2,3,4,19,20,21,22,255,256] : budgets).map(n=>{
     const input=Buffer.from(driver(n));
-    assert.equal(input.length,(dual?7168:arms?6811:choice?5422:typed?4566:nested?4060:4026)+String(n).length);
+    assert.equal(input.length,(outer?7420:dual?7168:arms?6811:choice?5422:typed?4566:nested?4060:4026)+String(n).length);
     const ref=hosted(input);
     assert.equal(ref.status,0);
     assert.equal(ref.bytes.length,size);
@@ -642,10 +730,11 @@ function prepare(src,compilerBytes,slice,mode=false) {
     ...(choice ? [small.replace('put(14,4)','put(16,4)'),small.replace('put(15,pc())','put(16,pc())'),
       small.replace('put(5,top())','put(5,top(1))'),small.replace('push() scan()', 'push(1) scan()')] : []),
     ...(arms ? [small.replace('put(3700,top())',dual?'put(3702,top())':'put(3701,top())'),small.replace('get(3700)','get(3699)'),
-      small.replace('get(40)','get(43)'),small.replace('put(42,0)','put(43,0)'),
-      small.replace(dual?'group() leave()':'stmt() leave()', 'stmt() leave(1)')] : []),
+      small.replace('get(40)',outer?'get(44)':'get(43)'),small.replace('put(42,0)',outer?'put(44,0)':'put(43,0)'),
+      outer ? small.replace('ref() leave()','ref() leave(1)') : small.replace(dual?'group() leave()':'stmt() leave()', 'stmt() leave(1)')] : []),
     ...(dual ? [small.replace('get(3701)','get(3702)'),small.replace('put(3701,top())','put(3702,top())'),
-      small.replace('stmt() stmt()','stmt() stmt(1)')] : []),
+      outer ? small.replace('{ stmt() }','{ stmt(1) }') : small.replace('stmt() stmt()','stmt() stmt(1)')] : []),
+    ...(outer ? [small.replace('get(43)','get(44)'),small.replace('put(43,0)','put(44,0)')] : []),
     small+' art f()->Int{return 0}',small.slice(0,-1)].map(text=>{
       assert.notEqual(text,small);
       const input=Buffer.from(text);
@@ -653,7 +742,7 @@ function prepare(src,compilerBytes,slice,mode=false) {
       assert.deepEqual(ref,{status:2,bytes:Buffer.alloc(0)},text);
       return {input,ref};
     });
-  assert.equal(bad.length,dual ? 53 : arms ? 50 : choice ? 45 : typed ? 41 : nested ? 37 : 34);
+  assert.equal(bad.length,outer ? 55 : dual ? 53 : arms ? 50 : choice ? 45 : typed ? 41 : nested ? 37 : 34);
   // Compare every byte without constructing a full binary diff for
   // every intentionally damaged driver.
   const validate=(image,expected)=>assert(Buffer.isBuffer(image) && image.equals(expected));
@@ -676,13 +765,13 @@ function prepare(src,compilerBytes,slice,mode=false) {
     stack.linked(dir,bytes,profile);
     const images=[];
     for (const {input,n,ref} of [...bad,...rows]) {
-      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:dual?13940:arms?13335:choice?10483:typed?8587:8192,
+      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:outer?14411:dual?13940:arms?13335:choice?10483:typed?8587:8192,
         env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
       if (r.error) throw r.error;
       assert.deepEqual([r.status,r.stderr.length],[ref.status,0]);
       validate(r.stdout,ref.bytes);
       if (ref.status) continue;
-      (dual?dualWitness:arms?armsWitness:choice?choiceWitness:typed?typedWitness:nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
+      (outer?outerWitness:dual?dualWitness:arms?armsWitness:choice?choiceWitness:typed?typedWitness:nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
       images.push(r.stdout);
     }
     console.log('Native '+profile,images.length,'images,',bad.length,'empty rejections');

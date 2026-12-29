@@ -16,9 +16,15 @@
 .ifdef CHOICE
 .ifdef ARMS
 .ifdef DUAL
+.ifdef OUTER
+.org 14411
+.set .LmainShift,3922
+.set .LmaxBody,195
+.else
 .org 13940
 .set .LmainShift,3457
 .set .LmaxBody,170
+.endif
 .else
 .org 13335
 .set .LmainShift,2852
@@ -208,8 +214,15 @@ _start:
 .ifdef DUAL
     cmp DWORD PTR [r15+312],0
     jne .Lbad
+.ifdef OUTER
+    mov eax,[r15+308]
+    dec eax
+    cmp eax,1
+    ja .Lbad
+.else
     cmp DWORD PTR [r15+308],4
     jne .Lbad
+.endif
 .else
     cmp DWORD PTR [r15+308],2
     jne .Lbad
@@ -235,6 +248,32 @@ _start:
     mov edi,[r15+284]
     cmp edi,.LmaxBody-5
     ja .Lbad
+.ifdef OUTER
+    # Return is a live load followed by one pop per binding and pop rbp.
+    mov esi,[r15+308]
+    lea eax,[rdi+rsi+4]
+    cmp eax,edx
+    jne .Lbad
+    cmp WORD PTR [r15+320+rdi],0x458b
+    jne .Lbad
+    mov eax,[r15+300]
+    test eax,eax
+    je .Lbad
+    cmp eax,esi
+    ja .Lbad
+    imul eax,eax,-8
+    cmp [r15+322+rdi],al
+    jne .Lbad
+    cmp BYTE PTR [r15+323+rdi],89
+    jne .Lbad
+    cmp esi,2
+    jne .Ltail
+    cmp BYTE PTR [r15+324+rdi],89
+    jne .Lbad
+.Ltail:
+    cmp BYTE PTR [r15+319+rdx],93
+    jne .Lbad
+.else
     lea eax,[rdi+5]
     cmp eax,edx
     jne .Lbad
@@ -243,6 +282,7 @@ _start:
     mov eax,[r15+64]
     cmp [r15+321+rdi],eax
     jne .Lbad
+.endif
 .else
     # A complete tree has two children per operator. Each contributes
     # a push, another five-byte literal and a 16 or 17 byte reduction.
@@ -496,9 +536,19 @@ _start:
 .endif
 .endif
     loadCell 7232,14,264
+.ifdef OUTER
+    loadCell 12265,40,292
+    loadCell 12414,43,316
+    loadCell 12513,43,316
+    loadCell 12576,43,316
+    loadCell 13689,15,268
+    loadCell 12937,60,212
+    loadCell 14275,71,172
+.else
     loadCell 9789+.LmainShift,15,268
     loadCell 9015+.LmainShift,60,212
     loadCell 10347+.LmainShift,71,172
+.endif
 .endif
 .ifdef CHOICE
 .set .Lslots,224
@@ -760,6 +810,31 @@ _start:
 .ifdef CHOICE
 .ifdef ARMS
 .ifdef DUAL
+.ifdef OUTER
+    # One private statement counter per arm, reset by list().
+    cmp ecx,43
+    jne .Lbindings
+    cmp DWORD PTR [r15+292],0
+    je .Lbad
+    cmp r9,12334
+    jne .LnextSum
+    test edx,edx
+    jne .Lbad
+    mov [r15+316],edx
+    jmp .Lnok
+.LnextSum:
+    cmp r9,12552
+    jne .Lbad
+    mov esi,[r15+316]
+    inc esi
+    cmp esi,edx
+    jne .Lbad
+    cmp edx,2
+    ja .Lbad
+    mov [r15+316],edx
+    jmp .Lnok
+.Lbindings:
+.endif
     # Staged name at the top is published only after initialization.
     # Count 0 writes 3700, count 1 writes 3701. Leave reverses this.
     cmp r9,11367
@@ -908,7 +983,11 @@ _start:
     je 2f
     cmp r9,10406
     je 2f
+.ifdef OUTER
+    cmp r9,11632
+.else
     cmp r9,11676
+.endif
 .else
 1:  cmp r9,9927
     je 2f
@@ -941,7 +1020,11 @@ _start:
     cmp edx,550
     jne .Lbad
     jmp .LprepareSlot
+.ifdef OUTER
+2:  cmp r9,13706
+.else
 2:  cmp r9,9806+.LmainShift
+.endif
     jne 2f
     test edi,edi
     jne .Lbad
@@ -1073,7 +1156,11 @@ _start:
     jne .Lbad
     jmp .LclearSlot
 .LsumPop:
+.ifdef OUTER
+    cmp rsi,12103
+.else
     cmp rsi,12147
+.endif
 .else
     cmp rsi,10650
     jne 2f
@@ -1142,7 +1229,11 @@ _start:
     mov [r15+264],edx
     mov DWORD PTR [r15+88],0
     jmp .Lnok
+.ifdef OUTER
+1:  cmp r9,13548
+.else
 1:  cmp r9,9648+.LmainShift
+.endif
     jne 1f
     cmp ecx,15
     jne .Lbad
@@ -1152,7 +1243,11 @@ _start:
     jmp .Lnok
 1:  cmp r9,8476
     je 2f
+.ifdef OUTER
+    cmp r9,13576
+.else
     cmp r9,9676+.LmainShift
+.endif
     jne 1f
 2:  cmp ecx,6
     jne .Lbad
@@ -1591,7 +1686,12 @@ _start:
     # independently of the bounded scanner fuel.
 .ifdef DUAL
     # Two six-letter declarations and two references per arm.
+.ifdef OUTER
+    # Up to four sums with six-letter names across the two arms.
+    cmp eax,224
+.else
     cmp eax,208
+.endif
 .else
     cmp eax,144
 .endif
@@ -1657,6 +1757,12 @@ _start:
     cmp rdx,1346
     je 1f
 .ifdef ARMS
+.ifdef OUTER
+    cmp rdx,12223
+    je 1f
+    cmp rdx,12399
+    je 1f
+.endif
     cmp rdx,8810
     je 1f
 .ifdef DUAL

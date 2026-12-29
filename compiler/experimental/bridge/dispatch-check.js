@@ -22,7 +22,8 @@ function compiler(slice,lines,scan=false) {
   // Same expression and body parser as the token-cell profile. Use the
   // pinned sub arm and the bootstrap's existing final output loop.
   const tail=lines.slice(lines.lastIndexOf('  put(16,0)')).join('\n');
-  const dual=scan==='dual';
+  const outer=scan==='outer';
+  const dual=outer || scan==='dual';
   const arms=dual || scan==='arms';
   const choice=arms || scan==='choice';
   const typed=choice || scan==='typed';
@@ -31,7 +32,7 @@ function compiler(slice,lines,scan=false) {
   const pair=arith || scan==='pair';
   const literal=pair || scan==='litnum';
   const sequence=literal || scan==='sequence';
-  const [input,cap,arts]=dual ? [7171,13940,36] : arms ? [6814,13335,34] : choice ? [5425,10483,30] : typed ? [4569,8587,27] : nested ? [4063,7363,27] : arith ? [4029,7289,27] : pair ? [2758,4607,20] : literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
+  const [input,cap,arts]=outer ? [7423,14411,38] : dual ? [7171,13940,36] : arms ? [6814,13335,34] : choice ? [5425,10483,30] : typed ? [4569,8587,27] : nested ? [4063,7363,27] : arith ? [4029,7289,27] : pair ? [2758,4607,20] : literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
   const body=slice.toString()
     .replace('lt(65537,get(2))','lt('+(input+1)+',get(2))')
     .replace('art emit()->Int {','art emit()->Int { if lt(pc(),'+cap+') {} else { bad() }')
@@ -99,10 +100,11 @@ function compiler(slice,lines,scan=false) {
     ' binary() pop() put(90,add(get(90),1))',
     '}',
   ].join('\n');
+  const index=outer ? 'add(eq(get(6),42),eq(get(6),43))' : 'eq(get(6),42)';
   const names=dual ? 'add(eq(get(6),3700),eq(get(6),3701))' : 'eq(get(6),3700)';
   return operands.replace('if eq(get(90),4100) {}','if eq(get(90),4102) {}')
     .replace('add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9)))',arms ?
-      'add(add(lt(get(6),10),add(eq(get(6),14),eq(get(6),15))),add(add(eq(get(6),40),eq(get(6),41)),add(eq(get(6),42),'+names+')))' :
+      'add(add(lt(get(6),10),add(eq(get(6),14),eq(get(6),15))),add(add(eq(get(6),40),eq(get(6),41)),add('+index+','+names+')))' :
       choice ? 'add(lt(get(6),10),add(eq(get(6),14),eq(get(6),15)))' : 'lt(get(6),10)')
     .replace(destination,slot(100,4100).replace('if eq(get(90),4100)', 'if band(eq(tok(),1412),eq(get(90),4100))')+' else { '+destination+' }')
     .replace('cell() numarg() put(4,137)',
