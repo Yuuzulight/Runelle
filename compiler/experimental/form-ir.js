@@ -17,7 +17,7 @@ function features(version) {
   const nested=version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const collections=version==='Collection1'||version==='Collection2'||version==='All1';
+  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||version==='Fold1';
   const selectors=tagged || !collections && version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads,collections};
 }
@@ -82,7 +82,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (version==='Collection2'||version==='All1') check(layouts.some(row=>row[2]>3));
+  if (version==='Collection2'||version==='All1'||version==='Fold1') check(layouts.some(row=>row[2]>3));
   if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t)||sequences.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
@@ -103,6 +103,18 @@ function verifyProgram(wire,version) {
           check(t==='Bool'?index(k,2):t==='Int' && Number.isInteger(k) && (k|0)===k);
           break;
         case 'param': check(index(k,scope.length) && scope[k]===t); break;
+        case 'fold': {
+          check(version==='Fold1' && scalar(t) && tuple(k,2));
+          const [owner,target]=k;
+          check(sequences.has(owner) && index(target,id));
+          const [signature,output]=functions[target];
+          check(tuple(signature,3) && signature[0]===t && signature[1]===sequences.get(owner) &&
+            signature[2]==='Int' && output===t);
+          height=heights[target];
+          types=[owner,t];
+          iterations++;
+          break;
+        }
         case 'all': {
           check(version==='All1' && t==='Bool' && tuple(k,2));
           const [owner,target]=k;
@@ -169,7 +181,7 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
-  if (version==='All1') check(iterations>0);
+  if (version==='All1'||version==='Fold1') check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
@@ -262,8 +274,8 @@ function lowerProgram(source,version) {
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
-    if (version==='All1' && n.kind==='all')
-      return ['all',n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
+    if ((version==='All1' && n.kind==='all') || (version==='Fold1' && n.kind==='fold'))
+      return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
     if (collections && ['map','filter','fold','any','all'].includes(n.kind))
@@ -313,6 +325,14 @@ function prepareProgram(source,wire,version) {
       const [a,b]=values;
       let v;
       switch (op) {
+        case 'fold': {
+          const [owner,target]=k;
+          check(a.type===owner && a.items.length<=capacities.get(owner));
+          let acc=b;
+          for (const [i,item] of a.items.entries())
+            acc=visit(functions[target][2],[acc,item,BigInt(i)]);
+          return acc;
+        }
         case 'all': {
           const [owner,target]=k;
           check(a.type===owner && a.items.length<=capacities.get(owner));
@@ -370,5 +390,6 @@ function profile(version) {
 module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
-  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1')
+  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),
+  fold:profile('Fold1')
 };

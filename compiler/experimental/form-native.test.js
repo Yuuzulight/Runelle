@@ -430,3 +430,20 @@ test('static all predicates and the original sequential iterator',()=>{
       [stop,{value:false,spent:3064}]]),
     [3063,3064,3065,3068,3069,3070],collectionResult);
 });
+
+test('static scalar fold carries the callback result across live lanes',()=>{
+  const {cases,ordered,digits,alternate,storage,filled,limit}=require('./form-fold-cases');
+  const {fold}=require('./form-ir');
+  const {compileFold}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=fold.lower(ordered);
+  assert.throws(()=>compileFold(ordered,w,'win32-x64'),/Unsupported target/);
+  const bad=JSON.parse(w);
+  bad[2][1][2][2][1]=1;
+  assert.throws(()=>compileFold(ordered,JSON.stringify(bad),'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileFold(alternate,fold.lower(alternate.replace('4,plus','4,minus')),'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,fold,compileFold,'UnsupportedCollection',null,
+    new Map([[ordered,{value:37,spent:21}],[digits,{value:41,spent:46}],
+      [storage,{fault:'Storage',spent:3067}],[filled,{value:4065,spent:3070}]]),
+    [3066,3067,3068,3069,3070,3071],collectionResult);
+});

@@ -8,7 +8,7 @@ function encode(source,wire,target,profile) {
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const wide=version==='CollectionSlots2'||version==='AllSlots1';
+  const wide=version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1';
   const collections=wide || version==='CollectionSlots1';
   const large=t=>wide && fields.has(t);
   const functions=JSON.parse(wire)[2];
@@ -60,21 +60,27 @@ function encode(source,wire,target,profile) {
           }
           return;
         case 'empty': return emit(wide?'660fefc0660fefc9660fefd2':'660fefc0');
-        case 'all': {
+        case 'fold': case 'all': {
+          const folding=op==='fold';
           visit(args[0]); spill(true);
+          if (folding) visit(args[1]); // seed even when empty, carried in xmm0
           const [routine,owner,target,steps]=sites[site++];
           if (routine!==id || owner!==k[0] || target!==k[1]) throw Error('Callback site mismatch');
           for (const [i,offset] of steps) {
             // Stop before loading an absent lane. Keep the receiver live
-            // below both by-value arguments across the direct call.
+            // below the by-value arguments across the direct call.
             emit('833c24'); bytes.push(i); jump('0f86',alt);
-            emit('8b4424'); bytes.push(offset); scalar(); spill();
+            if (folding) spill(); // accumulator shifts receiver up by 16
+            emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); spill();
             emit('b8'); word(i); scalar(); spill();
             peak=Math.max(peak,depth*16+16+peaks[target]);
             jump('e8',target);
-            drop(); drop(); low(); emit('85c0'); jump('0f84',end);
+            drop(); drop();
+            if (folding) drop();
+            else { low(); emit('85c0'); jump('0f84',end); }
           }
-          mark(alt); emit('b8'); word(1); scalar();
+          mark(alt);
+          if (!folding) { emit('b8'); word(1); scalar(); }
           mark(end); return drop(true);
         }
         case 'size': visit(args[0]); low(); return scalar();
@@ -252,6 +258,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
   compileAll:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').allLayout),
   compileWide:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').layout),
   compileCollection:(source,wire,target)=>encode(source,wire,target,require('./form-collection-layout').layout),
