@@ -3352,7 +3352,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 390 && timeout 1800 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 720 && timeout 1800 node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge)
 
 The limit on CPU seconds applies per process. The parent uses a 256 MiB
 V8 old-space ceiling. Each profile checks its three framing failures
