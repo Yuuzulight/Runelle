@@ -72,6 +72,7 @@ try {
     ['immediate', require('./fixtures/immediate.json')],
     ['local-rhs', require('./fixtures/local-rhs.json')],
     ['overflow-trap', require('./fixtures/overflow-trap.json')],
+    ['compare-branch', require('./fixtures/compare-branch.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
@@ -172,6 +173,35 @@ try {
       assert.match(String(result.stderr), reason);
     }
   } finally { fs.writeFileSync(stage2, localRaw); }
+  verifyDecoder(true);
+  // A direct conditional branch and its compare must be one decoded group.
+  // Mutations remain inert and must never be packaged or executed.
+  const branchLimited = require('./fixtures/compare-branch.json').find(item => item.branchLimited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, branchLimited.source));
+  }
+  verifyDecoder(true);
+  const branchRaw = fs.readFileSync(stage2);
+  const eqBranch = branchRaw.indexOf(Buffer.from('39d00f85', 'hex'));
+  const ltBranch = branchRaw.indexOf(Buffer.from('39d00f8d', 'hex'));
+  assert.ok(eqBranch >= 0 && ltBranch >= 0, 'expected direct equality and signed compare branches');
+  try {
+    for (const [mutate, reason] of [
+      [bytes => { bytes[eqBranch + 1] = 0xc0; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => { bytes[eqBranch + 3] = 0x86; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => bytes.writeInt32LE((ltBranch + 2) - (eqBranch + 8), eqBranch + 4), /invalid branch or call target/],
+      [bytes => bytes.writeInt32LE((ltBranch + 1) - (eqBranch + 8), eqBranch + 4), /invalid branch or call target/],
+    ]) {
+      const bytes = Buffer.from(branchRaw);
+      mutate(bytes);
+      fs.writeFileSync(stage2, bytes);
+      const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+        '-Directory', dir, '-Limited']);
+      assert.notEqual(result.status, 0, 'decoder accepted invalid compare branch');
+      assert.match(String(result.stderr), reason);
+    }
+  } finally { fs.writeFileSync(stage2, branchRaw); }
   verifyDecoder(true);
   console.log('Mutable-local total:', total + '/' + total,
     'fixtures, strict decoder, limited wrappers and all inert controls passed');

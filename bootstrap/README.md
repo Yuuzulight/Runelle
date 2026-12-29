@@ -243,6 +243,24 @@ or executed. Focused fixtures verify normal execution, nested overflow and
 stream order, and the ordering of condition overflow versus the loop budget.
 The unchanged local source must be measured before claiming any speed gain.
 
+### Direct compare-to-branch lowering (stacked experiment)
+
+Only in the existing bounded mutable-local profile, if and while with a
+direct built-in eq/lt condition can branch on CMP's flags without first
+materializing and testing a Bool. Both operands still evaluate left to
+right, and eq uses JNE while signed lt uses JGE for the false edge.
+The compiler marks the absolute emitted end PC and condition kind, resets
+the marker before the condition and verifies the exact comparison suffix
+and Bool result before selecting this form. Booleans returned or consumed
+as values, calls, and other conditions retain their existing emission.
+The original branch patching, selected-only arm execution, overflow guards,
+loop ticks and service wrappers remain unchanged. The limited decoder
+recognizes only the exact CMP-plus-Jcc group, verifies the target boundary
+and forbids entry into the detached Jcc. The new regression manifest tests
+true/false, signed operands, effects, fault ordering, zero and exhausted
+loop budget, materialized Bool values, and inert malformed branch buffers.
+No runtime speed claim without matched measurements.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)

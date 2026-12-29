@@ -351,7 +351,13 @@ art expr()->Int {
             } else { put(4,80) emit() expr() numarg() binary() }
           }
           put(60,0)
-          if add(eq(top(),433),eq(top(),660)) { put(60,63) } else {}
+          if add(eq(top(),433),eq(top(),660)) {
+            put(60,63)
+            if get(45) {
+              put(49,pc())
+              if eq(top(),433) { put(50,148) } else { put(50,156) }
+            } else {}
+          } else {}
         } else {
           if one() {
             expr() numarg() put(4,137) emit() put(4,193) emit() hold() put(4,65) emit() put(4,255) emit() put(4,87) emit()
@@ -453,12 +459,42 @@ art stmt()->Int {
   }
   return 0
 }
+art cmpok()->Int {
+  put(51,0)
+  if band(eq(get(49),pc()),eq(get(60),63)) {
+    if add(eq(get(50),148),eq(get(50),156)) {
+      if lt(7,pc()) {
+        if band(eq(get(add(4088,pc())),57),eq(get(add(4089,pc())),208)) {
+          if band(eq(get(add(4090,pc())),15),eq(get(add(4091,pc())),get(50))) {
+            if band(eq(get(add(4092,pc())),192),eq(get(add(4093,pc())),15)) {
+              if band(eq(get(add(4094,pc())),182),eq(get(add(4095,pc())),192)) { put(51,1) } else {}
+            } else {}
+          } else {}
+        } else {}
+      } else {}
+    } else {}
+  } else {}
+  return get(51)
+}
+art cond()->Int {
+  put(49,0) put(50,0)
+  expr() truth()
+  if band(get(45),cmpok()) {
+    put(3,sub(pc(),6))
+    put(4,15) emit()
+    if eq(get(50),148) { put(4,133) emit() } else { put(4,141) emit() }
+  } else {
+    put(4,133) emit() put(4,192) emit() put(4,15) emit() put(4,132) emit()
+  }
+  put(49,0) put(50,0)
+  return hole()
+}
 art body()->Int {
   put(add(3800,sp()),get(40))
   while eq(add(eq(tok(),125),eq(tok(),609900366)),0) {
     if add(eq(tok(),24389253),eq(tok(),550)) {
       save() put(8,tok()) push() scan()
-      expr() truth() put(4,133) emit() put(4,192) emit() put(4,15) emit() put(4,132) emit() hole()
+      cond()
       if band(get(18),eq(get(add(98,sp())),24389253)) { tick() } else {}
       if eq(tok(),123) { scan() } else { bad() } body() leave() if eq(tok(),125) { scan() } else { bad() }
       put(14,get(sub(add(99,sp()),1)))
