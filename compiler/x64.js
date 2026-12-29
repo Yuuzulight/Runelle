@@ -123,10 +123,31 @@ function encode(ir, sysv, pair=false) {
           else if (value === 0) emit(right ? '89f1' : '89f0'); // esi
           else emit(right ? '4489c1' : '4489c0'); // r8d
         }
+        // Select only a literal delta. Computing both results would
+        // incorrectly expose an unchosen overflow at signed extremes.
+        function selectDelta([test,yes,no]) {
+          if (!permutation(test[3])) return false;
+          function delta([op,,,args]) {
+            if ((op !== 'add' && op !== 'sub') ||
+                args[0][0] !== 'param' || args[1][0] !== 'const') return;
+            const k = args[1][2];
+            if (op === 'sub' && k === -2147483648) return;
+            return op === 'add' ? k : -k;
+          }
+          const a = delta(yes), b = delta(no);
+          if (a === undefined || b === undefined || yes[3][0][2] !== no[3][0][2]) return false;
+          emit(test[3][0][2] === 0 ? '4439c6' : '4139f0'); // cmp esi,r8d or reverse
+          emit('b8'); word(a); emit('b9'); word(b); // mov preserves flags
+          emit('0f4dc1'); // cmovge eax,ecx
+          emit(yes[3][0][2] === 0 ? '01f0' : '4401c0'); // add eax,esi or r8d
+          branch('0f80','stepOverflow');
+          return true;
+        }
         function evaluate(node) {
           if (atom(node)) return load(node,false);
           const [op,,,args] = node;
           if (op === 'if') {
+            if (selectDelta(args)) return;
             const other = Symbol(), end = Symbol();
             const [left,right] = args[0][3];
             load(left,false);
