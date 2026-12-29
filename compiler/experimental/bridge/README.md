@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 88 raw and linked
-programs. It also checks the ordered hashes of the 87 earlier linked
-programs through `47baf7e`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 89 raw and linked
+programs. It also checks the ordered hashes of the 88 earlier linked
+programs through `7ea28fb`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3286,9 +3286,39 @@ and five overflow traps are checked against BigInt evaluation.
 The trap checks the first failing instruction and stack depth,
 including a pending parent push during right operand evaluation.
 
-The next dependency for the compiler's own predicates is typed
-comparison dispatch and the Bool tag through nested numarg calls.
-This remains a closed numeric subset with no arbitrary program input.
+### Typed recursive predicates
+
+The typed profile uses the pinned system return path (compiler.runelle
+lines 514–515 and 521). Its private input starts at the expression.
+The binary arms at lines 159–160 emit cmp, sete or signed setl, then
+movzx. Line 299 sets cell 60 to 63 for Bool. Arithmetic leaves it
+at zero for Int. A comparison can take arithmetic expressions on
+both sides. The operands of both comparisons and arithmetic must
+be Int for system return. Even a Bool equal to 0 or 1 sets the sticky
+cell 71 in numarg. The pinned main rejects this after expr and truth.
+A later scan or tick can therefore fail before that rejection. The
+bootstrap art main path has a different rule for cell 71 and is
+outside this profile.
+
+The 27 declarations fit 4569 source bytes and produce exactly 8587
+driver bytes. The runtime keeps the two-slot and 74-byte limits,
+checks 18 top reads per arithmetic operator and 20 per comparison,
+and uses frame offsets 212 and 172 for cells 60 and 71. Each
+comparison shortens the body by five bytes relative to add. The
+largest accepted Bool body uses 68 bytes with two multiplications.
+A separately pinned 67-byte harness verifies exact fit and refusal.
+
+Each build covers 234 cases across 11 budgets (44 successes, 48
+aborts, 74 read errors and 68 fuel traps), four short-buffer controls,
+41 malformed compiler inputs, two changed guard images and 8587
+static byte mutations. Seven mixed-type refusals also match the full
+hosted bootstrap. Fourteen fixed comparison outputs pass the second
+gate against system return and GNU assembly. Ten return canonical
+Bool results and four trap at the first overflowing operand.
+
+The next dependency for compiling the parser is using a typed
+predicate in statement control flow with checked branch fixups.
+General compiler services and self-compilation remain outside this test.
 
 ### Native bootstrap depth boundary
 
@@ -3428,7 +3458,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-eight raw and linked programs and
+oracles. The two runs must agree on all eighty-nine raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

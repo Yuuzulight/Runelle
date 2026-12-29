@@ -12,7 +12,11 @@
 .ifdef PAIR
 .ifdef ARITH
 .ifdef NESTED
+.ifdef TYPED
+.org 8587
+.else
 .org 7363
+.endif
 .else
 .org 7289
 .endif
@@ -56,7 +60,11 @@
 .ifdef ARITH
 .ifdef NESTED
 .ifdef SHORT
+.ifdef TYPED
+.set .Lcapacity,67
+.else
 .set .Lcapacity,73
+.endif
 .else
 .set .Lcapacity,74
 .endif
@@ -170,6 +178,19 @@ _start:
     jne .Lbad
     imul edx,eax,22
     add edx,[r15+208]
+.ifdef TYPED
+    # Comparisons have an eleven-byte reduction (five bytes shorter).
+    # A successful comparison can only be at the root.
+    cmp DWORD PTR [r15+172],0
+    jne .Lbad
+    cmp DWORD PTR [r15+52],1
+    ja .Lbad
+    imul eax,[r15+52],63
+    cmp eax,[r15+212]
+    jne .Lbad
+    imul eax,[r15+52],5
+    sub edx,eax
+.endif
     add edx,5
     cmp edx,.Lcapacity
     ja .Lbad
@@ -338,8 +359,13 @@ _start:
     cmp ecx,edi
     jne .Lbad
     inc DWORD PTR [r15+192+rdi*4]
+.ifdef TYPED
+    cmp DWORD PTR [r15+192+rdi*4],20
+    ja .Lbad
+.else
     cmp DWORD PTR [r15+192+rdi*4],14
     ja .Lbad
+.endif
     mov eax,[r15+184+rdi*4]
     ret
 1:
@@ -377,7 +403,19 @@ _start:
 1:
 .endif
 .endif
+.ifdef TYPED
+    # The final system return guard is the sole reader of sticky cell 71.
+    cmp r9,8451
+    jne 1f
+    cmp ecx,71
+    jne .Lbad
+    mov eax,[r15+172]
+    ret
+1:
+    # Cell 60 holds 0 for Int or 63 for Bool.
+.else
     # Cell 60 is always Int (0). Each expr reset must precede its reads.
+.endif
     cmp ecx,60
     jne 4f
     cmp r9,3819
@@ -386,11 +424,19 @@ _start:
     je 1f
     cmp r9,3978
     jne .Lbad
+.ifdef TYPED
+1:  cmp DWORD PTR [r15+88],0
+    je .Lbad
+    mov eax,[r15+212]
+    ret
+4:
+.else
 1:  cmp DWORD PTR [r15+88],0
     je .Lbad
     xor eax,eax
     ret
 4:
+.endif
 .endif
     # Cells 3..5 at fixed offsets. Only the verified pc, emit and word sites.
     cmp r9,3013
@@ -531,7 +577,11 @@ _start:
     mov edi,[r15+180]
     cmp edi,2
     ja .Lbad
+.ifdef TYPED
+    cmp r9,7309
+.else
     cmp r9,6405
+.endif
     jne 1f
     cmp ecx,8
     jne .Lbad
@@ -585,8 +635,28 @@ _start:
     jne .Lbad
     cmp DWORD PTR [r15+200],0
     jne .Lbad
+.ifdef TYPED
+    mov esi,[r15+184+rdi*4]
+    cmp esi,433
+    je .Lbool
+    cmp esi,660
+    je .Lbool
+    cmp DWORD PTR [r15+192+rdi*4],18
+    jne .Lbad
+    cmp DWORD PTR [r15+212],0
+    jne .Lbad
+    jmp .Ltyped
+.Lbool:
+    cmp DWORD PTR [r15+192+rdi*4],20
+    jne .Lbad
+    cmp DWORD PTR [r15+212],63
+    jne .Lbad
+    inc DWORD PTR [r15+52]
+.Ltyped:
+.else
     cmp DWORD PTR [r15+192+rdi*4],14
     jne .Lbad
+.endif
     cmp DWORD PTR [r15+184+rdi*4],14252
     jne 2f
     inc DWORD PTR [r15+208]
@@ -595,6 +665,33 @@ _start:
     mov DWORD PTR [r15+192+rdi*4],0
     mov [r15+180],edi
     jmp .Lnok
+.ifdef TYPED
+1:  cmp r9,4031
+    jne 2f
+    cmp ecx,71
+    jne .Lbad
+    cmp edx,1
+    jne .Lbad
+    cmp DWORD PTR [r15+212],63
+    jne .Lbad
+    mov [r15+172],edx
+    jmp .Lnok
+2:  cmp ecx,60
+    jne 1f
+    cmp r9,8161
+    jne 2f
+    cmp edx,63
+    jne .Lbad
+    mov [r15+212],edx
+    jmp .Lnok
+2:  test edx,edx
+    jne .Lbad
+    mov [r15+212],edx
+    cmp r9,8030
+    je .Lnok
+    cmp r9,7060
+    jne .Lbad
+.else
 1:  cmp ecx,60
     jne 1f
     test edx,edx
@@ -603,6 +700,7 @@ _start:
     je .Lnok
     cmp r9,6156
     jne .Lbad
+.endif
     inc DWORD PTR [r15+88]
     cmp DWORD PTR [r15+88],7
     ja .Lbad
@@ -618,14 +716,22 @@ _start:
     jmp .Lopcode
 2:  test edi,edi
     je .Lbad
+.ifdef TYPED
+    cmp r9,7914
+.else
     cmp r9,6902
+.endif
     jne 2f
     cmp edx,80
     jne .Lbad
     jmp .Lopcode
 2:  cmp r9,4440
     jb .Lbad
+.ifdef TYPED
+    cmp r9,6567
+.else
     cmp r9,5641
+.endif
     ja .Lbad
     jmp .Lopcode
 .else

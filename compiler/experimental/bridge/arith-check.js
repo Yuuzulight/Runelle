@@ -33,13 +33,25 @@ const nestedFixtures=[
   ['mul',['mul',46340,1],['add',46340,1]],
   ['sub',['add',2147483647,0],['sub',0,1]],
 ];
+const typedFixtures=[
+  ['eq',-2147483648,-2147483648],['eq',2147483647,-1],
+  ['lt',-2147483648,2147483647],['lt',2147483647,-2147483648],
+  ['lt',-1,-1],['eq',['add',-1,1],0],['lt',0,['sub',-1,1]],
+  ['lt',['mul',-2,3],['sub',-1,2]],['eq',['mul',1,2],['mul',1,2]],
+  ['eq',['mul',-1,2],['mul',1,2]],
+  ['lt',['add',2147483647,1],0],['eq',0,['sub',-2147483648,1]],
+  ['lt',['mul',46341,46341],['sub',-2147483648,1]],
+  ['eq',['add',-1,1],['mul',-2147483648,-1]],
+];
 function spelling(tree) {
   return Number.isInteger(tree) ? String(tree) : tree[0]+'('+spelling(tree[1])+','+spelling(tree[2])+')';
 }
 
 function evaluate(row,body,compile) {
-  assert(fixtures.includes(row) || nestedFixtures.includes(row));
-  const {status,bytes}=compile(Buffer.from('system art main()->Int { return '+spelling(row)+' }'));
+  const typed=typedFixtures.includes(row);
+  assert(typed || fixtures.includes(row) || nestedFixtures.includes(row));
+  const {status,bytes}=compile(Buffer.from(typed ? 'system return '+spelling(row) :
+    'system art main()->Int { return '+spelling(row)+' }'));
   assert.equal(status,0);
   const full=Buffer.concat([Buffer.from('41be00020000e900000000','hex'),body,Buffer.from([195])]);
   assert.deepEqual(full,bytes);
@@ -59,6 +71,12 @@ function evaluate(row,body,compile) {
     assembly.push('push rax');
     pc++;
     const y=visit(b,held+1,level+1);
+    if (op==='lt' || op==='eq') {
+      assert(typed && level===0);
+      assembly.push('mov edx,eax','pop rax','cmp eax,edx',op==='lt'?'setl al':'sete al','movzx eax,al');
+      pc+=11;
+      return BigInt(op==='lt' ? x<y : x===y);
+    }
     assembly.push('mov edx,eax','pop rax',(op==='mul'?'imul':op)+' eax,edx',
       'jno 2f','mov ecx,3','call [r15+32]','2:');
     pc+=op==='mul'?17:16;
@@ -110,6 +128,10 @@ function evaluate(row,body,compile) {
     ]);
     assert.deepEqual(read('witness').subarray(4096,4096+text.length),text);
     const listing=run('objdump','-d','--start-address=0x401100','-Mintel','--no-show-raw-insn','witness');
+    if (typed) {
+      assert.match(listing,row[0]==='lt' ? /setl\s+al/ : /sete\s+al/);
+      assert.match(listing,/movzx\s+eax,al/);
+    }
     assert.match(listing,/jmp\s+40110b /);
     assert.deepEqual([...listing.matchAll(/jno\s+([a-f0-9]+) /g)].map(m=>parseInt(m[1],16)),targets);
     assert.equal([...listing.matchAll(/call\s+QWORD PTR \[r15\+0x20\]/g)].length,targets.length);
@@ -205,39 +227,98 @@ function nestedWitness(image,expected,n,compile) {
   console.log('Native nested arithmetic',n,counts);
 }
 
-function prepare(src,compilerBytes,slice,nested=false) {
-  const profile=nested?'nested':'arith',size=nested?7363:7289;
+const mismatches=['add(0,lt(1,2))','mul(eq(0,0),0)','sub(lt(1,0),1)','eq(lt(1,0),1)','eq(1,lt(0,1))',
+  'lt(eq(0,0),lt(1,0))','add(eq(1,2),mul(46341,46341))'];
+
+function typedWitness(image,expected,n,compile) {
+  const hosted=decodeSequence(expected),short=decodeSequence(expected,true);
+  const counts={0:0,2:0,3:0,6:0};
+  let runs=0,traps=0;
+  function check(text,error,small=false) {
+    const data=Buffer.from(text),profile=small?'typed-short':'typed';
+    const result=oracle(data,error,n,profile);
+    try {
+      assert.deepEqual((small?short:hosted)(data,error),result);
+      const body=execute(image,expected,snapshot(data,error),[result.status,result.bytes],validateSnapshot,profile);
+      if (small) return result;
+      counts[result.status]++;
+      if (n===256 && !error) {
+        if (mismatches.includes(text)) {
+          assert.deepEqual(result,{status:2,bytes:Buffer.alloc(0)});
+          assert.deepEqual(compile(Buffer.from('system return '+text)),result);
+        }
+        const row=typedFixtures.find(f=>spelling(f)===text);
+        if (row) {
+          assert(body);
+          if (evaluate(row,body,compile)) traps++;
+          runs++;
+        }
+      }
+    } catch (e) { throw Error(JSON.stringify([n,text,error,small]),{cause:e}); }
+    return result;
+  }
+  const cases=['eq(1,1)','lt(-1,0)','lt(add(1,2),3)','eq(1,mul(1,2)) ',
+    'add(eq(1,2),3)','lt(1,eq(2,2))','eq(eq(1,2),lt(2,3))'];
+  if (n===256) cases.push(...typedFixtures.map(spelling),'','1','-1073741824','eq(0,1)!','lt(0,1)a',
+    'eq(0,1','eq(,1)','lt(1,)','eq(1,2,3)','lt(1,+2)','eq(1,2147483648)','lt(-2147483649,0)',
+    'lt(add(mul(1,2),3),4)','eq(0,mul(1,sub(2,3)))','eq(1,get(7))','eq(1,true)',
+    ...mismatches,'eq(0,0)'.padStart(256),
+    'eq(1,2)abcdefg','mul(mul(1,2),mul(3,4))');
+  for (const text of cases) for (const error of [false,true]) check(text,error);
+  if (n===256) {
+    const max='eq(mul(1,2),mul(1,2))';
+    assert.equal(check('lt(add(1,2),mul(1,2))',false,true).bytes.length,67);
+    assert.deepEqual(check(max,false,true),{status:2,bytes:Buffer.alloc(0)});
+    assert.deepEqual(check(max,true,true),{status:3,bytes:Buffer.alloc(0)});
+    assert.deepEqual(check(max+' ',true,true),{status:2,bytes:Buffer.alloc(0)});
+    assert.deepEqual([runs,traps],[14,4]);
+    console.log('Typed evaluations',runs,traps);
+  }
+  assert.deepEqual([counts[0],counts[2],counts[3],counts[6]],[
+    [0,0,0,14],[0,0,0,14],[0,0,0,14],[0,0,0,14],[2,0,2,10],[4,2,6,2],
+    [4,3,7,0],[4,3,7,0],[4,3,7,0],[4,3,7,0],[22,34,38,0],
+  ][budgets.indexOf(n)]);
+  console.log('Native typed comparison',n,counts);
+}
+
+function prepare(src,compilerBytes,slice,mode=false) {
+  const typed=mode==='typed',nested=typed || mode===true;
+  const profile=typed?'typed':nested?'nested':'arith',size=typed?8587:nested?7363:7289;
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
   assert.equal(digest(slice),'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0');
   assert.equal(digest(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
   const lines=src.toString().split('\n');
   // In the nested profile the operand calls enter expr itself.
-  // Use the three arithmetic arms of binary and exclude other two() tags.
+  // The typed profile also retains the comparison arms and system return guard.
   // The outer driver requires the same EOF guard as compiler main.
   const driver=n=>['system limit '+n,...lines.slice(1,55),...lines.slice(87,103),
     ...lines.slice(55,71),...lines.slice(103,109),
     ...lines.slice(178,191),...(nested ? [] : [...lines.slice(272,275),'bad() } return 0 }']),
-    ...lines.slice(71,79),...lines.slice(122,126),...lines.slice(150,155),...lines.slice(160,166),
+    ...lines.slice(71,79),...lines.slice(122,126),...lines.slice(150,155),...lines.slice(typed?158:160,166),
     ...(nested ? [...lines.slice(272,275),'if lt(sp(),2) {} else { bad() }'] :
       ['art main()->Int { bump() scan()']),lines[277].split('else { ')[1].split(' }')[0],
     ...lines.slice(293,296),
-    'if add(add(eq(top(),1412),eq(top(),20386)),eq(top(),14252)) {} else { bad() }',
-    ...lines.slice(296,298),'} else { bad() }',lines[334],'} else { bad() }',lines[337],
-    ...(nested ? [' } return 0 }','art main()->Int { bump() scan() expr()'] : []),
+    'if add(add(eq(top(),1412),eq(top(),20386)),eq(top(),14252)) {} else { '+
+      (typed?'if add(eq(top(),433),eq(top(),660)) {} else { bad() }':'bad()')+' }',
+    ...lines.slice(296,typed?299:298),'} else { bad() }',lines[334],'} else { bad() }',lines[337],
+    ...(typed ? [' } return 0 }','art main()->Int { bump() scan()',lines[513],lines[514]] :
+      nested ? [' } return 0 }','art main()->Int { bump() scan() expr()'] : []),
     lines[520].trim(),'return tok() }'].join('\n');
   const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,profile));
-  assert.equal(digest(source),nested ? '05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24' :
+  assert.equal(digest(source),typed ? '0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2' :
+    nested ? '05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24' :
     'c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417');
   const hosted=decode(compilerBytes,true);
   const {status,bytes}=hosted(source);
   assert.equal(status,0);
-  assert.equal(digest(bytes),nested ? 'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7' :
+  assert.equal(digest(bytes),typed ? '31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da' :
+    nested ? 'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7' :
     'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623');
   stack.checkAssembly(source,bytes,'tokcell');
   const restricted=decode(bytes,true);
   const rows=budgets.map(n=>{
     const input=Buffer.from(driver(n));
-    assert.equal(input.length,(nested?4060:4026)+String(n).length);
+    assert.equal(input.length,(typed?4566:nested?4060:4026)+String(n).length);
     const ref=hosted(input);
     assert.equal(ref.status,0);
     assert.equal(ref.bytes.length,size);
@@ -263,6 +344,8 @@ function prepare(src,compilerBytes,slice,nested=false) {
     ...(nested ? [small.replace('if lt(sp(),2) {} else { bad() }',''),
       small.replace('expr() numarg()', 'expr(1) numarg()'),
       small.replace('expr() numarg() binary()', 'bad() numarg() binary() binary()')] : []),
+    ...(typed ? [small.replace('put(60,63)','put(62,63)'),small.replace('get(71)','get(72)'),
+      small.replace('expr() truth()','expr()'),small.replace('if get(71) { bad() } else {}','')] : []),
     small+' art f()->Int{return 0}',small.slice(0,-1)].map(text=>{
       assert.notEqual(text,small);
       const input=Buffer.from(text);
@@ -270,7 +353,7 @@ function prepare(src,compilerBytes,slice,nested=false) {
       assert.deepEqual(ref,{status:2,bytes:Buffer.alloc(0)},text);
       return {input,ref};
     });
-  assert.equal(bad.length,nested ? 37 : 34);
+  assert.equal(bad.length,typed ? 41 : nested ? 37 : 34);
   const validate=(image,expected)=>assert.deepEqual(image,expected);
   if (nested) {
     // Equal-length changed guards compile, but can never enter the ELF gate.
@@ -291,13 +374,13 @@ function prepare(src,compilerBytes,slice,nested=false) {
     stack.linked(dir,bytes,profile);
     const images=[];
     for (const {input,n,ref} of [...bad,...rows]) {
-      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:8192,
+      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:typed?8587:8192,
         env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
       if (r.error) throw r.error;
       assert.deepEqual([r.status,r.stderr.length],[ref.status,0]);
       validate(r.stdout,ref.bytes);
       if (ref.status) continue;
-      (nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
+      (typed?typedWitness:nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
       images.push(r.stdout);
     }
     console.log('Native '+profile,images.length,'images,',bad.length,'empty rejections');

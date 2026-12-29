@@ -729,3 +729,11 @@ done
 cmp nested.stage2 nested.stage3
 cp nested.stage3 nested.bin
 package nested e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 0f29ab3eb3b8f1a79165416a8097d9da0cbd4b72331d3c434b3016b8742e50a2 ../typed.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../typed.runelle > "typed.$stage"
+done
+cmp typed.stage2 typed.stage3
+cp typed.stage3 typed.bin
+package typed 31ea363d7e33b53d72eb78777f8da061bfc8e2f0f574dc2394790b0c302d46da

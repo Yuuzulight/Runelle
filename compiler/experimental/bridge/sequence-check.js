@@ -41,10 +41,12 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    if (literal==='nested' || literal==='nested-short') {
+    const typed=literal==='typed' || literal==='typed-short';
+    if (typed || literal==='nested' || literal==='nested-short') {
       const out=[];
+      let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
       function expression(depth) {
@@ -62,19 +64,25 @@ function oracle(data,error,fuel,literal=false) {
         if (token!==40) throw 2;
         scan();
         const opcode={1412:'01d0',20386:'29d0',14252:'0fafc2'}[op];
-        if (!opcode) throw 2;
-        expression(depth+1);
+        const compare=typed && (op===433 || op===660);
+        if (!opcode && !compare) throw 2;
+        // numarg records Bool operands but the pinned system return
+        // guard defers rejection until the whole expression is parsed.
+        if (expression(depth+1)) mismatch=true;
         if (token!==44) throw 2;
         scan();
         append(80);
-        expression(depth+1);
-        append(...Buffer.from('89c258'+opcode+'7109b90300000041ff5720','hex'));
+        if (expression(depth+1)) mismatch=true;
+        const tail=compare ? (op===433?'39d00f94c00fb6c0':'39d00f9cc00fb6c0') :
+          opcode+'7109b90300000041ff5720';
+        append(...Buffer.from('89c258'+tail,'hex'));
         if (token!==41) throw 2;
         scan();
+        return compare;
       }
       scan();
       expression(0);
-      if (token!==-1) throw 2;
+      if (mismatch || token!==-1) throw 2;
       return {status:0,bytes:Buffer.from(out)};
     }
     if (literal) {

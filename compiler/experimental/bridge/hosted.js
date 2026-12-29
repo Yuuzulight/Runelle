@@ -12,7 +12,8 @@ function decode(blob, guarded) {
 // Only the pinned sequence and literal drivers can enter this budgeted decoder.
 // Its extra instrumentation is private to the hosted oracle.
 function decodeSequence(blob,short=false) {
-  const nested=blob.length===7363;
+  const typed=blob.length===8587;
+  const nested=typed || blob.length===7363;
   const arith=nested || blob.length===7289;
   const pair=arith || blob.length===4607;
   assert(!short || pair);
@@ -23,6 +24,7 @@ function decodeSequence(blob,short=false) {
   assert([0,1,2,3,4,9,10,11,12,255,256].includes(budget));
   normalized.writeUInt32LE(0,2);
   assert.equal(require('node:crypto').createHash('sha256').update(normalized).digest('hex'),
+    typed ? '16e2436a8a2669adef124156f56bbf013ae60b75f7fe11936270119d78fcf5dc' :
     nested ? '53bba176a1328a47973a2da9626dcfafe361b1126f7e35b69a4f5e73ca255bda' :
     arith ? 'f488e578034d71e2486bb7cc7e11688e4ecced0e30168b2f4e3c28cd6af6b3b3' :
     pair ? '0d9c634fd3848826da33061ef4f6f66ba44bd048836b4593903594c4e5a4b790' :
@@ -33,6 +35,7 @@ function decodeSequence(blob,short=false) {
 
 function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false) {
   const sequence=budget!==null;
+  const typed=nested && blob.length===8587;
   assert(blob.length > 0 && blob.length <= 65536);
   const save = guarded ? '4156' : '', restore = guarded ? '415e' : '';
   const service = offset => save+'41ff57'+offset+restore;
@@ -126,6 +129,10 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
             if (literal) {
               assert.equal(a,-1);
               if (arith) assert.equal(cells[7],0);
+              if (typed) {
+                assert.equal(cells[71],0);
+                assert.equal(cells[60],out.length>5 && out.at(-1)===192 ? 63 : 0);
+              }
               if (nested) assert(cells[3]>=5 && cells[3]<=74);
               else assert.equal(cells[3],arith ? (cells[8]===14252 ? 28 : 27) : pair ? 11 : 5);
               assert.equal(out.length,cells[3]);
@@ -157,7 +164,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
           if (nested && k>=100 && k<4096) assert(k===100+cells[7] && k<=101);
           if (literal && k>=4096) {
             assert(k===4096+out.length && out.length<(nested ? 74 : arith ? 28 : pair ? 11 : 5) && a>=0 && a<=255);
-            if (short && out.length===(nested ? 73 : arith ? 26 : 10)) return {status:2,bytes:Buffer.alloc(0)};
+            if (short && out.length===(typed ? 67 : nested ? 73 : arith ? 26 : 10)) return {status:2,bytes:Buffer.alloc(0)};
             out.push(a);
           }
           cells[k]=a; a=0; break;
