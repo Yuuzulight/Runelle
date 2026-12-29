@@ -2,6 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {pack,open}=require('./model');
+const ir=require('./ir');
 const scan=(slots,k=24,b=256)=>open(pack(...slots)).scan(k,b);
 
 test('canonical little-endian record, absent vs empty and owned view',()=>{
@@ -41,7 +42,10 @@ test('reject malformed transport before scanning any text',()=>{
   const overflow=pack('!'.repeat(128),'x'.repeat(128),'');
   overflow[12]=1;
   bad.push(overflow);
-  for (const b of bad) assert.throws(()=>open(b),/InvalidBatchFrame/);
+  for (const b of bad) {
+    assert.throws(()=>open(b),/InvalidBatchFrame/);
+    assert.throws(()=>ir.prepare(ir.lower(24),b),/InvalidBatchFrame/);
+  }
   assert.throws(()=>pack(null,null,null,null,null),/BatchCount/);
   assert.throws(()=>pack({toString(){throw Error();}}),/BatchType/);
   assert.throws(()=>pack('😀'.repeat(65)),/EntryLimit/);
@@ -94,9 +98,14 @@ test('all scan budgets, terminal errors, early stop, full-size batches and zero 
     ['AAAA','A'.repeat(124)+'AB==','!AAA','AAAA']
   ];
   for (const slots of cases) {
+    const reads=slots.flatMap((s,i)=>Array.from({length:cost(s)},(_,j)=>[i,j]));
     const batch=open(pack(...slots));
     for (const k of [0,1,2,3,23,24]) for (let b=0;b<=256;b++) {
-      assert.deepEqual(batch.scan(k,b),expected(slots,k,b));
+      const outcome=expected(slots,k,b);
+      assert.deepEqual(batch.scan(k,b),outcome);
+      const exec=ir.prepare(ir.lower(k),pack(...slots));
+      assert.deepEqual(exec.run(b),outcome);
+      assert.deepEqual(exec.audit(b),{outcome,reads:reads.slice(0,b)});
       comparisons++;
     }
   }
@@ -109,7 +118,9 @@ test('complete prefix range, generated valid data and truncation after prefix',t
     const text=Buffer.from(Array.from({length:n},(_,j)=>(n*101+j*71)%256)).toString('base64');
     const slots=[text,text.slice(0,-1)+'!'];
     for (let k=0;k<=24;k++) {
-      assert.deepEqual(scan(slots,k),expected(slots,k,256));
+      const outcome=expected(slots,k,256);
+      assert.deepEqual(scan(slots,k),outcome);
+      assert.deepEqual(ir.prepare(ir.lower(k),pack(...slots)).run(256),outcome);
       comparisons++;
     }
   }
