@@ -4,11 +4,37 @@ Run the fixed, test-only experiment from a trusted checkout with Node 24.
 
     timeout 30 node compiler/experimental/bridge/bridge.test.js
 
-The emitter in `root.runelle` is a Runelle program in the existing trusted
-bootstrap profile. It emits a private x64 root function for a small checked
-expression. JS still handles source parsing, IR verification, serialization,
-the public SysV wrapper and ELF packaging. The hosted test needs no Rust or
+Two Runelle programs in the trusted bootstrap profile translate a closed
+expression. `parse.runelle` scans source and serializes a prefix tree.
+`root.runelle` consumes that exact buffer and emits a private x64 function.
+The JS host compares each prefix byte with an independent serialization
+from the checked scalar frontend. JS still supplies the public SysV wrapper
+and ELF packaging. The hosted test needs no Rust or
 linker. The ordinary CLI and compiler defaults are unchanged.
+
+## Private source subset
+
+The parser accepts up to 8192 ASCII bytes containing `program` or `system`,
+then `return` and exactly one expression. Tokens use space, tab, CR or LF
+as whitespace. The minus sign can touch `return` or be separated from its
+decimal digits. Leading zeroes are valid. Literals accumulate as negative
+Int32 values with a precheck before each multiply and subtract, so the most
+negative value fits. Out-of-range literals fail during parsing. Operations
+remain in the tree, including those that will overflow at run time.
+
+Each of `add`, `sub` and `mul` takes two comma-separated arguments in
+parentheses. Nesting specifies precedence and associativity. For example,
+`sub(sub(10,4),1)` gives 5 and `sub(10,sub(4,1))` gives 7. The reference
+grammar rejects infix operators and bare grouping parentheses.
+
+The scanner holds one byte of lookahead. Parser cells 0 through 2 track
+the byte, input count and expected character. Cells 3 through 6 hold the
+prefix count, pending byte, sign and accumulator. Cells 7 through 9 hold
+depth, node count and the output cursor. Output starts at cell 32 and
+is written only after EOF and all bounds checks. The two programs run
+with separate fresh cells. Rejection uses status 2 and empty output.
+The comparison checks acceptance and exact successful bytes within this
+subset. It does not reproduce the frontend's diagnostic codes or locations.
 
 ## Wire format and bounds
 
@@ -44,7 +70,7 @@ checks all instruction boundaries, targets, immediates and the exact end.
 
 ## Hosted evidence
 
-The harness runs the existing `bootstrap/seed.js` on two fixed repository
+The harness runs the existing `bootstrap/seed.js` on three fixed repository
 sources. `hosted.js` recognizes only the nullary compiler instruction
 templates, validates branch destinations and interprets them with bounded
 arrays. The five services are in-memory read, write, get, put and abort.
@@ -55,7 +81,7 @@ Unsupported templates and host budget exhaustion fail the test.
 The seed-built compiler translates `bootstrap/compiler.runelle` into
 stage two. Interpreting stage two on the same source must reproduce its
 raw bytes as stage three. All three compiler stages must agree on the
-emitter blob. Both the directly seeded and compiler-built emitters must
+parser and emitter blobs. Directly seeded and compiler-built programs must
 agree on output and rejection. This checks a hosted fixed point for the
 existing bootstrap compiler. It does not verify a native bootstrap or
 establish that the scalar compiler can compile itself.
@@ -66,8 +92,8 @@ does a JS event model compare results with the stable pure interpreter.
 With 63 nodes, real 10000-step exhaustion is unreachable. A separate
 four-unit model probe distinguishes left overflow from exhaustion before
 the right operand finishes. Corrupted bodies are decoder negatives only.
-The hosted test executes no generated function natively. A pinned digest
-checks the exact bytes of all ten original literal and addition roots.
+The hosted test executes no generated function natively. Pinned digests
+check the ten original literal and addition roots and all 29 pre-parser roots.
 
 ## Optional Linux x64 qualification
 
@@ -81,4 +107,4 @@ The test joins the root to the existing ELF header and SysV wrapper, checks
 the full object, links the fixed C host and checks the linked symbol bytes
 before execution. It compares signed results and fault sentinels against
 the interpreter and known answers. Only these roots run natively.
-The compiler and emitter remain hosted.
+The compiler, parser and emitter remain hosted.

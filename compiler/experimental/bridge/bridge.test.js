@@ -46,6 +46,13 @@ console.log('Hosted compiler fixed point',thirdBytes.length,digest(thirdBytes));
 console.log('Hosted Runelle emitter',emitter.length,digest(emitter));
 const stageThreeEmitter = decode(emitter,true);
 const hosts = [decode(seed(bridge),false),stageThreeEmitter];
+const parserFile = join(__dirname,'parse.runelle');
+const parser = build(third,parserFile);
+assert.deepEqual(build(first,parserFile),parser);
+assert.deepEqual(build(second,parserFile),parser);
+console.log('Hosted Runelle parser',parser.length,digest(parser));
+const parse = decode(parser,true);
+const seededParse = decode(seed(parserFile),false);
 const roots = [];
 for (const at of [0,7,11]) {
   const damaged = Buffer.from(emitter);
@@ -53,7 +60,7 @@ for (const at of [0,7,11]) {
   assert.throws(() => decode(damaged,true));
 }
 
-// Serialize only the checked, closed Int subset. No constant folding.
+// JS reference serializer for the checked, closed Int subset. No constant folding.
 function encode(source) {
   const ir = lower(source);
   verify(ir);
@@ -158,7 +165,7 @@ const legacy = [
   ['add(add(-7,12),add(50,-13))',42],[left,'Overflow'],[right,'Overflow'],
   [chain(15),16],[tree(5),32],
 ];
-const cases = [
+const previous = [
   ...legacy,
   ['sub(3,7)',-4],['sub(-2147483648,-1)',-2147483647],
   ['sub(-2147483648,1)','Overflow'],['sub(2147483647,-1)','Overflow'],
@@ -173,10 +180,45 @@ const cases = [
   ['sub(1,mul(65536,65536))','Overflow','Limit'],
   [tree(5,'mul'),1],
 ];
+// Call nesting is explicit in Runelle. Reject infix and bare grouping.
+const cases = [
+  ...previous,
+  ['add(2,mul(3,4))',14],['mul(add(2,3),4)',20],
+  ['sub(sub(10,4),1)',5],['sub(10,sub(4,1))',7],
+  ['add(2147483647,add(1,-1))',2147483647],
+  ['-0000',0],['- \t0002147483648',-2147483648],
+  [' add \t( 00005 ,\r\n mul ( - 3 , 2 ) ) ', -1],
+  ['system\treturn-42',-42],['program return 1'.padEnd(8192),1],
+];
+const rejected = [
+  '', 'program', 'programreturn 1', 'program return1', 'system returnadd(1,2)',
+  'program return', 'system return -', 'program return 1'.padEnd(8193),
+  ...['1+2*3','10-4-1','(1)','(1+2)*3','add((1),2)','add(1,2',
+    'add(1,2))','add(1 2)','add(,2)','add(1,)','mul(1)','sub(1,2,3)',
+    'add (1,2) 0','addx(1,2)','a dd(1,2)','Add(1,2)','1;','--1','+1',
+    '-add(1,2)','- 1 2','1abc','4.2','1\0','1\v','１','2147483648',
+    '-2147483649','- 0002147483649','9'.repeat(1024),'add(1,2147483648)',
+    'div(1,0)','true','if true { 1 } else { 2 }',chain(16),tree(6),
+  ].map(s => 'program return '+s),
+];
+for (const source of rejected) {
+  // The checked reference includes the bridge subset and depth/node bounds.
+  assert.throws(() => encode(source),e => e.detail?.code !== undefined || e instanceof assert.AssertionError,source);
+  for (const host of [parse,seededParse])
+    assert.deepEqual(host(Buffer.from(source)),{status:2,bytes:Buffer.alloc(0)},source);
+}
+console.log(rejected.length,'source rejections matched the bounded reference');
 for (const [expression,want,shortFuel] of cases) {
-  const source = 'program return '+expression;
-  const input = encode(source);
-  assert.deepEqual(encode(source),input);
+  const source = /^(program|system)\b/.test(expression) ? expression : 'program return '+expression;
+  const raw = Buffer.from(source);
+  const parsed = parse(raw);
+  assert.equal(parsed.status,0);
+  assert.deepEqual(parse(raw),parsed);
+  assert.deepEqual(seededParse(raw),parsed);
+  const input = parsed.bytes;
+  const reference = encode(source);
+  assert.deepEqual(encode(source),reference);
+  assert.deepEqual(input,reference);
   assert.equal(oracle(source),want);
   const { object,type } = compile(source,'linux-x64');
   assert.equal(type,'Int');
@@ -220,6 +262,10 @@ for (const [expression,want,shortFuel] of cases) {
 // Pinned concatenation of all ten literal/addition roots from 09fc952.
 assert.equal(digest(Buffer.concat(roots.slice(0,legacy.length).map(row => row[2]))),
   '64465edd8a036bba44fea46d8e7bbcbf30d6cf065cd523d5714194a10c8d2c7e');
+
+// All 29 pre-parser roots from ff753c2 must also stay byte-identical.
+assert.equal(digest(Buffer.concat(roots.slice(0,previous.length).map(row => row[2]))),
+  'af15ad760af9e1695b42bae23a82dc0622356f66b68ee85ca668de454589c98a');
 
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');
