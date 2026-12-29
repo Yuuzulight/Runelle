@@ -1,11 +1,7 @@
 name: Windows two-workload native benchmark
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-two-workloads.py'
-      - 'benchmarks/windows/runtime-branch.*'
-      - '.github/workflows/windows-two-workloads-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
