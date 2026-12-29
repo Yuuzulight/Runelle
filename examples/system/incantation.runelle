@@ -1,0 +1,8 @@
+system
+form Incantation(tier:Int, mana:Int, duration:Int)
+
+art cast(spell:Incantation)->Int {
+  return mul(spell.tier, 10)
+}
+
+return cast(generate Incantation(25, 100, 50))

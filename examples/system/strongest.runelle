@@ -1,19 +1,19 @@
 system
-form Weapon(attack:Int, durability:Int)
+form Catalyst(potency:Int, stability:Int)
 trait Stronger { art compare(Self, Self)->Bool }
 
 art higher(a:Int, b:Int)->Bool {
   return lt(b, a)
 }
-art strongerWeapon(a:Weapon, b:Weapon)->Bool {
-  return lt(b.attack, a.attack)
+art morePotent(a:Catalyst, b:Catalyst)->Bool {
+  return lt(b.potency, a.potency)
 }
 
 grant Stronger for Int = higher;
-grant Stronger for Weapon = strongerWeapon;
+grant Stronger for Catalyst = morePotent;
 
 art strongest<T:Stronger>(a:T, b:T)->T {
   return if Stronger.compare(a, b) { a } else { b }
 }
 
-return strongest<Weapon>(generate Weapon(120, 80), generate Weapon(250, 60)).attack
+return strongest<Catalyst>(generate Catalyst(120, 80), generate Catalyst(250, 60)).potency

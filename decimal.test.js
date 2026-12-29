@@ -7,13 +7,13 @@ const libs = ['signed','decimal','scalar','ascii','bounds'].map(name => read('st
 const entry = read('examples/system/decimal');
 const report = raw => run(entry,Buffer.from(raw),libs);
 const fault = (code,action) => assert.throws(action,e => e.detail?.code === code);
-// Compose the actual Hero declarations with the signed entry. Keep both
-// standalone programs unchanged and use a distinct level to expose mixups.
-const hero = read('examples/system/hero');
-const declarations = hero.slice(hero.indexOf('form Hero'),hero.lastIndexOf('return power'));
+// Compose the actual Incantation declarations with the signed entry. Keep both
+// standalone programs unchanged and use a distinct tier to expose mixups.
+const incantation = read('examples/system/incantation');
+const declarations = incantation.slice(incantation.indexOf('form Incantation'),incantation.lastIndexOf('return cast'));
 const combined = entry.replace('art unsignedStep',declarations+'art unsignedStep')
   .replace('report(finishDecimal(p,negative))',
-    'report(power(generate Hero(finishDecimal(p,negative),100,50)))');
+    'report(cast(generate Incantation(finishDecimal(p,negative),100,50)))');
 const sample = readFileSync('examples/system/decimal.txt');
 assert.equal(run(entry,sample,libs),'value=-42 width=3');
 assert.equal(run(combined,Buffer.from('007'),[...libs].reverse()),'value=70 width=2');
