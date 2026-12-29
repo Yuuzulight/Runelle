@@ -669,7 +669,7 @@ open, repeated EOF and an empty invocation after a populated frame.
 
 ### Private native snapshot probe on Linux x64
 
-Run `timeout 90 node compiler/experimental/linux-x64.test.js --bridge`
+Run `timeout 420 node compiler/experimental/linux-x64.test.js --bridge`
 from the checkout root. This also runs the original 249 scalar executions
 and two fresh compiler builds. The original probes use hand-written assembly and a JS reference.
 A separate generated parser path below also consumes the two native
@@ -1569,6 +1569,63 @@ are checked, but this fixed call graph cannot exhaust the budget.
   candidates. Only the first trap is accepted. These executions are
   separate from the 249 scalar ELF fixtures.
 
+### Native bootstrap depth boundary
+
+The separate depth witness uses the existing pinned bootstrap compiler
+directly. Each native stage two and three receives the same 11 fixed
+sources after the isolated stage build. Each source is 19435–19565
+ASCII bytes. It fits the bootstrap reader but exceeds the 8193-byte
+private reader profile. TOP and RNSB keep their original limits.
+
+`depth-check.js` constructs 511–514 distinct one-Int declarations.
+The first returns its own parameter. Every following declaration calls
+the immediately preceding declaration with its parameter, optionally
+adding 1 or −1 at a single fixed edge. The terminal expression calls
+the last declaration with a signed literal. A separate restricted parser
+checks the complete chain before compilation. No loop or recursive call
+occurs. There is no statement fuel or tick in these programs.
+
+The initial jump is free. Every call evaluates its argument and pushes
+it before decrementing R14D. A negative result traps with status 5
+before CALL. A normal return refunds one level after RET 8. At 512
+active calls R14D is zero and arithmetic can still trap before the next
+decrement. The tests check the following cases in each fresh build.
+
+| Chain length | Argument calculation | Result |
+| --- | --- | --- |
+| 511 | Forward −17 | −17 |
+| 512 | Forward Int32 minimum | Int32 minimum |
+| 513 and 514 | Forward unchanged | Depth on attempt 513 |
+| 512 | Maximum minus one, then add 1 for call 512 | Int32 maximum |
+| 512 | Maximum plus 1 for call 512 | Overflow with one level left |
+| 513 | Maximum minus one, then add 1 for call 513 | Depth |
+| 513 | Maximum plus 1 for call 513 | Overflow with zero levels left |
+| 513 | Minimum minus 1 for call 512 | Overflow with one level left |
+| 514 | Maximum plus 1 planned for call 514 | Depth before reaching the addition |
+| 514 | Minimum minus 1 for call 513 | Overflow with zero levels left |
+
+Before execution the two native images must exactly match the pinned
+hosted compiler and independently assembled GNU object text. A decoder
+checks every frame, signed displacement, guard, trap slot and cleanup.
+The linked ELF must match the pinned private wrapper prefix, four
+expected diagnostic words and complete verified image. Checks also
+cover relocations, segments, instruction boundaries and all direct and
+indirect branches. The 11 malformed plans and 1547 corrupt images stay
+outside the linker and execution path.
+
+`depth-runtime.S` only permits the abort trap and publishes a four-byte
+result after a successful unwind. Each activation costs 24 bytes for
+one argument, return address and saved RBP. Including the outer return
+address, frame 512 reaches 12296 bytes. Overflow needs one additional
+trap return address. Depth failure needs both a pending argument and
+a trap return address, reaching 12312 bytes. The wrapper touches the
+bounded stack pages and checks a sentinel at 12320. It verifies the
+deepest saved parent on success, or the exact frame, stack, R14D,
+status and trap return PC on failure. The three successes and eight
+empty-output traps per build are additional to TOP and the scalar cases.
+This checks fixed bootstrap images. The smaller Runelle probe still
+cannot compile a general declaration graph.
+
 General operand trees, multiple targets at one call site, nested argument calls, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
@@ -1612,7 +1669,7 @@ The closed arithmetic subset cannot express its own compiler.
 
 From the checkout root with the trusted tools in the parent README, run
 
-    (ulimit -c 0 -t 60 && timeout 60 node compiler/experimental/linux-x64.test.js --bridge)
+    (ulimit -c 0 -t 120 && timeout 420 node compiler/experimental/linux-x64.test.js --bridge)
 
 This repeats the hosted checks and uses the native compiler outputs. Each root must match an independent GNU assembly reference.
 The test checks every header, symbol, name, padding byte and instruction,

@@ -88,6 +88,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const decl = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'decl');
   const entry = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'entry');
   const top = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes,'top');
+  const depthReplay = require('./depth-check').prepare(compilerBytes);
   const stack = stackCheck.prepare(inputs['compiler.runelle'],compilerBytes);
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
@@ -199,6 +200,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       require('./bind-check').verify(declDir,decl,'decl');
       require('./bind-check').verify(entryDir,entry,'entry');
       require('./bind-check').verify(topDir,top,'top');
+      const depthImages = depthReplay(outDir);
       const binaries = {};
       for (const name of programs) {
         binaries[name] = read(name);
@@ -300,7 +302,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(direct.stdout,result.stdout,'direct trace '+i);
       }
       console.log(count,'linked mixed instructions, direct and adapter matched,',mixed.successes,'traces and',mixed.failures,'empty rejections');
-      return {binaries,objects,reader};
+      return {binaries,objects,reader,depthImages};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }
