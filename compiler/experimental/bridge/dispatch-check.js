@@ -22,10 +22,11 @@ function compiler(slice,lines,scan=false) {
   // Same expression and body parser as the token-cell profile. Use the
   // pinned sub arm and the bootstrap's existing final output loop.
   const tail=lines.slice(lines.lastIndexOf('  put(16,0)')).join('\n');
-  const pair=scan==='pair';
+  const arith=scan==='arith';
+  const pair=arith || scan==='pair';
   const literal=pair || scan==='litnum';
   const sequence=literal || scan==='sequence';
-  const [input,cap,arts]=pair ? [2758,4607,20] : literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
+  const [input,cap,arts]=arith ? [4029,7289,27] : pair ? [2758,4607,20] : literal ? [2350,3967,16] : sequence ? [1951,3262,12] : scan ? [1448,2318,10] : [839,1310,8];
   const body=slice.toString()
     .replace('lt(65537,get(2))','lt('+(input+1)+',get(2))')
     .replace('art emit()->Int {','art emit()->Int { if lt(pc(),'+cap+') {} else { bad() }')
@@ -76,8 +77,28 @@ function compiler(slice,lines,scan=false) {
     .replace('if eq(top(),17332) { cell() }','if eq(top(),17332) { '+destination+' }');
   // The numeric arm resets the type tag. numarg also contains the
   // unreachable Bool bookkeeping store, denied by the runtime.
-  return pair ? emitter.replace('add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9)))',
+  const operands=pair ? emitter.replace('add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9)))',
     'add(add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9))),add(eq(get(6),60),eq(get(6),71)))') : emitter;
+  if (!arith) return operands;
+  // Lower exactly the stack addresses in push and top after word's
+  // five stores. The only permitted variable part is a call to sp().
+  const slot=(base,phase)=>[
+    'if eq(get(90),'+phase+') {',
+    ' if eq(tok(),1412) {} else { bad() } put(8,1412) push() scan()',
+    ' if eq(tok(),40) { scan() } else { bad() }',
+    ' if eq(tok(),0) {} else { bad() } number()',
+    ' if eq(get(6),'+base+') {} else { bad() }',
+    ' if eq(tok(),44) { scan() } else { bad() } put(4,80) emit()',
+    ' if eq(tok(),880) {} else { bad() } expr() numarg()',
+    ' if eq(tok(),41) { scan() } else { bad() }',
+    ' binary() pop() put(90,add(get(90),1))',
+    '}',
+  ].join('\n');
+  return operands.replace('if eq(get(90),4100) {}','if eq(get(90),4102) {}')
+    .replace('add(lt(get(6),6),add(eq(get(6),6),eq(get(6),9)))','lt(get(6),10)')
+    .replace(destination,slot(100,4100).replace('if eq(get(90),4100)', 'if band(eq(tok(),1412),eq(get(90),4100))')+' else { '+destination+' }')
+    .replace('cell() numarg() put(4,137)',
+      'if eq(tok(),1412) { '+slot(99,4101)+' else { bad() } } else { cell() } numarg() put(4,137)');
 }
 function prepare(src,compilerBytes,slice) {
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');

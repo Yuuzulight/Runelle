@@ -10,7 +10,11 @@
 .ifdef SEQUENCE
 .ifdef LITNUM
 .ifdef PAIR
+.ifdef ARITH
+.org 7289
+.else
 .org 4607
+.endif
 .else
 .org 3967
 .endif
@@ -18,7 +22,11 @@
 .org 3262
 .endif
 .set .Lframe,160
+.ifdef ARITH
+.set .Ldata,0x404000
+.else
 .set .Ldata,0x403000
+.endif
 .set .Lphase,152
 .set .Lcanary,128
 .ifdef PAIR
@@ -28,11 +36,19 @@
 .endif
 .ifdef LITNUM
 .ifdef PAIR
+.ifdef ARITH
+.ifdef SHORT
+.set .Lcapacity,26
+.else
+.set .Lcapacity,28
+.endif
+.else
 .set .Loutput,11
 .ifdef SHORT
 .set .Lcapacity,10
 .else
 .set .Lcapacity,11
+.endif
 .endif
 .else
 .set .Loutput,5
@@ -121,9 +137,25 @@ _start:
     cmp [r15+103],eax
     jne .Lbad
 .endif
+.ifdef ARITH
+    cmp DWORD PTR [r15+132],0
+    jne .Lbad
+    cmp DWORD PTR [r15+144],4
+    jne .Lbad
+    cmp DWORD PTR [r15+140],14
+    jne .Lbad
+    xor edx,edx
+    cmp DWORD PTR [r15+128],14252
+    sete dl
+    add edx,27
+    cmp [r15+72],edx
+    jne .Lbad
+    cmp [r15+84],edx
+.else
     cmp DWORD PTR [r15+72],.Loutput
     jne .Lbad
     cmp DWORD PTR [r15+84],.Loutput
+.endif
     jne .Lbad
     cmp BYTE PTR [r15+96],184
     jne .Lbad
@@ -143,14 +175,19 @@ _start:
     mov eax,1
     mov edi,1
     lea rsi,[r15+.Lstart]
+.ifdef ARITH
+    syscall
+    cmp rax,rdx
+.else
     mov edx,.Loutput
     syscall
     cmp rax,.Loutput
+.endif
     jne .Lbad
     xor edi,edi
     jmp .Lexit
 
-# Depth accounts for main, up to seven checked calls, two pending
+# Depth accounts for main, up to seven checked calls, up to four pending
 # operands and the three words of the private service convention.
 .macro service
     cmp r15,r12
@@ -170,7 +207,11 @@ _start:
     lea rax,[rsp+rax*8+32]
     mov r10,r12
     sub r10,rax
+.ifdef ARITH
+    cmp r10,32
+.else
     cmp r10,16
+.endif
     ja .Lbad
     lea r8,[rip+.Limage]
     mov r9,[rsp]
@@ -215,6 +256,39 @@ _start:
 .ifdef SEQUENCE
 .ifdef LITNUM
 .ifdef PAIR
+.ifdef ARITH
+    # sp(), push source and top(). Never index by a supplied address.
+    cmp r9,4247
+    jne 1f
+    cmp ecx,7
+    jne .Lbad
+    mov eax,[r15+132]
+    cmp eax,1
+    ja .Lbad
+    ret
+1:  cmp r9,4386
+    jne 1f
+    cmp ecx,8
+    jne .Lbad
+    cmp DWORD PTR [r15+144],1
+    jne .Lbad
+    mov eax,[r15+128]
+    ret
+1:  cmp r9,4529
+    jne 1f
+    cmp ecx,100
+    jne .Lbad
+    cmp DWORD PTR [r15+132],1
+    jne .Lbad
+    mov eax,[r15+136]
+    cmp eax,[r15+128]
+    jne .Lbad
+    inc DWORD PTR [r15+140]
+    cmp DWORD PTR [r15+140],14
+    ja .Lbad
+    ret
+1:
+.endif
     # Cell 60 is always Int (0). Each expr reset must precede its reads.
     cmp ecx,60
     jne 4f
@@ -355,6 +429,76 @@ _start:
     # +72 PC, +76 opcode, +80 saved immediate base, +84 byte count,
     # +88 numeric expressions started, +92 first accumulator, +96 data.
     mov eax,[r15+84]
+.ifdef ARITH
+    # +128 saved token, +132 sp, +136 only stack slot, +140 top
+    # count, +144 lifetime. Refuse stale reads and repeated writes.
+    cmp r9,6403
+    jne 1f
+    cmp ecx,8
+    jne .Lbad
+    cmp edx,[r15+56]
+    jne .Lbad
+    cmp DWORD PTR [r15+144],0
+    jne .Lbad
+    mov [r15+128],edx
+    jmp .Ladvance
+1:  cmp r9,4403
+    jne 1f
+    cmp ecx,100
+    jne .Lbad
+    cmp edx,[r15+128]
+    jne .Lbad
+    cmp DWORD PTR [r15+144],1
+    jne .Lbad
+    mov [r15+136],edx
+    jmp .Ladvance
+1:  cmp r9,4470
+    jne 1f
+    cmp edx,1
+    jne .Lbad
+    cmp DWORD PTR [r15+144],2
+    jne .Lbad
+    jmp .Lsp
+1:  cmp r9,4597
+    jne 1f
+    test edx,edx
+    jne .Lbad
+    cmp DWORD PTR [r15+144],3
+    jne .Lbad
+    cmp DWORD PTR [r15+140],14
+    jne .Lbad
+    mov DWORD PTR [r15+136],0
+.Lsp:
+    cmp ecx,7
+    jne .Lbad
+    mov [r15+132],edx
+.Ladvance:
+    inc DWORD PTR [r15+144]
+    xor eax,eax
+    ret
+1:  cmp r9,7016
+    jne 1f
+    cmp ecx,60
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    cmp DWORD PTR [r15+140],14
+    jne .Lbad
+    xor eax,eax
+    ret
+1:  cmp ecx,4
+    jne 1f
+    cmp r9,4626
+    jb 1f
+    cmp r9,5827
+    ja 1f
+    cmp DWORD PTR [r15+132],1
+    jne .Lbad
+    cmp eax,11
+    jb .Lbad
+    jmp .Lopcode
+1:
+.endif
     cmp r9,4070
     jne 1f
     cmp ecx,60
@@ -369,7 +513,12 @@ _start:
     inc DWORD PTR [r15+88]
     xor eax,eax
     ret
-1:  cmp r9,4440
+1:
+.ifdef ARITH
+    cmp r9,6900
+.else
+    cmp r9,4440
+.endif
     jne 1f
     cmp eax,5
     jne .Lbad

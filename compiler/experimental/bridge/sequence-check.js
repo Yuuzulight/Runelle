@@ -43,8 +43,16 @@ function oracle(data,error,fuel,literal=false) {
   try {
     if (literal) {
       scan();
+      const arith=literal==='arith' || literal==='arith-short';
+      const op=token;
+      if (arith) {
+        scan();
+        if (token!==40) throw 2;
+        scan();
+        if (![1412,20386,14252].includes(op)) throw 2;
+      }
       digits();
-      const pair=literal==='pair' || literal==='pair-short';
+      const pair=arith || literal==='pair' || literal==='pair-short';
       const bytes=Buffer.alloc(pair ? 11 : 5);
       bytes[0]=184;
       bytes.writeInt32LE(value,1);
@@ -58,6 +66,13 @@ function oracle(data,error,fuel,literal=false) {
         bytes[6]=184;
         bytes.writeInt32LE(value,7);
         scan();
+      }
+      if (arith) {
+        if (literal==='arith-short' || token!==41) throw 2;
+        scan();
+        if (token!==-1) throw 2;
+        const opcode={1412:'01d0',20386:'29d0',14252:'0fafc2'}[op];
+        return {status:0,bytes:Buffer.concat([bytes,Buffer.from('89c258'+opcode+'7109b90300000041ff5720','hex')])};
       }
       if (token!==-1) throw 2;
       return {status:0,bytes};

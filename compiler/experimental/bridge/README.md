@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 86 raw and linked
-programs. It also checks the ordered hashes of the 85 earlier linked
-programs through `c4ca270`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 87 raw and linked
+programs. It also checks the ordered hashes of the 86 earlier linked
+programs through `9743a90`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3213,6 +3213,45 @@ or encounter a terminal read error. Every fault returns empty output.
 Twenty-eight malformed compiler inputs emit no bytes. The 4607
 single-byte mutations stay outside linking and execution.
 
+### Checked native binary expression
+
+The arith profile in `--bridge-scan` and `--bridge` compiles one ordinary
+add, sub or mul of two signed literals. It takes the operator path from
+bootstrap/compiler.runelle lines 278, 294–298, 335 and 338. The numeric
+expr arm handles each operand. The complete two() classifier runs first,
+then the driver refuses every tag except the three arithmetic tags.
+It includes those three binary() arms and the original check() bytes.
+
+The restricted compiler accepts 27 declarations, up to 4029 source bytes
+and exactly 7289 driver bytes. Only push's add(100,sp()) and top's
+add(99,sp()) add computed stack addresses. The private runtime verifies
+the saved token and a single live slot at key 100. It checks all 14
+top reads (eight in two, three in the filter and three in binary),
+clears the slot at pop and requires an empty stack before publication.
+The source retains its 128-entry guard. Only depth one is qualified.
+Even seven calls plus four pending operands, the entry return and
+three service words fit in 120 bytes above the canary at minus 128.
+
+The 160-byte frame stages up to 28 bytes at offsets 96–123. The
+operator state starts at 128. After the earlier operand sequence, the
+driver emits the pop and arithmetic operation, then the overflow guard.
+It requires a closing parenthesis and EOF. A literal outside Int32
+aborts compilation. Arithmetic overflow instead traps at evaluation.
+
+Each build checks 224 driver cases over 11 budgets (39 successful,
+60 rejected, 49 read errors, 76 fuel traps), three extra 26-byte
+capacity refusals, 34 malformed compiler inputs and 7289 static
+mutations. All failures suppress staged output. Twelve fixed successes
+also enter a second gate with a fixed entry and return. The complete
+image must match the hosted bootstrap and GNU assembler, including
+the trap target. The harness verifies linked bytes, layout and call
+sites before execution. Seven signed results and five empty overflow
+traps must match BigInt arithmetic. No arbitrary input is accepted.
+
+The next parser dependency is bounded recursive operand dispatch with
+multiple live operator slots, preserving each enclosing token across
+nested scans and checking capacity for longer emission sequences.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -3351,7 +3390,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-six raw and linked programs and
+oracles. The two runs must agree on all eighty-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

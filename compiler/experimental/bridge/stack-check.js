@@ -19,7 +19,7 @@ function assembly(source,mixed=false,pass=false) {
   assert.equal(hash(macros),'22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
   const text = macros.toString();
   const out = [text.slice(0,text.indexOf('.Lbad:'))];
-  const sequence=mixed==='sequence' || mixed==='litnum' || mixed==='pair';
+  const sequence=mixed==='sequence' || mixed==='litnum' || mixed==='pair' || mixed==='arith';
   const dispatch=mixed==='initial' || mixed==='scan' || sequence;
   const tokens = source.toString().match(/[a-z]+|Int|-?\d+|[^ \t\r\n]/g);
   const labels = new Set();
@@ -94,7 +94,7 @@ function assembly(source,mixed=false,pass=false) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({pair:20,litnum:16,sequence:12,scan:10,initial:8,compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,loop:46,state:52,cursor:52,guard:51,predicate:51,walk:52,classify:52,tokcell:52,wide:49})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({arith:27,pair:20,litnum:16,sequence:12,scan:10,initial:8,compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,loop:46,state:52,cursor:52,guard:51,predicate:51,walk:52,classify:52,tokcell:52,wide:49})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -134,7 +134,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
+    if (['arith','pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -179,8 +179,9 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
+    arith:'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623',
     operands:'730f246cb9b8588cb84217a65e255c107cf43f0c1e7142b55dc111b39bfa4e39',
     litnum:'865c84ea6616ed1167cf3a33e92be52cc804e00c5e3fb3d9057acb5119d76c7a',
     sequence:'9b9d32f430c4f7f923725ecf7e02021023cf50410a11d6826910364c3121636b',
@@ -225,7 +226,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));

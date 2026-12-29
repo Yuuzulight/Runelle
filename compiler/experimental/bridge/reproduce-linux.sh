@@ -713,3 +713,11 @@ done
 cmp pair.stage2 pair.stage3
 cp pair.stage3 operands.bin
 package operands 730f246cb9b8588cb84217a65e255c107cf43f0c1e7142b55dc111b39bfa4e39
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417 ../arith.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../arith.runelle > "arith.$stage"
+done
+cmp arith.stage2 arith.stage3
+cp arith.stage3 arith.bin
+package arith f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623
