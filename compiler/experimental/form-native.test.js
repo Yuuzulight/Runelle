@@ -175,6 +175,23 @@ test('fixed Mono1 identity and mixed programs through private Slots1 calls',()=>
     new Map([[incantation,9],[choose,12],[strongest,18]]));
 });
 
+test('fixed Body1 expressions and static calls through private Slots1',()=>{
+  const body=require('./form-body');
+  const {pair,cases}=require('./form-body-cases');
+  const {compileBody,compileMono}=require('./form-native');
+  const wire=body.lower(pair);
+  assert.throws(()=>compileMono(pair,wire,'linux-x64'),/Invalid form IR/);
+  assert.throws(()=>compileBody(pair,wire,'darwin-x64'),/Unsupported target/);
+  const changed=JSON.parse(wire);
+  changed[4][2][3][2][2]=0;
+  assert.throws(()=>compileBody(pair,JSON.stringify(changed),'linux-x64'),/Invalid form IR/);
+  const big='program struct A(x:Int,b:Int,c:Int,d:Int,e:Int) struct B(x:Int,b:Int,c:Int,d:Int,e:Int) '+
+    'fn f(a:A)->Int{return a.x} fn g(b:B)->Int{return b.x} return 1';
+  assert.throws(()=>compileBody(big,body.lower(big),'linux-x64'),/Invalid form layout/);
+  const refusal=s=>require('../../runelle/pure').parse(s).hasTraits?'UnsupportedTraits':'UnsupportedData';
+  qualify(cases.map(([source])=>source),null,body,compileBody,refusal);
+});
+
 function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact) {
   const native=process.platform==='linux' && process.arch==='x64';
   const target='linux-x64';
