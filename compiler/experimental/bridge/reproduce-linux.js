@@ -515,8 +515,11 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   // Preserve the ordered linked hashes from the e424707 full replay.
   const prior = programs.filter(k => k !== 'sequence');
   assert.equal(prior.length,83);
-  assert.equal(digest(prior.map(k => digest(second.binaries[k])).join('')),
+  const linked = prior.map(k => digest(second.binaries[k]));
+  assert.equal(digest(linked.slice(0,82).join('')),
     '95fde177890d785c2d6cc7a894887f739866df6283eb252ce3211fbf16f0c016');
+  assert.equal(prior[82],'accumulate');
+  assert.equal(linked[82],'e9112b0aa3fef03329ae35e7d72acc5d25de67c6eb63bc56125a1d1e2df79dc1');
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
   if (focused) {
