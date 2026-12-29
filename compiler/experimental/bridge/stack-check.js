@@ -1,0 +1,191 @@
+'use strict';
+
+// Fixed bootstrap ABI test. No source, code, branch target or fixture
+// is selected by a caller. Only the pinned native stage output can run.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {join} = require('node:path');
+const {createHash} = require('node:crypto');
+const {execFileSync} = require('node:child_process');
+const {decode} = require('./hosted');
+const hash = b => createHash('sha256').update(b).digest('hex');
+const codeHash = 'c88056ce59e40503a0c84d3e18b65248d4d02eb70c0778cf3900b70d4b19ffb1';
+const env = {PATH:'/usr/bin:/bin',LC_ALL:'C'};
+
+// Independent assembly of this pinned nullary source. GNU as resolves
+// all direct calls and branch displacements. Never link this object.
+function assembly(source) {
+  const macros = fs.readFileSync(join(__dirname,'reader-reference.S'));
+  assert.equal(hash(macros),'22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
+  const text = macros.toString();
+  const out = [text.slice(0,text.indexOf('.Lbad:'))];
+  const tokens = source.toString().match(/[a-z]+|Int|-?\d+|[^ \t\r\n]/g);
+  const labels = new Set();
+  let i = 0;
+  const take = t => assert.equal(tokens[i++],t);
+  function expr() {
+    const t = tokens[i++];
+    if (/^-?\d+$/.test(t)) return out.push('mov eax,'+t);
+    take('(');
+    if (labels.has(t)) out.push('invoke .L'+t);
+    else if (t === 'read') out.push('service 0');
+    else if (['write','get','abort'].includes(t)) {
+      expr();
+      out.push('mov ecx,eax','service '+({write:8,get:16,abort:32})[t]);
+    } else {
+      expr();
+      take(',');
+      out.push('push rax');
+      expr();
+      if (t === 'put') out.push('store 0');
+      else if (t === 'lt' || t === 'eq') out.push('compare '+(t === 'lt' ? 'setl' : 'sete'));
+      else {
+        out.push('mov edx,eax','pop rax');
+        if (t === 'shr') out.push('mov ecx,edx','shr eax,cl');
+        else if (t === 'band') out.push('and eax,edx');
+        else {
+          assert(t === 'add' || t === 'sub');
+          out.push(t+' eax,edx','jno 2f','trap 3','2:');
+        }
+      }
+    }
+    take(')');
+  }
+  function block(art=false) {
+    take('{');
+    while (!['return','}'].includes(tokens[i])) {
+      if (!['while','if'].includes(tokens[i])) { expr(); continue; }
+      const tag = i, loop = tokens[i++] === 'while';
+      out.push('.Lstart'+tag+':');
+      expr();
+      out.push('test eax,eax','{disp32} je .Lelse'+tag);
+      block();
+      out.push('{disp32} jmp .L'+(loop ? 'start' : 'end')+tag,'.Lelse'+tag+':');
+      if (!loop) {
+        take('else');
+        block();
+        out.push('.Lend'+tag+':');
+      }
+    }
+    if (art) { take('return'); expr(); out.push('ret'); }
+    take('}');
+  }
+  take('system');
+  while (i < tokens.length) {
+    take('art');
+    const name = tokens[i++];
+    assert(/^[a-z]{1,6}$/.test(name) && !labels.has(name));
+    for (const t of ['(',')','-','>','Int']) take(t);
+    out.push('.L'+name+':');
+    block(true);
+    labels.add(name);
+  }
+  assert.equal(labels.size,18);
+  return out.join('\n')+'\n';
+}
+
+function reference(base) {
+  const stack = [], bytes = [], trace = [];
+  function mark(site,displacement) {
+    trace.push(bytes.length,base+stack.length,site,displacement);
+  }
+  for (let i=0;i<2;i++) {
+    bytes.push(133,192,15,132);
+    stack.push(bytes.length);
+    bytes.push(0,0,0,0);
+    mark(stack.at(-1),0);
+  }
+  for (let i=0;i<2;i++) {
+    bytes.push(195);
+    const site = stack.pop(), delta = bytes.length-(site+4);
+    const word = Buffer.alloc(4);
+    word.writeInt32LE(delta);
+    bytes.splice(site,4,...word);
+    mark(site,delta);
+  }
+  bytes.push(195);
+  mark(4,10);
+  return Buffer.from([...trace,...bytes]);
+}
+
+function prepare(compiler,compilerBytes) {
+  assert.equal(hash(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
+  const compile = decode(compilerBytes,true);
+  const suffix = fs.readFileSync(join(__dirname,'stack-probe.inc'));
+  assert.equal(hash(suffix),'8a4d9717b1cf4f4535587674bc31f239e82d1346683ee6df352e19cf9b9d1dee');
+  const lines = compiler.toString().split('\n');
+  const source = Buffer.from([...lines.slice(0,2),...lines.slice(55,87),suffix.toString()].join('\n'));
+  assert.equal(hash(source),'1774a236a6d0bbf8cd03857a1bb6c52ffa67024ab0821e90481cd8f644574885');
+  const {bytes,status} = compile(source);
+  assert.equal(status,0);
+  assert.equal(hash(bytes),codeHash);
+  const interpret = decode(bytes,true);
+  const cwd = fs.mkdtempSync('/tmp/runelle-stack-check-');
+  function assemble(input) {
+    const run = (tool,args,input) => execFileSync(tool,args,{cwd,env,input,timeout:2000,maxBuffer:65536});
+    run('as',['--64','--defsym','RAW=1','-o','oracle.o'],input);
+    assert.match(run('readelf',['-r','oracle.o']).toString(),/no relocations/);
+    run('objcopy',['-O','binary','-j','.text','oracle.o','oracle.bin']);
+    return fs.readFileSync(join(cwd,'oracle.bin'));
+  }
+  try {
+    assert.deepEqual(assemble(assembly(source)),bytes);
+    const data = assemble('.intel_syntax noprefix\n.text\ntest eax,eax\n{disp32} je 2f\ntest eax,eax\n{disp32} je 1f\nret\n1: ret\n2: ret\n');
+    assert.deepEqual(data,reference(0).subarray(20));
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+
+  const rows = [];
+  function add(record,success=false) {
+    const input = Buffer.from(record);
+    const expected = {status:success ? 0 : 2,bytes:success ? reference(record[0]) : Buffer.alloc(0)};
+    assert.deepEqual(interpret(input),expected);
+    rows.push({input,expected});
+  }
+  for (const base of [0,1,125,126,127,128]) add([base,19,0],base<=126);
+  for (let capacity=0;capacity<19;capacity++) add([0,capacity,0]);
+  for (const base of [0,126]) for (let fault=1;fault<=8;fault++) add([base,19,fault]);
+  for (const record of [[],[0],[0,19],[0,19,0,0],[129,19,0],[255,19,0],[0,20,0],[0,19,9]]) add(record);
+  assert.equal(rows.length,49);
+  return {source,bytes,rows};
+}
+
+// The trusted system linker and bootstrap runtime remain outside the
+// compiler blob. Check the private section, call ABI and direct targets.
+function linked(dir,bytes) {
+  assert.equal(hash(bytes),codeHash);
+  function inspect(tool,args) {
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:524288}).toString();
+  }
+  const sections = inspect('readelf',['-SW','stack']);
+  const section = sections.split('\n').filter(line=>line.includes(' .runelle '));
+  assert.equal(section.length,1);
+  const match = /\.runelle\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)\s+00\s+AX\s/.exec(section[0]);
+  assert(match);
+  const [start,offset,length] = match.slice(1).map(s=>parseInt(s,16));
+  assert.deepEqual(fs.readFileSync(join(dir,'stack')).subarray(offset,offset+length),bytes);
+  const segments = inspect('readelf',['-lW','stack']);
+  assert.match(segments,/GNU_STACK.* RW /);
+  assert(!/LOAD.*RWE/.test(segments));
+  const listing = inspect('objdump',['-d','-j','.runelle','-Mintel','--no-show-raw-insn','stack']);
+  const ops = new Map();
+  for (const line of listing.split('\n')) {
+    const m = /^\s*([a-f0-9]+):\s+(.+)$/.exec(line);
+    if (m) ops.set(parseInt(m[1],16),m[2].trim().replace(/\s+/g,' '));
+  }
+  assert.equal(ops.get(start),'mov r14d,0x200');
+  const services = new Set();
+  for (const op of ops.values()) {
+    assert(!/syscall|\(bad\)|\(null\)/.test(op));
+    if (op.includes('[')) {
+      const service = /^call QWORD PTR \[r15(?:\+0x(0|8|10|18|20))?\]$/.exec(op);
+      assert(service,op);
+      services.add(parseInt(service[1] || '0',16));
+    } else if (/^(call|j)/.test(op)) {
+      const target = /^(?:call|jmp|je|jns|jno) ([a-f0-9]+) /.exec(op);
+      assert(target && ops.has(parseInt(target[1],16)),op);
+    }
+  }
+  assert.deepEqual(services,new Set([0,8,16,24,32]));
+  return ops.size;
+}
+module.exports = {prepare,linked};

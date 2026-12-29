@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and eight pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and pinned pass and probe sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -236,6 +236,16 @@ for stage in stage2 stage3; do
     timeout 5 ./fixes < "fix.$stage" > "fix.out.$stage"
     check 7f94d055edfe4b7d1973c3905632a19a656a263b988ce56cdae3734a86a109ed "fix.out.$stage"
 done
+
+# The fixed stack witness runs through the original bootstrap service
+# table. Its stdout is test data, never input to a tool or a linker.
+check 1774a236a6d0bbf8cd03857a1bb6c52ffa67024ab0821e90481cd8f644574885 ../stack.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../stack.runelle > "stack.$stage"
+done
+cmp stack.stage2 stack.stage3
+cp stack.stage3 stack.bin
+package stack c88056ce59e40503a0c84d3e18b65248d4d02eb70c0778cf3900b70d4b19ffb1
 
 for source in ../input/good-*; do
     id=${source##*/}

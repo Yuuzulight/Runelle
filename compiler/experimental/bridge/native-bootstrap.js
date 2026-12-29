@@ -173,7 +173,7 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes,compilerBytes);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

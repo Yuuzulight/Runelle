@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -76,7 +76,9 @@ function rejectTokens(cwd,raw,kind='token') {
 
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
-function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes) {
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes,compilerBytes) {
+  const stackCheck = require('./stack-check');
+  const stack = stackCheck.prepare(inputs['compiler.runelle'],compilerBytes);
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
     inputs['scope-'+i] = Buffer.from('\x02'+source);
@@ -103,6 +105,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'numbers.runelle'),numbers,{flag:'wx'});
       fs.writeFileSync(join(cwd,'prefixes.runelle'),prefixes,{flag:'wx'});
       fs.writeFileSync(join(cwd,'fixes.runelle'),fixes,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'stack.runelle'),stack.source,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -179,6 +182,21 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       assert.deepEqual(reader.fix.specialized,read('fix.out.stage2'));
       assert.deepEqual(reader.fix.raw.subarray(11,2762),binaries['stage3.bin'].subarray(11,2762));
       rejectTokens(join(cwd,'out'),reader.fix.raw,'fix');
+      const dir = join(cwd,'out');
+      for (const name of ['stack.stage2','stack.stage3','stack.bin','stack.text'])
+        assert.deepEqual(read(name),stack.bytes);
+      const ops = stackCheck.linked(dir,stack.bytes);
+      // Fresh processes. Replay all successes after all failures.
+      for (const {input,expected} of [...stack.rows,...stack.rows.slice(0,4)]) {
+        const result = spawnSync('./stack',[],{
+          cwd:dir,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},input,timeout:2000,maxBuffer:128,
+        });
+        if (result.error) throw result.error;
+        assert.equal(result.status,expected.status);
+        assert.equal(result.stderr.length,0);
+        assert.deepEqual(result.stdout,expected.bytes);
+      }
+      console.log(ops,'linked stack probe instructions, 8 successful traces and 45 empty rejections');
       return {binaries,objects,reader};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});

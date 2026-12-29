@@ -1065,6 +1065,53 @@ also rejects 138 malformed lowering inputs without output. General
 fixups, arbitrary output storage and scalar self-compilation remain
 unqualified.
 
+### Two nested hole and fix calls
+
+From base `f967923b6b9142306e866fa07731ad3f118c2884`, the native
+bootstrap compiler builds a separate system probe with lines 1–2 and
+56–87 of bootstrap/compiler.runelle unchanged. stack-probe.inc supplies
+a closed synthetic caller for the conditional emission pattern at
+line 387. The probe runs through the existing private bootstrap service
+table and fresh process cells. This does not lower the stack operations
+to the register-only RNSB profile.
+
+Cell 7 is the depth. save() copies pc to cell 8. push() checks depth
+below 128 before storing at 100 + depth and advancing depth. hole()
+then zeroes cell 6 and reserves four bytes via imm(). fix() reads
+top() into cell 5, subtracts top() + 4 from pc with checked signed
+arithmetic, pops and rewrites the word. top() and pop() assume a live
+entry. Neither primitive checks for underflow itself. The private caller
+requires a live frame above the starting depth before calling top().
+It checks the expected depth, site, target, zero word and remaining
+target capacity before each fix. Stale cells below or above the active
+pair are never used as reservations.
+
+Two TEST and JE sequences reserve offsets 4 and 12. Fixed ret markers
+occupy 16, 17 and 18. The inner word targets 17 with displacement 1.
+The outer word targets 18 with displacement 10. The caller checks
+capacity before each byte or complete four-byte reservation. It
+publishes only after both closes, the final marker, restored depth and
+pc 19. The exact 39-byte success record comprises five snapshots of
+pc, depth, word index and displacement, followed by the 19 data bytes.
+No test consumes an incomplete record or executes the generated jumps.
+
+The three input bytes are starting depth, capacity and a fixed control
+selector. Only test-owned records run. The selector exercises empty,
+early, out-of-order, invalid, dirty and repeated closes. Unexpected
+continuation after an invalid close aborts with 99. All 45 negative
+records require status 2 with no output, including malformed framing,
+depths 127 and 128 and capacities 0–18. Four successes at depths
+0, 1, 125 and 126 repeat after the failures in each fresh build.
+
+stack-check.js independently assembles the exact guarded probe and
+checks it against the pinned 5636-byte compiler result before replay.
+Both native stages must reproduce the same bytes. The harness checks
+the linked AX section, stack permissions, direct branch targets and
+five R15 service offsets before launch. The modeled output must match
+independent GNU assembly of the two branches. The reference objects
+are never linked. Full body() control flow, mixed stack entries,
+general patching and scalar self-compilation remain unqualified.
+
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
 reject all five services. Actual compilation also requires checked
@@ -1121,7 +1168,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The eight lowering sources are pinned separately.
+manifest of these 1018 files. The eight lowering sources and stack probe are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -1136,7 +1183,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirteen raw and linked programs and
+oracles. The two runs must agree on all fourteen raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
