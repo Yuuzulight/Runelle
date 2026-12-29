@@ -1,6 +1,6 @@
 'use strict';
 
-// Private diagnostic schedules for straight-line V1 and structured V2. Nothing here is consumed by an emitter.
+// Private diagnostic schedules for V1 expressions, V2 branches and V3 loops. Nothing here is consumed by an emitter.
 const {analyze}=require('./bytes-values-v1');
 const {verify}=require('./bytes-ir-v1');
 const {snapshotInput}=require('../../runelle/pure');
@@ -11,7 +11,8 @@ const allowed=new Set(['const','param','input','length','byte','add','sub',
   'mul','div','eq','lt','call']);
 const reject=()=>{ throw new Fault('InvalidExplicitValues'); };
 function supported(op,version) {
-  if (version===2 && op==='if') return;
+  if (version>=2 && op==='if') return;
+  if (version===3 && op==='repeat') return;
   if (!allowed.has(op)) throw new Fault('UnsupportedExplicitOperation');
 }
 
@@ -54,6 +55,13 @@ function expand(wire,version) {
       if (kind!=='apply') reject();
       const {op,type,k}=values[owner];
       let operands=uses.map(v=>ids[v]);
+      if (op==='repeat') {
+        const id=ids[owner], acc=-2*id-1, indexId=acc-1;
+        steps.push(['loop',id,type,k,operands,acc,indexId]);
+        const body=inline(k,[acc,indexId]);
+        steps.push(['next',id,body,indexId],['exit',id,type,acc]);
+        continue;
+      }
       if (op==='call') {
         steps.push(['bind',ids[owner],k,operands]);
         operands=[inline(k,operands)];
@@ -130,6 +138,29 @@ function decode(wire,plan,version) {
       return id;
     }
     let refs=op==='param' ? [env[k]] : args.map(arg=>read(arg,env));
+    if (op==='repeat') {
+      const start=cursor;
+      const loop=take(7);
+      const acc=-(2*id+1), index=-(2*id+2);
+      if (loop[0]!=='loop' || loop[1]!==id || loop[2]!==type || loop[3]!==k ||
+          loop[5]!==acc || loop[6]!==index) reject();
+      requireUses(loop[4],refs);
+      const mark=trail.length;
+      define(acc);
+      define(index);
+      const body=read(functions[k][2],[acc,index]);
+      const back=cursor;
+      const latch=take(4);
+      if (latch[0]!=='next' || latch[1]!==id || latch[2]!==body ||
+          !defined.has(body) || latch[3]!==index) reject();
+      targets.set(back,start+1);
+      targets.set(start,cursor);
+      const exit=take(4);
+      if (exit[0]!=='exit' || exit[1]!==id || exit[2]!==type || exit[3]!==acc) reject();
+      while (trail.length>mark) defined.delete(trail.pop());
+      define(id);
+      return id;
+    }
     if (op==='call') {
       const bind=take(4);
       if (bind[0]!=='bind' || bind[1]!==id || bind[2]!==k) reject();
@@ -153,12 +184,19 @@ function check(wire,plan,version) { decode(wire,plan,version); }
 function replay(wire,plan,input,version) {
   const {steps,root,targets}=decode(wire,plan,version);
   const snapshot=snapshotInput(true,input);
-  const values=[];
+  let values=Object.create(null);
+  const loops=[];
   let fuel=0, byteReads=0;
   const fail=fault=>({fault,fuel,byteReads});
-  // The decoder derives every forward destination from structured nesting.
+  // The decoder derives every destination from structured nesting.
   // No offset from the schedule is used as a jump target.
   let pc=0, selected;
+  function iteration(loop) {
+    // A fresh activation can only see the two carried scalars.
+    values=Object.create(null);
+    values[loop.acc]=loop.value;
+    values[loop.index]=loop.i;
+  }
   while (pc<steps.length) {
     const at=pc++;
     const [op,id,type,k,uses]=steps[at];
@@ -179,6 +217,30 @@ function replay(wire,plan,input,version) {
     if (op==='visit') {
       if (fuel===10000) return fail('Limit');
       fuel++;
+      continue;
+    }
+    if (op==='loop') {
+      const count=values[uses[0]], seed=values[uses[1]];
+      if (count<0 || count>10000) return fail('Limit');
+      const loop={outer:values,count,value:seed,i:0,acc:steps[at][5],index:steps[at][6]};
+      loops.push(loop);
+      if (count===0) pc=targets.get(at);
+      else iteration(loop);
+      continue;
+    }
+    if (op==='next') {
+      const loop=loops.at(-1);
+      loop.value=values[steps[at][2]];
+      if (++loop.i<loop.count) {
+        iteration(loop);
+        pc=targets.get(at);
+      }
+      continue;
+    }
+    if (op==='exit') {
+      const loop=loops.pop();
+      values=loop.outer;
+      values[id]=loop.value;
       continue;
     }
     if (op==='bind') continue;
@@ -213,7 +275,7 @@ function replay(wire,plan,input,version) {
 }
 
 module.exports=function profile(version) {
-  if (version!==1 && version!==2) reject();
+  if (version!==1 && version!==2 && version!==3) reject();
   return Object.freeze({
     expand:wire=>expand(wire,version),
     check:(wire,plan)=>check(wire,plan,version),
