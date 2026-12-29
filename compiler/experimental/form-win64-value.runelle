@@ -1,0 +1,4 @@
+program
+struct Sample(code:Int)
+fn value(s:Sample,i:Int)->Int { return sub(s.code,48) }
+return value(Sample(55),0)

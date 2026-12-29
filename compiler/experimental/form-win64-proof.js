@@ -3,13 +3,14 @@
 const assert=require('node:assert/strict');
 
 // Independent reference from typed test data, never from emitter IR.
-function reference({values,lane}){
+function reference({values,lane,transfer}){
   const lines=['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     'xor eax,eax',...[8,12,16,20].map(n=>'mov DWORD PTR [rsp+'+n+'],eax')];
   const literal=x=>'0'+(Number(x)>>>0).toString(16)+'h';
   const finish=()=>lines.concat('witness ENDP','winend LABEL BYTE','END','').join('\n');
   let cost=2;
-  for(const [i,x] of values.entries()){
+  const args=transfer?values.concat([transfer.arg]):values;
+  for(const [i,x] of args.entries()){
     const binary=Array.isArray(x);
     cost+=binary?3:1;
     lines.push('cmp ecx,'+cost,'jae short ready'+i,'mov eax,30000h','add eax,ecx',
@@ -25,9 +26,22 @@ function reference({values,lane}){
       else lines.push(({add:'add',sub:'sub',mul:'imul'})[op]+' eax,r8d','jno short store'+i,
         'mov eax,'+(65536+cost),'shl rax,32','ret','store'+i+':');
     }else lines.push('mov eax,'+literal(x));
-    lines.push('mov DWORD PTR [rsp+'+(8+4*i)+'],eax');
+    if(i<values.length)lines.push('mov DWORD PTR [rsp+'+(8+4*i)+'],eax');
   }
-  lines.push('mov eax,DWORD PTR [rsp+'+(8+4*lane)+']','mov DWORD PTR [rsp+24],eax',
+  if(transfer){
+    cost+=4;
+    lines.push('mov edx,eax','mov r8d,ecx',
+      values.length===1?'mov ecx,DWORD PTR [rsp+8]':'mov rcx,QWORD PTR [rsp+8]',
+      'xor eax,eax','mov QWORD PTR [rsp+8],rax','jmp short receive_value',
+      'bad_result:','mov eax,'+(65536+cost),'shl rax,32','ret',
+      'receive_value:','mov QWORD PTR [rsp+8],rcx','cmp r8d,'+cost,'jae short subtract_value',
+      'mov eax,30000h','add eax,r8d','shl rax,32','ret','subtract_value:');
+    if(lane)lines.push('shr rcx,32');
+    lines.push('mov eax,ecx');
+    if(transfer.rhs!=='index')lines.push('mov edx,'+literal(transfer.rhs));
+    lines.push('sub eax,edx','jo short bad_result');
+  }else lines.push('mov eax,DWORD PTR [rsp+'+(8+4*lane)+']');
+  lines.push('mov DWORD PTR [rsp+24],eax',
     'mov DWORD PTR [rsp+28],'+cost,'mov rax,QWORD PTR [rsp+24]','ret');
   return finish();
 }

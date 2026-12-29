@@ -689,3 +689,8 @@ test('complete statistics source and canonical signed text returns',()=>{
     qualify(sources,null,moduleText,compileText,'UnsupportedModules',null,expected,cuts,decode,true,b);
   }
 });
+
+test('Linux Forms1 and Windows transfer shared source corpus',()=>{
+  const sources=require('./form-win64-transfer-cases').map(f=>f.source);
+  qualify(sources,null,{lower,prepare},compile,'UnsupportedData');
+});

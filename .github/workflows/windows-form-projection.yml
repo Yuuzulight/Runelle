@@ -1,7 +1,7 @@
-name: Windows x64 private Forms projection
+name: Windows x64 private Forms projection and transfer
 on:
   push:
-    branches: [codex/win64-form-projection]
+    branches: [codex/win64-value-transfer]
     paths:
       - 'compiler/experimental/form-win64*'
       - '.github/workflows/windows-form-projection.yml'
@@ -28,5 +28,10 @@ jobs:
           $invoke = node cli.js invoke $source
           if ("$inspect" -cne 'OK' -or "$invoke" -cne '250') { throw 'Unexpected Catalyst result' }
           Write-Host "Catalyst $inspect $invoke"
+          $source = 'compiler/experimental/form-win64-value.runelle'
+          $inspect = node cli.js inspect $source
+          $invoke = node cli.js invoke $source
+          if ("$inspect" -cne 'OK' -or "$invoke" -cne '7') { throw 'Unexpected Sample result' }
+          Write-Host "Sample $inspect $invoke"
       - name: Check fixed witnesses, MSVC objects, PE links and ABI records
         run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/windows-toolchain.test.js
