@@ -85,7 +85,31 @@ const compoundFixtures=[
  compound('repeat-mul-swapped',1,0,'lt','i',1,arm('mul','x',2),arm('sub','x','i')),
  compound('repeat-mixed-threshold',0,1,'lt',-1,'x',arm('add','x','i'),arm('sub','x',1))
 ];
-const fixtures=[...baseFixtures,...extraFixtures,...compoundFixtures];
+// Independent fixture-side adjustment recognizer. Metadata is authored
+// separately from typed emitter IR. Both selected arms must represent
+// an addition to the same accumulator, without an extra checked negation.
+function addend(v){
+  if(v.op==='add'){
+    if(v.args[0]==='x')return v.args[1];
+    if(v.args[1]==='x')return v.args[0];
+  }
+  if(v.op==='sub'&&v.args[0]==='x'&&typeof v.args[1]==='number'&&v.args[1]!==-2147483648)
+    return -v.args[1];
+  return null;
+}
+function adjustmentEligible(f){return f.kind==='compound'&&addend(f.yes)!==null&&addend(f.no)!==null;}
+const adjustmentFixtures=[
+ compound('repeat-commuted-adjust',0,1,'lt','i',1,arm('add','i','x'),arm('sub','x',-2)),
+ compound('repeat-double-adjust',0,1,'eq','i',0,arm('add','x','x'),arm('sub','x',-1)),
+ compound('repeat-min-literal-fallback',0,1,'eq','i',0,arm('sub','x',-2147483648),arm('add','x',1)),
+ compound('repeat-variable-sub-fallback',0,1,'lt','x','i',arm('sub','x','i'),arm('add','x',1)),
+ compound('repeat-other-base-fallback',0,1,'eq','i',0,arm('add','i',1),arm('add','x',1)),
+ compound('repeat-left-sub-fallback',0,1,'eq','i',0,arm('sub',1,'x'),arm('add','x',1))
+];
+// Extra selected overflow/Limit witnesses; prior fixture corpora remain
+// byte-for-byte unchanged and continue their existing coverage.
+for(const f of adjustmentFixtures)f.pairs=[...f.pairs,[1,-1],[2,-1],[1,0],[2,0]];
+const fixtures=[...baseFixtures,...extraFixtures,...compoundFixtures,...adjustmentFixtures];
 function expected(f,values){
   const v=values.map(BigInt),checked=x=>x<MIN||x>MAX?O:x;
   const atom=n=>n==='a'?v[0]:n==='b'?v[1]:BigInt(n);
@@ -178,10 +202,13 @@ function reference(f){
     }
     body=['mov r8d,'+reg(f.count),'mov r9d,'+reg(f.seed),'cmp r8d,10000','ja short limit',
       'xor r10d,r10d','loop_again:','cmp r10d,r8d','je short done','cmp r10d,1427','je short limit',
-      loadStep(f.test[0],false),loadStep(f.test[1],true),'cmp eax,ecx',(f.cmp==='lt'?'jge':'jne')+' short other_step',
-      ...stepArm(f.yes),'jmp short commit_step','other_step:',...stepArm(f.no),
-      'commit_step:','mov r9d,eax','inc r10d','jmp short loop_again','done:','movsxd rax,r9d','ret',
-      'overflow:','mov eax,80000000h','ret','limit:','mov eax,80000002h','ret'];
+      loadStep(f.test[0],false),loadStep(f.test[1],true),'cmp eax,ecx',(f.cmp==='lt'?'jge':'jne')+' short other_step'];
+    if(adjustmentEligible(f)){
+      body.push(loadStep(addend(f.yes),true),'jmp short commit_step','other_step:',
+        loadStep(addend(f.no),true),'commit_step:','add r9d,ecx','jo short overflow');
+    }else body.push(...stepArm(f.yes),'jmp short commit_step','other_step:',...stepArm(f.no),'commit_step:','mov r9d,eax');
+    body.push('inc r10d','jmp short loop_again','done:','movsxd rax,r9d','ret',
+      'overflow:','mov eax,80000000h','ret','limit:','mov eax,80000002h','ret');
   }else if(f.kind==='result')body=asmArm(f.value,'result_');
   else if(f.kind==='conditional'){
     body=[load(f.test[0],false),load(f.test[1],true),'cmp eax,r8d',
@@ -249,4 +276,4 @@ function caller(pairs){
     'failed:','mov ecx,111','call ExitProcess','int 3','start ENDP','END');
   return {source:lines.join('\n')+'\n',inputs};
 }
-module.exports={fixtures,baseFixtures,extraFixtures,compoundFixtures,expected,interpreted,reference,caller};
+module.exports={fixtures,baseFixtures,extraFixtures,compoundFixtures,adjustmentFixtures,adjustmentEligible,expected,interpreted,reference,caller};

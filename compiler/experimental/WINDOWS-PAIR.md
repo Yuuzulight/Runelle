@@ -79,6 +79,24 @@ operation. Both arm guards remain, accumulator bounds are entirely
 unknown and no arithmetic/fuel guard is elided. The only loop is this
 fully checked replay, not a speculative range/formula optimization.
 
+One narrower instruction-selection case is permitted when **both**
+checked arm results are exactly the original accumulator plus one Int32
+atom. A checked `add(x,t)` or `add(t,x)` qualifies because their two
+atom reads have no effects or faults. A checked `sub(x,k)` qualifies only
+for a literal k whose negation is representable as Int32; the mathematical
+integer operation is then exactly `add(x,-k)`. No sample/range assumption
+on the accumulator is made. An independent affine coefficient proof over
+source/typed IR (accumulator, index, constant) checks the algebraic identity
+for all signed inputs. The conditional branch chooses only its own addend,
+then executes one checked `ADD R9D,ECX` with the original immediate `JO`
+trap. The accumulator register is volatile and any wrapped value on JO is
+unobservable because the original operation faults before any continuation.
+The exact seven-node fuel cost and prior count handling remain intact. An
+ineligible arm (e.g. variable subtraction, literal INT_MIN subtraction,
+wrong accumulator identity, multiply) makes the *entire* previous loop code
+fallback byte-for-byte. No unselected arithmetic is executed and each
+iteration still has exactly one executed overflow check.
+
 ## Qualification
 
 The regular x64.js object emitter is untouched. Compare all 27 closed
@@ -86,7 +104,10 @@ objects to the historical native COFF SHA256s in CI run 52444713445,
 Windows job 162236071880 (#63), and preserve all 15 previous private
 leaf COFF and instruction SHA256s from exact #128 run 52479906600,
 Windows job 162351638000, plus all 25 prior #131 COFF and machine-code
-hashes from exact run 52482252341, Windows job 162359473017. The new module checks every COFF field,
+hashes from exact run 52482252341, Windows job 162359473017. The previous #132 exact head
+78343140c43cd5a33df013b165dd7cc74688de08, run 52483419625,
+Windows job 162363404843, pins prior thirty objects: 26 remain byte-for-byte
+unchanged; the four algebraically eligible compound shapes change. The new module checks every COFF field,
 a single RX-compatible .text section, no relocations/imports and exactly
 one pairi32 symbol. An independently authored trusted MASM reference is
 assembled by ML64. The independent bounded instruction decoder compares
@@ -96,12 +117,17 @@ forms. The linked map plus PE section mapping must identify the original
 bytes of both leaf functions before the trusted executable can run.
 
 Only fixed trusted numeric fixtures are executed. The independent BigInt
-oracle and source interpreter cover 678 numeric pairs across 30 leaf
+oracle and source interpreter cover 888 numeric pairs across 36 leaf
 objects, including signed extrema, negative/nondivisible values, zero,
 first overflow/division/limit faults, count/step fuel boundaries and
 both outcomes of every lazy conditional, and compound repeat counts
 0, 1, 1427, 1428, 10000, 10001 and negative, first/later signed MAX/MIN
 faults, and first-fault order at the exact exhausted-step boundary.
+Additional normalized and fallback shapes cover commuted/doubled
+accumulator addition, subtraction of a negative representable literal,
+unrepresentable negated literal, variable subtraction and a different
+base. The independent typed affine proof distinguishes the six eligible
+selected-adjustment cases from the five exact fallback compound shapes.
 Explicit witnesses verify
 unchosen division-by-zero and underflow are inert, while selected faults
 return their original codes. Compare all old fixture bytes, exact

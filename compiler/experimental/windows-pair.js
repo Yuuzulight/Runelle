@@ -148,11 +148,42 @@ function emitPair(shape){
       emit({add:'03c1',sub:'2bc1',mul:'0fafc1'}[node[0]]);
       branch(0x70,'overflow'); // guard cannot be omitted; arbitrary accumulator
     }
+    // Normalize only a checked adjustment of the current accumulator.
+    // ADD commutes two total Int atoms, and SUB(x,k) is the exact same
+    // signed Int32 operation as ADD(x,-k) when the negated literal fits.
+    // Never normalize SUB(x,INT_MIN), variable subtraction, a different
+    // destination expression or non-additive arithmetic. Both source
+    // paths must qualify, with the same seven-node fuel charge above.
+    const acc=n=>n[0]==='param'&&n[2]===0;
+    function adjustment(n){
+      const [l,r]=n[3];
+      if(n[0]==='add'){
+        if(acc(l))return r;
+        if(acc(r))return l;
+      }else if(n[0]==='sub'&&acc(l)&&r[0]==='const'&&r[2]!==-2147483648)
+        return ['const','Int',-r[2],[]];
+      return null;
+    }
+    const yes=adjustment(shape.yes),no=adjustment(shape.no);
     loopAtom(shape.test[0],false);loopAtom(shape.test[1],true);
     emit('3bc1');branch(shape.compare==='lt'?0x7d:0x75,'step-other');
-    arithmetic(shape.yes);branch(0xeb,'step-done');
-    mark('step-other');arithmetic(shape.no);
-    mark('step-done');emit('448bc841ffc2');branch(0xeb,'loop');
+    if(yes&&no){
+      // Choose only the selected addend, before a single checked ADD.
+      // The other atom is never evaluated. R9D is a volatile private
+      // accumulator; a wrapped intermediate on JO is unobservable
+      // because that exact fault terminates the leaf before another
+      // step or result. No unchecked operation or fuel is removed.
+      loopAtom(yes,true);branch(0xeb,'step-done');
+      mark('step-other');loopAtom(no,true);
+      mark('step-done');emit('4403c9');branch(0x70,'overflow');
+      emit('41ffc2');branch(0xeb,'loop');
+    }else{
+      // The entire previous checked selected-arm replay is unchanged
+      // if either adjustment cannot be normalized exactly.
+      arithmetic(shape.yes);branch(0xeb,'step-done');
+      mark('step-other');arithmetic(shape.no);
+      mark('step-done');emit('448bc841ffc2');branch(0xeb,'loop');
+    }
     mark('done');emit('4963c1c3'); // sign extend accumulator, ret
     fault('overflow',0x80000000);fault('limit',0x80000002);
   }else if(shape.kind==='conditional'){
