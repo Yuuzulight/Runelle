@@ -91,7 +91,7 @@ static size_t prepare(env e,info args,frame *owned) {
     }
     return valid(owned,count) ? count : 0;
 }
-static value dispatch(env e,const frame *owned,size_t n) {
+static value dispatch(env e,const frame *owned,size_t n,bool compact) {
     if (!n) return fail(e);
     struct result records[max_frames];
     _Static_assert(sizeof(struct result)==16,"private result");
@@ -102,6 +102,10 @@ static value dispatch(env e,const frame *owned,size_t n) {
         // Both false and a language fault terminate the prefix.
         if (r.word!=1) break;
     }
+    // A Boolean-only consumer needs the reached prefix length and decision.
+    // Any non-Boolean result keeps the complete records, including counters.
+    int64_t last=records[used-1].word;
+    if (compact && (last==0 || last==1)) return number(e,2*used+last);
     value out;
     if (napi_create_buffer_copy(e,used*sizeof *records,records,NULL,&out)) return fail(e);
     return out;
@@ -109,17 +113,37 @@ static value dispatch(env e,const frame *owned,size_t n) {
 static value batch(env e,info args) {
     frame owned[max_frames];
     size_t n=prepare(e,args,owned);
-    return dispatch(e,owned,n);
+    return dispatch(e,owned,n,false);
+}
+static value decision(env e,info args) {
+    frame owned[max_frames];
+    size_t n=prepare(e,args,owned);
+    return dispatch(e,owned,n,true);
 }
 static value packed(env e,info args) {
     frame owned[max_frames];
     size_t n=unpack(e,args,owned,max_frames);
-    return dispatch(e,owned,n);
+    return dispatch(e,owned,n,false);
 }
 static value transport(env e,info args) {
     frame owned[max_frames];
     size_t n=prepare(e,args,owned);
     return n ? number(e,n) : fail(e);
+}
+
+// Diagnostic controls only. Neither entry executes a kernel.
+static value view_count(env e,info args) {
+    const unsigned char *data;
+    size_t n=view(e,args,&data);
+    return n && n<=256*max_frames && !(n%2) ? number(e,(n+255)/256) : fail(e);
+}
+static value export_copy(env e,info args) {
+    const unsigned char *data;
+    size_t n=view(e,args,&data);
+    value out;
+    if (!n || n>sizeof(struct result)*max_frames || n%sizeof(struct result)) return fail(e);
+    if (napi_create_buffer_copy(e,n,data,NULL,&out)) return fail(e);
+    return out;
 }
 
 static uint64_t now(void) {
@@ -153,9 +177,9 @@ static value current(env e,info args) { return measure(e,args,extract); }
 static value prior(env e,info args) { return measure(e,args,classic); }
 
 value napi_register_module_v1(env e,value exports) {
-    const char *names[]={"scan","current","prior","batch","packed","transport"};
-    callback funcs[]={scan,current,prior,batch,packed,transport};
-    for (int i=0;i<6;i++) {
+    const char *names[]={"scan","current","prior","batch","packed","transport","viewCount","exportCopy","decision"};
+    callback funcs[]={scan,current,prior,batch,packed,transport,view_count,export_copy,decision};
+    for (size_t i=0;i<sizeof funcs/sizeof funcs[0];i++) {
         value fn;
         if (napi_create_function(e,names[i],strlen(names[i]),funcs[i],NULL,&fn) ||
             napi_set_named_property(e,exports,names[i],fn)) return fail(e);
