@@ -497,7 +497,7 @@ try {
   verifyDecoder();
   run('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14-controls.ps1'), '-Directory', dir]);
 
-  const proofTrace = require('./proof-trace-qualify').prepare({dir,compilerSource,baseline:stages[2].exe,compile,build,run});
+  const proofTrace = require('./proof-trace-qualify').prepare({dir,compilerSource,baseline:stages[2].exe,baseline2:stages[1].exe,compile,build,run});
   const cases = require('./fixtures/mut.json');
   // Verify existing scope/type/loop/classic regression manifests as well as the
   // opt-in feature. These are trusted fixtures, not arbitrary submitted source.

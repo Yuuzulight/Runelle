@@ -5,7 +5,7 @@ const path=require('node:path');
 const {instrument,K,SOURCE_COMMIT,SOURCE_BLOB}=require('./proof-trace');
 const {parseTrace,validate}=require('./proof-trace-validator');
 const fixtures=require('./fixtures/proof-trace.json');
-function prepare({dir,compilerSource,baseline,compile,build,run}){
+function prepare({dir,compilerSource,baseline,baseline2,compile,build,run}){
   const source=compilerSource.toString('latin1');
   const start=()=>process.hrtime.bigint();
   const elapsed=t=>Number(process.hrtime.bigint()-t)/1e6;
@@ -50,11 +50,12 @@ function prepare({dir,compilerSource,baseline,compile,build,run}){
       if(e){
         const stats=validate(f.source,raw,e);
         for(const k of Object.keys(totals))totals[k]+=stats[k];
-        active.push({source:f.source,raw,events:e,trace,proofCase:f.proofCase});
+        active.push({source:f.source,raw,events:e,trace,proofCase:f.proofCase,fixture:f});
       }else{disabled.push({source:f.source,raw});}
       const exe=buildRaw('case'+i,same).exe;
       const output=run(exe,[],Buffer.from(f.input||'','hex'),f.status);
       assert.equal(output.toString('hex'),f.output,'native trace fixture runtime case '+i);
+      if(e){active.at(-1).baselineExe=exe;active.at(-1).baselineOutput=output;}
     }
     assert.ok(active.length>=15);
     console.log('Proof-trace active fixture validation:',active.length,
@@ -104,6 +105,7 @@ function prepare({dir,compilerSource,baseline,compile,build,run}){
     console.log('Proof-trace malformed event controls:',cases.length+1+'/'+(cases.length+1),'rejected');
     console.log('Proof trace Stage A validation complete.');
     require('./proof-flow-qualify').qualifyLoopProof(active,disabled);
+    require('./proof-compact-qualify').qualifyCompaction(active,{dir,baseline2,compile,buildRaw,run});
   }
   return {compare,finish};
 }
