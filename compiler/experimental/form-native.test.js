@@ -269,10 +269,11 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      const generation=compile===require('./form-native').compileGenerationText;
+      const forward=compile===require('./form-native').compileForwardText;
+      const generation=forward||compile===require('./form-native').compileGenerationText;
       const borrowed=generation||compile===require('./form-native').compileBorrowText;
       tool('as',['--64','-o','ref.o'],reference(source,linkedSource,
-        borrowed || compile===require('./form-native').compileDirectText,borrowed,generation));
+        borrowed || compile===require('./form-native').compileDirectText,borrowed,generation,forward));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -775,5 +776,28 @@ for (const generation of [false,true]) test((generation?'Generation1':'Borrow1')
     }
     qualify(sources,deep,m,compile,'UnsupportedModules',null,new Map(),
       [...cuts],require('./form-text').decode,true,b);
+  }
+});
+
+test('Forward1 ordinary immutable calls, repeat owners and detached record replacement',()=>{
+  const {moduleText:m}=require('./form-ir');
+  const {compileForwardText}=require('./form-native');
+  const {cases}=require('./form-forward-cases');
+  const {full,scans}=require('./form-text-cases');
+  const life=require('./form-lifetime');
+  for (const input of [...scans,Buffer.from([3,5,8,10])]) {
+    const sources=input.length===4?Object.values(cases):[full,cases.meter];
+    const cuts=new Set();
+    for (const src of sources) {
+      const wire=m.lower(src);
+      const {trace,result}=life.prepare(src,wire,life.plan(src,wire),require('./form-input').encode(input))();
+      if (result.spent===129) cuts.add(128); // boundary pair required by qualify
+      const entry=trace.findLast(([op,id])=>op==='call' && id===(src===full?6:1));
+      if (entry) for (const i of [-1,0,1]) if (entry[2]+i>128) cuts.add(entry[2]+i);
+      for (let i=result.spent-Buffer.byteLength(result.value||'')-1;i<=result.spent+1;i++)
+        if (i>128) cuts.add(i);
+    }
+    qualify(sources,null,m,compileForwardText,'UnsupportedModules',null,new Map(),
+      [...cuts],require('./form-text').decode,true,input);
   }
 });

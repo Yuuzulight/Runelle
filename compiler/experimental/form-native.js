@@ -3,13 +3,14 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
 // Direct SSE2 encoding. Static types bind each value to one, three, five or six 16-byte blocks.
 // Only the private fixture harness links these objects.
-function encode(source,wire,target,profile,borrow=false,generation=false) {
+function encode(source,wire,target,profile,borrow=false,generation=false,forward=false) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
   const [version,rows,calls,peaks,sites,frame,output]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
   const bindings=borrow?JSON.parse(require('./form-borrow').plan(source,wire))[3]:null;
   const commits=generation?JSON.parse(require('./form-generation').plan(source,wire))[2]:null;
+  const transfers=forward?JSON.parse(require('./form-forward').plan(source,wire))[2]:null;
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
@@ -116,7 +117,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false) {
   for (const [id,[,,body]] of functions.entries()) {
     mark(id); emit('554889e5');
     peak=0;
-    const slots=calls[id][0].map(row=>row[1]);
+    const slots=transfers?.[id]?transfers[id][2].map(slot=>slot[2]):calls[id][0].map(row=>row[1]);
     function charge() { emit('4139fa'); jump('0f83','limit'); emit('41ffc2'); }
     function visit([op,t,k,args]) {
       const alt=Symbol(),end=Symbol();
@@ -411,12 +412,26 @@ function encode(source,wire,target,profile,borrow=false,generation=false) {
         case 'if':
           visit(args[0]); low(); emit('85c0'); jump('0f84',alt);
           visit(args[1]); jump('e9',end); mark(alt); visit(args[2]); return mark(end);
-        case 'call':
-          for (const child of args) { visit(child); spill(argumentKind(child[1])); }
+        case 'call': {
+          const edge=transfers?.[k];
+          if (edge && (id!==edge[0] || depth!==0)) throw Error('Forwarding scope');
+          for (const [i,child] of args.entries()) {
+            if (edge && edge[2][i][1]!==null) {
+              // A direct parameter still costs one visit. Reserve its
+              // original width only in the conservative stack certificate.
+              charge();
+              depth+=edge[2][i][3]/16;
+              peak=Math.max(peak,16*depth);
+            } else { visit(child); spill(argumentKind(child[1])); }
+          }
           if (wide) peak=Math.max(peak,depth*16+16+peaks[k]);
           jump('e8',k);
-          for (let i=args.length-1;i>=0;i--) drop(argumentKind(args[i][1]));
+          for (let i=args.length-1;i>=0;i--) {
+            if (edge && edge[2][i][1]!==null) depth-=edge[2][i][3]/16;
+            else drop(argumentKind(args[i][1]));
+          }
           return;
+        }
         case 'not': visit(args[0]); low(); emit('83f001'); return scalar();
       }
       visit(args[0]); spill(); visit(args[1]);
@@ -516,6 +531,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileForwardText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true,true),
   compileGenerationText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true,true),
   compileBorrowText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout,true),
   compileDirectText:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').directTextLayout),
