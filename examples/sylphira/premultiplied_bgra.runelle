@@ -1,0 +1,15 @@
+program input Bytes
+struct Bgra(b:Int,g:Int,r:Int,a:Int)
+enum PixelResult(InvalidLength,Converted:Bgra)
+fn premultiply(c:Int,a:Int)->Int {
+  return div(add(mul(c,a),127),255)
+}
+fn fromRgba(r:Int,g:Int,b:Int,a:Int)->Bgra {
+  return Bgra(premultiply(b,a),premultiply(g,a),premultiply(r,a),a)
+}
+fn convert(bytes:Bytes)->PixelResult {
+  return if eq(length(bytes),4) {
+    PixelResult.Converted(fromRgba(byte(bytes,0),byte(bytes,1),byte(bytes,2),byte(bytes,3)))
+  } else {PixelResult.InvalidLength()}
+}
+return convert(input())
