@@ -7,6 +7,7 @@ import platform
 import random
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -173,6 +174,22 @@ def main():
                 expected = oracle(n, x, y)
                 ms = check(arm, data, expected)
                 raw[arm][str(n)].append({"seed_x": x, "seed_y": y, "ms": ms})
+        # Exercise actual paired-input replay with the same prebuilt executable.
+        # This single-round smoke is a harness correctness check, never a speed result.
+        smoke_manifest = work / "paired-smoke-manifest.json"
+        smoke_manifest.write_text(json.dumps({
+            "protocol": "windows-bootstrap-dynamic-loop-v1",
+            "source_hashes": {"runtime-loop.runelle": sha256(HERE / "runtime-loop.runelle")},
+            "selected_iteration_counts": sizes, "random_seed": SEED,
+            "preflight_cases": checks,
+            "results": {"runelle-bootstrap-native": {
+                str(n): {"samples": raw["runelle-bootstrap-native"][str(n)]} for n in sizes}}
+        }), encoding="utf-8")
+        _, smoke = child([sys.executable, str(HERE / "bench-paired.py"),
+                         "--manifest", str(smoke_manifest), "--baseline", str(exe),
+                         "--candidate", str(exe), "--smoke", "--output",
+                         str(work / "paired-smoke-results.json")], cwd=work)
+        print(smoke.decode("utf-8"), end="")
     summarized = {}
     for arm, by_size in raw.items():
         summarized[arm] = {}
