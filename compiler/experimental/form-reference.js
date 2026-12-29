@@ -82,6 +82,27 @@ module.exports=function reference(source) {
         case 'empty':
           for (let i=0;i<size(n.type)/16;i++) emit('pxor xmm'+i+',xmm'+i);
           return;
+        case 'fold': {
+          const [base,seed]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
+          if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
+              target<0 || target>=id || n.fn.generic || n.fn.types.length!==3 ||
+              !['Int','Bool'].includes(seed.type) || n.fn.types[0]!==seed.type ||
+              n.fn.types[1]!==d.element || n.fn.types[2]!=='Int' ||
+              n.fn.body.type!==seed.type || n.type!==seed.type) throw Error('Invalid fold callback');
+          tree(base); save(base.type); tree(seed);
+          for (let slot=1;slot<=d.capacity;slot++) {
+            emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
+            save(seed.type);
+            emit('mov eax,[rsp+'+(size(seed.type)+4*slot)+']','movd xmm0,eax');
+            save(d.element);
+            emit('mov eax,'+(slot-1),'movd xmm0,eax');
+            save('Int');
+            emit('call F'+target);
+            release('Int'); release(d.element); release(seed.type);
+          }
+          emit(a+':');
+          return release(base.type);
+        }
         case 'all': {
           const [base]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
           if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
