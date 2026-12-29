@@ -2581,10 +2581,60 @@ no ticks. Each build checks 28 successful traces, 154 empty refusals,
 token and stack observations are hosted diagnostics only. The 1067
 damaged record variants and 228 invalid fixups remain data.
 
-Exhaustion is still exercised separately by the scanner proof above.
-LIV8 refuses while. It still needs a saved loop head, checked backward
-displacement paired with a forward exit, a tick on the taken path,
-and the scanner's private services before it can compile that traversal.
+LIV8 still refuses while. The separate LIV9 slice below keeps the
+header machinery and selects the loop arm instead of the if arm.
+
+### One budgeted loop in the restricted native declaration compiler
+
+The fixed LIV9 family uses the following bootstrap source shape.
+
+    system limit 2 art f(a:Int)->Int{
+      while a{bind x=a bind y=x}
+      bind x=a return x
+    }return f(1)
+
+The pinned source supplies tick() and the while path through body(),
+including save(), hole(), leave(), the signed back edge and fix().
+Two native stages must reproduce the 18649-byte compiler and its
+Runelle service lowering pass. The private adapter requires an explicit
+budget up to 256, the existing scanner fixture ceiling. A second or
+nested loop fails even if the first would never run. The 256-byte
+source, 1024-byte output, 128-entry compiler stack and depth limit of
+512 are unchanged. Only the exact fixed family passes the execution
+gate. LIV8 keeps its original optional directive and full Int range.
+
+The adapter saves the head in one previously unused word at byte 3116
+of the private frame, below the local names at 3136. It checks the
+three live compiler stack entries for the head, while token and exit
+field. After the two locals leave scope, E9 precedes a four-byte
+append of head minus the PC after that field. The adapter checks the
+negative displacement against the saved head before fixing the exit.
+fix() reads the field while all three entries are live, pops it and
+writes the exact forward displacement in order. Two pops restore
+the outer stack. The following binding reuses the released name x.
+
+The independent assembler resolves the head at 21, false exit at 61
+and root at 73. In these 102-byte images the back edge at 56 encodes
+-40. The false path preserves R13D. Every taken path decrements R13D
+before the first binding. The condition is immutable, so nonzero
+inputs complete exactly the budgeted number of bodies before the
+next tick traps. This follows from the checked control flow. The
+runtime observes the trap at return PC 46, R13D equal to -1, R14D
+equal to 511, restored body slots, a 40-byte stack distance and no
+output. The two live bindings peak at 48 bytes. No counter or tracing
+service is added to the generated program.
+
+Each build checks 30 traces and 28 empty refusals, plus 751 malformed
+lowerings. Budgets 0, 1, 2, 255 and 256 paired with 0, 1 and Int
+minimum give five normal returns and ten status-6 traps. Complete
+hosted and GNU assembly bytes, the linked image, control targets,
+stack accesses and private ABI are checked before execution. The 45
+bad displacement cases and 102 byte mutations stay data.
+
+The earlier scanner witness remains separate. Compiling a traversal
+that can turn its condition false requires the private lookahead and
+count cells, checked read and bump services, scanner predicates and
+statement calls. General loops and self-compilation remain unverified.
 
 ### Native bootstrap depth boundary
 
@@ -2717,7 +2767,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-five raw and linked programs and
+oracles. The two runs must agree on all sixty-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

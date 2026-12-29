@@ -71,7 +71,8 @@ function inspect(cwd,expected,run) {
   const start=full.length-29;
   const object=fs.readFileSync(join(cwd,'object.text'));
   assert.equal(object.length,256+full.length);
-  assert.equal(hash(object.subarray(0,254)),expected.loads?.budget!==undefined ?
+  assert.equal(hash(object.subarray(0,254)),expected.loop ?
+    '8b800559d0cbec22178225b78d9154a78c852e69e4eb556dad5726f63ae5c9ee' : expected.loads?.budget!==undefined ?
     'c2fdca3d8999daeeaf080b772753c6155dc9a98749dd84bb15dde5f55b460c8a' : expected.wide ?
     '9ba7fabcca2e45540b9c0f7f71d6701d499d95060a8d0104a4d2ad5caaadc6ab' : expected.tree ?
     '38481e2e1bcccd93c0446a5cac636f4dee44a5ddea6360462eb34bf567c1129b' :
@@ -112,7 +113,7 @@ function inspect(cwd,expected,run) {
       assert.equal(ops.get(dest-4),'call QWORD PTR [r15+0x20]');
     } else direct.push([pc,jump[1],dest]);
   }
-  assert.deepEqual(syscalls,[0x87,0xf2]);
+  assert.deepEqual(syscalls,[0x87,expected.loop ? 0xf8 : 0xf2]);
   if (expected.loads) {
     const {root,targets,refs,guards,returns,peak}=expected.loads;
     const {budget}=expected.loads;
@@ -121,7 +122,12 @@ function inspect(cwd,expected,run) {
     assert.equal(ops.get(bias),'mov r14d,0x200');
     assert.deepEqual(direct,[[-212,'call',0],[6+bias,'jmp',root],...targets]);
     assert.deepEqual(calls,guards);
-    assert(peak<=96 && expected.wide && expected.tree && !site && !depth);
+    assert(peak<=96 && expected.wide && expected.tree);
+    if (expected.loop) {
+      assert.deepEqual([site,depth],expected.status ? [46,40] : [0,0]);
+      assert.equal(ops.get(32),'dec r13d');
+      assert.equal(ops.get(37),'mov ecx,0x6');
+    } else assert(!site && !depth);
     const memory=[];
     for (const [pc,op] of ops) {
       if (pc>=0 && op.includes('[') && !guards.includes(pc)) memory.push([pc,op]);
@@ -163,7 +169,10 @@ function execute(expected,record,check=validate) {
     let harness=expected.tree ? runtime.toString().replaceAll('-80',expected.wide ? '-104' : '-96') : runtime;
     // Non-trapping LIV8 paths must preserve even an explicitly zero budget.
     if (expected.loads?.budget!==undefined) {
-      assert.equal(expected.depth|expected.site|expected.status,0);
+      if (expected.loop) {
+        harness=harness.replace('cmp ecx,3','cmp r13d,-1\n    jne .Lbad\n    cmp ecx,6')
+          .replace('mov edi,3','mov edi,6');
+      } else assert.equal(expected.depth|expected.site|expected.status,0);
       harness=harness.replace('cmp WORD PTR [rip+.Lexpected],0','cmp r13d,DWORD PTR [rip+.Limage+2]\n    nop');
     }
     fs.writeFileSync(join(cwd,'runtime.S'),harness,{flag:'wx'});
@@ -180,6 +189,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='loop') return require('./loop-check')(compile,execute);
   if (['pair','series','deep','header'].includes(graph)) return require('./live-check')(compile,interpret,execute,true,true,graph);
   if (graph==='block') return require('./live-check')(compile,interpret,execute,true,true);
   if (graph==='scoped') return require('./live-check')(compile,interpret,execute,true);

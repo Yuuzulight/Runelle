@@ -576,3 +576,15 @@ cmp header/special.stage2 header/special.stage3
 cmp header/body.stage2 header/body.stage3
 cp header/special.stage3 header/special.bin
 package header/special ead50cebb42c33ab324b4b88395b4f64d9a76aa4cd1d92ca893a60834c63f72f
+
+check f62d01fe53850f305cc1a2f4be515ef2d865167fa22ab7b602735d4754807b06 ../loop.runelle
+check e6ea3dbc5a94adc42b985c629d65895a26600e295430c328942b61cea1bfdea4 ../loop-lower.runelle
+mkdir loop
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../loop.runelle > "loop/body.$stage"
+    timeout 5 "./$stage" < ../loop-lower.runelle > "loop/special.$stage"
+done
+cmp loop/special.stage2 loop/special.stage3
+cmp loop/body.stage2 loop/body.stage3
+cp loop/special.stage3 loop/special.bin
+package loop/special b7bb331dcd3d8a56abab35d18b20405497818494381b23128d628d6dd5b70143

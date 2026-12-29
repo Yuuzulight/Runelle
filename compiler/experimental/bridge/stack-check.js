@@ -78,12 +78,12 @@ function assembly(source,mixed=false,pass=false) {
     for (const t of ['(',')','-','>','Int']) take(t);
     out.push('.L'+name+':');
     // The bootstrap and its block slice have recursive expr and body arts.
-    if (['compiler','block','header'].includes(mixed) && ['expr','body'].includes(name)) labels.add(name);
-    if (['recur','live','loads','scoped','block','header'].includes(mixed) && name==='expr') labels.add(name);
+    if (['compiler','block','header','loop'].includes(mixed) && ['expr','body'].includes(name)) labels.add(name);
+    if (['recur','live','loads','scoped','block','header','loop'].includes(mixed) && name==='expr') labels.add(name);
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,wide:49})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({compiler:55,bind:29,value:31,param:36,call:41,args:40,decl:46,entry:46,top:47,graph:48,nest:48,tree:47,math:49,shift:49,signature:6,pushes:7,recur:25,live:36,loads:37,scoped:42,block:45,header:45,loop:46,wide:49})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -123,7 +123,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','wide'].includes(mixed)) return;
+    if (['compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -168,13 +168,14 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal','tick'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal','tick'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
     stage2:'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895',
     stage3:'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895',
     tick:'29dccec3ae1dec5424737fcf7074174f705313650d417f5aac05404a41a931a0',
     traversal:'7cd28e486c57d3cf00a0afb5b225fbdb36269444e438cd425eae45eb4e374e4a',
     bind:'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6',
+    loop:'b7bb331dcd3d8a56abab35d18b20405497818494381b23128d628d6dd5b70143',
     header:'ead50cebb42c33ab324b4b88395b4f64d9a76aa4cd1d92ca893a60834c63f72f',
     block:'70af3ef414ce5fda9822bd39dbedc46f4e41f0c8b2a4ac11e030a5a15792ee3b',
     scoped:'666a3cb16931edb930858eb92bc35fb35a00f25b4e7afa5eb432c3447df1c902',
@@ -201,7 +202,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','tick'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','tick'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));

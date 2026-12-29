@@ -2,6 +2,9 @@
 .intel_syntax noprefix
 .text
 .global _start
+.ifndef LOOP
+.set .Lkeyword,550
+.endif
 .ifdef LIVE
 .set cells,320
 .set table,1248
@@ -46,7 +49,16 @@
 .ifdef SCOPED
 .ifdef BLOCK
 .ifdef HEADER
+.ifdef LOOP
+.set endcode,18649
+.set headpc,savedJoin+4
+.if headpc+4 > locals
+.error "loop head overlaps locals"
+.endif
+.set .Lkeyword,24389253
+.else
 .set endcode,18284
+.endif
 .else
 .set endcode,17830
 .endif
@@ -104,6 +116,30 @@
 .ifdef SCOPED
 .ifdef BLOCK
 .ifdef HEADER
+.ifdef LOOP
+    # Map the unchanged body prefix and leave sequence to their BLOCK
+    # sites. Isolate tick and the loop-specific stack accesses.
+    cmp r8d,10895
+    jb 5f
+    cmp r8d,12826
+    jae 6f
+    cmp r8d,11443
+    jb 7f
+    cmp r8d,11936
+    ja 8f
+    sub r8d,512
+    jmp 9f
+8:  cmp r8d,12425
+    jb 7f
+    cmp r8d,12462
+    ja 7f
+    sub r8d,639
+    jmp 9f
+7:  add r8d,50000
+    jmp 9f
+6:  sub r8d,365
+5:
+.endif
     # main() now includes the pinned limit arm. Give the new service
     # sites disjoint keys and translate only the unchanged suffix.
     cmp r8d,16821
@@ -209,6 +245,30 @@
 .ifdef BLOCK
 .ifdef HEADER
     fixed 18,16875
+.ifdef LOOP
+    fixed 18,61995
+    fixed 14,62499
+    cmp r8d,62050
+    jne 1f
+    cmp ecx,101
+    jne .Linvalid
+    cmp r10d,3
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+404],.Lkeyword
+    jne .Linvalid
+    jmp 8f
+1:  cmp r8d,62584
+    jne 1f
+    cmp ecx,100
+    jne .Linvalid
+    cmp r10d,3
+    jne .Linvalid
+    mov eax,[r15+headpc]
+    cmp eax,[r15+cells+400]
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
 .endif
     fixed 40,10931
     fixed 15,12019
@@ -224,7 +284,7 @@
     add eax,3
     cmp r10d,eax
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+rcx*4],550
+    cmp DWORD PTR [r15+cells+rcx*4],.Lkeyword
 .else
     cmp ecx,101
     jne .Linvalid
@@ -524,6 +584,39 @@
     jmp 8f
 1:
 .endif
+.ifdef LOOP
+    fixed 4,60895,60941,60987,61033,61079,61125,61217,61263,61309,61355
+    fixed 6,61171
+    cmp r8d,62658
+    jne 1f
+    # After leave and E9, imm() must append head - (pc + 4).
+    cmp ecx,6
+    jne .Linvalid
+    cmp r10d,3
+    jne .Linvalid
+    cmp DWORD PTR [r15+phase],2
+    jne .Linvalid
+    mov eax,[r15+floor]
+    cmp eax,[r15+cells+160]
+    jne .Linvalid
+    mov eax,[r15+report+8]
+    cmp eax,1020
+    ja .Lreject
+    cmp eax,[r15+first]
+    jbe .Linvalid
+    cmp BYTE PTR [r15+image+rax-1],233
+    jne .Linvalid
+    mov edi,[r15+headpc]
+    cmp edi,[r15+first]
+    jae .Linvalid
+    mov [r15+second],eax
+    add eax,4
+    sub edi,eax
+    cmp edi,edx
+    jne .Linvalid
+    jmp 8f
+1:
+.endif
     fixed 8,11174,12032
     fixed 4,11286,11332,11378,11424,11823
     fixed 14,11799
@@ -538,6 +631,20 @@
     jne .Linvalid
     cmp DWORD PTR [r15+phase],1
     je 1f
+.ifdef LOOP
+    # One explicit, input-independent ceiling, one loop per image.
+    cmp DWORD PTR [r15+cells+72],1
+    jne .Lreject
+    cmp DWORD PTR [r15+image+2],256
+    ja .Lreject
+    cmp DWORD PTR [r15+headpc],0
+    jne .Lreject
+    test r10d,r10d
+    jne .Linvalid
+    cmp edx,17
+    jb .Linvalid
+    mov [r15+headpc],edx
+.endif
     test r10d,r10d
     jz .Louter
     # save() inside an arm. Reserve one completion for the parent.
@@ -639,7 +746,7 @@
     add eax,2
     cmp eax,r10d
     jne .Linvalid
-    cmp DWORD PTR [r15+cells+396+r10*4],550
+    cmp DWORD PTR [r15+cells+396+r10*4],.Lkeyword
 .else
 1:  cmp r10d,2
     jne .Lreject
@@ -690,6 +797,28 @@
     jmp 8f
 2:  cmp r8d,10724
     jne 2f
+.ifdef LOOP
+    # fix() still owns all three entries. Verify the signed
+    # rel32 before the exit field is consumed and patched.
+    cmp r10d,3
+    jne .Linvalid
+    mov eax,[r15+second]
+    cmp eax,1020
+    ja .Linvalid
+    lea edi,[rax+4]
+    cmp edi,[r15+report+8]
+    jne .Linvalid
+    mov eax,[r15+image+rax]
+    test eax,eax
+    jns .Linvalid
+    add eax,edi
+    cmp eax,[r15+headpc]
+    jne .Linvalid
+    cmp eax,[r15+cells+400]
+    jne .Linvalid
+    cmp DWORD PTR [r15+cells+404],.Lkeyword
+    jne .Linvalid
+.endif
     # fix() consumes exactly the outstanding forward field after leave.
     cmp ecx,5
     jne .Linvalid
@@ -1090,7 +1219,17 @@
     mov edi,[r15+image+rax]
     cmp edi,[r15+cells+24]
     jne .Linvalid
+.ifdef LOOP
+    cmp DWORD PTR [r15+phase],2
+    jne .Linvalid
+    lea eax,[rax+rdi+4]
+    cmp eax,[r15+report+8]
+    jne .Linvalid
+    mov DWORD PTR [r15+phase],4
+    jmp .LclearPatch
+.else
     inc DWORD PTR [r15+phase]
+.endif
 .ifdef SERIES
     cmp DWORD PTR [r15+phase],4
     jne .LclearPatch
@@ -1250,7 +1389,11 @@ _start:
 .ifdef SERIES
 .ifdef DEEP
 .ifdef HEADER
+.ifdef LOOP
+    cmp DWORD PTR [r15],0x3956494c
+.else
     cmp DWORD PTR [r15],0x3856494c
+.endif
 .else
     cmp DWORD PTR [r15],0x3756494c
 .endif
@@ -1346,6 +1489,10 @@ _start:
     jne .Linvalid
     cmp DWORD PTR [r15+cells+160],0
     jne .Linvalid
+.endif
+.ifdef LOOP
+    cmp DWORD PTR [r15+headpc],0
+    je .Lreject
 .endif
     cmp DWORD PTR [r15+table+28],4
     jne .Linvalid
