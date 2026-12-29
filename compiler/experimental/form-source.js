@@ -1,7 +1,7 @@
 'use strict';
 const {parse:checked}=require('../../runelle/pure');
 const {Fault}=require('../../runelle/check');
-const {mono,nestedMono}=require('./form-ir');
+const {mono,nestedMono,taggedMono}=require('./form-ir');
 const {parse,abstract,substitute,variable:T,scalar,tuple,bounded,check}=require('./form-substitution');
 
 // The parser retains declaration slots and explicit grants. Recover a
@@ -15,24 +15,29 @@ function symbolic({slots,trait}) {
 
 // Only a concrete grant's directly declared children can occur as
 // fixed nominal types in its lifted body. Never infer by layout equality.
-function children(layouts,owner,mixed) {
+function children(layouts,owner,{mixed,tagged}) {
   const result=new Set();
   if (!mixed) return result;
-  check(bounded(layouts,16) && layouts.every(row=>tuple(row,2)));
+  check(bounded(layouts,16) && layouts.every(row=>tuple(row,tagged?3:2)));
   const fields=new Map(layouts).get(owner);
   check(bounded(fields,4));
   for (const field of fields) {
-    check(tuple(field,2) && typeof field[1]==='string');
+    check(tuple(field,2));
+    if (tagged && field[1]===null) continue;
+    check(typeof field[1]==='string');
     if (!scalar(field[1])) result.add(field[1]);
   }
   return result;
 }
 
-function lowerProgram(source,mixed) {
+function lowerProgram(source,config) {
+  const {mixed,tagged,version}=config;
   const p=checked(source);
   if (p.hasInput || p.hasStrings || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const layouts=Array.from(p.data,([key,d])=>{
+    if (tagged && (d.kind==='enum'||d.kind==='struct'))
+      return [key,Array.from(d.members,([name,m])=>[name,m.type??null]),d.kind];
     if (d.kind!=='struct') throw new Fault('UnsupportedFormProfile');
     return [key,Array.from(d.members,([field,m])=>{
       if (!mixed && !scalar(m.type)) throw new Fault('UnsupportedFormProfile');
@@ -68,6 +73,9 @@ function lowerProgram(source,mixed) {
   }
   function tree(n) {
     if (n.kind==='repeat') throw new Fault('UnsupportedFormProfile');
+    if (tagged && n.kind==='match') return ['match',n.type,n.args[0].type,n.args.map(tree)];
+    if (tagged && n.kind==='construct' && n.tag!==undefined)
+      return ['variant',n.type,n.tag,n.args.map(tree)];
     const key=n.kind==='field'?[n.args[0].type,n.index]:
       n.fn?indices.get(n.fn):n.index??n.value??null;
     return [n.kind,n.type,key,(n.args||[]).map(tree)];
@@ -79,11 +87,11 @@ function lowerProgram(source,mixed) {
   const lifted=new Set();
   for (const [,,t,id] of grants) {
     if (scalar(t) || lifted.has(id)) continue;
-    functions[id]=['method',abstract(functions[id],t,new Map(),children(layouts,t,mixed))];
+    functions[id]=['method',abstract(functions[id],t,new Map(),children(layouts,t,config))];
     lifted.add(id);
   }
-  const wire=JSON.stringify([mixed?'SourceNested1':'SourceBody1',layouts,functions,templates,requests,grants]);
-  expandProgram(wire,mixed);
+  const wire=JSON.stringify([version,layouts,functions,templates,requests,grants]);
+  expandProgram(wire,config);
   return wire;
 }
 
@@ -113,8 +121,9 @@ function inspect(template) {
   return {kind:2,first:a[2],yes:left[2]};
 }
 
-function expandProgram(wire,mixed) {
-  const [,layouts,functions,templates,requests,grants]=parse(wire,mixed?'SourceNested1':'SourceBody1');
+function expandProgram(wire,config) {
+  const {version,concreteVersion,ir}=config;
+  const [,layouts,functions,templates,requests,grants]=parse(wire,version);
   check(bounded(functions,33) && bounded(templates,16) && bounded(requests,16) && bounded(grants,16));
   const names=new Set(),used=new Set(),budget={nodes:1024};
   const info=templates.map(row=>{
@@ -139,7 +148,7 @@ function expandProgram(wire,mixed) {
       const fn=functions[k];
       check(tuple(fn,3) && bounded(fn[0],16) && fn[0].every(scalar) && scalar(fn[1]));
       return k;
-    },children(layouts,t,mixed));
+    },children(layouts,t,config));
   }
   const tables=[[],[],[],grants];
   let previous=-1;
@@ -162,22 +171,26 @@ function expandProgram(wire,mixed) {
     tables[kind].push(kind===0?[id,name,t]:kind===1?[id,name,t,yes]:[id,name,g,first,yes]);
   }
   check(used.size===templates.length);
-  const concrete=JSON.stringify([mixed?'NestedMono1':'Mono1',layouts,functions,tables]);
-  (mixed?nestedMono:mono).verify(concrete);
+  const concrete=JSON.stringify([concreteVersion,layouts,functions,tables]);
+  ir.verify(concrete);
   return concrete;
 }
 
-function profile(mixed) {
-  const lower=source=>lowerProgram(source,mixed);
-  const expand=wire=>expandProgram(wire,mixed);
+function profile(config) {
+  const lower=source=>lowerProgram(source,config);
+  const expand=wire=>expandProgram(wire,config);
   function bind(source,wire) {
     const concrete=expand(wire);
     check(lower(source)===wire);
     return concrete;
   }
   function prepare(source,wire) {
-    return (mixed?nestedMono:mono).prepare(source,bind(source,wire));
+    return config.ir.prepare(source,bind(source,wire));
   }
   return Object.freeze({lower,expand,bind,prepare});
 }
-module.exports={...profile(false),composed:profile(true)};
+module.exports={
+  ...profile({version:'SourceBody1',concreteVersion:'Mono1',ir:mono}),
+  composed:profile({version:'SourceNested1',concreteVersion:'NestedMono1',ir:nestedMono,mixed:true}),
+  tagged:profile({version:'SourceTagged1',concreteVersion:'TaggedMono1',ir:taggedMono,mixed:true,tagged:true})
+};

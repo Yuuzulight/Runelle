@@ -1,15 +1,15 @@
 'use strict';
-const {payloads}=require('./form-ir');
-const {copy}=require('./form-layout');
+const {payloads,taggedMono}=require('./form-ir');
+const {copy,orderedRoutines}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 const scalar=t=>t==='Bool'||t==='Int';
 function check(ok) { if (!ok) throw Error('Invalid payload layout'); }
 
 // Independently derive the byte spans from the parser's declaration indices.
-function validate(source,plan) {
+function checkPlan(source,plan,tagged) {
   check(typeof plan==='string' && plan.length<=65536);
   const p=parse(source),rows=[],calls=[],forms=new Map();
-  check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
+  check((tagged || (!p.hasGenerics && !p.hasTraits)) && p.data.size<=16);
   let used=false;
   for (const [owner,d] of p.data) {
     const fields=[];
@@ -32,8 +32,8 @@ function validate(source,plan) {
     }
     rows.push([owner,fields]);
   }
-  check(used);
-  for (const f of p.functions.values()) {
+  check(tagged?forms.size<p.data.size:used);
+  for (const f of orderedRoutines(p)) {
     const slots=[];
     for (const t of f.types.slice().reverse()) slots.unshift([t,16*(slots.length+1)]);
     calls.push([slots,f.body.type]);
@@ -42,8 +42,8 @@ function validate(source,plan) {
   check(plan===JSON.stringify(['PayloadSlots1',rows,calls]));
 }
 
-function layout(source,wire) {
-  payloads.prepare(source,wire);
+function build(source,wire,tagged) {
+  (tagged?taggedMono:payloads).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire),forms=new Map(),sums=new Map();
   const rows=defs.map(([owner,members,kind])=>{
     if (kind==='struct') {
@@ -57,7 +57,7 @@ function layout(source,wire) {
   });
   const calls=fns.map(([params,t])=>[params.map((p,i)=>[p,16*(params.length-i)]),t]);
   const plan=JSON.stringify(['PayloadSlots1',rows,calls]);
-  validate(source,plan);
+  checkPlan(source,plan,tagged);
 
   // Test codec only. A form argument is [nominal name, ordered values].
   function encode(owner,key,...args) {
@@ -109,4 +109,7 @@ function decode(source,expected,actual,bytes) {
   check(b.subarray(cursor).every(x=>x===0));
   return Object.freeze(out);
 }
-module.exports={layout,validate,decode};
+module.exports={
+  layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
+  taggedLayout:(s,w)=>build(s,w,true),validateTagged:(s,p)=>checkPlan(s,p,true)
+};

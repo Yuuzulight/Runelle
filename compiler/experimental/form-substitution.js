@@ -26,6 +26,7 @@ function abstract(fn,nominal,targets,children=new Set()) {
     return t===nominal?variable:t;
   }
   function lift([op,t,k,args]) {
+    if (op==='match') k=type(k);
     if (op==='field') k=[type(k[0]),k[1]];
     if (op==='call' && targets.has(k)) {
       check(t===nominal);
@@ -47,6 +48,12 @@ function substitute(template,t,budget,resolve,children=new Set()) {
     const [op,result,key,args]=node;
     check(bounded(args,16));
     let k=key;
+    if (op==='match') {
+      // A grant method matches its own substituted sum. A concrete
+      // spelling here could otherwise bypass the symbolic owner check.
+      check(key===variable);
+      k=t;
+    }
     if (op==='field') {
       check(tuple(key,2) && (key[0]===variable || children.has(key[0])));
       k=[type(key[0]),key[1]];

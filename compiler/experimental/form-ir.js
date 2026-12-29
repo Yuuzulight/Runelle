@@ -12,11 +12,12 @@ const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
 function features(version) {
-  const mixed=version==='Mono1'||version==='NestedMono1';
+  const tagged=version==='TaggedMono1';
+  const mixed=version==='Mono1'||version==='NestedMono1'||tagged;
   const nested=version==='Nested1'||version==='NestedMono1';
-  const payloads=version==='Payload1';
+  const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const selectors=version!=='Forms1' && version!=='Nested1' && !elements;
+  const selectors=tagged || version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads};
 }
 
@@ -71,7 +72,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (payloads) check(carriesForm);
+  if (payloads) check(mixed?sums.size>0:carriesForm);
   const type=t=>scalar(t)||forms.has(t);
   check(Array.isArray(functions) && functions.length>=1 && functions.length<=33);
   let remaining=1024;
@@ -305,5 +306,6 @@ function profile(version) {
 }
 module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
-  grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1')
+  grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
+  taggedMono:profile('TaggedMono1')
 };
