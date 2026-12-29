@@ -168,6 +168,30 @@ try {
     check(data);
     if (source===sum) checkPrefixes();
   }
+  // The last affordable add can fault before a later fuel failure.
+  // The following add must lose to fuel, even with the same seed.
+  const extra=[
+    ['if lt(i,1426) {add(x,0)} else {add(x,1)}',false,
+      [[1426,max,max],[1427,max,Overflow],[1428,max,Overflow],[1428,0,Limit]]],
+    ['if lt(i,1427) {add(x,0)} else {add(x,1)}',true,
+      [[max,1427,max],[max,1428,Limit],[max,-1,Limit]]],
+    ['add(mul(x,2),i)',true,[[3,3,28],[min,0,min],[max,1,Overflow],[max,10000,Overflow]]],
+    ['div(sub(x,i),3)',false,[[1,-10,-3],[2,16,1],[1,min,-715827882]]],
+    ['add(if lt(x,0) {sub(x,1)} else {add(x,1)},x)',false,
+      [[2,1,7],[1,-1,-3],[1,min,Overflow]]],
+    // Ineligible shapes retain generic fault and path-dependent charges.
+    ['if lt(x,i) {x} else {add(x,1)}',false,[[1500,-1,-1],[1500,1,Limit]]],
+    ['div(add(x,i),i)',false,[[1,0,Division],[0,max,max]]],
+    ['div(add(x,i),-1)',false,[[1,min,Overflow],[1,1,-1]]],
+  ];
+  for (const [body,swapped,rows] of extra) {
+    const source=closed(swapped?'repeat(b,a,s)':'repeat(a,b,s)',
+      'fn s(x:Int,i:Int)->Int{return '+body+'} ');
+    const data=pack(source,rows);
+    qualify(source);
+    check(data);
+  }
+  console.error(extra.length,'additional objects,',extra.flatMap(f=>f[2]).length,'step cases');
   for (const length of [0,15,17,4097]) {
     assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
   }
@@ -266,7 +290,8 @@ function compareWorkloads() {
     [1427,0],[1428,0],[10000,max],[10000,0],[10001,max],[-1,min],[min,0],[max,0]];
   const rounds=mode==='--workloads-confirm'?12:6;
   console.log('workload,round,name,ns_per_call,checksum');
-  for (const kind of ['branch','weighted']) {
+  // Only the branch workload showed a decisive screening improvement.
+  for (const kind of rounds===12 ? ['branch'] : ['branch','weighted']) {
     const branch=kind==='branch';
     const body=branch?'if lt(x,i) {add(x,17)} else {sub(x,13)}':'div(add(mul(x,3),i),4)';
     const source=closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return '+body+'} ');

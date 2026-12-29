@@ -28,6 +28,54 @@ function assembly(ir,pair=false) {
         'inc ecx','cmp ecx,edi','{disp32} jb loop_step','cdqe','ret',
         'overflow: mov eax,2147483648','ret','limit: mov eax,2147483650','ret',''].join('\n');
     }
+    if (order >= 0) {
+      const step = ir[target][2];
+      const leaf = n => n[1] === 'Int' && (same(n,parameter(0)) || same(n,parameter(1)) ||
+        same(n,['const','Int',n[2],[]]));
+      const code = [...(order ? ['xchg esi,edi'] : []),'xor r8d,r8d',
+        'test_index: cmp r8d,edi','{disp32} je finish'];
+      let id = 0;
+      // Try to construct the whole typed listing. Discard partial output
+      // on any unsupported operand or operation.
+      function render(n,dest='eax') {
+        const [op,t,k,a] = n;
+        if (leaf(n)) {
+          code.push('mov '+dest+','+(op==='const' ? k : ['esi','r8d'][k]));
+          return true;
+        }
+        if (t !== 'Int' || dest !== 'eax') return false;
+        if (op === 'if' && a[0][0] === 'lt' && a[0][1] === 'Bool' && a[0][3].every(leaf)) {
+          const label = ++id;
+          if (!render(a[0][3][0]) || !render(a[0][3][1],'ecx')) return false;
+          code.push('cmp eax,ecx','{disp32} jge else'+label);
+          if (!render(a[1])) return false;
+          code.push('{disp32} jmp end'+label,'else'+label+':');
+          if (!render(a[2])) return false;
+          code.push('end'+label+':');
+          return true;
+        }
+        if (!['add','sub','mul','div'].includes(op) || !render(a[0]) || !render(a[1],'ecx'))
+          return false;
+        if (op === 'div') {
+          if (a[1][0] !== 'const' || a[1][2] <= 0) return false;
+          code.push('cdq','idiv ecx');
+        } else code.push((op==='mul'?'imul':op)+' eax,ecx','{disp32} jo step_overflow');
+        return true;
+      }
+      // Compute min/max visits separately from instruction selection.
+      function visits(n,choose) {
+        const args=n[3];
+        if (n[0]==='if') return 1+visits(args[0],choose)+
+          choose(visits(args[1],choose),visits(args[2],choose));
+        return 1+args.reduce((sum,arg)=>sum+visits(arg,choose),0);
+      }
+      const minimum=visits(step,Math.min);
+      if (minimum>3 && minimum===visits(step,Math.max) && render(step)) {
+        out.splice(2,0,'cmp '+(order?'esi':'edi')+','+Math.trunc(9994/minimum),
+          '{disp32} ja generic',...code,'mov esi,eax','inc r8d','{disp32} jmp test_index',
+          'finish: movsxd rax,esi','ret','step_overflow: mov eax,2147483648','ret','generic:');
+      }
+    }
     emit('sub r11d,3','push rdi','push rsi','call F'+entry);
     ir = ir.slice(0,-1);
   } else emit('call F'+(ir.length-1));
