@@ -1,0 +1,34 @@
+program input Bytes
+fn be16(i:Int)->Int {
+  return add(mul(byte(input(),i),256),byte(input(),add(i,1)))
+}
+fn ascii(x:Int)->Int {
+  return if lt(x,128) {x} else {sub(x,128)}
+}
+fn tag(i:Int)->Int {
+  return add(mul(ascii(byte(input(),i)),256),ascii(byte(input(),add(i,1))))
+}
+fn dim(hi:Int,lo:Int)->Int {
+  return if eq(hi,0) {if lt(lo,4097) {lo} else {0}} else {0}
+}
+fn fits(w:Int,h:Int)->Bool {
+  return if eq(w,0) {false} else {
+    if eq(h,0) {false} else {lt(mul(w,h),4000001)}
+  }
+}
+fn chart()->Bool {
+  return if eq(tag(12),18760) {
+    if eq(tag(14),17490) {
+      fits(dim(be16(16),be16(18)),dim(be16(20),be16(22)))
+    } else {false}
+  } else {false}
+}
+return if lt(length(input()),24) {false} else {
+  if eq(be16(0),35152) {
+    if eq(be16(2),20039) {
+      if eq(be16(4),3338) {
+        if eq(be16(6),6666) {chart()} else {false}
+      } else {false}
+    } else {false}
+  } else {false}
+}
