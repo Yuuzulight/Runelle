@@ -3,11 +3,19 @@ const assert=require('node:assert/strict');
 const {sum,count}=require('./form-input-cases');
 const {encode}=require('./form-input');
 
-function scanReference({field,text,fused,lo=48,hi=58}){
+function scanReference({field,text,fused,words,lo=48,hi=58}){
   return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     'cmp DWORD PTR [rdx],1','jne short bad_frame','mov eax,DWORD PTR [rdx+4]',
+    ...(words?[
+      'cmp eax,256','ja short bad_frame','je short begin_scan',
+      'align_padding:','test al,7','je short check_word',
+      'cmp BYTE PTR [rdx+rax*1+8],0','jne short bad_frame','inc eax','jmp short align_padding',
+      'check_word:','cmp eax,256','je short begin_scan',
+      'cmp QWORD PTR [rdx+rax*1+8],0','jne short bad_frame','add eax,8','jmp short check_word'
+    ]:[
     'check_padding:','cmp eax,256','ja short bad_frame','je short begin_scan',
-    'cmp BYTE PTR [rdx+rax*1+8],0','jne short bad_frame','inc eax','jmp short check_padding',
+    'cmp BYTE PTR [rdx+rax*1+8],0','jne short bad_frame','inc eax','jmp short check_padding'
+    ]),
     'bad_frame:','mov eax,0FFFFFFFFh','ret','begin_scan:','mov DWORD PTR [rsp+8],ecx',
     'xor eax,eax','mov DWORD PTR [rsp+12],eax','mov QWORD PTR [rsp+16],rax',
     'mov r10d,eax',text?'mov r9d,22':'mov r9d,21','next_block:','lea r11d,[r10+16]',

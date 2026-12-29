@@ -24,7 +24,7 @@ const transfers=require('./form-win64-transfer-cases');
 const all=cases.concat(transfers);
 const {texts,invalidTexts,textRecord,checkText,checkTemplate,firstReference,textReference}=require('./form-win64-text');
 const {textProbe}=require('./form-win64-host');
-const {compileStatistics,compileFusedStatistics,compileFusedScan}=require('./form-win64');
+const {compileWordScan,compileWordStatistics,compileStatistics,compileFusedStatistics,compileFusedScan}=require('./form-win64');
 const {moduleText}=require('./form-ir');
 const target='windows-x64';
 const {schedule}=require('./form-win64-scan');
@@ -39,6 +39,14 @@ for(const [lo,hi,input] of [[0,16,Buffer.alloc(256,15)],[65,81,Buffer.from('A@PO
   const {checkpoints,cuts}=schedule(input,lo,hi);
   fused.push({fused:true,lo,hi,scan:true,field:'sum',input,source,checkpoints,cuts,batch:cuts.map(BigInt)});
 }
+const words=fused.map(f=>({...f,words:true}));
+// Corrupt each byte of a word, then the first peeled byte and last byte.
+for(const [n,offset] of [...Array.from({length:8},(_,i)=>[7,8+i]),[249,249],[255,255],[0,255]]){
+  const input=Buffer.alloc(n,255),invalidFrame=Buffer.from(encode(input));
+  invalidFrame[8+offset]=128;
+  words.push({...invalidScans[0],input,invalidFrame,fused:true,words:true,batch:[0n,1n,10000n]});
+}
+
 
 function slots(f,budget){
   // Independent mathematical values including partially built slots.
@@ -153,11 +161,11 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
     assemble('host',probe());
     assemble('maphost',probe(true));
     const invalid=[17,0xffffffff].map(length=>({...wide[0],invalid:length}));
-    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits,combines,invalidCombines,scans,invalidScans,texts,invalidTexts,fused).entries()){
+    for(const [i,f] of all.concat(mapped,wide,invalid,blocks,invalidFrames,digits,invalidDigits,combines,invalidCombines,scans,invalidScans,texts,invalidTexts,fused,words).entries()){
       const reader=f.input!==undefined;
       const full=i>=all.length+mapped.length;
       const mapping=i>=all.length;
-      const compile=f.fused?(f.text?compileFusedStatistics:compileFusedScan):f.text?compileStatistics:f.scan?compileScan:f.combine?compileCombine:reader?(f.digits?compileDigitMap:compileByteBlock):
+      const compile=f.words?(f.text?compileWordStatistics:compileWordScan):f.fused?(f.text?compileFusedStatistics:compileFusedScan):f.text?compileStatistics:f.scan?compileScan:f.combine?compileCombine:reader?(f.digits?compileDigitMap:compileByteBlock):
         full?compileWideMap:mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
       const s=f.source,w=f.text?moduleText.lower(s):reader?moduleInput.lower(s):mapping?sixteen.lower(s):lower(s);
       const model=f.text?moduleText.prepare(s,w,encode(f.input)):reader?moduleInput.prepare(s,w,encode(f.input)):mapping?sixteen.prepare(s,w):prepare(s,w);
@@ -226,6 +234,8 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       }
     }
     const records=cases=>cases.reduce((n,f)=>n+f.batch.length,0);
+    console.log(words.length,'Win64 word padding fixtures,',records(words.filter(f=>!f.invalidFrame)),'records,',
+      records(words.filter(f=>f.invalidFrame)),'malformed frame refusals');
     console.log(fused.length,'Win64 fused fixtures,',records(fused.filter(f=>!f.invalidFrame)),'records,',
       records(fused.filter(f=>f.invalidFrame)),'malformed frame refusals');
     console.log(texts.length,'Win64 Text1 fixtures,',records(texts),'records,',records(invalidTexts),'malformed frame refusals');
@@ -693,4 +703,21 @@ test('fused block eligibility binds normalization, width and all publication cut
   const {controls}=require('./form-text-cases');
   for(const [source] of controls.slice(0,7))
     assert.throws(()=>compileFusedStatistics(source,moduleText.lower(source),target));
+});
+
+test('word validation preserves both fused scan bodies and all refusal paths',()=>{
+  for(const f of words){
+    const s=f.source,w=(f.text?moduleText:moduleInput).lower(s);
+    const base=(f.text?compileFusedStatistics:compileFusedScan)(s,w,target);
+    const next=(f.text?compileWordStatistics:compileWordScan)(s,w,target);
+    const before=objectText(base.object),after=objectText(next.object);
+    assert.deepEqual(after.subarray(after.length-(before.length-34)),before.subarray(34));
+    assert.deepEqual(next.foldObject,base.foldObject);
+    assert.deepEqual(next.template,base.template);
+    if(f.invalidFrame)assert.throws(()=>decodeFrame(f.invalidFrame));
+  }
+  const s=scans[0].source,w=moduleInput.lower(s);
+  assert.throws(()=>compileWordScan(s,w,'linux-x64'));
+  const bad=s.replace('mul(i,16)','mul(i,15)');
+  assert.throws(()=>compileWordScan(bad,moduleInput.lower(bad),target));
 });
