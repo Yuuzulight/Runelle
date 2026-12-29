@@ -20,8 +20,10 @@ files. In host jobs, using art or bind in keyword position opts in.
 Keep trait, return, if, else, match and type names. Generate is an optional
 constructor prefix and a reserved identifier in themed pure files.
 Grant binds a trait implementation. It gives no host privileges.
-Themed files reject authority and requires in code. Use classic syntax
-for existing requires contracts. Permission enforcement is deferred.
+Released themed pure files reject authority and requires in code. Use classic
+syntax for requires contracts; host-job grants and host-side authorization are
+separate from this dialect mapping. Post-1.0 spell draft PRs are not part of
+this released grammar.
 String contents remain literal under the existing interpolation rules.
 Neither grammar supports comments. Source limits count the original text.
 Interpreter-only features retain their existing target restrictions.
@@ -78,10 +80,17 @@ manifest at `b22f1b9`, which compares a different compiler and exit protocol.
 
 Inspect aliases check and invoke aliases run, with the same arguments.
 Use check-modules and run-modules for graphs. Verify and replay retain
-their scalar scope. CLI generate and build are deferred because Rust
-emission and Wasm compilation have distinct inputs and outputs with no
-unified target selection. Enhance has no optimizer command. Release has
-no packaging or publishing command. None of those four verbs is enabled.
+their scalar scope. The released `build FILE NEW_OUTPUT` command is active
+on macOS arm64/x64 only: it compiles the closed scalar subset via Rust into
+a Mach-O executable. `native FILE` runs that macOS path or a separate direct
+Windows x64 COFF/MSVC path. Linux has no direct `native` or `build` CLI in this
+revision; the Rust/Wasm parity harnesses still run on Linux. These commands do
+not compile the aggregate/generic/module examples above.
+
+`generate` is a themed constructor prefix, not a CLI command. `generate`,
+`enhance` and `release` remain disabled as CLI verbs in the release. No unified
+native/Wasm target selector, release/publishing CLI or production Typed IR
+optimizer is provided here. See [supported profiles](SUPPORTED_PROFILES.md).
 
 After clearance, run node system.test.js, then the existing root test
 files serially and check the examples above before compiler verification.
