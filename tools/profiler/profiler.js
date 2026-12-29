@@ -30,6 +30,10 @@ function extractUnitMeta(text) {
 
   p++;
   const moduleName = isLibrary ? tokens[p++]?.word ?? null : null;
+  const hasWards = themed && !isLibrary && peek() === 'wards';
+  if (hasWards) p++;
+  const hasWeaves = themed && !isLibrary && !hasWards && peek() === 'weaves';
+  if (hasWeaves) p++;
   if (!isLibrary && peek() === 'input') {
     p += 2; // input Bytes
   }
@@ -100,7 +104,21 @@ function extractUnitMeta(text) {
   const traits = new Map();
   const localFns = new Map();
   const fnByIndex = new Map();
-  while (p < tokens.length && (['fn', 'trait', 'impl'].includes(kw()) || (isLibrary && peek() === 'export'))) {
+  while (p < tokens.length && (['fn', 'trait', 'impl'].includes(kw()) || (isLibrary && peek() === 'export') ||
+      (hasWeaves && peek() === 'weave'))) {
+    if (hasWeaves && peek() === 'weave') {
+      p++;
+      const name = tokens[p++]?.word;
+      const index = slotCount++;
+      while (p < tokens.length && peek() !== ';') p++;
+      if (peek() === ';') p++;
+      // All stages are already-known standalone scalar function objects.
+      // The checked AST holds their nested calls; no tokens need replaying.
+      const decl = { name, index, exported: false, generic: false, bodyTokens: null };
+      localFns.set(name,decl);
+      fnByIndex.set(index,decl);
+      continue;
+    }
     if (peek() === 'trait') {
       p++;
       const tname = tokens[p++]?.word;
@@ -176,6 +194,7 @@ function extractUnitMeta(text) {
   return {
     moduleName,
     themed,
+    hasWards,
     imports,
     constants,
     dataNames,
@@ -249,6 +268,16 @@ function extractCallRefs(tokens, unit) {
   function parsePrimary(sink) {
     if (p >= tokens.length) return;
     if (unit.themed && peek() === 'generate') p++;
+    if (unit.hasWards && peek() === 'invoke' && /^[A-Za-z_]\\w*$/.test(peek(1) ?? '') &&
+        ['(', '<'].includes(peek(2))) p++;
+    if (unit.hasWards && peek() === 'ward' && peek(1) === '[') {
+      p += 2; parseExpr(sink);
+      if (peek() === ']') p++;
+      if (peek() === '{') p++;
+      parseExpr(sink);
+      if (peek() === '}') p++;
+      return;
+    }
     const word = peek();
     if (!word) return;
     if (word === '"') { p++; return; }
@@ -631,6 +660,10 @@ function profilePure(source, {
       if (n.kind === 'param') return env[n.index];
       const at = i => visit(n.args[i], env);
       if (n.kind === 'if') return at(0) ? at(1) : at(2);
+      if (n.kind === 'ward') {
+        if (!at(0)) throw new Fault('WardFailed',n.line);
+        return at(1);
+      }
       if (n.kind === 'match') {
         const subject = at(0);
         return visit(n.args[1 + subject.tag], env.concat(subject.fields));

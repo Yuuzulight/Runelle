@@ -10,7 +10,9 @@ binaries are needed.
 The manifest (`tools/macos/SHA256SUMS`) pins:
 
 * Core interpreter and CLI (`cli.js`, `runelle/*.js`, `compiler/pure.js`,
-  `stdlib/ascii.runelle`, `stdlib/bounds.runelle`, examples, and fixtures).
+  examples, and fixtures).
+* Offline package runner, standard library JavaScript and Runelle modules,
+  diagnostics, language server, and profiler.
 * macOS CLI installer and smoke suite (`tools/macos/{setup.js,app.js,smoke.js,README.md,OFFLINE.md}`).
 * Darwin runtime, stage 0 `arm64` seed, `x86_64` reference compiler, and the
   native Apple Silicon `arm64` 3-stage self-hosting compiler and verifier
@@ -68,3 +70,8 @@ Expect `x86_64` scalar Mach-O smoke, 14 runtime cases, and identical raw stages
 2 and 3 against the pinned `x86_64` compiler (`bootstrap/darwin/compiler-f8228236.runelle`).
 Intel `x86_64` qualification requires physical Intel hardware; Apple Silicon
 results do not qualify Intel `x86_64`, and translated Rosetta runs are invalid.
+
+For this integration rehearsal, the verified package includes the UTF-8
+and ASCII CSV source modules. The core includes the scalar module linker.
+Compiled module and Bytes experiments and the enhance report require the
+full checkout. They are outside the installed CLI qualification.

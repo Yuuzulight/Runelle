@@ -146,6 +146,328 @@ body has at least one pending jump, so its mark is distinct from its parent.
 The compiler itself stays in the earlier grammar. The 20 locals.json cases
 cover scope, order, cleanup and the 16-slot boundary.
 
+## Experimental opt-in bounded mutable Int locals (post-1.0)
+
+This is a separate Windows x64 bootstrap prototype, not a 1.0 release
+promise or a feature of the standalone interpreter, Rust or Wasm backend.
+Opt in with the system header `system limit N mut`, where N is the existing
+nonnegative Int32 loop budget. Omitting the budget, using the classic
+program header, or omitting mut does not enable this syntax.
+
+    system limit 2 mut
+    art main()->Int {
+      var n=2
+      var x=40
+      while n { set x=add(x,1) set n=sub(n,1) }
+      return x
+    }
+
+Expect exit 42. `var name=expr` declares a mutable Int in one of the same
+16 active local slots used by bind. Initialization is eager and installs the
+name only after the expression. `set name=expr` is a statement that assigns
+a live mutable local. It cannot assign to a parameter, a bind local, an unknown
+or expired name, and it cannot create a new variable. Int type checks,
+checked arithmetic, evaluation order, scope cleanup and the existing loop
+budget apply unchanged; an RHS fault terminates before the store. No local
+address or reference escapes. Art, parameter and local names mut, var and
+set are reserved only with this opt-in; existing source remains compatible.
+Compiler metadata marks active mutable slots separately from names.
+
+The same experimental profile accepts the themed aliases `vessel name=expr`
+for `var name=expr` and `alter name=expr` for `set name=expr`. For example:
+
+    system limit 2 mut
+    art main()->Int {
+      vessel n=2
+      vessel x=40
+      while n { alter x=add(x,1) alter n=sub(n,1) }
+      return x
+    }
+
+This spelling is opt-in only and does not introduce a stable language feature.
+The aliases may be mixed with `var` and `set` and emit identical code; they
+inherit the same scope, type, overflow, fault and loop-budget checks. `bind`
+remains immutable. `vessel` and `alter` are reserved only with this opt-in;
+classic and non-opt-in system code can still use them as ordinary identifiers.
+Qualification compares both self-hosted stages' raw output for equivalent
+spellings and retains all previous execution fixtures.
+
+The emitter uses a checked live local's existing negative, aligned RBP
+slot and a single Int32 store. Calls, cell-service bounds checks, R13/R14
+wrappers, loop ticks, and the fixed runtime ABI remain unchanged. Some mutable locals can now use the experimental cache described below;
+other locals remain stack-resident. The ordinary scalar compiler
+and ABI/IR libraries have not been integrated with this prototype.
+
+The Windows CI qualification `node bootstrap/verify-mut.js` checks
+stage2/stage3 raw and linked equality, existing local/scope/type/loop/classic
+fixtures, new boundary and rejection cases, stream/fault order, and narrow
+store decoding with inert invalid-offset controls. A performance claim
+requires separate paired measurements of an explicitly local-state
+program; previously compiled cell programs do not acquire mutable locals
+or silently bypass their services.
+
+### Literal right operands in the experimental local-state branch
+
+The previously qualified immediate x64 forms for signed Int32 literal right
+operands of add, sub, mul and band also apply to local expressions in this
+stacked experiment. Evaluate the left expression first; retain exactly the
+existing checked overflow abort for add, sub and mul and bitwise Int32
+behavior for band. The right literal has no runtime effects. Nonliteral
+operands keep the prior binary emission path. This changes neither mutable
+local scope and typing nor loop ticks, call guards, cell services or ABI.
+
+The same stage2/stage3 qualification includes immediate opcode and boundary
+fixtures plus combined mutable-local arithmetic, overflow/prefix and dynamic
+operand checks. Smaller code alone is not evidence of faster execution;
+compare the same local-state source and input schedule before reporting
+a runtime difference.
+
+### Direct local right operands (stacked experiment)
+
+In the opt-in mutable-local profile, add/sub/mul/band may use a bare live
+Int local as the right memory operand. Evaluate the left expression first.
+Only a local identifier directly followed by the closing parenthesis
+(including intervening whitespace) qualifies. Parameters, calls, projections
+and compound operands keep the prior emission path. The compiler resolves the
+live local before emitting the same aligned negative RBP offset used by its
+ordinary load. Addition, subtraction and multiplication retain the same
+overflow abort; subtraction retains operand order. No local address escapes,
+and no cell service, runtime ABI, loop tick, call guard or bind immutability
+changes. This selection also works for an immutable bind local in opted-in
+source; source outside the opt-in uses the prior codegen.
+
+Additional fixtures verify exact instruction forms, signed boundaries,
+noncommutative subtraction, local/type/scope limits, 16th slot, arithmetic and
+input ordering, art/local name collisions, parameter/projection fallback,
+legacy codegen and inert invalid memory displacements. The same local-state
+source must be compared under paired measurements before stating any speedup.
+
+### Shared checked-overflow trap (stacked experiment)
+
+In the existing bounded mutable-local opt-in, checked add/sub/mul still test
+hardware overflow immediately after the arithmetic instruction. The normal
+path now falls through a JO rel32 whose overflow target is one out-of-line
+status-3 abort stub after the initial entry jump; that jump skips the stub.
+This is only a branch layout change. It does not remove checks, change the
+overflow status or stream prefix, reorder evaluation, alter loop ticks or
+service wrappers, or add language syntax. Non-opt-in code keeps its inline
+JNO/abort sequence.
+
+The strict limited-profile decoder treats the exact status-3 stub as an
+indivisible group, requires every JO to target its exact offset, verifies
+the entry jump skips it, and retains all existing branch-target checks.
+Inert mutations target another valid boundary, the middle of the stub,
+change its status, or send entry directly to the stub; none are packaged
+or executed. Focused fixtures verify normal execution, nested overflow and
+stream order, and the ordering of condition overflow versus the loop budget.
+The unchanged local source must be measured before claiming any speed gain.
+
+### Direct compare-to-branch lowering (stacked experiment)
+
+Only in the existing bounded mutable-local profile, if and while with a
+direct built-in eq/lt condition can branch on CMP's flags without first
+materializing and testing a Bool. Both operands still evaluate left to
+right, and eq uses JNE while signed lt uses JGE for the false edge.
+The compiler marks the absolute emitted end PC and condition kind, resets
+the marker before the condition and verifies the exact comparison suffix
+and Bool result before selecting this form. Booleans returned or consumed
+as values, calls, and other conditions retain their existing emission.
+The original branch patching, selected-only arm execution, overflow guards,
+loop ticks and service wrappers remain unchanged. The limited decoder
+recognizes only the exact CMP-plus-Jcc group, verifies the target boundary
+and forbids entry into the detached Jcc. The new regression manifest tests
+true/false, signed operands, effects, fault ordering, zero and exhausted
+loop budget, materialized Bool values, and inert malformed branch buffers.
+No runtime speed claim without matched measurements.
+
+### Three-register mutable-local cache (stacked experiment)
+
+In the existing bounded mutable profile only, the first three simultaneously
+active mutable Int slots use EBX, ESI and EDI. Immutable bind, parameters
+and subsequent mutable locals are unchanged. A cached declaration saves
+the original full-width register in the same eight-byte stack slot, then
+initializes the Int register. The compiler tracks each active slot's cache
+mapping (cells 3740..3755) and active count (52); lexical exit restores the
+saved register in reverse scope order. Stack depth and frame/parameter
+offsets are unchanged. Loads, checked arithmetic RHS selection and set use
+the cache register for that slot; it is not addressed as local memory.
+Nested/recursive generated arts preserve caller cache state because each
+reused cache register is saved on declaration and restored on every normal
+scope exit, and unused registers are untouched.
+
+The existing private runtime ABI documents other registers as volatile.
+Every returning runtime service and explicit abort in this opted-in profile therefore saves
+all three full-width registers, then the existing R14 and R13, and
+restores all of them in reverse order. Saving all three even in an art
+with no cached locals is required for its caller's cached state. No
+runtime ABI change, pointer escape, new source spelling, altered check,
+scope/budget rule or selected-arm effect. Non-opt-in emitted forms remain
+unchanged. The strict limited decoder recognizes exact matching
+declaration and service groups and exact register operand encodings, with
+branch/call boundaries checked as before. All previous semantic fixtures
+run again; register witnesses are updated where the expected location
+changes, and separate spilled-slot controls retain strict frame offset
+coverage. Additional fixtures exercise cross-art restoration, recursion,
+service wrappers, full cache and spill, nested/sibling blocks, checked
+overflow, and budget. Malformed groups and operand bytes remain inert.
+No comparative speed claim before same-source paired benchmark results.
+
+### Expression-local checked interval proof (stacked experiment)
+
+Only in the experimental bounded mutable profile, a normal-return scalar
+expression carries a conservative inclusive signed Int32 interval.
+Unknown means the full signed range, not a promise of a narrower value.
+The compiler tracks literal bounds, nonnegative bitwise mask bounds,
+Bool comparison results, and proven checked arithmetic results. The original expression-only stage treated reads, service calls, user arts,
+parameters, projections and local reads as unknown. Lexical flow and the
+separate bounded normal-return summary step below increase precision without
+using branch-truth or loop invariants. The subsequent bounded local-state experiment below adds lexical assignment
+facts and conservative arm joins, but still infers no loop invariants,
+call summaries or branch-truth refinements. The parser retains each binary left
+interval keyed by its existing expression depth, without changing the
+parser stack limit. Bounds use cells 55..59, 88..98 and disjoint metadata
+ranges 3930..4058 (low), 1324..1399 and 2424..2476 (high).
+
+Add/sub check mathematical extrema with sign-aware threshold comparisons
+before computing endpoints. Multiplication proves only exact zero/one,
+minus one excluding the signed minimum, or the safe magnitude rectangle
+32768 × 65535 (and its transpose); in the latter case all four extremal
+products fit signed Int32. Other multiplication is conservatively
+unknown, even if a particular result would fit. A failing proof retains the
+original immediate hardware JO check and resets the normal-result bound
+to full signed range. A successful proof omits only that operation's JO,
+never the arithmetic itself or any child operation/check. Runtime effect
+order, fault/abort behavior, loop fuel, guard depth, selected arms, code
+layout verifier and legacy profiles stay unchanged.
+
+An independent BigInt source-expression oracle in qualification computes
+bounds for a restricted expression test subset and decodes each actual
+checked site in the emitted blob. It rejects omission without a safe
+mathematical interval, validates retained JO targets, and records actual
+omitted/retained guards and bytes. Tests also cover unknown locals,
+calls/parameters/projections, deep nested metadata, evaluation/fault
+order, selected arms, loop fuel, signed extrema and conservative fallback.
+This is a bounded experimental source-level proof, not a general proof
+certificate for arbitrary machine code. No claim of loop optimization
+or wall-clock speed without separately matched evidence.
+
+### Conservative lexical interval flow (stacked experiment)
+
+The opt-in proof now stores a normal-return interval for each live lexical
+Int slot. A successful bind/var initializer installs its interval after
+evaluation; a successful set replaces only its resolved mutable slot's
+interval after evaluating the RHS. Local reads, including the direct local
+RHS path, use the same facts. Scope exit clears the slot's facts before
+reuse; no live-name shadowing, pointer escape or changed frame layout.
+Parameters and called arts remain unknown. After every unknown user art
+call, mutable live facts become full range (immutable bounds survive).
+Runtime services remain independent of lexical local slots.
+
+For an if, snapshot facts after evaluating the condition, analyze the then
+arm, restore pre-arm facts for else, and join by the inclusive interval hull
+of both arms. No truth or abort-path refinement is used. Two nested
+snapshots are reserved; deeper branches conservatively clear all mutable
+facts before each arm and after the join. This is a proof precision limit,
+not a syntax or execution limit. For while, all live mutable facts become
+unknown before compiling the condition and after body/exit. Within an
+iteration, assignments and freshly initialized locals may still establish
+bounds; no bound is assumed to survive a backedge. Immutable locals remain
+known, and loop fuel/ticks and checking behavior stay unchanged.
+
+The compiler uses cells 3756..3787 for 16 interval pairs, 20..23 for
+flow scratch and nesting, and snapshot records 228..291 and 3524..3587.
+The expression proof ranges, parser stack, register cache metadata, art
+tables, scope marks and emitted byte cells are disjoint. No extra parser
+stack depth or accepted-program restriction. Unknown/fallback facts retain
+hardware checks unless an expression is provable over full signed Int32.
+
+Qualification adds an independent BigInt statement/CFG witness for a
+restricted one-main scalar fixture subset. It walks lexical blocks,
+joins both branches, widens mutable loop entry/exit, and decodes each
+actual arithmetic site and control edge; an unproved omitted JO fails.
+Additional native fixtures test unknown calls/parameters, sibling scope
+reuse, direct register and spilled-frame RHS, snapshot fallback, effects,
+later-iteration overflow and fuel. Prior fixtures and decoder controls
+remain. A true loop invariant pass needs control-flow fixed points and
+sound normal-return summaries; it is not implemented here.
+
+### Bounded normal-return scalar art summaries (stacked experiment)
+
+The fixed Windows bootstrap runtime `runtime.asm` readByte service returns
+a normal Int32 in [-1,255]: a byte 0..255, or −1 on EOF/closed input pipe.
+Other ReadFile failures terminate with status 3 and are not normal returns.
+Only the opt-in proof profile attaches this interval to read; the service
+call and its effect order and all error handling remain unchanged. Native
+fixtures exercise EOF, zero, 255 and an actual write-only inherited input
+handle failure, verifying that prior output is preserved and no proved
+arithmetic is reached after the I/O fault.
+
+Completed nonrecursive Int arts may record an unconditional normal-return
+interval from their one final return expression after ordinary lexical
+flow. Parameters are full-range unknown. At this stage the analysis did not prune abort/terminal source paths or
+refine branch truth; the separate direct-condition experiment below adds
+only the bounded cases described there. Recursive definitions
+and full-range results are not summarized. Summary capacity is twelve useful
+records in disjoint cells 4059..4094 (exact compiled art PC, low, high).
+At a user art call after arguments and original guard/call emission, retrieve
+the summary only by its exact encoded target PC and scalar Int result type.
+Missing, recursive, full-range, non-Int and capacity-exhausted records fall
+back to full range. Unknown calls still conservatively erase caller mutable
+facts; no arguments/effects skipped, no source name or fixture special case.
+Other runtime services, records/projections and loop backedges stay as
+before. No branch-return/abort inference or loop invariant is added.
+
+Qualification independently walks a restricted multi-art scalar source CFG
+using BigInt normal-return intervals and checks each emitted arithmetic
+site. It decodes actual direct call destinations and matches them to art
+boundaries in source declaration order, including nested argument calls,
+recursion, distinct helpers, and bounded-table fallback. Existing semantic
+and strict decoder controls remain. Proof/call summaries do not establish
+a runtime speedup on their own.
+
+### Direct signed-local condition refinement (stacked experiment)
+
+Only a root if condition that the actual expression parser identifies as
+built-in signed lt with one bare lexical Int local and one literal can
+refine facts. The condition is still evaluated exactly once through the
+existing emitter. Parser provenance records the direct atom's kind and
+slot/literal, only at the root condition's exact parser depth; calls,
+projections, computed expressions, parameters, comparisons as operands and
+other roots do not supply this descriptor. Both-local, both-literal and
+other comparison shapes remain outside the refinement rule.
+
+For lt(local,k), the true edge intersects the interval with
+x <= k-1 and the false with x >= k; transpose uses x >= k+1 and x <= k.
+Signed extrema are tested before computing k±1, so impossible intersections
+mark unreachable instead of overflowing proof arithmetic. The two existing
+if snapshot records additionally preserve the descriptor and pre/then
+normal reachability (cells 292..296 and 3588..3592), restoring prestate
+before the else proof. Compiler metadata cells 29..38 carry atom provenance,
+root depth, descriptor and current reachability.
+
+Only an explicit runtime abort call or an impossible proved interval
+intersection marks a normal path unreachable; runtime.asm abortRun
+terminates via ExitProcess (maps status zero to one). Unknown user arts
+are never inferred nonreturning, and no arithmetic overflow, fuel or I/O
+failure is used as a terminal-flow proof. At join, hull both normal
+paths, copy sole surviving normal path, or mark no normal path; guards
+remain on unreachable emitted operations. Capacity fallback conservatively
+clears all intervals and marks reachable. While has no induction or
+condition refinement: clear mutable facts before condition as before,
+and clear all facts with reachable fallback after the loop because
+zero iterations may occur, including immutable facts refined only inside
+the body. No effects, branch choice, checks on unproved operations,
+runtime wrappers or fuel ticks are skipped or reordered.
+
+The additional independent BigInt source/CFG witness models direct atom
+provenance, guarded signed intersections, explicit abort reachability,
+normal-path joins and zero-iteration fallback; it verifies actual decoded
+arithmetic sites and direct call destinations. Focused fixtures include
+both operand orientations, signed extrema, impossible arms, nested aborts,
+unknown calls, complex/effectful conditions, one condition evaluation,
+snapshot exhaustion and zero-loop terminal bodies. This does not infer
+loop invariants, speculate both arms, or change legacy grammar/emission.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)

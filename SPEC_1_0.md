@@ -1,5 +1,7 @@
 # Runelle 1.0 Release Candidate Specification
 
+> **Released baseline note:** This is the historical RC specification. v1.0.0 has since been published; for the exact released source, profile-specific support and actual CI evidence, see [Supported profiles and targets](SUPPORTED_PROFILES.md). The narrower compiler/target boundaries in that document do not change the specification of the individual integrated libraries.
+
 - **Status:** Runelle 1.0 Release Candidate (`1.0-rc`) specification.
 - **Organization:** Mashiron Labs (`https://github.com/Yuuzulight/Runelle`)
 - **Primary Sources:** `README.md`, `SYSTEM.md`, `MODULES.md`, `CONSTANTS.md`, `STRINGS.md`, `GENERICS.md`, `TRAITS.md`, `VERIFICATION.md`, `RESULTS.md`, `DIAGNOSTICS_SCHEMA.md`, `PRELINK_VALIDATION.md`, `PROVENANCE.md`, `bootstrap/darwin/arm64/REPRODUCIBLE.md`, and `cli.js`.
@@ -37,9 +39,11 @@ Classic and themed library units link together transparently in the same module 
 | `let` (jobs only) | `bind` | Opts a host job into themed dialect |
 | `impl` | `grant` | Binds a trait implementation (no host privileges) |
 | `P(1)`, `Kind.Point()`, `Items()` | `generate P(1)`, `generate Kind.Point()`, `generate Items()` | Optional constructor prefix; `generate` is reserved in themed pure files |
+| `f(1)`, `add(1,2)` | `invoke f(1)`, `invoke add(1,2)` | Contextual pure call prefix before an identifier followed by `(` or `<`; same checked call AST, no additional fuel. |
+| `requires predicate` | `geis predicate` | Contextual ghost precondition after an ordinary function result type, before optional ensures; same formal proof scope. |
 
 - Unchanged keywords across both dialects: `trait`, `return`, `if`, `else`, `match`, and built-in type names.
-- Reserved / rejected in themed files: `authority` and `requires` are rejected in themed pure code; scalar contracts using `requires` must use classic syntax (`program` / `fn`), while themed functions with `ensures` alone work.
+- Reserved / rejected in themed files: raw `authority` and `requires` are rejected in themed pure code; themed preconditions use `geis`, and `ensures` works in both dialects. `invoke` and `geis` do not become reserved identifiers. The two contextual aliases use the shared JS pure front end, not the independent low-level bootstrap or host-job grammars.
 
 ## 3. Type System & Integrated 1.0 RC Surface
 
@@ -79,7 +83,7 @@ Classic and themed library units link together transparently in the same module 
 - Unused supplied libraries and cyclic graphs fail statically (`UnusedModule`, `ModuleCycle`).
 
 ### 4.3 Formal Contracts (Verified Scalar Subset)
-- Ghost clauses `requires` and `ensures` follow the return type on scalar functions (at least one clause selects a function; `result` is bound in `ensures` only; `requires` is classic-only because themed files reject `requires`, while `ensures` alone works in themed files too).
+- Ghost preconditions `requires` (classic) or `geis` (themed), followed by `ensures` in either dialect, follow the return type on scalar functions (at least one clause selects a function; `result` is bound in `ensures` only). Geis uses the same requires AST and proof/replay evidence. These clauses are erased in execution and code generation: no runtime authorization, automatic guard or call-site check.
 - **Judgment:** Every `requires` clause must be total (evaluate without fault) on every declared input tuple; at least one tuple must satisfy all `requires` guards (vacuous preconditions yield `unknown`); and only tuples satisfying all `requires` guards are required to have a fault-free body and fault-free `ensures` clauses that evaluate to `true`.
 - **Scope boundary:** Proof covers annotated individual scalar functions only; no whole-program, caller, or compiled-binary proof claim is made. Loop invariants, call contracts, ownership/concurrency verification, and lowering-preservation proofs remain outside the 1.0 RC proof claim.
 

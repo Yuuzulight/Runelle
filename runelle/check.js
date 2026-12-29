@@ -12,6 +12,13 @@ const operations = new Map([
   ['Sylphira.Cue<Completion>', 'cue'],
 ]);
 
+// This contextual spelling is deliberately limited to the four reviewed
+// modern host types. Extending the operation table does not extend it.
+const authorityTypes = new Set([
+  'Host.Read<Snapshot>', 'Host.Read<Text>',
+  'Host.Transform<Compare>', 'Host.Notify<Completion>',
+]);
+
 class Fault extends Error {
   constructor(code, line, droppedAt) {
     super(code);
@@ -94,7 +101,13 @@ function check(source) {
   take('job');
   name();
   take('(');
+  const authorityMarkers = new Set();
   do {
+    // Only this exact parameter shape can introduce a contextual marker.
+    // In particular, authority: remains an ordinary classic parameter name.
+    const marked = peek() === 'authority' && /^[a-zA-Z_]\w*$/.test(tokens[pos + 1]?.word ?? '') &&
+      tokens[pos + 2]?.word === ':';
+    if (marked) authorityMarkers.add(tokens[pos++]);
     const id = name();
     take(':');
     const engine = name();
@@ -107,8 +120,10 @@ function check(source) {
       target += ',' + name();
     }
     take('>');
-    const op = operations.get(engine + '.' + action + '<' + target + '>');
-    requireRule(op && !functions.has(id) && !grants.has(id) && ![...grants.values()].includes(op), 'Grant');
+    const type = engine + '.' + action + '<' + target + '>';
+    const op = operations.get(type);
+    requireRule(op && (!marked || authorityTypes.has(type)) && !functions.has(id) && !grants.has(id) &&
+      ![...grants.values()].includes(op), 'Grant');
     if (engine === 'Arcana') legacyPage = true;
     grants.set(id, op);
     if (peek() === ')') break;
@@ -136,8 +151,11 @@ function check(source) {
   }
   function statement(parallel = false) {
     const at = here();
-    if (peek() === 'drop') {
-      take('drop');
+    // Only a parsed art or bind opts the job into themed spellings. At
+    // statement position release follows the exact existing ownership path.
+    // In identifier positions (including the binding itself) it stays a name.
+    if (peek() === 'drop' || (themed && peek() === 'release')) {
+      pos++;
       const binding = peek();
       const id = use();
       values.get(binding).drop = at;
@@ -215,7 +233,11 @@ function check(source) {
   take(')');
   take('}');
   requireRule(pos === tokens.length);
-  if (themed) rejectPermissions(tokens);
+  // A marker never opts in by itself, and only the exact parsed and
+  // validated marker tokens are exempt from themed permission-word checks.
+  if (authorityMarkers.size && !themed) throw new Fault('Syntax', authorityMarkers.values().next().value.line);
+  if (themed) rejectPermissions(authorityMarkers.size
+    ? tokens.filter(token => !authorityMarkers.has(token)) : tokens);
   return { legacyPage, steps, result, elapsed, live, count, total, required: [...grants.values()] };
 }
 

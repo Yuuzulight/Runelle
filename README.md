@@ -1,7 +1,17 @@
 # Runelle
 A programming language for bounded, typed workflows and local applications. Developed by Mashiron Labs.
 
-## Standalone preview
+## Released baseline and supported profiles
+
+The public **v1.0.0** release points to commit
+`fc568f752a98d31c1ed78c643219c28623324f89`. The repository contains several
+separate execution profiles, not one compiler that accepts the entire language.
+See [Supported profiles and targets](SUPPORTED_PROFILES.md) for the current
+release-bound support matrix, exact qualification evidence, command forms and
+limitations. [Integration staging](INTEGRATION_STAGING.md) tracks proposed
+post-1.0 work separately; open draft PRs are not released capabilities.
+
+## Getting started (standalone interpreter)
 
 With Node 22.23.4, from this directory, no install or application required:
 
@@ -10,6 +20,8 @@ With Node 22.23.4, from this directory, no install or application required:
     node cli.js run example.runelle
 
 Expect OK and Hello, Runelle! The demo grants only read against a fixed string.
+
+For the closed Int/Bool scalar subset, macOS supports `node cli.js build sum.runelle ./sum-app` and `node cli.js native sum.runelle` via Rust. Windows x64 supports `node cli.js native sum.runelle` via direct COFF/MSVC (explicit linker/SDK paths may be required). Linux has no direct `build`/`native` CLI on the released revision; the Rust/Wasm verification paths are separate. See [supported profiles](SUPPORTED_PROFILES.md) for toolchain prerequisites.
 For embedding see runelle/index.d.ts. Bind trusted callbacks and explicitly
 authorize each operation. Host.Read<Snapshot>, Host.Read<Text>,
 Host.Transform<Compare> and Host.Notify<Completion> grant snapshot, read,
@@ -28,7 +40,8 @@ before reuse. A stuck host can hold the runner indefinitely.
 Adapted from Yuuzulight's Runelle sources in Mana revision
 dff0a1458a3fa89458016d2f6925e26d66f49031 (core `check.js`, `index.js`, and
 `index.d.ts`). Repository files are authored by Yuuzulight / Mashiron Labs;
-see `MIGRATION_AND_VERSIONING.md` for the 1.0 RC support and licensing policy.
+see `MIGRATION_AND_VERSIONING.md` for the documented versioning and licensing policy.
+The published tag alone does not change that policy.
 Tests and demonstration are standalone. Only local modules and Node
 built-ins are required.
 
@@ -36,17 +49,34 @@ Phase 2 imports `check(source)` and `Fault` from `runelle/check.js`.
 The checked steps, result, required operations and budget fields retain
 their original meanings. The additional `legacyPage` flag identifies the
 backend check. Compare against `createRunner` from `runelle/index.js`.
-Backends remain separate under `compiler/`: interpreter, Rust AOT, Wasm,
-and Wasmtime parity is verified on Apple Silicon macOS (`darwin-arm64`) with
-cross-platform CI workflows for Linux and Windows (see `SPEC_1_0.md` and
-`COMPATIBILITY_1_0.md` for the exact 1.0 RC parity and ABI boundaries).
+The pure interpreter, scalar Rust/Wasm emitter, direct Windows x64 scalar
+emitter, macOS Rust-backed CLI, host-job emitter, and native bootstrap are
+separate profiles. The v1.0.0 CI run passed the scoped Linux, Windows and both
+macOS lanes (Intel is advisory); the Windows bootstrap replay was skipped in
+that run. See [the exact support matrix](SUPPORTED_PROFILES.md) rather than
+inferring native target support from a successful Node or Rust parity test.
+
+### Windows x64 native scalar CLI
+
+With Node 22, the Visual Studio x64 C++ build tools (Community, Professional,
+Enterprise or Build Tools) and Windows SDK installed, open PowerShell from
+this directory and run:
+
+    node cli.js native sum.runelle
+
+Expect `10`. This path compiles and runs a supported scalar program through
+the Windows x64 MSVC linker. Runelle discovers the toolchain via Visual Studio
+Installer's `vswhere` and standard installation roots. For custom toolchains,
+you can set `RUNELLE_LINK` and `RUNELLE_KERNEL32` to the absolute paths of the
+x64 linker and matching Windows SDK import library. The scalar native CLI is
+distinct from the interpreter, Rust/Wasm backend and platform self-hosting
+bootstrap; it does not yet support every language feature.
 
 ## Roadmap
 
 See [issue 1](https://github.com/Yuuzulight/Runelle/issues/1) and
-`SPEC_1_0.md` / `COMPATIBILITY_1_0.md` for the integrated 1.0 RC status
-across verified Darwin `arm64` features, integrated JS libraries/tools,
-CI-scoped platforms, and paused scope:
+`SPEC_1_0.md` / `COMPATIBILITY_1_0.md` for the historical phase plan and specification. The phase labels below are
+historical, not a release chronology or a claim that every listed item shipped:
 - Phase 1 (0.1) Extract the typed interpreter, grants, budgets and cleanup. Run examples without Mana.
 - Phase 2 (0.2) Verify deterministic code generation, GC-free native execution, structured concurrency and WebAssembly against interpreter results.
 - Phase 3 (0.3) Add functions, modules, collections, generics and bounded control flow.
@@ -57,11 +87,13 @@ CI-scoped platforms, and paused scope:
 - Phase 8 (0.8) Support machine-readable diagnostics, isolated generated programs and reproducible evaluations.
 - Phase 9 (0.9) Bootstrap the compiler and establish reproducible builds.
 
-This tree is the Runelle 1.0 Release Candidate (`1.0-rc`), backed by
-`SPEC_1_0.md`, `COMPATIBILITY_1_0.md`, and `MIGRATION_AND_VERSIONING.md`.
-`1.0.0` GA follows final cross-platform CI qualification and license publication.
+The [published v1.0.0 release](https://github.com/Yuuzulight/Runelle/releases/tag/v1.0.0)
+is distinct from the historical 1.0 RC specifications. It provides source
+archives and a `SHA256SUMS` release asset; it does not ship a universal
+prebuilt compiler executable. Use the supported commands below or the exact
+profile-specific build instructions.
 
-### Phase 3 experiment
+### Host-job identity experiment (historical)
 
 Prefix a job with this typed identity function:
 
@@ -71,10 +103,11 @@ Inside the job use `let next = pass(move greeting)` and return
 `Ok(move next)`. The old binding becomes unusable. The checker retains
 the original slot and operation type, so there is no new opcode, allocation
 of text, call charge or runtime recursion. Only unary identity bodies are
-accepted. Captures, effects, composition inside bodies and other types are
-unsupported. All other phase 3 work remains open.
+accepted. Captures, effects, composition inside these host-job identity bodies and other
+types remain unsupported by this identity subset. The current pure interpreter's
+broader functions and data features are listed in the support matrix.
 
-## Phase 2 preview
+## Phase 2 preview (historical verification record)
 
 The standalone checker now accepts a parallel block containing exactly
 one snapshot and one read in either order. Both reservations must fit
@@ -130,7 +163,7 @@ Ported from Yuuzulight's committed Runelle sources and lifecycle test suite at
 6c75eb82144767e7efac40b88473a0d01ee718df. The imported files carried no
 license or copyright headers. No application adapters or history included.
 
-## Phase 3 first increment
+## Phase 3 first increment (historical scalar boundary)
 
 Run `node cli.js check sum.runelle` and `node cli.js run sum.runelle` with Node alone.
 The [example](sum.runelle) sums indices below five and prints 10. A smaller program is
@@ -159,15 +192,15 @@ but have no job calls, owned values or host access.
   as 2147483648 through 2147483650 respectively. The caller knows the static type.
   This internal test convention is provisional.
 
-### Remaining dependencies for issue #1
+### Current scope after the early phase record
 
-Interpreter data types are described below. Compiled layouts and ownership rules remain open.
-Collections need allocation budgets and drop semantics before bounded iterators.
-See [pure modules](MODULES.md) for explicit function imports and exports. Generics need type substitution and
-instantiation limits before trait resolution. Compile-time evaluation needs separate
-fuel and diagnostic rules. Interpolation needs bounded text construction and formatting.
-A standard library depends on modules, generic collections and a defined effect boundary.
-Integration of scalar functions into jobs remains open.
+Pure interpreter modules, bounded collections, restricted generics and traits,
+scalar constants, strings/interpolation and offline standard-library/package tools
+are integrated in their documented subsets. This is not evidence that these
+features lower through the scalar compiler or bootstrap. The typed IR, ownership,
+wide numeric and ABI libraries are independently tested JavaScript components;
+see the [support matrix](SUPPORTED_PROFILES.md) for integration boundaries.
+Scalar functions are not general host-job functions.
 
 ## Scalar contracts
 
@@ -207,7 +240,7 @@ The interpreter uses internal JavaScript objects with no stable layout or
 byte-level allocation accounting. Recursive trees need an arena or another
 bounded representation. Mutation, aggregate equality, generic
 types, text input, exported aggregate types and integration with job ownership
-remain open. Native and Wasm emission, proof search and replay reject any
+remain open. Pure scalar native and Wasm emission, proof search and replay reject any
 program declaring data with UnsupportedData, even for unused types,
 unless a more specific Bytes or collection diagnostic takes precedence.
 

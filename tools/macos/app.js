@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
-const { emitPure } = require('../../compiler/pure');
-const { parseScalar } = require('../../runelle/pure');
+const { emitPureWithType } = require('../../compiler/pure');
 
 function target() {
   const cpu = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
@@ -16,8 +15,8 @@ function target() {
 function build(source, destination) {
   const triple = target();
   const output = path.resolve(destination);
-  const rust = emitPure(source);
-  const bool = parseScalar(source).root.type === 'Bool';
+  const { rust, rootType } = emitPureWithType(source);
+  const bool = rootType === 'Bool';
   const compiler = process.env.RUNELLE_RUSTC || 'rustc';
   if (compiler !== 'rustc' && !path.isAbsolute(compiler))
     throw new Error('RUNELLE_RUSTC must be absolute');

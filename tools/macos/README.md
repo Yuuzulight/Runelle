@@ -12,7 +12,7 @@ private parent. No npm dependencies, elevated privileges or shell profile edits.
 
 Expect OK, Hello, Runelle! and 13. Setup copies the standalone JS interpreter
 and CLI, independent of the checkout. Keep node on PATH. Pass caller-relative
-or absolute source paths. Examples and libraries remain in the checkout.
+or absolute source paths. Package commands use the installed standard library by default. Examples remain in the checkout.
 Use a fresh directory to upgrade or retry a partial setup.
 
 ## Generate a command-line application

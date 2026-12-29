@@ -1,0 +1,147 @@
+[
+  {
+    "source": "system limit 0 mut art main()->Int{bind lo=1 bind hi=2 var a=10 var b=20 var c=12 set a=add(a,b) set a=add(a,c) return a}",
+    "output": "",
+    "status": 42,
+    "bytes": "5389c3",
+    "absent": "8945e8"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=10 var b=20 var c=12 var d=1 set d=add(d,a) set a=sub(a,add(d,0)) return add(add(a,b),add(c,d))}",
+    "output": "",
+    "status": 42,
+    "bytes": "8945e0"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=40 var c=2 set a=add(b,c) return a}",
+    "output": "",
+    "status": 42,
+    "bytes": "01f8",
+    "absent": "0345e8"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=10 var b=6 var c=7 set a=mul(b,c) return a}",
+    "output": "",
+    "status": 42,
+    "bytes": "0fafc7"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=50 var c=8 set a=sub(b,c) return a}",
+    "output": "",
+    "status": 42,
+    "bytes": "29f8"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=106 var c=63 set a=band(b,c) return a}",
+    "output": "",
+    "status": 42,
+    "bytes": "21f8"
+  },
+  {
+    "source": "system limit 0 mut art callee()->Int{var a=1 var b=2 var c=3 set a=3 set b=4 set c=5 return add(a,add(b,c))} art main()->Int{var a=10 var b=10 var c=10 bind d=callee() return add(d,add(a,add(b,c)))}",
+    "output": "",
+    "status": 42,
+    "bytes": "5f5e5b"
+  },
+  {
+    "source": "system limit 0 mut art rd()->Int{return read()} art mid()->Int{return rd()} art main()->Int{var a=10 var b=10 var c=10 bind d=mid() return add(d,add(a,add(b,c)))}",
+    "input": "0c",
+    "output": "",
+    "status": 42,
+    "bytes": "5356574156415541ff5700415d415e5f5e5b"
+  },
+  {
+    "source": "system limit 0 mut art rec(n:Int)->Int{var a=n var b=2 var c=3 if lt(0,n){set a=add(a,rec(sub(n,1)))} else{} return add(a,add(b,c))} art main()->Int{var x=16 var y=1 var z=2 return add(x,rec(3))}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int,q:Int)->Int{var a=p bind b=q var c=18 var d=10 return add(add(a,b),add(c,d))} return f(6,8)",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=20 if 1{var b=10 var c=12 set a=add(a,add(b,c))} else{} if 0{var b=1 set a=b} else{var b=2 var c=3} return a}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var n=2 var x=40 while n{var a=1 set x=add(x,a) set n=sub(n,1)} return x}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=2147483647 var b=1 var c=0 write(65) set a=add(a,b) write(66) return a}",
+    "output": "41",
+    "status": 3,
+    "bytes": "01f00f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=1 var b=2 var c=3 while a{set c=add(c,b)} return c}",
+    "output": "",
+    "status": 6
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=10 var b=10 var c=10 put(1,12) bind d=get(1) write(65) return add(d,add(a,add(b,c)))}",
+    "output": "41",
+    "status": 42,
+    "bytes": "5356574156415541ff5718415d415e5f5e5b"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=0 var c=0 var x=65 while read(){set x=add(x,1) put(0,x) write(get(0))} while read(){write(x)} return 42}",
+    "input": "01000100",
+    "output": "42",
+    "status": 6,
+    "bytes": "8945e0",
+    "cacheStore": true
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=0 var c=0 var x=65 var y=1 while read(){set x=add(x,y) put(0,x) write(get(0))} while read(){write(x)} return 42}",
+    "input": "01000100",
+    "output": "42",
+    "status": 6,
+    "bytes": "0345d8",
+    "cacheMemory": true
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=65 var c=1 while eq(read(),1){set b=add(b,c) put(0,b) write(get(0))} while lt(0,read()){write(b)} return 42}",
+    "input": "01000100",
+    "output": "42",
+    "status": 6,
+    "bytes": "01f8",
+    "cacheLimited": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=1 var b=2 var c=3 var d=4 set d=lt(1,2) return d}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=1 var b=2 var c=3 if 1{var d=4} else{} set d=42 return 0}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=0 var c=0 bind d=42 set d=1 return d}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 art main()->Int{bind a=40 bind b=2 return add(a,b)}",
+    "output": "",
+    "status": 42,
+    "absent": "5389c3"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=65 var c=1 while eq(read(),1){set b=add(b,c) put(0,b) write(get(0))} while lt(0,read()){write(b)} if read(){abort(4)} else{} return 42}",
+    "input": "01000000",
+    "output": "42",
+    "status": 42,
+    "bytes": "5356574156415541ff5720415d415e5f5e5b",
+    "cacheAbortLimited": true
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var a=0 var b=65 var c=1 while eq(read(),1){set b=add(b,c) put(0,b) write(get(0))} while lt(0,read()){write(b)} if read(){abort(4)} else{} return 42}",
+    "input": "01000001",
+    "output": "42",
+    "status": 4,
+    "bytes": "5356574156415541ff5720415d415e5f5e5b"
+  }
+]

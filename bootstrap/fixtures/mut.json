@@ -1,0 +1,214 @@
+[
+  {
+    "source": "system limit 0 mut art f()->Int{var x=40 set x=add(x,2) return x} return f()",
+    "output": "",
+    "status": 42,
+    "bytes": "89c3"
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int)->Int{var x=p set x=add(x,2) return x} return f(40)",
+    "output": "",
+    "status": 42,
+    "bytes": "89c3"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 if 1 {var y=2 set x=add(x,y)} else {} return x}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if 1 {bind y=42 set x=y} else {} return x}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{bind x=1} else{} var x=40 set x=add(x,2) return x}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{var x=1} else{} bind x=42 return x}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 3 mut art main()->Int{var n=3 var total=0 while n {var m=n set m=mul(m,2) set total=add(total,m) set n=sub(n,1)} return total}",
+    "output": "",
+    "status": 12
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var n=2 var x=64 while n {set x=add(x,1) write(x) set n=sub(n,1)} return 42}",
+    "output": "41",
+    "status": 6
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var n=2 var x=64 while n {set x=add(x,1) write(x) set n=sub(n,1)} return 42}",
+    "output": "4142",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var n=0 while n{set n=1} return 42}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var x=65 while read(){set x=add(x,1) put(0,x) write(get(0))} while read(){write(x)} return 42}",
+    "input": "01000100",
+    "output": "42",
+    "status": 6,
+    "bytes": "89c3",
+    "limited": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 write(65) set x=add(2147483647,1) write(66) return x}",
+    "output": "41",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 write(65) set x=mul(-2147483648,-1) write(66) return x}",
+    "output": "41",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=read() return write(x)}",
+    "input": "2a",
+    "output": "2a",
+    "status": 0
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=sub(read(),read()) return x}",
+    "input": "3214",
+    "output": "",
+    "status": 30
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=-2147483648 return eq(x,-2147483648)}",
+    "output": "",
+    "status": 1
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=2147483647 return eq(x,2147483647)}",
+    "output": "",
+    "status": 1
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=1 var c=2 var d=3 var e=4 var f=5 var g=6 var h=7 var i=8 var j=9 var k=10 var l=11 var m=12 var n=13 var o=14 var p=15 set p=42 return p}",
+    "output": "",
+    "status": 42,
+    "bytes": "894580"
+  },
+  {
+    "source": "system art var()->Int{return 21} art set(x:Int)->Int{return add(x,1)} art mut()->Int{return add(var(),20)} return set(mut())",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system art f()->Int{bind var=40 return add(var,2)} return f()",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{bind x=40 return add(x,2)}",
+    "output": "",
+    "status": 42
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 set x=lt(1,2) return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=eq(1,1) return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{set x=42 return 0}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{bind x=1 set x=42 return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art f(x:Int)->Int{set x=42 return x} return f(1)",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{var x=1} else{} set x=42 return 0}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{var x=1} else{} bind x=42 set x=1 return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=x return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art f(x:Int)->Int{var x=2 return x} return f(1)",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=1 var x=2 return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=1 var c=2 var d=3 var e=4 var f=5 var g=6 var h=7 var i=8 var j=9 var k=10 var l=11 var m=12 var n=13 var o=14 var p=15 var q=16 return q}",
+    "invalid": true
+  },
+  {
+    "source": "system mut art main()->Int{var x=42 return x}",
+    "invalid": true
+  },
+  {
+    "source": "program limit 0 mut fn main()->Int{return 42}",
+    "invalid": true
+  },
+  {
+    "source": "system art main()->Int{var x=42 return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art var()->Int{return 42} return var()",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art f(set:Int)->Int{return set} return f(42)",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{bind var=42 return var}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 return set x=42}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var n=1 var x=6 while n{set x=mul(x,7) set n=sub(n,1)} return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "69c0070000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=2147483647 write(65) set x=add(x,1) write(66) return x}",
+    "output": "41",
+    "status": 3
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=band(read(),255) return write(x)}",
+    "input": "ff",
+    "output": "ff",
+    "status": 0
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=42 set x=sub(x,read()) return x}",
+    "input": "01",
+    "output": "",
+    "status": 41
+  }
+]

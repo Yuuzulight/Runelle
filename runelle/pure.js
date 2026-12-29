@@ -11,7 +11,7 @@ function parse(source, sources = []) {
   return require('./modules').link(source, sources, parseUnit);
 }
 
-function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
+function parseUnit({ tokens, line }, library, resolve, aggregate = false, scalarModules = false) {
   const functions = new Map();
   const exposed = new Map();
   const traits = new Map();
@@ -23,7 +23,8 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   let constantNodes = 256;
   const data = new Map();
   const bytes = new Map([['input',[]],['length',['Bytes']],['byte',['Bytes','Int']]]);
-  let hasInput = false, hasStrings = false;
+  let hasInput = false, hasStrings = false, hasWards = false, hasWeaves = false, inContract = false;
+  let woven;
   let p = 0;
   const peek = () => tokens[p]?.word;
   const themed = peek() === (library ? 'domain' : 'system');
@@ -314,11 +315,25 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   function primary(params, depth) {
     expect(depth <= 32, 'Limit');
     const next = () => expr(params, depth + 1);
-    if (themed && peek() === 'generate' && !initializing) {
+    // Contextual call marker, not a reserved identifier. Existing invoke(...),
+    // invoke<T>(...), field access and bare bindings keep their old meaning.
+    const explicitCall = themed && peek() === 'invoke' &&
+      /^[A-Za-z_]\w*$/.test(tokens[p+1]?.word ?? '') &&
+      ['(', '<'].includes(tokens[p+2]?.word);
+    if (explicitCall) p++;
+    else if (themed && peek() === 'generate' && !initializing) {
       p++;
       expect(data.has(peek()), 'Type');
     }
     const word = peek();
+    if (hasWards && word === 'ward' && tokens[p+1]?.word === '[') {
+      const at = tokens[p].line;
+      if (initializing || inContract) throw new Fault('WardContext',at);
+      p++; take('['); const cond = next(); take(']');
+      expect(cond.type === 'Bool', 'Type');
+      take('{'); const body = next(); take('}');
+      return { ...node('ward', body.type, [cond,body]), line: at };
+    }
     if (initializing) {
       if (constantNodes-- <= 0) throw new Fault('ConstantLimit',tokens[p]?.line ?? line);
       // Admit only scalar syntax, even when a new runtime form is added.
@@ -329,6 +344,10 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
         throw new Fault(effect ? 'ConstantEffect' : 'Unknown',tokens[p]?.line ?? line);
       }
     }
+    // Only ordinary checked function calls and scalar built-ins use the marker.
+    // Do not turn constructors, byte primitives or special forms into calls.
+    // Constant-initializer restrictions above still apply unchanged.
+    if (explicitCall) expect(functions.has(word) || ops.has(word), 'Unknown');
     if (hasStrings && word === '"') {
       const token = tokens[p++];
       const { names, parts, bytes } = token.template;
@@ -508,11 +527,27 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take(themed ? 'domain' : 'module');
     take(library);
   } else take(themed ? 'system' : 'program');
+  if (themed && !library && peek() === 'wards') {
+    expect(!scalarModules, 'UnsupportedWard');
+    p++;
+    hasWards = true;
+    // This opt-in experiment is standalone scalar source only.
+    expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WardProfile');
+  }
+  if (themed && !library && peek() === 'weaves' && !hasWards) {
+    expect(!scalarModules, 'UnsupportedWeave');
+    p++;
+    hasWeaves = true;
+    woven = new Set();
+    expect(!['input','strings','import','const','struct','enum','collection','trait','impl'].includes(keyword()), 'WeaveProfile');
+  }
   if (!library && peek() === 'input') {
+    expect(!scalarModules, 'UnsupportedBytes');
     take('input'); take('Bytes');
     hasInput = true;
   }
   if (peek() === 'strings') {
+    expect(!scalarModules, 'UnsupportedStrings');
     p++;
     hasStrings = true;
   }
@@ -525,20 +560,33 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     if (functions.has(key)) throw new Fault('DuplicateImport',keyLine);
     functions.set(key, resolve(from,key,at));
   }
-  if (keyword() === 'const') constantDeclarations();
-  while (['struct','enum','collection'].includes(keyword())) declaration();
+  if (keyword() === 'const') {
+    expect(!scalarModules, 'UnsupportedConstants');
+    constantDeclarations();
+  }
+  while (['struct','enum','collection'].includes(keyword())) {
+    expect(!scalarModules, keyword() === 'collection' ? 'UnsupportedCollection' : 'UnsupportedData');
+    declaration();
+  }
   for (const name of functions.keys())
     expect(!data.has(name) && !(data.size && name === 'match'), 'Duplicate');
-  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export')) {
-    if (peek() === 'trait') { traitDefinition(); continue; }
-    if (keyword() === 'impl') { implementation(); continue; }
+  while (['fn','trait','impl'].includes(keyword()) || (library && peek() === 'export') ||
+      (hasWeaves && peek() === 'weave')) {
+    const weaving = hasWeaves && peek() === 'weave';
+    if (hasWards) expect(keyword() === 'fn', 'WardProfile');
+    if (hasWeaves && !weaving) expect(keyword() === 'fn', 'WeaveProfile');
+    if (peek() === 'trait') { expect(!scalarModules, 'UnsupportedTraits'); traitDefinition(); continue; }
+    if (keyword() === 'impl') { expect(!scalarModules, 'UnsupportedTraits'); implementation(); continue; }
     const visible = peek() === 'export';
     if (visible) p++;
-    expect(keyword() === 'fn'); p++;
+    expect(weaving || keyword() === 'fn'); p++;
     const name = id();
     expect(!traits.has(name), 'Duplicate');
     expect(!functions.has(name) && !constants.has(name) && !data.has(name) && !(data.size && name === 'match'), 'Duplicate');
     if (peek() === '<') {
+      expect(!scalarModules, 'UnsupportedGenerics');
+      expect(!hasWards, 'WardProfile');
+      expect(!hasWeaves, 'WeaveProfile');
       genericDefinition(name,visible);
       continue;
     }
@@ -554,14 +602,49 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('->'); const result = type();
     if (visible) expect([...types,result].every(t => t === 'Int' || t === 'Bool'), 'ExportType');
     const requires = [], ensures = [];
-    if (peek() === 'requires' || peek() === 'ensures') {
+    if (weaving) {
+      expect(types.length === 1, 'Type');
+      take('=');
+      // The chain is exactly the nested scalar call expression. The leftmost
+      // input parameter is read once, all stages use the ordinary call node
+      // and fuel/height rules, and there is no separate runtime opcode.
+      let body = { kind: 'param', ...params.values().next().value, height: 1 };
+      let stageCount = 0;
+      for (;;) {
+        expect(++stageCount <= 31, 'Limit'); // nested calls + parameter depth <= 32
+        const at = tokens[p]?.line ?? line;
+        const key = id();
+        const fn = functions.get(key);
+        if (!fn) throw new Fault('Unknown',at);
+        if (woven.has(key) || fn.generic || fn.requires.length || fn.ensures.length)
+          throw new Fault('WeaveStage',at);
+        if (fn.types.length !== 1 || fn.types[0] !== body.type)
+          throw new Fault('Type',at);
+        body = node('call',fn.body.type,[body],fn);
+        if (peek() !== '->') break;
+        p++;
+      }
+      expect(stageCount >= 2, 'WeaveStage');
+      expect(body.type === result, 'Type');
+      take(';');
+      functions.set(name, { index: functions.size, types, body, requires, ensures });
+      woven.add(name);
+      continue;
+    }
+    // Geis is contextual at this ordinary function's contract position. Store
+    // it in the existing precondition AST; evaluation and proof are unchanged.
+    const precondition = themed ? 'geis' : 'requires';
+    if (peek() === precondition || peek() === 'ensures') {
+      expect(!scalarModules, 'UnsupportedContracts');
       expect(!params.has('result'), 'Reserved');
       const post = new Map(params);
       post.set('result', { index: params.size, type: result });
-      for (const [keyword, clauses, scope] of [['requires', requires, params], ['ensures', ensures, post]]) {
-        while (peek() === keyword) {
+      for (const [clauseKeyword, clauses, scope] of [[precondition, requires, params], ['ensures', ensures, post]]) {
+        while (peek() === clauseKeyword) {
           p++;
+          inContract = true;
           const clause = expr(scope);
+          inContract = false;
           expect(clause.type === 'Bool', 'Type');
           clauses.push(clause);
         }
@@ -582,14 +665,44 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   const root = expr(new Map());
   expect(!peek());
   if (!aggregate) expect(['Int','Bool'].includes(root.type) || (hasStrings && root.type === 'String'), 'ScalarRoot');
-  return { functions, root, data, hasInput, hasStrings, hasTraits: traits.size > 0,
+  return { functions, root, data, hasInput, hasStrings, ...(hasWards ? { hasWards } : {}), hasTraits: traits.size > 0,
     hasGenerics: genericCount > 0, hasConstants: constants.size > 0 };
 }
 
 // Reject entire programs, including unused declarations and dead branches,
 // before entering the scalar prover, evidence checker or code generator.
-function parseScalar(source) {
+function scalarProgram(source, allowConstants) {
   const unit = strings.tokenizePure(source);
+  if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
+    throw new Fault('UnsupportedWard',unit.tokens[1].line);
+  if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
+  const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
+  if (program.hasTraits) throw new Fault('UnsupportedTraits');
+  if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
+  if (program.hasStrings) throw new Fault('UnsupportedStrings');
+  if (program.hasConstants && !allowConstants) throw new Fault('UnsupportedConstants');
+  if ([...program.data.values()].some(def => def.kind === 'collection'))
+    throw new Fault('UnsupportedCollection');
+  if (program.hasInput) throw new Fault('UnsupportedBytes');
+  if (program.data.size) throw new Fault('UnsupportedData');
+  return program;
+}
+
+function parseScalar(source) { return scalarProgram(source, false); }
+// Explicit experimental compiler profile. Verification and replay keep parseScalar.
+function parseScalarConstants(source) { return scalarProgram(source, true); }
+// The closed module profile does not alter the ordinary interpreter's linker.
+function parseScalarModules(source, sources) {
+  return require('./scalar-modules').linkScalar(source,sources,
+    (unit,library,resolve) => parseUnit(unit,library,resolve,false,true));
+}
+
+// A distinct opt-in entry for the Rust-only Bytes V1 experiment.
+// Keep parseScalar and every existing codegen/proof gate unchanged.
+function parseScalarBytesV1(source) {
+  const unit = strings.tokenizePure(source);
+  if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
+    throw new Fault('UnsupportedWard',unit.tokens[1].line);
   if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
   const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); });
   if (program.hasTraits) throw new Fault('UnsupportedTraits');
@@ -598,8 +711,26 @@ function parseScalar(source) {
   if (program.hasConstants) throw new Fault('UnsupportedConstants');
   if ([...program.data.values()].some(def => def.kind === 'collection'))
     throw new Fault('UnsupportedCollection');
-  if (program.hasInput) throw new Fault('UnsupportedBytes');
+  if (!program.hasInput) throw new Fault('UnsupportedBytes');
   if (program.data.size) throw new Fault('UnsupportedData');
+  return program;
+}
+
+// A separate bounded aggregate Bytes development entry. The compiler owns
+// its narrower structural schema validation; no existing backend widens.
+function parseAggregateBytesV1(source) {
+  const unit = strings.tokenizePure(source);
+  if (unit.tokens[0]?.word === 'system' && unit.tokens[1]?.word === 'wards')
+    throw new Fault('UnsupportedWard',unit.tokens[1].line);
+  if (['module','domain'].includes(unit.tokens[0]?.word)) throw new Fault('UnsupportedModules');
+  const program = parseUnit(unit, null, () => { throw new Fault('UnsupportedModules'); }, true);
+  if (program.hasTraits) throw new Fault('UnsupportedTraits');
+  if (program.hasGenerics) throw new Fault('UnsupportedGenerics');
+  if (program.hasStrings) throw new Fault('UnsupportedStrings');
+  if (program.hasConstants) throw new Fault('UnsupportedConstants');
+  if ([...program.data.values()].some(def => def.kind === 'collection'))
+    throw new Fault('UnsupportedCollection');
+  if (!program.hasInput) throw new Fault('UnsupportedBytes');
   return program;
 }
 
@@ -613,6 +744,10 @@ function evaluate(root, inputs, snapshot) {
     if (n.kind === 'param') return env[n.index];
     const at = i => visit(n.args[i], env);
     if (n.kind === 'if') return at(0) ? at(1) : at(2);
+    if (n.kind === 'ward') {
+      if (!at(0)) throw new Fault('WardFailed',n.line);
+      return at(1);
+    }
     if (n.kind === 'match') {
       const subject = at(0);
       if (!subject || typeof subject !== 'object' || !Number.isInteger(subject.tag) ||
@@ -747,4 +882,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseScalar, parseScalarConstants, parseScalarModules, parseScalarBytesV1, parseAggregateBytesV1, snapshotInput, run, runResult, runEnumResult, evaluate, MAX_BYTES };

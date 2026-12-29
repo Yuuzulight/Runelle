@@ -1,0 +1,8 @@
+system
+art kindle(x:Int) -> Int
+  geis invoke lt(x,2147483647)
+  ensures lt(result,2147483647)
+{
+  return if lt(x,100) { invoke add(x,1) } else { 100 }
+}
+return invoke kindle(3)

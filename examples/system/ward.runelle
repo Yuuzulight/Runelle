@@ -1,0 +1,5 @@
+system wards
+art kindle(x:Int)->Int {
+  return ward [lt(x,100)] { invoke add(x,1) }
+}
+return invoke kindle(25)

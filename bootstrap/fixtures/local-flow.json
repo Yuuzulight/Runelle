@@ -1,0 +1,193 @@
+[
+  {
+    "source": "system limit 0 mut art main()->Int{bind x=40 return add(x,2)}",
+    "output": "",
+    "status": 42,
+    "bytes": "0502000000",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 set x=add(x,2) return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "050200000089c3",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=1 set x=40 set x=add(x,2) return x}",
+    "output": "",
+    "status": 42,
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 var y=2 set x=add(x,y) return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "01f089c3",
+    "absent": "01f00f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var a=0 var b=0 var c=0 var x=40 bind y=2 set x=add(x,y) return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "0345d88945e0",
+    "absent": "0345d80f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 set x=read() return add(x,1)}",
+    "input": "29",
+    "output": "",
+    "status": 42,
+    "bytes": "0501000000",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=2147483647 set x=add(x,1) return x}",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=-2147483648 set x=mul(x,-1) return x}",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0ffffffff0f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if read(){set x=40} else{set x=41} return add(x,1)}",
+    "input": "01",
+    "output": "",
+    "status": 41,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if read(){set x=40} else{set x=41} return add(x,1)}",
+    "input": "00",
+    "output": "",
+    "status": 42,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if read(){set x=2147483647} else{set x=40} return add(x,1)}",
+    "input": "01",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if read(){set x=2147483647} else{set x=40} return add(x,1)}",
+    "input": "00",
+    "output": "",
+    "status": 41,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 if read(){set x=2147483647} else{set x=add(x,2)} return x}",
+    "input": "00",
+    "output": "",
+    "status": 42,
+    "bytes": "050200000089c3",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if read(){if read(){set x=40} else{set x=41}} else{set x=42} return add(x,1)}",
+    "input": "0100",
+    "output": "",
+    "status": 42,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 if 1{if 1{if 1{set x=40} else{set x=41}} else{set x=42}} else{set x=43} return add(x,2)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if 1{var a=100 set x=1} else{var a=200 set x=2} var a=41 return add(a,1)}",
+    "output": "",
+    "status": 42,
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 while 0{set x=add(x,1)} return add(x,2)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var x=2147483646 var n=2 while n{write(65) set x=add(x,1) set n=sub(n,1)} return 42}",
+    "output": "4141",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{var x=2147483646 var n=2 while n{write(65) set x=add(x,1) set n=sub(n,1)} return 42}",
+    "output": "41",
+    "status": 6,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var n=2 var x=0 while n{var y=40 set x=add(y,2) set n=sub(n,1)} return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "050200000089c6",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 1 mut art main()->Int{bind b=40 var n=1 var x=0 while n{set x=add(b,2) set n=sub(n,1)} return x}",
+    "output": "",
+    "status": 42,
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{write(65) return 0} art main()->Int{var x=40 f() return add(x,2)}",
+    "output": "41",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{write(65) return 0} art main()->Int{bind x=40 f() return add(x,2)}",
+    "output": "41",
+    "status": 42,
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{return 1} art main()->Int{var x=40 if f(){set x=add(x,2)} else{} return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int)->Int{return add(p,2)} return f(40)",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if 1{write(65) set x=add(2147483647,1)} else{write(66) set x=42} return x}",
+    "output": "41",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=0 if 0{write(65) set x=add(2147483647,1)} else{write(66) set x=42} return x}",
+    "output": "42",
+    "status": 42,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{bind x=40 if 1{var x=2} else{} return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{var x=42} else{} return x}",
+    "invalid": true
+  },
+  {
+    "source": "system limit 0 art main()->Int{bind x=40 return add(x,2)}",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000007109b90300000041ff5720",
+    "absent": "05020000000f80"
+  }
+]

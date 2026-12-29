@@ -1,5 +1,7 @@
 # Runelle 1.0 Release Candidate Compatibility Contract
 
+> **Released baseline note:** This records the RC compatibility contract. The public v1.0.0 tag now exists. Use [Supported profiles and targets](SUPPORTED_PROFILES.md) for the exact current released support matrix and qualification, rather than reading older CI-scoped or aggregate-support labels below as full-language backend guarantees. The compatibility policy remains separate.
+
 - **Status:** Runelle 1.0 Release Candidate (`1.0-rc`) compatibility contract.
 - **Primary Sources:** `README.md`, `SYSTEM.md`, `MODULES.md`, `CONSTANTS.md`, `STRINGS.md`, `GENERICS.md`, `TRAITS.md`, `VERIFICATION.md`, `RESULTS.md`, `DIAGNOSTICS_SCHEMA.md`, `PRELINK_VALIDATION.md`, `PROVENANCE.md`, `bootstrap/darwin/arm64/REPRODUCIBLE.md`, and `cli.js`.
 
@@ -17,6 +19,7 @@ Runelle adopts **Semantic Versioning 2.0.0** (`MAJOR.MINOR.PATCH`) starting at `
 | Classic scalar `Int` / `Bool` functions & loops | Supported (verified) | Annotated fns without reachable calls or `repeat` | Supported (verified on Darwin `arm64`; Linux/Windows CI) | Supported (verified 3-stage fixed point) | CI-scoped (`windows-x64` workflow) |
 | Host jobs (`Host.Read`, `Host.Transform`, `Host.Notify`) | Host runner (`runelle/index.js` `createRunner`) | Rejected (`UnsupportedJob`) | Supported (Rust/Wasm, verified) | N/A | N/A |
 | `system` / `domain` dialect | Supported (verified) | Scalar `system` supported (`domain` -> `UnsupportedModules`) | Scalar `system` accepted by `emitPure` (`domain` -> `UnsupportedModules`) | Supported (classic & themed headers) | CI-scoped (classic & themed headers) |
+| Contextual `invoke` call / `geis` precondition | Themed pure ordinary calls and ghost clauses via existing parser | Same scalar proof/replay scope and existing unsupported diagnostics | Same scalar IR and Rust emission; clauses erased | Not extended; existing syntax rejection | Not extended; existing syntax rejection |
 | Pure modules (`module` / `domain`, `import` / `access`) | Supported (verified) | Rejected (`UnsupportedModules`) | Rejected (`UnsupportedModules`) | Not supported | Not supported |
 | Private scalar `const` / `rune` | Supported (verified) | Rejected (`UnsupportedConstants`) | Rejected (`UnsupportedConstants`) | Not supported | Not supported |
 | Immutable `String` & interpolation | Supported (verified) | Rejected (`UnsupportedStrings`) | Rejected (`UnsupportedStrings`) | Not supported | Not supported |

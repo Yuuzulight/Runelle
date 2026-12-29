@@ -1,0 +1,364 @@
+[
+  {
+    "source": "system limit 0 mut return add(40,2)",
+    "output": "",
+    "status": 42,
+    "bytes": "0502000000c3",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(2147483647,0)",
+    "output": "",
+    "status": 2147483647,
+    "bytes": "0500000000c3",
+    "absent": "05000000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(2147483647,1)",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(-2147483648,-1)",
+    "output": "",
+    "status": 3,
+    "bytes": "05ffffffff0f80"
+  },
+  {
+    "source": "system limit 0 mut return add(-2147483647,-1)",
+    "output": "",
+    "status": -2147483648,
+    "bytes": "05ffffffffc3",
+    "absent": "05ffffffff0f80"
+  },
+  {
+    "source": "system limit 0 mut return add(-2147483648,2147483647)",
+    "output": "",
+    "status": -1,
+    "bytes": "05ffffff7fc3",
+    "absent": "05ffffff7f0f80"
+  },
+  {
+    "source": "system limit 0 mut return add(2147483646,1)",
+    "output": "",
+    "status": 2147483647,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(50,8)",
+    "output": "",
+    "status": 42,
+    "bytes": "2d08000000c3",
+    "absent": "2d080000000f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(-2147483648,1)",
+    "output": "",
+    "status": 3,
+    "bytes": "2d010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(-2147483648,-2147483648)",
+    "output": "",
+    "status": 0,
+    "bytes": "2d00000080c3",
+    "absent": "2d000000800f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(2147483647,-1)",
+    "output": "",
+    "status": 3,
+    "bytes": "2dffffffff0f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(0,-2147483648)",
+    "output": "",
+    "status": 3,
+    "bytes": "2d000000800f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(-2147483648,0)",
+    "output": "",
+    "status": -2147483648,
+    "bytes": "2d00000000c3",
+    "absent": "2d000000000f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(2147483647,2147483647)",
+    "output": "",
+    "status": 0,
+    "bytes": "2dffffff7fc3",
+    "absent": "2dffffff7f0f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(6,7)",
+    "output": "",
+    "status": 42,
+    "bytes": "69c007000000c3",
+    "absent": "69c0070000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-32768,65535)",
+    "output": "",
+    "status": -2147450880,
+    "bytes": "69c0ffff0000c3",
+    "absent": "69c0ffff00000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(32768,65535)",
+    "output": "",
+    "status": 2147450880,
+    "bytes": "69c0ffff0000c3",
+    "absent": "69c0ffff00000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-32768,-65535)",
+    "output": "",
+    "status": 2147450880,
+    "bytes": "69c00100ffffc3",
+    "absent": "69c00100ffff0f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(65535,32768)",
+    "output": "",
+    "status": 2147450880,
+    "bytes": "69c000800000c3",
+    "absent": "69c0008000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(32769,65535)",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0ffff00000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(65535,65535)",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0ffff00000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(46340,46340)",
+    "output": "",
+    "status": 2147395600,
+    "bytes": "69c004b500000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-2147483648,0)",
+    "output": "",
+    "status": 0,
+    "bytes": "69c000000000c3",
+    "absent": "69c0000000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-2147483648,1)",
+    "output": "",
+    "status": -2147483648,
+    "bytes": "69c001000000c3",
+    "absent": "69c0010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-2147483648,-1)",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0ffffffff0f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-1,-2147483648)",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0000000800f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(-1,2147483647)",
+    "output": "",
+    "status": -2147483647,
+    "bytes": "69c0ffffff7fc3",
+    "absent": "69c0ffffff7f0f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(2147483647,2)",
+    "output": "",
+    "status": 3,
+    "bytes": "69c0020000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(2147483647,1)",
+    "output": "",
+    "status": 2147483647,
+    "bytes": "69c001000000c3",
+    "absent": "69c0010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(0,-2147483648)",
+    "output": "",
+    "status": 0,
+    "bytes": "69c000000080c3",
+    "absent": "69c0000000800f80"
+  },
+  {
+    "source": "system limit 0 mut return add(read(),0)",
+    "input": "2a",
+    "output": "",
+    "status": 42,
+    "bytes": "0500000000c3",
+    "absent": "05000000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(read(),1)",
+    "input": "2a",
+    "output": "",
+    "status": 43,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(read(),read())",
+    "input": "2a00",
+    "output": "",
+    "status": 42,
+    "bytes": "01d0c3",
+    "absent": "01d00f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(read(),read())",
+    "input": "0607",
+    "output": "",
+    "status": 42,
+    "bytes": "0fafc2c3",
+    "absent": "0fafc20f80"
+  },
+  {
+    "source": "system limit 0 mut return add(band(read(),65535),1)",
+    "input": "2a",
+    "output": "",
+    "status": 43,
+    "bytes": "0501000000c3",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(band(read(),65535),32768)",
+    "input": "ff",
+    "output": "",
+    "status": 8355840,
+    "bytes": "69c000800000c3",
+    "absent": "69c0008000000f80"
+  },
+  {
+    "source": "system limit 0 mut return add(band(read(),65535),band(read(),65535))",
+    "input": "0102",
+    "output": "",
+    "status": 3,
+    "bytes": "01d0c3",
+    "absent": "01d00f80"
+  },
+  {
+    "source": "system limit 0 mut return sub(band(read(),65535),band(read(),65535))",
+    "input": "0105",
+    "output": "",
+    "status": -4,
+    "bytes": "29d0c3",
+    "absent": "29d00f80"
+  },
+  {
+    "source": "system limit 0 mut return add(add(2147483647,1),0)",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80",
+    "absent": "05000000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 0{write(add(2147483647,1))} else{write(65)} return 42}",
+    "output": "41",
+    "status": 42,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f()->Int{return 2147483647} art main()->Int{return add(f(),1)}",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art f(p:Int)->Int{return add(p,1)} return f(41)",
+    "output": "",
+    "status": 42,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut form P(x:Int) return add(generate P(42).x,1)",
+    "output": "",
+    "status": 43,
+    "bytes": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{var x=40 var y=2 set x=add(x,y) return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "01f089c3",
+    "absent": "01f00f80"
+  },
+  {
+    "source": "system limit 2 mut art main()->Int{var n=2 var x=40 while n{set x=add(band(x,65535),1) set n=sub(n,1)} return x}",
+    "output": "",
+    "status": 42,
+    "bytes": "050100000089c6",
+    "absent": "05010000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{write(65) return 10} art b()->Int{write(66) return 20} art main()->Int{return add(band(a(),65535),band(b(),65535))}",
+    "output": "4142",
+    "status": 30,
+    "bytes": "01d0",
+    "absent": "01d00f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{write(65) return 2147483647} art b()->Int{write(66) return 1} art main()->Int{return band(add(a(),b()),65535)}",
+    "output": "4142",
+    "status": 3,
+    "bytes": "01d00f80"
+  },
+  {
+    "source": "system limit 0 mut return add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,add(1,0)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+    "output": "",
+    "status": 85,
+    "bytes": "01d0c3",
+    "absent": "01d00f80"
+  },
+  {
+    "source": "system limit 0 return add(40,2)",
+    "output": "",
+    "status": 42,
+    "bytes": "05020000007109b90300000041ff5720",
+    "absent": "05020000000f80"
+  },
+  {
+    "source": "program return mul(6,7)",
+    "output": "",
+    "status": 42,
+    "bytes": "69c0070000007109b90300000041ff5720",
+    "absent": "69c0070000000f80"
+  },
+  {
+    "source": "system limit 0 mut return mul(add(2147483647,1),0)",
+    "output": "",
+    "status": 3,
+    "bytes": "05010000000f80",
+    "absent": "69c0000000000f80"
+  },
+  {
+    "source": "system limit 0 mut art a()->Int{write(65) return 2147483647} art main()->Int{return mul(a(),0)}",
+    "output": "41",
+    "status": 0,
+    "bytes": "69c000000000",
+    "absent": "69c0000000000f80"
+  },
+  {
+    "source": "system limit 0 mut art main()->Int{if 1{write(65) add(2147483647,1)} else{write(66)} return 42}",
+    "output": "41",
+    "status": 3,
+    "bytes": "05010000000f80"
+  }
+]
