@@ -80,7 +80,7 @@ function assembly(source,mixed=false,pass=false) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,pass ? 11 : ({bind:29,value:31})[mixed] || (mixed ? 27 : 18));
+  assert.equal(labels.size,pass ? 11 : ({bind:29,value:31,param:36})[mixed] || (mixed ? 27 : 18));
   return out.join('\n')+'\n';
 }
 
@@ -120,7 +120,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['bind','value'].includes(mixed)) return;
+    if (['bind','value','param'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -165,9 +165,10 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['lower','bind','value'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['lower','bind','value','param'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
     bind:'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6',
+    param:'8e04429224b250d191cff5d5877a0ebee8ed17fb8f29fd948466fd66f6e9e476',
     value:'46e7d1a3d38cb8c134a70f38faf50e0f5ea0b4a0b8ad2660b180883c01b66b47',
     lower:'8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e',
     true:'94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5',

@@ -113,36 +113,66 @@ function fixtures(compile,interpret) {
   return {rows,successes:n*2,failures};
 }
 
+// Input spans and machine images are pinned independently per closure.
+const profiles = {
+  bind: {
+    cells:7800, spans:[[244,255],[263,271]],
+    source:'ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca',
+    raw:'910121f280e390826061b0521eece5057dd5e880d834ca78fd38fc92a01c7ec9',
+    lower:'0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa',
+    pass:'4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6',
+    direct:'cee4ef2b45d515b9243ae637e6aff4c608c43dbdcfeafd90646ff37c40d35b6b',
+    cases:fixtures,
+  },
+  value: {
+    cells:8800, spans:[[244,255]],
+    source:'4e210f25a2b2798c42df3e2ffe80234d851a9650b373a08f434d56efee7900c6',
+    raw:'ed39f4e72e57aa4d0a579e0e4e1e62d440549a967f39fc072462daa71e232aaf',
+    lower:'08e744a55a61c6aafbbb11b1cfc59bfa0e5a9186e9cf91c049288a9c5d58802d',
+    pass:'46e7d1a3d38cb8c134a70f38faf50e0f5ea0b4a0b8ad2660b180883c01b66b47',
+    direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
+    cases:require('./value-check'),
+  },
+  param: {
+    cells:11300, spans:[[234,272]],
+    source:'cc34a013f89c523671c77a3320aa4b76f8697dd30ada3628be7d93f0acfccf5d',
+    raw:'6984a0c0a97ca019b2215c407ce03e4668baeeaa3eb14dd93f6870290aaa466d',
+    lower:'2b4cf7d03f1a244f00a4c46d0b961fa52e52bf70e94f678b49425be6575bcb37',
+    pass:'8e04429224b250d191cff5d5877a0ebee8ed17fb8f29fd948466fd66f6e9e476',
+    direct:'d59412edca34426627c730e36661ff65a7851d415863edf64ef6e48b321e4d10',
+    cases:require('./param-check'),
+  },
+};
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = live ? 'value' : 'bind';
+  const profile = live === 'param' ? live : live ? 'value' : 'bind';
+  const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   const source = pin(Buffer.from([...lines.slice(0,109),...lines.slice(167,182),
-    ...lines.slice(244,255),...(live ? [] : lines.slice(263,271)),read(profile+'-probe.inc')].join('\n')),
-    live ? '4e210f25a2b2798c42df3e2ffe80234d851a9650b373a08f434d56efee7900c6' : 'ee3ef351740195d604e1ad29ed385a27cd26625a686be06fd134536a454c23ca');
+    ...pins.spans.flatMap(([a,b])=>lines.slice(a,b)),read(profile+'-probe.inc')].join('\n')),pins.source);
   const compile = decode(compilerBytes,true);
   const raw = compile(source);
   assert.equal(raw.status,0);
-  const bytes = pin(raw.bytes,live ? 'ed39f4e72e57aa4d0a579e0e4e1e62d440549a967f39fc072462daa71e232aaf' : '910121f280e390826061b0521eece5057dd5e880d834ca78fd38fc92a01c7ec9');
+  const bytes = pin(raw.bytes,pins.raw);
   stack.checkAssembly(source,bytes,profile);
   const template = read('mixed-lower.runelle').split('\n');
   const size = s=>s.replaceAll('6975',String(bytes.length)).replaceAll('7007',String(bytes.length+32))
-    .replaceAll('7100',live ? '8800' : '7800');
+    .replaceAll('7100',String(pins.cells));
   const lower = pin(Buffer.from(size(template.slice(0,57).join('\n'))+'\n'+read(profile+'-sites.inc')+
-    size(template.slice(-7).join('\n'))),live ? '08e744a55a61c6aafbbb11b1cfc59bfa0e5a9186e9cf91c049288a9c5d58802d' : '0358b0159060bc5581e4acb57c2437159a6b29c7379e8ce9198419c3860c9baa');
+    size(template.slice(-7).join('\n'))),pins.lower);
   const pass = compile(lower);
   assert.equal(pass.status,0);
-  pin(pass.bytes,live ? '46e7d1a3d38cb8c134a70f38faf50e0f5ea0b4a0b8ad2660b180883c01b66b47' : '4bde7d72e7c51a4b6fa5d283c72ca1f5111b2a62667ba8e2426b351a9b0a97f6');
+  pin(pass.bytes,pins.pass);
   stack.checkAssembly(lower,pass.bytes,null,true);
   const direct = decode(pass.bytes,true)(bytes);
   assert.equal(direct.status,0);
-  pin(direct.bytes,live ? 'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f' : 'cee4ef2b45d515b9243ae637e6aff4c608c43dbdcfeafd90646ff37c40d35b6b');
-  assert.deepEqual(direct.bytes,special.oracle(source,live ? 'value' : true));
-  const cases = live ? require('./value-check') : fixtures;
+  pin(direct.bytes,pins.direct);
+  assert.deepEqual(direct.bytes,special.oracle(source,live ? profile : true));
+  const cases = pins.cases;
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = live ? 'value' : 'bind';
-  special.verify(dir,bind,bind,live ? 'value' : true);
+  const profile = live === 'param' ? live : live ? 'value' : 'bind';
+  special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
       cwd:dir,input,timeout:2000,maxBuffer:2048,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},

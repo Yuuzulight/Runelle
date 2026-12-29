@@ -1285,10 +1285,53 @@ references. The verified image has 339 direct service and trap sites,
 including 167 depth and 50 arithmetic guards. Each build rejects 342
 malformed pass inputs. Only verified probes run. Emitted bytes stay data.
 
-The next dependency is the distinct parameter path in slot() and
-param(), including formal metadata and positive offsets. Parameters,
-nested scope release, general expr()/stmt(), recursive bodies, tick()
-and scalar self-compilation remain unqualified.
+### Bootstrap Int parameters
+
+The PARAM probe starts at the opening parenthesis of the first system
+art f declaration, with cells 11, 12 and 17 set to 1, 262 and 1876.
+It parses one to four Int parameters, an Int result and a body returning
+a name. One optional bind can initialize a local from a parameter.
+The pinned compiler also permits zero formals and named types. Those
+paths are outside this profile. Its named() fails closed. main must
+remain nullary in the full compiler.
+
+* compiler.runelle lines 405–438 supply formal(), params() and finish().
+  A formal checks the four-name limit, pushes the token, checks duplicates
+  and reserved words, then stores the name at 84+i and the type at 66+i.
+  The source folds six-bit type tags into cell 70. Int has tag zero, so
+  the signature at 2500 equals the arity. The service binding checks these
+  indices, the zero tags, dense name storage and the final arity reset.
+* Lines 168–178 and 235–271 supply slot(), param(), local(), value()
+  and leave(). For source index i starting at zero, slot() returns n−i.
+  On a local miss, param() rejects slot zero before indexing the type.
+  The emitted MOV EAX,[RBP+disp8] uses 8+8*(n−i), from +16 to +40.
+  The temporary trace uses a negative slot number for a parameter and a
+  positive index for the optional local at −8. The native tests reject
+  duplicate formals, local collisions with formals, unknown names and a
+  self-referencing initializer. The earlier outer-scope shadow, release
+  and forward-reference controls remain full hosted compiler evidence.
+* For a nonempty signature the prologue saves RBP. leave() releases the
+  optional local without restoring RBP. finish() emits POP RBP and RET
+  with 8*n bytes of argument cleanup. The complete hosted caller from
+  lines 308–331 evaluates arguments left to right, checks their tags,
+  pushes 8 bytes each, tests the depth guard, calls by rel32 and restores
+  the depth counter. The independent caller model checks those bytes and
+  both wrong arities. The direct probe generates only callee data.
+  Neither generated fragment runs as a function.
+
+The 11138-byte probe and 34287-byte Runelle pass have independent
+assembly references. The direct result has 446 sites, including 214
+depth and 63 arithmetic guards. It retains the checked RNSB envelope,
+the VALUE allocation and a separate 16-byte output limit. Each 1872-byte
+record includes callee bytes, stack and cursor events, lifetime changes
+and resolved slots. The gate checks 25 source cases at two stack bases
+before and after failures, including every parameter position at each
+arity. Each build requires 100 exact traces, 95 empty failures and 449
+invalid lowerings. Ten corrupted records reach the checker only.
+
+The next dependency is native call-site lookup and checked argument
+lowering. General calls, named types, nested scope release, recursive
+bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1361,7 +1404,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twenty-one raw and linked programs and
+oracles. The two runs must agree on all twenty-three raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

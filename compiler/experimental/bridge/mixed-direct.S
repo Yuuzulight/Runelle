@@ -5,10 +5,18 @@
 .global _start
 .Lprobe:
 .incbin "direct.bin"
+.ifdef PARAM
+.set VALUE,1
+.endif
 .ifdef VALUE
 .set BIND,1
+.ifdef PARAM
+.set endcode,11138
+.set capacity,16
+.else
 .set endcode,8635
 .set capacity,120
+.endif
 .set meta,16864
 .set frame,18944
 .set alloc,27200
@@ -90,6 +98,15 @@
 
 # Only the pinned scalar cells, scope snapshots and emitted bytes.
 .Lallowed:
+.ifdef PARAM
+    lea eax,[rcx-11]
+    cmp eax,1
+    jbe .Lok
+    cmp ecx,63
+    je .Lok
+    cmp ecx,70
+    je .Lok
+.endif
     cmp ecx,9
     jbe .Lok
 .ifdef BIND
@@ -141,6 +158,19 @@
     jae .Lbad
     jmp .Lload
 .Lscalar:
+.ifdef PARAM
+    lea eax,[rcx-84]
+    cmp eax,4
+    jb .Lactive
+    lea eax,[rcx-66]
+    cmp eax,4
+    jae .Lotherget
+.Lactive:
+    cmp eax,[r15+320]
+    jae .Lbad
+    jmp .Lload
+.Lotherget:
+.endif
 .ifdef BIND
     lea eax,[rcx-3700]
     cmp eax,16
@@ -166,6 +196,75 @@
     mov DWORD PTR [r15+pending],1
     jmp .Lstore
 .Lother:
+.ifdef PARAM
+    # Exactly one signature. Slots and type words must be dense.
+    cmp ecx,2500
+    je .Lseal
+    cmp ecx,80
+    je .Larity
+    cmp ecx,82
+    je .Lmatch
+    lea eax,[rcx-84]
+    cmp eax,4
+    jae .Ltype
+    cmp DWORD PTR [r15+10000],0
+    jne .Lbad
+    cmp eax,[r15+320]
+    jne .Lbad
+    cmp edx,257
+    jl .Lbad
+    jmp .Lstore
+.Ltype:
+    lea eax,[rcx-66]
+    cmp eax,4
+    jae .Lotherput
+    inc eax
+    cmp eax,[r15+320]
+    jne .Lbad
+    test edx,edx
+    jne .Lbad
+    jmp .Lstore
+.Larity:
+    cmp edx,4
+    ja .Lbad
+    test edx,edx
+    jz .Lstore
+    mov eax,[r15+320]
+    inc eax
+    cmp edx,eax
+    jne .Lbad
+    jmp .Lstore
+.Lseal:
+    cmp DWORD PTR [r15+10000],0
+    jne .Lbad
+    cmp edx,[r15+320]
+    jne .Lbad
+    jmp .Lstore
+.Lmatch:
+    test edx,edx
+    jz .Lstore
+    mov eax,[r15+320]
+    sub eax,edx
+    jb .Lbad
+    cmp eax,[r15+324]
+    jne .Lbad
+    mov edi,[r15+28]
+    cmp edi,r12d
+    jbe .Lbad
+    mov edi,[r15+rdi*4+396]
+    cmp edi,[r15+rax*4+336]
+    jne .Lbad
+    # Negative trace tags distinguish parameter slots from local slots.
+    mov eax,[r15+refs]
+    cmp eax,2
+    jae .Lbad
+    mov edi,edx
+    neg edi
+    mov [r15+rax*4+slots],edi
+    inc DWORD PTR [r15+refs]
+    jmp .Lstore
+.Lotherput:
+.endif
 .ifdef BIND
     lea eax,[rcx-3700]
     cmp eax,16
@@ -333,6 +432,9 @@
     mov esi,[r15+steps]
 .ifdef VALUE
     mov edi,[r15+refs]
+.ifdef PARAM
+    add edi,[r15+10000]
+.endif
     add edi,edi
     sub esi,edi
     jb .Lbad
@@ -437,6 +539,37 @@ _start:
 .ifdef BIND
     cmp DWORD PTR [r15+160],0
     jne .Lbad
+.ifdef PARAM
+    cmp DWORD PTR [r15+320],0
+    jne .Lbad
+    mov edi,[r15+10000]
+    test edi,edi
+    je .Lbad
+    cmp edi,4
+    ja .Lbad
+    add edi,edi
+    mov eax,[r15+steps]
+    sub eax,edi
+    jb .Lbad
+    mov esi,[r15+refs]
+    cmp esi,1
+    je .Lonly
+    cmp esi,2
+    jne .Lbad
+    cmp eax,6
+    jne .Lbad
+    cmp DWORD PTR [r15+changes],2
+    jne .Lbad
+    mov eax,16
+    jmp .Lcount
+.Lonly:
+    cmp eax,2
+    jne .Lbad
+    cmp DWORD PTR [r15+changes],0
+    jne .Lbad
+    mov eax,11
+.Lcount:
+.else
     mov eax,[r15+steps]
     test eax,eax
     jz .Lbad
@@ -463,6 +596,7 @@ _start:
 .else
     add eax,5
 .endif
+.endif
     cmp [r15+12],eax
     jne .Lbad
     cmp [r15+writes],eax
@@ -480,7 +614,7 @@ _start:
     jne .Lbad
 .ifdef BIND
 .ifdef VALUE
-    mov edx,120+1536+256+64
+    mov edx,capacity+1536+256+64
 .else
     mov edx,117+768+256
 .endif

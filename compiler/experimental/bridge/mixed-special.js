@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'param') return {
+    end:11138,entry:'404051',extent:'003262',sites:[446,214,63],
+    syscalls:[0x3082,0x3242,0x325e],
+    hash:'34964e584a60607afe36dc043ad9231ab425fb7d090a32d2657633ffb82bdb2a',
+  };
   if (profile === 'value') return {
     end:8635,entry:'403526',extent:'002703',sites:[339,167,50],
     syscalls:[0x2557,0x26e3,0x26ff],
@@ -41,7 +46,7 @@ function oracle(source,bind=false) {
   const {end} = layout(bind);
   const cwd = fs.mkdtempSync('/tmp/runelle-direct-');
   try {
-    const original = stack.assembly(source,bind === 'value' ? bind : bind ? 'bind' : true);
+    const original = stack.assembly(source,typeof bind === 'string' ? bind : bind ? 'bind' : true);
     const input = original.slice(0,original.indexOf('.macro trap'))+String.raw`
 .macro trap status
     push \status
