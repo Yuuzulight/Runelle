@@ -139,6 +139,22 @@ module.exports=function reference(source,linked=false) {
           for (let r=0;r<width/16;r++) emit('movdqa xmm'+r+',[rsp+'+16*r+']');
           release(n.type); return release(base.type);
         }
+        case 'repeat': {
+          const [count,seed]=n.args,target=routines.indexOf(n.fn);
+          if (target<0 || target>=id || count.type!=='Int' || seed.type!==n.type ||
+              p.data.get(seed.type)?.members?.size!==2 || ![16,96].includes(size(seed.type)) ||
+              n.fn.types.length!==2 || n.fn.types[0]!==seed.type ||
+              n.fn.types[1]!=='Int' || n.fn.body.type!==seed.type)
+            throw Error('Invalid state callback');
+          tree(count); save(count.type); tree(seed);
+          emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0',
+            a+':','mov eax,[rsp+4]','cmp eax,[rsp]','{disp32} jae '+b);
+          save(seed.type);
+          emit('movd xmm0,eax');
+          save('Int'); emit('call F'+target); release('Int'); release(seed.type);
+          emit('inc DWORD PTR [rsp+4]','{disp32} jmp '+a,b+':');
+          return release(count.type);
+        }
         case 'fold': {
           const [base,seed]=n.args,d=p.data.get(base.type),target=routines.indexOf(n.fn);
           if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||

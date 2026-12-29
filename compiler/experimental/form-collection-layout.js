@@ -77,4 +77,16 @@ function collectionResult(bytes,type,fuel) {
     spent>=3n && spent<=BigInt(fuel));
   return {fault:['Bounds','Capacity','Storage'][Number(n-2147483651n)],spent:Number(spent)};
 }
-module.exports={layout,validate,decode,collectionResult};
+
+// Only this profile may signal Limit with fuel left. An invalid count
+// still visits the seed. A closed scalar root needs at least a projection,
+// repeat, count, constructor and two fields (a parameter needs a caller).
+function repeatResult(bytes,type,fuel) {
+  const b=Buffer.from(copy(bytes)),spent=b.readBigUInt64LE(8);
+  if (b.readBigInt64LE()===2147483650n && spent<fuel) {
+    check((type==='Int'||type==='Bool') && Number.isInteger(fuel) && fuel<=10000 && spent>=6n);
+    return {fault:'Limit',spent:Number(spent)};
+  }
+  return collectionResult(b,type,fuel);
+}
+module.exports={layout,validate,decode,collectionResult,repeatResult};

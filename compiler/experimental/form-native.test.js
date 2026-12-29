@@ -577,3 +577,27 @@ test('statistics state with original combine and separate count and sum projecti
     new Map([[digits,{value:60,spent:408}],[count,{value:16,spent:408}]]),
     [357,358,359,407,408,409],collectionResult,true);
 });
+
+test('aggregate repeat carries owned values through checked static calls',()=>{
+  const {cases,exact,limit,last,alias,storage}=require('./form-repeat-cases');
+  const {repeat}=require('./form-ir');
+  const {compileRepeat}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  const wire=repeat.lower(last);
+  assert.throws(()=>compileRepeat(last,wire,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileRepeat(alias,wire,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,repeat,compileRepeat,'UnsupportedCollection',null,
+    new Map([[last,{value:30,spent:200}],[alias,{value:7,spent:40}],
+      [storage,{fault:'Storage',spent:2275}],[exact,{value:0,spent:10000}],[limit,{fault:'Limit',spent:10000}]]),
+    [200,210,2275].flatMap(n=>[n-1,n,n+1]),repeatResult);
+});
+
+test('aggregate repeat through original statistics collect and finish',()=>{
+  const {modules,sum,count}=require('./form-repeat-cases');
+  const {moduleRepeat}=require('./form-ir');
+  const {compileModuleRepeat}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleRepeat,compileModuleRepeat,'UnsupportedModules',null,
+    new Map([[sum,{value:93,spent:1165}],[count,{value:23,spent:1165}]]),
+    [554,587,1165,8234].flatMap(n=>[n-1,n,n+1]),repeatResult,true);
+});
