@@ -7,7 +7,7 @@ const {compile,compileExpression,compileRepeat}=require('../bytes-native-v1');
 const {expand}=require('../bytes-explicit-v3');
 const {validate,linked}=require('../bytes-native-checks');
 
-module.exports=function build(cwd,allocated=false) {
+module.exports=function build(cwd,allocated=false,ranged=false) {
   assert.equal(process.platform,'linux');
   assert.equal(process.arch,'x64');
   const {source,wire}=compile('pcm16');
@@ -32,10 +32,12 @@ module.exports=function build(cwd,allocated=false) {
   const old=compileExpression(source);
   assert.equal(old.wire,wire);
   const allocation=allocated?require('../bytes-allocation').allocate(wire,plan):null;
-  const object=allocated?require('../bytes-native-v1').compileAllocated(wire,plan,allocation):
+  const certificate=ranged?require('../bytes-ranges').analyze(wire,plan):null;
+  const object=ranged?require('../bytes-native-v1').compileRanged(wire,plan,allocation,certificate):
+    allocated?require('../bytes-native-v1').compileAllocated(wire,plan,allocation):
     compileRepeat(wire,plan);
   const objects=[
-    stage('extract',object,require('../bytes-explicit-reference').reference(source,true,true,allocation)),
+    stage('extract',object,require('../bytes-explicit-reference').reference(source,true,true,allocation,certificate)),
     stage('classic',old.object,require('../bytes-expression-reference').reference(source)),
   ];
   tool('cc',['-std=c11','-O3','-Wall','-Werror','-fPIC','-shared',join(__dirname,'host.c'),

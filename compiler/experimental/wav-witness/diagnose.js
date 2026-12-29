@@ -88,3 +88,23 @@ module.exports.compare=function compare(corpus,methods,rounds) {
     }
   }
 };
+
+module.exports.range=function range(corpus,methods,apis,rounds) {
+  console.log('kind,round,order,calls,reps,mana_ns,allocated_ns,ranged_ns,allocated_call_ns,ranged_call_ns');
+  for (const [idx,{kind,input,frames,n}] of corpus.entries()) {
+    const reps=n===32?600:6000;
+    const expected=methods[0](input);
+    const run=methods.map(fn=>()=>timed(()=>fn(input),reps,expected));
+    run.push(...apis.map(api=>()=>api.current(frames)));
+    run.forEach(f=>f());
+    for (let base=0;base<rounds;base+=6) {
+      const orders=shuffle(['012','021','102','120','201','210'],rounds*7137+idx*5111+base*9929);
+      for (const [i,wrapper] of orders.entries()) {
+        const order=wrapper+(wrapper.indexOf('1')<wrapper.indexOf('2')?'34':'43');
+        const results=[];
+        for (const j of order) results[j]=run[j]();
+        console.log([kind,base+i+1,order,n,reps,...results].join(','));
+      }
+    }
+  }
+};

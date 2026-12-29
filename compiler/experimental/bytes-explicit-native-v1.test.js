@@ -266,7 +266,27 @@ test('allocated ELF identity for all three explicit corpora',()=>{
   assert.equal(hash.digest('hex'),allocatedDigest);
 });
 
-function qualify(t,host=process,version=1,allocated=false) {
+const rangedPrograms=[...loopPrograms,...require('./bytes-range-fixtures')];
+const rangedDigest='9f18b12064b3fe7110ca47f4da61423f7a7a87ab0eac70d898392d28316dbab0';
+function buildRanged(source) {
+  const {wire,plan,allocation}=buildAllocated(source);
+  const certificate=require('./bytes-ranges').analyze(wire,plan);
+  const object=require('./bytes-native-v1').compileRanged(wire,plan,allocation,certificate);
+  return {wire,plan,allocation,certificate,object};
+}
+test('range-checked static ELF and exact non-loop fallback',()=>{
+  const hash=createHash('sha256');
+  for (const source of rangedPrograms) {
+    const {object}=buildRanged(source), code=buildRanged(source).object.subarray(480);
+    validate(object,code);
+    record(hash,code);
+  }
+  for (const source of [...programs,...conditionalPrograms])
+    assert.deepEqual(buildRanged(source).object,buildAllocated(source).object);
+  assert.equal(hash.digest('hex'),rangedDigest);
+});
+
+function qualify(t,host=process,version=1,allocated=false,ranged=false) {
   const conditional=version>=2, repeat=version===3;
   for (const target of [host,process])
     if (target.platform!=='linux'||target.arch!=='x64') throw Error('Requires Linux x64');
@@ -303,14 +323,14 @@ function qualify(t,host=process,version=1,allocated=false) {
     exe[offset]^=1;
     assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
   }
-  const corpus=allocated?allocatedPrograms:repeat?loopPrograms:conditional?conditionalPrograms:programs;
-  const compile=allocated?buildAllocated:repeat?buildRepeat:conditional?buildConditional:build;
+  const corpus=ranged?rangedPrograms:allocated?allocatedPrograms:repeat?loopPrograms:conditional?conditionalPrograms:programs;
+  const compile=ranged?buildRanged:allocated?buildAllocated:repeat?buildRepeat:conditional?buildConditional:build;
   const replayPlan=repeat?v3.replay:conditional?v2.replay:replay;
   let special=0;
   let calls=0, paired=0, missing=0, rejected=0, faults=0;
   for (const source of corpus) {
-    const {wire,plan,object,allocation}=compile(source);
-    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional,repeat,allocation));
+    const {wire,plan,object,allocation,certificate}=compile(source);
+    verifyBinary('explicit',object,require('./bytes-explicit-reference').reference(source,conditional,repeat,allocation,certificate));
     const pcm=repeat && source===pcmSource;
     if (pcm) {
       const pinned=fixed('pcm16');
@@ -318,7 +338,9 @@ function qualify(t,host=process,version=1,allocated=false) {
       verifyBinary('special',pinned.object,require('./pcm16-reference-v1'));
     }
     const compare=repeat || (conditional?branches:shared).includes(source);
-    if (allocated) verifyBinary('classic',compileRepeat(wire,plan),
+    if (ranged) verifyBinary('classic',require('./bytes-native-v1').compileAllocated(wire,plan,allocation),
+      require('./bytes-explicit-reference').reference(source,true,true,allocation));
+    else if (allocated) verifyBinary('classic',compileRepeat(wire,plan),
       require('./bytes-explicit-reference').reference(source,true,true));
     else if (compare) verifyBinary('classic',compileExpression(source).object,
       require('./bytes-expression-reference').reference(source));
@@ -372,7 +394,7 @@ function qualify(t,host=process,version=1,allocated=false) {
     assert.equal(special,577);
     t.diagnostic(special+' records also matched specialized PCM');
   }
-  assert.equal(hash.digest('hex'),allocated?allocatedDigest:repeat?loopDigest:conditional?conditionalDigest:digest);
+  assert.equal(hash.digest('hex'),ranged?rangedDigest:allocated?allocatedDigest:repeat?loopDigest:conditional?conditionalDigest:digest);
 }
 test('explicit native host gate',()=>{
   for (const [platform,arch] of [['linux','arm64'],['darwin','x64'],['win32','x64']])
@@ -398,4 +420,10 @@ if (process.platform==='linux' && process.arch==='x64')
   test('checked allocation matches native V3 over all explicit corpora',t=>qualify(t,process,3,true));
 else test('allocated host refuses execution locally',t=>{
   assert.throws(()=>qualify(t,process,3,true),/Requires Linux x64/);
+});
+
+if (process.platform==='linux' && process.arch==='x64')
+  test('range-checked repeat matches allocated V3 records',t=>qualify(t,process,3,true,true));
+else test('range-checked host refuses execution locally',t=>{
+  assert.throws(()=>qualify(t,process,3,true,true),/Requires Linux x64/);
 });

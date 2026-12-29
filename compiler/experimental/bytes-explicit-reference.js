@@ -3,8 +3,10 @@
 // Independent source AST to GNU as. No schedule, IR, encoder or branch patcher.
 // The allocation variant consumes the checked assignment as a constraint.
 const {parseScalarBytesV1}=require('../../runelle/pure');
-function reference(source,conditional=false,repeat=false,allocation=null) {
+function reference(source,conditional=false,repeat=false,allocation=null,certificate=null) {
   const {root}=parseScalarBytesV1(source);
+  const [, ,ceiling,,sites]=certificate?JSON.parse(certificate):[,,null,,[]];
+  const omit=new Map(sites);
   const lines=['.intel_syntax noprefix','.text','sub rsp,1024','xor r8d,r8d'];
   const emit=(...xs)=>lines.push(...xs);
   let visits=0, offset=128;
@@ -29,7 +31,8 @@ function reference(source,conditional=false,repeat=false,allocation=null) {
   if (conditional) emit('xor r9d,r9d');
   function charge() {
     if (conditional && visits) {
-      emit('add r9d,'+visits,'cmp r9d,10000','{disp32} ja exhausted');
+      emit('add r9d,'+visits);
+      if (ceiling===null || ceiling>10000) emit('cmp r9d,10000','{disp32} ja exhausted');
       visits=0;
     }
   }
@@ -74,8 +77,9 @@ function reference(source,conditional=false,repeat=false,allocation=null) {
     const fuel=conditional?'':'mov r9d,'+visits;
     if (n.kind==='length') emit('mov eax,[rdi+4]');
     else if (n.kind==='byte') {
-      emit('mov eax,'+b,fuel,'cmp eax,[rdi+4]','{disp32} jae bounds',
-        'movzx eax,BYTE PTR [rdi+rax+8]','inc r8d');
+      emit('mov eax,'+b,fuel);
+      if (omit.get(owner)!=='byte') emit('cmp eax,[rdi+4]','{disp32} jae bounds');
+      emit('movzx eax,BYTE PTR [rdi+rax+8]','inc r8d');
     } else {
       emit('mov eax,'+a,'mov ecx,'+b);
       switch (n.kind) {
@@ -87,7 +91,8 @@ function reference(source,conditional=false,repeat=false,allocation=null) {
             '{disp32} jne 1f','cmp ecx,-1','{disp32} je overflow','1: cdq','idiv ecx');
           break;
         case 'add': case 'sub': case 'mul':
-          emit(fuel,(n.kind==='mul'?'imul':n.kind)+' eax,ecx','{disp32} jo overflow');
+          emit(fuel,(n.kind==='mul'?'imul':n.kind)+' eax,ecx');
+          if (omit.get(owner)!==n.kind) emit('{disp32} jo overflow');
           break;
         default: throw Error('Unsupported reference');
       }
