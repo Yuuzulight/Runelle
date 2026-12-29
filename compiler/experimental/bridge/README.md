@@ -2692,11 +2692,65 @@ six out-of-envelope seeds are rejected by the model before linking.
 The largest successful countdown performs 255 updates. The separate
 scanner proof still owns actual reads and simulated I/O faults.
 
-For scan() to run through this path the next dependencies are a
-verified private snapshot read with EOF and error ordering, bump()
-with its original bound and bad() path, the space() predicate and
-ordinary helper calls across that larger declaration set. General
-loops and scalar self-compilation remain unverified.
+### Snapshot reads through the restricted native compiler
+
+LST2 adds the read arm of bootstrap/compiler.runelle line 308 to
+LST1. It emits the original limited service ABI, saving R14 and R13
+and restoring them in reverse order. The Runelle compiler and its
+service lowering pass are 22018 and 57853 bytes. The read arm adds
+12 service sites and shifts the ordinary call suffix by 304 bytes.
+The old declaration profiles retain their own schedules and hashes.
+
+The following fixed driver uses the actual read and count statements
+from bump() at lines 5–7 and its return at lines 9–10. Its only other
+declaration is the traversal helper. The full compiler's line 8 guard
+needs lt, bad() and a conditional. The private 256-byte snapshot and
+two EOF observations bound the count to 258, below that guard.
+
+    system limit 2
+    art bump()->Int {
+      put(0,read())
+      put(2,add(get(2),1))
+      return 0
+    }
+    art f()->Int{bump() while add(get(0),1){bump()}bump() return get(0)}
+    return f()
+
+Each execution gets a separate immutable snapshot in a read-only,
+non-executable ELF segment at 0x402000. It contains a little-endian
+length, a terminal error flag (both u32) and 256 zero-padded bytes.
+The harness accepts no stdin and installs no write service. It checks
+the frame, service and caller return sites, call depth, saved registers,
+stack sentinel and order of the lookahead and count stores. Each byte
+stored is compared back to the snapshot using the previous bump count.
+The compiler input frame is separate from this program data.
+
+The first read is free. The condition adds one to the unsigned byte
+or signed EOF sentinel. Thus both NUL and 255 take the loop and only
+-1 exits. Each real byte costs one tick before the next bump. If the
+budget is short, status 6 precedes any pending read error. Otherwise
+a terminal error returns status 3 before either store. Faults publish
+nothing. Ordinary EOF stores -1 without advancing the cursor. A final
+bump repeats that observation and increments the count a second time.
+The result is four signed words for lookahead, count, cursor and fuel.
+
+Seven budgets from 0 through 256, nine fixed payloads (including all
+byte values) and two terminal modes give 126 native runs per build.
+The independent length model expects 37 normal returns, 37 simulated
+I/O errors and 52 exhaustions. Each build also checks 14 compiler
+traces, 21 empty refusals and 882 malformed lowerings. All 299 changed
+image bytes and eight damaged snapshot cases are rejected as data.
+Before execution each 299-byte image must agree with the hosted
+compiler, GNU assembly and the pinned family digest. The gate checks
+relocations, separate segment permissions and contents, linked jumps,
+calls, service slots, runtime bytes and syscall sites.
+
+This driver traverses to EOF. It does not yet implement scan()'s
+whitespace predicate, token recognition or the full bump() guard.
+Those require comparison emission, conditional and loop composition,
+the original error path and a larger set of checked helper declarations.
+The earlier scanner proof stays independent. Public bindings and
+production entry points remain unchanged.
 
 ### Native bootstrap depth boundary
 
@@ -2829,7 +2883,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all sixty-nine raw and linked programs and
+oracles. The two runs must agree on all seventy-one raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

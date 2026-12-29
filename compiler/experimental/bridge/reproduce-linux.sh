@@ -600,3 +600,15 @@ cmp state/special.stage2 state/special.stage3
 cmp state/body.stage2 state/body.stage3
 cp state/special.stage3 state/special.bin
 package state/special 8a4aa78e688616fa3c4e1bc19c694f69b3e2dcf7fca08953ac34893c547a11da
+
+check 30c8c3c0b44112d96872a06e99af3d5e8beb9b1c48a1836948a073565f62f6b7 ../cursor.runelle
+check 311b83c0910b9f5795a67e0bd1617c01b0f6f83250084684dd174460b2a3d427 ../cursor-lower.runelle
+mkdir cursor
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../cursor.runelle > "cursor/body.$stage"
+    timeout 5 "./$stage" < ../cursor-lower.runelle > "cursor/special.$stage"
+done
+cmp cursor/special.stage2 cursor/special.stage3
+cmp cursor/body.stage2 cursor/body.stage3
+cp cursor/special.stage3 cursor/special.bin
+package cursor/special 1bd8f0375d4c591d76e91833afd05ad7bb070947d12700efcf52fef6e9514607

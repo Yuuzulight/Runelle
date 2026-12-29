@@ -51,7 +51,11 @@
 .ifdef HEADER
 .ifdef LOOP
 .ifdef STATE
+.ifdef CURSOR
+.set endcode,22018
+.else
 .set endcode,21714
+.endif
 .else
 .set endcode,18649
 .endif
@@ -122,6 +126,18 @@
 .ifdef HEADER
 .ifdef LOOP
 .ifdef STATE
+.ifdef CURSOR
+    # The read arm emits four opcode bytes and restores the Int type.
+    # Only those five put sites are new. Keep older service keys intact.
+    cmp r8d,10060
+    jbe 5f
+    cmp r8d,10364
+    ja 6f
+    add r8d,80000
+    jmp 9f
+6:  sub r8d,304
+5:
+.endif
     # New intrinsic helpers, then the original expr prologue, inserted
     # Int dispatch, ordinary call arm and the old declaration suffix.
     cmp r8d,6587
@@ -618,6 +634,10 @@
 .endif
 .ifdef LOOP
 .ifdef STATE
+.ifdef CURSOR
+    fixed 4,90158,90204,90250,90296
+    fixed 60,90364
+.endif
     fixed 4,76587,76633,76679,76725,76771,76817,76863,76909,76955,77001,77047
     fixed 4,77099,77145,77214,77260,77340,77386,77437,77483
     fixed 4,77535,77581,77627,77720,77766,77886,77932,78052,78098,78166,78212,78258,78304
@@ -1434,7 +1454,11 @@ _start:
 .ifdef HEADER
 .ifdef LOOP
 .ifdef STATE
+.ifdef CURSOR
+    cmp DWORD PTR [r15],0x3254534c
+.else
     cmp DWORD PTR [r15],0x3154534c
+.endif
 .else
     cmp DWORD PTR [r15],0x3956494c
 .endif
