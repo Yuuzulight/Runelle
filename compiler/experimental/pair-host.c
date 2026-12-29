@@ -32,7 +32,12 @@ int main(int argc,char **argv) {
   if (strcmp(argv[1],"batch") || n!=256) return 4;
   int64_t start=now();
   uint64_t sum=0;
-  for (int j=0;j<256;j++) for (size_t i=0;i<n;i++) {
+#ifdef LEAF_BATCH
+  const int passes=16384;
+#else
+  const int passes=256;
+#endif
+  for (int j=0;j<passes;j++) for (size_t i=0;i<n;i++) {
     Record r=records[i];
     int64_t actual=pairi32(r.a,r.b);
     if (actual!=r.expected) return 5;

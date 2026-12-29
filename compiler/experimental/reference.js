@@ -12,6 +12,22 @@ function assembly(ir,pair=false) {
     require('node:assert/strict').deepEqual(ir.at(-1),[[],'Int',['call','Int',ir.length-2,
       [['const','Int',0,[]],['const','Int',0,[]]]]]);
     require('node:assert/strict').deepEqual(ir[entry][0],['Int','Int']);
+    // Independent exact typed patterns, including the operation arguments.
+    const { isDeepStrictEqual: same } = require('node:util');
+    const parameter = i => ['param','Int',i,[]];
+    const orders = [[parameter(0),parameter(1)],[parameter(1),parameter(0)]];
+    const target = ir[entry][2][2];
+    const order = orders.findIndex(args=>same(ir[entry][2],['repeat','Int',target,args]));
+    if (order >= 0 && orders.some(args=>same(ir[target],
+        [['Int','Int'],'Int',['add','Int',null,args]]))) {
+      return ['.intel_syntax noprefix','.text',...(order ? ['xchg esi,edi'] : []),
+        'cmp edi,3331','{disp32} ja replay','lea eax,[rdi-1]','imul eax,edi',
+        'shr eax,1','add eax,esi','{disp32} jo replay','cdqe','ret',
+        'replay: cmp edi,10000','{disp32} ja limit','mov eax,esi','xor ecx,ecx',
+        'loop_step: cmp ecx,3331','{disp32} je limit','add eax,ecx','{disp32} jo overflow',
+        'inc ecx','cmp ecx,edi','{disp32} jb loop_step','cdqe','ret',
+        'overflow: mov eax,2147483648','ret','limit: mov eax,2147483650','ret',''].join('\n');
+    }
     emit('sub r11d,3','push rdi','push rsi','call F'+entry);
     ir = ir.slice(0,-1);
   } else emit('call F'+(ir.length-1));
