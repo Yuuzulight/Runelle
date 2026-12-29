@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold}=require('./form-ir');
+const {wide,all,fold,moduleFold}=require('./form-ir');
 const {copyWide}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -30,10 +30,10 @@ function peaks(functions) {
 
 // Count in 16-byte blocks by replaying the checked source evaluation
 // schedule. Include each callee's own frame even for a zero-argument call.
-function checkPlan(source,plan,iteration) {
+function checkPlan(source,plan,iteration,linked=false) {
   const sites=[];
   check(typeof plan==='string' && plan.length<=65536);
-  const p=parse(source),rows=[],calls=[],highs=[],limits=new Map();
+  const p=linked?require('./form-module-reference')(source):parse(source),rows=[],calls=[],highs=[],limits=new Map();
   check(!p.hasGenerics && !p.hasTraits && p.data.size<=16);
   for (const [name,d] of p.data) {
     check(d.kind==='collection' && (d.element==='Int'||d.element==='Bool') &&
@@ -91,8 +91,8 @@ function checkPlan(source,plan,iteration) {
     ['CollectionSlots2',rows,calls,highs]));
 }
 
-function build(source,wire,iteration) {
-  (iteration==='fold'?fold:iteration?all:wide).prepare(source,wire);
+function build(source,wire,iteration,linked=false) {
+  (linked?moduleFold:iteration==='fold'?fold:iteration?all:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const calls=fns.map(([params,t])=>{
@@ -111,7 +111,7 @@ function build(source,wire,iteration) {
     record.push(sites);
   }
   const plan=JSON.stringify(record);
-  checkPlan(source,plan,iteration);
+  checkPlan(source,plan,iteration,linked);
   function encode(owner,...items) {
     check(table.has(owner));
     const [type,capacity,start,offsets]=table.get(owner);
@@ -148,5 +148,6 @@ function decode(source,expected,actual,bytes) {
 module.exports={
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
+  moduleFoldLayout:(s,w)=>build(s,w,'fold',true),
   foldLayout:(s,w)=>build(s,w,'fold'),validateFold:(s,p)=>checkPlan(s,p,'fold')
 };

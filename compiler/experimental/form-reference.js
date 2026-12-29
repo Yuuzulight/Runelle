@@ -2,8 +2,8 @@
 const {parse}=require('../../runelle/pure');
 
 // Independent traversal of parser nodes. No Forms1 layout or encoder imports.
-module.exports=function reference(source) {
-  const p=parse(source),out=['.intel_syntax noprefix','.text'];
+module.exports=function reference(source,linked=false) {
+  const p=linked?require('./form-module-reference')(source):parse(source),out=['.intel_syntax noprefix','.text'];
   const emit=(...lines)=>out.push(...lines);
   // Resolve checked parser objects directly, including concrete bodies
   // created by specialize(). Never use the encoder's instance table.
