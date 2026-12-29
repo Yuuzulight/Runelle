@@ -62,10 +62,11 @@ function assemble(cwd,{result,calls,x}) {
     lines.push('dec r14d','jns 1f','mov ecx,5','call [r15+32]','1: call .L'+name,'inc r14d');
   }
   for (const {name,args} of calls) {
-    for (const {id,k} of args) {
+    for (const {id,k,nested} of args) {
       lines.push(id==='x' ? 'mov eax,[rbp+16]' : 'mov eax,[rbp-8]');
       if (k!==undefined) lines.push('push rax','mov eax,'+k,'mov edx,eax','pop rax',
         'add eax,edx','jno 2f','mov ecx,3','call [r15+32]','2:');
+      if (nested) { lines.push('push rax'); invoke('g'); }
       lines.push('push rax');
     }
     invoke(name);
@@ -260,3 +261,5 @@ module.exports=function fixtures(compile,interpret,execute) {
     }
   }};
 };
+
+module.exports.oracles={assemble,prefix,body};

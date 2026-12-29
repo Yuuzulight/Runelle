@@ -407,3 +407,15 @@ cmp graph/special.stage2 graph/special.stage3
 cmp graph/body.stage2 graph/body.stage3
 cp graph/special.stage3 graph/special.bin
 package graph/special f51919f1d51745f239f9ca36cc7458ab81b9e36f41cef6971da4f0c078cd8ceb
+
+check 506ac08448d37a228b7df184a3d768816935bd303cea5906ecb1fef0372f0a61 ../nest.runelle
+check 45ec44a6403c145e5252d9b9fda3c41486f5bfa9624c7b93e10e5d54530848fc ../nest-lower.runelle
+mkdir nest
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../nest.runelle > "nest/body.$stage"
+    timeout 5 "./$stage" < ../nest-lower.runelle > "nest/special.$stage"
+done
+cmp nest/special.stage2 nest/special.stage3
+cmp nest/body.stage2 nest/body.stage3
+cp nest/special.stage3 nest/special.bin
+package nest/special 5b0910b84dccc0fdbbe66ead5d601c0c742725e9b8fb1839413fa9fa2d0360cb

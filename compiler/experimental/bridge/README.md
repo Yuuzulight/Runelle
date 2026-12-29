@@ -1618,6 +1618,55 @@ are 16 successful results and 12 overflow traps with empty output,
 including competing faults across calls. There is no loop tick here.
 This small reader profile does not compile the depth chains below.
 
+### Nested call argument in the restricted reader
+
+The separate NEST profile takes this fixed shape and its mirror with
+`g` in the second argument.
+
+```
+system
+art f(a:Int,b:Int)->Int { return b }
+art g(c:Int)->Int { return c }
+art h(x:Int)->Int { bind y=x return f(g(add(x,1)),add(y,-2)) }
+return h(17)
+```
+
+This returns 15. Returning a instead of b gives 18. Each leaf is x or y,
+optionally plus one signed literal via checked add. Calls are eager,
+left to right, even for an unused formal. An overflow stops evaluation
+before any later argument or call. No conditional or loop tick occurs
+in this closure. The sibling GRAPH profile retains its original gates.
+
+The reader specializes the pinned compiler's call sequence twice. The
+outer caller uses arg and the unary caller uses the leaf routine inner.
+Lookup can replace the current name, target and arity cells. The pending
+signature, target and remaining arity stay on the compiler stack at
+relative slots 1 through 3 for f and 4 through 6 for g. The private
+service verifies the earlier targets at PCs 11 and 22 and the root's
+sole target at 33. The 300-byte record reserves 172 bytes for the image
+and 128 for observations. The last three words give the pending outer
+arity, PC after pushing g's argument and peak relative compiler stack
+usage. A plain inner leaf needs seven cells and checked add needs eight.
+Each case tests exact fit at the 128-cell limit and one cell too few.
+
+At runtime h has x at RBP+16 and y at RBP-8. If g is second, the first
+argument remains live across g's RET 8. Its result is pushed for f.
+Both calls decrement the depth counter from 511 to 510 after evaluating
+their own arguments and restore 511 on return. The pending f does not
+consume runtime depth while g executes. RET 16 cleans f's arguments.
+After releasing y, h returns with RET 8 and the root restores 512.
+The TOP gate bounds the machine stack at 72 bytes. Overflow traps check
+the exact failing PC, 511 remaining depth and 48 or 56 stack bytes.
+
+The independent parser, hosted compiler and GNU assembler check 32
+complete images at lengths 128, 150 and 172. The gate checks the native
+record, object, linked bytes and disassembled control targets before
+each trusted execution. All 4976 single-bit mutations stay data. Each
+fresh build checks 128 compiler traces including replay, 233 empty
+rejections and 825 malformed lowerings. The 32 executions give 20
+returns and 12 empty overflow traps. This fixed shape excludes a second
+nested call, general expression trees, recursion and indirect targets.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -1675,7 +1724,7 @@ empty-output traps per build are additional to TOP and the scalar cases.
 This checks fixed bootstrap images. The smaller Runelle probe still
 cannot compile a general declaration graph.
 
-General operand trees, multiple targets at one call site, nested argument calls, named types,
+General operand trees, multiple targets at one call site, deeper nesting, named types,
 recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1749,7 +1798,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all thirty-five raw and linked programs and
+oracles. The two runs must agree on all thirty-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

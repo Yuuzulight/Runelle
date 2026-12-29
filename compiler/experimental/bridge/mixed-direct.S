@@ -8,6 +8,9 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef NEST
+.set GRAPH,1
+.endif
 .ifdef GRAPH
 .set TOP,1
 .endif
@@ -25,10 +28,17 @@
 .ifdef ENTRY
 .ifdef TOP
 .ifdef GRAPH
+.ifdef NEST
+.set endcode,20642
+.set capacity,172
+.set origin,0
+.set observations,128
+.else
 .set endcode,18741
 .set capacity,197
 .set origin,0
 .set observations,116
+.endif
 .else
 .set endcode,18456
 .set capacity,138
@@ -494,6 +504,13 @@
     add edi,4
     cmp eax,edi
     jne .Lbad
+.ifdef NEST
+    cmp eax,99
+    je 1f
+    cmp eax,121
+    je 1f
+    cmp eax,143
+.else
 .ifdef GRAPH
     cmp eax,102
     je 1f
@@ -508,6 +525,7 @@
     cmp eax,87
     je 1f
     cmp eax,109
+.endif
 .endif
     jne .Lbad
 1:
@@ -625,6 +643,112 @@
     cmp eax,[r15+28]
     jne .Lbad
     sub eax,r12d
+.ifdef NEST
+    # Depth is relative to this invocation's stack base. Name-to-type
+    # substitution at 1 or 4. Remaining-arity stores at 3 or 6 only.
+    cmp eax,1
+    jne .LnestedName
+    cmp DWORD PTR [r15+trace+88],4
+    je .LrootName
+    cmp DWORD PTR [r15+rcx*4],262
+    jne .Lbad
+    cmp DWORD PTR [r15+52],11
+    jne .Lbad
+    cmp DWORD PTR [r15+332],2
+    jne .Lbad
+    mov DWORD PTR [r15+trace+108],262
+    jmp .Lzero
+.LrootName:
+    cmp DWORD PTR [r15+rcx*4],264
+    jne .Lbad
+    cmp DWORD PTR [r15+52],33
+    jne .Lbad
+    cmp DWORD PTR [r15+332],1
+    jne .Lbad
+    jmp .Lzero
+.LnestedName:
+    cmp eax,4
+    jne .Lcountdown
+    cmp DWORD PTR [r15+rcx*4],263
+    jne .Lbad
+    cmp DWORD PTR [r15+52],22
+    jne .Lbad
+    cmp DWORD PTR [r15+332],1
+    jne .Lbad
+    cmp DWORD PTR [r15+trace+112],0
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-8],11
+    jne .Lbad
+    mov edi,2
+    sub edi,[r15+steps]
+    jbe .Lbad
+    cmp [r15+rcx*4-4],edi
+    jne .Lbad
+    mov DWORD PTR [r15+trace+112],263
+    mov [r15+trace+116],edi
+    jmp .Lzero
+.Lcountdown:
+    mov esi,[r15+steps]
+    cmp esi,3
+    ja .Lbad
+    cmp eax,6
+    jne .LouterCount
+    cmp esi,1
+    ja .Lbad
+    cmp DWORD PTR [r15+rcx*4-4],22
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-16],11
+    jne .Lbad
+    mov edi,[r15+trace+116]
+    cmp edi,[r15+rcx*4-12]
+    jne .Lbad
+    cmp DWORD PTR [r15+trace+120],0
+    jne .Lbad
+    mov edi,[r15+12]
+    mov [r15+trace+120],edi
+    mov edi,1
+    jmp .LrecordArg
+.LouterCount:
+    cmp eax,3
+    jne .Lbad
+    cmp esi,3
+    je .LrootCount
+    cmp DWORD PTR [r15+rcx*4-4],11
+    jne .Lbad
+    mov edi,2
+    sub edi,esi
+    cmp DWORD PTR [r15+trace+120],0
+    je .LrecordArg
+    inc edi
+    cmp edi,[r15+trace+116]
+    jne .LrecordArg
+    # Only the immediate result of g can fill this pending slot.
+    mov eax,[r15+trace+120]
+    add eax,23
+    cmp eax,[r15+12]
+    jne .Lbad
+    mov eax,esi
+    shl eax,4
+    cmp DWORD PTR [r15+rax+trace],0
+    jne .Lbad
+    mov DWORD PTR [r15+rax+trace],263
+    jmp .LrecordArg
+.LrootCount:
+    cmp DWORD PTR [r15+trace+88],4
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-4],33
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4],1
+    jne .Lbad
+    mov eax,[r15+trace+80]
+    add eax,6
+    cmp eax,[r15+12]
+    jne .Lbad
+    mov [r15+trace+96],eax
+    jmp .Lzero
+.LrecordArg:
+    mov eax,esi
+.else
     cmp eax,1
     jne 1f
 .ifdef TOP
@@ -725,6 +849,7 @@
     mov edi,2
     sub edi,eax
 .endif
+.endif
     cmp edi,[r15+rcx*4]
     jne .Lbad
     dec edi
@@ -761,8 +886,17 @@
     ja .Lbad
     mov eax,edx
     sub eax,r12d
+.ifdef NEST
+    cmp eax,8
+    ja .Lbad
+    cmp eax,[r15+trace+124]
+    jbe 1f
+    mov [r15+trace+124],eax
+1:
+.else
     cmp eax,5
     ja .Lbad
+.endif
     mov eax,[r15+pending]
     lea eax,[rax+rax-1]
     add eax,[r15+28]

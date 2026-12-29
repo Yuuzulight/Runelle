@@ -133,6 +133,15 @@ const profiles = {
     direct:'eb8cdba9a0ea289a1011d19e02b5ad5f559f82826903dc81d749f8dc9b69b12f',
     cases:require('./value-check'),
   },
+  nest: {
+    cells:21000, spans:[[182,191],[109,133],[234,272]],
+    source:'506ac08448d37a228b7df184a3d768816935bd303cea5906ecb1fef0372f0a61',
+    raw:'146ace80fd8b36e1dff92fc0d99d946e4d17f364c2116cb458918daecaa71bf4',
+    lower:'45ec44a6403c145e5252d9b9fda3c41486f5bfa9624c7b93e10e5d54530848fc',
+    pass:'5b0910b84dccc0fdbbe66ead5d601c0c742725e9b8fb1839413fa9fa2d0360cb',
+    direct:'dd78d7bafbbc428c0558b134862cd1dc7e25e6c6afd2c651bc9036911d758af2',
+    cases:(compile,interpret)=>require('./top-check')(compile,interpret,'nest'),
+  },
   graph: {
     cells:21000, spans:[[182,191],[109,133],[234,272]],
     source:'7252476d912ceddf796a0ec07c1ec577c73ae730330eb320ffbc208f66f3cf42',
@@ -204,12 +213,22 @@ function topSource(read) {
   return read('call-probe.inc').split('art arg()')[0]+args+
     read('decl-probe.inc').split('art main()')[0]+read('top-main.inc');
 }
+// Specialize one nested invocation of the same checked caller. Its
+// argument can only be a leaf, so the probe itself remains acyclic.
+function nestSource(read) {
+  const base=topSource(read);
+  const caller=base.slice(base.indexOf('art caller()'),base.indexOf('art decl()'));
+  const unary=caller.replace('art caller()', 'art unary()').replace('    arg()', '    inner()');
+  return base.slice(0,base.indexOf('art arg()'))+unary+read('nest-arg.inc')+
+    caller+read('nest-probe.inc');
+}
 function prepare(compiler,compilerBytes,live=false) {
-  const profile = ['graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   const pins = profiles[profile];
   const lines = compiler.toString().split('\n');
   // Share the pinned formal/binding and argument specializations verbatim.
-  const body = profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
+  const body = profile === 'nest' ? nestSource(read)
+    : profile === 'graph' ? topSource(read).split('art decl()')[0]+read('graph-probe.inc')
     : profile === 'top' ? topSource(read) : profile === 'entry'
     ? read('decl-probe.inc').split('art main()')[0]+read('entry-probe.inc')
     : read(profile+'-probe.inc');
@@ -240,7 +259,7 @@ function prepare(compiler,compilerBytes,live=false) {
   return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...cases(compile,decode(bytes,true))};
 }
 function verify(dir,bind,live=false) {
-  const profile = ['graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
+  const profile = ['nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
@@ -250,7 +269,7 @@ function verify(dir,bind,live=false) {
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
     if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['top','graph'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['top','graph','nest'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
   console.log(profile,bind.successes,'local lifetime traces and',bind.failures,'empty rejections');
 }

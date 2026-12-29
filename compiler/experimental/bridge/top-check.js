@@ -111,7 +111,7 @@ function inspect(cwd,expected,run) {
   assert.deepEqual(syscalls,[0x87,0xf2]);
   if (expected.targets) {
     assert.deepEqual(direct,[[-212,'call',0],[6,'jmp',start],...expected.targets,[start+20,'call',33]]);
-    assert.equal(calls.length,3+(start-102)/22);
+    assert.equal(calls.length,3+(start-(expected.nested ? 99 : 102))/22);
     assert.equal(ops.get(30),'ret 0x8');
     assert.equal(ops.get(33),'push rbp');
   } else {
@@ -148,6 +148,7 @@ function execute(expected,record,check=validate) {
 }
 
 module.exports=function fixtures(compile,interpret,graph=false) {
+  if (graph==='nest') return require('./nest-check')(compile,interpret,execute);
   if (graph) return require('./graph-check')(compile,interpret,execute);
   const rows=[],trusted=new Map();
   const prefix='system art f(a:Int,b:Int)->Int { return ';
