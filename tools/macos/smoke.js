@@ -23,9 +23,12 @@ try {
   assert.equal(run('check',file('example.runelle')),'OK');
   assert.equal(run('invoke',file('example.runelle')),'Hello, Runelle!');
   assert.equal(run('run',file('span.runelle')),'13');
-  assert.equal(run('run-modules',file('examples/statistics/digits.runelle'),'--input',
-    file('examples/statistics/sample.txt'),file('stdlib/ascii.runelle'),
-    file('stdlib/bounds.runelle')),'bytes=10 digits=4 digitSum=12');
+  const statistics = [file('examples/statistics/digits.runelle'),'--input',
+    file('examples/statistics/sample.txt'),path.join(prefix,'stdlib/ascii.runelle'),
+    path.join(prefix,'stdlib/bounds.runelle')];
+  assert.equal(run('run-modules',...statistics),'bytes=10 digits=4 digitSum=12');
+  for (const mode of ['experimental-win64-statistics','experimental-linux-x64-statistics'])
+    assert.equal(invoke(cli,[mode,...statistics],1,env),'UnsupportedTarget');
   if (!process.argv.includes('--interpreter-only')) {
     for (const [name,value] of [['sum','10'],['compiler/digit','true'],['compiler/pick','-4']]) {
       const source = file(name+'.runelle');
