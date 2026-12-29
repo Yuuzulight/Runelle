@@ -1,10 +1,7 @@
 name: Windows paired register cache diagnostic
 
 on:
-  pull_request:
-    paths:
-      - 'benchmarks/windows/bench-register-cache.py'
-      - '.github/workflows/windows-register-cache-diagnostic.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

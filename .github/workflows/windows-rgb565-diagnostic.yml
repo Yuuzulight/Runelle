@@ -1,0 +1,63 @@
+name: Windows paired RGB565 masked arithmetic diagnostic
+
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/windows/bench-rgb565.py'
+      - 'benchmarks/windows/runtime-rgb565.*'
+      - '.github/workflows/windows-rgb565-diagnostic.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-rgb565-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASELINE_SHA: 473c10ce236859f924e22774654a37362664b96f
+  CANDIDATE_SHA: e2272934c5dd0344ca896884ce4d569a316f9594
+
+jobs:
+  fixed-native:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: baseline-src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build pinned compilers and verify proof before timing RGB565
+        shell: cmd
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python harness/benchmarks/windows/bench-rgb565.py --baseline-root baseline-src --candidate-root candidate-src --output rgb565-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-rgb565-results
+          path: rgb565-results.json
+          if-no-files-found: error
+          retention-days: 14
