@@ -1,0 +1,5 @@
+program
+fn step(x:Int,i:Int)->Int {
+  return if lt(i,256) { add(x,mul(i,3)) } else { sub(x,div(i,3)) }
+}
+return repeat(512,7,step)

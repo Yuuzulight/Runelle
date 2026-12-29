@@ -1,0 +1,51 @@
+name: Windows anchored V2 proof diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [nova/windows-competitor-benchmark-20261229]
+    paths:
+      - 'benchmarks/windows/build-v2-proof.js'
+      - 'benchmarks/windows/bench-v2-proof.py'
+      - '.github/workflows/windows-v2-proof-diagnostic.yml'
+permissions:
+  contents: read
+concurrency:
+  group: windows-v2-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixed-paired:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 36a7d4fed7633402916555fd50313f3a0aa08ef8
+          path: candidate-src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build checked stages and run seven fixed paired trials on two workloads
+        shell: cmd
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python harness/benchmarks/windows/bench-v2-proof.py --candidate-root candidate-src --output v2-proof-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-v2-proof-results
+          path: v2-proof-results.json
+          if-no-files-found: error
+          retention-days: 14

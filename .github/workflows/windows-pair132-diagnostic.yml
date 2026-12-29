@@ -1,0 +1,51 @@
+name: Windows exact checked mixed-threshold benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [nova/windows-competitor-benchmark-20261229]
+    paths:
+      - 'benchmarks/windows/pair132-*'
+      - '.github/workflows/windows-pair132-diagnostic.yml'
+permissions:
+  contents: read
+concurrency:
+  group: windows-pair132-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixed-leaf:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 78343140c43cd5a33df013b165dd7cc74688de08
+          path: candidate-src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Qualify exact compound leaf and controls, then measure seven fixed QPC rounds
+        shell: cmd
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python -c "import sys,subprocess;sys.path.insert(0,r'harness\benchmarks\windows');import bench;bench.discover_msvc();subprocess.check_call(['node',r'harness\benchmarks\windows\pair132-bench.js','candidate-src','pair132-results.json'])"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pair132-results
+          path: pair132-results.json
+          if-no-files-found: error
+          retention-days: 14

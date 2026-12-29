@@ -1,0 +1,56 @@
+name: Windows paired compiler diagnostic
+
+on:
+  # The pinned comparison already ran in 52446700417; replay only when requested.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-paired-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASELINE_SHA: fc568f752a98d31c1ed78c643219c28623324f89
+  CANDIDATE_SHA: 51e8fe2cdc3fbfa497dc899bad1a9f178d88bbcf
+
+jobs:
+  fixed-native:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: baseline-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate-src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact revisions once and replay fixed paired inputs
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python harness/benchmarks/windows/bench-paired-build.py --baseline-root baseline-src --candidate-root candidate-src --baseline-sha %BASELINE_SHA% --candidate-sha %CANDIDATE_SHA% --output-directory paired-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-paired-compiler-results
+          path: paired-results/*.json
+          if-no-files-found: error
+          retention-days: 14

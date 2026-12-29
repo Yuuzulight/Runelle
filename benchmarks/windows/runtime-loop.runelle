@@ -1,0 +1,33 @@
+system limit 10000000
+art nb()->Int {
+  bind b=read()
+  if lt(b,0) { abort(4) } else {}
+  return b
+}
+art rd()->Int {
+  bind a=nb()
+  bind b=nb()
+  return add(a,mul(b,256))
+}
+art main()->Int {
+  bind lo=rd()
+  bind hi=nb()
+  bind n=add(lo,mul(hi,65536))
+  bind x=rd()
+  bind y=rd()
+  if lt(10000000,n) { abort(4) } else {}
+  if lt(read(),0) {} else { abort(4) }
+  put(0,n)
+  put(1,x)
+  put(2,y)
+  while get(0) {
+    put(1,band(add(mul(get(1),31),get(2)),65535))
+    put(2,band(add(mul(get(2),17),get(1)),65535))
+    put(0,sub(get(0),1))
+  }
+  write(band(get(1),255))
+  write(shr(get(1),8))
+  write(band(get(2),255))
+  write(shr(get(2),8))
+  return 0
+}

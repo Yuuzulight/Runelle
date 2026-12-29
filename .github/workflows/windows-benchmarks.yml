@@ -1,0 +1,60 @@
+name: Windows competitor benchmark
+
+on:
+  # Previously verified cold/dynamic/service suite; opt-in to avoid duplicate runs.
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Quick diagnostic or longer confirmation'
+        type: choice
+        options: [quick, confirmation]
+        default: quick
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checked-loop:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: Run same-host serial benchmark
+        shell: cmd
+        env:
+          PYTHONUTF8: '1'
+          BENCH_TRIALS: ${{ inputs.mode == 'confirmation' && 15 || 7 }}
+          BUILD_TRIALS: ${{ inputs.mode == 'confirmation' && 5 || 3 }}
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python benchmarks/windows/bench.py --trials %BENCH_TRIALS% --build-trials %BUILD_TRIALS% --output benchmark-results.json
+          if errorlevel 1 exit /b 1
+          python benchmarks/windows/bench-runtime.py --trials %BENCH_TRIALS% --output runtime-benchmark-results.json --services-output service-benchmark-results.json
+      - name: Retain raw benchmark observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-benchmark-results
+          path: |
+            benchmark-results.json
+            runtime-benchmark-results.json
+            service-benchmark-results.json
+          if-no-files-found: error
+          retention-days: 14
