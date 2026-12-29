@@ -135,7 +135,9 @@ test('CLI report is deterministic, read-only, fixed-option and explicitly opt-in
 });
 
 test('minimal installed CLI rejects experimental report without importing unavailable code at startup', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-enhance-minimal-'));
+  // On macOS /var can alias /private/var. Node resolves cwd-relative reads
+  // against the real cwd, so allow exactly that canonical temp directory.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-enhance-minimal-')));
   try {
     fs.copyFileSync(path.join(__dirname, 'cli.js'), path.join(dir, 'cli.js'));
     fs.cpSync(path.join(__dirname, 'runelle'), path.join(dir, 'runelle'), { recursive: true });
@@ -143,7 +145,10 @@ test('minimal installed CLI rejects experimental report without importing unavai
     const invoke = (...args) => spawnSync(process.execPath, [
       '--permission', '--allow-fs-read=' + dir, path.join(dir, 'cli.js'), ...args,
     ], { cwd: dir, encoding: 'utf8', timeout: 15000 });
-    assert.equal(invoke('run', 'source.runelle').stdout.trim(), '42');
+    const ordinary = invoke('run', 'source.runelle');
+    assert.equal(ordinary.status, 0, ordinary.stderr);
+    assert.equal(ordinary.stderr, '');
+    assert.equal(ordinary.stdout.trim(), '42');
     const response = invoke('enhance', 'source.runelle', '--report', '--format=json');
     assert.equal(response.status, 1, response.stderr);
     assert.equal(response.stderr, '');
