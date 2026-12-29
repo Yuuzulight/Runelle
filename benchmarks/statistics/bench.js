@@ -1,0 +1,114 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
+const {execFileSync}=require('node:child_process');
+const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+const load=name=>require('../../compiler/experimental/form-'+name);
+const build=()=>{
+  const {full}=load('text-cases');
+  return load('win64').compileStatistics(full,load('ir').moduleText.lower(full),'windows-x64');
+};
+function generate(c){
+  const {texts,invalidTexts,textRecord,checkText,checkTemplate}=load('win64-text');
+  const {encode}=load('input'),{moduleText}=load('ir');
+  const hot=texts.filter(f=>!f.values);
+  assert.equal(hot.length,15);
+  assert.equal(hot[0].input.length,0);
+  assert.deepEqual(hot[12].input,Buffer.alloc(256,57));
+  assert.deepEqual(hot[13].input,Buffer.alloc(256));
+  assert.equal(hot[10].input.length,256);
+  checkTemplate(hot[0],c);
+  const rows=[];
+  function add(f,b){
+    const row=Buffer.alloc(512);
+    row.writeBigUInt64LE(b);
+    row.set(f.invalidFrame??encode(f.input),8);
+    textRecord(f,Number(BigInt.asUintN(32,b))).copy(row,272);
+    rows.push(row);
+  }
+  for(const f of hot)add(f,10000n);
+  for(const f of hot.concat(invalidTexts)){
+    const s=f.source,w=moduleText.lower(s),model=moduleText.prepare(s,w,encode(f.input));
+    for(const b of f.batch){
+      add(f,b);
+      checkText(f,rows.at(-1).subarray(272),Number(BigInt.asUintN(32,b)),model);
+    }
+  }
+  const direct=rows.length;
+  // Independent formatter calls at the same ABI, including signed extrema.
+  for(const args of [[-2147483648,0,2147483647],[0,-1,10],[-99,999,-1000]]){
+    const value='bytes='+args[0]+' digits='+args[1]+' digitSum='+args[2];
+    const spent=20+value.length;
+    for(const tag of [0,1,2,3])for(const fuel of [10,19,20,spent-1,spent,10000]){
+      const r=Buffer.alloc(512,255);
+      r.writeBigUInt64LE(BigInt(fuel));
+      args.forEach((x,i)=>r.writeInt32LE(x,416+i*4));
+      r.writeUInt32LE(tag*65536+10,428);
+      const want=tag?{fault:['','Overflow','Division','Limit'][tag],spent:10}:
+        fuel<spent?{fault:'Limit',spent:Math.min(fuel,20)}:{value,spent};
+      load('text').encode(want).copy(r,432);
+      rows.push(r);
+    }
+  }
+  const bin=Buffer.concat(rows);
+  assert.equal(hash(bin),'57cda0d77584f4011aa6ad64f3a6b32dc1ccf0b343ffe5dc100967cd01d90917');
+  fs.writeFileSync('cases.bin',bin);
+  fs.writeFileSync('cases.h','#define HOT '+hot.length+'\n#define DIRECT '+direct+
+    '\n#define ROWS '+rows.length+'\nstatic const B pattern[65]={'+[...c.template]+'};\n');
+  console.log('cases',rows.length,'sha256',hash(bin),'sizes',hot.map(f=>f.input.length).join(','));
+}
+const read=n=>fs.readFileSync(n);
+function timed(label,action){
+  const start=performance.now(),result=action();
+  console.log(label,'ms',(performance.now()-start).toFixed(3));
+  return result;
+}
+const exec=(file,args=[])=>execFileSync(file,args,{encoding:'utf8',timeout:90000,windowsHide:true});
+function run(){
+  assert.equal(process.platform,'win32');
+  assert.equal(process.arch,'x64');
+  const c=timed('Runelle load + lower + emit',build);
+  const {objectText,masmText,linked}=load('win64-proof');
+  const {texts,firstReference,textReference}=load('win64-text');
+  const codes=[objectText(c.object),objectText(c.foldObject,true)];
+  assert.equal(hash(c.object),'a26973a348fd3c5234ea5a7536c6239964ddabde9c82fee1ccbfd93134296202');
+  assert.equal(hash(c.foldObject),'ef5d2f491878086a07ab050490c44345bdfd29dd64c61846362952ed61a86335');
+  generate(c);
+  for(const [i,ref] of [firstReference,textReference].entries()){
+    fs.writeFileSync('proof.asm',ref(texts[0]));
+    exec('ml64.exe',['/nologo','/c','/Foproof.obj','proof.asm']);
+    assert.deepEqual(masmText(read('proof.obj')),codes[i]);
+  }
+  fs.writeFileSync('leaf.obj',c.object);
+  fs.writeFileSync('fold.obj',c.foldObject);
+  const file=n=>path.join(__dirname,n);
+  const cl=['/nologo','/O2','/std:c11','/TC','/c','/I.','/D_CRT_SECURE_NO_WARNINGS'];
+  timed('C object',()=>exec('cl.exe',[...cl,file('control.c'),'/Foc.obj']));
+  timed('Rust object',()=>exec('rustc.exe',['--crate-type=lib','--emit=obj','-C','panic=abort','-O',file('control.rs'),'-o','r.obj']));
+  timed('common driver',()=>exec('cl.exe',[...cl,file('driver.c'),'/Fodriver.obj']));
+  timed('combined link',()=>exec('link.exe',['/nologo','/incremental:no','/map:bench.map','/out:bench.exe',
+    'driver.obj','leaf.obj','fold.obj','c.obj','r.obj','kernel32.lib']));
+  const pe=read('bench.exe'),map=read('bench.map').toString('utf8');
+  const [a,b]=codes.map((code,i)=>linked(pe,map,code,!!i));
+  assert(a+codes[0].length<=b||b+codes[1].length<=a);
+  console.log('ML64 + linked PE matched at',a,b,'sha256',hash(pe));
+  const exe=path.resolve('bench.exe');
+  timed('first common process launch and exit',()=>exec(exe,['startup']));
+  const log=exec(exe);
+  assert(log.includes('checked 9437184 timed records'));
+  console.log(log);
+  const median=xs=>{assert.equal(xs.length,6);xs.sort((a,b)=>a-b);return (xs[2]+xs[3])/2;};
+  for(const mode of ['full','scan','format','empty','zeros256','nines256','mixed256']){
+    const rows=log.split(/\r?\n/).filter(s=>s.startsWith('ns ')&&s.split(' ')[2]===mode)
+      .map(s=>s.split(' ').slice(3).map(Number));
+    const medians=[0,1,2].map(i=>median(rows.map(r=>r[i])));
+    const gaps=[1,2].map(i=>median(rows.map(r=>r[0]-r[i])));
+    console.log('median ns Runelle C Rust',mode,...medians,'paired deltas',...gaps);
+  }
+}
+if(require.main===module){
+  const old=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'stats-'));
+  try{process.chdir(dir);run();}
+  finally{process.chdir(old);fs.rmSync(dir,{recursive:true,force:true});}
+}
+module.exports={build,generate};

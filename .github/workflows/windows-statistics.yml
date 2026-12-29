@@ -1,0 +1,41 @@
+name: Checked Windows x64 statistics on one host
+on:
+  push:
+    branches: [codex/win64-statistics-bench]
+    paths:
+      - 'benchmarks/statistics/**'
+      - '.github/workflows/windows-statistics.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Pin the original source and qualify the existing native ABI
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git log -2 --format="%H %T"
+          if ((git rev-parse HEAD^) -ne '64a8eaf2b51cdcbbc2cc7ab5de45d91d5d600fa3') { throw 'Wrong parent' }
+          git diff --exit-code HEAD^ HEAD -- compiler runelle examples stdlib
+          Get-CimInstance Win32_Processor | Select-Object Name
+          node --test --test-reporter=tap compiler/experimental/form-win64.test.js
+      - name: Verify the linked pair and measure six balanced orders
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH exit /b 1
+          call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          echo MSVC %VCToolsVersion%
+          rustc -Vv
+          if errorlevel 1 exit /b 1
+          node benchmarks/statistics/bench.js
