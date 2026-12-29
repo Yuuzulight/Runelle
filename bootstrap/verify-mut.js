@@ -1,0 +1,125 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+
+if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Requires Windows x64');
+const root = __dirname;
+const linker = process.env.RUNELLE_LINK;
+const sdk = process.env.RUNELLE_KERNEL32;
+assert.ok(linker && path.isAbsolute(linker) && fs.statSync(linker).isFile(), 'Set RUNELLE_LINK');
+assert.ok(sdk && path.isAbsolute(sdk) && fs.statSync(sdk).isFile(), 'Set RUNELLE_KERNEL32');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-mut-'));
+const compiler = path.join(root, 'compiler.runelle');
+const compilerSource = fs.readFileSync(compiler);
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function execute(command, args, input) {
+  const result = spawnSync(command, args, {
+    cwd: dir, input, windowsHide: true, timeout: 120000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  assert.ok(Number.isInteger(result.status), String(result.signal));
+  return result;
+}
+function run(command, args, input, expected = 0) {
+  const result = execute(command, args, input);
+  // Windows process exit codes are 32-bit values; compare the signed Int32.
+  assert.equal(result.status | 0, expected, String(result.stderr));
+  assert.equal(result.stderr.length, 0, String(result.stderr));
+  return result.stdout;
+}
+function build(bin, exe) {
+  run('pwsh', ['-NoProfile', '-File', path.join(root, 'runtime', 'package.ps1'),
+    '-Blob', bin, '-Out', exe, '-ToolDir', path.dirname(linker), '-Kernel32', sdk]);
+}
+function compile(exe, source, invalid = false) {
+  const raw = run(exe, [], Buffer.from(source), invalid ? 2 : 0);
+  assert.equal(raw.length === 0, invalid, 'unexpected compile output length: ' + source);
+  return raw;
+}
+function verifyDecoder(limited = false) {
+  run('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+    '-Directory', dir, ...(limited ? ['-Limited'] : [])]);
+}
+
+try {
+  const stages = [1, 2, 3].map(n => ({
+    bin: path.join(dir, 'stage' + n + '.bin'), exe: path.join(dir, 'stage' + n + '.exe'),
+  }));
+  run(process.execPath, [path.join(root, 'seed.js'), compiler, stages[0].bin]);
+  build(stages[0].bin, stages[0].exe);
+  for (let i = 1; i < stages.length; i++) {
+    fs.writeFileSync(stages[i].bin, compile(stages[i - 1].exe, compilerSource));
+    build(stages[i].bin, stages[i].exe);
+  }
+  assert.deepEqual(fs.readFileSync(stages[1].bin), fs.readFileSync(stages[2].bin));
+  assert.deepEqual(fs.readFileSync(stages[1].exe), fs.readFileSync(stages[2].exe));
+  console.log('Mutable-local emitter stage2 == stage3 raw / PE:',
+    hash(fs.readFileSync(stages[2].bin)), hash(fs.readFileSync(stages[2].exe)));
+  verifyDecoder();
+  run('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14-controls.ps1'), '-Directory', dir]);
+
+  const cases = require('./fixtures/mut.json');
+  // Verify existing scope/type/loop/classic regression manifests as well as the
+  // opt-in feature. These are trusted fixtures, not arbitrary submitted source.
+  const suites = [
+    ['mut', cases],
+    ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
+  ];
+  let total = 0;
+  for (const [suite, items] of suites) {
+    for (const [i, item] of items.entries()) {
+      const label = suite + ' ' + (i + 1);
+      const outputs = stages.slice(1).map(stage => compile(stage.exe, item.source, Boolean(item.invalid)));
+      assert.deepEqual(outputs[0], outputs[1], label);
+      if (!item.invalid) {
+        if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
+        const bin = path.join(dir, suite + '-case' + i + '.bin');
+        const exe = path.join(dir, suite + '-case' + i + '.exe');
+        fs.writeFileSync(bin, outputs[1]);
+        build(bin, exe);
+        const actual = run(exe, [], Buffer.from(item.input || '', 'hex'), item.status);
+        assert.equal(actual.toString('hex'), item.output, label);
+      }
+      total++;
+    }
+    console.log('Mutable-local qualification', suite + ':', items.length + '/' + items.length, 'passed');
+  }
+
+  // Strict decoder: existing -Limited fixture convention checks exactly two
+  // ticks, the limited header, and all four service wrappers. The new fixture
+  // also contains a store to the first verified live negative frame slot.
+  const limited = cases.find(item => item.limited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, limited.source));
+  }
+  verifyDecoder(true);
+  const stage2 = path.join(dir, 'loops12-stage2.bin');
+  const original = fs.readFileSync(stage2);
+  const store = original.indexOf(Buffer.from('8945f8', 'hex'));
+  assert.ok(store >= 0, 'expected first-local store');
+  // These are inert byte buffers, never packaged or executed. Reject a
+  // nonnegative and an unaligned RBP store displacement.
+  try {
+    for (const bad of [0x00, 0xf9]) {
+      const bytes = Buffer.from(original);
+      bytes[store + 2] = bad;
+      fs.writeFileSync(stage2, bytes);
+      const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+        '-Directory', dir, '-Limited']);
+      assert.notEqual(result.status, 0, 'decoder accepted invalid store displacement');
+      assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
+    }
+  } finally { fs.writeFileSync(stage2, original); }
+  verifyDecoder(true);
+  console.log('Mutable-local total:', total + '/' + total,
+    'fixtures, strict decoder, limited wrappers and all inert controls passed');
+} finally {
+  fs.rmSync(dir, { recursive: true, force: true });
+}
