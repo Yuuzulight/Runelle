@@ -133,7 +133,7 @@ function validate(input,body) {
     if (version === 3) assert(arities.includes(2));
   }
   const starts = [], frames = [];
-  let events,live;
+  let events,live,loop = false;
   function take(hex) {
     const end = pc+hex.length/2;
     assert.equal(body.toString('hex',pc,end),hex);
@@ -181,6 +181,26 @@ function validate(input,body) {
       assert.equal(value,input.readInt32LE(i));
       pc += 4; i += 4;
       events.push(value);
+    } else if (tag === 10) {
+      assert(version === 4 && !loop);
+      loop = true;
+      expr(depth+1); take('50');
+      expr(depth+1); take('50');
+      const step = input[i++];
+      assert(step < frames.length && arities[step] === 2);
+      take('817c240810270000');
+      branch('0f87',48);
+      take('6a00');
+      const again = pc;
+      take('8b04243b4424100f84');
+      const end = pc+4+body.readInt32LE(pc);
+      pc += 4;
+      branch('e8',69+starts[step]);
+      take('89442408ff0424');
+      branch('e9',69+again);
+      assert.equal(pc,end);
+      take('595859');
+      events.push({step});
     } else if (tag === 4) {
       const id = input[i++];
       assert(id < frames.length);
@@ -230,6 +250,7 @@ function validate(input,body) {
     take(slots ? 'c9c3' : '5dc3');
     frames.push(events);
   }
+  if (loop) assert(nodes <= 61);
   assert.equal(i,input.length);
   assert.equal(pc,body.length);
   return {frames,start:starts.at(-1)};
@@ -266,6 +287,17 @@ function model({frames},fuel) {
         if (Object.hasOwn(event,'slot')) {
           assert(event.slot < args.length);
           stack.push(args[event.slot]);
+          continue;
+        }
+        if (Object.hasOwn(event,'step')) {
+          let value = stack.pop();
+          const count = Number(stack.pop());
+          if (count < 0 || count > 10000) return 'Limit';
+          for (let k=0; k<count; k++) {
+            value = visit(event.step,[value,BigInt(k)]);
+            if (typeof value === 'string') return value;
+          }
+          stack.push(value);
           continue;
         }
         assert(stack.length >= event.arity);
@@ -690,7 +722,51 @@ const atFault = sourceBoundary(overflow).replace(',a()) bind y=',',0) bind y=');
 const afterFault = sourceBoundary(overflow);
 assert.deepEqual(inspect(atFault).measure(),['Overflow',10000]);
 assert.deepEqual(inspect(afterFault).measure(),['Overflow',10001]);
+const step = (body,expr,prior='') =>
+  'system '+prior+'art step(x:Int,i:Int)->Int{return '+body+'} return '+expr;
+const repeat = (n,seed,body='x',prior='') => step(body,'repeat('+n+','+seed+',step)',prior);
+const addIndex = repeat(4,36,'add(x,i)');
+const inc = 'add(x,1)', nearMax = 2147480316;
+const start = 'art start()->Int{return '+nearMax+'} ';
+const fullLoop = repeat(1,42,'x','art a()->Int{return '+tree(4)+'} art b()->Int{return '+chain(12)+'} art c()->Int{return 0} ');
+assert.deepEqual(inspect(repeat(3332,'start()',inc,start),true).measure(),['Overflow',10000]);
+assert.deepEqual(inspect(repeat(3332,'add('+nearMax+',0)',inc),true).measure(),['Overflow',10001]);
+const repeated = [
+  [fullLoop,42],
+  [addIndex,42],[repeat(1,-10,'i'),0],[repeat(3,10,'sub(x,i)'),7],
+  [repeat('add(2,3)','mul(3,4)','add(x,i)'),22],
+  [repeat(0,-2147483648,overflow),-2147483648],
+  [repeat(0,overflow),'Overflow'],[repeat(-1,42),'Limit'],
+  [repeat(-2147483648,0),'Limit'],[repeat(10001,0,overflow),'Limit'],
+  [repeat(2147483647,0),'Limit'],[repeat(10001,overflow),'Overflow'],
+  [repeat(10000,0,overflow),'Overflow'],[repeat(1,2147483647,inc),'Overflow'],
+  [repeat(9997,42),42],[repeat(9998,42),'Limit'],[repeat(10000,42),'Limit'],
+  [repeat(3332,'start()',inc,start),'Overflow'],
+  [repeat(3332,'add('+nearMax+',0)',inc),'Limit'],
+  [repeat(overflow,'m()','x',levels),'Overflow'],
+  [repeat('m()',overflow,'x',levels),'Limit'],
+  [step(inc,'add(4,repeat(2,36,step))'),42],
+  ['system art s(x:Int,i:Int)->Int{return add(x,i)} art unused()->Int{return repeat(-1,0,s)} return 42',42],
+  ['system art s(x:Int,i:Int)->Int{bind y=add(x,i) bind z=add(y,1) return z} return repeat(4,32,s)',42],
+  ['system art s(x:Int,i:Int)->Int{bind y='+overflow+' return x} return repeat(0,42,s)',42],
+  ['system art s(x:Int,i:Int)->Int{bind y='+overflow+' return x} return repeat(1,42,s)','Overflow'],
+  ['system art s(x:Int,i:Int)->Int{return add(x,i)} art calc()->Int{bind x=4 bind y=repeat(x,36,s) return add(y,x)} return calc()',46],
+  ['system art s(x:Int,i:Int)->Int{bind y=x return y} return repeat(4998,42,s)',42],
+  ['system art s(x:Int,i:Int)->Int{bind y=x return y} return repeat(4999,42,s)','Limit'],
+];
+const badRepeat = [
+  ...['repeat(1,2)','repeat(1,2,step())','repeat(1,2,step,3)','repeat(1,2,missing)',
+      'repeat(true,2,step)','repeat(1,false,step)','repeat(1,2,read)',
+      'repeat(repeat(1,2,step),0,step)','repeat(1,repeat(2,0,step),step)',
+      'add(repeat(1,2,step),repeat(1,2,step))'].map(expr => step('x',expr)),
+  'system art f()->Int{return 1} return repeat(0,1,f)',
+  'system art f(x:Int,i:Int)->Int{return repeat(1,x,f)} return 1',
+  'system art f()->Int{return repeat(1,2,s)} art s(x:Int,i:Int)->Int{return x} return f()',
+  fullLoop.replace('art step','art d()->Int{return 0} art step'),
+];
+for (const source of badRepeat) assert.throws(() => locals.reference(source));
 const directCases = [
+  ...repeated,
   ...scopeRows.map(({source}) => [source,inspect(source).measure(10000)[0]]),
   [atFault,'Overflow'],[afterFault,'Limit'],
   ['system art a(x:Int,y:Int)->Int{bind p=add(x,y) bind q=mul(p,y) return sub(q,x)} '+
@@ -699,9 +775,12 @@ const directCases = [
 ];
 for (const [source,want] of directCases) {
   const raw = '\x03'+source;
-  const {prefix,measure} = locals.reference(source);
+  const {prefix,measure,loop} = locals.reference(source);
   assert.equal(measure(10000)[0],want);
-  assert.deepEqual(third(Buffer.from(source)),{status:0,bytes:inspect(source).blob});
+  if (loop) {
+    if (source.includes('bind ')) assert.throws(() => parseScalar(source));
+    else assert.equal(oracle(source),want);
+  } else assert.deepEqual(third(Buffer.from(source)),{status:0,bytes:inspect(source).blob});
   for (const frontend of [parse,seededParse])
     assert.deepEqual(frontend(Buffer.from(raw)),{status:0,bytes:prefix});
   for (const host of hosts) {
@@ -714,7 +793,9 @@ for (const [source,want] of directCases) {
     const [,cost] = measure();
     for (const fuel of new Set([0,1,cost-1,cost,9997,9999,10000,10001]))
       assert.equal(model(events,fuel),measure(fuel)[0],source);
-    if (source === directCases.at(-1)[0]) {
+    if (loop && !source.includes('bind '))
+      assert.deepEqual(result.bytes,compile(source,'linux-x64').object);
+    if (source === directCases.at(-1)[0] || source === addIndex) {
       for (let at=0; at<body.length; at++) {
         const bad = Buffer.from(body);
         bad[at] ^= 1;
@@ -725,6 +806,7 @@ for (const [source,want] of directCases) {
   }
 }
 const directBad = [
+  ...badRepeat.map(s => '\x03'+s),'\x02'+addIndex,'\x01'+addIndex,
   ...scopeRejected.filter(s => s.startsWith('\x02')).map(s => '\x03'+s.slice(1)),
   ...['bind x=1 return if eq(x,1){x}else{0}','bind x=1 while x{} return x',
       'bind x=0 bind y=write(x) return y','bind x=0 x=1 return x'].map(body => '\x03'+block(body)),
@@ -735,7 +817,17 @@ for (const raw of directBad)
 scopeRejected.push(...directBad);
 const single = locals.reference(block('bind x=1 return x')).prefix;
 const lit = [0,1,0,0,0];
+const loopTree = locals.reference(addIndex).prefix;
+const maxLoop = locals.reference(fullLoop).prefix;
+assert.equal(maxLoop[6],0); // no locals on first of four declarations
 const malformedLocals = [
+  Buffer.concat([maxLoop.subarray(0,6),Buffer.of(1,...lit),maxLoop.subarray(7)]),
+  ...Array.from({length:loopTree.length-1},(_,j) => loopTree.subarray(0,j+1)),
+  ...[1,255].map(index => Buffer.concat([loopTree.subarray(0,-1),Buffer.of(index)])),
+  Buffer.of(4,1,0,0,...lit,10,...lit,...lit,0),
+  Buffer.of(4,1,2,0,...lit,10,10,...lit,...lit,0,...lit,0),
+  Buffer.of(4,1,2,0,10,...lit,...lit,0,...lit),
+  Buffer.of(1,10,...lit,...lit,0),Buffer.of(3,1,2,...lit,10,...lit,...lit,0),
   Buffer.of(4,0),Buffer.of(4,17),Buffer.of(4,1,1),Buffer.of(4,1,0,9),
   Buffer.of(4,1,0,1,9,0,...lit,4,0), // reads its own unfinished slot
   Buffer.of(4,1,0,2,...lit,9,1,...lit,4,0),
@@ -747,7 +839,8 @@ const malformedLocals = [
   Buffer.of(1,9,0),Buffer.concat([single,Buffer.of(0)]),
   ...Array.from({length:single.length-1},(_,i) => single.subarray(0,i+1)),
 ];
-console.log(directCases.length,'direct local objects,',directBad.length,'source and',malformedLocals.length,'prefix rejections');
+console.log(repeated.length,'repeat cases,',repeated.filter(([s]) => !s.includes('bind ')).length,'checked against public scalar interpreter and ELF');
+console.log(directCases.length,'version 4 objects,',directBad.length,'source and',malformedLocals.length,'prefix rejections');
 
 const valid = encode('program return '+left);
 const mixed = encode('program return sub(mul(6,8),add(9,-3))');

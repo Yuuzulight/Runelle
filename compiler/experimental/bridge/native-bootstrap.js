@@ -30,12 +30,12 @@ function run(cmd,args,input,status=0) {
 
 function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rejected,invalid,scopeRows }) {
   const src = read(join(boot,'compiler.runelle'),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
-  const parser = read(join(__dirname,'parse.runelle'),'1b56b491d8754982ecdb686488d50c566b6cba243b707c3bd84485b398334002');
-  const emitter = read(join(__dirname,'root.runelle'),'34a6efba0e7d7ade6ef2aeb257b099cc8fb2096a070d1afc4170561867354a9e');
+  const parser = read(join(__dirname,'parse.runelle'),'546fb9fbba929171c174bb649f464107b74023553f5666231c283b0a50f712ab');
+  const emitter = read(join(__dirname,'root.runelle'),'34dc1fb8cdfd9f74f36bc066b0a7804c163a2d50ab79e38185a6194c086f162f');
   pin(seedBytes,'71d20ab511d44749d0b9cae9da51e0b544ec43b92b251fd05ee6184f4b0926a5');
   pin(compilerBytes,'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
-  pin(parserBytes,'198961459839e59b215474c730e497afc225a60443a83f9af991aa59f5e79e3a');
-  pin(emitterBytes,'93caef2a128b871bb8fe3a8b1adf7e19b73e528f7a906a35c3af1087d25cce93');
+  pin(parserBytes,'2f11251ab64121ccdf1792bd10c3bcbd7da6310f09a06c4bb50a1bf22d05a75a');
+  pin(emitterBytes,'db0627c5c81298f7af6fe6170b28317a922d1fe59396c25553dedb87629f49dc');
 
   // Cross-compile the same three inputs through the ARM compiler source
   // interpreted in the checked x64 host. These A64 bytes are comparison data.
@@ -49,8 +49,8 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     return pin(result.bytes,hash);
   }
   const armStage = crossCheck(armSrc,'746ce49503a888a16d87076dec3a5bda5e0081100ae9aaeff7b641b43fdfdfb0');
-  const armParser = crossCheck(parser,'389c8e126d8e35527c6816c3a4fe02258705bc7ff9457879195da6ba0ddaf5d0');
-  const armEmitter = crossCheck(emitter,'f74a40b0cef6acef2ca06eddc35c9b09eb5f149a5ec153bc1734dc38880df61a');
+  const armParser = crossCheck(parser,'a7cdfd8b1c4b5e9d0e5d15aafb345bfee05b563d889690b60ea7ac09723b9e0e');
+  const armEmitter = crossCheck(emitter,'952214b2ef85c20eeb52be2bcb757e367d7c831c946a3bd654b555979af5e951');
   console.log('Pinned x64 stages and cross-checked A64 compiler, parser and emitter');
 
   function compare(stages,expected,pack) {

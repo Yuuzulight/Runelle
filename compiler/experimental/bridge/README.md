@@ -119,7 +119,7 @@ for scope inspection come from the bounded source model. Version 4 has a distinc
 
 ### Experimental direct local slots, transport byte 3 and wire version 4
 
-A separate request parses the same straight-line system subset as mode 2.
+A separate request parses the system subset from mode 2 plus one optional repeat.
 The parser emits a fresh version 4 record with the same scope layout.
 The emitter still rejects every inspection record. The private contract
 for this version starts each execution with 10000 shared visits. Charge
@@ -149,7 +149,7 @@ With L initializers, B binary nodes, N expression nodes and F frames,
 N = 2B + F + L. A local read costs 12 instruction bytes. Allowing 21
 per leaf, 23 per binary node, six per frame and one push per initializer
 gives 22N + 5F ≤ 1471 bytes. The input cap is 248 plus the declaration
-count. The existing limits on nodes, depth and private code still apply.
+count. The repeat-specific static limit is described below.
 
 The source oracle in `scope.js` evaluates the parsed trees. A second model
 runs events reconstructed from checked machine instructions. The tests
@@ -159,6 +159,59 @@ GNU assembly independently from the source trees. The existing ELF layout
 with the assembled text must match the entire object. The harness checks
 symbol bounds and linked bytes before execution. The 33 inspection files
 and their bootstrap comparison blobs never enter this execution path.
+
+### One bounded repeat in version 4
+
+Only transport byte 3 accepts the existing pure expression
+`repeat(count,seed,step)`. For example, the following returns 42.
+
+    system art step(x:Int,i:Int)->Int{return add(x,i)}
+    return repeat(4,36,step)
+
+The step must name a completed two-Int art returning Int. There is at
+most one syntactic repeat per unit, including unused declarations.
+This rules out nested repeats through helpers as well as direct nesting.
+The parser tracks the site in cell 15. Emitter cell 2160 has bit zero
+set for version 4 and bit one set after the repeat tag. Tag 10 contains
+the count tree, seed tree and one zero-based step index byte, in order.
+The step name is a reference and costs no expression visit.
+
+Spend one visit on repeat, then evaluate count and seed left to right.
+Only then check that the count is in 0 through 10000. A seed fault
+therefore precedes an out-of-range count fault. For zero iterations the
+result is the seed and no step runs. Each iteration evaluates the step
+body with fresh locals, the current accumulator and a zero-based index.
+Only visited expressions consume the shared budget. There is no charge
+for a synthetic call, loop comparison or counter update. With an identity
+step and literal arguments, 9997 iterations consume exactly 10000 visits.
+The next visit would fault Limit. Other fixtures distinguish overflow
+on visit 10000 from overflow prevented by exhaustion on visit 10001.
+
+After the two operands are pushed, an unsigned comparison against 10000
+rejects both negative and too-large counts. Pushing the initial zero
+index leaves index, accumulator and count at rsp, rsp+8 and rsp+16.
+The first two are already in the private calling convention. The step
+returns in eax. The loop updates only its own accumulator and index.
+On exit three pops preserve the result in eax and restore the stack.
+The existing fault path restores the stack even on a step fault.
+No source-level mutation or new service is available.
+
+The fixed little-endian words in `root.runelle` encode the same sequence
+as `compiler/x64.js`. The exit displacement is +17 and the back edge is
+−30. The call and Limit displacements depend on the checked frame starts
+and current position. The independent decoder checks each target. The
+repeat node costs 60 bytes including fuel and both operand pushes, 37
+more than the binary-call allowance. Reserving two static nodes reduces
+the limit to 61 expressions for units containing repeat. This bounds
+private code by 22 × 61 + 5 × 17 + 37 = 1464 bytes. Static reservations
+never affect runtime fuel.
+
+The 23 cases without bindings also compare the public scalar interpreter
+and direct JS ELF object. The six cases with bindings use the private
+source model. All 29 require matching GNU assembly, ELF and linked bytes.
+Repeat is outside the raw bootstrap grammar. The native parser and emitter
+are built with the bootstrap compiler, which never receives a repeat
+fixture as a compiler source. Inspection and legacy helper modes reject it.
 
 ### Historical two-binding replay only, transport byte 1
 
@@ -366,8 +419,8 @@ On Linux x64 this additional check is part of the explicit command below.
 Use a trusted checkout, local tools and an external time limit. The harness
 pins the seed, compiler stages and component bytes. Each of the three
 compiler executables must compile both fixed components identically.
-Stage three supplies the programs used for 141 executable fixtures, 33 scope records,
-282 parser rejections and 192 emitter rejections. Every prefix and ELF byte must match
+Stage three supplies the programs used for 170 executable fixtures, 33 scope records,
+298 parser rejections and 220 emitter rejections. Every prefix and ELF byte must match
 the hosted path. Malformed inputs must exit 2 with empty output.
 
 * Windows uses MSVC and the SDK through `bootstrap/runtime/package.ps1`.
@@ -408,7 +461,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 687 files. A separate negative control appends one space
+manifest of these 760 files. A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
 One shell process per replay performs all generation using fixed names and
@@ -417,13 +470,13 @@ compiles the bootstrap source, stage two recompiles it, and all three stages
 compile both component sources. Each raw executable input must match a pinned
 digest before linking and the linked .runelle section must match that input
 before execution. Stage two and three must match as raw bytes and linked
-executables. Stage three's native parser and packager produce 141 prefixes
+executables. Stage three's native parser and packager produce 170 prefixes
 and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
 oracles. The two runs must agree on all five raw and linked programs and
-all 141 objects. Linked hashes are reported for the installed toolchain.
+all 170 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
 
@@ -459,7 +512,10 @@ one fault-order case. The original 84 ordinary fixtures and 20 helper
 replays are counted separately from the 33 scope comparisons.
 Commit `214ca33fb9f79d7fec7b54eb5c0b155a1fc65f26` records the 104
 executions and 417 rejections. Version 4 adds 37 executions, 32 parser
-rejections and 25 malformed records. The x64 seed and fixed-point compiler
+rejections and 25 malformed records. Commit
+`e9486675716bf826d8a30edb64f4809514fcf091` records those 141 executions
+and 474 rejections. Repeat adds 29 executions and 44 rejections.
+The x64 seed and fixed-point compiler
 pins are unchanged.
 
 ### What the arithmetic compiler still lacks
@@ -468,7 +524,7 @@ Both component files fit the 8192-byte source bound individually. They use
 nullary `art` definitions, names and calls including recursive `expr()`,
 statement sequencing, return, if/else and while. The arithmetic grammar allows
 nonrecursive calls. Bindings remain isolated in the private test modes above. Further requirements are
-bounded recursion, general statement sequencing, statement-level branches, loops, bitwise AND, logical right shift, and the restricted
+bounded recursion, general statement sequencing, statement-level branches, while loops, bitwise AND, logical right shift, and the restricted
 compiler-only cell and byte services. Neither file needs generic types,
 parameters or heap allocation. The 63-node tree format and expression-only
 ELF entry also need a separate bounded program representation and compiler

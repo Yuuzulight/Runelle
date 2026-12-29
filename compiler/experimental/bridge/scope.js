@@ -6,10 +6,10 @@ const assert = require('node:assert/strict');
 const { tokenizePure } = require('../../../runelle/strings');
 const ops = new Map([['add',1],['sub',2],['mul',3]]);
 
-function inspect(source) {
+function inspect(source,version4=false) {
   const words = tokenizePure(source).tokens.map(t => t.word);
   const names = new Map(), frames = [], data = [];
-  let i = 0, nodes = 0;
+  let i = 0, nodes = 0, loop = false;
   function take(word) { assert.equal(words[i++],word); }
   function name() {
     const w = words[i++];
@@ -36,6 +36,20 @@ function inspect(source) {
       return {tag,value};
     }
     take('(');
+    if (token === 'repeat') {
+      assert(version4 && !loop);
+      loop = true;
+      data.push(10);
+      const count = expr(params,locals,depth+1);
+      take(',');
+      const seed = expr(params,locals,depth+1);
+      take(',');
+      const value = names.get(name());
+      assert(Number.isInteger(value) && frames[value].params.length === 2);
+      take(')');
+      data.push(value);
+      return {tag:10,value,args:[count,seed]};
+    }
     const tag = ops.get(token) ?? 4, value = names.get(token);
     data.push(tag);
     if (tag === 4) {
@@ -87,7 +101,10 @@ function inspect(source) {
   take('return');
   const root = expr();
   assert(frames.length && i === words.length && data.length <= 246);
-  const tree = Buffer.from([128,frames.length,...frames.map(f => f.params.length),...data]);
+  if (loop) assert(nodes <= 61);
+  const tree = Buffer.from([version4 ? 4 : 128,frames.length,...frames.map(f => f.params.length),...data]);
+
+  if (version4) return {tree,frames,root,measure,loop};
 
   // Match every byte of bootstrap/compiler.runelle's direct-return ABI.
   // Never pass this reference buffer or the compiler's raw output to a linker.
@@ -143,12 +160,19 @@ function inspect(source) {
       if (tag === 5) return params[value];
       if (tag === 9) return locals[value];
       const values = args.map(arg => visit(arg,params,locals));
-      if (tag === 4) {
+      function invoke(actual) {
         const f = frames[value], slots = [];
-        for (const init of f.inits) slots.push(visit(init,values,slots));
-        return visit(f.result,values,slots);
+        for (const init of f.inits) slots.push(visit(init,actual,slots));
+        return visit(f.result,actual,slots);
       }
+      if (tag === 4) return invoke(values);
       const [a,b] = values;
+      if (tag === 10) {
+        if (a < 0n || a > 10000n) throw 'Limit';
+        let accumulator = b;
+        for (let index=0n; index<a; index++) accumulator = invoke([accumulator,index]);
+        return accumulator;
+      }
       const v = tag === 1 ? a+b : tag === 2 ? a-b : a*b;
       if (v < -2147483648n || v > 2147483647n) throw 'Overflow';
       return v;

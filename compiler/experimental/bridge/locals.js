@@ -8,9 +8,7 @@ const { compile } = require('../linux-x64');
 const { inspect } = require('./scope');
 
 function reference(source) {
-  const {tree,frames,root,measure} = inspect(source);
-  const prefix = Buffer.from(tree);
-  prefix[0] = 4;
+  const {tree:prefix,frames,root,measure,loop} = inspect(source,true);
   const wrapper = assembly([[[],'Int',['const','Int',0,[]]]]).split('F0:')[0];
   const lines = [wrapper.replace('call F0','call F'+frames.length)];
   function visit({tag,value,args},arity) {
@@ -21,6 +19,13 @@ function reference(source) {
     for (const arg of args) {
       visit(arg,arity);
       lines.push('push rax');
+    }
+    if (tag === 10) {
+      lines.push('cmp DWORD PTR [rsp+8],10000','{disp32} ja limit','push 0',
+        'again: mov eax,[rsp]','cmp eax,[rsp+16]','{disp32} je finished',
+        'call F'+value,'mov [rsp+8],eax','inc DWORD PTR [rsp]',
+        '{disp32} jmp again','finished: pop rcx','pop rax','pop rcx');
+      return;
     }
     if (tag === 4) {
       lines.push('call F'+value,'.byte 0x48,0x81,0xc4','.long '+8*args.length);
@@ -38,7 +43,7 @@ function reference(source) {
     visit(result,params.length);
     lines.push(inits.length ? 'leave' : 'pop rbp','ret');
   });
-  return {prefix,measure,asm:lines.join('\n')+'\n'};
+  return {prefix,measure,loop,asm:lines.join('\n')+'\n'};
 }
 
 // The existing ELF writer establishes all constant metadata. Only sizes

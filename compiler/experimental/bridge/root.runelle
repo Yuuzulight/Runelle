@@ -73,6 +73,21 @@ art node()->Int {
   put(4,48) jump()
   return byte()
 }
+art loop()->Int {
+  if lt(byte(),get(26)) {} else { bad() }
+  put(add(8,get(6)),get(1))
+  if eq(arity(),2) {} else { bad() }
+  put(5,136608897) word() put(5,10000) word()
+  put(3,15) emit() put(3,135) emit()
+  put(5,sub(48,add(73,get(2)))) word()
+  put(5,76218474) word() put(5,608451364) word()
+  put(5,293867280) word() put(5,-402653184) word()
+  put(5,sub(get(add(2100,target())),add(get(2),4))) word()
+  put(5,136594569) word() put(5,-383515393) word()
+  put(5,-30) word()
+  put(3,89) emit() put(3,88) emit() put(3,89) emit()
+  return 0
+}
 art expr()->Int {
   if eq(node(),6) {
     if get(2160) { bad() } else {}
@@ -107,22 +122,27 @@ art expr()->Int {
           } else {}
           invoke()
         } else {
-          if lt(get(1),4) {} else { bad() }
+          if eq(get(1),10) {
+            if eq(get(2160),1) {} else { bad() }
+            put(2160,3) put(7,add(get(7),2))
+          } else { if lt(get(1),4) {} else { bad() } }
           put(add(8,get(6)),get(1))
           expr() put(3,80) emit()
           expr() put(3,80) emit()
-          put(3,89) emit() put(3,88) emit()
-          if eq(get(add(8,get(6))),1) {
-            put(3,1) emit() put(3,200) emit()
-          } else {
-            if eq(get(add(8,get(6))),2) {
-              put(3,41) emit() put(3,200) emit()
+          if eq(target(),10) { loop() } else {
+            put(3,89) emit() put(3,88) emit()
+            if eq(target(),1) {
+              put(3,1) emit() put(3,200) emit()
             } else {
-              if eq(get(add(8,get(6))),3) {} else { bad() }
-              put(3,15) emit() put(3,175) emit() put(3,193) emit()
+              if eq(target(),2) {
+                put(3,41) emit() put(3,200) emit()
+              } else {
+                if eq(target(),3) {} else { bad() }
+                put(3,15) emit() put(3,175) emit() put(3,193) emit()
+              }
             }
+            put(4,28) jump()
           }
-          put(4,28) jump()
         }
       }
     }
@@ -136,7 +156,6 @@ art out()->Int {
   put(add(32,get(9)),get(10))
   return put(9,add(get(9),1))
 }
-art zero()->Int { put(10,0) return out() }
 art half()->Int {
   put(11,get(10))
   put(10,band(get(11),255)) out()
@@ -201,31 +220,16 @@ art stack()->Int {
   return 0
 }
 art entry()->Int {
-  put(9,480)
-  put(10,85) out() put(10,65) out() put(10,84) out() put(10,72) out()
-  put(10,131) out() put(10,236) out() put(10,8) out() put(10,73) out()
-  put(10,137) out() put(10,228) out() put(10,65) out() put(10,187) out()
-  put(10,16) out() put(10,39) out() zero() zero()
-  put(10,232) out() put(10,add(48,get(27))) half()
-  zero() out() put(10,72) out() put(10,152) out() put(10,233) out()
-  put(10,30) out() zero() zero() zero()
-  if eq(get(9),508) {} else { bad() }
-  put(10,184) out() zero() zero() zero()
-  put(10,128) out() put(10,233) out() put(10,20) out() zero()
-  zero() zero()
-  if eq(get(9),518) {} else { bad() }
-  put(10,184) out() put(10,1) out() zero() zero()
-  put(10,128) out() put(10,233) out() put(10,10) out() zero()
-  zero() zero()
-  if eq(get(9),528) {} else { bad() }
-  put(10,184) out() put(10,2) out() zero() zero()
-  put(10,128) out() put(10,233) out() zero() zero()
-  zero() zero()
-  if eq(get(9),538) {} else { bad() }
-  put(10,76) out() put(10,137) out() put(10,228) out() put(10,72) out()
-  put(10,131) out() put(10,196) out() put(10,8) out() put(10,65) out()
-  put(10,92) out() put(10,93) out() put(10,195) out()
-  if eq(get(9),549) {} else { bad() }
+  put(512,85) put(513,65) put(514,84) put(515,72) put(516,131)
+  put(517,236) put(518,8) put(519,73) put(520,137) put(521,228)
+  put(522,65) put(523,187) put(524,16) put(525,39) put(528,232)
+  put(533,72) put(534,152) put(535,233) put(536,30) put(540,184)
+  put(544,128) put(545,233) put(546,20) put(550,184) put(551,1)
+  put(554,128) put(555,233) put(556,10) put(560,184) put(561,2)
+  put(564,128) put(565,233) put(570,76) put(571,137) put(572,228)
+  put(573,72) put(574,131) put(575,196) put(576,8) put(577,65)
+  put(578,92) put(579,93) put(580,195)
+  put(9,497) put(10,add(48,get(27))) half()
   return 0
 }
 art frame()->Int {
