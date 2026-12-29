@@ -186,7 +186,8 @@ art immrhs()->Int {
   if eq(tok(),46) { bad() } else {}
   return 0
 }
-art mutnam()->Int { return add(eq(top(),14260),add(eq(top(),22834),eq(top(),19892))) }
+art mutnam()->Int { return add(add(eq(top(),14260),eq(top(),744082860)),add(eq(top(),1462706),add(eq(top(),22834),eq(top(),19892)))) }
+art varw()->Int { return add(eq(tok(),22834),eq(tok(),744082860)) }
 art slot()->Int {
   put(81,0)
   put(82,0)
@@ -422,8 +423,8 @@ art setv()->Int {
   return 0
 }
 art stmt()->Int {
-  if add(eq(tok(),75460),band(get(45),eq(tok(),22834))) {
-    put(46,band(get(45),eq(tok(),22834)))
+  if add(eq(tok(),75460),band(get(45),varw())) {
+    put(46,band(get(45),varw()))
     scan()
     while space() { bump() }
     if band(lt(256,tok()),eq(ch(),61)) {
@@ -449,7 +450,7 @@ art stmt()->Int {
       }
     }
   } else {
-    if band(get(45),eq(tok(),19892)) { setv() } else { expr() }
+    if band(get(45),add(eq(tok(),19892),eq(tok(),1462706))) { setv() } else { expr() }
   }
   return 0
 }
