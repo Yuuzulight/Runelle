@@ -11,8 +11,9 @@ const tuple=(x,n)=>Array.isArray(x)&&x.length===n;
 const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
-const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1';
-const filtering=v=>v==='Filter1'||v==='ModuleFilter1';
+const mapping=v=>v==='Map1'||v==='ModuleMap1';
+const linked=v=>v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1';
+const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
   const tagged=version==='TaggedMono1';
@@ -45,7 +46,7 @@ function verifyProgram(wire,version) {
   if (linked(version)) check(typeof ir[3]==='string' && /^[0-9a-f]{64}$/.test(ir[3]));
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
-  const sequences=new Map();
+  const sequences=new Map(),capacities=new Map();
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false;
   for (const layout of layouts) {
@@ -55,6 +56,7 @@ function verifyProgram(wire,version) {
       check(name(id) && !scalar(id) && !sequences.has(id) && scalar(element));
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=(version==='Collection1'?3:8));
       sequences.set(id,element);
+      capacities.set(id,capacity);
       continue;
     }
     check(tuple(layout,payloads?3:2));
@@ -119,17 +121,18 @@ function verifyProgram(wire,version) {
           if (!filtering(version)) iterations++;
           break;
         }
-        case 'filter': case 'all': {
+        case 'map': case 'filter': case 'all': {
           check(tuple(k,2));
-          check(op==='filter'?filtering(version) && t===k[0]:version==='All1' && t==='Bool');
+          if (op==='map') check(mapping(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
+          else check(op==='filter'?filtering(version) && t===k[0]:version==='All1' && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
           const [signature,output]=functions[target];
           check(tuple(signature,2) && signature[0]===sequences.get(owner) &&
-            signature[1]==='Int' && output==='Bool');
+            signature[1]==='Int' && output===(op==='map'?sequences.get(t):'Bool'));
           height=heights[target];
           types=[owner];
-          iterations++;
+          if (!mapping(version) || op==='map') iterations++;
           break;
         }
         case 'empty': check(sequences.has(t) && k===null); break;
@@ -279,7 +282,8 @@ function lowerProgram(source,version) {
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
   function tree(n) {
-    if ((filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
+    if ((mapping(version) && n.kind==='map') ||
+        (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
@@ -339,17 +343,18 @@ function prepareProgram(source,wire,version) {
             acc=visit(functions[target][2],[acc,item,BigInt(i)]);
           return acc;
         }
-        case 'filter': {
+        case 'map': case 'filter': {
           const [owner,target]=k;
           check(a.type===owner && a.items.length<=capacities.get(owner));
           const kept=[];
           for (const [i,item] of a.items.entries()) {
-            if (!visit(functions[target][2],[item,BigInt(i)])) continue;
+            const value=visit(functions[target][2],[item,BigInt(i)]);
+            if (op==='filter' && !value) continue;
             if (!storage) stop('Storage');
             storage--;
-            kept.push(item);
+            kept.push(op==='map'?value:item);
           }
-          return sequence(owner,kept);
+          return sequence(t,kept);
         }
         case 'all': {
           const [owner,target]=k;
@@ -410,5 +415,6 @@ module.exports={
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),
   fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
-  filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1')
+  filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
+  map:profile('Map1'),moduleMap:profile('ModuleMap1')
 };

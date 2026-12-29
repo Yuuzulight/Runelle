@@ -82,24 +82,32 @@ module.exports=function reference(source,linked=false) {
         case 'empty':
           for (let i=0;i<size(n.type)/16;i++) emit('pxor xmm'+i+',xmm'+i);
           return;
-        case 'filter': {
+        case 'map': case 'filter': {
+          const mapping=n.kind==='map',dest=p.data.get(n.type);
           const base=n.args[0],d=p.data.get(base.type),target=routines.indexOf(n.fn);
           if (!wide || d.kind!=='collection' || d.capacity<1 || d.capacity>8 ||
-              n.type!==base.type || target<0 || target>=id || n.fn.generic ||
+              !dest || dest.kind!=='collection' || dest.capacity<d.capacity || dest.capacity>8 ||
+              (!mapping && n.type!==base.type) || target<0 || target>=id || n.fn.generic ||
               n.fn.types.length!==2 || n.fn.types[0]!==d.element ||
-              n.fn.types[1]!=='Int' || n.fn.body.type!=='Bool') throw Error('Invalid filter');
+              n.fn.types[1]!=='Int' || n.fn.body.type!==(mapping?dest.element:'Bool'))
+            throw Error('Invalid builder');
           tree(base); save(base.type);
           const width=size(n.type);
           for (let r=0;r<width/16;r++) emit('pxor xmm'+r+',xmm'+r);
           save(n.type);
           for (let slot=1;slot<=d.capacity;slot++) {
             const skip='Skip'+serial++,at=width+4*slot;
-            if (at+4>width*2 || 4*slot+4>width) throw Error('Filter bounds');
+            if (at+4>width*2 || 4*slot+4>width) throw Error('Builder bounds');
             emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a,
               'mov eax,[rsp+'+at+']','movd xmm0,eax');
             save(d.element);
             emit('mov eax,'+(slot-1),'movd xmm0,eax');
             save('Int'); emit('call F'+target); release('Int'); release(d.element);
+            if (mapping) {
+              emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage',
+                'mov [rsp+'+4*slot+'],eax','inc DWORD PTR [rsp]');
+              continue;
+            }
             emit('movd eax,xmm0','test eax,eax','{disp32} jz '+skip,
               'sub r11d,1','{disp32} jb storage','mov eax,[rsp]','cmp eax,'+(slot-1),
               '{disp32} ja capacity','mov ecx,[rsp+'+at+']',

@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,fold,moduleFold,filter,moduleFilter}=require('./form-ir');
+const {wide,all,fold,moduleFold,filter,moduleFilter,map,moduleMap}=require('./form-ir');
 const {copyWide}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -10,8 +10,8 @@ const width=t=>t==='Int'||t==='Bool'?16:48;
 function peaks(functions) {
   const sizes=[];
   function peak([op,,k,args]) {
-    // Filter also retains a separate 48-byte result across each predicate.
-    if (op==='filter') return Math.max(peak(args[0]),96+32+16+sizes[k[1]]);
+    // Builders retain a separate 48-byte result across each callback.
+    if (op==='filter'||op==='map') return Math.max(peak(args[0]),96+32+16+sizes[k[1]]);
     if (op==='all') return Math.max(peak(args[0]),48+32+16+sizes[k[1]]);
     if (op==='fold') return Math.max(peak(args[0]),48+peak(args[1]),48+48+16+sizes[k[1]]);
     if (op==='call') {
@@ -61,9 +61,11 @@ function checkPlan(source,plan,iteration,linked=false) {
         walk(child,live);
         if (n.kind==='call' || (n.args.length===2 && child===n.args[0])) live+=blocks(child.type);
       }
-      if (['all','fold','filter'].includes(n.kind)) {
+      if (['all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
-        check((iteration===n.kind || iteration==='filter' && n.kind==='fold') && limits.has(n.fn));
+        check(limits.has(n.fn) && (iteration===n.kind ||
+          iteration==='filter' && n.kind==='fold' ||
+          iteration==='map' && ['filter','fold'].includes(n.kind)));
         if (iteration===n.kind) required=true;
         if (n.kind==='filter') check(n.type===owner);
         const types=n.fn.types;
@@ -71,13 +73,19 @@ function checkPlan(source,plan,iteration,linked=false) {
           check((n.type==='Int'||n.type==='Bool') && n.args[1].type===n.type &&
             types.length===3 && types[0]===n.type && types[1]===d.element &&
             types[2]==='Int' && n.fn.body.type===n.type);
+        } else if (n.kind==='map') {
+          const dest=p.data.get(n.type);
+          check(dest && dest.capacity>=d.capacity && types.length===2 &&
+            types[0]===d.element && types[1]==='Int' && n.fn.body.type===dest.element);
         } else check(types.length===2 && types[0]===d.element &&
           types[1]==='Int' && n.fn.body.type==='Bool');
         const steps=[];
         for (let slot=1;slot<=d.capacity;slot++) steps.push([slot-1,4*slot]);
-        sites.push([id,owner,routines.indexOf(n.fn),steps]);
+        const site=[id,owner,routines.indexOf(n.fn),steps];
+        if (n.kind==='map') site.push(n.type);
+        sites.push(site);
         // Fold's receiver is already live during seed evaluation.
-        const extra=n.kind==='fold'?4:n.kind==='filter'?9:6;
+        const extra=n.kind==='fold'?4:n.kind==='all'?6:9;
         high=Math.max(high,live+extra+limits.get(n.fn));
       }
       if (n.kind==='call') {
@@ -91,15 +99,14 @@ function checkPlan(source,plan,iteration,linked=false) {
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
-  const version={filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
+  const version={map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',all:'AllSlots1'}[iteration];
   check(plan===JSON.stringify(iteration?[version,rows,calls,highs,sites]:
     ['CollectionSlots2',rows,calls,highs]));
 }
 
 function build(source,wire,iteration,linked=false) {
-  const profile=iteration==='filter'?(linked?moduleFilter:filter):
-    iteration==='fold'?(linked?moduleFold:fold):iteration?all:wide;
-  profile.prepare(source,wire);
+  const profiles=linked?{map:moduleMap,filter:moduleFilter,fold:moduleFold}:{map,filter,fold,all};
+  (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
   const rows=defs.map(([owner,t,n])=>[owner,[t,n,0,Array.from({length:n},(_,i)=>4+4*i)]]);
   const calls=fns.map(([params,t])=>{
@@ -107,15 +114,18 @@ function build(source,wire,iteration,linked=false) {
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
   const table=new Map(rows);
-  const version=iteration==='filter'?'FilterSlots1':iteration==='fold'?'FoldSlots1':
-    iteration?'AllSlots1':'CollectionSlots2';
+  const version=iteration?{all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+    'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns)];
   if (iteration) {
     const sites=[];
-    function collect(id,[op,,k,args]) {
+    function collect(id,[op,t,k,args]) {
       for (const child of args) collect(id,child);
-      if (op===iteration || iteration==='filter' && op==='fold')
-        sites.push([id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])]);
+      if (['all','fold','filter','map'].includes(op)) {
+        const row=[id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])];
+        if (op==='map') row.push(t);
+        sites.push(row);
+      }
     }
     fns.forEach((fn,id)=>collect(id,fn[2]));
     record.push(sites);
@@ -158,6 +168,8 @@ function decode(source,expected,actual,bytes) {
 module.exports={
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode,
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),
+  mapLayout:(s,w)=>build(s,w,'map'),validateMap:(s,p)=>checkPlan(s,p,'map'),
+  moduleMapLayout:(s,w)=>build(s,w,'map',true),
   filterLayout:(s,w)=>build(s,w,'filter'),validateFilter:(s,p)=>checkPlan(s,p,'filter'),
   moduleFilterLayout:(s,w)=>build(s,w,'filter',true),
   moduleFoldLayout:(s,w)=>build(s,w,'fold',true),
