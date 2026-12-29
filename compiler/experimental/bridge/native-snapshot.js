@@ -69,9 +69,9 @@ module.exports = function prepare(fixtures,spaces) {
   return function qualify(reader) {
     assert.equal(process.platform+'-'+process.arch,'linux-x64');
     assert.deepEqual(process.argv.slice(2),['--bridge']);
-    const source = pinned('snapshot-probe.S','fae9f20db4f018853687b1519345e4b7e1702c3ed8df9e67a2b216b8f5740396');
+    const source = pinned('snapshot-probe.S','eec378782ad177f70efef5d4afdf77a7e637c52c2a458a2c7365e767cedaea51');
     const script = pinned('snapshot-probe.ld','b1f1bd0c518835da5cd211d953d04b8eed3c0e8c85446edc091871f1a1637825');
-    const {rows:tokenRows,fields:fieldRows,decimals:decimalRows,numbers:numberRows} = require('./token-snapshot')();
+    const {rows:tokenRows,fields:fieldRows,decimals:decimalRows,numbers:numberRows,prefixes:limitRows} = require('./token-snapshot')();
     const cwd = fs.mkdtempSync('/tmp/runelle-snapshot-');
     function run(file,args,input) {
       return execFileSync(file,args,{cwd,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
@@ -115,15 +115,20 @@ module.exports = function prepare(fixtures,spaces) {
       const decimals = decimalRows.map(row=>({...row,body:decimal.expected,probe:decimal}));
       const number = specialize(reader.number,cwd,run,pinned,6);
       const numbers = numberRows.map(row=>({...row,body:number.expected,probe:number}));
-      const suite = [...rows,...generated,...whitespace,...tokens,...fields,...decimals,...numbers];
+      const limit = specialize(reader.prefix,cwd,run,pinned,7);
+      const limits = limitRows.map(row=>({...row,body:limit.expected,probe:limit}));
+      const suite = [...rows,...generated,...whitespace,...tokens,...fields,...decimals,...numbers,...limits];
       const tested = new Set();
       let negatives = 0;
       for (const [i,{frame,n,body,capacity,probe=lowered}] of suite.entries()) {
-        if (n === 'number') assert(Number.isInteger(capacity) && capacity>=0 && capacity<=5);
+        const output = n === 'number' || n === 'prefix';
+        const width = n === 'prefix' ? 6 : 5;
+        if (output) assert(Number.isInteger(capacity) && capacity>=0 && capacity<=width);
         const asm = (body ? adapted.replace('reader.bin',probe.file) : source)
+          .replaceAll('OUTLEN',String(width))
           .replaceAll('CAPACITY',String(capacity ?? 0))
-          .replaceAll('TRACE',n === 'number' ? '3' : n === 'decimal' ? '2' : n === 'field' ? '1' : '0')
-          .replaceAll('PROFILE',n === 'number' || n === 'decimal' || n === 'token' || n === 'field' ? '3' : n === null ? '1' : '2').replaceAll('DEMAND',String(Number.isInteger(n) ? n : 0));
+          .replaceAll('TRACE',output ? '3' : n === 'decimal' ? '2' : n === 'field' ? '1' : '0')
+          .replaceAll('PROFILE',output || n === 'decimal' || n === 'token' || n === 'field' ? '3' : n === null ? '1' : '2').replaceAll('DEMAND',String(Number.isInteger(n) ? n : 0));
         const object = image(n,frame,false,body,capacity);
         const linked = image(n,frame,true,body,capacity);
         const layout = body ? probe.file : n;
@@ -134,21 +139,21 @@ module.exports = function prepare(fixtures,spaces) {
         fs.writeFileSync(join(cwd,'frame.bin'),frame,{mode:0o600});
         run('as',['--64','-o','probe.o'],asm);
         exact(fs.readFileSync(join(cwd,'probe.o')),object);
-        run('ld',['-s','--build-id=none','-T',n === 'number' ? 'number.ld' : 'layout.ld','probe.o','-o','probe'+i]);
+        run('ld',['-s','--build-id=none','-T',output ? 'number.ld' : 'layout.ld','probe.o','-o','probe'+i]);
         const path = join(cwd,'probe'+i);
         const actual = fs.readFileSync(path);
         exact(actual,linked);
         if (body) probe.verifyLinked(actual);
         fs.chmodSync(path,0o500);
       }
-      assert.equal(tested.size,12);
+      assert.equal(tested.size,13);
       for (const [i,{frame,n,result,body,trace,capacity}] of suite.entries()) {
         const path = join(cwd,'probe'+i);
         exact(fs.readFileSync(path),image(n,frame,true,body,capacity));
         const out = run(path,[]);
         assert.deepEqual(out,Buffer.concat(trace ? [result,result,trace,trace] : [result,result]));
       }
-      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token and',fields.length,'field and',decimals.length,'decimal and',numbers.length,'number probes called twice,',negatives,'image controls');
+      console.log(rows.length,'assembly and',generated.length,'Runelle reader and',whitespace.length,'whitespace and',tokens.length,'token and',fields.length,'field and',decimals.length,'decimal and',numbers.length,'number and',limits.length,'limit probes called twice,',negatives,'image controls');
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }

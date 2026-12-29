@@ -8,7 +8,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -42,9 +42,11 @@ function rejectControls(cwd,raw,spaces=false) {
 }
 
 function rejectTokens(cwd,raw,kind='token') {
+  const prefix = kind === 'prefix';
   const number = kind === 'number';
   const decimal = kind === 'decimal', field = kind === 'field';
-  assert.equal(digest(raw),number ? '83374ae92d247e0c135d8a30bca5f370430bf128baf3a765540469716bbe2ef6' :
+  assert.equal(digest(raw),prefix ? '383b3ac569f4409b18cf63937bbcf9c42caca2ade61b7ae238f8831c54d77306' :
+    number ? '83374ae92d247e0c135d8a30bca5f370430bf128baf3a765540469716bbe2ef6' :
     decimal ? '9bc77aff8ac94835ea050299d3e4e03a8cb2891deb6f36a712cd822062eaba20' :
     field ? 'e87c07d615c6dd5802b3e8a3aaec298383c5287b2ebad7b7fc775b203f7cfeb9' : '056a8d36c1d5fedaeac7e946eb12a3f8c559735facd3f31d51cb9a4a34204aff');
   // One corruption per complete service or trap, plus both length errors.
@@ -55,16 +57,16 @@ function rejectTokens(cwd,raw,kind='token') {
     copy[match.index/2] ^= 1;
     data.push(copy);
   }
-  if (field || decimal || number) {
+  if (field || decimal || number || prefix) {
     for (let i=2139;i<2145;i++) {
       const copy = Buffer.from(raw);
       copy[i] ^= 1;
       data.push(copy);
     }
   }
-  assert.equal(data.length,number ? 147 : decimal ? 113 : field ? 95 : 79);
+  assert.equal(data.length,prefix ? 154 : number ? 147 : decimal ? 113 : field ? 95 : 79);
   for (const input of data) {
-    const r = spawnSync(number ? './numbers' : decimal ? './decimals' : field ? './fields' : './tokens',[],{cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+    const r = spawnSync(prefix ? './prefixes' : number ? './numbers' : decimal ? './decimals' : field ? './fields' : './tokens',[],{cwd,input,timeout:2000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stdout.length,r.stderr.length],[2,0,0]);
   }
@@ -72,7 +74,7 @@ function rejectTokens(cwd,raw,kind='token') {
 
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
-function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers) {
+function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes) {
   assert.deepEqual([fixtures.length,rejected.length,invalid.length,scopeRows.length],[249,378,319,33]);
   scopeRows.forEach(({source},i) => {
     inputs['scope-'+i] = Buffer.from('\x02'+source);
@@ -97,6 +99,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       fs.writeFileSync(join(cwd,'fields.runelle'),fields,{flag:'wx'});
       fs.writeFileSync(join(cwd,'decimals.runelle'),decimals,{flag:'wx'});
       fs.writeFileSync(join(cwd,'numbers.runelle'),numbers,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'prefixes.runelle'),prefixes,{flag:'wx'});
       const launch = () => execFileSync('/bin/sh',['-s'],{
         cwd,input:script,timeout:25000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       });
@@ -163,6 +166,11 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       assert.deepEqual(reader.number.specialized,read('number.out.stage2'));
       assert.deepEqual(reader.number.raw.subarray(11,2762),binaries['stage3.bin'].subarray(11,2762));
       rejectTokens(join(cwd,'out'),reader.number.raw,'number');
+      reader.prefix = {raw:read('prefix.stage3'),specialized:read('prefix.out.stage3'),pass:binaries['prefixes.bin']};
+      assert.deepEqual(reader.prefix.raw,read('prefix.stage2'));
+      assert.deepEqual(reader.prefix.specialized,read('prefix.out.stage2'));
+      assert.deepEqual(reader.prefix.raw.subarray(11,3451),reader.number.raw.subarray(11,3451));
+      rejectTokens(join(cwd,'out'),reader.prefix.raw,'prefix');
       return {binaries,objects,reader};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
@@ -174,7 +182,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
-  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 reader and 237 whitespace and 79 token and 95 field and 113 decimal and 147 number lowering rejections');
+  console.log('Each reproduced 249 objects, 33 scope and raw bootstrap pairs, 378 parser and 319 prefix rejections, native reader bytes and 174 reader and 237 whitespace and 79 token and 95 field and 113 decimal and 147 number and 154 limit-prefix lowering rejections');
   fixtures.forEach((row,i) => { row[3] = second.objects[i]; });
   return second.reader;
 }

@@ -206,16 +206,16 @@ snapshot:
     pxor xmm3,xmm3
     test eax,eax
     jne .Ldiscard
-    cmp edi,5
+    cmp edi,OUTLEN
     jne .Linvalid
     movd esi,xmm8
-    cmp esi,5
+    cmp esi,OUTLEN
     jne .Linvalid
     movq rdx,xmm11
     bswap rdx
-    shr rdx,24
-    mov esi,5
-    shl rsi,40
+    shr rdx,(64-8*OUTLEN)
+    mov esi,OUTLEN
+    shl rsi,(8*OUTLEN)
     or rdx,rsi
     movq xmm3,rdx
 .Ldiscard:

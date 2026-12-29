@@ -40,7 +40,7 @@ function validate(input,fail,wire) {
 // Independent prefix oracle. Derive the key from the collected letters,
 // including partial keys visible when the next read fails. The source
 // computes the same value incrementally with checked multiply/add.
-function oracle(input,fail,trace=null,decimal=null,capacity=undefined) {
+function oracle(input,fail,trace=null,decimal=null,capacity=undefined,limit=false) {
   let cursor=0, attempts=0, count=0, look=0, key=0, status=0;
   const reject = () => { throw 2; };
   function read() {
@@ -94,7 +94,9 @@ function oracle(input,fail,trace=null,decimal=null,capacity=undefined) {
   }
   try {
     read();
+    if (limit && ![9,10,13,32].includes(look)) reject();
     scan();
+    if (limit && key !== 0) reject();
     if (decimal) {
       // Unsigned, unbounded reference with a single magnitude test. The
       // source instead protects each signed operation before executing it.
@@ -113,7 +115,17 @@ function oracle(input,fail,trace=null,decimal=null,capacity=undefined) {
         read();
       }
       if (!negative) decimal.writeInt32LE(Number(magnitude),0);
-      if (capacity !== undefined) {
+      if (limit) {
+        if (![9,10,13,32].includes(look)) reject();
+        // Each complete emit advances pc by one. imm saves pc before
+        // word writes anything, then advances only on full completion.
+        decimal[6] = capacity;
+        decimal[5] = Math.min(2,capacity);
+        if (capacity < 2) reject();
+        decimal[7] = 2;
+        if (capacity < 6) reject();
+        decimal[5] = 6;
+      } else if (capacity !== undefined) {
         // Independent logical output model. The source pc advances once
         // after emit and again only after all four word stores succeed.
         decimal[6] = capacity;
@@ -123,7 +135,11 @@ function oracle(input,fail,trace=null,decimal=null,capacity=undefined) {
         decimal[5] = 5;
       }
       scan();
-      if (capacity !== undefined) {
+      if (limit) {
+        decimal.set([65,189],8);
+        decimal.writeUInt32LE(decimal.readUInt32LE(0),10);
+        decimal[14] = 6;
+      } else if (capacity !== undefined) {
         decimal[8] = 184;
         decimal.writeInt32LE(decimal.readInt32LE(0),9);
         decimal[13] = 5;
@@ -190,7 +206,7 @@ module.exports = function tokens() {
   assert.equal(hash.digest('hex'),'71c7ec1c34b0158ca2b24d153ec91d78dd867f57f2d31ff8633454c4b0f1b4c8');
   console.log(rows.length,'bootstrap token snapshots and',controls.length,'invalid frame controls');
   const decimals = decimalRows();
-  return {rows,fields:fieldRows(),decimals,numbers:numberRows(decimals)};
+  return {rows,fields:fieldRows(),decimals,numbers:numberRows(decimals),prefixes:limitRows()};
 };
 
 function fieldRows() {
@@ -300,5 +316,50 @@ function numberRows(decimals) {
     }
   }
   assert.equal(hash.digest('hex'),'888fb2f5c4b77c9ae28210d594aa8aa550559808a24cab0cd70e6b57b79ef17b');
+  return rows;
+}
+
+// Fixed post-dispatch input only. There is no external initial pc,
+// prefix, capacity argument or output address at the test entry.
+function limitRows() {
+  const rows = [], hash = createHash('sha256');
+  function add(text,fail,capacity,expected) {
+    assert(Number.isInteger(capacity) && capacity>=0 && capacity<=6);
+    const input = Buffer.from(text,'latin1');
+    const frame = validate(input,fail,frameOf(input,fail));
+    const state = Buffer.alloc(16), completed = [];
+    const result = oracle(input,fail,completed,state,capacity,true);
+    assert(completed.length <= 2);
+    const trace = Buffer.concat([state,Buffer.alloc(16*(3-completed.length)),...completed]);
+    if (result[0]) assert.equal(state.readBigUInt64LE(8),0n);
+    else assert.deepEqual([...state.subarray(5,10)],[6,6,2,65,189]);
+    if (expected) {
+      const [status,pc,staged,offset,bytes] = expected;
+      assert.deepEqual([result[0],...state.subarray(5,8),state.subarray(8,8+state[14]).toString('hex')],
+        [status,pc,staged,offset,bytes]);
+    }
+    hash.update(Buffer.of(capacity)).update(frame).update(result).update(trace);
+    rows.push({n:'prefix',frame,result,trace,capacity});
+  }
+  for (const invalid of [-1,7,1.5,NaN,'6',null,undefined])
+    assert.throws(()=>add(' 0 ',false,invalid),assert.AssertionError);
+  for (const [text,hex] of [[' 0 ','41bd00000000'],[' 0001 ','41bd01000000'],
+    [' 16909060 art','41bd04030201'],['\t2147483647\n','41bdffffff7f']])
+    add(text,false,6,[0,6,6,2,hex]);
+  for (let cap=0;cap<=6;cap++) {
+    const pc = [0,1,2,2,2,2,6][cap], index = cap<2 ? 0 : 2;
+    add(' 16909060 ',true,cap,[cap===6 ? 3 : 2,pc,cap,index,'']);
+    add(' 0 \xff',false,cap,[2,pc,cap,index,'']);
+    add(' 2147483648 ',true,cap,[2,0,0,0,'']);
+    add(' 99',true,cap,[3,0,0,0,'']);
+    add(' 2 7',true,cap,[cap===6 ? 0 : 2,pc,cap,index,cap===6 ? '41bd02000000' : '']);
+  }
+  for (const fail of [false,true]) {
+    for (const text of ['', ' ','0 ',' 1',' 1;', ' -0 ', ' +1 ', ' -2147483648 ', ' 2147483648 ',
+      ' 999999999999 ', ' 1\x00', ' 000\r\nInt', ' 7 generatea',' 7 generate',' 8\t;','\v1 '])
+      add(text,fail,6);
+    for (const length of [65536,65537,65538]) add(' '.repeat(length-2)+'1 ',fail,6);
+  }
+  assert.equal(hash.digest('hex'),'d70c274152f83d3410909745fad36720d92453c3981d4b1eceeeeb1a0d5f7fc9');
   return rows;
 }

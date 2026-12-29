@@ -991,10 +991,39 @@ rejected before assembly. Each native build also rejects 147 malformed
 lowering inputs. The oracle uses signed little-endian serialization and
 independent state checks for the two pc advances and final commit.
 
-This covers one number at pc zero. General expression output needs a
-shared nonzero pc across emissions. Forward fixups require independently
-checked rewrites of reserved word slots. Neither general storage nor
-scalar self-compilation is qualified.
+This covers one number at pc zero. Its five-byte limit stays unchanged.
+
+### Composing emissions in the limit branch
+
+The separate six-byte probe takes bootstrap/compiler.runelle lines 1–71,
+88–103 and 496–502 from base `e85369c4dfcb8675a6742d46a69b18c4450c1552`.
+A fixed main bumps once to establish the lookahead following limit.
+Keyword dispatch and any preceding header bytes are outside the probe.
+The branch requires whitespace, scans token zero, consumes digits and
+requires whitespace again. It rejects minus even for negative zero.
+
+Both stages compile the same 3847-byte closure. Bytes 11–3450 must
+match the number probe. The pinned native pass uses prefix-sites.inc,
+input cells 64–3910 and output cells 3968–7975. It emits 4008 bytes.
+All six logical output stores use the same checked helper. The driver
+accepts only a fixed capacity of zero through six. The second emit
+appends BD at pc one after 41. imm saves index two. Four little-endian
+bytes must follow those initial bytes before pc advances to six.
+No caller can supply initial bytes, offsets or a destination.
+
+The diagnostics report pc zero or one if a prefix append fails. During
+the word, pc stays two, even when the private staged count is three,
+four or five. A failed final scan retains pc six but returns no usable
+output. Only a successful scan with pc and staged count both six exposes
+the six bytes and length at trace offset 14. The original number probe
+still uses offset 13. Neither output enters assembly or execution.
+
+The 77 snapshots run twice each. Explicit vectors check 41 BD followed by
+zero, one, 01020304 and 7FFFFFFF in little-endian order. Tests cover
+invalid capacities, every partial boundary, input overflow, incomplete
+tokens, scanner failure and the read limit. Each native build rejects
+154 malformed lowering inputs. Forward fixups, arbitrary output storage
+and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1052,7 +1081,7 @@ the fixed SHA256 pins in `bridge.test.js` and `native-bootstrap.js`, decodes
 the bootstrap templates and stages a private directory. Two fresh directories
 each receive a copy of the same seed blob, three Runelle sources, entry stub,
 runtime and fixed corpus. Node and the shell independently verify the SHA256
-manifest of these 1018 files. The six lowering sources are pinned separately.
+manifest of these 1018 files. The seven lowering sources are pinned separately.
 A separate negative control appends one space
 to a fixture and requires rejection before any build artifact appears.
 
@@ -1067,7 +1096,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eleven raw and linked programs and
+oracles. The two runs must agree on all twelve raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

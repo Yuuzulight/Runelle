@@ -148,11 +148,22 @@ function qualify({ seedBytes,compilerBytes,parserBytes,emitterBytes,fixtures,rej
     const numberCheck = decode(compilerBytes,true)(pin(numbers,'b295d02bd6eb32f7114bf8229db2913982bcddaf425ef27d05560c5267aa8905'));
     assert.equal(numberCheck.status,0);
     decode(pin(numberCheck.bytes,'b0e0cb89e13119e6a1e18a4185ab2203567afea8da6e897e6ab8cdfc01a0376e'),true);
+    // Keep the five-byte number pass intact. The limit branch has a
+    // distinct fixed extent, scanner return, append target and hard cap.
+    const prefixSites = read(join(__dirname,'prefix-sites.inc'),'a5598cd72ab6aad8945e3b6d26734449de7a611fd73482ca6156f5d9901eb288');
+    const prefixes = Buffer.from(numbers.toString()
+      .replaceAll('3631','3847').replaceAll('3635','3851').replaceAll('3792','4008')
+      .replaceAll('3712','3968').replaceAll('3672','3888').replaceAll('3719','3935')
+      .replace('put(3,248) emit() put(3,5)','put(3,248) emit() put(3,6)')
+      .replace(/ put\(4,3456\)[^]*?(?= put\(4,3847\))/,prefixSites.toString()));
+    const prefixCheck = decode(compilerBytes,true)(pin(prefixes,'93d2c621ea45dfece7380483c208459db32c5880ffbfb7d4901b1de0e309ed61'));
+    assert.equal(prefixCheck.status,0);
+    decode(pin(prefixCheck.bytes,'aebe5854d885fb3ace14fb77af19944ba071127c3fd8ab5f312f75546dfe2474'),true);
     return require('./reproduce-linux').reproduce({
       'seed.bin':seedBytes, 'compiler.runelle':src, 'parse.runelle':parser, 'root.runelle':emitter,
       'entry.S':read(join(darwin,'entry.S'),'b4b206120e27830afd819c5b95ff7e4976e0b7bd14264683aeb548b084b638d4'),
       'runtime.c':read(join(darwin,'runtime.c'),'2d6a14b67ded875c6d17d5c864cbeab8498917923caf36322edfb4361a113138'),
-    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers);
+    },fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes);
   }
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'runelle-native-stages-'));
   try {

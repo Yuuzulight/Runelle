@@ -1,4 +1,4 @@
-# Private test body. The harness supplies a fresh directory with input/ and six pinned lowering sources.
+# Private test body. The harness supplies a fresh directory with input/ and seven pinned lowering sources.
 set -eu
 test "$#" -eq 0
 umask 077
@@ -188,6 +188,28 @@ package numbers b0e0cb89e13119e6a1e18a4185ab2203567afea8da6e897e6ab8cdfc01a0376e
 for stage in stage2 stage3; do
     timeout 5 ./numbers < "number.$stage" > "number.out.$stage"
     check 87a3d2fcbbf846823dd0726a233c0287075b98d2f5e27286b9d730a4fb44d440 "number.out.$stage"
+done
+
+# Input starts at the lookahead following the limit keyword.
+{
+    sed -n '1,71p;88,103p' ../input/compiler.runelle
+    printf '%s\n' 'art main()->Int{ bump()'
+    sed -n '496,502p' ../input/compiler.runelle
+    printf '%s\n' ' return 0 }'
+} > prefix.runelle
+check 416832b70352a2faa25260774a97d6ca2943dc2b6b4342d47832c3425e87886b prefix.runelle
+check 93d2c621ea45dfece7380483c208459db32c5880ffbfb7d4901b1de0e309ed61 ../prefixes.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../prefixes.runelle > "prefixes.$stage"
+    timeout 5 "./$stage" < prefix.runelle > "prefix.$stage"
+    check 383b3ac569f4409b18cf63937bbcf9c42caca2ade61b7ae238f8831c54d77306 "prefix.$stage"
+done
+cmp prefixes.stage2 prefixes.stage3
+cp prefixes.stage3 prefixes.bin
+package prefixes aebe5854d885fb3ace14fb77af19944ba071127c3fd8ab5f312f75546dfe2474
+for stage in stage2 stage3; do
+    timeout 5 ./prefixes < "prefix.$stage" > "prefix.out.$stage"
+    check c44b7c6c13eab32135e2e4dbbb0e0b57e21eaf07cafac46b383238f76fefdcbc "prefix.out.$stage"
 done
 
 for source in ../input/good-*; do
