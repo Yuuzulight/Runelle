@@ -484,3 +484,25 @@ test('module filter with imported predicates and the statistics digit range',()=
   qualify(modules.map(([s])=>s),null,moduleFilter,compileModuleFilter,'UnsupportedModules',null,
     new Map([[digits,{value:4,spent:119}]]),[],collectionResult,true);
 });
+
+test('map with checked destination capacity and preserved scalar receiver',()=>{
+  const {cases,limit,nominal,alias,exact,storage}=require('./form-map-cases');
+  const {map}=require('./form-ir');
+  const {compileMap}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const w=map.lower(nominal);
+  assert.throws(()=>compileMap(nominal,w,'win32-x64'),/Unsupported target/);
+  assert.throws(()=>compileMap(nominal.replace('B,p','B,q'),w,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,map,compileMap,'UnsupportedCollection',null,
+    new Map([[alias,{value:316304,spent:57}],[exact,{value:1,spent:3062}],[storage,{fault:'Storage',spent:3061}]]),
+    [3060,3061,3062,3063,3064,3070,3071,3072],collectionResult);
+});
+
+test('module map with imported static callbacks and scalar statistics pipeline',()=>{
+  const {modules,digits}=require('./form-map-cases');
+  const {moduleMap}=require('./form-ir');
+  const {compileModuleMap}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(modules.map(([s])=>s),null,moduleMap,compileModuleMap,'UnsupportedModules',null,
+    new Map([[digits,{value:13,spent:145}]]),[132,133,134,144,145,146],collectionResult,true);
+});
