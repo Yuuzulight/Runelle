@@ -1,0 +1,20 @@
+--- a/compiler/x64.js
++++ b/compiler/x64.js
+@@ -29,7 +29,16 @@
+ function encode(ir, sysv) {
+   verify(ir);
+   const bytes = [], labels = new Map(), refs = [], imports = [];
+-  const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
++  // Reuse instruction spellings only within this SysV object.
++  const patterns = new Map();
++  const emit = sysv ? hex => {
++    let code = patterns.get(hex);
++    if (!code) {
++      code = Buffer.from(hex,'hex');
++      patterns.set(hex,code);
++    }
++    for (let i=0; i<code.length; ++i) bytes.push(code[i]);
++  } : hex => bytes.push(...Buffer.from(hex,'hex'));
+   const word = v => bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
+   const mark = key => labels.set(key,bytes.length);
+   function branch(hex,key) {
