@@ -5,10 +5,13 @@
 const v1=require('./bytes-explicit-v1');
 const v2=require('./bytes-explicit-v2');
 
-function encode(wire,plan,conditional) {
-  (conditional?v2:v1).check(wire,plan);
+const v3=require('./bytes-explicit-v3');
+function encode(wire,plan,profile) {
+  profile.check(wire,plan);
+  const conditional=profile!==v1;
   const [,rows,root]=JSON.parse(plan);
-  const bytes=[], labels=new Map(), fixups=[], locations=[];
+  const bytes=[], labels=new Map(), fixups=[], loops=[];
+  let locations=[];
   let slots=0, fuel=0;
   const put=(...xs)=>bytes.push(...xs);
   const word=x=>put(x&255,x>>>8&255,x>>>16&255,x>>>24);
@@ -27,11 +30,14 @@ function encode(wire,plan,conditional) {
       put(0x8b,0x84+8*reg,0x24); word(loc.offset);
     }
   }
+  function write(id) {
+    put(0x89,0x84,0x24); word(locations[id].offset);
+  }
   function save(id) {
     const offset=128+4*slots++;
     if (offset>1020) throw Error('Explicit slot limit');
     locations[id]={offset};
-    put(0x89,0x84,0x24); word(offset);
+    write(id);
   }
   // V1 has a constant reached ordinal. V2 keeps a runtime total across
   // joins and settles each straight prefix before any operation or edge.
@@ -50,7 +56,7 @@ function encode(wire,plan,conditional) {
   put(0x48,0x81,0xec); word(1024);
   put(0x45,0x31,0xc0);
   if (conditional) put(0x45,0x31,0xc9);
-  for (const [op,id,type,k,refs] of rows) {
+  for (const [op,id,type,k,refs,acc,index] of rows) {
     if (op==='visit') {
       if (!conditional && fuel===10000) {
         count();
@@ -64,6 +70,44 @@ function encode(wire,plan,conditional) {
     if (op==='const') { locations[id]={constant:k}; continue; }
     if (op==='param' || op==='call') { locations[id]=locations[refs[0]]; continue; }
     settle();
+    if (op==='loop') {
+      // Both operands have completed. Unsigned comparison rejects negatives.
+      load(refs[0],0);
+      load(refs[1],1);
+      put(0x3d); word(10000);
+      jump('Limit',0x0f,0x87);
+      const limit=Symbol();
+      loops.push({outer:locations,limit,acc,index});
+      locations=[];
+      save(limit);
+      put(0x89,0xc8);
+      save(acc);
+      put(0x31,0xc0);
+      save(index);
+      label('test'+id);
+      // EAX contains zero on entry or the incremented index on the backedge.
+      put(0x3b,0x84,0x24); word(locations[limit].offset);
+      jump('exit'+id,0x0f,0x83);
+      continue;
+    }
+    if (op==='next') {
+      const loop=loops.at(-1);
+      load(type,0); // verified body result
+      write(loop.acc);
+      load(loop.index,0);
+      put(0xff,0xc0);
+      write(loop.index);
+      jump('test'+id,0xe9);
+      continue;
+    }
+    if (op==='exit') {
+      const loop=loops.pop();
+      label('exit'+id);
+      load(loop.acc,0);
+      locations=loop.outer;
+      save(id);
+      continue;
+    }
     if (op==='branch') {
       load(type,0); // branch row's third field is the predicate ID
       put(0x85,0xc0);
@@ -151,6 +195,7 @@ function encode(wire,plan,conditional) {
   return code;
 }
 module.exports={
-  explicitText:(wire,plan)=>encode(wire,plan,false),
-  conditionalText:(wire,plan)=>encode(wire,plan,true),
+  explicitText:(wire,plan)=>encode(wire,plan,v1),
+  conditionalText:(wire,plan)=>encode(wire,plan,v2),
+  repeatText:(wire,plan)=>encode(wire,plan,v3),
 };

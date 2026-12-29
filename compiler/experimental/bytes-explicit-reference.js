@@ -2,7 +2,7 @@
 
 // Independent source AST to GNU as. No plan, IR, encoder or allocation tables.
 const {parseScalarBytesV1}=require('../../runelle/pure');
-function reference(source,conditional=false) {
+function reference(source,conditional=false,repeat=false) {
   const {root}=parseScalarBytesV1(source);
   const lines=['.intel_syntax noprefix','.text','sub rsp,1024','xor r8d,r8d'];
   const emit=(...xs)=>lines.push(...xs);
@@ -45,6 +45,21 @@ function reference(source,conditional=false) {
     if (n.kind==='call') return walk(n.fn.body,inputs);
     const [a,b]=inputs;
     charge();
+    if (repeat && n.kind==='repeat') {
+      const id=branch++;
+      emit('mov eax,'+a,'mov ecx,'+b,'cmp eax,10000','{disp32} ja limit');
+      const total=store();
+      emit('mov eax,ecx');
+      const acc=store();
+      emit('xor eax,eax');
+      const index=store();
+      emit('test'+id+': cmp eax,'+total,'{disp32} jae exit'+id);
+      const value=walk(n.fn.body,[acc,index]);
+      charge();
+      emit('mov eax,'+value,'mov '+acc+',eax','mov eax,'+index,'inc eax',
+        'mov '+index+',eax','{disp32} jmp test'+id,'exit'+id+': mov eax,'+acc);
+      return store();
+    }
     const fuel=conditional?'':'mov r9d,'+visits;
     if (n.kind==='length') emit('mov eax,[rdi+4]');
     else if (n.kind==='byte') {
