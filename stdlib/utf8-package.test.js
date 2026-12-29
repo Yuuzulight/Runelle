@@ -6,7 +6,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {runner}=require('../pkg');
 test('UTF-8 module works in an offline digest-pinned package and rejects stdlib drift',()=>{
-  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'runelle-utf8-'));
+  const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'runelle-utf8-')));
   try{
     const rootDir=path.join(tmp,'app'),stdlibDir=path.join(tmp,'stdlib');
     fs.mkdirSync(rootDir);fs.mkdirSync(stdlibDir);
