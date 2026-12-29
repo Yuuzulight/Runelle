@@ -8,6 +8,14 @@
 .endif
 .Lprobe:
 .incbin "direct.bin"
+.ifdef ARGS
+.set endcode,12416
+.set capacity,79
+.set meta,16864
+.set produced,meta+20+4+79+48
+.set frame,18944
+.set alloc,27200
+.else
 .ifdef PARAM
 .set VALUE,1
 .endif
@@ -41,6 +49,7 @@
 .set meta,16456
 .set frame,16704
 .set alloc,25088
+.endif
 .endif
 .endif
 .org endcode,0x90
@@ -104,6 +113,224 @@
     xor eax,eax
     ret
 
+.ifdef ARGS
+# ARGS. The pre-bound suffix owns one live local and one parameter.
+# Each result records the resolved token, remaining arity, pc, scanner
+# count, delimiter and lookahead. No prefix bytes are addressable.
+.Lscalar:
+    cmp ecx,13
+    jbe .Lok
+    cmp ecx,16
+    je .Lok
+    lea eax,[rcx-40]
+    cmp eax,2
+    jbe .Lok
+    cmp ecx,60
+    je .Lok
+    lea eax,[rcx-64]
+    cmp eax,2
+    jbe .Lok
+    lea eax,[rcx-80]
+    cmp eax,4
+    jbe .Lok
+    lea eax,[r12+3800]
+    cmp ecx,eax
+    je .Lok
+    cmp ecx,300
+    je .Lok
+    cmp ecx,1400
+    je .Lok
+    cmp ecx,2500
+    je .Lok
+    cmp ecx,3700
+    jne .Lbad
+.Lok:
+    ret
+.Lget:
+    cmp ecx,4126
+    jae .LbyteRead
+    lea eax,[rcx-100]
+    cmp eax,128
+    jae .LscalarRead
+    cmp eax,r12d
+    jb .Lbad
+    cmp eax,[r15+28]
+    jae .Lbad
+    jmp .Lload
+.LscalarRead:
+    call .Lscalar
+    jmp .Lload
+.LbyteRead:
+    lea eax,[rcx-4096]
+    cmp eax,[r15+12]
+    jae .Lbad
+.Lload:
+    mov eax,[r15+rcx*4]
+    ret
+.Lput:
+    cmp ecx,4126
+    jae .LbyteWrite
+    lea eax,[rcx-100]
+    cmp eax,128
+    jb .LstackWrite
+    call .Lscalar
+    cmp ecx,7
+    je .Ldepth
+    cmp ecx,3
+    je .Ladvance
+    cmp ecx,42
+    je .Lmatch
+    cmp ecx,82
+    je .Lmatch
+    cmp ecx,3800
+    jae .Lzero
+    .macro fixed index,val
+    cmp ecx,\index
+    jne 1f
+    cmp edx,\val
+    jne .Lbad
+    jmp .Lstore
+1:
+    .endm
+    fixed 300,262
+    fixed 1400,11
+    fixed 2500,2
+    fixed 11,1
+    fixed 3700,281
+    fixed 84,280
+    fixed 66,0
+    cmp ecx,40
+    je .Lscope
+    cmp ecx,80
+    jne .Lstore
+.Lscope:
+    mov eax,[r15+rcx*4]
+    xor eax,1
+    cmp eax,edx
+    jne .Lbad
+    jmp .Lstore
+.Lzero:
+    test edx,edx
+    jne .Lbad
+    jmp .Lstore
+.Ladvance:
+    mov eax,[r15+12]
+    test eax,eax
+    jnz 1f
+    cmp edx,30
+    jne .Lbad
+1:
+    cmp edx,r13d
+    ja .Lbad
+    mov eax,[r15+produced]
+    add eax,30
+    cmp edx,eax
+    jne .Lbad
+    jmp .Lstore
+.LbyteWrite:
+    lea eax,[rcx-4096]
+    cmp eax,r13d
+    jae .Lbad
+    sub eax,30
+    cmp eax,[r15+produced]
+    jne .Lbad
+    cmp edx,255
+    ja .Lbad
+    inc DWORD PTR [r15+produced]
+    jmp .Lstore
+.Lmatch:
+    test edx,edx
+    jz .Lstore
+    cmp edx,1
+    jne .Lbad
+    cmp DWORD PTR [r15+rcx*4-8],1
+    jne .Lbad
+    mov eax,[r15+28]
+    sub eax,r12d
+    cmp eax,4
+    jb .Lbad
+    mov eax,[r15+28]
+    mov esi,[r15+rax*4+396]
+    mov edi,281
+    cmp ecx,42
+    je 1f
+    dec edi
+1:
+    cmp esi,edi
+    jne .Lbad
+    mov eax,[r15+steps]
+    cmp eax,2
+    jae .Lbad
+    imul eax,eax,24
+    cmp DWORD PTR [r15+rax+trace],0
+    jne .Lbad
+    mov [r15+rax+trace],esi
+    jmp .Lstore
+.LstackWrite:
+    cmp eax,r12d
+    jb .Lbad
+    cmp eax,[r15+28]
+    je .Lpush
+    inc eax
+    cmp eax,[r15+28]
+    jne .Lbad
+    sub eax,r12d
+    cmp eax,1
+    jne 1f
+    cmp DWORD PTR [r15+rcx*4],262
+    jne .Lbad
+    jmp .Lzero
+1:
+    cmp eax,3
+    jne .Lbad
+    mov eax,[r15+steps]
+    cmp eax,2
+    jae .Lbad
+    mov edi,2
+    sub edi,eax
+    cmp edi,[r15+rcx*4]
+    jne .Lbad
+    dec edi
+    cmp edi,edx
+    jne .Lbad
+    imul eax,eax,24
+    lea rdi,[r15+rax+trace]
+    cmp DWORD PTR [rdi],0
+    je .Lbad
+    mov [rdi+4],edx
+    mov esi,[r15+12]
+    mov [rdi+8],esi
+    mov esi,[r15+8]
+    mov [rdi+12],esi
+    mov esi,[r15+4]
+    mov [rdi+16],esi
+    mov esi,[r15]
+    mov [rdi+20],esi
+    inc DWORD PTR [r15+steps]
+    jmp .Lstore
+.Lpush:
+    cmp DWORD PTR [r15+pending],0
+    jne .Lbad
+    inc DWORD PTR [r15+pending]
+    jmp .Lstore
+.Ldepth:
+    cmp edx,128
+    ja .Lbad
+    mov eax,edx
+    sub eax,r12d
+    cmp eax,5
+    ja .Lbad
+    mov eax,[r15+pending]
+    lea eax,[rax+rax-1]
+    add eax,[r15+28]
+    cmp edx,eax
+    jne .Lbad
+    mov DWORD PTR [r15+pending],0
+.Lstore:
+    mov [r15+rcx*4],edx
+    xor eax,eax
+    ret
+.else
 # Only the pinned scalar cells, scope snapshots and emitted bytes.
 .ifdef CALLER
 .set phase,changes+4
@@ -615,6 +842,7 @@
     jmp .Lstore
 .endif
 
+.endif
 # Fixed stdin/stdout test transport only. The probe cannot access the
 # transport. Stack and snapshot are disjoint from the downward call stack.
 _start:
@@ -648,7 +876,11 @@ _start:
     ja .Lbad
     mov [r15+28],r12d
     movzx r13d,BYTE PTR [rbx+1]
+.ifdef ARGS
+    cmp r13d,109
+.else
     cmp r13d,capacity
+.endif
     ja .Lbad
     cmp DWORD PTR [rbx+2],0x42534e52
     jne .Lbad
@@ -688,6 +920,19 @@ _start:
     jne .Lbad
     cmp [r15+28],r12d
     jne .Lbad
+.ifdef ARGS
+    cmp DWORD PTR [r15+160],0
+    jne .Lbad
+    cmp DWORD PTR [r15+320],0
+    jne .Lbad
+    cmp DWORD PTR [r15+steps],2
+    jne .Lbad
+    mov eax,[r15+produced]
+    cmp eax,[r15+writes]
+    jne .Lbad
+    add eax,30
+    cmp eax,[r15+12]
+.else
 .ifdef BIND
     cmp DWORD PTR [r15+160],0
     jne .Lbad
@@ -768,6 +1013,7 @@ _start:
 .else
     cmp DWORD PTR [r15+writes],18
 .endif
+.endif
     jne .Lbad
     mov eax,[r15+length]
     cmp [r15+cursor],eax
@@ -777,6 +1023,9 @@ _start:
     jne .Lbad
     cmp [r15+8],eax
     jne .Lbad
+.ifdef ARGS
+    mov edx,capacity+48
+.else
 .ifdef BIND
 .ifdef VALUE
     mov edx,capacity+1536+256+64
@@ -793,6 +1042,7 @@ _start:
     jne .Lbad
     imul edx,eax,24
     add edx,18
+.endif
 .endif
     lea rsi,[r15+record]
     mov edi,1

@@ -347,3 +347,15 @@ cmp call/special.stage2 call/special.stage3
 cmp call/body.stage2 call/body.stage3
 cp call/special.stage3 call/special.bin
 package call/special 45fac0755c1302adff897c6b5afe9d0d958ae3014f32073a1fa89f39eca68df0
+
+check 9b45f1b7097b5fc63fd6107d68bb45352df402b5144defcd3d30057ad712c727 ../args.runelle
+check 59a986a8d802d03596cd7b6dbb1d938f3296d1edebd29fc5fae253d2e0d08c89 ../args-lower.runelle
+mkdir args
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../args.runelle > "args/body.$stage"
+    timeout 5 "./$stage" < ../args-lower.runelle > "args/special.$stage"
+done
+cmp args/special.stage2 args/special.stage3
+cmp args/body.stage2 args/body.stage3
+cp args/special.stage3 args/special.bin
+package args/special 47911275f16afb24e068ed5122a34646b447a688f34969deb7cf25e44aac7c4c

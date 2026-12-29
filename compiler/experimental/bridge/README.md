@@ -1373,10 +1373,57 @@ terminal read error, wrong arity, stack exhaustion and every short
 capacity. The gate rejects 620 malformed lowering inputs and separately
 checks 13 corrupt diagnostic records, including invalid displacements.
 
-The next dependency is checked nonliteral argument evaluation, starting
-with the pinned binary arithmetic path. Multiple target declarations,
-nested calls, named types, recursive bodies, tick() and scalar
-self-compilation remain unqualified.
+### Ordered arguments in a live frame (ARGS)
+
+This separate Linux test starts at the return expression of g in the
+following fixed compiler input. The complete hosted compiler and GNU
+assembler independently cover the surrounding program.
+
+```
+system art f(a:Int,b:Int)->Int { return a }
+art g(x:Int)->Int { bind y=x return f(add(x,1),add(y,-1)) }
+return 0
+```
+
+The private probe preloads f at PC 11 with two Int parameters and no
+other lookup targets. It starts output at PC 30, after the g prologue
+and initializer. No prefix bytes can be read or written. Only the
+expression through the closing brace is supplied in the RNSB frame.
+The cursor and 8193-byte input ceiling therefore apply to this suffix.
+Native prefix parsing and transfer of live scope from a declaration to
+this expression are still missing.
+
+* `args-probe.inc` specializes the pinned expr path (lines 294–331)
+  and the add arm of binary (151–153). Each argument loads x at RBP+16
+  or y at RBP−8 using value, local, param and slot. An optional add saves
+  that value, emits a signed literal and restores the saved operand
+  before ADD. The exact check routine emits JNO past the status 3 trap.
+  Each finished Int is pushed once. The compiler's three caller slots
+  plus one name and optional nested name must fit its 128-cell stack.
+* The depth guard follows both arguments. CALL targets only byte 11,
+  f reads the first argument at RBP+24 and RET removes 16 bytes. The
+  caller restores R14D, releases y using leave, pops RBP and returns
+  with 8 bytes of cleanup. The pinned compiler initializes depth to 512.
+  There is no loop tick in this expression. No scalar visit budget is
+  substituted for bootstrap depth.
+* `args-check.js` compares complete programs and 35/57/79-byte suffixes
+  for 49 ordered pairs plus one padded boundary. It checks the emitted
+  guards and models competing first faults with five Int values and
+  depths 0, 1 and 512 against exact arithmetic. These 750 comparisons
+  inspect data only. The generated programs never execute.
+* The 12416-byte probe and 38417-byte native lowering pass have separate
+  assembly oracles. Each fresh build checks 505 service and trap sites,
+  508 malformed lowerings, 200 native traces at two stack bases with
+  replay, and 191 empty-output failures. Each 127-byte success record
+  has 79 output bytes including zero padding and two observations of
+  resolved name, remaining count, absolute PC, read count, token and
+  lookahead. Failures include every short absolute capacity, malformed
+  source, stack exhaustion and terminal read errors competing with
+  decimal range checks. The previous literal-only probe stays pinned.
+
+The next dependency is carrying the live frame from a parsed declaration
+into the caller. General operand trees, nested calls, named types,
+recursive bodies, tick() and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
 table. The public scalar parser and both hosted version 4 parsers still
@@ -1449,7 +1496,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all twenty-five raw and linked programs and
+oracles. The two runs must agree on all twenty-seven raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
