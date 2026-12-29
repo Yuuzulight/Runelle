@@ -6,13 +6,16 @@ const typed=Object.getPrototypeOf(Uint8Array.prototype);
 const get=k=>Object.getOwnPropertyDescriptor(typed,k).get;
 const size=get('byteLength'),storage=get('buffer');
 function requireLayout(ok) { if (!ok) throw Error('Invalid form layout'); }
-function copy(bytes) {
-  requireLayout(types.isUint8Array(bytes) && size.call(bytes)===16 &&
+function snapshot(bytes,width) {
+  requireLayout(types.isUint8Array(bytes) && size.call(bytes)===width &&
     !types.isSharedArrayBuffer(storage.call(bytes)));
-  const owned=new Uint8Array(16);
+  const owned=new Uint8Array(width);
   owned.set(bytes);
   return owned;
 }
+
+const copy=bytes=>snapshot(bytes,16);
+const copyWide=bytes=>snapshot(bytes,48);
 
 // Type tags are static and local to a single verified program. No external
 // byte sequence is accepted as an argument by generated code.
@@ -125,5 +128,5 @@ module.exports={
   selectorLayout:(source,wire)=>build(source,wire,selectors.prepare),
   grantLayout:(source,wire)=>build(source,wire,grants.prepare),
   monoLayout:(source,wire)=>build(source,wire,mono.prepare),
-  orderedRoutines,copy,validate,decode,result
+  orderedRoutines,copy,copyWide,validate,decode,result
 };

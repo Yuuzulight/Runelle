@@ -20,6 +20,8 @@ module.exports=function reference(source) {
   }
   const routines=ranked.sort((a,b)=>a[0]-b[0]).map(row=>row[1]);
   routines.push({body:p.root,types:[]});
+  const wide=Array.from(p.data.values()).some(d=>d.kind==='collection' && d.capacity>3);
+  const size=t=>wide && p.data.has(t)?48:16;
   const collections=Array.from(p.data.values()).some(d=>d.kind==='collection');
   emit('push rbp','push r12','sub rsp,8','mov r12,rsp','xor r10d,r10d');
   if (collections) emit('mov r11d,4096');
@@ -45,13 +47,16 @@ module.exports=function reference(source) {
     emit('F'+id+':','push rbp','mov rbp,rsp');
     let depth=0;
     const bindings=[];
-    function save() {
-      depth++;
-      emit('sub rsp,16','movdqa [rsp],xmm0');
+    function save(type) {
+      const bytes=size(type);
+      depth+=bytes/16;
+      emit('sub rsp,'+bytes,'movdqa [rsp],xmm0');
+      for (let i=1;i<bytes/16;i++) emit('movdqa [rsp+'+16*i+'],xmm'+i);
     }
-    function release() {
-      if (--depth<0) throw Error('Stack underflow');
-      emit('add rsp,16');
+    function release(type) {
+      depth-=size(type)/16;
+      if (depth<0) throw Error('Stack underflow');
+      emit('add rsp,'+size(type));
     }
     function tree(n) {
       const before=depth;
@@ -68,15 +73,21 @@ module.exports=function reference(source) {
             if (!saved || saved>depth) throw Error('Invalid arm binding');
             return emit('{disp32} movdqa xmm0,[rbp-'+16*saved+']');
           }
-          return emit('{disp32} movdqa xmm0,[rbp+'+(fn.types.length-n.index)*16+']');
+          for (let i=0;i<size(n.type)/16;i++) {
+            const offset=fn.types.slice(n.index+1).reduce((a,t)=>a+size(t),16)+16*i;
+            emit('{disp32} movdqa xmm'+i+',[rbp+'+offset+']');
+          }
+          return;
         case 'const': return emit('mov eax,'+n.value,'movd xmm0,eax');
-        case 'empty': return emit('pxor xmm0,xmm0');
+        case 'empty':
+          for (let i=0;i<size(n.type)/16;i++) emit('pxor xmm'+i+',xmm'+i);
+          return;
         case 'size': tree(n.args[0]); return emit('movd eax,xmm0','movd xmm0,eax');
         case 'at': case 'push': {
           const [base,arg]=n.args,d=p.data.get(base.type);
-          if (d.kind!=='collection' || d.capacity<1 || d.capacity>3 ||
+          if (d.kind!=='collection' || d.capacity<1 || d.capacity>(wide?8:3) ||
               (d.element!=='Int' && d.element!=='Bool')) throw Error('Unsupported collection');
-          tree(base); save(); tree(arg);
+          tree(base); save(base.type); tree(arg);
           emit('movd ecx,xmm0');
           const append=n.kind==='push';
           if (append) {
@@ -94,7 +105,10 @@ module.exports=function reference(source) {
               append?'mov '+slot+',ecx':'mov eax,'+slot,'{disp32} jmp '+b,label+':');
           }
           emit('ud2',b+':',append?'movdqa xmm0,[rsp]':'movd xmm0,eax');
-          return release();
+          if (append) {
+            for (let i=1;i<size(base.type)/16;i++) emit('movdqa xmm'+i+',[rsp+'+16*i+']');
+          }
+          return release(base.type);
         }
         case 'match': {
           const [subject,...arms]=n.args;
@@ -154,11 +168,11 @@ module.exports=function reference(source) {
           return;
         }
         case 'call':
-          for (const arg of n.args) { tree(arg); save(); }
+          for (const arg of n.args) { tree(arg); save(arg.type); }
           if (routines.indexOf(n.fn)<0 || routines.indexOf(n.fn)>=id)
             throw Error('Unbound or recursive reference');
           emit('call F'+routines.indexOf(n.fn));
-          for (const arg of n.args) release();
+          for (const arg of n.args.slice().reverse()) release(arg.type);
           return;
         case 'if':
           tree(n.args[0]);

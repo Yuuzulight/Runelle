@@ -1,13 +1,15 @@
 'use strict';
 const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 
-// Direct SSE2 encoding. Static types bind every use of a 16-byte slot.
+// Direct SSE2 encoding. Static types bind each value to one or three 16-byte blocks.
 // Only the private fixture harness links these objects.
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
-  const [version,rows,calls]=JSON.parse(plan),fields=new Map(rows);
-  const collections=version==='CollectionSlots1';
+  const [version,rows,calls,peaks]=JSON.parse(plan),fields=new Map(rows);
+  const wide=version==='CollectionSlots2';
+  const collections=wide || version==='CollectionSlots1';
+  const large=t=>wide && fields.has(t);
   const functions=JSON.parse(wire)[2];
   const bytes=[],refs=[],labels=new Map();
   const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
@@ -16,11 +18,17 @@ function encode(source,wire,target,profile) {
   function jump(hex,key) { emit(hex); refs.push([key,bytes.length]); word(0); }
   const scalar=()=>emit('660f6ec0'); // movd xmm0,eax clears upper lanes
   const low=()=>emit('660f7ec0');
-  let depth=0;
-  function spill() { depth++; emit('4883ec10660f7f0424'); }
-  function drop() {
-    if (--depth<0) throw Error('Slot underflow');
-    emit('4883c410');
+  let depth=0,peak=0;
+  function spill(triple=false) {
+    depth+=triple?3:1;
+    peak=Math.max(peak,depth*16);
+    if (triple) emit('4883ec30660f7f0424660f7f4c2410660f7f542420');
+    else emit('4883ec10660f7f0424');
+  }
+  function drop(triple=false) {
+    depth-=triple?3:1;
+    if (depth<0) throw Error('Slot underflow');
+    emit(triple?'4883c430':'4883c410');
   }
   emit('5541544883ec084989e44531d2');
   if (collections) emit('41bb00100000'); // r11d = remaining copy slots
@@ -35,6 +43,7 @@ function encode(source,wire,target,profile) {
 
   for (const [id,[,,body]] of functions.entries()) {
     mark(id); emit('554889e5');
+    peak=0;
     const slots=calls[id][0].map(row=>row[1]);
     function visit([op,t,k,args]) {
       const alt=Symbol(),end=Symbol();
@@ -43,13 +52,18 @@ function encode(source,wire,target,profile) {
         case 'const': emit('b8'); word(k); return scalar();
         case 'param':
           if (!Number.isInteger(slots[k])) throw Error('Unbound slot');
-          emit('660f6f85'); return word(slots[k]);
-        case 'empty': return emit('660fefc0');
+          emit('660f6f85'); word(slots[k]);
+          if (large(t)) {
+            emit('660f6f8d'); word(slots[k]+16);
+            emit('660f6f95'); word(slots[k]+32);
+          }
+          return;
+        case 'empty': return emit(wide?'660fefc0660fefc9660fefd2':'660fefc0');
         case 'size': visit(args[0]); low(); return scalar();
         case 'push': case 'at': {
           const [,capacity,,offsets]=fields.get(k);
           const push=op==='push';
-          visit(args[0]); spill(); visit(args[1]);
+          visit(args[0]); spill(wide); visit(args[1]);
           emit('660f7ec1'); // ecx = value or signed index
           if (push) {
             emit('8b042483f8'); bytes.push(capacity); jump('0f83','capacity');
@@ -66,9 +80,11 @@ function encode(source,wire,target,profile) {
             jump('e9',end); mark(next);
           }
           emit('0f0b'); mark(end);
-          if (push) emit('660f6f0424');
-          else scalar();
-          return drop();
+          if (push) {
+            emit('660f6f0424');
+            if (wide) emit('660f6f4c2410660f6f542420');
+          } else scalar();
+          return drop(wide);
         }
         case 'variant': {
           const [,tag,payload,start,width]=fields.get(t)[k];
@@ -131,9 +147,10 @@ function encode(source,wire,target,profile) {
           visit(args[0]); low(); emit('85c0'); jump('0f84',alt);
           visit(args[1]); jump('e9',end); mark(alt); visit(args[2]); return mark(end);
         case 'call':
-          for (const child of args) { visit(child); spill(); }
+          for (const child of args) { visit(child); spill(large(child[1])); }
+          if (wide) peak=Math.max(peak,depth*16+16+peaks[k]);
           jump('e8',k);
-          for (let i=0;i<args.length;i++) drop();
+          for (let i=args.length-1;i>=0;i--) drop(large(args[i][1]));
           return;
         case 'not': visit(args[0]); low(); emit('83f001'); return scalar();
       }
@@ -152,6 +169,7 @@ function encode(source,wire,target,profile) {
       scalar();
     }
     visit(body);
+    if (wide && peak!==peaks[id]) throw Error('Stack peak mismatch');
     if (depth || slots.length!==calls[id][0].length) throw Error('Unbalanced slots');
     emit('5dc3');
   }
@@ -215,6 +233,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileWide:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').layout),
   compileCollection:(source,wire,target)=>encode(source,wire,target,require('./form-collection-layout').layout),
   compilePayload:(source,wire,target)=>encode(source,wire,target,require('./form-payload-layout').layout),
   compileElement:(source,wire,target)=>encode(source,wire,target,require('./form-element-layout').layout),
