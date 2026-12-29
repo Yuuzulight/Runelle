@@ -19,7 +19,7 @@ const invalidDigits=[0,1,2,3,4].map(k=>{
 const digitBudgets=[...Array.from({length:508},(_,i)=>i),9999,10000]
   .flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 
-function digitReference(){
+function digitReference(combine=false){
   const charge=n=>['add DWORD PTR [rsp+8],'+n,'cmp ecx,DWORD PTR [rsp+8]','jb short no_fuel'];
   return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     'xor eax,eax','mov r10d,20','init_slots:','dec r10d','mov DWORD PTR [r8+r10*4],eax',
@@ -28,8 +28,8 @@ function digitReference(){
     'padding_loop:','cmp eax,256','jae short check_count','cmp BYTE PTR [rdx+rax*1+8],0',
     'jne short invalid_frame','inc eax','jmp short padding_loop','invalid_frame:',
     'mov eax,0FFFFFFFFh','ret','check_count:','cmp DWORD PTR [rdx+4],16','jbe short read_block',
-    'cmp ecx,231','jb short no_fuel','mov eax,500E7h','shl rax,32','ret','read_block:',
-    'imul eax,DWORD PTR [rdx+4],13','add eax,10','mov DWORD PTR [rsp+8],eax',
+    combine?'cmp ecx,235':'cmp ecx,231','jb short no_fuel',combine?'mov eax,500EBh':'mov eax,500E7h','shl rax,32','ret','read_block:',
+    'imul eax,DWORD PTR [rdx+4],13',combine?'add eax,14':'add eax,10','mov DWORD PTR [rsp+8],eax',
     'cmp ecx,DWORD PTR [rsp+8]','jae short filter_loop','no_fuel:','mov eax,30000h',
     'add eax,ecx','shl rax,32','ret','filter_loop:','cmp r10d,DWORD PTR [rdx+4]',
     'jae short filter_done',...charge(12),'movzx eax,BYTE PTR [rdx+r10*1+8]',

@@ -734,3 +734,14 @@ test('Linux ModuleInput1 and Windows runtime filter and map shared source corpus
     qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
       new Map(),extra,repeatResult,true,input);
 });
+
+test('Linux ModuleInput1 and Windows checked combine shared source corpus',()=>{
+  const {combines}=require('./form-win64-combine');
+  const {moduleInput}=require('./form-ir');
+  const {compileInput}=require('./form-native');
+  const {repeatResult}=require('./form-collection-layout');
+  const extra=Array.from({length:441},(_,i)=>i+129);
+  for(const {source,input} of combines)
+    qualify([source],null,moduleInput,compileInput,'UnsupportedModules',null,
+      new Map(),extra,repeatResult,true,input);
+});

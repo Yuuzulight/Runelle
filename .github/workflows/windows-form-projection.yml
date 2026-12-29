@@ -1,7 +1,7 @@
-name: Windows x64 private Forms with runtime digit filter and map
+name: Windows x64 private Forms with runtime count and sum
 on:
   push:
-    branches: [codex/win64-digit-map]
+    branches: [codex/win64-combine]
     paths:
       - 'compiler/experimental/form-win64*'
       - '.github/workflows/windows-form-projection.yml'
@@ -62,5 +62,13 @@ jobs:
           $invoke = node cli.js run-modules $source --input $file stdlib/ascii.runelle stdlib/bounds.runelle
           if ("$invoke" -cne '3') { throw 'Unexpected digit count' }
           Write-Host "Digits $inspect $invoke"
+          foreach ($field in @('count','sum')) {
+            $source = "compiler/experimental/form-win64-$field.runelle"
+            $inspect = node cli.js check-modules $source stdlib/ascii.runelle stdlib/bounds.runelle
+            $invoke = node cli.js run-modules $source --input $file stdlib/ascii.runelle stdlib/bounds.runelle
+            $want = if ($field -eq 'sum') { '12' } else { '3' }
+            if ("$inspect" -cne 'OK' -or "$invoke" -cne $want) { throw 'Unexpected combine result' }
+            Write-Host "Combine $field $inspect $invoke"
+          }
       - name: Check fixed witnesses, MSVC objects, PE links and ABI records
         run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/experimental/form-sixteen.test.js compiler/experimental/form-input.test.js compiler/windows-toolchain.test.js
