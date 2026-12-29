@@ -3,13 +3,13 @@
     "source": "system limit 0 mut art f()->Int{var x=40 set x=add(x,2) return x} return f()",
     "output": "",
     "status": 42,
-    "bytes": "8945f8"
+    "bytes": "89c3"
   },
   {
     "source": "system limit 0 mut art f(p:Int)->Int{var x=p set x=add(x,2) return x} return f(40)",
     "output": "",
     "status": 42,
-    "bytes": "8945f8"
+    "bytes": "89c3"
   },
   {
     "source": "system limit 0 mut art main()->Int{var x=40 if 1 {var y=2 set x=add(x,y)} else {} return x}",
@@ -56,7 +56,7 @@
     "input": "01000100",
     "output": "42",
     "status": 6,
-    "bytes": "8945f8",
+    "bytes": "89c3",
     "limited": true
   },
   {

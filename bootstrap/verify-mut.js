@@ -38,7 +38,9 @@ function build(bin, exe) {
     '-Blob', bin, '-Out', exe, '-ToolDir', path.dirname(linker), '-Kernel32', sdk]);
 }
 function compile(exe, source, invalid = false) {
-  const raw = run(exe, [], Buffer.from(source), invalid ? 2 : 0);
+  let raw;
+  try { raw = run(exe, [], Buffer.from(source), invalid ? 2 : 0); }
+  catch (error) { error.message += '\nCompiling fixture: ' + source.slice(0, 300); throw error; }
   assert.equal(raw.length === 0, invalid, 'unexpected compile output length: ' + source);
   return raw;
 }
@@ -73,6 +75,7 @@ try {
     ['local-rhs', require('./fixtures/local-rhs.json')],
     ['overflow-trap', require('./fixtures/overflow-trap.json')],
     ['compare-branch', require('./fixtures/compare-branch.json')],
+    ['register-cache', require('./fixtures/register-cache.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
@@ -99,7 +102,7 @@ try {
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture
   // also contains a store to the first verified live negative frame slot.
-  const limited = cases.find(item => item.limited);
+  const limited = require('./fixtures/register-cache.json').find(item => item.cacheStore);
   for (const n of [2, 3]) {
     fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
       compile(stages[n - 1].exe, limited.source));
@@ -107,8 +110,8 @@ try {
   verifyDecoder(true);
   const stage2 = path.join(dir, 'loops12-stage2.bin');
   const original = fs.readFileSync(stage2);
-  const store = original.indexOf(Buffer.from('8945f8', 'hex'));
-  assert.ok(store >= 0, 'expected first-local store');
+  const store = original.indexOf(Buffer.from('8945e0', 'hex'));
+  assert.ok(store >= 0, 'expected fourth mutable slot spill store');
   // These are inert byte buffers, never packaged or executed. Reject a
   // nonnegative and an unaligned RBP store displacement.
   try {
@@ -127,14 +130,14 @@ try {
   // Exercise the same two-tick/four-service decoder boundary with a direct
   // arithmetic memory operand in the limited profile. Keep these mutations
   // inert; aligned negative frame slots are the only new decoded addresses.
-  const localLimited = require('./fixtures/local-rhs.json').find(item => item.memoryLimited);
+  const localLimited = require('./fixtures/register-cache.json').find(item => item.cacheMemory);
   for (const n of [2, 3]) {
     fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
       compile(stages[n - 1].exe, localLimited.source));
   }
   verifyDecoder(true);
   const localRaw = fs.readFileSync(stage2);
-  const memory = localRaw.indexOf(Buffer.from('0345f0', 'hex'));
+  const memory = localRaw.indexOf(Buffer.from('0345d8', 'hex'));
   assert.ok(memory >= 0, 'expected direct RHS local load');
   try {
     for (const bad of [0x00, 0xf9]) {
@@ -161,7 +164,7 @@ try {
     for (const [mutate, reason] of [
       [bytes => bytes.writeInt32LE(0 - (jo + 6), jo + 2), /invalid overflow target/],
       [bytes => bytes.writeInt32LE(22 - (jo + 6), jo + 2), /invalid overflow target/],
-      [bytes => { bytes[18] = 4; }, /invalid overflow target/],
+      [bytes => { bytes[18] = 4; }, /cache instruction requires mutable profile/],
       [bytes => bytes.writeInt32LE(0, 13), /invalid overflow entry target/],
     ]) {
       const bytes = Buffer.from(localRaw);
@@ -202,6 +205,65 @@ try {
       assert.match(String(result.stderr), reason);
     }
   } finally { fs.writeFileSync(stage2, branchRaw); }
+  verifyDecoder(true);
+  // Cache declarations and returning services are indivisible. Exact
+  // full-width saves/restores cover all three cache registers, including
+  // live caches owned by callers, even if the callee has no local caches.
+  const cacheLimited = require('./fixtures/register-cache.json').find(item => item.cacheLimited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, cacheLimited.source));
+  }
+  verifyDecoder(true);
+  const cacheRaw = fs.readFileSync(stage2);
+  const wrapper = Buffer.from('5356574156415541ff5700415d415e5f5e5b', 'hex');
+  const site = cacheRaw.indexOf(wrapper);
+  const declaration = cacheRaw.indexOf(Buffer.from('5389c3', 'hex'));
+  const arithmetic = cacheRaw.indexOf(Buffer.from('01f8', 'hex'));
+  const branch = cacheRaw.indexOf(Buffer.from('39d00f85', 'hex'));
+  assert.ok(site >= 0 && declaration >= 0 && arithmetic >= 0 && branch >= 0,
+    'expected cache declaration, checked register arithmetic, guarded service and branch');
+  assert.equal(cacheRaw.subarray(arithmetic + 2, arithmetic + 4).toString('hex'), '0f80');
+  try {
+    for (const [mutate, reason] of [
+      [bytes => { bytes[site] = 0x52; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => { bytes[site + wrapper.length - 1] = 0x5a; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => { bytes[declaration + 2] = 0xc6; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => { bytes[arithmetic + 1] = 0xd9; }, /unsupported, truncated or unguarded instruction/],
+      [bytes => bytes.writeInt32LE((site + 1) - (branch + 8), branch + 4), /invalid branch or call target/],
+      [bytes => bytes.writeInt32LE((declaration + 1) - (branch + 8), branch + 4), /invalid branch or call target/],
+    ]) {
+      const bytes = Buffer.from(cacheRaw);
+      mutate(bytes);
+      fs.writeFileSync(stage2, bytes);
+      const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+        '-Directory', dir, '-Limited']);
+      assert.notEqual(result.status, 0, 'decoder accepted invalid cache control');
+      assert.match(String(result.stderr), reason);
+    }
+  } finally { fs.writeFileSync(stage2, cacheRaw); }
+  verifyDecoder(true);
+  // Explicit abort is the historical one-argument service20 form. It
+  // has the same exact full save/restore group, although it never returns.
+  const abortLimited = require('./fixtures/register-cache.json').find(item => item.cacheAbortLimited);
+  for (const n of [2, 3]) {
+    fs.writeFileSync(path.join(dir, 'loops12-stage' + n + '.bin'),
+      compile(stages[n - 1].exe, abortLimited.source));
+  }
+  verifyDecoder(true);
+  const abortRaw = fs.readFileSync(stage2);
+  const abortWrapper = Buffer.from('5356574156415541ff5720415d415e5f5e5b', 'hex');
+  const abortSite = abortRaw.indexOf(abortWrapper);
+  assert.ok(abortSite >= 0, 'expected full explicit abort wrapper');
+  try {
+    const bytes = Buffer.from(abortRaw);
+    bytes[abortSite + abortWrapper.length - 1] = 0x5a;
+    fs.writeFileSync(stage2, bytes);
+    const result = execute('pwsh', ['-NoProfile', '-File', path.join(root, 'check-r14.ps1'),
+      '-Directory', dir, '-Limited']);
+    assert.notEqual(result.status, 0, 'decoder accepted malformed explicit abort wrapper');
+    assert.match(String(result.stderr), /unsupported, truncated or unguarded instruction/);
+  } finally { fs.writeFileSync(stage2, abortRaw); }
   verifyDecoder(true);
   console.log('Mutable-local total:', total + '/' + total,
     'fixtures, strict decoder, limited wrappers and all inert controls passed');

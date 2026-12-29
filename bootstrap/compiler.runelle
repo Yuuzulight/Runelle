@@ -144,6 +144,7 @@ art tick()->Int {
   return 0
 }
 art hold()->Int {
+  if get(45) { put(4,83) emit() put(4,86) emit() put(4,87) emit() } else {}
   put(4,65) emit() put(4,86) emit()
   if get(18) { put(4,65) emit() put(4,85) emit() } else {}
   return 0
@@ -151,6 +152,7 @@ art hold()->Int {
 art load()->Int {
   if get(18) { put(4,65) emit() put(4,93) emit() } else {}
   put(4,65) emit() put(4,94) emit()
+  if get(45) { put(4,95) emit() put(4,94) emit() put(4,91) emit() } else {}
   return 0
 }
 art binary()->Int {
@@ -286,15 +288,61 @@ art locrhs()->Int {
   } else {}
   return get(47)
 }
+art regnum()->Int {
+  if lt(0,get(53)) {} else { bad() }
+  if lt(get(53),4) {} else { bad() }
+  if eq(get(53),1) { put(54,3) } else { put(54,add(get(53),4)) }
+  return get(54)
+}
+art regget()->Int {
+  put(4,137) emit() put(4,add(192,mul(regnum(),8))) emit()
+  return 0
+}
+art regput()->Int {
+  put(4,137) emit() put(4,add(192,regnum())) emit()
+  return 0
+}
+art regnew()->Int {
+  put(add(3740,get(40)),0)
+  if band(get(46),lt(get(52),3)) {
+    put(52,add(get(52),1))
+    put(53,get(52))
+    put(add(3740,get(40)),get(53))
+    put(4,add(80,regnum())) emit()
+    regput()
+  } else { put(4,80) emit() }
+  return 0
+}
+art regend()->Int {
+  put(53,get(add(3739,get(40))))
+  if get(53) {
+    if eq(get(53),get(52)) {} else { bad() }
+    put(4,add(88,regnum())) emit()
+    put(52,sub(get(52),1))
+    put(add(3739,get(40)),0)
+  } else { put(4,89) emit() }
+  return 0
+}
 art locop()->Int {
   if band(lt(0,get(47)),lt(get(47),17)) {} else { bad() }
   if immop() {} else { bad() }
   put(60,0)
-  if eq(top(),1412) { put(4,3) emit() } else {}
-  if eq(top(),20386) { put(4,43) emit() } else {}
-  if eq(top(),14252) { put(4,15) emit() put(4,175) emit() } else {}
-  if eq(top(),67268) { put(4,35) emit() } else {}
-  put(4,69) emit() put(4,sub(256,mul(8,get(47)))) emit()
+  put(53,get(add(3739,get(47))))
+  if get(53) {
+    if eq(top(),1412) { put(4,1) emit() } else {}
+    if eq(top(),20386) { put(4,41) emit() } else {}
+    if eq(top(),14252) { put(4,15) emit() put(4,175) emit() } else {}
+    if eq(top(),67268) { put(4,33) emit() } else {}
+    if eq(top(),14252) { put(4,add(192,regnum())) emit() } else {
+      put(4,add(192,mul(regnum(),8))) emit()
+    }
+  } else {
+    if eq(top(),1412) { put(4,3) emit() } else {}
+    if eq(top(),20386) { put(4,43) emit() } else {}
+    if eq(top(),14252) { put(4,15) emit() put(4,175) emit() } else {}
+    if eq(top(),67268) { put(4,35) emit() } else {}
+    put(4,69) emit() put(4,sub(256,mul(8,get(47)))) emit()
+  }
   if eq(top(),67268) {} else { check() }
   scan()
   return 0
@@ -302,14 +350,17 @@ art locop()->Int {
 art value()->Int {
   if local() {
     put(60,0)
-    put(4,139) emit() put(4,69) emit()
-    put(4,sub(256,mul(8,get(42)))) emit()
+    put(53,get(add(3739,get(42))))
+    if get(53) { regget() } else {
+      put(4,139) emit() put(4,69) emit()
+      put(4,sub(256,mul(8,get(42)))) emit()
+    }
   } else { param() }
   return 0
 }
 art leave()->Int {
   while lt(get(add(3800,sp())),get(40)) {
-    put(4,89) emit()
+    regend()
     put(40,sub(get(40),1))
     if add(get(40),get(80)) {} else { put(4,93) emit() }
   }
@@ -423,7 +474,10 @@ art setv()->Int {
   if get(add(3720,top())) {} else { bad() }
   scan() if eq(tok(),61) { scan() } else { bad() }
   expr() scalar()
-  put(4,137) emit() put(4,69) emit() put(4,sub(256,mul(8,top()))) emit()
+  put(53,get(add(3739,top())))
+  if get(53) { regput() } else {
+    put(4,137) emit() put(4,69) emit() put(4,sub(256,mul(8,top()))) emit()
+  }
   pop()
   return 0
 }
@@ -444,7 +498,7 @@ art stmt()->Int {
       if add(get(40),get(80)) {} else {
         put(4,85) emit() put(4,72) emit() put(4,137) emit() put(4,229) emit()
       }
-      put(4,80) emit()
+      regnew()
       put(add(3700,get(40)),top()) pop()
       put(add(3721,get(40)),get(46))
       put(40,add(get(40),1))
@@ -576,6 +630,7 @@ art result()->Int {
   return 0
 }
 art decl()->Int {
+  if get(52) { bad() } else {}
   if eq(tok(),get(17)) { scan() } else { bad() }
   if lt(tok(),257) { bad() } else {}
   put(72,eq(tok(),427566))
@@ -598,7 +653,7 @@ art decl()->Int {
   if get(72) { truth() } else {
     if eq(get(60),shr(get(add(1399,get(11))),24)) {} else { bad() }
   }
-  leave() finish() if eq(tok(),125) { scan() } else { bad() }
+  leave() if get(52) { bad() } else {} finish() if eq(tok(),125) { scan() } else { bad() }
   return 0
 }
 art main()->Int {

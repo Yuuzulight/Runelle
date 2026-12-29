@@ -175,8 +175,8 @@ Compiler metadata marks active mutable slots separately from names.
 
 The emitter uses a checked live local's existing negative, aligned RBP
 slot and a single Int32 store. Calls, cell-service bounds checks, R13/R14
-wrappers, loop ticks, and the fixed runtime ABI remain unchanged. Locals
-are stack-resident, not register-allocated. The ordinary scalar compiler
+wrappers, loop ticks, and the fixed runtime ABI remain unchanged. Some mutable locals can now use the experimental cache described below;
+other locals remain stack-resident. The ordinary scalar compiler
 and ABI/IR libraries have not been integrated with this prototype.
 
 The Windows CI qualification `node bootstrap/verify-mut.js` checks
@@ -260,6 +260,38 @@ and forbids entry into the detached Jcc. The new regression manifest tests
 true/false, signed operands, effects, fault ordering, zero and exhausted
 loop budget, materialized Bool values, and inert malformed branch buffers.
 No runtime speed claim without matched measurements.
+
+### Three-register mutable-local cache (stacked experiment)
+
+In the existing bounded mutable profile only, the first three simultaneously
+active mutable Int slots use EBX, ESI and EDI. Immutable bind, parameters
+and subsequent mutable locals are unchanged. A cached declaration saves
+the original full-width register in the same eight-byte stack slot, then
+initializes the Int register. The compiler tracks each active slot's cache
+mapping (cells 3740..3755) and active count (52); lexical exit restores the
+saved register in reverse scope order. Stack depth and frame/parameter
+offsets are unchanged. Loads, checked arithmetic RHS selection and set use
+the cache register for that slot; it is not addressed as local memory.
+Nested/recursive generated arts preserve caller cache state because each
+reused cache register is saved on declaration and restored on every normal
+scope exit, and unused registers are untouched.
+
+The existing private runtime ABI documents other registers as volatile.
+Every returning runtime service and explicit abort in this opted-in profile therefore saves
+all three full-width registers, then the existing R14 and R13, and
+restores all of them in reverse order. Saving all three even in an art
+with no cached locals is required for its caller's cached state. No
+runtime ABI change, pointer escape, new source spelling, altered check,
+scope/budget rule or selected-arm effect. Non-opt-in emitted forms remain
+unchanged. The strict limited decoder recognizes exact matching
+declaration and service groups and exact register operand encodings, with
+branch/call boundaries checked as before. All previous semantic fixtures
+run again; register witnesses are updated where the expected location
+changes, and separate spilled-slot controls retain strict frame offset
+coverage. Additional fixtures exercise cross-art restoration, recursion,
+service wrappers, full cache and spill, nested/sibling blocks, checked
+overflow, and budget. Malformed groups and operand bytes remain inert.
+No comparative speed claim before same-source paired benchmark results.
 
 ## Single and paired Int fields
 
