@@ -1,0 +1,121 @@
+name: Pinned statistics CLI parity
+on:
+  push:
+    branches: [codex/statistics-cli-matrix]
+    paths: ['.github/workflows/statistics-cli-matrix.yml']
+permissions:
+  contents: read
+jobs:
+  parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-latest
+            platform: win32
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 20316c6c3278f278d83246374e40a4f122e66445
+          path: combined
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 765246d7b8e5207315ebf7fb473f9d8c55bfa90c
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compare pinned trees, objects, package and interpreter
+        working-directory: combined
+        shell: bash
+        env:
+          EXPECT: ${{ matrix.platform }}
+        run: |
+          node <<'JS'
+          const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+          const {execFileSync:exec}=require('node:child_process');
+          const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+          assert.equal(process.platform,process.env.EXPECT);
+          assert.equal(process.arch,'x64');
+          function inspect(root,commit,tree){
+            const rev=exec('git',['-C',root,'log','-1','--format=%H %T'],{encoding:'utf8'}).trim();
+            console.log(root,rev);
+            assert.equal(rev,commit+' '+tree);
+            const read=name=>fs.readFileSync(path.join(root,name));
+            const manifest=read('tools/macos/SHA256SUMS');
+            const files=new Map();
+            for(const row of manifest.toString().trim().split('\n')){
+              const [sha,name]=row.split('  ');
+              assert.equal(hash(read(name)),sha,name);
+              assert(!files.has(name));
+              files.set(name,sha);
+            }
+            assert.equal(files.size,69);
+            console.log('verified package',files.size,hash(manifest));
+            const load=name=>require(root+'/compiler/experimental/'+name);
+            const {statistics,ascii,bounds}=load('form-module-cases');
+            const sources=[statistics,ascii,bounds];
+            const p=load('statistics-cli').prepare(sources,Buffer.alloc(0));
+            const bytes=[p.object,p.foldObject,...p.codes,p.host];
+            for(const b of bytes) console.log('Windows artifact',b.length,hash(b));
+            const cli=read('cli.js').toString(),i=cli.indexOf("if (mode === 'run-modules' || mode === 'check-modules')");
+            assert(i>0);
+            const args=['examples/statistics/digits.runelle','--input','examples/statistics/sample.txt','stdlib/ascii.runelle','stdlib/bounds.runelle'];
+            const result=exec(process.execPath,['--permission','--allow-fs-read=.','cli.js','run-modules',...args],{cwd:root,encoding:'utf8'});
+            assert.equal(result,'bytes=10 digits=4 digitSum=12\n');
+            console.log('interpreter without child permission',result.trim());
+            return {files,bytes,sources,handler:cli.slice(i),manifest};
+          }
+          const old=inspect('../previous','765246d7b8e5207315ebf7fb473f9d8c55bfa90c','82b1e8b0b3797844f97d0abe204966be1def40cd');
+          const now=inspect('.','20316c6c3278f278d83246374e40a4f122e66445','5cea6147a75d28a86c90e4c3552f61d3c7d80f7f');
+          assert.deepEqual(now.bytes,old.bytes);
+          assert.deepEqual(now.sources,old.sources);
+          assert.equal(now.handler,old.handler);
+          assert.equal(hash(now.manifest),'aa92c921d909b65a3ac4a100eea4ce1e5820be063e224f7be2729467dab7f6fe');
+          assert.deepEqual([...now.files.keys()],[...old.files.keys()]);
+          assert.deepEqual([...now.files.keys()].filter(k=>now.files.get(k)!==old.files.get(k)),['cli.js']);
+          if(process.platform==='linux'){
+            const {object}=require('./compiler/experimental/statistics-linux-cli').prepare(now.sources,Buffer.alloc(0));
+            console.log('Linux ELF',object.length,hash(object));
+            assert.equal(hash(object),'d1c2153977bed4bed04aa2efb41cfbb1ec0f42286fd059e1a5a73f69183eacbe');
+          }
+          JS
+      - name: Native parity and opposite target refusal
+        working-directory: combined
+        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/statistics-cli.test.js compiler/experimental/statistics-linux-cli.test.js
+      - name: Complete shared corpus on Windows
+        if: runner.os == 'Windows'
+        working-directory: combined
+        shell: bash
+        run: |
+          node <<'JS'
+          const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+          const {execFileSync:exec}=require('node:child_process');
+          const fixtures=require('./compiler/experimental/form-win64-text').texts.filter(f=>!f.values);
+          assert.equal(fixtures.length,15);
+          const rest=fixtures.filter(f=>![0,1,16,17,35,255,256].includes(f.input.length));
+          rest.push({input:fs.readFileSync('examples/statistics/sample.txt'),value:'bytes=10 digits=4 digitSum=12'});
+          assert.equal(rest.length,7);
+          const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'fixed-cli-'));
+          try{
+            const file=path.join(dir,'data.bin');
+            for(const {input,value} of rest){
+              fs.writeFileSync(file,input);
+              for(const mode of ['run-modules','experimental-win64-statistics']){
+                const output=exec(process.execPath,['cli.js',mode,'examples/statistics/digits.runelle','--input',file,'stdlib/ascii.runelle','stdlib/bounds.runelle']);
+                assert.deepEqual(output,Buffer.from(value+'\n'));
+              }
+              console.log('Native parity',value);
+            }
+          }finally{fs.rmSync(dir,{recursive:true,force:true});}
+          JS
+      - name: Offline package closure
+        if: runner.os == 'Linux'
+        working-directory: combined
+        run: node --test --test-reporter=tap tools/macos/offline-package.test.js
