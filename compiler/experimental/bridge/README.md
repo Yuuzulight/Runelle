@@ -557,12 +557,64 @@ The signed raw-read result is observed directly inside the interpreter.
 Terminal I/O faults are simulated only in the model. No OS error path is
 exercised. Probes never enter a packager, linker or native execution list.
 
-The next dependency is a private, invocation-local representation for
-the lookahead and count cells, with checked updates sequenced around read.
-A native implementation would also need a verified snapshot ABI, failure
-exit and independent access and control-flow checks. The current scalar
-wrapper accepts no input and provides no service table. The public scalar
-parser and both hosted version 4 parsers still reject all five services.
+### Invocation-local reader state
+
+The test-only model in `reader-state.js` projects the bootstrap read,
+get and put services (table offsets 0, 16 and 24) onto fixed slots.
+There is no general access to the service table or arbitrary cells.
+Every invocation starts with its own copied bytes, zero cursor, zero
+attempt count, zeroed Int32 slots and no terminal status.
+
+| Profile | Cell 0 | Cell 1 | Cell 29 |
+|---|---|---|---|
+| Parser | lookahead −1 through 255 | count 0 through 8192 | mode 0 through 3 |
+| Packager | count 0 through 264 | last required byte −1 through 255 | unavailable |
+
+Only the parser maps physical cell 29 to private slot 2. Writes check
+the profile, index and integer range before Int32 conversion. Increment
+follows a strict bound check, so signed overflow cannot occur in these
+helpers. Invalid descriptors and unsupported operations fail the test
+without a runtime status. The private test operations below are labels
+for existing helper sequences. They add no syntax or executable IR.
+
+* Parser start executes the initial bump and optional marker reset from
+  main once. Bump stores the read result before checking the count. On
+  I/O failure no new lookahead is stored. An excess data byte replaces
+  lookahead, then rejects without incrementing. EOF stores −1. End tests
+  the cached lookahead. The harness bounds total attempts at 8195,
+  including a marker and two EOF observations.
+* Packager byte increments before a required read. A failed read leaves
+  the prior byte intact. Premature EOF stores −1 and then rejects.
+  The count guard rejects a 265th byte before a read or state change.
+  End instead makes a raw trailing read without updating either slot.
+* Only data advances the cursor. Completion or the first failure closes
+  the frame. No more operations are permitted. A fresh invocation is
+  the only reset. The parser mode reset affects its count alone.
+
+The two pinned compiler builds agree on the trace probes. They record
+mode, count low and high, an EOF flag and the low byte of lookahead.
+The parser records after startup and each subsequent successful bump.
+The packager records its initial state and each successful byte. Across
+27 fixtures all 75091 observations and terminal statuses match the
+model. The traces include successful steps preceding an abort and are
+private diagnostics. The earlier framing probes still require empty
+output on rejection. No trace data reaches the native gate.
+
+The tests also cover 18 invalid slot descriptors, 11 invalid operation
+sequences, five invalid frame requests, mutation of source buffers and
+returned views, interleaving and reset. State after an abort is checked
+against source order in the model only, including six short fault cases
+and four full-limit cases. A terminated hosted program cannot expose
+those final cells. Simulated I/O failure never uses an OS handle.
+
+The next dependency is an independently verified immutable snapshot
+boundary with profile-specific length, cursor, terminal errors and fresh
+private slots. It must distinguish parser transport from counted bytes
+and the packager's trailing check from a required byte. The current
+scalar wrapper accepts no input and provides no service table. No native
+reader, public service, new fuel schedule or alternate input ABI is used.
+The public scalar parser and both hosted version 4 parsers still reject
+all five services.
 
 ## Native compiler checks
 

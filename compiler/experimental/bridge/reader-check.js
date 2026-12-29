@@ -105,10 +105,12 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   }
   assert.deepEqual(raw(Buffer.alloc(0)),{status:-1,bytes:Buffer.alloc(0)});
 
-  let fixtures = 0;
+  const compare = require('./reader-state')(parser,root,probe);
+  let observations = 0, fixtures = 0;
   function check(input,count,status,bytes) {
     const expected = {status,bytes:Buffer.from(bytes)};
     assert.deepEqual(model(input,count),expected);
+    observations += compare(input,count,false,status);
     const hosted = count === null ? scan : packs.get(count);
     for (let i=0; i<2; i++) assert.deepEqual(hosted(input),expected);
     fixtures++;
@@ -140,6 +142,7 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   // errors that would occur on the next read from earlier rejections.
   for (const [size,count,status] of [[0,null,3],[8192,null,3],[8193,null,2],
     [0,1,3],[1,1,3],[2,1,2],[264,264,3],[264,265,2]]) {
+    compare(Buffer.alloc(size),count,true,status);
     assert.deepEqual(model(Buffer.alloc(size),count,true),{status,bytes:Buffer.alloc(0)});
   }
   for (const [input,count] of [[[],null],[Buffer.alloc(8195),null],[Buffer.alloc(266),1],
@@ -150,5 +153,7 @@ module.exports = function checkReaders(seedBytes,compilerBytes) {
   const a = snapshot(source,3), b = snapshot(source,3);
   source.fill(42);
   assert.deepEqual([a(),a(),b(),a(),a(),b(),a(),b(),b()],[0,128,0,255,-1,128,-1,255,-1]);
+  assert.equal(observations,75091);
+  console.log(observations,'hosted state observations, 18 slot, 11 operation and 5 frame rejections');
   console.log('Hosted reader checks: 256 bytes and EOF,',fixtures,'framing cases, 8 simulated faults and 8 malformed controls');
 };
