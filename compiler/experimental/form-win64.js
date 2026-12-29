@@ -23,6 +23,40 @@ function compileProjection(source,wire,target) {
       args.length===2 && args.every(a=>a[0]==='const' && a[1]==='Int')));
   }
 
+  return encode(type,fields,index,ctor);
+}
+
+// Exactly one statically resolved tail call, no dynamic code or pointers.
+// Windows x64 passes 4- and 8-byte aggregates as integers, not by reference.
+function compileTransfer(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const {plan}=layout(source,wire);
+  const [version,defs,fns]=JSON.parse(wire);
+  const [,rows]=JSON.parse(plan);
+  function check(ok){if(!ok)throw Error('Unsupported Win64 transfer');}
+  check(version==='Forms1'&&defs.length===1&&fns.length===2);
+  const [[name,fields]]=rows,[[params,result,body],[entry,type,root]]=fns;
+  check(fields.length===1||fields.length===2);
+  check(!entry.length&&type==='Int'&&result==='Int'&&params.length===2&&
+    params[0]===name&&params[1]==='Int'&&root[0]==='call'&&root[2]===0);
+  const [ctor,indexArg]=root[3];
+  check(ctor[0]==='construct'&&ctor[1]===name&&ctor[3].length===fields.length);
+  check(body[0]==='sub');
+  const [field,rhs]=body[3];
+  check(field[0]==='field'&&field[2][0]===name&&field[3][0][0]==='param'&&field[3][0][2]===0);
+  const lane=field[2][1];
+  check(fields[lane]?.[1]==='Int'&&(rhs[0]==='const'||(rhs[0]==='param'&&rhs[2]===1)));
+  // Verify both arguments in full even when construction will fault.
+  const args=[...ctor[3],indexArg];
+  for(const [i,[op,t,,xs]] of args.entries()){
+    if(i<fields.length)check(fields[i][1]===t&&fields[i][2]===4*i);
+    check(op==='const'||(t==='Int'&&['add','sub','mul','div'].includes(op)&&
+      xs.length===2&&xs.every(n=>n[0]==='const'&&n[1]==='Int')));
+  }
+  return encode(type,fields,lane,ctor,{indexArg,rhs});
+}
+
+function encode(type,fields,index,ctor,transfer){
   const bytes=[];
   const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
   const imm=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
@@ -30,10 +64,11 @@ function compileProjection(source,wire,target) {
   // Low 32 bits hold the value. Above it: spent (16), fault (16).
   // Fault payload is zero, including when a later field fails.
   const fault=tag=>{eax(tag*65536+spent);emit('48c1e020c3');};
-  let spent=2; // projection and constructor
+  let spent=2; // projection or root call, then constructor
   emit('33c0');
   for(let i=0;i<4;i++){emit('894424');bytes.push(8+4*i);}
-  for(const [i,[op,,value,args]] of ctor[3].entries()){
+  const nodes=transfer?[...ctor[3],transfer.indexArg]:ctor[3];
+  for(const [i,[op,,value,args]] of nodes.entries()){
     // All operands here are total literals. Exhaustion before the field
     // completes consumes exactly the available budget and cannot do work
     // with a higher-priority fault.
@@ -54,11 +89,33 @@ function compileProjection(source,wire,target) {
         emit('710a');fault(1); // jno past Overflow
       }
     }
-    emit('894424');bytes.push(8+fields[i][2]);
+    if(i<fields.length){emit('894424');bytes.push(8+fields[i][2]);}
   }
   // 16 bytes of aligned home space for the completed form. Compose
   // the result in the following eight bytes. Final eight stay untouched.
-  emit('8b4424');bytes.push(8+fields[index][2]);
+  if(transfer){
+    // EDX = index, R8D = budget. RCX owns a copy of the packed form.
+    // Clear the old argument slot before the fixed internal tail jump.
+    emit('8bd0448bc1');
+    emit(fields.length===1?'8b4c2408':'488b4c2408');
+    emit('33c04889442408eb0a');
+    spent+=4; // sub, field, parameter, literal or index parameter
+    const overflow=bytes.length;
+    fault(1);
+    // Callee homes the received bits for the ABI probe. Neither its
+    // result nor the checked subtraction reads the constructor slot.
+    emit('48894c24084183f8');bytes.push(spent);emit('730d');
+    eax(3<<16);emit('4103c048c1e020c3');
+    if(index===1)emit('48c1e920');
+    emit('8bc1');
+    if(transfer.rhs[0]==='const'){emit('ba');imm(transfer.rhs[2]);}
+    emit('2bc270'); // sub eax,edx; jo overflow
+    const disp=overflow-bytes.length-1;
+    if(disp< -128||disp>=0)throw Error('Win64 transfer displacement');
+    bytes.push(disp&255);
+  }else{
+    emit('8b4424');bytes.push(8+fields[index][2]);
+  }
   emit('89442418c744241c');imm(spent);emit('488b442418c3');
   return {type,object:coff(bytes)};
 }
@@ -75,4 +132,4 @@ function coff(bytes) {
   out[sym+16]=2;out.writeUInt32LE(4,sym+18);
   return out;
 }
-module.exports={compileProjection};
+module.exports={compileProjection,compileTransfer};

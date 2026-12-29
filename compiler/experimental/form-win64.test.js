@@ -5,17 +5,21 @@ const fs=require('node:fs'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {prepare,lower}=require('./form-ir');
 const {decode}=require('./form-layout');
-const {compileProjection}=require('./form-win64');
+const {compileProjection,compileTransfer}=require('./form-win64');
 const {reference,objectText,masmText,linked}=require('./form-win64-proof');
 const {probe,inputs}=require('./form-win64-host');
 const cases=require('./form-win64-cases');
+const transfers=require('./form-win64-transfer-cases');
+const all=cases.concat(transfers);
 const target='windows-x64';
 
 function slots(f,budget){
   // Independent mathematical values including partially built slots.
   const lanes=[0,0,0,0],out=Buffer.alloc(24);
   let visits=2,tag=0;
-  for(const [i,v] of f.values.entries()){
+  let argument;
+  const nodes=f.transfer?f.values.concat([f.transfer.arg]):f.values;
+  for(const [i,v] of nodes.entries()){
     visits+=Array.isArray(v)?3:1;
     if(visits>budget){tag=3;visits=budget;break;}
     let x;
@@ -25,10 +29,20 @@ function slots(f,budget){
       x=({add:()=>a+b,sub:()=>a-b,mul:()=>a*b,div:()=>a/b})[v[0]]();
       if(BigInt.asIntN(32,x)!==x){tag=1;break;}
     }else x=BigInt(v);
-    lanes[i]=Number(x);
+    if(i<f.values.length)lanes[i]=Number(x);
+    else argument=x;
   }
   for(const [i,n] of lanes.entries())out.writeInt32LE(n,8+4*i);
-  if(!tag)out.writeInt32LE(lanes[f.lane]);
+  let value=BigInt(lanes[f.lane]);
+  if(!tag&&f.transfer){
+    visits+=4;
+    if(visits>budget){tag=3;visits=budget;}
+    else{
+      value-=f.transfer.rhs==='index'?argument:BigInt(f.transfer.rhs);
+      if(BigInt.asIntN(32,value)!==value)tag=1;
+    }
+  }
+  if(!tag)out.writeInt32LE(Number(value));
   out.writeUInt16LE(visits,4);out.writeUInt16LE(tag,6);
   return out;
 }
@@ -36,17 +50,20 @@ function checkRecord(f,record,fuel,model){
   assert.deepEqual(record,slots(f,fuel));
   const values=decode(f.source,f.name,f.name,record.subarray(8));
   const spent=record.readUInt16LE(4),tag=record.readUInt16LE(6);
-  const got=tag?{fault:['','Overflow','Division','Limit'][tag],spent}:{value:values[f.lane],spent};
+  if(!tag&&!f.transfer)assert.equal(record.readInt32LE(),Number(values[f.lane]));
+  const got=tag?{fault:['','Overflow','Division','Limit'][tag],spent}:{value:f.transfer?record.readInt32LE():values[f.lane],spent};
   assert.deepEqual(got,model(fuel));
 }
 test('Win64 projection binds Slots1, result, field order, source and fuel',()=>{
   assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-catalyst.runelle'),'utf8'),
     cases[0].source+'\n');
   assert.equal(cases.length,20);
-  for(const f of cases){
+  assert.equal(transfers.length,28);
+  for(const f of all){
+    const compile=f.transfer?compileTransfer:compileProjection;
     const s=f.source,w=lower(s),model=prepare(s,w);
-    const obj=compileProjection(s,w,target);
-    assert.deepEqual(obj,compileProjection(s,w,target));
+    const obj=compile(s,w,target);
+    assert.deepEqual(obj,compile(s,w,target));
     assert.equal(obj.type,typeof f.values[f.lane]==='boolean'?'Bool':'Int');
     const text=objectText(obj.object);
     for(const p of [0,2,4,8,12,16,20,36,40,44,52,56,60+text.length,obj.object.length-1]){
@@ -107,9 +124,10 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
   }
   try{
     assemble('host',probe());
-    for(const [i,f] of cases.entries()){
+    for(const [i,f] of all.entries()){
+      const compile=f.transfer?compileTransfer:compileProjection;
       const s=f.source,w=lower(s),model=prepare(s,w);
-      const {object}=compileProjection(s,w,target),code=objectText(object);
+      const {object}=compile(s,w,target),code=objectText(object);
       assemble('ref',reference(f));
       const witness=masmText(read('ref.obj'));
       assert.deepEqual(code,witness,'independent ML64 bytes '+s);
@@ -132,6 +150,42 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       for(const [j,b] of inputs.entries())
         checkRecord(f,out.subarray(24*j,24*j+24),Number(BigInt.asUintN(32,b)),model);
     }
+    console.log(transfers.length,'Win64 verified transfers,',transfers.length*inputs.length,'native ABI records');
     console.log(cases.length,'Win64 verified projections,',cases.length*inputs.length,'native ABI records');
   }finally{fs.rmSync(cwd,{recursive:true,force:true});}
+});
+
+test('Windows transfers preserve the original projection objects and bind the statistics callback',()=>{
+  const sha=require('node:crypto').createHash('sha256');
+  for(const f of cases){
+    const w=lower(f.source);
+    sha.update(compileProjection(f.source,w,target).object);
+    assert.throws(()=>compileTransfer(f.source,w,target),/Unsupported Win64 transfer/);
+  }
+  assert.equal(sha.digest('hex'),'df79afbf900b7402cef9d7c60f3dfcca9a557c8d8938bc7e12528bad622e885f');
+  const s=transfers[0].source,w=lower(s);
+  assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-value.runelle'),'utf8'),s);
+  const statistics=fs.readFileSync(path.join(__dirname,'../../examples/statistics/digits.runelle'),'utf8').split(/\r?\n/);
+  for(const line of s.split('\n').slice(1,3))assert(statistics.includes(line));
+  assert.deepEqual(prepare(s,w)(7),{fault:'Limit',spent:7});
+  assert.deepEqual(prepare(s,w)(8),{value:7,spent:8});
+  assert.throws(()=>compileProjection(s,w,target),/Unsupported Win64 projection/);
+  for(const t of [undefined,'linux-x64','win32-x64','windows-arm64'])
+    assert.throws(()=>compileTransfer(s,w,t),/Unsupported target/);
+  for(const bad of [w+' ',w.replace('55','54'),w.replace('"Sample",0','"Sample",1'),null,{}])
+    assert.throws(()=>compileTransfer(s,bad,target));
+  for(const src of [
+    s.replace('code:Int','code:Int,a:Int,b:Int').replace('55','55,1,2'),
+    s.replace('sub(s.code,48)','add(s.code,48)'),
+    s.replace('sub(s.code,48)','sub(i,s.code)'),
+    s.replace('sub(s.code,48)','sub(s.code,add(i,48))'),
+    s.replace('Sample(55),0','Sample(div(1,0)),sub(1,add(1,2))'),
+    s.replace('55','add(1,add(1,2))'),
+    s.replace('return value(Sample(55),0)','return add(value(Sample(55),0),1)')
+  ]){
+    const wire=lower(src);
+    assert.throws(()=>compileTransfer(src,wire,target),/Unsupported Win64 transfer/);
+  }
+  const {full}=require('./form-text-cases');
+  assert.throws(()=>compileTransfer(full,require('./form-ir').moduleText.lower(full),target));
 });
