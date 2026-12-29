@@ -8,9 +8,10 @@ module.exports=function resolve(text) {
   const [source,units]=JSON.parse(text);
   const p=parse(source,units),tokens=tokenize(source).tokens;
   const imports=[];
-  let i=1;
+  const start=p.hasInput?3:1;
+  let i=start;
   for (;tokens[i].word==='import';i+=4) imports.push(tokens[i+3].word);
-  const header=tokens.slice(0,i).map(t=>t.word).join(' ');
+  const header=[tokens[0],...tokens.slice(start,i)].map(t=>t.word).join(' ');
   const locals=Array.from(p.functions.values()).slice(imports.length);
   const probes=imports.map((key,j)=>{
     const f=p.functions.get(key);

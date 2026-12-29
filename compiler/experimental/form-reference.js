@@ -139,6 +139,18 @@ module.exports=function reference(source,linked=false) {
           for (let r=0;r<width/16;r++) emit('movdqa xmm'+r+',[rsp+'+16*r+']');
           release(n.type); return release(base.type);
         }
+        case 'input':
+          if (!p.hasInput || n.type!=='Bytes') throw Error('Invalid snapshot');
+          return emit('mov eax,[r12+24+8+4]','movd xmm0,eax');
+        case 'length': return tree(n.args[0]);
+        case 'byte': {
+          const [base,index]=n.args;
+          if (base.kind!=='input' || index.type!=='Int') throw Error('Invalid byte read');
+          tree(base); save('Int'); tree(index);
+          emit('movd eax,xmm0','cmp eax,[rsp]','{disp32} jae bounds');
+          release('Int');
+          return emit('movzx eax,BYTE PTR [r12+rax+24+8+8]','movd xmm0,eax');
+        }
         case 'repeat': {
           const [count,seed]=n.args,target=routines.indexOf(n.fn);
           if (target<0 || target>=id || count.type!=='Int' || seed.type!==n.type ||

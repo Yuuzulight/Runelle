@@ -17,7 +17,31 @@ probe:
   mov r14,-5
   mov r15,-6
   mov QWORD PTR [rsp],-7
+  .ifdef INPUT_FRAME
+  # Forward the SysV MEMORY argument by value. The incoming copy starts
+  # after six saves, alignment and the return address. Guard the tail.
+  sub rsp,272
+  mov QWORD PTR [rsp+264],-8
+  .set off,0
+  .rept 33
+    mov rax,[rsp+272+64+off]
+    mov [rsp+off],rax
+    .set off,off+8
+  .endr
+  .endif
   call execute
+  .ifdef INPUT_FRAME
+  cmp QWORD PTR [rsp+264],-8
+  jne fail
+  .set off,0
+  .rept 33
+    mov rcx,[rsp+272+64+off]
+    cmp [rsp+off],rcx
+    jne fail
+    .set off,off+8
+  .endr
+  add rsp,272
+  .endif
   cmp rbx,rsp
   jne fail
   cmp rbp,-2

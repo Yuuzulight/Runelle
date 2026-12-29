@@ -6,9 +6,12 @@ const {layout,selectorLayout,grantLayout,monoLayout}=require('./form-layout');
 function encode(source,wire,target,profile) {
   if (target!=='linux-x64') throw Error('Unsupported target');
   const {plan}=profile(source,wire);
-  const [version,rows,calls,peaks,sites]=JSON.parse(plan),fields=new Map(rows);
+  const [version,rows,calls,peaks,sites,frame]=JSON.parse(plan),fields=new Map(rows);
   let site=0;
-  const batch=version==='BatchSlots1'||version==='RepeatSlots1';
+  const input=version==='InputSlots1';
+  if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
+    throw Error('Invalid input offsets');
+  const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
   const extended=batch || version==='SixteenSlots1';
   const span=extended?80:48;
   const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
@@ -113,6 +116,17 @@ function encode(source,wire,target,profile) {
             }
           }
           return;
+        case 'input':
+          if (!input) throw Error('Undeclared input');
+          // The only Bytes value is the fixed snapshot. Carry its length.
+          emit('418b442424'); return scalar();
+        case 'length': return visit(args[0]);
+        case 'byte':
+          visit(args[0]); spill(); visit(args[1]); low();
+          // movd zero extends eax. Unsigned comparison rejects negatives
+          // and EOF before any payload read, even inside nested calls.
+          emit('3b0424'); jump('0f83','bounds'); drop();
+          emit('410fb6440428'); return scalar();
         case 'empty': return clearCollection();
         case 'map': case 'filter': {
           const mapping=op==='map';
@@ -152,7 +166,7 @@ function encode(source,wire,target,profile) {
         case 'repeat': {
           visit(args[0]); spill(); visit(args[1]);
           const [routine,type,target,control]=sites[site++],kind=argumentKind(t);
-          if (version!=='RepeatSlots1' || routine!==id || type!==t || target!==k ||
+          if ((!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
               control[0]!=='repeat' || control[1]!==slotBytes(kind) ||
               control[2]!==0 || control[3]!==4 || control[4]!==10000)
             throw Error('Invalid repeat site');
@@ -377,6 +391,7 @@ module.exports={
     const concrete=require('./form-source').tagged.bind(source,wire);
     return encode(source,concrete,target,require('./form-payload-layout').taggedLayout);
   },
+  compileInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').inputLayout),
   compileRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').repeatLayout),
   compileModuleRepeat:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleRepeatLayout),
   compileBatch:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').batchLayout),
