@@ -694,3 +694,12 @@ test('Linux Forms1 and Windows transfer shared source corpus',()=>{
   const sources=require('./form-win64-transfer-cases').map(f=>f.source);
   qualify(sources,null,{lower,prepare},compile,'UnsupportedData');
 });
+
+test('Linux Sixteen1 and Windows bounded map shared source corpus',()=>{
+  const {mapped}=require('./form-win64-map-cases');
+  const {sixteen}=require('./form-ir');
+  const {compileSixteen}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  qualify(mapped.map(f=>f.source),null,sixteen,compileSixteen,'UnsupportedCollection',
+    null,new Map([[mapped[0].source,{value:3,spent:25}]]),[],collectionResult);
+});

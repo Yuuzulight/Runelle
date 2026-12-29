@@ -7,7 +7,11 @@ const {prepare,lower}=require('./form-ir');
 const {decode}=require('./form-layout');
 const {compileProjection,compileTransfer}=require('./form-win64');
 const {reference,objectText,masmText,linked}=require('./form-win64-proof');
-const {probe,inputs}=require('./form-win64-host');
+const {sixteen}=require('./form-ir');
+const {compileBoundedMap}=require('./form-win64');
+const {fixture,mapped}=require('./form-win64-map-cases');
+const {mapRecord,mapReference,checkMap}=require('./form-win64-map-proof');
+const {probe,inputs,mapInputs}=require('./form-win64-host');
 const cases=require('./form-win64-cases');
 const transfers=require('./form-win64-transfer-cases');
 const all=cases.concat(transfers);
@@ -124,11 +128,13 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
   }
   try{
     assemble('host',probe());
-    for(const [i,f] of all.entries()){
-      const compile=f.transfer?compileTransfer:compileProjection;
-      const s=f.source,w=lower(s),model=prepare(s,w);
+    assemble('maphost',probe(true));
+    for(const [i,f] of all.concat(mapped).entries()){
+      const mapping=i>=all.length;
+      const compile=mapping?compileBoundedMap:f.transfer?compileTransfer:compileProjection;
+      const s=f.source,w=mapping?sixteen.lower(s):lower(s),model=mapping?sixteen.prepare(s,w):prepare(s,w);
       const {object}=compile(s,w,target),code=objectText(object);
-      assemble('ref',reference(f));
+      assemble('ref',mapping?mapReference(f):reference(f));
       const witness=masmText(read('ref.obj'));
       assert.deepEqual(code,witness,'independent ML64 bytes '+s);
       for(const offset of [5,22,code.length-1]){
@@ -138,7 +144,7 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       const name='case'+i;
       fs.writeFileSync(path.join(cwd,name+'.obj'),object);
       tool(link,['/nologo','/nodefaultlib','/entry:start','/subsystem:console','/machine:x64',
-        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj','host.obj',lib]);
+        '/incremental:no','/Brepro','/WX','/map:'+name+'.map','/out:'+name+'.exe',name+'.obj',mapping?'maphost.obj':'host.obj',lib]);
       const pe=read(name+'.exe'),map=read(name+'.map').toString('utf8');
       const pos=linked(pe,map,code);
       const bad=Buffer.from(pe);bad[pos]^=1;
@@ -146,10 +152,12 @@ if(process.platform==='win32'&&process.arch==='x64')test('Win64 fixed projection
       assert.throws(()=>linked(pe,map+map,code),assert.AssertionError);
       // Only the original, verified executable from this fixed fixture.
       const out=tool(path.join(cwd,name+'.exe'),[]);
-      assert.equal(out.length,24*inputs.length);
-      for(const [j,b] of inputs.entries())
-        checkRecord(f,out.subarray(24*j,24*j+24),Number(BigInt.asUintN(32,b)),model);
+      const batch=mapping?mapInputs:inputs,compare=mapping?checkMap:checkRecord;
+      assert.equal(out.length,24*batch.length);
+      for(const [j,b] of batch.entries())
+        compare(f,out.subarray(24*j,24*j+24),Number(BigInt.asUintN(32,b)),model);
     }
+    console.log(mapped.length,'Win64 verified maps,',mapped.length*mapInputs.length,'native ABI records');
     console.log(transfers.length,'Win64 verified transfers,',transfers.length*inputs.length,'native ABI records');
     console.log(cases.length,'Win64 verified projections,',cases.length*inputs.length,'native ABI records');
   }finally{fs.rmSync(cwd,{recursive:true,force:true});}
@@ -188,4 +196,51 @@ test('Windows transfers preserve the original projection objects and bind the st
   }
   const {full}=require('./form-text-cases');
   assert.throws(()=>compileTransfer(full,require('./form-ir').moduleText.lower(full),target));
+});
+
+test('Win64 mapping preserves transfer bytes and checks each prefix against Sixteen1',()=>{
+  const sha=require('node:crypto').createHash('sha256');
+  for(const f of transfers)sha.update(compileTransfer(f.source,lower(f.source),target).object);
+  assert.equal(sha.digest('hex'),'fb42f334cdc3af37fca89a5003a21c47758b64a4ec75a9eff403cd93ea9804f7');
+  const {run}=require('../../runelle/pure');
+  for(const f of mapped){
+    const s=f.source,w=sixteen.lower(s),model=sixteen.prepare(s,w);
+    objectText(compileBoundedMap(s,w,target).object);
+    const outcome=model(10000);
+    if(outcome.fault)assert.throws(()=>run(s),e=>e.detail?.code===outcome.fault);
+    else assert.equal(run(s),outcome.value);
+    for(const b of mapInputs){
+      const budget=Number(BigInt.asUintN(32,b));
+      checkMap(f,mapRecord(f,budget),budget,model);
+    }
+  }
+});
+
+test('Win64 map binds statistics source, fuel, first fault and private layout',()=>{
+  const s=mapped[0].source,w=sixteen.lower(s);
+  assert.equal(fs.readFileSync(path.join(__dirname,'form-win64-map.runelle'),'utf8'),s);
+  const statistics=fs.readFileSync(path.join(__dirname,'../../examples/statistics/digits.runelle'),'utf8').split(/\r?\n/);
+  for(const line of s.split('\n').slice(1,5))assert(statistics.includes(line));
+  const model=sixteen.prepare(s,w);
+  assert.deepEqual(model(24),{fault:'Limit',spent:24});
+  assert.deepEqual(model(25),{value:3,spent:25});
+  const bad=fixture([55,51,-2147483648],-1).source;
+  const fault=sixteen.prepare(bad,sixteen.lower(bad));
+  assert.deepEqual(fault(23),{fault:'Limit',spent:23});
+  assert.deepEqual(fault(24),{fault:'Overflow',spent:24});
+  assert.throws(()=>lower(s));
+  assert.throws(()=>compileProjection(s,w,target));
+  assert.throws(()=>compileTransfer(s,w,target));
+  assert.throws(()=>require('./form-native').compileSixteen(s,w,target),/Unsupported target/);
+  for(const t of [undefined,'linux-x64','win32-x64','windows-arm64'])
+    assert.throws(()=>compileBoundedMap(s,w,t),/Unsupported target/);
+  for(const wire of [null,{},w+' ',w.replace('55','56'),w.replace('16','15')])
+    assert.throws(()=>compileBoundedMap(s,wire,target));
+  for(const src of [fixture([1,2,3,4],0).source,fixture(Array(17).fill(1),0).source,
+    s.replace('sub(','add('),s.replace('s.code,48','i,s.code'),
+    s.replace('at(1)','at(add(1,0))'),s.replace('55','sub(55,1)'),
+    s.replace('Int,16','Int,15'),s.replace('Sample,16','Sample,15'),
+    s.replace('code:Int','code:Int,x:Int').replace(/Sample\((\d+)\)/g,'Sample($1,0)'),
+    s.replace('.map(Values,value).at(1)','.size()')])
+    assert.throws(()=>compileBoundedMap(src,sixteen.lower(src),target));
 });

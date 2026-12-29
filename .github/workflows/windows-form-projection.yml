@@ -1,7 +1,7 @@
-name: Windows x64 private Forms projection and transfer
+name: Windows x64 private Forms projection, transfer and bounded map
 on:
   push:
-    branches: [codex/win64-value-transfer]
+    branches: [codex/win64-bounded-map]
     paths:
       - 'compiler/experimental/form-win64*'
       - '.github/workflows/windows-form-projection.yml'
@@ -33,5 +33,10 @@ jobs:
           $invoke = node cli.js invoke $source
           if ("$inspect" -cne 'OK' -or "$invoke" -cne '7') { throw 'Unexpected Sample result' }
           Write-Host "Sample $inspect $invoke"
+          $source = 'compiler/experimental/form-win64-map.runelle'
+          $inspect = node cli.js inspect $source
+          $invoke = node cli.js invoke $source
+          if ("$inspect" -cne 'OK' -or "$invoke" -cne '3') { throw 'Unexpected map result' }
+          Write-Host "Map $inspect $invoke"
       - name: Check fixed witnesses, MSVC objects, PE links and ABI records
-        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/windows-toolchain.test.js
+        run: node --test --test-concurrency=1 --test-reporter=tap compiler/experimental/form-win64.test.js compiler/experimental/form-layout.test.js compiler/experimental/form-ir.test.js compiler/experimental/form-sixteen.test.js compiler/windows-toolchain.test.js

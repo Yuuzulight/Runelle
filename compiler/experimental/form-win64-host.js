@@ -6,7 +6,10 @@ const inputs=budgets.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 const imm=n=>'0'+BigInt.asUintN(64,n).toString(16)+'h';
 const regs=['rbx','rbp','rsi','rdi','r12','r13','r14','r15'];
 const canary=i=>0x134689ac5427bd10n+BigInt(i)*0x0101010101010101n;
-function probe(){
+const mapInputs=[...Array.from({length:27},(_,i)=>i),127,128,9999,10000]
+  .flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
+function probe(mapping=false){return emitProbe(mapping?mapInputs:inputs);}
+function emitProbe(inputs){
   const a=['OPTION CASEMAP:NONE','PUBLIC start','EXTERN formleaf:PROC',
     'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC',
     '.const','ALIGN 16'];
@@ -34,4 +37,4 @@ function probe(){
     'failed:','mov ecx,111','call ExitProcess','start ENDP','END','');
   return a.join('\n');
 }
-module.exports={probe,inputs};
+module.exports={probe,inputs,mapInputs};
