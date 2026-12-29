@@ -1,7 +1,7 @@
-name: Windows x64 private Forms with multi-block statistics
+name: Windows x64 qualification of corrected scan caller
 on:
   push:
-    branches: [codex/win64-scan]
+    branches: [codex/qualify-207-af84460e]
     paths:
       - 'compiler/experimental/form-win64*'
       - '.github/workflows/windows-form-projection.yml'
@@ -15,6 +15,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: af84460ec536256d1ff554ab31d259d91d29ea72
+      - name: Verify tested commit and tree
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $commit = git rev-parse HEAD
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($commit -cne 'af84460ec536256d1ff554ab31d259d91d29ea72') { throw 'Unexpected test commit' }
+          if ($tree -cne '4e4fd292e0b1ad577b941545eeb697f8524139d1') { throw 'Unexpected test tree' }
+          git diff --exit-code HEAD
+          Write-Host "Qualified checkout $commit $tree"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
