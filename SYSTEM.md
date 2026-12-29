@@ -49,6 +49,13 @@ Interpreter-only features retain their existing target restrictions.
 The independent low-level bootstrap compilers are not extended by these
 aliases.
 
+## Experimental ward profile
+
+The standalone interpreter-only `system wards` profile adds a checked runtime
+expression `ward [BoolExpression] { ScalarExpression }`. This is not part of
+stable 1.0 or a compiled/proof target. See [EXPERIMENTAL_WARDS.md](EXPERIMENTAL_WARDS.md)
+for its opt-in, diagnostic, resource and compatibility rules.
+
 ## Examples and CLI
 
 From the repository root, expect OK, 42, 41 and the greeting respectively.

@@ -18,6 +18,8 @@ Existing classic Runelle files remain supported alongside the opt-in `system`/`d
 - **Identifier reservation check:** Before opting a file into `system`/`domain`, verify no local identifier uses `generate`, `authority`, or `requires`. The contextual spellings `invoke` and `geis` remain legal identifiers.
 - **Optional `input Bytes` / `strings` headers:** `input Bytes` is entry-only (`program`/`system`, forbidden in `module`/`domain` libraries) and must appear **before** `strings` when both are present, immediately after the header and before imports. Libraries may opt into `strings` alone before imports. Without `strings`, identifiers named `String` keep their prior meaning.
 
+- **Experimental `system wards`:** Separately opted-in standalone scalar interpreter/profile support only. Existing `program`, `system`, modules and identifier meanings remain unchanged; all scalar compiler/proof/replay paths reject with `UnsupportedWard`. A future stable opt-in requires the minor feature gate below; an ABI or IR layout change requires the separate major gate. See [EXPERIMENTAL_WARDS.md](EXPERIMENTAL_WARDS.md).
+
 ### 2.2 CLI Alias & Subcommand Policy
 - `node cli.js inspect` is a supported alias for `node cli.js check`.
 - `node cli.js invoke` is a supported alias for `node cli.js run`.
