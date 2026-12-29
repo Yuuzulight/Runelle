@@ -11,8 +11,10 @@ const {validate,linked,pcmInputs,pcmOracle,malformed} = require('../bytes-native
 
 assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
-assert(process.argv.length===2 || (process.argv.length===3 && process.argv[2]==='--confirm'));
-const rounds=process.argv.length===2 ? 6 : 12;
+const args=process.argv.slice(2).join(' ');
+assert(['','--confirm','--fuel','--fuel --confirm'].includes(args));
+const compare=args.startsWith('--fuel');
+const rounds=args.endsWith('--confirm') ? 12 : 6;
 const cwd=fs.mkdtempSync('/tmp/runelle-pcm-');
 function tool(name,args,input) {
   return execFileSync(name,args,{cwd,input,timeout:30000,env:{...process.env,LC_ALL:'C'}});
@@ -54,28 +56,49 @@ function records(source,wire) {
   return Buffer.concat(data);
 }
 try {
-  const {source}=compile('pcm16'); // exact #83 source identity gate only
-  const {object,wire}=compileExpression(source);
-  const input=records(source,wire);
-  tool('as',['--64','-o','ref.o'],reference(source));
-  assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
-  tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
-  const code=read('ref.bin');
-  validate(object,code);
-  fs.writeFileSync(join(cwd,'runelle.o'),object);
+  const pinned=compile('pcm16');
+  const {source}=pinned;
+  const input=records(source,pinned.wire);
+  const checked=[];
+  function stage(name,{object,wire},asm) {
+    assert.equal(wire,pinned.wire);
+    tool('as',['--64','-o','ref.o'],asm);
+    assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
+    tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
+    const code=read('ref.bin');
+    validate(object,code);
+    // Only the seven-character ELF symbol changes for side-by-side linking.
+    const renamed=Buffer.from(object);
+    assert.equal(renamed.write(name,471,'ascii'),7);
+    const restored=Buffer.from(renamed);
+    restored.write('extract',471);
+    validate(restored,code);
+    fs.writeFileSync(join(cwd,name+'.o'),renamed);
+    checked.push({name,code});
+  }
+  stage('extract',compileExpression(source,compare),reference(source,compare));
   const flags=['-std=c11','-O3','-Wall','-Werror','-c'];
-  tool('gcc',[...flags,join(__dirname,'checked.c'),'-o','c.o']);
+  const others=[];
+  if (compare) {
+    flags.push('-DFUEL_COMPARE');
+    stage('classic',compileExpression(source,false),reference(source,false));
+    stage('special',pinned,require('../pcm16-reference-v1'));
+  } else {
+    tool('gcc',[...flags,join(__dirname,'checked.c'),'-o','c.o']);
+    tool('rustc',['--crate-type','lib','--emit','obj','-C','opt-level=3','-C','overflow-checks=yes',
+      '-C','panic=abort',join(__dirname,'checked.rs'),'-o','rust.o']);
+    others.push(['c','.text'],['rust','.text.checked_rust']);
+  }
   tool('gcc',[...flags,'-DROUNDS='+rounds,join(__dirname,'host.c'),'-o','host.o']);
-  tool('rustc',['--crate-type','lib','--emit','obj','-C','opt-level=3','-C','overflow-checks=yes',
-    '-C','panic=abort',join(__dirname,'checked.rs'),'-o','rust.o']);
-  tool('gcc',['host.o','runelle.o','c.o','rust.o','-Wl,-z,noexecstack,--fatal-warnings','-o','bench']);
+  tool('gcc',['host.o',...checked.map(x=>x.name+'.o'),...others.map(([id])=>id+'.o'),
+    '-Wl,-z,noexecstack,--fatal-warnings','-o','bench']);
   const exe=read('bench');
   const symbols=String(tool('readelf',['-Ws','bench']));
   const sections=String(tool('readelf',['-WS','bench']));
-  linked(exe,symbols,sections,code);
+  for (const {name,code} of checked) linked(exe,symbols,sections,code,name);
   // Compare each trusted compiler's relocation-free function section with
   // its complete linked symbol, independent of the Runelle reference.
-  for(const [id,section] of [['c','.text'],['rust','.text.checked_rust']]) {
+  for(const [id,section] of others) {
     const file=id+'.o';
     assert.doesNotMatch(String(tool('readelf',['-Wr',file])),/\.rel[a]?\.text/);
     tool('objcopy',['-O','binary','-j',section,file,id+'.bin']);
