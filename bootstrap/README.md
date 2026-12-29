@@ -293,6 +293,43 @@ service wrappers, full cache and spill, nested/sibling blocks, checked
 overflow, and budget. Malformed groups and operand bytes remain inert.
 No comparative speed claim before same-source paired benchmark results.
 
+### Expression-local checked interval proof (stacked experiment)
+
+Only in the experimental bounded mutable profile, a normal-return scalar
+expression carries a conservative inclusive signed Int32 interval.
+Unknown means the full signed range, not a promise of a narrower value.
+The compiler tracks literal bounds, nonnegative bitwise mask bounds,
+Bool comparison results, and proven checked arithmetic results. Reads,
+service calls, user arts, parameters, projections and local reads are
+unknown. No lexical assignment facts, loop invariants, call summaries or
+branch-arm range facts are inferred. The parser retains each binary left
+interval keyed by its existing expression depth, without changing the
+parser stack limit. Bounds use cells 55..59, 88..98 and disjoint metadata
+ranges 3930..4058 (low), 1324..1399 and 2424..2476 (high).
+
+Add/sub check mathematical extrema with sign-aware threshold comparisons
+before computing endpoints. Multiplication proves only exact zero/one,
+minus one excluding the signed minimum, or the safe magnitude rectangle
+32768 × 65535 (and its transpose); in the latter case all four extremal
+products fit signed Int32. Other multiplication is conservatively
+unknown, even if a particular result would fit. A failing proof retains the
+original immediate hardware JO check and resets the normal-result bound
+to full signed range. A successful proof omits only that operation's JO,
+never the arithmetic itself or any child operation/check. Runtime effect
+order, fault/abort behavior, loop fuel, guard depth, selected arms, code
+layout verifier and legacy profiles stay unchanged.
+
+An independent BigInt source-expression oracle in qualification computes
+bounds for a restricted expression test subset and decodes each actual
+checked site in the emitted blob. It rejects omission without a safe
+mathematical interval, validates retained JO targets, and records actual
+omitted/retained guards and bytes. Tests also cover unknown locals,
+calls/parameters/projections, deep nested metadata, evaluation/fault
+order, selected arms, loop fuel, signed extrema and conservative fallback.
+This is a bounded experimental source-level proof, not a general proof
+certificate for arbitrary machine code. No claim of loop optimization
+or wall-clock speed without separately matched evidence.
+
 ## Single and paired Int fields
 
     system form Point(x:Int)

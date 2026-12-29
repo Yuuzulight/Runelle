@@ -49,6 +49,89 @@ function verifyDecoder(limited = false) {
     '-Directory', dir, ...(limited ? ['-Limited'] : [])]);
 }
 
+// Independent BigInt interpreter for the exact expression-local proof test
+// subset. It computes normal-return interval bounds from source, not emitter
+// metadata, and decodes each checked arithmetic site in raw native code.
+// A retained redundant guard is valid; an omitted unproved guard is not.
+const I32_MIN = -2147483648n, I32_MAX = 2147483647n;
+function proofOracle(source, raw) {
+  const prefix = 'system limit 0 mut return ';
+  if (!source.startsWith(prefix)) return null;
+  const expr = source.slice(prefix.length);
+  if (!/^[0-9a-z,() -]+$/.test(expr) || /generate/.test(expr)) return null;
+  const tokens = expr.match(/[a-z]+|-?\d+|[(),]/g);
+  if (!tokens || tokens.join('') !== expr.replace(/\s/g, '')) return null;
+  if (tokens.some(t => /^[a-z]+$/.test(t) && !['read', 'add', 'sub', 'mul', 'band'].includes(t))) return null;
+  let pos = 0;
+  const operations = [];
+  const full = () => [I32_MIN, I32_MAX];
+  const min = xs => xs.reduce((a, b) => a < b ? a : b);
+  const max = xs => xs.reduce((a, b) => a > b ? a : b);
+  function parse() {
+    const op = tokens[pos++];
+    if (/^-?\d+$/.test(op)) {
+      const n = BigInt(op);
+      assert.ok(n >= I32_MIN && n <= I32_MAX);
+      return [n, n];
+    }
+    assert.equal(tokens[pos++], '(');
+    if (op === 'read') { assert.equal(tokens[pos++], ')'); return full(); }
+    const a = parse();
+    assert.equal(tokens[pos++], ',');
+    const b = parse();
+    assert.equal(tokens[pos++], ')');
+    if (op === 'band') {
+      const bounds = [a, b].filter(x => x[0] >= 0n).map(x => x[1]);
+      return bounds.length ? [0n, min(bounds)] : full();
+    }
+    let lo, hi;
+    if (op === 'add') [lo, hi] = [a[0] + b[0], a[1] + b[1]];
+    else if (op === 'sub') [lo, hi] = [a[0] - b[1], a[1] - b[0]];
+    else {
+      const products = [a[0]*b[0], a[0]*b[1], a[1]*b[0], a[1]*b[1]];
+      lo = min(products); hi = max(products);
+    }
+    const safe = lo >= I32_MIN && hi <= I32_MAX;
+    operations.push({op, safe});
+    return safe ? [lo, hi] : full();
+  }
+  parse();
+  assert.equal(pos, tokens.length);
+  assert.equal(raw.subarray(17, 26).toString('hex'), 'b90300000041ff5720');
+  assert.equal(raw[12], 0xe9);
+  assert.equal(17 + raw.readInt32LE(13), 26);
+  const hex = raw.toString('hex');
+  const instructions = /(?:5356574156415541ff5700415d415e5f5e5b|(?:b8|05|2d|25|69c0)[0-9a-f]{8}|0fafc2|01d0|29d0|21d0|89c2|0f80[0-9a-f]{8}|50|58|c3)/gy;
+  let pc = 26, ix = 0, omitted = 0, retained = 0;
+  while (pc < raw.length) {
+    instructions.lastIndex = pc * 2;
+    const m = instructions.exec(hex);
+    assert.ok(m, 'unexpected proof fixture instruction at ' + pc + ': ' + source);
+    const instr = m[0];
+    pc += instr.length / 2;
+    let op;
+    if (instr.startsWith('05') || instr === '01d0') op = 'add';
+    if (instr.startsWith('2d') || instr === '29d0') op = 'sub';
+    if (instr.startsWith('69c0') || instr === '0fafc2') op = 'mul';
+    if (op) {
+      const proof = operations[ix++];
+      assert.equal(proof?.op, op, source);
+      if (raw.subarray(pc, pc+2).toString('hex') === '0f80') {
+        assert.equal(pc + 6 + raw.readInt32LE(pc+2), 17, source);
+        retained++;
+        pc += 6;
+      } else {
+        assert.equal(proof.safe, true, 'unproved omitted check: ' + source);
+        omitted++;
+      }
+    } else {
+      assert.ok(!instr.startsWith('0f80'), 'detached overflow branch in proof fixture: ' + source);
+    }
+  }
+  assert.equal(ix, operations.length, source);
+  return {omitted, retained, bytes: raw.length};
+}
+
 try {
   const stages = [1, 2, 3].map(n => ({
     bin: path.join(dir, 'stage' + n + '.bin'), exe: path.join(dir, 'stage' + n + '.exe'),
@@ -76,15 +159,24 @@ try {
     ['overflow-trap', require('./fixtures/overflow-trap.json')],
     ['compare-branch', require('./fixtures/compare-branch.json')],
     ['register-cache', require('./fixtures/register-cache.json')],
+    ['expression-range', require('./fixtures/expression-range.json')],
     ...['locals', 'loops', 'results', 'classic'].map(name => [name, require('./fixtures/' + name + '.json')]),
   ];
   let total = 0;
+  let proofCases = 0, omittedGuards = 0, retainedGuards = 0, proofBytes = 0;
   for (const [suite, items] of suites) {
     for (const [i, item] of items.entries()) {
       const label = suite + ' ' + (i + 1);
       const outputs = stages.slice(1).map(stage => compile(stage.exe, item.source, Boolean(item.invalid)));
       assert.deepEqual(outputs[0], outputs[1], label);
       if (!item.invalid) {
+        if (suite === 'expression-range') {
+          const proof = proofOracle(item.source, outputs[1]);
+          if (proof) {
+            proofCases++; omittedGuards += proof.omitted;
+            retainedGuards += proof.retained; proofBytes += proof.bytes;
+          }
+        }
         if (item.bytes) assert.ok(outputs[1].includes(Buffer.from(item.bytes, 'hex')), label);
         if (item.absent) assert.ok(!outputs[1].includes(Buffer.from(item.absent, 'hex')), label);
         const bin = path.join(dir, suite + '-case' + i + '.bin');
@@ -98,6 +190,11 @@ try {
     }
     console.log('Mutable-local qualification', suite + ':', items.length + '/' + items.length, 'passed');
   }
+
+  assert.ok(proofCases > 30 && omittedGuards > 10 && retainedGuards > 10);
+  console.log('Expression proof oracle:', proofCases + '/' + proofCases,
+    'omitted JO=' + omittedGuards, 'retained JO=' + retainedGuards,
+    'raw candidate bytes=' + proofBytes, 'omitted guard bytes=' + (6*omittedGuards));
 
   // Strict decoder: existing -Limited fixture convention checks exactly two
   // ticks, the limited header, and all four service wrappers. The new fixture
