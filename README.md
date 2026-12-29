@@ -78,6 +78,12 @@ This draft adds a checkout-only [native statistics command](examples/statistics/
 for the exact digit statistics example and its two libraries. The existing
 `run-modules` interpreter and scalar `native` command are unchanged.
 
+### Experimental Linux x64 statistics CLI
+
+The [Linux statistics command](examples/statistics/README.md#experimental-linux-x64-checkout-command)
+provides a separate checkout-only invocation for the same pinned program
+with GNU binutils. It leaves the portable interpreter as the default.
+
 ## Roadmap
 
 See [issue 1](https://github.com/Yuuzulight/Runelle/issues/1) and
