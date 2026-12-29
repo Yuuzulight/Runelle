@@ -291,3 +291,11 @@ for prefix in ../input/invalid-*; do reject ./root "$prefix"; done
 # Capability boundary: the arithmetic frontend still rejects both compiler sources.
 reject ./parse ../input/parse.runelle
 reject ./parse ../input/root.runelle
+
+check 01149000586acbab3ee68c74ff00399f9f9c347db155de9297493d46c676fe9c ../mixed-lower.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../mixed-lower.runelle > "special.$stage"
+done
+cmp special.stage2 special.stage3
+cp special.stage3 special.bin
+package special 8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e

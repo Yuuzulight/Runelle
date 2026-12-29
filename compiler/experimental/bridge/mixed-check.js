@@ -99,7 +99,8 @@ function prepare(compiler,compilerBytes) {
   const reject = (input,status=2)=>rows.push({input,expected:{status,bytes:Buffer.alloc(0)}});
   const good = ['while 0{}}','if -1{}else{}}',' \twhile -2147483648 { } }',
     'if 2147483647 { } else\n{ } }','while 0001{\t} }','if -0{}else{}}'];
-  for (const t of good) {
+  // Maximum ordinary payload with EOF as the final lookahead.
+  for (const t of [...good,good[0].padStart(8193),good[1].padStart(8193)]) {
     const value = interpret(Buffer.from(t));
     assert.equal(value.status,0);
     for (const base of [0,1,125]) {
@@ -134,6 +135,10 @@ function prepare(compiler,compilerBytes) {
   reject(Buffer.concat([frame(good[0]),Buffer.alloc(1)]));
   reject(frame(' '.repeat(8193)));
   reject(frame(' '.repeat(8193),0,18,true),3);
+  for (const t of good.slice(0,2)) {
+    reject(frame(t.padStart(8193),125,18,true),3);
+    reject(frame(t.padStart(8194),125,18,true)); // framing before terminal fault
+  }
   const failures = rows.length-successes;
   rows.push(...rows.slice(0,successes));
   return {source,bytes,rows,successes:2*successes,failures};

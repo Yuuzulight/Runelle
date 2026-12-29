@@ -1148,16 +1148,51 @@ limit, unreachable here. The RNSB terminal fault exits 3 before storing
 a lookahead. Syntax and bounds errors exit 2. Publication waits until
 normal return with balanced stack and complete output.
 
-Each build compares 36 fresh-process traces (six sources at three
+Each build compares 48 fresh-process traces (eight sources at three
 depths before and after failures) with independent depth, slot, PC,
-token, lookahead, count and byte predictions. All 100 negative records
+token, lookahead, count and byte predictions. All 104 negative records
 must exit with empty output. Another 22 malformed plans exercise the
 independent checker only. No plan or target enters the native interface.
 
-The service binding still uses bootstrap calls. Direct RNSB instruction
-specialization would need dynamic checked slot addressing for the live
-stack, local-depth snapshots and emitted words. Nonempty recursive
-bodies, scoped local release, general expr()/stmt(), tick(), general
+### Direct mixed probe with no C service table
+
+The two additional programs are the native Runelle specialization pass
+and its standalone Linux x64 result. The previous C binding stays in the
+test as an independent comparison. The direct result has no libc, C
+adapter or indirect calls. It still needs the hand-written assembly
+routines in mixed-direct.S, and the pass itself uses the ordinary trusted
+bootstrap runtime. The emitted 18-byte branch fragments remain data.
+
+* mixed-lower.runelle consumes only the pinned 6975-byte native probe.
+  Its schedule pairs each site offset with the existing service offset
+  or a negative trap status. It checks the full template before replacing
+  94 service calls with direct rel32 calls plus padding and 184 traps
+  with a status in ECX and direct jump. Length stays fixed. The surrounding
+  shell pins the entire input **before** invoking this pass. The pass alone
+  does not validate copied spans. It has no external entry point.
+* Independent assembly from the two Runelle source trees verifies the
+  pass and specialized bytes. The test pins the complete object text,
+  verifies the linked bytes, load permissions, direct instruction targets,
+  three fixed transport syscalls and zero relocations before launching the
+  direct probe. Each build also rejects 278 single-site corruptions and
+  three framing errors with no output. These controls only reach the pass.
+* R15 points to a zeroed 25088-byte private stack allocation above the
+  call stack. Cells occupy [0,16456), counters [16456,16480), the record
+  [16480,16690) and the input including one excess-byte check starts at
+  16704. The fixed transport reads only stdin and never writes this input
+  after validation. ECX and EDX hold service arguments. Every computed
+  cell index is bounded before use, including pending and live stack slots.
+  Only a complete balanced success publishes the record in one pipe write.
+* All 142 depth guards retain their decrements, status 5 and restores.
+  All 42 checked arithmetic traps retain status 3. Successful calls must
+  restore RSP and the 512-depth counter. This nonrecursive slice cannot
+  exhaust the depth limit. It does not enable the optional tick() loop
+  budget or execute any generated loop. New maximum-length cases cover
+  8193 bytes, terminal errors and rejection of 8194 ordinary bytes.
+
+The next source dependency is a nonempty body with stmt()/expr() and
+a checked local release in leave(). The fixed schedule and allowed cells
+cannot handle that larger source. Recursive bodies, tick(), general
 patching and scalar self-compilation remain unqualified.
 
 The current scalar wrapper accepts no input and provides no service
@@ -1231,7 +1266,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifteen raw and linked programs and
+oracles. The two runs must agree on all seventeen raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

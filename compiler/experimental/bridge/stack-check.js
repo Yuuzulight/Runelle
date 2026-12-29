@@ -14,7 +14,7 @@ const env = {PATH:'/usr/bin:/bin',LC_ALL:'C'};
 
 // Independent assembly of this pinned nullary source. GNU as resolves
 // all direct calls and branch displacements. Never link this object.
-function assembly(source,mixed=false) {
+function assembly(source,mixed=false,pass=false) {
   const macros = fs.readFileSync(join(__dirname,'reader-reference.S'));
   assert.equal(hash(macros),'22a2ea84345e3dc4ea2204609e8e22d93f53679f3772fc7b544779b7c418f803');
   const text = macros.toString();
@@ -80,7 +80,7 @@ function assembly(source,mixed=false) {
     block(true);
     labels.add(name);
   }
-  assert.equal(labels.size,mixed ? 27 : 18);
+  assert.equal(labels.size,pass ? 11 : mixed ? 27 : 18);
   return out.join('\n')+'\n';
 }
 
@@ -108,7 +108,7 @@ function reference(base) {
   return Buffer.from([...trace,...bytes]);
 }
 
-function checkAssembly(source,bytes,branch) {
+function checkAssembly(source,bytes,branch,pass=false) {
   const mixed = !!branch;
   const cwd = fs.mkdtempSync('/tmp/runelle-stack-check-');
   function assemble(input) {
@@ -119,7 +119,7 @@ function checkAssembly(source,bytes,branch) {
     return fs.readFileSync(join(cwd,'oracle.bin'));
   }
   try {
-    assert.deepEqual(assemble(assembly(source,mixed)),bytes);
+    assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -164,8 +164,8 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = mixed ? 'mixed' : 'stack';
-  assert.equal(hash(bytes),mixed ? '94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5' : codeHash);
+  const file = mixed === 'lower' ? 'special' : mixed ? 'mixed' : 'stack';
+  assert.equal(hash(bytes),mixed === 'lower' ? '8979aee414a0deaf621702f76c77eeebb1f7c86dc7bbaeed703320ac31f4a57e' : mixed ? '94118b5174e5f5f76cff9e62dcc38935668ff4e3ed20fe9f3c784636887d6cc5' : codeHash);
   function inspect(tool,args) {
     return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:524288}).toString();
   }
@@ -201,4 +201,4 @@ function linked(dir,bytes,mixed=false) {
   assert.deepEqual(services,new Set([0,8,16,24,32]));
   return ops.size;
 }
-module.exports = {prepare,linked,checkAssembly};
+module.exports = {prepare,linked,checkAssembly,assembly};
