@@ -721,3 +721,11 @@ done
 cmp arith.stage2 arith.stage3
 cp arith.stage3 arith.bin
 package arith f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24 ../nested.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../nested.runelle > "nested.$stage"
+done
+cmp nested.stage2 nested.stage3
+cp nested.stage3 nested.bin
+package nested e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7

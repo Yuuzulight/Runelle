@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 87 raw and linked
-programs. It also checks the ordered hashes of the 86 earlier linked
-programs through `9743a90`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 88 raw and linked
+programs. It also checks the ordered hashes of the 87 earlier linked
+programs through `47baf7e`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3248,9 +3248,47 @@ the trap target. The harness verifies linked bytes, layout and call
 sites before execution. Seven signed results and five empty overflow
 traps must match BigInt arithmetic. No arbitrary input is accepted.
 
-The next parser dependency is bounded recursive operand dispatch with
-multiple live operator slots, preserving each enclosing token across
-nested scans and checking capacity for longer emission sequences.
+### Recursive numeric operands
+
+The nested profile in `--bridge-scan` and `--bridge` moves the same
+arithmetic operator path into expr. The two calls on pinned line 297
+now target expr itself. A private guard checks sp below two before
+saving an operator. Only numeric leaves are accepted at that limit.
+Every recursive edge has consumed an operator and opening parenthesis
+and keeps one additional live stack slot until its closing delimiter.
+This bounds traversal to seven expressions and four leaves. A closed
+subtree releases its slot before the next sibling reuses it.
+
+The compiler accepts at most 4063 source bytes and requires exactly
+27 declarations and 7363 driver bytes. The 224-byte private frame
+keeps output at offsets 96–169, operator slots at 184 and 188, and
+read counts at 192 and 196. Each pop checks 14 reads of its own
+slot, then clears both fields. Success requires both slots released,
+an empty stack and EOF. A conservative bound of nine checked calls,
+four pending operands, entry return and three service words uses 136
+bytes above the canary at minus 160. Existing fuel, call-depth and
+bootstrap stack limits remain in force.
+
+For k operators and m multiplies the emitted body occupies
+5 + 22k + m bytes. The largest tree needs 74 bytes. A separately
+pinned 73-byte runtime accepts a 73-byte tree and rejects a 74-byte
+tree. A terminal read error while scanning the last closing parenthesis
+precedes the final reduction. With one trailing space the capacity
+failure comes first. All failures return empty output.
+
+Per build, 176 fixed compiler cases cover 32 successes, 42 aborts,
+42 read errors and 60 fuel traps, plus four short-buffer controls.
+There are 37 rejected compiler inputs, two modified guard images
+and 7363 byte mutations. Damaged images never enter the linker.
+Twelve successful body fixtures also match the hosted compiler
+and GNU assembly inside the fixed entry frame. Seven return values
+and five overflow traps are checked against BigInt evaluation.
+The trap checks the first failing instruction and stack depth,
+including a pending parent push during right operand evaluation.
+
+The next dependency for the compiler's own predicates is typed
+comparison dispatch and the Bool tag through nested numarg calls.
+This remains a closed numeric subset with no arbitrary program input.
 
 ### Native bootstrap depth boundary
 
@@ -3390,7 +3428,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all eighty-seven raw and linked programs and
+oracles. The two runs must agree on all eighty-eight raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

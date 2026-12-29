@@ -11,7 +11,11 @@
 .ifdef LITNUM
 .ifdef PAIR
 .ifdef ARITH
+.ifdef NESTED
+.org 7363
+.else
 .org 7289
+.endif
 .else
 .org 4607
 .endif
@@ -21,26 +25,47 @@
 .else
 .org 3262
 .endif
+.ifdef NESTED
+.set .Lframe,224
+.else
 .set .Lframe,160
+.endif
 .ifdef ARITH
 .set .Ldata,0x404000
 .else
 .set .Ldata,0x403000
 .endif
+.ifdef NESTED
+.set .Lphase,216
+.set .Lcanary,160
+.else
 .set .Lphase,152
 .set .Lcanary,128
+.endif
 .ifdef PAIR
+.ifdef NESTED
+.set .Ldepth,9
+.else
 .set .Ldepth,7
+.endif
 .else
 .set .Ldepth,6
 .endif
 .ifdef LITNUM
 .ifdef PAIR
 .ifdef ARITH
+.ifdef NESTED
+.ifdef SHORT
+.set .Lcapacity,73
+.else
+.set .Lcapacity,74
+.endif
+.else
 .ifdef SHORT
 .set .Lcapacity,26
 .else
 .set .Lcapacity,28
+.endif
 .endif
 .else
 .set .Loutput,11
@@ -126,6 +151,33 @@ _start:
     inc eax
     cmp [r15+44],eax
     jne .Lbad
+.ifdef NESTED
+    # A complete tree has two children per operator. Each contributes
+    # a push, another five-byte literal and a 16 or 17 byte reduction.
+    cmp DWORD PTR [r15+180],0
+    jne .Lbad
+    cmp QWORD PTR [r15+184],0
+    jne .Lbad
+    cmp QWORD PTR [r15+192],0
+    jne .Lbad
+    cmp DWORD PTR [r15+200],0
+    jne .Lbad
+    mov eax,[r15+204]
+    cmp eax,3
+    ja .Lbad
+    lea edi,[rax+rax+1]
+    cmp edi,[r15+88]
+    jne .Lbad
+    imul edx,eax,22
+    add edx,[r15+208]
+    add edx,5
+    cmp edx,.Lcapacity
+    ja .Lbad
+    cmp edx,[r15+72]
+    jne .Lbad
+    cmp edx,[r15+84]
+    jne .Lbad
+.else
 .ifdef PAIR
     cmp DWORD PTR [r15+88],2
     jne .Lbad
@@ -166,6 +218,7 @@ _start:
 .endif
     cmp [r15+97],eax
     jne .Lbad
+.endif
 .else
     cmp DWORD PTR [r15+72],3
 .endif
@@ -187,7 +240,7 @@ _start:
     xor edi,edi
     jmp .Lexit
 
-# Depth accounts for main, up to seven checked calls, up to four pending
+# Depth accounts for main, up to nine checked calls, up to four pending
 # operands and the three words of the private service convention.
 .macro service
     cmp r15,r12
@@ -257,6 +310,40 @@ _start:
 .ifdef LITNUM
 .ifdef PAIR
 .ifdef ARITH
+.ifdef NESTED
+    # +176 pending token, +180 SP, +184 slots, +192 read counts.
+    cmp r9,4061
+    jne 1f
+    cmp ecx,7
+    jne .Lbad
+    mov eax,[r15+180]
+    cmp eax,2
+    ja .Lbad
+    ret
+1:  cmp r9,4200
+    jne 1f
+    cmp ecx,8
+    jne .Lbad
+    cmp DWORD PTR [r15+200],1
+    jne .Lbad
+    mov eax,[r15+176]
+    ret
+1:  cmp r9,4343
+    jne 1f
+    mov edi,[r15+180]
+    dec edi
+    cmp edi,1
+    ja .Lbad
+    sub ecx,100
+    cmp ecx,edi
+    jne .Lbad
+    inc DWORD PTR [r15+192+rdi*4]
+    cmp DWORD PTR [r15+192+rdi*4],14
+    ja .Lbad
+    mov eax,[r15+184+rdi*4]
+    ret
+1:
+.else
     # sp(), push source and top(). Never index by a supplied address.
     cmp r9,4247
     jne 1f
@@ -288,6 +375,7 @@ _start:
     ja .Lbad
     ret
 1:
+.endif
 .endif
     # Cell 60 is always Int (0). Each expr reset must precede its reads.
     cmp ecx,60
@@ -327,6 +415,14 @@ _start:
     je 3f
     cmp r9,3481
     jne .Lbad
+.ifdef NESTED
+3:  mov eax,[r15+80]
+    dec eax
+    cmp eax,70
+    jae .Lbad
+    inc eax
+    ret
+.else
 3:  mov eax,[r15+80]
 .ifdef PAIR
     cmp eax,7
@@ -335,6 +431,7 @@ _start:
     cmp eax,1
     jne .Lbad
 5:  ret
+.endif
 4:
 .endif
     cmp ecx,6
@@ -429,6 +526,109 @@ _start:
     # +72 PC, +76 opcode, +80 saved immediate base, +84 byte count,
     # +88 numeric expressions started, +92 first accumulator, +96 data.
     mov eax,[r15+84]
+.ifdef NESTED
+    # +200 push phase, +204 completed operators, +208 multiplies.
+    mov edi,[r15+180]
+    cmp edi,2
+    ja .Lbad
+    cmp r9,6405
+    jne 1f
+    cmp ecx,8
+    jne .Lbad
+    cmp edx,[r15+56]
+    jne .Lbad
+    cmp edi,2
+    jae .Lbad
+    cmp DWORD PTR [r15+200],0
+    jne .Lbad
+    mov [r15+176],edx
+    mov DWORD PTR [r15+200],1
+    jmp .Lnok
+1:  cmp r9,4217
+    jne 1f
+    cmp edi,2
+    jae .Lbad
+    sub ecx,100
+    cmp ecx,edi
+    jne .Lbad
+    cmp edx,[r15+176]
+    jne .Lbad
+    cmp DWORD PTR [r15+200],1
+    jne .Lbad
+    cmp DWORD PTR [r15+184+rdi*4],0
+    jne .Lbad
+    mov [r15+184+rdi*4],edx
+    mov DWORD PTR [r15+200],2
+    jmp .Lnok
+1:  cmp r9,4284
+    jne 1f
+    cmp ecx,7
+    jne .Lbad
+    cmp DWORD PTR [r15+200],2
+    jne .Lbad
+    inc edi
+    cmp edi,2
+    ja .Lbad
+    cmp edi,edx
+    jne .Lbad
+    mov [r15+180],edi
+    mov DWORD PTR [r15+200],0
+    jmp .Lnok
+1:  cmp r9,4411
+    jne 1f
+    cmp ecx,7
+    jne .Lbad
+    dec edi
+    cmp edi,1
+    ja .Lbad
+    cmp edx,edi
+    jne .Lbad
+    cmp DWORD PTR [r15+200],0
+    jne .Lbad
+    cmp DWORD PTR [r15+192+rdi*4],14
+    jne .Lbad
+    cmp DWORD PTR [r15+184+rdi*4],14252
+    jne 2f
+    inc DWORD PTR [r15+208]
+2:  inc DWORD PTR [r15+204]
+    mov DWORD PTR [r15+184+rdi*4],0
+    mov DWORD PTR [r15+192+rdi*4],0
+    mov [r15+180],edi
+    jmp .Lnok
+1:  cmp ecx,60
+    jne 1f
+    test edx,edx
+    jne .Lbad
+    cmp r9,7018
+    je .Lnok
+    cmp r9,6156
+    jne .Lbad
+    inc DWORD PTR [r15+88]
+    cmp DWORD PTR [r15+88],7
+    ja .Lbad
+.Lnok:
+    xor eax,eax
+    ret
+1:  cmp ecx,4
+    jne 1f
+    cmp r9,3733
+    jne 2f
+    cmp edx,184
+    jne .Lbad
+    jmp .Lopcode
+2:  test edi,edi
+    je .Lbad
+    cmp r9,6902
+    jne 2f
+    cmp edx,80
+    jne .Lbad
+    jmp .Lopcode
+2:  cmp r9,4440
+    jb .Lbad
+    cmp r9,5641
+    ja .Lbad
+    jmp .Lopcode
+.else
 .ifdef ARITH
     # +128 saved token, +132 sp, +136 only stack slot, +140 top
     # count, +144 lifetime. Refuse stale reads and repeated writes.
@@ -533,6 +733,7 @@ _start:
     jne .Lbad
 2:  cmp edx,184
     jne .Lbad
+.endif
 .Lopcode:
     cmp ecx,4
     jne .Lbad
@@ -749,17 +950,29 @@ _start:
     cmp rdx,2513
     jne .Lbad
 .ifdef PAIR
+.ifdef NESTED
+    cmp r14d,507
+    jb .Lbad
     cmp r14d,509
+    ja .Lbad
+    jmp 1f
+.else
+    cmp r14d,509
+.endif
 .else
     cmp r14d,510
 .endif
     jne .Lbad
 1:  mov eax,512
     sub eax,r14d
+.ifdef NESTED
+    cmp eax,7
+.else
 .ifdef PAIR
     cmp eax,5
 .else
     cmp eax,4
+.endif
 .endif
     ja .Lbad
     lea rax,[rsp+rax*8+16]

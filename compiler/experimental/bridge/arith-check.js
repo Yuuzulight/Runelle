@@ -20,17 +20,59 @@ const fixtures=[
   ['mul',46340,46340],['mul',46341,46341],['mul',-2147483648,1],['mul',-2147483648,-1],
 ];
 
+const nestedFixtures=[
+  ['sub',['add',1,2],9],['sub',9,['add',1,2]],
+  ['add',['mul',-4,5],['sub',6,7]],
+  ['mul',['mul',1,2],['mul',3,4]],
+  ['add',['mul',1,2],['mul',3,4]],
+  ['sub',['sub',8,2],['add',-2,3]],
+  ['mul',['add',2147483647,1],0],
+  ['sub',0,['mul',-2147483648,-1]],
+  ['add',['sub',-2147483648,1],['mul',46341,46341]],
+  ['add',['sub',1,1],['mul',46341,46341]],
+  ['mul',['mul',46340,1],['add',46340,1]],
+  ['sub',['add',2147483647,0],['sub',0,1]],
+];
+function spelling(tree) {
+  return Number.isInteger(tree) ? String(tree) : tree[0]+'('+spelling(tree[1])+','+spelling(tree[2])+')';
+}
+
 function evaluate(row,body,compile) {
-  assert(fixtures.includes(row));
-  const [op,a,b]=row;
-  const {status,bytes}=compile(Buffer.from('system art main()->Int { return '+op+'('+a+','+b+') }'));
+  assert(fixtures.includes(row) || nestedFixtures.includes(row));
+  const {status,bytes}=compile(Buffer.from('system art main()->Int { return '+spelling(row)+' }'));
   assert.equal(status,0);
   const full=Buffer.concat([Buffer.from('41be00020000e900000000','hex'),body,Buffer.from([195])]);
   assert.deepEqual(full,bytes);
-  assert.equal(full.length,op==='mul' ? 40 : 39);
-  const x=BigInt(a),y=BigInt(b);
-  const value=op==='mul' ? x*y : op==='sub' ? x-y : x+y;
-  const trap=value!==BigInt.asIntN(32,value);
+  // Lay out both subtrees, recording only the first signed failure.
+  // A right operand inherits the outstanding push of its parent.
+  const assembly=[],targets=[];
+  let pc=11,depth=0,site=0;
+  function visit(tree,held,level) {
+    if (Number.isInteger(tree)) {
+      assembly.push('mov eax,'+tree);
+      pc+=5;
+      return BigInt(tree);
+    }
+    assert(level<2);
+    const [op,a,b]=tree;
+    const x=visit(a,held,level+1);
+    assembly.push('push rax');
+    pc++;
+    const y=visit(b,held+1,level+1);
+    assembly.push('mov edx,eax','pop rax',(op==='mul'?'imul':op)+' eax,edx',
+      'jno 2f','mov ecx,3','call [r15+32]','2:');
+    pc+=op==='mul'?17:16;
+    targets.push(0x401100+pc);
+    const z=op==='mul' ? x*y : op==='sub' ? x-y : x+y;
+    if (!site && z!==BigInt.asIntN(32,z)) {
+      site=pc;
+      depth=16+8*held;
+    }
+    return z;
+  }
+  const value=visit(row,0,0);
+  assert.equal(full.length,pc+1);
+  const trap=site!==0;
   const output=Buffer.alloc(trap ? 0 : 4);
   if (!trap) output.writeInt32LE(Number(value));
   const cwd=fs.mkdtempSync('/tmp/runelle-arithmetic-');
@@ -40,19 +82,16 @@ function evaluate(row,body,compile) {
   const write=(file,data)=>fs.writeFileSync(join(cwd,file),data,{flag:'wx'});
   try {
     write('ref.S',['.intel_syntax noprefix','.text','mov r14d,512','{disp32} jmp 1f','1:',
-      'mov eax,'+a,'push rax','mov eax,'+b,'mov edx,eax','pop rax',
-      (op==='mul'?'imul':op)+' eax,edx','jno 2f','mov ecx,3','call [r15+32]','2: ret',''].join('\n'));
+      ...assembly,'ret',''].join('\n'));
     run('as','--64','-o','ref.o','ref.S');
     run('objcopy','-O','binary','-j','.text','ref.o','ref.bin');
     assert.deepEqual(read('ref.bin'),full);
     const runtime=fs.readFileSync(join(__dirname,'top-runtime.S'));
     assert.equal(digest(runtime),'d99ec83ef3da7c5db6c21158f44961e6d39aa2b7caead60ead9e8332eef7b75b');
-    // No child function frame. Both the return address and the one
-    // temporary push are bounded by 16 bytes. The trap follows the pop.
+    // No child function frame. Two pushes plus return use at most 24 bytes.
     write('runtime.S',runtime.toString().replace('cmp r14d,511','cmp r14d,512')
       .replace('lea rax,[r12-32]','xor eax,eax'));
     write('verified.bin',full);
-    const depth=trap?16:0,site=trap?full.length-1:0;
     run('as','--64','--defsym','depth='+depth,'--defsym','site='+site,'-o','w.o','runtime.S');
     run('objcopy','-O','binary','-j','.text','w.o','text');
     const text=read('text');
@@ -72,8 +111,8 @@ function evaluate(row,body,compile) {
     assert.deepEqual(read('witness').subarray(4096,4096+text.length),text);
     const listing=run('objdump','-d','--start-address=0x401100','-Mintel','--no-show-raw-insn','witness');
     assert.match(listing,/jmp\s+40110b /);
-    assert.match(listing,op==='mul' ? /jno\s+401127 / : /jno\s+401126 /);
-    assert.match(listing,/call\s+QWORD PTR \[r15\+0x20\]/);
+    assert.deepEqual([...listing.matchAll(/jno\s+([a-f0-9]+) /g)].map(m=>parseInt(m[1],16)),targets);
+    assert.equal([...listing.matchAll(/call\s+QWORD PTR \[r15\+0x20\]/g)].length,targets.length);
     const result=spawnSync('./witness',[],{cwd,env,input:Buffer.alloc(0),timeout:2000,maxBuffer:16});
     if (result.error) throw result.error;
     assert.deepEqual([result.status,result.stdout,result.stderr.length],[trap ? 3 : 0,output,0]);
@@ -120,39 +159,90 @@ function witness(image,expected,n,compile) {
   console.log('Native checked arithmetic',n,counts);
 }
 
-function prepare(src,compilerBytes,slice) {
+function nestedWitness(image,expected,n,compile) {
+  const hosted=decodeSequence(expected),short=decodeSequence(expected,true);
+  let runs=0,traps=0;
+  const counts={0:0,2:0,3:0,6:0};
+  function check(text,error,small=false) {
+    const data=Buffer.from(text),profile=small?'nested-short':'nested';
+    const result=oracle(data,error,n,profile);
+    try {
+      assert.deepEqual((small?short:hosted)(data,error),result);
+      const body=execute(image,expected,snapshot(data,error),[result.status,result.bytes],validateSnapshot,profile);
+      if (small) return result;
+      counts[result.status]++;
+      if (body && n===256 && !error) {
+        const row=nestedFixtures.find(f=>spelling(f)===text);
+        if (row) {
+          if (evaluate(row,body,compile)) traps++;
+          runs++;
+        }
+      }
+    } catch (e) { throw Error(JSON.stringify([n,text,error,small]),{cause:e}); }
+    return result;
+  }
+  const cases=['add(1,mul(2,3))','sub(add(1,2),3) ','mul(2,sub(1,2))!',
+    'add(1,add(2,add(3,4)))','add(mul(1,2),3)  '];
+  if (n===256) cases.push(...nestedFixtures.map(spelling),'','0','-2147483648','mul(1,2)',
+    'add(mul(sub(1,2),3),4)','mul(add(1,sub(2,3)),4)','add(1,mul(sub(1,2),3))',
+    'add(mul(1,2),sub(3,4))a','add(1,sub(3,))','sub(add(1,2),3','add(1,sub(2,3,4))',
+    'add(1,sub(2,3)','sub(add(1,2)3)','mul(1,foo(2,3))','sub(band(1,2),3)',
+    'sub(1,eq(1,2))','add(1,get(7))','add(-2147483649,sub(1,2))','mul(1,sub(2,2147483648))',
+    'mul(1,  sub(- 2,3))','add(1,sub(3,4))'.padEnd(256));
+  for (const text of cases) for (const error of [false,true]) check(text,error);
+  if (n===256) {
+    assert.deepEqual(check(spelling(nestedFixtures[3]),false,true),{status:2,bytes:Buffer.alloc(0)});
+    assert.equal(check(spelling(nestedFixtures[4]),false,true).bytes.length,73);
+    assert.deepEqual(check(spelling(nestedFixtures[3])+' ',true,true),{status:2,bytes:Buffer.alloc(0)});
+    assert.deepEqual(check(spelling(nestedFixtures[3]),true,true),{status:3,bytes:Buffer.alloc(0)});
+    assert.deepEqual([runs,traps],[12,5]);
+    console.log('Nested evaluations',runs,traps);
+  }
+  assert.deepEqual([counts[0],counts[2],counts[3],counts[6]],[
+    [0,0,0,10],[0,0,0,10],[0,0,0,10],[0,0,0,10],[0,0,0,10],
+    [1,1,2,6],[2,1,3,4],[3,3,4,0],[3,3,4,0],[3,3,4,0],[20,31,25,0],
+  ][budgets.indexOf(n)]);
+  console.log('Native nested arithmetic',n,counts);
+}
+
+function prepare(src,compilerBytes,slice,nested=false) {
+  const profile=nested?'nested':'arith',size=nested?7363:7289;
   assert.equal(digest(src),'17f5cf7425a112e4391dccf6927462a849cc42d6a42815cb01d408a691f3c26a');
   assert.equal(digest(slice),'f38b7c4f9c72d92f8b5dcf16533909eced6381391dfbda18fa78d70a9ee100c0');
   assert.equal(digest(compilerBytes),'718027c77e482e47bac1174423b46d4220e126ee210705e6cf575cbde853f895');
   const lines=src.toString().split('\n');
-  // Keep expr's numeric discriminator and reject all other arms.
+  // In the nested profile the operand calls enter expr itself.
   // Use the three arithmetic arms of binary and exclude other two() tags.
   // The outer driver requires the same EOF guard as compiler main.
   const driver=n=>['system limit '+n,...lines.slice(1,55),...lines.slice(87,103),
     ...lines.slice(55,71),...lines.slice(103,109),
-    ...lines.slice(178,191),...lines.slice(272,275),'bad() } return 0 }',
+    ...lines.slice(178,191),...(nested ? [] : [...lines.slice(272,275),'bad() } return 0 }']),
     ...lines.slice(71,79),...lines.slice(122,126),...lines.slice(150,155),...lines.slice(160,166),
-    'art main()->Int { bump() scan()',lines[277].split('else { ')[1].split(' }')[0],
+    ...(nested ? [...lines.slice(272,275),'if lt(sp(),2) {} else { bad() }'] :
+      ['art main()->Int { bump() scan()']),lines[277].split('else { ')[1].split(' }')[0],
     ...lines.slice(293,296),
     'if add(add(eq(top(),1412),eq(top(),20386)),eq(top(),14252)) {} else { bad() }',
     ...lines.slice(296,298),'} else { bad() }',lines[334],'} else { bad() }',lines[337],
+    ...(nested ? [' } return 0 }','art main()->Int { bump() scan() expr()'] : []),
     lines[520].trim(),'return tok() }'].join('\n');
-  const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,'arith'));
-  assert.equal(digest(source),'c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417');
+  const source=Buffer.from(require('./dispatch-check').compiler(slice,lines,profile));
+  assert.equal(digest(source),nested ? '05a086d2cffc5bb5fedefcf3bf2818c61eeee03a5a64a52f6f73882316928c24' :
+    'c313da3a8abf921800aaa3dfe762a44a9f59c3b4a81f9fab07f6de7e7706b417');
   const hosted=decode(compilerBytes,true);
   const {status,bytes}=hosted(source);
   assert.equal(status,0);
-  assert.equal(digest(bytes),'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623');
+  assert.equal(digest(bytes),nested ? 'e6811df72aff4f2711516175ea3b6bce8bc1b9212523104e22f0aeb5182fb0a7' :
+    'f7adb9a407fcce99245f637938a6107bb36c1c3c6a8f9ed259b4a8ee30c4f623');
   stack.checkAssembly(source,bytes,'tokcell');
   const restricted=decode(bytes,true);
   const rows=budgets.map(n=>{
     const input=Buffer.from(driver(n));
-    assert.equal(input.length,4026+String(n).length);
+    assert.equal(input.length,(nested?4060:4026)+String(n).length);
     const ref=hosted(input);
     assert.equal(ref.status,0);
-    assert.equal(ref.bytes.length,7289);
+    assert.equal(ref.bytes.length,size);
     assert.deepEqual(restricted(input),ref);
-    stack.checkAssembly(input,ref.bytes,'arith');
+    stack.checkAssembly(input,ref.bytes,profile);
     return {input,n,ref};
   });
   const base=driver(256),small=base.replace(/\s+/g,' ');
@@ -169,7 +259,10 @@ function prepare(src,compilerBytes,slice) {
     small.replace('emit() expr()', 'expr()'),small.replace('expr() numarg()', 'expr()'),
     small.replace('add(100,sp())','add(99,sp())'),small.replace('add(99,sp())','add(100,sp())'),
     small.replace('add(99,sp())','add(99,pc())'),small.replace('add(100,sp())','add(100,ch())'),
-    small.replace('put(8,tok())','put(8,0)'),small.replace('pop() if eq(tok(),-1)','if eq(tok(),-1)'),
+    small.replace('put(8,tok())','put(8,0)'),small.replace('pop() ',''),
+    ...(nested ? [small.replace('if lt(sp(),2) {} else { bad() }',''),
+      small.replace('expr() numarg()', 'expr(1) numarg()'),
+      small.replace('expr() numarg() binary()', 'bad() numarg() binary() binary()')] : []),
     small+' art f()->Int{return 0}',small.slice(0,-1)].map(text=>{
       assert.notEqual(text,small);
       const input=Buffer.from(text);
@@ -177,29 +270,37 @@ function prepare(src,compilerBytes,slice) {
       assert.deepEqual(ref,{status:2,bytes:Buffer.alloc(0)},text);
       return {input,ref};
     });
-  assert.equal(bad.length,34);
+  assert.equal(bad.length,nested ? 37 : 34);
   const validate=(image,expected)=>assert.deepEqual(image,expected);
-  for (let i=0;i<7289;i++) {
+  if (nested) {
+    // Equal-length changed guards compile, but can never enter the ELF gate.
+    for (const replacement of ['1','3']) {
+      const changed=restricted(Buffer.from(base.replace('lt(sp(),2)','lt(sp(),'+replacement+')')));
+      assert.equal(changed.status,0);
+      assert.throws(()=>validate(changed.bytes,rows.at(-1).ref.bytes),assert.AssertionError);
+    }
+  }
+  for (let i=0;i<size;i++) {
     const image=Buffer.from(rows[0].ref.bytes);
     image[i]^=1;
     assert.throws(()=>validate(image,rows[0].ref.bytes),assert.AssertionError);
   }
   function verify(dir) {
     for (const stage of ['stage2','stage3'])
-      assert.deepEqual(fs.readFileSync(join(dir,'arith.'+stage)),bytes);
-    stack.linked(dir,bytes,'arith');
+      assert.deepEqual(fs.readFileSync(join(dir,profile+'.'+stage)),bytes);
+    stack.linked(dir,bytes,profile);
     const images=[];
     for (const {input,n,ref} of [...bad,...rows]) {
-      const r=spawnSync('./arith',[],{cwd:dir,input,timeout:3000,maxBuffer:8192,
+      const r=spawnSync('./'+profile,[],{cwd:dir,input,timeout:3000,maxBuffer:8192,
         env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
       if (r.error) throw r.error;
       assert.deepEqual([r.status,r.stderr.length],[ref.status,0]);
       validate(r.stdout,ref.bytes);
       if (ref.status) continue;
-      witness(r.stdout,ref.bytes,n,hosted);
+      (nested?nestedWitness:witness)(r.stdout,ref.bytes,n,hosted);
       images.push(r.stdout);
     }
-    console.log('Native arith',images.length,'images,',bad.length,'empty rejections');
+    console.log('Native '+profile,images.length,'images,',bad.length,'empty rejections');
     return images;
   }
   return {source,verify};
