@@ -46,6 +46,50 @@ function encode(ir, sysv, pair=false) {
   function system(name) {
     emit('e8'); imports.push([bytes.length,name]); word(0);
   }
+  function finish() {
+    const code = Buffer.from(bytes);
+    for (const [at,key] of refs) {
+      if (!labels.has(key)) throw new Error('Missing label');
+      code.writeInt32LE(labels.get(key)-at-4,at);
+    }
+    return sysv ? code : coff(code,imports);
+  }
+
+  if (pair) {
+    // verify() and the pair gate prove the entry is (Int,Int)->Int.
+    // Restrict both the repeat inputs and the step to permutations of
+    // their own two parameters. Any additional expression needs the
+    // ordinary frame, fuel accounting and nonlocal fault path.
+    const [op,,stepId,inputs] = ir.at(-2)[2];
+    const permutation = args => args.every(t => t[0] === 'param') && args[0][2] !== args[1][2];
+    if (op === 'repeat' && permutation(inputs)) {
+      const step = ir[stepId][2];
+      if (step[0] === 'add' && permutation(step[3])) {
+        // The call, its two arguments, repeat and both inputs cost six.
+        // No continuation observes remaining fuel. Charge via the exact
+        // step threshold and replay potential faults in evaluation order.
+        const steps = Math.floor((10000-6)/3);
+        if (inputs[0][2] === 1) emit('87fe'); // xchg esi,edi
+        emit('81ff'); word(steps); branch('0f87','slow'); // unsigned, includes negative counts
+        emit('8d47ff0fafc7d1e8'); // eax = n*(n-1)/2, fits for n <= steps
+        emit('01f0'); branch('0f80','slow'); // monotone prefixes, checked seed + sum
+        emit('4898c3'); // cdqe; ret
+
+        mark('slow');
+        emit('81ff'); word(10000); branch('0f87','Limit');
+        emit('89f031c9'); // eax = seed, ecx = next index
+        mark('again');
+        emit('81f9'); word(steps); branch('0f84','Limit');
+        emit('01c8'); branch('0f80','Overflow');
+        emit('ffc139f9'); branch('0f82','again');
+        emit('4898c3');
+        mark('Overflow'); emit('b8'); word(0x80000000); emit('c3');
+        mark('Limit'); emit('b8'); word(0x80000002); emit('c3');
+        return finish();
+      }
+    }
+  }
+
   // SysV execute(void) preserves the caller's frame and r12. Align before
   // calling the private root. r12 anchors recovery through nested faults.
   if (sysv) emit('5541544883ec08'); // push rbp; push r12; sub rsp,8
@@ -146,12 +190,7 @@ function encode(ir, sysv, pair=false) {
     }
     expr(body); emit('5dc3');
   }
-  const code = Buffer.from(bytes);
-  for (const [at,key] of refs) {
-    if (!labels.has(key)) throw new Error('Missing label');
-    code.writeInt32LE(labels.get(key)-at-4,at);
-  }
-  return sysv ? code : coff(code,imports);
+  return finish();
 }
 
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),

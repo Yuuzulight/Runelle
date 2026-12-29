@@ -15,7 +15,8 @@ assert.equal(process.cwd(),join(__dirname,'../..'));
 assert.equal(process.platform,'linux');
 assert.equal(process.arch,'x64');
 const mode = process.argv[2];
-assert(process.argv.length<=3 && [undefined,'--triage','--confirm'].includes(mode));
+const leaf = mode==='--leaf-triage' || mode==='--leaf-confirm';
+assert(process.argv.length<=3 && (leaf || [undefined,'--triage','--confirm'].includes(mode)));
 const build = source => compilePair(source,'linux-x64');
 const min=-2147483648, max=2147483647;
 const Overflow=max+1, Division=max+2, Limit=max+3;
@@ -31,6 +32,18 @@ const edges=[
 ];
 const fixtures=[
   [sum,edges],
+  [closed('repeat(b,a,s)',step),edges.map(([n,x,r])=>[x,n,r])],
+  [closed('repeat(b,a,s)','fn s(x:Int,i:Int)->Int{return add(i,x)} '),
+    [[min,3331,min+5546115],[max,0,max],[max,3,Overflow],[-50,11,5]]],
+  // Near-misses must continue through the ordinary wrapper.
+  [closed('repeat(a,a,s)',step),[[5,90,15],[0,max,0],[-1,42,Limit]]],
+  [closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return add(x,x)} '),
+    [[4,-3,-48],[1,max,Overflow],[3332,0,Limit]]],
+  [closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return add(i,i)} '),
+    [[4,100,6],[0,min,min],[3332,max,Limit]]],
+  [closed('repeat(a,b,s)','fn s(x:Int,i:Int)->Int{return add(x,add(i,1))} '),
+    [[3,1,7],[1,max,Overflow],[2000,0,Limit]]],
+  [closed('repeat(add(a,1),div(1,b),s)',step),[[max,0,Overflow],[10001,0,Division],[2,1,4]]],
   [closed('sub(a,b)'),[[max,0,max],[min,0,min],[min,1,Overflow],[7,19,-12],[-9,-12,3]]],
   [closed('div(a,b)'),[[min,-1,Overflow],[min,1,min],[7,-2,-3],[0,0,Division]]],
   [closed('add(mul(a,2),div(1,b))'),[[max,0,Overflow],[1,0,Division],[4,-1,7]]],
@@ -88,16 +101,18 @@ function tool(file,args,input) {
 function link() {
   tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
 }
-function qualify(source) {
+function qualify(source,prior) {
+  const compile = prior ? prior.build : build;
+  const listing = prior ? prior.assembly : assembly;
   const ir=lower(source);
   verify(ir);
-  tool('as',['--64','-o','ref.o'],assembly(ir,true));
+  tool('as',['--64','-o','ref.o'],listing(ir,true));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
-  const {object,type}=build(source);
+  const {object,type}=compile(source);
   assert.equal(type,'Int');
-  assert.deepEqual(build(source),{object,type});
+  assert.deepEqual(compile(source),{object,type});
   validate(object,code,true);
   assert.throws(()=>validate(object,code),assert.AssertionError);
   for (const offset of [18,414,471,480,500,501,502,object.length-1]) {
@@ -112,16 +127,45 @@ function qualify(source) {
   bad[0]^=1;
   assert.throws(()=>validateLinked(cwd,tool,bad,true),assert.AssertionError);
 }
+// Test the SAME trusted sum object with numeric data only. Advance a
+// stepwise oracle by one iteration per legal count. At the largest safe
+// seed and one beyond, test whether Overflow can precede a later Limit.
+function checkPrefixes() {
+  let fuel=10000-6, delta=0, used=0, total=0;
+  const data=Buffer.alloc(256*16);
+  function append(n,x,want) {
+    inputs([n,x]);
+    data.writeInt32LE(n,used);
+    data.writeInt32LE(x,used+4);
+    data.writeBigInt64LE(BigInt(want),used+8);
+    used+=16;
+    total++;
+    if (used===data.length) { check(data); used=0; }
+  }
+  for (let n=0;n<=10000;n++) {
+    if (n>0) {
+      fuel-=3;
+      if (fuel>=0) delta+=n-1;
+    }
+    append(n,min,fuel<0 ? Limit : min+delta);
+    append(n,max-delta,fuel<0 ? Limit : max);
+    if (delta>0) append(n,max-delta+1,Overflow);
+  }
+  if (used) check(data.subarray(0,used));
+  assert.equal(total,30001);
+}
+
 function check(data) {
   assert.equal(tool('./main',['verify'],data).toString(),data.length/16+'\n');
 }
 try {
-  tool('cc',['-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
+  tool('cc',[...(leaf?['-DLEAF_BATCH']:[]),'-std=c11','-Wall','-Wextra','-Werror','-O2','-c',join(__dirname,'pair-host.c'),'-o','host.o']);
   tool('as',['--64','-o','probe.o',join(__dirname,'pair-probe.s')]);
   for (const [source,rows] of fixtures) {
     const data=pack(source,rows);
     qualify(source);
     check(data);
+    if (source===sum) checkPrefixes();
   }
   for (const length of [0,15,17,4097]) {
     assert.throws(()=>tool('./main',['verify'],Buffer.alloc(length)),e=>e.status===2);
@@ -144,11 +188,30 @@ function benchmark() {
   });
   for (const col of [0,1]) assert.equal(new Set(rows.map(r=>r[col])).size,256);
   const data=pack(sum,rows), faults=pack(sum,edges);
-  const checksum=BigInt.asUintN(64,256n*rows.reduce((s,r)=>s+BigInt(r[2]),0n));
-  const names=['Runelle','C-loop','Rust-loop','C-formula','Rust-formula'];
+  const passes=leaf ? 16384 : 256;
+  const checksum=BigInt.asUintN(64,BigInt(passes)*rows.reduce((s,r)=>s+BigInt(r[2]),0n));
+  const names=leaf ? ['Prior','Runelle','C-formula','Rust-formula'] : ['Runelle','C-loop','Rust-loop','C-formula','Rust-formula'];
   for (const name of names) {
     const formula=name.endsWith('formula');
-    if (name==='Runelle') qualify(sum);
+    if (name==='Prior') {
+      const base=join(__dirname,'../../../Runelle-pair');
+      assert.equal(tool('git',['-C',base,'rev-parse','HEAD']).toString().trim(),
+        'c941cf5c754d1afb8c8a0b2d32bb6739e252e423');
+      assert.equal(tool('git',['-C',base,'status','--porcelain']).length,0);
+      const path=join(base,'compiler/experimental');
+      const prior=require(join(path,'linux-x64'));
+      // The four simple permutations should change. All other fixtures
+      // must keep the complete prior object, including every fixup.
+      const eligible = new Set([sum,closed('repeat(b,a,s)',step),
+        ...['a,b','b,a'].map(params=>closed('repeat('+params+',s)',
+          'fn s(x:Int,i:Int)->Int{return add(i,x)} '))]);
+      for (const [source] of fixtures) {
+        const before=prior.compilePair(source,'linux-x64').object;
+        assert.equal(build(source).object.equals(before),!eligible.has(source),source);
+      }
+      qualify(sum,{build:s=>prior.compilePair(s,'linux-x64'),
+        assembly:require(join(path,'reference')).assembly});
+    } else if (name==='Runelle') qualify(sum);
     else {
       if (name.startsWith('C')) {
         tool('cc',['-O3','-std=c11',...(formula?['-DFORMULA']:[]),
@@ -165,10 +228,10 @@ function benchmark() {
     console.error(name,tool('objdump',['-d','--disassemble=pairi32','main']).toString());
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
-  const rounds=mode==='--triage'?6:10;
+  const rounds=mode.endsWith('triage') ? 6 : leaf ? 12 : 10;
   console.log('round,name,startup_ms,ns_per_call,checksum');
   for (let round=0;round<rounds;round++) {
-    const offset=Math.floor(round/2);
+    const offset=Math.floor(round/2)%names.length;
     const order=names.slice(offset).concat(names.slice(0,offset));
     if (round%2) order.reverse();
     for (const name of order) {
@@ -179,7 +242,7 @@ function benchmark() {
       const [total,ns]=tool('./'+name,['batch'],data).toString().trim().split(' ');
       assert.equal(BigInt(total),checksum);
       assert(Number(ns)>0);
-      console.log([round,name,startup,Number(ns)/65536,total].join(','));
+      console.log([round,name,startup,Number(ns)/(passes*256),total].join(','));
     }
   }
 }
