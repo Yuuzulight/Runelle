@@ -137,8 +137,9 @@ module.exports=function fixtures(compile,lines) {
   }
   const failures=rows.length-n;
   rows.push(...rows.slice(0,n));
-  const counts={0:0,2:0,3:0};
+  let counts;
   return {rows,validate,failures,successes:2*n,witness(i,record) {
+    if (i===0) counts={0:0,2:0,3:0};
     if (i>=n) return;
     for (const count of checkpoints) for (const data of payloads) for (const error of [false,true]) {
       const result=model(budgets[i],data,error,count);

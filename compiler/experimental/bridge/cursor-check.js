@@ -130,14 +130,18 @@ module.exports=function fixtures(compile,lines) {
   }
   const failures=rows.length-n;
   rows.push(...rows.slice(0,n));
-  const counts={0:0,3:0,6:0};
+  let counts;
   return {rows,validate,failures,successes:2*n,witness(i,record) {
+    if (i===0) counts={0:0,3:0,6:0};
     if (i>=n) return;
     for (const data of payloads) for (const error of [false,true]) {
       const result=model(budgets[i],data,error);
       execute(record,rows[i].bytes,snapshot(data,error),result,validateSnapshot);
       counts[result[0]]++;
     }
-    if (i===n-1) console.log('Verified native snapshot bump outcomes',counts);
+    if (i===n-1) {
+      assert.deepEqual(counts,{0:37,3:37,6:52});
+      console.log('Verified native snapshot bump outcomes',counts);
+    }
   }};
 };
