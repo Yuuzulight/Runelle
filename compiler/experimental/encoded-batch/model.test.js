@@ -1,4 +1,5 @@
 'use strict';
+const resultFrame=require('./result');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {pack,open}=require('./model');
@@ -105,6 +106,8 @@ test('all scan budgets, terminal errors, early stop, full-size batches and zero 
       assert.deepEqual(batch.scan(k,b),outcome);
       const exec=ir.prepare(ir.lower(k),pack(...slots));
       assert.deepEqual(exec.run(b),outcome);
+      const layout=resultFrame.prepare(ir.lower(k),pack(...slots),b);
+      assert.deepEqual(layout.read(layout.write()),outcome);
       assert.deepEqual(exec.audit(b),{outcome,reads:reads.slice(0,b)});
       comparisons++;
     }
@@ -121,6 +124,8 @@ test('complete prefix range, generated valid data and truncation after prefix',t
       const outcome=expected(slots,k,256);
       assert.deepEqual(scan(slots,k),outcome);
       assert.deepEqual(ir.prepare(ir.lower(k),pack(...slots)).run(256),outcome);
+      const layout=resultFrame.prepare(ir.lower(k),pack(...slots),256);
+      assert.deepEqual(layout.read(layout.write()),outcome);
       comparisons++;
     }
   }
