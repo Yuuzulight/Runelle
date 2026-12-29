@@ -17,6 +17,11 @@ function tool(cwd,cmd,args,input) {
 
 // Separate immutable layouts. Keep the two original images pinned.
 function layout(profile) {
+  if (profile === 'pair') return {
+    end:17830,entry:'4077b4',extent:'006965',sites:[713,367,95],
+    syscalls:[0x67de,0x693e,0x6961],
+    hash:'72a138c230e485e646e2000b9d7d704fb3807625c33c24170e8e341067d146ae',
+  };
   if (profile === 'block') return {
     end:17830,entry:'4076cf',extent:'006880',sites:[713,367,95],
     syscalls:[0x66f9,0x6859,0x687c],
@@ -175,12 +180,21 @@ function prepare(mixed,compilerBytes) {
 }
 
 function verify(dir,special,mixed,bind=false) {
-  const {end,entry,extent,hash,sites,syscalls:allowed} = layout(bind);
   const read = name=>fs.readFileSync(join(dir,name));
   for (const stage of ['stage2','stage3']) {
     assert.deepEqual(read('special.'+stage),special.pass);
     assert.deepEqual(read('direct.'+stage),special.direct);
   }
+  const calls=verifyImage(dir,special,bind);
+  if (bind==='block') {
+    // Both linked adapters must recover exactly the same pass sites.
+    assert.deepEqual(verifyImage(join(dir,'..','pair'),special,'pair'),calls);
+  }
+  rejectLowerings(dir,mixed,calls);
+}
+function verifyImage(dir,special,bind) {
+  const {end,entry,extent,hash,sites,syscalls:allowed} = layout(bind);
+  const read = name=>fs.readFileSync(join(dir,name));
   const text = pin(read('direct.text'),hash);
   assert.deepEqual(text.subarray(0,end),special.direct);
   assert.deepEqual(read('direct.object'),text);
@@ -235,6 +249,9 @@ function verify(dir,special,mixed,bind=false) {
   assert.deepEqual(syscalls,allowed);
   assert.deepEqual([calls.length,depth,arithmetic],sites);
 
+  return calls;
+}
+function rejectLowerings(dir,mixed,calls) {
   // Reject a damaged template at every independently recovered site.
   const controls = [mixed.bytes.subarray(1),mixed.bytes.subarray(0,-1),Buffer.concat([mixed.bytes,Buffer.of(0)])];
   for (const pc of calls) {

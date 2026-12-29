@@ -455,21 +455,27 @@ function prepare(compiler,compilerBytes,live=false) {
   pin(direct.bytes,pins.direct);
   assert.deepEqual(direct.bytes,special.oracle(source,live ? profile : true));
   const cases = pins.cases;
-  return {source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
+  const pair = profile==='block' ? require('./top-check')(compile,source,'pair') : null;
+  return {pair,source,lower,bytes,pass:pass.bytes,direct:direct.bytes,...(['block','scoped','loads','live','recur'].includes(profile) ? cases(compile,source) : cases(compile,decode(bytes,true)))};
 }
 function verify(dir,bind,live=false) {
   const profile = ['block','scoped','loads','live','recur','pushes','signature','shift','wide','math','tree','nest','graph','top','entry','decl','args','call','param'].includes(live) ? live : live ? 'value' : 'bind';
   special.verify(dir,bind,bind,live ? profile : true);
+  verifyRows(dir,bind,profile,live);
+  if (profile==='block') verifyRows(join(dir,'..','pair'),bind.pair,'pair',true);
+}
+function verifyRows(dir,bind,profile,live) {
   for (const [i,{input,status,bytes}] of bind.rows.entries()) {
     const r = spawnSync('./direct',[],{
       cwd:dir,input,timeout:2000,maxBuffer:2048,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
     });
     if (r.error) throw r.error;
     assert.deepEqual([r.status,r.stderr.length],[status,0],profile+' row '+i);
-    if (live && !status) bind.validate(r.stdout,input[0]);
+    if (profile==='pair' && !status) bind.validate(r.stdout,input[0],i);
+    else if (live && !status) bind.validate(r.stdout,input[0]);
     assert.deepEqual(r.stdout,bytes,profile+' trace '+i);
-    if (['block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
+    if (['pair','block','scoped','loads','top','graph','nest','tree','math','wide','shift'].includes(profile) && !status) bind.witness(i,r.stdout);
   }
-  console.log(profile,bind.successes,['block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
+  console.log(profile,bind.successes,['pair','block','scoped','loads','live','recur','pushes'].includes(profile) ? 'stack traces and' : profile==='signature' ? 'signature traces and' : 'local lifetime traces and',bind.failures,'empty rejections');
 }
 module.exports = {prepare,verify};

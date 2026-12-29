@@ -1,5 +1,5 @@
 'use strict';
-// Closed fixtures. Only pinned LIV2 through LIV4 subsets reach linked execution.
+// Closed fixtures. Only pinned LIV2 through LIV5 subsets reach linked execution.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
@@ -141,15 +141,85 @@ const blockErrors=[
   wrap('if a { return b } else {} return b'),
   nestedLimit(17),
 ];
+const adjacent=wrap('if a {} else {} if b {} else {} return b');
 const blockExcluded=[
   wrap('if a { if a {} else {} } else {} return b'),
   wrap('if a {} else { if a {} else {} } return b'),
-  wrap('if a {} else {} if b {} else {} return b'),
+  adjacent,
   wrap('while a {} return b'),
 ];
-function frame(text,loads,scoped,block) {
+const pairCases=[
+  adjacent,
+  ...[0,1].flatMap(a=>[0,-1].map(b=>
+    'art f(a:Int,b:Int)->Int { bind x=a if x { bind t=x } else { bind t=b bind u=t } '+
+    'bind t=b if t { bind z=x bind y=z } else { bind y=t } bind y=t return y } return f('+a+','+b+')')),
+  ...[0,1].map(a=>'art f()->Int { if '+a+' { bind x=1 } else { bind x=2 } '+
+    'if '+(1-a)+' { bind x=3 bind y=x } else { bind x=4 } bind x=-7 return x } return f()'),
+  ...[0,1].map(a=>'art f(x:Int)->Int { return x } art g(a:Int)->Int { '+
+    'if f(a) { bind x=f(a) } else {} bind x=f(-2) if f(x) {} else { bind y=a } return x } return g('+a+')'),
+  'art f()->Int { if 1 {} else {} if 0 {} else {} bind x=3 return x } '+
+    'art g()->Int { if 0 {} else {} if 1 {} else {} bind x=f() return x } return g()',
+  nestedLimit(9).replace('return x','if x { bind z=x } else {} return x'),
+];
+const pairErrors=[
+  wrap('if a { bind c=b } else {} if c {} else {} return b'),
+  wrap('if a {} else { bind c=b } if b { bind d=c } else {} return b'),
+  wrap('if a {} else {} bind c=a if b {} else { bind c=2147483648 } return b'),
+  wrap('if a {} else {} if b { bind c=b bind c=a } else {} return b'),
+  wrap('if a {} else {} if b { bind c=b } else {} return c'),
+  wrap('if a {} else {} if b { bind return=1 } else {} return a'),
+  wrap('if a { bind c=2147483648 } else {} if missing {} else {} return a'),
+  wrap('if a {} else {} if b {} else { bind d=-2147483649 } return b'),
+  wrap('if a {} else {} if b {} return a'),
+  wrap('if a {} else {} if b {} else { bind d=b return b'),
+  nestedLimit(17).replace('if x','if x {} else {} if x'),
+];
+const pairExcluded=[
+  ...blockExcluded.filter(s=>s!==adjacent),
+  wrap('if a {} else {} if b { if a {} else {} } else {} return b'),
+  wrap('if a {} else {} if b {} else { if b {} else {} } return b'),
+  wrap('if a {} else {} if b {} else {} if a {} else {} return b'),
+  wrap('if a {} else {} while b {} return b'),
+];
+
+// Jump destinations are independent source labels. A forward but wrong
+// target, a backward edge or an incomplete field must never reach linking.
+function checkFixups(bytes,targets) {
+  let end=0;
+  for (const [pc,op,target] of targets) {
+    if (op==='call') continue;
+    assert(op==='je' || op==='jmp');
+    const field=pc+(op==='je' ? 2 : 1);
+    assert(pc>=end && field+4<=target && target<bytes.length);
+    assert.equal(bytes.subarray(pc,field).toString('hex'),op==='je' ? '0f84' : 'e9');
+    assert.equal(bytes.readInt32LE(field),target-field-4);
+    end=field+4;
+  }
+}
+function rejectFixups(plan) {
+  const {full,loads:{targets}}=plan;
+  const jumps=targets.filter(t=>t[1]!=='call');
+  assert([4,8].includes(jumps.length));
+  let rejected=0;
+  for (const [i,[pc,op,target]] of jumps.entries()) {
+    const field=pc+(op==='je' ? 2 : 1);
+    // Swap the target with its counterpart in the other statement.
+    const other=jumps[i^2][2];
+    assert.notEqual(other,target);
+    for (const dest of [pc,field+1,target+1,full.length+1,other]) {
+      const copy=Buffer.from(full);
+      copy.writeInt32LE(dest-field-4,field);
+      assert.throws(()=>checkFixups(copy,targets),assert.AssertionError);
+      rejected++;
+    }
+    assert.throws(()=>checkFixups(full.subarray(0,field+3),targets),assert.AssertionError);
+    rejected++;
+  }
+  return rejected;
+}
+function frame(text,loads,scoped,block,pair) {
   const data=Buffer.alloc(264);
-  data.write(block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
+  data.write(pair ? 'LIV5' : block ? 'LIV4' : scoped ? 'LIV3' : loads ? 'LIV2' : 'LIV1');
   assert(text.length<=256);
   data.writeUInt32LE(text.length,4);
   data.write(text,8,'ascii');
@@ -286,9 +356,11 @@ function model(dir,text,plan) {
       }
       if (saved && !floor && !arity) { cleanup.push([pc++,'pop rbp']); asm.push('pop rbp'); }
     }
-    const before=bindings(0);
-    let branch;
-    if (plan?.block && tokens[at]==='if') {
+    const steps=[bindings(0)];
+    let branches=0;
+    while (plan?.block && tokens[at]==='if') {
+      assert(++branches<=(plan.pair ? 2 : 1));
+      const label=id+'_'+branches;
       take('if');
       const condition=expr(2);
       const floor=locals.length;
@@ -299,32 +371,31 @@ function model(dir,text,plan) {
         take('}');
         return run;
       };
-      asm.push('test eax,eax','{disp32} je .Lelse_'+id);
+      asm.push('test eax,eax','{disp32} je .Lelse_'+label);
       const skip=[pc+2,'je'];
       targets.push(skip);
       pc+=8;
       const yes=arm(3);
-      asm.push('{disp32} jmp .Lend_'+id,'.Lelse_'+id+':');
+      asm.push('{disp32} jmp .Lend_'+label,'.Lelse_'+label+':');
       const join=[pc,'jmp'];
       targets.push(join);
       pc+=5;
       skip.push(pc);
       take('else');
       const no=arm(1);
-      asm.push('.Lend_'+id+':');
+      asm.push('.Lend_'+label+':');
       join.push(pc);
-      branch=(values,used,depth)=>{
+      steps.push((values,used,depth)=>{
         const selected=condition(values,used,depth) ? yes : no;
         selected(values.slice(),used,depth);
-      };
+        return used;
+      },bindings(0));
     }
-    const after=bindings(0);
     take('return');
     const result=expr(0);
     const body=(values,used,depth)=>{
-      used=before(values,used,depth);
-      if (branch) branch(values,used,depth);
-      return result(values,after(values,used,depth),depth);
+      for (const step of steps) used=step(values,used,depth);
+      return result(values,used,depth);
     };
     leave(0);
     params=new Set();
@@ -363,6 +434,7 @@ function model(dir,text,plan) {
     const output=Buffer.alloc(4);
     output.writeInt32LE(evaluate([],8,0));
     assert(refs.length);
+    if (plan.pair) checkFixups(bytes,targets);
     if (plan.dataOnly) assert(peak>96); else assert(peak<=96);
     Object.assign(plan,{full:bytes,output,depth:0,site:0,status:0,tree:true,wide:true,
       loads:{refs,cleanup,targets,guards,returns,root,peak}});
@@ -370,12 +442,12 @@ function model(dir,text,plan) {
   return Buffer.concat([report,bytes]);
 }
 
-module.exports=function fixtures(compile,source,execute,scoped=false,block=false) {
+module.exports=function fixtures(compile,source,execute,scoped=false,block=false,pair=false) {
   const loads=!!execute;
   const plans=[];
-  const positive=block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
-  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : []) : loads ? invalid.concat(badReads) : invalid;
-  const outside=loads ? excluded.filter(s=>s!==identity).concat(block ? blockExcluded : []) : excluded;
+  const positive=pair ? pairCases : block ? blockCases.concat(blockData) : scoped ? scopedCases.concat(scopedData) : loads ? reads : good;
+  const negative=scoped ? invalid.concat(badReads,scopedErrors,block ? blockErrors : [],pair ? pairErrors : []) : loads ? invalid.concat(badReads) : invalid;
+  const outside=loads ? excluded.filter(s=>s!==identity).concat(pair ? pairExcluded : block ? blockExcluded : []) : excluded;
   const rows=[],allowed=new Set();
   const dir=fs.mkdtempSync('/tmp/runelle-live-');
   const reject=input=>rows.push({input,bytes:Buffer.alloc(0),status:2});
@@ -387,11 +459,11 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
   try {
     for (const spec of positive) {
       const text='system '+spec;
-      const plan=loads ? {scoped,block,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
+      const plan=loads ? {scoped,block,pair,dataOnly:block ? blockData.includes(spec) : scoped && scopedData.includes(spec)} : null;
       const bytes=model(dir,text,plan);
       if (loads && !plan.dataOnly) plans.push(plan);
       assert.deepEqual(compile(Buffer.from(text)),{status:0,bytes:bytes.subarray(816)},text);
-      rows.push({input:frame(text,loads,scoped,block),bytes,status:0});
+      rows.push({input:frame(text,loads,scoped,block,pair),bytes,status:0});
       allowed.add(bytes.toString('hex'));
     }
     for (const spec of [...negative,...outside]) {
@@ -399,8 +471,17 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
       const r=compile(Buffer.from(text));
       assert.equal(r.status,negative.includes(spec)?2:0,text);
       if (r.status) assert.equal(r.bytes.length,0);
-      assert.throws(()=>model(dir,text,loads ? {scoped,block} : null),assert.AssertionError,text);
-      reject(frame(text,loads,scoped,block));
+      assert.throws(()=>model(dir,text,loads ? {scoped,block,pair} : null),assert.AssertionError,text);
+      reject(frame(text,loads,scoped,block,pair));
+    }
+    if (pair) {
+      const faults=[[123,3],[125,5],[259,2],[259,4],[125,1],[609900366,4],
+        [0,4],[0,2],[609900366,1],[609900366,1],[282,3]];
+      assert.equal(faults.length,pairErrors.length);
+      for (const [i,[token,sp]] of faults.entries()) {
+        const input=Buffer.from('system '+pairErrors[i]);
+        assert.deepEqual(diagnose(input),{status:token+1+1024*(sp+1),bytes:Buffer.alloc(0)},pairErrors[i]);
+      }
     }
     if (block) {
       // Token and stack depth at the pinned bad() site, including the
@@ -435,33 +516,40 @@ module.exports=function fixtures(compile,source,execute,scoped=false,block=false
     copy.writeInt32LE(v,i);
     reject(copy);
   }
-  const validate=b=>assert(allowed.has(b.toString('hex')));
+  const validate=(b,_,index)=>{
+    assert(allowed.has(b.toString('hex')));
+    // A single changed literal may match a different positive fixture.
+    if (pair) assert(b.equals(rows[index].bytes));
+  };
   const record=rows[7].bytes;
   for (let i=0;i<record.length;i++) {
     const damaged=Buffer.from(record);
     damaged[i]^=1;
-    assert.throws(()=>validate(damaged),assert.AssertionError);
+    assert.throws(()=>validate(damaged,null,7),assert.AssertionError);
   }
   if (loads) {
     const digest=require('node:crypto').createHash('sha256');
     plans.forEach(p=>digest.update(p.full.toString('hex')+'\n'));
-    if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
+    if (pair) assert.equal(digest.digest('hex'),'dc78b0620431089465ba80175beb6fd4644d65e0181bb331c2e4e4a2ac4d84c0');
+    else if (block) assert.equal(digest.digest('hex'),'52432eb2c02a8d1099b36185dc64d2e21d46aa1cff19d7a63d2fc87f4482c98e');
     else if (scoped) assert.equal(digest.digest('hex'),'55a4b02ef9cd2296a998d41b3eddb599c35eb552c758eccd633c1239962e7eef');
     else assert.equal(digest.digest('hex'),'03586324f8660b51a82dddbbc0a3ef2512be94a1b1fa61370e7d96972359b67d');
     const wrongVersion=Buffer.from(sample);
     wrongVersion.write('LIV1');
     reject(wrongVersion);
+    if (pair) { const old=Buffer.from(sample); old.write('LIV4'); reject(old); }
     if (block) { const old=Buffer.from(sample); old.write('LIV3'); reject(old); }
     if (scoped) { const old=Buffer.from(sample); old.write('LIV2'); reject(old); }
   }
+  if (pair) console.log(plans.reduce((sum,p)=>sum+rejectFixups(p),0),'invalid fixups rejected as data');
   const failures=rows.length-positive.length;
   rows.push(...rows.slice(0,positive.length));
-  console.log(positive.length,block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
+  console.log(positive.length,pair ? 'sequential images, 48 hosted first faults,' : block ? 'branch images, 37 hosted first faults,' : scoped ? 'local images, 23 hosted first faults,' : loads ? 'formal load images, 12 hosted first faults,' : 'live declaration images, 7 hosted first faults,',record.length,'data mutations');
   function witness(i,record) {
     if (i>=plans.length) return;
     assert.deepEqual(record,rows[i].bytes);
     execute(plans[i],record,b=>b.subarray(816));
-    if (i===plans.length-1) console.log(block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
+    if (i===plans.length-1) console.log(pair ? 'Verified sequential returns:' : block ? 'Verified live branch returns:' : scoped ? 'Verified live local returns:' : 'Verified live parameter returns:',plans.length);
   }
   return {rows,validate,successes:2*positive.length,failures,witness};
 };

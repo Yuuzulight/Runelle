@@ -2363,6 +2363,47 @@ Another if in either arm, a second sequential if and while remain
 excluded. Further nesting requires separately bounded outstanding
 patch pairs and live floors. This still uses the bootstrap compiler.
 
+### Two sequential branch scopes
+
+PAIR (private LIV5) uses the exact BLOCK compiler and Runelle lowering
+pass. The pinned body() already loops over statements. The new linked
+adapter permits a second statement if/else in each function only after
+the first has completed both patches, returned to compiler stack depth
+zero and cleared its nested scope and byte counter. The original LIV4
+adapter continues to refuse the adjacent pair fixture.
+
+The adapter reads the first join from its checked JMP field and verifies
+that the current PC is at or beyond it. The last word of the existing
+3232-byte frame at offset 3228 records that join until finish(). The
+old fields are cleared before the second condition. Its fresh JE field
+must be beyond the first join and its JMP field must follow the entire
+JE field. The existing per-byte checks and independent targets still
+apply to each patch. A third statement, deeper branches in either arm
+and while fail closed. A function boundary clears both fields and the
+prior join. This preserves the source, compiler stack, local, output,
+fuel and execution stack limits.
+
+The source oracle evaluates conditions in order and keeps enclosing
+bindings between statements. Only the selected arm sees its private
+copy of the live values. Both arms must be well formed. The fixtures
+exercise all four outcome combinations, empty arms, calls in conditions,
+parameterless frames, a new enclosing binding between the statements,
+two functions with separate pairs and reuse of released names.
+A live shadow, duplicate, missing name or a read of a previous arm's
+local fails. The independent assembler assigns separate labels and
+the disassembly check requires each exact ordered target.
+
+Each build checks both adapter layouts against the same 713 service
+sites and tests the shared pass against 716 malformed lowerings once.
+The 11 additional complete images must match the hosted compiler and
+GNU assembly before linked execution. They produce 22 traces with
+replay and 100 empty refusals (70 shared errors, 14 profile exclusions
+and 16 frame controls). The 48 detailed first-fault checks are hosted
+only. All 288 malformed fixup controls, including cross-statement
+target swaps, and 1019 single-byte report mutations stay data.
+The report check binds the bytes to the exact fixture, since changing
+one literal can produce another otherwise valid fixture.
+
 ### Native bootstrap depth boundary
 
 The separate depth witness uses the existing pinned bootstrap compiler
@@ -2494,7 +2535,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all fifty-nine raw and linked programs and
+oracles. The two runs must agree on all sixty raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.
