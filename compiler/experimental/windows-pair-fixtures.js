@@ -1,0 +1,132 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {run}=require('../../runelle/pure');
+// The source, reference assembly, and independent BigInt oracle are fixed
+// fixture data. No arbitrary executable or caller-provided byte input.
+const MIN=-2147483648n,MAX=2147483647n,O=2147483648n,D=2147483649n,L=2147483650n;
+const arithmeticPairs=[
+ [0,0],[1,2],[-1,1],[2,-7],[-7,2],[-7,-2],[2147483647,1],[1,2147483647],
+ [-2147483648,-1],[-2147483648,1],[-2147483648,0],[0,-2147483648],
+ [2147483647,2147483647],[-2147483648,-2147483648],[65536,65536],[-65536,65536],
+ [46340,46340],[-46341,46341],[0,-1]
+];
+const sumPairs=[
+ [0,-2147483648],[0,2147483647],[1,2147483647],[2,2147483647],[2,2147483646],
+ [3,-7],[3330,-2147483648],[3331,2147483647-3331*3330/2],
+ [3331,2147483647-3331*3330/2+1],[3331,0],[3332,0],[3332,-2147483648],
+ [3332,2147483647],[10000,0],[10000,2147483647],[10001,2147483647],[-1,0],[-2147483648,1],[2147483647,0]
+];
+const swap=xs=>xs.map(([a,b])=>[b,a]);
+const p=(i)=>i===0?'a':'b', reg=i=>i===0?'ecx':'edx';
+const f=(tree)=>'program fn f(a:Int,b:Int)->Int{return '+tree+'} return f(0,0)';
+function direct(name,op,left,right){
+  return{name,kind:'direct',op,left,right,source:f(op+'('+p(left)+','+p(right)+')'),pairs:arithmeticPairs};
+}
+function power(name,left,divisor){
+  return{name,kind:'power2',left,divisor,source:f('div('+p(left)+','+divisor+')'),pairs:arithmeticPairs};
+}
+function sum(name,count,seed,step){
+  return{name,kind:'sum',count,seed,source:'program fn s(x:Int,i:Int)->Int{return '+step+'} fn f(a:Int,b:Int)->Int{return repeat('+p(count)+','+p(seed)+',s)} return f(0,0)',pairs:count===0?sumPairs:swap(sumPairs)};
+}
+const fixtures=[
+ direct('add','add',0,1),direct('sub-swapped','sub',1,0),direct('mul-repeat','mul',0,0),
+ direct('mul','mul',0,1),direct('div','div',0,1),direct('div-swapped','div',1,0),
+ power('pow1',0,1),power('pow2',1,2),power('pow16',0,16),power('pow128',1,128),
+ power('pow256',0,256),power('pow65536',1,65536),power('pow1073741824',0,1073741824),
+ sum('sum',0,1,'add(x,i)'),sum('sum-swapped',1,0,'add(i,x)')
+];
+function expected(f,values){
+  const v=values.map(BigInt),checked=x=>x<MIN||x>MAX?O:x;
+  if(f.kind==='sum'){
+    const n=v[f.count];if(n<0n||n>10000n)return L;
+    let x=v[f.seed];
+    for(let i=0n;i<n;i++){
+      if(6n+(i+1n)*3n>10000n)return L;
+      x+=i;if(x<MIN||x>MAX)return O;
+    }
+    return x;
+  }
+  const x=v[f.left];
+  if(f.kind==='power2')return x/BigInt(f.divisor);
+  const y=v[f.right];
+  if(f.op==='add')return checked(x+y);
+  if(f.op==='sub')return checked(x-y);
+  if(f.op==='mul')return checked(x*y);
+  if(y===0n)return D;if(x===MIN&&y===-1n)return O;return x/y;
+}
+function interpreted(f,a,b){
+  assert.match(f.source,/return f\(0,0\)$/);
+  const src=f.source.replace(/return f\(0,0\)$/,'return f('+a+','+b+')');
+  try{return BigInt(run(src));}
+  catch(e){const fault={Overflow:O,Division:D,Limit:L}[e.detail?.code];if(fault===undefined)throw e;return fault;}
+}
+// Independently assembled reference, expressed as MASM instructions, not
+// a copy of emitter bytes. Its shape is selected by explicit trusted
+// fixture metadata, never by the compiler's IR or its code.
+function reference(f){
+  const head=['OPTION CASEMAP:NONE','PUBLIC pairref','PUBLIC pairref_end','.code','pairref PROC'];
+  const tail=['pairref ENDP','pairref_end LABEL BYTE','END'];
+  let body=[];
+  if(f.kind==='sum'){
+    body=[
+      'mov r8d,'+reg(f.count),'mov r9d,'+reg(f.seed),'cmp r8d,3331','ja short slow',
+      'lea eax,[r8-1]','imul eax,r8d','shr eax,1','add eax,r9d','jo short slow','cdqe','ret',
+      'slow:','cmp r8d,10000','ja short limit','mov eax,r9d','xor ecx,ecx',
+      'again:','cmp ecx,3331','je short limit','add eax,ecx','jo short overflow','inc ecx','cmp ecx,r8d','jb short again','cdqe','ret',
+      'overflow:','mov eax,80000000h','ret','limit:','mov eax,80000002h','ret'
+    ];
+  }else if(f.kind==='power2'){
+    body=['mov eax,'+reg(f.left)];
+    if(f.divisor!==1){
+      body.push('test eax,eax','lea edx,[rax+'+(f.divisor-1)+']','cmovs eax,edx','sar eax,'+Math.log2(f.divisor));
+    }
+    body.push('cdqe','ret');
+  }else{
+    body=['mov eax,'+reg(f.left),'mov r8d,'+reg(f.right)];
+    if(f.op==='div'){
+      body.push('test r8d,r8d','je short division','cmp r8d,-1','jne short divide','cmp eax,80000000h','je short overflow','divide:','cdq','idiv r8d');
+    }else body.push(({add:'add',sub:'sub',mul:'imul'}[f.op])+' eax,r8d','jo short overflow');
+    body.push('cdqe','ret','overflow:','mov eax,80000000h','ret');
+    if(f.op==='div')body.push('division:','mov eax,80000001h','ret');
+  }
+  return [...head,...body,...tail].join('\n')+'\n';
+}
+function literal(n){return '0'+BigInt.asUintN(64,n).toString(16)+'h';}
+const regs=['rbx','rbp','rsi','rdi','r12','r13','r14','r15'];
+const sent=i=>0x1122334455667788n+BigInt(i)*0x0101010101010101n;
+function caller(pairs){
+  // Deliberately dirty upper argument halves, then repeat with clean
+  // zero-high halves. ABI only defines low Int32 for these arguments.
+  const inputs=pairs.flatMap(([a,b])=>[[a,b,0], [a,b,1]]);
+  const qa=(n,d)=>BigInt.asUintN(32,BigInt(n))|(d?0xa5a53c69n<<32n:0n);
+  const qb=(n,d)=>BigInt.asUintN(32,BigInt(n))|(d?0x5a5ac396n<<32n:0n);
+  const lines=['OPTION CASEMAP:NONE','EXTERN pairi32:PROC','EXTERN pairref:PROC',
+    'EXTERN GetStdHandle:PROC','EXTERN WriteFile:PROC','EXTERN ExitProcess:PROC','PUBLIC start','.const','ALIGN 16'];
+  for(let i=6;i<=15;i++)lines.push('v'+i+' QWORD '+literal(sent(i))+','+literal(~sent(i)));
+  lines.push('pairs LABEL QWORD');
+  for(const [a,b,d]of inputs)lines.push('QWORD '+literal(qa(a,d))+','+literal(qb(b,d)));
+  lines.push('.data','savedStack QWORD 0','results QWORD '+inputs.length+' DUP(0)','.code');
+  // This trusted caller owns the ABI shadow space. It never relies on
+  // a nonvolatile register for loop state, so each can be independently
+  // overwritten with and checked against its distinct full-width canary.
+  lines.push('probe MACRO target');
+  for(const [i,r]of regs.entries())lines.push('mov '+r+','+literal(sent(i)));
+  for(let i=6;i<=15;i++)lines.push('movdqu xmm'+i+',XMMWORD PTR [v'+i+']');
+  for(let i=0;i<4;i++){lines.push('mov r10,'+literal(sent(20+i)),'mov QWORD PTR [rsp+'+8*i+'],r10');}
+  lines.push('mov QWORD PTR [savedStack],rsp','test rsp,15','jne failed','call target','cmp rsp,QWORD PTR [savedStack]','jne failed','mov QWORD PTR [rsp+48h],rax');
+  for(const [i,r]of regs.entries())lines.push('mov r10,'+literal(sent(i)),'cmp '+r+',r10','jne failed');
+  for(let i=6;i<=15;i++)lines.push('movdqu xmm0,XMMWORD PTR [v'+i+']','pcmpeqb xmm0,xmm'+i,'pmovmskb r10d,xmm0','cmp r10d,0FFFFh','jne failed');
+  for(let i=0;i<4;i++)lines.push('mov r10,'+literal(sent(20+i)),'cmp QWORD PTR [rsp+'+8*i+'],r10','jne failed');
+  lines.push('mov rax,QWORD PTR [rsp+48h]','ENDM');
+  lines.push('start PROC','and rsp,-16','sub rsp,80h','mov QWORD PTR [rsp+40h],0','nextpair:');
+  const args=['mov r10,QWORD PTR [rsp+40h]','shl r10,4','lea r11,pairs','mov rcx,QWORD PTR [r11+r10]','mov rdx,QWORD PTR [r11+r10+8]'];
+  lines.push(...args,'probe pairi32','mov r10,QWORD PTR [rsp+40h]','lea r11,results','mov QWORD PTR [r11+r10*8],rax',
+    ...args,'probe pairref','mov r10,QWORD PTR [rsp+40h]','lea r11,results','cmp QWORD PTR [r11+r10*8],rax','jne failed',
+    'inc QWORD PTR [rsp+40h]','cmp QWORD PTR [rsp+40h],'+inputs.length,'jb nextpair',
+    'mov ecx,-11','call GetStdHandle','mov rcx,rax','lea rdx,results','mov r8d,'+inputs.length*8,'lea r9,[rsp+30h]',
+    'mov QWORD PTR [rsp+20h],0','call WriteFile','test eax,eax','je failed',
+    'cmp DWORD PTR [rsp+30h],'+inputs.length*8,'jne failed','xor ecx,ecx','call ExitProcess',
+    'failed:','mov ecx,111','call ExitProcess','int 3','start ENDP','END');
+  return {source:lines.join('\n')+'\n',inputs};
+}
+module.exports={fixtures,expected,interpreted,reference,caller};
