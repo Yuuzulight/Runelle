@@ -132,4 +132,74 @@ function coff(bytes) {
   out[sym+16]=2;out.writeUInt32LE(4,sym+18);
   return out;
 }
-module.exports={compileProjection,compileTransfer};
+
+// Closed Sixteen1 push chain followed by one map and a terminal size
+// or checked literal at. No alias of the input or result can escape.
+function compileBoundedMap(source,wire,target){
+  if(target!=='windows-x64')throw Error('Unsupported target');
+  const {plan}=require('./form-wide-layout').sixteenLayout(source,wire);
+  const [version,defs,fns]=JSON.parse(wire),[slots,rows]=JSON.parse(plan);
+  function check(ok){if(!ok)throw Error('Unsupported Win64 bounded map');}
+  check(version==='Sixteen1'&&slots==='SixteenSlots1'&&defs.length===3&&fns.length===2);
+  const [[params,ret,body],[entry,out,root]]=fns;
+  check(!entry.length&&out==='Int'&&ret==='Int'&&params.length===2&&params[1]==='Int');
+  const [item]=params,types=new Map(rows),fields=types.get(item);
+  check(fields?.length===1&&fields[0][1]==='Int'&&fields[0][2]===0&&fields[0][3]===4);
+  const [map,at]=root[3];
+  check((root[0]==='size'||(root[0]==='at'&&at[0]==='const'))&&map[0]==='map');
+  const [src,id]=map[2],dst=map[1];
+  check(id===0&&src!==dst&&root[2]===dst);
+  for(const [name,element] of [[src,item],[dst,'Int']]){
+    const [t,cap,start,offsets]=types.get(name);
+    check(t===element&&cap===16&&start===0&&offsets.length===16&&
+      offsets.every((n,i)=>n===4*(i+1)&&n+4<=80));
+  }
+  check(body[0]==='sub');
+  const [field,rhs]=body[3];
+  check(field[0]==='field'&&field[2][0]===item&&field[2][1]===0&&
+    field[3][0][0]==='param'&&field[3][0][2]===0);
+  check(rhs[0]==='const'||(rhs[0]==='param'&&rhs[2]===1));
+  const codes=[];
+  let receiver=map[3][0];
+  while(receiver[0]==='push'){
+    const [prev,record]=receiver[3];
+    check(codes.length<3&&receiver[1]===src&&record[0]==='construct'&&
+      record[1]===item&&record[3].length===1&&record[3][0][0]==='const');
+    codes.unshift(record[3][0][2]);
+    receiver=prev;
+  }
+  check(receiver[0]==='empty'&&receiver[1]===src);
+  // Literal receiver construction is total. At most 1+2+3 push slots
+  // and three map copies, well below 4096. Never truncate a wider input.
+  const bytes=[],emit=h=>bytes.push(...Buffer.from(h,'hex'));
+  const imm=n=>bytes.push(n&255,n>>>8&255,n>>>16&255,n>>>24);
+  let visits=3+3*codes.length; // size/at, map, empty, then push + record + literal
+  function budget(){
+    emit('83f9');bytes.push(visits);emit('730cb8');imm(3<<16);
+    emit('03c148c1e020c3');
+  }
+  function fault(tag){emit('b8');imm((tag<<16)+visits);emit('48c1e020c3');}
+  emit('33c0');
+  for(const off of [8,12,16,20]){emit('894424');bytes.push(off);}
+  for(const [i,code] of codes.entries()){
+    // Inline the verified body with the current by-value code and index.
+    // Arithmetic faults precede publication and all later callbacks.
+    visits+=4;budget();
+    emit('b8');imm(code);emit('ba');imm(rhs[0]==='const'?rhs[2]:i);
+    emit('2bc2710a');fault(1);
+    emit('894424');bytes.push(8+types.get(dst)[3][i]);
+    emit('ff442408'); // commit exactly one lane
+  }
+  if(at){
+    visits++;budget();
+    emit('ba');imm(at[2]);
+    emit('3b542408720a');fault(4); // unsigned index < completed length
+    emit('8b44940c');
+  }else{
+    if(!codes.length)budget();
+    emit('8b442408');
+  }
+  emit('89442418c744241c');imm(visits);emit('488b442418c3');
+  return {type:out,object:coff(bytes)};
+}
+module.exports={compileProjection,compileTransfer,compileBoundedMap};
