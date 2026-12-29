@@ -1,4 +1,5 @@
 'use strict';
+const resultFrame=require('./result');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {pack,open}=require('./model');
@@ -49,6 +50,8 @@ test('every legal projection schedule preserves scan order and terminal prefix',
       for (let budget=0;budget<=10;budget++) {
         const outcome=model.scan(2,budget);
         assert.deepEqual(exec.run(budget),outcome);
+        const layout=resultFrame.prepare(w,frame,budget);
+        assert.deepEqual(layout.read(layout.write()),outcome);
         assert.deepEqual(exec.audit(budget).reads,
           [[0,0],[2,0],[2,1],[2,2],[2,3],[3,0],[3,1],[3,2],[3,3]].slice(0,budget));
       }

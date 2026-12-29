@@ -1,4 +1,5 @@
 'use strict';
+const resultFrame=require('./result');
 // Only the external reference harness has filesystem access.
 const fs=require('node:fs');
 const assert=require('node:assert/strict');
@@ -28,6 +29,8 @@ function compare(...texts) {
   const frame=pack(...texts);
   const outcome=ir.prepare(wire,frame).run(256);
   assert.deepEqual(outcome,open(frame).scan(24,256));
+  const layout=resultFrame.prepare(wire,frame,256);
+  assert.deepEqual(layout.read(layout.write()),outcome);
   const {kind,results}=outcome;
   assert.equal(kind,'Complete');
   // Unique legal names expose the actual decoder's acceptance, even
