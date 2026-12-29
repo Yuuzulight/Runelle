@@ -35,19 +35,31 @@ From the repository root, expect OK, 42, 41 and the greeting respectively.
     node cli.js run-modules examples/system/main.runelle examples/system/math.runelle
     node cli.js invoke examples/system/greet.runelle
 
-Inspect the Hero program, then run three standalone examples.
+### Cast an incantation and select a catalyst
 
-    node cli.js inspect examples/system/hero.runelle
-    node cli.js invoke examples/system/hero.runelle
+    node cli.js inspect examples/system/incantation.runelle
+    node cli.js invoke examples/system/incantation.runelle
     node cli.js invoke examples/system/choose.runelle
     node cli.js invoke examples/system/strongest.runelle
 
-Inspection prints `OK`. Each invocation prints `250` for a different reason.
-Hero multiplies level 25 by 10. The generic chooser takes the second weapon
-because its flag is true. Changing the flag to false selects attack 120.
-The constrained selector uses the Weapon grant to compare attacks, choosing
-250 even if the weapons are swapped. Equal attacks select the second weapon.
-The Int grant lets the same selector compare integers directly.
+Inspection prints `OK`. Each invocation prints `250`. Try changing one
+part of each spell to see how the result is formed.
+
+- **Cast an incantation.** `generate Incantation(25, 100, 50)` sets the
+  tier, mana and duration. The `cast` art reads `spell.tier` and multiplies
+  it by ten. With tier `7`, the same art returns `70`.
+- **Choose a catalyst.** Each `Catalyst` has potency and stability.
+  `choose<Catalyst>` takes the second catalyst when its flag is `true`.
+  Change the flag to `false` to select the first catalyst, with potency `120`.
+- **Compare potency.** The `Stronger` grant for `Catalyst` compares potency.
+  Swap the two catalysts and `strongest<Catalyst>` still picks potency `250`.
+  When potencies tie, the second catalyst wins. Read `.stability` to see
+  which one was selected. The same art compares integers using the `Int` grant.
+
+The previous path `examples/system/hero.runelle` runs the same incantation
+for existing CLI commands. PRs #46 and #47 preserve the original examples.
+
+### Signed decimal input
 
 The signed decimal example reads a file containing `-00042` without a
 trailing newline. It should print `value=-42 width=3`.
@@ -55,21 +67,21 @@ trailing newline. It should print `value=-42 width=3`.
     node cli.js run-modules examples/system/decimal.runelle --input examples/system/decimal.txt stdlib/signed.runelle stdlib/decimal.runelle stdlib/scalar.runelle stdlib/ascii.runelle stdlib/bounds.runelle
 
 See [signed decimal helpers](stdlib/SIGNED.md) for input rules. The
-standalone examples from PRs 46 and 47 retain their original sources.
-The combined regression in `decimal.test.js` feeds a parsed level to
-Hero power before formatting, including malformed input and overflow.
+combined regression in `decimal.test.js` parses the tier, casts the
+incantation and formats the result. It also checks malformed input and
+overflow.
 
 ### Backend coverage
 
 Run `node --permission --allow-fs-read=. example-backends.test.js` under
-the serial guard. The four original programs run in the interpreter.
+the serial guard. The four example programs run in the interpreter.
 Direct x64 lowering, pure Rust emission for native and Wasm, proof and
-replay reject Hero with `UnsupportedData`, choose with `UnsupportedGenerics`,
+replay reject incantation with `UnsupportedData`, choose with `UnsupportedGenerics`,
 strongest with `UnsupportedTraits` and decimal with `UnsupportedModules`.
 The separate job emitter rejects their headers with `Syntax`.
 
-Nine scalar controls isolate level arithmetic, both selection branches,
-attack comparison and checked accumulation of already decoded digits.
+Nine scalar controls isolate tier arithmetic, both selection branches,
+potency comparison and checked accumulation of already decoded digits.
 The lightweight check stops at IR validation and Rust source emission.
 The existing verify-native and verify-pure harnesses also consume those
 controls for later executable checks. They do not compile the original
