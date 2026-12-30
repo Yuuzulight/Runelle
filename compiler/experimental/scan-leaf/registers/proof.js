@@ -36,7 +36,7 @@ module.exports=function verified(ops,regs) {
         continue;
       case 'false':if(!reach(targets.get(k),env)) return false;break;
       case 'other':if(!reach(targets.get(b),env)) return false;break;
-      case 'reserve':if(!reach(targets.get('slow'),env)) return false;break;
+      case 'reserve':if(!reach(targets.get(b??'slow'),env)) return false;break;
       case 'label':case 'visits':case 'charge':case 'imm':
       case 'length':case 'count':case 'read':break;
       default:return false;

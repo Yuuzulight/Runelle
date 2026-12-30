@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const registers=process.argv[2]==='registers';
+const sequence=process.argv[2]==='sequence';
+const registers=sequence||process.argv[2]==='registers';
 const copy=registers||process.argv[2]==='copy';
 const fuel=copy||process.argv[2]==='fuel';
 assert.equal(process.argv.length,fuel?3:2);
@@ -79,6 +80,15 @@ function build(s) {
       for(const r of [0,2,3,4,5,12,13,14,15,16])
         assert.equal(verify(ops,new Map(regs).set(0,r)),false);
     }
+  }
+  if(sequence) {
+    const next=require('./sequence').compileSequence;
+    const result=next(s,target);
+    assert.deepEqual(next(s,target),result);
+    assert.deepEqual(regs,result.regs);
+    if(s===source||result.object.equals(object)) assert.deepEqual(result,{ops,regs,object});
+    else assert(require('./sequence/proof')(ops,result.ops,regs));
+    ({ops,object}=result);
   }
   tool('as',['--64','-o','ref.o'],reference(ops,regs));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
@@ -246,6 +256,37 @@ function study() {
       assert.throws(()=>require('./registers').compileRegisters(source,t),/Unsupported target/);
     console.log('4 additional register programs checked');
   }
-  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)+(registers?4:0)),'malformed native lengths verified');
+  let extra=0;
+  if(sequence) {
+    const next=require('./sequence').compileSequence;
+    const endpoint=require('./endpoint/source').source;
+    for(const t of ['win32-x64','linux-arm64',undefined])
+      assert.throws(()=>next(endpoint,t),/Unsupported target/);
+    const check=(s,maximum,views)=>{
+      const plan=next(s,target);
+      assert.equal(plan.ops.find(o=>o[0]==='reserve'&&o[2]==='firstSlow')?.[1],maximum);
+      qualify(s,views);extra++;
+    };
+    // 4 wrapper visits plus k identity visits and 9 endpoint visits.
+    // Cross both step boundaries, the pass handoff and exact completion.
+    const cut=endpoint.lastIndexOf('return endpoint');
+    for(const left of [0,18,19,20,23,24,25,40,41,42,58,59,60,63,64,65]) {
+      const s=endpoint.slice(0,cut)+'fn id(x:Int,i:Int)->Int{return x} '+
+        'fn wrap(dummy:Int)->Int{'+endpoint.slice(cut)+'} return wrap(repeat('+(9987-left)+',0,id))';
+      check(s,19,['1','1a','1A','1!','12','1a!'].map(x=>Buffer.from(x)));
+    }
+    // Seven visits before these two passes, plus k identity visits.
+    for(const expr of ['add(byte(input(),i),add(2147483647,1))',
+                       'if eq(i,0) { x } else { add(x,1) }']) {
+      for(const left of [4,5,6,7,8,9,10]) {
+        const s='program input Bytes fn id(x:Int,i:Int)->Int{return x} '+
+          'fn one(x:Int,i:Int)->Int{return '+expr+'} fn two(x:Int,i:Int)->Int{return byte(input(),256)} '+
+          'return repeat(1,repeat(1,repeat('+(9993-left)+',0,id),one),two)';
+        check(s,7,cases);
+      }
+    }
+    console.log(extra,'additional sequence programs checked');
+  }
+  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)+(registers?4:0)+extra),'malformed native lengths verified');
 }
 try {study();} finally {fs.rmSync(cwd,{recursive:true,force:true});}

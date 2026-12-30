@@ -10,7 +10,7 @@ module.exports=function listing(ops,regs) {
     const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
     const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
-      case 'reserve':push('cmpl $'+(10000-a)+',%edx');j('a','slow');break;
+      case 'reserve':push('cmpl $'+(10000-a)+',%edx');j('a',b??'slow');break;
       case 'visits':push('addl $'+a+',%edx');break;
       case 'charge':push('cmpl $10000,%edx');j('ae','limit');push('incl %edx');break;
       case 'imm':push('movl $'+a+',%eax');break;

@@ -10,11 +10,12 @@ const {validate,validateLinked}=require('../validate');
 const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const {source,lexer}=require('./source');
-const mode=process.argv[2];
-assert(process.argv.length<=3&&[undefined,'pilot','confirm'].includes(mode));
+const sequence=process.argv[2]==='sequence';
+const mode=process.argv[sequence?3:2];
+assert(process.argv.length<=(sequence?4:3)&&[undefined,'pilot','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const cwd=fs.mkdtempSync('/tmp/scan-compare-');
-const names=['Runelle','C','Rust'];
+const names=sequence?['Prior','Runelle','C','Rust']:['Runelle','C','Rust'];
 function tool(name,args,input) {
   return execFileSync(name,args,{cwd,input,env:{PATH:process.env.PATH,LC_ALL:'C'},timeout:30000});
 }
@@ -38,11 +39,37 @@ function build() {
   const prev=require('../copy').compileCopy(source,'linux-x64');
   assert.deepEqual(ops,prev.ops);
   assert(require('../registers/proof')(ops,regs));
-  fs.writeFileSync(join(cwd,'Runelle.o'),object);
+  fs.writeFileSync(join(cwd,sequence?'Prior.o':'Runelle.o'),object);
+  let candidate;
+  if(sequence) {
+    const base=require('../leaf').compile(source,'linux-x64');
+    const last=require('../fuel').compileFuel(source,'linux-x64');
+    assert.equal(require('../fuel/proof')(base.ops,last.ops),23);
+    if(!last.object.equals(prev.object)) assert(require('../copy/proof')(last.ops,prev.ops));
+    const next=require('../sequence').compileSequence(source,'linux-x64');
+    const verify=require('../sequence/proof');
+    assert.equal(verify(ops,next.ops,regs),19);
+    assert.deepEqual(next.regs,regs);
+    for(const key of ['reserve','visits','read','charge','label','jmp']) {
+      const bad=structuredClone(next.ops);
+      const start=bad.findIndex(o=>o[0]==='reserve');
+      const at=bad.findIndex((o,i)=>i>=start&&o[0]===key);
+      bad[at][1]=key==='reserve'?18:999;
+      assert.equal(verify(ops,bad,regs),false);
+    }
+    assert.equal(sha(next.object),'564521e2567a9d529fbbdd30043a3288ea29567432a5edfa0ebcd53024db8218');
+    tool('as',['--64','-o','seq.o'],reference(next.ops,regs));
+    assert.match(tool('readelf',['-r','seq.o']).toString(),/There are no relocations/);
+    tool('objcopy',['-O','binary','-j','.text','seq.o','seq.bin']);
+    candidate=fs.readFileSync(join(cwd,'seq.bin'));
+    validate(next.object,candidate);
+    fs.writeFileSync(join(cwd,'Runelle.o'),next.object);
+  }
   for(const name of names) {
     tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name==='Rust'?'.a':'.o'),
       '-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
-    if(name==='Runelle') validateLinked(cwd,tool,code);
+    if(name==='Runelle') validateLinked(cwd,tool,candidate??code);
+    if(name==='Prior') validateLinked(cwd,tool,code);
 
     const asm=tool('objdump',['-dw','--disassemble=read256','main']).toString();
     assert(asm.includes('<read256>:'));
@@ -77,6 +104,13 @@ function verify(views) {
     // For n > 100 the original lexer admits one token on the page.
     if(input.length>100) assert.equal(run(lexer,input),value===input.length?0:value);
     const p=profilePure(source,{input,maxTraceEvents:0});
+    // Independent prefix lengths and per-path costs, including inactive visits.
+    const d=token.match(/^[0-9]+/)[0].length;
+    const lower=token.replace(/[^a-z]/g,'').length;
+    const digits=5*input.length+14*d+(d===input.length?0:input[d]<48?10:12);
+    const suffix=5*input.length+16*(value-d)+2*lower+
+      (value===input.length?0:input[value]<97?14:16);
+    assert.equal(p.fuel.used,9+digits+suffix);
     assert.equal(p.value,value);assert.deepEqual(input,row.subarray(4,4+input.length));
     rows.push(row);want.push([value,p.fuel.used]);
   }
@@ -103,6 +137,7 @@ function verify(views) {
   return {data,sum,abi};
 }
 function study() {
+  if(sequence) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'sequence']).toString());
   build();
   const original=[];
   for(let n=1;n<=256;n++) original.push(Buffer.alloc(n,48+n%10));
@@ -122,6 +157,17 @@ function study() {
     for(const name of names) batch(name);
     const orders=[];
     for(let i=0;i<(mode==='pilot'?1:2);i++) {
+      if(sequence) {
+        for(let pair=0;pair<3;pair++) {
+          const order=names.slice();
+          for(let j=3;j>0;j--) {
+            const k=rng(j+1);
+            [order[k],order[j]]=[order[j],order[k]];
+          }
+          orders.push(order,order.slice().reverse());
+        }
+        continue;
+      }
       const block=names.flatMap(a=>names.filter(b=>b!==a).map(b=>[a,b,names.find(c=>c!==a&&c!==b)]));
       while(block.length) orders.push(block.splice(rng(block.length),1)[0]);
     }
