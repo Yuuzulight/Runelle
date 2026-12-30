@@ -601,3 +601,57 @@ that set. Mutation tests exercise data copies, including 5,376 single-bit
 changes, 158 inconsistent half combinations, truncation, surplus bytes,
 shared storage and grant replay. This is a trusted local fixture test,
 without claims of sandboxing a compromised toolchain or JavaScript host.
+
+## Separate native child channel on x64 Linux and Windows
+
+This probe is isolated from the exit-code and Wasm experiments above.
+It requires a new private host capability on Windows. A 32-bit process
+status cannot convey the eight-byte record. The host must own the child's
+pipes, read through EOF, supervise its lifetime and check exit status.
+The public CLI still evaluates the source in Runelle.
+
+Run from the repository root on the pinned toolchains.
+
+```sh
+node cli.js check compiler/experimental/static-c/pair.runelle
+node cli.js run compiler/experimental/static-c/pair.runelle
+node --test compiler/experimental/static-c/child-check.js
+node compiler/experimental/static-c/child-probe.js --probe
+node compiler/experimental/static-c/child-probe.js --case -7654321 1337
+node compiler/experimental/static-c/child-probe.js --controls
+```
+
+Each grant binds one request, its instantiated source and one verified
+image. The host consumes it before launch, including on failure. Only the
+locally built fixture is launched with no arguments. It reads exactly six
+little-endian bytes (signed i32 dividend and signed i16 divisor) through
+EOF. The seventh byte or a short request fails before the C call.
+The Win64 caller passes ECX and DX and stores the entire RAX from its one
+direct call. The Linux probe reuses the frozen ELF code and pins.
+
+Only the private Windows caller needs OS imports. Its fixed PE table names
+GetStdHandle, ReadFile, GetLastError and WriteFile from Kernel32. The
+caller accepts EOF or ERROR_BROKEN_PIPE on the inherited input pipe.
+It has no file-open, network, process creation or dynamic symbol lookup
+operation. The C leaf stays freestanding. Both object and linked code are
+checked against independent assembly. The Windows checks cover COFF
+relocations, resolved calls, PE permissions, imports and unwind metadata.
+Only the C link is launched after full image verification.
+
+The child writes eight bytes once (i32 quotient, i16 remainder, u16 status,
+little-endian). Exit 0 signals transport success. Exit 1 signals a framing
+or I/O failure. The host holds at most eight result bytes and requires
+both output streams to end, empty stderr, no signal and successful close.
+Only then does it decode a private copy and compare every field with the
+granted operands. Status 1 means Overflow and 2 means Division, both with
+zero payload. Other nonzero tags fail. Successful results produce immutable
+Parts. The signed example gives -5724 and -1333, totaling -7057.
+
+The five-second deadline applies per child. Timeout, SIGINT or SIGTERM
+invalidates the pending record and stops the owned child. The driver waits
+for close before cleanup. The controls exercise a five-byte request (exit
+1), a 150 ms timeout and cancellation on spawn with input withheld.
+Synthetic receiver tests inject stream faults and malformed bytes without
+running altered code. This trusts the local OS, tools, host JS and private
+temporary directory, including between measurement and launch. It provides
+no sandbox for untrusted executables and exposes no host API to programs.

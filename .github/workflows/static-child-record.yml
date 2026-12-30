@@ -25,7 +25,7 @@ jobs:
           $value = node cli.js run $source
           if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
           Write-Host "CLI $check $value"
-          node --test --test-reporter=tap tests/m11-abi.test.js compiler/experimental/static-c/runtime-check.js
+          node --test --test-reporter=tap tests/m11-abi.test.js compiler/experimental/static-c/runtime-check.js compiler/experimental/static-c/pair-check.js compiler/experimental/static-c/single-check.js compiler/experimental/static-c/child-check.js
       - name: Check verified native pipes and cancellation
         shell: pwsh
         run: |

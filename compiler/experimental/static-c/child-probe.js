@@ -45,7 +45,9 @@ async function main() {
       child.on('error',()=>stop('Child error'));
       for(const stream of [child.stdin,child.stdout,child.stderr])
         stream.on('error',()=>stop('Pipe error'));
-      child.stdout.on('data',chunk=>{if(!sink.output(chunk)) stop('Output');});
+      child.stdout.on('data',chunk=>{
+        if(mode!=='normal' || !sink.output(chunk)) stop('Output');
+      });
       child.stderr.on('data',()=>stop('Stderr'));
       child.stdout.once('end',sink.stdoutEnd);
       child.stderr.once('end',sink.stderrEnd);
@@ -54,7 +56,13 @@ async function main() {
         stopped=true;
         clearTimeout(timer);
         signal.removeEventListener('abort',abort);
-        try { resolve(session.finish(sink.close(status,signalCode))); }
+        try {
+          if(mode==='short') {
+            assert.equal(status,1);
+            assert.equal(signalCode,null);
+          }
+          resolve(session.finish(sink.close(status,signalCode)));
+        }
         catch(error) { reject(error); }
       });
       // Negative controls withhold all or part of the granted request.
