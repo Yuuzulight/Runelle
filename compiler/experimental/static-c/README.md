@@ -104,3 +104,45 @@ schedule and target-specific wrapper tests. Dynamic loading, strings, user
 libraries, reentry, borrowed memory and a C-callable fuel wrapper remain out
 of scope. No application integration or performance claim follows from this
 probe.
+
+## Windows x64 offline qualification
+
+Run `node --test compiler/experimental/static-c/windows.js` from the root
+on a trusted Linux x64 host with Debian Clang and LLD 19.1.7 and GNU objdump
+2.44 on PATH. This test cross-compiles, inspects and deletes two PE32+
+images. **No Windows code is launched.** The shared ABI planner has no
+Windows target. This private descriptor covers only the two pinned leaves.
+
+The test builds the unchanged C sources for x86_64-pc-windows-msvc and
+compares their text to an independent assembly reference. The zero divisor
+branches before idiv. The overflow guard tests the low 32 bits of
+(x - INT32_MIN) OR (~y), which are zero only for the overflowing pair.
+Division takes ecx and edx and returns status and value packed into rax.
+Negation takes cl and returns al. The caller checks the canonical byte.
+Only volatile registers and owned stack slots are used.
+
+The entry reserves 40 bytes and each case reserves 104. Both include
+32 bytes of home space and align rsp to 16 before calls. Counters and trace
+occupy offsets 32 through 43. Fifteen four-byte slots occupy 44 through 103.
+The private case result uses rax, edx and r8d for packed result, visits and
+trace. This convention stays inside the assembly driver. The driver embeds
+301 interpreter-checked expectations for the same 30 Linux programs and
+budgets. A successful run should return zero, otherwise the first failing
+record number starting at one. These are expected outcomes only.
+
+The build checks source and generated assembly hashes, zeroes just the COFF
+timestamp before hashing and linking, and requires complete PE equality
+against the reference link plus a pinned image digest. It checks the section
+permissions, entry, absent imports and other directories except exceptions,
+31 unwind records and stack adjustments, 301 direct case targets and budgets,
+and 63 direct leaf targets and argument load offsets. The reference link
+shares the caller. These checks cannot establish Windows runtime behavior.
+
+For runtime qualification, first review the caller independently against
+the visit and call-order model. On a confirmed free, isolated Windows x64
+runner, reproduce or transfer the full checked image, repeat the byte,
+ABI and PE gates before launch, and run only that image under a timeout.
+Require exit zero and verify that a separately reviewed negative driver
+reports its expected first mismatch. Record runner and compiler versions,
+hashes and outcomes. The general Windows CI job does not run this probe.
+No new workflow, runtime import or public target is enabled here.
