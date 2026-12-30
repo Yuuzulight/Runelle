@@ -9,12 +9,18 @@ const {snapshot} = require('./snapshot');
 
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64','Requires Linux x64');
-const extended = process.argv[2]==='--extended';
-assert.deepEqual(process.argv.slice(2),extended?['--extended']:[]);
-const rows = examples(extended);
+const args = process.argv.slice(2);
+const local = args[0]==='--local-forms';
+if (local) args.shift();
+const extended = args[0]==='--extended';
+assert.deepEqual(args,extended?['--extended']:[]);
+const rows = local ? require('./forms').forms(extended) : examples(extended);
 const budgets = Array.from({length:extended ? 10001 : 251},(_,i)=>i);
 if (!extended) budgets.push(5000,9998,9999,10000);
-const pins = ['18ed642cfd60176ea9f7efe3a0570dc2e893026a648de3375a407ef5265a3cc5','c26e1fae28f8a38320707bd7ca48377cb9de98599df25386f5a6daeb0ecd1afb'];
+const pins = local ? [
+  '23ca3fed8c14aaf4973013aaff4608c6b82063970092004d4a21e2c3bf0a6ccb',
+  '28386b1a68989c10fa7888e0d416b602b5874200e9305306b73078d75c3a37c4'
+] : ['18ed642cfd60176ea9f7efe3a0570dc2e893026a648de3375a407ef5265a3cc5','c26e1fae28f8a38320707bd7ca48377cb9de98599df25386f5a6daeb0ecd1afb'];
 const stats = {sources:rows.length,cli:0,unsupported:0,refusals:0,builds:0,typed:0,linux:0,wasm:0};
 const hash = x => createHash('sha256').update(x).digest('hex');
 const raw = value => ({Overflow:2147483648n,Division:2147483649n,Limit:2147483650n})[value] ?? BigInt(value);
@@ -31,7 +37,7 @@ function command(root,args,input,status) {
   return r;
 }
 function compiler(root,dir,target,row,opt) {
-  const args = ['compiler/experimental/'+dir+'/source.js',target,'--two-repeats'];
+  const args = ['compiler/experimental/'+dir+'/source.js',target,local?'--local-forms':'--two-repeats'];
   if (opt) args.push('--optimize');
   const r = command(root,args,row.source,row.unsupported?1:0);
   if (row.unsupported) {
@@ -98,15 +104,18 @@ function linux(cwd,slots) {
 }
 
 function main(cwd) {
-  const root = snapshot(cwd);
+  const root = snapshot(cwd,local);
   const slots = join(root,'compiler/experimental/typed-slots');
   const {run} = require(join(root,'runelle/pure'));
   const {fromScalarIR} = require(join(root,'ir/schema'));
   const {lower} = require(join(root,'compiler/scalar'));
   const {optimizeModule} = require(join(root,'ir/optimizer'));
   const {evaluateModule} = require(join(root,'ir/evaluator'));
-  const {compilePairSource} = require(join(slots,'source'));
-  const {twoRepeats} = require(join(slots,'../typed-wasm'));
+  const sourceAPI = require(join(slots,'source'));
+  const compileLinux = local ? sourceAPI.compileLocalSource : sourceAPI.compilePairSource;
+  const wasmAPI = require(join(slots,'../typed-wasm'));
+  const compileWasm = local ? wasmAPI.localForms.compileSource : wasmAPI.twoRepeats.compileSource;
+  const toIR = local ? require(join(slots,'local-form')).lowerLocal : s=>fromScalarIR(lower(s));
   const target = 'wasm32-unknown-unknown';
   const builds = [], receipts = [];
   for (const row of rows) {
@@ -123,15 +132,15 @@ function main(cwd) {
     stats.cli++;
     receipts.push([row.id,hash(row.source),row.type,row.visits,String(row.result),row.unsupported]);
     if (row.unsupported) stats.unsupported++;
-    const original = row.unsupported ? null : fromScalarIR(lower(row.source));
+    const original = row.unsupported ? null : toIR(row.source);
     for (const opt of [false,true]) {
       // Quick mode samples both real builders. Extended checks every CLI.
       const stdin = extended || row===rows[0] || row.unsupported;
       const obj = stdin && compiler(root,'typed-slots','linux-x64',row,opt);
       const wasm = stdin && compiler(root,'typed-wasm',target,row,opt);
       if (row.unsupported) continue;
-      const {object,type} = compilePairSource(row.source,'linux-x64',opt);
-      const {bytes,type:wasmType} = twoRepeats.compileSource(row.source,target,opt);
+      const {object,type} = compileLinux(row.source,'linux-x64',opt);
+      const {bytes,type:wasmType} = compileWasm(row.source,target,opt);
       assert.equal(type,row.type);
       assert.equal(wasmType,type);
       if (stdin) { assert.deepEqual(obj,object); assert.deepEqual(wasm,bytes); }
