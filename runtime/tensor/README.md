@@ -151,3 +151,36 @@ first overflowing i32 or nonfinite f64 result in row-major order raises
 `Overflow` or `NonFinite` respectively. Success returns a new immutable
 tensor. The result buffer and constructor copy together occupy at most
 512 KiB for i32 or 1 MiB for f64, excluding JS object overhead.
+
+## Axis-wise softmax
+
+Use `softmax(scores, {axis, maxElements, maxFuel})` to turn each slice of
+finite f64 logits into probabilities. The result is a fresh immutable f64
+tensor with the same shape. The options object is optional. The axis
+defaults to the last dimension and must be one zero-based integer in range.
+Scalars, null axes and axis lists raise `DimensionError`. An i32 tensor
+raises `DTypeMismatch`. Construction rejects empty dimensions and nonfinite
+inputs.
+
+```js
+const { Tensor, softmax, reduce } = require('./runtime/tensor');
+const logits = Tensor.from([1000, 1001, 1002, -1000, -1000, -1000], [2, 3]);
+const probabilities = softmax(logits, {axis: 1, maxFuel: 18});
+console.log(reduce(probabilities, 'argmax', {axis: 1}).toArray()); // [2, 0]
+```
+
+Each slice takes three passes in increasing axis order. Find the maximum,
+compute `Math.exp(x - maximum)` and accumulate with Kahan compensation,
+then divide each weight by the sum. The maximum contributes one. Before
+subtracting opposite-sign extremes the runtime directly assigns zero if
+either magnitude exceeds 746, since the weight is then below half the
+smallest f64 subnormal. Other small weights or probabilities may also round
+to zero. Sums approximate one. Traversal is fixed, but JavaScript math
+libraries can round exponentials differently across hosts. Compare with
+tolerances when moving between engines.
+
+The full shape must fit `maxElements` (default 4096, maximum 65536).
+Fuel costs three units per element, including singleton slices. Both limits
+are checked before numeric allocation. One temporary weight buffer doubles
+as the normalized output before the constructor copies it. Together these
+two buffers use at most 1 MiB, excluding the input and JS object overhead.

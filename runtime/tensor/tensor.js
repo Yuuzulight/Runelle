@@ -386,6 +386,52 @@ function matrixProduct(a, b, op, options) {
   return new Tensor(outShape, out, a.dtype, { maxElements });
 }
 
+function softmax(a, { axis, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  const data = getStorage(a);
+  if (a.dtype !== 'f64') throw new TensorFault('DTypeMismatch', { op: 'softmax', dtype: a.dtype });
+  const rank = a.shape.length;
+  if (axis === undefined) axis = rank - 1;
+  if (!Number.isSafeInteger(axis) || axis < 0 || axis >= rank) {
+    throw new TensorFault('DimensionError', { axis, rank });
+  }
+  const { size } = validateShape(a.shape, maxElements);
+  const fuel = resolveMaxFuel(maxFuel);
+  const required = 3 * size;
+  if (required > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'softmax', required, maxFuel: fuel });
+  }
+
+  const out = new Float64Array(size);
+  const stride = a.strides[axis];
+  const span = stride * a.shape[axis];
+  for (let block = 0; block < size; block += span) {
+    const end = block + span;
+    for (let start = block; start < block + stride; start++) {
+      let peak = data[start];
+      for (let p = start + stride; p < end; p += stride) peak = Math.max(peak, data[p]);
+
+      let total = 0;
+      let correction = 0;
+      for (let p = start; p < end; p += stride) {
+        const x = data[p];
+        // Opposite signs can overflow subtraction. In this case the gap
+        // exceeds 746 and exp(-746) is below half the smallest subnormal.
+        const negligible = x < 0 && peak > 0 && (x < -746 || peak > 746);
+        const weight = negligible ? 0 : checkedValue('f64', Math.exp(checkedSub('f64', x, peak)));
+        out[p] = weight;
+        // Kahan summation in increasing axis order retains small tails.
+        const y = checkedSub('f64', weight, correction);
+        const next = checkedAdd('f64', total, y);
+        correction = checkedSub('f64', checkedSub('f64', next, total), y);
+        total = next;
+      }
+      // At least one weight is exp(0) = 1.
+      for (let p = start; p < end; p += stride) out[p] = checkedValue('f64', out[p] / total);
+    }
+  }
+  return new Tensor(a.shape, out, 'f64', { maxElements });
+}
+
 function reduceSlice(values, dtype, op) {
   if (op === 'sum') {
     let acc = 0;
@@ -531,6 +577,7 @@ module.exports = {
   dot,
   matmul,
   batchedMatmul,
+  softmax,
   reduce,
   MAX_RANK,
   DEFAULT_MAX_ELEMENTS,
