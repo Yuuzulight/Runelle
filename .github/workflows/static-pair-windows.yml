@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  offset:
+  pair:
     runs-on: windows-2022
     timeout-minutes: 6
     steps:
@@ -26,5 +26,5 @@ jobs:
           if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
           Write-Host "CLI $check $value"
           node --test --test-reporter=tap tests/m11-abi.test.js
-      - name: Measure without launch
-        run: node compiler/experimental/static-c/pair-windows.js
+      - name: Verify and run the pinned low and high returns
+        run: node compiler/experimental/static-c/pair-windows.js --run
