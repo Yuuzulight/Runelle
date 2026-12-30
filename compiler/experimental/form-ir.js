@@ -13,13 +13,14 @@ const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
 const textProfile=v=>v==='ModuleText1';
 const moduleBytes=v=>textProfile(v)||v==='ModuleInput1';
-const inputProfile=v=>moduleBytes(v)||v==='PairInput1';
+const pairBytes=v=>v==='PairInput1'||v==='PairInput2';
+const inputProfile=v=>moduleBytes(v)||pairBytes(v);
 const repeating=v=>moduleBytes(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>v==='NestedMap1'?4:sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
-const recordMap=v=>v==='PairInput1'||v==='PairMap1'||v==='NestedMap1';
+const recordMap=v=>pairBytes(v)||v==='PairMap1'||v==='NestedMap1';
 const pairRecords=v=>recordMap(v)||v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
@@ -115,6 +116,14 @@ function verifyProgram(wire,version) {
     if (sum) sums.add(id);
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
+  }
+  if (version==='PairInput2') {
+    // A closed, ordered layout. Type and member uniqueness are checked above.
+    check(layouts.length===3 && tuple(layouts[0],2) && tuple(layouts[1],3) && tuple(layouts[2],3));
+    const [[record,fields],[,element,n],[,output,k]]=layouts;
+    check(element===record && n===8 && output==='Int' && k===8);
+    check([...layouts.map(row=>row[0]),...fields.map(row=>row[0])].every(id=>id.length<=24));
+    check(JSON.stringify(layouts).length<=236);
   }
   if (version==='Collection2'||universal(version)||existential(version)||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
@@ -418,7 +427,8 @@ function bind(source,wire,version) {
 
 function prepareProgram(source,wire,version,frame) {
   const functions=bind(source,wire,version);
-  const snapshot=version==='PairInput1'?require('./form-pair-input').forSource(source).unpack(frame).bytes:
+  const snapshot=version==='PairInput2'?require('./form-pair-input').derive(source).unpack(frame).bytes:
+    version==='PairInput1'?require('./form-pair-input').forSource(source).unpack(frame).bytes:
     inputProfile(version)?require('./form-input').decode(frame):null;
   const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
   const variants=features(version).elements?new Map(JSON.parse(wire)[1]):null;
@@ -556,6 +566,9 @@ module.exports={
   moduleText:Object.freeze({...profile('ModuleText1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleText1',frame),
     validate:(source,wire)=>{ bind(source,wire,'ModuleText1'); }}),
+  pairInput2:Object.freeze({...profile('PairInput2'),
+    prepare:(source,wire,frame)=>prepareProgram(source,wire,'PairInput2',frame),
+    validate:(source,wire)=>{ bind(source,wire,'PairInput2'); }}),
   pairInput:Object.freeze({...profile('PairInput1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'PairInput1',frame),
     validate:(source,wire)=>{ bind(source,wire,'PairInput1'); }}),

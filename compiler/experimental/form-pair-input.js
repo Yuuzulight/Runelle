@@ -26,15 +26,25 @@ function forSource(source) {
   return bind(JSON.stringify(defs));
 }
 
-function bind(key) {
-  const tag=schemas.get(key);
+// V2 obtains an exact descriptor only from the verified, closed source IR.
+// No codec factory accepts a caller-supplied descriptor or a data frame.
+function derive(source) {
+  if (typeof source!=='string') throw Error('Invalid pair source');
+  const wire=require('./form-ir').pairInput2.lower(source);
+  return bind(JSON.stringify(JSON.parse(wire)[1]),2);
+}
+
+function bind(key,version=1) {
+  const descriptor=version===2?key:'';
+  const tag=version===2?descriptor.length:schemas.get(key);
   if (!tag) throw Error('Unknown pair schema');
   const [[record,fields]]=JSON.parse(key);
   function check(ok,reason) { if (!ok) throw Error('Invalid '+record+' '+reason); }
   function pack(...values) {
     check(values.length<=4 && values.length%2===0,'arity');
-    const payload=Buffer.alloc(20);
-    payload.set([1,tag,2,values.length/2]);
+    const payload=Buffer.alloc(20+descriptor.length);
+    payload.set([version,tag,2,values.length/2]);
+    payload.write(descriptor,20,'ascii');
     for (const [i,x] of values.entries()) {
       const bool=fields[i%2][1]==='Bool';
       check(bool?typeof x==='boolean':Number.isInteger(x) && (x|0)===x,'fields');
@@ -45,8 +55,10 @@ function bind(key) {
 
   function unpack(frame) {
     const bytes=decode(frame);
-    check(bytes.length===20 && bytes[0]===1 && bytes[1]===tag &&
+    check(bytes.length===20+descriptor.length && bytes[0]===version && bytes[1]===tag &&
       bytes[2]===2 && bytes[3]<=2,'frame');
+    // Compare every descriptor byte. Never parse received bytes as names.
+    for (let j=0;j<descriptor.length;j++) check(bytes[20+j]===descriptor.charCodeAt(j),'frame');
     const rows=[];
     for (let i=0;i<2;i++) {
       const base=4+i*8;
@@ -54,7 +66,7 @@ function bind(key) {
         check(bytes.slice(base,base+8).every(x=>x===0),'frame');
         continue;
       }
-      const row={};
+      const row=version===2?Object.create(null):{};
       for (const [j,[name,type]] of fields.entries()) {
         const p=base+4*j;
         const word=bytes[p]|bytes[p+1]<<8|bytes[p+2]<<16|bytes[p+3]<<24;
@@ -65,9 +77,9 @@ function bind(key) {
     }
     return Object.freeze({bytes,rows:Object.freeze(rows)});
   }
-  return Object.freeze({tag,record,pack,unpack});
+  return Object.freeze(version===2?{tag,record,pack,unpack,descriptor}:{tag,record,pack,unpack});
 }
 
 // Preserve the original Reading-only interface.
 const {pack,unpack}=bind(reading);
-module.exports=Object.freeze({known,forSource,pack,unpack});
+module.exports=Object.freeze({known,forSource,derive,pack,unpack});

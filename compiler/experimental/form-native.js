@@ -16,7 +16,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
-  const pairInput=version==='PairInputSlots1';
+  const pairInput=version==='PairInputSlots1'||version==='PairInputSlots2';
   const input=pairInput || formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
@@ -635,6 +635,7 @@ module.exports={
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
   compileNestedMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').nestedMapLayout),
+  compilePairInput2:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInput2Layout),
   compilePairInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInputLayout),
   compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),
   compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
