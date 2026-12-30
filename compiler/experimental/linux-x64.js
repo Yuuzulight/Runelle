@@ -12,7 +12,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
   const ir = lower(source);
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='shift' && ir.length>2 ? sysvShiftText
+  const encode = profile==='inline' && ir.length>2 ? require('./inline').inlineText
+    : profile==='shift' && ir.length>2 ? sysvShiftText
     : profile==='bounded' && ir.length>2 ? sysvBoundedText
     : profile ? require('./product/lower').productText
     : decision ? sysvDecisionText : rotation ? sysvRotationText : pair ? sysvPairText : sysvText;
@@ -62,4 +63,6 @@ function compilePairBounded(source,target) { return build(source,target,true,fal
 
 function compilePairShift(source,target) { return build(source,target,true,false,false,'shift'); }
 
-module.exports = { compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairInline(source,target) { return build(source,target,true,false,false,'inline'); }
+
+module.exports = { compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

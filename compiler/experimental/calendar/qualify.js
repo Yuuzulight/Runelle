@@ -6,11 +6,12 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {lower,verify}=require('../../scalar');
-const {compilePairProduct,compilePairBounded,compilePairShift}=require('../linux-x64');
+const {compilePairProduct,compilePairBounded,compilePairShift,compilePairInline}=require('../linux-x64');
 const {assembly}=require('../reference');
 const {validate,validateLinked}=require('../validate');
 const {run}=require('../../../runelle/pure');
-const shifting=['shift','shift-triage','shift-confirm'].includes(process.argv[2]);
+const leaf=['leaf','leaf-triage','leaf-confirm'].includes(process.argv[2]);
+const shifting=leaf||['shift','shift-triage','shift-confirm'].includes(process.argv[2]);
 const mode=shifting?process.argv[2].split('-')[1]:process.argv[2];
 assert(process.argv.length<=3 && [undefined,'triage','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
@@ -29,14 +30,18 @@ function link() {
 function compile(s,version,eligible,changed=false) {
   const ir=lower(s);
   verify(ir);
-  const api=[compilePairProduct,compilePairBounded,compilePairShift][version];
+  const api=[compilePairProduct,compilePairBounded,compilePairShift,compilePairInline][version];
   const {object,type}=api(s,'linux-x64');
   assert.equal(type,'Int');
   assert.deepEqual(api(s,'linux-x64'),{object,type});
   const prior=compilePairProduct(s,'linux-x64').object;
-  if (version===2) assert.equal(object.equals(compilePairBounded(s,'linux-x64').object),!changed);
+  const inline=version===3 && require('./leaf-reference')(ir);
+  if(version===3) {
+    assert.equal(object.equals(compilePairShift(s,'linux-x64').object),!inline);
+    if(changed!==null) assert.equal(Boolean(inline),changed);
+  } else if (version===2 && changed!==null) assert.equal(object.equals(compilePairBounded(s,'linux-x64').object),!changed);
   else if (eligible!==null) assert.equal(object.equals(prior),!version || !eligible);
-  const ref=assembly(ir,true,false,true,version!==0,version===2);
+  const ref=inline || assembly(ir,true,false,true,version!==0,version>=2);
   tool('as',['--64','-o','ref.o'],ref);
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
@@ -138,33 +143,43 @@ function holdout() {
   assert.equal(profilePure(tests[1][0]).fault.code,'Limit');
   for(const [s,eligible,rows] of tests) {
     const buf=pack(s,rows);
+    if(leaf) {compile(s,3,null,null);check(buf);}
     for(const version of (shifting?[1,2]:[0,1])) {compile(s,version,eligible);check(buf);}
   }
-  if(shifting) require('./shift-cases')({compile:(s,v,c)=>compile(s,v,null,c),check,pack,program,pre,pad});
+  if(shifting) require('./shift-cases')({compile:(s,v,c)=>compile(s,leaf?v+1:v,null,leaf?null:c),check,pack,program,pre,pad});
+  if(leaf) require('./leaf-cases')({program,pre,compile,check,pack});
   for(const target of [undefined,'darwin-arm64','win32-x64','linux-arm64'])
-    for (const api of [compilePairBounded,compilePairShift]) assert.throws(()=>api(source,target),/Unsupported target/);
+    for (const api of [compilePairBounded,compilePairShift,compilePairInline]) assert.throws(()=>api(source,target),/Unsupported target/);
   const bad=lower(source);bad[0][2][1]='Int';
   assert.throws(()=>require('../../x64').sysvBoundedText(bad),/Invalid scalar IR/);
   assert.throws(()=>compilePairBounded(source.replace('key(0,0)','key(0,1)'),'linux-x64'),/Invalid pair entry/);
   console.error('fault/fuel cases',tests.flatMap(x=>x[2]).length);
 }
 function qualify() {
-  if (shifting && !mode) require('./profile')(source,fixtures());
+  if(leaf && !mode) require('./call-profile')(source,fixtures());
+  if (shifting && !leaf && !mode) require('./profile')(source,fixtures());
   tool('cc',['-O2','-std=c11','-Wall','-Werror','-c',join(__dirname,'../pair-host.c'),'-o','host.o']);
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
   assert.equal(sha(compilePairProduct(source,'linux-x64').object),'50c395cfc0cb86d972e3c01963d98560fd531be2a6768f1f63289ad838f25b2d');
   for(const path of ['../product/large.runelle','../frame-budget/budget.runelle']) {
     const s=fs.readFileSync(join(__dirname,path),'utf8');
+    if(leaf) assert.deepEqual(compilePairInline(s,'linux-x64'),compilePairShift(s,'linux-x64'));
     assert.deepEqual(compilePairShift(s,'linux-x64'),compilePairBounded(s,'linux-x64'));
     assert.deepEqual(compilePairBounded(s,'linux-x64'),compilePairProduct(s,'linux-x64'));
   }
   assert.equal(sha(compilePairBounded(source,'linux-x64').object),'2aae9ebe0081e8de61d6be6beb076ce5a893f0220a0834311739661c4979c97c');
   if(shifting) assert.equal(sha(compilePairShift(source,'linux-x64').object),'612e989ed498ccac7f08d15f3a5c1e699a6862f04e55dbd5eee09005ae610a3e');
+  if(leaf) {
+    assert.equal(sha(compilePairInline(source,'linux-x64').object),'00c2b6235c65556bd7903ef63776f64a2764a2f932c2787d43b5742aa7df4eef');
+    assert.throws(()=>compilePairInline(source.replace('key(0,0)','key(0,1)'),'linux-x64'),/Invalid pair entry/);
+    const bad=lower(source);bad[0][2][1]='Int';
+    assert.throws(()=>require('../inline').inlineText(bad),/Invalid scalar IR/);
+  }
   holdout();
   const datasets=Object.entries(fixtures()).map(([name,rows])=>[name,rows,pack(source,rows)]);
   const names=['Prior','Runelle','C','Rust'];
   for(const name of names) {
-    if (name==='Prior'||name==='Runelle') compile(source,Number(shifting)+Number(name==='Runelle'),true,true);
+    if (name==='Prior'||name==='Runelle') compile(source,Number(leaf)+Number(shifting)+Number(name==='Runelle'),true,true);
     else {
       if(name==='C') tool('cc',['-O3','-std=c11','-Wall','-Werror','-c',join(__dirname,'control.c'),'-o','main.o']);
       else tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',
@@ -177,12 +192,22 @@ function qualify() {
   }
   if(!mode) return;
   console.log('shape,round,name,ns_per_call,checksum,spawn_ready_exit_ns');
+  let seed=mode==='confirm'?0x13159:0xba723;
   for(const [key,rows,input] of datasets.slice(1)) {
-    if (mode==='confirm' && key==='ignored') continue;
+    if (!leaf && mode==='confirm' && key==='ignored') continue;
     const checksum=BigInt.asUintN(64,256n*rows.reduce((sum,r)=>sum+BigInt(r[2]),0n));
+    let shuffle;
     for(let r=0;r<(mode==='confirm'?12:6);r++) {
       const offset=Math.floor(r/2)%names.length;
-      const order=names.slice(offset).concat(names.slice(0,offset));
+      if(leaf && !(r%2)) {
+        shuffle=names.slice();
+        for(let i=shuffle.length-1;i>0;i--) {
+          seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+          const j=Math.floor(seed/2**32*(i+1));
+          [shuffle[i],shuffle[j]]=[shuffle[j],shuffle[i]];
+        }
+      }
+      const order=leaf?shuffle.slice():names.slice(offset).concat(names.slice(0,offset));
       if (r%2) order.reverse();
       for(const name of order) {
         const exe='./'+name,start=process.hrtime.bigint();

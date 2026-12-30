@@ -161,3 +161,95 @@ five IDIV sites became one plus four SARs and pushes fell from 127 to
 119. There are still 17 calls. The experiment measures the combined
 change in division, stack traffic and guards. It cannot isolate CPU
 cycles per instruction or establish an application speedup.
+
+## Bounded inlining for private scalar calls
+
+Baseline d9bab8ed848f2beaa191cf70d6ecd7af1d8965fb is compilePairShift.
+The new compilePairInline entry is opt-in and Linux x64 only. The pinned
+Argos header and line hashes above were rechecked. No source, control,
+input sequence, CLI, typed IR or application changes.
+
+Baseline disassembly has 17 call sites and 119 pushes versus zero of
+either for GCC. [Call profile](call-profile.js) combines interpreter
+path counts with baseline instruction templates. Count two saved
+registers per entry, a frame push per executed call, one push per
+argument and two per binary operation excluding the four reduced
+divisions per arrow. Per 256 rows the resulting calls / estimated
+pushes are 1346 / 15313 mixed, 1579 / 18325 crossing, 393 / 4048
+mostly ignored and 1832 / 18600 exterior. These are path estimates.
+We did not collect hardware counters.
+
+### Proof and fallback
+
+1. Construct the verified #234 baseline first. The entry witness
+   binds its two literals to the low words of EDI and ESI. The leaf
+   emitter walks verified backward calls, counting the three root
+   visits, every argument and callee invocation, both lazy arms and
+   folded literals. Refuse repeats and stop after 1024 expanded nodes.
+   The complete expansion bounds every runtime path, including faults,
+   below 10000 fuel. The calendar expands to 491 nodes. The independent
+   assembler uses bottom-up BigInt sums across the call graph.
+2. Each expression returns EAX and preserves every slot below its
+   starting cursor. Binary operations save the left operand before
+   evaluating the right. Calls evaluate arguments once left to right,
+   storing each before computing the next, even for unused parameters.
+   The callee reads that contiguous range and allocates above it.
+   Conditional jumps execute only the selected arm. No expression
+   writes the input registers. Signed overflow branches, both division
+   guards and the earlier positive-power proof retain first faults.
+3. Four caller-saved registers and up to 16 four-byte slots within
+   the SysV red zone hold live values. RSP never changes and there are
+   no calls. A successful Int32 uses CDQE and fault tags are zero
+   extended. Any capacity refusal discards the entire candidate and
+   returns the baseline bytes. Verification failures still throw.
+   The two-function profile retains its existing specialized encoder.
+4. The independent GNU assembly oracle uses an explicit stack of
+   operand names. It checks eligibility, complete ELF and linked text
+   before native execution. Both Runelle versions passed the 801 signed
+   cases, 17 prior fault/fuel cases and 87 [leaf cases](leaf-cases.js),
+   including unused but faulting arguments, nested Bool and Int calls,
+   signed multiplication, lazy division, 20/21 slots, 1024/1025
+   expanded nodes, and prior 10000/10001 visit paths. Five multiplication
+   cases were added after timing. Qualification reproduced the timed
+   calendar disassemblies. All four builds passed 4776 date/key rows
+   directly and via the ABI probe.
+
+### Results
+
+Run from this directory with the same toolchain as above.
+
+    node qualify.js leaf
+    taskset -c 2 node qualify.js leaf-triage > /tmp/leaf-triage.csv
+    taskset -c 2 node qualify.js leaf-confirm > /tmp/leaf-confirm.csv
+    python3 stats.py leaf-confirm.csv
+
+Xeon Platinum 8573C VM CPU 2, Linux 6.18.64, Node 24.22.3, GCC 14.2
+-O3, rustc 1.85.0 -O with overflow checks and panic abort, binutils
+2.44. Fresh Fisher-Yates permutation per pair of rounds followed by
+its reverse, seeds 0xba723 and 0x13159. [Six-round pilot](leaf-triage.csv)
+and [12-round confirmation](leaf-confirm.csv) include all 288 checked
+samples and separate spawn-ready-exit timings. Each sample uses the
+same 65536-call protocol. Driver wall times including builds and checks
+were 6.759 and 6.905 seconds. Compare only within this experiment.
+
+| Shape | Rounds | Shift | Inline | GCC | Rust | Inline wins |
+|---|---:|---:|---:|---:|---:|---:|
+| Mixed | 6 | 15.1106 | 12.4826 | 3.4693 | 2.8885 | 4 |
+| Crossing | 6 | 17.6146 | 12.2790 | 3.1109 | 3.5917 | 6 |
+| Ignored | 6 | 5.2597 | 3.3365 | 1.6163 | 1.4255 | 5 |
+| Exterior | 6 | 20.7705 | 12.8919 | 4.2292 | 3.4592 | 6 |
+| Mixed | 12 | 14.2248 ± 0.7067 | 10.6517 ± 0.4988 | 3.3894 ± 0.2662 | 2.8134 ± 0.1243 | 12 |
+| Crossing | 12 | 18.4143 ± 1.3882 | 14.4330 ± 1.4236 | 3.6224 ± 0.3609 | 3.5136 ± 0.4177 | 11 |
+| Ignored | 12 | 5.1297 ± 0.7069 | 2.8389 ± 0.0121 | 1.6216 ± 0.0081 | 1.4290 ± 0.0080 | 12 |
+| Exterior | 12 | 19.4909 ± 0.9915 | 14.2292 ± 1.5170 | 3.8705 ± 0.2214 | 3.6871 ± 0.2587 | 12 |
+
+Units are median ns/call with confirmation MAD. Median paired speedups
+in table order were 1.3394×, 1.3236×, 1.8229× and 1.3541×. Inline
+startup medians were 1.6291, 1.7859, 1.8325 and 1.7306 ms. Three
+exceeded their baseline startup medians. No startup gain established.
+Text grows from 1618 to 4561 bytes. Calls and pushes fall to zero,
+but inlining duplicates cold paths and leaves 380 static RSP-relative
+accesses and 15 IDIV sites. These static counts include mutually
+exclusive arms. The combined change improves this private workload.
+Both controls remain faster. Building fallback first adds compile
+work and no compile-time or end-user speedup is claimed.
