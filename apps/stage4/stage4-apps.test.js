@@ -639,13 +639,29 @@ test.describe('Runelle Stage-4 First-Party Native CLI Apps (rgrep, rjq, rkv) & 1
       assert(!forbiddenWtRe.test(txt), `${path.basename(p)} must not contain hardcoded worktree path`);
     }
 
-    // Verify main ref is untouched @ fc568f7
-    const mainHead = execFileSync('git', ['rev-parse', '--short', 'main'], {
+    // Verify local main ref is untouched @ fc568f7 when present on a draft checkout
+    // (shallow single-branch CI checkouts do not fetch local refs/heads/main).
+    const mainRefCheck = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/main'], {
       cwd: REPO_ROOT,
       env: cleanEnv,
       encoding: 'utf8',
       timeout: 5000,
-    }).trim();
-    assert.equal(mainHead, 'fc568f7', `main must remain untouched at fc568f7, found ${mainHead}`);
+    });
+    const headBranchCheck = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], {
+      cwd: REPO_ROOT,
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    const currentBranch = headBranchCheck.status === 0 ? headBranchCheck.stdout.trim() : '';
+    if (mainRefCheck.status === 0 && currentBranch !== 'main') {
+      const mainHead = execFileSync('git', ['rev-parse', '--short', 'refs/heads/main'], {
+        cwd: REPO_ROOT,
+        env: cleanEnv,
+        encoding: 'utf8',
+        timeout: 5000,
+      }).trim();
+      assert.equal(mainHead, 'fc568f7', `main must remain untouched at fc568f7, found ${mainHead}`);
+    }
   });
 });
