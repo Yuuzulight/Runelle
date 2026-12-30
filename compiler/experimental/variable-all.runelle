@@ -1,0 +1,14 @@
+program input Bytes
+struct Parcel(active:Bool,weight:Int)
+collection Parcels(Parcel,8)
+collection Totals(Int,8)
+fn high(x:Int)->Int{return if lt(x,128){x}else{sub(x,256)}}
+fn signed(atByte:Int)->Int{
+  return add(mul(high(byte(input(),add(atByte,3))),16777216),
+    add(mul(byte(input(),add(atByte,2)),65536),
+      add(mul(byte(input(),add(atByte,1)),256),byte(input(),atByte))))
+}
+fn parcel(k:Int)->Parcel{return Parcel(eq(byte(input(),k),1),signed(add(k,4)))}
+fn step(xs:Parcels,i:Int)->Parcels{return xs.push(parcel(add(4,mul(i,8))))}
+fn ok(r:Parcel,i:Int)->Bool{return if r.active{lt(0,div(42,r.weight))}else{false}}
+return repeat(byte(input(),3),Parcels(),step).all(ok)

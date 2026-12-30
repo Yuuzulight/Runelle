@@ -57,3 +57,37 @@ plus 9999 and 10000. The maximum visit count is 503. The test also covers
 that success boundary. Dirty upper halves duplicate the Windows calls.
 A Windows result requires the nativeWindowsRecords line and success of
 all image checks. No other predicate, layout or callback is qualified.
+
+## Separate checked all leaf
+
+The original compile entry still accepts only the weighted fold and
+both #265 COFF digests are pinned. The private compileAll entry accepts
+the same builder with the exact active predicate in variable-all.runelle
+and consistent nominal renames. It checks the complete typed IR, including
+both arms, callback index, operands and the numerator 42. Other predicates,
+swapped fields, general calls and arbitrary division remain outside scope.
+
+Construction consumes the same six initial visits and 51 or 53 per row.
+All evaluates only after every push. It has no seed charge. Empty returns
+true. Each inactive row spends four visits and immediately returns false.
+An active row spends nine visits. Insufficient fuel returns Limit before
+testing the divisor. Zero then reports Division (tag 2). For positive d,
+truncation toward zero makes 42/d positive exactly when d is at most 42.
+Negative divisors never qualify and compare above 42 as unsigned words.
+The 251-byte leaf therefore uses a zero test and an unsigned comparison.
+The independent model performs signed BigInt division. No next predicate
+runs after a false or a fault. All completed rows remain in the private
+probe slot, even on a predicate fault.
+
+The same test command now includes 27 frames per predicate declaration
+with both clean and dirty fuel arguments. All counts 0–8, both signed
+extremes, 1, 42, 43, an active zero at the last position, and an early
+false before a later active zero are covered. For an ordinary CLI example
+from the checkout root use a fresh output name.
+
+    node cli.js check compiler/experimental/variable-all.runelle
+    node -e "const fs=require('fs'),s=fs.readFileSync('compiler/experimental/variable-all.runelle','utf8'),b=Buffer.from(require('./compiler/experimental/form-pair-input').variable(s).pack(false,0,true,0)); fs.writeFileSync('all.bin',b.subarray(8,8+b.readUInt32LE(4)),{flag:'wx'})"
+    node cli.js run compiler/experimental/variable-all.runelle all.bin
+
+Expect false. This CLI command runs ordinary interpreted Bytes source.
+Only the private probe admits the typed frame for native execution.

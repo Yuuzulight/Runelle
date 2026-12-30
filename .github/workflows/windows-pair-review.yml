@@ -1,9 +1,10 @@
 name: Windows x64 checked PairInput3 leaf
 on:
   push:
-    branches: [experiment/win64-pair-review]
+    branches: [experiment/win64-pair-review, experiment/win64-all-review]
     paths:
       - 'compiler/experimental/form-win64-pair*.js'
+      - 'compiler/experimental/variable-all.runelle'
       - '.github/workflows/windows-pair-review.yml'
 permissions:
   contents: read
@@ -25,5 +26,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Windows x64 required' }
           node cli.js check compiler/experimental/variable-input.runelle
           if ($LASTEXITCODE) { throw 'Source refusal' }
+          node cli.js check compiler/experimental/variable-all.runelle
+          if ($LASTEXITCODE) { throw 'Predicate refusal' }
           node --test --test-reporter=tap compiler/experimental/form-pair-variable.test.js compiler/experimental/form-record-objects.test.js compiler/experimental/form-win64-pair.test.js
           if ($LASTEXITCODE) { throw 'Record qualification failed' }

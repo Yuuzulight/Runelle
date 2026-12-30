@@ -40,7 +40,21 @@ function assembly(source,gnu=false){
     'add r11d,51','cmp ecx,r11d','jb short depleted','mov rax,QWORD PTR [rdx+r9*8+12]',
     'test rax,rax','jns short store_row','add r11d,2','cmp ecx,r11d','jb short depleted',
     'store_row:','mov QWORD PTR [r8+r9*8+8],rax','inc r9d','mov DWORD PTR [r8],r9d','jmp short build_rows',
-    'initial_sum:','inc r11d','cmp ecx,r11d','jb short depleted','xor r9d,r9d','xor r10d,r10d',
+    'initial_sum:',
+    ...(parse(source).root.kind==='all'?[
+      'cmp ecx,r11d','jb short depleted','xor r9d,r9d',
+      'check_row:','cmp r9d,DWORD PTR [r8]','jae short passed_all',
+      'cmp DWORD PTR [r8+r9*8+8],0','jne short enabled_row',
+      'add r11d,4','cmp ecx,r11d','jb short depleted','jmp short rejected_row',
+      'enabled_row:','add r11d,9','cmp ecx,r11d','jb short depleted',
+      'mov eax,DWORD PTR [r8+r9*8+12]','test eax,eax','je short zero_divisor',
+      'cmp eax,42','ja short rejected_row',
+      'inc r9d','jmp short check_row',
+      'passed_all:','mov eax,1','jmp short bool_result','rejected_row:','xor eax,eax',
+      'bool_result:','shl r11,32','or rax,r11','ret',
+      'zero_divisor:','mov eax,131072','add eax,r11d','shl rax,32','ret'
+    ]:[
+    'inc r11d','cmp ecx,r11d','jb short depleted','xor r9d,r9d','xor r10d,r10d',
     'sum_rows:','cmp r9d,DWORD PTR [r8]','jae short completed',
     'cmp DWORD PTR [r8+r9*8+8],0','je short ignored','add r11d,9','cmp ecx,r11d','jb short depleted',
     'mov eax,DWORD PTR [r8+r9*8+12]','add eax,r9d','jo short failed_add',
@@ -49,6 +63,7 @@ function assembly(source,gnu=false){
     'next_row:','inc r9d','jmp short sum_rows',
     'completed:','mov eax,r10d','shl r11,32','or rax,r11','ret',
     'failed_add:','mov eax,65536','add eax,r11d','shl rax,32','ret'
+    ])
   ];
   if(!gnu)return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     ...a,'witness ENDP','winend LABEL BYTE','END',''].join('\n');
