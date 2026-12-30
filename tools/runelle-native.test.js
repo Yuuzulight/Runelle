@@ -154,3 +154,24 @@ test('runelle-native run reports exact output, remaining fuel, and fault exit co
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('runelle-native --opt v1, v2, and v3 match base Streaming JSON output and fuel exactly', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-native-opt-test-'));
+  try {
+    const jsonEntry = path.join(dir, 'json.runelle');
+    fs.writeFileSync(jsonEntry, STREAMING_JSON_ENTRY);
+    const input = '{"hello":"world","n":42}';
+    const baseRun = runCli(['run', jsonEntry, '--lib', STDLIB_JSON_PATH, '--opt', 'base', '--input-text', input, '--fuel', '10000']);
+    assert.equal(baseRun.status, 0, baseRun.stderr);
+    for (const opt of ['v1', 'v2', 'v3']) {
+      const r = runCli(['run', jsonEntry, '--lib', STDLIB_JSON_PATH, '--opt', opt, '--input-text', input, '--fuel', '10000']);
+      assert.equal(r.status, 0, `${opt}: ${r.stderr}`);
+      assert.equal(r.stdout.trim(), baseRun.stdout.trim(), `${opt} output/fuel mismatch`);
+    }
+    const extV3 = runCli(['build', jsonEntry, '--lib', STDLIB_JSON_PATH, '--opt', 'v3', '--extended', '-o', path.join(dir, 'x.o')]);
+    assert.equal(extV3.status, 1);
+    assert.match(extV3.stderr, /--opt v3 does not support --extended/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

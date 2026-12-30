@@ -5,8 +5,8 @@
 // Does NOT modify pinned cli.js.
 //
 // Usage:
-//   node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>
-//   node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2] [--extended]
+//   node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>
+//   node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -15,7 +15,7 @@ const path = require('node:path');
 const mb = require('../compiler/experimental/module-bytes');
 
 const VALID_TARGETS = new Set(['linux-x64', 'win64-coff', 'arm64-macho', 'arm64-elf', 'wasm']);
-const VALID_OPTS = new Set(['base', 'v1', 'v2']);
+const VALID_OPTS = new Set(['base', 'v1', 'v2', 'v3']);
 
 const FAULT_EXIT_CODES = {
   Overflow: 2,
@@ -134,8 +134,8 @@ int main(int argc, char **argv) {
 function usage() {
   return [
     'Usage:',
-    '  node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>',
-    '  node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2] [--extended]',
+    '  node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>',
+    '  node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]',
   ].join('\n');
 }
 
@@ -196,7 +196,7 @@ function parseArgs(argv) {
   }
 
   if (!entry) throw Error('Missing <entry.runelle>\n' + usage());
-  if (!VALID_OPTS.has(opt)) throw Error('Unsupported --opt level: ' + opt + ' (expected base|v1|v2)');
+  if (!VALID_OPTS.has(opt)) throw Error('Unsupported --opt level: ' + opt + ' (expected base|v1|v2|v3)');
   if (!VALID_TARGETS.has(target)) throw Error('Unsupported --target: ' + target);
   if (mode === 'build' && !out) throw Error('Missing required -o <out>\n' + usage());
   if (inputHex !== null && inputText !== null) throw Error('Specify only one of --input-hex or --input-text');
@@ -206,16 +206,34 @@ function parseArgs(argv) {
 
 function resolveLinuxOptCompiler(opt) {
   if (opt === 'base') return mb.compileLinuxModuleBytes;
-  const candidate = path.resolve(__dirname, `../compiler/experimental/module-bytes/linux-x64-opt-${opt}.js`);
-  if (!fs.existsSync(candidate)) {
-    throw Error(`Optimization level "${opt}" requires ${path.relative(process.cwd(), candidate)} (not present in this build)`);
+  if (opt === 'v1') {
+    const mod = require('../compiler/experimental/module-bytes/linux-x64-opt');
+    return (entry, libs, target, options) => {
+      if (options && options.profile === 'extended') {
+        throw Error('--opt v1 does not support --extended (use --opt base)');
+      }
+      return mod.compileLinuxModuleBytesOpt(entry, libs, target);
+    };
   }
-  const mod = require(candidate);
-  const fn = mod.compileLinuxModuleBytes || mod.compile;
-  if (typeof fn !== 'function') {
-    throw Error(`Invalid optimizer module for "${opt}": missing compile function`);
+  if (opt === 'v2') {
+    const mod = require('../compiler/experimental/module-bytes/linux-x64-opt-v2');
+    return (entry, libs, target, options) => {
+      if (options && options.profile === 'extended') {
+        throw Error('--opt v2 does not support --extended (use --opt base)');
+      }
+      return mod.compileLinuxModuleBytesOptV2(entry, libs, target);
+    };
   }
-  return fn;
+  if (opt === 'v3') {
+    const mod = require('../compiler/experimental/module-bytes/linux-x64-opt-v3');
+    return (entry, libs, target, options) => {
+      if (options && options.profile === 'extended') {
+        throw Error('--opt v3 does not support --extended (use --opt base)');
+      }
+      return mod.compileLinuxModuleBytesOptV3(entry, libs, target);
+    };
+  }
+  throw Error('Unsupported --opt level: ' + opt);
 }
 
 function compileArtifact(entrySource, libSources, { opt, target, extended }) {
