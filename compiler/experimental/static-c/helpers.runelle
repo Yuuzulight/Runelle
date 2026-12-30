@@ -1,0 +1,3 @@
+module helpers
+export fn quotient(x:Int,y:Int)->Int{return div(x,y)}
+export fn invert(x:Bool)->Bool{return not(x)}

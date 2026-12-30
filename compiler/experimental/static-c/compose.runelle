@@ -1,0 +1,2 @@
+program
+return if not(false) { div(div(84,2),div(9,3)) } else { div(1,0) }
