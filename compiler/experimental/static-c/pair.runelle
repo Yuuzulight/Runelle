@@ -1,0 +1,5 @@
+program
+struct Parts(quotient:Int,remainder:Int)
+fn split(x:Int,y:Int)->Parts { return Parts(div(x,y),sub(x,mul(div(x,y),y))) }
+fn total(p:Parts)->Int { return add(p.quotient,p.remainder) }
+return total(split(83,2))

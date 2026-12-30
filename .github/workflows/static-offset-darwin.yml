@@ -1,0 +1,26 @@
+name: Private Darwin by-value offset proof
+on:
+  push:
+    branches: [experiment/static-c-offset-darwin]
+    paths:
+      - '.github/workflows/static-offset-darwin.yml'
+      - 'compiler/experimental/static-c/darwin-*'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify both Mach-O targets without launch
+        run: |
+          set -euo pipefail
+          /usr/bin/ld64.lld-18 --version
+          /usr/bin/clang-18 --version
+          test "$(node cli.js check compiler/experimental/static-c/offset.runelle)" = OK
+          test "$(node cli.js run compiler/experimental/static-c/offset.runelle)" = 42
+          node --test compiler/experimental/static-c/darwin-check.js compiler/experimental/static-c/offset-check.js
+          node compiler/experimental/static-c/darwin-build.js

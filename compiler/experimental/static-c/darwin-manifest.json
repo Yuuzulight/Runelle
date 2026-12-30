@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "origin": "8a0440ffbf837e9c666ebf3b336318b041568f25",
+  "source": "a3cdbecd927f295860e670ce6d5e7f3c45a8d7c01f9d5c5ab020810cb076da12",
+  "payload": "d514ce067b62833ba5744ee171115ff94ce0fd7b3dfb9903596ec9eaf9faf274",
+  "symbol": "_runelle_demo_offset",
+  "input": "base,count,stride:i32 by value",
+  "result": "low status:i32, high value:i32",
+  "effects": [],
+  "lifetime": "one offline verification",
+  "targets": {
+    "x64": {
+      "registers": [
+        "rdi",
+        "esi",
+        "rax"
+      ],
+      "reference": "b70e8567914d2db45563688cce5cece91f07c392b3abc8a6a33723d7e09ca76c",
+      "leaf": "9e815cbb897be83183a5094386164a320ff824878bff1d7ed5f78cfdc347a3db",
+      "body": "554889e54889f948c1e9200fafceb801000000700b01cf700748c1e7204889f85dc3",
+      "images": [
+        {
+          "id": "positive",
+          "assembly": "03464b6a3af984b1fd928051e4461d6fb86aba4dfdf78f7340b80845466a9def",
+          "caller": "e0d241eade05fbf75d7710f1fcab1d00c6bc8de5da6334a1f3c46817b4bd8f93",
+          "image": "27e1d0fe809ade90f1a4fa837fce220da871833bac251d0ead37320faf0f1ca9",
+          "expectedExit": 0
+        },
+        {
+          "id": "negative",
+          "assembly": "5e89d030b43a99f1bffc58e1437b99f8a0e36f55292fede661c2afa815c1dd19",
+          "caller": "c6015266ed4b299fca6cebf444a4ab78621ce43c112216754b76838a208bf5d3",
+          "image": "f699c85826bf40dc9353fa9a1cd242ab9028376d986b6701983c73b16d1ab2cb",
+          "expectedExit": 86
+        }
+      ]
+    },
+    "arm64": {
+      "registers": [
+        "x0",
+        "w1",
+        "x0"
+      ],
+      "reference": "e8b4c3882e317b50f03d4b6b00f6da8cc8a2246b7144516819687c07ab001deb",
+      "leaf": "38a5b5f0fbbad1a704d017469fcc5c9593cbad019629ac692ee15f507814e624",
+      "body": "287c409309fc6093287d289b1fc128eb6000005420008052c0035fd60800082be9779f1a2a008052087d60d33f0100724011889ac0035fd6",
+      "images": [
+        {
+          "id": "positive",
+          "assembly": "d53e7b7711fe0d5c1ed9b0c7ca343f8867fcab92c6b26e4e762cd8d4214cc9ef",
+          "caller": "639fe4a67be462ac6c63b6b0de544acc03c2029f5890a3c3db0c7cb4a68ec516",
+          "image": "a14dbd60619ceea263047d6b6042218942dbbe059a9734736f16b5fc99bda72d",
+          "expectedExit": 0
+        },
+        {
+          "id": "negative",
+          "assembly": "0244ef44c68fe524677e9f1bdecb621207be8a2a420bae13d22b3102f4412d66",
+          "caller": "a54e8f8df882c9d44b0247bf806ba1313d5e26bf23aaa04dfc5eac66384adf8b",
+          "image": "8ec0e0da700441837ca1ea0a8bfd3cf8e05d1ee79e2ba5ec3cbddfbd95f66505",
+          "expectedExit": 86
+        }
+      ]
+    }
+  }
+}
