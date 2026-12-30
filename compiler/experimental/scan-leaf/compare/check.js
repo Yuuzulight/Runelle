@@ -11,7 +11,8 @@ const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const fuel=process.argv[2]==='fuel';
+const copy=process.argv[2]==='copy';
+const fuel=copy||process.argv[2]==='fuel';
 const mode=process.argv[fuel?3:2];
 assert(process.argv.length<=(fuel?4:3)&&[undefined,'pilot','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
@@ -38,7 +39,7 @@ function build() {
   const code=fs.readFileSync(join(cwd,'ref.bin'));
   validate(object,code);
   fs.writeFileSync(join(cwd,fuel?'Prior.o':'Runelle.o'),object);
-  let candidate;
+  let candidate,prior=code;
   if(fuel) {
     const fast=require('../fuel').compileFuel(source,'linux-x64');
     assert.equal(require('../fuel/proof')(ops,fast.ops),24);
@@ -48,13 +49,25 @@ function build() {
     tool('objcopy',['-O','binary','-j','.text','fuel.o','fuel.bin']);
     candidate=fs.readFileSync(join(cwd,'fuel.bin'));
     validate(fast.object,candidate);
-    fs.writeFileSync(join(cwd,'Runelle.o'),fast.object);
+    fs.writeFileSync(join(cwd,copy?'Prior.o':'Runelle.o'),fast.object);
+    if(copy) {
+      prior=candidate;
+      const next=require('../copy').compileCopy(source,'linux-x64');
+      assert(require('../copy/proof')(fast.ops,next.ops));
+      assert.equal(sha(next.object),'6e0475fa6e2002f2a63649da1a2c0a66888c1cc36414495603cf22c29814d4cd');
+      tool('as',['--64','-o','copy.o'],reference(next.ops));
+      assert.match(tool('readelf',['-r','copy.o']).toString(),/There are no relocations/);
+      tool('objcopy',['-O','binary','-j','.text','copy.o','copy.bin']);
+      candidate=fs.readFileSync(join(cwd,'copy.bin'));
+      validate(next.object,candidate);
+      fs.writeFileSync(join(cwd,'Runelle.o'),next.object);
+    }
   }
   for(const name of names) {
     tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name==='Rust'?'.a':'.o'),
       '-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
     if(name==='Runelle') validateLinked(cwd,tool,candidate??code);
-    if(name==='Prior') validateLinked(cwd,tool,code);
+    if(name==='Prior') validateLinked(cwd,tool,prior);
     const asm=tool('objdump',['-dw','--disassemble=read256','main']).toString();
     assert(asm.includes('<read256>:'));
     console.error(name,asm);
@@ -112,6 +125,7 @@ function study() {
   // Run all original mutation, refusal, source and holdout checks first.
   console.error(tool(process.execPath,[join(__dirname,'../qualify.js')]).toString());
   if(fuel) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'fuel']).toString());
+  if(copy) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'copy']).toString());
   build();
   const original=[];
   for(let n=0;n<=256;n++) original.push(Buffer.alloc(n,48+n%10));

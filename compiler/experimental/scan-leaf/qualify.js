@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const fuel=process.argv[2]==='fuel';
+const copy=process.argv[2]==='copy';
+const fuel=copy||process.argv[2]==='fuel';
 assert.equal(process.argv.length,fuel?3:2);
 const {compileFuel}=require('./fuel');
 const prove=require('./fuel/proof');
@@ -24,7 +25,7 @@ function tool(name,args,input) {
 }
 function build(s) {
   const api=fuel?compileFuel:compile;
-  const {object,ops}=api(s,target);
+  let {object,ops}=api(s,target);
   assert.deepEqual(api(s,target),{object,ops});
   if(fuel) {
     const old=compile(s,target);
@@ -42,6 +43,24 @@ function build(s) {
     } else assert.deepEqual(old,{object,ops});
   }
   if(s===source) assert.equal(sha(object),fuel?'f49403cd682eaf7267a38886af94764bc9b591fb6dd4f16ec6c19b8ccdba5e10':'3d80710b2599fb85bd27ef4696debe252fe2c8cda773b2b571a96148bf0d1ad9');
+  if(copy) {
+    const next=require('./copy').compileCopy;
+    const result=next(s,target);
+    assert.deepEqual(result,next(s,target));
+    const check=require('./copy/proof');
+    if(!result.object.equals(object)) assert(check(ops,result.ops));
+    if(s===source) {
+      assert.equal(sha(result.object),'6e0475fa6e2002f2a63649da1a2c0a66888c1cc36414495603cf22c29814d4cd');
+      for(const [key,replacement] of [['load',['load',3068]],['add',['sub',124]],['read',['imm',0]],
+        ['visits',['visits',99]],['false',['false','fast4']],['charge',['imm',1]]]) {
+        const bad=structuredClone(result.ops);
+        const start=bad.findIndex(o=>o[0]==='reserve');
+        bad[bad.findIndex((o,i)=>i>start&&o[0]===key)]=replacement;
+        assert.equal(check(ops,bad),false);
+      }
+    }
+    ({object,ops}=result);
+  }
   tool('as',['--64','-o','ref.o'],reference(ops));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
@@ -182,6 +201,17 @@ function study() {
     }
     console.log('37 additional fuel programs checked');
   }
-  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)),'malformed native lengths verified');
+  if(copy) {
+    const prefix='program input Bytes struct P(a:Int,b:Int) fn step(x:P,i:Int)->P{return ';
+    for(const body of ['P(x.b,x.a)','P(x.b,x.b)','P(x.a,x.a)','P(x.a,add(x.a,x.b))',
+      'if eq(i,1) { P(x.b,x.a) } else { P(x.a,sub(x.b,i)) }',
+      'if eq(i,0) { P(x.b,x.a) } else { P(add(x.b,i),byte(input(),i)) }',
+      'P(add(x.a,2147483647),byte(input(),256))']) {
+      const s=prefix+body+'} fn result(t:P)->Int{return sub(t.a,t.b)} return result(repeat(length(input()),P(7,2),step))';
+      qualify(s,cases);
+    }
+    console.log('7 additional copy programs checked');
+  }
+  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)),'malformed native lengths verified');
 }
 try {study();} finally {fs.rmSync(cwd,{recursive:true,force:true});}
