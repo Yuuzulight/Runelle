@@ -1,0 +1,88 @@
+name: Frozen 294 scoped Windows bootstrap
+on:
+  push:
+    branches: [qualify/standalone-294-bridge]
+    paths: [.github/workflows/standalone-294-bridge.yml]
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4fb301f7854ebf3d5f6bf354700a9497cd1a757b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact checkout and use normal CI discovery
+        run: |
+          git log -1 --format="%H %T %P"
+          if ((git rev-parse HEAD) -ne '4fb301f7854ebf3d5f6bf354700a9497cd1a757b') { throw 'Wrong head' }
+          if ((git rev-parse 'HEAD^{tree}') -ne '391ba2249ddc2fd5872b1cb85df30bfd2b40307a') { throw 'Wrong tree' }
+          node -v
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = if (Test-Path $vswhere) {
+            & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $link = $null
+          if ($vsPath) {
+            $link = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe') -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            $link = Get-ChildItem -Path @(
+              "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe",
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe"
+            ) -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            throw 'Unable to locate MSVC Hostx64/x64 link.exe'
+          }
+          $kernel32 = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\um\x64\kernel32.lib" -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $kernel32) {
+            throw 'Unable to locate Windows SDK x64 kernel32.lib'
+          }
+          "RUNELLE_LINK=$link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUNELLE_KERNEL32=$kernel32" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "RUNELLE_LINK=$link"
+          Write-Host "RUNELLE_KERNEL32=$kernel32"
+
+      - name: Verify full inventory, run only missing bridge and check subsequent environment
+        run: |
+          $tests = Get-ChildItem -Recurse -Filter '*.test.js' |
+            Where-Object {
+              $_.FullName -notmatch '[\\/]\.git[\\/]' -and
+              $_.Name -ne 'selfhost-repro-arm64.test.js'
+            } |
+            Sort-Object FullName |
+            ForEach-Object { $_.FullName }
+          # Only the bootstrap bridge needs the explicit MSVC and SDK paths.
+          # Native record checks require automatic discovery in a clean environment.
+          $bridge = (Resolve-Path -LiteralPath 'compiler/experimental/bridge/bridge.test.js').Path
+          if (@($tests | Where-Object { $_ -eq $bridge }).Count -ne 1) { throw 'Expected one bootstrap bridge' }
+          $ordinary = @($tests | Where-Object { $_ -ne $bridge })
+          if (!$ordinary.Count -or $ordinary.Count + 1 -ne $tests.Count) { throw 'Incomplete test inventory' }
+          node --test --test-concurrency=1 --test-reporter=tap $bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Process-local only. Later workflow steps retain GITHUB_ENV for native verification.
+          Remove-Item Env:RUNELLE_LINK, Env:RUNELLE_KERNEL32 -ErrorAction Stop
+          if ($env:RUNELLE_LINK -or $env:RUNELLE_KERNEL32) { throw 'Overrides persisted' }
+          if ($ordinary.Count -ne 150) { throw 'Expected 150 previously exercised files' }
+          if ($ordinary -notcontains (Resolve-Path -LiteralPath 'compiler/experimental/form-win64-pair.test.js').Path) { throw 'Missing records suite' }
+          node -e "const t=require('./compiler/windows-toolchain').resolveWindowsToolchain(); if(!t.link||!t.lib)process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host '150 remaining files including automatic record discovery. Prior suite job 163017563951.'
+          git diff --exit-code HEAD
+      - name: Check later native steps still inherit CI settings
+        run: |
+          if (!$env:RUNELLE_LINK -or !$env:RUNELLE_KERNEL32) { throw 'Lost MSVC settings' }
