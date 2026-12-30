@@ -19,7 +19,7 @@ function locations(program, source) {
     function mark() {
       if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start });
     }
-    if (['match', 'map', 'filter', 'any', 'all'].includes(node.kind)) throw new Fault('UnsupportedOperation');
+    if (['map', 'filter', 'any', 'all'].includes(node.kind)) throw new Fault('UnsupportedOperation');
     if (['field', 'size', 'push', 'at', 'fold'].includes(node.kind)) {
       const [receiver, arg] = node.args;
       expression(receiver, frame);
@@ -43,6 +43,31 @@ function locations(program, source) {
       if (negative) take('-');
       if (Number(peek()) * (negative ? -1 : 1) !== node.value) throw new Fault('TraceLocation');
       cursor++;
+      return;
+    }
+    if (node.kind === 'match') {
+      take('match'); take('(');
+      const subject = node.args[0];
+      expression(subject, frame);
+      take(')'); take('{');
+      // Source order may differ from the checker's variant order.
+      const variants = program.data.get(subject.type).members;
+      for (let i = 0; i < variants.size; i++) {
+        if (i) take(',');
+        const variant = variants.get(peek());
+        if (!variant) throw new Fault('TraceLocation');
+        cursor++;
+        take('(');
+        let scope = frame;
+        if (variant.type) {
+          const binding = peek();
+          take(binding);
+          scope = { ...frame, params: [...frame.params, binding], types: [...frame.types, variant.type] };
+        }
+        take(')'); take('->');
+        expression(node.args[1 + variant.index], scope);
+      }
+      take('}');
       return;
     }
     if (node.kind === 'if') {
@@ -108,7 +133,8 @@ function locations(program, source) {
     for (const clause of ['requires', 'ensures']) {
       for (const node of fn[clause]) {
         take(clause);
-        expression(node, { ...frame, contract: true });
+        const params = clause === 'ensures' ? [...frame.params, 'result'] : frame.params;
+        expression(node, { ...frame, params, contract: true });
       }
     }
     take('{'); take('return'); expression(fn.body, frame); take('}');

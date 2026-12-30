@@ -28,6 +28,17 @@ function liveSession(source, data = false) {
       return yield* visit(node.args[condition ? 1 : 2], env, depth);
     }
 
+    if (data && node.kind === 'match') {
+      const subject = yield* visit(node.args[0], env, depth);
+      active = frame;
+      if (!subject || !Number.isInteger(subject.tag) || subject.tag < 0 ||
+          subject.tag >= node.arities.length || !Array.isArray(subject.fields) ||
+          subject.fields.length !== node.arities[subject.tag]) throw new Fault('InvalidEnumTag');
+      // The checker orders arms by tag. Only the selected expression
+      // inherits the payload, without creating a new call frame.
+      return yield* visit(node.args[1 + subject.tag], env.concat(subject.fields), depth);
+    }
+
     const args = [];
     for (const child of node.args) args.push(yield* visit(child, env, depth));
     active = frame;

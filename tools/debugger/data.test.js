@@ -19,6 +19,23 @@ function invoke(source, commands, status = 0, flags = ['--live-data']) {
   return result.stdout.trim().split('\n').map(line => JSON.parse(line));
 }
 
+function checkOutcome(source, expected) {
+  const report = profilePure(source);
+  const [, result, repeat] = invoke(source, ['continue', 'inspect']);
+  assert.deepEqual(repeat, result);
+  assert.equal(result.step, report.steps);
+  assert.equal(result.fuel, report.fuel.remaining);
+  assert.equal(result.code ?? result.value, expected);
+  if (result.status === 'fault') {
+    assert.equal(result.code, report.fault.code);
+    assert.throws(() => pure.run(source), e => e.detail.code === result.code);
+  } else {
+    assert.equal(result.value, pure.run(source));
+    assert.equal(result.value, report.value);
+  }
+  return result;
+}
+
 const rows = [
   'system',
   'form Row(ok:Bool,n:Int)',
@@ -29,21 +46,25 @@ const rows = [
   'return Rows().push(generate Row(true,7)).push(Row(false,8)).fold(0,total)',
 ].join('\r\n');
 
-test('live data CLI steps through typed fold callbacks and resumes at exact field and method sites', { timeout: 15000 }, async t => {
+async function interactive(t, source, commands) {
   const childProcess = spawn(process.execPath, [...cli, '--live-data']);
   t.after(() => { if (childProcess.exitCode === null) childProcess.kill(); });
   const exit = once(childProcess, 'close');
   const lines = createInterface({ input: childProcess.stdout })[Symbol.asyncIterator]();
   const replies = [];
-  for (const command of [JSON.stringify(rows), 'break 5:17', 'continue', 'inspect', 'step',
-    'continue', 'clear', 'continue', 'quit']) {
+  for (const command of [JSON.stringify(source), ...commands, 'quit']) {
     childProcess.stdin.write(command + '\n');
     const reply = await lines.next();
     assert.equal(reply.done, false);
     replies.push(JSON.parse(reply.value));
   }
   assert.equal((await exit)[0], 0);
-  const [start, set, first, again, child, second, clear, done, closed] = replies;
+  return replies;
+}
+
+test('live data CLI steps through typed fold callbacks and resumes at exact field and method sites', { timeout: 15000 }, async t => {
+  const [start, set, first, again, child, second, clear, done, closed] = await interactive(t, rows,
+    ['break 5:17', 'continue', 'inspect', 'step', 'continue', 'clear', 'continue']);
   assert.equal(start.operation, 'fold');
   assert.equal(start.column, rows.split('\n')[6].indexOf('fold') + 1);
   assert.equal(set.enabled, true);
@@ -112,19 +133,7 @@ test('live data matches ordinary outcomes and profiler fuel through exact storag
     [prefix + 'return if false { N().at(0) } else { 42 }', 42],
     [fuel(9992), 42], [fuel(9993), 'Limit'],
   ]) {
-    const report = profilePure(source);
-    const [, result, repeat] = invoke(source, ['continue', 'inspect']);
-    assert.deepEqual(repeat, result);
-    assert.equal(result.step, report.steps);
-    assert.equal(result.fuel, report.fuel.remaining);
-    assert.equal(result.code ?? result.value, expected);
-    if (result.status === 'fault') {
-      assert.equal(result.code, report.fault.code);
-      assert.throws(() => pure.run(source), e => e.detail.code === result.code);
-    } else {
-      assert.equal(result.value, pure.run(source));
-      assert.equal(result.value, report.value);
-    }
+    checkOutcome(source, expected);
   }
 });
 
@@ -138,11 +147,84 @@ test('opt-in boundary rejects unsupported dead code, inputs and commands without
     ['program import X.y return 1', 'MissingModule'],
     ['system authority return 0', 'Reserved'],
     ['program collection N(Int,1) fn id(x:Int,i:Int)->Int{return x} return if true {0} else {N().map(id).size()}', 'UnsupportedOperation'],
-    ['program enum E(A) fn dead(x:E)->Int{return match(x){A()->1}} return 0', 'UnsupportedOperation'],
+    ['program enum E(A,B) return match(E.A()){A()->0}', 'NonExhaustive'],
+    ['program enum E(A:Int) fn dead(x:E)->Int{return match(x){A(x)->1}} return 0', 'Duplicate'],
+    ['program collection N(Int,2) enum E(A,B) fn p(v:Int,i:Int)->Bool{return true} ' +
+      'return match(E.A()){A()->true,B()->N().any(p)}', 'UnsupportedOperation'],
   ]) assert.deepEqual(invoke(source, ['continue'], 1), [{ status: 'closed', error }]);
   const [start, back, edit, current] = invoke(rows, ['back', 'inspect row.n', 'inspect']);
   assert.equal(back.error, 'Command');
   assert.equal(edit.error, 'Command');
   assert.deepEqual(start, current);
   assert.equal(invoke(rows, ['inspect'.repeat(10)], 1).at(-1).error, 'FrameLimit');
+});
+
+const nested = [
+  'system',
+  'element Flag(Off,On:Bool)',
+  'element Box(Empty,Full:Flag)',
+  'art select(box:Box)->Int {',
+  '  return add(match(box){',
+  '    Full(f)->match(f){',
+  '      On(b)->if b { 40 } else { div(1,0) },',
+  '      Off()->1 },',
+  '    Empty()->div(2,0) },',
+  '    2)',
+  '}',
+  'return select(generate Box.Full(Flag.On(true)))',
+].join('\r\n');
+
+test('live CLI scopes nested payloads in reordered match arms before EOF', { timeout: 15000 }, async t => {
+  const [, , outer, , inner, same, flag, , after, , done] = await interactive(t, nested,
+    ['break 6', 'continue', 'break 7:14', 'continue', 'inspect', 'step', 'break 10', 'continue', 'clear', 'continue']);
+  assert.equal(outer.operation, 'match');
+  assert.equal(outer.column, 14);
+  assert.deepEqual(outer.locals.map(x => x.name), ['box', 'f']);
+  assert.equal(outer.locals[1].value.variant, 'On');
+  assert.equal(inner.operation, 'if');
+  assert.equal(inner.depth, 1);
+  assert.equal(inner.function, 'select');
+  assert.deepEqual(inner.locals[2], { name: 'b', type: 'Bool', value: true });
+  assert.deepEqual(same, inner);
+  assert.equal(flag.operation, 'param');
+  assert.equal(flag.step, inner.step + 1);
+  assert.deepEqual(after.locals.map(x => x.name), ['box']);
+  assert.equal(done.value, 42);
+  assert.equal(done.step, profilePure(nested).steps);
+});
+
+test('a paused payload remains immutable and quitting skips the selected fault', t => {
+  const reductions = t.mock.method(pure, 'evaluate');
+  const session = dataInspector(nested.replace('On(true)', 'On(false)'));
+  session.command('break 7');
+  const stop = session.command('continue');
+  assert.throws(() => { stop.locals[1].value.items[0] = true; }, TypeError);
+  assert.equal(stop.locals[2].value, false);
+  assert.equal(session.command('step').operation, 'param');
+  assert.equal(session.command('step').operation, 'div');
+  assert.equal(session.command('quit').status, 'closed');
+  assert.equal(session.command('continue').status, 'closed');
+  assert.ok(reductions.mock.calls.every(c => c.arguments[0].kind !== 'div'));
+});
+
+test('match subject, selected faults and payload fuel boundaries match interpreter and profile', () => {
+  const fuel = n => 'program enum E(A:Int) fn keep(x:Int,i:Int)->Int{return x} ' +
+    'return match(E.A(repeat(' + n + ',7,keep))){A(x)->x}';
+  for (const [source, expected] of [
+    [nested, 42],
+    [nested.replace('On(true)', 'On(false)'), 'Division'],
+    [nested.replace('Flag.On(true)', 'Flag.Off()'), 3],
+    ['program enum E(A:Int,B) return match(E.A(div(1,0))){B()->3,A(n)->mul(65536,65536)}', 'Division'],
+    ['program enum E(A:Int,B) return match(E.A(0)){B()->3,A(n)->mul(65536,65536)}', 'Overflow'],
+    ['program collection N(Int,3) enum E(A:N) return match(E.A(N().push(9))){A(ns)->ns.at(0)}', 9],
+    ['program enum E(A:Int) fn f(x:E)->Int ensures match(x){A(n)->eq(result,n)} ' +
+      '{return match(x){A(n)->n}} return f(E.A(4))', 4],
+    [fuel(9994), 7], [fuel(9995), 'Limit'],
+  ]) {
+    const end = checkOutcome(source, expected);
+    if (expected === 'Limit') {
+      assert.equal(end.operation, 'param');
+      assert.deepEqual(end.locals, [{ name: 'x', type: 'Int', value: 7 }]);
+    }
+  }
 });

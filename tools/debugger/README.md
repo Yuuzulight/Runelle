@@ -65,13 +65,30 @@ row with `true` and 7. The next stop shows the row with `false` and 8,
 with the accumulator already at 7. The program returns 7.
 
 Supported additions include form construction and projection, enum
-construction, empty collections, `push`, `at`, `size` and `fold`. A
+construction and `match`, empty collections, `push`, `at`, `size` and `fold`. A
 method or field stop precedes evaluation of its receiver. A constructor
 stop starts at `generate` when present. All calls share 4096 collection
-slots and 10000 expression visits. The debugger rejects `match`, `map`,
+slots and 10000 expression visits. The debugger rejects `map`,
 `filter`, `any` and `all` before the first stop, even in unused bodies.
 Jobs, modules, byte inputs, strings, constants, traits and generics are
 outside this mode. Live data has no rewind.
+
+To inspect an enum payload, start another live data session.
+
+```text
+"system\nelement Value(Empty,Some:Int)\nreturn match(Value.Some(41)){\n  Some(n)->add(n,1),\n  Empty()->div(1,0) }"
+break 4
+continue
+inspect
+continue
+quit
+```
+
+The stop at `add` shows `n` as an Int with value 41. The subject runs
+once. Only the selected arm runs, even when the source lists variants
+in a different order from the declaration. Payloads are visible within
+their arm, including nested matches, and disappear on exit. Entering an
+arm does not increase call depth. The example returns 42.
 
 The in-process `dataInspector(source)` returns frozen local snapshots.
 Collections list ordered `items`, forms list named fields, and enum
@@ -108,8 +125,8 @@ Each input line gets one JSON reply. A `paused` reply describes the
 expression **before** its fuel charge. `step` counts completed charges.
 `fuel` is the remaining budget at that point. Lines and UTF-16 columns
 start at one. `function` is null at the root. `locals` lists only the
-current frame's checked Int and Bool parameters. For a repeat callback
-these include its accumulator and index.
+current frame's checked parameters and active match payloads. A repeat
+callback includes its accumulator and index.
 
 A `done` reply contains the final value. A `fault` reply identifies the
 first failing operation and its frame after charged visits. For exhaustion,
