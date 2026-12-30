@@ -111,6 +111,9 @@ of the image or its companion source helper and checks for both if either
 is present. A damaged or mixed tree can mislead metadata inspection.
 Only the actual native command enforces image integrity.
 
+See the [offline library check and removal guide](tools/offline-libraries/README.md)
+for the CPU tensor and WAV examples and the contents of each prefix.
+
 ### Experimental Windows x64 statistics CLI
 
 This draft adds a [native statistics command](examples/statistics/README.md#experimental-windows-x64-checkout-command)
