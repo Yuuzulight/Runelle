@@ -8,6 +8,7 @@ const files = require('./files.json');
 const hash = data => createHash('sha256').update(data).digest('hex');
 
 function stage(destination,offline) {
+  if (files.profile !== 'statistics-records-source-v1') throw Error('UnsupportedInventoryProfile');
   if (offline && process.platform !== offline) throw Error('UnsupportedTarget');
   if (process.arch !== 'x64' || !['linux','win32'].includes(process.platform))
     throw Error('UnsupportedTarget');

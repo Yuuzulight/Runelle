@@ -1,0 +1,32 @@
+name: Windows x64 checked PairInput3 leaf
+on:
+  push:
+    branches: [experiment/win64-pair-review, experiment/win64-all-review]
+    paths:
+      - 'compiler/experimental/form-win64-pair*.js'
+      - 'compiler/experimental/variable-all.runelle'
+      - '.github/workflows/windows-pair-review.yml'
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check hosted source and native COFF, PE, ABI and records
+        shell: pwsh
+        run: |
+          node -e "if(process.platform!=='win32'||process.arch!=='x64')process.exit(1)"
+          if ($LASTEXITCODE) { throw 'Windows x64 required' }
+          node cli.js check compiler/experimental/variable-input.runelle
+          if ($LASTEXITCODE) { throw 'Source refusal' }
+          node cli.js check compiler/experimental/variable-all.runelle
+          if ($LASTEXITCODE) { throw 'Predicate refusal' }
+          node --test --test-reporter=tap compiler/experimental/form-pair-variable.test.js compiler/experimental/form-record-objects.test.js compiler/experimental/form-win64-pair.test.js
+          if ($LASTEXITCODE) { throw 'Record qualification failed' }
