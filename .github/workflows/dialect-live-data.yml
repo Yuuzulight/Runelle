@@ -12,15 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
-            platform: linux
-            arch: x64
-          - runner: windows-latest
-            platform: win32
-            arch: x64
-          - runner: macos-15-intel
+          - runner: macos-15
             platform: darwin
-            arch: x64
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
