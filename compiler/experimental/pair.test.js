@@ -19,7 +19,8 @@ const division=['--division','--division-triage','--division-confirm'].includes(
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
 const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
 const proof=['--proof','--proof-triage','--proof-confirm'].includes(mode);
-const range=['--range','--range-triage','--range-confirm'].includes(mode);
+const guard=['--guard','--guard-triage','--guard-confirm'].includes(mode);
+const range=guard || ['--range','--range-triage','--range-confirm'].includes(mode);
 const rank=range || ['--rank','--rank-triage','--rank-confirm'].includes(mode);
 const partition=rank || proof || ['--partition','--partition-profile','--partition-triage','--partition-confirm'].includes(mode);
 const cursor=['--cursor','--cursor-triage','--cursor-confirm'].includes(mode);
@@ -238,6 +239,10 @@ const ranged={
   build:s=>require('./linux-x64').compilePairRankRange(s,'linux-x64'),
   assembly:ir=>assembly(ir,true,false,true,false,false,'range'),
 };
+const guarded={
+  build:s=>require('./linux-x64').compilePairGuard(s,'linux-x64'),
+  assembly:ir=>assembly(ir,true,false,true,false,false,'guard'),
+};
 function checkDecision(source) {
   for (const [s] of corpus) assert.deepEqual(optimized.build(s),build(s));
   assert.notDeepEqual(optimized.build(source),build(source));
@@ -262,8 +267,8 @@ function checkDecision(source) {
   const fuel=closed('g(add(a,b))','fn h(x:Int,i:Int)->Int{return add(x,i)} '+
     'fn g(t:Int)->Int{return repeat(t,0,h)} ');
   assert.deepEqual(optimized.build(fuel),build(fuel));
-  if(rank) assert.deepEqual((range?ranged:ranked).build(fuel),optimized.build(fuel));
-  qualify(fuel,range?ranged:rank?ranked:optimized);
+  if(rank) assert.deepEqual((guard?guarded:range?ranged:ranked).build(fuel),optimized.build(fuel));
+  qualify(fuel,guard?guarded:range?ranged:rank?ranked:optimized);
   check(pack(fuel,[[max,1,Overflow],[10000,0,Limit],[3,1,6]]));
   const lazy=closed('if eq(a,0) {b} else {g(div(a,b))}',helper);
   assert.throws(()=>require('./linux-x64').compilePairDecision(lazy,'darwin-arm64'),/Unsupported target/);
@@ -274,8 +279,8 @@ function checkDecision(source) {
   const first=closed('g(div(a,b))','fn h(x:Int,i:Int)->Int{return add(x,1)} '+
     'fn g(t:Int)->Int{return repeat(10000,t,h)} ');
   assert.deepEqual(optimized.build(first),build(first));
-  if(rank) assert.deepEqual((range?ranged:ranked).build(first),optimized.build(first));
-  qualify(first,range?ranged:rank?ranked:optimized);
+  if(rank) assert.deepEqual((guard?guarded:range?ranged:ranked).build(first),optimized.build(first));
+  qualify(first,guard?guarded:range?ranged:rank?ranked:optimized);
   check(pack(first,[[max,1,Overflow],[0,0,Division],[min,-1,Overflow],[1,1,Limit]]));
   console.error('Decision cases and fallback verified');
 }
@@ -953,12 +958,13 @@ function comparePartition() {
   const profile=mode==='--partition-profile';
   if (!profile) checkDecision(source);
   if(rank) require('./rank-cases')({closed,source,qualify,check,pack,optimized,ranked,corpus,lower});
-  if(range) require('./range-cases')({closed,source,qualify,verifyBatch,pack,ranked,ranged,corpus,lower});
-  const baseline=range?ranked:rank?optimized:proof ? checkDivisorProof(source) : undefined;
+  if(range) require('./range-cases')({closed,source,qualify,verifyBatch,pack,ranked,ranged,corpus,lower,guarded:guard?guarded:null});
+  if(guard) require('./guard-cases')({closed,source,qualify,verifyBatch,pack,ranged,guarded,corpus,lower});
+  const baseline=guard?ranged:range?ranked:rank?optimized:proof ? checkDivisorProof(source) : undefined;
   const names=[...(profile?[]:['Prior']),'Runelle','C','Rust','CFormula','RustFormula'];
   for (const name of names) {
     const formula=name.endsWith('Formula');
-    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?baseline:range?ranged:rank?ranked:optimized);
+    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?baseline:guard?guarded:range?ranged:rank?ranked:optimized);
     else {
       if (name.startsWith('C')) tool('cc',['-O3','-std=c11','-Wall','-Werror',...(formula?['-DFORMULA']:[]),
         '-c',join(__dirname,'partition.c'),'-o','main.o']);
@@ -974,7 +980,7 @@ function comparePartition() {
       tool('objdump',['-d','--disassemble=pairi32','main']).toString());
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
-  if (mode==='--range' || mode==='--rank' || mode==='--partition' || mode==='--proof') return;
+  if (mode==='--guard' || mode==='--range' || mode==='--rank' || mode==='--partition' || mode==='--proof') return;
   const rounds=mode.endsWith('confirm')?12:6;
   const checksum=2048n*rows.reduce((s,r)=>s+BigInt(r[2]),0n);
   console.log('round,name,ns_per_call,checksum'+(rank?',spawn_ready_exit_ns':''));
