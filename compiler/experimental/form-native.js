@@ -21,7 +21,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
     throw Error('Invalid input offsets');
   const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
   const pairFilter=version==='PairFilterSlots1';
-  const pairs=pairFilter||version==='PairAnySlots1';
+  const pairMap=version==='PairMapSlots1';
+  const pairs=pairMap||pairFilter||version==='PairAnySlots1';
   const extended=pairs || batch || version==='SixteenSlots1';
   const span=extended?80:48;
   const wide=extended||version==='CollectionSlots2'||version==='AnySlots1'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
@@ -34,7 +35,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
       if (row.length===4) {
         const [element,capacity,,offsets]=row;
         if (pairs) {
-          if (fields.get(element)?.length!==2 || capacity<1 || capacity>8 ||
+          const padded=pairMap && (element==='Int'||element==='Bool');
+          if ((!padded && fields.get(element)?.length!==2) || capacity<1 || capacity>8 ||
               capacity!==offsets.length || offsets.some((at,i)=>at!==8*(i+1) || at+8>span))
             throw Error('Invalid pair span');
           continue;
@@ -109,7 +111,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   function readReceiver(offset,ecx=false) {
     if (offset<4 || offset+4>span || offset%4) throw Error('Invalid builder load');
     const at=span+offset;
-    if (pairFilter) {
+    if (pairFilter || pairMap) {
       if (ecx || offset%8 || offset+8>span) throw Error('Invalid pair builder load');
       if (at<128) { emit('f30f7e4424'); bytes.push(at); }
       else { emit('f30f7e8424'); word(at); }
@@ -225,7 +227,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           for (const [i,offset] of steps) {
             const next=Symbol();
             emit('837c24'); bytes.push(span,i); jump('0f86',end);
-            if (pairs && (!pairFilter || mapping || fields.get(owner)[3][i]!==offset))
+            if (pairs && (mapping!==pairMap || fields.get(owner)[3][i]!==offset ||
+                fields.get(fields.get(owner)[0])?.length!==2))
               throw Error('Invalid pair builder site');
             if (borrow) packedCall(target,i);
             else {
@@ -244,7 +247,9 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
               // Every live input produces exactly one value, including false.
               // Both layouts use the same fixed displacement at this index.
               if (offset!==fields.get(t)[3][i]) throw Error('Map destination mismatch');
-              emit('894424'); bytes.push(offset); emit('ff0424');
+              // Scalar destinations leave the zeroed upper word untouched.
+              const record=pairMap && fields.has(fields.get(t)[0]);
+              emit(record?'660fd64424':'894424'); bytes.push(offset); emit('ff0424');
               continue;
             }
             // At most i earlier successes. Bound the internal write cursor
@@ -332,7 +337,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
             else {
               if (pairs) {
                 // MOVQ restores both fields and zeros the upper 64 bits.
-                if (op!==(pairFilter?'fold':'any') || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
+                if (op!==(pairMap?'all':pairFilter?'fold':'any') || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
                 emit('f30f7e4424'); bytes.push(offset+(folding?16:0));
               } else { emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); }
               spill();
@@ -353,7 +358,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           const [,capacity,,offsets]=fields.get(k);
           const push=op==='push';
           visit(args[0]); spill(wide); visit(args[1]);
-          if (!pairs || !push) emit('660f7ec1'); // pair push keeps both fields in xmm0
+          const packed=pairs && fields.has(fields.get(k)[0]);
+          if (!packed || !push) emit('660f7ec1'); // pair push keeps both fields in xmm0
           if (push) {
             emit('8b042483f8'); bytes.push(capacity); jump('0f83','capacity');
             emit('8d50014129d3'); jump('0f82','storage'); // charge length+1
@@ -365,14 +371,14 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           for (const [i,offset] of offsets.entries()) {
             const next=Symbol();
             emit(push?'83f8':'83f9'); bytes.push(i); jump('0f85',next);
-            if (pairs) emit(push?'660fd64424':'f30f7e4424');
+            if (packed) emit(push?'660fd64424':'f30f7e4424');
             else emit(push?'894c24':'8b4424');
             bytes.push(offset);
             jump('e9',end); mark(next);
           }
           emit('0f0b'); mark(end);
           if (push) reloadCollection();
-          else if (!pairs) scalar();
+          else if (!packed) scalar();
           return drop(wide);
         }
         case 'variant': {
@@ -606,6 +612,7 @@ module.exports={
   compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
+  compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),
   compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
   compilePairAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairAnyLayout),
   compileAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').anyLayout),

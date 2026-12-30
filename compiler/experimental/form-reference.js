@@ -31,12 +31,12 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
   const carriers=new Set();
   const size=t=>carriers.has(t)?96:p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
+    if (t==='Int'||t==='Bool') return true;
     if (pairs) {
       const d=p.data.get(t);
       return d?.kind==='struct' && d.members.size===2 &&
         Array.from(d.members.values()).every((m,i)=>m.index===i && ['Bool','Int'].includes(m.type));
     }
-    if (t==='Int'||t==='Bool') return true;
     const form=p.data.get(t);
     if (!wide || form?.kind!=='struct' || form.members.size!==1) return false;
     const field=Array.from(form.members.values())[0];
@@ -237,7 +237,7 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           save(n.type);
           for (let slot=1;slot<=d.capacity;slot++) {
             const skip='Skip'+serial++,at=width+stride*slot;
-            if ((pairs && mapping) || at+stride>width*2 || stride*(slot+1)>width) throw Error('Builder bounds');
+            if ((pairs && mapping && p.data.get(d.element)?.kind!=='struct') || at+stride>width*2 || stride*(slot+1)>width) throw Error('Builder bounds');
             emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
@@ -248,8 +248,11 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               save('Int'); emit('call F'+target); release('Int'); release(d.element);
             }
             if (mapping) {
-              emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage',
-                'mov [rsp+'+4*slot+'],eax','inc DWORD PTR [rsp]');
+              emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage');
+              const address='[rsp+'+stride*slot+']';
+              if (pairs && p.data.has(dest.element)) emit('movq QWORD PTR '+address+',xmm0');
+              else emit('mov '+address+',eax');
+              emit('inc DWORD PTR [rsp]');
               continue;
             }
             emit('movd eax,xmm0','test eax,eax','{disp32} jz '+skip,
@@ -400,7 +403,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               !packed(d.element)) throw Error('Unsupported collection');
           tree(base); save(base.type); tree(arg);
           const append=n.kind==='push';
-          if (!pairs || !append) emit('movd ecx,xmm0');
+          const record=pairs && p.data.has(d.element);
+          if (!record || !append) emit('movd ecx,xmm0');
           if (append) {
             if (n.capacity!==d.capacity || arg.type!==d.element) throw Error('Invalid push');
             emit('mov eax,[rsp]','cmp eax,'+n.capacity,'{disp32} jae capacity',
@@ -413,13 +417,13 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             const label=a+'skip'+lane;
             const slot='[rsp+'+stride*lane+']';
             emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label);
-            if (pairs) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
+            if (record) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
             else emit(append?'mov '+slot+',ecx':'mov eax,'+slot);
             emit('{disp32} jmp '+b,label+':');
           }
           emit('ud2',b+':');
           if (append) emit('movdqa xmm0,[rsp]');
-          else if (!pairs) emit('movd xmm0,eax');
+          else if (!record) emit('movd xmm0,eax');
           if (append) {
             for (let i=1;i<size(base.type)/16;i++) emit('movdqa xmm'+i+',[rsp+'+16*i+']');
           }

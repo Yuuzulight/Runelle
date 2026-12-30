@@ -18,9 +18,11 @@ const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
-const pairRecords=v=>v==='PairAny1'||v==='PairFilter1';
+const pairRecords=v=>v==='PairMap1'||v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
+const canMap=v=>v==='PairMap1'||mapping(v);
+const universal=v=>v==='PairMap1'||v==='All1';
 const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='PairFilter1'||v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
@@ -30,7 +32,7 @@ function features(version) {
   const nested=version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||existential(version)||isFold(version);
+  const collections=version==='Collection1'||version==='Collection2'||universal(version)||existential(version)||isFold(version);
   const selectors=tagged || !collections && version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads,collections};
 }
@@ -65,7 +67,7 @@ function verifyProgram(wire,version) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
-      if (pairRecords(version)) check(forms.get(element)?.length===2);
+      if (pairRecords(version)) check(forms.get(element)?.length===2 || version==='PairMap1' && scalar(element));
       else check(scalar(element) || (records(version) && forms.get(element)?.length===1));
       if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
@@ -111,7 +113,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (version==='Collection2'||version==='All1'||existential(version)||isFold(version)) check(layouts.some(row=>row[2]>3));
+  if (version==='Collection2'||universal(version)||existential(version)||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
   else if (records(version)) check(carriesForm);
   if (batch(version)) check(carriesCollection);
@@ -182,9 +184,12 @@ function verifyProgram(wire,version) {
         }
         case 'map': case 'filter': case 'any': case 'all': {
           check(tuple(k,2));
-          if (op==='map') check(mapping(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
+          if (op==='map') {
+            check(canMap(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
+            if (version==='PairMap1') check(forms.has(sequences.get(k[0])));
+          }
           else if (op==='filter') check(filtering(version) && t===k[0]);
-          else check((op==='any'?existential(version):version==='All1') && t==='Bool');
+          else check((op==='any'?existential(version):universal(version)) && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
           const [signature,output]=functions[target];
@@ -192,7 +197,7 @@ function verifyProgram(wire,version) {
             signature[1]==='Int' && output===(op==='map'?sequences.get(t):'Bool'));
           height=heights[target];
           types=[owner];
-          if (!mapping(version) || op==='map') iterations++;
+          if (!canMap(version) || op==='map') iterations++;
           break;
         }
         case 'empty': check(sequences.has(t) && k===null); break;
@@ -252,7 +257,7 @@ function verifyProgram(wire,version) {
   if (repeating(version)) check(repeats>0);
   if (inputProfile(version)) check(reads>0);
   if (textProfile(version)) check(templates===1);
-  if (!records(version) && (version==='All1'||existential(version)||isFold(version))) check(iterations>0);
+  if (!records(version) && (universal(version)||existential(version)||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
@@ -329,7 +334,8 @@ function lowerProgram(source,version) {
   const forms=Array.from(p.data,([name,def])=>{
     if (pairRecords(version)) {
       if (def.kind==='collection') {
-        if (p.data.get(def.element)?.kind!=='struct' || def.capacity>8)
+        const padded=version==='PairMap1' && scalar(def.element);
+        if (def.capacity>8 || (!padded && p.data.get(def.element)?.kind!=='struct'))
           throw new Fault('UnsupportedCollectionProfile');
         return [name,def.element,def.capacity];
       }
@@ -363,8 +369,10 @@ function lowerProgram(source,version) {
   function tree(n) {
     if (n.kind==='string' && textProfile(version))
       return ['string','String',n.parts.map(part=>Buffer.from(part).toString('hex')),n.args.map(tree)];
-    if ((mapping(version) && n.kind==='map') ||
-        (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') ||
+    if (version==='PairMap1' && n.kind==='map' && scalar(p.data.get(n.args[0].type).element))
+      throw new Fault('UnsupportedCollectionProfile');
+    if ((canMap(version) && n.kind==='map') ||
+        (filtering(version) && n.kind==='filter') || (universal(version) && n.kind==='all') ||
         (existential(version) && n.kind==='any') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
@@ -527,7 +535,7 @@ module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),pairAny:profile('PairAny1'),
-  pairFilter:profile('PairFilter1'),fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
+  pairMap:profile('PairMap1'),pairFilter:profile('PairFilter1'),fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),

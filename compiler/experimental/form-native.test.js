@@ -878,3 +878,18 @@ test('PairFilter1 stable retained records and original visible-width program',()
       [storage,{fault:'Storage',spent:4098}],[exact,{value:true,spent:4099}]]),
     [4097,4098,4099,4100],collectionResult);
 });
+
+test('PairMap1 checked transformations and original end-offsets program',()=>{
+  const {cases,example,alternate,alias,distinct,ordered,storage,competing,limit}=require('./form-pair-map-cases');
+  const {pairMap}=require('./form-ir');
+  const {compilePairMap}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  assert.throws(()=>compilePairMap(example,pairMap.lower(example),'win32-x64'),/Unsupported target/);
+  const other=pairMap.lower(alternate.replace('map(V,a)','map(V,b)'));
+  assert.throws(()=>compilePairMap(alternate,other,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,pairMap,compilePairMap,'UnsupportedCollection',null,
+    new Map([[example,{value:true,spent:35}],[alias,{value:54,spent:67}],
+      [distinct,{value:true,spent:41}],[ordered,{value:false,spent:20}],
+      [storage,{fault:'Storage',spent:4095}],[competing,{fault:'Division',spent:4106}]]),
+    [4094,4095,4096,4105,4106,4107],collectionResult);
+});
