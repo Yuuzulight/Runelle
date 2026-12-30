@@ -118,18 +118,45 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
       }
       if(t[0]==='call') return value;
     }
+    function compare(x,y) {
+      if (param(y)) { emit('39'); bytes.push(0xc0+8*(7-y[2])+7-x[2]); }
+      else {
+        const k=y[2], short=k>=-128 && k<=127;
+        emit(short?'83':'81'); bytes.push(0xff-x[2]);
+        if (short) bytes.push(k&255); else word(k);
+      }
+    }
+    // Verified standalone trees only. All paths return, no calls or
+    // mutable operands. Keep the original order along the false spine.
+    function share(t) {
+      const exits=[],tests=[];
+      let duplicate=false;
+      while(t[0]==='if') {
+        const [cond,body,next]=t[3];
+        let target=exits.find(e=>require('node:util').isDeepStrictEqual(e.body,body));
+        if(!target) {
+          target={body,label:Symbol()};
+          exits.push(target);
+        } else if(body[0]==='if') duplicate=true;
+        tests.push([cond,target.label]);
+        t=next;
+      }
+      if(!duplicate) return false;
+      for(const [cond,label] of tests) {
+        compare(...cond[3]);
+        branch(cond[0]==='eq'?'0f84':'0f8c',label);
+      }
+      tree(t);
+      for(const {body,label} of exits) {mark(label);tree(body);}
+      return true;
+    }
     function tree([op,,id,args],hazards=3,linear=false) {
       if (op==='const') { emit('b8'); word(id); emit('4898c3'); return; }
       if (op==='param') { emit(id===0?'4863c7c3':'4863c6c3'); return; }
       if (op==='if') {
         const [test,left,right]=args;
         const [x,y]=test[3], other=Symbol();
-        if (param(y)) { emit('39'); bytes.push(0xc0+8*(7-y[2])+7-x[2]); }
-        else {
-          const k=y[2], short=k>=-128 && k<=127;
-          emit(short?'83':'81'); bytes.push(0xff-x[2]);
-          if (short) bytes.push(k&255); else word(k);
-        }
+        compare(x,y);
         if(!linear) branch(test[0]==='lt'?'0f8d':'0f85',other);
         let yes=hazards, no=hazards;
         if (x[2]===1 && y[0]==='const') {
@@ -165,7 +192,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
       // Disable calls. Only total comparisons and atomic returns remain.
       // At most 3 root visits + 32*4 per path + one selected leaf.
       if (eligible(ir[0][2],false)) {
-        tree(ir[0][2]);
+        if(rank!=='share'||!share(ir[0][2])) tree(ir[0][2]);
         return finish();
       }
     } else if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
@@ -515,6 +542,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
   sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
   sysvBoundedText: ir => encode(ir,true,true,false,true,true),
+  sysvShareText: ir => encode(ir,true,true,false,true,false,false,ir.length===2?'share':'guard'),
   sysvGuardText: ir => encode(ir,true,true,false,true,false,false,'guard'),
   sysvRankRangeText: ir => encode(ir,true,true,false,true,false,false,'range'),
   sysvRankText: ir => encode(ir,true,true,false,true,false,false,true),

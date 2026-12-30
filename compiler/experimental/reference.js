@@ -60,7 +60,7 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         }
         return [0n,-1n].some(k=>lo<=k && k<=hi && !excluded.has(k));
       }
-      const transfers=[],returns=[];
+      const transfers=[],returns=[],spans=[];
       function renderTree(t,root,path=[]) {
         const value=atom(t);
         if (value!==undefined) {
@@ -75,7 +75,10 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
           const [x,y]=cond[3].map(atom);
           if (!['edi','esi'].includes(x) || y===undefined || !['eq','lt'].includes(cond[0])) return false;
           lines.push('cmp '+x+','+y,'{disp32} '+(cond[0]==='eq'?'jne ':'jge ')+tag);
+          const start=lines.length;
           if (!renderTree(l,root,[...path,[cond,true]])) return false;
+          if(rank==='share' && entry===0 && path.every(([,truth])=>!truth))
+            spans.push([start,lines.length]);
           lines.push(tag+':');
           return renderTree(r,root,[...path,[cond,false]]);
         }
@@ -95,7 +98,32 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         return false;
       }
       if (entry===0) {
-        if (renderTree(ir[entry][2],false)) return lines.concat('').join('\n');
+        if (renderTree(ir[entry][2],false)) {
+          // Compare symbolic instruction spans independently of IR
+          // equality. Renumber internal labels relative to each arm.
+          if(spans.length) {
+            const blocks=new Map(),head=lines.slice(0,2);
+            let shared=false;
+            for(const [start,end] of spans) {
+              const arm=lines.slice(start,end);
+              const labels=new Map();
+              const key=arm.join('\n').replace(/else[0-9]+/g,id=>{
+                if(!labels.has(id)) labels.set(id,labels.size);
+                return 'local'+labels.get(id);
+              });
+              if(!blocks.has(key)) blocks.set(key,{label:'body'+blocks.size,arm});
+              else if(labels.size) shared=true;
+              const op=lines[start-1].includes(' jne ')?'je':'jl';
+              head.push(lines[start-2],'{disp32} '+op+' '+blocks.get(key).label);
+            }
+            if(shared) {
+              head.push(...lines.slice(spans.at(-1)[1]+1));
+              for(const {label,arm} of blocks.values()) head.push(label+':',...arm);
+              return head.concat('').join('\n');
+            }
+          }
+          return lines.concat('').join('\n');
+        }
       } else if (renderTree(ir[entry][2],true)) {
         // The unique transfer path accounts for all internal nodes
         // iff there is exactly one atomic return per test on it.

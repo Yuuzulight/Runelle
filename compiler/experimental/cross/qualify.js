@@ -10,8 +10,9 @@ const {validate,validateLinked}=require('../validate');
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const {compilePairInline}=require('../linux-x64');
+const sharing=['share','share-pilot','share-confirm'].includes(process.argv[2]);
 const pilot=process.argv[2]==='pilot';
-assert(process.argv.length===(pilot?3:2));
+assert(process.argv.length===(pilot||sharing?3:2));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const cwd=fs.mkdtempSync('/tmp/scalar-cross-');
 function tool(name,args,input) {
@@ -19,26 +20,26 @@ function tool(name,args,input) {
     timeout:15000,maxBuffer:262144});
 }
 const elapsed=f=>{const t=process.hrtime.bigint();f();return Number(process.hrtime.bigint()-t);};
-function reference(key,source) {
+function reference(key,source,api=compilePairInline,profile=false) {
   const ir=lower(source);
   verify(ir);
   const text=key==='calendar'?require('../calendar/leaf-reference')(ir):
     key==='aether'?['.intel_syntax noprefix','.text','mov eax,edi','mov ecx,esi',
       'imul rax,rcx','cmp rax,12582911','seta al','movzx eax,al','ret',''].join('\n'):
-      require('../reference').assembly(ir,true,false,true);
+      require('../reference').assembly(ir,true,false,true,false,false,profile);
   assert(text);
   tool('as',['--64','-o','ref.o'],text);
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
-  const obj=compilePairInline(source,'linux-x64').object;
+  const obj=api(source,'linux-x64').object;
   validate(obj,code,true);
   for(const index of [18,196,414,480,obj.length-1]) {
     const bad=Buffer.from(obj); bad[index]^=1;
     assert.throws(()=>validate(bad,code,true),assert.AssertionError);
   }
   for(const target of ['win32-x64','linux-arm64','darwin-arm64'])
-    assert.throws(()=>compilePairInline(source,target),/Unsupported target/);
+    assert.throws(()=>api(source,target),/Unsupported target/);
   return code;
 }
 function inputs(key,source,entry) {
@@ -127,6 +128,13 @@ function study(key) {
 try {
   tool('cc',['-O2','-std=c11','-Wall','-Werror','-DCURSOR_BATCH','-c',join(__dirname,'../pair-host.c'),'-o','host.o']);
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
+  if(sharing) {
+    require('./share-study')({cwd,tool,reference,inputs,compile,batch,shuffle,elapsed});
+  } else {
+    suites();
+  }
+} finally {fs.rmSync(cwd,{recursive:true,force:true});}
+function suites() {
   if(!pilot) {
     require('./faults')(cwd,tool);
     const keys=Object.keys(generators);
@@ -135,4 +143,4 @@ try {
   }
   if(pilot) console.log('kernel,round,name,shape,build_ns,link_ns,startup_ns,ns_call,checksum');
   for(const key of Object.keys(generators)) study(key);
-} finally {fs.rmSync(cwd,{recursive:true,force:true});}
+}
