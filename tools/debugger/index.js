@@ -50,11 +50,17 @@ function open(source, live, data) {
     session = null;
   }
 
-  function describe(visit) {
+  function location(visit) {
     const { frame, start } = sites.get(visit.node);
     return {
       line: start.line, column: start.column, operation: visit.node.kind,
       function: frame.name, depth: visit.depth,
+    };
+  }
+  function describe(visit) {
+    const { frame } = sites.get(visit.node);
+    return {
+      ...location(visit),
       locals: data ? snapshot(session.program.data, frame, visit.env) : frame.params.map((name, i) => ({
         name, type: frame.types[i],
         value: frame.types[i] === 'Bool' ? Boolean(visit.env[i]) : visit.env[i],
@@ -69,6 +75,25 @@ function open(source, live, data) {
     return { status: 'done', step, fuel, value };
   }
 
+  // Return detached locations for the stack and preview only one frame
+  // per request. Reading a caller never moves the execution cursor.
+  function readStack(depth) {
+    let current = state.visit ?? state.failure;
+    if (!current || (depth !== undefined && depth > current.depth)) {
+      return { status: 'error', error: 'NoFrame' };
+    }
+    const position = { step: state.step, fuel: session.budget - state.step };
+    if (depth === undefined) {
+      const frames = [];
+      for (; current; current = current.caller) frames.push(Object.freeze(location(current)));
+      return Object.freeze({ status: 'stack', ...position, frames: Object.freeze(frames) });
+    }
+    while (current.depth > depth) current = current.caller;
+    const { frame } = sites.get(current.node);
+    return Object.freeze({ status: 'frame', ...position, ...location(current),
+      locals: snapshot(session.program.data, frame, current.env) });
+  }
+
   function command(text) {
     if (!session) return { status: 'closed' };
     if (++commands > MAX_COMMANDS || text === 'quit') {
@@ -76,6 +101,10 @@ function open(source, live, data) {
       return commands > MAX_COMMANDS ? { status: 'closed', error: 'CommandLimit' } : { status: 'closed' };
     }
     if (text === 'inspect') return inspect();
+    if (live && text === 'stack') return readStack();
+    if (live && typeof text === 'string' && /^frame (0|[1-9]\d?)$/.test(text)) {
+      return readStack(Number(text.slice(6)));
+    }
     if (text === 'back' && session.back) state = session.back();
     else if (text === 'step') state = session.advance();
     else if (text === 'continue') {
