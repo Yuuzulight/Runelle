@@ -15,7 +15,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
 function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='accumulate' ? require('./accumulator/lower')
+  const encode = profile==='remainder' ? require('./remainder/lower')
+    : profile==='accumulate' ? require('./accumulator/lower')
     : profile==='index' ? require('../x64').sysvIndexText
     : profile==='share' ? require('../x64').sysvShareText
     : profile==='guard' ? require('../x64').sysvGuardText
@@ -126,4 +127,9 @@ function compilePairAccumulate(source,target) {
   return build(source,target,true,false,true,'accumulate');
 }
 
-module.exports = { compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairRemainder(source,target) {
+  if(arguments.length!==2) throw new Error('Invalid compiler arguments');
+  return build(source,target,true,false,true,'remainder');
+}
+
+module.exports = { compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
