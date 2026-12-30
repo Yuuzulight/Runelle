@@ -3826,3 +3826,43 @@ parameters or heap allocation. The 63-node tree format and expression-only
 ELF entry also need a separate bounded program representation and compiler
 entry ABI. Keep those privileges out of ordinary scalar programs. A native
 fixed point for the existing bootstrap does not close these gaps.
+
+## Whole-source reader qualification
+
+Run `node compiler/experimental/linux-x64.test.js --bridge-scan` from the
+checkout root on Linux x64. The same check runs in the full bridge suite.
+The new pass is a separate private bootstrap profile. JS selects pinned
+Runelle source routines and adds bounds before either native build. The
+native stages compile the resulting 39-art pass. That pass scans, resolves
+and emits the unchanged 2,985-byte `lower-reader.runelle` in a fresh process.
+The original stage outputs remain independent controls.
+
+Only `system` with one through fourteen nullary Int arts and a final named
+main is admitted. The published table count excludes the declaration under
+construction. Lookup can therefore resolve only completed earlier entries.
+The operator, offset and zero remaining arity share a nine-cell stack with
+control fixups. A direct call consumes one of 512 guarded frames and restores
+it on return. Standalone expressions, numeric truth, two control levels,
+nine nodes per expression and the five existing private bootstrap services
+suffice. No parameters, locals, recursive targets, limit header or public
+entry point are added. The source cap includes 2,985 bytes plus an EOF probe.
+The pass checks each byte and four-byte write against 6,621 bytes and only
+flushes after main resolution and EOF.
+
+The hosted bootstrap and independent GNU assembler check all twelve accepted
+images. Only the pinned whole reader reaches relinking. Its raw SHA256 is
+`30e1792ca085cff87f43179bdb5cfdf28eb76ab33665cc13a9d99d1c99a5b504`.
+The ELF, control targets, service offsets and complete linked bytes are
+checked before that regenerated reader runs. Its 600 output bytes remain
+data. The other eleven programs are compile comparisons only. Thirty-two
+invalid or over-limit sources must leave empty output.
+
+Hosted high-water checks on the matching images observe 10,717 addressable
+cells and nine scratch entries during compilation. Processing the pinned
+559-byte template uses 1,240 addressable cells, five active calls, three
+pending operands, seven combined and 1,547 completed loop iterations. These
+are observations on the successful trace. This historical system profile
+uses process time bounds and guarded calls, with no new loop-fuel ABI.
+The compiler cannot yet compile its own 9,612-byte source. That needs a
+separate capacity proof and bounded recursive expr and body calls, including
+a safe declaration publication rule for those compiler-owned routines.

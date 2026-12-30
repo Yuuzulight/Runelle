@@ -785,3 +785,13 @@ done
 cmp result.stage2 result.stage3
 cp result.stage3 result.bin
 package result 3788f12ddf21514dfee2a97f50fa5e690b2cd469339a06d482a9ac43e6642500
+
+# Build the nullary compiler independently from both native stages.
+# Its output only reaches a linker after the independent JS gate.
+check e8f507609fe364123c5a2713ac53575800077bf32c69e977fc92d76bfcd46e0a ../readerpass.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../readerpass.runelle > "readerpass.$stage"
+done
+cmp readerpass.stage2 readerpass.stage3
+cp readerpass.stage3 readerpass.bin
+package readerpass 046b753bab01201c39920561b286866c93c89a39086feb69780bb0b098d5e026

@@ -10,7 +10,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const scanOnly = process.argv[2] === '--bridge-scan';
 const focused = scanOnly || process.argv[2] === '--bridge-classify';
-const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','classify/special','classify/direct','tokcell/special','tokcell/direct','traversal','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result'];
+const programs = ['stage1','stage2','stage3','parse','root','lower','spaces','tokens','fields','decimals','numbers','prefixes','fixes','stack','mixed','special','direct','bind/special','bind/direct','value/special','value/direct','param/special','param/direct','call/special','call/direct','args/special','args/direct','decl/special','decl/direct','entry/special','entry/direct','top/special','top/direct','graph/special','graph/direct','nest/special','nest/direct','tree/special','tree/direct','math/special','math/direct','wide/direct','shift/special','shift/direct','signature/special','signature/direct','pushes/special','pushes/direct','recur/special','recur/direct','live/special','live/direct','loads/special','loads/direct','scoped/special','scoped/direct','block/special','block/direct','pair/direct','series/direct','deep/direct','tick','header/special','header/direct','loop/special','loop/direct','state/special','state/direct','cursor/special','cursor/direct','guard/special','guard/direct','predicate/special','predicate/direct','walk/special','walk/direct','classify/special','classify/direct','tokcell/special','tokcell/direct','traversal','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass'];
 
 // Controls are data for the pinned native pass only. No returned byte
 // from a rejection can enter assembly, linking or execution.
@@ -80,6 +80,7 @@ function rejectTokens(cwd,raw,kind='token') {
 // the finished files after each isolated shell process has exited.
 function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes,compilerBytes) {
   const stackCheck = require('./stack-check');
+  const readerPass = require('./reader-compiler').prepare(inputs['compiler.runelle'],compilerBytes,lower);
   const mixed = require('./mixed-check').prepare(inputs['compiler.runelle'],compilerBytes);
   const special = require('./mixed-special').prepare(mixed,compilerBytes);
   const bind = require('./bind-check').prepare(inputs['compiler.runelle'],compilerBytes);
@@ -152,6 +153,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         fs.writeFileSync(join(cwd,'input',name),bytes,{flag:'wx'});
       fs.writeFileSync(join(cwd,'tick.runelle'),tick.lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'traversal.runelle'),traversal.probe,{flag:'wx'});
+      fs.writeFileSync(join(cwd,'readerpass.runelle'),readerPass.source,{flag:'wx'});
       fs.writeFileSync(join(cwd,'lower.runelle'),lower,{flag:'wx'});
       fs.writeFileSync(join(cwd,'spaces.runelle'),skip,{flag:'wx'});
       fs.writeFileSync(join(cwd,'tokens.runelle'),tokens,{flag:'wx'});
@@ -387,6 +389,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         binaries[name] = read(name);
         binaries[name+'.bin'] = read(name+'.bin');
       }
+      const readerImages = readerPass.verify(outDir);
       const typedImages = typed.verify(outDir);
       const choiceImages = choice.verify(outDir);
       const armsImages = arms.verify(outDir);
@@ -402,13 +405,13 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
       const literalImages = litnum.verify(outDir);
       const sequenceImages = sequence.verify(outDir);
       const scanImages = accumulate.verify(outDir,scanOnly);
-      if (scanOnly) return {binaries,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages};
+      if (scanOnly) return {binaries,readerImages,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages};
       const initialImages = dispatch.verify(outDir);
       if (focused) {
         require('./bind-check').verify(walkDir,walk,'walk');
         require('./bind-check').verify(classifyDir,classify,'classify');
         require('./bind-check').verify(tokcellDir,tokcell,'tokcell');
-        return {binaries,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages};
+        return {binaries,readerImages,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages};
       }
       require('./mixed-special').verify(outDir,special,mixed);
       require('./bind-check').verify(signatureDir,signature,'signature');
@@ -539,7 +542,7 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
         assert.deepEqual(direct.stdout,result.stdout,'direct trace '+i);
       }
       console.log(count,'linked mixed instructions, direct and adapter matched,',mixed.successes,'traces and',mixed.failures,'empty rejections');
-      return {binaries,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages,objects,reader,depthImages,tickImages};
+      return {binaries,readerImages,returnImages,initImages,lookupImages,outerImages,dualImages,armsImages,choiceImages,typedImages,nestedImages,arithmeticImages,pairImages,literalImages,sequenceImages,scanImages,initialImages,objects,reader,depthImages,tickImages};
     } finally {
       fs.rmSync(cwd,{recursive:true,force:true});
     }
@@ -548,9 +551,9 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   const first = once(), second = once();
   assert.deepEqual(first,second);
   assert.deepEqual(second.binaries.stage2,second.binaries.stage3);
-  // Preserve the ordered linked hashes through f8cddaa.
-  const prior = programs.filter(k=>k!=='result');
-  assert.equal(prior.length,94);
+  // Preserve the ordered linked hashes through fdb236e.
+  const prior = programs.filter(k=>k!=='readerpass');
+  assert.equal(prior.length,95);
   const linked = prior.map(k => digest(second.binaries[k]));
   assert.equal(digest(linked.slice(0,82).join('')),
     '95fde177890d785c2d6cc7a894887f739866df6283eb252ce3211fbf16f0c016');
@@ -578,6 +581,8 @@ function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,
   assert.equal(linked[92],'34b53fb146d29fba89d70f379d0408b29ab7990bcbad7bbd4efe64bdd9bcf1a5');
   assert.equal(prior[93],'init');
   assert.equal(linked[93],'6852b4ab32024194680586bd37aefe4dee0d3d878c2ed0b2f86e99256366cc84');
+  assert.equal(prior[94],'result');
+  assert.equal(linked[94],'028c24a9889670a3aa5088bd3af0832e5015937b181de49a4e4a9cc8a20f646e');
   console.log('Two fresh Linux x64 builds matched, linked SHA256',
     Object.fromEntries(programs.map(k => [k,digest(second.binaries[k])])));
   if (focused) {

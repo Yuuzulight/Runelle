@@ -106,7 +106,9 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
     if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
   }
-  return function interpret(input,terminalError=false) {
+  return function interpret(input,terminalError=false,usage=null) {
+    // Optional high-water observations for the two pinned reader images.
+    if (usage) Object.assign(usage,{cells:0,cellSeven:0,loops:0,calls:0,operands:0,combined:0});
     let fuel=budget;
     if (sequence) assert(Buffer.isBuffer(input) && input.length<=256 && typeof terminalError==='boolean');
     assert(input.length <= 65536);
@@ -120,9 +122,15 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     }
     function index(n) {
       if (n < 0 || n >= cells.length) throw Error('bootstrap index');
+      if (usage) usage.cells=Math.max(usage.cells,n+1);
       return n;
     }
     for (let steps = 0; steps < 30000000; steps++) {
+      if (usage) {
+        usage.calls=Math.max(usage.calls,calls.length);
+        usage.operands=Math.max(usage.operands,values.length);
+        usage.combined=Math.max(usage.combined,calls.length+values.length);
+      }
       const { op,arg,next } = code[pc];
       pc = next;
       switch (op) {
@@ -130,7 +138,9 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
         case 'push':
           if (values.length >= 4096) throw Error('bootstrap stack');
           values.push(a); break;
-        case 'jump': pc = arg; break;
+        case 'jump':
+          if (usage && arg<next) usage.loops++;
+          pc = arg; break;
         case 'zero': if (!a) pc = arg; break;
         case 'tick':
           if (!fuel--) return {status:6,bytes:Buffer.alloc(0)};
@@ -185,6 +195,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
           a = cells[index(a)]; break;
         case 'put': {
           const k=index(pop());
+          if (usage && k===7) usage.cellSeven=Math.max(usage.cellSeven,a);
           if (nested && k===7) assert(a>=0 && a<=(choice?5:2) && Math.abs(a-cells[7])===1);
           if (dual && k===40) assert(a>=0 && a<=2 && Math.abs(a-cells[40])===1);
           else if (arms && k===40) assert.equal(a,1-cells[40]);
