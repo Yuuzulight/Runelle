@@ -3,7 +3,7 @@ const {sysvShiftText}=require('../x64');
 
 // Private SysV pair only. Build the exact fallback first, including IR,
 // signature and target checks. Never splice partial output into it.
-function inlineText(ir) {
+function inlineText(ir,branches=false) {
   const fallback=sysvShiftText(ir);
   if(ir.length<3) return fallback;
   const bytes=[],refs=[],labels=new Map();
@@ -23,7 +23,7 @@ function inlineText(ir) {
   // Count the root call and its two signature literals, then expand
   // every reachable call site including both sides of each branch.
   let remaining=1024-3;
-  function visit([op,,id,args],base,top) {
+  function visit([op,,id,args],base,top,otherwise=null) {
     if(--remaining<0 || op==='repeat') throw refuse;
     const left=()=>visit(args[0],base,top);
     if(op==='const') {emit('b8');word(id);return;}
@@ -39,15 +39,19 @@ function inlineText(ir) {
       }
       return visit(ir[id][2],top,top+args.length);
     }
-    left();
     if(op==='if') {
       const alt=Symbol(),end=Symbol();
-      emit('85c0');jump('0f84',alt);
+      // The comparison's sole use is this lazy branch. Both operands
+      // and the comparison itself still pass through the visit budget.
+      if(branches && (args[0][0]==='lt'||args[0][0]==='eq'))
+        visit(args[0],base,top,alt);
+      else {left();emit('85c0');jump('0f84',alt);}
       visit(args[1],base,top);jump('e9',end);
       labels.set(alt,bytes.length);
       visit(args[2],base,top);labels.set(end,bytes.length);
       return;
     }
+    left();
     if(op==='not') return emit('83f001');
     if(op==='div' && args[1][0]==='const') {
       const d=args[1][2];
@@ -71,6 +75,11 @@ function inlineText(ir) {
       emit('83f9ff');jump('0f85',safe);
       emit('3d00000080');jump('0f84','overflow');
       labels.set(safe,bytes.length);return emit('99f7f9');
+    }
+    if(otherwise!==null) {
+      // CMP sets signed SF/OF and equality ZF. No intervening writes.
+      emit('39c8');
+      return jump(op==='lt'?'0f8d':'0f85',otherwise);
     }
     if(op==='lt'||op==='eq') return emit(op==='lt'?'39c80f9cc00fb6c0':'39c80f94c00fb6c0');
     emit({add:'01c8',sub:'29c8',mul:'0fafc1'}[op]);jump('0f80','overflow');
