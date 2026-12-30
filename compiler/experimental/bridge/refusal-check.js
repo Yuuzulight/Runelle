@@ -37,7 +37,17 @@ function prefix(x) {
 }
 function reference(defs,result,cells) {
   let fuel=10000;
+  function block(statements) {
+    for (const stmt of statements) {
+      if (stmt[0]==='guard') block(visit(stmt[1])?stmt[2]:stmt[3]);
+      else visit(stmt);
+    }
+  }
   function visit(x) {
+    if (x[0]==='body') {
+      block(x[1]);
+      return visit(x[2]);
+    }
     if (!fuel--) throw limit;
     if (Number.isInteger(x)) return x;
     const [op,a,b,c]=x;
@@ -122,6 +132,7 @@ int main(void) {
     }
     fs.writeFileSync(join(dir,'scalar.o'),object);
     assert.match(tool('readelf',['-r','scalar.o']).toString(),/There are no relocations/);
+    if (state?.edges) state.edges(tool('objdump',['-d','--no-show-raw-insn','scalar.o']).toString(),object,validate);
     tool('cc',['host.o','scalar.o','-Wl,-z,noexecstack,--fatal-warnings','-o','result']);
     const info=tool('readelf',['-WSsld','result']).toString();
     assert.match(info,/GNU_STACK.* RW /);
@@ -256,7 +267,14 @@ function verifyState(dir,models,native,sources) {
     runner:runner(dir,false,state),reference,program,listing,prefix
   });
 }
-module.exports={verify,verifyCells,verifyState};
+function verifyBump(dir,models,native,sources) {
+  inventory(sources);
+  const state=require('./bump-check');
+  return state.verify(models,native,sources,{
+    runner:runner(dir,false,state),reference,listing,prefix
+  });
+}
+module.exports={verify,verifyCells,verifyState,verifyBump};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

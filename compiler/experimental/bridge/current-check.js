@@ -55,6 +55,20 @@ const pins={
     linked:'a8872d309cfe103b804ac13ac123682d87d67dc30fe0a95d13ef497945737c50',
     count:5986
   },
+  bumpParse:{
+    source:'ec38a7e6f15a9e0622d610e35120993884a780d1eb25be4451cbad193203c632',
+    raw:'f88d6ecec10ee5c154db6c0c6486871724f4d1c4c7e1dec6d3f90126da349c06',
+    object:'b6f2576021630ada716807d45c8a662904bf76ba362a25a0cebfab99766b3f5e',
+    linked:'53c7d940d8b135af18048caf035b154a5e374f520d3647130ff81be9316e6503',
+    count:5559
+  },
+  bumpRoot:{
+    source:'52c523ce7d4fa239a53862717a013ae35b132a0359535711c285a8945a41a09f',
+    raw:'8b0a27eb489c45f13479de7f9e07de9118f315360e9ad3eb30279c7729f8d8b6',
+    object:'8a6ceadf4591a83c02e885d9aced3aba591a15a869f39b4931112a89b2bf8b5a',
+    linked:'7d20bdba35846cc4f39a02131c75f1fd15c24b8c15a09174c0f70541cf6d0684',
+    count:6621
+  },
   frontend:{
     raw:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     object:'132f1dd0a18f4473c03dfececf6bfccfde4c60814130df0a27ddb6a5d2ac1d06',
@@ -85,7 +99,7 @@ function tool(cwd,cmd,args,input) {
 }
 function wrap(dir,bytes,name='current') {
   // Only these exact compiler-owned images reach the assembler.
-  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot'].includes(name));
+  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot'].includes(name));
   pin(bytes,pins[name].raw);
   fs.writeFileSync(join(dir,'self.bin'),bytes,{flag:'wx'});
   tool(dir,'as',['--64','-o','self.o'],'.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "self.bin"\n');
@@ -300,9 +314,15 @@ function qualify(root,sources,corpus=null,refusal=false) {
       object=wrap(dir,generated);
       assert.deepEqual(object,reference);
       if (refusal && stage===3) {
-        const cells=refusal==='cells';
-        const state=refusal==='state';
-        const profile=state?require('./scanner-state-source'):cells?require('./cells-source'):require('./refusal-source');
+        const hosted=require('./hosted'),check=require('./refusal-check');
+        const modes=new Map([
+          [true,[require('./refusal-source'),hosted.decodeRefusal,check.verify]],
+          ['cells',[require('./cells-source'),hosted.decodeCells,check.verifyCells]],
+          ['state',[require('./scanner-state-source'),hosted.decodeState,check.verifyState]],
+          ['bump',[require('./bump-source'),hosted.decodeBump,check.verifyBump]]
+        ]);
+        assert(modes.has(refusal));
+        const [profile,decode,verify]=modes.get(refusal);
         const models={},native={};
         for (const [name,source] of Object.entries(profile.profiles(sources))) {
           const p=pins[name];
@@ -313,7 +333,6 @@ function qualify(root,sources,corpus=null,refusal=false) {
           const raw=execute(source);
           assert.deepEqual(raw,expected.bytes);
           stack.checkAssembly(source,raw,'currentData');
-          const decode=state?require('./hosted').decodeState:cells?require('./hosted').decodeCells:require('./hosted').decodeRefusal;
           models[name]=decode(raw);
           const path=create(build+name),obj=wrap(path,raw,name);
           for (const at of [0,64,obj.length-1]) {
@@ -324,8 +343,7 @@ function qualify(root,sources,corpus=null,refusal=false) {
           assert.throws(()=>decode(raw.subarray(1)));
           native[name]=link(root,path,name,obj,raw);
         }
-        const check=require('./refusal-check');
-        const results=(state?check.verifyState:cells?check.verifyCells:check.verify)(create(build+'-scalar'),models,native,sources);
+        const results=verify(create(build+'-scalar'),models,native,sources);
         if (objects) assert.deepEqual(results,objects);
         objects=results;
       }

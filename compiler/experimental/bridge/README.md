@@ -4236,3 +4236,59 @@ require 39,906 bytes of visit checks with this encoding. Expanding a
 declaration table cannot resolve the 1,488-byte body or 248-byte prefix
 limits. Source admission, recursive call and control-flow support, a
 verified larger representation and an execution budget remain open.
+
+## Unchanged parser bump body
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --bump
+
+This separate Linux x64 gate compiles the exact opening of parse.runelle
+through the end of `art bump`, including `bad` and `ch`. The test adds
+a scalar entry and, for some cases, earlier-only helper declarations
+after that unchanged slice. It retains the v7 by-value scanner snapshots.
+The compiler receives source text. No helper name selects a lowering.
+
+In private v8 each declaration carries a statement block before its
+required return expression. A count byte from zero through two precedes
+each block. Tag 4 invokes an earlier nullary art. Tags 17 and 18 perform
+the same checked scanner stores as v7. Tags 7 and 8 compare two Int
+expressions with signed lt or eq, followed by two complete blocks.
+At most two guards can be live. Empty arms emit a nop. No declaration,
+binding, loop or early return is admitted in either arm. Both arms
+are checked before an object can be emitted. The scalar entry remains
+an expression. Only the selected arm executes, then the continuation
+runs once unless a fault has already exited.
+
+Parser cells 280–284 track block depth and count locations beyond the
+prefix buffer. Writer cells 2089–2092 track depth and remaining counts
+above the last body byte. Cell 2140 is the depth-zero fixup scratch
+slot. Expression holes remain in 2141–2156. Two live guard offsets
+are saved in 2157–2158 and cell 2159 tracks a single prefetched tag.
+No statement overwrites the caller's pending fixup. GNU assembly
+independently resolves labels. Before execution the gate checks exact
+object and linked bytes, disassembles the object to verify every direct
+edge lands on an instruction boundary, and rejects a mutation of each
+relative displacement as data.
+
+A block, join or return delimiter costs no visits. Expression and
+call charges are shared across the invocation. Each statement guard
+charges its comparison and operands. Including the call, bump needs
+10 visits for EOF, 20 for a successful byte, 16 to refuse an excess
+byte and four to reach a read error. Fixed acyclic call chains leave
+exactly enough visits or one fewer for each of the four paths.
+The independent reader model reaches the requested count with a
+bounded zero prefix and checks one or two bumps. Additional entries
+observe both cells, the following byte and ordering against overflow.
+
+Each of two builds exercises 17 verified images on eight snapshots,
+twice per invocation check. Per build the 136 outcomes include 58 Int,
+14 Overflow, 40 Limit, 10 refusals and 14 read errors. The component
+gate also requires 37 empty source refusals, 54 empty prefix refusals
+and two descriptor read faults. The statement extension leaves the
+41-art, 63-node, 8,192-byte input, 248-byte prefix, 1,488-byte body
+and 10,000-visit limits unchanged.
+
+The next parser helper, `eat()`, compares against cell 2. It needs
+an independently checked expected-byte slot and the corresponding
+initialization and updates. This gate does not qualify that slot,
+scanner loops, the whole parser or the 91-art #219 compiler. The
+fixed point still belongs to the pinned bootstrap compiler.

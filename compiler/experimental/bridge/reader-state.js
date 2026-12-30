@@ -241,3 +241,16 @@ module.exports = function stateChecks(parser,root,probe) {
     return {bytes:Buffer.from(bytes),end};
   };
 };
+
+// Reuse the established independent reader model. Reach the desired
+// count by consuming zeroes so no private startup marker is selected.
+module.exports.bumpOracle=function(count,bytes,error,times) {
+  assert(Number.isInteger(count) && count>=0 && count<=8192);
+  assert(times===1 || times===2);
+  assert(Array.isArray(bytes) && bytes.length<=4 && typeof error==='boolean');
+  for (const n of bytes) assert(Number.isInteger(n) && n>=0 && n<=255);
+  assert(count || !(bytes[0]>=1 && bytes[0]<=3));
+  const reader=frame(scan,Buffer.concat([Buffer.alloc(count),Buffer.from(bytes)]),error);
+  for (let i=0;i<count+times;i++) if (reader.step(i?'bump':'start')) break;
+  return reader.view();
+};
