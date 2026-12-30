@@ -179,6 +179,38 @@ Use the checkout debugger for these commands. The `node cli.js lsp`
 server offers diagnostics and definition navigation and rejects execution
 requests. It never starts an evaluation session for an open document.
 
+## Step across an expression or leave a call
+
+Start another `--live` or `--live-data` session and send these lines.
+
+```text
+"system\nart inner(x:Int)->Int {\n  return invoke div(8,x)\n}\nart outer(y:Int)->Int {\n  return invoke add(invoke inner(y),1)\n}\nreturn invoke mul(invoke outer(2),3)"
+step
+break 3:17
+step over
+stack
+frame 1
+step out
+step out
+step over
+quit
+```
+
+The first step reaches the call to `outer`. Stepping over would normally
+land on the final literal 3. Here the breakpoint interrupts it before
+the division. The caller has `y = 2`. Stepping out twice stops on the
+literal 1 in `outer` and then the literal 3 at the root. The final step
+over completes the multiplication and returns 15 after 11 visits.
+
+Both commands advance the same live session. A breakpoint, first fault
+or completion ends the command immediately. No pending step request is
+retained. A step over includes all operands, calls and callbacks of the
+current expression. A step out runs until the next expression at a lower
+call depth, which can include more iterations of the same callback.
+A callback breakpoint can still stop each iteration. At a paused root,
+`step out` returns `NoFrame` without advancing. At a terminal stop both
+commands return the existing outcome. Use `quit` at any pause to cancel.
+
 ## Commands
 
 | Command | Behavior |
@@ -187,6 +219,8 @@ requests. It never starts an evaluation session for an open document.
 | `stack` | List live call sites, innermost first, while paused or faulted. |
 | `frame 1` | Preview one live frame by depth without selecting it. |
 | `step` | Advance to the next expression visit or terminal result. |
+| `step over` | Finish the current expression in live mode. |
+| `step out` | Resume until the next shallower live frame. |
 | `back` | Rewind one visit in trace mode only. |
 | `break 3` | Select one expression on line 3 as the sole breakpoint. |
 | `break 3:10` | Select the expression starting at that exact position. |

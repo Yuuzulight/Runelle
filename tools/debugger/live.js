@@ -17,8 +17,10 @@ function liveSession(source, data = false) {
   let active;
   // Expression children share their caller. Only a checked function or
   // iteration callback adds a frame, pointing back to its exact call site.
-  function* visit(node, env, caller) {
-    const frame = { node, env, caller, depth: caller ? caller.depth + 1 : 0 };
+  // Expression nesting includes operands at the same call depth. A step
+  // over a call must skip those operands as well as the function body.
+  function* visit(node, env, caller, level) {
+    const frame = { node, env, caller, level, depth: caller ? caller.depth + 1 : 0 };
     active = frame;
     if (step === budget) throw new Fault('Limit');
     yield frame;
@@ -26,32 +28,32 @@ function liveSession(source, data = false) {
     if (node.kind === 'const') return node.value;
     if (node.kind === 'param') return env[node.index];
     if (node.kind === 'if') {
-      const condition = yield* visit(node.args[0], env, caller);
-      return yield* visit(node.args[condition ? 1 : 2], env, caller);
+      const condition = yield* visit(node.args[0], env, caller, level + 1);
+      return yield* visit(node.args[condition ? 1 : 2], env, caller, level + 1);
     }
 
     if (data && node.kind === 'match') {
-      const subject = yield* visit(node.args[0], env, caller);
+      const subject = yield* visit(node.args[0], env, caller, level + 1);
       active = frame;
       if (!subject || !Number.isInteger(subject.tag) || subject.tag < 0 ||
           subject.tag >= node.arities.length || !Array.isArray(subject.fields) ||
           subject.fields.length !== node.arities[subject.tag]) throw new Fault('InvalidEnumTag');
       // The checker orders arms by tag. Only the selected expression
       // inherits the payload, without creating a new call frame.
-      return yield* visit(node.args[1 + subject.tag], env.concat(subject.fields), caller);
+      return yield* visit(node.args[1 + subject.tag], env.concat(subject.fields), caller, level + 1);
     }
 
     const args = [];
-    for (const child of node.args) args.push(yield* visit(child, env, caller));
+    for (const child of node.args) args.push(yield* visit(child, env, caller, level + 1));
     active = frame;
-    if (node.kind === 'call') return yield* visit(node.fn.body, args, frame);
+    if (node.kind === 'call') return yield* visit(node.fn.body, args, frame, level + 1);
     if (node.kind === 'repeat') {
       // As in the interpreter, evaluate the seed before checking the count.
       const [count, seed] = args;
       if (count < 0 || count > 10000) throw new Fault('Limit');
       let value = seed;
       for (let i = 0; i < count; i++) {
-        value = yield* visit(node.fn.body, [value, i], frame);
+        value = yield* visit(node.fn.body, [value, i], frame, level + 1);
       }
       return value;
     }
@@ -61,7 +63,7 @@ function liveSession(source, data = false) {
       // Keep the partial result private, even across nested suspensions.
       const output = [];
       for (let i = 0; i < items.length; i++) {
-        const result = yield* visit(node.fn.body, [items[i], i], frame);
+        const result = yield* visit(node.fn.body, [items[i], i], frame, level + 1);
         if (node.kind === 'filter' && !result) continue;
         // A callback fault precedes a storage fault. A failed append
         // belongs to the collection method in the caller's frame.
@@ -78,7 +80,7 @@ function liveSession(source, data = false) {
       const decisive = node.kind === 'any' ? 1 : 0;
       const [items] = args;
       for (let i = 0; i < items.length; i++) {
-        const answer = yield* visit(node.fn.body, [items[i], i], frame);
+        const answer = yield* visit(node.fn.body, [items[i], i], frame, level + 1);
         if (answer === decisive) return decisive;
       }
       return 1 - decisive;
@@ -87,7 +89,7 @@ function liveSession(source, data = false) {
       const [items, seed] = args;
       let value = seed;
       for (let i = 0; i < items.length; i++) {
-        value = yield* visit(node.fn.body, [value, items[i], i], frame);
+        value = yield* visit(node.fn.body, [value, items[i], i], frame, level + 1);
       }
       return value;
     }
@@ -106,7 +108,7 @@ function liveSession(source, data = false) {
     return value;
   }
 
-  const execution = visit(program.root, [], null);
+  const execution = visit(program.root, [], null, 0);
   let state;
   function advance() {
     if (state && !state.visit) return state;
