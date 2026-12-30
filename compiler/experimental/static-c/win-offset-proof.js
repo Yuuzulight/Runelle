@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {hash}=require('./corpus');
-const {symbol}=require('./offset');
+const {symbol,limits}=require('./offset');
 const target='x86_64-pc-windows-msvc';
 const digest='dbfac20781e7d3fa7ad9744d3a231fef04b0fbf75df2dd24935099ae88386ce6';
 const body=Buffer.from('8b51040faf5108b801000000700b0311700748c1e2204889d0c3','hex');
@@ -87,7 +87,52 @@ function coff(b,caller=false) {
   return text.data;
 }
 
-function checkCaller(code,args,pin) {
+// Decode the entry independently. Check every immediate and both the short
+// and long forms of the branches to the first-mismatch return.
+function checkCaller(code,{args,expected},image) {
+  let pos=0;
+  function bytes(hex) {
+    const end=pos+hex.length/2;
+    assert.equal(code.subarray(pos,end).toString('hex'),hex);
+    pos=end;
+  }
+  function word(n) {
+    assert.equal(code.readInt32LE(pos),n);
+    pos+=4;
+  }
+  function mismatch() {
+    if(code[pos]===0x75) {
+      bytes('75');
+      assert.equal(pos+1+code.readInt8(pos),entrySize-8);
+      pos++;
+    } else {
+      bytes('0f85');
+      word(entrySize-8-pos-4);
+    }
+  }
+  bytes('4883ec28');
+  assert.equal(expected.length,112);
+  expected.forEach(({result,spent,calls},i)=>{
+    bytes('b9');
+    word(limits[i%8]);
+    bytes('e8');
+    word(caseAt(Math.floor(i/8))-pos-4);
+    bytes('49ba');
+    word(i+1===image.exit?0:result.fault?{Overflow:1,Limit:3}[result.fault]:0);
+    word(result.value??0);
+    bytes('41b9');
+    word(i+1);
+    bytes('4c39d0');
+    mismatch();
+    bytes('83fa');
+    assert.equal(code[pos++],spent);
+    mismatch();
+    bytes('4183f8');
+    assert.equal(code[pos++],calls);
+    mismatch();
+  });
+  bytes('4531c94489c84883c428c3');
+  assert.equal(pos,entrySize);
   assert.equal(code.length,caseAt(caseCount));
   assert.equal(args.length,caseCount);
   args.forEach((row,i)=>{
@@ -100,7 +145,7 @@ function checkCaller(code,args,pin) {
     });
     assert.equal(code.subarray(at+33,at+39).toString('hex'),'488d4c2420e8');
   });
-  assert.equal(hash(code),pin); // also reproduced independently with GNU as
+  assert.equal(hash(code),image.text); // also reproduced independently with GNU as
 }
 
 function inspect(pe,caller) {

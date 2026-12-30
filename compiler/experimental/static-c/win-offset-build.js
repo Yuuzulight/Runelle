@@ -46,7 +46,7 @@ try {
     const obj=compile('caller.obj',assembly);
     assert.deepEqual(coff(leaf),coff(control));
     const text=coff(obj,true);
-    checkCaller(text,data.args,session.image.text);
+    checkCaller(text,data,session.image);
     const broken=Buffer.from(obj);
     broken[broken.readUInt32LE(44)+8]^=1;
     assert.throws(()=>coff(broken,true));
@@ -63,8 +63,8 @@ try {
       const bad=Buffer.from(pe); bad[at]^=1;
       assert.throws(()=>inspect(bad,text));
     }
-    session.consume(hash(read('offset.exe')));
     console.log(id,'checked',hash(pe));
+    session.consume(hash(read('offset.exe')));
     if(run) {
       const r=require('node:child_process').spawnSync(path.join(cwd,'offset.exe'),[],
         {cwd,env,timeout:5000,maxBuffer:1024,windowsHide:true});
