@@ -60,3 +60,6 @@ exports.compileRegisters=function compileRegisters(source,target) {
   if(!regs?.size||!verified(prior.ops,regs)) return prior;
   return {ops:prior.ops,regs,object:object(encode(prior.ops,regs))};
 };
+
+// Internal pass for the standalone checked decimal experiment.
+exports.allocate=allocate;
