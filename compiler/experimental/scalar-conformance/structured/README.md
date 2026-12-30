@@ -1,7 +1,7 @@
 # Structured scalar source conformance
 
-For the independent nominal projection checks on a newer compiler, see
-[Local forms](LOCAL_FORMS.md). The default below still selects #258.
+See [Local forms](LOCAL_FORMS.md) and [Local matches](LOCAL_MATCH.md) for
+the two newer profiles. The default below still selects #258.
 
 This opt-in extension uses the [#343 seeds](../generate.js) and the
 public [#258 compiler tree](https://github.com/Yuuzulight/Runelle/tree/6c8eb68b6201675baff4484d97560250d8d52465).
