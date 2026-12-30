@@ -68,3 +68,29 @@ test('only the explicit Windows path accepts checked modules within the repeat p
   rep.op='write';
   assert.throws(()=>emit(m),e=>e instanceof IRValidationError && e.code==='UNKNOWN_OPCODE');
 });
+
+test('Win64 source pair profile requires explicit selection and checked earlier steps',()=>{
+  const {compileWindowsPair}=require('./index');
+  const {compile}=require('./win64-source');
+  const {pairRows}=require('./pair-fixtures');
+  const target='windows-x64';
+  const flag='--two-repeats';
+  const [,mod,{source}]=pairRows().find(([name])=>name==='inner step');
+  assert.throws(()=>compileWindows(mod,target),/Unsupported slots/);
+  assert.throws(()=>compileWindowsPair(mod,'linux-x64'),/target/);
+  assert.deepEqual(compile(source,target),compileWindowsPair(mod,target));
+  mod.functions[1].body.instructions.at(-1).callee=1;
+  assert.throws(()=>compileWindowsPair(mod,target),IRValidationError);
+  const dead='system art s(x:Int,i:Int)->Int{return x} art t(x:Int,i:Int)->Int{return repeat(1,x,s)} '+
+    'return if true {repeat(1,1,s)} else {repeat(0,2,s)}';
+  assert.throws(()=>compile(dead,target,true),/Unsupported slots/);
+  for(const [input,...args] of [[source,target],[source,target,flag,flag],[source,'linux-x64',flag],
+    [dead,target,flag,'--optimize'],['system art f(x:Int)->Int{return f(x)} return f(1)',target,flag],
+    ['system return add(false,1)',target,flag],[Buffer.from([255]),target,flag],[source.padEnd(8193),target,flag]]){
+    const p=require('node:child_process').spawnSync(process.execPath,
+      [require('node:path').join(__dirname,'win64-source.js'),...args],{input,timeout:10000});
+    assert.ifError(p.error);
+    assert.equal(p.status,1);
+    assert.equal(p.stdout.length,0);
+  }
+});
