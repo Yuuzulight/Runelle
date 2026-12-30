@@ -211,6 +211,43 @@ A callback breakpoint can still stop each iteration. At a paused root,
 `step out` returns `NoFrame` without advancing. At a terminal stop both
 commands return the existing outcome. Use `quit` at any pause to cancel.
 
+## Inspect a nested value
+
+Start with `node --permission --allow-fs-read=. tools/debugger/stdin.js --live-data`
+and send these lines.
+
+```text
+"system\nform Row(n:Int,ok:Bool)\ncollection Rows(Row,2)\nelement Box(Empty,Full:Rows)\nart divide(x:Int)->Int {\n  return invoke div(8,x)\n}\nart use(box:Box)->Int {\n  return match(box){Full(xs)->invoke divide(xs.at(0).n),Empty()->0}\n}\nreturn invoke use(Box.Full(Rows().push(Row(2,true)).push(Row(0,false))))"
+break 6:17
+continue
+frame 1 box.Full[1].ok
+frame 1 xs[0].n
+frame 2 x
+frame 1 box.Empty
+inspect
+step out
+quit
+```
+
+The division pauses at step 18 with 9982 fuel. The first path returns
+Bool `false` at the caller's call site (line 9, column 38). The next two
+reads both return Int 2. The inactive variant returns `NoValue`.
+The division is still pending at line 6, column 17. Stepping out
+finishes with Int 4 and 9979 fuel.
+
+Begin with a parameter or active match binding in the requested frame.
+Append a case-sensitive field name or active payload variant with a dot,
+or a zero-based collection index in brackets (one or two decimal digits,
+no leading zeros). Each read gets a fresh frozen preview of up to 128
+values, so you can reach items omitted from a larger preview. Reads
+count toward the command limit and spend no execution fuel.
+
+Missing names, inactive or payload-free variants, wrong selector types
+and out-of-range indices return `NoValue`. An unavailable frame returns
+`NoFrame`. Expressions, calls, assignments, malformed paths and path
+requests outside live data mode return `Command`. The 64-byte command
+frame limit still applies, so some long paths cannot be requested.
+
 ## Commands
 
 | Command | Behavior |
@@ -218,6 +255,7 @@ commands return the existing outcome. Use `quit` at any pause to cancel.
 | `inspect` | Show the current stop without advancing. |
 | `stack` | List live call sites, innermost first, while paused or faulted. |
 | `frame 1` | Preview one live frame by depth without selecting it. |
+| `frame 1 box.Full[1].ok` | Read one typed path in `--live-data` while paused or faulted. |
 | `step` | Advance to the next expression visit or terminal result. |
 | `step over` | Finish the current expression in live mode. |
 | `step out` | Resume until the next shallower live frame. |

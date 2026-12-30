@@ -5,7 +5,7 @@ const { traceScalar } = require('../profiler');
 const { locations } = require('./locations');
 const { liveSession } = require('./live');
 
-const { snapshot } = require('./data');
+const { snapshot, parsePath, pathSnapshot } = require('./data');
 
 const MAX_COMMANDS = 1024;
 
@@ -77,7 +77,7 @@ function open(source, live, data) {
 
   // Return detached locations for the stack and preview only one frame
   // per request. Reading a caller never moves the execution cursor.
-  function readStack(depth) {
+  function readStack(depth, path, selectors) {
     let current = state.visit ?? state.failure;
     if (!current || (depth !== undefined && depth > current.depth)) {
       return { status: 'error', error: 'NoFrame' };
@@ -90,6 +90,11 @@ function open(source, live, data) {
     }
     while (current.depth > depth) current = current.caller;
     const { frame } = sites.get(current.node);
+    if (selectors) {
+      const item = pathSnapshot(session.program.data, frame, current.env, selectors);
+      if (!item) return { status: 'error', error: 'NoValue' };
+      return Object.freeze({ status: 'value', ...position, ...location(current), path, ...item });
+    }
     return Object.freeze({ status: 'frame', ...position, ...location(current),
       locals: snapshot(session.program.data, frame, current.env) });
   }
@@ -102,8 +107,14 @@ function open(source, live, data) {
     }
     if (text === 'inspect') return inspect();
     if (live && text === 'stack') return readStack();
-    if (live && typeof text === 'string' && /^frame (0|[1-9]\d?)$/.test(text)) {
-      return readStack(Number(text.slice(6)));
+    if (live && typeof text === 'string' && text.startsWith('frame ')) {
+      const match = text.length <= 64 && /^frame (0|[1-9]\d?)(?: (.+))?$/.exec(text);
+      if (!match) return { status: 'error', error: 'Command' };
+      const depth = Number(match[1]);
+      if (!match[2]) return readStack(depth);
+      const selectors = data && parsePath(match[2]);
+      if (!selectors) return { status: 'error', error: 'Command' };
+      return readStack(depth, match[2], selectors);
     }
     if (text === 'back' && session.back) state = session.back();
     else if (text === 'step') state = session.advance();
