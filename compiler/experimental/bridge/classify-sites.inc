@@ -1,0 +1,7 @@
+ put(4,8812) put(7,-5) bind()
+ put(4,8870) put(7,24) bind()
+ put(4,8883) put(7,-5) bind()
+ put(4,8916) put(7,24) bind()
+ put(4,8929) put(7,-5) bind()
+ put(4,10118) put(7,-5) bind()
+ put(4,10159) put(7,-3) bind()
