@@ -15,8 +15,10 @@ function liveSession(source, data = false) {
   const budget = 10000;
   let step = 0;
   let active;
-  function* visit(node, env, depth) {
-    const frame = { node, env, depth };
+  // Expression children share their caller. Only a checked function or
+  // iteration callback adds a frame, pointing back to its exact call site.
+  function* visit(node, env, caller) {
+    const frame = { node, env, caller, depth: caller ? caller.depth + 1 : 0 };
     active = frame;
     if (step === budget) throw new Fault('Limit');
     yield frame;
@@ -24,32 +26,32 @@ function liveSession(source, data = false) {
     if (node.kind === 'const') return node.value;
     if (node.kind === 'param') return env[node.index];
     if (node.kind === 'if') {
-      const condition = yield* visit(node.args[0], env, depth);
-      return yield* visit(node.args[condition ? 1 : 2], env, depth);
+      const condition = yield* visit(node.args[0], env, caller);
+      return yield* visit(node.args[condition ? 1 : 2], env, caller);
     }
 
     if (data && node.kind === 'match') {
-      const subject = yield* visit(node.args[0], env, depth);
+      const subject = yield* visit(node.args[0], env, caller);
       active = frame;
       if (!subject || !Number.isInteger(subject.tag) || subject.tag < 0 ||
           subject.tag >= node.arities.length || !Array.isArray(subject.fields) ||
           subject.fields.length !== node.arities[subject.tag]) throw new Fault('InvalidEnumTag');
       // The checker orders arms by tag. Only the selected expression
       // inherits the payload, without creating a new call frame.
-      return yield* visit(node.args[1 + subject.tag], env.concat(subject.fields), depth);
+      return yield* visit(node.args[1 + subject.tag], env.concat(subject.fields), caller);
     }
 
     const args = [];
-    for (const child of node.args) args.push(yield* visit(child, env, depth));
+    for (const child of node.args) args.push(yield* visit(child, env, caller));
     active = frame;
-    if (node.kind === 'call') return yield* visit(node.fn.body, args, depth + 1);
+    if (node.kind === 'call') return yield* visit(node.fn.body, args, frame);
     if (node.kind === 'repeat') {
       // As in the interpreter, evaluate the seed before checking the count.
       const [count, seed] = args;
       if (count < 0 || count > 10000) throw new Fault('Limit');
       let value = seed;
       for (let i = 0; i < count; i++) {
-        value = yield* visit(node.fn.body, [value, i], depth + 1);
+        value = yield* visit(node.fn.body, [value, i], frame);
       }
       return value;
     }
@@ -59,7 +61,7 @@ function liveSession(source, data = false) {
       // Keep the partial result private, even across nested suspensions.
       const output = [];
       for (let i = 0; i < items.length; i++) {
-        const result = yield* visit(node.fn.body, [items[i], i], depth + 1);
+        const result = yield* visit(node.fn.body, [items[i], i], frame);
         if (node.kind === 'filter' && !result) continue;
         // A callback fault precedes a storage fault. A failed append
         // belongs to the collection method in the caller's frame.
@@ -76,7 +78,7 @@ function liveSession(source, data = false) {
       const decisive = node.kind === 'any' ? 1 : 0;
       const [items] = args;
       for (let i = 0; i < items.length; i++) {
-        const answer = yield* visit(node.fn.body, [items[i], i], depth + 1);
+        const answer = yield* visit(node.fn.body, [items[i], i], frame);
         if (answer === decisive) return decisive;
       }
       return 1 - decisive;
@@ -85,7 +87,7 @@ function liveSession(source, data = false) {
       const [items, seed] = args;
       let value = seed;
       for (let i = 0; i < items.length; i++) {
-        value = yield* visit(node.fn.body, [value, items[i], i], depth + 1);
+        value = yield* visit(node.fn.body, [value, items[i], i], frame);
       }
       return value;
     }
@@ -104,7 +106,7 @@ function liveSession(source, data = false) {
     return value;
   }
 
-  const execution = visit(program.root, [], 0);
+  const execution = visit(program.root, [], null);
   let state;
   function advance() {
     if (state && !state.visit) return state;
