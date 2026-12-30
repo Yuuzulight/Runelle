@@ -1,0 +1,25 @@
+name: Local match Intel macOS replay
+on:
+  push:
+    branches: [draft/match-intel-46ebbc6]
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify signed Intel images and register canaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node -v
+          xcrun clang --version
+          node compiler/experimental/typed-slots/mac-wide-proof.js darwin-x64 --local-match

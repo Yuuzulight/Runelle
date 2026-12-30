@@ -23,9 +23,9 @@ local-form.js charges the match before its subject, then each visited if and con
 
 ## Evidence
 
-The refusal gate expects 104 empty-output CLI failures including a seventeenth repeat in a dead arm. It checks 108 additional three-variant selections across constructor and arm permutations against the hosted source oracle and 2592 typed observations. These permutations are interpreter checks only.
+The refusal gate expects 130 empty-output CLI failures including a seventeenth repeat in a dead arm. It checks 108 additional three-variant selections across constructor and arm permutations against the hosted source oracle and 2592 typed observations. These permutations are interpreter checks only.
 
-The native and Wasm replay uses 16 fixed sources in both modes at 160 budgets per build. It checks hand-counted visits, padded hosted execution near completion, typed results, pinned CLI bytes, GNU assembly and linked function bytes, and actual Linux probe and Node V8 output including remaining fuel. Expect 5120 observations per backend. The hosted interpreter exposes only a fixed budget, so exact remaining fuel is predicted from source visits. No macOS, Rust or other Wasm engine qualification for this flag.
+The native and Wasm replay uses 16 fixed sources in both modes at 160 budgets per build. It checks hand-counted visits, padded hosted execution near completion, typed results, pinned CLI bytes, GNU assembly and linked function bytes, and actual Linux probe and Node V8 output including remaining fuel. Expect 5120 observations per backend. The hosted interpreter exposes only a fixed budget, so exact remaining fuel is predicted from source visits. No Apple Silicon, Rust or other Wasm engine qualification for this flag.
 
 ## Linux static image and Win64 replay
 
@@ -48,3 +48,16 @@ node compiler/experimental/typed-slots/win64-abi.js --local-match
 ```
 
 The fixed harness verifies linked code and unwind metadata and requires identical repeated MSVC links before execution. Require 5120 calls with nonvolatile register and stack checks plus 294 controlled virtual unwinds across 42 frames. No asynchronous exception guarantee. No aggregate values cross the ABI.
+
+## Intel macOS
+
+Use the same example and d variable. The CLI emits a single-section x86_64 Mach-O object. Append --optimize for the folded build.
+
+```sh
+node "$d/darwin-source.js" darwin-x64 --local-match < maybe.runelle > maybe-mac.o
+node "$d/mac-wide-proof.js" darwin-x64 --local-match --check-only
+```
+
+Offline replay requires all 32 CLI objects, the ordered GNU instruction digest from linux-proof.js --local-match, hand-counted source visits and the frozen Win64 traces. Digest inputs are newline-joined lowercase SHA-256 hex strings without a final newline, in raw then optimized order per fixture.
+
+On Intel macOS with Xcode tools, omit --check-only to require genuine Intel hardware, two identical signed links per build, linked function and guard bytes, stack and nonvolatile register preservation, and 5120 observations. The hosted result must be checked separately for the revision under review. No Darwin unwind qualification. See [compatibility manifest](TYPED_COMPATIBILITY.md).

@@ -7,11 +7,12 @@ const {execFileSync}=require('node:child_process');
 const {evaluateModule}=require('../../../ir/evaluator');
 const {armStack,guardText,resolveGuard,hash}=require('./mac-wide-check');
 const {budgets}=require('./win64-wide');
-const local=process.argv[3]==='--local-forms';
+const match=process.argv[3]==='--local-match';
+const local=match||process.argv[3]==='--local-forms';
 const allocated=process.argv[3]==='--allocated';
 const four=process.argv[3]==='--four-sites';
-const windows=local?require('./win64-local-pins.json'):allocated?require('./win64-allocated-pins.json'):four?require('./win64-four-pins.json'):require('./win64-wide-pins.json');
-const pins=local?require('./local-form-pins.json'):allocated?require('./allocated-pins.json'):four?require('./four-pins.json'):require('./wide-image-pins.json');
+const windows=match?require('./win64-match-pins.json'):local?require('./win64-local-pins.json'):allocated?require('./win64-allocated-pins.json'):four?require('./win64-four-pins.json'):require('./win64-wide-pins.json');
+const pins=match?require('./local-match-pins.json'):local?require('./local-form-pins.json'):allocated?require('./allocated-pins.json'):four?require('./four-pins.json'):require('./wide-image-pins.json');
 const target=process.argv[2],arm=target==='darwin-arm64';
 const start=local||allocated||four?4:3;
 const check=process.argv[start]==='--check-only';
@@ -21,18 +22,18 @@ assert.equal(process.cwd(),join(__dirname,'../../..'));
 if(!check)assert.equal(process.platform+'-'+process.arch,target);
 const entry=require.resolve(arm?'./a64-source':'./darwin-source');
 const verify=arm?require('./a64-check'):require('./darwin-check');
-const rows=local?require('./local-form-fixtures').profile().rows:allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():require('./wide-pair-fixtures').widePairSources();
-assert.equal(rows.length,local||four?28:48);
+const rows=match?require('./local-match-fixtures').profile().rows:local?require('./local-form-fixtures').profile().rows:allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():require('./wide-pair-fixtures').widePairSources();
+assert.equal(rows.length,match?32:local||four?28:48);
 assert.equal(budgets.length,160);
 const digest=items=>hash(items.map(hash).join('\n'));
 const fixtures=rows.map(([name,m,{source,opt,original,want,used}],k)=>{
   const [id,,,output,src]=windows[k];
   assert.equal(id,name);
   assert.equal(hash(source),src);
-  const args=[entry,target,local?'--local-forms':allocated?'--allocated':four?'--four-sites':'--wide-pairs'];
+  const args=[entry,target,match?'--local-match':local?'--local-forms':allocated?'--allocated':four?'--four-sites':'--wide-pairs'];
   if(opt)args.push('--optimize');
   const bytes=execFileSync(process.execPath,args,{input:source,timeout:10000});
-  const built=(local?require(entry).compileLocal:allocated?require(entry).compileAllocated:four?require(entry).compileFour:require(entry).compileWide)(source,target,opt);
+  const built=(match?require(entry).compileMatch:local?require(entry).compileLocal:allocated?require(entry).compileAllocated:four?require(entry).compileFour:require(entry).compileWide)(source,target,opt);
   assert.equal(built.type,m.functions[m.entry].returnType);
   const fixture={name,bytes,expected:Buffer.alloc(16*budgets.length)};
   if(arm){
@@ -68,22 +69,25 @@ const fixtures=rows.map(([name,m,{source,opt,original,want,used}],k)=>{
   assert.equal(hash(packed),output);
   return fixture;
 });
-assert.equal(digest(fixtures.map(f=>f.bytes)),local?
+assert.equal(digest(fixtures.map(f=>f.bytes)),match?
+  '4a85d84a5c46a40c6c866c96f027093e244ac4dccb21c5746d6530fc3eeb5fee':local?
   '2d7b46089193e6db858dde72922d700d68a28533dba75e7d1878fd710e3e7ed6':allocated?
   'f2d211b63425bcb02e80b887ffa433bdd17e4043cbd856344decaeeb697302d5':four?
   '50aaa17fb52aa4e0c1a9ca94f27b4f0aa2085e5916c309a3ee32bc16c96b4cbc':arm?
   'e5ded33409aa4f1cc99d1488e8eba6785366ecad993c15beca75ba0aa3ab3337':
   '839dc41a34a150c1c1c5310f53729c86c2392844a8828752856c10dccf498b7b');
 if(local){
-  // Ordered text hashes from the independent linux-proof.js --local-forms GNU as replay.
-  assert.equal(digest(fixtures.map(f=>f.text)),'34974087dc6144e2b6974061cf4c7f52799b58df3fe0767e038626933aac567c');
-  assert.throws(()=>require(entry).compileLocal(rows[0][2].source,'darwin-arm64'),/darwin-x64/);
-  console.log(target,'28 CLI objects, GNU text and Win64 trace pins matched');
+  // Ordered text hashes from the independent linux-proof.js GNU as replay.
+  assert.equal(digest(fixtures.map(f=>f.text)),match?
+    'a67df4f3e108ac935f0bb35a33d3f81ba044ee1f690cb422ba5153b48a2a54fb':'34974087dc6144e2b6974061cf4c7f52799b58df3fe0767e038626933aac567c');
+  const compile=match?require(entry).compileMatch:require(entry).compileLocal;
+  assert.throws(()=>compile(rows[0][2].source,'darwin-arm64'),/darwin-x64/);
+  console.log(target,rows.length,'CLI objects, GNU text and Win64 trace pins matched');
 }else if(allocated){
   require('./allocated-x64-check').verify(rows,target);
 }else if(four){
   require('./four-x64-check').refusals(rows,target);
-  console.log(target,'28 CLI and Win64 trace pins matched');
+  console.log(target,rows.length,'CLI and Win64 trace pins matched');
 }else{
   const source=rows.find(r=>r[0]==='nested')[2].source;
   const dead=source.replace('return repeat(3,1,outer)','return if true {repeat(3,1,outer)} else {repeat(0,0,s)}');
