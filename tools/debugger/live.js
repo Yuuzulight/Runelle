@@ -3,12 +3,15 @@
 const pure = require('../../runelle/pure');
 const { Fault } = require('../../runelle/check');
 
+const { checkedData } = require('./data');
+const dataOps = new Set(['construct', 'field', 'empty', 'size', 'push', 'at']);
 const primitives = new Set(['add', 'sub', 'mul', 'div', 'lt', 'eq', 'not']);
 
 // The generator stack holds pending operands and return points. No history
-// or trace is needed, and only parseScalar can supply executable nodes.
-function liveSession(source) {
-  const program = pure.parseScalar(source);
+// or trace is needed. Only checked source can supply executable nodes.
+function liveSession(source, data = false) {
+  const program = data ? checkedData(source) : pure.parseScalar(source);
+  let slots = 4096; // Shared across calls, as in pure.evaluate.
   const budget = 10000;
   let step = 0;
   let active;
@@ -39,10 +42,27 @@ function liveSession(source) {
       }
       return value;
     }
-    if (!primitives.has(node.kind)) throw new Fault('UnsupportedOperation');
-    // Reuse Runelle's exact Int32 and Bool operations. Only literal operands
-    // enter this bounded reduction. All source visits are charged above.
-    return pure.evaluate({ kind: node.kind, args: args.map(value => ({ kind: 'const', value })) }, []);
+    if (data && node.kind === 'fold') {
+      const [items, seed] = args;
+      let value = seed;
+      for (let i = 0; i < items.length; i++) {
+        value = yield* visit(node.fn.body, [value, items[i], i], depth + 1);
+      }
+      return value;
+    }
+    if (!primitives.has(node.kind) && !(data && dataOps.has(node.kind))) {
+      throw new Fault('UnsupportedOperation');
+    }
+    // Reuse the checked operation with already computed operands. All
+    // source visits are charged above. Only push spends collection slots.
+    const value = pure.evaluate({ ...node, args: args.map(value => ({ kind: 'const', value })) }, []);
+    if (node.kind === 'push') {
+      // Charge the copied references after capacity validation and before
+      // publishing the new version, across all calls and iterations.
+      if (value.length > slots) throw new Fault('Storage');
+      slots -= value.length;
+    }
+    return value;
   }
 
   const execution = visit(program.root, [], 0);

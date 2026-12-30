@@ -1,4 +1,4 @@
-# Experimental scalar debugger
+# Experimental pure debugger
 
 Start a live session from the repository root.
 
@@ -27,7 +27,7 @@ The two continues stop at `add` on line 3 with index 0 and then 1.
 The step enters the first argument. After clearing the breakpoint the
 program finishes with value 3 after 12 charges.
 
-## Two execution modes
+## Execution modes
 
 **Live** (`--live`) checks the source and walks its syntax for locations.
 A debugger-local generator suspends before each expression charge. It
@@ -41,7 +41,46 @@ the continuation. This mode has no rewind or recorded history.
 Runelle profiler before responding. Commands move a cursor through
 that fixed execution. This mode supports `back`, including after a fault.
 
-Both modes are standalone. They accept no paths or user expressions as
+**Live data** (`--live-data`) extends live stepping to a checked subset of
+`pure.parse` with an Int or Bool result. Try this session from the root.
+
+```sh
+node --permission --allow-fs-read=. tools/debugger/stdin.js --live-data
+```
+
+```text
+"system\nform Row(ok:Bool,n:Int)\ncollection Rows(Row,2)\nart total(a:Int,row:Row,i:Int)->Int {\n  return if row.ok { add(a,row.n) } else { a }\n}\nreturn Rows().push(generate Row(true,7)).push(Row(false,8)).fold(0,total)"
+break 5:17
+continue
+inspect
+step
+continue
+clear
+continue
+quit
+```
+
+The breakpoint selects the field name `ok`. The first stop shows the
+row with `true` and 7. The next stop shows the row with `false` and 8,
+with the accumulator already at 7. The program returns 7.
+
+Supported additions include form construction and projection, enum
+construction, empty collections, `push`, `at`, `size` and `fold`. A
+method or field stop precedes evaluation of its receiver. A constructor
+stop starts at `generate` when present. All calls share 4096 collection
+slots and 10000 expression visits. The debugger rejects `match`, `map`,
+`filter`, `any` and `all` before the first stop, even in unused bodies.
+Jobs, modules, byte inputs, strings, constants, traits and generics are
+outside this mode. Live data has no rewind.
+
+The in-process `dataInspector(source)` returns frozen local snapshots.
+Collections list ordered `items`, forms list named fields, and enum
+values include their `variant` and optional payload. Each stop previews
+at most 128 values across the frame, counting containers. A container's
+`omitted` count describes its remaining direct children. A local beyond
+the limit has `omitted: true`. Truncation never changes execution.
+
+All modes are standalone. They accept no paths or user expressions as
 commands, cannot change variables or call a host, and do not attach to
 another process. Ordinary Runelle execution, profiling and certificate
 replay require no debugger settings.
@@ -79,8 +118,8 @@ inspectable outcome, so the process can still exit successfully.
 
 ## Limits
 
-Only standalone `program` and `system` sources accepted by `parseScalar`
-are supported. Jobs, imports, byte inputs, strings, nominal data,
+The default trace and `--live` modes accept only standalone `program`
+and `system` sources accepted by `parseScalar`. Jobs, imports, byte inputs, strings, nominal data,
 collections, constants, traits and generics are excluded. The ordinary
 8192 UTF-16 source limit and 10000 fuel budget apply. Trace mode holds at
 most 10000 charged visits plus one failure location. The source frame
