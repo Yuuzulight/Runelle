@@ -9,8 +9,9 @@ const primitives = new Set(['add', 'sub', 'mul', 'div', 'lt', 'eq', 'not']);
 
 // The generator stack holds pending operands and return points. No history
 // or trace is needed. Only checked source can supply executable nodes.
-function liveSession(source, data = false) {
-  const program = data ? checkedData(source) : pure.parseScalar(source);
+function liveSession(source, data = false, sources) {
+  const program = sources ? pure.parseScalarModules(source, sources) :
+    data ? checkedData(source) : pure.parseScalar(source);
   let slots = 4096; // Shared across calls, as in pure.evaluate.
   const budget = 10000;
   let step = 0;
