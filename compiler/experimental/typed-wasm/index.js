@@ -102,15 +102,17 @@ function body(frame,entry) {
   return sized(bytes);
 }
 
-function encode({entry,frames}) {
+function encode({entry,frames},selected) {
   const types=frames.map(f=>signature(f.params.length+1));
   const functions=frames.map((_,i)=>[i]);
   const bodies=frames.map((f,i)=>body(f,i===entry));
   const wrapper=frames.length;
   types.push(signature(0));functions.push([wrapper]);
   bodies.push(sized([0,0x41,...leb(MAX_FUEL,true),0x10,entry,0x42,16,0x87,0x0b]));
+  const exports=selected===undefined ? [exported('execute',wrapper),exported('observe',entry)] :
+    [exported('selected',selected)];
   const data=[0,97,115,109,1,0,0,0,...section(1,types),...section(3,functions),
-    ...section(7,[exported('execute',wrapper),exported('observe',entry)]),...section(10,bodies)];
+    ...section(7,exports),...section(10,bodies)];
   const bytes=Buffer.alloc(data.length);
   bytes.set(data);
   if(bytes.length>65536 || !WebAssembly.validate(bytes))throw Error('Invalid Wasm lowering');
@@ -139,4 +141,20 @@ function compileModule16(entry,libs,target) {
   return encode(require('../typed-slots').lowerModule16(entry,libs));
 }
 
-module.exports={compileModule16,...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};
+// The helper has a private fuel-first signature. Never return its unchecked
+// Wasm export or a binary with that export to the host.
+function bindModule16(entry,libs) {
+  if(arguments.length!==2)throw Error('Expected module sources only');
+  const {plan,fnIndex,argumentsFor}=require('../module-call/checked').select(entry,libs);
+  const {bytes}=encode(plan,fnIndex);
+  const mod=new WebAssembly.Module(bytes);
+  if(WebAssembly.Module.imports(mod).length || WebAssembly.Module.exports(mod).length!==1)
+    throw Error('Unexpected callable interface');
+  const {selected}=new WebAssembly.Instance(mod).exports;
+  return function invoke(values,fuel=MAX_FUEL) {
+    if(arguments.length>2)throw Error('Unexpected call options');
+    return selected(fuel,...argumentsFor(values,fuel));
+  };
+}
+
+module.exports={bindModule16,compileModule16,...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};
