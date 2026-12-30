@@ -16,7 +16,7 @@ function locations(program, source) {
     cursor++;
   }
   function expression(node, frame) {
-    sites.set(node, { frame, start: tokens[cursor].start });
+    if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start });
     if (node.kind === 'param') return take(frame.params[node.index] ?? 'result');
     if (node.kind === 'const') {
       if (node.type === 'Bool') return take(node.value ? 'true' : 'false');
@@ -64,7 +64,7 @@ function locations(program, source) {
     for (const clause of ['requires', 'ensures']) {
       for (const node of fn[clause]) {
         take(clause);
-        expression(node, frame);
+        expression(node, { ...frame, contract: true });
       }
     }
     take('{'); take('return'); expression(fn.body, frame); take('}');

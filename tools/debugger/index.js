@@ -3,14 +3,29 @@
 const { Fault } = require('../../runelle/check');
 const { traceScalar } = require('../profiler');
 const { locations } = require('./locations');
+const { liveSession } = require('./live');
 
 const MAX_COMMANDS = 1024;
 
-function inspector(source) {
+function playback(source) {
   const { program, visits, report, failure } = traceScalar(source);
   if (report.fault?.code === 'Engine' || visits.length !== report.fuel.used) throw new Fault('Trace');
-  const sites = locations(program, source);
-  let cursor = 0;
+  let step = -1;
+  function current() {
+    if (step < visits.length) return { step, visit: visits[step] };
+    return failure ? { step, failure, code: report.fault.code } : { step, value: report.value };
+  }
+  return {
+    program, budget: report.fuel.budget, visits,
+    advance() { step = Math.min(visits.length, step + 1); return current(); },
+    back() { step = Math.max(0, step - 1); return current(); },
+  };
+}
+
+function inspector(source, live = false) {
+  const session = live ? liveSession(source) : playback(source);
+  const sites = locations(session.program, source);
+  let state = session.advance();
   let breakpoint = null;
   let commands = 0;
   let closed = false;
@@ -27,30 +42,28 @@ function inspector(source) {
     };
   }
   function inspect() {
-    const fuel = report.fuel.budget - cursor;
-    if (cursor < visits.length) {
-      return { status: 'paused', step: cursor, fuel, ...describe(visits[cursor]) };
-    }
-    if (failure) return { status: 'fault', step: cursor, fuel, code: report.fault.code, ...describe(failure) };
-    return { status: 'done', step: cursor, fuel, value: report.value };
+    const { step, visit, failure, code, value } = state;
+    const fuel = session.budget - step;
+    if (visit) return { status: 'paused', step, fuel, ...describe(visit) };
+    if (failure) return { status: 'fault', step, fuel, code, ...describe(failure) };
+    return { status: 'done', step, fuel, value };
   }
 
   function command(text) {
     if (closed) return { status: 'closed' };
-    if (++commands > MAX_COMMANDS) {
+    if (++commands > MAX_COMMANDS || text === 'quit') {
       closed = true;
-      return { status: 'closed', error: 'CommandLimit' };
-    }
-    if (text === 'quit') {
-      closed = true;
-      return { status: 'closed' };
+      session.close?.();
+      return commands > MAX_COMMANDS ? { status: 'closed', error: 'CommandLimit' } : { status: 'closed' };
     }
     if (text === 'inspect') return inspect();
-    if (text === 'back') cursor = Math.max(0, cursor - 1);
-    else if (text === 'step') cursor = Math.min(visits.length, cursor + 1);
+    if (text === 'back' && session.back) state = session.back();
+    else if (text === 'step') state = session.advance();
     else if (text === 'continue') {
-      if (cursor < visits.length) cursor++;
-      while (cursor < visits.length && visits[cursor].node !== breakpoint) cursor++;
+      while (state.visit) {
+        state = session.advance();
+        if (state.visit?.node === breakpoint) break;
+      }
     } else if (text === 'clear') {
       breakpoint = null;
       return { status: 'breakpoint', enabled: false };
@@ -59,13 +72,15 @@ function inspector(source) {
       if (!match) return { status: 'error', error: 'Command' };
       const line = Number(match[1]);
       const column = Number(match[2]);
-      const hit = visits.find(({ node }) => {
+      const matches = node => {
         const site = sites.get(node).start;
         return site.line === line && (!match[2] || site.column === column);
-      });
-      if (!hit) return { status: 'error', error: 'NoVisit' };
-      breakpoint = hit.node;
-      return { status: 'breakpoint', enabled: true, line, column: sites.get(breakpoint).start.column };
+      };
+      // Live breakpoints must not look ahead to determine reachability.
+      const hit = live ? [...sites.keys()].find(matches) : session.visits.find(v => matches(v.node))?.node;
+      if (!hit) return { status: 'error', error: live ? 'NoSite' : 'NoVisit' };
+      breakpoint = hit;
+      return { status: 'breakpoint', enabled: true, line, column: sites.get(hit).start.column };
     }
     return inspect();
   }

@@ -9,7 +9,8 @@ async function send(message) {
 }
 
 async function main() {
-  if (process.argv.length !== 2) throw new Fault('Usage');
+  const live = process.argv.length === 3 && process.argv[2] === '--live';
+  if (!live && process.argv.length !== 2) throw new Fault('Usage');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   // One JSON string can escape every UTF-16 unit of an 8192-unit source.
   const buffer = Buffer.alloc(6 * 8192 + 3);
@@ -28,7 +29,7 @@ async function main() {
       if (!line.startsWith('"')) throw new Fault('SourceFrame');
       let source;
       try { source = JSON.parse(line); } catch { throw new Fault('SourceFrame'); }
-      session = inspector(source);
+      session = inspector(source, live);
       await send(session.initial);
       return false;
     }
