@@ -1,0 +1,30 @@
+name: Private Windows x64 checked pair
+on:
+  push:
+    branches: [experiment/static-c-checked-pair]
+    paths:
+      - '.github/workflows/static-pair-windows.yml'
+      - 'compiler/experimental/static-c/pair*'
+permissions:
+  contents: read
+jobs:
+  offset:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check CLI and existing Clang layouts
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $source = 'compiler/experimental/static-c/pair.runelle'
+          $check = node cli.js check $source
+          $value = node cli.js run $source
+          if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
+          Write-Host "CLI $check $value"
+          node --test --test-reporter=tap tests/m11-abi.test.js
+      - name: Measure without launch
+        run: node compiler/experimental/static-c/pair-windows.js
