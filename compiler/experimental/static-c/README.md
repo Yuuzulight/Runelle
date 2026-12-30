@@ -356,3 +356,82 @@ native exit, macOS loader behavior, signature acceptance, Apple toolchain
 identity or public Darwin ABI follows from these checks. Native qualification
 would require a separately reviewed runnable link, signature and full-image
 checks on actual hardware before any execution.
+
+## Private checked pair return
+
+This opt-in fixture starts at #297, commit
+`71891d65f85966b0e8304eafdaa959784128caa8`. It uses the existing
+`Parts(quotient:Int,remainder:Int)` record in [pair.runelle](pair.runelle).
+The ordinary CLI interprets both functions. The private probe substitutes
+one verified C return for the exact split call, then evaluates the original
+Runelle total body with the copied record as its parameter.
+
+From the repository root, check the example and run the portable data tests.
+
+```sh
+node cli.js check compiler/experimental/static-c/pair.runelle
+node cli.js run compiler/experimental/static-c/pair.runelle
+node --test compiler/experimental/static-c/pair-check.js
+```
+
+The example divides 83 by 2 and adds quotient 41 to remainder 1 to get 42.
+Use the matching command below only on a trusted x64 host with the same
+toolchain as the offset probe. The Linux test skips other architectures.
+The Windows driver requires its explicit launch flag and the same pinned
+preinstalled LLVM 20.1.8 executables as #291.
+
+```sh
+node --test compiler/experimental/static-c/pair-linux.js
+node compiler/experimental/static-c/pair-windows.js --run
+```
+
+### Return layout and ownership
+
+The private C function takes a signed 32-bit dividend and signed 16-bit
+divisor in edi and si on SysV or ecx and dx on Windows. The caller supplies
+the sign-extended divisor. Truncation toward zero makes the magnitude of
+the remainder strictly less than that of a nonzero divisor, so even for
+-32768 the signed remainder fits. The quotient retains the full Int range.
+C guards zero and INT32_MIN divided by -1 before executing idiv.
+
+| RAX bits | Byte offset | Type | Meaning |
+| --- | --- | --- | --- |
+| 0–31 | 0 | Int32 | quotient |
+| 32–47 | 4 | Int16 | remainder |
+| 48–63 | 6 | UInt16 | 0 success, 1 Overflow, 2 Division |
+
+The eight-byte C struct has four-byte alignment and no padding. Neither
+target uses an indirect result address. The shared planner checks the
+SysV signature and 14-byte marshaling budget. Windows uses its own
+register and unwind checks. Both consume the same little-endian wire.
+
+Only the twelve pinned programs at the normal 10,000-visit budget are
+admitted. This experiment makes no short-budget substitution claim.
+A separate BigInt calculation checks every returned bit before the
+record reaches the evaluator. Faults require both fields to be zero
+and skip the consumer. Success also checks the division identity,
+remainder bound and sign. The adapter creates a new frozen field array,
+freezes the interpreter value and uses the normal detached result copier.
+No C storage, shared buffer or object alias survives. Both fields must
+match runResult and the consumer must agree with run. A correct total
+alone cannot establish field order.
+
+### Native evidence and limits
+
+Each host checks a pinned manifest, ordered source identity, a one-use
+grant, reference instructions, full leaf and caller object measurements,
+direct relocations and complete reference link equality. Immediately
+before launch it measures the private image again. Failed or replayed
+stages close the session. Mutations only touch copies in memory.
+
+Linux writes all eight bytes per call from one static ELF. On Windows the
+process exit status exposes only 32 bits. Two separately pinned PE entry
+points run the identical pure fixture with identical inputs, one returning
+the low word and the other shifting RAX right by 32. Each launch has a
+separate grant bound to the row and half. No system imports are needed.
+This method depends on repeatable pure calls and cannot qualify a stateful
+function or demonstrate a single-call host snapshot on Windows.
+
+The corpus has nine successes, one Overflow and two Division faults.
+The probe introduces no public foreign names, target defaults, record
+layout promises or dynamic libraries. Darwin pair returns are untested.
