@@ -6,7 +6,8 @@ const {validateLinked}=require('../validate');
 const {profilePure}=require('../../../../tools/profiler');
 const target='linux-x64';
 
-module.exports=function holdouts(tool,assemble,cwd) {
+module.exports=function holdouts(tool,assemble,cwd,compile=compileMap) {
+  if(compile!==compileMap) require('../immediate/test').holdouts(check);
   assert.throws(()=>compileMap('program return 1','linux-arm64'),/Unsupported target/);
   for(const signature of ['a:Int,b:Int,c:Int,d:Int','a:Int,b:Int,c:Bool'])
     assert.throws(()=>compileMap('program input Bytes fn take('+signature+')->Int{return a} return 0',target),
@@ -35,7 +36,8 @@ module.exports=function holdouts(tool,assemble,cwd) {
     const i=source.lastIndexOf('return if eq(length');
     const s=source.slice(0,i)+'fn id(x:Int,i:Int)->Int{return x} fn wrap(z:Int)->Int{'+
       source.slice(i)+'} return wrap(repeat('+(9987-left)+',0,id))';
-    const p=compileMap(s,target);
+    const p=compile(s,target);
+    if(compile!==compileMap) assert(p.ops.some(o=>o[0]==='immBranch'));
     assert(p.ops.some(o=>o[0]==='mapByte'));
     check(s,p,['1','12','!','x','x1'].map(x=>Buffer.from(x)));
   }
