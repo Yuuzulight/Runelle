@@ -168,7 +168,7 @@ const mapCases=[parcel,ticket,longName].map(s=>({s,emit:compileMap,frames:mapFra
 const mapBudgets=[...Array.from({length:143},(_,i)=>i),9999,10000];
 const mapCalls=mapBudgets.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 
-function mapRecord(xs,budget){
+function mapRecord(xs,budget,wide=false){
   const out=Buffer.alloc(144),n=xs.length/2,scores=[];
   out.fill(255,88);
   let spent=0,result;
@@ -181,11 +181,16 @@ function mapRecord(xs,budget){
     return v;
   }
   try{
-    charge(6); // total call, map, rows call, count byte and its two operands
-    charge(4); // first condition
-    if(n)charge(4);
-    charge(1); // empty constructor
-    for(let i=0;i<n;i++)charge(46+(xs[i*2+1]<0?2:0));
+    if(wide){
+      charge(7);
+      for(let i=0;i<n;i++)charge(xs[i*2+1]<0?53:51);
+    }else{
+      charge(6); // total call, map, rows call, count byte and its two operands
+      charge(4); // first condition
+      if(n)charge(4);
+      charge(1); // empty constructor
+      for(let i=0;i<n;i++)charge(46+(xs[i*2+1]<0?2:0));
+    }
     for(let i=0;i<n;i++){
       charge(3);
       const active=xs[i*2];
@@ -195,10 +200,18 @@ function mapRecord(xs,budget){
       out.writeInt32LE(Number(score),16+8*i);
       out.writeUInt32LE(scores.length,8);
     }
-    charge(5);
-    if(n)charge(5);
-    charge([1,3,7][n]);
-    const value=Number(checked(scores.reduce((a,b)=>a+b,0n)));
+    let value;
+    if(wide){
+      charge(1);
+      let sum=0n;
+      for(const score of scores){charge(3);sum=checked(sum+score);}
+      value=Number(sum);
+    }else{
+      charge(5);
+      if(n)charge(5);
+      charge([1,3,7][n]);
+      value=Number(checked(scores.reduce((a,b)=>a+b,0n)));
+    }
     result={value,spent};
     out.writeInt32LE(value);
   }catch(fault){
@@ -214,6 +227,9 @@ test('PairInput2 indexed map ordered faults, full model and owned destination',(
   let count=0;
   for(const {s,frames} of mapCases){
     const w=mapModel.lower(s),c=derive(s),obj=compileMap(s,w,target),code=objectText(obj);
+    assert.equal(require('node:crypto').createHash('sha256').update(obj).digest('hex'),
+      s===longName?'59d4c345353b0f9a0037d570122d300e2ea09fae73d725267b3c5c52f49b09b7':
+      '5eee52ff2b3d3919a38897a24f84b464a558d0562b7394485c0db991005ebea1');
     assert.equal(code.length,c.tag+20<=127?251:254);
     for(let i=0;i<obj.length;i++){
       const bad=Buffer.from(obj);bad[i]^=1;
@@ -266,17 +282,93 @@ function tools(t){
     run:(tool,...args)=>execFileSync(tool,args,{cwd,windowsHide:true,timeout:20000})};
 }
 
+const map8=require('./form-pair-map8');
+const {map8:bind8}=require('./form-pair-input');
+const {compileMap8,compileLinux}=require('./form-map8-native');
+const batch=require('./form-pair-map8-cases');
+const expanded=batch.programs.map(s=>({s,frames:batch.rows,emit:compileMap8}));
+const cuts=[...Array.from({length:513},(_,i)=>i),9999,10000];
+const calls8=cuts.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
+
+test('PairMap8 eager scores before checked fold, every fuel cut and hosted thresholds',()=>{
+  let count=0;
+  for(const {s,frames} of expanded){
+    const w=map8.lower(s),codec=bind8(s),obj=compileMap8(s,w,target),code=objectText(obj);
+    assert.equal(code.length,255);
+    assert.deepEqual(compileLinux(s,w,'linux-x64').subarray(480+66),code);
+    for(let i=0;i<obj.length;i++){
+      const bad=Buffer.from(obj);bad[i]^=1;
+      assert.throws(()=>assert.deepEqual(objectText(bad),code));
+    }
+    for(const xs of frames){
+      const raw=Buffer.from(codec.pack(...xs)),f=host(s,raw);
+      const evaluate=map8.prepare(s,w,f),payload=Buffer.from(f.subarray(8,8+f.readUInt32LE(4)));
+      raw.fill(255);f.fill(255);
+      const {spent,...answer}=evaluate();
+      for(const fuel of [spent-1,spent,10000]){
+        const offset=s.lastIndexOf('return');
+        const entry=fuel===10000?s:s.slice(0,offset)+'fn pad(x:Bool,i:Int)->Bool{return x}\n'+
+          'return if repeat('+(9996-fuel)+',true,pad){'+s.slice(offset+6)+'}else{0}';
+        let actual;
+        try{actual={value:require('../../runelle/pure').run(entry,payload)};}
+        catch(e){actual={fault:e.detail.code};}
+        assert.deepEqual(actual,fuel<spent?{fault:'Limit'}:answer);
+      }
+      for(const n of cuts){
+        assert.deepEqual(evaluate(n),mapRecord(xs,n,true).result);
+        count++;
+      }
+    }
+  }
+  console.log({map8ModelRecords:count});
+});
+
+test('PairMap8 rejects changed indices, callbacks, bindings, lengths and nominal substitutions',()=>{
+  const [s,other]=batch.programs,w=map8.lower(s),c=bind8(s);
+  for(const [a,b] of [['add(r.weight,i)','add(r.weight,1)'],['add(a,v)','add(a,i)'],
+    ['fold(0','fold(1'],['mul(i,8)','mul(i,7)'],['Parcel,8','Parcel,7'],['Int,8','Int,7'],
+    ['byte(input(),3)','byte(input(),2)'],['else{0}','else{1}'],['add(atByte,3)','add(atByte,2)'],
+    ['active:Bool,weight:Int','weight:Int,active:Bool']]){
+    assert.throws(()=>map8.lower(s.replace(a,b)));
+  }
+  for(const bad of [w+' ',map8.lower(other),w.replace('"fold",5','"fold",4'),w.replace('"field",1','"field",0')]){
+    assert.throws(()=>compileMap8(s,bad,target));
+    assert.throws(()=>compileLinux(s,bad,'linux-x64'));
+  }
+  assert.throws(()=>compileMap8(s,w,'linux-x64'));
+  assert.throws(()=>compileLinux(s,w,target));
+  assert.throws(()=>c.pack(...Array(9).fill([true,0]).flat()));
+  for(const xs of batch.rows){
+    const f=Buffer.from(c.pack(...xs)),end=12+4*xs.length;
+    const reject=b=>{
+      assert.throws(()=>host(s,b));
+      assert.throws(()=>map8.prepare(s,w,b));
+    };
+    reject(Buffer.from(bind8(other).pack(...xs)));
+    reject(f.subarray(0,263));
+    for(const i of [0,4,8,9,10,11,end,263,...Array.from({length:xs.length/2},(_,j)=>12+8*j)]){
+      const bad=Buffer.from(f);bad[i]^=128;reject(bad);
+    }
+  }
+  const evaluate=map8.prepare(s,w,c.pack(true,2147483647,true,1,true,2147483647));
+  assert.deepEqual(evaluate(),{fault:'Overflow',spent:181});
+  assert.deepEqual(evaluate(180),{fault:'Limit',spent:180});
+  for(const n of [-1,1.5,10001])assert.throws(()=>evaluate(n));
+});
+
 for(const profile of [
+  {name:'PairMap8',cases:expanded,ir:map8,codecFor:bind8,admit:host,inputs:calls8,
+    oracle:(xs,b)=>mapRecord(xs,b,true),asm:require('./form-win64-pair-proof').map8Assembly},
   {name:'PairInput3',cases:fixtures,ir:model,codecFor:variable,admit:host,inputs:calls,oracle:record},
   {name:'PairInput2 map',cases:mapCases,ir:mapModel,codecFor:derive,admit:hostMap,inputs:mapCalls,oracle:mapRecord}
 ]) register(profile);
 
-function register({name:profile,cases,ir,codecFor,admit,inputs,oracle}){
+function register({name:profile,cases,ir,codecFor,admit,inputs,oracle,asm=assembly}){
 if(process.platform==='linux'&&process.arch==='x64')test('offline '+profile+' GNU assembly and PE32+ leaf, no Windows launch',t=>{
   const {write,read,run}=tools(t);
   for(const {s,emit} of cases){
     const obj=emit(s,ir.lower(s),target),code=objectText(obj);
-    write('ref.s',assembly(s,true));
+    write('ref.s',asm(s,true));
     run('/usr/bin/as','--64','-o','ref.o','ref.s');
     assert.match(String(run('/usr/bin/readelf','-r','ref.o')),/There are no relocations/);
     run('/usr/bin/objcopy','-O','binary','-j','.text','ref.o','ref.bin');
@@ -311,7 +403,7 @@ if(process.platform==='win32'&&process.arch==='x64')test('native Windows '+profi
   let count=0,serial=0,allRecords=0;
   for(const {s,emit,frames,all} of cases){
     const obj=emit(s,ir.lower(s),target),code=objectText(obj);
-    assemble('ref',assembly(s));
+    assemble('ref',asm(s));
     assert.deepEqual(masmText(read('ref.obj')),code);
     write('pair.obj',obj);
     for(const xs of frames){
@@ -333,6 +425,11 @@ if(process.platform==='win32'&&process.arch==='x64')test('native Windows '+profi
         if(all)allRecords++;
       }
     }
+  }
+  if(ir===map8){
+    assert.equal(count,expanded.length*batch.rows.length*calls8.length);
+    console.log({nativeMap8Records:count,linkedImages:serial});
+    return;
   }
   if(ir===mapModel){
     assert.equal(count,mapCases.length*mapFrames.length*mapCalls.length);
