@@ -90,18 +90,7 @@ function oracle(source,type,budget,units=[],input) {
   }
 }
 
-function linked(exe,symbols,sections,code) {
-  const rows=symbols.split('\n').filter(line=>line.endsWith(' execute'));
-  assert.equal(rows.length,1);
-  const sym=rows[0].match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/);
-  const section=sections.match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
-  assert(sym && section && parseInt(sym[2],16)===code.length);
-  const delta=parseInt(sym[1],16)-parseInt(section[2],16);
-  assert(delta>=0 && delta+code.length<=parseInt(section[1],16));
-  const offset=parseInt(section[3],16)+delta;
-  assert(exe.subarray(offset,offset+code.length).equals(code));
-  return offset;
-}
+const { linked } = require('./form-object-check');
 
 test('fixed Forms1 private ABI, object and interpreter qualification',()=>{
   const target='linux-x64';
@@ -308,8 +297,8 @@ int main(void) {
       }
       fs.writeFileSync(join(cwd,'main.o'),obj);
       tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
-      const exe=read('main'),symbols=String(tool('nm',['-S','main']));
-      const sections=String(tool('objdump',['-h','main']));
+      const exe=read('main'),symbols=String(tool('readelf',['-W','-S','-s','main']));
+      const sections=String(tool('objdump',['-h','-t','main']));
       const offset=linked(exe,symbols,sections,code);
       exe[offset]^=1;
       assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);

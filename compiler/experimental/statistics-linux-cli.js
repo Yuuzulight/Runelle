@@ -109,8 +109,8 @@ function build(sources, input) {
       '--build-id=none','--fatal-warnings','-T','fixed.ld','-o','app','host.o','main.o']);
     stage = 'NativeVerification';
     const image = read('app');
-    const symbols = String(tool('nm',['-S','app']));
-    const sections = String(tool('objdump',['-h','app']));
+    const symbols = String(tool('readelf',['-W','-S','-s','app']));
+    const sections = String(tool('objdump',['-h','-t','app']));
     verifyImage(image,symbols,sections,code);
     return { image, symbols, sections, code, owned:plan.owned, expected:plan.expected };
   } catch (error) {
