@@ -41,7 +41,7 @@ function visitBound(ir) {
   return costs.at(-1);
 }
 
-function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=false, shifts=false) {
+function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=false, shifts=false, rank=false) {
   verify(ir);
   if (pair) {
     // The closed root is a signature witness. Only its two literal
@@ -151,7 +151,17 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
         return finish();
       }
     } else if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
-      tree(ir[1][2]); mark('classify'); tree(ir[0][2]);
+      tree(ir[1][2]); mark('classify');
+      const plan=rank && require('./experimental/rank')(ir[0][2]);
+      if(plan) {
+        // Signed clamp to [first/2,last] before BSR (never zero).
+        emit('b8');word(plan.lo);emit('39c70f4cf8');
+        emit('b8');word(plan.hi);emit('39c70f4ff8');
+        emit('0fbdc7');
+        if(plan.bias>=-128 && plan.bias<=127) {emit('83c0');bytes.push(plan.bias&255);}
+        else {emit('05');word(plan.bias);}
+        emit('4898c3');
+      } else tree(ir[0][2]);
       mark('zero'); emit('b801000080c3');
       mark('overflow'); emit('b800000080c3');
       return finish();
@@ -476,6 +486,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
   sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
   sysvBoundedText: ir => encode(ir,true,true,false,true,true),
+  sysvRankText: ir => encode(ir,true,true,false,true,false,false,true),
   sysvDecisionText: ir => encode(ir,true,true,false,true),
   sysvRotationText: ir => encode(ir,true,true,true),
   sysvPairText: ir => encode(ir,true,true) };

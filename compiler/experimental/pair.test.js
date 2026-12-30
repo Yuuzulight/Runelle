@@ -19,7 +19,8 @@ const division=['--division','--division-triage','--division-confirm'].includes(
 const selection=['--selection','--selection-triage','--selection-confirm'].includes(mode);
 const bounded=['--bounded','--bounded-triage','--bounded-confirm'].includes(mode);
 const proof=['--proof','--proof-triage','--proof-confirm'].includes(mode);
-const partition=proof || ['--partition','--partition-profile','--partition-triage','--partition-confirm'].includes(mode);
+const rank=['--rank','--rank-triage','--rank-confirm'].includes(mode);
+const partition=rank || proof || ['--partition','--partition-profile','--partition-triage','--partition-confirm'].includes(mode);
 const cursor=['--cursor','--cursor-triage','--cursor-confirm'].includes(mode);
 const audit=mode==='--rotation-audit';
 const rotation=audit || ['--rotation','--rotation-profile','--rotation-triage','--rotation-confirm'].includes(mode);
@@ -228,6 +229,10 @@ const optimized={
   build:s=>require('./linux-x64').compilePairDecision(s,'linux-x64'),
   assembly:ir=>assembly(ir,true,false,true),
 };
+const ranked={
+  build:s=>require('./linux-x64').compilePairRank(s,'linux-x64'),
+  assembly:ir=>assembly(ir,true,false,true,false,false,true),
+};
 function checkDecision(source) {
   for (const [s] of corpus) assert.deepEqual(optimized.build(s),build(s));
   assert.notDeepEqual(optimized.build(source),build(source));
@@ -252,7 +257,8 @@ function checkDecision(source) {
   const fuel=closed('g(add(a,b))','fn h(x:Int,i:Int)->Int{return add(x,i)} '+
     'fn g(t:Int)->Int{return repeat(t,0,h)} ');
   assert.deepEqual(optimized.build(fuel),build(fuel));
-  qualify(fuel,optimized);
+  if(rank) assert.deepEqual(ranked.build(fuel),optimized.build(fuel));
+  qualify(fuel,rank?ranked:optimized);
   check(pack(fuel,[[max,1,Overflow],[10000,0,Limit],[3,1,6]]));
   const lazy=closed('if eq(a,0) {b} else {g(div(a,b))}',helper);
   assert.throws(()=>require('./linux-x64').compilePairDecision(lazy,'darwin-arm64'),/Unsupported target/);
@@ -263,7 +269,8 @@ function checkDecision(source) {
   const first=closed('g(div(a,b))','fn h(x:Int,i:Int)->Int{return add(x,1)} '+
     'fn g(t:Int)->Int{return repeat(10000,t,h)} ');
   assert.deepEqual(optimized.build(first),build(first));
-  qualify(first,optimized);
+  if(rank) assert.deepEqual(ranked.build(first),optimized.build(first));
+  qualify(first,rank?ranked:optimized);
   check(pack(first,[[max,1,Overflow],[0,0,Division],[min,-1,Overflow],[1,1,Limit]]));
   console.error('Decision cases and fallback verified');
 }
@@ -940,11 +947,12 @@ function comparePartition() {
   const data=pack(source,rows), boundaries=pack(source,edges);
   const profile=mode==='--partition-profile';
   if (!profile) checkDecision(source);
-  const baseline=proof ? checkDivisorProof(source) : undefined;
+  if(rank) require('./rank-cases')({closed,source,qualify,check,pack,optimized,ranked,corpus,lower});
+  const baseline=rank?optimized:proof ? checkDivisorProof(source) : undefined;
   const names=[...(profile?[]:['Prior']),'Runelle','C','Rust','CFormula','RustFormula'];
   for (const name of names) {
     const formula=name.endsWith('Formula');
-    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?baseline:optimized);
+    if (name==='Prior' || name==='Runelle') qualify(source,profile || name==='Prior'?baseline:rank?ranked:optimized);
     else {
       if (name.startsWith('C')) tool('cc',['-O3','-std=c11','-Wall','-Werror',...(formula?['-DFORMULA']:[]),
         '-c',join(__dirname,'partition.c'),'-o','main.o']);
@@ -960,19 +968,36 @@ function comparePartition() {
       tool('objdump',['-d','--disassemble=pairi32','main']).toString());
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
-  if (mode==='--partition' || mode==='--proof') return;
+  if (mode==='--rank' || mode==='--partition' || mode==='--proof') return;
   const rounds=mode.endsWith('confirm')?12:6;
   const checksum=2048n*rows.reduce((s,r)=>s+BigInt(r[2]),0n);
-  console.log('round,name,ns_per_call,checksum');
+  console.log('round,name,ns_per_call,checksum'+(rank?',spawn_ready_exit_ns':''));
+  let order,seed=rounds===6?0x271eed:0x894219;
+
   for (let r=0;r<rounds;r++) {
     const offset=Math.floor(r/2)%names.length;
-    const order=names.slice(offset).concat(names.slice(0,offset));
+    if(!rank) order=names.slice(offset).concat(names.slice(0,offset));
+    else if(!(r%2)) {
+      order=names.slice();
+      for(let i=order.length-1;i>0;i--) {
+        seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+        const j=Math.floor(seed/2**32*(i+1));
+        [order[i],order[j]]=[order[j],order[i]];
+      }
+    }
     if (r%2) order.reverse();
     for (const name of order) {
+      const startup=[];
+      if(rank) {
+        const begin=process.hrtime.bigint();
+        const ready=tool('./'+name,[]);
+        startup.push(process.hrtime.bigint()-begin);
+        assert.equal(ready.toString(),'ready\n');
+      }
       const [total,ns]=tool('./'+name,['batch'],data).toString().trim().split(' ');
       assert.equal(BigInt(total),checksum);
       assert(Number(ns)>0);
-      console.log([r,name,Number(ns)/524288,total].join(','));
+      console.log([r,name,Number(ns)/524288,total,...startup].join(','));
     }
   }
 }
