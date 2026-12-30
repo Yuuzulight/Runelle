@@ -301,18 +301,43 @@ function batchedMatmul(a, b, opts = {}) {
   return matrixProduct(a, b, 'batchedMatmul', opts);
 }
 
-function matrixProduct(a, b, op, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL }) {
+// Convert a row-major output batch number to a source element offset.
+// Missing and singleton axes reuse the same matrix, without materializing it.
+function batchOffset(tensor, batch, batchShape) {
+  let offset = 0;
+  for (let axis = tensor.shape.length - 3, out = batchShape.length - 1; axis >= 0; axis--, out--) {
+    if (tensor.shape[axis] !== 1) offset += (batch % batchShape[out]) * tensor.strides[axis];
+    batch = Math.floor(batch / batchShape[out]);
+  }
+  return offset;
+}
+
+function matrixProduct(a, b, op, options) {
+  const { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = options;
   assertCompatibleDTypes(a, b);
   const aData = getStorage(a);
   const bData = getStorage(b);
-  const rank = a.shape.length;
-  const batchShape = a.shape.slice(0, -2);
-  // matmul remains strictly 2-D. Batched inputs need identical leading axes.
-  if ((op === 'matmul' ? rank !== 2 : rank < 3) || rank !== b.shape.length ||
-      batchShape.some((d, i) => d !== b.shape[i]) || a.shape[rank - 1] !== b.shape[rank - 2]) {
-    throw new TensorFault('ShapeMismatch', { op, left: a.shape, right: b.shape });
+  const broadcast = op === 'batchedMatmul' && Object.hasOwn(options, 'broadcast')
+    ? options.broadcast : false;
+  if (typeof broadcast !== 'boolean') {
+    throw new TensorFault('DimensionError', { op, field: 'broadcast' });
   }
-  const rows = a.shape[rank - 2], depth = a.shape[rank - 1], cols = b.shape[rank - 1];
+  const leftRank = a.shape.length, rightRank = b.shape.length;
+  const rank = Math.max(leftRank, rightRank);
+  const mismatch = () => new TensorFault('ShapeMismatch', { op, left: a.shape, right: b.shape });
+  if (leftRank < 2 || rightRank < 2 || (op === 'matmul' ? rank !== 2 : rank < 3) ||
+      (!broadcast && leftRank !== rightRank) || a.shape[leftRank - 1] !== b.shape[rightRank - 2]) {
+    throw mismatch();
+  }
+  const rows = a.shape[leftRank - 2], depth = a.shape[leftRank - 1], cols = b.shape[rightRank - 1];
+  // Right-align only the leading axes. Missing axes act like singleton axes.
+  const batchShape = [];
+  for (let axis = 0; axis < rank - 2; axis++) {
+    const left = axis < rank - leftRank ? 1 : a.shape[axis - (rank - leftRank)];
+    const right = axis < rank - rightRank ? 1 : b.shape[axis - (rank - rightRank)];
+    if (left !== right && !(broadcast && (left === 1 || right === 1))) throw mismatch();
+    batchShape.push(Math.max(left, right));
+  }
   const outShape = [...batchShape, rows, cols];
   const { size: outSize } = validateShape(outShape, maxElements);
   const fuel = resolveMaxFuel(maxFuel);
@@ -325,16 +350,18 @@ function matrixProduct(a, b, op, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel =
   // Row-major batches are contiguous. Check each product before addition.
   const batches = outSize / (rows * cols);
   for (let batch = 0; batch < batches; batch++) {
-    const right = batch * depth * cols;
+    const left = broadcast ? batchOffset(a, batch, batchShape) : batch * rows * depth;
+    const right = broadcast ? batchOffset(b, batch, batchShape) : batch * depth * cols;
     for (let i = 0; i < rows; i++) {
-      const row = batch * rows + i;
+      const row = left + i * depth;
+      const outRow = (batch * rows + i) * cols;
       for (let j = 0; j < cols; j++) {
         let acc = 0;
         for (let k = 0; k < depth; k++) {
-          const prod = checkedMul(a.dtype, aData[row * depth + k], bData[right + k * cols + j]);
+          const prod = checkedMul(a.dtype, aData[row + k], bData[right + k * cols + j]);
           acc = checkedAdd(a.dtype, acc, prod);
         }
-        out[row * cols + j] = acc;
+        out[outRow + j] = acc;
       }
     }
   }
