@@ -202,4 +202,10 @@ function compilePairHelpers(source,target) {
   return {...packText(text,true,"Int"),ops};
 }
 
-module.exports = { compilePairHelpers, compilePairCopies, compilePairPath, compilePairRegisters, compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairRange(source,target) {
+  if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
+  const {text,ops,bound}=require('./scan-leaf/leaf').range(source);
+  return allocatePair({...packText(text,true,'Int'),ops,bound});
+}
+
+module.exports = { compilePairRange, compilePairHelpers, compilePairCopies, compilePairPath, compilePairRegisters, compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

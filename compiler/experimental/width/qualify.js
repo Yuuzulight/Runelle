@@ -4,14 +4,16 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {compilePairHelpers:api,compilePairCopies}=require('../linux-x64');
+const {compilePairHelpers:prior,compilePairRange:fast,compilePairCopies}=require('../linux-x64');
 const {validate,validateLinked}=require('../validate');
 
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
-const mode=process.argv[2];
-assert([undefined,'baseline'].includes(mode)&&process.argv.length<=3);
+const range=process.argv[2]==='range';
+const mode=process.argv[range?3:2];
+const api=range?fast:prior;
+assert((range?[undefined,'pilot','confirm']:[undefined,'baseline']).includes(mode)&&process.argv.length<=(range?4:3));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const pins={'signed': '864b082c127ce29f6e78fd84c4297060a29fdd2d2229dc2675699d96d8ccf906',
   'decimal': '813671b72b85994cc454810d4e8751cd820d88de61771249d093ca578783ddbb',
@@ -45,11 +47,17 @@ function tool(name,args,input) {
 function link() {
   tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
 }
-function native(s) {
-  const {object,ops}=api(s,'linux-x64');
-  assert.deepEqual(api(s,'linux-x64').object,object);
+function native(s,compile=api) {
+  const {object,ops,regs,bound}=compile(s,'linux-x64');
+  assert.deepEqual(compile(s,'linux-x64').object,object);
+  if(compile===fast) {
+    const old=prior(s,'linux-x64');
+    if(bound<=10000) assert.deepEqual(ops,old.ops.filter(([op])=>op!=='charge'));
+    else assert.deepEqual(object,old.object);
+    console.error('bound',bound);
+  }
   console.error('text',object.length-480,sha(object),'charges',ops.filter(o=>o[0]==='charge').length);
-  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops,null,true));
+  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops,regs,true));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
@@ -130,9 +138,14 @@ function study() {
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
 
   holdouts();
-  const names=['Runelle','C','Rust'];
+  if(range) {
+    require('./range/check')({source,fast,prior,grid,call,profilePure,native,pack,check});
+    assert.equal(sha(prior(source,'linux-x64').object),'36418a235dcb0c483fdb39ce5ca30eca30e32bec0dd1a5bcc68c02a8e0096091');
+  }
+  const names=range?['Prior','Runelle','C','Rust']:['Runelle','C','Rust'];
   for(const name of names) {
-    if(name==='Runelle') native(source);
+    if(name==='Prior') native(source,prior);
+    else if(name==='Runelle') native(source);
     else {
       if(name.startsWith('C')) tool('cc',['-O3','-std=c11','-Wall','-Werror',
         '-c',join(__dirname,'control.c'),'-o','main.o']);
@@ -146,7 +159,7 @@ function study() {
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
   if(!mode) return;
-  let seed=0x25179;
+  let seed=mode==='confirm'?0x51991:0x25179;
   console.log('shape,round,name,ns_per_call,checksum,spawn_ready_exit_ns');
   for(const {data,sum,key} of sets) {
     let order;
@@ -156,7 +169,7 @@ function study() {
       return +ns/65536;
     }
     for(const name of names) batch(name);
-    for(let i=0;i<6;i++) {
+    for(let i=0;i<(mode==='confirm'?12:6);i++) {
       if(i%2) order.reverse();
       else {
         order=names.slice();

@@ -117,11 +117,11 @@ function lower(source,three,numeric=false,budget=false) {
   }
   emit('load',visit(p.root,[])[0]);
   if(numeric) {
-    let bound=budget?require('../euclid/bound')(p.root):10001;
+    let bound=budget==='range'?require('../width/range/bound')(p.root):budget?require('../euclid/bound')(p.root):10001;
     if(budget==='path'&&bound>10000) bound=require('../power/path')(p.root);
     const code=bound<=10000?ops.filter(([op])=>op!=='charge'):ops;
     return {text:encode(code,null,true),ops:code,bound};
   }
   return {object:object(encode(ops)),ops};
 }
-module.exports={compile,compileThree,helpers:source=>lower(source,true,true),localPair:(source,budget)=>lower(source,false,true,budget)};
+module.exports={compile,compileThree,helpers:source=>lower(source,true,true),range:source=>lower(source,true,true,'range'),localPair:(source,budget)=>lower(source,false,true,budget)};
