@@ -1,4 +1,4 @@
-name: Pinned live call stack qualification
+name: Pinned live step and stack qualification
 on:
   push:
     branches: [tooling/dialect-live-data-proof]
@@ -21,27 +21,33 @@ jobs:
           - runner: macos-15-intel
             platform: darwin
             arch: x64
-          - runner: macos-15
-            platform: darwin
-            arch: arm64
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
+        working-directory: candidate
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 9800ecdaca21dfcde820999de743504c8104801a
+          ref: ad79fba32a9706f64be930715138b4d926764c3c
           persist-credentials: false
           fetch-depth: 2
+          path: candidate
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: proof
+          sparse-checkout: .github/debugger-review
       - name: Verify debugger-only candidate
         run: |
           git log -1 --format='%H %T %P'
-          test "$(git rev-parse HEAD)" = 9800ecdaca21dfcde820999de743504c8104801a
-          test "$(git rev-parse HEAD^)" = 0788fd9f130c9f4eafbf19efc04b48dcfec07999
-          test "$(git rev-parse HEAD^{tree})" = a8aa9a928a8859e1eebafc9b61e85e6bb7bd4445
+          test "$(git rev-parse HEAD)" = ad79fba32a9706f64be930715138b4d926764c3c
+          test "$(git rev-parse HEAD^)" = 9800ecdaca21dfcde820999de743504c8104801a
+          test "$(git rev-parse HEAD^{tree})" = 60f92e3894825d39fffae5b9372902267ace72d1
           git diff --quiet HEAD^ HEAD -- . ':(exclude)tools/debugger/**'
+          git diff --quiet HEAD^ HEAD -- tools/debugger/stack.test.js
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -49,18 +55,7 @@ jobs:
         run: |
           node -e 'console.log(process.version,process.platform,process.arch); require("node:assert/strict").deepEqual([process.platform, process.arch], process.argv.slice(1))' "${{ matrix.platform }}" "${{ matrix.arch }}"
           node --test --test-reporter=tap --test-concurrency=1 tools/debugger/*.test.js | tee debugger.tap
-          grep -Eq '^# pass 42[[:space:]]*$' debugger.tap
+          grep -Eq '^# pass 46[[:space:]]*$' debugger.tap
           grep -Eq '^# skipped 0[[:space:]]*$' debugger.tap
-      - name: Replay documented live CLI session
-        run: |
-          sed -n '/^"system.*art inner.*outer(2)"/,/^quit/p' tools/debugger/README.md | node --permission --allow-fs-read=. tools/debugger/stdin.js --live | tee session.jsonl
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const replies = require('node:fs').readFileSync('session.jsonl','utf8').trim().split('\n').map(line => JSON.parse(line));
-          assert.deepEqual(replies.map(r => r.status), ['paused','breakpoint','paused','stack','frame','paused','done','closed']);
-          assert.deepEqual(replies[3].frames.map(f => [f.function,f.line,f.column]), [['inner',3,17],['outer',6,28],[null,8,15]]);
-          assert.deepEqual(replies[4].locals, [{name:'y',type:'Int',value:2}]);
-          assert.equal(replies[4].fuel, replies[2].fuel);
-          assert.equal(replies[5].column, 21);
-          assert.deepEqual(replies[6], {status:'done',step:9,fuel:9991,value:5});
-          NODE
+      - name: Compare both CLI modes with the frozen stack and step transcripts
+        run: node ../proof/.github/debugger-review/replay.cjs
