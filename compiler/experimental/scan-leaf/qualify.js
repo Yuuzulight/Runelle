@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const classes=process.argv[2]==='classes';
+const carry=process.argv[2]==='carry';
+const classes=carry||process.argv[2]==='classes';
 const sequence=classes||process.argv[2]==='sequence';
 const registers=sequence||process.argv[2]==='registers';
 const copy=registers||process.argv[2]==='copy';
@@ -98,6 +99,15 @@ function build(s) {
     assert.deepEqual(regs,result.regs);
     if(result.object.equals(object)) assert.deepEqual(result.ops,ops);
     else assert(require('./byteclass/proof')(ops,result.ops,regs));
+    ({ops,object}=result);
+  }
+  if(carry) {
+    const next=require('./carry').compileCarry;
+    const result=next(s,target);
+    assert.deepEqual(next(s,target),result);
+    assert.deepEqual(regs,result.regs);
+    if(result.object.equals(object)) assert.deepEqual(result.ops,ops);
+    else assert(require('./carry/proof')(ops,result.ops,regs));
     ({ops,object}=result);
   }
   tool('as',['--64','-o','ref.o'],reference(ops,regs));
@@ -309,6 +319,21 @@ function study() {
       const plan=next(s,target);
       assert.equal(plan.ops.some(o=>o[0]==='lookup'),eligible,arg);
       if(!eligible) assert.deepEqual(plan,require('./sequence').compileSequence(s,target));
+      qualify(s,views);extra++;
+    }
+  }
+  if(carry) {
+    const next=require('./carry').compileCarry;
+    for(const t of ['win32-x64','linux-arm64',undefined])
+      assert.throws(()=>next(source,t),/Unsupported target/);
+    const views=Array.from({length:257},(_,i)=>Buffer.alloc(i));
+    for(const [condition,seed,eligible] of [['lt(x,i)',-2,true],['lt(i,x)',2147483647,true],
+        ['eq(i,x)',0,true],['lt(add(x,1),i)',2147483647,false]]) {
+      const s='program input Bytes fn step(x:Int,i:Int)->Int{return if '+condition+
+        ' {add(x,2)} else {sub(x,3)}} return repeat(length(input()),'+seed+',step)';
+      const plan=next(s,target);
+      assert.equal(plan.ops.some(o=>o[0]==='branch'),eligible);
+      if(!eligible) assert.deepEqual(plan,require('./byteclass').compileClass(s,target));
       qualify(s,views);extra++;
     }
   }
