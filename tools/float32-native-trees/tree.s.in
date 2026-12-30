@@ -1,0 +1,86 @@
+# One frame followed by EOF. Base 128 forces disp32 for every Float32 slot.
+.text
+.global _start
+_start:
+    subq $448, %rsp
+    movl $@SIZE@, %r10d
+    xorl %r8d, %r8d
+.Lread:
+    xorl %eax, %eax
+    xorl %edi, %edi
+    leaq 128(%rsp,%r8), %rsi
+    leal 1(%r10), %edx
+    subl %r8d, %edx
+    syscall
+    testq %rax, %rax
+    js .Lio
+    jz .Leof
+    addl %eax, %r8d
+    cmpl %r10d, %r8d
+    jbe .Lread
+.Lio:
+    movl $1, %edi
+    jmp .Lexit
+.Lnan:
+    movl $2, %edi
+    jmp .Lexit
+.Linf:
+    movl $3, %edi
+    jmp .Lexit
+.Lfailure:
+    ldmxcsr (%rsp)
+.Lexit:
+    movl $60, %eax
+    syscall
+    ud2
+.Leof:
+    cmpl %r10d, %r8d
+    jne .Lio
+    xorl %ecx, %ecx
+.Lguard:
+    movl 128(%rsp,%rcx), %eax
+    andl $0x7fffffff, %eax
+    cmpl $0x7f800000, %eax
+    ja .Lnan
+    je .Linf
+    testl %eax, %eax
+    jnz .Lnext
+    movl %eax, 128(%rsp,%rcx)
+.Lnext:
+    addl $4, %ecx
+    cmpl %r10d, %ecx
+    jb .Lguard
+    stmxcsr (%rsp)
+    movl $0x1f80, 4(%rsp)
+    ldmxcsr 4(%rsp)
+    jmp .Lcode
+.macro step op,left,right,out,status
+    movss \left(%rsp), %xmm0
+    \op \right(%rsp), %xmm0
+    movd %xmm0, %eax
+    movl %eax, %edx
+    andl $0x7fffffff, %edx
+    cmpl $0x7f800000, %edx
+    movl $\status, %edi
+    jae .Lfailure
+    testl %edx, %edx
+    cmovz %edx, %eax
+    movl %eax, \out(%rsp)
+.endm
+.org 256,0xcc
+.Lcode:
+@STEPS@
+    jmp .Lresult
+.org 4096,0xcc
+.Lresult:
+    ldmxcsr (%rsp)
+    movl $1, %eax
+    movl $1, %edi
+    leaq @ROOT@(%rsp), %rsi
+    movl $4, %edx
+    syscall
+    cmpq $4, %rax
+    jne .Lio
+    xorl %edi, %edi
+    jmp .Lexit
+.section .note.GNU-stack,"",@progbits
