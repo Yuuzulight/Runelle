@@ -1,16 +1,23 @@
 'use strict';
 
 const { lower } = require('../scalar');
-const { sysvText, sysvPairText, sysvRotationText, sysvDecisionText } = require('../x64');
+const { sysvText, sysvPairText, sysvRotationText, sysvDecisionText, sysvBoundedText, sysvShiftText } = require('../x64');
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
 // Section headers follow the ELF header, then symbols, strings and code.
-function build(source, target, pair, rotation=false, decision=false, product=false) {
+function build(source, target, pair, rotation=false, decision=false, profile=null) {
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
   const ir = lower(source);
-  const text = product ? require('./product/lower').productText(ir) : decision ? sysvDecisionText(ir) : rotation ? sysvRotationText(ir) : pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
+  // Preserve the specialized two-function product entry. Larger programs
+  // already use the decision encoder under the product profile.
+  const encode = profile==='inline' && ir.length>2 ? require('./inline').inlineText
+    : profile==='shift' && ir.length>2 ? sysvShiftText
+    : profile==='bounded' && ir.length>2 ? sysvBoundedText
+    : profile ? require('./product/lower').productText
+    : decision ? sysvDecisionText : rotation ? sysvRotationText : pair ? sysvPairText : sysvText;
+  const text = encode(ir); // verifies before encoding
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
   const symbol = pair ? 'pairi32' : 'execute';
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0'+symbol+'\0';
@@ -50,6 +57,12 @@ function compilePairRotation(source,target) { return build(source,target,true,tr
 
 function compilePairDecision(source,target) { return build(source,target,true,false,true); }
 
-function compilePairProduct(source,target) { return build(source,target,true,false,false,true); }
+function compilePairProduct(source,target) { return build(source,target,true,false,false,'product'); }
 
-module.exports = { compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairBounded(source,target) { return build(source,target,true,false,false,'bounded'); }
+
+function compilePairShift(source,target) { return build(source,target,true,false,false,'shift'); }
+
+function compilePairInline(source,target) { return build(source,target,true,false,false,'inline'); }
+
+module.exports = { compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

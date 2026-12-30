@@ -26,7 +26,22 @@ function coff(code, imports) {
   return out;
 }
 
-function encode(ir, sysv, pair=false, rotation=false, decision=false) {
+// Verified calls only point backwards. Count every invocation, including
+// each argument, and take the larger lazy arm. Saturation avoids exponential
+// costs for shared callees. Reachable repeats keep ordinary metering.
+function visitBound(ir) {
+  const costs=[];
+  function cost([op,,id,args]) {
+    if (op==='repeat') return 10001;
+    if (op==='if') return Math.min(10001,1+cost(args[0])+Math.max(cost(args[1]),cost(args[2])));
+    const own=op==='call'?1+costs[id]:1;
+    return Math.min(10001,args.reduce((n,arg)=>n+cost(arg),own));
+  }
+  for (const [,,body] of ir) costs.push(cost(body));
+  return costs.at(-1);
+}
+
+function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=false, shifts=false) {
   verify(ir);
   if (pair) {
     // The closed root is a signature witness. Only its two literal
@@ -40,6 +55,17 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
   const emit = hex => bytes.push(...Buffer.from(hex,'hex'));
   const word = v => bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
   const mark = key => labels.set(key,bytes.length);
+  // d is a positive Int32 power of two. LEA cannot change flags.
+  // Select x+d-1 only when x<0, then round down with SAR.
+  function dividePower(d) {
+    if (d === 1) return;
+    emit('85c0'); // test eax,eax
+    if (d-1 <= 127) { emit('8d48'); bytes.push(d-1); }
+    else { emit('8d88'); word(d-1); } // lea ecx,[rax+d-1], flags preserved
+    emit('0f48c1'); // cmovs eax,ecx
+    if (d === 2) emit('d1f8');
+    else { emit('c1f8'); bytes.push(31-Math.clz32(d)); }
+  }
   function branch(hex,key) {
     emit(hex); refs.push([bytes.length,key]); word(0);
   }
@@ -313,14 +339,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
             // before sar so signed division truncates towards zero.
             const d = args[1][2];
             if ((d & (d-1)) === 0) {
-              if (d === 1) return;
-              emit('85c0'); // test eax,eax
-              if (d-1 <= 127) { emit('8d48'); bytes.push(d-1); }
-              else { emit('8d88'); word(d-1); } // lea ecx,[rax+d-1], flags preserved
-              emit('0f48c1'); // cmovs eax,ecx
-              if (d === 2) emit('d1f8');
-              else { emit('c1f8'); bytes.push(31-Math.clz32(d)); }
-              return;
+              return dividePower(d);
             }
           }
           load(args[1],true);
@@ -339,6 +358,9 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
     }
   }
 
+  // The private pair entry always starts with 10,000 fuel. No program
+  // can read unused fuel. Only omit per-node checks if Limit is impossible.
+  const proved=bounded && pair && visitBound(ir)<=10000;
   // SysV execute(void) preserves the caller's frame and r12. Align before
   // calling the private root. r12 anchors recovery through nested faults.
   if (sysv) emit('5541544883ec08'); // push rbp; push r12; sub rsp,8
@@ -374,7 +396,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
     mark(id);
     emit('554889e5'); // push rbp, mov rbp,rsp
     function expr([op,,k,args]) {
-      emit('41ffcb'); branch('0f88','Limit'); // dec r11d, js
+      if (!proved) { emit('41ffcb'); branch('0f88','Limit'); }
       const end = Symbol(), alt = Symbol();
       if (op === 'const') { emit('b8'); word(k); return; }
       if (op === 'param') {
@@ -384,6 +406,15 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
         expr(args[0]); emit('85c0'); branch('0f84',alt);
         expr(args[1]); branch('e9',end);
         mark(alt); expr(args[2]); mark(end); return;
+      }
+      // The bound already counts this literal. It is pure and excludes
+      // both division faults. The numerator still executes exactly once.
+      if (shifts && proved && op==='div' && args[1][0]==='const') {
+        const d=args[1][2];
+        if (d>0 && (d & (d-1))===0) {
+          expr(args[0]);
+          return dividePower(d);
+        }
       }
       for (const arg of args) { expr(arg); emit('50'); }
       if (op === 'call') {
@@ -443,6 +474,8 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
 }
 
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
+  sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
+  sysvBoundedText: ir => encode(ir,true,true,false,true,true),
   sysvDecisionText: ir => encode(ir,true,true,false,true),
   sysvRotationText: ir => encode(ir,true,true,true),
   sysvPairText: ir => encode(ir,true,true) };

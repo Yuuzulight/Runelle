@@ -2,7 +2,24 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir,pair=false,rotation=false,decision=false) {
+function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shifts=false) {
+  // Independent budget oracle. Simulate spending down with exact BigInt
+  // charges. Both possible continuations must fit the remaining budget.
+  const debits=[];
+  function spend([op,,id,children],available) {
+    const left=available-1n;
+    if (op==='repeat') return left-10001n;
+    if (op==='if') {
+      const after=spend(children[0],left);
+      const a=spend(children[1],after),b=spend(children[2],after);
+      return a<b?a:b;
+    }
+    const rest=children.reduce((fuel,t)=>spend(t,fuel),left);
+    return op==='call'?rest-debits[id]:rest;
+  }
+  if (bounded && pair && ir.length>2)
+    for (const f of ir) debits.push(-spend(f[2],0n));
+  const metered=!debits.length || debits.at(-1)>10000n;
   const out = [];
   const emit = (...instructions) => out.push(...instructions);
   emit('.intel_syntax noprefix','.text','push rbp','push r12','sub rsp,8',
@@ -233,7 +250,7 @@ function assembly(ir,pair=false,rotation=false,decision=false) {
   let serial = 0;
   function visit([op,,value,children],arity) {
     const id = serial++, next = 'N'+id, end = 'E'+id;
-    emit('dec r11d','{disp32} js limit');
+    if (metered) emit('dec r11d','{disp32} js limit');
     if (op === 'const') return emit('mov eax,'+value);
     if (op === 'param') return emit('{disp32} mov eax,[rbp+'+((arity+1-value)*8)+']');
     if (op === 'if') {
@@ -243,6 +260,16 @@ function assembly(ir,pair=false,rotation=false,decision=false) {
       emit('{disp32} jmp '+end,next+':');
       visit(children[2],arity);
       return emit(end+':');
+    }
+    if (shifts && !metered && op==='div' && children[1][0]==='const') {
+      const divisor=children[1][2];
+      for(let bits=0;bits<=30;bits++) {
+        if (2**bits!==divisor) continue;
+        visit(children[0],arity);
+        if (bits) emit('test eax,eax','lea ecx,[rax+'+(divisor-1)+']',
+          'cmovs eax,ecx','sar eax,'+bits);
+        return;
+      }
     }
     for (const child of children) {
       visit(child,arity);

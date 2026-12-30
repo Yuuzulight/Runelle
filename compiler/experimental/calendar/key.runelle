@@ -1,0 +1,21 @@
+program
+fn multiple(y:Int,k:Int)->Bool{return eq(mul(div(y,k),k),y)}
+fn feb(y:Int)->Int{return if multiple(y,4) {if multiple(y,100) {if multiple(y,400) {29} else {28}} else {29}} else {28}}
+fn days(y:Int,m:Int)->Int{return
+  if eq(m,2) {feb(y)} else {if eq(m,4) {30} else {if eq(m,6) {30} else {if eq(m,9) {30} else {if eq(m,11) {30} else {31}}}}}}
+fn pack(y:Int,m:Int,d:Int)->Int{return add(add(mul(y,512),mul(m,32)),d)}
+fn prior(y:Int,m:Int,n:Int)->Int{return pack(y,m,add(n,days(y,m)))}
+fn shift(y:Int,m:Int,n:Int)->Int{return
+  if lt(n,1) {
+    if eq(m,1) {prior(sub(y,1),12,n)} else {prior(y,sub(m,1),n)}
+  } else {
+    if lt(days(y,m),n) {
+      if eq(m,12) {pack(add(y,1),1,sub(n,days(y,m)))} else {pack(y,add(m,1),sub(n,days(y,m)))}
+    } else {pack(y,m,n)}
+  }}
+fn delta(k:Int)->Int{return if eq(k,37) {-1} else {if eq(k,38) {-7} else {if eq(k,39) {1} else {7}}}}
+fn key(v:Int,k:Int)->Int{return
+  if lt(k,37) {sub(0,v)} else {if lt(40,k) {sub(0,v)} else {
+    shift(div(v,512),sub(div(v,32),mul(div(v,512),16)),add(sub(v,mul(div(v,32),32)),delta(k)))
+  }}}
+return key(0,0)
