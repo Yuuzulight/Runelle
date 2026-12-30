@@ -23,5 +23,5 @@ jobs:
           node cli.js check compiler/experimental/static-c/offset.runelle
           node cli.js run compiler/experimental/static-c/offset.runelle
           node --test --test-reporter=tap tests/m11-abi.test.js
-      - name: Build without launch
-        run: node compiler/experimental/static-c/win-offset-build.js
+      - name: Verify and run both pinned Windows images
+        run: node compiler/experimental/static-c/win-offset-build.js --run

@@ -1,5 +1,6 @@
 'use strict';
-// Measurement only. The compiler and linker never receive user inputs.
+// No user-supplied source, paths, tools or images.
+const {host,target,coff,inspect,checkCaller}=require('./win-offset-proof');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
@@ -30,24 +31,48 @@ function compile(file,input,c=false) {
   const b=read(file);
   b.writeUInt32LE(0,4);
   fs.writeFileSync(path.join(cwd,file),b);
-  console.log(file,hash(b),hash(input));
-  for(let i=0;i<b.readUInt16LE(2);i++){
-    const at=20+40*i,n=b.readUInt16LE(at+32),r=b.readUInt32LE(at+24);
-    const text=b.subarray(b.readUInt32LE(at+20),b.readUInt32LE(at+20)+b.readUInt32LE(at+16));
-    console.log(b.toString('ascii',at,at+8).replaceAll('\0',''),text.length,hash(text),n,hash(b.subarray(r,r+n*10)));
-    if(i===0)console.log(text.subarray(0,70).toString('hex'),text.subarray(-85).toString('hex'));
-  }
+  return b;
 }
 try {
-  compile('offset.obj',source,true);
-  compile('ref.obj',reference);
-  for(const negative of [false,true]) {
-    compile('caller.obj',caller(data,negative));
+  const run=process.argv[2]==='--run';
+  assert.deepEqual(process.argv.slice(2),run?['--run']:[]);
+  const issuer=host();
+  const wire=fs.readFileSync(path.join(__dirname,'win-offset-manifest.json'),'utf8').replaceAll('\r\n','\n');
+  for(const id of ['positive','negative']) {
+    const session=issuer.begin(issuer.grant(id),id,target,wire,data.payload);
+    const assembly=caller(data,id==='negative');
+    session.inputs(JSON.stringify([hash(source),hash(reference),hash(assembly)]));
+    const leaf=compile('offset.obj',source,true),control=compile('ref.obj',reference);
+    const obj=compile('caller.obj',assembly);
+    assert.deepEqual(coff(leaf),coff(control));
+    const text=coff(obj,true);
+    checkCaller(text,data.args,session.image.text);
+    const broken=Buffer.from(obj);
+    broken[broken.readUInt32LE(44)+8]^=1;
+    assert.throws(()=>coff(broken,true));
+    session.objects(JSON.stringify([hash(leaf),hash(control),hash(obj)]));
     for(const name of ['offset','ref']) {
       tool('lld-link.exe',['/entry:start','/nodefaultlib','/machine:x64','/subsystem:console',
         '/timestamp:0','/nxcompat','/out:'+name+'.exe','caller.obj',name+'.obj']);
     }
-    assert.deepEqual(read('offset.exe'),read('ref.exe'));
-    console.log('PE',hash(read('offset.exe')));
+    const pe=read('offset.exe');
+    assert.deepEqual(pe,read('ref.exe'));
+    inspect(pe,text);
+    const opt=pe.readUInt32LE(60)+24,start=pe.readUInt32LE(opt+260);
+    for(const at of [opt+120,start+10,start+6027+39,start+7168]) {
+      const bad=Buffer.from(pe); bad[at]^=1;
+      assert.throws(()=>inspect(bad,text));
+    }
+    session.consume(hash(read('offset.exe')));
+    console.log(id,'checked',hash(pe));
+    if(run) {
+      const r=require('node:child_process').spawnSync(path.join(cwd,'offset.exe'),[],
+        {cwd,env,timeout:5000,maxBuffer:1024,windowsHide:true});
+      assert.ifError(r.error);
+      assert.equal(r.status,session.image.exit);
+      assert.equal(r.stdout.length+r.stderr.length,0);
+      console.log(id,'native exit',r.status,'expected records',data.expected.length);
+    }
+    assert.throws(()=>session.consume(hash(pe)),/Lifetime/);
   }
 } finally {fs.rmSync(cwd,{recursive:true,force:true});}
