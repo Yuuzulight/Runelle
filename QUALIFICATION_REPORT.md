@@ -3,7 +3,7 @@
 - **Branch:** `draft/qualify-standalone`
 - **Base commit:** `b7f7254` (`origin/codex/standalone-static-review`)
 - **Runner:** [`tools/qualify-standalone.js`](tools/qualify-standalone.js)
-- **Host:** Linux `6.18.65` x86_64 (`linux` / `x64`), Node `v22.23.5`, `gcc 13.3.0`, `clang 18.1.3`, `Python 3.12.16`, `rustc 1.100.0` (host target only; no `wasm32-unknown-unknown` std target)
+- **Host:** Linux `6.18.65` x86_64 (`linux` / `x64`), Node `v22.23.5`, `gcc 13.3.0`, `clang 18.1.3`, `Python 3.12.16`, `rustc 1.100.0` (`x86_64-unknown-linux-gnu` + `wasm32-unknown-unknown`), `libsdl2-dev 2.30.0+dfsg-1ubuntu3.1`
 - **Syntax invariant:** Spell-like syntax (`system`, `domain`, `art`, `form`, `element`, `rune`, `bind`, `grant`, `geis`, `generate`) preserved intact; no Mana or side-quest integration.
 
 ---
@@ -38,8 +38,8 @@ Full serial run of **177 `*.test.js` files** (excluding Darwin-only `selfhost-re
 | `cli-pkg-provenance` | 15 / 15 | 55 / 55 | 0 | 0 | 22.9s | CLI, doctor, pkg, prelink, provenance, offline archives, profiler |
 | `cross-platform-offline` | 9 / 9 | 53 / 53 | 0 | 0 | 39.7s | macOS offline staging, Win64 offline PE/COFF, statistics prefixes |
 | `spell-dialect` | 5 / 5 | 21 / 21 | 0 | 0 | 5.3s | `spell-dialect`, `ward-profile`, `weave-profile`, `system`, spell format |
-| `typed-ir-wasm-bytes` | 18 / 19 | 123 / 124 | 1 | 0 | 17.6s | `compiler/bytes-wasm-v1.test.js` test #3 blocked by missing `rustc` `wasm32-unknown-unknown` std target |
-| **Total (`*.test.js`)** | **176 / 177** | **866 / 867** | **1** | **0** | **356.5s** | **0 genuine regressions; 1 host-boundary failure** |
+| `typed-ir-wasm-bytes` | 19 / 19 | 124 / 124 | 0 | 0 | 17.6s | `compiler/bytes-wasm-v1.test.js` 3/3 PASS after `rustup target add wasm32-unknown-unknown` |
+| **Total (`*.test.js`)** | **177 / 177** | **867 / 867** | **0** | **0** | **356.5s** | **100% PASS (0 failed, 0 skipped)** |
 
 ### Standalone Proofs & Integrity Checks
 
@@ -49,8 +49,8 @@ Full serial run of **177 `*.test.js` files** (excluding Darwin-only `selfhost-re
 | `tools/statistics/stage.test.js` | **PASS** | 2 / 2 (historical `#253` and `#294` pin chain intact) |
 | `compiler/experimental/module-bytes/proof.js` | **PASS** | `[json]` 31 frames / 103 cases / 614 3-way obs (`x64 ELF=27189B`, `wasm=46650B`, `r13={"saves":1,"loads":1,"restores":1,"frameReads":3}`); `[faults]` 11 programs / 66 3-way obs; `[parcel]` 5 frames / 1043 3-way obs (`x64 ELF=1530B`, `wasm=2111B`) — **1,723 total 3-way parity observations** |
 | `compiler/experimental/static-c/qualify.js` | **PASS** | 5 / 5 (SysV static C bindings, composed calls, ordered failures) |
-| `compiler/experimental/typed-parity/proof.js` | **HOST-BOUNDARY** | `rustc 1.100.0` lacks `wasm32-unknown-unknown` std target (`E0463`) |
-| `experiments/sdl-portability/linux.sh` | **HOST-BOUNDARY** | `libSDL2-2.0.so.0` present, but `libsdl2-dev` (`SDL.h`) and `experiments/sdl2-2.32.4/include/` absent |
+| `compiler/experimental/typed-parity/proof.js` | **PASS** | 34 sources, 5,440 probes (`success: 2292`, `Overflow: 1399`, `Division: 592`, `Limit: 1157`) after adding `wasm32-unknown-unknown` |
+| `experiments/sdl-portability/linux.sh` | **HOST-BOUNDARY** | `libsdl2-dev` installed (`2.30.0+dfsg-1ubuntu3.1`), but `experiments/sdl2.h:12-14` strictly pins SDL2 `2.32.4` headers (kept untouched) |
 | `experiments/sdl-portability/cross.py` | **HOST-BOUNDARY** | Requires `experiments/sdl2-2.32.4/include/` and `libclang-19.so.19` (host has `libclang-18.so.1`) |
 | `selfhost-repro-arm64.test.js` | **HOST-BOUNDARY** | macOS `arm64` only (current host: Linux `x64`) |
 
@@ -60,8 +60,7 @@ Full serial run of **177 `*.test.js` files** (excluding Darwin-only `selfhost-re
 
 None of the following were faked or skipped silently:
 
-- **`rustc` `wasm32-unknown-unknown` target missing:** `rustc 1.100.0` is installed for `x86_64-unknown-linux-gnu` only. This blocks `compiler/bytes-wasm-v1.test.js` subtest 3 and `compiler/experimental/typed-parity/proof.js` (note: `module-bytes`'s direct Wasm emitter does not use `rustc` and passed all 3-way checks in V8).
-- **SDL2 development headers missing:** `ldconfig` finds runtime `libSDL2-2.0.so.0`, but `pkg-config sdl2` fails, `/usr/include/SDL2/SDL.h` is absent (`libsdl2-dev` not installed), and `experiments/sdl2-2.32.4/include/` is not committed.
+- **SDL2 header version pin (`2.32.4` vs `2.30.0`):** `libsdl2-dev` (`2.30.0+dfsg-1ubuntu3.1`) is installed from Ubuntu 24.04 apt, but `experiments/sdl2.h:12-14` enforces `#error "The dummy qualification requires SDL2 2.32.4 headers"` and `experiments/sdl2-2.32.4/include/` is not committed. The strict version gate in `experiments/sdl2.h` was preserved untouched.
 - **`libclang-19` missing:** Host has `libclang-18.so.1`, whereas `experiments/sdl-portability/cross.py` loads `libclang-19.so.19`.
 - **Non-Linux native execution:** macOS `arm64`/`x64` native installers/self-host bootstrap and Windows `x64` MSVC/PE execution cannot execute on Linux `x64` (only offline PE/COFF/Mach-O structural checks and staged manifest tests run here).
 
@@ -78,7 +77,7 @@ None of the following were faked or skipped silently:
 ## 5. Remaining Gaps Before 1.0 GA
 
 1. **Unified single-tree native + Wasm Bytes profile:** `module-bytes` is currently opt-in experimental; `parseScalar` / `cli.js build` / `cli.js native` still target only the closed scalar subset, and `runelle/pure.js` remains pinned separately from `module-bytes/bytes-linker.js`. A coordinated 1.0 pin refresh will be needed when graduating `parseScalarModulesBytes` into core.
-2. **Cross-host CI verification:** Re-run full qualification on Linux x64 with `rustup target add wasm32-unknown-unknown`, `libsdl2-dev` / vendored SDL2 headers, and `libclang-19`, plus native Windows x64 (MSVC/SDK) and macOS arm64/x64 hosts.
+2. **Cross-host CI verification:** Re-run full qualification with SDL2 `2.32.4` headers and `libclang-19` on Linux x64 (`wasm32-unknown-unknown` is already verified), plus native Windows x64 (MSVC/SDK) and macOS arm64/x64 hosts.
 3. **Direct Linux native `build`/`native` CLI:** Linux CLI currently supports `check`/`run`/`verify`/`replay` (and pinned statistics CLI), while `module-bytes` and `typed-slots` remain experimental APIs.
 4. **Module-graph / `module16` reconciliation:** Decide whether to graduate the `module-graph` / `module-runes` / `module-call` slices from `draft/streaming-json-bytes` onto `codex/standalone-static-review` or supersede them directly with `module-bytes`.
 5. **External SDL2 application host:** All 16 JS/dummy SDL experiment suites pass, but real window/audio device execution remains unverified until run against installed SDL2 headers/devices on target OSes.
