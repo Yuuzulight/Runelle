@@ -19,8 +19,8 @@ function locations(program, source) {
     function mark() {
       if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start });
     }
-    if (['map', 'filter', 'any', 'all'].includes(node.kind)) throw new Fault('UnsupportedOperation');
-    if (['field', 'size', 'push', 'at', 'fold'].includes(node.kind)) {
+    if (['map', 'filter'].includes(node.kind)) throw new Fault('UnsupportedOperation');
+    if (['field', 'size', 'push', 'at', 'fold', 'any', 'all'].includes(node.kind)) {
       const [receiver, arg] = node.args;
       expression(receiver, frame);
       take('.');
@@ -31,7 +31,8 @@ function locations(program, source) {
       }
       take(node.kind); take('(');
       if (arg) expression(arg, frame);
-      if (node.kind === 'fold') { take(','); take(names.get(node.fn)); }
+      if (node.kind === 'fold') take(',');
+      if (node.fn) take(names.get(node.fn));
       take(')');
       return;
     }

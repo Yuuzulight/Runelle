@@ -53,6 +53,17 @@ function liveSession(source, data = false) {
       }
       return value;
     }
+    if (data && (node.kind === 'any' || node.kind === 'all')) {
+      // Only the checker-selected body runs. Keep Runelle's numeric Bool
+      // representation until the root result or an inspector snapshot.
+      const decisive = node.kind === 'any' ? 1 : 0;
+      const [items] = args;
+      for (let i = 0; i < items.length; i++) {
+        const answer = yield* visit(node.fn.body, [items[i], i], depth + 1);
+        if (answer === decisive) return decisive;
+      }
+      return 1 - decisive;
+    }
     if (data && node.kind === 'fold') {
       const [items, seed] = args;
       let value = seed;

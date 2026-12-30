@@ -65,11 +65,11 @@ row with `true` and 7. The next stop shows the row with `false` and 8,
 with the accumulator already at 7. The program returns 7.
 
 Supported additions include form construction and projection, enum
-construction and `match`, empty collections, `push`, `at`, `size` and `fold`. A
-method or field stop precedes evaluation of its receiver. A constructor
+construction and `match`, empty collections, `push`, `at`, `size`, `fold`,
+`any` and `all`. A method or field stop precedes evaluation of its receiver. A constructor
 stop starts at `generate` when present. All calls share 4096 collection
-slots and 10000 expression visits. The debugger rejects `map`,
-`filter`, `any` and `all` before the first stop, even in unused bodies.
+slots and 10000 expression visits. The debugger rejects `map` and
+`filter` before the first stop, even in unused bodies.
 Jobs, modules, byte inputs, strings, constants, traits and generics are
 outside this mode. Live data has no rewind.
 
@@ -89,6 +89,24 @@ once. Only the selected arm runs, even when the source lists variants
 in a different order from the declaration. Payloads are visible within
 their arm, including nested matches, and disappear on exit. Entering an
 arm does not increase call depth. The example returns 42.
+
+For a short-circuit predicate, try this live data session.
+
+```text
+"program\ncollection N(Int,3)\nfn hit(x:Int,i:Int)->Bool {\n  return eq(div(6,x),2)\n}\nreturn N().push(6).push(3).push(0).any(hit)"
+break 4
+continue
+continue
+continue
+quit
+```
+
+The receiver is built first. The named, checked predicate sees the item
+and its zero-based index in collection order. Stops show `(6,0)` and
+`(3,1)`. The second call returns true, so `any` skips the division by
+zero in the third call. With `all` the first false result ends the
+search. An empty collection calls no predicate and yields false for
+`any` or true for `all`. Skipped calls consume no fuel.
 
 The in-process `dataInspector(source)` returns frozen local snapshots.
 Collections list ordered `items`, forms list named fields, and enum

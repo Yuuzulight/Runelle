@@ -150,7 +150,9 @@ test('opt-in boundary rejects unsupported dead code, inputs and commands without
     ['program enum E(A,B) return match(E.A()){A()->0}', 'NonExhaustive'],
     ['program enum E(A:Int) fn dead(x:E)->Int{return match(x){A(x)->1}} return 0', 'Duplicate'],
     ['program collection N(Int,2) enum E(A,B) fn p(v:Int,i:Int)->Bool{return true} ' +
-      'return match(E.A()){A()->true,B()->N().any(p)}', 'UnsupportedOperation'],
+      'return match(E.A()){A()->true,B()->N().filter(p).any(p)}', 'UnsupportedOperation'],
+    ['program collection N(Int,2) return N().any(missing)', 'Unknown'],
+    ['program collection N(Int,2) fn bad(x:Int,i:Int)->Int{return x} return N().all(bad)', 'Type'],
   ]) assert.deepEqual(invoke(source, ['continue'], 1), [{ status: 'closed', error }]);
   const [start, back, edit, current] = invoke(rows, ['back', 'inspect row.n', 'inspect']);
   assert.equal(back.error, 'Command');
@@ -226,5 +228,95 @@ test('match subject, selected faults and payload fuel boundaries match interpret
       assert.equal(end.operation, 'param');
       assert.deepEqual(end.locals, [{ name: 'x', type: 'Int', value: 7 }]);
     }
+  }
+});
+
+function predicate(method) {
+  return [
+    'system',
+    'form Row(n:Int)',
+    'collection Rows(Row,3)',
+    'art test(row:Row,i:Int)->Bool {',
+    '  return if eq(i,2) { eq(div(1,0),0) } else { ' +
+      (method === 'any' ? 'eq(row.n,7)' : 'not(eq(row.n,7))') + ' }',
+    '}',
+    'art run(xs:Rows)->Int {',
+    '  return if xs.' + method + '(test) {',
+    '    1 } else { 0 }',
+    '}',
+    'return run(Rows().push(Row(3)).push(Row(7)).push(Row(9)))',
+  ].join('\r\n');
+}
+
+test('live predicates suspend before EOF, short-circuit and return to the caller scope', { timeout: 15000 }, async t => {
+  for (const method of ['any', 'all']) {
+    const source = predicate(method);
+    const [, , op, , first, same, step, second, , caller, done] = await interactive(t, source,
+      ['break 8:16', 'continue', 'break 5', 'continue', 'inspect', 'step', 'continue', method === 'any' ? 'break 9:5' : 'break 9:16', 'continue', 'continue']);
+    assert.equal(op.operation, method);
+    assert.equal(first.function, 'test');
+    assert.equal(first.depth, 2);
+    assert.deepEqual(first.locals, [
+      { name: 'row', type: 'Row', value: { type: 'Row', items: [{ name: 'n', value: 3 }] } },
+      { name: 'i', type: 'Int', value: 0 },
+    ]);
+    assert.deepEqual(first, same);
+    assert.equal(step.operation, 'eq');
+    assert.equal(second.locals[0].value.items[0].value, 7);
+    assert.equal(second.locals[1].value, 1);
+    assert.equal(caller.function, 'run');
+    assert.deepEqual(caller.locals.map(local => local.name), ['xs']);
+    assert.equal(done.value, pure.run(source));
+    assert.equal(done.step, profilePure(source).steps);
+  }
+});
+
+test('quitting a suspended predicate discards pending operations and preserves immutable views', t => {
+  const reductions = t.mock.method(pure, 'evaluate');
+  for (const method of ['any', 'all']) {
+    const session = dataInspector(predicate(method));
+    session.command('break 5');
+    const first = session.command('continue');
+    assert.throws(() => { first.locals[0].value.items[0].value = 7; }, TypeError);
+    assert.deepEqual(session.command('inspect'), first);
+    assert.equal(session.command('quit').status, 'closed');
+    assert.equal(session.command('continue').status, 'closed');
+  }
+  assert.ok(reductions.mock.calls.every(c => c.arguments[0].kind !== 'eq'));
+});
+
+test('predicate results and fuel match at each decisive index, empty and no-hit paths, and first faults', () => {
+  for (const method of ['any', 'all']) {
+    const decisive = method === 'any';
+    const prefix = 'program collection Flags(Bool,4) fn test(v:Bool,i:Int)->Bool{return v} return Flags()';
+    for (const position of [-1, 0, 1, 2, 3, 4]) {
+      const receiver = Array.from({ length: position === -1 ? 0 : 4 },
+        (_, i) => '.push(' + (i === position ? decisive : !decisive) + ')').join('');
+      const result = checkOutcome(prefix + receiver + '.' + method + '(test)',
+        position >= 0 && position < 4 ? decisive : !decisive);
+      assert.equal(result.step, position === -1 ? 2 : 10 + Math.min(position + 1, 4));
+    }
+    const source = predicate(method).replace('Row(7)', 'Row(6)');
+    const fault = checkOutcome(source, 'Division');
+    assert.equal(fault.function, 'test');
+    assert.equal(fault.locals[1].value, 2);
+    checkOutcome(source.replace('div(1,0)', 'add(2147483647,1)'), 'Overflow');
+    // The receiver is strict even if its first item would decide the result.
+    const strict = prefix + '.push(' + decisive + ').push(eq(div(1,0),0)).' + method + '(test)';
+    assert.equal(checkOutcome(strict, 'Division').function, null);
+  }
+});
+
+test('a decisive last charge avoids a second callback while a nondecisive result exhausts fuel', () => {
+  for (const method of ['any', 'all']) {
+    const decisive = method === 'any';
+    const build = first => 'program collection F(Bool,2) fn keep(v:Bool,i:Int)->Bool{return v} ' +
+      'fn test(v:Bool,i:Int)->Bool{return repeat(9991,v,keep)} return F().push(' +
+      first + ').push(true).' + method + '(test)';
+    assert.equal(checkOutcome(build(decisive), decisive).fuel, 0);
+    const fault = checkOutcome(build(!decisive), 'Limit');
+    assert.equal(fault.fuel, 0);
+    assert.equal(fault.function, 'test');
+    assert.equal(fault.locals[1].value, 1);
   }
 });
