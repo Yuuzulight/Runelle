@@ -97,20 +97,26 @@ function read(file) {
   } finally { fs.closeSync(fd); }
 }
 
-function main(args) {
+function formatFiles(argv, help = usage) {
+  const args = argv.slice();
   const flags = new Set();
   while (args[0]?.startsWith('-')) {
     const flag = args.shift();
-    if (!['--check','--library'].includes(flag) || flags.has(flag)) throw Error(usage);
+    if (!['--check','--library'].includes(flag) || flags.has(flag)) throw Error(help);
     flags.add(flag);
   }
   const library = flags.has('--library');
   if (args.length < (library ? 2 : 1) || args.length > MAX_MODULES+1 ||
-      args.some(arg=>!arg || arg.startsWith('-'))) throw Error(usage);
+      args.some(arg=>!arg || arg.startsWith('-'))) throw Error(help);
   const [entry,...libs] = args.map(read);
   const output = format(entry,libs,library);
-  if (!flags.has('--check')) return process.stdout.write(output);
-  if (output !== (library ? libs[0] : entry)) {
+  return { output, check:flags.has('--check'), changed:output !== (library ? libs[0] : entry) };
+}
+
+function main(args) {
+  const { output, check, changed } = formatFiles(args);
+  if (!check) return process.stdout.write(output);
+  if (changed) {
     console.error('NeedsFormatting');
     process.exitCode = 1;
   }
@@ -125,4 +131,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { format };
+module.exports = { format, formatFiles };

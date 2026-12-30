@@ -3,6 +3,26 @@
 From a checkout containing this draft, run with Node 22.13 or later.
 
 ```sh
+node cli.js format --help
+node cli.js format examples/system/geis-invoke.runelle
+node cli.js format --check sum.runelle
+node cli.js format --library examples/system/main.runelle examples/system/math.runelle
+```
+
+The CLI loads the same formatter in process. Text mode writes exactly the
+formatted bytes, including the original final newline choice. Use
+`--format=json` for the CLI envelope. A successful check is silent in text
+mode and returns `OK` in JSON. The main CLI exits 1 for `NeedsFormatting`
+and for other errors. Check the diagnostic code to distinguish them.
+`format --help --format=json` reports `result.entryPresent` without loading
+the tool. Source installs without this optional entry return
+`UnsupportedProfile` for a format request.
+
+## Standalone entry point
+
+The original command keeps its own exit codes.
+
+```sh
 node tools/format examples/system/geis-invoke.runelle
 node tools/format --check sum.runelle
 node tools/format examples/system/main.runelle examples/system/math.runelle
@@ -65,7 +85,7 @@ Its importer can still be formatted independently.
 From the repository root run
 
 ```sh
-node --test tools/format/format.test.js tools/format/corpus.test.js
+node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js
 ```
 
 The corpus tests use the interpreter for known fixtures only. They compare
