@@ -1,0 +1,3 @@
+system
+access projection.score
+return 0
