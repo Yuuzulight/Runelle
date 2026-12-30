@@ -26,5 +26,5 @@ jobs:
           if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
           Write-Host "CLI $check $value"
           node --test --test-reporter=tap tests/m11-abi.test.js
-      - name: Measure the freestanding Wasm build without execution
-        run: node compiler/experimental/static-c/runtime-wasm.js
+      - name: Verify and execute the isolated Wasm return
+        run: node compiler/experimental/static-c/runtime-wasm.js --probe

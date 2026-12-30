@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "origin": "5ad5fba857e797628b631b96a31471814cb1e6a4",
+  "baseline": "5b2d9889af0ea5ae23953f115339cf6248742b0071aee4e421e3a8b257553a57",
+  "program": "be2c58161172c141a644fa29c7f5bdcc4d5894a89c668ec006081b05f187f611",
+  "source": "3303d889bc39514ac8c84f42daaf6018634b01bbbb0c29d5a579d38c0652899b",
+  "operation": "runelle_demo_parts",
+  "arguments": ["Int32", "Int16"],
+  "returns": ["Int32", "Int16", "UInt16"],
+  "order": "little-endian",
+  "fuel": 10000,
+  "calls": 1,
+  "imports": [],
+  "linux-x64": {
+    "abi": "SysV-AMD64",
+    "registers": ["edi", "si", "rax"],
+    "caller": "818ec9f69582d2c4950919299bb62ff5a9e0d15da39b3954c2d98a7c1767bb6f",
+    "reference": "f9e42ea191df8719e598828dd9358b8c161333062fb1d4c54df05732eeaf3993",
+    "objects": [
+      "13db8c75654fe6961cfd61d76b1dadca63c1570a2baa44d73de989a431693321",
+      "ece7de5cd5a5acbd9d14cdaa34119e1b2f596dfe9f2d7a6f0807dbbc74c3ad35",
+      "d1964f5139a319e2247dedd9c7fdac16a04e57faad7fd836447d8541640fc99a"
+    ],
+    "image": "94f9fbb9fc68e887aa1db0614e0bfff001a295e1d94069487283f46f7be43314"
+  },
+  "windows-wasm32": {
+    "abi": "parts_word(i32,i32)->i64",
+    "caller": "14a50a8f0b801b86bd57d103da85cf498709fcc83362919b81175cc0bb632051",
+    "objects": ["dfd5fb9de202654a374107fe34d823e4a92ace3074701eca1650a6eb46b5c704"],
+    "linked": "010bb8719b2266270e87d731b257d3481b881dda806ac222bf36fbcc7f057998",
+    "image": "d8cfb0e3ae726531dc0aa45f0722326c15e30b6b3993d1affaed7d78432a9f40"
+  }
+}
