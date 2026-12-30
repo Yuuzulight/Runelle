@@ -1,0 +1,14 @@
+program input Bytes
+struct WindowSize(width:Int,height:Int)
+fn layout(axis:Int,edge:Int)->WindowSize {
+  return if lt(edge,16) { WindowSize(0,0) } else {
+    if lt(32,edge) { WindowSize(0,0) } else {
+      if eq(axis,0) { WindowSize(edge,mul(edge,2)) } else {
+        if eq(axis,1) { WindowSize(mul(edge,2),edge) } else { WindowSize(0,0) }
+      }
+    }
+  }
+}
+return if eq(length(input()),2) {
+  layout(byte(input(),0),byte(input(),1))
+} else { WindowSize(0,0) }
