@@ -91,3 +91,44 @@ from the checkout root use a fresh output name.
 
 Expect false. This CLI command runs ordinary interpreted Bytes source.
 Only the private probe admits the typed frame for native execution.
+
+## Separate PairInput2 indexed map
+
+The private compileMap entry takes the existing
+[PairInput2 source and frame](FORM_PAIR_DERIVED.md). Run the documented
+parcel-input.runelle CLI example for a result of 20. This is the two-slot
+wire format with zero through two live records. PairInput3 retains its
+eight-row fold and all support. Neither accepts the other's wire.
+
+    node --test --test-name-pattern='PairInput2|PairInput Linux objects|PairInput3 Win64 all fuel' compiler/experimental/form-record-objects.test.js compiler/experimental/form-win64-pair.test.js
+
+Only the complete Bool/Int constructor, rows builder, indexed active
+score and checked total are accepted, including nominal renames. Host
+checks bind the ordered descriptor and require canonical flags, zero
+unused rows and zero padding. The leaf rechecks header, payload length,
+count and padding. It uses the existing fuel, frame and disjoint 80-byte
+slot ABI. Live rows start at frame offset 12 with stride 8. Their last
+possible byte is 27. They remain immutable. The destination holds the
+number of completed scores followed by zero-padded Int lanes at offsets
+8 and 16. No partial destination is returned to Runelle. The private
+probe checks its entire contents even on a fault.
+
+The empty program costs 17 visits. For one or two rows, construction
+costs 15 plus 46 per row plus two per negative weight. The signed
+decoder is total and reads only validated words. Both rows are built
+before map, so sign costs are charged before either callback. No more
+than five storage units are needed for pushes and map. Each active score
+takes seven visits including the checked weight plus index. Inactive
+scores take four and store zero without evaluating that addition.
+Only completed scores advance the count. The one-row projection costs
+13 visits. The two-row total costs 17 and adds only after both scores
+succeed. A callback overflow leaves just the earlier score, while a
+total overflow leaves both. Fuel is checked before each potential fault
+and publication. The independent model uses BigInt arithmetic and checks
+budgets 0 through 142 inclusive, 9999 and 10000.
+
+The native test uses Parcel, Ticket and CalibratedMeasure with 20 inputs
+each, including both immediate encodings of the length guard. ML64 and
+LINK checks precede launch. Clean and dirty high fuel halves are compared
+against the full probe record. No generic map callback or public native
+entry is added.
