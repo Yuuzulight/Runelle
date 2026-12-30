@@ -156,6 +156,21 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
       if (op==='if') {
         const [test,left,right]=args;
         const [x,y]=test[3], other=Symbol();
+        // Nonnegative index or literal default. Unsigned x < k rejects
+        // every negative Int32 for positive signed k. No arm has work
+        // to speculate: only a live argument and a literal are selected.
+        if(rank==='index' && test[0]==='lt' && y[0]==='const' && y[2]===0 &&
+           left[0]==='const' && right[0]==='if') {
+          const [upper,inside,outside]=right[3], [v,k]=upper[3];
+          if(upper[0]==='lt' && v[2]===x[2] && k[0]==='const' && k[2]>0 &&
+             param(inside) && inside[2]===x[2] && outside[0]==='const' && outside[2]===left[2]) {
+            compare(v,k);
+            emit('b8');word(left[2]);
+            emit(x[2]===0?'0f42c7':'0f42c6'); // cmovb eax,edi/esi
+            if(left[2]<0) emit('4898');
+            return emit('c3');
+          }
+        }
         compare(x,y);
         if(!linear) branch(test[0]==='lt'?'0f8d':'0f85',other);
         let yes=hazards, no=hazards;
@@ -192,7 +207,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
       // Disable calls. Only total comparisons and atomic returns remain.
       // At most 3 root visits + 32*4 per path + one selected leaf.
       if (eligible(ir[0][2],false)) {
-        if(rank!=='share'||!share(ir[0][2])) tree(ir[0][2]);
+        if((rank!=='share' && rank!=='index')||!share(ir[0][2])) tree(ir[0][2]);
         return finish();
       }
     } else if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
@@ -542,6 +557,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
   sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
   sysvBoundedText: ir => encode(ir,true,true,false,true,true),
+  sysvIndexText: ir => encode(ir,true,true,false,true,false,false,ir.length===2?'index':'guard'),
   sysvShareText: ir => encode(ir,true,true,false,true,false,false,ir.length===2?'share':'guard'),
   sysvGuardText: ir => encode(ir,true,true,false,true,false,false,'guard'),
   sysvRankRangeText: ir => encode(ir,true,true,false,true,false,false,'range'),

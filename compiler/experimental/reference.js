@@ -77,7 +77,7 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
           lines.push('cmp '+x+','+y,'{disp32} '+(cond[0]==='eq'?'jne ':'jge ')+tag);
           const start=lines.length;
           if (!renderTree(l,root,[...path,[cond,true]])) return false;
-          if(rank==='share' && entry===0 && path.every(([,truth])=>!truth))
+          if((rank==='share'||rank==='index') && entry===0 && path.every(([,truth])=>!truth))
             spans.push([start,lines.length]);
           lines.push(tag+':');
           return renderTree(r,root,[...path,[cond,false]]);
@@ -99,6 +99,24 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
       }
       if (entry===0) {
         if (renderTree(ir[entry][2],false)) {
+          // Independent peephole over the fully laid out signed branches.
+          function finish(listing) {
+            if(rank==='index') for(let i=0;i+12<listing.length;i++) {
+              const block=listing.slice(i,i+13);
+              if(!['cmp edi,0','cmp esi,0'].includes(block[0])) continue;
+              const reg=block[0].slice(4,7),fallback=block[2].slice(8);
+              const high=block[6].slice(8);
+              if(!/^[1-9][0-9]*$/.test(high)) continue;
+              const first=block[5].slice(0,-1),last=block[10].slice(0,-1);
+              if(!same(block,['cmp '+reg+',0','{disp32} jge '+first,'mov eax,'+fallback,
+                'cdqe','ret',first+':','cmp '+reg+','+high,'{disp32} jge '+last,
+                'movsxd rax,'+reg,'ret',last+':','mov eax,'+fallback,'cdqe']) ||
+                listing[i+13]!=='ret') continue;
+              listing.splice(i,14,block[6],block[2],'cmovb eax,'+reg,
+                ...(Number(fallback)<0?['cdqe']:[]),'ret');
+            }
+            return listing.concat('').join('\n');
+          }
           // Compare symbolic instruction spans independently of IR
           // equality. Renumber internal labels relative to each arm.
           if(spans.length) {
@@ -119,10 +137,10 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
             if(shared) {
               head.push(...lines.slice(spans.at(-1)[1]+1));
               for(const {label,arm} of blocks.values()) head.push(label+':',...arm);
-              return head.concat('').join('\n');
+              return finish(head);
             }
           }
-          return lines.concat('').join('\n');
+          return finish(lines);
         }
       } else if (renderTree(ir[entry][2],true)) {
         // The unique transfer path accounts for all internal nodes

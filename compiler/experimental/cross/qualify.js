@@ -10,7 +10,7 @@ const {validate,validateLinked}=require('../validate');
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const {compilePairInline}=require('../linux-x64');
-const sharing=['share','share-pilot','share-confirm'].includes(process.argv[2]);
+const sharing=['index','index-pilot','index-confirm','share','share-pilot','share-confirm'].includes(process.argv[2]);
 const pilot=process.argv[2]==='pilot';
 assert(process.argv.length===(pilot||sharing?3:2));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
