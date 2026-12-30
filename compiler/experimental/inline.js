@@ -3,7 +3,7 @@ const {sysvShiftText}=require('../x64');
 
 // Private SysV pair only. Build the exact fallback first, including IR,
 // signature and target checks. Never splice partial output into it.
-function inlineText(ir,branches=false) {
+function inlineText(ir,branches=false,terminal=false) {
   const fallback=sysvShiftText(ir);
   if(ir.length<3) return fallback;
   const bytes=[],refs=[],labels=new Map();
@@ -24,7 +24,16 @@ function inlineText(ir,branches=false) {
   // every reachable call site including both sides of each branch.
   let remaining=1024-3;
   function visit([op,,id,args],base,top,otherwise=null) {
-    if(--remaining<0 || op==='repeat') throw refuse;
+    if(--remaining<0) throw refuse;
+    if(op==='repeat') {
+      // Only a literal count outside the language domain is terminal.
+      // Both arguments still run, including checked faults in the seed.
+      const [kind,,count]=args[0];
+      if(!terminal || kind!=='const' || (count>=0 && count<=10000)) throw refuse;
+      visit(args[0],base,top);
+      visit(args[1],base,top);
+      return emit('b802000080c3'); // Limit, leaf RSP unchanged
+    }
     const left=()=>visit(args[0],base,top);
     if(op==='const') {emit('b8');word(id);return;}
     if(op==='param') {
