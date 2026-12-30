@@ -1,0 +1,44 @@
+name: Combined standalone Windows x64 offset check
+on:
+  push:
+    branches: [qualify/standalone-offset-review]
+    paths:
+      - '.github/workflows/standalone-offset-review.yml'
+permissions:
+  contents: read
+jobs:
+  offset:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 17eefa4d1c33b08013df98538a9f8b03bf75a226
+          persist-credentials: false
+      - name: Verify combined checkout and tool versions
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git log -1 --format="%H %T %P"
+          if ((git rev-parse HEAD) -ne '17eefa4d1c33b08013df98538a9f8b03bf75a226') { throw 'Head mismatch' }
+          if ((git rev-parse 'HEAD^{tree}') -ne 'f06c99d2796a5bfeb42013b59b1c22a3d6985f34') { throw 'Tree mismatch' }
+          if ((git rev-parse 'HEAD:compiler/experimental/static-c') -ne '54130a4aae1db3e80ded174571fe4cb6f30ecf49') { throw 'Profile mismatch' }
+          if ((Get-FileHash tools/statistics/files.json).Hash -ne '211062ef28be1b2d3c9f68b18014ae6afac0b89720b7e3965997a354d9338989') { throw 'Inventory mismatch' }
+          foreach ($tool in @('clang.exe','lld-link.exe')) {
+            $path = Join-Path 'C:\Program Files\LLVM\bin' $tool
+            Write-Host $tool (Get-Item $path).VersionInfo.FileVersion (Get-FileHash $path).Hash
+          }
+          git diff --exit-code HEAD
+      - name: Check CLI and existing Clang layouts
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $source = 'compiler/experimental/static-c/offset.runelle'
+          $check = node cli.js check $source
+          $value = node cli.js run $source
+          if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
+          Write-Host "CLI $check $value"
+          node --test --test-concurrency=1 --test-reporter=tap tests/m11-abi.test.js compiler/experimental/static-c/manifest-check.js compiler/experimental/static-c/qualify.js compiler/experimental/static-c/offset-check.js compiler/experimental/static-c/win-offset-check.js
+      - name: Verify and run both pinned Windows images
+        run: node compiler/experimental/static-c/win-offset-build.js --run
