@@ -1,0 +1,19 @@
+program input Bytes
+struct Span(start:Int,width:Int)
+collection Spans(Span,8)
+collection Offsets(Int,8)
+fn high(x:Int)->Int{return if lt(x,128){x}else{sub(x,256)}}
+fn signed(atByte:Int)->Int{
+  return add(mul(high(byte(input(),add(atByte,3))),16777216),
+    add(mul(byte(input(),add(atByte,2)),65536),
+      add(mul(byte(input(),add(atByte,1)),256),byte(input(),atByte))))
+}
+fn span(k:Int)->Span{return Span(signed(k),signed(add(k,4)))}
+fn rows(n:Int)->Spans{
+  return if eq(n,0){Spans()}else{
+    if eq(n,1){Spans().push(span(4))}else{Spans().push(span(4)).push(span(12))}
+  }
+}
+fn endOffset(s:Span,i:Int)->Int { return add(s.start,s.width) }
+fn consecutive(end:Int,i:Int)->Bool { return eq(end,mul(add(i,1),3)) }
+return rows(byte(input(),3)).map(Offsets,endOffset).all(consecutive)

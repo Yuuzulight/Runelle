@@ -26,17 +26,23 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
   const pairs=Array.from(p.data.values()).some(d=>d.kind==='collection' &&
     p.data.get(d.element)?.members?.size===2);
   if (pairs && limit!==8) throw Error('Invalid pair capacity');
-  const stride=pairs?8:4;
-  const bytesPerCollection=Math.ceil((limit+1)*stride/16)*16;
+  const nestedRows=pairs && Array.from(p.data.values()).some(d=>d.kind==='collection' &&
+    p.data.get(d.element)?.kind==='struct' && lanes(d.element)>2);
+  if (nestedRows && largest!==4) throw Error('Invalid nested capacity');
+  const repeats=n=>n.kind==='repeat'||(n.args||[]).some(repeats);
+  const variable=p.hasInput && pairs && routines.some(f=>repeats(f.body));
+  const stride=nestedRows?16:pairs?8:4;
+  const bytesPerCollection=Math.ceil(((nestedRows?largest:limit)+1)*stride/16)*16;
   const carriers=new Set();
   const size=t=>carriers.has(t)?96:p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
+    if (t==='Int'||t==='Bool') return true;
     if (pairs) {
       const d=p.data.get(t);
+      if (nestedRows && d?.kind==='struct') return d.members.size===2 && lanes(t)<=4;
       return d?.kind==='struct' && d.members.size===2 &&
         Array.from(d.members.values()).every((m,i)=>m.index===i && ['Bool','Int'].includes(m.type));
     }
-    if (t==='Int'||t==='Bool') return true;
     const form=p.data.get(t);
     if (!wide || form?.kind!=='struct' || form.members.size!==1) return false;
     const field=Array.from(form.members.values())[0];
@@ -187,6 +193,28 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
       expr(n);
       if (depth!==before) throw Error('Unbalanced child');
     }
+    function scan(n,start,end,target) {
+      const [base,seed]=n.args,d=p.data.get(base.type);
+      if (!packed(d.element) || d.capacity!==8 || stride!==8 || size(base.type)!==80 ||
+          n.kind==='any' || p.data.get(d.element)?.members.size!==2) throw Error('Invalid scan');
+      tree(base); save(base.type);
+      if (seed) tree(seed);
+      else emit('mov eax,1','movd xmm0,eax');
+      emit('mov DWORD PTR [rsp+4],0',start+':','mov eax,[rsp+4]','cmp eax,[rsp]',
+        '{disp32} jae '+end,'cmp eax,'+d.capacity,'{disp32} jae bounds');
+      if (seed) save(seed.type);
+      const first=stride+(seed?size(seed.type):0);
+      emit('movq xmm0,QWORD PTR [rsp+rax*8+'+first+']');
+      save(d.element);
+      emit('movd xmm0,eax');
+      save('Int');
+      emit('call F'+target);
+      release('Int'); release(d.element);
+      if (seed) release(seed.type);
+      else emit('movd eax,xmm0','test eax,eax','{disp32} jz '+end);
+      emit('inc DWORD PTR [rsp+4]','{disp32} jmp '+start,end+':');
+      release(base.type);
+    }
     function expr(n) {
       const a='A'+serial,b='B'+serial++;
       emit('cmp r10d,edi','{disp32} jae limit','inc r10d');
@@ -232,29 +260,38 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               n.fn.types[1]!=='Int' || n.fn.body.type!==(mapping?dest.element:'Bool'))
             throw Error('Invalid builder');
           tree(base); save(base.type);
+          if (nestedRows && (!mapping || lanes(d.element)<3)) throw Error('Invalid nested map');
           const width=size(n.type);
           for (let r=0;r<width/16;r++) emit('pxor xmm'+r+',xmm'+r);
           save(n.type);
           for (let slot=1;slot<=d.capacity;slot++) {
-            const skip='Skip'+serial++,at=width+4*slot;
-            if (at+4>width*2 || 4*slot+4>width) throw Error('Builder bounds');
+            const skip='Skip'+serial++,at=width+stride*slot;
+            if ((pairs && mapping && p.data.get(d.element)?.kind!=='struct') || at+stride>width*2 || stride*(slot+1)>width) throw Error('Builder bounds');
             emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
-              emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
+              if (nestedRows) emit('movdqa xmm0,[rsp+'+at+']');
+              else if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
+              else emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
               save(d.element);
               emit('mov eax,'+(slot-1),'movd xmm0,eax');
               save('Int'); emit('call F'+target); release('Int'); release(d.element);
             }
             if (mapping) {
-              emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage',
-                'mov [rsp+'+4*slot+'],eax','inc DWORD PTR [rsp]');
+              emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage');
+              const address='[rsp+'+stride*slot+']';
+              if (nestedRows && p.data.has(dest.element)) emit('movdqa '+address+',xmm0');
+              else if (pairs && p.data.has(dest.element)) emit('movq QWORD PTR '+address+',xmm0');
+              else emit('mov '+address+',eax');
+              emit('inc DWORD PTR [rsp]');
               continue;
             }
             emit('movd eax,xmm0','test eax,eax','{disp32} jz '+skip,
               'sub r11d,1','{disp32} jb storage','mov eax,[rsp]','cmp eax,'+(slot-1),
-              '{disp32} ja capacity','mov ecx,[rsp+'+at+']',
-              'mov [rsp+rax*4+4],ecx','inc DWORD PTR [rsp]',skip+':');
+              '{disp32} ja capacity');
+            if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']','movq QWORD PTR [rsp+rax*8+8],xmm0');
+            else emit('mov ecx,[rsp+'+at+']','mov [rsp+rax*4+4],ecx');
+            emit('inc DWORD PTR [rsp]',skip+':');
           }
           emit(a+':');
           for (let r=0;r<width/16;r++) emit('movdqa xmm'+r+',[rsp+'+16*r+']');
@@ -302,7 +339,10 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
         case 'repeat': {
           const [count,seed]=n.args,target=routines.indexOf(n.fn);
           if (target<0 || target>=id || count.type!=='Int' || seed.type!==n.type ||
-              p.data.get(seed.type)?.members?.size!==2 || ![16,96].includes(size(seed.type)) ||
+              (variable?seed.kind!=='empty' || size(seed.type)!==80 || p.data.get(seed.type).capacity!==8 ||
+                count.kind!=='byte' || count.args[0].kind!=='input' || count.args[1].kind!=='const' ||
+                count.args[1].value!==3 || n.fn.body.kind!=='push':
+                p.data.get(seed.type)?.members?.size!==2 || ![16,96].includes(size(seed.type))) ||
               n.fn.types.length!==2 || n.fn.types[0]!==seed.type ||
               n.fn.types[1]!=='Int' || n.fn.body.type!==seed.type)
             throw Error('Invalid state callback');
@@ -329,7 +369,7 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             for (let off=0;off<w;off+=16) emit('movdqa xmm'+off/16+',[rsp+'+off+']');
             release(seed.type); return release(count.type);
           }
-          emit('cmp DWORD PTR [rsp],10000','{disp32} ja limit','mov DWORD PTR [rsp+4],0',
+          emit('cmp DWORD PTR [rsp],'+(variable?8:10000),'{disp32} ja limit','mov DWORD PTR [rsp+4],0',
             a+':','mov eax,[rsp+4]','cmp eax,[rsp]','{disp32} jae '+b);
           save(seed.type);
           if (borrow) emit('call F'+target);
@@ -348,13 +388,16 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               !['Int','Bool'].includes(seed.type) || n.fn.types[0]!==seed.type ||
               n.fn.types[1]!==d.element || n.fn.types[2]!=='Int' ||
               n.fn.body.type!==seed.type || n.type!==seed.type) throw Error('Invalid fold callback');
+          if (variable) return scan(n,a,b,target);
           tree(base); save(base.type); tree(seed);
           for (let slot=1;slot<=d.capacity;slot++) {
             emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
             save(seed.type);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
-              emit('mov eax,[rsp+'+(size(seed.type)+4*slot)+']','movd xmm0,eax');
+              const at=size(seed.type)+stride*slot;
+              if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
+              else emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
               save(d.element);
               emit('mov eax,'+(slot-1),'movd xmm0,eax');
               save('Int');
@@ -373,10 +416,12 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               target<0 || target>=id || n.fn.generic || n.fn.types.length!==2 ||
               n.fn.types[0]!==d.element || n.fn.types[1]!=='Int' || n.fn.body.type!=='Bool')
             throw Error('Invalid predicate');
+          if (variable) return scan(n,a,b,target);
           tree(base); save(base.type);
           for (let slot=1;slot<=d.capacity;slot++) {
             emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
-            if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+8*slot+']');
+            if (nestedRows) emit('movdqa xmm0,[rsp+'+16*slot+']');
+            else if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+8*slot+']');
             else emit('mov eax,[rsp+'+4*slot+']','movd xmm0,eax');
             save(d.element);
             emit('mov eax,'+(slot-1),'movd xmm0,eax');
@@ -395,7 +440,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               !packed(d.element)) throw Error('Unsupported collection');
           tree(base); save(base.type); tree(arg);
           const append=n.kind==='push';
-          if (!pairs || !append) emit('movd ecx,xmm0');
+          const record=pairs && p.data.has(d.element);
+          if (!record || !append) emit('movd ecx,xmm0');
           if (append) {
             if (n.capacity!==d.capacity || arg.type!==d.element) throw Error('Invalid push');
             emit('mov eax,[rsp]','cmp eax,'+n.capacity,'{disp32} jae capacity',
@@ -408,13 +454,14 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             const label=a+'skip'+lane;
             const slot='[rsp+'+stride*lane+']';
             emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label);
-            if (pairs) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
+            if (record && nestedRows) emit(append?'movdqa '+slot+',xmm0':'movdqa xmm0,'+slot);
+            else if (record) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
             else emit(append?'mov '+slot+',ecx':'mov eax,'+slot);
             emit('{disp32} jmp '+b,label+':');
           }
           emit('ud2',b+':');
           if (append) emit('movdqa xmm0,[rsp]');
-          else if (!pairs) emit('movd xmm0,eax');
+          else if (!record) emit('movd xmm0,eax');
           if (append) {
             for (let i=1;i<size(base.type)/16;i++) emit('movdqa xmm'+i+',[rsp+'+16*i+']');
           }

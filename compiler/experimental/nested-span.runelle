@@ -1,0 +1,9 @@
+program
+struct Span(start:Int,width:Int)
+struct Entry(valid:Bool,span:Span)
+collection Entries(Entry,4)
+collection Offsets(Int,4)
+fn endOffset(s:Span,i:Int)->Int { return add(s.start,s.width) }
+fn consecutive(end:Int,i:Int)->Bool { return eq(end,mul(add(i,1),3)) }
+fn read(e:Entry,i:Int)->Int { return if e.valid {endOffset(e.span,i)}else{0} }
+return Entries().push(Entry(true,Span(0,3))).push(Entry(true,Span(3,3))).map(Offsets,read).all(consecutive)
