@@ -1,0 +1,40 @@
+name: Private Windows x64 child channel
+on:
+  push:
+    branches: [experiment/static-c-child-record]
+    paths:
+      - '.github/workflows/static-child-record.yml'
+      - 'compiler/experimental/static-c/child-*'
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check CLI and existing Clang layouts
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $source = 'compiler/experimental/static-c/pair.runelle'
+          $check = node cli.js check $source
+          $value = node cli.js run $source
+          if ("$check" -cne 'OK' -or "$value" -cne '42') { throw 'CLI mismatch' }
+          Write-Host "CLI $check $value"
+          node --test --test-reporter=tap tests/m11-abi.test.js compiler/experimental/static-c/runtime-check.js compiler/experimental/static-c/pair-check.js compiler/experimental/static-c/single-check.js compiler/experimental/static-c/child-check.js
+      - name: Check verified native pipes and cancellation
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $probe = 'compiler/experimental/static-c/child-probe.js'
+          node $probe --controls
+          $sample = node $probe --case -7654321 1337
+          Write-Host $sample
+          if ($sample -cne '{"parts":{"quotient":-5724,"remainder":-1333},"value":-7057}') { throw 'Sample mismatch' }
+          $result = node $probe --probe
+          Write-Host $result
+          if (($result | ConvertFrom-Json).digest -cne 'e0e7bdb43f3f25899eec0bfa75094ffdacd60f7e17d0a81649f7911948c94442') { throw 'Result mismatch' }
