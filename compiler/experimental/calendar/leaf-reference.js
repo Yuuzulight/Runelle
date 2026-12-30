@@ -2,10 +2,14 @@
 // Test only. Compute full tree sizes bottom-up, then emit GNU assembly
 // using an explicit stack of operand names and lexical environments.
 const assert=require('node:assert/strict');
-module.exports=function reference(ir,branches=false) {
+module.exports=function reference(ir,branches=false,terminal=false) {
   const sizes=[];
   function size([op,,id,args]) {
-    if(op==='repeat') return 10001n;
+    if(op==='repeat') {
+      const n=args[0];
+      if(!terminal || n[0]!=='const' || !(n[2]<0 || n[2]>10000)) return 10001n;
+      return 1n+size(n)+size(args[1]);
+    }
     return args.reduce((n,t)=>n+size(t),op==='call'?1n+sizes[id]:1n);
   }
   for(const f of ir) sizes.push(size(f[2]));
@@ -44,6 +48,9 @@ module.exports=function reference(ir,branches=false) {
         for(const name of names.reverse()) assert.equal(stack.pop(),name);
         return;
       }
+      case 'repeat':
+        recurse(args[0]); recurse(args[1]);
+        return emit('mov eax,2147483650','ret');
       case 'not': recurse(args[0]);return emit('xor eax,1');
     }
     recurse(args[0]);

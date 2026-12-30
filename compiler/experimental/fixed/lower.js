@@ -4,7 +4,7 @@ const {inlineText}=require('../inline');
 // Expand only calls with total, atomic actuals. Counting the original
 // visited nodes (including actuals and tests) bounds execution independently
 // of how few nodes remain. Pair root 0s are ABI placeholders, never facts.
-module.exports=function specialize(ir) {
+module.exports=function specialize(ir,terminal=false) {
   const prior=inlineText(ir,true); // validates original IR and signature
   if(ir.length<3) return prior;
   let left=1024-3,selected=false;
@@ -37,7 +37,7 @@ module.exports=function specialize(ir) {
   const residual=ir.slice();
   const [params,type,body]=ir.at(-2);
   try {residual[ir.length-2]=[params,type,visit(body,null,1)];}
-  catch(e) {if(e===stop) return prior; throw e;}
+  catch(e) {if(e===stop) return terminal ? inlineText(ir,true,true) : prior; throw e;}
   if(!selected) return prior;
   // Expanded IR may exceed the whole-program node limit.
   try {require("../../scalar").verify(residual);}
