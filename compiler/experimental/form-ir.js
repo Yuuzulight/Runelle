@@ -18,6 +18,7 @@ const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
+const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
 const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
@@ -28,7 +29,7 @@ function features(version) {
   const nested=version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
-  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||version==='Any1'||isFold(version);
+  const collections=version==='Collection1'||version==='Collection2'||version==='All1'||existential(version)||isFold(version);
   const selectors=tagged || !collections && version!=='Forms1' && version!=='Nested1' && !elements;
   return {mixed,nested,selectors,elements,payloads,collections};
 }
@@ -59,11 +60,12 @@ function verifyProgram(wire,version) {
   for (const layout of layouts) {
     if (textProfile(version)) check(layout?.[0]!=='String');
     if (inputProfile(version)) check(layout?.[0]!=='Bytes');
-    if (collections && !(records(version) && tuple(layout,2))) {
+    if (collections && !((records(version)||version==='PairAny1') && tuple(layout,2))) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
-      check(scalar(element) || (records(version) && forms.get(element)?.length===1));
+      if (version==='PairAny1') check(forms.get(element)?.length===2);
+      else check(scalar(element) || (records(version) && forms.get(element)?.length===1));
       if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
       sequences.set(id,element);
@@ -76,6 +78,7 @@ function verifyProgram(wire,version) {
     const sum=elements && (!payloads || kind==='enum');
     check(name(id) && !scalar(id) && !forms.has(id));
     check(Array.isArray(members) && members.length>=1 && members.length<=16);
+    if (version==='PairAny1') check(!sequences.has(id) && members.length===2);
     if (records(version)) check(!sequences.has(id) && members.length<=(batch(version)?2:1));
     if (sum) check(members.length<=4);
     if (payloads && !sum) check(members.length<=3);
@@ -107,7 +110,7 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (version==='Collection2'||version==='All1'||version==='Any1'||isFold(version)) check(layouts.some(row=>row[2]>3));
+  if (version==='Collection2'||version==='All1'||existential(version)||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
   else if (records(version)) check(carriesForm);
   if (batch(version)) check(carriesCollection);
@@ -179,7 +182,8 @@ function verifyProgram(wire,version) {
         case 'map': case 'filter': case 'any': case 'all': {
           check(tuple(k,2));
           if (op==='map') check(mapping(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
-          else check(op==='filter'?filtering(version) && t===k[0]:version===(op==='any'?'Any1':'All1') && t==='Bool');
+          else if (op==='filter') check(filtering(version) && t===k[0]);
+          else check((op==='any'?existential(version):version==='All1') && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
           const [signature,output]=functions[target];
@@ -247,7 +251,7 @@ function verifyProgram(wire,version) {
   if (repeating(version)) check(repeats>0);
   if (inputProfile(version)) check(reads>0);
   if (textProfile(version)) check(templates===1);
-  if (!records(version) && (version==='All1'||version==='Any1'||isFold(version))) check(iterations>0);
+  if (!records(version) && (version==='All1'||existential(version)||isFold(version))) check(iterations>0);
   if (mixed) verifyClosure(ir[3],functions,called);
   else if (version==='Grant1') grantProfile.verify(ir[3],ir[4],functions,called,name);
   else if (selectors) verifyInstances(ir[3],functions,called);
@@ -322,6 +326,17 @@ function lowerProgram(source,version) {
   if ((!selectors && !p.data.size) || Boolean(p.hasInput)!==inputProfile(version) || Boolean(p.hasStrings)!==textProfile(version) || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
+    if (version==='PairAny1') {
+      if (def.kind==='collection') {
+        if (p.data.get(def.element)?.kind!=='struct' || def.capacity>8)
+          throw new Fault('UnsupportedCollectionProfile');
+        return [name,def.element,def.capacity];
+      }
+      if (def.kind!=='struct' || def.members.size!==2 ||
+          Array.from(def.members.values()).some(m=>!scalar(m.type)))
+        throw new Fault('UnsupportedCollectionProfile');
+      return [name,Array.from(def.members,([key,m])=>[key,m.type])];
+    }
     if (collections && !(records(version) && def.kind==='struct')) {
       const record=records(version) && p.data.get(def.element)?.kind==='struct';
       if (def.kind!=='collection' || (!scalar(def.element) && !record) || def.capacity>maxCapacity(version))
@@ -338,9 +353,9 @@ function lowerProgram(source,version) {
       return [field,m.type??null];
     })];
   });
-  if (version==='Any1' && !forms.some(row=>row[2]>3))
+  if (existential(version) && !forms.some(row=>row[2]>3))
     throw new Fault('UnsupportedCollectionProfile');
-  if ((records(version)||version==='Any1') && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
+  if ((records(version)||existential(version)) && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
     throw new Fault('UnsupportedFormProfile');
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
@@ -349,7 +364,7 @@ function lowerProgram(source,version) {
       return ['string','String',n.parts.map(part=>Buffer.from(part).toString('hex')),n.args.map(tree)];
     if ((mapping(version) && n.kind==='map') ||
         (filtering(version) && n.kind==='filter') || (version==='All1' && n.kind==='all') ||
-        (version==='Any1' && n.kind==='any') || (isFold(version) && n.kind==='fold'))
+        (existential(version) && n.kind==='any') || (isFold(version) && n.kind==='fold'))
       return [n.kind,n.type,[n.args[0].type,ids.get(n.fn)],n.args.map(tree)];
     if (collections && ['push','at','size'].includes(n.kind))
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
@@ -510,7 +525,7 @@ function profile(version) {
 module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
-  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),
+  taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),pairAny:profile('PairAny1'),
   fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
