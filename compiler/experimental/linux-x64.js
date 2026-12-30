@@ -9,7 +9,10 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
-  const ir = lower(source);
+  return encodeObject(lower(source),pair,rotation,decision,profile);
+}
+
+function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
   const encode = profile==='inline' && ir.length>2 ? require('./inline').inlineText
@@ -65,4 +68,20 @@ function compilePairShift(source,target) { return build(source,target,true,false
 
 function compilePairInline(source,target) { return build(source,target,true,false,false,'inline'); }
 
-module.exports = { compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+// Separate graph API. Only linked source can enter the private encoder.
+// Keep the ordinary metered profiles and the existing pair signature check.
+function graphObject(source,libraries,target,pair) {
+  if(target!=='linux-x64') throw new Error('Unsupported target');
+  const ir=require('./graph/lower').lowerGraph(source,libraries);
+  return encodeObject(ir,pair,false,false,null);
+}
+function compileModules(source,libraries,target) {
+  if(arguments.length!==3) throw new Error('Invalid graph arguments');
+  return graphObject(source,libraries,target,false);
+}
+function compilePairModules(source,libraries,target) {
+  if(arguments.length!==3) throw new Error('Invalid graph arguments');
+  return graphObject(source,libraries,target,true);
+}
+
+module.exports = { compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
