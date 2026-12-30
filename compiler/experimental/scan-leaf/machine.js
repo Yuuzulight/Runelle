@@ -24,6 +24,15 @@ exports.encode=function encode(ops,regs) {
   hex('81bc24');word(3080);word(256);jump('0f87','size');
   for(const [op,a,b,target,kind] of ops) {
     switch(op) {
+      case 'immBranch': {
+        const r=regs.get(a);
+        if(r>=8) bytes.push(0x41);
+        const small=b>=-128&&b<=127;
+        bytes.push(small?0x83:0x81,0xf8+(r&7));
+        if(small) bytes.push(b&255);else word(b);
+        jump({le:'0f8e',ge:'0f8d',ne:'0f85'}[kind],target);
+        break;
+      }
       case 'branch': {
         const x=regs.get(a),y=regs.get(b);
         const rex=64+(x>=8?1:0)+(y>=8?4:0);

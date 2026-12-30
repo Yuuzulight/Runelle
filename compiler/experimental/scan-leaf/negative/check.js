@@ -8,7 +8,8 @@ const {profilePure}=require('../../../../tools/profiler');
 const {validate,validateLinked}=require('../validate');
 const reference=require('../reference');
 const {sha,entry,source,sources}=require('./source');
-const mapped=process.argv[2]==='map';
+const immediate=process.argv[2]==='immediate';
+const mapped=immediate||process.argv[2]==='map';
 const mode=process.argv[mapped?3:2];
 assert(process.argv.length<=(mapped?4:3)&&[undefined,'pilot','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
@@ -20,7 +21,7 @@ function tool(name,args,input) {
 function build() {
   const local=name=>resolve(__dirname,name);
   const flags=['-O3','-std=c11','-Wall','-Wextra','-Werror','-c'];
-  tool('cc',[...flags,local('../compare/bench.c'),'-o','host.o']);
+  tool('cc',[...flags,...(immediate?['-DLARGE_BATCH']:[]),local('../compare/bench.c'),'-o','host.o']);
   tool('cc',[...flags,local('../compare/snapshot.c'),'-o','snapshot.o']);
   tool('cc',[...flags,local('control.c'),'-o','C.o']);
   tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',
@@ -49,7 +50,7 @@ function build() {
     fs.writeFileSync(join(cwd,name+'.o'),plan.object);
     return code;
   }
-  const prior=assemble(mapped?'Prior':'Runelle',base,'073b4a2c6d202a2932bc87b630615a616a50f4cfd82deb1a4018a9f4336b17d6');
+  let prior=assemble(mapped?'Prior':'Runelle',base,'073b4a2c6d202a2932bc87b630615a616a50f4cfd82deb1a4018a9f4336b17d6');
   let candidate=prior;
   if(mapped) {
     const next=require('../bytemap').compileMap;
@@ -77,8 +78,19 @@ function build() {
     overflow[overflow.findLastIndex((o,i)=>i<sub&&o[0]==='imm')][1]=-2147483648;
     assert.equal(proof(overflow,current.ops,regs),false);
     assert.equal(proof(base.ops,current.ops,new Map(regs).set(0,11)),false);
-    candidate=assemble('Runelle',current,'52265b57e6f2537acff2b4d8242f781d8b6d9ebd78d97b3abc03acc7b361a026');
+    candidate=assemble(immediate?'Prior':'Runelle',current,'52265b57e6f2537acff2b4d8242f781d8b6d9ebd78d97b3abc03acc7b361a026');
     require('./holdouts')(tool,assemble,cwd);
+    if(immediate) {
+      prior=candidate;
+      const compileImmediate=require('../immediate').compileImmediate;
+      const result=compileImmediate(source,'linux-x64');
+      assert.deepEqual(result,compileImmediate(source,'linux-x64'));
+      assert.deepEqual(result.regs,regs);
+      assert(require('../immediate/proof')(current.ops,result.ops,regs));
+      require('../immediate/test').mutations(current.ops,result.ops,regs);
+      candidate=assemble('Runelle',result,'7a144e3eb637ddfb7b8033c7da298cd9fe94e9aeb4d2fb50377cec40f567d483');
+      require('./holdouts')(tool,assemble,cwd,compileImmediate);
+    }
   }
   for(const name of names) {
     tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name.startsWith('Rust')?'.a':'.o'),
@@ -95,8 +107,8 @@ function build() {
 function random(seed) {
   return n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return Math.floor(seed/2**32*n);};
 }
-function sets() {
-  const rng=random(3562);
+function sets(seed=3562) {
+  const rng=random(seed);
   return ['numbers','mixed','padded'].map(key=>{
     const views=Array.from({length:256},(_,i)=>{
       const v=String(rng(2147483649));
@@ -124,6 +136,7 @@ function verify(views) {
       assert.equal(p.fault?.code,'Overflow');value=2147483648;
     }
     assert.deepEqual(input,row.subarray(4,4+input.length));
+    if(immediate) assert.deepEqual(require('../immediate/test').oracle(input),[value,p.fuel.used]);
     rows.push(row);want.push([value,p.fuel.used]);
   }
   const data=Buffer.concat(rows);
@@ -155,7 +168,11 @@ function study() {
   for(let n=1;n<=256;n++) original.push(Buffer.alloc(n,48));
   for(let c=0;c<256;c++) original.push(Buffer.from([c]),Buffer.from([57,c,49,48]));
   verify(original);
-  const inputs=sets().map(({key,views})=>({key,...verify(views)}));
+  const larger=sets();
+  if(immediate) for(const seed of [7091,8137,9281]) {
+    sets(seed).forEach(({views},i)=>larger[i].views.push(...views));
+  }
+  const inputs=larger.map(({key,views})=>({key,...verify(views)}));
   if(!mode) return;
   const rng=random(mode==='pilot'?13337:572623);
   console.log('shape,round,name,changing_ns,staged_ns,abi_ns,snapshot_ns,startup_ns,checksum');
@@ -164,7 +181,7 @@ function study() {
       const [got,setup,...times]=tool('./'+name,['batch'],data).toString().trim().split(' ');
       assert.equal(BigInt(got),sum);assert.equal(BigInt(setup),abi);
       assert(times.length===4&&times.every(n=>+n>0));
-      return times.map(n=>+n/65536);
+      return times.map(n=>+n/(immediate?262144:65536));
     }
     for(const name of names) batch(name);
     const orders=[];

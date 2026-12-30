@@ -10,6 +10,7 @@ module.exports=function listing(ops,regs) {
     const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
     const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
+      case 'immBranch':push('cmpl $'+b+','+m);j(kind,target);break;
       case 'branch': {
         const rhs=regs.get(b);
         const operand=({1:'%ecx',6:'%esi',7:'%edi'}[rhs]??'%r'+rhs+'d');

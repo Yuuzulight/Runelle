@@ -6,7 +6,11 @@
 #include <time.h>
 #include <inttypes.h>
 
+#ifdef LARGE_BATCH
+enum { N=1024, PASSES=256 };
+#else
 enum { N=256, PASSES=256 };
+#endif
 extern Result probe256(Snapshot);
 extern Result staged(Snapshot,unsigned);
 extern Result envelope(Snapshot);
