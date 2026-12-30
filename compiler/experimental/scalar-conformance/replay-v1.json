@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "host": "linux-x64",
+  "base": {
+    "revision": "fc568f752a98d31c1ed78c643219c28623324f89",
+    "tree": "7d8cc368f99911561b3c2bf4ef46df082b49f86d"
+  },
+  "order": [
+    {
+      "pr": 343,
+      "revision": "9c79e57d5f691a7f659de4aa39e2e07e389b94b6",
+      "tree": "7b745234a475818c05347fe46bc139715c7df61d"
+    },
+    {
+      "pr": 349,
+      "revision": "15e497b0e17dc88f725f448151d4e1bbeeaa97c8",
+      "tree": "590714f8b21fdef659c0109b07d014842db00f26"
+    },
+    {
+      "pr": 352,
+      "revision": "c0c6459711e2ba78215067ffbcae5f78213e3385",
+      "tree": "b6b52632071c206d76b49d4bff51b866ae07c446"
+    }
+  ],
+  "seeds": [
+    "051ca1a7",
+    "1cedc0e0",
+    "82bbd113",
+    "c0ffee42"
+  ],
+  "budgets": {
+    "quick": [
+      [
+        0,
+        250
+      ],
+      [
+        5000,
+        5000
+      ],
+      [
+        9998,
+        10000
+      ]
+    ],
+    "extended": [
+      [
+        0,
+        10000
+      ]
+    ]
+  },
+  "profiles": {
+    "scalar": {
+      "input": "checkout",
+      "quick": {
+        "mode": "quick",
+        "digest": "ab0f974996c5ca920f0f8e6b1ac8349299dca62bde1ce378e1bed20c0d014736",
+        "sources": 56,
+        "cli": 56,
+        "refused": 12,
+        "unsupported": 2,
+        "compiled": 42,
+        "native": 0,
+        "wasm": 0
+      },
+      "extended": {
+        "mode": "extended",
+        "digest": "304daaaddc85263854c8be74f7eefc21a1517cdc1f66cfdce3564337d9dc865f",
+        "sources": 224,
+        "cli": 224,
+        "refused": 48,
+        "unsupported": 8,
+        "compiled": 168,
+        "native": 0,
+        "wasm": 0
+      }
+    },
+    "repeats": {
+      "revision": "6c8eb68b6201675baff4484d97560250d8d52465",
+      "tree": "11dd503b8de7f60f47b9c4fc70b23271df137ea7",
+      "flag": "--two-repeats",
+      "quick": {
+        "digest": "18ed642cfd60176ea9f7efe3a0570dc2e893026a648de3375a407ef5265a3cc5",
+        "sources": 12,
+        "cli": 12,
+        "unsupported": 2,
+        "refusals": 8,
+        "builds": 20,
+        "typed": 188,
+        "linux": 5100,
+        "wasm": 5100
+      },
+      "extended": {
+        "digest": "c26e1fae28f8a38320707bd7ca48377cb9de98599df25386f5a6daeb0ecd1afb",
+        "sources": 48,
+        "cli": 48,
+        "unsupported": 8,
+        "refusals": 32,
+        "builds": 80,
+        "typed": 8272,
+        "linux": 800080,
+        "wasm": 800080
+      }
+    },
+    "forms": {
+      "revision": "4e16b16fe17c3c83e4660552003ec29c306c5b0f",
+      "tree": "48a0f010875bea7def76297eb22f93d5fc7a5c82",
+      "flag": "--local-forms",
+      "quick": {
+        "digest": "23ca3fed8c14aaf4973013aaff4608c6b82063970092004d4a21e2c3bf0a6ccb",
+        "sources": 14,
+        "cli": 14,
+        "unsupported": 3,
+        "refusals": 12,
+        "builds": 22,
+        "typed": 214,
+        "linux": 5610,
+        "wasm": 5610
+      },
+      "extended": {
+        "digest": "28386b1a68989c10fa7888e0d416b602b5874200e9305306b73078d75c3a37c4",
+        "sources": 56,
+        "cli": 56,
+        "unsupported": 12,
+        "refusals": 48,
+        "builds": 88,
+        "typed": 4240,
+        "linux": 880088,
+        "wasm": 880088
+      }
+    },
+    "match": {
+      "revision": "46ebbc6c02c5b6a7a481bba95025a717b2fddb83",
+      "tree": "88c70b705a23ed791950a78eac57ec0b998ed277",
+      "flag": "--local-match",
+      "quick": {
+        "digest": "ec34b7ba6ab2d6ebb78c00356b6504a4190c102a81be4ab40f8d0d720c7204bb",
+        "sources": 14,
+        "cli": 14,
+        "unsupported": 3,
+        "refusals": 12,
+        "builds": 22,
+        "typed": 214,
+        "linux": 5610,
+        "wasm": 5610
+      },
+      "extended": {
+        "digest": "06f4e9f66443153c630ece52ca0b05d2b0eb79a8aee92579a7c827b05f0dcced",
+        "sources": 56,
+        "cli": 56,
+        "unsupported": 12,
+        "refusals": 48,
+        "builds": 88,
+        "typed": 4056,
+        "linux": 880088,
+        "wasm": 880088
+      }
+    }
+  }
+}

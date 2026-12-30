@@ -6,21 +6,18 @@ const {spawnSync,execFileSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const {examples,observe} = require('./examples');
 const {snapshot} = require('./snapshot');
-
+const {profiles,budgets:ranges} = require('../manifest');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64','Requires Linux x64');
 const args = process.argv.slice(2);
-const local = args[0]==='--local-forms';
-if (local) args.shift();
+const key = args[0]==='--local-match' ? 'match' : args[0]==='--local-forms' ? 'forms' : 'repeats';
+const profile = profiles[key];
+if (key!=='repeats') assert.equal(args.shift(),profile.flag);
 const extended = args[0]==='--extended';
 assert.deepEqual(args,extended?['--extended']:[]);
-const rows = local ? require('./forms').forms(extended) : examples(extended);
-const budgets = Array.from({length:extended ? 10001 : 251},(_,i)=>i);
-if (!extended) budgets.push(5000,9998,9999,10000);
-const pins = local ? [
-  '23ca3fed8c14aaf4973013aaff4608c6b82063970092004d4a21e2c3bf0a6ccb',
-  '28386b1a68989c10fa7888e0d416b602b5874200e9305306b73078d75c3a37c4'
-] : ['18ed642cfd60176ea9f7efe3a0570dc2e893026a648de3375a407ef5265a3cc5','c26e1fae28f8a38320707bd7ca48377cb9de98599df25386f5a6daeb0ecd1afb'];
+const mode = extended?'extended':'quick';
+const rows = {forms:require('./forms').forms,match:require('./matches').matches,repeats:examples}[key](extended);
+const budgets = ranges[mode].flatMap(([start,end])=>Array.from({length:end-start+1},(_,i)=>start+i));
 const stats = {sources:rows.length,cli:0,unsupported:0,refusals:0,builds:0,typed:0,linux:0,wasm:0};
 const hash = x => createHash('sha256').update(x).digest('hex');
 const raw = value => ({Overflow:2147483648n,Division:2147483649n,Limit:2147483650n})[value] ?? BigInt(value);
@@ -37,7 +34,7 @@ function command(root,args,input,status) {
   return r;
 }
 function compiler(root,dir,target,row,opt) {
-  const args = ['compiler/experimental/'+dir+'/source.js',target,local?'--local-forms':'--two-repeats'];
+  const args = ['compiler/experimental/'+dir+'/source.js',target,profile.flag];
   if (opt) args.push('--optimize');
   const r = command(root,args,row.source,row.unsupported?1:0);
   if (row.unsupported) {
@@ -104,7 +101,7 @@ function linux(cwd,slots) {
 }
 
 function main(cwd) {
-  const root = snapshot(cwd,local);
+  const root = snapshot(cwd,key);
   const slots = join(root,'compiler/experimental/typed-slots');
   const {run} = require(join(root,'runelle/pure'));
   const {fromScalarIR} = require(join(root,'ir/schema'));
@@ -112,10 +109,13 @@ function main(cwd) {
   const {optimizeModule} = require(join(root,'ir/optimizer'));
   const {evaluateModule} = require(join(root,'ir/evaluator'));
   const sourceAPI = require(join(slots,'source'));
-  const compileLinux = local ? sourceAPI.compileLocalSource : sourceAPI.compilePairSource;
   const wasmAPI = require(join(slots,'../typed-wasm'));
-  const compileWasm = local ? wasmAPI.localForms.compileSource : wasmAPI.twoRepeats.compileSource;
-  const toIR = local ? require(join(slots,'local-form')).lowerLocal : s=>fromScalarIR(lower(s));
+  const local = key==='repeats' ? {} : require(join(slots,'local-form'));
+  const [compileLinux,wasmProfile,toIR] = {
+    repeats:[sourceAPI.compilePairSource,wasmAPI.twoRepeats,s=>fromScalarIR(lower(s))],
+    forms:[sourceAPI.compileLocalSource,wasmAPI.localForms,local.lowerLocal],
+    match:[sourceAPI.compileMatchSource,wasmAPI.localMatch,local.lowerMatch]
+  }[key];
   const target = 'wasm32-unknown-unknown';
   const builds = [], receipts = [];
   for (const row of rows) {
@@ -140,7 +140,7 @@ function main(cwd) {
       const wasm = stdin && compiler(root,'typed-wasm',target,row,opt);
       if (row.unsupported) continue;
       const {object,type} = compileLinux(row.source,'linux-x64',opt);
-      const {bytes,type:wasmType} = compileWasm(row.source,target,opt);
+      const {bytes,type:wasmType} = wasmProfile.compileSource(row.source,target,opt);
       assert.equal(type,row.type);
       assert.equal(wasmType,type);
       if (stdin) { assert.deepEqual(obj,object); assert.deepEqual(wasm,bytes); }
@@ -150,7 +150,7 @@ function main(cwd) {
     }
   }
   const digest = hash(JSON.stringify(receipts));
-  assert.equal(digest,pins[Number(extended)],'Review source, outcome and artifact drift');
+  assert.equal(digest,profile[mode].digest,'Review source, outcome and artifact drift');
   const native = linux(cwd,slots);
   for (const {row,mod,object,bytes,opt} of builds) {
     const label = row.id+' optimized='+opt;
@@ -181,6 +181,7 @@ function main(cwd) {
     assert.equal(api.execute(),observe(row,10000)[0],label);
     stats.builds++;
   }
+  assert.deepEqual({digest,...stats},profile[mode]);
   console.log(JSON.stringify({digest,...stats}));
 }
 const cwd = fs.mkdtempSync('/tmp/runelle-structured-');
