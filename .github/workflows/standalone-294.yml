@@ -1,0 +1,113 @@
+name: Standalone 294 x64 qualification
+on:
+  push:
+    branches: [qualify/standalone-294]
+    paths: [.github/workflows/standalone-294.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            host: win32-x64
+          - os: macos-15-intel
+            host: darwin-x64
+    name: Frozen 294 on ${{ matrix.host }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve raw LF fixture bytes on the ephemeral Windows runner
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4fb301f7854ebf3d5f6bf354700a9497cd1a757b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify frozen source, inventory, static C and historical pins
+        id: source
+        run: |
+          set -euo pipefail
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 4fb301f7854ebf3d5f6bf354700a9497cd1a757b
+          test "$(git rev-parse HEAD^{tree})" = 391ba2249ddc2fd5872b1cb85df30bfd2b40307a
+          test "$(git rev-parse HEAD:compiler/experimental/static-c)" = 72a32e5de0b31ebc2d44d30da08481066249cef7
+          git diff --exit-code HEAD
+          node - <<'JS'
+          const assert=require('node:assert/strict'),fs=require('node:fs');
+          const hash=f=>require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+          console.log(process.version,process.platform,process.arch);
+          assert.equal(process.platform+'-'+process.arch,'${{ matrix.host }}');
+          assert.equal(hash('tools/statistics/files.json'),'65aaf0e18657e8205dc7eda1c1367cb9fd6faeb1af462d4b9cd9569b3714221c');
+          const {profile,...groups}=require('./tools/statistics/files.json');
+          assert.equal(profile,'statistics-records-source-v1');
+          const rows=Object.values(groups).flatMap(g=>Object.entries(g));
+          assert.equal(rows.length,40);
+          for(const [file,digest] of rows)assert.equal(hash(file),digest,file);
+          for(const [manifest,n] of [['tools/macos/SHA256SUMS',73],['tools/offline-libraries/SHA256SUMS.txt',7]]){
+            const lines=fs.readFileSync(manifest,'utf8').trim().split(/\r?\n/);
+            assert.equal(lines.length,n);
+            for(const row of lines){const [digest,file]=row.split('  ');assert.equal(hash(file),digest,file)}
+          }
+          console.log('Verified',profile,rows.length,'statistics pins, 73 macOS and 7 library pins');
+          JS
+      - name: Static C data, grant, host refusals and interpreter
+        run: |
+          set -euo pipefail
+          d=compiler/experimental/static-c
+          node --test --test-concurrency=1 --test-reporter=tap "$d/manifest-check.js" "$d/qualify.js"
+          node cli.js check-modules "$d/imports.runelle" "$d/helpers.runelle"
+          test "$(node cli.js run-modules "$d/imports.runelle" "$d/helpers.runelle" | tr -d '\r')" = 14
+          node cli.js check compiler/experimental/variable-filter.runelle
+          node cli.js check-modules examples/statistics/digits.runelle stdlib/ascii.runelle stdlib/bounds.runelle
+      - name: Windows relocated pinned PE and 16 offline interpreter comparisons
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'Windows'"
+        run: node tools/statistics/probe-windows-image.js
+      - name: Intel installed interpreter statistics and native scalar smoke
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'macOS'"
+        run: node tools/macos/smoke.js
+      - name: Windows typed scalar native and unwind replay
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'Windows'"
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          node compiler/experimental/typed-slots/qualify.js win32-x64 || exit /b 1
+      - name: Intel typed scalar native replay
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'macOS'"
+        run: node compiler/experimental/typed-slots/qualify.js darwin-x64
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        id: wasm
+        if: "!cancelled() && steps.source.outcome == 'success'"
+      - name: Ordinary x64 suite including records, source staging and refusal checks
+        if: "!cancelled() && steps.source.outcome == 'success' && steps.rust.outcome == 'success' && steps.wasm.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          rustc --version
+          wasmtime --version
+          node - <<'JS'
+          const {discoverTestFiles,parseTap}=require('./tools/verify-m1-m2-parity');
+          const files=discoverTestFiles();
+          require('node:assert/strict').equal(files.length,151);
+          console.log('Ordinary x64 files',files.length,'ARM-only selfhost-repro-arm64.test.js inapplicable');
+          const p=require('node:child_process').spawnSync(process.execPath,['--test','--test-concurrency=1','--test-reporter=tap',...files],{encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','inherit']});
+          process.stdout.write(p.stdout||'');
+          if(p.error)throw p.error;
+          if(p.status!==0)throw Error('Ordinary tests failed');
+          console.log(parseTap(p.stdout,'ordinary x64'));
+          JS
+          git diff --exit-code HEAD
