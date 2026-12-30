@@ -511,3 +511,93 @@ one invocation. The carrier cannot mix fields from different calls. This
 does not establish shared-memory atomicity or a general eight-byte process
 transport. Expanding the input domain requires new review. No raw pointers,
 additional system imports or user-provided executable paths are admitted.
+
+## Runtime DivParts with a fixed eight-byte return
+
+This opt-in experiment starts at #310, commit
+`5ad5fba857e797628b631b96a31471814cb1e6a4`. The new drivers accept any
+canonical decimal signed Int32 dividend and signed Int16 divisor. Only
+these two values vary. They never enter assembler, C, tool arguments or
+file names. No table of permitted inputs or outputs participates in
+the transfer. The earlier twelve-row caller and its checks remain intact.
+
+From the repository root the ordinary CLI still interprets the original
+example, which returns 42. Run the portable data checks separately.
+
+```sh
+node cli.js check compiler/experimental/static-c/pair.runelle
+node cli.js run compiler/experimental/static-c/pair.runelle
+node --test compiler/experimental/static-c/runtime-check.js
+```
+
+On a trusted Linux x64 host with the earlier pinned GCC and binutils build,
+use either form below. The second prints a quotient of -5724, remainder
+-1333 and consumer result -7057. The same arguments work with the separate
+Windows Wasm driver on the pinned Windows x64 LLVM 20.1.8 runner.
+
+```sh
+node compiler/experimental/static-c/runtime-linux.js --probe
+node compiler/experimental/static-c/runtime-linux.js --case -7654321 1337
+```
+
+```powershell
+node compiler/experimental/static-c/runtime-wasm.js --probe
+node compiler/experimental/static-c/runtime-wasm.js --case -7654321 1337
+```
+
+### Framing and authority
+
+One private grant binds a target, the ordered six little-endian input
+bytes and the exact checked source template instantiated with the two
+integers. The issuer retains an immutable snapshot. It releases a fresh
+input copy only after verifying the source, object and final image receipts.
+The trusted driver consumes the grant for one call. Failed, reordered or
+replayed stages cannot retry. Only the standard 10,000-visit profile is
+covered. Source code, flags, paths, libraries and symbol names cannot be
+provided through the driver arguments.
+
+The eight little-endian result bytes have the #304 layout. The decoder
+requires a non-shared eight-byte view, takes an owned copy and checks the
+signed quotient, signed remainder, unsigned status and zero fault payload.
+An independent BigInt calculation requires exact agreement with the
+authorized operands before any record reaches the consumer. A successful
+result becomes a fresh immutable Parts value. The checked total body,
+detached runResult and interpreted run must agree. Zero divisors map
+to Division and INT32_MIN divided by -1 maps to Overflow.
+
+### Native Linux x64
+
+The static caller reads at most seven bytes, requires EOF at exactly six,
+loads edi and sign-extends the divisor into esi. Its one PLT32 relocation
+at offset 67 resolves directly to the reviewed leaf at text offset 128.
+After the call it stores RAX once and writes exactly eight bytes to the
+private pipe. Any failed or short write fails the process. The parent
+requires a clean exit, empty stderr and exact output length. The independent
+instruction check, assembly leaf, complete reference link, no-import and
+image gates precede execution. One process per input prevents combining
+records across requests.
+
+### Hosted Windows scope
+
+The import-free Win64 exit channel has only 32 bits. For divisor 1 alone
+there are already 2^32 distinct successful records. The two faults make
+an input-independent lossless exit code impossible for the complete set.
+The native Windows #310 carrier stays limited to its reviewed dictionary.
+
+The Windows proof uses the installed Clang and wasm-ld to build the exact
+same C leaf with a fixed scalar adapter. The compiler inlines the arithmetic.
+The runner pins the full object and link, checks every instruction and
+retains only the verified function body and its scalar signature. It removes
+the unused linker memory and stack global. The resulting pinned 178-byte
+module has no imports, memory, globals, table or start function. A fresh
+instance exposes only `parts_word(i32,i32) -> i64`. The host calls it once
+and snapshots the returned BigInt as eight bytes. This proves a Wasm
+transfer on Windows. Native Win64 RAX-to-host transfer over the full domain
+remains unqualified. No new OS imports or dynamic loading are enabled.
+
+The reproducible probe includes 84 requests with 79 distinct successes,
+four Division faults and one Overflow. The extra --case example is outside
+that set. Mutation tests exercise data copies, including 5,376 single-bit
+changes, 158 inconsistent half combinations, truncation, surplus bytes,
+shared storage and grant replay. This is a trusted local fixture test,
+without claims of sandboxing a compromised toolchain or JavaScript host.
