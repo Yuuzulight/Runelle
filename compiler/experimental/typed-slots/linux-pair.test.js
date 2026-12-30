@@ -10,10 +10,10 @@ const {compileSource,compilePairSource}=require('./source');
 const {sourceCases,validate}=require('./source-fixtures');
 const {pairRows}=require('./pair-fixtures');
 const target='linux-x64';
-const linux={skip:process.platform+'-'+process.arch!==target};
+const {linuxOnly}=require('./platform-cases');
 const hash=x=>createHash('sha256').update(x).digest('hex');
 
-test('both Linux profiles preserve the 68 historical ELF objects',linux,()=>{
+linuxOnly('linux-pair', 'both Linux profiles preserve the 68 historical ELF objects',()=>{
   const hashes=sourceCases().map(([, ,{source,opt}])=>{
     const old=compileSource(source,target,opt);
     assert.deepEqual(compilePairSource(source,target,opt),old);
@@ -23,7 +23,7 @@ test('both Linux profiles preserve the 68 historical ELF objects',linux,()=>{
   assert.equal(hash(hashes.join('\n')),'b6a97aacb99a5197ceca42959d96192876be9a7b653e23a0d108daefc7800e10');
 });
 
-test('deterministic Linux pair objects and data-only corruption checks',linux,()=>{
+linuxOnly('linux-pair', 'deterministic Linux pair objects and data-only corruption checks',()=>{
   for(const [,mod,{source,opt}] of pairRows()){
     assert.throws(()=>compileSource(source,target,opt),/Unsupported slots/);
     const {object}=compilePairSource(source,target,opt);
@@ -52,7 +52,7 @@ test('Linux pair lowering still requires validated typed IR and target',()=>{
   }
 });
 
-test('Linux CLI fails without output for unsupported options, sources and dead third site',linux,()=>{
+linuxOnly('linux-pair', 'Linux CLI fails without output for unsupported options, sources and dead third site',()=>{
   const source=pairRows()[0][2].source;
   const dead='system art s(x:Int,i:Int)->Int{return x} art t(x:Int,i:Int)->Int{return repeat(1,x,s)} '+
     'return if true {repeat(1,1,s)} else {repeat(0,2,s)}';

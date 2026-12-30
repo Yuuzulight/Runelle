@@ -2,16 +2,14 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
-const fs=require('node:fs');
 const {join}=require('node:path');
 const {compileSource}=require('./source');
 const {buildImage}=require('./image');
 const {expectedImage,exact}=require('./image-check');
 const target='linux-x64';
 const supported=process.platform==='linux'&&process.arch==='x64';
-const linux={skip:!supported};
+const {linuxOnly}=require('./platform-cases');
 const source='system return add(40,2)';
-const tools=supported&&['ld','as','objcopy','readelf'].every(name=>fs.existsSync('/usr/bin/'+name));
 
 function refused(input,pattern,...args) {
   const child=spawnSync(process.execPath,[join(__dirname,'image.js'),...args],
@@ -33,7 +31,7 @@ test('image command accepts only explicit Linux x64 source mode',()=>{
   if(!supported) refused(source,/Requires Linux x64/,target);
 });
 
-test('bad input never yields an image, including dead unsupported code',linux,()=>{
+linuxOnly('image', 'bad input never yields an image, including dead unsupported code',()=>{
   for(const [input,reason] of [
     ['system return add(true,1)',/Type at line 1/],
     ['program input Bytes return 1',/UnsupportedBytes/],
@@ -68,12 +66,12 @@ function simulate(body,pattern) {
   assert.match(p.stderr.toString(),pattern);
 }
 
-test('absent and unsupported tools fail closed',linux,()=>{
+linuxOnly('image', 'absent and unsupported tools fail closed',()=>{
   simulate("throw Object.assign(Error(),{code:'ENOENT'});",/^Missing Linux toolchain\n$/);
   simulate("return Buffer.from('different tool');",/^Unsupported Linux toolchain\n$/);
 });
 
-test('reject a damaged linker output even on reported success',{skip:!tools},()=>{
+linuxOnly('image', 'reject a damaged linker output even on reported success',()=>{
   simulate(`
     const out=run(file,args,options);
     if(file==='/usr/bin/ld'&&args.includes('-static')){
@@ -85,7 +83,7 @@ test('reject a damaged linker output even on reported success',{skip:!tools},()=
   `,/^Linked image mismatch\n$/);
 });
 
-test('every single-byte position, truncation and trailing bytes are checked',linux,()=>{
+linuxOnly('image', 'every single-byte position, truncation and trailing bytes are checked',()=>{
   const expected=expectedImage(compileSource(source,target).object.subarray(496));
   const copy=Buffer.from(expected);
   exact(copy,expected);
@@ -98,7 +96,7 @@ test('every single-byte position, truncation and trailing bytes are checked',lin
   assert.throws(()=>exact(Buffer.concat([copy,Buffer.alloc(1)]),expected),/Linked image mismatch/);
 });
 
-test('two-site image admission is opt-in and rejects a dead third site before folding',linux,()=>{
+linuxOnly('image', 'two-site image admission is opt-in and rejects a dead third site before folding',()=>{
   const {buildPairImage}=require('./image');
   const pair=require('../typed-wasm/pair-cases').pairCases[7][1];
   const dead='system art s(x:Int,i:Int)->Int{return x} art t(x:Int,i:Int)->Int{return repeat(1,x,s)} '+
@@ -114,7 +112,7 @@ test('two-site image admission is opt-in and rejects a dead third site before fo
   assert.throws(()=>buildPairImage(pair,target,false,{}),/Invalid compiler options/);
 });
 
-test('malformed converted pair IR fails before any tool runs',linux,()=>{
+linuxOnly('image', 'malformed converted pair IR fails before any tool runs',()=>{
   // Simulate a converter defect in an isolated test process. No IR input API.
   const script=`
     const assert=require('node:assert/strict');

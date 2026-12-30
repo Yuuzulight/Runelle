@@ -1,0 +1,79 @@
+{
+  "portable": [
+    "A64 refuses dead third sites, effects, recursion and invalid CLI options",
+    "A64 stack, private registers, helper direction and immutable input",
+    "all 28 earlier native bodies retain their exact pinned bytes on both paths",
+    "local parameter and result identity, captures, aliases and repeated calls",
+    "earlier target, arity, argument and return types, scope and effects are checked before emission",
+    "profile bounds reject excess and unsupported work even when unused",
+    "ordinary and optimized coverage is 19 admitted, eight repeat refusals each",
+    "fixed multi-frame cases agree with expected typed outcomes",
+    "Darwin object requires checked profile, explicit architecture and ordered flags",
+    "every byte in an Intel nested fixture is checked before linking",
+    "image command accepts only explicit Linux x64 source mode",
+    "Linux pair lowering still requires validated typed IR and target",
+    "older 28 and 34 ordered native bodies match pinned artifacts on repeat path",
+    "27 checked and optimized fixtures, exactly eight additional admissions per pass",
+    "typed count, seed, result and step point to separate checked slots and frames",
+    "reject repeated sites, nested calls to loops and loops in unused helpers",
+    "validator refuses recursion, effects, invalid step signature, counts and seeds",
+    "count faults preserve fuel, failed charges clear it, last index and fault order match",
+    "shared definitions have one slot each and captures preserve identity",
+    "typed validator rejects dangling, duplicate, sibling, escaping and ill-typed uses",
+    "one over each bound fails before emission, including unused functions and untaken arms",
+    "fixed modules including optimized source cases give deterministic plans and text",
+    "explicit Linux-only target, no platform fallback",
+    "Windows AMD64 object is deterministic and all 27 source pairs are present",
+    "Linux repeat bodies match the 9346c19 ordered pin",
+    "only the explicit Windows path accepts checked modules within the repeat profile",
+    "Win64 source pair profile requires explicit selection and checked earlier steps",
+    "checked arithmetic agrees with an independent BigInt oracle at signed boundaries",
+    "typed verifier rejects invalid values, names, targets, charges, effects and dead code",
+    "the profile rejects valid IR beyond its bounds before encoding or folding",
+    "aliases and captured branches keep results and remaining fuel isolated",
+    "the source-only stdin command fails closed with empty stdout",
+    "all 34 historical sources in both modes preserve their #250 bytes",
+    "two sites are opt-in, not shared with native or default Wasm admission",
+    "refuse a third site even across functions, unused definitions and untaken arms",
+    "recursive, ill-typed, effectful and zero-progress nested steps fail validation",
+    "explicit repeat charges and shared SSA result survive resetting loop locals"
+  ],
+  "linux": {
+    "image": [
+      "bad input never yields an image, including dead unsupported code",
+      "absent and unsupported tools fail closed",
+      "reject a damaged linker output even on reported success",
+      "every single-byte position, truncation and trailing bytes are checked",
+      "two-site image admission is opt-in and rejects a dead third site before folding",
+      "malformed converted pair IR fails before any tool runs"
+    ],
+    "source": [
+      "source command and API agree, independent objects and checked Rust type",
+      "complete scalar profile checks precede optimization and preserve diagnostics",
+      "no IR, binary, extra arguments, lossy UTF-8 or oversized source",
+      "source capacity refusals include dead branches and foldable expressions",
+      "data-only single-byte mutations to header, symbols, padding and code are refused"
+    ],
+    "linux-pair": [
+      "both Linux profiles preserve the 68 historical ELF objects",
+      "deterministic Linux pair objects and data-only corruption checks",
+      "Linux CLI fails without output for unsupported options, sources and dead third site"
+    ]
+  },
+  "cross": [
+    "siblings",
+    "seed",
+    "count",
+    "bool seed",
+    "bool test",
+    "lazy arms",
+    "inner step",
+    "inner Bool",
+    "zero outer",
+    "helper twice",
+    "first fault",
+    "inner range",
+    "budget nested",
+    "exhaust nested"
+  ]
+}

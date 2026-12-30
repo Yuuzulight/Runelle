@@ -10,7 +10,7 @@ const {emitPureWithType}=require('../../pure');
 const {invalid}=require('../../scalar-cases');
 const {chain}=require('./call-fixtures');
 const supported=process.platform==='linux' && process.arch==='x64';
-const linux={skip:!supported};
+const {linuxOnly}=require('./platform-cases');
 const target='linux-x64';
 const valid='system return add(40,2)';
 function cli(input,...args){
@@ -37,7 +37,7 @@ test('explicit Linux-only target, no platform fallback',()=>{
   if(!supported)refused(valid,/Requires Linux x64/,target);
 });
 
-test('source command and API agree, independent objects and checked Rust type',linux,()=>{
+linuxOnly('source', 'source command and API agree, independent objects and checked Rust type',()=>{
   const rows=sourceCases();
   assert.equal(rows.length,68);
   for(const [name,m,{source,opt}] of rows){
@@ -59,7 +59,7 @@ test('source command and API agree, independent objects and checked Rust type',l
   assert(!compileSource(valid,target).object.equals(compileSource(valid,target,true).object));
 });
 
-test('complete scalar profile checks precede optimization and preserve diagnostics',linux,()=>{
+linuxOnly('source', 'complete scalar profile checks precede optimization and preserve diagnostics',()=>{
   for(const [source,code] of [
     ...invalid.map(([raw,err])=>['program '+raw,err]),
     ['program input Bytes return 1','UnsupportedBytes'],
@@ -77,7 +77,7 @@ test('complete scalar profile checks precede optimization and preserve diagnosti
   refused('program return 0\njob',/Syntax at line 2/,target);
 });
 
-test('no IR, binary, extra arguments, lossy UTF-8 or oversized source',linux,()=>{
+linuxOnly('source', 'no IR, binary, extra arguments, lossy UTF-8 or oversized source',()=>{
   for(const source of [null,{},[],Buffer.from(valid),123,'\ud800','\0']){
     assert.throws(()=>compileSource(source,target),/Invalid scalar source/);
   }
@@ -90,7 +90,7 @@ test('no IR, binary, extra arguments, lossy UTF-8 or oversized source',linux,()=
   }
 });
 
-test('source capacity refusals include dead branches and foldable expressions',linux,()=>{
+linuxOnly('source', 'source capacity refusals include dead branches and foldable expressions',()=>{
   for(const [raw,pattern] of [
     [chain(9,1,'x0'),/eight functions/],
     [chain(2,9,'x0'),/parameter limit/],
@@ -104,7 +104,7 @@ test('source capacity refusals include dead branches and foldable expressions',l
   }
 });
 
-test('data-only single-byte mutations to header, symbols, padding and code are refused',linux,()=>{
+linuxOnly('source', 'data-only single-byte mutations to header, symbols, padding and code are refused',()=>{
   const {object}=compileSource(valid,target);
   const expected=object.subarray(496);
   validate(object,expected);
