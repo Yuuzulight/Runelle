@@ -18,8 +18,8 @@ const bytes=f=>fs.readFileSync(path.join(cwd,f));
 const tool=(file,args,input)=>execFileSync(file,args,{input,cwd,timeout:20000,
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C',TMPDIR:cwd}});
 try {
-  const clang='/usr/bin/clang';
-  const ld=apple?'/usr/bin/ld':['/usr/local/swift/usr/bin/ld64.lld','/usr/bin/ld64.lld'].find(f=>fs.existsSync(f));
+  const clang=apple?'/usr/bin/clang':'/usr/bin/clang-18';
+  const ld=apple?'/usr/bin/ld':'/usr/bin/ld64.lld-18';
   const sdk=apple?tool('/usr/bin/xcrun',['--show-sdk-path']).toString().trim():null;
   console.log(tool(clang,['--version']).toString());
   for(const arch of ['x64','arm64']) {
