@@ -1,0 +1,23 @@
+name: Module16 Windows x64 replay
+on:
+  push:
+    branches: [audit/module-graph-sixteen-win64]
+    paths:
+      - 'compiler/experimental/module-graph-win64/*.js'
+      - '.github/workflows/module-graph-sixteen-win64.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fixed objects and linked import targets before execution
+        shell: cmd
+        run: |
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/module-graph-win64/proof.js --windows-x64 --module16 || exit /b 1
