@@ -1,38 +1,10 @@
-// Linux SDL2 ABI subset. This host has the runtime library without headers.
-// Opaque handles only. Never use a default video driver or a real display.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-
-typedef struct SDL_Window SDL_Window;
-typedef struct SDL_Renderer SDL_Renderer;
-typedef struct SDL_Rect { int x, y, w, h; } SDL_Rect;
-extern int SDL_setenv(const char *,const char *,int);
-extern int SDL_Init(uint32_t);
-extern int SDL_GetRendererOutputSize(SDL_Renderer *,int *,int *);
-extern const char *SDL_GetCurrentVideoDriver(void);
-extern SDL_Window *SDL_CreateWindow(const char *, int, int, int, int, uint32_t);
-extern SDL_Renderer *SDL_CreateRenderer(SDL_Window *, int, uint32_t);
-extern int SDL_SetRenderDrawColor(SDL_Renderer *, uint8_t, uint8_t, uint8_t, uint8_t);
-extern int SDL_RenderClear(SDL_Renderer *);
-extern int SDL_RenderFillRect(SDL_Renderer *, const SDL_Rect *);
-typedef struct SDL_Texture SDL_Texture;
-extern SDL_Texture *SDL_CreateTexture(SDL_Renderer *,uint32_t,int,int,int);
-extern int SDL_SetTextureBlendMode(SDL_Texture *,int);
-extern int SDL_UpdateTexture(SDL_Texture *,const SDL_Rect *,const void *,int);
-extern int SDL_RenderCopy(SDL_Renderer *,SDL_Texture *,const SDL_Rect *,const SDL_Rect *);
-extern void SDL_DestroyTexture(SDL_Texture *);
-extern int SDL_RenderReadPixels(SDL_Renderer *, const SDL_Rect *, uint32_t, void *, int);
-extern void SDL_RenderPresent(SDL_Renderer *);
-extern void SDL_DestroyRenderer(SDL_Renderer *);
-extern void SDL_DestroyWindow(SDL_Window *);
-extern uint32_t SDL_WasInit(uint32_t);
-extern void SDL_Quit(void);
+#include "../sdl2.h"
 
 enum { W=64, H=48, FRAMES=8, RECTS=32, MAX_BYTES=5+FRAMES*(1+7*RECTS),
-       MAX_TILED=MAX_BYTES+FRAMES*(4+16*16*4),
-       SDL_ABGR8888=0x16762004, SDL_BLENDMODE_BLEND=1, SDL_TEXTUREACCESS_STATIC=0,
-       SDL_INIT_VIDEO=32, SDL_WINDOW_HIDDEN=8, SDL_RENDERER_SOFTWARE=1, SDL_PIXELFORMAT_RGB24=0x17101803 };
+       MAX_TILED=MAX_BYTES+FRAMES*(4+16*16*4) };
 
 static int valid(const uint8_t *data, size_t length, int tiled) {
     if (length < 5 || length > (tiled ? MAX_TILED : MAX_BYTES) ||
@@ -95,8 +67,8 @@ int main(int argc, char **argv) {
         if (tiled) {
             SDL_Rect dst = {data[p],data[p+1],data[p+2],data[p+3]};
             p+=4;
-            // ABGR8888 stores bytes R,G,B,A on this little-endian target.
-            texture = SDL_CreateTexture(renderer,SDL_ABGR8888,SDL_TEXTUREACCESS_STATIC,dst.w,dst.h);
+            // SDL_PIXELFORMAT_ABGR8888 stores bytes R,G,B,A on this little-endian target.
+            texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,dst.w,dst.h);
             if (!texture || SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_BLEND) ||
                 SDL_UpdateTexture(texture,NULL,data+p,4*dst.w) ||
                 SDL_RenderCopy(renderer,texture,NULL,&dst)) goto done;

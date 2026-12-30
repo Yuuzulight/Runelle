@@ -1,5 +1,7 @@
 # One-shot headless output session
 
+Native builds require [SDL2 2.32.4 headers](../SDL2.md).
+
 The trusted experimental host coordinates two separate native SDL2
 dummy helpers. Nothing in the public runtime imports this directory.
 From the repository root, run the offline tests and the opt-in Linux
@@ -72,8 +74,7 @@ to try to qualify a physical device with this harness.
 2. On each target, first run the offline tests and both original dummy
    harnesses. Then run the combined harness with each grant alone and
    together. Require full pixel equality and one cleanup per session.
-   Port the SDL declarations against official target headers before testing
-   another ABI. Recheck byte order, pitch and renderer output dimensions.
+   Verify [official SDL headers](../SDL2.md) and the target ABI. Recheck byte order, pitch and renderer output dimensions.
 3. For an explicitly approved display test, use the same generated fixtures
    at 64 by 48 logical pixels, unscaled or integer nearest-neighbor scaled.
    Compare every pre-present readback byte to the independent CPU oracle

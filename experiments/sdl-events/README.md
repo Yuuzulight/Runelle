@@ -1,5 +1,7 @@
 # Synthetic window actions through SDL2
 
+Native builds require [SDL2 2.32.4 headers](../SDL2.md).
+
 The experiment uses a private SDL2 user-event type in a hidden dummy window
 on Linux x64. It never polls the OS queue, pumps input, captures keys,
 reads the clipboard or starts audio. The three action names describe test
