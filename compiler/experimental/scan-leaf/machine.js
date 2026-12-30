@@ -13,6 +13,8 @@ exports.encode=function encode(ops) {
   hex('81bc24');word(3080);word(256);jump('0f87','size');
   for(const [op,a,b] of ops) {
     switch(op) {
+      case 'reserve':hex('81fa');word(10000-a);jump('0f87','slow');break;
+      case 'visits':hex(a<=127?'83c2':'81c2');if(a<=127) bytes.push(a);else word(a);break;
       case 'charge':hex('81fa');word(10000);jump('0f83','limit');hex('ffc2');break;
       case 'imm':hex('b8');word(a);break;
       case 'load':mem('8b8424',a);break;

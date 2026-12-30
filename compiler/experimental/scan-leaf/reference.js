@@ -8,6 +8,8 @@ module.exports=function listing(ops) {
   for(const [op,a,b] of ops) {
     const m=a+'(%rsp)',wide='{disp32} ';
     switch(op) {
+      case 'reserve':push('cmpl $'+(10000-a)+',%edx');j('a','slow');break;
+      case 'visits':push('addl $'+a+',%edx');break;
       case 'charge':push('cmpl $10000,%edx');j('ae','limit');push('incl %edx');break;
       case 'imm':push('movl $'+a+',%eax');break;
       case 'load':push(wide+'movl '+m+',%eax');break;
