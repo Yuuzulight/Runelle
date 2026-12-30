@@ -76,7 +76,7 @@ test('macOS offline source install and default package library', t => {
   `);
   assert.match(invoke(process.execPath, ['-r', preload, setup, fresh], 1), /simulated write failure/);
   assert.equal(fs.existsSync(fresh), false);
-  for (const rel of ['cli.js', 'tools/lsp/server.js', 'stdlib/math.runelle']) {
+  for (const rel of ['cli.js', 'tools/lsp/server.js', 'tools/token-positions.js', 'stdlib/math.runelle']) {
     const file = path.join(source, rel);
     const original = fs.readFileSync(file);
     fs.appendFileSync(file, '\n');
@@ -84,6 +84,11 @@ test('macOS offline source install and default package library', t => {
     assert.equal(fs.existsSync(fresh), false);
     fs.writeFileSync(file, original);
   }
+  const required = path.join(source, 'tools/lsp/definition.js');
+  fs.renameSync(required, moved);
+  assert.match(install(fresh, 1), /ENOENT/);
+  assert.equal(fs.existsSync(fresh), false);
+  fs.renameSync(moved, required);
   for (const rel of ['pkg/runner.js', 'stdlib']) {
     const file = path.join(source, rel);
     fs.renameSync(file, moved);
