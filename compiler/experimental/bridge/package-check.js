@@ -15,7 +15,8 @@ function pin(b,digest) {
   assert.equal(hash(b),digest);
   return b;
 }
-function check(snapshot=false,native=false,corpus=null) {
+function check(snapshot=false,native=false,corpus=null,refusal=false) {
+  assert(!refusal || (native && !corpus));
   assert(!corpus || native);
   assert(!native || snapshot);
   assert.equal(process.platform,'linux');
@@ -133,12 +134,12 @@ function check(snapshot=false,native=false,corpus=null) {
     for (const name of fs.readdirSync(join(cwd,'a'))) assert.deepEqual(read('a/'+name),read('b/'+name));
     console.log('Two native package builds matched,',Object.keys(sources).length,'ELF comparisons,',
       rejected.length,'empty refusals, two staging refusals, three identical compiler links');
-    if (native) return require('./current-check').qualify(cwd,sources,corpus);
+    if (native) return require('./current-check').qualify(cwd,sources,corpus,refusal);
     else if (snapshot) console.log('Pinned #219 matched as data only, 54539 code bytes and 55232 ELF bytes');
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 }
 if (require.main===module) {
-  assert(process.argv.length===2 || (process.argv.length===3 && ['--current','--current-native'].includes(process.argv[2])));
-  check(process.argv.length===3,process.argv[2]==='--current-native');
+  assert(process.argv.length===2 || (process.argv.length===3 && ['--current','--current-native','--refusal'].includes(process.argv[2])));
+  check(process.argv.length===3,['--current-native','--refusal'].includes(process.argv[2]),null,process.argv[2]==='--refusal');
 }
 module.exports={check};

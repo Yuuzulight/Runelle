@@ -4065,3 +4065,66 @@ the first helper's `abort(2)` service in a small program whose literal-only
 counterpart parses successfully. The scalar limits of 8,192 input bytes
 and 16 declarations also cannot cover the 31,545-byte, 91-art compiler.
 The compiler-owned service profile remains separate from scalar code.
+
+## Private scalar refusal experiment
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --refusal
+
+Run from the checkout root with the same pinned Git blob, Linux x64
+toolchain and runtime as `--current-native`. There are no source, image
+or output path options. The original profiles and seed stay frozen.
+`refusal-source.js` projects two separately hashed Runelle components from
+the pinned sources. Each third-generation #219 compiler builds both.
+Hosted decoding, independent assembly, ELF metadata and disassembly checks
+and whole linked image hashes precede execution. The experimental source
+profile accepts `system`, 1–16 earlier-only nullary Int arts and a scalar
+return. Its private prefix starts with 5 and the declaration count.
+Only tag 13 adds a service, the exact literal form `abort(2)`.
+Dynamic arguments, other statuses and access to the four other services
+are refused. The ordinary scalar compiler still refuses this profile.
+
+In `bootstrap/darwin/runtime.c`, `runelle_abort` exits immediately with
+the nonzero status supplied, mapping zero to one. The pinned parser and
+writer call it through `bad()` before flushing staged bytes. This test
+covers only status 2 with no earlier output. The scalar emitter charges
+the call and literal separately against its existing 10,000 expression
+visits. It zero extends 0x80000003 and branches to the common stack
+restore at text offset 58, even from a callee with pending operands.
+A private test host translates this result to process exit 2 with empty
+stdout. Normal Int results are sign extended, so -2147483645 remains
+distinct. Earlier Overflow and Limit keep their scalar results. This
+does not reproduce general process exit, I/O or bootstrap loop charging.
+
+Each of two builds checks 15 fixed executions (nine refusals, four Int
+results, one Overflow and one Limit), 37 empty source refusals, 13 empty
+prefix refusals and two read errors (exit 3). Tests cover 8,191–8,193
+bytes, 15–17 arts, depth 16/17, 63/64 nodes, and refusal exactly on visit
+10,000 versus Limit on visit 10,001. Damaged images stay data. Two
+identical sets of executable hashes establish reproducibility for these
+fixtures. The scalar components still reject all three whole sources.
+
+### Capacity inventory
+
+| Pinned source | Bytes | Nullary arts | Call and literal nodes | Literal abort sites |
+| --- | ---: | ---: | ---: | ---: |
+| parse.runelle | 8,174 | 41 | 1,269 | 1 |
+| root.runelle | 8,174 | 31 | 1,433 | 1 |
+| #219 | 31,545 | 91 | 4,434 | 2 |
+
+Both components fit the existing source limit. A shared declaration
+table would need 41 slots for those two inputs. The exact #219 minima
+are 31,545 input bytes plus a separate EOF probe and 91 declarations.
+Growing in place would overlap names at 300 with arities at 320 and
+offsets at 2,100 with arities at 2,120. The non-emitting inventory checks
+two disjoint tables above the old high-water marks, with one extra
+entry offset. For 41 declarations this needs 574 parser and 2,247
+writer cells, for 91 it needs 674 and 2,347. This accounts only for
+declaration storage with existing buffers. No limit has been raised.
+
+The next actual helper uses `get(0)` in the parser and #219, or `get(1)`
+in the writer. That needs checked invocation-owned state, followed by
+bounded updates and I/O. Named main, recursive calls, statements,
+the 63-node, 248-byte prefix and 1,488-byte body caps and separate
+fuel contracts still block scalar self-compilation. The pinned #219
+self-build alone observes 97,826 loop back edges in the hosted decoder.
+A larger table alone cannot establish a safe compilation budget.

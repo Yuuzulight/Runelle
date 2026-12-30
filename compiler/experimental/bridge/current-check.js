@@ -13,6 +13,20 @@ const env={PATH:'/usr/bin:/bin',LC_ALL:'C'};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const pin=(bytes,hash)=>assert.equal(digest(bytes),hash);
 const pins={
+  refusalParse:{
+    source:'d6fd07a0bb2a2f141f7b2608c6f59dac73ae2986220aa7d8912318e31c3eb802',
+    raw:'15de32f5502ad2d19c2da461aa6d6e21bc2069f8d0d4af391e4d5a99a4868561',
+    object:'cc6f598a5296577b719bd85c2e0ef6edc5b0766eb68200df9a4e369919a70bb4',
+    linked:'042ec65da3e3584acd8748ee3c063240961af0e8a40761a12aafeab0dee61829',
+    count:4947
+  },
+  refusalRoot:{
+    source:'d481f0ac274ccdda70bb0142c35614bd510f0554990f923d1b089d9f90cb992b',
+    raw:'d58ef475162ef017be95b0abd7ea117707d37033e2b65e789c1b68e1dc4afc8c',
+    object:'5db75023163f2e8d63fe709e6eefe85b2dbe5ec3c8d38ee5223183381eca5c3c',
+    linked:'4d9723497f195f956b2cdde893639399dd81cb66bce274bfe024f5f4f93f5fe3',
+    count:5378
+  },
   frontend:{
     raw:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     object:'132f1dd0a18f4473c03dfececf6bfccfde4c60814130df0a27ddb6a5d2ac1d06',
@@ -43,7 +57,7 @@ function tool(cwd,cmd,args,input) {
 }
 function wrap(dir,bytes,name='current') {
   // Only these exact compiler-owned images reach the assembler.
-  assert(['current','frontend','backend'].includes(name));
+  assert(['current','frontend','backend','refusalParse','refusalRoot'].includes(name));
   pin(bytes,pins[name].raw);
   fs.writeFileSync(join(dir,'self.bin'),bytes,{flag:'wx'});
   tool(dir,'as',['--64','-o','self.o'],'.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "self.bin"\n');
@@ -181,7 +195,7 @@ function components(root,create,build,artifacts,corpus,snapshot) {
   return objects;
 }
 
-function qualify(root,sources,corpus=null) {
+function qualify(root,sources,corpus=null,refusal=false) {
   if (corpus) {
     pin(JSON.stringify(corpus),'81528f6875e6a55a5c33754b67ab0b4e810b8e3fcd8243517379bd01a9fddbee');
     pin(sources.parse,'a2ab97fbe19250391955f0b2c5c939930291342881c34c970181e9d7f1bebf70');
@@ -257,6 +271,32 @@ function qualify(root,sources,corpus=null) {
       assert.deepEqual(generated,self);
       object=wrap(dir,generated);
       assert.deepEqual(object,reference);
+      if (refusal && stage===3) {
+        const models={},native={};
+        for (const [name,source] of Object.entries(require('./refusal-source').profiles(sources))) {
+          const p=pins[name];
+          pin(source,p.source);
+          const expected=initial(source);
+          assert.equal(expected.status,0);
+          assert.deepEqual(optimized(source),expected);
+          const raw=execute(source);
+          assert.deepEqual(raw,expected.bytes);
+          stack.checkAssembly(source,raw,'currentData');
+          const decode=require('./hosted').decodeRefusal;
+          models[name]=decode(raw);
+          const path=create(build+name),obj=wrap(path,raw,name);
+          for (const at of [0,64,obj.length-1]) {
+            const bad=Buffer.from(obj);
+            bad[at]^=1;
+            assert.throws(()=>checkObject(bad,raw,p));
+          }
+          assert.throws(()=>decode(raw.subarray(1)));
+          native[name]=link(root,path,name,obj,raw);
+        }
+        const results=require('./refusal-check').verify(create(build+'-scalar'),models,native,sources);
+        if (objects) assert.deepEqual(results,objects);
+        objects=results;
+      }
     }
     if (corpus) {
       assert.equal(artifacts.length,2);
