@@ -22,10 +22,20 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
   routines.push({body:p.root,types:[]});
   const largest=Math.max(0,...Array.from(p.data.values(),d=>d.kind==='collection'?d.capacity:0));
   const wide=largest>3,limit=largest>8?16:wide?8:3;
-  const bytesPerCollection=Math.ceil((limit+1)/4)*16;
+  // Infer element width from checked declarations independently of slot plans.
+  const pairs=Array.from(p.data.values()).some(d=>d.kind==='collection' &&
+    p.data.get(d.element)?.members?.size===2);
+  if (pairs && limit!==8) throw Error('Invalid pair capacity');
+  const stride=pairs?8:4;
+  const bytesPerCollection=Math.ceil((limit+1)*stride/16)*16;
   const carriers=new Set();
   const size=t=>carriers.has(t)?96:p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
+    if (pairs) {
+      const d=p.data.get(t);
+      return d?.kind==='struct' && d.members.size===2 &&
+        Array.from(d.members.values()).every((m,i)=>m.index===i && ['Bool','Int'].includes(m.type));
+    }
     if (t==='Int'||t==='Bool') return true;
     const form=p.data.get(t);
     if (!wide || form?.kind!=='struct' || form.members.size!==1) return false;
@@ -35,7 +45,7 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
   if (wide) for (const [name,d] of p.data) {
     if (d.kind==='collection') {
       if (!packed(d.element) || d.capacity<1 || d.capacity>limit ||
-          4+4*d.capacity>size(name)) throw Error('Invalid packed collection');
+          stride*(1+d.capacity)>size(name)) throw Error('Invalid packed collection');
     } else if (!packed(name)) {
       if (limit!==16 || d.kind!=='struct' || d.members.size!==2) throw Error('Invalid record layout');
       const [a,b]=d.members.values();
@@ -365,8 +375,9 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             throw Error('Invalid predicate');
           tree(base); save(base.type);
           for (let slot=1;slot<=d.capacity;slot++) {
-            emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a,
-              'mov eax,[rsp+'+4*slot+']','movd xmm0,eax');
+            emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
+            if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+8*slot+']');
+            else emit('mov eax,[rsp+'+4*slot+']','movd xmm0,eax');
             save(d.element);
             emit('mov eax,'+(slot-1),'movd xmm0,eax');
             save('Int');
@@ -383,8 +394,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           if (d.kind!=='collection' || d.capacity<1 || d.capacity>limit ||
               !packed(d.element)) throw Error('Unsupported collection');
           tree(base); save(base.type); tree(arg);
-          emit('movd ecx,xmm0');
           const append=n.kind==='push';
+          if (!pairs || !append) emit('movd ecx,xmm0');
           if (append) {
             if (n.capacity!==d.capacity || arg.type!==d.element) throw Error('Invalid push');
             emit('mov eax,[rsp]','cmp eax,'+n.capacity,'{disp32} jae capacity',
@@ -395,11 +406,15 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           }
           for (let lane=1;lane<=d.capacity;lane++) {
             const label=a+'skip'+lane;
-            const slot='[rsp+'+4*lane+']';
-            emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label,
-              append?'mov '+slot+',ecx':'mov eax,'+slot,'{disp32} jmp '+b,label+':');
+            const slot='[rsp+'+stride*lane+']';
+            emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label);
+            if (pairs) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
+            else emit(append?'mov '+slot+',ecx':'mov eax,'+slot);
+            emit('{disp32} jmp '+b,label+':');
           }
-          emit('ud2',b+':',append?'movdqa xmm0,[rsp]':'movd xmm0,eax');
+          emit('ud2',b+':');
+          if (append) emit('movdqa xmm0,[rsp]');
+          else if (!pairs) emit('movd xmm0,eax');
           if (append) {
             for (let i=1;i<size(base.type)/16;i++) emit('movdqa xmm'+i+',[rsp+'+16*i+']');
           }

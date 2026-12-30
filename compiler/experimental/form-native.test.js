@@ -850,3 +850,17 @@ test('Any1 ordered prefix, empty identity and detached receivers',()=>{
       [stop,{value:true,spent:3064}]]),
     [3063,3064,3065,3068,3069,3070],collectionResult);
 });
+
+test('PairAny1 full record lanes, live prefix and original empty-span example',()=>{
+  const {cases,example,alias,alternate,storage,stop,limit}=require('./form-pair-any-cases');
+  const {pairAny}=require('./form-ir');
+  const {compilePairAny}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  assert.throws(()=>compilePairAny(example,pairAny.lower(example),'darwin-x64'),/Unsupported target/);
+  const redirected=pairAny.lower(alternate.replace('any(p)','any(q)'));
+  assert.throws(()=>compilePairAny(alternate,redirected,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,pairAny,compilePairAny,'UnsupportedCollection',null,
+    new Map([[example,{value:true,spent:18}],[alias,{value:42,spent:42}],
+      [storage,{fault:'Storage',spent:4104}],[stop,{value:true,spent:4099}]]),
+    [4098,4099,4100,4103,4104,4105],collectionResult);
+});
