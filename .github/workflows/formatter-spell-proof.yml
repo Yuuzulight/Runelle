@@ -1,0 +1,34 @@
+name: Spell formatter and opt-in writes
+on:
+  push:
+    branches: [codex/formatter-spell-proof]
+    paths: ['.github/workflows/formatter-spell-proof.yml']
+permissions:
+  contents: read
+jobs:
+  format:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 50af2673fe4acc5492eaf4a2ad79136d7194966d
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check exact formatter, opt-in writes and checked corpus
+        shell: bash
+        run: |
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD)" = 50af2673fe4acc5492eaf4a2ad79136d7194966d
+          test "$(git rev-parse HEAD^{tree})" = 6d9c990a6f1bb11f1c360f07a89333e2d05914a0
+          node -p "process.platform+' '+process.arch+' '+process.version"
+          node --permission --allow-fs-read=. tools/format examples/system/geis-invoke.runelle
+          node --permission --allow-fs-read=. tools/format --check sum.runelle
+          node --test --test-reporter=tap tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js
+          git diff --exit-code
