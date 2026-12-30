@@ -1,4 +1,6 @@
-# Typed slots on Windows x64, offline qualification
+# Typed slots on Windows x64
+
+See [the review matrix](REVIEW.md) for the two native Windows runs. The first section records historical offline work.
 
 From a trusted checkout root with Node 24, compile an in-memory checked module.
 
@@ -27,7 +29,7 @@ The offline command requires GNU binutils with i386pep linker support. It accept
 
 The checker compares PE function ranges to assembler symbol offsets, checks section permissions, exception directory and unwind bytes, and rejects six mutations per image. The model reads GNU objdump's listing of the matching object. It checks direct targets, alignment, stack restoration and initialized local reads, and compares packed words at fixed and boundary budgets against ir/evaluator.js. This restricted model only implements the instructions and flag dependencies of these fixed listings. It does not load or execute machine code or validate arbitrary binaries.
 
-The tests pin all 93 Linux text bodies via the prior ordered digests. Coverage includes the 27 scalar source modules both before and after optimization. Modeled comparisons are offline evidence only. Windows MSVC linking, real ABI and nonvolatile-register probes, RtlVirtualUnwind and native first-fault and fuel parity remain pending. A future Windows qualification should check the same linked symbol and unwind data before a trusted caller exercises branch capture, nested call faults, count boundaries and step faults.
+The tests pin all 93 Linux text bodies via the prior ordered digests. Coverage includes the 27 scalar source modules both before and after optimization. Modeled comparisons are offline evidence only. The later native runs below add MSVC linking, register canaries, virtual unwinding and first-fault and fuel comparisons.
 
 ## Opt-in pair replay on top of #255
 

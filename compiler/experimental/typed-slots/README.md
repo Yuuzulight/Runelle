@@ -1,10 +1,12 @@
 # Private typed SSA slots
 
+Start with [the cross-platform review and qualification matrix](REVIEW.md). The sections below describe the earlier single-function gate.
+
 See [IMAGE.md](IMAGE.md) for the static Linux image builder and pinned qualification.
 
 See [SOURCE.md](SOURCE.md) for the opt-in checked Linux source command.
 
-See [WINDOWS.md](WINDOWS.md) for the separate Windows x64 object and offline PE proof.
+See [WINDOWS.md](WINDOWS.md) for the separate Windows x64 object, PE checks and native ABI evidence.
 
 See [REPEATS.md](REPEATS.md) for the opt-in single repeat extension to calls.
 See [CALLS.md](CALLS.md) for the separate opt-in multi-function proof. This page describes the original single-function gate.
