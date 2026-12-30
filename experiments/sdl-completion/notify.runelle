@@ -1,0 +1,6 @@
+job notify(window: Host.Notify<Completion>, receipt: Host.Read<Text>) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 8s, live = 32B, calls = 2, tokens = 0 } {
+  await window.cue(Completion)?
+  let summary = await receipt.read(max = 32B)?
+  return Ok(move summary)
+}
