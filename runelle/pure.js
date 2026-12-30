@@ -57,6 +57,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses =
   function type() {
     expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes') ||
       (hasStrings && peek() === 'String'), 'Type');
+    if (uses && data.has(peek())) uses.set(p, declarations.get(data.get(peek())));
     return tokens[p++].word;
   }
   function list(read) {
@@ -75,6 +76,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses =
   // recursive layouts and keeps constructor types nominal.
   function declaration() {
     const kind = keyword(); p++;
+    const nameIndex = p;
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
     expect(!data.has(name) && !constants.has(name), 'Duplicate');
@@ -88,10 +90,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses =
       p++;
       take(')');
       data.set(name, { kind, element, capacity });
+      declarations?.set(data.get(name), nameIndex);
       return;
     }
     const members = new Map();
     list(() => {
+      const memberIndex = p;
       const key = id();
       expect(!members.has(key), 'Duplicate');
       let payload;
@@ -100,9 +104,11 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses =
         payload = type();
       }
       members.set(key, { index: members.size, type: payload });
+      if (kind === 'struct') declarations?.set(members.get(key), memberIndex);
     });
     expect(members.size, 'EmptyType');
     data.set(name, { kind, members });
+    declarations?.set(data.get(name), nameIndex);
   }
 
   function node(kind, type, args, fn) {
@@ -315,6 +321,9 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses =
       expect(def?.kind === 'struct', 'Type');
       const field = def.members.get(id());
       expect(field, 'UnknownField');
+      // Resolve each segment against its checked receiver, even when
+      // multiple forms declare the same field at the same slot.
+      uses?.set(p - 1, declarations.get(field));
       expect(base.height < 64, 'Limit');
       base = { kind: 'field', type: field.type, index: field.index,
         args: [base], height: base.height + 1 };

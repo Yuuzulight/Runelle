@@ -11,6 +11,12 @@ name in the corresponding `art` or `form` declaration. Positions are
 zero-based UTF-16 line and character pairs. Classic `fn` and `struct`,
 generic calls and constructors with or without `generate` are supported.
 
+On the same example, follow the `Hero` annotation in `power` to the form,
+or `level` in `hero.level` to its field. Each step in a chain such as
+`wand.core.level` uses the checked type of its receiver. Annotations for
+local forms, enums and collections and concrete arguments like `Weapon`
+in `choose<Weapon>` also link to their declarations.
+
 For an imported function, open both `examples/system/main.runelle` and
 `examples/system/math.runelle`. Select `twice` in either `access math.twice`
 or the call inside `score` to jump to `export art twice`. Classic
@@ -33,8 +39,9 @@ open dependencies used for diagnostics. A sibling module takes precedence
 over a same-named module in another directory. The server returns a single
 Location in the selected open buffer or null. It never opens a URI or
 constructs a path from a module name. Imports of missing or private names
-have no target. Invalid units, fields, type annotations, constants, names
-inside string interpolation and implicit contract results have no target.
+have no target. Invalid units, built-in types, generic type variables,
+variant tags, constants, names inside string interpolation and implicit
+contract results have no target.
 Binding locations exist only for the duration of a definition request.
 
 For optional syntax hints see [delimiter diagnostics](../delimiters/README.md).

@@ -214,3 +214,70 @@ test('checked job uses resolve source names across moves and reject ownership fa
     target(entry, 4, 7, 4), null, target(entry, 2, 6, 8),
   ]);
 });
+
+test('checked field jumps follow the receiver across type changes, faults and close', () => {
+  const lines = [
+    'domain spells',
+    'form Flame(level:Int)',
+    'form Frost(level:Int)',
+    'form Wand(core:Flame)',
+    'art power(w:Wand)->Int { return w.core.level }',
+  ];
+  const source = lines.join('\r\n');
+  const level = id => query(id, 4, lines[4].indexOf('level'));
+  const core = id => query(id, 4, lines[4].indexOf('core'));
+  const annotation = id => query(id, 3, lines[3].indexOf('Flame'));
+  const { locations, codes } = session(
+    open(entry, source), annotation(1), core(2), level(3),
+    change(entry, 2, source.replace('core:Flame', 'core:Frost')), annotation(4), level(5),
+    change(entry, 3, source.replace('Flame(level', 'Flame(other')), core(6), level(7),
+    change(entry, 4, source), level(8), close(entry), level(9),
+  );
+  assert.deepEqual(codes, [[], [], ['UnknownField'], [], []]);
+  assert.deepEqual(locations, [
+    target(entry, 1, 5), target(entry, 3, 10, 4), target(entry, 1, 11),
+    target(entry, 2, 5), target(entry, 2, 11), null, null, target(entry, 1, 11), null,
+  ]);
+});
+
+test('hero and choose resolve nominal annotations, generic arguments and projected fields', () => {
+  const hero = fixture('hero');
+  const choose = fixture('choose');
+  const call = choose.split('\n').findIndex(line => line.startsWith('return choose'));
+  const line = choose.split('\n')[call];
+  const { locations, codes } = session(
+    open(entry, hero), query(1, 3, 15), query(2, 4, 20), query(3, 1, 16),
+    change(entry, 2, choose), query(4, call, line.indexOf('Weapon')),
+    query(5, call, line.indexOf('attack')), query(6, 3, 11),
+  );
+  assert.deepEqual(codes, [[], []]);
+  assert.deepEqual(locations, [
+    target(entry, 1, 5, 4), target(entry, 1, 10), null,
+    target(entry, 1, 5, 6), target(entry, 1, 12, 6), null,
+  ]);
+});
+
+test('classic nominal types and field spans are separate from parameters and strings', () => {
+  const lines = [
+    'program strings',
+    'struct Box(size:Int)',
+    'enum Item(Full:Box,Empty)',
+    'collection Items(Item,4)',
+    'fn keep(items:Items)->Items { return items }',
+    'fn text(size:Box)->String { return if eq(size.size,1) { "🪄 size.size" } else { "no" } }',
+    'return text(Box(1))',
+  ];
+  const body = lines[5];
+  const { locations, codes } = session(
+    open(entry, lines.join('\n')),
+    query(1, 2, lines[2].indexOf('Box')), query(2, 3, lines[3].indexOf('(Item') + 1),
+    query(3, 4, lines[4].indexOf('Items')), query(4, 4, lines[4].lastIndexOf('Items')),
+    query(5, 5, body.indexOf('size.size')), query(6, 5, body.indexOf('.size') + 1),
+    query(7, 5, body.lastIndexOf('.size') + 1),
+  );
+  assert.deepEqual(codes, [[]]);
+  assert.deepEqual(locations, [
+    target(entry, 1, 7, 3), target(entry, 2, 5, 4), target(entry, 3, 11), target(entry, 3, 11),
+    target(entry, 5, 8, 4), target(entry, 1, 11, 4), null,
+  ]);
+});
