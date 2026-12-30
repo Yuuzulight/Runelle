@@ -1,4 +1,4 @@
-# Experimental scalar debugger
+# Experimental pure debugger
 
 Start a live session from the repository root.
 
@@ -27,7 +27,7 @@ The two continues stop at `add` on line 3 with index 0 and then 1.
 The step enters the first argument. After clearing the breakpoint the
 program finishes with value 3 after 12 charges.
 
-## Two execution modes
+## Execution modes
 
 **Live** (`--live`) checks the source and walks its syntax for locations.
 A debugger-local generator suspends before each expression charge. It
@@ -41,7 +41,106 @@ the continuation. This mode has no rewind or recorded history.
 Runelle profiler before responding. Commands move a cursor through
 that fixed execution. This mode supports `back`, including after a fault.
 
-Both modes are standalone. They accept no paths or user expressions as
+**Live data** (`--live-data`) extends live stepping to a checked subset of
+`pure.parse` with an Int or Bool result. Try this session from the root.
+
+```sh
+node --permission --allow-fs-read=. tools/debugger/stdin.js --live-data
+```
+
+```text
+"system\nform Row(ok:Bool,n:Int)\ncollection Rows(Row,2)\nart total(a:Int,row:Row,i:Int)->Int {\n  return if row.ok { add(a,row.n) } else { a }\n}\nreturn Rows().push(generate Row(true,7)).push(Row(false,8)).fold(0,total)"
+break 5:17
+continue
+inspect
+step
+continue
+clear
+continue
+quit
+```
+
+The breakpoint selects the field name `ok`. The first stop shows the
+row with `true` and 7. The next stop shows the row with `false` and 8,
+with the accumulator already at 7. The program returns 7.
+
+Supported additions include form construction and projection, enum
+construction and `match`, empty collections, `push`, `at`, `size`, `fold`,
+`any`, `all`, `map` and `filter`. A method or field stop precedes evaluation
+of its receiver. A constructor stop starts at `generate` when present.
+All calls share 4096 collection slots and 10000 expression visits.
+Jobs, modules, byte inputs, strings, constants, traits and generics are
+outside this mode. Live data has no rewind.
+
+To inspect an enum payload, start another live data session.
+
+```text
+"system\nelement Value(Empty,Some:Int)\nreturn match(Value.Some(41)){\n  Some(n)->add(n,1),\n  Empty()->div(1,0) }"
+break 4
+continue
+inspect
+continue
+quit
+```
+
+The stop at `add` shows `n` as an Int with value 41. The subject runs
+once. Only the selected arm runs, even when the source lists variants
+in a different order from the declaration. Payloads are visible within
+their arm, including nested matches, and disappear on exit. Entering an
+arm does not increase call depth. The example returns 42.
+
+For a short-circuit predicate, try this live data session.
+
+```text
+"program\ncollection N(Int,3)\nfn hit(x:Int,i:Int)->Bool {\n  return eq(div(6,x),2)\n}\nreturn N().push(6).push(3).push(0).any(hit)"
+break 4
+continue
+continue
+continue
+quit
+```
+
+The receiver is built first. The named, checked predicate sees the item
+and its zero-based index in collection order. Stops show `(6,0)` and
+`(3,1)`. The second call returns true, so `any` skips the division by
+zero in the third call. With `all` the first false result ends the
+search. An empty collection calls no predicate and yields false for
+`any` or true for `all`. Skipped calls consume no fuel.
+
+To follow a collection through two callbacks, start a fresh session.
+
+```text
+"system\ncollection N(Int,3)\ncollection Flags(Bool,4)\nart keep(x:Int,i:Int)->Bool {\n  return not(eq(i,1))\n}\nart atStart(x:Int,i:Int)->Bool {\n  return eq(i,0)\n}\nart first(xs:Flags)->Bool {\n  return xs.at(0)\n}\nreturn first(N().push(3).push(4).push(7).filter(keep).map(Flags,atStart))"
+break 5
+continue
+continue
+continue
+break 8
+continue
+continue
+break 11
+continue
+continue
+quit
+```
+
+The filter visits all three elements in order and retains 3 and 7.
+Mapping starts again at index zero. The `first` frame shows the completed
+`Flags` value with items `[true,false]`. The checker requires the named
+destination to accommodate the receiver's declared capacity. Omitting
+the destination keeps the receiver's nominal type. Each retained item
+costs one slot after its callback returns. Partial collections stay private
+and closing a paused session discards them. Only checked, non-generic
+functions declared in the same source can serve as callbacks.
+
+The in-process `dataInspector(source)` returns frozen local snapshots.
+Collections list ordered `items`, forms list named fields, and enum
+values include their `variant` and optional payload. Each stop previews
+at most 128 values across the frame, counting containers. A container's
+`omitted` count describes its remaining direct children. A local beyond
+the limit has `omitted: true`. Truncation never changes execution.
+
+All modes are standalone. They accept no paths or user expressions as
 commands, cannot change variables or call a host, and do not attach to
 another process. Ordinary Runelle execution, profiling and certificate
 replay require no debugger settings.
@@ -69,8 +168,8 @@ Each input line gets one JSON reply. A `paused` reply describes the
 expression **before** its fuel charge. `step` counts completed charges.
 `fuel` is the remaining budget at that point. Lines and UTF-16 columns
 start at one. `function` is null at the root. `locals` lists only the
-current frame's checked Int and Bool parameters. For a repeat callback
-these include its accumulator and index.
+current frame's checked parameters and active match payloads. A repeat
+callback includes its accumulator and index.
 
 A `done` reply contains the final value. A `fault` reply identifies the
 first failing operation and its frame after charged visits. For exhaustion,
@@ -79,8 +178,8 @@ inspectable outcome, so the process can still exit successfully.
 
 ## Limits
 
-Only standalone `program` and `system` sources accepted by `parseScalar`
-are supported. Jobs, imports, byte inputs, strings, nominal data,
+The default trace and `--live` modes accept only standalone `program`
+and `system` sources accepted by `parseScalar`. Jobs, imports, byte inputs, strings, nominal data,
 collections, constants, traits and generics are excluded. The ordinary
 8192 UTF-16 source limit and 10000 fuel budget apply. Trace mode holds at
 most 10000 charged visits plus one failure location. The source frame
@@ -107,7 +206,26 @@ operation is idempotent. Further commands on that handle return `closed`.
 ## Review profile
 
 Run this tool from the checkout. The installed interpreter and language
-server have no debugger command. In themed scalar code the location
-reader follows `geis` and points to the callee after contextual `invoke`.
-Contracts remain inactive while stepping. The experimental `system wards`
-and `system weaves` headers are outside this debugger profile.
+server have no debugger command. Scalar and live data sessions use the
+same source positions. In themed code a call starts at the callee after
+contextual `invoke`, even across a line break. A function named `invoke`
+still has a stop at its own name. Neither the marker nor a `geis` or
+`ensures` clause adds a visit. Contracts remain inactive while stepping.
+The experimental `system wards` and `system weaves` headers are outside
+this debugger profile.
+
+For example, in a fresh `--live-data` session, send these lines.
+
+```text
+"system\ncollection N(Int,2)\nart build()->N { return N().push(3) }\nart rise(x:Int,i:Int)->Int\n  geis invoke lt(0,x)\n{ return invoke add(x,1) }\nreturn invoke build().map(rise).at(0)"
+break 7:15
+continue
+break 6:17
+break 5
+continue
+continue
+quit
+```
+
+Execution pauses at `build` and then `add`. Line 5 reports `NoSite`
+without replacing the pending breakpoint on line 6. The result is 4.
