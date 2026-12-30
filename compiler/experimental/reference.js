@@ -60,6 +60,7 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         }
         return [0n,-1n].some(k=>lo<=k && k<=hi && !excluded.has(k));
       }
+      const transfers=[];
       function renderTree(t,root,path=[]) {
         const value=atom(t);
         if (value!==undefined) {
@@ -79,6 +80,7 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         }
         for (const op of ['add','sub','mul','div']) {
           if (!root || !same(t,['call','Int',0,[[op,'Int',null,orders[0]]]])) continue;
+          if(rank==='range') transfers.push({op,path});
           const label='ok'+serial++;
           if (op==='div') {
             if (canFault(path)) lines.push('test esi,esi','{disp32} je zero','cmp esi,-1',
@@ -94,7 +96,7 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         if (renderTree(ir[entry][2],false)) return lines.concat('').join('\n');
       } else if (renderTree(ir[entry][2],true)) {
         lines.push('classify:');
-        const code=rank && require('./rank-reference')(ir[0][2]);
+        const code=rank && require('./rank-reference')(ir[0][2],transfers);
         if(code) lines.push(...code);
         if (code || renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
           'ret','overflow: mov eax,2147483648','ret','').join('\n');
