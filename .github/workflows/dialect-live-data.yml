@@ -1,0 +1,33 @@
+name: Pinned debugger and spell dialect qualification
+on:
+  push:
+    branches: [tooling/dialect-live-data-proof]
+    paths: ['.github/workflows/dialect-live-data.yml']
+permissions:
+  contents: read
+jobs:
+  debugger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0788fd9f130c9f4eafbf19efc04b48dcfec07999
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify debugger-only candidate
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 0788fd9f130c9f4eafbf19efc04b48dcfec07999
+          test "$(git rev-parse HEAD^)" = 310dfa227d661d184d945508ba2c2439a815be53
+          test "$(git rev-parse HEAD^{tree})" = 9430fe64501e68394e884183cca5465aa2d7f2de
+          git diff --quiet HEAD^ HEAD -- . ':(exclude)tools/debugger/**'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check debugger, profiler and dialect
+        run: |
+          node --version
+          node --test --test-concurrency=1 tools/debugger/*.test.js tools/profiler/*.test.js spell-dialect.test.js
+          node cli.js run examples/system/geis-invoke.runelle
+          node cli.js profile examples/system/geis-invoke.runelle
