@@ -15,9 +15,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Measure signed link without launching
+      - name: Check Intel ABI, signed link and owned pipes
         run: |
-          set -eu
-          uname -m
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
           node --version
-          node compiler/experimental/static-c/review-intel.js
+          d=compiler/experimental/static-c
+          test "$(node cli.js check "$d/pair.runelle")" = OK
+          test "$(node cli.js run "$d/pair.runelle")" = 42
+          node --test "$d/child-check.js" "$d/runtime-check.js" "$d/pair-check.js"
+          node "$d/review-intel.js" --run --controls
+          node "$d/review-intel.js" --run --case -7654321 1337 | grep -Fx '{"parts":{"quotient":-5724,"remainder":-1333},"value":-7057}'
+          node "$d/review-intel.js" --run --probe | grep -Fx '{"calls":84,"pairs":79,"distinct":79,"division":4,"overflow":1,"digest":"e0e7bdb43f3f25899eec0bfa75094ffdacd60f7e17d0a81649f7911948c94442"}'
