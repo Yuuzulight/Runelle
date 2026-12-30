@@ -435,3 +435,79 @@ function or demonstrate a single-call host snapshot on Windows.
 The corpus has nine successes, one Overflow and two Division faults.
 The probe introduces no public foreign names, target defaults, record
 layout promises or dynamic libraries. Darwin pair returns are untested.
+
+## Single-call Windows pair carrier
+
+The probe above remains available unchanged at #304,
+`75ebbba01eb41c76e3b5dd07df77a0edf8efc9e6`. This separate probe replaces
+the two launches for each row with one launch, one direct call to the same
+C leaf and one completion. The public CLI continues to interpret the source.
+
+From a trusted checkout root, run the data checks on either architecture.
+On Linux x64 the last test also uses GNU as to reproduce all 12 caller
+instruction streams after removing only the Windows unwind directives.
+
+```sh
+node cli.js check compiler/experimental/static-c/pair.runelle
+node cli.js run compiler/experimental/static-c/pair.runelle
+node --test compiler/experimental/static-c/pair-check.js compiler/experimental/static-c/single-check.js
+```
+
+For native replay on a trusted Windows x64 host with the #304 preinstalled
+LLVM 20.1.8 tool digests, use the separate opt-in command below.
+
+```sh
+node compiler/experimental/static-c/single-windows.js --run
+```
+
+### What crosses each boundary
+
+The C ABI already returns the complete eight-byte DivParts record in RAX.
+The Windows process exit status carries only 32 bits, which cannot represent
+arbitrary 64-bit values injectively. The twelve approved inputs have eleven
+distinct records, since the two zero divisors produce the same fault.
+A four-bit index is sufficient to identify every member of this fixed set.
+
+Each caller reserves 40 bytes, including the 32-byte home area, and loads
+the dividend into ecx and the divisor into dx. After the call, RAX stays
+unchanged through eleven full-width comparisons against the same ordered
+dictionary in every image. Each match conditionally moves the corresponding
+code into ecx. The final mov returns that code in eax. No match returns
+zero, which the host refuses even for a valid all-zero DivParts record.
+The exit code layout from most to least significant bits is
+
+| Bits | Meaning |
+| --- | --- |
+| 31–16 | fixed marker 0x5343 |
+| 15–12 | input row 0 through 11 |
+| 11–8 | unsigned-sorted record index 0 through 10 |
+| 7–0 | bitwise complement of bits 15–8 |
+
+The host validates the entire code and the authorized row. It decodes
+the selected word, then applies #304's full arithmetic, fault, immutable
+copy and Runelle consumer checks. The row number never selects the result.
+A code for a different valid record still fails the arithmetic check.
+The marker and complement detect mistakes. The trusted runner and private
+child process supply provenance.
+
+### Scope of the evidence
+
+The independent encoder derives all distinct words from BigInt arithmetic
+and reconstructs all 259 caller bytes. The COFF check requires one REL32
+call at displacement offset 15 and three unwind relocations. The linked
+check resolves that call to offset 272, checks entry and unwind metadata,
+rejects imports, and checks all code and alignment bytes against the model
+and reference leaf. Complete object and image pins, equality of independent
+links, and a fresh pre-launch measurement remain mandatory. One token
+authorizes one row and one launch. An invalid completion closes the session.
+
+The data tests model the comparison instructions for 768 single-bit record
+changes and 1,390 inconsistent combinations of the approved high and low
+words. They also reject altered exit bits, cross-row codes, malformed codes
+and replay. Mutated binaries never execute.
+
+Coherence here means the complete record came from one register return in
+one invocation. The carrier cannot mix fields from different calls. This
+does not establish shared-memory atomicity or a general eight-byte process
+transport. Expanding the input domain requires new review. No raw pointers,
+additional system imports or user-provided executable paths are admitted.

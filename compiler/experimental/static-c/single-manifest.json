@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "origin": "75ebbba01eb41c76e3b5dd07df77a0edf8efc9e6",
+  "target": "win32-x64",
+  "baseline": "5b2d9889af0ea5ae23953f115339cf6248742b0071aee4e421e3a8b257553a57",
+  "source": "3303d889bc39514ac8c84f42daaf6018634b01bbbb0c29d5a579d38c0652899b",
+  "reference": "073727c999b1971d0b668a17d20874239f9f083f9e27935a5db9faa1b2865cf4",
+  "leaf": "797b29dbc66df8903d70a510ba9f06686ab52f6b80f4f836747b9db3a5a1e673",
+  "control": "15b6c5858cacbbca50c27e75eab7401f4a26a8c1dc59263cef92c8fbe0a6a6b4",
+  "payload": "bdfd2a8eb91602006f45b70c9f9df7fa88ebbfad0a9be808b4ea475d2914a0f1",
+  "registers": [
+    "ecx",
+    "dx",
+    "rax"
+  ],
+  "entry": "single",
+  "calls": 1,
+  "imports": [],
+  "words": [
+    "0000000000000000",
+    "000000007fffffff",
+    "0000000080000000",
+    "0000000100000029",
+    "00000001ffffffd7",
+    "00007fff00000000",
+    "0000800100000000",
+    "0000ffff00000029",
+    "0000ffffffffffd7",
+    "0001000000000000",
+    "0002000000000000"
+  ],
+  "images": [
+    {
+      "assembly": "b337674e21821548134d0d73bbad9d105a8c1c7c216297723a7a0e31f196f717",
+      "caller": "dc3edfd62712c421366ad7112a939bbccf3782291226b00960d2093b8810f19a",
+      "pe": "03ce4eec7b55692d81e92c4c4471519146ff00d66db7b0a390dd0e0714b67ad1"
+    },
+    {
+      "assembly": "96c0868231dd4677fdbf64eedb7e5dcfb8c0ba3c0222b54ad41dc4aac875f156",
+      "caller": "223ab3610817f9ae68a507ee0b4af76f2e7b36cab62866a7cf7748e840c50e23",
+      "pe": "874caf1786b59730841ac962fdf2fafdb2566f4cb865bc7a7d397ac80d90d3a6"
+    },
+    {
+      "assembly": "616736e40406bcb7d1b14fda1b33b6a5ed33a3bef605aacc3b37fb25f49c651e",
+      "caller": "b288a7006d8d30465f63ece7f6d9642c8d379ab39c9636ac98fe11ee3e9d35cd",
+      "pe": "4d9d897a434fa1216d92ed667aa79186b6edb4e949660e379880c6d8433b4706"
+    },
+    {
+      "assembly": "9d85e966e0155483e2aabb2c0169eb98bee22c3ddfd462b11f311039ccc1d1e1",
+      "caller": "9fc091557cf572452dda3ab3eacbcb05bfb15316dec02cb373ee45ec356d2f76",
+      "pe": "e7ebe5fe43360711f7e19d7a334969b9d01d5048f5c04dfcda5043e1584e585d"
+    },
+    {
+      "assembly": "0ea0e6913315c7148d82a15d117f0f0853c70ccc86f538c674f2f5d0d67bf07a",
+      "caller": "cb22b3bfb9419bce5be831233db6e55d69ab75a685f0912d5c0699114501fdb1",
+      "pe": "445961f8d32ad9ee62bc267b7a1c0fa994d64298cb9ca9bc198ea3d580b3768a"
+    },
+    {
+      "assembly": "e6712efab14b01863671aba93d93fbef33e553714cc1facde9f301c90544d974",
+      "caller": "fcc21ce24d286e08553014fc565a3af4e58927eb5282186225d2ec1bdafafcd5",
+      "pe": "918868a134781044fcd440c79b17b5f3c6ee4aa0b670d82a7a28e2cbd86b9559"
+    },
+    {
+      "assembly": "e576e875e56cc40beb4de3bc9c9ec8730122af0bb1e3cf0d78aca3acd27db9f4",
+      "caller": "a78794529ec1525eadcdba09227e4a6250ef770791a8b9b1bf27f7ed3a03fc58",
+      "pe": "80ed07000f34af2bbfa689810951b55ecad8076a994e1311f4b68a1bb629113c"
+    },
+    {
+      "assembly": "562e5f21ffab40636f0c0552fa4c86b62c8e47392c7d4c05a4ea4f330215ee74",
+      "caller": "a1f5f99ab5273e6a6e1da7fdf3577d3e261b717ab7e7297b3d531d935848a51d",
+      "pe": "715acde2bd32b40badacae133ae08d2a1e5c357782718771cd5fa4b11e2712b1"
+    },
+    {
+      "assembly": "514ac921d9cb24785e0e137e44bf71bef5075d22d2e36cfa5dabc390226104d4",
+      "caller": "45b7d0873b03bd8bf42ee3bdd64adcd088b74972c1a6dfce8d465e126728220f",
+      "pe": "12848be1e0962d369b95ffa9692f453b481fdb5d95d90ff364c86d632bbe4a02"
+    },
+    {
+      "assembly": "d8a33a9c3c3ec64b6678b223da82d01240efc56152f8d9c8c602cdc82ee6a250",
+      "caller": "e350887c5a8a778ba6f59864db145cca0b89232f3c648e1f44f4c0b30a77536a",
+      "pe": "2090f6ce32c0354cecf096d568338ee386636520fbe7218390530dbe9814c3c3"
+    },
+    {
+      "assembly": "6185c8047427da581772568a00191e773b29c5ddc3c216b4272fc951489e9965",
+      "caller": "7dea86f2be416f40d5fdea94c6a391c2d848a0cda67b71f9b06d25fd81f7ca22",
+      "pe": "b08e7bed9bf4c196c6cf4b25032a3499819e0ee49376d9bf2cab8b41d9a26953"
+    },
+    {
+      "assembly": "04de07378ba1c5552d862ac65dc725342558529a8db4621dd68ba1665dd58231",
+      "caller": "0505790a1d437073ef67d01aa6c3005f9799db2ddfc84fefd2188268d3e23c47",
+      "pe": "9ece52172e0261a9403e3f9a5a4053f67b2bba3ea9eef204c6a2a66d2ac77d9d"
+    }
+  ]
+}
