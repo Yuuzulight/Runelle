@@ -1,0 +1,11 @@
+program input Bytes
+fn signedHigh(x:Int)->Int {
+  return if lt(x,128) { x } else { sub(x,256) }
+}
+fn sample(i:Int)->Int {
+  return add(byte(input(),i),mul(256,signedHigh(byte(input(),add(i,1)))))
+}
+fn step(total:Int,i:Int)->Int {
+  return add(total,sample(mul(i,2)))
+}
+return repeat(div(add(length(input()),1),2),0,step)
