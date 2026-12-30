@@ -166,4 +166,14 @@ function compilePairBudget(source,target) {
   return {...packText(text,true,'Int'),ops,bound};
 }
 
-module.exports = { compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairRegisters(source,target) {
+  if(arguments.length!==2) throw Error('Unsupported target');
+  const prior=compilePairBudget(source,target);
+  if(prior.bound>10000||!prior.ops.some(([op])=>op==='finished')) return prior;
+  const regs=require('./scan-leaf/registers').allocate(prior.ops,true);
+  if(!regs?.size||!require('./scan-leaf/registers/proof')(prior.ops,regs,true)) return prior;
+  const text=require('./scan-leaf/machine').encode(prior.ops,regs,true);
+  return {...packText(text,true,'Int'),ops:prior.ops,bound:prior.bound,regs};
+}
+
+module.exports = { compilePairRegisters, compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

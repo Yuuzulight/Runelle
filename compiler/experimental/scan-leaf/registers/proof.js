@@ -2,10 +2,12 @@
 // Forward must-analysis, independent of interference and coloring.
 // Each register starts unknown. A store establishes one slot identity.
 // At joins retain only identities agreed upon by all incoming paths.
-module.exports=function verified(ops,regs) {
-  for(const [k,r] of regs) if(![1,6,7,8,9,10,11].includes(r)||
+module.exports=function verified(ops,regs,numeric=false) {
+  for(const [k,r] of regs) if(!(numeric?[6,7,8,9,10]:[1,6,7,8,9,10,11]).includes(r)||
       !Number.isInteger(k)||k<0||k>=3072||k%4) return false;
   const incoming=[new Map()],work=[0];
+  // Incoming argument identities are distinct from nonnegative slots.
+  if(numeric) {incoming[0].set(7,-1);incoming[0].set(6,-2);}
   const targets=new Map();
   ops.forEach(([op,k],i)=>{if(op==='label') targets.set(k,i);});
   function reach(i,env) {
@@ -24,7 +26,15 @@ module.exports=function verified(ops,regs) {
   while(work.length) {
     const i=work.pop(),env=new Map(incoming[i]);
     const [op,k,b]=ops[i],r=regs.get(k);
+    if(numeric&&!['argument','load','store','add','sub','mul','div','lt','eq','inc',
+      'finished','jmp','false','label','imm','count'].includes(op)) return false;
     switch(op) {
+      case 'argument':
+        if(!numeric||(k!==0&&k!==1)||env.get(7-k)!==-1-k) return false;
+        break;
+      case 'div':
+        if(!numeric||(r!==undefined&&env.get(r)!==k)) return false;
+        break;
       case 'store':if(r!==undefined) env.set(r,k);break;
       case 'add':case 'sub':case 'mul':case 'lt':case 'eq':
       case 'load':case 'inc':case 'finished':

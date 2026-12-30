@@ -12,7 +12,7 @@ module.exports=function listing(ops,regs,numeric=false) {
     switch(op) {
       case 'argument':push('movl '+(a?'%esi':'%edi')+',%eax');break;
       case 'div':
-        push('{disp32} movl '+m+',%ecx','testl %ecx,%ecx');j('e','division');
+        push(wide+'movl '+m+',%ecx','testl %ecx,%ecx');j('e','division');
         push('cmpl $-1,%ecx','{disp32} jne 1f','cmpl $-2147483648,%eax');j('e','overflow');
         push('1: movl %edx,%r11d','cltd','idivl %ecx','movl %r11d,%edx');break;
       case 'immBranch':push('cmpl $'+b+','+m);j(kind,target);break;

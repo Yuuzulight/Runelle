@@ -11,6 +11,11 @@ exports.encode=function encode(ops,regs,numeric=false) {
     const r=regs?.get(v);
     if(r===undefined) {hex(code);word(v);return;}
     if(![1,6,7,8,9,10,11].includes(r)) throw Error('Invalid register');
+    if(code==='8b8c24') {
+      if(!numeric||![6,7,8,9,10].includes(r)) throw Error('Invalid divisor register');
+      if(r>=8) bytes.push(0x44);
+      hex('89');bytes.push(0xc1+((r&7)<<3));return;
+    }
     // Match GNU as register forms. Operand is the r/m field for
     // store, imul and inc, otherwise the reg field with eax as r/m.
     const form={'8b8424':'89','898424':'89','3b8424':'39','ff8424':'ff',

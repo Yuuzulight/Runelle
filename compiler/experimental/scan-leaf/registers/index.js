@@ -4,13 +4,22 @@ const {object}=require('../object');
 const {encode}=require('../machine');
 const verified=require('./proof');
 
-function allocate(ops) {
+function allocate(ops,numeric=false) {
   const labels=new Map(),counts=new Map(),conflicts=new Map();
   const memory=new Set(['load','store','eq','lt','add','sub','mul','inc','finished']);
-  for(const [i,[op,k]] of ops.entries()) {
+  const ends=new Set(),beforeSecond=new Set();
+  let second=false;
+  if(numeric) memory.add('div');
+  for(const [i,[op,k,t]] of ops.entries()) {
+    if(numeric) {
+      if(op==='argument'&&k===1) second=true;
+      if(op==='store'&&!second) beforeSecond.add(k);
+      if(op==='finished') ends.add(t);
+      if(op==='label') ends.delete(k);
+    }
     if(op==='label') labels.set(k,i);
     if(memory.has(op)) {
-      counts.set(k,1+(counts.get(k)||0));
+      counts.set(k,(ends.size?8:1)+(counts.get(k)||0));
       conflicts.set(k,new Set());
     }
   }
@@ -47,7 +56,9 @@ function allocate(ops) {
   const regs=new Map();
   for(const [k] of [...counts].sort((a,b)=>b[1]-a[1])) {
     const used=new Set([...conflicts.get(k)].map(x=>regs.get(x)));
-    const reg=[1,6,7,8,9,10,11].find(r=>!used.has(r));
+    if(beforeSecond.has(k)) used.add(6);
+    // ECX holds the divisor, R11D saves EDX across signed division.
+    const reg=(numeric?[7,8,9,10,6]:[1,6,7,8,9,10,11]).find(r=>!used.has(r));
     if(reg!==undefined) regs.set(k,reg);
   }
   return regs;

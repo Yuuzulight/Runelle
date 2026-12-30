@@ -4,14 +4,17 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {compilePairLocal:prior,compilePairBudget:fast,compilePairDense}=require('../linux-x64');
+const {compilePairLocal,compilePairBudget,compilePairRegisters,compilePairDense}=require('../linux-x64');
 const {validate,validateLinked}=require('../validate');
 
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
-const mode=process.argv[2];
-assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=3);
+const registers=process.argv[2]==='registers';
+const prior=registers?compilePairBudget:compilePairLocal;
+const fast=registers?compilePairRegisters:compilePairBudget;
+const mode=process.argv[registers?3:2];
+assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=(registers?4:3));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const lib=fs.readFileSync(join(__dirname,'../../../stdlib/math.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(lib),'e893468aa1e8ec0cfaf6ff572b66071dc4c0df8d886c59c44ab293d471e8067b');
@@ -35,16 +38,22 @@ function link() {
   tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
 }
 function native(s,api,plan) {
-  const {object,ops,bound}=api(s,'linux-x64');
+  const {object,ops,bound,regs}=api(s,'linux-x64');
   assert.deepEqual(api(s,'linux-x64').object,object);
   if(plan) {
     const old=prior(s,'linux-x64');
+    if(registers) {
+      assert.deepEqual(ops,old.ops);
+      assert.equal(bound,old.bound);
+      if(ops.some(([op])=>op==='finished')) assert(regs?.size);
+      else assert.deepEqual(object,old.object);
+    }
     assert.deepEqual(ops,old.ops.filter(([op])=>op!=='charge'));
     assert(bound<=10000);
     console.error('bound',bound);
   }
   console.error('text',object.length-480,sha(object),'charges',ops.filter(o=>o[0]==='charge').length);
-  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops,null,true));
+  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops,regs,true));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
@@ -133,6 +142,9 @@ function study(lcm) {
   }
   const extra=[pack(source,grid)];
   if(mode!=='baseline') {
+    if(registers) assert.equal(sha(prior(source,'linux-x64').object),lcm
+      ?'ca8728df65703daed3218c4f647f6febfd28e6e518be1feaae46aefefcebed48'
+      :'cbc6002ce3b9b52bc8352cede9fe64f3f1f0d6f212e331bb5fb87337a8d62ccb');
     const upper=fast(source,'linux-x64').bound;
     assert.equal(upper,lcm?58+48*24:25+47*20);
     for(const [a,b] of grid) assert(profilePure(call(source,a,b)).fuel.used<=upper);
@@ -152,6 +164,7 @@ function study(lcm) {
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
 
   if(!lcm&&mode!=='baseline') holdouts();
+  if(!lcm&&registers) require('./registers/check')({native,fast,prior,pack,check});
   const names=mode==='baseline'?['Prior','C','Rust']:['Prior','Runelle','C','Rust'];
   for(const name of names) {
     if(name==='Prior') native(source,prior,false);
