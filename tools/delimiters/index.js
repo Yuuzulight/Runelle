@@ -1,5 +1,6 @@
 'use strict';
 
+const { positionedTokens } = require('../token-positions');
 const { Fault } = require('../../runelle/check');
 const { tokenizePure } = require('../../runelle/strings');
 const { createDiagnostic, fromRunelleFault } = require('../diagnostics');
@@ -27,28 +28,13 @@ function scan(source, recover) {
   const stack = [];
   const findings = [];
   const limit = recover ? 16 : 1;
-  let offset = 0, currentLine = 1, lineStart = 0;
   function report(code, start, message, fix_hint = null) {
     const end = { ...start, column: start.column + 1, offset: start.offset + 1 };
     findings.push(createDiagnostic({ code, span: { file: '<memory>', start, end }, message, fix_hint }));
   }
 
-  for (const { word, line, template } of tokens) {
-    // Tokens omit whitespace. Only a validated template covers more than
-    // its word (the opening quote). Skip its raw spelling without decoding.
-    offset = source.indexOf(word, offset);
-    if (currentLine !== line) {
-      lineStart = source.lastIndexOf("\n", offset) + 1;
-      currentLine = line;
-    }
-    const start = { line, column: offset - lineStart + 1, offset };
-    offset += word.length;
-    if (template) {
-      while (offset < source.length && source[offset] !== '"') {
-        offset += source[offset] === '\\' ? 2 : 1;
-      }
-      offset++;
-    } else if (pairs.has(word)) {
+  for (const { word, start } of positionedTokens(source, tokens)) {
+    if (pairs.has(word)) {
       stack.push({ word, start });
     } else if (word === ')' || word === '}' || word === ']') {
       const open = stack.at(-1);

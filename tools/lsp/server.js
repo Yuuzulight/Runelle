@@ -1,5 +1,6 @@
 'use strict';
 
+const { localDefinition } = require('./definition');
 const { check } = require('../../runelle/check');
 const { MAX_MODULES } = require('../../runelle/modules');
 const { parse } = require('../../runelle/pure');
@@ -331,6 +332,7 @@ function createLspServer({ send, onExit } = {}) {
       reply(id, {
         capabilities: {
           textDocumentSync: 1,
+          definitionProvider: true,
         },
         serverInfo: {
           name: 'runelle-lsp',
@@ -352,6 +354,14 @@ function createLspServer({ send, onExit } = {}) {
         shutdownRequested = true;
         reply(id, null);
         return;
+      case 'textDocument/definition': {
+        if (!isRequest) return;
+        const uri = params?.textDocument?.uri;
+        const text = documents.get(uri);
+        if (!text || text.length > 8192) return reply(id, null);
+        const deps = collectDependencySources(uri, text, documents);
+        return reply(id, localDefinition(uri, text, params?.position, deps));
+      }
       case 'textDocument/didOpen': {
         const doc = params?.textDocument;
         if (!doc || typeof doc.uri !== 'string' || typeof doc.text !== 'string') return;
