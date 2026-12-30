@@ -16,20 +16,21 @@ const inputProfile=v=>textProfile(v)||v==='ModuleInput1';
 const repeating=v=>inputProfile(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
-const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
+const maxCapacity=v=>v==='NestedMap1'?4:sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
-const pairRecords=v=>v==='PairMap1'||v==='PairAny1'||v==='PairFilter1';
+const recordMap=v=>v==='PairMap1'||v==='NestedMap1';
+const pairRecords=v=>recordMap(v)||v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const canMap=v=>v==='PairMap1'||mapping(v);
-const universal=v=>v==='PairMap1'||v==='All1';
+const canMap=v=>recordMap(v)||mapping(v);
+const universal=v=>recordMap(v)||v==='All1';
 const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='PairFilter1'||v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
   const tagged=version==='TaggedMono1';
   const mixed=version==='Mono1'||version==='NestedMono1'||tagged;
-  const nested=version==='Nested1'||version==='NestedMono1';
+  const nested=version==='NestedMap1'||version==='Nested1'||version==='NestedMono1';
   const payloads=version==='Payload1'||tagged;
   const elements=version==='Element1'||payloads;
   const collections=version==='Collection1'||version==='Collection2'||universal(version)||existential(version)||isFold(version);
@@ -67,7 +68,7 @@ function verifyProgram(wire,version) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
-      if (pairRecords(version)) check(forms.get(element)?.length===2 || version==='PairMap1' && scalar(element));
+      if (pairRecords(version)) check(forms.get(element)?.length===2 || recordMap(version) && scalar(element));
       else check(scalar(element) || (records(version) && forms.get(element)?.length===1));
       if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
@@ -186,7 +187,8 @@ function verifyProgram(wire,version) {
           check(tuple(k,2));
           if (op==='map') {
             check(canMap(version) && sequences.has(t) && capacities.get(t)>=capacities.get(k[0]));
-            if (version==='PairMap1') check(forms.has(sequences.get(k[0])));
+            if (recordMap(version)) check(forms.has(sequences.get(k[0])));
+            if (version==='NestedMap1') check(shapes.get(sequences.get(k[0])).depth===2);
           }
           else if (op==='filter') check(filtering(version) && t===k[0]);
           else check((op==='any'?existential(version):universal(version)) && t==='Bool');
@@ -334,13 +336,18 @@ function lowerProgram(source,version) {
   const forms=Array.from(p.data,([name,def])=>{
     if (pairRecords(version)) {
       if (def.kind==='collection') {
-        const padded=version==='PairMap1' && scalar(def.element);
-        if (def.capacity>8 || (!padded && p.data.get(def.element)?.kind!=='struct'))
+        const padded=recordMap(version) && scalar(def.element);
+        if (def.capacity>maxCapacity(version) || (!padded && p.data.get(def.element)?.kind!=='struct'))
           throw new Fault('UnsupportedCollectionProfile');
         return [name,def.element,def.capacity];
       }
       if (def.kind!=='struct' || def.members.size!==2 ||
-          Array.from(def.members.values()).some(m=>!scalar(m.type)))
+          Array.from(def.members.values()).some(m=>{
+            if (scalar(m.type)) return false;
+            const child=p.data.get(m.type);
+            return !nested || child?.kind!=='struct' || child.members.size!==2 ||
+              Array.from(child.members.values()).some(f=>!scalar(f.type));
+          }))
         throw new Fault('UnsupportedCollectionProfile');
       return [name,Array.from(def.members,([key,m])=>[key,m.type])];
     }
@@ -369,8 +376,11 @@ function lowerProgram(source,version) {
   function tree(n) {
     if (n.kind==='string' && textProfile(version))
       return ['string','String',n.parts.map(part=>Buffer.from(part).toString('hex')),n.args.map(tree)];
-    if (version==='PairMap1' && n.kind==='map' && scalar(p.data.get(n.args[0].type).element))
-      throw new Fault('UnsupportedCollectionProfile');
+    if (recordMap(version) && n.kind==='map') {
+      const row=p.data.get(p.data.get(n.args[0].type).element);
+      if (!row || nested && !Array.from(row.members.values()).some(m=>!scalar(m.type)))
+        throw new Fault('UnsupportedCollectionProfile');
+    }
     if ((canMap(version) && n.kind==='map') ||
         (filtering(version) && n.kind==='filter') || (universal(version) && n.kind==='all') ||
         (existential(version) && n.kind==='any') || (isFold(version) && n.kind==='fold'))
@@ -535,7 +545,7 @@ module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),pairAny:profile('PairAny1'),
-  pairMap:profile('PairMap1'),pairFilter:profile('PairFilter1'),fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
+  nestedMap:profile('NestedMap1'),pairMap:profile('PairMap1'),pairFilter:profile('PairFilter1'),fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),

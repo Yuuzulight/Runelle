@@ -893,3 +893,17 @@ test('PairMap1 checked transformations and original end-offsets program',()=>{
       [storage,{fault:'Storage',spent:4095}],[competing,{fault:'Division',spent:4106}]]),
     [4094,4095,4096,4105,4106,4107],collectionResult);
 });
+
+test('NestedMap1 aligned owned rows, child projection and nested span offsets',()=>{
+  const {cases,example,alias,distinct,storage,limit}=require('./form-nested-map-cases');
+  const {nestedMap}=require('./form-ir');
+  const {compileNestedMap}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  assert.throws(()=>compileNestedMap(example,nestedMap.lower(example),'win32-x64'),/Unsupported target/);
+  const other=nestedMap.lower(alias.replace('Edge(e.b,e.a)','Edge(e.a,e.b)'));
+  assert.throws(()=>compileNestedMap(alias,other,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,nestedMap,compileNestedMap,'UnsupportedCollection',null,
+    new Map([[example,{value:true,spent:53}],[alias,{value:2111,spent:47}],
+      [distinct,{value:true,spent:127}],[storage,{fault:'Storage',spent:6668}]]),
+    [6667,6668,6669],collectionResult);
+});

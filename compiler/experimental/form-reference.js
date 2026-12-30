@@ -26,14 +26,18 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
   const pairs=Array.from(p.data.values()).some(d=>d.kind==='collection' &&
     p.data.get(d.element)?.members?.size===2);
   if (pairs && limit!==8) throw Error('Invalid pair capacity');
-  const stride=pairs?8:4;
-  const bytesPerCollection=Math.ceil((limit+1)*stride/16)*16;
+  const nestedRows=pairs && Array.from(p.data.values()).some(d=>d.kind==='collection' &&
+    p.data.get(d.element)?.kind==='struct' && lanes(d.element)>2);
+  if (nestedRows && largest!==4) throw Error('Invalid nested capacity');
+  const stride=nestedRows?16:pairs?8:4;
+  const bytesPerCollection=Math.ceil(((nestedRows?largest:limit)+1)*stride/16)*16;
   const carriers=new Set();
   const size=t=>carriers.has(t)?96:p.data.get(t)?.kind==='collection'?bytesPerCollection:16;
   function packed(t) {
     if (t==='Int'||t==='Bool') return true;
     if (pairs) {
       const d=p.data.get(t);
+      if (nestedRows && d?.kind==='struct') return d.members.size===2 && lanes(t)<=4;
       return d?.kind==='struct' && d.members.size===2 &&
         Array.from(d.members.values()).every((m,i)=>m.index===i && ['Bool','Int'].includes(m.type));
     }
@@ -232,6 +236,7 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
               n.fn.types[1]!=='Int' || n.fn.body.type!==(mapping?dest.element:'Bool'))
             throw Error('Invalid builder');
           tree(base); save(base.type);
+          if (nestedRows && (!mapping || lanes(d.element)<3)) throw Error('Invalid nested map');
           const width=size(n.type);
           for (let r=0;r<width/16;r++) emit('pxor xmm'+r+',xmm'+r);
           save(n.type);
@@ -241,7 +246,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
-              if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
+              if (nestedRows) emit('movdqa xmm0,[rsp+'+at+']');
+              else if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
               else emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
               save(d.element);
               emit('mov eax,'+(slot-1),'movd xmm0,eax');
@@ -250,7 +256,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             if (mapping) {
               emit('movd eax,xmm0','sub r11d,1','{disp32} jb storage');
               const address='[rsp+'+stride*slot+']';
-              if (pairs && p.data.has(dest.element)) emit('movq QWORD PTR '+address+',xmm0');
+              if (nestedRows && p.data.has(dest.element)) emit('movdqa '+address+',xmm0');
+              else if (pairs && p.data.has(dest.element)) emit('movq QWORD PTR '+address+',xmm0');
               else emit('mov '+address+',eax');
               emit('inc DWORD PTR [rsp]');
               continue;
@@ -384,7 +391,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           tree(base); save(base.type);
           for (let slot=1;slot<=d.capacity;slot++) {
             emit('cmp DWORD PTR [rsp],'+(slot-1),'{disp32} jbe '+a);
-            if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+8*slot+']');
+            if (nestedRows) emit('movdqa xmm0,[rsp+'+16*slot+']');
+            else if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+8*slot+']');
             else emit('mov eax,[rsp+'+4*slot+']','movd xmm0,eax');
             save(d.element);
             emit('mov eax,'+(slot-1),'movd xmm0,eax');
@@ -417,7 +425,8 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             const label=a+'skip'+lane;
             const slot='[rsp+'+stride*lane+']';
             emit('cmp '+(append?'eax':'ecx')+','+(lane-1),'{disp32} jne '+label);
-            if (record) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
+            if (record && nestedRows) emit(append?'movdqa '+slot+',xmm0':'movdqa xmm0,'+slot);
+            else if (record) emit(append?'movq QWORD PTR '+slot+',xmm0':'movq xmm0,QWORD PTR '+slot);
             else emit(append?'mov '+slot+',ecx':'mov eax,'+slot);
             emit('{disp32} jmp '+b,label+':');
           }

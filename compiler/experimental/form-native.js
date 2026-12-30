@@ -21,7 +21,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
     throw Error('Invalid input offsets');
   const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
   const pairFilter=version==='PairFilterSlots1';
-  const pairMap=version==='PairMapSlots1';
+  const nestedMap=version==='NestedMapSlots1';
+  const pairMap=nestedMap||version==='PairMapSlots1';
   const pairs=pairMap||pairFilter||version==='PairAnySlots1';
   const extended=pairs || batch || version==='SixteenSlots1';
   const span=extended?80:48;
@@ -35,9 +36,10 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
       if (row.length===4) {
         const [element,capacity,,offsets]=row;
         if (pairs) {
+          const stride=nestedMap?16:8;
           const padded=pairMap && (element==='Int'||element==='Bool');
-          if ((!padded && fields.get(element)?.length!==2) || capacity<1 || capacity>8 ||
-              capacity!==offsets.length || offsets.some((at,i)=>at!==8*(i+1) || at+8>span))
+          if ((!padded && fields.get(element)?.length!==2) || capacity<1 || capacity>(nestedMap?4:8) ||
+              capacity!==offsets.length || offsets.some((at,i)=>at!==stride*(i+1) || at+stride>span))
             throw Error('Invalid pair span');
           continue;
         }
@@ -47,6 +49,18 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
             offsets.some((at,i)=>at!==4*(i+1) || at+4>span))
           throw Error('Invalid collection span');
       } else {
+        if (nestedMap) {
+          let end=0;
+          if (row.length!==2) throw Error('Invalid nested field count');
+          for (const [,type,at,width] of row) {
+            const child=fields.get(type);
+            if (child && (child.length!==2 || child.some(([,t])=>t!=='Int' && t!=='Bool')))
+              throw Error('Invalid nested child');
+            if (at!==end || width!==(child?8:4) || at+width>16) throw Error('Invalid nested field span');
+            end+=width;
+          }
+          continue;
+        }
         if (pairs) {
           if (row.length!==2 || row.some(([,t,at,n],i)=>
             (t!=='Int' && t!=='Bool') || at!==4*i || n!==4)) throw Error('Invalid pair fields');
@@ -111,6 +125,12 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   function readReceiver(offset,ecx=false) {
     if (offset<4 || offset+4>span || offset%4) throw Error('Invalid builder load');
     const at=span+offset;
+    if (nestedMap) {
+      if (ecx || offset%16 || offset+16>span) throw Error('Invalid nested load');
+      if (at<128) { emit('660f6f4424'); bytes.push(at); }
+      else { emit('660f6f8424'); word(at); }
+      return;
+    }
     if (pairFilter || pairMap) {
       if (ecx || offset%8 || offset+8>span) throw Error('Invalid pair builder load');
       if (at<128) { emit('f30f7e4424'); bytes.push(at); }
@@ -249,7 +269,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
               if (offset!==fields.get(t)[3][i]) throw Error('Map destination mismatch');
               // Scalar destinations leave the zeroed upper word untouched.
               const record=pairMap && fields.has(fields.get(t)[0]);
-              emit(record?'660fd64424':'894424'); bytes.push(offset); emit('ff0424');
+              emit(record?(nestedMap?'660f7f4424':'660fd64424'):'894424'); bytes.push(offset); emit('ff0424');
               continue;
             }
             // At most i earlier successes. Bound the internal write cursor
@@ -336,9 +356,9 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
             if (borrow) packedCall(target,i);
             else {
               if (pairs) {
-                // MOVQ restores both fields and zeros the upper 64 bits.
+                // Nested slots carry a whole aligned block. Flat pairs use MOVQ.
                 if (op!==(pairMap?'all':pairFilter?'fold':'any') || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
-                emit('f30f7e4424'); bytes.push(offset+(folding?16:0));
+                emit(nestedMap?'660f6f4424':'f30f7e4424'); bytes.push(offset+(folding?16:0));
               } else { emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); }
               spill();
               emit('b8'); word(i); scalar(); spill();
@@ -371,7 +391,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           for (const [i,offset] of offsets.entries()) {
             const next=Symbol();
             emit(push?'83f8':'83f9'); bytes.push(i); jump('0f85',next);
-            if (packed) emit(push?'660fd64424':'f30f7e4424');
+            if (nestedMap && packed) emit(push?'660f7f4424':'660f6f4424');
+            else if (packed) emit(push?'660fd64424':'f30f7e4424');
             else emit(push?'894c24':'8b4424');
             bytes.push(offset);
             jump('e9',end); mark(next);
@@ -612,6 +633,7 @@ module.exports={
   compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
+  compileNestedMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').nestedMapLayout),
   compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),
   compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
   compilePairAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairAnyLayout),
