@@ -293,37 +293,49 @@ function dot(a, b, { maxFuel = DEFAULT_MAX_FUEL } = {}) {
   return acc;
 }
 
-function matmul(a, b, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+function matmul(a, b, opts = {}) {
+  return matrixProduct(a, b, 'matmul', opts);
+}
+
+function batchedMatmul(a, b, opts = {}) {
+  return matrixProduct(a, b, 'batchedMatmul', opts);
+}
+
+function matrixProduct(a, b, op, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL }) {
   assertCompatibleDTypes(a, b);
   const aData = getStorage(a);
   const bData = getStorage(b);
-  if (a.shape.length !== 2 || b.shape.length !== 2) {
-    throw new TensorFault('ShapeMismatch', { op: 'matmul', left: a.shape, right: b.shape });
+  const rank = a.shape.length;
+  const batchShape = a.shape.slice(0, -2);
+  // matmul remains strictly 2-D. Batched inputs need identical leading axes.
+  if ((op === 'matmul' ? rank !== 2 : rank < 3) || rank !== b.shape.length ||
+      batchShape.some((d, i) => d !== b.shape[i]) || a.shape[rank - 1] !== b.shape[rank - 2]) {
+    throw new TensorFault('ShapeMismatch', { op, left: a.shape, right: b.shape });
   }
-  const [m, k1] = a.shape;
-  const [k2, n] = b.shape;
-  if (k1 !== k2) {
-    throw new TensorFault('ShapeMismatch', { op: 'matmul', left: a.shape, right: b.shape });
-  }
-  const outShape = [m, n];
+  const rows = a.shape[rank - 2], depth = a.shape[rank - 1], cols = b.shape[rank - 1];
+  const outShape = [...batchShape, rows, cols];
   const { size: outSize } = validateShape(outShape, maxElements);
   const fuel = resolveMaxFuel(maxFuel);
-  const opsRequired = m * n * k1;
+  // Both factors are at most HARD_MAX_ELEMENTS, so this product is exact.
+  const opsRequired = outSize * depth;
   if (opsRequired > fuel) {
-    throw new TensorFault('FuelExhausted', { op: 'matmul', required: opsRequired, maxFuel: fuel });
+    throw new TensorFault('FuelExhausted', { op, required: opsRequired, maxFuel: fuel });
   }
   const out = a.dtype === 'i32' ? new Int32Array(outSize) : new Float64Array(outSize);
-  // Fixed i-j-k accumulation order guarantees deterministic CPU outputs.
-  for (let i = 0; i < m; i++) {
-    const rowOffset = i * k1;
-    const outRow = i * n;
-    for (let j = 0; j < n; j++) {
-      let acc = 0;
-      for (let k = 0; k < k1; k++) {
-        const prod = checkedMul(a.dtype, aData[rowOffset + k], bData[k * n + j]);
-        acc = checkedAdd(a.dtype, acc, prod);
+  // Row-major batches are contiguous. Check each product before addition.
+  const batches = outSize / (rows * cols);
+  for (let batch = 0; batch < batches; batch++) {
+    const right = batch * depth * cols;
+    for (let i = 0; i < rows; i++) {
+      const row = batch * rows + i;
+      for (let j = 0; j < cols; j++) {
+        let acc = 0;
+        for (let k = 0; k < depth; k++) {
+          const prod = checkedMul(a.dtype, aData[row * depth + k], bData[right + k * cols + j]);
+          acc = checkedAdd(a.dtype, acc, prod);
+        }
+        out[row * cols + j] = acc;
       }
-      out[outRow + j] = acc;
     }
   }
   return new Tensor(outShape, out, a.dtype, { maxElements });
@@ -419,6 +431,7 @@ module.exports = {
   scale,
   dot,
   matmul,
+  batchedMatmul,
   reduce,
   MAX_RANK,
   DEFAULT_MAX_ELEMENTS,
