@@ -10,7 +10,8 @@ const {compilePairProduct,compilePairDecision}=require('../linux-x64');
 const {assembly}=require('../reference');
 const {validate,validateLinked}=require('../validate');
 const {run}=require('../../../runelle/pure');
-const mode=process.argv[2];
+const audit=['audit','audit-triage','audit-confirm'].includes(process.argv[2]);
+const mode=audit?process.argv[2].split('-')[1]:process.argv[2];
 assert(process.argv.length<=3 && [undefined,'triage','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -123,6 +124,22 @@ function qualify() {
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
   assert.equal(sha(compilePairDecision(source,'linux-x64').object),'8332e4d0a27e2ea6f720dcf3f69d901d2419997449c2d301f962e8efc1ccc08b');
   holdout();
+  const datasets={};
+  if (audit) {
+    assert.equal(sha(compilePairProduct(source,'linux-x64').object),'85b5e5b43677e88c6e39ddd629d2d659645bdf440bb4d343a33c85cc5b038c6e');
+    require('./audit/held')({compile,pack,check,source});
+    const fallback=source.replace('eq(rows,0)','eq(cols,0)').replace('    if eq(cols,0)','    if eq(rows,0)');
+    for(const [key,pairs] of Object.entries(require('./audit/inputs')())) {
+      const rows=pairs.map(([a,b])=>[a,b,expected(a,b)]);
+      const input=pack(key==='fallback'?fallback:source,rows);
+      datasets[key]={input,rows};
+    }
+    for(const fast of [false,true]) {
+      compile(fallback,fast);
+      check(datasets.fallback.input);
+      fs.renameSync(join(cwd,'main'),join(cwd,fast?'RunelleFallback':'PriorFallback'));
+    }
+  } else datasets.original={input:data,rows:dynamic};
   const names=['Prior','Runelle','C','Rust','CQuotient','RustQuotient'];
   for (const name of names) {
     if (name==='Runelle'||name==='Prior') compile(source,name==='Runelle',K);
@@ -135,25 +152,34 @@ function qualify() {
       link();
     }
     check(checks); check(data);
+    if (audit) for(const {input} of Object.values(datasets)) check(input);
     console.error(name,edges.length,'edges',dynamic.length,'dynamic',
       tool('objdump',['-d','--disassemble=pairi32','main']).toString());
     fs.renameSync(join(cwd,'main'),join(cwd,name));
   }
   if (!mode) return;
-  const checksum=2048n*dynamic.reduce((sum,r)=>sum+BigInt(r[2]),0n);
-  console.log('round,name,ns_per_call,checksum,spawn_ready_exit_ns');
+  if (audit) console.log('shape,round,name,ns_per_call,checksum,spawn_ready_exit_ns');
+  for(const [key,{input,rows}] of Object.entries(datasets)) {
+    if (mode==='confirm' && key==='fallback') continue;
+    measure(names,key,input,rows);
+  }
+}
+function measure(names,key,input,rows) {
+  const checksum=2048n*rows.reduce((sum,r)=>sum+BigInt(r[2]),0n);
+  if (!audit) console.log('round,name,ns_per_call,checksum,spawn_ready_exit_ns');
   for (let r=0;r<(mode==='confirm'?12:6);r++) {
     const offset=(2*Math.floor(r/2))%names.length;
     const order=names.slice(offset).concat(names.slice(0,offset));
     if (r%2) order.reverse();
     for (const name of order) {
+      const exe='./'+name+(key==='fallback' && ['Prior','Runelle'].includes(name)?'Fallback':'');
       const start=process.hrtime.bigint();
-      const ready=tool('./'+name,[]);
+      const ready=tool(exe,[]);
       const elapsed=process.hrtime.bigint()-start;
       assert.equal(ready.toString(),'ready\n');
-      const [total,ns]=tool('./'+name,['batch'],data).toString().trim().split(' ');
+      const [total,ns]=tool(exe,['batch'],input).toString().trim().split(' ');
       assert.equal(BigInt(total),checksum); assert(Number(ns)>0);
-      console.log([r,name,Number(ns)/524288,total,elapsed].join(','));
+      console.log([...(audit?[key]:[]),r,name,Number(ns)/524288,total,elapsed].join(','));
     }
   }
 }

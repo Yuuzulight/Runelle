@@ -90,3 +90,5 @@ No clear advantage over equivalent direct products. Full qualification
 wall time 1.440 s, triage 1.543 s and confirmation 1.670 s including builds.
 The common loop matters at this scale. This cannot predict application
 speedup, GPU throughput or inlined C++ performance.
+
+See [additional qualification and mixed timing](audit/README.md).
