@@ -6,7 +6,7 @@ const path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {run}=require('../../../runelle/pure');
-const {permit,target,plan,authorize,reference,decode}=require('./contract');
+const {permit,boolPermit,target,select,plan,authorize,reference,decode,boolReference,decodeBool}=require('./contract');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 function trusted(file,digest) {
   const text=fs.readFileSync(path.join(__dirname,file),'utf8').replaceAll('\r\n','\n');
@@ -19,11 +19,15 @@ const cases=[[-17,5],[17,-5],[-17,-5],[1,2],[0,-1],[0,0],[1,0],[min,0],[max,0],
   [min,-1],[min,1],[min,2],[min,min],[max,min],[max,1],[max,-1],[max,max]];
 const budgets=[0,1,2,3,4,10000];
 const sources=cases.map(([x,y],i)=>i?'program return div('+x+','+y+')':example);
-function oracle(s,budget) {
+const negate=trusted('negate.runelle','8134088a5d52693057835a7658a2df2e399d4780d46d319165b337673b5ff592');
+const corpus=sources.map((s,i)=>({s,ticket:permit,args:cases[i],cost:3,symbol:'runelle_demo_div'}));
+corpus.splice(1,0,{s:negate,ticket:boolPermit,args:[false],cost:2,symbol:'runelle_demo_not'});
+corpus.push({s:'program return not(true)',ticket:boolPermit,args:[true],cost:2,symbol:'runelle_demo_not'});
+function oracle(s,budget,bool) {
   if (budget!==10000) {
     const expr=s.slice(s.indexOf('return')+6);
     s='program fn pad(x:Bool,i:Int)->Bool{return x} return if repeat('+
-      (9996-budget)+',true,pad){'+expr+'}else{0}';
+      (9996-budget)+',true,pad){'+expr+'}else{'+(bool?'false':'0')+'}';
   }
   try {return {value:run(s)};}
   catch (e) {
@@ -31,7 +35,7 @@ function oracle(s,budget) {
     return {fault:e.detail.code};
   }
 }
-test('one exact contract, target, operation and canonical status protocol',()=>{
+test('exact division contract, target, operation and canonical status protocol',()=>{
   authorize(permit,target);
   assert.throws(()=>run('program return runelle_demo_div(1,2)'),e=>e.detail?.code==='Unknown');
   for (const edit of [
@@ -53,19 +57,38 @@ test('one exact contract, target, operation and canonical status protocol',()=>{
   for (const [s,v] of [[-1,0],[3,0],[1,2],[2,-1],[0,max+1],[0,min-1],[0,false]])
     assert.throws(()=>decode(s,v),/Protocol/);
 });
+test('static selection rejects mismatched signatures and noncanonical Bool',()=>{
+  assert.throws(()=>run('program return runelle_demo_not(true)'),e=>e.detail?.code==='Unknown');
+  for (const [s,ticket] of [[negate,permit],[example,boolPermit],
+    ['program return not(not(false))',boolPermit],['program return eq(1,2)',boolPermit]])
+    assert.throws(()=>select(s,ticket,target),/Shape/);
+  for (const edit of [s=>s.name='runelle_demo_div',s=>s.name='__proto__',
+    s=>s.params[0].type='UInt8',s=>s.params[0].direction='out',s=>s.params=[],
+    s=>s.returns='Int32',s=>s.maxCallBytes++,s=>s.target='other',s=>s.library='libc']) {
+    const bad=JSON.parse(boolPermit); edit(bad);
+    assert.throws(()=>select(negate,JSON.stringify(bad),target),/Denied/);
+  }
+  assert.throws(()=>select(negate,boolPermit,'linux-arm64'),/Target/);
+  for (const x of [0,1,2,null,{},'true']) assert.throws(()=>boolReference(x),/Range/);
+  for (const x of [-1,2,255,256,true,null]) assert.throws(()=>decodeBool(0,x),/Protocol/);
+  assert.throws(()=>decodeBool(1,0),/Protocol/);
+  const row=select(negate,boolPermit,target);
+  assert.throws(()=>{row.symbol='other';},TypeError);
+  assert.throws(()=>{row.args[0]=true;},TypeError);
+});
 function qualifyData() {
-  return sources.map((s,i)=>{
-    const args=plan(s,permit,target);
-    assert.deepEqual(args,cases[i]);
-    const expected=reference(...args);
+  return corpus.map(({s,ticket,args,cost,symbol})=>{
+    const row=select(s,ticket,target);
+    const bool=ticket===boolPermit;
+    assert.deepEqual(row,{op:bool?'not':'div',symbol,visits:cost,args});
+    const expected=bool?boolReference(...args):reference(...args);
     for (const fuel of budgets)
-      assert.deepEqual(oracle(s,fuel),fuel<3?{fault:'Limit'}:expected);
-    return args;
+      assert.deepEqual(oracle(s,fuel,bool),fuel<cost?{fault:'Limit'}:expected);
+    return row;
   });
 }
 
-// No source or native object parameter on the executable path. Only signed
-// literals from the closed corpus are interpolated into immediate operands.
+// No source or native object parameter on the executable path.
 function caller() {
   const args=qualifyData();
   const out=['.intel_syntax noprefix','.text','.globl _start','_start:',
@@ -77,26 +100,34 @@ function caller() {
   }
   out.push('pxor xmm0,xmm0','movdqa [rsp],xmm0','xor edi,edi','jmp .Lexit',
     '.Lbad: mov edi,1','.Lexit: mov eax,60','syscall','ud2');
-  args.forEach(([x,y],i)=>{
-    // The only accepted expression has three visits and no other effects.
-    // Insufficient fuel consumes the available prefix without crossing into C.
-    out.push('.Lcase'+i+':','cmp edi,3','jb .Llimit','sub rsp,8',
-      'mov edi,'+x,'mov esi,'+y,'call runelle_demo_div','add rsp,8',
-      'mov edx,3','mov ecx,1','ret');
+  args.forEach(({op,symbol,visits,args:[x,y]},i)=>{
+    // Literal arguments cannot fault. Exhaust a short prefix before any call.
+    out.push('.Lcase'+i+':','cmp edi,'+visits,'jb .Llimit','sub rsp,8');
+    if (op==='not') {
+      // Ignore unspecified upper bits. Reject a noncanonical byte before
+      // adapting the Bool to the probe's high-word value and zero status.
+      out.push('mov edi,'+Number(x),'call '+symbol,'movzx eax,al',
+        'cmp eax,1','ja .Lbad','shl rax,32');
+    } else {
+      assert.equal(op,'div');
+      out.push('mov edi,'+x,'mov esi,'+y,'call '+symbol);
+    }
+    out.push('add rsp,8','mov edx,'+visits,'mov ecx,1','ret');
   });
   out.push('.Llimit: mov edx,edi','xor ecx,ecx','mov eax,3','ret',
     '.section .note.GNU-stack,"",@progbits');
   return out.join('\n')+'\n';
 }
 const pins={
-  'caller.o':'2ad0344882eecf62062de9598e08f6f086531c75123e36c36491ec7e5fce7971',
+  'caller.o':'1b370e984e8baef68abdf70121cf6db01eb77013cf698a11dd1bf47ad6e930c7',
+  'negate.o':'bc095f2f97aac0adc60525cebe0608a19258c455ed75856d4d84215583eaad6e',
   'leaf.o':'a876606cef9957bc4f43d7bd428574e030355d33354560d373b24c664e9f8867',
-  'probe':'f7e81074cf022c4b44281b49351a657a189300ae260debff8853eff4f5526817'
+  'probe':'4eadede2e3321c7d027603640a8405a5d5f31bbcf88332f3afa65bab96fe41c0'
 };
 function gate(name,bytes) {
   assert.equal(hash(bytes),pins[name],'unqualified '+name);
 }
-test('static SysV C arithmetic leaf against the checked scalar source',()=>{
+test('static SysV C bindings against checked scalar sources',()=>{
   const assembly=caller();
   if (process.platform!=='linux'||process.arch!=='x64') {
     assert.throws(()=>authorize(permit,process.platform+'-'+process.arch),/Target/);
@@ -105,30 +136,38 @@ test('static SysV C arithmetic leaf against the checked scalar source',()=>{
   }
   const source=trusted('leaf.c','ded8e3c2189cbef47e6dc89dfd6bdd4953eeabf35987d5fa45228751b7ccd510');
   const ref=trusted('reference.s','c47d657703cfdf55e9dbd3907087ff1cb16b6bdbf446785ec05152df08f2d05c');
+  const boolSource=trusted('negate.c','a39fa33fc2d311c63dec5b875349f995f66b393434b53627872be61649d3f03e');
+  const boolRef=trusted('negate.s','8403eb655e4d8a08f74d3866a692a014f6307835e462c5b7655ebfe6d23efcc7');
   const cwd=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'static-div-'));
   const tool=(file,args,input)=>execFileSync('/usr/bin/'+file,args,{cwd,input,timeout:5000,
     env:{PATH:'/usr/bin:/bin',LC_ALL:'C',TMPDIR:cwd}});
   const read=f=>fs.readFileSync(path.join(cwd,f));
   try {
     assert.equal(String(tool('gcc',['-dumpmachine'])).trim(),'x86_64-linux-gnu');
-    tool('gcc',['-std=c11','-O2','-Wall','-Werror','-ffreestanding','-fno-ident',
-      '-fno-asynchronous-unwind-tables','-fno-stack-protector','-fno-pie',
-      '-fcf-protection=none','-x','c','-c','-','-o','leaf.o'],source);
-    tool('as',['--64','-o','ref.o'],ref);
     tool('as',['--64','-o','caller.o'],assembly);
-    for (const name of ['leaf.o','ref.o']) {
-      assert.match(String(tool('readelf',['-r',name])),/There are no relocations/);
-      assert.equal(String(tool('nm',['-g',name])).trim(),'0000000000000000 T runelle_demo_div');
-      tool('objcopy',['-O','binary','-j','.text',name,name+'.bin']);
+    for (const [obj,asm,symbol,c,referenceText] of [
+      ['leaf.o','ref.o','runelle_demo_div',source,ref],
+      ['negate.o','boolref.o','runelle_demo_not',boolSource,boolRef]]) {
+      tool('gcc',['-std=c11','-O2','-Wall','-Werror','-ffreestanding','-fno-ident',
+        '-fno-asynchronous-unwind-tables','-fno-stack-protector','-fno-pie',
+        '-fcf-protection=none','-x','c','-c','-','-o',obj],c);
+      tool('as',['--64','-o',asm],referenceText);
+      for (const name of [obj,asm]) {
+        assert.match(String(tool('readelf',['-r',name])),/There are no relocations/);
+        assert.equal(String(tool('nm',['-g',name])).trim(),'0000000000000000 T '+symbol);
+        tool('objcopy',['-O','binary','-j','.text',name,name+'.bin']);
+      }
+      assert.deepEqual(read(obj+'.bin'),read(asm+'.bin'));
+      gate(obj,read(obj));
     }
-    assert.deepEqual(read('leaf.o.bin'),read('ref.o.bin'));
-    assert.equal(String(tool('nm',['-u','caller.o'])).trim(),'U runelle_demo_div');
+    const imports=String(tool('nm',['-u','caller.o'])).trim().split(/\n\s*/);
+    assert.deepEqual(imports,['U runelle_demo_div','U runelle_demo_not']);
     const reloc=String(tool('readelf',['-Wr','caller.o'])).split('\n').filter(s=>s.includes('R_X86_64'));
-    assert.equal(reloc.length,cases.length);
-    assert(reloc.every(s=>/R_X86_64_PLT32\s+0+ runelle_demo_div - 4$/.test(s)));
-    for (const name of ['caller.o','leaf.o']) gate(name,read(name));
-    for (const [name,obj] of [['probe','leaf.o'],['control','ref.o']]) {
-      tool('ld',['-static','-s','--build-id=none','-z','noexecstack','-e','_start','-o',name,'caller.o',obj]);
+    assert.deepEqual(reloc.map(s=>/R_X86_64_PLT32\s+0+ (\w+) - 4$/.exec(s)?.[1]),
+      corpus.map(c=>c.symbol));
+    gate('caller.o',read('caller.o'));
+    for (const [name,...objs] of [['probe','leaf.o','negate.o'],['control','ref.o','boolref.o']]) {
+      tool('ld',['-static','-s','--build-id=none','-z','noexecstack','-e','_start','-o',name,'caller.o',...objs]);
       const headers=String(tool('readelf',['-Wl',name]));
       assert.doesNotMatch(headers,/INTERP|DYNAMIC|RWE/);
       assert.match(headers,/GNU_STACK.*RW /);
@@ -143,28 +182,34 @@ test('static SysV C arithmetic leaf against the checked scalar source',()=>{
         assert.throws(()=>gate(name,bad),/unqualified/);
       }
     }
-    // Resolve all direct calls in the stripped image. The C leaf is the
-    // exact final instruction sequence of .text in this fixed link.
+    // Resolve each call site in source order and compare the linked bodies.
     tool('objcopy',['-O','binary','-j','.text','probe','linked.bin']);
-    const body=read('ref.o.bin');
-    assert.deepEqual(read('linked.bin').subarray(-body.length),body);
+    const text=read('linked.bin');
     const listing=String(tool('objdump',['-d','-Mintel','probe']));
+    const base=parseInt(listing.match(/^\s*([0-9a-f]+):/m)[1],16);
     const callsTo=listing.split('\n').filter(line=>/\bcall\b/.test(line));
-    assert.equal(callsTo.length,cases.length*(budgets.length+1));
+    assert.equal(callsTo.length,corpus.length*(budgets.length+1));
     assert(callsTo.every(line=>/call\s+0x[0-9a-f]+$/.test(line)));
-    assert.equal(callsTo.filter(line=>line.endsWith('0x4027c0')).length,cases.length);
+    const targets=callsTo.slice(-corpus.length).map(s=>parseInt(s.split('0x').pop(),16)-base);
+    for (const [i,row] of corpus.entries()) {
+      const body=read(row.symbol==='runelle_demo_div'?'ref.o.bin':'boolref.o.bin');
+      assert(targets[i]>=0 && targets[i]+body.length<=text.length);
+      assert.deepEqual(text.subarray(targets[i],targets[i]+body.length),body);
+    }
+    assert.equal(new Set(targets).size,2);
     const records=execFileSync('./probe',[],{cwd,env:{},timeout:2000,maxBuffer:4096});
-    assert.equal(records.length,cases.length*budgets.length*16);
+    assert.equal(records.length,corpus.length*budgets.length*16);
     let at=0,calls=0;
-    for (const args of cases) for (const fuel of budgets) {
+    for (const {args,cost,ticket} of corpus) for (const fuel of budgets) {
       const status=records.readInt32LE(at),value=records.readInt32LE(at+4);
-      assert.equal(records.readUInt32LE(at+8),Math.min(3,fuel));
+      assert.equal(records.readUInt32LE(at+8),Math.min(cost,fuel));
       const count=records.readUInt32LE(at+12);
-      assert.equal(count,Number(fuel>=3));
-      if (fuel<3) assert.deepEqual([status,value],[3,0]);
+      assert.equal(count,Number(fuel>=cost));
+      if (fuel<cost) assert.deepEqual([status,value],[3,0]);
+      else if (ticket===boolPermit) assert.deepEqual(decodeBool(status,value),boolReference(...args));
       else assert.deepEqual(decode(status,value),reference(...args));
       calls+=count; at+=16;
     }
-    console.log({programs:cases.length,records:at/16,calls,limited:at/16-calls});
+    console.log({programs:corpus.length,records:at/16,calls,limited:at/16-calls});
   } finally {fs.rmSync(cwd,{recursive:true,force:true});}
 });
