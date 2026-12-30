@@ -47,7 +47,46 @@ function decodeSequence(blob,short=false) {
   return templatesFor(normalized,true,budget,literal,pair,short,arith,nested);
 }
 
-function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false) {
+// Only the two independently pinned images get the extra verifier.
+// Never relax the historical decoder or accept an arbitrary template set.
+function decodeCurrent(blob) {
+  const hash=require('node:crypto').createHash('sha256').update(blob).digest('hex');
+  const immediate=hash==='3b5925c8ddcf01233167feb499df7b78ef509d96f687694a0a88127901904aaf';
+  assert(immediate || hash==='d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4');
+  return templatesFor(blob,true,null,false,false,false,false,false,{immediate});
+}
+
+// Walk exact template boundaries in source order. Each art has one final
+// return. Pending operands must balance at joins and cannot cross a ret.
+function frames(code) {
+  const starts=new Set(), heights=new Map(), edges=[];
+  let start=11, height=0, peak=0, immediates=0;
+  assert.equal(code[6].next,start);
+  for (const [key,{op,arg,next}] of Object.entries(code)) {
+    const pc=Number(key);
+    if (pc===6) continue;
+    if (pc===start) starts.add(start);
+    heights.set(pc,[start,height]);
+    if (op==='call') assert(starts.has(arg) && arg!==code[6].arg);
+    if (op==='jump' || op==='zero') edges.push([pc,arg]);
+    if (op==='push') height++;
+    if (['add','sub','mul','band','shr','put','eq','lt'].includes(op)) height--;
+    if (op.endsWith('Imm')) immediates++;
+    assert(height>=0 && height<=15);
+    peak=Math.max(peak,height);
+    if (op==='ret') {
+      assert.equal(height,0);
+      start=next;
+    }
+  }
+  assert.equal(starts.size,91);
+  assert.equal(start,code.length);
+  assert.equal(code[6].arg,[...starts].at(-1));
+  for (const [from,to] of edges) assert.deepEqual(heights.get(from),heights.get(to));
+  return {peak,immediates};
+}
+
+function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false, current=null) {
   const sequence=budget!==null;
   const init=nested && (blob.length===14331 || blob.length===14353);
   const outer=init || nested && blob.length===14411;
@@ -75,6 +114,8 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     delete templates.write;
     templates.tick='41ffcd7909b90600000041ff5720';
   }
+  if (current?.immediate)
+    Object.assign(templates,{addImm:'05',subImm:'2d',mulImm:'69c0',andImm:'25'});
   const patterns = Object.entries(templates).map(([op,hex]) => [op,Buffer.from(hex,'hex')]);
   const code = [];
   let pc = sequence ? 6 : 0;
@@ -89,7 +130,14 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     const [op,bytes] = match;
     pc += bytes.length;
     let arg;
-    if (['literal','jump','zero','call'].includes(op)) {
+    if (op.endsWith('Imm')) {
+      arg=blob.readInt32LE(pc);
+      pc+=4;
+      if (op!=='andImm') {
+        assert.equal(blob.subarray(pc,pc+trap.length/2).toString('hex'),trap);
+        pc+=trap.length/2;
+      }
+    } else if (['literal','jump','zero','call'].includes(op)) {
       arg = blob.readInt32LE(pc);
       pc += 4;
       if (op !== 'literal') arg += pc;
@@ -106,9 +154,11 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
     if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
   }
+  const shape=current && frames(code);
   return function interpret(input,terminalError=false,usage=null) {
     // Optional high-water observations for the two pinned reader images.
     if (usage) Object.assign(usage,{cells:0,cellSeven:0,loops:0,calls:0,operands:0,combined:0});
+    if (usage && shape) Object.assign(usage,shape);
     let fuel=budget;
     if (sequence) assert(Buffer.isBuffer(input) && input.length<=256 && typeof terminalError==='boolean');
     assert(input.length <= 65536);
@@ -135,6 +185,10 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
       pc = next;
       switch (op) {
         case 'literal': a = arg; break;
+        case 'addImm': a+=arg; break;
+        case 'subImm': a-=arg; break;
+        case 'mulImm': a*=arg; break;
+        case 'andImm': a&=arg; break;
         case 'push':
           if (values.length >= 4096) throw Error('bootstrap stack');
           values.push(a); break;
@@ -242,4 +296,4 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
   };
 }
 
-module.exports = { decode, decodeSequence };
+module.exports = { decode, decodeSequence, decodeCurrent };

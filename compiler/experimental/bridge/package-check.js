@@ -1,6 +1,6 @@
 'use strict';
 
-// The only optional source is one audited Git blob. Never fetch or run it.
+// The only optional source is one audited Git blob. Native execution requires a separate explicit gate.
 // The preflight and verifier stay outside the native generation processes.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +15,8 @@ function pin(b,digest) {
   assert.equal(hash(b),digest);
   return b;
 }
-function check(snapshot=false) {
+function check(snapshot=false,native=false) {
+  assert(!native || snapshot);
   assert.equal(process.platform,'linux');
   assert.equal(process.arch,'x64');
   const cwd=fs.mkdtempSync('/tmp/runelle-package-');
@@ -131,11 +132,12 @@ function check(snapshot=false) {
     for (const name of fs.readdirSync(join(cwd,'a'))) assert.deepEqual(read('a/'+name),read('b/'+name));
     console.log('Two native package builds matched,',Object.keys(sources).length,'ELF comparisons,',
       rejected.length,'empty refusals, two staging refusals, three identical compiler links');
-    if (snapshot) console.log('Pinned #219 matched as data only, 54539 code bytes and 55232 ELF bytes');
+    if (native) require('./current-check').qualify(cwd,sources);
+    else if (snapshot) console.log('Pinned #219 matched as data only, 54539 code bytes and 55232 ELF bytes');
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 }
 if (require.main===module) {
-  assert(process.argv.length===2 || (process.argv.length===3 && process.argv[2]==='--current'));
-  check(process.argv.length===3);
+  assert(process.argv.length===2 || (process.argv.length===3 && ['--current','--current-native'].includes(process.argv[2])));
+  check(process.argv.length===3,process.argv[2]==='--current-native');
 }
 module.exports={check};

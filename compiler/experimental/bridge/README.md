@@ -3967,12 +3967,60 @@ the input, declaration, scratch and raw image caps to 31,545 bytes, 91
 arts, 27 slots and 54,539 bytes. Scratch occupies cells 100–126. Tables
 start at 300, 1400 and 2500. Output occupies 4096–58634. Header, padding
 and table sizes fit in checked Int32, with a maximum object of 55,232
-bytes. The snapshot is checked as data against independent assembly and
-the hosted historical compiler. It is never linked or executed. No claim
-about the snapshot compiling itself follows from this comparison.
+bytes. In the comparison-only `--current` command the snapshot stays data.
+Only the separate native qualification below links the snapshot.
 
 The focused checks exercise every alignment, over-limit inputs, bad calls,
 overflowing decimal syntax, truncated input, a changed staged source and a
 corrupt reference object. The snapshot comparison also tests a one-byte
 image excess without changing source length. The old 55-art profile and
 all historical compiler sources are unchanged.
+
+## Opt-in #219 native qualification
+
+    node compiler/experimental/bridge/package-check.js --current-native
+
+This requires the same local Git object and toolchain as `--current`,
+plus Linux util-linux setpriv and prlimit. No download is attempted.
+The exact source at `df5f6756edb3365d3a89fb5b16682f50419ead0e` has SHA256
+`6f2e675d1905c79dc40d2333cdc3d7da2939ef9a01b5d3b7513287ccb78d5c61`.
+The seed, the historical 55-art replay and the 47-art package compiler
+stay pinned. Only the two compiler identities below may enter this gate.
+
+| Generation | Raw bytes | ELF object bytes | Raw SHA256 |
+| --- | ---: | ---: | --- |
+| 1, from package.runelle | 54539 | 55232 | `d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4` |
+| 2 and 3, from #219 | 54047 | 54736 | `3b5925c8ddcf01233167feb499df7b78ef509d96f687694a0a88127901904aaf` |
+
+The first compiler emits immediate right operands at 82 sites in its own
+source. This accounts for the 492-byte decrease. GNU as independently
+assembles both layouts from the source. The historical decoder still
+rejects the optimized image. Only the digest-pinned decoder admits the
+four immediate forms with their required arithmetic traps. It checks
+all 91 entries, guarded calls to earlier or current art starts, operand
+balance at branches and returns, and a peak of four operands per frame.
+The hosted self-build trace uses 58,143 addressable cells, 27 scratch
+slots, 19 pending calls, five pending operands and 97,826 loop back edges.
+
+Two independent native builds start from the Runelle-generated object.
+Before linking, the verifier checks the exact object, section layout,
+entry symbol, relocation absence, code and trusted runtime object hashes.
+Before execution it verifies the complete linked hash, disassembly,
+control targets, non-executable stack, segment permissions and the
+five-service ABI. Each invocation runs with no new privileges, an empty
+working directory, a minimal environment, a 64 MiB address space limit,
+2 MiB stack, 16 descriptors, three CPU seconds, five wall seconds and
+64 KiB output bounds. These controls apply only to the pinned programs
+and fixed test inputs. They are insufficient for arbitrary native code.
+
+Each generation compiles seven synthetic positives and both unchanged
+parser and root sources, refuses seven inputs with empty output, and exits
+with status 3 on a read error. Only then does it compile its own source.
+Those self-builds emit raw bytes, so GNU as wraps the verified bytes
+and the trusted system linker creates the next executable. Generations
+two and three must match the same complete linked SHA256
+`7151c9ee82a23b4b5899bada61e90bc804b7154062de2cc46e8d756aea89523a`.
+The third output object is compared as data. Parser, root and synthetic
+outputs remain data throughout. Historical scalar execution is separately
+covered by `--bridge`. This test does not qualify the optional mutable
+profile, replace the seed or remove the runtime and linker dependencies.
