@@ -1,0 +1,46 @@
+{
+  "common": {
+    "cli.js": "42a4adfe9975d7cc436be289e400c135c8822cd3a97bcfbcb6895ca5ea1f3016",
+    "compiler/experimental/form-collection-cases.js": "3e840a2b208cf239b90cfcdd0213d80dcfbb13990e79a2b96b445fdc760229dc",
+    "compiler/experimental/form-fold-cases.js": "1f215377e241b6b70dd47816599e5ef5891f04873b6a36932f1fd42f63bf2d88",
+    "compiler/experimental/form-grants.js": "31fcb7752a4a951141f86ee1267a3f203b22fe2e63bf8d8fb499ed36f7f074db",
+    "compiler/experimental/form-input.js": "b049cd34520fb074122ee23db065d540e465b6a2af06f01ebac3c58b2d418eb0",
+    "compiler/experimental/form-ir.js": "948a25c9474f7565793ee0d4624248d0745022d2e9d0c504547044adf4b7b476",
+    "compiler/experimental/form-layout.js": "aed813d9a79ac5074f03c943a0d0e0fe4192043b5b8e6b34fd2f6f82cd45af75",
+    "compiler/experimental/form-module-cases.js": "00b9b35eb81bfcdc963e40504bfc5d7b7e375a11cf83281e53320811137eb58f",
+    "compiler/experimental/form-module-fold.js": "a0b427e11ea85b20ee7dd4d5e5a99a7470ac99b0931d509fcc8202e998134989",
+    "compiler/experimental/form-module-reference.js": "1f31ac11ac27ad0a8db9267ed8a9f71c16ce785301a434a55754bdcabb2e1db1",
+    "compiler/experimental/form-text.js": "89798706f3b8d795aa1439c768dc704f28a46a9b0cbc7191bf390e72d9d2d1da",
+    "compiler/experimental/form-wide-cases.js": "8d7a8f7b40c3f80617157aa3f284a8eb2dfdfd5895eed54ee4c4ca508ea03e51",
+    "compiler/experimental/form-wide-layout.js": "17700dffcb3ac9304eed231de5e57ee993a829e10986e149864b0a5141db841a",
+    "examples/statistics/digits.runelle": "038b5b97cf6e3fc495fddd664e049931744cda60b2a374eaa5d8449f54e53062",
+    "examples/statistics/sample.txt": "9b8b674aa17382125e904677b3b6f14fd9f239be8ebf8cf893ec8a7b2a0765bd",
+    "runelle/check.js": "fd4091ad833d421ca0261f2c0f94f53646aa601c4fa2f7da20c0fde32348e31e",
+    "runelle/index.js": "ac07192edaeee7a0e8e837fc96ab426a8068c7077c51ba218761083533a344ba",
+    "runelle/modules.js": "599a0ba1aaa9c86c1435162611a11f4584dd7f44c7a8f724913e67e5ecdca11e",
+    "runelle/pure.js": "31560870aa94e521c68da129414d593c458f704f99230e44ed580f952533b38b",
+    "runelle/scalar-modules.js": "e4d1639af1eeb21ce8e23d14b7402bd837603ba9f67c051358f4a2ef6ef407bc",
+    "runelle/strings.js": "f7063ff83988d7287377bc55569fb23fe0d34a3bb2b8f26e33e4f02446c8a066",
+    "stdlib/ascii.runelle": "4efee914a1c52af4f813ababc5722fe42ea2825e3903c7e25f55be0350fc6c4e",
+    "stdlib/bounds.runelle": "534820e0e0e014cb8c0500c6daacf7b84d06659d44f2253b2bcaaf5fdc1f3cd9"
+  },
+  "linux": {
+    "compiler/experimental/form-native.js": "123bf4e09838f6df7e83683dd7c4493bc4171125cc54ebbb3d7cbedd8a9ec8d9",
+    "compiler/experimental/form-object-check.js": "9d27ef9814852eb5c28fd315a44e843520286d798858525acba37db00a72f9d8",
+    "compiler/experimental/form-probe.s": "e8c09131ebe448d4c234b8ee6bbd626e97459e26fd926317b6a0adc85525b009",
+    "compiler/experimental/form-reference.js": "c7236de8229b4485440c5768b10426a94b1e54e733ea064e5b05ca6b46e3f950",
+    "compiler/experimental/statistics-linux-cli.js": "db6d571e6cc9f5c614c2f5aeddd6a2f20b17004a553899cae9f9f2a45838142d",
+    "compiler/experimental/statistics-linux.S": "5b697a45130dcb5bae8fb69adcc5cc6e40f0270ccebfd745fc23dd07ac32695a"
+  },
+  "win32": {
+    "compiler/experimental/form-input-cases.js": "27cc3362d4f75731ef90e34ced383352cd92cb200172d6ccda0fa4d9adb811b5",
+    "compiler/experimental/form-text-cases.js": "592f2bc82f10537400be96ec52cb0431cedbb94405443773c5a6ed901d742c0d",
+    "compiler/experimental/form-win64-host.js": "4ff01e6956f88f7a64e7adce4dde0a00a3efddde258e388e3bfbfb2427e0a174",
+    "compiler/experimental/form-win64-proof.js": "af9bb2e1802fe9a0d35117c64c5d74dfc1d6260e93664e96cba36ecd242381b4",
+    "compiler/experimental/form-win64-scan.js": "3393af5ca7882c1031083394f9845be8aa306f00cf8ac48c69b16d8830de5c26",
+    "compiler/experimental/form-win64-text.js": "6379dbab63a11e1c6717dcc50fb034e589274e9040ab33d445d6a0fd7f4a6ba7",
+    "compiler/experimental/form-win64.js": "d50d348cb99de3aed7814561cddaebb34bfc7cd596d155fed1d3c0669353b039",
+    "compiler/experimental/statistics-cli.js": "6c851752e5a95415c16e2db6cc277a566fa92bbffda35597b960e57ac1acf506",
+    "compiler/windows-toolchain.js": "49b537226943650ba9e292c5caee3429ca339f012129df5fa6d0a8d002f2ca00"
+  }
+}
