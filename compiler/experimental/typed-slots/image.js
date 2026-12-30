@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
-const {compileLocalSource,compileAllocatedSource,compileFourSource,compileWidePairSource,compileSource,compilePairSource}=require('./source');
+const {compileMatchSource,compileLocalSource,compileAllocatedSource,compileFourSource,compileWidePairSource,compileSource,compilePairSource}=require('./source');
 const {command}=require('./source-command');
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
@@ -37,9 +37,13 @@ function driver() {
 `;
 }
 
+function buildMatchImage(source,target,optimize=false) {
+  if(arguments.length>3)throw Error('Invalid compiler options');
+  return link(compileMatchSource(source,target,optimize),source,optimize,true,'lowerMatch');
+}
 function buildLocalImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
-  return link(compileLocalSource(source,target,optimize),source,optimize,true,true);
+  return link(compileLocalSource(source,target,optimize),source,optimize,true,'lowerLocal');
 }
 function buildAllocatedImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
@@ -61,10 +65,10 @@ function buildPairImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
   return link(compilePairSource(source,target,optimize),source,optimize);
 }
-function link({object,type},source,optimize,wide=false,local=false) {
+function link({object,type},source,optimize,wide=false,data=null) {
   // Reparse independently of the slot planner. No user identifiers or
   // source strings enter the assembler. All operands are checked numbers.
-  const original=local?require('./local-form').lowerLocal(source):fromScalarIR(lower(source));
+  const original=data?require('./local-form')[data](source):fromScalarIR(lower(source));
   const mod=optimize?optimizeModule(original).module:original;
   if(type!==original.functions[original.entry].returnType)throw Error('Return type mismatch');
   const reference=assembly(mod,true);
@@ -109,10 +113,11 @@ if(require.main===module) {
   const pair=args[1]==='--two-repeats';
   const wide=args[1]==='--wide-pairs';
   const four=args[1]==='--four-sites';
+  const match=args[1]==='--local-match';
   const local=args[1]==='--local-forms';
   const allocated=args[1]==='--allocated';
-  if(local||allocated||four||wide||pair)args.splice(1,1);
-  const build=local?buildLocalImage:allocated?buildAllocatedImage:four?buildFourImage:wide?buildWidePairImage:pair?buildPairImage:buildImage;
+  if(match||local||allocated||four||wide||pair)args.splice(1,1);
+  const build=match?buildMatchImage:local?buildLocalImage:allocated?buildAllocatedImage:four?buildFourImage:wide?buildWidePairImage:pair?buildPairImage:buildImage;
   command('image.js',(...inputs)=>build(...inputs).image,args);
 }
-module.exports={buildLocalImage,buildAllocatedImage,buildFourImage,buildWidePairImage,buildImage,buildPairImage};
+module.exports={buildMatchImage,buildLocalImage,buildAllocatedImage,buildFourImage,buildWidePairImage,buildImage,buildPairImage};

@@ -1,0 +1,24 @@
+name: Local match Windows x64 replay
+on:
+  push:
+    branches: [draft/match-targets-b5a6a4f]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify COFF, linked PE, unwind and register canaries
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/typed-slots/win64-abi.js --local-match || exit /b 1

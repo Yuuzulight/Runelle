@@ -41,7 +41,7 @@ for(const input of malformed)assert.throws(()=>parse(input));
 const dead=decl+split(8,8).replace('r(1)',expr.replace('N()->0','N()->repeat(0,1,s)').replace('S(x)->x','S(x)->r(x)'));
 lowerMatch(dead);
 let count=0;
-for(const [entry,target] of [['./source','linux-x64'],['../typed-wasm/source','wasm32-unknown-unknown']]){
+for(const [entry,target] of [['./source','linux-x64'],['./image','linux-x64'],['./win64-source','windows-x64'],['../typed-wasm/source','wasm32-unknown-unknown']]){
   function refuse(input,args,reason){
     const p=spawnSync(process.execPath,[require.resolve(entry),target,...args],{input,timeout:5000});
     assert.equal(p.status,1);
@@ -51,7 +51,7 @@ for(const [entry,target] of [['./source','linux-x64'],['../typed-wasm/source','w
   }
   for(const input of [...unsupported,...malformed,dead])
     refuse(input,['--local-match','--optimize'],input===dead?/repeat/:/\S/);
-  refuse(valid,[],/UnsupportedData/);
+  refuse(valid,[],entry==='./win64-source'?/Usage/:/UnsupportedData/);
   refuse(valid,['--allocated'],/UnsupportedData/);
   refuse(valid,['--local-forms'],/Unsupported local form/);
   refuse(valid,['--local-match','--allocated'],/Usage/);

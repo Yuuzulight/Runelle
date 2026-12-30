@@ -125,29 +125,30 @@ function checkPE(pe,text,starts) {
   return [t.off,t.off+text.length-1,p.off,p.off+4,p.off+8,x.off+6];
 }
 
-const local=process.argv[2]==='--local-forms';
+const match=process.argv[2]==='--local-match';
+const local=match||process.argv[2]==='--local-forms';
 const allocated=process.argv[2]==='--allocated';
 const four=process.argv[2]==='--four-sites';
 const wide=local||allocated||four||process.argv[2]==='--wide-pairs';
 const size=wide?288:224;
 const pairs=wide||process.argv[2]==='--pairs';
-assert.deepEqual(process.argv.slice(2),local?['--local-forms']:allocated?['--allocated']:four?['--four-sites']:wide?['--wide-pairs']:pairs?['--pairs']:[]);
+assert.deepEqual(process.argv.slice(2),match?['--local-match']:local?['--local-forms']:allocated?['--allocated']:four?['--four-sites']:wide?['--wide-pairs']:pairs?['--pairs']:[]);
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 const dir=fs.mkdtempSync('/tmp/typed-pe-');
 const read=name=>fs.readFileSync(join(dir,name));
 const run=(cmd,args,input)=>execFileSync(cmd,args,{cwd:dir,timeout:10000,input,
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}}).toString();
 try {
-  const rows=local?require('./local-form-fixtures').profile().rows:allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():wide?require('./wide-pair-fixtures').widePairSources():pairs?[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()]
+  const rows=match?require('./local-match-fixtures').profile().rows:local?require('./local-form-fixtures').profile().rows:allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():wide?require('./wide-pair-fixtures').widePairSources():pairs?[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()]
     :[...require('./fixtures').fixed(),...require('./call-fixtures').callCases(),
     ...require('./repeat-fixtures').repeatCases()];
-  assert.equal(rows.length,(local||four)?28:wide?48:pairs?112:93);
+  assert.equal(rows.length,match?32:(local||four)?28:wide?48:pairs?112:93);
   let observations=0;
   for(const [name,mod,fixture] of rows) {
     const {object,type}=((local||allocated)?require('./index').compileWindowsAllocated:four?require('./index').compileWindowsFour:wide?require('./index').compileWindowsWidePair:pairs?require('./index').compileWindowsPair:compileWindows)(mod,'windows-x64');
     if(pairs){
       const {source,opt}=fixture;
-      const args=[join(__dirname,'win64-source.js'),'windows-x64',local?'--local-forms':allocated?'--allocated':four?'--four-sites':wide?'--wide-pairs':'--two-repeats'];
+      const args=[join(__dirname,'win64-source.js'),'windows-x64',match?'--local-match':local?'--local-forms':allocated?'--allocated':four?'--four-sites':wide?'--wide-pairs':'--two-repeats'];
       if(opt)args.push('--optimize');
       assert.deepEqual(execFileSync(process.execPath,args,{input:source,timeout:10000}),object);
       if(!wide&&!fixture.trace)assert.deepEqual(compileWindows(mod,'windows-x64').object,object);

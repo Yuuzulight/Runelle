@@ -23,6 +23,28 @@ local-form.js charges the match before its subject, then each visited if and con
 
 ## Evidence
 
-The refusal gate expects 52 empty-output CLI failures including a seventeenth repeat in a dead arm. It checks 108 additional three-variant selections across constructor and arm permutations against the hosted source oracle and 2592 typed observations. These permutations are interpreter checks only.
+The refusal gate expects 104 empty-output CLI failures including a seventeenth repeat in a dead arm. It checks 108 additional three-variant selections across constructor and arm permutations against the hosted source oracle and 2592 typed observations. These permutations are interpreter checks only.
 
-The native and Wasm replay uses 16 fixed sources in both modes at 160 budgets per build. It checks hand-counted visits, padded hosted execution near completion, typed results, pinned CLI bytes, GNU assembly and linked function bytes, and actual Linux probe and Node V8 output including remaining fuel. Expect 5120 observations per backend. The hosted interpreter exposes only a fixed budget, so exact remaining fuel is predicted from source visits. No static executable, Windows, macOS, Rust or other Wasm engine qualification for this flag.
+The native and Wasm replay uses 16 fixed sources in both modes at 160 budgets per build. It checks hand-counted visits, padded hosted execution near completion, typed results, pinned CLI bytes, GNU assembly and linked function bytes, and actual Linux probe and Node V8 output including remaining fuel. Expect 5120 observations per backend. The hosted interpreter exposes only a fixed budget, so exact remaining fuel is predicted from source visits. No macOS, Rust or other Wasm engine qualification for this flag.
+
+## Linux static image and Win64 replay
+
+Extension of b5a6a4f7647110bc889c58a810d3d4bed7f294ec. Use the same example, d and repository root as above.
+
+```sh
+node "$d/image.js" linux-x64 --local-match < maybe.runelle > maybe.elf
+node "$d/win64-source.js" windows-x64 --local-match --optimize < maybe.runelle > maybe.obj
+node "$d/image-proof.js" --local-match
+node "$d/win64-proof.js" --local-match
+node "$d/win64-abi.js" --local-match --check-only
+```
+
+Both source commands accept an optional trailing --optimize. They retain the allocated scalar layout. Linux links the fixed driver only after checking the supplied source and independently assembled GNU bytes. The replay uses frozen source and object hashes, an independent ELF image builder and local-match-images.json. It executes only verified fixed images. Expect 32 reproducible images and 64 full-budget observations. Variable budgets are tested by the object replay above.
+
+The Linux-hosted PE replay requires GNU ld with i386pep support. It checks independent assembly, deterministic links, section bytes, unwind tables and 5120 modeled observations. The ABI gate checks CLI objects against win64-match-pins.json and verifies each trace against both the typed evaluator and the hand-counted source schedule. For native execution from a Visual Studio 2022 x64 developer prompt on Windows with Node 24, run
+
+```cmd
+node compiler/experimental/typed-slots/win64-abi.js --local-match
+```
+
+The fixed harness verifies linked code and unwind metadata and requires identical repeated MSVC links before execution. Require 5120 calls with nonvolatile register and stack checks plus 294 controlled virtual unwinds across 42 frames. No asynchronous exception guarantee. No aggregate values cross the ABI.
