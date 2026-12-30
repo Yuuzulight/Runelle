@@ -1,0 +1,413 @@
+name: Pinned Windows and macOS qualification for 253
+on:
+  push:
+    branches: [codex/elf-platform-proof]
+    paths: ['.github/workflows/elf-platform.yml']
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify candidate
+        shell: bash
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          test "$(git rev-parse HEAD^)" = 8fec0ed30ec49d9dc728503fb38339d56daddcee
+          test "$(git rev-parse HEAD^{tree})" = cc213a5bff01ca712d578a31c7e9ed5df8153484
+          git diff --quiet HEAD^ HEAD -- .github/workflows/ci.yml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable with wasm32 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+
+      - name: Verify toolchains and locate MSVC linker
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target list --installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wasmtime --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = if (Test-Path $vswhere) {
+            & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $link = $null
+          if ($vsPath) {
+            $link = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe') -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            $link = Get-ChildItem -Path @(
+              "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe",
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe"
+            ) -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            throw 'Unable to locate MSVC Hostx64/x64 link.exe'
+          }
+          $kernel32 = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\um\x64\kernel32.lib" -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $kernel32) {
+            throw 'Unable to locate Windows SDK x64 kernel32.lib'
+          }
+          "RUNELLE_LINK=$link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUNELLE_KERNEL32=$kernel32" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "RUNELLE_LINK=$link"
+          Write-Host "RUNELLE_KERNEL32=$kernel32"
+
+      - name: Run Node test suite
+        run: |
+          $tests = Get-ChildItem -Recurse -Filter '*.test.js' |
+            Where-Object {
+              $_.FullName -notmatch '[\\/]\.git[\\/]' -and
+              $_.Name -ne 'selfhost-repro-arm64.test.js'
+            } |
+            Sort-Object FullName |
+            ForEach-Object { $_.FullName }
+          node --test --test-concurrency=1 @tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify contracts, pure, AOT, Wasm, and native MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node cli.js verify contract.runelle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node compiler/verify-pure.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node compiler/verify-replay.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node compiler/verify-input.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node compiler/verify-aot.js --wasm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node compiler/verify-native.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify experimental bounded mutable locals
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node bootstrap/verify-mut.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Wasmtime CLI execution
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $script = @'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+          const { emitPure } = require('./compiler/pure');
+
+          const ver = spawnSync('wasmtime', ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+          assert.equal(ver.error, undefined);
+          assert.equal(ver.status, 0, ver.stderr);
+          console.log('Wasmtime:', ver.stdout.trim());
+
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-wasmtime-'));
+          try {
+            for (const [file, expected] of [['sum.runelle', '10'], ['compiler/pick.runelle', '-4']]) {
+              const rsPath = path.join(dir, 'pure.rs');
+              const wasmPath = path.join(dir, 'pure.wasm');
+              fs.writeFileSync(rsPath, emitPure(fs.readFileSync(file, 'utf8')));
+              const build = spawnSync('rustc', [
+                '--edition=2021', '-Dwarnings', '-Ccodegen-units=1',
+                '--target=wasm32-unknown-unknown', '--crate-type=cdylib',
+                '-Clink-arg=--threads=1', '-Cpanic=abort', '-o', wasmPath, rsPath,
+              ], { cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true });
+              assert.equal(build.error, undefined);
+              assert.equal(build.status, 0, build.stderr);
+              const run = spawnSync('wasmtime', ['run', '--invoke', 'execute', wasmPath], {
+                cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true,
+              });
+              assert.equal(run.error, undefined);
+              assert.equal(run.status, 0, run.stderr);
+              assert.equal(run.stdout.trim(), expected, `${file}: unexpected wasmtime output`);
+              console.log('Wasmtime OK:', file, '->', run.stdout.trim());
+            }
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+          '@
+          $script | node -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run optional PowerShell verification scripts
+        run: |
+          if (Test-Path compiler/verify.ps1) {
+            & ./compiler/verify.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Test-Path bootstrap/verify.ps1) {
+            $buildToolsMl64 = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\BuildTools\VC\Tools\MSVC\*\bin\Hostx64\x64\ml64.exe" -File -ErrorAction SilentlyContinue
+            if ($buildToolsMl64) {
+              & ./bootstrap/verify.ps1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              Write-Host 'Skipping bootstrap/verify.ps1: MSVC BuildTools layout not present under ProgramFiles(x86)'
+            }
+          }
+
+  macos-arm64:
+    name: macOS (arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify candidate
+        shell: bash
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          test "$(git rev-parse HEAD^)" = 8fec0ed30ec49d9dc728503fb38339d56daddcee
+          test "$(git rev-parse HEAD^{tree})" = cc213a5bff01ca712d578a31c7e9ed5df8153484
+          git diff --quiet HEAD^ HEAD -- .github/workflows/ci.yml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable with wasm32 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+
+      - name: Verify toolchains
+        run: |
+          uname -m
+          node --version
+          rustc --version
+          rustup target list --installed
+          wasmtime --version
+          clang --version
+
+      - name: Run Node test suite
+        run: node --test --test-concurrency=1
+
+      - name: Verify macOS bundle checksums and smoke test
+        run: |
+          if [ -f tools/macos/SHA256SUMS ]; then
+            shasum -a 256 -c tools/macos/SHA256SUMS
+          fi
+          node tools/macos/smoke.js
+
+      - name: Verify Darwin arm64 bootstrap and reproducibility
+        run: |
+          node bootstrap/darwin/verify.js arm64
+          node bootstrap/darwin/arm64/verify.js
+          if [ -f bootstrap/darwin/arm64/repro-check.js ]; then
+            node bootstrap/darwin/arm64/repro-check.js
+          fi
+
+      - name: Verify contracts, pure, AOT, and Wasm parity
+        run: |
+          node cli.js verify contract.runelle
+          node compiler/verify-pure.js
+          node compiler/verify-replay.js
+          node compiler/verify-input.js
+          node compiler/verify-aot.js --wasm
+
+      - name: Verify Wasmtime CLI execution
+        run: |
+          node - <<'EOF'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+          const { emitPure } = require('./compiler/pure');
+
+          const ver = spawnSync('wasmtime', ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+          assert.equal(ver.error, undefined);
+          assert.equal(ver.status, 0, ver.stderr);
+          console.log('Wasmtime:', ver.stdout.trim());
+
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-wasmtime-'));
+          try {
+            for (const [file, expected] of [['sum.runelle', '10'], ['compiler/pick.runelle', '-4']]) {
+              const rsPath = path.join(dir, 'pure.rs');
+              const wasmPath = path.join(dir, 'pure.wasm');
+              fs.writeFileSync(rsPath, emitPure(fs.readFileSync(file, 'utf8')));
+              const build = spawnSync('rustc', [
+                '--edition=2021', '-Dwarnings', '-Ccodegen-units=1',
+                '--target=wasm32-unknown-unknown', '--crate-type=cdylib',
+                '-Clink-arg=--threads=1', '-Cpanic=abort', '-o', wasmPath, rsPath,
+              ], { cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true });
+              assert.equal(build.error, undefined);
+              assert.equal(build.status, 0, build.stderr);
+              const run = spawnSync('wasmtime', ['run', '--invoke', 'execute', wasmPath], {
+                cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true,
+              });
+              assert.equal(run.error, undefined);
+              assert.equal(run.status, 0, run.stderr);
+              assert.equal(run.stdout.trim(), expected, `${file}: unexpected wasmtime output`);
+              console.log('Wasmtime OK:', file, '->', run.stdout.trim());
+            }
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+          EOF
+
+      - name: Run optional M1/M2 parity verifier
+        run: |
+          if [ -f tools/verify-m1-m2-parity.js ]; then
+            node tools/verify-m1-m2-parity.js
+          fi
+
+  macos-x64-intel:
+    name: macOS (x64 Intel)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify candidate
+        shell: bash
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          test "$(git rev-parse HEAD^)" = 8fec0ed30ec49d9dc728503fb38339d56daddcee
+          test "$(git rev-parse HEAD^{tree})" = cc213a5bff01ca712d578a31c7e9ed5df8153484
+          git diff --quiet HEAD^ HEAD -- .github/workflows/ci.yml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable with wasm32 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+
+      - name: Verify toolchains
+        run: |
+          uname -m
+          node --version
+          rustc --version
+          rustup target list --installed
+          wasmtime --version
+          clang --version
+
+      - name: Run Node test suite
+        run: |
+          test_files=()
+          while IFS= read -r f; do
+            test_files+=("$f")
+          done < <(
+            find . -name '*.test.js' \
+              -not -path './.git/*' \
+              -not -name 'selfhost-repro-arm64.test.js' | sort
+          )
+          node --test --test-concurrency=1 "${test_files[@]}"
+
+      - name: Verify Darwin x86_64 bootstrap
+        run: |
+          if [ -f bootstrap/darwin/verify.js ] && [ "$(uname -m)" = "x86_64" ]; then
+            node bootstrap/darwin/verify.js x86_64
+          fi
+
+      - name: Verify contracts, pure, AOT, and Wasm parity
+        run: |
+          node cli.js verify contract.runelle
+          node compiler/verify-pure.js
+          node compiler/verify-replay.js
+          node compiler/verify-input.js
+          node compiler/verify-aot.js --wasm
+
+      - name: Verify Wasmtime CLI execution
+        run: |
+          node - <<'EOF'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+          const { emitPure } = require('./compiler/pure');
+
+          const ver = spawnSync('wasmtime', ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+          assert.equal(ver.error, undefined);
+          assert.equal(ver.status, 0, ver.stderr);
+          console.log('Wasmtime:', ver.stdout.trim());
+
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-wasmtime-'));
+          try {
+            for (const [file, expected] of [['sum.runelle', '10'], ['compiler/pick.runelle', '-4']]) {
+              const rsPath = path.join(dir, 'pure.rs');
+              const wasmPath = path.join(dir, 'pure.wasm');
+              fs.writeFileSync(rsPath, emitPure(fs.readFileSync(file, 'utf8')));
+              const build = spawnSync('rustc', [
+                '--edition=2021', '-Dwarnings', '-Ccodegen-units=1',
+                '--target=wasm32-unknown-unknown', '--crate-type=cdylib',
+                '-Clink-arg=--threads=1', '-Cpanic=abort', '-o', wasmPath, rsPath,
+              ], { cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true });
+              assert.equal(build.error, undefined);
+              assert.equal(build.status, 0, build.stderr);
+              const run = spawnSync('wasmtime', ['run', '--invoke', 'execute', wasmPath], {
+                cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true,
+              });
+              assert.equal(run.error, undefined);
+              assert.equal(run.status, 0, run.stderr);
+              assert.equal(run.stdout.trim(), expected, `${file}: unexpected wasmtime output`);
+              console.log('Wasmtime OK:', file, '->', run.stdout.trim());
+            }
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+          EOF
