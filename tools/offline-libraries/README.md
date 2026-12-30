@@ -1,5 +1,7 @@
 # Offline CPU and WAV library check
 
+For an explicit offline install, see the [archive recipe](DISTRIBUTION.md).
+
 From a trusted #257-based checkout with Node 22.13 or later, run
 
     node --test tools/offline-libraries/closure.test.js
