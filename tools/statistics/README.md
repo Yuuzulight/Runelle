@@ -63,3 +63,31 @@ continues to use source and requires the original platform tools.
 Run `node tools/statistics/probe-linux-image.js` from the checkout on
 the build host for the relocation, parity and refusal checks. The
 negative cases use Node permissions to prohibit child execution.
+
+## Optional prelinked Windows x64 trial
+
+On a trusted Windows x64 builder with Node 22.13+, MSVC and the Windows
+SDK in standard locations, stage a fresh private directory.
+
+```powershell
+node tools/statistics/stage.js --windows-image "../Runelle PE"
+cd "../Runelle PE"
+node cli.js experimental-statistics examples/statistics/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+```
+
+Move all 34 files together. The trusted Windows x64 runtime needs Node,
+a standard system root and a private executable temporary directory.
+The application expects the original pinned sources and 0–256 input
+bytes. The ordinary source staging command still uses local MSVC.
+
+Two builds must reproduce the entire independently pinned PE from the
+original #225 source path, including the caller and import table. Each
+build retains MASM, COFF and link checks. A different SDK or linker may
+produce a different image and fail closed. The adapter verifies the data
+file and its private executable copy, checks both embedded leaves, then
+uses the original 264-byte frame and full 240-byte result verification.
+No executable path or digest is accepted from the CLI. There is no
+rebuild fallback. The prefix and its JavaScript must remain trusted.
+
+Use `node tools/statistics/probe-windows-image.js` on the build host for
+relocation, fixed inputs, audited child launches and refusal checks.
