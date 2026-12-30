@@ -1,5 +1,7 @@
 # Direct typed scalar WebAssembly experiment
 
+See [TWO_REPEATS.md](TWO_REPEATS.md) for the separate opt-in two-site profile. The default profile below remains unchanged.
+
 From a trusted checkout root with Node 24, the separate build-only command accepts one checked UTF-8 source on stdin and emits a Wasm module on stdout. Choose a fresh destination.
 
     out=$(mktemp) && node compiler/experimental/typed-wasm/source.js wasm32-unknown-unknown --optimize < examples/system/weave.runelle > "$out" && wc -c "$out"
