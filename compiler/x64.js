@@ -105,7 +105,20 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
     // Track the only two hazardous divisors down the verified tree.
     // Bit 0 represents zero, bit 1 represents -1. ESI is the unchanged
     // signed second parameter until the terminal arithmetic executes.
-    function tree([op,,id,args],hazards=3) {
+    // One continuation and identical literal exits. No branch reordering.
+    function commonExit(t) {
+      let value;
+      while(t[0]==='if') {
+        const [,l,r]=t[3],left=l[0]==='const';
+        if(left===(r[0]==='const')) return;
+        const k=(left?l:r)[2];
+        if(value!==undefined && value!==k) return;
+        value=k;
+        t=left?r:l;
+      }
+      if(t[0]==='call') return value;
+    }
+    function tree([op,,id,args],hazards=3,linear=false) {
       if (op==='const') { emit('b8'); word(id); emit('4898c3'); return; }
       if (op==='param') { emit(id===0?'4863c7c3':'4863c6c3'); return; }
       if (op==='if') {
@@ -117,13 +130,18 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
           emit(short?'83':'81'); bytes.push(0xff-x[2]);
           if (short) bytes.push(k&255); else word(k);
         }
-        branch(test[0]==='lt'?'0f8d':'0f85',other);
+        if(!linear) branch(test[0]==='lt'?'0f8d':'0f85',other);
         let yes=hazards, no=hazards;
         if (x[2]===1 && y[0]==='const') {
           const passes=v=>test[0]==='lt' ? v<y[2] : v===y[2];
           const selected=(passes(0)?1:0) | (passes(-1)?2:0);
           yes &= selected;
           no &= ~selected;
+        }
+        if(linear) {
+          const exitLeft=left[0]==='const';
+          branch(test[0]==='lt'?(exitLeft?'0f8c':'0f8d'):(exitLeft?'0f84':'0f85'),'reject');
+          return tree(exitLeft?right:left,exitLeft?no:yes,true);
         }
         tree(left,yes); mark(other); tree(right,no); return;
       }
@@ -141,7 +159,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
         emit({add:'01f7',sub:'29f7',mul:'0faffe'}[kind]);
         branch('0f80','overflow');
       }
-      branch('e9','classify');
+      if(!linear) branch('e9','classify');
     }
     if (standalone) {
       // Disable calls. Only total comparisons and atomic returns remain.
@@ -151,10 +169,11 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
         return finish();
       }
     } else if (eligible(ir[1][2],true) && eligible(ir[0][2],false)) {
-      tree(ir[1][2]); mark('classify');
+      const exit=rank==='guard'?commonExit(ir[1][2]):undefined;
+      tree(ir[1][2],3,exit!==undefined); mark('classify');
       const plan=rank && require('./experimental/rank')(ir[0][2]);
       if(plan) {
-        if(rank==='range' && require('./experimental/rank-range')(ir[1][2],plan.hi)) {
+        if((rank==='range'||rank==='guard') && require('./experimental/rank-range')(ir[1][2],plan.hi)) {
           // 0 <= q < 2*hi. Setting lo's bit raises small q into
           // [lo,2*lo) without changing any higher leading bit.
           if(plan.lo<=127) {emit('83cf');bytes.push(plan.lo);}
@@ -169,6 +188,9 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
         else {emit('05');word(plan.bias);}
         emit('4898c3');
       } else tree(ir[0][2]);
+      if(exit!==undefined) {
+        mark('reject');emit('b8');word(exit);emit('4898c3');
+      }
       mark('zero'); emit('b801000080c3');
       mark('overflow'); emit('b800000080c3');
       return finish();
@@ -493,6 +515,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
   sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
   sysvBoundedText: ir => encode(ir,true,true,false,true,true),
+  sysvGuardText: ir => encode(ir,true,true,false,true,false,false,'guard'),
   sysvRankRangeText: ir => encode(ir,true,true,false,true,false,false,'range'),
   sysvRankText: ir => encode(ir,true,true,false,true,false,false,true),
   sysvDecisionText: ir => encode(ir,true,true,false,true),

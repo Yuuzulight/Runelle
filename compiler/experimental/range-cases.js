@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {compilePairRankRange}=require('./linux-x64');
-module.exports=function cases({closed,source,qualify,verifyBatch,pack,ranked,ranged,corpus,lower}) {
+module.exports=function cases({closed,source,qualify,verifyBatch,pack,ranked,ranged,corpus,lower,guarded}) {
   const min=-2147483648,max=2147483647,overflow=max+1,division=max+2;
   assert.equal(require('node:crypto').createHash('sha256').update(ranged.build(source).object).digest('hex'),
     '43b0b19f998571d89d018453c17f903c31a902e4fd939301fcc9e35c90379ccd');
@@ -26,7 +26,7 @@ module.exports=function cases({closed,source,qualify,verifyBatch,pack,ranked,ran
       rows.push([a,b,oracle(a,b,div,rank)]);
     }
     const data=pack(s,rows);
-    for(const api of [ranked,ranged]) {qualify(s,api);verifyBatch(data);}
+    for(const api of guarded?[ranged,guarded]:[ranked,ranged]) {qualify(s,api);verifyBatch(data);}
     n+=rows.length;
   }
   for(const start of [1,7,8,9,17,26,27]) {

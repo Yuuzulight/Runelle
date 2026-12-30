@@ -60,10 +60,11 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         }
         return [0n,-1n].some(k=>lo<=k && k<=hi && !excluded.has(k));
       }
-      const transfers=[];
+      const transfers=[],returns=[];
       function renderTree(t,root,path=[]) {
         const value=atom(t);
         if (value!==undefined) {
+          if(rank==='guard' && root) returns.push(t);
           if (value==='esi' || value==='edi') lines.push('movsxd rax,'+value);
           else lines.push('mov eax,'+value,'cdqe');
           lines.push('ret');
@@ -80,13 +81,14 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         }
         for (const op of ['add','sub','mul','div']) {
           if (!root || !same(t,['call','Int',0,[[op,'Int',null,orders[0]]]])) continue;
-          if(rank==='range') transfers.push({op,path});
+          if(rank==='range'||rank==='guard') transfers.push({op,path,start:lines.length});
           const label='ok'+serial++;
           if (op==='div') {
             if (canFault(path)) lines.push('test esi,esi','{disp32} je zero','cmp esi,-1',
               '{disp32} jne '+label,'cmp edi,-2147483648','{disp32} je overflow',label+':');
             lines.push('mov eax,edi','cdq','idiv esi','mov edi,eax');
           } else lines.push((op==='mul'?'imul':op)+' edi,esi','{disp32} jo overflow');
+          if(rank==='guard') transfers.at(-1).end=lines.length;
           lines.push('{disp32} jmp classify');
           return true;
         }
@@ -95,10 +97,25 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
       if (entry===0) {
         if (renderTree(ir[entry][2],false)) return lines.concat('').join('\n');
       } else if (renderTree(ir[entry][2],true)) {
+        // The unique transfer path accounts for all internal nodes
+        // iff there is exactly one atomic return per test on it.
+        let rejection=[];
+        if(rank==='guard' && transfers.length===1 && returns.length &&
+           returns.length===transfers[0].path.length && returns[0][0]==='const' &&
+           returns.every(t=>same(t,returns[0]))) {
+          const {path,start,end}=transfers[0],arith=lines.slice(start,end);
+          lines.length=2;
+          for(const [cond,pass] of path) {
+            const fail=cond[0]==='lt'?(pass?'jge':'jl'):(pass?'jne':'je');
+            lines.push('cmp '+cond[3].map(atom).join(','),'{disp32} '+fail+' reject');
+          }
+          lines.push(...arith);
+          rejection=['reject:','mov eax,'+atom(returns[0]),'cdqe','ret'];
+        }
         lines.push('classify:');
         const code=rank && require('./rank-reference')(ir[0][2],transfers);
         if(code) lines.push(...code);
-        if (code || renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
+        if (code || renderTree(ir[0][2],false)) return lines.concat(rejection,'zero: mov eax,2147483649',
           'ret','overflow: mov eax,2147483648','ret','').join('\n');
       }
     }
