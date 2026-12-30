@@ -432,6 +432,72 @@ function softmax(a, { axis, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAUL
   return new Tensor(a.shape, out, 'f64', { maxElements });
 }
 
+function layerNorm(a, { axis, epsilon, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  const data = getStorage(a);
+  if (a.dtype !== 'f64') throw new TensorFault('DTypeMismatch', { op: 'layerNorm', dtype: a.dtype });
+  const rank = a.shape.length;
+  if (axis === undefined) axis = rank - 1;
+  if (!Number.isSafeInteger(axis) || axis < 0 || axis >= rank) {
+    throw new TensorFault('DimensionError', { axis, rank });
+  }
+  const eps = checkedValue('f64', epsilon);
+  if (eps <= 0) throw new TensorFault('DimensionError', { op: 'layerNorm', field: 'epsilon' });
+  const { size } = validateShape(a.shape, maxElements);
+  const fuel = resolveMaxFuel(maxFuel);
+  const required = 4 * size;
+  if (required > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'layerNorm', required, maxFuel: fuel });
+  }
+
+  const out = new Float64Array(size);
+  const stride = a.strides[axis];
+  const length = a.shape[axis];
+  const span = stride * length;
+  const rootEps = Math.sqrt(eps);
+  for (let block = 0; block < size; block += span) {
+    const end = block + span;
+    for (let start = block; start < block + stride; start++) {
+      let lo = data[start];
+      let hi = lo;
+      for (let p = start + stride; p < end; p += stride) {
+        lo = Math.min(lo, data[p]);
+        hi = Math.max(hi, data[p]);
+      }
+      // Shift before scaling to preserve small gaps near a large offset.
+      // Never subtract opposite-sign extremes. Scaled offsets lie in [-1, 1].
+      const mixed = lo < 0 && hi > 0;
+      const origin = mixed ? 0 : lo;
+      const extent = mixed ? Math.max(-lo, hi) : checkedSub('f64', hi, lo);
+      const scale = Math.max(extent, rootEps);
+      let sum = 0;
+      let correction = 0;
+      for (let p = start; p < end; p += stride) {
+        out[p] = checkedValue('f64', checkedSub('f64', data[p], origin) / scale);
+        const y = checkedSub('f64', out[p], correction);
+        const next = checkedAdd('f64', sum, y);
+        correction = checkedSub('f64', checkedSub('f64', next, sum), y);
+        sum = next;
+      }
+      const mean = sum / length;
+      let squares = 0;
+      correction = 0;
+      for (let p = start; p < end; p += stride) {
+        const delta = checkedSub('f64', out[p], mean);
+        out[p] = delta;
+        const y = checkedSub('f64', checkedMul('f64', delta, delta), correction);
+        const next = checkedAdd('f64', squares, y);
+        correction = checkedSub('f64', checkedSub('f64', next, squares), y);
+        squares = next;
+      }
+      // Either the scaled epsilon is one or the scaled range is at least one.
+      const ratio = rootEps / scale;
+      const denom = Math.sqrt(checkedAdd('f64', squares / length, checkedMul('f64', ratio, ratio)));
+      for (let p = start; p < end; p += stride) out[p] = checkedValue('f64', out[p] / denom);
+    }
+  }
+  return new Tensor(a.shape, out, 'f64', { maxElements });
+}
+
 function reduceSlice(values, dtype, op) {
   if (op === 'sum') {
     let acc = 0;
@@ -578,6 +644,7 @@ module.exports = {
   matmul,
   batchedMatmul,
   softmax,
+  layerNorm,
   reduce,
   MAX_RANK,
   DEFAULT_MAX_ELEMENTS,

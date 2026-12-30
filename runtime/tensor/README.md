@@ -184,3 +184,44 @@ Fuel costs three units per element, including singleton slices. Both limits
 are checked before numeric allocation. One temporary weight buffer doubles
 as the normalized output before the constructor copies it. Together these
 two buffers use at most 1 MiB, excluding the input and JS object overhead.
+
+## Axis-wise layer normalization
+
+`layerNorm(input, {epsilon, axis, maxElements, maxFuel})` returns a fresh
+immutable f64 tensor of the same shape. For each slice along one axis it
+computes `(x - mean) / sqrt(populationVariance + epsilon)`, dividing the
+sum of squared deviations by the slice length. Singleton and constant
+slices yield positive zeros. To apply learned scale and bias, use the
+existing broadcast operations separately.
+
+```js
+const { Tensor, layerNorm, mul, add } = require('./runtime/tensor');
+const input = Tensor.from([1, 3, 4, 4], [2, 2]);
+const normalized = layerNorm(input, {axis: 1, epsilon: 1e-5, maxFuel: 16});
+const scaled = mul(normalized, Tensor.vector([2, 4]), {broadcast: true});
+const output = add(scaled, Tensor.vector([1, 3]), {broadcast: true});
+console.log(output.toArray().map(x => x.toFixed(4))); // ['-1.0000', '7.0000', '1.0000', '3.0000']
+```
+
+Supply a positive finite f64 epsilon. Missing or nonnumeric epsilon and
+non-f64 tensors raise `DTypeMismatch`. Nonfinite numbers raise `NonFinite`.
+Nonpositive epsilon, scalars and invalid axes raise `DimensionError`.
+The axis defaults to the last dimension and accepts one zero-based
+integer. Tensor construction rejects empty dimensions.
+
+The four passes visit each slice in increasing axis order. First find
+the range. Shift same-sign values by the minimum before scaling to retain
+small differences. For values spanning zero use zero as the origin to
+avoid overflowing subtraction. Divide offsets by the larger of their
+maximum magnitude and the square root of epsilon. Then compute the scaled
+mean and centered population variance in separate passes using compensated
+sums. Finally divide the centered values by the square root of the scaled
+variance plus the squared ratio of the epsilon root to the scale.
+This avoids squaring raw extremes. If the ratio rounds to zero, the
+scaled range is at least one. Tiny terms can round away. Use numerical
+tolerances for cross-host comparisons.
+
+The shape must fit `maxElements` (4096 by default, at most 65536). Fuel
+costs four units per element even for constant slices. Both checks precede
+numeric allocation. One work buffer and the constructor copy together use
+at most 1 MiB excluding input storage and JS overhead.
