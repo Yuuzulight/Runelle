@@ -1,5 +1,6 @@
 'use strict';
 
+const { checkModule, extractModuleName } = require('./check-module');
 const { definition } = require('./definition');
 const { check } = require('../../runelle/check');
 const { MAX_MODULES } = require('../../runelle/modules');
@@ -9,14 +10,7 @@ const { recoverDelimiters } = require('../delimiters');
 const { encodeMessage, createMessageParser, MAX_MESSAGE_BYTES } = require('./protocol');
 
 const MAX_DOCUMENTS = 64;
-const MOD_HEADER_RE = /^[ \t\r\n]*(?:module|domain)\s+([A-Za-z_]\w*)/;
 const HEADER_START_RE = /^[ \t\r\n]*(?:(program|system)\b(?:\s+input\s+Bytes\b)?|(module|domain)\s+[A-Za-z_]\w*)(?:\s+strings\b)?/;
-
-function extractModuleName(text) {
-  if (typeof text !== 'string') return null;
-  const match = MOD_HEADER_RE.exec(text);
-  return match ? match[1] : null;
-}
 
 function extractImportedModules(text) {
   if (typeof text !== 'string') return [];
@@ -189,44 +183,30 @@ function toLspDiagnostic(diag) {
   };
 }
 
+function moduleDependencies(uri, text, workspaceDocs, name) {
+  return collectDependencyDocuments(uri, text, workspaceDocs, {
+    excludeModule: name,
+    limit: MAX_MODULES - 1,
+  });
+}
+
 function diagnoseDocument(uri, text, workspaceDocs = null, delimiterHints = false) {
   const trimmed = typeof text === 'string' ? text : '';
   const isPureProgram = /^[ \t\r\n]*(?:program|system)\b/.test(trimmed);
   const isPureModule = /^[ \t\r\n]*(?:module|domain)\b/.test(trimmed);
-  let probeRef = null;
   try {
     if (isPureProgram) {
       const deps = collectDependencyDocuments(uri, trimmed, workspaceDocs, { limit: MAX_MODULES });
       parse(trimmed, deps.map(doc => doc.text));
     } else if (isPureModule) {
-      // Force full module parsing and type checking via a synthetic import probe
-      // so all function bodies, signatures, and return types are validated.
-      const match = MOD_HEADER_RE.exec(trimmed);
-      if (match) {
-        const modName = match[1];
-        let probeName = '__lsp_probe';
-        while (trimmed.includes(probeName)) probeName += '_';
-        probeRef = modName + '.' + probeName;
-        const entryProbe = 'program import ' + probeRef + ' return 0';
-        const deps = collectDependencyDocuments(uri, trimmed, workspaceDocs, {
-          excludeModule: modName,
-          limit: Math.max(0, MAX_MODULES - 1),
-        });
-        parse(entryProbe, [trimmed, ...deps.map(doc => doc.text)]);
-      } else {
-        parse(trimmed);
-      }
+      const name = extractModuleName(trimmed);
+      if (name) checkModule(name, trimmed, moduleDependencies(uri, trimmed, workspaceDocs, name));
+      else parse(trimmed);
     } else {
       check(trimmed);
     }
     return [];
   } catch (err) {
-    // Only ignore the synthetic probe MissingExport after the module itself type-checked cleanly.
-    if (isPureModule && probeRef &&
-        err?.detail?.code === 'MissingExport' &&
-        err?.detail?.reference === probeRef) {
-      return [];
-    }
     const diagnostics = [toLspDiagnostic(fromRunelleFault(err, { file: uri, source: trimmed }))];
     // Keep the checked error first. Never infer locations in an importing
     // buffer for a fault raised while checking a dependency.
@@ -359,7 +339,9 @@ function createLspServer({ send, onExit } = {}) {
         const uri = params?.textDocument?.uri;
         const text = documents.get(uri);
         if (!text || text.length > 8192) return reply(id, null);
-        const deps = collectDependencyDocuments(uri, text, documents);
+        const name = extractModuleName(text);
+        const deps = name ? moduleDependencies(uri, text, documents, name)
+          : collectDependencyDocuments(uri, text, documents);
         return reply(id, definition(uri, text, params?.position, deps));
       }
       case 'textDocument/didOpen': {

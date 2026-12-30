@@ -16,12 +16,18 @@ For an imported function, open both `examples/system/main.runelle` and
 or the call inside `score` to jump to `export art twice`. Classic
 `import` and `export fn` work the same way.
 
-The request checks the current `system` or `program` buffer with the same
+Navigation also works from checked `domain` and `module` buffers. With
+`examples/modules/scoring.runelle` and `examples/modules/arithmetic.runelle`
+open, follow `scale` in `score` to the export in arithmetic. From there,
+follow `twice` to its private declaration in the same module.
+
+The request checks the entire current program or module with the same
 open dependencies used for diagnostics. A sibling module takes precedence
 over a same-named module in another directory. The server returns a single
 Location in the selected open buffer or null. It never opens a URI or
-constructs a path from a module name. Missing, private or invalid exports
-have no target. Requests from module and job buffers, fields, parameters,
-type annotations and invalid programs remain unsupported.
+constructs a path from a module name. Imports of missing or private names
+have no target. Invalid units, job buffers, fields, parameters and type
+annotations remain unsupported. The checker does not retain source
+locations for individual parameter and binding references.
 
 For optional syntax hints see [delimiter diagnostics](../delimiters/README.md).

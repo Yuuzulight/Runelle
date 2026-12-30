@@ -86,3 +86,74 @@ test('classic imports select the named export, skipping quoted spellings and unr
   assert.deepEqual(codes, [[], ['Type']]);
   assert.deepEqual(locations, [target(math, 0, prefix.length), target(math, 0, prefix.length), null, null]);
 });
+
+test('module origins use the checked dependency graph through edits and closures', () => {
+  const domain = [
+    'domain spells strings',
+    'access math.twice',
+    'form Sigil(level:Int)',
+    'art chant(s:Sigil)->Int { return twice(s.level) }',
+    'export art score(x:Int)->Int { return chant(generate Sigil(x)) }',
+  ].join('\r\n');
+  const source = fixture('math');
+  const call = id => query(id, 3, domain.split('\n')[3].indexOf('twice'));
+  const chant = id => query(id, 4, domain.split('\n')[4].indexOf('chant(generate'));
+  const { locations, codes } = session(
+    open(entry, domain), call(1), chant(2),
+    open(math, source), query(3, 1, 12), call(4), chant(5),
+    query(6, 4, domain.split('\n')[4].indexOf('Sigil')), query(7, 3, 39),
+    change(entry, 2, domain + '\nart unused()->Int { return true }'), call(8), chant(9),
+    change(entry, 3, domain), change(math, 2, '\n' + source), call(10),
+    change(math, 3, source.replace('export ', '')), call(11), chant(12),
+    close(math), call(13), open(math, source), call(14), close(entry), call(15),
+  );
+  assert.deepEqual(locations, [null, null, target(math), target(math), target(entry, 3, 4),
+    target(entry, 2, 5), null, null, null, target(math, 2), null, null, null, target(math), null]);
+  assert.deepEqual(codes, [['MissingModule'], [], ['Type'], [], [], ['PrivateExport'], ['MissingModule'], [], []]);
+});
+
+test('classic scoring and arithmetic modules navigate imported and private calls', () => {
+  const read = name => readFileSync(__dirname + '/../../examples/modules/' + name + '.runelle', 'utf8');
+  const scoring = read('scoring');
+  const arithmetic = read('arithmetic');
+  const { locations, codes } = session(
+    open(math, arithmetic), open(entry, scoring),
+    query(1, 1, 18), query(2, 3, scoring.split('\n')[3].lastIndexOf('scale')),
+    close(math), change(entry, 2, arithmetic),
+    query(3, 2, arithmetic.split('\n')[2].indexOf('twice')),
+  );
+  assert.deepEqual(locations, [target(math, 2, 10), target(math, 2, 10), target(entry, 1, 3)]);
+  assert.deepEqual(codes, [[], ['MissingModule'], []]);
+});
+
+test('module resolution honors sibling preference, cycles and actual missing exports', () => {
+  const domain = 'domain book access math.twice export art score(x:Int)->Int { return twice(x) }';
+  const call = id => query(id, 0, domain.lastIndexOf('twice'));
+  const { locations, codes } = session(
+    open(other, fixture('math')), open(entry, domain), call(1),
+    open(math, 'domain math access book.score export art twice(x:Int)->Int { return score(x) }'), call(2),
+    change(math, 2, 'domain math export art other(x:Int)->Int { return x }'), call(3),
+    close(math), call(4),
+  );
+  assert.deepEqual(locations, [target(other), null, null, target(other)]);
+  assert.deepEqual(codes, [[], ['ModuleCycle'], ['MissingExport'], []]);
+});
+
+test('checked domain skips quoted declarations, enum arms and same-named parameter uses', () => {
+  const lines = [
+    'domain voices strings',
+    'element Mark(chant:Int)',
+    'art words()->String { return "art chant(x:Int)" }',
+    'art chant(x:Int)->Int { return x }',
+    'export art speak(chant:Int)->Int { return match(generate Mark.chant(chant)){ chant(y)->chant(y) } }',
+  ];
+  const line = lines[4];
+  const { locations, codes } = session(
+    open(entry, lines.join('\n')),
+    query(1, 2, lines[2].indexOf('chant')), query(2, 4, line.indexOf('chant(chant)')),
+    query(3, 4, line.indexOf('chant)')), query(4, 4, line.indexOf('chant(y)')),
+    query(5, 4, line.lastIndexOf('chant(y)')),
+  );
+  assert.deepEqual(codes, [[]]);
+  assert.deepEqual(locations, [null, null, null, null, target(entry, 3, 4)]);
+});
