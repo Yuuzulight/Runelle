@@ -7,7 +7,24 @@ permissions:
   contents: read
 jobs:
   debugger:
-    runs-on: ubuntu-latest
+    name: Debugger on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: win32
+            arch: x64
+          - runner: macos-15-intel
+            platform: darwin
+            arch: x64
+          - runner: macos-15
+            platform: darwin
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -27,7 +44,9 @@ jobs:
           node-version: '22'
       - name: Check debugger, profiler and dialect
         run: |
-          node --version
-          node --test --test-concurrency=1 tools/debugger/*.test.js tools/profiler/*.test.js spell-dialect.test.js
+          node -e 'console.log(process.version,process.platform,process.arch); require("node:assert/strict").deepEqual([process.platform, process.arch], process.argv.slice(1))' "${{ matrix.platform }}" "${{ matrix.arch }}"
+          node --test --test-reporter=tap --test-concurrency=1 tools/debugger/*.test.js tools/profiler/*.test.js spell-dialect.test.js | tee debugger.tap
+          grep -Eq '^# pass 47[[:space:]]*$' debugger.tap
+          grep -Eq '^# skipped 0[[:space:]]*$' debugger.tap
           node cli.js run examples/system/geis-invoke.runelle
           node cli.js profile examples/system/geis-invoke.runelle
