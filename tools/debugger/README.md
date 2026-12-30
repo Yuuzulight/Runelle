@@ -66,10 +66,9 @@ with the accumulator already at 7. The program returns 7.
 
 Supported additions include form construction and projection, enum
 construction and `match`, empty collections, `push`, `at`, `size`, `fold`,
-`any` and `all`. A method or field stop precedes evaluation of its receiver. A constructor
-stop starts at `generate` when present. All calls share 4096 collection
-slots and 10000 expression visits. The debugger rejects `map` and
-`filter` before the first stop, even in unused bodies.
+`any`, `all`, `map` and `filter`. A method or field stop precedes evaluation
+of its receiver. A constructor stop starts at `generate` when present.
+All calls share 4096 collection slots and 10000 expression visits.
 Jobs, modules, byte inputs, strings, constants, traits and generics are
 outside this mode. Live data has no rewind.
 
@@ -107,6 +106,32 @@ and its zero-based index in collection order. Stops show `(6,0)` and
 zero in the third call. With `all` the first false result ends the
 search. An empty collection calls no predicate and yields false for
 `any` or true for `all`. Skipped calls consume no fuel.
+
+To follow a collection through two callbacks, start a fresh session.
+
+```text
+"system\ncollection N(Int,3)\ncollection Flags(Bool,4)\nart keep(x:Int,i:Int)->Bool {\n  return not(eq(i,1))\n}\nart atStart(x:Int,i:Int)->Bool {\n  return eq(i,0)\n}\nart first(xs:Flags)->Bool {\n  return xs.at(0)\n}\nreturn first(N().push(3).push(4).push(7).filter(keep).map(Flags,atStart))"
+break 5
+continue
+continue
+continue
+break 8
+continue
+continue
+break 11
+continue
+continue
+quit
+```
+
+The filter visits all three elements in order and retains 3 and 7.
+Mapping starts again at index zero. The `first` frame shows the completed
+`Flags` value with items `[true,false]`. The checker requires the named
+destination to accommodate the receiver's declared capacity. Omitting
+the destination keeps the receiver's nominal type. Each retained item
+costs one slot after its callback returns. Partial collections stay private
+and closing a paused session discards them. Only checked, non-generic
+functions declared in the same source can serve as callbacks.
 
 The in-process `dataInspector(source)` returns frozen local snapshots.
 Collections list ordered `items`, forms list named fields, and enum

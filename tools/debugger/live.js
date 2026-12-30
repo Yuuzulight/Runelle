@@ -53,6 +53,23 @@ function liveSession(source, data = false) {
       }
       return value;
     }
+    if (data && (node.kind === 'map' || node.kind === 'filter')) {
+      const [items] = args;
+      // The checker proves destination capacity for the entire receiver.
+      // Keep the partial result private, even across nested suspensions.
+      const output = [];
+      for (let i = 0; i < items.length; i++) {
+        const result = yield* visit(node.fn.body, [items[i], i], depth + 1);
+        if (node.kind === 'filter' && !result) continue;
+        // A callback fault precedes a storage fault. A failed append
+        // belongs to the collection method in the caller's frame.
+        active = frame;
+        if (!slots) throw new Fault('Storage');
+        slots--;
+        output.push(node.kind === 'map' ? result : items[i]);
+      }
+      return Object.freeze(output);
+    }
     if (data && (node.kind === 'any' || node.kind === 'all')) {
       // Only the checker-selected body runs. Keep Runelle's numeric Bool
       // representation until the root result or an inspector snapshot.
@@ -76,7 +93,7 @@ function liveSession(source, data = false) {
       throw new Fault('UnsupportedOperation');
     }
     // Reuse the checked operation with already computed operands. All
-    // source visits are charged above. Only push spends collection slots.
+    // source visits are charged above.
     const value = pure.evaluate({ ...node, args: args.map(value => ({ kind: 'const', value })) }, []);
     if (node.kind === 'push') {
       // Charge the copied references after capacity validation and before

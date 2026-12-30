@@ -146,11 +146,14 @@ test('opt-in boundary rejects unsupported dead code, inputs and commands without
     ['program strings return 0', 'UnsupportedStrings'],
     ['program import X.y return 1', 'MissingModule'],
     ['system authority return 0', 'Reserved'],
-    ['program collection N(Int,1) fn id(x:Int,i:Int)->Int{return x} return if true {0} else {N().map(id).size()}', 'UnsupportedOperation'],
+    ['program collection N(Int,2) collection Tiny(Int,1) fn id(x:Int,i:Int)->Int{return x} ' +
+      'return if true {0} else {N().map(Tiny,id).size()}', 'Capacity'],
+    ['program collection N(Int,2) fn id<T>(x:T)->T{return x} return N().map(id).size()', 'GenericCallback'],
+    ['program collection N(Int,2) return N().filter(missing).size()', 'Unknown'],
     ['program enum E(A,B) return match(E.A()){A()->0}', 'NonExhaustive'],
     ['program enum E(A:Int) fn dead(x:E)->Int{return match(x){A(x)->1}} return 0', 'Duplicate'],
-    ['program collection N(Int,2) enum E(A,B) fn p(v:Int,i:Int)->Bool{return true} ' +
-      'return match(E.A()){A()->true,B()->N().filter(p).any(p)}', 'UnsupportedOperation'],
+    ['program collection N(Int,2) enum E(A,B) fn p(v:Int,i:Int)->Int{return v} ' +
+      'return match(E.A()){A()->0,B()->N().filter(p).size()}', 'Type'],
     ['program collection N(Int,2) return N().any(missing)', 'Unknown'],
     ['program collection N(Int,2) fn bad(x:Int,i:Int)->Int{return x} return N().all(bad)', 'Type'],
   ]) assert.deepEqual(invoke(source, ['continue'], 1), [{ status: 'closed', error }]);
@@ -318,5 +321,105 @@ test('a decisive last charge avoids a second callback while a nondecisive result
     assert.equal(fault.fuel, 0);
     assert.equal(fault.function, 'test');
     assert.equal(fault.locals[1].value, 1);
+  }
+});
+
+const pipeline = [
+  'system',
+  'form Item(n:Int)',
+  'collection Items(Item,3)',
+  'collection Numbers(Int,4)',
+  'art keep(x:Item,i:Int)->Bool {',
+  '  return not(eq(i,1))',
+  '}',
+  'art number(x:Item,i:Int)->Int {',
+  '  return add(x.n,i)',
+  '}',
+  'art inspect(xs:Numbers)->Int {',
+  '  return xs.push(5).at(1)',
+  '}',
+  'return inspect(Items().push(Item(3)).push(Item(4)).push(Item(7)).filter(keep).map(Numbers,number))',
+].join('\r\n');
+
+test('live filter and typed map suspend before EOF with distinct indices and complete output', { timeout: 15000 }, async t => {
+  const [, , a, b, c, , d, same, step, e, , output, result] = await interactive(t, pipeline,
+    ['break 6', 'continue', 'continue', 'continue', 'break 9', 'continue', 'inspect', 'step',
+      'continue', 'break 12', 'continue', 'continue']);
+  assert.deepEqual([a,b,c,d,e].map(stop => [
+    stop.function, stop.locals[0].value.items[0].value, stop.locals[1].value,
+  ]), [['keep',3,0], ['keep',4,1], ['keep',7,2], ['number',3,0], ['number',7,1]]);
+  assert.deepEqual(same, d);
+  assert.equal(step.operation, 'field');
+  assert.equal(output.function, 'inspect');
+  assert.deepEqual(output.locals, [{ name: 'xs', type: 'Numbers', value: { type: 'Numbers', items: [3,8] } }]);
+  assert.equal(result.value, 8);
+  assert.equal(result.value, pure.run(pipeline));
+  assert.equal(result.step, profilePure(pipeline).steps);
+});
+
+test('partial builders stay private, cancellation skips later callbacks and output cannot mutate execution', t => {
+  const reductions = t.mock.method(pure, 'evaluate');
+  for (const line of [6,9]) {
+    const session = dataInspector(pipeline);
+    session.command('break ' + line);
+    session.command('continue');
+    const pause = session.command('continue');
+    assert.deepEqual(pause.locals.map(x => x.name), ['x','i']);
+    assert.throws(() => { pause.locals[0].value.items[0].value = -1; }, TypeError);
+    const before = reductions.mock.callCount();
+    session.command('quit');
+    assert.equal(session.command('continue').status, 'closed');
+    assert.equal(reductions.mock.callCount(), before);
+  }
+  assert.equal(reductions.mock.calls.filter(c => c.arguments[0].kind === 'add').length, 1);
+  const session = dataInspector(pipeline);
+  session.command('break 12');
+  const output = session.command('continue');
+  assert.throws(() => { output.locals[0].value.items[1] = 0; }, TypeError);
+  assert.equal(session.command('continue').value, 8);
+});
+
+test('typed map and filter preserve nested values, source versions, capacity and exact fuel', () => {
+  const prefix = 'program collection N(Int,2) fn copy(x:Int,i:Int)->Int{return x} ';
+  const nested = prefix.replace('fn copy', 'collection Rows(N,2) fn copy') +
+    'fn keep(x:Int,i:Int)->Bool{return lt(0,x)} fn clean(row:N,i:Int)->N{return row.filter(keep).map(copy)} ' +
+    'fn see(xs:Rows)->Int{return add(mul(xs.at(0).size(),10),xs.map(clean).at(0).at(0))} ' +
+    'return see(Rows().push(N().push(-1).push(7)))';
+  checkOutcome(nested, 27);
+  checkOutcome(prefix + 'return N().map(copy).size()', 0);
+  checkOutcome(prefix + 'return N().push(1).push(2).map(N,copy).push(3).size()', 'Capacity');
+  checkOutcome(prefix + 'return N().push(1).map(N,copy).at(0)', 1);
+  checkOutcome(pipeline.replace('filter(keep)', 'filter(keep).filter(keep)').replace('at(1)', 'at(0)'), 3);
+  for (const method of ['map','filter']) {
+    const build = n => 'program collection F(Bool,2) fn flag(v:Bool,i:Int)->Bool{return v} ' +
+      'fn keep(a:F,i:Int)->F{return a} return repeat(' + n + ',F().push(true).push(false),keep).' +
+      method + '(flag).size()';
+    assert.equal(checkOutcome(build(9989), method === 'map' ? 2 : 1).fuel, 0);
+    assert.equal(checkOutcome(build(9990), 'Limit').locals[1].value, 1);
+  }
+  for (const [file, expected] of [['visible-width',5], ['end-offsets',true]]) {
+    checkOutcome(readFileSync(require.resolve('../../examples/iterators/' + file + '.runelle'), 'utf8'), expected);
+  }
+});
+
+test('retention spends shared storage after callback success and attributes first faults to the right frame', () => {
+  const budget = (method, n, body) => 'program collection N(Int,64) fn append(a:N,i:Int)->N{return a.push(i)} ' +
+    'fn choose(v:Int,i:Int)->' + (method === 'map' ? 'Int' : 'Bool') + '{return ' + body + '} ' +
+    'fn count(pad:N,xs:N)->Int{return xs.' + method + '(choose).size()} ' +
+    'return count(repeat(' + n + ',N(),append),repeat(64,N(),append))';
+  // The two receivers spend 1953 + 2080 slots at n=62 and all 4096 at n=63.
+  checkOutcome(budget('filter',62,'lt(i,63)'), 63);
+  checkOutcome(budget('filter',63,'false'), 0);
+  for (const method of ['map','filter']) {
+    const value = method === 'map' ? 'v' : 'true';
+    const fault = method === 'map' ? 'div(1,0)' : 'eq(div(1,0),0)';
+    const last = checkOutcome(budget(method,62,value), 'Storage');
+    assert.equal(last.function, 'count');
+    assert.equal(last.operation, method);
+    const first = checkOutcome(budget(method,63,'if eq(i,0) {' + value + '} else {' + fault + '}'), 'Storage');
+    assert.equal(first.operation, method);
+    const callback = checkOutcome(budget(method,63,fault), 'Division');
+    assert.equal(callback.function, 'choose');
+    assert.equal(callback.locals[1].value, 0);
   }
 });

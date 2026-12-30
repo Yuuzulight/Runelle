@@ -19,8 +19,7 @@ function locations(program, source) {
     function mark() {
       if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start });
     }
-    if (['map', 'filter'].includes(node.kind)) throw new Fault('UnsupportedOperation');
-    if (['field', 'size', 'push', 'at', 'fold', 'any', 'all'].includes(node.kind)) {
+    if (['field', 'size', 'push', 'at', 'fold', 'any', 'all', 'map', 'filter'].includes(node.kind)) {
       const [receiver, arg] = node.args;
       expression(receiver, frame);
       take('.');
@@ -32,6 +31,10 @@ function locations(program, source) {
       take(node.kind); take('(');
       if (arg) expression(arg, frame);
       if (node.kind === 'fold') take(',');
+      // map may name the destination even when it equals the receiver type.
+      if (node.kind === 'map' && tokens[cursor + 1]?.word === ',') {
+        take(node.type); take(',');
+      }
       if (node.fn) take(names.get(node.fn));
       take(')');
       return;
