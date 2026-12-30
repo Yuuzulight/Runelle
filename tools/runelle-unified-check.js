@@ -138,8 +138,10 @@ function runCheck({ id, label, bin, args, timeoutMs = 120000, postCheck = null }
     if (!extra.ok) ok = false;
     if (extra.note) note = extra.note;
   } else if (!ok) {
-    const firstErr = (stderr || stdout).trim().split('\n').slice(0, 8).join(' | ');
-    note = firstErr || `exit ${res.status}`;
+    const lines = (stderr || stdout).trim().split('\n').map(l => l.trimEnd()).filter(Boolean);
+    const matches = lines.filter(l => /not ok|error:|AssertionError|ERR_|ENOENT|FAIL/i.test(l));
+    const chosen = matches.length > 0 ? matches.slice(0, 8) : lines.slice(-8);
+    note = chosen.join(' | ') || `exit ${res.status}`;
   } else if (tap && tap.pass !== null) {
     note = `${tap.pass}/${tap.tests} tests passed${tap.skipped ? ` (${tap.skipped} skipped)` : ''}`;
   }

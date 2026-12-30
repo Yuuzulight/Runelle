@@ -323,12 +323,13 @@ test('runelle-standalone-matrix.yml is valid YAML with required cross-OS jobs, p
   ]);
   assert.equal(jobs['linux-x64-unified']['runs-on'], 'ubuntu-24.04');
   assert.equal(jobs['windows-x64-native']['runs-on'], 'windows-latest');
-  assert.equal(jobs['macos-arm64-native']['runs-on'], 'macos-14');
+  assert.equal(jobs['macos-arm64-native']['runs-on'], 'macos-15');
   assert.equal(jobs['linux-arm64-native']['runs-on'], 'ubuntu-24.04-arm');
   assert.equal(jobs['cross-platform-offline-check']['runs-on'], 'ubuntu-24.04');
 
   // linux-x64-unified checks
   const linRun = collectRunText(jobs['linux-x64-unified']);
+  assert.match(linRun, /\bgdb\b/);
   assert.match(linRun, /sha256sum --quiet -c tools\/macos\/SHA256SUMS/);
   assert.match(linRun, /node tools\/runelle-unified-check\.js/);
   assert.match(linRun, /node tools\/ci\/native-cross-verify\.js --target linux-x64/);
@@ -457,6 +458,12 @@ test('runelle-colab-gpu.ipynb is valid nbformat 4.5 JSON with GPU auto-detect, 5
   const c4 = codeCells[3].source.join('');
   const c5 = codeCells[4].source.join('');
 
+  const md = mdCells[0].source.join('');
+  assert.match(
+    md,
+    /https:\/\/colab\.research\.google\.com\/github\/Yuuzulight\/Runelle\/blob\/draft\/runelle-unified-candidate\/compiler\/cuda-kit\/runelle-colab-gpu\.ipynb/
+  );
+
   // Cell 1: GPU probe + auto-detect sm_XX
   assert.match(c1, /nvidia-smi/);
   assert.match(c1, /nvcc/);
@@ -464,16 +471,18 @@ test('runelle-colab-gpu.ipynb is valid nbformat 4.5 JSON with GPU auto-detect, 5
   assert.match(c1, /sm_\{/);
   assert.match(c1, /CUDA_ARCH/);
 
-  // Cell 2: Node 22 + rustc + configurable BRANCH + local zip upload instructions
+  // Cell 2: Node 22 + rustc + configurable BRANCH + #@param + local zip upload instructions
   assert.match(c2, /node_major\(\)\s*<\s*22/);
   assert.match(c2, /rustc/);
   assert.match(c2, /BRANCH\s*=\s*"draft\/runelle-unified-candidate"/);
+  assert.match(c2, /#@param/);
   assert.match(c2, /zip/i);
 
-  // Cell 3: home-rtx5080-all.sh --check and --mode (quick / confirm)
+  // Cell 3: home-rtx5080-all.sh --check and --mode (quick / confirm) + #@param
   assert.match(c3, /home-rtx5080-all\.sh/);
   assert.match(c3, /--check/);
   assert.match(c3, /MODE\s*=\s*"quick"/);
+  assert.match(c3, /#@param/);
   assert.match(c3, /confirm/);
   assert.match(c3, /colab-gpu-report\.json/);
   assert.match(c3, /colab-gpu-report\.md/);
