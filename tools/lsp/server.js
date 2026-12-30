@@ -1,6 +1,6 @@
 'use strict';
 
-const { localDefinition } = require('./definition');
+const { definition } = require('./definition');
 const { check } = require('../../runelle/check');
 const { MAX_MODULES } = require('../../runelle/modules');
 const { parse } = require('../../runelle/pure');
@@ -48,7 +48,7 @@ function uriDir(uri) {
   return idx >= 0 ? uri.slice(0, idx) : '';
 }
 
-function collectDependencySources(uri, text, workspaceDocs, { excludeModule = null, limit = MAX_MODULES } = {}) {
+function collectDependencyDocuments(uri, text, workspaceDocs, { excludeModule = null, limit = MAX_MODULES } = {}) {
   if (!workspaceDocs || typeof workspaceDocs.entries !== 'function') return [];
   const targetDir = uriDir(uri);
   const byName = new Map();
@@ -73,7 +73,7 @@ function collectDependencySources(uri, text, workspaceDocs, { excludeModule = nu
     visited.add(modName);
     const found = byName.get(modName);
     if (!found) continue;
-    deps.push(found.text);
+    deps.push({ name: modName, uri: found.uri, text: found.text });
     for (const nextMod of extractImportedModules(found.text)) {
       if (!visited.has(nextMod)) queue.push(nextMod);
     }
@@ -196,8 +196,8 @@ function diagnoseDocument(uri, text, workspaceDocs = null, delimiterHints = fals
   let probeRef = null;
   try {
     if (isPureProgram) {
-      const deps = collectDependencySources(uri, trimmed, workspaceDocs, { limit: MAX_MODULES });
-      parse(trimmed, deps);
+      const deps = collectDependencyDocuments(uri, trimmed, workspaceDocs, { limit: MAX_MODULES });
+      parse(trimmed, deps.map(doc => doc.text));
     } else if (isPureModule) {
       // Force full module parsing and type checking via a synthetic import probe
       // so all function bodies, signatures, and return types are validated.
@@ -208,11 +208,11 @@ function diagnoseDocument(uri, text, workspaceDocs = null, delimiterHints = fals
         while (trimmed.includes(probeName)) probeName += '_';
         probeRef = modName + '.' + probeName;
         const entryProbe = 'program import ' + probeRef + ' return 0';
-        const deps = collectDependencySources(uri, trimmed, workspaceDocs, {
+        const deps = collectDependencyDocuments(uri, trimmed, workspaceDocs, {
           excludeModule: modName,
           limit: Math.max(0, MAX_MODULES - 1),
         });
-        parse(entryProbe, [trimmed, ...deps]);
+        parse(entryProbe, [trimmed, ...deps.map(doc => doc.text)]);
       } else {
         parse(trimmed);
       }
@@ -359,8 +359,8 @@ function createLspServer({ send, onExit } = {}) {
         const uri = params?.textDocument?.uri;
         const text = documents.get(uri);
         if (!text || text.length > 8192) return reply(id, null);
-        const deps = collectDependencySources(uri, text, documents);
-        return reply(id, localDefinition(uri, text, params?.position, deps));
+        const deps = collectDependencyDocuments(uri, text, documents);
+        return reply(id, definition(uri, text, params?.position, deps));
       }
       case 'textDocument/didOpen': {
         const doc = params?.textDocument;

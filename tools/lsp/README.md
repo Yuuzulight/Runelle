@@ -11,11 +11,17 @@ name in the corresponding `art` or `form` declaration. Positions are
 zero-based UTF-16 line and character pairs. Classic `fn` and `struct`,
 generic calls and constructors with or without `generate` are supported.
 
+For an imported function, open both `examples/system/main.runelle` and
+`examples/system/math.runelle`. Select `twice` in either `access math.twice`
+or the call inside `score` to jump to `export art twice`. Classic
+`import` and `export fn` work the same way.
+
 The request checks the current `system` or `program` buffer with the same
-open dependencies used for diagnostics. It returns a single same-document
-Location or null. Only direct local function calls and struct constructors
-are covered. Imported targets, module and job buffers, fields, parameters,
-type annotations and invalid programs have no target. The server uses open
-buffers only and never reads a path from a document URI.
+open dependencies used for diagnostics. A sibling module takes precedence
+over a same-named module in another directory. The server returns a single
+Location in the selected open buffer or null. It never opens a URI or
+constructs a path from a module name. Missing, private or invalid exports
+have no target. Requests from module and job buffers, fields, parameters,
+type annotations and invalid programs remain unsupported.
 
 For optional syntax hints see [delimiter diagnostics](../delimiters/README.md).
