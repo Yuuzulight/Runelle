@@ -1,0 +1,123 @@
+name: Pinned Windows statistics image qualification
+on:
+  push:
+    branches: [codex/stats-win-pe-proof]
+    paths: ['.github/workflows/stats-win-pe-proof.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: previous
+          ref: e25e4212cca927bbe10ad433c497032ea494c687
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: eb2df37984bc0367b66f5e8dbf57ffbffd578083
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Derive the whole-file pin from two verified original builds without execution
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
+          const assert=require('node:assert/strict');
+          const sha=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+          assert.equal(process.arch,'x64');assert.equal(process.platform,'win32');
+          for(const [name,expected] of [['previous','e25e4212cca927bbe10ad433c497032ea494c687'],['candidate','eb2df37984bc0367b66f5e8dbf57ffbffd578083']]){
+            const actual=cp.execFileSync('git',['-C',name,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+            assert.equal(actual,expected);
+            console.log(name,actual);
+            const files=require('./'+name+'/tools/statistics/files.json');
+            for(const [file,pin] of Object.entries({...files.common,...files.win32,...files.windowsImage}))
+              assert.equal(sha(fs.readFileSync(path.join(name,file))),pin,file);
+          }
+          const images=[];
+          const original=cp.execFileSync;
+          const toolPins=new Map();
+          cp.execFileSync=function(file,args,opts){
+            const name=path.basename(file).toLowerCase();
+            // Capture the checked image at the original execution boundary. Never run it.
+            if(name==='app.exe'){
+              images.push(fs.readFileSync(file));
+              throw Error('Captured');
+            }
+            assert(['ml64.exe','link.exe'].includes(name));
+            if(!toolPins.has(name)){
+              toolPins.set(name,sha(fs.readFileSync(file)));
+              console.log('tool',file,toolPins.get(name));
+              if(name==='link.exe')console.log('SDK',args.at(-1),sha(fs.readFileSync(args.at(-1))));
+            }
+            return original(file,args,opts);
+          };
+          const {statistics,ascii,bounds}=require('./previous/compiler/experimental/form-module-cases');
+          const backend=require('./previous/compiler/experimental/statistics-cli');
+          for(const input of [Buffer.alloc(0),Buffer.alloc(256,57)]){
+            assert.throws(()=>backend.runStatistics([statistics,ascii,bounds],input),/NativeExecution/);
+            const b=images.at(-1);
+            console.log('original full PE',b.length,sha(b));
+            if(images.length===1)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1600);
+          }
+          assert.equal(images.length,2);
+          assert(images[0].equals(images[1]));
+          const pe=images[0],u=i=>pe.readUInt32LE(i),w=i=>pe.readUInt16LE(i);
+          const nt=u(60),opt=nt+24,section=opt+w(nt+20);
+          assert(w(0)===0x5a4d&&u(nt)===0x4550&&w(nt+4)===0x8664&&w(opt)===0x20b);
+          assert(pe.length>=512&&pe.length<=65536&&u(opt+108)===16);
+          const sections=[];
+          for(let i=0;i<w(nt+6);++i){
+            const s=section+i*40;
+            sections.push({name:pe.toString('ascii',s,s+8).replaceAll('\0',''),rva:u(s+12),offset:u(s+20),length:u(s+16),flags:u(s+36)});
+          }
+          const executable=sections.filter(s=>s.flags&0x20000000);
+          assert.equal(executable.length,1);
+          const code=executable[0];
+          assert.equal(code.name,'.text');
+          assert(!(code.flags&0x80000000));
+          assert(u(opt+16)>=code.rva&&u(opt+16)<code.rva+code.length);
+          const locate=rva=>{
+            const found=sections.filter(s=>rva>=s.rva&&rva<s.rva+s.length);
+            assert.equal(found.length,1);
+            return found[0].offset+rva-found[0].rva;
+          };
+          const str=i=>{const end=pe.indexOf(0,i);assert(end>i&&end-i<128);return pe.toString('latin1',i,end)};
+          const descriptor=locate(u(opt+120));
+          assert.equal(str(locate(u(descriptor+12))).toLowerCase(),'kernel32.dll');
+          assert(pe.subarray(descriptor+20,descriptor+40).equals(Buffer.alloc(20)));
+          for(const id of [9,13,14])assert.equal(u(opt+112+id*8),0);
+          const table=locate(u(descriptor)),imports=[];
+          for(let i=0;i<4;i++){
+            assert.equal(u(table+8*i+4),0);
+            imports.push(str(locate(u(table+8*i))+2));
+          }
+          assert.equal(pe.readBigUInt64LE(table+32),0n);
+          console.log('KERNEL32 imports',imports);
+          assert.deepEqual(imports.sort(),['ExitProcess','GetStdHandle','ReadFile','WriteFile']);
+          for(const name of ['image-windows.js','probe-windows-image.js']){
+            const f='candidate/tools/statistics/'+name;
+            const old=fs.readFileSync(f,'utf8');
+            assert(old.includes('PENDING_VERIFIED_PE'));
+            fs.writeFileSync(f,old.replaceAll('PENDING_VERIFIED_PE',sha(pe)));
+          }
+          const file='candidate/tools/statistics/files.json';
+          const m=JSON.parse(fs.readFileSync(file,'utf8'));
+          m.windowsImage['tools/statistics/image-windows.js']=sha(fs.readFileSync('candidate/tools/statistics/image-windows.js'));
+          fs.writeFileSync(file,JSON.stringify(m,null,2)+'\n');
+          console.log('qualified pin',sha(pe));
+          JS
+      - name: Record the exact source tree and test both staging modes
+        shell: bash
+        working-directory: candidate
+        run: |
+          git add tools/statistics/files.json tools/statistics/image-windows.js tools/statistics/probe-windows-image.js
+          echo "tested tree $(git write-tree)"
+          node tools/statistics/probe-windows-image.js
+          node --test --test-reporter=tap tools/statistics/stage.test.js
+          git diff --exit-code
