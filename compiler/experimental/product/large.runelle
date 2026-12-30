@@ -1,0 +1,13 @@
+program
+fn large(rows:Int,cols:Int)->Int{return
+  if eq(rows,0) {0} else {
+    if eq(cols,0) {0} else {
+      if lt(rows,0) {1} else {
+        if lt(cols,0) {1} else {
+          if lt(div(12582911,rows),cols) {1} else {0}
+        }
+      }
+    }
+  }
+}
+return large(0,0)

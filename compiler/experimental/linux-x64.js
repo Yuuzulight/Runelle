@@ -5,12 +5,12 @@ const { sysvText, sysvPairText, sysvRotationText, sysvDecisionText } = require('
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
 // Section headers follow the ELF header, then symbols, strings and code.
-function build(source, target, pair, rotation=false, decision=false) {
+function build(source, target, pair, rotation=false, decision=false, product=false) {
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
   const ir = lower(source);
-  const text = decision ? sysvDecisionText(ir) : rotation ? sysvRotationText(ir) : pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
+  const text = product ? require('./product/lower').productText(ir) : decision ? sysvDecisionText(ir) : rotation ? sysvRotationText(ir) : pair ? sysvPairText(ir) : sysvText(ir); // verifies before encoding
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
   const symbol = pair ? 'pairi32' : 'execute';
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0'+symbol+'\0';
@@ -50,4 +50,6 @@ function compilePairRotation(source,target) { return build(source,target,true,tr
 
 function compilePairDecision(source,target) { return build(source,target,true,false,true); }
 
-module.exports = { compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairProduct(source,target) { return build(source,target,true,false,false,true); }
+
+module.exports = { compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
