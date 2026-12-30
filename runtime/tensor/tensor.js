@@ -386,6 +386,31 @@ function matrixProduct(a, b, op, options) {
   return new Tensor(outShape, out, a.dtype, { maxElements });
 }
 
+// The peak pass finishes before any writes, so a contiguous prefix can
+// be normalized in place. Callers supply a nonempty slice.
+function softmaxSlice(data, out, start, end, stride) {
+  let peak = data[start];
+  for (let p = start + stride; p < end; p += stride) peak = Math.max(peak, data[p]);
+
+  let total = 0;
+  let correction = 0;
+  for (let p = start; p < end; p += stride) {
+    const x = data[p];
+    // Opposite signs can overflow subtraction. In this case the gap
+    // exceeds 746 and exp(-746) is below half the smallest subnormal.
+    const negligible = x < 0 && peak > 0 && (x < -746 || peak > 746);
+    const weight = negligible ? 0 : checkedValue('f64', Math.exp(checkedSub('f64', x, peak)));
+    out[p] = weight;
+    // Kahan summation in increasing axis order retains small tails.
+    const y = checkedSub('f64', weight, correction);
+    const next = checkedAdd('f64', total, y);
+    correction = checkedSub('f64', checkedSub('f64', next, total), y);
+    total = next;
+  }
+  // At least one weight is exp(0) = 1.
+  for (let p = start; p < end; p += stride) out[p] = checkedValue('f64', out[p] / total);
+}
+
 function softmax(a, { axis, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
   const data = getStorage(a);
   if (a.dtype !== 'f64') throw new TensorFault('DTypeMismatch', { op: 'softmax', dtype: a.dtype });
@@ -407,26 +432,7 @@ function softmax(a, { axis, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAUL
   for (let block = 0; block < size; block += span) {
     const end = block + span;
     for (let start = block; start < block + stride; start++) {
-      let peak = data[start];
-      for (let p = start + stride; p < end; p += stride) peak = Math.max(peak, data[p]);
-
-      let total = 0;
-      let correction = 0;
-      for (let p = start; p < end; p += stride) {
-        const x = data[p];
-        // Opposite signs can overflow subtraction. In this case the gap
-        // exceeds 746 and exp(-746) is below half the smallest subnormal.
-        const negligible = x < 0 && peak > 0 && (x < -746 || peak > 746);
-        const weight = negligible ? 0 : checkedValue('f64', Math.exp(checkedSub('f64', x, peak)));
-        out[p] = weight;
-        // Kahan summation in increasing axis order retains small tails.
-        const y = checkedSub('f64', weight, correction);
-        const next = checkedAdd('f64', total, y);
-        correction = checkedSub('f64', checkedSub('f64', next, total), y);
-        total = next;
-      }
-      // At least one weight is exp(0) = 1.
-      for (let p = start; p < end; p += stride) out[p] = checkedValue('f64', out[p] / total);
+      softmaxSlice(data, out, start, end, stride);
     }
   }
   return new Tensor(a.shape, out, 'f64', { maxElements });
@@ -517,16 +523,59 @@ function batchedTranspose(a, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEF
   return new Tensor(shape, out, a.dtype, { maxElements });
 }
 
+function causalAttention(q, k, v, output, maxElements, fuel) {
+  const op = 'scaledDotProductAttention';
+  const length = q.shape.at(-2), depth = q.shape.at(-1), width = v.shape.at(-1);
+  const batches = q.size / (length * depth);
+  // One checked dot, scale, three softmax visits and W weighted
+  // multiply-adds per visible pair. Dense score shape was validated.
+  const pairs = batches * length * (length + 1) / 2;
+  const required = pairs * (depth + 4 + width);
+  if (required > fuel) throw new TensorFault('FuelExhausted', { op, required, maxFuel: fuel });
+
+  const query = getStorage(q), key = getStorage(k), value = getStorage(v);
+  const weights = new Float64Array(length);
+  const out = new Float64Array(output);
+  const factor = 1 / Math.sqrt(depth);
+  for (let batch = 0; batch < batches; batch++) {
+    const base = batch * length;
+    for (let i = 0; i < length; i++) {
+      const row = (base + i) * depth;
+      for (let j = 0; j <= i; j++) {
+        const offset = (base + j) * depth;
+        let dot = 0;
+        for (let d = 0; d < depth; d++) {
+          dot = checkedAdd('f64', dot, checkedMul('f64', query[row + d], key[offset + d]));
+        }
+        weights[j] = checkedMul('f64', dot, factor);
+      }
+      // Neither future keys nor stale weights from a previous head enter
+      // the peak, denominator, or weighted value sum.
+      softmaxSlice(weights, weights, 0, i + 1, 1);
+      for (let c = 0; c < width; c++) {
+        let acc = 0;
+        for (let j = 0; j <= i; j++) {
+          acc = checkedAdd('f64', acc, checkedMul('f64', weights[j], value[(base + j) * width + c]));
+        }
+        out[(base + i) * width + c] = acc;
+      }
+    }
+  }
+  return new Tensor(v.shape, out, 'f64', { maxElements });
+}
+
 function scaledDotProductAttention(q, k, v, options = {}) {
   const op = 'scaledDotProductAttention';
   // Refuse unsupported requests such as masking instead of silently
   // computing unrestricted attention.
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
       (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null) ||
-      Reflect.ownKeys(options).some(key => key !== 'maxElements' && key !== 'maxFuel')) {
+      Reflect.ownKeys(options).some(key => key !== 'maxElements' && key !== 'maxFuel' && key !== 'causal')) {
     throw new TensorFault('DimensionError', { op, field: 'options' });
   }
   const { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = options;
+  const causal = Object.hasOwn(options, 'causal') ? options.causal : false;
+  if (typeof causal !== 'boolean') throw new TensorFault('DimensionError', { op, field: 'causal' });
   for (const input of [q, k, v]) {
     getStorage(input);
     if (input.dtype !== 'f64') throw new TensorFault('DTypeMismatch', { op, dtype: input.dtype });
@@ -536,13 +585,14 @@ function scaledDotProductAttention(q, k, v, options = {}) {
   const keys = k.shape.at(-2), width = v.shape.at(-1);
   if (!batch.length || k.shape.length !== q.shape.length || v.shape.length !== q.shape.length ||
       batch.some((dim, i) => dim !== k.shape[i] || dim !== v.shape[i]) ||
-      depth !== k.shape.at(-1) || keys !== v.shape.at(-2)) {
+      depth !== k.shape.at(-1) || keys !== v.shape.at(-2) || (causal && rows !== keys)) {
     throw new TensorFault('ShapeMismatch', { op, query: q.shape, key: k.shape, value: v.shape });
   }
   for (const input of [q, k, v]) validateShape(input.shape, maxElements);
   const scores = validateShape([...batch, rows, keys], maxElements).size;
   const output = validateShape([...batch, rows, width], maxElements).size;
   const fuel = resolveMaxFuel(maxFuel);
+  if (causal) return causalAttention(q, k, v, output, maxElements, fuel);
   // Preflight all five stages before allocating. Products are bounded
   // by HARD_MAX_ELEMENTS squared and the sum is an exact safe integer.
   const required = k.size + scores * depth + scores + 3 * scores + output * keys;

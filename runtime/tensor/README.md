@@ -228,10 +228,10 @@ at most 1 MiB excluding input storage and JS overhead.
 
 ## Scaled dot-product attention
 
-`scaledDotProductAttention(q, k, v, {maxElements, maxFuel})` computes
-unmasked attention independently for each batch and optional head. The
-optional plain options object accepts only the two limits. Masking,
-causal mode, dropout, custom scaling, epsilon and broadcasting are
+`scaledDotProductAttention(q, k, v, {causal, maxElements, maxFuel})` computes
+attention independently for each batch and optional head. Omit the
+options object or set `causal: false` for unmasked attention. Custom
+masks, dropout, custom scaling, epsilon and broadcasting are
 unsupported. All inputs must be finite f64 tensors. Let P be the shared
 prefix [batch] or [batch, heads]. Every dimension must be positive.
 
@@ -256,7 +256,7 @@ const result = scaledDotProductAttention(q, k, v, {maxElements: 6, maxFuel: 44})
 console.log(reduce(result, 'argmax', {axis: 2}).toArray()); // [0, 0, 1]
 ```
 
-The runtime transposes K, multiplies Q by the transposed keys, scales
+In unmasked mode the runtime transposes K, multiplies Q by the transposed keys, scales
 each dot product by `1 / Math.sqrt(D)`, applies softmax along N, then
 multiplies those probabilities by V. Both contractions use increasing
 index order. Nonfinite products and sums raise `NonFinite` even if later
@@ -279,10 +279,41 @@ raise `DTypeMismatch` or `ShapeMismatch`. Unsupported options raise
 65536. A score matrix or result over the cap raises `ElementLimit` even
 when each input fits.
 
-The five stages cost `K + S*D + S + 3*S + O*N` fuel altogether.
+The five unmasked stages cost `K + S*D + S + 3*S + O*N` fuel altogether.
 The default and maximum budget is 1,000,000. Insufficient fuel raises
 `FuelExhausted`. The optional reduction in the example costs six additional
 units under its own budget. Counting work buffers and constructor copies
 even without garbage collection, attention allocates at most
 `16 * (K + 3*S + O)` bytes of f64 storage, bounded by 5 MiB excluding
 caller inputs and JS object overhead.
+
+### Causal attention
+
+Set the own boolean option `causal: true` for equal query and key lengths
+M = N = L. Unequal lengths raise `ShapeMismatch`. Batch and head axes
+still match exactly. A nonboolean flag or an explicit mask, including an
+all-zero mask, raises `DimensionError`. Every row includes itself, so
+fully masked rows cannot occur. Empty dimensions remain invalid.
+
+```js
+const { Tensor, scaledDotProductAttention } = require('./runtime/tensor');
+const q = Tensor.zeros([1, 3, 1]);
+const k = Tensor.ones([1, 3, 1]);
+const v = Tensor.from([3, 9, 15], [1, 3, 1]);
+const output = scaledDotProductAttention(q, k, v, {causal: true, maxFuel: 36});
+console.log(output.toArray()); // [3, 6, 9]
+```
+
+Within each batch and head, row i visits only keys 0 through i. It
+computes checked scaled dots in increasing key and feature order,
+normalizes that prefix with the same stable softmax, then accumulates
+each value channel in increasing key order. Future entries never enter
+the dot products, peak, denominator or value sums. All inputs still
+require finite f64 data. A visible overflow raises `NonFinite`.
+
+The logical dense score shape must still fit the element cap. Let B be
+the product of the batch and head dimensions. The exact fuel cost is
+`B * L * (L + 1) / 2 * (D + 4 + W)` for the visible pairs. One reusable
+row and two result buffers require `8 * (L + 2*O)` bytes of additional
+f64 storage, excluding JS overhead. No dense mask or score tensor is
+allocated.
