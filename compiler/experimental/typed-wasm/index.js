@@ -134,4 +134,14 @@ function profile(plan) {
   return {compileTyped,compileSource};
 }
 
-module.exports={...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};
+function compileModuleBytes(entry,libs,target) {
+  if(target!==targetName || arguments.length!==3)throw Error('Unsupported Wasm target or options');
+  const {type,bytes}=require('../module-bytes').compileWasmModuleBytes(entry,libs,target);
+  return {type,bytes};
+}
+function bindModuleBytes(entry,libs) {
+  if(arguments.length!==2)throw Error('Expected module sources only');
+  return require('../module-bytes').bindWasmModuleBytes(entry,libs);
+}
+
+module.exports={compileModuleBytes,bindModuleBytes,...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};

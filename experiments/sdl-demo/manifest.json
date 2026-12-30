@@ -1,0 +1,24 @@
+{
+  "frame": {
+    "commit": "256d968f54d60ca30a7e246fc7e2598f8ed930c3",
+    "sources": {
+      "tile.runelle": "c338282afe284bd1bf395e2f7be03b904f1ac26746ac44d2242e247cfc964035",
+      "render.runelle": "15e0b80b403c8da3f4851d2350f6dabb2d652038245ab86cd99b86922024f0d4"
+    },
+    "payload": "4x3 RGBA, 48 bytes",
+    "payloadSha256": "f7eff23014083332aee835f6d73a61d64e464841433cdb466608270d0af98892",
+    "receipt": "64x48 RGB24 software readback, 9216 bytes",
+    "receiptSha256": "4c4546b5121fb787c643b385fedc4d29c4e9b8d342460b5dd7cb46525ec20306"
+  },
+  "pcm": {
+    "commit": "9c8bed844e7333ef40e8e5a9cd839f8498eee626",
+    "sources": {
+      "probes.runelle": "2a359f2830ecbbf4ce844837df204d51d0ead638c01f1087fb27fc5a0274d427",
+      "submit.runelle": "a6f45e34bd8e754410ec14696f70fc58b3a45201deb181b49cde4026df9279ab"
+    },
+    "payload": "8 stereo frames, S16LE at 8000 Hz, 32 bytes",
+    "payloadSha256": "6cd86456a298b230ebe2f2059771b2647700200d20e243676edf7471fa42e30c",
+    "receipt": "32 submitted bytes echoed after drain and shutdown",
+    "receiptSha256": "6cd86456a298b230ebe2f2059771b2647700200d20e243676edf7471fa42e30c"
+  }
+}

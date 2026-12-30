@@ -2,6 +2,7 @@
 
 const {
   IR_VERSION,
+  BYTES_IR_VERSION,
   MAX_FUEL,
   MAX_FUNCTIONS,
   MAX_INSTRUCTIONS,
@@ -17,6 +18,7 @@ const {
   BLOCK_KEYS,
   TERMINATOR_KEYS,
   INSTRUCTION_KEYS,
+  BYTES_INSTRUCTION_KEYS,
   IDENTIFIER_RE,
   isInt32,
   isBoolWord,
@@ -77,9 +79,11 @@ function assertCost(cost, minCost, path) {
   }
 }
 
-function validateModule(mod) {
+function checkModule(mod, allowBytes) {
+  const expectedVersion = allowBytes ? BYTES_IR_VERSION : IR_VERSION;
+  const instKeys = allowBytes ? BYTES_INSTRUCTION_KEYS : INSTRUCTION_KEYS;
   assertAllowedKeys(mod, MODULE_KEYS, '$', 'module');
-  if (mod.version !== IR_VERSION) {
+  if (mod.version !== expectedVersion) {
     fail('SCHEMA_ERROR', 'Unsupported IR version "' + String(mod.version) + '"', '$.version');
   }
   if (!Array.isArray(mod.functions) || mod.functions.length === 0 || mod.functions.length > MAX_FUNCTIONS) {
@@ -183,10 +187,10 @@ function validateModule(mod) {
         if (!isPlainObject(inst)) {
           fail('SCHEMA_ERROR', 'Instruction must be a plain object', iPath);
         }
-        if (typeof inst.op !== 'string' || !Object.prototype.hasOwnProperty.call(INSTRUCTION_KEYS, inst.op)) {
+        if (typeof inst.op !== 'string' || !Object.prototype.hasOwnProperty.call(instKeys, inst.op)) {
           fail('UNKNOWN_OPCODE', 'Unknown opcode "' + String(inst.op) + '"', iPath + '.op');
         }
-        assertAllowedKeys(inst, INSTRUCTION_KEYS[inst.op], iPath, 'instruction "' + inst.op + '"');
+        assertAllowedKeys(inst, instKeys[inst.op], iPath, 'instruction "' + inst.op + '"');
 
         if (inst.op === 'charge') {
           assertCost(inst.cost, 1, iPath + '.cost');
@@ -194,12 +198,20 @@ function validateModule(mod) {
           continue;
         }
 
-        assertType(inst.type, iPath + '.type');
+        if (allowBytes && inst.op === 'input') {
+          if (inst.type !== 'Bytes') {
+            fail('TYPE_ERROR', 'input must produce Bytes', iPath + '.type');
+          }
+        } else {
+          assertType(inst.type, iPath + '.type');
+        }
         assertCost(inst.cost, 0, iPath + '.cost');
         let instMinCost = inst.cost;
         let instHeight = 1;
 
         switch (inst.op) {
+          case 'input':
+            break;
           case 'const':
             if (inst.type === 'Bool') {
               if (!isBoolWord(inst.value)) {
@@ -333,6 +345,21 @@ function validateModule(mod) {
             break;
           }
 
+          case 'length':
+            if (inst.type !== 'Int') {
+              fail('TYPE_ERROR', 'length must produce Int', iPath + '.type');
+            }
+            requireRef(inst.input, iPath + '.input', 'Bytes');
+            break;
+
+          case 'byte':
+            if (inst.type !== 'Int') {
+              fail('TYPE_ERROR', 'byte must produce Int', iPath + '.type');
+            }
+            requireRef(inst.input, iPath + '.input', 'Bytes');
+            requireRef(inst.index, iPath + '.index', 'Int');
+            break;
+
           default:
             fail('UNKNOWN_OPCODE', 'Unhandled opcode "' + inst.op + '"', iPath + '.op');
         }
@@ -386,7 +413,16 @@ function validateModule(mod) {
   };
 }
 
+function validateModule(mod) {
+  return checkModule(mod, false);
+}
+
+function validateBytesModule(mod) {
+  return checkModule(mod, true);
+}
+
 module.exports = {
   IRValidationError,
   validateModule,
+  validateBytesModule,
 };

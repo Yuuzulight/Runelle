@@ -1,0 +1,13 @@
+program
+struct Stereo(left:Int,right:Int)
+collection Frames(Stereo,8)
+struct Pcm(rate:Int,channels:Int,bits:Int,signed:Bool,little:Bool,frames:Frames)
+return Pcm(8000,2,16,true,true,Frames()
+  .push(Stereo(-32768,32767))
+  .push(Stereo(0,-1))
+  .push(Stereo(1,0))
+  .push(Stereo(4660,-4660))
+  .push(Stereo(-257,256))
+  .push(Stereo(255,-256))
+  .push(Stereo(32767,-32768))
+  .push(Stereo(0,0)))

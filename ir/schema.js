@@ -208,8 +208,133 @@ function cloneModule(mod) {
   };
 }
 
+const BYTES_IR_VERSION = 'runelle-typed-bytes-ir/1';
+const BYTES_VALID_TYPES = new Set(['Int', 'Bool', 'Bytes']);
+const BYTES_INSTRUCTION_KEYS = Object.freeze({
+  ...INSTRUCTION_KEYS,
+  input: new Set(['op', 'id', 'type', 'cost']),
+  length: new Set(['op', 'id', 'type', 'input', 'cost']),
+  byte: new Set(['op', 'id', 'type', 'input', 'index', 'cost']),
+});
+
+// Convert Bytes-capable Scalar IR (from compiler/scalar.js lowerModulesBytes)
+// into a normative Typed Bytes IR v1 module with exact pre-order fuel accounting.
+function fromScalarBytesIR(scalarIr) {
+  const { verifyBytes } = require('../compiler/scalar');
+  verifyBytes(scalarIr);
+
+  const functions = scalarIr.map(([paramTypes, returnType, bodyNode], fnIndex) => {
+    let nextId = 0;
+    const fresh = () => 'v' + nextId++;
+
+    function lowerExpr(node, targetInstructions) {
+      const [op, type, imm, args] = node;
+      if (op === 'const') {
+        const id = fresh();
+        targetInstructions.push({ op: 'const', id, type, value: imm, cost: 1 });
+        return id;
+      }
+      if (op === 'param') {
+        const id = fresh();
+        targetInstructions.push({ op: 'param', id, type, index: imm, cost: 1 });
+        return id;
+      }
+      if (op === 'input') {
+        const id = fresh();
+        targetInstructions.push({ op: 'input', id, type: 'Bytes', cost: 1 });
+        return id;
+      }
+      // Pre-order entry fuel charge matching runelle/pure.js visit() before children.
+      targetInstructions.push({ op: 'charge', cost: 1 });
+      if (op === 'if') {
+        const cond = lowerExpr(args[0], targetInstructions);
+        const thenInstrs = [];
+        const thenVal = lowerExpr(args[1], thenInstrs);
+        const elseInstrs = [];
+        const elseVal = lowerExpr(args[2], elseInstrs);
+        const id = fresh();
+        targetInstructions.push({
+          op: 'if',
+          id,
+          type,
+          cond,
+          then: {
+            instructions: thenInstrs,
+            terminator: { kind: 'yield', value: thenVal },
+          },
+          else: {
+            instructions: elseInstrs,
+            terminator: { kind: 'yield', value: elseVal },
+          },
+          cost: 0,
+        });
+        return id;
+      }
+      const loweredArgs = args.map(child => lowerExpr(child, targetInstructions));
+      const id = fresh();
+      if (op === 'not') {
+        targetInstructions.push({ op: 'not', id, type, operand: loweredArgs[0], cost: 0 });
+      } else if (op === 'length') {
+        targetInstructions.push({ op: 'length', id, type: 'Int', input: loweredArgs[0], cost: 0 });
+      } else if (op === 'byte') {
+        targetInstructions.push({ op: 'byte', id, type: 'Int', input: loweredArgs[0], index: loweredArgs[1], cost: 0 });
+      } else if (BINARY_ARITH_OPS.has(op) || BINARY_CMP_OPS.has(op)) {
+        targetInstructions.push({
+          op,
+          id,
+          type,
+          lhs: loweredArgs[0],
+          rhs: loweredArgs[1],
+          cost: 0,
+        });
+      } else if (op === 'call') {
+        targetInstructions.push({
+          op: 'call',
+          id,
+          type,
+          callee: imm,
+          args: loweredArgs,
+          cost: 0,
+        });
+      } else if (op === 'repeat') {
+        targetInstructions.push({
+          op: 'repeat',
+          id,
+          type,
+          callee: imm,
+          count: loweredArgs[0],
+          seed: loweredArgs[1],
+          cost: 0,
+        });
+      } else {
+        throw new Error('Unexpected scalar bytes IR opcode: ' + op);
+      }
+      return id;
+    }
+
+    const instructions = [];
+    const resultId = lowerExpr(bodyNode, instructions);
+    return {
+      name: fnIndex === scalarIr.length - 1 ? 'main' : 'f' + fnIndex,
+      params: paramTypes.map((type, index) => ({ name: 'p' + index, type })),
+      returnType,
+      body: {
+        instructions,
+        terminator: { kind: 'return', value: resultId },
+      },
+    };
+  });
+
+  return {
+    version: BYTES_IR_VERSION,
+    entry: functions.length - 1,
+    functions,
+  };
+}
+
 module.exports = {
   IR_VERSION,
+  BYTES_IR_VERSION,
   INT32_MIN,
   INT32_MAX,
   DEFAULT_FUEL,
@@ -221,6 +346,7 @@ module.exports = {
   MAX_HEIGHT,
   MAX_REPEAT,
   VALID_TYPES,
+  BYTES_VALID_TYPES,
   PURE_OPS,
   TRAPPING_OPS,
   BINARY_ARITH_OPS,
@@ -231,11 +357,13 @@ module.exports = {
   BLOCK_KEYS,
   TERMINATOR_KEYS,
   INSTRUCTION_KEYS,
+  BYTES_INSTRUCTION_KEYS,
   IDENTIFIER_RE,
   isInt32,
   isBoolWord,
   checkedArith,
   fromScalarIR,
+  fromScalarBytesIR,
   cloneBlock,
   cloneModule,
 };

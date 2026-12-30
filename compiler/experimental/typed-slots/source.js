@@ -66,4 +66,10 @@ if (require.main===module) {
   const emit=pair?compilePairSource:compileSource;
   command('source.js',(...inputs)=>emit(...inputs).object,args);
 }
-module.exports={compileSource,compilePairSource};
+function compileModuleBytes(entry,libs,target) {
+  requireTarget(target);
+  if (arguments.length!==3) throw Error('Invalid compiler options');
+  const {type,object}=require('../module-bytes').compileLinuxModuleBytes(entry,libs,target);
+  return {type,object};
+}
+module.exports={compileModuleBytes,compileSource,compilePairSource};

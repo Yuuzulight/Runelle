@@ -253,4 +253,13 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+function lowerModuleBytes(entry,libs) {
+  return require('../module-bytes').lowerModuleBytes(entry,libs);
+}
+function compileLinuxModuleBytes(entry,libs,target) {
+  if (target!=='linux-x64' || arguments.length!==3) throw Error('Unsupported slots target');
+  const {type,text}=require('../module-bytes').compileLinuxModuleBytes(entry,libs,target);
+  return {type,text};
+}
+
+module.exports = { lowerModuleBytes,compileLinuxModuleBytes,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
