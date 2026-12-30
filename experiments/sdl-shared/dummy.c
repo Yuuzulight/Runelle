@@ -1,6 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "../sdl2.h"
+#ifdef RUNELLE_COOPERATIVE
+#include "../sdl-cooperative/control.h"
+#endif
 
 enum { FIRST, PEER, REPLACEMENT, WINDOWS };
 typedef struct {
@@ -114,7 +117,9 @@ static int stop_audio(SDL_AudioDeviceID *id) {
     int clean = 1;
     if (*id) {
         SDL_PauseAudioDevice(*id, 1);
+#if !defined(RUNELLE_COOPERATIVE) || !defined(TEST_SKIP_CLEAR)
         SDL_ClearQueuedAudio(*id);
+#endif
         clean = paused(*id, 0);
         SDL_CloseAudioDevice(*id);
         *id = 0;
@@ -179,6 +184,12 @@ int main(int argc, char **argv) {
     if (!resume_and_pause(id, &counts, CAPACITY) || submit(id, &counts) != ACCEPTED ||
         !paused(id, BLOCK) || !push(replacement->id, SDL_WINDOWEVENT_CLOSE)) goto done;
 
+#ifdef RUNELLE_COOPERATIVE
+    if (!intact(peer, 48, 36) || !intact(replacement, 32, 24) ||
+        !paused(id, BLOCK) || !SDL_HasEvent(SDL_WINDOWEVENT)) goto done;
+    int decision = checkpoint();
+    if (decision) { status = decision; goto done; }
+#endif
     // Inject a producer abort with the retry queued and a window close pending.
     counts.cleared = SDL_GetQueuedAudioSize(id);
     if (!stop_audio(&id)) { status = 5; goto done; }
