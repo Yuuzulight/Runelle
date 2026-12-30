@@ -15,15 +15,16 @@ function leaf(mod) {
   const helper = mod.functions[0];
   const call = entry.instructions.at(-1);
   if (mod.functions.length !== 1) {
-    // The repeat validator proves seed, accumulator and result have one
-    // type. Both use a full W register, with Bool restricted to 0 or 1.
-    // Keep the standalone call profile Int-only.
-    const state = call?.op === 'repeat' ? call.type : 'Int';
+    // validateModule has checked the callee, arguments and result. Direct
+    // calls may mix scalar types. Only repeat requires a shared state type.
     assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
       ['call','repeat'].includes(call?.op) && call.callee === 0 &&
-      helper.params.length === 2 && helper.params[0].type === state &&
-      helper.params[1].type === 'Int' && helper.returnType === state &&
-      entry.terminator.value === call.id, 'unsupported functions');
+      helper.params.length === 2 && entry.terminator.value === call.id,
+      'unsupported functions');
+    if (call.op === 'repeat') {
+      assert.ok(helper.params[0].type === call.type && helper.params[1].type === 'Int' &&
+        helper.returnType === call.type, 'unsupported repeat signature');
+    }
   }
   let instructionsLeft = 32;
   const words = [], edges = [], divisionEdges = [], regs = new Map();
@@ -77,8 +78,13 @@ function leaf(mod) {
       if (i.op === 'call') {
         assert.ok(i === call && instructions === entry.instructions, 'unsupported call');
         // w0 retains shared fuel. Arguments have already evaluated in IR order.
-        put(0x2a0003e1 + regs.get(i.args[0]) * 65536);
-        put(0x2a0003e2 + regs.get(i.args[1]) * 65536);
+        // Full W words carry signed Int or canonical Bool. Neither move
+        // overwrites an SSA source (w3..w15). Do not coerce a Bool here.
+        for (const [arg, id] of i.args.entries()) {
+          const src = regs.get(id);
+          assert.ok(src >= 3 && src <= 15, 'invalid call argument register');
+          put(0x2a0003e1 + arg + src * 65536);
+        }
         put(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
         put(0x910003fd); // mov x29,sp
         put(0x94000003); // bl helper, immediately after restore and ret
@@ -205,7 +211,35 @@ const boolRepeats = [
   ['repeat(3,true,pulse)', 'Division'], ['repeat(1,false,pulse)', 'Division'],
   ['repeat(0,false,pulse)', false],
 ];
+// Fixed qualification sources. The emitter sees validated IR only.
+const declarations = new Map([
+  ['less','less(a:Int,b:Int)->Bool{return lt(a,b)}'],
+  ['mask','mask(on:Bool,x:Int)->Int{return if on { x } else { 0 }}'],
+  ['pick','pick(x:Int,on:Bool)->Int{return if on { x } else { sub(0,x) }}'],
+  ['flag','flag(x:Int,on:Bool)->Bool{return not(on)}'],
+  ['both','both(a:Bool,b:Bool)->Bool{return if a { b } else { false }}'],
+  ['weight','weight(a:Bool,b:Bool)->Int{return if a { 1 } else { if b { 2 } else { 0 } }}'],
+  ['pulse','pulse(x:Bool,i:Int)->Bool{return if x { lt(i,1) } else { eq(div(1,0),1) }}'],
+  ['flip','flip(x:Bool,i:Int)->Bool{return not(x)}'],
+  ['step','step(x:Int,i:Int)->Int{return sub(x,i)}'],
+]);
+const boolCalls = [
+  ['less(-2147483648,2147483647)',true], ['less(1,-1)',false],
+  ['mask(true,-2147483648)',-2147483648], ['mask(false,-1)',0],
+  ['mask(lt(-1,0),sub(3,7))',-4], ['mask(false,div(1,0))','Division'],
+  ['pick(-2147483648,true)',-2147483648], ['pick(-2147483648,false)','Overflow'],
+  ['pick(-21,not(true))',21],
+  ['flag(-7,false)',true], ['flag(42,true)',false],
+  ['flag(add(2147483647,1),eq(div(1,0),1))','Overflow'],
+  ['flag(div(1,0),eq(add(2147483647,1),1))','Division'],
+  ['both(true,false)',false], ['both(false,true)',false], ['both(true,true)',true],
+  ['both(false,eq(div(1,0),0))','Division'],
+  ['weight(false,false)',0], ['weight(false,true)',2], ['weight(true,false)',1],
+  ['weight(true,true)',1], ['pulse(true,-1)',true], ['pulse(false,1)','Division'],
+  ['flip(false,1)',true], ['flip(false,div(1,0))','Division'],
+];
 const fixtures = [
+  ...boolCalls,
   ...boolRepeats,
   ['div(-7,2)', -3], ['div(7,-2)', -3], ['div(-7,-2)', 3],
   ['div(-2147483648,1)', -2147483648], ['div(2147483647,-1)', -2147483647],
@@ -252,11 +286,9 @@ const fixtures = [
 ];
 function source(expr, system = false) {
   const keyword = system ? 'art ' : 'fn ';
-  let decl = '';
-  if (expr.endsWith(',flip)')) decl = keyword + 'flip(x:Bool,i:Int)->Bool{return not(x)} ';
-  else if (expr.endsWith(',pulse)')) decl = keyword +
-    'pulse(x:Bool,i:Int)->Bool{return if x { lt(i,1) } else { eq(div(1,0),1) }} ';
-  else if (/^(step|repeat)\(/.test(expr)) decl = keyword + 'step(x:Int,i:Int)->Int{return sub(x,i)} ';
+  const name = expr.startsWith('repeat(') ? expr.slice(expr.lastIndexOf(',') + 1,-1)
+    : expr.split('(',1)[0];
+  const decl = declarations.has(name) ? keyword + declarations.get(name) + ' ' : '';
   return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
 }
 const checked = expr => fromScalarIR(lower(source(expr)));
@@ -278,13 +310,38 @@ for (const [expr, expected] of fixtures) {
   const bytes = obj.subarray(s.offset, s.offset + Number(s.size));
   assert.deepEqual(bytes, text);
   const model = decode(bytes);
-  const boolLoop = mod.functions.length === 2 && mod.functions[0].returnType === 'Bool';
+  const last = mod.functions[mod.entry].body.instructions.at(-1);
+  const boolLoop = last.op === 'repeat' && last.type === 'Bool';
+  const direct = last.op === 'call';
   const budgets = [0,1,2,3,4,5,6,7,8,9,10,11,12,10000];
   if (boolLoop) budgets.push(13,18,19,20);
   for (const fuel of budgets) {
     const ref = evaluateModule(mod, {fuel});
-    const trace = boolLoop ? [] : undefined;
+    const trace = boolLoop || direct ? [] : undefined;
     const got = model(fuel, trace);
+    if (direct) {
+      assert.ok(trace.length <= 1);
+      if (trace.length) {
+        const [second,first,left] = trace[0];
+        assert.ok(left < fuel);
+        for (const [k, word] of [first,second].entries()) {
+          assert.ok(Number.isInteger(word) && (word | 0) === word);
+          if (mod.functions[0].params[k].type === 'Bool') assert.ok(word === 0 || word === 1);
+        }
+      }
+      if (expr === 'pick(-2147483648,false)' && fuel >= 3)
+        assert.deepEqual(trace, [[0,-2147483648,fuel - 3]]);
+      if (expr === 'mask(true,-2147483648)' && fuel >= 3)
+        assert.deepEqual(trace, [[-2147483648,1,fuel - 3]]);
+      if (expr === 'both(false,eq(div(1,0),0))') assert.deepEqual(trace, []);
+      if (expr === 'flag(add(2147483647,1),eq(div(1,0),1))' ||
+          expr === 'flag(div(1,0),eq(add(2147483647,1),1))') {
+        assert.deepEqual(trace, []);
+        assert.deepEqual(got, fuel < 4 ? [0,'Limit'] : [fuel - 4,expected]);
+      }
+      if (expr === 'pulse(false,1)' && fuel === 8) assert.deepEqual(got,[0,'Limit']);
+      if (expr === 'pulse(false,1)' && fuel === 9) assert.deepEqual(got,[0,'Division']);
+    }
     if (boolLoop) {
       for (const [i, [index, acc, remaining]] of trace.entries()) {
         assert.equal(index, i);
@@ -342,8 +399,15 @@ const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
 for (const expr of ['add(step(2,1),3)', 'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
   assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
 const boolDecl = 'program fn flip(x:Bool,i:Int)->Bool{return not(x)} return ';
-for (const expr of ['flip(false,1)', 'not(repeat(1,false,flip))', 'repeat(2,repeat(1,true,flip),flip)'])
+for (const expr of ['not(flip(false,1))', 'flip(flip(false,1),2)', 'not(repeat(1,false,flip))', 'repeat(2,repeat(1,true,flip),flip)'])
   assert.throws(() => leaf(fromScalarIR(lower(boolDecl + expr))), /unsupported/);
+for (const mutate of [
+  call => call.args.reverse(), call => call.args.pop(), call => { call.type = 'Int'; },
+]) {
+  const badCall = checked('flag(-7,false)');
+  mutate(badCall.functions[1].body.instructions.at(-1));
+  assert.throws(() => leaf(badCall), e => e.code === 'TYPE_ERROR');
+}
 const badSeed = checked('repeat(3,true,flip)');
 badSeed.functions[1].body.instructions.at(-1).seed = 'v0'; // Int count as Bool seed
 assert.throws(() => leaf(badSeed), e => e.code === 'TYPE_ERROR');
@@ -391,6 +455,13 @@ for (const [offset, word] of [
   corrupt.writeUInt32LE(word, offset);
   assert.throws(() => decode(corrupt));
 }
+const mixed = leaf(checked('pick(-2147483648,false)'));
+assert.equal(mixed.readUInt32LE(44), 0x2a0403e2);
+for (const word of [0x2a0403e1, 0x2a0103e2]) {
+  const corrupt = Buffer.from(mixed);
+  corrupt.writeUInt32LE(word, 44); // clobbered w1 or reused w1 as source
+  assert.throws(() => decode(corrupt));
+}
 const brokenCall = leaf(checked('step(10,4)'));
 assert.equal(brokenCall.readUInt32LE(56), 0x94000003);
 brokenCall.writeUInt32LE(0x94000002, 56); // would land on the caller's ret
@@ -429,6 +500,9 @@ module.exports = [
   'div(-2147483648,-1)', 'div(-2147483648,0)',
   'repeat(0,true,flip)', 'repeat(3,true,flip)', 'repeat(4,true,flip)',
   'repeat(2,true,pulse)', 'repeat(3,true,pulse)', 'repeat(1,false,pulse)',
+  'less(-2147483648,2147483647)', 'mask(true,-2147483648)',
+  'pick(-2147483648,true)', 'pick(-2147483648,false)', 'flag(-7,false)',
+  'both(true,false)', 'weight(false,true)', 'pulse(false,1)',
 ].map(expr => {
   const mod = checked(expr);
   return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {

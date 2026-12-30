@@ -92,6 +92,12 @@ module.exports = function decode(bytes) {
   for (const [pc, [op,d]] of code.entries()) {
     if (op === 'bl' && !loop) {
       assert.equal(d, pc + 3);
+      // The two private arguments must be copied from SSA temporaries in
+      // order. Never source the second transfer from the overwritten w1.
+      for (const [k, dst] of [1,2].entries()) {
+        const [op, reg, src] = code[pc - 4 + k];
+        assert.ok(op === 'move' && reg === dst && src >= 3 && src <= 15);
+      }
       assert.deepEqual(code.slice(pc - 2, pc + 3).map(x => x[0]),
         ['save','frame','bl','restore','ret']);
     }
