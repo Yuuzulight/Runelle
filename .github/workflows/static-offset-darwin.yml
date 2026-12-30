@@ -19,4 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           /usr/bin/ld64.lld-18 --version
+          /usr/bin/clang-18 --version
+          test "$(node cli.js check compiler/experimental/static-c/offset.runelle)" = OK
+          test "$(node cli.js run compiler/experimental/static-c/offset.runelle)" = 42
           node compiler/experimental/static-c/darwin-build.js

@@ -83,10 +83,10 @@ function object(b,arch,expected,sites=[]) {
   return text;
 }
 
-function linked(b,arch,model,body,apple) {
+function linked(b,arch,model,body) {
   const {text,symbols,libraries,signature}=read(b,arch,true);
-  assert.deepEqual(libraries,apple?['/usr/lib/libSystem.B.dylib']:[]);
-  if(apple) assert(signature && signature<b.length);
+  assert.deepEqual(libraries,[]);
+  if(arch==='arm64') assert(signature && signature<b.length);
   const offset=symbols.find(s=>s.name===name).value-text.addr;
   assert.equal(symbols.find(s=>s.name==='_main').value,text.addr);
   const caller=relocate(arch,model,offset);
