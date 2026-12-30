@@ -10,6 +10,9 @@ module.exports=function listing(ops,regs) {
     const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
     const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
+      case 'lookup':
+        push('leaq .Ldata(%rip),%r11','movzbl (%r11,%rax),%eax','movl %eax,%r11d',
+          'shrl %r11d','addl %r11d,%edx','andl $1,%eax');break;
       case 'reserve':push('cmpl $'+(10000-a)+',%edx');j('a',b??'slow');break;
       case 'visits':push('addl $'+a+',%edx');break;
       case 'charge':push('cmpl $10000,%edx');j('ae','limit');push('incl %edx');break;
@@ -37,5 +40,6 @@ module.exports=function listing(ops,regs) {
     push('.L'+k+':','movl $'+v+',%eax');j('mp','exit');
   }
   push('.Lexit:','addq $3072,%rsp','ret','');
+  for(const [op,t] of ops) if(op==='lookup') push('.Ldata:', '.byte '+t.join(','),'');
   return lines.join('\n');
 };

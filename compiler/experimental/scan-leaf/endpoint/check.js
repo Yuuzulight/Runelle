@@ -10,12 +10,13 @@ const {validate,validateLinked}=require('../validate');
 const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const {source,lexer}=require('./source');
-const sequence=process.argv[2]==='sequence';
+const classes=process.argv[2]==='classes';
+const sequence=classes||process.argv[2]==='sequence';
 const mode=process.argv[sequence?3:2];
 assert(process.argv.length<=(sequence?4:3)&&[undefined,'pilot','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const cwd=fs.mkdtempSync('/tmp/scan-compare-');
-const names=sequence?['Prior','Runelle','C','Rust']:['Runelle','C','Rust'];
+const names=classes?['Prior','Runelle','C','Rust','CTable','RustTable']:sequence?['Prior','Runelle','C','Rust']:['Runelle','C','Rust'];
 function tool(name,args,input) {
   return execFileSync(name,args,{cwd,input,env:{PATH:process.env.PATH,LC_ALL:'C'},timeout:30000});
 }
@@ -27,6 +28,11 @@ function build() {
   tool('cc',[...flags,local('control.c'),'-o','C.o']);
   tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',
     local('control.rs'),'-o','Rust.a']);
+  if(classes) {
+    tool('cc',[...flags,local('../byteclass/table.c'),'-o','CTable.o']);
+    tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',
+      local('../byteclass/table.rs'),'-o','RustTable.a']);
+  }
   tool('as',['--64','-o','probe.o',local('../probe.s')]);
   tool('as',['--64','-o','staged.o',local('../compare/staged.s')]);
   const {object,ops,regs}=compile(source,'linux-x64');
@@ -40,7 +46,7 @@ function build() {
   assert.deepEqual(ops,prev.ops);
   assert(require('../registers/proof')(ops,regs));
   fs.writeFileSync(join(cwd,sequence?'Prior.o':'Runelle.o'),object);
-  let candidate;
+  let candidate,prior=code;
   if(sequence) {
     const base=require('../leaf').compile(source,'linux-x64');
     const last=require('../fuel').compileFuel(source,'linux-x64');
@@ -63,13 +69,46 @@ function build() {
     tool('objcopy',['-O','binary','-j','.text','seq.o','seq.bin']);
     candidate=fs.readFileSync(join(cwd,'seq.bin'));
     validate(next.object,candidate);
-    fs.writeFileSync(join(cwd,'Runelle.o'),next.object);
+    fs.writeFileSync(join(cwd,classes?'Prior.o':'Runelle.o'),next.object);
+    if(classes) {
+      prior=candidate;
+      const updated=require('../byteclass').compileClass(source,'linux-x64');
+      assert.deepEqual(regs,updated.regs);
+      const proof=require('../byteclass/proof');
+      assert(proof(next.ops,updated.ops,regs));
+      assert.equal(sha(updated.object),'eb572e6d85e939a4dd3256d147b4fdea2e5ff4dae54e8ea35740e7969375a580');
+      const lookup=updated.ops.findIndex(o=>o[0]==='lookup');
+      assert.deepEqual(updated.ops[lookup][1],Array.from({length:256},(_,c)=>
+        (c>=97?22:18)+Number(/[A-Za-z]/.test(String.fromCharCode(c)))));
+      for(const bit of [1,2]) {
+        const bad=structuredClone(updated.ops);
+        bad[lookup][1][bit*55]^=bit;
+        assert.equal(proof(next.ops,bad,regs),false);
+      }
+      const badGuard=structuredClone(updated.ops);
+      badGuard.findLast(o=>o[0]==='reserve')[1]--;
+      assert.equal(proof(next.ops,badGuard,regs),false);
+      // A newly observable deleted store invalidates the rewrite even if
+      // the table and the two continuations agree with each other.
+      const slot=next.ops[lookup][1];
+      assert.equal(next.ops[lookup][0],'store');
+      const observe=(ops,i)=>[...ops.slice(0,i),['load',slot],...ops.slice(i)];
+      assert.equal(proof(observe(next.ops,lookup+2+next.ops.length-updated.ops.length),
+        observe(updated.ops,lookup+2),regs),false);
+      assert.equal(proof(next.ops,updated.ops,new Map(regs).set(0,11)),false);
+      tool('as',['--64','-o','class.o'],reference(updated.ops,regs));
+      assert.match(tool('readelf',['-r','class.o']).toString(),/There are no relocations/);
+      tool('objcopy',['-O','binary','-j','.text','class.o','class.bin']);
+      candidate=fs.readFileSync(join(cwd,'class.bin'));
+      validate(updated.object,candidate);
+      fs.writeFileSync(join(cwd,'Runelle.o'),updated.object);
+    }
   }
   for(const name of names) {
-    tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name==='Rust'?'.a':'.o'),
+    tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name.startsWith('Rust')?'.a':'.o'),
       '-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
     if(name==='Runelle') validateLinked(cwd,tool,candidate??code);
-    if(name==='Prior') validateLinked(cwd,tool,code);
+    if(name==='Prior') validateLinked(cwd,tool,prior);
 
     const asm=tool('objdump',['-dw','--disassemble=read256','main']).toString();
     assert(asm.includes('<read256>:'));
@@ -137,7 +176,7 @@ function verify(views) {
   return {data,sum,abi};
 }
 function study() {
-  if(sequence) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'sequence']).toString());
+  if(sequence) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),classes?'classes':'sequence']).toString());
   build();
   const original=[];
   for(let n=1;n<=256;n++) original.push(Buffer.alloc(n,48+n%10));
@@ -160,7 +199,7 @@ function study() {
       if(sequence) {
         for(let pair=0;pair<3;pair++) {
           const order=names.slice();
-          for(let j=3;j>0;j--) {
+          for(let j=names.length-1;j>0;j--) {
             const k=rng(j+1);
             [order[k],order[j]]=[order[j],order[k]];
           }

@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const sequence=process.argv[2]==='sequence';
+const classes=process.argv[2]==='classes';
+const sequence=classes||process.argv[2]==='sequence';
 const registers=sequence||process.argv[2]==='registers';
 const copy=registers||process.argv[2]==='copy';
 const fuel=copy||process.argv[2]==='fuel';
@@ -88,6 +89,15 @@ function build(s) {
     assert.deepEqual(regs,result.regs);
     if(s===source||result.object.equals(object)) assert.deepEqual(result,{ops,regs,object});
     else assert(require('./sequence/proof')(ops,result.ops,regs));
+    ({ops,object}=result);
+  }
+  if(classes) {
+    const next=require('./byteclass').compileClass;
+    const result=next(s,target);
+    assert.deepEqual(next(s,target),result);
+    assert.deepEqual(regs,result.regs);
+    if(result.object.equals(object)) assert.deepEqual(result.ops,ops);
+    else assert(require('./byteclass/proof')(ops,result.ops,regs));
     ({ops,object}=result);
   }
   tool('as',['--64','-o','ref.o'],reference(ops,regs));
@@ -286,6 +296,21 @@ function study() {
       }
     }
     console.log(extra,'additional sequence programs checked');
+  }
+  if(classes) {
+    const next=require('./byteclass').compileClass;
+    for(const t of ['win32-x64','linux-arm64',undefined])
+      assert.throws(()=>next(source,t),/Unsupported target/);
+    const views=Array.from({length:256},(_,c)=>Buffer.from([c]));
+    for(const [arg,eligible] of [['c',true],['add(c,1)',false],['length(input())',false],['byte(input(),1)',false]]) {
+      const s='program input Bytes fn pred(c:Int)->Bool{return if lt(c,10) { false } else { if eq('+arg+
+        ',40) { true } else { lt(c,98) } }} fn step(x:Int,i:Int)->Int{return if pred(byte(input(),i)) '+
+        '{ add(x,1) } else { x }} return repeat(length(input()),0,step)';
+      const plan=next(s,target);
+      assert.equal(plan.ops.some(o=>o[0]==='lookup'),eligible,arg);
+      if(!eligible) assert.deepEqual(plan,require('./sequence').compileSequence(s,target));
+      qualify(s,views);extra++;
+    }
   }
   console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)+(registers?4:0)+extra),'malformed native lengths verified');
 }

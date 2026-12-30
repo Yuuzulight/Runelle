@@ -1,5 +1,6 @@
 'use strict';
 exports.encode=function encode(ops,regs) {
+  let table;
   const bytes=[],labels=new Map(),refs=[];
   const hex=s=>bytes.push(...Buffer.from(s,'hex'));
   const word=v=>bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
@@ -23,6 +24,13 @@ exports.encode=function encode(ops,regs) {
   hex('81bc24');word(3080);word(256);jump('0f87','size');
   for(const [op,a,b] of ops) {
     switch(op) {
+      case 'lookup':
+        if(table||a.length!==256||a.some(x=>!Number.isInteger(x)||x<2||x>255))
+          throw Error('Invalid byte table');
+        table=a;
+        jump('4c8d1d','data'); // lea r11,[rip+data]
+        hex('410fb604034189c341d1eb4401da83e001');
+        break;
       case 'reserve':hex('81fa');word(10000-a);jump('0f87',b??'slow');break;
       case 'visits':hex(a<=127?'83c2':'81c2');if(a<=127) bytes.push(a);else word(a);break;
       case 'charge':hex('81fa');word(10000);jump('0f83','limit');hex('ffc2');break;
@@ -52,6 +60,7 @@ exports.encode=function encode(ops,regs) {
     mark(k);hex('b8');word(2147483648+i);jump('e9','exit');
   }
   mark('exit');hex('4881c4');word(3072);hex('c3');
+  if(table) {mark('data');bytes.push(...table);}
   if(bytes.length>65536) throw Error('Oversized text');
   const buf=Buffer.from(bytes);
   for(const [at,k] of refs) {
