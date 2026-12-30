@@ -103,7 +103,7 @@ test('offline statistics prefix relocates and retains the checked CLI boundary',
     'IntegrityMismatch: examples/statistics/digits.runelle\n');
   assert(!fs.existsSync(prefix));
   const inventory = path.join(tools,'files.json');
-  for (const profile of [undefined,'statistics-records-source-v2']) {
+  for (const profile of [undefined,'statistics-records-source-v1','statistics-records-source-v2']) {
     fs.writeFileSync(inventory,JSON.stringify({...files,profile}));
     assert.equal(invoke([path.join(tools,'stage.js'),prefix],1).stderr,'UnsupportedInventoryProfile\n');
     assert(!fs.existsSync(prefix));
@@ -111,13 +111,19 @@ test('offline statistics prefix relocates and retains the checked CLI boundary',
   console.log('Relocated statistics prefix',names.length,expected);
 });
 
-test('records profile changes only four source pins from the #253 inventory',()=>{
+test('formatter profile changes only the CLI pin from #294 and restores the four earlier #253 pins',()=>{
   const {createHash}=require('node:crypto');
   const hash=data=>createHash('sha256').update(data).digest('hex');
   const {profile,...previous}=structuredClone(files);
-  assert.equal(profile,'statistics-records-source-v1');
+  assert.equal(profile,'statistics-formatter-source-v1');
   for(const entries of Object.values(previous)) for(const [name,digest] of Object.entries(entries))
     assert.equal(hash(fs.readFileSync(path.join(root,name))),digest,name);
+  // Recover the exact #294 inventory before checking its four record changes.
+  assert.notEqual(previous.common['cli.js'],'f201d093f874fae6e6153f1a0bb40eb0a2a7bca7ec6f91919eea86f7fdd54e8a');
+  previous.common['cli.js']='f201d093f874fae6e6153f1a0bb40eb0a2a7bca7ec6f91919eea86f7fdd54e8a';
+  const v1={profile:'statistics-records-source-v1',...previous};
+  assert.equal(hash(JSON.stringify(v1,null,2)+'\n'),
+    '65aaf0e18657e8205dc7eda1c1367cb9fd6faeb1af462d4b9cd9569b3714221c');
   for(const [group,stem,original] of [
     ['common','ir','948a25c9474f7565793ee0d4624248d0745022d2e9d0c504547044adf4b7b476'],
     ['common','wide-layout','17700dffcb3ac9304eed231de5e57ee993a829e10986e149864b0a5141db841a'],

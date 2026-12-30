@@ -145,12 +145,82 @@ commands, cannot change variables or call a host, and do not attach to
 another process. Ordinary Runelle execution, profiling and certificate
 replay require no debugger settings.
 
+## Inspect a live caller
+
+Start `node --permission --allow-fs-read=. tools/debugger/stdin.js --live`
+and send one line at a time. The same example works with `--live-data`.
+
+```text
+"system\nart inner(x:Int)->Int {\n  return invoke div(8,x)\n}\nart outer(y:Int)->Int {\n  return invoke add(invoke inner(y),1)\n}\nreturn invoke outer(2)"
+break 3
+continue
+stack
+frame 1
+step
+continue
+quit
+```
+
+At step 5, `stack` lists three locations from the active expression
+outward. Depth 2 is the division on line 3. Depth 1 is the call to
+`inner` on line 6, column 28. Depth 0 is the root call on line 8.
+`frame 1` shows the caller's Int parameter `y` with value 2. Reading a
+frame leaves the active expression unchanged. The next step enters the
+literal 8. Continuing returns 5.
+
+Live stack summaries contain up to 64 source locations and no values.
+Use the displayed depth to read one frame's frozen preview, bounded to
+128 values. A match payload appears only in the frame that owns its arm.
+The first fault preserves its stack until close. A returned frame or a
+completed program gives `NoFrame`. Frame reads count toward the command
+limit but spend no evaluation fuel. There is no expression evaluator.
+
+Use the checkout debugger for these commands. The `node cli.js lsp`
+server offers diagnostics and definition navigation and rejects execution
+requests. It never starts an evaluation session for an open document.
+
+## Step across an expression or leave a call
+
+Start another `--live` or `--live-data` session and send these lines.
+
+```text
+"system\nart inner(x:Int)->Int {\n  return invoke div(8,x)\n}\nart outer(y:Int)->Int {\n  return invoke add(invoke inner(y),1)\n}\nreturn invoke mul(invoke outer(2),3)"
+step
+break 3:17
+step over
+stack
+frame 1
+step out
+step out
+step over
+quit
+```
+
+The first step reaches the call to `outer`. Stepping over would normally
+land on the final literal 3. Here the breakpoint interrupts it before
+the division. The caller has `y = 2`. Stepping out twice stops on the
+literal 1 in `outer` and then the literal 3 at the root. The final step
+over completes the multiplication and returns 15 after 11 visits.
+
+Both commands advance the same live session. A breakpoint, first fault
+or completion ends the command immediately. No pending step request is
+retained. A step over includes all operands, calls and callbacks of the
+current expression. A step out runs until the next expression at a lower
+call depth, which can include more iterations of the same callback.
+A callback breakpoint can still stop each iteration. At a paused root,
+`step out` returns `NoFrame` without advancing. At a terminal stop both
+commands return the existing outcome. Use `quit` at any pause to cancel.
+
 ## Commands
 
 | Command | Behavior |
 | --- | --- |
 | `inspect` | Show the current stop without advancing. |
+| `stack` | List live call sites, innermost first, while paused or faulted. |
+| `frame 1` | Preview one live frame by depth without selecting it. |
 | `step` | Advance to the next expression visit or terminal result. |
+| `step over` | Finish the current expression in live mode. |
+| `step out` | Resume until the next shallower live frame. |
 | `back` | Rewind one visit in trace mode only. |
 | `break 3` | Select one expression on line 3 as the sole breakpoint. |
 | `break 3:10` | Select the expression starting at that exact position. |

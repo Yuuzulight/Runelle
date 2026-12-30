@@ -3,6 +3,10 @@
 Run `node cli.js lsp` over stdio. The server uses full-document sync and
 advertises `definitionProvider` during initialization.
 
+Set `initializationOptions.documentFormatting` to `true` for optional
+[open-buffer formatting](../format/README.md#format-an-open-editor-buffer).
+Clients must discard replies if the buffer has changed.
+
 ## Go to Definition
 
 Open `examples/system/hero.runelle` and place the cursor on `power` or

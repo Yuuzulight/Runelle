@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { isDeepStrictEqual } = require('node:util');
 const { tokenize, check } = require('../../runelle/check');
@@ -9,7 +11,7 @@ const { parse } = require('../../runelle/pure');
 const { MAX_MODULES } = require('../../runelle/modules');
 
 const limit = 8192;
-const usage = 'Usage: node tools/format [--check] [--library] ENTRY [LIBRARY ...]';
+const usage = 'Usage: node tools/format [--check | --write] [--library] ENTRY [LIBRARY ...]';
 const opens = new Set(['{', '(', '[', '<']);
 const closes = new Set(['}', ')', ']', '>']);
 const tightLeft = new Set(['(', ')', '<', '>', ']', '.', ',', ':', ';', '?']);
@@ -25,11 +27,13 @@ function gap(previous, word) {
 // so decoded template parts cannot be used to reconstruct their escapes.
 function layout(source, tokens) {
   const lines = source.split(/(\r?\n)/);
-  let depth = 0, index = 0, units = 0;
+  const indents = [];
+  let index = 0, units = 0;
   const literal = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y;
   for (let i = 0; i < lines.length; i += 2) {
     const line = lines[i];
     let offset = 0, output = '', previous;
+    let indent = (indents.at(-1) ?? -1) + 1;
     while (index < tokens.length && tokens[index].line === i/2 + 1) {
       const { word, template } = tokens[index++];
       while (line[offset] === ' ' || line[offset] === '\t') offset++;
@@ -40,14 +44,21 @@ function layout(source, tokens) {
       }
       if (!raw || !line.startsWith(raw,offset)) throw Error('UnsupportedSyntax');
       offset += raw.length;
-      if (closes.has(word)) depth--;
-      if (depth < 0) throw Error('UnsupportedSyntax');
+      // Store each opener's indentation so a multiline call in a
+      // contract closes at the clause's indentation, even at top level.
+      if (closes.has(word)) {
+        indent = indents.pop();
+        if (indent === undefined) throw Error('UnsupportedSyntax');
+      }
       if (!previous) {
-        const indent = depth + (depth === 0 && clauses.has(word) ? 1 : 0);
+        if (word === '.' || (!indents.length && clauses.has(word))) indent++;
         output = '  '.repeat(indent);
       } else output += gap(previous,word);
       output += raw;
-      if (opens.has(word)) depth++;
+      if (opens.has(word)) {
+        if (word === '{' && !indents.length) indent = 0;
+        indents.push(indent++);
+      }
       previous = word;
     }
     if (!/^[ \t]*$/.test(line.slice(offset))) throw Error('UnsupportedSyntax');
@@ -55,7 +66,7 @@ function layout(source, tokens) {
     if (units > limit) throw Error('FormattedSourceLimit');
     lines[i] = output;
   }
-  if (index !== tokens.length || depth !== 0) throw Error('UnsupportedSyntax');
+  if (index !== tokens.length || indents.length !== 0) throw Error('UnsupportedSyntax');
   return lines.join('');
 }
 
@@ -76,11 +87,47 @@ function format(entry, libraries = [], library = false) {
   return output;
 }
 
-function read(file) {
-  if (!fs.lstatSync(file).isFile()) throw Error('File');
-  const fd = fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+const statOptions = { bigint:true };
+const windows = process.platform === 'win32';
+
+function writePath(file) {
+  const parts = file.split(windows ? /[\\/]/ : '/');
+  if (parts.includes('..') || ['', '.'].includes(parts.at(-1))) throw Error('File');
+  if (windows) {
+    // Local drive paths only. Reject namespaces, alternate streams and
+    // components that Windows silently trims or treats as device names.
+    if (/^[\\/]{2}|^[a-z]:(?![\\/])/i.test(file)) throw Error('File');
+    if (/^[a-z]:$/i.test(parts[0])) parts.shift();
+    if (parts.some(part=>part !== '.' && (/:|[. ]$/.test(part) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part)))) throw Error('File');
+  }
+  const absolute = path.resolve(file);
+  // Walk links without expanding ordinary Windows short names.
+  if (path.relative(absolute,fs.realpathSync(absolute)) !== '') throw Error('File');
+  return absolute;
+}
+
+function identity({dev,ino}) { return {dev,ino}; }
+
+function version({dev,ino,uid,gid,mode,nlink,size,mtimeNs,ctimeNs}) {
+  return {dev,ino,uid,gid,mode,nlink,size,mtimeNs,ctimeNs};
+}
+
+function requireSame(before,after) {
+  if (!isDeepStrictEqual(before,after)) throw Error('SourceChanged');
+}
+
+function read(file,guard) {
+  if (guard) file = writePath(file);
+  const info = fs.lstatSync(file,statOptions);
+  if (!info.isFile()) throw Error('File');
+  const directory = guard && identity(fs.lstatSync(path.dirname(file),statOptions));
+  const fd = fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NONBLOCK |
+    (fs.constants.O_NOFOLLOW ?? 0));
   try {
-    if (!fs.fstatSync(fd).isFile()) throw Error('File');
+    const opened = fs.fstatSync(fd,statOptions);
+    if (!opened.isFile()) throw Error('File');
+    if (guard) requireSame(version(info),version(opened));
     const data = Buffer.alloc(32769);
     let size = 0;
     while (size < data.length) {
@@ -93,8 +140,58 @@ function read(file) {
     if (!isUtf8(bytes)) throw Error('InvalidUtf8');
     const text = bytes.toString('utf8');
     if (text.length > limit) throw Error('Source');
-    return text;
+    if (guard) requireSame(version(info),version(fs.fstatSync(fd,statOptions)));
+    return {file,text,directory,info:version(info)};
   } finally { fs.closeSync(fd); }
+}
+
+function recheck(source) {
+  let current;
+  try { current = read(source.file,true); }
+  catch { throw Error('SourceChanged'); }
+  requireSame(source,current);
+  requireSame(source.info,version(fs.lstatSync(source.file,statOptions)));
+}
+
+function writable({mode,nlink}) {
+  if (nlink !== 1n || !(mode & 0o222n) || (mode & 0o7000n)) throw Error('File');
+}
+
+// The final comparison and rename are separate operations. Use a trusted
+// directory and a single writer. Never unlink a substituted temporary file.
+function replaceSource(source, graph, output) {
+  const {file,info,directory} = source;
+  recheck(source);
+  const temp = path.join(path.dirname(file), '.runelle-' + randomUUID() + '.tmp');
+  const mode = Number(info.mode & 0o777n);
+  const fd = fs.openSync(temp,'wx',mode);
+  let created, staged;
+  try {
+    try {
+      created = identity(fs.fstatSync(fd,statOptions));
+      fs.writeFileSync(fd,output);
+      if (!windows && (fs.fstatSync(fd).mode & 0o777) !== mode) {
+        // Never chmod by pathname if the descriptor API is unavailable.
+        try { fs.fchmodSync(fd,mode); }
+        catch { throw Error('UnsupportedMetadata'); }
+      }
+      staged = version(fs.fstatSync(fd,statOptions));
+      if (staged.uid !== info.uid || staged.gid !== info.gid ||
+          staged.mode !== info.mode || staged.nlink !== 1n) throw Error('UnsupportedMetadata');
+    } finally { fs.closeSync(fd); }
+    // Windows may finalize write timestamps only when the handle closes.
+    const closed = version(fs.lstatSync(temp,statOptions));
+    if (windows) staged = {...staged,mtimeNs:closed.mtimeNs,ctimeNs:closed.ctimeNs};
+    requireSame(staged,closed);
+    for (const unit of graph) if (unit !== source) recheck(unit);
+    recheck({file:temp,info:staged,directory,text:output});
+    recheck(source);
+    fs.renameSync(temp,file);
+  } catch (error) {
+    const current = fs.lstatSync(temp,{...statOptions,throwIfNoEntry:false});
+    if (current && isDeepStrictEqual(created,identity(current))) fs.unlinkSync(temp);
+    throw error;
+  }
 }
 
 function formatFiles(argv, help = usage) {
@@ -102,19 +199,27 @@ function formatFiles(argv, help = usage) {
   const flags = new Set();
   while (args[0]?.startsWith('-')) {
     const flag = args.shift();
-    if (!['--check','--library'].includes(flag) || flags.has(flag)) throw Error(help);
+    if (!['--check','--write','--library'].includes(flag) || flags.has(flag)) throw Error(help);
     flags.add(flag);
   }
+  const write = flags.has('--write');
+  if (write && flags.has('--check')) throw Error(help);
   const library = flags.has('--library');
   if (args.length < (library ? 2 : 1) || args.length > MAX_MODULES+1 ||
       args.some(arg=>!arg || arg.startsWith('-'))) throw Error(help);
-  const [entry,...libs] = args.map(read);
+  const graph = args.map(file=>read(file,write));
+  const selected = graph[library ? 1 : 0];
+  if (write) writable(selected.info);
+  const [entry,...libs] = graph.map(unit=>unit.text);
   const output = format(entry,libs,library);
-  return { output, check:flags.has('--check'), changed:output !== (library ? libs[0] : entry) };
+  const changed = output !== selected.text;
+  if (write && changed) replaceSource(selected,graph,output);
+  return { output, check:flags.has('--check'), write, changed };
 }
 
 function main(args) {
-  const { output, check, changed } = formatFiles(args);
+  const { output, check, write, changed } = formatFiles(args);
+  if (write) return;
   if (!check) return process.stdout.write(output);
   if (changed) {
     console.error('NeedsFormatting');

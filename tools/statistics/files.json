@@ -1,7 +1,7 @@
 {
-  "profile": "statistics-records-source-v1",
+  "profile": "statistics-formatter-source-v1",
   "common": {
-    "cli.js": "f201d093f874fae6e6153f1a0bb40eb0a2a7bca7ec6f91919eea86f7fdd54e8a",
+    "cli.js": "fb9f9e711dcc390b5d1291bbb0482196032ea03665df5028da87471faed8972a",
     "compiler/experimental/form-collection-cases.js": "3e840a2b208cf239b90cfcdd0213d80dcfbb13990e79a2b96b445fdc760229dc",
     "compiler/experimental/form-fold-cases.js": "1f215377e241b6b70dd47816599e5ef5891f04873b6a36932f1fd42f63bf2d88",
     "compiler/experimental/form-grants.js": "31fcb7752a4a951141f86ee1267a3f203b22fe2e63bf8d8fb499ed36f7f074db",
