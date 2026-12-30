@@ -11,7 +11,7 @@ const {envelope}=require('./locals');
 const env={PATH:'/usr/bin:/bin',LC_ALL:'C'};
 const overflow=2147483648,limit=2147483650,refused=2147483651;
 const bad=['abort',2],call=i=>['call',i],fail=call(0);
-const name=i=>String.fromCharCode(97+i);
+const name=i=>(i>=26?'z':'')+String.fromCharCode(97+i%26);
 function source(x) {
   if (Number.isInteger(x)) return String(x);
   const [op,a,b,c]=x;
@@ -28,11 +28,12 @@ function prefix(x) {
     b.writeInt32LE(x,1);
     return [...b];
   }
+  if (x[0]==='get') return [14+x[1]];
   if (x[0]==='abort') return [13];
   if (x[0]==='call') return [4,x[1]];
   return [{add:1,sub:2,mul:3,if:6,lt:7,eq:8}[x[0]],...x.slice(1).flatMap(prefix)];
 }
-function reference(defs,result) {
+function reference(defs,result,cells) {
   let fuel=10000;
   function visit(x) {
     if (!fuel--) throw limit;
@@ -40,6 +41,7 @@ function reference(defs,result) {
     const [op,a,b,c]=x;
     if (op==='call') return visit(defs[a]);
     const left=visit(a);
+    if (op==='get') return cells.get(left);
     if (op==='abort') { assert.equal(left,2);throw refused; }
     if (op==='if') return visit(left?b:c);
     const right=visit(b);
@@ -55,12 +57,15 @@ function reference(defs,result) {
 function listing(trees) {
   function ir(x) {
     if (Number.isInteger(x)) return ['const','Int',x];
+    if (x[0]==='get') return ['call','Int',x[1]===0?'First':'Second',[]];
     if (x[0]==='abort') return ['call','Int','Stop',[]];
     if (x[0]==='call') return ['call','Int',x[1],[]];
     return [x[0],['lt','eq'].includes(x[0])?'Bool':'Int',null,x.slice(1).map(ir)];
   }
   // Replace the private symbolic marker only. GNU as resolves every exit.
   return assembly(trees.map(x=>[[],'Int',ir(x)]))
+    .replaceAll('call FFirst\n.byte 0x48,0x81,0xc4\n.long 0','dec r11d\n{disp32} js limit\nmov eax,edi')
+    .replaceAll('call FSecond\n.byte 0x48,0x81,0xc4\n.long 0','dec r11d\n{disp32} js limit\nmov eax,esi')
     .replaceAll('call FStop\n.byte 0x48,0x81,0xc4\n.long 0',
       'dec r11d\n{disp32} js limit\nmov eax,2147483651\n{disp32} jmp done');
 }
@@ -82,10 +87,10 @@ const pins=[
   'e01f78a31700ae2ddb77d71338d60fa01f7e0026aaf3bc5651a543d4ecfd863f',
   '9df93387ce6140bdc54bd76c4da6505a1def24e3741e6086c76518bf58e85dcc',
 ];
-function runner(dir) {
+function runner(dir,cells=false) {
   const tool=(cmd,args,input)=>execFileSync(cmd,args,{input,cwd:dir,env:{...env,TMPDIR:dir},timeout:5000});
   const read=file=>fs.readFileSync(join(dir,file));
-  tool('cc',['-x','c','-c','-o','host.o','-'],`
+  tool('cc',['-x','c','-c','-o','host.o','-'],cells?require('./cells-check').host:`
 #include <stdint.h>
 #include <stdio.h>
 extern int64_t execute(void);
@@ -127,16 +132,25 @@ int main(void) {
     const broken=Buffer.from(exe);
     broken[offset+58]^=1;
     assert.throws(()=>check(broken));
+    if (cells) {
+      // Recheck the private input register contract on the linked text.
+      // The exact GNU assembly comparison above excludes implicit clobbers.
+      const dis=tool('objdump',['-Mintel','--no-show-raw-insn','--disassemble=execute','result']).toString();
+      const uses=dis.split('\n').filter(s=>/\b(?:[re]?[ds]i|[ds]il)\b/.test(s));
+      assert(uses.every(s=>/^\s*[0-9a-f]+:\s+mov\s+eax,e[ds]i$/.test(s)));
+      assert.deepEqual(uses.map(s=>s.slice(-3)),[...asm.matchAll(/^mov eax,(e[ds]i)$/gm)].map(m=>m[1]));
+    }
     const digest=require('node:crypto').createHash('sha256').update(exe).digest('hex');
-    assert.equal(digest,pins[index]);
+    assert.equal(digest,cells?require('./cells-check').pins[index]:pins[index]);
     const run=spawnSync('/usr/bin/setpriv',['--no-new-privs','/usr/bin/prlimit','--cpu=1','--as=67108864',
       '--stack=2097152','--core=0','--fsize=0','--nofile=16','--','./result'],
       {cwd:dir,env,timeout:2000,killSignal:'SIGKILL',maxBuffer:64,stdio:['ignore','pipe','pipe']});
     if (run.error) throw run.error;
     assert.equal(run.status,expected===refused?2:0);
     assert.equal(run.stderr.length,0);
-    const output=Buffer.alloc(expected===refused?0:8);
-    if (output.length) output.writeBigInt64LE(BigInt(expected));
+    const values=expected===refused?[]:cells?expected:[expected];
+    const output=Buffer.alloc(values.length*8);
+    values.forEach((n,i)=>output.writeBigInt64LE(BigInt(n),8*i));
     assert.deepEqual(run.stdout,output);
     return digest;
   };
@@ -217,7 +231,13 @@ function verify(dir,models,native,sources) {
   console.log(outputs.length,'verified scalar executions,',invalid.length+3,'source and',rejected.length,'prefix refusals, two read faults');
   return outputs;
 }
-module.exports={verify};
+function verifyCells(dir,models,native,sources) {
+  inventory(sources);
+  return require('./cells-check').verify(models,native,sources,{
+    runner:runner(dir,true),reference,program,listing,prefix
+  });
+}
+module.exports={verify,verifyCells};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

@@ -4128,3 +4128,50 @@ the 63-node, 248-byte prefix and 1,488-byte body caps and separate
 fuel contracts still block scalar self-compilation. The pinned #219
 self-build alone observes 97,826 loop back edges in the hosted decoder.
 A larger table alone cannot establish a safe compilation budget.
+
+## Invocation-owned scalar reads
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --cells
+
+This Linux x64 test uses the same trusted seed, Git blob, system tools
+and three native generations per build as the refusal experiment. It
+adds a separate private v6 prefix. The pinned Runelle parser accepts
+only literal `get(0)` and `get(1)` in addition to the v5 subset.
+The root writer consumes single-byte tags 14 and 15. Both the call
+and its literal index cost an expression visit and count against the
+same depth and node bounds. Invalid indices fail during compilation,
+even in a dead arm. No dynamic indexing, write, read, put or pointer
+is available to the scalar source.
+
+The first calls in the frozen sources read parser lookahead, writer
+byte value or #219 token state. This test supplies **snapshots** of
+those two signed Int32 cells. A private C test host passes fixed pairs
+by value in EDI and ESI, starting and ending with the zero pair. The
+only admitted uses in the scalar image are copies into EAX. Calls
+are direct to earlier nullary arts, and no emitted instruction changes
+the inputs. A separate model owns a checked copy for each invocation.
+Neither command line nor standard input supplies any cell data.
+
+Each clean build runs 13 independently assembled, ELF-checked and
+hash-pinned fixture cases. Twelve complete seven calls each. One
+refuses on the second call, returning exit 2 and discarding even the
+first staged result. Checks include the unchanged initial helper
+declarations from all three pinned sources, signed extremes, EOF,
+reversed values, nested calls, overflow and visits 10,000 and 10,001.
+The gate also checks 32 source refusals, 16 prefix refusals and two
+service read errors. Malformed images remain data.
+
+The v6 declaration cap is 41, the exact count in parse.runelle.
+Names occupy cells 492–532 and nullary arities 533–573. Offsets
+occupy 2,164–2,205 including the separate entry, and arities
+2,206–2,246. Parameter and local tags fail before slot lookup.
+The test reaches both high-water marks, checks 40/41/42 declarations
+and 8,192/8,193 input bytes, and stages 1,488/1,489 body bytes as
+capacity controls. The larger body must leave no output.
+
+The 63-node cap already prevents 91 declarations plus a return.
+The 31,545-byte #219 source remains outside the input limit. The v6
+writer source itself takes 8,218 bytes and is built by #219. These
+tests establish read-only snapshot semantics. The next operations in
+the pinned sources require checked stream reads and invocation-owned
+state updates. Scalar self-compilation remains unproven.
