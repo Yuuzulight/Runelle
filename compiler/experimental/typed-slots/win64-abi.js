@@ -1,0 +1,96 @@
+'use strict';
+// Trusted, fixed replay only. No supplied source, paths, images or tool options.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const {join}=require('node:path');
+const {execFileSync}=require('node:child_process');
+const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+const {linked}=require('./win64-linked');
+const {budgets}=require('./pair-traces.json');
+const pins=require('./win64-abi-pins.json');
+const rows=[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
+assert.equal(process.cwd(),join(__dirname,'../../..'));
+const check=process.argv[2]==='--check-only';
+assert.deepEqual(process.argv.slice(2),check?['--check-only']:[]);
+if(!check)assert.equal(process.platform+'-'+process.arch,'win32-x64');
+assert.equal(new Set(pins.map(p=>p[0])).size,24);
+assert.equal(budgets.length,70);
+
+// ml64 generates the probe only. Preserve the host registers in its own
+// unwindable frame and test all meaningful bits of each nonvolatile lane.
+function caller(){
+  const regs=['rbx','rbp','rsi','rdi','r12','r13','r14','r15',
+    ...Array.from({length:10},(_,i)=>'xmm'+(6+i))];
+  const save=[],load=[],record=[],restore=[];
+  let off=0;
+  for(const reg of regs){
+    const xmm=reg.startsWith('xmm'),op=xmm?'movdqu':'mov';
+    const slot='[rsp+'+(48+off)+']';
+    save.push(op+' '+slot+', '+reg,(xmm?'.savexmm128 ':'.savereg ')+reg+', '+(48+off));
+    load.push(op+' '+reg+', [rdx+'+off+']');
+    record.push(op+' [r8+'+off+'], '+reg);
+    restore.push(op+' '+reg+', '+slot);
+    off+=xmm?16:8;
+  }
+  assert.equal(off,224);
+  return ['EXTERN rnslots:PROC','PUBLIC abi_probe','.code','abi_probe PROC FRAME',
+    'sub rsp, 280','.allocstack 280',...save,'.endprolog',
+    'mov [rsp+32], r8','mov [r8+224], rsp',...load,'call rnslots',
+    'mov r8, [rsp+32]','mov [r8+232], rsp',...record,...restore,
+    'add rsp, 280','ret','abi_probe ENDP','END',''].join('\n');
+}
+
+const fixtures=pins.map(([name,digest,starts,output])=>{
+  const [,mod,{source,opt}]=rows.find(row=>row[0]===name);
+  const args=[join(__dirname,'win64-source.js'),'windows-x64','--two-repeats'];
+  if(opt)args.push('--optimize');
+  const object=execFileSync(process.execPath,args,{input:source,timeout:10000});
+  assert.equal(hash(object),digest,name);
+  const code=object.subarray(140,140+object.readUInt32LE(36));
+  assert.equal(starts.length,mod.functions.length);
+  assert.equal(starts[0],0);
+  const bounds=[...starts,code.length];
+  for(const [i,start] of starts.entries()){
+    assert.equal(object.readUInt32LE(140+code.length+12*i),start);
+    assert.equal(code.toString('hex',start,start+16),'554881ece0000000488dac24e0000000');
+    assert.equal(code.toString('hex',bounds[i+1]-9,bounds[i+1]),'4881c4e00000005dc3');
+  }
+  return {name,object,code,starts,bounds,output};
+});
+const frames=fixtures.reduce((n,f)=>n+f.starts.length,0);
+const asm=caller();
+console.log(fixtures.length,'pinned objects,',frames,'frames, probe source',hash(asm));
+if(!check)replay();
+
+function replay(){
+  const cwd=fs.mkdtempSync(join(require('node:os').tmpdir(),'rnabi-'));
+  const env={...process.env};
+  for(const key of Object.keys(env))if(/^(CL|_CL_|LINK|_LINK_)$/i.test(key))delete env[key];
+  const run=(file,args)=>{
+    try{return execFileSync(file,args,{cwd,env,timeout:15000});}
+    catch(e){if(e.stdout&&!file.endsWith('probe.exe'))console.error(e.stdout.toString());throw e;}
+  };
+  const write=(file,b)=>fs.writeFileSync(join(cwd,file),b);
+  try{
+    write('host.c',fs.readFileSync(join(__dirname,'win64-abi.c')));
+    write('caller.asm',asm);
+    run('ml64.exe',['/nologo','/c','caller.asm']);
+    const path=join(cwd,'probe.exe');
+    for(const {name,object,code,starts,bounds,output} of fixtures){
+      write('cases.h','static const uint32_t fuels[]={'+budgets.join(',')+'};\n'+
+        'static const uint32_t bounds[]={'+bounds.join(',')+'};\n');
+      write('slots.obj',object);
+      run('cl.exe',['/nologo','/W3','/WX','/O2','/MD','/c','host.c']);
+      run('link.exe',['/nologo','/WX','/Brepro','/incremental:no','/opt:noref,noicf',
+        '/machine:x64','/subsystem:console','/out:probe.exe','host.obj','caller.obj','slots.obj','kernel32.lib']);
+      const pe=fs.readFileSync(path);
+      linked(pe,code,starts);
+      assert.deepEqual(fs.readFileSync(path),pe);
+      const result=run(path,[]);
+      assert.equal(result.length,8*budgets.length);
+      assert.equal(hash(result),output,name);
+      console.log(JSON.stringify({name,object:hash(object),pe:hash(pe),output,frames:starts.length}));
+    }
+    console.log(fixtures.length*budgets.length,'native canary calls,',7*frames,'Windows virtual unwinds matched');
+  } finally {fs.rmSync(cwd,{recursive:true,force:true,maxRetries:3});}
+}
