@@ -5,14 +5,17 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {lower,verify}=require('../../scalar');
-const {compilePairLiteral:prior,compilePairTerminal:fast}=require('../linux-x64');
+const dense=process.argv[2]==='dense';
+const {compilePairLiteral,compilePairTerminal,compilePairDense}=require('../linux-x64');
 const {validate,validateLinked}=require('../validate');
 const {assembly}=require('../reference');
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
-const mode=process.argv[2];
-assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=3);
+const prior=dense?compilePairTerminal:compilePairLiteral;
+const fast=dense?compilePairDense:compilePairTerminal;
+const mode=process.argv[dense?3:2];
+assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=(dense?4:3));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const lib=fs.readFileSync(join(__dirname,'../../../stdlib/math.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(lib),'e893468aa1e8ec0cfaf6ff572b66071dc4c0df8d886c59c44ab293d471e8067b');
@@ -38,7 +41,7 @@ function native(s,api,plan) {
   const {object}=api(s,'linux-x64');
   assert.deepEqual(api(s,'linux-x64').object,object);
   console.error('text',object.length-480,sha(object));
-  tool('as',['--64','-o','ref.o'],plan?require("../calendar/leaf-reference")(ir,true,true):assembly(ir,true,false,true,false,false,'guard'));
+  tool('as',['--64','-o','ref.o'],plan?require("../calendar/leaf-reference")(ir,true,true,typeof plan==='function'?plan(ir):undefined):assembly(ir,true,false,true,false,false,'guard'));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
@@ -117,7 +120,10 @@ function study(divide) {
   const title=divide?'fixedDiv':'fixedMul',operand=divide?1250:2400;
   const source=fixture(title,3).replace('(a,b,3)','(a,'+operand+',b)');
   const base=require('../linux-x64').compilePairBranch;
-  assert.deepEqual(prior(source,'linux-x64').object,base(source,'linux-x64').object);
+  if(!dense) assert.deepEqual(prior(source,'linux-x64').object,base(source,'linux-x64').object);
+  else assert.equal(sha(prior(source,'linux-x64').object),divide
+    ?'5e736304999d78c02b43c82e6e645251dfaac0189613391eb960df5a2bc1e1a5'
+    :'56fb35c29aa18439ec7cf3c52ea2c96f064e70af7ba7a7cd1dbcd2679f54a774');
   const triple=source.replace('entry(a:Int,b:Int)','entry(a:Int,b:Int,c:Int)')
     .replace('(a,'+operand+',b)','(a,b,c)').replace('entry(0,0)','entry(0,0,0)');
   assert.throws(()=>prior(triple,'linux-x64'),/Invalid pair entry/);
@@ -152,10 +158,11 @@ function study(divide) {
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
 
   if(!divide&&mode!=='baseline') holdouts();
+  if(dense&&!divide) require('../dense/check').test({native,fast,prior,check,pack});
   const names=mode==='baseline'?['Prior','C','Rust']:['Prior','Runelle','C','Rust'];
   for(const name of names) {
-    if(name==='Prior') native(source,prior,null);
-    else if(name==='Runelle') native(source,fast,true);
+    if(name==='Prior') native(source,prior,dense);
+    else if(name==='Runelle') native(source,fast,dense?require('../dense/check').expected:true);
     else {
       if(name.startsWith('C')) tool('cc',['-O3','-DDIVIDE='+Number(divide),'-std=c11','-Wall','-Werror',
         '-c',join(__dirname,'control.c'),'-o','main.o']);

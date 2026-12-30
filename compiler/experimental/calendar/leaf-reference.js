@@ -2,7 +2,7 @@
 // Test only. Compute full tree sizes bottom-up, then emit GNU assembly
 // using an explicit stack of operand names and lexical environments.
 const assert=require('node:assert/strict');
-module.exports=function reference(ir,branches=false,terminal=false) {
+module.exports=function reference(ir,branches=false,terminal=false,expected=new Map()) {
   const sizes=[];
   function size([op,,id,args]) {
     if(op==='repeat') {
@@ -14,7 +14,7 @@ module.exports=function reference(ir,branches=false,terminal=false) {
   }
   for(const f of ir) sizes.push(size(f[2]));
   if(ir.length<3 || sizes.at(-1)>1024n) return null;
-  const stack=[],lines=['.intel_syntax noprefix','.text'];
+  const tables=[],stack=[],lines=['.intel_syntax noprefix','.text'];
   const emit=(...x)=>lines.push(...x);
   let peak=0,serial=0;
   function save() {
@@ -32,6 +32,16 @@ module.exports=function reference(ir,branches=false,terminal=false) {
       case 'param': return emit('mov eax,'+env[id]);
       case 'const': return emit('mov eax,'+id);
       case 'if':
+        if(expected.has(args)) {
+          const {param,first,values}=expected.get(args);
+          const count=values.length-1;
+          emit('mov eax,'+env[param]);
+          if(first) emit('sub eax,'+first);
+          emit('cmp eax,'+count,'mov ecx,'+count,'cmovae eax,ecx',
+            'lea rcx,[rip+data'+n+']','mov eax,[rcx+rax*4]');
+          tables.push('data'+n+': .long '+values.join(','));
+          return;
+        }
         recurse(args[0]);
         if(branches && ['eq','lt'].includes(args[0][0])) {
           // Independent peephole over the original symbolic listing.
@@ -70,5 +80,6 @@ module.exports=function reference(ir,branches=false,terminal=false) {
   assert.equal(stack.length,0);
   if(peak>20) return null;
   emit('cdqe','ret','overflow: mov eax,2147483648','ret','division: mov eax,2147483649','ret');
+  lines.push(...tables);
   return lines.join('\n')+'\n';
 };

@@ -15,7 +15,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
 function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='terminal' ? tree=>require('./fixed/lower')(tree,true)
+  const encode = profile==='dense' ? tree=>require('./fixed/lower')(tree,true,true)
+    : profile==='terminal' ? tree=>require('./fixed/lower')(tree,true)
     : profile==='literal' ? require('./fixed/lower')
     : profile==='remainder' ? require('./remainder/lower')
     : profile==='accumulate' ? require('./accumulator/lower')
@@ -144,4 +145,9 @@ function compilePairTerminal(source,target) {
   return build(source,target,true,false,false,'terminal');
 }
 
-module.exports = { compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairDense(source,target) {
+  if(arguments.length!==2) throw new Error('Invalid compiler arguments');
+  return build(source,target,true,false,false,'dense');
+}
+
+module.exports = { compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
