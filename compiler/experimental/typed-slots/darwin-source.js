@@ -3,7 +3,7 @@
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
-const {lowerFourSites,compileDarwinFour,lowerWidePair,lowerRepeatPair,compileDarwinWidePair,compileDarwinPair}=require('./index');
+const {lowerAllocated,compileDarwinAllocated,lowerFourSites,compileDarwinFour,lowerWidePair,lowerRepeatPair,compileDarwinWidePair,compileDarwinPair}=require('./index');
 
 // Adapt the single-section MH_OBJECT layout in the Darwin leaf experiment.
 // x86_64 text is 16-byte aligned, with one external definition and no fixups.
@@ -41,12 +41,14 @@ function compiler(plan,emit){
 const compile=compiler(lowerRepeatPair,compileDarwinPair);
 const compileWide=compiler(lowerWidePair,compileDarwinWidePair);
 const compileFour=compiler(lowerFourSites,compileDarwinFour);
+const compileAllocated=compiler(lowerAllocated,compileDarwinAllocated);
 async function main(args){
+  const allocated=args[1]==='--allocated';
   const four=args[1]==='--four-sites';
   const wide=args[1]==='--wide-pairs';
-  if(args[0]!=='darwin-x64'||(!four&&!wide&&args[1]!=='--two-repeats')||
+  if(args[0]!=='darwin-x64'||(!allocated&&!four&&!wide&&args[1]!=='--two-repeats')||
      !(args.length===2||args.length===3&&args[2]==='--optimize'))
-    throw Error('Usage: darwin-source.js darwin-x64 (--two-repeats|--wide-pairs|--four-sites) [--optimize] < source.runelle');
+    throw Error('Usage: darwin-source.js darwin-x64 (--two-repeats|--wide-pairs|--four-sites|--allocated) [--optimize] < source.runelle');
   let size=0;
   const chunks=[];
   for await(const chunk of process.stdin){
@@ -54,10 +56,10 @@ async function main(args){
     chunks.push(chunk);
   }
   const source=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks));
-  process.stdout.write((four?compileFour:wide?compileWide:compile)(source,args[0],args.length===3).object);
+  process.stdout.write((allocated?compileAllocated:four?compileFour:wide?compileWide:compile)(source,args[0],args.length===3).object);
 }
 if(require.main===module)main(process.argv.slice(2)).catch(e=>{
   console.error(e.detail?.code??e.message);
   process.exitCode=1;
 });
-module.exports={compileFour,compileWide,compile};
+module.exports={compileAllocated,compileFour,compileWide,compile};

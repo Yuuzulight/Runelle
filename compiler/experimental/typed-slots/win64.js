@@ -20,8 +20,8 @@ function backend({wide,emit,word,byte,mark,branch,access,offset}) {
     }
     invoke(s.callee);
   }
-  function repeat(s) {
-    const loop=Symbol(),exit=Symbol();
+  function repeat(s,labels) {
+    const {loop,exit}=labels ?? {loop:Symbol(),exit:Symbol()};
     access('8b4d',s.count);
     emit('81f9'); word(10000); branch('0f87','badCount');
     access('8b45',s.seed);

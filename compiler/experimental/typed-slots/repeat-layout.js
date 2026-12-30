@@ -4,7 +4,10 @@
 // static instruction, including unused functions and both arms. Conflict
 // rows cover loops potentially suspended across *any* call chain.
 const maxSites=Uint16Array.BYTES_PER_ELEMENT*8;
-function allocate(plan){
+function allocate(plan,windows=false){
+  // Win64 includes its home and outgoing areas in the fixed frame.
+  // Both layouts count the return address and saved frame pointer.
+  const frameBytes=windows?304:144;
   const sites=[],conflicts=new Uint16Array(maxSites);
   for(const [id,frame] of plan.frames.entries()){
     let own=0,reachable=0,live=0,childBytes=0;
@@ -17,7 +20,7 @@ function allocate(plan){
         const loop=step.op==='repeat';
         live=Math.max(live,child.live+Number(loop));
         // Callee return address, saved rbp and locals are in child.stack.
-        const outgoing=loop?16:16*Math.ceil(step.args.length/2);
+        const outgoing=windows?0:loop?16:16*Math.ceil(step.args.length/2);
         childBytes=Math.max(childBytes,outgoing+child.stack);
         if(!loop)continue;
         const n=sites.length;
@@ -33,9 +36,9 @@ function allocate(plan){
     visit(frame.body);
     // No same-frame continuation runs until the previous step returned.
     // A new activation supplies fresh storage for every suspended loop.
-    frame.layout={own,reachable:own|reachable,live,stack:144+childBytes,
+    frame.layout={own,reachable:own|reachable,live,stack:frameBytes+childBytes,
       scratchWords:own?2:0};
-    if(live>id || frame.layout.stack>8*144+7*128)
+    if(live>id || frame.layout.stack>(windows?8*304:8*144+7*128))
       throw Error('Invalid repeat frame bound');
   }
   for(const [n,site] of sites.entries()){

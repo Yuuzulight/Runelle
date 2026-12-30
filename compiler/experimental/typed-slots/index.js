@@ -19,11 +19,25 @@ function lowerAllocated(mod) {
   const {allocate,maxSites}=require('./repeat-layout');
   return allocate(planModule(mod,maxSites,16));
 }
+function lowerWindowsAllocated(mod) {
+  const {allocate,maxSites}=require('./repeat-layout');
+  return allocate(planModule(mod,maxSites,16),true);
+}
+function compileWindowsAllocated(mod,target) {
+  if (target !== 'windows-x64') throw Error('Unsupported slots target');
+  return encodeAllocated(lowerWindowsAllocated(mod),true);
+}
+function compileDarwinAllocated(mod,target) {
+  if (target !== 'darwin-x64') throw Error('Unsupported slots target');
+  return encodeAllocated(lowerAllocated(mod),false);
+}
 function compileAllocated(mod,target) {
   if (target !== 'linux-x64') throw Error('Unsupported slots target');
-  const {frames,sites}=lowerAllocated(mod);
+  return encodeAllocated(lowerAllocated(mod),false);
+}
+function encodeAllocated({frames,sites},windows) {
   const labels=sites.map(()=>({loop:Symbol(),exit:Symbol()}));
-  return encode(frames,false,false,labels);
+  return encode(frames,windows,windows,labels);
 }
 
 function lowerFourSites(mod) { return planModule(mod,4,16); }
@@ -215,7 +229,7 @@ function encode(frames,windows=false,wide=false,labelsBySite=null) {
         if (offset <= 127) { emit('8b45'); bytes.push(offset); }
         else { emit('8b85'); word(offset); } // disp32 for Linux parameters 14,15
       } else if (windows && s.op === 'repeat') {
-        win.repeat(s);
+        win.repeat(s,labelsBySite?.[s.site]);
       } else if (windows && s.op === 'call') {
         win.call(s);
       } else if (s.op === 'repeat') {
@@ -310,4 +324,4 @@ function encode(frames,windows=false,wide=false,labelsBySite=null) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerAllocated,compileAllocated, compileDarwinFour,compileWindowsFour, lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerWindowsAllocated,compileWindowsAllocated,compileDarwinAllocated, lowerAllocated,compileAllocated, compileDarwinFour,compileWindowsFour, lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

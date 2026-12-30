@@ -1,0 +1,42 @@
+name: Allocated repeat Windows and Intel macOS replay
+on:
+  push:
+    branches: [draft/allocated-x64-48ad847]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify COFF, linked PE, unwind and register canaries
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/typed-slots/win64-abi.js --allocated || exit /b 1
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify signed Intel images and register canaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node -v
+          xcrun clang --version
+          node compiler/experimental/typed-slots/mac-wide-proof.js darwin-x64 --allocated
