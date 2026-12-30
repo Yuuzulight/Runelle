@@ -22,8 +22,16 @@ exports.encode=function encode(ops,regs) {
   }
   hex('4881ec');word(3072);hex('31d2'); // edx = visits
   hex('81bc24');word(3080);word(256);jump('0f87','size');
-  for(const [op,a,b] of ops) {
+  for(const [op,a,b,target,kind] of ops) {
     switch(op) {
+      case 'branch': {
+        const x=regs.get(a),y=regs.get(b);
+        const rex=64+(x>=8?1:0)+(y>=8?4:0);
+        if(rex!==64) bytes.push(rex);
+        bytes.push(0x39,192+(y&7)*8+(x&7));
+        jump(kind==='lt'?'0f8d':'0f85',target);
+        break;
+      }
       case 'lookup':
         if(table||a.length!==256||a.some(x=>!Number.isInteger(x)||x<2||x>255))
           throw Error('Invalid byte table');

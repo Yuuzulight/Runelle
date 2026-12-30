@@ -10,7 +10,8 @@ const {validate,validateLinked}=require('../validate');
 const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const {source,lexer}=require('./source');
-const classes=process.argv[2]==='classes';
+const carry=process.argv[2]==='carry';
+const classes=carry||process.argv[2]==='classes';
 const sequence=classes||process.argv[2]==='sequence';
 const mode=process.argv[sequence?3:2];
 assert(process.argv.length<=(sequence?4:3)&&[undefined,'pilot','confirm'].includes(mode));
@@ -101,7 +102,32 @@ function build() {
       tool('objcopy',['-O','binary','-j','.text','class.o','class.bin']);
       candidate=fs.readFileSync(join(cwd,'class.bin'));
       validate(updated.object,candidate);
-      fs.writeFileSync(join(cwd,'Runelle.o'),updated.object);
+      fs.writeFileSync(join(cwd,carry?'Prior.o':'Runelle.o'),updated.object);
+      if(carry) {
+        prior=candidate;
+        const fused=require('../carry').compileCarry(source,'linux-x64');
+        const verifyCarry=require('../carry/proof');
+        assert.deepEqual(regs,fused.regs);
+        assert(verifyCarry(updated.ops,fused.ops,regs));
+        assert.equal(sha(fused.object),'eabe562ef64540dea733a22e36e067583be7db926dddb32197ea49b5773c242e');
+        const at=fused.ops.findIndex(o=>o[0]==='branch');
+        assert.equal(fused.ops.filter(o=>o[0]==='branch').length,2);
+        for(const [offset,index,value] of [[0,4,'lt'],[0,3,'slow'],[0,2,12],[-1,1,3],[-2,1,18]]) {
+          const bad=structuredClone(fused.ops);
+          bad[at+offset][index]=value;
+          assert.equal(verifyCarry(updated.ops,bad,regs),false);
+        }
+        const insert=(ops,i,op)=>[...ops.slice(0,i),op,...ops.slice(i)];
+        for(const op of [['store',0],['load',updated.ops[at+1][1]]]) {
+          assert.equal(verifyCarry(insert(updated.ops,at+5,op),insert(fused.ops,at+1,op),regs),false);
+        }
+        tool('as',['--64','-o','carry.o'],reference(fused.ops,regs));
+        assert.match(tool('readelf',['-r','carry.o']).toString(),/There are no relocations/);
+        tool('objcopy',['-O','binary','-j','.text','carry.o','carry.bin']);
+        candidate=fs.readFileSync(join(cwd,'carry.bin'));
+        validate(fused.object,candidate);
+        fs.writeFileSync(join(cwd,'Runelle.o'),fused.object);
+      }
     }
   }
   for(const name of names) {
@@ -176,7 +202,7 @@ function verify(views) {
   return {data,sum,abi};
 }
 function study() {
-  if(sequence) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),classes?'classes':'sequence']).toString());
+  if(sequence) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),carry?'carry':classes?'classes':'sequence']).toString());
   build();
   const original=[];
   for(let n=1;n<=256;n++) original.push(Buffer.alloc(n,48+n%10));

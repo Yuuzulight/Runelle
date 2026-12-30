@@ -5,11 +5,17 @@ module.exports=function listing(ops,regs) {
   const push=(...s)=>lines.push(...s);
   const j=(kind,k)=>push('{disp32} j'+kind+' .L'+k);
   j('a','size');
-  for(const [op,a,b] of ops) {
+  for(const [op,a,b,target,kind] of ops) {
     const reg=regs?.get(a);
     const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
     const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
+      case 'branch': {
+        const rhs=regs.get(b);
+        const operand=({1:'%ecx',6:'%esi',7:'%edi'}[rhs]??'%r'+rhs+'d');
+        push('cmpl '+operand+','+m);
+        j(kind==='eq'?'ne':'ge',target);break;
+      }
       case 'lookup':
         push('leaq .Ldata(%rip),%r11','movzbl (%r11,%rax),%eax','movl %eax,%r11d',
           'shrl %r11d','addl %r11d,%edx','andl $1,%eax');break;
