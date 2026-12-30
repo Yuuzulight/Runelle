@@ -5,6 +5,8 @@ const { traceScalar } = require('../profiler');
 const { locations } = require('./locations');
 const { liveSession } = require('./live');
 
+const { snapshot } = require('./data');
+
 const MAX_COMMANDS = 1024;
 
 function playback(source) {
@@ -23,7 +25,15 @@ function playback(source) {
 }
 
 function inspector(source, live = false) {
-  let session = live ? liveSession(source) : playback(source);
+  return open(source, live, false);
+}
+
+function dataInspector(source) {
+  return open(source, true, true);
+}
+
+function open(source, live, data) {
+  let session = live ? liveSession(source, data) : playback(source);
   const sites = locations(session.program, source);
   let state = session.advance();
   let breakpoint = null;
@@ -45,7 +55,7 @@ function inspector(source, live = false) {
     return {
       line: start.line, column: start.column, operation: visit.node.kind,
       function: frame.name, depth: visit.depth,
-      locals: frame.params.map((name, i) => ({
+      locals: data ? snapshot(session.program.data, frame, visit.env) : frame.params.map((name, i) => ({
         name, type: frame.types[i],
         value: frame.types[i] === 'Bool' ? Boolean(visit.env[i]) : visit.env[i],
       })),
@@ -96,4 +106,4 @@ function inspector(source, live = false) {
   return { initial: inspect(), command, close };
 }
 
-module.exports = { inspector };
+module.exports = { inspector, dataInspector };
