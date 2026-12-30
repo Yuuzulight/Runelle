@@ -15,6 +15,17 @@ function lowerRepeats(mod) { return planModule(mod,1); }
 
 // Multi-site profiles share one static count across functions and both arms.
 // Runtime iterations are still bounded by the validated steps and shared fuel.
+function lowerAllocated(mod) {
+  const {allocate,maxSites}=require('./repeat-layout');
+  return allocate(planModule(mod,maxSites,16));
+}
+function compileAllocated(mod,target) {
+  if (target !== 'linux-x64') throw Error('Unsupported slots target');
+  const {frames,sites}=lowerAllocated(mod);
+  const labels=sites.map(()=>({loop:Symbol(),exit:Symbol()}));
+  return encode(frames,false,false,labels);
+}
+
 function lowerFourSites(mod) { return planModule(mod,4,16); }
 function compileFourSites(mod,target) {
   if (target !== 'linux-x64') throw Error('Unsupported slots target');
@@ -168,7 +179,7 @@ function compileWindows(mod,target) {
   return encode(lowerRepeats(mod).frames,true);
 }
 
-function encode(frames,windows=false,wide=false) {
+function encode(frames,windows=false,wide=false,labelsBySite=null) {
   const plan = frames.at(-1);
   const multi = frames.length > 1;
   const bytes = [], fixups = [], labels = new Map();
@@ -210,7 +221,7 @@ function encode(frames,windows=false,wide=false) {
       } else if (s.op === 'repeat') {
         // Unsigned range check rejects negative counts too. Bad count
         // retains remaining fuel, unlike a failed instruction charge.
-        const loop = Symbol(), exit = Symbol();
+        const {loop,exit}=labelsBySite ? labelsBySite[s.site] : {loop:Symbol(),exit:Symbol()};
         access('8b4d',s.count);
         emit('81f9'); word(10000); branch('0f87','badCount');
         access('8b45',s.seed);
@@ -299,4 +310,4 @@ function encode(frames,windows=false,wide=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { compileDarwinFour,compileWindowsFour, lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerAllocated,compileAllocated, compileDarwinFour,compileWindowsFour, lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

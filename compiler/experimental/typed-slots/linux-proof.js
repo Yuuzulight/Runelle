@@ -12,9 +12,10 @@ const { fixed } = require('./fixtures');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
+const allocated = process.argv[2] === '--allocated';
 const four = process.argv[2] === '--four-sites';
-const both = four || process.argv[2] === '--wide-pairs';
-const profile = both ? require('./wide-profile').profile(four) : null;
+const both = allocated || four || process.argv[2] === '--wide-pairs';
+const profile = both ? require('./wide-profile').profile(four,allocated) : null;
 const wide = both || process.argv[2] === '--wide-calls';
 const pairs = process.argv[2] === '--pairs';
 const sources = wide || pairs || process.argv[2] === '--source';
@@ -62,7 +63,7 @@ try {
     const { text,type }=(both ? profile.compile : wide ? require('./index').compileWideCalls : pairs ? compileRepeatPair : repeats ? compileRepeats : calls ? compileCalls : compileSlots)(mod,'linux-x64');
     assert.equal(type,mod.functions[mod.entry].returnType);
     const used=evaluateModule(mod).fuelUsed;
-    if(four||pairs) assert.equal(used,fixture.used,name);
+    if(allocated||four||pairs) assert.equal(used,fixture.used,name);
     assert(budgets.includes(used) && budgets.includes(used-1));
     if (used<10000) assert(budgets.includes(used+1));
     run('as',['--64','-o','reference.o'],assembly(mod,repeats,sources ? undefined : calls));
@@ -94,7 +95,7 @@ try {
     const exe=read('probe');
     const info=run('readelf',['-W','-S','-s','probe']).toString();
     assert(linkedText(info,exe).equals(expected));
-    const wasm=both ? require('./wide-wasm').replay(mod,fixture,four) : null;
+    const wasm=both ? require('./wide-wasm').replay(mod,fixture,profile.flag) : null;
     if(wasm){
       evidence.wasmHash=createHash('sha256').update(wasm.bytes).digest('hex');
       const pin=profile.pins.find(p=>p.source===evidence.sourceHash);

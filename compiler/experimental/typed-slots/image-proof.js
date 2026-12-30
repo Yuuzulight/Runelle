@@ -6,9 +6,10 @@ const {join}=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {evaluateModule}=require('../../../ir/evaluator');
+const allocated=process.argv[2]==='--allocated';
 const four=process.argv[2]==='--four-sites';
-const wide=four||process.argv[2]==='--wide-pairs';
-const profile=wide?require('./wide-profile').profile(four):null;
+const wide=allocated||four||process.argv[2]==='--wide-pairs';
+const profile=wide?require('./wide-profile').profile(four,allocated):null;
 const pairs=process.argv[2]==='--pairs';
 assert.deepEqual(process.argv.slice(2),wide?[profile.flag]:pairs?['--pairs']:[]);
 const {compileSource,compilePairSource}=require('./source');
@@ -48,7 +49,7 @@ try {
     assert.deepEqual(evaluateModule(m),r);
     assert.equal(r.ok?r.value:r.fault,want);
     assert.equal(type,m.functions[m.entry].returnType);
-    if(four||pairs)assert.equal(r.fuelRemaining,10000-used,name);
+    if(allocated||four||pairs)assert.equal(r.fuelRemaining,10000-used,name);
     const raw=typeof want!=='string'?Number(want):{Overflow:2147483648,Division:2147483649,Limit:2147483650}[want];
     if(r.ok)assert.equal(r.raw,raw,name);
     // Independent fresh API and actual stdin command builds must both

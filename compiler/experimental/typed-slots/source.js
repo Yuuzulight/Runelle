@@ -3,7 +3,7 @@
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
-const {lowerFourSites,compileFourSites,lowerWidePair,compileWidePair,lowerWideCalls,compileWideCalls,lowerRepeats,compileRepeats,lowerRepeatPair,compileRepeatPair}=require('./index');
+const {lowerAllocated,compileAllocated,lowerFourSites,compileFourSites,lowerWidePair,compileWidePair,lowerWideCalls,compileWideCalls,lowerRepeats,compileRepeats,lowerRepeatPair,compileRepeatPair}=require('./index');
 
 const {command,requireTarget}=require('./source-command');
 
@@ -22,6 +22,7 @@ function compiler(plan,compile) {
     return {type,object:elf(text)};
   };
 }
+const compileAllocatedSource=compiler(lowerAllocated,compileAllocated);
 const compileFourSource=compiler(lowerFourSites,compileFourSites);
 const compileWidePairSource=compiler(lowerWidePair,compileWidePair);
 const compileWideSource=compiler(lowerWideCalls,compileWideCalls);
@@ -68,8 +69,9 @@ if (require.main===module) {
   const wide=args[1]==='--wide-calls';
   const both=args[1]==='--wide-pairs';
   const four=args[1]==='--four-sites';
-  if (four || both || pair || wide) args.splice(1,1);
-  const emit=four?compileFourSource:both?compileWidePairSource:wide?compileWideSource:pair?compilePairSource:compileSource;
+  const allocated=args[1]==='--allocated';
+  if (allocated || four || both || pair || wide) args.splice(1,1);
+  const emit=allocated?compileAllocatedSource:four?compileFourSource:both?compileWidePairSource:wide?compileWideSource:pair?compilePairSource:compileSource;
   command('source.js',(...inputs)=>emit(...inputs).object,args);
 }
-module.exports={compileFourSource,compileWidePairSource,compileWideSource,compileSource,compilePairSource};
+module.exports={compileAllocatedSource,compileFourSource,compileWidePairSource,compileWideSource,compileSource,compilePairSource};

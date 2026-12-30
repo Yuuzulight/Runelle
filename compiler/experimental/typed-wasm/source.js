@@ -4,10 +4,11 @@ async function main(args) {
   const pair=args[1]==='--two-repeats';
   const wide=args[1]==='--wide-pairs';
   const four=args[1]==='--four-sites';
-  if(four||wide||pair)args.splice(1,1);
-  const {compileSource}=four?backend.fourSites:wide?backend.widePairs:pair?backend.twoRepeats:backend;
+  const allocated=args[1]==='--allocated';
+  if(allocated||four||wide||pair)args.splice(1,1);
+  const {compileSource}=allocated?backend.allocated:four?backend.fourSites:wide?backend.widePairs:pair?backend.twoRepeats:backend;
   if(args[0]!=='wasm32-unknown-unknown'||!(args.length===1||args.length===2&&args[1]==='--optimize'))
-    throw Error('Usage: source.js wasm32-unknown-unknown [--two-repeats|--wide-pairs|--four-sites] [--optimize] < input.runelle');
+    throw Error('Usage: source.js wasm32-unknown-unknown [--two-repeats|--wide-pairs|--four-sites|--allocated] [--optimize] < input.runelle');
   let size=0;
   const chunks=[];
   for await(const chunk of process.stdin){

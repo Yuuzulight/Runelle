@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
-const {compileFourSource,compileWidePairSource,compileSource,compilePairSource}=require('./source');
+const {compileAllocatedSource,compileFourSource,compileWidePairSource,compileSource,compilePairSource}=require('./source');
 const {command}=require('./source-command');
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
@@ -37,6 +37,10 @@ function driver() {
 `;
 }
 
+function buildAllocatedImage(source,target,optimize=false) {
+  if(arguments.length>3)throw Error('Invalid compiler options');
+  return link(compileAllocatedSource(source,target,optimize),source,optimize,true);
+}
 function buildFourImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
   return link(compileFourSource(source,target,optimize),source,optimize,true);
@@ -101,8 +105,9 @@ if(require.main===module) {
   const pair=args[1]==='--two-repeats';
   const wide=args[1]==='--wide-pairs';
   const four=args[1]==='--four-sites';
-  if(four||wide||pair)args.splice(1,1);
-  const build=four?buildFourImage:wide?buildWidePairImage:pair?buildPairImage:buildImage;
+  const allocated=args[1]==='--allocated';
+  if(allocated||four||wide||pair)args.splice(1,1);
+  const build=allocated?buildAllocatedImage:four?buildFourImage:wide?buildWidePairImage:pair?buildPairImage:buildImage;
   command('image.js',(...inputs)=>build(...inputs).image,args);
 }
-module.exports={buildFourImage,buildWidePairImage,buildImage,buildPairImage};
+module.exports={buildAllocatedImage,buildFourImage,buildWidePairImage,buildImage,buildPairImage};

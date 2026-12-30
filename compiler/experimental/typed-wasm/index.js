@@ -1,7 +1,7 @@
 'use strict';
 // Direct MVP binary generation. No external assembler, memory, imports,
 // mutable globals, tables, indirect calls or host callbacks.
-const {lowerFourSites,lowerWidePair,lowerRepeats,lowerRepeatPair}=require('../typed-slots');
+const {lowerAllocated,lowerFourSites,lowerWidePair,lowerRepeats,lowerRepeatPair}=require('../typed-slots');
 const {lower}=require('../../scalar');
 const {fromScalarIR,MAX_FUEL,MAX_REPEAT,INT32_MAX}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
@@ -27,8 +27,9 @@ const tag={Overflow:2147483648,Division:2147483649,Limit:2147483650};
 function body(frame,entry) {
   // Local 0 holds remaining fuel. Parameters precede immutable SSA locals.
   const base=1+frame.params.length, acc=base+frame.slots.length;
-  const index=acc+1, wide=index+1;
-  const bytes=[2,frame.slots.length+2,0x7f,1,0x7e];
+  const scratch=frame.layout?.scratchWords ?? 2;
+  const index=acc+1, wide=acc+scratch;
+  const bytes=[2,frame.slots.length+scratch,0x7f,1,0x7e];
   const emit=(...ops)=>bytes.push(...ops);
   const i32=n=>emit(0x41,...leb(n,true));
   const i64=n=>emit(0x42,...leb(n,true));
@@ -64,6 +65,7 @@ function body(frame,entry) {
   // distinct SSA locals. A step call receives its own locals, even when
   // that step invokes a second repeat with the same local indices.
   function repeat(s) {
+    if(scratch!==2)throw Error('Missing repeat storage');
     slot(s.count);i32(MAX_REPEAT);emit(0x4b);guard('Limit'); // unsigned
     slot(s.seed);set(acc);i32(0);set(index);
     emit(0x02,0x40,0x03,0x40); // block, loop
@@ -134,4 +136,4 @@ function profile(plan) {
   return {compileTyped,compileSource};
 }
 
-module.exports={...profile(lowerRepeats),fourSites:profile(lowerFourSites),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};
+module.exports={...profile(lowerRepeats),allocated:profile(lowerAllocated),fourSites:profile(lowerFourSites),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};
