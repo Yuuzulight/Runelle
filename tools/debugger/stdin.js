@@ -2,7 +2,7 @@
 
 const { once } = require('node:events');
 const { Fault } = require('../../runelle/check');
-const { inspector, dataInspector } = require('./index');
+const { inspector, dataInspector, moduleInspector } = require('./index');
 
 async function send(message) {
   if (!process.stdout.write(JSON.stringify(message) + '\n')) await once(process.stdout, 'drain');
@@ -10,7 +10,7 @@ async function send(message) {
 
 async function main() {
   const flag = process.argv.length === 3 && process.argv[2];
-  if (process.argv.length !== 2 && flag !== '--live' && flag !== '--live-data') throw new Fault('Usage');
+  if (process.argv.length !== 2 && flag !== '--live' && flag !== '--live-data' && flag !== '--live-modules') throw new Fault('Usage');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   // One JSON string can escape every UTF-16 unit of an 8192-unit source.
   const buffer = Buffer.alloc(6 * 8192 + 3);
@@ -26,10 +26,15 @@ async function main() {
     }
     length = 0;
     if (!session) {
-      if (!line.startsWith('"')) throw new Fault('SourceFrame');
+      const linked = flag === '--live-modules';
+      if (!line.startsWith(linked ? '[' : '"')) throw new Fault('SourceFrame');
       let source;
       try { source = JSON.parse(line); } catch { throw new Fault('SourceFrame'); }
-      session = flag === '--live-data' ? dataInspector(source) : inspector(source, flag === '--live');
+      if (linked) {
+        if (!Array.isArray(source) || source.length < 2 || !source.every(s => typeof s === 'string'))
+          throw new Fault('SourceFrame');
+        session = moduleInspector(source[0], source.slice(1));
+      } else session = flag === '--live-data' ? dataInspector(source) : inspector(source, flag === '--live');
       await send(session.initial);
       return false;
     }

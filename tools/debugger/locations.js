@@ -5,9 +5,32 @@ const { positionedTokens } = require('../token-positions');
 
 // Checked nodes do not retain spans. Walk the already checked tree and
 // consume its exact spelling in lockstep. Never guess by searching a line.
-function locations(program, source) {
-  const tokens = [...positionedTokens(source, tokenize(source).tokens)];
+function locations(program, source, sources) {
   const sites = new Map();
+  if (!sources) {
+    walk(program, source, sites);
+    return sites;
+  }
+
+  // parseScalarModules has already validated all units. Replay the same
+  // resolver order as linkScalar: dependencies first, each definition once.
+  // The linked IDs cover private and unused declarations too. Never resolve
+  // a call by spelling alone or search another unit for a matching name.
+  const texts = new Map(sources.map(text => [tokenize(text).tokens[1].word, text]));
+  let index = 0;
+  function next() {
+    const fn = program.functions.get(index++);
+    if (!fn) throw new Fault('TraceLocation');
+    return fn;
+  }
+  require('../../runelle/modules').link(source, sources, (_, owner, resolve) =>
+    walk(program, owner === null ? source : texts.get(owner), sites, { owner, resolve, next }));
+  if (index !== program.functions.size) throw new Fault('TraceLocation');
+  return sites;
+}
+
+function walk(program, source, sites, linked) {
+  const tokens = [...positionedTokens(source, tokenize(source).tokens)];
   const names = new Map();
   let cursor = 0;
   const peek = () => tokens[cursor]?.word;
@@ -17,7 +40,7 @@ function locations(program, source) {
   }
   function expression(node, frame) {
     function mark() {
-      if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start });
+      if (!frame.contract) sites.set(node, { frame, start: tokens[cursor].start, owner: linked?.owner });
     }
     if (['field', 'size', 'push', 'at', 'fold', 'any', 'all', 'map', 'filter'].includes(node.kind)) {
       const [receiver, arg] = node.args;
@@ -107,9 +130,22 @@ function locations(program, source) {
     take(')');
   }
 
-  const themed = peek() === 'system';
-  take(themed ? 'system' : 'program');
-  for (const [name, def] of program.data) {
+  const library = linked?.owner != null;
+  const themed = peek() === (library ? 'domain' : 'system');
+  if (library) {
+    take(themed ? 'domain' : 'module');
+    take(linked.owner);
+  } else take(themed ? 'system' : 'program');
+  if (linked) {
+    while (peek() === 'import' || (themed && peek() === 'access')) {
+      const line = tokens[cursor++].start.line;
+      const from = tokens[cursor++].word;
+      take('.');
+      const key = tokens[cursor++].word;
+      names.set(linked.resolve(from, key, line), key);
+    }
+  }
+  for (const [name, def] of program.data ?? []) {
     const alias = { struct: 'form', enum: 'element' }[def.kind];
     take(themed && peek() === alias ? alias : def.kind);
     take(name); take('(');
@@ -126,7 +162,7 @@ function locations(program, source) {
     }
     take(')');
   }
-  for (const [name, fn] of program.functions) {
+  function declaration(name, fn) {
     names.set(fn, name);
     take(peek() === 'art' ? 'art' : 'fn');
     take(name);
@@ -148,10 +184,26 @@ function locations(program, source) {
     }
     take('{'); take('return'); expression(fn.body, frame); take('}');
   }
-  take('return');
-  expression(program.root, { name: null, params: [], types: [] });
+  const functions = new Map(), exposed = new Map();
+  if (linked) {
+    while (peek() === 'fn' || peek() === 'art' || peek() === 'export') {
+      const visible = peek() === 'export';
+      if (visible) take('export');
+      const name = tokens[cursor + 1].word;
+      const fn = linked.next();
+      declaration(name, fn);
+      functions.set(name, fn);
+      if (visible) exposed.set(name, fn);
+    }
+  } else {
+    for (const [name, fn] of program.functions) declaration(name, fn);
+  }
+  if (!library) {
+    take('return');
+    expression(program.root, { name: null, params: [], types: [] });
+  }
   if (cursor !== tokens.length) throw new Fault('TraceLocation');
-  return sites;
+  return { functions, exposed };
 }
 
 module.exports = { locations };

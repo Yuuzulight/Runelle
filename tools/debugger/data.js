@@ -55,4 +55,40 @@ function snapshot(data, frame, env) {
   }));
 }
 
-module.exports = { checkedData, snapshot };
+// Only a checked local and literal selectors are allowed. The command
+// reader caps the whole ASCII request at 64 bytes before parsing.
+function parsePath(path) {
+  if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:0|[1-9]\d?)\])*$/.test(path)) return null;
+  return path.match(/[A-Za-z_]\w*|\d+/g);
+}
+
+function pathSnapshot(data, frame, env, [root, ...selectors]) {
+  const index = frame.params.indexOf(root);
+  if (index < 0) return null;
+  let type = frame.types[index];
+  let value = env[index];
+  for (const selector of selectors) {
+    const def = data.get(type);
+    if (!def) return null;
+    if (def.kind === 'collection') {
+      if (!/^\d+$/.test(selector)) return null;
+      const i = Number(selector);
+      if (i >= value.length) return null;
+      type = def.element;
+      value = value[i];
+    } else {
+      // Resolve against the nominal declaration, never object properties.
+      const member = def.members.get(selector);
+      if (!member?.type) return null;
+      if (def.kind === 'enum' && member.index !== value.tag) return null;
+      type = member.type;
+      value = value.fields[def.kind === 'enum' ? 0 : member.index];
+    }
+  }
+  // Start the normal preview budget at this subtree. Never hand out
+  // references into the paused environment, even for an omitted suffix.
+  const [item] = snapshot(data, { params: [root], types: [type] }, [value]);
+  return { type, value: item.value };
+}
+
+module.exports = { checkedData, snapshot, parsePath, pathSnapshot };

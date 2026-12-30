@@ -211,6 +211,81 @@ A callback breakpoint can still stop each iteration. At a paused root,
 `step out` returns `NoFrame` without advancing. At a terminal stop both
 commands return the existing outcome. Use `quit` at any pause to cancel.
 
+## Inspect a nested value
+
+Start with `node --permission --allow-fs-read=. tools/debugger/stdin.js --live-data`
+and send these lines.
+
+```text
+"system\nform Row(n:Int,ok:Bool)\ncollection Rows(Row,2)\nelement Box(Empty,Full:Rows)\nart divide(x:Int)->Int {\n  return invoke div(8,x)\n}\nart use(box:Box)->Int {\n  return match(box){Full(xs)->invoke divide(xs.at(0).n),Empty()->0}\n}\nreturn invoke use(Box.Full(Rows().push(Row(2,true)).push(Row(0,false))))"
+break 6:17
+continue
+frame 1 box.Full[1].ok
+frame 1 xs[0].n
+frame 2 x
+frame 1 box.Empty
+inspect
+step out
+quit
+```
+
+The division pauses at step 18 with 9982 fuel. The first path returns
+Bool `false` at the caller's call site (line 9, column 38). The next two
+reads both return Int 2. The inactive variant returns `NoValue`.
+The division is still pending at line 6, column 17. Stepping out
+finishes with Int 4 and 9979 fuel.
+
+Begin with a parameter or active match binding in the requested frame.
+Append a case-sensitive field name or active payload variant with a dot,
+or a zero-based collection index in brackets (one or two decimal digits,
+no leading zeros). Each read gets a fresh frozen preview of up to 128
+values, so you can reach items omitted from a larger preview. Reads
+count toward the command limit and spend no execution fuel.
+
+Missing names, inactive or payload-free variants, wrong selector types
+and out-of-range indices return `NoValue`. An unavailable frame returns
+`NoFrame`. Expressions, calls, assignments, malformed paths and path
+requests outside live data mode return `Command`. The 64-byte command
+frame limit still applies, so some long paths cannot be requested.
+
+## Step through imported scalar functions
+
+Run `node --permission --allow-fs-read=. tools/debugger/stdin.js --live-modules`.
+Send one JSON array of source strings on a single line. The entry comes
+first, followed by all its dependencies in any order. Names come from
+checked `module` or `domain` headers. No path or URL is resolved.
+
+```text
+["system access Count.sum\nreturn invoke sum(3)","domain Count access Math.tick\nexport art sum(n:Int)->Int {\n  return repeat(n,1,tick)}","domain Math\nexport art tick(x:Int,i:Int)->Int {\n  return invoke add(x,i)}"]
+break Math:3:17
+continue
+stack
+frame 1
+step out
+continue
+continue
+quit
+```
+
+The first stop inside `tick` has 9995 fuel. Its caller is the `repeat`
+in `Count.sum` at 3:10, with `n = 3`. The entry calls `sum` at 2:15.
+The breakpoint interrupts `step out` at the next iteration. The final
+result is 4 after 14 charges.
+
+Use `break Math:3` for the first expression on line 3 of Math. A bare
+`break 3` targets only the entry. Location replies include `module`,
+which is null for the entry. The same coordinates can be valid in
+multiple units. An unknown module or missing site returns `NoSite`
+and leaves the current breakpoint in place.
+
+This mode uses the closed `parseScalarModules` profile. Supply 1–16
+reachable modules, at most 8192 UTF-16 units each including the entry
+and 32768 total. The entire encoded array must fit the existing 49155-byte
+frame. Qualified breakpoint commands must fit 64 bytes. This profile
+excludes contracts, constants, generic functions, traits, input, strings
+and composite types. It supports live scalar stepping and frame inspection
+only. It shares one execution budget across the entire graph.
+
 ## Commands
 
 | Command | Behavior |
@@ -218,6 +293,7 @@ commands return the existing outcome. Use `quit` at any pause to cancel.
 | `inspect` | Show the current stop without advancing. |
 | `stack` | List live call sites, innermost first, while paused or faulted. |
 | `frame 1` | Preview one live frame by depth without selecting it. |
+| `frame 1 box.Full[1].ok` | Read one typed path in `--live-data` while paused or faulted. |
 | `step` | Advance to the next expression visit or terminal result. |
 | `step over` | Finish the current expression in live mode. |
 | `step out` | Resume until the next shallower live frame. |
