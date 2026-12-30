@@ -26,6 +26,7 @@ module.exports=function listing(ops,regs) {
       case 'load':push(wide+'movl '+m+',%eax');break;
       case 'store':push(wide+'movl %eax,'+m);break;
       case 'length':push('movl 3080(%rsp),%eax');break;
+      case 'boundedRead':push('movzbl 3084(%rsp,%rax),%eax');break;
       case 'read':push('cmpl 3080(%rsp),%eax');j('ae','bounds');push('movzbl 3084(%rsp,%rax),%eax');break;
       case 'count':push('cmpl $10000,%eax');j('a','limit');break;
       case 'finished':push(wide+'cmpl '+m+',%eax');j('ae',b);break;

@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const carry=process.argv[2]==='carry';
+const bounds=process.argv[2]==='bounds';
+const carry=bounds||process.argv[2]==='carry';
 const classes=carry||process.argv[2]==='classes';
 const sequence=classes||process.argv[2]==='sequence';
 const registers=sequence||process.argv[2]==='registers';
@@ -108,6 +109,15 @@ function build(s) {
     assert.deepEqual(regs,result.regs);
     if(result.object.equals(object)) assert.deepEqual(result.ops,ops);
     else assert(require('./carry/proof')(ops,result.ops,regs));
+    ({ops,object}=result);
+  }
+  if(bounds) {
+    const next=require('./bounds').compileBounds;
+    const result=next(s,target);
+    assert.deepEqual(next(s,target),result);
+    assert.deepEqual(regs,result.regs);
+    if(result.object.equals(object)) assert.deepEqual(result.ops,ops);
+    else assert(require('./bounds/proof')(ops,result.ops,regs));
     ({ops,object}=result);
   }
   tool('as',['--64','-o','ref.o'],reference(ops,regs));
@@ -335,6 +345,38 @@ function study() {
       assert.equal(plan.ops.some(o=>o[0]==='branch'),eligible);
       if(!eligible) assert.deepEqual(plan,require('./byteclass').compileClass(s,target));
       qualify(s,views);extra++;
+    }
+  }
+  if(bounds) {
+    const next=require('./bounds').compileBounds;
+    const word=require('./words/source').source;
+    for(const t of ['win32-x64','linux-arm64','darwin-arm64',undefined])
+      assert.throws(()=>next(word,t),/Unsupported target/);
+    assert.throws(()=>next(word,target,{}),/Unsupported target/);
+    const check=(s,eligible,inputs)=>{
+      const p=next(s,target);
+      assert.equal(p.ops.some(o=>o[0]==='boundedRead'),eligible,s);
+      if(!eligible) assert.deepEqual(p,require('./carry').compileCarry(s,target));
+      qualify(s,inputs);extra++;
+    };
+    const all=Array.from({length:257},(_,n)=>Buffer.alloc(n,255));
+    for(const [expr,count,eligible] of [
+      ['byte(input(),i)','length(input())',true],
+      ['add(byte(input(),i),x)','length(input())',true],
+      ['byte(input(),i)','256',false],
+      ['byte(input(),x)','length(input())',false],
+      ['byte(input(),add(i,1))','length(input())',false],
+      ['byte(input(),-1)','length(input())',false],
+      ['byte(input(),i)','add(length(input()),1)',false]]) {
+      check('program input Bytes fn f(x:Int,i:Int)->Int{return '+expr+
+        '} return repeat('+count+',0,f)',eligible,all);
+    }
+    // Wrapper, identity repeat and arguments cost 4+k. Then 7 to the first step.
+    const cut=word.lastIndexOf('return endpoint');
+    for(const left of [0,4,8,9,10,20,21,22,23,24,25,26,27,28,29,30,49,50,51,57,58,59]) {
+      const s=word.slice(0,cut)+'fn id(x:Int,i:Int)->Int{return x} fn wrap(z:Int)->Int{'+
+        word.slice(cut)+'} return wrap(repeat('+(9989-left)+',0,id))';
+      check(s,true,['','0','A','a','_','!','@','[','00','A0','0!'].map(v=>Buffer.from(v)));
     }
   }
   console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)+(registers?4:0)+extra),'malformed native lengths verified');
