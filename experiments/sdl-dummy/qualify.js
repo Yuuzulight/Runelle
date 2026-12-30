@@ -4,15 +4,26 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { encodeReplay, width, height } = require('./profile');
+const { encodeReplay, encodeTiles, width, height } = require('./profile');
 const { handlers, record, scene, capacity } = require('./fixtures');
+
+const { recordTiles, layers } = require('./tiles');
 
 function reference(frames) {
   // Original live commands in reverse paint order. No wire decoding here.
   const rgb = [];
   for (const frame of frames) {
+    const tile = frame.state.tile;
+    const pixels = tile && Buffer.from(tile.rgba,'hex');
     const commands = [...frame.commands].reverse();
     for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+      if (tile && x>=tile.x && x<tile.x+tile.w && y>=tile.y && y<tile.y+tile.h) {
+        const offset = ((y-tile.y)*tile.w+x-tile.x)*4;
+        if (pixels[offset+3] === 255) {
+          rgb.push(pixels[offset],pixels[offset+1],pixels[offset+2]);
+          continue;
+        }
+      }
       const top = commands.find(({bounds:b}) =>
         x>=b.x && x<b.x+b.width && y>=b.y && y<b.y+b.height);
       const color = top ? parseInt(top.fill.slice(1),16) : 0;
@@ -57,6 +68,26 @@ function qualify() {
       assert.deepEqual(actual,reference(frames));
     }
     console.log('SDL2 dummy video passed: 14 frames, 3 sessions, 14 refusals');
+    const args = ['--dummy-tiles'];
+    const full = encodeTiles(recordTiles(layers(capacity,true)).trace);
+    assert.equal(full.length,10029);
+    run(packet,3,args);
+    run(full,3);
+    // First tile starts after the header, count and 32 rectangles.
+    const pos = 5+1+32*7;
+    for (const [offset,value] of [[pos,49],[pos+1,33],[pos+2,0],[pos+3,17],
+      [pos+7,1],[full.length-1,254]]) {
+      const bad = Buffer.from(full);
+      bad[offset] = value;
+      run(bad,3,args);
+    }
+    for (const bad of [full.subarray(0,pos+3),full.subarray(0,-1),Buffer.concat([full,Buffer.of(0)])])
+      run(bad,3,args);
+    for (const batches of [layers(scene),layers(capacity,true)]) {
+      const {frames,trace} = recordTiles(batches);
+      assert.deepEqual(run(encodeTiles(trace),0,args),reference(frames));
+    }
+    console.log('SDL2 dummy tiles passed: 11 frames, 2 sessions, 11 refusals');
   } finally {
     fs.rmSync(cwd,{recursive:true,force:true});
   }

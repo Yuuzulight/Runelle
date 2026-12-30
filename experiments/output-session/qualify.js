@@ -7,22 +7,33 @@ const { openOutput } = require('./session');
 const { fixture } = require('../sdl-audio/profile');
 const { record, scene, capacity } = require('../sdl-dummy/fixtures');
 
+const { recordTiles, layers } = require('../sdl-dummy/tiles');
+
 function reference(frames) {
   const rgb = Buffer.alloc(frames.length*64*48*3);
-  for (const {frameIndex,commands} of frames) {
+  for (const {frameIndex,commands,state} of frames) {
     for (const {bounds:{x,y,width,height},fill} of commands) {
       const color = parseInt(fill.slice(1),16);
       for (let row=y; row<y+height; row++)
         for (let col=x; col<x+width; col++)
           rgb.writeUIntBE(color,((frameIndex*48+row)*64+col)*3,3);
     }
+    if (state.tile) {
+      const {x,y,w,h,rgba} = state.tile;
+      for (let i=0; i<w*h; i++) {
+        const pixel = parseInt(rgba.slice(i*8,i*8+8),16);
+        if ((pixel & 255) === 0) continue;
+        const offset = (frameIndex*48+y+Math.floor(i/w))*64+x+i%w;
+        rgb.writeUIntBE(pixel>>>8,offset*3,3);
+      }
+    }
   }
   return rgb;
 }
 
-function run(grant, batches) {
+function run(grant, batches, tiled=false) {
   const n = batches.length;
-  const live = grant.allowDummyVideo ? record(batches) : undefined;
+  const live = grant.allowDummyVideo ? (tiled ? recordTiles(batches) : record(batches)) : undefined;
   let cwd, closes = 0;
   const order = [];
   function native(kind, input) {
@@ -34,7 +45,7 @@ function run(grant, batches) {
       source,'-l:libSDL2-2.0.so.0','-o',exe],
       {cwd,env:{PATH:'/usr/bin:/bin',TMPDIR:cwd},timeout:15000});
     assert.equal(build.status,0,build.error?.message || build.stderr?.toString());
-    const result = spawnSync(exe,[video ? '--dummy-only' : '--dummy-output-only'],{
+    const result = spawnSync(exe,[video ? (tiled ? '--dummy-tiles' : '--dummy-only') : '--dummy-output-only'],{
       cwd,input,env:{SDL_VIDEODRIVER:'dummy',SDL_AUDIODRIVER:'dummy'},
       timeout:5000,killSignal:'SIGKILL',maxBuffer:73728,
     });
@@ -63,7 +74,7 @@ function run(grant, batches) {
   } finally { session.close(); }
   assert.deepEqual(order,[...(live ? ['video'] : []),...(grant.allowDummyAudio ? ['audio'] : [])]);
   assert.equal(closes,1);
-  console.log(n,'frames passed',order.join(' then '),'with one host cleanup');
+  console.log(n,tiled ? 'tile frames passed' : 'frames passed',order.join(' then '),'with one host cleanup');
 }
 
 if (require.main === module) {
@@ -73,5 +84,10 @@ if (require.main === module) {
   if (!flags.length || flags.length !== Number(allowDummyVideo)+Number(allowDummyAudio))
     throw Error('Use --allow-dummy-video and/or --allow-dummy-audio once each');
   if (process.platform !== 'linux' || process.arch !== 'x64') throw Error('Requires Linux x64');
-  for (const frames of [scene,capacity]) run({allowDummyVideo,allowDummyAudio},frames);
+  const grant = {allowDummyVideo,allowDummyAudio};
+  for (const frames of [scene,capacity]) run(grant,frames);
+  if (allowDummyVideo) {
+    run(grant,layers(scene),true);
+    run(grant,layers(capacity,true),true);
+  }
 }

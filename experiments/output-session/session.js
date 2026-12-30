@@ -61,7 +61,9 @@ function openOutput(grant, adapter) {
     try {
       if (draw !== (videoTrace !== undefined)) throw Error('VideoGrantMismatch');
       if (play !== (audioTrace !== undefined)) throw Error('AudioGrantMismatch');
-      if (draw) {
+      if (draw && videoTrace?.frames?.[0]?.events?.[0]?.type === 'tile') {
+        pixels = video.encodeTiles(videoTrace);
+      } else if (draw) {
         pixels = video.encodeReplay(videoTrace,handlers);
         for (const [i,frame] of videoTrace.frames.entries()) {
           const [event] = frame.events;

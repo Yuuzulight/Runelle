@@ -6,7 +6,7 @@ From the repository root, run the offline tests and the opt-in Linux
 x64 qualification separately.
 
 ```sh
-node --test runtime/app/app.test.js experiments/sdl-dummy/profile.test.js experiments/sdl-audio/profile.test.js experiments/sdl-audio/commands.test.js experiments/output-session/session.test.js
+node --test runtime/app/app.test.js experiments/sdl-dummy/profile.test.js experiments/sdl-dummy/tiles.test.js experiments/sdl-audio/profile.test.js experiments/sdl-audio/commands.test.js experiments/output-session/session.test.js
 node experiments/output-session/qualify.js --allow-dummy-video --allow-dummy-audio
 ```
 
@@ -51,3 +51,40 @@ against live RGB pixels and exact queued byte counts.
   traces have no shared public session identity. A production integration
   would need a reviewed audio command schema, shared timeline, explicit
   host permissions and a policy for partial delivery.
+
+## Additional video profile
+
+Video-enabled runs also exercise [RGBA upload](../sdl-dummy/README.md#rgba-tile-upload)
+in separate three-frame and eight-frame sessions. The RDV2 packet cap is
+10029 bytes. Audio-only runs do not create a video adapter or texture.
+The original RDV1 and audio profiles and their limits remain unchanged.
+
+## Manual target qualification still required
+
+The current helper always selects dummy drivers. A visible backend requires
+a separate reviewed implementation. Do not change driver environment values
+to try to qualify a physical device with this harness.
+
+1. Obtain approval for a dedicated test host and the exact output being
+   tested. Record the full Git commit, OS, CPU, compiler, SDL runtime and
+   driver versions, renderer, display scale, and output configuration.
+   Start with audio disabled. Keep input capture and networking disabled.
+2. On each target, first run the offline tests and both original dummy
+   harnesses. Then run the combined harness with each grant alone and
+   together. Require full pixel equality and one cleanup per session.
+   Port the SDL declarations against official target headers before testing
+   another ABI. Recheck byte order, pitch and renderer output dimensions.
+3. For an explicitly approved display test, use the same generated fixtures
+   at 64 by 48 logical pixels, unscaled or integer nearest-neighbor scaled.
+   Compare every pre-present readback byte to the independent CPU oracle
+   and separately inspect visible channel order, transparent holes, last
+   row and column, frame clearing and order. Verify close during rendering,
+   renderer loss, repeated startup and shutdown, and no residual resources.
+4. Audio requires independent approval and a separately reviewed,
+   level-limited test signal and output path. Never route the full-scale
+   dummy stress pattern to speakers. Verify negotiated format, bounded
+   queue and drain, interruption, failure and shutdown without recording
+   or microphone access. Any timing or synchronization claim also requires
+   a defined clock, tolerance and measured results on that target.
+5. Keep a per-target pass/fail record including refusals and cleanup.
+   Missing approval, missing drivers or untested delivery remain pending.

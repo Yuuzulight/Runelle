@@ -9,7 +9,7 @@ command. No runtime or application imports the experiment.
 ## Run from the checkout root
 
 ```sh
-node --test runtime/app/app.test.js experiments/sdl-dummy/profile.test.js
+node --test runtime/app/app.test.js experiments/sdl-dummy/profile.test.js experiments/sdl-dummy/tiles.test.js
 node experiments/sdl-dummy/qualify.js --allow-dummy-video
 ```
 
@@ -58,3 +58,32 @@ audio, timing, GPU rendering and other platforms remain unverified. A
 visible backend would need its own explicit grant, bounded OS event mapping,
 close handling and device-specific qualification. Replay must stay offline
 by default.
+
+## RGBA tile upload
+
+The additional RDV2 profile uses one private `tile` event per frame.
+The public command buffer still emits rectangles only. Each event replaces
+the replay state with `{rects,tile:{x,y,w,h,rgba}}`. The state hash covers
+the input pixels. The command hash covers the rectangle layer. Each trace
+contains just one profile. The same explicit video grant is required.
+
+Coordinates are integer pixel offsets in the 64 by 48 viewport. The
+entire tile must fit. Both dimensions range from 1 to 16. Pixel data
+is lowercase hexadecimal RGBA, eight characters per pixel in row-major
+order, without padding. Alpha 00 preserves the destination and ff replaces
+it. Partial alpha is refused to avoid platform-dependent rounding.
+
+RDV2 retains the RDV1 frame count and per-frame rectangle records. Each
+frame appends x, y, w, h as four unsigned bytes and exactly 4 × w × h
+pixel bytes. Eight frames with 32 rectangles and a 16 by 16 tile each
+take 10029 bytes. The helper checks the entire packet before starting SDL.
+Only the internal `--dummy-tiles` mode accepts this version. The old
+`--dummy-only` mode still accepts RDV1 only.
+
+A single static SDL texture is live at a time. The helper uploads RGBA
+using the little-endian ABGR8888 format and a pitch of 4 × w, copies it
+over the rectangles without scaling, reads RGB24 and destroys the texture
+after presentation or on failure. The standalone oracle checks live pixels
+in reverse paint order. The combined oracle paints rectangles then applies
+opaque source pixels. Both compare every RGB byte. The extra 11 frames
+cover a one-pixel edge tile, odd row widths, transparency and maximum size.
