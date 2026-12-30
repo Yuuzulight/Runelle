@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test');
-const {mapRecord,filterRecord}=require('./form-pair-record-oracle');
+const {mapRecord,filterRecord,record}=require('./form-pair-record-oracle');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
@@ -17,69 +17,11 @@ const rows=[...groups[0].fields,[true,0,true,2147483647],
   [true,2147483647,true,1],[true,-2147483648,true,-2],Array(8).fill([true,-1]).flat()];
 const budgets=[...Array.from({length:504},(_,i)=>i),9999,10000];
 const calls=budgets.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
-const predicate=groups[0].programs[1];
-const renamed=predicate.replaceAll('Parcel','Entry').replaceAll('weight','amount');
-const prefix=n=>Array(n).fill([true,42]).flat();
-const checks=[...Array.from({length:9},(_,i)=>prefix(i)),
-  [true,1],[true,0],[false,0],[true,0,false,0],[true,-1,true,0],[true,43,true,0],
-  [true,-2147483648,true,0],[true,2147483647,true,0],[...prefix(7),true,0],
-  [...prefix(7),true,43],Array(8).fill([false,-1]).flat()];
-for(let i=0;i<7;i++) checks.push([...prefix(i),false,0,true,0]);
+const {programs:[predicate,renamed],rows:checks}=require('./form-pair-all8-cases');
 const fixtures=[
   ...programs.map(s=>({s,emit:compile,frames:rows,all:false})),
   ...[predicate,renamed].map(s=>({s,emit:compileAll,frames:checks,all:true}))
 ];
-function record(xs,budget,all){
-  const out=Buffer.alloc(144);
-  out.fill(255,88);
-  let spent=0,total=0;
-  function charge(n){
-    if(spent+n>budget){spent=budget;throw 'Limit';}
-    spent+=n;
-  }
-  function add(x,y){
-    const z=x+y;
-    if((z|0)!==z) throw 'Overflow';
-    return z;
-  }
-  let result;
-  try {
-    charge(6);
-    for(let i=0;i<xs.length;i+=2){
-      charge(xs[i+1]<0?53:51);
-      out.writeUInt32LE(i/2+1,8);
-      out.writeUInt32LE(Number(xs[i]),16+4*i);
-      out.writeInt32LE(xs[i+1],20+4*i);
-    }
-    if(all){
-      let value=true;
-      for(let i=0;i<xs.length;i+=2){
-        charge(3);
-        if(!xs[i]){charge(1);value=false;break;}
-        charge(6);
-        const d=BigInt(xs[i+1]);
-        if(!d)throw 'Division';
-        if(42n/d<=0n){value=false;break;}
-      }
-      out.writeInt32LE(Number(value));result={value,spent};
-    }else{
-      charge(1);
-      for(let i=0;i<xs.length;i+=2){
-        charge(3);
-        if(xs[i]){charge(6);total=add(total,add(xs[i+1],i/2));}
-        else charge(1);
-      }
-      out.writeInt32LE(total);result={value:total,spent};
-    }
-  }catch(fault){
-    assert(['Overflow','Division','Limit'].includes(fault));
-    out.writeUInt16LE(fault==='Overflow'?1:fault==='Division'?2:3,6);
-    result={fault,spent};
-  }
-  out.writeUInt16LE(spent,4);
-  return {out,result};
-}
-
 test('PairInput3 Win64 exact source, host identity, shape and malformed transport',()=>{
   const [s,other]=programs,w=model.lower(s),codec=variable(s);
   assert.throws(()=>compile(s,w,'linux-x64'));
