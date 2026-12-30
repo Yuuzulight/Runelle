@@ -1,5 +1,7 @@
 # Closed scalar module graphs on Linux x64 and Wasm
 
+See [the separate 16-function replay](MODULE16.md) for larger graphs.
+
 This opt-in proof uses the private constant linker from #323 and the
 [Wasm entry](../module-runes-wasm/index.js) from #327. It adds a Linux
 ELF build API to the existing experimental [typed slot emitter](../typed-slots/source.js).

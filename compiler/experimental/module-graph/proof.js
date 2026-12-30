@@ -3,15 +3,16 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const {join} = require('node:path');
-const {graphs} = require('./graphs');
+const {graphs,graphs16} = require('./graphs');
 const {refusals,check} = require('./checks');
 const {fromScalarIR} = require('../../../ir/schema');
 const {assembly} = require('../typed-slots/linux-assembly');
 const {validate} = require('../typed-slots/linux-object-check');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
-assert.deepEqual(process.argv.slice(2),['--linux-x64']);
-refusals();
+const wide = process.argv[3]==='--module16';
+assert.deepEqual(process.argv.slice(2),wide?['--linux-x64','--module16']:['--linux-x64']);
+refusals(wide);
 const cwd = fs.mkdtempSync('/tmp/rn-graph-');
 const read = file => fs.readFileSync(join(cwd,file));
 const write = (file,data) => fs.writeFileSync(join(cwd,file),data);
@@ -43,7 +44,7 @@ function cli({entry,libs,want},first) {
 // All graph functions take just the i32 fuel word and return a packed i64.
 // Only execute has no parameters. Check the exact fixed-size section prefix.
 function load(bytes,n) {
-  assert(n>=6 && n<=8 && bytes.length<=65536 && WebAssembly.validate(bytes));
+  assert(n>=6 && n<=(wide?16:8) && bytes.length<=65536 && WebAssembly.validate(bytes));
   const prefix = Buffer.from([0,97,115,109,1,0,0,0,
     1,5*n+5,n+1,...Array(n).fill([96,1,127,1,126]).flat(),96,0,1,126,
     3,n+2,n+1,...Array(n+1).keys(),
@@ -96,14 +97,14 @@ int main(void) {
   return fflush(stdout)!=0;
 }`);
   let count = 0, orders = 0;
-  for (const graph of graphs()) {
+  for (const graph of (wide?graphs16:graphs)()) {
     const {name,want,cost} = graph;
     cli(graph,count===0);
-    const {ir,object,bytes} = check(graph);
+    const {ir,object,bytes} = check(graph,wide);
     const api = load(bytes,ir.length);
     const out = native(ir,object);
     assert.equal(out.length,16*10001);
-    const raw = want==='Division'?2147483649n:want==='Overflow'?2147483648n:BigInt(want);
+    const raw = want==='Limit'?2147483650n:want==='Division'?2147483649n:want==='Overflow'?2147483648n:BigInt(want);
     assert.equal(api.execute(),raw);
     for (let fuel=0;fuel<=10000;fuel++) {
       const value = fuel<cost ? 2147483650n : raw;
@@ -116,7 +117,7 @@ int main(void) {
     count++;
     orders += 1+graph.libs.length;
   }
-  assert.equal(count,40);
+  assert.equal(count,wide?33:40);
   console.log(count,'graphs,',orders,'order checks,',count*10001,'observations per backend');
 } finally {
   fs.rmSync(cwd,{recursive:true,force:true});

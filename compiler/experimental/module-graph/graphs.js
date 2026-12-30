@@ -5,6 +5,10 @@ function graph(shared,left,right,mode) {
   if (![shared,left,right].every(n => Number.isInteger(n) && n>=0) ||
       shared+left+right>3 || !['int','bool','division','overflow'].includes(mode))
     throw Error('Outside graph corpus');
+  return build(shared,left,right,mode);
+}
+
+function build(shared,left,right,mode) {
   const libs = ['domain Seed rune enabled:Bool=not(false); rune n:Int=add(2,4); '+
     'export art seed()->Int{return if enabled {n} else {div(1,0)}}'];
   function extend(parent,count,prefix,delta) {
@@ -53,4 +57,24 @@ function* graphs() {
   for (let s=0;s<=2;s++) for (let l=0;l<=2-s;l++) for (let r=0;r<=2-s-l;r++)
     for (const mode of ['int','bool','division','overflow']) yield graph(s,l,r,mode);
 }
-module.exports = {graph,graphs};
+// One shape at every newly accepted count, 9 through 16 inclusive.
+// The final shape has a longest path of 12 frames including the entry.
+function* graphs16() {
+  for (const [s,l,r] of [[3,0,0],[0,3,1],[1,0,4],[0,3,3],[2,4,1],[6,1,1],[1,3,5],[5,3,2]])
+    for (const mode of ['int','bool','division','overflow']) yield build(s,l,r,mode);
+
+  // Cheap static graph, expensive dynamic fanout. F(0) visits the call
+  // and literal. Each level adds one call and two adds plus three F(n-1).
+  const libs = ['module Level0 export fn f0()->Int{return 0}'];
+  let cost = 2;
+  for (let i=1;i<=8;i++) {
+    const child = 'f'+(i-1);
+    libs.push('module Level'+i+' import Level'+(i-1)+'.'+child+
+      ' export fn f'+i+'()->Int{return add('+child+'(),add('+child+'(),'+child+'()))}');
+    cost = 3+3*cost;
+  }
+  const edges = libs.map((_,i) => i?[i-1,i-1,i-1]:[]);
+  edges.push([8]);
+  yield {name:'fanout',entry:'program import Level8.f8 return f8()',libs,edges,cost,want:'Limit'};
+}
+module.exports = {graph,graphs,graphs16};
