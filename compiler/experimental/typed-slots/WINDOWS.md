@@ -28,3 +28,26 @@ The offline command requires GNU binutils with i386pep linker support. It accept
 The checker compares PE function ranges to assembler symbol offsets, checks section permissions, exception directory and unwind bytes, and rejects six mutations per image. The model reads GNU objdump's listing of the matching object. It checks direct targets, alignment, stack restoration and initialized local reads, and compares packed words at fixed and boundary budgets against ir/evaluator.js. This restricted model only implements the instructions and flag dependencies of these fixed listings. It does not load or execute machine code or validate arbitrary binaries.
 
 The tests pin all 93 Linux text bodies via the prior ordered digests. Coverage includes the 27 scalar source modules both before and after optimization. Modeled comparisons are offline evidence only. Windows MSVC linking, real ABI and nonvolatile-register probes, RtlVirtualUnwind and native first-fault and fuel parity remain pending. A future Windows qualification should check the same linked symbol and unwind data before a trusted caller exercises branch capture, nested call faults, count boundaries and step faults.
+
+## Opt-in pair replay on top of #255
+
+The existing compileWindows API retains its one-entry-site limit. compileWindowsPair uses the #252 checked planner and the same Win64 encoder. Up to two static sites across the module are admitted, including unused helpers and untaken arms, checked before optimization and again after. Calls always target earlier functions. The fixed frame gives each nested activation its own outgoing words at rsp+32 and rsp+40. Sequential sites reset both words. No linker, loader or execution is part of the source command.
+
+From a trusted repository root with Node 24, use a binary-safe shell such as cmd.exe or Bash and a fresh output path.
+
+    node compiler/experimental/typed-slots/win64-source.js windows-x64 --two-repeats --optimize < sum.runelle > sum.obj
+    node --test compiler/experimental/typed-slots/win64.test.js
+    node compiler/experimental/typed-slots/win64-native.js --check-only
+
+The target is explicit even for cross-compilation. Omit --optimize for plain lowering. The check-only command needs no assembler and executes no emitted code. Its ordered digest pins name, source SHA-256, object SHA-256, independent function offsets and packed word trace SHA-256 for all 112 cases. These were derived from the offline pass with GNU binutils 2.44 on Linux.
+
+    node compiler/experimental/typed-slots/win64-proof.js
+    node compiler/experimental/typed-slots/win64-proof.js --pairs
+
+The first log preserves the 93 original objects and cross-links. The second checks all 68 ordinary and optimized historical scalar cases plus 44 two-site cases from #252. It compares two deterministic GNU links per object and checks 70 budgets per case against the typed evaluator. Two-site observations are translated back to the frozen V8, Rust and Linux format. Cross-linked images are data only. Their entry is a function expecting a caller, not a Windows process startup stub.
+
+For native replay use a trusted Windows x64 checkout, Node 24 and the x64 Native Tools Command Prompt for Visual Studio 2022.
+
+    node compiler/experimental/typed-slots/win64-native.js
+
+This fixed test first checks all pins. It compiles one trusted C caller, links each checked CLI object twice with MSVC in a private directory, compares both PEs and checks the exact code, exception ranges and unwind recipe before launching the local probe. It requires each 560-byte stdout record to match 70 packed Win64 results. The final success line reports 112 images and 7,840 observations. Neither the CRT nor the linker is independently authenticated. A real Windows pass is required for a native claim. Explicit register-canary tests and RtlVirtualUnwind remain separate. No external images or additional arguments are accepted.
