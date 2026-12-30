@@ -107,10 +107,15 @@ function open(source, live, data) {
     }
     if (text === 'back' && session.back) state = session.back();
     else if (text === 'step') state = session.advance();
-    else if (text === 'continue') {
+    else if (text === 'continue' || (live && (text === 'step over' || text === 'step out'))) {
+      const start = state.visit;
+      if (text === 'step out' && start?.depth === 0) return { status: 'error', error: 'NoFrame' };
       while (state.visit) {
         state = session.advance();
-        if (state.visit?.node === breakpoint) break;
+        const next = state.visit;
+        if (!next || next.node === breakpoint) break;
+        if (text === 'step over' && next.level <= start.level) break;
+        if (text === 'step out' && next.depth < start.depth) break;
       }
     } else if (text === 'clear') {
       breakpoint = null;
