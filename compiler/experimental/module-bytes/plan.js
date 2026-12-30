@@ -18,12 +18,38 @@ const LIMITS = Object.freeze({
   maxRepeats: 1,
 });
 
-function planBytesFunction(fn, sites = null) {
+const EXTENDED_LIMITS = Object.freeze({
+  maxFunctions: 128,
+  maxCallDepth: 32,
+  maxBranchDepth: 32,
+  maxInstructions: 512,
+  maxSlots: 256,
+  maxParams: 16,
+  maxRepeats: 1,
+});
+
+function resolveLimits(options) {
+  if (options === undefined) return LIMITS;
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw Error('Invalid module bytes options');
+  }
+  for (const key of Object.keys(options)) {
+    if (key !== 'profile') {
+      throw Error('Unexpected module bytes option: ' + key);
+    }
+  }
+  const profile = options.profile === undefined ? 'default' : options.profile;
+  if (profile === 'default') return LIMITS;
+  if (profile === 'extended') return EXTENDED_LIMITS;
+  throw Error('Unsupported module bytes profile: ' + String(profile));
+}
+
+function planBytesFunction(fn, sites = null, limits = LIMITS) {
   const slots = [];
   let count = 0;
   function block(body, outer, depth) {
-    if (depth > LIMITS.maxBranchDepth) {
-      throw Error('Module bytes branch depth exceeds ' + LIMITS.maxBranchDepth);
+    if (depth > limits.maxBranchDepth) {
+      throw Error('Module bytes branch depth exceeds ' + limits.maxBranchDepth);
     }
     const scope = new Map(outer);
     function read(id) {
@@ -32,8 +58,8 @@ function planBytesFunction(fn, sites = null) {
     }
     const steps = [];
     for (const ins of body.instructions) {
-      if (++count > LIMITS.maxInstructions) {
-        throw Error('Module bytes instruction limit exceeds ' + LIMITS.maxInstructions);
+      if (++count > limits.maxInstructions) {
+        throw Error('Module bytes instruction limit exceeds ' + limits.maxInstructions);
       }
       const { op, cost } = ins;
       if (op === 'charge') {
@@ -77,8 +103,8 @@ function planBytesFunction(fn, sites = null) {
         default:
           throw Error('Unsupported module bytes instruction: ' + op);
       }
-      if (slots.length >= LIMITS.maxSlots) {
-        throw Error('Module bytes slot limit exceeds ' + LIMITS.maxSlots);
+      if (slots.length >= limits.maxSlots) {
+        throw Error('Module bytes slot limit exceeds ' + limits.maxSlots);
       }
       step.out = slots.length;
       slots.push({ id: ins.id, type: ins.type });
@@ -91,18 +117,19 @@ function planBytesFunction(fn, sites = null) {
   return { type: fn.returnType, slots, body };
 }
 
-function planBytesModule(mod) {
+function planBytesModule(mod, options) {
+  const limits = resolveLimits(options);
   validateBytesModule(mod);
-  if (mod.functions.length > LIMITS.maxFunctions || mod.entry !== mod.functions.length - 1) {
-    throw Error('Module bytes profile requires at most ' + LIMITS.maxFunctions + ' functions with entry last');
+  if (mod.functions.length > limits.maxFunctions || mod.entry !== mod.functions.length - 1) {
+    throw Error('Module bytes profile requires at most ' + limits.maxFunctions + ' functions with entry last');
   }
-  const sites = { remaining: LIMITS.maxRepeats };
+  const sites = { remaining: limits.maxRepeats };
   const frames = mod.functions.map((fn, index) => {
-    if (fn.params.length > LIMITS.maxParams) {
-      throw Error('Module bytes parameter limit exceeds ' + LIMITS.maxParams);
+    if (fn.params.length > limits.maxParams) {
+      throw Error('Module bytes parameter limit exceeds ' + limits.maxParams);
     }
     const budget = index === mod.entry ? sites : null;
-    return { params: fn.params.map(p => p.type), ...planBytesFunction(fn, budget) };
+    return { params: fn.params.map(p => p.type), ...planBytesFunction(fn, budget, limits) };
   });
   const depths = [];
   function depth(block) {
@@ -115,22 +142,23 @@ function planBytesModule(mod) {
   }
   for (const frame of frames) {
     const peak = depth(frame.body);
-    if (peak > LIMITS.maxCallDepth) {
-      throw Error('Module bytes call depth exceeds ' + LIMITS.maxCallDepth + ' frames');
+    if (peak > limits.maxCallDepth) {
+      throw Error('Module bytes call depth exceeds ' + limits.maxCallDepth + ' frames');
     }
     depths.push(peak);
   }
   return { entry: mod.entry, frames, depths };
 }
 
-function lowerModuleBytes(entry, libs) {
+function lowerModuleBytes(entry, libs, options) {
+  const limits = resolveLimits(options);
   if (typeof entry !== 'string' || !Array.isArray(libs)) {
     throw Error('Invalid module sources');
   }
   const ir = lowerModulesBytes(entry, libs);
   const mod = fromScalarBytesIR(ir);
-  const plan = planBytesModule(mod);
+  const plan = planBytesModule(mod, limits === LIMITS ? undefined : { profile: 'extended' });
   return { ...plan, ir, mod };
 }
 
-module.exports = { LIMITS, planBytesModule, lowerModuleBytes };
+module.exports = { LIMITS, EXTENDED_LIMITS, resolveLimits, planBytesModule, lowerModuleBytes };

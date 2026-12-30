@@ -6,11 +6,12 @@
 // instructions, zero imports, zero mutable globals, zero tables, zero indirect calls.
 const { MAX_FUEL, MAX_REPEAT, INT32_MAX } = require('../../../ir/schema');
 const { Fault } = require('../../../runelle/check');
-const { lowerModuleBytes } = require('./plan');
+const { EXTENDED_LIMITS, resolveLimits, lowerModuleBytes } = require('./plan');
 const { FRAME_BYTES, encodeFrame, openFrame } = require('./frame');
 
 const targetName = 'wasm32-unknown-unknown';
 const MAX_WASM = 65536;
+const MAX_WASM_EXTENDED = 262144;
 const tag = {
   Overflow: 2147483648,
   Division: 2147483649,
@@ -140,8 +141,8 @@ function readLebU(buf, pos) {
 // Verifies header, exact section order [1, 3, 5, 7, 10], zero imports,
 // memory limits (min=1, max=1), exact exports (memory, observe), and
 // zero trailing bytes.
-function validateWasm(bytes, expectedFnCount) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 8 || bytes.length > MAX_WASM) {
+function validateWasm(bytes, expectedFnCount, maxWasm = MAX_WASM) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 8 || bytes.length > maxWasm) {
     throw Error('Invalid Wasm size');
   }
   if (!WebAssembly.validate(bytes)) throw Error('Wasm validation failed');
@@ -183,7 +184,9 @@ function validateWasm(bytes, expectedFnCount) {
   return mod;
 }
 
-function encodeWasm({ entry, frames }) {
+function encodeWasm({ entry, frames }, options) {
+  const limits = resolveLimits(options);
+  const maxWasm = limits === EXTENDED_LIMITS ? MAX_WASM_EXTENDED : MAX_WASM;
   const types = frames.map(f => signature(f.params.length + 1));
   const functions = frames.map((_, i) => leb(i));
   const memories = [[0x01, 0x01, 0x01]]; // 1 page min, 1 page max
@@ -201,8 +204,8 @@ function encodeWasm({ entry, frames }) {
     ...section(10, bodies),
   ];
   const bytes = Buffer.from(data);
-  if (bytes.length > MAX_WASM) throw Error('Wasm exceeds 65536 bytes: ' + bytes.length);
-  validateWasm(bytes, frames.length);
+  if (bytes.length > maxWasm) throw Error('Wasm exceeds ' + maxWasm + ' bytes: ' + bytes.length);
+  validateWasm(bytes, frames.length, maxWasm);
   return { type: frames[entry].type, bytes };
 }
 
@@ -223,20 +226,25 @@ function decodePacked(packed, type) {
   };
 }
 
-function compileWasmModuleBytes(entry, libs, target) {
-  if (target !== targetName || arguments.length !== 3) {
+function compileWasmModuleBytes(entry, libs, target, options) {
+  if (target !== targetName || (arguments.length !== 3 && arguments.length !== 4)) {
     throw Error('Unsupported Wasm bytes target or options');
   }
-  const plan = lowerModuleBytes(entry, libs);
-  return { ...encodeWasm(plan), plan };
+  const limits = resolveLimits(options);
+  const opt = limits === EXTENDED_LIMITS ? { profile: 'extended' } : undefined;
+  const plan = lowerModuleBytes(entry, libs, opt);
+  return { ...encodeWasm(plan, opt), plan };
 }
 
 // Private Wasm host wrapper: validates snapshotInput / raw 264-byte frame
 // BEFORE touching linear memory or invoking compiled code.
-function bindWasmModuleBytes(entry, libs) {
-  if (arguments.length !== 2) throw Error('Expected module sources only');
-  const { type, bytes, plan } = compileWasmModuleBytes(entry, libs, targetName);
-  const mod = validateWasm(bytes, plan.frames.length);
+function bindWasmModuleBytes(entry, libs, options) {
+  if (arguments.length !== 2 && arguments.length !== 3) throw Error('Expected module sources only');
+  const limits = resolveLimits(options);
+  const opt = limits === EXTENDED_LIMITS ? { profile: 'extended' } : undefined;
+  const maxWasm = limits === EXTENDED_LIMITS ? MAX_WASM_EXTENDED : MAX_WASM;
+  const { type, bytes, plan } = compileWasmModuleBytes(entry, libs, targetName, opt);
+  const mod = validateWasm(bytes, plan.frames.length, maxWasm);
   const { memory, observe } = new WebAssembly.Instance(mod).exports;
   const memView = new Uint8Array(memory.buffer);
 
@@ -270,6 +278,7 @@ function bindWasmModuleBytes(entry, libs) {
 module.exports = {
   targetName,
   MAX_WASM,
+  MAX_WASM_EXTENDED,
   tag,
   encodeWasm,
   validateWasm,

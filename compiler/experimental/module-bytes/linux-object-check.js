@@ -5,11 +5,11 @@
 const assert = require('node:assert/strict');
 const { SYMBOL_NAME, MAX_TEXT } = require('./linux-x64');
 
-function validateElf(obj, code) {
+function validateElf(obj, code, maxText = MAX_TEXT) {
   const n = code.length;
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0' + SYMBOL_NAME + '\0';
   const start = Math.ceil((432 + names.length) / 16) * 16; // 496
-  assert(n > 0 && n <= MAX_TEXT && obj.length === start + n, 'Invalid ELF length');
+  assert(n > 0 && n <= maxText && obj.length === start + n, 'Invalid ELF length');
   const words = Array.from({ length: 108 }, (_, i) => obj.readUInt32LE(4 * i));
   assert.deepEqual(words, [
     0x464c457f, 0x10102, 0, 0, 0x3e0001, 1, 0, 0, 0, 0, 64, 0, 0, 64, 64 << 16, 0x30005,

@@ -11,17 +11,20 @@
 // Outer trampoline saves/restores r13 unconditionally; helpers never modify r13
 // and never write to [r13+...].
 const { MAX_FUEL, MAX_REPEAT } = require('../../../ir/schema');
-const { LIMITS, lowerModuleBytes } = require('./plan');
+const { LIMITS, EXTENDED_LIMITS, resolveLimits, lowerModuleBytes } = require('./plan');
 
 const SYMBOL_NAME = 'runelle_bytes';
 const MAX_TEXT = 65536;
+const MAX_TEXT_EXTENDED = 262144;
 
 function frameSizeFor(slotsLength) {
   if (slotsLength <= 32) return 128;
   return Math.ceil((slotsLength * 4) / 16) * 16;
 }
 
-function encodeLinuxX64(frames) {
+function encodeLinuxX64(frames, options) {
+  const limits = resolveLimits(options);
+  const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
   const bytes = [], fixups = [], labels = new Map();
   const emit = hex => bytes.push(...Buffer.from(hex, 'hex'));
   const word = n => bytes.push(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255);
@@ -34,9 +37,9 @@ function encodeLinuxX64(frames) {
 
   // Emit ModRM + displacement for [rbp - 4*(slot+1)].
   // Uses signed 8-bit displacement for slots 0..31 (-4..-128) and
-  // signed 32-bit displacement for slots 32..127 (-132..-512).
+  // signed 32-bit displacement for slots 32..maxSlots-1 (-132..-1024).
   function access(opcode, modrm8, slot) {
-    if (!Number.isInteger(slot) || slot < 0 || slot >= LIMITS.maxSlots) {
+    if (!Number.isInteger(slot) || slot < 0 || slot >= limits.maxSlots) {
       throw Error('Bad module bytes slot: ' + slot);
     }
     const disp = -4 * (slot + 1);
@@ -70,7 +73,12 @@ function encodeLinuxX64(frames) {
         emit('413b4504'); branch('0f8d', 'bounds');    // cmp eax, [r13+4]; jge bounds
         emit('410fb6440508');                          // movzx eax, BYTE PTR [r13+rax+8]
       } else if (s.op === 'param') {
-        emit('8b45'); bytes.push(16 + 8 * s.param);
+        const disp = 16 + 8 * s.param;
+        if (disp <= 127) {
+          emit('8b45'); bytes.push(disp);
+        } else {
+          emit('8b85'); word(disp);
+        }
       } else if (s.op === 'repeat') {
         const loop = Symbol(), exit = Symbol();
         loadEcx(s.count);
@@ -91,7 +99,11 @@ function encodeLinuxX64(frames) {
         for (let i = n - 1; i >= 0; i--) { loadEax(s.args[i]); emit('50'); }
         branch('e8', s.callee);
         branch('0f82', 'fault_done');
-        if (n) { emit('4883c4'); bytes.push(8 * (n + (n % 2))); }
+        if (n) {
+          const pop = 8 * (n + (n % 2));
+          if (pop <= 127) { emit('4883c4'); bytes.push(pop); }
+          else { emit('4881c4'); word(pop); }
+        }
       } else {
         loadEax(s.left);
         if (s.op === 'if') {
@@ -157,7 +169,7 @@ function encodeLinuxX64(frames) {
   }
 
   const text = Buffer.from(bytes);
-  if (!text.length || text.length > MAX_TEXT) throw Error('Invalid module bytes text size: ' + text.length);
+  if (!text.length || text.length > maxText) throw Error('Invalid module bytes text size: ' + text.length);
   for (const [at, label] of fixups) {
     if (!labels.has(label)) throw Error('Missing module bytes label');
     text.writeInt32LE(labels.get(label) - at - 4, at);
@@ -165,8 +177,8 @@ function encodeLinuxX64(frames) {
   return { type: frames[entryId].type, text };
 }
 
-function packElf(text) {
-  if (!text.length || text.length > MAX_TEXT) throw Error('Invalid text size');
+function packElf(text, maxText = MAX_TEXT) {
+  if (!text.length || text.length > maxText) throw Error('Invalid text size');
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0' + SYMBOL_NAME + '\0';
   const symbols = 64 + 5 * 64; // 384
   const strings = symbols + 2 * 24; // 432
@@ -197,13 +209,16 @@ function packElf(text) {
   return object;
 }
 
-function compileLinuxModuleBytes(entry, libs, target) {
-  if (target !== 'linux-x64' || arguments.length !== 3) {
+function compileLinuxModuleBytes(entry, libs, target, options) {
+  if (target !== 'linux-x64' || (arguments.length !== 3 && arguments.length !== 4)) {
     throw Error('Unsupported module bytes target or options');
   }
-  const plan = lowerModuleBytes(entry, libs);
-  const { type, text } = encodeLinuxX64(plan.frames);
-  return { type, text, object: packElf(text), plan };
+  const limits = resolveLimits(options);
+  const opt = limits === EXTENDED_LIMITS ? { profile: 'extended' } : undefined;
+  const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
+  const plan = lowerModuleBytes(entry, libs, opt);
+  const { type, text } = encodeLinuxX64(plan.frames, opt);
+  return { type, text, object: packElf(text, maxText), plan };
 }
 
-module.exports = { SYMBOL_NAME, MAX_TEXT, frameSizeFor, encodeLinuxX64, packElf, compileLinuxModuleBytes };
+module.exports = { SYMBOL_NAME, MAX_TEXT, MAX_TEXT_EXTENDED, frameSizeFor, encodeLinuxX64, packElf, compileLinuxModuleBytes };

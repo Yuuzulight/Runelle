@@ -54,7 +54,7 @@ function assembly(mod) {
 
   function addr(name) {
     const offset = offsets.get(name);
-    assert(offset >= 4 && offset <= 512);
+    assert(offset >= 4 && offset <= 1024);
     return 'DWORD PTR [rbp-' + offset + ']';
   }
 

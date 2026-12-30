@@ -1,29 +1,57 @@
 'use strict';
 
-const { LIMITS, planBytesModule, lowerModuleBytes } = require('./plan');
+const { LIMITS, EXTENDED_LIMITS, resolveLimits, planBytesModule, lowerModuleBytes } = require('./plan');
 const { VERSION, HEADER, FRAME_BYTES, MAX_BYTES, encodeFrame, validateFrame, openFrame } = require('./frame');
-const { SYMBOL_NAME, MAX_TEXT, encodeLinuxX64, packElf, compileLinuxModuleBytes } = require('./linux-x64');
+const { SYMBOL_NAME, MAX_TEXT, MAX_TEXT_EXTENDED, encodeLinuxX64, packElf, compileLinuxModuleBytes } = require('./linux-x64');
 const { validateElf, assertReadOnlyR13 } = require('./linux-object-check');
 const {
   targetName: WASM_TARGET,
   MAX_WASM,
+  MAX_WASM_EXTENDED,
   encodeWasm,
   validateWasm,
   decodePacked,
   compileWasmModuleBytes,
   bindWasmModuleBytes,
 } = require('./wasm');
+const {
+  encodeWin64X64,
+  packCoff,
+  validateCoff,
+  assertReadOnlyR13Win64,
+  compileWin64ModuleBytes,
+} = require('./win64-x64');
+const {
+  EM_AARCH64,
+  MH_MAGIC_64,
+  CPU_TYPE_ARM64,
+  MACHO_SYMBOL_NAME,
+  encodeArm64,
+  packArm64Elf,
+  packArm64MachO,
+  validateArm64Elf,
+  validateArm64MachO,
+  compileArm64ModuleBytes,
+} = require('./arm64-target');
 
 module.exports = {
   LIMITS,
+  EXTENDED_LIMITS,
+  resolveLimits,
   VERSION,
   HEADER,
   FRAME_BYTES,
   MAX_BYTES,
   SYMBOL_NAME,
+  MACHO_SYMBOL_NAME,
   MAX_TEXT,
+  MAX_TEXT_EXTENDED,
   WASM_TARGET,
   MAX_WASM,
+  MAX_WASM_EXTENDED,
+  EM_AARCH64,
+  MH_MAGIC_64,
+  CPU_TYPE_ARM64,
   planBytesModule,
   lowerModuleBytes,
   encodeFrame,
@@ -34,6 +62,17 @@ module.exports = {
   compileLinuxModuleBytes,
   validateElf,
   assertReadOnlyR13,
+  encodeWin64X64,
+  packCoff,
+  validateCoff,
+  assertReadOnlyR13Win64,
+  compileWin64ModuleBytes,
+  encodeArm64,
+  packArm64Elf,
+  packArm64MachO,
+  validateArm64Elf,
+  validateArm64MachO,
+  compileArm64ModuleBytes,
   encodeWasm,
   validateWasm,
   decodePacked,
