@@ -6,17 +6,18 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
 const {linked}=require('./win64-linked');
+const local=process.argv[2]==='--local-forms';
 const allocated=process.argv[2]==='--allocated';
 const four=process.argv[2]==='--four-sites';
-const wide=allocated||four||process.argv[2]==='--wide-pairs';
+const wide=local||allocated||four||process.argv[2]==='--wide-pairs';
 const {budgets}=wide?require('./win64-wide'):require('./pair-traces.json');
-const pins=allocated?require('./win64-allocated-pins.json'):four?require('./win64-four-pins.json'):wide?require('./win64-wide-pins.json'):require('./win64-abi-pins.json');
-const rows=allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():wide?require('./wide-pair-fixtures').widePairSources():[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
+const pins=local?require('./win64-local-pins.json'):allocated?require('./win64-allocated-pins.json'):four?require('./win64-four-pins.json'):wide?require('./win64-wide-pins.json'):require('./win64-abi-pins.json');
+const rows=local?require('./local-form-fixtures').profile().rows:allocated?require('./allocated-fixtures').allocatedRows():four?require('./four-fixtures').fourRows():wide?require('./wide-pair-fixtures').widePairSources():[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 const check=process.argv[wide?3:2]==='--check-only';
 assert.deepEqual(process.argv.slice(wide?3:2),check?['--check-only']:[]);
 if(!check)assert.equal(process.platform+'-'+process.arch,'win32-x64');
-assert.equal(new Set(pins.map(p=>p[0])).size,four?28:wide?48:24);
+assert.equal(new Set(pins.map(p=>p[0])).size,(local||four)?28:wide?48:24);
 if(wide)assert.deepEqual(pins.map(p=>p[0]),rows.map(r=>r[0]));
 assert.equal(budgets.length,wide?160:70);
 
@@ -52,10 +53,11 @@ const fixtures=pins.map(([name,digest,starts,output,sourceHash])=>{
     assert.equal(hash(source),sourceHash);
     assert.equal(require('./win64-wide').expected(mod,budgets),output,name);
   }
-  const args=[join(__dirname,'win64-source.js'),'windows-x64',allocated?'--allocated':four?'--four-sites':wide?'--wide-pairs':'--two-repeats'];
+  const args=[join(__dirname,'win64-source.js'),'windows-x64',local?'--local-forms':allocated?'--allocated':four?'--four-sites':wide?'--wide-pairs':'--two-repeats'];
   if(opt)args.push('--optimize');
   const object=execFileSync(process.execPath,args,{input:source,timeout:10000});
   assert.equal(hash(object),digest,name);
+  if(local)assert.deepEqual(object,require('./win64-source').compileLocal(source,'windows-x64',opt).object);
   if(allocated)assert.deepEqual(object,require('./win64-source').compileAllocated(source,'windows-x64',opt).object);
   if(four)assert.deepEqual(object,require('./win64-source').compileFour(source,'windows-x64',opt).object);
   const code=object.subarray(140,140+object.readUInt32LE(36));

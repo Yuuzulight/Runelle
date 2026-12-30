@@ -6,17 +6,18 @@ const {join}=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {evaluateModule}=require('../../../ir/evaluator');
+const local=process.argv[2]==='--local-forms';
 const allocated=process.argv[2]==='--allocated';
 const four=process.argv[2]==='--four-sites';
-const wide=allocated||four||process.argv[2]==='--wide-pairs';
-const profile=wide?require('./wide-profile').profile(four,allocated):null;
+const wide=local||allocated||four||process.argv[2]==='--wide-pairs';
+const profile=local?require('./local-form-fixtures').profile():wide?require('./wide-profile').profile(four,allocated):null;
 const pairs=process.argv[2]==='--pairs';
 assert.deepEqual(process.argv.slice(2),wide?[profile.flag]:pairs?['--pairs']:[]);
 const {compileSource,compilePairSource}=require('./source');
 const {buildImage,buildPairImage}=require('./image');
 const {exact,expectedImage}=require('./image-check');
 const {sourceCases}=require('./source-fixtures');
-const pins=wide?profile.pins:pairs?require('./image-pair-pins.json'):require('./image-pins.json');
+const pins=local?profile.pins.map((pin,index)=>({...pin,index,images:require('./local-images.json')[index]})):wide?profile.pins:pairs?require('./image-pair-pins.json'):require('./image-pins.json');
 const historical=require('./image-hashes.json');
 const hash=data=>createHash('sha256').update(data).digest('hex');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
@@ -49,12 +50,12 @@ try {
     assert.deepEqual(evaluateModule(m),r);
     assert.equal(r.ok?r.value:r.fault,want);
     assert.equal(type,m.functions[m.entry].returnType);
-    if(allocated||four||pairs)assert.equal(r.fuelRemaining,10000-used,name);
+    if(local||allocated||four||pairs)assert.equal(r.fuelRemaining,10000-used,name);
     const raw=typeof want!=='string'?Number(want):{Overflow:2147483648,Division:2147483649,Limit:2147483650}[want];
     if(r.ok)assert.equal(r.raw,raw,name);
     // Independent fresh API and actual stdin command builds must both
     // reproduce the exact image derived from the historical object pin.
-    const built=(wide?profile.build:pairs?buildPairImage:buildImage)(source,'linux-x64',opt);
+    const built=(local?require('./image').buildLocalImage:wide?profile.build:pairs?buildPairImage:buildImage)(source,'linux-x64',opt);
     assert.equal(built.type,type);
     exact(built.image,expected);
     const args=[join(__dirname,'image.js'),'linux-x64'];
