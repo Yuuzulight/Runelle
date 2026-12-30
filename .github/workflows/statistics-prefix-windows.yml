@@ -1,0 +1,26 @@
+name: Windows statistics prefix relocation
+on:
+  push:
+    branches: [codex/statistics-prefix-windows-check]
+    paths: ['.github/workflows/statistics-prefix-windows.yml']
+permissions:
+  contents: read
+jobs:
+  relocate:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b1f71994815d00b3a01b5215a492ee1a54a85a08
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - shell: bash
+        run: |
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD)" = b1f71994815d00b3a01b5215a492ee1a54a85a08
+          test "$(git rev-parse HEAD^{tree})" = 306a1bc7486836390fb4a40164c4ddade4d5eaa7
+          node -e "if(process.platform !== 'win32' || process.arch !== 'x64') process.exit(1)"
+          node --test --test-reporter=tap tools/statistics/stage.test.js
