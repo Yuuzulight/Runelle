@@ -19,7 +19,8 @@ for (const [os,cpu] of [['win32','x64'],['darwin','arm64'],['darwin','x64'],['li
   assert.throws(() => requireLinux(os,cpu),/Requires Linux x64/);
 // From the checkout root: node compiler/experimental/linux-x64.test.js --bridge
 const focused = ['--bridge-scan','--bridge-classify'].includes(process.argv[2]);
-const bridge = focused || process.argv[2] === '--bridge';
+const components = process.argv[2] === '--bridge-components';
+const bridge = focused || components || process.argv[2] === '--bridge';
 assert.equal(process.argv.length,bridge ? 3 : 2);
 if (bridge) requireLinux(process.platform,process.arch);
 const build = source => compile(source,'linux-x64');

@@ -4024,3 +4024,44 @@ The third output object is compared as data. Parser, root and synthetic
 outputs remain data throughout. Historical scalar execution is separately
 covered by `--bridge`. This test does not qualify the optional mutable
 profile, replace the seed or remove the runtime and linker dependencies.
+
+## Newer parser and root execution
+
+    node compiler/experimental/linux-x64.test.js --bridge-components
+
+This separate opt-in command needs the pinned #219 source in local Git
+and the Linux x64 tools used by `--current-native`. The historical
+`--bridge` gate and the comparison-only modes remain available.
+The new command repeats the two independent native compiler builds.
+Only outputs from their verified third generations may become components.
+
+| Component | Arts | Immediate operations | Raw bytes | ELF bytes | Linked SHA256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| parse.runelle | 41 | 31 | 16584 | 17272 | `ae2b2fe5a4a4d40e66bdc6ee3e6c6f94c3b6636aa53bdae99fe7c5a80fa50b27` |
+| root.runelle | 31 | 25 | 16261 | 16952 | `519988fe5222bf7d71d320c2fc5c264cfcaf8a4a373732f780ea1f381b19674c` |
+
+The code pins each source, independently assembles it with GNU as and
+checks both hosted compiler predictions against the native output.
+A separate decoder accepts only these two component hashes. It checks
+guarded call targets, branches and balanced operand stacks. The existing
+ELF wrapper and link gate check exact object and executable bytes,
+relocations, disassembly and the private service ABI. The full fixed
+corpus is replayed on the hosted decoder before native component calls.
+Observed high-water marks are 492 addressable parser cells, 2,164 emitter
+cells and at most 22 pending calls and four pending operands across frames.
+The same process restrictions as the compiler gate apply to both tools.
+
+Each build checks 249 complete objects, 33 scope records, 378 source
+refusals, 319 prefix refusals and two service read faults. Twenty-two
+mutations of raw, object and linked images are rejected as data. Both
+builds must agree before the second build's 249 objects reach the existing
+independent scalar assembly, ELF, linked-byte and execution checks. The
+public interpreter supplies expected outcomes where available. Private
+V4 bindings and statements use their separate source model.
+
+The fixed point belongs to the bootstrap compiler. The scalar frontend
+rejects its own source, the root writer and #219. A fourth refusal isolates
+the first helper's `abort(2)` service in a small program whose literal-only
+counterpart parses successfully. The scalar limits of 8,192 input bytes
+and 16 declarations also cannot cover the 31,545-byte, 91-art compiler.
+The compiler-owned service profile remains separate from scalar code.

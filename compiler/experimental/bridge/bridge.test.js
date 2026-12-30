@@ -11,7 +11,8 @@ const { compile } = require('../linux-x64');
 const { decode } = require('./hosted');
 
 const focused = ['--bridge-scan','--bridge-classify'].includes(process.argv[2]);
-assert.deepEqual(process.argv.slice(2),require.main === module ? [] : [focused ? process.argv[2] : '--bridge']);
+const components = process.argv[2] === '--bridge-components';
+assert.deepEqual(process.argv.slice(2),require.main === module ? [] : [focused || components ? process.argv[2] : '--bridge']);
 const bootstrap = join(__dirname,'../../../bootstrap');
 const compiler = join(bootstrap,'compiler.runelle');
 const bridge = join(__dirname,'root.runelle');
@@ -1146,7 +1147,21 @@ console.log(cases.length,'valid and',invalid.length,'invalid fixtures passed on 
 // all hosted checks, including every malformed-input rejection, have passed.
 assert.equal(roots.length,cases.length+directCases.length);
 const hostTarget = process.platform+'-'+process.arch;
-if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
+if (components) {
+  assert.equal(hostTarget,'linux-x64');
+  const corpus={
+    valid:roots.map(([raw,,,object,prefix])=>[Buffer.from(raw),prefix,object]),
+    scopes:scopeRows.map(({source,tree})=>[Buffer.from('\x02'+source),tree]),
+    badSource:[...rejected,...scopeRejected].map(s=>Buffer.from(s)),
+    badPrefix:[...invalid,...scopeRows.map(r=>r.tree),...malformedLocals].map(b=>Buffer.from(b))
+  };
+  const objects=require('./package-check').check(true,true,corpus);
+  assert.equal(objects.length,roots.length);
+  roots.forEach((row,i)=>{
+    assert.deepEqual(objects[i],row[3]);
+    row[3]=objects[i];
+  });
+} else if (hostTarget === 'win32-x64' || hostTarget === 'darwin-arm64' ||
     (hostTarget === 'linux-x64' && require.main !== module)) {
   const reader = require('./native-bootstrap').qualify({
     seedBytes,compilerBytes:thirdBytes,parserBytes:parser,emitterBytes:emitter,

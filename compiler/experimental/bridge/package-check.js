@@ -15,7 +15,8 @@ function pin(b,digest) {
   assert.equal(hash(b),digest);
   return b;
 }
-function check(snapshot=false,native=false) {
+function check(snapshot=false,native=false,corpus=null) {
+  assert(!corpus || native);
   assert(!native || snapshot);
   assert.equal(process.platform,'linux');
   assert.equal(process.arch,'x64');
@@ -132,7 +133,7 @@ function check(snapshot=false,native=false) {
     for (const name of fs.readdirSync(join(cwd,'a'))) assert.deepEqual(read('a/'+name),read('b/'+name));
     console.log('Two native package builds matched,',Object.keys(sources).length,'ELF comparisons,',
       rejected.length,'empty refusals, two staging refusals, three identical compiler links');
-    if (native) require('./current-check').qualify(cwd,sources);
+    if (native) return require('./current-check').qualify(cwd,sources,corpus);
     else if (snapshot) console.log('Pinned #219 matched as data only, 54539 code bytes and 55232 ELF bytes');
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 }

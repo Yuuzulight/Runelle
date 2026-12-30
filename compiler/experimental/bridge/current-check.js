@@ -7,12 +7,24 @@ const {createHash}=require('node:crypto');
 const {execFileSync,spawnSync}=require('node:child_process');
 const fs=require('node:fs');
 const {join}=require('node:path');
-const {decode,decodeCurrent}=require('./hosted');
+const {decode,decodeCurrent,decodeComponent}=require('./hosted');
 const stack=require('./stack-check');
 const env={PATH:'/usr/bin:/bin',LC_ALL:'C'};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const pin=(bytes,hash)=>assert.equal(digest(bytes),hash);
 const pins={
+  frontend:{
+    raw:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
+    object:'132f1dd0a18f4473c03dfececf6bfccfde4c60814130df0a27ddb6a5d2ac1d06',
+    linked:'ae2b2fe5a4a4d40e66bdc6ee3e6c6f94c3b6636aa53bdae99fe7c5a80fa50b27',
+    count:5385
+  },
+  backend:{
+    raw:'0cfbdfb7f7fe9ea6339872d58ba03fe2046281b81c5f59b0fdc085dbbf75229e',
+    object:'5b5191b933991f81896f4c98a1461d8de623464fda31da4fa190541b4dc94eb8',
+    linked:'519988fe5222bf7d71d320c2fc5c264cfcaf8a4a373732f780ea1f381b19674c',
+    count:5435
+  },
   snapshot:{
     raw:'d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4',
     object:'05fb497d403f6314f034c596cda93721e82a810f9fdad930cb21dcf542ebc889',
@@ -29,10 +41,10 @@ const pins={
 function tool(cwd,cmd,args,input) {
   return execFileSync(cmd,args,{input,cwd,env:{...env,TMPDIR:cwd},timeout:5000,maxBuffer:1<<20});
 }
-function wrap(dir,bytes) {
-  // The newer compiler emits raw code. Only its exact self-image may
-  // reach the assembler. No fixture output is an executable candidate.
-  pin(bytes,pins.current.raw);
+function wrap(dir,bytes,name='current') {
+  // Only these exact compiler-owned images reach the assembler.
+  assert(['current','frontend','backend'].includes(name));
+  pin(bytes,pins[name].raw);
   fs.writeFileSync(join(dir,'self.bin'),bytes,{flag:'wx'});
   tool(dir,'as',['--64','-o','self.o'],'.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "self.bin"\n');
   return fs.readFileSync(join(dir,'self.o'));
@@ -97,7 +109,84 @@ function link(root,dir,name,object,raw) {
   };
 }
 
-function qualify(root,sources) {
+// Preflight the entire fixed corpus using the decoded optimized images
+// before either native component is called. Both stages see the same
+// bytes, including the private version tags on the source and prefix.
+function components(root,create,build,artifacts,corpus,snapshot) {
+  const {valid,scopes,badSource,badPrefix}=corpus;
+  const native={}, model={}, peaks={};
+  for (const [name,raw,source] of artifacts) {
+    const p=pins[name];
+    pin(raw,p.raw);
+    stack.checkAssembly(source,raw,'currentData');
+    const interpret=decodeComponent(raw);
+    const peak=peaks[name]={cells:0,calls:0,operands:0};
+    model[name]=(input,status=0)=>{
+      const usage={},result=interpret(input,false,usage);
+      assert.equal(result.status,status);
+      if (status) assert.equal(result.bytes.length,0);
+      assert.equal(usage.peak,3);
+      assert.equal(usage.immediates,name==='frontend'?31:25);
+      for (const k of Object.keys(peak)) peak[k]=Math.max(peak[k],usage[k]);
+      return result.bytes;
+    };
+    const dir=create(build+'-'+name), object=wrap(dir,raw,name);
+    checkObject(object,raw,p);
+    for (const at of [0,16,40,64,71,64+raw.length-1,object.length-1]) {
+      const changed=Buffer.from(object);
+      changed[at]^=1;
+      assert.throws(()=>checkObject(changed,raw,p));
+    }
+    for (const at of [1,7,raw.length-1]) {
+      const changed=Buffer.from(raw);
+      changed[at]^=1;
+      assert.throws(()=>decodeComponent(changed));
+    }
+    native[name]=link(root,dir,name,object,raw);
+    const changed=fs.readFileSync(join(dir,name));
+    changed[changed.length-1]^=1;
+    assert.throws(()=>pin(changed,p.linked));
+  }
+  function replay({frontend,backend}) {
+    const objects=[];
+    for (const [source,prefix,expected] of valid) {
+      const tree=frontend(source);
+      assert.deepEqual(tree,prefix);
+      const object=backend(tree);
+      assert.deepEqual(object,expected);
+      objects.push(object);
+    }
+    for (const [source,tree] of scopes) assert.deepEqual(frontend(source),tree);
+    for (const source of badSource) frontend(source,2);
+    for (const tree of badPrefix) backend(tree,2);
+    // Keep the scalar grammar separate from the bootstrap services.
+    // The literal-only helper succeeds. Its compiler-service variant
+    // fails even in isolation, long before source or declaration caps.
+    const helper='system art bad()->Int{ return 2 } return bad()';
+    assert.deepEqual(frontend(Buffer.from(helper)),Buffer.from('020100020000000400','hex'));
+    frontend(Buffer.from(helper.replace('return 2','return abort(2)')),2);
+    for (const source of [snapshot,...artifacts.map(a=>a[2])]) frontend(source,2);
+    return objects;
+  }
+  replay(model);
+  assert.deepEqual(peaks,{
+    frontend:{cells:492,calls:22,operands:4},
+    backend:{cells:2164,calls:22,operands:4}
+  });
+  for (const component of Object.values(native)) component(null,3);
+  const objects=replay(native);
+  console.log('Native #219 components',build,objects.length,'objects,',scopes.length,
+    'scope records,',badSource.length,'source and',badPrefix.length,
+    'prefix refusals, four profile refusals, two read faults and 22 static mutation refusals');
+  return objects;
+}
+
+function qualify(root,sources,corpus=null) {
+  if (corpus) {
+    pin(JSON.stringify(corpus),'81528f6875e6a55a5c33754b67ab0b4e810b8e3fcd8243517379bd01a9fddbee');
+    pin(sources.parse,'a2ab97fbe19250391955f0b2c5c939930291342881c34c970181e9d7f1bebf70');
+    pin(sources.root,'c466748b9522dccd9ae0d22071c0e9ee8262534634e43c7f67beb0a9e2d2dde9');
+  }
   const {snapshot,parse}=sources;
   pin(snapshot,'6f2e675d1905c79dc40d2333cdc3d7da2939ef9a01b5d3b7513287ccb78d5c61');
   const read=name=>fs.readFileSync(join(root,name));
@@ -149,20 +238,34 @@ function qualify(root,sources) {
       assert.throws(()=>decodeCurrent(damaged));
     }
   }
+  let objects;
   for (const build of ['a','b']) {
+    const artifacts=[];
     let object=read(build+'/snapshot.o');
     assert.deepEqual(object,read('snapshot.ref'));
     for (let stage=1;stage<=3;stage++) {
       const dir=create(build+stage);
       const execute=stage===1 ? link(root,dir,'snapshot',object,first) : link(root,dir,'current',object,self);
-      for (const {input,status,bytes} of cases) assert.deepEqual(execute(input,status),bytes);
+      for (const {input,status,bytes} of cases) {
+        const actual=execute(input,status);
+        assert.deepEqual(actual,bytes);
+        if (corpus && stage===3 && (input===parse || input===sources.root))
+          artifacts.push([input===parse?'frontend':'backend',actual,input]);
+      }
       execute(null,3);
       const generated=execute(snapshot);
       assert.deepEqual(generated,self);
       object=wrap(dir,generated);
       assert.deepEqual(object,reference);
     }
+    if (corpus) {
+      assert.equal(artifacts.length,2);
+      const outputs=components(root,create,build,artifacts,corpus,snapshot);
+      if (objects) assert.deepEqual(outputs,objects);
+      objects=outputs;
+    }
   }
   console.log('Two #219 builds, three native compiler generations each, 9 exact outputs, 7 empty refusals and a read fault per generation, 20 static mutation refusals');
+  return objects;
 }
 module.exports={qualify};

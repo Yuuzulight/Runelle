@@ -53,12 +53,20 @@ function decodeCurrent(blob) {
   const hash=require('node:crypto').createHash('sha256').update(blob).digest('hex');
   const immediate=hash==='3b5925c8ddcf01233167feb499df7b78ef509d96f687694a0a88127901904aaf';
   assert(immediate || hash==='d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4');
-  return templatesFor(blob,true,null,false,false,false,false,false,{immediate});
+  return templatesFor(blob,true,null,false,false,false,false,false,{immediate,arts:91});
+}
+
+// Component images are admitted independently of compiler identity.
+function decodeComponent(blob) {
+  const hash=require('node:crypto').createHash('sha256').update(blob).digest('hex');
+  const parser=hash==='f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9';
+  assert(parser || hash==='0cfbdfb7f7fe9ea6339872d58ba03fe2046281b81c5f59b0fdc085dbbf75229e');
+  return templatesFor(blob,true,null,false,false,false,false,false,{immediate:true,arts:parser?41:31});
 }
 
 // Walk exact template boundaries in source order. Each art has one final
 // return. Pending operands must balance at joins and cannot cross a ret.
-function frames(code) {
+function frames(code,arts) {
   const starts=new Set(), heights=new Map(), edges=[];
   let start=11, height=0, peak=0, immediates=0;
   assert.equal(code[6].next,start);
@@ -79,7 +87,7 @@ function frames(code) {
       start=next;
     }
   }
-  assert.equal(starts.size,91);
+  assert.equal(starts.size,arts);
   assert.equal(start,code.length);
   assert.equal(code[6].arg,[...starts].at(-1));
   for (const [from,to] of edges) assert.deepEqual(heights.get(from),heights.get(to));
@@ -154,7 +162,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
     if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
   }
-  const shape=current && frames(code);
+  const shape=current && frames(code,current.arts);
   return function interpret(input,terminalError=false,usage=null) {
     // Optional high-water observations for the two pinned reader images.
     if (usage) Object.assign(usage,{cells:0,cellSeven:0,loops:0,calls:0,operands:0,combined:0});
@@ -296,4 +304,4 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
   };
 }
 
-module.exports = { decode, decodeSequence, decodeCurrent };
+module.exports = { decode, decodeSequence, decodeCurrent, decodeComponent };
