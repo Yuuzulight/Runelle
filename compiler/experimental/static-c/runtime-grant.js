@@ -37,6 +37,8 @@ module.exports=function host() {
       if(i===3) return check(allowed.x,allowed.y,value);
       assert.equal(value,receipts[i],'Measurement');
       stage=i+1;
+      // Create the only transport input from the immutable grant snapshot.
+      if(i===2) return Buffer.from(allowed.request,'hex');
     }
     return Object.freeze({inputs:v=>step(0,v),objects:v=>step(1,v),
       consume:v=>step(2,v),finish:v=>step(3,v)});

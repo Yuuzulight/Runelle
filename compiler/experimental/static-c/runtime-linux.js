@@ -7,7 +7,7 @@ const {hash}=require('./corpus');
 const {symbol}=require('./pair-caller');
 const {prepare,report}=require('./runtime-driver');
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
-const {c:source,caller:asm,ref,jobs}=prepare('linux-x64',process.argv.slice(2));
+const {c:source,caller:asm,ref,sessions}=prepare('linux-x64',process.argv.slice(2));
 
 function inspect(text,body) {
   // One read loop bounded at seven bytes, six-byte EOF guard and one call.
@@ -52,7 +52,7 @@ try {
   });
   assert.deepEqual(offsets,[67]);
   const receipts=JSON.stringify(['caller.o','leaf.o','ref.o'].map(f=>hash(bytes(f))));
-  for(const {session} of jobs) session.objects(receipts);
+  for(const session of sessions) session.objects(receipts);
   for(const file of ['leaf','ref']) {
     tool('ld',['-static','-s','--build-id=none','-z','noexecstack','-e','_start','-o',file,'caller.o',file+'.o']);
     const headers=tool('readelf',['-Wl',file]);
@@ -68,8 +68,8 @@ try {
     assert.throws(()=>inspect(bad,body));
   }
   const results=[];
-  for(const {frame,session} of jobs) {
-    session.consume(hash(bytes('leaf')));
+  for(const session of sessions) {
+    const frame=session.consume(hash(bytes('leaf')));
     const child=spawnSync('./leaf',[],{cwd,input:frame,env:{},timeout:2000,maxBuffer:64});
     assert.ifError(child.error);
     assert.equal(child.status,0);

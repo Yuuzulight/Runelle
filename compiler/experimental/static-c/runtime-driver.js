@@ -33,13 +33,13 @@ function prepare(target,argv) {
   const caller=read(linux?'runtime-linux.s':'runtime-pack.c');
   const ref=linux?read('pair-linux.s'):null;
   const inputs=JSON.stringify([hash(c),hash(caller),ref?hash(ref):null]);
-  const jobs=requests(argv).map(([x,y])=>{
+  const sessions=requests(argv).map(([x,y])=>{
     const frame=input(x,y);
     const session=issuer.begin(issuer.grant(target,x,y),target,frame.toString('hex'),source(x,y),wire,base);
     session.inputs(inputs);
-    return {frame,session};
+    return session;
   });
-  return {c,caller,ref,jobs};
+  return {c,caller,ref,sessions};
 }
 function report(results) {
   if(results.length===1) console.log(JSON.stringify(results[0]));
