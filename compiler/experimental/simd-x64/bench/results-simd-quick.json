@@ -1,0 +1,3462 @@
+{
+  "timestamp": "2026-12-30T10:09:28.555Z",
+  "trials": 7,
+  "parityChecks": 336,
+  "env": {
+    "cpuModel": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "arch": "x64",
+    "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "node": "v22.23.5"
+  },
+  "codeSizes": {
+    "textBytes": 1474,
+    "elfBytes": 2114,
+    "symbols": [
+      {
+        "name": "checked_add_i32_avx2",
+        "offset": 0,
+        "size": 232
+      },
+      {
+        "name": "checked_sum_i32_avx2",
+        "offset": 240,
+        "size": 378
+      },
+      {
+        "name": "checked_dot_i32_avx2",
+        "offset": 624,
+        "size": 530
+      },
+      {
+        "name": "bytes_scan_json_avx2",
+        "offset": 1168,
+        "size": 306
+      }
+    ]
+  },
+  "impls": [
+    "runelle-avx2",
+    "gcc-O2",
+    "gcc-O3-native",
+    "clang-O2",
+    "clang-O3-native",
+    "rust-O3-checked"
+  ],
+  "workloads": [
+    {
+      "id": "add_4096",
+      "kernel": "add",
+      "n": 4096,
+      "reps": 6000
+    },
+    {
+      "id": "add_16384",
+      "kernel": "add",
+      "n": 16384,
+      "reps": 1500
+    },
+    {
+      "id": "sum_4096",
+      "kernel": "sum",
+      "n": 4096,
+      "reps": 8000
+    },
+    {
+      "id": "sum_16384",
+      "kernel": "sum",
+      "n": 16384,
+      "reps": 2000
+    },
+    {
+      "id": "dot_4096",
+      "kernel": "dot",
+      "n": 4096,
+      "reps": 6000
+    },
+    {
+      "id": "dot_16384",
+      "kernel": "dot",
+      "n": 16384,
+      "reps": 1500
+    },
+    {
+      "id": "json_4096",
+      "kernel": "json",
+      "n": 4096,
+      "reps": 10000
+    },
+    {
+      "id": "json_16384",
+      "kernel": "json",
+      "n": 16384,
+      "reps": 2500
+    }
+  ],
+  "summary": {
+    "add_4096": {
+      "kernel": "add",
+      "n": 4096,
+      "reps": 6000,
+      "value": 0,
+      "out_hash": "50df0585ddd41bfb",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 6.427014,
+          "elapsed_ms_p25": 6.110603,
+          "elapsed_ms_p75": 6.473251,
+          "elapsed_ms_min": 5.997719,
+          "elapsed_ms_max": 8.196471,
+          "gbps_median": 45.88631672499858,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 22.61877,
+          "elapsed_ms_p25": 21.9715,
+          "elapsed_ms_p75": 23.2915625,
+          "elapsed_ms_min": 21.610392,
+          "elapsed_ms_max": 24.526526,
+          "gbps_median": 13.038374765736599,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 29.725356,
+          "elapsed_ms_p25": 29.505065,
+          "elapsed_ms_p75": 30.119759,
+          "elapsed_ms_min": 29.163159,
+          "elapsed_ms_max": 31.624734,
+          "gbps_median": 9.921226847543895,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 22.169159,
+          "elapsed_ms_p25": 21.909454,
+          "elapsed_ms_p75": 22.9785255,
+          "elapsed_ms_min": 21.719725,
+          "elapsed_ms_max": 24.260961,
+          "gbps_median": 13.302805036492362,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 22.338492,
+          "elapsed_ms_p25": 21.9185365,
+          "elapsed_ms_p75": 23.395935,
+          "elapsed_ms_min": 21.600287,
+          "elapsed_ms_max": 25.943138,
+          "gbps_median": 13.201965468394196,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 20.125763,
+          "elapsed_ms_p25": 19.906985,
+          "elapsed_ms_p75": 21.340803,
+          "elapsed_ms_min": 19.689383,
+          "elapsed_ms_max": 23.157431,
+          "gbps_median": 14.65345686521301,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 3.5193279491844893,
+        "gcc-O3-native": 4.625064765690569,
+        "clang-O2": 3.449371512182796,
+        "clang-O3-native": 3.475718584088972,
+        "rust-O3-checked": 3.131432886251687
+      }
+    },
+    "add_16384": {
+      "kernel": "add",
+      "n": 16384,
+      "reps": 1500,
+      "value": 0,
+      "out_hash": "196d6a80f6ca9766",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 6.113593,
+          "elapsed_ms_p25": 6.0045675,
+          "elapsed_ms_p75": 6.295499,
+          "elapsed_ms_min": 5.95908,
+          "elapsed_ms_max": 6.916757,
+          "gbps_median": 48.23873620635197,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 22.325948,
+          "elapsed_ms_p25": 21.76558,
+          "elapsed_ms_p75": 23.5459535,
+          "elapsed_ms_min": 21.734291,
+          "elapsed_ms_max": 24.204,
+          "gbps_median": 13.209383090921827,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 29.826481,
+          "elapsed_ms_p25": 29.713509,
+          "elapsed_ms_p75": 33.5702055,
+          "elapsed_ms_min": 29.544634,
+          "elapsed_ms_max": 39.892672,
+          "gbps_median": 9.887589488012347,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 23.278541,
+          "elapsed_ms_p25": 23.0371575,
+          "elapsed_ms_p75": 27.0126535,
+          "elapsed_ms_min": 21.901927,
+          "elapsed_ms_max": 31.195424,
+          "gbps_median": 12.668835216090217,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 22.459895,
+          "elapsed_ms_p25": 22.1503295,
+          "elapsed_ms_p75": 23.2703685,
+          "elapsed_ms_min": 22.027645,
+          "elapsed_ms_max": 24.370384,
+          "gbps_median": 13.13060457317365,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 20.130475,
+          "elapsed_ms_p25": 19.9655955,
+          "elapsed_ms_p75": 20.1746935,
+          "elapsed_ms_min": 19.841655,
+          "elapsed_ms_max": 22.024007,
+          "gbps_median": 14.650026887095311,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 3.6518538280189734,
+        "gcc-O3-native": 4.878715511484,
+        "clang-O2": 3.807669401610477,
+        "clang-O3-native": 3.673763529891506,
+        "rust-O3-checked": 3.2927404555717072
+      }
+    },
+    "sum_4096": {
+      "kernel": "sum",
+      "n": 4096,
+      "reps": 8000,
+      "value": -2776840,
+      "out_hash": "ffffffffffd5a0f8",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 5.014347,
+          "elapsed_ms_p25": 4.9567515,
+          "elapsed_ms_p75": 5.367507,
+          "elapsed_ms_min": 4.865451,
+          "elapsed_ms_max": 5.80299,
+          "gbps_median": 26.1393956182131,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 26.665173,
+          "elapsed_ms_p25": 26.16668,
+          "elapsed_ms_p75": 27.696594,
+          "elapsed_ms_min": 25.993824,
+          "elapsed_ms_max": 45.476151,
+          "gbps_median": 4.915475328061813,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 26.261491,
+          "elapsed_ms_p25": 25.908099,
+          "elapsed_ms_p75": 26.6066385,
+          "elapsed_ms_min": 25.749071,
+          "elapsed_ms_max": 27.298684,
+          "gbps_median": 4.991034210509982,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 29.952796,
+          "elapsed_ms_p25": 29.2101625,
+          "elapsed_ms_p75": 30.6923115,
+          "elapsed_ms_min": 29.014457,
+          "elapsed_ms_max": 32.286831,
+          "gbps_median": 4.375952081401683,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 29.890233,
+          "elapsed_ms_p25": 28.8932905,
+          "elapsed_ms_p75": 31.1299785,
+          "elapsed_ms_min": 28.845289,
+          "elapsed_ms_max": 33.395357,
+          "gbps_median": 4.385111350587331,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 27.111786,
+          "elapsed_ms_p25": 26.9174345,
+          "elapsed_ms_p75": 28.092541,
+          "elapsed_ms_min": 26.18052,
+          "elapsed_ms_max": 36.438059,
+          "gbps_median": 4.834502603406504,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 5.317775774193529,
+        "gcc-O3-native": 5.23727037638201,
+        "clang-O2": 5.973419071316764,
+        "clang-O3-native": 5.960942272244023,
+        "rust-O3-checked": 5.406842805254603
+      }
+    },
+    "sum_16384": {
+      "kernel": "sum",
+      "n": 16384,
+      "reps": 2000,
+      "value": -2457697,
+      "out_hash": "ffffffffffda7f9f",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 5.486888,
+          "elapsed_ms_p25": 5.3832795,
+          "elapsed_ms_p75": 5.723999,
+          "elapsed_ms_min": 5.286867,
+          "elapsed_ms_max": 5.884334,
+          "gbps_median": 23.888222249114616,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 26.379237,
+          "elapsed_ms_p25": 26.136872,
+          "elapsed_ms_p75": 26.4279185,
+          "elapsed_ms_min": 25.859393,
+          "elapsed_ms_max": 28.790527,
+          "gbps_median": 4.968756298751173,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 26.212526,
+          "elapsed_ms_p25": 26.010752,
+          "elapsed_ms_p75": 27.125056,
+          "elapsed_ms_min": 25.530272,
+          "elapsed_ms_max": 34.682661,
+          "gbps_median": 5.000357462687877,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 29.531179,
+          "elapsed_ms_p25": 29.230308,
+          "elapsed_ms_p75": 30.634134,
+          "elapsed_ms_min": 28.902668,
+          "elapsed_ms_max": 46.776518,
+          "gbps_median": 4.438427602230171,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 30.104801,
+          "elapsed_ms_p25": 29.483271,
+          "elapsed_ms_p75": 31.200749,
+          "elapsed_ms_min": 28.967238,
+          "elapsed_ms_max": 56.465721,
+          "gbps_median": 4.353857047585201,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 27.489184,
+          "elapsed_ms_p25": 26.6965405,
+          "elapsed_ms_p75": 28.479895,
+          "elapsed_ms_min": 25.506091,
+          "elapsed_ms_max": 43.950717,
+          "gbps_median": 4.768129894288605,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 4.807686433548488,
+        "gcc-O3-native": 4.777302908315241,
+        "clang-O2": 5.38213628563222,
+        "clang-O3-native": 5.486680427958434,
+        "rust-O3-checked": 5.009977240286297
+      }
+    },
+    "dot_4096": {
+      "kernel": "dot",
+      "n": 4096,
+      "reps": 6000,
+      "value": 2565070,
+      "out_hash": "00000000002723ce",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 5.075484,
+          "elapsed_ms_p25": 4.9473675,
+          "elapsed_ms_p75": 5.298928,
+          "elapsed_ms_min": 4.887644,
+          "elapsed_ms_max": 5.608626,
+          "gbps_median": 38.73679830337363,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 28.938372,
+          "elapsed_ms_p25": 28.6099075,
+          "elapsed_ms_p75": 29.2636215,
+          "elapsed_ms_min": 28.146068,
+          "elapsed_ms_max": 30.595432,
+          "gbps_median": 6.79402421117539,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 30.057168,
+          "elapsed_ms_p25": 28.7174085,
+          "elapsed_ms_p75": 34.257092,
+          "elapsed_ms_min": 28.557653,
+          "elapsed_ms_max": 36.276304,
+          "gbps_median": 6.541135212738605,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 31.481304,
+          "elapsed_ms_p25": 31.0758815,
+          "elapsed_ms_p75": 33.03067,
+          "elapsed_ms_min": 30.480777,
+          "elapsed_ms_max": 37.942981,
+          "gbps_median": 6.245230502523022,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 31.55468,
+          "elapsed_ms_p25": 30.7801035,
+          "elapsed_ms_p75": 32.702541,
+          "elapsed_ms_min": 30.08631,
+          "elapsed_ms_max": 34.006331,
+          "gbps_median": 6.230708091478031,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 29.124214,
+          "elapsed_ms_p25": 28.307361,
+          "elapsed_ms_p75": 30.0680885,
+          "elapsed_ms_min": 27.958892,
+          "elapsed_ms_max": 31.974341,
+          "gbps_median": 6.750671451596943,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 5.701598507649714,
+        "gcc-O3-native": 5.922029899020467,
+        "clang-O2": 6.202621070226997,
+        "clang-O3-native": 6.217078016599008,
+        "rust-O3-checked": 5.738214128938244
+      }
+    },
+    "dot_16384": {
+      "kernel": "dot",
+      "n": 16384,
+      "reps": 1500,
+      "value": -5053446,
+      "out_hash": "ffffffffffb2e3fa",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 5.466605,
+          "elapsed_ms_p25": 5.319285,
+          "elapsed_ms_p75": 5.876465,
+          "elapsed_ms_min": 5.190955,
+          "elapsed_ms_max": 6.233158,
+          "gbps_median": 35.965283754725284,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 30.273254,
+          "elapsed_ms_p25": 29.1799535,
+          "elapsed_ms_p75": 30.9220825,
+          "elapsed_ms_min": 28.190445,
+          "elapsed_ms_max": 35.450468,
+          "gbps_median": 6.494445559106398,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 29.450532,
+          "elapsed_ms_p25": 28.8488185,
+          "elapsed_ms_p75": 30.458537,
+          "elapsed_ms_min": 28.312878,
+          "elapsed_ms_max": 35.827327,
+          "gbps_median": 6.675872612420041,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 31.72222,
+          "elapsed_ms_p25": 31.052355,
+          "elapsed_ms_p75": 32.0218545,
+          "elapsed_ms_min": 30.821754,
+          "elapsed_ms_max": 39.392594,
+          "gbps_median": 6.1978007844343805,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 31.962667,
+          "elapsed_ms_p25": 31.0375935,
+          "elapsed_ms_p75": 32.9251215,
+          "elapsed_ms_min": 30.392644,
+          "elapsed_ms_max": 35.086531,
+          "gbps_median": 6.151176308284913,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 27.213047,
+          "elapsed_ms_p25": 26.740368,
+          "elapsed_ms_p75": 28.148408,
+          "elapsed_ms_min": 25.37542,
+          "elapsed_ms_max": 36.791145,
+          "gbps_median": 7.224769795164797,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 5.537852835535035,
+        "gcc-O3-native": 5.3873532109965865,
+        "clang-O2": 5.802910581613268,
+        "clang-O3-native": 5.846895285099253,
+        "rust-O3-checked": 4.978052557300189
+      }
+    },
+    "json_4096": {
+      "kernel": "json",
+      "n": 4096,
+      "reps": 10000,
+      "value": 4091,
+      "out_hash": "0000000000000ffb",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 3.221653,
+          "elapsed_ms_p25": 3.1474115,
+          "elapsed_ms_p75": 3.36888,
+          "elapsed_ms_min": 3.109321,
+          "elapsed_ms_max": 3.532163,
+          "gbps_median": 12.701554140064122,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 83.122529,
+          "elapsed_ms_p25": 82.734309,
+          "elapsed_ms_p75": 84.877913,
+          "elapsed_ms_min": 80.625781,
+          "elapsed_ms_max": 88.372001,
+          "gbps_median": 0.49228531052032837,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 81.513243,
+          "elapsed_ms_p25": 81.0288405,
+          "elapsed_ms_p75": 82.4812375,
+          "elapsed_ms_min": 80.14808,
+          "elapsed_ms_max": 85.083216,
+          "gbps_median": 0.5020043184884694,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 132.295632,
+          "elapsed_ms_p25": 131.2129995,
+          "elapsed_ms_p75": 134.1847855,
+          "elapsed_ms_min": 129.241124,
+          "elapsed_ms_max": 135.507986,
+          "gbps_median": 0.30930726420355287,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 132.780814,
+          "elapsed_ms_p25": 131.1517385,
+          "elapsed_ms_p75": 133.869077,
+          "elapsed_ms_min": 129.129274,
+          "elapsed_ms_max": 138.060827,
+          "gbps_median": 0.30817705335049383,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 82.189329,
+          "elapsed_ms_p25": 81.225043,
+          "elapsed_ms_p75": 84.3962345,
+          "elapsed_ms_min": 81.123503,
+          "elapsed_ms_max": 90.60319,
+          "gbps_median": 0.4978748518557683,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 25.801204847325273,
+        "gcc-O3-native": 25.30168301800349,
+        "clang-O2": 41.064519363196474,
+        "clang-O3-native": 41.21511969166139,
+        "rust-O3-checked": 25.511539883407682
+      }
+    },
+    "json_16384": {
+      "kernel": "json",
+      "n": 16384,
+      "reps": 2500,
+      "value": 16379,
+      "out_hash": "0000000000003ffb",
+      "impls": {
+        "runelle-avx2": {
+          "elapsed_ms_median": 3.038204,
+          "elapsed_ms_p25": 3.0043915,
+          "elapsed_ms_p75": 3.27068,
+          "elapsed_ms_min": 2.984019,
+          "elapsed_ms_max": 4.669166,
+          "gbps_median": 13.478357608639842,
+          "rss_kb_median": 2856
+        },
+        "gcc-O2": {
+          "elapsed_ms_median": 82.091733,
+          "elapsed_ms_p25": 81.47238,
+          "elapsed_ms_p75": 82.3152085,
+          "elapsed_ms_min": 80.702382,
+          "elapsed_ms_max": 85.423463,
+          "gbps_median": 0.4988322027505498,
+          "rss_kb_median": 2856
+        },
+        "gcc-O3-native": {
+          "elapsed_ms_median": 83.105643,
+          "elapsed_ms_p25": 82.4601645,
+          "elapsed_ms_p75": 84.3916705,
+          "elapsed_ms_min": 81.575087,
+          "elapsed_ms_max": 94.412341,
+          "gbps_median": 0.49274632289410236,
+          "rss_kb_median": 2856
+        },
+        "clang-O2": {
+          "elapsed_ms_median": 130.399799,
+          "elapsed_ms_p25": 129.50668,
+          "elapsed_ms_p75": 132.9409655,
+          "elapsed_ms_min": 129.235547,
+          "elapsed_ms_max": 134.581721,
+          "gbps_median": 0.31403422638711276,
+          "rss_kb_median": 2856
+        },
+        "clang-O3-native": {
+          "elapsed_ms_median": 132.954471,
+          "elapsed_ms_p25": 132.221751,
+          "elapsed_ms_p75": 135.6564915,
+          "elapsed_ms_min": 130.194009,
+          "elapsed_ms_max": 142.056422,
+          "gbps_median": 0.3080001724800966,
+          "rss_kb_median": 2856
+        },
+        "rust-O3-checked": {
+          "elapsed_ms_median": 81.414938,
+          "elapsed_ms_p25": 81.2425375,
+          "elapsed_ms_p75": 84.748317,
+          "elapsed_ms_min": 80.195174,
+          "elapsed_ms_max": 101.791255,
+          "gbps_median": 0.5029789496369819,
+          "rss_kb_median": 2856
+        }
+      },
+      "runelle_speedup_over": {
+        "gcc-O2": 27.01982256622663,
+        "gcc-O3-native": 27.353542750914688,
+        "clang-O2": 42.92002742409661,
+        "clang-O3-native": 43.760876820647994,
+        "rust-O3-checked": 26.797061026843494
+      }
+    }
+  },
+  "raw": {
+    "add_4096": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 6133605,
+          "gbps": 48.0813485707019,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 6087601,
+          "gbps": 48.44469931587172,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 5997719,
+          "gbps": 49.17069305847773,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 6427014,
+          "gbps": 45.88631672499858,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 6515200,
+          "gbps": 45.26522593320236,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 6431302,
+          "gbps": 45.8557225271026,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 8196471,
+          "gbps": 35.980362768318216,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 21763057,
+          "gbps": 13.551037430081628,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 21610392,
+          "gbps": 13.646767721751646,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22618770,
+          "gbps": 13.038374765736599,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 24526526,
+          "gbps": 12.02420595562535,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 23859741,
+          "gbps": 12.360234756948953,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22179943,
+          "gbps": 13.296337145681573,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22723384,
+          "gbps": 12.978348647366959,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 30325336,
+          "gbps": 9.724937590139149,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 29725356,
+          "gbps": 9.921226847543895,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 29163159,
+          "gbps": 10.112484727734742,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 29378272,
+          "gbps": 10.038439292821579,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 31624734,
+          "gbps": 9.325359068632798,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 29914182,
+          "gbps": 9.858601515495225,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 29631858,
+          "gbps": 9.952531494987591,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 22346096,
+          "gbps": 13.197473061961249,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22059060,
+          "gbps": 13.369200682168687,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 23610955,
+          "gbps": 12.490473172304975,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 24260961,
+          "gbps": 12.15582515465896,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 21759848,
+          "gbps": 13.553035848412176,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22169159,
+          "gbps": 13.302805036492362,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 21719725,
+          "gbps": 13.57807246638712,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 22199092,
+          "gbps": 13.284867687381087,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22528571,
+          "gbps": 13.090577294050297,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22338492,
+          "gbps": 13.201965468394196,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 25943138,
+          "gbps": 11.367630238099956,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 21637981,
+          "gbps": 13.62936773075085,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 21600287,
+          "gbps": 13.653151923398054,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 24263299,
+          "gbps": 12.154653825104328,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 20326746,
+          "gbps": 14.508569153173854,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 23157431,
+          "gbps": 12.735091383841326,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 20125763,
+          "gbps": 14.65345686521301,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 22354860,
+          "gbps": 13.192299124217284,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 19881468,
+          "gbps": 14.833512293961391,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 19689383,
+          "gbps": 14.978224558890444,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        },
+        {
+          "elapsed_ns": 19932502,
+          "gbps": 14.795533445826319,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "50df0585ddd41bfb"
+        }
+      ]
+    },
+    "add_16384": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 6210016,
+          "gbps": 47.4897327156645,
+          "rss_kb": 2624,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 6916757,
+          "gbps": 42.63732266436424,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 6380982,
+          "gbps": 46.217337707581684,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 6036065,
+          "gbps": 48.858320776863735,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 5973070,
+          "gbps": 49.37360519799701,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 6113593,
+          "gbps": 48.23873620635197,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 5959080,
+          "gbps": 49.48951851628104,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 22934172,
+          "gbps": 12.859064630717866,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22325948,
+          "gbps": 13.209383090921827,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 21744557,
+          "gbps": 13.562566485028874,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 24157735,
+          "gbps": 12.207766994712046,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 24204000,
+          "gbps": 12.184432325235498,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 21786603,
+          "gbps": 13.536392066262005,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 21734291,
+          "gbps": 13.56897264327601,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 29812517,
+          "gbps": 9.892220774247273,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 36918317,
+          "gbps": 7.98822979931615,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 29826481,
+          "gbps": 9.887589488012347,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 39892672,
+          "gbps": 7.392635920702428,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 30222094,
+          "gbps": 9.758159047483606,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 29614501,
+          "gbps": 9.958364653856568,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 29544634,
+          "gbps": 9.981914143867884,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 23165244,
+          "gbps": 12.730796187598974,
+          "rss_kb": 2600,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 21901927,
+          "gbps": 13.465116562574607,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22909071,
+          "gbps": 12.873154044526729,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 31195424,
+          "gbps": 9.453694234128697,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 23278541,
+          "gbps": 12.668835216090217,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 25866100,
+          "gbps": 11.401486888243685,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 28159207,
+          "gbps": 10.473022198387902,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 24370384,
+          "gbps": 12.101245511765429,
+          "rss_kb": 2624,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22146839,
+          "gbps": 13.316211853077544,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22027645,
+          "gbps": 13.388267334070438,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22153820,
+          "gbps": 13.312015715574109,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 23913832,
+          "gbps": 12.332276985135632,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22626905,
+          "gbps": 13.033687108334084,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 22459895,
+          "gbps": 13.13060457317365,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 22024007,
+          "gbps": 13.390478853371233,
+          "rss_kb": 2624,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 20149151,
+          "gbps": 14.63644795753429,
+          "rss_kb": 2848,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 19841655,
+          "gbps": 14.863276274080967,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 20200236,
+          "gbps": 14.599433392758382,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 20027432,
+          "gbps": 14.725402637742073,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 19903759,
+          "gbps": 14.816899662018617,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        },
+        {
+          "elapsed_ns": 20130475,
+          "gbps": 14.650026887095311,
+          "rss_kb": 2856,
+          "value": 0,
+          "fuel": 1024,
+          "out_hash": "196d6a80f6ca9766"
+        }
+      ]
+    },
+    "sum_4096": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 5438447,
+          "gbps": 24.100997950333984,
+          "rss_kb": 2624,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 4865451,
+          "gbps": 26.939332037256154,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 4901084,
+          "gbps": 26.74347144427641,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 5296567,
+          "gbps": 24.74659529465029,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 5012419,
+          "gbps": 26.149449996099687,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 5014347,
+          "gbps": 26.1393956182131,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 5802990,
+          "gbps": 22.586976713728614,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 26665173,
+          "gbps": 4.915475328061813,
+          "rss_kb": 2708,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 28461584,
+          "gbps": 4.60522506407233,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26127834,
+          "gbps": 5.01656585846343,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 45476151,
+          "gbps": 2.882214020267458,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 25993824,
+          "gbps": 5.042428539948566,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26205526,
+          "gbps": 5.00169315433699,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26931604,
+          "gbps": 4.86684714360125,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 26614162,
+          "gbps": 4.924896752338097,
+          "rss_kb": 2624,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 25983350,
+          "gbps": 5.0444611645534545,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26261491,
+          "gbps": 4.991034210509982,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 25749071,
+          "gbps": 5.090358405551797,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 25832848,
+          "gbps": 5.073850161623682,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 27298684,
+          "gbps": 4.801403613448912,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26599115,
+          "gbps": 4.927682744331907,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 31017616,
+          "gbps": 4.225727728397953,
+          "rss_kb": 2624,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 29064659,
+          "gbps": 4.509669285987495,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 29952796,
+          "gbps": 4.375952081401683,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 29014457,
+          "gbps": 4.517472100201634,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 29355666,
+          "gbps": 4.464964276402382,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 32286831,
+          "gbps": 4.059611796524719,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 30367007,
+          "gbps": 4.31626337096705,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 31532371,
+          "gbps": 4.156744191548425,
+          "rss_kb": 2624,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 30727586,
+          "gbps": 4.26561331567016,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 28845289,
+          "gbps": 4.543965567479667,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 28857670,
+          "gbps": 4.542016039409973,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 28928911,
+          "gbps": 4.530830766495151,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 33395357,
+          "gbps": 3.9248569793699164,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 29890233,
+          "gbps": 4.385111350587331,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 26837802,
+          "gbps": 4.88385747834342,
+          "rss_kb": 2624,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 27758541,
+          "gbps": 4.7218620027616005,
+          "rss_kb": 2848,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26180520,
+          "gbps": 5.00647045971585,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 26997067,
+          "gbps": 4.855045920358682,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 27111786,
+          "gbps": 4.834502603406504,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 28426541,
+          "gbps": 4.610902184687191,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        },
+        {
+          "elapsed_ns": 36438059,
+          "gbps": 3.597118057248878,
+          "rss_kb": 2856,
+          "value": -2776840,
+          "fuel": 1024,
+          "out_hash": "ffffffffffd5a0f8"
+        }
+      ]
+    },
+    "sum_16384": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 5849983,
+          "gbps": 22.405535195572362,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5598015,
+          "gbps": 23.414013717362316,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5884334,
+          "gbps": 22.274738313630735,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5486888,
+          "gbps": 23.888222249114616,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5451288,
+          "gbps": 24.044225878361225,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5315271,
+          "gbps": 24.659514068050342,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 5286867,
+          "gbps": 24.79199873951813,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 26379237,
+          "gbps": 4.968756298751173,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 25859393,
+          "gbps": 5.0686417890783435,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26186604,
+          "gbps": 5.005307293759817,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 28790527,
+          "gbps": 4.552608571562445,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26386957,
+          "gbps": 4.967302595748347,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26087140,
+          "gbps": 5.024391328447656,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26468880,
+          "gbps": 4.951928453338411,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 26141944,
+          "gbps": 5.013858188970185,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26212526,
+          "gbps": 5.000357462687877,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 27127714,
+          "gbps": 4.831664031845809,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 34682661,
+          "gbps": 3.779179458000642,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 27122398,
+          "gbps": 4.832611039776055,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 25879560,
+          "gbps": 5.064691980852843,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 25530272,
+          "gbps": 5.133983688070382,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 29531179,
+          "gbps": 4.438427602230171,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 29842380,
+          "gbps": 4.392142985914663,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 31425888,
+          "gbps": 4.1708288402224305,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 46776518,
+          "gbps": 2.8020897151857262,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 28902668,
+          "gbps": 4.534944663240085,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 29249088,
+          "gbps": 4.481233739663951,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 29211528,
+          "gbps": 4.486995681978704,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 30894275,
+          "gbps": 4.24259834548634,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 28967238,
+          "gbps": 4.524835954328818,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 29738429,
+          "gbps": 4.407495769194802,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 56465721,
+          "gbps": 2.321266738097615,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 31507223,
+          "gbps": 4.160061964204208,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 30104801,
+          "gbps": 4.353857047585201,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 29228113,
+          "gbps": 4.4844496119198665,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 27489184,
+          "gbps": 4.768129894288605,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 26344767,
+          "gbps": 4.97525751508829,
+          "rss_kb": 2848,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 25506091,
+          "gbps": 5.138850951327665,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 43950717,
+          "gbps": 2.982249413587496,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 28756307,
+          "gbps": 4.558026174918775,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 28203483,
+          "gbps": 4.647369262867285,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        },
+        {
+          "elapsed_ns": 27048314,
+          "gbps": 4.84584732342282,
+          "rss_kb": 2856,
+          "value": -2457697,
+          "fuel": 1024,
+          "out_hash": "ffffffffffda7f9f"
+        }
+      ]
+    },
+    "dot_4096": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 4993242,
+          "gbps": 39.374819005367655,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 4887644,
+          "gbps": 40.22551560629211,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 5316226,
+          "gbps": 36.982626396996665,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 5608626,
+          "gbps": 35.05457486379017,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 4901493,
+          "gbps": 40.11185979455647,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 5075484,
+          "gbps": 38.73679830337363,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 5281630,
+          "gbps": 37.22487186720766,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 28938372,
+          "gbps": 6.79402421117539,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28746017,
+          "gbps": 6.839486666970245,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 29067801,
+          "gbps": 6.7637727394652245,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28473798,
+          "gbps": 6.9048744393003,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 30595432,
+          "gbps": 6.426057327773636,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28146068,
+          "gbps": 6.985274106493312,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 29459442,
+          "gbps": 6.6738534966140906,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 28559895,
+          "gbps": 6.884058922485535,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 35755211,
+          "gbps": 5.498722969359627,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28557653,
+          "gbps": 6.884599375165739,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 32758973,
+          "gbps": 6.001653348534461,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 36276304,
+          "gbps": 5.419736255380371,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28874922,
+          "gbps": 6.808953457952198,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 30057168,
+          "gbps": 6.541135212738605,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 30480777,
+          "gbps": 6.450229270730205,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 31449479,
+          "gbps": 6.251550303901696,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 33805426,
+          "gbps": 5.815871097142808,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 30702284,
+          "gbps": 6.40369296303819,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 32255914,
+          "gbps": 6.095254346226246,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 37942981,
+          "gbps": 5.18166983242566,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 31481304,
+          "gbps": 6.245230502523022,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 30266318,
+          "gbps": 6.495933862850446,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 31293889,
+          "gbps": 6.282632369533873,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 32475357,
+          "gbps": 6.054067396395365,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 34006331,
+          "gbps": 5.7815116838097,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 30086310,
+          "gbps": 6.534799382177475,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 32929725,
+          "gbps": 5.970532702596211,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 31554680,
+          "gbps": 6.230708091478031,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 31974341,
+          "gbps": 6.148930481475756,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28062383,
+          "gbps": 7.006104934139057,
+          "rss_kb": 2848,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 28552339,
+          "gbps": 6.885880697900092,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 29155437,
+          "gbps": 6.743442055078783,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 30980740,
+          "gbps": 6.346136341481837,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 27958892,
+          "gbps": 7.03203832254869,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        },
+        {
+          "elapsed_ns": 29124214,
+          "gbps": 6.750671451596943,
+          "rss_kb": 2856,
+          "value": 2565070,
+          "fuel": 1024,
+          "out_hash": "00000000002723ce"
+        }
+      ]
+    },
+    "dot_16384": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 5787429,
+          "gbps": 33.97156146537608,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 5965501,
+          "gbps": 32.95750013284718,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 6233158,
+          "gbps": 31.54227760631128,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 5190955,
+          "gbps": 37.875111612410436,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 5348824,
+          "gbps": 36.75723860048489,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 5466605,
+          "gbps": 35.965283754725284,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 5289746,
+          "gbps": 37.167758149446115,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 30866076,
+          "gbps": 6.369711524069338,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 29169896,
+          "gbps": 6.740099450474558,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 29190011,
+          "gbps": 6.735454810208876,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 35450468,
+          "gbps": 5.545991663636147,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 28190445,
+          "gbps": 6.97427798674338,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30978089,
+          "gbps": 6.346679422349132,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30273254,
+          "gbps": 6.494445559106398,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 29178644,
+          "gbps": 6.738078712636543,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 28312878,
+          "gbps": 6.944119209640221,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30002882,
+          "gbps": 6.552970477969416,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30914192,
+          "gbps": 6.359797467777906,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 28518993,
+          "gbps": 6.893932054333055,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 35827327,
+          "gbps": 5.487654716747358,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 29450532,
+          "gbps": 6.675872612420041,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 30989485,
+          "gbps": 6.3443455094526415,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30821754,
+          "gbps": 6.378871234907656,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 31115225,
+          "gbps": 6.318707320933723,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 39392594,
+          "gbps": 4.990988915327587,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 31722220,
+          "gbps": 6.1978007844343805,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 32227246,
+          "gbps": 6.100676427641382,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 31816463,
+          "gbps": 6.179442384906204,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 31426995,
+          "gbps": 6.256022887329826,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30648192,
+          "gbps": 6.4149950509315525,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 32463438,
+          "gbps": 6.056290156329099,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 30392644,
+          "gbps": 6.468933732780866,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 33386805,
+          "gbps": 5.8887934919199365,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 35086531,
+          "gbps": 5.60351777153461,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 31962667,
+          "gbps": 6.151176308284913,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 27457815,
+          "gbps": 7.160365819348699,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 28839001,
+          "gbps": 6.8174344874151505,
+          "rss_kb": 2848,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 26419388,
+          "gbps": 7.441807508940025,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 36791145,
+          "gbps": 5.343894570283148,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 25375420,
+          "gbps": 7.747970279900786,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 27061348,
+          "gbps": 7.265270007983342,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        },
+        {
+          "elapsed_ns": 27213047,
+          "gbps": 7.224769795164797,
+          "rss_kb": 2856,
+          "value": -5053446,
+          "fuel": 1024,
+          "out_hash": "ffffffffffb2e3fa"
+        }
+      ]
+    },
+    "json_4096": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 3512441,
+          "gbps": 11.65001775118785,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3221653,
+          "gbps": 12.701554140064122,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3109321,
+          "gbps": 13.160429560022912,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3169881,
+          "gbps": 12.909001946760778,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3532163,
+          "gbps": 11.584969323329643,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3124942,
+          "gbps": 13.094643036574759,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 3225319,
+          "gbps": 12.687117150272577,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 83122529,
+          "gbps": 0.49228531052032837,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 88372001,
+          "gbps": 0.4630425874367154,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 86176271,
+          "gbps": 0.4748406901941719,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 80625781,
+          "gbps": 0.5075299673686262,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 83579555,
+          "gbps": 0.48959341791183264,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 82813548,
+          "gbps": 0.4941220487256505,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 82655070,
+          "gbps": 0.49506944946026904,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 80799287,
+          "gbps": 0.50644011252228,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81258394,
+          "gbps": 0.5035787441233456,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81801508,
+          "gbps": 0.5002352768362167,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 83160967,
+          "gbps": 0.4920577703239069,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 85083216,
+          "gbps": 0.48094091788914045,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 80148080,
+          "gbps": 0.510554962763924,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81513243,
+          "gbps": 0.5020043184884694,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 132295632,
+          "gbps": 0.30930726420355287,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 133044667,
+          "gbps": 0.3075658793598995,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 129241124,
+          "gbps": 0.31661748778972243,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 131779991,
+          "gbps": 0.31051755042235507,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 135507986,
+          "gbps": 0.30197482235475037,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 130646008,
+          "gbps": 0.3132127848866228,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 135324904,
+          "gbps": 0.3023833661836553,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 130404346,
+          "gbps": 0.3137932228117612,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 134171676,
+          "gbps": 0.3049824017999149,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 131899131,
+          "gbps": 0.31023707047774257,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 132780814,
+          "gbps": 0.30817705335049383,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 138060827,
+          "gbps": 0.296391097237162,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 133566478,
+          "gbps": 0.3063642959875007,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 129129274,
+          "gbps": 0.31689173750020466,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 90603190,
+          "gbps": 0.4516397270338936,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81318877,
+          "gbps": 0.5032041945193119,
+          "rss_kb": 2848,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81131209,
+          "gbps": 0.5043681772325124,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 84911343,
+          "gbps": 0.481914412777572,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 82189329,
+          "gbps": 0.4978748518557683,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 81123503,
+          "gbps": 0.5044160876534141,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        },
+        {
+          "elapsed_ns": 83881126,
+          "gbps": 0.4878332224581725,
+          "rss_kb": 2856,
+          "value": 4091,
+          "fuel": 1028,
+          "out_hash": "0000000000000ffb"
+        }
+      ]
+    },
+    "json_16384": {
+      "runelle-avx2": [
+        {
+          "elapsed_ns": 3383125,
+          "gbps": 12.104193607980786,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 3038204,
+          "gbps": 13.478357608639842,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 2995128,
+          "gbps": 13.672203658741797,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 2984019,
+          "gbps": 13.723102969518626,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 4669166,
+          "gbps": 8.770302876359503,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 3013655,
+          "gbps": 13.588151264826266,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 3158235,
+          "gbps": 12.966102902412265,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ],
+      "gcc-O2": [
+        {
+          "elapsed_ns": 82177082,
+          "gbps": 0.49831411633720457,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 82091733,
+          "gbps": 0.4988322027505498,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 82453335,
+          "gbps": 0.4966445565846427,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 85423463,
+          "gbps": 0.4793764916788728,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81236910,
+          "gbps": 0.504081211360698,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 80702382,
+          "gbps": 0.5074199668604578,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81707850,
+          "gbps": 0.5011758356143259,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ],
+      "gcc-O3-native": [
+        {
+          "elapsed_ns": 81575087,
+          "gbps": 0.5019914964969636,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 83105643,
+          "gbps": 0.49274632289410236,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 84161983,
+          "gbps": 0.4865617294212281,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 94412341,
+          "gbps": 0.43373567021285914,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 84621358,
+          "gbps": 0.48392038331504916,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 83070335,
+          "gbps": 0.4929557585147574,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81849994,
+          "gbps": 0.5003054734493932,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ],
+      "clang-O2": [
+        {
+          "elapsed_ns": 129503965,
+          "gbps": 0.31620653468023163,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 134581721,
+          "gbps": 0.30427609110452675,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 134212613,
+          "gbps": 0.3051129032112653,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 131669318,
+          "gbps": 0.3110063955826064,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 130399799,
+          "gbps": 0.31403422638711276,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 129235547,
+          "gbps": 0.31686328530028973,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 129509395,
+          "gbps": 0.31619327694334454,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ],
+      "clang-O3-native": [
+        {
+          "elapsed_ns": 142056422,
+          "gbps": 0.28826574274832856,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 136121667,
+          "gbps": 0.3008338121513014,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 135191316,
+          "gbps": 0.30290407114610823,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 132954471,
+          "gbps": 0.3080001724800966,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 131908162,
+          "gbps": 0.31044326127446153,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 130194009,
+          "gbps": 0.3145306017882897,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 132535340,
+          "gbps": 0.3089741951090177,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ],
+      "rust-O3-checked": [
+        {
+          "elapsed_ns": 101791255,
+          "gbps": 0.40229389057046205,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 80195174,
+          "gbps": 0.5106292306317585,
+          "rss_kb": 2848,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 87080468,
+          "gbps": 0.47025470740465014,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81117943,
+          "gbps": 0.5048204932908616,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81414938,
+          "gbps": 0.5029789496369819,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 81367132,
+          "gbps": 0.5032744671398766,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        },
+        {
+          "elapsed_ns": 82416166,
+          "gbps": 0.4968685391164641,
+          "rss_kb": 2856,
+          "value": 16379,
+          "fuel": 1028,
+          "out_hash": "0000000000003ffb"
+        }
+      ]
+    }
+  }
+}

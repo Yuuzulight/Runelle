@@ -1,0 +1,101 @@
+// Runelle fixed-input i32 row sum. Re-emit after any change of input.
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+
+#ifndef RUNELLE_HOST_TEST
+#include <cuda_runtime.h>
+#define ROW_DEVICE __device__
+#else
+#define ROW_DEVICE
+#endif
+
+constexpr int rows = @ROWS@;
+constexpr int cols = @COLS@;
+constexpr int threads = 128;
+constexpr int blocks = (rows + threads - 1) / threads;
+static_assert(rows > 0 && cols > 0 && rows <= 4096 / cols, "invalid shape");
+constexpr int32_t input[] = { @INPUT@ };
+constexpr int32_t expected[] = { @EXPECTED@ };
+static_assert(sizeof(input) == rows * cols * sizeof(int32_t), "invalid input");
+static_assert(sizeof(expected) == rows * sizeof(int32_t), "invalid reference");
+
+// Preserve the checked reduction order. Even 4096 signed i32s fit in int64_t.
+ROW_DEVICE void sum_row(int row, const int32_t* data, int64_t* out) {
+    if (row >= rows) return;
+    int64_t acc = 0;
+    for (int col = 0; col < cols; ++col) acc += data[row * cols + col];
+    out[row] = acc;
+}
+
+#ifndef RUNELLE_HOST_TEST
+__global__ void row_sum(const int32_t* data, int64_t* out) {
+    sum_row(blockIdx.x * blockDim.x + threadIdx.x, data, out);
+}
+
+#define CHECK(call) do { \
+    cudaError_t status = (call); \
+    if (status != cudaSuccess) { \
+        std::fprintf(stderr, "%s: %s\n", #call, cudaGetErrorString(status)); \
+        return 1; \
+    } \
+} while (0)
+
+struct Buffers {
+    int32_t* data = nullptr;
+    int64_t* out = nullptr;
+    ~Buffers() {
+        if (out) cudaFree(out);
+        if (data) cudaFree(data);
+    }
+};
+#endif
+
+int main() {
+    // Independent serial C++ baseline over exactly the embedded tensor.
+    int64_t baseline[rows] = {};
+    for (int i = 0; i < rows * cols; ++i) {
+        auto& sum = baseline[i / cols];
+        sum += input[i];
+        if (sum < INT32_MIN || sum > INT32_MAX) {
+            std::fprintf(stderr, "Overflow at element %d\n", i);
+            return 1;
+        }
+    }
+    int64_t result[rows];
+#ifdef RUNELLE_HOST_TEST
+    for (auto& item : result) item = std::numeric_limits<int64_t>::min();
+    for (int i = 0; i < blocks * threads; ++i) sum_row(i, input, result);
+#else
+    int device;
+    cudaDeviceProp caps{};
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaGetDeviceProperties(&caps, device));
+    if (caps.maxThreadsPerBlock < threads || caps.maxThreadsDim[0] < threads ||
+        caps.maxGridSize[0] < blocks) {
+        std::fprintf(stderr, "Unsupported CUDA launch dimensions\n");
+        return 1;
+    }
+    Buffers buffers;
+    CHECK(cudaMalloc(&buffers.data, sizeof(input)));
+    CHECK(cudaMalloc(&buffers.out, sizeof(result)));
+    CHECK(cudaMemcpy(buffers.data, input, sizeof(input), cudaMemcpyHostToDevice));
+    // An unwritten slot must never match a valid sign-extended i32.
+    CHECK(cudaMemset(buffers.out, 0x80, sizeof(result)));
+    row_sum<<<blocks, threads>>>(buffers.data, buffers.out);
+    CHECK(cudaGetLastError());
+    CHECK(cudaDeviceSynchronize());
+    CHECK(cudaMemcpy(result, buffers.out, sizeof(result), cudaMemcpyDeviceToHost));
+#endif
+    for (int i = 0; i < rows; ++i) {
+        if (baseline[i] != expected[i] || result[i] != baseline[i]) {
+            std::fprintf(stderr, "Mismatch at row %d\n", i);
+            return 1;
+        }
+    }
+#ifdef RUNELLE_HOST_TEST
+    std::puts("Host check passed");
+#else
+    std::puts("CUDA check passed");
+#endif
+}

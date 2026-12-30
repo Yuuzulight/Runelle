@@ -1,0 +1,2551 @@
+{
+  "mode": "confirm",
+  "trials": 15,
+  "toolchain": {
+    "node": "v22.23.5",
+    "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "as": "GNU assembler (GNU Binutils for Ubuntu) 2.42",
+    "ld": "GNU ld (GNU Binutils for Ubuntu) 2.42",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "kernel": "6.18.65",
+    "arch": "linux-x64"
+  },
+  "workloads": {
+    "json": {
+      "label": "Streaming JSON (31 frames, 103 docs)",
+      "docCount": 103,
+      "textBytes": {
+        "base": 26693,
+        "opt": 9200
+      },
+      "summary": {
+        "runelle-x64-base": {
+          "reps": 2000,
+          "cold_med_us": 134.347,
+          "cold_p95_us": 314.034,
+          "warm_batch_med_us": 122.85464449999999,
+          "warm_batch_p95_us": 151.3248125,
+          "ns_per_doc_med": 1192.7635388349515,
+          "ns_per_doc_p95": 1469.172936893204,
+          "rss_med_kb": 696,
+          "rss_max_kb": 700,
+          "parity": "1545/1545"
+        },
+        "runelle-x64-opt": {
+          "reps": 2000,
+          "cold_med_us": 60.608,
+          "cold_p95_us": 94.529,
+          "warm_batch_med_us": 49.0102475,
+          "warm_batch_p95_us": 56.987676,
+          "ns_per_doc_med": 475.827645631068,
+          "ns_per_doc_p95": 553.2784077669903,
+          "rss_med_kb": 676,
+          "rss_max_kb": 680,
+          "parity": "1545/1545"
+        },
+        "c-gcc": {
+          "reps": 2000,
+          "cold_med_us": 34.91,
+          "cold_p95_us": 111.255,
+          "warm_batch_med_us": 24.9532375,
+          "warm_batch_p95_us": 40.037925,
+          "ns_per_doc_med": 242.26444174757282,
+          "ns_per_doc_p95": 388.71771844660196,
+          "rss_med_kb": 680,
+          "rss_max_kb": 684,
+          "parity": "1545/1545"
+        },
+        "c-clang": {
+          "reps": 2000,
+          "cold_med_us": 34.424,
+          "cold_p95_us": 42.758,
+          "warm_batch_med_us": 25.3005655,
+          "warm_batch_p95_us": 34.377129999999994,
+          "ns_per_doc_med": 245.6365582524272,
+          "ns_per_doc_p95": 333.7585436893204,
+          "rss_med_kb": 684,
+          "rss_max_kb": 688,
+          "parity": "1545/1545"
+        },
+        "rust": {
+          "reps": 2000,
+          "cold_med_us": 39.233,
+          "cold_p95_us": 69.772,
+          "warm_batch_med_us": 30.507963,
+          "warm_batch_p95_us": 37.6573645,
+          "ns_per_doc_med": 296.19381553398057,
+          "ns_per_doc_p95": 365.60548058252425,
+          "rss_med_kb": 1120,
+          "rss_max_kb": 1136,
+          "parity": "1545/1545"
+        },
+        "wasm": {
+          "reps": 200,
+          "cold_med_us": 82361.204,
+          "cold_p95_us": 139442.389,
+          "warm_batch_med_us": 641.053145,
+          "warm_batch_p95_us": 743.781375,
+          "ns_per_doc_med": 6223.816941747573,
+          "ns_per_doc_p95": 7221.178398058252,
+          "rss_med_kb": 48204,
+          "rss_max_kb": 49200,
+          "parity": "1545/1545"
+        },
+        "js": {
+          "reps": 10,
+          "cold_med_us": 56676.105,
+          "cold_p95_us": 72466.853,
+          "warm_batch_med_us": 10581.255000000001,
+          "warm_batch_p95_us": 14929.094399999998,
+          "ns_per_doc_med": 102730.63106796116,
+          "ns_per_doc_p95": 144942.6640776699,
+          "rss_med_kb": 37592,
+          "rss_max_kb": 38988,
+          "parity": "1545/1545"
+        }
+      },
+      "ratios": {
+        "runelle-x64-opt_vs_runelle-x64-base": {
+          "median": 2.473549966805632,
+          "min": 2.1558107493276264,
+          "max": 3.123633021823875,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_c-gcc": {
+          "median": 0.51125817129925,
+          "min": 0.4615965207630053,
+          "max": 0.8264592077740567,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_c-clang": {
+          "median": 0.5112772716427602,
+          "min": 0.4451469384363033,
+          "max": 0.690554356146724,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_rust": {
+          "median": 0.6228496792115448,
+          "min": 0.534097933735708,
+          "max": 0.7564464251809271,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_wasm": {
+          "median": 12.9674133758802,
+          "min": 11.248978551081816,
+          "max": 15.353067521346288,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_js": {
+          "median": 202.526284541103,
+          "min": 167.7766382331506,
+          "max": 309.18732554540617,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_c-gcc": {
+          "median": 0.2054817594362147,
+          "min": 0.16226895377341535,
+          "max": 0.28491124322125244,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_c-clang": {
+          "median": 0.2064870205212307,
+          "min": 0.16251915395566738,
+          "max": 0.28214415252197067,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_rust": {
+          "median": 0.25018807125274634,
+          "min": 0.20017445057967234,
+          "max": 0.30906609112114497,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_wasm": {
+          "median": 5.217980546107885,
+          "min": 4.090022864361956,
+          "max": 5.774915973798177,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_js": {
+          "median": 84.31291380559531,
+          "min": 77.82530924176822,
+          "max": 120.60947429943396,
+          "wins": 15,
+          "trials": 15
+        }
+      },
+      "raw": {
+        "runelle-x64-base": {
+          "trials": [
+            {
+              "cold_us": 131.308,
+              "warm_ms": 247.56089,
+              "warm_batch_us": 123.780445,
+              "ns_per_doc": 1201.7518932038836,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 314.034,
+              "warm_ms": 299.752515,
+              "warm_batch_us": 149.8762575,
+              "ns_per_doc": 1455.1092961165048,
+              "rss_kb": 700,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 141.52,
+              "warm_ms": 302.649625,
+              "warm_batch_us": 151.3248125,
+              "ns_per_doc": 1469.172936893204,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 133.476,
+              "warm_ms": 245.709289,
+              "warm_batch_us": 122.85464449999999,
+              "ns_per_doc": 1192.7635388349515,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 130.36,
+              "warm_ms": 237.173212,
+              "warm_batch_us": 118.586606,
+              "ns_per_doc": 1151.3262718446601,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 175.052,
+              "warm_ms": 241.622115,
+              "warm_batch_us": 120.81105749999999,
+              "ns_per_doc": 1172.9228883495146,
+              "rss_kb": 700,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 133.218,
+              "warm_ms": 248.939016,
+              "warm_batch_us": 124.469508,
+              "ns_per_doc": 1208.4418252427186,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 134.347,
+              "warm_ms": 242.16782,
+              "warm_batch_us": 121.08391,
+              "ns_per_doc": 1175.5719417475727,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 133.437,
+              "warm_ms": 245.128599,
+              "warm_batch_us": 122.56429949999999,
+              "ns_per_doc": 1189.9446553398059,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 134.802,
+              "warm_ms": 247.134256,
+              "warm_batch_us": 123.567128,
+              "ns_per_doc": 1199.680854368932,
+              "rss_kb": 700,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 136.308,
+              "warm_ms": 243.684866,
+              "warm_batch_us": 121.842433,
+              "ns_per_doc": 1182.9362427184467,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 138.185,
+              "warm_ms": 248.655742,
+              "warm_batch_us": 124.327871,
+              "ns_per_doc": 1207.066708737864,
+              "rss_kb": 700,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 133.141,
+              "warm_ms": 239.789438,
+              "warm_batch_us": 119.894719,
+              "ns_per_doc": 1164.0263980582524,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 133.201,
+              "warm_ms": 275.152756,
+              "warm_batch_us": 137.576378,
+              "ns_per_doc": 1335.692990291262,
+              "rss_kb": 700,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 169.709,
+              "warm_ms": 236.997256,
+              "warm_batch_us": 118.498628,
+              "ns_per_doc": 1150.4721165048543,
+              "rss_kb": 696,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "runelle-x64-opt": {
+          "trials": [
+            {
+              "cold_us": 67.394,
+              "warm_ms": 96.569899,
+              "warm_batch_us": 48.2849495,
+              "ns_per_doc": 468.7859174757282,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 69.114,
+              "warm_ms": 96.335917,
+              "warm_batch_us": 48.1679585,
+              "ns_per_doc": 467.65008252427185,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 60.103,
+              "warm_ms": 96.890263,
+              "warm_batch_us": 48.4451315,
+              "ns_per_doc": 470.3410825242718,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 60.608,
+              "warm_ms": 113.975352,
+              "warm_batch_us": 56.987676,
+              "ns_per_doc": 553.2784077669903,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 60.197,
+              "warm_ms": 95.883736,
+              "warm_batch_us": 47.941868,
+              "ns_per_doc": 465.4550291262136,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 60.768,
+              "warm_ms": 97.915759,
+              "warm_batch_us": 48.957879500000004,
+              "ns_per_doc": 475.31921844660195,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 59.765,
+              "warm_ms": 98.020495,
+              "warm_batch_us": 49.0102475,
+              "ns_per_doc": 475.827645631068,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 94.385,
+              "warm_ms": 107.794439,
+              "warm_batch_us": 53.8972195,
+              "ns_per_doc": 523.2739757281554,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 94.529,
+              "warm_ms": 95.660904,
+              "warm_batch_us": 47.830451999999994,
+              "ns_per_doc": 464.3733203883495,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 61.051,
+              "warm_ms": 103.515101,
+              "warm_batch_us": 51.7575505,
+              "ns_per_doc": 502.5004902912621,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 60.647,
+              "warm_ms": 99.563864,
+              "warm_batch_us": 49.781932,
+              "ns_per_doc": 483.3197281553398,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 59.784,
+              "warm_ms": 99.195541,
+              "warm_batch_us": 49.597770499999996,
+              "ns_per_doc": 481.5317524271845,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 59.863,
+              "warm_ms": 97.541236,
+              "warm_batch_us": 48.770618,
+              "ns_per_doc": 473.50114563106797,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 59.372,
+              "warm_ms": 98.844638,
+              "warm_batch_us": 49.422319,
+              "ns_per_doc": 479.82833980582524,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 59.566,
+              "warm_ms": 100.174706,
+              "warm_batch_us": 50.087353,
+              "ns_per_doc": 486.28498058252427,
+              "rss_kb": 676,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "c-gcc": {
+          "trials": [
+            {
+              "cold_us": 33.832,
+              "warm_ms": 49.658359,
+              "warm_batch_us": 24.8291795,
+              "ns_per_doc": 241.05999514563106,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.44,
+              "warm_ms": 48.640527,
+              "warm_batch_us": 24.3202635,
+              "ns_per_doc": 236.11906310679612,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.014,
+              "warm_ms": 80.07585,
+              "warm_batch_us": 40.037925,
+              "ns_per_doc": 388.71771844660196,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.164,
+              "warm_ms": 70.005339,
+              "warm_batch_us": 35.0026695,
+              "ns_per_doc": 339.8317427184466,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.906,
+              "warm_ms": 49.068139,
+              "warm_batch_us": 24.5340695,
+              "ns_per_doc": 238.19484951456312,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.264,
+              "warm_ms": 49.906475,
+              "warm_batch_us": 24.9532375,
+              "ns_per_doc": 242.26444174757282,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.861,
+              "warm_ms": 51.152427,
+              "warm_batch_us": 25.5762135,
+              "ns_per_doc": 248.31275242718448,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.566,
+              "warm_ms": 49.757538,
+              "warm_batch_us": 24.878769000000002,
+              "ns_per_doc": 241.54144660194174,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.512,
+              "warm_ms": 48.445528,
+              "warm_batch_us": 24.222763999999998,
+              "ns_per_doc": 235.17246601941747,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 79.77,
+              "warm_ms": 50.737065,
+              "warm_batch_us": 25.3685325,
+              "ns_per_doc": 246.29643203883495,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.584,
+              "warm_ms": 53.38102,
+              "warm_batch_us": 26.69051,
+              "ns_per_doc": 259.13116504854366,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 111.255,
+              "warm_ms": 51.961348,
+              "warm_batch_us": 25.980674,
+              "ns_per_doc": 252.23955339805826,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.91,
+              "warm_ms": 48.915243,
+              "warm_batch_us": 24.457621500000002,
+              "ns_per_doc": 237.4526359223301,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.531,
+              "warm_ms": 49.902041,
+              "warm_batch_us": 24.9510205,
+              "ns_per_doc": 242.24291747572815,
+              "rss_kb": 680,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.686,
+              "warm_ms": 51.215137,
+              "warm_batch_us": 25.607568500000003,
+              "ns_per_doc": 248.61716990291262,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "c-clang": {
+          "trials": [
+            {
+              "cold_us": 34.403,
+              "warm_ms": 51.789203,
+              "warm_batch_us": 25.8946015,
+              "ns_per_doc": 251.40389805825242,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.989,
+              "warm_ms": 49.349583,
+              "warm_batch_us": 24.674791499999998,
+              "ns_per_doc": 239.56108252427185,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.744,
+              "warm_ms": 49.186361,
+              "warm_batch_us": 24.5931805,
+              "ns_per_doc": 238.7687427184466,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.342,
+              "warm_ms": 50.735779,
+              "warm_batch_us": 25.3678895,
+              "ns_per_doc": 246.29018932038835,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.772,
+              "warm_ms": 50.601131,
+              "warm_batch_us": 25.3005655,
+              "ns_per_doc": 245.6365582524272,
+              "rss_kb": 688,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 33.929,
+              "warm_ms": 52.905779,
+              "warm_batch_us": 26.4528895,
+              "ns_per_doc": 256.8241699029126,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.82,
+              "warm_ms": 50.814764,
+              "warm_batch_us": 25.407382000000002,
+              "ns_per_doc": 246.67361165048544,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.395,
+              "warm_ms": 50.29435,
+              "warm_batch_us": 25.147175,
+              "ns_per_doc": 244.14733009708738,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 36.831,
+              "warm_ms": 48.909246,
+              "warm_batch_us": 24.454622999999998,
+              "ns_per_doc": 237.42352427184466,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 42.758,
+              "warm_ms": 67.572751,
+              "warm_batch_us": 33.786375500000005,
+              "ns_per_doc": 328.02306310679614,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 33.983,
+              "warm_ms": 68.75426,
+              "warm_batch_us": 34.377129999999994,
+              "ns_per_doc": 333.7585436893204,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 33.655,
+              "warm_ms": 49.324385,
+              "warm_batch_us": 24.6621925,
+              "ns_per_doc": 239.43876213592233,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.044,
+              "warm_ms": 49.032745,
+              "warm_batch_us": 24.516372500000003,
+              "ns_per_doc": 238.0230339805825,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 34.424,
+              "warm_ms": 49.039743,
+              "warm_batch_us": 24.5198715,
+              "ns_per_doc": 238.05700485436893,
+              "rss_kb": 684,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 35.114,
+              "warm_ms": 50.944521,
+              "warm_batch_us": 25.4722605,
+              "ns_per_doc": 247.3035,
+              "rss_kb": 688,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "rust": {
+          "trials": [
+            {
+              "cold_us": 39.382,
+              "warm_ms": 61.015926,
+              "warm_batch_us": 30.507963,
+              "ns_per_doc": 296.19381553398057,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.677,
+              "warm_ms": 60.002795,
+              "warm_batch_us": 30.0013975,
+              "ns_per_doc": 291.27570388349517,
+              "rss_kb": 1136,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.719,
+              "warm_ms": 69.068572,
+              "warm_batch_us": 34.534286,
+              "ns_per_doc": 335.2843300970874,
+              "rss_kb": 1100,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 38.569,
+              "warm_ms": 60.874,
+              "warm_batch_us": 30.437,
+              "ns_per_doc": 295.50485436893206,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.233,
+              "warm_ms": 63.441867,
+              "warm_batch_us": 31.720933499999997,
+              "ns_per_doc": 307.9702281553398,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 45.024,
+              "warm_ms": 60.641681,
+              "warm_batch_us": 30.3208405,
+              "ns_per_doc": 294.3770922330097,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 38.991,
+              "warm_ms": 64.121225,
+              "warm_batch_us": 32.0606125,
+              "ns_per_doc": 311.26808252427185,
+              "rss_kb": 1124,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.105,
+              "warm_ms": 62.080244,
+              "warm_batch_us": 31.040122,
+              "ns_per_doc": 301.3604077669903,
+              "rss_kb": 1124,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 38.738,
+              "warm_ms": 60.50278,
+              "warm_batch_us": 30.25139,
+              "ns_per_doc": 293.7028155339806,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 69.772,
+              "warm_ms": 63.248838,
+              "warm_batch_us": 31.624419000000003,
+              "ns_per_doc": 307.0331941747573,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 69.259,
+              "warm_ms": 75.314729,
+              "warm_batch_us": 37.6573645,
+              "ns_per_doc": 365.60548058252425,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 38.542,
+              "warm_ms": 60.703602,
+              "warm_batch_us": 30.351801,
+              "ns_per_doc": 294.6776796116505,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.303,
+              "warm_ms": 59.992457,
+              "warm_batch_us": 29.9962285,
+              "ns_per_doc": 291.2255194174757,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 38.605,
+              "warm_ms": 60.650714,
+              "warm_batch_us": 30.325357,
+              "ns_per_doc": 294.42094174757284,
+              "rss_kb": 1104,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            },
+            {
+              "cold_us": 39.106,
+              "warm_ms": 64.972374,
+              "warm_batch_us": 32.486187,
+              "ns_per_doc": 315.3998737864078,
+              "rss_kb": 1120,
+              "reps": 2000,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "e0536dad67a50073"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "wasm": {
+          "trials": [
+            {
+              "cold_us": 82361.204,
+              "warm_ms": 125.22618,
+              "warm_batch_us": 626.1309,
+              "ns_per_doc": 6078.940776699029,
+              "rss_kb": 48964,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 76698.303,
+              "warm_ms": 122.599464,
+              "warm_batch_us": 612.9973200000001,
+              "ns_per_doc": 5951.430291262136,
+              "rss_kb": 47768,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 94405.46,
+              "warm_ms": 148.756275,
+              "warm_batch_us": 743.781375,
+              "ns_per_doc": 7221.178398058252,
+              "rss_kb": 48500,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 79515.112,
+              "warm_ms": 128.210629,
+              "warm_batch_us": 641.053145,
+              "ns_per_doc": 6223.816941747573,
+              "rss_kb": 48164,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 73697.868,
+              "warm_ms": 128.18875,
+              "warm_batch_us": 640.94375,
+              "ns_per_doc": 6222.754854368932,
+              "rss_kb": 47828,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 78982.662,
+              "warm_ms": 132.696925,
+              "warm_batch_us": 663.4846249999999,
+              "ns_per_doc": 6441.598300970873,
+              "rss_kb": 47856,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 101339.9,
+              "warm_ms": 143.76019,
+              "warm_batch_us": 718.8009500000001,
+              "ns_per_doc": 6978.65,
+              "rss_kb": 48204,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 92292.481,
+              "warm_ms": 138.308903,
+              "warm_batch_us": 691.5445149999999,
+              "ns_per_doc": 6714.024417475728,
+              "rss_kb": 48976,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 75667.652,
+              "warm_ms": 132.982812,
+              "warm_batch_us": 664.9140600000001,
+              "ns_per_doc": 6455.476310679612,
+              "rss_kb": 48372,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 139442.389,
+              "warm_ms": 126.759212,
+              "warm_batch_us": 633.79606,
+              "ns_per_doc": 6153.359805825243,
+              "rss_kb": 49200,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 97067.238,
+              "warm_ms": 136.752548,
+              "warm_batch_us": 683.76274,
+              "ns_per_doc": 6638.473203883495,
+              "rss_kb": 46372,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 90486.126,
+              "warm_ms": 127.218031,
+              "warm_batch_us": 636.090155,
+              "ns_per_doc": 6175.632572815534,
+              "rss_kb": 49200,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 81122.708,
+              "warm_ms": 122.398768,
+              "warm_batch_us": 611.99384,
+              "ns_per_doc": 5941.6877669902915,
+              "rss_kb": 48744,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 79626.9,
+              "warm_ms": 123.873875,
+              "warm_batch_us": 619.369375,
+              "ns_per_doc": 6013.294902912621,
+              "rss_kb": 46996,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            },
+            {
+              "cold_us": 87526.556,
+              "warm_ms": 134.598647,
+              "warm_batch_us": 672.993235,
+              "ns_per_doc": 6533.914902912621,
+              "rss_kb": 47824,
+              "reps": 200,
+              "checksum": "cb083f79d595894b",
+              "warm_checksum": "1195ec773da10a4f"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        },
+        "js": {
+          "trials": [
+            {
+              "cold_us": 51666.223,
+              "warm_ms": 149.290944,
+              "warm_batch_us": 14929.094399999998,
+              "ns_per_doc": 144942.6640776699,
+              "rss_kb": 38988,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 72466.853,
+              "warm_ms": 129.49833,
+              "warm_batch_us": 12949.833,
+              "ns_per_doc": 125726.53398058252,
+              "rss_kb": 38168,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 64326.967,
+              "warm_ms": 131.429407,
+              "warm_batch_us": 13142.940700000001,
+              "ns_per_doc": 127601.36601941747,
+              "rss_kb": 37016,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 57681.695,
+              "warm_ms": 95.612007,
+              "warm_batch_us": 9561.2007,
+              "ns_per_doc": 92827.19126213592,
+              "rss_kb": 37456,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 49345.876,
+              "warm_ms": 97.094884,
+              "warm_batch_us": 9709.4884,
+              "ns_per_doc": 94266.87766990291,
+              "rss_kb": 37592,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 46720.795,
+              "warm_ms": 107.904094,
+              "warm_batch_us": 10790.4094,
+              "ns_per_doc": 104761.25631067962,
+              "rss_kb": 37328,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 50051.345,
+              "warm_ms": 97.022605,
+              "warm_batch_us": 9702.2605,
+              "ns_per_doc": 94196.70388349515,
+              "rss_kb": 38880,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 57523.704,
+              "warm_ms": 105.81255,
+              "warm_batch_us": 10581.255000000001,
+              "ns_per_doc": 102730.63106796116,
+              "rss_kb": 37352,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 48894.172,
+              "warm_ms": 96.802691,
+              "warm_batch_us": 9680.269100000001,
+              "ns_per_doc": 93983.19514563106,
+              "rss_kb": 37180,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 48728.606,
+              "warm_ms": 98.063554,
+              "warm_batch_us": 9806.3554,
+              "ns_per_doc": 95207.33398058252,
+              "rss_kb": 37004,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 57284.31,
+              "warm_ms": 120.356978,
+              "warm_batch_us": 12035.6978,
+              "ns_per_doc": 116851.43495145631,
+              "rss_kb": 37792,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 50086.326,
+              "warm_ms": 99.853552,
+              "warm_batch_us": 9985.3552,
+              "ns_per_doc": 96945.19611650486,
+              "rss_kb": 38116,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 59364.281,
+              "warm_ms": 115.231566,
+              "warm_batch_us": 11523.1566,
+              "ns_per_doc": 111875.3067961165,
+              "rss_kb": 37704,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 69874.766,
+              "warm_ms": 115.994653,
+              "warm_batch_us": 11599.4653,
+              "ns_per_doc": 112616.16796116505,
+              "rss_kb": 37592,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            },
+            {
+              "cold_us": 56676.105,
+              "warm_ms": 96.564641,
+              "warm_batch_us": 9656.464100000001,
+              "ns_per_doc": 93752.0786407767,
+              "rss_kb": 36992,
+              "reps": 10,
+              "checksum": "ed013fbc0ecdd5cc",
+              "warm_checksum": "acff88e6c4c7ee27"
+            }
+          ],
+          "parityPassed": 1545,
+          "parityTotal": 1545
+        }
+      }
+    },
+    "parcel": {
+      "label": "Parcel/Bytes (5 frames, 1025 vectors)",
+      "docCount": 1025,
+      "textBytes": {
+        "base": 1034,
+        "opt": 515
+      },
+      "summary": {
+        "runelle-x64-base": {
+          "reps": 1000,
+          "cold_med_us": 71.696,
+          "cold_p95_us": 80.166,
+          "warm_batch_med_us": 61.963735,
+          "warm_batch_p95_us": 83.037291,
+          "ns_per_doc_med": 60.452424390243905,
+          "ns_per_doc_p95": 81.0119912195122,
+          "rss_med_kb": 928,
+          "rss_max_kb": 932,
+          "parity": "15375/15375"
+        },
+        "runelle-x64-opt": {
+          "reps": 1000,
+          "cold_med_us": 49.107,
+          "cold_p95_us": 84.787,
+          "warm_batch_med_us": 38.659183,
+          "warm_batch_p95_us": 49.890316,
+          "ns_per_doc_med": 37.71627609756098,
+          "ns_per_doc_p95": 48.67347902439025,
+          "rss_med_kb": 928,
+          "rss_max_kb": 932,
+          "parity": "15375/15375"
+        },
+        "c-gcc": {
+          "reps": 1000,
+          "cold_med_us": 30.036,
+          "cold_p95_us": 46.646,
+          "warm_batch_med_us": 17.067043,
+          "warm_batch_p95_us": 20.454359,
+          "ns_per_doc_med": 16.650773658536586,
+          "ns_per_doc_p95": 19.955472195121953,
+          "rss_med_kb": 944,
+          "rss_max_kb": 944,
+          "parity": "15375/15375"
+        },
+        "c-clang": {
+          "reps": 1000,
+          "cold_med_us": 30.037,
+          "cold_p95_us": 33.738,
+          "warm_batch_med_us": 16.556421999999998,
+          "warm_batch_p95_us": 26.615383,
+          "ns_per_doc_med": 16.152606829268294,
+          "ns_per_doc_p95": 25.96622731707317,
+          "rss_med_kb": 944,
+          "rss_max_kb": 948,
+          "parity": "15375/15375"
+        },
+        "rust": {
+          "reps": 1000,
+          "cold_med_us": 18.913,
+          "cold_p95_us": 34.209,
+          "warm_batch_med_us": 6.065039,
+          "warm_batch_p95_us": 7.101394,
+          "ns_per_doc_med": 5.917111219512195,
+          "ns_per_doc_p95": 6.928189268292683,
+          "rss_med_kb": 1380,
+          "rss_max_kb": 1384,
+          "parity": "15375/15375"
+        },
+        "wasm": {
+          "reps": 20,
+          "cold_med_us": 31839.488,
+          "cold_p95_us": 49873.766,
+          "warm_batch_med_us": 5279.5105,
+          "warm_batch_p95_us": 5626.25505,
+          "ns_per_doc_med": 5150.741951219512,
+          "ns_per_doc_p95": 5489.029317073171,
+          "rss_med_kb": 40288,
+          "rss_max_kb": 40716,
+          "parity": "15375/15375"
+        },
+        "js": {
+          "reps": 20,
+          "cold_med_us": 34396.056,
+          "cold_p95_us": 42627.989,
+          "warm_batch_med_us": 5694.06625,
+          "warm_batch_p95_us": 6737.244500000001,
+          "ns_per_doc_med": 5555.186585365854,
+          "ns_per_doc_p95": 6572.921463414634,
+          "rss_med_kb": 38168,
+          "rss_max_kb": 38984,
+          "parity": "15375/15375"
+        }
+      },
+      "ratios": {
+        "runelle-x64-opt_vs_runelle-x64-base": {
+          "median": 1.6302069520813034,
+          "min": 1.201376635898638,
+          "max": 2.0091467308078976,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_c-gcc": {
+          "median": 0.43591074012204334,
+          "min": 0.32471666445247616,
+          "max": 0.5217433085983129,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_c-clang": {
+          "median": 0.4340563837442015,
+          "min": 0.3190121104865321,
+          "max": 0.6439782548258962,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_rust": {
+          "median": 0.15905348735002475,
+          "min": 0.12173552879480659,
+          "max": 0.17641298834483904,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_wasm": {
+          "median": 131.72151020287558,
+          "min": 105.66238786283269,
+          "max": 149.68946962364728,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-opt_vs_js": {
+          "median": 145.81964050838118,
+          "min": 115.90991125411995,
+          "max": 179.1653474189718,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_c-gcc": {
+          "median": 0.27028714788479785,
+          "min": 0.20147690030013143,
+          "max": 0.31881020191121,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_c-clang": {
+          "median": 0.2658821486284007,
+          "min": 0.19071982212044344,
+          "max": 0.32393591264003135,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_rust": {
+          "median": 0.09901511508707382,
+          "min": 0.07269747685518875,
+          "max": 0.11460564796489431,
+          "wins": 0,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_wasm": {
+          "median": 85.72383749946643,
+          "min": 59.16045779961679,
+          "max": 91.91821645124378,
+          "wins": 15,
+          "trials": 15
+        },
+        "runelle-x64-base_vs_js": {
+          "median": 91.21784959221024,
+          "min": 68.42178950324718,
+          "max": 110.69186443664857,
+          "wins": 15,
+          "trials": 15
+        }
+      },
+      "raw": {
+        "runelle-x64-base": {
+          "trials": [
+            {
+              "cold_us": 69.864,
+              "warm_ms": 60.253639,
+              "warm_batch_us": 60.253639,
+              "ns_per_doc": 58.78403804878049,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 77.569,
+              "warm_ms": 62.646594,
+              "warm_batch_us": 62.646594,
+              "ns_per_doc": 61.11862829268293,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 75.263,
+              "warm_ms": 60.847736,
+              "warm_batch_us": 60.847736,
+              "ns_per_doc": 59.36364487804878,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 73.169,
+              "warm_ms": 82.432407,
+              "warm_batch_us": 82.43240700000001,
+              "ns_per_doc": 80.42186048780488,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 70.433,
+              "warm_ms": 62.528106,
+              "warm_batch_us": 62.528106,
+              "ns_per_doc": 61.00303024390244,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 71.945,
+              "warm_ms": 60.814869,
+              "warm_batch_us": 60.814869,
+              "ns_per_doc": 59.33157951219512,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 70.372,
+              "warm_ms": 83.037291,
+              "warm_batch_us": 83.037291,
+              "ns_per_doc": 81.0119912195122,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 70.813,
+              "warm_ms": 59.93706,
+              "warm_batch_us": 59.937059999999995,
+              "ns_per_doc": 58.47518048780488,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 71.696,
+              "warm_ms": 66.564389,
+              "warm_batch_us": 66.56438899999999,
+              "ns_per_doc": 64.94086731707317,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 80.166,
+              "warm_ms": 61.981156,
+              "warm_batch_us": 61.981156000000006,
+              "ns_per_doc": 60.469420487804875,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 68.363,
+              "warm_ms": 59.931005,
+              "warm_batch_us": 59.931005,
+              "ns_per_doc": 58.46927317073171,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 70.024,
+              "warm_ms": 61.963735,
+              "warm_batch_us": 61.963735,
+              "ns_per_doc": 60.452424390243905,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 68.073,
+              "warm_ms": 60.864857,
+              "warm_batch_us": 60.864857,
+              "ns_per_doc": 59.380348292682925,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 78.319,
+              "warm_ms": 75.569095,
+              "warm_batch_us": 75.569095,
+              "ns_per_doc": 73.72594634146341,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 72.362,
+              "warm_ms": 60.260966,
+              "warm_batch_us": 60.260966,
+              "ns_per_doc": 58.791186341463415,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "runelle-x64-opt": {
+          "trials": [
+            {
+              "cold_us": 47.989,
+              "warm_ms": 36.96073,
+              "warm_batch_us": 36.960730000000005,
+              "ns_per_doc": 36.059248780487806,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 47.699,
+              "warm_ms": 37.313627,
+              "warm_batch_us": 37.313627000000004,
+              "ns_per_doc": 36.403538536585366,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 49.107,
+              "warm_ms": 37.180887,
+              "warm_batch_us": 37.180887000000006,
+              "ns_per_doc": 36.27403609756097,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 84.787,
+              "warm_ms": 47.476119,
+              "warm_batch_us": 47.476119,
+              "ns_per_doc": 46.31816487804878,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 52.319,
+              "warm_ms": 38.659183,
+              "warm_batch_us": 38.659183,
+              "ns_per_doc": 37.71627609756098,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 64.36,
+              "warm_ms": 39.730662,
+              "warm_batch_us": 39.730661999999995,
+              "ns_per_doc": 38.761621463414635,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 49.404,
+              "warm_ms": 41.32963,
+              "warm_batch_us": 41.329629999999995,
+              "ns_per_doc": 40.32159024390244,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 46.748,
+              "warm_ms": 49.890316,
+              "warm_batch_us": 49.890316,
+              "ns_per_doc": 48.67347902439025,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 46.244,
+              "warm_ms": 39.073553,
+              "warm_batch_us": 39.073553,
+              "ns_per_doc": 38.12053951219512,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 49.369,
+              "warm_ms": 37.586178,
+              "warm_batch_us": 37.586178,
+              "ns_per_doc": 36.66944195121951,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 48.594,
+              "warm_ms": 38.81051,
+              "warm_batch_us": 38.81051,
+              "ns_per_doc": 37.86391219512195,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 52.763,
+              "warm_ms": 40.819102,
+              "warm_batch_us": 40.819102,
+              "ns_per_doc": 39.823514146341466,
+              "rss_kb": 932,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 58.851,
+              "warm_ms": 37.603502,
+              "warm_batch_us": 37.603502,
+              "ns_per_doc": 36.686343414634145,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 48.98,
+              "warm_ms": 37.782485,
+              "warm_batch_us": 37.782485,
+              "ns_per_doc": 36.86096097560976,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 46.22,
+              "warm_ms": 38.517224,
+              "warm_batch_us": 38.517224,
+              "ns_per_doc": 37.57777951219512,
+              "rss_kb": 928,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "c-gcc": {
+          "trials": [
+            {
+              "cold_us": 27.99,
+              "warm_ms": 17.067043,
+              "warm_batch_us": 17.067043,
+              "ns_per_doc": 16.650773658536586,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 30.837,
+              "warm_ms": 17.15717,
+              "warm_batch_us": 17.157169999999997,
+              "ns_per_doc": 16.73870243902439,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 46.646,
+              "warm_ms": 19.398879,
+              "warm_batch_us": 19.398879,
+              "ns_per_doc": 18.925735609756096,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 31.399,
+              "warm_ms": 20.454359,
+              "warm_batch_us": 20.454359,
+              "ns_per_doc": 19.955472195121953,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 33.979,
+              "warm_ms": 17.076007,
+              "warm_batch_us": 17.076007,
+              "ns_per_doc": 16.659519024390242,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 30.036,
+              "warm_ms": 16.059828,
+              "warm_batch_us": 16.059828,
+              "ns_per_doc": 15.668124878048781,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 27.534,
+              "warm_ms": 16.730096,
+              "warm_batch_us": 16.730096,
+              "ns_per_doc": 16.322044878048782,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 30.556,
+              "warm_ms": 16.200217,
+              "warm_batch_us": 16.200217000000002,
+              "ns_per_doc": 15.80508975609756,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 32.15,
+              "warm_ms": 16.09812,
+              "warm_batch_us": 16.09812,
+              "ns_per_doc": 15.705482926829267,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.442,
+              "warm_ms": 18.46781,
+              "warm_batch_us": 18.46781,
+              "ns_per_doc": 18.017375609756098,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.681,
+              "warm_ms": 17.315915,
+              "warm_batch_us": 17.315915,
+              "ns_per_doc": 16.8935756097561,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 31.237,
+              "warm_ms": 16.577091,
+              "warm_batch_us": 16.577091,
+              "ns_per_doc": 16.17277170731707,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.228,
+              "warm_ms": 16.254275,
+              "warm_batch_us": 16.254275,
+              "ns_per_doc": 15.857829268292683,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 27.635,
+              "warm_ms": 16.469791,
+              "warm_batch_us": 16.469791,
+              "ns_per_doc": 16.068088780487805,
+              "rss_kb": 940,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 29.47,
+              "warm_ms": 18.618206,
+              "warm_batch_us": 18.618205999999997,
+              "ns_per_doc": 18.164103414634145,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "c-clang": {
+          "trials": [
+            {
+              "cold_us": 30.037,
+              "warm_ms": 16.020367,
+              "warm_batch_us": 16.020367,
+              "ns_per_doc": 15.629626341463414,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 29.954,
+              "warm_ms": 16.196218,
+              "warm_batch_us": 16.196218000000002,
+              "ns_per_doc": 15.801188292682927,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 32.224,
+              "warm_ms": 18.046989,
+              "warm_batch_us": 18.046989,
+              "ns_per_doc": 17.606818536585365,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 27.407,
+              "warm_ms": 15.721494,
+              "warm_batch_us": 15.721494,
+              "ns_per_doc": 15.338042926829269,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.038,
+              "warm_ms": 16.556422,
+              "warm_batch_us": 16.556421999999998,
+              "ns_per_doc": 16.152606829268294,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 31.04,
+              "warm_ms": 15.970403,
+              "warm_batch_us": 15.970403000000001,
+              "ns_per_doc": 15.580880975609755,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.662,
+              "warm_ms": 26.615383,
+              "warm_batch_us": 26.615383,
+              "ns_per_doc": 25.96622731707317,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 29.584,
+              "warm_ms": 15.915615,
+              "warm_batch_us": 15.915614999999999,
+              "ns_per_doc": 15.527429268292684,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 33.738,
+              "warm_ms": 16.515894,
+              "warm_batch_us": 16.515894,
+              "ns_per_doc": 16.11306731707317,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 30.121,
+              "warm_ms": 17.828121,
+              "warm_batch_us": 17.828121,
+              "ns_per_doc": 17.393288780487804,
+              "rss_kb": 948,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 33.701,
+              "warm_ms": 18.769451,
+              "warm_batch_us": 18.769451,
+              "ns_per_doc": 18.31165951219512,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 27.401,
+              "warm_ms": 20.002855,
+              "warm_batch_us": 20.002855,
+              "ns_per_doc": 19.514980487804877,
+              "rss_kb": 948,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 31.758,
+              "warm_ms": 19.716313,
+              "warm_batch_us": 19.716313,
+              "ns_per_doc": 19.23542731707317,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 31.121,
+              "warm_ms": 15.91429,
+              "warm_batch_us": 15.914290000000001,
+              "ns_per_doc": 15.526136585365853,
+              "rss_kb": 944,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 28.989,
+              "warm_ms": 17.101595,
+              "warm_batch_us": 17.101595,
+              "ns_per_doc": 16.68448292682927,
+              "rss_kb": 948,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "rust": {
+          "trials": [
+            {
+              "cold_us": 23.167,
+              "warm_ms": 5.966021,
+              "warm_batch_us": 5.966021,
+              "ns_per_doc": 5.820508292682927,
+              "rss_kb": 1380,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 13.637,
+              "warm_ms": 6.055392,
+              "warm_batch_us": 6.055391999999999,
+              "ns_per_doc": 5.907699512195122,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 34.209,
+              "warm_ms": 6.125428,
+              "warm_batch_us": 6.125428,
+              "ns_per_doc": 5.976027317073171,
+              "rss_kb": 1380,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 17.843,
+              "warm_ms": 5.992628,
+              "warm_batch_us": 5.992628,
+              "ns_per_doc": 5.846466341463414,
+              "rss_kb": 1380,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 16.354,
+              "warm_ms": 6.819982,
+              "warm_batch_us": 6.8199819999999995,
+              "ns_per_doc": 6.653640975609756,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 15.911,
+              "warm_ms": 5.987052,
+              "warm_batch_us": 5.987051999999999,
+              "ns_per_doc": 5.841026341463414,
+              "rss_kb": 1380,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 16.689,
+              "warm_ms": 6.201999,
+              "warm_batch_us": 6.201999,
+              "ns_per_doc": 6.050730731707317,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 16.619,
+              "warm_ms": 6.073424,
+              "warm_batch_us": 6.073424,
+              "ns_per_doc": 5.925291707317073,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 18.913,
+              "warm_ms": 6.10826,
+              "warm_batch_us": 6.1082600000000005,
+              "ns_per_doc": 5.9592780487804875,
+              "rss_kb": 1368,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 21.947,
+              "warm_ms": 6.065039,
+              "warm_batch_us": 6.065039,
+              "ns_per_doc": 5.917111219512195,
+              "rss_kb": 1340,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 23.937,
+              "warm_ms": 6.051597,
+              "warm_batch_us": 6.051597,
+              "ns_per_doc": 5.903997073170732,
+              "rss_kb": 1380,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 22.215,
+              "warm_ms": 7.101394,
+              "warm_batch_us": 7.101394,
+              "ns_per_doc": 6.928189268292683,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 26.06,
+              "warm_ms": 6.247401,
+              "warm_batch_us": 6.247401,
+              "ns_per_doc": 6.095025365853658,
+              "rss_kb": 1384,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 22.836,
+              "warm_ms": 6.009436,
+              "warm_batch_us": 6.009436,
+              "ns_per_doc": 5.862864390243902,
+              "rss_kb": 1364,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            },
+            {
+              "cold_us": 17.817,
+              "warm_ms": 5.996269,
+              "warm_batch_us": 5.996269,
+              "ns_per_doc": 5.850018536585366,
+              "rss_kb": 1372,
+              "reps": 1000,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "ce51f3b10531244a"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "wasm": {
+          "trials": [
+            {
+              "cold_us": 39042.281,
+              "warm_ms": 107.052167,
+              "warm_batch_us": 5352.60835,
+              "ns_per_doc": 5222.056926829268,
+              "rss_kb": 39960,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 31839.488,
+              "warm_ms": 107.260919,
+              "warm_batch_us": 5363.04595,
+              "ns_per_doc": 5232.2399512195125,
+              "rss_kb": 40560,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 34050.456,
+              "warm_ms": 109.123867,
+              "warm_batch_us": 5456.19335,
+              "ns_per_doc": 5323.115463414634,
+              "rss_kb": 40096,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 31748.6,
+              "warm_ms": 100.328802,
+              "warm_batch_us": 5016.4401,
+              "ns_per_doc": 4894.087902439024,
+              "rss_kb": 40512,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 49873.766,
+              "warm_ms": 99.648668,
+              "warm_batch_us": 4982.4334,
+              "ns_per_doc": 4860.910634146341,
+              "rss_kb": 40456,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 29547.04,
+              "warm_ms": 104.667656,
+              "warm_batch_us": 5233.3828,
+              "ns_per_doc": 5105.739317073171,
+              "rss_kb": 39692,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 39139.64,
+              "warm_ms": 98.250483,
+              "warm_batch_us": 4912.524149999999,
+              "ns_per_doc": 4792.706487804878,
+              "rss_kb": 40288,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 33653.074,
+              "warm_ms": 106.720314,
+              "warm_batch_us": 5336.0157,
+              "ns_per_doc": 5205.8689756097565,
+              "rss_kb": 40288,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 31154.909,
+              "warm_ms": 97.072263,
+              "warm_batch_us": 4853.61315,
+              "ns_per_doc": 4735.232341463415,
+              "rss_kb": 40360,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 44270.073,
+              "warm_ms": 112.525101,
+              "warm_batch_us": 5626.25505,
+              "ns_per_doc": 5489.029317073171,
+              "rss_kb": 39680,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 30367.719,
+              "warm_ms": 99.592937,
+              "warm_batch_us": 4979.64685,
+              "ns_per_doc": 4858.192048780488,
+              "rss_kb": 39928,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 28653.991,
+              "warm_ms": 106.235383,
+              "warm_batch_us": 5311.76915,
+              "ns_per_doc": 5182.213804878049,
+              "rss_kb": 40428,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 32486.296,
+              "warm_ms": 111.891782,
+              "warm_batch_us": 5594.5891,
+              "ns_per_doc": 5458.135707317073,
+              "rss_kb": 40244,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 29172.887,
+              "warm_ms": 101.995528,
+              "warm_batch_us": 5099.776400000001,
+              "ns_per_doc": 4975.391609756098,
+              "rss_kb": 40716,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            },
+            {
+              "cold_us": 29890.483,
+              "warm_ms": 105.59021,
+              "warm_batch_us": 5279.5105,
+              "ns_per_doc": 5150.741951219512,
+              "rss_kb": 40400,
+              "reps": 20,
+              "checksum": "1c796ca663eebd79",
+              "warm_checksum": "eecf149d8a39e1e7"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        },
+        "js": {
+          "trials": [
+            {
+              "cold_us": 34463.114,
+              "warm_ms": 117.385178,
+              "warm_batch_us": 5869.2589,
+              "ns_per_doc": 5726.106243902439,
+              "rss_kb": 38124,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 29307.367,
+              "warm_ms": 109.055496,
+              "warm_batch_us": 5452.7748,
+              "ns_per_doc": 5319.780292682927,
+              "rss_kb": 37676,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 30402.466,
+              "warm_ms": 111.334553,
+              "warm_batch_us": 5566.72765,
+              "ns_per_doc": 5430.953804878049,
+              "rss_kb": 38168,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 42627.989,
+              "warm_ms": 112.803456,
+              "warm_batch_us": 5640.1728,
+              "ns_per_doc": 5502.607609756097,
+              "rss_kb": 38984,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 30928.641,
+              "warm_ms": 113.881325,
+              "warm_batch_us": 5694.06625,
+              "ns_per_doc": 5555.186585365854,
+              "rss_kb": 38008,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 39282.568,
+              "warm_ms": 115.870217,
+              "warm_batch_us": 5793.510850000001,
+              "ns_per_doc": 5652.205707317074,
+              "rss_kb": 37468,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 31322.389,
+              "warm_ms": 113.785649,
+              "warm_batch_us": 5689.282450000001,
+              "ns_per_doc": 5550.519463414634,
+              "rss_kb": 38884,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 33664.401,
+              "warm_ms": 115.655642,
+              "warm_batch_us": 5782.7821,
+              "ns_per_doc": 5641.738634146342,
+              "rss_kb": 37836,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 36913.691,
+              "warm_ms": 112.521867,
+              "warm_batch_us": 5626.09335,
+              "ns_per_doc": 5488.87156097561,
+              "rss_kb": 38792,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 32390.156,
+              "warm_ms": 116.757053,
+              "warm_batch_us": 5837.85265,
+              "ns_per_doc": 5695.466,
+              "rss_kb": 38656,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 28838.069,
+              "warm_ms": 109.335548,
+              "warm_batch_us": 5466.7774,
+              "ns_per_doc": 5333.441365853659,
+              "rss_kb": 37756,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 34396.056,
+              "warm_ms": 117.960755,
+              "warm_batch_us": 5898.03775,
+              "ns_per_doc": 5754.183170731707,
+              "rss_kb": 37152,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 39129.607,
+              "warm_ms": 134.74489,
+              "warm_batch_us": 6737.244500000001,
+              "ns_per_doc": 6572.921463414634,
+              "rss_kb": 38924,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 39209.415,
+              "warm_ms": 130.394962,
+              "warm_batch_us": 6519.7481,
+              "ns_per_doc": 6360.729853658537,
+              "rss_kb": 38268,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            },
+            {
+              "cold_us": 35486.3,
+              "warm_ms": 107.831505,
+              "warm_batch_us": 5391.57525,
+              "ns_per_doc": 5260.0734146341465,
+              "rss_kb": 38816,
+              "reps": 20,
+              "checksum": "c39e46e6feec09b6",
+              "warm_checksum": "40c7b68a02d120d3"
+            }
+          ],
+          "parityPassed": 15375,
+          "parityTotal": 15375
+        }
+      }
+    }
+  }
+}
