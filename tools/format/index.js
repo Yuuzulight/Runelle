@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { isDeepStrictEqual } = require('node:util');
 const { tokenize, check } = require('../../runelle/check');
@@ -9,7 +11,7 @@ const { parse } = require('../../runelle/pure');
 const { MAX_MODULES } = require('../../runelle/modules');
 
 const limit = 8192;
-const usage = 'Usage: node tools/format [--check] [--library] ENTRY [LIBRARY ...]';
+const usage = 'Usage: node tools/format [--check | --write] [--library] ENTRY [LIBRARY ...]';
 const opens = new Set(['{', '(', '[', '<']);
 const closes = new Set(['}', ')', ']', '>']);
 const tightLeft = new Set(['(', ')', '<', '>', ']', '.', ',', ':', ';', '?']);
@@ -25,11 +27,13 @@ function gap(previous, word) {
 // so decoded template parts cannot be used to reconstruct their escapes.
 function layout(source, tokens) {
   const lines = source.split(/(\r?\n)/);
-  let depth = 0, index = 0, units = 0;
+  const indents = [];
+  let index = 0, units = 0;
   const literal = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y;
   for (let i = 0; i < lines.length; i += 2) {
     const line = lines[i];
     let offset = 0, output = '', previous;
+    let indent = (indents.at(-1) ?? -1) + 1;
     while (index < tokens.length && tokens[index].line === i/2 + 1) {
       const { word, template } = tokens[index++];
       while (line[offset] === ' ' || line[offset] === '\t') offset++;
@@ -40,14 +44,21 @@ function layout(source, tokens) {
       }
       if (!raw || !line.startsWith(raw,offset)) throw Error('UnsupportedSyntax');
       offset += raw.length;
-      if (closes.has(word)) depth--;
-      if (depth < 0) throw Error('UnsupportedSyntax');
+      // Store each opener's indentation so a multiline call in a
+      // contract closes at the clause's indentation, even at top level.
+      if (closes.has(word)) {
+        indent = indents.pop();
+        if (indent === undefined) throw Error('UnsupportedSyntax');
+      }
       if (!previous) {
-        const indent = depth + (depth === 0 && clauses.has(word) ? 1 : 0);
+        if (word === '.' || (!indents.length && clauses.has(word))) indent++;
         output = '  '.repeat(indent);
       } else output += gap(previous,word);
       output += raw;
-      if (opens.has(word)) depth++;
+      if (opens.has(word)) {
+        if (word === '{' && !indents.length) indent = 0;
+        indents.push(indent++);
+      }
       previous = word;
     }
     if (!/^[ \t]*$/.test(line.slice(offset))) throw Error('UnsupportedSyntax');
@@ -55,7 +66,7 @@ function layout(source, tokens) {
     if (units > limit) throw Error('FormattedSourceLimit');
     lines[i] = output;
   }
-  if (index !== tokens.length || depth !== 0) throw Error('UnsupportedSyntax');
+  if (index !== tokens.length || indents.length !== 0) throw Error('UnsupportedSyntax');
   return lines.join('');
 }
 
@@ -97,24 +108,49 @@ function read(file) {
   } finally { fs.closeSync(fd); }
 }
 
+// Never truncate the input. Stage verified output beside the selected file,
+// and refuse to overwrite edits observed since reading the graph.
+function replaceSource(file, original, output) {
+  const info = fs.lstatSync(file);
+  if (!info.isFile() || info.nlink !== 1 || !(info.mode & 0o222)) throw Error('File');
+  const temp = path.join(path.dirname(file), '.runelle-' + randomUUID() + '.tmp');
+  const fd = fs.openSync(temp,'wx',info.mode & 0o777);
+  try {
+    try {
+      fs.writeFileSync(fd,output);
+    } finally { fs.closeSync(fd); }
+    if (read(file) !== original) throw Error('SourceChanged');
+    fs.renameSync(temp,file);
+  } catch (error) {
+    fs.unlinkSync(temp);
+    throw error;
+  }
+}
+
 function formatFiles(argv, help = usage) {
   const args = argv.slice();
   const flags = new Set();
   while (args[0]?.startsWith('-')) {
     const flag = args.shift();
-    if (!['--check','--library'].includes(flag) || flags.has(flag)) throw Error(help);
+    if (!['--check','--write','--library'].includes(flag) || flags.has(flag)) throw Error(help);
     flags.add(flag);
   }
+  const write = flags.has('--write');
+  if (write && flags.has('--check')) throw Error(help);
   const library = flags.has('--library');
   if (args.length < (library ? 2 : 1) || args.length > MAX_MODULES+1 ||
       args.some(arg=>!arg || arg.startsWith('-'))) throw Error(help);
   const [entry,...libs] = args.map(read);
   const output = format(entry,libs,library);
-  return { output, check:flags.has('--check'), changed:output !== (library ? libs[0] : entry) };
+  const original = library ? libs[0] : entry;
+  const changed = output !== original;
+  if (write && changed) replaceSource(args[library ? 1 : 0],original,output);
+  return { output, check:flags.has('--check'), write, changed };
 }
 
 function main(args) {
-  const { output, check, changed } = formatFiles(args);
+  const { output, check, write, changed } = formatFiles(args);
+  if (write) return;
   if (!check) return process.stdout.write(output);
   if (changed) {
     console.error('NeedsFormatting');

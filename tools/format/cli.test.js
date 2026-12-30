@@ -73,7 +73,7 @@ test('format checks arguments, dependencies and malformed input before emitting 
   const {cwd,invoke,json} = session(t);
   const file = 'unformatted source.runelle';
   fs.writeFileSync(path.join(cwd,file),'system return  1');
-  for (const args of [[],['--write',file],['--help',file],['--check','--check',file],['--library',file]]){
+  for (const args of [[],['--write','--check',file],['--write','--write',file],['--help',file],['--check','--check',file],['--library',file]]){
     const d = json(args,1).diagnostic;
     assert.equal(d.code,'Usage');
     assert.match(d.message,/node cli\.js format /);
@@ -96,7 +96,7 @@ test('format checks arguments, dependencies and malformed input before emitting 
 test('help reports checkout scope and a missing tool leaves the interpreter usable',t=>{
   const {cwd,invoke,json} = session(t);
   const help = json(['--help']).result;
-  assert(help.readOnly && help.entryPresent);
+  assert(!help.readOnly && help.entryPresent);
   assert.match(invoke(['format','--help']).toString(),/--library/);
   const prefix = path.join(cwd,'partial install');
   fs.mkdirSync(path.join(prefix,'runelle'),{recursive:true});

@@ -1,4 +1,4 @@
-# Read-only Runelle source formatter
+# Runelle source formatter
 
 From a checkout containing this draft, run with Node 22.13 or later.
 
@@ -32,9 +32,23 @@ node tools/format --library examples/system/main.runelle examples/system/math.ru
 The default prints the formatted entry to stdout. Supply every required
 library explicitly after the entry. Use `--library` to print the first
 library instead, with the entry and all dependencies still checked.
-There is no implicit file search and no write option. To save the output,
-redirect it to a **different** file. Shell redirection to the input path
-would truncate it before Node starts.
+There is no implicit file search. Never redirect stdout to the input path.
+The shell would truncate it before Node starts.
+
+Both commands accept an explicit `--write` instead of `--check`. For example,
+`node cli.js format --write spell.runelle` replaces just the entry.
+Add `--library` to replace only the first supplied library. A successful
+write is silent in text mode and returns `OK` in CLI JSON mode. Unchanged
+sources are left in place. Invalid input, including a broken dependency,
+produces a diagnostic before any output file is created.
+
+For changed files the tool stages output in an exclusive sibling file,
+rechecks the selected source bytes and renames the sibling over the original.
+It refuses to replace hard links and files with no write bits. Use ordinary
+files in a trusted directory without concurrent editors. The check and
+rename are separate operations. Replacement creates a new inode with the
+original permission bits subject to umask. Ownership, ACLs and extended
+attributes may change.
 
 `--check` prints no source. Exit 0 means the selected unit already matches.
 Exit 1 and `NeedsFormatting` mean its layout would change. Invalid input,
@@ -43,7 +57,9 @@ usage or failed checks exit 2 with a diagnostic on stderr.
 ## What changes
 
 The formatter adjusts spaces, two-space block indentation and contract
-continuations. It keeps blank lines, LF or CRLF endings, final newline
+continuations. Multiline calls under `geis` align their closing delimiter
+with the clause. A leading field projection after a multiline `repeat`
+is indented one level. It keeps blank lines, LF or CRLF endings, final newline
 presence, token spellings and literal text including escapes and holes.
 For example, `art cast(x:Int)->Int{return invoke add(x,1)}` becomes
 `art cast(x: Int) -> Int { return invoke add(x, 1) }`. It keeps existing
@@ -52,7 +68,7 @@ line breaks so source locations remain stable.
 Checked classic and themed pure entries, explicit module and domain graphs,
 and host jobs use the existing front ends. The tool compares token streams
 including template data and lines, compares checked trees or host plans,
-and requires a second formatting pass to be identical before writing stdout.
+and requires a second formatting pass to be identical before printing or replacing any file.
 It never evaluates the supplied program or invokes host operations.
 
 [The grammar](../../SPEC_1_0.md#2-source-dialects--grammar-baseline)
@@ -73,7 +89,7 @@ is bounded to 32,768 bytes and 8,192 UTF-16 units. The linker also enforces
 16 libraries and 32,768 total units. Output must still fit these limits.
 
 Formatting can change file hashes. Keep pinned sources, lockfiles and
-evidence separate from formatted copies. This tool never updates them.
+evidence separate from formatted copies. Do not select a pinned file for writing.
 
 For example, the checked `stdlib/json.runelle` library is close to the
 unit limit. Formatting it through a valid importer would exceed 8,192
@@ -85,11 +101,13 @@ Its importer can still be formatted independently.
 From the repository root run
 
 ```sh
-node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js
+node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js
 ```
 
 The corpus tests use the interpreter for known fixtures only. They compare
 values and fault details, including overflow, division and fuel exhaustion.
 Host jobs are compared as checked plans without calling host services.
 The CLI tests use temporary paths with spaces, deny subprocesses and
-writes in formatter children, and verify that original bytes stay intact.
+writes in read-only formatter children, and limit write tests to temporary
+directories. Generated spell cases compare checked trees, tokens, results,
+parser diagnostics and second-pass output.
