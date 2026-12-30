@@ -28,12 +28,12 @@ const cases=[
 function hosted(source){
   try{return run(source);}catch(e){if(!e.detail)throw e;return e.detail.code;}
 }
-function profile(){
+function checkedRows(cases,lower){
   const rows=[];
   for(const [name,decl,expr,want,used] of cases){
     const source=decl+'return '+expr;
     assert.equal(hosted(source),want,name);
-    const original=lowerLocal(source);
+    const original=lower(source);
     const fallback=original.functions.at(-1).returnType==='Bool'?'false':'0';
     // if, eq, repeat, count, seed, zero cost six. Each step reads one parameter.
     for(let fuel=0;fuel<=Math.min(150,used+1);fuel++){
@@ -57,7 +57,11 @@ function profile(){
       rows.push([name+(opt?'-opt':''),mod,{source,opt,original,want,used}]);
     }
   }
+  return rows;
+}
+function profile(){
+  const rows=checkedRows(cases,lowerLocal);
   return {rows,count:28,flag:'--local-forms',pins:require('./local-form-pins.json'),
     compile:require('./index').compileAllocated,compileSource:require('./source').compileLocalSource};
 }
-module.exports={profile};
+module.exports={profile,checkedRows};

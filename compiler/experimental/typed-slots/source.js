@@ -8,21 +8,22 @@ const {lowerAllocated,compileAllocated,lowerFourSites,compileFourSites,lowerWide
 const {command,requireTarget}=require('./source-command');
 
 // The only input is source. No artifact, linked module map or host callback.
-function compiler(plan,compile,local=false) {
+function compiler(plan,compile,data=null) {
   return function compileSource(source,target,optimize=false) {
     requireTarget(target);
     if (arguments.length>3 || typeof optimize!=='boolean') throw Error('Invalid compiler options');
     if (typeof source!=='string' || source.length>8192 || Buffer.byteLength(source)>8192 ||
         !source.isWellFormed() || source.includes('\0')) throw Error('Invalid scalar source');
     // lower invokes parseScalar. fromScalarIR verifies its tree before conversion.
-    const original=local?require('./local-form').lowerLocal(source):fromScalarIR(lower(source));
+    const original=data?require('./local-form')[data](source):fromScalarIR(lower(source));
     if (optimize) plan(original); // dead code must also fit the profile
     const mod=optimize ? optimizeModule(original).module : original;
     const {type,text}=compile(mod,target); // validates and checks final bounds
     return {type,object:elf(text)};
   };
 }
-const compileLocalSource=compiler(lowerAllocated,compileAllocated,true);
+const compileLocalSource=compiler(lowerAllocated,compileAllocated,'lowerLocal');
+const compileMatchSource=compiler(lowerAllocated,compileAllocated,'lowerMatch');
 const compileAllocatedSource=compiler(lowerAllocated,compileAllocated);
 const compileFourSource=compiler(lowerFourSites,compileFourSites);
 const compileWidePairSource=compiler(lowerWidePair,compileWidePair);
@@ -70,10 +71,11 @@ if (require.main===module) {
   const wide=args[1]==='--wide-calls';
   const both=args[1]==='--wide-pairs';
   const four=args[1]==='--four-sites';
+  const match=args[1]==='--local-match';
   const local=args[1]==='--local-forms';
   const allocated=args[1]==='--allocated';
-  if (local || allocated || four || both || pair || wide) args.splice(1,1);
-  const emit=local?compileLocalSource:allocated?compileAllocatedSource:four?compileFourSource:both?compileWidePairSource:wide?compileWideSource:pair?compilePairSource:compileSource;
+  if (match || local || allocated || four || both || pair || wide) args.splice(1,1);
+  const emit=match?compileMatchSource:local?compileLocalSource:allocated?compileAllocatedSource:four?compileFourSource:both?compileWidePairSource:wide?compileWideSource:pair?compilePairSource:compileSource;
   command('source.js',(...inputs)=>emit(...inputs).object,args);
 }
-module.exports={compileLocalSource,compileAllocatedSource,compileFourSource,compileWidePairSource,compileWideSource,compileSource,compilePairSource};
+module.exports={compileMatchSource,compileLocalSource,compileAllocatedSource,compileFourSource,compileWidePairSource,compileWideSource,compileSource,compilePairSource};

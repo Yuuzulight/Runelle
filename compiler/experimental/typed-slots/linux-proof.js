@@ -12,11 +12,12 @@ const { fixed } = require('./fixtures');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
-const local = process.argv[2] === '--local-forms';
+const match = process.argv[2] === '--local-match';
+const local = match || process.argv[2] === '--local-forms';
 const allocated = process.argv[2] === '--allocated';
 const four = process.argv[2] === '--four-sites';
 const both = local || allocated || four || process.argv[2] === '--wide-pairs';
-const profile = local ? require('./local-form-fixtures').profile() : both ? require('./wide-profile').profile(four,allocated) : null;
+const profile = match ? require('./local-match-fixtures').profile() : local ? require('./local-form-fixtures').profile() : both ? require('./wide-profile').profile(four,allocated) : null;
 const wide = both || process.argv[2] === '--wide-calls';
 const pairs = process.argv[2] === '--pairs';
 const sources = wide || pairs || process.argv[2] === '--source';

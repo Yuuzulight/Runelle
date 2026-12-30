@@ -7,7 +7,7 @@ function replay(mod,{source,opt},flag){
   const args=[require.resolve('../typed-wasm/source'),target,flag];
   if(opt)args.push('--optimize');
   const bytes=execFileSync(process.execPath,args,{input:source,timeout:10000});
-  const backend={'--four-sites':fourSites,'--local-forms':allocated,'--allocated':allocated,'--wide-pairs':widePairs}[flag];
+  const backend={'--four-sites':fourSites,'--local-match':allocated,'--local-forms':allocated,'--allocated':allocated,'--wide-pairs':widePairs}[flag];
   assert.deepEqual(bytes,backend.compileTyped(mod,target).bytes);
   const module=new WebAssembly.Module(bytes);
   assert.deepEqual(WebAssembly.Module.imports(module),[]);
