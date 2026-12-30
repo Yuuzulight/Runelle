@@ -197,3 +197,105 @@ export to the defining unit and checked body, and prove that the lowering
 retains the original call, argument, body and parameter visit sequence.
 Only then can it map individual verified operations inside those bodies to
 the reviewed C functions. Current imports provide no foreign declarations.
+
+## Checked offsets by value on Linux x64
+
+This separate probe builds on #235 at
+`753ae1da48849e9eeb6d515ec4060cb3991ce7a8`. From the repository root run
+
+```sh
+node cli.js check compiler/experimental/static-c/offset.runelle
+node cli.js run compiler/experimental/static-c/offset.runelle
+node --test compiler/experimental/static-c/offset-check.js
+node --test compiler/experimental/static-c/offset-native.js
+```
+
+The CLI interprets the example and prints 42. Only the last command builds
+and runs the new private image. It uses the same Linux tool versions and
+trust assumptions as the scalar probe. No program can import the C symbol.
+
+### Choice of data boundary
+
+| Existing facility | Relevant behavior | Decision |
+| --- | --- | --- |
+| `stdlib/math.runelle` and `stdlib/decimal.runelle` | Checked integer operations compose into range and accumulation routines | Keep checked intermediate results and use only literal scalar IR |
+| `examples/statistics/digits.runelle` and `stdlib/ascii.runelle` | Byte processing and classification depend on input and module semantics | Leave the input and module graph in the interpreter |
+| Immutable collections and `runelle/abi` | Collections have nominal types and capacity. The ABI planner already supports fixed C structs | Pack three copied Int32 values in a private C struct without defining any Runelle record layout |
+
+The one admitted shape is `add(base,mul(count,stride))` with three signed
+Int literals. This computes a numerical offset only. There is no address,
+array access or assertion that the result lies within any buffer. The
+verified expression visits add, base, mul, count and stride in that order.
+At fewer than five visits the caller returns Limit without entering C.
+Multiplication overflow must survive cancellation by the base. For example
+`add(-1,mul(-2147483648,-1))` faults even though the full mathematical
+expression fits. Both arithmetic faults produce status 1 and a zero value.
+Success uses status 0. Only the caller can produce status 3.
+
+The synchronous call copies `OffsetInput` (size 12, alignment 4) into
+rdi (base low, count high) and esi (stride). The result occupies rax
+(status low, value high, size 8, alignment 4). The call budget is 20 bytes.
+There is no pointer parameter, borrow, retained storage or callback.
+GCC's checked arithmetic writes only to local temporaries. The reviewed
+leaf uses the SysV red zone for private spills.
+
+The offset manifest and one-use grant are separate from the two earlier
+images. The runner verifies both object texts against each other, checks
+14 caller relocations and compares both complete static links. It reads
+the three immediate values back at every linked call and checks the
+destination against the reference code. Mutated copies never execute.
+The private runner remeasures the pinned ELF before launch. Fourteen
+sources at eight budgets yield 112 records with 70 limits, 24 successes
+and 18 overflows. Each record includes visits and completed calls.
+
+## Private Windows x64 offset replay
+
+This probe uses #284 at `0e5ec1b1d318d6c3fb0353f1d6a6a2b1ca10bbdd`
+without changing its Linux artifacts. The Windows scalar probe described
+above remains offline. Only the fixed offset fixture has a Windows launch
+path. The public CLI still interprets the source.
+
+From the repository root, run the refusal tests on either host. Linux x64
+also assembles both caller text sections independently with GNU as 2.44
+after removing only Windows unwind directives. It never runs a PE.
+
+```sh
+node cli.js check compiler/experimental/static-c/offset.runelle
+node cli.js run compiler/experimental/static-c/offset.runelle
+node --test compiler/experimental/static-c/offset-check.js compiler/experimental/static-c/win-offset-check.js
+```
+
+On a trusted Windows x64 host with the pinned preinstalled Clang and
+LLD 20.1.8 under `C:\Program Files\LLVM\bin`, the first command below
+builds and verifies both images. Only the second command launches them.
+The private workflow runs on pushes affecting this experiment on
+`experiment/static-c-offset-windows` only.
+
+```sh
+node compiler/experimental/static-c/win-offset-build.js
+node compiler/experimental/static-c/win-offset-build.js --run
+```
+
+Win64 lowers the 12-byte by-value argument to a caller-owned copy at
+rsp+32, immediately above the home area. The 56-byte case frame aligns
+this copy to 16 bytes and clears its entire slot at return. RCX carries
+its address for the call only. The reviewed leaf reads count and stride,
+checks signed multiplication before adding base, and returns either
+the value in the high word of RAX or exactly 1 on overflow. The 40-byte
+entry frame calls the 14 cases with eight budgets each. EDX and R8D
+carry visits and completed calls inside the assembly driver only.
+
+The runner pins the tools, exact source and fuel schedule, C and reference
+inputs, generated assembly, COFF objects (timestamp zeroed) and complete
+PEs. The two images each require a separate single-use grant. It checks
+14 REL32 calls and 45 unwind relocations, decodes 112 entry comparisons
+and call destinations, checks 15 unwind records and reconstructs the
+linked text. Both links must also agree with the reference assembly.
+Imports are forbidden. A final image measurement consumes the grant.
+This trusts the runner, checkout and private temporary directory.
+
+The positive image exits 0 after all 112 comparisons. The negative
+control changes exactly one expectation. At record 86 the base is -1,
+count is INT32_MIN and stride is -1 with five visits. Expecting zero
+instead of Overflow must produce exit 86. All corruption tests use
+unlaunched copies. Tool or image drift stops replay pending review.

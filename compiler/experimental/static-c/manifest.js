@@ -6,13 +6,19 @@ const digest=s=>createHash('sha256').update(s,'utf8').digest('hex');
 const reviewed='a011d17578ce6935d6fae050a26e9cbb55bc691ba454c0dd69522ce0e96e7f40';
 function check(ok,reason) { if (!ok) throw Error(reason); }
 
-function policy(wire,arch) {
+const offsetDigest='b81baf060c1a79311146f24a58b2f55233412e5127757b02125cfc751180c6cb';
+function policy(wire,arch,id) {
   check(arch===target,'Target');
   // Compare the entire canonical document before parsing any fields. In
   // particular a duplicate JSON key cannot override a checked declaration.
   check(typeof wire==='string' && wire.length<=4096 && /^[\x20-\x7e\n]+$/.test(wire) &&
-    digest(wire)===reviewed,'Manifest');
+    digest(wire)===(id==='offset'?offsetDigest:reviewed),'Manifest');
   const m=JSON.parse(wire);
+  if (id==='offset') {
+    check(m.target===arch && m.bindings.length===1,'Target');
+    require('./offset').authorizeOffset(JSON.stringify(m.bindings[0].contract),arch);
+    return m;
+  }
   check(m.target===arch && m.bindings.length===2,'Target');
   m.bindings.forEach(({contract},i)=>{
     const ticket=JSON.stringify(contract);
@@ -27,7 +33,7 @@ function policy(wire,arch) {
 function host() {
   const live=new WeakMap();
   function grant(id) {
-    check(id==='literal' || id==='composed','Denied');
+    check(id==='literal' || id==='composed' || id==='offset','Denied');
     const token=Object.freeze(Object.create(null));
     live.set(token,id);
     return token;
@@ -37,7 +43,7 @@ function host() {
     const allowed=live.get(token);
     live.delete(token);
     check(id===allowed,'Denied');
-    const m=policy(wire,arch);
+    const m=policy(wire,arch,id);
     const image=m.images.find(row=>row.id===id);
     check(typeof sourceAndFuel==='string' && sourceAndFuel.length<=4096 &&
       digest(sourceAndFuel)===image.sourceAndFuel,'Provenance');
@@ -45,8 +51,10 @@ function host() {
     // Compare only immutable primitive strings. The runner independently
     // measures each phase from its private build and keeps all ELF checks.
     const expectedInputs=JSON.stringify(m.bindings.map(b=>[b.source,b.reference]));
+    const codes=id==='offset'?'O':'DN';
+    check([...image.order].every(op=>codes.includes(op)),'Order');
     const expectedObjects=JSON.stringify([image.caller,...m.bindings.map(b=>b.object),
-      [...image.order].map(op=>m.bindings[op==='D'?0:1].contract.name)]);
+      [...image.order].map(op=>m.bindings[codes.indexOf(op)].contract.name)]);
     let stage=0;
     function advance(want,actual,expected,reason) {
       const prior=stage;

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "origin": "0e5ec1b1d318d6c3fb0353f1d6a6a2b1ca10bbdd",
+  "target": "x86_64-pc-windows-msvc",
+  "symbol": "runelle_demo_offset",
+  "input": "by-value OffsetInput(base:i32,count:i32,stride:i32), 12 bytes, RCX to aligned caller copy",
+  "result": "RAX low status:i32 high value:i32",
+  "home": 32,
+  "alignment": 16,
+  "effects": [],
+  "lifetime": "one synchronous launch",
+  "sourceAndFuel": "d514ce067b62833ba5744ee171115ff94ce0fd7b3dfb9903596ec9eaf9faf274",
+  "source": "a3cdbecd927f295860e670ce6d5e7f3c45a8d7c01f9d5c5ab020810cb076da12",
+  "reference": "44aba286540f6973c89d4146156c31e2986000f622e2c196b71c9ad30d819a91",
+  "leaf": "8f80bfbf61c713ff7928d632d1170ac3406b9004b1d13388d68dd161633e88b6",
+  "control": "cdc9b721fadee18620087aa499827407631774964d0b3cf40e6f92dba5a894d9",
+  "images": [
+    {
+      "id": "positive",
+      "assembly": "1d820f6603518fa6239b1012fa2a12e74853d3a7b461d104bb7d276386b9b8bc",
+      "caller": "2d3d52e495155873890ffd0c727610306dc0d6f8ede36fc4a4f885a764ffcfb9",
+      "text": "70182204dfe1aed1eb4eeb0ed58bc0b910286dcc56be5c26a691968ef11a6582",
+      "pe": "c47cfa4e9dfd1d305158b0af714720acc3c356d3c60aaf1206f416619e9f7cba",
+      "exit": 0
+    },
+    {
+      "id": "negative",
+      "assembly": "08feb45c03ef0336db3af0b16338b2650324bafcb949d209afafac1ed8b32ae3",
+      "caller": "1ab1e7c558951f375ca55642e34d3fd37f1322236b4e60a2df177da60a6b75d4",
+      "text": "c61511b7dece40ba84d9abc7af569114d2de5f40256fe8791166d013ee77d428",
+      "pe": "b567a928c56297d63134904edc3b806d4536340d1c6d7a32b2901becaa28eabb",
+      "exit": 86
+    }
+  ]
+}
