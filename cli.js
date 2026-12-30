@@ -209,7 +209,7 @@ function doctor() {
       const checks = {};
       if (windows && !/^[A-Za-z]:\\Windows$/i.test(process.env.SystemRoot || '')) checks.systemRoot = 'invalid';
       if (process.env.RUNELLE_LINK || process.env.RUNELLE_KERNEL32) checks.toolOverride = 'invalid';
-      if (linux && !prelinked) for (const name of ['as','readelf','objcopy','ld','nm','objdump'])
+      if (linux && !prelinked) for (const name of ['as','readelf','objcopy','ld','objdump'])
         checks[name] = found('/usr/bin/'+name);
       return checks;
     });

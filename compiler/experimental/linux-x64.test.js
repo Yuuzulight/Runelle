@@ -190,22 +190,9 @@ int main(void) {
     tool('cc',['host.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
     // Recheck the exported function's bounds and bytes after system linking.
     const info = tool('readelf',['-W','-S','-s','main']).toString();
-    const sym = info.match(/^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+FUNC\s+GLOBAL\s+DEFAULT\s+(\d+)\s+execute$/m);
-    const section = info.match(/^\s*\[\s*(\d+)\] \.text\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)\s+00\s+AX\s/m);
-    assert(sym && section && sym[3] === section[1] && Number(sym[2]) === code.length);
-    const delta = parseInt(sym[1],16)-parseInt(section[2],16);
-    assert(delta >= 0 && delta+code.length <= parseInt(section[4],16));
-    const offset = parseInt(section[3],16)+delta;
-    // Retain the independent nm/objdump address and size checks from #148.
-    const nm = tool('nm',['-S','main']).toString().match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/m);
-    const text = tool('objdump',['-h','main']).toString()
-      .match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
-    assert(nm && text && parseInt(nm[2],16) === code.length);
-    const start = parseInt(nm[1],16)-parseInt(text[2],16);
-    assert(start >= 0 && start+code.length <= parseInt(text[1],16));
-    assert.equal(offset,parseInt(text[3],16)+start);
+    const dump = tool('objdump',['-h','-t','main']).toString();
     const exe = fs.readFileSync(join(cwd,'main'));
-    assert(exe.subarray(offset,offset+code.length).equals(code));
+    require('./form-object-check').linked(exe,info,dump,code);
     assert.equal(decode(tool('./main',[]),type),oracle,source);
   }
   if (bridge) console.log('Validated complete Runelle ELF objects from the native stage-three emitter');

@@ -137,7 +137,7 @@ checker matches #196 at 2752a4bb4318ce0d7678e11205b57b16843576fd.
 The separate #196 compiler optimizations are outside this route.
 
 Every invocation compiles and links afresh. It needs a trusted system
-installation of as, readelf, objcopy, ld, nm and objdump, and an executable
+installation of as, readelf, objcopy, ld and objdump, and an executable
 local /tmp. The runner uses absolute tool paths and a restricted child
 environment. It verifies the pinned object, compares its instructions
 with independently assembled code and checks the linked execute symbol,

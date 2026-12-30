@@ -16,16 +16,48 @@ function validate(obj,code) {
   assert.equal(obj.toString('latin1',432,480),'\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0\0');
   assert(obj.subarray(480).equals(code),'instruction or branch mismatch');
 }
-function linked(exe,symbols,sections,code) {
-  const rows=symbols.split('\n').filter(line=>line.endsWith(' execute'));
-  assert.equal(rows.length,1);
-  const sym=rows[0].match(/^([0-9a-f]+) ([0-9a-f]+) T execute$/);
-  const section=sections.match(/^\s*\d+ \.text\s+(\w+)\s+(\w+)\s+\w+\s+(\w+)/m);
-  assert(sym && section && parseInt(sym[2],16)===code.length);
-  const delta=parseInt(sym[1],16)-parseInt(section[2],16);
-  assert(delta>=0 && delta+code.length<=parseInt(section[1],16));
-  const offset=parseInt(section[3],16)+delta;
-  assert(exe.subarray(offset,offset+code.length).equals(code));
+
+// GNU readelf parses ELF independently of BFD. Require objdump's BFD
+// symbol and section tables to agree before trusting a file offset.
+function unique(report, select, pattern) {
+  const rows = report.split('\n').filter(line => select.test(line));
+  assert.equal(rows.length, 1);
+  const fields = pattern.exec(rows[0]);
+  assert(fields);
+  return fields;
+}
+
+function number(value, radix = 16) {
+  const n = parseInt(value, radix);
+  assert(Number.isSafeInteger(n));
+  return n;
+}
+
+function linked(exe, info, dump, code) {
+  assert(code.length > 0 && code.length <= 65536);
+  const name = /\sexecute\s*$/;
+  const symbol = unique(info, name,
+    /^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+FUNC\s+GLOBAL\s+DEFAULT\s+(\d+)\s+execute$/);
+  const section = unique(info, /^\s*\[\s*\d+\]\s+\.text\s/,
+    /^\s*\[\s*(\d+)\]\s+\.text\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+00\s+AX\s/);
+  assert.equal(symbol[3], section[1]);
+  assert.equal(number(symbol[2], 10), code.length);
+  const address = number(symbol[1]);
+  const base = number(section[2]), file = number(section[3]), size = number(section[4]);
+  const delta = address - base;
+  assert(delta >= 0 && delta <= size - code.length && file <= exe.length - size);
+
+  const exported = unique(dump, name,
+    /^([0-9a-f]+)\s+g\s+F\s+\.text\s+([0-9a-f]+)\s+execute$/);
+  const text = unique(dump, /^\s*\d+\s+\.text\s/,
+    /^\s*\d+\s+\.text\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s/);
+  assert.equal(number(exported[1]), address);
+  assert.equal(number(exported[2]), code.length);
+  assert.equal(number(text[1]), size);
+  assert.equal(number(text[2]), base);
+  assert.equal(number(text[3]), file);
+  const offset = file + delta;
+  assert(exe.subarray(offset, offset + code.length).equals(code));
   return offset;
 }
 
