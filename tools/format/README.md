@@ -42,13 +42,37 @@ write is silent in text mode and returns `OK` in CLI JSON mode. Unchanged
 sources are left in place. Invalid input, including a broken dependency,
 produces a diagnostic before any output file is created.
 
-For changed files the tool stages output in an exclusive sibling file,
-rechecks the selected source bytes and renames the sibling over the original.
-It refuses to replace hard links and files with no write bits. Use ordinary
-files in a trusted directory without concurrent editors. The check and
-rename are separate operations. Replacement creates a new inode with the
-original permission bits subject to umask. Ownership, ACLs and extended
-attributes may change.
+### Write limits
+
+Use ordinary local files in a trusted directory with a single writer.
+Use canonical paths for all inputs. Write mode rejects parent traversal
+(`..`), symlinks and redirected paths, including directory symlinks.
+On Windows use local drive paths without device names, alternate streams
+or trailing spaces or dots. The selected file must have a single link,
+write bits and no setuid, setgid or sticky bits, even for a no-op write.
+
+The first read records file and parent directory identity and checks
+the opened descriptor. After formatting, the tool stages a verified copy
+in an exclusive sibling file. It rechecks each dependency, the staged
+output and finally the selected input against their bytes, identities,
+size, mode, owner, group and modification and change times. Observed
+changes abort replacement with `SourceChanged`. A failed rename leaves
+the input in place. Cleanup only attempts to unlink the staging path
+when it still identifies the created file.
+
+**There is no atomic compare-and-replace.** Rename is separate from the
+last check. A racing writer can still lose changes in this interval.
+Directory and temporary name checks also have race windows. These checks
+cannot protect against hostile processes, and no lock or crash recovery
+is provided.
+
+The new file must match the original mode, uid and gid as reported by
+Node. On POSIX, if umask removed bits, the tool restores them through the
+open descriptor or fails with `UnsupportedMetadata`. Windows exposes
+limited mode and ownership information. Replacement creates a new file
+with new timestamps. ACLs, extended attributes, Windows security descriptors
+and alternate streams are outside this guarantee. Use stdout when these
+matter, or when several processes may edit the same files.
 
 `--check` prints no source. Exit 0 means the selected unit already matches.
 Exit 1 and `NeedsFormatting` mean its layout would change. Invalid input,
@@ -101,7 +125,7 @@ Its importer can still be formatted independently.
 From the repository root run
 
 ```sh
-node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js
+node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js tools/format/write.test.js
 ```
 
 The corpus tests use the interpreter for known fixtures only. They compare
