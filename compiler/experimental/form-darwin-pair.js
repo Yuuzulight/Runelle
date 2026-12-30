@@ -5,10 +5,9 @@
 const ir=require('./form-pair-map8'),native=require('./form-map8-native');
 function check(ok){if(!ok)throw Error('Unsupported Darwin pair');}
 
-function intel(source,wire,filter){
+function intel(obj,filter){
   // Preserve the original object. Select Apple's equivalent register
   // direction encodings at known instruction boundaries in a fresh copy.
-  const obj=(filter?native.filterWindows:native.compileMap8)(source,wire,'windows-x64');
   const b=Buffer.from(obj.subarray(60,-22));
   function direction(before,after,...positions){
     const src=Buffer.from(before,'hex'),dst=Buffer.from(after,'hex');
@@ -17,14 +16,23 @@ function intel(source,wire,filter){
       b.set(dst,i);
     }
   }
-  direction('33c0','31c0',...filter?[0,202]:[0,177,203]);
-  direction('03c1','01c8',filter?100:103);
-  direction('453bca','4539d1',...filter?[126]:[129,190,229]);
-  direction('4533c9','4531c9',...filter?[131,204]:[134,205]);
-  direction('413bcb','4439d9',...filter?[152,197,213]:[151,172,198,214]);
-  direction('4103c1','4401c8',filter?162:161);
-  direction('490bc3','4c09d8',filter?237:238);
-  direction('4103c3','4401d8',filter?246:247);
+  if(filter==='all'){
+    direction('33c0','31c0',0,228);
+    direction('03c1','01c8',101);
+    direction('413bcb','4439d9',124,143,161,186,197);
+    direction('4533c9','4531c9',166);
+    direction('490bc3','4c09d8',234);
+    direction('4103c3','4401d8',243);
+  }else{
+    direction('33c0','31c0',...filter?[0,202]:[0,177,203]);
+    direction('03c1','01c8',filter?100:103);
+    direction('453bca','4539d1',...filter?[126]:[129,190,229]);
+    direction('4533c9','4531c9',...filter?[131,204]:[134,205]);
+    direction('413bcb','4439d9',...filter?[152,197,213]:[151,172,198,214]);
+    direction('4103c1','4401c8',filter?162:161);
+    direction('490bc3','4c09d8',filter?237:238);
+    direction('4103c3','4401d8',filter?246:247);
+  }
   // Darwin RDI/RSI/RDX to ECX/RDX/R8. All are caller-saved.
   return Buffer.concat([Buffer.from('4989d04889f289f9','hex'),b]);
 }
@@ -47,41 +55,64 @@ function silicon(size,filter){
   emit(0x39402c23,0x7100207f);jump('bad',0x54000008);
   emit(0xb9400424,0x531d7065,0x110000a5+(size+4)*1024,0x6b05009f);
   jump('bad',0x54000001);
-  // w3 count, w4 visits, x5 first record, w6 index.
-  emit(0x528000e4,0x91003025,0x52800006);
-  mark('build');emit(0x6b0300df);jump('start',0x54000002);
-  emit(0x8b060ca7,0x39401ce8,0x1100cc84);
-  jump('positive',0x36380008);
-  emit(0x11000884);
-  mark('positive');emit(0x110004c6);jump('build');
-  // w9 committed length, x10 first scratch slot.
-  mark('start');emit(0x52800006,0x52800009,0x9100204a);
-  mark('row');emit(0x6b0300df);jump('seed',0x54000002);
-  emit(0x8b060ca7,0xb94000e8);jump('off',0x34000008);
-  charge(filter?9:7);
-  emit(0xb94004e8,0x2b060108);jump('overflow',0x54000006);
-  if(filter){jump('next',0x5400000d);emit(0xf94000e8);}
-  jump('store');
-  mark('off');charge(4);
-  if(filter)jump('next');else emit(0x52800008);
-  mark('store');emit(0xf8297948,0x11000529,0xb9000049);
-  mark('next');emit(0x110004c6);jump('row');
-  mark('seed');charge(1);emit(0x52800006,0x52800007);
-  mark('fold');emit(0x6b0900df);jump('ok',0x54000002);
-  charge(filter?4:3);
-  emit(0x8b060d48,filter?0xb9400508:0xb9400108,0x2b0800e7);
-  jump('overflow',0x54000006);
-  emit(0x110004c6);jump('fold');
+  if(filter==='all'){
+    // Eager copy before short-circuit evaluation. The sign of the high
+    // lane adds two visits. Publish each complete row only after charging.
+    emit(0x528000c4,0x91003025,0x9100204a,0x52800006);
+    mark('copy');emit(0x6b0300df);jump('ready',0x54000002);
+    emit(0xf86678a7,0x1100cc84);jump('positive',0xb6f80007);
+    emit(0x11000884);
+    mark('positive');emit(0x6b04001f);jump('limit',0x54000003);
+    emit(0xf8267947,0x110004c6,0xb9000046);jump('copy');
+    mark('ready');emit(0x6b04001f);jump('limit',0x54000003);
+    emit(0x52800006);
+    mark('test');emit(0x6b0300df);jump('yes',0x54000002);
+    emit(0x8b060d47,0xb94000e8);jump('inactive',0x34000008);
+    charge(9);
+    // ARM sdiv does not trap for zero. Check explicitly after all visits.
+    emit(0xb94004e8);jump('division',0x34000008);
+    emit(0x52800549,0x1ac80d28,0x7100011f);jump('no',0x5400000d);
+    emit(0x110004c6);jump('test');
+    mark('inactive');charge(4);
+    mark('no');emit(0x52800007);jump('ok');
+    mark('yes');emit(0x52800027);
+  }else{
+    // w3 count, w4 visits, x5 first record, w6 index.
+    emit(0x528000e4,0x91003025,0x52800006);
+    mark('build');emit(0x6b0300df);jump('start',0x54000002);
+    emit(0x8b060ca7,0x39401ce8,0x1100cc84);
+    jump('positive',0x36380008);
+    emit(0x11000884);
+    mark('positive');emit(0x110004c6);jump('build');
+    // w9 committed length, x10 first scratch slot.
+    mark('start');emit(0x52800006,0x52800009,0x9100204a);
+    mark('row');emit(0x6b0300df);jump('seed',0x54000002);
+    emit(0x8b060ca7,0xb94000e8);jump('off',0x34000008);
+    charge(filter?9:7);
+    emit(0xb94004e8,0x2b060108);jump('overflow',0x54000006);
+    if(filter){jump('next',0x5400000d);emit(0xf94000e8);}
+    jump('store');
+    mark('off');charge(4);
+    if(filter)jump('next');else emit(0x52800008);
+    mark('store');emit(0xf8297948,0x11000529,0xb9000049);
+    mark('next');emit(0x110004c6);jump('row');
+    mark('seed');charge(1);emit(0x52800006,0x52800007);
+    mark('fold');emit(0x6b0900df);jump('ok',0x54000002);
+    charge(filter?4:3);
+    emit(0x8b060d48,filter?0xb9400508:0xb9400108,0x2b0800e7);
+    jump('overflow',0x54000006);
+    emit(0x110004c6);jump('fold');
+  }
   mark('ok');emit(0xaa0480e0,0xd65f03c0);
   mark('limit');emit(0x2a0003e4,0x72a00064,0xd3607c80,0xd65f03c0);
-  mark('overflow');emit(0x72a00024,0xd3607c80,0xd65f03c0);
+  mark(filter==='all'?'division':'overflow');emit(filter==='all'?0x72a00044:0x72a00024,0xd3607c80,0xd65f03c0);
   mark('bad');emit(0x12800000,0xd65f03c0);
-  check(words.length===(filter?78:76));
+  check(words.length===(filter==='all'?65:filter?78:76));
   for(const [at,label,op] of fixups){
     const delta=labels.get(label)-at;
     check(delta && Math.abs(delta)<80);
     const direct=op===0x14000000;
-    const mask=direct?0x3ffffff:op===0x36380008?0x3fff:0x7ffff;
+    const mask=direct?0x3ffffff:(op===0x36380008||op===0xb6f80007)?0x3fff:0x7ffff;
     words[at]=op+(delta&mask)*(direct?1:32);
   }
   const code=Buffer.alloc(words.length*4);
@@ -89,14 +120,26 @@ function silicon(size,filter){
   return code;
 }
 function compile(source,wire,target,filter){
-  (filter?ir.filter8:ir).validate(source,wire);
-  if(target==='darwin-x64')return intel(source,wire,filter);
+  check(filter==='all'||typeof filter==='boolean');
+  if(filter==='all'){
+    // Reuse the exact checked PairInput3 operation gate on both CPUs.
+    // Only the Intel adapter uses the resulting instruction bytes.
+    const checked=require('./form-win64-pair').compileAll(source,wire,'windows-x64');
+    if(target==='darwin-x64')return intel(checked,filter);
+  }else{
+    (filter?ir.filter8:ir).validate(source,wire);
+    if(target==='darwin-x64'){
+      const obj=(filter?native.filterWindows:native.compileMap8)(source,wire,'windows-x64');
+      return intel(obj,filter);
+    }
+  }
   check(target==='darwin-arm64');
   const size=JSON.stringify(JSON.parse(wire)[1]).length;
   check(size<=188);
   return silicon(size,filter);
 }
 module.exports={
+  all:(s,w,t)=>compile(s,w,t,'all'),
   map:(s,w,t)=>compile(s,w,t,false),
   filter:(s,w,t)=>compile(s,w,t,true)
 };

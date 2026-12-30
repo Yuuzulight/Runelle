@@ -4,9 +4,10 @@ const {parse}=require('../../runelle/pure');
 const {filterAssembly,map8Assembly}=require('./form-win64-pair-proof');
 
 function assembly(source,arch,filter){
+  const all=filter==='all';
   if(arch==='x64'){
     // Apple clang chooses the store form for register-register instructions.
-    return (filter?filterAssembly:map8Assembly)(source,true)
+    return (all?require('./form-win64-pair-proof').assembly:filter?filterAssembly:map8Assembly)(source,true)
       .replace('.text','.text\n.globl _runpair\n_runpair:\nmov r8,rdx\nmov rdx,rsi\nmov ecx,edi')
       .replaceAll('{load} ','').replaceAll('short ','')
       .replace(/^([a-z]\w*):|^(j\w+) (\w+)$/gm,(_,label,j,ref)=>label?'L'+label+':':j+' L'+ref);
@@ -17,7 +18,7 @@ function assembly(source,arch,filter){
   assert.deepEqual(fields.map(f=>f[1]),['Bool','Int']);
   assert.deepEqual([r.element,r.capacity,o.element,o.capacity],[name,8,'Int',8]);
   const n=JSON.stringify([[name,fields],[rows,name,8],[totals,'Int',8]]).length;
-  return `.text
+  const header=`.text
 .globl _runpair
 _runpair:
 stp xzr,xzr,[x2]
@@ -33,7 +34,72 @@ lsl w5,w3,#3
 add w5,w5,#${4+n}
 cmp w4,w5
 b.ne Lbad
-mov w4,#7
+`;
+  if(all)return header+`mov w4,#6
+add x5,x1,#12
+add x10,x2,#8
+mov w6,#0
+Lbuild:
+cmp w6,w3
+b.hs Lready
+ldr x7,[x5,x6,lsl #3]
+add w4,w4,#51
+tbz x7,#63,Lcopy
+add w4,w4,#2
+Lcopy:
+cmp w0,w4
+b.lo Llimit
+str x7,[x10,x6,lsl #3]
+add w6,w6,#1
+str w6,[x2]
+b Lbuild
+Lready:
+cmp w0,w4
+b.lo Llimit
+mov w6,#0
+Lcheck:
+cmp w6,w3
+b.hs Lyes
+add x7,x10,x6,lsl #3
+ldr w8,[x7]
+cbz w8,Loff
+add w4,w4,#9
+cmp w0,w4
+b.lo Llimit
+ldr w8,[x7,#4]
+cbz w8,Lzero
+mov w9,#42
+sdiv w8,w9,w8
+cmp w8,#0
+b.le Lno
+add w6,w6,#1
+b Lcheck
+Loff:
+add w4,w4,#4
+cmp w0,w4
+b.lo Llimit
+Lno:
+mov w7,#0
+b Ldone
+Lyes:
+mov w7,#1
+Ldone:
+orr x0,x7,x4,lsl #32
+ret
+Llimit:
+mov w4,w0
+movk w4,#3,lsl #16
+lsl x0,x4,#32
+ret
+Lzero:
+movk w4,#2,lsl #16
+lsl x0,x4,#32
+ret
+Lbad:
+mov w0,#-1
+ret
+`;
+  return header+`mov w4,#7
 add x5,x1,#12
 mov w6,#0
 Lsign:
