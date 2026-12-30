@@ -3,7 +3,7 @@
 // statistics compiler or accept a transport-provided graph or descriptor.
 const {parse}=require('../../runelle/pure');
 function check(ok){if(!ok)throw Error('Unsupported PairMap8 shape');}
-function lower(source){
+function lowerBody(source,filter){
   check(typeof source==='string'&&source.length<=8192);
   const p=parse(source);
   check(p.hasInput && !p.hasStrings && !p.hasTraits && !p.hasGenerics && !p.hasConstants &&
@@ -49,16 +49,22 @@ function lower(source){
     [['Int','Int','Int'],'Int',['add',a,b]],
     [[], 'Int',['fold',5,['map',4,['repeat',3,byte(c(3)),['empty']]],c(0)]]
   ];
+  if(filter){
+    const score=['add',['field',1,a],b];
+    expected.splice(4,3,
+      [[record,'Int'],'Bool',['if',['field',0,a],['lt',c(0),score],c(0)]],
+      [['Int',record,'Int'],'Int',['add',a,['field',1,b]]],
+      [[], 'Int',['fold',5,['filter',4,['repeat',3,byte(c(3)),['empty']]],c(0)]]);
+  }
   check(JSON.stringify(functions)===JSON.stringify(expected));
-  return JSON.stringify(['PairMap8',defs,functions]);
+  return JSON.stringify([filter?'PairFilter8':'PairMap8',defs,functions]);
 }
-function validate(source,wire){check(wire===lower(source));}
+
 
 // Independent visit-by-visit interpreter of the admitted syntax tree.
 // Results include only scalar state. The probe separately checks scratch.
-function prepare(source,wire,frame){
-  validate(source,wire);
-  const fs=JSON.parse(wire)[2],bytes=require('./form-pair-input').map8(source).unpack(frame).bytes;
+function interpreter(wire,bytes){
+  const fs=JSON.parse(wire)[2];
   return function evaluate(fuel=10000){
     check(Number.isInteger(fuel)&&fuel>=0&&fuel<=10000);
     let spent=0;
@@ -86,6 +92,7 @@ function prepare(source,wire,frame){
           for(let i=0;i<n;i++)state=call([state,i]);
           return state;
         }
+        case 'filter':return go(xs[1]).filter((row,i)=>call([row,i]));
         case 'map':return go(xs[1]).map((row,i)=>call([row,i]));
         case 'fold':return go(xs[1]).reduce((v,x,i)=>call([v,x,i]),go(xs[2]));
         case 'eq':return go(xs[0])===go(xs[1]);
@@ -102,4 +109,14 @@ function prepare(source,wire,frame){
     catch(fault){if(fault!=='Limit'&&fault!=='Overflow')throw fault;return {fault,spent};}
   };
 }
-module.exports={lower,validate,prepare};
+function profile(filter){
+  const lower=source=>lowerBody(source,filter);
+  const validate=(source,wire)=>check(wire===lower(source));
+  function prepare(source,wire,frame){
+    validate(source,wire);
+    const codec=require('./form-pair-input')[filter?'filter8':'map8'](source);
+    return interpreter(wire,codec.unpack(frame).bytes);
+  }
+  return Object.freeze({lower,validate,prepare});
+}
+module.exports=Object.freeze({...profile(false),filter8:profile(true)});

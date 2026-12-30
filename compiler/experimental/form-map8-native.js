@@ -1,11 +1,11 @@
 'use strict';
-const {validate}=require('./form-pair-map8');
+const profiles=require('./form-pair-map8');
 function check(ok){if(!ok)throw Error('Unsupported PairMap8 encoding');}
 
 // Private leaf, reached only after host admission of the full descriptor,
 // canonical flags and frame. Same machine instructions on both targets.
-function leaf(source,wire){
-  validate(source,wire);
+function leaf(source,wire,filter){
+  (filter?profiles.filter8:profiles).validate(source,wire);
   const size=JSON.stringify(JSON.parse(wire)[1]).length;
   // ECX fuel, RDX owned frame, R8 disjoint 80-byte output. No calls.
   const b=[],labels=new Map(),fix=[];
@@ -22,7 +22,10 @@ function leaf(source,wire){
   emit('440fb6520b4183fa08');jump('77','bad');
   emit('428d04d5');b.push(size+4,0,0,0);
   emit('3b4204');jump('75','bad');
-  mark('tail');emit('3d00010000');jump('73','valid');
+  mark('tail');
+  // With EAX in [4,256], AH is nonzero only at the end of the frame.
+  if(filter){emit('84e4');jump('75','valid');}
+  else{emit('3d00010000');jump('73','valid');}
   emit('807c020800');jump('75','bad');
   emit('ffc0');jump('eb','tail');
   mark('bad');emit('b8ffffffffc3');
@@ -35,33 +38,45 @@ function leaf(source,wire){
   mark('positive');emit('41ffc1');
   mark('testRows');emit('453bca');jump('72','rows');
   emit('4533c9');jump('eb','testMap');
-  mark('score');emit('42837cca0c00');jump('74','off');
-  emit('4183c307413bcb');jump('72','limit');
-  emit('428b44ca104103c1');jump('70','overflow');jump('eb','store');
-  mark('off');emit('4183c304413bcb');jump('72','limit');
-  emit('33c0');
-  mark('store');emit('438944c80841ffc1458908');
-  mark('testMap');emit('453bca');jump('72','score');
-  // Eager map must finish before visiting the fold seed.
+  if(filter){
+    // Inactive rows cannot fault or publish. Carry their four visits to
+    // the next active predicate or seed, before any checked addition.
+    mark('keep');emit('4183c30442837cca0c00');jump('74','next');
+    emit('4183c305413bcb');jump('72','limit');
+    emit('428b44ca104103c1');jump('70','overflow');jump('7e','next');
+    // Stable compaction of the original Bool/Int pair, never the score.
+    emit('418b004e8b54ca0c4d8954c00841ff00');
+    mark('next');emit('41ffc1');
+    mark('testMap');emit('443a4a0b');jump('72','keep');
+  }else{
+    mark('score');emit('42837cca0c00');jump('74','off');
+    emit('4183c307413bcb');jump('72','limit');
+    emit('428b44ca104103c1');jump('70','overflow');jump('eb','store');
+    mark('off');emit('4183c304413bcb');jump('72','limit');
+    emit('33c0');
+    mark('store');emit('438944c80841ffc1458908');
+    mark('testMap');emit('453bca');jump('72','score');
+  }
+  // Eager transform must finish before visiting the fold seed.
   emit('41ffc3413bcb');jump('72','limit');
   emit('33c04533c9');jump('eb','testSum');
-  mark('sum');emit('4183c303413bcb');jump('72','limit');
-  emit('430344c808');jump('70','overflow');
+  mark('sum');emit(filter?'4183c304413bcb':'4183c303413bcb');jump('72','limit');
+  emit(filter?'430344c80c':'430344c808');jump('70','overflow');
   emit('41ffc1');
-  mark('testSum');emit('453bca');jump('72','sum');
+  mark('testSum');emit(filter?'453b08':'453bca');jump('72','sum');
   emit('49c1e320490bc3c3');
   mark('overflow');emit('b8000001004103c348c1e020c3');
   for(const [i,label] of fix){
     const delta=labels.get(label)-i-1;
     check(delta>=-128 && delta<=127); b[i]=delta&255;
   }
-  check(b.length===255);
+  check(b.length===(filter?254:255));
   return Buffer.from(b);
 }
 
-function compileMap8(s,w,target){
+function windows(s,w,target,filter){
   if(target!=='windows-x64')throw Error('Unsupported target');
-  const b=leaf(s,w);
+  const b=leaf(s,w,filter);
   const out=Buffer.alloc(82+b.length),sym=60+b.length;
   out.writeUInt32LE(0x18664);out.writeUInt32LE(sym,8);out.writeUInt32LE(1,12);
   out.write('.text',20);out.writeUInt32LE(b.length,36);out.writeUInt32LE(60,40);
@@ -70,15 +85,20 @@ function compileMap8(s,w,target){
   return out;
 }
 
-function compileLinux(s,w,target){
+function linux(s,w,target,filter){
   if(target!=='linux-x64')throw Error('Unsupported target');
   // SysV by-value frame at entry RSP+8. Reserve shadow[32], scores[80]
   // and alignment[8]. Translate packed scalar/fault into the Slots ABI.
   const adapter=Buffer.from('4883ec78488d9424800000004c8d44242089f9e82a000000'+
     '4883c4784889c248c1ea2081faffff00007614b800000080f7c200000200740383c0020fb7d2c34898c3','hex');
-  return elf(Buffer.concat([adapter,leaf(s,w)]));
+  return elf(Buffer.concat([adapter,leaf(s,w,filter)]));
 }
-module.exports={compileMap8,compileLinux};
+module.exports={
+  compileMap8:(s,w,t)=>windows(s,w,t,false),
+  compileLinux:(s,w,t)=>linux(s,w,t,false),
+  filterWindows:(s,w,t)=>windows(s,w,t,true),
+  filterLinux:(s,w,t)=>linux(s,w,t,true)
+};
 
 // Same closed ELF envelope as the package-pinned form-native emitter.
 function elf(text) {

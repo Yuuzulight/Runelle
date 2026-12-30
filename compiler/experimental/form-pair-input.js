@@ -39,6 +39,11 @@ function map8(source){
   return bind(JSON.stringify(JSON.parse(wire)[1]),3);
 }
 
+function filter8(source){
+  const wire=require('./form-pair-map8').filter8.lower(source);
+  return bind(JSON.stringify(JSON.parse(wire)[1]),3);
+}
+
 function variable(source) {
   if (typeof source!=='string') throw Error('Invalid pair source');
   const wire=require('./form-ir').pairInput3.lower(source);
@@ -98,4 +103,4 @@ function bind(key,version=1) {
 
 // Preserve the original Reading-only interface.
 const {pack,unpack}=bind(reading);
-module.exports=Object.freeze({known,forSource,derive,variable,map8,pack,unpack});
+module.exports=Object.freeze({known,forSource,derive,variable,map8,filter8,pack,unpack});

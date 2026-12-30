@@ -103,7 +103,7 @@ function assembly(source,gnu=false){
 }
 module.exports={assembly,host:(s,f)=>admit(s,f,false),hostMap:(s,f)=>admit(s,f,true)};
 
-function map8Assembly(source,gnu=false){
+function pipelineAssembly(source,gnu,filter){
   const n=descriptor(source).length;
   const code=`{load} xor eax,eax
 mov r9d,20
@@ -126,8 +126,7 @@ lea eax,[r10*8+${4+n}]
 cmp eax,DWORD PTR [rdx+4]
 jne short refused
 padding_loop:
-cmp eax,256
-jae short admitted
+${filter?'test ah,ah\njne short admitted':'cmp eax,256\njae short admitted'}
 cmp BYTE PTR [rdx+rax*1+8],0
 jne short refused
 inc eax
@@ -155,7 +154,27 @@ test_rows:
 jb short read_sign
 {load} xor r9d,r9d
 jmp short test_map
-map_row:
+${filter?`filter_row:
+add r11d,4
+cmp DWORD PTR [rdx+r9*8+12],0
+je short advance_row
+add r11d,5
+{load} cmp ecx,r11d
+jb short depleted
+mov eax,DWORD PTR [rdx+r9*8+16]
+{load} add eax,r9d
+jo short failed_add
+jle short advance_row
+mov eax,DWORD PTR [r8]
+mov r10,QWORD PTR [rdx+r9*8+12]
+mov QWORD PTR [r8+rax*8+8],r10
+inc DWORD PTR [r8]
+advance_row:
+inc r9d
+test_map:
+cmp r9b,BYTE PTR [rdx+11]
+jb short filter_row
+`:`map_row:
 cmp DWORD PTR [rdx+r9*8+12],0
 je short masked
 add r11d,7
@@ -177,21 +196,21 @@ mov DWORD PTR [r8],r9d
 test_map:
 {load} cmp r9d,r10d
 jb short map_row
-inc r11d
+`}inc r11d
 {load} cmp ecx,r11d
 jb short depleted
 {load} xor eax,eax
 {load} xor r9d,r9d
 jmp short test_sum
 sum_row:
-add r11d,3
+add r11d,${filter?4:3}
 {load} cmp ecx,r11d
 jb short depleted
-add eax,DWORD PTR [r8+r9*8+8]
+add eax,DWORD PTR [r8+r9*8+${filter?12:8}]
 jo short failed_add
 inc r9d
 test_sum:
-{load} cmp r9d,r10d
+${filter?'cmp r9d,DWORD PTR [r8]':'{load} cmp r9d,r10d'}
 jb short sum_row
 shl r11,32
 {load} or rax,r11
@@ -206,7 +225,7 @@ ret
   return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
     code.replaceAll('{load} ',''),'witness ENDP','winend LABEL BYTE','END',''].join('\n');
 }
-function linuxReference(source){
+function linuxReference(source,filter=false){
   return `.intel_syntax noprefix
 .text
 sub rsp,120
@@ -230,7 +249,8 @@ ret
 cdqe
 ret
 .Lmap8:
-`+map8Assembly(source,true);
+`+pipelineAssembly(source,true,filter);
 }
-module.exports.map8Assembly=map8Assembly;
+module.exports.map8Assembly=(s,gnu)=>pipelineAssembly(s,gnu,false);
+module.exports.filterAssembly=(s,gnu)=>pipelineAssembly(s,gnu,true);
 module.exports.linuxReference=linuxReference;
