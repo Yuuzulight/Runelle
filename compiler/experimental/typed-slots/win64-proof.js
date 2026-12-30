@@ -1,0 +1,178 @@
+'use strict';
+// Cross-link fixed data only. No image loader, runner or supplied inputs.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const {join}=require('node:path');
+const {execFileSync}=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {validateModule}=require('../../../ir/validator');
+const {evaluateModule}=require('../../../ir/evaluator');
+const {compileWindows}=require('./index');
+const hash=b=>createHash('sha256').update(b).digest('hex');
+
+// Independent textual oracle from SSA definition order, without slot plans.
+function assembly(mod) {
+  validateModule(mod);
+  const lines=['.intel_syntax noprefix','.text'];
+  const emit=(...ops)=>lines.push(...ops);
+  const offsets=new Map();
+  let seq=0,prefix;
+  const arg=i=>'DWORD PTR [rsp+'+(32+i*8)+']';
+  function addr(id) {
+    const d=offsets.get(id);
+    assert(d>=4 && d<=128);
+    return 'DWORD PTR [rbp-'+d+']';
+  }
+  function invoke(id) {
+    emit('call F'+id,'test r9d,r9d','{disp32} jne '+prefix+'done');
+  }
+  function visit(block) {
+    for (const v of block.instructions) {
+      const n=++seq;
+      if(v.cost)emit('sub r11d,'+v.cost,'{disp32} jb '+prefix+'exhausted');
+      if(v.op==='charge')continue;
+      if(v.op==='const') emit('mov eax,'+v.value);
+      else if(v.op==='param') emit('mov eax,DWORD PTR [rbp+'+(48+8*v.index)+']');
+      else if(v.op==='repeat') {
+        emit('mov ecx,'+addr(v.count),'cmp ecx,10000','{disp32} ja '+prefix+'invalid',
+          'mov eax,'+addr(v.seed),'mov '+arg(0)+',eax','mov '+arg(1)+',0',
+          'iterate:','mov ecx,'+addr(v.count),'cmp '+arg(1)+',ecx','{disp32} jae finish');
+        invoke(v.callee);
+        emit('mov '+arg(0)+',eax','inc '+arg(1),'{disp32} jmp iterate','finish:','mov eax,'+arg(0));
+      } else if(v.op==='call') {
+        v.args.forEach((id,i)=>emit('mov eax,'+addr(id),'mov '+arg(i)+',eax'));
+        invoke(v.callee);
+      } else if (v.op==='copy') emit('mov eax,'+addr(v.src));
+      else if (v.op==='not') emit('mov eax,'+addr(v.operand),'xor eax,1');
+      else if (v.op==='if') {
+        emit('mov eax,'+addr(v.cond),'test eax,eax','{disp32} je false'+n);
+        visit(v.then);
+        emit('{disp32} jmp join'+n,'false'+n+':');
+        visit(v.else);
+        emit('join'+n+':');
+      } else {
+        emit('mov eax,'+addr(v.lhs),'mov ecx,'+addr(v.rhs));
+        switch(v.op) {
+          case 'eq': case 'lt':
+            emit('cmp eax,ecx',v.op==='eq'?'sete al':'setl al','movzx eax,al');
+            break;
+          case 'div':
+            emit('test ecx,ecx','{disp32} je '+prefix+'division','cmp ecx,-1','{disp32} jne ok'+n,
+              'cmp eax,-2147483648','{disp32} je '+prefix+'overflow','ok'+n+':','cdq','idiv ecx');
+            break;
+          case 'add': case 'sub': case 'mul':
+            emit((v.op==='mul'?'imul':v.op)+' eax,ecx','{disp32} jo '+prefix+'overflow');
+            break;
+          default: assert.fail('Unsupported slot oracle');
+        }
+      }
+      assert(!offsets.has(v.id));
+      offsets.set(v.id,4*(offsets.size+1));
+      emit('mov '+addr(v.id)+',eax');
+    }
+    emit('mov eax,'+addr(block.terminator.value));
+  }
+  for(const i of [mod.entry,...Array.from({length:mod.entry},(_,k)=>k)]) {
+    offsets.clear();
+    prefix='L'+i+'_';
+    emit('F'+i+':','push rbp','sub rsp,224','lea rbp,[rsp+224]');
+    if(i===mod.entry) emit('mov r10d,ecx','mov r11d,ecx','xor r9d,r9d','cmp ecx,10000',
+      '{disp32} ja '+prefix+'exhausted');
+    visit(mod.functions[i].body);
+    emit('{disp32} jmp '+prefix+'done',prefix+'overflow: mov r9d,1','{disp32} jmp '+prefix+'fault',
+      prefix+'division: mov r9d,2','{disp32} jmp '+prefix+'fault',
+      prefix+'exhausted: xor r11d,r11d',prefix+'invalid: mov r9d,3',prefix+'fault: xor eax,eax',
+      prefix+'done:');
+    if(i===mod.entry) emit('sub r10d,r11d','shl r10,32','or rax,r10','shl r9,48','or rax,r9');
+    emit('add rsp,224','pop rbp','ret');
+  }
+  return lines.join('\n')+'\n';
+}
+
+// Read the linked PE section table, using the exception directory for
+// ranges and the independent assembler's symbol table for boundaries.
+function checkPE(pe,text,starts) {
+  const u32=p=>pe.readUInt32LE(p),u16=p=>pe.readUInt16LE(p);
+  const h=u32(60),opt=h+24,sections=opt+u16(h+20);
+  assert.equal(u16(0),0x5a4d);
+  assert.equal(u32(h),0x4550);
+  assert.equal(u16(h+4),0x8664);
+  assert.equal(u16(opt),0x20b);
+  const entries=new Map();
+  for(let i=0;i<u16(h+6);i++) {
+    const p=sections+40*i;
+    const name=pe.toString('ascii',p,p+8).split('\0')[0];
+    assert(!entries.has(name));
+    const size=u32(p+8),off=u32(p+20),flags=u32(p+36);
+    assert(size<=u32(p+16) && off+size<=pe.length);
+    assert.equal(!!(flags&0x20000000),name==='.text');
+    if(['.text','.pdata','.xdata'].includes(name)) assert.equal(flags>>>30,1);
+    entries.set(name,{rva:u32(p+12),data:pe.subarray(off,off+size),off});
+  }
+  const t=entries.get('.text'),p=entries.get('.pdata'),x=entries.get('.xdata');
+  assert.equal(u32(opt+16),t.rva);
+  assert(t.data.subarray(0,text.length).equals(text));
+  assert.equal(u32(opt+112+24),p.rva);
+  assert.equal(u32(opt+112+28),12*starts.length);
+  assert.equal(p.data.length,12*starts.length);
+  for(const [i,start] of starts.entries()) {
+    assert.equal(p.data.readUInt32LE(12*i),t.rva+start);
+    assert.equal(p.data.readUInt32LE(12*i+4),t.rva+(starts[i+1]??text.length));
+    assert.equal(p.data.readUInt32LE(12*i+8),x.rva);
+  }
+  assert.deepEqual([...x.data],[1,16,3,0,8,1,224/8,0,1,5<<4,0,0]);
+  assert(entries.get('.idata').data.every(v=>v===0));
+  return [t.off,t.off+text.length-1,p.off,p.off+4,p.off+8,x.off+6];
+}
+
+assert.equal(process.argv.length,2);
+assert.equal(process.cwd(),join(__dirname,'../../..'));
+const dir=fs.mkdtempSync('/tmp/typed-pe-');
+const read=name=>fs.readFileSync(join(dir,name));
+const run=(cmd,args,input)=>execFileSync(cmd,args,{cwd:dir,timeout:10000,input,
+  env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}}).toString();
+try {
+  const rows=[...require('./fixtures').fixed(),...require('./call-fixtures').callCases(),
+    ...require('./repeat-fixtures').repeatCases()];
+  assert.equal(rows.length,93);
+  let observations=0;
+  for(const [name,mod] of rows) {
+    const {object,type}=compileWindows(mod,'windows-x64');
+    assert.equal(type,mod.functions[mod.entry].returnType);
+    run('as',['--64','-o','reference.o'],assembly(mod));
+    assert.match(run('readelf',['-r','reference.o']),/There are no relocations/);
+    run('objcopy',['-O','binary','-j','.text','reference.o','reference.bin']);
+    const text=read('reference.bin');
+    const starts=run('nm',['-n','reference.o']).split('\n').filter(l=>/ t F\d+$/.test(l)).map(l=>parseInt(l,16));
+    assert.equal(starts.length,mod.functions.length);
+    assert.equal(starts[0],0);
+    assert.equal(object.readUInt32LE(36),text.length);
+    assert(object.subarray(140,140+text.length).equals(text),name);
+    fs.writeFileSync(join(dir,'fixture.obj'),object);
+    run('ld',['-mi386pep','--no-insert-timestamp','--fatal-warnings','--entry','rnslots','-o','fixture.pe','fixture.obj']);
+    const pe=read('fixture.pe');
+    const changes=checkPE(pe,text,starts);
+    for(const at of changes) {
+      const bad=Buffer.from(pe);
+      bad[at]^=1;
+      assert.throws(()=>checkPE(bad,text,starts),assert.AssertionError);
+    }
+    const observe=require('./win64-model').model(
+      run('objdump',['-d','-Mintel','--no-show-raw-insn','fixture.obj']),starts);
+    const used=evaluateModule(mod).fuelUsed;
+    const budgets=new Set([0,1,2,3,4,5,7,15,31,64,127,128,129,5000,9997,9998,9999,10000,
+      used-1,used,Math.min(10000,used+1)]);
+    const trace=[];
+    for(const fuel of budgets) {
+      const r=evaluateModule(mod,{fuel});
+      const code=r.ok?0:{Overflow:1,Division:2,Limit:3}[r.fault];
+      const expected=(BigInt(code)<<48n)|(BigInt(fuel-r.fuelRemaining)<<32n)|BigInt(r.ok?r.raw>>>0:0);
+      const packed=observe(fuel);
+      assert.equal(packed,expected,name+' at '+fuel);
+      trace.push([fuel,packed.toString(16)]);
+      observations++;
+    }
+    console.log(JSON.stringify({name,budgets:budgets.size,trace:hash(JSON.stringify(trace)),frames:starts.length,object:hash(object),pe:hash(pe)}));
+  }
+  console.log(rows.length,'offline PE checks passed,',observations,'modeled comparisons');
+} finally { fs.rmSync(dir,{recursive:true,force:true}); }
