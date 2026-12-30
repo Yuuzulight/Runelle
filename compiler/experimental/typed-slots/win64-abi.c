@@ -19,8 +19,15 @@ extern uint64_t abi_probe(uint32_t, const capture *, capture *);
 // These records model the instruction boundaries, not an exception dispatch.
 static int unwind_frame(DWORD64 start, DWORD64 end) {
     const DWORD64 pcs[] = {start,start+1,start+8,start+16,end-9,end-2,end-1};
+#ifdef WIDE_FRAME
+    __declspec(align(16)) DWORD64 stack[96] = {0};
+    DWORD64 *entry = stack+47;
+    const DWORD64 allocation = 288+8;
+#else
     __declspec(align(16)) DWORD64 stack[64] = {0};
     DWORD64 *entry = stack+31;
+    const DWORD64 allocation = 224+8;
+#endif
     const DWORD64 saved = 0x123456789abcde00ULL;
     entry[-1] = saved;
     entry[0] = (DWORD64)&unwind_frame;
@@ -34,7 +41,7 @@ static int unwind_frame(DWORD64 start, DWORD64 end) {
         ctx.Rip=pc;
         ctx.Rsp=(DWORD64)entry;
         if (i==1 || i==5) ctx.Rsp-=8;
-        if (i>=2 && i<=4) ctx.Rsp-=232;
+        if (i>=2 && i<=4) ctx.Rsp-=allocation;
         ctx.Rbp=(i>=3 && i<=5)?(DWORD64)(entry-1):saved;
         if (RtlVirtualUnwind(UNW_FLAG_NHANDLER,base,pc,rf,&ctx,&handler,&establisher,NULL)!=NULL ||
             ctx.Rip!=entry[0] || ctx.Rsp!=(DWORD64)(entry+1) || ctx.Rbp!=saved) {

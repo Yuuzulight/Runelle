@@ -6,15 +6,17 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
 const {linked}=require('./win64-linked');
-const {budgets}=require('./pair-traces.json');
-const pins=require('./win64-abi-pins.json');
-const rows=[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
+const wide=process.argv[2]==='--wide-pairs';
+const {budgets}=wide?require('./win64-wide'):require('./pair-traces.json');
+const pins=wide?require('./win64-wide-pins.json'):require('./win64-abi-pins.json');
+const rows=wide?require('./wide-pair-fixtures').widePairSources():[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
 assert.equal(process.cwd(),join(__dirname,'../../..'));
-const check=process.argv[2]==='--check-only';
-assert.deepEqual(process.argv.slice(2),check?['--check-only']:[]);
+const check=process.argv[wide?3:2]==='--check-only';
+assert.deepEqual(process.argv.slice(wide?3:2),check?['--check-only']:[]);
 if(!check)assert.equal(process.platform+'-'+process.arch,'win32-x64');
-assert.equal(new Set(pins.map(p=>p[0])).size,24);
-assert.equal(budgets.length,70);
+assert.equal(new Set(pins.map(p=>p[0])).size,wide?48:24);
+if(wide)assert.deepEqual(pins.map(p=>p[0]),rows.map(r=>r[0]));
+assert.equal(budgets.length,wide?160:70);
 
 // ml64 generates the probe only. Preserve the host registers in its own
 // unwindable frame and test all meaningful bits of each nonvolatile lane.
@@ -40,9 +42,13 @@ function caller(){
     'add rsp, 280','ret','abi_probe ENDP','END',''].join('\n');
 }
 
-const fixtures=pins.map(([name,digest,starts,output])=>{
+const fixtures=pins.map(([name,digest,starts,output,sourceHash])=>{
   const [,mod,{source,opt}]=rows.find(row=>row[0]===name);
-  const args=[join(__dirname,'win64-source.js'),'windows-x64','--two-repeats'];
+  if(wide){
+    assert.equal(hash(source),sourceHash);
+    assert.equal(require('./win64-wide').expected(mod,budgets),output,name);
+  }
+  const args=[join(__dirname,'win64-source.js'),'windows-x64',wide?'--wide-pairs':'--two-repeats'];
   if(opt)args.push('--optimize');
   const object=execFileSync(process.execPath,args,{input:source,timeout:10000});
   assert.equal(hash(object),digest,name);
@@ -52,8 +58,8 @@ const fixtures=pins.map(([name,digest,starts,output])=>{
   const bounds=[...starts,code.length];
   for(const [i,start] of starts.entries()){
     assert.equal(object.readUInt32LE(140+code.length+12*i),start);
-    assert.equal(code.toString('hex',start,start+16),'554881ece0000000488dac24e0000000');
-    assert.equal(code.toString('hex',bounds[i+1]-9,bounds[i+1]),'4881c4e00000005dc3');
+    assert.equal(code.toString('hex',start,start+16),wide?'554881ec20010000488dac2420010000':'554881ece0000000488dac24e0000000');
+    assert.equal(code.toString('hex',bounds[i+1]-9,bounds[i+1]),wide?'4881c4200100005dc3':'4881c4e00000005dc3');
   }
   return {name,object,code,starts,bounds,output};
 });
@@ -77,14 +83,16 @@ function replay(){
     run('ml64.exe',['/nologo','/c','caller.asm']);
     const path=join(cwd,'probe.exe');
     for(const {name,object,code,starts,bounds,output} of fixtures){
-      write('cases.h','static const uint32_t fuels[]={'+budgets.join(',')+'};\n'+
+      write('cases.h',(wide?'#define WIDE_FRAME 1\n':'')+'static const uint32_t fuels[]={'+budgets.join(',')+'};\n'+
         'static const uint32_t bounds[]={'+bounds.join(',')+'};\n');
       write('slots.obj',object);
       run('cl.exe',['/nologo','/W3','/WX','/O2','/MD','/c','host.c']);
-      run('link.exe',['/nologo','/WX','/Brepro','/incremental:no','/opt:noref,noicf',
+      const link=()=>run('link.exe',['/nologo','/WX','/Brepro','/incremental:no','/opt:noref,noicf',
         '/machine:x64','/subsystem:console','/out:probe.exe','host.obj','caller.obj','slots.obj','kernel32.lib']);
+      link();
       const pe=fs.readFileSync(path);
-      linked(pe,code,starts);
+      linked(pe,code,starts,wide);
+      if(wide)link();
       assert.deepEqual(fs.readFileSync(path),pe);
       const result=run(path,[]);
       assert.equal(result.length,8*budgets.length);

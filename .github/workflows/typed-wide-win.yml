@@ -1,0 +1,26 @@
+name: Wide calls and two-repeat Windows ABI proof
+on:
+  push:
+    branches: [draft/wide-win-c4d0ff5]
+permissions:
+  contents: read
+jobs:
+  wide:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check pinned wide COFF, PE and ABI
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          git rev-parse HEAD
+          node -v
+          where ml64.exe || exit /b 1
+          node compiler/experimental/typed-slots/win64-wide-refusals.js || exit /b 1
+          node compiler/experimental/typed-slots/win64-abi.js --wide-pairs || exit /b 1

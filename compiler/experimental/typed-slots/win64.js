@@ -2,8 +2,10 @@
 
 // Private backend hooks for the checked slot encoder. All fixup targets
 // are local. Only the entry follows the public Windows calling convention.
-function backend({emit,word,byte,mark,branch,access,offset}) {
+function backend({wide,emit,word,byte,mark,branch,access,offset}) {
   const starts=[];
+  // Home space, private outgoing arguments, immutable locals. All 16-aligned.
+  const size=32+(wide?128:64)+128;
   function invoke(id) {
     branch('e8',id);
     emit('4585c9'); branch('0f85','done'); // r9d propagates first fault
@@ -11,7 +13,10 @@ function backend({emit,word,byte,mark,branch,access,offset}) {
   function call(s) {
     for (const [i,slot] of s.args.entries()) {
       access('8b45',slot);
-      emit('894424'); byte(32+8*i);
+      const displacement=32+8*i;
+      if(i>=(wide?16:8))throw Error('Outgoing argument area exceeded');
+      if(displacement<=127){emit('894424'); byte(displacement);}
+      else {emit('898424'); word(displacement);}
     }
     invoke(s.callee);
   }
@@ -31,9 +36,9 @@ function backend({emit,word,byte,mark,branch,access,offset}) {
   function frame(id,plan,entry,block) {
     starts.push(offset());
     mark(id);
-    // Save rbp and allocate 32 home + 64 argument + 128 local bytes.
+    // Save rbp and allocate 32 home + 64 or 128 argument + 128 local bytes.
     // rsp stays fixed until the epilogue. rbp addresses only local data.
-    emit('554881ece0000000488dac24e0000000');
+    emit('554881ec'); word(size); emit('488dac24'); word(size);
     if (entry) {
       emit('4189ca4189cb4531c9'); // initial r10d, remaining r11d, fault r9d
       emit('81f910270000'); branch('0f87','limit');
@@ -50,15 +55,15 @@ function backend({emit,word,byte,mark,branch,access,offset}) {
       // Forms Win64 layout: zero-extended word | spent<<32 | fault<<48.
       emit('4529da49c1e2204c09d049c1e1304c09c8');
     }
-    emit('4881c4e00000005dc3');
+    emit('4881c4'); word(size); emit('5dc3');
   }
-  return {call,repeat,frame,coff:text=>object(text,starts)};
+  return {call,repeat,frame,coff:text=>object(text,starts,size)};
 }
 
 // AMD64 COFF. The linker resolves three image-relative RVAs per frame.
 // Every function shares the same unwind recipe (ALLOC_LARGE, PUSH_NONVOL).
-function object(text,starts) {
-  const unwind=Buffer.from('0110030008011c0001500000','hex');
+function object(text,starts,size) {
+  const unwind=Buffer.from([1,16,3,0,8,1,size/8,0,1,0x50,0,0]);
   const code=140, pdata=code+text.length, xdata=pdata+12*starts.length;
   const rel=xdata+unwind.length, symbols=rel+30*starts.length;
   const out=Buffer.alloc(symbols+40);

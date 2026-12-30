@@ -6,7 +6,12 @@ const {lower}=require('../../scalar');
 const {optimizeModule}=require('../../../ir/optimizer');
 
 function widePairRows(){
-  const rows=require('./wide-fixtures').wideRows();
+  return appendPairs(require('./wide-fixtures').wideRows());
+}
+function widePairSources(){
+  return appendPairs(require('./wide-fixtures').wideSources().rows);
+}
+function appendPairs(rows){
   const params=Array.from({length:14},(_,i)=>'p'+i+':Int');
   const prefix=Array(14).fill(0).join(',')+',';
   const step='fn sum('+params+',a:Int,b:Int)->Int{return add(a,b)} '+
@@ -35,4 +40,4 @@ function widePairRows(){
   add('exhausted',edge+'9979),keep)','Limit');
   return rows;
 }
-module.exports={widePairRows};
+module.exports={widePairRows,widePairSources};

@@ -75,7 +75,7 @@ function assembly(mod) {
   for(const i of [mod.entry,...Array.from({length:mod.entry},(_,k)=>k)]) {
     offsets.clear();
     prefix='L'+i+'_';
-    emit('F'+i+':','push rbp','sub rsp,224','lea rbp,[rsp+224]');
+    emit('F'+i+':','push rbp','sub rsp,'+size,'lea rbp,[rsp+'+size+']');
     if(i===mod.entry) emit('mov r10d,ecx','mov r11d,ecx','xor r9d,r9d','cmp ecx,10000',
       '{disp32} ja '+prefix+'exhausted');
     visit(mod.functions[i].body);
@@ -84,7 +84,7 @@ function assembly(mod) {
       prefix+'exhausted: xor r11d,r11d',prefix+'invalid: mov r9d,3',prefix+'fault: xor eax,eax',
       prefix+'done:');
     if(i===mod.entry) emit('sub r10d,r11d','shl r10,32','or rax,r10','shl r9,48','or rax,r9');
-    emit('add rsp,224','pop rbp','ret');
+    emit('add rsp,'+size,'pop rbp','ret');
   }
   return lines.join('\n')+'\n';
 }
@@ -120,32 +120,34 @@ function checkPE(pe,text,starts) {
     assert.equal(p.data.readUInt32LE(12*i+4),t.rva+(starts[i+1]??text.length));
     assert.equal(p.data.readUInt32LE(12*i+8),x.rva);
   }
-  assert.deepEqual([...x.data],[1,16,3,0,8,1,224/8,0,1,5<<4,0,0]);
+  assert.deepEqual([...x.data],[1,16,3,0,8,1,size/8,0,1,5<<4,0,0]);
   assert(entries.get('.idata').data.every(v=>v===0));
   return [t.off,t.off+text.length-1,p.off,p.off+4,p.off+8,x.off+6];
 }
 
-const pairs=process.argv[2]==='--pairs';
-assert.deepEqual(process.argv.slice(2),pairs?['--pairs']:[]);
+const wide=process.argv[2]==='--wide-pairs';
+const size=wide?288:224;
+const pairs=wide||process.argv[2]==='--pairs';
+assert.deepEqual(process.argv.slice(2),wide?['--wide-pairs']:pairs?['--pairs']:[]);
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 const dir=fs.mkdtempSync('/tmp/typed-pe-');
 const read=name=>fs.readFileSync(join(dir,name));
 const run=(cmd,args,input)=>execFileSync(cmd,args,{cwd:dir,timeout:10000,input,
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}}).toString();
 try {
-  const rows=pairs?[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()]
+  const rows=wide?require('./wide-pair-fixtures').widePairSources():pairs?[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()]
     :[...require('./fixtures').fixed(),...require('./call-fixtures').callCases(),
     ...require('./repeat-fixtures').repeatCases()];
-  assert.equal(rows.length,pairs?112:93);
+  assert.equal(rows.length,wide?48:pairs?112:93);
   let observations=0;
   for(const [name,mod,fixture] of rows) {
-    const {object,type}=(pairs?require('./index').compileWindowsPair:compileWindows)(mod,'windows-x64');
+    const {object,type}=(wide?require('./index').compileWindowsWidePair:pairs?require('./index').compileWindowsPair:compileWindows)(mod,'windows-x64');
     if(pairs){
       const {source,opt}=fixture;
-      const args=[join(__dirname,'win64-source.js'),'windows-x64','--two-repeats'];
+      const args=[join(__dirname,'win64-source.js'),'windows-x64',wide?'--wide-pairs':'--two-repeats'];
       if(opt)args.push('--optimize');
       assert.deepEqual(execFileSync(process.execPath,args,{input:source,timeout:10000}),object);
-      if(!fixture.trace)assert.deepEqual(compileWindows(mod,'windows-x64').object,object);
+      if(!wide&&!fixture.trace)assert.deepEqual(compileWindows(mod,'windows-x64').object,object);
     }
     assert.equal(type,mod.functions[mod.entry].returnType);
     run('as',['--64','-o','reference.o'],assembly(mod));
@@ -165,18 +167,19 @@ try {
       assert.deepEqual(read('fixture.pe'),pe);
     }
     const changes=checkPE(pe,text,starts);
-    if(pairs)require("./win64-linked").linked(pe,text,starts);
+    if(pairs)require("./win64-linked").linked(pe,text,starts,wide);
     for(const at of changes) {
       const bad=Buffer.from(pe);
       bad[at]^=1;
       assert.throws(()=>checkPE(bad,text,starts),assert.AssertionError);
     }
     const observe=require('./win64-model').model(
-      run('objdump',['-d','-Mintel','--no-show-raw-insn','fixture.obj']),starts);
+      run('objdump',['-d','-Mintel','--no-show-raw-insn','fixture.obj']),starts,wide);
     const used=evaluateModule(mod).fuelUsed;
-    const budgets=pairs?new Set(require('./pair-traces.json').budgets):new Set([0,1,2,3,4,5,7,15,31,64,127,128,129,5000,9997,9998,9999,10000,
+    const budgets=wide?new Set(require('./win64-wide').budgets):pairs?new Set(require('./pair-traces.json').budgets):new Set([0,1,2,3,4,5,7,15,31,64,127,128,129,5000,9997,9998,9999,10000,
       used-1,used,Math.min(10000,used+1)]);
     const trace=[];
+    const raw=Buffer.alloc(8*budgets.size);
     const frozen=Buffer.alloc(8*budgets.size);
     for(const fuel of budgets) {
       const r=evaluateModule(mod,{fuel});
@@ -190,11 +193,12 @@ try {
         const word=status?2147483647n+status:BigInt.asIntN(32,packed);
         frozen.writeBigInt64LE((word<<16n)|(BigInt(fuel)-((packed>>32n)&65535n)),trace.length*8);
       }
+      raw.writeBigUInt64LE(packed,trace.length*8);
       trace.push([fuel,packed.toString(16)]);
       observations++;
     }
     if(pairs&&fixture.trace)assert.equal(hash(frozen),fixture.trace);
-    const evidence=pairs?{source:hash(fixture.source),starts,observations:hash(frozen)}:{};
+    const evidence=wide?{source:hash(fixture.source),starts,output:hash(raw)}:pairs?{source:hash(fixture.source),starts,observations:hash(frozen)}:{};
     console.log(JSON.stringify({name,...evidence,budgets:budgets.size,trace:hash(JSON.stringify(trace)),frames:starts.length,object:hash(object),pe:hash(pe)}));
   }
   console.log(rows.length,'offline PE checks passed,',observations,'modeled comparisons');

@@ -131,6 +131,11 @@ function compileDarwinPair(mod,target) {
   return encode(lowerRepeatPair(mod).frames);
 }
 
+function compileWindowsWidePair(mod,target) {
+  if (target !== 'windows-x64') throw Error('Unsupported slots target');
+  return encode(lowerWidePair(mod).frames,true,true);
+}
+
 function compileWindowsPair(mod,target) {
   if (target !== 'windows-x64') throw Error('Unsupported slots target');
   return encode(lowerRepeatPair(mod).frames,true);
@@ -141,7 +146,7 @@ function compileWindows(mod,target) {
   return encode(lowerRepeats(mod).frames,true);
 }
 
-function encode(frames,windows=false) {
+function encode(frames,windows=false,wide=false) {
   const plan = frames.at(-1);
   const multi = frames.length > 1;
   const bytes = [], fixups = [], labels = new Map();
@@ -160,7 +165,7 @@ function encode(frames,windows=false) {
     emit(op);
     bytes.push((-4*(slot+1))&255);
   }
-  const win = windows && require('./win64').backend({emit,word,branch,mark,access,
+  const win = windows && require('./win64').backend({wide,emit,word,branch,mark,access,
     offset:()=>bytes.length,byte:v=>bytes.push(v)});
   function block({ steps,result }) {
     for (const s of steps) {
@@ -272,4 +277,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

@@ -5,7 +5,7 @@ const {lower} = require('../../scalar');
 const {fromScalarIR} = require('../../../ir/schema');
 const {optimizeModule} = require('../../../ir/optimizer');
 
-function wideRows() {
+function wideSources() {
   const rows=[];
   function add(name,source,want) {
     let value;
@@ -38,10 +38,14 @@ function wideRows() {
   add('early overflow',call('lt(add(2147483647,1),0)','div(1,0)'),'Overflow');
   add('bool result','program fn f('+mixed+')->Bool{return if x14 {lt(x15,x0)} else {false}} return f('+[...args.slice(0,14),true,-1]+')',true);
   add('repeat step','program fn f('+ints+')->Int{return add(x14,x15)} fn step(x:Int,i:Int)->Int{return f('+[...args.slice(0,14),'x','i']+')} return repeat(4,2,step)',8);
+  return {rows,ints,args};
+}
+function wideRows(){
+  const {rows,ints,args}=wideSources();
   checkBoundaries(rows,ints,args);
   return rows;
 }
-module.exports={wideRows};
+module.exports={wideRows,wideSources};
 
 // Data only. Rejected inputs must never emit a partial object.
 function checkBoundaries(rows,ints,args) {

@@ -2,7 +2,7 @@
 // Only for the trusted test link. The CRT, host and local toolchain are trusted.
 // Locate the complete pinned contribution, including all private helpers.
 const assert=require('node:assert/strict');
-function linked(pe,code,starts){
+function linked(pe,code,starts,wide=false){
   const u=p=>pe.readUInt32LE(p),h=u(60),w=p=>pe.readUInt16LE(p),opt=h+24;
   assert.equal(w(0),0x5a4d);
   assert.equal(u(h),0x4550);
@@ -35,7 +35,7 @@ function linked(pe,code,starts){
     if(end<=base||begin>=base+code.length)continue;
     assert.equal(begin,base+starts[i]);
     assert.equal(end,base+(starts[++i]??code.length));
-    assert.equal(data(table.readUInt32LE(p+8),12).toString('hex'),'0110030008011c0001500000');
+    assert.equal(data(table.readUInt32LE(p+8),12).toString('hex'),wide?'011003000801240001500000':'0110030008011c0001500000');
   }
   assert.equal(i,starts.length);
 }

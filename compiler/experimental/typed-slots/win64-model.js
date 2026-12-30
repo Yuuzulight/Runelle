@@ -3,7 +3,8 @@
 // No loader or executable memory. Not a general disassembler or emulator.
 const assert=require('node:assert/strict');
 
-function model(listing,starts) {
+function model(listing,starts,wide=false) {
+  const size=wide?288:224;
   const ops=new Map();
   let prev;
   for(const line of listing.split('\n')) {
@@ -25,11 +26,12 @@ function model(listing,starts) {
     const r={eax:0,ecx:fuel,r9d:0,r10d:0,r11d:0,rbp:0x7777,rsp:0x8008};
     const stack=new Map([[r.rsp,-1]]);
     let pc=0,zero,borrow,overflow,less;
-    function addr(x){
+    function addr(x,lea=false){
       const [,base,sign,disp]=x.match(/^\[(rbp|rsp)([+-])0x([0-9a-f]+)\]$/);
       const d=parseInt(disp,16)*(sign==='+'?1:-1);
-      if(base==='rsp' && d!==224) assert(d>=32 && d<=88 && d%8===0);
-      if(base==='rbp') assert((d>=-128 && d<0 && d%4===0) || (d>=48 && d<=104 && d%8===0));
+      if(lea)assert(base==='rsp' && d===size);
+      else if(base==='rsp')assert(d>=32 && d<=(wide?152:88) && d%8===0);
+      if(base==='rbp') assert((d>=-128 && d<0 && d%4===0) || (d>=48 && d<=(wide?168:104) && d%8===0));
       return r[base]+d;
     }
     function read(x) {
@@ -54,7 +56,7 @@ function model(listing,starts) {
       switch(op){
         case 'push': push(read(a));break;
         case 'pop': write(a,pop());break;
-        case 'lea': write(a,addr(b));break;
+        case 'lea': write(a,addr(b,true));break;
         case 'call':
           assert.equal(r.rsp%16,0);
           push(next);pc=target;
@@ -73,8 +75,8 @@ function model(listing,starts) {
           zero=x===y;borrow=x<y;less=(x|0)<(y|0);
           if(op==='cmp')break;
           if(a==='rsp' && op==='sub'){
-            assert.equal(y,224);
-            assert(x-y>=0x8008-1912);
+            assert.equal(y,size);
+            assert(x-y>=0x8008-(wide?2424:1912));
             // Each activation must initialize its own slots.
             for(let pos=x-y;pos<x;pos+=4)stack.delete(pos);
           }

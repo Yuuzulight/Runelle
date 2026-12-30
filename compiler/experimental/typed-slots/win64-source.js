@@ -3,21 +3,26 @@
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
-const {lowerRepeatPair,compileWindowsPair}=require('./index');
+const {lowerWidePair,compileWindowsWidePair,lowerRepeatPair,compileWindowsPair}=require('./index');
 
-function compile(source,target,optimize=false){
-  if(target!=='windows-x64')throw Error('Expected windows-x64');
-  if(arguments.length>3 || typeof optimize!=='boolean')throw Error('Invalid compiler options');
-  if(typeof source!=='string'||source.length>8192||Buffer.byteLength(source)>8192||
-     !source.isWellFormed()||source.includes('\0'))throw Error('Invalid scalar source');
-  const original=fromScalarIR(lower(source));
-  if(optimize)lowerRepeatPair(original);
-  return compileWindowsPair(optimize?optimizeModule(original).module:original,target);
+function compiler(plan,emit){
+  return function compile(source,target,optimize=false){
+    if(target!=='windows-x64')throw Error('Expected windows-x64');
+    if(arguments.length>3 || typeof optimize!=='boolean')throw Error('Invalid compiler options');
+    if(typeof source!=='string'||source.length>8192||Buffer.byteLength(source)>8192||
+       !source.isWellFormed()||source.includes('\0'))throw Error('Invalid scalar source');
+    const original=fromScalarIR(lower(source));
+    if(optimize)plan(original);
+    return emit(optimize?optimizeModule(original).module:original,target);
+  }
 }
+const compile=compiler(lowerRepeatPair,compileWindowsPair);
+const compileWide=compiler(lowerWidePair,compileWindowsWidePair);
 async function main(args){
-  if(args[0]!=='windows-x64'||args[1]!=='--two-repeats'||
+  const wide=args[1]==='--wide-pairs';
+  if(args[0]!=='windows-x64'||(!wide&&args[1]!=='--two-repeats')||
      !(args.length===2||args.length===3&&args[2]==='--optimize'))
-    throw Error('Usage: win64-source.js windows-x64 --two-repeats [--optimize] < source.runelle');
+    throw Error('Usage: win64-source.js windows-x64 (--two-repeats|--wide-pairs) [--optimize] < source.runelle');
   const chunks=[];
   let size=0;
   for await(const chunk of process.stdin){
@@ -25,10 +30,10 @@ async function main(args){
     chunks.push(chunk);
   }
   const source=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks));
-  process.stdout.write(compile(source,args[0],args.length===3).object);
+  process.stdout.write((wide?compileWide:compile)(source,args[0],args.length===3).object);
 }
 if(require.main===module)main(process.argv.slice(2)).catch(e=>{
   console.error(e.detail?.code??e.message);
   process.exitCode=1;
 });
-module.exports={compile};
+module.exports={compile,compileWide};
