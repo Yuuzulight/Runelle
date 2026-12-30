@@ -234,6 +234,7 @@ function createLspServer({ send, onExit } = {}) {
   const documents = new Map();
   let initialized = false;
   let delimiterHints = false;
+  let repeatDefinitions = false;
   let shutdownRequested = false;
 
   function reply(id, result) {
@@ -320,6 +321,7 @@ function createLspServer({ send, onExit } = {}) {
       }
       initialized = true;
       delimiterHints = params?.initializationOptions?.delimiterHints === true;
+      repeatDefinitions = params?.initializationOptions?.repeatDefinitions === true;
       reply(id, {
         capabilities: {
           ...(formatter ? { documentFormattingProvider: true } : {}),
@@ -358,7 +360,7 @@ function createLspServer({ send, onExit } = {}) {
         const name = extractModuleName(text);
         const deps = name ? moduleDependencies(uri, text, documents, name)
           : collectDependencyDocuments(uri, text, documents);
-        return reply(id, definition(uri, text, params?.position, deps));
+        return reply(id, definition(uri, text, params?.position, deps, repeatDefinitions));
       }
       case 'textDocument/didOpen': {
         const doc = params?.textDocument;

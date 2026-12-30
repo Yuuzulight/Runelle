@@ -48,4 +48,22 @@ variant tags, constants, names inside string interpolation and implicit
 contract results have no target.
 Binding locations exist only for the duration of a definition request.
 
+## Follow a repeat callback
+
+Set `initializationOptions.repeatDefinitions` to the boolean `true` before
+starting a session. Open this spell and use Go to Definition on `step` in
+the last line.
+
+```runelle
+system
+art step(x:Int,i:Int)->Int geis lt(i,9) { return add(x,i) }
+return repeat(3,0,step)
+```
+
+The final argument links to the `art step` declaration. This also works
+for classic `fn` callbacks and imported functions when their exporting
+modules are open. Invalid programs and unavailable exports have no target.
+This option affects only the final function name in a checked `repeat`.
+Without it, ordinary call and binding navigation continue as before.
+
 For optional syntax hints see [delimiter diagnostics](../delimiters/README.md).
