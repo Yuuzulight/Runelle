@@ -46,6 +46,7 @@ exports.encode=function encode(ops,regs) {
       case 'load':mem('8b8424',a);break;
       case 'store':mem('898424',a);break;
       case 'length':hex('8b8424');word(3080);break;
+      case 'boundedRead':hex('0fb68404');word(3084);break;
       case 'read':
         hex('3b8424');word(3080);jump('0f83','bounds');
         hex('0fb68404');word(3084);break;

@@ -10,8 +10,9 @@ const {validate,validateLinked}=require('../validate');
 const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const {source,lexer}=require('./source');
-const mode=process.argv[2];
-assert(process.argv.length<=3&&[undefined,'pilot','confirm'].includes(mode));
+const bounds=process.argv[2]==='bounds';
+const mode=process.argv[bounds?3:2];
+assert(process.argv.length<=(bounds?4:3)&&[undefined,'pilot','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const cwd=fs.mkdtempSync('/tmp/scan-compare-');
 const names=['Prior','Runelle','C','Rust','CTable','RustTable'];
@@ -54,8 +55,18 @@ function build() {
     fs.writeFileSync(join(cwd,name+'.o'),plan.object);
     return code;
   }
-  const prior=assemble('Prior',previous,'3b8100e92771e7b63d74273e917e01ad2d3d2c90fd836de80666e4ba70ac69f4');
-  const candidate=assemble('Runelle',current,'75181df6aebac2a37457a9599e9445ac3376badd571950f28e8b5358871ab0f5');
+  let prior=assemble('Prior',previous,'3b8100e92771e7b63d74273e917e01ad2d3d2c90fd836de80666e4ba70ac69f4');
+  let candidate=assemble(bounds?'Prior':'Runelle',current,'75181df6aebac2a37457a9599e9445ac3376badd571950f28e8b5358871ab0f5');
+  if(bounds) {
+    prior=candidate;
+    const next=require('../bounds').compileBounds;
+    const result=next(source,'linux-x64');
+    assert.deepEqual(result,next(source,'linux-x64'));
+    assert.deepEqual(result.regs,regs);
+    assert(require('../bounds/proof')(current.ops,result.ops,regs));
+    require('../bounds/negative')(current.ops,result.ops,regs);
+    candidate=assemble('Runelle',result,'2f3f90ff8078a797e84601f2046e6332cae268eeea837b788de1762df33c7737');
+  }
   for(const name of names) {
     tool('cc',['host.o','snapshot.o','probe.o','staged.o',name+(name.startsWith('Rust')?'.a':'.o'),
       '-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
