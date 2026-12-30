@@ -133,6 +133,16 @@ function compileRepeatPair(mod,target) {
   return encode(lowerRepeatPair(mod).frames);
 }
 
+function compileDarwinFour(mod,target) {
+  if (target !== 'darwin-x64') throw Error('Unsupported slots target');
+  return encode(lowerFourSites(mod).frames);
+}
+
+function compileWindowsFour(mod,target) {
+  if (target !== 'windows-x64') throw Error('Unsupported slots target');
+  return encode(lowerFourSites(mod).frames,true,true);
+}
+
 function compileDarwinWidePair(mod,target) {
   if (target !== 'darwin-x64') throw Error('Unsupported slots target');
   return encode(lowerWidePair(mod).frames);
@@ -289,4 +299,4 @@ function encode(frames,windows=false,wide=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { compileDarwinFour,compileWindowsFour, lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

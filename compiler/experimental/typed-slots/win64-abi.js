@@ -6,15 +6,16 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
 const {linked}=require('./win64-linked');
-const wide=process.argv[2]==='--wide-pairs';
+const four=process.argv[2]==='--four-sites';
+const wide=four||process.argv[2]==='--wide-pairs';
 const {budgets}=wide?require('./win64-wide'):require('./pair-traces.json');
-const pins=wide?require('./win64-wide-pins.json'):require('./win64-abi-pins.json');
-const rows=wide?require('./wide-pair-fixtures').widePairSources():[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
+const pins=four?require('./win64-four-pins.json'):wide?require('./win64-wide-pins.json'):require('./win64-abi-pins.json');
+const rows=four?require('./four-fixtures').fourRows():wide?require('./wide-pair-fixtures').widePairSources():[...require('./source-fixtures').sourceCases(),...require('./pair-fixtures').pairRows()];
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 const check=process.argv[wide?3:2]==='--check-only';
 assert.deepEqual(process.argv.slice(wide?3:2),check?['--check-only']:[]);
 if(!check)assert.equal(process.platform+'-'+process.arch,'win32-x64');
-assert.equal(new Set(pins.map(p=>p[0])).size,wide?48:24);
+assert.equal(new Set(pins.map(p=>p[0])).size,four?28:wide?48:24);
 if(wide)assert.deepEqual(pins.map(p=>p[0]),rows.map(r=>r[0]));
 assert.equal(budgets.length,wide?160:70);
 
@@ -42,16 +43,18 @@ function caller(){
     'add rsp, 280','ret','abi_probe ENDP','END',''].join('\n');
 }
 
+if(four)require('./four-x64-check').refusals(rows,'windows-x64');
 const fixtures=pins.map(([name,digest,starts,output,sourceHash])=>{
   const [,mod,{source,opt}]=rows.find(row=>row[0]===name);
   if(wide){
     assert.equal(hash(source),sourceHash);
     assert.equal(require('./win64-wide').expected(mod,budgets),output,name);
   }
-  const args=[join(__dirname,'win64-source.js'),'windows-x64',wide?'--wide-pairs':'--two-repeats'];
+  const args=[join(__dirname,'win64-source.js'),'windows-x64',four?'--four-sites':wide?'--wide-pairs':'--two-repeats'];
   if(opt)args.push('--optimize');
   const object=execFileSync(process.execPath,args,{input:source,timeout:10000});
   assert.equal(hash(object),digest,name);
+  if(four)assert.deepEqual(object,require('./win64-source').compileFour(source,'windows-x64',opt).object);
   const code=object.subarray(140,140+object.readUInt32LE(36));
   assert.equal(starts.length,mod.functions.length);
   assert.equal(starts[0],0);

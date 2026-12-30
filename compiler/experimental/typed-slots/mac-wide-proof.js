@@ -7,28 +7,29 @@ const {execFileSync}=require('node:child_process');
 const {evaluateModule}=require('../../../ir/evaluator');
 const {armStack,guardText,resolveGuard,hash}=require('./mac-wide-check');
 const {budgets}=require('./win64-wide');
-const windows=require('./win64-wide-pins.json');
-const pins=require('./wide-image-pins.json');
+const four=process.argv[3]==='--four-sites';
+const windows=four?require('./win64-four-pins.json'):require('./win64-wide-pins.json');
+const pins=four?require('./four-pins.json'):require('./wide-image-pins.json');
 const target=process.argv[2],arm=target==='darwin-arm64';
-const check=process.argv[3]==='--check-only';
-assert(arm||target==='darwin-x64');
-assert.deepEqual(process.argv.slice(3),check?['--check-only']:[]);
+const check=process.argv[four?4:3]==='--check-only';
+assert((arm&&!four)||target==='darwin-x64');
+assert.deepEqual(process.argv.slice(four?4:3),check?['--check-only']:[]);
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 if(!check)assert.equal(process.platform+'-'+process.arch,target);
 const entry=require.resolve(arm?'./a64-source':'./darwin-source');
 const verify=arm?require('./a64-check'):require('./darwin-check');
-const rows=require('./wide-pair-fixtures').widePairSources();
-assert.equal(rows.length,48);
+const rows=four?require('./four-fixtures').fourRows():require('./wide-pair-fixtures').widePairSources();
+assert.equal(rows.length,four?28:48);
 assert.equal(budgets.length,160);
 const digest=items=>hash(items.map(hash).join('\n'));
 const fixtures=rows.map(([name,m,{source,opt,original,want}],k)=>{
   const [id,,,output,src]=windows[k];
   assert.equal(id,name);
   assert.equal(hash(source),src);
-  const args=[entry,target,'--wide-pairs'];
+  const args=[entry,target,four?'--four-sites':'--wide-pairs'];
   if(opt)args.push('--optimize');
   const bytes=execFileSync(process.execPath,args,{input:source,timeout:10000});
-  const built=require(entry).compileWide(source,target,opt);
+  const built=(four?require(entry).compileFour:require(entry).compileWide)(source,target,opt);
   assert.equal(built.type,m.functions[m.entry].returnType);
   const fixture={name,bytes,expected:Buffer.alloc(16*budgets.length)};
   if(arm){
@@ -38,7 +39,7 @@ const fixtures=rows.map(([name,m,{source,opt,original,want}],k)=>{
     assert.deepEqual(bytes,built.object);
     // Use the same instruction stream as the GNU-checked ELF without
     // requiring the Linux-only source CLI on Darwin.
-    const {text}=require('./index').compileWidePair(m,'linux-x64');
+    const {text}=(four?require('./index').compileFourSites:require('./index').compileWidePair)(m,'linux-x64');
     require('./wide-stack').checkStack(require('./linux-assembly').assembly(m,true),m);
     verify.checkObject(bytes,text);
     fixture.text=text;
@@ -60,19 +61,25 @@ const fixtures=rows.map(([name,m,{source,opt,original,want}],k)=>{
   assert.equal(hash(packed),output);
   return fixture;
 });
-assert.equal(digest(fixtures.map(f=>f.bytes)),arm?
+assert.equal(digest(fixtures.map(f=>f.bytes)),four?
+  '50aaa17fb52aa4e0c1a9ca94f27b4f0aa2085e5916c309a3ee32bc16c96b4cbc':arm?
   'e5ded33409aa4f1cc99d1488e8eba6785366ecad993c15beca75ba0aa3ab3337':
   '839dc41a34a150c1c1c5310f53729c86c2392844a8828752856c10dccf498b7b');
-const source=rows.find(r=>r[0]==='nested')[2].source;
-const dead=source.replace('return repeat(3,1,outer)','return if true {repeat(3,1,outer)} else {repeat(0,0,s)}');
-assert.throws(()=>require(entry).compileWide(dead,target,true),/Unsupported slots instruction/);
-for(const [input,...flags] of [[source,'--two-repeats'],[dead,'--wide-pairs','--optimize'],
-  [source,'--wide-pairs','--two-repeats'],['program return add(true,1)','--wide-pairs']]){
-  const p=require('node:child_process').spawnSync(process.execPath,[entry,target,...flags],{input,timeout:10000});
-  assert.equal(p.status,1);
-  assert.equal(p.stdout.length,0);
+if(four){
+  require('./four-x64-check').refusals(rows,target);
+  console.log(target,'28 CLI and Win64 trace pins matched');
+}else{
+  const source=rows.find(r=>r[0]==='nested')[2].source;
+  const dead=source.replace('return repeat(3,1,outer)','return if true {repeat(3,1,outer)} else {repeat(0,0,s)}');
+  assert.throws(()=>require(entry).compileWide(dead,target,true),/Unsupported slots instruction/);
+  for(const [input,...flags] of [[source,'--two-repeats'],[dead,'--wide-pairs','--optimize'],
+    [source,'--wide-pairs','--two-repeats'],['program return add(true,1)','--wide-pairs']]){
+    const p=require('node:child_process').spawnSync(process.execPath,[entry,target,...flags],{input,timeout:10000});
+    assert.equal(p.status,1);
+    assert.equal(p.stdout.length,0);
+  }
+  console.log(target,'48 CLI and Win64 trace pins, 4 CLI refusals matched');
 }
-console.log(target,'48 CLI and Win64 trace pins, 4 CLI refusals matched');
 if(!check)replay();
 
 function replay(){
@@ -155,6 +162,6 @@ int main(void){
       assert.deepEqual(actual,expected,name);
       console.log(JSON.stringify({name,object:hash(object),image:hash(image),output:hash(actual)}));
     }
-    console.log(target,'48 signed reproducible images, 7680 ABI and fuel comparisons matched');
+    console.log(target,fixtures.length,'signed reproducible images,',fixtures.length*budgets.length,'ABI and fuel comparisons matched');
   }finally{fs.rmSync(cwd,{recursive:true,force:true});}
 }
