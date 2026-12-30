@@ -1,7 +1,7 @@
 name: Typed slots Windows x64 fixed replay
 on:
   push:
-    branches: [draft/win64-pairs-3f29765]
+    branches: [draft/win64-pairs-3f29765, draft/typed-abi-e5051a4]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Verify pinned typed COFF, link twice and run fixed probes
+      - name: Verify pinned typed COFF and run the selected fixed probe
         shell: cmd
         run: |
           git rev-parse HEAD
@@ -23,5 +23,10 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           where cl.exe
           where link.exe
-          node --test compiler/experimental/typed-slots/win64.test.js || exit /b 1
-          node compiler/experimental/typed-slots/win64-native.js || exit /b 1
+          if "%GITHUB_REF_NAME%"=="draft/typed-abi-e5051a4" (
+            where ml64.exe
+            node compiler/experimental/typed-slots/win64-abi.js || exit /b 1
+          ) else (
+            node --test compiler/experimental/typed-slots/win64.test.js || exit /b 1
+            node compiler/experimental/typed-slots/win64-native.js || exit /b 1
+          )
