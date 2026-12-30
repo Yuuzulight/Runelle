@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "origin": "753ae1da48849e9eeb6d515ec4060cb3991ce7a8",
+  "target": "x86_64-unknown-linux-gnu",
+  "abi": "SysV-AMD64",
+  "stackAlignment": 16,
+  "ownership": "synchronous-by-value",
+  "effects": [],
+  "lifetime": "one-probe",
+  "bindings": [
+    {
+      "op": "add(base,mul(count,stride))",
+      "contract": {
+        "version": 1,
+        "target": "x86_64-unknown-linux-gnu",
+        "name": "runelle_demo_offset",
+        "params": [
+          {
+            "name": "x",
+            "type": {
+              "kind": "struct",
+              "name": "OffsetInput",
+              "fields": [
+                {
+                  "name": "base",
+                  "type": "Int32"
+                },
+                {
+                  "name": "count",
+                  "type": "Int32"
+                },
+                {
+                  "name": "stride",
+                  "type": "Int32"
+                }
+              ]
+            },
+            "direction": "in"
+          }
+        ],
+        "returns": {
+          "kind": "struct",
+          "name": "RunelleStatusResult",
+          "fields": [
+            {
+              "name": "status",
+              "type": "Int32"
+            },
+            {
+              "name": "value",
+              "type": "Int32"
+            }
+          ]
+        },
+        "variadic": false,
+        "maxCallBytes": 20
+      },
+      "registers": [
+        "rdi",
+        "esi",
+        "rax"
+      ],
+      "source": "a3cdbecd927f295860e670ce6d5e7f3c45a8d7c01f9d5c5ab020810cb076da12",
+      "reference": "a7f673ddb931b4c8e7887f16b5d812316be4a13501710bc6824b1d5dd2e0d541",
+      "object": "1f534aff4b607d3d08cec7206690daca6b73ba32130ba89cff6fd224120a9a73"
+    }
+  ],
+  "images": [
+    {
+      "id": "offset",
+      "sourceCount": 14,
+      "sourceAndFuel": "d514ce067b62833ba5744ee171115ff94ce0fd7b3dfb9903596ec9eaf9faf274",
+      "order": "OOOOOOOOOOOOOO",
+      "caller": "65cdc20394e34158a1bf9d44a03811c49fd0c9f1f4786c5f05ec72758266e3b4",
+      "elf": "763c12a1e7f2b5d1ee7e4a6dae3168193747a88f506874fab6e795b8945547cd"
+    }
+  ]
+}
