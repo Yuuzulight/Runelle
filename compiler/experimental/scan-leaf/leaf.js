@@ -117,7 +117,8 @@ function lower(source,three,numeric=false,budget=false) {
   }
   emit('load',visit(p.root,[])[0]);
   if(numeric) {
-    const bound=budget?require('../euclid/bound')(p.root):10001;
+    let bound=budget?require('../euclid/bound')(p.root):10001;
+    if(budget==='path'&&bound>10000) bound=require('../power/path')(p.root);
     const code=bound<=10000?ops.filter(([op])=>op!=='charge'):ops;
     return {text:encode(code,null,true),ops:code,bound};
   }
