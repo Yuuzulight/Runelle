@@ -1,0 +1,63 @@
+name: Combined standalone Windows x64 static C qualification
+on:
+  push:
+    branches: [qualify/standalone-static-review]
+    paths:
+      - '.github/workflows/standalone-static-review.yml'
+permissions:
+  contents: read
+jobs:
+  static-c:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b7f7254aaa4a9d00c38bd24c53ea4c047e778885
+          persist-credentials: false
+      - name: Verify combined checkout and tool versions
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git log -1 --format="%H %T %P"
+          if ((git rev-parse HEAD) -ne 'b7f7254aaa4a9d00c38bd24c53ea4c047e778885') { throw 'Head mismatch' }
+          if ((git rev-parse 'HEAD^{tree}') -ne '1809b9818c60119515807471e120a4a310989949') { throw 'Tree mismatch' }
+          if ((git rev-parse 'HEAD:compiler/experimental/static-c') -ne '40fbf13aea5123d6fc7111f3a4746164673f19f7') { throw 'Profile mismatch' }
+          if ((Get-FileHash tools/statistics/files.json).Hash -ne '211062ef28be1b2d3c9f68b18014ae6afac0b89720b7e3965997a354d9338989') { throw 'Inventory mismatch' }
+          foreach ($tool in @('clang.exe','lld-link.exe')) {
+            $path = Join-Path 'C:\Program Files\LLVM\bin' $tool
+            Write-Host $tool (Get-Item $path).VersionInfo.FileVersion (Get-FileHash $path).Hash
+          }
+          git diff --exit-code HEAD
+      - name: Replay interpreter CLI and ABI controls
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $d = 'compiler/experimental/static-c'
+          node "$d/review-replay.js"
+          node --test --test-concurrency=1 --test-reporter=tap tests/m11-abi.test.js "$d/manifest-check.js" "$d/offset-check.js" "$d/win-offset-check.js" "$d/darwin-check.js" "$d/pair-check.js" "$d/single-check.js" "$d/runtime-check.js" "$d/child-check.js"
+      - name: Run verified offset and fixed Win64 pairs
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $d = 'compiler/experimental/static-c'
+          node "$d/win-offset-build.js" --run
+          node "$d/pair-windows.js" --run
+          node "$d/single-windows.js" --run
+      - name: Compare Wasm and native owned child with independent CLI digest
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $d = 'compiler/experimental/static-c'
+          node "$d/child-probe.js" --controls
+          foreach ($probe in @("$d/runtime-wasm.js","$d/child-probe.js")) {
+            Write-Host $probe
+            $sample = node $probe --case -7654321 1337
+            Write-Host $sample
+            if ($sample -cne '{"parts":{"quotient":-5724,"remainder":-1333},"value":-7057}') { throw 'Sample mismatch' }
+            $result = node $probe --probe
+            Write-Host $result
+            if (($result | ConvertFrom-Json).digest -cne 'e0e7bdb43f3f25899eec0bfa75094ffdacd60f7e17d0a81649f7911948c94442') { throw 'Digest mismatch' }
+          }
+          git diff --exit-code HEAD
