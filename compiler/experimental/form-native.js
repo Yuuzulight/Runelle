@@ -10,13 +10,19 @@ function encode(source,wire,target,profile) {
   let site=0;
   const formatted=version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
-  const input=formatted || version==='InputSlots1';
+  const variable=version==='PairInputSlots3';
+  const pairInput=variable||version==='PairInputSlots1'||version==='PairInputSlots2';
+  const input=pairInput || formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
-  const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
-  const extended=batch || version==='SixteenSlots1';
+  const batch=(input && !pairInput)||version==='BatchSlots1'||version==='RepeatSlots1';
+  const pairFilter=version==='PairFilterSlots1';
+  const nestedMap=version==='NestedMapSlots1';
+  const pairMap=pairInput||nestedMap||version==='PairMapSlots1';
+  const pairs=pairMap||pairFilter||version==='PairAnySlots1';
+  const extended=pairs || batch || version==='SixteenSlots1';
   const span=extended?80:48;
-  const wide=extended||version==='CollectionSlots2'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
+  const wide=extended||version==='CollectionSlots2'||version==='AnySlots1'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
   const collections=wide || version==='CollectionSlots1';
   // A carrier has a 16-byte scalar header and an aligned collection.
   const carrier=t=>batch && fields.get(t)?.[1]?.[3]===80;
@@ -25,12 +31,37 @@ function encode(source,wire,target,profile) {
     for (const [,row] of rows) {
       if (row.length===4) {
         const [element,capacity,,offsets]=row;
+        if (pairs) {
+          const stride=nestedMap?16:8;
+          const padded=pairMap && (element==='Int'||element==='Bool');
+          if ((!padded && fields.get(element)?.length!==2) || capacity<1 || capacity>(nestedMap?4:8) ||
+              capacity!==offsets.length || offsets.some((at,i)=>at!==stride*(i+1) || at+stride>span))
+            throw Error('Invalid pair span');
+          continue;
+        }
         if (element!=='Int' && element!=='Bool' && fields.get(element)?.length!==1)
           throw Error('Invalid element width');
         if (capacity>(extended?16:8) || capacity!==offsets.length ||
             offsets.some((at,i)=>at!==4*(i+1) || at+4>span))
           throw Error('Invalid collection span');
       } else {
+        if (nestedMap) {
+          let end=0;
+          if (row.length!==2) throw Error('Invalid nested field count');
+          for (const [,type,at,width] of row) {
+            const child=fields.get(type);
+            if (child && (child.length!==2 || child.some(([,t])=>t!=='Int' && t!=='Bool')))
+              throw Error('Invalid nested child');
+            if (at!==end || width!==(child?8:4) || at+width>16) throw Error('Invalid nested field span');
+            end+=width;
+          }
+          continue;
+        }
+        if (pairs) {
+          if (row.length!==2 || row.some(([,t,at,n],i)=>
+            (t!=='Int' && t!=='Bool') || at!==4*i || n!==4)) throw Error('Invalid pair fields');
+          continue;
+        }
         if (row[0][2]!==0 || row[0][3]!==4 || row.length>(batch?2:1))
           throw Error('Invalid record span');
         if (row.length===2) {
@@ -82,6 +113,18 @@ function encode(source,wire,target,profile) {
   function readReceiver(offset,ecx=false) {
     if (offset<4 || offset+4>span || offset%4) throw Error('Invalid builder load');
     const at=span+offset;
+    if (nestedMap) {
+      if (ecx || offset%16 || offset+16>span) throw Error('Invalid nested load');
+      if (at<128) { emit('660f6f4424'); bytes.push(at); }
+      else { emit('660f6f8424'); word(at); }
+      return;
+    }
+    if (pairFilter || pairMap) {
+      if (ecx || offset%8 || offset+8>span) throw Error('Invalid pair builder load');
+      if (at<128) { emit('f30f7e4424'); bytes.push(at); }
+      else { emit('f30f7e8424'); word(at); }
+      return;
+    }
     if (at<128) { emit(ecx?'8b4c24':'8b4424'); bytes.push(at); }
     else { emit(ecx?'8b8c24':'8b8424'); word(at); }
   }
@@ -178,25 +221,39 @@ function encode(source,wire,target,profile) {
           for (const [i,offset] of steps) {
             const next=Symbol();
             emit('837c24'); bytes.push(span,i); jump('0f86',end);
-            readReceiver(offset); scalar(); spill();
+            if (pairs && (mapping!==pairMap || fields.get(owner)[3][i]!==offset ||
+                fields.get(fields.get(owner)[0])?.length!==2))
+              throw Error('Invalid pair builder site');
+            readReceiver(offset);
+            if (!pairs) scalar();
+            spill();
             emit('b8'); word(i); scalar(); spill();
             peak=Math.max(peak,depth*16+16+peaks[target]);
             jump('e8',target);
-            drop(); drop(); low();
+            drop(); drop();
+            low();
             if (!mapping) { emit('85c0'); jump('0f84',next); }
             emit('4183eb01'); jump('0f82','storage');
             if (mapping) {
               // Every live input produces exactly one value, including false.
               // Both layouts use the same fixed displacement at this index.
               if (offset!==fields.get(t)[3][i]) throw Error('Map destination mismatch');
-              emit('894424'); bytes.push(offset); emit('ff0424');
+              // Scalar destinations leave the zeroed upper word untouched.
+              const record=pairMap && fields.has(fields.get(t)[0]);
+              emit(record?(nestedMap?'660f7f4424':'660fd64424'):'894424'); bytes.push(offset); emit('ff0424');
               continue;
             }
             // At most i earlier successes. Bound the internal write cursor
-            // before indexing the result and reload the original scalar.
+            // before indexing the result and reload the original value.
             emit('8b042483f8'); bytes.push(i); jump('0f87','capacity');
-            readReceiver(offset,true);
-            emit('894c8404ff0424');
+            if (pairs) {
+              readReceiver(offset); // MOVQ preserves the checked count in eax.
+              emit('660fd644c408'); // movq [rsp+rax*8+8],xmm0
+            } else {
+              readReceiver(offset,true);
+              emit('894c8404');
+            }
+            emit('ff0424');
             mark(next);
           }
           mark(end); reloadCollection();
@@ -205,13 +262,15 @@ function encode(source,wire,target,profile) {
         case 'repeat': {
           visit(args[0]); spill(); visit(args[1]);
           const [routine,type,target,control]=sites[site++],kind=argumentKind(t);
-          if ((!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
+          if ((pairInput && !variable) || (!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
               control[0]!=='repeat' || control[1]!==slotBytes(kind) ||
-              control[2]!==0 || control[3]!==4 || control[4]!==10000)
+              control[2]!==0 || control[3]!==4 || control[4]!==(variable?8:10000))
             throw Error('Invalid repeat site');
           // Unsigned comparison rejects negative counts too. Keep the
           // seed/result in XMM registers across the loop test.
-          emit('813c24'); word(10000); jump('0f87','limit');
+          if (variable) emit('833c2408');
+          else { emit('813c24'); word(10000); }
+          jump('0f87','limit');
           emit('c7442404'); word(0);
           mark(alt); emit('8b4424043b0424'); jump('0f83',end);
           spill(kind); scalar(); spill(); // previous state then index in eax
@@ -221,27 +280,54 @@ function encode(source,wire,target,profile) {
           emit('ff442404'); jump('e9',alt);
           mark(end); return drop();
         }
-        case 'fold': case 'all': {
+        case 'fold': case 'any': case 'all': {
           const folding=op==='fold';
           visit(args[0]); spill(true);
           if (folding) visit(args[1]); // seed even when empty, carried in xmm0
           const [routine,owner,target,steps]=sites[site++];
           if (routine!==id || owner!==k[0] || target!==k[1]) throw Error('Callback site mismatch');
-          for (const [i,offset] of steps) {
-            // Stop before loading an absent lane. Keep the receiver live
-            // below the by-value arguments across the direct call.
-            emit('833c24'); bytes.push(i); jump('0f86',alt);
-            if (folding) spill(); // accumulator shifts receiver up by 16
-            emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); spill();
-            emit('b8'); word(i); scalar(); spill();
+          if (variable) {
+            if ((!folding && op!=='all') || steps.length!==8 || span!==80 ||
+                steps.some(([i,offset],j)=>i!==j || offset!==8+8*i || fields.get(owner)[3][i]!==offset))
+              throw Error('Invalid runtime lanes');
+            // Private cursor in the detached receiver's padding. No callback
+            // receives the receiver. At most byte 71 is loaded, by value.
+            if (!folding) { emit('b8'); word(1); scalar(); }
+            emit('c7442404'); word(0);
+            mark(alt);
+            emit('8b4424043b0424'); jump('0f83',end);
+            emit('83f808'); jump('0f83','bounds');
+            if (folding) spill();
+            emit('f30f7e44c4'); bytes.push(folding?24:8);
+            spill(); scalar(); spill();
             peak=Math.max(peak,depth*16+16+peaks[target]);
             jump('e8',target);
             drop(); drop();
             if (folding) drop();
             else { low(); emit('85c0'); jump('0f84',end); }
+            emit('ff442404'); jump('e9',alt);
+            mark(end); return drop(true);
+          }
+          for (const [i,offset] of steps) {
+            // Stop before loading an absent lane. Keep the receiver live
+            // below the by-value arguments across the direct call.
+            emit('833c24'); bytes.push(i); jump('0f86',alt);
+            if (folding) spill(); // accumulator shifts receiver up by 16
+            if (pairs) {
+              // Nested slots carry a whole aligned block. Flat pairs use MOVQ.
+              if (op!==(pairMap?'all':pairFilter?'fold':'any') || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
+              emit(nestedMap?'660f6f4424':'f30f7e4424'); bytes.push(offset+(folding?16:0));
+            } else { emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); }
+            spill();
+            emit('b8'); word(i); scalar(); spill();
+            peak=Math.max(peak,depth*16+16+peaks[target]);
+            jump('e8',target);
+            drop(); drop();
+            if (folding) drop();
+            else { low(); emit('85c0'); jump(op==='any'?'0f85':'0f84',end); }
           }
           mark(alt);
-          if (!folding) { emit('b8'); word(1); scalar(); }
+          if (!folding) { emit('b8'); word(op==='any'?0:1); scalar(); }
           mark(end); return drop(true);
         }
         case 'size': visit(args[0]); low(); return scalar();
@@ -249,7 +335,8 @@ function encode(source,wire,target,profile) {
           const [,capacity,,offsets]=fields.get(k);
           const push=op==='push';
           visit(args[0]); spill(wide); visit(args[1]);
-          emit('660f7ec1'); // ecx = value or signed index
+          const packed=pairs && fields.has(fields.get(k)[0]);
+          if (!packed || !push) emit('660f7ec1'); // pair push keeps both fields in xmm0
           if (push) {
             emit('8b042483f8'); bytes.push(capacity); jump('0f83','capacity');
             emit('8d50014129d3'); jump('0f82','storage'); // charge length+1
@@ -261,12 +348,15 @@ function encode(source,wire,target,profile) {
           for (const [i,offset] of offsets.entries()) {
             const next=Symbol();
             emit(push?'83f8':'83f9'); bytes.push(i); jump('0f85',next);
-            emit(push?'894c24':'8b4424'); bytes.push(offset);
+            if (nestedMap && packed) emit(push?'660f7f4424':'660f6f4424');
+            else if (packed) emit(push?'660fd64424':'f30f7e4424');
+            else emit(push?'894c24':'8b4424');
+            bytes.push(offset);
             jump('e9',end); mark(next);
           }
           emit('0f0b'); mark(end);
           if (push) reloadCollection();
-          else scalar();
+          else if (!packed) scalar();
           return drop(wide);
         }
         case 'variant': {
@@ -446,6 +536,14 @@ module.exports={
   compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
+  compileNestedMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').nestedMapLayout),
+  compilePairInput3:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInput3Layout),
+  compilePairInput2:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInput2Layout),
+  compilePairInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInputLayout),
+  compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),
+  compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
+  compilePairAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairAnyLayout),
+  compileAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').anyLayout),
   compileAll:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').allLayout),
   compileWide:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').layout),
   compileCollection:(source,wire,target)=>encode(source,wire,target,require('./form-collection-layout').layout),

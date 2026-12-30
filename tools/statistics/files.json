@@ -1,18 +1,19 @@
 {
+  "profile": "statistics-records-source-v1",
   "common": {
     "cli.js": "f201d093f874fae6e6153f1a0bb40eb0a2a7bca7ec6f91919eea86f7fdd54e8a",
     "compiler/experimental/form-collection-cases.js": "3e840a2b208cf239b90cfcdd0213d80dcfbb13990e79a2b96b445fdc760229dc",
     "compiler/experimental/form-fold-cases.js": "1f215377e241b6b70dd47816599e5ef5891f04873b6a36932f1fd42f63bf2d88",
     "compiler/experimental/form-grants.js": "31fcb7752a4a951141f86ee1267a3f203b22fe2e63bf8d8fb499ed36f7f074db",
     "compiler/experimental/form-input.js": "b049cd34520fb074122ee23db065d540e465b6a2af06f01ebac3c58b2d418eb0",
-    "compiler/experimental/form-ir.js": "948a25c9474f7565793ee0d4624248d0745022d2e9d0c504547044adf4b7b476",
+    "compiler/experimental/form-ir.js": "85ae89cf73245bc7280b5a1887f486cf287a6909de50ca202b318f682e364998",
     "compiler/experimental/form-layout.js": "aed813d9a79ac5074f03c943a0d0e0fe4192043b5b8e6b34fd2f6f82cd45af75",
     "compiler/experimental/form-module-cases.js": "00b9b35eb81bfcdc963e40504bfc5d7b7e375a11cf83281e53320811137eb58f",
     "compiler/experimental/form-module-fold.js": "a0b427e11ea85b20ee7dd4d5e5a99a7470ac99b0931d509fcc8202e998134989",
     "compiler/experimental/form-module-reference.js": "1f31ac11ac27ad0a8db9267ed8a9f71c16ce785301a434a55754bdcabb2e1db1",
     "compiler/experimental/form-text.js": "89798706f3b8d795aa1439c768dc704f28a46a9b0cbc7191bf390e72d9d2d1da",
     "compiler/experimental/form-wide-cases.js": "8d7a8f7b40c3f80617157aa3f284a8eb2dfdfd5895eed54ee4c4ca508ea03e51",
-    "compiler/experimental/form-wide-layout.js": "17700dffcb3ac9304eed231de5e57ee993a829e10986e149864b0a5141db841a",
+    "compiler/experimental/form-wide-layout.js": "fdc964a203e2d6204580a641a8f56eef5482174ce6bdef193335d8dc4c4cc871",
     "examples/statistics/digits.runelle": "038b5b97cf6e3fc495fddd664e049931744cda60b2a374eaa5d8449f54e53062",
     "examples/statistics/sample.txt": "9b8b674aa17382125e904677b3b6f14fd9f239be8ebf8cf893ec8a7b2a0765bd",
     "runelle/check.js": "4f386865e2c3f7ebe3acfb96bd2df46919d325432344b008cffbe3a41258a715",
@@ -28,10 +29,10 @@
     "tools/statistics/image-linux.js": "c95e7372ab105e0f13a8dd82dfb517f1d129c4d533264c5e7017b0255cc3b20e"
   },
   "linux": {
-    "compiler/experimental/form-native.js": "123bf4e09838f6df7e83683dd7c4493bc4171125cc54ebbb3d7cbedd8a9ec8d9",
+    "compiler/experimental/form-native.js": "e68478fb225426f6dde0bfd93c631c500f711401a3370a891366337abb28d3ba",
     "compiler/experimental/form-object-check.js": "119af5bedd0b723accecad04cac459407eba33a428c1a80964ef1f86bed76cbd",
     "compiler/experimental/form-probe.s": "e8c09131ebe448d4c234b8ee6bbd626e97459e26fd926317b6a0adc85525b009",
-    "compiler/experimental/form-reference.js": "c7236de8229b4485440c5768b10426a94b1e54e733ea064e5b05ca6b46e3f950",
+    "compiler/experimental/form-reference.js": "e9de4d9185c4c6d3994594503e4127649d8c036d1c5ba474f9e69b1b5eed4371",
     "compiler/experimental/statistics-linux-cli.js": "6acb4271e5668542b748be95e5f64cdfcaae119a34f83c8396a84b910d1ac555",
     "compiler/experimental/statistics-linux.S": "5b697a45130dcb5bae8fb69adcc5cc6e40f0270ccebfd745fc23dd07ac32695a"
   },
