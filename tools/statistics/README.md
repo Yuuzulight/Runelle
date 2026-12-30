@@ -57,8 +57,9 @@ The CLI accepts the same three pinned sources and 0–256 byte input.
 The adapter verifies the complete fixed data file, compares the
 generated object against its code and checks the private executable
 copy before running it. A missing or altered image fails closed.
-There is no image path option or rebuild fallback. Windows staging
-continues to use source and requires the original platform tools.
+There is no image path option or rebuild fallback. Windows source
+staging remains the default. The explicit Windows image trial below
+requires MSVC and the SDK only on the builder.
 
 Run `node tools/statistics/probe-linux-image.js` from the checkout on
 the build host for the relocation, parity and refusal checks. The
