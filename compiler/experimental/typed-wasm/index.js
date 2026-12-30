@@ -1,7 +1,7 @@
 'use strict';
 // Direct MVP binary generation. No external assembler, memory, imports,
 // mutable globals, tables, indirect calls or host callbacks.
-const {lowerRepeats}=require('../typed-slots');
+const {lowerRepeats,lowerRepeatPair}=require('../typed-slots');
 const {lower}=require('../../scalar');
 const {fromScalarIR,MAX_FUEL,MAX_REPEAT,INT32_MAX}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
@@ -60,6 +60,9 @@ function body(frame,entry) {
     emit(0x22,wide,0xa7,0xac);get(wide);emit(0x52); // round-trip mismatch
     guard('Overflow');get(wide);emit(0xa7);
   }
+  // Each site resets both scratch locals. Earlier results already occupy
+  // distinct SSA locals. A step call receives its own locals, even when
+  // that step invokes a second repeat with the same local indices.
   function repeat(s) {
     slot(s.count);i32(MAX_REPEAT);emit(0x4b);guard('Limit'); // unsigned
     slot(s.seed);set(acc);i32(0);set(index);
@@ -99,9 +102,7 @@ function body(frame,entry) {
   return sized(bytes);
 }
 
-function compileTyped(mod,target) {
-  if(target!==targetName || arguments.length!==2)throw Error('Unsupported Wasm target or options');
-  const {entry,frames}=lowerRepeats(mod); // full validation and bounded plan
+function encode({entry,frames}) {
   const types=frames.map(f=>signature(f.params.length+1));
   const functions=frames.map((_,i)=>[i]);
   const bodies=frames.map((f,i)=>body(f,i===entry));
@@ -116,14 +117,21 @@ function compileTyped(mod,target) {
   return {type:frames[entry].type,bytes};
 }
 
-function compileSource(source,target,optimize=false) {
-  if(target!==targetName || typeof optimize!=='boolean'||arguments.length>3)
-    throw Error('Unsupported Wasm target or options');
-  if(typeof source!=='string'||source.length>8192||Buffer.byteLength(source)>8192||
-      !source.isWellFormed()||source.includes('\0'))throw Error('Invalid scalar source');
-  const mod=fromScalarIR(lower(source));
-  if(optimize)lowerRepeats(mod); // check dead and oversized work before folding
-  return compileTyped(optimize?optimizeModule(mod).module:mod,target);
+function profile(plan) {
+  function compileTyped(mod,target) {
+    if(target!==targetName || arguments.length!==2)throw Error('Unsupported Wasm target or options');
+    return encode(plan(mod));
+  }
+  function compileSource(source,target,optimize=false) {
+    if(target!==targetName || typeof optimize!=='boolean'||arguments.length>3)
+      throw Error('Unsupported Wasm target or options');
+    if(typeof source!=='string'||source.length>8192||Buffer.byteLength(source)>8192||
+        !source.isWellFormed()||source.includes('\0'))throw Error('Invalid scalar source');
+    const mod=fromScalarIR(lower(source));
+    if(optimize)plan(mod); // check dead and oversized work before folding
+    return compileTyped(optimize?optimizeModule(mod).module:mod,target);
+  }
+  return {compileTyped,compileSource};
 }
 
-module.exports={compileTyped,compileSource};
+module.exports={...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};

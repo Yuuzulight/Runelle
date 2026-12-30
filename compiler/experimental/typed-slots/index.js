@@ -10,22 +10,26 @@ function lowerSlots(mod) {
   return planFunction(mod.functions[0]);
 }
 
-function lowerCalls(mod) { return planModule(mod,false); }
-function lowerRepeats(mod) { return planModule(mod,true); }
+function lowerCalls(mod) { return planModule(mod,0); }
+function lowerRepeats(mod) { return planModule(mod,1); }
 
-function planModule(mod,allowRepeat) {
+// Two sites may span frames only for the explicit Wasm experiment.
+function lowerRepeatPair(mod) { return planModule(mod,2); }
+
+function planModule(mod,maxRepeats) {
   validateModule(mod); // checks every target, parameter, result and lexical use
   if (mod.functions.length > 8 || mod.entry !== mod.functions.length-1)
     throw Error('Calls require at most eight functions with entry last');
+  const sites = { remaining:maxRepeats };
   const frames = mod.functions.map((fn,index) => {
     if (fn.params.length > 8) throw Error('Calls parameter limit');
-    return { params:fn.params.map(p=>p.type), ...planFunction(fn,allowRepeat && index===mod.entry) };
+    const budget = maxRepeats===2 || index===mod.entry ? sites : null;
+    return { params:fn.params.map(p=>p.type), ...planFunction(fn,budget) };
   });
   return { entry:mod.entry,frames };
 }
 
-function planFunction(fn,allowRepeat=false) {
-  let seenRepeat = false;
+function planFunction(fn,sites=null) {
   const slots = [];
   let count = 0;
   function block(body, outer, depth) {
@@ -46,8 +50,8 @@ function planFunction(fn,allowRepeat=false) {
       const step = { op,cost };
       switch (op) {
         case 'repeat':
-          if (!allowRepeat || seenRepeat) throw Error('Unsupported slots instruction: repeat');
-          seenRepeat = true;
+          if (!sites || sites.remaining===0) throw Error('Unsupported slots instruction: repeat');
+          sites.remaining--;
           step.count = read(ins.count);
           step.seed = read(ins.seed);
           step.callee = ins.callee; // validator proves (T, Int) -> T
@@ -234,4 +238,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,compileRepeats,compileWindows };
+module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileWindows };
