@@ -1,0 +1,21 @@
+program input Bytes
+struct Reading(value:Int,enabled:Bool)
+collection Readings(Reading,8)
+collection Scores(Int,8)
+fn high(x:Int)->Int{return if lt(x,128){x}else{sub(x,256)}}
+fn signed(atByte:Int)->Int{
+  return add(mul(high(byte(input(),add(atByte,3))),16777216),
+    add(mul(byte(input(),add(atByte,2)),65536),
+      add(mul(byte(input(),add(atByte,1)),256),byte(input(),atByte))))
+}
+fn reading(k:Int)->Reading{return Reading(signed(k),eq(byte(input(),add(k,4)),1))}
+fn rows(n:Int)->Readings{
+  return if eq(n,0){Readings()}else{
+    if eq(n,1){Readings().push(reading(4))}else{Readings().push(reading(4)).push(reading(12))}
+  }
+}
+fn score(r:Reading,i:Int)->Int{return if r.enabled{add(r.value,i)}else{0}}
+fn total(xs:Scores)->Int{
+  return if eq(xs.size(),0){0}else{if eq(xs.size(),1){xs.at(0)}else{add(xs.at(0),xs.at(1))}}
+}
+return total(rows(byte(input(),3)).map(Scores,score))

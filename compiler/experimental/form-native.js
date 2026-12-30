@@ -16,13 +16,14 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
-  const input=formatted || version==='InputSlots1';
+  const pairInput=version==='PairInputSlots1';
+  const input=pairInput || formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
-  const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
+  const batch=(input && !pairInput)||version==='BatchSlots1'||version==='RepeatSlots1';
   const pairFilter=version==='PairFilterSlots1';
   const nestedMap=version==='NestedMapSlots1';
-  const pairMap=nestedMap||version==='PairMapSlots1';
+  const pairMap=pairInput||nestedMap||version==='PairMapSlots1';
   const pairs=pairMap||pairFilter||version==='PairAnySlots1';
   const extended=pairs || batch || version==='SixteenSlots1';
   const span=extended?80:48;
@@ -291,7 +292,7 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
         case 'repeat': {
           visit(args[0]); spill(); visit(args[1]);
           const [routine,type,target,control]=sites[site++],kind=argumentKind(t);
-          if ((!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
+          if (pairInput || (!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
               control[0]!=='repeat' || control[1]!==slotBytes(kind) ||
               control[2]!==0 || control[3]!==4 || control[4]!==10000)
             throw Error('Invalid repeat site');
@@ -634,6 +635,7 @@ module.exports={
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
   compileNestedMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').nestedMapLayout),
+  compilePairInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInputLayout),
   compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),
   compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
   compilePairAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairAnyLayout),

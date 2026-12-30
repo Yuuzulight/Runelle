@@ -188,10 +188,14 @@ test('checked source templates, static grants and exact limits through Slots1',(
     ]));
 });
 
-function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false,input) {
+function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundaries=new Map(),extra=[],decodeResult=result,linkedSource=false,input,moreFrames=[]) {
   const text=decodeResult===require('./form-text').decode;
   const stride=text?80:16;
   const frame=input===undefined?undefined:require('./form-input').encode(input);
+  const typed=compile===require('./form-native').compilePairInput;
+  assert(!moreFrames.length || typed);
+  const frames=[frame,...moreFrames];
+  if (typed) for (const f of frames) require('./form-pair-input').unpack(f);
   if (frame) assert.deepEqual(require('./form-input').decode(frame),Array.from(input));
   const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
   assert(budgets.every(x=>Number.isInteger(x) && x>=0 && x<=10000));
@@ -220,16 +224,26 @@ extern struct result probe(uint32_t${frame?',struct frame':''});
 ${frame?`
 static int valid(struct frame f) {
   if (f.version!=1 || f.length>256) return 0;
+  ${typed?`
+  if (f.length!=20 || f.bytes[0]!=1 || f.bytes[1]!=82 || f.bytes[2]!=2 || f.bytes[3]>2) return 0;
+  for (unsigned j=4;j<20;j++) {
+    unsigned lane=(j-4)%8;
+    if (j>=4+8u*f.bytes[3] || lane>4) { if (f.bytes[j]) return 0; }
+    else if (lane==4 && f.bytes[j]>1) return 0;
+  }
+  `:''}
   for (unsigned j=f.length;j<256;j++) if (f.bytes[j]) return 0;
   return 1;
 }
 `:''}
 int main(void) {
   static const unsigned budgets[]={${budgets.join(',')}};
+  ${typed?'for (unsigned row=0;row<'+frames.length+';row++)':''}
   for (unsigned i=0;i<sizeof budgets/sizeof *budgets;i++) {
     unsigned budget=budgets[i];
     ${frame?`
-    static const unsigned char raw[]={${frame.join(',')}};
+    ${typed?`static const unsigned char all[][264]={${frames.map(f=>'{'+f.join(',')+'}').join(',')}};
+    #define raw all[row]`:`static const unsigned char raw[]={${frame.join(',')}};`}
     _Static_assert(sizeof raw==sizeof(struct frame),"copy bound");
     struct frame owned;
     __builtin_memcpy(&owned,raw,sizeof owned);
@@ -244,6 +258,13 @@ int main(void) {
       bad.length=255;
       bad.bytes[255]=1;
       if (valid(bad)) return 5;
+      ${typed?`
+      bad=owned; bad.bytes[1]^=1; if (valid(bad)) return 7;
+      bad=owned; bad.bytes[3]=3; if (valid(bad)) return 8;
+      bad=owned; bad.bytes[8]=2; if (valid(bad)) return 9;
+      bad=owned; bad.bytes[19]=1; if (valid(bad)) return 10;
+      bad=owned; bad.bytes[3]=0; bad.bytes[4]=1; if (valid(bad)) return 11;
+      bad=owned; bad.length=21; if (valid(bad)) return 12;`:''}
     }
     `:''}
     ${text?'__builtin_memset(text_copy,0xff,sizeof text_copy);':''}
@@ -291,7 +312,18 @@ int main(void) {
       exe[offset]^=1;
       assert.throws(()=>linked(exe,symbols,sections,code),assert.AssertionError);
       const out=tool('./main',[]);
-      assert.equal(out.length,budgets.length*stride);
+      assert.equal(out.length,frames.length*budgets.length*stride);
+      for (const [row,f] of moreFrames.entries()) {
+        const evaluate=prepare(source,wire,f);
+        for (const [i,fuel] of budgets.entries()) {
+          const start=((row+1)*budgets.length+i)*stride;
+          const record=decodeResult(out.subarray(start,start+stride),type,fuel);
+          assert.deepEqual(record,evaluate(fuel));
+          const key=record.fault||'success';
+          counts[key]=(counts[key]||0)+1;
+          records++;
+        }
+      }
       for (const [i,fuel] of budgets.entries()) {
         const raw=out.subarray(i*stride,(i+1)*stride);
         const record=decodeResult(raw,type,fuel);
@@ -311,7 +343,7 @@ int main(void) {
       }
     }
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
-  assert.equal(records,native?fixtures.length*budgets.length:0);
+  assert.equal(records,native?frames.length*fixtures.length*budgets.length:0);
   console.log({native,fixtures:fixtures.length,records,counts});
 }
 
@@ -906,4 +938,22 @@ test('NestedMap1 aligned owned rows, child projection and nested span offsets',(
     new Map([[example,{value:true,spent:53}],[alias,{value:2111,spent:47}],
       [distinct,{value:true,spent:127}],[storage,{fault:'Storage',spent:6668}]]),
     [6667,6668,6669],collectionResult);
+});
+
+test('PairInput1 owned Reading frames across the same linked program',()=>{
+  const {fields,programs}=require('./form-pair-input-cases');
+  const {pairInput}=require('./form-ir');
+  const {compilePairInput}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  const frames=fields.map(xs=>require('./form-pair-input').pack(...xs));
+  const cuts=new Set();
+  for (const s of programs) {
+    const wire=pairInput.lower(s);
+    for (const f of frames) {
+      const {spent}=pairInput.prepare(s,wire,f)();
+      if (spent>128) { cuts.add(spent-1); cuts.add(spent); }
+    }
+  }
+  qualify(programs,null,pairInput,compilePairInput,'UnsupportedCollection',null,
+    new Map(),[...cuts],collectionResult,false,frames[0].slice(8,28),frames.slice(1));
 });

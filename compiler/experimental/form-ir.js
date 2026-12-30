@@ -12,19 +12,20 @@ const index=(k,n)=>Number.isInteger(k)&&k>=0&&k<n;
 const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
 const textProfile=v=>v==='ModuleText1';
-const inputProfile=v=>textProfile(v)||v==='ModuleInput1';
-const repeating=v=>inputProfile(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
+const moduleBytes=v=>textProfile(v)||v==='ModuleInput1';
+const inputProfile=v=>moduleBytes(v)||v==='PairInput1';
+const repeating=v=>moduleBytes(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>v==='NestedMap1'?4:sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
-const recordMap=v=>v==='PairMap1'||v==='NestedMap1';
+const recordMap=v=>v==='PairInput1'||v==='PairMap1'||v==='NestedMap1';
 const pairRecords=v=>recordMap(v)||v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
 const canMap=v=>recordMap(v)||mapping(v);
 const universal=v=>recordMap(v)||v==='All1';
-const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
+const linked=v=>moduleBytes(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='PairFilter1'||v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
@@ -58,6 +59,9 @@ function verifyProgram(wire,version) {
   if (linked(version)) check(typeof ir[3]==='string' && /^[0-9a-f]{64}$/.test(ir[3]));
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
+  if (version==='PairInput1') check(JSON.stringify(layouts)===JSON.stringify([
+    ['Reading',[['value','Int'],['enabled','Bool']]],['Readings','Reading',8],['Scores','Int',8]
+  ]));
   const sequences=new Map(),capacities=new Map();
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false,carriesCollection=false;
@@ -416,7 +420,8 @@ function bind(source,wire,version) {
 
 function prepareProgram(source,wire,version,frame) {
   const functions=bind(source,wire,version);
-  const snapshot=inputProfile(version)?require('./form-input').decode(frame):null;
+  const snapshot=version==='PairInput1'?require('./form-pair-input').unpack(frame).bytes:
+    inputProfile(version)?require('./form-input').decode(frame):null;
   const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
   const variants=features(version).elements?new Map(JSON.parse(wire)[1]):null;
   return function run(fuel=10000) {
@@ -553,6 +558,9 @@ module.exports={
   moduleText:Object.freeze({...profile('ModuleText1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleText1',frame),
     validate:(source,wire)=>{ bind(source,wire,'ModuleText1'); }}),
+  pairInput:Object.freeze({...profile('PairInput1'),
+    prepare:(source,wire,frame)=>prepareProgram(source,wire,'PairInput1',frame),
+    validate:(source,wire)=>{ bind(source,wire,'PairInput1'); }}),
   moduleInput:Object.freeze({...profile('ModuleInput1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleInput1',frame),
     validate:(source,wire)=>{ bind(source,wire,'ModuleInput1'); }}),

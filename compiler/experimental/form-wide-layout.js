@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,any,pairAny,pairFilter,pairMap,nestedMap,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
+const {wide,all,any,pairAny,pairFilter,pairMap,pairInput,nestedMap,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -98,6 +98,13 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
     const offsets=[];
     for (let i=1;i<=d.capacity;i++) offsets.push((nested?16:pairs?8:4)*i);
     rows.push([name,[d.element,d.capacity,0,offsets]]);
+  }
+  if (input && pairs) {
+    // Resolve the private tag from source independently of the IR schema.
+    check(rows.length===3 && rows[0][0]==='Reading' &&
+      JSON.stringify(rows[0][1])==='[["value","Int",0,4],["enabled","Bool",4,4]]');
+    for (const [i,id,element] of [[1,'Readings','Reading'],[2,'Scores','Int']])
+      check(rows[i][0]===id && rows[i][1][0]===element && rows[i][1][1]===8);
   }
   check(rows.some(([,d])=>d[1]>3));
   if (state) check(owners.size>0);
@@ -202,7 +209,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
     // Wrapper saves 24 bytes below its return address, then R12
     // remains fixed. The entire by-value frame lies above the call.
     const frame=24+8;
-    const expected=[text==='direct'?'DirectTextSlots1':text?'TextSlots1':'InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]];
+    const expected=[text==='direct'?'DirectTextSlots1':text?'TextSlots1':iteration==='pairMap'?'PairInputSlots1':'InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]];
     if (text) expected.push([0,8,16,64]);
     check(plan===JSON.stringify(expected));
     return;
@@ -216,6 +223,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false) {
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
     {repeat,batch,sixteen,records,map,filter,fold,all,any,pairAny,pairFilter,pairMap,nestedMap};
   if (text) moduleText.validate(source,wire);
+  else if (input && iteration==='pairMap') pairInput.validate(source,wire);
   else if (input) moduleInput.validate(source,wire);
   else (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
@@ -253,7 +261,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false) {
     record.push(sites);
   }
   if (input) {
-    record[0]=text==='direct'?'DirectTextSlots1':text?'TextSlots1':'InputSlots1';
+    record[0]=text==='direct'?'DirectTextSlots1':text?'TextSlots1':iteration==='pairMap'?'PairInputSlots1':'InputSlots1';
     record.push([36,40,256]);
     if (text) record.push([0,8,16,64]);
   }
@@ -412,6 +420,8 @@ module.exports={
   moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
   nestedMapLayout:(s,w)=>build(s,w,'nestedMap'),validateNestedMap:(s,p)=>checkPlan(s,p,'nestedMap'),decodeNestedMap,
+  pairInputLayout:(s,w)=>build(s,w,'pairMap',false,true),
+  validatePairInput:(s,p)=>checkPlan(s,p,'pairMap',false,true),
   pairMapLayout:(s,w)=>build(s,w,'pairMap'),validatePairMap:(s,p)=>checkPlan(s,p,'pairMap'),decodeMapped,
   pairFilterLayout:(s,w)=>build(s,w,'pairFilter'),validatePairFilter:(s,p)=>checkPlan(s,p,'pairFilter'),
   pairAnyLayout:(s,w)=>build(s,w,'pairAny'),validatePairAny:(s,p)=>checkPlan(s,p,'pairAny'),decodePairs,
