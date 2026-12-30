@@ -89,8 +89,7 @@ function qualifyData() {
 }
 
 // No source or native object parameter on the executable path.
-function caller() {
-  const args=qualifyData();
+function driver(args,budgets) {
   const out=['.intel_syntax noprefix','.text','.globl _start','_start:',
     'test rsp,15','jnz .Lbad','sub rsp,16'];
   for (const i of args.keys()) for (const fuel of budgets) {
@@ -100,6 +99,11 @@ function caller() {
   }
   out.push('pxor xmm0,xmm0','movdqa [rsp],xmm0','xor edi,edi','jmp .Lexit',
     '.Lbad: mov edi,1','.Lexit: mov eax,60','syscall','ud2');
+  return out;
+}
+function caller() {
+  const args=qualifyData();
+  const out=driver(args,budgets);
   args.forEach(({op,symbol,visits,args:[x,y]},i)=>{
     // Literal arguments cannot fault. Exhaust a short prefix before any call.
     out.push('.Lcase'+i+':','cmp edi,'+visits,'jb .Llimit','sub rsp,8');
@@ -118,17 +122,162 @@ function caller() {
     '.section .note.GNU-stack,"",@progbits');
   return out.join('\n')+'\n';
 }
-const pins={
+const {profile,compose}=require('./contract');
+const {lower}=require('../../scalar');
+const mixed=trusted('compose.runelle','1fca7dbb469bcee89fde1304992ecd37d4dc47b1ca34d070a74c7bfd8c05d2ef');
+const programs=[mixed,...[
+  'if not(true){div(1,0)}else{div(15,div(-8,2))}',
+  'div(div(1,0),div(-2147483648,-1))',
+  'div(div(-2147483648,-1),div(1,0))',
+  'div(div(27,3),div(0,0))',
+  'div(-2147483648,div(-3,2))',
+  'div(div(6,3),div(1,2))',
+  'not(if not(true){false}else{not(false)})',
+  'div(if not(false){-30}else{0},if not(true){0}else{5})',
+  'not('.repeat(8)+'true'+')'.repeat(8),
+  'div(div(div(64,2),div(8,2)),div(div(4,1),div(4,2)))'
+].map(expr=>'program return '+expr)];
+const cuts=[...Array(16).keys(),10000];
+
+test('closed composition requires both exact descriptors and bounded verified shapes',()=>{
+  for (const grant of [permit,boolPermit,'[]',JSON.stringify([boolPermit,permit]),
+    JSON.stringify([permit,permit]),profile+' ',null,{}])
+    assert.throws(()=>compose(mixed,grant,target),/Denied/);
+  assert.throws(()=>compose(mixed,profile,'win32-x64'),/Target/);
+  for (const expr of ['1','not('.repeat(9)+'true'+')'.repeat(9),
+    'div('.repeat(8)+'1'+',1)'.repeat(8),'if true{div(1,2)}else{add(1,2)}'])
+    assert.throws(()=>compose('program return '+expr,profile,target),/Shape/);
+  for (const expr of ['not(1)','div(1,true)','runelle_demo_div(1,2)','div(1)'])
+    assert.throws(()=>compose('program return '+expr,profile,target));
+  assert.throws(()=>compose(mixed.padEnd(129),profile,target),/Source/);
+  assert.throws(()=>compose('program fn f()->Int{return 0} return div(1,1)',profile,target),/Shape/);
+  const tree=compose(mixed,profile,target);
+  assert.throws(()=>{tree.args[1].args.reverse();},TypeError);
+  assert.throws(()=>{tree.args[0].symbol='other';},TypeError);
+});
+
+// Independent evaluation on scalar IR without the binding plan or frame layout.
+// Number sites in source preorder, then collect completed calls in runtime order.
+function model(source,sites) {
+  const root=lower(source)[0][2];
+  const ids=new Map();
+  function index(node) {
+    ids.set(node,ids.size+1);
+    node[3].forEach(index);
+    if (node[0]==='div' || node[0]==='not')
+      sites.push({symbol:'runelle_demo_'+node[0]});
+  }
+  index(root);
+  return cuts.map(fuel=>{
+    let spent=0,trace=0,calls=0;
+    function evaluate(node) {
+      if (spent===fuel) throw 'Limit';
+      spent++;
+      const [op,type,value,a]=node;
+      if (op==='const') return type==='Bool'?Boolean(value):value;
+      if (op==='if') return evaluate(a[evaluate(a[0])?1:2]);
+      const values=a.map(evaluate);
+      const r=op==='div'?reference(...values):boolReference(...values);
+      trace=(trace*16+ids.get(node))>>>0;
+      calls++;
+      if (r.fault) throw r.fault;
+      return r.value;
+    }
+    let result;
+    try {result={value:evaluate(root)};}
+    catch (fault) {
+      assert(['Limit','Division','Overflow'].includes(fault));
+      result={fault};
+    }
+    assert.deepEqual(result,oracle(source,fuel,root[1]==='Bool'));
+    return {result,spent,trace,calls};
+  });
+}
+
+// Case frame: remaining visits, spent visits, call trace, then 15 unique
+// four-byte value slots. Entry rsp is 8 mod 16, so subtracting 72 aligns calls.
+function composedCaller() {
+  const roots=programs.map(source=>compose(source,profile,target));
+  const out=driver(roots,cuts);
+  const mem=node=>'DWORD PTR [rsp+'+(12+node.slot*4)+']';
+  roots.forEach((root,i)=>{
+    out.push('.Lcase'+i+':','sub rsp,72','mov [rsp],edi','mov QWORD PTR [rsp+4],0');
+    function emit(node) {
+      const {op,args,slot,symbol}=node;
+      out.push('cmp DWORD PTR [rsp],0','je .Llimit','dec DWORD PTR [rsp]','inc DWORD PTR [rsp+4]');
+      if (op==='const') out.push('mov eax,'+node.value);
+      else if (op==='if') {
+        const label='.Lbranch'+i+'_'+slot;
+        emit(args[0]);
+        out.push('test eax,eax','jz '+label);
+        emit(args[1]);
+        out.push('jmp '+label+'end',label+':');
+        emit(args[2]);
+        out.push(label+'end:');
+      } else {
+        args.forEach(emit);
+        out.push('mov edi,'+mem(args[0]));
+        if (op==='div') out.push('mov esi,'+mem(args[1]));
+        out.push('call '+symbol,'shl DWORD PTR [rsp+8],4','or DWORD PTR [rsp+8],'+(slot+1));
+        if (op==='div') {
+          out.push('test eax,eax','jz .Lsuccess'+i+'_'+slot,
+            'cmp rax,2','ja .Lbad','jmp .Ldone','.Lsuccess'+i+'_'+slot+':','shr rax,32');
+        } else out.push('movzx eax,al','cmp eax,1','ja .Lbad');
+      }
+      out.push('mov '+mem(node)+',eax');
+    }
+    emit(root);
+    out.push('shl rax,32','jmp .Ldone');
+  });
+  out.push('.Llimit: mov eax,3','.Ldone: mov edx,[rsp+4]','mov ecx,[rsp+8]','pxor xmm0,xmm0');
+  for (let n=0;n<64;n+=16) out.push('movdqa [rsp+'+n+'],xmm0');
+  out.push('mov QWORD PTR [rsp+64],0','add rsp,72','ret','.section .note.GNU-stack,"",@progbits');
+  return out.join('\n')+'\n';
+}
+function checkComposition(records,expected) {
+  assert.equal(records.length,expected.length*16);
+  let calls=0,limits=0,faults=0;
+  expected.forEach(({result,spent,trace,calls:n},i)=>{
+    const j=i*16,status=records.readInt32LE(j),value=records.readInt32LE(j+4);
+    assert.equal(records.readUInt32LE(j+8),spent);
+    assert.equal(records.readUInt32LE(j+12),trace);
+    if (result.fault==='Limit') {
+      assert.deepEqual([status,value],[3,0]);
+      limits++;
+    } else {
+      const decodeResult=typeof result.value==='boolean'?decodeBool:decode;
+      assert.deepEqual(decodeResult(status,value),result);
+      if (result.fault) faults++;
+    }
+    calls+=n;
+  });
+  console.log({compositions:programs.length,records:expected.length,calls,limits,faults});
+}
+const original={
   'caller.o':'1b370e984e8baef68abdf70121cf6db01eb77013cf698a11dd1bf47ad6e930c7',
   'negate.o':'bc095f2f97aac0adc60525cebe0608a19258c455ed75856d4d84215583eaad6e',
   'leaf.o':'a876606cef9957bc4f43d7bd428574e030355d33354560d373b24c664e9f8867',
   'probe':'4eadede2e3321c7d027603640a8405a5d5f31bbcf88332f3afa65bab96fe41c0'
 };
-function gate(name,bytes) {
-  assert.equal(hash(bytes),pins[name],'unqualified '+name);
-}
-test('static SysV C bindings against checked scalar sources',()=>{
-  const assembly=caller();
+const composed={...original,
+  'caller.o':'9bee1ecdd69ab9c4400898f322d1c6bcbb48e6b571a57e991f872bc594fb1081',
+  probe:'edabf57e63cac2ddde171d7fb1b45a3ba69458e701cb262b35ce97150d1b122e'
+};
+test('static SysV C bindings against checked scalar sources',()=>qualify(false));
+test('composed SysV C calls, selected paths and ordered failures',()=>qualify(true));
+function qualify(nested) {
+  const pins=nested?composed:original;
+  function gate(name,bytes) {
+    assert.equal(hash(bytes),pins[name],'unqualified '+name);
+  }
+  const sites=nested?[]:corpus;
+  const expected=nested?programs.flatMap(s=>model(s,sites)):null;
+  // Hand-counted mixed source. Site 11 in the discarded arm never runs.
+  if (nested) {
+    assert.deepEqual(expected[9],{result:{fault:'Limit'},spent:9,trace:0x25,calls:2});
+    assert.deepEqual(expected[10],{result:{value:14},spent:10,trace:0x2584,calls:4});
+  }
+  const assembly=nested?composedCaller():caller();
   if (process.platform!=='linux'||process.arch!=='x64') {
     assert.throws(()=>authorize(permit,process.platform+'-'+process.arch),/Target/);
     console.log('Host refused. Data checks only.');
@@ -164,7 +313,7 @@ test('static SysV C bindings against checked scalar sources',()=>{
     assert.deepEqual(imports,['U runelle_demo_div','U runelle_demo_not']);
     const reloc=String(tool('readelf',['-Wr','caller.o'])).split('\n').filter(s=>s.includes('R_X86_64'));
     assert.deepEqual(reloc.map(s=>/R_X86_64_PLT32\s+0+ (\w+) - 4$/.exec(s)?.[1]),
-      corpus.map(c=>c.symbol));
+      sites.map(c=>c.symbol));
     gate('caller.o',read('caller.o'));
     for (const [name,...objs] of [['probe','leaf.o','negate.o'],['control','ref.o','boolref.o']]) {
       tool('ld',['-static','-s','--build-id=none','-z','noexecstack','-e','_start','-o',name,'caller.o',...objs]);
@@ -188,16 +337,17 @@ test('static SysV C bindings against checked scalar sources',()=>{
     const listing=String(tool('objdump',['-d','-Mintel','probe']));
     const base=parseInt(listing.match(/^\s*([0-9a-f]+):/m)[1],16);
     const callsTo=listing.split('\n').filter(line=>/\bcall\b/.test(line));
-    assert.equal(callsTo.length,corpus.length*(budgets.length+1));
+    assert.equal(callsTo.length,sites.length+(nested?expected.length:corpus.length*budgets.length));
     assert(callsTo.every(line=>/call\s+0x[0-9a-f]+$/.test(line)));
-    const targets=callsTo.slice(-corpus.length).map(s=>parseInt(s.split('0x').pop(),16)-base);
-    for (const [i,row] of corpus.entries()) {
+    const targets=callsTo.slice(-sites.length).map(s=>parseInt(s.split('0x').pop(),16)-base);
+    for (const [i,row] of sites.entries()) {
       const body=read(row.symbol==='runelle_demo_div'?'ref.o.bin':'boolref.o.bin');
       assert(targets[i]>=0 && targets[i]+body.length<=text.length);
       assert.deepEqual(text.subarray(targets[i],targets[i]+body.length),body);
     }
     assert.equal(new Set(targets).size,2);
     const records=execFileSync('./probe',[],{cwd,env:{},timeout:2000,maxBuffer:4096});
+    if (nested) return checkComposition(records,expected);
     assert.equal(records.length,corpus.length*budgets.length*16);
     let at=0,calls=0;
     for (const {args,cost,ticket} of corpus) for (const fuel of budgets) {
@@ -212,4 +362,4 @@ test('static SysV C bindings against checked scalar sources',()=>{
     }
     console.log({programs:corpus.length,records:at/16,calls,limited:at/16-calls});
   } finally {fs.rmSync(cwd,{recursive:true,force:true});}
-});
+}

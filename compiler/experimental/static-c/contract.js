@@ -79,4 +79,35 @@ function reference(x,y) {
   requireTrue(r.ok && r.bytesMarshaled===16,'ABI');
   return decode(r.value.status,r.value.value);
 }
-module.exports=Object.freeze({target,permit,boolPermit,select,plan,authorize,reference,decode,boolReference,decodeBool});
+// A closed profile is checked even for calls on unselected paths.
+const profile=JSON.stringify([permit,boolPermit]);
+function compose(source,grants,triple) {
+  requireTrue(triple===target,'Target');
+  requireTrue(grants===profile,'Denied');
+  requireTrue(typeof source==='string' && source.length<=128,'Source');
+  const ir=lower(source);
+  verify(ir);
+  requireTrue(ir.length===1 && !ir[0][0].length,'Shape');
+  let slots=0,calls=0;
+  function visit([op,type,value,children],expected) {
+    const slot=slots++;
+    requireTrue(slot<15 && type===expected && ['Int','Bool'].includes(type),'Shape');
+    let symbol=null;
+    if (op==='const') {
+      requireTrue(!children.length && (type==='Int'?int(value):value===0 || value===1),'Shape');
+    } else if (op==='if') {
+      requireTrue(children.length===3,'Shape');
+    } else {
+      requireTrue(op==='not' || op==='div','Shape');
+      const row=lookup(op==='not'?boolPermit:permit,triple);
+      requireTrue(row.op===op && row.type===type && children.length===row.arity && ++calls<=8,'Shape');
+      symbol=row.binding.name;
+    }
+    const args=children.map((child,i)=>visit(child,op==='if' && i===0?'Bool':type));
+    return Object.freeze({slot,op,type,value,symbol,args:Object.freeze(args)});
+  }
+  const root=visit(ir[0][2],ir[0][1]);
+  requireTrue(calls>0,'Shape');
+  return root;
+}
+module.exports=Object.freeze({compose,profile,target,permit,boolPermit,select,plan,authorize,reference,decode,boolReference,decodeBool});
