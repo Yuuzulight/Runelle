@@ -1,0 +1,13 @@
+program input Bytes
+struct Size(width:Int,height:Int)
+fn allowed(n:Int)->Bool {
+  return if lt(n,16) { false } else { lt(n,65) }
+}
+fn encode(s:Size)->Int {
+  return if allowed(s.width) {
+    if allowed(s.height) { add(mul(s.width,256),s.height) } else { 0 }
+  } else { 0 }
+}
+return if eq(length(input()),2) {
+  encode(Size(byte(input(),0),byte(input(),1)))
+} else { 0 }

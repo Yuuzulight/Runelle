@@ -148,9 +148,27 @@ static int intact(Window *w, int width, int height) {
     return x == width && y == height;
 }
 
+#ifdef RUNELLE_DIMENSIONS
+#define PEER_SIZE width, height
+#define REQUIRED_ARGS 6
+static int dimension(const char *s) {
+    if (strlen(s) != 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') return 0;
+    int n = (s[0] - '0') * 10 + (s[1] - '0');
+    return n >= 16 && n <= 64 ? n : 0;
+}
+#else
+#define PEER_SIZE 48, 36
+#define REQUIRED_ARGS 4
+#endif
+
 int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "--dummy-video") || strcmp(argv[2], "--dummy-audio") ||
+    if (argc != REQUIRED_ARGS || strcmp(argv[1], "--dummy-video") || strcmp(argv[2], "--dummy-audio") ||
         strcmp(argv[3], "--synthetic-events")) return 2;
+#ifdef RUNELLE_DIMENSIONS
+    int width = dimension(argv[4]), height = dimension(argv[5]);
+    int actual_w = 0, actual_h = 0;
+    if (!width || !height) return 12;
+#endif
     SDL_version version;
     SDL_GetVersion(&version);
     if (version.major != SDL_MAJOR_VERSION || version.minor != SDL_MINOR_VERSION ||
@@ -168,11 +186,14 @@ int main(int argc, char **argv) {
         submit(id, &counts) != FULL || !paused(id, CAPACITY)) goto done;
 
     // No synthetic events are pending while SDL emits its own size notifications.
-    SDL_SetWindowSize(peer->handle, 48, 36);
-    if (!intact(peer, 48, 36)) goto done;
+    SDL_SetWindowSize(peer->handle, PEER_SIZE);
+#ifdef RUNELLE_DIMENSIONS
+    SDL_GetWindowSize(peer->handle, &actual_w, &actual_h);
+#endif
+    if (!intact(peer, PEER_SIZE)) goto done;
     SDL_FlushEvent(SDL_WINDOWEVENT);
     if (!push(SDL_MAX_UINT32, SDL_WINDOWEVENT_CLOSE) || dispatch(windows) != '?' ||
-        !intact(&windows[FIRST], 32, 24) || !intact(peer, 48, 36)) goto done;
+        !intact(&windows[FIRST], 32, 24) || !intact(peer, PEER_SIZE)) goto done;
     if (!push(windows[FIRST].id, SDL_WINDOWEVENT_CLOSE) || dispatch(windows) != 'A' ||
         !open_window(windows, REPLACEMENT) ||
         !push(windows[FIRST].id, SDL_WINDOWEVENT_CLOSE) || dispatch(windows) != '-' ||
@@ -185,7 +206,7 @@ int main(int argc, char **argv) {
         !paused(id, BLOCK) || !push(replacement->id, SDL_WINDOWEVENT_CLOSE)) goto done;
 
 #ifdef RUNELLE_COOPERATIVE
-    if (!intact(peer, 48, 36) || !intact(replacement, 32, 24) ||
+    if (!intact(peer, PEER_SIZE) || !intact(replacement, 32, 24) ||
         !paused(id, BLOCK) || !SDL_HasEvent(SDL_WINDOWEVENT)) goto done;
     int decision = checkpoint();
     if (decision) { status = decision; goto done; }
@@ -196,10 +217,10 @@ int main(int argc, char **argv) {
 #ifdef TEST_LOST_CLOSE
     SDL_FlushEvent(SDL_WINDOWEVENT);
 #endif
-    if (!intact(peer, 48, 36) || !intact(replacement, 32, 24) ||
+    if (!intact(peer, PEER_SIZE) || !intact(replacement, 32, 24) ||
         !SDL_HasEvent(SDL_WINDOWEVENT)) { status = 8; goto done; }
     if (!start_audio(&id) || submit(id, &counts) != ACCEPTED ||
-        dispatch(windows) != 'C' || !intact(peer, 48, 36) ||
+        dispatch(windows) != 'C' || !intact(peer, PEER_SIZE) ||
         !push(peer->id, SDL_WINDOWEVENT_CLOSE) || dispatch(windows) != 'B' ||
         SDL_HasEvent(SDL_WINDOWEVENT)) goto done;
 
@@ -212,6 +233,9 @@ done:
     SDL_Quit();
     if (SDL_WasInit(0) || SDL_GetCurrentVideoDriver() || SDL_GetCurrentAudioDriver()) return 5;
     if (status) return status;
+#ifdef RUNELLE_DIMENSIONS
+    if (printf("%dx%d ", actual_w, actual_h) < 0) return 6;
+#endif
     return printf("%u %u %u %u\n", counts.accepted, counts.refused, counts.drained,
                   counts.cleared) < 0 || fflush(stdout) ? 6 : 0;
 }
