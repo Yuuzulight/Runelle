@@ -46,7 +46,7 @@ function uriDir(uri) {
   return idx >= 0 ? uri.slice(0, idx) : '';
 }
 
-function collectDependencySources(uri, text, workspaceDocs, { excludeModule = null, limit = MAX_MODULES } = {}) {
+function collectDependencyDocuments(uri, text, workspaceDocs, { excludeModule = null, limit = MAX_MODULES } = {}) {
   if (!workspaceDocs || typeof workspaceDocs.entries !== 'function') return [];
   const targetDir = uriDir(uri);
   const byName = new Map();
@@ -71,12 +71,16 @@ function collectDependencySources(uri, text, workspaceDocs, { excludeModule = nu
     visited.add(modName);
     const found = byName.get(modName);
     if (!found) continue;
-    deps.push(found.text);
+    deps.push({ name: modName, uri: found.uri, text: found.text });
     for (const nextMod of extractImportedModules(found.text)) {
       if (!visited.has(nextMod)) queue.push(nextMod);
     }
   }
   return deps;
+}
+
+function collectDependencySources(...args) {
+  return collectDependencyDocuments(...args).map(doc => doc.text);
 }
 
 function truncateUtf8(str, maxBytes) {
@@ -233,6 +237,7 @@ function createLspServer({ send, onExit } = {}) {
   if (typeof send !== 'function') {
     throw new TypeError('send callback is required');
   }
+  let formatter;
   const documents = new Map();
   let initialized = false;
   let shutdownRequested = false;
@@ -253,6 +258,7 @@ function createLspServer({ send, onExit } = {}) {
     if (!documents.has(uri) && documents.size >= MAX_DOCUMENTS) {
       const oldest = documents.keys().next().value;
       documents.delete(oldest);
+      formatter?.forget(oldest);
     }
     documents.set(uri, text);
   }
@@ -309,9 +315,19 @@ function createLspServer({ send, onExit } = {}) {
     }
 
     if (method === 'initialize') {
+      if (!initialized && params?.initializationOptions?.documentFormatting === true) {
+        // The offline installation may omit the optional formatter.
+        try {
+          const { createDocumentFormatter } = require('../format/document');
+          formatter = createDocumentFormatter(documents, collectDependencyDocuments, extractModuleName);
+        } catch (error) {
+          if (error.code !== 'MODULE_NOT_FOUND') throw error;
+        }
+      }
       initialized = true;
       reply(id, {
         capabilities: {
+          ...(formatter ? { documentFormattingProvider: true } : {}),
           textDocumentSync: 1,
         },
         serverInfo: {
@@ -328,6 +344,10 @@ function createLspServer({ send, onExit } = {}) {
     }
 
     switch (method) {
+      case 'textDocument/formatting':
+        if (!isRequest) return;
+        if (!formatter) return replyError(id, -32601, 'Method not found: ' + method);
+        return reply(id, formatter.edits(params));
       case 'initialized':
         return;
       case 'shutdown':
@@ -336,7 +356,8 @@ function createLspServer({ send, onExit } = {}) {
         return;
       case 'textDocument/didOpen': {
         const doc = params?.textDocument;
-        if (!doc || typeof doc.uri !== 'string' || typeof doc.text !== 'string') return;
+        if (typeof doc?.uri !== 'string' || typeof doc.text !== 'string') return;
+        if (formatter && !formatter.update(doc)) return;
         const prevMod = extractModuleName(documents.get(doc.uri));
         setDocument(doc.uri, doc.text);
         publishDiagnostics(doc.uri, doc.text);
@@ -350,7 +371,9 @@ function createLspServer({ send, onExit } = {}) {
       case 'textDocument/didChange': {
         const uri = params?.textDocument?.uri;
         const changes = params?.contentChanges;
-        if (typeof uri !== 'string' || !Array.isArray(changes) || !changes.length) return;
+        if (typeof uri !== 'string') return;
+        if (formatter && !formatter.update(params.textDocument, changes ?? null)) return;
+        if (!Array.isArray(changes) || !changes.length) return;
         const nextText = changes[changes.length - 1]?.text;
         if (typeof nextText !== 'string') return;
         const prevMod = extractModuleName(documents.get(uri));
@@ -368,6 +391,7 @@ function createLspServer({ send, onExit } = {}) {
         if (typeof uri !== 'string') return;
         const prevMod = extractModuleName(documents.get(uri));
         documents.delete(uri);
+        formatter?.forget(uri);
         publishDiagnostics(uri, null);
         if (prevMod) republishDependents(uri, new Set([prevMod]));
         return;

@@ -18,6 +18,40 @@ and for other errors. Check the diagnostic code to distinguish them.
 the tool. Source installs without this optional entry return
 `UnsupportedProfile` for a format request.
 
+## Format an open editor buffer
+
+Start `node cli.js lsp` or `node tools/lsp/bin.js`. Include
+`"initializationOptions": {"documentFormatting": true}` in the initialize
+parameters. Check for `documentFormattingProvider: true` in the response.
+Without this option or the optional formatter files, the capability is
+absent. There is no automatic formatting on save.
+
+Open a document with an integer version and send full text on every
+change with increasing versions. For example, after opening version 7
+send this request in a Content-Length frame.
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"textDocument/formatting","params":{"textDocument":{"uri":"untitled:spell","version":7},"options":{"tabSize":2,"insertSpaces":true}}}
+```
+
+Standard clients can omit the request's `textDocument.version`. The server
+uses the latest synchronized snapshot. An explicit version must match.
+The response is an empty array or a single full-document edit with UTF-16
+positions and the same bytes as CLI formatting. Layout always uses the
+formatter's two-space style and preserves line endings and final newline
+presence. The server sends no workspace edits and never applies the result.
+**Discard a reply if the buffer changed since the request.** Standard LSP
+text edits do not carry a version. Send the applied text in a new full
+change notification before requesting another edit.
+
+Older changes cannot overwrite newer snapshots. Partial or unversioned
+changes suspend formatting until a newer full snapshot arrives. Closed,
+evicted, invalid, oversized or already formatted documents receive no
+edits. Diagnostics still come from document synchronization. Graphs use
+only open buffers with the diagnostic resolver's sibling preference.
+A module needs a valid open consumer selecting its exact URI. No URI is
+opened on disk. Formatting neither executes source nor invokes host jobs.
+
 ## Standalone entry point
 
 The original command keeps its own exit codes.
@@ -125,7 +159,7 @@ Its importer can still be formatted independently.
 From the repository root run
 
 ```sh
-node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js tools/format/write.test.js
+node --test tools/format/format.test.js tools/format/corpus.test.js tools/format/cli.test.js tools/format/spell.test.js tools/format/write.test.js tools/format/document.test.js tools/lsp/lsp.test.js
 ```
 
 The corpus tests use the interpreter for known fixtures only. They compare
