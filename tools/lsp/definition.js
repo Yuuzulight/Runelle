@@ -1,8 +1,8 @@
 'use strict';
 
 const { checkModule, extractModuleName } = require('./check-module');
-const { Fault } = require('../../runelle/check');
-const { parse } = require('../../runelle/pure');
+const { Fault, checkForEditor } = require('../../runelle/check');
+const { parseForEditor } = require('../../runelle/pure');
 const { tokenizePure } = require('../../runelle/strings');
 const { positionedTokens } = require('../token-positions');
 
@@ -45,13 +45,15 @@ function localDefinition(uri, source, position, deps = []) {
 // Check the entire unit before consulting the original token spellings.
 function definition(uri, source, position, deps = []) {
   const library = extractModuleName(source);
-  if (!library && !/^[ \t\r\n]*(system|program)\b/.test(source)) return null;
+  const job = !library && !/^[ \t\r\n]*(system|program)\b/.test(source);
   if (!Number.isSafeInteger(position?.line) || !Number.isSafeInteger(position?.character) ||
       position.line < 0 || position.character < 0) return null;
+  const uses = new Map();
   let program;
   try {
-    if (library) checkModule(library, source, deps);
-    else program = parse(source, deps.map(doc => doc.text));
+    if (job) checkForEditor(source, uses);
+    else if (library) checkModule(library, source, deps, uses);
+    else program = parseForEditor(source, deps.map(doc => doc.text), null, uses);
   } catch (error) {
     if (error instanceof Fault) return null;
     throw error;
@@ -63,6 +65,8 @@ function definition(uri, source, position, deps = []) {
     start.line === position.line + 1 && start.column - 1 <= position.character &&
     position.character < start.column - 1 + word.length);
   if (i < 0) return null;
+  if (uses.has(i)) return location(uri, tokens[uses.get(i)]);
+  if (job) return null;
   const name = at(i);
   const themed = at(0) === 'system' || at(0) === 'domain';
   const fn = program?.functions.get(name);

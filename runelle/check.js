@@ -37,6 +37,13 @@ function rejectPermissions(tokens) {
 }
 
 function check(source) {
+  return checkJob(source);
+}
+
+// Optional token indexes belong to the editor request, never the job plan.
+// Grants and local names are unique within a job, even after a move.
+function checkJob(source, uses) {
+  const declarations = uses && new Map();
   const { tokens, line } = tokenize(source);
   let pos = 0;
   const peek = () => tokens[pos]?.word;
@@ -78,6 +85,7 @@ function check(source) {
     const fn = name();
     requireRule(!functions.has(fn) && fn !== 'await', 'Duplicate');
     take('(');
+    const parameterIndex = pos;
     const parameter = name();
     take(':');
     ownedText();
@@ -88,6 +96,7 @@ function check(source) {
     take('return');
     take('move');
     requireRule(name() === parameter, 'Type');
+    uses?.set(pos - 1, parameterIndex);
     take('}');
     functions.add(fn);
   }
@@ -96,6 +105,7 @@ function check(source) {
   take('(');
   do {
     const id = name();
+    declarations?.set(id, pos - 1);
     take(':');
     const engine = name();
     take('.');
@@ -132,6 +142,7 @@ function check(source) {
     const value = values.get(id);
     if (value?.drop) throw new Fault('OWN02', at, value.drop);
     requireRule(value && (!kind || value.op === kind), 'Type');
+    uses?.set(pos - 1, declarations.get(id));
     return value.slot ?? id;
   }
   function statement(parallel = false) {
@@ -149,6 +160,7 @@ function check(source) {
       pos++;
       id = name();
       requireRule(!functions.has(id) && !values.has(id) && !grants.has(id), 'Duplicate');
+      declarations?.set(id, pos - 1);
       take('=');
     }
     if (id && functions.has(peek())) {
@@ -165,8 +177,10 @@ function check(source) {
       return;
     }
     take('await');
-    const op = grants.get(name());
+    const grant = name();
+    const op = grants.get(grant);
     requireRule(op && (!!id === (op !== 'cue')), 'Grant');
+    uses?.set(pos - 1, declarations.get(grant));
     take('.');
     take(op);
     take('(');
@@ -219,4 +233,4 @@ function check(source) {
   return { legacyPage, steps, result, elapsed, live, count, total, required: [...grants.values()] };
 }
 
-module.exports = { check, Fault, tokenize, rejectPermissions };
+module.exports = { check, checkForEditor: checkJob, Fault, tokenize, rejectPermissions };

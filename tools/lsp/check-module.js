@@ -1,6 +1,6 @@
 'use strict';
 
-const { parse } = require('../../runelle/pure');
+const { parse, parseForEditor } = require('../../runelle/pure');
 
 const MOD_HEADER_RE = /^[ \t\r\n]*(?:module|domain)\s+([A-Za-z_]\w*)/;
 
@@ -12,12 +12,15 @@ function extractModuleName(text) {
 
 // The linker checks every declaration before resolving the requested
 // export. Only the missing synthetic export means this module passed.
-function checkModule(name, source, deps) {
+function checkModule(name, source, deps, uses) {
   let probe = '__lsp_probe';
   while (source.includes(probe)) probe += '_';
   const ref = name + '.' + probe;
   try {
-    parse('program import ' + ref + ' return 0', [source, ...deps.map(doc => doc.text)]);
+    const entry = 'program import ' + ref + ' return 0';
+    const sources = [source, ...deps.map(doc => doc.text)];
+    if (uses) parseForEditor(entry, sources, name, uses);
+    else parse(entry, sources);
   } catch (error) {
     if (error?.detail?.code !== 'MissingExport' || error.detail.reference !== ref) throw error;
   }

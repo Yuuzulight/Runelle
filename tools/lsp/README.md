@@ -21,13 +21,20 @@ Navigation also works from checked `domain` and `module` buffers. With
 open, follow `scale` in `score` to the export in arithmetic. From there,
 follow `twice` to its private declaration in the same module.
 
-The request checks the entire current program or module with the same
+Select a parameter use in an ordinary or generic function, or a payload
+name in a match arm, to find its declaration in the current scope. In
+`examples/system/greet.runelle`, follow `greeting` from the return statement
+to its `bind` declaration or `input` from the read to the job parameter.
+Job navigation also covers classic `let` bindings and helper parameters.
+After a move, each name points to its own source binding.
+
+The request checks the entire current program, module or job with the same
 open dependencies used for diagnostics. A sibling module takes precedence
 over a same-named module in another directory. The server returns a single
 Location in the selected open buffer or null. It never opens a URI or
 constructs a path from a module name. Imports of missing or private names
-have no target. Invalid units, job buffers, fields, parameters and type
-annotations remain unsupported. The checker does not retain source
-locations for individual parameter and binding references.
+have no target. Invalid units, fields, type annotations, constants, names
+inside string interpolation and implicit contract results have no target.
+Binding locations exist only for the duration of a definition request.
 
 For optional syntax hints see [delimiter diagnostics](../delimiters/README.md).

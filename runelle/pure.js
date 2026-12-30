@@ -11,7 +11,15 @@ function parse(source, sources = []) {
   return require('./modules').link(source, sources, parseUnit);
 }
 
-function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
+// Only the requested unit records use -> declaration token indexes.
+// Keep source metadata off checked nodes and out of ordinary parse calls.
+function parseForEditor(source, sources, origin, uses) {
+  return require('./modules').link(source, sources, (unit, library, resolve) =>
+    parseUnit(unit, library, resolve, false, library === origin ? uses : undefined));
+}
+
+function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses = undefined) {
+  const declarations = uses && new WeakMap();
   const functions = new Map();
   const exposed = new Map();
   const traits = new Map();
@@ -158,6 +166,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('>');
     const params = new Map();
     const types = list(() => {
+      const declarationIndex = p;
       const key = id();
       expect(!params.has(key) && !constants.has(key) && !data.has(key) &&
         key !== variable && !(data.size && key === 'match'), 'Duplicate');
@@ -165,6 +174,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       expect(peek() === variable || peek() === 'Bool', 'GenericSignature');
       const type = tokens[p++].word;
       params.set(key,{ index: params.size, type });
+      declarations?.set(params.get(key), declarationIndex);
       return type;
     });
     const identity = types.length === 1 && types[0] === variable;
@@ -180,6 +190,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     function slot(required) {
       const param = params.get(peek());
       expect(param && param.type === required, 'GenericBody');
+      uses?.set(p, declarations.get(param));
       p++;
       return param.index;
     }
@@ -386,6 +397,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
           const key = id();
           expect(!scope.has(key) && !data.has(key) && !constants.has(key) && key !== 'match', 'Duplicate');
           scope.set(key, { index: scope.size, type: variant.type });
+          declarations?.set(scope.get(key), p - 1);
         }
         take(')'); take('->');
         const arm = expr(scope, depth + 1);
@@ -441,8 +453,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     }
     if (ops.has(word)) p++;
     else id();
-    if (params.has(word) && peek() !== '(' && peek() !== '<')
-      return { kind: 'param', ...params.get(word), height: 1 };
+    if (params.has(word) && peek() !== '(' && peek() !== '<') {
+      const binding = params.get(word);
+      // The implicit contract result has no source declaration.
+      if (declarations?.has(binding)) uses.set(p - 1, declarations.get(binding));
+      return { kind: 'param', ...binding, height: 1 };
+    }
     let fn = functions.get(word);
     if (fn?.generic) fn = specialize(fn);
     else expect(peek() !== '<', 'NotGeneric');
@@ -544,11 +560,13 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     }
     const params = new Map();
     const types = list(() => {
+      const declarationIndex = p;
       const key = id();
       expect(!params.has(key) && !constants.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
       take(':');
       const t = type();
       params.set(key, { index: params.size, type: t });
+      declarations?.set(params.get(key), declarationIndex);
       return t;
     });
     take('->'); const result = type();
@@ -747,4 +765,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseForEditor, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };

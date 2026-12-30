@@ -23,8 +23,8 @@ function close(uri) {
 function query(id, line = 5, character = 36) {
   return { id, method: 'textDocument/definition', params: { textDocument: { uri: entry }, position: { line, character } } };
 }
-function target(uri, line = 1, character = 11) {
-  return { uri, range: { start: { line, character }, end: { line, character: character + 5 } } };
+function target(uri, line = 1, character = 11, width = 5) {
+  return { uri, range: { start: { line, character }, end: { line, character: character + width } } };
 }
 
 function session(...steps) {
@@ -108,7 +108,7 @@ test('module origins use the checked dependency graph through edits and closures
     close(math), call(13), open(math, source), call(14), close(entry), call(15),
   );
   assert.deepEqual(locations, [null, null, target(math), target(math), target(entry, 3, 4),
-    target(entry, 2, 5), null, null, null, target(math, 2), null, null, null, target(math), null]);
+    target(entry, 2, 5), target(entry, 3, 10, 1), null, null, target(math, 2), null, null, null, target(math), null]);
   assert.deepEqual(codes, [['MissingModule'], [], ['Type'], [], [], ['PrivateExport'], ['MissingModule'], [], []]);
 });
 
@@ -139,7 +139,7 @@ test('module resolution honors sibling preference, cycles and actual missing exp
   assert.deepEqual(codes, [[], ['ModuleCycle'], ['MissingExport'], []]);
 });
 
-test('checked domain skips quoted declarations, enum arms and same-named parameter uses', () => {
+test('checked domain distinguishes parameter uses from calls, quotes and enum arms', () => {
   const lines = [
     'domain voices strings',
     'element Mark(chant:Int)',
@@ -155,5 +155,62 @@ test('checked domain skips quoted declarations, enum arms and same-named paramet
     query(5, 4, line.lastIndexOf('chant(y)')),
   );
   assert.deepEqual(codes, [[]]);
-  assert.deepEqual(locations, [null, null, null, null, target(entry, 3, 4)]);
+  assert.deepEqual(locations, [null, null, target(entry, 4, 17), null, target(entry, 3, 4)]);
+});
+
+test('parameter navigation respects UTF-16, edits, invalidation and closed buffers', () => {
+  const first = 'system strings\r\nart geis(level:Int)->String { return if true { "🪄 level" } else { chant(level) } }';
+  const helper = 'art chant(level:Int)->String { return "${level}" }';
+  const source = first.replace('art geis', helper + '\r\nart geis') + '\r\nreturn geis(42)';
+  const body = source.split('\n')[2];
+  const use = body.lastIndexOf('level');
+  const { locations, codes } = session(
+    open(entry, source), query(1, 2, use + 1), query(2, 2, body.indexOf('level"')),
+    query(3, 1, helper.lastIndexOf('level')),
+    change(entry, 2, '\n' + source), query(4, 3, use), query(5, 2, use),
+    change(entry, 3, source.replace('geis(42)', 'geis(false)')), query(6, 2, use),
+    change(entry, 4, source), query(7, 2, use + 5), close(entry), query(8, 2, use),
+  );
+  assert.deepEqual(codes, [[], [], ['Type'], [], []]);
+  assert.deepEqual(locations, [target(entry, 2, 9), null, null, target(entry, 3, 9), null, null, null, null]);
+});
+
+test('match arm bindings have independent identities and reject illegal shadowing', () => {
+  const lines = [
+    'system element Pair(A:Int,B:Int)',
+    'art pick(v:Pair)->Int { return match(v){ A(x)->x,B(x)->x } }',
+    'return pick(generate Pair.A(7))',
+  ];
+  const body = lines[1];
+  const source = lines.join('\n');
+  const { locations, codes } = session(
+    open(entry, source), query(1, 1, body.indexOf('->x') + 2), query(2, 1, body.lastIndexOf('x')),
+    query(3, 1, body.indexOf('v)')),
+    change(entry, 2, source.replace('B(x)->x', 'B(v)->v')), query(4, 1, body.indexOf('->x') + 2),
+    change(entry, 3, fixture('choose')), query(5, 4, 12), query(6, 4, 21),
+  );
+  assert.deepEqual(codes, [[], ['Duplicate'], []]);
+  assert.deepEqual(locations, [
+    target(entry, 1, body.indexOf('(x)') + 1, 1), target(entry, 1, body.lastIndexOf('(x)') + 1, 1),
+    target(entry, 1, body.indexOf('v:'), 1), null,
+    target(entry, 3, 14, 6), target(entry, 3, fixture('choose').split('\n')[3].indexOf('b:T'), 1),
+  ]);
+});
+
+test('checked job uses resolve source names across moves and reject ownership faults', () => {
+  const helper = 'art send(greeting:Owned<PrivateText>)->Owned<PrivateText> { return move greeting }';
+  const job = helper + '\n' + fixture('greet').replace('return Ok(move greeting)',
+    'bind sent = send(move greeting)\n  return Ok(move sent)');
+  const lines = job.split('\n');
+  const { locations, codes } = session(
+    open(entry, job), query(1, 0, helper.lastIndexOf('greeting')), query(2, 3, lines[3].indexOf('input')),
+    query(3, 4, lines[4].indexOf('greeting')), query(4, 5, lines[5].indexOf('sent')),
+    change(entry, 2, job.replace('Ok(move sent)', 'Ok(move greeting)')), query(5, 4, lines[4].indexOf('greeting')),
+    change(entry, 3, fixture('greet').replace('bind ', 'let ')), query(6, 3, 17),
+  );
+  assert.deepEqual(codes, [[], ['OWN02'], []]);
+  assert.deepEqual(locations, [
+    target(entry, 0, 9, 8), target(entry, 1, 10), target(entry, 3, 7, 8),
+    target(entry, 4, 7, 4), null, target(entry, 2, 6, 8),
+  ]);
 });
