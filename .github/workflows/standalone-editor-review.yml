@@ -1,0 +1,196 @@
+name: Combined standalone editor x64 qualification
+on:
+  push:
+    branches: [qualify/standalone-editor-review]
+    paths: [.github/workflows/standalone-editor-review.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: linux-x64
+          - os: windows-latest
+            host: win32-x64
+          - os: macos-15-intel
+            host: darwin-x64
+    name: Standalone editor on ${{ matrix.host }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve raw LF fixture bytes on the ephemeral Windows runner
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: 601aac231e41221a533469bc7a10f83c7a749612
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify frozen source, inventory, static C and historical pins
+        id: source
+        run: |
+          set -euo pipefail
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 601aac231e41221a533469bc7a10f83c7a749612
+          test "$(git rev-parse HEAD^{tree})" = 460f62cc7e1415ef2fd6f24784789476c8da87e9
+          test "$(git rev-parse HEAD:compiler/experimental/static-c)" = 72a32e5de0b31ebc2d44d30da08481066249cef7
+          git diff --exit-code HEAD
+          node - <<'JS'
+          const assert=require('node:assert/strict'),fs=require('node:fs');
+          const hash=f=>require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+          console.log(process.version,process.platform,process.arch);
+          assert.equal(process.platform+'-'+process.arch,'${{ matrix.host }}');
+          assert.equal(hash('tools/statistics/files.json'),'211062ef28be1b2d3c9f68b18014ae6afac0b89720b7e3965997a354d9338989');
+          const {profile,...groups}=require('./tools/statistics/files.json');
+          assert.equal(profile,'statistics-formatter-source-v1');
+          const rows=Object.values(groups).flatMap(g=>Object.entries(g));
+          assert.equal(rows.length,40);
+          for(const [file,digest] of rows)assert.equal(hash(file),digest,file);
+          for(const [manifest,n] of [['tools/macos/SHA256SUMS',73],['tools/offline-libraries/SHA256SUMS.txt',7]]){
+            const lines=fs.readFileSync(manifest,'utf8').trim().split(/\r?\n/);
+            assert.equal(lines.length,n);
+            for(const row of lines){const [digest,file]=row.split('  ');assert.equal(hash(file),digest,file)}
+          }
+          console.log('Verified',profile,rows.length,'statistics pins, 73 macOS and 7 library pins');
+          JS
+      - name: Static C data, grant, host refusals and interpreter
+        run: |
+          set -euo pipefail
+          d=compiler/experimental/static-c
+          checks=("$d/manifest-check.js")
+          if [ "$RUNNER_OS" != Linux ]; then checks+=("$d/qualify.js"); fi
+          node --test --test-concurrency=1 --test-reporter=tap "${checks[@]}"
+          node cli.js check-modules "$d/imports.runelle" "$d/helpers.runelle"
+          test "$(node cli.js run-modules "$d/imports.runelle" "$d/helpers.runelle" | tr -d '\r')" = 14
+          node cli.js check compiler/experimental/variable-filter.runelle
+          node cli.js check-modules examples/statistics/digits.runelle stdlib/ascii.runelle stdlib/bounds.runelle
+      - name: Windows relocated pinned PE and 16 offline interpreter comparisons
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'Windows'"
+        run: node tools/statistics/probe-windows-image.js
+      - name: Intel installed interpreter statistics and native scalar smoke
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'macOS'"
+        run: node tools/macos/smoke.js
+      - name: Windows typed scalar native and unwind replay
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'Windows'"
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          node compiler/experimental/typed-slots/qualify.js win32-x64 || exit /b 1
+      - name: Intel typed scalar native replay
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'macOS'"
+        run: node compiler/experimental/typed-slots/qualify.js darwin-x64
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        id: wasm
+        if: "!cancelled() && steps.source.outcome == 'success'"
+      - name: Linux typed scalar native and Wasm replay
+        if: "!cancelled() && steps.source.outcome == 'success' && runner.os == 'Linux'"
+        run: node compiler/experimental/typed-slots/qualify.js linux-x64
+      - name: Ordinary x64 suite including records, source staging and refusal checks
+        if: "!cancelled() && runner.os != 'Windows' && steps.source.outcome == 'success' && steps.rust.outcome == 'success' && steps.wasm.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          rustc --version
+          wasmtime --version
+          node - <<'JS'
+          const {discoverTestFiles,parseTap}=require('./tools/verify-m1-m2-parity');
+          const files=discoverTestFiles();
+          require('node:assert/strict').equal(files.length,157);
+          console.log('Ordinary x64 files',files.length,'ARM-only selfhost-repro-arm64.test.js inapplicable');
+          const p=require('node:child_process').spawnSync(process.execPath,['--test','--test-concurrency=1','--test-reporter=tap',...files],{encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','inherit']});
+          process.stdout.write(p.stdout||'');
+          if(p.error)throw p.error;
+          if(p.status!==0)throw Error('Ordinary tests failed');
+          console.log(parseTap(p.stdout,'ordinary x64'));
+          JS
+          git diff --exit-code HEAD
+      - name: Verify toolchains and locate MSVC linker
+        id: msvc
+        shell: pwsh
+        if: "!cancelled() && runner.os == 'Windows' && steps.source.outcome == 'success' && steps.rust.outcome == 'success' && steps.wasm.outcome == 'success'"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target list --installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wasmtime --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = if (Test-Path $vswhere) {
+            & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $link = $null
+          if ($vsPath) {
+            $link = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe') -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            $link = Get-ChildItem -Path @(
+              "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe",
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe"
+            ) -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          if (-not $link) {
+            throw 'Unable to locate MSVC Hostx64/x64 link.exe'
+          }
+          $kernel32 = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\um\x64\kernel32.lib" -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $kernel32) {
+            throw 'Unable to locate Windows SDK x64 kernel32.lib'
+          }
+          "RUNELLE_LINK=$link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUNELLE_KERNEL32=$kernel32" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "RUNELLE_LINK=$link"
+          Write-Host "RUNELLE_KERNEL32=$kernel32"
+
+      - name: Run Node test suite
+        shell: pwsh
+        if: "!cancelled() && steps.msvc.outcome == 'success'"
+        run: |
+          $tests = Get-ChildItem -Recurse -Filter '*.test.js' |
+            Where-Object {
+              $_.FullName -notmatch '[\\/]\.git[\\/]' -and
+              $_.Name -ne 'selfhost-repro-arm64.test.js'
+            } |
+            Sort-Object FullName |
+            ForEach-Object { $_.FullName }
+          # Only the bootstrap bridge needs the explicit MSVC and SDK paths.
+          # Native record checks require automatic discovery in a clean environment.
+          $bridge = (Resolve-Path -LiteralPath 'compiler/experimental/bridge/bridge.test.js').Path
+          if (@($tests | Where-Object { $_ -eq $bridge }).Count -ne 1) { throw 'Expected one bootstrap bridge' }
+          $ordinary = @($tests | Where-Object { $_ -ne $bridge })
+          if (!$ordinary.Count -or $ordinary.Count + 1 -ne $tests.Count) { throw 'Incomplete test inventory' }
+          node --test --test-concurrency=1 --test-reporter=tap $bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Process-local only. Later workflow steps retain GITHUB_ENV for native verification.
+          Remove-Item Env:RUNELLE_LINK, Env:RUNELLE_KERNEL32 -ErrorAction Stop
+          node --test --test-concurrency=1 @ordinary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows native verification with retained MSVC settings
+        if: "!cancelled() && steps.msvc.outcome == 'success'"
+        shell: pwsh
+        run: |
+          if (!$env:RUNELLE_LINK -or !$env:RUNELLE_KERNEL32) { throw 'Missing MSVC settings' }
+          node compiler/verify-native.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code HEAD
