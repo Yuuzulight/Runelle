@@ -225,3 +225,64 @@ The shape must fit `maxElements` (4096 by default, at most 65536). Fuel
 costs four units per element even for constant slices. Both checks precede
 numeric allocation. One work buffer and the constructor copy together use
 at most 1 MiB excluding input storage and JS overhead.
+
+## Scaled dot-product attention
+
+`scaledDotProductAttention(q, k, v, {maxElements, maxFuel})` computes
+unmasked attention independently for each batch and optional head. The
+optional plain options object accepts only the two limits. Masking,
+causal mode, dropout, custom scaling, epsilon and broadcasting are
+unsupported. All inputs must be finite f64 tensors. Let P be the shared
+prefix [batch] or [batch, heads]. Every dimension must be positive.
+
+| Tensor | Shape |
+| --- | --- |
+| Queries | [...P, M, D] |
+| Keys | [...P, N, D] |
+| Values | [...P, N, W] |
+| Scores and probabilities | [...P, M, N] |
+| Result | [...P, M, W] |
+
+The example uses three queries, two keys and two value channels. The
+middle query gives both keys equal weight. A separate reduction picks the
+first channel on ties.
+
+```js
+const { Tensor, scaledDotProductAttention, reduce } = require('./runtime/tensor');
+const q = Tensor.from([1, 0, -1], [1, 3, 1]);
+const k = Tensor.from([1, -1], [1, 2, 1]);
+const v = Tensor.from([4, 0, 0, 4], [1, 2, 2]);
+const result = scaledDotProductAttention(q, k, v, {maxElements: 6, maxFuel: 44});
+console.log(reduce(result, 'argmax', {axis: 2}).toArray()); // [0, 0, 1]
+```
+
+The runtime transposes K, multiplies Q by the transposed keys, scales
+each dot product by `1 / Math.sqrt(D)`, applies softmax along N, then
+multiplies those probabilities by V. Both contractions use increasing
+index order. Nonfinite products and sums raise `NonFinite` even if later
+scaling or cancellation could have made the result finite. Softmax
+handles finite extreme scores without an epsilon. Results are immutable.
+Use tolerances across engines because math library rounding can differ.
+
+`batchedTranspose(a, {maxElements, maxFuel})` is also available separately
+for rank-3 and rank-4 i32 or f64 tensors. It swaps the last two axes,
+copies each element once into a work buffer and returns a fresh tensor.
+It costs one fuel unit per element. Rank-2 tensors retain `a.transpose()`.
+
+### Attention limits
+
+Let K, S and O denote the element counts of the keys, scores and result.
+The runtime checks types, matching shapes, all input and intermediate
+sizes and the complete fuel budget before numeric allocation. Mismatches
+raise `DTypeMismatch` or `ShapeMismatch`. Unsupported options raise
+`DimensionError`. The per-tensor cap defaults to 4096 and cannot exceed
+65536. A score matrix or result over the cap raises `ElementLimit` even
+when each input fits.
+
+The five stages cost `K + S*D + S + 3*S + O*N` fuel altogether.
+The default and maximum budget is 1,000,000. Insufficient fuel raises
+`FuelExhausted`. The optional reduction in the example costs six additional
+units under its own budget. Counting work buffers and constructor copies
+even without garbage collection, attention allocates at most
+`16 * (K + 3*S + O)` bytes of f64 storage, bounded by 5 MiB excluding
+caller inputs and JS object overhead.

@@ -498,6 +498,63 @@ function layerNorm(a, { axis, epsilon, maxElements = DEFAULT_MAX_ELEMENTS, maxFu
   return new Tensor(a.shape, out, 'f64', { maxElements });
 }
 
+function batchedTranspose(a, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
+  const data = getStorage(a);
+  if (a.shape.length < 3) throw new TensorFault('ShapeMismatch', { op: 'batchedTranspose' });
+  const rows = a.shape.at(-2), cols = a.shape.at(-1);
+  const shape = [...a.shape.slice(0, -2), cols, rows];
+  const { size } = validateShape(shape, maxElements);
+  const fuel = resolveMaxFuel(maxFuel);
+  if (size > fuel) {
+    throw new TensorFault('FuelExhausted', { op: 'batchedTranspose', required: size, maxFuel: fuel });
+  }
+  const out = a.dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+  for (let base = 0; base < size; base += rows * cols) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) out[base + c * rows + r] = data[base + r * cols + c];
+    }
+  }
+  return new Tensor(shape, out, a.dtype, { maxElements });
+}
+
+function scaledDotProductAttention(q, k, v, options = {}) {
+  const op = 'scaledDotProductAttention';
+  // Refuse unsupported requests such as masking instead of silently
+  // computing unrestricted attention.
+  if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null) ||
+      Reflect.ownKeys(options).some(key => key !== 'maxElements' && key !== 'maxFuel')) {
+    throw new TensorFault('DimensionError', { op, field: 'options' });
+  }
+  const { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = options;
+  for (const input of [q, k, v]) {
+    getStorage(input);
+    if (input.dtype !== 'f64') throw new TensorFault('DTypeMismatch', { op, dtype: input.dtype });
+  }
+  const batch = q.shape.slice(0, -2);
+  const rows = q.shape.at(-2), depth = q.shape.at(-1);
+  const keys = k.shape.at(-2), width = v.shape.at(-1);
+  if (!batch.length || k.shape.length !== q.shape.length || v.shape.length !== q.shape.length ||
+      batch.some((dim, i) => dim !== k.shape[i] || dim !== v.shape[i]) ||
+      depth !== k.shape.at(-1) || keys !== v.shape.at(-2)) {
+    throw new TensorFault('ShapeMismatch', { op, query: q.shape, key: k.shape, value: v.shape });
+  }
+  for (const input of [q, k, v]) validateShape(input.shape, maxElements);
+  const scores = validateShape([...batch, rows, keys], maxElements).size;
+  const output = validateShape([...batch, rows, width], maxElements).size;
+  const fuel = resolveMaxFuel(maxFuel);
+  // Preflight all five stages before allocating. Products are bounded
+  // by HARD_MAX_ELEMENTS squared and the sum is an exact safe integer.
+  const required = k.size + scores * depth + scores + 3 * scores + output * keys;
+  if (required > fuel) throw new TensorFault('FuelExhausted', { op, required, maxFuel: fuel });
+
+  const kt = batchedTranspose(k, { maxElements, maxFuel: k.size });
+  const dots = batchedMatmul(q, kt, { maxElements, maxFuel: scores * depth });
+  const logits = scale(dots, 1 / Math.sqrt(depth), { maxElements, maxFuel: scores });
+  const weights = softmax(logits, { maxElements, maxFuel: 3 * scores });
+  return batchedMatmul(weights, v, { maxElements, maxFuel: output * keys });
+}
+
 function reduceSlice(values, dtype, op) {
   if (op === 'sum') {
     let acc = 0;
@@ -645,6 +702,8 @@ module.exports = {
   batchedMatmul,
   softmax,
   layerNorm,
+  batchedTranspose,
+  scaledDotProductAttention,
   reduce,
   MAX_RANK,
   DEFAULT_MAX_ELEMENTS,
