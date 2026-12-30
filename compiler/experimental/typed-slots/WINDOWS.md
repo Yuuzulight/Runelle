@@ -51,3 +51,22 @@ For native replay use a trusted Windows x64 checkout, Node 24 and the x64 Native
     node compiler/experimental/typed-slots/win64-native.js
 
 This fixed test first checks all pins. It compiles one trusted C caller, links each checked CLI object twice with MSVC in a private directory, compares both PEs and checks the exact code, exception ranges and unwind recipe before launching the local probe. It requires each 560-byte stdout record to match 70 packed Win64 results. The final success line reports 112 images and 7,840 observations. Neither the CRT nor the linker is independently authenticated. A real Windows pass is required for a native claim. Explicit register-canary tests and RtlVirtualUnwind remain separate. No external images or additional arguments are accepted.
+
+## Native evidence and review order
+
+The earlier offline limitations above describe the initial proof. The [Windows replay](https://github.com/Yuuzulight/Runelle/actions/runs/52662882991) at e5051a4421e3e0099ce14fa828e235ee5fdcf432 ran on windows-2022 with Node 24.24.0 and MSVC 14.44.35207. All 112 pairs of links reproduced within that toolchain. The 7,840 native observations matched, including all 44 two-site cases and their prior reference traces. This does not establish whole-PE reproducibility across tool versions.
+
+Preserve #219 → #244 → #250 → #252 → #255, followed by e5051a4 for the Win64 source command and 74fee5a for the ABI probes. The latter adds tests and workflow selection only. The live compiler, direct Linux and Wasm paths, optimizer and ordinary command remain unchanged. The Windows cross-compiler reads checked source and emits COFF only. The separate trusted replay commands never take binary inputs.
+
+### Preserved registers and unwind metadata
+
+    node compiler/experimental/typed-slots/win64-abi.js --check-only
+    node compiler/experimental/typed-slots/win64-abi.js
+
+The first command is portable and only recompiles pinned sources. The second needs the x64 Native Tools Command Prompt with ml64, cl, link, the Windows SDK and Node 24. The 24 cases in win64-abi-pins.json are a subset of the original 112. Each row records name, COFF digest, frame offsets from the independent GNU assembly and the original native 560-byte stdout digest. Cases include mixed Bool and Int calls, sequential and nested repeats, zero iterations, last-unit success, exhaustion, invalid count, overflow and division.
+
+Before launching each fixed probe, verify the object pin, instruction boundaries, complete linked typed code, function table and unwind recipe. The generated ml64 caller saves the host state, sets distinct values in RBX, RBP, RSI, RDI, R12–R15 and all 128 bits of XMM6–XMM15, and captures them after rnslots returns. It reserves 32 bytes of home space and records RSP immediately before and after the call. Both must be identical and 16-byte aligned. CALL pushes eight bytes. Each pinned typed frame pushes RBP and subtracts 224, restoring alignment before any internal CALL. Internal alignment follows from the verified instruction sequence and model. The dynamic readings are at the public call boundary.
+
+For each linked frame the C harness calls RtlLookupFunctionEntry and RtlVirtualUnwind using real instruction addresses and controlled stack-local contexts at offsets 0, 1, 8, 16, end−9, end−2 and end−1. These cover entry, partial and complete prologue, body and epilogue. Each case checks recovery of caller RIP, RSP and RBP. This is virtual unwinding with synthetic contexts. It does not exercise exception dispatch, stack walking through a live fault, debugger behavior or asynchronous interruption. Arithmetic faults return normal packed status records.
+
+The [focused Windows job](https://github.com/Yuuzulight/Runelle/actions/runs/52663471897/job/162977261059) at 74fee5a0b135b97ee3f2589daffb8a25f746e6ad passed all 1,680 native canary calls and 476 virtual unwinds across 68 linked frames. All 24 output hashes reproduced the original job. This was a separate probe using the same object bytes, with no compiler change.
