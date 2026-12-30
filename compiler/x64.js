@@ -26,7 +26,22 @@ function coff(code, imports) {
   return out;
 }
 
-function encode(ir, sysv, pair=false, rotation=false, decision=false) {
+// Verified calls only point backwards. Count every invocation, including
+// each argument, and take the larger lazy arm. Saturation avoids exponential
+// costs for shared callees. Reachable repeats keep ordinary metering.
+function visitBound(ir) {
+  const costs=[];
+  function cost([op,,id,args]) {
+    if (op==='repeat') return 10001;
+    if (op==='if') return Math.min(10001,1+cost(args[0])+Math.max(cost(args[1]),cost(args[2])));
+    const own=op==='call'?1+costs[id]:1;
+    return Math.min(10001,args.reduce((n,arg)=>n+cost(arg),own));
+  }
+  for (const [,,body] of ir) costs.push(cost(body));
+  return costs.at(-1);
+}
+
+function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=false) {
   verify(ir);
   if (pair) {
     // The closed root is a signature witness. Only its two literal
@@ -339,6 +354,9 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
     }
   }
 
+  // The private pair entry always starts with 10,000 fuel. No program
+  // can read unused fuel. Only omit per-node checks if Limit is impossible.
+  const proved=bounded && pair && visitBound(ir)<=10000;
   // SysV execute(void) preserves the caller's frame and r12. Align before
   // calling the private root. r12 anchors recovery through nested faults.
   if (sysv) emit('5541544883ec08'); // push rbp; push r12; sub rsp,8
@@ -374,7 +392,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
     mark(id);
     emit('554889e5'); // push rbp, mov rbp,rsp
     function expr([op,,k,args]) {
-      emit('41ffcb'); branch('0f88','Limit'); // dec r11d, js
+      if (!proved) { emit('41ffcb'); branch('0f88','Limit'); }
       const end = Symbol(), alt = Symbol();
       if (op === 'const') { emit('b8'); word(k); return; }
       if (op === 'param') {
@@ -443,6 +461,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false) {
 }
 
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
+  sysvBoundedText: ir => encode(ir,true,true,false,true,true),
   sysvDecisionText: ir => encode(ir,true,true,false,true),
   sysvRotationText: ir => encode(ir,true,true,true),
   sysvPairText: ir => encode(ir,true,true) };
