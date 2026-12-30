@@ -1,0 +1,23 @@
+name: Frozen Float32 Windows loader gate
+on:
+  push:
+    branches: [qualify/float32-win-loader]
+permissions:
+  contents: read
+jobs:
+  loader:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify frozen cross-links and build the fixed caller
+        working-directory: tools/float32-loader
+        shell: cmd
+        run: |
+          node --version
+          node prepare.js || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /std:c17 /Od /fp:strict /MT gate.c /Fe:gate.exe || exit /b 1
+          gate.exe || exit /b 1
