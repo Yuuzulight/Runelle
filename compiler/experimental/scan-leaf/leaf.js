@@ -17,7 +17,7 @@ function lower(source,three,numeric=false,budget=false) {
   // No external IR, modules, declarations of effects, or assembler strings.
   const p=parse(source);
   requireLeaf((numeric?!p.hasInput:p.hasInput)&&!p.hasTraits&&!p.hasConstants&&!p.hasGenerics&&!p.hasStrings&&
-    p.root.type==='Int'&&p.functions.size<=8&&p.data.size<=2);
+    p.root.type==='Int'&&p.functions.size<=(numeric&&three?10:8)&&p.data.size<=2);
   const pair=t=>p.data.get(t)?.kind==='struct';
   for(const d of p.data.values()) {
     const fields=[...d.members.values()];
@@ -124,4 +124,4 @@ function lower(source,three,numeric=false,budget=false) {
   }
   return {object:object(encode(ops)),ops};
 }
-module.exports={compile,compileThree,localPair:(source,budget)=>lower(source,false,true,budget)};
+module.exports={compile,compileThree,helpers:source=>lower(source,true,true),localPair:(source,budget)=>lower(source,false,true,budget)};
