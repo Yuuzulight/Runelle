@@ -1,0 +1,5 @@
+program
+fn rem_int(a:Int,b:Int)->Int { return sub(a,mul(div(a,b),b)) }
+fn step(x:Int,i:Int)->Int { return rem_int(add(mul(x,37),i),add(i,10000019)) }
+fn entry(n:Int,seed:Int)->Int { return repeat(n,seed,step) }
+return entry(0,0)
