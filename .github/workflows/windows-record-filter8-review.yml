@@ -1,0 +1,29 @@
+name: Windows x64 PairFilter8 checked total
+on:
+  push:
+    branches: [experiment/win64-filter8-review]
+    paths:
+      - 'compiler/experimental/form-win64-pair*.js'
+      - '.github/workflows/windows-record-filter8-review.yml'
+permissions:
+  contents: read
+jobs:
+  filter:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check hosted source, focused filter native records and frozen objects
+        shell: pwsh
+        run: |
+          node -e "if(process.platform!=='win32'||process.arch!=='x64')process.exit(1)"
+          if ($LASTEXITCODE) { throw 'Windows x64 required' }
+          node cli.js check compiler/experimental/variable-filter.runelle
+          if ($LASTEXITCODE) { throw 'Source refusal' }
+          node --test --test-reporter=tap --test-name-pattern='PairFilter8|PairMap8 eager scores|PairInput2 indexed map|PairInput Linux objects|PairInput3 Win64 all fuel' compiler/experimental/form-record-objects.test.js compiler/experimental/form-win64-pair.test.js
+          if ($LASTEXITCODE) { throw 'Filter qualification failed' }

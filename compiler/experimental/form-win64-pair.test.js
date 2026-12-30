@@ -291,18 +291,117 @@ const cuts=[...Array.from({length:513},(_,i)=>i),9999,10000];
 const calls8=cuts.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
 
 test('PairMap8 eager scores before checked fold, every fuel cut and hosted thresholds',()=>{
+  compareTransform(expanded,map8,bind8,compileMap8,compileLinux,cuts,(xs,n)=>mapRecord(xs,n,true));
+});
+
+const filter8=map8.filter8;
+const {filter8:bindFilter}=require('./form-pair-input');
+const {filterWindows,filterLinux}=require('./form-map8-native');
+const filtered=require('./form-pair-filter8-cases');
+const filterCases=filtered.programs.map(s=>({s,frames:filtered.rows,emit:filterWindows}));
+const filterCuts=[...Array.from({length:537},(_,i)=>i),9999,10000];
+const filterCalls=filterCuts.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
+
+// Independent ordered BigInt oracle including the entire private destination.
+function filterRecord(xs,budget){
+  const out=Buffer.alloc(144),kept=[];
+  out.fill(255,88);
+  let spent=0,result;
+  function visit(k){
+    spent+=k;
+    if(spent>budget){spent=budget;throw 'Limit';}
+  }
+  function checked(x){
+    if(x!==BigInt.asIntN(32,x))throw 'Overflow';
+    return x;
+  }
+  try{
+    visit(7);
+    for(let j=1;j<xs.length;j+=2)visit(xs[j]<0?53:51);
+    for(let j=0;j<xs.length;j+=2){
+      visit(3);
+      if(!xs[j]){visit(1);continue;}
+      visit(6);
+      if(checked(BigInt(xs[j+1])+BigInt(j/2))<=0n)continue;
+      const dst=16+kept.length*8;
+      out.writeUInt32LE(1,dst);
+      out.writeInt32LE(xs[j+1],dst+4);
+      kept.push(BigInt(xs[j+1]));
+      out.writeUInt32LE(kept.length,8);
+    }
+    visit(1);
+    let sum=0n;
+    for(const x of kept){visit(4);sum=checked(sum+x);}
+    result={value:Number(sum),spent};
+    out.writeInt32LE(result.value);
+  }catch(fault){
+    assert(['Limit','Overflow'].includes(fault));
+    out.writeUInt16LE(fault==='Overflow'?1:3,6);
+    result={fault,spent};
+  }
+  out.writeUInt16LE(spent,4);
+  return {out,result};
+}
+
+test('PairFilter8 refuses changed operation, type, envelope and nominal substitutions',()=>{
+  const [s,other]=filtered.programs,w=filter8.lower(s),c=bindFilter(s);
+  for(const [a,b] of [['add(r.weight,i)','add(r.weight,1)'],['add(a,r.weight)','add(a,i)'],
+    ['lt(0','lt(1'],['else{false}','else{true}'],['fold(0','fold(1'],['mul(i,8)','mul(i,7)'],
+    ['Parcel,8','Parcel,7'],['active:Bool,weight:Int','weight:Int,active:Bool']]){
+    assert.throws(()=>filter8.lower(s.replace(a,b)));
+  }
+  assert.throws(()=>map8.lower(s));
+  assert.throws(()=>filter8.lower(batch.programs[0]));
+  for(const bad of [w+' ',filter8.lower(other),map8.lower(batch.programs[0]),
+    w.replace('"filter",4','"filter",5'),w.replace('"field",1','"field",0')]){
+    assert.throws(()=>filterWindows(s,bad,target));
+    assert.throws(()=>filterLinux(s,bad,'linux-x64'));
+  }
+  assert.throws(()=>filterWindows(s,w,'linux-x64'));
+  assert.throws(()=>filterLinux(s,w,target));
+  assert.throws(()=>c.pack(...Array(9).fill([true,1]).flat()));
+  for(const xs of filtered.rows){
+    const frame=Buffer.from(c.pack(...xs));
+    assert.deepEqual(c.pack(...xs),bind8(batch.programs[0]).pack(...xs));
+    const reject=f=>{
+      assert.throws(()=>host(s,f));
+      assert.throws(()=>filter8.prepare(s,w,f));
+    };
+    reject(Buffer.from(bindFilter(other).pack(...xs)));
+    reject(frame.subarray(0,263));
+    for(const i of [0,4,8,9,10,11,12+4*xs.length,263,...Array.from({length:xs.length/2},(_,j)=>12+8*j)]){
+      const bad=Buffer.from(frame);bad[i]^=128;reject(bad);
+    }
+  }
+  const evaluate=filter8.prepare(s,w,c.pack(true,2147483647,true,1,true,2147483647));
+  assert.deepEqual(evaluate(),{fault:'Overflow',spent:187});
+  assert.deepEqual(evaluate(186),{fault:'Limit',spent:186});
+  for(const n of [-1,1.5,10001])assert.throws(()=>evaluate(n));
+});
+
+test('PairFilter8 eager stable selection and checked total through all fuel cuts',()=>{
+  compareTransform(filterCases,filter8,bindFilter,filterWindows,filterLinux,filterCuts,filterRecord);
+});
+
+function compareTransform(cases,ir,codecFor,windows,linux,budgets,oracle){
   let count=0;
-  for(const {s,frames} of expanded){
-    const w=map8.lower(s),codec=bind8(s),obj=compileMap8(s,w,target),code=objectText(obj);
-    assert.equal(code.length,255);
-    assert.deepEqual(compileLinux(s,w,'linux-x64').subarray(480+66),code);
+  for(const {s,frames} of cases){
+    const w=ir.lower(s),codec=codecFor(s),obj=windows(s,w,target),code=objectText(obj);
+    const elf=linux(s,w,'linux-x64');
+    if(ir===map8){
+      const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+      assert.equal(hash(obj),'888888fc9e65d194dadebfa2f03afb00529534623a8ea3c53783889c0d91f7e7');
+      assert.equal(hash(elf),'51379a87a06a2e3240afce3d45ab8a0409576722131e6550962b230c1a05cef7');
+    }
+    assert.equal(code.length,ir===map8?255:254);
+    assert.deepEqual(elf.subarray(480+66),code);
     for(let i=0;i<obj.length;i++){
       const bad=Buffer.from(obj);bad[i]^=1;
       assert.throws(()=>assert.deepEqual(objectText(bad),code));
     }
     for(const xs of frames){
       const raw=Buffer.from(codec.pack(...xs)),f=host(s,raw);
-      const evaluate=map8.prepare(s,w,f),payload=Buffer.from(f.subarray(8,8+f.readUInt32LE(4)));
+      const evaluate=ir.prepare(s,w,f),payload=Buffer.from(f.subarray(8,8+f.readUInt32LE(4)));
       raw.fill(255);f.fill(255);
       const {spent,...answer}=evaluate();
       for(const fuel of [spent-1,spent,10000]){
@@ -314,14 +413,15 @@ test('PairMap8 eager scores before checked fold, every fuel cut and hosted thres
         catch(e){actual={fault:e.detail.code};}
         assert.deepEqual(actual,fuel<spent?{fault:'Limit'}:answer);
       }
-      for(const n of cuts){
-        assert.deepEqual(evaluate(n),mapRecord(xs,n,true).result);
+      for(const n of budgets){
+        assert.deepEqual(evaluate(n),oracle(xs,n).result);
         count++;
       }
     }
   }
-  console.log({map8ModelRecords:count});
-});
+  assert.equal(count,cases.length*cases[0].frames.length*budgets.length);
+  console.log(ir===map8?{map8ModelRecords:count}:{filter8ModelRecords:count});
+}
 
 test('PairMap8 rejects changed indices, callbacks, bindings, lengths and nominal substitutions',()=>{
   const [s,other]=batch.programs,w=map8.lower(s),c=bind8(s);
@@ -357,6 +457,8 @@ test('PairMap8 rejects changed indices, callbacks, bindings, lengths and nominal
 });
 
 for(const profile of [
+  {name:'PairFilter8',cases:filterCases,ir:filter8,codecFor:bindFilter,admit:host,inputs:filterCalls,
+    oracle:filterRecord,asm:require('./form-win64-pair-proof').filterAssembly},
   {name:'PairMap8',cases:expanded,ir:map8,codecFor:bind8,admit:host,inputs:calls8,
     oracle:(xs,b)=>mapRecord(xs,b,true),asm:require('./form-win64-pair-proof').map8Assembly},
   {name:'PairInput3',cases:fixtures,ir:model,codecFor:variable,admit:host,inputs:calls,oracle:record},
@@ -425,6 +527,11 @@ if(process.platform==='win32'&&process.arch==='x64')test('native Windows '+profi
         if(all)allRecords++;
       }
     }
+  }
+  if(ir===filter8){
+    assert.equal(count,filterCases.length*filtered.rows.length*filterCalls.length);
+    console.log({nativeFilter8Records:count,linkedImages:serial});
+    return;
   }
   if(ir===map8){
     assert.equal(count,expanded.length*batch.rows.length*calls8.length);
