@@ -134,4 +134,9 @@ function profile(plan) {
   return {compileTyped,compileSource};
 }
 
-module.exports={...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};
+function compileModule16(entry,libs,target) {
+  if(target!==targetName || arguments.length!==3)throw Error('Unsupported Wasm target or options');
+  return encode(require('../typed-slots').lowerModule16(entry,libs));
+}
+
+module.exports={compileModule16,...profile(lowerRepeats),twoRepeats:profile(lowerRepeatPair)};

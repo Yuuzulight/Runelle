@@ -76,4 +76,10 @@ function compileModulesWithConstants(entry,libs,target) {
   const {type,text}=compileRepeats(mod,target);
   return {type,object:elf(text)};
 }
-module.exports={compileSource,compilePairSource,compileModulesWithConstants};
+function compileModule16(entry,libs,target) {
+  requireTarget(target);
+  if (arguments.length!==3) throw Error('Invalid compiler options');
+  const {type,text}=require('./index').compileLinuxModule16(entry,libs,target);
+  return {type,object:elf(text)};
+}
+module.exports={compileModule16,compileSource,compilePairSource,compileModulesWithConstants};

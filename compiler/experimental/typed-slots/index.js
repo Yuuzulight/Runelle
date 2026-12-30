@@ -16,10 +16,44 @@ function lowerRepeats(mod) { return planModule(mod,1); }
 // Two sites may span frames only for the explicit pair experiments.
 function lowerRepeatPair(mod) { return planModule(mod,2); }
 
-function planModule(mod,maxRepeats) {
+// Only this closed source path can select the wider plan. Do not take
+// a frame count or an unchecked plan from the caller.
+function lowerModule16(entry,libs) {
+  if (typeof entry!=='string' || !Array.isArray(libs) || !libs.length)
+    throw Error('Invalid module sources');
+  const {lowerModulesWithConstants}=require('../../scalar');
+  const {fromScalarIR}=require('../../../ir/schema');
+  const mod=fromScalarIR(lowerModulesWithConstants(entry,libs));
+  const plan=planModule(mod,1,16);
+  // Every callee was validated as earlier. Count both conditional arms,
+  // unused helpers and the step frame, which is popped between iterations.
+  const depths=[];
+  function depth(block) {
+    let peak=1;
+    for (const s of block.steps) {
+      if (s.op==='call' || s.op==='repeat') peak=Math.max(peak,1+depths[s.callee]);
+      if (s.op==='if') peak=Math.max(peak,depth(s.yes),depth(s.no));
+    }
+    return peak;
+  }
+  for (const frame of plan.frames) {
+    const peak=depth(frame.body);
+    if (peak>12) throw Error('Module call depth exceeds 12 frames');
+    depths.push(peak);
+  }
+  return plan;
+}
+
+function compileLinuxModule16(entry,libs,target) {
+  if (target!=='linux-x64' || arguments.length!==3) throw Error('Unsupported slots target');
+  return encode(lowerModule16(entry,libs).frames);
+}
+
+function planModule(mod,maxRepeats,maxFunctions=8) {
   validateModule(mod); // checks every target, parameter, result and lexical use
-  if (mod.functions.length > 8 || mod.entry !== mod.functions.length-1)
-    throw Error('Calls require at most eight functions with entry last');
+  if (mod.functions.length > maxFunctions || mod.entry !== mod.functions.length-1)
+    throw Error(maxFunctions===8 ? 'Calls require at most eight functions with entry last' :
+      'Module profile requires at most 16 functions with entry last');
   const sites = { remaining:maxRepeats };
   const frames = mod.functions.map((fn,index) => {
     if (fn.params.length > 8) throw Error('Calls parameter limit');
@@ -253,4 +287,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerModule16,compileLinuxModule16,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
