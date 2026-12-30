@@ -1,0 +1,93 @@
+{
+  "linux": {
+    "count": 68,
+    "fields": [
+      "name",
+      "sourceHash",
+      "objectHash",
+      "sha256"
+    ],
+    "sha256": "7a818c14619b41bb25f5ef155d7ea6d03dabf5dca8bd174a101de461d77aa927"
+  },
+  "pairs": {
+    "count": 44,
+    "fields": [
+      "name",
+      "sourceHash",
+      "objectHash",
+      "sha256",
+      "trace"
+    ],
+    "sha256": "6e95712302585bc92799fb47581f04513c44bb4c90a7a76b56a9e9e3a84fe6fb"
+  },
+  "images": {
+    "count": 26,
+    "fields": [
+      "name",
+      "sha256"
+    ],
+    "sha256": "21722851eb720d374641e5b2f566ee7f7ff3960bb889d0a3c7689f76543b1472"
+  },
+  "pairImages": {
+    "count": 44,
+    "fields": [
+      "name",
+      "sha256"
+    ],
+    "sha256": "4cd69b801391a74fb2c641e6c0c2d3e06e4378b73af43c7e84b5cf8c141ecf27"
+  },
+  "wasm": {
+    "count": 107,
+    "fields": [
+      "name",
+      "wasm",
+      "trace"
+    ],
+    "sha256": "f7c36da1174da354551c72e5c179a57db8552b05581cdf94204972626c4d992c"
+  },
+  "wasmPairs": {
+    "count": 44,
+    "fields": [
+      "name",
+      "optimized",
+      "wasm",
+      "trace"
+    ],
+    "sha256": "621adb529163fa7011b3f0dca9edc3793fb51081dd10fb88ed54a88d964ab6ed"
+  },
+  "windows": {
+    "count": 112,
+    "fields": [
+      "name",
+      "output"
+    ],
+    "sha256": "986b6a026680c72ff772dd1af105fb4683e18d11c112620da25a2e45048ee34f"
+  },
+  "abi": {
+    "count": 24,
+    "fields": [
+      "name",
+      "object",
+      "output"
+    ],
+    "sha256": "021d44f2267612ce64d342bd83923940d73fe78d84fd33921c4d362859be8fe9"
+  },
+  "intel": {
+    "count": 112,
+    "fields": [
+      "name",
+      "object",
+      "output"
+    ],
+    "sha256": "bd526bb95e8ab1dd79fd7170444f7ea6295ad4aca3de942ab0f0409678ec987e"
+  },
+  "apple": {
+    "count": 112,
+    "fields": [
+      "name",
+      "text",
+      "output"
+    ],
+    "sha256": "c989189226443fd24dffbf06835adc236e5c5600a50480447d033349dfeb0029"
+  }
+}
