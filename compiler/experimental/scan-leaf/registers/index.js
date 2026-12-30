@@ -16,7 +16,7 @@ function allocate(ops) {
   }
   const succ=ops.map(([op,k,t],i)=>{
     if(op==='jmp') return k==='tag'?[]:[labels.get(k)];
-    if(op==='reserve') return [i+1,labels.get('slow')];
+    if(op==='reserve') return [i+1,labels.get(t??'slow')];
     if(op==='false'||op==='other'||op==='finished') return [i+1,labels.get(t??k)];
     return [i+1];
   });

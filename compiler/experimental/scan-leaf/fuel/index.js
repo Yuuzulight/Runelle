@@ -62,3 +62,6 @@ exports.compileFuel=function compileFuel(source,target) {
   if(!ops) return prior;
   return {ops,object:object(encode(ops))};
 };
+
+// Internal pass over an already compiled prefix, also used by sequence.
+exports.split=split;
