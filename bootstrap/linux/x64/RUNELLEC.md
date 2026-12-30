@@ -1,6 +1,6 @@
 # `runellec.runelle` — Self-Hosted Dual-Mode Native Runelle Compiler
 
-`bootstrap/linux/x64/runellec.runelle` is a standalone, self-hosted native Runelle compiler written 100% in Runelle (`65,301` bytes, `235` bytes headroom strictly under `#219`'s `65,536`-byte cap). It bootstraps directly from `stage3` (`#219`), emits zero-relocation Linux x86-64 ELF64 `.o` objects directly without GNU `as`, reaches a bit-identical fixed point across two independent clean builds (`runellec2.o === runellec3.o`, `runellec2 === runellec3`, `runA === runB`), and compiles both itself and modern multi-module Runelle (all 9/9 unchanged `stdlib/*` modules, `parcel`, `geis`, and flat value-struct `struct`/`form` programs).
+`bootstrap/linux/x64/runellec.runelle` is a standalone, self-hosted native Runelle compiler written 100% in Runelle (`65,511` bytes, `25` bytes headroom strictly under `#219`'s `65,536`-byte cap). It bootstraps directly from `stage3` (`#219`), emits zero-relocation Linux x86-64 ELF64 `.o` objects directly without GNU `as`, reaches a bit-identical fixed point across two independent clean builds (`runellec2.o === runellec3.o`, `runellec2 === runellec3`, `runA === runB`), and compiles both itself and modern multi-module Runelle (all 9/9 unchanged `stdlib/*` modules, `parcel`, `geis`, and flat value-struct `struct`/`form` programs).
 
 Zero Node.js, zero Rust, and zero GNU `as` are used in stages `1 -> 2 -> 3` of `runellec` self-hosting or when `runellec3` compiles programs via `bootstrap/linux/x64/runellec-build.sh`.
 
@@ -8,10 +8,10 @@ Zero Node.js, zero Rust, and zero GNU `as` are used in stages `1 -> 2 -> 3` of `
 
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `bootstrap/linux/x64/runellec.runelle` | `65,301` | `10f289e5bf128773cad28a8d5c4a80c19509dd7b38d7ad6e073796aa469d5e34` |
-| `runellec1.raw` (from `stage3` `#219`) | `237,742` | `20569c853ddf4cb5b335c08b90496b5c739c15447446d73885baf5faee25c8f3` |
-| `runellec2.o` === `runellec3.o` (`runA` === `runB`) | `238,388` | `ad1398b4d307307ab801deb769e7e512d2a472753365e38b1a89d3cdaadff972` |
-| `runellec2` === `runellec3` (`runA` === `runB`) | `254,304` | `31d8f1d3b61e1d574c56337d88a0a342224d43bf3fc320b1d58205d78b1b9d8d` |
+| `bootstrap/linux/x64/runellec.runelle` | `65,511` | `4efa7c8c7b9e0f5a6a71fbc1e11338008273ad3de414a535fb5d555a0ce0d037` |
+| `runellec1.raw` (from `stage3` `#219`) | `228,327` | `d15e7e145476f094a2f42b1f54f19c349fccc41dae1df59edb95eba186318f0f` |
+| `runellec2.o` === `runellec3.o` (`runA` === `runB`) | `228,993` | `14f5cfe2d3f6dba35347206d959043caea96042fd346bd624327737ab1226105` |
+| `runellec2` === `runellec3` (`runA` === `runB`) | `246,112` | `1de3f8710e7a01d93cf32ce814abf39bc5d408b558becff0ea971d4b384dad30` |
 
 Bootstrap chain (stages `2` and `3` run under `PATH=/usr/bin:/bin` with `setpriv --no-new-privs prlimit`):
 1. `stage3` (`#219`, `3b5925c8...`) `< runellec.runelle` -> `runellec1.raw` -> wrap/link `runellec1`.
@@ -31,16 +31,15 @@ Both modes share the same lexer, base-128 exact keyword matcher, hash-chained st
   - Supports `Int`, `Bool` (`true`, `false`, `not`), `Bytes` (`input()`, `length(input())`, `byte(input(), i)`), flat value structs (`struct`/`form` with `Int`/`Bool` fields, constructors `Name(...)`, `.field` projections, struct params/returns/`if`/`repeat`), `const`/`rune` compile-time constants, `div`/`add`/`sub`/`mul`/`eq`/`lt`, `if`/`else` expressions, multiple/library `repeat(count, seed, step_fn)` sites (including non-constant counts), `geis` guards (trapping with `0x80000002` / `Limit`), imported & module-qualified calls, exact 1-visit-per-AST-node fuel accounting, and exact fault codes (`Overflow=2147483648`, `Division=2147483649`, `Limit=2147483650`, `Bounds=2147483651`) with `preserveFuel` on invalid `repeat` counts.
   - Emits zero-relocation ELF64 section `.text` exporting `runelle_bytes`, passing `validateElf` and `assertReadOnlyR13` unchanged (`mov [rbp-8], r13`, `mov r13, rsi`, `mov r13, [rbp-8]`, and read-only `[r13+4]` / `[r13+rax*1+8]` accesses).
 
-### Built-In Mode B v2 Optimizations (`opt-v3`-class + SROA)
+### Built-In Mode B Optimizations (`opt-v3`-class + Speed Lab + SROA)
 
 - **Flat value-struct (`struct`/`form`) SROA & multi-`repeat`**: scalarizes flat `Int`/`Bool` struct parameters, returns, `if` merges, and `repeat` states directly into scalar IR slots/registers with exact pre-order construct/field/`repeat` fuel and fault ordering across all 9/9 unchanged `stdlib/*.runelle` modules (including `math` and `signed`).
-- **Entry-frame inlining & minimal callee-saved saves**: inlines the entry graph directly into `runelle_bytes` (eliminating trampoline `call`/`ret`) and saves only needed callee-saved registers while preserving exact `assertReadOnlyR13` prologue/epilogue forms.
-- **Transitive / single-caller / general helper inlining**: eliminates all `call` instructions in Streaming JSON and Parcel (and keeps `.text` tight: `8,380 B` JSON, `168 B` Parcel) while charging exact `+1` call + arg + callee fuel.
-- **Sound 32-bit interval + symbolic `len` + `repeat(length(input()), ...)` bounds analysis**: tracks `[lo, hi]` across constants, `length` (`[0, 256]`), `byte` (`[0, 255]`), predicates, loop indices, and branch refinements; tracks symbolic `len` and `idx < len` inside `repeat(length(input()), ...)`; eliminates redundant bounds/length/`MAX_REPEAT` checks (reducing `[r13+0x4]` loads to `1` on both JSON and Parcel), folds provably constant `lt(b, 0)` / `lt(255, b)` branches with exact fuel, and skips proven-safe `jo` overflow traps.
-- **Strength reduction & `rem(x, 2)` folding**: lowers non-negative `div(x, 2^k)` to `shr`, non-negative `div(x, 10)` to multiply-shift (`205 >> 11`), general positive constant divisors (including `d = 2, 10, 262144`) to exact Hacker's Delight magic multiplies, and folds `eq(sub(x, mul(div(x, 2), 2)), 1)` without `idiv`.
-- **Short-circuit control-flow threading & bottom-up exact-fuel hoisting**: threads boolean `if` trees directly to true/false continuations with exact leaf fuel, and hoists `m = min(leadf(T), leadf(E))` into pre-branch `sub edi, (kC + m); jb limit` while preserving exact `Limit` fault ordering.
-- **O(1) PIC RIP-relative jump tables**: converts dense infallible `eq(x, c_i)` chains (`minCases >= 3`, `maxSpan <= 8`) into unsigned range checks + RIP-relative 4-byte offset tables placed after `codeEnd` (zero relocations), with re-entrant switch-arm state (`1044200..1048575`) supporting nested switches (`5` jump tables in JSON).
-- **Register promotion, 16-byte loop alignment, and 2-pass `rel8` jump relaxation**: keeps hot `repeat` loop state in registers, aligns loop headers to 16 bytes, and relaxes short branches to compact `rel8` encodings.
+- **Entry-frame inlining & minimal callee-saved saves**: inlines the entry graph directly into `runelle_bytes` (eliminating trampoline `call`/`ret`), uses `r11d` as a 6th zero-save caller-saved register in call-free frames (halving stack spills on JSON from `67` to `34`), and saves only needed callee-saved registers while preserving exact `assertReadOnlyR13` prologue/epilogue forms.
+- **Transitive / single-caller / general helper inlining**: eliminates all `call` instructions in Streaming JSON and Parcel (`6,968 B` JSON `.text` with `6,628 B` code + `340 B` PIC jump tables, `168 B` Parcel) while charging exact `+1` call + arg + callee fuel.
+- **Sound 32-bit interval + symbolic `len` + `repeat(length(input()), ...)` bounds analysis**: tracks `[lo, hi]` across constants, `length` (`[0, 256]`), `byte` (`[0, 255]`), predicates, loop indices, and branch refinements; tracks symbolic `len` and `idx < len` inside `repeat(length(input()), ...)`; eliminates redundant bounds/length/`MAX_REPEAT` checks (`0` `cmp [r13+4]`, `1` `mov [r13+4]` on JSON and Parcel), folds provably constant branches with exact fuel, and eliminates all `jo` overflow traps on JSON (`0 jo`) and Parcel (`0 jo`).
+- **Strength reduction & `rem_pow2` folding**: lowers non-negative `div(x, 2^k)` to `shr`, `rem_pow2` whenever `uses[mul] == 1` (even when `uses[div] > 1`), non-negative `div(x, 10)` to multiply-shift (`205 >> 11`), general positive constant divisors to exact Hacker's Delight magic multiplies, `noOverflow` `sub(reg, imm)` and `mul(x, 2)` to `lea`/`add`, and folds `eq(rem_pow2(x, 1), 1)` directly without `idiv`.
+- **Short-circuit control-flow threading, bool-chain PIC jump tables & bottom-up exact-fuel hoisting**: threads boolean `if` trees directly to true/false continuations with exact leaf fuel, converts both `if`-value and bool-chain dense `eq(x, c_i)` trees into 4-instruction RIP-relative `sub rcx, rax; jmp rcx` PIC jump tables placed after `codeEnd` (`17` PIC jump tables in JSON, zero relocations) with hot fallthrough defaults, and hoists `m = min(leadf(T), leadf(E))` into pre-branch `sub edi, (kC + m); jb limit` while preserving exact `Limit` fault ordering.
+- **Latch-Before-Header inverted `repeat` loop, `sameLatch` peephole, jump threading & 2-pass `rel8` relaxation**: keeps hot `repeat` loop state in registers with 16-byte latch alignment and 1 taken branch/iteration, threads `mov eax, ebx; jmp latch` directly to `sameLatch` (eliminating redundant accumulator copies and breaking the `ebx` loop dependency), removes dead jumps, and relaxes short branches to compact `rel8` encodings.
 
 ## `runtime.c` Cell Layout (`1,048,576` `int32_t` cells)
 
@@ -61,58 +60,46 @@ Both modes share the same lexer, base-128 exact keyword matcher, hash-chained st
 | `470000..499999` | Relocation/branch fixup tables (`10,000` entries) |
 | `500000..501023` | Reachability BFS worklist |
 | `524288..` | Mode A emitted machine code buffer (up to `524,288` bytes) |
-| `590000..680999` | Mode B v2 IR statements, blocks, and flags |
-| `681000..697999` | Mode B v2 arg/slot lists |
-| `698000..849999` | Mode B v2 SSA/value/range/def/use/loc/unwind arrays |
-| `872000..1030383` | Mode B v2 assembler instructions, labels, jump tables, and emitted code buffer (`938000..`, `<= 65,536` B cap) |
-| `1031000..1040591` | Mode B v2 function, struct, regalloc, and switch metadata |
-| `1042000..1044199` | Mode B v2 SROA value stack and inline-frame map |
-| `1044200..1048575` | Mode B v2 re-entrant switch-arm save arena (stride `3`: label, cost, arm block) |
+| `590000..680999` | Mode B IR statements, blocks, and flags |
+| `681000..697999` | Mode B arg/slot lists |
+| `698000..849999` | Mode B SSA/value/range/def/use/loc/unwind arrays |
+| `872000..1030383` | Mode B assembler instructions, labels, jump tables, and emitted code buffer (`938000..`, `<= 65,536` B cap) |
+| `1031000..1040591` | Mode B function, struct, regalloc, and switch metadata |
+| `1042000..1044199` | Mode B SROA value stack and inline-frame map |
+| `1044200..1048575` | Mode B re-entrant switch-arm save arena (stride `3`: label, cost, arm block) |
 
 ## Verification, 9/9 Stdlib Parity & Static Counts
 
-All checks run under `PATH=/usr/bin:/bin` via `bootstrap/linux/x64/runellec-build.sh` (with `prlimit --cpu=5` and `timeout: 15000`):
+All checks run under `PATH=/usr/bin:/bin` via `bootstrap/linux/x64/runellec-build.sh` (with `prlimit --cpu=5` and `timeout: 15000`) and are independently cross-checked by `bootstrap/linux/x64/verify-runellec-full.js` (**30,006 / 30,006** Mode B observations with `mprotect(PROT_READ)`, `validateElf`, and `assertReadOnlyR13`):
 
-- Self-hosting fixed point: `runellec2.o === runellec3.o`, `runellec2 === runellec3`, `runA === runB` (zero Node/Rust/GNU `as` in stages `2` & `3`).
+- Self-hosting fixed point: `runellec2.o === runellec3.o` (`228,993 B`), `runellec2 === runellec3` (`246,112 B`), `runA === runB` (zero Node/Rust/GNU `as` in stages `2` & `3`).
 - Mode A: line comments, arbitrary-length identifiers (`factorial_checked_v1`), recursion, signed `Int32` overflow trap (`exit 3`), `geis` guard pass + trap (`exit 2`), zero ELF relocations.
-- Edge fixtures: `edge-sw-nested` (2-level switch, `minJmpRcx: 2`, zero `idiv`/`call`, fuel `0..40`), `edge-sw-wide` (`span > 8` fallback), `edge-sc-hoist` (short-circuit/hoist, fuel `0..40`), `edge-rem2` (signed `rem(x, 2)`), `edge-sroa-form` (`form` multi-field struct param/return/`if`/`repeat`/`.field`, fuel `0..50`).
-- Mode B spell-syntax `geis` contract: pass + trap (`2/2`).
-- Fault programs: `11/11` (`Overflow`, `Division`, `Limit`, `Bounds`, competing faults, `preserveFuel`).
-
-| Workload (unchanged `stdlib/*` + Parcel) | Parity / Sweeps | `.text` (B) | `idiv` | `call` | `jo` | `[r13+0x4]` | `setcc` | `jmp rcx` | `[rbp-` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json` (`stdlib/json.runelle`) | `103/103` + `0..250` sweep (5 docs + `used±1`) | `8,380` | `0` | `0` | `61` | `1` | `32` | `5` | `67` |
-| `parcel` (5-frame graph) | `1,025/1,025` + `0..250` sweep (3 inputs) | `168` | `0` | `0` | `0` | `1` | `0` | `0` | `2` |
-| `csv` (`stdlib/csv.runelle`) | `6/6` exact value + fuel | `568` | `0` | `0` | `0` | `1` | `1` | `1` | `8` |
-| `utf8` (`stdlib/utf8.runelle`) | `6/6` exact value + fuel | `636` | `0` | `0` | `0` | `1` | `1` | `1` | `8` |
-| `bounds` (`stdlib/bounds.runelle`) | `3/3` exact value + fuel | `126` | `0` | `0` | `0` | `3` | `1` | `0` | `2` |
-| `scalar` (`stdlib/scalar.runelle`) | `3/3` exact value + fuel | `436` | `1` | `0` | `5` | `7` | `0` | `0` | `18` |
-| `ascii` (`stdlib/ascii.runelle`) | `7/7` exact value + fuel | `627` | `0` | `0` | `3` | `4` | `7` | `0` | `6` |
-| `decimal` (`stdlib/decimal.runelle`) | `4/4` exact value + fuel | `348` | `0` | `0` | `3` | `2` | `2` | `0` | `8` |
-| `math` (`stdlib/math.runelle`, all 22 exports) | `41/41` exact value + fuel | `4,760` | `10` | `18` | `33` | `1` | `3` | `4` | `344` |
-| `signed` (`stdlib/signed.runelle`, all 4 exports) | `18/18` exact value + fuel | `1,135` | `0` | `4` | `7` | `1` | `3` | `0` | `69` |
+- All **9/9 unchanged `stdlib/*.runelle` modules** (`json`, `csv`, `utf8`, `bounds`, `scalar`, `ascii`, `decimal`, `math` all 22 exports, `signed` all 4 exports) + `SYNTHETIC_PARCEL` (`1,025` vectors + `0..250` fuel sweep) + Mode B spell-syntax `geis` + all **11/11 `FAULT_PROGRAMS`** match `profilePure` on BOTH exact result value and exact remaining fuel.
+- Key emitted `.text` static metrics (`verify-runellec-full.js`):
+  - **Streaming JSON (`stdlib/json.runelle`)**: `.text = 6,968 B` (`6,628 B` executable code + `340 B` PIC jump tables, `1,644` executable instructions, **`0 idiv`, `0 call`, `0 jo`, `0 cmp [r13+4]`, `1 mov [r13+4]`, `17` PIC jump tables, `34` `[rbp-` stack ops**).
+  - **Parcel/Bytes (5-frame graph)**: `.text = 168 B` (`49` instructions, **`0 idiv`, `0 call`, `0 jo`, `0 cmp [r13+4]`, `1 mov [r13+4]`**).
 
 ## 15-Trial Paired Interleaved Benchmark
 
-Measured by `node bootstrap/linux/x64/bench-selfhost.js` (`2026-12-30T12:21:26.174Z`) on `Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux `6.18.65` (`linux-x64`), `gcc 13.3.0 -O2`, `clang 18.1.3 -O2`, `rustc 1.100.0 -C opt-level=3 -C overflow-checks=on`, `node v22.23.5`, Binutils `2.42`. Full raw output saved in `bootstrap/linux/x64/results-selfhost-bench.json`.
+Measured by `node bootstrap/linux/x64/bench-selfhost.js` (`2026-12-30T13:34:34.959Z`) on `Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux `6.18.65` (`linux-x64`), `gcc 13.3.0 -O2`, `clang 18.1.3 -O2`, `rustc 1.100.0 -C opt-level=3 -C overflow-checks=on`, `node v22.23.5`, Binutils `2.42`. Full raw output saved in `bootstrap/linux/x64/results-selfhost-bench.json`.
 
-### Streaming JSON (`stdlib/json.runelle`, 103 docs, 2,000 reps/trial, `text = 8,380 B`, zero `idiv`, zero `call`, checksum `cb083f79d595894b`)
-
-| Competitor | Warm med (ns/doc) | Warm p95 (ns/doc) | Cold med (µs) | RSS med (KB) | Parity | Ratio (`self/comp`) |
-| --- | ---: | ---: | ---: | ---: | --- | ---: |
-| `runellec3-selfhost` | `191.1` | `314.4` | `28.5` | `676` | `1545/1545` | `1.00x` |
-| `c-gcc -O2` | `244.4` | `332.2` | `34.6` | `680` | `1545/1545` | `0.78x` (`1.28×` faster) |
-| `c-clang -O2` | `251.4` | `284.6` | `34.3` | `684` | `1545/1545` | `0.76x` (`1.32×` faster) |
-| `rust -O3 (checked)` | `305.9` | `378.9` | `39.4` | `1116` | `1545/1545` | `0.62x` (`1.60×` faster) |
-
-### Parcel/Bytes (5-frame graph, 1,025 vectors, 1,000 reps/trial, `text = 168 B`, zero `idiv`, zero `call`, checksum `1c796ca663eebd79`)
+### Streaming JSON (`stdlib/json.runelle`, 103 docs, 2,000 reps/trial, `text = 6,968 B`, zero `idiv`, zero `call`, zero `jo`, checksum `cb083f79d595894b`)
 
 | Competitor | Warm med (ns/doc) | Warm p95 (ns/doc) | Cold med (µs) | RSS med (KB) | Parity | Ratio (`self/comp`) |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| `runellec3-selfhost` | `7.9` | `11.8` | `22.3` | `928` | `15375/15375` | `1.00x` |
-| `c-gcc -O2` | `16.3` | `18.9` | `30.9` | `940` | `15375/15375` | `0.48x` (`2.07×` faster) |
-| `c-clang -O2` | `16.2` | `23.0` | `33.7` | `944` | `15375/15375` | `0.49x` (`2.05×` faster) |
-| `rust -O3 (checked)` | `6.1` | `11.4` | `18.2` | `1376` | `15375/15375` | `1.29x` |
+| `runellec3-selfhost` | `145.1` | `179.0` | `23.1` | `676` | `1545/1545` | `1.00x` |
+| `c-gcc -O2` | `248.5` | `310.6` | `35.7` | `680` | `1545/1545` | `0.58x` (`1.71×` faster) |
+| `c-clang -O2` | `248.2` | `333.5` | `34.4` | `684` | `1545/1545` | `0.58x` (`1.71×` faster) |
+| `rust -O3 (checked)` | `315.6` | `389.5` | `39.4` | `1116` | `1545/1545` | `0.46x` (`2.18×` faster) |
+
+### Parcel/Bytes (5-frame graph, 1,025 vectors, 1,000 reps/trial, `text = 168 B`, zero `idiv`, zero `call`, zero `jo`, checksum `1c796ca663eebd79`)
+
+| Competitor | Warm med (ns/doc) | Warm p95 (ns/doc) | Cold med (µs) | RSS med (KB) | Parity | Ratio (`self/comp`) |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `runellec3-selfhost` | `7.8` | `15.0` | `20.9` | `928` | `15375/15375` | `1.00x` |
+| `c-gcc -O2` | `16.4` | `21.4` | `32.9` | `940` | `15375/15375` | `0.47x` (`2.11×` faster) |
+| `c-clang -O2` | `16.1` | `30.4` | `32.5` | `944` | `15375/15375` | `0.48x` (`2.07×` faster) |
+| `rust -O3 (checked)` | `6.1` | `16.2` | `18.9` | `1376` | `15375/15375` | `1.27x` |
 
 ## Usage
 

@@ -1,0 +1,74 @@
+'use strict';
+
+const fs = require('node:fs');
+const { performance } = require('node:perf_hooks');
+const mb = require('..');
+const { WORKLOAD_SPECS } = require('./corpus');
+
+const FAULT_CODE = {
+  Overflow: 2147483648n,
+  Division: 2147483649n,
+  Limit: 2147483650n,
+  Bounds: 2147483651n,
+};
+
+function mix64(h, res, rem) {
+  h = BigInt.asUintN(64, h ^ BigInt.asUintN(64, res + 0x9e3779b97f4a7c15n + (h << 6n) + (h >> 2n)));
+  h = BigInt.asUintN(64, h ^ BigInt.asUintN(64, rem + 0xbf58476d1ce4e5b9n + (h << 6n) + (h >> 2n)));
+  return h;
+}
+
+const [, , workload, batchPath, repsArg, dumpPath] = process.argv;
+const reps = Number(repsArg);
+const spec = WORKLOAD_SPECS[workload];
+if (!spec || !batchPath || !Number.isInteger(reps) || reps <= 0) {
+  process.exit(2);
+}
+
+const buf = fs.readFileSync(batchPath);
+const count = buf.readUInt32LE(0);
+const jobs = new Array(count);
+for (let i = 0; i < count; i++) {
+  const at = 4 + i * 268;
+  jobs[i] = {
+    fuel: buf.readUInt32LE(at),
+    frame: new Uint8Array(buf.buffer.slice(buf.byteOffset + at + 4, buf.byteOffset + at + 268)),
+  };
+}
+
+const out = Buffer.alloc(count * 16);
+const t0 = performance.now();
+const mod = mb.bindWasmModuleBytes(spec.entry, spec.libs, spec.profileOpts);
+let checksum = 0n;
+for (let i = 0; i < count; i++) {
+  const r = mod.executeFrame(jobs[i].frame, jobs[i].fuel);
+  const raw = r.ok ? BigInt(r.raw) : FAULT_CODE[r.fault];
+  const rem = BigInt(r.remaining);
+  out.writeBigInt64LE(raw, i * 16);
+  out.writeBigUInt64LE(rem, i * 16 + 8);
+  checksum = mix64(checksum, raw, rem);
+}
+const cold_ns = Math.round((performance.now() - t0) * 1e6);
+
+let warmSum = 0n;
+const w0 = performance.now();
+for (let rep = 0; rep < reps; rep++) {
+  for (let i = 0; i < count; i++) {
+    const r = mod.executeFrame(jobs[i].frame, jobs[i].fuel);
+    const raw = r.ok ? BigInt(r.raw) : FAULT_CODE[r.fault];
+    warmSum = mix64(warmSum, raw, BigInt(r.remaining));
+  }
+}
+const warm_ns = Math.round((performance.now() - w0) * 1e6);
+
+if (dumpPath) fs.writeFileSync(dumpPath, out);
+const rss_kb = process.resourceUsage().maxRSS;
+console.log(JSON.stringify({
+  cold_ns,
+  warm_ns,
+  reps,
+  count,
+  checksum: checksum.toString(16).padStart(16, '0'),
+  warm_checksum: warmSum.toString(16).padStart(16, '0'),
+  rss_kb,
+}));

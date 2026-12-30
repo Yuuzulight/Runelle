@@ -1,0 +1,1554 @@
+system
+art bad()->Int { return abort(2) }
+art g(i:Int)->Int { return get(i) }
+art p(i:Int,v:Int)->Int { return put(i,v) }
+art pc()->Int { return g(7) }
+art e(b:Int)->Int {
+  if lt(pc(),g(58)) {} else { bad() }
+  p(add(524288,pc()),band(b,255))
+  return p(7,add(pc(),1))
+}
+art eb(a:Int,b:Int)->Int { e(a) return e(b) }
+art ec(a:Int,b:Int,c:Int)->Int { e(a) e(b) return e(c) }
+art ed(a:Int,b:Int,c:Int,d:Int)->Int { e(a) e(b) e(c) return e(d) }
+art ew(at:Int,v:Int)->Int {
+  if lt(at,0) { bad() } else {}
+  if lt(sub(g(58),4),at) { bad() } else {}
+  p(add(524288,at),band(v,255))
+  p(add(524289,at),band(shr(v,8),255))
+  p(add(524290,at),band(shr(v,16),255))
+  return p(add(524291,at),shr(v,24))
+}
+art ei(v:Int)->Int {
+  p(118,pc())
+  p(7,add(pc(),4))
+  return ew(g(118),v)
+}
+art ex(b:Int,v:Int)->Int { e(b) return ei(v) }
+art sp()->Int { return g(8) }
+art push(v:Int)->Int {
+  if lt(sp(),255) {} else { bad() }
+  p(add(256,sp()),v)
+  return p(8,add(sp(),1))
+}
+art top()->Int {
+  if sp() {} else { bad() }
+  return g(add(255,sp()))
+}
+art pop()->Int {
+  if sp() {} else { bad() }
+  return p(8,sub(sp(),1))
+}
+art hole()->Int { p(119,pc()) push(g(119)) ei(0) return g(119) }
+art fix()->Int {
+  p(119,top())
+  pop()
+  return ew(g(119),sub(pc(),add(g(119),4)))
+}
+art afx(t:Int,k:Int)->Int {
+  if lt(g(19),9999) {} else { bad() }
+  p(add(470000,g(19)),pc())
+  p(add(480000,g(19)),t)
+  p(add(490000,g(19)),k)
+  p(19,add(g(19),1))
+  return ei(0)
+}
+
+art rdall()->Int {
+  p(0,0)
+  p(45,read())
+  while lt(-1,g(45)) {
+    if lt(g(0),131072) {} else { bad() }
+    p(add(4096,g(0)),g(45))
+    p(0,add(g(0),1))
+    p(45,read())
+  }
+  return p(1,0)
+}
+art src(i:Int)->Int {
+  if lt(i,g(0)) { p(100,g(add(4096,i))) } else { p(100,-1) }
+  return g(100)
+}
+art alpha(c:Int)->Int {
+  p(101,band(lt(96,c),lt(c,123)))
+  p(102,band(lt(64,c),lt(c,91)))
+  return add(add(g(101),g(102)),eq(c,95))
+}
+art dig(c:Int)->Int { return band(lt(47,c),lt(c,58)) }
+art idch(c:Int)->Int { return add(alpha(c),dig(c)) }
+art spc(c:Int)->Int { return add(add(eq(c,32),eq(c,9)),add(eq(c,13),eq(c,10))) }
+art skipw()->Int {
+  p(103,1)
+  while g(103) {
+    if spc(src(g(1))) { p(1,add(g(1),1)) } else {
+      if band(eq(src(g(1)),47),eq(src(add(g(1),1)),47)) {
+        p(1,add(g(1),2))
+        while band(lt(-1,src(g(1))),eq(eq(src(g(1)),10),0)) {
+          p(1,add(g(1),1))
+        }
+      } else { p(103,0) }
+    }
+  }
+  return 0
+}
+art pk(off:Int,ln:Int,i:Int)->Int {
+  p(104,0)
+  p(105,1)
+  p(106,0)
+  while lt(g(106),4) {
+    if lt(add(i,g(106)),ln) {
+      p(107,src(add(off,add(i,g(106)))))
+      if lt(g(107),128) { p(104,add(g(104),mul(g(107),g(105)))) } else { bad() }
+    } else {}
+    p(105,mul(g(105),128))
+    p(106,add(g(106),1))
+  }
+  return g(104)
+}
+art dettg()->Int {
+  p(60,0)
+  p(1,0)
+  p(103,1)
+  while g(103) {
+    if spc(src(g(1))) { p(1,add(g(1),1)) } else {
+      if band(eq(src(g(1)),47),eq(src(add(g(1),1)),47)) {
+        p(1,add(g(1),2))
+        while add(eq(src(g(1)),32),eq(src(g(1)),9)) { p(1,add(g(1),1)) }
+        if band(eq(src(g(1)),116),band(lt(add(g(1),6),g(0)),eq(src(add(g(1),6)),58))) {
+          if band(eq(pk(g(1),7,0),217886964),eq(pk(g(1),7,4),965221)) {
+            p(1,add(g(1),7))
+            while add(eq(src(g(1)),32),eq(src(g(1)),9)) { p(1,add(g(1),1)) }
+            if band(eq(src(g(1)),97),lt(add(g(1),8),g(0))) {
+              if band(eq(pk(g(1),9,0),115046753),band(eq(pk(g(1),9,4),228153012),eq(src(add(g(1),8)),102))) {
+                p(107,src(add(g(1),9)))
+                if add(eq(g(107),-1),spc(g(107))) { p(60,1) } else {}
+              } else {}
+            } else {}
+            if band(eq(src(g(1)),97),lt(add(g(1),10),g(0))) {
+              if band(eq(pk(g(1),11,0),115046753),band(eq(pk(g(1),11,4),205215412),eq(pk(g(1),11,8),1832035))) {
+                p(107,src(add(g(1),11)))
+                if add(eq(g(107),-1),spc(g(107))) { p(60,0) } else {}
+              } else {}
+            } else {}
+          } else {}
+        } else {}
+        while band(lt(-1,src(g(1))),eq(eq(src(g(1)),10),0)) {
+          p(1,add(g(1),1))
+        }
+      } else { p(103,0) }
+    }
+  }
+  return p(1,0)
+}
+art kwm(wa:Int,wb:Int)->Int {
+  p(108,0)
+  if eq(wb,0) {
+    if eq(wa,14182) { p(108,11) } else {}
+    if eq(wa,13161) { p(108,13) } else {}
+    if eq(wa,14565) { p(108,29) } else {}
+    if eq(wa,14956) { p(108,30) } else {}
+    if eq(wa,1915233) { p(108,10) } else {}
+    if eq(wa,1914862) { p(108,24) } else {}
+    if eq(wa,1651297) { p(108,25) } else {}
+    if eq(wa,1620723) { p(108,26) } else {}
+    if eq(wa,1784557) { p(108,27) } else {}
+    if eq(wa,1946852) { p(108,28) } else {}
+    if eq(wa,1881203) { p(108,32) } else {}
+    if eq(wa,1913575) { p(108,35) } else {}
+    if eq(wa,1915632) { p(108,36) } else {}
+    if eq(wa,1914697) { p(108,38) } else {}
+    if eq(wa,213629682) { p(108,9) } else {}
+    if eq(wa,213710437) { p(108,14) } else {}
+    if eq(wa,242905831) { p(108,16) } else {}
+    if eq(wa,213728482) { p(108,20) } else {}
+    if eq(wa,213743988) { p(108,22) } else {}
+    if eq(wa,211529954) { p(108,31) } else {}
+    if eq(wa,211317490) { p(108,33) } else {}
+    if eq(wa,228325314) { p(108,39) } else {}
+  } else {
+    if eq(wa,245169395) { if eq(wb,14053) { p(108,1) } else {} } else {}
+    if eq(wa,217839984) { if eq(wb,1798386) { p(108,2) } else {} } else {}
+    if eq(wa,247019501) { if eq(wb,13036) { p(108,3) } else {} } else {}
+    if eq(wa,205223908) { if eq(wb,14185) { p(108,4) } else {} } else {}
+    if eq(wa,234632937) { if eq(wb,14962) { p(108,5) } else {} } else {}
+    if eq(wa,213447137) { if eq(wb,14835) { p(108,6) } else {} } else {}
+    if eq(wa,234634341) { if eq(wb,14962) { p(108,7) } else {} } else {}
+    if eq(wa,242989027) { if eq(wb,116) { p(108,8) } else {} } else {}
+    if eq(wa,247280370) { if eq(wb,14194) { p(108,12) } else {} } else {}
+    if eq(wa,228226167) { if eq(wb,101) { p(108,15) } else {} } else {}
+    if eq(wa,247215977) { if eq(wb,116) { p(108,17) } else {} } else {}
+    if eq(wa,213660402) { if eq(wb,14945) { p(108,18) } else {} } else {}
+    if eq(wa,217821932) { if eq(wb,13428) { p(108,19) } else {} } else {}
+    if eq(wa,234731369) { if eq(wb,13035) { p(108,21) } else {} } else {}
+    if eq(wa,242954470) { if eq(wb,101) { p(108,23) } else {} } else {}
+    if eq(wa,245004663) { if eq(wb,101) { p(108,34) } else {} } else {}
+    if eq(wa,240906593) { if eq(wb,116) { p(108,37) } else {} } else {}
+    if eq(wa,213728450) { if eq(wb,115) { p(108,40) } else {} } else {}
+  }
+  return g(108)
+}
+art shash(off:Int,ln:Int)->Int {
+  p(109,0)
+  p(110,0)
+  while lt(g(110),ln) {
+    p(109,add(mul(band(g(109),33554431),33),src(add(off,g(110)))))
+    p(110,add(g(110),1))
+  }
+  return band(g(109),4095)
+}
+art symeq(id:Int,off:Int,ln:Int)->Int {
+  p(111,add(200704,mul(id,4)))
+  p(112,add(eq(g(add(g(111),1)),ln),0))
+  if g(112) {
+    p(110,0)
+    p(113,g(g(111)))
+    while lt(g(110),ln) {
+      if eq(g(add(135168,add(g(113),g(110)))),src(add(off,g(110)))) {} else { p(112,0) }
+      p(110,add(g(110),1))
+    }
+  } else {}
+  return g(112)
+}
+art intrn(off:Int,ln:Int)->Int {
+  p(114,shash(off,ln))
+  p(115,g(add(217088,g(114))))
+  p(116,0)
+  while g(115) {
+    if symeq(g(115),off,ln) { p(116,g(115)) p(115,0) } else {
+      p(115,g(add(200707,mul(g(115),4))))
+    }
+  }
+  if g(116) {} else {
+    if lt(g(10),4095) {} else { bad() }
+    p(10,add(g(10),1))
+    p(116,g(10))
+    if lt(add(g(20),ln),65536) {} else { bad() }
+    p(110,0)
+    while lt(g(110),ln) {
+      p(add(135168,add(g(20),g(110))),src(add(off,g(110))))
+      p(110,add(g(110),1))
+    }
+    p(111,add(200704,mul(g(116),4)))
+    p(g(111),g(20))
+    p(add(g(111),1),ln)
+    p(add(g(111),2),g(114))
+    p(add(g(111),3),g(add(217088,g(114))))
+    p(add(217088,g(114)),g(116))
+    p(20,add(g(20),ln))
+  }
+  return g(116)
+}
+art scan()->Int {
+  skipw()
+  p(5,g(1))
+  p(4,0)
+  p(3,0)
+  p(117,src(g(1)))
+  if eq(g(117),-1) { p(2,0) p(6,0) } else {
+    if alpha(g(117)) {
+      while idch(src(g(1))) { p(1,add(g(1),1)) }
+      p(6,sub(g(1),g(5)))
+      p(2,1)
+      p(3,intrn(g(5),g(6)))
+      if lt(g(6),9) {
+        p(55,pk(g(5),g(6),0))
+        p(56,pk(g(5),g(6),4))
+        p(4,kwm(g(55),g(56)))
+      } else { p(4,0) }
+    } else {
+      if dig(g(117)) {
+        p(79,0)
+        while dig(src(g(1))) {
+          if lt(g(79),-214748364) { bad() } else {}
+          if eq(g(79),-214748364) { if lt(56,src(g(1))) { bad() } else {} } else {}
+          p(79,sub(mul(g(79),10),sub(src(g(1)),48)))
+          p(1,add(g(1),1))
+        }
+        p(2,2)
+        p(3,g(79))
+        p(6,sub(g(1),g(5)))
+      } else {
+        if lt(g(117),33) { bad() } else {}
+        if lt(126,g(117)) { bad() } else {}
+        p(2,g(117))
+        p(1,add(g(1),1))
+        p(6,1)
+      }
+    }
+  }
+  return 0
+}
+art expk(k:Int)->Int {
+  if eq(g(4),k) { scan() } else { bad() }
+  return 0
+}
+art expc(c:Int)->Int {
+  if eq(g(2),c) { scan() } else { bad() }
+  return 0
+}
+art rint()->Int {
+  p(78,0)
+  if eq(g(2),45) { p(78,1) scan() } else {}
+  if eq(g(2),2) {
+    if g(78) { p(79,g(3)) } else {
+      if eq(g(3),-2147483648) { bad() } else {}
+      p(79,sub(0,g(3)))
+    }
+    scan()
+  } else { bad() }
+  return g(79)
+}
+
+art ffind(m:Int,sm:Int)->Int {
+  p(47,0)
+  p(49,-1)
+  while lt(g(47),g(14)) {
+    if band(eq(g(add(250000,g(47))),m),eq(g(add(252000,g(47))),sm)) {
+      p(49,g(47))
+      p(47,g(14))
+    } else { p(47,add(g(47),1)) }
+  }
+  return g(49)
+}
+art mfind(sm:Int)->Int {
+  p(47,0)
+  p(49,-1)
+  while lt(g(47),g(11)) {
+    if eq(g(add(221184,g(47))),sm) { p(49,g(47)) p(47,g(11)) } else { p(47,add(g(47),1)) }
+  }
+  return g(49)
+}
+art pfind(sm:Int)->Int {
+  p(47,0)
+  p(49,-1)
+  while lt(g(47),g(23)) {
+    if eq(g(add(512,g(47))),sm) { p(49,g(47)) p(47,g(23)) } else { p(47,add(g(47),1)) }
+  }
+  return g(49)
+}
+art cfind(m:Int,sm:Int)->Int {
+  p(47,0)
+  p(49,-1)
+  while lt(g(47),g(15)) {
+    if band(eq(g(add(222000,g(47))),m),eq(g(add(222256,g(47))),sm)) {
+      p(49,g(47)) p(47,g(15))
+    } else { p(47,add(g(47),1)) }
+  }
+  return g(49)
+}
+art ifind(m:Int,sm:Int)->Int {
+  p(47,0)
+  p(49,-1)
+  while lt(g(47),g(16)) {
+    if band(eq(g(add(224000,g(47))),m),eq(g(add(224512,g(47))),sm)) {
+      p(49,g(47)) p(47,g(16))
+    } else { p(47,add(g(47),1)) }
+  }
+  return g(49)
+}
+
+art aovf()->Int { ec(113,9,185) ei(3) return ed(65,255,87,32) }
+art agrd()->Int { ec(65,255,206) eb(121,9) e(185) ei(5) return ed(65,255,87,32) }
+art asvc(off:Int)->Int { return ed(65,255,87,off) }
+art aprm(k:Int)->Int {
+  eb(139,69)
+  return e(add(16,mul(8,sub(sub(g(23),1),k))))
+}
+art aexpr()->Int {
+  if lt(g(38),120) {} else { bad() }
+  p(38,add(g(38),1))
+  if add(eq(g(2),2),eq(g(2),45)) {
+    p(45,rint())
+    ex(184,g(45))
+  } else {
+    if eq(g(2),1) {} else { bad() }
+    push(g(3))
+    push(g(4))
+    scan()
+    if eq(g(2),40) {
+      scan()
+      p(50,top()) pop()
+      p(49,top()) pop()
+      push(g(50))
+      if eq(g(50),33) {
+        asvc(0)
+      } else {
+        if add(eq(g(50),34),add(eq(g(50),35),eq(g(50),37))) {
+          aexpr()
+          eb(137,193)
+          if eq(top(),34) { asvc(8) } else {
+            if eq(top(),35) { asvc(16) } else { asvc(32) }
+          }
+        } else {
+          if eq(g(50),36) {
+            aexpr()
+            e(80)
+            expc(44)
+            aexpr()
+            ec(137,194,89)
+            asvc(24)
+          } else {
+            if add(add(eq(g(50),25),eq(g(50),26)),add(eq(g(50),27),add(eq(g(50),29),add(eq(g(50),30),add(eq(g(50),31),eq(g(50),32)))))) {
+              aexpr()
+              e(80)
+              expc(44)
+              aexpr()
+              ec(137,194,88)
+              if eq(top(),25) { eb(1,208) aovf() } else {}
+              if eq(top(),26) { eb(41,208) aovf() } else {}
+              if eq(top(),27) { ec(15,175,194) aovf() } else {}
+              if eq(top(),31) { eb(33,208) } else {}
+              if eq(top(),32) { ed(137,209,211,232) } else {}
+              if eq(top(),29) { eb(57,208) ec(15,148,192) ec(15,182,192) } else {}
+              if eq(top(),30) { eb(57,208) ec(15,156,192) ec(15,182,192) } else {}
+            } else {
+              p(46,ffind(0,g(49)))
+              if lt(g(46),0) { bad() } else {}
+              p(47,g(add(258000,g(46))))
+              push(g(46))
+              push(g(47))
+              p(48,0)
+              while lt(g(48),top()) {
+                if eq(g(2),41) { bad() } else {}
+                push(g(48))
+                aexpr()
+                e(80)
+                p(48,add(top(),1))
+                pop()
+                if lt(g(48),top()) { expc(44) } else {}
+              }
+              pop()
+              p(46,top())
+              pop()
+              agrd()
+              e(232)
+              afx(g(46),0)
+              ec(65,255,198)
+            }
+          }
+        }
+      }
+      pop()
+      expc(41)
+    } else {
+      pop()
+      p(49,top()) pop()
+      p(46,pfind(g(49)))
+      if lt(g(46),0) { bad() } else { aprm(g(46)) }
+    }
+  }
+  return p(38,sub(g(38),1))
+}
+art abody()->Int {
+  if lt(g(39),24) {} else { bad() }
+  p(39,add(g(39),1))
+  while eq(add(eq(g(2),125),add(eq(g(4),12),eq(g(2),0))),0) {
+    if eq(g(4),13) {
+      scan()
+      aexpr()
+      ed(133,192,15,132)
+      hole()
+      expc(123)
+      abody()
+      expc(125)
+      if eq(g(4),14) {
+        scan()
+        e(233)
+        p(50,pc())
+        ei(0)
+        fix()
+        push(g(50))
+        expc(123)
+        abody()
+        expc(125)
+        fix()
+      } else { fix() }
+    } else {
+      if eq(g(4),15) {
+        p(50,pc())
+        scan()
+        push(g(50))
+        aexpr()
+        ed(133,192,15,132)
+        hole()
+        expc(123)
+        abody()
+        expc(125)
+        e(233)
+        p(50,top()) pop()
+        p(45,top()) pop()
+        ei(sub(g(45),add(pc(),4)))
+        push(g(50))
+        fix()
+      } else {
+        if eq(g(4),16) {
+          scan()
+          aexpr()
+          if eq(g(2),59) { scan() } else {}
+          ed(133,192,117,9)
+          e(185) ei(2) asvc(32)
+        } else { aexpr() }
+      }
+    }
+  }
+  return p(39,sub(g(39),1))
+}
+art adecl()->Int {
+  if add(eq(g(4),10),eq(g(4),11)) { scan() } else { bad() }
+  if eq(g(2),1) {} else { bad() }
+  if lt(g(14),1024) {} else { bad() }
+  p(46,g(14))
+  if lt(-1,ffind(0,g(3))) { bad() } else {}
+  p(add(250000,g(46)),0)
+  p(add(252000,g(46)),g(3))
+  p(add(262000,g(46)),pc())
+  p(add(264000,g(46)),1)
+  p(14,add(g(14),1))
+  p(47,pk(g(5),g(6),0))
+  if band(eq(g(6),4),eq(g(47),232419565)) { p(22,g(46)) } else {}
+  scan()
+  expc(40)
+  p(23,0)
+  if eq(g(2),41) {} else {
+    p(47,1)
+    while g(47) {
+      if eq(g(2),1) {} else { bad() }
+      if lt(g(23),8) {} else { bad() }
+      p(add(512,g(23)),g(3))
+      p(23,add(g(23),1))
+      scan()
+      expc(58)
+      expk(38)
+      if eq(g(2),44) { scan() } else { p(47,0) }
+    }
+  }
+  p(add(258000,g(46)),g(23))
+  expc(41) expc(45) expc(62) expk(38) expc(123)
+  if g(23) { ed(85,72,137,229) } else {}
+  abody()
+  expk(12)
+  aexpr()
+  if g(23) { eb(93,194) eb(mul(8,g(23)),0) } else { e(195) }
+  return expc(125)
+}
+art moda()->Int {
+  p(58,524288)
+  p(14,0)
+  p(19,0)
+  p(22,-1)
+  p(40,0)
+  scan()
+  scan()
+  eb(65,190) ei(512)
+  e(233)
+  p(40,pc())
+  ei(0)
+  while add(eq(g(4),10),eq(g(4),11)) { adecl() }
+  if eq(g(2),0) {} else { bad() }
+  if lt(g(22),0) { bad() } else {}
+  ew(g(40),sub(g(add(262000,g(22))),add(g(40),4)))
+  p(47,0)
+  while lt(g(47),g(19)) {
+    p(45,g(add(470000,g(47))))
+    p(46,g(add(480000,g(47))))
+    ew(g(45),sub(g(add(262000,g(46))),add(g(45),4)))
+    p(47,add(g(47),1))
+  }
+  return 0
+}
+
+art nk(n:Int)->Int { return g(add(290000,mul(n,8))) }
+art nt(n:Int)->Int { return g(add(290001,mul(n,8))) }
+art na(n:Int)->Int { return g(add(290002,mul(n,8))) }
+art nb(n:Int)->Int { return g(add(290003,mul(n,8))) }
+art nc(n:Int)->Int { return g(add(290004,mul(n,8))) }
+art nd(n:Int)->Int { return g(add(290005,mul(n,8))) }
+art ne(n:Int)->Int { return g(add(290006,mul(n,8))) }
+art nf(n:Int)->Int { return g(add(290007,mul(n,8))) }
+art sna(n:Int,v:Int)->Int { return p(add(290002,mul(n,8)),v) }
+art snc(n:Int,v:Int)->Int { return p(add(290004,mul(n,8)),v) }
+art snt(n:Int,v:Int)->Int { return p(add(290001,mul(n,8)),v) }
+art node(k:Int,t:Int,a:Int,b:Int)->Int {
+  if lt(g(17),19998) {} else { bad() }
+  p(45,g(17))
+  p(17,add(g(17),1))
+  p(46,add(290000,mul(g(45),8)))
+  p(g(46),k)
+  p(add(g(46),1),t)
+  p(add(g(46),2),a)
+  p(add(g(46),3),b)
+  p(add(g(46),4),0)
+  p(add(g(46),5),0)
+  p(add(g(46),6),0)
+  p(add(g(46),7),0)
+  return g(45)
+}
+art rtype()->Int {
+  p(45,-1)
+  if eq(g(4),38) { scan() p(45,0) } else {
+    if eq(g(4),39) { scan() p(45,1) } else {
+      if eq(g(4),40) { scan() p(45,2) } else { bad() }
+    }
+  }
+  return g(45)
+}
+art bx(md:Int)->Int {
+  p(50,0)
+  if eq(md,1) {
+    push(g(81)) push(g(82))
+    expc(40)
+    p(95,add(g(95),1))
+    p(add(1700,g(95)),0)
+    if eq(g(2),41) {} else {
+      push(bx(0))
+      p(add(1700,g(95)),1)
+      while eq(g(2),44) {
+        scan()
+        push(bx(0))
+        p(add(1700,g(95)),add(g(add(1700,g(95))),1))
+      }
+    }
+    expc(41)
+    p(47,g(add(1700,g(95))))
+    p(95,sub(g(95),1))
+    p(46,g(18))
+    p(48,add(g(18),g(47)))
+    if lt(g(48),19999) {} else { bad() }
+    p(18,g(48))
+    p(49,g(47))
+    while g(49) {
+      p(49,sub(g(49),1))
+      p(add(450000,add(g(46),g(49))),top())
+      pop()
+    }
+    p(48,top()) pop()
+    p(49,top()) pop()
+    p(50,node(14,0,-1,g(46)))
+    snc(g(50),g(47))
+    p(add(290005,mul(g(50),8)),g(48))
+    p(add(290006,mul(g(50),8)),g(49))
+    p(add(290007,mul(g(50),8)),g(12))
+  } else {
+  if lt(g(38),120) {} else { bad() }
+  p(38,add(g(38),1))
+  if add(eq(g(2),2),eq(g(2),45)) {
+    p(50,node(1,0,rint(),0))
+  } else {
+    if eq(g(4),22) { scan() p(50,node(1,1,1,0)) } else {
+      if eq(g(4),23) { scan() p(50,node(1,1,0,0)) } else {
+        if eq(g(4),13) {
+          scan()
+          push(bx(0))
+          expc(123)
+          push(bx(0))
+          expc(125)
+          expk(14)
+          expc(123)
+          push(bx(0))
+          expc(125)
+          p(49,top()) pop()
+          p(48,top()) pop()
+          p(47,top()) pop()
+          p(50,node(13,nt(g(48)),g(47),g(48)))
+          snc(g(50),g(49))
+        } else {
+          if eq(g(4),21) {
+            scan()
+            if eq(g(2),1) {} else { bad() }
+            p(46,g(3))
+            scan()
+            if eq(g(2),46) {
+              scan()
+              if eq(g(2),1) {} else { bad() }
+              p(81,g(46)) p(82,g(3)) scan()
+              p(50,bx(1))
+            } else { p(81,0) p(82,g(46)) p(50,bx(1)) }
+          } else {
+            if eq(g(2),1) {} else { bad() }
+            push(g(3))
+            push(g(4))
+            scan()
+            if eq(g(2),46) {
+              scan()
+              pop()
+              p(46,top()) pop()
+              if eq(g(2),1) {} else { bad() }
+              p(81,g(46)) p(82,g(3)) scan()
+              p(50,bx(1))
+            } else {
+              if eq(g(2),40) {
+                p(46,top()) pop()
+                p(47,top()) pop()
+                if eq(g(46),17) {
+                  scan() expc(41) p(50,node(3,2,0,0))
+                } else {
+                  if eq(g(46),19) {
+                    scan() push(bx(0)) expc(41)
+                    p(48,top()) pop()
+                    p(50,node(4,0,g(48),0))
+                  } else {
+                    if eq(g(46),20) {
+                      scan() push(bx(0)) expc(44) push(bx(0)) expc(41)
+                      p(49,top()) pop() p(48,top()) pop()
+                      p(50,node(5,0,g(48),g(49)))
+                    } else {
+                      if eq(g(46),24) {
+                        scan() push(bx(0)) expc(41)
+                        p(48,top()) pop()
+                        p(50,node(6,1,g(48),0))
+                      } else {
+                        if eq(g(46),18) {
+                          scan() push(bx(0)) expc(44) push(bx(0)) expc(44)
+                          if eq(g(2),1) {} else { bad() }
+                          push(g(3)) scan() expc(41)
+                          p(49,top()) pop() p(48,top()) pop() p(47,top()) pop()
+                          p(50,node(15,0,g(47),g(48)))
+                          snc(g(50),-1)
+                          p(add(290005,mul(g(50),8)),g(49))
+                          p(add(290007,mul(g(50),8)),g(12))
+                        } else {
+                          if band(lt(24,g(46)),lt(g(46),31)) {
+                            push(g(46))
+                            scan() push(bx(0)) expc(44) push(bx(0)) expc(41)
+                            p(49,top()) pop() p(48,top()) pop() p(46,top()) pop()
+                            p(45,sub(g(46),18))
+                            p(50,node(g(45),add(lt(10,g(45)),0),g(48),g(49)))
+                          } else {
+                            p(81,0) p(82,g(47)) p(50,bx(1))
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              } else {
+                pop()
+                p(136,top()) pop()
+                p(46,pfind(g(136)))
+                if lt(-1,g(46)) {
+                  p(50,node(2,g(add(768,g(46))),g(46),0))
+                } else {
+                  p(46,cfind(g(12),g(136)))
+                  if lt(g(46),0) { bad() } else {}
+                  p(50,node(1,g(add(222512,g(46))),g(add(222768,g(46))),0))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  p(38,sub(g(38),1))
+  }
+  return g(50)
+}
+art bexpr()->Int { return bx(0) }
+art ceval(n:Int)->Int {
+  p(45,nk(n))
+  if eq(g(45),1) { p(93,na(n)) } else {
+    if eq(g(45),6) { p(93,add(eq(ceval(na(n)),0),0)) } else {
+      if eq(g(45),13) {
+        if ceval(na(n)) { p(93,ceval(nb(n))) } else { p(93,ceval(nc(n))) }
+      } else {
+        push(ceval(na(n)))
+        p(47,ceval(nb(n)))
+        p(46,top()) pop()
+        p(45,nk(n))
+        if eq(g(45),7) { p(93,add(g(46),g(47))) } else {
+          if eq(g(45),8) { p(93,sub(g(46),g(47))) } else {
+            if eq(g(45),9) { p(93,mul(g(46),g(47))) } else {
+              if eq(g(45),11) { p(93,add(eq(g(46),g(47)),0)) } else {
+                if eq(g(45),12) { p(93,add(lt(g(46),g(47)),0)) } else { bad() }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return g(93)
+}
+art bgeis(h:Int)->Int {
+  p(94,h)
+  while eq(g(4),16) {
+    scan()
+    push(g(94))
+    p(45,bexpr())
+    if eq(g(2),59) { scan() } else {}
+    p(46,top()) pop()
+    p(94,node(16,0,g(45),g(46)))
+  }
+  return g(94)
+}
+art bfn(vis:Int)->Int {
+  scan()
+  if eq(g(2),1) {} else { bad() }
+  if lt(g(14),1024) {} else { bad() }
+  p(66,g(14))
+  p(67,g(3))
+  if lt(-1,ffind(g(12),g(67))) { bad() } else {}
+  p(add(250000,g(66)),g(12))
+  p(add(252000,g(66)),g(67))
+  p(add(254000,g(66)),vis)
+  p(add(264000,g(66)),0)
+  p(14,add(g(14),1))
+  scan()
+  expc(40)
+  p(23,0)
+  if eq(g(2),41) {} else {
+    p(47,1)
+    while g(47) {
+      if eq(g(2),1) {} else { bad() }
+      if lt(g(23),8) {} else { bad() }
+      p(add(512,g(23)),g(3))
+      scan() expc(58)
+      p(45,rtype())
+      p(add(768,g(23)),g(45))
+      p(23,add(g(23),1))
+      if eq(g(2),44) { scan() } else { p(47,0) }
+    }
+  }
+  p(add(258000,g(66)),g(23))
+  expc(41) expc(45) expc(62)
+  p(add(256000,g(66)),rtype())
+  p(46,bgeis(0))
+  expc(123)
+  push(bgeis(g(46)))
+  expk(12)
+  p(add(260000,g(66)),bexpr())
+  p(add(286000,g(66)),top()) pop()
+  return expc(125)
+}
+art bcst()->Int {
+  scan()
+  p(48,1)
+  while g(48) {
+    if eq(g(2),1) {} else { bad() }
+    if lt(g(15),256) {} else { bad() }
+    p(67,g(3))
+    scan()
+    if eq(g(2),58) { scan() p(49,rtype()) } else { p(49,0) }
+    expc(61)
+    p(23,0)
+    p(50,bexpr())
+    p(add(222000,g(15)),g(12))
+    p(add(222256,g(15)),g(67))
+    p(add(222512,g(15)),g(49))
+    p(add(222768,g(15)),ceval(g(50)))
+    p(15,add(g(15),1))
+    if eq(g(2),59) { scan() } else {}
+    if eq(g(2),1) {
+      if g(4) { p(48,0) } else {}
+    } else { p(48,0) }
+  }
+  return 0
+}
+art bunit()->Int {
+  if lt(g(11),64) {} else { bad() }
+  p(12,g(11))
+  p(11,add(g(11),1))
+  p(45,g(4))
+  if add(eq(g(45),3),eq(g(45),4)) {
+    scan()
+    if eq(g(2),1) {} else { bad() }
+    p(add(221184,g(12)),g(3))
+    p(add(221248,g(12)),1)
+    scan()
+  } else {
+    if add(eq(g(45),1),eq(g(45),2)) {
+      p(add(221184,g(12)),0)
+      p(add(221248,g(12)),0)
+      p(13,g(12))
+      scan()
+      if eq(g(4),17) { scan() expk(40) p(26,1) } else {}
+    } else { bad() }
+  }
+  while add(eq(g(4),5),eq(g(4),6)) {
+    scan()
+    if eq(g(2),1) {} else { bad() }
+    if lt(g(16),256) {} else { bad() }
+    p(add(224000,g(16)),g(12))
+    p(add(224256,g(16)),g(3))
+    scan() expc(46)
+    if eq(g(2),1) {} else { bad() }
+    p(add(224512,g(16)),g(3))
+    p(add(224768,g(16)),-1)
+    p(16,add(g(16),1))
+    scan()
+  }
+  while add(eq(g(4),8),eq(g(4),9)) { bcst() }
+  while add(eq(g(4),7),add(eq(g(4),10),eq(g(4),11))) {
+    if eq(g(4),7) {
+      scan()
+      if add(eq(g(4),10),eq(g(4),11)) { bfn(1) } else { bad() }
+    } else { bfn(0) }
+  }
+  if eq(g(add(221248,g(12))),0) {
+    push(bgeis(0))
+    expk(12)
+    p(23,0)
+    p(50,bexpr())
+    p(46,top()) pop()
+    if lt(g(14),1024) {} else { bad() }
+    p(22,g(14))
+    p(add(250000,g(22)),g(12))
+    p(add(252000,g(22)),0)
+    p(add(254000,g(22)),0)
+    p(add(256000,g(22)),nt(g(50)))
+    p(add(258000,g(22)),0)
+    p(add(260000,g(22)),g(50))
+    p(add(286000,g(22)),g(46))
+    p(add(264000,g(22)),1)
+    p(14,add(g(14),1))
+  } else {}
+  return 0
+}
+art resfn(m:Int,q:Int,sm:Int)->Int {
+  p(93,-1)
+  if q {
+    p(45,mfind(q))
+    if lt(g(45),0) { bad() } else {}
+    p(46,ffind(g(45),sm))
+    if lt(g(46),0) { bad() } else {}
+    if eq(g(add(254000,g(46))),1) {} else { bad() }
+    p(93,g(46))
+  } else {
+    p(46,ffind(m,sm))
+    if lt(-1,g(46)) { p(93,g(46)) } else {
+      p(45,ifind(m,sm))
+      if lt(g(45),0) { bad() } else {}
+      p(46,g(add(224768,g(45))))
+      if lt(g(46),0) { bad() } else {}
+      p(93,g(46))
+    }
+  }
+  return g(93)
+}
+art resal()->Int {
+  p(97,0)
+  while lt(g(97),g(16)) {
+    p(45,mfind(g(add(224256,g(97)))))
+    if lt(g(45),0) { bad() } else {}
+    p(46,ffind(g(45),g(add(224512,g(97)))))
+    if lt(g(46),0) { bad() } else {}
+    if eq(g(add(254000,g(46))),1) {} else { bad() }
+    p(add(224768,g(97)),g(46))
+    p(97,add(g(97),1))
+  }
+  p(97,1)
+  while lt(g(97),g(17)) {
+    p(48,nk(g(97)))
+    if eq(g(48),14) {
+      p(49,resfn(nf(g(97)),ne(g(97)),nd(g(97))))
+      if eq(g(add(258000,g(49))),nc(g(97))) {} else { bad() }
+      sna(g(97),g(49))
+      snt(g(97),g(add(256000,g(49))))
+    } else {}
+    if eq(g(48),15) {
+      p(49,resfn(nf(g(97)),0,nd(g(97))))
+      if eq(g(add(258000,g(49))),2) {} else { bad() }
+      snc(g(97),g(49))
+      snt(g(97),g(add(256000,g(49))))
+    } else {}
+    p(97,add(g(97),1))
+  }
+  return 0
+}
+art typa(n:Int)->Int {
+  p(48,nk(n))
+  if eq(g(48),13) {
+    typa(na(n)) typa(nb(n)) typa(nc(n))
+    snt(n,nt(nb(n)))
+  } else {
+    if add(eq(g(48),4),eq(g(48),6)) { typa(na(n)) } else {}
+    if add(eq(g(48),5),band(lt(6,g(48)),lt(g(48),13))) {
+      typa(na(n)) typa(nb(n))
+    } else {}
+    if eq(g(48),14) {
+      p(47,0)
+      while lt(g(47),nc(n)) {
+        push(g(47))
+        typa(g(add(450000,add(nb(n),g(47)))))
+        p(47,add(top(),1)) pop()
+      }
+    } else {}
+    if eq(g(48),15) { typa(na(n)) typa(nb(n)) } else {}
+    if eq(g(48),16) { typa(na(n)) typa(nb(n)) } else {}
+  }
+  return nt(n)
+}
+art mrknd(n:Int)->Int {
+  if n {
+    p(48,nk(n))
+    if eq(g(48),14) {
+      p(49,na(n))
+      if g(add(264000,g(49))) {} else {
+        p(add(264000,g(49)),1)
+        p(add(500000,g(50)),g(49))
+        p(50,add(g(50),1))
+      }
+      p(47,0)
+      while lt(g(47),nc(n)) {
+        push(g(47))
+        mrknd(g(add(450000,add(nb(n),g(47)))))
+        p(47,add(top(),1)) pop()
+      }
+    } else {
+      if eq(g(48),15) {
+        p(49,nc(n))
+        if g(add(264000,g(49))) {} else {
+          p(add(264000,g(49)),1)
+          p(add(500000,g(50)),g(49))
+          p(50,add(g(50),1))
+        }
+        mrknd(na(n)) mrknd(nb(n))
+      } else {
+        if add(eq(g(48),4),eq(g(48),6)) { mrknd(na(n)) } else {}
+        if add(eq(g(48),5),band(lt(6,g(48)),lt(g(48),13))) { mrknd(na(n)) mrknd(nb(n)) } else {}
+        if eq(g(48),13) { mrknd(na(n)) mrknd(nb(n)) mrknd(nc(n)) } else {}
+        if eq(g(48),16) { mrknd(na(n)) mrknd(nb(n)) } else {}
+      }
+    }
+  } else {}
+  return 0
+}
+art reach()->Int {
+  p(500000,g(22))
+  p(50,1)
+  p(98,0)
+  while lt(g(98),g(50)) {
+    p(97,g(add(500000,g(98))))
+    p(98,add(g(98),1))
+    mrknd(g(add(286000,g(97))))
+    mrknd(g(add(260000,g(97))))
+  }
+  return 0
+}
+
+art em(w:Int)->Int {
+  if lt(pc(),g(58)) {} else { bad() }
+  p(add(524288,pc()),w)
+  return p(7,add(pc(),1))
+}
+art movz(d:Int,im:Int,hw:Int)->Int {
+  return em(add(add(1384120320,mul(hw,2097152)),add(mul(band(im,65535),32),d)))
+}
+art movk(d:Int,im:Int,hw:Int)->Int {
+  return em(add(add(1920991232,mul(hw,2097152)),add(mul(band(im,65535),32),d)))
+}
+art mimm(d:Int,v:Int)->Int {
+  p(116,band(v,65535))
+  p(117,shr(v,16))
+  if band(eq(g(116),0),lt(0,g(117))) {
+    movz(d,g(117),1)
+  } else {
+    movz(d,g(116),0)
+    if g(117) { movk(d,g(117),1) } else {}
+  }
+  return 0
+}
+art mrw(d:Int,s:Int)->Int { return em(add(704644064,add(mul(s,65536),d))) }
+art mrx(d:Int,s:Int)->Int { return em(add(-1442839584,add(mul(s,65536),d))) }
+art sxtw(d:Int,n:Int)->Int { return em(add(-1824490496,add(mul(n,32),d))) }
+art adxi(d:Int,n:Int,im:Int)->Int { return em(add(-1862270976,add(mul(band(im,4095),1024),add(mul(n,32),d)))) }
+art sbxi(d:Int,n:Int,im:Int)->Int { return em(add(-788529152,add(mul(band(im,4095),1024),add(mul(n,32),d)))) }
+art adwi(d:Int,n:Int,im:Int)->Int { return em(add(285212672,add(mul(band(im,4095),1024),add(mul(n,32),d)))) }
+art sswi(d:Int,n:Int,im:Int)->Int { return em(add(1895825408,add(mul(band(im,4095),1024),add(mul(n,32),d)))) }
+art aswr(d:Int,n:Int,m:Int)->Int { return em(add(721420288,add(mul(m,65536),add(mul(n,32),d)))) }
+art sswr(d:Int,n:Int,m:Int)->Int { return em(add(1795162112,add(mul(m,65536),add(mul(n,32),d)))) }
+art cmpw(n:Int,m:Int)->Int { return sswr(31,n,m) }
+art cmpi(n:Int,im:Int)->Int { return sswi(31,n,im) }
+art ldrw(t:Int,n:Int,of:Int)->Int { return em(add(-1186988032,add(mul(shr(of,2),1024),add(mul(n,32),t)))) }
+art strw(t:Int,n:Int,of:Int)->Int { return em(add(-1191182336,add(mul(shr(of,2),1024),add(mul(n,32),t)))) }
+art cset(d:Int,c:Int)->Int {
+  if band(c,1) { p(116,sub(c,1)) } else { p(116,add(c,1)) }
+  return em(add(446629856,add(mul(g(116),4096),d)))
+}
+art pshx()->Int { return em(-1447067680) }
+art popx(r:Int)->Int { return em(add(-1463713824,r)) }
+art mafx(w:Int,t:Int,k:Int)->Int {
+  if lt(g(19),9999) {} else { bad() }
+  p(add(470000,g(19)),pc())
+  p(add(480000,g(19)),t)
+  p(add(490000,g(19)),k)
+  p(19,add(g(19),1))
+  return em(w)
+}
+art bcnd(c:Int,t:Int)->Int { return mafx(add(1409286144,c),t,1) }
+art mfxa(at:Int)->Int {
+  p(116,sub(pc(),at))
+  return p(add(524288,at),add(g(add(524288,at)),mul(band(g(116),524287),32)))
+}
+art mfxb(at:Int)->Int {
+  p(116,sub(pc(),at))
+  return p(add(524288,at),add(g(add(524288,at)),band(g(116),67108863)))
+}
+art bprm(d:Int,k:Int)->Int {
+  return ldrw(d,29,add(16,mul(16,sub(sub(g(23),1),k))))
+}
+art flsh()->Int {
+  if lt(0,g(25)) {
+    if lt(g(25),4096) { sswi(19,19,g(25)) } else { mimm(2,g(25)) sswr(19,19,2) }
+    bcnd(3,3)
+    p(25,0)
+  } else {}
+  return 0
+}
+art cfold(n:Int)->Int {
+  p(91,0)
+  p(48,nk(n))
+  if band(lt(6,g(48)),lt(g(48),10)) {
+    if band(eq(nk(na(n)),1),eq(nk(nb(n)),1)) {
+      p(46,na(na(n))) p(47,na(nb(n)))
+      if eq(g(48),7) {
+        if lt(0,g(47)) { if lt(sub(2147483647,g(47)),g(46)) {} else { p(91,1) p(92,add(g(46),g(47))) } } else {
+          if lt(g(47),0) { if lt(g(46),sub(-2147483648,g(47))) {} else { p(91,1) p(92,add(g(46),g(47))) } } else { p(91,1) p(92,g(46)) }
+        }
+      } else {}
+      if eq(g(48),8) {
+        if lt(g(47),0) { if lt(add(2147483647,g(47)),g(46)) {} else { p(91,1) p(92,sub(g(46),g(47))) } } else {
+          if lt(0,g(47)) { if lt(g(46),add(-2147483648,g(47))) {} else { p(91,1) p(92,sub(g(46),g(47))) } } else { p(91,1) p(92,g(46)) }
+        }
+      } else {}
+      if eq(g(48),9) {
+        if band(lt(-40000,g(46)),lt(g(46),40000)) {
+          if band(lt(-40000,g(47)),lt(g(47),40000)) { p(91,1) p(92,mul(g(46),g(47))) } else {}
+        } else {}
+      } else {}
+    } else {}
+  } else {}
+  return g(91)
+}
+art gx(n:Int,md:Int)->Int {
+  p(93,0)
+  if eq(md,3) {
+    if eq(nk(nb(n)),1) {
+      gx(na(n),0)
+      p(25,add(g(25),1))
+      flsh()
+      mimm(1,na(nb(n)))
+    } else {
+      if eq(nk(nb(n)),2) {
+        gx(na(n),0)
+        p(25,add(g(25),1))
+        flsh()
+        bprm(1,na(nb(n)))
+      } else {
+        gx(na(n),0)
+        pshx()
+        gx(nb(n),0)
+        mrw(1,0)
+        popx(0)
+        flsh()
+      }
+    }
+    p(93,0)
+  } else {
+  if eq(md,4) {
+    if eq(nk(nb(n)),1) {
+      gx(na(n),0)
+      p(25,add(g(25),1))
+      flsh()
+      p(45,na(nb(n)))
+      if band(lt(-1,g(45)),lt(g(45),4096)) { cmpi(0,g(45)) } else { mimm(1,g(45)) cmpw(0,1) }
+    } else {
+      if eq(nk(nb(n)),2) {
+        gx(na(n),0)
+        p(25,add(g(25),1))
+        flsh()
+        bprm(1,na(nb(n)))
+        cmpw(0,1)
+      } else {
+        gx(na(n),0)
+        pshx()
+        gx(nb(n),0)
+        mrw(1,0)
+        popx(0)
+        flsh()
+        cmpw(0,1)
+      }
+    }
+    p(93,0)
+  } else {
+  if add(eq(md,1),eq(md,2)) {
+    p(48,nk(n))
+    if eq(g(48),6) {
+      p(25,add(g(25),1))
+      p(93,gx(na(n),sub(3,md)))
+    } else {
+      if add(eq(g(48),11),eq(g(48),12)) {
+        p(25,add(g(25),1))
+        gx(n,4)
+        p(45,pc())
+        if eq(nk(n),11) {
+          if eq(md,2) { em(1409286144) } else { em(1409286145) }
+        } else {
+          if eq(md,2) { em(1409286155) } else { em(1409286154) }
+        }
+        p(93,g(45))
+      } else {
+        gx(n,0)
+        flsh()
+        p(45,pc())
+        if eq(md,2) { em(889192448) } else { em(872415232) }
+        p(93,g(45))
+      }
+    }
+  } else {
+  if eq(nk(n),1) { p(25,add(g(25),1)) mimm(0,na(n)) } else {}
+  if eq(nk(n),2) { p(25,add(g(25),1)) bprm(0,na(n)) } else {}
+  if eq(nk(n),3) { p(25,add(g(25),1)) movz(0,0,0) } else {}
+  if eq(nk(n),4) {
+    p(25,add(g(25),1))
+    if eq(nk(na(n)),3) { p(25,add(g(25),1)) } else { gx(na(n),0) }
+    ldrw(0,20,4)
+  } else {}
+  if eq(nk(n),5) {
+    p(25,add(g(25),1))
+    if eq(nk(na(n)),3) { p(25,add(g(25),1)) } else { gx(na(n),0) }
+    gx(nb(n),0)
+    flsh()
+    cmpi(0,0)
+    bcnd(11,4)
+    ldrw(1,20,4)
+    cmpw(0,1)
+    bcnd(10,4)
+    adxi(9,20,8)
+    em(945842464)
+  } else {}
+  if eq(nk(n),6) {
+    p(25,add(g(25),1))
+    gx(na(n),0)
+    em(1375731712)
+  } else {}
+  if add(eq(nk(n),7),add(eq(nk(n),8),eq(nk(n),9))) {
+    p(25,add(g(25),1))
+    if cfold(n) {
+      p(25,add(g(25),2))
+      mimm(0,g(92))
+    } else {
+      gx(n,3)
+      if eq(nk(n),7) { aswr(0,0,1) bcnd(6,1) } else {}
+      if eq(nk(n),8) { sswr(0,0,1) bcnd(6,1) } else {}
+      if eq(nk(n),9) {
+        em(-1692304382)
+        sxtw(1,2)
+        em(-352255905)
+        bcnd(1,1)
+        mrw(0,2)
+      } else {}
+    }
+  } else {}
+  if eq(nk(n),10) {
+    p(25,add(g(25),1))
+    if band(eq(nk(nb(n)),1),lt(0,na(nb(n)))) {
+      push(na(nb(n)))
+      gx(na(n),0)
+      p(45,top()) pop()
+      p(25,add(g(25),1))
+      if eq(g(45),1) {} else { mimm(1,g(45)) em(448859136) }
+    } else {
+      gx(n,3)
+      mafx(872415233,2,1)
+      em(822084671)
+      em(1409286273)
+      movz(2,32768,1)
+      cmpw(0,2)
+      bcnd(0,1)
+      em(448859136)
+    }
+  } else {}
+  if add(eq(nk(n),11),eq(nk(n),12)) {
+    p(25,add(g(25),1))
+    gx(n,4)
+    if eq(nk(n),11) { cset(0,0) } else { cset(0,11) }
+  } else {}
+  if eq(nk(n),13) {
+    p(25,add(g(25),1))
+    push(gx(na(n),1))
+    gx(nb(n),0)
+    flsh()
+    p(46,pc())
+    em(335544320)
+    p(45,top()) pop()
+    mfxa(g(45))
+    push(g(46))
+    gx(nc(n),0)
+    flsh()
+    p(45,top()) pop()
+    mfxb(g(45))
+  } else {}
+  if eq(nk(n),14) {
+    p(25,add(g(25),1))
+    p(46,na(n)) p(47,nb(n)) p(48,nc(n))
+    p(49,0)
+    while lt(g(49),g(48)) {
+      push(g(46)) push(g(47)) push(g(48)) push(g(49))
+      gx(g(add(450000,add(g(47),g(49)))),0)
+      p(49,top()) pop() p(48,top()) pop() p(47,top()) pop() p(46,top()) pop()
+      pshx()
+      p(49,add(g(49),1))
+    }
+    flsh()
+    mafx(-1811939328,g(46),0)
+    mafx(889192450,6,1)
+    if lt(0,g(48)) { adxi(31,31,mul(16,g(48))) } else {}
+  } else {}
+  if eq(nk(n),15) {
+    p(25,add(g(25),1))
+    p(46,na(n)) p(47,nb(n)) p(48,nc(n))
+    push(g(47)) push(g(48))
+    gx(g(46),0)
+    pshx()
+    p(48,top()) pop() p(47,top()) pop()
+    push(g(48))
+    gx(g(47),0)
+    flsh()
+    popx(1)
+    movz(2,10000,0)
+    cmpw(1,2)
+    bcnd(8,5)
+    sbxi(31,31,48)
+    strw(1,31,32)
+    strw(0,31,16)
+    strw(31,31,0)
+    p(50,pc())
+    ldrw(1,31,32)
+    ldrw(2,31,0)
+    cmpw(2,1)
+    p(49,pc())
+    em(1409286146)
+    p(46,top()) pop()
+    mafx(-1811939328,g(46),0)
+    mafx(889192450,6,1)
+    strw(0,31,16)
+    ldrw(2,31,0)
+    adwi(2,2,1)
+    strw(2,31,0)
+    em(add(335544320,band(sub(g(50),pc()),67108863)))
+    mfxa(g(49))
+    ldrw(0,31,16)
+    adxi(31,31,48)
+  } else {}
+  if eq(nk(n),16) {
+    gx(na(n),0)
+    flsh()
+    mafx(872415232,5,1)
+    gx(nb(n),0)
+  } else {}
+  p(93,0)
+  }
+  }
+  }
+  return g(93)
+}
+art gex(n:Int)->Int { return gx(n,0) }
+art ggeis(h:Int)->Int {
+  if h {
+    ggeis(nb(h))
+    gex(na(h))
+    flsh()
+    mafx(872415232,5,1)
+  } else {}
+  return 0
+}
+art gfn(f:Int)->Int {
+  p(24,f)
+  p(23,g(add(258000,f)))
+  p(25,0)
+  p(add(262000,f),pc())
+  em(-1447068675)
+  adxi(29,31,0)
+  ggeis(g(add(286000,f)))
+  gex(g(add(260000,f)))
+  flsh()
+  movz(2,0,0)
+  adxi(31,29,0)
+  em(-1463714819)
+  return em(-698416192)
+}
+art modb()->Int {
+  p(58,16384)
+  p(11,0) p(13,-1) p(14,0) p(15,0) p(16,0) p(17,1) p(18,0) p(19,0) p(26,0) p(95,0)
+  scan()
+  while lt(0,g(2)) { bunit() }
+  if lt(g(13),0) { bad() } else {}
+  resal()
+  p(98,1)
+  while lt(g(98),g(17)) { typa(g(98)) p(98,add(g(98),1)) }
+  reach()
+  em(-1447134211)
+  adxi(29,31,0)
+  em(-1459530829)
+  mrw(19,0)
+  mrx(20,1)
+  movz(1,10000,0)
+  cmpw(19,1)
+  p(33,pc()) em(1409286152)
+  mafx(-1811939328,g(22),0)
+  p(34,pc()) em(889192450)
+  sxtw(0,0)
+  p(45,pc()) em(335544320)
+  mfxa(g(33))
+  movz(19,0,0)
+  movz(0,2,0)
+  movk(0,32768,1)
+  mfxa(g(34))
+  mfxb(g(45))
+  mrw(1,19)
+  em(-1455336525)
+  em(-1463649283)
+  em(-698416192)
+  p(120,pc()) movz(0,32768,1) mafx(335544320,6,2)
+  p(121,pc()) movz(0,1,0) movk(0,32768,1) mafx(335544320,6,2)
+  p(123,pc()) movz(0,3,0) movk(0,32768,1) mafx(335544320,6,2)
+  p(122,pc()) movz(19,0,0)
+  p(124,pc()) movz(0,2,0) movk(0,32768,1)
+  p(125,pc()) movz(2,1,0) adxi(31,29,0) em(-1463714819) em(-698416192)
+  p(97,0)
+  while lt(g(97),g(14)) {
+    if g(add(264000,g(97))) { gfn(g(97)) } else {}
+    p(97,add(g(97),1))
+  }
+  p(47,0)
+  while lt(g(47),g(19)) {
+    p(45,g(add(470000,g(47))))
+    p(46,g(add(480000,g(47))))
+    p(48,g(add(490000,g(47))))
+    if eq(g(48),0) {
+      p(49,sub(g(add(262000,g(46))),g(45)))
+      p(add(524288,g(45)),add(g(add(524288,g(45))),band(g(49),67108863)))
+    } else {
+      p(49,sub(g(add(119,g(46))),g(45)))
+      if eq(g(48),1) {
+        p(add(524288,g(45)),add(g(add(524288,g(45))),mul(band(g(49),524287),32)))
+      } else {
+        p(add(524288,g(45)),add(g(add(524288,g(45))),band(g(49),67108863)))
+      }
+    }
+    p(47,add(g(47),1))
+  }
+  return 0
+}
+
+art wd(v:Int)->Int {
+  write(band(v,255))
+  write(band(shr(v,8),255))
+  write(band(shr(v,16),255))
+  return write(shr(v,24))
+}
+art wq(v:Int)->Int { wd(v) return wd(0) }
+art wz()->Int { return wd(0) }
+art sect(nm:Int,ty:Int,fl:Int,of:Int)->Int {
+  wd(nm) wd(ty) wq(fl) wz() wz()
+  wq(of) wq(g(45))
+  if eq(ty,2) {
+    wd(3) wd(1) wq(8) wq(24)
+  } else {
+    wz() wz() wq(g(46)) wz() wz()
+  }
+  return 0
+}
+art elfa()->Int {
+  wd(1179403647) wd(65794) wz() wz()
+  wd(4063233) wd(1) wz() wz()
+  wz() wz() wq(64) wz()
+  wd(64) wd(4194304) wd(196613)
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  p(45,pc()) p(46,16) sect(1,1,6,496)
+  p(45,48) p(46,8) sect(10,2,0,384)
+  p(45,52) p(46,1) sect(18,3,0,432)
+  p(45,0) p(46,1) sect(26,1,0,496)
+  wz() wz() wz() wz() wz() wz()
+  wd(42) wd(65554) wz() wz() wd(pc()) wz()
+  wd(1970417152) wd(1819043182) wd(1932394597) wd(1635020153)
+  wd(1932394594) wd(1635021428) wd(1848508514) wd(778400879)
+  wd(760565319) wd(1667331187) wd(1650393195) wd(1667395436)
+  wd(6644847) wz() wz() wz()
+  p(47,0)
+  while lt(g(47),pc()) {
+    write(g(add(524288,g(47))))
+    p(47,add(g(47),1))
+  }
+  return 0
+}
+art elfb()->Int {
+  p(48,mul(pc(),4))
+  wd(1179403647) wd(65794) wz() wz()
+  wd(11993089) wd(1) wz() wz()
+  wz() wz() wq(64) wz()
+  wd(64) wd(4194304) wd(196613)
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  p(45,g(48)) p(46,4) sect(1,1,6,496)
+  p(45,48) p(46,8) sect(7,2,0,384)
+  p(45,53) p(46,1) sect(15,3,0,432)
+  p(45,0) p(46,1) sect(23,1,0,496)
+  wz() wz() wz() wz() wz() wz()
+  wd(39) wd(65554) wz() wz() wd(g(48)) wz()
+  wd(1702112768) wd(771781752) wd(1953331571) wd(771777121)
+  wd(1953657971) wd(771777121) wd(1702129518) wd(1431193390)
+  wd(1635021613) wd(1912630115) wd(1818586741) wd(1650419052)
+  wd(1936028793) wz() wz() wz()
+  p(47,0)
+  while lt(g(47),pc()) {
+    wd(g(add(524288,g(47))))
+    p(47,add(g(47),1))
+  }
+  return 0
+}
+art macho()->Int {
+  p(48,mul(pc(),4))
+  p(49,add(208,add(g(48),mul(band(pc(),1),4))))
+  wd(-17958193) wd(16777228) wz() wd(1)
+  wd(2) wd(176) wd(8192) wz()
+  wd(25) wd(152) wz() wz() wz() wz()
+  wq(0) wq(g(48)) wq(208) wq(g(48))
+  wd(7) wd(5) wd(1) wz()
+  wd(1702125407) wd(29816) wz() wz()
+  wd(1163157343) wd(21592) wz() wz()
+  wq(0) wq(g(48)) wd(208) wd(2)
+  wz() wz() wd(-2147482624) wz() wz() wz()
+  wd(2) wd(24) wd(g(49)) wd(1)
+  wd(add(g(49),16)) wd(16)
+  p(47,0)
+  while lt(g(47),pc()) {
+    wd(g(add(524288,g(47))))
+    p(47,add(g(47),1))
+  }
+  if band(pc(),1) { wz() } else {}
+  wd(1) wd(271) wq(0)
+  wd(1970429696) wd(1819043182) wd(2036490085) wd(7562612)
+  return 0
+}
+art detmd()->Int {
+  p(93,0)
+  scan()
+  if add(eq(g(4),3),eq(g(4),4)) { p(93,1) } else {
+    if add(eq(g(4),1),eq(g(4),2)) {
+      scan()
+      if eq(g(4),17) {
+        scan()
+        if eq(g(4),40) { p(93,1) } else { bad() }
+      } else {}
+    } else { bad() }
+  }
+  return g(93)
+}
+art main()->Int {
+  rdall()
+  p(10,0) p(20,0) p(7,0) p(8,0) p(38,0) p(39,0)
+  dettg()
+  p(21,detmd())
+  p(1,0)
+  if g(21) {
+    modb()
+    if g(60) { elfb() } else { macho() }
+  } else {
+    moda()
+    elfa()
+  }
+  return 0
+}

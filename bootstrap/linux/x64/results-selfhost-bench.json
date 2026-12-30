@@ -1,6 +1,6 @@
 {
   "schema": "runelle.selfhost-bench.v1",
-  "timestamp": "2026-12-30T12:21:26.174Z",
+  "timestamp": "2026-12-30T13:34:34.959Z",
   "trials": 15,
   "toolchain": {
     "node": "v22.23.5",
@@ -14,30 +14,30 @@
     "arch": "linux-x64"
   },
   "compiler": {
-    "runellec3": "/tmp/rn-selfhost-bench-sKEW0t/rc3",
-    "runtimeObj": "/tmp/rn-selfhost-bench-sKEW0t/runtime.o",
-    "entryObj": "/tmp/rn-selfhost-bench-sKEW0t/entry.o",
-    "runellecSrcBytes": 65301,
-    "runellecSrcSha256": "10f289e5bf128773cad28a8d5c4a80c19509dd7b38d7ad6e073796aa469d5e34",
-    "runellecObjBytes": 238388,
-    "runellecObjSha256": "ad1398b4d307307ab801deb769e7e512d2a472753365e38b1a89d3cdaadff972",
-    "runellecExeSha256": "31d8f1d3b61e1d574c56337d88a0a342224d43bf3fc320b1d58205d78b1b9d8d"
+    "runellec3": "/tmp/rn-selfhost-bench-Ke3TeM/rc3",
+    "runtimeObj": "/tmp/rn-selfhost-bench-Ke3TeM/runtime.o",
+    "entryObj": "/tmp/rn-selfhost-bench-Ke3TeM/entry.o",
+    "runellecSrcBytes": 65511,
+    "runellecSrcSha256": "4efa7c8c7b9e0f5a6a71fbc1e11338008273ad3de414a535fb5d555a0ce0d037",
+    "runellecObjBytes": 228993,
+    "runellecObjSha256": "14f5cfe2d3f6dba35347206d959043caea96042fd346bd624327737ab1226105",
+    "runellecExeSha256": "1de3f8710e7a01d93cf32ce814abf39bc5d408b558becff0ea971d4b384dad30"
   },
   "workloads": {
     "json": {
       "label": "Streaming JSON (stdlib/json.runelle, 103 docs)",
       "docCount": 103,
-      "textBytes": 8380,
+      "textBytes": 6968,
       "zeroIdiv": true,
       "summary": {
         "runellec3-selfhost": {
           "reps": 2000,
-          "cold_med_us": 28.476,
-          "cold_p95_us": 70.492,
-          "warm_batch_med_us": 19.682693500000003,
-          "warm_batch_p95_us": 32.3806,
-          "ns_per_doc_med": 191.09411165048544,
-          "ns_per_doc_p95": 314.3747572815534,
+          "cold_med_us": 23.141,
+          "cold_p95_us": 26.798,
+          "warm_batch_med_us": 14.942182,
+          "warm_batch_p95_us": 18.437175500000002,
+          "ns_per_doc_med": 145.06972815533982,
+          "ns_per_doc_p95": 179.00170388349514,
           "rss_med_kb": 676,
           "rss_max_kb": 680,
           "parity": "1545/1545",
@@ -45,12 +45,12 @@
         },
         "c-gcc": {
           "reps": 2000,
-          "cold_med_us": 34.615,
-          "cold_p95_us": 74.576,
-          "warm_batch_med_us": 25.1780045,
-          "warm_batch_p95_us": 34.218736,
-          "ns_per_doc_med": 244.44664563106795,
-          "ns_per_doc_p95": 332.22073786407765,
+          "cold_med_us": 35.739,
+          "cold_p95_us": 117.248,
+          "warm_batch_med_us": 25.5986215,
+          "warm_batch_p95_us": 31.990686,
+          "ns_per_doc_med": 248.53030582524272,
+          "ns_per_doc_p95": 310.5891844660194,
           "rss_med_kb": 680,
           "rss_max_kb": 684,
           "parity": "1545/1545",
@@ -58,12 +58,12 @@
         },
         "c-clang": {
           "reps": 2000,
-          "cold_med_us": 34.316,
-          "cold_p95_us": 42.371,
-          "warm_batch_med_us": 25.891699499999998,
-          "warm_batch_p95_us": 29.309268,
-          "ns_per_doc_med": 251.37572330097086,
-          "ns_per_doc_p95": 284.556,
+          "cold_med_us": 34.35,
+          "cold_p95_us": 76.388,
+          "warm_batch_med_us": 25.561419,
+          "warm_batch_p95_us": 34.348968500000005,
+          "ns_per_doc_med": 248.16911650485437,
+          "ns_per_doc_p95": 333.48513106796116,
           "rss_med_kb": 684,
           "rss_max_kb": 688,
           "parity": "1545/1545",
@@ -71,28 +71,28 @@
         },
         "rust": {
           "reps": 2000,
-          "cold_med_us": 39.424,
-          "cold_p95_us": 113.001,
-          "warm_batch_med_us": 31.5127105,
-          "warm_batch_p95_us": 39.0239755,
-          "ns_per_doc_med": 305.94864563106796,
-          "ns_per_doc_p95": 378.8735485436893,
+          "cold_med_us": 39.35,
+          "cold_p95_us": 72.157,
+          "warm_batch_med_us": 32.502236,
+          "warm_batch_p95_us": 40.116805500000005,
+          "ns_per_doc_med": 315.55568932038835,
+          "ns_per_doc_p95": 389.4835485436893,
           "rss_med_kb": 1116,
-          "rss_max_kb": 1140,
+          "rss_max_kb": 1124,
           "parity": "1545/1545",
           "checksum": "cb083f79d595894b"
         }
       },
       "ratios": {
-        "vs_gcc": 0.7817415991009137,
-        "vs_clang": 0.7601931846922603,
-        "vs_rust": 0.6245953835040626
+        "vs_gcc": 0.5837104158128202,
+        "vs_clang": 0.5845599573325723,
+        "vs_rust": 0.4597278168800448
       },
       "raw": {
         "runellec3-selfhost": [
           {
-            "cold_ns": 29191,
-            "warm_ns": 48458564,
+            "cold_ns": 22809,
+            "warm_ns": 34560652,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -100,71 +100,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 70492,
-            "warm_ns": 64761200,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 28428,
-            "warm_ns": 38447170,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 27676,
-            "warm_ns": 41087538,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 27946,
-            "warm_ns": 39555328,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 29207,
-            "warm_ns": 38890436,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 28446,
-            "warm_ns": 39539865,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 29575,
-            "warm_ns": 39789950,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 676
-          },
-          {
-            "cold_ns": 28612,
-            "warm_ns": 38495786,
+            "cold_ns": 23532,
+            "warm_ns": 29523058,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -172,8 +109,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 28367,
-            "warm_ns": 49036365,
+            "cold_ns": 23185,
+            "warm_ns": 36874351,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -181,8 +118,8 @@
             "rss_kb": 676
           },
           {
-            "cold_ns": 28476,
-            "warm_ns": 38272859,
+            "cold_ns": 25479,
+            "warm_ns": 29461629,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -190,8 +127,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 28457,
-            "warm_ns": 38167188,
+            "cold_ns": 23267,
+            "warm_ns": 28999267,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -199,8 +136,8 @@
             "rss_kb": 676
           },
           {
-            "cold_ns": 30183,
-            "warm_ns": 39169297,
+            "cold_ns": 23141,
+            "warm_ns": 30570194,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -208,8 +145,35 @@
             "rss_kb": 676
           },
           {
-            "cold_ns": 28719,
-            "warm_ns": 39365387,
+            "cold_ns": 22418,
+            "warm_ns": 29419202,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 676
+          },
+          {
+            "cold_ns": 23935,
+            "warm_ns": 29616802,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 676
+          },
+          {
+            "cold_ns": 23958,
+            "warm_ns": 30526178,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 676
+          },
+          {
+            "cold_ns": 22886,
+            "warm_ns": 29641974,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -217,8 +181,44 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 27920,
-            "warm_ns": 37694182,
+            "cold_ns": 22684,
+            "warm_ns": 29884364,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 22710,
+            "warm_ns": 29781383,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 676
+          },
+          {
+            "cold_ns": 22820,
+            "warm_ns": 31879820,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 676
+          },
+          {
+            "cold_ns": 22611,
+            "warm_ns": 29904360,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 26798,
+            "warm_ns": 31057417,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -228,17 +228,8 @@
         ],
         "c-gcc": [
           {
-            "cold_ns": 33861,
-            "warm_ns": 50356009,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 34503,
-            "warm_ns": 50111738,
+            "cold_ns": 35318,
+            "warm_ns": 53437187,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -246,17 +237,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 35123,
-            "warm_ns": 50200831,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 41905,
-            "warm_ns": 52493968,
+            "cold_ns": 35320,
+            "warm_ns": 49681299,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -264,17 +246,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 34981,
-            "warm_ns": 52655994,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 34412,
-            "warm_ns": 49420628,
+            "cold_ns": 34872,
+            "warm_ns": 60872540,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -282,26 +255,8 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 74576,
-            "warm_ns": 49487545,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 34214,
-            "warm_ns": 49974483,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 33714,
-            "warm_ns": 50670652,
+            "cold_ns": 41194,
+            "warm_ns": 52109426,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -309,8 +264,17 @@
             "rss_kb": 680
           },
           {
-            "cold_ns": 35060,
-            "warm_ns": 52168240,
+            "cold_ns": 34666,
+            "warm_ns": 48987859,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 93680,
+            "warm_ns": 50803256,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -318,35 +282,8 @@
             "rss_kb": 684
           },
           {
-            "cold_ns": 35431,
-            "warm_ns": 50117316,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 680
-          },
-          {
-            "cold_ns": 35302,
-            "warm_ns": 68437472,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 680
-          },
-          {
-            "cold_ns": 33622,
-            "warm_ns": 49576137,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 680
-          },
-          {
-            "cold_ns": 34146,
-            "warm_ns": 51983263,
+            "cold_ns": 117248,
+            "warm_ns": 50169389,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -354,8 +291,71 @@
             "rss_kb": 684
           },
           {
-            "cold_ns": 34615,
-            "warm_ns": 58383349,
+            "cold_ns": 34597,
+            "warm_ns": 49092207,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 38043,
+            "warm_ns": 50396590,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 34538,
+            "warm_ns": 51197243,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 35829,
+            "warm_ns": 52564082,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 35739,
+            "warm_ns": 50570330,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 35938,
+            "warm_ns": 51335088,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 38381,
+            "warm_ns": 63981372,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 680
+          },
+          {
+            "cold_ns": 35148,
+            "warm_ns": 54619502,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -365,17 +365,8 @@
         ],
         "c-clang": [
           {
-            "cold_ns": 34983,
-            "warm_ns": 53722791,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 35794,
-            "warm_ns": 56537020,
+            "cold_ns": 33904,
+            "warm_ns": 68697937,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -383,17 +374,8 @@
             "rss_kb": 688
           },
           {
-            "cold_ns": 33968,
-            "warm_ns": 58618536,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 688
-          },
-          {
-            "cold_ns": 33563,
-            "warm_ns": 51173194,
+            "cold_ns": 34054,
+            "warm_ns": 68113637,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -401,17 +383,8 @@
             "rss_kb": 684
           },
           {
-            "cold_ns": 34816,
-            "warm_ns": 53121443,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 688
-          },
-          {
-            "cold_ns": 39446,
-            "warm_ns": 50221772,
+            "cold_ns": 34986,
+            "warm_ns": 51301430,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -419,8 +392,8 @@
             "rss_kb": 684
           },
           {
-            "cold_ns": 34753,
-            "warm_ns": 53239347,
+            "cold_ns": 34287,
+            "warm_ns": 50007463,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -428,8 +401,8 @@
             "rss_kb": 688
           },
           {
-            "cold_ns": 34120,
-            "warm_ns": 51385716,
+            "cold_ns": 34459,
+            "warm_ns": 49976136,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -437,8 +410,35 @@
             "rss_kb": 684
           },
           {
-            "cold_ns": 35131,
-            "warm_ns": 50171447,
+            "cold_ns": 33928,
+            "warm_ns": 50817745,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 33614,
+            "warm_ns": 60178189,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 76388,
+            "warm_ns": 49896159,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 34112,
+            "warm_ns": 51033218,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -446,35 +446,8 @@
             "rss_kb": 688
           },
           {
-            "cold_ns": 33896,
-            "warm_ns": 49199016,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 34160,
-            "warm_ns": 55079232,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 34028,
-            "warm_ns": 50414255,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 684
-          },
-          {
-            "cold_ns": 33697,
-            "warm_ns": 57576296,
+            "cold_ns": 35210,
+            "warm_ns": 53896716,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -482,8 +455,17 @@
             "rss_kb": 688
           },
           {
-            "cold_ns": 34316,
-            "warm_ns": 51783399,
+            "cold_ns": 35409,
+            "warm_ns": 50826299,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 34247,
+            "warm_ns": 52851088,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -491,8 +473,26 @@
             "rss_kb": 688
           },
           {
-            "cold_ns": 42371,
-            "warm_ns": 49702735,
+            "cold_ns": 34350,
+            "warm_ns": 51027015,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 684
+          },
+          {
+            "cold_ns": 34398,
+            "warm_ns": 52181573,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 688
+          },
+          {
+            "cold_ns": 35149,
+            "warm_ns": 51122838,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -502,8 +502,8 @@
         ],
         "rust": [
           {
-            "cold_ns": 113001,
-            "warm_ns": 64636860,
+            "cold_ns": 38946,
+            "warm_ns": 65048370,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -511,35 +511,8 @@
             "rss_kb": 1124
           },
           {
-            "cold_ns": 38657,
-            "warm_ns": 78047951,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1116
-          },
-          {
-            "cold_ns": 38544,
-            "warm_ns": 62256545,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1116
-          },
-          {
-            "cold_ns": 38944,
-            "warm_ns": 64260846,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1116
-          },
-          {
-            "cold_ns": 38691,
-            "warm_ns": 60334525,
+            "cold_ns": 39350,
+            "warm_ns": 68202652,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -547,17 +520,17 @@
             "rss_kb": 1120
           },
           {
-            "cold_ns": 46821,
-            "warm_ns": 62995692,
+            "cold_ns": 39463,
+            "warm_ns": 72157177,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
             "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1116
+            "rss_kb": 1120
           },
           {
-            "cold_ns": 38644,
-            "warm_ns": 62524808,
+            "cold_ns": 38538,
+            "warm_ns": 65004472,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -565,8 +538,44 @@
             "rss_kb": 1108
           },
           {
-            "cold_ns": 39424,
-            "warm_ns": 63559170,
+            "cold_ns": 38612,
+            "warm_ns": 62514282,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1120
+          },
+          {
+            "cold_ns": 38550,
+            "warm_ns": 80233611,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1116
+          },
+          {
+            "cold_ns": 39154,
+            "warm_ns": 62207432,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1116
+          },
+          {
+            "cold_ns": 45292,
+            "warm_ns": 62593594,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1116
+          },
+          {
+            "cold_ns": 72157,
+            "warm_ns": 80142255,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -574,8 +583,8 @@
             "rss_kb": 1108
           },
           {
-            "cold_ns": 40054,
-            "warm_ns": 62098526,
+            "cold_ns": 41891,
+            "warm_ns": 67070862,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -583,8 +592,8 @@
             "rss_kb": 1116
           },
           {
-            "cold_ns": 38502,
-            "warm_ns": 61270338,
+            "cold_ns": 38769,
+            "warm_ns": 60300187,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -592,8 +601,17 @@
             "rss_kb": 1116
           },
           {
-            "cold_ns": 72592,
-            "warm_ns": 64127790,
+            "cold_ns": 39207,
+            "warm_ns": 65187504,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1096
+          },
+          {
+            "cold_ns": 39601,
+            "warm_ns": 62052006,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
@@ -601,40 +619,22 @@
             "rss_kb": 1116
           },
           {
-            "cold_ns": 103934,
-            "warm_ns": 63025421,
+            "cold_ns": 45781,
+            "warm_ns": 62516344,
+            "reps": 2000,
+            "count": 103,
+            "checksum": "cb083f79d595894b",
+            "warm_checksum": "e0536dad67a50073",
+            "rss_kb": 1108
+          },
+          {
+            "cold_ns": 41849,
+            "warm_ns": 61565896,
             "reps": 2000,
             "count": 103,
             "checksum": "cb083f79d595894b",
             "warm_checksum": "e0536dad67a50073",
             "rss_kb": 1116
-          },
-          {
-            "cold_ns": 39942,
-            "warm_ns": 62009391,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1112
-          },
-          {
-            "cold_ns": 44829,
-            "warm_ns": 68920105,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1100
-          },
-          {
-            "cold_ns": 38557,
-            "warm_ns": 64244425,
-            "reps": 2000,
-            "count": 103,
-            "checksum": "cb083f79d595894b",
-            "warm_checksum": "e0536dad67a50073",
-            "rss_kb": 1140
           }
         ]
       }
@@ -647,12 +647,12 @@
       "summary": {
         "runellec3-selfhost": {
           "reps": 1000,
-          "cold_med_us": 22.307,
-          "cold_p95_us": 34.292,
-          "warm_batch_med_us": 8.090392,
-          "warm_batch_p95_us": 12.125,
-          "ns_per_doc_med": 7.8930653658536585,
-          "ns_per_doc_p95": 11.829268292682928,
+          "cold_med_us": 20.856,
+          "cold_p95_us": 29.94,
+          "warm_batch_med_us": 7.976896,
+          "warm_batch_p95_us": 15.407093999999999,
+          "ns_per_doc_med": 7.78233756097561,
+          "ns_per_doc_p95": 15.031311219512196,
           "rss_med_kb": 928,
           "rss_max_kb": 932,
           "parity": "15375/15375",
@@ -660,12 +660,12 @@
         },
         "c-gcc": {
           "reps": 1000,
-          "cold_med_us": 30.899,
-          "cold_p95_us": 38.486,
-          "warm_batch_med_us": 16.726689999999998,
-          "warm_batch_p95_us": 19.417651000000003,
-          "ns_per_doc_med": 16.318721951219512,
-          "ns_per_doc_p95": 18.94404975609756,
+          "cold_med_us": 32.921,
+          "cold_p95_us": 72.112,
+          "warm_batch_med_us": 16.807239000000003,
+          "warm_batch_p95_us": 21.896255,
+          "ns_per_doc_med": 16.397306341463416,
+          "ns_per_doc_p95": 21.3622,
           "rss_med_kb": 940,
           "rss_max_kb": 944,
           "parity": "15375/15375",
@@ -673,12 +673,12 @@
         },
         "c-clang": {
           "reps": 1000,
-          "cold_med_us": 33.741,
-          "cold_p95_us": 155.066,
-          "warm_batch_med_us": 16.572912,
-          "warm_batch_p95_us": 23.570365000000002,
-          "ns_per_doc_med": 16.16869463414634,
-          "ns_per_doc_p95": 22.995478048780488,
+          "cold_med_us": 32.492,
+          "cold_p95_us": 70.892,
+          "warm_batch_med_us": 16.514718000000002,
+          "warm_batch_p95_us": 31.181598,
+          "ns_per_doc_med": 16.11192,
+          "ns_per_doc_p95": 30.421071219512196,
           "rss_med_kb": 944,
           "rss_max_kb": 948,
           "parity": "15375/15375",
@@ -686,12 +686,12 @@
         },
         "rust": {
           "reps": 1000,
-          "cold_med_us": 18.244,
-          "cold_p95_us": 25.531,
-          "warm_batch_med_us": 6.2813930000000004,
-          "warm_batch_p95_us": 11.644266,
-          "ns_per_doc_med": 6.1281882926829265,
-          "ns_per_doc_p95": 11.360259512195121,
+          "cold_med_us": 18.918,
+          "cold_p95_us": 84.832,
+          "warm_batch_med_us": 6.256418,
+          "warm_batch_p95_us": 16.617677,
+          "ns_per_doc_med": 6.10382243902439,
+          "ns_per_doc_p95": 16.21236780487805,
           "rss_med_kb": 1376,
           "rss_max_kb": 1380,
           "parity": "15375/15375",
@@ -699,15 +699,24 @@
         }
       },
       "ratios": {
-        "vs_gcc": 0.4836815891249255,
-        "vs_clang": 0.48816961074794823,
-        "vs_rust": 1.2879932842921944
+        "vs_gcc": 0.47461073172101614,
+        "vs_clang": 0.48301739091154927,
+        "vs_rust": 1.274994094064687
       },
       "raw": {
         "runellec3-selfhost": [
           {
-            "cold_ns": 34292,
-            "warm_ns": 8263094,
+            "cold_ns": 20726,
+            "warm_ns": 7876943,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
+          },
+          {
+            "cold_ns": 19097,
+            "warm_ns": 7869945,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -715,26 +724,8 @@
             "rss_kb": 932
           },
           {
-            "cold_ns": 21915,
-            "warm_ns": 7888334,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 19557,
-            "warm_ns": 8045844,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 20102,
-            "warm_ns": 7762856,
+            "cold_ns": 19650,
+            "warm_ns": 7788920,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -742,8 +733,8 @@
             "rss_kb": 932
           },
           {
-            "cold_ns": 19461,
-            "warm_ns": 7897534,
+            "cold_ns": 21734,
+            "warm_ns": 12187423,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -751,8 +742,8 @@
             "rss_kb": 928
           },
           {
-            "cold_ns": 21850,
-            "warm_ns": 7664033,
+            "cold_ns": 29940,
+            "warm_ns": 7775609,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -760,44 +751,8 @@
             "rss_kb": 928
           },
           {
-            "cold_ns": 22307,
-            "warm_ns": 7782495,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 25617,
-            "warm_ns": 12125000,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 30088,
-            "warm_ns": 8389494,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 22491,
-            "warm_ns": 8090392,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 928
-          },
-          {
-            "cold_ns": 22014,
-            "warm_ns": 8328999,
+            "cold_ns": 22672,
+            "warm_ns": 7712955,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -805,17 +760,8 @@
             "rss_kb": 932
           },
           {
-            "cold_ns": 30699,
-            "warm_ns": 7723885,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 932
-          },
-          {
-            "cold_ns": 28315,
-            "warm_ns": 8732741,
+            "cold_ns": 21229,
+            "warm_ns": 7619270,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -823,8 +769,8 @@
             "rss_kb": 928
           },
           {
-            "cold_ns": 20282,
-            "warm_ns": 8252515,
+            "cold_ns": 20856,
+            "warm_ns": 7791233,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -832,19 +778,73 @@
             "rss_kb": 928
           },
           {
-            "cold_ns": 24258,
-            "warm_ns": 8189823,
+            "cold_ns": 19194,
+            "warm_ns": 8127409,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
+          },
+          {
+            "cold_ns": 19896,
+            "warm_ns": 8646007,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
             "warm_checksum": "ce51f3b10531244a",
             "rss_kb": 932
+          },
+          {
+            "cold_ns": 20099,
+            "warm_ns": 7976896,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
+          },
+          {
+            "cold_ns": 25740,
+            "warm_ns": 8428873,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
+          },
+          {
+            "cold_ns": 20450,
+            "warm_ns": 15407094,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 932
+          },
+          {
+            "cold_ns": 25018,
+            "warm_ns": 11080741,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
+          },
+          {
+            "cold_ns": 25398,
+            "warm_ns": 8581844,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 928
           }
         ],
         "c-gcc": [
           {
-            "cold_ns": 27822,
-            "warm_ns": 16923713,
+            "cold_ns": 41405,
+            "warm_ns": 16536202,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -852,8 +852,26 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 32717,
-            "warm_ns": 16571042,
+            "cold_ns": 32921,
+            "warm_ns": 16578632,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 35880,
+            "warm_ns": 16512513,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 72112,
+            "warm_ns": 16807239,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -861,35 +879,8 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 30899,
-            "warm_ns": 16419324,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 30945,
-            "warm_ns": 17369519,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 29243,
-            "warm_ns": 16214621,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 34063,
-            "warm_ns": 16613285,
+            "cold_ns": 29432,
+            "warm_ns": 17500811,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -897,17 +888,8 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 29778,
-            "warm_ns": 17135479,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 30203,
-            "warm_ns": 17027052,
+            "cold_ns": 33121,
+            "warm_ns": 16414632,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -915,8 +897,8 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 29035,
-            "warm_ns": 16326854,
+            "cold_ns": 47910,
+            "warm_ns": 17028071,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -924,8 +906,35 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 35220,
-            "warm_ns": 16275682,
+            "cold_ns": 31109,
+            "warm_ns": 16824809,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 33919,
+            "warm_ns": 16951902,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 29366,
+            "warm_ns": 16674257,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 30719,
+            "warm_ns": 16514909,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -933,8 +942,8 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 29999,
-            "warm_ns": 18413912,
+            "cold_ns": 70364,
+            "warm_ns": 21896255,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -942,8 +951,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 30454,
-            "warm_ns": 19417651,
+            "cold_ns": 29267,
+            "warm_ns": 17239016,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -951,8 +960,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 38486,
-            "warm_ns": 16175207,
+            "cold_ns": 29704,
+            "warm_ns": 17007616,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -960,17 +969,8 @@
             "rss_kb": 940
           },
           {
-            "cold_ns": 36498,
-            "warm_ns": 16726690,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 31958,
-            "warm_ns": 18950898,
+            "cold_ns": 30164,
+            "warm_ns": 16780771,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -980,8 +980,35 @@
         ],
         "c-clang": [
           {
-            "cold_ns": 29387,
-            "warm_ns": 15980715,
+            "cold_ns": 29184,
+            "warm_ns": 16837712,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 36501,
+            "warm_ns": 16514718,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 28213,
+            "warm_ns": 16334367,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 944
+          },
+          {
+            "cold_ns": 28881,
+            "warm_ns": 15888039,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -989,8 +1016,8 @@
             "rss_kb": 948
           },
           {
-            "cold_ns": 90604,
-            "warm_ns": 17124265,
+            "cold_ns": 32400,
+            "warm_ns": 16374041,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -998,8 +1025,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 29672,
-            "warm_ns": 16694556,
+            "cold_ns": 32648,
+            "warm_ns": 15681539,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1007,8 +1034,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 149167,
-            "warm_ns": 16214016,
+            "cold_ns": 36212,
+            "warm_ns": 16320720,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1016,8 +1043,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 37146,
-            "warm_ns": 16572912,
+            "cold_ns": 32492,
+            "warm_ns": 18504275,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1025,8 +1052,8 @@
             "rss_kb": 948
           },
           {
-            "cold_ns": 37811,
-            "warm_ns": 16467552,
+            "cold_ns": 30918,
+            "warm_ns": 31181598,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1034,8 +1061,8 @@
             "rss_kb": 948
           },
           {
-            "cold_ns": 155066,
-            "warm_ns": 16717487,
+            "cold_ns": 29141,
+            "warm_ns": 16093373,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1043,8 +1070,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 41382,
-            "warm_ns": 23570365,
+            "cold_ns": 34671,
+            "warm_ns": 16725108,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1052,17 +1079,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 33741,
-            "warm_ns": 16039465,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 944
-          },
-          {
-            "cold_ns": 30361,
-            "warm_ns": 16100924,
+            "cold_ns": 70892,
+            "warm_ns": 17267093,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1070,8 +1088,8 @@
             "rss_kb": 948
           },
           {
-            "cold_ns": 28562,
-            "warm_ns": 16862755,
+            "cold_ns": 28771,
+            "warm_ns": 15740063,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1079,26 +1097,8 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 31287,
-            "warm_ns": 16227661,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 948
-          },
-          {
-            "cold_ns": 41824,
-            "warm_ns": 19359950,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 948
-          },
-          {
-            "cold_ns": 29780,
-            "warm_ns": 15726918,
+            "cold_ns": 34829,
+            "warm_ns": 17105491,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1106,28 +1106,19 @@
             "rss_kb": 944
           },
           {
-            "cold_ns": 33416,
-            "warm_ns": 16678052,
+            "cold_ns": 41202,
+            "warm_ns": 17032444,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
             "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 948
+            "rss_kb": 944
           }
         ],
         "rust": [
           {
-            "cold_ns": 19772,
-            "warm_ns": 6357881,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1380
-          },
-          {
-            "cold_ns": 17910,
-            "warm_ns": 6862095,
+            "cold_ns": 14369,
+            "warm_ns": 6033217,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1135,17 +1126,35 @@
             "rss_kb": 1376
           },
           {
-            "cold_ns": 13710,
-            "warm_ns": 6057551,
+            "cold_ns": 14062,
+            "warm_ns": 6224200,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
             "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1372
+            "rss_kb": 1376
           },
           {
-            "cold_ns": 24741,
-            "warm_ns": 8933987,
+            "cold_ns": 37416,
+            "warm_ns": 6287380,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1376
+          },
+          {
+            "cold_ns": 18918,
+            "warm_ns": 6456328,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1380
+          },
+          {
+            "cold_ns": 17436,
+            "warm_ns": 6256418,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1153,17 +1162,26 @@
             "rss_kb": 1360
           },
           {
-            "cold_ns": 17492,
-            "warm_ns": 6025727,
+            "cold_ns": 17829,
+            "warm_ns": 6016226,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
             "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1368
+            "rss_kb": 1372
           },
           {
-            "cold_ns": 14365,
-            "warm_ns": 6281393,
+            "cold_ns": 15856,
+            "warm_ns": 6098038,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1360
+          },
+          {
+            "cold_ns": 19785,
+            "warm_ns": 6016745,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
@@ -1171,85 +1189,67 @@
             "rss_kb": 1376
           },
           {
-            "cold_ns": 16526,
-            "warm_ns": 7106919,
+            "cold_ns": 20695,
+            "warm_ns": 6243973,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1376
+          },
+          {
+            "cold_ns": 19247,
+            "warm_ns": 9312113,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1360
+          },
+          {
+            "cold_ns": 18399,
+            "warm_ns": 6217667,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1380
+          },
+          {
+            "cold_ns": 25149,
+            "warm_ns": 16617677,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1376
+          },
+          {
+            "cold_ns": 84832,
+            "warm_ns": 6365891,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1360
+          },
+          {
+            "cold_ns": 21933,
+            "warm_ns": 6306454,
+            "reps": 1000,
+            "count": 1025,
+            "checksum": "1c796ca663eebd79",
+            "warm_checksum": "ce51f3b10531244a",
+            "rss_kb": 1380
+          },
+          {
+            "cold_ns": 18309,
+            "warm_ns": 10594922,
             "reps": 1000,
             "count": 1025,
             "checksum": "1c796ca663eebd79",
             "warm_checksum": "ce51f3b10531244a",
             "rss_kb": 1364
-          },
-          {
-            "cold_ns": 15721,
-            "warm_ns": 6092031,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1380
-          },
-          {
-            "cold_ns": 19276,
-            "warm_ns": 11644266,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1380
-          },
-          {
-            "cold_ns": 15603,
-            "warm_ns": 6180339,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1364
-          },
-          {
-            "cold_ns": 20025,
-            "warm_ns": 6028947,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1380
-          },
-          {
-            "cold_ns": 18244,
-            "warm_ns": 6138716,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1376
-          },
-          {
-            "cold_ns": 25531,
-            "warm_ns": 6109396,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1376
-          },
-          {
-            "cold_ns": 22811,
-            "warm_ns": 6818065,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1376
-          },
-          {
-            "cold_ns": 18981,
-            "warm_ns": 6797922,
-            "reps": 1000,
-            "count": 1025,
-            "checksum": "1c796ca663eebd79",
-            "warm_checksum": "ce51f3b10531244a",
-            "rss_kb": 1376
           }
         ]
       }

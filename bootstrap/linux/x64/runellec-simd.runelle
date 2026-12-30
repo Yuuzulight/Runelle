@@ -1,0 +1,754 @@
+system
+art bad()->Int { return abort(2) }
+art g(i:Int)->Int { return get(i) }
+art p(i:Int,v:Int)->Int { return put(i,v) }
+art pc()->Int { return g(3) }
+art e(b:Int)->Int {
+  if lt(pc(),65536) {} else { bad() }
+  p(add(131072,pc()),band(b,255))
+  return p(3,add(pc(),1))
+}
+art eb(a:Int,b:Int)->Int { e(a) return e(b) }
+art ew(at:Int,v:Int)->Int {
+  if lt(at,0) { bad() } else {}
+  if lt(65532,at) { bad() } else {}
+  p(add(131072,at),band(v,255))
+  p(add(131073,at),band(shr(v,8),255))
+  p(add(131074,at),band(shr(v,16),255))
+  return p(add(131075,at),shr(v,24))
+}
+art ei(v:Int)->Int {
+  p(10,pc())
+  p(3,add(pc(),4))
+  return ew(g(10),v)
+}
+art isb(v:Int)->Int { return band(lt(-129,v),lt(v,128)) }
+art align()->Int {
+  while band(pc(),15) { e(144) }
+  return 0
+}
+art lbl(id:Int)->Int {
+  p(11,add(g(7),id))
+  if lt(g(add(100,g(11))),0) {} else { bad() }
+  return p(add(100,g(11)),pc())
+}
+art rel(id:Int)->Int {
+  if lt(g(4),1000) {} else { bad() }
+  p(add(1000,g(4)),pc())
+  p(add(2000,g(4)),add(g(7),id))
+  p(4,add(g(4),1))
+  return ei(0)
+}
+art rslv()->Int {
+  p(11,0)
+  while lt(g(11),g(4)) {
+    p(12,g(add(1000,g(11))))
+    p(13,g(add(100,g(add(2000,g(11))))))
+    if lt(g(13),0) { bad() } else {}
+    ew(g(12),sub(g(13),add(g(12),4)))
+    p(11,add(g(11),1))
+  }
+  return 0
+}
+art xb(x:Int)->Int {
+  if lt(x,0) { p(12,0) } else { p(12,x) }
+  return g(12)
+}
+art rex(w:Int,r:Int,x:Int,b:Int)->Int {
+  p(17,add(add(64,mul(w,8)),add(add(mul(band(shr(r,3),1),4),mul(band(shr(x,3),1),2)),band(shr(b,3),1))))
+  if eq(g(17),64) {} else { e(g(17)) }
+  return 0
+}
+art mrm(md:Int,rg:Int,rm:Int)->Int {
+  return e(add(add(mul(band(md,3),64),mul(band(rg,7),8)),band(rm,7)))
+}
+art sib(ss:Int,ix:Int,bs:Int)->Int {
+  return e(add(add(mul(band(ss,3),64),mul(band(ix,7),8)),band(bs,7)))
+}
+art mem(rg:Int,bs:Int,ix:Int,ss:Int)->Int {
+  p(14,add(eq(band(bs,7),5),0))
+  p(15,add(lt(-1,ix),0))
+  if band(g(15),eq(ix,4)) { bad() } else {}
+  if add(g(15),eq(band(bs,7),4)) {
+    mrm(g(14),rg,4)
+    if g(15) { sib(ss,ix,bs) } else { sib(0,4,bs) }
+  } else {
+    mrm(g(14),rg,bs)
+  }
+  if g(14) { e(0) } else {}
+  return 0
+}
+art vexem(cf:Int,rg:Int,vv:Int,bs:Int)->Int {
+  p(18,band(cf,3))
+  p(19,band(shr(cf,2),3))
+  p(20,band(shr(cf,4),1))
+  p(21,band(shr(cf,5),1))
+  p(22,band(shr(rg,3),1))
+  p(23,band(shr(g(16),3),1))
+  p(17,band(shr(bs,3),1))
+  if band(band(eq(g(18),1),eq(g(21),0)),band(eq(g(23),0),eq(g(17),0))) {
+    e(197)
+    e(add(add(mul(sub(1,g(22)),128),mul(sub(15,band(vv,15)),8)),add(mul(g(20),4),g(19))))
+  } else {
+    e(196)
+    e(add(add(mul(sub(1,g(22)),128),mul(sub(1,g(23)),64)),add(mul(sub(1,g(17)),32),g(18))))
+    e(add(add(mul(g(21),128),mul(sub(15,band(vv,15)),8)),add(mul(g(20),4),g(19))))
+  }
+  return 0
+}
+art vex(cf:Int,rg:Int,vv:Int,bs:Int)->Int {
+  p(16,0)
+  return vexem(cf,rg,vv,bs)
+}
+art vexm(cf:Int,rg:Int,ix:Int,bs:Int)->Int {
+  p(16,xb(ix))
+  return vexem(cf,rg,0,bs)
+}
+
+art ret()->Int { return e(195) }
+art pushq(r:Int)->Int { rex(0,0,0,r) return e(add(80,band(r,7))) }
+art popq(r:Int)->Int { rex(0,0,0,r) return e(add(88,band(r,7))) }
+art shlqi(d:Int,im:Int)->Int { rex(1,0,0,d) e(193) mrm(3,4,d) return e(im) }
+art sarqi(d:Int,im:Int)->Int { rex(1,0,0,d) e(193) mrm(3,7,d) return e(im) }
+art movq(d:Int,s:Int)->Int { rex(1,s,0,d) e(137) return mrm(3,s,d) }
+art movdi(d:Int,im:Int)->Int { rex(0,0,0,d) e(add(184,band(d,7))) return ei(im) }
+art ldd(d:Int,bs:Int,ix:Int,ss:Int)->Int { rex(0,d,xb(ix),bs) e(139) return mem(d,bs,ix,ss) }
+art strm(bs:Int,ix:Int,ss:Int,s:Int)->Int { rex(0,s,xb(ix),bs) e(137) return mem(s,bs,ix,ss) }
+art ldzxb(d:Int,bs:Int,ix:Int,ss:Int)->Int { rex(0,d,xb(ix),bs) eb(15,182) return mem(d,bs,ix,ss) }
+art msxd(d:Int,s:Int)->Int { rex(1,d,0,s) e(99) return mrm(3,d,s) }
+art ldsx(d:Int,bs:Int,ix:Int,ss:Int)->Int { rex(1,d,xb(ix),bs) e(99) return mem(d,bs,ix,ss) }
+art lea(d:Int,bs:Int,ix:Int,ss:Int)->Int { rex(1,d,xb(ix),bs) e(141) return mem(d,bs,ix,ss) }
+art xord(d:Int,s:Int)->Int { rex(0,s,0,d) e(49) return mrm(3,s,d) }
+art xorq(d:Int,s:Int)->Int { rex(1,s,0,d) e(49) return mrm(3,s,d) }
+art addd(d:Int,s:Int)->Int { rex(0,s,0,d) e(1) return mrm(3,s,d) }
+art addq(d:Int,s:Int)->Int { rex(1,s,0,d) e(1) return mrm(3,s,d) }
+art subq(d:Int,s:Int)->Int { rex(1,s,0,d) e(41) return mrm(3,s,d) }
+art cmpq(a:Int,b:Int)->Int { rex(1,b,0,a) e(57) return mrm(3,b,a) }
+art tstq(a:Int,b:Int)->Int { rex(1,b,0,a) e(133) return mrm(3,b,a) }
+art tstd(a:Int,b:Int)->Int { rex(0,b,0,a) e(133) return mrm(3,b,a) }
+art aluqi(op:Int,d:Int,im:Int)->Int {
+  rex(1,0,0,d)
+  if isb(im) { e(131) mrm(3,op,d) e(im) } else { e(129) mrm(3,op,d) ei(im) }
+  return 0
+}
+art addqi(d:Int,im:Int)->Int { return aluqi(0,d,im) }
+art andqi(d:Int,im:Int)->Int { return aluqi(4,d,im) }
+art subqi(d:Int,im:Int)->Int { return aluqi(5,d,im) }
+art cmpqi(d:Int,im:Int)->Int { return aluqi(7,d,im) }
+art cmpdi(d:Int,im:Int)->Int {
+  rex(0,0,0,d)
+  if isb(im) { e(131) mrm(3,7,d) e(im) } else { e(129) mrm(3,7,d) ei(im) }
+  return 0
+}
+art imuld(d:Int,s:Int)->Int { rex(0,d,0,s) eb(15,175) return mrm(3,d,s) }
+art imulq(d:Int,s:Int)->Int { rex(1,d,0,s) eb(15,175) return mrm(3,d,s) }
+art incq(d:Int)->Int { rex(1,0,0,d) e(255) return mrm(3,0,d) }
+art decq(d:Int)->Int { rex(1,0,0,d) e(255) return mrm(3,1,d) }
+art cmova(d:Int,s:Int)->Int { rex(1,d,0,s) eb(15,71) return mrm(3,d,s) }
+art tstdi(a:Int,im:Int)->Int {
+  rex(0,0,0,a)
+  if eq(a,0) { e(169) } else { e(247) mrm(3,0,a) }
+  return ei(im)
+}
+art bsfd(d:Int,s:Int)->Int { rex(0,d,0,s) eb(15,188) return mrm(3,d,s) }
+art jmp(id:Int)->Int { e(233) return rel(id) }
+art jcc(cc:Int,id:Int)->Int { eb(15,add(128,cc)) return rel(id) }
+
+art vzero()->Int { vex(1,0,0,0) return e(119) }
+art vmdxr(d:Int,s:Int)->Int { vex(5,d,0,s) e(110) return mrm(3,d,s) }
+art vmdrx(d:Int,s:Int)->Int { vex(5,s,0,d) e(126) return mrm(3,s,d) }
+art vmqrx(d:Int,s:Int)->Int { vex(37,s,0,d) e(126) return mrm(3,s,d) }
+art vld(d:Int,bs:Int,ix:Int,ss:Int)->Int { vexm(25,d,ix,bs) e(111) return mem(d,bs,ix,ss) }
+art vst(bs:Int,ix:Int,ss:Int,s:Int)->Int { vexm(25,s,ix,bs) e(127) return mem(s,bs,ix,ss) }
+art vpxor(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(239) return mrm(3,d,b) }
+art vpand(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(219) return mrm(3,d,b) }
+art vpor(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(235) return mrm(3,d,b) }
+art vpadd(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(254) return mrm(3,d,b) }
+art vpadq(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(212) return mrm(3,d,b) }
+art vpqxm(d:Int,a:Int,b:Int)->Int { vex(5,d,a,b) e(212) return mrm(3,d,b) }
+art vpceq(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(116) return mrm(3,d,b) }
+art vpcgt(d:Int,a:Int,b:Int)->Int { vex(21,d,a,b) e(100) return mrm(3,d,b) }
+art vpmsk(d:Int,s:Int)->Int { vex(21,d,0,s) e(215) return mrm(3,d,s) }
+art vpbrb(d:Int,s:Int)->Int { vex(22,d,0,s) e(120) return mrm(3,d,s) }
+art vpabs(d:Int,s:Int)->Int { vex(22,d,0,s) e(30) return mrm(3,d,s) }
+art vpmax(d:Int,a:Int,b:Int)->Int { vex(22,d,a,b) e(63) return mrm(3,d,b) }
+art vpmxx(d:Int,a:Int,b:Int)->Int { vex(6,d,a,b) e(63) return mrm(3,d,b) }
+art vpsxd(d:Int,s:Int)->Int { vex(22,d,0,s) e(37) return mrm(3,d,s) }
+art vpmul(d:Int,a:Int,b:Int)->Int { vex(22,d,a,b) e(40) return mrm(3,d,b) }
+art vexti(d:Int,s:Int,im:Int)->Int { vex(23,s,0,d) e(57) mrm(3,s,d) return e(im) }
+art vsrlq(d:Int,s:Int,im:Int)->Int { vex(21,2,d,s) e(115) mrm(3,2,s) return e(im) }
+art vsrdq(d:Int,s:Int,im:Int)->Int { vex(5,3,d,s) e(115) mrm(3,3,s) return e(im) }
+
+art hsum()->Int {
+  vpadq(0,0,1)
+  vexti(4,0,1)
+  vpqxm(0,0,4)
+  vsrdq(4,0,8)
+  vpqxm(0,0,4)
+  return vmqrx(0,0)
+}
+art hmax(y:Int,d:Int)->Int {
+  vexti(4,y,1)
+  vpmxx(y,y,4)
+  vsrdq(4,y,8)
+  vpmxx(y,y,4)
+  vsrdq(4,y,4)
+  vpmxx(y,y,4)
+  return vmdrx(d,y)
+}
+art regsm(kd:Int,st:Int)->Int {
+  p(add(300,g(5)),kd)
+  p(add(310,g(5)),st)
+  p(add(320,g(5)),sub(pc(),st))
+  return p(5,add(g(5),1))
+}
+
+art kadd()->Int {
+  align()
+  p(48,pc())
+  p(7,0)
+  tstq(1,1) jcc(4,0)
+  tstq(7,7) jcc(4,1)
+  tstq(6,6) jcc(4,1)
+  tstq(2,2) jcc(4,1)
+  xorq(9,9)
+  movq(10,1)
+  cmpqi(10,8) jcc(2,2)
+  cmpqi(8,8) jcc(2,2)
+  lbl(3)
+  vld(0,6,9,0)
+  vld(1,2,9,0)
+  vpadd(2,0,1)
+  vpxor(3,0,2)
+  vpxor(4,1,2)
+  vpand(3,3,4)
+  vpmsk(0,3)
+  tstdi(0,-2004318072)
+  jcc(5,4)
+  vst(7,9,0,2)
+  addqi(9,32)
+  subqi(10,8)
+  subqi(8,8)
+  cmpqi(10,8) jcc(2,4)
+  cmpqi(8,8) jcc(3,3)
+  lbl(4)
+  vzero()
+  lbl(2)
+  tstq(10,10) jcc(4,0)
+  tstq(8,8) jcc(4,5)
+  decq(8)
+  ldd(0,6,9,0)
+  ldd(11,2,9,0)
+  addd(0,11)
+  jcc(0,6)
+  strm(7,9,0,0)
+  addqi(9,4)
+  decq(10)
+  jmp(2)
+  lbl(0)
+  xord(0,0) movq(2,8) ret()
+  lbl(6)
+  movdi(0,-2147483648) movq(2,8) ret()
+  lbl(5)
+  movdi(0,-2147483646) xord(2,2) ret()
+  lbl(1)
+  movdi(0,-2147483645) movq(2,8) ret()
+  return regsm(0,g(48))
+}
+
+art ksum()->Int {
+  align()
+  p(48,pc())
+  p(7,32)
+  tstq(6,6) jcc(4,0)
+  tstq(7,7) jcc(4,1)
+  cmpq(2,6) jcc(2,2)
+  cmpqi(6,8) jcc(2,2)
+  movq(8,7)
+  movq(9,6)
+  andqi(9,-8)
+  lea(9,7,9,2)
+  vpxor(0,0,0)
+  vpxor(1,1,1)
+  vpxor(2,2,2)
+  lbl(3)
+  vld(4,8,-1,0)
+  vexti(5,4,1)
+  vpsxd(6,4)
+  vpsxd(7,5)
+  vpadq(0,0,6)
+  vpadq(1,1,7)
+  vpabs(4,4)
+  vpmax(2,2,4)
+  addqi(8,32)
+  cmpq(8,9) jcc(2,3)
+  hsum()
+  hmax(2,1)
+  movq(9,6)
+  andqi(9,7)
+  jcc(4,4)
+  lbl(5)
+  ldsx(10,8,-1,0)
+  addq(0,10)
+  movq(11,10)
+  sarqi(11,63)
+  xorq(10,11)
+  subq(10,11)
+  cmpq(10,1)
+  cmova(1,10)
+  addqi(8,4)
+  decq(9)
+  jcc(5,5)
+  lbl(4)
+  tstq(1,1) jcc(4,6)
+  cmpqi(1,2147483647) jcc(7,7)
+  cmpqi(6,2147483647) jcc(7,7)
+  imulq(1,6)
+  cmpqi(1,2147483647) jcc(7,7)
+  msxd(0,0) subq(2,6) vzero() ret()
+  lbl(6)
+  xord(0,0) subq(2,6) vzero() ret()
+  lbl(7)
+  vzero()
+  lbl(2)
+  xord(0,0)
+  xorq(8,8)
+  lbl(8)
+  cmpq(8,6) jcc(4,9)
+  tstq(2,2) jcc(4,10)
+  decq(2)
+  ldd(10,7,8,2)
+  addd(0,10)
+  jcc(0,11)
+  incq(8)
+  jmp(8)
+  lbl(9)
+  msxd(0,0) ret()
+  lbl(0)
+  xord(0,0) ret()
+  lbl(11)
+  movdi(0,-2147483648) ret()
+  lbl(10)
+  movdi(0,-2147483646) xord(2,2) ret()
+  lbl(1)
+  movdi(0,-2147483645) ret()
+  return regsm(1,g(48))
+}
+
+art kdot()->Int {
+  align()
+  p(48,pc())
+  p(7,64)
+  tstq(2,2) jcc(4,0)
+  tstq(7,7) jcc(4,1)
+  tstq(6,6) jcc(4,1)
+  cmpq(1,2) jcc(2,2)
+  cmpqi(2,8) jcc(2,2)
+  xorq(8,8)
+  movq(9,2)
+  andqi(9,-8)
+  shlqi(9,2)
+  vpxor(0,0,0)
+  vpxor(1,1,1)
+  vpxor(2,2,2)
+  vpxor(3,3,3)
+  lbl(3)
+  vld(4,7,8,0)
+  vld(5,6,8,0)
+  vpabs(6,4)
+  vpabs(7,5)
+  vpmax(2,2,6)
+  vpmax(3,3,7)
+  vpmul(6,4,5)
+  vpadq(0,0,6)
+  vsrlq(4,4,32)
+  vsrlq(5,5,32)
+  vpmul(7,4,5)
+  vpadq(1,1,7)
+  addqi(8,32)
+  cmpq(8,9) jcc(2,3)
+  hsum()
+  hmax(2,10)
+  hmax(3,11)
+  movq(9,2)
+  andqi(9,7)
+  jcc(4,4)
+  pushq(3) pushq(12) pushq(2) pushq(1)
+  lbl(5)
+  ldsx(1,7,8,0)
+  ldsx(2,6,8,0)
+  movq(3,1)
+  imulq(3,2)
+  addq(0,3)
+  movq(12,1)
+  sarqi(12,63)
+  xorq(1,12)
+  subq(1,12)
+  cmpq(1,10)
+  cmova(10,1)
+  movq(12,2)
+  sarqi(12,63)
+  xorq(2,12)
+  subq(2,12)
+  cmpq(2,11)
+  cmova(11,2)
+  addqi(8,4)
+  decq(9)
+  jcc(5,5)
+  popq(1) popq(2) popq(12) popq(3)
+  lbl(4)
+  movq(8,10)
+  imulq(8,11)
+  tstq(8,8) jcc(4,6)
+  cmpqi(8,2147483647) jcc(7,7)
+  cmpqi(2,2147483647) jcc(7,7)
+  imulq(8,2)
+  cmpqi(8,2147483647) jcc(7,7)
+  msxd(0,0) subq(1,2) movq(2,1) vzero() ret()
+  lbl(6)
+  xord(0,0) subq(1,2) movq(2,1) vzero() ret()
+  lbl(7)
+  vzero()
+  lbl(2)
+  xord(0,0)
+  xorq(8,8)
+  lbl(8)
+  cmpq(8,2) jcc(4,9)
+  tstq(1,1) jcc(4,10)
+  decq(1)
+  ldd(9,7,8,2)
+  ldd(10,6,8,2)
+  imuld(9,10)
+  jcc(0,11)
+  addd(0,9)
+  jcc(0,11)
+  incq(8)
+  jmp(8)
+  lbl(9)
+  msxd(0,0) movq(2,1) ret()
+  lbl(0)
+  xord(0,0) movq(2,1) ret()
+  lbl(11)
+  movdi(0,-2147483648) movq(2,1) ret()
+  lbl(10)
+  movdi(0,-2147483646) xord(2,2) ret()
+  lbl(1)
+  movdi(0,-2147483645) movq(2,1) ret()
+  return regsm(2,g(48))
+}
+
+art kjson()->Int {
+  align()
+  p(48,pc())
+  p(7,96)
+  cmpq(2,6) jcc(7,0)
+  tstq(6,6) jcc(4,1)
+  tstq(7,7) jcc(4,0)
+  movq(8,2)
+  movq(9,6)
+  subq(9,8)
+  jcc(4,1)
+  cmpqi(9,32) jcc(2,2)
+  cmpqi(1,32) jcc(2,2)
+  movdi(0,34) vmdxr(4,0) vpbrb(4,4)
+  movdi(0,92) vmdxr(5,0) vpbrb(5,5)
+  movdi(0,32) vmdxr(6,0) vpbrb(6,6)
+  lbl(3)
+  vld(0,7,8,0)
+  vpceq(1,0,4)
+  vpceq(2,0,5)
+  vpcgt(3,6,0)
+  vpor(1,1,2)
+  vpor(1,1,3)
+  vpmsk(0,1)
+  tstd(0,0) jcc(5,4)
+  addqi(8,32)
+  subqi(9,32)
+  subqi(1,32)
+  cmpqi(9,32) jcc(2,5)
+  cmpqi(1,32) jcc(3,3)
+  lbl(5)
+  vzero()
+  lbl(2)
+  tstq(9,9) jcc(4,1)
+  tstq(1,1) jcc(4,6)
+  decq(1)
+  ldzxb(0,7,8,0)
+  cmpdi(0,34) jcc(4,7)
+  cmpdi(0,92) jcc(4,7)
+  cmpdi(0,32) jcc(2,7)
+  cmpdi(0,128) jcc(3,7)
+  incq(8)
+  decq(9)
+  jmp(2)
+  lbl(4)
+  bsfd(0,0)
+  addq(8,0)
+  subq(1,0)
+  decq(1)
+  movq(0,8)
+  movq(2,1)
+  vzero()
+  ret()
+  lbl(7)
+  movq(0,8) movq(2,1) ret()
+  lbl(1)
+  movq(0,6) movq(2,1) ret()
+  lbl(6)
+  movdi(0,-2147483646) xord(2,2) ret()
+  lbl(0)
+  movdi(0,-2147483645) movq(2,1) ret()
+  return regsm(3,g(48))
+}
+
+art sb(b:Int)->Int {
+  if lt(g(6),500) {} else { bad() }
+  p(add(4000,g(6)),b)
+  return p(6,add(g(6),1))
+}
+art sc(a:Int,b:Int,c:Int)->Int { sb(a) sb(b) return sb(c) }
+art sd(a:Int,b:Int,c:Int,d:Int)->Int { sb(a) sb(b) sb(c) return sb(d) }
+art sck()->Int { sd(99,104,101,99) return sd(107,101,100,95) }
+art sia()->Int { sd(95,105,51,50) sd(95,97,118,120) sb(50) return sb(0) }
+art addsn(kd:Int)->Int {
+  if eq(kd,0) { sck() sc(97,100,100) sia() } else {}
+  if eq(kd,1) { sck() sc(115,117,109) sia() } else {}
+  if eq(kd,2) { sck() sc(100,111,116) sia() } else {}
+  if eq(kd,3) {
+    sd(98,121,116,101)
+    sd(115,95,115,99)
+    sd(97,110,95,106)
+    sd(115,111,110,95)
+    sd(97,118,120,50)
+    sb(0)
+  } else {}
+  return 0
+}
+art mkstr()->Int {
+  p(6,0)
+  sb(0)
+  p(340,g(6)) sd(46,116,101,120) sb(116) sb(0)
+  p(341,g(6)) sd(46,115,121,109) sd(116,97,98,0)
+  p(342,g(6)) sd(46,115,116,114) sd(116,97,98,0)
+  p(343,g(6)) sd(46,110,111,116) sd(101,46,71,78) sd(85,45,115,116) sd(97,99,107,0)
+  p(24,0)
+  while lt(g(24),g(5)) {
+    p(add(330,g(24)),g(6))
+    addsn(g(add(300,g(24))))
+    p(24,add(g(24),1))
+  }
+  return 0
+}
+art wd(v:Int)->Int {
+  write(band(v,255))
+  write(band(shr(v,8),255))
+  write(band(shr(v,16),255))
+  return write(shr(v,24))
+}
+art wq(v:Int)->Int { wd(v) return wd(0) }
+art wz()->Int { return wd(0) }
+art sect(nm:Int,ty:Int,fl:Int,of:Int)->Int {
+  wd(nm) wd(ty) wq(fl) wz() wz()
+  wq(of) wq(g(25))
+  if eq(ty,2) {
+    wd(3) wd(1) wq(8) wq(24)
+  } else {
+    wz() wz() wq(g(26)) wz() wz()
+  }
+  return 0
+}
+art elf()->Int {
+  mkstr()
+  p(27,mul(add(1,g(5)),24))
+  p(28,add(384,g(27)))
+  p(29,add(g(28),g(6)))
+  p(30,band(g(29),15))
+  if g(30) { p(30,sub(16,g(30))) } else {}
+  p(31,add(g(29),g(30)))
+  wd(1179403647) wd(65794) wz() wz()
+  wd(4063233) wd(1) wz() wz()
+  wz() wz() wq(64) wz()
+  wd(64) wd(4194304) wd(196613)
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  wz() wz() wz() wz() wz() wz() wz() wz()
+  p(25,pc()) p(26,16) sect(g(340),1,6,g(31))
+  p(25,g(27)) p(26,8) sect(g(341),2,0,384)
+  p(25,g(6)) p(26,1) sect(g(342),3,0,g(28))
+  p(25,0) p(26,1) sect(g(343),1,0,g(31))
+  wz() wz() wz() wz() wz() wz()
+  p(24,0)
+  while lt(g(24),g(5)) {
+    wd(g(add(330,g(24))))
+    wd(65554)
+    wq(g(add(310,g(24))))
+    wq(g(add(320,g(24))))
+    p(24,add(g(24),1))
+  }
+  p(24,0)
+  while lt(g(24),g(6)) {
+    write(g(add(4000,g(24))))
+    p(24,add(g(24),1))
+  }
+  p(24,0)
+  while lt(g(24),g(30)) {
+    write(0)
+    p(24,add(g(24),1))
+  }
+  p(24,0)
+  while lt(g(24),pc()) {
+    write(g(add(131072,g(24))))
+    p(24,add(g(24),1))
+  }
+  return 0
+}
+
+art rdall()->Int {
+  p(0,0)
+  p(32,read())
+  while lt(-1,g(32)) {
+    if lt(g(0),65536) {} else { bad() }
+    p(add(8192,g(0)),g(32))
+    p(0,add(g(0),1))
+    p(32,read())
+  }
+  return p(1,0)
+}
+art src(i:Int)->Int {
+  if lt(i,g(0)) { p(33,g(add(8192,i))) } else { p(33,-1) }
+  return g(33)
+}
+art alpha(c:Int)->Int {
+  p(34,band(lt(96,c),lt(c,123)))
+  p(35,band(lt(64,c),lt(c,91)))
+  return add(add(g(34),g(35)),eq(c,95))
+}
+art dig(c:Int)->Int { return band(lt(47,c),lt(c,58)) }
+art idch(c:Int)->Int { return add(alpha(c),dig(c)) }
+art spc(c:Int)->Int { return add(add(eq(c,32),eq(c,9)),add(eq(c,13),eq(c,10))) }
+art delim(c:Int)->Int {
+  p(34,add(add(eq(c,123),eq(c,125)),add(eq(c,40),eq(c,41))))
+  return add(g(34),add(add(eq(c,44),eq(c,59)),eq(c,58)))
+}
+art skipw()->Int {
+  p(36,1)
+  while g(36) {
+    if spc(src(g(1))) { p(1,add(g(1),1)) } else {
+      if band(eq(src(g(1)),47),eq(src(add(g(1),1)),47)) {
+        p(1,add(g(1),2))
+        while band(lt(-1,src(g(1))),eq(eq(src(g(1)),10),0)) {
+          p(1,add(g(1),1))
+        }
+      } else { p(36,0) }
+    }
+  }
+  return 0
+}
+art pk(off:Int,ln:Int,i:Int)->Int {
+  p(37,0)
+  p(38,1)
+  p(39,0)
+  while lt(g(39),4) {
+    if lt(add(i,g(39)),ln) {
+      p(40,src(add(off,add(i,g(39)))))
+      if lt(g(40),128) { p(37,add(g(37),mul(g(40),g(38)))) } else { bad() }
+    } else {}
+    p(38,mul(g(38),128))
+    p(39,add(g(39),1))
+  }
+  return g(37)
+}
+art setm(b:Int)->Int {
+  if eq(band(g(2),b),0) { p(2,add(g(2),b)) } else {}
+  return 0
+}
+art mtch(off:Int,ln:Int)->Int {
+  p(41,0)
+  if lt(ln,9) {
+    p(42,pk(off,ln,0))
+    p(43,pk(off,ln,4))
+    if eq(g(43),0) {
+      if eq(g(42),1783393) { setm(1) setm(2) setm(4) setm(8) p(41,1) } else {}
+      if eq(g(42),1651297) { setm(1) p(41,1) } else {}
+      if eq(g(42),1800947) { setm(2) p(41,1) } else {}
+      if eq(g(42),1914852) { setm(4) p(41,1) } else {}
+      if eq(g(42),232520170) { setm(8) p(41,1) } else {}
+      if eq(g(42),211514611) { p(41,1) } else {}
+      if eq(g(42),106838881) { p(41,1) } else {}
+      if eq(g(42),1915233) { p(41,1) } else {}
+      if eq(g(42),14182) { p(41,1) } else {}
+      if eq(g(42),242905831) { p(41,1) } else {}
+      if eq(g(42),1914697) { p(41,1) } else {}
+      if eq(g(42),825833) { p(41,1) } else {}
+      if eq(g(42),7285) { p(41,1) } else {}
+    } else {
+      if band(eq(g(42),245169395),eq(g(43),14053)) { p(41,1) } else {}
+      if band(eq(g(42),205223908),eq(g(43),14185)) { p(41,1) } else {}
+      if band(eq(g(42),247019501),eq(g(43),13036)) { p(41,1) } else {}
+      if band(eq(g(42),217839984),eq(g(43),1798386)) { p(41,1) } else {}
+      if band(eq(g(42),234634341),eq(g(43),14962)) { p(41,1) } else {}
+      if band(eq(g(42),232567531),eq(g(43),13925)) { p(41,1) } else {}
+      if band(eq(g(42),213728450),eq(g(43),115)) { p(41,1) } else {}
+    }
+  } else {
+    if eq(ln,20) {
+      p(42,pk(off,ln,0))
+      p(43,pk(off,ln,4))
+      p(44,pk(off,ln,8))
+      p(45,pk(off,ln,12))
+      p(46,pk(off,ln,16))
+      if band(band(eq(g(42),209286243),eq(g(43),200880875)),band(eq(g(45),200055273),eq(g(46),106838881))) {
+        if eq(g(44),200880737) { setm(1) p(41,1) } else {}
+        if eq(g(44),201030387) { setm(2) p(41,1) } else {}
+        if eq(g(44),201144292) { setm(4) p(41,1) } else {}
+      } else {}
+      if band(band(eq(g(42),213728482),eq(g(43),209514483)),band(eq(g(44),223868769),band(eq(g(45),201046003),eq(g(46),106838881)))) {
+        setm(8) p(41,1)
+      } else {}
+    } else {}
+  }
+  if g(41) {} else { bad() }
+  return 0
+}
+art parse()->Int {
+  p(2,0)
+  p(47,0)
+  skipw()
+  while lt(-1,src(g(1))) {
+    p(47,1)
+    if alpha(src(g(1))) {
+      p(49,g(1))
+      while idch(src(g(1))) { p(1,add(g(1),1)) }
+      mtch(g(49),sub(g(1),g(49)))
+    } else {
+      if delim(src(g(1))) {
+        p(1,add(g(1),1))
+      } else {
+        if band(eq(src(g(1)),45),eq(src(add(g(1),1)),62)) {
+          p(1,add(g(1),2))
+        } else { bad() }
+      }
+    }
+    skipw()
+  }
+  if eq(g(47),0) { p(2,15) } else {
+    if eq(g(2),0) { bad() } else {}
+  }
+  return 0
+}
+
+art main()->Int {
+  rdall()
+  parse()
+  p(3,0) p(4,0) p(5,0) p(6,0)
+  p(11,0)
+  while lt(g(11),128) {
+    p(add(100,g(11)),-1)
+    p(11,add(g(11),1))
+  }
+  if band(g(2),1) { kadd() } else {}
+  if band(g(2),2) { ksum() } else {}
+  if band(g(2),4) { kdot() } else {}
+  if band(g(2),8) { kjson() } else {}
+  rslv()
+  return elf()
+}

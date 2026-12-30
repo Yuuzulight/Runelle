@@ -4,7 +4,7 @@ This document summarizes the opt-in extended capacity profile, full `stdlib/*.ru
 
 ## 1. Opt-In Extended Profile (`profile: 'extended'`)
 
-Strict default `module-bytes` limits (`LIMITS` in [plan.js](file:///home/antigravity/runelle-worktrees/p3-breadth/compiler/experimental/module-bytes/plan.js)) are unchanged:
+Strict default `module-bytes` limits (`LIMITS` in [plan.js](./plan.js)) are unchanged:
 
 | Limit | Default (`LIMITS`) | Extended (`EXTENDED_LIMITS`) |
 | --- | ---: | ---: |

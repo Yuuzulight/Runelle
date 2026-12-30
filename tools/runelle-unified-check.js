@@ -2,9 +2,10 @@
 'use strict';
 
 // One-shot unified standalone verifier for draft/runelle-unified-candidate.
-// Runs all integrated standalone subsystems sequentially without weakening any
-// test or pin, enforces honest host reporting (gpuVerified: false without CUDA
-// hardware), and exits non-zero if any subsystem fails.
+// Verifies ALL integrated standalone Runelle subsystems end-to-end without
+// weakening any test or pin, enforces zero cross-worktree references and
+// honest host reporting (gpuVerified: false without CUDA hardware), and
+// exits non-zero if any subsystem fails.
 //
 // Usage:
 //   node tools/runelle-unified-check.js [--json] [--out <report.json>] [--include-qualify]
@@ -59,6 +60,54 @@ function listTestFiles(relDir) {
     .filter(name => name.endsWith('.test.js'))
     .sort()
     .map(name => path.join(relDir, name));
+}
+
+function checkNoCrossWorktreeRefs() {
+  const start = Date.now();
+  const needle = 'runelle-' + 'worktrees/';
+  const res = spawnSync('git', ['ls-files', '-z'], {
+    cwd: ROOT,
+    encoding: 'buffer',
+    timeout: 15000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (res.error || res.status !== 0) {
+    return {
+      id: 'no-worktree-refs',
+      label: 'Zero cross-worktree references across tracked files',
+      command: 'git ls-files (scan for cross-worktree paths)',
+      ok: false,
+      exitCode: res.status,
+      durationMs: Date.now() - start,
+      testsPassed: null,
+      testsTotal: null,
+      testsFailed: null,
+      note: res.error ? res.error.message : `git ls-files exited ${res.status}`,
+    };
+  }
+  const files = res.stdout.toString('utf8').split('\0').filter(Boolean);
+  const hits = [];
+  for (const rel of files) {
+    if (rel === 'tools/runelle-unified-check.js') continue;
+    const full = path.join(ROOT, rel);
+    if (!fs.existsSync(full)) continue;
+    const buf = fs.readFileSync(full);
+    if (buf.includes(needle)) hits.push(rel);
+  }
+  return {
+    id: 'no-worktree-refs',
+    label: 'Zero cross-worktree references across tracked files',
+    command: 'git ls-files (scan for cross-worktree paths)',
+    ok: hits.length === 0,
+    exitCode: hits.length === 0 ? 0 : 1,
+    durationMs: Date.now() - start,
+    testsPassed: hits.length === 0 ? 1 : 0,
+    testsTotal: 1,
+    testsFailed: hits.length,
+    note: hits.length === 0
+      ? `0 cross-worktree refs across ${files.length} tracked files`
+      : `found cross-worktree refs in: ${hits.join(', ')}`,
+  };
 }
 
 function runCheck({ id, label, bin, args, timeoutMs = 120000, postCheck = null }) {
@@ -137,10 +186,28 @@ function main() {
     },
     {
       id: 'module-bytes',
-      label: `compiler/experimental/module-bytes (${moduleBytesTests.length} test files)`,
+      label: `compiler/experimental/module-bytes (${moduleBytesTests.length} test files incl. opt-v4)`,
       bin: process.execPath,
       args: ['--test', '--test-reporter=tap', ...moduleBytesTests],
       timeoutMs: 180000,
+    },
+    {
+      id: 'bench-stdlib',
+      label: 'compiler/experimental/module-bytes/bench-stdlib/bench-stdlib.test.js',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'compiler/experimental/module-bytes/bench-stdlib/bench-stdlib.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'module-bytes-proof',
+      label: 'compiler/experimental/module-bytes/proof.js (1,723 3-way observations)',
+      bin: process.execPath,
+      args: ['compiler/experimental/module-bytes/proof.js'],
+      timeoutMs: 120000,
+      postCheck: ({ stdout }) => {
+        const lastLine = stdout.trim().split('\n').slice(-1)[0] || '';
+        return { ok: lastLine.length > 0, note: lastLine || 'completed' };
+      },
     },
     {
       id: 'stdlib-proof',
@@ -206,6 +273,63 @@ function main() {
       },
     },
     {
+      id: 'verify-runellec-full',
+      label: 'bootstrap/linux/x64/verify-runellec-full.js (30,006 Mode B obs, 9/9 stdlib, 11/11 faults)',
+      bin: process.execPath,
+      args: ['bootstrap/linux/x64/verify-runellec-full.js'],
+      timeoutMs: 120000,
+      postCheck: ({ stdout }) => {
+        let parsed = null;
+        try { parsed = JSON.parse(stdout); } catch { return { ok: false, note: 'invalid JSON output' }; }
+        const s = parsed.summary || {};
+        const j = s.jsonStatic || {};
+        const p = s.parcelStatic || {};
+        const ok = Boolean(
+          s.overallPassed &&
+          s.sourceWithinLimit &&
+          s.bootstrapFixedPoint &&
+          s.stdlibPassed === '9/9' &&
+          s.faultProgramsPassed === '11/11' &&
+          j.idiv === 0 &&
+          j.call === 0 &&
+          p.idiv === 0 &&
+          p.call === 0
+        );
+        return {
+          ok,
+          note: `overall=${s.overallPassed} stdlib=${s.stdlibPassed} faults=${s.faultProgramsPassed} obs=${s.totalModeBObservations} json=${j.textBytes}B(idiv=${j.idiv},call=${j.call},jo=${j.jo}) parcel=${p.textBytes}B`,
+        };
+      },
+    },
+    {
+      id: 'selfhost-arm64',
+      label: 'bootstrap/linux/x64/runellec-arm64.test.js (self-hosted Mach-O + ELF64 + AArch64 emulator)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'bootstrap/linux/x64/runellec-arm64.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'selfhost-win64',
+      label: 'bootstrap/linux/x64/runellec-win64.test.js (self-hosted Win64 PE/COFF + MS-ABI shim)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'bootstrap/linux/x64/runellec-win64.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'selfhost-simd',
+      label: 'bootstrap/linux/x64/runellec-simd.test.js (self-hosted AVX2 ELF64 + 29,383 C assertions)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'bootstrap/linux/x64/runellec-simd.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'selfhost-tools',
+      label: 'bootstrap/linux/x64/runelle-tools-selfhost.test.js (self-hosted fmt, check, standalone CLI)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'bootstrap/linux/x64/runelle-tools-selfhost.test.js'],
+      timeoutMs: 120000,
+    },
+    {
       id: 'bridge',
       label: 'compiler/experimental/bridge/bridge.test.js',
       bin: process.execPath,
@@ -225,13 +349,22 @@ function main() {
   }
 
   const results = [];
-  for (const spec of checks) {
-    const res = runCheck(spec);
-    results.push(res);
+  const logResult = res => {
     if (!jsonOnly) {
       const status = res.ok ? 'PASS' : 'FAIL';
       const sec = (res.durationMs / 1000).toFixed(2);
-      console.log(`[${status}] ${res.id.padEnd(20)} ${sec.padStart(6)}s | ${res.note}`);
+      console.log(`[${status}] ${res.id.padEnd(22)} ${sec.padStart(6)}s | ${res.note}`);
+    }
+  };
+
+  for (const spec of checks) {
+    const res = runCheck(spec);
+    results.push(res);
+    logResult(res);
+    if (spec.id === 'sha256sums') {
+      const refRes = checkNoCrossWorktreeRefs();
+      results.push(refRes);
+      logResult(refRes);
     }
   }
 
