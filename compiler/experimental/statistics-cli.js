@@ -105,7 +105,7 @@ function tools() {
   } catch { throw Error('MissingWindowsToolchain'); }
 }
 
-function runStatistics(sources, input) {
+function compileStatistics(sources, input, buildOnly) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('UnsupportedTarget');
   const plan = prepare(sources, input);
   const { root, link, lib, ml } = tools();
@@ -137,6 +137,7 @@ function runStatistics(sources, input) {
     stage = 'NativeVerification';
     const pe = read('app.exe');
     verifyImage(pe, read('app.map').toString('utf8'), plan.codes);
+    if (buildOnly) return pe;
     // A fresh, fixed-size file handle supplies data only after verification.
     write('input.bin',plan.frame);
     const fd = fs.openSync(file('input.bin'),'r');
@@ -153,5 +154,7 @@ function runStatistics(sources, input) {
   } finally { fs.rmSync(cwd,{ recursive:true, force:true, maxRetries:3 }); }
 }
 
-// Testable verification functions never execute their arguments.
-module.exports = { runStatistics, prepare, verifyImage, result };
+// The staging entry point builds only from the pinned sources and never runs the PE.
+function buildImage(sources,input) { return compileStatistics(sources,input,true); }
+function runStatistics(sources,input) { return compileStatistics(sources,input,false); }
+module.exports = { runStatistics, prepare, verifyImage, result, buildImage };

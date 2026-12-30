@@ -43,7 +43,10 @@
     "compiler/experimental/form-win64-scan.js": "3393af5ca7882c1031083394f9845be8aa306f00cf8ac48c69b16d8830de5c26",
     "compiler/experimental/form-win64-text.js": "6379dbab63a11e1c6717dcc50fb034e589274e9040ab33d445d6a0fd7f4a6ba7",
     "compiler/experimental/form-win64.js": "d50d348cb99de3aed7814561cddaebb34bfc7cd596d155fed1d3c0669353b039",
-    "compiler/experimental/statistics-cli.js": "6c851752e5a95415c16e2db6cc277a566fa92bbffda35597b960e57ac1acf506",
+    "compiler/experimental/statistics-cli.js": "9871fd230192726af326dc078c3dbe26e1a0e73391a233f1aed1e35025d6c6e1",
     "compiler/windows-toolchain.js": "49b537226943650ba9e292c5caee3429ca339f012129df5fa6d0a8d002f2ca00"
+  },
+  "windowsImage": {
+    "tools/statistics/image-windows.js": "5f01ceffa9cffbcff281988244ac1ed6ec112564119b8a68a2a9531df56624ac"
   }
 }
