@@ -80,4 +80,4 @@ function checkLinked(b, address, text) {
   assert.equal(found, 1);
 }
 
-module.exports={code,checkBridge,checkProgram};
+module.exports={checkLinked,code,checkBridge,checkProgram};

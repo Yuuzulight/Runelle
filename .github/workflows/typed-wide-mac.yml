@@ -1,0 +1,33 @@
+name: Wide calls and two-repeat macOS ABI proof
+on:
+  push:
+    branches: [draft/wide-mac-1db55f9]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify and execute fixed signed Mach-O probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node -v
+          xcrun clang --version
+          node compiler/experimental/typed-slots/mac-wide-proof.js ${{ matrix.target }}
