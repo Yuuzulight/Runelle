@@ -1,0 +1,38 @@
+name: Opt-in generated scalar conformance
+on:
+  push:
+    branches: [experiment/seeded-scalar-conformance]
+    paths:
+      - '.github/workflows/scalar-conformance.yml'
+      - 'compiler/experimental/scalar-conformance/*.js'
+permissions:
+  contents: read
+jobs:
+  scalar:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run the documented direct Win64 backend
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing MSVC' }
+          $env:RUNELLE_LINK = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          $env:RUNELLE_KERNEL32 = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\um\x64\kernel32.lib" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (!$env:RUNELLE_LINK -or !$env:RUNELLE_KERNEL32) { throw 'Missing toolchain' }
+          Get-FileHash $env:RUNELLE_LINK,$env:RUNELLE_KERNEL32 | Format-List
+          $node = (Get-Command node.exe).Source
+          $env:PATH = "$env:SystemRoot\System32"
+          & $node compiler/experimental/scalar-conformance/run.js extended --win64
+      - name: Run import-free Wasm with the installed Rust toolchain
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustc --version
+          rustup target add wasm32-unknown-unknown
+          node compiler/experimental/scalar-conformance/run.js extended --wasm
