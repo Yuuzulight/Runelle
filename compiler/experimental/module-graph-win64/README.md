@@ -55,3 +55,36 @@ passed at 67c58eeb69bc4caa6d2006f5f9bc367d6bec995c on Windows Server
 The log includes all 40 PE hashes and observed words. The ten Bool
 results comprised six true and four false. The ordered digest matched
 the offline check. Only these replay notes were added after the run.
+
+## Separate 16-function replay
+
+From the same checkout root run the first command on Linux and the second
+on Windows. The original flag alone selects the 40 earlier cases.
+
+```sh
+node compiler/experimental/module-graph-win64/proof.js --offline --module16
+node compiler/experimental/module-graph-win64/proof.js --windows-x64 --module16
+```
+
+The wider replay verifies the old digest and identical COFF for all 40
+original programs before checking [#347's 33 programs](../module-graph/MODULE16.md)
+in 410 library orders. Only the latter 33 execute in this mode. The gate
+calls lowerModule16 on the same immutable sources before the unchanged
+scalar Windows writer. It rejects 17 functions and 13 active frames.
+
+The fixed graph functions take no parameters. Each internal call uses an
+eight-byte return address and saved RBP. Binary expressions hold the left
+operand during the right and push both before arithmetic. Counting both
+conditional arms conservatively gives a peak of 288 private stack bytes
+across the larger corpus. The writer restores the entry stack before
+aligning it and reserving the separate Windows call area. This bound
+excludes OS calls and is specific to these bodies. The existing result ABI
+reports one word after at most 10000 fuel. It cannot report fuel remaining.
+
+[Windows x64 job](https://github.com/Yuuzulight/Runelle/actions/runs/52682820564/job/163040769332)
+at 7f948dfabd4f2a724b30f7c094c3b2fb82ce2b3d passed with Node 22.24.0,
+MSVC 14.44.35207 and SDK 10.0.26100.0. Eight Int, eight Bool, eight
+Division, eight Overflow and one Limit result matched. The deepest
+16-function diamond returned -15, false, Division and Overflow. The
+fanout exhausted fuel and returned 2147483650. Only documentation changed
+after execution. See the [locked package handoff](../module-graph/LOCKED_HANDOFF.md).
