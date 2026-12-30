@@ -27,7 +27,7 @@ Run `node cli.js doctor` or `node cli.js doctor --format=json` on this
 draft to inspect command requirements without running any tools. After
 source installation use `runelle-cli doctor`. This command is absent from
 the v1.0.0 release. It reports the current Node host, interpreter files,
-the read-only formatter, host-specific scalar commands, pinned statistics and
+the checkout formatter, host-specific scalar commands, pinned statistics and
 the separate `node compiler/verify-pure.js` Rust/Wasm verification script.
 No automatic backend fallback occurs. Choose `run` or `run-modules` explicitly
 for interpreted execution.
@@ -100,9 +100,10 @@ x64 linker and matching Windows SDK import library. The scalar native CLI is
 distinct from the interpreter, Rust/Wasm backend and platform self-hosting
 bootstrap; it does not yet support every language feature.
 
-### Read-only formatting and installed statistics
+### Checkout formatting and installed statistics
 
 Use `node cli.js format --help` for [checkout formatting](tools/format/README.md).
+The formatter prints by default. Only explicit `--write` replaces the selected file.
 Installed statistics prefixes omit the formatter. Their doctor command reports
 the [statistics layout](tools/statistics/README.md) as `source` or `prelinked`
 on supported hosts. Source mode needs local build tools. Prelinked packages

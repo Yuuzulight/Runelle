@@ -29,6 +29,9 @@ node cli.js lsp
 The optional checkout command `format` returns formatted source as a JSON
 string. With `--check`, the result is `"OK"` or a `NeedsFormatting`
 diagnostic with exit code 1. Neither check outcome returns source.
+An explicit `--write` returns `"OK"` on success and cannot be combined with
+`--check`. The formatter reports `readOnly: false` because it supports this
+option. By default it still prints without writing.
 `format --help` returns usage, help lines, `readOnly` and `entryPresent`.
 A missing formatter returns `UnsupportedProfile` on a format request.
 

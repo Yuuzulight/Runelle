@@ -95,8 +95,13 @@ relocation, fixed inputs, audited child launches and refusal checks.
 
 ## Source inventory version
 
-This draft stages only `statistics-records-source-v1`. The check runs
-before any inventory entry is copied. To reproduce the original inventory,
+This draft stages only `statistics-formatter-source-v1`. The check runs
+before any inventory entry is copied. This profile updates only the shared
+`cli.js` digest for the formatter help, dispatch and doctor changes. The
+formatter is still checkout-only. The staging test reconstructs the exact
+`statistics-records-source-v1` inventory from #294 at
+4fb301f7854ebf3d5f6bf354700a9497cd1a757b before checking the earlier
+four record pins. To reproduce the original inventory,
 use a separate checkout at 310dfa227d661d184d945508ba2c2439a815be53.
 Never mix staging scripts and inventories between profiles. The executable
 image pins and the set of installed paths are unchanged. See
