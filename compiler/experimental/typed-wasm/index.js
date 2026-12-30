@@ -119,7 +119,7 @@ function encode({entry,frames}) {
   return {type:frames[entry].type,bytes};
 }
 
-function profile(plan) {
+function profile(plan,local=false) {
   function compileTyped(mod,target) {
     if(target!==targetName || arguments.length!==2)throw Error('Unsupported Wasm target or options');
     return encode(plan(mod));
@@ -129,11 +129,11 @@ function profile(plan) {
       throw Error('Unsupported Wasm target or options');
     if(typeof source!=='string'||source.length>8192||Buffer.byteLength(source)>8192||
         !source.isWellFormed()||source.includes('\0'))throw Error('Invalid scalar source');
-    const mod=fromScalarIR(lower(source));
+    const mod=local?require('../typed-slots/local-form').lowerLocal(source):fromScalarIR(lower(source));
     if(optimize)plan(mod); // check dead and oversized work before folding
     return compileTyped(optimize?optimizeModule(mod).module:mod,target);
   }
   return {compileTyped,compileSource};
 }
 
-module.exports={...profile(lowerRepeats),allocated:profile(lowerAllocated),fourSites:profile(lowerFourSites),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};
+module.exports={...profile(lowerRepeats),localForms:{compileSource:profile(lowerAllocated,true).compileSource},allocated:profile(lowerAllocated),fourSites:profile(lowerFourSites),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};

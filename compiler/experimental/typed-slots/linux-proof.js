@@ -12,10 +12,11 @@ const { fixed } = require('./fixtures');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
+const local = process.argv[2] === '--local-forms';
 const allocated = process.argv[2] === '--allocated';
 const four = process.argv[2] === '--four-sites';
-const both = allocated || four || process.argv[2] === '--wide-pairs';
-const profile = both ? require('./wide-profile').profile(four,allocated) : null;
+const both = local || allocated || four || process.argv[2] === '--wide-pairs';
+const profile = local ? require('./local-form-fixtures').profile() : both ? require('./wide-profile').profile(four,allocated) : null;
 const wide = both || process.argv[2] === '--wide-calls';
 const pairs = process.argv[2] === '--pairs';
 const sources = wide || pairs || process.argv[2] === '--source';
@@ -63,7 +64,7 @@ try {
     const { text,type }=(both ? profile.compile : wide ? require('./index').compileWideCalls : pairs ? compileRepeatPair : repeats ? compileRepeats : calls ? compileCalls : compileSlots)(mod,'linux-x64');
     assert.equal(type,mod.functions[mod.entry].returnType);
     const used=evaluateModule(mod).fuelUsed;
-    if(allocated||four||pairs) assert.equal(used,fixture.used,name);
+    if(local||allocated||four||pairs) assert.equal(used,fixture.used,name);
     assert(budgets.includes(used) && budgets.includes(used-1));
     if (used<10000) assert(budgets.includes(used+1));
     run('as',['--64','-o','reference.o'],assembly(mod,repeats,sources ? undefined : calls));
@@ -109,6 +110,10 @@ try {
     const outcomes = {success:0,Overflow:0,Division:0,Limit:0};
     for (const [i,fuel] of budgets.entries()) {
       const r=evaluateModule(mod,{fuel});
+      if(local){
+        assert.equal(r.fuelRemaining,Math.max(0,fuel-fixture.used),name);
+        assert.equal(r.ok?r.value:r.fault,fuel<fixture.used?'Limit':fixture.want,name);
+      }
       if(sources) {
         const baseline=evaluateModule(fixture.original,{fuel});
         assert.deepEqual(r,baseline,name+' source schedule at '+fuel);
