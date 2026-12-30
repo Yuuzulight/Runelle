@@ -1,5 +1,5 @@
 'use strict';
-exports.encode=function encode(ops,regs) {
+exports.encode=function encode(ops,regs,numeric=false) {
   let table;
   const bytes=[],labels=new Map(),refs=[];
   const hex=s=>bytes.push(...Buffer.from(s,'hex'));
@@ -21,9 +21,18 @@ exports.encode=function encode(ops,regs) {
     hex(form);bytes.push(0xc0+((r&7)<<(rm?0:3)));
   }
   hex('4881ec');word(3072);hex('31d2'); // edx = visits
-  hex('81bc24');word(3080);word(256);jump('0f87','size');
+  if(!numeric) {hex('81bc24');word(3080);word(256);jump('0f87','size');}
   for(const [op,a,b,target,kind] of ops) {
     switch(op) {
+      case 'argument':hex(a?'89f0':'89f8');break;
+      case 'div': {
+        const safe=Symbol();
+        mem('8b8c24',a);hex('85c9');jump('0f84','division');
+        hex('83f9ff');jump('0f85',safe);
+        hex('3d00000080');jump('0f84','overflow');
+        mark(safe);hex('4189d399f7f94489da'); // preserve visits across cdq/idiv
+        break;
+      }
       case 'immBranch': {
         const r=regs.get(a);
         if(r>=8) bytes.push(0x41);
@@ -81,7 +90,7 @@ exports.encode=function encode(ops,regs) {
     }
   }
   hex('4863c0');jump('e9','exit');
-  for(const [i,k] of ['overflow','limit','bounds','size','tag'].entries()) {
+  for(const [i,k] of (numeric?['overflow','division','limit']:['overflow','limit','bounds','size','tag']).entries()) {
     mark(k);hex('b8');word(2147483648+i);jump('e9','exit');
   }
   mark('exit');hex('4881c4');word(3072);hex('c3');

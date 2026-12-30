@@ -12,11 +12,11 @@ function compileThree(source,target) {
   if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
   return lower(source,true);
 }
-function lower(source,three) {
+function lower(source,three,numeric=false,budget=false) {
   requireLeaf(typeof source==='string'&&Buffer.byteLength(source)<=8192&&MAX_BYTES===256);
   // No external IR, modules, declarations of effects, or assembler strings.
   const p=parse(source);
-  requireLeaf(p.hasInput&&!p.hasTraits&&!p.hasConstants&&!p.hasGenerics&&!p.hasStrings&&
+  requireLeaf((numeric?!p.hasInput:p.hasInput)&&!p.hasTraits&&!p.hasConstants&&!p.hasGenerics&&!p.hasStrings&&
     p.root.type==='Int'&&p.functions.size<=8&&p.data.size<=2);
   const pair=t=>p.data.get(t)?.kind==='struct';
   for(const d of p.data.values()) {
@@ -25,6 +25,14 @@ function lower(source,three) {
       d.kind==='enum'&&fields.length>0&&fields.length<=8&&fields.every(f=>!f.type||pair(f.type)));
   }
   const supported=new Set('input length byte const param construct field if call repeat match eq lt add sub mul'.split(' '));
+  if(numeric) {
+    const r=p.root;
+    requireLeaf(r.kind==='call'&&r.fn===[...p.functions.values()].at(-1)&&
+      r.args.length===2&&r.args.every(a=>a.kind==='const'&&a.type==='Int'&&a.value===0)&&
+      [...p.data.values()].every(d=>d.kind==='struct'));
+    for(const op of ['input','byte','length','match']) supported.delete(op);
+    supported.add('div');
+  }
   function check(n) {
     requireLeaf(supported.has(n.kind));
     if(n.kind==='length'||n.kind==='byte') requireLeaf(n.args[0].kind==='input');
@@ -79,7 +87,10 @@ function lower(source,three) {
     const args=a.map(child=>inner(child));
     const [x,y]=args;
     switch(kind) {
-      case 'const': emit('imm',n.value);break;
+      case 'const':
+        if(numeric&&p.root.args.includes(n)) emit('argument',p.root.args.indexOf(n));
+        else emit('imm',n.value);
+        break;
       case 'length': emit('length');break;
       case 'byte': emit('load',y[0]);emit('read');break;
       case 'field': emit('load',x[n.index]);break;
@@ -105,6 +116,11 @@ function lower(source,three) {
     emit('store',out[0]);return out;
   }
   emit('load',visit(p.root,[])[0]);
+  if(numeric) {
+    const bound=budget?require('../euclid/bound')(p.root):10001;
+    const code=bound<=10000?ops.filter(([op])=>op!=='charge'):ops;
+    return {text:encode(code,null,true),ops:code,bound};
+  }
   return {object:object(encode(ops)),ops};
 }
-module.exports={compile,compileThree};
+module.exports={compile,compileThree,localPair:(source,budget)=>lower(source,false,true,budget)};

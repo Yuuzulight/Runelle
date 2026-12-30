@@ -32,6 +32,10 @@ function encodeObject(ir,pair,rotation,decision,profile) {
     : profile ? require('./product/lower').productText
     : decision ? sysvDecisionText : rotation ? sysvRotationText : pair ? sysvPairText : sysvText;
   const text = encode(ir); // verifies before encoding
+  return packText(text,pair,ir.at(-1)[1]);
+}
+
+function packText(text,pair,type) {
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
   const symbol = pair ? 'pairi32' : 'execute';
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0'+symbol+'\0';
@@ -61,7 +65,7 @@ function encodeObject(ir,pair,rotation,decision,profile) {
   half(symbols+30,1); wide(symbols+40,text.length);
   object.write(names,strings);
   text.copy(object,start);
-  return { object, type:ir.at(-1)[1] };
+  return { object, type };
 }
 
 function compile(source,target) { return build(source,target,false); }
@@ -150,4 +154,16 @@ function compilePairDense(source,target) {
   return build(source,target,true,false,false,'dense');
 }
 
-module.exports = { compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairLocal(source,target) {
+  if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
+  const {text,ops}=require('./scan-leaf/leaf').localPair(source);
+  return {...packText(text,true,'Int'),ops};
+}
+
+function compilePairBudget(source,target) {
+  if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
+  const {text,ops,bound}=require('./scan-leaf/leaf').localPair(source,true);
+  return {...packText(text,true,'Int'),ops,bound};
+}
+
+module.exports = { compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

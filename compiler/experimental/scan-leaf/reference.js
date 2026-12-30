@@ -1,15 +1,20 @@
 'use strict';
 // Independent GNU as encoding of the private instruction list.
-module.exports=function listing(ops,regs) {
+module.exports=function listing(ops,regs,numeric=false) {
   const lines=['.text','subq $3072,%rsp','xorl %edx,%edx','cmpl $256,3080(%rsp)'];
   const push=(...s)=>lines.push(...s);
   const j=(kind,k)=>push('{disp32} j'+kind+' .L'+k);
-  j('a','size');
+  if(numeric) lines.pop(); else j('a','size');
   for(const [op,a,b,target,kind] of ops) {
     const reg=regs?.get(a);
     const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
     const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
+      case 'argument':push('movl '+(a?'%esi':'%edi')+',%eax');break;
+      case 'div':
+        push('{disp32} movl '+m+',%ecx','testl %ecx,%ecx');j('e','division');
+        push('cmpl $-1,%ecx','{disp32} jne 1f','cmpl $-2147483648,%eax');j('e','overflow');
+        push('1: movl %edx,%r11d','cltd','idivl %ecx','movl %r11d,%edx');break;
       case 'immBranch':push('cmpl $'+b+','+m);j(kind,target);break;
       case 'branch': {
         const rhs=regs.get(b);
@@ -47,7 +52,7 @@ module.exports=function listing(ops,regs) {
     }
   }
   push('movslq %eax,%rax');j('mp','exit');
-  for(const [k,v] of Object.entries({overflow:2147483648,limit:2147483649,bounds:2147483650,size:2147483651,tag:2147483652})) {
+  for(const [k,v] of Object.entries(numeric?{overflow:2147483648,division:2147483649,limit:2147483650}:{overflow:2147483648,limit:2147483649,bounds:2147483650,size:2147483651,tag:2147483652})) {
     push('.L'+k+':','movl $'+v+',%eax');j('mp','exit');
   }
   push('.Lexit:','addq $3072,%rsp','ret','');
