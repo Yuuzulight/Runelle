@@ -1,0 +1,15 @@
+program input Bytes
+import chunks.chunkCount
+import chunks.chunkStart
+import chunks.chunkLength
+
+struct Block(start:Int,total:Int)
+
+fn accumulate(b:Block,i:Int)->Block {
+  return Block(b.start,add(b.total,byte(input(),add(b.start,i))))
+}
+fn sumBlock(total:Int,index:Int)->Int {
+  return repeat(chunkLength(length(input()),16,index),
+    Block(chunkStart(length(input()),16,index),total),accumulate).total
+}
+return repeat(chunkCount(length(input()),16),0,sumBlock)

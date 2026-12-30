@@ -102,3 +102,41 @@ Bounds and ASCII predicates return Bool.
 The boundary fixture rows contain module, function, arguments and expected
 value or fault code. The driver also compares every byte against independent
 character classes and checks out-of-range integers and all examples.
+
+## Fixed-width chunks
+
+Use `chunks` to split a byte buffer or a sequence of records into consecutive
+blocks. Pass the size and width in the same units. Sizes must be nonnegative
+and widths positive. All arguments and results are signed 32-bit Int values.
+
+- `chunkCount(size,width)` counts nonempty chunks, including a short final
+  chunk. An empty sequence has zero chunks.
+- `chunkStart(size,width,index)` returns the zero-based offset of a chunk.
+- `chunkLength(size,width,index)` returns the number of items in that chunk.
+
+All three functions return -1 for invalid size or width. The last two also
+return -1 for a negative index or one at or beyond the count. Check for -1
+before using results as offsets or repeat counts. Argument expressions
+still evaluate in order and can fault before the function runs.
+
+For 33 items at width 16 the starts are 0, 16 and 32 and the lengths are
+16, 16 and 1. With 32 items there are exactly two chunks. For positive
+sizes the count uses `1 + (size - 1) / width` with integer division.
+Only a valid index reaches multiplication, so its offset is at most
+`size - 1`. Comparing width with the remaining size avoids computing an
+end beyond the Int maximum.
+
+The example sums raw byte values in blocks of 16. From the repository
+root these commands print `OK` and `505` for the existing ten-byte sample,
+then run the focused tests.
+
+```sh
+node cli.js check-modules stdlib/examples/chunks.runelle stdlib/chunks.runelle
+node cli.js run-modules stdlib/examples/chunks.runelle --input examples/statistics/sample.txt stdlib/chunks.runelle
+node --permission --allow-fs-read=. stdlib/chunks.test.js
+```
+
+Only the entry reads bytes. The module computes offsets without allocating
+or copying data. A representable chunk count can exceed a caller's repeat
+or fuel budget. The example retains the 256-byte input limit. These
+commands exercise the hosted pure interpreter.

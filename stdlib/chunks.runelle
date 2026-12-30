@@ -1,0 +1,25 @@
+module chunks
+
+export fn chunkCount(size:Int,width:Int)->Int {
+  return if lt(size,0) { -1 } else {
+    if lt(width,1) { -1 } else {
+      if eq(size,0) { 0 } else { add(1,div(sub(size,1),width)) }
+    }
+  }
+}
+
+export fn chunkStart(size:Int,width:Int,index:Int)->Int {
+  return if lt(index,0) { -1 } else {
+    if lt(index,chunkCount(size,width)) { mul(index,width) } else { -1 }
+  }
+}
+
+fn remainingWidth(size:Int,width:Int,start:Int)->Int {
+  return if lt(start,0) { -1 } else {
+    if lt(sub(size,start),width) { sub(size,start) } else { width }
+  }
+}
+
+export fn chunkLength(size:Int,width:Int,index:Int)->Int {
+  return remainingWidth(size,width,chunkStart(size,width,index))
+}
