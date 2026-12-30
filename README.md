@@ -21,6 +21,34 @@ With Node 22.23.4, from this directory, no install or application required:
 
 Expect OK and Hello, Runelle! The demo grants only read against a fixed string.
 
+### Check this source copy
+
+Run `node cli.js doctor` or `node cli.js doctor --format=json` on this
+draft to inspect command requirements without running any tools. After
+source installation use `runelle-cli doctor`. This command is absent from
+the v1.0.0 release. It reports the current Node host, interpreter files,
+the read-only formatter, host-specific scalar commands, pinned statistics and
+the separate `node compiler/verify-pure.js` Rust/Wasm verification script.
+No automatic backend fallback occurs. Choose `run` or `run-modules` explicitly
+for interpreted execution.
+
+A successful report exits zero even when a profile is unavailable. In JSON
+inspect `result.profiles[].status`. An unsupported host, missing or unreadable
+entry files, an invalid setting or a tool outside the observed search paths
+appear as `unsupported-host`, `missing-files`, `invalid-configuration` or
+`tool-not-observed`. The `files-present` status covers selected files only.
+A `candidate` can be a Rust proxy. Neither status confirms a working toolchain,
+a complete installation or compatibility with a particular program.
+
+The command checks file metadata for absolute search directories, the
+scalar Rust override where applicable and fixed Linux statistics tools in source mode.
+It prints no environment values, performs no MSVC discovery or target
+installation and does not test linkers, SDKs or Wasm targets. Limited file
+permissions can hide tools. Windows scalar `native` uses COFF. Linux x64 and
+macOS scalar `native` and `build` use Rust on this draft.
+
+### Released scalar commands
+
 For the closed Int/Bool scalar subset, macOS supports `node cli.js build sum.runelle ./sum-app` and `node cli.js native sum.runelle` via Rust. Windows x64 supports `node cli.js native sum.runelle` via direct COFF/MSVC (explicit linker/SDK paths may be required). Linux has no direct `build`/`native` CLI on the released revision; the Rust/Wasm verification paths are separate. See [supported profiles](SUPPORTED_PROFILES.md) for toolchain prerequisites.
 For embedding see runelle/index.d.ts. Bind trusted callbacks and explicitly
 authorize each operation. Host.Read<Snapshot>, Host.Read<Text>,
@@ -72,16 +100,27 @@ x64 linker and matching Windows SDK import library. The scalar native CLI is
 distinct from the interpreter, Rust/Wasm backend and platform self-hosting
 bootstrap; it does not yet support every language feature.
 
+### Read-only formatting and installed statistics
+
+Use `node cli.js format --help` for [checkout formatting](tools/format/README.md).
+Installed statistics prefixes omit the formatter. Their doctor command reports
+the [statistics layout](tools/statistics/README.md) as `source` or `prelinked`
+on supported hosts. Source mode needs local build tools. Prelinked packages
+need no build tools at runtime. Doctor infers the layout from the presence
+of the image or its companion source helper and checks for both if either
+is present. A damaged or mixed tree can mislead metadata inspection.
+Only the actual native command enforces image integrity.
+
 ### Experimental Windows x64 statistics CLI
 
-This draft adds a checkout-only [native statistics command](examples/statistics/README.md#experimental-windows-x64-checkout-command)
+This draft adds a [native statistics command](examples/statistics/README.md#experimental-windows-x64-checkout-command)
 for the exact digit statistics example and its two libraries. The existing
 `run-modules` interpreter and scalar `native` command are unchanged.
 
 ### Experimental Linux x64 statistics CLI
 
 The [Linux statistics command](examples/statistics/README.md#experimental-linux-x64-checkout-command)
-provides a separate checkout-only invocation for the same pinned program
+provides a separate source invocation for the same pinned program
 with GNU binutils. It leaves the portable interpreter as the default.
 
 ## Roadmap

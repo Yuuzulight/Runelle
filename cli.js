@@ -2,8 +2,6 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
-const { check } = require('./runelle/check');
-const { createRunner } = require('./runelle');
 
 const SCHEMA_VERSION = '1.0';
 const MAX_OBJECT_BYTES = 16 * 1024 * 1024;
@@ -129,14 +127,162 @@ function emitJson(payload) {
   console.log(JSON.stringify(payload));
 }
 
+// Keep this check inside the CLI so even a partial source copy can report
+// missing files. Inspect metadata only. Never load a backend or run discovery.
+function doctor() {
+  const path = require('node:path');
+  const { platform, arch } = process;
+  const windows = platform === 'win32';
+  const host = platform + '-' + arch;
+  const profiles = [];
+  const portable = ['any'];
+  const unixScalar = ['linux-x64', 'darwin-x64', 'darwin-arm64'];
+  const core = ['runelle/check.js', 'runelle/pure.js', 'runelle/modules.js', 'runelle/strings.js'];
+  const cliCore = [...core, 'runelle/index.js'];
+  function present(file, permission) {
+    try {
+      if (!fs.statSync(file).isFile()) return false;
+      fs.accessSync(file, permission);
+      return true;
+    } catch { return false; }
+  }
+  const dirs = (process.env.PATH || '').split(path.delimiter)
+    .filter(p => windows ? /^[A-Za-z]:[\\/]/.test(p) : path.isAbsolute(p));
+  const found = file => present(file, fs.constants.X_OK) ? 'candidate' : 'not-observed';
+  const search = name => dirs.some(p => found(path.join(p, windows ? name+'.exe' : name)) === 'candidate')
+    ? 'candidate' : 'not-observed';
+  function add(id, commands, hosts, files, requirements, inspect) {
+    const applies = hosts.includes('any') || hosts.includes(host);
+    const missing = applies ? files.filter(f => !present(path.join(__dirname, f), fs.constants.R_OK)) : [];
+    const checks = applies && !missing.length && inspect ? inspect() : {};
+    const status = !applies ? 'unsupported-host' : missing.length ? 'missing-files' :
+      Object.values(checks).includes('invalid') ? 'invalid-configuration' :
+      Object.values(checks).includes('not-observed') ? 'tool-not-observed' : 'files-present';
+    profiles.push({ id, commands, hosts, status, missing, requirements, checks });
+  }
+
+  add('interpreter', ['check', 'run', 'check-modules', 'run-modules'], portable,
+    cliCore, ['Node.js', 'explicit libraries for modules']);
+  add('formatter', ['format'], portable, [...core, 'tools/format/index.js'],
+    ['read-only checkout tool', 'explicit libraries for modules']);
+  const coff = ['compiler/native.js', 'compiler/scalar.js', 'compiler/x64.js', 'compiler/windows-toolchain.js'];
+  if (windows) {
+    add('scalar-coff', ['native'], ['win32-x64'], [...cliCore, ...coff],
+      ['closed Int/Bool only', 'MSVC x64 link.exe', 'Windows SDK x64 kernel32.lib', 'tool discovery not run']);
+  }
+  const linux = platform === 'linux';
+  const triple = linux ? 'x86_64-unknown-linux-gnu' :
+    (arch === 'arm64' ? 'aarch64' : 'x86_64') + '-apple-darwin';
+  add('scalar-rust', windows ? ['build'] : ['native', 'build'], unixScalar,
+    [...cliCore, 'compiler/pure.js', linux ? 'tools/linux/app.js' : 'tools/macos/app.js'],
+    unixScalar.includes(host) ? ['rustc for '+triple, 'host linker', 'closed Int/Bool only'] :
+      ['Rust scalar build on Linux x64 or macOS x64/arm64'], () => {
+      const override = process.env.RUNELLE_RUSTC;
+      const custom = override !== undefined && override !== 'rustc' && (linux || override !== '');
+      const checks = {rustc: custom ? (path.isAbsolute(override) ? found(override) : 'invalid') : search('rustc')};
+      if (linux && !dirs.length) checks.absolutePATH = 'invalid';
+      return checks;
+    });
+
+  const stats = 'compiler/experimental/';
+  // These names describe the installed layout only. The selected backend
+  // remains responsible for all source, object and image checks.
+  const stem = stats + (linux ? 'statistics-linux' : 'statistics-windows');
+  const imageFiles = [stem+'.bin', stem+'-source.js'];
+  const prelinked = (linux || windows) && imageFiles.some(file => {
+    try { return Boolean(fs.lstatSync(path.join(__dirname, file), { throwIfNoEntry:false })); }
+    catch { return false; }
+  });
+  const runtime = prelinked
+    ? ['prelinked package layout', 'no runtime build tools', 'image integrity unverified',
+       linux ? 'executable /tmp' : 'standard Windows installation and executable temporary directory']
+    : linux ? ['source layout', 'GNU binutils in /usr/bin', 'executable /tmp']
+    : windows ? ['source layout', 'standard MSVC x64 ml64.exe and link.exe',
+      'Windows SDK x64 kernel32.lib', 'tool discovery not run']
+    : ['Linux x64 or Windows x64 required'];
+  add('statistics', ['experimental-statistics'], ['linux-x64', 'win32-x64'],
+    [...cliCore, stats+(linux ? 'statistics-linux-cli.js' : 'statistics-cli.js'),
+      stats+'form-module-cases.js', 'examples/statistics/digits.runelle', 'stdlib/ascii.runelle',
+      'stdlib/bounds.runelle', ...(prelinked ? imageFiles :
+        linux ? [stats+'statistics-linux.S', stats+'form-probe.s'] : [])],
+    ['pinned statistics sources only, 0-256 bytes', ...runtime], () => {
+      const checks = {};
+      if (windows && !/^[A-Za-z]:\\Windows$/i.test(process.env.SystemRoot || '')) checks.systemRoot = 'invalid';
+      if (process.env.RUNELLE_LINK || process.env.RUNELLE_KERNEL32) checks.toolOverride = 'invalid';
+      if (linux && !prelinked) for (const name of ['as','readelf','objcopy','ld','nm','objdump'])
+        checks[name] = found('/usr/bin/'+name);
+      return checks;
+    });
+
+  const statistics = profiles.find(p => p.id === 'statistics');
+  statistics.layout = statistics.status === 'unsupported-host' ? null : prelinked ? 'prelinked' : 'source';
+
+  add('scalar-wasm-parity', ['node compiler/verify-pure.js'], portable,
+    [...core, ...coff, 'compiler/verify-pure.js', 'compiler/pure.js', 'compiler/scalar-cases.js',
+      'examples/constants/compiled-cases.js', 'examples/modules/compiled-cases.js',
+      'examples/system/spell-scalar-cases.js', 'examples/system/weave-scalar-cases.js'],
+    ['checkout verification script only', 'PATH rustc with host linker and wasm32-unknown-unknown',
+      'Node WebAssembly', 'Wasmtime optional with --wasmtime'], () => ({rustc:search('rustc')}));
+  return { host, node:process.version, inspection:'metadata-only', automaticFallback:false, profiles };
+}
+
+function printDoctor(result) {
+  console.log('Runelle ' + result.host + ' / Node ' + result.node);
+  console.log('File checks only. Toolchains and targets are unverified. No automatic fallback.');
+  for (const p of result.profiles) {
+    console.log(p.id + ' [' + p.commands.join(', ') + '] ' + p.status);
+    console.log('  Hosts ' + p.hosts.join(', ') + ' | ' + p.requirements.join(', '));
+    if (p.missing.length) console.log('  Missing or unreadable ' + p.missing.join(', '));
+    for (const [name, status] of Object.entries(p.checks)) console.log('  ' + name + ' ' + status);
+  }
+}
+
 async function runCommand(positional, format) {
   const [rawMode, file, ...extra] = positional;
   const mode = canonicalCommand(rawMode);
 
+  if (mode === 'doctor') {
+    if (positional.length !== 1) throw new Error('Usage: node cli.js doctor [--format=json]');
+    const result = doctor();
+    if (format === 'json')
+      return emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result });
+    return printDoctor(result);
+  }
+
+  const { check } = require('./runelle/check');
+  const { createRunner } = require('./runelle');
   if (mode === 'lsp') {
     if (file || extra.length) throw new Error('Usage: node cli.js lsp');
     const { startStdioServer } = require('./tools/lsp');
     startStdioServer(process.stdin, process.stdout);
+    return;
+  }
+
+  if (mode === 'format') {
+    const usage = 'Usage: node cli.js format [--check] [--library] ENTRY [LIBRARY ...]';
+    let tool;
+    try { tool = require.resolve('./tools/format/index.js'); }
+    catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+    const json = result => emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result });
+    if (file === '--help' && !extra.length) {
+      const help = [
+        usage,
+        'Read-only. Prints the formatted entry to stdout. Supply all required libraries explicitly.',
+        '--library selects the first library instead of the entry.',
+        '--check emits no source. NeedsFormatting exits 1. Other errors also exit 1.',
+        '--format=json returns a JSON report.',
+        tool ? 'Formatter entry found.' : 'Formatter missing. Use a checkout with tools/format.'
+      ];
+      if (format === 'json') return json({ usage, readOnly: true, entryPresent: Boolean(tool), help });
+      return console.log(help.join('\n'));
+    }
+    if (!tool) throw new Error('UnsupportedProfile');
+    const report = require(tool).formatFiles(positional.slice(1), usage);
+    if (report.check && report.changed) throw new Error('NeedsFormatting');
+    if (format === 'json') return json(report.check ? 'OK' : report.output);
+    if (!report.check) process.stdout.write(report.output);
     return;
   }
 

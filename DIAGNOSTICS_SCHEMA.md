@@ -1,6 +1,6 @@
 # CLI JSON Diagnostics Schema (v1.0)
 
-`cli.js` emits human-readable text output by default. Pass `--format json` (or `--format=json`) to opt into deterministic, single-line machine-readable JSON output on `stdout` for all supported commands (`check`/`inspect`, `run`/`invoke`, `check-modules`, `run-modules`, `verify`, `replay`, `build`, `native`, `pkg`, `profile`, `provenance`, and `prelink`). The `lsp` subcommand runs the Content-Length JSON-RPC stdio language server directly (`tools/lsp`).
+`cli.js` emits human-readable text output by default. Pass `--format json` (or `--format=json`) to opt into deterministic, single-line machine-readable JSON output on `stdout` for all supported commands (`format`, `check`/`inspect`, `run`/`invoke`, `check-modules`, `run-modules`, `verify`, `replay`, `build`, `native`, `pkg`, `profile`, `provenance`, and `prelink`). The `lsp` subcommand runs the Content-Length JSON-RPC stdio language server directly (`tools/lsp`).
 
 Passing `--format text` (or omitting `--format`) preserves default CLI stdout, stderr, and exit codes identically. Passing any unrecognized `--format` value, omitting the `--format` value, or passing `--format` more than once fails cleanly with exit code `1` and `InvalidFormat` on `stderr`.
 
@@ -9,6 +9,7 @@ Passing `--format text` (or omitting `--format`) preserves default CLI stdout, s
 `--format json` or `--format=json` may appear before the command, after the command, or after positional arguments (except immediately after `--input` in `run-modules`, which always consumes the input path):
 
 ```sh
+node cli.js format --check sum.runelle --format=json
 node cli.js --format json check example.runelle
 node cli.js check --format json example.runelle
 node cli.js run --format=json sum.runelle
@@ -25,6 +26,12 @@ node cli.js prelink unit.o --format json
 node cli.js lsp
 ```
 
+The optional checkout command `format` returns formatted source as a JSON
+string. With `--check`, the result is `"OK"` or a `NeedsFormatting`
+diagnostic with exit code 1. Neither check outcome returns source.
+`format --help` returns usage, help lines, `readOnly` and `entryPresent`.
+A missing formatter returns `UnsupportedProfile` on a format request.
+
 ## Envelope
 
 Every valid `--format json` invocation writes one JSON object followed by a newline to `stdout` and nothing to `stderr`.
@@ -34,7 +41,7 @@ Every valid `--format json` invocation writes one JSON object followed by a newl
 | Field | Type | Always present | Description |
 | --- | --- | --- | --- |
 | `schemaVersion` | `"1.0"` | Yes | Frozen diagnostics schema version string. |
-| `command` | `string \| null` | Yes | Canonical command name: `"check"`, `"run"`, `"check-modules"`, `"run-modules"`, `"verify"`, `"replay"`, `"build"`, `"native"`, `"pkg"`, `"profile"`, `"provenance"`, `"prelink"`, or `"lsp"`. Aliases `"inspect"` and `"invoke"` normalize to `"check"` and `"run"`. On usage errors with an unrecognized or missing verb, contains the raw verb string or `null`. |
+| `command` | `string \| null` | Yes | Canonical command name: `"format"`, `"check"`, `"run"`, `"check-modules"`, `"run-modules"`, `"verify"`, `"replay"`, `"build"`, `"native"`, `"pkg"`, `"profile"`, `"provenance"`, `"prelink"`, or `"lsp"`. Aliases `"inspect"` and `"invoke"` normalize to `"check"` and `"run"`. On usage errors with an unrecognized or missing verb, contains the raw verb string or `null`. |
 | `ok` | `boolean` | Yes | `true` when `exitCode === 0`, `false` otherwise. |
 | `exitCode` | `0 \| 1` | Yes | Exact process exit code. |
 | `result` | `any` | When succeeded (and on non-proved `verify`/`replay` or faulted `profile` reports) | Command output payload (see below). Omitted on thrown errors. |

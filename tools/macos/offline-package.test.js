@@ -72,6 +72,14 @@ test((mac ? 'Installed' : 'Staged') + ' offline default modules, pinned inputs a
     for (const [name,bytes] of expected) assert.deepEqual(fs.readFileSync(path.join(prefix,name)),bytes,name);
   }
   inventory();
+  const report = JSON.parse(call(['--permission','--allow-fs-read='+prefix,
+    path.join(prefix,'runelle-cli'),'doctor','--format=json']));
+  assert.equal(report.ok,true);
+  const profiles = Object.fromEntries(report.result.profiles.map(p=>[p.id,p.status]));
+  assert.equal(profiles.interpreter,'files-present');
+  assert.equal(profiles['scalar-wasm-parity'],'missing-files');
+  assert.equal(profiles.statistics,process.arch==='x64' && ['linux','win32'].includes(process.platform)
+    ? 'missing-files' : 'unsupported-host');
   for (const name of ['math','utf8','csv']) {
     const caller = path.join(root,name);
     fs.mkdirSync(caller);
