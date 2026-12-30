@@ -1,6 +1,6 @@
 'use strict';
 
-const { lower } = require('../scalar');
+const { lower, lowerModulesWithConstants } = require('../scalar');
 const { sysvText } = require('../x64');
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
@@ -9,7 +9,18 @@ function compile(source, target) {
   if (target !== 'linux-x64') throw new Error('Unsupported target');
   if (typeof source !== 'string' || Buffer.byteLength(source) > 65536)
     throw new Error('Invalid source');
-  const ir = lower(source);
+  return encode(lower(source));
+}
+
+// Separate entry point. Only the checked source linker can supply the IR.
+function compileModulesWithConstants(source, sources, target) {
+  if (target !== 'linux-x64') throw new Error('Unsupported target');
+  if (typeof source !== 'string' || !Array.isArray(sources) || !sources.length)
+    throw new Error('Invalid module sources');
+  return encode(lowerModulesWithConstants(source, sources));
+}
+
+function encode(ir) {
   const text = sysvText(ir); // verifies before encoding
   if (!text.length || text.length > 2 ** 22) throw new Error('Invalid text size');
   const names = '\0.text\0.symtab\0.strtab\0.note.GNU-stack\0execute\0';
@@ -42,4 +53,4 @@ function compile(source, target) {
   return { object, type:ir.at(-1)[1] };
 }
 
-module.exports = { compile };
+module.exports = { compile, compileModulesWithConstants };

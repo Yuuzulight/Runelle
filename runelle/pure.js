@@ -3,6 +3,8 @@
 const { Fault, rejectPermissions } = require('./check');
 const strings = require('./strings');
 const MAX_BYTES = 256;
+// Keep every closed scalar restriction except the gate on unit-local constants.
+const MODULE_CONSTANTS = Symbol('module constants');
 const MAX_CAPACITY = 64;
 const COLLECTION_SLOTS = 4096;
 const ops = new Map(['add','sub','mul','div','lt','eq','not'].map(k => [k, k === 'not' ? ['Bool'] : ['Int','Int']]));
@@ -586,7 +588,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false, scalar
     functions.set(key, resolve(from,key,at));
   }
   if (keyword() === 'const') {
-    expect(!scalarModules, 'UnsupportedConstants');
+    expect(!scalarModules || scalarModules === MODULE_CONSTANTS, 'UnsupportedConstants');
     constantDeclarations();
   }
   while (['struct','enum','collection'].includes(keyword())) {
@@ -722,6 +724,11 @@ function parseScalarConstants(source) { return scalarProgram(source, true); }
 function parseScalarModules(source, sources) {
   return require('./scalar-modules').linkScalar(source,sources,
     (unit,library,resolve) => parseUnit(unit,library,resolve,false,true));
+}
+
+function parseScalarModulesWithConstants(source, sources) {
+  return require('./scalar-modules').linkScalar(source,sources,
+    (unit,library,resolve) => parseUnit(unit,library,resolve,false,MODULE_CONSTANTS));
 }
 
 // A distinct opt-in entry for the Rust-only Bytes V1 experiment.
@@ -909,4 +916,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseForEditor, parseScalar, parseScalarConstants, parseScalarModules, parseScalarBytesV1, parseAggregateBytesV1, snapshotInput, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseForEditor, parseScalar, parseScalarConstants, parseScalarModules, parseScalarModulesWithConstants, parseScalarBytesV1, parseAggregateBytesV1, snapshotInput, run, runResult, runEnumResult, evaluate, MAX_BYTES };

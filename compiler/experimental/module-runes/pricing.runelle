@@ -1,0 +1,5 @@
+domain Pricing
+access rates.scale
+rune offset:Int = if enabled { 5 } else { div(1,0) };
+rune enabled:Bool = true;
+export art bill(n:Int)->Int { return add(invoke scale(n),offset) }
