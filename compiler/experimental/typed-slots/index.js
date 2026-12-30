@@ -16,13 +16,21 @@ function lowerRepeats(mod) { return planModule(mod,1); }
 // Two sites may span frames only for the explicit pair experiments.
 function lowerRepeatPair(mod) { return planModule(mod,2); }
 
-function planModule(mod,maxRepeats) {
+// Linux-only experiment. Keep the existing one-site repeat contract.
+function lowerWideCalls(mod) { return planModule(mod,1,16); }
+
+function compileWideCalls(mod,target) {
+  if (target !== 'linux-x64') throw Error('Unsupported slots target');
+  return encode(lowerWideCalls(mod).frames);
+}
+
+function planModule(mod,maxRepeats,maxParams=8) {
   validateModule(mod); // checks every target, parameter, result and lexical use
   if (mod.functions.length > 8 || mod.entry !== mod.functions.length-1)
     throw Error('Calls require at most eight functions with entry last');
   const sites = { remaining:maxRepeats };
   const frames = mod.functions.map((fn,index) => {
-    if (fn.params.length > 8) throw Error('Calls parameter limit');
+    if (fn.params.length > maxParams) throw Error('Calls parameter limit');
     const budget = maxRepeats===2 || index===mod.entry ? sites : null;
     return { params:fn.params.map(p=>p.type), ...planFunction(fn,budget) };
   });
@@ -159,7 +167,9 @@ function encode(frames,windows=false) {
       if (s.op === 'charge') continue;
       if (s.op === 'const') { emit('b8'); word(s.value); }
       else if (s.op === 'param') {
-        emit('8b45'); bytes.push((windows?48:16)+8*s.param);
+        const offset = (windows?48:16)+8*s.param;
+        if (offset <= 127) { emit('8b45'); bytes.push(offset); }
+        else { emit('8b85'); word(offset); } // disp32 for Linux parameters 14,15
       } else if (windows && s.op === 'repeat') {
         win.repeat(s);
       } else if (windows && s.op === 'call') {
@@ -188,7 +198,10 @@ function encode(frames,windows=false) {
         for (let i=n-1; i>=0; i--) { access('8b45',s.args[i]); emit('50'); }
         branch('e8',s.callee);
         branch('0f82','done'); // carry propagates a fault before cleanup
-        if (n) { emit('4883c4'); bytes.push(8*(n+n%2)); }
+        const cleanup = 8*(n+n%2);
+        // ADD imm8 sign-extends. Both 15 (padded) and 16 need +128.
+        if (cleanup > 127) { emit('4881c4'); word(cleanup); }
+        else if (cleanup) { emit('4883c4'); bytes.push(cleanup); }
       } else {
         access('8b45',s.left);
         if (s.op === 'if') {
@@ -253,4 +266,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
