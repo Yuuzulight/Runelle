@@ -1,0 +1,3 @@
+module rates
+const offset:Int = mul(3,2);
+export fn scale(n:Int)->Int { return mul(n,offset) }

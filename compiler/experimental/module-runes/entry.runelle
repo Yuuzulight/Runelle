@@ -1,0 +1,4 @@
+system
+access Pricing.bill
+rune units:Int = 7;
+return invoke bill(units)
