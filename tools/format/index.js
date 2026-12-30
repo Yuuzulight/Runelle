@@ -102,7 +102,8 @@ function writePath(file) {
         /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part)))) throw Error('File');
   }
   const absolute = path.resolve(file);
-  if (path.relative(absolute,fs.realpathSync.native(absolute)) !== '') throw Error('File');
+  // Walk links without expanding ordinary Windows short names.
+  if (path.relative(absolute,fs.realpathSync(absolute)) !== '') throw Error('File');
   return absolute;
 }
 
