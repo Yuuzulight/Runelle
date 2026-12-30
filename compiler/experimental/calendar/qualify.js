@@ -6,11 +6,12 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {lower,verify}=require('../../scalar');
-const {compilePairProduct,compilePairBounded}=require('../linux-x64');
+const {compilePairProduct,compilePairBounded,compilePairShift}=require('../linux-x64');
 const {assembly}=require('../reference');
 const {validate,validateLinked}=require('../validate');
 const {run}=require('../../../runelle/pure');
-const mode=process.argv[2];
+const shifting=['shift','shift-triage','shift-confirm'].includes(process.argv[2]);
+const mode=shifting?process.argv[2].split('-')[1]:process.argv[2];
 assert(process.argv.length<=3 && [undefined,'triage','confirm'].includes(mode));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -25,16 +26,17 @@ function tool(name,args,input) {
 function link() {
   tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-lm','-o','main']);
 }
-function compile(s,fast,eligible) {
+function compile(s,version,eligible,changed=false) {
   const ir=lower(s);
   verify(ir);
-  const api=fast?compilePairBounded:compilePairProduct;
+  const api=[compilePairProduct,compilePairBounded,compilePairShift][version];
   const {object,type}=api(s,'linux-x64');
   assert.equal(type,'Int');
   assert.deepEqual(api(s,'linux-x64'),{object,type});
   const prior=compilePairProduct(s,'linux-x64').object;
-  assert.equal(object.equals(prior),!fast || !eligible);
-  const ref=assembly(ir,true,false,true,fast);
+  if (version===2) assert.equal(object.equals(compilePairBounded(s,'linux-x64').object),!changed);
+  else if (eligible!==null) assert.equal(object.equals(prior),!version || !eligible);
+  const ref=assembly(ir,true,false,true,version!==0,version===2);
   tool('as',['--64','-o','ref.o'],ref);
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
@@ -105,7 +107,12 @@ function fixtures() {
     ignored.push(record(y,m,d,i%8===0?k:[13,27,32,35,36,65,112][pick(7)]));
   }
   for(const rows of [mixed,crossing,ignored]) assert.equal(new Set(rows.map(r=>r[0])).size,256);
-  return {edges,mixed,crossing,ignored};
+  if (!shifting) return {edges,mixed,crossing,ignored};
+  const exterior=[];
+  for(const y of [1,4,100,400,1600,1700,1800,1900,1999,2000,2004,2099,2100,2400,9996,9999])
+    for(const [m,d] of [[1,1],[2,date(y,3,0).getUTCDate()],[3,1],[12,31]])
+      for(const key of [37,38,39,40]) exterior.push(record(y,m,d,key));
+  return {edges,mixed,crossing,ignored,exterior};
 }
 // One shared call graph with F0=1, Fi=5+2*F(i-1).
 // For x=0 the four terms plus root and three adds cost 9990 visits.
@@ -131,29 +138,33 @@ function holdout() {
   assert.equal(profilePure(tests[1][0]).fault.code,'Limit');
   for(const [s,eligible,rows] of tests) {
     const buf=pack(s,rows);
-    for(const fast of [false,true]) {compile(s,fast,eligible);check(buf);}
+    for(const version of (shifting?[1,2]:[0,1])) {compile(s,version,eligible);check(buf);}
   }
+  if(shifting) require('./shift-cases')({compile:(s,v,c)=>compile(s,v,null,c),check,pack,program,pre,pad});
   for(const target of [undefined,'darwin-arm64','win32-x64','linux-arm64'])
-    assert.throws(()=>compilePairBounded(source,target),/Unsupported target/);
+    for (const api of [compilePairBounded,compilePairShift]) assert.throws(()=>api(source,target),/Unsupported target/);
   const bad=lower(source);bad[0][2][1]='Int';
   assert.throws(()=>require('../../x64').sysvBoundedText(bad),/Invalid scalar IR/);
   assert.throws(()=>compilePairBounded(source.replace('key(0,0)','key(0,1)'),'linux-x64'),/Invalid pair entry/);
   console.error('fault/fuel cases',tests.flatMap(x=>x[2]).length);
 }
 function qualify() {
+  if (shifting && !mode) require('./profile')(source,fixtures());
   tool('cc',['-O2','-std=c11','-Wall','-Werror','-c',join(__dirname,'../pair-host.c'),'-o','host.o']);
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
   assert.equal(sha(compilePairProduct(source,'linux-x64').object),'50c395cfc0cb86d972e3c01963d98560fd531be2a6768f1f63289ad838f25b2d');
   for(const path of ['../product/large.runelle','../frame-budget/budget.runelle']) {
     const s=fs.readFileSync(join(__dirname,path),'utf8');
+    assert.deepEqual(compilePairShift(s,'linux-x64'),compilePairBounded(s,'linux-x64'));
     assert.deepEqual(compilePairBounded(s,'linux-x64'),compilePairProduct(s,'linux-x64'));
   }
   assert.equal(sha(compilePairBounded(source,'linux-x64').object),'2aae9ebe0081e8de61d6be6beb076ce5a893f0220a0834311739661c4979c97c');
+  if(shifting) assert.equal(sha(compilePairShift(source,'linux-x64').object),'612e989ed498ccac7f08d15f3a5c1e699a6862f04e55dbd5eee09005ae610a3e');
   holdout();
   const datasets=Object.entries(fixtures()).map(([name,rows])=>[name,rows,pack(source,rows)]);
   const names=['Prior','Runelle','C','Rust'];
   for(const name of names) {
-    if (name==='Prior'||name==='Runelle') compile(source,name==='Runelle',true);
+    if (name==='Prior'||name==='Runelle') compile(source,Number(shifting)+Number(name==='Runelle'),true,true);
     else {
       if(name==='C') tool('cc',['-O3','-std=c11','-Wall','-Werror','-c',join(__dirname,'control.c'),'-o','main.o']);
       else tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',

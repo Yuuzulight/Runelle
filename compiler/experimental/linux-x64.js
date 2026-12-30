@@ -1,7 +1,7 @@
 'use strict';
 
 const { lower } = require('../scalar');
-const { sysvText, sysvPairText, sysvRotationText, sysvDecisionText, sysvBoundedText } = require('../x64');
+const { sysvText, sysvPairText, sysvRotationText, sysvDecisionText, sysvBoundedText, sysvShiftText } = require('../x64');
 
 // Closed ET_REL: all rel32 references resolve inside .text in the encoder.
 // Section headers follow the ELF header, then symbols, strings and code.
@@ -12,7 +12,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
   const ir = lower(source);
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='bounded' && ir.length>2 ? sysvBoundedText
+  const encode = profile==='shift' && ir.length>2 ? sysvShiftText
+    : profile==='bounded' && ir.length>2 ? sysvBoundedText
     : profile ? require('./product/lower').productText
     : decision ? sysvDecisionText : rotation ? sysvRotationText : pair ? sysvPairText : sysvText;
   const text = encode(ir); // verifies before encoding
@@ -59,4 +60,6 @@ function compilePairProduct(source,target) { return build(source,target,true,fal
 
 function compilePairBounded(source,target) { return build(source,target,true,false,false,'bounded'); }
 
-module.exports = { compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairShift(source,target) { return build(source,target,true,false,false,'shift'); }
+
+module.exports = { compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

@@ -2,7 +2,7 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir,pair=false,rotation=false,decision=false,bounded=false) {
+function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shifts=false) {
   // Independent budget oracle. Simulate spending down with exact BigInt
   // charges. Both possible continuations must fit the remaining budget.
   const debits=[];
@@ -260,6 +260,16 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false) {
       emit('{disp32} jmp '+end,next+':');
       visit(children[2],arity);
       return emit(end+':');
+    }
+    if (shifts && !metered && op==='div' && children[1][0]==='const') {
+      const divisor=children[1][2];
+      for(let bits=0;bits<=30;bits++) {
+        if (2**bits!==divisor) continue;
+        visit(children[0],arity);
+        if (bits) emit('test eax,eax','lea ecx,[rax+'+(divisor-1)+']',
+          'cmovs eax,ecx','sar eax,'+bits);
+        return;
+      }
     }
     for (const child of children) {
       visit(child,arity);

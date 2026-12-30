@@ -91,3 +91,73 @@ Both Runelle functions still have 127 pushes, 17 calls and five IDIVs.
 GCC emits no pushes, calls or IDIVs. Rust emits one push, two calls
 and no IDIVs. These are static counts, not hardware cycle attribution.
 There is a substantial remaining gap to both controls.
+
+## Follow-up experiment on signed division
+
+The baseline for this second experiment is the bounded encoder at
+df823017434557103a2c734a6367e7a64259b555. Compare within each run only.
+The profile counts executed source divisions using the interpreter and
+multiplies calls to shift by the four unconditional divisions in its
+argument list. These account for 1024/1039 mixed, 1024/1046 crossing,
+128/129 mostly ignored and 1024/1320 exterior divisions. The extra set
+uses 16 years including 1 and 9999, January 1, the last day of February,
+March 1 and December 31 with all four arrows. It includes transitions
+out of the input year range.
+
+The opt-in compilePairShift profile reuses the register loop emitter
+in the generic expression encoder for verified multi-function programs.
+It requires the same visit proof, counting the divisor literal in full.
+For signed Int32 x and a literal d = 2^k, k in 0..30, d cannot be zero
+or -1. The numerator executes once on its original path. For x < 0,
+floor((x+d-1)/d) equals truncation toward zero and x+d-1 fits Int32.
+Otherwise the shift uses x unchanged. LEA computes only a candidate
+low word without trapping or changing sign flags from TEST. CMOVS
+discards this word on nonnegative inputs even if the sum would overflow.
+Division by one is identity. No arm is evaluated eagerly. Metered
+programs and unproved divisors retain the bounded encoder's behavior.
+
+The independent assembler enumerates powers and uses its own BigInt
+budget. The signed oracle uses BigInt division. All 801 additional rows
+passed per Runelle version, covering every power, adjacent multiples,
+Int32 endpoints, dynamic and ineligible divisors, lazy arms, competing
+faults, repeat fallback and the 10000/10001 visit boundary. The earlier
+17 holdouts also passed. Each of four builds passed 4776 date/key rows
+before timing. The previous division suite passed 11023 pairs per
+revision with the shared emitter. The original qualification log
+remained byte-identical. No changes to the controls or default CLI.
+
+    node qualify.js shift
+    taskset -c 2 node qualify.js shift-triage > /tmp/shift-triage.csv
+    taskset -c 2 node qualify.js shift-confirm > /tmp/shift-confirm.csv
+    python3 stats.py shift-confirm.csv
+
+From repository root, the legacy test also needs the sibling Runelle-119
+checkout at e60b4a3ee0951dcbc1960d07afdff7fd952d16c8.
+
+    node compiler/experimental/pair.test.js --division
+
+Same host configuration, compilers, input protocol and timing method
+as above. [Pilot](shift-triage.csv) and [confirmation](shift-confirm.csv)
+contain all 240 samples including ready-and-exit wall times. Driver wall
+times including builds and checks were 5.869 and 5.834 seconds.
+Median ns/call with confirmation MAD below. Wins compare shift to bounded.
+
+| Shape | Rounds | Bounded | Shift | GCC | Rust | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| Mixed | 6 | 17.0270 | 14.8998 | 3.4151 | 2.7982 | 5 |
+| Crossing | 6 | 21.3187 | 18.3940 | 3.5065 | 3.7685 | 5 |
+| Ignored | 6 | 5.1277 | 4.7067 | 1.6348 | 1.4233 | 4 |
+| Exterior | 6 | 22.5293 | 19.8905 | 3.8727 | 3.3700 | 4 |
+| Mixed | 12 | 18.8271 ± 1.6110 | 15.7818 ± 1.4980 | 3.3645 ± 0.2444 | 2.7279 ± 0.0331 | 10 |
+| Crossing | 12 | 19.8486 ± 1.0832 | 18.5317 ± 2.1665 | 3.5513 ± 0.2927 | 3.2086 ± 0.1300 | 9 |
+| Exterior | 12 | 22.5263 ± 1.3472 | 21.8800 ± 0.3670 | 4.1040 ± 0.4296 | 3.5155 ± 0.1578 | 9 |
+
+Median paired bounded/shift ratios were 1.2653, 1.0709 and 1.1006.
+The strongest signal is mixed. Boundary results are modest and noisy.
+Mostly ignored keys remain exploratory. Candidate startup medians were
+1.7760, 1.6673 and 1.6917 ms. Disassembly matched across qualification,
+pilot and confirmation. Static text shrank from 1728 to 1618 bytes,
+five IDIV sites became one plus four SARs and pushes fell from 127 to
+119. There are still 17 calls. The experiment measures the combined
+change in division, stack traffic and guards. It cannot isolate CPU
+cycles per instruction or establish an application speedup.
