@@ -413,6 +413,59 @@ function reduceSlice(values, dtype, op) {
   throw new TensorFault('DimensionError', { op });
 }
 
+// Axis lists select a set, never a sequence of intermediate reductions.
+function reduceAxes(a, data, op, axes, maxElements) {
+  const rank = a.shape.length;
+  const count = axes.length;
+  if (!Number.isSafeInteger(count) || count < 1 || count > rank) {
+    throw new TensorFault('DimensionError', { count, rank });
+  }
+  const selected = new Set();
+  for (let i = 0; i < count; i++) {
+    const axis = Object.hasOwn(axes, i) ? axes[i] : undefined;
+    if (!Number.isSafeInteger(axis) || axis < 0 || axis >= rank || selected.has(axis)) {
+      throw new TensorFault('DimensionError', { axis, rank });
+    }
+    selected.add(axis);
+  }
+  if (op !== 'sum' && op !== 'max') throw new TensorFault('DimensionError', { op });
+
+  const kept = [], reduced = [];
+  for (let i = 0; i < rank; i++) {
+    if (selected.has(i)) reduced.push(i);
+    else kept.push(i);
+  }
+  const outShape = kept.map(i => a.shape[i]);
+  const { size } = validateShape(outShape, maxElements);
+  const out = a.dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+  const terms = a.size / size;
+
+  // Decode a row-major index over a subset of dimensions. At most four
+  // coordinates, no per-element allocation or materialized slices.
+  function offset(flat, dims) {
+    let result = 0;
+    for (let i = dims.length - 1; i >= 0; i--) {
+      const axis = dims[i], length = a.shape[axis];
+      result += (flat % length) * a.strides[axis];
+      flat = Math.floor(flat / length);
+    }
+    return result;
+  }
+
+  // Complete one output before starting the next, as for integer axis.
+  for (let i = 0; i < size; i++) {
+    const base = offset(i, kept);
+    let acc = op === 'sum' ? 0 : data[base];
+    for (let j = op === 'sum' ? 0 : 1; j < terms; j++) {
+      const value = data[base + offset(j, reduced)];
+      if (op === 'sum') acc = checkedAdd(a.dtype, acc, value);
+      else if (value > acc) acc = value;
+    }
+    out[i] = acc;
+  }
+  return new Tensor(outShape, out, a.dtype, { maxElements });
+}
+
 function reduce(a, op, { axis = null, maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
   if (!(a instanceof Tensor)) throw new TensorFault('DTypeMismatch', { reason: 'ExpectedTensor' });
   const aData = getStorage(a);
@@ -423,6 +476,7 @@ function reduce(a, op, { axis = null, maxElements = DEFAULT_MAX_ELEMENTS, maxFue
   if (axis === null) {
     return reduceSlice(aData, a.dtype, op);
   }
+  if (Array.isArray(axis)) return reduceAxes(a, aData, op, axis, maxElements);
   if (!Number.isSafeInteger(axis) || axis < 0 || axis >= a.shape.length) {
     throw new TensorFault('DimensionError', { axis, rank: a.shape.length });
   }

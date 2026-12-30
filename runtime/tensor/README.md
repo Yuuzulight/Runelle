@@ -80,3 +80,40 @@ No per-batch matrix copies are made.
 Run `node --test runtime/tensor/*.test.js` from the repository root.
 Coverage is for the JavaScript CPU library. No GPU execution, language
 syntax or compiler lowering is involved.
+
+## Reducing several axes together
+
+Use `reduce(input, 'sum', {axis: [0, 2]})` or `reduce(input, 'max',
+{axis: [0, 2]})` to combine several dimensions in one pass. For instance,
+summarize two batches of two channels with two readings per channel.
+
+```js
+const { Tensor, reduce } = require('./runtime/tensor');
+const readings = Tensor.from([1,2,3,4,5,6,7,8], [2,2,2], {dtype:'i32'});
+const totals = reduce(readings, 'sum', {axis:[0,2]});
+const peaks = reduce(readings, 'max', {axis:[2,0]});
+console.log(totals.shape, totals.toArray()); // [2] [14, 22]
+console.log(peaks.toArray()); // [6, 8]
+```
+
+The axis list is a nonempty set of distinct zero-based integers within
+the input rank. The result is a fresh tensor with the input dtype. It
+drops the selected axes and preserves the order of the others. Selecting
+all axes returns a rank-zero tensor whose value is available through
+`at()`. Omitting the axis still returns a number. Single integer axes
+retain all previous operations. Lists only support sum and max. Other
+operations, empty lists, duplicates and out-of-range axes raise
+`DimensionError`. A scalar has no axis to select.
+
+The runtime finishes each output in row-major order. Within an output
+it visits the contributing source values in row-major order regardless
+of axis list order. Sum starts at zero and checks every addition for
+i32 overflow or a nonfinite f64 result. Max starts at the first value.
+For example, summing [1e16, 1, -1e16, 1] together gives 1. Summing two
+pairs first and then their rounded subtotals gives 0.
+
+As with single-axis reduction, fuel costs one unit per input element.
+The fuel check precedes axis validation. The output element cap applies
+before arithmetic or numeric allocation. Offsets use at most four axes,
+with no copies of input slices. The output and its private constructor
+copy together use at most 512 KiB of i32 or 1 MiB of f64 numeric storage.
