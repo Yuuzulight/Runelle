@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a9184baedefaf8ca38904b4163e81d6907e70e18
+          ref: f04943508c64435692f840564c819ed7c168136c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -25,8 +25,8 @@ jobs:
         shell: bash
         run: |
           git log -1 --format='%H %T'
-          test "$(git rev-parse HEAD)" = a9184baedefaf8ca38904b4163e81d6907e70e18
-          test "$(git rev-parse HEAD^{tree})" = e817ed268a3e2fa4b3de7ad3640bb50326a8596b
+          test "$(git rev-parse HEAD)" = f04943508c64435692f840564c819ed7c168136c
+          test "$(git rev-parse HEAD^{tree})" = 5d513d4b713bd2a39104120e64e7c77883e13b9f
           node -p "process.platform+' '+process.arch+' '+process.version"
           node --permission --allow-fs-read=. tools/format examples/system/geis-invoke.runelle
           node --permission --allow-fs-read=. tools/format --check sum.runelle
