@@ -1,7 +1,7 @@
 'use strict';
 // Direct MVP binary generation. No external assembler, memory, imports,
 // mutable globals, tables, indirect calls or host callbacks.
-const {lowerWidePair,lowerRepeats,lowerRepeatPair}=require('../typed-slots');
+const {lowerFourSites,lowerWidePair,lowerRepeats,lowerRepeatPair}=require('../typed-slots');
 const {lower}=require('../../scalar');
 const {fromScalarIR,MAX_FUEL,MAX_REPEAT,INT32_MAX}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
@@ -134,4 +134,4 @@ function profile(plan) {
   return {compileTyped,compileSource};
 }
 
-module.exports={...profile(lowerRepeats),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};
+module.exports={...profile(lowerRepeats),fourSites:profile(lowerFourSites),widePairs:profile(lowerWidePair),twoRepeats:profile(lowerRepeatPair)};

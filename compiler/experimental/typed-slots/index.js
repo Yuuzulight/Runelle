@@ -13,7 +13,14 @@ function lowerSlots(mod) {
 function lowerCalls(mod) { return planModule(mod,0); }
 function lowerRepeats(mod) { return planModule(mod,1); }
 
-// Two sites may span frames only for the explicit pair experiments.
+// Multi-site profiles share one static count across functions and both arms.
+// Runtime iterations are still bounded by the validated steps and shared fuel.
+function lowerFourSites(mod) { return planModule(mod,4,16); }
+function compileFourSites(mod,target) {
+  if (target !== 'linux-x64') throw Error('Unsupported slots target');
+  return encode(lowerFourSites(mod).frames);
+}
+
 function lowerRepeatPair(mod) { return planModule(mod,2); }
 
 // Separate Linux and Wasm opt-in for two sites and wide arguments.
@@ -37,7 +44,7 @@ function planModule(mod,maxRepeats,maxParams=8) {
   const sites = { remaining:maxRepeats };
   const frames = mod.functions.map((fn,index) => {
     if (fn.params.length > maxParams) throw Error('Calls parameter limit');
-    const budget = maxRepeats===2 || index===mod.entry ? sites : null;
+    const budget = maxRepeats>=2 || index===mod.entry ? sites : null;
     return { params:fn.params.map(p=>p.type), ...planFunction(fn,budget) };
   });
   return { entry:mod.entry,frames };
@@ -282,4 +289,4 @@ function encode(frames,windows=false,wide=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerFourSites,compileFourSites, compileDarwinWidePair, compileWindowsWidePair, lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

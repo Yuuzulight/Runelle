@@ -6,22 +6,24 @@ const {join}=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {evaluateModule}=require('../../../ir/evaluator');
-const wide=process.argv[2]==='--wide-pairs';
+const four=process.argv[2]==='--four-sites';
+const wide=four||process.argv[2]==='--wide-pairs';
+const profile=wide?require('./wide-profile').profile(four):null;
 const pairs=process.argv[2]==='--pairs';
-assert.deepEqual(process.argv.slice(2),wide?['--wide-pairs']:pairs?['--pairs']:[]);
+assert.deepEqual(process.argv.slice(2),wide?[profile.flag]:pairs?['--pairs']:[]);
 const {compileSource,compilePairSource}=require('./source');
 const {buildImage,buildPairImage}=require('./image');
 const {exact,expectedImage}=require('./image-check');
 const {sourceCases}=require('./source-fixtures');
-const pins=wide?require('./wide-image-pins.json'):pairs?require('./image-pair-pins.json'):require('./image-pins.json');
+const pins=wide?profile.pins:pairs?require('./image-pair-pins.json'):require('./image-pins.json');
 const historical=require('./image-hashes.json');
 const hash=data=>createHash('sha256').update(data).digest('hex');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
-assert.equal(pins.length,wide?24:pairs?22:13);
+assert.equal(pins.length,wide?profile.count/2:pairs?22:13);
 assert.equal(historical.length,26);
-const rows=wide?require('./wide-pair-fixtures').widePairRows():pairs?require('./pair-fixtures').pairRows():sourceCases();
-if(wide||pairs)assert.deepEqual(pins.map(p=>p.index),Array.from({length:wide?24:22},(_,i)=>i));
+const rows=wide?profile.rows:pairs?require('./pair-fixtures').pairRows():sourceCases();
+if(wide||pairs)assert.deepEqual(pins.map(p=>p.index),Array.from({length:pins.length},(_,i)=>i));
 let index=0;
 const cwd=fs.mkdtempSync('/tmp/runelle-image-proof-');
 const options={cwd,env:{LC_ALL:'C',PATH:'/usr/bin:/bin'},timeout:10000,
@@ -38,7 +40,7 @@ try {
     const [name,m,{source,opt,original,want,used}]=rows[2*pin.index+mode];
     assert.equal(hash(source),pin.source);
     assert.equal(opt,!!mode);
-    const {object,type}=(wide?require('./source').compileWidePairSource:pairs?compilePairSource:compileSource)(source,'linux-x64',opt);
+    const {object,type}=(wide?profile.compileSource:pairs?compilePairSource:compileSource)(source,'linux-x64',opt);
     assert.equal(hash(object),pin.objects[mode]); // da99af4 or 216d5b3
     const expected=expectedImage(object.subarray(496));
     assert.equal(hash(expected),wide||pairs?pin.images[mode]:historical[index++]);
@@ -46,16 +48,16 @@ try {
     assert.deepEqual(evaluateModule(m),r);
     assert.equal(r.ok?r.value:r.fault,want);
     assert.equal(type,m.functions[m.entry].returnType);
-    if(pairs)assert.equal(r.fuelRemaining,10000-used,name);
+    if(four||pairs)assert.equal(r.fuelRemaining,10000-used,name);
     const raw=typeof want!=='string'?Number(want):{Overflow:2147483648,Division:2147483649,Limit:2147483650}[want];
     if(r.ok)assert.equal(r.raw,raw,name);
     // Independent fresh API and actual stdin command builds must both
     // reproduce the exact image derived from the historical object pin.
-    const built=(wide?require('./image').buildWidePairImage:pairs?buildPairImage:buildImage)(source,'linux-x64',opt);
+    const built=(wide?profile.build:pairs?buildPairImage:buildImage)(source,'linux-x64',opt);
     assert.equal(built.type,type);
     exact(built.image,expected);
     const args=[join(__dirname,'image.js'),'linux-x64'];
-    if(wide)args.push('--wide-pairs');
+    if(wide)args.push(profile.flag);
     if(pairs)args.push('--two-repeats');
     if(opt)args.push('--optimize');
     const image=output(spawnSync(process.execPath,args,{...options,input:source}));
