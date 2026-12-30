@@ -15,7 +15,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
 function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='share' ? require('../x64').sysvShareText
+  const encode = profile==='index' ? require('../x64').sysvIndexText
+    : profile==='share' ? require('../x64').sysvShareText
     : profile==='guard' ? require('../x64').sysvGuardText
     : profile==='range' ? require('../x64').sysvRankRangeText
     : profile==='rank' ? require('../x64').sysvRankText
@@ -114,4 +115,9 @@ function compilePairShare(source,target) {
   return build(source,target,true,false,true,'share');
 }
 
-module.exports = { compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairIndex(source,target) {
+  if(arguments.length!==2) throw new Error('Invalid compiler arguments');
+  return build(source,target,true,false,true,'index');
+}
+
+module.exports = { compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
