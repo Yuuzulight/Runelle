@@ -66,4 +66,14 @@ if (require.main===module) {
   const emit=pair?compilePairSource:compileSource;
   command('source.js',(...inputs)=>emit(...inputs).object,args);
 }
-module.exports={compileSource,compilePairSource};
+// Explicit, source-only closed linkage. Keep the single-source CLI unchanged.
+function compileModulesWithConstants(entry,libs,target) {
+  requireTarget(target);
+  if (arguments.length!==3 || typeof entry!=='string' || !Array.isArray(libs) || !libs.length)
+    throw Error('Invalid module sources');
+  const {lowerModulesWithConstants}=require('../../scalar');
+  const mod=fromScalarIR(lowerModulesWithConstants(entry,libs));
+  const {type,text}=compileRepeats(mod,target);
+  return {type,object:elf(text)};
+}
+module.exports={compileSource,compilePairSource,compileModulesWithConstants};
