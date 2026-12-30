@@ -4,8 +4,92 @@ const {parse}=require('../../runelle/pure');
 const {filterAssembly,map8Assembly}=require('./form-win64-pair-proof');
 
 function assembly(source,arch,operation){
-  const all=operation==='all',fold=operation==='fold',filter=operation===true;
-  assert(all||fold||typeof operation==='boolean');
+  const any=operation==='any',all=operation==='all',fold=operation==='fold',filter=operation===true;
+  assert(any||all||fold||typeof operation==='boolean');
+  const [[name,d],[rows,r],[totals,o]]=parse(source).data;
+  const fields=Array.from(d.members,([key,m])=>[key,m.type]);
+  assert.deepEqual(fields.map(f=>f[1]),['Bool','Int']);
+  assert.deepEqual([r.element,r.capacity,o.element,o.capacity],[name,8,'Int',8]);
+  const n=JSON.stringify([[name,fields],[rows,name,8],[totals,'Int',8]]).length;
+  if(any&&arch==='x64')return `.intel_syntax noprefix
+.text
+.globl _runpair
+_runpair:
+xor eax,eax
+mov ecx,20
+Lclear:
+dec ecx
+mov DWORD PTR [rdx+rcx*4],eax
+jne Lclear
+movzx r8d,BYTE PTR [rsi+11]
+cmp r8d,8
+ja Lbad
+lea eax,[r8*8+${4+n}]
+cmp eax,DWORD PTR [rsi+4]
+jne Lbad
+mov r9d,6
+Lbuild:
+cmp ecx,r8d
+jae Lready
+mov rax,QWORD PTR [rsi+rcx*8+12]
+add r9d,51
+test rax,rax
+jns Lcopy
+add r9d,2
+Lcopy:
+cmp edi,r9d
+jb Llimit
+mov QWORD PTR [rdx+rcx*8+8],rax
+inc ecx
+mov DWORD PTR [rdx],ecx
+jmp Lbuild
+Lbad:
+mov eax,-1
+ret
+Lready:
+cmp edi,r9d
+jb Llimit
+xor ecx,ecx
+Lcheck:
+cmp ecx,r8d
+jae Lno
+cmp DWORD PTR [rdx+rcx*8+8],0
+je Loff
+add r9d,9
+cmp edi,r9d
+jb Llimit
+mov eax,DWORD PTR [rdx+rcx*8+12]
+add eax,ecx
+jo Loverflow
+jg Lyes
+jmp Lnext
+Loff:
+add r9d,4
+cmp edi,r9d
+jb Llimit
+Lnext:
+inc ecx
+jmp Lcheck
+Lno:
+xor eax,eax
+jmp Ldone
+Lyes:
+mov eax,1
+Ldone:
+shl r9,32
+or rax,r9
+ret
+Llimit:
+mov eax,196608
+add eax,edi
+shl rax,32
+ret
+Loverflow:
+mov eax,65536
+add eax,r9d
+shl rax,32
+ret
+`;
   if(arch==='x64'){
     // Apple clang chooses the store form for register-register instructions.
     return (all||fold?require('./form-win64-pair-proof').assembly:filter?filterAssembly:map8Assembly)(source,true)
@@ -14,11 +98,6 @@ function assembly(source,arch,operation){
       .replace(/^([a-z]\w*):|^(j\w+) (\w+)$/gm,(_,label,j,ref)=>label?'L'+label+':':j+' L'+ref);
   }
   assert.equal(arch,'arm64');
-  const [[name,d],[rows,r],[totals,o]]=parse(source).data;
-  const fields=Array.from(d.members,([key,m])=>[key,m.type]);
-  assert.deepEqual(fields.map(f=>f[1]),['Bool','Int']);
-  assert.deepEqual([r.element,r.capacity,o.element,o.capacity],[name,8,'Int',8]);
-  const n=JSON.stringify([[name,fields],[rows,name,8],[totals,'Int',8]]).length;
   const header=`.text
 .globl _runpair
 _runpair:
@@ -56,7 +135,7 @@ str w6,[x2]
 b Lbuild
 Lready:
 `;
-  if(fold)return receiver+`add w4,w4,#1
+  if(fold||any)return receiver+`${any?'':'add w4,w4,#1'}
 cmp w0,w4
 b.lo Llimit
 mov w6,#0
@@ -73,8 +152,7 @@ b.lo Llimit
 ldr w9,[x8,#4]
 adds w9,w9,w6
 b.vs Loverflow
-adds w7,w7,w9
-b.vs Loverflow
+${any?'b.gt Lyes':'adds w7,w7,w9\nb.vs Loverflow'}
 b Lnext
 Loff:
 add w4,w4,#4
@@ -83,6 +161,7 @@ b.lo Llimit
 Lnext:
 add w6,w6,#1
 b Lrow
+${any?'Lyes:\nmov w7,#1':''}
 Ldone:
 orr x0,x7,x4,lsl #32
 ret

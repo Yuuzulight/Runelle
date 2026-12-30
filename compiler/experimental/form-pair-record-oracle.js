@@ -145,3 +145,41 @@ function record(xs,budget,all){
 }
 
 module.exports={mapRecord,filterRecord,record};
+
+// Independent receiver-prefix and predicate accounting. Retain the scratch
+// image on faults. Scores are mathematical integers until the Int check.
+module.exports.anyRecord=function(xs,budget){
+  const out=Buffer.alloc(88);
+  let spent=0;
+  function charge(cost){
+    if(spent+cost>budget){spent=budget;throw 'Limit';}
+    spent+=cost;
+  }
+  let result;
+  try{
+    charge(6);
+    for(let i=0;i<xs.length;i+=2){
+      charge(xs[i+1]<0?53:51);
+      out.writeUInt32LE(1+i/2,8);
+      out.writeUInt32LE(Number(xs[i]),16+i*4);
+      out.writeInt32LE(xs[i+1],20+i*4);
+    }
+    let value=false;
+    for(let j=0;j<xs.length;j+=2){
+      charge(3);
+      if(!xs[j]){charge(1);continue;}
+      charge(6);
+      const x=BigInt(xs[j+1])+BigInt(j/2);
+      if(x!==BigInt.asIntN(32,x))throw 'Overflow';
+      if(x>0n){value=true;break;}
+    }
+    out.writeUInt32LE(Number(value));
+    result={value,spent};
+  }catch(fault){
+    assert(fault==='Overflow'||fault==='Limit');
+    out.writeUInt16LE(fault==='Overflow'?1:3,6);
+    result={fault,spent};
+  }
+  out.writeUInt16LE(spent,4);
+  return {out,result};
+};
