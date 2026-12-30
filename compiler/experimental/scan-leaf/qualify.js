@@ -12,7 +12,8 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const copy=process.argv[2]==='copy';
+const registers=process.argv[2]==='registers';
+const copy=registers||process.argv[2]==='copy';
 const fuel=copy||process.argv[2]==='fuel';
 assert.equal(process.argv.length,fuel?3:2);
 const {compileFuel}=require('./fuel');
@@ -61,7 +62,25 @@ function build(s) {
     }
     ({object,ops}=result);
   }
-  tool('as',['--64','-o','ref.o'],reference(ops));
+  let regs;
+  if(registers) {
+    const next=require('./registers').compileRegisters;
+    const result=next(s,target);
+    assert.deepEqual(result,next(s,target));
+    assert.deepEqual(result.ops,ops);
+    regs=result.regs;
+    const verify=require('./registers/proof');
+    if(regs) assert(verify(ops,regs));
+    else assert.deepEqual(result.object,object);
+    object=result.object;
+    if(s===source) {
+      assert.equal(sha(object),'2b41fb049dd8ff39d0b4db825b1ede546f075e40c957d8e528721a1e8583d9f3');
+      assert.equal(verify(ops,new Map([...regs].map(([k])=>[k,1]))),false);
+      for(const r of [0,2,3,4,5,12,13,14,15,16])
+        assert.equal(verify(ops,new Map(regs).set(0,r)),false);
+    }
+  }
+  tool('as',['--64','-o','ref.o'],reference(ops,regs));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
@@ -212,6 +231,21 @@ function study() {
     }
     console.log('7 additional copy programs checked');
   }
-  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)),'malformed native lengths verified');
+  if(registers) {
+    // Keep more operands alive than available registers. Exercise spills,
+    // branches, signed predicates, multiplication and a nested back edge.
+    const prefix='program input Bytes ';
+    const deep=prefix+'return '+'add(length(input()),'.repeat(12)+'1'+')'.repeat(12);
+    const compiled=require('./registers').compileRegisters(deep,target);
+    assert(compiled.regs&&compiled.ops.some(([op,k])=>op==='load'&&!compiled.regs.has(k)));
+    for(const s of [deep,prefix+'return mul(sub(length(input()),128),2147483647)',
+      prefix+'fn f(x:Int,i:Int)->Int{return if lt(x,0) { add(x,i) } else { sub(x,2) }} return repeat(length(input()),-7,f)',
+      prefix+'fn a(x:Int,i:Int)->Int{return sub(x,i)} fn b(y:Int,j:Int)->Int{return repeat(j,y,a)} return repeat(length(input()),17,b)'])
+      qualify(s,cases);
+    for(const t of ['win32-x64','linux-arm64',undefined])
+      assert.throws(()=>require('./registers').compileRegisters(source,t),/Unsupported target/);
+    console.log('4 additional register programs checked');
+  }
+  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)+(copy?7:0)+(registers?4:0)),'malformed native lengths verified');
 }
 try {study();} finally {fs.rmSync(cwd,{recursive:true,force:true});}

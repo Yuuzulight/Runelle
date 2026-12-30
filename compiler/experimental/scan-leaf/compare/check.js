@@ -11,7 +11,8 @@ const reference=require('../reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-const copy=process.argv[2]==='copy';
+const registers=process.argv[2]==='registers';
+const copy=registers||process.argv[2]==='copy';
 const fuel=copy||process.argv[2]==='fuel';
 const mode=process.argv[fuel?3:2];
 assert(process.argv.length<=(fuel?4:3)&&[undefined,'pilot','confirm'].includes(mode));
@@ -60,7 +61,20 @@ function build() {
       tool('objcopy',['-O','binary','-j','.text','copy.o','copy.bin']);
       candidate=fs.readFileSync(join(cwd,'copy.bin'));
       validate(next.object,candidate);
-      fs.writeFileSync(join(cwd,'Runelle.o'),next.object);
+      fs.writeFileSync(join(cwd,registers?'Prior.o':'Runelle.o'),next.object);
+      if(registers) {
+        prior=candidate;
+        const reg=require('../registers').compileRegisters(source,'linux-x64');
+        assert.deepEqual(reg.ops,next.ops);
+        assert(require('../registers/proof')(reg.ops,reg.regs));
+        assert.equal(sha(reg.object),'2b41fb049dd8ff39d0b4db825b1ede546f075e40c957d8e528721a1e8583d9f3');
+        tool('as',['--64','-o','reg.o'],reference(reg.ops,reg.regs));
+        assert.match(tool('readelf',['-r','reg.o']).toString(),/There are no relocations/);
+        tool('objcopy',['-O','binary','-j','.text','reg.o','reg.bin']);
+        candidate=fs.readFileSync(join(cwd,'reg.bin'));
+        validate(reg.object,candidate);
+        fs.writeFileSync(join(cwd,'Runelle.o'),reg.object);
+      }
     }
   }
   for(const name of names) {
@@ -126,6 +140,7 @@ function study() {
   console.error(tool(process.execPath,[join(__dirname,'../qualify.js')]).toString());
   if(fuel) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'fuel']).toString());
   if(copy) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'copy']).toString());
+  if(registers) console.error(tool(process.execPath,[join(__dirname,'../qualify.js'),'registers']).toString());
   build();
   const original=[];
   for(let n=0;n<=256;n++) original.push(Buffer.alloc(n,48+n%10));

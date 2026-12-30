@@ -1,5 +1,5 @@
 'use strict';
-exports.encode=function encode(ops) {
+exports.encode=function encode(ops,regs) {
   const bytes=[],labels=new Map(),refs=[];
   const hex=s=>bytes.push(...Buffer.from(s,'hex'));
   const word=v=>bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
@@ -7,7 +7,17 @@ exports.encode=function encode(ops) {
   function mark(key) {if(labels.has(key)) throw Error('Duplicate label');labels.set(key,bytes.length);}
   function mem(code,v) {
     if(!Number.isInteger(v)||v<0||v>=3072||v%4) throw Error('Bad local');
-    hex(code);word(v);
+    const r=regs?.get(v);
+    if(r===undefined) {hex(code);word(v);return;}
+    if(![1,6,7,8,9,10,11].includes(r)) throw Error('Invalid register');
+    // Match GNU as register forms. Operand is the r/m field for
+    // store, imul and inc, otherwise the reg field with eax as r/m.
+    const form={'8b8424':'89','898424':'89','3b8424':'39','ff8424':'ff',
+      '038424':'01','2b8424':'29','0faf8424':'0faf'}[code];
+    if(!form) throw Error('Invalid register form');
+    const rm=['898424','ff8424','0faf8424'].includes(code);
+    if(r>=8) bytes.push(rm?0x41:0x44);
+    hex(form);bytes.push(0xc0+((r&7)<<(rm?0:3)));
   }
   hex('4881ec');word(3072);hex('31d2'); // edx = visits
   hex('81bc24');word(3080);word(256);jump('0f87','size');
