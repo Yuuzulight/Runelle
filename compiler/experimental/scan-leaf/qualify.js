@@ -12,7 +12,10 @@ const reference=require('./reference');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const source=fs.readFileSync(join(__dirname,'../../../scan.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(source),'aa356f52d1186c221d343b444d410c3d9496eea3bbbed9893625977c7feb91bc');
-assert.equal(process.argv.length,2);
+const fuel=process.argv[2]==='fuel';
+assert.equal(process.argv.length,fuel?3:2);
+const {compileFuel}=require('./fuel');
+const prove=require('./fuel/proof');
 const target='linux-x64';
 assert.equal(process.platform+'-'+process.arch,target);
 const cwd=fs.mkdtempSync('/tmp/runelle-scan-');
@@ -20,9 +23,25 @@ function tool(name,args,input) {
   return execFileSync(name,args,{cwd,input,env:{PATH:process.env.PATH,LC_ALL:'C'},timeout:10000});
 }
 function build(s) {
-  const {object,ops}=compile(s,target);
-  assert.deepEqual(compile(s,target),{object,ops});
-  if(s===source) assert.equal(sha(object),'3d80710b2599fb85bd27ef4696debe252fe2c8cda773b2b571a96148bf0d1ad9');
+  const api=fuel?compileFuel:compile;
+  const {object,ops}=api(s,target);
+  assert.deepEqual(api(s,target),{object,ops});
+  if(fuel) {
+    const old=compile(s,target);
+    if(ops.some(o=>o[0]==='reserve')) {
+      const maximum=prove(old.ops,ops);
+      if(s===source) {
+        assert.equal(maximum,24);
+        for(const key of ['reserve','visits','read','charge']) {
+          const bad=structuredClone(ops);
+          const at=bad.findLastIndex(o=>o[0]===key);
+          bad[at]=key==='reserve'?[key,23]:key==='visits'?[key,42]:['imm',123];
+          assert.throws(()=>prove(old.ops,bad),assert.AssertionError);
+        }
+      }
+    } else assert.deepEqual(old,{object,ops});
+  }
+  if(s===source) assert.equal(sha(object),fuel?'f49403cd682eaf7267a38886af94764bc9b591fb6dd4f16ec6c19b8ccdba5e10':'3d80710b2599fb85bd27ef4696debe252fe2c8cda773b2b571a96148bf0d1ad9');
   tool('as',['--64','-o','ref.o'],reference(ops));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
@@ -135,6 +154,34 @@ function study() {
     'struct P(a:Int,b:Int) enum E(X:P,Y) return match(E.X(P(6,7))) { Y() -> byte(input(),256), X(t) -> mul(t.a,t.b) }'
   ];
   for(const f of fixtures) qualify('program input Bytes '+f,cases);
-  console.log(total,'total rows,',2*(1+fixtures.length),'malformed native lengths verified');
+  if(fuel) {
+    // Initial identity repeat consumes k visits, then the outer repeat
+    // starts with 10000 - (5+k) left (outer repeat, count, inner and args).
+    const exprs=[
+      ['add(x,1)',3],['add(2147483647,1)',3],['byte(input(),i)',3],
+      ['if eq(i,0) { x } else { add(x,1) }',7],
+      ['if eq(length(input()),0) { byte(input(),i) } else { add(x,1) }',8],
+      ['add(byte(input(),i),add(2147483647,1))',7]
+    ];
+    for(const [expr,bound] of exprs) for(const left of [0,1,bound-1,bound,bound+1]) {
+      const s='program input Bytes fn id(x:Int,i:Int)->Int{return x} '+
+        'fn step(x:Int,i:Int)->Int{return '+expr+'} return repeat(1,repeat('+(9995-left)+',0,id),step)';
+      assert.equal(prove(compile(s,target).ops,compileFuel(s,target).ops),bound);
+      qualify(s,cases);
+    }
+    // Fuel exhausted at different points in a multi-iteration body.
+    qualify('program input Bytes fn f(x:Int,i:Int)->Int{return add(x,1)} return repeat(3333,0,f)',cases);
+    // Holdout wrapper leaves the scanner's original functions and root
+    // expression intact. Charge 1+3+k at the wrapper and 8 to the step.
+    const root=source.lastIndexOf('return match');
+    for(const left of [23,24,25,37,38,39]) {
+      const wrapped=source.slice(0,root)+'fn idle(x:Int,i:Int)->Int{return x} '+
+        'fn wrapped(dummy:Int)->Int{'+source.slice(root)+'} return wrapped(repeat('+(9988-left)+',0,idle))';
+      assert.equal(prove(compile(wrapped,target).ops,compileFuel(wrapped,target).ops),24);
+      qualify(wrapped,[Buffer.from('7'),Buffer.from('/'),Buffer.from(':'),Buffer.from('71'),Buffer.alloc(0)]);
+    }
+    console.log('37 additional fuel programs checked');
+  }
+  console.log(total,'total rows,',2*(1+fixtures.length+(fuel?37:0)),'malformed native lengths verified');
 }
 try {study();} finally {fs.rmSync(cwd,{recursive:true,force:true});}
