@@ -26,3 +26,40 @@ that are absent. Existing installation profiles remain separate.
 
 Run `node --test tools/statistics/stage.test.js` from the checkout to
 exercise the copy after relocation, refusals and integrity checks.
+
+## Optional prelinked Linux x64 trial
+
+On a trusted Linux x64 build host with Node 22.13+ and GNU binutils,
+stage a new private directory. This mode has a separate, full-file
+ELF pin. A toolchain producing different bytes will fail verification.
+
+```sh
+node tools/statistics/stage.js --linux-image "../Runelle image"
+cd "../Runelle image"
+node cli.js experimental-statistics examples/statistics/digits.runelle --input examples/statistics/sample.txt stdlib/ascii.runelle stdlib/bounds.runelle
+```
+
+The 31-file directory can be moved as a unit. Runtime needs Node, Linux
+x64 and an executable local `/tmp`. The native route uses no assembler,
+linker, C or Rust toolchain at runtime. Keep all JavaScript and package
+files trusted. This is a local staging trial with no signing or installer.
+
+The original #221 builder at `b1f71994815d00b3a01b5215a492ee1a54a85a08`
+produced an identical 15,376-byte static ELF for empty and full inputs
+with Debian GNU binutils 2.44. Its SHA-256 is
+`c1939e10fabfa5881a97bed67b14f0036802dfe73ecc842ec6826cee3e3071a1`.
+Staging repeats both builds, including the independent assembly,
+object and linked-image checks. Only the image prefix installs the
+adapter at the Linux backend path. It retains the original source module
+as `statistics-linux-source.js` for input, object and result validation.
+
+The CLI accepts the same three pinned sources and 0–256 byte input.
+The adapter verifies the complete fixed data file, compares the
+generated object against its code and checks the private executable
+copy before running it. A missing or altered image fails closed.
+There is no image path option or rebuild fallback. Windows staging
+continues to use source and requires the original platform tools.
+
+Run `node tools/statistics/probe-linux-image.js` from the checkout on
+the build host for the relocation, parity and refusal checks. The
+negative cases use Node permissions to prohibit child execution.

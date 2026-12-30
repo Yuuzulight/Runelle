@@ -24,6 +24,9 @@
     "stdlib/ascii.runelle": "4efee914a1c52af4f813ababc5722fe42ea2825e3903c7e25f55be0350fc6c4e",
     "stdlib/bounds.runelle": "534820e0e0e014cb8c0500c6daacf7b84d06659d44f2253b2bcaaf5fdc1f3cd9"
   },
+  "image": {
+    "tools/statistics/image-linux.js": "c95e7372ab105e0f13a8dd82dfb517f1d129c4d533264c5e7017b0255cc3b20e"
+  },
   "linux": {
     "compiler/experimental/form-native.js": "123bf4e09838f6df7e83683dd7c4493bc4171125cc54ebbb3d7cbedd8a9ec8d9",
     "compiler/experimental/form-object-check.js": "9d27ef9814852eb5c28fd315a44e843520286d798858525acba37db00a72f9d8",

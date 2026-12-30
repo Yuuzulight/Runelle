@@ -7,11 +7,13 @@ const { createHash } = require('node:crypto');
 const files = require('./files.json');
 const hash = data => createHash('sha256').update(data).digest('hex');
 
-function stage(destination) {
+function stage(destination,offline) {
+  if (offline && process.platform !== 'linux') throw Error('UnsupportedTarget');
   if (process.arch !== 'x64' || !['linux','win32'].includes(process.platform))
     throw Error('UnsupportedTarget');
   const root = path.resolve(__dirname,'../..');
   const selected = [...Object.entries(files.common), ...Object.entries(files[process.platform])];
+  if (offline) selected.push(...Object.entries(files.image));
   // Check every byte before creating the prefix. Write only those buffered bytes.
   const payload = selected.map(([name,digest]) => {
     if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-zA-Z]+$/.test(name))
@@ -22,6 +24,23 @@ function stage(destination) {
     if (hash(data) !== digest) throw Error('IntegrityMismatch: '+name);
     return { name, data, digest };
   });
+  if (offline) {
+    if (process.env.RUNELLE_LINK || process.env.RUNELLE_KERNEL32) throw Error('UnsupportedToolchainOverride');
+    const dir = 'compiler/experimental/';
+    const backend = dir+'statistics-linux-cli.js';
+    const { build } = require('../../compiler/experimental/statistics-linux-cli');
+    const { statistics, ascii, bounds } = require('../../compiler/experimental/form-module-cases');
+    const { verify } = require('./image-linux');
+    // Each build independently checks the assembled reference, object and
+    // linked segments. Require identical complete files and the prior pin.
+    const sources = [statistics,ascii,bounds];
+    const { image } = build(sources,Buffer.alloc(0));
+    verify(image);
+    if (!build(sources,Buffer.alloc(256,57)).image.equals(image)) throw Error('NativeVerification');
+    payload.find(f=>f.name===backend).name = dir+'statistics-linux-source.js';
+    payload.find(f=>f.name==='tools/statistics/image-linux.js').name = backend;
+    payload.push({name:dir+'statistics-linux.bin',data:image,digest:hash(image)});
+  }
   fs.mkdirSync(destination,{ mode:0o700 });
   try {
     for (const { name, data, digest } of payload) {
@@ -38,9 +57,12 @@ function stage(destination) {
 }
 
 try {
-  if (process.argv.length !== 3 || !process.argv[2] || process.argv[2].startsWith('-'))
-    throw Error('Usage: node tools/statistics/stage.js NEW_DIRECTORY');
-  stage(path.resolve(process.argv[2]));
+  const args = process.argv.slice(2);
+  const offline = args[0] === '--linux-image';
+  if (offline) args.shift();
+  if (args.length !== 1 || !args[0] || args[0].startsWith('-'))
+    throw Error('Usage: node tools/statistics/stage.js [--linux-image] NEW_DIRECTORY');
+  stage(path.resolve(args[0]),offline);
 } catch (error) {
   console.error(error.code || error.message);
   process.exitCode = 1;
