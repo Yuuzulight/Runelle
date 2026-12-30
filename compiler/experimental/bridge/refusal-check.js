@@ -184,7 +184,10 @@ int main(void) {
       values.forEach((n,i)=>output.writeBigInt64LE(BigInt(n),8*i));
       assert.deepEqual(run.stdout,output);
     }
-    if (state) expected.forEach((value,i)=>execute(value,[String(i)]));
+    if (state?.observe) {
+      state.observe(tool('objdump',['-Mintel','--no-show-raw-insn','--disassemble=observe','result']).toString());
+      expected.forEach((value,i)=>execute(value,[String(index),String(i)]));
+    } else if (state) expected.forEach((value,i)=>execute(value,[String(i)]));
     else execute(expected,[]);
     if (state?.sweep && index===0) execute(257,['8']);
     return digest;
@@ -300,7 +303,14 @@ function verifySpace(dir,models,native,sources) {
     runner:runner(dir,false,state),reference,listing,prefix
   });
 }
-module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat,verifySpace};
+function verifyNext(dir,models,native,sources) {
+  inventory(sources);
+  const state=require('./next-check');
+  return state.verify(models,native,sources,{
+    runner:runner(dir,false,state),reference,listing,prefix
+  });
+}
+module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat,verifySpace,verifyNext};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

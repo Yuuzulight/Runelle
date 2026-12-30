@@ -349,7 +349,8 @@ function qualify(root,sources,corpus=null,refusal=false) {
           ['state',[require('./scanner-state-source'),hosted.decodeState,check.verifyState]],
           ['bump',[require('./bump-source'),hosted.decodeBump,check.verifyBump]],
           ['eat',[require('./eat-source'),hosted.decodeEat,check.verifyEat]],
-          ['space',[require('./space-source'),hosted.decodeSpace,check.verifySpace]]
+          ['space',[require('./space-source'),hosted.decodeSpace,check.verifySpace]],
+          ['next',[require('./space-source'),hosted.decodeSpace,check.verifyNext]]
         ]);
         assert(modes.has(refusal));
         const [profile,decode,verify]=modes.get(refusal);

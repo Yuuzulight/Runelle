@@ -199,4 +199,4 @@ const pins=Object.freeze([
   'f3f545c5dcda914fb588a2dc8fec1501e945db72b5dd2b3ab1b5702d2a8fa806',
   '879f36f10fdb3121fc0cf828f8a10db0d9cbb2a78a5cbca275f8958a9c8e3066',
 ]);
-module.exports=Object.freeze({verify,host,disassembly,edges,pins,sweep:true});
+module.exports=Object.freeze({verify,host,disassembly,edges,pins,sweep:true,arts});

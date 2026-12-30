@@ -4394,3 +4394,44 @@ The scalar profile still limits input to 8,192 bytes, 41 declarations,
 63 nodes and 248 prefix bytes. It cannot compile the full 91-art,
 31,545-byte compiler. The historical seed and public behavior are
 unchanged.
+
+## Unchanged next, open and end bodies
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --next
+
+This opt-in Linux x64 gate uses the exact v10 parser and writer pins
+from `--space`. The first nine declarations of parse.runelle through
+`art end` occupy 56 scalar nodes. Only the final test expression is
+appended. Both components check the existing limits. The gate accepts
+63 nodes and 8,192 source bytes together and rejects either excess.
+Separate 41- and 42-art tables both fit below 248 prefix bytes and 63
+nodes, isolating the declaration bound.
+
+Each of two builds checks eight linked images against independent
+assembly, complete ELF bytes, disassembly, control targets and hashes.
+The test host repeats each of 20 fixed snapshots. A private SysV wrapper
+calls the unchanged scalar entry and captures volatile registers before
+C can clobber them. It returns the scalar value and a 48-bit observation
+in RAX and RDX. From high to low, the fields are remaining fuel (14),
+expected delimiter (8), remaining bytes (3), count (14) and lookahead
+plus one (9). The host checks the observation even on faults. It emits
+no trace bytes. The independent cursor model computes the fields from
+the snapshot, delimiter sequence and source visit costs.
+
+A call to open or end spends four visits before next. Next spends one
+before eat. A mismatch costs another ten and prevents both the read and
+skip. On a match the first read occurs after seven visits inside eat.
+A read fault preserves lookahead. At count 8,192 EOF is still accepted,
+while a further byte replaces lookahead before refusal. After success
+skip tests the new lookahead and consumes whitespace. The paired driver
+checks replacement of the expected delimiter and preservation of the
+first nonspace byte on the same cursor. Ordering probes place overflow
+on each side of open.
+
+Per build, 160 observations yield 30 Int results, 30 Overflow, 85
+refusals and 15 read errors. The components reject 14 sources and 42
+prefixes with empty output and detect two descriptor read errors.
+The isolated emit body is among the refusals. It needs checked ownership
+of length cell 3, pending byte cell 4 and the 248-byte staging region
+starting at cell 32. This profile has no such access. The full parser
+and the 91-art compiler still exceed the scalar limits.
