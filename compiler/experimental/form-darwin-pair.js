@@ -49,8 +49,48 @@ function intel(obj,operation){
   return Buffer.concat([Buffer.from('4989d04889f289f9','hex'),b]);
 }
 
+// PairInput3 does not admit any. Use a standalone Darwin leaf on the
+// checked PairAny8 wire. EDI fuel, RSI owned frame, RDX disjoint scratch.
+function intelAny(size){
+  const b=[],labels=new Map(),fix=[];
+  const emit=hex=>b.push(...Buffer.from(hex,'hex'));
+  const mark=name=>labels.set(name,b.length);
+  const jump=(op,name)=>{emit(op);fix.push([b.length,name]);b.push(0);};
+  const fuel=()=>{emit('4439cf');jump('72','limit');};
+  emit('31c0b914000000');
+  mark('clear');emit('ffc989048a');jump('75','clear');
+  emit('440fb6460b4183f808');jump('77','bad');
+  emit('428d04c5');b.push(size+4,0,0,0);
+  emit('3b4604');jump('75','bad');
+  emit('41b906000000');
+  mark('build');emit('4439c1');jump('73','ready');
+  emit('488b44ce0c4183c1334885c0');jump('79','copy');
+  emit('4183c102');
+  mark('copy');fuel();emit('488944ca08ffc1890a');jump('eb','build');
+  mark('bad');emit('b8ffffffffc3');
+  mark('ready');fuel();emit('31c9');
+  mark('test');emit('4439c1');jump('73','no');
+  emit('837cca0800');jump('74','off');
+  emit('4183c109');fuel();
+  emit('8b44ca0c01c8');jump('70','overflow');jump('7f','yes');jump('eb','next');
+  mark('off');emit('4183c104');fuel();
+  mark('next');emit('ffc1');jump('eb','test');
+  mark('no');emit('31c0');jump('eb','done');
+  mark('yes');emit('b801000000');
+  mark('done');emit('49c1e1204c09c8c3');
+  mark('limit');emit('b80000030001f848c1e020c3');
+  mark('overflow');emit('b8000001004401c848c1e020c3');
+  for(const [at,label] of fix){
+    const delta=labels.get(label)-at-1;
+    check(delta>=-128 && delta<=127);
+    b[at]=delta&255;
+  }
+  check(b.length===184);
+  return Buffer.from(b);
+}
+
 function silicon(size,operation){
-  const all=operation==='all',fold=operation==='fold',filter=operation===true;
+  const any=operation==='any',all=operation==='all',fold=operation==='fold',filter=operation===true;
   const words=[],labels=new Map(),fixups=[];
   const emit=(...codes)=>words.push(...codes);
   const mark=label=>labels.set(label,words.length);
@@ -68,7 +108,7 @@ function silicon(size,operation){
   emit(0x39402c23,0x7100207f);jump('bad',0x54000008);
   emit(0xb9400424,0x531d7065,0x110000a5+(size+4)*1024,0x6b05009f);
   jump('bad',0x54000001);
-  if(all||fold){
+  if(any||all||fold){
     // Eager copy before callback evaluation. The sign of the high
     // lane adds two visits. Publish each complete row only after charging.
     emit(0x528000c4,0x91003025,0x9100204a,0x52800006);
@@ -78,18 +118,21 @@ function silicon(size,operation){
     mark('positive');emit(0x6b04001f);jump('limit',0x54000003);
     emit(0xf8267947,0x110004c6,0xb9000046);jump('copy');
     mark('ready');
-    if(fold){
-      charge(1); // the seed is visited even when the receiver is empty
+    if(fold||any){
+      if(fold)charge(1); // only fold visits a seed
+      else{emit(0x6b04001f);jump('limit',0x54000003);}
       emit(0x52800006,0x52800007); // w6 index, w7 total
       mark('row');emit(0x6b0300df);jump('ok',0x54000002);
       emit(0x8b060d48,0xb9400109);jump('inactive',0x34000009);
       charge(9);
-      // Both additions are independently checked. Never reassociate.
+      // Check overflow before using the signed flags for a match.
       emit(0xb9400509,0x2b060129);jump('overflow',0x54000006);
-      emit(0x2b0900e7);jump('overflow',0x54000006);
+      if(any)jump('yes',0x5400000c);
+      else{emit(0x2b0900e7);jump('overflow',0x54000006);}
       jump('advance');
       mark('inactive');charge(4);
       mark('advance');emit(0x110004c6);jump('row');
+      if(any){mark('yes');emit(0x52800027);}
     }else{
       emit(0x6b04001f);jump('limit',0x54000003);
       emit(0x52800006);
@@ -135,7 +178,7 @@ function silicon(size,operation){
   mark('limit');emit(0x2a0003e4,0x72a00064,0xd3607c80,0xd65f03c0);
   mark(all?'division':'overflow');emit(all?0x72a00044:0x72a00024,0xd3607c80,0xd65f03c0);
   mark('bad');emit(0x12800000,0xd65f03c0);
-  check(words.length===(all?65:fold?64:filter?78:76));
+  check(words.length===(any?63:all?65:fold?64:filter?78:76));
   for(const [at,label,op] of fixups){
     const delta=labels.get(label)-at;
     check(delta && Math.abs(delta)<80);
@@ -150,7 +193,9 @@ function silicon(size,operation){
 function compile(source,wire,target,operation){
   const filter=operation===true;
   check(target==='darwin-arm64'||target==='darwin-x64');
-  if(operation==='all'||operation==='fold'){
+  if(operation==='any'){
+    ir.any8.validate(source,wire);
+  }else if(operation==='all'||operation==='fold'){
     // Reuse the exact checked PairInput3 operation gate on both CPUs.
     // Only the Intel adapter uses the resulting instruction bytes.
     const gate=require('./form-win64-pair');
@@ -164,12 +209,13 @@ function compile(source,wire,target,operation){
       return intel(obj,filter);
     }
   }
-  check(target==='darwin-arm64');
   const size=JSON.stringify(JSON.parse(wire)[1]).length;
   check(size<=188);
+  if(operation==='any'&&target==='darwin-x64')return intelAny(size);
   return silicon(size,operation);
 }
 module.exports={
+  any:(s,w,t)=>compile(s,w,t,'any'),
   fold:(s,w,t)=>compile(s,w,t,'fold'),
   all:(s,w,t)=>compile(s,w,t,'all'),
   map:(s,w,t)=>compile(s,w,t,false),

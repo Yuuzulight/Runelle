@@ -3,11 +3,12 @@
 // statistics compiler or accept a transport-provided graph or descriptor.
 const {parse}=require('../../runelle/pure');
 function check(ok){if(!ok)throw Error('Unsupported PairMap8 shape');}
-function lowerBody(source,filter){
+function lowerBody(source,operation){
+  const any=operation==='any',filter=operation==='filter';
   check(typeof source==='string'&&source.length<=8192);
   const p=parse(source);
   check(p.hasInput && !p.hasStrings && !p.hasTraits && !p.hasGenerics && !p.hasConstants &&
-    !p.hasWards && p.data.size===3 && p.functions.size===6);
+    !p.hasWards && p.data.size===3 && p.functions.size===(any?5:6));
   const [[record,d],[items,r],[totals,o]]=p.data;
   check(d.kind==='struct' && d.members.size===2 && r.kind==='collection' && o.kind==='collection' &&
     r.element===record && r.capacity===8 && o.element==='Int' && o.capacity===8);
@@ -36,7 +37,7 @@ function lowerBody(source,filter){
     check(!f.requires.length&&!f.ensures.length);
     return [f.types,f.body.type,walk(f.body,id)];
   });
-  functions.push([[],p.root.type,walk(p.root,6)]);
+  functions.push([[],p.root.type,walk(p.root,routines.length)]);
   const a=['param',0],b=['param',1],c=x=>['const',x],byte=x=>['byte',['input'],x];
   const lane=i=>byte(['add',a,c(i)]);
   const expected=[
@@ -49,15 +50,16 @@ function lowerBody(source,filter){
     [['Int','Int','Int'],'Int',['add',a,b]],
     [[], 'Int',['fold',5,['map',4,['repeat',3,byte(c(3)),['empty']]],c(0)]]
   ];
-  if(filter){
+  if(filter||any){
     const score=['add',['field',1,a],b];
     expected.splice(4,3,
       [[record,'Int'],'Bool',['if',['field',0,a],['lt',c(0),score],c(0)]],
       [['Int',record,'Int'],'Int',['add',a,['field',1,b]]],
       [[], 'Int',['fold',5,['filter',4,['repeat',3,byte(c(3)),['empty']]],c(0)]]);
   }
+  if(any)expected.splice(5,2,[[],'Bool',['any',4,['repeat',3,byte(c(3)),['empty']]]]);
   check(JSON.stringify(functions)===JSON.stringify(expected));
-  return JSON.stringify([filter?'PairFilter8':'PairMap8',defs,functions]);
+  return JSON.stringify([any?'PairAny8':filter?'PairFilter8':'PairMap8',defs,functions]);
 }
 
 
@@ -92,6 +94,7 @@ function interpreter(wire,bytes){
           for(let i=0;i<n;i++)state=call([state,i]);
           return state;
         }
+        case 'any':return go(xs[1]).some((row,i)=>call([row,i]));
         case 'filter':return go(xs[1]).filter((row,i)=>call([row,i]));
         case 'map':return go(xs[1]).map((row,i)=>call([row,i]));
         case 'fold':return go(xs[1]).reduce((v,x,i)=>call([v,x,i]),go(xs[2]));
@@ -105,18 +108,18 @@ function interpreter(wire,bytes){
         }
       }
     }
-    try{return {value:visit(fs[6][2],[]),spent};}
+    try{return {value:visit(fs.at(-1)[2],[]),spent};}
     catch(fault){if(fault!=='Limit'&&fault!=='Overflow')throw fault;return {fault,spent};}
   };
 }
-function profile(filter){
-  const lower=source=>lowerBody(source,filter);
+function profile(operation){
+  const lower=source=>lowerBody(source,operation);
   const validate=(source,wire)=>check(wire===lower(source));
   function prepare(source,wire,frame){
     validate(source,wire);
-    const codec=require('./form-pair-input')[filter?'filter8':'map8'](source);
+    const codec=require('./form-pair-input')[operation+'8'](source);
     return interpreter(wire,codec.unpack(frame).bytes);
   }
   return Object.freeze({lower,validate,prepare});
 }
-module.exports=Object.freeze({...profile(false),filter8:profile(true)});
+module.exports=Object.freeze({...profile('map'),filter8:profile('filter'),any8:profile('any')});
