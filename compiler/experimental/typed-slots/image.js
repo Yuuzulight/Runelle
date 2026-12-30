@@ -5,9 +5,9 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
-const {compileSource,compilePairSource}=require('./source');
+const {compileSource,compilePairSource,compileModule16}=require('./source');
 const {command}=require('./source-command');
-const {lower}=require('../../scalar');
+const {lower,lowerModulesWithConstants}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
 const {assembly}=require('./linux-assembly');
@@ -45,10 +45,14 @@ function buildPairImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
   return link(compilePairSource(source,target,optimize),source,optimize);
 }
-function link({object,type},source,optimize) {
+function buildModule16Image(entry,libs,target) {
+  if(arguments.length!==3)throw Error('Invalid compiler options');
+  return link(compileModule16(entry,libs,target),entry,false,libs);
+}
+function link({object,type},source,optimize,libs) {
   // Reparse independently of the slot planner. No user identifiers or
   // source strings enter the assembler. All operands are checked numbers.
-  const original=fromScalarIR(lower(source));
+  const original=fromScalarIR(libs===undefined?lower(source):lowerModulesWithConstants(source,libs));
   const mod=optimize?optimizeModule(original).module:original;
   if(type!==original.functions[original.entry].returnType)throw Error('Return type mismatch');
   const reference=assembly(mod,true);
@@ -94,4 +98,4 @@ if(require.main===module) {
   const build=pair?buildPairImage:buildImage;
   command('image.js',(...inputs)=>build(...inputs).image,args);
 }
-module.exports={buildImage,buildPairImage};
+module.exports={buildImage,buildPairImage,buildModule16Image};
