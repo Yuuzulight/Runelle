@@ -35,7 +35,7 @@ try {
   assert.deepEqual(WebAssembly.Module.imports(mod),[]);
   assert.deepEqual(WebAssembly.Module.exports(mod),[{name:'parts_word',kind:'function'}]);
   const results=[];
-  for(const {session,frame} of sessions) {
+  for(const session of sessions) {
     const frame=session.consume(hash(image));
     const instance=new WebAssembly.Instance(mod);
     const value=instance.exports.parts_word(frame.readInt32LE(),frame.readInt16LE(4));
