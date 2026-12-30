@@ -28,6 +28,8 @@ function prefix(x) {
     b.writeInt32LE(x,1);
     return [...b];
   }
+  if (x[0]==='read') return [16];
+  if (x[0]==='put') return [17+x[1],...prefix(x[2])];
   if (x[0]==='get') return [14+x[1]];
   if (x[0]==='abort') return [13];
   if (x[0]==='call') return [4,x[1]];
@@ -40,11 +42,13 @@ function reference(defs,result,cells) {
     if (Number.isInteger(x)) return x;
     const [op,a,b,c]=x;
     if (op==='call') return visit(defs[a]);
+    if (op==='read') return cells.read();
     const left=visit(a);
     if (op==='get') return cells.get(left);
     if (op==='abort') { assert.equal(left,2);throw refused; }
     if (op==='if') return visit(left?b:c);
     const right=visit(b);
+    if (op==='put') return cells.put(left,right);
     if (op==='lt') return left<right;
     if (op==='eq') return left===right;
     const n=op==='add'?left+right:op==='sub'?left-right:left*right;
@@ -52,11 +56,13 @@ function reference(defs,result,cells) {
     return n;
   }
   try { return visit(result); }
-  catch (fault) { assert([limit,overflow,refused].includes(fault));return fault; }
+  catch (fault) { assert([limit,overflow,refused].includes(fault) || (cells?.read && fault===2147483652));return fault; }
 }
 function listing(trees) {
   function ir(x) {
     if (Number.isInteger(x)) return ['const','Int',x];
+    if (x[0]==='read') return ['call','Int','Read',[]];
+    if (x[0]==='put') return ['call','Int','Put'+x[1],[['call','Int','Index',[]],ir(x[2])]];
     if (x[0]==='get') return ['call','Int',x[1]===0?'First':'Second',[]];
     if (x[0]==='abort') return ['call','Int','Stop',[]];
     if (x[0]==='call') return ['call','Int',x[1],[]];
@@ -87,10 +93,10 @@ const pins=[
   'e01f78a31700ae2ddb77d71338d60fa01f7e0026aaf3bc5651a543d4ecfd863f',
   '9df93387ce6140bdc54bd76c4da6505a1def24e3741e6086c76518bf58e85dcc',
 ];
-function runner(dir,cells=false) {
+function runner(dir,cells=false,state=null) {
   const tool=(cmd,args,input)=>execFileSync(cmd,args,{input,cwd:dir,env:{...env,TMPDIR:dir},timeout:5000});
   const read=file=>fs.readFileSync(join(dir,file));
-  tool('cc',['-x','c','-c','-o','host.o','-'],cells?require('./cells-check').host:`
+  tool('cc',['-x','c','-c','-o','host.o','-'],state?state.host:cells?require('./cells-check').host:`
 #include <stdint.h>
 #include <stdio.h>
 extern int64_t execute(void);
@@ -132,6 +138,7 @@ int main(void) {
     const broken=Buffer.from(exe);
     broken[offset+58]^=1;
     assert.throws(()=>check(broken));
+    if (state) state.disassembly(tool('objdump',['-Mintel','--no-show-raw-insn','--disassemble=execute','result']).toString(),asm);
     if (cells) {
       // Recheck the private input register contract on the linked text.
       // The exact GNU assembly comparison above excludes implicit clobbers.
@@ -141,17 +148,22 @@ int main(void) {
       assert.deepEqual(uses.map(s=>s.slice(-3)),[...asm.matchAll(/^mov eax,(e[ds]i)$/gm)].map(m=>m[1]));
     }
     const digest=require('node:crypto').createHash('sha256').update(exe).digest('hex');
-    assert.equal(digest,cells?require('./cells-check').pins[index]:pins[index]);
-    const run=spawnSync('/usr/bin/setpriv',['--no-new-privs','/usr/bin/prlimit','--cpu=1','--as=67108864',
-      '--stack=2097152','--core=0','--fsize=0','--nofile=16','--','./result'],
-      {cwd:dir,env,timeout:2000,killSignal:'SIGKILL',maxBuffer:64,stdio:['ignore','pipe','pipe']});
-    if (run.error) throw run.error;
-    assert.equal(run.status,expected===refused?2:0);
-    assert.equal(run.stderr.length,0);
-    const values=expected===refused?[]:cells?expected:[expected];
-    const output=Buffer.alloc(values.length*8);
-    values.forEach((n,i)=>output.writeBigInt64LE(BigInt(n),8*i));
-    assert.deepEqual(run.stdout,output);
+    assert.equal(digest,state?state.pins[index]:cells?require('./cells-check').pins[index]:pins[index]);
+    function execute(expected,args) {
+      const run=spawnSync('/usr/bin/setpriv',['--no-new-privs','/usr/bin/prlimit','--cpu=1','--as=67108864',
+        '--stack=2097152','--core=0','--fsize=0','--nofile=16','--','./result',...args],
+        {cwd:dir,env,timeout:2000,killSignal:'SIGKILL',maxBuffer:64,stdio:['ignore','pipe','pipe']});
+      if (run.error) throw run.error;
+      const status=expected===refused?2:state && expected===2147483652?3:0;
+      assert.equal(run.status,status);
+      assert.equal(run.stderr.length,0);
+      const values=status?[]:cells?expected:[expected];
+      const output=Buffer.alloc(values.length*8);
+      values.forEach((n,i)=>output.writeBigInt64LE(BigInt(n),8*i));
+      assert.deepEqual(run.stdout,output);
+    }
+    if (state) expected.forEach((value,i)=>execute(value,[String(i)]));
+    else execute(expected,[]);
     return digest;
   };
 }
@@ -237,7 +249,14 @@ function verifyCells(dir,models,native,sources) {
     runner:runner(dir,true),reference,program,listing,prefix
   });
 }
-module.exports={verify,verifyCells};
+function verifyState(dir,models,native,sources) {
+  inventory(sources);
+  const state=require('./scanner-state-check');
+  return state.verify(models,native,sources,{
+    runner:runner(dir,false,state),reference,program,listing,prefix
+  });
+}
+module.exports={verify,verifyCells,verifyState};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

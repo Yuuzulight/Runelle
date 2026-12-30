@@ -139,8 +139,8 @@ function check(snapshot=false,native=false,corpus=null,refusal=false) {
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 }
 if (require.main===module) {
-  assert(process.argv.length===2 || (process.argv.length===3 && ['--current','--current-native','--refusal','--cells'].includes(process.argv[2])));
-  check(process.argv.length===3,['--current-native','--refusal','--cells'].includes(process.argv[2]),null,
-    process.argv[2]==='--cells'?'cells':process.argv[2]==='--refusal');
+  assert(process.argv.length===2 || (process.argv.length===3 && ['--current','--current-native','--refusal','--cells','--scanner-state'].includes(process.argv[2])));
+  check(process.argv.length===3,['--current-native','--refusal','--cells','--scanner-state'].includes(process.argv[2]),null,
+    process.argv[2]==='--scanner-state'?'state':process.argv[2]==='--cells'?'cells':process.argv[2]==='--refusal');
 }
 module.exports={check};

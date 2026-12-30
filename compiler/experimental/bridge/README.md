@@ -4175,3 +4175,64 @@ writer source itself takes 8,218 bytes and is built by #219. These
 tests establish read-only snapshot semantics. The next operations in
 the pinned sources require checked stream reads and invocation-owned
 state updates. Scalar self-compilation remains unproven.
+
+## Private scanner state and input
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --scanner-state
+
+Use the Linux x64 prerequisites of `--cells`. This separate opt-in gate
+pins two new Runelle profiles compiled by the third generation of each
+#219 build. It takes no external source or input options. The private
+v7 prefix adds read (16), put-lookahead (17) and put-count (18).
+The parser requires a single literal index 0 or 1. Tags carry no address.
+The writer emits a fuel check for the call, then for the index of a put,
+then lowers the value. A failed value cannot commit the outer store.
+The selected arm alone consumes runtime fuel. The 10,000-visit scalar
+budget, 63 nodes, depth 16 and 41 earlier-only declarations remain in force.
+
+The C test host selects only one of eight fixed snapshots and invokes
+the verified code twice with fresh copies. The private SysV arguments
+are lookahead in EDI, count in ESI, up to four little-endian bytes in
+EDX, a reserved zero in ECX, remaining length in R8D and a terminal
+error flag in R9D. RCX is arithmetic scratch inside the image. No
+addresses cross this boundary. A read consumes the low byte and shifts
+the remaining copy. Exhaustion yields -1 repeatedly or the private
+read fault 0x80000004, mapped to exit 3 with empty stdout. There is
+no scalar access to stdin, output services or general storage.
+
+The only stores replace the invocation's lookahead (-1 through 255)
+or count (0 through 8,192), then return zero. An out-of-range value
+uses the v5 refusal exit 2. These domain checks are additional scanner
+restrictions on the bootstrap runtime's general Int32 cells. The tests
+use the exact `put(0,read())` and `put(1,add(get(1),1))` expressions from
+parse.runelle. A separate expression equivalent of the bump guard checks
+the read before the count limit, EOF without increment, excess input
+and terminal faults. The unchanged bump statement block still requires
+sequential statements and statement-level conditionals.
+
+Before scalar execution, the gate compares independent source trees,
+prefixes, GNU assembly, full ELF bytes, linked disassembly and whole
+executable hashes. Corruptions remain data. Per build, 20 fixtures
+across eight snapshots produce 78 Int results, eight Overflow, eight
+Limit, 54 refusals and 12 simulated read errors. Both invocations must
+agree. The native components also reject 27 source and 13 prefix inputs
+with no output and each reports exit 3 for a real descriptor read error.
+
+### Why the larger profile stays disabled
+
+The non-emitting layout audit counts 861 art calls, 1,814 literals and
+1,759 other calls in the pinned 31,545-byte #219 source. With one
+index per expression node, the proposed parser ranges are 492–582
+for names, 583–673 for arities, 674–32,218 for bytes, 32,219 for the
+EOF probe and 32,220–36,653 for indices. Separate writer offsets and
+arities occupy 2,164–2,255 and 2,256–2,346. The audit checks for
+overlap and rejects negative or overflowing sizes. These ranges cover
+only the named allocations. They do not size or authorize a full AST,
+an emitted image or any external input.
+
+Even 91 literal-only arts plus the scalar entry would need 92 nodes
+and 1,840 body bytes. The real 4,434 expression nodes alone would
+require 39,906 bytes of visit checks with this encoding. Expanding a
+declaration table cannot resolve the 1,488-byte body or 248-byte prefix
+limits. Source admission, recursive call and control-flow support, a
+verified larger representation and an execution budget remain open.
