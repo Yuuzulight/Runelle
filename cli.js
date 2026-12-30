@@ -141,7 +141,7 @@ async function runCommand(positional, format) {
   }
 
   if (mode === 'format') {
-    const usage = 'Usage: node cli.js format [--check] [--library] ENTRY [LIBRARY ...]';
+    const usage = 'Usage: node cli.js format [--check | --write] [--library] ENTRY [LIBRARY ...]';
     let tool;
     try { tool = require.resolve('./tools/format/index.js'); }
     catch (error) {
@@ -151,20 +151,21 @@ async function runCommand(positional, format) {
     if (file === '--help' && !extra.length) {
       const help = [
         usage,
-        'Read-only. Prints the formatted entry to stdout. Supply all required libraries explicitly.',
+        'By default, prints the formatted entry to stdout. Supply all required libraries explicitly.',
         '--library selects the first library instead of the entry.',
+        '--write replaces only the selected file after verification. Cannot combine with --check.',
         '--check emits no source. NeedsFormatting exits 1. Other errors also exit 1.',
         '--format=json returns a JSON report.',
         tool ? 'Formatter entry found.' : 'Formatter missing. Use a checkout with tools/format.'
       ];
-      if (format === 'json') return json({ usage, readOnly: true, entryPresent: Boolean(tool), help });
+      if (format === 'json') return json({ usage, readOnly: false, entryPresent: Boolean(tool), help });
       return console.log(help.join('\n'));
     }
     if (!tool) throw new Error('UnsupportedProfile');
     const report = require(tool).formatFiles(positional.slice(1), usage);
     if (report.check && report.changed) throw new Error('NeedsFormatting');
-    if (format === 'json') return json(report.check ? 'OK' : report.output);
-    if (!report.check) process.stdout.write(report.output);
+    if (format === 'json') return json(report.check || report.write ? 'OK' : report.output);
+    if (!report.check && !report.write) process.stdout.write(report.output);
     return;
   }
 
@@ -587,7 +588,7 @@ async function main(argv) {
     const d = error?.detail;
     if (d?.module || d?.reference)
       console.error(d.code, d.module ?? '<entry>', 'line', d.line, ...(d.reference ? [d.reference] : []));
-    else if (d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
+    else if ((command === 'format' && d?.line) || d?.code.startsWith('Constant')) console.error(d.code, 'line', d.line);
     else console.error(error.code || error.message);
   }
 }

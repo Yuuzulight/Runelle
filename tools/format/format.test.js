@@ -135,7 +135,7 @@ test('invalid input never produces a rewrite', t=>{
     cli([file],2);
     assert.deepEqual(fs.readFileSync(file),Buffer.from(bad));
   }
-  for(const args of [[],['--write',file],['--check','--check',file],['--library',file],
+  for(const args of [[],['--write','--check',file],['--write','--write',file],['--check','--check',file],['--library',file],
     ['.'],Array(18).fill(file)]) cli(args,2);
 });
 
