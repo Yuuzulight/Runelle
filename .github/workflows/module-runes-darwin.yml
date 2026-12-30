@@ -1,0 +1,29 @@
+name: Closed module constants Intel macOS
+on:
+  push:
+    branches: [audit/module-runes-darwin]
+    paths:
+      - 'compiler/experimental/module-runes-darwin/**.js'
+      - 'compiler/experimental/module-runes-darwin/bridge.s'
+      - 'compiler/experimental/typed-slots/darwin-source.js'
+      - '.github/workflows/module-runes-darwin.yml'
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check both Mach-O architectures and execute only verified Intel fixtures
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          uname -m
+          sw_vers
+          node -v
+          xcrun --sdk macosx clang --version
+          xcrun --sdk macosx --show-sdk-version
+          node compiler/experimental/module-runes-darwin/proof.js --darwin-x64

@@ -53,4 +53,12 @@ if(require.main===module)main(process.argv.slice(2)).catch(e=>{
   console.error(e.detail?.code??e.message);
   process.exitCode=1;
 });
-module.exports={compile};
+function compileModulesWithConstants(entry,libs,target){
+  if(arguments.length!==3||target!=='darwin-x64')throw Error('Expected darwin-x64');
+  if(typeof entry!=='string'||!Array.isArray(libs)||!libs.length)throw Error('Invalid module sources');
+  const {lowerModulesWithConstants}=require('../../scalar');
+  const mod=fromScalarIR(lowerModulesWithConstants(entry,libs));
+  const {text,type}=compileDarwinPair(mod,target);
+  return {type,object:object(text)};
+}
+module.exports={compile,compileModulesWithConstants};
