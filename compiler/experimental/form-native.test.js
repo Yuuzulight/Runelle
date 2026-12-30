@@ -864,3 +864,17 @@ test('PairAny1 full record lanes, live prefix and original empty-span example',(
       [storage,{fault:'Storage',spent:4104}],[stop,{value:true,spent:4099}]]),
     [4098,4099,4100,4103,4104,4105],collectionResult);
 });
+
+test('PairFilter1 stable retained records and original visible-width program',()=>{
+  const {cases,example,alternate,ordered,alias,exact,storage,limit}=require('./form-pair-filter-cases');
+  const {pairFilter}=require('./form-ir');
+  const {compilePairFilter}=require('./form-native');
+  const {collectionResult}=require('./form-collection-layout');
+  assert.throws(()=>compilePairFilter(example,pairFilter.lower(example),'win32-x64'),/Unsupported target/);
+  const other=pairFilter.lower(alternate.replace('filter(p)','filter(q)'));
+  assert.throws(()=>compilePairFilter(alternate,other,'linux-x64'),/Invalid form IR/);
+  qualify(cases.map(([s])=>s),limit,pairFilter,compilePairFilter,'UnsupportedCollection',null,
+    new Map([[example,{value:5,spent:33}],[ordered,{value:46,spent:62}],[alias,{value:549,spent:48}],
+      [storage,{fault:'Storage',spent:4098}],[exact,{value:true,spent:4099}]]),
+    [4097,4098,4099,4100],collectionResult);
+});

@@ -1,8 +1,9 @@
 'use strict';
-const {wide,all,any,pairAny,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
+const {wide,all,any,pairAny,pairFilter,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
+const pairLayout=kind=>kind==='pairAny'||kind==='pairFilter';
 const scalar=t=>t==='Int'||t==='Bool';
 
 // Count the simultaneous live bytes below each routine's frame pointer.
@@ -43,7 +44,7 @@ function peaks(functions,width,direct) {
 function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   const state=(iteration==='batch'||iteration==='repeat'),extended=state || iteration==='sixteen';
   const owners=new Set();
-  const pairs=iteration==='pairAny';
+  const pairs=pairLayout(iteration);
   const forms=pairs || extended || iteration==='records';
   const sites=[];
   let required=false;
@@ -134,11 +135,12 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
       }
       if (['any','all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
-        check(limits.has(n.fn) && (iteration===n.kind || pairs && n.kind==='any' ||
-          iteration==='filter' && n.kind==='fold' ||
+        const primary=iteration==='pairAny'?'any':iteration==='pairFilter'?'filter':iteration;
+        check(limits.has(n.fn) && (primary===n.kind ||
+          primary==='filter' && n.kind==='fold' ||
           iteration==='map' && ['filter','fold'].includes(n.kind) ||
           forms && !pairs && ['map','filter','fold'].includes(n.kind)));
-        if (iteration===n.kind || pairs && n.kind==='any') required=true;
+        if (primary===n.kind) required=true;
         if (n.kind==='filter') check(n.type===owner);
         const types=n.fn.types;
         if (n.kind==='fold') {
@@ -172,7 +174,7 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   }
   if (iteration) check(required);
   if (iteration==='repeat') check(sites.some(site=>site[3][0]==='repeat'));
-  const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',pairAny:'PairAnySlots1',any:'AnySlots1',all:'AllSlots1'}[iteration];
+  const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',pairFilter:'PairFilterSlots1',pairAny:'PairAnySlots1',any:'AnySlots1',all:'AllSlots1'}[iteration];
   if (input) {
     // Wrapper saves 24 bytes below its return address, then R12
     // remains fixed. The entire by-value frame lies above the call.
@@ -189,22 +191,22 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
 function build(source,wire,iteration,linked=false,input=false,text=false) {
   const profiles=linked?
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
-    {repeat,batch,sixteen,records,map,filter,fold,all,any,pairAny};
+    {repeat,batch,sixteen,records,map,filter,fold,all,any,pairAny,pairFilter};
   if (text) moduleText.validate(source,wire);
   else if (input) moduleInput.validate(source,wire);
   else (iteration?profiles[iteration]:wide).prepare(source,wire);
   const [,defs,fns]=JSON.parse(wire);
-  const stride=iteration==='pairAny'?8:4;
+  const stride=pairLayout(iteration)?8:4;
   const rows=defs.map(([owner,t,n])=>[owner,Array.isArray(t)?
     t.map(([key,type],i)=>scalar(type)?[key,type,4*i,4]:[key,type,16,80]):[t,n,0,Array.from({length:n},(_,i)=>stride*(i+1))]]);
   const table=new Map(rows);
-  const span=iteration==='pairAny'||iteration==='sixteen'||(iteration==='batch'||iteration==='repeat')?80:48;
+  const span=pairLayout(iteration)||iteration==='sixteen'||(iteration==='batch'||iteration==='repeat')?80:48;
   const width=t=>text && t==='String'?80:table.get(t)?.length===4?span:table.get(t)?.[1]?.[3]===80?96:16;
   const calls=fns.map(([params,t])=>{
     let end=16+params.reduce((n,p)=>n+width(p),0);
     return [params.map(p=>[p,end-=width(p),width(p)]),t,width(t)];
   });
-  const version=iteration?{repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',pairAny:'PairAnySlots1',any:'AnySlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
+  const version=iteration?{repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',pairFilter:'PairFilterSlots1',pairAny:'PairAnySlots1',any:'AnySlots1',all:'AllSlots1',fold:'FoldSlots1',filter:'FilterSlots1',map:'MapSlots1'}[iteration]:
     'CollectionSlots2';
   const record=[version,rows,calls,peaks(fns,width,text==='direct')];
   if (iteration) {
@@ -235,7 +237,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false) {
     const bytes=new Uint8Array(span),view=new DataView(bytes.buffer);
     view.setUint32(start,items.length,true);
     items.forEach((v,i)=>{
-      if (iteration==='pairAny') {
+      if (pairLayout(iteration)) {
         check(Array.isArray(v) && v.length===5 && v[0]===type);
         table.get(type).forEach(([key,kind,at],j)=>{
           const x=v[2*j+2];
@@ -338,6 +340,7 @@ module.exports={
   batchLayout:(s,w)=>build(s,w,'batch'),validateBatch:(s,p)=>checkPlan(s,p,'batch'),decodeState,
   moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
+  pairFilterLayout:(s,w)=>build(s,w,'pairFilter'),validatePairFilter:(s,p)=>checkPlan(s,p,'pairFilter'),
   pairAnyLayout:(s,w)=>build(s,w,'pairAny'),validatePairAny:(s,p)=>checkPlan(s,p,'pairAny'),decodePairs,
   anyLayout:(s,w)=>build(s,w,'any'),validateAny:(s,p)=>checkPlan(s,p,'any'),
   allLayout:(s,w)=>build(s,w,'all'),validateAll:(s,p)=>checkPlan(s,p,'all'),

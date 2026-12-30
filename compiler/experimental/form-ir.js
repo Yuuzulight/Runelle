@@ -18,10 +18,11 @@ const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
 const sixteen=v=>v==='Sixteen1'||v==='ModuleSixteen1'||batch(v);
 const maxCapacity=v=>sixteen(v)?16:v==='Collection1'?3:8;
 const records=v=>v==='RecordCollection1'||v==='ModuleRecordCollection1'||sixteen(v);
+const pairRecords=v=>v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
 const linked=v=>inputProfile(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
-const filtering=v=>v==='Filter1'||v==='ModuleFilter1'||mapping(v);
+const filtering=v=>v==='PairFilter1'||v==='Filter1'||v==='ModuleFilter1'||mapping(v);
 const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
   const tagged=version==='TaggedMono1';
@@ -60,11 +61,11 @@ function verifyProgram(wire,version) {
   for (const layout of layouts) {
     if (textProfile(version)) check(layout?.[0]!=='String');
     if (inputProfile(version)) check(layout?.[0]!=='Bytes');
-    if (collections && !((records(version)||version==='PairAny1') && tuple(layout,2))) {
+    if (collections && !((records(version)||pairRecords(version)) && tuple(layout,2))) {
       check(tuple(layout,3));
       const [id,element,capacity]=layout;
       check(name(id) && !scalar(id) && !sequences.has(id) && !forms.has(id));
-      if (version==='PairAny1') check(forms.get(element)?.length===2);
+      if (pairRecords(version)) check(forms.get(element)?.length===2);
       else check(scalar(element) || (records(version) && forms.get(element)?.length===1));
       if (forms.has(element)) carriesForm=true;
       check(Number.isInteger(capacity) && capacity>=1 && capacity<=maxCapacity(version));
@@ -78,7 +79,7 @@ function verifyProgram(wire,version) {
     const sum=elements && (!payloads || kind==='enum');
     check(name(id) && !scalar(id) && !forms.has(id));
     check(Array.isArray(members) && members.length>=1 && members.length<=16);
-    if (version==='PairAny1') check(!sequences.has(id) && members.length===2);
+    if (pairRecords(version)) check(!sequences.has(id) && members.length===2);
     if (records(version)) check(!sequences.has(id) && members.length<=(batch(version)?2:1));
     if (sum) check(members.length<=4);
     if (payloads && !sum) check(members.length<=3);
@@ -326,7 +327,7 @@ function lowerProgram(source,version) {
   if ((!selectors && !p.data.size) || Boolean(p.hasInput)!==inputProfile(version) || Boolean(p.hasStrings)!==textProfile(version) || p.hasConstants || p.hasWards)
     throw new Fault('UnsupportedFormProfile');
   const forms=Array.from(p.data,([name,def])=>{
-    if (version==='PairAny1') {
+    if (pairRecords(version)) {
       if (def.kind==='collection') {
         if (p.data.get(def.element)?.kind!=='struct' || def.capacity>8)
           throw new Fault('UnsupportedCollectionProfile');
@@ -353,9 +354,9 @@ function lowerProgram(source,version) {
       return [field,m.type??null];
     })];
   });
-  if (existential(version) && !forms.some(row=>row[2]>3))
+  if ((existential(version)||pairRecords(version)) && !forms.some(row=>row[2]>3))
     throw new Fault('UnsupportedCollectionProfile');
-  if ((records(version)||existential(version)) && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
+  if ((records(version)||existential(version)||pairRecords(version)) && Array.from(p.functions.values()).some(f=>f.requires.length || f.ensures.length))
     throw new Fault('UnsupportedFormProfile');
   const {ids,instances,grants}=grantProfile.schedule(p,mixed?'Mono1':version);
   if (selectors && !instances.length) throw new Fault('UnsupportedSelector');
@@ -526,7 +527,7 @@ module.exports={
   ...profile('Forms1'),elements:profile('Element1'),payloads:profile('Payload1'),nested:profile('Nested1'),selectors:profile('Choose1'),
   grants:profile('Grant1'),mono:profile('Mono1'),nestedMono:profile('NestedMono1'),
   taggedMono:profile('TaggedMono1'),collections:profile('Collection1'),wide:profile('Collection2'),all:profile('All1'),any:profile('Any1'),pairAny:profile('PairAny1'),
-  fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
+  pairFilter:profile('PairFilter1'),fold:profile('Fold1'),moduleFold:profile('ModuleFold1'),
   filter:profile('Filter1'),moduleFilter:profile('ModuleFilter1'),
   map:profile('Map1'),moduleMap:profile('ModuleMap1'),
   records:profile('RecordCollection1'),moduleRecords:profile('ModuleRecordCollection1'),

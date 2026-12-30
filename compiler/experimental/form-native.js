@@ -20,7 +20,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
   const batch=input||version==='BatchSlots1'||version==='RepeatSlots1';
-  const pairs=version==='PairAnySlots1';
+  const pairFilter=version==='PairFilterSlots1';
+  const pairs=pairFilter||version==='PairAnySlots1';
   const extended=pairs || batch || version==='SixteenSlots1';
   const span=extended?80:48;
   const wide=extended||version==='CollectionSlots2'||version==='AnySlots1'||version==='AllSlots1'||version==='FoldSlots1'||version==='FilterSlots1'||version==='MapSlots1'||version==='RecordSlots1';
@@ -108,6 +109,12 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   function readReceiver(offset,ecx=false) {
     if (offset<4 || offset+4>span || offset%4) throw Error('Invalid builder load');
     const at=span+offset;
+    if (pairFilter) {
+      if (ecx || offset%8 || offset+8>span) throw Error('Invalid pair builder load');
+      if (at<128) { emit('f30f7e4424'); bytes.push(at); }
+      else { emit('f30f7e8424'); word(at); }
+      return;
+    }
     if (at<128) { emit(ecx?'8b4c24':'8b4424'); bytes.push(at); }
     else { emit(ecx?'8b8c24':'8b8424'); word(at); }
   }
@@ -218,9 +225,13 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           for (const [i,offset] of steps) {
             const next=Symbol();
             emit('837c24'); bytes.push(span,i); jump('0f86',end);
+            if (pairs && (!pairFilter || mapping || fields.get(owner)[3][i]!==offset))
+              throw Error('Invalid pair builder site');
             if (borrow) packedCall(target,i);
             else {
-              readReceiver(offset); scalar(); spill();
+              readReceiver(offset);
+              if (!pairs) scalar();
+              spill();
               emit('b8'); word(i); scalar(); spill();
               peak=Math.max(peak,depth*16+16+peaks[target]);
               jump('e8',target);
@@ -237,10 +248,16 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
               continue;
             }
             // At most i earlier successes. Bound the internal write cursor
-            // before indexing the result and reload the original scalar.
+            // before indexing the result and reload the original value.
             emit('8b042483f8'); bytes.push(i); jump('0f87','capacity');
-            readReceiver(offset,true);
-            emit('894c8404ff0424');
+            if (pairs) {
+              readReceiver(offset); // MOVQ preserves the checked count in eax.
+              emit('660fd644c408'); // movq [rsp+rax*8+8],xmm0
+            } else {
+              readReceiver(offset,true);
+              emit('894c8404');
+            }
+            emit('ff0424');
             mark(next);
           }
           mark(end); reloadCollection();
@@ -315,8 +332,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
             else {
               if (pairs) {
                 // MOVQ restores both fields and zeros the upper 64 bits.
-                if (op!=='any' || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
-                emit('f30f7e4424'); bytes.push(offset);
+                if (op!==(pairFilter?'fold':'any') || fields.get(owner)[3][i]!==offset) throw Error('Invalid pair lane');
+                emit('f30f7e4424'); bytes.push(offset+(folding?16:0));
               } else { emit('8b4424'); bytes.push(offset+(folding?16:0)); scalar(); }
               spill();
               emit('b8'); word(i); scalar(); spill();
@@ -589,6 +606,7 @@ module.exports={
   compileModuleFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFilterLayout),
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
+  compilePairFilter:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairFilterLayout),
   compilePairAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairAnyLayout),
   compileAny:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').anyLayout),
   compileAll:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').allLayout),

@@ -236,12 +236,13 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
           for (let r=0;r<width/16;r++) emit('pxor xmm'+r+',xmm'+r);
           save(n.type);
           for (let slot=1;slot<=d.capacity;slot++) {
-            const skip='Skip'+serial++,at=width+4*slot;
-            if (at+4>width*2 || 4*slot+4>width) throw Error('Builder bounds');
+            const skip='Skip'+serial++,at=width+stride*slot;
+            if ((pairs && mapping) || at+stride>width*2 || stride*(slot+1)>width) throw Error('Builder bounds');
             emit('cmp DWORD PTR [rsp+'+width+'],'+(slot-1),'{disp32} jbe '+a);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
-              emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
+              if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
+              else emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
               save(d.element);
               emit('mov eax,'+(slot-1),'movd xmm0,eax');
               save('Int'); emit('call F'+target); release('Int'); release(d.element);
@@ -253,8 +254,10 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             }
             emit('movd eax,xmm0','test eax,eax','{disp32} jz '+skip,
               'sub r11d,1','{disp32} jb storage','mov eax,[rsp]','cmp eax,'+(slot-1),
-              '{disp32} ja capacity','mov ecx,[rsp+'+at+']',
-              'mov [rsp+rax*4+4],ecx','inc DWORD PTR [rsp]',skip+':');
+              '{disp32} ja capacity');
+            if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']','movq QWORD PTR [rsp+rax*8+8],xmm0');
+            else emit('mov ecx,[rsp+'+at+']','mov [rsp+rax*4+4],ecx');
+            emit('inc DWORD PTR [rsp]',skip+':');
           }
           emit(a+':');
           for (let r=0;r<width/16;r++) emit('movdqa xmm'+r+',[rsp+'+16*r+']');
@@ -354,7 +357,9 @@ module.exports=function reference(source,linked=false,direct=false,borrow=false,
             save(seed.type);
             if (borrow) emit('mov r9d,'+(slot-1),'call F'+target);
             else {
-              emit('mov eax,[rsp+'+(size(seed.type)+4*slot)+']','movd xmm0,eax');
+              const at=size(seed.type)+stride*slot;
+              if (pairs) emit('movq xmm0,QWORD PTR [rsp+'+at+']');
+              else emit('mov eax,[rsp+'+at+']','movd xmm0,eax');
               save(d.element);
               emit('mov eax,'+(slot-1),'movd xmm0,eax');
               save('Int');
