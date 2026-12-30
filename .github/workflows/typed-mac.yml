@@ -1,0 +1,69 @@
+name: Typed macOS fixed native checks
+on:
+  push:
+    branches: [draft/typed-mac-ee528c2]
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Intel SysV typed objects and signed native probes
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          uname -m
+          sw_vers
+          node -v
+          xcrun --sdk macosx clang --version
+          node --test compiler/experimental/typed-slots/darwin.test.js
+          node compiler/experimental/typed-slots/darwin-proof.js
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0aa2da6101eccacb646c94d266770fc9df69f8d5
+          path: leaf-audit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Separate pinned Apple Silicon fixtures only
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git -C leaf-audit rev-parse HEAD)" = 0aa2da6101eccacb646c94d266770fc9df69f8d5
+          test "$(git -C leaf-audit rev-parse 'HEAD^{tree}')" = 740b802e6c42661b36f51c63cecbf554ef7c4908
+          test -z "$(git -C leaf-audit status --porcelain)"
+          uname -m
+          sw_vers
+          node -v
+          xcrun --sdk macosx clang --version
+          node <<'JS'
+          const assert=require('node:assert/strict');
+          const rows=require('./compiler/experimental/typed-slots/source-fixtures').sourceCases();
+          const leaf=require('./leaf-audit/experiments/darwin-leaf/check');
+          const common=[4,10,11,12].map(i=>{
+            const f=leaf.find(f=>'program return '+f.expr===rows[2*i][2].source);
+            return f.expected.trim().split('\n').map(line=>line.split(' ').map(Number));
+          });
+          assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(common)).digest('hex'),
+            '6825e0e711ed774c3f2a9ec1489b5299d8e3f9ba5f89edd161e4826f525dbcfc');
+          JS
+          cd leaf-audit
+          node --test --test-reporter=tap experiments/darwin-leaf/leaf.test.js | tee "$RUNNER_TEMP/leaf.tap"
+          grep -Eq '^ok [0-9]+ - Hosted Apple Silicon leaf disassembly, linked bytes and 484 native outcomes$' "$RUNNER_TEMP/leaf.tap"
+          grep -qx '# pass 2' "$RUNNER_TEMP/leaf.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/leaf.tap"
