@@ -23,6 +23,8 @@ const files = [
   'stdlib/scalar.runelle', 'stdlib/signed.runelle', 'stdlib/utf8.runelle',
   'bootstrap/prelink-validate.js', 'bootstrap/provenance.js',
   'tools/diagnostics/index.js', 'tools/diagnostics/schema.js',
+  'tools/token-positions.js', 'tools/delimiters/index.js',
+  'tools/lsp/check-module.js', 'tools/lsp/definition.js',
   'tools/lsp/bin.js', 'tools/lsp/index.js', 'tools/lsp/protocol.js', 'tools/lsp/server.js',
   'tools/profiler/index.js', 'tools/profiler/profiler.js',
 ];
@@ -71,6 +73,40 @@ test((mac ? 'Installed' : 'Staged') + ' offline default modules, pinned inputs a
     assert.deepEqual(names.sort(),[...expected.keys()].sort());
     for (const [name,bytes] of expected) assert.deepEqual(fs.readFileSync(path.join(prefix,name)),bytes,name);
   }
+  inventory();
+  // Exercise the installed CLI in a process with no source checkout access,
+  // write grants, subprocesses or global module lookup.
+  const { encodeMessage, createMessageParser } = require('../lsp/protocol');
+  const entryUri = 'untitled:/package/main', libUri = 'untitled:/package/math';
+  const open = (uri, text) => ({ method: 'textDocument/didOpen',
+    params: { textDocument: { uri, languageId: 'runelle', version: 1, text } } });
+  const lookup = id => ({ id, method: 'textDocument/definition', params: {
+    textDocument: { uri: entryUri }, position: { line: 2, character: 9 } } });
+  const requests = [
+    { id: 1, method: 'initialize', params: { capabilities: {} } },
+    { method: 'initialized', params: {} },
+    open(entryUri, 'system\r\naccess math.twice\r\nreturn twice(3)'), lookup(2),
+    open(libUri, 'domain math\nexport art twice(x:Int)->Int { return add(x,x) }'), lookup(3),
+    { method: 'textDocument/didClose', params: { textDocument: { uri: libUri } } }, lookup(4),
+    { id: 5, method: 'shutdown' }, { method: 'exit' },
+  ];
+  const input = Buffer.concat(requests.map(req => encodeMessage({ jsonrpc: '2.0', ...req })));
+  const session = spawnSync(process.execPath, ['--permission','--allow-fs-read='+prefix,
+    '--no-global-search-paths',path.join(prefix,'runelle-cli'),'lsp'],
+    { cwd:root, env, input, timeout:15000, maxBuffer:65536 });
+  assert.ifError(session.error);
+  assert.equal(session.status,0,session.stderr.toString());
+  assert.equal(session.stderr.length,0);
+  const frames = [];
+  createMessageParser(msg => frames.push(msg),assert.fail).feed(session.stdout);
+  const replies = frames.filter(frame => frame.id);
+  assert.deepEqual(replies.map(frame => frame.id),[1,2,3,4,5]);
+  assert.equal(replies[0].result.capabilities.definitionProvider,true);
+  assert.deepEqual(replies.slice(1).map(frame => frame.result),[null,
+    { uri:libUri, range:{ start:{ line:1,character:11 }, end:{ line:1,character:16 } } },null,null]);
+  assert.deepEqual(frames.filter(frame => frame.method === 'textDocument/publishDiagnostics' &&
+    frame.params.uri === entryUri).map(frame => frame.params.diagnostics.map(d => d.code)),
+    [['MissingModule'],[],['MissingModule']]);
   inventory();
   const report = JSON.parse(call(['--permission','--allow-fs-read='+prefix,
     path.join(prefix,'runelle-cli'),'doctor','--format=json']));

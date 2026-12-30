@@ -29,7 +29,6 @@ const packages = [
 const optional = [
   'bootstrap/prelink-validate.js', 'bootstrap/provenance.js',
   'tools/diagnostics/index.js', 'tools/diagnostics/schema.js',
-  'tools/lsp/bin.js', 'tools/lsp/index.js', 'tools/lsp/protocol.js', 'tools/lsp/server.js',
   'tools/profiler/index.js', 'tools/profiler/profiler.js',
 ];
 
@@ -57,9 +56,17 @@ for (const line of readSource('tools/macos/SHA256SUMS').toString().trimEnd().spl
 // default library, including source modules used for lockfile verification.
 const files = [...core];
 if (fs.lstatSync(path.join(root, 'pkg'), { throwIfNoEntry: false })) files.push(...packages);
+// The CLI lazily loads the language server. A source tree without it
+// can still install the interpreter. Never install a partial server.
+if (fs.lstatSync(path.join(root, 'tools/lsp'), { throwIfNoEntry: false })) {
+  files.push('tools/lsp/bin.js', 'tools/lsp/index.js', 'tools/lsp/protocol.js',
+    'tools/lsp/server.js', 'tools/lsp/check-module.js', 'tools/lsp/definition.js',
+    'tools/delimiters/index.js', 'tools/token-positions.js',
+    'tools/diagnostics/index.js', 'tools/diagnostics/schema.js');
+}
 const verified = new Map();
-for (const rel of [...files, ...optional]) {
-  const bytes = readSource(rel, optional.includes(rel));
+for (const rel of new Set([...files, ...optional])) {
+  const bytes = readSource(rel, !files.includes(rel));
   if (!bytes) continue;
   if (createHash('sha256').update(bytes).digest('hex') !== hashes.get(rel))
     throw new Error('Checksum mismatch: ' + rel);

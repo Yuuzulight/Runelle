@@ -1,7 +1,7 @@
 'use strict';
 
 const { Fault } = require('../../runelle/check');
-const { parse, MAX_BYTES } = require('../../runelle/pure');
+const { parse, parseScalar, MAX_BYTES } = require('../../runelle/pure');
 const strings = require('../../runelle/strings');
 
 const PROFILE_SCHEMA = 'runelle.profile/v1';
@@ -534,16 +534,28 @@ class TraceCollector {
   }
 }
 
-function profilePure(source, {
+function profilePure(source, options = {}) {
+  return profile(source, options);
+}
+
+// Internal inspector path. The scalar gate excludes host operations, inputs,
+// imports and mutable data. Environments are immutable arrays of scalars.
+function traceScalar(source) {
+  const trace = { program: parseScalar(source), visits: [], failure: null };
+  const report = profile(source, { maxTraceEvents: 0 }, trace);
+  return { ...trace, report };
+}
+
+function profile(source, {
   input,
   sources = [],
   maxFuel = DEFAULT_FUEL,
   maxTraceEvents = DEFAULT_MAX_TRACE_EVENTS,
-} = {}) {
+} = {}, traceState) {
   if (!Number.isSafeInteger(maxFuel) || maxFuel < 0 || maxFuel > 1000000) {
     throw new Fault('Limit');
   }
-  const program = parse(source, sources);
+  const program = traceState?.program ?? parse(source, sources);
   if (program.hasInput && input === undefined) throw new Fault('MissingInput');
   if (!program.hasInput && input !== undefined) throw new Fault('UnexpectedInput');
 
@@ -648,7 +660,11 @@ function profilePure(source, {
   }
 
   function visit(n, env) {
-    if (fuel <= 0) throw new Fault('Limit');
+    if (fuel <= 0) {
+      if (traceState) traceState.failure = { node: n, env, depth: callDepth };
+      throw new Fault('Limit');
+    }
+    if (traceState) traceState.visits.push({ node: n, env, depth: callDepth });
     fuel--;
     steps++;
     bumpOp(n.kind);
@@ -755,6 +771,10 @@ function profilePure(source, {
       }
       if (value < -2147483648 || value > 2147483647) throw new Fault('Overflow');
       return value | 0;
+    } catch (error) {
+      // Capture the operation which failed before its callers unwind.
+      if (traceState) traceState.failure ??= { node: n, env, depth: callDepth };
+      throw error;
     } finally {
       evalDepth--;
     }
@@ -825,4 +845,5 @@ module.exports = {
   PROFILE_SCHEMA,
   TraceCollector,
   profilePure,
+  traceScalar,
 };
