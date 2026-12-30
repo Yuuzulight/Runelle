@@ -1,0 +1,15 @@
+program input Bytes
+import windows.windowCount
+import windows.windowStart
+import scalar.maximum
+
+fn pairSum(start:Int)->Int {
+  return add(byte(input(),start),byte(input(),add(start,1)))
+}
+fn fourSum(start:Int)->Int {
+  return add(pairSum(start),pairSum(add(start,2)))
+}
+fn peak(best:Int,index:Int)->Int {
+  return maximum(best,fourSum(windowStart(length(input()),4,2,index)))
+}
+return repeat(windowCount(length(input()),4,2),-1,peak)

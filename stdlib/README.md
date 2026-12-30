@@ -140,3 +140,42 @@ Only the entry reads bytes. The module computes offsets without allocating
 or copying data. A representable chunk count can exceed a caller's repeat
 or fuel budget. The example retains the 256-byte input limit. These
 commands exercise the hosted pure interpreter.
+
+## Sliding windows
+
+Import `windows.windowCount` and `windows.windowStart` when every sample
+must have the same width. The first window starts at zero. Each subsequent
+start advances by `stride` items. Smaller strides produce overlap, strides
+equal to the width give adjacent windows, and larger strides leave gaps.
+Any incomplete tail is ignored. Use `chunks` if you need the short tail.
+
+- `windowCount(size,width,stride)` returns the number of complete windows.
+  A sequence shorter than the width has zero windows.
+- `windowStart(size,width,stride,index)` returns the offset for a zero-based
+  window index. A negative index or an index at or beyond the count returns -1.
+
+All inputs and results are signed 32-bit Int values in item units. Both
+functions return -1 for negative size, nonpositive width or nonpositive
+stride, even on empty input. Check for -1 before passing a result to
+`repeat` or `byte`. Faults in argument expressions still propagate in order.
+
+For size 9, width 4 and stride 2 the starts are 0, 2 and 4. Offset 6 would
+require a tenth item. Once width fits, the count is one plus the integer
+quotient of `size - width` by stride. The difference is at most 2147483646.
+Only valid indices reach multiplication, so the start cannot exceed
+`size - width`. These functions allocate no windows and read no input.
+
+The example finds the largest sum of four consecutive unsigned bytes at
+even offsets. It returns -1 for fewer than four bytes and otherwise a
+value from 0 through 1020. The entry imports `scalar.maximum` separately.
+From the repository root the first two commands print `OK` and `237`.
+
+```sh
+node cli.js check-modules stdlib/examples/windows.runelle stdlib/windows.runelle stdlib/scalar.runelle
+node cli.js run-modules stdlib/examples/windows.runelle --input examples/statistics/sample.txt stdlib/windows.runelle stdlib/scalar.runelle
+node --permission --allow-fs-read=. stdlib/windows.test.js
+```
+
+The example uses the hosted pure interpreter with the existing 256-byte
+input limit. Other widths, strides and per-window operations must fit the
+caller's shared repeat and fuel limits.

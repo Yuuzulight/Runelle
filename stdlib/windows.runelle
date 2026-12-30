@@ -1,0 +1,17 @@
+module windows
+
+export fn windowCount(size:Int,width:Int,stride:Int)->Int {
+  return if lt(size,0) { -1 } else {
+    if lt(width,1) { -1 } else {
+      if lt(stride,1) { -1 } else {
+        if lt(size,width) { 0 } else { add(1,div(sub(size,width),stride)) }
+      }
+    }
+  }
+}
+
+export fn windowStart(size:Int,width:Int,stride:Int,index:Int)->Int {
+  return if lt(index,0) { -1 } else {
+    if lt(index,windowCount(size,width,stride)) { mul(index,stride) } else { -1 }
+  }
+}
