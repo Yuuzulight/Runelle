@@ -1,18 +1,59 @@
 'use strict';
 
-const { Fault } = require('../../runelle/check');
-const { parse } = require('../../runelle/pure');
+const { checkModule, extractModuleName } = require('./check-module');
+const { Fault, checkForEditor } = require('../../runelle/check');
+const { parseForEditor } = require('../../runelle/pure');
 const { tokenizePure } = require('../../runelle/strings');
 const { positionedTokens } = require('../token-positions');
 
-// Checked entry programs have unique function and data names. The AST
-// supplies the namespace, while source tokens retain the original spelling.
-function localDefinition(uri, source, position, deps) {
+function location(uri, token) {
+  const start = { line: token.start.line - 1, character: token.start.column - 1 };
+  return { uri, range: { start, end: { ...start, character: start.character + token.word.length } } };
+}
+
+// Only walk the checked header. A dotted expression elsewhere may
+// have the same spelling as an import, and several modules can export it.
+function importedKey(at, name, library, themed) {
+  let j = library ? 2 : 1;
+  if (!library && at(j) === 'input') j += 2;
+  if (at(j) === 'strings') j++;
+  while (at(j) === 'import' || (themed && at(j) === 'access')) {
+    if (at(j + 3) === name) return j + 3;
+    j += 4;
+  }
+  return -1;
+}
+
+function exportedLocation(doc, name) {
+  if (!doc?.uri) return null;
+  const tokens = [...positionedTokens(doc.text, tokenizePure(doc.text).tokens)];
+  const at = i => tokens[i]?.word;
+  const themed = at(0) === 'domain';
+  for (let j = 2; j < tokens.length; j++) {
+    if (at(j) !== 'export' || at(j + 2) !== name || at(j + 3) !== '(') continue;
+    if (at(j + 1) === 'fn' || (themed && at(j + 1) === 'art')) {
+      return location(doc.uri, tokens[j + 2]);
+    }
+  }
+  return null;
+}
+
+function localDefinition(uri, source, position, deps = []) {
+  return definition(uri, source, position, deps.map(text => ({ text })));
+}
+
+// Check the entire unit before consulting the original token spellings.
+function definition(uri, source, position, deps = []) {
+  const library = extractModuleName(source);
+  const job = !library && !/^[ \t\r\n]*(system|program)\b/.test(source);
   if (!Number.isSafeInteger(position?.line) || !Number.isSafeInteger(position?.character) ||
-      position.line < 0 || position.character < 0 || !/^[ \t\r\n]*(system|program)\b/.test(source)) return null;
+      position.line < 0 || position.character < 0) return null;
+  const uses = new Map();
   let program;
   try {
-    program = parse(source, deps);
+    if (job) checkForEditor(source, uses);
+    else if (library) checkModule(library, source, deps, uses);
+    else program = parseForEditor(source, deps.map(doc => doc.text), null, uses);
   } catch (error) {
     if (error instanceof Fault) return null;
     throw error;
@@ -23,15 +64,22 @@ function localDefinition(uri, source, position, deps) {
   const i = tokens.findIndex(({ start, word }) =>
     start.line === position.line + 1 && start.column - 1 <= position.character &&
     position.character < start.column - 1 + word.length);
-  if (i < 0 || at(i - 1) === '.') return null;
+  if (i < 0) return null;
+  if (uses.has(i)) return location(uri, tokens[uses.get(i)]);
+  if (job) return null;
   const name = at(i);
-  const fn = program.functions.get(name);
-  if (!fn && program.data.get(name)?.kind !== 'struct') return null;
-  if (at(i + 1) !== (fn?.generic ? '<' : '(')) return null;
+  const themed = at(0) === 'system' || at(0) === 'domain';
+  const fn = program?.functions.get(name);
+  if (program && !fn && program.data.get(name)?.kind !== 'struct') return null;
+  const key = importedKey(at, name, library, themed);
+  const target = key < 0 ? null : deps.find(doc => doc.name === at(key - 2));
+  if (at(i - 1) === '.') return i === key ? exportedLocation(target, name) : null;
+  const generic = at(i + 1) === '<';
+  if (!generic && at(i + 1) !== '(') return null;
 
   // A match arm or trait method can have the same name as a function.
   // Both end their parameter list with an arrow, unlike a call.
-  if (!fn?.generic) {
+  if (!generic) {
     let depth = 0;
     for (let j = i + 1; j < tokens.length; j++) {
       if (at(j) === '(') depth++;
@@ -42,20 +90,22 @@ function localDefinition(uri, source, position, deps) {
     }
   }
 
-  const classic = fn ? 'fn' : 'struct';
-  const themed = fn ? 'art' : 'form';
+  if (key >= 0) return exportedLocation(target, name);
+
+  // Module checking exposes no AST. In a valid module the parser
+  // enforces a single namespace for these top-level declarations.
   let braces = 0;
-  for (let j = 0; j < i - 1; j++) {
+  for (let j = library ? 2 : 1; j < i - 1; j++) {
     if (at(j) === '{') braces++;
     if (at(j) === '}') braces--;
     if (braces || at(j + 1) !== name || at(j - 1) === '.') continue;
-    if (at(j) !== classic && !(at(0) === 'system' && at(j) === themed)) continue;
-    if (at(j + 2) !== (fn?.generic ? '<' : '(')) continue;
-    const { line, column } = tokens[j + 1].start;
-    const start = { line: line - 1, character: column - 1 };
-    return { uri, range: { start, end: { ...start, character: start.character + name.length } } };
+    const isFunction = at(j) === 'fn' || (themed && at(j) === 'art');
+    const isStruct = at(j) === 'struct' || (themed && at(j) === 'form');
+    if (!isFunction && !isStruct) continue;
+    if (at(j + 2) !== at(i + 1)) continue;
+    return location(uri, tokens[j + 1]);
   }
   return null;
 }
 
-module.exports = { localDefinition };
+module.exports = { definition, localDefinition };

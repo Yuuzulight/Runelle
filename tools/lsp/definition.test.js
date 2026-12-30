@@ -88,3 +88,28 @@ test('enum variants, match arms, imports, jobs and invalid buffers have no guess
     assert.equal(localDefinition(uri, source, pos), null);
   }
 });
+
+test('editor token links stay outside checked trees and job instructions', () => {
+  const { parseForEditor } = require('../../runelle/pure');
+  const { check, checkForEditor } = require('../../runelle/check');
+  const source = 'program fn f(x:Int)->Int requires lt(0,x) ensures eq(result,x) { return x } return f(2)';
+  const uses = new Map();
+  const tree = parseForEditor(source, [], null, uses);
+  assert.deepEqual(tree, parse(source));
+  assert.equal(JSON.stringify(tree), JSON.stringify(parse(source)));
+  assert.equal(uses.size, 3);
+  for (const use of ['x) ensures', 'x) {', 'x }']) {
+    assert.deepEqual(localDefinition(uri, source, { line: 0, character: source.indexOf(use) }),
+      location(0, source.indexOf('x:Int'), 1));
+  }
+  assert.equal(localDefinition(uri, source, { line: 0, character: source.indexOf('result') }), null);
+
+  const job = example('greet');
+  const bindings = new Map();
+  assert.deepEqual(checkForEditor(job, bindings), check(job));
+  assert.equal(bindings.size, 2);
+  const entry = 'system access math.twice return twice(2)';
+  const isolated = new Map();
+  assert.deepEqual(parseForEditor(entry, [example('math')], null, isolated), parse(entry, [example('math')]));
+  assert.equal(isolated.size, 0);
+});

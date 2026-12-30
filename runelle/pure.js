@@ -11,7 +11,15 @@ function parse(source, sources = []) {
   return require('./modules').link(source, sources, parseUnit);
 }
 
-function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
+// Only the requested unit records use -> declaration token indexes.
+// Keep source metadata off checked nodes and out of ordinary parse calls.
+function parseForEditor(source, sources, origin, uses) {
+  return require('./modules').link(source, sources, (unit, library, resolve) =>
+    parseUnit(unit, library, resolve, false, library === origin ? uses : undefined));
+}
+
+function parseUnit({ tokens, line }, library, resolve, aggregate = false, uses = undefined) {
+  const declarations = uses && new WeakMap();
   const functions = new Map();
   const exposed = new Map();
   const traits = new Map();
@@ -49,6 +57,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   function type() {
     expect(['Int','Bool'].includes(peek()) || data.has(peek()) || (hasInput && peek() === 'Bytes') ||
       (hasStrings && peek() === 'String'), 'Type');
+    if (uses && data.has(peek())) uses.set(p, declarations.get(data.get(peek())));
     return tokens[p++].word;
   }
   function list(read) {
@@ -67,6 +76,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
   // recursive layouts and keeps constructor types nominal.
   function declaration() {
     const kind = keyword(); p++;
+    const nameIndex = p;
     const name = id();
     expect(!['Int','Bool','match','result'].includes(name), 'Reserved');
     expect(!data.has(name) && !constants.has(name), 'Duplicate');
@@ -80,10 +90,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       p++;
       take(')');
       data.set(name, { kind, element, capacity });
+      declarations?.set(data.get(name), nameIndex);
       return;
     }
     const members = new Map();
     list(() => {
+      const memberIndex = p;
       const key = id();
       expect(!members.has(key), 'Duplicate');
       let payload;
@@ -92,9 +104,11 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
         payload = type();
       }
       members.set(key, { index: members.size, type: payload });
+      if (kind === 'struct') declarations?.set(members.get(key), memberIndex);
     });
     expect(members.size, 'EmptyType');
     data.set(name, { kind, members });
+    declarations?.set(data.get(name), nameIndex);
   }
 
   function node(kind, type, args, fn) {
@@ -158,6 +172,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     take('>');
     const params = new Map();
     const types = list(() => {
+      const declarationIndex = p;
       const key = id();
       expect(!params.has(key) && !constants.has(key) && !data.has(key) &&
         key !== variable && !(data.size && key === 'match'), 'Duplicate');
@@ -165,6 +180,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       expect(peek() === variable || peek() === 'Bool', 'GenericSignature');
       const type = tokens[p++].word;
       params.set(key,{ index: params.size, type });
+      declarations?.set(params.get(key), declarationIndex);
       return type;
     });
     const identity = types.length === 1 && types[0] === variable;
@@ -180,6 +196,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     function slot(required) {
       const param = params.get(peek());
       expect(param && param.type === required, 'GenericBody');
+      uses?.set(p, declarations.get(param));
       p++;
       return param.index;
     }
@@ -304,6 +321,9 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
       expect(def?.kind === 'struct', 'Type');
       const field = def.members.get(id());
       expect(field, 'UnknownField');
+      // Resolve each segment against its checked receiver, even when
+      // multiple forms declare the same field at the same slot.
+      uses?.set(p - 1, declarations.get(field));
       expect(base.height < 64, 'Limit');
       base = { kind: 'field', type: field.type, index: field.index,
         args: [base], height: base.height + 1 };
@@ -386,6 +406,7 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
           const key = id();
           expect(!scope.has(key) && !data.has(key) && !constants.has(key) && key !== 'match', 'Duplicate');
           scope.set(key, { index: scope.size, type: variant.type });
+          declarations?.set(scope.get(key), p - 1);
         }
         take(')'); take('->');
         const arm = expr(scope, depth + 1);
@@ -441,8 +462,12 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     }
     if (ops.has(word)) p++;
     else id();
-    if (params.has(word) && peek() !== '(' && peek() !== '<')
-      return { kind: 'param', ...params.get(word), height: 1 };
+    if (params.has(word) && peek() !== '(' && peek() !== '<') {
+      const binding = params.get(word);
+      // The implicit contract result has no source declaration.
+      if (declarations?.has(binding)) uses.set(p - 1, declarations.get(binding));
+      return { kind: 'param', ...binding, height: 1 };
+    }
     let fn = functions.get(word);
     if (fn?.generic) fn = specialize(fn);
     else expect(peek() !== '<', 'NotGeneric');
@@ -544,11 +569,13 @@ function parseUnit({ tokens, line }, library, resolve, aggregate = false) {
     }
     const params = new Map();
     const types = list(() => {
+      const declarationIndex = p;
       const key = id();
       expect(!params.has(key) && !constants.has(key) && !data.has(key) && !(data.size && key === 'match'), 'Duplicate');
       take(':');
       const t = type();
       params.set(key, { index: params.size, type: t });
+      declarations?.set(params.get(key), declarationIndex);
       return t;
     });
     take('->'); const result = type();
@@ -747,4 +774,4 @@ function runEnumResult(source, input, expectedType) {
   return runResult(source, input, expectedType, { allowEnums: true });
 }
 
-module.exports = { parse, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };
+module.exports = { parse, parseForEditor, parseScalar, run, runResult, runEnumResult, evaluate, MAX_BYTES };
