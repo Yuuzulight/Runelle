@@ -310,7 +310,11 @@ function verifyNext(dir,models,native,sources) {
     runner:runner(dir,false,state),reference,listing,prefix
   });
 }
-module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat,verifySpace,verifyNext};
+function verifyStage(dir,models,native,sources) {
+  inventory(sources);
+  return require('./stage-check').verify(dir,models,native,sources,reference);
+}
+module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat,verifySpace,verifyNext,verifyStage};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

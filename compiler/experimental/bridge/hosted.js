@@ -106,18 +106,27 @@ function decodeSpace(blob) {
   return templatesFor(blob,true,null,false,false,false,false,false,{immediate:true,arts:parser?41:31});
 }
 
+// The staged bootstrap driver has an explicit loop budget and a final
+// drain. Its exact image is independent of the older sequence profiles.
+function decodeStage(blob) {
+  const hash=require('node:crypto').createHash('sha256').update(blob).digest('hex');
+  assert.equal(hash,'900abc6e3a684cfb22fd75b2bbd969ee527588f8bb068012f2a514516eeabd96');
+  assert.equal(blob.subarray(0,6).toString('hex'),'41bdf0010000');
+  return templatesFor(blob,true,496,false,false,false,false,false,{stage:true,immediate:true,arts:11});
+}
+
 // Walk exact template boundaries in source order. Each art has one final
 // return. Pending operands must balance at joins and cannot cross a ret.
-function frames(code,arts) {
+function frames(code,arts,entry=6) {
   const starts=new Set(), heights=new Map(), edges=[];
-  let start=11, height=0, peak=0, immediates=0;
-  assert.equal(code[6].next,start);
+  let start=entry+5, height=0, peak=0, immediates=0;
+  assert.equal(code[entry].next,start);
   for (const [key,{op,arg,next}] of Object.entries(code)) {
     const pc=Number(key);
-    if (pc===6) continue;
+    if (pc===entry) continue;
     if (pc===start) starts.add(start);
     heights.set(pc,[start,height]);
-    if (op==='call') assert(starts.has(arg) && arg!==code[6].arg);
+    if (op==='call') assert(starts.has(arg) && arg!==code[entry].arg);
     if (op==='jump' || op==='zero') edges.push([pc,arg]);
     if (op==='push') height++;
     if (['add','sub','mul','band','shr','put','eq','lt'].includes(op)) height--;
@@ -131,13 +140,14 @@ function frames(code,arts) {
   }
   assert.equal(starts.size,arts);
   assert.equal(start,code.length);
-  assert.equal(code[6].arg,[...starts].at(-1));
+  assert.equal(code[entry].arg,[...starts].at(-1));
   for (const [from,to] of edges) assert.deepEqual(heights.get(from),heights.get(to));
   return {peak,immediates};
 }
 
 function templatesFor(blob, guarded, budget, literal=false, pair=false, short=false, arith=false, nested=false, current=null) {
-  const sequence=budget!==null;
+  const stage=current?.stage===true;
+  const sequence=budget!==null && !stage;
   const init=nested && (blob.length===14331 || blob.length===14353);
   const outer=init || nested && blob.length===14411;
   const dual=outer || nested && blob.length===13940;
@@ -158,17 +168,19 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     band:binary+'21d0', shr:binary+'89d1d3e8',
     eq:binary+'39d00f94c00fb6c0', lt:binary+'39d00f9cc00fb6c0',
   };
-  if (sequence) {
-    for (const op of ['read','put','get','abort'])
+  if (sequence || stage) {
+    const services=['read','put','get','abort'];
+    if (stage) services.push('write');
+    for (const op of services)
       templates[op]=templates[op].replace('415641ff57','4156415541ff57').replace(/415e$/,'415d415e');
-    delete templates.write;
+    if (sequence) delete templates.write;
     templates.tick='41ffcd7909b90600000041ff5720';
   }
   if (current?.immediate)
     Object.assign(templates,{addImm:'05',subImm:'2d',mulImm:'69c0',andImm:'25'});
   const patterns = Object.entries(templates).map(([op,hex]) => [op,Buffer.from(hex,'hex')]);
   const code = [];
-  let pc = sequence ? 6 : 0;
+  let pc = sequence || stage ? 6 : 0;
   if (guarded) {
     assert.equal(blob.subarray(pc,pc+6).toString('hex'),'41be00020000');
     pc += 6;
@@ -198,18 +210,23 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
     }
     code[at] = { op,arg,next:pc };
   }
-  const entry = sequence ? 12 : guarded ? 6 : 0;
+  const entry = sequence || stage ? 12 : guarded ? 6 : 0;
   assert.equal(code[entry].op,'jump');
   for (const {op,arg,next} of Object.values(code)) {
     if (['jump','zero','call'].includes(op)) assert(Object.hasOwn(code,arg));
     if (op !== 'jump' && op !== 'ret') assert(Object.hasOwn(code,next));
   }
-  const shape=current && frames(code,current.arts);
+  const shape=current && frames(code,current.arts,entry);
   return function interpret(input,terminalError=false,usage=null) {
     // Optional high-water observations for the two pinned reader images.
     if (usage) Object.assign(usage,{cells:0,cellSeven:0,loops:0,calls:0,operands:0,combined:0});
     if (usage && shape) Object.assign(usage,shape);
     let fuel=budget;
+    if (stage) {
+      assert(Buffer.isBuffer(input) && input.length<=501 && typeof terminalError==='boolean');
+      assert(usage);
+      usage.events=[];
+    }
     if (sequence) assert(Buffer.isBuffer(input) && input.length<=256 && typeof terminalError==='boolean');
     assert(input.length <= 65536);
     const cells = new Int32Array(65536), out = [], calls = [], values = [];
@@ -225,7 +242,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
       if (usage) usage.cells=Math.max(usage.cells,n+1);
       return n;
     }
-    for (let steps = 0; steps < 30000000; steps++) {
+    for (let steps = 0; steps < (stage?200000:30000000); steps++) {
       if (usage) {
         usage.calls=Math.max(usage.calls,calls.length);
         usage.operands=Math.max(usage.operands,values.length);
@@ -247,6 +264,7 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
           pc = arg; break;
         case 'zero': if (!a) pc = arg; break;
         case 'tick':
+          if (stage) usage.events.push(['tick',fuel]);
           if (!fuel--) return {status:6,bytes:Buffer.alloc(0)};
           break;
         case 'call':
@@ -287,18 +305,37 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
           pc = resume; break;
         }
         case 'read':
-          if (sequence && i===input.length && terminalError) return {status:3,bytes:Buffer.alloc(0)};
+          if (stage) usage.events.push(['read',i]);
+          if ((stage || sequence) && i===input.length && terminalError) return {status:3,bytes:Buffer.alloc(0)};
           a = i < input.length ? input[i++] : -1; break;
         case 'write':
+          if (stage) {
+            assert(cells[9]===out.length && out.length<cells[3] && cells[3]<=248);
+            assert.equal(a,cells[32+cells[9]]);
+            usage.events.push(['write',a]);
+          }
           assert(a >= 0 && a <= 255 && out.length < 65536);
           out.push(a); a = 0; break;
         case 'get':
+          if (stage) assert([0,1,2,3,4,8,9].includes(a) ||
+            (a===32+cells[9] && cells[9]<cells[3] && cells[3]<=248));
           if (dual && (a===3700 || a===3701)) assert(a===3699+cells[41] && cells[41]<=cells[40]);
           else if (arms && a===3700) assert.equal(cells[40],1);
           else if (nested && a>=100) assert(a===99+cells[7] && a>=100 && a<=(choice?104:101));
           a = cells[index(a)]; break;
         case 'put': {
           const k=index(pop());
+          if (stage) {
+            const byte=a>=0 && a<=255;
+            assert((k===0 && (byte || a===-1)) ||
+              (k===1 && a===cells[1]+1 && a<=8192) ||
+              (k===2 && (a===40 || a===41)) ||
+              (k===3 && a===cells[3]+1 && a<=248) ||
+              ((k===4 || k===8) && byte) ||
+              (k===9 && a===cells[9]+1 && a<=cells[3]) ||
+              (k===32+cells[3] && cells[3]<248 && a===cells[4] && byte));
+            usage.events.push(['put',k,a]);
+          }
           if (usage && k===7) usage.cellSeven=Math.max(usage.cellSeven,a);
           if (nested && k===7) assert(a>=0 && a<=(choice?5:2) && Math.abs(a-cells[7])===1);
           if (dual && k===40) assert(a>=0 && a<=2 && Math.abs(a-cells[40])===1);
@@ -346,4 +383,4 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
   };
 }
 
-module.exports = { decode, decodeSequence, decodeCurrent, decodeComponent, decodeRefusal, decodeCells, decodeState, decodeBump, decodeEat, decodeSpace };
+module.exports = { decode, decodeSequence, decodeCurrent, decodeComponent, decodeRefusal, decodeCells, decodeState, decodeBump, decodeEat, decodeSpace, decodeStage };

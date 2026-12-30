@@ -97,6 +97,13 @@ const pins={
     linked:'7708ae6752e222ce754f13d887207779c97269b87e75462e2cbae1d205e8b6e4',
     count:7651
   },
+  stage:{
+    source:'de27b6a9d956ec5c7b96b4a37b47cb0346918133f6cf7358242eca8accac94e2',
+    raw:'900abc6e3a684cfb22fd75b2bbd969ee527588f8bb068012f2a514516eeabd96',
+    object:'fd7dc82cb9f65314a556c1e3f410f9f922b4b65f37fd91b3214fda064df3e1fa',
+    linked:'c4e65e231d87277efe7e965877e6e09862c3abe53a5bb9fda4d6cbe25f9619bc',
+    count:651
+  },
   frontend:{
     raw:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     object:'132f1dd0a18f4473c03dfececf6bfccfde4c60814130df0a27ddb6a5d2ac1d06',
@@ -127,7 +134,7 @@ function tool(cwd,cmd,args,input) {
 }
 function wrap(dir,bytes,name='current') {
   // Only these exact compiler-owned images reach the assembler.
-  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(name));
+  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot','stage'].includes(name));
   pin(bytes,pins[name].raw);
   fs.writeFileSync(join(dir,'self.bin'),bytes,{flag:'wx'});
   tool(dir,'as',['--64','-o','self.o'],'.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "self.bin"\n');
@@ -350,7 +357,8 @@ function qualify(root,sources,corpus=null,refusal=false) {
           ['bump',[require('./bump-source'),hosted.decodeBump,check.verifyBump]],
           ['eat',[require('./eat-source'),hosted.decodeEat,check.verifyEat]],
           ['space',[require('./space-source'),hosted.decodeSpace,check.verifySpace]],
-          ['next',[require('./space-source'),hosted.decodeSpace,check.verifyNext]]
+          ['next',[require('./space-source'),hosted.decodeSpace,check.verifyNext]],
+          ['stage',[require('./stage-check'),hosted.decodeStage,check.verifyStage]]
         ]);
         assert(modes.has(refusal));
         const [profile,decode,verify]=modes.get(refusal);
@@ -363,7 +371,7 @@ function qualify(root,sources,corpus=null,refusal=false) {
           assert.deepEqual(optimized(source),expected);
           const raw=execute(source);
           assert.deepEqual(raw,expected.bytes);
-          stack.checkAssembly(source,raw,'currentData');
+          stack.checkAssembly(source,raw,name==='stage'?'stage':'currentData');
           models[name]=decode(raw);
           const path=create(build+name),obj=wrap(path,raw,name);
           for (const at of [0,64,obj.length-1]) {

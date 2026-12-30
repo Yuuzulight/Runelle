@@ -141,7 +141,7 @@ function check(snapshot=false,native=false,corpus=null,refusal=false) {
 if (require.main===module) {
   const modes=new Map([
     ['--current',false],['--current-native',false],['--refusal',true],
-    ['--cells','cells'],['--scanner-state','state'],['--bump','bump'],['--eat','eat'],['--space','space'],['--next','next']
+    ['--cells','cells'],['--scanner-state','state'],['--bump','bump'],['--eat','eat'],['--space','space'],['--next','next'],['--stage','stage']
   ]);
   const option=process.argv[2];
   assert(process.argv.length===2 || (process.argv.length===3 && modes.has(option)));

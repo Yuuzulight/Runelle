@@ -4435,3 +4435,53 @@ The isolated emit body is among the refusals. It needs checked ownership
 of length cell 3, pending byte cell 4 and the 248-byte staging region
 starting at cell 32. This profile has no such access. The full parser
 and the 91-art compiler still exceed the scalar limits.
+
+## Bootstrap staging ownership prerequisite
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --stage
+
+This Linux x64 opt-in gate uses two independent builds of the pinned
+#219 bootstrap compiler. Each third generation compiles the first ten
+unchanged parser helpers through `emit()` and the parser's final drain
+with a fixed test driver. The source, 1,933 code bytes, 2,624-byte ELF
+object and linked image are pinned. Independent assembly, service and
+control checks and a hosted interpreter preflight precede execution.
+Only synthetic data goes through the existing private pipes.
+
+The test driver takes a seed byte and a count byte followed by a pair
+of parentheses and optional whitespace inside and after the pair.
+It consumes the opening delimiter before staging, and checks the
+closing delimiter and EOF before writing. The first byte is the seed,
+then each byte is its zero-based position. The only staged store is to
+32 plus the current length in cell 3, after checking length below 248.
+Cell 4 holds the pending byte. The last possible store is 279. Cells
+0–2 retain scanner state, 8 holds the test count and 9 the drain cursor.
+Each native invocation gets a new process and the existing runtime's
+zeroed cells. The independent model owns a fresh 248-byte array and
+clears it on completion or failure. A failed native invocation must
+produce empty stdout. No memory erasure after process exit is assumed.
+
+The private test header gives 496 taken-loop ticks. With n staged bytes
+and w spaces, success costs 2n + w. On valid framing the scanner count
+is 4 + w. The driver checks 2n + count ≤ 500 before the first write,
+so the drain cannot exhaust its budget partway through. This is specific
+to these fixtures and working test pipes. Each build checks 290 native
+runs including all seed bytes, 247–249 appends, malformed framing, EOF,
+descriptor failure and exhaustion before or after staging. Expected
+outcomes are 269 successes, 16 refusals, one read fault and four loop
+limits. The interpreter also checks nine late read-error scenarios.
+Only the hosted trace observes internal writes, reads and ticks directly.
+Native checks compare exact process status and output bytes.
+
+The separate scalar visitor checks all 19 possible remaining budgets
+from zero to 18 at lengths 0, 247 and 248. A successful call consumes
+18 visits. The byte store completes at 12 and the length commits at
+18. A full buffer refuses at eight. These 57 checks use the existing
+10,000-visit model and a bounded acyclic prelude. They do not execute
+scalar machine code for the new stores.
+
+The scalar v10 compiler still rejects the isolated helper. A scalar
+lowering needs a private frame for length, pending byte and 248 bytes,
+with checked indexed store and discard on every trap. Even after that
+step, the full helper prefix uses 56 + 18 nodes before the driver,
+above the 63-node cap. The 41-declaration limit is unchanged.

@@ -20,9 +20,10 @@ function assembly(source,mixed=false,pass=false) {
   const text = macros.toString();
   const out = [text.slice(0,text.indexOf('.Lbad:'))];
   const sequence=mixed==='sequence' || mixed==='litnum' || mixed==='pair' || mixed==='arith' || mixed==='nested' || mixed==='typed' || mixed==='choice' || mixed==='arms' || mixed==='dual' || mixed==='outer' || mixed==='init' || mixed==='result';
-  const dispatch=mixed==='initial' || mixed==='scan' || sequence;
+  const staging=mixed==='stage';
+  const dispatch=staging || mixed==='initial' || mixed==='scan' || sequence;
   const tokens = source.toString().match(/[a-z]+|Int|-?\d+|[^ \t\r\n]/g);
-  const whole = ['recursive','parse','root','descent','package','snapshot','current','currentData','boundary'].includes(mixed);
+  const whole = staging || ['recursive','parse','root','descent','package','snapshot','current','currentData','boundary'].includes(mixed);
   const labels = new Set();
   let i = 0;
   const take = t => assert.equal(tokens[i++],t);
@@ -40,7 +41,7 @@ function assembly(source,mixed=false,pass=false) {
       take(',');
       // Forward absolute symbols force imm32 even for small literals.
       // GNU as chooses the instruction encodings and resolves all offsets.
-      if ((mixed==='current' || mixed==='currentData') && ['add','sub','band','mul'].includes(t) && /^-?\d+$/.test(tokens[i])) {
+      if ((staging || mixed==='current' || mixed==='currentData') && ['add','sub','band','mul'].includes(t) && /^-?\d+$/.test(tokens[i])) {
         const symbol='.Lrhs'+i, value=tokens[i++];
         const op={add:'add eax',sub:'sub eax',band:'and eax',mul:'imul eax,eax'}[t];
         out.push(op+', OFFSET FLAT:'+symbol,'.set '+symbol+','+value);
@@ -88,7 +89,8 @@ function assembly(source,mixed=false,pass=false) {
   if (dispatch) {
     take('limit');
     const n=tokens[i++];
-    assert((mixed==='result' ? ['0','49','50','51','52','53','54','55','56','67','68','69','70','71','72','73','81','82','83','84','256'] : mixed==='init' ? ['0','10','11','16','17','23','24','25','49','50','51','52','63','64','66','67','68','70','71','256'] : mixed==='outer' ? ['0','16','17','23','24','43','44','45','46','57','58','59','60','61','255','256'] : mixed==='dual' ? ['0','21','22','29','30','32','33','34','72','73','74','255','256'] : mixed==='arms' ? ['0','19','20','21','22','47','48','49','50','255','256'] : mixed==='choice' ? ['0','1','2','3','4','19','20','21','22','255','256'] : sequence ? ['0','1','2','3','4','9','10','11','12','255','256'] : mixed==='scan' ? ['0','1','2','3','5','6','7','8','255','256'] : ['0','1','255','256']).includes(n));
+    if (staging) assert.equal(n,'496');
+    else assert((mixed==='result' ? ['0','49','50','51','52','53','54','55','56','67','68','69','70','71','72','73','81','82','83','84','256'] : mixed==='init' ? ['0','10','11','16','17','23','24','25','49','50','51','52','63','64','66','67','68','70','71','256'] : mixed==='outer' ? ['0','16','17','23','24','43','44','45','46','57','58','59','60','61','255','256'] : mixed==='dual' ? ['0','21','22','29','30','32','33','34','72','73','74','255','256'] : mixed==='arms' ? ['0','19','20','21','22','47','48','49','50','255','256'] : mixed==='choice' ? ['0','1','2','3','4','19','20','21','22','255','256'] : sequence ? ['0','1','2','3','4','9','10','11','12','255','256'] : mixed==='scan' ? ['0','1','2','3','5','6','7','8','255','256'] : ['0','1','255','256']).includes(n));
     out[0]=out[0].replace('push r14','push r14\n    push r13')
       .replace('pop r14','pop r13\n    pop r14')
       .replace('mov r14d,512','mov r13d,'+n+'\n    mov r14d,512');
@@ -110,7 +112,8 @@ function assembly(source,mixed=false,pass=false) {
   }
   if (whole) {
     assert(labels.size>=1 && labels.size<=(['snapshot','current'].includes(mixed)?91:55) && [...labels].at(-1)==='main');
-    if (mixed==='currentData') assert([1,31,41].includes(labels.size));
+    if (staging) assert.equal(labels.size,11);
+    else if (mixed==='currentData') assert([1,31,41].includes(labels.size));
     else if (mixed!=='boundary') assert.equal(labels.size,({recursive:39,parse:41,root:31,descent:2,package:47,snapshot:91,current:91})[mixed]);
     return out.join('\n')+'\n';
   }
@@ -158,7 +161,7 @@ function checkAssembly(source,bytes,branch,pass=false) {
   }
   try {
     assert.deepEqual(assemble(assembly(source,mixed,pass)),bytes);
-    if (['recursive','parse','root','descent','package','snapshot','current','currentData','boundary','readerpass','nullary','result','init','outer','dual','arms','choice','typed','nested','arith','pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
+    if (['stage','recursive','parse','root','descent','package','snapshot','current','currentData','boundary','readerpass','nullary','result','init','outer','dual','arms','choice','typed','nested','arith','pair','litnum','sequence','scan','initial','compiler','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','wide'].includes(mixed)) return;
     if (mixed) {
       for (const loop of [true,false]) {
         const jump = loop ? '1b' : '2f';
@@ -203,7 +206,7 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot','stage'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
     refusalParse:'15de32f5502ad2d19c2da461aa6d6e21bc2069f8d0d4af391e4d5a99a4868561',
     refusalRoot:'d58ef475162ef017be95b0abd7ea117707d37033e2b65e789c1b68e1dc4afc8c',
@@ -217,6 +220,7 @@ function linked(dir,bytes,mixed=false) {
     eatRoot:'6b115d4447a89ea383c33ba092b17f97a8a3a888a571c97fd5bb40a8876effb4',
     spaceParse:'b4c4d233abe91ffb968a6bd714bab899a875a2b335a4b13cac210376a2369fa9',
     spaceRoot:'7e175afa91ebf410bdb5cab823980367d54b6c297dae48178af761e8ad71865e',
+    stage:'900abc6e3a684cfb22fd75b2bbd969ee527588f8bb068012f2a514516eeabd96',
     frontend:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     backend:'0cfbdfb7f7fe9ea6339872d58ba03fe2046281b81c5f59b0fdc085dbbf75229e',
     snapshot:'d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4',
@@ -281,7 +285,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot','stage'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));
@@ -299,7 +303,8 @@ function linked(dir,bytes,mixed=false) {
     const m = /^\s*([a-f0-9]+):\s+(.+)$/.exec(line);
     if (m) ops.set(parseInt(m[1],16),m[2].trim().replace(/\s+/g,' '));
   }
-  assert.equal(ops.get(start),'mov r14d,0x200');
+  if (mixed==='stage') assert.equal(ops.get(start),'mov r13d,0x1f0');
+  assert.equal(ops.get(start+(mixed==='stage'?6:0)),'mov r14d,0x200');
   const services = new Set();
   for (const op of ops.values()) {
     assert(!/syscall|\(bad\)|\(null\)/.test(op));
