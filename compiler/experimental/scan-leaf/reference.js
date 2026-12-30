@@ -16,6 +16,9 @@ module.exports=function listing(ops,regs) {
         push('cmpl '+operand+','+m);
         j(kind==='eq'?'ne':'ge',target);break;
       }
+      case 'mapByte':
+        push('leaq .Ldata(%rip),%r11','movzwl (%r11,%rax,2),%eax','movl %eax,%r11d',
+          'shrl $8,%r11d','addl %r11d,%edx','movsbl %al,%eax');break;
       case 'lookup':
         push('leaq .Ldata(%rip),%r11','movzbl (%r11,%rax),%eax','movl %eax,%r11d',
           'shrl %r11d','addl %r11d,%edx','andl $1,%eax');break;
@@ -48,5 +51,6 @@ module.exports=function listing(ops,regs) {
   }
   push('.Lexit:','addq $3072,%rsp','ret','');
   for(const [op,t] of ops) if(op==='lookup') push('.Ldata:', '.byte '+t.join(','),'');
+  for(const [op,t] of ops) if(op==='mapByte') push('.Ldata:', '.short '+t.join(','),'');
   return lines.join('\n');
 };

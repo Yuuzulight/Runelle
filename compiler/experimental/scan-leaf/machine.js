@@ -32,6 +32,13 @@ exports.encode=function encode(ops,regs) {
         jump(kind==='lt'?'0f8d':'0f85',target);
         break;
       }
+      case 'mapByte':
+        if(table||a.length!==256||a.some(x=>!Number.isInteger(x)||x<256||x>65535))
+          throw Error('Invalid signed map');
+        table=a.flatMap(v=>[v&255,v>>>8]);
+        jump('4c8d1d','data');
+        hex('410fb704434189c341c1eb084401da0fbec0');
+        break;
       case 'lookup':
         if(table||a.length!==256||a.some(x=>!Number.isInteger(x)||x<2||x>255))
           throw Error('Invalid byte table');

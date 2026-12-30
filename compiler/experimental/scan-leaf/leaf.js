@@ -6,6 +6,13 @@ const {object}=require('./object');
 function requireLeaf(ok) { if(!ok) throw Error('Unsupported byte leaf'); }
 function compile(source,target) {
   if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
+  return lower(source,false);
+}
+function compileThree(source,target) {
+  if(arguments.length!==2||target!=='linux-x64') throw Error('Unsupported target');
+  return lower(source,true);
+}
+function lower(source,three) {
   requireLeaf(typeof source==='string'&&Buffer.byteLength(source)<=8192&&MAX_BYTES===256);
   // No external IR, modules, declarations of effects, or assembler strings.
   const p=parse(source);
@@ -27,7 +34,8 @@ function compile(source,target) {
     for(const a of n.args||[]) check(a);
   }
   for(const f of p.functions.values()) {
-    requireLeaf(!f.requires.length&&!f.ensures.length&&f.types.length<=2&&
+    requireLeaf(!f.requires.length&&!f.ensures.length&&(f.types.length<=2||
+      (three&&f.types.length===3&&f.types.every(t=>t==='Int')))&&
       !f.types.includes('Bytes')&&f.body.type!=='Bytes');
     check(f.body);
   }
@@ -99,4 +107,4 @@ function compile(source,target) {
   emit('load',visit(p.root,[])[0]);
   return {object:object(encode(ops)),ops};
 }
-module.exports={compile};
+module.exports={compile,compileThree};

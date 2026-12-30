@@ -91,3 +91,6 @@ exports.compileCopy=function compileCopy(source,target) {
   const ops=coalesce(prior.ops);
   return ops&&require('./proof')(prior.ops,ops)?{ops,object:object(encode(ops))}:prior;
 };
+
+// Internal pass for the standalone checked decimal experiment.
+exports.coalesce=coalesce;
