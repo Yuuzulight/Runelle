@@ -32,7 +32,9 @@ function generate(seed) {
     }
   }
 
-  const fold = 'repeat(' + count + ',' + start + ',step)';
+  const computed = Boolean(seed & 1);
+  const countSource = computed ? 'sub(' + (count+unit) + ',' + unit + ')' : String(count);
+  const fold = 'repeat(' + countSource + ',' + start + ',step)';
   // Per iteration: if+eq+index+pivot, then add+acc+unit or the chosen
   // expression. At the pivot x=start+pivot*unit. Use BigInt truncation.
   const x = BigInt(start + pivot * unit);
@@ -44,17 +46,20 @@ function generate(seed) {
   for (const [name, selected, want, visits] of choices) {
     const steps = typeof want === 'string' ? pivot + 1 : count;
     boundary(name, 'fn step(x:Int,i:Int)->Int{return if eq(i,' + pivot + ') { ' +
-      selected + ' } else { add(x,' + unit + ') }}\n', fold, want, 3 + 7*(steps-1) + 4 + visits);
+      selected + ' } else { add(x,' + unit + ') }}\n', fold, want, (computed ? 5 : 3) + 7*(steps-1) + 4 + visits);
   }
 
   // Rebind the same two parameter names in opposite order across a call.
-  // The step's call and arguments cost three. The callee costs 4+2 or 4+1.
-  const initial = Boolean(pick(2));
+  // Each iteration costs 3 for the step call and arguments, 4 for the
+  // condition and 1 for the read. Only early iterations enter the not chain.
+  const initial = Boolean(seed & 2), depth = 1 + ((seed >>> 4) & 3);
+  const flip = 'not('.repeat(depth) + 'x' + ')'.repeat(depth);
+  const toggled = initial !== Boolean((pivot*depth)%2);
   boundary('toggle',
-    'fn flip(i:Int,x:Bool)->Bool{return if lt(i,' + pivot + ') { not(x) } else { x }}\n' +
+    'fn flip(i:Int,x:Bool)->Bool{return if lt(i,' + pivot + ') { ' + flip + ' } else { x }}\n' +
     'fn step(x:Bool,i:Int)->Bool{return flip(i,x)}\n',
-    'repeat(' + count + ',' + initial + ',step)', initial !== Boolean(pivot%2),
-    3 + 9*pivot + 8*(count-pivot), true);
+    'repeat(' + count + ',' + initial + ',step)', toggled,
+    3 + 8*count + depth*pivot, true);
 
   // The condition selects a valid negative argument. Both subsequent
   // arguments are strict even though the callee ignores them.
@@ -67,7 +72,7 @@ function generate(seed) {
       reverse ? 'Overflow' : 'Division', 1 + 5 + 3);
   }
   pair('opposite', 'fn invert(x:Bool)->Bool{return not(x)}\nreturn invert(' +
-    (initial !== Boolean(pivot%2)) + ')', initial === Boolean(pivot%2));
+    (toggled ? 'lt(' + start + ',0)' : 'lt(0,' + start + ')') + ')', !toggled);
   pair('seed-before-range', 'fn step(x:Int,i:Int)->Int{return x}\nreturn repeat(' +
     (10001+count) + ',' + left + ',step)', 'Division');
   pair('range', 'fn step(x:Int,i:Int)->Int{return x}\nreturn repeat(' + start + ',0,step)', 'Limit');
@@ -75,12 +80,12 @@ function generate(seed) {
     'fn shift(x:Int)->Int{return sub(x,bias)}\nreturn shift(' + start + ')',
     -unit, undefined, 'UnsupportedConstants');
   const bad = (name,body,code) => pair(name,body,undefined,code);
-  bad('unused-arm','return if true { ' + unit + ' } else { not(false) }','Type');
-  bad('unknown-arm','return if false { missing(' + unit + ') } else { 0 }','Unknown');
+  bad('unused-arm','return if true { ' + start + ' } else { not(false) }','Type');
+  bad('unknown-arm','return if false { missing(' + start + ') } else { 0 }','Unknown');
   bad('wrong-index','fn step(x:Int,i:Bool)->Int{return x}\nreturn repeat(0,' + start + ',step)','Type');
-  bad('local-job-binding','fn f(x:Int)->Int{let y=x return y}\nreturn f(' + unit + ')','Syntax');
-  bad('duplicate','fn f(x:Int,x:Bool)->Int{return ' + unit + '}\nreturn f(0,true)','Duplicate');
-  bad('range-literal','return ' + (2147483648 + count),'Range');
+  bad('local-job-binding','fn f(x:Int)->Int{let y=x return y}\nreturn f(' + start + ')','Syntax');
+  bad('duplicate','fn f(x:Int,x:Bool)->Int{return ' + start + '}\nreturn f(0,true)','Duplicate');
+  bad('range-literal','return ' + (2147483648 - start),'Range');
   return rows;
 }
 module.exports = {generate,seeds};

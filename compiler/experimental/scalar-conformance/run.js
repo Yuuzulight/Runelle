@@ -18,9 +18,10 @@ if (windows) assert.equal(process.platform+'-'+process.arch,'win32-x64');
 const root = path.resolve(__dirname,'../../..');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const rows = (mode === 'quick' ? seeds.slice(0,1) : seeds).flatMap(generate);
+assert.equal(new Set(rows.flatMap(r=>[r.classic,r.themed])).size,rows.length*2);
 const pins = {
-  quick: 'd5363f41e9618e37cd16187e3204ac6505060eef01da0398cb83d4e25e2e3014',
-  extended: 'da7af8c2368cab4dea901c0f1f492a2fef8c339d873997e4b706537c444b53c6'
+  quick: 'ab0f974996c5ca920f0f8e6b1ac8349299dca62bde1ce378e1bed20c0d014736',
+  extended: '304daaaddc85263854c8be74f7eefc21a1517cdc1f66cfdce3564337d9dc865f'
 };
 function outcome(fn) {
   try { return fn(); }
