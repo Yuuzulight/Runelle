@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
-const {compileSource}=require('./source');
+const {compileSource,compilePairSource}=require('./source');
 const {command}=require('./source-command');
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
@@ -39,7 +39,13 @@ function driver() {
 
 function buildImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
-  const {object,type}=compileSource(source,target,optimize);
+  return link(compileSource(source,target,optimize),source,optimize);
+}
+function buildPairImage(source,target,optimize=false) {
+  if(arguments.length>3)throw Error('Invalid compiler options');
+  return link(compilePairSource(source,target,optimize),source,optimize);
+}
+function link({object,type},source,optimize) {
   // Reparse independently of the slot planner. No user identifiers or
   // source strings enter the assembler. All operands are checked numbers.
   const original=fromScalarIR(lower(source));
@@ -81,5 +87,11 @@ function buildImage(source,target,optimize=false) {
     throw e;
   } finally {fs.rmSync(cwd,{recursive:true,force:true});}
 }
-if(require.main===module)command('image.js',(...args)=>buildImage(...args).image);
-module.exports={buildImage};
+if(require.main===module) {
+  const args=process.argv.slice(2);
+  const pair=args[1]==='--two-repeats';
+  if(pair)args.splice(1,1);
+  const build=pair?buildPairImage:buildImage;
+  command('image.js',(...inputs)=>build(...inputs).image,args);
+}
+module.exports={buildImage,buildPairImage};

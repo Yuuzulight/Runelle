@@ -1,6 +1,6 @@
 # Two bounded repeats on Linux x64
 
-This candidate extends only the experimental relocatable object command. From a trusted checkout root on Linux x64 with Node 24, GNU binutils and cc, try
+The experimental object command and [static image companion](IMAGE.md) share this opt-in. From a trusted checkout root on Linux x64 with Node 24, GNU binutils and cc, try
 
     out=$(mktemp)
     echo 'system art s(x:Int,i:Int)->Int{return add(x,i)} art outer(x:Int,i:Int)->Int{return repeat(i,x,s)} return repeat(5,10,outer)' | node compiler/experimental/typed-slots/source.js linux-x64 --two-repeats --optimize > "$out"
@@ -8,7 +8,7 @@ This candidate extends only the experimental relocatable object command. From a 
     node --test compiler/experimental/typed-slots/linux-pair.test.js
     node compiler/experimental/typed-slots/linux-proof.js --pairs
 
-The first command emits an ELF object with runelle_slots. Omit --optimize for plain emission. The proof compiles the same example as “inner step” and expects 20 with 9,952 units left at full fuel. It takes no caller source, binary or paths. The ordinary object command, static image path, Windows admission and default CLI stay unchanged.
+The first command emits an ELF object with runelle_slots. Omit --optimize for plain emission. The proof compiles the same example as “inner step” and expects 20 with 9,952 units left at full fuel. It takes no caller source, binary or paths. The ordinary object and image modes, Windows admission and default CLI stay unchanged.
 
 ## Why the existing encoder suffices
 

@@ -97,3 +97,41 @@ test('every single-byte position, truncation and trailing bytes are checked',lin
   assert.throws(()=>exact(copy.subarray(0,-1),expected),/Linked image mismatch/);
   assert.throws(()=>exact(Buffer.concat([copy,Buffer.alloc(1)]),expected),/Linked image mismatch/);
 });
+
+test('two-site image admission is opt-in and rejects a dead third site before folding',linux,()=>{
+  const {buildPairImage}=require('./image');
+  const pair=require('../typed-wasm/pair-cases').pairCases[7][1];
+  const dead='system art s(x:Int,i:Int)->Int{return x} art t(x:Int,i:Int)->Int{return repeat(1,x,s)} '+
+    'return if true {repeat(1,1,s)} else {repeat(0,2,s)}';
+  const flag='--two-repeats';
+  refused(pair,/Unsupported slots/,target);
+  refused(pair,/Requires Linux x64/,'windows-x64',flag);
+  refused(pair,/Usage/,target,flag,flag);
+  refused(pair,/Usage/,target,'--optimize',flag);
+  refused(dead,/Unsupported slots/,target,flag,'--optimize');
+  refused('system return add(true,1)',/Type/,target,flag);
+  refused(JSON.stringify({entry:0,functions:[]}),/\S/,target,flag);
+  assert.throws(()=>buildPairImage(pair,target,false,{}),/Invalid compiler options/);
+});
+
+test('malformed converted pair IR fails before any tool runs',linux,()=>{
+  // Simulate a converter defect in an isolated test process. No IR input API.
+  const script=`
+    const assert=require('node:assert/strict');
+    const schema=require('../../../ir/schema');
+    const convert=schema.fromScalarIR;
+    schema.fromScalarIR=tree=>{
+      const mod=convert(tree);
+      mod.functions[1].body.instructions.at(-1).callee=1;
+      return mod;
+    };
+    require('node:child_process').execFileSync=()=>assert.fail('unexpected tool');
+    const {buildPairImage}=require('./image');
+    const pair=require('../typed-wasm/pair-cases').pairCases[7][1];
+    for(const opt of [false,true])
+      assert.throws(()=>buildPairImage(pair,'linux-x64',opt),e=>e.code==='INVALID_CONTROL_FLOW');
+  `;
+  const p=spawnSync(process.execPath,['-e',script],{cwd:__dirname,timeout:10000});
+  assert.ifError(p.error);
+  assert.equal(p.status,0,p.stderr.toString());
+});
