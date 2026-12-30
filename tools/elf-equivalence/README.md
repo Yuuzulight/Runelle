@@ -2,7 +2,7 @@
 
 From a trusted checkout, run `node tools/elf-equivalence/local.js` for the
 optional local GNU nm comparison. It selects the original Forms1 and Choose1
-fixtures (44), direct scalar fixtures (35) and fixed statistics builder (1).
+fixtures (44), PairInput1/2/3 programs (8, 13 and 9), direct scalar fixtures (35) and fixed statistics builder (1).
 Each invocation requires the original nm symbol, independent readelf and
 objdump reports, the same file offset and identical assembler bytes. It
 rejects duplicate and non-global symbols on both paths. This probe accepts

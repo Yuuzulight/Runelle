@@ -92,3 +92,12 @@ rebuild fallback. The prefix and its JavaScript must remain trusted.
 
 Use `node tools/statistics/probe-windows-image.js` on the build host for
 relocation, fixed inputs, audited child launches and refusal checks.
+
+## Source inventory version
+
+This draft stages only `statistics-records-source-v1`. The check runs
+before any inventory entry is copied. To reproduce the original inventory,
+use a separate checkout at 310dfa227d661d184d945508ba2c2439a815be53.
+Never mix staging scripts and inventories between profiles. The executable
+image pins and the set of installed paths are unchanged. See
+[the record and ELF audit](../elf-equivalence/records.md).

@@ -102,5 +102,32 @@ test('offline statistics prefix relocates and retains the checked CLI boundary',
   assert.equal(invoke([path.join(tools,'stage.js'),prefix],1).stderr,
     'IntegrityMismatch: examples/statistics/digits.runelle\n');
   assert(!fs.existsSync(prefix));
+  const inventory = path.join(tools,'files.json');
+  for (const profile of [undefined,'statistics-records-source-v2']) {
+    fs.writeFileSync(inventory,JSON.stringify({...files,profile}));
+    assert.equal(invoke([path.join(tools,'stage.js'),prefix],1).stderr,'UnsupportedInventoryProfile\n');
+    assert(!fs.existsSync(prefix));
+  }
   console.log('Relocated statistics prefix',names.length,expected);
+});
+
+test('records profile changes only four source pins from the #253 inventory',()=>{
+  const {createHash}=require('node:crypto');
+  const hash=data=>createHash('sha256').update(data).digest('hex');
+  const {profile,...previous}=structuredClone(files);
+  assert.equal(profile,'statistics-records-source-v1');
+  for(const entries of Object.values(previous)) for(const [name,digest] of Object.entries(entries))
+    assert.equal(hash(fs.readFileSync(path.join(root,name))),digest,name);
+  for(const [group,stem,original] of [
+    ['common','ir','948a25c9474f7565793ee0d4624248d0745022d2e9d0c504547044adf4b7b476'],
+    ['common','wide-layout','17700dffcb3ac9304eed231de5e57ee993a829e10986e149864b0a5141db841a'],
+    ['linux','native','123bf4e09838f6df7e83683dd7c4493bc4171125cc54ebbb3d7cbedd8a9ec8d9'],
+    ['linux','reference','c7236de8229b4485440c5768b10426a94b1e54e733ea064e5b05ca6b46e3f950']
+  ]) {
+    const name='compiler/experimental/form-'+stem+'.js';
+    assert.notEqual(previous[group][name],original);
+    previous[group][name]=original;
+  }
+  assert.equal(hash(JSON.stringify(previous,null,2)+'\n'),
+    '704900777752177f62d411e7a8590e122c671c96970ef87cf9795146f3506bb2');
 });

@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const dir = path.resolve(__dirname,'../../compiler/experimental');
 const cases = new Map([
-  ['form-native',44], ['linux-x64',35], ['statistics-linux-cli',1],
+  ['form-native',74], ['linux-x64',35], ['statistics-linux-cli',1],
 ].map(([name,count]) => [path.join(dir,name+'.test.js'),count]));
 
 if (require.main === module) {
@@ -18,7 +18,7 @@ if (require.main === module) {
   assert.equal(process.cwd(),path.resolve(dir,'../..'));
   const result = cp.spawnSync(process.execPath, [
     '--require',__filename,'--test','--test-concurrency=1',
-    '--test-name-pattern=^(fixed Forms1 private ABI, object and interpreter qualification|fixed Choose1 selectors through private Slots1 calls|Linux statistics verifies the fixed linked image and rejects mutations in memory only)$',
+    '--test-name-pattern=^(PairInput[123] .*|fixed Forms1 private ABI, object and interpreter qualification|fixed Choose1 selectors through private Slots1 calls|Linux statistics verifies the fixed linked image and rejects mutations in memory only)$',
     ...cases.keys(),
   ],{encoding:'utf8',timeout:180000,maxBuffer:1024*1024});
   process.stdout.write(result.stdout || '');
@@ -26,7 +26,7 @@ if (require.main === module) {
   assert.ifError(result.error);
   assert.equal(result.status,0);
   const counts = Array.from(result.stdout.matchAll(/nm and readelf\/objdump agreed on (\d+) linked images/g), m => Number(m[1]));
-  assert.deepEqual(counts.sort((a,b)=>a-b),[1,35,44]);
+  assert.deepEqual(counts.sort((a,b)=>a-b),[1,35,74]);
 } else if (!process.execArgv.includes('--test') && cases.has(process.argv[1])) {
   // Only the per-file child sees the link operations, never the test coordinator.
   let checks = 0;
