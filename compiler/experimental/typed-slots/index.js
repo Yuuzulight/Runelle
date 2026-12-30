@@ -13,7 +13,7 @@ function lowerSlots(mod) {
 function lowerCalls(mod) { return planModule(mod,0); }
 function lowerRepeats(mod) { return planModule(mod,1); }
 
-// Two sites may span frames only for the explicit Wasm experiment.
+// Two sites may span frames only for the explicit Wasm and Linux pair experiments.
 function lowerRepeatPair(mod) { return planModule(mod,2); }
 
 function planModule(mod,maxRepeats) {
@@ -105,6 +105,11 @@ function compileCalls(mod,target) {
 function compileRepeats(mod,target) {
   if (target !== 'linux-x64') throw Error('Unsupported slots target');
   return encode(lowerRepeats(mod).frames);
+}
+
+function compileRepeatPair(mod,target) {
+  if (target !== 'linux-x64') throw Error('Unsupported slots target');
+  return encode(lowerRepeatPair(mod).frames);
 }
 
 function compileWindows(mod,target) {
@@ -238,4 +243,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileWindows };
+module.exports = { lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileWindows };

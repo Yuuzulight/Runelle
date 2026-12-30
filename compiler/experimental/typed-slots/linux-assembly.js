@@ -30,10 +30,10 @@ function assembly(mod,allowRepeat,expectedMulti) {
       else if (v.op==='repeat') {
         assert(allowRepeat);
         emit('mov ecx,'+addr(v.count),'cmp ecx,10000','{disp32} ja invalid_count',
-          'mov eax,'+addr(v.seed),'push 0','push rax','iterate:',
-          'mov ecx,'+addr(v.count),'cmp DWORD PTR [rsp+8],ecx','{disp32} jae finish',
+          'mov eax,'+addr(v.seed),'push 0','push rax','iterate'+n+':',
+          'mov ecx,'+addr(v.count),'cmp DWORD PTR [rsp+8],ecx','{disp32} jae finish'+n,
           'call F'+v.callee,'{disp32} jc done','mov DWORD PTR [rsp],eax',
-          'inc DWORD PTR [rsp+8]','{disp32} jmp iterate','finish:','pop rax','add rsp,8');
+          'inc DWORD PTR [rsp+8]','{disp32} jmp iterate'+n,'finish'+n+':','pop rax','add rsp,8');
       } else if (v.op==='call') {
         const words = Math.ceil(v.args.length/2)*2;
         if (words>v.args.length) emit('push 0');

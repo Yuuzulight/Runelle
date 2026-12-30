@@ -7,16 +7,17 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { assembly } = require('./linux-assembly');
 const { evaluateModule } = require('../../../ir/evaluator');
-const { compileSlots,compileCalls,compileRepeats } = require('./index');
+const { compileSlots,compileCalls,compileRepeats,compileRepeatPair } = require('./index');
 const { fixed } = require('./fixtures');
 
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 assert.equal(process.cwd(),join(__dirname,'../../..'));
-const sources = process.argv[2] === '--source';
+const pairs = process.argv[2] === '--pairs';
+const sources = pairs || process.argv[2] === '--source';
 const repeats = sources || process.argv[2] === '--repeats';
 const calls = repeats || process.argv[2] === '--calls';
-assert.deepEqual(process.argv.slice(2),sources ? ['--source'] : repeats ? ['--repeats'] : calls ? ['--calls'] : []);
-const budgets = repeats ? [...Array.from({length:151},(_,i)=>i),255,1024,5000,9995,9996,9997,9998,9999,10000]
+assert.deepEqual(process.argv.slice(2),pairs ? ['--pairs'] : sources ? ['--source'] : repeats ? ['--repeats'] : calls ? ['--calls'] : []);
+const budgets = pairs ? require('./pair-traces.json').budgets : repeats ? [...Array.from({length:151},(_,i)=>i),255,1024,5000,9995,9996,9997,9998,9999,10000]
   : calls ? [...Array.from({length:68},(_,i)=>i),127,128,129,9968,9969,9970,9997,9998,9999,10000]
   : Array.from({length:10001},(_,i)=>i);
 
@@ -51,12 +52,13 @@ const run=(file,args,input)=>execFileSync(file,args,{cwd,input,timeout:10000,max
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
 try {
   run('cc',['-std=c11','-Wall','-Werror','-O2','-c','-x','c','-','-o','host.o'],host);
-  const rows=sources ? require('./source-fixtures').sourceCases() : repeats ? require('./repeat-fixtures').repeatCases() : calls ? require('./call-fixtures').callCases() : fixed();
-  assert.equal(rows.length,sources ? 68 : repeats ? 31 : calls ? 34 : 28);
+  const rows=pairs ? require('./pair-fixtures').pairRows() : sources ? require('./source-fixtures').sourceCases() : repeats ? require('./repeat-fixtures').repeatCases() : calls ? require('./call-fixtures').callCases() : fixed();
+  assert.equal(rows.length,pairs ? 44 : sources ? 68 : repeats ? 31 : calls ? 34 : 28);
   for (const [name,mod,fixture] of rows) {
-    const { text,type }=(repeats ? compileRepeats : calls ? compileCalls : compileSlots)(mod,'linux-x64');
+    const { text,type }=(pairs ? compileRepeatPair : repeats ? compileRepeats : calls ? compileCalls : compileSlots)(mod,'linux-x64');
     assert.equal(type,mod.functions[mod.entry].returnType);
     const used=evaluateModule(mod).fuelUsed;
+    if(pairs) assert.equal(used,fixture.used,name);
     assert(budgets.includes(used) && budgets.includes(used-1));
     if (used<10000) assert(budgets.includes(used+1));
     run('as',['--64','-o','reference.o'],assembly(mod,repeats,sources ? undefined : calls));
@@ -67,9 +69,11 @@ try {
     let evidence;
     if(sources) {
       const args=[join(__dirname,'source.js'),'linux-x64'];
+      if(pairs)args.push('--two-repeats');
       if(fixture.opt)args.push('--optimize');
       const object=run(process.execPath,args,fixture.source);
       require('./source-fixtures').validate(object,expected);
+      if(pairs) assert.deepEqual(object,require('./source').compilePairSource(fixture.source,'linux-x64',fixture.opt).object);
       evidence={sourceHash:createHash('sha256').update(fixture.source).digest('hex'),
         objectHash:createHash('sha256').update(object).digest('hex')};
       fs.writeFileSync(join(cwd,'slots.o'),object);
@@ -84,6 +88,7 @@ try {
     assert(linkedText(info,exe).equals(expected));
     const observed=run('./probe',[]);
     assert.equal(observed.length,16*budgets.length);
+    const trace=pairs ? Buffer.alloc(8*budgets.length) : null;
     const outcomes = {success:0,Overflow:0,Division:0,Limit:0};
     for (const [i,fuel] of budgets.entries()) {
       const r=evaluateModule(mod,{fuel});
@@ -95,7 +100,12 @@ try {
       const want=r.ok?r.raw:{Overflow:2147483648,Division:2147483649,Limit:2147483650}[r.fault];
       assert.equal(observed.readBigInt64LE(16*i),BigInt(want),name+' result at '+fuel);
       assert.equal(observed.readBigUInt64LE(16*i+8),BigInt(r.fuelRemaining),name+' fuel at '+fuel);
+      if(pairs) trace.writeBigInt64LE((observed.readBigInt64LE(16*i)<<16n)|observed.readBigUInt64LE(16*i+8),8*i);
       outcomes[r.ok?'success':r.fault]++;
+    }
+    if(pairs) {
+      evidence.trace=createHash('sha256').update(trace).digest('hex');
+      assert.equal(evidence.trace,fixture.trace,name+' frozen V8 and Rust observations');
     }
     console.log(JSON.stringify({name,type,...evidence,size:text.length,sha256:createHash('sha256').update(text).digest('hex'),outcomes}));
   }

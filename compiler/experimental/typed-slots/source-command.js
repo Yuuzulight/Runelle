@@ -24,8 +24,8 @@ async function main(args,emit,name) {
   process.stdout.write(bytes);
 }
 
-function command(name,emit) {
-  main(process.argv.slice(2),emit,name).catch(err=>{
+function command(name,emit,args=process.argv.slice(2)) {
+  main(args,emit,name).catch(err=>{
     const line=err.detail?.line;
     console.error((err.detail?.code??err.message)+(line?' at line '+line:''));
     process.exitCode=1;

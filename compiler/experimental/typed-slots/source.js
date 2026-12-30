@@ -3,23 +3,27 @@
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
 const {optimizeModule}=require('../../../ir/optimizer');
-const {lowerRepeats,compileRepeats}=require('./index');
+const {lowerRepeats,compileRepeats,lowerRepeatPair,compileRepeatPair}=require('./index');
 
 const {command,requireTarget}=require('./source-command');
 
 // The only input is source. No artifact, linked module map or host callback.
-function compileSource(source,target,optimize=false) {
-  requireTarget(target);
-  if (arguments.length>3 || typeof optimize!=='boolean') throw Error('Invalid compiler options');
-  if (typeof source!=='string' || source.length>8192 || Buffer.byteLength(source)>8192 ||
-      !source.isWellFormed() || source.includes('\0')) throw Error('Invalid scalar source');
-  // lower invokes parseScalar. fromScalarIR verifies its tree before conversion.
-  const original=fromScalarIR(lower(source));
-  if (optimize) lowerRepeats(original); // dead code must also fit the profile
-  const mod=optimize ? optimizeModule(original).module : original;
-  const {type,text}=compileRepeats(mod,target); // validates and checks final bounds
-  return {type,object:elf(text)};
+function compiler(plan,compile) {
+  return function compileSource(source,target,optimize=false) {
+    requireTarget(target);
+    if (arguments.length>3 || typeof optimize!=='boolean') throw Error('Invalid compiler options');
+    if (typeof source!=='string' || source.length>8192 || Buffer.byteLength(source)>8192 ||
+        !source.isWellFormed() || source.includes('\0')) throw Error('Invalid scalar source');
+    // lower invokes parseScalar. fromScalarIR verifies its tree before conversion.
+    const original=fromScalarIR(lower(source));
+    if (optimize) plan(original); // dead code must also fit the profile
+    const mod=optimize ? optimizeModule(original).module : original;
+    const {type,text}=compile(mod,target); // validates and checks final bounds
+    return {type,object:elf(text)};
+  };
 }
+const compileSource=compiler(lowerRepeats,compileRepeats);
+const compilePairSource=compiler(lowerRepeatPair,compileRepeatPair);
 
 // Same closed ELF layout as ../linux-x64.js, with a distinct budget-taking
 // symbol and adjusted string table. Keep raw text packaging private.
@@ -55,5 +59,11 @@ function elf(text) {
   return object;
 }
 
-if (require.main===module) command('source.js',(...args)=>compileSource(...args).object);
-module.exports={compileSource};
+if (require.main===module) {
+  const args=process.argv.slice(2);
+  const pair=args[1]==='--two-repeats';
+  if (pair) args.splice(1,1);
+  const emit=pair?compilePairSource:compileSource;
+  command('source.js',(...inputs)=>emit(...inputs).object,args);
+}
+module.exports={compileSource,compilePairSource};
