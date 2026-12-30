@@ -1,0 +1,4 @@
+domain projection
+export art score(x: Float32, weight: Float32, bias: Float32) -> Float32 {
+  return add(mul(x, weight), bias)
+}
