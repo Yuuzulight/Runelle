@@ -3,10 +3,10 @@ const {sysvShiftText}=require('../x64');
 
 // Private SysV pair only. Build the exact fallback first, including IR,
 // signature and target checks. Never splice partial output into it.
-function inlineText(ir,branches=false,terminal=false) {
+function inlineText(ir,branches=false,terminal=false,dense=false) {
   const fallback=sysvShiftText(ir);
   if(ir.length<3) return fallback;
-  const bytes=[],refs=[],labels=new Map();
+  const tables=[],bytes=[],refs=[],labels=new Map();
   const emit=hex=>bytes.push(...Buffer.from(hex,'hex'));
   const word=v=>bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
   function jump(op,label) {
@@ -49,6 +49,25 @@ function inlineText(ir,branches=false,terminal=false) {
       return visit(ir[id][2],top,top+args.length);
     }
     if(op==='if') {
+      const plan=dense && require('./dense/plan')(args);
+      if(plan) {
+        const {param,start,values}=plan;
+        const n=values.length-1;
+        // n*(if,eq,param,key,value) + default. The first if was
+        // counted above and the parameter is visited once below.
+        remaining-=5*n-1;
+        visit(param,base,top);
+        if(start!==0) {
+          if(start>=-128 && start<=127) {emit('83e8');bytes.push(start&255);}
+          else {emit('2d');word(start);}
+        }
+        emit('83f8');bytes.push(n); // cmp eax,n (depth <=32)
+        emit('b9');word(n);emit('0f43c1'); // unsigned clamp to default
+        const table=Symbol();
+        tables.push([table,values]);
+        jump('488d0d',table); // lea rcx,[rip+disp32]
+        return emit('8b0481');
+      }
       const alt=Symbol(),end=Symbol();
       // The comparison's sole use is this lazy branch. Both operands
       // and the comparison itself still pass through the visit budget.
@@ -98,6 +117,10 @@ function inlineText(ir,branches=false,terminal=false) {
   emit('4898c3');
   labels.set('overflow',bytes.length);emit('b800000080c3');
   labels.set('division',bytes.length);emit('b801000080c3');
+  for(const [table,values] of tables) {
+    labels.set(table,bytes.length);
+    for(const value of values) word(value);
+  }
   const code=Buffer.from(bytes);
   for(const [at,label] of refs) {
     if(!labels.has(label)) throw new Error('Unresolved leaf label');
