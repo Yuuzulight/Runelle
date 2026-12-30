@@ -87,11 +87,46 @@ function format(entry, libraries = [], library = false) {
   return output;
 }
 
-function read(file) {
-  if (!fs.lstatSync(file).isFile()) throw Error('File');
-  const fd = fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+const statOptions = { bigint:true };
+const windows = process.platform === 'win32';
+
+function writePath(file) {
+  const parts = file.split(windows ? /[\\/]/ : '/');
+  if (parts.includes('..') || ['', '.'].includes(parts.at(-1))) throw Error('File');
+  if (windows) {
+    // Local drive paths only. Reject namespaces, alternate streams and
+    // components that Windows silently trims or treats as device names.
+    if (/^[\\/]{2}|^[a-z]:(?![\\/])/i.test(file)) throw Error('File');
+    if (/^[a-z]:$/i.test(parts[0])) parts.shift();
+    if (parts.some(part=>part !== '.' && (/:|[. ]$/.test(part) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part)))) throw Error('File');
+  }
+  const absolute = path.resolve(file);
+  if (path.relative(absolute,fs.realpathSync.native(absolute)) !== '') throw Error('File');
+  return absolute;
+}
+
+function identity({dev,ino}) { return {dev,ino}; }
+
+function version({dev,ino,uid,gid,mode,nlink,size,mtimeNs,ctimeNs}) {
+  return {dev,ino,uid,gid,mode,nlink,size,mtimeNs,ctimeNs};
+}
+
+function requireSame(before,after) {
+  if (!isDeepStrictEqual(before,after)) throw Error('SourceChanged');
+}
+
+function read(file,guard) {
+  if (guard) file = writePath(file);
+  const info = fs.lstatSync(file,statOptions);
+  if (!info.isFile()) throw Error('File');
+  const directory = guard && identity(fs.lstatSync(path.dirname(file),statOptions));
+  const fd = fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NONBLOCK |
+    (fs.constants.O_NOFOLLOW ?? 0));
   try {
-    if (!fs.fstatSync(fd).isFile()) throw Error('File');
+    const opened = fs.fstatSync(fd,statOptions);
+    if (!opened.isFile()) throw Error('File');
+    if (guard) requireSame(version(info),version(opened));
     const data = Buffer.alloc(32769);
     let size = 0;
     while (size < data.length) {
@@ -104,25 +139,56 @@ function read(file) {
     if (!isUtf8(bytes)) throw Error('InvalidUtf8');
     const text = bytes.toString('utf8');
     if (text.length > limit) throw Error('Source');
-    return text;
+    if (guard) requireSame(version(info),version(fs.fstatSync(fd,statOptions)));
+    return {file,text,directory,info:version(info)};
   } finally { fs.closeSync(fd); }
 }
 
-// Never truncate the input. Stage verified output beside the selected file,
-// and refuse to overwrite edits observed since reading the graph.
-function replaceSource(file, original, output) {
-  const info = fs.lstatSync(file);
-  if (!info.isFile() || info.nlink !== 1 || !(info.mode & 0o222)) throw Error('File');
+function recheck(source) {
+  let current;
+  try { current = read(source.file,true); }
+  catch { throw Error('SourceChanged'); }
+  requireSame(source,current);
+  requireSame(source.info,version(fs.lstatSync(source.file,statOptions)));
+}
+
+function writable({mode,nlink}) {
+  if (nlink !== 1n || !(mode & 0o222n) || (mode & 0o7000n)) throw Error('File');
+}
+
+// The final comparison and rename are separate operations. Use a trusted
+// directory and a single writer. Never unlink a substituted temporary file.
+function replaceSource(source, graph, output) {
+  const {file,info,directory} = source;
+  recheck(source);
   const temp = path.join(path.dirname(file), '.runelle-' + randomUUID() + '.tmp');
-  const fd = fs.openSync(temp,'wx',info.mode & 0o777);
+  const mode = Number(info.mode & 0o777n);
+  const fd = fs.openSync(temp,'wx',mode);
+  let created, staged;
   try {
     try {
+      created = identity(fs.fstatSync(fd,statOptions));
       fs.writeFileSync(fd,output);
+      if (!windows && (fs.fstatSync(fd).mode & 0o777) !== mode) {
+        // Never chmod by pathname if the descriptor API is unavailable.
+        try { fs.fchmodSync(fd,mode); }
+        catch { throw Error('UnsupportedMetadata'); }
+      }
+      staged = version(fs.fstatSync(fd,statOptions));
+      if (staged.uid !== info.uid || staged.gid !== info.gid ||
+          staged.mode !== info.mode || staged.nlink !== 1n) throw Error('UnsupportedMetadata');
     } finally { fs.closeSync(fd); }
-    if (read(file) !== original) throw Error('SourceChanged');
+    // Windows may finalize write timestamps only when the handle closes.
+    const closed = version(fs.lstatSync(temp,statOptions));
+    if (windows) staged = {...staged,mtimeNs:closed.mtimeNs,ctimeNs:closed.ctimeNs};
+    requireSame(staged,closed);
+    for (const unit of graph) if (unit !== source) recheck(unit);
+    recheck({file:temp,info:staged,directory,text:output});
+    recheck(source);
     fs.renameSync(temp,file);
   } catch (error) {
-    fs.unlinkSync(temp);
+    const current = fs.lstatSync(temp,{...statOptions,throwIfNoEntry:false});
+    if (current && isDeepStrictEqual(created,identity(current))) fs.unlinkSync(temp);
     throw error;
   }
 }
@@ -140,11 +206,13 @@ function formatFiles(argv, help = usage) {
   const library = flags.has('--library');
   if (args.length < (library ? 2 : 1) || args.length > MAX_MODULES+1 ||
       args.some(arg=>!arg || arg.startsWith('-'))) throw Error(help);
-  const [entry,...libs] = args.map(read);
+  const graph = args.map(file=>read(file,write));
+  const selected = graph[library ? 1 : 0];
+  if (write) writable(selected.info);
+  const [entry,...libs] = graph.map(unit=>unit.text);
   const output = format(entry,libs,library);
-  const original = library ? libs[0] : entry;
-  const changed = output !== original;
-  if (write && changed) replaceSource(args[library ? 1 : 0],original,output);
+  const changed = output !== selected.text;
+  if (write && changed) replaceSource(selected,graph,output);
   return { output, check:flags.has('--check'), write, changed };
 }
 
