@@ -299,3 +299,60 @@ control changes exactly one expectation. At record 86 the base is -1,
 count is INT32_MIN and stride is -1 with five visits. Expecting zero
 instead of Overflow must produce exit 86. All corruption tests use
 unlaunched copies. Tool or image drift stops replay pending review.
+
+## Offline Darwin offset verification
+
+This separate experiment starts from #291 at
+`8a0440ffbf837e9c666ebf3b336318b041568f25`. The C fixture, 14 checked
+expressions, eight visit budgets and Linux and Windows pins are unchanged.
+The Darwin runner has no launch path. A single-use grant authorizes one
+verification of a positive or negative image for one architecture.
+
+From the repository root run the first three commands on a Node host.
+The fourth command uses the preinstalled Ubuntu 24.04 x64
+`/usr/bin/clang-18` and `/usr/bin/ld64.lld-18` (18.1.3) in a private
+temporary directory. The standalone workflow is scoped to this draft
+branch. No object, executable, library or flags can be supplied by a user.
+
+```sh
+node cli.js check compiler/experimental/static-c/offset.runelle
+node cli.js run compiler/experimental/static-c/offset.runelle
+node --test compiler/experimental/static-c/darwin-check.js compiler/experimental/static-c/offset-check.js
+node compiler/experimental/static-c/darwin-build.js
+```
+
+The CLI interprets the example and returns 42. The two private calling
+conventions pass the same 12-byte input and 8-byte result by value.
+
+| macOS 15 target | Base low and count high | Stride | Status low and value high |
+| --- | --- | --- | --- |
+| Intel x86-64 | rdi | esi | rax |
+| Apple arm64 | x0 | w1 | x0 |
+
+The x64 entry pushes rbp before the calls. The arm64 entry saves x29 and
+x30 in a 16-byte frame. Each restores the frame on success or mismatch.
+The two callers keep fuel outside C. Below five visits they skip the call
+and compare Limit, spent fuel and zero calls. Otherwise they compare the
+packed result, five visits and one call. The Intel leaf checks the overflow
+flag after both operations. The arm64 leaf compares a signed wide product
+to its sign-extended low word before checking the addition overflow flag.
+
+The manifest pins the ordered source and fuel payload, C and reference
+sources, generated assembly, complete C and caller objects and four
+complete linked Mach-O images. A separate instruction encoder reconstructs
+the entire caller including arguments, guarded paths, comparisons and
+returns. The verifier checks all 112 external branch relocations per
+object in reverse address order, their sole symbol and their final targets.
+It checks the entry, architecture, section permissions, absence of imported
+symbols and libraries, linked caller and leaf bytes and complete equality
+with an independently assembled reference link. Mutation tests change
+relocations, machine code and image headers without execution.
+
+The positive image should exit 0 after 70 limits, 24 successes and 18
+overflows. The negative control changes only the expected status for
+record 86 and should exit 86. These are predictions. The cross-links
+contain no libSystem dependency and are inspection fixtures only. No
+native exit, macOS loader behavior, signature acceptance, Apple toolchain
+identity or public Darwin ABI follows from these checks. Native qualification
+would require a separately reviewed runnable link, signature and full-image
+checks on actual hardware before any execution.
