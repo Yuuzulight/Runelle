@@ -189,7 +189,17 @@ jobs:
             } |
             Sort-Object FullName |
             ForEach-Object { $_.FullName }
-          node --test --test-concurrency=1 @tests
+          # Only the bootstrap bridge needs the explicit MSVC and SDK paths.
+          # Native record checks require automatic discovery in a clean environment.
+          $bridge = (Resolve-Path -LiteralPath 'compiler/experimental/bridge/bridge.test.js').Path
+          if (@($tests | Where-Object { $_ -eq $bridge }).Count -ne 1) { throw 'Expected one bootstrap bridge' }
+          $ordinary = @($tests | Where-Object { $_ -ne $bridge })
+          if (!$ordinary.Count -or $ordinary.Count + 1 -ne $tests.Count) { throw 'Incomplete test inventory' }
+          node --test --test-concurrency=1 --test-reporter=tap $bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Process-local only. Later workflow steps retain GITHUB_ENV for native verification.
+          Remove-Item Env:RUNELLE_LINK, Env:RUNELLE_KERNEL32 -ErrorAction Stop
+          node --test --test-concurrency=1 @ordinary
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify contracts, pure, AOT, Wasm, and native MSVC
