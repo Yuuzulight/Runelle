@@ -1,0 +1,21 @@
+{
+  "origin": "f96d2bcc369f57e42903e81ee1abdbad320ddbd8",
+  "runtime": "90fe4b2dbc68555df02f1965551044baadb3e631c5ae29d40593890933b1b2b9",
+  "target": "win32-x64",
+  "symbol": "runelle_demo_parts",
+  "inputBytes": 6,
+  "outputBytes": 8,
+  "calls": 1,
+  "registers": ["ecx", "dx", "rax"],
+  "kernel32": ["GetLastError", "GetStdHandle", "ReadFile", "WriteFile"],
+  "caller": "14ef51d56624825acd98709ec8c27a6b539b439de0047bfdbe59fb92d5151c98",
+  "reference": "073727c999b1971d0b668a17d20874239f9f083f9e27935a5db9faa1b2865cf4",
+  "definition": "58449914a926e9966cc4d1ce6476dcc8f6f74708b4d06e8632b9f7d3e47a0486",
+  "objects": [
+    "ec097a7b1512e29199c8116da0e0b76c31726251cbe895f5638b843e4998d9d3",
+    "797b29dbc66df8903d70a510ba9f06686ab52f6b80f4f836747b9db3a5a1e673",
+    "15b6c5858cacbbca50c27e75eab7401f4a26a8c1dc59263cef92c8fbe0a6a6b4",
+    "fd20435dfac3ac3dc68951a8261f84e3f1ff823e0cb90df9025845eeaadcfa7c"
+  ],
+  "image": "451b59547fe9a57cfa1dfdd1431750c6080c6e9a68e4e660650bd602459c2e70"
+}
