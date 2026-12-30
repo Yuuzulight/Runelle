@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {compile}=require('./form-win64-pair');
+const {compile,compileAll}=require('./form-win64-pair');
 const {assembly,host}=require('./form-win64-pair-proof');
 const {objectText,masmText,linked}=require('./form-win64-proof');
 const {pairInput3:model}=require('./form-ir');
@@ -16,7 +16,19 @@ const rows=[...groups[0].fields,[true,0,true,2147483647],
   [true,2147483647,true,1],[true,-2147483648,true,-2],Array(8).fill([true,-1]).flat()];
 const budgets=[...Array.from({length:504},(_,i)=>i),9999,10000];
 const calls=budgets.flatMap(n=>[BigInt(n),0xabcdefff00000000n+BigInt(n)]);
-function record(xs,budget){
+const predicate=groups[0].programs[1];
+const renamed=predicate.replaceAll('Parcel','Entry').replaceAll('weight','amount');
+const prefix=n=>Array(n).fill([true,42]).flat();
+const checks=[...Array.from({length:9},(_,i)=>prefix(i)),
+  [true,1],[true,0],[false,0],[true,0,false,0],[true,-1,true,0],[true,43,true,0],
+  [true,-2147483648,true,0],[true,2147483647,true,0],[...prefix(7),true,0],
+  [...prefix(7),true,43],Array(8).fill([false,-1]).flat()];
+for(let i=0;i<7;i++) checks.push([...prefix(i),false,0,true,0]);
+const fixtures=[
+  ...programs.map(s=>({s,emit:compile,frames:rows,all:false})),
+  ...[predicate,renamed].map(s=>({s,emit:compileAll,frames:checks,all:true}))
+];
+function record(xs,budget,all){
   const out=Buffer.alloc(144);
   out.fill(255,88);
   let spent=0,total=0;
@@ -38,16 +50,29 @@ function record(xs,budget){
       out.writeUInt32LE(Number(xs[i]),16+4*i);
       out.writeInt32LE(xs[i+1],20+4*i);
     }
-    charge(1);
-    for(let i=0;i<xs.length;i+=2){
-      charge(3);
-      if(xs[i]){charge(6);total=add(total,add(xs[i+1],i/2));}
-      else charge(1);
+    if(all){
+      let value=true;
+      for(let i=0;i<xs.length;i+=2){
+        charge(3);
+        if(!xs[i]){charge(1);value=false;break;}
+        charge(6);
+        const d=BigInt(xs[i+1]);
+        if(!d)throw 'Division';
+        if(42n/d<=0n){value=false;break;}
+      }
+      out.writeInt32LE(Number(value));result={value,spent};
+    }else{
+      charge(1);
+      for(let i=0;i<xs.length;i+=2){
+        charge(3);
+        if(xs[i]){charge(6);total=add(total,add(xs[i+1],i/2));}
+        else charge(1);
+      }
+      out.writeInt32LE(total);result={value:total,spent};
     }
-    out.writeInt32LE(total);result={value:total,spent};
   }catch(fault){
-    assert(['Overflow','Limit'].includes(fault));
-    out.writeUInt16LE(fault==='Overflow'?1:3,6);
+    assert(['Overflow','Division','Limit'].includes(fault));
+    out.writeUInt16LE(fault==='Overflow'?1:fault==='Division'?2:3,6);
     result={fault,spent};
   }
   out.writeUInt16LE(spent,4);
@@ -78,19 +103,47 @@ test('PairInput3 Win64 exact source, host identity, shape and malformed transpor
   assert.throws(()=>host(s,Buffer.from(new SharedArrayBuffer(264))));
 });
 
+test('PairInput3 all rejects alternate branches, aliases, layouts and substituted source',()=>{
+  const file=fs.readFileSync(path.join(__dirname,'variable-all.runelle'),'utf8');
+  assert.equal(file.replaceAll('\r\n','\n'),predicate+'\n');
+  const w=model.lower(predicate);
+  assert.throws(()=>compileAll(renamed,w,target));
+  assert.throws(()=>compileAll(predicate,w,'linux-x64'));
+  assert.throws(()=>host(renamed,Buffer.from(variable(predicate).pack(true,42))));
+  for(const s of [programs[0],...groups[0].programs.slice(2),...groups.slice(2).map(g=>g.programs[0]),
+    predicate.replace('div(42','div(41'),predicate.replace('else{false}','else{true}'),
+    predicate.replace('lt(0','lt(1'),predicate.replace('r.weight','i')]){
+    const other=model.lower(s);
+    assert.throws(()=>compileAll(s,other,target),/Unsupported Win64/);
+  }
+  const bad=JSON.parse(w);bad[2].at(-1)[2][2][1]=3;
+  assert.throws(()=>compileAll(predicate,JSON.stringify(bad),target));
+});
+
 test('PairInput3 Win64 all fuel cuts, ordered signed add and COFF mutations',()=>{
   let count=0;
-  for(const s of programs){
-    const w=model.lower(s),obj=compile(s,w,target),code=objectText(obj);
-    assert.equal(code.length,252);
+  for(const {s,emit,frames,all} of fixtures){
+    const w=model.lower(s),obj=emit(s,w,target),code=objectText(obj);
+    assert.equal(code.length,all?251:252);
+    if(!all) assert.equal(require('node:crypto').createHash('sha256').update(obj).digest('hex'),
+      s===programs[0]?'88c631321fe656ec7e302607071060b5b281b4b5e8f120e719f1d78da841f464':
+        '685bdf2ee7b52bc58a8471d29cbff38050455ac83920827977ffcb0fe3351c2c');
     for(let i=0;i<obj.length;i++){
       const bad=Buffer.from(obj);bad[i]^=1;
       assert.throws(()=>assert.deepEqual(objectText(bad),code));
     }
-    for(const xs of rows){
+    for(const xs of frames){
       const f=host(s,Buffer.from(variable(s).pack(...xs))),evaluate=model.prepare(s,w,f);
+      if(all){
+        const {spent,...answer}=evaluate();
+        const payload=f.subarray(8,8+f.readUInt32LE(4));
+        let actual;
+        try{actual={value:require('../../runelle/pure').run(s,payload)};}
+        catch(e){actual={fault:e.detail.code};}
+        assert.deepEqual(actual,answer);
+      }
       for(const n of budgets){
-        assert.deepEqual(evaluate(n),record(xs,n).result);
+        assert.deepEqual(evaluate(n),record(xs,n,all).result);
         count++;
       }
     }
@@ -108,8 +161,8 @@ function tools(t){
 
 if(process.platform==='linux'&&process.arch==='x64')test('offline PairInput3 GNU assembly and PE32+ leaf, no Windows launch',t=>{
   const {write,read,run}=tools(t);
-  for(const s of programs){
-    const obj=compile(s,model.lower(s),target),code=objectText(obj);
+  for(const {s,emit} of fixtures){
+    const obj=emit(s,model.lower(s),target),code=objectText(obj);
     write('ref.s',assembly(s,true));
     run('/usr/bin/as','--64','-o','ref.o','ref.s');
     assert.match(String(run('/usr/bin/readelf','-r','ref.o')),/There are no relocations/);
@@ -142,13 +195,13 @@ if(process.platform==='win32'&&process.arch==='x64')test('native Windows PairInp
     write(name+'.asm',src);
     run(ml,'/nologo','/c','/Fo'+name+'.obj',name+'.asm');
   };
-  let count=0,serial=0;
-  for(const s of programs){
-    const obj=compile(s,model.lower(s),target),code=objectText(obj);
+  let count=0,serial=0,allRecords=0;
+  for(const {s,emit,frames,all} of fixtures){
+    const obj=emit(s,model.lower(s),target),code=objectText(obj);
     assemble('ref',assembly(s));
     assert.deepEqual(masmText(read('ref.obj')),code);
     write('pair.obj',obj);
-    for(const xs of rows){
+    for(const xs of frames){
       const codec=variable(s),f=host(s,Buffer.from(codec.pack(...xs)));
       assert.deepEqual(codec.unpack(f).rows.flatMap(r=>Object.values(r)),xs);
       assemble('caller',scanProbe(f,calls,true));
@@ -162,10 +215,13 @@ if(process.platform==='win32'&&process.arch==='x64')test('native Windows PairInp
       const out=run(file(name+'.exe'));
       assert.equal(out.length,144*calls.length);
       for(const [i,b] of calls.entries()){
-        assert.deepEqual(out.subarray(i*144,i*144+144),record(xs,Number(b&0xffffffffn)).out);
+        assert.deepEqual(out.subarray(i*144,i*144+144),record(xs,Number(b&0xffffffffn),all).out);
         count++;
+        if(all)allRecords++;
       }
     }
   }
-  console.log({nativeWindowsRecords:count,linkedImages:serial});
+  assert.equal(count-allRecords,38456);
+  assert.equal(allRecords,2*checks.length*calls.length);
+  console.log({nativeWindowsRecords:count,allRecords,linkedImages:serial});
 });

@@ -1,26 +1,27 @@
 'use strict';
 const {pairInput3Layout}=require('./form-wide-layout');
 
-// Structural closure for the signed LE reader, append and weighted fold.
+// Structural closure for the signed LE reader, append and either weighted fold or checked all.
 // Nominal names may vary. Verified parameter types and field lanes cannot.
-function compile(source,wire,target) {
+function encode(source,wire,target,all) {
   if(target!=='windows-x64') throw Error('Unsupported target');
   const {plan}=pairInput3Layout(source,wire);
   const [version,defs,functions]=JSON.parse(wire);
   const [slots,rows]=JSON.parse(plan);
-  const check=ok=>{if(!ok) throw Error('Unsupported Win64 pair fold');};
+  const check=ok=>{if(!ok) throw Error('Unsupported Win64 pair operation');};
   check(version==='PairInput3' && slots==='PairInputSlots3' &&
     rows[0][1].map(f=>f[1]).join()==='Bool,Int' && rows[1][1][1]===8);
   const [[record],[items]]=defs;
   const signatures=[[['Int'],'Int'],[['Int'],'Int'],[['Int'],record],
     [[items,'Int'],items],[['Int',record,'Int'],'Int'],[[],'Int']];
+  if(all) signatures.splice(4,2,[[record,'Int'],'Bool'],[[],'Bool']);
   check(JSON.stringify(functions.map(([a,b])=>[a,b]))===JSON.stringify(signatures));
   // The previous verifier binds field owners, types and arities. Check
   // every expression and constant, including the high-byte sign branch.
   function shape([op,,key,args]){
     if(op==='param')return 'p'+key;
     if(op==='const')return key;
-    const tag=op==='call'?key:op==='repeat'?key:op==='fold'||op==='field'?key[1]:'';
+    const tag=op==='call'?key:op==='repeat'?key:op==='fold'||op==='all'||op==='field'?key[1]:'';
     return [op+tag,...args.map(shape)];
   }
   const byte=at=>['byte',['input'],at];
@@ -34,6 +35,9 @@ function compile(source,wire,target) {
     ['if',['field0','p1'],['add','p0',['add',['field1','p1'],'p2']],'p0'],
     ['fold4',['repeat3',byte(3),['empty']],0]
   ];
+  if(all) expected.splice(4,2,
+    ['if',['field0','p0'],['lt',0,['div',42,['field1','p0']]],0],
+    ['all4',['repeat3',byte(3),['empty']]]);
   check(JSON.stringify(functions.map(f=>shape(f[2])))===JSON.stringify(expected));
   const size=JSON.stringify(defs).length;
   // Host validates the complete nominal descriptor before dispatch.
@@ -63,18 +67,38 @@ function compile(source,wire,target) {
   emit('4a8b44ca0c4885c0');jump('79','copy');
   emit('4183c302413bcb');jump('72','limit');
   mark('copy');emit('4b8944c80841ffc1458908');jump('eb','build');
-  mark('seed');emit('41ffc3413bcb');jump('72','limit');
-  emit('4533c94533d2');
-  mark('fold');emit('453b08');jump('73','ok');
-  emit('43837cc80800');jump('74','inactive');
-  emit('4183c309413bcb');jump('72','limit');
-  emit('438b44c80c4103c1');jump('70','overflow');
-  emit('4403d0');jump('70','overflow');jump('eb','next');
-  mark('inactive');emit('4183c304413bcb');jump('72','limit');
-  mark('next');emit('41ffc1');jump('eb','fold');
-  mark('ok');emit('418bc249c1e320490bc3c3');
-  mark('overflow');emit('b8000001004103c3');
-  mark('fault');emit('48c1e020c3');
+  mark('seed');
+  if(all){
+    // No fold seed visit. The empty case still owes the first six visits.
+    emit('413bcb');jump('72','limit');
+    emit('4533c9');
+    mark('predicate');emit('453b08');jump('73','yes');
+    emit('43837cc80800');jump('75','active');
+    emit('4183c304413bcb');jump('72','limit');jump('eb','no');
+    mark('active');emit('4183c309413bcb');jump('72','limit');
+    // For a nonzero signed d, trunc(42/d)>0 iff unsigned(d)<=42.
+    // Negative d maps above INT_MAX. Zero faults after all nine visits.
+    emit('438b44c80c85c0');jump('74','zero');
+    emit('83f82a');jump('77','no');
+    emit('41ffc1');jump('eb','predicate');
+    mark('yes');emit('b801000000');jump('eb','pack');
+    mark('no');emit('33c0');
+    mark('pack');emit('49c1e320490bc3c3');
+    mark('zero');emit('b8000002004103c348c1e020c3');
+  }else{
+    emit('41ffc3413bcb');jump('72','limit');
+    emit('4533c94533d2');
+    mark('fold');emit('453b08');jump('73','ok');
+    emit('43837cc80800');jump('74','inactive');
+    emit('4183c309413bcb');jump('72','limit');
+    emit('438b44c80c4103c1');jump('70','overflow');
+    emit('4403d0');jump('70','overflow');jump('eb','next');
+    mark('inactive');emit('4183c304413bcb');jump('72','limit');
+    mark('next');emit('41ffc1');jump('eb','fold');
+    mark('ok');emit('418bc249c1e320490bc3c3');
+    mark('overflow');emit('b8000001004103c3');
+    mark('fault');emit('48c1e020c3');
+  }
   for(const [i,label] of fix){
     const delta=labels.get(label)-i-1;
     check(delta>=-128 && delta<=127); b[i]=delta&255;
@@ -87,4 +111,7 @@ function compile(source,wire,target) {
   out.writeUInt32LE(0x200001,sym+12);out[sym+16]=2;out.writeUInt32LE(4,sym+18);
   return out;
 }
-module.exports={compile};
+module.exports={
+  compile:(s,w,t)=>encode(s,w,t,false),
+  compileAll:(s,w,t)=>encode(s,w,t,true)
+};
