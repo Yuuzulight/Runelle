@@ -89,7 +89,7 @@ test('format each selected library only with the complete checked graph',()=>{
 });
 
 function fixture(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'Runelle format '));
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'Runelle format ')));
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
   function cli(args,status=0,tool=__dirname) {
     const p = spawnSync(process.execPath,['--permission','--allow-fs-read='+root,
@@ -137,4 +137,49 @@ test('invalid input never produces a rewrite', t=>{
   }
   for(const args of [[],['--write',file],['--check','--check',file],['--library',file],
     ['.'],Array(18).fill(file)]) cli(args,2);
+});
+
+test('comments are rejected by the real grammars and formatter, including in a dependency',()=>{
+  for(const marker of ['// note','/* note */','# note','-- note']){
+    for(const source of ['program return 1','system return 1',read('example.runelle'),example('greet')]){
+      const marked = source+'\n'+marker+'\n';
+      const inspect = /^(program|system)/.test(source) ? parse : check;
+      assert.throws(()=>inspect(marked),e=>e.detail?.code==='Syntax');
+      assert.throws(()=>format(marked),e=>e.detail?.code==='Syntax');
+    }
+    const libs = [example('math')+'\n'+marker];
+    assert.throws(()=>parse(example('main'),libs));
+    for(const selected of [false,true])
+      assert.throws(()=>format(example('main'),libs,selected));
+  }
+});
+
+test('CLI retains UTF-8 literal bytes and mixed line endings in paths with spaces',t=>{
+  const {cwd,cli} = fixture(t);
+  const entry = 'incantation source.runelle', lib = 'spoken words.runelle';
+  const raw = '"星🌙 //  /*  */ # -- \\" \\\\ \\u{0041} \\$ '+'${mana}"';
+  const source = 'system strings\r\naccess  words.cast\nart say(mana:Int)->String{\r\n'+
+    'return   '+raw+'  \n}\nreturn  invoke say(invoke cast(7))\r\n';
+  const domain = 'domain words\r\nexport art cast(mana:Int)->Int{\r\nreturn mana\n}';
+  const file = name=>path.join(cwd,name);
+  fs.writeFileSync(file(entry),source);
+  fs.writeFileSync(file(lib),domain);
+  const pretty = cli([entry,lib]), prettyLib = cli(['--library',entry,lib]);
+  assert.deepEqual(Buffer.from(pretty),Buffer.from(
+    'system strings\r\naccess words.cast\nart say(mana: Int) -> String {\r\n'+
+    '  return '+raw+'\n}\nreturn invoke say(invoke cast(7))\r\n'));
+  assert.equal(prettyLib,'domain words\r\nexport art cast(mana: Int) -> Int {\r\n  return mana\n}');
+  assert.equal(run(pretty,undefined,[prettyLib]),run(source,undefined,[domain]));
+  assert.deepEqual(fs.readFileSync(file(lib)),Buffer.from(domain));
+  assert.deepEqual(fs.readFileSync(file(entry)),Buffer.from(source));
+  fs.writeFileSync(file('formatted library.runelle'),prettyLib);
+  assert.equal(cli(['--check','--library',entry,'formatted library.runelle']),'');
+  for(const bad of [Buffer.from([0xc0,0xaf]),Buffer.from([0xed,0xa0,0x80]),Buffer.from([0xf0,0x9f])]){
+    fs.writeFileSync(file(lib),bad);
+    assert.equal(cli(['--library',entry,lib],2),'InvalidUtf8\n');
+    assert.deepEqual(fs.readFileSync(file(lib)),bad);
+  }
+  fs.writeFileSync(file(lib),domain+'\n// trailing');
+  cli(['--check',entry,lib],2);
+  assert.equal(fs.readFileSync(file(entry),'utf8'),source);
 });
