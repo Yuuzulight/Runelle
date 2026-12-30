@@ -1,0 +1,2 @@
+program
+return add(10,mul(4,8))
