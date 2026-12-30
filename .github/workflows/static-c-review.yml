@@ -1,0 +1,23 @@
+name: Private Intel macOS DivParts review
+on:
+  push:
+    branches: [experiment/static-c-review-v1]
+    paths:
+      - '.github/workflows/static-c-review.yml'
+      - 'compiler/experimental/static-c/review-intel*'
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Measure signed link without launching
+        run: |
+          set -eu
+          uname -m
+          node --version
+          node compiler/experimental/static-c/review-intel.js
