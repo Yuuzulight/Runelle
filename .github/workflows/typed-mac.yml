@@ -1,11 +1,12 @@
 name: Typed macOS fixed native checks
 on:
   push:
-    branches: [draft/typed-mac-ee528c2]
+    branches: [draft/typed-mac-ee528c2, draft/typed-a64-96b2672]
 permissions:
   contents: read
 jobs:
   intel:
+    if: github.ref_name == 'draft/typed-mac-ee528c2'
     runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
@@ -26,6 +27,7 @@ jobs:
           node --test compiler/experimental/typed-slots/darwin.test.js
           node compiler/experimental/typed-slots/darwin-proof.js
   apple:
+    if: github.ref_name == 'draft/typed-mac-ee528c2'
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -67,3 +69,25 @@ jobs:
           grep -Eq '^ok [0-9]+ - Hosted Apple Silicon leaf disassembly, linked bytes and 484 native outcomes$' "$RUNNER_TEMP/leaf.tap"
           grep -qx '# pass 2' "$RUNNER_TEMP/leaf.tap"
           grep -qx '# skipped 0' "$RUNNER_TEMP/leaf.tap"
+  typed-arm64:
+    if: github.ref_name == 'draft/typed-a64-96b2672'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native checked A64 slots, helper frames and two repeats
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          sw_vers
+          node -v
+          xcrun --sdk macosx clang --version
+          node --test compiler/experimental/typed-slots/a64.test.js
+          node compiler/experimental/typed-slots/a64-proof.js
