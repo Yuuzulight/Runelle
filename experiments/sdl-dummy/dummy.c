@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "../sdl2.h"
+#ifdef RUNELLE_FRAME
+#include "../sdl-cooperative/control.h"
+#endif
 
 enum { W=64, H=48, FRAMES=8, RECTS=32, MAX_BYTES=5+FRAMES*(1+7*RECTS),
        MAX_TILED=MAX_BYTES+FRAMES*(4+16*16*4) };
@@ -39,6 +42,17 @@ int main(int argc, char **argv) {
     size_t length = fread(data,1,tiled ? sizeof data : MAX_BYTES+1,stdin);
     if (ferror(stdin) || !feof(stdin) || !valid(data,length,tiled)) return 3;
 
+#ifdef RUNELLE_FRAME
+    // One background rectangle followed by the fixed 4 x 3 RGBA layout.
+    static const uint8_t header[] = {'R','D','V','2',1,1,0,0,W,H,13,23,37,30,22,4,3};
+    if (!tiled || length != sizeof header + 48 || memcmp(data,header,sizeof header)) return 3;
+#ifdef TEST_FRAME_MISMATCH
+    data[sizeof header] ^= 1;
+#endif
+#endif
+#ifdef RUNELLE_FRAME
+    Uint32 window_id = 0;
+#endif
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     SDL_Texture *texture = NULL;
@@ -49,6 +63,10 @@ int main(int argc, char **argv) {
     if (!driver || strcmp(driver,"dummy")) goto done;
     window = SDL_CreateWindow("Runelle",0,0,W,H,SDL_WINDOW_HIDDEN);
     if (!window) goto done;
+#ifdef RUNELLE_FRAME
+    window_id = SDL_GetWindowID(window);
+    if (!window_id || SDL_GetWindowFromID(window_id) != window) goto done;
+#endif
     renderer = SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
     if (!renderer) goto done;
     int w, h;
@@ -75,6 +93,10 @@ int main(int argc, char **argv) {
             p+=4*dst.w*dst.h;
         }
         if (SDL_RenderReadPixels(renderer,&area,SDL_PIXELFORMAT_RGB24,rgb[f],W*3)) goto done;
+#ifdef RUNELLE_FRAME
+        int decision = checkpoint();
+        if (decision) { result = decision; goto done; }
+#endif
         SDL_RenderPresent(renderer);
         if (texture) { SDL_DestroyTexture(texture); texture = NULL; }
     }
@@ -82,7 +104,13 @@ int main(int argc, char **argv) {
 done:
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
+#ifdef RUNELLE_FRAME
+    if (window && SDL_GetRenderer(window)) result = 6;
+#endif
     if (window) SDL_DestroyWindow(window);
+#ifdef RUNELLE_FRAME
+    if (window_id && SDL_GetWindowFromID(window_id)) result = 6;
+#endif
     SDL_Quit();
     if (SDL_WasInit(0) != 0 || SDL_GetCurrentVideoDriver() != NULL) return 6;
     if (result) return result;

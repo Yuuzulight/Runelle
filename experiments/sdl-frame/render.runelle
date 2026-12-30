@@ -1,0 +1,6 @@
+job render(screen: Host.Notify<Completion>, receipt: Host.Read<Text>) -> Result<Owned<PrivateText>, Fault>
+limit { elapsed = 8s, live = 64B, calls = 2, tokens = 0 } {
+  await screen.cue(Completion)?
+  let digest = await receipt.read(max = 64B)?
+  return Ok(move digest)
+}
