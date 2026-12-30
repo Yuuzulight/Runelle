@@ -83,6 +83,20 @@ const pins={
     linked:'6edb4d5c7b919bcf55154d84f2cb06c5ea26abf5d489a598d378ce43b5f33d07',
     count:7165
   },
+  spaceParse:{
+    source:'8b743078745434a51688c1bb4c5b82a42ccb851f86fff6f2aea3068ac51b0ffc',
+    raw:'b4c4d233abe91ffb968a6bd714bab899a875a2b335a4b13cac210376a2369fa9',
+    object:'064816902ee5abb426cf7a2f6559ceb03ccb02233b1bf653e69dcee5cb44be4c',
+    linked:'ba688b1fd5a264c2cd1efb5ca4bbc39627b0b5bbc33653fa10afd167e2f44f13',
+    count:6331
+  },
+  spaceRoot:{
+    source:'f117e961687003e7cc82d5032c9fc371856effcdd1f535d99b60d10f8113d490',
+    raw:'7e175afa91ebf410bdb5cab823980367d54b6c297dae48178af761e8ad71865e',
+    object:'f7aef98cebe354a6bac7f702d5f8565427dda6f47eaee26dfea84440d71f69a5',
+    linked:'7708ae6752e222ce754f13d887207779c97269b87e75462e2cbae1d205e8b6e4',
+    count:7651
+  },
   frontend:{
     raw:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     object:'132f1dd0a18f4473c03dfececf6bfccfde4c60814130df0a27ddb6a5d2ac1d06',
@@ -113,7 +127,7 @@ function tool(cwd,cmd,args,input) {
 }
 function wrap(dir,bytes,name='current') {
   // Only these exact compiler-owned images reach the assembler.
-  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot'].includes(name));
+  assert(['current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(name));
   pin(bytes,pins[name].raw);
   fs.writeFileSync(join(dir,'self.bin'),bytes,{flag:'wx'});
   tool(dir,'as',['--64','-o','self.o'],'.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "self.bin"\n');
@@ -334,7 +348,8 @@ function qualify(root,sources,corpus=null,refusal=false) {
           ['cells',[require('./cells-source'),hosted.decodeCells,check.verifyCells]],
           ['state',[require('./scanner-state-source'),hosted.decodeState,check.verifyState]],
           ['bump',[require('./bump-source'),hosted.decodeBump,check.verifyBump]],
-          ['eat',[require('./eat-source'),hosted.decodeEat,check.verifyEat]]
+          ['eat',[require('./eat-source'),hosted.decodeEat,check.verifyEat]],
+          ['space',[require('./space-source'),hosted.decodeSpace,check.verifySpace]]
         ]);
         assert(modes.has(refusal));
         const [profile,decode,verify]=modes.get(refusal);

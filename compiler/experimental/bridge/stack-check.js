@@ -203,7 +203,7 @@ function prepare(compiler,compilerBytes) {
 // The trusted system linker and bootstrap runtime remain outside the
 // compiler blob. Check the private section, call ABI and direct targets.
 function linked(dir,bytes,mixed=false) {
-  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
+  const file = ['stage2','stage3','traversal','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(mixed) ? mixed : ['lower','bind','value','param','call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell'].includes(mixed) ? 'special' : mixed ? 'mixed' : 'stack';
   const pins = {
     refusalParse:'15de32f5502ad2d19c2da461aa6d6e21bc2069f8d0d4af391e4d5a99a4868561',
     refusalRoot:'d58ef475162ef017be95b0abd7ea117707d37033e2b65e789c1b68e1dc4afc8c',
@@ -215,6 +215,8 @@ function linked(dir,bytes,mixed=false) {
     bumpRoot:'8b0a27eb489c45f13479de7f9e07de9118f315360e9ad3eb30279c7729f8d8b6',
     eatParse:'93c778717049216b9579e33d7b8793cfc51556ab534649b163324a76cb8626de',
     eatRoot:'6b115d4447a89ea383c33ba092b17f97a8a3a888a571c97fd5bb40a8876effb4',
+    spaceParse:'b4c4d233abe91ffb968a6bd714bab899a875a2b335a4b13cac210376a2369fa9',
+    spaceRoot:'7e175afa91ebf410bdb5cab823980367d54b6c297dae48178af761e8ad71865e',
     frontend:'f4bb5975ab0981990db6fc151d63dadb54ff6ac1f331911a0df628d1525c0ff9',
     backend:'0cfbdfb7f7fe9ea6339872d58ba03fe2046281b81c5f59b0fdc085dbbf75229e',
     snapshot:'d520699395480e9618afd0b165140c1b519e5bcb84cd76e2acf96b7aff3ba8f4',
@@ -279,7 +281,7 @@ function linked(dir,bytes,mixed=false) {
   };
   assert.equal(hash(bytes),pins[mixed]);
   function inspect(tool,args) {
-    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot'].includes(mixed) ? 1048576 : 524288}).toString();
+    return execFileSync(tool,args,{cwd:dir,env,timeout:2000,maxBuffer:['call','args','decl','entry','top','graph','nest','tree','math','shift','signature','pushes','recur','live','loads','scoped','block','header','loop','state','cursor','guard','predicate','walk','classify','tokcell','tick','dispatch','accumulate','sequence','litnum','operands','arith','nested','typed','choice','arms','dual','outer','init','result','readerpass','regenerated','recursive','parse','root','descent','package','snapshot','current','frontend','backend','refusalParse','refusalRoot','cellParse','cellRoot','stateParse','stateRoot','bumpParse','bumpRoot','eatParse','eatRoot','spaceParse','spaceRoot'].includes(mixed) ? 1048576 : 524288}).toString();
   }
   const sections = inspect('readelf',['-SW',file]);
   const section = sections.split('\n').filter(line=>line.includes(' .runelle '));

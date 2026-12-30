@@ -18,7 +18,7 @@ const defs=[
 
 function encode(arts,expr,prefix,version=8) {
   const block=stmts=>[stmts.length,...stmts.flatMap(s=>s[0]==='guard'?
-    [...prefix(s[1]),...block(s[2]),...block(s[3])]:prefix(s))];
+    [...prefix(s[1]),...block(s[2]),...block(s[3])]:s[0]==='loop'?[22,s[1][1],s[2][1]]:prefix(s))];
   return Buffer.from([version,arts.length,...arts.flatMap(([,stmts,x])=>[...block(stmts),...prefix(x)]),...prefix(expr)]);
 }
 
@@ -41,6 +41,15 @@ function listingFor(arts,expr,listing,expectedByte=false) {
   function block(stmts) {
     if (!stmts.length) out.push('nop\n');
     for (const s of stmts) {
+      if (s[0]==='loop') {
+        const id=serial++;
+        out.push('L'+id+':\n');
+        emit(s[1]);
+        out.push('test eax,eax\n{disp32} je Q'+id+'\n');
+        emit(s[2]);
+        out.push('{disp32} jmp L'+id+'\nQ'+id+':\n');
+        continue;
+      }
       if (s[0]!=='guard') {emit(s);continue;}
       const id=serial++;
       emit(s[1]);

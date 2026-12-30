@@ -4342,3 +4342,55 @@ tests. The scalar profile currently admits those comparisons only as
 predicates. The following `skip()` needs bounded while execution. No
 loop, user recursion, public ABI or capacity change is included. The
 91-art source remains beyond this scalar profile.
+
+## Unchanged space and skip bodies
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --space
+
+This Linux x64 opt-in gate builds the private v10 parser and ELF writer
+twice and checks the opening of the pinned parse.runelle through
+`art skip`. The scalar entry and fuel probes are test drivers. Numeric
+`eq` in an expression (tag 21) evaluates its Int operands once from
+left to right. It produces zero or one using a 32-bit comparison, SETE
+and zero extension, as in the pinned bootstrap compiler. A failed left
+operand prevents the right one from running. Typed guard equality
+keeps tag 8. The predicate costs 24 visits including its call and
+recognizes only tab, LF, CR and space. A fixed host checks EOF and all
+256 bytes with and without a pending read error.
+
+The sole statement before an art's return may be
+`while predicate(){step()}` once per program. Both calls must resolve
+to earlier nullary Int arts. Tag 22 carries just their two ordinals.
+The parser tracks the loop in cell 286 after its byte scratch. The
+writer uses 2093–2095 after the block counters for the loop flag, head
+and outer statement count. Both stages count the two static call nodes.
+At depth one the existing checked call emitter and forward fixup slot
+are available. The writer computes both relative offsets inside the
+1,488-byte code limit. The backward edge lands on the guard fuel
+charge. Every completed iteration spends at least four of the shared
+10,000 visits across the two calls and their returns. No recursive
+calls, nested loops or new loop counter service are admitted.
+
+For plain system input the pinned compiler tests numeric truth without
+a separate limit-header tick. The scalar profile retains its own
+expression budget. A zero-trip skip costs 26 visits. One consumed byte
+followed by a nonspace costs 70, EOF after whitespace costs 60, and
+excess input fails at 41. Tight call chains check 10,000 and 10,001
+visits for both helpers. The cursor tests cover consecutive whitespace,
+lookahead preservation, read errors and the 8,192-byte count limit.
+
+Per build, independent assembly, whole-object, linked image, disassembly
+and target checks precede execution of 18 fixed images. Eight snapshots
+each yield 78 Int, 22 Overflow, 19 Limit, 22 refusal and three read-error
+outcomes. The host repeats each case to check isolation. The parser and
+writer reject 270 sources and 361 prefixes with empty output, including
+the 244 unauthorized cell 2 byte values in each format. All 12 authorized
+values remain available. Damaged objects are checked only as data.
+
+The next parser path is the unchanged next/open/end chain combining
+eat, skip and cell 2. Beyond it, emit needs owned prefix length and
+indexed storage, and digit needs numeric less-than and bitwise AND.
+The scalar profile still limits input to 8,192 bytes, 41 declarations,
+63 nodes and 248 prefix bytes. It cannot compile the full 91-art,
+31,545-byte compiler. The historical seed and public behavior are
+unchanged.

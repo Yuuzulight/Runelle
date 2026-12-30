@@ -99,6 +99,13 @@ function decodeEat(blob) {
   return templatesFor(blob,true,null,false,false,false,false,false,{immediate:true,arts:parser?41:31});
 }
 
+function decodeSpace(blob) {
+  const hash=require('node:crypto').createHash('sha256').update(blob).digest('hex');
+  const parser=hash==='b4c4d233abe91ffb968a6bd714bab899a875a2b335a4b13cac210376a2369fa9';
+  assert(parser || hash==='7e175afa91ebf410bdb5cab823980367d54b6c297dae48178af761e8ad71865e');
+  return templatesFor(blob,true,null,false,false,false,false,false,{immediate:true,arts:parser?41:31});
+}
+
 // Walk exact template boundaries in source order. Each art has one final
 // return. Pending operands must balance at joins and cannot cross a ret.
 function frames(code,arts) {
@@ -339,4 +346,4 @@ function templatesFor(blob, guarded, budget, literal=false, pair=false, short=fa
   };
 }
 
-module.exports = { decode, decodeSequence, decodeCurrent, decodeComponent, decodeRefusal, decodeCells, decodeState, decodeBump, decodeEat };
+module.exports = { decode, decodeSequence, decodeCurrent, decodeComponent, decodeRefusal, decodeCells, decodeState, decodeBump, decodeEat, decodeSpace };

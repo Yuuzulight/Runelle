@@ -35,14 +35,20 @@ function prefix(x) {
   if (x[0]==='get') return [14+x[1]];
   if (x[0]==='abort') return [13];
   if (x[0]==='call') return [4,x[1]];
-  return [{add:1,sub:2,mul:3,if:6,lt:7,eq:8}[x[0]],...x.slice(1).flatMap(prefix)];
+  return [{add:1,sub:2,mul:3,if:6,lt:7,eq:8,numeric:21}[x[0]],...x.slice(1).flatMap(prefix)];
 }
 function reference(defs,result,cells) {
   let fuel=10000;
   function block(statements) {
     for (const stmt of statements) {
       if (stmt[0]==='guard') block(visit(stmt[1])?stmt[2]:stmt[3]);
-      else visit(stmt);
+      else if (stmt[0]==='loop') {
+        let entries=0;
+        while (visit(stmt[1])!==0) {
+          assert(++entries<=2500);
+          visit(stmt[2]);
+        }
+      } else visit(stmt);
     }
   }
   function visit(x) {
@@ -62,6 +68,7 @@ function reference(defs,result,cells) {
     const right=visit(b);
     if (op==='put') return cells.put(left,right);
     if (op==='lt') return left<right;
+    if (op==='numeric') return Number(left===right);
     if (op==='eq') return left===right;
     const n=op==='add'?left+right:op==='sub'?left-right:left*right;
     if (n< -2147483648 || n>2147483647) throw overflow;
@@ -73,6 +80,7 @@ function reference(defs,result,cells) {
 function listing(trees) {
   function ir(x) {
     if (Number.isInteger(x)) return ['const','Int',x];
+    if (x[0]==='numeric') return ['eq','Int',null,x.slice(1).map(ir)];
     if (x[0]==='read') return ['call','Int','Read',[]];
     if (x[0]==='put') return ['call','Int','Put'+x[1],[['call','Int','Index',[]],ir(x[2])]];
     if (x[0]==='get') return ['call','Int',['First','Second','Expected'][x[1]],[]];
@@ -178,6 +186,7 @@ int main(void) {
     }
     if (state) expected.forEach((value,i)=>execute(value,[String(i)]));
     else execute(expected,[]);
+    if (state?.sweep && index===0) execute(257,['8']);
     return digest;
   };
 }
@@ -284,7 +293,14 @@ function verifyEat(dir,models,native,sources) {
     runner:runner(dir,false,state),reference,listing,prefix
   });
 }
-module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat};
+function verifySpace(dir,models,native,sources) {
+  inventory(sources);
+  const state=require('./space-check');
+  return state.verify(models,native,sources,{
+    runner:runner(dir,false,state),reference,listing,prefix
+  });
+}
+module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat,verifySpace};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.
