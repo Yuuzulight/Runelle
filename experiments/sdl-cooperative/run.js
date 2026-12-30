@@ -4,9 +4,11 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { execute } = require('../sdl-completion/host');
 
-function invoke(exe, cwd, signal, controller, mode) {
+function invoke(exe, cwd, signal, controller, mode, size) {
   return new Promise(resolve => {
-    const child = spawn(exe, ['--dummy-video', '--dummy-audio', '--synthetic-events'], {
+    const flags = ['--dummy-video', '--dummy-audio', '--synthetic-events'];
+    if (size) flags.push(String(size.width), String(size.height));
+    const child = spawn(exe, flags, {
       cwd, env:{SDL_AUDIODRIVER:'dummy', SDL_VIDEODRIVER:'dummy'},
       stdio:['ignore', 'pipe', 'pipe', 'pipe'],
     });
@@ -75,13 +77,16 @@ function invoke(exe, cwd, signal, controller, mode) {
   });
 }
 
-async function main(args) {
+async function main(args, configured = false) {
   const modes = ['--cancel', '--timeout', '--failure', '--unresponsive', '--cleanup-failure'];
-  const mode = args[3];
-  if ((args.length !== 3 && !(args.length === 4 && modes.includes(mode))) ||
+  const count = configured ? 5 : 3;
+  const mode = args[count];
+  if ((args.length !== count && !(args.length === count + 1 && modes.includes(mode))) ||
       args[0] !== '--allow-dummy-video' || args[1] !== '--allow-dummy-audio' ||
       args[2] !== '--allow-synthetic-events') throw Error('Requires all three dummy grants');
   if (process.platform !== 'linux' || process.arch !== 'x64') throw Error('Requires Linux x64');
+  const config = configured && require('../sdl-dimensions/size');
+  const size = configured && config.dimensions(args[3], args[4]);
   const source = fs.readFileSync(path.join(__dirname, '../sdl-completion/notify.runelle'), 'utf8');
   const cwd = fs.mkdtempSync('/tmp/runelle-cooperative-');
   const controller = new AbortController();
@@ -93,14 +98,15 @@ async function main(args) {
       mode === '--unresponsive' ? ['-DTEST_UNRESPONSIVE'] :
       mode === '--cleanup-failure' ? ['-DTEST_SKIP_CLEAR'] : [];
     const build = spawnSync('/usr/bin/cc', ['-std=c11', '-Wall', '-Wextra', '-Werror',
-      '-DRUNELLE_COOPERATIVE', ...flags, path.join(__dirname, '../sdl-shared/dummy.c'),
+      '-DRUNELLE_COOPERATIVE', ...(size ? ['-DRUNELLE_DIMENSIONS'] : []), ...flags, path.join(__dirname, '../sdl-shared/dummy.c'),
       '-l:libSDL2-2.0.so.0', '-o', exe], {
       cwd, env:{PATH:'/usr/bin:/bin', TMPDIR:cwd}, timeout:15000, killSignal:'SIGKILL', maxBuffer:16384,
     });
     if (build.status !== 0) throw Error(build.error?.message || build.stderr.toString());
     let native;
     const out = await execute(source, op => op === 'cue' || op === 'read', async signal => {
-      native = await invoke(exe, cwd, signal, controller, mode);
+      native = await invoke(exe, cwd, signal, controller, mode, size);
+      if (size && native.code === 0) native.stdout = config.receipt(size, native.stdout);
       return native;
     }, controller.signal);
     if (out.stats?.charged !== 0) throw Error('Undrained');
@@ -110,14 +116,16 @@ async function main(args) {
       return;
     }
     if (native?.status !== 'Completed' || out.stats.calls !== 2) throw Error('Protocol');
-    console.log(out.value);
+    if (size) console.log(size.width + 'x' + size.height, out.value);
+    else console.log(out.value);
   } finally {
     process.off('SIGINT', cancel);
     fs.rmSync(cwd, {recursive:true, force:true});
   }
 }
 
-main(process.argv.slice(2)).catch(error => {
+module.exports = {runConfigured: args => main(args, true)};
+if (require.main === module) main(process.argv.slice(2)).catch(error => {
   console.error(error.message);
   process.exitCode = 1;
 });
