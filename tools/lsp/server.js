@@ -4,6 +4,7 @@ const { check } = require('../../runelle/check');
 const { MAX_MODULES } = require('../../runelle/modules');
 const { parse } = require('../../runelle/pure');
 const { fromRunelleFault } = require('../diagnostics');
+const { recoverDelimiters } = require('../delimiters');
 const { encodeMessage, createMessageParser, MAX_MESSAGE_BYTES } = require('./protocol');
 
 const MAX_DOCUMENTS = 64;
@@ -187,7 +188,7 @@ function toLspDiagnostic(diag) {
   };
 }
 
-function diagnoseDocument(uri, text, workspaceDocs = null) {
+function diagnoseDocument(uri, text, workspaceDocs = null, delimiterHints = false) {
   const trimmed = typeof text === 'string' ? text : '';
   const isPureProgram = /^[ \t\r\n]*(?:program|system)\b/.test(trimmed);
   const isPureModule = /^[ \t\r\n]*(?:module|domain)\b/.test(trimmed);
@@ -225,7 +226,22 @@ function diagnoseDocument(uri, text, workspaceDocs = null) {
         err?.detail?.reference === probeRef) {
       return [];
     }
-    return [toLspDiagnostic(fromRunelleFault(err, { file: uri, source: trimmed }))];
+    const diagnostics = [toLspDiagnostic(fromRunelleFault(err, { file: uri, source: trimmed }))];
+    // Keep the checked error first. Never infer locations in an importing
+    // buffer for a fault raised while checking a dependency.
+    if (delimiterHints === true && err?.detail?.code === 'Syntax' &&
+        (!err.detail.module || err.detail.module === extractModuleName(trimmed))) {
+      for (const finding of recoverDelimiters(trimmed)) {
+        // Hints describe the editor buffer. Do not publish <memory> edits.
+        const insertion = finding.fix_hint?.replacement;
+        const suggestion = insertion && insertion.length <= 32
+          ? ` Consider inserting '${insertion}' before this delimiter.` : '';
+        diagnostics.push(toLspDiagnostic({
+          ...finding, severity: 'hint', message: finding.message + suggestion, fix_hint: null,
+        }));
+      }
+    }
+    return diagnostics;
   }
 }
 
@@ -235,6 +251,7 @@ function createLspServer({ send, onExit } = {}) {
   }
   const documents = new Map();
   let initialized = false;
+  let delimiterHints = false;
   let shutdownRequested = false;
 
   function reply(id, result) {
@@ -258,7 +275,7 @@ function createLspServer({ send, onExit } = {}) {
   }
 
   function publishDiagnostics(uri, text) {
-    const diagnostics = text === null ? [] : diagnoseDocument(uri, text, documents);
+    const diagnostics = text === null ? [] : diagnoseDocument(uri, text, documents, delimiterHints);
     const bounded = fitNotificationPayload('textDocument/publishDiagnostics', { uri, diagnostics });
     send(bounded);
   }
@@ -310,6 +327,7 @@ function createLspServer({ send, onExit } = {}) {
 
     if (method === 'initialize') {
       initialized = true;
+      delimiterHints = params?.initializationOptions?.delimiterHints === true;
       reply(id, {
         capabilities: {
           textDocumentSync: 1,
