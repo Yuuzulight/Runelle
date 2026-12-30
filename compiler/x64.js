@@ -154,9 +154,16 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
       tree(ir[1][2]); mark('classify');
       const plan=rank && require('./experimental/rank')(ir[0][2]);
       if(plan) {
-        // Signed clamp to [first/2,last] before BSR (never zero).
-        emit('b8');word(plan.lo);emit('39c70f4cf8');
-        emit('b8');word(plan.hi);emit('39c70f4ff8');
+        if(rank==='range' && require('./experimental/rank-range')(ir[1][2],plan.hi)) {
+          // 0 <= q < 2*hi. Setting lo's bit raises small q into
+          // [lo,2*lo) without changing any higher leading bit.
+          if(plan.lo<=127) {emit('83cf');bytes.push(plan.lo);}
+          else {emit('81cf');word(plan.lo);}
+        } else {
+          // Signed clamp to [first/2,last] before BSR (never zero).
+          emit('b8');word(plan.lo);emit('39c70f4cf8');
+          emit('b8');word(plan.hi);emit('39c70f4ff8');
+        }
         emit('0fbdc7');
         if(plan.bias>=-128 && plan.bias<=127) {emit('83c0');bytes.push(plan.bias&255);}
         else {emit('05');word(plan.bias);}
@@ -486,6 +493,7 @@ function encode(ir, sysv, pair=false, rotation=false, decision=false, bounded=fa
 module.exports = { object: ir => encode(ir,false), sysvText: ir => encode(ir,true),
   sysvShiftText: ir => encode(ir,true,true,false,true,true,true),
   sysvBoundedText: ir => encode(ir,true,true,false,true,true),
+  sysvRankRangeText: ir => encode(ir,true,true,false,true,false,false,'range'),
   sysvRankText: ir => encode(ir,true,true,false,true,false,false,true),
   sysvDecisionText: ir => encode(ir,true,true,false,true),
   sysvRotationText: ir => encode(ir,true,true,true),
