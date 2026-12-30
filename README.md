@@ -21,6 +21,34 @@ With Node 22.23.4, from this directory, no install or application required:
 
 Expect OK and Hello, Runelle! The demo grants only read against a fixed string.
 
+### Check this source copy
+
+Run `node cli.js doctor` or `node cli.js doctor --format=json` on this
+draft to inspect command requirements without running any tools. After
+source installation use `runelle-cli doctor`. This command is absent from
+the v1.0.0 release. It reports the current Node host, interpreter files,
+host-specific scalar commands, the pinned statistics checkout profile and
+the separate `node compiler/verify-pure.js` Rust/Wasm verification script.
+No automatic backend fallback occurs. Choose `run` or `run-modules` explicitly
+for interpreted execution.
+
+A successful report exits zero even when a profile is unavailable. In JSON
+inspect `result.profiles[].status`. An unsupported host, missing or unreadable
+entry files, an invalid setting or a tool outside the observed search paths
+appear as `unsupported-host`, `missing-files`, `invalid-configuration` or
+`tool-not-observed`. The `files-present` status covers selected files only.
+A `candidate` can be a Rust proxy. Neither status confirms a working toolchain,
+a complete installation or compatibility with a particular program.
+
+The command checks file metadata for absolute search directories, the
+scalar Rust override where applicable and fixed Linux statistics tools.
+It prints no environment values, performs no MSVC discovery or target
+installation and does not test linkers, SDKs or Wasm targets. Limited file
+permissions can hide tools. Windows scalar `native` uses COFF. Linux x64 and
+macOS scalar `native` and `build` use Rust on this draft.
+
+### Released scalar commands
+
 For the closed Int/Bool scalar subset, macOS supports `node cli.js build sum.runelle ./sum-app` and `node cli.js native sum.runelle` via Rust. Windows x64 supports `node cli.js native sum.runelle` via direct COFF/MSVC (explicit linker/SDK paths may be required). Linux has no direct `build`/`native` CLI on the released revision; the Rust/Wasm verification paths are separate. See [supported profiles](SUPPORTED_PROFILES.md) for toolchain prerequisites.
 For embedding see runelle/index.d.ts. Bind trusted callbacks and explicitly
 authorize each operation. Host.Read<Snapshot>, Host.Read<Text>,
