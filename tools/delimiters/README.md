@@ -51,3 +51,20 @@ are omitted. With no matching ancestor, recovery treats a mismatch as a
 substitution or skips a stray closer on an empty stack. At EOF it reports
 remaining openers innermost first. Results stop at 16 findings in discovery
 order. A tokenizer fault still returns a single diagnostic without recovery.
+
+## Editor hints over LSP
+
+Start `node cli.js lsp` and include this field in the client's
+`initialize` request parameters to opt in for the session.
+
+```json
+{ "initializationOptions": { "delimiterHints": true } }
+```
+
+For a local `Syntax` error the server keeps the original error first and
+adds up to 16 hints with zero-based UTF-16 ranges. For example, in
+`art geis(x:Int)->Int { return add(x,mul(2,3}` the hint marks the brace
+and suggests inserting `))` before it. The server sends no edits.
+Hints clear when the buffer checks successfully. Type errors, invalid
+strings and errors in imported modules retain their usual diagnostics.
+Only boolean `true` enables this option.
