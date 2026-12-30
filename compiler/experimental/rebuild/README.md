@@ -1,5 +1,7 @@
 # Reusing the previous private scalar build
 
+See [the module and configuration gate](MODULES.md) for current strict argument requirements. The timing data below belongs to the original #242 implementation.
+
 Experimental library only, stacked on [the four-source build study](../cross/README.md)
 at 8df9f84915069e3b2e774d1c85822f2536eed627. No CLI, backend, application or
 typed IR changes. No generated code was linked or executed here.

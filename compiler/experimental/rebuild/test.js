@@ -26,9 +26,13 @@ for(let n=1;n<=16;n++) parity(a.slice(0,n),left.slice(0,n));
 for(const bad of [null,[],a.concat(a[0]),{},'x']) assert.throws(()=>compile(bad),/Invalid batch/);
 for(const bad of [[false],Array(1),['é'.repeat(32769)],['x'.repeat(65537)]])
   assert.throws(()=>compile(bad),/Invalid source/);
-const reenter=[a[1]];
-Object.defineProperty(reenter,0,{get:()=>compile(a)});
-assert.throws(()=>compile(reenter),/Busy session/);
+// No user getter runs. The module gate separately tests Busy session
+// during a real miss using a test-only instrumented compiler.
+const accessor=[a[1]];
+let reads=0;
+Object.defineProperty(accessor,0,{get:()=>{reads++;return compile(a);}});
+assert.throws(()=>compile(accessor),/Invalid source/);
+assert.equal(reads,0);
 parity(a,left);
 const errors=['program','program fn key(x:Int,y:Int)->Int{return eq(x,y)} return key(0,0)',
   a[0].replace('key(0,0)','key(0,1)'),a[1].padEnd(8193),'program input Bytes return 1',
