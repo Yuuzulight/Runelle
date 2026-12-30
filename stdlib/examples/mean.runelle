@@ -1,0 +1,13 @@
+program input Bytes
+import mean.roundedMeanOr
+
+fn signedByte(code:Int)->Int {
+  return if lt(code,128) { code } else { sub(code,256) }
+}
+fn accumulate(total:Int,index:Int)->Int {
+  return add(total,signedByte(byte(input(),index)))
+}
+fn summarize(n:Int)->Int {
+  return roundedMeanOr(repeat(n,0,accumulate),n,-129)
+}
+return summarize(length(input()))

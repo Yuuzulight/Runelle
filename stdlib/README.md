@@ -179,3 +179,41 @@ node --permission --allow-fs-read=. stdlib/windows.test.js
 The example uses the hosted pure interpreter with the existing 256-byte
 input limit. Other widths, strides and per-window operations must fit the
 caller's shared repeat and fuel limits.
+
+## Rounded integer mean
+
+Import `mean.roundedMeanOr(total,count,fallback)` and supply both
+`mean.runelle` and `scalar.runelle`. All arguments and the result are Int.
+For a positive count this returns the nearest integer to total divided
+by count. Exact halves go to the even neighbor, so 5/2 gives 2, 7/2
+gives 4 and -3/2 gives -2. A zero or negative count returns the caller's
+fallback. All three arguments evaluate in order, including the fallback.
+An overflowing sum faults before the call.
+
+The helper divides first. The truncated quotient times the positive count
+lies between zero and the total, inclusive. Only the remainder needs an
+absolute value. Comparing its magnitude with the distance to the next
+integer avoids doubling it. A count of one always divides exactly, and
+larger counts leave room to round in either direction.
+
+The example treats each input byte as a signed two's-complement sample.
+At 256 samples the sum fits in [-32768,32512]. Empty input returns -129,
+outside the sample range. The ten-byte sample totals 505 and rounds to 50.
+
+```sh
+node cli.js check-modules stdlib/examples/mean.runelle stdlib/mean.runelle stdlib/scalar.runelle
+node cli.js run-modules stdlib/examples/mean.runelle --input examples/statistics/sample.txt stdlib/mean.runelle stdlib/scalar.runelle
+node --permission --allow-fs-read=. stdlib/mean.test.js
+```
+
+### Data processing coverage
+
+| Module | Use | Example |
+| --- | --- | --- |
+| chunks | Adjacent blocks including a short tail | Unsigned byte sum |
+| windows | Complete windows with configurable stride | Peak four-byte sum |
+| mean | Nearest integer from a checked total and count | Signed byte mean |
+
+All three examples run through the hosted pure interpreter. They share
+the existing input and fuel limits. Native and Wasm emission for these
+imports remains unsupported.

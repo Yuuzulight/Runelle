@@ -1,0 +1,25 @@
+module mean
+import scalar.absolute
+import scalar.remainder
+
+fn nearest(q:Int,distance:Int,other:Int,direction:Int)->Int {
+  return if lt(distance,other) { q } else {
+    if lt(other,distance) { add(q,direction) } else {
+      if eq(remainder(q,2),0) { q } else { add(q,direction) }
+    }
+  }
+}
+
+fn roundDistance(q:Int,distance:Int,count:Int,direction:Int)->Int {
+  return nearest(q,distance,sub(count,distance),direction)
+}
+
+fn roundQuotient(total:Int,count:Int,q:Int)->Int {
+  return roundDistance(q,absolute(sub(total,mul(q,count))),count,if lt(total,0) { -1 } else { 1 })
+}
+
+export fn roundedMeanOr(total:Int,count:Int,fallback:Int)->Int {
+  return if lt(count,1) { fallback } else {
+    roundQuotient(total,count,div(total,count))
+  }
+}
