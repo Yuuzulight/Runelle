@@ -11,7 +11,7 @@ node "$d/local-form-check.js"
 node "$d/linux-proof.js" --local-forms
 ```
 
-All four compiler commands accept the optional trailing --optimize. The outputs use the existing allocated scalar ELF object and import-free Wasm conventions. No public CLI, foreign record, module loader or target ABI changes.
+All five compiler commands accept the optional trailing --optimize. The outputs use the existing allocated scalar ELF object and import-free Wasm conventions. No public CLI, foreign record, module loader or target ABI changes.
 
 ## Admission and order
 
@@ -23,7 +23,7 @@ The projection visit charges before its receiver. A conditional charges and eval
 
 Fourteen fixed programs in both modes cover projection in helpers and repeat steps, positional selection, conditionals, competing faults, invalid counts, and exact and exhausted 10000 fuel. The hosted interpreter runs original programs and source wrappers that consume a known prefix of the budget near exhaustion and near each short program's completion. Hand-counted visits predict remaining fuel for every tested budget. The typed evaluator, verified Linux probe and actual Node V8 observe result and remaining fuel at 160 budgets per build. The Linux proof checks GNU assembler bytes, ELF layout and linked symbol before calling the fixed probe. Source, object and Wasm hashes are pinned in local-form-pins.json.
 
-Expected totals are 72 empty-output CLI refusals and 4480 observations per backend. The independent source oracle checks values and faults. The hosted API does not expose remaining fuel. macOS, Rust and other Wasm engines have no qualification for this new flag.
+Expected totals are 90 empty-output CLI refusals and 4480 observations per backend. The independent source oracle checks values and faults. The hosted API does not expose remaining fuel. Apple Silicon, Rust and other Wasm engines have no qualification for this new flag.
 
 ## Static Linux and Win64 extension
 
@@ -46,3 +46,22 @@ node compiler/experimental/typed-slots/win64-abi.js --local-forms
 ```
 
 Require all 4480 register-canary calls and 280 controlled virtual unwinds across 40 frames. The probe verifies reproducible MSVC links and the linked code and unwind metadata before execution. No asynchronous exception handling claim.
+
+## Intel macOS extension
+
+Based on 1a933a7912c222b70c2ffd663c59f53ee171cb41. The private Darwin command emits a single-section x86_64 Mach-O object using the existing scalar register convention. From the repository root, use the same example and d variable above.
+
+```sh
+node "$d/darwin-source.js" darwin-x64 --local-forms < example.runelle > example-mac.o
+node "$d/mac-wide-proof.js" darwin-x64 --local-forms --check-only
+```
+
+The offline check compares all 28 CLI objects with fresh builds, validates headers, section, symbol, padding and code, checks stack arguments and compares 160 budgets per build with independently counted source visits and frozen Win64 traces. The text pin is SHA-256 of the newline-joined ordered sha256 values from the 28 JSON rows of linux-proof.js --local-forms, with no final newline. That Linux replay compares every instruction with GNU as. The object pin uses the same scheme on Mach-O bytes.
+
+For native replay on Intel hardware with Xcode command line tools, run the following without --check-only.
+
+```sh
+node "$d/mac-wide-proof.js" darwin-x64 --local-forms
+```
+
+The fixed probe rejects translation. It links twice, verifies ad hoc signatures, compares complete images and checks linked guard and function bytes before execution. Require 28 signed reproducible images and 4480 comparisons, including alignment, stack restoration, six nonvolatile registers, result or first fault and remaining fuel. Reproducibility applies to the same toolchain. No Darwin unwind guarantee or Apple Silicon local-form support.
