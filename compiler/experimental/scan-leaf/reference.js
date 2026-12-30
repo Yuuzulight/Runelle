@@ -1,12 +1,14 @@
 'use strict';
 // Independent GNU as encoding of the private instruction list.
-module.exports=function listing(ops) {
+module.exports=function listing(ops,regs) {
   const lines=['.text','subq $3072,%rsp','xorl %edx,%edx','cmpl $256,3080(%rsp)'];
   const push=(...s)=>lines.push(...s);
   const j=(kind,k)=>push('{disp32} j'+kind+' .L'+k);
   j('a','size');
   for(const [op,a,b] of ops) {
-    const m=a+'(%rsp)',wide='{disp32} ';
+    const reg=regs?.get(a);
+    const m=reg===undefined?a+'(%rsp)':({1:'%ecx',6:'%esi',7:'%edi'}[reg]??'%r'+reg+'d');
+    const wide=reg===undefined?'{disp32} ':'';
     switch(op) {
       case 'reserve':push('cmpl $'+(10000-a)+',%edx');j('a','slow');break;
       case 'visits':push('addl $'+a+',%edx');break;
