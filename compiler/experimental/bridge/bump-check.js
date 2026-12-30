@@ -16,18 +16,23 @@ const defs=[
   ])])
 ];
 
-function encode(arts,expr,prefix) {
+function encode(arts,expr,prefix,version=8) {
   const block=stmts=>[stmts.length,...stmts.flatMap(s=>s[0]==='guard'?
     [...prefix(s[1]),...block(s[2]),...block(s[3])]:prefix(s))];
-  return Buffer.from([8,arts.length,...arts.flatMap(([,stmts,x])=>[...block(stmts),...prefix(x)]),...prefix(expr)]);
+  return Buffer.from([version,arts.length,...arts.flatMap(([,stmts,x])=>[...block(stmts),...prefix(x)]),...prefix(expr)]);
 }
 
 // The v7 oracle supplies expression instructions only. GNU as resolves
 // fresh symbolic statement labels, function offsets and both forward edges.
-function listingFor(arts,expr,listing) {
+function listingFor(arts,expr,listing,expectedByte=false) {
   let serial=0;
   const out=[listing([...arts.map(()=>0),0]).split('F0:\n')[0]];
   function emit(x) {
+    if (expectedByte && x[0]==='put' && x[1]===2) {
+      assert(Number.isInteger(x[2]) && x[2]>=0 && x[2]<=255);
+      out.push('dec r11d\n{disp32} js limit\n'.repeat(3),'mov r10d,'+x[2]+'\nxor eax,eax\n');
+      return;
+    }
     const code=listing([x]).split('F0:\npush rbp\nmov rbp,rsp\n')[1];
     assert(code.endsWith('pop rbp\nret\n'));
     const id=serial++;
@@ -49,6 +54,7 @@ function listingFor(arts,expr,listing) {
   [...arts,body([],expr)].forEach(([,stmts,x],i)=>{
     out.push('F'+i+':\npush rbp\nmov rbp,rsp\n');
     if (i<arts.length) block(stmts);
+    else if (expectedByte) out.push('xor r10d,r10d\n');
     emit(x);
     out.push('pop rbp\nret\n');
   });
@@ -217,4 +223,4 @@ const pins=Object.freeze([
   'd3b851cfa615ba3875ae7a1c589969c0aa250caf13cb10b03101233963fee659',
   '27cd74ccc61e544b49e8d97da01968ff3e05829ee57330351e91ef69100aab98',
 ]);
-module.exports=Object.freeze({verify,host,disassembly,pins,edges});
+module.exports=Object.freeze({verify,host,disassembly,pins,edges,encode,listingFor,defs});

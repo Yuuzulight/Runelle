@@ -28,6 +28,8 @@ function prefix(x) {
     b.writeInt32LE(x,1);
     return [...b];
   }
+  if (x[0]==='get' && x[1]===2) return [19];
+  if (x[0]==='put' && x[1]===2) return [20,x[2]];
   if (x[0]==='read') return [16];
   if (x[0]==='put') return [17+x[1],...prefix(x[2])];
   if (x[0]==='get') return [14+x[1]];
@@ -73,7 +75,7 @@ function listing(trees) {
     if (Number.isInteger(x)) return ['const','Int',x];
     if (x[0]==='read') return ['call','Int','Read',[]];
     if (x[0]==='put') return ['call','Int','Put'+x[1],[['call','Int','Index',[]],ir(x[2])]];
-    if (x[0]==='get') return ['call','Int',x[1]===0?'First':'Second',[]];
+    if (x[0]==='get') return ['call','Int',['First','Second','Expected'][x[1]],[]];
     if (x[0]==='abort') return ['call','Int','Stop',[]];
     if (x[0]==='call') return ['call','Int',x[1],[]];
     return [x[0],['lt','eq'].includes(x[0])?'Bool':'Int',null,x.slice(1).map(ir)];
@@ -82,6 +84,7 @@ function listing(trees) {
   return assembly(trees.map(x=>[[],'Int',ir(x)]))
     .replaceAll('call FFirst\n.byte 0x48,0x81,0xc4\n.long 0','dec r11d\n{disp32} js limit\nmov eax,edi')
     .replaceAll('call FSecond\n.byte 0x48,0x81,0xc4\n.long 0','dec r11d\n{disp32} js limit\nmov eax,esi')
+    .replaceAll('call FExpected\n.byte 0x48,0x81,0xc4\n.long 0','dec r11d\n{disp32} js limit\nmov eax,r10d')
     .replaceAll('call FStop\n.byte 0x48,0x81,0xc4\n.long 0',
       'dec r11d\n{disp32} js limit\nmov eax,2147483651\n{disp32} jmp done');
 }
@@ -274,7 +277,14 @@ function verifyBump(dir,models,native,sources) {
     runner:runner(dir,false,state),reference,listing,prefix
   });
 }
-module.exports={verify,verifyCells,verifyState,verifyBump};
+function verifyEat(dir,models,native,sources) {
+  inventory(sources);
+  const state=require('./eat-check');
+  return state.verify(models,native,sources,{
+    runner:runner(dir,false,state),reference,listing,prefix
+  });
+}
+module.exports={verify,verifyCells,verifyState,verifyBump,verifyEat};
 
 // Inventory only, after current-check and profiles pin all three inputs.
 // Their expression nodes are calls and signed literals. Exclude signatures.

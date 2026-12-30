@@ -4292,3 +4292,53 @@ an independently checked expected-byte slot and the corresponding
 initialization and updates. This gate does not qualify that slot,
 scanner loops, the whole parser or the 91-art #219 compiler. The
 fixed point still belongs to the pinned bootstrap compiler.
+
+## Unchanged parser eat body
+
+    node --max-old-space-size=256 compiler/experimental/bridge/package-check.js --eat
+
+This opt-in Linux x64 gate compiles the exact opening of the pinned
+parse.runelle through the end of `art eat`. The test adds a scalar entry
+and sometimes small caller declarations. It retains the v8 statement
+bounds and v7 four-byte snapshots. Both clean builds use the same
+pinned seed and three native #219 generations. No source or fixture
+argument is accepted by the command.
+
+The private v9 profile owns the expected byte in R10D. The entry clears
+it to zero once before any call, as in the zero-initialized bootstrap
+cells. Earlier nullary arts share the register. Neither the caller nor
+an input pointer supplies its initial contents. The linked disassembly
+must match the independent assembler's register uses including exactly
+one clear. Tag 19 reads cell 2 and costs two expression visits. Tag 20
+is a standalone `put(2,literal)` followed by one byte. The call, index
+and value consume three visits before the register changes. The parser
+uses scratch cell 285 for at most three canonical decimal digits. The
+parser and writer independently restrict stores to the 12 literals used
+by the pinned parser. The test enumerates all 256 possible encoded
+bytes. A zero default can be read but cannot be assigned. No new host
+argument, addressable memory or external service is available.
+
+A call to `eat()` uses seven visits to reach its branch decision. A
+mismatch invokes `bad()` before any read, for ten visits total. On a
+match, the unchanged `bump()` consumes the next byte or reports its
+fault. Total costs are 17 for EOF, 27 for a successful byte, 23 for
+excess input and 11 for a read error. Acyclic call chains exercise
+each path exactly at and one visit beyond the 10,000-visit limit.
+Checks compare a separate scanner model and reader-state oracle with
+the hosted component decoders and verified native executions. They
+also observe the following byte, count, lookahead, expected byte across
+calls and the order of mismatch versus overflow and pending read errors.
+
+Each build verifies 30 fixed fixture images through independent GNU
+assembly, complete object and executable bytes, disassembly, relative
+targets and static mutation controls. Eight snapshots per image yield
+125 Int results, nine Overflow, 31 Limit, 62 refusal and 13 read-error
+outcomes. The host calls each case twice to check reset. The components
+reject 36 source inputs and 309 prefixes with empty output and detect
+two descriptor read errors. No damaged image is executed.
+
+Next, the pinned `space()` adds the numeric results of four equality
+tests. The scalar profile currently admits those comparisons only as
+predicates. The following `skip()` needs bounded while execution. No
+loop, user recursion, public ABI or capacity change is included. The
+91-art source remains beyond this scalar profile.
