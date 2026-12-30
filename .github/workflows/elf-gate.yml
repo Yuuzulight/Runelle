@@ -1,0 +1,117 @@
+name: Pinned Linux combined ELF qualification
+on:
+  push:
+    branches: [codex/elf-proof]
+    paths: ['.github/workflows/elf-gate.yml']
+permissions:
+  contents: read
+jobs:
+  linux-x64:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify candidate
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 5d762ff0fa2ec0f54fb8bcccf6ccc817e5f9c537
+          test "$(git rev-parse HEAD^)" = 8fec0ed30ec49d9dc728503fb38339d56daddcee
+          test "$(git rev-parse HEAD^{tree})" = cc213a5bff01ca712d578a31c7e9ed5df8153484
+          git diff --quiet HEAD^ HEAD -- .github/workflows/ci.yml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable with wasm32 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+
+      - name: Verify toolchains
+        run: |
+          node --version
+          rustc --version
+          rustup target list --installed
+          wasmtime --version
+          clang --version
+
+      - name: Run Node test suite
+        run: |
+          mapfile -t test_files < <(
+            find . -name '*.test.js' \
+              -not -path './.git/*' \
+              -not -name 'selfhost-repro-arm64.test.js' | sort
+          )
+          node --test --test-concurrency=1 "${test_files[@]}"
+
+      - name: Verify contracts and replay
+        run: |
+          node cli.js verify contract.runelle
+          node compiler/verify-replay.js
+          node compiler/verify-input.js
+
+      - name: Verify pure, AOT, and Wasm parity
+        run: |
+          node compiler/verify-pure.js
+          node compiler/verify-aot.js --wasm
+
+      - name: Verify Wasmtime CLI execution
+        run: |
+          node - <<'EOF'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+          const { emitPure } = require('./compiler/pure');
+
+          const ver = spawnSync('wasmtime', ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+          assert.equal(ver.error, undefined);
+          assert.equal(ver.status, 0, ver.stderr);
+          console.log('Wasmtime:', ver.stdout.trim());
+
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-wasmtime-'));
+          try {
+            for (const [file, expected] of [['sum.runelle', '10'], ['compiler/pick.runelle', '-4']]) {
+              const rsPath = path.join(dir, 'pure.rs');
+              const wasmPath = path.join(dir, 'pure.wasm');
+              fs.writeFileSync(rsPath, emitPure(fs.readFileSync(file, 'utf8')));
+              const build = spawnSync('rustc', [
+                '--edition=2021', '-Dwarnings', '-Ccodegen-units=1',
+                '--target=wasm32-unknown-unknown', '--crate-type=cdylib',
+                '-Clink-arg=--threads=1', '-Cpanic=abort', '-o', wasmPath, rsPath,
+              ], { cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true });
+              assert.equal(build.error, undefined);
+              assert.equal(build.status, 0, build.stderr);
+              const run = spawnSync('wasmtime', ['run', '--invoke', 'execute', wasmPath], {
+                cwd: dir, encoding: 'utf8', timeout: 30000, windowsHide: true,
+              });
+              assert.equal(run.error, undefined);
+              assert.equal(run.status, 0, run.stderr);
+              assert.equal(run.stdout.trim(), expected, `${file}: unexpected wasmtime output`);
+              console.log('Wasmtime OK:', file, '->', run.stdout.trim());
+            }
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+          EOF
+
+      - name: Run optional M1/M2 parity verifier
+        run: |
+          if [ -f tools/verify-m1-m2-parity.js ]; then
+            node tools/verify-m1-m2-parity.js
+          fi
