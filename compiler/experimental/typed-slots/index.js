@@ -16,7 +16,13 @@ function lowerRepeats(mod) { return planModule(mod,1); }
 // Two sites may span frames only for the explicit pair experiments.
 function lowerRepeatPair(mod) { return planModule(mod,2); }
 
-// Linux-only experiment. Keep the existing one-site repeat contract.
+// Separate Linux and Wasm opt-in for two sites and wide arguments.
+function lowerWidePair(mod) { return planModule(mod,2,16); }
+function compileWidePair(mod,target) {
+  if (target !== 'linux-x64') throw Error('Unsupported slots target');
+  return encode(lowerWidePair(mod).frames);
+}
+
 function lowerWideCalls(mod) { return planModule(mod,1,16); }
 
 function compileWideCalls(mod,target) {
@@ -266,4 +272,4 @@ function encode(frames,windows=false) {
   return { type:plan.type,text };
 }
 
-module.exports = { lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };
+module.exports = { lowerWidePair,compileWidePair, lowerWideCalls,compileWideCalls,lowerSlots,compileSlots,lowerCalls,compileCalls,lowerRepeats,lowerRepeatPair,compileRepeats,compileRepeatPair,compileDarwinPair,compileWindows,compileWindowsPair };

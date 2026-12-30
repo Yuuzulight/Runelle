@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
-const {compileSource,compilePairSource}=require('./source');
+const {compileWidePairSource,compileSource,compilePairSource}=require('./source');
 const {command}=require('./source-command');
 const {lower}=require('../../scalar');
 const {fromScalarIR}=require('../../../ir/schema');
@@ -37,6 +37,10 @@ function driver() {
 `;
 }
 
+function buildWidePairImage(source,target,optimize=false) {
+  if(arguments.length>3)throw Error('Invalid compiler options');
+  return link(compileWidePairSource(source,target,optimize),source,optimize,true);
+}
 function buildImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
   return link(compileSource(source,target,optimize),source,optimize);
@@ -45,13 +49,14 @@ function buildPairImage(source,target,optimize=false) {
   if(arguments.length>3)throw Error('Invalid compiler options');
   return link(compilePairSource(source,target,optimize),source,optimize);
 }
-function link({object,type},source,optimize) {
+function link({object,type},source,optimize,wide=false) {
   // Reparse independently of the slot planner. No user identifiers or
   // source strings enter the assembler. All operands are checked numbers.
   const original=fromScalarIR(lower(source));
   const mod=optimize?optimizeModule(original).module:original;
   if(type!==original.functions[original.entry].returnType)throw Error('Return type mismatch');
   const reference=assembly(mod,true);
+  if(wide) require('./wide-stack').checkStack(reference,mod);
   const host=driver();
   const cwd=fs.mkdtempSync('/tmp/runelle-typed-image-');
   const read=name=>fs.readFileSync(join(cwd,name));
@@ -90,8 +95,9 @@ function link({object,type},source,optimize) {
 if(require.main===module) {
   const args=process.argv.slice(2);
   const pair=args[1]==='--two-repeats';
-  if(pair)args.splice(1,1);
-  const build=pair?buildPairImage:buildImage;
+  const wide=args[1]==='--wide-pairs';
+  if(wide||pair)args.splice(1,1);
+  const build=wide?buildWidePairImage:pair?buildPairImage:buildImage;
   command('image.js',(...inputs)=>build(...inputs).image,args);
 }
-module.exports={buildImage,buildPairImage};
+module.exports={buildWidePairImage,buildImage,buildPairImage};

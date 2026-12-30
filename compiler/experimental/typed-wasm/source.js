@@ -2,10 +2,11 @@
 const backend=require('./index');
 async function main(args) {
   const pair=args[1]==='--two-repeats';
-  if(pair)args.splice(1,1);
-  const {compileSource}=pair?backend.twoRepeats:backend;
+  const wide=args[1]==='--wide-pairs';
+  if(wide||pair)args.splice(1,1);
+  const {compileSource}=wide?backend.widePairs:pair?backend.twoRepeats:backend;
   if(args[0]!=='wasm32-unknown-unknown'||!(args.length===1||args.length===2&&args[1]==='--optimize'))
-    throw Error('Usage: source.js wasm32-unknown-unknown [--two-repeats] [--optimize] < input.runelle');
+    throw Error('Usage: source.js wasm32-unknown-unknown [--two-repeats|--wide-pairs] [--optimize] < input.runelle');
   let size=0;
   const chunks=[];
   for await(const chunk of process.stdin){
