@@ -1,0 +1,92 @@
+name: Standalone editor navigation x64
+on:
+  push:
+    branches: [qualify/standalone-editor-navigation]
+    paths: [.github/workflows/standalone-editor-navigation.yml]
+permissions:
+  contents: read
+jobs:
+  editor:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve LF fixture bytes on hosted Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 37ce4cb8619ec8d1860fc7ca0daf30e2da55b2f9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact candidate and independent inventories
+        run: |
+          set -euo pipefail
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 37ce4cb8619ec8d1860fc7ca0daf30e2da55b2f9
+          test "$(git rev-parse HEAD^{tree})" = 515b419050f90f33b20ac7cdc2675c22506e0453
+          test "$(git rev-parse HEAD:compiler/experimental/static-c)" = 54130a4aae1db3e80ded174571fe4cb6f30ecf49
+          node - <<'JS'
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          const hash=f=>require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+          console.log(process.platform,process.arch,process.version);
+          assert.equal(process.arch,'x64');
+          assert.equal(hash('tools/macos/SHA256SUMS'),'69795da0fcfa2ec777d2d668e284a1ce7a18cb573dc855eac4e58de2319e33ea');
+          assert.equal(hash('tools/statistics/files.json'),'211062ef28be1b2d3c9f68b18014ae6afac0b89720b7e3965997a354d9338989');
+          const {profile,...groups}=require('./tools/statistics/files.json');
+          const rows=Object.values(groups).flatMap(g=>Object.entries(g));
+          assert.equal(rows.length,40);
+          for(const [file,digest] of rows)assert.equal(hash(file),digest,file);
+          for(const [manifest,count] of [['tools/macos/SHA256SUMS',73],['tools/offline-libraries/SHA256SUMS.txt',7]]){
+            const lines=fs.readFileSync(manifest,'utf8').trim().split(/\r?\n/);
+            assert.equal(lines.length,count);
+            for(const line of lines){const [digest,file]=line.split('  ');assert.equal(hash(file),digest,file)}
+          }
+          console.log('Verified 73 macOS, 40 statistics and 7 library pins');
+          JS
+      - name: Guarded references and formatter synchronization
+        run: |
+          node - <<'JS'
+          const assert=require('node:assert/strict');
+          const {encodeMessage,createMessageParser}=require('./tools/lsp/protocol');
+          const uri='untitled:/test/pulse', text='program\nfn pulse(n:Int,i:Int)->Int{return add(n,i)}\nreturn repeat(4,0,pulse)';
+          const requests=[];
+          const send=(method,params,id)=>requests.push(encodeMessage({jsonrpc:'2.0',id,method,params}));
+          const format=(version,id)=>send('textDocument/formatting',{textDocument:{uri,version},options:{tabSize:2,insertSpaces:true}},id);
+          const change=(version,edits)=>send('textDocument/didChange',{textDocument:{uri,version},contentChanges:edits});
+          send('initialize',{capabilities:{},initializationOptions:{references:true,documentFormatting:true}},1);
+          send('initialized',{});
+          send('textDocument/didOpen',{textDocument:{uri,version:7,text}},undefined);
+          format(7,2);
+          change(8,[{range:{start:{line:0,character:0},end:{line:0,character:0}},text:' '}]);
+          format(7,3);format(8,4);format(undefined,5);
+          change(7,[{text}]);format(7,6);
+          change(9,[{text}]);format(9,7);
+          send('workspace/applyEdit',{},8);
+          send('shutdown',null,9);send('exit',{});
+          const p=require('node:child_process').spawnSync(process.execPath,['--permission','--allow-fs-read=.','--require','./tools/references/guard.js','tools/references'],{input:Buffer.concat(requests),timeout:15000});
+          assert.equal(p.status,0,p.stderr.toString());
+          const replies=[];
+          createMessageParser(msg=>{if(msg.id)replies.push(msg)},e=>{throw e}).feed(p.stdout);
+          assert.deepEqual(replies.map(m=>m.id),[1,2,3,4,5,6,7,8,9]);
+          assert.equal(replies[1].result.length,1);
+          for(const i of [2,3,4,5])assert.deepEqual(replies[i].result,[]);
+          assert.deepEqual(replies[6].result,replies[1].result);
+          assert.equal(replies[7].error.code,-32601);
+          assert.equal(replies[8].result,null);
+          console.log('Guarded stdio confirmed partial update invalidation, stale refusal and full recovery');
+          JS
+      - name: Focused CLI, LSP, debugger, formatter and package regressions
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=2 --test-reporter=tap tools/references/references.test.js tools/format/client/editor.test.js tools/format/*.test.js tools/lsp/*.test.js tools/diagnostics/*.test.js tools/delimiters/*.test.js cli-doctor.test.js tools/macos/offline-package.test.js cli-diagnostics-stdlib.test.js tools/debugger/*.test.js | tee "$RUNNER_TEMP/editor.tap"
+          node -e "const t=require('./tools/verify-m1-m2-parity').parseTap(require('node:fs').readFileSync(process.argv[1],'utf8'),'editor'); console.log(t); require('node:assert/strict').equal(t.pass,process.platform==='win32'?167:168)" "$RUNNER_TEMP/editor.tap"
+          git diff --exit-code HEAD
