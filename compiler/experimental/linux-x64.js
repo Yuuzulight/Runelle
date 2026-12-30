@@ -15,7 +15,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
 function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='branch' && ir.length>2 ? tree=>require('./inline').inlineText(tree,true)
+  const encode = profile==='rank' ? require('../x64').sysvRankText
+    : profile==='branch' && ir.length>2 ? tree=>require('./inline').inlineText(tree,true)
     : profile==='inline' && ir.length>2 ? require('./inline').inlineText
     : profile==='shift' && ir.length>2 ? sysvShiftText
     : profile==='bounded' && ir.length>2 ? sysvBoundedText
@@ -90,4 +91,9 @@ function compilePairBranch(source,target) {
   return build(source,target,true,false,false,'branch');
 }
 
-module.exports = { compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairRank(source,target) {
+  if(arguments.length!==2) throw new Error('Invalid compiler arguments');
+  return build(source,target,true,false,true,'rank');
+}
+
+module.exports = { compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };

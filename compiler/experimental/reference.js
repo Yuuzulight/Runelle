@@ -2,7 +2,7 @@
 
 // Test-only independent encoding oracle. GNU as chooses the instruction
 // encodings and resolves symbolic branches. No source strings enter assembly.
-function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shifts=false) {
+function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shifts=false,rank=false) {
   // Independent budget oracle. Simulate spending down with exact BigInt
   // charges. Both possible continuations must fit the remaining budget.
   const debits=[];
@@ -94,7 +94,9 @@ function assembly(ir,pair=false,rotation=false,decision=false,bounded=false,shif
         if (renderTree(ir[entry][2],false)) return lines.concat('').join('\n');
       } else if (renderTree(ir[entry][2],true)) {
         lines.push('classify:');
-        if (renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
+        const code=rank && require('./rank-reference')(ir[0][2]);
+        if(code) lines.push(...code);
+        if (code || renderTree(ir[0][2],false)) return lines.concat('zero: mov eax,2147483649',
           'ret','overflow: mov eax,2147483648','ret','').join('\n');
       }
     }
