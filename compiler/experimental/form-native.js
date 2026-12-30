@@ -16,7 +16,8 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
   const direct=version==='DirectTextSlots1';
   const formatted=direct || version==='TextSlots1';
   if (formatted && JSON.stringify(output)!=='[0,8,16,64]') throw Error('Invalid text slots');
-  const pairInput=version==='PairInputSlots1'||version==='PairInputSlots2';
+  const variable=version==='PairInputSlots3';
+  const pairInput=variable||version==='PairInputSlots1'||version==='PairInputSlots2';
   const input=pairInput || formatted || version==='InputSlots1';
   if (input && (frame[0]!==36 || frame[1]!==40 || frame[2]!==256))
     throw Error('Invalid input offsets');
@@ -292,13 +293,15 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
         case 'repeat': {
           visit(args[0]); spill(); visit(args[1]);
           const [routine,type,target,control]=sites[site++],kind=argumentKind(t);
-          if (pairInput || (!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
+          if ((pairInput && !variable) || (!input && version!=='RepeatSlots1') || routine!==id || type!==t || target!==k ||
               control[0]!=='repeat' || control[1]!==slotBytes(kind) ||
-              control[2]!==0 || control[3]!==4 || control[4]!==10000)
+              control[2]!==0 || control[3]!==4 || control[4]!==(variable?8:10000))
             throw Error('Invalid repeat site');
           // Unsigned comparison rejects negative counts too. Keep the
           // seed/result in XMM registers across the loop test.
-          emit('813c24'); word(10000); jump('0f87','limit');
+          if (variable) emit('833c2408');
+          else { emit('813c24'); word(10000); }
+          jump('0f87','limit');
           emit('c7442404'); word(0);
           if (commits?.[target] || reuse?.[target]) {
             const replace=reuse?.[target];
@@ -349,6 +352,28 @@ function encode(source,wire,target,profile,borrow=false,generation=false,forward
           if (folding) visit(args[1]); // seed even when empty, carried in xmm0
           const [routine,owner,target,steps]=sites[site++];
           if (routine!==id || owner!==k[0] || target!==k[1]) throw Error('Callback site mismatch');
+          if (variable) {
+            if ((!folding && op!=='all') || steps.length!==8 || span!==80 ||
+                steps.some(([i,offset],j)=>i!==j || offset!==8+8*i || fields.get(owner)[3][i]!==offset))
+              throw Error('Invalid runtime lanes');
+            // Private cursor in the detached receiver's padding. No callback
+            // receives the receiver. At most byte 71 is loaded, by value.
+            if (!folding) { emit('b8'); word(1); scalar(); }
+            emit('c7442404'); word(0);
+            mark(alt);
+            emit('8b4424043b0424'); jump('0f83',end);
+            emit('83f808'); jump('0f83','bounds');
+            if (folding) spill();
+            emit('f30f7e44c4'); bytes.push(folding?24:8);
+            spill(); scalar(); spill();
+            peak=Math.max(peak,depth*16+16+peaks[target]);
+            jump('e8',target);
+            drop(); drop();
+            if (folding) drop();
+            else { low(); emit('85c0'); jump('0f84',end); }
+            emit('ff442404'); jump('e9',alt);
+            mark(end); return drop(true);
+          }
           for (const [i,offset] of steps) {
             // Stop before loading an absent lane. Keep the receiver live
             // below the by-value arguments across the direct call.
@@ -635,6 +660,7 @@ module.exports={
   compileModuleFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').moduleFoldLayout),
   compileFold:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').foldLayout),
   compileNestedMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').nestedMapLayout),
+  compilePairInput3:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInput3Layout),
   compilePairInput2:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInput2Layout),
   compilePairInput:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairInputLayout),
   compilePairMap:(source,wire,target)=>encode(source,wire,target,require('./form-wide-layout').pairMapLayout),

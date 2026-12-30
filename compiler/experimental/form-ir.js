@@ -13,7 +13,7 @@ const name=s=>typeof s==='string' && /^[a-zA-Z_]\w{0,63}$/.test(s);
 
 const textProfile=v=>v==='ModuleText1';
 const moduleBytes=v=>textProfile(v)||v==='ModuleInput1';
-const pairBytes=v=>v==='PairInput1'||v==='PairInput2';
+const pairBytes=v=>v==='PairInput1'||v==='PairInput2'||v==='PairInput3';
 const inputProfile=v=>moduleBytes(v)||pairBytes(v);
 const repeating=v=>moduleBytes(v)||v==='RepeatState1'||v==='ModuleRepeatState1';
 const batch=v=>repeating(v)||v==='Batch1'||v==='ModuleBatch1';
@@ -24,11 +24,11 @@ const recordMap=v=>pairBytes(v)||v==='PairMap1'||v==='NestedMap1';
 const pairRecords=v=>recordMap(v)||v==='PairAny1'||v==='PairFilter1';
 const existential=v=>v==='Any1'||v==='PairAny1';
 const mapping=v=>v==='Map1'||v==='ModuleMap1'||records(v);
-const canMap=v=>recordMap(v)||mapping(v);
+const canMap=v=>v!=='PairInput3' && (recordMap(v)||mapping(v));
 const universal=v=>recordMap(v)||v==='All1';
 const linked=v=>moduleBytes(v)||v==='ModuleFold1'||v==='ModuleFilter1'||v==='ModuleMap1'||v==='ModuleRecordCollection1'||v==='ModuleSixteen1'||v==='ModuleBatch1'||v==='ModuleRepeatState1';
 const filtering=v=>v==='PairFilter1'||v==='Filter1'||v==='ModuleFilter1'||mapping(v);
-const isFold=v=>v==='Fold1'||v==='ModuleFold1'||filtering(v);
+const isFold=v=>v==='PairInput3'||v==='Fold1'||v==='ModuleFold1'||filtering(v);
 function features(version) {
   const tagged=version==='TaggedMono1';
   const mixed=version==='Mono1'||version==='NestedMono1'||tagged;
@@ -117,13 +117,13 @@ function verifyProgram(wire,version) {
     shapes.set(id,{depth,lanes});
     forms.set(id,members);
   }
-  if (version==='PairInput2') {
+  if (version==='PairInput2'||version==='PairInput3') {
     // A closed, ordered layout. Type and member uniqueness are checked above.
     check(layouts.length===3 && tuple(layouts[0],2) && tuple(layouts[1],3) && tuple(layouts[2],3));
     const [[record,fields],[,element,n],[,output,k]]=layouts;
     check(element===record && n===8 && output==='Int' && k===8);
     check([...layouts.map(row=>row[0]),...fields.map(row=>row[0])].every(id=>id.length<=24));
-    check(JSON.stringify(layouts).length<=236);
+    check(JSON.stringify(layouts).length<=(version==='PairInput3'?188:236));
   }
   if (version==='Collection2'||universal(version)||existential(version)||isFold(version)) check(layouts.some(row=>row[2]>3));
   if (sixteen(version)) check(layouts.some(row=>row[2]>8));
@@ -174,7 +174,13 @@ function verifyProgram(wire,version) {
           types=op==='length'?['Bytes']:['Bytes','Int'];
           break;
         case 'repeat': {
-          check(repeating(version) && forms.get(t)?.length===2 && index(k,id));
+          check(index(k,id));
+          if (version==='PairInput3') {
+            const step=functions[k][2];
+            check(t===layouts[1][0] && args[0]?.[0]==='byte' && args[0][3]?.[1]?.[0]==='const' &&
+              args[0][3][1][2]===3 && args[1]?.[0]==='empty' && step[0]==='push' &&
+              step[3][0][0]==='param' && step[3][0][2]===0);
+          } else check(repeating(version) && forms.get(t)?.length===2);
           const [signature,out]=functions[k];
           check(tuple(signature,2) && signature[0]===t && signature[1]==='Int' && out===t);
           types=['Int',t];
@@ -186,6 +192,7 @@ function verifyProgram(wire,version) {
           check(isFold(version) && scalar(t) && tuple(k,2));
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
+          if (version==='PairInput3') check(owner===layouts[1][0]);
           const [signature,output]=functions[target];
           check(tuple(signature,3) && signature[0]===t && signature[1]===sequences.get(owner) &&
             signature[2]==='Int' && output===t);
@@ -205,6 +212,7 @@ function verifyProgram(wire,version) {
           else check((op==='any'?existential(version):universal(version)) && t==='Bool');
           const [owner,target]=k;
           check(sequences.has(owner) && index(target,id));
+          if (version==='PairInput3') check(owner===layouts[1][0]);
           const [signature,output]=functions[target];
           check(tuple(signature,2) && signature[0]===sequences.get(owner) &&
             signature[1]==='Int' && output===(op==='map'?sequences.get(t):'Bool'));
@@ -267,6 +275,7 @@ function verifyProgram(wire,version) {
     }
     heights.push(visit(body,result,1));
   }
+  if (version==='PairInput3') check(repeats===1);
   if (repeating(version)) check(repeats>0);
   if (inputProfile(version)) check(reads>0);
   if (textProfile(version)) check(templates===1);
@@ -400,7 +409,7 @@ function lowerProgram(source,version) {
       return [n.kind,n.type,n.args[0].type,n.args.map(tree)];
     if (collections && ['map','filter','fold','any','all'].includes(n.kind))
       throw new Fault('UnsupportedCollectionProfile');
-    if (n.kind==='repeat' && !repeating(version)) throw new Fault('UnsupportedFormProfile');
+    if (n.kind==='repeat' && version!=='PairInput3' && !repeating(version)) throw new Fault('UnsupportedFormProfile');
     if (elements && n.kind==='construct' && n.tag!==undefined) return ['variant',n.type,n.tag,n.args.map(tree)];
     if (elements && n.kind==='match') return ['match',n.type,n.args[0].type,n.args.map(tree)];
     const k=n.kind==='field'?[n.args[0].type,n.index]:n.fn?ids.get(n.fn):n.index??n.value??null;
@@ -427,7 +436,8 @@ function bind(source,wire,version) {
 
 function prepareProgram(source,wire,version,frame) {
   const functions=bind(source,wire,version);
-  const snapshot=version==='PairInput2'?require('./form-pair-input').derive(source).unpack(frame).bytes:
+  const snapshot=version==='PairInput3'?require('./form-pair-input').variable(source).unpack(frame).bytes:
+    version==='PairInput2'?require('./form-pair-input').derive(source).unpack(frame).bytes:
     version==='PairInput1'?require('./form-pair-input').forSource(source).unpack(frame).bytes:
     inputProfile(version)?require('./form-input').decode(frame):null;
   const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
@@ -566,6 +576,9 @@ module.exports={
   moduleText:Object.freeze({...profile('ModuleText1'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'ModuleText1',frame),
     validate:(source,wire)=>{ bind(source,wire,'ModuleText1'); }}),
+  pairInput3:Object.freeze({...profile('PairInput3'),
+    prepare:(source,wire,frame)=>prepareProgram(source,wire,'PairInput3',frame),
+    validate:(source,wire)=>{ bind(source,wire,'PairInput3'); }}),
   pairInput2:Object.freeze({...profile('PairInput2'),
     prepare:(source,wire,frame)=>prepareProgram(source,wire,'PairInput2',frame),
     validate:(source,wire)=>{ bind(source,wire,'PairInput2'); }}),

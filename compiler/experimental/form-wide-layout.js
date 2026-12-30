@@ -1,5 +1,5 @@
 'use strict';
-const {wide,all,any,pairAny,pairFilter,pairMap,pairInput,pairInput2,nestedMap,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
+const {wide,all,any,pairAny,pairFilter,pairMap,pairInput,pairInput2,pairInput3,nestedMap,fold,moduleFold,filter,moduleFilter,map,moduleMap,records,moduleRecords,sixteen,moduleSixteen,batch,moduleBatch,repeat,moduleRepeat,moduleInput,moduleText}=require('./form-ir');
 const {copyWide,copySixteen}=require('./form-layout');
 const {parse}=require('../../runelle/pure');
 function check(ok) { if (!ok) throw Error('Invalid wide collection layout'); }
@@ -106,6 +106,11 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false,der
       key.length<=24 && scalar(t) && offset===4*i && width===4));
     check(rows.every(([name])=>name.length<=24) && items[0]===record &&
       items[1]===8 && outputs[0]==='Int' && outputs[1]===8);
+    if (derived===3) {
+      const schema=[[record,fields.map(([name,type])=>[name,type])],
+        ...rows.slice(1).map(([name,[element,cap]])=>[name,element,cap])];
+      check(4+8*items[1]+Buffer.byteLength(JSON.stringify(schema))<=256);
+    }
   } else if (input && pairs) {
     // Resolve the private tag from source independently of the IR schema.
     const span=rows[0]?.[0]==='Span';
@@ -162,23 +167,28 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false,der
           n.type==='Int' && (n.kind==='length'||n.args[1].type==='Int'));
       }
       if (n.kind==='repeat') {
-        check(iteration==='repeat' && n.args.length===2 && n.args[0].type==='Int' &&
-          n.args[1].type===n.type && p.data.get(n.type)?.members?.size===2 &&
+        check((iteration==='repeat'||derived===3) && n.args.length===2 && n.args[0].type==='Int' &&
+          n.args[1].type===n.type && (derived===3?
+            n.type===rows[1][0] && n.args[1].kind==='empty' && n.args[0].kind==='byte' &&
+            n.args[0].args[1].kind==='const' && n.args[0].args[1].value===3 &&
+            n.fn.body.kind==='push' && n.fn.body.args[0].kind==='param' && n.fn.body.args[0].index===0:
+            p.data.get(n.type)?.members?.size===2) &&
           limits.has(n.fn) && n.fn.types.length===2 && n.fn.types[0]===n.type &&
           n.fn.types[1]==='Int' && n.fn.body.type===n.type);
-        sites.push([id,n.type,routines.indexOf(n.fn),['repeat',16*blocks(n.type),0,4,10000]]);
+        sites.push([id,n.type,routines.indexOf(n.fn),['repeat',16*blocks(n.type),0,4,derived===3?8:10000]]);
         // Count is live already. Add state, index, call frame and callee.
         high=Math.max(high,live+blocks(n.type)+2+limits.get(n.fn));
       }
       if (['any','all','fold','filter','map'].includes(n.kind)) {
         const owner=n.args[0].type,d=p.data.get(owner);
         const primary=mapLayoutKind(iteration)?'map':iteration==='pairAny'?'any':iteration==='pairFilter'?'filter':iteration;
-        check(limits.has(n.fn) && (primary===n.kind ||
+        if (derived===3) check(owner===rows[1][0] && ['fold','all'].includes(n.kind));
+        check(limits.has(n.fn) && (derived===3 || primary===n.kind ||
           mapLayoutKind(iteration) && n.kind==='all' ||
           primary==='filter' && n.kind==='fold' ||
           iteration==='map' && ['filter','fold'].includes(n.kind) ||
           forms && !pairs && ['map','filter','fold'].includes(n.kind)));
-        if (primary===n.kind) required=true;
+        if (primary===n.kind || derived===3) required=true;
         if (n.kind==='filter') check(n.type===owner);
         const types=n.fn.types;
         if (n.kind==='fold') {
@@ -213,13 +223,14 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false,der
     check(24+16+16*high<=65536);
   }
   if (iteration) check(required);
+  if (derived===3) check(sites.filter(site=>site[3][0]==='repeat').length===1);
   if (iteration==='repeat') check(sites.some(site=>site[3][0]==='repeat'));
   const version={repeat:'RepeatSlots1',batch:'BatchSlots1',sixteen:'SixteenSlots1',records:'RecordSlots1',map:'MapSlots1',filter:'FilterSlots1',fold:'FoldSlots1',nestedMap:'NestedMapSlots1',pairMap:'PairMapSlots1',pairFilter:'PairFilterSlots1',pairAny:'PairAnySlots1',any:'AnySlots1',all:'AllSlots1'}[iteration];
   if (input) {
     // Wrapper saves 24 bytes below its return address, then R12
     // remains fixed. The entire by-value frame lies above the call.
     const frame=24+8;
-    const expected=[text==='direct'?'DirectTextSlots1':text?'TextSlots1':derived?'PairInputSlots2':iteration==='pairMap'?'PairInputSlots1':'InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]];
+    const expected=[text==='direct'?'DirectTextSlots1':text?'TextSlots1':derived===3?'PairInputSlots3':derived?'PairInputSlots2':iteration==='pairMap'?'PairInputSlots1':'InputSlots1',rows,calls,highs,sites,[frame+4,frame+8,256]];
     if (text) expected.push([0,8,16,64]);
     check(plan===JSON.stringify(expected));
     return;
@@ -233,6 +244,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false,derived
     {repeat:moduleRepeat,batch:moduleBatch,sixteen:moduleSixteen,records:moduleRecords,map:moduleMap,filter:moduleFilter,fold:moduleFold}:
     {repeat,batch,sixteen,records,map,filter,fold,all,any,pairAny,pairFilter,pairMap,nestedMap};
   if (text) moduleText.validate(source,wire);
+  else if (derived===3) pairInput3.validate(source,wire);
   else if (derived) pairInput2.validate(source,wire);
   else if (input && iteration==='pairMap') pairInput.validate(source,wire);
   else if (input) moduleInput.validate(source,wire);
@@ -261,7 +273,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false,derived
     const sites=[];
     function collect(id,[op,t,k,args]) {
       for (const child of args) collect(id,child);
-      if (op==='repeat') sites.push([id,t,k,['repeat',width(t),0,4,10000]]);
+      if (op==='repeat') sites.push([id,t,k,['repeat',width(t),0,4,derived===3?8:10000]]);
       if (['any','all','fold','filter','map'].includes(op)) {
         const row=[id,k[0],k[1],table.get(k[0])[3].map((at,i)=>[i,at])];
         if (op==='map') row.push(t);
@@ -272,7 +284,7 @@ function build(source,wire,iteration,linked=false,input=false,text=false,derived
     record.push(sites);
   }
   if (input) {
-    record[0]=text==='direct'?'DirectTextSlots1':text?'TextSlots1':derived?'PairInputSlots2':iteration==='pairMap'?'PairInputSlots1':'InputSlots1';
+    record[0]=text==='direct'?'DirectTextSlots1':text?'TextSlots1':derived===3?'PairInputSlots3':derived?'PairInputSlots2':iteration==='pairMap'?'PairInputSlots1':'InputSlots1';
     record.push([36,40,256]);
     if (text) record.push([0,8,16,64]);
   }
@@ -431,6 +443,8 @@ module.exports={
   moduleBatchLayout:(s,w)=>build(s,w,'batch',true),
   layout:(s,w)=>build(s,w,false),validate:(s,p)=>checkPlan(s,p,false),decode:(s,t,a,b)=>decode(s,t,a,b),
   nestedMapLayout:(s,w)=>build(s,w,'nestedMap'),validateNestedMap:(s,p)=>checkPlan(s,p,'nestedMap'),decodeNestedMap,
+  pairInput3Layout:(s,w)=>build(s,w,'pairMap',false,true,false,3),
+  validatePairInput3:(s,p)=>checkPlan(s,p,'pairMap',false,true,false,3),
   pairInput2Layout:(s,w)=>build(s,w,'pairMap',false,true,false,true),
   validatePairInput2:(s,p)=>checkPlan(s,p,'pairMap',false,true,false,true),
   pairInputLayout:(s,w)=>build(s,w,'pairMap',false,true),
