@@ -102,3 +102,135 @@ function assembly(source,gnu=false){
       '{load} '+s:s),''].join('\n');
 }
 module.exports={assembly,host:(s,f)=>admit(s,f,false),hostMap:(s,f)=>admit(s,f,true)};
+
+function map8Assembly(source,gnu=false){
+  const n=descriptor(source).length;
+  const code=`{load} xor eax,eax
+mov r9d,20
+clear_slot:
+dec r9d
+mov DWORD PTR [r8+r9*4],eax
+jne short clear_slot
+cmp DWORD PTR [rdx],1
+jne short refused
+cmp DWORD PTR [rdx+4],4
+jb short refused
+cmp WORD PTR [rdx+8],${3+n*256}
+jne short refused
+cmp BYTE PTR [rdx+10],8
+jne short refused
+movzx r10d,BYTE PTR [rdx+11]
+cmp r10d,8
+ja short refused
+lea eax,[r10*8+${4+n}]
+cmp eax,DWORD PTR [rdx+4]
+jne short refused
+padding_loop:
+cmp eax,256
+jae short admitted
+cmp BYTE PTR [rdx+rax*1+8],0
+jne short refused
+inc eax
+jmp short padding_loop
+refused:
+mov eax,4294967295
+ret
+admitted:
+mov r11d,7
+jmp short test_rows
+depleted:
+mov eax,196608
+{load} add eax,ecx
+shl rax,32
+ret
+read_sign:
+add r11d,51
+cmp BYTE PTR [rdx+r9*8+19],128
+jb short nonnegative
+add r11d,2
+nonnegative:
+inc r9d
+test_rows:
+{load} cmp r9d,r10d
+jb short read_sign
+{load} xor r9d,r9d
+jmp short test_map
+map_row:
+cmp DWORD PTR [rdx+r9*8+12],0
+je short masked
+add r11d,7
+{load} cmp ecx,r11d
+jb short depleted
+mov eax,DWORD PTR [rdx+r9*8+16]
+{load} add eax,r9d
+jo short failed_add
+jmp short commit_score
+masked:
+add r11d,4
+{load} cmp ecx,r11d
+jb short depleted
+{load} xor eax,eax
+commit_score:
+mov DWORD PTR [r8+r9*8+8],eax
+inc r9d
+mov DWORD PTR [r8],r9d
+test_map:
+{load} cmp r9d,r10d
+jb short map_row
+inc r11d
+{load} cmp ecx,r11d
+jb short depleted
+{load} xor eax,eax
+{load} xor r9d,r9d
+jmp short test_sum
+sum_row:
+add r11d,3
+{load} cmp ecx,r11d
+jb short depleted
+add eax,DWORD PTR [r8+r9*8+8]
+jo short failed_add
+inc r9d
+test_sum:
+{load} cmp r9d,r10d
+jb short sum_row
+shl r11,32
+{load} or rax,r11
+ret
+failed_add:
+mov eax,65536
+{load} add eax,r11d
+shl rax,32
+ret
+`;
+  if(gnu)return '.intel_syntax noprefix\n.text\n'+code;
+  return ['OPTION CASEMAP:NONE','PUBLIC witness','PUBLIC winend','.code','witness PROC',
+    code.replaceAll('{load} ',''),'witness ENDP','winend LABEL BYTE','END',''].join('\n');
+}
+function linuxReference(source){
+  return `.intel_syntax noprefix
+.text
+sub rsp,120
+lea rdx,[rsp+128]
+lea r8,[rsp+32]
+mov ecx,edi
+call .Lmap8
+add rsp,120
+mov rdx,rax
+shr rdx,32
+cmp edx,65535
+jbe .Lok
+mov eax,2147483648
+test edx,131072
+jz .Lrestore
+add eax,2
+.Lrestore:
+movzx edx,dx
+ret
+.Lok:
+cdqe
+ret
+.Lmap8:
+`+map8Assembly(source,true);
+}
+module.exports.map8Assembly=map8Assembly;
+module.exports.linuxReference=linuxReference;

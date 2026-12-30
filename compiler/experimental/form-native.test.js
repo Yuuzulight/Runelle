@@ -192,13 +192,14 @@ function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundarie
   const text=decodeResult===require('./form-text').decode;
   const stride=text?80:16;
   const frame=input===undefined?undefined:require('./form-input').encode(input);
-  const variable=compile===require('./form-native').compilePairInput3;
+  const mapped=compile===require('./form-map8-native').compileLinux;
+  const variable=mapped||compile===require('./form-native').compilePairInput3;
   const derived=variable || compile===require('./form-native').compilePairInput2;
   const typed=derived || compile===require('./form-native').compilePairInput;
   assert(!moreFrames.length || typed);
   const frames=[frame,...moreFrames];
   // One host is built for one checked schema across all linked fixtures.
-  const bindPair=variable?require('./form-pair-input').variable:derived?require('./form-pair-input').derive:require('./form-pair-input').forSource;
+  const bindPair=mapped?require('./form-pair-input').map8:variable?require('./form-pair-input').variable:derived?require('./form-pair-input').derive:require('./form-pair-input').forSource;
   const codec=typed?bindPair(fixtures[0]):null;
   let descriptor,mask;
   if (derived) {
@@ -362,7 +363,7 @@ int main(void) {
       assert.deepEqual(compile(source,wire,target),obj);
       validate(obj,obj.subarray(480));
       if (!native) continue;
-      tool('as',['--64','-o','ref.o'],reference(source,linkedSource));
+      tool('as',['--64','-o','ref.o'],mapped?require('./form-win64-pair-proof').linuxReference(source):reference(source,linkedSource));
       assert.match(String(tool('readelf',['-r','ref.o'])),/There are no relocations/);
       tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
       const code=read('ref.bin');
@@ -948,4 +949,15 @@ test('PairInput2 source-derived nominal layouts across fixed runtime frames',()=
 
 test('PairInput3 live row counts through repeat, fold and short-circuit all',()=>{
   for (const fixture of require('./form-pair-variable-cases')) qualifyPairs(fixture,3);
+});
+
+test('PairMap8 checked total through SysV by-value adapter',()=>{
+  const {programs,rows}=require('./form-pair-map8-cases');
+  for(const s of programs){
+    const codec=require('./form-pair-input').map8(s);
+    const [first,...more]=rows.map(xs=>Buffer.from(codec.pack(...xs)));
+    qualify([s],null,require('./form-pair-map8'),require('./form-map8-native').compileLinux,
+      'UnsupportedCollection',null,new Map(),Array.from({length:384},(_,i)=>i+129),
+      require('./form-collection-layout').collectionResult,false,first.subarray(8,8+first.readUInt32LE(4)),more);
+  }
 });
