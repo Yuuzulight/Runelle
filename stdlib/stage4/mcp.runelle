@@ -1,0 +1,691 @@
+// Runelle Stage-4 Standard Library: Model Context Protocol (MCP) JSON-RPC 2.0 Client & Server
+// Built on stdlib/stage4/{buf,vec,str,hashmap,json_dom} + runtime-stage4-agent.c.
+module mcp
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+
+extern fn r4_proc_write(proc_h: Int, data_h: Int) -> Int
+extern fn r4_proc_read(proc_h: Int, max_bytes: Int, timeout_ms: Int) -> Int
+
+export const MCP_DISPATCH_NONE: Int = 0
+export const MCP_DISPATCH_TOOL_CALL: Int = -3
+
+// --- Framing: Content-Length JSON-RPC 2.0 (with newline-JSON decode compatibility) ---
+
+export fn mcp_encode_msg(json_str_h: Int) -> Int {
+  let n = r4_len(json_str_h)
+  let b = buf_new()
+  buf_push_str(b, "Content-Length: ")
+  buf_push_i32(b, n)
+  buf_push_str(b, "\r\n\r\n")
+  buf_push_str(b, json_str_h)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn mcp_i_to_lower(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return c + 32 }
+  return c
+}
+
+fn mcp_i_parse_content_length(hdr_h: Int, hdr_end: Int) -> Int {
+  // Scan header lines for case-insensitive "content-length:"
+  let mut pos = 0
+  let pfx = "content-length:"
+  let plen = r4_len(pfx)
+  let mut found_len = -1
+  while pos < hdr_end {
+    let mut eol = hdr_end
+    let mut k = pos
+    while k < hdr_end {
+      if r4_get8(hdr_h, k) == 10 {
+        eol = k
+        break
+      }
+      k = k + 1
+    }
+    let mut lend = eol
+    if lend > pos && r4_get8(hdr_h, lend - 1) == 13 {
+      lend = lend - 1
+    }
+    if lend - pos >= plen {
+      let mut m = 1
+      let mut j = 0
+      while j < plen {
+        if mcp_i_to_lower(r4_get8(hdr_h, pos + j)) != r4_get8(pfx, j) {
+          m = 0
+          break
+        }
+        j = j + 1
+      }
+      if m != 0 {
+        let mut p = pos + plen
+        while p < lend && (r4_get8(hdr_h, p) == 32 || r4_get8(hdr_h, p) == 9) {
+          p = p + 1
+        }
+        let mut acc = 0
+        let mut digits = 0
+        while p < lend {
+          let ch = r4_get8(hdr_h, p)
+          if ch < 48 || ch > 57 { break }
+          if acc > 1677721 {
+            digits = 0
+            break
+          }
+          acc = acc * 10 + (ch - 48)
+          digits = digits + 1
+          p = p + 1
+        }
+        if digits > 0 {
+          found_len = acc
+          break
+        }
+      }
+    }
+    pos = eol + 1
+  }
+  str_free(pfx)
+  return found_len
+}
+
+export fn mcp_decode_msg(raw_h: Int) -> Int {
+  let n = r4_len(raw_h)
+  if n <= 0 { return -1 }
+
+  // Skip leading whitespace
+  let mut start = 0
+  while start < n {
+    let c = r4_get8(raw_h, start)
+    if c == 32 || c == 9 || c == 10 || c == 13 { start = start + 1 } else { break }
+  }
+  if start >= n { return -1 }
+
+  // Newline-delimited JSON fallback if message starts directly with '{'
+  if r4_get8(raw_h, start) == 123 {
+    let mut end = n
+    let mut i = start
+    while i < n {
+      if r4_get8(raw_h, i) == 10 {
+        end = i
+        break
+      }
+      i = i + 1
+    }
+    if end > start && r4_get8(raw_h, end - 1) == 13 {
+      end = end - 1
+    }
+    return str_slice(raw_h, start, end)
+  }
+
+  // Content-Length framing: locate \r\n\r\n
+  let mut sep = -1
+  let mut i = start
+  while i + 3 < n {
+    if r4_get8(raw_h, i) == 13 && r4_get8(raw_h, i + 1) == 10 && r4_get8(raw_h, i + 2) == 13 && r4_get8(raw_h, i + 3) == 10 {
+      sep = i
+      break
+    }
+    i = i + 1
+  }
+  if sep < 0 { return -1 }
+
+  let hdr = str_slice(raw_h, start, sep)
+  let cl = mcp_i_parse_content_length(hdr, r4_len(hdr))
+  str_free(hdr)
+  if cl < 0 { return -1 }
+
+  let body_start = sep + 4
+  if body_start + cl > n { return -1 }
+  return str_slice(raw_h, body_start, body_start + cl)
+}
+
+// --- Subprocess Pipe & Stdio Message Transport ---
+
+export fn mcp_proc_send_msg(proc_h: Int, json_str_h: Int) -> Int {
+  let framed = mcp_encode_msg(json_str_h)
+  let rc = r4_proc_write(proc_h, framed)
+  str_free(framed)
+  return rc
+}
+
+export fn mcp_proc_read_msg(proc_h: Int, timeout_ms: Int) -> Int {
+  let hdr_b = buf_new()
+  let mut json_line_mode = 0
+  while 1 == 1 {
+    let ch_h = r4_proc_read(proc_h, 1, timeout_ms)
+    if ch_h < 0 || r4_len(ch_h) == 0 {
+      if ch_h > 0 { str_free(ch_h) }
+      buf_free(hdr_b)
+      return -1
+    }
+    let b = r4_get8(ch_h, 0)
+    str_free(ch_h)
+    if buf_len(hdr_b) == 0 {
+      if b == 32 || b == 9 || b == 10 || b == 13 {
+        continue
+      }
+      if b == 123 {
+        json_line_mode = 1
+      }
+    }
+    if json_line_mode != 0 {
+      if b == 10 {
+        let out = buf_to_str(hdr_b)
+        buf_free(hdr_b)
+        return out
+      }
+      if b != 13 {
+        buf_push_byte(hdr_b, b)
+      }
+    } else {
+      buf_push_byte(hdr_b, b)
+      let hl = buf_len(hdr_b)
+      if hl >= 4 {
+        let raw = r4_get32(hdr_b, 0)
+        if r4_get8(raw, hl - 4) == 13 && r4_get8(raw, hl - 3) == 10 && r4_get8(raw, hl - 2) == 13 && r4_get8(raw, hl - 1) == 10 {
+          break
+        }
+      }
+      if hl > 16384 {
+        buf_free(hdr_b)
+        return -1
+      }
+    }
+  }
+
+  let hdr = buf_to_str(hdr_b)
+  buf_free(hdr_b)
+  let cl = mcp_i_parse_content_length(hdr, r4_len(hdr))
+  str_free(hdr)
+  if cl < 0 || cl > 16777216 { return -1 }
+
+  let body_b = buf_with_cap(cl)
+  let mut got = 0
+  while got < cl {
+    let chunk = r4_proc_read(proc_h, cl - got, timeout_ms)
+    if chunk < 0 || r4_len(chunk) == 0 {
+      if chunk > 0 { str_free(chunk) }
+      buf_free(body_b)
+      return -1
+    }
+    buf_push_str(body_b, chunk)
+    got = got + r4_len(chunk)
+    str_free(chunk)
+  }
+  let out = buf_to_str(body_b)
+  buf_free(body_b)
+  return out
+}
+
+export fn mcp_stdin_read_msg() -> Int {
+  let hdr_b = buf_new()
+  let mut json_line_mode = 0
+  while 1 == 1 {
+    let b = r4_read()
+    if b < 0 {
+      buf_free(hdr_b)
+      return -1
+    }
+    if buf_len(hdr_b) == 0 {
+      if b == 32 || b == 9 || b == 10 || b == 13 {
+        continue
+      }
+      if b == 123 {
+        json_line_mode = 1
+      }
+    }
+    if json_line_mode != 0 {
+      if b == 10 {
+        let out = buf_to_str(hdr_b)
+        buf_free(hdr_b)
+        return out
+      }
+      if b != 13 {
+        buf_push_byte(hdr_b, b)
+      }
+    } else {
+      buf_push_byte(hdr_b, b)
+      let hl = buf_len(hdr_b)
+      if hl >= 4 {
+        let raw = r4_get32(hdr_b, 0)
+        if r4_get8(raw, hl - 4) == 13 && r4_get8(raw, hl - 3) == 10 && r4_get8(raw, hl - 2) == 13 && r4_get8(raw, hl - 1) == 10 {
+          break
+        }
+      }
+      if hl > 16384 {
+        buf_free(hdr_b)
+        return -1
+      }
+    }
+  }
+
+  let hdr = buf_to_str(hdr_b)
+  buf_free(hdr_b)
+  let cl = mcp_i_parse_content_length(hdr, r4_len(hdr))
+  str_free(hdr)
+  if cl < 0 || cl > 16777216 { return -1 }
+
+  let out = r4_alloc(cl)
+  let mut i = 0
+  while i < cl {
+    let b = r4_read()
+    if b < 0 {
+      r4_free(out)
+      return -1
+    }
+    r4_set8(out, i, b)
+    i = i + 1
+  }
+  return out
+}
+
+export fn mcp_stdout_write_msg(json_str_h: Int) -> Int {
+  let framed = mcp_encode_msg(json_str_h)
+  let n = r4_print_h(framed)
+  str_free(framed)
+  return n
+}
+
+// --- JSON-RPC 2.0 Envelope Builders ---
+
+export fn mcp_make_result(id: Int, result_jval: Int) -> Int {
+  let obj = jobj_new()
+  let k_rpc = "jsonrpc"
+  let v_rpc = "2.0"
+  let k_id = "id"
+  let k_res = "result"
+  jobj_set(obj, k_rpc, jval_str(v_rpc))
+  jobj_set(obj, k_id, jval_int(id))
+  jobj_set(obj, k_res, result_jval)
+  str_free(k_rpc)
+  str_free(v_rpc)
+  str_free(k_id)
+  str_free(k_res)
+  let out = json_stringify(obj)
+  jval_free(obj)
+  return out
+}
+
+export fn mcp_make_tool_result(id: Int, text_h: Int, is_error: Int) -> Int {
+  let item = jobj_new()
+  let k_type = "type"
+  let v_text = "text"
+  let k_text = "text"
+  jobj_set(item, k_type, jval_str(v_text))
+  jobj_set(item, k_text, jval_str(text_h))
+  str_free(k_type)
+  str_free(v_text)
+  str_free(k_text)
+
+  let content = jarr_new()
+  jarr_push(content, item)
+
+  let res = jobj_new()
+  let k_content = "content"
+  let k_is_err = "isError"
+  jobj_set(res, k_content, content)
+  jobj_set(res, k_is_err, jval_bool(is_error))
+  str_free(k_content)
+  str_free(k_is_err)
+
+  return mcp_make_result(id, res)
+}
+
+export fn mcp_make_error(id: Int, code: Int, msg_h: Int) -> Int {
+  let err = jobj_new()
+  let k_code = "code"
+  let k_msg = "message"
+  jobj_set(err, k_code, jval_int(code))
+  jobj_set(err, k_msg, jval_str(msg_h))
+  str_free(k_code)
+  str_free(k_msg)
+
+  let obj = jobj_new()
+  let k_rpc = "jsonrpc"
+  let v_rpc = "2.0"
+  let k_id = "id"
+  let k_err = "error"
+  jobj_set(obj, k_rpc, jval_str(v_rpc))
+  if id >= 0 {
+    jobj_set(obj, k_id, jval_int(id))
+  } else {
+    jobj_set(obj, k_id, jval_null())
+  }
+  jobj_set(obj, k_err, err)
+  str_free(k_rpc)
+  str_free(v_rpc)
+  str_free(k_id)
+  str_free(k_err)
+
+  let out = json_stringify(obj)
+  jval_free(obj)
+  return out
+}
+
+// --- MCP Client API (over subprocess pipes) ---
+
+fn mcp_i_client_call(proc_h: Int, req_id: Int, method_h: Int, params_jval: Int) -> Int {
+  let req = jobj_new()
+  let k_rpc = "jsonrpc"
+  let v_rpc = "2.0"
+  let k_id = "id"
+  let k_method = "method"
+  let k_params = "params"
+  jobj_set(req, k_rpc, jval_str(v_rpc))
+  jobj_set(req, k_id, jval_int(req_id))
+  jobj_set(req, k_method, jval_str(method_h))
+  if params_jval > 0 {
+    jobj_set(req, k_params, params_jval)
+  } else {
+    jobj_set(req, k_params, jobj_new())
+  }
+  str_free(k_rpc)
+  str_free(v_rpc)
+  str_free(k_id)
+  str_free(k_method)
+  str_free(k_params)
+
+  let wire = json_stringify(req)
+  jval_free(req)
+
+  let sent = mcp_proc_send_msg(proc_h, wire)
+  str_free(wire)
+  if sent < 0 { return -1 }
+
+  let raw_resp = mcp_proc_read_msg(proc_h, 5000)
+  if raw_resp < 0 { return -1 }
+  let parsed = json_parse(raw_resp)
+  str_free(raw_resp)
+  if json_is_err(parsed) != 0 {
+    jval_free(parsed)
+    return -1
+  }
+  return parsed
+}
+
+export fn mcp_client_init(proc_h: Int, client_name_h: Int, client_ver_h: Int) -> Int {
+  let cinfo = jobj_new()
+  let k_name = "name"
+  let k_ver = "version"
+  jobj_set(cinfo, k_name, jval_str(client_name_h))
+  jobj_set(cinfo, k_ver, jval_str(client_ver_h))
+  str_free(k_name)
+  str_free(k_ver)
+
+  let params = jobj_new()
+  let k_pv = "protocolVersion"
+  let v_pv = "2024-11-05"
+  let k_caps = "capabilities"
+  let k_ci = "clientInfo"
+  jobj_set(params, k_pv, jval_str(v_pv))
+  jobj_set(params, k_caps, jobj_new())
+  jobj_set(params, k_ci, cinfo)
+  str_free(k_pv)
+  str_free(v_pv)
+  str_free(k_caps)
+  str_free(k_ci)
+
+  let m_init = "initialize"
+  let resp = mcp_i_client_call(proc_h, 1, m_init, params)
+  str_free(m_init)
+  if resp < 0 { return -1 }
+
+  // Send notifications/initialized per MCP specification
+  let notif = jobj_new()
+  let k_rpc = "jsonrpc"
+  let v_rpc = "2.0"
+  let k_method = "method"
+  let v_notif = "notifications/initialized"
+  jobj_set(notif, k_rpc, jval_str(v_rpc))
+  jobj_set(notif, k_method, jval_str(v_notif))
+  str_free(k_rpc)
+  str_free(v_rpc)
+  str_free(k_method)
+  str_free(v_notif)
+
+  let nwire = json_stringify(notif)
+  jval_free(notif)
+  mcp_proc_send_msg(proc_h, nwire)
+  str_free(nwire)
+  return resp
+}
+
+export fn mcp_list_tools(proc_h: Int, req_id: Int) -> Int {
+  let m = "tools/list"
+  let resp = mcp_i_client_call(proc_h, req_id, m, 0)
+  str_free(m)
+  return resp
+}
+
+export fn mcp_call_tool(proc_h: Int, req_id: Int, tool_name_h: Int, args_jobj: Int) -> Int {
+  let params = jobj_new()
+  let k_name = "name"
+  let k_args = "arguments"
+  jobj_set(params, k_name, jval_str(tool_name_h))
+  if args_jobj > 0 {
+    jobj_set(params, k_args, args_jobj)
+  } else {
+    jobj_set(params, k_args, jobj_new())
+  }
+  str_free(k_name)
+  str_free(k_args)
+
+  let m = "tools/call"
+  let resp = mcp_i_client_call(proc_h, req_id, m, params)
+  str_free(m)
+  return resp
+}
+
+// --- MCP Server Registry & Dispatcher ---
+// Server handle layout (24 bytes = 6 words):
+//   [0]=name_h, [1]=ver_h, [2]=tool_names_vec, [3]=tool_descs_vec,
+//   [4]=tool_schemas_vec, [5]=tool_index_smap
+
+export fn mcp_server_new(name_h: Int, version_h: Int) -> Int {
+  let srv = r4_alloc(24)
+  r4_set32(srv, 0, str_from_lit(name_h))
+  r4_set32(srv, 1, str_from_lit(version_h))
+  r4_set32(srv, 2, vec_new())
+  r4_set32(srv, 3, vec_new())
+  r4_set32(srv, 4, vec_new())
+  r4_set32(srv, 5, smap_new())
+  return srv
+}
+
+export fn mcp_server_register_tool(srv: Int, name_h: Int, desc_h: Int, schema_json_h: Int) -> Int {
+  let names = r4_get32(srv, 2)
+  let descs = r4_get32(srv, 3)
+  let schemas = r4_get32(srv, 4)
+  let idx_map = r4_get32(srv, 5)
+  let idx = vec_len(names)
+  vec_push(names, str_from_lit(name_h))
+  vec_push(descs, str_from_lit(desc_h))
+  vec_push(schemas, str_from_lit(schema_json_h))
+  smap_put(idx_map, name_h, idx)
+  return idx
+}
+
+export fn mcp_server_has_tool(srv: Int, name_h: Int) -> Int {
+  return smap_has(r4_get32(srv, 5), name_h)
+}
+
+export fn mcp_server_free(srv: Int) -> Int {
+  if srv <= 0 { return 0 }
+  str_free(r4_get32(srv, 0))
+  str_free(r4_get32(srv, 1))
+  let names = r4_get32(srv, 2)
+  let descs = r4_get32(srv, 3)
+  let schemas = r4_get32(srv, 4)
+  let n = vec_len(names)
+  let mut i = 0
+  while i < n {
+    str_free(vec_get(names, i))
+    str_free(vec_get(descs, i))
+    str_free(vec_get(schemas, i))
+    i = i + 1
+  }
+  vec_free(names)
+  vec_free(descs)
+  vec_free(schemas)
+  smap_free(r4_get32(srv, 5))
+  return r4_free(srv)
+}
+
+export fn mcp_server_dispatch(srv: Int, req_json_h: Int) -> Int {
+  let req = json_parse(req_json_h)
+  if json_is_err(req) != 0 {
+    jval_free(req)
+    let emsg = "parse error"
+    let out = mcp_make_error(-1, -32700, emsg)
+    str_free(emsg)
+    return out
+  }
+  if jval_kind(req) != JSON_OBJ {
+    jval_free(req)
+    let emsg = "invalid request"
+    let out = mcp_make_error(-1, -32600, emsg)
+    str_free(emsg)
+    return out
+  }
+
+  let k_id = "id"
+  let k_method = "method"
+  let mut req_id = -1
+  if jobj_has(req, k_id) != 0 {
+    let id_v = jobj_get(req, k_id)
+    if jval_kind(id_v) == JSON_INT {
+      req_id = jval_as_int(id_v)
+    }
+  }
+  str_free(k_id)
+
+  if jobj_has(req, k_method) == 0 || jval_kind(jobj_get(req, k_method)) != JSON_STR {
+    str_free(k_method)
+    jval_free(req)
+    let emsg = "missing method"
+    let out = mcp_make_error(req_id, -32600, emsg)
+    str_free(emsg)
+    return out
+  }
+
+  let method = str_from_lit(jval_as_str(jobj_get(req, k_method)))
+  str_free(k_method)
+
+  let m_init = "initialize"
+  let m_notif = "notifications/initialized"
+  let m_ping = "ping"
+  let m_list = "tools/list"
+  let m_call = "tools/call"
+
+  let mut out = 0
+  if str_eq(method, m_notif) != 0 {
+    out = MCP_DISPATCH_NONE
+  } else if str_eq(method, m_init) != 0 {
+    let sinfo = jobj_new()
+    let kn = "name"
+    let kv = "version"
+    jobj_set(sinfo, kn, jval_str(r4_get32(srv, 0)))
+    jobj_set(sinfo, kv, jval_str(r4_get32(srv, 1)))
+    str_free(kn)
+    str_free(kv)
+
+    let caps = jobj_new()
+    let kt = "tools"
+    jobj_set(caps, kt, jobj_new())
+    str_free(kt)
+
+    let res = jobj_new()
+    let kpv = "protocolVersion"
+    let vpv = "2024-11-05"
+    let kcaps = "capabilities"
+    let ksi = "serverInfo"
+    jobj_set(res, kpv, jval_str(vpv))
+    jobj_set(res, kcaps, caps)
+    jobj_set(res, ksi, sinfo)
+    str_free(kpv)
+    str_free(vpv)
+    str_free(kcaps)
+    str_free(ksi)
+
+    out = mcp_make_result(req_id, res)
+  } else if str_eq(method, m_ping) != 0 {
+    out = mcp_make_result(req_id, jobj_new())
+  } else if str_eq(method, m_list) != 0 {
+    let tools_arr = jarr_new()
+    let names = r4_get32(srv, 2)
+    let descs = r4_get32(srv, 3)
+    let schemas = r4_get32(srv, 4)
+    let n = vec_len(names)
+    let kn = "name"
+    let kd = "description"
+    let ks = "inputSchema"
+    let mut i = 0
+    while i < n {
+      let item = jobj_new()
+      jobj_set(item, kn, jval_str(vec_get(names, i)))
+      jobj_set(item, kd, jval_str(vec_get(descs, i)))
+      let sch = json_parse(vec_get(schemas, i))
+      if json_is_err(sch) == 0 {
+        jobj_set(item, ks, sch)
+      } else {
+        jval_free(sch)
+        jobj_set(item, ks, jobj_new())
+      }
+      jarr_push(tools_arr, item)
+      i = i + 1
+    }
+    str_free(kn)
+    str_free(kd)
+    str_free(ks)
+
+    let res = jobj_new()
+    let kt = "tools"
+    jobj_set(res, kt, tools_arr)
+    str_free(kt)
+    out = mcp_make_result(req_id, res)
+  } else if str_eq(method, m_call) != 0 {
+    let kp = "params"
+    let kn = "name"
+    let mut valid_tool = 0
+    if jobj_has(req, kp) != 0 {
+      let params = jobj_get(req, kp)
+      if jval_kind(params) == JSON_OBJ && jobj_has(params, kn) != 0 {
+        let tn = jobj_get(params, kn)
+        if jval_kind(tn) == JSON_STR && mcp_server_has_tool(srv, jval_as_str(tn)) != 0 {
+          valid_tool = 1
+        }
+      }
+    }
+    str_free(kp)
+    str_free(kn)
+    if valid_tool != 0 {
+      out = MCP_DISPATCH_TOOL_CALL
+    } else {
+      let emsg = "unknown tool"
+      out = mcp_make_error(req_id, -32602, emsg)
+      str_free(emsg)
+    }
+  } else {
+    let emsg = "method not found"
+    out = mcp_make_error(req_id, -32601, emsg)
+    str_free(emsg)
+  }
+
+  str_free(m_init)
+  str_free(m_notif)
+  str_free(m_ping)
+  str_free(m_list)
+  str_free(m_call)
+  str_free(method)
+  jval_free(req)
+  return out
+}

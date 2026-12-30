@@ -1,0 +1,725 @@
+// Runelle Stage-4 Standard Library: HTTP/1.1 Client/Parser, Chunked Decoding & SSE Streaming
+// Built on stdlib/stage4/{buf,vec,str,hashmap} + runtime-stage4-agent.c.
+module http
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+extern fn r4_net_connect(host_h: Int, port: Int, timeout_ms: Int) -> Int
+extern fn r4_net_send(fd: Int, data_h: Int) -> Int
+extern fn r4_net_recv(fd: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_net_close(fd: Int) -> Int
+extern fn r4_tls_connect(fd: Int, sni_h: Int, ca_file_or_neg1: Int, verify_mode: Int) -> Int
+extern fn r4_tls_send(tls_h: Int, data_h: Int) -> Int
+extern fn r4_tls_recv(tls_h: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_tls_close(tls_h: Int) -> Int
+extern fn r4_vsys_is_enabled() -> Int
+extern fn r4_vsys_get_http(key_h: Int) -> Int
+
+// --- String & ASCII Helpers ---
+
+export fn http_ascii_lower(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c >= 65 && c <= 90 {
+      r4_set8(out, i, c + 32)
+    } else {
+      r4_set8(out, i, c)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn http_i_find_bytes_from(hay: Int, start: Int, b0: Int, b1: Int) -> Int {
+  let n = r4_len(hay)
+  let mut i = start
+  while i + 1 < n {
+    if r4_get8(hay, i) == b0 && r4_get8(hay, i + 1) == b1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn http_i_find_crlf2(hay: Int) -> Int {
+  let n = r4_len(hay)
+  let mut i = 0
+  while i + 3 < n {
+    if r4_get8(hay, i) == 13 && r4_get8(hay, i + 1) == 10 && r4_get8(hay, i + 2) == 13 && r4_get8(hay, i + 3) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn http_i_hex_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn http_i_parse_uint_slice(s: Int, start: Int, end: Int) -> Int {
+  let mut i = start
+  while i < end {
+    let c = r4_get8(s, i)
+    if c == 32 || c == 9 { i = i + 1 } else { break }
+  }
+  let mut j = end
+  while j > i {
+    let c = r4_get8(s, j - 1)
+    if c == 32 || c == 9 { j = j - 1 } else { break }
+  }
+  if i >= j { return -1 }
+  let mut acc = 0
+  while i < j {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    if acc > 214748364 { return -1 }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  return acc
+}
+
+fn http_i_trim_slice(s: Int, start: Int, end: Int) -> Int {
+  let mut a = start
+  let mut b = end
+  while a < b {
+    let c = r4_get8(s, a)
+    if c == 32 || c == 9 { a = a + 1 } else { break }
+  }
+  while b > a {
+    let c = r4_get8(s, b - 1)
+    if c == 32 || c == 9 { b = b - 1 } else { break }
+  }
+  return str_slice(s, a, b)
+}
+
+fn http_i_contains_ci(hay: Int, needle_lower: Int) -> Int {
+  let low = http_ascii_lower(hay)
+  let pos = str_find(low, needle_lower)
+  str_free(low)
+  if pos >= 0 { return 1 }
+  return 0
+}
+
+// --- HTTP/1.1 Request Builder ---
+
+export fn http_build_request(method_h: Int, path_h: Int, host_h: Int, extra_headers_h: Int, body_h: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, method_h)
+  buf_push_byte(b, 32)
+  buf_push_str(b, path_h)
+  buf_push_str(b, " HTTP/1.1\r\nHost: ")
+  buf_push_str(b, host_h)
+  buf_push_str(b, "\r\nConnection: close\r\n")
+  if extra_headers_h > 0 {
+    let el = r4_len(extra_headers_h)
+    if el > 0 {
+      buf_push_str(b, extra_headers_h)
+      if el < 2 || r4_get8(extra_headers_h, el - 2) != 13 || r4_get8(extra_headers_h, el - 1) != 10 {
+        buf_push_str(b, "\r\n")
+      }
+    }
+  }
+  if body_h > 0 {
+    let bl = r4_len(body_h)
+    if bl > 0 {
+      buf_push_str(b, "Content-Length: ")
+      buf_push_i32(b, bl)
+      buf_push_str(b, "\r\n")
+    }
+  }
+  buf_push_str(b, "\r\n")
+  if body_h > 0 && r4_len(body_h) > 0 {
+    buf_push_str(b, body_h)
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+// --- Incremental Chunked Transfer-Encoding Decoder ---
+// Handle layout (16 bytes = 4 words):
+//   [0]=in_buf, [1]=in_off, [2]=state (0=size, 1=data, 2=crlf, 3=done), [3]=rem
+
+export fn http_chunk_dec_new() -> Int {
+  let dec = r4_alloc(16)
+  r4_set32(dec, 0, buf_new())
+  r4_set32(dec, 1, 0)
+  r4_set32(dec, 2, 0)
+  r4_set32(dec, 3, 0)
+  return dec
+}
+
+export fn http_chunk_dec_done(dec: Int) -> Int {
+  if r4_get32(dec, 2) == 3 { return 1 }
+  return 0
+}
+
+export fn http_chunk_dec_free(dec: Int) -> Int {
+  buf_free(r4_get32(dec, 0))
+  return r4_free(dec)
+}
+
+export fn http_chunk_dec_feed(dec: Int, chunk_h: Int) -> Int {
+  let in_buf = r4_get32(dec, 0)
+  if r4_len(chunk_h) > 0 {
+    buf_push_str(in_buf, chunk_h)
+  }
+  let out = buf_new()
+  let mut in_off = r4_get32(dec, 1)
+  let mut state = r4_get32(dec, 2)
+  let mut rem = r4_get32(dec, 3)
+
+  while state != 3 {
+    let total = buf_len(in_buf)
+    let raw_data = r4_get32(in_buf, 0)
+    if state == 0 {
+      let mut crlf = -1
+      let mut k = in_off
+      while k + 1 < total {
+        if r4_get8(raw_data, k) == 13 && r4_get8(raw_data, k + 1) == 10 {
+          crlf = k
+          break
+        }
+        k = k + 1
+      }
+      if crlf < 0 { break }
+      let mut p = in_off
+      while p < crlf && (r4_get8(raw_data, p) == 32 || r4_get8(raw_data, p) == 9) {
+        p = p + 1
+      }
+      let mut digits = 0
+      let mut sz = 0
+      while p < crlf {
+        let ch = r4_get8(raw_data, p)
+        if ch == 59 || ch == 32 || ch == 9 { break }
+        let d = http_i_hex_digit(ch)
+        if d < 0 {
+          buf_free(out)
+          return -1
+        }
+        if sz > 134217727 {
+          buf_free(out)
+          return -1
+        }
+        sz = (sz << 4) | d
+        digits = digits + 1
+        p = p + 1
+      }
+      if digits == 0 {
+        buf_free(out)
+        return -1
+      }
+      in_off = crlf + 2
+      if sz == 0 {
+        state = 3
+      } else {
+        rem = sz
+        state = 1
+      }
+    } else if state == 1 {
+      let avail = total - in_off
+      if avail <= 0 { break }
+      let take = if avail < rem { avail } else { rem }
+      let mut i = 0
+      while i < take {
+        buf_push_byte(out, r4_get8(raw_data, in_off + i))
+        i = i + 1
+      }
+      in_off = in_off + take
+      rem = rem - take
+      if rem == 0 {
+        state = 2
+      }
+    } else if state == 2 {
+      if total - in_off < 2 { break }
+      if r4_get8(raw_data, in_off) != 13 || r4_get8(raw_data, in_off + 1) != 10 {
+        buf_free(out)
+        return -1
+      }
+      in_off = in_off + 2
+      state = 0
+    }
+  }
+
+  // Compact unconsumed bytes in in_buf
+  let total_end = buf_len(in_buf)
+  if in_off > 0 {
+    let left = total_end - in_off
+    if left > 0 {
+      let raw_data = r4_get32(in_buf, 0)
+      r4_copy(raw_data, 0, raw_data, in_off, left)
+    }
+    r4_set32(in_buf, 1, left)
+    in_off = 0
+  }
+
+  r4_set32(dec, 1, in_off)
+  r4_set32(dec, 2, state)
+  r4_set32(dec, 3, rem)
+
+  let res = buf_to_str(out)
+  buf_free(out)
+  return res
+}
+
+export fn http_decode_chunked(raw_h: Int) -> Int {
+  let dec = http_chunk_dec_new()
+  let out = http_chunk_dec_feed(dec, raw_h)
+  let ok = http_chunk_dec_done(dec)
+  http_chunk_dec_free(dec)
+  if out < 0 || ok == 0 {
+    if out > 0 { str_free(out) }
+    return -1
+  }
+  return out
+}
+
+// --- HTTP/1.1 Response Parser ---
+// Handle layout (24 bytes = 6 words):
+//   [0]=status_code, [1]=headers_smap (lowercase -> str_h), [2]=vals_vec,
+//   [3]=body_h, [4]=body_start_off, [5]=is_chunked
+
+fn http_i_parse_response_impl(raw_h: Int, decode_body: Int) -> Int {
+  let hdr_end = http_i_find_crlf2(raw_h)
+  if hdr_end < 0 { return -1 }
+
+  let line_end = http_i_find_bytes_from(raw_h, 0, 13, 10)
+  if line_end < 0 || line_end > hdr_end { return -1 }
+
+  // Find first space in status line: "HTTP/1.1 200 OK"
+  let mut sp1 = -1
+  let mut i = 0
+  while i < line_end {
+    if r4_get8(raw_h, i) == 32 {
+      sp1 = i
+      break
+    }
+    i = i + 1
+  }
+  if sp1 < 0 || sp1 + 4 > line_end { return -1 }
+
+  let mut sp2 = line_end
+  i = sp1 + 1
+  while i < line_end {
+    if r4_get8(raw_h, i) == 32 {
+      sp2 = i
+      break
+    }
+    i = i + 1
+  }
+  let status = http_i_parse_uint_slice(raw_h, sp1 + 1, sp2)
+  if status < 100 || status > 599 { return -1 }
+
+  let hmap = smap_new()
+  let vals = vec_new()
+
+  let mut pos = line_end + 2
+  while pos < hdr_end {
+    let mut nl = http_i_find_bytes_from(raw_h, pos, 13, 10)
+    if nl < 0 || nl > hdr_end { nl = hdr_end }
+    let mut colon = -1
+    let mut k = pos
+    while k < nl {
+      if r4_get8(raw_h, k) == 58 {
+        colon = k
+        break
+      }
+      k = k + 1
+    }
+    if colon > pos {
+      let raw_name = http_i_trim_slice(raw_h, pos, colon)
+      let lname = http_ascii_lower(raw_name)
+      str_free(raw_name)
+      let val = http_i_trim_slice(raw_h, colon + 1, nl)
+      vec_push(vals, val)
+      smap_put(hmap, lname, val)
+      str_free(lname)
+    }
+    pos = nl + 2
+  }
+
+  let body_off = hdr_end + 4
+  let total_len = r4_len(raw_h)
+
+  let te_key = "transfer-encoding"
+  let cl_key = "content-length"
+  let mut is_chunked = 0
+  if smap_has(hmap, te_key) != 0 {
+    let te_val = smap_get(hmap, te_key)
+    let ck_lit = "chunked"
+    if http_i_contains_ci(te_val, ck_lit) != 0 {
+      is_chunked = 1
+    }
+    str_free(ck_lit)
+  }
+  str_free(te_key)
+
+  let mut body = 0
+  if decode_body == 0 {
+    body = r4_alloc(0)
+  } else {
+    let raw_body = str_slice(raw_h, body_off, total_len)
+    if is_chunked != 0 {
+      body = http_decode_chunked(raw_body)
+      str_free(raw_body)
+    } else if smap_has(hmap, cl_key) != 0 {
+      let cl_val = smap_get(hmap, cl_key)
+      let cl = http_i_parse_uint_slice(cl_val, 0, r4_len(cl_val))
+      if cl >= 0 && cl < r4_len(raw_body) {
+        body = str_slice(raw_body, 0, cl)
+        str_free(raw_body)
+      } else {
+        body = raw_body
+      }
+    } else {
+      body = raw_body
+    }
+  }
+  str_free(cl_key)
+
+  if body < 0 {
+    let nvals = vec_len(vals)
+    let mut vi = 0
+    while vi < nvals {
+      str_free(vec_get(vals, vi))
+      vi = vi + 1
+    }
+    vec_free(vals)
+    smap_free(hmap)
+    return -1
+  }
+
+  let resp = r4_alloc(24)
+  r4_set32(resp, 0, status)
+  r4_set32(resp, 1, hmap)
+  r4_set32(resp, 2, vals)
+  r4_set32(resp, 3, body)
+  r4_set32(resp, 4, body_off)
+  r4_set32(resp, 5, is_chunked)
+  return resp
+}
+
+export fn http_parse_headers(raw_h: Int) -> Int {
+  return http_i_parse_response_impl(raw_h, 0)
+}
+
+export fn http_parse_response(raw_h: Int) -> Int {
+  return http_i_parse_response_impl(raw_h, 1)
+}
+
+export fn http_resp_status(resp: Int) -> Int {
+  return r4_get32(resp, 0)
+}
+
+export fn http_resp_headers(resp: Int) -> Int {
+  return r4_get32(resp, 1)
+}
+
+export fn http_resp_header(resp: Int, name_h: Int) -> Int {
+  let lname = http_ascii_lower(name_h)
+  let hmap = r4_get32(resp, 1)
+  let mut out = -1
+  if smap_has(hmap, lname) != 0 {
+    out = smap_get(hmap, lname)
+  }
+  str_free(lname)
+  return out
+}
+
+export fn http_resp_body(resp: Int) -> Int {
+  return r4_get32(resp, 3)
+}
+
+export fn http_resp_is_chunked(resp: Int) -> Int {
+  return r4_get32(resp, 5)
+}
+
+export fn http_resp_free(resp: Int) -> Int {
+  if resp <= 0 { return 0 }
+  let vals = r4_get32(resp, 2)
+  let n = vec_len(vals)
+  let mut i = 0
+  while i < n {
+    str_free(vec_get(vals, i))
+    i = i + 1
+  }
+  vec_free(vals)
+  smap_free(r4_get32(resp, 1))
+  str_free(r4_get32(resp, 3))
+  return r4_free(resp)
+}
+
+// --- Network Transport Helpers ---
+
+export fn http_read_all_tcp(fd: Int, timeout_ms: Int) -> Int {
+  let b = buf_new()
+  while 1 == 1 {
+    let chunk = r4_net_recv(fd, 8192, timeout_ms)
+    if chunk < 0 {
+      buf_free(b)
+      return -1
+    }
+    if r4_len(chunk) == 0 {
+      str_free(chunk)
+      break
+    }
+    buf_push_str(b, chunk)
+    str_free(chunk)
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+export fn http_read_all_tls(tls_h: Int, timeout_ms: Int) -> Int {
+  let b = buf_new()
+  while 1 == 1 {
+    let chunk = r4_tls_recv(tls_h, 8192, timeout_ms)
+    if chunk < 0 {
+      buf_free(b)
+      return -1
+    }
+    if r4_len(chunk) == 0 {
+      str_free(chunk)
+      break
+    }
+    buf_push_str(b, chunk)
+    str_free(chunk)
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+export fn http_send_tls(host_h: Int, port: Int, req_h: Int, ca_file_or_neg1: Int, verify_mode: Int, timeout_ms: Int) -> Int {
+  let fd = r4_net_connect(host_h, port, timeout_ms)
+  if fd < 0 { return -1 }
+  let tls = r4_tls_connect(fd, host_h, ca_file_or_neg1, verify_mode)
+  if tls < 0 {
+    r4_net_close(fd)
+    return -1
+  }
+  let sent = r4_tls_send(tls, req_h)
+  if sent < 0 {
+    r4_tls_close(tls)
+    return -1
+  }
+  let raw = http_read_all_tls(tls, timeout_ms)
+  r4_tls_close(tls)
+  if raw < 0 { return -1 }
+  let resp = http_parse_response(raw)
+  str_free(raw)
+  return resp
+}
+
+export fn http_get_https(host_h: Int, port: Int, path_h: Int, ca_file_or_neg1: Int, verify_mode: Int) -> Int {
+  let m = "GET"
+  let req = http_build_request(m, path_h, host_h, 0, 0)
+  str_free(m)
+  let resp = http_send_tls(host_h, port, req, ca_file_or_neg1, verify_mode, 5000)
+  str_free(req)
+  return resp
+}
+
+export fn http_vsys_request(method_h: Int, path_h: Int) -> Int {
+  if r4_vsys_is_enabled() == 0 { return -1 }
+  let kb = buf_new()
+  buf_push_str(kb, method_h)
+  buf_push_byte(kb, 32)
+  buf_push_str(kb, path_h)
+  let key = buf_to_str(kb)
+  buf_free(kb)
+  let raw = r4_vsys_get_http(key)
+  str_free(key)
+  if raw < 0 { return -1 }
+  let resp = http_parse_response(raw)
+  str_free(raw)
+  return resp
+}
+
+// --- Streaming SSE (Server-Sent Events) Parser ---
+// Handle layout (24 bytes = 6 words):
+//   [0]=line_buf, [1]=cur_event_h (0 if default), [2]=cur_data_buf,
+//   [3]=has_data (0|1), [4]=types_vec, [5]=datas_vec
+
+export fn sse_parser_new() -> Int {
+  let p = r4_alloc(24)
+  r4_set32(p, 0, buf_new())
+  r4_set32(p, 1, 0)
+  r4_set32(p, 2, buf_new())
+  r4_set32(p, 3, 0)
+  r4_set32(p, 4, vec_new())
+  r4_set32(p, 5, vec_new())
+  return p
+}
+
+fn sse_i_dispatch(p: Int) -> Int {
+  if r4_get32(p, 3) == 0 {
+    let cur_ev = r4_get32(p, 1)
+    if cur_ev > 0 {
+      str_free(cur_ev)
+      r4_set32(p, 1, 0)
+    }
+    return 0
+  }
+  let mut ev = r4_get32(p, 1)
+  if ev <= 0 {
+    ev = "message"
+  }
+  let data_s = buf_to_str(r4_get32(p, 2))
+  vec_push(r4_get32(p, 4), ev)
+  vec_push(r4_get32(p, 5), data_s)
+  r4_set32(p, 1, 0)
+  buf_clear(r4_get32(p, 2))
+  r4_set32(p, 3, 0)
+  return 1
+}
+
+fn sse_i_process_line(p: Int, line_h: Int) -> Int {
+  let mut n = r4_len(line_h)
+  if n > 0 && r4_get8(line_h, n - 1) == 13 {
+    n = n - 1
+  }
+  if n == 0 {
+    return sse_i_dispatch(p)
+  }
+  if r4_get8(line_h, 0) == 58 {
+    // SSE comment line
+    return 0
+  }
+  let mut colon = -1
+  let mut i = 0
+  while i < n {
+    if r4_get8(line_h, i) == 58 {
+      colon = i
+      break
+    }
+    i = i + 1
+  }
+  let fname_end = if colon >= 0 { colon } else { n }
+  let fname = str_slice(line_h, 0, fname_end)
+  let mut vstart = n
+  if colon >= 0 {
+    vstart = colon + 1
+    if vstart < n && r4_get8(line_h, vstart) == 32 {
+      vstart = vstart + 1
+    }
+  }
+  let fval = str_slice(line_h, vstart, n)
+
+  let k_data = "data"
+  let k_event = "event"
+  if str_eq(fname, k_data) != 0 {
+    let db = r4_get32(p, 2)
+    if r4_get32(p, 3) != 0 {
+      buf_push_byte(db, 10)
+    }
+    buf_push_str(db, fval)
+    r4_set32(p, 3, 1)
+    str_free(fval)
+  } else if str_eq(fname, k_event) != 0 {
+    let old_ev = r4_get32(p, 1)
+    if old_ev > 0 { str_free(old_ev) }
+    r4_set32(p, 1, fval)
+  } else {
+    str_free(fval)
+  }
+  str_free(k_data)
+  str_free(k_event)
+  str_free(fname)
+  return 0
+}
+
+export fn sse_parser_feed(p: Int, chunk_h: Int) -> Int {
+  let lb = r4_get32(p, 0)
+  let n = r4_len(chunk_h)
+  let mut added = 0
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(chunk_h, i)
+    if c == 10 {
+      let line = buf_to_str(lb)
+      buf_clear(lb)
+      added = added + sse_i_process_line(p, line)
+      str_free(line)
+    } else {
+      buf_push_byte(lb, c)
+    }
+    i = i + 1
+  }
+  return added
+}
+
+export fn sse_parser_finish(p: Int) -> Int {
+  let lb = r4_get32(p, 0)
+  if buf_len(lb) > 0 {
+    let line = buf_to_str(lb)
+    buf_clear(lb)
+    sse_i_process_line(p, line)
+    str_free(line)
+  }
+  sse_i_dispatch(p)
+  return vec_len(r4_get32(p, 4))
+}
+
+export fn sse_parser_count(p: Int) -> Int {
+  return vec_len(r4_get32(p, 4))
+}
+
+export fn sse_parser_event_type(p: Int, idx: Int) -> Int {
+  return vec_get(r4_get32(p, 4), idx)
+}
+
+export fn sse_parser_event_data(p: Int, idx: Int) -> Int {
+  return vec_get(r4_get32(p, 5), idx)
+}
+
+export fn sse_parser_free(p: Int) -> Int {
+  if p <= 0 { return 0 }
+  buf_free(r4_get32(p, 0))
+  let cur_ev = r4_get32(p, 1)
+  if cur_ev > 0 { str_free(cur_ev) }
+  buf_free(r4_get32(p, 2))
+  let tv = r4_get32(p, 4)
+  let dv = r4_get32(p, 5)
+  let n = vec_len(tv)
+  let mut i = 0
+  while i < n {
+    str_free(vec_get(tv, i))
+    str_free(vec_get(dv, i))
+    i = i + 1
+  }
+  vec_free(tv)
+  vec_free(dv)
+  return r4_free(p)
+}
+
+export fn sse_parse_all(body_h: Int) -> Int {
+  let p = sse_parser_new()
+  sse_parser_feed(p, body_h)
+  sse_parser_finish(p)
+  return p
+}
+
+export fn sse_is_done(data_h: Int) -> Int {
+  let done_s = "[DONE]"
+  let eq = str_eq(data_h, done_s)
+  str_free(done_s)
+  return eq
+}

@@ -1,0 +1,539 @@
+// Runelle Stage-4 Native CLI App: rgrep — Fast Fixed-String Line Search
+// Built on stdlib/stage4/{mem,str,buf,io}.runelle
+// Compiled natively by rc4opt_3 -> standalone ELF64 binary (NEEDED: [libc.so.6], GNU_STACK RW).
+//
+// Usage:
+//   rgrep [-c] [-n] [-i] [--] <pattern> <file...>
+//
+// Flags:
+//   -c   Print only a count of matching lines per file
+//   -n   Prefix each matching line with its 1-based line number
+//   -i   ASCII case-insensitive matching
+//
+// Exit codes (GNU grep compatible):
+//   0    At least one line matched (and no file errors)
+//   1    No lines matched (and no file errors)
+//   2    Usage error, unknown flag, or missing/unreadable file
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+fn rgrep_usage() -> Int {
+  io_eprint("Usage: rgrep [-c] [-n] [-i] [--] <pattern> <file...>\n")
+  return 2
+}
+
+fn rgrep_ascii_lower(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return c + 32 }
+  return c
+}
+
+// Fast 4-byte-aligned forward search for '\n' (0x0a) in data[pos..n).
+// Returns index of '\n', or n if not found.
+fn rgrep_find_nl(data: Int, pos: Int, n: Int) -> Int {
+  let mut p = pos
+  while p < n && (p & 3) != 0 {
+    if r4_get8(data, p) == 10 { return p }
+    p = p + 1
+  }
+  while p + 4 <= n {
+    let x = r4_get32(data, p >> 2) ^ 0x0a0a0a0a
+    if (x & 255) == 0 { return p }
+    if (x & 65280) == 0 { return p + 1 }
+    if (x & 16711680) == 0 { return p + 2 }
+    if shr(x, 24) == 0 { return p + 3 }
+    p = p + 4
+  }
+  while p < n {
+    if r4_get8(data, p) == 10 { return p }
+    p = p + 1
+  }
+  return n
+}
+
+// Fast 4-byte-aligned backward search for the start of the line containing pos.
+fn rgrep_find_line_start(data: Int, pos: Int) -> Int {
+  let mut p = pos - 1
+  while p >= 0 && (p & 3) != 3 {
+    if r4_get8(data, p) == 10 { return p + 1 }
+    p = p - 1
+  }
+  while p >= 3 {
+    let x = r4_get32(data, p >> 2) ^ 0x0a0a0a0a
+    if shr(x, 24) == 0 { return p + 1 }
+    if (x & 16711680) == 0 { return p }
+    if (x & 65280) == 0 { return p - 1 }
+    if (x & 255) == 0 { return p - 2 }
+    p = p - 4
+  }
+  while p >= 0 {
+    if r4_get8(data, p) == 10 { return p + 1 }
+    p = p - 1
+  }
+  return 0
+}
+
+// Fast 4-byte-aligned '\n' counter over data[start..end).
+fn rgrep_count_nl(data: Int, start: Int, end: Int) -> Int {
+  let mut p = start
+  let mut cnt = 0
+  while p < end && (p & 3) != 0 {
+    if r4_get8(data, p) == 10 { cnt = cnt + 1 }
+    p = p + 1
+  }
+  while p + 4 <= end {
+    let x = r4_get32(data, p >> 2) ^ 0x0a0a0a0a
+    if (x & 255) == 0 { cnt = cnt + 1 }
+    if (x & 65280) == 0 { cnt = cnt + 1 }
+    if (x & 16711680) == 0 { cnt = cnt + 1 }
+    if shr(x, 24) == 0 { cnt = cnt + 1 }
+    p = p + 4
+  }
+  while p < end {
+    if r4_get8(data, p) == 10 { cnt = cnt + 1 }
+    p = p + 1
+  }
+  return cnt
+}
+
+// Fast 4-byte-aligned single-byte search (case-sensitive).
+fn rgrep_find_byte_cs(data: Int, n: Int, start: Int, target: Int) -> Int {
+  let mut p = start
+  while p < n && (p & 3) != 0 {
+    if r4_get8(data, p) == target { return p }
+    p = p + 1
+  }
+  let mask4 = (target << 24) | (target << 16) | (target << 8) | target
+  while p + 4 <= n {
+    let x = r4_get32(data, p >> 2) ^ mask4
+    if (x & 255) == 0 { return p }
+    if (x & 65280) == 0 { return p + 1 }
+    if (x & 16711680) == 0 { return p + 2 }
+    if shr(x, 24) == 0 { return p + 3 }
+    p = p + 4
+  }
+  while p < n {
+    if r4_get8(data, p) == target { return p }
+    p = p + 1
+  }
+  return -1
+}
+
+// Fast 4-byte-aligned single-byte search (ASCII case-insensitive, target_lo already lowercase).
+fn rgrep_find_byte_ci(data: Int, n: Int, start: Int, target_lo: Int) -> Int {
+  if target_lo < 97 || target_lo > 122 {
+    return rgrep_find_byte_cs(data, n, start, target_lo)
+  }
+  let mut p = start
+  while p < n && (p & 3) != 0 {
+    if (r4_get8(data, p) | 32) == target_lo { return p }
+    p = p + 1
+  }
+  let mask4 = (target_lo << 24) | (target_lo << 16) | (target_lo << 8) | target_lo
+  while p + 4 <= n {
+    let x = (r4_get32(data, p >> 2) | 0x20202020) ^ mask4
+    if (x & 255) == 0 { return p }
+    if (x & 65280) == 0 { return p + 1 }
+    if (x & 16711680) == 0 { return p + 2 }
+    if shr(x, 24) == 0 { return p + 3 }
+    p = p + 4
+  }
+  while p < n {
+    if (r4_get8(data, p) | 32) == target_lo { return p }
+    p = p + 1
+  }
+  return -1
+}
+
+// Boyer-Moore-Horspool search with 32-bit register bloom filter (case-sensitive, pn >= 2).
+fn rgrep_bmh_cs(data: Int, n: Int, start: Int, pat: Int, pn: Int, skip: Int, pat_mask: Int) -> Int {
+  let last_idx = pn - 1
+  let last_ch = r4_get8(pat, last_idx)
+  let limit = n - pn
+  let mut i = start
+  while i <= limit {
+    let c = r4_get8(data, i + last_idx)
+    if c == last_ch {
+      let mut j = last_idx - 1
+      let mut ok = 1
+      while j >= 0 {
+        if r4_get8(data, i + j) != r4_get8(pat, j) {
+          ok = 0
+          break
+        }
+        j = j - 1
+      }
+      if ok != 0 { return i }
+      i = i + r4_get32(skip, c)
+    } else if (pat_mask & (1 << (c & 31))) == 0 {
+      i = i + pn
+    } else {
+      i = i + r4_get32(skip, c)
+    }
+  }
+  return -1
+}
+
+// Boyer-Moore-Horspool search with 32-bit register bloom filter (ASCII case-insensitive, pn >= 2).
+fn rgrep_bmh_ci(data: Int, n: Int, start: Int, pat_lo: Int, pn: Int, skip: Int, pat_mask: Int) -> Int {
+  let last_idx = pn - 1
+  let last_lo = r4_get8(pat_lo, last_idx)
+  let last_hi = if last_lo >= 97 && last_lo <= 122 { last_lo - 32 } else { last_lo }
+  let limit = n - pn
+  let mut i = start
+  while i <= limit {
+    let c = r4_get8(data, i + last_idx)
+    if c == last_lo || c == last_hi {
+      let mut j = last_idx - 1
+      let mut ok = 1
+      while j >= 0 {
+        let dc = r4_get8(data, i + j)
+        let dlc = if dc >= 65 && dc <= 90 { dc + 32 } else { dc }
+        if dlc != r4_get8(pat_lo, j) {
+          ok = 0
+          break
+        }
+        j = j - 1
+      }
+      if ok != 0 { return i }
+      i = i + r4_get32(skip, c)
+    } else if (pat_mask & (1 << (c & 31))) == 0 {
+      i = i + pn
+    } else {
+      i = i + r4_get32(skip, c)
+    }
+  }
+  return -1
+}
+
+fn rgrep_flush(out_b: Int) -> Int {
+  if buf_len(out_b) > 0 {
+    let s = buf_to_str(out_b)
+    io_print(s)
+    str_free(s)
+    buf_clear(out_b)
+  }
+  return 0
+}
+
+fn rgrep_emit_line(out_b: Int, fname: Int, show_fname: Int, flag_linenum: Int, line_no: Int, data: Int, line_start: Int, line_end: Int) -> Int {
+  if show_fname != 0 {
+    buf_push_str(out_b, fname)
+    buf_push_byte(out_b, 58)
+  }
+  if flag_linenum != 0 {
+    buf_push_i32(out_b, line_no)
+    buf_push_byte(out_b, 58)
+  }
+  buf_push_slice(out_b, data, line_start, line_end)
+  buf_push_byte(out_b, 10)
+  if buf_len(out_b) >= 65536 {
+    rgrep_flush(out_b)
+  }
+  return 0
+}
+
+// Empty pattern (""): matches every line in a non-empty file.
+fn rgrep_search_empty_pat(data: Int, n: Int, fname: Int, show_fname: Int, flag_count: Int, flag_linenum: Int, out_b: Int) -> Int {
+  if n == 0 {
+    if flag_count != 0 {
+      if show_fname != 0 {
+        buf_push_str(out_b, fname)
+        buf_push_byte(out_b, 58)
+      }
+      buf_push_byte(out_b, 48)
+      buf_push_byte(out_b, 10)
+    }
+    return 0
+  }
+  if flag_count != 0 {
+    let mut cnt = rgrep_count_nl(data, 0, n)
+    if r4_get8(data, n - 1) != 10 { cnt = cnt + 1 }
+    if show_fname != 0 {
+      buf_push_str(out_b, fname)
+      buf_push_byte(out_b, 58)
+    }
+    buf_push_i32(out_b, cnt)
+    buf_push_byte(out_b, 10)
+    return cnt
+  }
+  let mut pos = 0
+  let mut line_no = 1
+  let mut matches = 0
+  while pos < n {
+    let line_end = rgrep_find_nl(data, pos, n)
+    rgrep_emit_line(out_b, fname, show_fname, flag_linenum, line_no, data, pos, line_end)
+    matches = matches + 1
+    line_no = line_no + 1
+    pos = line_end + 1
+  }
+  return matches
+}
+
+// Search a single file buffer for a single-line pattern (pn >= 1, no '\n' in pattern).
+fn rgrep_search_file(data: Int, fname: Int, pat_use: Int, pn: Int, skip: Int, pat_mask: Int, flags: Int, out_b: Int) -> Int {
+  // Packed flags: bit 0 = flag_count, bit 1 = flag_linenum, bit 2 = flag_icase, bit 3 = show_fname
+  let flag_count = flags & 1
+  let flag_linenum = (flags >> 1) & 1
+  let flag_icase = (flags >> 2) & 1
+  let show_fname = (flags >> 3) & 1
+  let n = r4_len(data)
+
+  if pn == 0 {
+    return rgrep_search_empty_pat(data, n, fname, show_fname, flag_count, flag_linenum, out_b)
+  }
+
+  let mut matches = 0
+  if n >= pn {
+    let limit = n - pn
+    let single_ch = r4_get8(pat_use, 0)
+    let mut pos = 0
+    let mut counted_pos = 0
+    let mut line_no = 1
+
+    while pos <= limit {
+      let mut m = -1
+      if pn == 1 {
+        if flag_icase != 0 {
+          m = rgrep_find_byte_ci(data, n, pos, single_ch)
+        } else {
+          m = rgrep_find_byte_cs(data, n, pos, single_ch)
+        }
+      } else {
+        if flag_icase != 0 {
+          m = rgrep_bmh_ci(data, n, pos, pat_use, pn, skip, pat_mask)
+        } else {
+          m = rgrep_bmh_cs(data, n, pos, pat_use, pn, skip, pat_mask)
+        }
+      }
+      if m < 0 { break }
+      matches = matches + 1
+      let line_end = rgrep_find_nl(data, m + pn, n)
+      if flag_count == 0 {
+        let line_start = rgrep_find_line_start(data, m)
+        if flag_linenum != 0 {
+          line_no = line_no + rgrep_count_nl(data, counted_pos, line_start)
+        }
+        rgrep_emit_line(out_b, fname, show_fname, flag_linenum, line_no, data, line_start, line_end)
+        if flag_linenum != 0 && line_end < n {
+          counted_pos = line_end + 1
+          line_no = line_no + 1
+        }
+      }
+      if line_end >= n { break }
+      pos = line_end + 1
+    }
+  }
+
+  if flag_count != 0 {
+    if show_fname != 0 {
+      buf_push_str(out_b, fname)
+      buf_push_byte(out_b, 58)
+    }
+    buf_push_i32(out_b, matches)
+    buf_push_byte(out_b, 10)
+    if buf_len(out_b) >= 65536 {
+      rgrep_flush(out_b)
+    }
+  }
+  return matches
+}
+
+// Check if line data[ls..le) contains any newline-separated subpattern in pat_use.
+fn rgrep_line_matches_multi(data: Int, ls: Int, le: Int, pat_use: Int, pn: Int, flag_icase: Int) -> Int {
+  let mut pstart = 0
+  while pstart <= pn {
+    let mut pend = pstart
+    while pend < pn && r4_get8(pat_use, pend) != 10 {
+      pend = pend + 1
+    }
+    let sub_len = pend - pstart
+    if sub_len == 0 { return 1 }
+    if sub_len <= le - ls {
+      let mut i = ls
+      let lim = le - sub_len
+      while i <= lim {
+        let mut j = 0
+        let mut ok = 1
+        while j < sub_len {
+          let mut dc = r4_get8(data, i + j)
+          if flag_icase != 0 { dc = rgrep_ascii_lower(dc) }
+          if dc != r4_get8(pat_use, pstart + j) {
+            ok = 0
+            break
+          }
+          j = j + 1
+        }
+        if ok != 0 { return 1 }
+        i = i + 1
+      }
+    }
+    pstart = pend + 1
+  }
+  return 0
+}
+
+// Fallback line scanner when pattern contains '\n' (GNU grep -F treats '\n' as OR pattern separator).
+fn rgrep_search_file_multi(data: Int, fname: Int, pat_use: Int, pn: Int, flags: Int, out_b: Int) -> Int {
+  let flag_count = flags & 1
+  let flag_linenum = (flags >> 1) & 1
+  let flag_icase = (flags >> 2) & 1
+  let show_fname = (flags >> 3) & 1
+  let n = r4_len(data)
+  let mut matches = 0
+  let mut pos = 0
+  let mut line_no = 1
+  while pos < n {
+    let line_end = rgrep_find_nl(data, pos, n)
+    if rgrep_line_matches_multi(data, pos, line_end, pat_use, pn, flag_icase) != 0 {
+      matches = matches + 1
+      if flag_count == 0 {
+        rgrep_emit_line(out_b, fname, show_fname, flag_linenum, line_no, data, pos, line_end)
+      }
+    }
+    line_no = line_no + 1
+    if line_end >= n { break }
+    pos = line_end + 1
+  }
+  if flag_count != 0 {
+    if show_fname != 0 {
+      buf_push_str(out_b, fname)
+      buf_push_byte(out_b, 58)
+    }
+    buf_push_i32(out_b, matches)
+    buf_push_byte(out_b, 10)
+  }
+  return matches
+}
+
+fn main() -> Int {
+  let argc = io_argc()
+  if argc < 3 {
+    return rgrep_usage()
+  }
+
+  let mut flag_count = 0
+  let mut flag_linenum = 0
+  let mut flag_icase = 0
+  let mut argi = 1
+
+  while argi < argc {
+    let arg = io_argv(argi)
+    let alen = str_len(arg)
+    if alen == 2 && str_byte(arg, 0) == 45 && str_byte(arg, 1) == 45 {
+      str_free(arg)
+      argi = argi + 1
+      break
+    }
+    if alen >= 2 && str_byte(arg, 0) == 45 {
+      let mut k = 1
+      while k < alen {
+        let ch = str_byte(arg, k)
+        if ch == 99 { flag_count = 1 }
+        else if ch == 110 { flag_linenum = 1 }
+        else if ch == 105 { flag_icase = 1 }
+        else {
+          io_eprint("rgrep: unknown option: ")
+          io_eprint(arg)
+          io_eprint("\n")
+          str_free(arg)
+          return 2
+        }
+        k = k + 1
+      }
+      str_free(arg)
+      argi = argi + 1
+    } else {
+      str_free(arg)
+      break
+    }
+  }
+
+  if argc - argi < 2 {
+    return rgrep_usage()
+  }
+
+  let pat = io_argv(argi)
+  let pn = str_len(pat)
+  let file_start = argi + 1
+  let num_files = argc - file_start
+  let show_fname = if num_files > 1 { 1 } else { 0 }
+  let flags = flag_count | (flag_linenum << 1) | (flag_icase << 2) | (show_fname << 3)
+
+  // Prepare normalized pattern (lowercase if -i), detect embedded '\n', and build BMH skip table + 32-bit mask.
+  let pat_use = r4_alloc(pn)
+  let mut has_nl = 0
+  let mut i = 0
+  while i < pn {
+    let mut c = r4_get8(pat, i)
+    if c == 10 { has_nl = 1 }
+    if flag_icase != 0 { c = rgrep_ascii_lower(c) }
+    r4_set8(pat_use, i, c)
+    i = i + 1
+  }
+
+  let skip = r4_alloc(1024)
+  let mut pat_mask = 0
+  if pn >= 2 && has_nl == 0 {
+    i = 0
+    while i < 256 {
+      r4_set32(skip, i, pn)
+      i = i + 1
+    }
+    i = 0
+    while i < pn - 1 {
+      let dist = pn - 1 - i
+      let ch = r4_get8(pat_use, i)
+      r4_set32(skip, ch, dist)
+      if flag_icase != 0 && ch >= 97 && ch <= 122 {
+        r4_set32(skip, ch - 32, dist)
+      }
+      pat_mask = pat_mask | (1 << (ch & 31))
+      i = i + 1
+    }
+  }
+
+  let out_b = buf_with_cap(65536)
+  let mut total_matches = 0
+  let mut had_error = 0
+  let mut fi = file_start
+
+  while fi < argc {
+    let fname = io_argv(fi)
+    let data = io_file_read(fname)
+    if data < 0 {
+      rgrep_flush(out_b)
+      io_eprint("rgrep: cannot read file: ")
+      io_eprint(fname)
+      io_eprint("\n")
+      had_error = 1
+    } else {
+      let m = if has_nl != 0 {
+        rgrep_search_file_multi(data, fname, pat_use, pn, flags, out_b)
+      } else {
+        rgrep_search_file(data, fname, pat_use, pn, skip, pat_mask, flags, out_b)
+      }
+      total_matches = total_matches + m
+      free(data)
+    }
+    str_free(fname)
+    fi = fi + 1
+  }
+
+  rgrep_flush(out_b)
+  buf_free(out_b)
+  r4_free(skip)
+  r4_free(pat_use)
+  str_free(pat)
+
+  if had_error != 0 { return 2 }
+  if total_matches > 0 { return 0 }
+  return 1
+}

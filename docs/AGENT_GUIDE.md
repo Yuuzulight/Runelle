@@ -1,0 +1,781 @@
+# Runelle Comprehensive Agent & Developer Guide
+
+This guide is the deep technical reference companion to `skills/runelle/SKILL.md`. Every CLI path, standard library signature, cross-compilation command, debugging workflow, and runnable `runelle` snippet below is verified directly against the repository by `tests/agent-ergonomics.test.js`.
+
+For frozen core language semantics and binary ABI contracts, consult `docs/SPEC_V1_FREEZE.md`, `docs/ABI_V1.md`, and `docs/abi-v1-manifest.json`.
+
+---
+
+## 1. Fast Edit-Check-Test Workflow
+
+Runelle supports a tight, deterministic verification loop across both standalone native tooling and host-driven reference tooling.
+
+### 1.1 Hang Protection for Native Compilers & Binaries
+
+Always wrap native compiler (`runellec3`, `rc4_3`, `rc4opt_3`, `rc4_dwarf`, `rc4_win64`, `rc4_arm64`) and Stage-4 executable invocations with bounded CPU and wall-clock limits:
+
+```sh
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 ./my_binary
+```
+
+### 1.2 Formatting & Static Checking (`runelle-fmt` / `runelle-check`)
+
+Runelle ships self-hosted native `runelle-fmt` (`bootstrap/linux/x64/runelle-fmt.runelle`) and `runelle-check` (`bootstrap/linux/x64/runelle-check.runelle`), exposed through `bootstrap/linux/x64/runelle-standalone.sh` as well as `cli.js`:
+
+```sh
+# Self-hosted standalone native format & static check (Linux x64)
+PATH=/usr/bin:/bin RUNELLE_BIN_DIR=/path/to/bin \
+  /bin/sh bootstrap/linux/x64/runelle-standalone.sh fmt --check app.runelle
+PATH=/usr/bin:/bin RUNELLE_BIN_DIR=/path/to/bin \
+  /bin/sh bootstrap/linux/x64/runelle-standalone.sh fmt -i app.runelle
+PATH=/usr/bin:/bin RUNELLE_BIN_DIR=/path/to/bin \
+  /bin/sh bootstrap/linux/x64/runelle-standalone.sh check app.runelle
+
+# Host CLI format, check, and formal contract verification (Pure Core)
+node cli.js format app.runelle
+node cli.js check app.runelle
+node cli.js verify contract.runelle
+```
+
+- `runelle-fmt` is strictly idempotent (`fmt(fmt(x)) === fmt(x)`), preserves `//` comments, `"..."` strings, and both Standard and Spell syntax, and preserves bit-identical compilation output.
+- `runelle-check` enforces RFC 3629 UTF-8 validity, signed 32-bit literal bounds (`-2147483648..2147483647`), balanced delimiters (`()`, `{}`, `[]`, `<>`), valid unit headers, typed signatures, and `geis` clause placement (printing `OK` with exit `0`, or `ERR <category> line <N>` with exit `2`).
+
+### 1.3 Mode B Build & Run Loop (`tools/runelle-native.js` & `runellec3`)
+
+```sh
+# Fast compile-and-run with host driver (supports --opt base|v1|v2|v3, --extended, --debug)
+node tools/runelle-native.js run entry.runelle \
+  --lib stdlib/json.runelle \
+  --opt v3 \
+  --input-text '{"ok":true}' \
+  --fuel 10000
+
+# Build a standalone Linux x64 executable (GNU_STACK RW, hardware mprotect read-only input frame)
+node tools/runelle-native.js build entry.runelle \
+  --lib stdlib/math.runelle \
+  --extended --opt v3 \
+  -o ./math_app
+
+# Self-hosted native Mode B object emission via runellec3
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/runellec-build.sh \
+  --runellec /path/to/runellec3 \
+  --lib stdlib/json.runelle \
+  --in entry.runelle \
+  --emit-obj json.o
+```
+
+### 1.4 Stage-4 Build, Optimize & Package Loop (`stage4-build.sh`, `rc4opt_3`, `runelle-stage4.sh`)
+
+```sh
+# 1. Bootstrap Stage-4 compiler (rc4_1 -> rc4_2 === rc4_3 fixed point)
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/stage4-build.sh bootstrap \
+  --runellec3 /path/to/runellec3 \
+  --entry-obj /path/to/entry.o \
+  --out-dir ./stage4-bin
+
+# 2. Build optimizing Stage-4 compiler rc4opt_3 (-59% to -62% .text, 1.43x-2.65x faster)
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./stage4-bin/rc4_3 < bootstrap/linux/x64/stage4/runellec4-opt.runelle > ./stage4-bin/rc4opt_1.o
+cc ./stage4-bin/runtime-stage4.o ./stage4-bin/rc4opt_1.o -Wl,-z,noexecstack -o ./stage4-bin/rc4opt_1
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./stage4-bin/rc4opt_1 < bootstrap/linux/x64/stage4/runellec4-opt.runelle > ./stage4-bin/rc4opt_2.o
+cc ./stage4-bin/runtime-stage4.o ./stage4-bin/rc4opt_2.o -Wl,-z,noexecstack -o ./stage4-bin/rc4opt_2
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./stage4-bin/rc4opt_2 < bootstrap/linux/x64/stage4/runellec4-opt.runelle > ./stage4-bin/rc4opt_3.o
+cc ./stage4-bin/runtime-stage4.o ./stage4-bin/rc4opt_3.o -Wl,-z,noexecstack -o ./stage4-bin/rc4opt_3
+
+# 3. Compile any single-file or multi-lib Stage-4 program (swap --rc4 to rc4opt_3 for optimized builds)
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/stage4-build.sh build \
+  --rc4 ./stage4-bin/rc4opt_3 \
+  --runtime-obj ./stage4-bin/runtime-stage4.o \
+  --lib stdlib/stage4/vec.runelle \
+  --lib stdlib/stage4/str.runelle \
+  --lib stdlib/stage4/io.runelle \
+  app.runelle -o ./app
+
+# 4. Package-driven Stage-4 workflow (runelle.pkg + FIPS 180-4 SHA-256 runelle.lock)
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  init ./my_pkg my_pkg
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  resolve ./my_pkg
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  lock ./my_pkg
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  verify-lock ./my_pkg
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  build ./my_pkg -o ./my_pkg_bin
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  run ./my_pkg -- arg1 arg2
+PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/runelle-stage4.sh \
+  --rc4 ./stage4-bin/rc4_3 --runtime-obj ./stage4-bin/runtime-stage4.o \
+  test ./my_pkg
+```
+
+### 1.5 Full Repository Qualification Commands
+
+```sh
+# 1. Verify frozen SHA-256 baseline pins (73/73 MUST PASS)
+sha256sum --quiet -c tools/macos/SHA256SUMS
+
+# 2. Verify live documentation snippets & agent ergonomics
+node --test tests/agent-ergonomics.test.js
+
+# 3. Full 26-subsystem unified verification check
+node tools/runelle-unified-check.js
+```
+
+---
+
+## 2. Mode B Standard Library Catalog (All 9 `stdlib/*.runelle` Modules)
+
+All 9 Mode B modules are pure, zero-allocation scalar/streaming libraries verified across `tools/runelle-native.js` (`--opt base` and `--opt v3`), Wasm, and self-hosted `runellec3`.
+
+### 2.1 Mode B Dependency & Profile Matrix
+
+| Module File | Module Name | Transitive `--lib` Dependencies | Requires `--extended` | Exports |
+| --- | --- | --- | :---: | ---: |
+| `stdlib/bounds.runelle` | `bounds` | *(none)* | No | 3 |
+| `stdlib/scalar.runelle` | `scalar` | *(none)* | No | 5 |
+| `stdlib/ascii.runelle` | `ascii` | `stdlib/bounds.runelle` | No | 5 |
+| `stdlib/decimal.runelle` | `decimal` | `stdlib/bounds.runelle`, `stdlib/ascii.runelle`, `stdlib/scalar.runelle` | No | 2 |
+| `stdlib/signed.runelle` | `signed` | `stdlib/bounds.runelle`, `stdlib/scalar.runelle`, `stdlib/ascii.runelle`, `stdlib/decimal.runelle` | **Yes** | 4 |
+| `stdlib/math.runelle` | `math` | *(none)* | **Yes** | 22 |
+| `stdlib/utf8.runelle` | `utf8` | *(none)* | No | 3 |
+| `stdlib/csv.runelle` | `csv` | *(none)* | No | 5 |
+| `stdlib/json.runelle` | `json` | *(none)* | No | 13 |
+
+### 2.2 Complete Mode B Exported Signatures (62 Functions)
+
+#### `stdlib/ascii.runelle` (`module ascii`)
+- `isDigit(c:Int)->Bool` — ASCII `'0'..'9'` (`48..57`).
+- `isAlpha(c:Int)->Bool` — ASCII `'A'..'Z'` or `'a'..'z'`.
+- `isSpace(c:Int)->Bool` — space (`32`) or `9..13` (`\t`, `\n`, `\v`, `\f`, `\r`).
+- `isIdentStart(c:Int)->Bool` — `'_'` (`95`) or `isAlpha(c)`.
+- `isIdentContinue(c:Int)->Bool` — `isDigit(c)` or `isIdentStart(c)`.
+
+#### `stdlib/bounds.runelle` (`module bounds`)
+- `inRange(x:Int,low:Int,high:Int)->Bool` — half-open check `low <= x < high`.
+- `validIndex(i:Int,size:Int)->Bool` — `0 <= i < size`.
+- `validSpan(start:Int,width:Int,size:Int)->Bool` — overflow-free span check `start >= 0 && width >= 0 && start + width <= size`.
+
+#### `stdlib/csv.runelle` (`module csv`)
+- `csv_init()->Int` — initial RFC 4180 streaming parser state (`0`).
+- `csv_step(s:Int,b:Int)->Int` — advance state on one byte (`-1` on syntax error).
+- `csv_finish(s:Int)->Bool` — returns `true` iff `s` is a valid terminal state (`0`, `1`, or `3`).
+- `csv_field_break(s:Int,b:Int)->Bool` — returns `true` iff byte `b` (`','`) terminates a field in state `s`.
+- `csv_record_break(s:Int,b:Int)->Bool` — returns `true` iff byte `b` (`'\n'`) after `'\r'` terminates a record.
+
+#### `stdlib/decimal.runelle` (`module decimal`)
+- `decodeDigit(c:Int)->Int` — `'0'..'9'` -> `0..9`, otherwise `-1`.
+- `appendDecimal(prefix:Int,c:Int,negative:Bool)->Int` — checked base-10 accumulation for signed decimals.
+
+#### `stdlib/json.runelle` (`module json`)
+- `is_ws(b:Int)->Bool` — JSON whitespace (`0x20`, `0x09`, `0x0A`, `0x0D`).
+- `is_digit(b:Int)->Bool` — ASCII `'0'..'9'`.
+- `is_digit19(b:Int)->Bool` — ASCII `'1'..'9'`.
+- `is_hex(b:Int)->Bool` — ASCII hex digit (`0-9`, `A-F`, `a-f`).
+- `is_control(b:Int)->Bool` — control byte `0..31`.
+- `is_escape_char(b:Int)->Bool` — valid JSON string escape character (`"`, `\`, `/`, `b`, `f`, `n`, `r`, `t`).
+- `is_delim(b:Int)->Bool` — JSON token delimiter (whitespace, `,`, `]`, `}`).
+- `is_value_start(b:Int)->Bool` — valid opening byte of a JSON value.
+- `max_depth()->Int` — maximum supported nesting depth.
+- `init_state()->Int` — initial streaming JSON validator state (`1`).
+- `is_error(state:Int)->Bool` — `true` iff `state < 0`.
+- `step_byte(state:Int,b:Int)->Int` — advance validator state by one byte (`< 0` on error).
+- `finish_state(state:Int)->Bool` — `true` iff `state` represents a complete valid JSON document.
+
+#### `stdlib/math.runelle` (`module math`, requires `--extended`)
+- `is_valid_range(lo:Int,hi:Int)->Bool` — `lo <= hi`.
+- `min_int(a:Int,b:Int)->Int`, `max_int(a:Int,b:Int)->Int` — minimum / maximum.
+- `abs_checked(x:Int)->Int` — checked absolute value (traps `Overflow` on `INT_MIN`).
+- `sign_int(x:Int)->Int` — `-1`, `0`, or `1`.
+- `clamp_int(x:Int,lo:Int,hi:Int)->Int` — clamp to `[lo, hi]` (traps `Limit` if `hi < lo`).
+- `rem_int(a:Int,b:Int)->Int` — checked remainder `a - (a / b) * b`.
+- `gcd_int(a:Int,b:Int)->Int` — non-negative GCD using `abs_checked`.
+- `pow_checked(base:Int,exp:Int)->Int` — checked integer exponentiation (traps `Limit` if `exp < 0`, `Overflow` on overflow).
+- `min(a:Int,b:Int)->Int`, `max(a:Int,b:Int)->Int`, `abs(x:Int)->Int` — classic aliases.
+- `clamp(x:Int,low:Int,high:Int)->Int` — clamp to `[low, high]` (traps `Division` if `high < low`).
+- `rem(a:Int,b:Int)->Int` — remainder handling `b == -1` as `0`.
+- `gcd(a:Int,b:Int)->Int` — negative-domain GCD supporting `INT_MIN` pairs (overflows only when result would be `2^31`).
+- `lcm(a:Int,b:Int)->Int` — checked least common multiple.
+- `pow(base:Int,exp:Int)->Int` — exponentiation by squaring (traps `Division` if `exp < 0`).
+- `isqrt(n:Int)->Int` — integer floor square root (traps `Division` if `n < 0`).
+- `fixedAdd(a:Int,b:Int)->Int`, `fixedSub(a:Int,b:Int)->Int` — checked fixed-point add/sub.
+- `fixedMul(a:Int,b:Int,scale:Int)->Int`, `fixedDiv(a:Int,b:Int,scale:Int)->Int` — checked base-10 fixed-point mul/div (`scale` in `0..9`, traps `Limit` outside `0..9`).
+
+#### `stdlib/scalar.runelle` (`module scalar`)
+- `minimum(a:Int,b:Int)->Int`, `maximum(a:Int,b:Int)->Int` — minimum / maximum.
+- `absolute(x:Int)->Int` — checked absolute value.
+- `multiplyAdd(x:Int,scale:Int,offset:Int)->Int` — checked `x * scale + offset`.
+- `remainder(x:Int,y:Int)->Int` — checked `x - (x / y) * y`.
+
+#### `stdlib/signed.runelle` (`module signed`, requires `--extended`)
+- `parseByte(prefix:Int,c:Int)->Int` — accumulates negative decimal prefix digit-by-digit (`> 0` signals invalid byte).
+- `finishDecimal(prefix:Int,negative:Bool)->Int` — converts accumulated negative prefix to signed `Int` (supports `-2147483648`).
+- `decimalWidth(x:Int)->Int` — exact ASCII byte length of signed decimal rendering of `x`.
+- `decimalByte(x:Int,i:Int)->Int` — ASCII byte at index `i` of decimal representation of `x` (`-1` if out of range).
+
+#### `stdlib/utf8.runelle` (`module utf8`)
+- `utf8_init()->Int` — initial RFC 3629 UTF-8 state (`0`).
+- `utf8_step(s:Int,b:Int)->Int` — advance validator state by one byte (`-1` on overlong/surrogate/invalid byte).
+- `utf8_finish(s:Int)->Bool` — `true` iff no trailing continuation bytes remain (`s == 0`).
+
+### 2.3 Live-Verified Mode B Examples
+
+#### Streaming JSON Validation (`stdlib/json.runelle`)
+
+<!-- runelle-test: libs=stdlib/json.runelle input="{\"n\":[1,true,null]}" result="true" exit=0 -->
+```runelle modeb
+program input Bytes
+import json.init_state
+import json.step_byte
+import json.finish_state
+fn feed(state: Int, i: Int) -> Int {
+  return step_byte(state, byte(input(), i))
+}
+return finish_state(repeat(length(input()), init_state(), feed))
+```
+
+#### Spell Dialect Flat-Struct SROA + `stdlib/math.runelle` (`--extended`)
+
+<!-- runelle-test: libs=stdlib/math.runelle extended=true input="AB" result="22" exit=0 -->
+```runelle modeb-spell
+system input Bytes
+access math.gcd_int
+access math.isqrt
+rune SCALE: Int = 3;
+form Metrics(g: Int, root: Int)
+art analyze(first: Int, second: Int) -> Metrics {
+  return Metrics(gcd_int(first, second), isqrt(add(first, second)))
+}
+art combine(m: Metrics) -> Int {
+  return add(mul(m.g, SCALE), m.root)
+}
+return if lt(length(input()), 2) {
+  0
+} else {
+  invoke combine(analyze(mul(byte(input(), 0), 2), mul(byte(input(), 1), 2)))
+}
+```
+
+#### Mode B Deterministic `Bounds` Fault Verification (Exit `5`)
+
+Reading past `length(input())` deterministically returns fault `Bounds` (`0x80000003`, CLI exit `5`) with remaining fuel preserved:
+
+<!-- runelle-test: input="hi" fault="Bounds" exit=5 -->
+```runelle modeb
+program input Bytes
+return byte(input(), 2)
+```
+
+---
+
+## 3. Stage-4 Standard Library Catalog (All 18 `stdlib/stage4/*.runelle` Modules)
+
+Stage-4 standard library modules are written 100% in pure Runelle and run on top of `bootstrap/linux/x64/stage4/runtime-stage4.c` (or `bootstrap/linux/x64/stage4/runtime-stage4-portable.c`, plus `bootstrap/linux/x64/stage4/runtime-stage4-agent.c` for TLS/HTTP/WebSocket/CDP/MCP/f64/virtual-I/O).
+
+### 3.1 Stage-4 Dependency & Ownership Matrix
+
+| Module File | Module Name | Required Prior `--lib` Modules | Ownership / Lifecycle Notes | Exports |
+| --- | --- | --- | --- | ---: |
+| `stdlib/stage4/mem.runelle` | `mem` | *(standalone)* | `alloc`/`realloc` return handles freed with `free`. `get32`/`set32` are **word-indexed** (`idx * 4`). | 9 |
+| `stdlib/stage4/vec.runelle` | `vec` | *(standalone)* | Growable `Int32` array; release with `vec_free(v)`. | 10 |
+| `stdlib/stage4/str.runelle` | `str` | *(standalone)* | Owned byte strings; release with `str_free(s)`. | 10 |
+| `stdlib/stage4/buf.runelle` | `buf` | *(standalone)* | Growable byte builder; `buf_to_str` allocates a fresh string handle; release with `buf_free(b)`. | 13 |
+| `stdlib/stage4/hashmap.runelle` | `hashmap` | *(standalone)* | Open-addressing `Int->Int` (`map_*`) and owned-key `Str->Int` (`smap_*`); release with `map_free`/`smap_free`. | 16 |
+| `stdlib/stage4/io.runelle` | `io` | *(standalone)* | `io_argv`/`io_env`/`io_file_read` return new handles (or `< 0` on missing env/file). | 12 |
+| `stdlib/stage4/net.runelle` | `net` | *(standalone)* | Loopback TCP fds; close with `net_tcp_close(fd)`; `net_tcp_recv` returns a byte handle. | 7 |
+| `stdlib/stage4/media.runelle` | `media` | *(standalone)* | `wav_synth_tone` returns sample handle (`r4_free`); `fb_create` returns framebuffer handle (`fb_free`). | 12 |
+| `stdlib/stage4/path.runelle` | `path` | *(standalone)* | All path functions returning strings allocate new handles (`str_free`). | 6 |
+| `stdlib/stage4/hash.runelle` | `hash` | *(standalone)* | `sha256_bytes` (32 B handle) and `sha256_hex` (64 B hex string handle) allocate new handles (`str_free`/`free`). | 6 |
+| `stdlib/stage4/json_dom.runelle` | `json_dom` | `vec`, `str`, `hashmap`, `buf` | `jval_free(v)` recursively frees nodes, arrays, objects, keys, and strings. `jobj_keys(v)` returns an owned key vector freed by `jval_free`. | 7 consts + 24 fns |
+| `stdlib/stage4/http.runelle` | `http` | `vec`, `str`, `hashmap`, `buf` | HTTP/1.1 + chunked + SSE streaming client (`runtime-stage4-agent.c`); release responses/decoders/parsers via `http_resp_free`, `http_chunk_dec_free`, `sse_parser_free`. | 29 |
+| `stdlib/stage4/ws.runelle` | `ws` | `str`, `buf`, `http` | RFC 6455 WebSocket client (`ws://`/`wss://`); release via `ws_frame_free` and `ws_close`. | 6 consts + 19 fns |
+| `stdlib/stage4/cdp.runelle` | `cdp` | `vec`, `str`, `hashmap`, `buf`, `json_dom`, `http`, `ws` | Chrome DevTools Protocol client over WebSocket; release via `cdp_close`. | 8 |
+| `stdlib/stage4/mcp.runelle` | `mcp` | `vec`, `str`, `hashmap`, `buf`, `json_dom` | Model Context Protocol JSON-RPC 2.0 client/server over `Content-Length` stdio/pipes; release servers via `mcp_server_free`. | 2 consts + 17 fns |
+| `stdlib/stage4/html.runelle` | `html` | `vec`, `str`, `hashmap`, `buf` | Bounded HTML DOM parser and tag/id/class query helpers; release via `html_free`. | 3 consts + 11 fns |
+| `stdlib/stage4/prop_test.runelle` | `prop_test` | `vec`, `str`, `buf` | Deterministic PRNG, edge-seeded generators, and shrinkers; release via `rng_free`, `shrink_i32_free`, `shrink_pair_free`. | 2 consts + 33 fns |
+| `stdlib/stage4/model_check.runelle` | `model_check` | `vec`, `str`, `hashmap`, `buf` | Bounded BFS state-space explorer with shortest counterexample traces; release via `mc_free`. | 26 |
+
+### 3.2 Complete Stage-4 Exported Signatures (20 Constants + 268 Functions)
+
+#### `stdlib/stage4/mem.runelle` (`module mem`)
+- `alloc(bytes: Int) -> Int` — allocate zeroed `bytes`-byte managed block (traps exit `2` if `< 0`, exit `3` on heap exhaustion).
+- `realloc(h: Int, new_bytes: Int) -> Int` — resize allocation, zero-filling growth and preserving old bytes.
+- `free(h: Int) -> Int` — release handle and bump slot generation (subsequent use or second free traps exit `2`).
+- `len(h: Int) -> Int` — byte length of allocation.
+- `get8(h: Int, idx: Int) -> Int` — read unsigned byte (`0..255`) at byte offset `idx` (OOB traps exit `2`).
+- `set8(h: Int, idx: Int, v: Int) -> Int` — write low 8 bits of `v` at byte offset `idx`.
+- `get32(h: Int, idx: Int) -> Int` — read little-endian signed 32-bit word at **word index** `idx` (`byte_off = idx * 4`; requires `(idx + 1) * 4 <= len`).
+- `set32(h: Int, idx: Int, v: Int) -> Int` — write little-endian 32-bit word at **word index** `idx`.
+- `copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int` — overlap-safe byte copy (`memmove` semantics, bounds-checked).
+
+#### `stdlib/stage4/vec.runelle` (`module vec`)
+- `vec_with_cap(init_cap: Int) -> Int`, `vec_new() -> Int` — create checked `Int32` vector.
+- `vec_len(v: Int) -> Int`, `vec_cap(v: Int) -> Int` — element count and capacity.
+- `vec_push(v: Int, val: Int) -> Int` — append element, growing capacity automatically.
+- `vec_pop(v: Int) -> Int` — remove and return last element (traps exit `2` if empty).
+- `vec_get(v: Int, idx: Int) -> Int`, `vec_set(v: Int, idx: Int, val: Int) -> Int` — bounds-checked indexing (OOB traps exit `2`).
+- `vec_clear(v: Int) -> Int` — reset length to `0` keeping capacity.
+- `vec_free(v: Int) -> Int` — release backing storage and header.
+
+#### `stdlib/stage4/str.runelle` (`module str`)
+- `str_from_lit(lit: Int) -> Int` — clone string handle into a fresh owned string handle.
+- `str_len(s: Int) -> Int` — byte length of string handle.
+- `str_byte(s: Int, idx: Int) -> Int` — unsigned byte at offset `idx` (OOB traps exit `2`).
+- `str_free(s: Int) -> Int` — release string handle.
+- `str_concat(a: Int, b: Int) -> Int` — allocate concatenated string handle.
+- `str_eq(a: Int, b: Int) -> Int` — `1` if byte-equal, `0` otherwise.
+- `str_slice(s: Int, start: Int, end: Int) -> Int` — allocate slice `[start, end)` (invalid range traps exit `2`).
+- `str_find(hay: Int, needle: Int) -> Int` — first byte index of `needle` in `hay`, or `-1` if absent.
+- `str_from_i32(n: Int) -> Int` — format signed `Int32` (including `-2147483648`) to decimal string handle.
+- `str_to_i32(s: Int) -> Int` — parse signed decimal string to `Int32` (traps exit `2` on invalid digits/overflow).
+
+#### `stdlib/stage4/buf.runelle` (`module buf`)
+- `buf_with_cap(init_cap: Int) -> Int`, `buf_new() -> Int` — create growable byte buffer / string builder.
+- `buf_len(b: Int) -> Int`, `buf_cap(b: Int) -> Int` — current length and capacity in bytes.
+- `buf_byte(b: Int, idx: Int) -> Int` — read byte at `idx` (OOB traps exit `2`).
+- `buf_clear(b: Int) -> Int` — reset length to `0`.
+- `buf_reserve(b: Int, extra: Int) -> Int` — ensure room for at least `extra` additional bytes.
+- `buf_push_byte(b: Int, byte: Int) -> Int` — append one byte.
+- `buf_push_str(b: Int, s: Int) -> Int` — append all bytes of string handle `s`.
+- `buf_push_slice(b: Int, s: Int, start: Int, end: Int) -> Int` — append bytes `[start, end)` of `s` (bounds-checked).
+- `buf_push_i32(b: Int, n: Int) -> Int` — overflow-free decimal append (handles `INT_MIN` cleanly).
+- `buf_to_str(b: Int) -> Int` — copy buffer contents into a fresh string handle.
+- `buf_free(b: Int) -> Int` — release backing data and header.
+
+#### `stdlib/stage4/hashmap.runelle` (`module hashmap`)
+- `Int -> Int` map: `map_new() -> Int`, `map_len(m: Int) -> Int`, `map_put(m: Int, key: Int, val: Int) -> Int`, `map_has(m: Int, key: Int) -> Int`, `map_get(m: Int, key: Int) -> Int` *(traps exit `2` if missing)*, `map_get_or(m: Int, key: Int, def_val: Int) -> Int`, `map_del(m: Int, key: Int) -> Int`, `map_free(m: Int) -> Int`.
+- Owned `Str -> Int` map: `smap_new() -> Int`, `smap_len(m: Int) -> Int`, `smap_put(m: Int, key_s: Int, val: Int) -> Int`, `smap_has(m: Int, key_s: Int) -> Int`, `smap_get(m: Int, key_s: Int) -> Int` *(traps exit `2` if missing)*, `smap_get_or(m: Int, key_s: Int, def_val: Int) -> Int`, `smap_del(m: Int, key_s: Int) -> Int`, `smap_free(m: Int) -> Int`.
+
+#### `stdlib/stage4/io.runelle` (`module io`)
+- `io_argc() -> Int` — CLI argument count.
+- `io_argv(i: Int) -> Int` — string handle for argument `i` (OOB traps exit `2`).
+- `io_env(name_h: Int) -> Int` — environment variable string handle, or `-1` if unset.
+- `io_file_read(path_h: Int) -> Int` — read file into byte handle, or `-1` on open/read error.
+- `io_file_write(path_h: Int, data_h: Int) -> Int` — write handle bytes to file (`0` on ok, `-1` on error).
+- `io_file_exists(path_h: Int) -> Int` — `1` if path exists, `0` otherwise.
+- `io_mkdir(path_h: Int) -> Int` — create directory (`0` on ok, `-1` on error).
+- `io_clock_ms() -> Int` — monotonic clock milliseconds.
+- `io_sleep_ms(ms: Int) -> Int` — sleep for `ms` milliseconds.
+- `io_print(h: Int) -> Int` — write handle bytes to stdout.
+- `io_eprint(h: Int) -> Int` — write handle bytes to stderr.
+- `io_println(h: Int) -> Int` — write handle bytes plus `'\n'` to stdout.
+
+#### `stdlib/stage4/net.runelle` (`module net`)
+- `net_tcp_listen(port: Int) -> Int` — bind/listen on `127.0.0.1:port` (`port = 0` selects ephemeral port).
+- `net_tcp_local_port(fd: Int) -> Int` — retrieve bound TCP port number.
+- `net_tcp_accept(listen_fd: Int) -> Int` — accept client connection fd.
+- `net_tcp_connect_loopback(port: Int) -> Int` — connect to `127.0.0.1:port`.
+- `net_tcp_send(fd: Int, data_h: Int) -> Int` — send all bytes of `data_h`.
+- `net_tcp_recv(fd: Int, max_bytes: Int) -> Int` — receive up to `max_bytes` into a new byte handle.
+- `net_tcp_close(fd: Int) -> Int` — close socket fd.
+
+#### `stdlib/stage4/media.runelle` (`module media`)
+- `wav_synth_tone(freq_hz: Int, amp: Int, sample_rate: Int, num_samples: Int) -> Int` — overflow-free integer PCM16 mono tone generator returning `Int32` sample buffer handle.
+- `wav_write_pcm16(path_h: Int, samples_i32_h: Int, sample_rate: Int) -> Int` — write 44-byte RIFF/WAVE PCM16 mono file.
+- `fb_rgba(r: Int, g: Int, b: Int, a: Int) -> Int` — pack RGBA channels into 32-bit pixel value.
+- `fb_create(w: Int, h: Int) -> Int` — create RGBA framebuffer handle.
+- `fb_set_pixel(fb: Int, x: Int, y: Int, rgba: Int) -> Int`, `fb_get_pixel(fb: Int, x: Int, y: Int) -> Int` — bounds-checked pixel access.
+- `fb_fill_rect(fb: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int` — fill rectangle.
+- `fb_draw_hline(fb: Int, x: Int, y: Int, len: Int, rgba: Int) -> Int`, `fb_draw_vline(fb: Int, x: Int, y: Int, len: Int, rgba: Int) -> Int` — horizontal/vertical line drawing.
+- `fb_write_ppm(fb: Int, path_h: Int) -> Int` — export framebuffer as binary P6 PPM image.
+- `fb_free(fb: Int) -> Int` — release framebuffer handle.
+- `sdl_available() -> Int` — runtime probe (`1` if SDL2 shared library is present, `0` otherwise).
+
+#### `stdlib/stage4/path.runelle` (`module path`)
+- `path_is_abs(p: Int) -> Int` — `1` if `p` starts with `'/'`, else `0`.
+- `path_normalize(p: Int) -> Int` — collapse `.`, `..`, repeated and trailing slashes (`""` -> `"."`, `"/.."` -> `"/"`).
+- `path_join(a: Int, b: Int) -> Int` — join and normalize (`path_join(a, "/abs")` -> `path_normalize("/abs")`).
+- `path_dirname(p: Int) -> Int` — POSIX parent directory.
+- `path_basename(p: Int) -> Int` — POSIX final path component (`"/"` -> `"/"`).
+- `path_extname(p: Int) -> Int` — extension including `'.'` (`".gitignore"` -> `""`, `".env.local"` -> `".local"`).
+
+#### `stdlib/stage4/hash.runelle` (`module hash`)
+- `u32_add(a: Int, b: Int) -> Int` — wrapping unsigned 32-bit addition without Stage-4 signed overflow trap.
+- `u32_mul(a: Int, b: Int) -> Int` — wrapping unsigned 32-bit multiplication modulo `2^32`.
+- `u32_rotr(x: Int, n: Int) -> Int` — logical unsigned 32-bit right rotation.
+- `hash_fnv1a32(str_h: Int) -> Int` — standard 32-bit FNV-1a digest.
+- `sha256_bytes(str_h: Int) -> Int` — raw 32-byte FIPS 180-4 SHA-256 digest handle.
+- `sha256_hex(str_h: Int) -> Int` — 64-character lowercase hex FIPS 180-4 SHA-256 string handle.
+
+#### `stdlib/stage4/json_dom.runelle` (`module json_dom`, requires `vec`, `str`, `hashmap`, `buf`)
+- Kind constants: `JSON_ERR = 0`, `JSON_NULL = 1`, `JSON_BOOL = 2`, `JSON_INT = 3`, `JSON_STR = 4`, `JSON_ARR = 5`, `JSON_OBJ = 6`.
+- Parsing & error inspection (malformed inputs return `JSON_ERR`, never trap): `json_parse(src_h: Int) -> Int`, `json_is_err(v: Int) -> Int`, `json_err_pos(v: Int) -> Int`, `json_err_msg(v: Int) -> Int`.
+- Value construction: `jval_null() -> Int`, `jval_bool(b: Int) -> Int`, `jval_int(n: Int) -> Int`, `jval_str(s: Int) -> Int`, `jarr_new() -> Int`, `jarr_push(arr: Int, elem: Int) -> Int`, `jobj_new() -> Int`, `jobj_set(obj: Int, key_h: Int, elem: Int) -> Int`.
+- Querying: `jval_kind(v: Int) -> Int`, `jval_as_int(v: Int) -> Int`, `jval_as_bool(v: Int) -> Int`, `jval_as_str(v: Int) -> Int`, `jarr_len(v: Int) -> Int`, `jarr_get(v: Int, idx: Int) -> Int`, `jobj_len(v: Int) -> Int`, `jobj_has(v: Int, key_h: Int) -> Int`, `jobj_get(v: Int, key_h: Int) -> Int`, `jobj_keys(v: Int) -> Int`.
+- Serialization & cleanup: `json_stringify(v: Int) -> Int` *(canonical byte-sorted object keys)*, `jval_free(v: Int) -> Int`.
+
+#### `stdlib/stage4/http.runelle` (`module http`, requires `vec`, `str`, `hashmap`, `buf`, `runtime-stage4-agent.c`)
+- Request & header helpers: `http_ascii_lower(s: Int) -> Int`, `http_build_request(method_h: Int, path_h: Int, host_h: Int, extra_headers_h: Int, body_h: Int) -> Int`, `http_parse_headers(raw_h: Int) -> Int`, `http_parse_response(raw_h: Int) -> Int`.
+- Chunked decoding: `http_chunk_dec_new() -> Int`, `http_chunk_dec_done(dec: Int) -> Int`, `http_chunk_dec_free(dec: Int) -> Int`, `http_chunk_dec_feed(dec: Int, chunk_h: Int) -> Int`, `http_decode_chunked(raw_h: Int) -> Int`.
+- Response accessors: `http_resp_status(resp: Int) -> Int`, `http_resp_headers(resp: Int) -> Int`, `http_resp_header(resp: Int, name_h: Int) -> Int`, `http_resp_body(resp: Int) -> Int`, `http_resp_is_chunked(resp: Int) -> Int`, `http_resp_free(resp: Int) -> Int`.
+- Transport & virtual I/O: `http_read_all_tcp(fd: Int, timeout_ms: Int) -> Int`, `http_read_all_tls(tls_h: Int, timeout_ms: Int) -> Int`, `http_send_tls(host_h: Int, port: Int, req_h: Int, ca_file_or_neg1: Int, verify_mode: Int, timeout_ms: Int) -> Int`, `http_get_https(host_h: Int, port: Int, path_h: Int, ca_file_or_neg1: Int, verify_mode: Int) -> Int`, `http_vsys_request(method_h: Int, path_h: Int) -> Int`.
+- Server-Sent Events (SSE): `sse_parser_new() -> Int`, `sse_parser_feed(p: Int, chunk_h: Int) -> Int`, `sse_parser_finish(p: Int) -> Int`, `sse_parser_count(p: Int) -> Int`, `sse_parser_event_type(p: Int, idx: Int) -> Int`, `sse_parser_event_data(p: Int, idx: Int) -> Int`, `sse_parser_free(p: Int) -> Int`, `sse_parse_all(body_h: Int) -> Int`, `sse_is_done(data_h: Int) -> Int`.
+
+#### `stdlib/stage4/ws.runelle` (`module ws`, requires `str`, `buf`, `http`, `runtime-stage4-agent.c`)
+- Opcode constants: `WS_OP_CONT = 0`, `WS_OP_TEXT = 1`, `WS_OP_BIN = 2`, `WS_OP_CLOSE = 8`, `WS_OP_PING = 9`, `WS_OP_PONG = 10`.
+- Handshake crypto: `ws_sha1_bytes(str_h: Int) -> Int`, `ws_base64_encode(data_h: Int) -> Int`, `ws_compute_accept(key_h: Int) -> Int`.
+- Connection & framing: `ws_connect(host_h: Int, port: Int, path_h: Int, timeout_ms: Int) -> Int`, `ws_connect_tls(host_h: Int, port: Int, path_h: Int, ca_file_or_neg1: Int, verify_mode: Int, timeout_ms: Int) -> Int`, `ws_encode_client_frame(opcode: Int, payload_h: Int, mask_key: Int) -> Int`, `ws_send_frame(ws: Int, opcode: Int, payload_h: Int) -> Int`, `ws_send_text(ws: Int, text_h: Int) -> Int`, `ws_send_binary(ws: Int, bin_h: Int) -> Int`, `ws_send_ping(ws: Int, payload_h: Int) -> Int`, `ws_send_pong(ws: Int, payload_h: Int) -> Int`, `ws_send_close(ws: Int, code: Int) -> Int`.
+- Receiving & cleanup: `ws_recv_frame(ws: Int, timeout_ms: Int) -> Int`, `ws_frame_opcode(f: Int) -> Int`, `ws_frame_fin(f: Int) -> Int`, `ws_frame_payload(f: Int) -> Int`, `ws_frame_free(f: Int) -> Int`, `ws_recv_message(ws: Int, timeout_ms: Int) -> Int`, `ws_close(ws: Int) -> Int`.
+
+#### `stdlib/stage4/cdp.runelle` (`module cdp`, requires `vec`, `str`, `hashmap`, `buf`, `json_dom`, `http`, `ws`)
+- `cdp_connect(host_h: Int, port: Int, path_h: Int) -> Int`, `cdp_call(cdp: Int, method_h: Int, params_jobj: Int) -> Int`, `cdp_navigate(cdp: Int, url_h: Int) -> Int`, `cdp_eval(cdp: Int, expr_h: Int) -> Int`, `cdp_query_selector(cdp: Int, selector_h: Int) -> Int`, `cdp_click(cdp: Int, x: Int, y: Int) -> Int`, `cdp_get_html(cdp: Int, node_id: Int) -> Int`, `cdp_close(cdp: Int) -> Int`.
+
+#### `stdlib/stage4/mcp.runelle` (`module mcp`, requires `vec`, `str`, `hashmap`, `buf`, `json_dom`, `runtime-stage4-agent.c`)
+- Dispatch constants: `MCP_DISPATCH_NONE = 0`, `MCP_DISPATCH_TOOL_CALL = -3`.
+- Framing & stdio/pipe transport: `mcp_encode_msg(json_str_h: Int) -> Int`, `mcp_decode_msg(raw_h: Int) -> Int`, `mcp_proc_send_msg(proc_h: Int, json_str_h: Int) -> Int`, `mcp_proc_read_msg(proc_h: Int, timeout_ms: Int) -> Int`, `mcp_stdin_read_msg() -> Int`, `mcp_stdout_write_msg(json_str_h: Int) -> Int`.
+- JSON-RPC builders & client: `mcp_make_result(id: Int, result_jval: Int) -> Int`, `mcp_make_tool_result(id: Int, text_h: Int, is_error: Int) -> Int`, `mcp_make_error(id: Int, code: Int, msg_h: Int) -> Int`, `mcp_client_init(proc_h: Int, client_name_h: Int, client_ver_h: Int) -> Int`, `mcp_list_tools(proc_h: Int, req_id: Int) -> Int`, `mcp_call_tool(proc_h: Int, req_id: Int, tool_name_h: Int, args_jobj: Int) -> Int`.
+- Server registry & dispatch: `mcp_server_new(name_h: Int, version_h: Int) -> Int`, `mcp_server_register_tool(srv: Int, name_h: Int, desc_h: Int, schema_json_h: Int) -> Int`, `mcp_server_has_tool(srv: Int, name_h: Int) -> Int`, `mcp_server_free(srv: Int) -> Int`, `mcp_server_dispatch(srv: Int, req_json_h: Int) -> Int`.
+
+#### `stdlib/stage4/html.runelle` (`module html`, requires `vec`, `str`, `hashmap`, `buf`)
+- Node kind constants: `HTML_NODE_DOC = 0`, `HTML_NODE_ELEM = 1`, `HTML_NODE_TEXT = 2`.
+- Parsing & querying: `html_parse(html_h: Int) -> Int`, `html_node_count(doc_h: Int) -> Int`, `html_node_kind(doc_h: Int, node_id: Int) -> Int`, `html_node_tag(doc_h: Int, node_id: Int) -> Int`, `html_node_children(doc_h: Int, node_id: Int) -> Int`, `html_attr(doc_h: Int, node_id: Int, attr_name_h: Int) -> Int`, `html_query_tag(doc_h: Int, tag_h: Int) -> Int`, `html_query_id(doc_h: Int, id_h: Int) -> Int`, `html_query_class(doc_h: Int, class_h: Int) -> Int`, `html_text(doc_h: Int, node_id: Int) -> Int`, `html_free(doc_h: Int) -> Int`.
+
+#### `stdlib/stage4/prop_test.runelle` (`module prop_test`, requires `vec`, `str`, `buf`)
+- Boundary constants: `PT_INT_MIN = -2147483648`, `PT_INT_MAX = 2147483647`.
+- Deterministic PRNG: `rng_new(seed: Int) -> Int`, `rng_seed(rng: Int) -> Int`, `rng_calls(rng: Int) -> Int`, `rng_free(rng: Int) -> Int`, `rng_next_u32(rng: Int) -> Int`, `rng_next_u31(rng: Int) -> Int`, `rng_range(rng: Int, lo: Int, hi: Int) -> Int`.
+- Generators: `gen_i32_range(rng: Int, lo: Int, hi: Int) -> Int`, `gen_edge_i32(rng: Int, case_idx: Int, lo: Int, hi: Int) -> Int`, `gen_edge_i32_any(rng: Int, case_idx: Int) -> Int`, `gen_ascii_str(rng: Int, min_len: Int, max_len: Int) -> Int`, `gen_vec_i32(rng: Int, min_len: Int, max_len: Int, lo: Int, hi: Int) -> Int`.
+- Single & pair shrinking: `shrink_i32_toward_zero(x: Int) -> Int`, `shrink_pair_toward_zero(a: Int, b: Int) -> Int`, `shrink_i32_start(bad_x: Int) -> Int`, `shrink_i32_has_next(sh: Int) -> Int`, `shrink_i32_next(sh: Int) -> Int`, `shrink_i32_accept(sh: Int, cand: Int) -> Int`, `shrink_i32_best(sh: Int) -> Int`, `shrink_i32_steps(sh: Int) -> Int`, `shrink_i32_free(sh: Int) -> Int`, `shrink_pair_start(bad_a: Int, bad_b: Int) -> Int`, `shrink_pair_has_next(sh: Int) -> Int`, `shrink_pair_cand_a(sh: Int) -> Int`, `shrink_pair_cand_b(sh: Int) -> Int`, `shrink_pair_advance(sh: Int) -> Int`, `shrink_pair_accept(sh: Int, cand_a: Int, cand_b: Int) -> Int`, `shrink_pair_best_a(sh: Int) -> Int`, `shrink_pair_best_b(sh: Int) -> Int`, `shrink_pair_steps(sh: Int) -> Int`, `shrink_pair_free(sh: Int) -> Int`.
+- Reporting: `prop_report_pass(name_h: Int, cases: Int, seed: Int) -> Int`, `prop_report_fail(name_h: Int, seed: Int, case_idx: Int, orig_x: Int, shrunk_x: Int, shrink_steps: Int) -> Int`, `prop_report_fail_pair(name_h: Int, seed: Int, case_idx: Int, orig_a: Int, orig_b: Int, shrunk_a: Int, shrunk_b: Int) -> Int`.
+
+#### `stdlib/stage4/model_check.runelle` (`module model_check`, requires `vec`, `str`, `hashmap`, `buf`)
+- State packing: `mc_pack2(a: Int, b: Int) -> Int`, `mc_pack3(a: Int, b: Int, c: Int) -> Int`, `mc_pack4(a: Int, b: Int, c: Int, d: Int) -> Int`, `mc_unpack_byte(state: Int, slot: Int) -> Int`.
+- BFS engine & transitions: `mc_new(max_states: Int, max_depth: Int) -> Int`, `mc_visited_has(mc: Int, state: Int) -> Int`, `mc_mark_visited(mc: Int, state: Int, depth: Int) -> Int`, `mc_state_depth(mc: Int, state: Int) -> Int`, `mc_record_parent(mc: Int, state: Int, parent_state: Int, action: Int) -> Int`, `mc_push_init(mc: Int, state: Int) -> Int`, `mc_has_next(mc: Int) -> Int`, `mc_pop_state(mc: Int) -> Int`, `mc_enqueue_step(mc: Int, from_state: Int, action: Int, next_state: Int) -> Int`, `mc_register_action(mc: Int, action_id: Int, label_h: Int) -> Int`.
+- Violations, traces & metrics: `mc_record_violation(mc: Int, bad_state: Int, inv_id: Int) -> Int`, `mc_trace_len(mc: Int, bad_state: Int) -> Int`, `mc_print_trace(mc: Int, bad_state: Int) -> Int`, `mc_stats(mc: Int) -> Int`, `mc_explored(mc: Int) -> Int`, `mc_visited_count(mc: Int) -> Int`, `mc_transitions(mc: Int) -> Int`, `mc_dedup_hits(mc: Int) -> Int`, `mc_violations(mc: Int) -> Int`, `mc_truncated(mc: Int) -> Int`, `mc_max_depth_seen(mc: Int) -> Int`, `mc_free(mc: Int) -> Int`.
+
+### 3.3 Live-Verified Stage-4 Examples
+
+Every Stage-4 snippet below is compiled and executed by **both** `rc4_3` and `rc4opt_3` in `tests/agent-ergonomics.test.js`, asserting identical stdout and exit codes.
+
+#### `buf` + `path` + `hash` (FIPS 180-4 SHA-256) + `hashmap` Pipeline
+
+<!-- runelle-test: libs=stdlib/stage4/str.runelle,stdlib/stage4/hashmap.runelle,stdlib/stage4/io.runelle,stdlib/stage4/buf.runelle,stdlib/stage4/path.runelle,stdlib/stage4/hash.runelle exit=0 stdout="norm=/pkg/src/main.runelle ext=.runelle sha=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad hits=2" -->
+```runelle stage4
+program
+
+fn main() -> Int {
+  let joined = path_join("/pkg/sub/../src/", "./main.runelle")
+  let ext = path_extname(joined)
+  let digest = sha256_hex("abc")
+
+  // Wrapping 32-bit helpers avoid signed Int32 overflow traps
+  let wrap = u32_add(2147483647, 1)
+  geis wrap == -2147483648
+
+  let counts = smap_new()
+  smap_put(counts, "ok", 1)
+  smap_put(counts, "ok", smap_get(counts, "ok") + 1)
+  let hits = smap_get_or(counts, "ok", 0)
+  geis smap_get_or(counts, "missing", 99) == 99
+
+  let b = buf_new()
+  buf_push_str(b, "norm=")
+  buf_push_str(b, joined)
+  buf_push_str(b, " ext=")
+  buf_push_str(b, ext)
+  buf_push_str(b, " sha=")
+  buf_push_str(b, digest)
+  buf_push_str(b, " hits=")
+  buf_push_i32(b, hits)
+  let line = buf_to_str(b)
+  io_println(line)
+
+  str_free(line)
+  buf_free(b)
+  smap_free(counts)
+  str_free(digest)
+  str_free(ext)
+  str_free(joined)
+  return 0
+}
+```
+
+#### `json_dom` Parse, Error Handling, Mutation, and Canonical Round-Trip
+
+<!-- runelle-test: libs=stdlib/stage4/vec.runelle,stdlib/stage4/str.runelle,stdlib/stage4/hashmap.runelle,stdlib/stage4/io.runelle,stdlib/stage4/buf.runelle,stdlib/stage4/json_dom.runelle exit=0 stdout="{\"a\":7,\"items\":[10,20],\"ok\":true}" -->
+```runelle stage4
+program
+
+fn main() -> Int {
+  // Malformed JSON returns structured JSON_ERR rather than trapping
+  let bad = json_parse("{\"broken\": [1,}")
+  geis json_is_err(bad) == 1 && jval_kind(bad) == JSON_ERR && json_err_pos(bad) >= 0
+  jval_free(bad)
+
+  // Parse, mutate, and emit canonical key-sorted JSON
+  let doc = json_parse("{\"ok\":true,\"a\":3}")
+  geis json_is_err(doc) == 0
+  jobj_set(doc, "a", jval_int(jval_as_int(jobj_get(doc, "a")) + 4))
+  let arr = jarr_new()
+  jarr_push(arr, jval_int(10))
+  jarr_push(arr, jval_int(20))
+  jobj_set(doc, "items", arr)
+
+  let out = json_stringify(doc)
+  io_println(out)
+  str_free(out)
+  jval_free(doc)
+  return 0
+}
+```
+
+#### Spell Dialect `mem` Word-vs-Byte Indexing (`get32` vs `get8`) + `form`/`aspect`/`match`
+
+<!-- runelle-test: libs=stdlib/stage4/mem.runelle,stdlib/stage4/str.runelle,stdlib/stage4/io.runelle,stdlib/stage4/buf.runelle exit=0 stdout="w0=258 b0=2 b1=1 tag=109" -->
+```runelle stage4-spell
+domain layout
+grant aspect Packet { Ping(code: Int), Data(word: Int) }
+grant art classify(p: Packet) -> Int {
+  return match p {
+    Packet::Ping(code) => code + 100,
+    Packet::Data(word) => word,
+    _ => -1,
+  }
+}
+
+system
+access layout.classify
+
+art main() -> Int {
+  // Allocate 8 bytes = 2 little-endian 32-bit words (word indices 0 and 1)
+  bind raw = alloc(8)
+  geis len(raw) == 8
+  set32(raw, 0, 258) // 0x00000102 -> byte 0 = 2, byte 1 = 1
+  set32(raw, 1, 9)
+
+  bind w0 = get32(raw, 0)
+  bind b0 = get8(raw, 0)
+  bind b1 = get8(raw, 1)
+  bind tag = invoke classify(Packet::Ping(get32(raw, 1)))
+  geis w0 == 258 && b0 == 2 && b1 == 1 && tag == 109
+
+  bind out = buf_new()
+  buf_push_str(out, "w0=")
+  buf_push_i32(out, w0)
+  buf_push_str(out, " b0=")
+  buf_push_i32(out, b0)
+  buf_push_str(out, " b1=")
+  buf_push_i32(out, b1)
+  buf_push_str(out, " tag=")
+  buf_push_i32(out, tag)
+  bind line = buf_to_str(out)
+  io_println(line)
+
+  str_free(line)
+  buf_free(out)
+  free(raw)
+  return 0
+}
+```
+
+#### Stage-4 Deterministic Safety Traps (Exit `3` Overflow & Exit `2` `geis`)
+
+Checked `Int32` overflow deterministically exits with status `3` under both `rc4_3` and `rc4opt_3`:
+
+<!-- runelle-test: exit=3 stdout="" -->
+```runelle stage4
+program
+fn main() -> Int {
+  let max_i32 = 2147483647
+  return max_i32 + 1
+}
+```
+
+A failing `geis` runtime guard deterministically exits with status `2` under both `rc4_3` and `rc4opt_3`:
+
+<!-- runelle-test: exit=2 stdout="" -->
+```runelle stage4-spell
+system
+art main() -> Int {
+  bind limit = 10
+  geis limit < 5
+  return 0
+}
+```
+
+---
+
+## 4. Cross-Compilation & Accelerator Recipes
+
+### 4.1 Platform Target Matrix
+
+| Target | Mode B Command | Stage-4 Self-Hosted Compiler | Stage-4 Runtime | Object / ABI |
+| --- | --- | --- | --- | --- |
+| **Linux x86-64** | `node tools/runelle-native.js build entry.runelle --target linux-x64 --opt v3 -o app` | `bootstrap/linux/x64/stage4/runellec4.runelle` (`rc4_3`) or `runellec4-opt.runelle` (`rc4opt_3`) | `bootstrap/linux/x64/stage4/runtime-stage4.c` | ELF64 `EM_X86_64`, System V AMD64, `GNU_STACK RW` |
+| **Windows x64** | `node tools/runelle-native.js build entry.runelle --target win64-coff -o app.obj` *(or `bootstrap/linux/x64/runellec-win64.runelle`)* | `bootstrap/linux/x64/stage4/runellec4-win64.runelle` | `bootstrap/linux/x64/stage4/runtime-stage4-portable.c` | PE/COFF `0x8664` `.obj`, Microsoft x64 ABI (`32` B shadow space) |
+| **macOS ARM64** | `node tools/runelle-native.js build entry.runelle --target arm64-macho -o app.o` *(or `bootstrap/linux/x64/runellec-arm64.runelle`)* | `bootstrap/linux/x64/stage4/runellec4-arm64.runelle` (`--format macho`) | `bootstrap/linux/x64/stage4/runtime-stage4-portable.c` | Mach-O 64-bit `arm64` `.o`, Apple AAPCS64 (`_`-prefixed symbols) |
+| **Linux ARM64** | `node tools/runelle-native.js build entry.runelle --target arm64-elf -o app.o` *(or `// target: arm64-elf` with `runellec-arm64.runelle`)* | `bootstrap/linux/x64/stage4/runellec4-arm64.runelle` (`--format elf`) | `bootstrap/linux/x64/stage4/runtime-stage4-portable.c` | ELF64 `EM_AARCH64` `.o`, AAPCS64, `GNU_STACK RW` |
+| **WebAssembly** | `node tools/runelle-native.js build entry.runelle --target wasm -o app.wasm` | *(Mode B only)* | Zero-import `memory` + `observe(fuel)` | `wasm32` |
+
+### 4.2 Stage-4 Cross-Compilation & Cross-OS CI Bundle Recipes
+
+Compile the Stage-4 cross-compilers directly with `rc4_3`, or use `tools/ci/stage4-cross-verify.js` and `tools/ci/native-cross-verify.js`:
+
+```sh
+# Compile Stage-4 cross-compilers natively using rc4_3
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_3 < bootstrap/linux/x64/stage4/runellec4-win64.runelle > rc4_win64.o
+cc runtime-stage4.o rc4_win64.o -Wl,-z,noexecstack -o rc4_win64
+
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_3 < bootstrap/linux/x64/stage4/runellec4-arm64.runelle > rc4_arm64.o
+cc runtime-stage4.o rc4_arm64.o -Wl,-z,noexecstack -o rc4_arm64
+
+# Emit cross-target Stage-4 objects
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_win64 < app.runelle > app_win64.obj
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_arm64 --format macho < app.runelle > app_macos_arm64.o
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_arm64 --format elf < app.runelle > app_linux_arm64.o
+
+# Cross-OS verification & bundle handoff (Linux x64 emits -> target OS links & executes)
+node tools/ci/stage4-cross-verify.js --target linux-x64
+node tools/ci/stage4-cross-verify.js --target win64-coff --compile-only
+node tools/ci/stage4-cross-verify.js --target arm64-macho --compile-only
+node tools/ci/stage4-cross-verify.js --target arm64-elf --compile-only
+node tools/ci/stage4-cross-verify.js --emit-bundle ./stage4-cross-objects
+
+# On target OS host:
+# Windows x64:   node tools/ci/stage4-cross-verify.js --target win64-coff --verify-bundle ./stage4-cross-objects
+# macOS ARM64:   node tools/ci/stage4-cross-verify.js --target arm64-macho --verify-bundle ./stage4-cross-objects
+# Linux ARM64:   node tools/ci/stage4-cross-verify.js --target arm64-elf --verify-bundle ./stage4-cross-objects
+```
+
+### 4.3 AVX2 SIMD Checked Kernels (Linux x86-64)
+
+Both `tools/runelle-native.js simd-build` and self-hosted `bootstrap/linux/x64/runellec-simd.runelle` emit a bit-identical, zero-relocation 2,114-byte ELF64 `.o` exporting 4 checked leaf System V AMD64 kernels (`checked_add_i32_avx2`, `checked_sum_i32_avx2`, `checked_dot_i32_avx2`, `bytes_scan_json_avx2`) with mandatory `vzeroupper` before every exit or scalar fallback:
+
+```sh
+# Emit checked 4-kernel AVX2 ELF64 object
+node tools/runelle-native.js simd-build -o runelle-simd.o
+
+# Run full hardware AVX2 verification suites
+node --test compiler/experimental/simd-x64/simd-x64.test.js
+node --test bootstrap/linux/x64/runellec-simd.test.js
+```
+
+### 4.4 CUDA Checked GPU Kit (`compiler/cuda-kit/`)
+
+Runelle provides 7 checked GPU kernels (`add_i32`, `add_i32_vec4`, `row_sum_i32`, `dot_f32_batch`, `matmul_i32`, `matmul_i32_tiled`, `matmul_f32`) with strict non-broadcast shape validation, non-fused IEEE 754 binary32 arithmetic, canonical `+0.0`, subnormal preservation, and NaN/Inf rejection. `compiler/cuda-add/` remains frozen and untouched.
+
+> [!IMPORTANT]
+> On GPU-less hosts, all CUDA kit reports MUST record `gpuVerified: false` and only `--host-only` verification is permitted. GPU compilation and kernel execution require NVIDIA GPU hardware with `nvcc`.
+
+```sh
+# List kernels and inspect toolchain / GPU visibility
+node compiler/cuda-kit/index.js --list-kernels
+bash compiler/cuda-kit/home-rtx5080-all.sh --check
+
+# GPU-less host verification (reports gpuVerified: false)
+bash compiler/cuda-kit/home-rtx5080-all.sh --host-only --mode quick \
+  --out /tmp/rtx5080-host.json --report /tmp/rtx5080-host.md
+node --test compiler/cuda-kit/cuda-kit.test.js
+
+# On NVIDIA GPU hardware (mandatory exact binary32 nvcc flags: --fmad=false --ftz=false --prec-div=true --prec-sqrt=true):
+bash compiler/cuda-kit/home-rtx5080-all.sh --mode confirm \
+  --out rtx5080-confirm.json --report rtx5080-report.md
+```
+
+---
+
+## 5. Native DWARF v4 Debugging Recipes
+
+### 5.1 Mode B DWARF v4 (`--debug` / `-g`)
+
+```sh
+# Build Mode B native binary with DWARF v4 sections (.debug_info, .debug_abbrev, .debug_line, .debug_str)
+node tools/runelle-native.js build entry.runelle \
+  --lib stdlib/json.runelle --opt v3 --debug -o ./json_dbg
+
+readelf --debug-dump=info,abbrev,line ./json_dbg
+objdump -d -l ./json_dbg
+```
+
+### 5.2 Stage-4 Pure-Runelle Native DWARF v4 (`runellec4-dwarf.runelle`)
+
+Build `rc4_dwarf` directly from `rc4_3`, compile multi-file Stage-4 programs with `--lib ... --src ...` so every file keeps its own 1-indexed DWARF line table, and link with `cc -g`:
+
+```sh
+# 1. Build runtime with debug symbols and compile rc4_dwarf via rc4_3
+cc -g -O2 -Wall -Wextra -Werror -c bootstrap/linux/x64/stage4/runtime-stage4.c -o runtime-stage4.o
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_3 < bootstrap/linux/x64/stage4/runellec4-dwarf.runelle > rc4_dwarf.o
+cc -g runtime-stage4.o rc4_dwarf.o -Wl,-z,noexecstack -o rc4_dwarf
+
+# 2. Compile a multi-file Stage-4 application with full DWARF v4 line/arg/local info
+timeout 20s /usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10 \
+  ./rc4_dwarf \
+    --lib stdlib/stage4/vec.runelle \
+    --lib stdlib/stage4/str.runelle \
+    --lib stdlib/stage4/io.runelle \
+    --src ./debug_app.runelle > debug_app.o
+cc -g runtime-stage4.o debug_app.o -Wl,-z,noexecstack -o debug_app
+
+# 3. Validate DWARF sections (zero warnings on stderr) & resolve PCs
+readelf --debug-dump=info,abbrev,line debug_app
+objdump -d -l debug_app
+addr2line -e debug_app -f -p 0x<pc>
+
+# 4. Non-interactive batch GDB inspection (breakpoints, backtrace, live args & mutated locals)
+gdb --batch -nx \
+  -ex "set pagination off" \
+  -ex "break accumulate_squares" \
+  -ex "run" \
+  -ex "bt" \
+  -ex "info args" \
+  -ex "next" \
+  -ex "info locals" \
+  ./debug_app
+```
+
+#### Live-Verified Stage-4 DWARF Debug Target
+
+This program is compiled and verified in `tests/agent-ergonomics.test.js` under `rc4_3`, `rc4opt_3`, **and** `rc4_dwarf` (asserting clean `readelf --debug-dump=info,abbrev,line` and `addr2line` symbol resolution for `accumulate_squares`):
+
+<!-- runelle-test: libs=stdlib/stage4/str.runelle,stdlib/stage4/io.runelle dwarf=true dwarfFn=accumulate_squares exit=0 stdout="sum_sq=55" -->
+```runelle stage4
+program
+
+fn accumulate_squares(limit: Int) -> Int {
+  let mut acc = 0
+  let mut i = 1
+  while i <= limit {
+    let sq = i * i
+    acc = acc + sq
+    i = i + 1
+  }
+  return acc
+}
+
+fn main() -> Int {
+  let res = accumulate_squares(5)
+  geis res == 55
+  let s = str_concat("sum_sq=", str_from_i32(res))
+  io_println(s)
+  str_free(s)
+  return 0
+}
+```
+
+---
+
+## 6. Editor & Agent LSP 3.17 Integration
+
+Launch the production stdio LSP 3.17 server (`tools/lsp/runelle-lsp.js`):
+
+```sh
+node tools/lsp/runelle-lsp.js
+```
+
+Key capabilities (see `tools/lsp/README.md` and `editors/vscode/README.md`):
+- **Dialects:** full support for both Standard and Spell syntax (`system`, `domain`, `art`, `form`, `element`, `rune`, `bind`, `grant`, `access`, `geis`, `generate`, `invoke`).
+- **Auto-indexed Stdlib:** automatically indexes all 9 `stdlib/*.runelle` modules (`autoResolveStdlib: true` by default; open workspace buffers override on-disk stdlib files).
+- **Navigation & Editing:** checked diagnostics + delimiter recovery hints (`delimiterHints: true`), hover signatures & dialect cross-references, `.`/`:`-triggered completions, document/workspace symbols, Go to Definition (including `repeat` callbacks when `repeatDefinitions: true`), Find References, scope-safe Rename, canonical formatting (`tools/format/index.js`), LSP 3.17 semantic tokens, and quick-fix code actions.

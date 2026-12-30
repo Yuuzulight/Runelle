@@ -1,0 +1,539 @@
+// Runelle Stage-4 Standard Library: Pure-Runelle Property-Based Testing & Shrinking
+// Built on stdlib/stage4/{mem,vec,str,io} with zero external runtime dependencies.
+module prop_test
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_write(b: Int) -> Int
+
+export const PT_INT_MIN: Int = -2147483648
+export const PT_INT_MAX: Int = 2147483647
+
+// --- Overflow-free unsigned 32-bit helpers (zero signed Int32 overflow traps) ---
+
+//@pure
+fn pt_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+//@pure
+fn pt_u32_sub(a: Int, b: Int) -> Int {
+  return pt_u32_add(a, pt_u32_add(~b, 1))
+}
+
+//@pure
+fn pt_u32_mul(a: Int, b: Int) -> Int {
+  let a0 = a & 255
+  let a1 = shr(a, 8) & 255
+  let a2 = shr(a, 16) & 255
+  let a3 = shr(a, 24) & 255
+  let b0 = b & 255
+  let b1 = shr(b, 8) & 255
+  let b2 = shr(b, 16) & 255
+  let b3 = shr(b, 24) & 255
+
+  let p0 = a0 * b0
+  let p1 = a0 * b1 + a1 * b0
+  let p2 = a0 * b2 + a1 * b1 + a2 * b0
+  let p3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+
+  let s0 = p0 & 255
+  let t1 = p1 + shr(p0, 8)
+  let s1 = t1 & 255
+  let t2 = p2 + shr(t1, 8)
+  let s2 = t2 & 255
+  let s3 = (p3 + shr(t2, 8)) & 255
+  return (s3 << 24) | (s2 << 16) | (s1 << 8) | s0
+}
+
+//@pure
+fn pt_u32_lte(a: Int, b: Int) -> Int {
+  return (a ^ 0x80000000) <= (b ^ 0x80000000)
+}
+
+//@pure
+fn pt_splitmix32(z0: Int) -> Int {
+  let mut z = pt_u32_mul(z0 ^ shr(z0, 16), 0x85ebca6b)
+  z = pt_u32_mul(z ^ shr(z, 13), 0xc2b2ae35)
+  return z ^ shr(z, 16)
+}
+
+// --- Deterministic Seeded PRNG (xorshift32 + SplitMix32 mixer) ---
+// State layout (16 bytes = 4 words):
+//   [0] = xorshift32 state (always non-zero)
+//   [1] = original seed
+//   [2] = SplitMix Weyl accumulator
+//   [3] = draw counter
+
+//@needs heap
+export fn rng_new(seed: Int) -> Int {
+  let rng = r4_alloc(16)
+  let mut s = pt_splitmix32(pt_u32_add(seed, 0x9e3779b9))
+  if s == 0 { s = 0x6d2b79f5 }
+  let w = pt_splitmix32(seed ^ 0x7f4a7c15)
+  r4_set32(rng, 0, s)
+  r4_set32(rng, 1, seed)
+  r4_set32(rng, 2, w)
+  r4_set32(rng, 3, 0)
+  return rng
+}
+
+//@needs heap
+export fn rng_seed(rng: Int) -> Int {
+  return r4_get32(rng, 1)
+}
+
+//@needs heap
+export fn rng_calls(rng: Int) -> Int {
+  return r4_get32(rng, 3)
+}
+
+//@needs heap
+export fn rng_free(rng: Int) -> Int {
+  return r4_free(rng)
+}
+
+//@needs heap
+export fn rng_next_u32(rng: Int) -> Int {
+  let mut x = r4_get32(rng, 0)
+  x = x ^ (x << 13)
+  x = x ^ shr(x, 17)
+  x = x ^ (x << 5)
+  if x == 0 { x = 0x6d2b79f5 }
+  r4_set32(rng, 0, x)
+
+  let w = pt_u32_add(r4_get32(rng, 2), 0x9e3779b9)
+  r4_set32(rng, 2, w)
+  r4_set32(rng, 3, pt_u32_add(r4_get32(rng, 3), 1))
+
+  return pt_splitmix32(x ^ w)
+}
+
+//@needs heap
+export fn rng_next_u31(rng: Int) -> Int {
+  return rng_next_u32(rng) & 0x7fffffff
+}
+
+// Uniformly samples an Int32 in [lo, hi] for ANY INT_MIN <= lo <= hi <= INT_MAX
+// without signed Int32 overflow (handles negative and full-width ranges cleanly).
+//@needs heap
+export fn rng_range(rng: Int, lo: Int, hi: Int) -> Int {
+  geis lo <= hi
+  if lo == hi { return lo }
+  let u_lo = lo ^ 0x80000000
+  let u_hi = hi ^ 0x80000000
+  let u_span = pt_u32_sub(u_hi, u_lo)
+
+  // Full 32-bit range [INT_MIN, INT_MAX]
+  if u_span == -1 {
+    return rng_next_u32(rng)
+  }
+
+  // Span fits in positive Int32 so (u_span + 1) <= INT_MAX
+  if u_span >= 0 && u_span < 0x7fffffff {
+    let off = rng_next_u31(rng) % (u_span + 1)
+    return pt_u32_add(u_lo, off) ^ 0x80000000
+  }
+
+  // Wide span >= 2^31 - 1: unsigned rejection sampling (acceptance >= 50% per draw)
+  let mut r = rng_next_u32(rng)
+  while pt_u32_lte(r, u_span) == 0 {
+    r = rng_next_u32(rng)
+  }
+  return pt_u32_add(u_lo, r) ^ 0x80000000
+}
+
+// --- Value & Collection Generators ---
+
+//@needs heap
+export fn gen_i32_range(rng: Int, lo: Int, hi: Int) -> Int {
+  return rng_range(rng, lo, hi)
+}
+
+// Edge-biased Int32 generator: deterministically injects 0, 1, -1, lo, hi,
+// INT_MIN, INT_MAX, and boundary neighbors before random sampling in [lo, hi].
+//@needs heap
+export fn gen_edge_i32(rng: Int, case_idx: Int, lo: Int, hi: Int) -> Int {
+  geis lo <= hi
+  if case_idx == 0 {
+    if lo <= 0 && 0 <= hi { return 0 }
+    return lo
+  }
+  if case_idx == 1 {
+    if lo <= 1 && 1 <= hi { return 1 }
+    return hi
+  }
+  if case_idx == 2 {
+    if lo <= -1 && -1 <= hi { return -1 }
+    return lo
+  }
+  if case_idx == 3 {
+    return lo
+  }
+  if case_idx == 4 {
+    return hi
+  }
+  if case_idx == 5 {
+    if lo <= PT_INT_MIN && PT_INT_MIN <= hi { return PT_INT_MIN }
+    if lo < hi { return lo + 1 }
+    return lo
+  }
+  if case_idx == 6 {
+    if lo <= PT_INT_MAX && PT_INT_MAX <= hi { return PT_INT_MAX }
+    if lo < hi { return hi - 1 }
+    return hi
+  }
+  if case_idx == 7 {
+    if lo <= 2 && 2 <= hi { return 2 }
+  }
+  if case_idx == 8 {
+    if lo <= -2 && -2 <= hi { return -2 }
+  }
+  return rng_range(rng, lo, hi)
+}
+
+//@needs heap
+export fn gen_edge_i32_any(rng: Int, case_idx: Int) -> Int {
+  return gen_edge_i32(rng, case_idx, PT_INT_MIN, PT_INT_MAX)
+}
+
+// Generates a printable ASCII byte string (bytes 32..126) of length in [min_len, max_len].
+//@needs heap
+export fn gen_ascii_str(rng: Int, min_len: Int, max_len: Int) -> Int {
+  geis min_len >= 0 && min_len <= max_len
+  let n = rng_range(rng, min_len, max_len)
+  let s = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    r4_set8(s, i, rng_range(rng, 32, 126))
+    i = i + 1
+  }
+  return s
+}
+
+// Generates a checked Int32 Vec of length in [min_len, max_len] with values in [lo, hi].
+//@needs heap
+export fn gen_vec_i32(rng: Int, min_len: Int, max_len: Int, lo: Int, hi: Int) -> Int {
+  geis min_len >= 0 && min_len <= max_len && lo <= hi
+  let n = rng_range(rng, min_len, max_len)
+  let v = vec_with_cap(n)
+  let mut i = 0
+  while i < n {
+    vec_push(v, rng_range(rng, lo, hi))
+    i = i + 1
+  }
+  return v
+}
+
+// --- Automatic Delta / Binary Counterexample Shrinking ---
+
+//@needs heap
+fn pt_vec_push_unique(v: Int, val: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 0
+  while i < n {
+    if vec_get(v, i) == val { return 0 }
+    i = i + 1
+  }
+  vec_push(v, val)
+  return 1
+}
+
+//@needs heap
+fn pt_pair_push_unique(v: Int, a: Int, b: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 0
+  while i < n {
+    if vec_get(v, i) == a && vec_get(v, i + 1) == b { return 0 }
+    i = i + 2
+  }
+  vec_push(v, a)
+  vec_push(v, b)
+  return 1
+}
+
+// Generates ordered shrink candidates strictly closer to 0 than x (overflow-free
+// even for x == INT_MIN). Order tries 0, binary midpoint x/2, halving deltas
+// (x - x/2, x - x/4, ..., x - sgn(x)), and finer halvings (x/4, x/8, ...).
+//@needs heap
+export fn shrink_i32_toward_zero(x: Int) -> Int {
+  let out = vec_new()
+  if x == 0 { return out }
+
+  pt_vec_push_unique(out, 0)
+
+  let half = x / 2
+  if half != 0 && half != x {
+    pt_vec_push_unique(out, half)
+  }
+
+  let mut delta = x / 2
+  while delta != 0 {
+    let cand = x - delta
+    if cand != x {
+      pt_vec_push_unique(out, cand)
+    }
+    delta = delta / 2
+  }
+
+  let mut h = half / 2
+  while h != 0 {
+    if h != x {
+      pt_vec_push_unique(out, h)
+    }
+    h = h / 2
+  }
+
+  let adj = if x > 0 { x - 1 } else { x + 1 }
+  if adj != x {
+    pt_vec_push_unique(out, adj)
+  }
+  return out
+}
+
+// Generates interleaved candidate pairs [a0, b0, a1, b1, ...] strictly shrinking
+// (a, b) toward (0, 0): shrinks a alone, b alone, and both (a, b) simultaneously
+// so both independent and coupled properties converge to minimal pairs.
+//@needs heap
+export fn shrink_pair_toward_zero(a: Int, b: Int) -> Int {
+  let out = vec_new()
+  if a == 0 && b == 0 { return out }
+
+  // 1. Try (0, 0) first
+  pt_pair_push_unique(out, 0, 0)
+
+  // 2. Simultaneous halving & coupled delta shrinks when both non-zero
+  if a != 0 && b != 0 {
+    pt_pair_push_unique(out, a / 2, b / 2)
+    let mut da = a / 2
+    let mut db = b / 2
+    while da != 0 || db != 0 {
+      let ca = a - da
+      let cb = b - db
+      if ca != a || cb != b {
+        pt_pair_push_unique(out, ca, cb)
+      }
+      da = da / 2
+      db = db / 2
+    }
+    let aa = if a > 0 { a - 1 } else { a + 1 }
+    let bb = if b > 0 { b - 1 } else { b + 1 }
+    pt_pair_push_unique(out, aa, bb)
+  }
+
+  // 3. Shrink `a` while holding `b` fixed
+  let sa = shrink_i32_toward_zero(a)
+  let na = vec_len(sa)
+  let mut i = 0
+  while i < na {
+    pt_pair_push_unique(out, vec_get(sa, i), b)
+    i = i + 1
+  }
+  vec_free(sa)
+
+  // 4. Shrink `b` while holding `a` fixed
+  let sb = shrink_i32_toward_zero(b)
+  let nb = vec_len(sb)
+  let mut j = 0
+  while j < nb {
+    pt_pair_push_unique(out, a, vec_get(sb, j))
+    j = j + 1
+  }
+  vec_free(sb)
+
+  return out
+}
+
+// --- Stateful Single-Int Shrinker Driver ---
+// Layout (16 bytes = 4 words): [0]=best, [1]=cands_vec, [2]=cursor, [3]=steps
+
+//@needs heap
+export fn shrink_i32_start(bad_x: Int) -> Int {
+  let sh = r4_alloc(16)
+  r4_set32(sh, 0, bad_x)
+  r4_set32(sh, 1, shrink_i32_toward_zero(bad_x))
+  r4_set32(sh, 2, 0)
+  r4_set32(sh, 3, 0)
+  return sh
+}
+
+//@needs heap
+export fn shrink_i32_has_next(sh: Int) -> Int {
+  let cands = r4_get32(sh, 1)
+  let cur = r4_get32(sh, 2)
+  return cur < vec_len(cands)
+}
+
+//@needs heap
+export fn shrink_i32_next(sh: Int) -> Int {
+  let cands = r4_get32(sh, 1)
+  let cur = r4_get32(sh, 2)
+  let val = vec_get(cands, cur)
+  r4_set32(sh, 2, cur + 1)
+  return val
+}
+
+//@needs heap
+export fn shrink_i32_accept(sh: Int, cand: Int) -> Int {
+  let old_cands = r4_get32(sh, 1)
+  vec_free(old_cands)
+  r4_set32(sh, 0, cand)
+  r4_set32(sh, 1, shrink_i32_toward_zero(cand))
+  r4_set32(sh, 2, 0)
+  r4_set32(sh, 3, r4_get32(sh, 3) + 1)
+  return cand
+}
+
+//@needs heap
+export fn shrink_i32_best(sh: Int) -> Int {
+  return r4_get32(sh, 0)
+}
+
+//@needs heap
+export fn shrink_i32_steps(sh: Int) -> Int {
+  return r4_get32(sh, 3)
+}
+
+//@needs heap
+export fn shrink_i32_free(sh: Int) -> Int {
+  vec_free(r4_get32(sh, 1))
+  return r4_free(sh)
+}
+
+// --- Stateful Pair Shrinker Driver ---
+// Layout (20 bytes = 5 words): [0]=best_a, [1]=best_b, [2]=cands_vec, [3]=cursor, [4]=steps
+
+//@needs heap
+export fn shrink_pair_start(bad_a: Int, bad_b: Int) -> Int {
+  let sh = r4_alloc(20)
+  r4_set32(sh, 0, bad_a)
+  r4_set32(sh, 1, bad_b)
+  r4_set32(sh, 2, shrink_pair_toward_zero(bad_a, bad_b))
+  r4_set32(sh, 3, 0)
+  r4_set32(sh, 4, 0)
+  return sh
+}
+
+//@needs heap
+export fn shrink_pair_has_next(sh: Int) -> Int {
+  let cands = r4_get32(sh, 2)
+  let cur = r4_get32(sh, 3)
+  return (cur + 1) < vec_len(cands)
+}
+
+//@needs heap
+export fn shrink_pair_cand_a(sh: Int) -> Int {
+  return vec_get(r4_get32(sh, 2), r4_get32(sh, 3))
+}
+
+//@needs heap
+export fn shrink_pair_cand_b(sh: Int) -> Int {
+  return vec_get(r4_get32(sh, 2), r4_get32(sh, 3) + 1)
+}
+
+//@needs heap
+export fn shrink_pair_advance(sh: Int) -> Int {
+  let next_cur = r4_get32(sh, 3) + 2
+  r4_set32(sh, 3, next_cur)
+  return next_cur
+}
+
+//@needs heap
+export fn shrink_pair_accept(sh: Int, cand_a: Int, cand_b: Int) -> Int {
+  let old_cands = r4_get32(sh, 2)
+  vec_free(old_cands)
+  r4_set32(sh, 0, cand_a)
+  r4_set32(sh, 1, cand_b)
+  r4_set32(sh, 2, shrink_pair_toward_zero(cand_a, cand_b))
+  r4_set32(sh, 3, 0)
+  r4_set32(sh, 4, r4_get32(sh, 4) + 1)
+  return 1
+}
+
+//@needs heap
+export fn shrink_pair_best_a(sh: Int) -> Int {
+  return r4_get32(sh, 0)
+}
+
+//@needs heap
+export fn shrink_pair_best_b(sh: Int) -> Int {
+  return r4_get32(sh, 1)
+}
+
+//@needs heap
+export fn shrink_pair_steps(sh: Int) -> Int {
+  return r4_get32(sh, 4)
+}
+
+//@needs heap
+export fn shrink_pair_free(sh: Int) -> Int {
+  vec_free(r4_get32(sh, 2))
+  return r4_free(sh)
+}
+
+// --- Deterministic Property Reporting ---
+
+//@needs io, heap
+fn pt_print_i32(n: Int) -> Int {
+  let s = str_from_i32(n)
+  io_print(s)
+  str_free(s)
+  return 0
+}
+
+//@needs io, heap
+export fn prop_report_pass(name_h: Int, cases: Int, seed: Int) -> Int {
+  io_print("PROP PASS ")
+  io_print(name_h)
+  io_print(" cases=")
+  pt_print_i32(cases)
+  io_print(" seed=")
+  pt_print_i32(seed)
+  r4_write(10)
+  return 0
+}
+
+//@needs io, heap
+export fn prop_report_fail(name_h: Int, seed: Int, case_idx: Int, orig_x: Int, shrunk_x: Int, shrink_steps: Int) -> Int {
+  io_print("PROP FAIL ")
+  io_print(name_h)
+  io_print(" seed=")
+  pt_print_i32(seed)
+  io_print(" case=")
+  pt_print_i32(case_idx)
+  io_print(" original=")
+  pt_print_i32(orig_x)
+  io_print(" shrunk=")
+  pt_print_i32(shrunk_x)
+  io_print(" shrink_steps=")
+  pt_print_i32(shrink_steps)
+  r4_write(10)
+  return 1
+}
+
+//@needs io, heap
+export fn prop_report_fail_pair(name_h: Int, seed: Int, case_idx: Int, orig_a: Int, orig_b: Int, shrunk_a: Int, shrunk_b: Int) -> Int {
+  io_print("PROP FAIL ")
+  io_print(name_h)
+  io_print(" seed=")
+  pt_print_i32(seed)
+  io_print(" case=")
+  pt_print_i32(case_idx)
+  io_print(" original=(")
+  pt_print_i32(orig_a)
+  io_print(",")
+  pt_print_i32(orig_b)
+  io_print(") shrunk=(")
+  pt_print_i32(shrunk_a)
+  io_print(",")
+  pt_print_i32(shrunk_b)
+  io_print(")")
+  r4_write(10)
+  return 1
+}

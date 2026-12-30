@@ -1,0 +1,550 @@
+// Runelle Stage-4 Native CLI App: rjq — Fast JSON Query & Canonical Formatter
+// Built on stdlib/stage4/{mem,vec,str,hashmap,buf,io,json_dom}.runelle
+// Compiled natively by rc4opt_3 -> standalone ELF64 binary (NEEDED: [libc.so.6], GNU_STACK RW).
+//
+// Usage:
+//   rjq <query> <file>
+//   rjq --keys [query] <file>
+//   rjq --len  [query] <file>
+//
+// Query syntax:
+//   .                Root value (canonical JSON with lexicographically sorted object keys)
+//   .key             Object field access
+//   .a.b.c           Nested object field access
+//   .[0], .[-1]      Array element access (0-based or negative from end)
+//   .items[2].name   Combined field & index traversal
+//   .["a.b"], ."a.b" Quoted object key access
+//
+// Flags:
+//   --keys           Emit canonical JSON array of sorted object keys (or array indices)
+//   --len            Emit length of array, object, string, or null (0)
+//
+// Exit codes:
+//   0                Success
+//   2                Usage error, unreadable file, malformed JSON, invalid query, or missing key/index
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+const MODE_VALUE: Int = 0
+const MODE_KEYS: Int = 1
+const MODE_LEN: Int = 2
+
+fn rjq_usage() -> Int {
+  io_eprint("Usage: rjq [--keys | --len] <query> <file>\n")
+  io_eprint("       rjq --keys <file>\n")
+  io_eprint("       rjq --len <file>\n")
+  return 2
+}
+
+fn rjq_err(msg: Int) -> Int {
+  io_eprint("rjq: error: ")
+  io_eprint(msg)
+  io_eprint("\n")
+  return 2
+}
+
+fn rjq_err2(msg: Int, detail: Int) -> Int {
+  io_eprint("rjq: error: ")
+  io_eprint(msg)
+  io_eprint(": ")
+  io_eprint(detail)
+  io_eprint("\n")
+  return 2
+}
+
+fn rjq_str_cmp(a: Int, b: Int) -> Int {
+  let la = str_len(a)
+  let lb = str_len(b)
+  let min_l = if la < lb { la } else { lb }
+  let mut i = 0
+  while i < min_l {
+    let ca = str_byte(a, i)
+    let cb = str_byte(b, i)
+    if ca != cb { return ca - cb }
+    i = i + 1
+  }
+  return la - lb
+}
+
+// Iterative O(N log N), O(1)-stack heapsort on order_vec of indices into keys_vec.
+fn rjq_sift_down(order: Int, keys_vec: Int, start: Int, end: Int) -> Int {
+  let mut root = start
+  while root * 2 + 1 <= end {
+    let child = root * 2 + 1
+    let mut swap_idx = root
+    if rjq_str_cmp(vec_get(keys_vec, vec_get(order, swap_idx)), vec_get(keys_vec, vec_get(order, child))) < 0 {
+      swap_idx = child
+    }
+    if child + 1 <= end {
+      if rjq_str_cmp(vec_get(keys_vec, vec_get(order, swap_idx)), vec_get(keys_vec, vec_get(order, child + 1))) < 0 {
+        swap_idx = child + 1
+      }
+    }
+    if swap_idx == root { return 0 }
+    let tmp = vec_get(order, root)
+    vec_set(order, root, vec_get(order, swap_idx))
+    vec_set(order, swap_idx, tmp)
+    root = swap_idx
+  }
+  return 0
+}
+
+fn rjq_heapsort_indices(order: Int, keys_vec: Int) -> Int {
+  let n = vec_len(order)
+  if n < 2 { return 0 }
+  let mut start = (n - 2) / 2
+  while start >= 0 {
+    rjq_sift_down(order, keys_vec, start, n - 1)
+    start = start - 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tmp = vec_get(order, end)
+    vec_set(order, end, vec_get(order, 0))
+    vec_set(order, 0, tmp)
+    end = end - 1
+    rjq_sift_down(order, keys_vec, 0, end)
+  }
+  return 0
+}
+
+// Parse a quoted key starting at q[pos] == '"' (34).
+// Stores next position into out_pos_h[0], returns allocated key string handle or -1 on syntax error.
+fn rjq_parse_quoted_key(q: Int, qn: Int, pos: Int, out_pos_h: Int) -> Int {
+  let mut p = pos + 1
+  let b = buf_new()
+  while p < qn {
+    let c = str_byte(q, p)
+    if c == 34 {
+      r4_set32(out_pos_h, 0, p + 1)
+      let out = buf_to_str(b)
+      buf_free(b)
+      return out
+    }
+    if c == 92 {
+      p = p + 1
+      if p >= qn {
+        buf_free(b)
+        return -1
+      }
+      let esc = str_byte(q, p)
+      if esc == 34 { buf_push_byte(b, 34) }
+      else if esc == 92 { buf_push_byte(b, 92) }
+      else if esc == 110 { buf_push_byte(b, 10) }
+      else if esc == 114 { buf_push_byte(b, 13) }
+      else if esc == 116 { buf_push_byte(b, 9) }
+      else { buf_push_byte(b, esc) }
+      p = p + 1
+    } else {
+      buf_push_byte(b, c)
+      p = p + 1
+    }
+  }
+  buf_free(b)
+  return -1
+}
+
+// Overflow-safe Int32 index parser for q[start..end).
+// Writes parsed integer into out_val_h[0]. Returns 1 on valid integer, 0 on error.
+fn rjq_parse_index(q: Int, start: Int, end: Int, out_val_h: Int) -> Int {
+  if start >= end { return 0 }
+  let mut p = start
+  let mut neg = 0
+  if str_byte(q, p) == 45 {
+    neg = 1
+    p = p + 1
+    if p >= end { return 0 }
+  }
+  let mut acc = 0
+  while p < end {
+    let c = str_byte(q, p)
+    if c < 48 || c > 57 { return 0 }
+    let d = c - 48
+    if acc < -214748364 { return 0 }
+    if acc == -214748364 {
+      if neg != 0 && d > 8 { return 0 }
+      if neg == 0 && d > 7 { return 0 }
+    }
+    acc = acc * 10 - d
+    p = p + 1
+  }
+  if neg != 0 {
+    r4_set32(out_val_h, 0, acc)
+  } else {
+    r4_set32(out_val_h, 0, -acc)
+  }
+  return 1
+}
+
+// Evaluate query expression q against parsed JSON DOM node root.
+// Returns matching DOM node handle (> 0), or -1 on error (after printing diagnostic to stderr).
+fn rjq_eval_query(root: Int, q: Int) -> Int {
+  let qn = str_len(q)
+  if qn == 0 || str_byte(q, 0) != 46 {
+    rjq_err2("query must start with '.'", q)
+    return -1
+  }
+  if qn == 1 {
+    return root
+  }
+
+  let scratch = r4_alloc(4)
+  let mut cur = root
+  let mut pos = 1
+
+  while pos < qn {
+    let ch = str_byte(q, pos)
+    if ch == 91 {
+      // Bracket access: [index] or ["key"]
+      pos = pos + 1
+      if pos >= qn {
+        r4_free(scratch)
+        rjq_err2("unclosed '[' in query", q)
+        return -1
+      }
+      if str_byte(q, pos) == 34 {
+        let key = rjq_parse_quoted_key(q, qn, pos, scratch)
+        if key < 0 {
+          r4_free(scratch)
+          rjq_err2("unterminated quoted key in query", q)
+          return -1
+        }
+        pos = r4_get32(scratch, 0)
+        if pos >= qn || str_byte(q, pos) != 93 {
+          str_free(key)
+          r4_free(scratch)
+          rjq_err2("expected ']' after quoted key", q)
+          return -1
+        }
+        pos = pos + 1
+        if jval_kind(cur) != JSON_OBJ {
+          str_free(key)
+          r4_free(scratch)
+          rjq_err("cannot index non-object with string key")
+          return -1
+        }
+        if jobj_has(cur, key) == 0 {
+          rjq_err2("missing key", key)
+          str_free(key)
+          r4_free(scratch)
+          return -1
+        }
+        cur = jobj_get(cur, key)
+        str_free(key)
+      } else {
+        let idx_start = pos
+        while pos < qn && str_byte(q, pos) != 93 {
+          pos = pos + 1
+        }
+        if pos >= qn {
+          r4_free(scratch)
+          rjq_err2("unclosed '[' in query", q)
+          return -1
+        }
+        if rjq_parse_index(q, idx_start, pos, scratch) == 0 {
+          r4_free(scratch)
+          rjq_err2("invalid array index in query", q)
+          return -1
+        }
+        pos = pos + 1
+        if jval_kind(cur) != JSON_ARR {
+          r4_free(scratch)
+          rjq_err("cannot index non-array with integer index")
+          return -1
+        }
+        let arr_n = jarr_len(cur)
+        let mut idx = r4_get32(scratch, 0)
+        if idx < 0 { idx = arr_n + idx }
+        if idx < 0 || idx >= arr_n {
+          r4_free(scratch)
+          rjq_err("array index out of bounds")
+          return -1
+        }
+        cur = jarr_get(cur, idx)
+      }
+      // After ']', optional '.' followed by another segment, or another '[', or end.
+      if pos < qn {
+        let nxt = str_byte(q, pos)
+        if nxt == 46 {
+          pos = pos + 1
+          if pos >= qn {
+            r4_free(scratch)
+            rjq_err2("trailing '.' in query", q)
+            return -1
+          }
+        } else if nxt != 91 {
+          r4_free(scratch)
+          rjq_err2("expected '.' or '[' after ']'", q)
+          return -1
+        }
+      }
+    } else if ch == 34 {
+      // Quoted field key: ."foo.bar"
+      let key = rjq_parse_quoted_key(q, qn, pos, scratch)
+      if key < 0 {
+        r4_free(scratch)
+        rjq_err2("unterminated quoted key in query", q)
+        return -1
+      }
+      pos = r4_get32(scratch, 0)
+      if jval_kind(cur) != JSON_OBJ {
+        str_free(key)
+        r4_free(scratch)
+        rjq_err("cannot access field on non-object")
+        return -1
+      }
+      if jobj_has(cur, key) == 0 {
+        rjq_err2("missing key", key)
+        str_free(key)
+        r4_free(scratch)
+        return -1
+      }
+      cur = jobj_get(cur, key)
+      str_free(key)
+      if pos < qn {
+        let nxt = str_byte(q, pos)
+        if nxt == 46 {
+          pos = pos + 1
+          if pos >= qn {
+            r4_free(scratch)
+            rjq_err2("trailing '.' in query", q)
+            return -1
+          }
+        } else if nxt != 91 {
+          r4_free(scratch)
+          rjq_err2("expected '.' or '[' after quoted key", q)
+          return -1
+        }
+      }
+    } else if ch == 46 || ch == 93 {
+      r4_free(scratch)
+      rjq_err2("invalid token in query", q)
+      return -1
+    } else {
+      // Bare object key segment until '.' or '[' or end.
+      let seg_start = pos
+      while pos < qn {
+        let sc = str_byte(q, pos)
+        if sc == 46 || sc == 91 || sc == 93 { break }
+        pos = pos + 1
+      }
+      if pos == seg_start {
+        r4_free(scratch)
+        rjq_err2("empty key segment in query", q)
+        return -1
+      }
+      if pos < qn && str_byte(q, pos) == 93 {
+        r4_free(scratch)
+        rjq_err2("unexpected ']' in query", q)
+        return -1
+      }
+      let key = str_slice(q, seg_start, pos)
+      if jval_kind(cur) != JSON_OBJ {
+        str_free(key)
+        r4_free(scratch)
+        rjq_err("cannot access field on non-object")
+        return -1
+      }
+      if jobj_has(cur, key) == 0 {
+        rjq_err2("missing key", key)
+        str_free(key)
+        r4_free(scratch)
+        return -1
+      }
+      cur = jobj_get(cur, key)
+      str_free(key)
+      if pos < qn && str_byte(q, pos) == 46 {
+        pos = pos + 1
+        if pos >= qn {
+          r4_free(scratch)
+          rjq_err2("trailing '.' in query", q)
+          return -1
+        }
+      }
+    }
+  }
+
+  r4_free(scratch)
+  return cur
+}
+
+fn rjq_emit_keys(target: Int) -> Int {
+  let k = jval_kind(target)
+  if k == JSON_OBJ {
+    let keys_vec = jobj_keys(target)
+    let n = vec_len(keys_vec)
+    let order = vec_with_cap(n)
+    let mut i = 0
+    while i < n {
+      vec_push(order, i)
+      i = i + 1
+    }
+    rjq_heapsort_indices(order, keys_vec)
+    let arr = jarr_new()
+    i = 0
+    while i < n {
+      let key_s = vec_get(keys_vec, vec_get(order, i))
+      jarr_push(arr, jval_str(key_s))
+      i = i + 1
+    }
+    let out = json_stringify(arr)
+    io_println(out)
+    str_free(out)
+    jval_free(arr)
+    vec_free(order)
+    return 0
+  }
+  if k == JSON_ARR {
+    let n = jarr_len(target)
+    let b = buf_new()
+    buf_push_byte(b, 91)
+    let mut i = 0
+    while i < n {
+      if i > 0 { buf_push_byte(b, 44) }
+      buf_push_i32(b, i)
+      i = i + 1
+    }
+    buf_push_byte(b, 93)
+    buf_push_byte(b, 10)
+    let out = buf_to_str(b)
+    io_print(out)
+    str_free(out)
+    buf_free(b)
+    return 0
+  }
+  return rjq_err("--keys requires an object or array value")
+}
+
+fn rjq_emit_len(target: Int) -> Int {
+  let k = jval_kind(target)
+  let mut n = -1
+  if k == JSON_ARR { n = jarr_len(target) }
+  else if k == JSON_OBJ { n = jobj_len(target) }
+  else if k == JSON_STR { n = str_len(jval_as_str(target)) }
+  else if k == JSON_NULL { n = 0 }
+  else {
+    return rjq_err("--len requires an array, object, string, or null value")
+  }
+  let s = str_from_i32(n)
+  io_println(s)
+  str_free(s)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = io_argc()
+  if argc < 3 {
+    return rjq_usage()
+  }
+
+  let mut mode = MODE_VALUE
+  let mut mode_set = 0
+  let pos_args = vec_with_cap(4)
+  let mut i = 1
+
+  while i < argc {
+    let arg = io_argv(i)
+    if str_eq(arg, "--keys") != 0 {
+      str_free(arg)
+      if mode_set != 0 && mode != MODE_KEYS {
+        let mut k = 0
+        while k < vec_len(pos_args) { str_free(vec_get(pos_args, k)) k = k + 1 }
+        vec_free(pos_args)
+        return rjq_err("cannot combine --keys and --len")
+      }
+      mode = MODE_KEYS
+      mode_set = 1
+    } else if str_eq(arg, "--len") != 0 {
+      str_free(arg)
+      if mode_set != 0 && mode != MODE_LEN {
+        let mut k = 0
+        while k < vec_len(pos_args) { str_free(vec_get(pos_args, k)) k = k + 1 }
+        vec_free(pos_args)
+        return rjq_err("cannot combine --keys and --len")
+      }
+      mode = MODE_LEN
+      mode_set = 1
+    } else if str_len(arg) >= 2 && str_byte(arg, 0) == 45 && str_byte(arg, 1) == 45 {
+      rjq_err2("unknown option", arg)
+      str_free(arg)
+      let mut k = 0
+      while k < vec_len(pos_args) { str_free(vec_get(pos_args, k)) k = k + 1 }
+      vec_free(pos_args)
+      return 2
+    } else {
+      vec_push(pos_args, arg)
+    }
+    i = i + 1
+  }
+
+  let pcnt = vec_len(pos_args)
+  let mut query = 0
+  let mut fpath = 0
+  if pcnt == 2 {
+    query = vec_get(pos_args, 0)
+    fpath = vec_get(pos_args, 1)
+  } else if pcnt == 1 && mode != MODE_VALUE {
+    query = str_from_lit(".")
+    fpath = vec_get(pos_args, 0)
+  } else {
+    let mut k = 0
+    while k < pcnt { str_free(vec_get(pos_args, k)) k = k + 1 }
+    vec_free(pos_args)
+    return rjq_usage()
+  }
+  vec_free(pos_args)
+
+  let src = io_file_read(fpath)
+  if src < 0 {
+    rjq_err2("cannot read file", fpath)
+    str_free(query)
+    str_free(fpath)
+    return 2
+  }
+
+  let root = json_parse(src)
+  str_free(src)
+  if json_is_err(root) != 0 {
+    let b = buf_new()
+    buf_push_str(b, "rjq: error: invalid JSON at byte ")
+    buf_push_i32(b, json_err_pos(root))
+    buf_push_str(b, ": ")
+    buf_push_str(b, json_err_msg(root))
+    buf_push_byte(b, 10)
+    let emsg = buf_to_str(b)
+    io_eprint(emsg)
+    str_free(emsg)
+    buf_free(b)
+    jval_free(root)
+    str_free(query)
+    str_free(fpath)
+    return 2
+  }
+
+  let target = rjq_eval_query(root, query)
+  let mut rc = 2
+  if target > 0 {
+    if mode == MODE_KEYS {
+      rc = rjq_emit_keys(target)
+    } else if mode == MODE_LEN {
+      rc = rjq_emit_len(target)
+    } else {
+      let out = json_stringify(target)
+      io_println(out)
+      str_free(out)
+      rc = 0
+    }
+  }
+
+  jval_free(root)
+  str_free(query)
+  str_free(fpath)
+  return rc
+}

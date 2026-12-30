@@ -1,0 +1,610 @@
+// Runelle Stage-4 Standard Library: Streaming HTML Tokenizer & DOM Node Query
+// Built on stdlib/stage4/{buf,vec,str,hashmap}.
+module html
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+export const HTML_NODE_DOC: Int = 0
+export const HTML_NODE_ELEM: Int = 1
+export const HTML_NODE_TEXT: Int = 2
+
+// Document handle layout (4 bytes = 1 word): [0]=nodes_vec
+// Node handle layout (24 bytes = 6 words):
+//   [0]=kind, [1]=parent_id, [2]=tag_or_text_h, [3]=children_vec,
+//   [4]=attrs_smap (lowercase -> str_h), [5]=attr_vals_vec
+
+fn html_i_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 { return 1 }
+  return 0
+}
+
+fn html_i_to_lower(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return c + 32 }
+  return c
+}
+
+fn html_i_str_lower(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    r4_set8(out, i, html_i_to_lower(r4_get8(s, i)))
+    i = i + 1
+  }
+  return out
+}
+
+fn html_i_is_name_char(c: Int) -> Int {
+  if c >= 97 && c <= 122 { return 1 }
+  if c >= 65 && c <= 90 { return 1 }
+  if c >= 48 && c <= 57 { return 1 }
+  if c == 45 || c == 95 || c == 58 || c == 46 { return 1 }
+  return 0
+}
+
+fn html_i_hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn html_i_decode_entities(s: Int, start: Int, end: Int) -> Int {
+  let b = buf_new()
+  let mut i = start
+  while i < end {
+    let c = r4_get8(s, i)
+    if c == 38 {
+      let mut semi = -1
+      let mut k = i + 1
+      let limit = if i + 12 < end { i + 12 } else { end }
+      while k < limit {
+        let ch = r4_get8(s, k)
+        if ch == 59 {
+          semi = k
+          break
+        }
+        if ch == 38 || html_i_is_ws(ch) != 0 { break }
+        k = k + 1
+      }
+      if semi > i + 1 {
+        let ent = str_slice(s, i + 1, semi)
+        let mut decoded = -1
+        let e_amp = "amp"
+        let e_lt = "lt"
+        let e_gt = "gt"
+        let e_quot = "quot"
+        let e_apos = "apos"
+        let e_nbsp = "nbsp"
+        if str_eq(ent, e_amp) != 0 { decoded = 38 }
+        else if str_eq(ent, e_lt) != 0 { decoded = 60 }
+        else if str_eq(ent, e_gt) != 0 { decoded = 62 }
+        else if str_eq(ent, e_quot) != 0 { decoded = 34 }
+        else if str_eq(ent, e_apos) != 0 { decoded = 39 }
+        else if str_eq(ent, e_nbsp) != 0 { decoded = 32 }
+        else if r4_len(ent) >= 2 && r4_get8(ent, 0) == 35 {
+          let el = r4_len(ent)
+          let second = r4_get8(ent, 1)
+          if (second == 120 || second == 88) && el > 2 {
+            let mut acc = 0
+            let mut ok = 1
+            let mut p = 2
+            while p < el {
+              let d = html_i_hex_val(r4_get8(ent, p))
+              if d < 0 || acc > 1048575 { ok = 0 break }
+              acc = (acc << 4) | d
+              p = p + 1
+            }
+            if ok != 0 && acc > 0 && acc < 128 { decoded = acc }
+          } else {
+            let mut acc = 0
+            let mut ok = 1
+            let mut p = 1
+            while p < el {
+              let ch2 = r4_get8(ent, p)
+              if ch2 < 48 || ch2 > 57 || acc > 104857 { ok = 0 break }
+              acc = acc * 10 + (ch2 - 48)
+              p = p + 1
+            }
+            if ok != 0 && acc > 0 && acc < 128 { decoded = acc }
+          }
+        }
+        str_free(e_amp)
+        str_free(e_lt)
+        str_free(e_gt)
+        str_free(e_quot)
+        str_free(e_apos)
+        str_free(e_nbsp)
+        str_free(ent)
+        if decoded >= 0 {
+          buf_push_byte(b, decoded)
+          i = semi + 1
+          continue
+        }
+      }
+    }
+    buf_push_byte(b, c)
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn html_i_is_void_tag(tag_h: Int) -> Int {
+  let mut res = 0
+  let t0 = "br"      if str_eq(tag_h, t0) != 0 { res = 1 } str_free(t0)
+  let t1 = "hr"      if str_eq(tag_h, t1) != 0 { res = 1 } str_free(t1)
+  let t2 = "img"     if str_eq(tag_h, t2) != 0 { res = 1 } str_free(t2)
+  let t3 = "input"   if str_eq(tag_h, t3) != 0 { res = 1 } str_free(t3)
+  let t4 = "meta"    if str_eq(tag_h, t4) != 0 { res = 1 } str_free(t4)
+  let t5 = "link"    if str_eq(tag_h, t5) != 0 { res = 1 } str_free(t5)
+  let t6 = "area"    if str_eq(tag_h, t6) != 0 { res = 1 } str_free(t6)
+  let t7 = "base"    if str_eq(tag_h, t7) != 0 { res = 1 } str_free(t7)
+  let t8 = "col"     if str_eq(tag_h, t8) != 0 { res = 1 } str_free(t8)
+  let t9 = "embed"   if str_eq(tag_h, t9) != 0 { res = 1 } str_free(t9)
+  let t10 = "param"  if str_eq(tag_h, t10) != 0 { res = 1 } str_free(t10)
+  let t11 = "source" if str_eq(tag_h, t11) != 0 { res = 1 } str_free(t11)
+  let t12 = "track"  if str_eq(tag_h, t12) != 0 { res = 1 } str_free(t12)
+  let t13 = "wbr"    if str_eq(tag_h, t13) != 0 { res = 1 } str_free(t13)
+  return res
+}
+
+fn html_i_is_raw_tag(tag_h: Int) -> Int {
+  let mut res = 0
+  let s1 = "script" if str_eq(tag_h, s1) != 0 { res = 1 } str_free(s1)
+  let s2 = "style"  if str_eq(tag_h, s2) != 0 { res = 1 } str_free(s2)
+  return res
+}
+
+fn html_i_add_node(nodes: Int, kind: Int, parent: Int, label_h: Int) -> Int {
+  let node = r4_alloc(24)
+  r4_set32(node, 0, kind)
+  r4_set32(node, 1, parent)
+  r4_set32(node, 2, label_h)
+  if kind == HTML_NODE_TEXT {
+    r4_set32(node, 3, 0)
+    r4_set32(node, 4, 0)
+    r4_set32(node, 5, 0)
+  } else {
+    r4_set32(node, 3, vec_new())
+    if kind == HTML_NODE_ELEM {
+      r4_set32(node, 4, smap_new())
+      r4_set32(node, 5, vec_new())
+    } else {
+      r4_set32(node, 4, 0)
+      r4_set32(node, 5, 0)
+    }
+  }
+  let nid = vec_len(nodes)
+  vec_push(nodes, node)
+  if parent >= 0 {
+    let pnode = vec_get(nodes, parent)
+    vec_push(r4_get32(pnode, 3), nid)
+  }
+  return nid
+}
+
+fn html_i_find_raw_close(src: Int, start: Int, tag_h: Int) -> Int {
+  let n = r4_len(src)
+  let tlen = r4_len(tag_h)
+  let mut i = start
+  while i + 2 + tlen <= n {
+    if r4_get8(src, i) == 60 && r4_get8(src, i + 1) == 47 {
+      let mut m = 1
+      let mut j = 0
+      while j < tlen {
+        if html_i_to_lower(r4_get8(src, i + 2 + j)) != r4_get8(tag_h, j) {
+          m = 0
+          break
+        }
+        j = j + 1
+      }
+      if m != 0 {
+        let after = i + 2 + tlen
+        if after >= n { return i }
+        let ac = r4_get8(src, after)
+        if ac == 62 || html_i_is_ws(ac) != 0 {
+          return i
+        }
+      }
+    }
+    i = i + 1
+  }
+  return n
+}
+
+// Parse attributes on an opening tag starting at cur_pos; returns next_pos after '>' and sets self_close in out_sc_box[0].
+fn html_i_parse_tag_attrs(src: Int, cur_pos: Int, node: Int, out_sc_box: Int) -> Int {
+  let n = r4_len(src)
+  let amap = r4_get32(node, 4)
+  let avals = r4_get32(node, 5)
+  let mut pos = cur_pos
+  r4_set32(out_sc_box, 0, 0)
+
+  while pos < n {
+    while pos < n && html_i_is_ws(r4_get8(src, pos)) != 0 {
+      pos = pos + 1
+    }
+    if pos >= n { break }
+    let c = r4_get8(src, pos)
+    if c == 62 {
+      pos = pos + 1
+      break
+    }
+    if c == 47 {
+      if pos + 1 < n && r4_get8(src, pos + 1) == 62 {
+        r4_set32(out_sc_box, 0, 1)
+        pos = pos + 2
+        break
+      }
+      pos = pos + 1
+      continue
+    }
+
+    let nstart = pos
+    while pos < n {
+      let ac = r4_get8(src, pos)
+      if ac == 61 || ac == 62 || ac == 47 || html_i_is_ws(ac) != 0 { break }
+      pos = pos + 1
+    }
+    if pos == nstart {
+      pos = pos + 1
+      continue
+    }
+    let raw_aname = str_slice(src, nstart, pos)
+    let aname = html_i_str_lower(raw_aname)
+    str_free(raw_aname)
+
+    while pos < n && html_i_is_ws(r4_get8(src, pos)) != 0 {
+      pos = pos + 1
+    }
+    let mut aval = 0
+    if pos < n && r4_get8(src, pos) == 61 {
+      pos = pos + 1
+      while pos < n && html_i_is_ws(r4_get8(src, pos)) != 0 {
+        pos = pos + 1
+      }
+      if pos < n && (r4_get8(src, pos) == 34 || r4_get8(src, pos) == 39) {
+        let q = r4_get8(src, pos)
+        pos = pos + 1
+        let vstart = pos
+        while pos < n && r4_get8(src, pos) != q {
+          pos = pos + 1
+        }
+        aval = html_i_decode_entities(src, vstart, pos)
+        if pos < n && r4_get8(src, pos) == q { pos = pos + 1 }
+      } else {
+        let vstart = pos
+        while pos < n {
+          let vc = r4_get8(src, pos)
+          if vc == 62 || html_i_is_ws(vc) != 0 { break }
+          pos = pos + 1
+        }
+        aval = html_i_decode_entities(src, vstart, pos)
+      }
+    } else {
+      aval = r4_alloc(0)
+    }
+
+    vec_push(avals, aval)
+    smap_put(amap, aname, aval)
+    str_free(aname)
+  }
+  return pos
+}
+
+export fn html_parse(html_h: Int) -> Int {
+  let nodes = vec_new()
+  let root_id = html_i_add_node(nodes, HTML_NODE_DOC, -1, 0)
+  let stack = vec_new()
+  vec_push(stack, root_id)
+
+  let sc_box = r4_alloc(4)
+  let n = r4_len(html_h)
+  let mut pos = 0
+
+  while pos < n {
+    let cur_parent = vec_get(stack, vec_len(stack) - 1)
+    let c = r4_get8(html_h, pos)
+    if c != 60 {
+      let tstart = pos
+      while pos < n && r4_get8(html_h, pos) != 60 {
+        pos = pos + 1
+      }
+      let txt = html_i_decode_entities(html_h, tstart, pos)
+      html_i_add_node(nodes, HTML_NODE_TEXT, cur_parent, txt)
+      continue
+    }
+
+    // Comment <!-- ... -->
+    if pos + 3 < n && r4_get8(html_h, pos + 1) == 33 && r4_get8(html_h, pos + 2) == 45 && r4_get8(html_h, pos + 3) == 45 {
+      pos = pos + 4
+      let mut closed = 0
+      while pos + 2 < n {
+        if r4_get8(html_h, pos) == 45 && r4_get8(html_h, pos + 1) == 45 && r4_get8(html_h, pos + 2) == 62 {
+          pos = pos + 3
+          closed = 1
+          break
+        }
+        pos = pos + 1
+      }
+      if closed == 0 { pos = n }
+      continue
+    }
+
+    // Declaration / processing instruction <! ... > or <? ... >
+    if pos + 1 < n && (r4_get8(html_h, pos + 1) == 33 || r4_get8(html_h, pos + 1) == 63) {
+      pos = pos + 2
+      while pos < n && r4_get8(html_h, pos) != 62 {
+        pos = pos + 1
+      }
+      if pos < n { pos = pos + 1 }
+      continue
+    }
+
+    // Closing tag </tag>
+    if pos + 1 < n && r4_get8(html_h, pos + 1) == 47 {
+      pos = pos + 2
+      while pos < n && html_i_is_ws(r4_get8(html_h, pos)) != 0 { pos = pos + 1 }
+      let ts = pos
+      while pos < n && html_i_is_name_char(r4_get8(html_h, pos)) != 0 { pos = pos + 1 }
+      let raw_t = str_slice(html_h, ts, pos)
+      let ctag = html_i_str_lower(raw_t)
+      str_free(raw_t)
+      while pos < n && r4_get8(html_h, pos) != 62 { pos = pos + 1 }
+      if pos < n { pos = pos + 1 }
+
+      // Pop back to matching open tag on stack (keep root at index 0)
+      let mut found_idx = -1
+      let mut si = vec_len(stack) - 1
+      while si >= 1 {
+        let sid = vec_get(stack, si)
+        let snode = vec_get(nodes, sid)
+        if str_eq(r4_get32(snode, 2), ctag) != 0 {
+          found_idx = si
+          break
+        }
+        si = si - 1
+      }
+      if found_idx >= 1 {
+        while vec_len(stack) > found_idx {
+          vec_pop(stack)
+        }
+      }
+      str_free(ctag)
+      continue
+    }
+
+    // Opening tag <tag ...>
+    if pos + 1 < n && html_i_is_name_char(r4_get8(html_h, pos + 1)) != 0 {
+      pos = pos + 1
+      let ts = pos
+      while pos < n && html_i_is_name_char(r4_get8(html_h, pos)) != 0 { pos = pos + 1 }
+      let raw_t = str_slice(html_h, ts, pos)
+      let tag = html_i_str_lower(raw_t)
+      str_free(raw_t)
+
+      let nid = html_i_add_node(nodes, HTML_NODE_ELEM, cur_parent, tag)
+      let node = vec_get(nodes, nid)
+      pos = html_i_parse_tag_attrs(html_h, pos, node, sc_box)
+      let self_close = r4_get32(sc_box, 0)
+
+      if self_close == 0 && html_i_is_void_tag(tag) == 0 {
+        if html_i_is_raw_tag(tag) != 0 {
+          let raw_end = html_i_find_raw_close(html_h, pos, tag)
+          if raw_end > pos {
+            let raw_txt = str_slice(html_h, pos, raw_end)
+            html_i_add_node(nodes, HTML_NODE_TEXT, nid, raw_txt)
+          }
+          pos = raw_end
+          if pos < n {
+            while pos < n && r4_get8(html_h, pos) != 62 { pos = pos + 1 }
+            if pos < n { pos = pos + 1 }
+          }
+        } else {
+          vec_push(stack, nid)
+        }
+      }
+      continue
+    }
+
+    // Stray '<' treated as literal text
+    let lit_lt = str_slice(html_h, pos, pos + 1)
+    html_i_add_node(nodes, HTML_NODE_TEXT, cur_parent, lit_lt)
+    pos = pos + 1
+  }
+
+  r4_free(sc_box)
+  vec_free(stack)
+  let doc = r4_alloc(4)
+  r4_set32(doc, 0, nodes)
+  return doc
+}
+
+// --- DOM Query & Inspection API ---
+
+export fn html_node_count(doc_h: Int) -> Int {
+  return vec_len(r4_get32(doc_h, 0))
+}
+
+export fn html_node_kind(doc_h: Int, node_id: Int) -> Int {
+  let node = vec_get(r4_get32(doc_h, 0), node_id)
+  return r4_get32(node, 0)
+}
+
+export fn html_node_tag(doc_h: Int, node_id: Int) -> Int {
+  let node = vec_get(r4_get32(doc_h, 0), node_id)
+  if r4_get32(node, 0) != HTML_NODE_ELEM { return -1 }
+  return r4_get32(node, 2)
+}
+
+export fn html_node_children(doc_h: Int, node_id: Int) -> Int {
+  let node = vec_get(r4_get32(doc_h, 0), node_id)
+  if r4_get32(node, 0) == HTML_NODE_TEXT { return -1 }
+  return r4_get32(node, 3)
+}
+
+export fn html_attr(doc_h: Int, node_id: Int, attr_name_h: Int) -> Int {
+  let node = vec_get(r4_get32(doc_h, 0), node_id)
+  if r4_get32(node, 0) != HTML_NODE_ELEM { return -1 }
+  let amap = r4_get32(node, 4)
+  let lname = html_i_str_lower(attr_name_h)
+  let mut out = -1
+  if smap_has(amap, lname) != 0 {
+    out = str_from_lit(smap_get(amap, lname))
+  }
+  str_free(lname)
+  return out
+}
+
+export fn html_query_tag(doc_h: Int, tag_h: Int) -> Int {
+  let nodes = r4_get32(doc_h, 0)
+  let want = html_i_str_lower(tag_h)
+  let res = vec_new()
+  let n = vec_len(nodes)
+  let mut i = 1
+  while i < n {
+    let node = vec_get(nodes, i)
+    if r4_get32(node, 0) == HTML_NODE_ELEM {
+      if str_eq(r4_get32(node, 2), want) != 0 {
+        vec_push(res, i)
+      }
+    }
+    i = i + 1
+  }
+  str_free(want)
+  return res
+}
+
+export fn html_query_id(doc_h: Int, id_h: Int) -> Int {
+  let nodes = r4_get32(doc_h, 0)
+  let k_id = "id"
+  let n = vec_len(nodes)
+  let mut found = -1
+  let mut i = 1
+  while i < n {
+    let node = vec_get(nodes, i)
+    if r4_get32(node, 0) == HTML_NODE_ELEM {
+      let amap = r4_get32(node, 4)
+      if smap_has(amap, k_id) != 0 {
+        if str_eq(smap_get(amap, k_id), id_h) != 0 {
+          found = i
+          break
+        }
+      }
+    }
+    i = i + 1
+  }
+  str_free(k_id)
+  return found
+}
+
+fn html_i_has_class_token(cls_val: Int, want_cls: Int) -> Int {
+  let n = r4_len(cls_val)
+  let wn = r4_len(want_cls)
+  if wn == 0 { return 0 }
+  let mut i = 0
+  while i < n {
+    while i < n && html_i_is_ws(r4_get8(cls_val, i)) != 0 { i = i + 1 }
+    let start = i
+    while i < n && html_i_is_ws(r4_get8(cls_val, i)) == 0 { i = i + 1 }
+    if i - start == wn {
+      let mut m = 1
+      let mut j = 0
+      while j < wn {
+        if r4_get8(cls_val, start + j) != r4_get8(want_cls, j) {
+          m = 0
+          break
+        }
+        j = j + 1
+      }
+      if m != 0 { return 1 }
+    }
+  }
+  return 0
+}
+
+export fn html_query_class(doc_h: Int, class_h: Int) -> Int {
+  let nodes = r4_get32(doc_h, 0)
+  let k_cls = "class"
+  let res = vec_new()
+  let n = vec_len(nodes)
+  let mut i = 1
+  while i < n {
+    let node = vec_get(nodes, i)
+    if r4_get32(node, 0) == HTML_NODE_ELEM {
+      let amap = r4_get32(node, 4)
+      if smap_has(amap, k_cls) != 0 {
+        if html_i_has_class_token(smap_get(amap, k_cls), class_h) != 0 {
+          vec_push(res, i)
+        }
+      }
+    }
+    i = i + 1
+  }
+  str_free(k_cls)
+  return res
+}
+
+fn html_i_collect_text(nodes: Int, node_id: Int, b: Int) -> Int {
+  let node = vec_get(nodes, node_id)
+  let kind = r4_get32(node, 0)
+  if kind == HTML_NODE_TEXT {
+    buf_push_str(b, r4_get32(node, 2))
+    return 0
+  }
+  let ch = r4_get32(node, 3)
+  let cn = vec_len(ch)
+  let mut i = 0
+  while i < cn {
+    html_i_collect_text(nodes, vec_get(ch, i), b)
+    i = i + 1
+  }
+  return 0
+}
+
+export fn html_text(doc_h: Int, node_id: Int) -> Int {
+  let nodes = r4_get32(doc_h, 0)
+  let b = buf_new()
+  html_i_collect_text(nodes, node_id, b)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+export fn html_free(doc_h: Int) -> Int {
+  if doc_h <= 0 { return 0 }
+  let nodes = r4_get32(doc_h, 0)
+  let n = vec_len(nodes)
+  let mut i = 0
+  while i < n {
+    let node = vec_get(nodes, i)
+    let kind = r4_get32(node, 0)
+    let lbl = r4_get32(node, 2)
+    if lbl > 0 { str_free(lbl) }
+    let ch = r4_get32(node, 3)
+    if ch > 0 { vec_free(ch) }
+    if kind == HTML_NODE_ELEM {
+      let avals = r4_get32(node, 5)
+      let avn = vec_len(avals)
+      let mut j = 0
+      while j < avn {
+        str_free(vec_get(avals, j))
+        j = j + 1
+      }
+      vec_free(avals)
+      smap_free(r4_get32(node, 4))
+    }
+    r4_free(node)
+    i = i + 1
+  }
+  vec_free(nodes)
+  return r4_free(doc_h)
+}

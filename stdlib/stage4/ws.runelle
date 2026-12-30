@@ -1,0 +1,687 @@
+// Runelle Stage-4 Standard Library: RFC 6455 WebSocket Client (Pure-Runelle SHA-1 + Base64 + Framing)
+// Built on stdlib/stage4/{buf,vec,str,hashmap,http} + runtime-stage4-agent.c.
+module ws
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_clock_ms() -> Int
+
+extern fn r4_net_connect(host_h: Int, port: Int, timeout_ms: Int) -> Int
+extern fn r4_net_send(fd: Int, data_h: Int) -> Int
+extern fn r4_net_recv(fd: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_net_close(fd: Int) -> Int
+extern fn r4_tls_connect(fd: Int, sni_h: Int, ca_file_or_neg1: Int, verify_mode: Int) -> Int
+extern fn r4_tls_send(tls_h: Int, data_h: Int) -> Int
+extern fn r4_tls_recv(tls_h: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_tls_close(tls_h: Int) -> Int
+
+export const WS_OP_CONT: Int = 0
+export const WS_OP_TEXT: Int = 1
+export const WS_OP_BIN: Int = 2
+export const WS_OP_CLOSE: Int = 8
+export const WS_OP_PING: Int = 9
+export const WS_OP_PONG: Int = 10
+
+// --- Overflow-free unsigned 32-bit helpers for FIPS 180-4 SHA-1 ---
+
+fn ws_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+fn ws_i_u32_rotl(x: Int, n: Int) -> Int {
+  return (x << n) | shr(x, 32 - n)
+}
+
+fn ws_i_sha1_compress(src_h: Int, src_off: Int, st_h: Int, w_h: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let off = src_off + i * 4
+    let b0 = r4_get8(src_h, off)
+    let b1 = r4_get8(src_h, off + 1)
+    let b2 = r4_get8(src_h, off + 2)
+    let b3 = r4_get8(src_h, off + 3)
+    r4_set32(w_h, i, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+    i = i + 1
+  }
+  while i < 80 {
+    let x = r4_get32(w_h, i - 3) ^ r4_get32(w_h, i - 8) ^ r4_get32(w_h, i - 14) ^ r4_get32(w_h, i - 16)
+    r4_set32(w_h, i, ws_i_u32_rotl(x, 1))
+    i = i + 1
+  }
+
+  let mut a = r4_get32(st_h, 0)
+  let mut b = r4_get32(st_h, 1)
+  let mut c = r4_get32(st_h, 2)
+  let mut d = r4_get32(st_h, 3)
+  let mut e = r4_get32(st_h, 4)
+
+  i = 0
+  while i < 80 {
+    let mut f = 0
+    let mut k = 0
+    if i < 20 {
+      f = (b & c) | ((~b) & d)
+      k = 0x5a827999
+    } else if i < 40 {
+      f = b ^ c ^ d
+      k = 0x6ed9eba1
+    } else if i < 60 {
+      f = (b & c) | (b & d) | (c & d)
+      k = 0x8f1bbcdc
+    } else {
+      f = b ^ c ^ d
+      k = 0xca62c1d6
+    }
+    let tmp = ws_i_u32_add(ws_i_u32_add(ws_i_u32_rotl(a, 5), f), ws_i_u32_add(ws_i_u32_add(e, k), r4_get32(w_h, i)))
+    e = d
+    d = c
+    c = ws_i_u32_rotl(b, 30)
+    b = a
+    a = tmp
+    i = i + 1
+  }
+
+  r4_set32(st_h, 0, ws_i_u32_add(r4_get32(st_h, 0), a))
+  r4_set32(st_h, 1, ws_i_u32_add(r4_get32(st_h, 1), b))
+  r4_set32(st_h, 2, ws_i_u32_add(r4_get32(st_h, 2), c))
+  r4_set32(st_h, 3, ws_i_u32_add(r4_get32(st_h, 3), d))
+  r4_set32(st_h, 4, ws_i_u32_add(r4_get32(st_h, 4), e))
+  return 0
+}
+
+// Compute raw 20-byte FIPS 180-4 SHA-1 digest (used exclusively for RFC 6455 Sec-WebSocket-Accept).
+export fn ws_sha1_bytes(str_h: Int) -> Int {
+  let n = r4_len(str_h)
+  let st = r4_alloc(20)
+  r4_set32(st, 0, 0x67452301)
+  r4_set32(st, 1, 0xefcdab89)
+  r4_set32(st, 2, 0x98badcfe)
+  r4_set32(st, 3, 0x10325476)
+  r4_set32(st, 4, 0xc3d2e1f0)
+
+  let w = r4_alloc(320)
+  let blk = r4_alloc(64)
+
+  let full_blocks = n / 64
+  let rem = n % 64
+  let mut bi = 0
+  while bi < full_blocks {
+    ws_i_sha1_compress(str_h, bi * 64, st, w)
+    bi = bi + 1
+  }
+
+  if rem > 0 {
+    r4_copy(blk, 0, str_h, full_blocks * 64, rem)
+  }
+  r4_set8(blk, rem, 0x80)
+  if rem >= 56 {
+    ws_i_sha1_compress(blk, 0, st, w)
+    let mut z = 0
+    while z < 64 {
+      r4_set8(blk, z, 0)
+      z = z + 1
+    }
+  }
+
+  let bit_hi = shr(n, 29)
+  let bit_lo = n << 3
+  r4_set8(blk, 56, shr(bit_hi, 24) & 255)
+  r4_set8(blk, 57, shr(bit_hi, 16) & 255)
+  r4_set8(blk, 58, shr(bit_hi, 8) & 255)
+  r4_set8(blk, 59, bit_hi & 255)
+  r4_set8(blk, 60, shr(bit_lo, 24) & 255)
+  r4_set8(blk, 61, shr(bit_lo, 16) & 255)
+  r4_set8(blk, 62, shr(bit_lo, 8) & 255)
+  r4_set8(blk, 63, bit_lo & 255)
+
+  ws_i_sha1_compress(blk, 0, st, w)
+
+  let out = r4_alloc(20)
+  let mut i = 0
+  while i < 5 {
+    let word = r4_get32(st, i)
+    r4_set8(out, i * 4 + 0, shr(word, 24) & 255)
+    r4_set8(out, i * 4 + 1, shr(word, 16) & 255)
+    r4_set8(out, i * 4 + 2, shr(word, 8) & 255)
+    r4_set8(out, i * 4 + 3, word & 255)
+    i = i + 1
+  }
+  r4_free(blk)
+  r4_free(w)
+  r4_free(st)
+  return out
+}
+
+// --- Pure-Runelle RFC 4648 Base64 Encoder ---
+
+fn ws_i_b64_char(v: Int) -> Int {
+  if v < 26 { return 65 + v }
+  if v < 52 { return 97 + (v - 26) }
+  if v < 62 { return 48 + (v - 52) }
+  if v == 62 { return 43 }
+  return 47
+}
+
+export fn ws_base64_encode(data_h: Int) -> Int {
+  let n = r4_len(data_h)
+  let out_len = ((n + 2) / 3) * 4
+  let out = r4_alloc(out_len)
+  let mut i = 0
+  let mut o = 0
+  while i + 3 <= n {
+    let b0 = r4_get8(data_h, i)
+    let b1 = r4_get8(data_h, i + 1)
+    let b2 = r4_get8(data_h, i + 2)
+    let v = (b0 << 16) | (b1 << 8) | b2
+    r4_set8(out, o + 0, ws_i_b64_char(shr(v, 18) & 63))
+    r4_set8(out, o + 1, ws_i_b64_char(shr(v, 12) & 63))
+    r4_set8(out, o + 2, ws_i_b64_char(shr(v, 6) & 63))
+    r4_set8(out, o + 3, ws_i_b64_char(v & 63))
+    i = i + 3
+    o = o + 4
+  }
+  let rem = n - i
+  if rem == 1 {
+    let b0 = r4_get8(data_h, i)
+    r4_set8(out, o + 0, ws_i_b64_char(shr(b0, 2) & 63))
+    r4_set8(out, o + 1, ws_i_b64_char((b0 & 3) << 4))
+    r4_set8(out, o + 2, 61)
+    r4_set8(out, o + 3, 61)
+  } else if rem == 2 {
+    let b0 = r4_get8(data_h, i)
+    let b1 = r4_get8(data_h, i + 1)
+    let v = (b0 << 8) | b1
+    r4_set8(out, o + 0, ws_i_b64_char(shr(v, 10) & 63))
+    r4_set8(out, o + 1, ws_i_b64_char(shr(v, 4) & 63))
+    r4_set8(out, o + 2, ws_i_b64_char((v & 15) << 2))
+    r4_set8(out, o + 3, 61)
+  }
+  return out
+}
+
+// Compute RFC 6455 Sec-WebSocket-Accept = base64(sha1(key + GUID)).
+export fn ws_compute_accept(key_h: Int) -> Int {
+  let guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+  let combined = str_concat(key_h, guid)
+  str_free(guid)
+  let digest = ws_sha1_bytes(combined)
+  str_free(combined)
+  let acc = ws_base64_encode(digest)
+  r4_free(digest)
+  return acc
+}
+
+// --- Connection & Transport Internals ---
+// Handle layout (24 bytes = 6 words):
+//   [0]=conn_h (net_fd or tls_h), [1]=is_tls (0|1), [2]=rx_buf,
+//   [3]=rx_off, [4]=prng_state, [5]=closed
+
+fn ws_i_xorshift32(x0: Int) -> Int {
+  let mut x = x0
+  if x == 0 { x = 0x5f3759df }
+  x = x ^ (x << 13)
+  x = x ^ shr(x, 17)
+  x = x ^ (x << 5)
+  return x
+}
+
+fn ws_i_next_mask(ws: Int) -> Int {
+  let nx = ws_i_xorshift32(r4_get32(ws, 4))
+  r4_set32(ws, 4, nx)
+  return nx
+}
+
+fn ws_i_make_nonce_key(seed: Int) -> Int {
+  let raw = r4_alloc(16)
+  let mut x = ws_i_xorshift32(seed ^ 0x243f6a88)
+  let mut i = 0
+  while i < 4 {
+    x = ws_i_xorshift32(x)
+    r4_set32(raw, i, x)
+    i = i + 1
+  }
+  let key = ws_base64_encode(raw)
+  r4_free(raw)
+  return key
+}
+
+fn ws_i_raw_send(conn_h: Int, is_tls: Int, data_h: Int) -> Int {
+  if is_tls != 0 {
+    return r4_tls_send(conn_h, data_h)
+  }
+  return r4_net_send(conn_h, data_h)
+}
+
+fn ws_i_raw_recv(conn_h: Int, is_tls: Int, max_bytes: Int, timeout_ms: Int) -> Int {
+  if is_tls != 0 {
+    return r4_tls_recv(conn_h, max_bytes, timeout_ms)
+  }
+  return r4_net_recv(conn_h, max_bytes, timeout_ms)
+}
+
+fn ws_i_raw_close(conn_h: Int, is_tls: Int) -> Int {
+  if is_tls != 0 {
+    return r4_tls_close(conn_h)
+  }
+  return r4_net_close(conn_h)
+}
+
+fn ws_i_find_crlf2_buf(b: Int) -> Int {
+  let n = buf_len(b)
+  let data = r4_get32(b, 0)
+  let mut i = 0
+  while i + 3 < n {
+    if r4_get8(data, i) == 13 && r4_get8(data, i + 1) == 10 && r4_get8(data, i + 2) == 13 && r4_get8(data, i + 3) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn ws_i_handshake(conn_h: Int, is_tls: Int, host_h: Int, path_h: Int, timeout_ms: Int) -> Int {
+  let seed = r4_clock_ms() ^ 0x13579bdf
+  let key = ws_i_make_nonce_key(seed)
+  let expected_accept = ws_compute_accept(key)
+
+  let req_b = buf_new()
+  buf_push_str(req_b, "GET ")
+  buf_push_str(req_b, path_h)
+  buf_push_str(req_b, " HTTP/1.1\r\nHost: ")
+  buf_push_str(req_b, host_h)
+  buf_push_str(req_b, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ")
+  buf_push_str(req_b, key)
+  buf_push_str(req_b, "\r\nSec-WebSocket-Version: 13\r\n\r\n")
+  let req = buf_to_str(req_b)
+  buf_free(req_b)
+  str_free(key)
+
+  let sent = ws_i_raw_send(conn_h, is_tls, req)
+  str_free(req)
+  if sent < 0 {
+    str_free(expected_accept)
+    return -1
+  }
+
+  let rx = buf_new()
+  let mut hdr_end = -1
+  while hdr_end < 0 {
+    let chunk = ws_i_raw_recv(conn_h, is_tls, 4096, timeout_ms)
+    if chunk < 0 || r4_len(chunk) == 0 {
+      if chunk > 0 { str_free(chunk) }
+      buf_free(rx)
+      str_free(expected_accept)
+      return -1
+    }
+    buf_push_str(rx, chunk)
+    str_free(chunk)
+    hdr_end = ws_i_find_crlf2_buf(rx)
+    if buf_len(rx) > 65536 && hdr_end < 0 {
+      buf_free(rx)
+      str_free(expected_accept)
+      return -1
+    }
+  }
+
+  let hdr_bytes_len = hdr_end + 4
+  let raw_data = r4_get32(rx, 0)
+  let hdr_str = r4_alloc(hdr_bytes_len)
+  r4_copy(hdr_str, 0, raw_data, 0, hdr_bytes_len)
+
+  let resp = http_parse_headers(hdr_str)
+  str_free(hdr_str)
+  if resp < 0 {
+    buf_free(rx)
+    str_free(expected_accept)
+    return -1
+  }
+
+  let status = http_resp_status(resp)
+  let acc_hdr_name = "sec-websocket-accept"
+  let got_accept = http_resp_header(resp, acc_hdr_name)
+  str_free(acc_hdr_name)
+
+  let mut ok = 0
+  if status == 101 && got_accept > 0 {
+    if str_eq(got_accept, expected_accept) != 0 {
+      ok = 1
+    }
+  }
+  http_resp_free(resp)
+  str_free(expected_accept)
+
+  if ok == 0 {
+    buf_free(rx)
+    return -1
+  }
+
+  // Keep any bytes received past the HTTP 101 header for frame decoding.
+  let total_rx = buf_len(rx)
+  let leftover = total_rx - hdr_bytes_len
+  if leftover > 0 {
+    r4_copy(raw_data, 0, raw_data, hdr_bytes_len, leftover)
+  }
+  r4_set32(rx, 1, leftover)
+
+  let ws = r4_alloc(24)
+  r4_set32(ws, 0, conn_h)
+  r4_set32(ws, 1, is_tls)
+  r4_set32(ws, 2, rx)
+  r4_set32(ws, 3, 0)
+  r4_set32(ws, 4, ws_i_xorshift32(seed ^ 0x9e3779b9))
+  r4_set32(ws, 5, 0)
+  return ws
+}
+
+export fn ws_connect(host_h: Int, port: Int, path_h: Int, timeout_ms: Int) -> Int {
+  let fd = r4_net_connect(host_h, port, timeout_ms)
+  if fd < 0 { return -1 }
+  let ws = ws_i_handshake(fd, 0, host_h, path_h, timeout_ms)
+  if ws < 0 {
+    r4_net_close(fd)
+    return -1
+  }
+  return ws
+}
+
+export fn ws_connect_tls(host_h: Int, port: Int, path_h: Int, ca_file_or_neg1: Int, verify_mode: Int, timeout_ms: Int) -> Int {
+  let fd = r4_net_connect(host_h, port, timeout_ms)
+  if fd < 0 { return -1 }
+  let tls = r4_tls_connect(fd, host_h, ca_file_or_neg1, verify_mode)
+  if tls < 0 {
+    r4_net_close(fd)
+    return -1
+  }
+  let ws = ws_i_handshake(tls, 1, host_h, path_h, timeout_ms)
+  if ws < 0 {
+    r4_tls_close(tls)
+    return -1
+  }
+  return ws
+}
+
+// --- RFC 6455 Client Frame Encoder (Always Masked per Section 5.1) ---
+
+export fn ws_encode_client_frame(opcode: Int, payload_h: Int, mask_key: Int) -> Int {
+  let plen = if payload_h > 0 { r4_len(payload_h) } else { 0 }
+  let mut hdr_len = 6
+  if plen >= 126 && plen <= 65535 {
+    hdr_len = 8
+  } else if plen > 65535 {
+    hdr_len = 14
+  }
+  let out = r4_alloc(hdr_len + plen)
+  r4_set8(out, 0, 0x80 | (opcode & 15))
+  let mut mpos = 2
+  if plen < 126 {
+    r4_set8(out, 1, 0x80 | plen)
+  } else if plen <= 65535 {
+    r4_set8(out, 1, 0x80 | 126)
+    r4_set8(out, 2, shr(plen, 8) & 255)
+    r4_set8(out, 3, plen & 255)
+    mpos = 4
+  } else {
+    r4_set8(out, 1, 0x80 | 127)
+    r4_set8(out, 2, 0)
+    r4_set8(out, 3, 0)
+    r4_set8(out, 4, 0)
+    r4_set8(out, 5, 0)
+    r4_set8(out, 6, shr(plen, 24) & 255)
+    r4_set8(out, 7, shr(plen, 16) & 255)
+    r4_set8(out, 8, shr(plen, 8) & 255)
+    r4_set8(out, 9, plen & 255)
+    mpos = 10
+  }
+
+  let m0 = shr(mask_key, 24) & 255
+  let m1 = shr(mask_key, 16) & 255
+  let m2 = shr(mask_key, 8) & 255
+  let m3 = mask_key & 255
+  r4_set8(out, mpos + 0, m0)
+  r4_set8(out, mpos + 1, m1)
+  r4_set8(out, mpos + 2, m2)
+  r4_set8(out, mpos + 3, m3)
+
+  let mut i = 0
+  while i < plen {
+    let rem = i & 3
+    let mut mb = m0
+    if rem == 1 { mb = m1 }
+    else if rem == 2 { mb = m2 }
+    else if rem == 3 { mb = m3 }
+    r4_set8(out, hdr_len + i, r4_get8(payload_h, i) ^ mb)
+    i = i + 1
+  }
+  return out
+}
+
+export fn ws_send_frame(ws: Int, opcode: Int, payload_h: Int) -> Int {
+  if r4_get32(ws, 5) != 0 { return -1 }
+  let mask = ws_i_next_mask(ws)
+  let frame = ws_encode_client_frame(opcode, payload_h, mask)
+  let rc = ws_i_raw_send(r4_get32(ws, 0), r4_get32(ws, 1), frame)
+  r4_free(frame)
+  return rc
+}
+
+export fn ws_send_text(ws: Int, text_h: Int) -> Int {
+  return ws_send_frame(ws, WS_OP_TEXT, text_h)
+}
+
+export fn ws_send_binary(ws: Int, bin_h: Int) -> Int {
+  return ws_send_frame(ws, WS_OP_BIN, bin_h)
+}
+
+export fn ws_send_ping(ws: Int, payload_h: Int) -> Int {
+  return ws_send_frame(ws, WS_OP_PING, payload_h)
+}
+
+export fn ws_send_pong(ws: Int, payload_h: Int) -> Int {
+  return ws_send_frame(ws, WS_OP_PONG, payload_h)
+}
+
+export fn ws_send_close(ws: Int, code: Int) -> Int {
+  if r4_get32(ws, 5) != 0 { return 0 }
+  let p = r4_alloc(2)
+  r4_set8(p, 0, shr(code, 8) & 255)
+  r4_set8(p, 1, code & 255)
+  let rc = ws_send_frame(ws, WS_OP_CLOSE, p)
+  r4_free(p)
+  r4_set32(ws, 5, 1)
+  return rc
+}
+
+// --- RFC 6455 Server Frame Decoder ---
+// Frame handle (12 bytes = 3 words): [0]=opcode, [1]=fin, [2]=payload_h
+
+fn ws_i_ensure_rx(ws: Int, need: Int, timeout_ms: Int) -> Int {
+  let rx = r4_get32(ws, 2)
+  let mut off = r4_get32(ws, 3)
+  if off > 0 && off >= buf_len(rx) {
+    buf_clear(rx)
+    r4_set32(ws, 3, 0)
+    off = 0
+  } else if off > 4096 {
+    let left = buf_len(rx) - off
+    let raw = r4_get32(rx, 0)
+    if left > 0 { r4_copy(raw, 0, raw, off, left) }
+    r4_set32(rx, 1, left)
+    r4_set32(ws, 3, 0)
+    off = 0
+  }
+  while buf_len(rx) - off < need {
+    let chunk = ws_i_raw_recv(r4_get32(ws, 0), r4_get32(ws, 1), 8192, timeout_ms)
+    if chunk < 0 || r4_len(chunk) == 0 {
+      if chunk > 0 { str_free(chunk) }
+      return -1
+    }
+    buf_push_str(rx, chunk)
+    str_free(chunk)
+  }
+  return 0
+}
+
+fn ws_i_read_byte(ws: Int) -> Int {
+  let rx = r4_get32(ws, 2)
+  let off = r4_get32(ws, 3)
+  let b = r4_get8(r4_get32(rx, 0), off)
+  r4_set32(ws, 3, off + 1)
+  return b
+}
+
+export fn ws_recv_frame(ws: Int, timeout_ms: Int) -> Int {
+  if ws_i_ensure_rx(ws, 2, timeout_ms) < 0 { return -1 }
+  let b0 = ws_i_read_byte(ws)
+  let b1 = ws_i_read_byte(ws)
+  let fin = shr(b0, 7) & 1
+  let opcode = b0 & 15
+  let masked = shr(b1, 7) & 1
+  let len7 = b1 & 127
+
+  let mut plen = len7
+  if len7 == 126 {
+    if ws_i_ensure_rx(ws, 2, timeout_ms) < 0 { return -1 }
+    let h0 = ws_i_read_byte(ws)
+    let h1 = ws_i_read_byte(ws)
+    plen = (h0 << 8) | h1
+  } else if len7 == 127 {
+    if ws_i_ensure_rx(ws, 8, timeout_ms) < 0 { return -1 }
+    let u0 = ws_i_read_byte(ws)
+    let u1 = ws_i_read_byte(ws)
+    let u2 = ws_i_read_byte(ws)
+    let u3 = ws_i_read_byte(ws)
+    let l0 = ws_i_read_byte(ws)
+    let l1 = ws_i_read_byte(ws)
+    let l2 = ws_i_read_byte(ws)
+    let l3 = ws_i_read_byte(ws)
+    if u0 != 0 || u1 != 0 || u2 != 0 || u3 != 0 || l0 > 1 { return -1 }
+    plen = (l0 << 24) | (l1 << 16) | (l2 << 8) | l3
+  }
+  if plen < 0 || plen > 16777216 { return -1 }
+
+  let mut m0 = 0
+  let mut m1 = 0
+  let mut m2 = 0
+  let mut m3 = 0
+  if masked != 0 {
+    if ws_i_ensure_rx(ws, 4, timeout_ms) < 0 { return -1 }
+    m0 = ws_i_read_byte(ws)
+    m1 = ws_i_read_byte(ws)
+    m2 = ws_i_read_byte(ws)
+    m3 = ws_i_read_byte(ws)
+  }
+
+  if plen > 0 {
+    if ws_i_ensure_rx(ws, plen, timeout_ms) < 0 { return -1 }
+  }
+  let payload = r4_alloc(plen)
+  if plen > 0 {
+    let rx = r4_get32(ws, 2)
+    let off = r4_get32(ws, 3)
+    r4_copy(payload, 0, r4_get32(rx, 0), off, plen)
+    r4_set32(ws, 3, off + plen)
+    if masked != 0 {
+      let mut i = 0
+      while i < plen {
+        let rem = i & 3
+        let mut mb = m0
+        if rem == 1 { mb = m1 }
+        else if rem == 2 { mb = m2 }
+        else if rem == 3 { mb = m3 }
+        r4_set8(payload, i, r4_get8(payload, i) ^ mb)
+        i = i + 1
+      }
+    }
+  }
+
+  let frame = r4_alloc(12)
+  r4_set32(frame, 0, opcode)
+  r4_set32(frame, 1, fin)
+  r4_set32(frame, 2, payload)
+  return frame
+}
+
+export fn ws_frame_opcode(f: Int) -> Int {
+  return r4_get32(f, 0)
+}
+
+export fn ws_frame_fin(f: Int) -> Int {
+  return r4_get32(f, 1)
+}
+
+export fn ws_frame_payload(f: Int) -> Int {
+  return r4_get32(f, 2)
+}
+
+export fn ws_frame_free(f: Int) -> Int {
+  if f <= 0 { return 0 }
+  r4_free(r4_get32(f, 2))
+  return r4_free(f)
+}
+
+// Reads the next complete message, auto-replying PONG to incoming PINGs and reassembling fragments.
+export fn ws_recv_message(ws: Int, timeout_ms: Int) -> Int {
+  let mut msg_op = -1
+  let mut acc = 0
+  while 1 == 1 {
+    let f = ws_recv_frame(ws, timeout_ms)
+    if f < 0 {
+      if acc > 0 { buf_free(acc) }
+      return -1
+    }
+    let op = ws_frame_opcode(f)
+    let fin = ws_frame_fin(f)
+    let pay = ws_frame_payload(f)
+    if op == WS_OP_PING {
+      ws_send_pong(ws, pay)
+      ws_frame_free(f)
+    } else if op == WS_OP_PONG {
+      ws_frame_free(f)
+    } else if op == WS_OP_CLOSE {
+      if acc > 0 { buf_free(acc) }
+      return f
+    } else {
+      if msg_op < 0 {
+        if fin != 0 {
+          return f
+        }
+        msg_op = op
+        acc = buf_new()
+        buf_push_str(acc, pay)
+        ws_frame_free(f)
+      } else {
+        buf_push_str(acc, pay)
+        ws_frame_free(f)
+        if fin != 0 {
+          let merged = buf_to_str(acc)
+          buf_free(acc)
+          let out = r4_alloc(12)
+          r4_set32(out, 0, msg_op)
+          r4_set32(out, 1, 1)
+          r4_set32(out, 2, merged)
+          return out
+        }
+      }
+    }
+  }
+  return -1
+}
+
+export fn ws_close(ws: Int) -> Int {
+  if ws <= 0 { return 0 }
+  if r4_get32(ws, 5) == 0 {
+    ws_send_close(ws, 1000)
+  }
+  ws_i_raw_close(r4_get32(ws, 0), r4_get32(ws, 1))
+  buf_free(r4_get32(ws, 2))
+  return r4_free(ws)
+}

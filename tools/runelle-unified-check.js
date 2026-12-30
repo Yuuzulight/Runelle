@@ -407,6 +407,41 @@ function main() {
       args: ['--test', '--test-reporter=tap', 'tests/ci-and-colab.test.js'],
       timeoutMs: 120000,
     },
+    {
+      id: 'stage4-agent-web',
+      label: 'bootstrap/linux/x64/stage4/stage4-agent-web.test.js (TLS/HTTP/SSE/WebSocket/CDP/MCP/HTML/f64/vsys)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'bootstrap/linux/x64/stage4/stage4-agent-web.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage4-effects-verify',
+      label: 'tests/stage4-effects-verify.test.js (Capability/Effect verifier + prop_test + model_check)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-effects-verify.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'fast-incremental',
+      label: 'tools/incremental/incremental.test.js (Content-addressed AST store + sub-100ms incremental checker)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tools/incremental/incremental.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'stage4-apps',
+      label: 'apps/stage4/stage4-apps.test.js (Native rgrep, rjq, rkv CLI apps + SHA-256 WAL + benchmarks)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'apps/stage4/stage4-apps.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'agent-ergonomics',
+      label: 'tests/agent-ergonomics.test.js (SKILL.md + AGENT_GUIDE.md catalog + live compiled snippets)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/agent-ergonomics.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {

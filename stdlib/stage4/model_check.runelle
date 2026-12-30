@@ -1,0 +1,402 @@
+// Runelle Stage-4 Standard Library: Pure-Runelle Bounded Finite-State Model Checker
+// Built on stdlib/stage4/{vec,hashmap,io} with exact BFS shortest-trace reconstruction
+// and HashMap-backed cycle/dedup detection.
+module model_check
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_write(b: Int) -> Int
+
+// Model checker state handle layout (64 bytes = 16 words):
+//   [0]  = max_states (<= 0 means unbounded)
+//   [1]  = max_depth  (< 0 means unbounded)
+//   [2]  = queue_vec  (BFS frontier Vec)
+//   [3]  = queue_head (FIFO pop cursor)
+//   [4]  = visited_depth_map (HashMap: state -> bfs_depth)
+//   [5]  = parent_map        (HashMap: state -> parent_state; absent for init states)
+//   [6]  = action_map        (HashMap: state -> action_id)
+//   [7]  = action_names_map  (HashMap: action_id -> owned label str_h)
+//   [8]  = action_keys_vec   (Vec of registered action_ids for leak-free cleanup)
+//   [9]  = explored          (states popped from frontier)
+//   [10] = transitions       (total transitions inspected)
+//   [11] = dedup_hits        (revisited/cycle transitions pruned)
+//   [12] = depth_pruned      (transitions pruned by max_depth)
+//   [13] = truncated         (1 if max_states or max_depth limit hit, else 0)
+//   [14] = violations        (number of recorded safety/geis violations)
+//   [15] = max_depth_seen    (maximum BFS depth reached)
+
+// --- Pure Overflow-Free State Packing Helpers (up to 4 x 8-bit fields in 1 Int32) ---
+
+//@pure
+export fn mc_pack2(a: Int, b: Int) -> Int {
+  return ((a & 255) << 8) | (b & 255)
+}
+
+//@pure
+export fn mc_pack3(a: Int, b: Int, c: Int) -> Int {
+  return ((a & 255) << 16) | ((b & 255) << 8) | (c & 255)
+}
+
+//@pure
+export fn mc_pack4(a: Int, b: Int, c: Int, d: Int) -> Int {
+  return ((a & 255) << 24) | ((b & 255) << 16) | ((c & 255) << 8) | (d & 255)
+}
+
+//@pure
+export fn mc_unpack_byte(state: Int, slot: Int) -> Int {
+  geis slot >= 0 && slot <= 3
+  return shr(state, slot * 8) & 255
+}
+
+// --- Internal Formatting & String Helpers (self-contained on {vec,hashmap,io}) ---
+
+//@needs heap
+fn mc_i_str_clone(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, s, 0, n)
+  }
+  return out
+}
+
+//@needs io, heap
+fn mc_i_print_i32(n: Int) -> Int {
+  if n == 0 {
+    r4_write(48)
+    return 1
+  }
+  let tmp = r4_alloc(16)
+  let neg = n < 0
+  let mut cur = n
+  if cur > 0 { cur = -cur }
+  let mut cnt = 0
+  while cur < 0 {
+    let d = -(cur % 10)
+    r4_set8(tmp, cnt, 48 + d)
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  if neg != 0 {
+    r4_write(45)
+  }
+  let mut i = cnt - 1
+  while i >= 0 {
+    r4_write(r4_get8(tmp, i))
+    i = i - 1
+  }
+  r4_free(tmp)
+  return cnt + neg
+}
+
+// --- Core Bounded BFS Model Checker API ---
+
+//@needs heap
+export fn mc_new(max_states: Int, max_depth: Int) -> Int {
+  let mc = r4_alloc(64)
+  r4_set32(mc, 0, max_states)
+  r4_set32(mc, 1, max_depth)
+  r4_set32(mc, 2, vec_new())
+  r4_set32(mc, 3, 0)
+  r4_set32(mc, 4, map_new())
+  r4_set32(mc, 5, map_new())
+  r4_set32(mc, 6, map_new())
+  r4_set32(mc, 7, map_new())
+  r4_set32(mc, 8, vec_new())
+  r4_set32(mc, 9, 0)
+  r4_set32(mc, 10, 0)
+  r4_set32(mc, 11, 0)
+  r4_set32(mc, 12, 0)
+  r4_set32(mc, 13, 0)
+  r4_set32(mc, 14, 0)
+  r4_set32(mc, 15, 0)
+  return mc
+}
+
+//@needs heap
+export fn mc_visited_has(mc: Int, state: Int) -> Int {
+  return map_has(r4_get32(mc, 4), state)
+}
+
+//@needs heap
+export fn mc_mark_visited(mc: Int, state: Int, depth: Int) -> Int {
+  geis depth >= 0
+  let vmap = r4_get32(mc, 4)
+  let inserted = map_put(vmap, state, depth)
+  if depth > r4_get32(mc, 15) {
+    r4_set32(mc, 15, depth)
+  }
+  return inserted
+}
+
+//@needs heap
+export fn mc_state_depth(mc: Int, state: Int) -> Int {
+  return map_get(r4_get32(mc, 4), state)
+}
+
+//@needs heap
+export fn mc_record_parent(mc: Int, state: Int, parent_state: Int, action: Int) -> Int {
+  map_put(r4_get32(mc, 5), state, parent_state)
+  map_put(r4_get32(mc, 6), state, action)
+  return 1
+}
+
+//@needs heap
+export fn mc_push_init(mc: Int, state: Int) -> Int {
+  if mc_visited_has(mc, state) != 0 { return 0 }
+  let max_st = r4_get32(mc, 0)
+  if max_st > 0 && map_len(r4_get32(mc, 4)) >= max_st {
+    r4_set32(mc, 13, 1)
+    return 0
+  }
+  mc_mark_visited(mc, state, 0)
+  vec_push(r4_get32(mc, 2), state)
+  return 1
+}
+
+//@needs heap
+export fn mc_has_next(mc: Int) -> Int {
+  let q = r4_get32(mc, 2)
+  let head = r4_get32(mc, 3)
+  return head < vec_len(q)
+}
+
+//@needs heap
+export fn mc_pop_state(mc: Int) -> Int {
+  let q = r4_get32(mc, 2)
+  let head = r4_get32(mc, 3)
+  geis head < vec_len(q)
+  let st = vec_get(q, head)
+  r4_set32(mc, 3, head + 1)
+  r4_set32(mc, 9, r4_get32(mc, 9) + 1)
+  return st
+}
+
+// Records a transition `from_state --(action)--> next_state` during BFS.
+// Returns 1 if `next_state` is newly discovered and queued; 0 if already
+// visited (dedup/cycle) or pruned by max_depth / max_states bounds.
+//@needs heap
+export fn mc_enqueue_step(mc: Int, from_state: Int, action: Int, next_state: Int) -> Int {
+  r4_set32(mc, 10, r4_get32(mc, 10) + 1)
+  if mc_visited_has(mc, next_state) != 0 {
+    r4_set32(mc, 11, r4_get32(mc, 11) + 1)
+    return 0
+  }
+  let next_depth = mc_state_depth(mc, from_state) + 1
+  let max_d = r4_get32(mc, 1)
+  if max_d >= 0 && next_depth > max_d {
+    r4_set32(mc, 12, r4_get32(mc, 12) + 1)
+    r4_set32(mc, 13, 1)
+    return 0
+  }
+  let max_st = r4_get32(mc, 0)
+  if max_st > 0 && map_len(r4_get32(mc, 4)) >= max_st {
+    r4_set32(mc, 13, 1)
+    return 0
+  }
+  mc_mark_visited(mc, next_state, next_depth)
+  mc_record_parent(mc, next_state, from_state, action)
+  vec_push(r4_get32(mc, 2), next_state)
+  return 1
+}
+
+// Registers a human-readable label for an action ID printed in counterexample traces.
+//@needs heap
+export fn mc_register_action(mc: Int, action_id: Int, label_h: Int) -> Int {
+  let amap = r4_get32(mc, 7)
+  if map_has(amap, action_id) != 0 {
+    r4_free(map_get(amap, action_id))
+  } else {
+    vec_push(r4_get32(mc, 8), action_id)
+  }
+  let owned = mc_i_str_clone(label_h)
+  map_put(amap, action_id, owned)
+  return 1
+}
+
+//@needs heap
+export fn mc_record_violation(mc: Int, bad_state: Int, inv_id: Int) -> Int {
+  let v = r4_get32(mc, 14) + 1
+  r4_set32(mc, 14, v)
+  return v
+}
+
+// Computes exact length of the shortest counterexample path from an initial state to `bad_state`.
+//@needs heap
+export fn mc_trace_len(mc: Int, bad_state: Int) -> Int {
+  let pmap = r4_get32(mc, 5)
+  let limit = map_len(r4_get32(mc, 4)) + 1
+  let mut cur = bad_state
+  let mut steps = 0
+  while map_has(pmap, cur) != 0 && steps < limit {
+    cur = map_get(pmap, cur)
+    steps = steps + 1
+  }
+  return steps
+}
+
+// Reconstructs and prints the exact shortest counterexample trace from the initial
+// state to `bad_state`, returning the number of action steps in the trace.
+//@needs io, heap
+export fn mc_print_trace(mc: Int, bad_state: Int) -> Int {
+  let pmap = r4_get32(mc, 5)
+  let actmap = r4_get32(mc, 6)
+  let names = r4_get32(mc, 7)
+  let limit = map_len(r4_get32(mc, 4)) + 1
+
+  let states_rev = vec_new()
+  let acts_rev = vec_new()
+
+  let mut cur = bad_state
+  let mut steps = 0
+  vec_push(states_rev, cur)
+  while map_has(pmap, cur) != 0 && steps < limit {
+    let act = map_get(actmap, cur)
+    let par = map_get(pmap, cur)
+    vec_push(acts_rev, act)
+    vec_push(states_rev, par)
+    cur = par
+    steps = steps + 1
+  }
+
+  let trace_len = vec_len(acts_rev)
+  io_print("MC COUNTEREXAMPLE length=")
+  mc_i_print_i32(trace_len)
+  r4_write(10)
+
+  let init_state = vec_get(states_rev, trace_len)
+  io_print("  step 0: init state=")
+  mc_i_print_i32(init_state)
+  if trace_len == 0 {
+    io_print(" [VIOLATION]")
+  }
+  r4_write(10)
+
+  let mut step = 1
+  while step <= trace_len {
+    let act = vec_get(acts_rev, trace_len - step)
+    let st = vec_get(states_rev, trace_len - step)
+    io_print("  step ")
+    mc_i_print_i32(step)
+    io_print(": action=")
+    mc_i_print_i32(act)
+    if map_has(names, act) != 0 {
+      io_print(" (")
+      io_print(map_get(names, act))
+      io_print(")")
+    }
+    io_print(" -> state=")
+    mc_i_print_i32(st)
+    if step == trace_len {
+      io_print(" [VIOLATION]")
+    }
+    r4_write(10)
+    step = step + 1
+  }
+
+  vec_free(states_rev)
+  vec_free(acts_rev)
+  return trace_len
+}
+
+// Prints deterministic exploration statistics and proof/failure verdict.
+// Returns the violation count (0 on sound model).
+//@needs io, heap
+export fn mc_stats(mc: Int) -> Int {
+  let explored = r4_get32(mc, 9)
+  let visited = map_len(r4_get32(mc, 4))
+  let transitions = r4_get32(mc, 10)
+  let dedup = r4_get32(mc, 11)
+  let truncated = r4_get32(mc, 13)
+  let violations = r4_get32(mc, 14)
+  let max_d = r4_get32(mc, 15)
+
+  if violations > 0 {
+    io_print("MC FAIL explored=")
+  } else if truncated != 0 {
+    io_print("MC BOUNDED explored=")
+  } else {
+    io_print("MC PASS exhaustive explored=")
+  }
+  mc_i_print_i32(explored)
+  io_print(" states=")
+  mc_i_print_i32(visited)
+  io_print(" transitions=")
+  mc_i_print_i32(transitions)
+  io_print(" dedup=")
+  mc_i_print_i32(dedup)
+  io_print(" max_depth=")
+  mc_i_print_i32(max_d)
+  io_print(" violations=")
+  mc_i_print_i32(violations)
+  if truncated != 0 && violations == 0 {
+    io_print(" truncated=1")
+  }
+  r4_write(10)
+  return violations
+}
+
+// --- Statistics Getters & Cleanup ---
+
+//@needs heap
+export fn mc_explored(mc: Int) -> Int {
+  return r4_get32(mc, 9)
+}
+
+//@needs heap
+export fn mc_visited_count(mc: Int) -> Int {
+  return map_len(r4_get32(mc, 4))
+}
+
+//@needs heap
+export fn mc_transitions(mc: Int) -> Int {
+  return r4_get32(mc, 10)
+}
+
+//@needs heap
+export fn mc_dedup_hits(mc: Int) -> Int {
+  return r4_get32(mc, 11)
+}
+
+//@needs heap
+export fn mc_violations(mc: Int) -> Int {
+  return r4_get32(mc, 14)
+}
+
+//@needs heap
+export fn mc_truncated(mc: Int) -> Int {
+  return r4_get32(mc, 13)
+}
+
+//@needs heap
+export fn mc_max_depth_seen(mc: Int) -> Int {
+  return r4_get32(mc, 15)
+}
+
+//@needs heap
+export fn mc_free(mc: Int) -> Int {
+  let keys = r4_get32(mc, 8)
+  let names = r4_get32(mc, 7)
+  let n = vec_len(keys)
+  let mut i = 0
+  while i < n {
+    let aid = vec_get(keys, i)
+    if map_has(names, aid) != 0 {
+      r4_free(map_get(names, aid))
+    }
+    i = i + 1
+  }
+  vec_free(keys)
+  map_free(names)
+  map_free(r4_get32(mc, 6))
+  map_free(r4_get32(mc, 5))
+  map_free(r4_get32(mc, 4))
+  vec_free(r4_get32(mc, 2))
+  return r4_free(mc)
+}

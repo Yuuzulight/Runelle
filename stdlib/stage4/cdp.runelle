@@ -1,0 +1,326 @@
+// Runelle Stage-4 Standard Library: Chrome DevTools Protocol (CDP) Browser Automation Client
+// Built on stdlib/stage4/{buf,vec,str,hashmap,json_dom,http,ws} + runtime-stage4-agent.c.
+module cdp
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// Session handle layout (12 bytes = 3 words):
+//   [0]=ws_h, [1]=next_id, [2]=timeout_ms
+
+export fn cdp_connect(host_h: Int, port: Int, path_h: Int) -> Int {
+  let ws = ws_connect(host_h, port, path_h, 5000)
+  if ws < 0 { return -1 }
+  let cdp = r4_alloc(12)
+  r4_set32(cdp, 0, ws)
+  r4_set32(cdp, 1, 1)
+  r4_set32(cdp, 2, 5000)
+  return cdp
+}
+
+export fn cdp_call(cdp: Int, method_h: Int, params_jobj: Int) -> Int {
+  let ws = r4_get32(cdp, 0)
+  let req_id = r4_get32(cdp, 1)
+  let timeout_ms = r4_get32(cdp, 2)
+  r4_set32(cdp, 1, req_id + 1)
+
+  let req = jobj_new()
+  let k_id = "id"
+  let k_method = "method"
+  let k_params = "params"
+  jobj_set(req, k_id, jval_int(req_id))
+  jobj_set(req, k_method, jval_str(method_h))
+  if params_jobj > 0 {
+    jobj_set(req, k_params, params_jobj)
+  } else {
+    jobj_set(req, k_params, jobj_new())
+  }
+  str_free(k_method)
+  str_free(k_params)
+
+  let wire = json_stringify(req)
+  jval_free(req)
+
+  let sent = ws_send_text(ws, wire)
+  str_free(wire)
+  if sent < 0 {
+    str_free(k_id)
+    return -1
+  }
+
+  // Pump incoming frames until the response matching req_id arrives (ignoring async CDP events).
+  let mut guard = 0
+  while guard < 128 {
+    let f = ws_recv_message(ws, timeout_ms)
+    if f < 0 {
+      str_free(k_id)
+      return -1
+    }
+    let op = ws_frame_opcode(f)
+    if op == WS_OP_CLOSE {
+      ws_frame_free(f)
+      str_free(k_id)
+      return -1
+    }
+    if op == WS_OP_TEXT {
+      let parsed = json_parse(ws_frame_payload(f))
+      ws_frame_free(f)
+      if json_is_err(parsed) == 0 && jval_kind(parsed) == JSON_OBJ {
+        if jobj_has(parsed, k_id) != 0 {
+          let id_node = jobj_get(parsed, k_id)
+          if jval_kind(id_node) == JSON_INT && jval_as_int(id_node) == req_id {
+            str_free(k_id)
+            return parsed
+          }
+        }
+      }
+      jval_free(parsed)
+    } else {
+      ws_frame_free(f)
+    }
+    guard = guard + 1
+  }
+  str_free(k_id)
+  return -1
+}
+
+fn cdp_i_get_root_node_id(cdp: Int) -> Int {
+  let params = jobj_new()
+  let k_depth = "depth"
+  jobj_set(params, k_depth, jval_int(1))
+  str_free(k_depth)
+
+  let m = "DOM.getDocument"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 { return -1 }
+
+  let k_err = "error"
+  let k_res = "result"
+  let k_root = "root"
+  let k_nid = "nodeId"
+  let mut nid = -1
+  if jobj_has(resp, k_err) == 0 && jobj_has(resp, k_res) != 0 {
+    let res = jobj_get(resp, k_res)
+    if jval_kind(res) == JSON_OBJ && jobj_has(res, k_root) != 0 {
+      let root = jobj_get(res, k_root)
+      if jval_kind(root) == JSON_OBJ && jobj_has(root, k_nid) != 0 {
+        let nv = jobj_get(root, k_nid)
+        if jval_kind(nv) == JSON_INT {
+          nid = jval_as_int(nv)
+        }
+      }
+    }
+  }
+  str_free(k_err)
+  str_free(k_res)
+  str_free(k_root)
+  str_free(k_nid)
+  jval_free(resp)
+  return nid
+}
+
+export fn cdp_navigate(cdp: Int, url_h: Int) -> Int {
+  let params = jobj_new()
+  let k_url = "url"
+  jobj_set(params, k_url, jval_str(url_h))
+  str_free(k_url)
+
+  let m = "Page.navigate"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 { return -1 }
+
+  let k_err = "error"
+  let k_res = "result"
+  let k_fid = "frameId"
+  let mut out = -1
+  if jobj_has(resp, k_err) == 0 && jobj_has(resp, k_res) != 0 {
+    let res = jobj_get(resp, k_res)
+    if jval_kind(res) == JSON_OBJ && jobj_has(res, k_fid) != 0 {
+      let fv = jobj_get(res, k_fid)
+      if jval_kind(fv) == JSON_STR {
+        out = str_from_lit(jval_as_str(fv))
+      }
+    } else {
+      out = r4_alloc(0)
+    }
+  }
+  str_free(k_err)
+  str_free(k_res)
+  str_free(k_fid)
+  jval_free(resp)
+  return out
+}
+
+export fn cdp_eval(cdp: Int, expr_h: Int) -> Int {
+  let params = jobj_new()
+  let k_expr = "expression"
+  let k_rbv = "returnByValue"
+  jobj_set(params, k_expr, jval_str(expr_h))
+  jobj_set(params, k_rbv, jval_bool(1))
+  str_free(k_expr)
+  str_free(k_rbv)
+
+  let m = "Runtime.evaluate"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 { return -1 }
+
+  let k_err = "error"
+  let k_res = "result"
+  let k_val = "value"
+  let mut out = -1
+  if jobj_has(resp, k_err) == 0 && jobj_has(resp, k_res) != 0 {
+    let outer = jobj_get(resp, k_res)
+    if jval_kind(outer) == JSON_OBJ && jobj_has(outer, k_res) != 0 {
+      let inner = jobj_get(outer, k_res)
+      if jval_kind(inner) == JSON_OBJ && jobj_has(inner, k_val) != 0 {
+        let v = jobj_get(inner, k_val)
+        let vk = jval_kind(v)
+        if vk == JSON_STR {
+          out = str_from_lit(jval_as_str(v))
+        } else if vk == JSON_INT {
+          out = str_from_i32(jval_as_int(v))
+        } else if vk == JSON_BOOL {
+          if jval_as_bool(v) != 0 { out = "true" } else { out = "false" }
+        } else if vk == JSON_NULL {
+          out = "null"
+        } else {
+          out = json_stringify(v)
+        }
+      }
+    }
+  }
+  str_free(k_err)
+  str_free(k_res)
+  str_free(k_val)
+  jval_free(resp)
+  return out
+}
+
+export fn cdp_query_selector(cdp: Int, selector_h: Int) -> Int {
+  let root_id = cdp_i_get_root_node_id(cdp)
+  if root_id < 0 { return -1 }
+
+  let params = jobj_new()
+  let k_nid = "nodeId"
+  let k_sel = "selector"
+  jobj_set(params, k_nid, jval_int(root_id))
+  jobj_set(params, k_sel, jval_str(selector_h))
+  str_free(k_sel)
+
+  let m = "DOM.querySelector"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 {
+    str_free(k_nid)
+    return -1
+  }
+
+  let k_err = "error"
+  let k_res = "result"
+  let mut out = -1
+  if jobj_has(resp, k_err) == 0 && jobj_has(resp, k_res) != 0 {
+    let res = jobj_get(resp, k_res)
+    if jval_kind(res) == JSON_OBJ && jobj_has(res, k_nid) != 0 {
+      let nv = jobj_get(res, k_nid)
+      if jval_kind(nv) == JSON_INT {
+        out = jval_as_int(nv)
+      }
+    }
+  }
+  str_free(k_err)
+  str_free(k_res)
+  str_free(k_nid)
+  jval_free(resp)
+  return out
+}
+
+fn cdp_i_mouse_event(cdp: Int, ev_type_h: Int, x: Int, y: Int) -> Int {
+  let params = jobj_new()
+  let k_type = "type"
+  let k_x = "x"
+  let k_y = "y"
+  let k_btn = "button"
+  let k_cc = "clickCount"
+  let v_left = "left"
+  jobj_set(params, k_type, jval_str(ev_type_h))
+  jobj_set(params, k_x, jval_int(x))
+  jobj_set(params, k_y, jval_int(y))
+  jobj_set(params, k_btn, jval_str(v_left))
+  jobj_set(params, k_cc, jval_int(1))
+  str_free(k_type)
+  str_free(k_x)
+  str_free(k_y)
+  str_free(k_btn)
+  str_free(k_cc)
+  str_free(v_left)
+
+  let m = "Input.dispatchMouseEvent"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 { return -1 }
+
+  let k_err = "error"
+  let ok = if jobj_has(resp, k_err) == 0 { 0 } else { -1 }
+  str_free(k_err)
+  jval_free(resp)
+  return ok
+}
+
+export fn cdp_click(cdp: Int, x: Int, y: Int) -> Int {
+  let t1 = "mousePressed"
+  let r1 = cdp_i_mouse_event(cdp, t1, x, y)
+  str_free(t1)
+  if r1 < 0 { return -1 }
+  let t2 = "mouseReleased"
+  let r2 = cdp_i_mouse_event(cdp, t2, x, y)
+  str_free(t2)
+  return r2
+}
+
+export fn cdp_get_html(cdp: Int, node_id: Int) -> Int {
+  let mut target_id = node_id
+  if target_id <= 0 {
+    target_id = cdp_i_get_root_node_id(cdp)
+    if target_id < 0 { return -1 }
+  }
+
+  let params = jobj_new()
+  let k_nid = "nodeId"
+  jobj_set(params, k_nid, jval_int(target_id))
+  str_free(k_nid)
+
+  let m = "DOM.getOuterHTML"
+  let resp = cdp_call(cdp, m, params)
+  str_free(m)
+  if resp < 0 { return -1 }
+
+  let k_err = "error"
+  let k_res = "result"
+  let k_html = "outerHTML"
+  let mut out = -1
+  if jobj_has(resp, k_err) == 0 && jobj_has(resp, k_res) != 0 {
+    let res = jobj_get(resp, k_res)
+    if jval_kind(res) == JSON_OBJ && jobj_has(res, k_html) != 0 {
+      let hv = jobj_get(res, k_html)
+      if jval_kind(hv) == JSON_STR {
+        out = str_from_lit(jval_as_str(hv))
+      }
+    }
+  }
+  str_free(k_err)
+  str_free(k_res)
+  str_free(k_html)
+  jval_free(resp)
+  return out
+}
+
+export fn cdp_close(cdp: Int) -> Int {
+  if cdp <= 0 { return 0 }
+  ws_close(r4_get32(cdp, 0))
+  return r4_free(cdp)
+}

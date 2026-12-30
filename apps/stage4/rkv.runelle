@@ -1,0 +1,822 @@
+// Runelle Stage-4 Native CLI App: rkv — Embedded Crash-Safe Append-Log Key-Value Database
+// Built on stdlib/stage4/{mem,vec,str,hashmap,buf,hash,io}.runelle
+// Compiled natively by rc4opt_3 -> standalone ELF64 binary (NEEDED: [libc.so.6], GNU_STACK RW).
+//
+// Binary WAL Frame Format (RKV1, every byte covered by FIPS 180-4 SHA-256):
+//   [0..3]         magic      "RKV1" (0x52 0x4b 0x56 0x31)
+//   [4..7]         rec_len    uint32 LE (= 9 + key_len + val_len)
+//   [8]            op         1 = PUT, 2 = DEL
+//   [9..12]        key_len    uint32 LE (0..16777216)
+//   [13..16]       val_len    uint32 LE (0..16777216; must be 0 for DEL)
+//   [17..17+K-1]   key_bytes  raw key bytes
+//   [17+K..+V-1]   val_bytes  raw value bytes
+//   [17+K+V..+31]  sha256     raw 32-byte FIPS 180-4 SHA-256 over frame bytes [0..17+K+V)
+//
+// Subcommands:
+//   rkv put <dbfile> <key> <val>
+//   rkv get <dbfile> <key>          (exit 0 prints value, exit 1 not found)
+//   rkv del <dbfile> <key>
+//   rkv list <dbfile>               (sorted active keys, one per line)
+//   rkv compact <dbfile>            (rewrites deterministic minimal live WAL with fresh SHA-256 frames)
+//   rkv verify <dbfile>             (exit 0 OK, exit 2 on ANY 1-byte corruption or truncation)
+//   rkv batch <dbfile> <ops_file>   (executes PUT/GET/DEL lines in one process)
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+const OP_PUT: Int = 1
+const OP_DEL: Int = 2
+const RKV_MAX_FIELD: Int = 16777216
+const RKV_MAX_REC: Int = 33554441
+
+fn rkv_usage() -> Int {
+  io_eprint("Usage:\n")
+  io_eprint("  rkv put <dbfile> <key> <val>\n")
+  io_eprint("  rkv get <dbfile> <key>\n")
+  io_eprint("  rkv del <dbfile> <key>\n")
+  io_eprint("  rkv list <dbfile>\n")
+  io_eprint("  rkv compact <dbfile>\n")
+  io_eprint("  rkv verify <dbfile>\n")
+  io_eprint("  rkv batch <dbfile> <ops_file>\n")
+  return 2
+}
+
+fn rkv_err(msg: Int) -> Int {
+  io_eprint("rkv: error: ")
+  io_eprint(msg)
+  io_eprint("\n")
+  return 2
+}
+
+fn rkv_err2(msg: Int, detail: Int) -> Int {
+  io_eprint("rkv: error: ")
+  io_eprint(msg)
+  io_eprint(": ")
+  io_eprint(detail)
+  io_eprint("\n")
+  return 2
+}
+
+fn rkv_err_frame(msg: Int, rec_idx: Int, byte_off: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, "rkv: error: ")
+  buf_push_str(b, msg)
+  buf_push_str(b, " at record ")
+  buf_push_i32(b, rec_idx)
+  buf_push_str(b, " (byte offset ")
+  buf_push_i32(b, byte_off)
+  buf_push_str(b, ")\n")
+  let s = buf_to_str(b)
+  io_eprint(s)
+  str_free(s)
+  buf_free(b)
+  return 2
+}
+
+// ============================================================================
+// In-Memory DB Store: header [0]=smap(key->idx), [1]=keys_vec, [2]=vals_vec
+// ============================================================================
+
+fn rkv_db_new() -> Int {
+  let db = r4_alloc(12)
+  r4_set32(db, 0, smap_new())
+  r4_set32(db, 1, vec_new())
+  r4_set32(db, 2, vec_new())
+  return db
+}
+
+fn rkv_db_put(db: Int, key_h: Int, val_h: Int) -> Int {
+  let idx_map = r4_get32(db, 0)
+  let keys_vec = r4_get32(db, 1)
+  let vals_vec = r4_get32(db, 2)
+  if smap_has(idx_map, key_h) != 0 {
+    let idx = smap_get(idx_map, key_h)
+    let old_v = vec_get(vals_vec, idx)
+    str_free(old_v)
+    vec_set(vals_vec, idx, str_from_lit(val_h))
+    return 0
+  }
+  let idx = vec_len(keys_vec)
+  vec_push(keys_vec, str_from_lit(key_h))
+  vec_push(vals_vec, str_from_lit(val_h))
+  smap_put(idx_map, key_h, idx)
+  return 1
+}
+
+fn rkv_db_del(db: Int, key_h: Int) -> Int {
+  let idx_map = r4_get32(db, 0)
+  if smap_has(idx_map, key_h) == 0 {
+    return 0
+  }
+  let idx = smap_get(idx_map, key_h)
+  let keys_vec = r4_get32(db, 1)
+  let vals_vec = r4_get32(db, 2)
+  str_free(vec_get(keys_vec, idx))
+  str_free(vec_get(vals_vec, idx))
+  vec_set(keys_vec, idx, 0)
+  vec_set(vals_vec, idx, 0)
+  smap_del(idx_map, key_h)
+  return 1
+}
+
+// Returns borrowed val_h (> 0) if present, or -1 if absent.
+fn rkv_db_get(db: Int, key_h: Int) -> Int {
+  let idx_map = r4_get32(db, 0)
+  if smap_has(idx_map, key_h) == 0 {
+    return -1
+  }
+  let idx = smap_get(idx_map, key_h)
+  return vec_get(r4_get32(db, 2), idx)
+}
+
+fn rkv_db_live_count(db: Int) -> Int {
+  return smap_len(r4_get32(db, 0))
+}
+
+fn rkv_db_free(db: Int) -> Int {
+  let idx_map = r4_get32(db, 0)
+  let keys_vec = r4_get32(db, 1)
+  let vals_vec = r4_get32(db, 2)
+  let n = vec_len(keys_vec)
+  let mut i = 0
+  while i < n {
+    let kh = vec_get(keys_vec, i)
+    if kh > 0 { str_free(kh) }
+    let vh = vec_get(vals_vec, i)
+    if vh > 0 { str_free(vh) }
+    i = i + 1
+  }
+  vec_free(keys_vec)
+  vec_free(vals_vec)
+  smap_free(idx_map)
+  return r4_free(db)
+}
+
+// ============================================================================
+// Lexicographical Heapsort for Deterministic Sorted Keys (O(N log N), O(1) stack)
+// ============================================================================
+
+fn rkv_str_cmp(a: Int, b: Int) -> Int {
+  let la = str_len(a)
+  let lb = str_len(b)
+  let min_l = if la < lb { la } else { lb }
+  let mut i = 0
+  while i < min_l {
+    let ca = str_byte(a, i)
+    let cb = str_byte(b, i)
+    if ca != cb { return ca - cb }
+    i = i + 1
+  }
+  return la - lb
+}
+
+fn rkv_sift_down(order: Int, keys_vec: Int, start: Int, end: Int) -> Int {
+  let mut root = start
+  while root * 2 + 1 <= end {
+    let child = root * 2 + 1
+    let mut swap_idx = root
+    if rkv_str_cmp(vec_get(keys_vec, vec_get(order, swap_idx)), vec_get(keys_vec, vec_get(order, child))) < 0 {
+      swap_idx = child
+    }
+    if child + 1 <= end {
+      if rkv_str_cmp(vec_get(keys_vec, vec_get(order, swap_idx)), vec_get(keys_vec, vec_get(order, child + 1))) < 0 {
+        swap_idx = child + 1
+      }
+    }
+    if swap_idx == root { return 0 }
+    let tmp = vec_get(order, root)
+    vec_set(order, root, vec_get(order, swap_idx))
+    vec_set(order, swap_idx, tmp)
+    root = swap_idx
+  }
+  return 0
+}
+
+fn rkv_collect_sorted_live(db: Int) -> Int {
+  let keys_vec = r4_get32(db, 1)
+  let n = vec_len(keys_vec)
+  let order = vec_with_cap(rkv_db_live_count(db))
+  let mut i = 0
+  while i < n {
+    if vec_get(keys_vec, i) > 0 {
+      vec_push(order, i)
+    }
+    i = i + 1
+  }
+  let m = vec_len(order)
+  if m >= 2 {
+    let mut start = (m - 2) / 2
+    while start >= 0 {
+      rkv_sift_down(order, keys_vec, start, m - 1)
+      start = start - 1
+    }
+    let mut end = m - 1
+    while end > 0 {
+      let tmp = vec_get(order, end)
+      vec_set(order, end, vec_get(order, 0))
+      vec_set(order, 0, tmp)
+      end = end - 1
+      rkv_sift_down(order, keys_vec, 0, end)
+    }
+  }
+  return order
+}
+
+// ============================================================================
+// Binary WAL Framing & FIPS 180-4 SHA-256 Integrity Verification
+// ============================================================================
+
+fn rkv_put_u32le(h: Int, off: Int, v: Int) -> Int {
+  r4_set8(h, off + 0, v & 255)
+  r4_set8(h, off + 1, shr(v, 8) & 255)
+  r4_set8(h, off + 2, shr(v, 16) & 255)
+  r4_set8(h, off + 3, shr(v, 24) & 255)
+  return 0
+}
+
+fn rkv_read_u32le(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn rkv_append_frame(wal_b: Int, op: Int, key_h: Int, val_h: Int) -> Int {
+  let kl = str_len(key_h)
+  let vl = if op == OP_PUT { str_len(val_h) } else { 0 }
+  geis kl >= 0 && kl <= RKV_MAX_FIELD && vl >= 0 && vl <= RKV_MAX_FIELD
+  let rec_len = 9 + kl + vl
+  let prefix_len = 17 + kl + vl
+  let prefix = r4_alloc(prefix_len)
+
+  // Magic "RKV1"
+  r4_set8(prefix, 0, 82)
+  r4_set8(prefix, 1, 75)
+  r4_set8(prefix, 2, 86)
+  r4_set8(prefix, 3, 49)
+  rkv_put_u32le(prefix, 4, rec_len)
+  r4_set8(prefix, 8, op)
+  rkv_put_u32le(prefix, 9, kl)
+  rkv_put_u32le(prefix, 13, vl)
+  if kl > 0 {
+    copy(prefix, 17, key_h, 0, kl)
+  }
+  if vl > 0 {
+    copy(prefix, 17 + kl, val_h, 0, vl)
+  }
+
+  let digest = sha256_bytes(prefix)
+  buf_push_str(wal_b, prefix)
+  buf_push_str(wal_b, digest)
+  r4_free(digest)
+  r4_free(prefix)
+  return prefix_len + 32
+}
+
+// Replays and verifies every WAL frame in raw[0..n).
+// If db > 0, applies verified PUT/DEL ops into db.
+// Writes verified frame count to out_recs_h[0] (if out_recs_h > 0).
+// Returns 1 on complete valid WAL, 0 on ANY corruption or truncation.
+fn rkv_replay_wal(raw: Int, db: Int, out_recs_h: Int) -> Int {
+  let n = r4_len(raw)
+  let mut pos = 0
+  let mut recs = 0
+
+  while pos < n {
+    let rem = n - pos
+    if rem < 49 {
+      rkv_err_frame("truncated WAL frame", recs, pos)
+      return 0
+    }
+    if r4_get8(raw, pos) != 82 || r4_get8(raw, pos + 1) != 75 || r4_get8(raw, pos + 2) != 86 || r4_get8(raw, pos + 3) != 49 {
+      rkv_err_frame("invalid WAL frame magic", recs, pos)
+      return 0
+    }
+    let rec_len = rkv_read_u32le(raw, pos + 4)
+    if rec_len < 9 || rec_len > RKV_MAX_REC || rec_len > rem - 40 {
+      rkv_err_frame("corrupt or truncated WAL frame length", recs, pos)
+      return 0
+    }
+    let op = r4_get8(raw, pos + 8)
+    let kl = rkv_read_u32le(raw, pos + 9)
+    let vl = rkv_read_u32le(raw, pos + 13)
+    if op != OP_PUT && op != OP_DEL {
+      rkv_err_frame("invalid WAL op code", recs, pos)
+      return 0
+    }
+    if kl < 0 || kl > RKV_MAX_FIELD || vl < 0 || vl > RKV_MAX_FIELD {
+      rkv_err_frame("corrupt key/value length", recs, pos)
+      return 0
+    }
+    if op == OP_DEL && vl != 0 {
+      rkv_err_frame("non-zero value length in DEL frame", recs, pos)
+      return 0
+    }
+    if 9 + kl + vl != rec_len {
+      rkv_err_frame("WAL frame length consistency mismatch", recs, pos)
+      return 0
+    }
+
+    let prefix_len = 8 + rec_len
+    let prefix = r4_alloc(prefix_len)
+    copy(prefix, 0, raw, pos, prefix_len)
+    let calc = sha256_bytes(prefix)
+    r4_free(prefix)
+
+    let digest_off = pos + prefix_len
+    let mut bi = 0
+    let mut bad = 0
+    while bi < 32 {
+      if r4_get8(calc, bi) != r4_get8(raw, digest_off + bi) {
+        bad = 1
+        break
+      }
+      bi = bi + 1
+    }
+    r4_free(calc)
+    if bad != 0 {
+      rkv_err_frame("SHA-256 checksum mismatch", recs, pos)
+      return 0
+    }
+
+    if db > 0 {
+      let key_h = str_slice(raw, pos + 17, pos + 17 + kl)
+      if op == OP_PUT {
+        let val_h = str_slice(raw, pos + 17 + kl, pos + 17 + kl + vl)
+        rkv_db_put(db, key_h, val_h)
+        str_free(val_h)
+      } else {
+        rkv_db_del(db, key_h)
+      }
+      str_free(key_h)
+    }
+
+    pos = digest_off + 32
+    recs = recs + 1
+  }
+
+  if out_recs_h > 0 {
+    r4_set32(out_recs_h, 0, recs)
+  }
+  return 1
+}
+
+// ============================================================================
+// Subcommands
+// ============================================================================
+
+fn rkv_cmd_put(db_path: Int, key_h: Int, val_h: Int) -> Int {
+  let wal_b = buf_with_cap(256)
+  if io_file_exists(db_path) != 0 {
+    let existing = io_file_read(db_path)
+    if existing < 0 {
+      buf_free(wal_b)
+      return rkv_err2("cannot read db file", db_path)
+    }
+    if rkv_replay_wal(existing, 0, 0) == 0 {
+      str_free(existing)
+      buf_free(wal_b)
+      return 2
+    }
+    buf_push_str(wal_b, existing)
+    str_free(existing)
+  }
+  rkv_append_frame(wal_b, OP_PUT, key_h, val_h)
+  let out = buf_to_str(wal_b)
+  buf_free(wal_b)
+  let wrc = io_file_write(db_path, out)
+  str_free(out)
+  if wrc != 0 {
+    return rkv_err2("cannot write db file", db_path)
+  }
+  return 0
+}
+
+fn rkv_cmd_del(db_path: Int, key_h: Int) -> Int {
+  let wal_b = buf_with_cap(256)
+  if io_file_exists(db_path) != 0 {
+    let existing = io_file_read(db_path)
+    if existing < 0 {
+      buf_free(wal_b)
+      return rkv_err2("cannot read db file", db_path)
+    }
+    if rkv_replay_wal(existing, 0, 0) == 0 {
+      str_free(existing)
+      buf_free(wal_b)
+      return 2
+    }
+    buf_push_str(wal_b, existing)
+    str_free(existing)
+  }
+  let empty = r4_alloc(0)
+  rkv_append_frame(wal_b, OP_DEL, key_h, empty)
+  r4_free(empty)
+  let out = buf_to_str(wal_b)
+  buf_free(wal_b)
+  let wrc = io_file_write(db_path, out)
+  str_free(out)
+  if wrc != 0 {
+    return rkv_err2("cannot write db file", db_path)
+  }
+  return 0
+}
+
+fn rkv_cmd_get(db_path: Int, key_h: Int) -> Int {
+  if io_file_exists(db_path) == 0 {
+    return 1
+  }
+  let raw = io_file_read(db_path)
+  if raw < 0 {
+    return rkv_err2("cannot read db file", db_path)
+  }
+  let db = rkv_db_new()
+  if rkv_replay_wal(raw, db, 0) == 0 {
+    str_free(raw)
+    rkv_db_free(db)
+    return 2
+  }
+  str_free(raw)
+  let val_h = rkv_db_get(db, key_h)
+  if val_h < 0 {
+    rkv_db_free(db)
+    return 1
+  }
+  io_println(val_h)
+  rkv_db_free(db)
+  return 0
+}
+
+fn rkv_cmd_list(db_path: Int) -> Int {
+  if io_file_exists(db_path) == 0 {
+    return 0
+  }
+  let raw = io_file_read(db_path)
+  if raw < 0 {
+    return rkv_err2("cannot read db file", db_path)
+  }
+  let db = rkv_db_new()
+  if rkv_replay_wal(raw, db, 0) == 0 {
+    str_free(raw)
+    rkv_db_free(db)
+    return 2
+  }
+  str_free(raw)
+
+  let order = rkv_collect_sorted_live(db)
+  let keys_vec = r4_get32(db, 1)
+  let m = vec_len(order)
+  let out_b = buf_with_cap(1024)
+  let mut i = 0
+  while i < m {
+    buf_push_str(out_b, vec_get(keys_vec, vec_get(order, i)))
+    buf_push_byte(out_b, 10)
+    i = i + 1
+  }
+  if buf_len(out_b) > 0 {
+    let out = buf_to_str(out_b)
+    io_print(out)
+    str_free(out)
+  }
+  buf_free(out_b)
+  vec_free(order)
+  rkv_db_free(db)
+  return 0
+}
+
+fn rkv_cmd_compact(db_path: Int) -> Int {
+  if io_file_exists(db_path) == 0 {
+    return rkv_err2("db file does not exist", db_path)
+  }
+  let raw = io_file_read(db_path)
+  if raw < 0 {
+    return rkv_err2("cannot read db file", db_path)
+  }
+  let db = rkv_db_new()
+  if rkv_replay_wal(raw, db, 0) == 0 {
+    str_free(raw)
+    rkv_db_free(db)
+    return 2
+  }
+  str_free(raw)
+
+  let order = rkv_collect_sorted_live(db)
+  let keys_vec = r4_get32(db, 1)
+  let vals_vec = r4_get32(db, 2)
+  let m = vec_len(order)
+  let new_wal = buf_with_cap(1024)
+  let mut i = 0
+  while i < m {
+    let idx = vec_get(order, i)
+    rkv_append_frame(new_wal, OP_PUT, vec_get(keys_vec, idx), vec_get(vals_vec, idx))
+    i = i + 1
+  }
+  let out = buf_to_str(new_wal)
+  buf_free(new_wal)
+  vec_free(order)
+  rkv_db_free(db)
+
+  let wrc = io_file_write(db_path, out)
+  str_free(out)
+  if wrc != 0 {
+    return rkv_err2("cannot write compacted db file", db_path)
+  }
+  return 0
+}
+
+fn rkv_cmd_verify(db_path: Int) -> Int {
+  if io_file_exists(db_path) == 0 {
+    return rkv_err2("db file does not exist", db_path)
+  }
+  let raw = io_file_read(db_path)
+  if raw < 0 {
+    return rkv_err2("cannot read db file", db_path)
+  }
+  let db = rkv_db_new()
+  let rec_cnt_h = r4_alloc(4)
+  if rkv_replay_wal(raw, db, rec_cnt_h) == 0 {
+    r4_free(rec_cnt_h)
+    str_free(raw)
+    rkv_db_free(db)
+    return 2
+  }
+  let recs = r4_get32(rec_cnt_h, 0)
+  let live = rkv_db_live_count(db)
+  r4_free(rec_cnt_h)
+  str_free(raw)
+  rkv_db_free(db)
+
+  let b = buf_new()
+  buf_push_str(b, "OK records=")
+  buf_push_i32(b, recs)
+  buf_push_str(b, " keys=")
+  buf_push_i32(b, live)
+  buf_push_byte(b, 10)
+  let out = buf_to_str(b)
+  io_print(out)
+  str_free(out)
+  buf_free(b)
+  return 0
+}
+
+fn rkv_cmd_batch(db_path: Int, ops_path: Int) -> Int {
+  let ops_raw = io_file_read(ops_path)
+  if ops_raw < 0 {
+    return rkv_err2("cannot read ops file", ops_path)
+  }
+
+  let db = rkv_db_new()
+  let wal_b = buf_with_cap(65536)
+
+  if io_file_exists(db_path) != 0 {
+    let existing = io_file_read(db_path)
+    if existing < 0 {
+      str_free(ops_raw)
+      buf_free(wal_b)
+      rkv_db_free(db)
+      return rkv_err2("cannot read db file", db_path)
+    }
+    if rkv_replay_wal(existing, db, 0) == 0 {
+      str_free(existing)
+      str_free(ops_raw)
+      buf_free(wal_b)
+      rkv_db_free(db)
+      return 2
+    }
+    buf_push_str(wal_b, existing)
+    str_free(existing)
+  }
+
+  let get_b = buf_with_cap(16384)
+  let empty_h = r4_alloc(0)
+  let missing_lit = str_from_lit("<MISSING>\n")
+
+  let n = r4_len(ops_raw)
+  let mut pos = 0
+  let mut line_no = 0
+  let mut ops_cnt = 0
+  let mut puts_cnt = 0
+  let mut gets_cnt = 0
+  let mut hits_cnt = 0
+  let mut dels_cnt = 0
+
+  while pos < n {
+    line_no = line_no + 1
+    let mut le = pos
+    while le < n && r4_get8(ops_raw, le) != 10 {
+      le = le + 1
+    }
+    let mut end = le
+    if end > pos && r4_get8(ops_raw, end - 1) == 13 {
+      end = end - 1
+    }
+    let next_pos = if le < n { le + 1 } else { n }
+
+    if end > pos && r4_get8(ops_raw, pos) != 35 {
+      // Command must be PUT, GET, or DEL followed by space (32)
+      let ll = end - pos
+      if ll < 5 || r4_get8(ops_raw, pos + 3) != 32 {
+        r4_free(empty_h)
+        str_free(missing_lit)
+        buf_free(get_b)
+        str_free(ops_raw)
+        buf_free(wal_b)
+        rkv_db_free(db)
+        let eb = buf_new()
+        buf_push_str(eb, "rkv: error: malformed batch op on line ")
+        buf_push_i32(eb, line_no)
+        buf_push_byte(eb, 10)
+        let es = buf_to_str(eb)
+        io_eprint(es)
+        str_free(es)
+        buf_free(eb)
+        return 2
+      }
+      let c0 = r4_get8(ops_raw, pos)
+      let c1 = r4_get8(ops_raw, pos + 1)
+      let c2 = r4_get8(ops_raw, pos + 2)
+      let kstart = pos + 4
+
+      if c0 == 80 && c1 == 85 && c2 == 84 {
+        // PUT <key> <val>
+        let mut sp = kstart
+        while sp < end && r4_get8(ops_raw, sp) != 32 {
+          sp = sp + 1
+        }
+        if sp == kstart || sp >= end {
+          r4_free(empty_h)
+          str_free(missing_lit)
+          buf_free(get_b)
+          str_free(ops_raw)
+          buf_free(wal_b)
+          rkv_db_free(db)
+          return rkv_err("PUT requires '<key> <val>'")
+        }
+        let key_h = str_slice(ops_raw, kstart, sp)
+        let val_h = str_slice(ops_raw, sp + 1, end)
+        rkv_db_put(db, key_h, val_h)
+        rkv_append_frame(wal_b, OP_PUT, key_h, val_h)
+        str_free(key_h)
+        str_free(val_h)
+        puts_cnt = puts_cnt + 1
+        ops_cnt = ops_cnt + 1
+      } else if c0 == 71 && c1 == 69 && c2 == 84 {
+        // GET <key>
+        let key_h = str_slice(ops_raw, kstart, end)
+        let val_h = rkv_db_get(db, key_h)
+        str_free(key_h)
+        if val_h > 0 {
+          buf_push_str(get_b, val_h)
+          buf_push_byte(get_b, 10)
+          hits_cnt = hits_cnt + 1
+        } else {
+          buf_push_str(get_b, missing_lit)
+        }
+        gets_cnt = gets_cnt + 1
+        ops_cnt = ops_cnt + 1
+      } else if c0 == 68 && c1 == 69 && c2 == 76 {
+        // DEL <key>
+        let key_h = str_slice(ops_raw, kstart, end)
+        rkv_db_del(db, key_h)
+        rkv_append_frame(wal_b, OP_DEL, key_h, empty_h)
+        str_free(key_h)
+        dels_cnt = dels_cnt + 1
+        ops_cnt = ops_cnt + 1
+      } else {
+        r4_free(empty_h)
+        str_free(missing_lit)
+        buf_free(get_b)
+        str_free(ops_raw)
+        buf_free(wal_b)
+        rkv_db_free(db)
+        return rkv_err("unknown batch op (expected PUT, GET, or DEL)")
+      }
+    }
+    pos = next_pos
+  }
+
+  r4_free(empty_h)
+  str_free(missing_lit)
+  str_free(ops_raw)
+
+  let wal_str = buf_to_str(wal_b)
+  let wal_bytes = str_len(wal_str)
+  buf_free(wal_b)
+  let wrc = io_file_write(db_path, wal_str)
+  if wrc != 0 {
+    str_free(wal_str)
+    buf_free(get_b)
+    rkv_db_free(db)
+    return rkv_err2("cannot write db file", db_path)
+  }
+
+  let get_str = buf_to_str(get_b)
+  buf_free(get_b)
+  let get_sha = sha256_hex(get_str)
+  let live_cnt = rkv_db_live_count(db)
+  str_free(get_str)
+  str_free(wal_str)
+  rkv_db_free(db)
+
+  let sb = buf_new()
+  buf_push_str(sb, "BATCH ops=")
+  buf_push_i32(sb, ops_cnt)
+  buf_push_str(sb, " puts=")
+  buf_push_i32(sb, puts_cnt)
+  buf_push_str(sb, " gets=")
+  buf_push_i32(sb, gets_cnt)
+  buf_push_str(sb, " hits=")
+  buf_push_i32(sb, hits_cnt)
+  buf_push_str(sb, " dels=")
+  buf_push_i32(sb, dels_cnt)
+  buf_push_str(sb, " live=")
+  buf_push_i32(sb, live_cnt)
+  buf_push_str(sb, " wal_bytes=")
+  buf_push_i32(sb, wal_bytes)
+  buf_push_str(sb, " get_sha256=")
+  buf_push_str(sb, get_sha)
+  buf_push_byte(sb, 10)
+  let out = buf_to_str(sb)
+  io_print(out)
+  str_free(out)
+  buf_free(sb)
+  str_free(get_sha)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = io_argc()
+  if argc < 3 {
+    return rkv_usage()
+  }
+  let cmd = io_argv(1)
+  let db_path = io_argv(2)
+  let mut rc = 2
+
+  if str_eq(cmd, "put") != 0 {
+    if argc != 5 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    let key_h = io_argv(3)
+    let val_h = io_argv(4)
+    rc = rkv_cmd_put(db_path, key_h, val_h)
+    str_free(key_h)
+    str_free(val_h)
+  } else if str_eq(cmd, "get") != 0 {
+    if argc != 4 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    let key_h = io_argv(3)
+    rc = rkv_cmd_get(db_path, key_h)
+    str_free(key_h)
+  } else if str_eq(cmd, "del") != 0 {
+    if argc != 4 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    let key_h = io_argv(3)
+    rc = rkv_cmd_del(db_path, key_h)
+    str_free(key_h)
+  } else if str_eq(cmd, "list") != 0 {
+    if argc != 3 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    rc = rkv_cmd_list(db_path)
+  } else if str_eq(cmd, "compact") != 0 {
+    if argc != 3 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    rc = rkv_cmd_compact(db_path)
+  } else if str_eq(cmd, "verify") != 0 {
+    if argc != 3 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    rc = rkv_cmd_verify(db_path)
+  } else if str_eq(cmd, "batch") != 0 {
+    if argc != 4 {
+      str_free(cmd) str_free(db_path)
+      return rkv_usage()
+    }
+    let ops_path = io_argv(3)
+    rc = rkv_cmd_batch(db_path, ops_path)
+    str_free(ops_path)
+  } else {
+    rc = rkv_err2("unknown subcommand", cmd)
+  }
+
+  str_free(cmd)
+  str_free(db_path)
+  return rc
+}
