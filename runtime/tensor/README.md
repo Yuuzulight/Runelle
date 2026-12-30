@@ -117,3 +117,37 @@ The fuel check precedes axis validation. The output element cap applies
 before arithmetic or numeric allocation. Offsets use at most four axes,
 with no copies of input slices. The output and its private constructor
 copy together use at most 512 KiB of i32 or 1 MiB of f64 numeric storage.
+
+## Elementwise broadcasting
+
+Use `{broadcast: true}` with `add`, `sub` or `mul` to reuse a tensor across
+compatible dimensions. For example, scale and shift three channels for
+every position and batch.
+
+```js
+const { Tensor, add, mul } = require('./runtime/tensor');
+const x = Tensor.from([2,-1,3,4,0,5], [1,2,3]);
+const factors = Tensor.vector([2,-1,3]);
+const bias = Tensor.vector([1,5,-2]);
+const scaled = mul(x, factors, {broadcast:true});
+const result = add(scaled, bias, {broadcast:true});
+console.log(result.shape);     // [1, 2, 3]
+console.log(result.toArray()); // [5, 6, 7, 9, 5, 13]
+```
+
+By default both shapes must match exactly. The flag follows the same
+own-boolean convention as `batchedMatmul`. For elementwise operations all
+axes align from the right. Missing dimensions count as one. Each pair must
+match or contain a one. The larger dimension determines the result size.
+For example, [2,1,4,1] and [3,1,5] yield [2,3,4,5]. A rank-zero tensor
+can be reused at every position. Both operands must be tensors of the
+same dtype. Subtraction always computes left minus right.
+
+Broadcasting reads the original private storage by stride, without
+expanding either input. The full output shape must fit `maxElements`
+(default 4096, maximum 65536). Fuel costs one unit per output element.
+Both checks precede allocation and arithmetic in broadcast mode. The
+first overflowing i32 or nonfinite f64 result in row-major order raises
+`Overflow` or `NonFinite` respectively. Success returns a new immutable
+tensor. The result buffer and constructor copy together occupy at most
+512 KiB for i32 or 1 MiB for f64, excluding JS object overhead.

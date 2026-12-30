@@ -241,25 +241,64 @@ class Tensor {
   }
 }
 
-function elementwise(a, b, fn, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
-  assertCompatibleDTypes(a, b);
-  assertSameShape(a, b);
-  const aData = getStorage(a);
-  const bData = getStorage(b);
-  const fuel = resolveMaxFuel(maxFuel);
-  if (a.size > fuel) {
-    throw new TensorFault('FuelExhausted', { required: a.size, maxFuel: fuel });
-  }
-  const out = a.dtype === 'i32' ? new Int32Array(a.size) : new Float64Array(a.size);
-  for (let i = 0; i < a.size; i++) {
-    out[i] = fn(a.dtype, aData[i], bData[i]);
-  }
-  return new Tensor(a.shape, out, a.dtype, { maxElements });
+function broadcastOption(options, op) {
+  const flag = Object.hasOwn(options, 'broadcast') ? options.broadcast : false;
+  if (typeof flag !== 'boolean') throw new TensorFault('DimensionError', { op, field: 'broadcast' });
+  return flag;
 }
 
-function add(a, b, opts) { return elementwise(a, b, checkedAdd, opts); }
-function sub(a, b, opts) { return elementwise(a, b, checkedSub, opts); }
-function mul(a, b, opts) { return elementwise(a, b, checkedMul, opts); }
+// Right-align the axes to be broadcast. Matrix products reserve their last
+// two dimensions for the contraction, elementwise operations use all axes.
+function broadcastShape(a, b, trailing, op) {
+  const shape = [];
+  const rank = Math.max(a.shape.length, b.shape.length);
+  for (let axis = -rank; axis < -trailing; axis++) {
+    const left = a.shape.at(axis) ?? 1;
+    const right = b.shape.at(axis) ?? 1;
+    if (left !== right && left !== 1 && right !== 1) {
+      throw new TensorFault('ShapeMismatch', { op, left: a.shape, right: b.shape });
+    }
+    shape.push(Math.max(left, right));
+  }
+  return shape;
+}
+
+// A missing or singleton dimension contributes zero to the source offset.
+function broadcastOffset(tensor, flat, shape, trailing) {
+  let offset = 0;
+  for (let axis = tensor.shape.length - trailing - 1, out = shape.length - 1; axis >= 0; axis--, out--) {
+    if (tensor.shape[axis] !== 1) offset += (flat % shape[out]) * tensor.strides[axis];
+    flat = Math.floor(flat / shape[out]);
+  }
+  return offset;
+}
+
+function elementwise(a, b, op, fn, options = {}) {
+  const { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = options;
+  assertCompatibleDTypes(a, b);
+  const broadcast = broadcastOption(options, op);
+  if (!broadcast) assertSameShape(a, b);
+  const aData = getStorage(a);
+  const bData = getStorage(b);
+  // Preflight expanded allocations. Keep the strict path's original fault order.
+  const shape = broadcast ? broadcastShape(a, b, 0, op) : a.shape;
+  const size = broadcast ? validateShape(shape, maxElements).size : a.size;
+  const fuel = resolveMaxFuel(maxFuel);
+  if (size > fuel) {
+    throw new TensorFault('FuelExhausted', { required: size, maxFuel: fuel });
+  }
+  const out = a.dtype === 'i32' ? new Int32Array(size) : new Float64Array(size);
+  for (let i = 0; i < size; i++) {
+    const left = broadcast ? broadcastOffset(a, i, shape, 0) : i;
+    const right = broadcast ? broadcastOffset(b, i, shape, 0) : i;
+    out[i] = fn(a.dtype, aData[left], bData[right]);
+  }
+  return new Tensor(shape, out, a.dtype, { maxElements });
+}
+
+function add(a, b, opts) { return elementwise(a, b, 'add', checkedAdd, opts); }
+function sub(a, b, opts) { return elementwise(a, b, 'sub', checkedSub, opts); }
+function mul(a, b, opts) { return elementwise(a, b, 'mul', checkedMul, opts); }
 
 function scale(a, factor, { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = {}) {
   if (!(a instanceof Tensor)) throw new TensorFault('DTypeMismatch', { reason: 'ExpectedTensor' });
@@ -301,27 +340,12 @@ function batchedMatmul(a, b, opts = {}) {
   return matrixProduct(a, b, 'batchedMatmul', opts);
 }
 
-// Convert a row-major output batch number to a source element offset.
-// Missing and singleton axes reuse the same matrix, without materializing it.
-function batchOffset(tensor, batch, batchShape) {
-  let offset = 0;
-  for (let axis = tensor.shape.length - 3, out = batchShape.length - 1; axis >= 0; axis--, out--) {
-    if (tensor.shape[axis] !== 1) offset += (batch % batchShape[out]) * tensor.strides[axis];
-    batch = Math.floor(batch / batchShape[out]);
-  }
-  return offset;
-}
-
 function matrixProduct(a, b, op, options) {
   const { maxElements = DEFAULT_MAX_ELEMENTS, maxFuel = DEFAULT_MAX_FUEL } = options;
   assertCompatibleDTypes(a, b);
   const aData = getStorage(a);
   const bData = getStorage(b);
-  const broadcast = op === 'batchedMatmul' && Object.hasOwn(options, 'broadcast')
-    ? options.broadcast : false;
-  if (typeof broadcast !== 'boolean') {
-    throw new TensorFault('DimensionError', { op, field: 'broadcast' });
-  }
+  const broadcast = op === 'batchedMatmul' && broadcastOption(options, op);
   const leftRank = a.shape.length, rightRank = b.shape.length;
   const rank = Math.max(leftRank, rightRank);
   const mismatch = () => new TensorFault('ShapeMismatch', { op, left: a.shape, right: b.shape });
@@ -330,14 +354,8 @@ function matrixProduct(a, b, op, options) {
     throw mismatch();
   }
   const rows = a.shape[leftRank - 2], depth = a.shape[leftRank - 1], cols = b.shape[rightRank - 1];
-  // Right-align only the leading axes. Missing axes act like singleton axes.
-  const batchShape = [];
-  for (let axis = 0; axis < rank - 2; axis++) {
-    const left = axis < rank - leftRank ? 1 : a.shape[axis - (rank - leftRank)];
-    const right = axis < rank - rightRank ? 1 : b.shape[axis - (rank - rightRank)];
-    if (left !== right && !(broadcast && (left === 1 || right === 1))) throw mismatch();
-    batchShape.push(Math.max(left, right));
-  }
+  const batchShape = broadcast ? broadcastShape(a, b, 2, op) : a.shape.slice(0, -2);
+  if (!broadcast && batchShape.some((dim, axis) => dim !== b.shape[axis])) throw mismatch();
   const outShape = [...batchShape, rows, cols];
   const { size: outSize } = validateShape(outShape, maxElements);
   const fuel = resolveMaxFuel(maxFuel);
@@ -350,8 +368,8 @@ function matrixProduct(a, b, op, options) {
   // Row-major batches are contiguous. Check each product before addition.
   const batches = outSize / (rows * cols);
   for (let batch = 0; batch < batches; batch++) {
-    const left = broadcast ? batchOffset(a, batch, batchShape) : batch * rows * depth;
-    const right = broadcast ? batchOffset(b, batch, batchShape) : batch * depth * cols;
+    const left = broadcast ? broadcastOffset(a, batch, batchShape, 2) : batch * rows * depth;
+    const right = broadcast ? broadcastOffset(b, batch, batchShape, 2) : batch * depth * cols;
     for (let i = 0; i < rows; i++) {
       const row = left + i * depth;
       const outRow = (batch * rows + i) * cols;
