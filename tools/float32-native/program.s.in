@@ -1,0 +1,85 @@
+# Linux x86-64 process. One exact 12-byte frame, one 4-byte result.
+.text
+.global _start
+_start:
+    subq $32, %rsp
+    xorl %r8d, %r8d
+.Lread:
+    xorl %eax, %eax
+    xorl %edi, %edi
+    leaq (%rsp,%r8), %rsi
+    movl $13, %edx
+    subl %r8d, %edx
+    syscall
+    testq %rax, %rax
+    js .Lio
+    jz .Leof
+    addl %eax, %r8d
+    cmpl $12, %r8d
+    jbe .Lread
+.Lio:
+    movl $1, %edi
+    jmp .Lexit
+.Leof:
+    cmpl $12, %r8d
+    jne .Lio
+
+# Reject both signs of infinity and every NaN payload before arithmetic.
+.macro input offset
+    movl \offset(%rsp), %eax
+    andl $0x7fffffff, %eax
+    cmpl $0x7f800000, %eax
+    ja .Lnan
+    je .Linf
+    testl %eax, %eax
+    jnz 1f
+    movl %eax, \offset(%rsp)
+1:
+.endm
+    input 0
+    input 4
+    input 8
+
+# Round to nearest-even, masked exceptions, flags clear, FTZ and DAZ off.
+    stmxcsr 16(%rsp)
+    movl $0x1f80, 20(%rsp)
+    ldmxcsr 20(%rsp)
+    movss (%rsp), %xmm0
+.macro step op, offset, fault
+    \op \offset(%rsp), %xmm0
+    movd %xmm0, %eax
+    movl %eax, %edx
+    andl $0x7fffffff, %edx
+    cmpl $0x7f800000, %edx
+    movl $\fault, %edi
+    jae .Lfailure
+    testl %edx, %edx
+    cmovz %edx, %eax
+    movd %eax, %xmm0
+.endm
+    step @FIRST@, 4, 4
+    step @SECOND@, 8, 5
+    ldmxcsr 16(%rsp)
+    movl %eax, (%rsp)
+    movl $1, %eax
+    movl $1, %edi
+    movq %rsp, %rsi
+    movl $4, %edx
+    syscall
+    cmpq $4, %rax
+    jne .Lio
+    xorl %edi, %edi
+    jmp .Lexit
+.Lfailure:
+    ldmxcsr 16(%rsp)
+    jmp .Lexit
+.Lnan:
+    movl $2, %edi
+    jmp .Lexit
+.Linf:
+    movl $3, %edi
+.Lexit:
+    movl $60, %eax
+    syscall
+    ud2
+.section .note.GNU-stack,"",@progbits
