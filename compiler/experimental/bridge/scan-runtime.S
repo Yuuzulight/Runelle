@@ -33,7 +33,11 @@
 .ifdef DUAL
 .ifdef OUTER
 .ifdef INIT
+.ifdef RESULT
+.org 14353
+.else
 .org 14331
+.endif
 .set .LstmtMove,-80
 .else
 .org 14411
@@ -277,6 +281,42 @@ _start:
     cmp edi,.LmaxBody-5
     ja .Lbad
 .ifdef OUTER
+.ifdef RESULT
+    # Check the complete Int tree from the join through its last
+    # reduction. A binary node adds a push, a leaf and 16/17 bytes.
+    # Local leaves cost three bytes instead of five.
+    cmp DWORD PTR [r15+264],2
+    jne .Lbad
+    cmp DWORD PTR [r15+52],0
+    jne .Lbad
+    mov eax,[r15+204]
+    cmp eax,3
+    ja .Lbad
+    lea esi,[rax+rax+1]
+    cmp esi,[r15+88]
+    jne .Lbad
+    cmp [r15+208],eax
+    ja .Lbad
+    lea esi,[rax+1]
+    cmp [r15+316],esi
+    ja .Lbad
+    imul eax,eax,22
+    add eax,[r15+208]
+    mov esi,[r15+316]
+    add esi,esi
+    sub eax,esi
+    lea edi,[rdi+rax+5]
+    mov esi,[r15+308]
+    lea eax,[rdi+rsi+1]
+    cmp eax,edx
+    jne .Lbad
+    cmp BYTE PTR [r15+320+rdi],89
+    jne .Lbad
+    cmp esi,2
+    jne .Ltail
+    cmp BYTE PTR [r15+321+rdi],89
+    jne .Lbad
+.else
     # Return is a live load followed by one pop per binding and pop rbp.
     mov esi,[r15+308]
     lea eax,[rdi+rsi+4]
@@ -298,6 +338,7 @@ _start:
     jne .Ltail
     cmp BYTE PTR [r15+324+rdi],89
     jne .Lbad
+.endif
 .Ltail:
     cmp BYTE PTR [r15+319+rdx],93
     jne .Lbad
@@ -571,7 +612,11 @@ _start:
     loadCell 12576+.LstmtMove,43,316
     loadCell 13689+.LstmtMove,15,268
     loadCell 12937+.LstmtMove,60,212
+.ifdef RESULT
+    loadCell 14217,71,172
+.else
     loadCell 14275+.LstmtMove,71,172
+.endif
 .else
     loadCell 9789+.LmainShift,15,268
     loadCell 9015+.LmainShift,60,212
@@ -1067,6 +1112,17 @@ _start:
     cmp DWORD PTR [r15+264],4
 .ifdef INIT
     je .LpredicateToken
+.ifdef RESULT
+    cmp DWORD PTR [r15+264],2
+    jne .LpendingName
+    # Only the shared continuation may start with zero reservations.
+    cmp DWORD PTR [r15+276],2
+    jne .Lbad
+    cmp edi,2
+    ja .Lbad
+    jmp .LcheckToken
+.LpendingName:
+.endif
     # stmt owns the pending name, which is still unpublished.
     cmp DWORD PTR [r15+264],3
     jne .Lbad
@@ -1242,6 +1298,24 @@ _start:
 .LcheckLive:
     cmp [r15+.Lslots+rdi*4],esi
     jne .Lbad
+.ifdef RESULT
+    # Bind the emitted displacement to the live slot before pop.
+    mov esi,[r15+84]
+    cmp esi,3
+    jb .Lbad
+    cmp esi,.Lcapacity
+    ja .Lbad
+    cmp WORD PTR [r15+317+rsi],0x458b
+    jne .Lbad
+    imul ecx,[r15+300],-8
+    cmp [r15+319+rsi],cl
+    jne .Lbad
+    cmp DWORD PTR [r15+276],2
+    jne .LclearSlot
+    inc DWORD PTR [r15+316]
+    cmp DWORD PTR [r15+316],4
+    ja .Lbad
+.endif
     jmp .LclearSlot
 .LsumPop:
 .ifdef OUTER
@@ -1314,6 +1388,22 @@ _start:
     jne .Lbad
     cmp edx,5
     ja .Lbad
+.ifdef RESULT
+    cmp r9,14132
+    jne .LsetCeiling
+    cmp edx,2
+    jne .Lbad
+    cmp DWORD PTR [r15+276],2
+    jne .Lbad
+    cmp [r15+284],eax
+    jne .Lbad
+    # Both lists have finished. Reuse their counter for slot loads.
+    mov DWORD PTR [r15+316],0
+    mov DWORD PTR [r15+204],0
+    mov DWORD PTR [r15+208],0
+    mov DWORD PTR [r15+52],0
+.LsetCeiling:
+.endif
     mov [r15+264],edx
     mov DWORD PTR [r15+88],0
     jmp .Lnok

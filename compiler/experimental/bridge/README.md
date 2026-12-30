@@ -2923,9 +2923,9 @@ The public language and host capabilities remain unchanged.
 
 Run the focused Linux x64 test from the trusted checkout root with
 `node --max-old-space-size=256 compiler/experimental/linux-x64.test.js --bridge-classify`.
-It rebuilds the pinned stages twice and compares all 94 raw and linked
-programs. It also checks the ordered hashes of all 93 linked
-programs through `96dd0ed`. The focused run exercises the five-declaration
+It rebuilds the pinned stages twice and compares all 95 raw and linked
+programs. It also checks the ordered hashes of all 94 earlier linked
+programs through `f8cddaa`. The focused run exercises the five-declaration
 whitespace driver, the six-declaration classifier and token cell. Use `--bridge`
 for full historical replay, including the scalar executions and reader
 mutation suite.
@@ -3550,10 +3550,52 @@ guards and 14331 mutated driver images stay outside execution.
 Eighteen fixed programs match hosted and GNU assembler bytes before
 execution. Eight return and ten trap on the expected overflow.
 
-The next step is a typed Int expression at the shared return, before
-lexical teardown. The driver still requires a bare live name there
-and one or two discarded additions in each arm. It cannot compile
-the full bootstrap compiler.
+The init profile keeps its original bare local return.
+
+### Shared checked return
+
+The private `result` profile uses the return path of
+bootstrap/compiler.runelle lines 485–489. It specializes the ordinary
+declared Int check to `scalar()`. Both arms join before `expr()` and
+the result check precedes `leave()`. For example, after two bindings
+and a conditional, `return add(mul(x,y),sub(y,x))` uses both live
+names before the two slot pops and the saved frame pop. The driver
+accepts Int literals and locals and up to two levels of checked
+add, sub and mul. A Bool root fails before cleanup. The existing
+deferred check for a Bool child runs after the release ticks.
+
+The hosted bootstrap gives main a special truth rule. Each fixed
+positive body therefore also goes through an ordinary Int declaration
+named calc, whose emitted body and return must match exactly. That
+extra hosted wrapper stays data. The native execution witness still
+uses the checked single-body image. The runtime checks every slot
+load against the live name, index and emitted displacement. At the
+join it reuses the completed arm counter for local leaves. It checks
+the node count, byte length of the return tree and cleanup suffix.
+Each operator adds a push, a five-byte leaf and a 16-byte reduction.
+A multiply adds one byte and each slot leaf saves two. The join
+target and every cleanup byte are independently checked before use.
+
+The 38-declaration driver takes at most 7404 source bytes and emits
+14353 driver bytes. The private source, output and compiler stack
+bounds remain 256 bytes, 195 bytes and five slots. Per build the
+focused `--bridge-scan` gate covers 360 cases across 21 budgets.
+There are 43 successes, 101 aborts, 100 read faults and 116 fuel
+traps, plus three 194-byte buffer checks and 61 rejected lowerings.
+Fourteen invalid sources also fail under the ordinary hosted Int
+rule. Five extra refusals reflect the private subset. Eighteen
+verified programs match independent assembly and hosted bytes.
+Nine return and nine trap at the first checked overflow.
+
+The next integration target is a real earlier nullary Int function
+and its caller in this scanner path. Record the checked name, result
+and code offset from decl (lines 470–485), finish the first body,
+reset the lexical frame and resolve a call through the existing
+depth guard. Validate both frame lifetimes and the entry and call
+displacements against the hosted two-function image. The separate
+call witnesses do not yet compose with this driver. The driver
+still requires one conditional with one or two sums per arm and
+cannot compile the bootstrap compiler.
 
 ### Native bootstrap depth boundary
 
@@ -3693,7 +3735,7 @@ and objects. Every rejection requires exit 2 and zero bytes. The harness also
 requires the arithmetic parser to reject its own and the packager's sources.
 
 After each shell exits, Node compares the results with the independent
-oracles. The two runs must agree on all ninety-four raw and linked programs and
+oracles. The two runs must agree on all ninety-five raw and linked programs and
 all 249 objects. Linked hashes are reported for the installed toolchain.
 They are not portable pins across libc or linker versions. Only the second
 run's validated objects proceed to the existing assembler and native checks.

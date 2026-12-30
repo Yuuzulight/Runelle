@@ -777,3 +777,11 @@ done
 cmp init.stage2 init.stage3
 cp init.stage3 init.bin
 package init 9fc914e38b71acc6086277c3ab2ca87b86fe9b2022c07f2358432ea5932ccb56
+# Fixed TKT6-derived compiler with the original bootstrap output loop.
+check 1404b2eb963203e2aeb1021ba6eb33fe424cbce4ae6a4e609696b3fec2916467 ../result.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../result.runelle > "result.$stage"
+done
+cmp result.stage2 result.stage3
+cp result.stage3 result.bin
+package result 3788f12ddf21514dfee2a97f50fa5e690b2cd469339a06d482a9ac43e6642500

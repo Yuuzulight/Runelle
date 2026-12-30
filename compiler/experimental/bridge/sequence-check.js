@@ -41,7 +41,8 @@ function oracle(data,error,fuel,literal=false) {
     value=negative ? -magnitude : magnitude;
   }
   try {
-    const init=literal==='init' || literal==='init-short';
+    const result=literal==='result' || literal==='result-short';
+    const init=result || literal==='init' || literal==='init-short';
     const localPredicate=init || literal==='lookup' || literal==='lookup-short';
     const outer=localPredicate || literal==='outer' || literal==='outer-short';
     const dual=outer || literal==='dual' || literal==='dual-short';
@@ -52,7 +53,7 @@ function oracle(data,error,fuel,literal=false) {
       const out=[];
       let mismatch=false;
       function append(...bytes) {
-        if (out.length+bytes.length>(outer ? (literal==='outer-short' || literal==='lookup-short' || literal==='init-short'?194:195) : dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
+        if (out.length+bytes.length>(outer ? (literal==='outer-short' || literal==='lookup-short' || literal==='init-short' || literal==='result-short'?194:195) : dual ? (literal==='dual-short'?169:170) : arms ? (literal==='arms-short'?159:160) : choice ? (literal==='choice-short'?233:234) : literal==='typed-short' ? 67 : literal==='nested-short' ? 73 : 74)) throw 2;
         out.push(...bytes);
       }
       let load;
@@ -200,7 +201,9 @@ function oracle(data,error,fuel,literal=false) {
         out[no-4]=out.length-no;
         take(609900366);
         if (outer) {
-          reference();
+          if (result) {
+            if (expression(0)) throw 2;
+          } else reference();
           leave();
         } else number();
       } else expression(0);
