@@ -4,14 +4,17 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {compilePairRegisters:prior,compilePairPath:fast}=require('../linux-x64');
+const {compilePairRegisters,compilePairPath,compilePairCopies}=require('../linux-x64');
 const {validate,validateLinked}=require('../validate');
 
 const {profilePure}=require('../../../tools/profiler');
 const {run}=require('../../../runelle/pure');
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
-const mode=process.argv[2];
-assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=3);
+const copies=process.argv[2]==='copies';
+const prior=copies?compilePairPath:compilePairRegisters;
+const fast=copies?compilePairCopies:compilePairPath;
+const mode=process.argv[copies?3:2];
+assert([undefined,'baseline','pilot','confirm'].includes(mode)&&process.argv.length<=(copies?4:3));
 assert.equal(process.platform+'-'+process.arch,'linux-x64');
 const lib=fs.readFileSync(join(__dirname,'../../../stdlib/math.runelle'),'utf8').replaceAll('\r\n','\n');
 assert.equal(sha(lib),'e893468aa1e8ec0cfaf6ff572b66071dc4c0df8d886c59c44ab293d471e8067b');
@@ -35,16 +38,21 @@ function link() {
   tool('cc',['host.o','probe.o','main.o','-Wl,-z,noexecstack,--fatal-warnings','-o','main']);
 }
 function native(s,api,plan) {
-  const {object,ops,bound,regs}=api(s,'linux-x64');
+  const {object,ops,bound,regs,skip}=api(s,'linux-x64');
   assert.deepEqual(api(s,'linux-x64').object,object);
   if(plan) {
     const old=prior(s,'linux-x64');
+    if(copies) {
+      assert.deepEqual(ops,old.ops);
+      assert.deepEqual(regs,old.regs);
+      assert.equal(bound,old.bound);
+    }
     assert.deepEqual(ops,old.ops.filter(([op])=>op!=='charge'));
     assert(bound<=10000);
     console.error('bound',bound);
   }
   console.error('text',object.length-480,sha(object),'charges',ops.filter(o=>o[0]==='charge').length);
-  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops,regs,true));
+  tool('as',['--64','-o','ref.o'],require('../scan-leaf/reference')(ops.filter((_,i)=>!skip?.has(i)),regs,true));
   assert.match(tool('readelf',['-r','ref.o']).toString(),/There are no relocations/);
   tool('objcopy',['-O','binary','-j','.text','ref.o','ref.bin']);
   const code=fs.readFileSync(join(cwd,'ref.bin'));
@@ -146,9 +154,14 @@ function study() {
 
   if(mode!=='baseline') {
     holdouts();
-    assert.equal(sha(prior(source,'linux-x64').object),'a508920c22ffc90c4d76efcd7306ab9d689bd2e1c83453dc64b382604ee2f452');
+    assert.equal(sha(prior(source,'linux-x64').object),copies?'52658e62f092f22c57cc0bfe6d3ccec889947e0e4b6f8a7d41d8c51f79608d36':'a508920c22ffc90c4d76efcd7306ab9d689bd2e1c83453dc64b382604ee2f452');
     const result=fast(source,'linux-x64');
     assert(result.regs?.size);
+    if(copies) {
+      assert(result.skip?.size);
+      console.error('removed',result.skip.size);
+      require('./copies/check')({native,check,pack,fast,prior});
+    }
     assert.equal(result.bound,3+6*4+6+31*8);
     for(const [a,b] of grid) assert(profilePure(call(source,a,b)).fuel.used<=281);
     assert.equal(profilePure(call(source,-2,31)).fuel.used,281);

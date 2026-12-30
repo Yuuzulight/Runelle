@@ -185,4 +185,15 @@ function allocatePair(prior) {
   return {...packText(text,true,'Int'),ops:prior.ops,bound:prior.bound,regs};
 }
 
-module.exports = { compilePairPath, compilePairRegisters, compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairCopies(source,target) {
+  if(arguments.length!==2) throw Error('Unsupported target');
+  const prior=compilePairPath(source,target);
+  const {ops,regs}=prior;
+  if(!regs) return prior;
+  const skip=require('./power/copies')(ops,regs);
+  if(!skip.size||!require('./power/copies/proof')(ops,regs,skip)) return prior;
+  const text=require('./scan-leaf/machine').encode(ops.filter((_,i)=>!skip.has(i)),regs,true);
+  return {...prior,...packText(text,true,'Int'),skip};
+}
+
+module.exports = { compilePairCopies, compilePairPath, compilePairRegisters, compilePairBudget, compilePairLocal, compilePairDense, compilePairTerminal, compilePairLiteral, compilePairRemainder, compilePairAccumulate, compilePairIndex, compilePairShare, compilePairGuard, compilePairRankRange, compilePairRank, compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
