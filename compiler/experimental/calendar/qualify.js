@@ -6,11 +6,12 @@ const {join}=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {lower,verify}=require('../../scalar');
-const {compilePairProduct,compilePairBounded,compilePairShift,compilePairInline}=require('../linux-x64');
+const {compilePairProduct,compilePairBounded,compilePairShift,compilePairInline,compilePairBranch}=require('../linux-x64');
 const {assembly}=require('../reference');
 const {validate,validateLinked}=require('../validate');
 const {run}=require('../../../runelle/pure');
-const leaf=['leaf','leaf-triage','leaf-confirm'].includes(process.argv[2]);
+const branch=['branch','branch-triage','branch-confirm'].includes(process.argv[2]);
+const leaf=branch||['leaf','leaf-triage','leaf-confirm'].includes(process.argv[2]);
 const shifting=leaf||['shift','shift-triage','shift-confirm'].includes(process.argv[2]);
 const mode=shifting?process.argv[2].split('-')[1]:process.argv[2];
 assert(process.argv.length<=3 && [undefined,'triage','confirm'].includes(mode));
@@ -30,13 +31,13 @@ function link() {
 function compile(s,version,eligible,changed=false) {
   const ir=lower(s);
   verify(ir);
-  const api=[compilePairProduct,compilePairBounded,compilePairShift,compilePairInline][version];
+  const api=[compilePairProduct,compilePairBounded,compilePairShift,compilePairInline,compilePairBranch][version];
   const {object,type}=api(s,'linux-x64');
   assert.equal(type,'Int');
   assert.deepEqual(api(s,'linux-x64'),{object,type});
   const prior=compilePairProduct(s,'linux-x64').object;
-  const inline=version===3 && require('./leaf-reference')(ir);
-  if(version===3) {
+  const inline=version>=3 && require('./leaf-reference')(ir,version===4);
+  if(version>=3) {
     assert.equal(object.equals(compilePairShift(s,'linux-x64').object),!inline);
     if(changed!==null) assert.equal(Boolean(inline),changed);
   } else if (version===2 && changed!==null) assert.equal(object.equals(compilePairBounded(s,'linux-x64').object),!changed);
@@ -143,26 +144,31 @@ function holdout() {
   assert.equal(profilePure(tests[1][0]).fault.code,'Limit');
   for(const [s,eligible,rows] of tests) {
     const buf=pack(s,rows);
+    if(branch) {compile(s,4,null,null);check(buf);}
     if(leaf) {compile(s,3,null,null);check(buf);}
     for(const version of (shifting?[1,2]:[0,1])) {compile(s,version,eligible);check(buf);}
   }
-  if(shifting) require('./shift-cases')({compile:(s,v,c)=>compile(s,leaf?v+1:v,null,leaf?null:c),check,pack,program,pre,pad});
-  if(leaf) require('./leaf-cases')({program,pre,compile,check,pack});
+  if(shifting) require('./shift-cases')({compile:(s,v,c)=>compile(s,branch?v+2:leaf?v+1:v,null,leaf?null:c),check,pack,program,pre,pad});
+  if(leaf) require('./leaf-cases')({program,pre,check,pack,
+    compile:(s,v,e,c)=>compile(s,branch?v+1:v,e,c)});
+  if(branch) require('./branch-cases')({compile,program,check,pack});
   for(const target of [undefined,'darwin-arm64','win32-x64','linux-arm64'])
-    for (const api of [compilePairBounded,compilePairShift,compilePairInline]) assert.throws(()=>api(source,target),/Unsupported target/);
+    for (const api of [compilePairBounded,compilePairShift,compilePairInline,compilePairBranch]) assert.throws(()=>api(source,target),/Unsupported target/);
   const bad=lower(source);bad[0][2][1]='Int';
   assert.throws(()=>require('../../x64').sysvBoundedText(bad),/Invalid scalar IR/);
   assert.throws(()=>compilePairBounded(source.replace('key(0,0)','key(0,1)'),'linux-x64'),/Invalid pair entry/);
   console.error('fault/fuel cases',tests.flatMap(x=>x[2]).length);
 }
 function qualify() {
-  if(leaf && !mode) require('./call-profile')(source,fixtures());
+  if(branch && !mode) require('./branch-profile')(source,fixtures());
+  if(leaf && !branch && !mode) require('./call-profile')(source,fixtures());
   if (shifting && !leaf && !mode) require('./profile')(source,fixtures());
   tool('cc',['-O2','-std=c11','-Wall','-Werror','-c',join(__dirname,'../pair-host.c'),'-o','host.o']);
   tool('as',['--64','-o','probe.o',join(__dirname,'../pair-probe.s')]);
   assert.equal(sha(compilePairProduct(source,'linux-x64').object),'50c395cfc0cb86d972e3c01963d98560fd531be2a6768f1f63289ad838f25b2d');
   for(const path of ['../product/large.runelle','../frame-budget/budget.runelle']) {
     const s=fs.readFileSync(join(__dirname,path),'utf8');
+    if(branch) assert.deepEqual(compilePairBranch(s,'linux-x64'),compilePairInline(s,'linux-x64'));
     if(leaf) assert.deepEqual(compilePairInline(s,'linux-x64'),compilePairShift(s,'linux-x64'));
     assert.deepEqual(compilePairShift(s,'linux-x64'),compilePairBounded(s,'linux-x64'));
     assert.deepEqual(compilePairBounded(s,'linux-x64'),compilePairProduct(s,'linux-x64'));
@@ -175,11 +181,17 @@ function qualify() {
     const bad=lower(source);bad[0][2][1]='Int';
     assert.throws(()=>require('../inline').inlineText(bad),/Invalid scalar IR/);
   }
+  if(branch) {
+    assert.equal(sha(compilePairBranch(source,'linux-x64').object),'a671f342b3f6227afd78360a5e67869498114f44beac909a0c08fcd0d70663e9');
+    assert.throws(()=>compilePairBranch(source.replace('key(0,0)','key(0,1)'),'linux-x64'),/Invalid pair entry/);
+    const bad=lower(source);bad[0][2][1]='Int';
+    assert.throws(()=>require('../inline').inlineText(bad,true),/Invalid scalar IR/);
+  }
   holdout();
   const datasets=Object.entries(fixtures()).map(([name,rows])=>[name,rows,pack(source,rows)]);
   const names=['Prior','Runelle','C','Rust'];
   for(const name of names) {
-    if (name==='Prior'||name==='Runelle') compile(source,Number(leaf)+Number(shifting)+Number(name==='Runelle'),true,true);
+    if (name==='Prior'||name==='Runelle') compile(source,(branch?3:leaf?2:shifting?1:0)+Number(name==='Runelle'),true,true);
     else {
       if(name==='C') tool('cc',['-O3','-std=c11','-Wall','-Werror','-c',join(__dirname,'control.c'),'-o','main.o']);
       else tool('rustc',['--crate-type=staticlib','-O','-C','overflow-checks=yes','-C','panic=abort',

@@ -2,7 +2,7 @@
 // Test only. Compute full tree sizes bottom-up, then emit GNU assembly
 // using an explicit stack of operand names and lexical environments.
 const assert=require('node:assert/strict');
-module.exports=function reference(ir) {
+module.exports=function reference(ir,branches=false) {
   const sizes=[];
   function size([op,,id,args]) {
     if(op==='repeat') return 10001n;
@@ -28,7 +28,14 @@ module.exports=function reference(ir) {
       case 'param': return emit('mov eax,'+env[id]);
       case 'const': return emit('mov eax,'+id);
       case 'if':
-        recurse(args[0]);emit('test eax,eax','{disp32} je no'+n);
+        recurse(args[0]);
+        if(branches && ['eq','lt'].includes(args[0][0])) {
+          // Independent peephole over the original symbolic listing.
+          const set=args[0][0]==='eq'?'sete al':'setl al';
+          assert.deepEqual(lines.slice(-3),['cmp eax,ecx',set,'movzx eax,al']);
+          lines.splice(-2,2);
+          emit('{disp32} '+(set==='sete al'?'jne':'jge')+' no'+n);
+        } else emit('test eax,eax','{disp32} je no'+n);
         recurse(args[1]);emit('{disp32} jmp end'+n,'no'+n+':');
         recurse(args[2]);return emit('end'+n+':');
       case 'call': {

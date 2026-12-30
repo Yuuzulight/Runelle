@@ -15,7 +15,8 @@ function build(source, target, pair, rotation=false, decision=false, profile=nul
 function encodeObject(ir,pair,rotation,decision,profile) {
   // Preserve the specialized two-function product entry. Larger programs
   // already use the decision encoder under the product profile.
-  const encode = profile==='inline' && ir.length>2 ? require('./inline').inlineText
+  const encode = profile==='branch' && ir.length>2 ? tree=>require('./inline').inlineText(tree,true)
+    : profile==='inline' && ir.length>2 ? require('./inline').inlineText
     : profile==='shift' && ir.length>2 ? sysvShiftText
     : profile==='bounded' && ir.length>2 ? sysvBoundedText
     : profile ? require('./product/lower').productText
@@ -84,4 +85,9 @@ function compilePairModules(source,libraries,target) {
   return graphObject(source,libraries,target,true);
 }
 
-module.exports = { compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
+function compilePairBranch(source,target) {
+  if(arguments.length!==2) throw new Error('Invalid compiler arguments');
+  return build(source,target,true,false,false,'branch');
+}
+
+module.exports = { compilePairBranch, compileModules, compilePairModules, compilePairInline, compilePairShift, compilePairBounded, compilePairProduct, compilePairDecision, compile, compilePair, compilePairRotation };
