@@ -25,7 +25,7 @@ const EXTENDED_LIMITS = Object.freeze({
   maxInstructions: 512,
   maxSlots: 256,
   maxParams: 16,
-  maxRepeats: 1,
+  maxRepeats: 64,
 });
 
 function resolveLimits(options) {
@@ -128,7 +128,7 @@ function planBytesModule(mod, options) {
     if (fn.params.length > limits.maxParams) {
       throw Error('Module bytes parameter limit exceeds ' + limits.maxParams);
     }
-    const budget = index === mod.entry ? sites : null;
+    const budget = limits === EXTENDED_LIMITS ? sites : (index === mod.entry ? sites : null);
     return { params: fn.params.map(p => p.type), ...planBytesFunction(fn, budget, limits) };
   });
   const depths = [];
@@ -154,6 +154,14 @@ function lowerModuleBytes(entry, libs, options) {
   const limits = resolveLimits(options);
   if (typeof entry !== 'string' || !Array.isArray(libs)) {
     throw Error('Invalid module sources');
+  }
+  if (limits === EXTENDED_LIMITS) {
+    const { parseStructModulesBytes } = require('./bytes-linker');
+    const { hasStructsInProgram, planStructModule } = require('./struct-sroa');
+    const program = parseStructModulesBytes(entry, libs);
+    if (program.hasStructDecl || hasStructsInProgram(program)) {
+      return { ...planStructModule(program, limits), ir: null, mod: null };
+    }
   }
   const ir = lowerModulesBytes(entry, libs);
   const mod = fromScalarBytesIR(ir);

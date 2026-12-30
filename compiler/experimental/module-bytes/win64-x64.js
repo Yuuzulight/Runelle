@@ -68,7 +68,7 @@ function encodeWin64X64(frames, options) {
   const loadEcx = slot => access('8b', 0x4d, slot);
   const storeEax = slot => access('89', 0x45, slot);
 
-  function block({ steps, result }) {
+  function block({ steps, result, results }, storeOuts = null, numParams = 0) {
     for (const s of steps) {
       if (s.cost) {
         if (s.cost <= 127) { emit('83ef'); bytes.push(s.cost); }
@@ -88,6 +88,39 @@ function encodeWin64X64(frames, options) {
         const disp = 16 + 8 * s.param;
         if (disp <= 127) { emit('8b45'); bytes.push(disp); }
         else { emit('8b85'); word(disp); }
+      } else if (s.op === 'repeat' && s.outs) {
+        const loop = Symbol(), exit = Symbol();
+        const k = s.outs.length;
+        const bufBytes = Math.ceil((k * 4) / 16) * 16;
+        const argsBytes = Math.ceil((k + 2) / 2) * 16;
+        const total = bufBytes + argsBytes;
+        loadEcx(s.count);
+        emit('81f9'); word(MAX_REPEAT); branch('0f87', 'badCount');
+        emit('4881ec'); word(total);
+        emit('4c8d9c24'); word(argsBytes);
+        emit('4c899c24'); word(8 * (k + 1));
+        for (let j = 0; j < k; j++) {
+          loadEax(s.seeds[j]);
+          emit('48898424'); word(8 * j);
+        }
+        emit('48c78424'); word(8 * k); word(0);
+        mark(loop);
+        loadEcx(s.count);
+        emit('398c24'); word(8 * k); branch('0f83', exit);
+        branch('e8', s.callee); branch('0f82', 'fault_done');
+        for (let j = 0; j < k; j++) {
+          emit('8b8424'); word(argsBytes + 4 * j);
+          emit('898424'); word(8 * j);
+        }
+        emit('ff8424'); word(8 * k);
+        branch('e9', loop);
+        mark(exit);
+        for (let j = 0; j < k; j++) {
+          emit('8b8424'); word(8 * j);
+          storeEax(s.outs[j]);
+        }
+        emit('4881c4'); word(total);
+        continue;
       } else if (s.op === 'repeat') {
         const loop = Symbol(), exit = Symbol();
         loadEcx(s.count);
@@ -102,6 +135,27 @@ function encodeWin64X64(frames, options) {
         branch('e9', loop);
         mark(exit);
         emit('584883c408');
+      } else if (s.op === 'call' && s.outs) {
+        const k = s.outs.length;
+        const n = s.args.length;
+        const bufBytes = Math.ceil((k * 4) / 16) * 16;
+        emit('4883ec'); bytes.push(bufBytes);
+        emit('4989e3');
+        const pad = (n + 1) % 2;
+        if (pad) emit('6a00');
+        emit('4153');
+        for (let i = n - 1; i >= 0; i--) { loadEax(s.args[i]); emit('50'); }
+        branch('e8', s.callee);
+        branch('0f82', 'fault_done');
+        const pop = 8 * (n + 1 + pad);
+        if (pop <= 127) { emit('4883c4'); bytes.push(pop); }
+        else { emit('4881c4'); word(pop); }
+        for (let j = 0; j < k; j++) {
+          emit('8b4424'); bytes.push(4 * j);
+          storeEax(s.outs[j]);
+        }
+        emit('4883c4'); bytes.push(bufBytes);
+        continue;
       } else if (s.op === 'call') {
         const n = s.args.length;
         if (n % 2) emit('6a00');
@@ -113,6 +167,13 @@ function encodeWin64X64(frames, options) {
           if (pop <= 127) { emit('4883c4'); bytes.push(pop); }
           else { emit('4881c4'); word(pop); }
         }
+      } else if (s.op === 'if' && s.outs) {
+        const alt = Symbol(), end = Symbol();
+        loadEax(s.left);
+        emit('85c0'); branch('0f84', alt);
+        block(s.yes, s.outs); branch('e9', end);
+        mark(alt); block(s.no, s.outs); mark(end);
+        continue;
       } else {
         loadEax(s.left);
         if (s.op === 'if') {
@@ -142,7 +203,22 @@ function encodeWin64X64(frames, options) {
       }
       storeEax(s.out);
     }
-    loadEax(result);
+    if (storeOuts === null) {
+      loadEax(result);
+    } else if (Array.isArray(storeOuts)) {
+      for (let j = 0; j < storeOuts.length; j++) {
+        loadEax(results[j]);
+        storeEax(storeOuts[j]);
+      }
+    } else if (storeOuts === 'sret') {
+      const disp = 16 + 8 * numParams;
+      if (disp <= 127) { emit('4c8b5d'); bytes.push(disp); }
+      else { emit('4c8b9d'); word(disp); }
+      for (let j = 0; j < results.length; j++) {
+        loadEax(results[j]);
+        emit('418943'); bytes.push(4 * j);
+      }
+    }
   }
 
   const entryId = frames.length - 1;
@@ -182,9 +258,10 @@ function encodeWin64X64(frames, options) {
 
   for (let id = 0; id < frames.length; id++) {
     const fsize = frameSizeFor(frames[id].slots.length);
+    const isMultiRet = (frames[id].returnArity || 1) > 1;
     mark(id);
     emit('554889e54881ec'); word(fsize);
-    block(frames[id].body);
+    block(frames[id].body, isMultiRet ? 'sret' : null, frames[id].params.length);
     emit('f8c9c3'); // clc; leave; ret
   }
 
@@ -295,10 +372,11 @@ function assertReadOnlyR13Win64(disasm) {
   let saves = 0, loads = 0, restores = 0, frameReads = 0;
   let rdiSaves = 0, rdiRestores = 0, rcxSaves = 0, rcxRestores = 0, shadowAlloc = 0;
   for (const raw of disasm.split('\n')) {
-    const m = raw.match(/^\s*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+)+\s+(.+)$/);
+    const m = raw.match(/^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2}\s+)+)\s+(.+)$/);
     if (!m) continue;
-    const ins = m[1].trim();
-    if (ins === 'sub    rsp,0x40') { shadowAlloc++; continue; }
+    const hex = m[1].trim().replace(/\s+/g, ' ');
+    const ins = m[2].trim();
+    if (ins === 'sub    rsp,0x40' && hex === '48 83 ec 40') { shadowAlloc++; continue; }
     if (ins === 'mov    QWORD PTR [rbp-0x10],rdi') { rdiSaves++; continue; }
     if (ins === 'mov    rdi,QWORD PTR [rbp-0x10]') { rdiRestores++; continue; }
     if (ins === 'mov    QWORD PTR [rbp-0x18],rcx') { rcxSaves++; continue; }

@@ -134,6 +134,97 @@ fn step(acc:Int, i:Int)->Int {
 }
 return repeat(length(input()), 0, step)`;
 
+const MATH_ENTRY = `program input Bytes
+import math.is_valid_range
+import math.min_int
+import math.max_int
+import math.abs_checked
+import math.sign_int
+import math.clamp_int
+import math.rem_int
+import math.gcd_int
+import math.pow_checked
+import math.min
+import math.max
+import math.abs
+import math.clamp
+import math.rem
+import math.gcd
+import math.lcm
+import math.pow
+import math.isqrt
+import math.fixedAdd
+import math.fixedSub
+import math.fixedMul
+import math.fixedDiv
+fn dispatchA(op:Int, a:Int, b:Int, c:Int)->Int {
+  return if eq(op, 0) { if is_valid_range(a, b) { 1 } else { 0 } } else {
+    if eq(op, 1) { min_int(a, b) } else {
+      if eq(op, 2) { max_int(a, b) } else {
+        if eq(op, 3) { abs_checked(a) } else {
+          if eq(op, 4) { sign_int(a) } else {
+            if eq(op, 5) { clamp_int(a, b, c) } else {
+              if eq(op, 6) { rem_int(a, b) } else {
+                if eq(op, 7) { gcd_int(a, b) } else {
+                  if eq(op, 8) { pow_checked(a, b) } else {
+                    if eq(op, 9) { min(a, b) } else { max(a, b) }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+fn dispatchB(op:Int, a:Int, b:Int, c:Int)->Int {
+  return if eq(op, 11) { abs(a) } else {
+    if eq(op, 12) { clamp(a, b, c) } else {
+      if eq(op, 13) { rem(a, b) } else {
+        if eq(op, 14) { gcd(a, b) } else {
+          if eq(op, 15) { lcm(a, b) } else {
+            if eq(op, 16) { pow(a, b) } else {
+              if eq(op, 17) { isqrt(a) } else {
+                if eq(op, 18) { fixedAdd(a, b) } else {
+                  if eq(op, 19) { fixedSub(a, b) } else {
+                    if eq(op, 20) { fixedMul(a, b, c) } else { fixedDiv(a, b, c) }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+fn dispatch(op:Int, a:Int, b:Int, c:Int)->Int {
+  return if lt(op, 11) { dispatchA(op, a, b, c) } else { dispatchB(op, a, b, c) }
+}
+return if lt(length(input()), 4) { -999 } else {
+  dispatch(byte(input(), 0), sub(byte(input(), 1), 128), sub(byte(input(), 2), 128), sub(byte(input(), 3), 128))
+}`;
+
+const SIGNED_ENTRY = `program input Bytes
+import signed.parseByte
+import signed.finishDecimal
+import signed.decimalWidth
+import signed.decimalByte
+fn dispatch(op:Int, a:Int, b:Int)->Int {
+  return if eq(op, 0) { parseByte(a, b) } else {
+    if eq(op, 1) { finishDecimal(a, lt(b, 0)) } else {
+      if eq(op, 2) { decimalWidth(a) } else { decimalByte(a, b) }
+    }
+  }
+}
+return if lt(length(input()), 3) { -999 } else {
+  dispatch(byte(input(), 0), sub(byte(input(), 1), 128), sub(byte(input(), 2), 128))
+}`;
+
+const encMath = (op, a = 0, b = 0, c = 0) => Uint8Array.of(op, a + 128, b + 128, c + 128);
+const encSigned = (op, a = 0, b = 0) => Uint8Array.of(op, a + 128, b + 128);
+
 const STDLIB_SPECS = [
   {
     name: 'stdlib/json.runelle',
@@ -229,24 +320,86 @@ const STDLIB_SPECS = [
       { name: 'overflow-10', input: utf8('9999999999') },
     ],
   },
-];
-
-const UNSUPPORTED_STDLIB = [
   {
     name: 'stdlib/math.runelle',
-    entry: 'program input Bytes import math.min_int return if lt(length(input()), 2) { -1 } else { min_int(byte(input(), 0), byte(input(), 1)) }',
+    entry: MATH_ENTRY,
     libs: [STDLIB_MATH],
-    expectedFault: 'UnsupportedData',
-    reason: 'Uses struct definitions (Pair, PowCheckedState, PowState, SqrtState)',
+    extended: true,
+    checkArm64: true,
+    vectors: [
+      { name: 'short', input: Uint8Array.of(1, 2) },
+      { name: 'is_valid_range-t', input: encMath(0, -5, 10) },
+      { name: 'is_valid_range-f', input: encMath(0, 10, -5) },
+      { name: 'min_int', input: encMath(1, -12, 7) },
+      { name: 'max_int', input: encMath(2, -12, 7) },
+      { name: 'abs_checked', input: encMath(3, -42) },
+      { name: 'sign_int-neg', input: encMath(4, -5) },
+      { name: 'sign_int-zero', input: encMath(4, 0) },
+      { name: 'sign_int-pos', input: encMath(4, 9) },
+      { name: 'clamp_int-ok', input: encMath(5, 5, 0, 10) },
+      { name: 'clamp_int-bad', input: encMath(5, 5, 10, 0) },
+      { name: 'rem_int', input: encMath(6, -17, 5) },
+      { name: 'rem_int-div0', input: encMath(6, 7, 0) },
+      { name: 'gcd_int', input: encMath(7, -48, 18) },
+      { name: 'pow_checked-pos', input: encMath(8, 3, 5) },
+      { name: 'pow_checked-neg1', input: encMath(8, -1, 7) },
+      { name: 'pow_checked-negexp', input: encMath(8, 2, -3) },
+      { name: 'pow_checked-ov', input: encMath(8, 2, 32) },
+      { name: 'pow_checked-mulov', input: encMath(8, 10, 10) },
+      { name: 'min', input: encMath(9, 12, -3) },
+      { name: 'max', input: encMath(10, 12, -3) },
+      { name: 'abs', input: encMath(11, -128) },
+      { name: 'clamp-ok', input: encMath(12, 15, 0, 10) },
+      { name: 'clamp-bad', input: encMath(12, 5, 10, 0) },
+      { name: 'rem-neg1', input: encMath(13, -128, -1) },
+      { name: 'gcd', input: encMath(14, 100, -75) },
+      { name: 'lcm', input: encMath(15, 12, 18) },
+      { name: 'lcm-zero', input: encMath(15, 0, 18) },
+      { name: 'pow-pos', input: encMath(16, 3, 10) },
+      { name: 'pow-negexp', input: encMath(16, 3, -1) },
+      { name: 'isqrt-neg', input: encMath(17, -1) },
+      { name: 'isqrt-0', input: encMath(17, 0) },
+      { name: 'isqrt-1', input: encMath(17, 1) },
+      { name: 'isqrt-121', input: encMath(17, 121) },
+      { name: 'isqrt-127', input: encMath(17, 127) },
+      { name: 'fixedAdd', input: encMath(18, 100, -35) },
+      { name: 'fixedSub', input: encMath(19, 100, -35) },
+      { name: 'fixedMul', input: encMath(20, 100, 50, 2) },
+      { name: 'fixedMul-badscale', input: encMath(20, 10, 10, 10) },
+      { name: 'fixedDiv', input: encMath(21, 100, 5, 2) },
+      { name: 'fixedDiv-div0', input: encMath(21, 10, 0, 2) },
+    ],
   },
   {
     name: 'stdlib/signed.runelle',
-    entry: 'program input Bytes import signed.parseByte return if lt(length(input()), 1) { -1 } else { parseByte(0, byte(input(), 0)) }',
+    entry: SIGNED_ENTRY,
     libs: [STDLIB_SIGNED, STDLIB_DECIMAL, STDLIB_ASCII, STDLIB_BOUNDS, STDLIB_SCALAR],
-    expectedFault: 'UnsupportedData',
-    reason: 'Uses struct definition (Width)',
+    extended: true,
+    checkArm64: true,
+    vectors: [
+      { name: 'short', input: Uint8Array.of(0, 1) },
+      { name: 'parseByte-zero', input: encSigned(0, -1, 48) },
+      { name: 'parseByte-digit', input: encSigned(0, -12, 53) },
+      { name: 'parseByte-bad', input: encSigned(0, -1, 65) },
+      { name: 'parseByte-pospref', input: encSigned(0, 1, 50) },
+      { name: 'finish-neg', input: encSigned(1, -42, -1) },
+      { name: 'finish-pos', input: encSigned(1, -42, 0) },
+      { name: 'width-0', input: encSigned(2, 0) },
+      { name: 'width-pos', input: encSigned(2, 123) },
+      { name: 'width-neg', input: encSigned(2, -123) },
+      { name: 'byte-neg-sign', input: encSigned(3, -123, 0) },
+      { name: 'byte-neg-d1', input: encSigned(3, -123, 1) },
+      { name: 'byte-neg-d2', input: encSigned(3, -123, 2) },
+      { name: 'byte-neg-d3', input: encSigned(3, -123, 3) },
+      { name: 'byte-neg-oob', input: encSigned(3, -123, 4) },
+      { name: 'byte-zero', input: encSigned(3, 0, 0) },
+      { name: 'byte-pos-d0', input: encSigned(3, 42, 0) },
+      { name: 'byte-pos-d1', input: encSigned(3, 42, 1) },
+    ],
   },
 ];
+
+const UNSUPPORTED_STDLIB = [];
 
 const FAULT_CODE = {
   Overflow: 2147483648n,
@@ -269,6 +422,7 @@ function decodeNative(raw, remaining, type) {
 
 function runStdlibProof() {
   const isLinuxX64 = process.platform === 'linux' && process.arch === 'x64';
+  const { executeArm64 } = require('./arm64-decode');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-stdlib-proof-'));
   const opts = { cwd, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeout: 20000, maxBuffer: 16 * 1024 * 1024 };
   const tool = (name, args, input) => execFileSync(name, args, { ...opts, input });
@@ -306,9 +460,13 @@ int main(void) {
 
     for (let idx = 0; idx < STDLIB_SPECS.length; idx++) {
       const spec = STDLIB_SPECS[idx];
-      const lin = mb.compileLinuxModuleBytes(spec.entry, spec.libs, 'linux-x64');
-      const wasm = mb.bindWasmModuleBytes(spec.entry, spec.libs);
+      const profileOpts = spec.extended ? { profile: 'extended' } : undefined;
+      const maxText = spec.extended ? mb.MAX_TEXT_EXTENDED : mb.MAX_TEXT;
+      const lin = mb.compileLinuxModuleBytes(spec.entry, spec.libs, 'linux-x64', profileOpts);
+      const wasm = mb.bindWasmModuleBytes(spec.entry, spec.libs, profileOpts);
+      const arm = spec.checkArm64 ? mb.compileArm64ModuleBytes(spec.entry, spec.libs, 'arm64-elf', profileOpts) : null;
       assert.equal(lin.plan.frames.length, wasm.plan.frames.length);
+      if (arm) assert.equal(lin.plan.frames.length, arm.plan.frames.length);
 
       let probeName = null;
       let r13 = null;
@@ -317,13 +475,18 @@ int main(void) {
         const refBin = `s${idx}.ref.bin`;
         const slotsO = `s${idx}.slots.o`;
         probeName = `s${idx}.probe`;
-        tool('as', ['--64', '-o', refO], assembly(lin.plan.mod));
-        tool('objcopy', ['-O', 'binary', '-j', '.text', refO, refBin]);
-        const refCode = fs.readFileSync(path.join(cwd, refBin));
-        assert(refCode.equals(lin.text), `${spec.name}: machine code differs from GNU as`);
-        mb.validateElf(lin.object, refCode);
-        r13 = mb.assertReadOnlyR13(tool('objdump', ['-d', '-M', 'intel', refO]).toString());
         fs.writeFileSync(path.join(cwd, slotsO), lin.object);
+        if (lin.plan.mod) {
+          tool('as', ['--64', '-o', refO], assembly(lin.plan.mod));
+          tool('objcopy', ['-O', 'binary', '-j', '.text', refO, refBin]);
+          const refCode = fs.readFileSync(path.join(cwd, refBin));
+          assert(refCode.equals(lin.text), `${spec.name}: machine code differs from GNU as`);
+          mb.validateElf(lin.object, refCode, maxText);
+          r13 = mb.assertReadOnlyR13(tool('objdump', ['-d', '-M', 'intel', refO]).toString());
+        } else {
+          mb.validateElf(lin.object, lin.text, maxText);
+          r13 = mb.assertReadOnlyR13(tool('objdump', ['-d', '-M', 'intel', slotsO]).toString());
+        }
         tool('cc', ['host.o', slotsO, '-Wl,-z,noexecstack,--fatal-warnings', '-o', probeName]);
       }
 
@@ -362,6 +525,10 @@ int main(void) {
         if (nativeResults) {
           assert.deepEqual(nativeResults[i], w, job.label + ' native vs wasm');
         }
+        if (arm) {
+          const a = executeArm64(arm.text, job.fuel, job.frame, arm.type);
+          assert.deepEqual(a, w, job.label + ' arm64 vs wasm');
+        }
         if (job.fuel > 10000) {
           assert.equal(w.ok, false, job.label);
           assert.equal(w.fault, 'Limit', job.label);
@@ -381,26 +548,14 @@ int main(void) {
 
       results.push({
         module: spec.name,
+        profile: spec.extended ? 'extended' : 'default',
         frames: lin.plan.frames.length,
         textBytes: lin.text.length,
         elfBytes: lin.object.length,
         wasmBytes: wasm.bytes.length,
+        arm64Bytes: arm ? arm.text.length : null,
         observations: jobs.length,
         r13,
-      });
-    }
-
-    for (const u of UNSUPPORTED_STDLIB) {
-      let linuxErr = null;
-      let wasmErr = null;
-      try { mb.compileLinuxModuleBytes(u.entry, u.libs, 'linux-x64'); } catch (e) { linuxErr = e; }
-      try { mb.compileWasmModuleBytes(u.entry, u.libs, 'wasm32-unknown-unknown'); } catch (e) { wasmErr = e; }
-      assert.equal(linuxErr?.detail?.code, u.expectedFault, u.name + ' linux fault');
-      assert.equal(wasmErr?.detail?.code, u.expectedFault, u.name + ' wasm fault');
-      rejected.push({
-        module: u.name,
-        fault: u.expectedFault,
-        reason: u.reason,
       });
     }
   } finally {
@@ -411,20 +566,18 @@ int main(void) {
 }
 
 if (require.main === module) {
-  const { results, rejected } = runStdlibProof();
+  const { results } = runStdlibProof();
   let totalObs = 0;
   for (const r of results) {
     totalObs += r.observations;
+    const armCol = r.arm64Bytes !== null ? ` | arm64=${String(r.arm64Bytes).padStart(5)}B` : '';
     console.log(
-      `[PASS] ${r.module.padEnd(22)} | frames=${String(r.frames).padStart(2)} | ` +
-      `.text=${String(r.textBytes).padStart(4)}B | ELF=${String(r.elfBytes).padStart(4)}B | ` +
-      `.wasm=${String(r.wasmBytes).padStart(4)}B | obs=${String(r.observations).padStart(3)}`
+      `[PASS] ${r.module.padEnd(22)} (${r.profile.padEnd(8)}) | frames=${String(r.frames).padStart(2)} | ` +
+      `.text=${String(r.textBytes).padStart(5)}B | ELF=${String(r.elfBytes).padStart(5)}B | ` +
+      `.wasm=${String(r.wasmBytes).padStart(5)}B${armCol} | obs=${String(r.observations).padStart(3)}`
     );
   }
-  for (const u of rejected) {
-    console.log(`[FAIL-CLOSED] ${u.module.padEnd(15)} | fault=${u.fault} | ${u.reason}`);
-  }
-  console.log(`TOTAL: ${results.length}/${results.length} pure/Bytes stdlib modules verified (${totalObs} 3-way observations); ${rejected.length} struct modules verified fail-closed.`);
+  console.log(`TOTAL: ${results.length}/${results.length} stdlib modules verified (${totalObs} 3-way observations; math & signed also verified on ARM64 emulator).`);
 }
 
 module.exports = {

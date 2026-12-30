@@ -167,3 +167,61 @@ int main(void) {
     }
   }
 });
+
+test('extended SROA handles themed form, struct params/returns/if, multi-repeat, and strict default stays closed', () => {
+  const { profilePure } = require('../../../tools/profiler');
+  const mathLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/math.runelle'), 'utf8');
+  const signedLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/signed.runelle'), 'utf8');
+  const decimalLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/decimal.runelle'), 'utf8');
+  const asciiLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/ascii.runelle'), 'utf8');
+  const boundsLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/bounds.runelle'), 'utf8');
+  const scalarLib = fs.readFileSync(path.resolve(__dirname, '../../../stdlib/scalar.runelle'), 'utf8');
+
+  // Strict default profile MUST still reject struct-bearing stdlib modules.
+  assert.throws(
+    () => mb.lowerModuleBytes('program input Bytes import math.min_int return if lt(length(input()), 2) { -1 } else { min_int(byte(input(), 0), byte(input(), 1)) }', [mathLib]),
+    e => e?.detail?.code === 'UnsupportedData'
+  );
+  assert.throws(
+    () => mb.lowerModuleBytes('program input Bytes import signed.parseByte return if lt(length(input()), 1) { -1 } else { parseByte(0, byte(input(), 0)) }', [signedLib, decimalLib, asciiLib, boundsLib, scalarLib]),
+    e => e?.detail?.code === 'UnsupportedData'
+  );
+
+  // Extended profile handles themed `form` with Int+Bool fields, struct-return calls, and struct-typed `if`.
+  const formSrc = `system input Bytes form FlagPair(val:Int, ok:Bool)
+    art make(a:Int, b:Int)->FlagPair { return FlagPair(a, lt(a, b)) }
+    art pick(c:Bool, x:FlagPair, y:FlagPair)->FlagPair { return if c { x } else { y } }
+    return if lt(length(input()), 2) { -1 } else {
+      if pick(eq(byte(input(), 0), 1), make(byte(input(), 0), byte(input(), 1)), make(byte(input(), 1), byte(input(), 0))).ok {
+        pick(eq(byte(input(), 0), 1), make(byte(input(), 0), byte(input(), 1)), make(byte(input(), 1), byte(input(), 0))).val
+      } else { -2 }
+    }`;
+  const formWasm = mb.bindWasmModuleBytes(formSrc, [], { profile: 'extended' });
+  const formArm = mb.compileArm64ModuleBytes(formSrc, [], 'arm64-elf', { profile: 'extended' });
+  const formWin = mb.compileWin64ModuleBytes(formSrc, [], 'win64-coff', { profile: 'extended' });
+  mb.validateCoff(formWin.object, formWin.text, mb.MAX_TEXT_EXTENDED);
+  for (const inp of [Uint8Array.of(), Uint8Array.of(1, 5), Uint8Array.of(5, 1), Uint8Array.of(2, 9)]) {
+    const p = profilePure(formSrc, { input: inp, maxFuel: 10000, maxTraceEvents: 0 });
+    const w = formWasm.execute(inp, 10000);
+    const a = executeArm64(formArm.text, 10000, mb.encodeFrame(inp), formArm.type);
+    assert.equal(w.ok, true);
+    assert.equal(w.value, p.value);
+    assert.equal(w.remaining, p.fuel.remaining);
+    assert.deepEqual(a, w);
+  }
+
+  // Extended profile allows multiple repeat sites in pure scalar programs too.
+  const multiRep = 'program input Bytes fn s(x:Int,i:Int)->Int{return add(x,i)} return repeat(length(input()),repeat(3,1,s),s)';
+  assert.throws(() => mb.lowerModuleBytes(multiRep, []), /repeat/);
+  const mrWasm = mb.bindWasmModuleBytes(multiRep, [], { profile: 'extended' });
+  const mrInp = Uint8Array.of(1, 2, 3, 4);
+  const mrWant = profilePure(multiRep, { input: mrInp, maxFuel: 10000, maxTraceEvents: 0 });
+  const mrGot = mrWasm.execute(mrInp, 10000);
+  assert.equal(mrGot.value, mrWant.value);
+  assert.equal(mrGot.remaining, mrWant.fuel.remaining);
+
+  // Nested structs, enums, and collections still fail closed under extended.
+  assert.throws(() => mb.lowerModuleBytes('program input Bytes struct A(x:Int) struct B(a:A) return length(input())', [], { profile: 'extended' }), e => e?.detail?.code === 'UnsupportedData');
+  assert.throws(() => mb.lowerModuleBytes('program input Bytes enum E(X,Y) return length(input())', [], { profile: 'extended' }), e => e?.detail?.code === 'UnsupportedData');
+  assert.throws(() => mb.lowerModuleBytes('program input Bytes collection C(Int,4) return length(input())', [], { profile: 'extended' }), e => e?.detail?.code === 'UnsupportedCollection');
+});

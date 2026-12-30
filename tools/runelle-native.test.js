@@ -168,9 +168,118 @@ test('runelle-native --opt v1, v2, and v3 match base Streaming JSON output and f
       assert.equal(r.status, 0, `${opt}: ${r.stderr}`);
       assert.equal(r.stdout.trim(), baseRun.stdout.trim(), `${opt} output/fuel mismatch`);
     }
-    const extV3 = runCli(['build', jsonEntry, '--lib', STDLIB_JSON_PATH, '--opt', 'v3', '--extended', '-o', path.join(dir, 'x.o')]);
-    assert.equal(extV3.status, 1);
-    assert.match(extV3.stderr, /--opt v3 does not support --extended/);
+    const extV1 = runCli(['build', jsonEntry, '--lib', STDLIB_JSON_PATH, '--opt', 'v1', '--extended', '-o', path.join(dir, 'x1.o')]);
+    assert.equal(extV1.status, 1);
+    assert.match(extV1.stderr, /--opt v1 does not support --extended/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runelle-native --opt v3 --extended compiles multi-stdlib program (json+csv+utf8+math+signed+decimal) with exact profilePure parity', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
+  const { profilePure } = require('./profiler');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-native-multi-stdlib-'));
+  try {
+    const stdlibDir = path.resolve(__dirname, '../stdlib');
+    const libNames = ['json.runelle', 'csv.runelle', 'utf8.runelle', 'math.runelle', 'signed.runelle', 'decimal.runelle', 'ascii.runelle', 'bounds.runelle', 'scalar.runelle'];
+    const libPaths = libNames.map(n => path.join(stdlibDir, n));
+    const libSources = libPaths.map(p => fs.readFileSync(p, 'utf8'));
+
+    const multiEntry = `program input Bytes
+import json.init_state
+import json.step_byte
+import json.finish_state
+import csv.csv_init
+import csv.csv_step
+import csv.csv_finish
+import utf8.utf8_init
+import utf8.utf8_step
+import utf8.utf8_finish
+import math.gcd
+import math.isqrt
+import math.pow
+import math.pow_checked
+import signed.decimalWidth
+import signed.decimalByte
+import decimal.decodeDigit
+fn jsonStep(st:Int, i:Int)->Int { return if lt(st, 0) { st } else { step_byte(st, byte(input(), i)) } }
+fn csvStep(st:Int, i:Int)->Int { return if lt(st, 0) { st } else { csv_step(st, byte(input(), i)) } }
+fn utf8Step(st:Int, i:Int)->Int { return if lt(st, 0) { st } else { utf8_step(st, byte(input(), i)) } }
+fn mathScore(n:Int)->Int {
+  return add(
+    add(gcd(add(n, 48), 18), isqrt(add(n, 100))),
+    add(pow(2, 5), pow_checked(3, 3))
+  )
+}
+fn signedScore(n:Int)->Int {
+  return add(
+    mul(decimalWidth(sub(0, add(n, 10))), 100),
+    add(decimalByte(sub(0, add(n, 10)), 1), decodeDigit(55))
+  )
+}
+fn combine(n:Int)->Int {
+  return add(
+    add(
+      if finish_state(repeat(n, init_state(), jsonStep)) { 1000 } else { 0 },
+      add(
+        if csv_finish(repeat(n, csv_init(), csvStep)) { 2000 } else { 0 },
+        if utf8_finish(repeat(n, utf8_init(), utf8Step)) { 4000 } else { 0 }
+      )
+    ),
+    add(mathScore(n), signedScore(n))
+  )
+}
+return combine(length(input()))`;
+
+    const entryPath = path.join(dir, 'multi.runelle');
+    fs.writeFileSync(entryPath, multiEntry);
+
+    const exePath = path.join(dir, 'multi-v3');
+    const buildArgs = ['build', entryPath, '--opt', 'v3', '--extended', '--target', 'linux-x64', '-o', exePath];
+    for (const lp of libPaths) buildArgs.push('--lib', lp);
+    const b = runCli(buildArgs);
+    assert.equal(b.status, 0, b.stderr);
+
+    const inputs = ['true', '{"a":1}', '[1,2,3]', 'a,b', ''];
+    for (const txt of inputs) {
+      const want = profilePure(multiEntry, { sources: libSources, input: Buffer.from(txt, 'utf8'), maxFuel: 10000, maxTraceEvents: 0 });
+      assert.equal(want.fault, undefined, `expected ok for "${txt}"`);
+      const res = spawnSync(exePath, ['--input-text', txt, '--fuel', '10000'], { encoding: 'utf8' });
+      assert.equal(res.status, 0, `txt="${txt}": ${res.stderr}`);
+      assert.equal(res.stdout.trim(), `${want.value} (remaining=${want.fuel.remaining})`, `mismatch for "${txt}"`);
+    }
+
+    // Fuel boundary check
+    const sample = '{"a":1}';
+    const full = profilePure(multiEntry, { sources: libSources, input: Buffer.from(sample, 'utf8'), maxFuel: 10000, maxTraceEvents: 0 });
+    const cutFuel = Math.max(0, full.fuel.used - 1);
+    const rCut = spawnSync(exePath, ['--input-text', sample, '--fuel', String(cutFuel)], { encoding: 'utf8' });
+    assert.equal(rCut.status, 4);
+    assert.equal(rCut.stderr.trim(), 'Limit (remaining=0)');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runelle-native simd-build emits zero-relocation AVX2 ELF64 object with vzeroupper', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-native-simd-'));
+  try {
+    const outO = path.join(dir, 'simd.o');
+    const r = runCli(['simd-build', '-o', outO]);
+    assert.equal(r.status, 0, r.stderr);
+    assert(fs.existsSync(outO));
+
+    const relocs = execFileSync('readelf', ['-r', outO], { encoding: 'utf8' });
+    assert.match(relocs, /There are no relocations/);
+
+    const syms = execFileSync('readelf', ['-Ws', outO], { encoding: 'utf8' });
+    for (const name of ['checked_add_i32_avx2', 'checked_sum_i32_avx2', 'checked_dot_i32_avx2', 'bytes_scan_json_avx2']) {
+      assert.match(syms, new RegExp(`FUNC\\s+GLOBAL\\s+DEFAULT\\s+1\\s+${name}$`, 'm'));
+    }
+
+    const disasm = execFileSync('objdump', ['-d', '-M', 'intel', outO], { encoding: 'utf8' });
+    assert.match(disasm, /\bvzeroupper\b/);
+    assert.match(disasm, /\bymm\d+\b/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

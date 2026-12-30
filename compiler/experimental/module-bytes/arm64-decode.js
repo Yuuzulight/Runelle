@@ -289,6 +289,10 @@ function executeArm64(text, fuel, frameBytes, type, opts = {}) {
       // STUR Wt, [Xn|SP, #simm9]
       const off = signExt((ins >>> 12) & 0x1ff, 9);
       writeMem(getXnSp((ins >>> 5) & 0x1f) + off, 4, getW(ins & 0x1f));
+    } else if (match(0xffc00000, 0xf9400000)) {
+      // LDR Xt, [Xn|SP, #uimm12*8]
+      const off = BigInt(((ins >>> 10) & 0xfff) * 8);
+      setX(ins & 0x1f, readMem(getXnSp((ins >>> 5) & 0x1f) + off, 8));
     } else if (match(0xffc00000, 0xf9000000)) {
       // STR Xt, [Xn|SP, #uimm12*8]
       const off = BigInt(((ins >>> 10) & 0xfff) * 8);

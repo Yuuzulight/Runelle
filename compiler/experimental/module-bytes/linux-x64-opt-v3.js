@@ -8,8 +8,8 @@
 //
 // Every optimization pass is independently toggleable via `opts` for honest ablation.
 const { MAX_FUEL, MAX_REPEAT } = require('../../../ir/schema');
-const { LIMITS, lowerModuleBytes } = require('./plan');
-const { packElf } = require('./linux-x64');
+const { LIMITS, EXTENDED_LIMITS, resolveLimits, lowerModuleBytes } = require('./plan');
+const { MAX_TEXT, MAX_TEXT_EXTENDED, frameSizeFor, packElf } = require('./linux-x64');
 
 const DEFAULT_OPTS = Object.freeze({
   // Inherited v2 passes
@@ -116,18 +116,48 @@ function countBlockStats(block) {
   return { total, real, hasRepeat, hasCall, maxBranch };
 }
 
+function hasMultiStep(block) {
+  if (block.results) return true;
+  for (const s of block.steps) {
+    if (s.outs || s.seeds) return true;
+    if (s.op === 'if' && (hasMultiStep(s.yes) || hasMultiStep(s.no))) return true;
+  }
+  return false;
+}
+
+function frameIsMulti(f) {
+  return (f.returnArity || 1) > 1 || hasMultiStep(f.body);
+}
+
 function cloneFrame(f) {
   function cb(b) {
     return {
       steps: b.steps.map(s =>
         s.op === 'if'
-          ? { ...s, yes: cb(s.yes), no: cb(s.no) }
-          : { ...s, ...(s.args ? { args: [...s.args] } : {}) }
+          ? {
+              ...s,
+              ...(s.outs ? { outs: [...s.outs] } : {}),
+              yes: cb(s.yes),
+              no: cb(s.no),
+            }
+          : {
+              ...s,
+              ...(s.args ? { args: [...s.args] } : {}),
+              ...(s.seeds ? { seeds: [...s.seeds] } : {}),
+              ...(s.outs ? { outs: [...s.outs] } : {}),
+            }
       ),
-      result: b.result,
+      ...(b.results ? { results: [...b.results] } : { result: b.result }),
     };
   }
-  return { params: [...f.params], type: f.type, slots: f.slots.map(x => ({ ...x })), body: cb(f.body) };
+  const copy = {
+    params: [...f.params],
+    type: f.type,
+    slots: f.slots.map(x => ({ ...x })),
+    body: cb(f.body),
+  };
+  if (f.returnArity) copy.returnArity = f.returnArity;
+  return copy;
 }
 
 // ============================================================================
@@ -137,7 +167,8 @@ function inlineFrames(origFrames, opts) {
   if (!opts.inline && !opts.inlineRepeat) return origFrames.map(f => cloneFrame(f));
 
   const outFrames = [];
-  const origStats = origFrames.map(f => countBlockStats(f.body));
+  const origMulti = origFrames.map(frameIsMulti);
+  const origStats = origFrames.map((f, i) => origMulti[i] ? { total: 0, real: 0, hasRepeat: true, hasCall: true, maxBranch: 0 } : countBlockStats(f.body));
 
   function mapSlot(id, slotMap) {
     if (!slotMap.has(id)) throw Error('Inline slot map missing slot ' + id);
@@ -208,6 +239,7 @@ function inlineFrames(origFrames, opts) {
 
   function shouldInlineCall(calleeId, callerStepsCount, depth) {
     if (!opts.inline) return false;
+    if (origMulti[calleeId]) return false;
     const cf = outFrames[calleeId];
     const st = countBlockStats(cf.body);
     if (st.hasRepeat) return false;
@@ -224,6 +256,10 @@ function inlineFrames(origFrames, opts) {
 
   for (let id = 0; id < origFrames.length; id++) {
     const orig = origFrames[id];
+    if (origMulti[id]) {
+      outFrames.push(cloneFrame(orig));
+      continue;
+    }
     const newSlots = [];
     const budget = { steps: origStats[id].total };
 
@@ -261,7 +297,7 @@ function inlineFrames(origFrames, opts) {
           newSlots.push({ id: out, type: orig.slots[s.out]?.type || 'Int' });
           slotMap.set(s.out, out);
           ns.out = out;
-          if (opts.inlineRepeat) {
+          if (opts.inlineRepeat && !origMulti[s.callee]) {
             const cf = outFrames[s.callee];
             const st = countBlockStats(cf.body);
             if (!st.hasRepeat && st.total <= opts.inlineMaxFrameSteps) {
@@ -1150,15 +1186,29 @@ function createAssembler(opts) {
 // Main encoder
 // ============================================================================
 function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
-  const opts = { ...DEFAULT_OPTS, ...userOpts };
+  const profileOpt = userOpts.profile !== undefined ? { profile: userOpts.profile } : undefined;
+  const limits = resolveLimits(profileOpt);
+  const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
+  const optCopy = { ...userOpts };
+  delete optCopy.profile;
+  const opts = { ...DEFAULT_OPTS, ...optCopy };
   const frames = inlineFrames(origFrames, opts);
-  for (const f of frames) {
-    foldFrame(f, opts);
-    rewriteRemPatterns(f, opts);
-    analyzeRangesAndFold(f, opts);
-    hoistFuelInFrame(f, opts);
+  const isMultiFrame = frames.map(frameIsMulti);
+  for (let i = 0; i < frames.length; i++) {
+    if (isMultiFrame[i]) continue;
+    foldFrame(frames[i], opts);
+    rewriteRemPatterns(frames[i], opts);
+    analyzeRangesAndFold(frames[i], opts);
+    hoistFuelInFrame(frames[i], opts);
   }
   const entryId = frames.length - 1;
+  if (isMultiFrame[entryId]) opts.inlineEntryFrame = false;
+  const regArgsFrames = new Set();
+  if (opts.regArgs) {
+    for (let i = 0; i < frames.length; i++) {
+      if (!isMultiFrame[i]) regArgsFrames.add(i);
+    }
+  }
   const reachable = opts.deadFrameElim
     ? findReachableFrames(frames, entryId, opts)
     : new Set(frames.map((_, i) => i));
@@ -1565,9 +1615,9 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
           noSpill.add(r);
         } else if (next.op === 'rem_pow2' && resolve(next.x) === r) {
           noSpill.add(r);
-        } else if (!opts.regArgs && next.op === 'call' && next.args.length > 0 && resolve(next.args[next.args.length - 1]) === r) {
+        } else if (!regArgsFrames.has(next.callee) && next.op === 'call' && next.args.length > 0 && resolve(next.args[next.args.length - 1]) === r) {
           noSpill.add(r);
-        } else if (next.op === 'call' && opts.regArgs && next.args.length === 1 && resolve(next.args[0]) === r) {
+        } else if (next.op === 'call' && regArgsFrames.has(next.callee) && next.args.length === 1 && resolve(next.args[0]) === r) {
           noSpill.add(r);
         } else if (next.op === 'add' || next.op === 'sub' || next.op === 'mul' || next.op === 'div' || next.op === 'eq' || next.op === 'lt') {
           const leftR = resolve(next.left);
@@ -2414,7 +2464,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
               movRegReg('ebx', 'eax');
               emit('41ffc6'); // inc r14d
             } else {
-              if (opts.regArgs) {
+              if (regArgsFrames.has(s.callee)) {
                 movRegReg('esi', 'ebx');
                 movRegReg('edx', 'r14d');
                 call(s.callee);
@@ -2445,7 +2495,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
             eaxSlot = -1;
             loadEcxOp(opOf(s.count));
             emit('394c2408'); jcc(CC.ae, exit);
-            if (opts.regArgs) {
+            if (regArgsFrames.has(s.callee)) {
               emit('8b3424');
               emit('8b542408');
             }
@@ -2457,11 +2507,15 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
             emitStoreIfNeeded(s.out);
           }
         } else if (s.op === 'call') {
-          if (opts.regArgs) {
+          if (regArgsFrames.has(s.callee)) {
             const stackSlots = emitRegCallArgs(s.args);
             call(s.callee);
             jcc(CC.b, lblFaultDone);
-            if (stackSlots) { emit('4883c4'); raw(8 * stackSlots); }
+            if (stackSlots) {
+              const pop = 8 * stackSlots;
+              if (pop <= 127) { emit('4883c4'); raw(pop); }
+              else { emit('4881c4'); word(pop); }
+            }
           } else {
             const n = s.args.length;
             if (n % 2) emit('6a00');
@@ -2476,7 +2530,11 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
             }
             call(s.callee);
             jcc(CC.b, lblFaultDone);
-            if (n) { emit('4883c4'); raw(8 * (n + (n % 2))); }
+            if (n) {
+              const pop = 8 * (n + (n % 2));
+              if (pop <= 127) { emit('4883c4'); raw(pop); }
+              else { emit('4881c4'); word(pop); }
+            }
           }
           emitStoreIfNeeded(s.out);
         } else if (s.op === 'if') {
@@ -2550,12 +2608,220 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     return { fsize, usedCallee };
   }
 
+  // Clean stack-frame emitter for flat-struct SROA frames (returnArity > 1 or multi-field if/call/repeat).
+  // Preserves exact fuel, read-only r13, 16-byte stack alignment, and interoperates with regArgsFrames callees.
+  function encodeMultiFrame(id, frame) {
+    function access(opcode, modrm8, slot) {
+      if (!Number.isInteger(slot) || slot < 0 || slot >= limits.maxSlots) {
+        throw Error('Bad module bytes slot: ' + slot);
+      }
+      const disp = -4 * (slot + 1);
+      emit(opcode);
+      if (disp >= -128) {
+        raw(modrm8, disp & 255);
+      } else {
+        raw(modrm8 + 0x40);
+        word(disp);
+      }
+    }
+    const loadEax = slot => access('8b', 0x45, slot);
+    const loadEcx = slot => access('8b', 0x4d, slot);
+    const storeEax = slot => access('89', 0x45, slot);
+    const popArgReg = i => {
+      if (i === 0) emit('5e');
+      else if (i === 1) emit('5a');
+      else if (i === 2) emit('4158');
+      else if (i === 3) emit('4159');
+      else if (i === 4) emit('415a');
+    };
+
+    function mBlock({ steps, result, results }, storeOuts = null, numParams = 0) {
+      for (const s of steps) {
+        if (s.cost) {
+          if (s.cost <= 127) { emit('83ef'); raw(s.cost); }
+          else { emit('81ef'); word(s.cost); }
+          jcc(CC.b, 'limit');
+        }
+        if (s.op === 'charge') continue;
+        if (s.op === 'const') { emit('b8'); word(s.value); }
+        else if (s.op === 'input') { emit('b800000000'); }
+        else if (s.op === 'length') { emit('418b4504'); }
+        else if (s.op === 'byte') {
+          loadEax(s.right);
+          emit('85c0'); jcc(CC.s, 'bounds');
+          emit('413b4504'); jcc(CC.ge, 'bounds');
+          emit('410fb6440508');
+        } else if (s.op === 'param') {
+          const disp = 16 + 8 * s.param;
+          if (disp <= 127) { emit('8b45'); raw(disp); }
+          else { emit('8b85'); word(disp); }
+        } else if (s.op === 'repeat' && s.outs) {
+          const loop = Symbol('mloop'), exit = Symbol('mexit');
+          const k = s.outs.length;
+          const bufBytes = Math.ceil((k * 4) / 16) * 16;
+          const argsBytes = Math.ceil((k + 2) / 2) * 16;
+          const total = bufBytes + argsBytes;
+          loadEcx(s.count);
+          emit('81f9'); word(MAX_REPEAT); jcc(CC.a, 'badCount');
+          emit('4881ec'); word(total);
+          emit('4c8d9c24'); word(argsBytes);
+          emit('4c899c24'); word(8 * (k + 1));
+          for (let j = 0; j < k; j++) {
+            loadEax(s.seeds[j]);
+            emit('48898424'); word(8 * j);
+          }
+          emit('48c78424'); word(8 * k); word(0);
+          mark(loop);
+          loadEcx(s.count);
+          emit('398c24'); word(8 * k); jcc(CC.ae, exit);
+          call(s.callee); jcc(CC.b, 'fault_done');
+          for (let j = 0; j < k; j++) {
+            emit('8b8424'); word(argsBytes + 4 * j);
+            emit('898424'); word(8 * j);
+          }
+          emit('ff8424'); word(8 * k);
+          jmp(loop);
+          mark(exit);
+          for (let j = 0; j < k; j++) {
+            emit('8b8424'); word(8 * j);
+            storeEax(s.outs[j]);
+          }
+          emit('4881c4'); word(total);
+          continue;
+        } else if (s.op === 'repeat') {
+          const loop = Symbol('mloop'), exit = Symbol('mexit');
+          loadEcx(s.count);
+          emit('81f9'); word(MAX_REPEAT); jcc(CC.a, 'badCount');
+          loadEax(s.seed);
+          emit('6a0050');
+          mark(loop);
+          loadEcx(s.count);
+          emit('394c2408'); jcc(CC.ae, exit);
+          if (regArgsFrames.has(s.callee)) {
+            emit('8b3424');   // mov esi, [rsp]
+            emit('8b542408'); // mov edx, [rsp+8]
+          }
+          call(s.callee); jcc(CC.b, 'fault_done');
+          emit('890424ff442408');
+          jmp(loop);
+          mark(exit);
+          emit('584883c408');
+        } else if (s.op === 'call' && s.outs) {
+          const k = s.outs.length;
+          const n = s.args.length;
+          const bufBytes = Math.ceil((k * 4) / 16) * 16;
+          emit('4883ec'); raw(bufBytes);
+          emit('4989e3');
+          const pad = (n + 1) % 2;
+          if (pad) emit('6a00');
+          emit('4153');
+          for (let i = n - 1; i >= 0; i--) { loadEax(s.args[i]); emit('50'); }
+          call(s.callee); jcc(CC.b, 'fault_done');
+          const pop = 8 * (n + 1 + pad);
+          if (pop <= 127) { emit('4883c4'); raw(pop); }
+          else { emit('4881c4'); word(pop); }
+          for (let j = 0; j < k; j++) {
+            emit('8b4424'); raw(4 * j);
+            storeEax(s.outs[j]);
+          }
+          emit('4883c4'); raw(bufBytes);
+          continue;
+        } else if (s.op === 'call') {
+          const n = s.args.length;
+          if (regArgsFrames.has(s.callee)) {
+            const regCount = Math.min(n, ARG_REGS.length);
+            const stackArgs = n - regCount;
+            const pad = stackArgs % 2;
+            if (pad) emit('6a00');
+            for (let i = n - 1; i >= regCount; i--) { loadEax(s.args[i]); emit('50'); }
+            for (let i = regCount - 1; i >= 0; i--) { loadEax(s.args[i]); emit('50'); }
+            for (let i = 0; i < regCount; i++) popArgReg(i);
+            call(s.callee); jcc(CC.b, 'fault_done');
+            const pop = 8 * (stackArgs + pad);
+            if (pop) {
+              if (pop <= 127) { emit('4883c4'); raw(pop); }
+              else { emit('4881c4'); word(pop); }
+            }
+          } else {
+            if (n % 2) emit('6a00');
+            for (let i = n - 1; i >= 0; i--) { loadEax(s.args[i]); emit('50'); }
+            call(s.callee); jcc(CC.b, 'fault_done');
+            if (n) {
+              const pop = 8 * (n + (n % 2));
+              if (pop <= 127) { emit('4883c4'); raw(pop); }
+              else { emit('4881c4'); word(pop); }
+            }
+          }
+        } else if (s.op === 'if' && s.outs) {
+          const alt = Symbol('malt'), end = Symbol('mend');
+          loadEax(s.left);
+          emit('85c0'); jcc(CC.e, alt);
+          mBlock(s.yes, s.outs); jmp(end);
+          mark(alt); mBlock(s.no, s.outs); mark(end);
+          continue;
+        } else {
+          loadEax(s.left);
+          if (s.op === 'if') {
+            const alt = Symbol('malt'), end = Symbol('mend');
+            emit('85c0'); jcc(CC.e, alt);
+            mBlock(s.yes); jmp(end);
+            mark(alt); mBlock(s.no); mark(end);
+          } else if (s.op === 'not') {
+            emit('83f001');
+          } else if (s.op !== 'copy') {
+            loadEcx(s.right);
+            if (s.op === 'div') {
+              const safe = Symbol('msafe');
+              emit('85c9'); jcc(CC.e, 'division');
+              emit('83f9ff'); jcc(CC.ne, safe);
+              emit('3d00000080'); jcc(CC.e, 'overflow');
+              mark(safe); emit('99f7f9');
+            } else if (s.op === 'lt' || s.op === 'eq') {
+              emit('39c8');
+              emit(s.op === 'lt' ? '0f9cc0' : '0f94c0');
+              emit('0fb6c0');
+            } else {
+              emit({ add: '01c8', sub: '29c8', mul: '0fafc1' }[s.op]);
+              jcc(CC.o, 'overflow');
+            }
+          }
+        }
+        storeEax(s.out);
+      }
+      if (storeOuts === null) {
+        loadEax(result);
+      } else if (Array.isArray(storeOuts)) {
+        for (let j = 0; j < storeOuts.length; j++) {
+          loadEax(results[j]);
+          storeEax(storeOuts[j]);
+        }
+      } else if (storeOuts === 'sret') {
+        const disp = 16 + 8 * numParams;
+        if (disp <= 127) { emit('4c8b5d'); raw(disp); }
+        else { emit('4c8b9d'); word(disp); }
+        for (let j = 0; j < results.length; j++) {
+          loadEax(results[j]);
+          emit('418943'); raw(4 * j);
+        }
+      }
+    }
+
+    const fsize = frameSizeFor(frame.slots.length);
+    const isMultiRet = (frame.returnArity || 1) > 1;
+    mark(id);
+    emit('554889e54881ec'); word(fsize);
+    mBlock(frame.body, isMultiRet ? 'sret' : null, frame.params.length);
+    emit('f8c9c3');
+    return { fsize, usedCallee: [] };
+  }
+
   // Determine extraCallee needed by non-entry frames AND entry frame.
   if (opts.inlineEntryFrame) {
     // Pass 1: encode non-entry reachable frames first so moduleUsedCallee reflects them.
     for (let id = 0; id < frames.length; id++) {
       if (id === entryId || !reachable.has(id)) continue;
-      encodeFrame(id, frames[id], false);
+      if (isMultiFrame[id]) encodeMultiFrame(id, frames[id]);
+      else encodeFrame(id, frames[id], false);
     }
     const helperItems = asm.snapshot();
 
@@ -2630,7 +2896,8 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     // v2-style trampoline (used for ablation of inlineEntryFrame: false)
     for (let id = 0; id < frames.length; id++) {
       if (!reachable.has(id)) continue;
-      encodeFrame(id, frames[id], false);
+      if (isMultiFrame[id]) encodeMultiFrame(id, frames[id]);
+      else encodeFrame(id, frames[id], false);
     }
     const frameItems = asm.snapshot();
     const extraCallee = opts.minimalTrampolineSaves
@@ -2671,7 +2938,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
   }
 
   const { text, codeEnd } = asm.finalize();
-  if (!text.length || text.length > 65536) throw Error('Invalid module bytes text size: ' + text.length);
+  if (!text.length || text.length > maxText) throw Error('Invalid module bytes text size: ' + text.length);
   return { type: frames[entryId].type, text, codeEnd };
 }
 
@@ -2679,9 +2946,12 @@ function compileLinuxModuleBytesOptV3(entry, libs, target, opts = {}) {
   if (target !== 'linux-x64' || (arguments.length !== 3 && arguments.length !== 4)) {
     throw Error('Unsupported module bytes target or options');
   }
-  const plan = lowerModuleBytes(entry, libs);
+  const profileOpt = opts.profile !== undefined ? { profile: opts.profile } : undefined;
+  const limits = resolveLimits(profileOpt);
+  const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
+  const plan = lowerModuleBytes(entry, libs, profileOpt);
   const { type, text, codeEnd } = encodeLinuxX64OptV3(plan.frames, opts);
-  return { type, text, codeEnd, object: packElf(text), plan };
+  return { type, text, codeEnd, object: packElf(text, maxText), plan };
 }
 
 module.exports = { DEFAULT_OPTS, magicSigned32, encodeLinuxX64OptV3, compileLinuxModuleBytesOptV3 };

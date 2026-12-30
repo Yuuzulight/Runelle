@@ -7,6 +7,7 @@
 // Usage:
 //   node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>
 //   node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]
+//   node tools/runelle-native.js simd-build -o <out.o>
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -136,13 +137,28 @@ function usage() {
     'Usage:',
     '  node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>',
     '  node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]',
+    '  node tools/runelle-native.js simd-build -o <out.o>',
   ].join('\n');
 }
 
 function parseArgs(argv) {
   const mode = argv[0];
+  if (mode === 'simd-build') {
+    let out = null;
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '-o' || arg === '--out') {
+        if (i + 1 >= argv.length) throw Error('Missing value for ' + arg);
+        out = argv[++i];
+      } else {
+        throw Error('Unexpected argument for simd-build: ' + arg + '\n' + usage());
+      }
+    }
+    if (!out) throw Error('Missing required -o <out.o>\n' + usage());
+    return { mode, out };
+  }
   if (mode !== 'build' && mode !== 'run') {
-    throw Error('Expected subcommand "build" or "run"\n' + usage());
+    throw Error('Expected subcommand "build", "run", or "simd-build"\n' + usage());
   }
   const libs = [];
   let entry = null;
@@ -227,10 +243,7 @@ function resolveLinuxOptCompiler(opt) {
   if (opt === 'v3') {
     const mod = require('../compiler/experimental/module-bytes/linux-x64-opt-v3');
     return (entry, libs, target, options) => {
-      if (options && options.profile === 'extended') {
-        throw Error('--opt v3 does not support --extended (use --opt base)');
-      }
-      return mod.compileLinuxModuleBytesOptV3(entry, libs, target);
+      return mod.compileLinuxModuleBytesOptV3(entry, libs, target, options || {});
     };
   }
   throw Error('Unsupported --opt level: ' + opt);
@@ -292,6 +305,14 @@ function linkLinuxExecutable(compiled, outPath) {
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.mode === 'simd-build') {
+    const { buildSimdElf } = require('../compiler/experimental/simd-x64');
+    const { object } = buildSimdElf();
+    const outPath = path.resolve(args.out);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, object);
+    return 0;
+  }
   const entrySource = fs.readFileSync(path.resolve(args.entry), 'utf8');
   const libSources = args.libs.map(p => fs.readFileSync(path.resolve(p), 'utf8'));
 

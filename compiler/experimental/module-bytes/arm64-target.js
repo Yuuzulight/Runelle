@@ -101,6 +101,7 @@ function encodeArm64(frames, options) {
   const str32 = (wt, xn, off) => emit(0xb9000000 | ((off >>> 2) << 10) | (xn << 5) | wt);
   const ldur32 = (wt, xn, simm9) => emit(0xb8400000 | ((simm9 & 0x1ff) << 12) | (xn << 5) | wt);
   const stur32 = (wt, xn, simm9) => emit(0xb8000000 | ((simm9 & 0x1ff) << 12) | (xn << 5) | wt);
+  const ldr64 = (xt, xn, off) => emit(0xf9400000 | ((off >>> 3) << 10) | (xn << 5) | xt);
   const str64 = (xt, xn, off) => emit(0xf9000000 | ((off >>> 3) << 10) | (xn << 5) | xt);
   const ldrbReg = (wt, xn, xm) => emit(0x38606800 | (xm << 16) | (xn << 5) | wt);
   const stpPre = (xt1, xt2, xn, off) => emit(0xa9800000 | (((off >> 3) & 0x7f) << 15) | (xt2 << 10) | (xn << 5) | xt1);
@@ -142,7 +143,7 @@ function encodeArm64(frames, options) {
     }
   }
 
-  function block({ steps, result }) {
+  function block({ steps, result, results }, storeOuts = null, numParams = 0) {
     for (const s of steps) {
       if (s.cost) {
         if (s.cost <= 4095) {
@@ -172,6 +173,46 @@ function encodeArm64(frames, options) {
       } else if (s.op === 'param') {
         // Param k is at [x29 + 16 + 8*k] (range 16..136, multiple of 8).
         ldr32(0, FP, 16 + 8 * s.param);
+      } else if (s.op === 'repeat' && s.outs) {
+        const loop = Symbol(), exit = Symbol();
+        const k = s.outs.length;
+        const bufBytes = Math.ceil((k * 4) / 16) * 16;
+        const argsBytes = Math.ceil((k + 2) / 2) * 16;
+        const total = bufBytes + argsBytes;
+        loadSlot(1, s.count);
+        movImm32(2, MAX_REPEAT);
+        cmpReg32(1, 2);
+        bcond(COND.HI, 'badCount');
+        subImm64(SP, SP, total);
+        addImm64(9, SP, argsBytes);
+        str64(9, SP, (k + 1) * 8); // sret
+        for (let j = 0; j < k; j++) {
+          loadSlot(0, s.seeds[j]);
+          str64(0, SP, j * 8);
+        }
+        str64(XZR, SP, k * 8); // index = 0
+        mark(loop);
+        loadSlot(1, s.count);
+        ldr32(2, SP, k * 8);
+        cmpReg32(2, 1);
+        bcond(COND.HS, exit);
+        bl(s.callee);
+        cbnz32(2, 'fault_done');
+        for (let j = 0; j < k; j++) {
+          ldr32(0, SP, argsBytes + j * 4);
+          str64(0, SP, j * 8);
+        }
+        ldr32(2, SP, k * 8);
+        addImm32(2, 2, 1);
+        str64(2, SP, k * 8);
+        b(loop);
+        mark(exit);
+        for (let j = 0; j < k; j++) {
+          ldr32(0, SP, j * 8);
+          storeSlot(0, s.outs[j]);
+        }
+        addImm64(SP, SP, total);
+        continue;
       } else if (s.op === 'repeat') {
         const loop = Symbol(), exit = Symbol();
         loadSlot(1, s.count);
@@ -197,6 +238,27 @@ function encodeArm64(frames, options) {
         mark(exit);
         ldr32(0, SP, 0);
         addImm64(SP, SP, 16);
+      } else if (s.op === 'call' && s.outs) {
+        const k = s.outs.length;
+        const n = s.args.length;
+        const bufBytes = Math.ceil((k * 4) / 16) * 16;
+        const argsBytes = Math.ceil((n + 1) / 2) * 16;
+        const total = bufBytes + argsBytes;
+        subImm64(SP, SP, total);
+        addImm64(9, SP, argsBytes);
+        for (let i = 0; i < n; i++) {
+          loadSlot(0, s.args[i]);
+          str64(0, SP, i * 8);
+        }
+        str64(9, SP, n * 8); // sret at [x29 + 16 + 8*n]
+        bl(s.callee);
+        cbnz32(2, 'fault_done');
+        for (let j = 0; j < k; j++) {
+          ldr32(0, SP, argsBytes + j * 4);
+          storeSlot(0, s.outs[j]);
+        }
+        addImm64(SP, SP, total);
+        continue;
       } else if (s.op === 'call') {
         const n = s.args.length;
         if (n) {
@@ -213,6 +275,16 @@ function encodeArm64(frames, options) {
           bl(s.callee);
           cbnz32(2, 'fault_done');
         }
+      } else if (s.op === 'if' && s.outs) {
+        const alt = Symbol(), end = Symbol();
+        loadSlot(0, s.left);
+        cbz32(0, alt);
+        block(s.yes, s.outs);
+        b(end);
+        mark(alt);
+        block(s.no, s.outs);
+        mark(end);
+        continue;
       } else {
         loadSlot(0, s.left);
         if (s.op === 'if') {
@@ -258,7 +330,20 @@ function encodeArm64(frames, options) {
       }
       storeSlot(0, s.out);
     }
-    loadSlot(0, result);
+    if (storeOuts === null) {
+      loadSlot(0, result);
+    } else if (Array.isArray(storeOuts)) {
+      for (let j = 0; j < storeOuts.length; j++) {
+        loadSlot(0, results[j]);
+        storeSlot(0, storeOuts[j]);
+      }
+    } else if (storeOuts === 'sret') {
+      ldr64(9, FP, 16 + 8 * numParams);
+      for (let j = 0; j < results.length; j++) {
+        loadSlot(0, results[j]);
+        str32(0, 9, j * 4);
+      }
+    }
   }
 
   const entryId = frames.length - 1;
@@ -299,11 +384,12 @@ function encodeArm64(frames, options) {
 
   for (let id = 0; id < frames.length; id++) {
     const fsize = frameSizeFor(frames[id].slots.length);
+    const isMultiRet = (frames[id].returnArity || 1) > 1;
     mark(id);
     stpPre(FP, LR, SP, -16);
     movFromSp(FP);
     subImm64(SP, SP, fsize);
-    block(frames[id].body);
+    block(frames[id].body, isMultiRet ? 'sret' : null, frames[id].params.length);
     movz32(2, 0);            // w2 = 0 (ok)
     movToSp(FP);
     ldpPost(FP, LR, SP, 16);

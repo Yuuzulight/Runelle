@@ -34,17 +34,32 @@ function leb(value, signed = false) {
 
 const sized = data => [...leb(data.length), ...data];
 const section = (id, rows) => [id, ...sized([...leb(rows.length), ...rows.flat()])];
-const signature = n => [0x60, ...leb(n), ...Array(n).fill(0x7f), 1, 0x7e];
+const signature = (n, retArity = 1) => retArity === 1
+  ? [0x60, ...leb(n), ...Array(n).fill(0x7f), 1, 0x7e]
+  : [0x60, ...leb(n), ...Array(n).fill(0x7f), ...leb(1 + retArity), 0x7e, ...Array(retArity).fill(0x7f)];
 const exported = (name, kind, id) => [...sized([...Buffer.from(name)]), kind, ...leb(id)];
 
-function encodeBody(frame, isEntry) {
+function maxMultiArity(block) {
+  let max = 1;
+  for (const s of block.steps) {
+    if (s.outs && s.outs.length > max) max = s.outs.length;
+    if (s.op === 'if') {
+      max = Math.max(max, maxMultiArity(s.yes), maxMultiArity(s.no));
+    }
+  }
+  return max;
+}
+
+function encodeBody(frame, isEntry, frames) {
   // Local 0 holds remaining fuel; locals 1..params hold args;
-  // locals base..base+slots-1 hold immutable SSA words; then acc, index, wide.
+  // locals base..base+slots-1 hold immutable SSA words; then acc[0..k-1], index, wide.
+  const retArity = frame.returnArity || 1;
+  const accCount = maxMultiArity(frame.body);
   const base = 1 + frame.params.length;
   const acc = base + frame.slots.length;
-  const index = acc + 1;
+  const index = acc + accCount;
   const wide = index + 1;
-  const bytes = [2, ...leb(frame.slots.length + 2), 0x7f, 1, 0x7e];
+  const bytes = [2, ...leb(frame.slots.length + accCount + 1), 0x7f, 1, 0x7e];
   const emit = (...ops) => bytes.push(...ops);
   const i32 = n => emit(0x41, ...leb(n, true));
   const i64 = n => emit(0x42, ...leb(n, true));
@@ -55,17 +70,32 @@ function encodeBody(frame, isEntry) {
   function pack() {
     i64(16); emit(0x86); get(0); emit(0xad, 0x84);
   }
+  function pushFaultDummies() {
+    if (retArity > 1) {
+      for (let j = 0; j < retArity; j++) i32(0);
+    }
+  }
   function guard(fault, exhaust = false) {
     emit(0x04, 0x40);
     if (exhaust) { i32(0); set(0); }
-    i64(tag[fault]); pack(); emit(0x0f, 0x0b);
+    i64(tag[fault]); pack(); pushFaultDummies(); emit(0x0f, 0x0b);
   }
-  function call(callee) {
-    emit(0x10, ...leb(callee), 0x22, ...leb(wide));
-    i64(16); emit(0x87); i64(INT32_MAX); emit(0x55); // signed > INT32_MAX => fault
-    emit(0x04, 0x40); get(wide); emit(0x0f, 0x0b);
+  function call(callee, outTargets = null) {
+    const calleeArity = frames ? (frames[callee].returnArity || 1) : 1;
+    if (calleeArity === 1) {
+      emit(0x10, ...leb(callee), 0x22, ...leb(wide));
+      i64(16); emit(0x87); i64(INT32_MAX); emit(0x55); // signed > INT32_MAX => fault
+      emit(0x04, 0x40); get(wide); pushFaultDummies(); emit(0x0f, 0x0b);
+      get(wide); emit(0xa7); i32(65535); emit(0x71); set(0);
+      get(wide); i64(16); emit(0x87, 0xa7);
+      return;
+    }
+    emit(0x10, ...leb(callee));
+    for (let j = calleeArity - 1; j >= 0; j--) set(outTargets[j]);
+    set(wide);
+    get(wide); i64(16); emit(0x87); i64(INT32_MAX); emit(0x55);
+    emit(0x04, 0x40); get(wide); pushFaultDummies(); emit(0x0f, 0x0b);
     get(wide); emit(0xa7); i32(65535); emit(0x71); set(0);
-    get(wide); i64(16); emit(0x87, 0xa7);
   }
   function checked(s) {
     if (s.op === 'div') { slot(s.right); emit(0x45); guard('Division'); }
@@ -76,6 +106,22 @@ function encodeBody(frame, isEntry) {
   }
   function repeat(s) {
     slot(s.count); i32(MAX_REPEAT); emit(0x4b); guard('Limit'); // unsigned > 10000 preserves fuel
+    if (s.outs) {
+      const k = s.outs.length;
+      const accLocals = Array.from({ length: k }, (_, j) => acc + j);
+      for (let j = 0; j < k; j++) { slot(s.seeds[j]); set(accLocals[j]); }
+      i32(0); set(index);
+      emit(0x02, 0x40, 0x03, 0x40);
+      get(index); slot(s.count); emit(0x4f, 0x0d, 1);
+      get(0);
+      for (let j = 0; j < k; j++) get(accLocals[j]);
+      get(index);
+      call(s.callee, accLocals);
+      get(index); i32(1); emit(0x6a); set(index);
+      emit(0x0c, 0, 0x0b, 0x0b);
+      for (let j = 0; j < k; j++) { get(accLocals[j]); set(base + s.outs[j]); }
+      return;
+    }
     slot(s.seed); set(acc); i32(0); set(index);
     emit(0x02, 0x40, 0x03, 0x40); // block, loop
     get(index); slot(s.count); emit(0x4f, 0x0d, 1); // index >= count (unsigned)
@@ -83,7 +129,7 @@ function encodeBody(frame, isEntry) {
     get(index); i32(1); emit(0x6a); set(index);
     emit(0x0c, 0, 0x0b, 0x0b); get(acc);
   }
-  function block({ steps, result }) {
+  function block({ steps, result, results }, storeOuts = null) {
     for (const s of steps) {
       if (s.cost) {
         get(0); i32(s.cost); emit(0x49); guard('Limit', true); // fuel < cost (unsigned)
@@ -109,20 +155,53 @@ function encodeBody(frame, isEntry) {
         case 'not': slot(s.left); emit(0x45); break;
         case 'eq': case 'lt': slot(s.left); slot(s.right); emit(s.op === 'eq' ? 0x46 : 0x48); break;
         case 'if':
+          if (s.outs) {
+            slot(s.left); emit(0x04, 0x40);
+            block(s.yes, s.outs);
+            emit(0x05);
+            block(s.no, s.outs);
+            emit(0x0b);
+            continue;
+          }
           slot(s.left); emit(0x04, 0x7f); block(s.yes); emit(0x05); block(s.no); emit(0x0b);
           break;
         case 'add': case 'sub': case 'mul': case 'div': checked(s); break;
-        case 'call': get(0); s.args.forEach(slot); call(s.callee); break;
-        case 'repeat': repeat(s); break;
+        case 'call':
+          get(0); s.args.forEach(slot);
+          if (s.outs) {
+            call(s.callee, s.outs.map(o => base + o));
+            continue;
+          }
+          call(s.callee);
+          break;
+        case 'repeat':
+          repeat(s);
+          if (s.outs) continue;
+          break;
         default: throw Error('Unsupported Wasm bytes instruction: ' + s.op);
       }
       set(base + s.out);
     }
-    slot(result);
+    if (storeOuts === null) {
+      slot(result);
+    } else if (Array.isArray(storeOuts)) {
+      for (let j = 0; j < storeOuts.length; j++) {
+        slot(results[j]);
+        set(base + storeOuts[j]);
+      }
+    } else if (storeOuts === 'ret') {
+      i64(0); pack();
+      for (let j = 0; j < results.length; j++) slot(results[j]);
+    }
   }
 
   if (isEntry) { get(0); i32(MAX_FUEL); emit(0x4b); guard('Limit', true); }
-  block(frame.body); emit(0xac); pack(); emit(0x0b);
+  if (retArity > 1) {
+    block(frame.body, 'ret');
+    emit(0x0b);
+  } else {
+    block(frame.body); emit(0xac); pack(); emit(0x0b);
+  }
   return sized(bytes);
 }
 
@@ -187,14 +266,14 @@ function validateWasm(bytes, expectedFnCount, maxWasm = MAX_WASM) {
 function encodeWasm({ entry, frames }, options) {
   const limits = resolveLimits(options);
   const maxWasm = limits === EXTENDED_LIMITS ? MAX_WASM_EXTENDED : MAX_WASM;
-  const types = frames.map(f => signature(f.params.length + 1));
+  const types = frames.map(f => signature(f.params.length + 1, f.returnArity || 1));
   const functions = frames.map((_, i) => leb(i));
   const memories = [[0x01, 0x01, 0x01]]; // 1 page min, 1 page max
   const exports = [
     exported('memory', 0x02, 0),
     exported('observe', 0x00, entry),
   ];
-  const bodies = frames.map((f, i) => encodeBody(f, i === entry));
+  const bodies = frames.map((f, i) => encodeBody(f, i === entry, frames));
   const data = [
     0, 97, 115, 109, 1, 0, 0, 0,
     ...section(1, types),
