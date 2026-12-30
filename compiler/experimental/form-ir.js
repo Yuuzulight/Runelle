@@ -59,9 +59,7 @@ function verifyProgram(wire,version) {
   if (linked(version)) check(typeof ir[3]==='string' && /^[0-9a-f]{64}$/.test(ir[3]));
   const [,layouts,functions]=ir;
   check(Array.isArray(layouts) && (selectors||layouts.length>=1) && layouts.length<=16);
-  if (version==='PairInput1') check(JSON.stringify(layouts)===JSON.stringify([
-    ['Reading',[['value','Int'],['enabled','Bool']]],['Readings','Reading',8],['Scores','Int',8]
-  ]));
+  if (version==='PairInput1') check(require('./form-pair-input').known(JSON.stringify(layouts)));
   const sequences=new Map(),capacities=new Map();
   const forms=new Map(),shapes=new Map(),sums=new Set();
   let carriesForm=false,carriesCollection=false;
@@ -420,7 +418,7 @@ function bind(source,wire,version) {
 
 function prepareProgram(source,wire,version,frame) {
   const functions=bind(source,wire,version);
-  const snapshot=version==='PairInput1'?require('./form-pair-input').unpack(frame).bytes:
+  const snapshot=version==='PairInput1'?require('./form-pair-input').forSource(source).unpack(frame).bytes:
     inputProfile(version)?require('./form-input').decode(frame):null;
   const capacities=features(version).collections?new Map(JSON.parse(wire)[1].map(([t,,n])=>[t,n])):null;
   const variants=features(version).elements?new Map(JSON.parse(wire)[1]):null;

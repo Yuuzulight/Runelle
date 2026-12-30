@@ -63,7 +63,8 @@ Separate hosted checks compare 540 results and visit thresholds with
 the model and a direct arithmetic oracle. Malformed frame, layout,
 identity and source-substitution controls stay outside execution.
 
-Only this fixed schema and scalar results are qualified. Arbitrary
+This initial qualification covered Reading and scalar results. See
+[the Span extension](FORM_SPAN_INPUT.md) for the second approved schema. Arbitrary
 record schemas, nested input, external callbacks and other platforms
 remain outside scope. The ordinary compiler still refuses this source
 with UnsupportedCollection. No production or host capability change.

@@ -101,9 +101,12 @@ function checkPlan(source,plan,iteration,linked=false,input=false,text=false) {
   }
   if (input && pairs) {
     // Resolve the private tag from source independently of the IR schema.
-    check(rows.length===3 && rows[0][0]==='Reading' &&
-      JSON.stringify(rows[0][1])==='[["value","Int",0,4],["enabled","Bool",4,4]]');
-    for (const [i,id,element] of [[1,'Readings','Reading'],[2,'Scores','Int']])
+    const span=rows[0]?.[0]==='Span';
+    const record=span?'Span':'Reading';
+    const fields=span?'[["start","Int",0,4],["width","Int",4,4]]':
+      '[["value","Int",0,4],["enabled","Bool",4,4]]';
+    check(rows.length===3 && rows[0][0]===record && JSON.stringify(rows[0][1])===fields);
+    for (const [i,id,element] of [[1,record+'s',record],[2,span?'Offsets':'Scores','Int']])
       check(rows[i][0]===id && rows[i][1][0]===element && rows[i][1][1]===8);
   }
   check(rows.some(([,d])=>d[1]>3));

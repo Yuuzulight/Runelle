@@ -195,7 +195,12 @@ function qualify(fixtures,deep,{lower,prepare},compile,rejection,exact,boundarie
   const typed=compile===require('./form-native').compilePairInput;
   assert(!moreFrames.length || typed);
   const frames=[frame,...moreFrames];
-  if (typed) for (const f of frames) require('./form-pair-input').unpack(f);
+  // One host is built for one checked schema across all linked fixtures.
+  const codec=typed?require('./form-pair-input').forSource(fixtures[0]):null;
+  if (typed) {
+    for (const s of fixtures) assert.equal(require('./form-pair-input').forSource(s).tag,codec.tag);
+    for (const f of frames) codec.unpack(f);
+  }
   if (frame) assert.deepEqual(require('./form-input').decode(frame),Array.from(input));
   const budgets=[...Array.from({length:129},(_,i)=>i),9999,10000,...extra];
   assert(budgets.every(x=>Number.isInteger(x) && x>=0 && x<=10000));
@@ -225,11 +230,11 @@ ${frame?`
 static int valid(struct frame f) {
   if (f.version!=1 || f.length>256) return 0;
   ${typed?`
-  if (f.length!=20 || f.bytes[0]!=1 || f.bytes[1]!=82 || f.bytes[2]!=2 || f.bytes[3]>2) return 0;
+  if (f.length!=20 || f.bytes[0]!=1 || f.bytes[1]!=${codec.tag} || f.bytes[2]!=2 || f.bytes[3]>2) return 0;
   for (unsigned j=4;j<20;j++) {
     unsigned lane=(j-4)%8;
-    if (j>=4+8u*f.bytes[3] || lane>4) { if (f.bytes[j]) return 0; }
-    else if (lane==4 && f.bytes[j]>1) return 0;
+    if (j>=4+8u*f.bytes[3] || (f.bytes[1]==82 && lane>4)) { if (f.bytes[j]) return 0; }
+    else if (f.bytes[1]==82 && lane==4 && f.bytes[j]>1) return 0;
   }
   `:''}
   for (unsigned j=f.length;j<256;j++) if (f.bytes[j]) return 0;
@@ -261,8 +266,10 @@ int main(void) {
       ${typed?`
       bad=owned; bad.bytes[1]^=1; if (valid(bad)) return 7;
       bad=owned; bad.bytes[3]=3; if (valid(bad)) return 8;
-      bad=owned; bad.bytes[8]=2; if (valid(bad)) return 9;
-      bad=owned; bad.bytes[19]=1; if (valid(bad)) return 10;
+      bad=owned; bad.bytes[8]=2;
+      if (valid(bad)!=(owned.bytes[1]==83 && owned.bytes[3]>=1)) return 9;
+      bad=owned; bad.bytes[19]=1;
+      if (valid(bad)!=(owned.bytes[1]==83 && owned.bytes[3]==2)) return 10;
       bad=owned; bad.bytes[3]=0; bad.bytes[4]=1; if (valid(bad)) return 11;
       bad=owned; bad.length=21; if (valid(bad)) return 12;`:''}
     }
@@ -940,12 +947,12 @@ test('NestedMap1 aligned owned rows, child projection and nested span offsets',(
     [6667,6668,6669],collectionResult);
 });
 
-test('PairInput1 owned Reading frames across the same linked program',()=>{
-  const {fields,programs}=require('./form-pair-input-cases');
+function qualifyPairs({fields,programs}) {
   const {pairInput}=require('./form-ir');
   const {compilePairInput}=require('./form-native');
   const {collectionResult}=require('./form-collection-layout');
-  const frames=fields.map(xs=>require('./form-pair-input').pack(...xs));
+  const codec=require('./form-pair-input').forSource(programs[0]);
+  const frames=fields.map(xs=>codec.pack(...xs));
   const cuts=new Set();
   for (const s of programs) {
     const wire=pairInput.lower(s);
@@ -956,4 +963,11 @@ test('PairInput1 owned Reading frames across the same linked program',()=>{
   }
   qualify(programs,null,pairInput,compilePairInput,'UnsupportedCollection',null,
     new Map(),[...cuts],collectionResult,false,frames[0].slice(8,28),frames.slice(1));
+}
+
+test('PairInput1 owned Reading frames across the same linked program',()=>{
+  qualifyPairs(require('./form-pair-input-cases'));
+});
+test('PairInput1 runtime Span frames and checked end offsets',()=>{
+  qualifyPairs(require('./form-span-input-cases'));
 });
