@@ -28,13 +28,17 @@ function target(uri, line = 1, character = 11, width = 5) {
 }
 
 function session(...steps) {
+  return withOptions({}, ...steps);
+}
+function withOptions(initializationOptions, ...steps) {
   const requests = [
-    { id: 'start', method: 'initialize', params: { capabilities: {} } },
+    { id: 'start', method: 'initialize', params: { capabilities: {}, initializationOptions } },
     { method: 'initialized', params: {} }, ...steps,
     { id: 'stop', method: 'shutdown' }, { method: 'exit' },
   ];
   const input = Buffer.concat(requests.map(req => encodeMessage({ jsonrpc: '2.0', ...req })));
-  const result = spawnSync(process.execPath, [require.resolve('../../cli.js'), 'lsp'], { input, timeout: 10000 });
+  const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=' + require('node:path').resolve(__dirname, '../..'),
+    require.resolve('../../cli.js'), 'lsp'], { input, timeout: 10000 });
   assert.equal(result.status, 0, result.stderr.toString());
   const messages = [];
   createMessageParser(msg => messages.push(msg), assert.fail).feed(result.stdout);
@@ -280,4 +284,55 @@ test('classic nominal types and field spans are separate from parameters and str
     target(entry, 1, 7, 3), target(entry, 2, 5, 4), target(entry, 3, 11), target(entry, 3, 11),
     target(entry, 5, 8, 4), target(entry, 1, 11, 4), null,
   ]);
+});
+
+test('repeat navigation is opt-in and distinguishes a callback from a parameter and a contract', () => {
+  const lines = [
+    'system',
+    'form Spark(level:Int)',
+    'art geis(s:Spark,i:Int)->Spark geis lt(i,9) { return generate Spark(add(s.level,i)) }',
+    'art count(geis:Int)->Int { return add(1,geis) }',
+    'return repeat(count(2),repeat(1,generate Spark(0),geis),geis).level',
+  ];
+  const source = lines.join('\r\n');
+  const steps = [open(entry, source), query(1,4,lines[4].indexOf('geis')),
+    query(2,4,lines[4].lastIndexOf('geis')), query(3,2,lines[2].lastIndexOf('geis')),
+    query(4,3,lines[3].lastIndexOf('geis')), query(5,4,lines[4].indexOf('level'))];
+  const baseline = session(...steps);
+  assert.deepEqual(baseline.codes,[[]]);
+  assert.deepEqual(baseline.locations,[null,null,null,target(entry,3,10,4),target(entry,1,11,5)]);
+  assert.deepEqual(withOptions({repeatDefinitions:'true'},...steps),baseline);
+  const enabled = withOptions({repeatDefinitions:true},...steps);
+  assert.deepEqual(enabled.codes,baseline.codes);
+  const callback = target(entry,2,4,4);
+  assert.deepEqual(enabled.locations,[callback,callback,...baseline.locations.slice(2)]);
+});
+
+test('repeat callbacks follow checked exports, edits and closure without changing diagnostics', () => {
+  const spell = 'system\naccess math.step\nreturn repeat(3,0,\n  step)';
+  const domain = 'domain math\nexport art step(x:Int,i:Int)->Int { return add(x,i) }';
+  const steps = [
+    open(entry,spell), query(1,3,2), open(math,domain), query(2,3,2),
+    change(math,2,'\n'+domain), query(3,3,3),
+    change(math,3,domain.replace('export ','')), query(4,3,2),
+    change(math,4,domain.replace('add(x,i)','false')), query(5,3,2),
+    change(math,5,domain), query(6,3,6), close(math), query(7,3,2),
+    change(entry,2,fixture('greet')), query(8,3,17),
+  ];
+  const enabled = withOptions({repeatDefinitions:true},...steps);
+  assert.deepEqual(enabled.codes,session(...steps).codes);
+  assert.deepEqual(enabled.codes,[['MissingModule'],[],[],['PrivateExport'],['Type'],[],['MissingModule'],[]]);
+  assert.deepEqual(enabled.locations,[null,target(math,1,11,4),target(math,2,11,4),
+    null,null,null,null,target(entry,2,7,8)]);
+});
+
+test('repeat navigation accepts a checked module callback but rejects invalid or quoted uses', () => {
+  const module = 'module book\nfn step(x:Int,i:Int)->Int { return x }\nexport fn solve()->Int { return repeat(2,1,step) }';
+  const quoted = 'program strings fn step(x:Int,i:Int)->Int { return x } return "repeat(2,1,step)"';
+  const pos = module.split('\n')[2].indexOf('step');
+  const result = withOptions({repeatDefinitions:true},open(entry,module),query(1,2,pos),
+    change(entry,2,module.replace('2,1','2,true')),query(2,2,pos+3),
+    change(entry,3,quoted),query(3,0,quoted.lastIndexOf('step')));
+  assert.deepEqual(result.codes,[[],['Type'],[]]);
+  assert.deepEqual(result.locations,[target(entry,1,3,4),null,null]);
 });

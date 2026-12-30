@@ -42,8 +42,23 @@ function localDefinition(uri, source, position, deps = []) {
   return definition(uri, source, position, deps.map(text => ({ text })));
 }
 
+// In checked source the final argument of repeat is a bare function
+// name. Walk past nested seed/count calls to its enclosing argument list.
+function repeatCallback(at, i) {
+  if (at(i - 1) !== ',' || at(i + 1) !== ')') return false;
+  let depth = 0;
+  for (let j = i - 2; j > 0; j--) {
+    if (at(j) === ')') depth++;
+    if (at(j) === '(') {
+      if (!depth) return at(j - 1) === 'repeat';
+      depth--;
+    }
+  }
+  return false;
+}
+
 // Check the entire unit before consulting the original token spellings.
-function definition(uri, source, position, deps = []) {
+function definition(uri, source, position, deps = [], repeatDefinitions = false) {
   const library = extractModuleName(source);
   const job = !library && !/^[ \t\r\n]*(system|program)\b/.test(source);
   if (!Number.isSafeInteger(position?.line) || !Number.isSafeInteger(position?.character) ||
@@ -75,11 +90,12 @@ function definition(uri, source, position, deps = []) {
   const target = key < 0 ? null : deps.find(doc => doc.name === at(key - 2));
   if (at(i - 1) === '.') return i === key ? exportedLocation(target, name) : null;
   const generic = at(i + 1) === '<';
-  if (!generic && at(i + 1) !== '(') return null;
+  const callback = repeatDefinitions && repeatCallback(at, i);
+  if (!generic && !callback && at(i + 1) !== '(') return null;
 
   // A match arm or trait method can have the same name as a function.
   // Both end their parameter list with an arrow, unlike a call.
-  if (!generic) {
+  if (!generic && !callback) {
     let depth = 0;
     for (let j = i + 1; j < tokens.length; j++) {
       if (at(j) === '(') depth++;
@@ -102,7 +118,8 @@ function definition(uri, source, position, deps = []) {
     const isFunction = at(j) === 'fn' || (themed && at(j) === 'art');
     const isStruct = at(j) === 'struct' || (themed && at(j) === 'form');
     if (!isFunction && !isStruct) continue;
-    if (at(j + 2) !== at(i + 1)) continue;
+    if (callback && !isFunction) continue;
+    if (at(j + 2) !== (generic ? '<' : '(')) continue;
     return location(uri, tokens[j + 1]);
   }
   return null;
