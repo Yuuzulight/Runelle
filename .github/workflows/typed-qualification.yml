@@ -6,25 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            host: linux-x64
-            shell: bash
-          - runner: windows-2022
-            host: win32-x64
-            shell: cmd
-          - runner: macos-15-intel
-            host: darwin-x64
-            shell: bash
-          - runner: macos-15
-            host: darwin-arm64
-            shell: bash
-    name: Typed replay on ${{ matrix.host }}
-    runs-on: ${{ matrix.runner }}
+  linux-x64:
+    name: Typed replay on linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -34,9 +18,63 @@ jobs:
         with:
           node-version: '24'
       - name: Check pinned tests and native observations
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: |
-          ${{ matrix.host == 'win32-x64' && 'call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1' || 'set -euo pipefail' }}
+          set -euo pipefail
           git rev-parse HEAD
           node -v
-          node compiler/experimental/typed-slots/qualify.js ${{ matrix.host }}
+          node compiler/experimental/typed-slots/qualify.js linux-x64
+  win32-x64:
+    name: Typed replay on win32-x64
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check pinned tests and native observations
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/typed-slots/qualify.js win32-x64 || exit /b 1
+  darwin-x64:
+    name: Typed replay on darwin-x64
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check pinned tests and native observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/typed-slots/qualify.js darwin-x64
+  darwin-arm64:
+    name: Typed replay on darwin-arm64
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check pinned tests and native observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node -v
+          node compiler/experimental/typed-slots/qualify.js darwin-arm64
