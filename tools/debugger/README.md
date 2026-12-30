@@ -88,3 +88,18 @@ allows 49155 bytes and command frames allow 64 bytes, counting a trailing
 CR but excluding LF. The session allows 1024 commands. Invalid source,
 bad UTF-8, oversized frames, extra CLI arguments or exceeding the command
 budget close the session with exit code 1.
+
+## Suspension and closure
+
+Checking covers every function body before the first pause. Recursive and
+forward calls fail checking, including unused declarations. Scalar functions
+have named parameters only. A stop shows the active frame, including typed
+repeat parameters, without exposing callers' bindings or pending operands.
+There is no asynchronous interrupt during a `continue`. It returns at the
+next breakpoint, the first fault or completion within the shared fuel budget.
+
+A terminal result stays available for `inspect` until the session closes.
+Closing on `quit`, EOF, invalid framing or command exhaustion releases the
+continuation and source mappings without evaluating the remaining work.
+In-process clients can also call `close()` on the inspector handle. The
+operation is idempotent. Further commands on that handle return `closed`.

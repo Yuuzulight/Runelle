@@ -144,3 +144,59 @@ test('live CLI enforces checked scalar, framing, command and fuel limits', () =>
   assert.equal(exhausted.fuel, 0);
   assert.equal(exhausted.locals[1].value, 9997);
 });
+
+test('close discards nested pending work without returning a fabricated result', t => {
+  const { liveSession } = require('./live');
+  const reductions = t.mock.method(pure, 'evaluate');
+  const text = 'system art inner(n:Int)->Int { return div(1,n) } ' +
+    'art outer(n:Int)->Int { return inner(n) } return outer(0)';
+  const machine = liveSession(text);
+  let stop = machine.advance();
+  while (stop.visit && stop.visit.depth < 2) stop = machine.advance();
+  assert.equal(stop.visit.node.kind, 'div');
+  machine.close();
+  machine.close();
+  assert.deepEqual(machine.advance(), { closed: true, step: stop.step });
+  const handle = inspector(text, true);
+  handle.command('step');
+  handle.close();
+  handle.close();
+  for (const command of ['inspect', 'step', 'continue', 'quit']) {
+    assert.deepEqual(handle.command(command), { status: 'closed' });
+  }
+  assert.equal(reductions.mock.callCount(), 0);
+});
+
+test('live CLI rejects recursion before pausing and closes on EOF or a malformed frame during a pause', () => {
+  function invoke(input, status) {
+    const result = spawnSync(process.execPath, cli, { input, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  }
+  for (const declaration of ['system art', 'program fn']) {
+    const text = declaration + ' later(x:Int)->Int { return later(x) } return 42';
+    assert.throws(() => pure.run(text), err => err.detail.code === 'Unknown');
+    assert.deepEqual(invoke(JSON.stringify(text) + '\ncontinue\n', 1), [{ status: 'closed', error: 'Unknown' }]);
+  }
+  const paused = JSON.stringify(tick) + '\nbreak 3\ncontinue\n';
+  const before = invoke(paused, 0);
+  assert.deepEqual(before.map(r => r.status), ['paused', 'breakpoint', 'paused']);
+  assert.equal(before.at(-1).step, 3);
+  const bad = invoke(Buffer.concat([Buffer.from(paused), Buffer.from([255, 10])]), 1);
+  assert.deepEqual(bad, [...before, { status: 'closed', error: 'Encoding' }]);
+});
+
+test('a paused loop can clear its breakpoint and finish on the exact last fuel charge', () => {
+  const text = 'program fn next(x:Int,i:Int)->Int {\n return x\n} return repeat(9997,42,next)';
+  const session = inspector(text, true);
+  assert.equal(session.command('break 2').enabled, true);
+  assert.equal(session.command('continue').locals[1].value, 0);
+  assert.equal(session.command('continue').locals[1].value, 1);
+  session.command('clear');
+  const end = session.command('continue');
+  assert.deepEqual(end, { status: 'done', value: 42, step: 10000, fuel: 0 });
+  assert.equal(end.value, pure.run(text));
+  assert.equal(end.step, profilePure(text).steps);
+  assert.deepEqual(session.command('inspect'), end);
+});

@@ -61,7 +61,13 @@ function liveSession(source) {
     }
     return state;
   }
-  return { program, budget, advance, close: () => execution.return() };
+  function close() {
+    if (state?.closed) return;
+    execution.return();
+    active = null;
+    state = { closed: true, step };
+  }
+  return { program, budget, advance, close };
 }
 
 module.exports = { liveSession };

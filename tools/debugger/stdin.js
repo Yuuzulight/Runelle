@@ -39,18 +39,22 @@ async function main() {
     return reply.status === 'closed';
   }
 
-  for await (const chunk of process.stdin) {
-    for (const byte of chunk) {
-      if (byte === 10) {
-        if (await dispatch()) return;
-      } else {
-        if (length >= (session ? 64 : buffer.length)) throw new Fault('FrameLimit');
-        buffer[length++] = byte;
+  try {
+    for await (const chunk of process.stdin) {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          if (await dispatch()) return;
+        } else {
+          if (length >= (session ? 64 : buffer.length)) throw new Fault('FrameLimit');
+          buffer[length++] = byte;
+        }
       }
     }
+    if (length) await dispatch();
+    if (!session) throw new Fault('SourceFrame');
+  } finally {
+    session?.close();
   }
-  if (length) await dispatch();
-  if (!session) throw new Fault('SourceFrame');
 }
 
 main().catch(async err => {

@@ -23,12 +23,22 @@ function playback(source) {
 }
 
 function inspector(source, live = false) {
-  const session = live ? liveSession(source) : playback(source);
+  let session = live ? liveSession(source) : playback(source);
   const sites = locations(session.program, source);
   let state = session.advance();
   let breakpoint = null;
   let commands = 0;
-  let closed = false;
+
+  // An embedding may keep the command handle after closing. Release the
+  // checked program, suspended frames, source sites and any trace history.
+  function close() {
+    if (!session) return;
+    session.close?.();
+    sites.clear();
+    state = null;
+    breakpoint = null;
+    session = null;
+  }
 
   function describe(visit) {
     const { frame, start } = sites.get(visit.node);
@@ -50,10 +60,9 @@ function inspector(source, live = false) {
   }
 
   function command(text) {
-    if (closed) return { status: 'closed' };
+    if (!session) return { status: 'closed' };
     if (++commands > MAX_COMMANDS || text === 'quit') {
-      closed = true;
-      session.close?.();
+      close();
       return commands > MAX_COMMANDS ? { status: 'closed', error: 'CommandLimit' } : { status: 'closed' };
     }
     if (text === 'inspect') return inspect();
@@ -84,7 +93,7 @@ function inspector(source, live = false) {
     }
     return inspect();
   }
-  return { initial: inspect(), command };
+  return { initial: inspect(), command, close };
 }
 
 module.exports = { inspector };
