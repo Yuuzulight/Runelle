@@ -140,6 +140,34 @@ async function runCommand(positional, format) {
     return;
   }
 
+  if (mode === 'format') {
+    const usage = 'Usage: node cli.js format [--check] [--library] ENTRY [LIBRARY ...]';
+    let tool;
+    try { tool = require.resolve('./tools/format/index.js'); }
+    catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+    const json = result => emitJson({ schemaVersion: SCHEMA_VERSION, command: mode, ok: true, exitCode: 0, result });
+    if (file === '--help' && !extra.length) {
+      const help = [
+        usage,
+        'Read-only. Prints the formatted entry to stdout. Supply all required libraries explicitly.',
+        '--library selects the first library instead of the entry.',
+        '--check emits no source. NeedsFormatting exits 1. Other errors also exit 1.',
+        '--format=json returns a JSON report.',
+        tool ? 'Formatter entry found.' : 'Formatter missing. Use a checkout with tools/format.'
+      ];
+      if (format === 'json') return json({ usage, readOnly: true, entryPresent: Boolean(tool), help });
+      return console.log(help.join('\n'));
+    }
+    if (!tool) throw new Error('UnsupportedProfile');
+    const report = require(tool).formatFiles(positional.slice(1), usage);
+    if (report.check && report.changed) throw new Error('NeedsFormatting');
+    if (format === 'json') return json(report.check ? 'OK' : report.output);
+    if (!report.check) process.stdout.write(report.output);
+    return;
+  }
+
   if (mode === 'enhance' && extra.includes('--report')) {
     if (!file || file.startsWith('-') || extra.length !== 1 || extra[0] !== '--report')
       throw new Error('Usage: node cli.js enhance FILE --report');
