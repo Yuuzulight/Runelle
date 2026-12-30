@@ -795,3 +795,13 @@ done
 cmp readerpass.stage2 readerpass.stage3
 cp readerpass.stage3 readerpass.bin
 package readerpass 046b753bab01201c39920561b286866c93c89a39086feb69780bb0b098d5e026
+
+# Bootstrap the standalone recursive profile. The harness checks both
+# images and the linked executable before running the next generation.
+check 7de27b8d7151362ca1dbe932d39f7c756daa6c39fc03ecfccdad75261fc4669a ../recursive.runelle
+for stage in stage2 stage3; do
+    timeout 5 "./$stage" < ../recursive.runelle > "recursive.$stage"
+done
+cmp recursive.stage2 recursive.stage3
+cp recursive.stage3 recursive.bin
+package recursive 90a1e499ceb769801511f5486cad70452aa07ed2e7045ee91cca0bd2305ed506

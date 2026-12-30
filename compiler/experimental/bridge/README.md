@@ -3866,3 +3866,54 @@ uses process time bounds and guarded calls, with no new loop-fuel ABI.
 The compiler cannot yet compile its own 9,612-byte source. That needs a
 separate capacity proof and bounded recursive expr and body calls, including
 a safe declaration publication rule for those compiler-owned routines.
+
+## Recursive whole-source fixed point
+
+`recursive.runelle` is a standalone, private compiler in the historical
+bootstrap language. It derives from the previous 39-art reader pass.
+The reader profile and all its pins remain separate. The new pass publishes
+one declaration after validating its nullary Int signature and opening
+brace. Its body can use the current descriptor or an earlier one. The first
+instruction can be a guarded call back to that same offset. A duplicate,
+forward reference, call to main, nonempty argument list or non-Int return
+aborts before the final output loop. Bindings and parameters in the input
+language remain unsupported. The historical compiler can itself implement
+those operations using nullary helper routines and compiler-owned cells.
+
+The table gives measured sizes for the unchanged inputs. Nodes count each
+literal or invocation once per expression. Control depth excludes the art
+body. Scratch counts live operators, descriptors, arities and fixups.
+
+| Source | Bytes | Arts | Nodes | Control depth | Scratch | Raw x64 bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| root.runelle | 8174 | 31 | 12 | 8 | 15 | 16411 |
+| parse.runelle | 8174 | 41 | 15 | 6 | 14 | 16770 |
+| recursive.runelle | 9676 | 39 | 31 | 6 | 16 | 17945 |
+| bootstrap/compiler.runelle | 15986 | 55 | 31 | 9 | 20 | 29374 |
+
+Each column maximum bounds the new profile. Source accounting allows one
+extra EOF probe. The three 55-entry tables begin at cells 300, 1400 and
+2500, separate from scratch 100–119 and output 4096–33469. Four-byte writes
+start at most at offset 29370. All offsets fit signed rel32. Calls use the
+original 512-frame depth guard and restore the counter on return. Each
+frame can retain at most 15 pending binary operands in a 31-node tree.
+The depth fixture keeps two values across each recursive call and checks
+the 511th, 512th and refused 513th frame, including earlier overflow and
+unreached overflow. The historical unmetered system header has no loop
+ticks. Execution uses fixed inputs and process timeouts. Scalar fuel and
+first-fault tests remain in the verified object gate.
+
+Run `node compiler/experimental/linux-x64.test.js --bridge` on Linux x64.
+Both native bootstrap stages compile the new source. Its executable
+compiles the same file and the resulting executable repeats that step.
+Every generation must match the entire independently assembled image and
+linked binary. The third generation rebuilds the original bootstrap,
+parser and ELF writer. The rebuilt bootstrap reproduces its own image.
+The rebuilt parser and writer replay the trusted corpus. Their objects
+must match both previous generators before the existing ELF and execution
+checks. Rejection data and boundary-only programs never reach the linker.
+
+This demonstrates a fixed point for the private nullary compiler. The
+trusted seed, native bootstrap service runtime and entry, system linker
+and external qualification harness remain dependencies. This profile
+does not compile arbitrary scalar applications or replace the public CLI.
