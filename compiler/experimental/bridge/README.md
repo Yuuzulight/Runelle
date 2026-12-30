@@ -3917,3 +3917,62 @@ This demonstrates a fixed point for the private nullary compiler. The
 trusted seed, native bootstrap service runtime and entry, system linker
 and external qualification harness remain dependencies. This profile
 does not compile arbitrary scalar applications or replace the public CLI.
+
+## Runelle-owned compiler object packaging
+
+From the repository root on Linux x64 run
+
+    node compiler/experimental/bridge/package-check.js
+
+The optional comparison uses only the local Git object for draft #219 at
+`df5f6756edb3365d3a89fb5b16682f50419ead0e`. It fails if the object is absent.
+There is no network fetch, alternate source path or toolchain download.
+
+    node compiler/experimental/bridge/package-check.js --current
+
+The ordinary experimental `--bridge` gate includes the first command's
+checks. Both checks use temporary private directories and discard outputs.
+They intentionally require the qualified GNU toolchain and exact linked
+hashes. A different linker or runtime may fail the qualification.
+
+`package.runelle` is a self-contained derivative of the pinned recursive
+compiler. It accepts source and writes an ELF64 relocatable object after
+complete successful compilation. It has no raw-code input. The 64-byte
+header precedes the .runelle code, zero padding to eight bytes, two
+symbols, the symbol and section string tables and eight section headers.
+The only defined symbol is _blobcode. There are no relocations. The object
+matches GNU as including the empty .text, .data and .bss sections. The
+system link explicitly requests a non-executable stack.
+
+The preflight uses Node to run the pinned repository seed generator, verify
+sources and images with the hosted decoder and independently assemble
+reference code and objects. It also prepares the pinned C runtime and entry
+shim, verifies the reference executable and stages the fixed corpus.
+Two clean shell runs then perform the native builds without Node or Rust.
+
+1. GNU as wraps the pinned raw seed. That native seed compiles the package
+   compiler from source. GNU as wraps this first raw compiler image.
+2. The first compiler emits its own object from source. The system linker
+   links it directly. The second compiler repeats this step. All three
+   executables must match the preflight executable and the fixed hash.
+3. The third compiler emits the historical compiler, recursive compiler,
+   parser and root writer objects. Their links must match the prior pins.
+   Both rebuilt compilers regenerate the original 21,841-byte raw package
+   compiler. Runtime, linker, shell, core utilities and binutils remain
+   trusted dependencies. The command does not produce a distribution.
+
+The expanded profile retains 31 expression nodes, nine control levels and
+the 512-frame call guard. Only the audited #219 requirements increase
+the input, declaration, scratch and raw image caps to 31,545 bytes, 91
+arts, 27 slots and 54,539 bytes. Scratch occupies cells 100–126. Tables
+start at 300, 1400 and 2500. Output occupies 4096–58634. Header, padding
+and table sizes fit in checked Int32, with a maximum object of 55,232
+bytes. The snapshot is checked as data against independent assembly and
+the hosted historical compiler. It is never linked or executed. No claim
+about the snapshot compiling itself follows from this comparison.
+
+The focused checks exercise every alignment, over-limit inputs, bad calls,
+overflowing decimal syntax, truncated input, a changed staged source and a
+corrupt reference object. The snapshot comparison also tests a one-byte
+image excess without changing source length. The old 55-art profile and
+all historical compiler sources are unchanged.

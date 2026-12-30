@@ -79,6 +79,7 @@ function rejectTokens(cwd,raw,kind='token') {
 // No generation callback. Node stages only pinned inputs, then verifies
 // the finished files after each isolated shell process has exited.
 function reproduce(inputs,fixtures,rejected,invalid,scopeRows,lower,skip,tokens,fields,decimals,numbers,prefixes,fixes,compilerBytes) {
+  if (!focused) require('./package-check').check();
   const stackCheck = require('./stack-check');
   const recursive = require('./recursive-check').prepare(inputs,compilerBytes);
   const readerPass = require('./reader-compiler').prepare(inputs['compiler.runelle'],compilerBytes,lower);
