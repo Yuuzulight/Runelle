@@ -114,7 +114,7 @@ module.exports = function decode(bytes) {
     else if (op === 'plus' || op === 'minus') assert.equal(next, 'vs');
   }
 
-  return fuel => {
+  return (fuel, trace) => {
     const r = [fuel];
     let carry, overflow, negative, zero, product;
     let saved = false, framed = false, link = null, steps = 0;
@@ -145,6 +145,7 @@ module.exports = function decode(bytes) {
         case 'bl':
           assert.ok(framed && link === null);
           if (loop) assert.ok(pair && ++iterations <= bound);
+          if (trace) trace.push([r[2],r[1],r[0]]);
           link = pc;
           pc = a;
           r.length = 3; // no hidden caller temporaries

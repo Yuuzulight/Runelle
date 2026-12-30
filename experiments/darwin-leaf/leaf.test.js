@@ -12,12 +12,16 @@ const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
 const fixtures = require('./check');
 test('A64 typed leaf offline encodings and evaluator parity', () => {
   assert.deepEqual(fixtures.map(f => f.expr), [...references.keys()]);
-  assert.equal(fixtures.length, 25);
+  assert.equal(fixtures.length, 31);
   // Independent LLVM 17 and 19 assemblies in recipe order, __text bytes only.
-  const bytes = Buffer.concat(fixtures.map(f => f.text));
+  const bytes = Buffer.concat(fixtures.slice(0,25).map(f => f.text));
   assert.equal(bytes.length, 816 * 4);
   assert.equal(createHash('sha256').update(bytes).digest('hex'),
     '249119c0c827deb4b45099e08174bbb2eeaf510492dc84a7c8454a69171db92b');
+  const allBytes = Buffer.concat(fixtures.map(f => f.text));
+  assert.equal(allBytes.length, 1218 * 4);
+  assert.equal(createHash('sha256').update(allBytes).digest('hex'),
+    'a9c2c5e56a878263f41c78f70e324a41fed9a4ab954c1730768c187c673b4cf0');
   for (const f of fixtures) {
     assert.equal(f.expected.trim().split('\n').length, 11);
     const source = reference(references.get(f.expr));
@@ -56,6 +60,12 @@ const references = new Map([
   ['div(2147483647,-1)', [65535, 32767, 65535, 65535, divide]],
   ['div(-2147483648,-1)', [0, 32768, 65535, 65535, divide]],
   ['div(-2147483648,0)', [0, 32768, 0, 0, divide]],
+  ['repeat(0,true,flip)', {count:0, seed:1, step:'flip'}],
+  ['repeat(3,true,flip)', {count:3, seed:1, step:'flip'}],
+  ['repeat(4,true,flip)', {count:4, seed:1, step:'flip'}],
+  ['repeat(2,true,pulse)', {count:2, seed:1, step:'pulse'}],
+  ['repeat(3,true,pulse)', {count:3, seed:1, step:'pulse'}],
+  ['repeat(1,false,pulse)', {count:1, seed:0, step:'pulse'}],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
 function reference(recipe) {
@@ -68,15 +78,24 @@ function reference(recipe) {
       ? debit + literal('w4',2147483647) + literal('w5',1) +
         'adds w6,w4,w5\nb.vs Loverflow\nmov w2,w3\nmov w1,w6\n'
       : literal('w4',recipe.seed) + 'mov w2,w3\nmov w1,w4\n';
-    return header + debit + literal('w3',recipe.count) + seed +
+    const loop = header + debit + literal('w3',recipe.count) + seed +
       'movz w15,#10000\ncmp w2,w15\nb.ls Lvalid\nmovz w2,#3\nret\n' +
       'Lvalid:\ncbnz w2,Lenter\nret\nLenter:\nstp x29,x30,[sp,#-16]!\nmov x29,sp\n' +
       'stp x19,x20,[sp,#-16]!\nmov w19,w2\nmovz w20,#0\n' +
       'Lloop:\nmov w2,w20\nbl Lstep\ncbnz w2,Lrestore\nadd w20,w20,#1\n' +
       'cmp w20,w19\nb.lo Lloop\nLrestore:\nldp x19,x20,[sp],#16\n' +
-      'ldp x29,x30,[sp],#16\nret\nLstep:\n' +
-      debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
-      subtract + '\nmov w1,w5\n' + exits;
+      'ldp x29,x30,[sp],#16\nret\nLstep:\n' + debit + debit + 'mov w3,w1\n';
+    if (recipe.step === 'flip') return loop + 'eor w4,w3,#1\nmov w1,w4\n' + exits;
+    if (recipe.step === 'pulse') {
+      return loop + 'cbz w3,Lelse\n' + debit + debit + 'mov w5,w2\n' + literal('w6',1) +
+        'cmp w5,w6\ncset w7,lt\nmov w4,w7\nb Ljoin\nLelse:\n' +
+        debit + debit + literal('w8',1) + literal('w9',0) +
+        'cbz w9,Ldivision\ncmn w9,#1\nb.ne Ldivide\ncmp wzr,w8\nb.vs Loverflow\n' +
+        'Ldivide:\nsdiv w10,w8,w9\n' + literal('w11',1) +
+        'cmp w10,w11\ncset w12,eq\nmov w4,w12\nLjoin:\nmov w1,w4\n' +
+        exits + 'Ldivision:\nmovz w2,#2\nret\n';
+    }
+    return loop + debit + 'mov w4,w2\n' + subtract + '\nmov w1,w5\n' + exits;
   }
   if (typeof recipe === 'string') {
     const argumentsByCase = {
@@ -210,7 +229,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 275 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 341 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));

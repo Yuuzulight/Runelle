@@ -15,10 +15,14 @@ function leaf(mod) {
   const helper = mod.functions[0];
   const call = entry.instructions.at(-1);
   if (mod.functions.length !== 1) {
-    // Only a final call or repeat may use the earlier two-Int helper.
+    // The repeat validator proves seed, accumulator and result have one
+    // type. Both use a full W register, with Bool restricted to 0 or 1.
+    // Keep the standalone call profile Int-only.
+    const state = call?.op === 'repeat' ? call.type : 'Int';
     assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
-      helper.params.length === 2 && helper.params.every(p => p.type === 'Int') &&
-      helper.returnType === 'Int' && ['call','repeat'].includes(call?.op) && call.callee === 0 &&
+      ['call','repeat'].includes(call?.op) && call.callee === 0 &&
+      helper.params.length === 2 && helper.params[0].type === state &&
+      helper.params[1].type === 'Int' && helper.returnType === state &&
       entry.terminator.value === call.id, 'unsupported functions');
   }
   let instructionsLeft = 32;
@@ -190,7 +194,19 @@ function specimen(text) {
   return b;
 }
 
+const boolRepeats = [
+  ['repeat(0,true,flip)', true], ['repeat(0,false,flip)', false],
+  ['repeat(1,false,flip)', true], ['repeat(3,true,flip)', false],
+  ['repeat(4,true,flip)', true], ['repeat(-1,false,flip)', 'Limit'],
+  ['repeat(10001,true,flip)', 'Limit'], ['repeat(10000,false,flip)', 'Limit'],
+  ['repeat(2,lt(-1,0),flip)', true],
+  ['repeat(10001,eq(div(1,0),0),flip)', 'Division'],
+  ['repeat(1,true,pulse)', true], ['repeat(2,true,pulse)', false],
+  ['repeat(3,true,pulse)', 'Division'], ['repeat(1,false,pulse)', 'Division'],
+  ['repeat(0,false,pulse)', false],
+];
 const fixtures = [
+  ...boolRepeats,
   ['div(-7,2)', -3], ['div(7,-2)', -3], ['div(-7,-2)', 3],
   ['div(-2147483648,1)', -2147483648], ['div(2147483647,-1)', -2147483647],
   ['div(-2147483648,-1)', 'Overflow'], ['div(-2147483648,0)', 'Division'],
@@ -235,8 +251,12 @@ const fixtures = [
   ['add(add(2147483647,1),sub(1,2))', 'Overflow'],
 ];
 function source(expr, system = false) {
-  const decl = /^(step|repeat)\(/.test(expr)
-    ? (system ? 'art' : 'fn') + ' step(x:Int,i:Int)->Int{return sub(x,i)} ' : '';
+  const keyword = system ? 'art ' : 'fn ';
+  let decl = '';
+  if (expr.endsWith(',flip)')) decl = keyword + 'flip(x:Bool,i:Int)->Bool{return not(x)} ';
+  else if (expr.endsWith(',pulse)')) decl = keyword +
+    'pulse(x:Bool,i:Int)->Bool{return if x { lt(i,1) } else { eq(div(1,0),1) }} ';
+  else if (/^(step|repeat)\(/.test(expr)) decl = keyword + 'step(x:Int,i:Int)->Int{return sub(x,i)} ';
   return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
 }
 const checked = expr => fromScalarIR(lower(source(expr)));
@@ -258,9 +278,26 @@ for (const [expr, expected] of fixtures) {
   const bytes = obj.subarray(s.offset, s.offset + Number(s.size));
   assert.deepEqual(bytes, text);
   const model = decode(bytes);
-  for (const fuel of [0,1,2,3,4,5,6,7,8,9,10,11,12,10000]) {
+  const boolLoop = mod.functions.length === 2 && mod.functions[0].returnType === 'Bool';
+  const budgets = [0,1,2,3,4,5,6,7,8,9,10,11,12,10000];
+  if (boolLoop) budgets.push(13,18,19,20);
+  for (const fuel of budgets) {
     const ref = evaluateModule(mod, {fuel});
-    const got = model(fuel);
+    const trace = boolLoop ? [] : undefined;
+    const got = model(fuel, trace);
+    if (boolLoop) {
+      for (const [i, [index, acc, remaining]] of trace.entries()) {
+        assert.equal(index, i);
+        assert.ok(acc === 0 || acc === 1);
+        assert.ok(remaining < (i ? trace[i-1][2] : fuel));
+      }
+      if (expr === 'repeat(3,true,pulse)' && fuel === 19) {
+        assert.deepEqual(trace, [[0,1,16],[1,1,11],[2,0,6]]);
+        assert.deepEqual(got, [0,'Division']);
+      }
+      if (expr === 'repeat(3,true,pulse)' && fuel === 18)
+        assert.deepEqual(got, [0,'Limit']);
+    }
     assert.deepEqual(got, [ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], expr + ' fuel ' + fuel);
     if (ref.ok && ref.returnType === 'Bool') assert.ok(got[1] === 0 || got[1] === 1);
     comparisons++;
@@ -274,6 +311,20 @@ for (const [fuel, expected] of [[30002,'Limit'], [30003,-49994990]]) {
   const ref = evaluateModule(maximum, {fuel});
   assert.deepEqual([ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], [0,expected]);
   assert.deepEqual(modelMaximum(fuel), [0,expected]);
+  comparisons++;
+}
+// A full legal Bool loop must run all 10000 steps even though the first
+// and last accumulator agree. Use a custom offline budget, never the CLI.
+const maxBool = checked('repeat(10000,false,flip)');
+const maxFlip = decode(leaf(maxBool));
+for (const [fuel, expected] of [[20002,'Limit'], [20003,0]]) {
+  const trace = [];
+  const ref = evaluateModule(maxBool, {fuel});
+  assert.deepEqual([ref.fuelRemaining, ref.ok ? ref.raw : ref.fault], [0,expected]);
+  assert.deepEqual(maxFlip(fuel,trace), [0,expected]);
+  assert.equal(trace.length, 10000);
+  for (let i = 0; i < trace.length; i++)
+    assert.deepEqual(trace[i], [i, i % 2, fuel - 3 - 2*i]);
   comparisons++;
 }
 // The broader IR admits copy. This target still declines it, even when dead.
@@ -290,8 +341,15 @@ assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x}
 const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
 for (const expr of ['add(step(2,1),3)', 'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
   assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
-const boolStep = 'program fn step(x:Bool,i:Int)->Bool{return not(x)} return repeat(3,true,step)';
-assert.throws(() => leaf(fromScalarIR(lower(boolStep))), /unsupported functions/);
+const boolDecl = 'program fn flip(x:Bool,i:Int)->Bool{return not(x)} return ';
+for (const expr of ['flip(false,1)', 'not(repeat(1,false,flip))', 'repeat(2,repeat(1,true,flip),flip)'])
+  assert.throws(() => leaf(fromScalarIR(lower(boolDecl + expr))), /unsupported/);
+const badSeed = checked('repeat(3,true,flip)');
+badSeed.functions[1].body.instructions.at(-1).seed = 'v0'; // Int count as Bool seed
+assert.throws(() => leaf(badSeed), e => e.code === 'TYPE_ERROR');
+const badIndex = checked('repeat(3,true,flip)');
+badIndex.functions[0].params[1].type = 'Bool';
+assert.throws(() => leaf(badIndex), e => e.code === 'INVALID_CONTROL_FLOW');
 const recursive = checked('step(10,4)');
 recursive.functions[1].body.instructions.at(-1).callee = 1;
 assert.throws(() => leaf(recursive), e => e.code === 'INVALID_CONTROL_FLOW');
@@ -369,6 +427,8 @@ module.exports = [
   'repeat(-1,10,step)', 'repeat(10001,10,step)', 'repeat(10001,add(2147483647,1),step)',
   'div(-7,2)', 'div(7,-2)', 'div(-2147483648,1)', 'div(2147483647,-1)',
   'div(-2147483648,-1)', 'div(-2147483648,0)',
+  'repeat(0,true,flip)', 'repeat(3,true,flip)', 'repeat(4,true,flip)',
+  'repeat(2,true,pulse)', 'repeat(3,true,pulse)', 'repeat(1,false,pulse)',
 ].map(expr => {
   const mod = checked(expr);
   return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {
