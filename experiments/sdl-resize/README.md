@@ -1,7 +1,7 @@
 # Hidden SDL2 resize and RGBA readback
 
 This opt-in experiment requires Linux x64, Node, /usr/bin/cc and the
-installed SDL2 runtime. The C declarations target the Linux x64 SDL2 ABI.
+installed SDL2 runtime. See [SDL2 header prerequisites](../SDL2.md).
 From the checkout root run the offline checks and native qualification.
 
 ```sh

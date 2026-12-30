@@ -1,9 +1,8 @@
 # Headless SDL2 playback qualification
 
 Run from the checkout root on Linux x64 with Node, /usr/bin/cc and the
-installed SDL2 runtime. Tested with SDL 2.32.4 and GCC 14.2.0. The bundled
-C helper declares the small Linux x64 SDL2 ABI subset it uses because the
-host has no SDL development headers.
+installed SDL2 runtime. Tested with SDL 2.32.4 and GCC 14.2.0. The helper uses the official
+SDL2 headers. See [build prerequisites](../SDL2.md).
 
 ```sh
 node --test runtime/app/app.test.js experiments/sdl-dummy/profile.test.js experiments/sdl-audio/profile.test.js experiments/sdl-audio/commands.test.js

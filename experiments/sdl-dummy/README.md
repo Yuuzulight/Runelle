@@ -16,8 +16,7 @@ node experiments/sdl-dummy/qualify.js --allow-dummy-video
 The first command runs offline. The second explicitly opts into the native
 dummy driver on Linux x64. It requires /usr/bin/cc and an installed SDL2
 runtime with software rendering. The host here has SDL 2.32.4 and GCC
-14.2.0. The small C file declares the Linux SDL2 ABI functions it uses
-because the host has no SDL development headers. No downloads are needed.
+14.2.0. See [SDL2 header prerequisites](../SDL2.md) before building.
 A missing prerequisite fails the command. The ordinary test suite never
 starts SDL or builds an executable.
 
