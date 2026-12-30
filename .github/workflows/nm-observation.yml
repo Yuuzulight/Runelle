@@ -1,0 +1,36 @@
+name: Pinned Linux nm timing
+on:
+  push:
+    branches: [codex/nm-observe-240]
+    paths: ['.github/workflows/nm-observation.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 84b2670b398c868454e38fb75b18342e58b09dd5
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Verify exact diagnostic tree and unchanged compiler tests
+        run: |
+          git log -1 --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 84b2670b398c868454e38fb75b18342e58b09dd5
+          test "$(git rev-parse HEAD^{tree})" = 61978824edb5cfeaf2d5d4eb6fc48cc07a846a95
+          test "$(git rev-parse HEAD^)" = 8fec0ed30ec49d9dc728503fb38339d56daddcee
+          git diff --quiet HEAD^ HEAD -- . ':!tools/nm-observation'
+          node -e "console.log(process.platform,process.arch,process.version,process.versions.uv); if(process.arch!=='x64'||process.platform!=='linux'||process.version!=='v22.24.0') process.exit(1)"
+          node tools/nm-observation/check.js
+      - name: Observe existing Linux ABI and direct scalar calls
+        run: node tools/nm-observation/run.js
+      - name: Identify tool versions after the measured run
+        if: always()
+        run: |
+          /usr/bin/nm --version | head -1
+          /usr/bin/cc --version | head -1
