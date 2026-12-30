@@ -1,0 +1,32 @@
+name: Editor formatting client fixture
+on:
+  push:
+    branches: [codex/formatter-client-proof]
+    paths: ['.github/workflows/formatter-client-proof.yml']
+permissions:
+  contents: read
+jobs:
+  format:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d19f4158b69623625f48a7ea8789ae5ea1f5c1e2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check exact LSP client and stale replies
+        shell: bash
+        run: |
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD)" = d19f4158b69623625f48a7ea8789ae5ea1f5c1e2
+          test "$(git rev-parse HEAD^{tree})" = 77f9df4764d61bb793f787e0985006827ecf006d
+          node -p "process.platform+' '+process.arch+' '+process.version"
+          node --test --test-reporter=tap tools/format/client/editor.test.js tools/format/document.test.js tools/lsp/lsp.test.js
+          git diff --exit-code
