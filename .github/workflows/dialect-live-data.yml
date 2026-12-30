@@ -1,7 +1,7 @@
-name: Pinned live data subtree checks
+name: Pinned live module debugger checks
 on:
   push:
-    branches: [tooling/subtree-proof]
+    branches: [tooling/module-stops-proof]
     paths: ['.github/workflows/dialect-live-data.yml']
 permissions:
   contents: read
@@ -18,6 +18,9 @@ jobs:
           - runner: windows-latest
             platform: win32
             arch: x64
+          - runner: macos-15-intel
+            platform: darwin
+            arch: x64
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -27,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 298723dc81c06ff4c6ca3f056b52ae686b63c0c0
+          ref: 6dd45ca1277e3f62b34ff263b921bf3b54fefb8c
           persist-credentials: false
           fetch-depth: 2
           path: candidate
@@ -40,11 +43,11 @@ jobs:
       - name: Verify debugger-only candidate
         run: |
           git log -1 --format='%H %T %P'
-          test "$(git rev-parse HEAD)" = 298723dc81c06ff4c6ca3f056b52ae686b63c0c0
-          test "$(git rev-parse HEAD^)" = ad79fba32a9706f64be930715138b4d926764c3c
-          test "$(git rev-parse HEAD^{tree})" = 98358dd618ad3028aed8ced4f07c17aaabf6466e
+          test "$(git rev-parse HEAD)" = 6dd45ca1277e3f62b34ff263b921bf3b54fefb8c
+          test "$(git rev-parse HEAD^)" = 298723dc81c06ff4c6ca3f056b52ae686b63c0c0
+          test "$(git rev-parse HEAD^{tree})" = 03447625734cff53a73f081a9f747d9adfc350a5
           git diff --quiet HEAD^ HEAD -- . ':(exclude)tools/debugger/**'
-          git diff --quiet HEAD^ HEAD -- tools/debugger/stack.test.js
+          git diff --quiet HEAD^ HEAD -- 'tools/debugger/*.test.js' ':(exclude)tools/debugger/modules.test.js'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -52,9 +55,11 @@ jobs:
         run: |
           node -e 'console.log(process.version,process.platform,process.arch); require("node:assert/strict").deepEqual([process.platform, process.arch], process.argv.slice(1))' "${{ matrix.platform }}" "${{ matrix.arch }}"
           node --test --test-reporter=tap --test-concurrency=1 tools/debugger/*.test.js | tee debugger.tap
-          grep -Eq '^# pass 51[[:space:]]*$' debugger.tap
+          grep -Eq '^# pass 56[[:space:]]*$' debugger.tap
           grep -Eq '^# skipped 0[[:space:]]*$' debugger.tap
       - name: Compare both CLI modes with the frozen stack and step transcripts
         run: node ../proof/.github/debugger-review/replay.cjs
       - name: Check pre-EOF fault ownership and the 64-byte path boundary
         run: node ../proof/.github/debugger-review/paths.cjs
+      - name: Check mixed module chains, faults and unsupported source refusals
+        run: node ../proof/.github/debugger-review/modules.cjs
