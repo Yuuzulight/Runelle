@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "origin": "3a207a0ed893bf676f97e024e56d759c97325732",
+  "target": "x86_64-unknown-linux-gnu",
+  "abi": "SysV-AMD64",
+  "stackAlignment": 16,
+  "ownership": "synchronous-by-value",
+  "effects": [],
+  "lifetime": "one-probe",
+  "bindings": [
+    {
+      "op": "div",
+      "contract": {
+        "version": 1,
+        "target": "x86_64-unknown-linux-gnu",
+        "name": "runelle_demo_div",
+        "params": [
+          {
+            "name": "x",
+            "type": "Int32",
+            "direction": "in"
+          },
+          {
+            "name": "y",
+            "type": "Int32",
+            "direction": "in"
+          }
+        ],
+        "returns": {
+          "kind": "struct",
+          "name": "RunelleStatusResult",
+          "fields": [
+            {
+              "name": "status",
+              "type": "Int32"
+            },
+            {
+              "name": "value",
+              "type": "Int32"
+            }
+          ]
+        },
+        "variadic": false,
+        "maxCallBytes": 16
+      },
+      "registers": [
+        "edi",
+        "esi",
+        "rax"
+      ],
+      "source": "ded8e3c2189cbef47e6dc89dfd6bdd4953eeabf35987d5fa45228751b7ccd510",
+      "reference": "c47d657703cfdf55e9dbd3907087ff1cb16b6bdbf446785ec05152df08f2d05c",
+      "object": "a876606cef9957bc4f43d7bd428574e030355d33354560d373b24c664e9f8867"
+    },
+    {
+      "op": "not",
+      "contract": {
+        "version": 1,
+        "target": "x86_64-unknown-linux-gnu",
+        "name": "runelle_demo_not",
+        "params": [
+          {
+            "name": "flag",
+            "type": "Bool",
+            "direction": "in"
+          }
+        ],
+        "returns": "Bool",
+        "variadic": false,
+        "maxCallBytes": 2
+      },
+      "registers": [
+        "dil",
+        "al"
+      ],
+      "source": "a39fa33fc2d311c63dec5b875349f995f66b393434b53627872be61649d3f03e",
+      "reference": "8403eb655e4d8a08f74d3866a692a014f6307835e462c5b7655ebfe6d23efcc7",
+      "object": "bc095f2f97aac0adc60525cebe0608a19258c455ed75856d4d84215583eaad6e"
+    }
+  ],
+  "images": [
+    {
+      "id": "literal",
+      "sourceCount": 19,
+      "sourceAndFuel": "e9b7050562896355fdec0716ea241468260c3c29702d7f9951efa7a9cb325d5f",
+      "order": "DNDDDDDDDDDDDDDDDDN",
+      "caller": "1b370e984e8baef68abdf70121cf6db01eb77013cf698a11dd1bf47ad6e930c7",
+      "elf": "4eadede2e3321c7d027603640a8405a5d5f31bbcf88332f3afa65bab96fe41c0"
+    },
+    {
+      "id": "composed",
+      "sourceCount": 11,
+      "sourceAndFuel": "55eab103e17041e19493b70abc0aa6c8bf2b4d2e4637fb75f63bb2d6d27ff55b",
+      "order": "NDDDDNDDDDDDDDDDDDDDDDDNNNNNDNNNNNNNNDDDDDDD",
+      "caller": "9bee1ecdd69ab9c4400898f322d1c6bcbb48e6b571a57e991f872bc594fb1081",
+      "elf": "edabf57e63cac2ddde171d7fb1b45a3ba69458e701cb262b35ce97150d1b122e"
+    }
+  ]
+}

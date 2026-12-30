@@ -6,6 +6,9 @@ const path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {hash,trusted,example,min,max,negate,corpus,budgets,oracle,mixed,programs,cuts,model}=require('./corpus');
 const {run}=require('../../../runelle/pure');
+const {host}=require('./manifest');
+const authority=host();
+const wire=fs.readFileSync(path.join(__dirname,'linux-manifest.json'),'utf8').replaceAll('\r\n','\n');
 const {permit,boolPermit,target,select,plan,authorize,reference,decode,boolReference,decodeBool}=require('./contract');
 test('exact division contract, target, operation and canonical status protocol',()=>{
   authorize(permit,target);
@@ -181,9 +184,11 @@ const composed={...original,
   'caller.o':'9bee1ecdd69ab9c4400898f322d1c6bcbb48e6b571a57e991f872bc594fb1081',
   probe:'edabf57e63cac2ddde171d7fb1b45a3ba69458e701cb262b35ce97150d1b122e'
 };
-test('static SysV C bindings against checked scalar sources',()=>qualify(false));
-test('composed SysV C calls, selected paths and ordered failures',()=>qualify(true));
-function qualify(nested) {
+test('static SysV C bindings against checked scalar sources',()=>qualify(false,authority.grant('literal')));
+test('composed SysV C calls, selected paths and ordered failures',()=>qualify(true,authority.grant('composed')));
+function qualify(nested,grant) {
+  const session=authority.begin(grant,wire,target,nested?'composed':'literal',
+    JSON.stringify({sources:nested?programs:corpus.map(c=>c.s),limits:nested?cuts:budgets}));
   const pins=nested?composed:original;
   function gate(name,bytes) {
     assert.equal(hash(bytes),pins[name],'unqualified '+name);
@@ -205,6 +210,7 @@ function qualify(nested) {
   const ref=trusted('reference.s','c47d657703cfdf55e9dbd3907087ff1cb16b6bdbf446785ec05152df08f2d05c');
   const boolSource=trusted('negate.c','a39fa33fc2d311c63dec5b875349f995f66b393434b53627872be61649d3f03e');
   const boolRef=trusted('negate.s','8403eb655e4d8a08f74d3866a692a014f6307835e462c5b7655ebfe6d23efcc7');
+  session.inputs(JSON.stringify([[hash(source),hash(ref)],[hash(boolSource),hash(boolRef)]]));
   const cwd=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'static-div-'));
   const tool=(file,args,input)=>execFileSync('/usr/bin/'+file,args,{cwd,input,timeout:5000,
     env:{PATH:'/usr/bin:/bin',LC_ALL:'C',TMPDIR:cwd}});
@@ -230,8 +236,9 @@ function qualify(nested) {
     const imports=String(tool('nm',['-u','caller.o'])).trim().split(/\n\s*/);
     assert.deepEqual(imports,['U runelle_demo_div','U runelle_demo_not']);
     const reloc=String(tool('readelf',['-Wr','caller.o'])).split('\n').filter(s=>s.includes('R_X86_64'));
-    assert.deepEqual(reloc.map(s=>/R_X86_64_PLT32\s+0+ (\w+) - 4$/.exec(s)?.[1]),
-      sites.map(c=>c.symbol));
+    const names=reloc.map(s=>/R_X86_64_PLT32\s+0+ (\w+) - 4$/.exec(s)?.[1]);
+    assert.deepEqual(names,sites.map(c=>c.symbol));
+    session.objects(JSON.stringify([hash(read('caller.o')),hash(read('leaf.o')),hash(read('negate.o')),names]));
     gate('caller.o',read('caller.o'));
     for (const [name,...objs] of [['probe','leaf.o','negate.o'],['control','ref.o','boolref.o']]) {
       tool('ld',['-static','-s','--build-id=none','-z','noexecstack','-e','_start','-o',name,'caller.o',...objs]);
@@ -264,6 +271,7 @@ function qualify(nested) {
       assert.deepEqual(text.subarray(targets[i],targets[i]+body.length),body);
     }
     assert.equal(new Set(targets).size,2);
+    session.consume(hash(read('probe')));
     const records=execFileSync('./probe',[],{cwd,env:{},timeout:2000,maxBuffer:4096});
     if (nested) return checkComposition(records,expected);
     assert.equal(records.length,corpus.length*budgets.length*16);

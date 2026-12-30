@@ -146,3 +146,54 @@ Require exit zero and verify that a separately reviewed negative driver
 reports its expected first mismatch. Record runner and compiler versions,
 hashes and outcomes. The general Windows CI job does not run this probe.
 No new workflow, runtime import or public target is enabled here.
+
+## Private Linux binding manifest
+
+The baseline is draft #230 at commit `3a207a0ed893bf676f97e024e56d759c97325732`.
+The Linux runner now requires both a reviewed manifest and a separate
+one-use host grant. Run the data checks independently of native execution.
+
+```sh
+node --test compiler/experimental/static-c/manifest-check.js
+node cli.js check-modules compiler/experimental/static-c/imports.runelle compiler/experimental/static-c/helpers.runelle
+node cli.js run-modules compiler/experimental/static-c/imports.runelle compiler/experimental/static-c/helpers.runelle
+node --test compiler/experimental/static-c/qualify.js
+```
+
+The manifest is a closed allowlist. Its LF-normalized ASCII wire is at most
+4,096 bytes. An independently pinned digest is checked before parsing, so
+duplicates, extra fields and alternate encodings fail closed. Each declaration
+must also agree with the existing ABI planner and exact contract. The origin
+identifies the reviewed baseline. It is a review label, not proof of authorship.
+The content hashes bind the actual inputs and artifacts.
+
+1. The trusted test driver owns a private issuer. A grant has object identity,
+   is scoped to one image and is spent on the first attempt. A new issuer can
+   only exercise its own data checks. No serialized manifest conveys authority.
+2. The runner commits to the exact ordered source texts and visit cuts using
+   SHA-256 of UTF-8 JSON with keys `sources` then `limits`. Each session
+   checks the C and reference input hashes before building.
+3. Before linking it checks both leaf objects, caller and every relocation in
+   static postorder, including unselected branches. The normal ABI, independent
+   assembly and complete image checks remain mandatory. Immediately before
+   launch it measures the linked file again and consumes the session. Failed,
+   skipped, repeated or reordered stages cannot authorize a retry.
+
+This trusts the checkout, runner, its private temporary directory and build
+tools. Receipts are measurements supplied by that trusted driver. The data
+checker cannot launch anything. It does not sandbox other JavaScript in the
+same process or protect against a compromised host.
+
+### Pure module boundary
+
+The new module pair is an interpreter-only negative control. Its two exports
+wrap the builtins and return 14 in the entry program. They consume 11 visits
+including the call nodes, evaluated arguments, bodies and parameter reads.
+Changing the operand order in the quotient body preserves the signature and
+changes the result to zero. Neither source graph is authorized for native use.
+
+A future module profile must resolve an explicit source graph, bind each
+export to the defining unit and checked body, and prove that the lowering
+retains the original call, argument, body and parameter visit sequence.
+Only then can it map individual verified operations inside those bodies to
+the reviewed C functions. Current imports provide no foreign declarations.
