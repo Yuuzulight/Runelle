@@ -1,0 +1,23 @@
+name: Direct Float32 trees on Intel macOS
+on:
+  push:
+    branches: [qualify/float32-direct-intel]
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify signed Intel images and exact Float32 outputs
+        working-directory: tools/float32-intel
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          node --version
+          xcrun clang --version
+          node proof.js --intel
