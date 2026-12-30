@@ -10,6 +10,9 @@ module.exports = function decode(bytes) {
     const d = w & 31, n = w >>> 5 & 31, m = w >>> 16 & 31;
     const imm = w >>> 5 & 65535;
     const reg = r => r >= 3 && r <= 15;
+    if (reg(d) && w >>> 5 === 0xb81f0fe0 >>> 5) return ['spill',d];
+    if (reg(d) && w >>> 5 === 0xb84107e0 >>> 5) return ['reload',d];
+    if (w === 0x34000042) return ['success'];
     if (w === 0xa9bf53f3) return ['pushPair'];
     if (w === 0xa8c153f3) return ['popPair'];
     if (w === 0x2a0203f3) return ['count'];
@@ -89,17 +92,29 @@ module.exports = function decode(bytes) {
     ]);
     assert.ok(code.every(([op], k) => !loopOps.has(op) || (k >= pc - 13 && k < pc + 8)));
   }
+  const site = code.findIndex(([op]) => op === 'bl');
+  const spill = Number(code[site - 1]?.[0] === 'spill');
+  const resume = !loop && site >= 0 && code[site][1] !== site + 3;
+  for (const name of ['spill','reload','success'])
+    assert.equal(code.filter(([op]) => op === name).length, resume ? (name === 'success' ? 1 : spill) : 0);
   for (const [pc, [op,d]] of code.entries()) {
     if (op === 'bl' && !loop) {
-      assert.equal(d, pc + 3);
+      if (resume) {
+        const restore = pc + 1 + spill;
+        if (spill) assert.deepEqual(code[pc + 1], ['reload',code[pc - 1][1]]);
+        assert.deepEqual(code.slice(restore,restore + 3), [['restore'],['success'],['ret']]);
+        const [move,dst,src] = code[restore + 3];
+        assert.ok(move === 'move' && dst >= 3 && src === 1);
+        assert.ok(d >= restore + 7);
+        assert.deepEqual(code.slice(d - 2,d), [['low',2,0],['ret']]);
+      } else assert.deepEqual(code.slice(pc + 1,d), [['restore'],['ret']]);
       // The two private arguments must be copied from SSA temporaries in
       // order. Never source the second transfer from the overwritten w1.
       for (const [k, dst] of [1,2].entries()) {
-        const [op, reg, src] = code[pc - 4 + k];
+        const [op, reg, src] = code[pc - 4 - spill + k];
         assert.ok(op === 'move' && reg === dst && src >= 3 && src <= 15);
       }
-      assert.deepEqual(code.slice(pc - 2, pc + 3).map(x => x[0]),
-        ['save','frame','bl','restore','ret']);
+      assert.deepEqual(code.slice(pc - 2 - spill,pc - spill), [['save'],['frame']]);
     }
     if (op === 'cmnOne') assert.equal(code[pc + 4]?.[0], 'sdiv');
     if (op === 'negFlags') assert.equal(code[pc + 2]?.[0], 'sdiv');
@@ -124,6 +139,7 @@ module.exports = function decode(bytes) {
     const r = [fuel];
     let carry, overflow, negative, zero, product;
     let saved = false, framed = false, link = null, steps = 0;
+    let slot;
     let pair = false, bound, index, iterations = 0;
     for (let pc = 0; pc < count;) {
       assert.ok(++steps <= count * (loop ? 10001 : 1), 'execution bound');
@@ -148,6 +164,16 @@ module.exports = function decode(bytes) {
           saved = true;
           break;
         case 'frame': assert.ok(saved); framed = true; break;
+        case 'spill':
+          assert.ok(framed && slot === undefined && Number.isInteger(r[a]));
+          slot = r[a];
+          break;
+        case 'reload':
+          assert.ok(framed && link === null && slot !== undefined);
+          r[a] = slot;
+          slot = undefined;
+          break;
+        case 'success': if (r[2] === 0) pc++; break;
         case 'bl':
           assert.ok(framed && link === null);
           if (loop) assert.ok(pair && ++iterations <= bound);
@@ -157,7 +183,7 @@ module.exports = function decode(bytes) {
           r.length = 3; // no hidden caller temporaries
           break;
         case 'restore':
-          assert.ok(saved && framed && !pair && link === null);
+          assert.ok(saved && framed && !pair && link === null && slot === undefined);
           saved = framed = false;
           link = null;
           break;
@@ -203,7 +229,7 @@ module.exports = function decode(bytes) {
           break;
         case 'ret':
           assert.ok([0,1,2,3].includes(r[2]));
-          if (link !== null) { pc = link; link = null; break; }
+          if (link !== null) { r.length = 3; pc = link; link = null; break; }
           assert.ok(!saved && !framed && !pair);
           return [r[0], r[2] === 0 ? r[1] : [null,'Overflow','Division','Limit'][r[2]]];
       }

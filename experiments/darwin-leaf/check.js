@@ -13,13 +13,16 @@ function leaf(mod) {
   validateModule(mod);
   const entry = mod.functions[mod.entry].body;
   const helper = mod.functions[0];
-  const call = entry.instructions.at(-1);
+  const calls = entry.instructions.filter(i => i.op === 'call' || i.op === 'repeat');
+  const [call] = calls;
+  const final = call && call === entry.instructions.at(-1) && entry.terminator.value === call.id;
+  let resumeBL;
   if (mod.functions.length !== 1) {
     // validateModule has checked the callee, arguments and result. Direct
     // calls may mix scalar types. Only repeat requires a shared state type.
     assert.ok(mod.functions.length === 2 && mod.entry === 1 &&
-      ['call','repeat'].includes(call?.op) && call.callee === 0 &&
-      helper.params.length === 2 && entry.terminator.value === call.id,
+      calls.length === 1 && call.callee === 0 &&
+      helper.params.length === 2 && (final || call.op === 'call'),
       'unsupported functions');
     if (call.op === 'repeat') {
       assert.ok(helper.params[0].type === call.type && helper.params[1].type === 'Int' &&
@@ -61,6 +64,26 @@ function leaf(mod) {
     put(0xa8c17bfd);
     put(0xd65f03c0);
   }
+  // A straight-line continuation may read one pre-call value. Look only
+  // at operands already allocated, never at future definitions or the result.
+  function liveAcrossCall() {
+    const live = new Set();
+    function read(id) {
+      if (regs.has(id)) live.add(regs.get(id));
+    }
+    for (const i of entry.instructions.slice(entry.instructions.indexOf(call) + 1)) {
+      if (i.op === 'charge' || i.op === 'const') continue;
+      if (i.op === 'not') read(i.operand);
+      else {
+        assert.ok(['add','sub','mul','div','eq','lt'].includes(i.op), 'unsupported continuation');
+        read(i.lhs);
+        read(i.rhs);
+      }
+    }
+    read(entry.terminator.value);
+    assert.ok(live.size <= 1, 'unsupported live set');
+    return [...live][0];
+  }
   function block({instructions, terminator}, destination) {
     instructionsLeft -= instructions.length;
     assert.ok(instructionsLeft >= 0, 'instruction cap');
@@ -87,6 +110,21 @@ function leaf(mod) {
         }
         put(0xa9bf7bfd); // stp x29,x30,[sp,#-16]!
         put(0x910003fd); // mov x29,sp
+        if (!final) {
+          const live = liveAcrossCall();
+          const result = 3 + regs.size;
+          assert.ok(result <= 15, 'register cap');
+          if (live) put(0xb81f0fe0 + live); // str wN,[sp,#-16]!
+          resumeBL = words.length;
+          put(0); // helper follows the successful entry return
+          if (live) put(0xb84107e0 + live); // ldr wN,[sp],#16
+          put(0xa8c17bfd); // restore before propagating any helper fault
+          put(0x34000042); // cbz w2,success
+          put(0xd65f03c0);
+          put(0x2a0103e0 + result); // success: mov wD,w1
+          regs.set(i.id, result);
+          continue;
+        }
         put(0x94000003); // bl helper, immediately after restore and ret
         put(0xa8c17bfd); // ldp x29,x30,[sp],#16
         put(0xd65f03c0); // forward w0/w1/w2 unchanged on success or fault
@@ -151,6 +189,12 @@ function leaf(mod) {
   }
   block(entry, 1);
   if (mod.functions.length === 2) {
+    if (resumeBL !== undefined) {
+      finish(0);
+      const delta = words.length - resumeBL;
+      assert.ok(delta > 0 && delta < 2 ** 25);
+      words[resumeBL] = 0x94000000 + delta;
+    }
     regs.clear(); // SSA names and register allocation are function-local
     block(helper.body, 1);
   }
@@ -240,6 +284,20 @@ const boolCalls = [
 ];
 const fixtures = [
   ...boolCalls,
+  ['add(40,step(5,3))',42], ['add(step(5,3),40)',42],
+  ['add(step(2,1),3)',4], ['not(flip(false,1))',false],
+  ['not(less(-1,0))',false], ['not(less(2,1))',true],
+  ['add(1,step(-2147483648,1))','Overflow'],
+  ['add(2147483647,step(2,1))','Overflow'],
+  ['add(step(-2147483648,1),div(1,0))','Overflow'],
+  ['add(div(1,0),step(-2147483648,1))','Division'],
+  ['add(step(2,1),div(1,0))','Division'],
+  ['div(-2147483648,step(1,2))','Overflow'],
+  ['div(8,step(1,1))','Division'],
+  ['not(pulse(false,1))','Division'],
+  ['lt(mul(-2,3),pick(-5,true))',true],
+  ['sub(if false { 0 } else { -9 },mask(true,3))',-12],
+  ['mul(7,add(step(10,5),1))',42],
   ...boolRepeats,
   ['div(-7,2)', -3], ['div(7,-2)', -3], ['div(-7,-2)', 3],
   ['div(-2147483648,1)', -2147483648], ['div(2147483647,-1)', -2147483647],
@@ -287,7 +345,7 @@ const fixtures = [
 function source(expr, system = false) {
   const keyword = system ? 'art ' : 'fn ';
   const name = expr.startsWith('repeat(') ? expr.slice(expr.lastIndexOf(',') + 1,-1)
-    : expr.split('(',1)[0];
+    : [...declarations.keys()].find(key => expr.includes(key + '('));
   const decl = declarations.has(name) ? keyword + declarations.get(name) + ' ' : '';
   return (system ? 'system ' : 'program ') + decl + 'return ' + expr;
 }
@@ -312,7 +370,7 @@ for (const [expr, expected] of fixtures) {
   const model = decode(bytes);
   const last = mod.functions[mod.entry].body.instructions.at(-1);
   const boolLoop = last.op === 'repeat' && last.type === 'Bool';
-  const direct = last.op === 'call';
+  const direct = mod.functions[mod.entry].body.instructions.some(i => i.op === 'call');
   const budgets = [0,1,2,3,4,5,6,7,8,9,10,11,12,10000];
   if (boolLoop) budgets.push(13,18,19,20);
   for (const fuel of budgets) {
@@ -321,6 +379,13 @@ for (const [expr, expected] of fixtures) {
     const got = model(fuel, trace);
     if (direct) {
       assert.ok(trace.length <= 1);
+      if (expr === 'add(40,step(5,3))') {
+        assert.deepEqual(trace, fuel < 5 ? [] : [[3,5,fuel - 5]]);
+        assert.deepEqual(got, fuel < 8 ? [0,'Limit'] : [fuel - 8,42]);
+      }
+      if (expr === 'add(step(-2147483648,1),div(1,0))')
+        assert.deepEqual(got, fuel < 7 ? [0,'Limit'] : [fuel - 7,'Overflow']);
+      if (expr === 'add(div(1,0),step(-2147483648,1))') assert.deepEqual(trace, []);
       if (trace.length) {
         const [second,first,left] = trace[0];
         assert.ok(left < fuel);
@@ -396,10 +461,12 @@ assert.throws(() => leaf(illTyped), e => e.code === 'TYPE_ERROR');
 assert.throws(() => leaf(fromScalarIR(lower('system art id(x:Int)->Int{return x} return id(7)'))),
   /unsupported functions/);
 const stepDecl = 'program fn step(x:Int,i:Int)->Int{return sub(x,i)} return ';
-for (const expr of ['add(step(2,1),3)', 'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
+for (const expr of ['add(1,add(2,step(2,1)))', 'add(step(1,2),step(3,4))',
+  'if true { step(1,2) } else { 0 }', 'add(step(1,2),if true { 1 } else { 0 })',
+  'add(repeat(2,1,step),1)', 'repeat(2,repeat(1,1,step),step)', 'repeat(2,step(1,2),step)', 'step(step(2,1),1)'])
   assert.throws(() => leaf(fromScalarIR(lower(stepDecl + expr))), /unsupported/);
 const boolDecl = 'program fn flip(x:Bool,i:Int)->Bool{return not(x)} return ';
-for (const expr of ['not(flip(false,1))', 'flip(flip(false,1),2)', 'not(repeat(1,false,flip))', 'repeat(2,repeat(1,true,flip),flip)'])
+for (const expr of ['flip(flip(false,1),2)', 'not(repeat(1,false,flip))', 'repeat(2,repeat(1,true,flip),flip)'])
   assert.throws(() => leaf(fromScalarIR(lower(boolDecl + expr))), /unsupported/);
 for (const mutate of [
   call => call.args.reverse(), call => call.args.pop(), call => { call.type = 'Int'; },
@@ -462,6 +529,15 @@ for (const word of [0x2a0403e1, 0x2a0103e2]) {
   corrupt.writeUInt32LE(word, 44); // clobbered w1 or reused w1 as source
   assert.throws(() => decode(corrupt));
 }
+const resumed = leaf(checked('add(40,step(5,3))'));
+const spill = resumed.indexOf(Buffer.from('e30f1fb8','hex'));
+assert.ok(spill > 0 && spill % 4 === 0);
+for (const [off, word] of [[0,0xb81f8fe3], [4,0x94000003], [8,0xb84107e4],
+  [12,0xd65f03c0], [16,0x34000062], [20,0x2a0103e6], [24,0x2a0203e6]]) {
+  const corrupt = Buffer.from(resumed);
+  corrupt.writeUInt32LE(word,spill + off);
+  assert.throws(() => decode(corrupt));
+}
 const brokenCall = leaf(checked('step(10,4)'));
 assert.equal(brokenCall.readUInt32LE(56), 0x94000003);
 brokenCall.writeUInt32LE(0x94000002, 56); // would land on the caller's ret
@@ -503,6 +579,8 @@ module.exports = [
   'less(-2147483648,2147483647)', 'mask(true,-2147483648)',
   'pick(-2147483648,true)', 'pick(-2147483648,false)', 'flag(-7,false)',
   'both(true,false)', 'weight(false,true)', 'pulse(false,1)',
+  'add(40,step(5,3))', 'add(1,step(-2147483648,1))',
+  'add(2147483647,step(2,1))', 'add(step(5,3),40)', 'not(less(-1,0))',
 ].map(expr => {
   const mod = checked(expr);
   return { expr, text: leaf(mod), expected: [0, 2, 3, 4, 5, 6, 8, 9, 11, 12, 10000].map(fuel => {

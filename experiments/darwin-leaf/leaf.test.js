@@ -12,7 +12,7 @@ const { validateMachoArm64 } = require('../../bootstrap/prelink-validate');
 const fixtures = require('./check');
 test('A64 typed leaf offline encodings and evaluator parity', () => {
   assert.deepEqual(fixtures.map(f => f.expr), [...references.keys()]);
-  assert.equal(fixtures.length, 39);
+  assert.equal(fixtures.length, 44);
   // Independent LLVM 17 and 19 assemblies in recipe order, __text bytes only.
   const bytes = Buffer.concat(fixtures.slice(0,25).map(f => f.text));
   assert.equal(bytes.length, 816 * 4);
@@ -22,10 +22,14 @@ test('A64 typed leaf offline encodings and evaluator parity', () => {
   assert.equal(allBytes.length, 1218 * 4);
   assert.equal(createHash('sha256').update(allBytes).digest('hex'),
     'a9c2c5e56a878263f41c78f70e324a41fed9a4ab954c1730768c187c673b4cf0');
-  const withCalls = Buffer.concat(fixtures.map(f => f.text));
+  const withCalls = Buffer.concat(fixtures.slice(0,39).map(f => f.text));
   assert.equal(withCalls.length, 1588 * 4);
   assert.equal(createHash('sha256').update(withCalls).digest('hex'),
     'e5f55b4e7c88424ba3c349b3337b85996e9b54882b74769102406e770a33a304');
+  const resumed = Buffer.concat(fixtures.map(f => f.text));
+  assert.equal(resumed.length, 1829 * 4);
+  assert.equal(createHash('sha256').update(resumed).digest('hex'),
+    '536be4d4fd29495dfbf28638319b6596b9cc1da0457d8d0b61bd784477c52dcc');
   for (const f of fixtures) {
     assert.equal(f.expected.trim().split('\n').length, 11);
     const source = reference(references.get(f.expr));
@@ -78,6 +82,11 @@ const references = new Map([
   ['both(true,false)', {direct:'both', a:1, b:0}],
   ['weight(false,true)', {direct:'weight', a:0, b:1}],
   ['pulse(false,1)', {direct:'pulse', a:0, b:1}],
+  ['add(40,step(5,3))', {resume:'left', x:40, a:5, b:3}],
+  ['add(1,step(-2147483648,1))', {resume:'left', x:1, a:-2147483648, b:1}],
+  ['add(2147483647,step(2,1))', {resume:'left', x:2147483647, a:2, b:1}],
+  ['add(step(5,3),40)', {resume:'right', x:40, a:5, b:3}],
+  ['not(less(-1,0))', {resume:'invert', a:-1, b:0}],
 ]);
 const header = '.text\n.p2align 2\n.globl _runelle_leaf\n_runelle_leaf:\n';
 function reference(recipe) {
@@ -92,6 +101,24 @@ function reference(recipe) {
         'Ldivide:\nsdiv w10,w8,w9\n' + literal('w11',1) +
         'cmp w10,w11\ncset w12,eq\nmov w4,w12\nLjoin:\nmov w1,w4\n' +
         exits + 'Ldivision:\nmovz w2,#2\nret\n';
+  if (Object.hasOwn(recipe, 'resume')) {
+    const left = recipe.resume === 'left';
+    const args = left
+      ? literal('w3',recipe.x) + debit + literal('w4',recipe.a) + literal('w5',recipe.b) +
+        'mov w1,w4\nmov w2,w5\n'
+      : debit + literal('w3',recipe.a) + literal('w4',recipe.b) + 'mov w1,w3\nmov w2,w4\n';
+    const frame = 'stp x29,x30,[sp,#-16]!\nmov x29,sp\n' +
+      (left ? 'str w3,[sp,#-16]!\nbl Lhelper\nldr w3,[sp],#16\n' : 'bl Lhelper\n') +
+      'ldp x29,x30,[sp],#16\ncbz w2,Lresume\nret\nLresume:\n';
+    const continuation = {
+      left: 'mov w6,w1\nadds w7,w3,w6\nb.vs Loverflow\nmov w1,w7\n',
+      right: 'mov w5,w1\n' + literal('w6',recipe.x) + 'adds w7,w5,w6\nb.vs Loverflow\nmov w1,w7\n',
+      invert: 'mov w5,w1\neor w6,w5,#1\nmov w1,w6\n',
+    };
+    return header + debit + args + frame + continuation[recipe.resume] +
+      'movz w2,#0\nret\nLhelper:\n' + debit + debit + 'mov w3,w1\n' + debit + 'mov w4,w2\n' +
+      (recipe.resume === 'invert' ? 'cmp w3,w4\ncset w5,lt' : subtract) + '\nmov w1,w5\n' + exits;
+  }
   if (Object.hasOwn(recipe, 'direct')) {
     const start = header + debit + literal('w3',recipe.a) + literal('w4',recipe.b) +
       'mov w1,w3\nmov w2,w4\nstp x29,x30,[sp,#-16]!\nmov x29,sp\n' +
@@ -180,6 +207,19 @@ function checkBridge(b) {
     'fd7bbfa9fd030091f353bfa9530180927401809200000094e94300913f011deb' +
     '610100547f2e00b1210100549f3200b1e1000054f353c1a85f00007121009f1a' +
     '008002aafd7bc1a8c0035fd6000020d4');
+  return Buffer.from(b.subarray(s.offset,s.offset + 80));
+}
+
+// Resolve the adapter's single external relocation independently. No
+// stubs or veneers are needed for the two adjacent small functions.
+function checkProgram(program, leafAddress, text, probeAddress, bridge) {
+  assert.ok(probeAddress + 80n <= leafAddress || leafAddress + BigInt(text.length) <= probeAddress);
+  const delta = leafAddress - (probeAddress + 20n);
+  assert.ok(delta % 4n === 0n && delta >= -(1n << 27n) && delta < (1n << 27n));
+  const expected = Buffer.from(bridge);
+  expected.writeUInt32LE(0x94000000 + Number(BigInt.asUintN(26,delta / 4n)),20);
+  checkLinked(program,leafAddress,text);
+  checkLinked(program,probeAddress,expected);
 }
 
 function checkLinked(b, address, text) {
@@ -239,9 +279,10 @@ function qualify({expr, text, expected}) {
       return lines;
     }
     assert.deepEqual(assemble('raw', header + words), assemble('reference', reference(references.get(expr))));
+    let bridge;
     for (const file of ['bridge.s','probe.c']) {
       clang('-c', path.join(__dirname, file), '-o', file + '.o');
-      if (file === 'bridge.s') checkBridge(read(file + '.o'));
+      if (file === 'bridge.s') bridge = checkBridge(read(file + '.o'));
       else validateMachoArm64(read(file + '.o'));
     }
     clang('raw.o','bridge.s.o','probe.c.o','-o','program');
@@ -250,9 +291,13 @@ function qualify({expr, text, expected}) {
     assert.equal(run('/usr/bin/lipo','-archs','program').trim(), 'arm64');
     const libs = run('/usr/bin/otool','-L','program').trim().split('\n').slice(1);
     assert.deepEqual(libs.map(l => l.trim().split(' ')[0]), ['/usr/lib/libSystem.B.dylib']);
-    const symbols = [...run('/usr/bin/nm','-n','program').matchAll(/^([\da-f]+) T _runelle_leaf$/gmi)];
-    assert.equal(symbols.length, 1);
-    checkLinked(read('program'), BigInt('0x' + symbols[0][1]), text);
+    const symbols = [...run('/usr/bin/nm','-n','program').matchAll(/^([\da-f]+) T (_runelle_leaf|_probe)$/gmi)];
+    function address(name) {
+      const matches = symbols.filter(m => m[2] === name);
+      assert.equal(matches.length,1);
+      return BigInt('0x' + matches[0][1]);
+    }
+    checkProgram(read('program'),address('_runelle_leaf'),text,address('_probe'),bridge);
     assert.equal(run(path.join(cwd, 'program')), expected);
   } finally {
     fs.rmSync(cwd, {recursive:true, force:true});
@@ -261,7 +306,7 @@ function qualify({expr, text, expected}) {
 
 if (process.platform === 'darwin' && process.arch === 'arm64' &&
     process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-  test('Hosted Apple Silicon leaf disassembly, linked bytes and 429 native outcomes', () => {
+  test('Hosted Apple Silicon leaf disassembly, linked bytes and 484 native outcomes', () => {
     const sysctl = key => execFileSync('/usr/sbin/sysctl', ['-in',key], {encoding:'utf8'}).trim();
     assert.equal(sysctl('hw.optional.arm64'), '1');
     assert.ok(['', '0'].includes(sysctl('sysctl.proc_translated')));
