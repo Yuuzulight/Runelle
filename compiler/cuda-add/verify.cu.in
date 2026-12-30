@@ -1,0 +1,100 @@
+// Fixed Runelle i32 addition, row-major shape @SHAPE@.
+#include <cstdint>
+#include <cstdio>
+#ifndef RUNELLE_HOST_TEST
+#include <cuda_runtime.h>
+#define DEVICE_FN __device__
+#else
+#define DEVICE_FN
+#endif
+
+constexpr int count = @COUNT@;
+constexpr int threads = 128;
+constexpr int blocks = (count + threads - 1) / threads;
+constexpr int32_t lhs[] = { @LEFT@ };
+constexpr int32_t rhs[] = { @RIGHT@ };
+constexpr int32_t expected[] = { @EXPECTED@ };
+static_assert(count >= 1 && count <= 4096);
+static_assert(sizeof(lhs) == count * sizeof(int32_t));
+static_assert(sizeof(rhs) == sizeof(lhs) && sizeof(expected) == sizeof(lhs));
+
+// No signed wrap or out-of-range narrowing. An invalid lane stays unwritten.
+struct Lane { int32_t value; int32_t valid; };
+DEVICE_FN void add_at(unsigned i, const int32_t* a, const int32_t* b, Lane* out) {
+    if (i >= count) return;
+    const int64_t sum = static_cast<int64_t>(a[i]) + b[i];
+    if (sum >= INT32_MIN && sum <= INT32_MAX) out[i] = {static_cast<int32_t>(sum), 1};
+}
+
+#ifndef RUNELLE_HOST_TEST
+__global__ void tensor_add(const int32_t* a, const int32_t* b, Lane* out) {
+    add_at(blockIdx.x * blockDim.x + threadIdx.x, a, b, out);
+}
+
+#define CHECK(call) do { \
+    cudaError_t status = (call); \
+    if (status != cudaSuccess) { \
+        std::fprintf(stderr, "%s: %s\n", #call, cudaGetErrorString(status)); \
+        return 1; \
+    } \
+} while (0)
+
+struct Buffers {
+    int32_t* a = nullptr;
+    int32_t* b = nullptr;
+    Lane* out = nullptr;
+    ~Buffers() {
+        if (out) cudaFree(out);
+        if (b) cudaFree(b);
+        if (a) cudaFree(a);
+    }
+};
+#endif
+
+int main() {
+    // Independent CPU oracle checks bounds by subtraction before i32 addition.
+    for (int i = 0; i < count; ++i) {
+        const auto a = lhs[i], b = rhs[i];
+        if ((b > 0 && a > INT32_MAX - b) || (b < 0 && a < INT32_MIN - b)
+            || a + b != expected[i]) {
+            std::fprintf(stderr, "Reference mismatch or overflow at %d\n", i);
+            return 1;
+        }
+    }
+    Lane result[count] = {};
+#ifdef RUNELLE_HOST_TEST
+    for (int i = 0; i < blocks * threads; ++i) add_at(i, lhs, rhs, result);
+#else
+    int device;
+    cudaDeviceProp caps{};
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaGetDeviceProperties(&caps, device));
+    if (caps.maxThreadsPerBlock < threads || caps.maxThreadsDim[0] < threads ||
+        caps.maxGridSize[0] < blocks) {
+        std::fprintf(stderr, "Unsupported CUDA launch dimensions\n");
+        return 1;
+    }
+    Buffers d;
+    CHECK(cudaMalloc(&d.a, sizeof(lhs)));
+    CHECK(cudaMalloc(&d.b, sizeof(rhs)));
+    CHECK(cudaMalloc(&d.out, sizeof(result)));
+    CHECK(cudaMemcpy(d.a, lhs, sizeof(lhs), cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(d.b, rhs, sizeof(rhs), cudaMemcpyHostToDevice));
+    CHECK(cudaMemset(d.out, 0, sizeof(result)));
+    tensor_add<<<blocks, threads>>>(d.a, d.b, d.out);
+    CHECK(cudaGetLastError());
+    CHECK(cudaDeviceSynchronize());
+    CHECK(cudaMemcpy(result, d.out, sizeof(result), cudaMemcpyDeviceToHost));
+#endif
+    for (int i = 0; i < count; ++i) {
+        if (result[i].valid != 1 || result[i].value != expected[i]) {
+            std::fprintf(stderr, "Invalid or incorrect lane %d\n", i);
+            return 1;
+        }
+    }
+#ifdef RUNELLE_HOST_TEST
+    std::puts("Host check passed");
+#else
+    std::puts("CUDA check passed");
+#endif
+}
