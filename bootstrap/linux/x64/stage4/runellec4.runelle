@@ -1,0 +1,2338 @@
+// Runelle Stage-4 Self-Hosted Native Linux x86-64 Compiler (100% pure Runelle)
+// Bootstraps cleanly from runellec3 Mode A (<= 131,072 B) -> rc4_1 -> rc4_2 === rc4_3.
+// Lifts #219's 64 KiB cap (>= 2 MiB source, >= 5 MiB .text, 4,096 fns, 128 locals/fn).
+// Emits direct Linux x86-64 ELF64 .o (zero GNU as, zero JS, zero Rust, GNU_STACK RW).
+system
+
+// --- Low-level cell, stack, and error helpers ---
+art die()->Int { return abort(2) }
+art chk(cond:Int)->Int { if cond {} else { die() } return 0 }
+art inc(c:Int)->Int { return put(c, add(get(c), 1)) }
+art dec(c:Int)->Int { return put(c, sub(get(c), 1)) }
+art bnot(x:Int)->Int { return eq(x, 0) }
+art lor(a:Int, b:Int)->Int { return add(a, b) }
+art land(a:Int, b:Int)->Int { return band(a, b) }
+art lte(a:Int, b:Int)->Int { return bnot(lt(b, a)) }
+art gte(a:Int, b:Int)->Int { return bnot(lt(a, b)) }
+
+// Compiler internal value stack: cells 512..1535, sp in cell 8
+art spush(v:Int)->Int {
+  chk(lt(get(8), 1024))
+  put(add(512, get(8)), v)
+  return inc(8)
+}
+art spop()->Int {
+  chk(lt(0, get(8)))
+  dec(8)
+  return get(add(512, get(8)))
+}
+art speek(back:Int)->Int {
+  return get(add(512, sub(sub(get(8), 1), back)))
+}
+
+// --- Code & .rodata emission helpers ---
+// .text buffer: cells 6000000..11242879 (5,242,880 B), len in cell 7
+art eb(b:Int)->Int {
+  chk(lt(get(7), 5242880))
+  put(add(6000000, get(7)), band(b, 255))
+  return inc(7)
+}
+art eb2(a:Int, b:Int)->Int { eb(a) return eb(b) }
+art eb3(a:Int, b:Int, c:Int)->Int { eb(a) eb(b) return eb(c) }
+art eb4(a:Int, b:Int, c:Int, d:Int)->Int { eb(a) eb(b) eb(c) return eb(d) }
+art p32(off:Int, v:Int)->Int {
+  chk(land(gte(off, 0), lte(add(off, 4), get(7))))
+  put(add(6000000, off), band(v, 255))
+  put(add(6000001, off), band(shr(v, 8), 255))
+  put(add(6000002, off), band(shr(v, 16), 255))
+  put(add(6000003, off), band(shr(v, 24), 255))
+  return 0
+}
+art e32(v:Int)->Int {
+  put(41, get(7))
+  eb(band(v, 255))
+  eb(band(shr(v, 8), 255))
+  eb(band(shr(v, 16), 255))
+  eb(band(shr(v, 24), 255))
+  return get(41)
+}
+art patch_rel(off:Int)->Int {
+  return p32(off, sub(get(7), add(off, 4)))
+}
+art emit_jmp_trap(trap_off:Int)->Int {
+  return e32(sub(trap_off, add(get(7), 4)))
+}
+
+// .rodata buffer: cells 3300000..3824287 (524,288 B), len in cell 9
+art ro_byte(b:Int)->Int {
+  chk(lt(get(9), 524288))
+  put(add(3300000, get(9)), band(b, 255))
+  return inc(9)
+}
+
+// --- Fixup & ELF relocation recording ---
+// Internal call fixups: base 4000000, stride 4 (code_off, fn_idx, arg_cnt, mod_sym), cnt in cell 19
+art add_fixup(code_off:Int, fn_idx:Int, argc:Int, mod_sym:Int)->Int {
+  chk(lt(get(19), 65536))
+  put(42, add(4000000, mul(get(19), 4)))
+  put(get(42), code_off)
+  put(add(get(42), 1), fn_idx)
+  put(add(get(42), 2), argc)
+  put(add(get(42), 3), mod_sym)
+  return inc(19)
+}
+
+// ELF .rela.text relocations: base 4600000, stride 4 (code_off, rtype, target, addend), cnt in cell 20
+// rtype: 2 = R_X86_64_PC32 (.rodata sym=2), 4 = R_X86_64_PLT32 (ext_idx in target)
+art add_reloc(code_off:Int, rtype:Int, target:Int, addend:Int)->Int {
+  chk(lt(get(20), 65536))
+  put(42, add(4600000, mul(get(20), 4)))
+  put(get(42), code_off)
+  put(add(get(42), 1), rtype)
+  put(add(get(42), 2), target)
+  put(add(get(42), 3), addend)
+  return inc(20)
+}
+
+// --- Source buffer & Symbol interner ---
+// Source buffer: cells 4096..2097151, len in cell 0
+art src_at(i:Int)->Int {
+  if land(gte(i, 0), lt(i, get(0))) { put(43, get(add(4096, i))) } else { put(43, -1) }
+  return get(43)
+}
+art cur_ch()->Int { return src_at(get(1)) }
+art is_alpha(c:Int)->Int {
+  return lor(lor(land(lt(96, c), lt(c, 123)), land(lt(64, c), lt(c, 91))), eq(c, 95))
+}
+art is_dig(c:Int)->Int { return land(lt(47, c), lt(c, 58)) }
+art is_alnum(c:Int)->Int { return lor(is_alpha(c), is_dig(c)) }
+art is_ws(c:Int)->Int { return lor(lor(eq(c, 32), eq(c, 9)), lor(eq(c, 10), eq(c, 13))) }
+art hex_val(c:Int)->Int {
+  put(44, -1)
+  if is_dig(c) { put(44, sub(c, 48)) }
+  if land(lt(96, c), lt(c, 103)) { put(44, sub(c, 87)) }
+  if land(lt(64, c), lt(c, 71)) { put(44, sub(c, 55)) }
+  return get(44)
+}
+
+// Interned string pool: 2100000..2624287 (len in cell 11)
+// Symbol table: 2625000 + sym*4 (+0=pool_off, +1=len, +2=hash, +3=next), cnt in cell 10 (1..16383)
+// Hash buckets: 2690536 + (hash & 16383)
+art sym_hash(base:Int, off:Int, ln:Int)->Int {
+  put(45, 0)
+  put(46, 0)
+  while lt(get(46), ln) {
+    put(45, add(mul(band(get(45), 33554431), 33), get(add(base, add(off, get(46))))))
+    inc(46)
+  }
+  return band(get(45), 16383)
+}
+art sym_eq_buf(sym:Int, base:Int, off:Int, ln:Int)->Int {
+  put(47, add(2625000, mul(sym, 4)))
+  put(48, eq(get(add(get(47), 1)), ln))
+  if get(48) {
+    put(49, get(get(47)))
+    put(50, 0)
+    while lt(get(50), ln) {
+      if eq(get(add(2100000, add(get(49), get(50)))), get(add(base, add(off, get(50))))) {} else { put(48, 0) }
+      inc(50)
+    }
+  }
+  return get(48)
+}
+art intern_buf(base:Int, off:Int, ln:Int)->Int {
+  put(51, sym_hash(base, off, ln))
+  put(52, get(add(2690536, get(51))))
+  put(53, 0)
+  while get(52) {
+    if sym_eq_buf(get(52), base, off, ln) {
+      put(53, get(52))
+      put(52, 0)
+    } else {
+      put(52, get(add(2625003, mul(get(52), 4))))
+    }
+  }
+  if eq(get(53), 0) {
+    chk(lt(get(10), 16383))
+    inc(10)
+    put(53, get(10))
+    chk(lte(add(get(11), ln), 524288))
+    put(54, 0)
+    while lt(get(54), ln) {
+      put(add(2100000, add(get(11), get(54))), get(add(base, add(off, get(54)))))
+      inc(54)
+    }
+    put(47, add(2625000, mul(get(53), 4)))
+    put(get(47), get(11))
+    put(add(get(47), 1), ln)
+    put(add(get(47), 2), get(51))
+    put(add(get(47), 3), get(add(2690536, get(51))))
+    put(add(2690536, get(51)), get(53))
+    put(11, add(get(11), ln))
+  }
+  return get(53)
+}
+
+// --- Keyword matching (base-128 exact 4-byte packs) ---
+art pack4(off:Int, ln:Int, st:Int)->Int {
+  put(55, 0)
+  put(56, 1)
+  put(57, 0)
+  while lt(get(57), 4) {
+    if lt(add(st, get(57)), ln) {
+      put(58, src_at(add(off, add(st, get(57)))))
+      chk(lt(get(58), 128))
+      put(55, add(get(55), mul(get(58), get(56))))
+    }
+    put(56, mul(get(56), 128))
+    inc(57)
+  }
+  return get(55)
+}
+art kw_chk(p0:Int, p1:Int, id:Int)->Int {
+  if land(eq(get(59), p0), eq(get(60), p1)) { put(61, id) }
+  return 0
+}
+art match_kw(off:Int, ln:Int)->Int {
+  put(61, 0)
+  if lte(ln, 8) {
+    put(59, pack4(off, ln, 0))
+    put(60, pack4(off, ln, 4))
+    kw_chk(245169395, 14053, 1)      // system
+    kw_chk(217839984, 1798386, 2)    // program
+    kw_chk(247019501, 13036, 3)      // module
+    kw_chk(205223908, 14185, 4)      // domain
+    kw_chk(234632937, 14962, 5)      // import
+    kw_chk(213447137, 14835, 6)      // access
+    kw_chk(234634341, 14962, 7)      // export
+    kw_chk(232290663, 116, 8)        // grant
+    kw_chk(14182, 0, 9)              // fn
+    kw_chk(1915233, 0, 10)           // art
+    kw_chk(213728357, 14194, 11)     // extern
+    kw_chk(242989027, 116, 12)       // const
+    kw_chk(213629682, 0, 13)         // rune
+    kw_chk(247249523, 14947, 14)     // struct
+    kw_chk(230471654, 0, 15)         // form
+    kw_chk(230520677, 0, 16)         // enum
+    kw_chk(213662177, 14947, 17)     // aspect
+    kw_chk(1913580, 0, 18)           // let
+    kw_chk(211530978, 0, 19)         // bind
+    kw_chk(1915629, 0, 20)           // mut
+    kw_chk(1913587, 0, 21)           // set
+    kw_chk(13161, 0, 22)             // if
+    kw_chk(213710437, 0, 23)         // else
+    kw_chk(228226167, 101, 24)       // while
+    kw_chk(205093218, 107, 25)       // break
+    kw_chk(245086179, 213743465, 26) // continue
+    kw_chk(247280370, 14194, 27)     // return
+    kw_chk(242905831, 0, 28)         // geis
+    kw_chk(209531117, 104, 29)       // match
+    kw_chk(213743988, 0, 30)         // true
+    kw_chk(242954470, 101, 31)       // false
+    kw_chk(234731369, 13035, 32)     // invoke
+    kw_chk(95, 0, 33)                // _
+    kw_chk(211317490, 0, 40)         // read
+    kw_chk(245004663, 101, 41)       // write
+    kw_chk(1913575, 0, 42)           // get
+    kw_chk(1915632, 0, 43)           // put
+    kw_chk(240906593, 116, 44)       // abort
+    kw_chk(1651297, 0, 45)           // add
+    kw_chk(1620723, 0, 46)           // sub
+    kw_chk(1784557, 0, 47)           // mul
+    kw_chk(1946852, 0, 48)           // div
+    kw_chk(1798898, 0, 49)           // rem
+    kw_chk(1652717, 0, 50)           // mod
+    kw_chk(14565, 0, 51)             // eq
+    kw_chk(14956, 0, 52)             // lt
+    kw_chk(1914862, 0, 53)           // not
+    kw_chk(211529954, 0, 54)         // band
+    kw_chk(1882082, 0, 55)           // bor
+    kw_chk(240909410, 0, 56)         // bxor
+    kw_chk(1782899, 0, 57)           // shl
+    kw_chk(1881203, 0, 58)           // shr
+  }
+  return get(61)
+}
+
+// --- Lexer (// & /* */ comments, dec/hex ints, "..." strings, 2-char ops) ---
+art skip_ws()->Int {
+  put(62, 1)
+  while get(62) {
+    put(63, cur_ch())
+    if is_ws(get(63)) {
+      inc(1)
+    } else {
+      if land(eq(get(63), 47), eq(src_at(add(get(1), 1)), 47)) {
+        put(1, add(get(1), 2))
+        while land(gte(cur_ch(), 0), bnot(eq(cur_ch(), 10))) { inc(1) }
+      } else {
+        if land(eq(get(63), 47), eq(src_at(add(get(1), 1)), 42)) {
+          put(1, add(get(1), 2))
+          put(64, 1)
+          while get(64) {
+            chk(gte(cur_ch(), 0))
+            if land(eq(cur_ch(), 42), eq(src_at(add(get(1), 1)), 47)) {
+              put(1, add(get(1), 2))
+              put(64, 0)
+            } else {
+              inc(1)
+            }
+          }
+        } else {
+          put(62, 0)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+art hex_sh4(v:Int, d:Int)->Int {
+  put(65, mul(band(v, 134217727), 16))
+  if band(shr(v, 27), 1) {
+    put(65, add(add(-2147483648, get(65)), d))
+  } else {
+    put(65, add(get(65), d))
+  }
+  return get(65)
+}
+
+art lex_string()->Int {
+  inc(1) // skip opening '"'
+  put(66, get(9)) // rodata start
+  put(67, 1)
+  while get(67) {
+    put(68, cur_ch())
+    chk(gte(get(68), 0))
+    if eq(get(68), 34) {
+      inc(1)
+      put(67, 0)
+    } else {
+      if eq(get(68), 92) {
+        inc(1)
+        put(69, cur_ch())
+        chk(gte(get(69), 0))
+        inc(1)
+        put(70, get(69))
+        if eq(get(69), 110) { put(70, 10) }
+        if eq(get(69), 114) { put(70, 13) }
+        if eq(get(69), 116) { put(70, 9) }
+        if eq(get(69), 48) { put(70, 0) }
+        if eq(get(69), 92) { put(70, 92) }
+        if eq(get(69), 34) { put(70, 34) }
+        if eq(get(69), 120) {
+          put(71, hex_val(cur_ch()))
+          chk(gte(get(71), 0))
+          inc(1)
+          put(72, hex_val(cur_ch()))
+          chk(gte(get(72), 0))
+          inc(1)
+          put(70, add(mul(get(71), 16), get(72)))
+        }
+        ro_byte(get(70))
+      } else {
+        ro_byte(get(68))
+        inc(1)
+      }
+    }
+  }
+  put(2, 3)
+  put(3, get(66))
+  put(6, sub(get(9), get(66)))
+  return 0
+}
+
+art lex_char()->Int {
+  inc(1) // skip opening '\''
+  put(68, cur_ch())
+  chk(gte(get(68), 0))
+  inc(1)
+  if eq(get(68), 92) {
+    put(69, cur_ch())
+    chk(gte(get(69), 0))
+    inc(1)
+    put(68, get(69))
+    if eq(get(69), 110) { put(68, 10) }
+    if eq(get(69), 114) { put(68, 13) }
+    if eq(get(69), 116) { put(68, 9) }
+    if eq(get(69), 48) { put(68, 0) }
+  }
+  chk(eq(cur_ch(), 39))
+  inc(1)
+  put(2, 4)
+  put(3, get(68))
+  put(6, 1)
+  return 0
+}
+
+art lex_num()->Int {
+  // Check 0x / 0X hex literal
+  if land(eq(cur_ch(), 48), lor(eq(src_at(add(get(1), 1)), 120), eq(src_at(add(get(1), 1)), 88))) {
+    put(1, add(get(1), 2))
+    put(66, 0)
+    put(67, 0)
+    while gte(hex_val(cur_ch()), 0) {
+      chk(lt(get(67), 8))
+      put(66, hex_sh4(get(66), hex_val(cur_ch())))
+      inc(67)
+      inc(1)
+    }
+    chk(lt(0, get(67)))
+    put(2, 4) // hex/direct i32 token
+    put(3, get(66))
+    put(6, sub(get(1), get(5)))
+  } else {
+    // Accumulate negative magnitude so -2147483648 works cleanly
+    put(66, 0)
+    while is_dig(cur_ch()) {
+      chk(gte(get(66), -214748364))
+      if eq(get(66), -214748364) { chk(lte(cur_ch(), 56)) }
+      put(66, sub(mul(get(66), 10), sub(cur_ch(), 48)))
+      inc(1)
+    }
+    put(2, 2) // decimal negative-magnitude token
+    put(3, get(66))
+    put(6, sub(get(1), get(5)))
+  }
+  return 0
+}
+
+art lex_two(c1:Int, c2:Int, tk:Int)->Int {
+  if land(eq(get(68), c1), eq(get(69), c2)) {
+    put(2, tk)
+    put(1, add(get(1), 2))
+    put(6, 2)
+    put(70, 1)
+  }
+  return 0
+}
+
+art next_tok()->Int {
+  skip_ws()
+  put(5, get(1))
+  put(4, 0)
+  put(3, 0)
+  put(68, cur_ch())
+  put(71, 0)
+  if lt(get(68), 0) {
+    put(2, 0)
+    put(6, 0)
+    put(71, 1)
+  }
+  if land(eq(get(71), 0), is_alpha(get(68))) {
+    while is_alnum(cur_ch()) { inc(1) }
+    put(6, sub(get(1), get(5)))
+    put(2, 1)
+    put(3, intern_buf(4096, get(5), get(6)))
+    put(4, match_kw(get(5), get(6)))
+    put(71, 1)
+  }
+  if land(eq(get(71), 0), is_dig(get(68))) {
+    lex_num()
+    put(71, 1)
+  }
+  if land(eq(get(71), 0), eq(get(68), 34)) {
+    lex_string()
+    put(71, 1)
+  }
+  if land(eq(get(71), 0), eq(get(68), 39)) {
+    lex_char()
+    put(71, 1)
+  }
+  if eq(get(71), 0) {
+    put(69, src_at(add(get(1), 1)))
+    put(70, 0)
+    lex_two(45, 62, 200)   // ->
+    lex_two(61, 62, 201)   // =>
+    lex_two(58, 58, 202)   // ::
+    lex_two(61, 61, 203)   // ==
+    lex_two(33, 61, 204)   // !=
+    lex_two(60, 61, 205)   // <=
+    lex_two(62, 61, 206)   // >=
+    lex_two(38, 38, 207)   // &&
+    lex_two(124, 124, 208) // ||
+    lex_two(60, 60, 209)   // <<
+    lex_two(62, 62, 210)   // >>
+    if eq(get(70), 0) {
+      chk(land(lt(32, get(68)), lt(get(68), 127)))
+      put(2, get(68))
+      inc(1)
+      put(6, 1)
+    }
+  }
+  return 0
+}
+
+art expect(tk:Int)->Int {
+  chk(eq(get(2), tk))
+  return next_tok()
+}
+art expect_kw(kw:Int)->Int {
+  chk(land(eq(get(2), 1), eq(get(4), kw)))
+  return next_tok()
+}
+art is_kw(kw:Int)->Int { return land(eq(get(2), 1), eq(get(4), kw)) }
+art lex_save()->Int {
+  spush(get(1)) spush(get(2)) spush(get(3))
+  spush(get(4)) spush(get(5)) return spush(get(6))
+}
+art lex_restore()->Int {
+  put(6, spop()) put(5, spop()) put(4, spop())
+  put(3, spop()) put(2, spop()) return put(1, spop())
+}
+art lex_drop()->Int {
+  spop() spop() spop() spop() spop() return spop()
+}
+
+// --- Builtin C runtime symbol interning (cells 3264..3583 scratch) ---
+art sb_clr()->Int { return put(73, 0) }
+art sb_b(c:Int)->Int { put(add(3264, get(73)), c) return inc(73) }
+art sb_b4(a:Int, b:Int, c:Int, d:Int)->Int { sb_b(a) sb_b(b) sb_b(c) return sb_b(d) }
+art sb_runelle_pfx()->Int {
+  sb_clr()
+  sb_b4(114, 117, 110, 101) // rune
+  return sb_b4(108, 108, 101, 95) // lle_
+}
+art sb_r4_pfx()->Int {
+  sb_clr()
+  sb_b(114) sb_b(52) return sb_b(95) // r4_
+}
+art intern_scratch()->Int { return intern_buf(3264, 0, get(73)) }
+
+// --- Extern symbol table (base 2800000, stride 4: sym, param_cnt, elf_sym, used) ---
+// Fast map: ext_by_sym[sym] at 2724000 + sym (stores idx + 1, 0 = none)
+art reg_extern(sym:Int, pcnt:Int)->Int {
+  put(74, get(add(2724000, sym)))
+  if get(74) {
+    put(75, sub(get(74), 1))
+    chk(eq(get(add(2800001, mul(get(75), 4))), pcnt))
+  } else {
+    chk(lt(get(13), 2048))
+    put(75, get(13))
+    inc(13)
+    put(76, add(2800000, mul(get(75), 4)))
+    put(get(76), sym)
+    put(add(get(76), 1), pcnt)
+    put(add(get(76), 2), 0)
+    put(add(get(76), 3), 0)
+    put(add(2724000, sym), add(get(75), 1))
+  }
+  return get(75)
+}
+art find_extern(sym:Int)->Int {
+  return sub(get(add(2724000, sym)), 1)
+}
+art use_extern(eidx:Int)->Int {
+  return put(add(2800003, mul(eidx, 4)), 1)
+}
+
+// Builtin externs cached at 2880000..2880007:
+// 0=runelle_read(0), 1=runelle_write(1), 2=runelle_get(1), 3=runelle_put(2),
+// 4=r4_str_lit(2), 5=r4_alloc(1), 6=r4_get32(2), 7=r4_set32(3)
+art get_rt_ext(id:Int)->Int {
+  put(77, get(add(2880000, id)))
+  if get(77) {
+    put(78, sub(get(77), 1))
+  } else {
+    put(78, 0)
+    if eq(id, 0) { sb_runelle_pfx() sb_b4(114, 101, 97, 100) put(78, reg_extern(intern_scratch(), 0)) }
+    if eq(id, 1) { sb_runelle_pfx() sb_b4(119, 114, 105, 116) sb_b(101) put(78, reg_extern(intern_scratch(), 1)) }
+    if eq(id, 2) { sb_runelle_pfx() sb_b(103) sb_b(101) sb_b(116) put(78, reg_extern(intern_scratch(), 1)) }
+    if eq(id, 3) { sb_runelle_pfx() sb_b(112) sb_b(117) sb_b(116) put(78, reg_extern(intern_scratch(), 2)) }
+    if eq(id, 4) { sb_r4_pfx() sb_b4(115, 116, 114, 95) sb_b(108) sb_b(105) sb_b(116) put(78, reg_extern(intern_scratch(), 2)) }
+    if eq(id, 5) { sb_r4_pfx() sb_b4(97, 108, 108, 111) sb_b(99) put(78, reg_extern(intern_scratch(), 1)) }
+    if eq(id, 6) { sb_r4_pfx() sb_b4(103, 101, 116, 51) sb_b(50) put(78, reg_extern(intern_scratch(), 2)) }
+    if eq(id, 7) { sb_r4_pfx() sb_b4(115, 101, 116, 51) sb_b(50) put(78, reg_extern(intern_scratch(), 3)) }
+    put(add(2880000, id), add(get(78), 1))
+  }
+  return get(78)
+}
+
+// --- Function table (base 2760000, stride 8: name, mod, pcnt, off, def, ret_ty, next_same, flags) ---
+// fn_head[sym] at 2707000 + sym (stores idx + 1)
+art find_fn_exact(msym:Int, nsym:Int)->Int {
+  put(74, get(add(2707000, nsym)))
+  put(75, -1)
+  while get(74) {
+    put(76, sub(get(74), 1))
+    if eq(get(add(2760001, mul(get(76), 8))), msym) {
+      put(75, get(76))
+      put(74, 0)
+    } else {
+      put(74, get(add(2760006, mul(get(76), 8))))
+    }
+  }
+  return get(75)
+}
+art find_fn_any(nsym:Int)->Int {
+  put(74, get(add(2707000, nsym)))
+  put(75, -1)
+  while get(74) {
+    put(76, sub(get(74), 1))
+    if get(add(2760004, mul(get(76), 8))) {
+      put(75, get(76))
+      put(74, 0)
+    } else {
+      put(74, get(add(2760006, mul(get(76), 8))))
+    }
+  }
+  return get(75)
+}
+art get_or_add_fn(msym:Int, nsym:Int, pcnt:Int)->Int {
+  put(75, find_fn_exact(msym, nsym))
+  if lt(get(75), 0) {
+    chk(lt(get(12), 4096))
+    put(75, get(12))
+    inc(12)
+    put(76, add(2760000, mul(get(75), 8)))
+    put(get(76), nsym)
+    put(add(get(76), 1), msym)
+    put(add(get(76), 2), pcnt)
+    put(add(get(76), 3), 0)
+    put(add(get(76), 4), 0)
+    put(add(get(76), 5), 0)
+    put(add(get(76), 6), get(add(2707000, nsym)))
+    put(add(get(76), 7), 0)
+    put(add(2707000, nsym), add(get(75), 1))
+  }
+  return get(75)
+}
+
+// --- Const, Import, Struct, Enum, and Local tables ---
+// Const table: 2810000 + i*4 (+0=name, +1=mod, +2=val, +3=next), const_by_sym at 2741000
+art add_const(msym:Int, nsym:Int, val:Int)->Int {
+  chk(lt(get(14), 2048))
+  put(75, get(14))
+  inc(14)
+  put(76, add(2810000, mul(get(75), 4)))
+  put(get(76), nsym)
+  put(add(get(76), 1), msym)
+  put(add(get(76), 2), val)
+  put(add(get(76), 3), get(add(2741000, nsym)))
+  put(add(2741000, nsym), add(get(75), 1))
+  return get(75)
+}
+art find_const(msym:Int, nsym:Int)->Int {
+  put(74, get(add(2741000, nsym)))
+  put(75, -1)
+  while get(74) {
+    put(76, sub(get(74), 1))
+    if lor(eq(get(add(2810001, mul(get(76), 4))), msym), eq(msym, -1)) {
+      put(75, get(76))
+      put(74, 0)
+    } else {
+      put(74, get(add(2810003, mul(get(76), 4))))
+    }
+  }
+  if lt(get(75), 0) {
+    put(74, get(add(2741000, nsym)))
+    if get(74) { put(75, sub(get(74), 1)) }
+  }
+  return get(75)
+}
+
+// Import table: 2872000 + i*4 (+0=local_sym, +1=mod_sym, +2=target_sym, +3=0), cnt in cell 21
+art add_import(lsym:Int, msym:Int, tsym:Int)->Int {
+  chk(lt(get(21), 1024))
+  put(76, add(2872000, mul(get(21), 4)))
+  put(get(76), lsym)
+  put(add(get(76), 1), msym)
+  put(add(get(76), 2), tsym)
+  put(add(get(76), 3), 0)
+  return inc(21)
+}
+art find_import(lsym:Int)->Int {
+  put(74, 0)
+  put(75, -1)
+  while lt(get(74), get(21)) {
+    if eq(get(add(2872000, mul(get(74), 4))), lsym) {
+      put(75, get(74))
+      put(74, get(21))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+
+// Struct table: 2820000 + i*4 (+0=name, +1=fstart, +2=fcnt, +3=mod), cnt in cell 15
+// Struct fields: 2825000 + i*3 (+0=fname, +1=fidx, +2=ftype), cnt in cell 16
+art find_struct(nsym:Int)->Int {
+  put(74, 0)
+  put(75, -1)
+  while lt(get(74), get(15)) {
+    if eq(get(add(2820000, mul(get(74), 4))), nsym) {
+      put(75, get(74))
+      put(74, get(15))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+art find_sfield(sidx:Int, fsym:Int)->Int {
+  put(74, get(add(2820001, mul(sidx, 4))))
+  put(76, add(get(74), get(add(2820002, mul(sidx, 4)))))
+  put(75, -1)
+  while lt(get(74), get(76)) {
+    if eq(get(add(2825000, mul(get(74), 3))), fsym) {
+      put(75, get(74))
+      put(74, get(76))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+art find_field_any(fsym:Int)->Int {
+  put(74, 0)
+  put(75, -1)
+  while lt(get(74), get(16)) {
+    if eq(get(add(2825000, mul(get(74), 3))), fsym) {
+      put(75, get(74))
+      put(74, get(16))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+
+// Enum table: 2840000 + i*4 (+0=name, +1=vstart, +2=vcnt, +3=mod), cnt in cell 17
+// Enum variants: 2845000 + i*4 (+0=vname, +1=eidx, +2=tag, +3=pcnt), cnt in cell 18
+art find_enum(nsym:Int)->Int {
+  put(74, 0)
+  put(75, -1)
+  while lt(get(74), get(17)) {
+    if eq(get(add(2840000, mul(get(74), 4))), nsym) {
+      put(75, get(74))
+      put(74, get(17))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+art find_evar(eidx:Int, vsym:Int)->Int {
+  put(74, get(add(2840001, mul(eidx, 4))))
+  put(76, add(get(74), get(add(2840002, mul(eidx, 4)))))
+  put(75, -1)
+  while lt(get(74), get(76)) {
+    if eq(get(add(2845000, mul(get(74), 4))), vsym) {
+      put(75, get(74))
+      put(74, get(76))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+art find_evar_any(vsym:Int)->Int {
+  put(74, 0)
+  put(75, -1)
+  while lt(get(74), get(18)) {
+    if eq(get(add(2845000, mul(get(74), 4))), vsym) {
+      put(75, get(74))
+      put(74, get(18))
+    } else {
+      inc(74)
+    }
+  }
+  return get(75)
+}
+
+// Locals table: 2870000 + i*4 (+0=sym, +1=rbp_disp, +2=ty, +3=is_mut), cnt in 28, max in 29
+art add_local(sym:Int, ty:Int, mutf:Int)->Int {
+  chk(lt(get(28), 128))
+  put(75, get(28))
+  inc(28)
+  if lt(get(29), get(28)) { put(29, get(28)) }
+  put(76, add(2870000, mul(get(75), 4)))
+  put(get(76), sym)
+  put(add(get(76), 1), sub(-16, mul(get(75), 8)))
+  put(add(get(76), 2), ty)
+  put(add(get(76), 3), mutf)
+  return get(75)
+}
+// Search locals from newest to oldest so inner block shadowing works cleanly
+art find_local(sym:Int)->Int {
+  put(74, sub(get(28), 1))
+  put(75, -1)
+  while gte(get(74), 0) {
+    if eq(get(add(2870000, mul(get(74), 4))), sym) {
+      put(75, get(74))
+      put(74, -1)
+    } else {
+      dec(74)
+    }
+  }
+  return get(75)
+}
+
+// --- x86-64 Machine Code Emitters (SysV ABI, checked Int32) ---
+art emit_mov_imm(v:Int)->Int { eb(184) return e32(v) }
+art emit_load_loc(idx:Int)->Int {
+  eb2(139, 133)
+  return e32(get(add(2870001, mul(idx, 4))))
+}
+art emit_store_loc(idx:Int)->Int {
+  eb2(137, 133)
+  return e32(get(add(2870001, mul(idx, 4))))
+}
+art emit_epilogue()->Int {
+  eb3(65, 255, 198)      // inc r14d
+  eb4(72, 139, 93, 248)  // mov rbx, [rbp - 8]
+  return eb2(201, 195)   // leave; ret
+}
+art emit_jo_trap3()->Int { eb2(15, 128) return emit_jmp_trap(get(25)) }
+art emit_jz_trap2()->Int { eb2(15, 132) return emit_jmp_trap(get(24)) }
+art emit_jz_trap3()->Int { eb2(15, 132) return emit_jmp_trap(get(25)) }
+art emit_js_trap2()->Int { eb2(15, 136) return emit_jmp_trap(get(24)) }
+
+// Unified SysV ABI call setup/teardown for k in 0..8 args pushed onto stack
+art emit_call_prep(k:Int)->Int {
+  eb3(72, 137, 227)      // mov rbx, rsp
+  eb4(72, 131, 228, 240) // and rsp, -16
+  if eq(k, 7) {
+    eb4(72, 131, 236, 8) // sub rsp, 8
+    eb2(255, 51)         // push qword [rbx] (arg6)
+  }
+  if eq(k, 8) {
+    eb2(255, 51)         // push qword [rbx] (arg7)
+    eb3(255, 115, 8)     // push qword [rbx + 8] (arg6)
+  }
+  put(79, k)
+  if lt(6, get(79)) { put(79, 6) }
+  put(80, 0)
+  while lt(get(80), get(79)) {
+    put(81, mul(sub(sub(k, 1), get(80)), 8))
+    if eq(get(80), 0) { eb3(139, 123, get(81)) }       // mov edi, [rbx+off]
+    if eq(get(80), 1) { eb3(139, 115, get(81)) }       // mov esi, [rbx+off]
+    if eq(get(80), 2) { eb3(139, 83, get(81)) }        // mov edx, [rbx+off]
+    if eq(get(80), 3) { eb3(139, 75, get(81)) }        // mov ecx, [rbx+off]
+    if eq(get(80), 4) { eb4(68, 139, 67, get(81)) }    // mov r8d, [rbx+off]
+    if eq(get(80), 5) { eb4(68, 139, 75, get(81)) }    // mov r9d, [rbx+off]
+    inc(80)
+  }
+  return 0
+}
+art emit_call_done(k:Int)->Int {
+  eb3(72, 137, 220)      // mov rsp, rbx
+  if lt(0, k) {
+    eb4(72, 131, 196, mul(k, 8)) // add rsp, k*8
+  }
+  return 0
+}
+art emit_ext_call(eidx:Int, k:Int)->Int {
+  use_extern(eidx)
+  emit_call_prep(k)
+  eb(232)
+  put(82, e32(0))
+  add_reloc(get(82), 4, eidx, -4)
+  return emit_call_done(k)
+}
+art emit_user_call(fn_idx:Int, k:Int, msym:Int)->Int {
+  emit_call_prep(k)
+  eb(232)
+  put(82, e32(0))
+  add_fixup(get(82), fn_idx, k, msym)
+  return emit_call_done(k)
+}
+
+// Emit checked binary op with eax = LHS, ecx = RHS
+art emit_binop(op:Int)->Int {
+  // op codes: 1=+, 2=-, 3=*, 4=/, 5=%, 6=&, 7=|, 8=^, 9=<<, 10=>>(sar), 11=shr(logical),
+  // 12===, 13=!=, 14=<, 15=<=, 16=>, 17=>=
+  eb3(137, 193, 88) // mov ecx, eax; pop rax
+  if eq(op, 1) { eb2(1, 200) emit_jo_trap3() }
+  if eq(op, 2) { eb2(41, 200) emit_jo_trap3() }
+  if eq(op, 3) { eb3(15, 175, 193) emit_jo_trap3() }
+  if lor(eq(op, 4), eq(op, 5)) {
+    eb2(133, 201) emit_jz_trap3()          // test ecx, ecx; jz trap3
+    eb(61) e32(-2147483648)                // cmp eax, INT_MIN
+    eb2(117, 9)                            // jne +9
+    eb3(131, 249, 255) emit_jz_trap3()     // cmp ecx, -1; je trap3
+    eb3(153, 247, 249)                     // cdq; idiv ecx
+    if eq(op, 5) { eb2(137, 208) }         // mov eax, edx
+  }
+  if eq(op, 6) { eb2(33, 200) }
+  if eq(op, 7) { eb2(9, 200) }
+  if eq(op, 8) { eb2(49, 200) }
+  if eq(op, 9) { eb2(211, 224) }
+  if eq(op, 10) { eb2(211, 248) }
+  if eq(op, 11) { eb2(211, 232) }
+  if gte(op, 12) {
+    eb2(57, 200) // cmp eax, ecx
+    put(83, 148)
+    if eq(op, 13) { put(83, 149) }
+    if eq(op, 14) { put(83, 156) }
+    if eq(op, 15) { put(83, 158) }
+    if eq(op, 16) { put(83, 159) }
+    if eq(op, 17) { put(83, 157) }
+    eb3(15, get(83), 192) // setcc al
+    eb3(15, 182, 192)     // movzx eax, al
+  }
+  return 0
+}
+
+// --- Type annotation parser (returns type_tag: 0=Int/other, 1000+s=Struct, 2000+e=Enum) ---
+art parse_type()->Int {
+  chk(eq(get(2), 1))
+  put(84, get(3))
+  next_tok()
+  // Allow optional generic params like Vec<Int> or module.Type
+  if eq(get(2), 46) { next_tok() chk(eq(get(2), 1)) put(84, get(3)) next_tok() }
+  if eq(get(2), 60) {
+    next_tok()
+    put(85, 1)
+    while get(85) {
+      chk(lt(0, get(2)))
+      if eq(get(2), 60) { inc(85) }
+      if eq(get(2), 62) { dec(85) }
+      next_tok()
+    }
+  }
+  put(87, 0)
+  put(86, find_struct(get(84)))
+  if gte(get(86), 0) {
+    put(87, add(1000, get(86)))
+  } else {
+    put(86, find_enum(get(84)))
+    if gte(get(86), 0) { put(87, add(2000, get(86))) }
+  }
+  return get(87)
+}
+
+// --- Constant expression parser (compile-time Int32 for const/rune) ---
+// mode: 0 = expr (+/-), 1 = mul (*,&), 2 = atom
+art parse_const(mode:Int)->Int {
+  put(87, 0)
+  if eq(mode, 0) {
+    spush(parse_const(1))
+    while lor(eq(get(2), 43), eq(get(2), 45)) {
+      spush(get(2))
+      next_tok()
+      put(87, parse_const(1))
+      put(88, spop())
+      put(89, spop())
+      if eq(get(88), 43) { spush(add(get(89), get(87))) }
+      if eq(get(88), 45) { spush(sub(get(89), get(87))) }
+    }
+    put(87, spop())
+  }
+  if eq(mode, 1) {
+    spush(parse_const(2))
+    while lor(eq(get(2), 42), eq(get(2), 38)) {
+      spush(get(2))
+      next_tok()
+      put(87, parse_const(2))
+      put(88, spop())
+      put(89, spop())
+      if eq(get(88), 42) { spush(mul(get(89), get(87))) }
+      if eq(get(88), 38) { spush(band(get(89), get(87))) }
+    }
+    put(87, spop())
+  }
+  if eq(mode, 2) {
+    put(86, 0)
+    if eq(get(2), 45) {
+      next_tok()
+      if eq(get(2), 2) {
+        put(87, get(3))
+        next_tok()
+      } else {
+        put(87, sub(0, parse_const(2)))
+      }
+      put(86, 1)
+    }
+    if land(eq(get(86), 0), eq(get(2), 2)) {
+      chk(bnot(eq(get(3), -2147483648)))
+      put(87, sub(0, get(3)))
+      next_tok()
+      put(86, 1)
+    }
+    if land(eq(get(86), 0), eq(get(2), 4)) {
+      put(87, get(3))
+      next_tok()
+      put(86, 1)
+    }
+    if land(eq(get(86), 0), is_kw(30)) { next_tok() put(87, 1) put(86, 1) }
+    if land(eq(get(86), 0), is_kw(31)) { next_tok() put(87, 0) put(86, 1) }
+    if land(eq(get(86), 0), eq(get(2), 40)) {
+      next_tok()
+      put(87, parse_const(0))
+      expect(41)
+      put(86, 1)
+    }
+    if eq(get(86), 0) {
+      chk(eq(get(2), 1))
+      put(88, get(3))
+      next_tok()
+      put(89, find_const(get(22), get(88)))
+      chk(gte(get(89), 0))
+      put(87, get(add(2810002, mul(get(89), 4))))
+    }
+  }
+  return get(87)
+}
+art parse_const_expr()->Int { return parse_const(0) }
+art parse_const_atom()->Int { return parse_const(2) }
+
+// --- Operator precedence & assignment peek helpers ---
+art binop_prec(tk:Int)->Int {
+  put(83, 0)
+  if eq(tk, 208) { put(83, 1) } // ||
+  if eq(tk, 207) { put(83, 2) } // &&
+  if eq(tk, 124) { put(83, 3) } // |
+  if eq(tk, 94) { put(83, 4) }  // ^
+  if eq(tk, 38) { put(83, 5) }  // &
+  if lor(eq(tk, 203), eq(tk, 204)) { put(83, 6) } // == !=
+  if lor(lor(eq(tk, 60), eq(tk, 62)), lor(eq(tk, 205), eq(tk, 206))) { put(83, 7) } // < > <= >=
+  if lor(eq(tk, 209), eq(tk, 210)) { put(83, 8) } // << >>
+  if lor(eq(tk, 43), eq(tk, 45)) { put(83, 9) }   // + -
+  if lor(eq(tk, 42), lor(eq(tk, 47), eq(tk, 37))) { put(83, 10) } // * / %
+  return get(83)
+}
+art tk_to_op(tk:Int)->Int {
+  put(83, 0)
+  if eq(tk, 43) { put(83, 1) }
+  if eq(tk, 45) { put(83, 2) }
+  if eq(tk, 42) { put(83, 3) }
+  if eq(tk, 47) { put(83, 4) }
+  if eq(tk, 37) { put(83, 5) }
+  if eq(tk, 38) { put(83, 6) }
+  if eq(tk, 124) { put(83, 7) }
+  if eq(tk, 94) { put(83, 8) }
+  if eq(tk, 209) { put(83, 9) }
+  if eq(tk, 210) { put(83, 10) }
+  if eq(tk, 203) { put(83, 12) }
+  if eq(tk, 204) { put(83, 13) }
+  if eq(tk, 60) { put(83, 14) }
+  if eq(tk, 205) { put(83, 15) }
+  if eq(tk, 62) { put(83, 16) }
+  if eq(tk, 206) { put(83, 17) }
+  chk(lt(0, get(83)))
+  return get(83)
+}
+art try_peek_assign()->Int {
+  lex_save()
+  put(92, get(3))
+  put(93, 0)
+  if gte(find_local(get(92)), 0) {
+    next_tok()
+    put(94, 1)
+    while land(get(94), eq(get(2), 46)) {
+      next_tok()
+      if eq(get(2), 1) { next_tok() } else { put(94, 0) }
+    }
+    if land(get(94), eq(get(2), 61)) { put(93, 1) }
+  }
+  lex_restore()
+  return get(93)
+}
+
+// --- Unified self-recursive parser/emitter (define-before-use clean for rc3) ---
+// mode: 0=prec(a), 1=unary, 2=postfix, 3=ident_primary, 4=ident_after(sym=a,kw=b),
+//       5=match, 6=if_expr, 7=block, 8=stmt, 9=stmt_ctl, 10=if_stmt, 11=while_stmt,
+//       12=let, 13=assign_from_sym(lsym=a), 14=call_args(ret in 40),
+//       15=struct_pos(sidx=a), 16=struct_named(sidx=a), 17=enum_ctor(vidx=a),
+//       18=builtin(kw=a), 19=named_call(msym=a,nsym=b)
+art pnode(mode:Int, a:Int, b:Int)->Int {
+  // mode 0: precedence climbing binary expr (minp = a)
+  if eq(mode, 0) {
+    chk(lt(get(37), 120))
+    inc(37)
+    pnode(1, 0, 0)
+    while gte(binop_prec(get(2)), a) {
+      put(92, get(2))
+      put(93, binop_prec(get(92)))
+      next_tok()
+      if eq(get(92), 207) { // short-circuit &&
+        eb4(133, 192, 15, 132)
+        spush(e32(0))
+        pnode(0, add(get(93), 1), 0)
+        eb2(133, 192) eb3(15, 149, 192) eb3(15, 182, 192)
+        eb(233) put(94, e32(0))
+        patch_rel(spop())
+        eb2(49, 192)
+        patch_rel(get(94))
+        put(34, 0)
+      } else {
+        if eq(get(92), 208) { // short-circuit ||
+          eb4(133, 192, 15, 133)
+          spush(e32(0))
+          pnode(0, add(get(93), 1), 0)
+          eb2(133, 192) eb3(15, 149, 192) eb3(15, 182, 192)
+          eb(233) put(94, e32(0))
+          patch_rel(spop())
+          emit_mov_imm(1)
+          patch_rel(get(94))
+          put(34, 0)
+        } else {
+          eb(80)
+          spush(get(92))
+          pnode(0, add(get(93), 1), 0)
+          emit_binop(tk_to_op(spop()))
+          put(34, 0)
+        }
+      }
+    }
+    dec(37)
+  }
+
+  // mode 1: unary expr
+  if eq(mode, 1) {
+    if eq(get(2), 45) {
+      next_tok()
+      if eq(get(2), 2) {
+        emit_mov_imm(get(3))
+        next_tok()
+        put(34, 0)
+      } else {
+        pnode(1, 0, 0)
+        eb2(247, 216)
+        emit_jo_trap3()
+        put(34, 0)
+      }
+    } else {
+      if eq(get(2), 33) {
+        next_tok()
+        pnode(1, 0, 0)
+        eb2(133, 192) eb3(15, 148, 192) eb3(15, 182, 192)
+        put(34, 0)
+      } else {
+        if eq(get(2), 126) {
+          next_tok()
+          pnode(1, 0, 0)
+          eb2(247, 208)
+          put(34, 0)
+        } else {
+          pnode(2, 0, 0)
+        }
+      }
+    }
+  }
+
+  // mode 2: primary + postfix field chain
+  if eq(mode, 2) {
+    put(92, 0)
+    if eq(get(2), 2) {
+      chk(bnot(eq(get(3), -2147483648)))
+      emit_mov_imm(sub(0, get(3)))
+      next_tok()
+      put(34, 0)
+      put(92, 1)
+    }
+    if land(eq(get(92), 0), eq(get(2), 4)) {
+      emit_mov_imm(get(3))
+      next_tok()
+      put(34, 0)
+      put(92, 1)
+    }
+    if land(eq(get(92), 0), eq(get(2), 3)) {
+      put(93, get(3))
+      put(94, get(6))
+      next_tok()
+      eb3(72, 141, 61)
+      put(95, e32(0))
+      add_reloc(get(95), 2, 0, sub(get(93), 4))
+      eb(190) e32(get(94))
+      eb3(72, 137, 227)
+      eb4(72, 131, 228, 240)
+      put(96, get_rt_ext(4))
+      use_extern(get(96))
+      eb(232)
+      put(95, e32(0))
+      add_reloc(get(95), 4, get(96), -4)
+      eb3(72, 137, 220)
+      put(34, 0)
+      put(92, 1)
+    }
+    if land(eq(get(92), 0), eq(get(2), 40)) {
+      next_tok()
+      pnode(0, 1, 0)
+      expect(41)
+      put(92, 1)
+    }
+    if land(eq(get(92), 0), eq(get(2), 1)) {
+      pnode(3, 0, 0)
+      put(92, 1)
+    }
+    chk(get(92))
+    while eq(get(2), 46) {
+      spush(get(34))
+      next_tok()
+      chk(eq(get(2), 1))
+      put(93, get(3))
+      next_tok()
+      put(94, spop())
+      put(95, -1)
+      if land(gte(get(94), 1000), lt(get(94), 2000)) {
+        put(95, find_sfield(sub(get(94), 1000), get(93)))
+      } else {
+        put(95, find_field_any(get(93)))
+      }
+      chk(gte(get(95), 0))
+      eb(80)
+      eb(104) e32(get(add(2825001, mul(get(95), 3))))
+      put(96, get(add(2825002, mul(get(95), 3))))
+      emit_ext_call(get_rt_ext(6), 2)
+      put(34, get(96))
+    }
+  }
+
+  // mode 3: ident primary
+  if eq(mode, 3) {
+    put(92, get(3))
+    put(93, get(4))
+    if eq(get(93), 30) { next_tok() emit_mov_imm(1) put(34, 0) } else {
+      if eq(get(93), 31) { next_tok() emit_mov_imm(0) put(34, 0) } else {
+        if eq(get(93), 29) { pnode(5, 0, 0) } else {
+          if eq(get(93), 22) { pnode(6, 0, 0) } else {
+            if eq(get(93), 32) { next_tok() pnode(3, 0, 0) } else {
+              spush(get(92))
+              spush(get(93))
+              next_tok()
+              put(93, spop())
+              put(92, spop())
+              pnode(4, get(92), get(93))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // mode 4: ident after consuming ident (a = sym, b = kw)
+  if eq(mode, 4) {
+    if land(land(gte(b, 40), lte(b, 58)), eq(get(2), 40)) {
+      pnode(18, b, 0)
+    } else {
+      if eq(get(2), 202) {
+        next_tok()
+        chk(eq(get(2), 1))
+        put(94, get(3))
+        next_tok()
+        put(95, find_enum(a))
+        if gte(get(95), 0) {
+          put(96, find_evar(get(95), get(94)))
+          chk(gte(get(96), 0))
+          pnode(17, get(96), 0)
+        } else {
+          pnode(19, a, get(94))
+        }
+      } else {
+        if eq(get(2), 40) {
+          put(95, find_struct(a))
+          if gte(get(95), 0) {
+            pnode(15, get(95), 0)
+          } else {
+            put(95, find_evar_any(a))
+            if gte(get(95), 0) { pnode(17, get(95), 0) } else { pnode(19, -1, a) }
+          }
+        } else {
+          if land(eq(get(2), 123), gte(find_struct(a), 0)) {
+            pnode(16, find_struct(a), 0)
+          } else {
+            put(95, find_local(a))
+            if gte(get(95), 0) {
+              emit_load_loc(get(95))
+              put(34, get(add(2870002, mul(get(95), 4))))
+            } else {
+              if eq(get(2), 46) {
+                put(95, find_enum(a))
+                if gte(get(95), 0) {
+                  spush(get(95))
+                  next_tok()
+                  chk(eq(get(2), 1))
+                  put(96, find_evar(spop(), get(3)))
+                  chk(gte(get(96), 0))
+                  next_tok()
+                  pnode(17, get(96), 0)
+                } else {
+                  next_tok()
+                  chk(eq(get(2), 1))
+                  put(94, get(3))
+                  next_tok()
+                  if eq(get(2), 40) {
+                    pnode(19, a, get(94))
+                  } else {
+                    put(96, find_const(a, get(94)))
+                    chk(gte(get(96), 0))
+                    emit_mov_imm(get(add(2810002, mul(get(96), 4))))
+                    put(34, 0)
+                  }
+                }
+              } else {
+                put(95, find_const(get(22), a))
+                if gte(get(95), 0) {
+                  emit_mov_imm(get(add(2810002, mul(get(95), 4))))
+                  put(34, 0)
+                } else {
+                  put(95, find_evar_any(a))
+                  chk(gte(get(95), 0))
+                  pnode(17, get(95), 0)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // mode 5: match expression / statement
+  if eq(mode, 5) {
+    expect_kw(29)
+    pnode(0, 1, 0)
+    spush(get(28))
+    put(92, add_local(0, get(34), 0))
+    emit_store_loc(get(92))
+    spush(-1)
+    spush(get(92))
+    expect(123)
+    while bnot(eq(get(2), 125)) {
+      put(92, spop())
+      put(93, get(28))
+      put(94, 0)
+      if is_kw(33) {
+        next_tok()
+        put(94, -1)
+      } else {
+        if lor(eq(get(2), 2), lor(eq(get(2), 4), eq(get(2), 45))) {
+          put(95, parse_const_atom())
+          emit_load_loc(get(92))
+          eb(61) e32(get(95))
+          eb2(15, 133)
+          put(94, e32(0))
+        } else {
+          chk(eq(get(2), 1))
+          put(95, get(3))
+          next_tok()
+          put(96, -1)
+          if lor(eq(get(2), 202), eq(get(2), 46)) {
+            next_tok()
+            chk(eq(get(2), 1))
+            put(97, find_enum(get(95)))
+            chk(gte(get(97), 0))
+            put(96, find_evar(get(97), get(3)))
+            chk(gte(get(96), 0))
+            next_tok()
+          } else {
+            put(96, find_evar_any(get(95)))
+          }
+          if gte(get(96), 0) {
+            emit_load_loc(get(92))
+            eb(80) eb2(106, 0)
+            emit_ext_call(get_rt_ext(6), 2)
+            eb(61) e32(get(add(2845002, mul(get(96), 4))))
+            eb2(15, 133)
+            put(94, e32(0))
+            put(98, get(add(2845003, mul(get(96), 4))))
+            if lt(0, get(98)) {
+              expect(40)
+              put(99, 0)
+              while lt(get(99), get(98)) {
+                chk(eq(get(2), 1))
+                put(74, get(3))
+                put(75, get(4))
+                next_tok()
+                if bnot(eq(get(75), 33)) {
+                  put(76, add_local(get(74), 0, 0))
+                  emit_load_loc(get(92))
+                  eb(80) eb(104) e32(add(1, get(99)))
+                  emit_ext_call(get_rt_ext(6), 2)
+                  emit_store_loc(get(76))
+                }
+                inc(99)
+                if lt(get(99), get(98)) { expect(44) }
+              }
+              expect(41)
+            } else {
+              if eq(get(2), 40) { next_tok() expect(41) }
+            }
+          } else {
+            put(97, find_const(get(22), get(95)))
+            chk(gte(get(97), 0))
+            emit_load_loc(get(92))
+            eb(61) e32(get(add(2810002, mul(get(97), 4))))
+            eb2(15, 133)
+            put(94, e32(0))
+          }
+        }
+      }
+      expect(201)
+      spush(get(92))
+      spush(get(93))
+      spush(get(94))
+      if eq(get(2), 123) { pnode(7, 0, 0) } else { pnode(0, 1, 0) }
+      put(94, spop())
+      put(28, spop())
+      put(92, spop())
+      eb(233)
+      put(95, e32(0))
+      spush(get(95))
+      if gte(get(94), 0) { patch_rel(get(94)) }
+      spush(get(92))
+      if eq(get(2), 44) { next_tok() }
+    }
+    expect(125)
+    spop()
+    eb(233) emit_jmp_trap(get(24))
+    put(95, spop())
+    while gte(get(95), 0) {
+      patch_rel(get(95))
+      put(95, spop())
+    }
+    put(28, spop())
+    put(34, 0)
+  }
+
+  // mode 6: if expression
+  if eq(mode, 6) {
+    expect_kw(22)
+    pnode(0, 1, 0)
+    eb4(133, 192, 15, 132)
+    spush(e32(0))
+    pnode(7, 0, 0)
+    expect_kw(23)
+    eb(233)
+    put(92, e32(0))
+    patch_rel(spop())
+    spush(get(92))
+    if is_kw(22) { pnode(6, 0, 0) } else { pnode(7, 0, 0) }
+    patch_rel(spop())
+  }
+
+  // mode 7: block { stmts }
+  if eq(mode, 7) {
+    chk(lt(get(38), 64))
+    inc(38)
+    spush(get(28))
+    expect(123)
+    while land(bnot(eq(get(2), 125)), bnot(eq(get(2), 0))) {
+      pnode(8, 0, 0)
+    }
+    expect(125)
+    put(28, spop())
+    dec(38)
+  }
+
+  // mode 8: stmt dispatch part 1
+  if eq(mode, 8) {
+    if eq(get(2), 59) { next_tok() } else {
+      if lor(is_kw(18), is_kw(19)) { pnode(12, 0, 0) } else {
+        if is_kw(21) {
+          next_tok()
+          chk(eq(get(2), 1))
+          put(92, get(3))
+          next_tok()
+          pnode(13, get(92), 0)
+        } else {
+          if is_kw(22) { pnode(10, 0, 0) } else {
+            if is_kw(24) { pnode(11, 0, 0) } else {
+              pnode(9, 0, 0)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // mode 9: stmt dispatch part 2
+  if eq(mode, 9) {
+    if is_kw(25) { // break
+      chk(lt(0, get(32)))
+      next_tok()
+      if eq(get(2), 59) { next_tok() }
+      eb(233)
+      put(92, e32(0))
+      chk(lt(get(33), 800))
+      put(add(1600, mul(get(33), 2)), get(32))
+      put(add(1601, mul(get(33), 2)), get(92))
+      inc(33)
+    } else {
+      if is_kw(26) { // continue
+        chk(lt(0, get(32)))
+        next_tok()
+        if eq(get(2), 59) { next_tok() }
+        put(92, get(add(3200, sub(get(32), 1))))
+        eb(233) e32(sub(get(92), add(get(7), 4)))
+      } else {
+        if is_kw(28) { // geis
+          next_tok()
+          pnode(0, 1, 0)
+          if eq(get(2), 59) { next_tok() }
+          eb2(133, 192)
+          emit_jz_trap2()
+        } else {
+          if is_kw(27) { // return
+            next_tok()
+            if lor(eq(get(2), 125), eq(get(2), 59)) {
+              emit_mov_imm(0)
+            } else {
+              pnode(0, 1, 0)
+            }
+            if eq(get(2), 59) { next_tok() }
+            emit_epilogue()
+          } else {
+            if is_kw(29) {
+              pnode(5, 0, 0)
+              if eq(get(2), 59) { next_tok() }
+            } else {
+              if land(eq(get(2), 1), try_peek_assign()) {
+                put(92, get(3))
+                next_tok()
+                pnode(13, get(92), 0)
+              } else {
+                pnode(0, 1, 0)
+                if eq(get(2), 59) { next_tok() }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // mode 10: if stmt
+  if eq(mode, 10) {
+    expect_kw(22)
+    pnode(0, 1, 0)
+    eb4(133, 192, 15, 132)
+    spush(e32(0))
+    pnode(7, 0, 0)
+    if is_kw(23) {
+      next_tok()
+      eb(233)
+      put(92, e32(0))
+      patch_rel(spop())
+      spush(get(92))
+      if is_kw(22) { pnode(10, 0, 0) } else { pnode(7, 0, 0) }
+      patch_rel(spop())
+    } else {
+      patch_rel(spop())
+    }
+  }
+
+  // mode 11: while stmt
+  if eq(mode, 11) {
+    expect_kw(24)
+    chk(lt(get(32), 32))
+    put(92, get(7))
+    put(add(3200, get(32)), get(92))
+    inc(32)
+    spush(get(92))
+    pnode(0, 1, 0)
+    eb4(133, 192, 15, 132)
+    spush(e32(0))
+    pnode(7, 0, 0)
+    put(93, spop())
+    put(92, spop())
+    eb(233) e32(sub(get(92), add(get(7), 4)))
+    patch_rel(get(93))
+    while land(lt(0, get(33)), eq(get(add(1600, mul(sub(get(33), 1), 2))), get(32))) {
+      dec(33)
+      patch_rel(get(add(1601, mul(get(33), 2))))
+    }
+    dec(32)
+  }
+
+  // mode 12: let / bind
+  if eq(mode, 12) {
+    next_tok()
+    put(92, 0)
+    if is_kw(20) { put(92, 1) next_tok() }
+    chk(eq(get(2), 1))
+    spush(get(3))
+    spush(get(92))
+    next_tok()
+    put(93, 0)
+    if eq(get(2), 58) { next_tok() put(93, parse_type()) }
+    spush(get(93))
+    expect(61)
+    pnode(0, 1, 0)
+    put(93, spop())
+    if eq(get(93), 0) { put(93, get(34)) }
+    put(92, spop())
+    put(94, spop())
+    put(95, add_local(get(94), get(93), get(92)))
+    emit_store_loc(get(95))
+    if eq(get(2), 59) { next_tok() }
+  }
+
+  // mode 13: assign from sym (a = lsym)
+  if eq(mode, 13) {
+    put(92, find_local(a))
+    chk(gte(get(92), 0))
+    if eq(get(2), 61) {
+      spush(get(92))
+      next_tok()
+      pnode(0, 1, 0)
+      emit_store_loc(spop())
+    } else {
+      emit_load_loc(get(92))
+      put(34, get(add(2870002, mul(get(92), 4))))
+      spush(1)
+      while spop() {
+        expect(46)
+        chk(eq(get(2), 1))
+        put(94, get(3))
+        next_tok()
+        put(95, -1)
+        if land(gte(get(34), 1000), lt(get(34), 2000)) {
+          put(95, find_sfield(sub(get(34), 1000), get(94)))
+        } else {
+          put(95, find_field_any(get(94)))
+        }
+        chk(gte(get(95), 0))
+        if eq(get(2), 61) {
+          eb(80)
+          spush(get(add(2825001, mul(get(95), 3))))
+          next_tok()
+          pnode(0, 1, 0)
+          eb3(139, 12, 36)
+          eb(81)
+          eb(104) e32(spop())
+          eb(80)
+          emit_ext_call(get_rt_ext(7), 3)
+          eb(88)
+          spush(0)
+        } else {
+          eb(80)
+          eb(104) e32(get(add(2825001, mul(get(95), 3))))
+          put(96, get(add(2825002, mul(get(95), 3))))
+          emit_ext_call(get_rt_ext(6), 2)
+          put(34, get(96))
+          spush(1)
+        }
+      }
+    }
+    if eq(get(2), 59) { next_tok() }
+  }
+
+  // mode 14: parse_call_args (returns argc in cell 40)
+  if eq(mode, 14) {
+    expect(40)
+    spush(0)
+    if bnot(eq(get(2), 41)) {
+      spush(1)
+      while spop() {
+        pnode(0, 1, 0)
+        eb(80)
+        put(91, add(spop(), 1))
+        chk(lte(get(91), 8))
+        spush(get(91))
+        if eq(get(2), 44) { next_tok() spush(1) } else { spush(0) }
+      }
+    }
+    expect(41)
+    put(40, spop())
+  }
+
+  // mode 15: positional struct constructor (a = sidx)
+  if eq(mode, 15) {
+    put(92, get(add(2820002, mul(a, 4))))
+    spush(a)
+    spush(get(92))
+    emit_mov_imm(mul(get(92), 4))
+    eb(80)
+    emit_ext_call(get_rt_ext(5), 1)
+    eb(80)
+    expect(40)
+    spush(0)
+    while lt(speek(0), speek(1)) {
+      pnode(0, 1, 0)
+      eb3(139, 12, 36)
+      eb(81)
+      eb(104) e32(speek(0))
+      eb(80)
+      emit_ext_call(get_rt_ext(7), 3)
+      put(93, add(spop(), 1))
+      spush(get(93))
+      if lt(speek(0), speek(1)) { expect(44) }
+    }
+    expect(41)
+    eb(88)
+    spop()
+    spop()
+    put(34, add(1000, spop()))
+  }
+
+  // mode 16: named-field struct constructor (a = sidx)
+  if eq(mode, 16) {
+    put(92, get(add(2820002, mul(a, 4))))
+    spush(a)
+    emit_mov_imm(mul(get(92), 4))
+    eb(80)
+    emit_ext_call(get_rt_ext(5), 1)
+    eb(80)
+    expect(123)
+    while bnot(eq(get(2), 125)) {
+      chk(eq(get(2), 1))
+      put(93, find_sfield(speek(0), get(3)))
+      chk(gte(get(93), 0))
+      spush(get(add(2825001, mul(get(93), 3))))
+      next_tok()
+      expect(58)
+      pnode(0, 1, 0)
+      eb3(139, 12, 36)
+      eb(81)
+      eb(104) e32(spop())
+      eb(80)
+      emit_ext_call(get_rt_ext(7), 3)
+      if eq(get(2), 44) { next_tok() }
+    }
+    expect(125)
+    eb(88)
+    put(34, add(1000, spop()))
+  }
+
+  // mode 17: enum variant constructor (a = vidx)
+  if eq(mode, 17) {
+    put(92, get(add(2845003, mul(a, 4))))
+    spush(a)
+    spush(get(92))
+    emit_mov_imm(mul(add(1, get(92)), 4))
+    eb(80)
+    emit_ext_call(get_rt_ext(5), 1)
+    eb(80)
+    eb3(139, 12, 36)
+    eb(81) eb2(106, 0)
+    eb(104) e32(get(add(2845002, mul(speek(1), 4))))
+    emit_ext_call(get_rt_ext(7), 3)
+    if lt(0, speek(0)) {
+      expect(40)
+      spush(0)
+      while lt(speek(0), speek(1)) {
+        pnode(0, 1, 0)
+        eb3(139, 12, 36)
+        eb(81)
+        eb(104) e32(add(1, speek(0)))
+        eb(80)
+        emit_ext_call(get_rt_ext(7), 3)
+        put(93, add(spop(), 1))
+        spush(get(93))
+        if lt(speek(0), speek(1)) { expect(44) }
+      }
+      expect(41)
+      spop()
+    } else {
+      if eq(get(2), 40) { next_tok() expect(41) }
+    }
+    eb(88)
+    spop()
+    put(94, spop())
+    put(34, add(2000, get(add(2845001, mul(get(94), 4)))))
+  }
+
+  // mode 18: builtin call (a = kw)
+  if eq(mode, 18) {
+    expect(40)
+    put(34, 0)
+    if eq(a, 40) { expect(41) emit_ext_call(get_rt_ext(0), 0) }
+    if eq(a, 41) { pnode(0, 1, 0) expect(41) eb(80) emit_ext_call(get_rt_ext(1), 1) }
+    if eq(a, 42) { pnode(0, 1, 0) expect(41) eb(80) emit_ext_call(get_rt_ext(2), 1) }
+    if eq(a, 43) { pnode(0, 1, 0) eb(80) expect(44) pnode(0, 1, 0) eb(80) expect(41) emit_ext_call(get_rt_ext(3), 2) }
+    if eq(a, 44) {
+      pnode(0, 1, 0) expect(41)
+      eb4(133, 192, 117, 5)
+      emit_mov_imm(1)
+      eb2(137, 199)
+      emit_mov_imm(231)
+      eb2(15, 5)
+    }
+    if eq(a, 53) {
+      pnode(0, 1, 0) expect(41)
+      eb2(133, 192) eb3(15, 148, 192) eb3(15, 182, 192)
+    }
+    if land(gte(a, 45), bnot(eq(a, 53))) {
+      spush(a)
+      pnode(0, 1, 0)
+      eb(80)
+      expect(44)
+      pnode(0, 1, 0)
+      expect(41)
+      put(95, spop())
+      put(90, 0)
+      if eq(get(95), 45) { put(90, 1) }
+      if eq(get(95), 46) { put(90, 2) }
+      if eq(get(95), 47) { put(90, 3) }
+      if eq(get(95), 48) { put(90, 4) }
+      if lor(eq(get(95), 49), eq(get(95), 50)) { put(90, 5) }
+      if eq(get(95), 51) { put(90, 12) }
+      if eq(get(95), 52) { put(90, 14) }
+      if eq(get(95), 54) { put(90, 6) }
+      if eq(get(95), 55) { put(90, 7) }
+      if eq(get(95), 56) { put(90, 8) }
+      if eq(get(95), 57) { put(90, 9) }
+      if eq(get(95), 58) { put(90, 11) }
+      chk(lt(0, get(90)))
+      emit_binop(get(90))
+    }
+  }
+
+  // mode 19: named call (a = msym, b = nsym)
+  if eq(mode, 19) {
+    spush(a)
+    spush(b)
+    put(96, pnode(14, 0, 0))
+    put(97, spop())
+    put(98, spop())
+    put(34, 0)
+    put(90, 0)
+    if eq(get(98), -1) {
+      put(99, find_extern(get(97)))
+      if gte(get(99), 0) {
+        chk(eq(get(add(2800001, mul(get(99), 4))), get(96)))
+        emit_ext_call(get(99), get(96))
+        put(90, 1)
+      } else {
+        put(99, find_import(get(97)))
+        if gte(get(99), 0) {
+          put(98, get(add(2872001, mul(get(99), 4))))
+          put(97, get(add(2872002, mul(get(99), 4))))
+        }
+      }
+    }
+    if eq(get(90), 0) {
+      put(99, -1)
+      if gte(get(98), 0) {
+        put(99, find_fn_exact(get(98), get(97)))
+      } else {
+        put(99, find_fn_exact(get(22), get(97)))
+        if lt(get(99), 0) { put(99, find_fn_any(get(97))) }
+      }
+      if lt(get(99), 0) {
+        put(99, get_or_add_fn(get(98), get(97), get(96)))
+      } else {
+        put(34, get(add(2760005, mul(get(99), 8))))
+      }
+      emit_user_call(get(99), get(96), get(22))
+    }
+  }
+  return get(40)
+}
+art parse_block()->Int { return pnode(7, 0, 0) }
+
+// --- Top-level declarations ---
+art parse_param_store(idx:Int, disp:Int)->Int {
+  chk(land(gte(idx, 0), lt(idx, 8)))
+  if eq(idx, 0) { eb2(137, 189) e32(disp) }       // mov [rbp+disp], edi
+  if eq(idx, 1) { eb2(137, 181) e32(disp) }       // mov [rbp+disp], esi
+  if eq(idx, 2) { eb2(137, 149) e32(disp) }       // mov [rbp+disp], edx
+  if eq(idx, 3) { eb2(137, 141) e32(disp) }       // mov [rbp+disp], ecx
+  if eq(idx, 4) { eb3(68, 137, 133) e32(disp) }   // mov [rbp+disp], r8d
+  if eq(idx, 5) { eb3(68, 137, 141) e32(disp) }   // mov [rbp+disp], r9d
+  if eq(idx, 6) { eb3(139, 69, 16) eb2(137, 133) e32(disp) } // [rbp+16]
+  if eq(idx, 7) { eb3(139, 69, 24) eb2(137, 133) e32(disp) } // [rbp+24]
+  return 0
+}
+
+art parse_extern_fn()->Int {
+  next_tok() // consume extern
+  chk(lor(is_kw(9), is_kw(10)))
+  next_tok()
+  chk(eq(get(2), 1))
+  spush(get(3)) // name_sym
+  next_tok()
+  expect(40)
+  put(92, 0)
+  while bnot(eq(get(2), 41)) {
+    chk(eq(get(2), 1))
+    next_tok()
+    if eq(get(2), 58) { next_tok() parse_type() }
+    inc(92)
+    chk(lte(get(92), 8))
+    if eq(get(2), 44) { next_tok() }
+  }
+  expect(41)
+  if eq(get(2), 200) { next_tok() parse_type() }
+  if eq(get(2), 59) { next_tok() }
+  reg_extern(spop(), get(92))
+  return 0
+}
+
+art parse_fn()->Int {
+  next_tok() // consume fn / art
+  chk(eq(get(2), 1))
+  put(92, get(3)) // name_sym
+  put(93, land(eq(get(6), 4), eq(pack4(get(5), 4, 0), 232419565))) // is "main"?
+  next_tok()
+  put(28, 0) // loc_cnt = 0
+  put(29, 0) // max_loc = 0
+  expect(40)
+  put(94, 0) // param_cnt
+  while bnot(eq(get(2), 41)) {
+    chk(eq(get(2), 1))
+    spush(get(3))
+    next_tok()
+    put(95, 0)
+    if eq(get(2), 58) { next_tok() put(95, parse_type()) }
+    add_local(spop(), get(95), 1)
+    inc(94)
+    chk(lte(get(94), 8))
+    if eq(get(2), 44) { next_tok() }
+  }
+  expect(41)
+  put(96, 0) // ret_type
+  if eq(get(2), 200) { next_tok() put(96, parse_type()) }
+  put(97, get_or_add_fn(get(22), get(92), get(94)))
+  put(98, add(2760000, mul(get(97), 8)))
+  chk(eq(get(add(get(98), 4)), 0)) // no duplicate definition in same module
+  put(add(get(98), 2), get(94))
+  put(add(get(98), 3), get(7))     // code_off
+  put(add(get(98), 4), 1)          // defined = 1
+  put(add(get(98), 5), get(96))    // ret_type
+  if get(93) { put(23, get(97)) }
+  put(27, get(97))
+  put(30, get(94))
+  // Function prologue
+  eb3(65, 255, 206)  // dec r14d
+  emit_js_trap2()    // js trap2
+  eb(85)             // push rbp
+  eb3(72, 137, 229)  // mov rbp, rsp
+  eb(83)             // push rbx
+  eb3(72, 129, 236)  // sub rsp, imm32 (patched below)
+  put(31, e32(0))
+  // Store incoming params into local slots 0..param_cnt-1
+  put(99, 0)
+  while lt(get(99), get(30)) {
+    parse_param_store(get(99), get(add(2870001, mul(get(99), 4))))
+    inc(99)
+  }
+  put(32, 0) // loop_dep = 0
+  parse_block()
+  // Implicit return 0 fallthrough + epilogue
+  emit_mov_imm(0)
+  emit_epilogue()
+  // Patch frame size: 8 + ((max_loc * 8 + 15) & ~15) so rsp is 16-byte aligned!
+  put(99, add(8, mul(shr(add(mul(get(29), 8), 15), 4), 16)))
+  p32(get(31), get(99))
+  return 0
+}
+
+art parse_struct()->Int {
+  next_tok() // consume struct / form
+  chk(eq(get(2), 1))
+  chk(lt(get(15), 512))
+  put(92, get(15))
+  inc(15)
+  put(93, add(2820000, mul(get(92), 4)))
+  put(get(93), get(3))       // name_sym
+  put(add(get(93), 1), get(16)) // field_start
+  put(add(get(93), 3), get(22)) // mod_sym
+  next_tok()
+  // Support both `{ f: T, ... }` and `(f: T, ...)` (Runelle form syntax!)
+  put(94, 125)
+  if eq(get(2), 40) { put(94, 41) next_tok() } else { expect(123) }
+  put(95, 0) // fcnt
+  while bnot(eq(get(2), get(94))) {
+    chk(eq(get(2), 1))
+    chk(lt(get(16), 4096))
+    put(96, add(2825000, mul(get(16), 3)))
+    put(get(96), get(3))
+    put(add(get(96), 1), get(95))
+    next_tok()
+    put(97, 0)
+    if eq(get(2), 58) { next_tok() put(97, parse_type()) }
+    put(add(get(96), 2), get(97))
+    inc(16)
+    inc(95)
+    if lor(eq(get(2), 44), eq(get(2), 59)) { next_tok() }
+  }
+  expect(get(94))
+  put(add(get(93), 2), get(95))
+  if eq(get(2), 59) { next_tok() }
+  return 0
+}
+
+art parse_enum()->Int {
+  next_tok() // consume enum / aspect
+  chk(eq(get(2), 1))
+  chk(lt(get(17), 512))
+  put(92, get(17))
+  inc(17)
+  put(93, add(2840000, mul(get(92), 4)))
+  put(get(93), get(3))
+  put(add(get(93), 1), get(18))
+  put(add(get(93), 3), get(22))
+  next_tok()
+  expect(123)
+  put(94, 0) // tag / vcnt
+  while bnot(eq(get(2), 125)) {
+    chk(eq(get(2), 1))
+    chk(lt(get(18), 4096))
+    put(95, add(2845000, mul(get(18), 4)))
+    put(get(95), get(3))       // vname
+    put(add(get(95), 1), get(92)) // eidx
+    put(add(get(95), 2), get(94)) // tag
+    next_tok()
+    put(96, 0) // payload_cnt
+    if eq(get(2), 40) {
+      next_tok()
+      while bnot(eq(get(2), 41)) {
+        chk(eq(get(2), 1))
+        next_tok()
+        if eq(get(2), 58) { next_tok() parse_type() }
+        inc(96)
+        chk(lte(get(96), 8))
+        if eq(get(2), 44) { next_tok() }
+      }
+      expect(41)
+    }
+    put(add(get(95), 3), get(96))
+    inc(18)
+    inc(94)
+    if lor(eq(get(2), 44), eq(get(2), 59)) { next_tok() }
+  }
+  expect(125)
+  put(add(get(93), 2), get(94))
+  if eq(get(2), 59) { next_tok() }
+  return 0
+}
+
+art parse_const_decl()->Int {
+  next_tok() // consume const / rune
+  chk(eq(get(2), 1))
+  spush(get(3))
+  next_tok()
+  if eq(get(2), 58) { next_tok() parse_type() }
+  expect(61)
+  put(92, parse_const_expr())
+  add_const(get(22), spop(), get(92))
+  if eq(get(2), 59) { next_tok() }
+  return 0
+}
+
+art parse_import_decl()->Int {
+  next_tok() // consume import / access
+  chk(eq(get(2), 1))
+  put(92, get(3)) // mod_sym
+  next_tok()
+  if lor(eq(get(2), 46), eq(get(2), 202)) {
+    next_tok()
+    chk(eq(get(2), 1))
+    put(93, get(3)) // target_sym
+    next_tok()
+    add_import(get(93), get(92), get(93))
+  }
+  if eq(get(2), 59) { next_tok() }
+  return 0
+}
+
+art parse_top_decl()->Int {
+  if is_kw(11) { parse_extern_fn() } else {
+    if lor(is_kw(9), is_kw(10)) { parse_fn() } else {
+      if lor(is_kw(12), is_kw(13)) { parse_const_decl() } else {
+        if lor(is_kw(14), is_kw(15)) { parse_struct() } else {
+          if lor(is_kw(16), is_kw(17)) { parse_enum() } else { die() }
+        }
+      }
+    }
+  }
+  return 0
+}
+
+art parse_top_item()->Int {
+  if eq(get(2), 59) { next_tok() } else {
+    if lor(is_kw(1), is_kw(2)) { // system / program
+      next_tok()
+      put(22, 0)
+      put(39, 0)
+      if eq(get(2), 59) { next_tok() }
+    } else {
+      if lor(is_kw(3), is_kw(4)) { // module / domain
+        next_tok()
+        chk(eq(get(2), 1))
+        put(22, get(3))
+        put(39, 1)
+        next_tok()
+        if eq(get(2), 59) { next_tok() }
+      } else {
+        if lor(is_kw(5), is_kw(6)) { parse_import_decl() } else {
+          if lor(is_kw(7), is_kw(8)) { next_tok() parse_top_item() } else {
+            parse_top_decl()
+          }
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// --- Post-parse fixup resolution ---
+art resolve_fixups()->Int {
+  chk(gte(get(23), 0)) // must have main()!
+  put(92, get(add(2760003, mul(get(23), 8)))) // main code_off
+  p32(get(26), sub(get(92), add(get(26), 4)))
+  put(93, 0)
+  while lt(get(93), get(19)) {
+    put(94, add(4000000, mul(get(93), 4)))
+    put(95, get(get(94)))          // code_off
+    put(96, get(add(get(94), 1)))  // fn_idx
+    put(97, get(add(get(94), 2)))  // argc
+    put(98, get(add(get(94), 3)))  // caller mod_sym
+    put(99, add(2760000, mul(get(96), 8)))
+    if get(add(get(99), 4)) {
+      chk(eq(get(add(get(99), 2)), get(97)))
+      p32(get(95), sub(get(add(get(99), 3)), add(get(95), 4)))
+    } else {
+      // Unresolved forward stub: check extern, caller module, then any defined fn
+      put(74, get(get(99))) // name_sym
+      put(75, find_extern(get(74)))
+      if gte(get(75), 0) {
+        chk(eq(get(add(2800001, mul(get(75), 4))), get(97)))
+        use_extern(get(75))
+        add_reloc(get(95), 4, get(75), -4)
+      } else {
+        put(76, find_fn_exact(get(98), get(74)))
+        if lor(lt(get(76), 0), eq(get(add(2760004, mul(get(76), 8))), 0)) {
+          put(76, find_fn_any(get(74)))
+        }
+        chk(gte(get(76), 0))
+        chk(eq(get(add(2760002, mul(get(76), 8))), get(97)))
+        p32(get(95), sub(get(add(2760003, mul(get(76), 8))), add(get(95), 4)))
+      }
+    }
+    inc(93)
+  }
+  return 0
+}
+
+// --- Direct ELF64 Relocatable Object (.o) Emitter (Zero GNU as!) ---
+art w8(v:Int)->Int { return write(band(v, 255)) }
+art w16(v:Int)->Int { w8(v) return w8(shr(v, 8)) }
+art w32(v:Int)->Int {
+  w8(v) w8(shr(v, 8)) w8(shr(v, 16)) return w8(shr(v, 24))
+}
+art w64u(v:Int)->Int { w32(v) return w32(0) }
+art w64s(v:Int)->Int {
+  w32(v)
+  if lt(v, 0) { w32(-1) } else { w32(0) }
+  return 0
+}
+art wpad8(n:Int)->Int {
+  put(74, band(sub(8, band(n, 7)), 7))
+  while lt(0, get(74)) { w8(0) dec(74) }
+  return 0
+}
+art align8(n:Int)->Int { return add(n, band(sub(8, band(n, 7)), 7)) }
+
+// .strtab builder: cells 5200000.., len in cell 35
+art st_b(c:Int)->Int {
+  chk(lt(get(35), 524288))
+  put(add(5200000, get(35)), band(c, 255))
+  return inc(35)
+}
+art st_b4(a:Int, b:Int, c:Int, d:Int)->Int { st_b(a) st_b(b) st_b(c) return st_b(d) }
+art st_add_sym(sym:Int)->Int {
+  put(74, get(35))
+  put(75, get(add(2625000, mul(sym, 4)))) // pool_off
+  put(76, get(add(2625001, mul(sym, 4)))) // len
+  put(77, 0)
+  while lt(get(77), get(76)) {
+    st_b(get(add(2100000, add(get(75), get(77)))))
+    inc(77)
+  }
+  st_b(0)
+  return get(74)
+}
+
+art emit_shdr(name:Int, typ:Int, flags:Int, off:Int, sz:Int, lnk:Int, info:Int, aln:Int)->Int {
+  w32(name) w32(typ) w64u(flags) w64u(0) w64u(off) w64u(sz)
+  w32(lnk) w32(info) w64u(aln)
+  if lor(eq(typ, 2), eq(typ, 4)) { w64u(24) } else { w64u(0) }
+  return 0
+}
+art emit_sym(name:Int, info:Int, shndx:Int, val:Int, sz:Int)->Int {
+  w32(name) w8(info) w8(0) w16(shndx) w64u(val) return w64u(sz)
+}
+art wsh_b4(a:Int, b:Int, c:Int, d:Int)->Int { w8(a) w8(b) w8(c) return w8(d) }
+
+art emit_elf64()->Int {
+  // Build .strtab: "\0runelle_stage4_entry\0" + each used extern symbol
+  put(35, 0)
+  st_b(0)
+  // Entry symbol at strtab offset 1: "runelle_stage4_entry"
+  st_b4(114, 117, 110, 101) // rune
+  st_b4(108, 108, 101, 95)  // lle_
+  st_b4(115, 116, 97, 103)  // stag
+  st_b4(101, 52, 95, 101)   // e4_e
+  st_b4(110, 116, 114, 121) // ntry
+  st_b(0)
+  // Assign ELF symbol indices (4, 5, ...) and strtab offsets to used externs
+  put(36, 0) // used_ext_cnt
+  put(78, 0)
+  while lt(get(78), get(13)) {
+    put(79, add(2800000, mul(get(78), 4)))
+    if get(add(get(79), 3)) {
+      put(add(get(79), 2), add(4, get(36))) // elf_sym_idx
+      // Store strtab offset temporarily in cells 5800000 + used_idx
+      put(add(5800000, get(36)), st_add_sym(get(get(79))))
+      inc(36)
+    }
+    inc(78)
+  }
+  // Section count: 7 if reloc_cnt == 0 (zero relocs!), else 8
+  put(80, 7)
+  if lt(0, get(20)) { put(80, 8) }
+  put(81, add(64, mul(get(80), 64)))       // text_off (512 or 576, 16-byte aligned)
+  put(82, align8(add(get(81), get(7))))    // rodata_off
+  put(83, align8(add(get(82), get(9))))    // symtab_off
+  put(84, add(4, get(36)))                 // sym_cnt
+  put(85, mul(get(84), 24))                // symtab_sz
+  put(86, add(get(83), get(85)))           // strtab_off
+  put(87, align8(add(get(86), get(35))))   // shstrtab_off
+  put(88, 68)                              // shstrtab_sz
+  put(89, align8(add(get(87), get(88))))   // rela_off
+
+  // 1. Elf64_Ehdr (64 bytes)
+  w32(1179403647) // \x7fELF
+  w8(2) w8(1) w8(1) w8(0) // ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_NONE
+  w32(0) w32(0)           // e_ident padding
+  w16(1) w16(62)          // ET_REL, EM_X86_64
+  w32(1)                  // e_version
+  w64u(0) w64u(0)         // e_entry, e_phoff
+  w64u(64)                // e_shoff = 64
+  w32(0)                  // e_flags
+  w16(64) w16(0) w16(0)   // e_ehsize, e_phentsize, e_phnum
+  w16(64) w16(get(80)) w16(5) // e_shentsize=64, e_shnum, e_shstrndx=5
+
+  // 2. Section Header Table
+  // [0] NULL
+  emit_shdr(0, 0, 0, 0, 0, 0, 0, 0)
+  // [1] .text
+  emit_shdr(1, 1, 6, get(81), get(7), 0, 0, 16)
+  // [2] .rodata
+  emit_shdr(7, 1, 2, get(82), get(9), 0, 0, 8)
+  // [3] .symtab (sh_link=4 .strtab, sh_info=3 first global sym)
+  emit_shdr(15, 2, 0, get(83), get(85), 4, 3, 8)
+  // [4] .strtab
+  emit_shdr(23, 3, 0, get(86), get(35), 0, 0, 1)
+  // [5] .shstrtab
+  emit_shdr(31, 3, 0, get(87), get(88), 0, 0, 1)
+  // [6] .note.GNU-stack (RW non-exec stack)
+  emit_shdr(41, 1, 0, get(89), 0, 0, 0, 1)
+  // [7] .rela.text (only when reloc_cnt > 0!)
+  if eq(get(80), 8) {
+    emit_shdr(57, 4, 64, get(89), mul(get(20), 24), 3, 1, 8)
+  }
+
+  // 3. .text bytes + pad8
+  put(78, 0)
+  while lt(get(78), get(7)) { w8(get(add(6000000, get(78)))) inc(78) }
+  wpad8(get(7))
+
+  // 4. .rodata bytes + pad8
+  put(78, 0)
+  while lt(get(78), get(9)) { w8(get(add(3300000, get(78)))) inc(78) }
+  wpad8(get(9))
+
+  // 5. .symtab (local: UNDEF, .text, .rodata; global: runelle_stage4_entry, used externs)
+  emit_sym(0, 0, 0, 0, 0)        // [0] STN_UNDEF
+  emit_sym(0, 3, 1, 0, 0)        // [1] .text section (LOCAL | SECTION)
+  emit_sym(0, 3, 2, 0, 0)        // [2] .rodata section (LOCAL | SECTION)
+  emit_sym(1, 18, 1, 0, get(7))  // [3] runelle_stage4_entry (GLOBAL | FUNC)
+  put(78, 0)
+  while lt(get(78), get(36)) {
+    emit_sym(get(add(5800000, get(78))), 16, 0, 0, 0) // GLOBAL | NOTYPE, SHN_UNDEF
+    inc(78)
+  }
+
+  // 6. .strtab + pad8
+  put(78, 0)
+  while lt(get(78), get(35)) { w8(get(add(5200000, get(78)))) inc(78) }
+  wpad8(get(35))
+
+  // 7. .shstrtab (exact 68 bytes) + pad8
+  wsh_b4(0, 46, 116, 101)    // \0.te
+  wsh_b4(120, 116, 0, 46)    // xt\0.
+  wsh_b4(114, 111, 100, 97)  // roda
+  wsh_b4(116, 97, 0, 46)     // ta\0.
+  wsh_b4(115, 121, 109, 116) // symt
+  wsh_b4(97, 98, 0, 46)      // ab\0.
+  wsh_b4(115, 116, 114, 116) // strt
+  wsh_b4(97, 98, 0, 46)      // ab\0.
+  wsh_b4(115, 104, 115, 116) // shst
+  wsh_b4(114, 116, 97, 98)   // rtab
+  wsh_b4(0, 46, 110, 111)    // \0.no
+  wsh_b4(116, 101, 46, 71)   // te.G
+  wsh_b4(78, 85, 45, 115)    // NU-s
+  wsh_b4(116, 97, 99, 107)   // tack
+  wsh_b4(0, 46, 114, 101)    // \0.re
+  wsh_b4(108, 97, 46, 116)   // la.t
+  wsh_b4(101, 120, 116, 0)   // ext\0
+  wpad8(get(88))
+
+  // 8. .rela.text (24 bytes per Elf64_Rela entry)
+  if eq(get(80), 8) {
+    put(78, 0)
+    while lt(get(78), get(20)) {
+      put(79, add(4600000, mul(get(78), 4)))
+      put(90, get(get(79)))          // r_offset
+      put(91, get(add(get(79), 1)))  // rtype (2 or 4)
+      put(92, get(add(get(79), 2)))  // target
+      put(93, get(add(get(79), 3)))  // r_addend
+      if eq(get(91), 2) {
+        put(94, 2) // .rodata section symbol
+      } else {
+        put(94, get(add(2800002, mul(get(92), 4)))) // extern elf_sym_idx
+      }
+      w64u(get(90))
+      w32(get(91)) w32(get(94)) // r_info = (sym << 32) | rtype
+      w64s(get(93))
+      inc(78)
+    }
+  }
+  return 0
+}
+
+// --- Main Driver ---
+art main()->Int {
+  // Read full input source (up to 2,093,056 bytes = ~2 MiB!)
+  put(0, 0)
+  put(92, read())
+  while gte(get(92), 0) {
+    chk(lt(get(0), 2093056))
+    put(add(4096, get(0)), get(92))
+    inc(0)
+    put(92, read())
+  }
+  put(23, -1) // main_fn = -1
+
+  // Emit runelle_stage4_entry stub at .text offset 0
+  eb(85)             // push rbp
+  eb3(72, 137, 229)  // mov rbp, rsp
+  eb2(65, 86)        // push r14
+  eb(83)             // push rbx
+  eb2(65, 190) e32(4096) // mov r14d, 4096 (call depth limit)
+  eb(232)            // call main
+  put(26, e32(0))    // entry_call_off
+  eb(91)             // pop rbx
+  eb2(65, 94)        // pop r14
+  eb(93)             // pop rbp
+  eb(195)            // ret
+
+  // Emit __r4_trap2 (exit 2: safety/bounds/geis/recursion)
+  put(24, get(7))
+  eb(191) e32(2)     // mov edi, 2
+  eb(184) e32(231)   // mov eax, 231 (SYS_exit_group)
+  eb2(15, 5)         // syscall
+
+  // Emit __r4_trap3 (exit 3: overflow/div0)
+  put(25, get(7))
+  eb(191) e32(3)     // mov edi, 3
+  eb(184) e32(231)   // mov eax, 231
+  eb2(15, 5)         // syscall
+
+  // Parse and compile all concatenated top-level units
+  next_tok()
+  while bnot(eq(get(2), 0)) {
+    parse_top_item()
+  }
+
+  resolve_fixups()
+  emit_elf64()
+  return 0
+}

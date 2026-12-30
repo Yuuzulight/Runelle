@@ -22,7 +22,7 @@ function frameSizeFor(slotsLength) {
   return Math.ceil((slotsLength * 4) / 16) * 16;
 }
 
-function encodeLinuxX64(frames, options) {
+function encodeLinuxX64(frames, options, debugCollector = null) {
   const limits = resolveLimits(options);
   const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
   const bytes = [], fixups = [], labels = new Map();
@@ -58,6 +58,7 @@ function encodeLinuxX64(frames, options) {
 
   function block({ steps, result, results }, storeOuts = null, numParams = 0) {
     for (const s of steps) {
+      if (debugCollector && s.span) debugCollector.recordStep(bytes.length, s.span);
       if (s.cost) {
         if (s.cost <= 127) { emit('83ef'); bytes.push(s.cost); }
         else { emit('81ef'); word(s.cost); }
@@ -214,9 +215,11 @@ function encodeLinuxX64(frames, options) {
 
   const entryId = frames.length - 1;
   // Outer SysV trampoline: saves/restores callee-saved r13, binds read-only frame pointer.
+  if (debugCollector) debugCollector.startTrampoline(bytes.length);
   emit('554889e54883ec10');    // push rbp; mov rbp, rsp; sub rsp, 16
   emit('4c896df8');            // mov QWORD PTR [rbp-8], r13
   emit('4989f5');              // mov r13, rsi
+  if (debugCollector) debugCollector.trampolinePrologueEnd(bytes.length, false);
   emit('81ff'); word(MAX_FUEL); branch('0f87', 'outer_limit');
   branch('e8', entryId);
   branch('0f82', 'outer_done'); // fault returned with CF=1; rax already zero-extended
@@ -226,6 +229,7 @@ function encodeLinuxX64(frames, options) {
   emit('89fa');                // mov edx, edi
   emit('4c8b6df8');            // mov r13, QWORD PTR [rbp-8]
   emit('c9c3');                // leave; ret
+  if (debugCollector) debugCollector.endTrampoline(bytes.length);
 
   // Shared fault stubs for all internal frames (F0..F_entry).
   // Every internal frame unwinds via CF=1 without touching r13.
@@ -239,10 +243,13 @@ function encodeLinuxX64(frames, options) {
   for (let id = 0; id < frames.length; id++) {
     const fsize = frameSizeFor(frames[id].slots.length);
     const isMultiRet = (frames[id].returnArity || 1) > 1;
+    if (debugCollector) debugCollector.startFrame(id, bytes.length);
     mark(id);
     emit('554889e54881ec'); word(fsize); // push rbp; mov rbp, rsp; sub rsp, fsize
+    if (debugCollector) debugCollector.framePrologueEnd(id, bytes.length);
     block(frames[id].body, isMultiRet ? 'sret' : null, frames[id].params.length);
     emit('f8c9c3'); // clc; leave; ret
+    if (debugCollector) debugCollector.endFrame(id, bytes.length);
   }
 
   const text = Buffer.from(bytes);

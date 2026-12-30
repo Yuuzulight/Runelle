@@ -1,0 +1,345 @@
+// Runelle Stage-4 Standard Library: Open-Addressing Checked HashMap (Int->Int & Str->Int)
+module hashmap
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// Header layout (24 bytes = 6 words):
+//   [0]=cap (power of 2), [1]=len (live), [2]=used (live+tombstones),
+//   [3]=states_h (0=empty, 1=occupied, 2=tombstone), [4]=keys_h, [5]=vals_h
+
+fn map_hash_i32(k: Int) -> Int {
+  let lo = k & 65535
+  let hi = (k >> 16) & 65535
+  let mut h = (lo * 26544) ^ (hi * 17389)
+  h = h ^ (h >> 11)
+  h = ((h & 65535) * 22468) ^ ((h >> 16) & 65535)
+  return h & 2147483647
+}
+
+fn map_alloc_cap(cap: Int) -> Int {
+  let m = r4_alloc(24)
+  r4_set32(m, 0, cap)
+  r4_set32(m, 1, 0)
+  r4_set32(m, 2, 0)
+  r4_set32(m, 3, r4_alloc(cap * 4))
+  r4_set32(m, 4, r4_alloc(cap * 4))
+  r4_set32(m, 5, r4_alloc(cap * 4))
+  return m
+}
+
+export fn map_new() -> Int {
+  return map_alloc_cap(16)
+}
+
+export fn map_len(m: Int) -> Int {
+  return r4_get32(m, 1)
+}
+
+fn map_insert_raw(m: Int, key: Int, val: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let mask = cap - 1
+  let states = r4_get32(m, 3)
+  let keys = r4_get32(m, 4)
+  let vals = r4_get32(m, 5)
+  let mut idx = map_hash_i32(key) & mask
+  let mut first_tomb = -1
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 {
+      let dst = if first_tomb >= 0 { first_tomb } else { idx }
+      r4_set32(states, dst, 1)
+      r4_set32(keys, dst, key)
+      r4_set32(vals, dst, val)
+      r4_set32(m, 1, r4_get32(m, 1) + 1)
+      if first_tomb < 0 {
+        r4_set32(m, 2, r4_get32(m, 2) + 1)
+      }
+      return 1
+    }
+    if st == 1 && r4_get32(keys, idx) == key {
+      r4_set32(vals, idx, val)
+      return 0
+    }
+    if st == 2 && first_tomb < 0 {
+      first_tomb = idx
+    }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  geis first_tomb >= 0
+  r4_set32(states, first_tomb, 1)
+  r4_set32(keys, first_tomb, key)
+  r4_set32(vals, first_tomb, val)
+  r4_set32(m, 1, r4_get32(m, 1) + 1)
+  return 1
+}
+
+fn map_rehash(m: Int, new_cap: Int) -> Int {
+  let old_cap = r4_get32(m, 0)
+  let old_states = r4_get32(m, 3)
+  let old_keys = r4_get32(m, 4)
+  let old_vals = r4_get32(m, 5)
+  r4_set32(m, 0, new_cap)
+  r4_set32(m, 1, 0)
+  r4_set32(m, 2, 0)
+  r4_set32(m, 3, r4_alloc(new_cap * 4))
+  r4_set32(m, 4, r4_alloc(new_cap * 4))
+  r4_set32(m, 5, r4_alloc(new_cap * 4))
+  let mut i = 0
+  while i < old_cap {
+    if r4_get32(old_states, i) == 1 {
+      map_insert_raw(m, r4_get32(old_keys, i), r4_get32(old_vals, i))
+    }
+    i = i + 1
+  }
+  r4_free(old_states)
+  r4_free(old_keys)
+  r4_free(old_vals)
+  return 0
+}
+
+export fn map_put(m: Int, key: Int, val: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let used = r4_get32(m, 2)
+  if used * 10 >= cap * 6 {
+    let mut ncap = cap * 2
+    if r4_get32(m, 1) * 4 < cap { ncap = cap }
+    map_rehash(m, ncap)
+  }
+  return map_insert_raw(m, key, val)
+}
+
+fn map_find_slot(m: Int, key: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let mask = cap - 1
+  let states = r4_get32(m, 3)
+  let keys = r4_get32(m, 4)
+  let mut idx = map_hash_i32(key) & mask
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 { return -1 }
+    if st == 1 && r4_get32(keys, idx) == key { return idx }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  return -1
+}
+
+export fn map_has(m: Int, key: Int) -> Int {
+  return map_find_slot(m, key) >= 0
+}
+
+export fn map_get(m: Int, key: Int) -> Int {
+  let slot = map_find_slot(m, key)
+  geis slot >= 0
+  return r4_get32(r4_get32(m, 5), slot)
+}
+
+export fn map_get_or(m: Int, key: Int, def_val: Int) -> Int {
+  let slot = map_find_slot(m, key)
+  if slot < 0 { return def_val }
+  return r4_get32(r4_get32(m, 5), slot)
+}
+
+export fn map_del(m: Int, key: Int) -> Int {
+  let slot = map_find_slot(m, key)
+  if slot < 0 { return 0 }
+  r4_set32(r4_get32(m, 3), slot, 2)
+  r4_set32(m, 1, r4_get32(m, 1) - 1)
+  return 1
+}
+
+export fn map_free(m: Int) -> Int {
+  r4_free(r4_get32(m, 3))
+  r4_free(r4_get32(m, 4))
+  r4_free(r4_get32(m, 5))
+  return r4_free(m)
+}
+
+// ============================================================================
+// String-keyed HashMap (Str -> Int) with owned string keys
+// ============================================================================
+
+fn smap_hash_str(s: Int) -> Int {
+  let n = r4_len(s)
+  let mut h = 5381
+  let mut i = 0
+  while i < n {
+    h = ((h & 33554431) * 33) ^ r4_get8(s, i)
+    i = i + 1
+  }
+  return h & 2147483647
+}
+
+fn smap_str_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn smap_str_clone(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  if n > 0 { r4_copy(out, 0, s, 0, n) }
+  return out
+}
+
+export fn smap_new() -> Int {
+  return map_alloc_cap(16)
+}
+
+export fn smap_len(m: Int) -> Int {
+  return r4_get32(m, 1)
+}
+
+fn smap_insert_raw(m: Int, key_s: Int, val: Int, clone_key: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let mask = cap - 1
+  let states = r4_get32(m, 3)
+  let keys = r4_get32(m, 4)
+  let vals = r4_get32(m, 5)
+  let mut idx = smap_hash_str(key_s) & mask
+  let mut first_tomb = -1
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 {
+      let dst = if first_tomb >= 0 { first_tomb } else { idx }
+      let stored_k = if clone_key != 0 { smap_str_clone(key_s) } else { key_s }
+      r4_set32(states, dst, 1)
+      r4_set32(keys, dst, stored_k)
+      r4_set32(vals, dst, val)
+      r4_set32(m, 1, r4_get32(m, 1) + 1)
+      if first_tomb < 0 {
+        r4_set32(m, 2, r4_get32(m, 2) + 1)
+      }
+      return 1
+    }
+    if st == 1 && smap_str_eq(r4_get32(keys, idx), key_s) != 0 {
+      r4_set32(vals, idx, val)
+      return 0
+    }
+    if st == 2 && first_tomb < 0 {
+      first_tomb = idx
+    }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  geis first_tomb >= 0
+  let stored_k = if clone_key != 0 { smap_str_clone(key_s) } else { key_s }
+  r4_set32(states, first_tomb, 1)
+  r4_set32(keys, first_tomb, stored_k)
+  r4_set32(vals, first_tomb, val)
+  r4_set32(m, 1, r4_get32(m, 1) + 1)
+  return 1
+}
+
+fn smap_rehash(m: Int, new_cap: Int) -> Int {
+  let old_cap = r4_get32(m, 0)
+  let old_states = r4_get32(m, 3)
+  let old_keys = r4_get32(m, 4)
+  let old_vals = r4_get32(m, 5)
+  r4_set32(m, 0, new_cap)
+  r4_set32(m, 1, 0)
+  r4_set32(m, 2, 0)
+  r4_set32(m, 3, r4_alloc(new_cap * 4))
+  r4_set32(m, 4, r4_alloc(new_cap * 4))
+  r4_set32(m, 5, r4_alloc(new_cap * 4))
+  let mut i = 0
+  while i < old_cap {
+    if r4_get32(old_states, i) == 1 {
+      smap_insert_raw(m, r4_get32(old_keys, i), r4_get32(old_vals, i), 0)
+    }
+    i = i + 1
+  }
+  r4_free(old_states)
+  r4_free(old_keys)
+  r4_free(old_vals)
+  return 0
+}
+
+export fn smap_put(m: Int, key_s: Int, val: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let used = r4_get32(m, 2)
+  if used * 10 >= cap * 6 {
+    let mut ncap = cap * 2
+    if r4_get32(m, 1) * 4 < cap { ncap = cap }
+    smap_rehash(m, ncap)
+  }
+  return smap_insert_raw(m, key_s, val, 1)
+}
+
+fn smap_find_slot(m: Int, key_s: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let mask = cap - 1
+  let states = r4_get32(m, 3)
+  let keys = r4_get32(m, 4)
+  let mut idx = smap_hash_str(key_s) & mask
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 { return -1 }
+    if st == 1 && smap_str_eq(r4_get32(keys, idx), key_s) != 0 { return idx }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  return -1
+}
+
+export fn smap_has(m: Int, key_s: Int) -> Int {
+  return smap_find_slot(m, key_s) >= 0
+}
+
+export fn smap_get(m: Int, key_s: Int) -> Int {
+  let slot = smap_find_slot(m, key_s)
+  geis slot >= 0
+  return r4_get32(r4_get32(m, 5), slot)
+}
+
+export fn smap_get_or(m: Int, key_s: Int, def_val: Int) -> Int {
+  let slot = smap_find_slot(m, key_s)
+  if slot < 0 { return def_val }
+  return r4_get32(r4_get32(m, 5), slot)
+}
+
+export fn smap_del(m: Int, key_s: Int) -> Int {
+  let slot = smap_find_slot(m, key_s)
+  if slot < 0 { return 0 }
+  let keys = r4_get32(m, 4)
+  r4_free(r4_get32(keys, slot))
+  r4_set32(keys, slot, 0)
+  r4_set32(r4_get32(m, 3), slot, 2)
+  r4_set32(m, 1, r4_get32(m, 1) - 1)
+  return 1
+}
+
+export fn smap_free(m: Int) -> Int {
+  let cap = r4_get32(m, 0)
+  let states = r4_get32(m, 3)
+  let keys = r4_get32(m, 4)
+  let mut i = 0
+  while i < cap {
+    if r4_get32(states, i) == 1 {
+      r4_free(r4_get32(keys, i))
+    }
+    i = i + 1
+  }
+  r4_free(states)
+  r4_free(keys)
+  r4_free(r4_get32(m, 5))
+  return r4_free(m)
+}

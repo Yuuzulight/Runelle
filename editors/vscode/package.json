@@ -1,0 +1,96 @@
+{
+  "name": "runelle-vscode",
+  "displayName": "Runelle Language Support",
+  "description": "Production LSP 3.17 language intelligence, diagnostics, formatting, and TextMate syntax highlighting for Runelle (standard and spell-like dialects).",
+  "version": "1.0.0",
+  "publisher": "runelle",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "keywords": [
+    "runelle",
+    "lsp",
+    "spell",
+    "geis",
+    "deterministic",
+    "verified"
+  ],
+  "activationEvents": [
+    "onLanguage:runelle"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "runelle",
+        "aliases": [
+          "Runelle",
+          "runelle"
+        ],
+        "extensions": [
+          ".runelle"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "runelle",
+        "scopeName": "source.runelle",
+        "path": "./syntaxes/runelle.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "runelle.restartServer",
+        "title": "Runelle: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Runelle",
+      "properties": {
+        "runelle.lsp.nodePath": {
+          "type": "string",
+          "default": "node",
+          "description": "Path to the Node.js executable used to launch the Runelle LSP 3.17 server."
+        },
+        "runelle.lsp.serverPath": {
+          "type": "string",
+          "default": "tools/lsp/runelle-lsp.js",
+          "description": "Path to the Runelle LSP stdio server script (relative to workspace root or absolute). Defaults to the full LSP 3.17 server; set to tools/lsp/bin.js for the minimal legacy server."
+        },
+        "runelle.lsp.delimiterHints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include non-destructive delimiter recovery hints alongside syntax diagnostics."
+        },
+        "runelle.lsp.repeatDefinitions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Resolve Go to Definition on callback arguments passed to repeat(...)."
+        },
+        "runelle.lsp.autoResolveStdlib": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically resolve all 9 built-in stdlib/*.runelle modules for diagnostics, hover, completion, and definitions."
+        },
+        "runelle.lsp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces communication between VS Code and the Runelle language server."
+        }
+      }
+    }
+  }
+}

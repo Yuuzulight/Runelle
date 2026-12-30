@@ -1,0 +1,113 @@
+name: RTX 5080 CUDA GPU Qualification & Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Paired benchmark mode (quick = 6 trials, confirm = 15 trials)'
+        required: true
+        default: 'quick'
+        type: choice
+        options:
+          - quick
+          - confirm
+      cuda_arch:
+        description: 'Target CUDA SM architecture (e.g. sm_120 for RTX 5080 Blackwell)'
+        required: true
+        default: 'sm_120'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rtx5080-gpu-qualify:
+    name: Self-Hosted RTX 5080 GPU Qualification
+    runs-on: [self-hosted, linux, gpu, rtx5080]
+    timeout-minutes: 45
+    env:
+      BENCH_MODE: ${{ inputs.mode }}
+      CUDA_ARCH: ${{ inputs.cuda_arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate workflow inputs and probe CUDA toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${BENCH_MODE}" != "quick" && "${BENCH_MODE}" != "confirm" ]]; then
+            echo "ERROR: Invalid mode '${BENCH_MODE}' (expected quick or confirm)" >&2
+            exit 1
+          fi
+          if [[ ! "${CUDA_ARCH}" =~ ^sm_[0-9]{2,3}[a-z]?$ ]]; then
+            echo "ERROR: Invalid cuda_arch '${CUDA_ARCH}' (expected sm_XX, e.g. sm_120)" >&2
+            exit 1
+          fi
+          CUDA_ARCH="${CUDA_ARCH}" bash compiler/cuda-kit/home-rtx5080-all.sh --check
+
+      - name: Run 7-kernel CUDA qualification and paired benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          CUDA_ARCH="${CUDA_ARCH}" bash compiler/cuda-kit/home-rtx5080-all.sh \
+            --mode "${BENCH_MODE}" \
+            --out rtx5080-results.json \
+            --report rtx5080-report.md
+
+      - name: Verify gpuVerified === true and publish Markdown summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+
+          assert.equal(fs.existsSync('rtx5080-results.json'), true, 'Missing rtx5080-results.json');
+          assert.equal(fs.existsSync('rtx5080-report.md'), true, 'Missing rtx5080-report.md');
+
+          const report = JSON.parse(fs.readFileSync('rtx5080-results.json', 'utf8'));
+          assert.equal(report.gpuVerified, true, 'Expected gpuVerified === true on self-hosted GPU runner');
+          assert.equal(report.replayDeterministic, true, 'Expected replayDeterministic === true');
+
+          const expectedKernels = [
+            'add_i32',
+            'add_i32_vec4',
+            'row_sum_i32',
+            'dot_f32_batch',
+            'matmul_i32',
+            'matmul_i32_tiled',
+            'matmul_f32',
+          ];
+          const actualKernels = (report.benchmarks || []).map(b => b.kernel);
+          for (const k of expectedKernels) {
+            assert.equal(actualKernels.includes(k), true, `Missing benchmark kernel: ${k}`);
+            const row = report.benchmarks.find(b => b.kernel === k);
+            assert.equal(typeof row.gpuWarmKernel?.medianMs, 'number', `Missing gpuWarmKernel timing for ${k}`);
+          }
+          console.log(
+            `GPU QUALIFICATION VERIFIED: device=${report.device} arch=${report.arch} ` +
+            `mode=${report.mode} trials=${report.trials} kernels=${actualKernels.length}/7`
+          );
+          EOF
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f rtx5080-report.md ]]; then
+            cat rtx5080-report.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload RTX 5080 JSON and Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtx5080-gpu-qualify-${{ inputs.mode }}-${{ inputs.cuda_arch }}
+          path: |
+            rtx5080-results.json
+            rtx5080-report.md
+          if-no-files-found: error
+          retention-days: 30

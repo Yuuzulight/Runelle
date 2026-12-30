@@ -1,0 +1,50 @@
+// Runelle Stage-4 Standard Library: Safe Managed Heap Wrappers
+module mem
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+export fn alloc(bytes: Int) -> Int {
+  geis bytes >= 0
+  return r4_alloc(bytes)
+}
+
+export fn realloc(h: Int, new_bytes: Int) -> Int {
+  geis new_bytes >= 0
+  return r4_realloc(h, new_bytes)
+}
+
+export fn free(h: Int) -> Int {
+  return r4_free(h)
+}
+
+export fn len(h: Int) -> Int {
+  return r4_len(h)
+}
+
+export fn get8(h: Int, idx: Int) -> Int {
+  return r4_get8(h, idx)
+}
+
+export fn set8(h: Int, idx: Int, v: Int) -> Int {
+  return r4_set8(h, idx, v)
+}
+
+export fn get32(h: Int, idx: Int) -> Int {
+  return r4_get32(h, idx)
+}
+
+export fn set32(h: Int, idx: Int, v: Int) -> Int {
+  return r4_set32(h, idx, v)
+}
+
+export fn copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int {
+  return r4_copy(dst, dst_off, src, src_off, n)
+}

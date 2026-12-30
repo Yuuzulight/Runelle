@@ -1,0 +1,785 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const STDLIB_DIR = path.resolve(__dirname, '../../stdlib');
+
+const STDLIB_MODULE_META = Object.freeze({
+  ascii: {
+    file: 'stdlib/ascii.runelle',
+    summary: 'ASCII byte classification predicates (`isDigit`, `isAlpha`, `isSpace`, `isIdentStart`, `isIdentContinue`).',
+    exports: {
+      isDigit: 'Returns `true` if byte `c` is an ASCII decimal digit (`0`–`9`, 48–57).',
+      isAlpha: 'Returns `true` if byte `c` is an ASCII letter (`A`–`Z` or `a`–`z`).',
+      isSpace: 'Returns `true` if byte `c` is ASCII whitespace (space 32 or 9–13).',
+      isIdentStart: 'Returns `true` if byte `c` can start an identifier (`_` or ASCII letter).',
+      isIdentContinue: 'Returns `true` if byte `c` can continue an identifier (digit, `_`, or ASCII letter).',
+    },
+  },
+  bounds: {
+    file: 'stdlib/bounds.runelle',
+    summary: 'Half-open range and overflow-safe index/span bounds checking (`inRange`, `validIndex`, `validSpan`).',
+    exports: {
+      inRange: 'Returns `true` iff `low <= x < high`. Empty or reversed intervals return `false`.',
+      validIndex: 'Returns `true` iff `0 <= i < size`.',
+      validSpan: 'Returns `true` iff `start >= 0`, `width >= 0`, and `start + width <= size` without overflow.',
+    },
+  },
+  csv: {
+    file: 'stdlib/csv.runelle',
+    summary: 'RFC 4180 streaming byte-at-a-time CSV state machine (`csv_init`, `csv_step`, `csv_finish`, `csv_field_break`, `csv_record_break`).',
+    exports: {
+      csv_init: 'Returns the initial CSV parser state (`0`).',
+      csv_step: 'Advances CSV state `s` by one ASCII byte `b`; returns `-1` on syntax error.',
+      csv_finish: 'Returns `true` if CSV state `s` is a valid end-of-input state.',
+      csv_field_break: 'Returns `true` if byte `b` in state `s` terminates a CSV field (unquoted comma).',
+      csv_record_break: 'Returns `true` if byte `b` in state `s` completes a CRLF record break.',
+    },
+  },
+  decimal: {
+    file: 'stdlib/decimal.runelle',
+    summary: 'Signed ASCII decimal digit decoding and overflow-checked accumulation (`decodeDigit`, `appendDecimal`).',
+    exports: {
+      decodeDigit: 'Maps ASCII `0`–`9` (48–57) to `0`–`9`, or `-1` for any non-digit byte.',
+      appendDecimal: 'Multiplies `prefix` by 10 and adds/subtracts decoded ASCII digit `c` based on `negative`; leaves `prefix` unchanged if `c` is non-digit.',
+    },
+  },
+  json: {
+    file: 'stdlib/json.runelle',
+    summary: 'RFC 8259 streaming byte-at-a-time JSON validator with strict UTF-8 and max nesting depth 16 (`init_state`, `step_byte`, `finish_state`, `is_error`, character predicates).',
+    exports: {
+      is_ws: 'Returns `true` if byte `b` is JSON whitespace (`0x20`, `0x0A`, `0x0D`, `0x09`).',
+      is_digit: 'Returns `true` if byte `b` is an ASCII digit (`0`–`9`).',
+      is_digit19: 'Returns `true` if byte `b` is a non-zero ASCII digit (`1`–`9`).',
+      is_hex: 'Returns `true` if byte `b` is an ASCII hexadecimal digit (`0`–`9`, `A`–`F`, `a`–`f`).',
+      is_control: 'Returns `true` if byte `b` is an unescaped control byte (`0x00`–`0x1F`).',
+      is_escape_char: 'Returns `true` if byte `b` is a valid JSON escape character (`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t`, `u`).',
+      is_delim: 'Returns `true` if byte `b` can delimit a JSON primitive (whitespace, `,`, `]`, `}`).',
+      is_value_start: 'Returns `true` if byte `b` can begin a JSON value.',
+      max_depth: 'Returns the maximum supported JSON container nesting depth (`16`).',
+      init_state: 'Returns the initial JSON streaming validator state (`1`).',
+      is_error: 'Returns `true` if `state < 0`, indicating a JSON validation error.',
+      step_byte: 'Advances the JSON streaming validator by one byte `b` (0–255); returns negative state on error.',
+      finish_state: 'Returns `true` if `state` represents a complete, valid JSON document.',
+    },
+  },
+  math: {
+    file: 'stdlib/math.runelle',
+    summary: 'Checked 32-bit integer arithmetic, GCD/LCM, exponentiation, integer square root, and fixed-point math (`min`, `max`, `abs`, `clamp`, `rem`, `gcd`, `lcm`, `pow`, `isqrt`, `fixed*`).',
+    exports: {
+      is_valid_range: 'Returns `true` iff `lo <= hi`.',
+      min_int: 'Returns the smaller of signed 32-bit integers `a` and `b`.',
+      max_int: 'Returns the larger of signed 32-bit integers `a` and `b`.',
+      abs_checked: 'Returns `|x|`; traps with `Overflow` on `INT32_MIN` (`-2147483648`).',
+      sign_int: 'Returns `-1` if `x < 0`, `1` if `x > 0`, or `0` if `x == 0`.',
+      clamp_int: 'Clamps `x` to `[lo, hi]`; traps with `Limit` if `hi < lo`.',
+      rem_int: 'Truncated remainder `a - (a / b) * b`; traps on `b == 0` or `INT32_MIN / -1`.',
+      gcd_int: 'Greatest common divisor using checked `abs_checked` (up to 47 Euclidean steps).',
+      pow_checked: 'Computes `base^exp` with checked bounds (`exp >= 0`, `exp <= 31` for `|base| > 1`).',
+      min: 'Returns the smaller of `a` and `b`.',
+      max: 'Returns the larger of `a` and `b`.',
+      abs: 'Returns `|x|`; traps with `Overflow` on `-2147483648`.',
+      clamp: 'Clamps `x` to `[low, high]`; traps with `Division` if `high < low`.',
+      rem: 'Truncated remainder handling `b == -1` safely as `0`.',
+      gcd: 'Greatest common divisor using negative magnitude (safe for `INT32_MIN` inputs whose GCD fits in `Int`).',
+      lcm: 'Least common multiple `(|a| / gcd(a, b)) * |b|`; returns `0` if either input is `0`.',
+      pow: 'Binary exponentiation `base^exp` for `exp >= 0`; traps on negative `exp` or 32-bit overflow.',
+      isqrt: 'Floor integer square root `floor(sqrt(n))` for `n >= 0` via binary search.',
+      fixedAdd: 'Fixed-point addition `a + b` with checked 32-bit overflow.',
+      fixedSub: 'Fixed-point subtraction `a - b` with checked 32-bit overflow.',
+      fixedMul: 'Fixed-point multiplication `(a * b) / 10^scale` for `0 <= scale <= 9`.',
+      fixedDiv: 'Fixed-point division `(a * 10^scale) / b` for `0 <= scale <= 9`.',
+    },
+  },
+  scalar: {
+    file: 'stdlib/scalar.runelle',
+    summary: 'Core checked 32-bit scalar helpers (`minimum`, `maximum`, `absolute`, `multiplyAdd`, `remainder`).',
+    exports: {
+      minimum: 'Returns the smaller of `a` and `b`.',
+      maximum: 'Returns the larger of `a` and `b`.',
+      absolute: 'Returns `|x|`; raises `Overflow` for `-2147483648`.',
+      multiplyAdd: 'Computes `(x * scale) + offset` with checked intermediate product and sum.',
+      remainder: 'Truncated remainder `x - (x / y) * y`. Raises `Division` when `y == 0`.',
+    },
+  },
+  signed: {
+    file: 'stdlib/signed.runelle',
+    summary: 'Signed 32-bit decimal parsing and formatting supporting full `INT32_MIN` (`parseByte`, `finishDecimal`, `decimalWidth`, `decimalByte`).',
+    exports: {
+      parseByte: 'Accumulates an ASCII digit byte `c` into a non-positive negative-domain `prefix`; returns `1` on error.',
+      finishDecimal: 'Converts a negative-domain accumulated `prefix` into its final signed `Int` using `negative`.',
+      decimalWidth: 'Returns the ASCII character width of `x` (including leading `-` for negative values).',
+      decimalByte: 'Returns the `i`-th ASCII byte of the decimal representation of `x`, or `-1` if out of bounds.',
+    },
+  },
+  utf8: {
+    file: 'stdlib/utf8.runelle',
+    summary: 'Strict RFC 3629 byte-at-a-time UTF-8 validator rejecting overlong encodings and surrogates (`utf8_init`, `utf8_step`, `utf8_finish`).',
+    exports: {
+      utf8_init: 'Returns the initial UTF-8 validator state (`0`).',
+      utf8_step: 'Advances UTF-8 state `s` by one byte `b`; returns `-1` on invalid byte or sequence.',
+      utf8_finish: 'Returns `true` iff `s == 0` (no truncated multibyte code point remains).',
+    },
+  },
+});
+
+const STDLIB_MODULE_NAMES = Object.freeze(Object.keys(STDLIB_MODULE_META));
+
+const KEYWORD_DOCS = Object.freeze({
+  // Unit headers
+  program: {
+    dialect: 'standard',
+    counterpart: 'system',
+    category: 'unit header',
+    summary: 'Declares a pure standalone Runelle program entry unit.',
+    detail: 'Standard dialect counterpart of spell keyword `system`. May optionally enable `input Bytes` and/or `strings`, import library functions, declare types/constants/functions, and terminate with `return <expr>`.',
+  },
+  system: {
+    dialect: 'spell',
+    counterpart: 'program',
+    category: 'unit header',
+    summary: 'Declares a pure standalone Runelle entry unit in spell-like syntax.',
+    detail: 'Spell dialect counterpart of standard keyword `program`. Enables spell keywords (`art`, `form`, `element`, `rune`, `access`, `grant`, `geis`, `generate`, `invoke`, plus `wards`/`weaves` profiles).',
+  },
+  module: {
+    dialect: 'standard',
+    counterpart: 'domain',
+    category: 'unit header',
+    summary: 'Declares a reusable Runelle library module (`module <name>`).',
+    detail: 'Standard dialect counterpart of spell keyword `domain`. Library modules expose scalar functions using `export fn`.',
+  },
+  domain: {
+    dialect: 'spell',
+    counterpart: 'module',
+    category: 'unit header',
+    summary: 'Declares a reusable Runelle library unit in spell-like syntax (`domain <name>`).',
+    detail: 'Spell dialect counterpart of standard keyword `module`. Exposes scalar functions using `export art`.',
+  },
+  job: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'host job header',
+    summary: 'Declares a resource-bounded Runelle host job with capability grants and `limit { ... }` budgets.',
+    detail: 'Supports both classic (`fn`, `let`, `drop`) and spell-like (`art`, `bind`, `release`, `authority`) bindings.',
+  },
+  // Declarations
+  fn: {
+    dialect: 'standard',
+    counterpart: 'art',
+    category: 'declaration',
+    summary: 'Declares a pure function (`fn name(param: Type) -> ReturnType { return expr }`).',
+    detail: 'Standard dialect counterpart of spell keyword `art`. Supports optional generic type parameters `<T>` / `<T: Trait>` and `requires`/`ensures` contracts.',
+  },
+  art: {
+    dialect: 'spell',
+    counterpart: 'fn',
+    category: 'declaration',
+    summary: 'Declares a pure function in spell-like syntax (`art name(param: Type) -> ReturnType`).',
+    detail: 'Spell dialect counterpart of standard keyword `fn`. Supports `geis` preconditions, `ensures` postconditions, generics `<T>`, and `export art` in a `domain`.',
+  },
+  struct: {
+    dialect: 'standard',
+    counterpart: 'form',
+    category: 'type declaration',
+    summary: 'Declares a nominal record/struct type (`struct Name(field: Type, ...)`).',
+    detail: 'Standard dialect counterpart of spell keyword `form`. Constructed with `Name(...)` and projected with `.field`.',
+  },
+  form: {
+    dialect: 'spell',
+    counterpart: 'struct',
+    category: 'type declaration',
+    summary: 'Declares a nominal record/struct type in spell-like syntax (`form Name(field: Type, ...)`).',
+    detail: 'Spell dialect counterpart of standard keyword `struct`. Constructed with `generate Name(...)` or `Name(...)`, and projected with `.field`.',
+  },
+  enum: {
+    dialect: 'standard',
+    counterpart: 'element',
+    category: 'type declaration',
+    summary: 'Declares a nominal tagged sum type (`enum Name(Variant, Tagged: Type)`).',
+    detail: 'Standard dialect counterpart of spell keyword `element`. Exhaustively dispatched with `match(val) { ... }`.',
+  },
+  element: {
+    dialect: 'spell',
+    counterpart: 'enum',
+    category: 'type declaration',
+    summary: 'Declares a nominal tagged sum type in spell-like syntax (`element Name(Variant, Tagged: Type)`).',
+    detail: 'Spell dialect counterpart of standard keyword `enum`. Constructed via `generate Name.Variant(...)` and matched exhaustively with `match(...) { ... }`.',
+  },
+  collection: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'type declaration',
+    summary: 'Declares a fixed-capacity homogeneous collection (`collection Name(ElemType, Capacity)`).',
+    detail: 'Supports `.size()`, `.push(v)`, `.at(i)`, `.fold(seed, fn)`, `.map(fn)`, `.filter(fn)`, `.any(fn)`, `.all(fn)` with capacity up to 64.',
+  },
+  const: {
+    dialect: 'standard',
+    counterpart: 'rune',
+    category: 'constant declaration',
+    summary: 'Declares a compile-time evaluated scalar constant (`const NAME: Int = expr;`).',
+    detail: 'Standard dialect counterpart of spell keyword `rune`. Evaluated deterministically at check time (up to 32 constants per unit).',
+  },
+  rune: {
+    dialect: 'spell',
+    counterpart: 'const',
+    category: 'constant declaration',
+    summary: 'Declares a compile-time evaluated scalar constant in spell-like syntax (`rune name: Int = expr;`).',
+    detail: 'Spell dialect counterpart of standard keyword `const`. Evaluated deterministically at check time.',
+  },
+  let: {
+    dialect: 'standard',
+    counterpart: 'bind',
+    category: 'binding',
+    summary: 'Binds an owned value inside a Runelle host `job` (`let name = ...`).',
+    detail: 'Standard dialect counterpart of spell keyword `bind`. Tracked linearly with `move` and `drop`.',
+  },
+  bind: {
+    dialect: 'spell',
+    counterpart: 'let',
+    category: 'binding',
+    summary: 'Binds an owned value inside a Runelle host `job` in spell-like syntax (`bind name = ...`).',
+    detail: 'Spell dialect counterpart of standard keyword `let`. Tracked linearly with `move` and `release`/`drop`.',
+  },
+  import: {
+    dialect: 'standard',
+    counterpart: 'access',
+    category: 'module import',
+    summary: 'Imports an exported function from a library module (`import moduleName.symbol`).',
+    detail: 'Standard dialect counterpart of spell keyword `access`. Only explicitly exported scalar functions may be imported.',
+  },
+  access: {
+    dialect: 'spell',
+    counterpart: 'import',
+    category: 'module import',
+    summary: 'Imports an exported function from a `domain` or `module` in spell-like syntax (`access domainName.symbol`).',
+    detail: 'Spell dialect counterpart of standard keyword `import`.',
+  },
+  export: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'visibility modifier',
+    summary: 'Marks a function (`export fn` / `export art`) as publicly importable from a `module` or `domain`.',
+    detail: 'Exported functions must use scalar parameter and return types (`Int` or `Bool`).',
+  },
+  trait: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'trait declaration',
+    summary: 'Declares a comparison trait interface (`trait Name { fn|art method(Self, Self) -> Bool }`).',
+    detail: 'Used to constrain generic type parameters `<T: Trait>` and implemented with `impl` (standard) or `grant` (spell).',
+  },
+  impl: {
+    dialect: 'standard',
+    counterpart: 'grant',
+    category: 'trait implementation',
+    summary: 'Binds a trait implementation for a concrete type (`impl Trait for Type = fnName;`).',
+    detail: 'Standard dialect counterpart of spell keyword `grant`.',
+  },
+  grant: {
+    dialect: 'spell',
+    counterpart: 'impl',
+    category: 'trait implementation',
+    summary: 'Binds a trait implementation for a concrete type in spell-like syntax (`grant Trait for Type = artName;`).',
+    detail: 'Spell dialect counterpart of standard keyword `impl`.',
+  },
+  for: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'trait implementation',
+    summary: 'Specifies the target concrete type in an `impl` or `grant` declaration (`impl|grant Trait for Type = fn;`).',
+    detail: 'Connects a trait to the concrete type being implemented.',
+  },
+  // Contracts
+  geis: {
+    dialect: 'spell',
+    counterpart: 'requires',
+    category: 'contract clause',
+    summary: 'Runtime guard and prover precondition contract clause in spell-like syntax (`geis <Bool expr>`).',
+    detail: 'Spell dialect counterpart of standard keyword `requires`. Checked before entering an `art` body; falsification raises a contract fault (`Contract`) at runtime and is verified statically by `cli.js verify`.',
+  },
+  requires: {
+    dialect: 'standard',
+    counterpart: 'geis',
+    category: 'contract clause',
+    summary: 'Runtime guard and prover precondition contract clause (`requires <Bool expr>`).',
+    detail: 'Standard dialect counterpart of spell keyword `geis`. Must evaluate to `Bool` using function parameters; rejected inside `system`/`domain` units (use `geis` instead).',
+  },
+  ensures: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'contract clause',
+    summary: 'Postcondition contract clause (`ensures <Bool expr>`) verified against parameters and implicit `result`.',
+    detail: 'Available in both standard (`program`/`module`) and spell (`system`/`domain`) dialects.',
+  },
+  result: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'contract identifier',
+    summary: 'Implicit return value binding available inside `ensures` postcondition clauses.',
+    detail: 'Has the declared return type of the enclosing `fn`/`art`.',
+  },
+  // Spell markers & profiles
+  generate: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'constructor marker',
+    summary: 'Explicit nominal value constructor marker in spell-like syntax (`generate Form(...)` or `generate Element.Variant(...)`).',
+    detail: 'Spell-only marker introducing struct (`form`) or enum (`element`) construction. Reserved inside `system`/`domain` units.',
+  },
+  invoke: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'call marker',
+    summary: 'Contextual explicit call marker in spell-like syntax (`invoke fnName(...)`).',
+    detail: 'Optional prefix before ordinary function calls or built-in scalar operators inside `system`/`domain` units.',
+  },
+  wards: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'profile header',
+    summary: 'Enables inline `ward [cond] { body }` guarded expressions in a `system wards` unit.',
+    detail: 'Standalone scalar spell profile enabling runtime-checked `ward` guards.',
+  },
+  ward: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'guard expression',
+    summary: 'Inline runtime guard expression (`ward [BoolCond] { BodyExpr }`).',
+    detail: 'Evaluates `BoolCond` before `BodyExpr`; traps if the guard condition is `false`. Requires `system wards`.',
+  },
+  weaves: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'profile header',
+    summary: 'Enables pipeline composition declarations (`weave name(x: T) -> U = stage1 -> stage2;`) in a `system weaves` unit.',
+    detail: 'Standalone scalar spell profile compiling chained unary function stages with zero extra runtime opcodes.',
+  },
+  weave: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'pipeline declaration',
+    summary: 'Declares a linear stage pipeline (`weave name(x: T) -> U = f -> g;`).',
+    detail: 'Requires `system weaves`. Composes 2 to 31 unary functions left-to-right.',
+  },
+  // Control flow & capabilities
+  if: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'control flow',
+    summary: 'Total conditional expression (`if <Bool> { <T> } else { <T> }`).',
+    detail: 'Both branches are required and must produce the exact same type; only the selected branch is evaluated.',
+  },
+  else: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'control flow',
+    summary: 'False branch of a total `if ... { ... } else { ... }` expression.',
+    detail: 'Must have the same result type as the `if` branch.',
+  },
+  match: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'control flow',
+    summary: 'Exhaustive pattern match over an `enum` or `element` (`match(val) { Variant(x) -> expr, ... }`).',
+    detail: 'Every variant must be handled exactly once; all arms must return the same type.',
+  },
+  return: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'control flow',
+    summary: 'Returns the final expression of a `fn`/`art`, `program`/`system` entry, or `job`.',
+    detail: 'Every pure function body consists of a single `return <expr>` statement.',
+  },
+  repeat: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'bounded loop',
+    summary: 'Fuel-bounded counted fold loop: `repeat(count: Int, seed: T, stepFn) -> T`.',
+    detail: 'Invokes `stepFn(acc: T, index: Int) -> T` for `index = 0 .. count - 1`. Negative `count` traps with `Limit`. Guarantees termination under Runelle fuel limits.',
+  },
+  input: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'capability',
+    summary: 'Enables byte input (`program input Bytes` / `system input Bytes`) and reads the input buffer (`input()`).',
+    detail: 'Provides bounded byte access (up to 256 bytes) via `input()`, `length(buf)`, and `byte(buf, idx)`.',
+  },
+  strings: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'capability',
+    summary: 'Header capability flag enabling `String` literals and `${var}` interpolation (`program strings` / `system strings`).',
+    detail: 'Enables bounded single-line UTF-8 string literals (max 4,096 bytes) and `Int`/`Bool` interpolation.',
+  },
+  // Job keywords
+  limit: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'job budget',
+    summary: 'Declares hard execution budgets on a `job`: `limit { elapsed = ..., live = ..., calls = ..., tokens = ... }`.',
+    detail: 'Enforces wall-clock time (`ms`/`s`), live memory (`B`/`KiB`/`MiB`), host call count, and token limits.',
+  },
+  await: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'host call',
+    summary: 'Awaits a granted host capability call inside a `job` (`await grant.op(...)?`).',
+    detail: 'Every host operation is explicitly granted as a `job` parameter and checked against `limit`.',
+  },
+  move: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'ownership',
+    summary: 'Explicitly transfers ownership of a linear `Owned<PrivateText>` binding in a `job`.',
+    detail: 'Using a binding after `move` or `drop`/`release` fails statically with ownership error `OWN02`.',
+  },
+  drop: {
+    dialect: 'standard',
+    counterpart: 'release',
+    category: 'ownership',
+    summary: 'Explicitly releases a linear owned binding inside a `job` (`drop name`).',
+    detail: 'Standard dialect counterpart of spell keyword `release`.',
+  },
+  release: {
+    dialect: 'spell',
+    counterpart: 'drop',
+    category: 'ownership',
+    summary: 'Explicitly releases a linear owned binding inside a spell-style `job` (`release name`).',
+    detail: 'Spell dialect counterpart of standard keyword `drop`.',
+  },
+  parallel: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'concurrency',
+    summary: 'Executes two non-conflicting host read/snapshot statements concurrently in a `job`.',
+    detail: 'Requires disjoint capability kinds (`snapshot` and `read`) whose combined byte budget fits within `live`.',
+  },
+  authority: {
+    dialect: 'spell',
+    counterpart: null,
+    category: 'capability marker',
+    summary: 'Contextual capability marker before modern `Host.*` grant parameters in a `job`.',
+    detail: 'Only permitted on modern `Host.Read`/`Host.Transform`/`Host.Notify` job parameters; rejected in pure `system`/`domain` units.',
+  },
+  true: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'boolean literal',
+    summary: 'Boolean literal `true: Bool`.',
+    detail: 'Constant of type `Bool`.',
+  },
+  false: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'boolean literal',
+    summary: 'Boolean literal `false: Bool`.',
+    detail: 'Constant of type `Bool`.',
+  },
+});
+
+const BUILTIN_DOCS = Object.freeze({
+  add: {
+    signature: 'fn add(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit integer addition (`a + b`).',
+    detail: 'Traps with `Overflow` if the result exceeds `[-2147483648, 2147483647]`.',
+  },
+  sub: {
+    signature: 'fn sub(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit integer subtraction (`a - b`).',
+    detail: 'Traps with `Overflow` if the result exceeds `[-2147483648, 2147483647]`.',
+  },
+  mul: {
+    signature: 'fn mul(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit integer multiplication (`a * b`).',
+    detail: 'Traps with `Overflow` if the product exceeds `[-2147483648, 2147483647]`.',
+  },
+  div: {
+    signature: 'fn div(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit truncated integer division (`a / b`).',
+    detail: 'Traps with `Division` when `b == 0` and with `Overflow` for `-2147483648 / -1`.',
+  },
+  lt: {
+    signature: 'fn lt(a: Int, b: Int) -> Bool',
+    summary: 'Signed 32-bit less-than comparison (`a < b`).',
+    detail: 'Returns `true` if `a` is strictly less than `b`, otherwise `false`.',
+  },
+  eq: {
+    signature: 'fn eq(a: Int, b: Int) -> Bool',
+    summary: 'Signed 32-bit equality comparison (`a == b`).',
+    detail: 'Returns `true` if `a` equals `b`, otherwise `false`.',
+  },
+  not: {
+    signature: 'fn not(x: Bool) -> Bool',
+    summary: 'Logical boolean negation (`!x`).',
+    detail: 'Returns `true` when `x` is `false`, and `false` when `x` is `true`.',
+  },
+  input: {
+    signature: 'fn input() -> Bytes',
+    summary: 'Returns the read-only input byte buffer (requires `input Bytes` header).',
+    detail: 'Maximum length is 256 bytes.',
+  },
+  length: {
+    signature: 'fn length(buf: Bytes) -> Int',
+    summary: 'Returns the byte length of `buf: Bytes` (requires `input Bytes` header).',
+    detail: 'Always returns an `Int` in `[0, 256]`.',
+  },
+  byte: {
+    signature: 'fn byte(buf: Bytes, index: Int) -> Int',
+    summary: 'Returns unsigned byte value (`0`–`255`) at `index` in `buf: Bytes`.',
+    detail: 'Traps with `Bounds` if `index < 0` or `index >= length(buf)`.',
+  },
+  size: {
+    signature: 'method collection.size() -> Int',
+    summary: 'Returns the current element count of a `collection`.',
+    detail: 'Always between `0` and the collection capacity.',
+  },
+  push: {
+    signature: 'method collection.push(elem: E) -> Collection',
+    summary: 'Returns a new collection with `elem` appended.',
+    detail: 'Traps with `Capacity` if the collection is already full.',
+  },
+  at: {
+    signature: 'method collection.at(index: Int) -> E',
+    summary: 'Returns the element at `index` in a `collection`.',
+    detail: 'Traps with `Bounds` if `index` is out of range.',
+  },
+  fold: {
+    signature: 'method collection.fold(seed: A, stepFn: (A, E, Int) -> A) -> A',
+    summary: 'Reduces all elements in order using `stepFn(acc, elem, idx)`.',
+    detail: 'Bounded by collection size and execution fuel.',
+  },
+  map: {
+    signature: 'method collection.map([DestType,] fn: (E, Int) -> U) -> DestType',
+    summary: 'Transforms every element of a `collection` using `fn(elem, idx)`.',
+    detail: 'Optional target collection type must have capacity `>=` source capacity.',
+  },
+  filter: {
+    signature: 'method collection.filter(pred: (E, Int) -> Bool) -> Collection',
+    summary: 'Keeps elements where `pred(elem, idx)` returns `true`.',
+    detail: 'Preserves element order and collection type.',
+  },
+  any: {
+    signature: 'method collection.any(pred: (E, Int) -> Bool) -> Bool',
+    summary: 'Returns `true` if `pred(elem, idx)` holds for at least one element.',
+    detail: 'Short-circuits on the first matching element.',
+  },
+  all: {
+    signature: 'method collection.all(pred: (E, Int) -> Bool) -> Bool',
+    summary: 'Returns `true` if `pred(elem, idx)` holds for every element.',
+    detail: 'Returns `true` on an empty collection.',
+  },
+});
+
+const TYPE_DOCS = Object.freeze({
+  Int: 'Signed 32-bit integer (`-2147483648` to `2147483647`) with deterministic overflow trapping.',
+  Bool: 'Boolean truth value (`true` or `false`).',
+  Bytes: 'Read-only bounded byte buffer (0–256 bytes). Enabled via `program input Bytes` or `system input Bytes`.',
+  String: 'Bounded single-line UTF-8 text (max 4,096 bytes) with `${expr}` interpolation. Enabled via `strings` header flag.',
+  Self: 'Placeholder for the implementing concrete type inside a `trait` method signature.',
+  Result: 'Job return container `Result<Owned<PrivateText>, Fault>`.',
+  Owned: 'Linear ownership wrapper `Owned<PrivateText>` enforcing move-only resource safety in host `job` units.',
+  PrivateText: 'Protected text payload handled through linear `Owned<PrivateText>` bindings in host `job` units.',
+  Fault: 'Structured Runelle failure value returned in the `Err` branch of a host `job` `Result`.',
+  Host: 'Host capability namespace (`Host.Read<Text>`, `Host.Read<Snapshot>`, `Host.Transform<Compare>`, `Host.Notify<Completion>`).',
+  Ok: 'Success constructor `Ok(move value)` for a host `job` `Result`.',
+  Err: 'Error constructor for a host `job` `Result`.',
+});
+
+let cachedCatalog = null;
+
+function parseModuleQuick(source, modName, meta, uri) {
+  const lines = source.split(/\r?\n/);
+  const imports = [];
+  const exportsMap = new Map();
+  const internals = new Map();
+  const structs = new Map();
+  const constants = new Map();
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const impMatch = /^\s*(?:import|access)\s+([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\b/.exec(line);
+    if (impMatch) {
+      if (!imports.includes(impMatch[1])) imports.push(impMatch[1]);
+      continue;
+    }
+    const constMatch = /^\s*(const|rune)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)\s*=\s*([^;]+);/.exec(line);
+    if (constMatch) {
+      const [, kw, name, type, value] = constMatch;
+      const character = line.indexOf(name, line.indexOf(kw) + kw.length);
+      constants.set(name, {
+        name,
+        keyword: kw,
+        type,
+        value: value.trim(),
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `${kw} ${name}: ${type} = ${value.trim()};`,
+      });
+      continue;
+    }
+    const structMatch = /^\s*(struct|form)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/.exec(line);
+    if (structMatch) {
+      const [, kw, name, rawFields] = structMatch;
+      const character = line.indexOf(name, line.indexOf(kw) + kw.length);
+      const fields = rawFields
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(f => {
+          const [fname, ftype] = f.split(':').map(p => p.trim());
+          return { name: fname, type: ftype || 'Int' };
+        });
+      structs.set(name, {
+        name,
+        keyword: kw,
+        fields,
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `${kw} ${name}(${fields.map(f => `${f.name}: ${f.type}`).join(', ')})`,
+      });
+      continue;
+    }
+    const fnMatch = /^\s*(export\s+)?(fn|art)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*->\s*([A-Za-z_]\w*)/.exec(line);
+    if (fnMatch) {
+      const [, expRaw, kw, name, rawParams, returnType] = fnMatch;
+      const exported = Boolean(expRaw);
+      const kwPos = line.indexOf(kw, expRaw ? line.indexOf('export') + 6 : 0);
+      const character = line.indexOf(name, kwPos + kw.length);
+      const params = rawParams
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(p => {
+          const [pname, ptype] = p.split(':').map(x => x.trim());
+          return { name: pname, type: ptype || 'Int' };
+        });
+      const sigPrefix = exported ? `export ${kw}` : kw;
+      const entry = {
+        name,
+        moduleName: modName,
+        moduleFile: meta.file,
+        uri,
+        keyword: kw,
+        exported,
+        params,
+        returnType,
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `${sigPrefix} ${name}(${params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${returnType}`,
+        doc: meta.exports?.[name] || (exported ? `Exported function from \`${meta.file}\`.` : `Internal helper in \`${meta.file}\`.`),
+      };
+      if (exported) exportsMap.set(name, entry);
+      else internals.set(name, entry);
+    }
+  }
+
+  return {
+    name: modName,
+    file: meta.file,
+    uri,
+    summary: meta.summary,
+    source,
+    imports,
+    exports: exportsMap,
+    internals,
+    structs,
+    constants,
+  };
+}
+
+function loadStdlibCatalog() {
+  if (cachedCatalog) return cachedCatalog;
+  const modules = new Map();
+  for (const modName of STDLIB_MODULE_NAMES) {
+    const meta = STDLIB_MODULE_META[modName];
+    const absPath = path.join(STDLIB_DIR, modName + '.runelle');
+    const uri = pathToFileURL(absPath).href;
+    let source = '';
+    try {
+      source = fs.readFileSync(absPath, 'utf8');
+    } catch {
+      source = '';
+    }
+    if (source) {
+      modules.set(modName, parseModuleQuick(source, modName, meta, uri));
+    } else {
+      const exportsMap = new Map();
+      for (const [fnName, doc] of Object.entries(meta.exports || {})) {
+        exportsMap.set(fnName, {
+          name: fnName,
+          moduleName: modName,
+          moduleFile: meta.file,
+          uri,
+          keyword: 'fn',
+          exported: true,
+          params: [],
+          returnType: 'Int',
+          line: 0,
+          character: 0,
+          endCharacter: fnName.length,
+          signature: `export fn ${fnName}(...)`,
+          doc,
+        });
+      }
+      modules.set(modName, {
+        name: modName,
+        file: meta.file,
+        uri,
+        summary: meta.summary,
+        source: '',
+        imports: [],
+        exports: exportsMap,
+        internals: new Map(),
+        structs: new Map(),
+        constants: new Map(),
+      });
+    }
+  }
+  cachedCatalog = modules;
+  return cachedCatalog;
+}
+
+function getStdlibModule(name) {
+  return loadStdlibCatalog().get(name) || null;
+}
+
+function getStdlibExport(moduleName, symbolName) {
+  return getStdlibModule(moduleName)?.exports.get(symbolName) || null;
+}
+
+function collectStdlibDependencies(requestedModules, existingNames = new Set()) {
+  const catalog = loadStdlibCatalog();
+  const deps = [];
+  const visited = new Set(existingNames);
+  const queue = [...requestedModules];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (visited.has(name)) continue;
+    visited.add(name);
+    const mod = catalog.get(name);
+    if (!mod || !mod.source) continue;
+    deps.push({ name: mod.name, uri: mod.uri, text: mod.source, isStdlib: true });
+    for (const transitive of mod.imports) {
+      if (!visited.has(transitive)) queue.push(transitive);
+    }
+  }
+  return deps;
+}
+
+module.exports = {
+  STDLIB_DIR,
+  STDLIB_MODULE_META,
+  STDLIB_MODULE_NAMES,
+  KEYWORD_DOCS,
+  BUILTIN_DOCS,
+  TYPE_DOCS,
+  loadStdlibCatalog,
+  getStdlibModule,
+  getStdlibExport,
+  collectStdlibDependencies,
+};

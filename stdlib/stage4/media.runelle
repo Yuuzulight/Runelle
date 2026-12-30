@@ -1,0 +1,86 @@
+// Runelle Stage-4 Standard Library: WAV PCM16 Synthesis & RGBA Framebuffer / PPM Export
+module media
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_wav_write_pcm16(path_h: Int, samples_i32_h: Int, sample_rate: Int) -> Int
+extern fn r4_fb_create(w: Int, h: Int) -> Int
+extern fn r4_fb_set_pixel(fb: Int, x: Int, y: Int, rgba: Int) -> Int
+extern fn r4_fb_get_pixel(fb: Int, x: Int, y: Int) -> Int
+extern fn r4_fb_fill_rect(fb: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int
+extern fn r4_fb_write_ppm(fb: Int, path_h: Int) -> Int
+extern fn r4_sdl_available() -> Int
+
+// Pure-Runelle overflow-free integer parabolic sine synthesizer for PCM16 mono WAV.
+// Returns a managed handle of `num_samples` Int32 samples in [-amp, +amp].
+export fn wav_synth_tone(freq_hz: Int, amp: Int, sample_rate: Int, num_samples: Int) -> Int {
+  geis freq_hz > 0 && sample_rate > 0 && num_samples > 0
+  geis amp >= 0 && amp <= 32767
+  let buf = r4_alloc(num_samples * 4)
+  let mut phase = 0
+  let mut i = 0
+  while i < num_samples {
+    // Map phase in [0, sample_rate) to p in [0, 1000)
+    let p = (phase * 1000) / sample_rate
+    let mut sample = 0
+    if p < 500 {
+      let q = (4 * p * (500 - p)) / 250
+      sample = (q * amp) / 1000
+    } else {
+      let t = p - 500
+      let q = (4 * t * (500 - t)) / 250
+      sample = -((q * amp) / 1000)
+    }
+    r4_set32(buf, i, sample)
+    phase = (phase + freq_hz) % sample_rate
+    i = i + 1
+  }
+  return buf
+}
+
+export fn wav_write_pcm16(path_h: Int, samples_i32_h: Int, sample_rate: Int) -> Int {
+  return r4_wav_write_pcm16(path_h, samples_i32_h, sample_rate)
+}
+
+export fn fb_rgba(r: Int, g: Int, b: Int, a: Int) -> Int {
+  return ((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)
+}
+
+export fn fb_create(w: Int, h: Int) -> Int {
+  return r4_fb_create(w, h)
+}
+
+export fn fb_set_pixel(fb: Int, x: Int, y: Int, rgba: Int) -> Int {
+  return r4_fb_set_pixel(fb, x, y, rgba)
+}
+
+export fn fb_get_pixel(fb: Int, x: Int, y: Int) -> Int {
+  return r4_fb_get_pixel(fb, x, y)
+}
+
+export fn fb_fill_rect(fb: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int {
+  return r4_fb_fill_rect(fb, x, y, w, h, rgba)
+}
+
+export fn fb_draw_hline(fb: Int, x: Int, y: Int, len: Int, rgba: Int) -> Int {
+  geis len >= 0
+  return r4_fb_fill_rect(fb, x, y, len, 1, rgba)
+}
+
+export fn fb_draw_vline(fb: Int, x: Int, y: Int, len: Int, rgba: Int) -> Int {
+  geis len >= 0
+  return r4_fb_fill_rect(fb, x, y, 1, len, rgba)
+}
+
+export fn fb_write_ppm(fb: Int, path_h: Int) -> Int {
+  return r4_fb_write_ppm(fb, path_h)
+}
+
+export fn fb_free(fb: Int) -> Int {
+  return r4_free(fb)
+}
+
+export fn sdl_available() -> Int {
+  return r4_sdl_available()
+}

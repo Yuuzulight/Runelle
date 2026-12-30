@@ -207,6 +207,7 @@ function cloneFrame(f) {
     body: cb(f.body),
   };
   if (f.returnArity) copy.returnArity = f.returnArity;
+  if (f.debug) copy.debug = f.debug;
   return copy;
 }
 
@@ -234,14 +235,14 @@ function inlineFrames(origFrames, opts) {
     const steps = [];
     for (const s of block.steps) {
       if (s.op === 'charge') {
-        steps.push({ op: 'charge', cost: s.cost });
+        steps.push(s.span ? { op: 'charge', cost: s.cost, span: s.span } : { op: 'charge', cost: s.cost });
         continue;
       }
       if (s.op === 'param') {
-        if (s.cost > 0) steps.push({ op: 'charge', cost: s.cost });
+        if (s.cost > 0) steps.push(s.span ? { op: 'charge', cost: s.cost, span: s.span } : { op: 'charge', cost: s.cost });
         continue;
       }
-      const ns = { op: s.op, cost: s.cost };
+      const ns = s.span ? { op: s.op, cost: s.cost, span: s.span } : { op: s.op, cost: s.cost };
       if (s.op === 'const') ns.value = s.value;
       else if (s.op === 'input' || s.op === 'trap_limit') { /* none */ }
       else if (s.op === 'length') ns.input = mapSlot(s.input, slotMap);
@@ -356,13 +357,13 @@ function inlineFrames(origFrames, opts) {
       const steps = [];
       for (const s of block.steps) {
         if (s.op === 'charge') {
-          steps.push({ op: 'charge', cost: s.cost });
+          steps.push(s.span ? { op: 'charge', cost: s.cost, span: s.span } : { op: 'charge', cost: s.cost });
           continue;
         }
         if (s.op === 'call' && shouldInlineCall(s.callee, budget.steps, depth, budget.hasRepeat, insideRepeat)) {
           const cf = outFrames[s.callee];
           const mappedArgs = s.args.map(a => mapSlot(a, slotMap));
-          if (s.cost > 0) steps.push({ op: 'charge', cost: s.cost });
+          if (s.cost > 0) steps.push(s.span ? { op: 'charge', cost: s.cost, span: s.span } : { op: 'charge', cost: s.cost });
           const cMap = buildParamMap(cf, mappedArgs);
           const inlined = cloneBlockWithMap(cf.body, cMap, newSlots);
           const inlStats = countBlockStats(inlined);
@@ -391,7 +392,7 @@ function inlineFrames(origFrames, opts) {
           if (opts.multiSroaOpt && localConsts.has(mappedCount)) {
             const cv = localConsts.get(mappedCount);
             if (cv < 0 || cv > MAX_REPEAT) {
-              const ns = { op: 'trap_limit', cost: s.cost };
+              const ns = s.span ? { op: 'trap_limit', cost: s.cost, span: s.span } : { op: 'trap_limit', cost: s.cost };
               if (s.outs) {
                 ns.outs = s.outs.map(oldOut => {
                   const out = newSlots.length;
@@ -414,6 +415,7 @@ function inlineFrames(origFrames, opts) {
             cost: s.cost,
             callee: s.callee,
             count: mappedCount,
+            ...(s.span ? { span: s.span } : {}),
           };
           const arity = s.outs ? s.outs.length : 1;
           if (s.seeds) ns.seeds = s.seeds.map(a => mapSlot(a, slotMap));
@@ -449,7 +451,7 @@ function inlineFrames(origFrames, opts) {
           steps.push(ns);
           continue;
         }
-        const ns = { op: s.op, cost: s.cost };
+        const ns = s.span ? { op: s.op, cost: s.cost, span: s.span } : { op: s.op, cost: s.cost };
         if (s.op === 'param') ns.param = s.param;
         else if (s.op === 'const') ns.value = s.value;
         else if (s.op === 'input' || s.op === 'trap_limit') { /* none */ }
@@ -490,6 +492,7 @@ function inlineFrames(origFrames, opts) {
     const body = expandBlock(orig.body, new Map(), 0, false);
     const outF = { params: [...orig.params], type: orig.type, slots: newSlots, body };
     if (orig.returnArity) outF.returnArity = orig.returnArity;
+    if (orig.debug) outF.debug = orig.debug;
     outFrames.push(outF);
   }
   return outFrames;
@@ -1558,6 +1561,7 @@ function createAssembler(opts) {
   const ripLeaRcx = target => { flush(); items.push({ k: 'ripLea', t: target }); };
 
   const alignCode = a => { flush(); items.push({ k: 'align', a }); };
+  const debugEvent = ev => { flush(); items.push({ k: 'dbg', ev }); };
 
   function addJumpTable(tableLbl, targets) {
     tables.push({ tableLbl, targets });
@@ -1594,7 +1598,7 @@ function createAssembler(opts) {
       const forwardOf = new Map();
       for (const [lbl, idx] of lblIdx) {
         let j = idx + 1;
-        while (j < items.length && items[j].k === 'lbl') j++;
+        while (j < items.length && (items[j].k === 'lbl' || items[j].k === 'dbg')) j++;
         if (j < items.length && items[j].k === 'jmp') {
           forwardOf.set(lbl, items[j].t);
         }
@@ -1623,6 +1627,7 @@ function createAssembler(opts) {
       if (it.k === 'jmp') {
         let fallsThrough = false;
         for (let j = i + 1; j < items.length; j++) {
+          if (items[j].k === 'dbg') continue;
           if (items[j].k === 'lbl') {
             if (items[j].n === it.t) { fallsThrough = true; break; }
           } else {
@@ -1643,6 +1648,7 @@ function createAssembler(opts) {
         const it = active[i];
         it._off = off;
         if (it.k === 'lbl') labelOff.set(it.n, off);
+        else if (it.k === 'dbg') { /* zero-byte debug marker */ }
         else if (it.k === 'b') off += it.d.length;
         else if (it.k === 'jmp') off += it.s ? 2 : 5;
         else if (it.k === 'jcc') off += it.s ? 2 : 6;
@@ -1668,9 +1674,11 @@ function createAssembler(opts) {
     }
 
     const out = [];
+    const debugEvents = [];
     for (let i = 0; i < active.length; i++) {
       const it = active[i];
       if (it.k === 'lbl') continue;
+      if (it.k === 'dbg') { debugEvents.push({ off: it._off, ...it.ev }); continue; }
       if (it.k === 'b') { for (const v of it.d) out.push(v); continue; }
       if (it.k === 'align') {
         while (out.length % it.a !== 0) out.push(0x90); // NOP padding
@@ -1706,19 +1714,19 @@ function createAssembler(opts) {
         out.push(d & 255, (d >>> 8) & 255, (d >>> 16) & 255, (d >>> 24) & 255);
       }
     }
-    return { text: Buffer.from(out), codeEnd: labelOff.get(codeEndLbl) };
+    return { text: Buffer.from(out), codeEnd: labelOff.get(codeEndLbl), debugEvents };
   }
 
   const tableCount = () => tables.length;
   const truncateTables = n => { tables.length = n; };
 
-  return { raw, emit, word, mark, jmp, jcc, call, ripLeaRcx, alignCode, addJumpTable, tableCount, truncateTables, snapshot, appendItems, finalize };
+  return { raw, emit, word, mark, jmp, jcc, call, ripLeaRcx, alignCode, debugEvent, addJumpTable, tableCount, truncateTables, snapshot, appendItems, finalize };
 }
 
 // ============================================================================
 // Main encoder
 // ============================================================================
-function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
+function encodeLinuxX64OptV3(origFrames, userOpts = {}, debugCollector = null) {
   const profileOpt = userOpts.profile !== undefined ? { profile: userOpts.profile } : undefined;
   const limits = resolveLimits(profileOpt);
   const maxText = limits === EXTENDED_LIMITS ? MAX_TEXT_EXTENDED : MAX_TEXT;
@@ -3523,6 +3531,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
         if (opts.jumpTables && !runFlushed) {
           const sw = extractEqChainFromBlock(block, i, 0, false);
           if (sw) {
+            if (debugCollector && sw.outerIf?.span) asm.debugEvent({ kind: 'step', span: sw.outerIf.span });
             const isTailSw = targetDests !== null && findNextRealIdx(steps, sw.outerEndIdx) === -1 && !hasTrailingCost(steps, sw.outerEndIdx) && blockResultsMatchStepOuts(block, sw.outerIf);
             emitJumpTableForValueChain(sw, isLoopBody, isTailSw ? targetDests : null, isTailSw ? tailLatchLbl : null);
             if (isTailSw) return;
@@ -3534,6 +3543,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
         }
 
         const s = steps[i];
+        if (debugCollector && s.span) asm.debugEvent({ kind: 'step', span: s.span });
         flushChargeFrom(i);
         if (!isStepInfallible(s)) runFlushed = false;
 
@@ -3610,11 +3620,13 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
               };
               for (let j = 0; j < fp.ifIdx; j++) {
                 const bs = bodySteps[j];
+                if (debugCollector && bs.span) asm.debugEvent({ kind: 'step', span: bs.span });
                 fpFlushFrom(j);
                 if (META_OPS.has(bs.op) || isDeadInfallible(bs)) continue;
                 if (fusedSteps.has(bs)) { fpPending.val = bs; continue; }
                 emitSingleStep(bs, fpPending, true);
               }
+              if (debugCollector && fp.ifS?.span) asm.debugEvent({ kind: 'step', span: fp.ifS.span });
               fpFlushFrom(fp.ifIdx);
               if (fp.collapseArm === 'yes') {
                 emitCondBranchTrue(fp.ifS, fpPending, fpStub, true);
@@ -3865,6 +3877,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
       return { fsize, usedCallee };
     }
 
+    if (debugCollector) asm.debugEvent({ kind: 'frameStart', id });
     mark(id);
     if (fsize === 0) emit('554889e5');
     else if (fsize <= 127) { emit('554889e54883ec'); raw(fsize); }
@@ -3874,11 +3887,23 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
       if (pm.dst) movRegReg(pm.dst, pm.src);
       else movMemReg(pm.disp, pm.src);
     }
+    if (debugCollector) {
+      const paramLocations = [];
+      for (let p = 0; p < frame.params.length; p++) {
+        const loc = paramLoc.get(p);
+        if (!loc) paramLocations.push(null);
+        else if (loc.kind === 'reg') paramLocations.push({ kind: 'reg', reg: loc.reg });
+        else if (loc.kind === 'mem') paramLocations.push({ kind: 'fbreg', offset: loc.disp });
+        else paramLocations.push(null);
+      }
+      asm.debugEvent({ kind: 'framePrologueEnd', id, paramLocations });
+    }
     emitBlock(frame.body);
     for (let k = usedCallee.length - 1; k >= 0; k--) {
       movRegQwordMem(usedCallee[k], saveOff[usedCallee[k]]);
     }
     emit('f8c9c3'); // clc; leave; ret
+    if (debugCollector) asm.debugEvent({ kind: 'frameEnd', id });
     return { fsize, usedCallee };
   }
 
@@ -3911,6 +3936,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
 
     function mBlock({ steps, result, results }, storeOuts = null, numParams = 0) {
       for (const s of steps) {
+        if (debugCollector && s.span) asm.debugEvent({ kind: 'step', span: s.span });
         if (s.cost) {
           if (s.cost <= 127) { emit('83ef'); raw(s.cost); }
           else { emit('81ef'); word(s.cost); }
@@ -4083,10 +4109,13 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
 
     const fsize = frameSizeFor(frame.slots.length);
     const isMultiRet = (frame.returnArity || 1) > 1;
+    if (debugCollector) asm.debugEvent({ kind: 'frameStart', id });
     mark(id);
     emit('554889e54881ec'); word(fsize);
+    if (debugCollector) asm.debugEvent({ kind: 'framePrologueEnd', id, paramLocations: null });
     mBlock(frame.body, isMultiRet ? 'sret' : null, frame.params.length);
     emit('f8c9c3');
+    if (debugCollector) asm.debugEvent({ kind: 'frameEnd', id });
     return { fsize, usedCallee: [] };
   }
 
@@ -4118,6 +4147,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     }
 
     // Emit unified runelle_bytes prologue!
+    if (debugCollector) asm.debugEvent({ kind: 'trampStart' });
     const trampSize = Math.max(Math.ceil(((1 + extraCallee.length) * 8) / 16) * 16, entryMeta.fsize);
     if (trampSize <= 127) { emit('554889e54883ec'); raw(trampSize); }
     else { emit('554889e54881ec'); word(trampSize); }
@@ -4129,6 +4159,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
       movQwordMemReg(trampOff[r], r);
     }
     emit('4989f5'); // mov r13, rsi  (exact assertReadOnlyR13 form!)
+    if (debugCollector) asm.debugEvent({ kind: 'trampPrologueEnd', inlinedEntry: true });
     emit('81ff'); word(MAX_FUEL); jcc(CC.a, 'entry_limit');
 
     asm.appendItems(entryItems);
@@ -4140,6 +4171,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     }
     emit('4c8b6df8'); // mov r13, QWORD PTR [rbp-0x8]  (exact assertReadOnlyR13 form!)
     emit('c9c3');     // leave; ret
+    if (debugCollector) asm.debugEvent({ kind: 'trampEnd' });
 
     // Emit only referenced entry fault stubs (keeps entry compact & jb rel8!).
     const entryRefs = new Set();
@@ -4174,6 +4206,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     const extraCallee = opts.minimalTrampolineSaves
       ? CALLEE_REGS.filter(r => moduleUsedCallee.has(r))
       : [...CALLEE_REGS];
+    if (debugCollector) asm.debugEvent({ kind: 'trampStart' });
     const trampSize = Math.ceil(((1 + extraCallee.length) * 8) / 16) * 16;
     if (trampSize <= 127) { emit('554889e54883ec'); raw(trampSize); }
     else { emit('554889e54881ec'); word(trampSize); }
@@ -4185,6 +4218,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
       movQwordMemReg(trampOff[r], r);
     }
     emit('4989f5'); // mov r13, rsi
+    if (debugCollector) asm.debugEvent({ kind: 'trampPrologueEnd', inlinedEntry: false });
     emit('81ff'); word(MAX_FUEL); jcc(CC.a, 'outer_limit');
     call(entryId);
     jcc(CC.b, 'outer_done');
@@ -4197,6 +4231,7 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     }
     emit('4c8b6df8'); // mov r13, [rbp-8]
     emit('c9c3');
+    if (debugCollector) asm.debugEvent({ kind: 'trampEnd' });
 
     mark('overflow'); emit('b800000080'); jmp('fault_done');
     mark('division'); emit('b801000080'); jmp('fault_done');
@@ -4208,8 +4243,19 @@ function encodeLinuxX64OptV3(origFrames, userOpts = {}) {
     asm.appendItems(frameItems);
   }
 
-  const { text, codeEnd } = asm.finalize();
+  const { text, codeEnd, debugEvents } = asm.finalize();
   if (!text.length || text.length > maxText) throw Error('Invalid module bytes text size: ' + text.length);
+  if (debugCollector) {
+    for (const ev of debugEvents) {
+      if (ev.kind === 'trampStart') debugCollector.startTrampoline(ev.off);
+      else if (ev.kind === 'trampPrologueEnd') debugCollector.trampolinePrologueEnd(ev.off, ev.inlinedEntry);
+      else if (ev.kind === 'trampEnd') debugCollector.endTrampoline(ev.off);
+      else if (ev.kind === 'frameStart') debugCollector.startFrame(ev.id, ev.off);
+      else if (ev.kind === 'framePrologueEnd') debugCollector.framePrologueEnd(ev.id, ev.off, ev.paramLocations);
+      else if (ev.kind === 'frameEnd') debugCollector.endFrame(ev.id, ev.off);
+      else if (ev.kind === 'step') debugCollector.recordStep(ev.off, ev.span);
+    }
+  }
   return { type: frames[entryId].type, text, codeEnd };
 }
 

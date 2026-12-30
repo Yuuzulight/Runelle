@@ -1,0 +1,38 @@
+// Runelle Stage-4 Standard Library: POSIX Loopback TCP Networking
+module net
+
+extern fn r4_tcp_listen(port: Int) -> Int
+extern fn r4_tcp_local_port(fd: Int) -> Int
+extern fn r4_tcp_accept(listen_fd: Int) -> Int
+extern fn r4_tcp_connect_loopback(port: Int) -> Int
+extern fn r4_tcp_send(fd: Int, data_h: Int) -> Int
+extern fn r4_tcp_recv(fd: Int, max_bytes: Int) -> Int
+extern fn r4_tcp_close(fd: Int) -> Int
+
+export fn net_tcp_listen(port: Int) -> Int {
+  return r4_tcp_listen(port)
+}
+
+export fn net_tcp_local_port(fd: Int) -> Int {
+  return r4_tcp_local_port(fd)
+}
+
+export fn net_tcp_accept(listen_fd: Int) -> Int {
+  return r4_tcp_accept(listen_fd)
+}
+
+export fn net_tcp_connect_loopback(port: Int) -> Int {
+  return r4_tcp_connect_loopback(port)
+}
+
+export fn net_tcp_send(fd: Int, data_h: Int) -> Int {
+  return r4_tcp_send(fd, data_h)
+}
+
+export fn net_tcp_recv(fd: Int, max_bytes: Int) -> Int {
+  return r4_tcp_recv(fd, max_bytes)
+}
+
+export fn net_tcp_close(fd: Int) -> Int {
+  return r4_tcp_close(fd)
+}

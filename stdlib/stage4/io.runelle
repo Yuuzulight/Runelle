@@ -1,0 +1,65 @@
+// Runelle Stage-4 Standard Library: OS, File I/O, CLI Args, Env, and Clock
+module io
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_env(name_h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+extern fn r4_file_exists(path_h: Int) -> Int
+extern fn r4_mkdir(path_h: Int) -> Int
+extern fn r4_clock_ms() -> Int
+extern fn r4_sleep_ms(ms: Int) -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_write(b: Int) -> Int
+
+export fn io_argc() -> Int {
+  return r4_argc()
+}
+
+export fn io_argv(i: Int) -> Int {
+  return r4_argv(i)
+}
+
+export fn io_env(name_h: Int) -> Int {
+  return r4_env(name_h)
+}
+
+export fn io_file_read(path_h: Int) -> Int {
+  return r4_file_read(path_h)
+}
+
+export fn io_file_write(path_h: Int, data_h: Int) -> Int {
+  return r4_file_write(path_h, data_h)
+}
+
+export fn io_file_exists(path_h: Int) -> Int {
+  return r4_file_exists(path_h)
+}
+
+export fn io_mkdir(path_h: Int) -> Int {
+  return r4_mkdir(path_h)
+}
+
+export fn io_clock_ms() -> Int {
+  return r4_clock_ms()
+}
+
+export fn io_sleep_ms(ms: Int) -> Int {
+  return r4_sleep_ms(ms)
+}
+
+export fn io_print(h: Int) -> Int {
+  return r4_print_h(h)
+}
+
+export fn io_eprint(h: Int) -> Int {
+  return r4_eprint_h(h)
+}
+
+export fn io_println(h: Int) -> Int {
+  let n = r4_print_h(h)
+  r4_write(10)
+  return n + 1
+}

@@ -64,7 +64,10 @@ function listTestFiles(relDir) {
 
 function checkNoCrossWorktreeRefs() {
   const start = Date.now();
-  const needle = 'runelle-' + 'worktrees/';
+  const needles = [
+    'runelle-' + 'worktrees',
+    '/home/' + 'antigravity',
+  ];
   const res = spawnSync('git', ['ls-files', '-z'], {
     cwd: ROOT,
     encoding: 'buffer',
@@ -74,8 +77,8 @@ function checkNoCrossWorktreeRefs() {
   if (res.error || res.status !== 0) {
     return {
       id: 'no-worktree-refs',
-      label: 'Zero cross-worktree references across tracked files',
-      command: 'git ls-files (scan for cross-worktree paths)',
+      label: 'Zero cross-worktree/home references across tracked files',
+      command: 'git ls-files (scan for cross-worktree/home paths)',
       ok: false,
       exitCode: res.status,
       durationMs: Date.now() - start,
@@ -92,12 +95,12 @@ function checkNoCrossWorktreeRefs() {
     const full = path.join(ROOT, rel);
     if (!fs.existsSync(full)) continue;
     const buf = fs.readFileSync(full);
-    if (buf.includes(needle)) hits.push(rel);
+    if (needles.some(n => buf.includes(n))) hits.push(rel);
   }
   return {
     id: 'no-worktree-refs',
-    label: 'Zero cross-worktree references across tracked files',
-    command: 'git ls-files (scan for cross-worktree paths)',
+    label: 'Zero cross-worktree/home references across tracked files',
+    command: 'git ls-files (scan for cross-worktree/home paths)',
     ok: hits.length === 0,
     exitCode: hits.length === 0 ? 0 : 1,
     durationMs: Date.now() - start,
@@ -105,8 +108,8 @@ function checkNoCrossWorktreeRefs() {
     testsTotal: 1,
     testsFailed: hits.length,
     note: hits.length === 0
-      ? `0 cross-worktree refs across ${files.length} tracked files`
-      : `found cross-worktree refs in: ${hits.join(', ')}`,
+      ? `0 cross-worktree/home refs across ${files.length} tracked files`
+      : `found cross-worktree/home refs in: ${hits.join(', ')}`,
   };
 }
 
@@ -164,7 +167,10 @@ function main() {
   const runellecPath = path.join(ROOT, 'bootstrap/linux/x64/runellec.runelle');
   const runellecSourceBytes = fs.statSync(runellecPath).size;
 
-  const moduleBytesTests = listTestFiles('compiler/experimental/module-bytes');
+  const moduleBytesTests = listTestFiles('compiler/experimental/module-bytes')
+    .filter(rel => rel !== 'compiler/experimental/module-bytes/dwarf-x64.test.js');
+  const debuggerTests = listTestFiles('tools/debugger');
+  const lspTests = listTestFiles('tools/lsp');
   const checks = [
     {
       id: 'sha256sums',
@@ -335,6 +341,41 @@ function main() {
       bin: process.execPath,
       args: ['--test', '--test-reporter=tap', 'compiler/experimental/bridge/bridge.test.js'],
       timeoutMs: 60000,
+    },
+    {
+      id: 'stage4-selfhost',
+      label: 'bootstrap/linux/x64/stage4/stage4-selfhost.test.js (Stage-4 compiler + runtime + 7 stdlib modules)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'bootstrap/linux/x64/stage4/stage4-selfhost.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'dwarf-debug',
+      label: `Native DWARF v4 debug info + tools/debugger (${debuggerTests.length + 1} test files)`,
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'compiler/experimental/module-bytes/dwarf-x64.test.js', ...debuggerTests],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'lsp-production',
+      label: `Production LSP 3.17 + formatter (${lspTests.length + 1} test files)`,
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...lspTests, 'tools/format/document.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'spec-abi-v1',
+      label: 'tests/spec-abi-v1.test.js (Language Spec v1.0 Freeze + Native Binary ABI v1.0)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'tests/spec-abi-v1.test.js'],
+      timeoutMs: 60000,
+    },
+    {
+      id: 'ci-and-colab',
+      label: 'tests/ci-and-colab.test.js (Cross-OS CI Matrix + RTX 5080 Workflow + Colab Notebook)',
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', 'tests/ci-and-colab.test.js'],
+      timeoutMs: 120000,
     },
   ];
 

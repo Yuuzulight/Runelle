@@ -34,6 +34,22 @@ const {
   compileArm64ModuleBytes,
 } = require('./arm64-target');
 
+const {
+  DWARF_VERSION,
+  PRODUCER: DWARF_PRODUCER,
+  encodeULEB128,
+  encodeSLEB128,
+  buildDebugAbbrev,
+  buildDebugLine,
+  buildDebugInfo,
+  buildDwarfSections,
+  buildElf64WithDwarf,
+  extractSourceMetadata,
+  attachSourceSpans,
+  createLineCollector,
+  compileLinuxModuleBytesWithDwarf,
+} = require('./dwarf-x64');
+
 module.exports = {
   LIMITS,
   EXTENDED_LIMITS,
@@ -52,6 +68,8 @@ module.exports = {
   EM_AARCH64,
   MH_MAGIC_64,
   CPU_TYPE_ARM64,
+  DWARF_VERSION,
+  DWARF_PRODUCER,
   planBytesModule,
   lowerModuleBytes,
   encodeFrame,
@@ -78,4 +96,15 @@ module.exports = {
   decodePacked,
   compileWasmModuleBytes,
   bindWasmModuleBytes,
+  encodeULEB128,
+  encodeSLEB128,
+  buildDebugAbbrev,
+  buildDebugLine,
+  buildDebugInfo,
+  buildDwarfSections,
+  buildElf64WithDwarf,
+  extractSourceMetadata,
+  attachSourceSpans,
+  createLineCollector,
+  compileLinuxModuleBytesWithDwarf,
 };

@@ -1,0 +1,82 @@
+// Runelle Stage-4 Standard Library: Growable Checked Dynamic Int32 Vector
+module vec
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// Header layout (12 bytes = 3 words): [0]=buf_handle, [1]=len, [2]=cap
+export fn vec_with_cap(init_cap: Int) -> Int {
+  geis init_cap >= 0
+  let mut cap = init_cap
+  if cap < 4 { cap = 4 }
+  let hdr = r4_alloc(12)
+  let buf = r4_alloc(cap * 4)
+  r4_set32(hdr, 0, buf)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+export fn vec_new() -> Int {
+  return vec_with_cap(8)
+}
+
+export fn vec_len(v: Int) -> Int {
+  return r4_get32(v, 1)
+}
+
+export fn vec_cap(v: Int) -> Int {
+  return r4_get32(v, 2)
+}
+
+export fn vec_push(v: Int, val: Int) -> Int {
+  let mut buf = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  let mut cap = r4_get32(v, 2)
+  if n >= cap {
+    cap = cap * 2
+    buf = r4_realloc(buf, cap * 4)
+    r4_set32(v, 0, buf)
+    r4_set32(v, 2, cap)
+  }
+  r4_set32(buf, n, val)
+  r4_set32(v, 1, n + 1)
+  return n + 1
+}
+
+export fn vec_pop(v: Int) -> Int {
+  let buf = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  geis n > 0
+  let next_n = n - 1
+  let val = r4_get32(buf, next_n)
+  r4_set32(v, 1, next_n)
+  return val
+}
+
+export fn vec_get(v: Int, idx: Int) -> Int {
+  let buf = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  geis idx >= 0 && idx < n
+  return r4_get32(buf, idx)
+}
+
+export fn vec_set(v: Int, idx: Int, val: Int) -> Int {
+  let buf = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  geis idx >= 0 && idx < n
+  return r4_set32(buf, idx, val)
+}
+
+export fn vec_clear(v: Int) -> Int {
+  return r4_set32(v, 1, 0)
+}
+
+export fn vec_free(v: Int) -> Int {
+  let buf = r4_get32(v, 0)
+  r4_free(buf)
+  return r4_free(v)
+}

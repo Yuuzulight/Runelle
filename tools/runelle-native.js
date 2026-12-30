@@ -5,8 +5,8 @@
 // Does NOT modify pinned cli.js.
 //
 // Usage:
-//   node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>
-//   node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]
+//   node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] [--debug|-g] -o <out>
+//   node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended] [--debug|-g]
 //   node tools/runelle-native.js simd-build -o <out.o>
 
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -135,8 +135,8 @@ int main(int argc, char **argv) {
 function usage() {
   return [
     'Usage:',
-    '  node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] -o <out>',
-    '  node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended]',
+    '  node tools/runelle-native.js build <entry.runelle> [--lib <lib.runelle>...] [--opt base|v1|v2|v3] [--target linux-x64|win64-coff|arm64-macho|arm64-elf|wasm] [--extended] [--debug|-g] -o <out>',
+    '  node tools/runelle-native.js run <entry.runelle> [--lib <lib.runelle>...] [--input-hex <hex>|--input-text <text>] [--fuel 10000] [--opt base|v1|v2|v3] [--extended] [--debug|-g]',
     '  node tools/runelle-native.js simd-build -o <out.o>',
   ].join('\n');
 }
@@ -165,6 +165,7 @@ function parseArgs(argv) {
   let opt = 'base';
   let target = 'linux-x64';
   let extended = false;
+  let debug = false;
   let out = null;
   let inputHex = null;
   let inputText = null;
@@ -184,6 +185,8 @@ function parseArgs(argv) {
       target = argv[++i];
     } else if (arg === '--extended') {
       extended = true;
+    } else if (arg === '--debug' || arg === '-g') {
+      debug = true;
     } else if (arg === '-o' || arg === '--out') {
       if (mode !== 'build') throw Error('-o is only valid for build');
       if (i + 1 >= argv.length) throw Error('Missing value for ' + arg);
@@ -217,7 +220,7 @@ function parseArgs(argv) {
   if (mode === 'build' && !out) throw Error('Missing required -o <out>\n' + usage());
   if (inputHex !== null && inputText !== null) throw Error('Specify only one of --input-hex or --input-text');
 
-  return { mode, entry, libs, opt, target, extended, out, inputHex, inputText, fuel };
+  return { mode, entry, libs, opt, target, extended, debug, out, inputHex, inputText, fuel };
 }
 
 function resolveLinuxOptCompiler(opt) {
@@ -249,9 +252,25 @@ function resolveLinuxOptCompiler(opt) {
   throw Error('Unsupported --opt level: ' + opt);
 }
 
-function compileArtifact(entrySource, libSources, { opt, target, extended }) {
+function compileArtifact(entrySource, libSources, { opt, target, extended, debug, entryFile, libFiles, compDir }) {
   const options = extended ? { profile: 'extended' } : undefined;
   const maxText = extended ? mb.MAX_TEXT_EXTENDED : mb.MAX_TEXT;
+
+  if (debug) {
+    if (target !== 'linux-x64') {
+      throw Error('--debug is only supported for --target linux-x64');
+    }
+    if (opt !== 'base' && opt !== 'v3') {
+      throw Error(`--debug is supported for --opt base and --opt v3 (got: ${opt})`);
+    }
+    return mb.compileLinuxModuleBytesWithDwarf(entrySource, libSources, {
+      opt,
+      ...(options || {}),
+      entryFile,
+      libFiles,
+      compDir,
+    });
+  }
 
   if (target === 'linux-x64') {
     const compile = resolveLinuxOptCompiler(opt);
@@ -313,10 +332,16 @@ function main(argv = process.argv.slice(2)) {
     fs.writeFileSync(outPath, object);
     return 0;
   }
-  const entrySource = fs.readFileSync(path.resolve(args.entry), 'utf8');
-  const libSources = args.libs.map(p => fs.readFileSync(path.resolve(p), 'utf8'));
+  const entryPath = path.resolve(args.entry);
+  const libPaths = args.libs.map(p => path.resolve(p));
+  const entrySource = fs.readFileSync(entryPath, 'utf8');
+  const libSources = libPaths.map(p => fs.readFileSync(p, 'utf8'));
 
-  const compiled = compileArtifact(entrySource, libSources, args);
+  const compiled = compileArtifact(entrySource, libSources, {
+    ...args,
+    entryFile: entryPath,
+    libFiles: libPaths,
+  });
 
   if (args.mode === 'build') {
     const outPath = path.resolve(args.out);

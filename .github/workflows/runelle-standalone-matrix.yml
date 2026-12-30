@@ -1,0 +1,269 @@
+name: Runelle Standalone Cross-OS Matrix
+
+on:
+  push:
+    branches:
+      - main
+      - 'draft/**'
+      - 'Yuuzulight/**'
+      - 'private/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64-unified:
+    name: Linux x64 (Unified Standalone Suite)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install C/C++ and binutils toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ clang binutils
+
+      - name: Setup Rust stable with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Verify toolchains
+        run: |
+          set -euo pipefail
+          uname -m
+          node --version
+          gcc --version | head -n 1
+          clang --version | head -n 1
+          rustc --version
+          rustup target list --installed
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          sha256sum --quiet -c tools/macos/SHA256SUMS
+          pin_count="$(wc -l < tools/macos/SHA256SUMS)"
+          echo "Verified ${pin_count}/73 SHA256SUMS pins"
+          test "${pin_count}" -eq 73
+
+      - name: Run unified standalone verifier (all subsystems)
+        run: |
+          set -euo pipefail
+          node tools/runelle-unified-check.js --out unified-check-report.json
+
+      - name: Run Linux x64 native cross-verify harness
+        run: |
+          set -euo pipefail
+          node tools/ci/native-cross-verify.js --target linux-x64
+
+      - name: Run tools/runelle-native.js CLI smoke checks
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "${tmp}/json_entry.runelle" <<'EOF'
+          program input Bytes
+          import json.init_state
+          import json.step_byte
+          import json.finish_state
+          fn step(s:Int, i:Int)->Int {
+            return if lt(s, 0) { s } else { step_byte(s, byte(input(), i)) }
+          }
+          return finish_state(repeat(length(input()), init_state(), step))
+          EOF
+          node tools/runelle-native.js build "${tmp}/json_entry.runelle" --lib stdlib/json.runelle --opt v3 --target linux-x64 -o "${tmp}/json-smoke"
+          readelf -W -l "${tmp}/json-smoke" | grep -E 'GNU_STACK[[:space:]]+.*RW[[:space:]]'
+          out="$("${tmp}/json-smoke" --input-text '{"ok":true}' --fuel 10000)"
+          echo "json-smoke: ${out}"
+          [[ "${out}" == true\ \(remaining=*\) ]]
+          node tools/runelle-native.js run "${tmp}/json_entry.runelle" --lib stdlib/json.runelle --input-hex '5b 31 2c 32 5d' --fuel 10000
+          node tools/runelle-native.js simd-build -o "${tmp}/simd.o"
+          readelf -r "${tmp}/simd.o" | grep -q 'There are no relocations'
+
+      - name: Validate CI workflows, Colab notebook, and cross-OS targets
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 tests/ci-and-colab.test.js
+
+  windows-x64-native:
+    name: Windows x64 (Native MSVC PE/COFF)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify toolchains
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          where.exe cl.exe
+          where.exe link.exe
+
+      - name: Emit Win64 PE/COFF objects and verify native MSVC execution parity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/native-cross-verify.js --target win64-coff
+
+      - name: Run tools/runelle-native.js CLI tests on Windows
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --test --test-concurrency=1 tools/runelle-native.test.js
+
+  macos-arm64-native:
+    name: macOS ARM64 (Native Apple Silicon Mach-O)
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify Apple Silicon host and toolchains
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          node --version
+          clang --version | head -n 1
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c tools/macos/SHA256SUMS > /dev/null
+          test "$(wc -l < tools/macos/SHA256SUMS | tr -d ' ')" -eq 73
+
+      - name: Emit Mach-O arm64 objects and verify native Apple Silicon parity
+        run: |
+          set -euo pipefail
+          node tools/ci/native-cross-verify.js --target arm64-macho
+
+      - name: Run tools/runelle-native.js CLI tests on macOS ARM64
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 tools/runelle-native.test.js
+
+  linux-arm64-native:
+    name: Linux ARM64 (Native ELF64 AArch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install C and binutils toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils
+
+      - name: Verify Linux ARM64 host and toolchains
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+          node --version
+          cc --version | head -n 1
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          sha256sum --quiet -c tools/macos/SHA256SUMS
+          test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
+
+      - name: Emit ELF64 AArch64 objects and verify native Linux ARM64 parity
+        run: |
+          set -euo pipefail
+          node tools/ci/native-cross-verify.js --target arm64-elf
+
+      - name: Run tools/runelle-native.js CLI tests on Linux ARM64
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 tools/runelle-native.test.js
+
+  cross-platform-offline-check:
+    name: Cross-Platform Offline Checks (selfhost-arm64, selfhost-win64, module-bytes)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install gcc and binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          sha256sum --quiet -c tools/macos/SHA256SUMS
+          test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
+
+      - name: Run self-hosted ARM64 and Win64 offline test suites
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 \
+            bootstrap/linux/x64/runellec-arm64.test.js \
+            bootstrap/linux/x64/runellec-win64.test.js
+
+      - name: Run module-bytes cross-target test suites
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 \
+            compiler/experimental/module-bytes/arm64-target.test.js \
+            compiler/experimental/module-bytes/win64-x64.test.js
+
+      - name: Run compile-only cross-target verification across Win64, Mach-O ARM64, and ELF64 ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/native-cross-verify.js --target win64-coff --compile-only
+          node tools/ci/native-cross-verify.js --target arm64-macho --compile-only
+          node tools/ci/native-cross-verify.js --target arm64-elf --compile-only

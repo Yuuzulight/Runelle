@@ -1,0 +1,540 @@
+{
+  "schema": "runelle.abi-manifest/v1",
+  "specVersion": "1.0.0-frozen",
+  "abiVersion": "1.0.0",
+  "status": "frozen",
+  "documents": {
+    "languageSpec": "docs/SPEC_V1_FREEZE.md",
+    "binaryAbi": "docs/ABI_V1.md",
+    "conformanceSuite": "tests/spec-abi-v1.test.js"
+  },
+  "types": {
+    "Int": {
+      "bits": 32,
+      "signed": true,
+      "min": -2147483648,
+      "max": 2147483647,
+      "cType": "int32_t",
+      "sizeBytes": 4,
+      "alignBytes": 4
+    },
+    "Bool": {
+      "bits": 1,
+      "falseValue": 0,
+      "trueValue": 1,
+      "cType": "uint8_t",
+      "sizeBytes": 1,
+      "alignBytes": 1
+    },
+    "Bytes": {
+      "maxBytes": 256,
+      "frameVersion": 1,
+      "frameHeaderBytes": 8,
+      "frameTotalBytes": 264,
+      "frameFields": [
+        {
+          "name": "version",
+          "offset": 0,
+          "size": 4,
+          "encoding": "uint32_le",
+          "requiredValue": 1
+        },
+        {
+          "name": "length",
+          "offset": 4,
+          "size": 4,
+          "encoding": "int32_le",
+          "min": -1,
+          "max": 256
+        },
+        {
+          "name": "data",
+          "offset": 8,
+          "size": 256,
+          "encoding": "uint8[256]",
+          "zeroPaddedTrailing": true
+        }
+      ]
+    }
+  },
+  "limits": {
+    "maxFuel": 10000,
+    "maxRepeat": 10000,
+    "maxBytes": 256,
+    "maxSourcePureUtf16": 8192,
+    "maxSourceBootstrapBytes": 65536,
+    "maxSourceSelfhostBytes": 131072,
+    "modeBDefault": {
+      "maxFunctions": 36,
+      "maxCallDepth": 16,
+      "maxBranchDepth": 16,
+      "maxInstructions": 256,
+      "maxSlots": 128,
+      "maxParams": 8,
+      "maxRepeats": 1,
+      "maxTextBytes": 65536,
+      "maxWasmBytes": 65536
+    },
+    "modeBExtended": {
+      "maxFunctions": 128,
+      "maxCallDepth": 32,
+      "maxBranchDepth": 32,
+      "maxInstructions": 512,
+      "maxSlots": 256,
+      "maxParams": 16,
+      "maxRepeats": 64,
+      "maxTextBytes": 262144,
+      "maxWasmBytes": 262144
+    }
+  },
+  "faults": {
+    "canonical": {
+      "Ok": {
+        "code": 0,
+        "name": "Ok",
+        "nativeAbiHex": null,
+        "nativeAbiDecimal": null,
+        "cliExitCode": 0,
+        "modebEntryExitCode": 0
+      },
+      "Overflow": {
+        "code": 1,
+        "name": "Overflow",
+        "nativeAbiHex": "0x80000000",
+        "nativeAbiDecimal": 2147483648,
+        "cliExitCode": 2,
+        "modebEntryExitCode": 2,
+        "preservesFuel": true
+      },
+      "Division": {
+        "code": 2,
+        "name": "Division",
+        "nativeAbiHex": "0x80000001",
+        "nativeAbiDecimal": 2147483649,
+        "cliExitCode": 3,
+        "modebEntryExitCode": 2,
+        "preservesFuel": true
+      },
+      "Limit": {
+        "code": 3,
+        "name": "Limit",
+        "nativeAbiHex": "0x80000002",
+        "nativeAbiDecimal": 2147483650,
+        "cliExitCode": 4,
+        "modebEntryExitCode": 2,
+        "preservesFuelOnExhaustion": false,
+        "preservesFuelOnInvalidRepeatCount": true,
+        "preservesFuelOnGeisTrap": true
+      },
+      "Bounds": {
+        "code": 4,
+        "name": "Bounds",
+        "nativeAbiHex": "0x80000003",
+        "nativeAbiDecimal": 2147483651,
+        "cliExitCode": 5,
+        "modebEntryExitCode": 2,
+        "preservesFuel": true
+      }
+    },
+    "modeAExitCodes": {
+      "ok": 0,
+      "abortZeroFallback": 1,
+      "boundsOrGeisOrAbort2": 2,
+      "overflowOrIoError": 3,
+      "callDepthLimit": 5,
+      "whileLoopLimit": 6
+    },
+    "cudaStatusCodes": {
+      "STATUS_UNWRITTEN": 0,
+      "STATUS_OK": 1,
+      "STATUS_OVERFLOW": 2,
+      "STATUS_FLOAT_NAN": 3,
+      "STATUS_FLOAT_INF": 4,
+      "STATUS_SHAPE_MISMATCH": 5,
+      "STATUS_DIMENSION_ERROR": 6,
+      "STATUS_RANK_LIMIT": 7,
+      "STATUS_ELEMENT_LIMIT": 8,
+      "STATUS_FUEL_EXHAUSTED": 9
+    }
+  },
+  "dialectBijection": [
+    {
+      "standard": "program",
+      "spell": "system",
+      "role": "entry_header",
+      "scope": ["pure", "mode_a", "mode_b"]
+    },
+    {
+      "standard": "module",
+      "spell": "domain",
+      "role": "library_header",
+      "scope": ["pure", "mode_b"]
+    },
+    {
+      "standard": "fn",
+      "spell": "art",
+      "role": "function_decl",
+      "scope": ["pure", "host_job", "mode_a", "mode_b"]
+    },
+    {
+      "standard": "struct",
+      "spell": "form",
+      "role": "record_decl",
+      "scope": ["pure", "mode_a_bootstrap", "mode_b_extended"]
+    },
+    {
+      "standard": "enum",
+      "spell": "element",
+      "role": "sum_type_decl",
+      "scope": ["pure"]
+    },
+    {
+      "standard": "const",
+      "spell": "rune",
+      "role": "scalar_const_decl",
+      "scope": ["pure", "mode_b"]
+    },
+    {
+      "standard": "let",
+      "spell": "bind",
+      "role": "binding_decl",
+      "scope": ["host_job", "mode_a_bootstrap"]
+    },
+    {
+      "standard": "import",
+      "spell": "access",
+      "role": "module_import",
+      "scope": ["pure", "mode_b"]
+    },
+    {
+      "standard": "impl",
+      "spell": "grant",
+      "role": "trait_impl_binding",
+      "scope": ["pure"]
+    },
+    {
+      "standard": "drop",
+      "spell": "release",
+      "role": "ownership_drop",
+      "scope": ["host_job"]
+    },
+    {
+      "standard": "requires",
+      "spell": "geis",
+      "role": "precondition_or_guard",
+      "scope": ["pure_contract", "mode_a_guard", "mode_b_guard"]
+    },
+    {
+      "standard": null,
+      "spell": "generate",
+      "role": "constructor_prefix",
+      "scope": ["pure"]
+    },
+    {
+      "standard": null,
+      "spell": "invoke",
+      "role": "call_prefix",
+      "scope": ["pure", "mode_b"]
+    }
+  ],
+  "sharedKeywords": [
+    "export",
+    "trait",
+    "for",
+    "return",
+    "if",
+    "else",
+    "match",
+    "repeat",
+    "input",
+    "Bytes",
+    "strings",
+    "Int",
+    "Bool",
+    "String",
+    "true",
+    "false",
+    "ensures",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "lt",
+    "eq",
+    "not",
+    "length",
+    "byte"
+  ],
+  "themedRejectedKeywords": [
+    "authority",
+    "requires"
+  ],
+  "symbols": {
+    "modeB": {
+      "linuxX64": "runelle_bytes",
+      "win64Coff": "runelle_bytes",
+      "arm64Elf": "runelle_bytes",
+      "arm64MachO": "_runelle_bytes",
+      "wasmExports": ["memory", "observe"]
+    },
+    "modeABootstrap": {
+      "entry": "runelle_start",
+      "blob": "_blobcode",
+      "section": ".runelle",
+      "services": [
+        "runelle_read",
+        "runelle_write",
+        "runelle_get",
+        "runelle_put",
+        "runelle_abort"
+      ],
+      "serviceTableOffsets": {
+        "runelle_read": 0,
+        "runelle_write": 8,
+        "runelle_get": 16,
+        "runelle_put": 24,
+        "runelle_abort": 32
+      },
+      "cellCount": 1048576
+    },
+    "avx2Simd": {
+      "kernels": [
+        {
+          "name": "checked_add_i32_avx2",
+          "offset": 0,
+          "size": 232,
+          "vzeroupperSites": 1
+        },
+        {
+          "name": "checked_sum_i32_avx2",
+          "offset": 240,
+          "size": 378,
+          "vzeroupperSites": 3
+        },
+        {
+          "name": "checked_dot_i32_avx2",
+          "offset": 624,
+          "size": 530,
+          "vzeroupperSites": 3
+        },
+        {
+          "name": "bytes_scan_json_avx2",
+          "offset": 1168,
+          "size": 306,
+          "vzeroupperSites": 2
+        }
+      ],
+      "totalTextBytes": 1474,
+      "totalElfBytes": 2114,
+      "totalVzeroupperSites": 9,
+      "relocations": 0,
+      "pinnedElfSha256": "3900b11e40054fa5af3ab7189c95fcf62f73b81025e3bfddb41a6840bf4136e8"
+    },
+    "cudaKit": {
+      "kernels": [
+        "add_i32",
+        "add_i32_vec4",
+        "row_sum_i32",
+        "dot_f32_batch",
+        "matmul_i32",
+        "matmul_i32_tiled",
+        "matmul_f32"
+      ],
+      "laneStructs": ["LaneI32", "LaneF32", "MatmulShape"],
+      "laneStructBytes": 16,
+      "attestationField": "gpuVerified",
+      "mandatoryNvccFlags": [
+        "--fmad=false",
+        "--ftz=false",
+        "--prec-div=true",
+        "--prec-sqrt=true"
+      ]
+    }
+  },
+  "targets": {
+    "linux-x64": {
+      "callingConvention": "SysV AMD64 LP64",
+      "entryRegisters": {
+        "fuel": "edi",
+        "frame": "rsi"
+      },
+      "returnRegisters": {
+        "result": "rax",
+        "remaining": "rdx"
+      },
+      "internalFuelRegister": "edi",
+      "framePointerRegister": "r13",
+      "readOnlyFrameRegister": "r13",
+      "frameLengthOffset": 4,
+      "frameDataOffset": 8,
+      "calleeSavedRegisters": ["rbx", "rbp", "r12", "r13", "r14", "r15"],
+      "stackAlignmentBytes": 16,
+      "internalFaultChannel": "CF",
+      "container": {
+        "format": "ELF64",
+        "magicHex": "7f454c46",
+        "eiClass": 2,
+        "eiData": 1,
+        "eType": 1,
+        "eMachine": 62,
+        "sections": ["", ".text", ".symtab", ".strtab", ".note.GNU-stack"],
+        "sectionCount": 5,
+        "symtabOffset": 384,
+        "strtabOffset": 432,
+        "textOffset": 496,
+        "textAlign": 16,
+        "gnuStackFlags": 0,
+        "gnuStackPerm": "RW",
+        "relocations": 0,
+        "symbolName": "runelle_bytes",
+        "symbolInfo": 18
+      }
+    },
+    "win64-coff": {
+      "callingConvention": "Microsoft x64",
+      "entryRegisters": {
+        "sret": "rcx",
+        "fuel": "edx",
+        "frame": "r8"
+      },
+      "returnRegisters": {
+        "sretReturn": "rax",
+        "sretResultOffset": 0,
+        "sretRemainingOffset": 8
+      },
+      "internalFuelRegister": "edi",
+      "framePointerRegister": "r13",
+      "readOnlyFrameRegister": "r13",
+      "frameLengthOffset": 4,
+      "frameDataOffset": 8,
+      "shadowSpaceBytes": 32,
+      "trampolineFrameBytes": 64,
+      "savedRegisters": ["rbp", "r13", "rdi", "rcx"],
+      "neverClobberedRegisters": ["rbx", "rsi", "r12", "r14", "r15"],
+      "stackAlignmentBytes": 16,
+      "internalFaultChannel": "CF",
+      "container": {
+        "format": "PE/COFF",
+        "machineHex": "0x8664",
+        "machine": 34404,
+        "sectionCount": 1,
+        "sectionName": ".text",
+        "rawDataOffset": 60,
+        "textCharacteristicsHex": "0x60500020",
+        "textCharacteristics": 1615855648,
+        "symbolCount": 2,
+        "relocations": 0,
+        "symbolName": "runelle_bytes",
+        "symbolType": 32,
+        "symbolStorageClass": 2
+      }
+    },
+    "arm64-macho": {
+      "callingConvention": "Apple AAPCS64 (Darwin LP64)",
+      "entryRegisters": {
+        "fuel": "w0",
+        "frame": "x1"
+      },
+      "returnRegisters": {
+        "result": "x0",
+        "remaining": "x1"
+      },
+      "internalFuelRegister": "w19",
+      "framePointerRegister": "x20",
+      "readOnlyFrameRegister": "x20",
+      "frameLengthOffset": 4,
+      "frameDataOffset": 8,
+      "internalFaultRegister": "w2",
+      "savedRegisters": ["x19", "x20", "x29", "x30"],
+      "platformReservedRegister": "x18",
+      "neverClobberedRegisters": ["x18", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"],
+      "stackAlignmentBytes": 16,
+      "container": {
+        "format": "Mach-O 64",
+        "magicHex": "0xfeedfacf",
+        "magic": 4277009103,
+        "cpuTypeHex": "0x0100000c",
+        "cpuType": 16777228,
+        "cpuSubtype": 0,
+        "fileType": 1,
+        "ncmds": 2,
+        "sizeofcmds": 176,
+        "segmentName": "__TEXT",
+        "sectionName": "__text",
+        "textOffset": 208,
+        "textAlignShift": 2,
+        "relocations": 0,
+        "symbolName": "_runelle_bytes",
+        "nType": 15,
+        "nSect": 1
+      }
+    },
+    "arm64-elf": {
+      "callingConvention": "AAPCS64 (Linux LP64)",
+      "entryRegisters": {
+        "fuel": "w0",
+        "frame": "x1"
+      },
+      "returnRegisters": {
+        "result": "x0",
+        "remaining": "x1"
+      },
+      "internalFuelRegister": "w19",
+      "framePointerRegister": "x20",
+      "readOnlyFrameRegister": "x20",
+      "frameLengthOffset": 4,
+      "frameDataOffset": 8,
+      "internalFaultRegister": "w2",
+      "savedRegisters": ["x19", "x20", "x29", "x30"],
+      "stackAlignmentBytes": 16,
+      "container": {
+        "format": "ELF64",
+        "magicHex": "7f454c46",
+        "eiClass": 2,
+        "eiData": 1,
+        "eType": 1,
+        "eMachine": 183,
+        "sections": ["", ".text", ".symtab", ".strtab", ".note.GNU-stack"],
+        "sectionCount": 5,
+        "symtabOffset": 384,
+        "strtabOffset": 432,
+        "textOffset": 496,
+        "textAlign": 4,
+        "gnuStackFlags": 0,
+        "gnuStackPerm": "RW",
+        "relocations": 0,
+        "symbolName": "runelle_bytes",
+        "symbolInfo": 18
+      }
+    },
+    "wasm32": {
+      "targetName": "wasm32-unknown-unknown",
+      "imports": 0,
+      "memoryPages": {
+        "min": 1,
+        "max": 1
+      },
+      "memoryStores": 0,
+      "exports": ["memory", "observe"],
+      "packedReturnShiftBits": 16,
+      "packedFuelMask": 65535
+    }
+  },
+  "sroa": {
+    "fieldOrder": "declaration_order",
+    "allowedFieldTypes": ["Int", "Bool"],
+    "entryReturnArity": 1,
+    "multiOutputTransport": {
+      "linuxX64Base": "stack_sret_via_r11_at_rbp_plus_16_plus_8n",
+      "win64Base": "stack_sret_via_r11_at_rbp_plus_16_plus_8n",
+      "arm64": "stack_sret_via_x9_at_x29_plus_16_plus_8n",
+      "wasm32": "native_multi_value_return"
+    },
+    "fuelCosts": {
+      "construct": 1,
+      "fieldProjection": 1,
+      "wholeStructParam": 1,
+      "directParamFieldProjection": 2
+    }
+  }
+}
