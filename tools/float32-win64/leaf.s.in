@@ -1,0 +1,51 @@
+# Win64 leaf. Raw uint32 words in ECX, EDX, R8D. Signed int64 result.
+.text
+.global evaluate
+evaluate:
+.macro input reg
+    movl \reg, %eax
+    andl $0x7fffffff, %eax
+    cmpl $0x7f800000, %eax
+    ja .Lnan
+    je .Linf
+    testl %eax, %eax
+    cmovz %eax, \reg
+.endm
+    input %ecx
+    input %edx
+    input %r8d
+
+# Only caller-provided shadow space. Never change RSP.
+    stmxcsr 8(%rsp)
+    movl $0x1f80, 12(%rsp)
+    ldmxcsr 12(%rsp)
+    movd %ecx, %xmm0
+.macro step op, reg, fault
+    movd \reg, %xmm1
+    \op %xmm1, %xmm0
+    movd %xmm0, %eax
+    movl %eax, %ecx
+    andl $0x7fffffff, %ecx
+    cmpl $0x7f800000, %ecx
+    jae \fault
+    testl %ecx, %ecx
+    cmovz %ecx, %eax
+    movd %eax, %xmm0
+.endm
+    step @FIRST@, %edx, .Linner
+    step @SECOND@, %r8d, .Louter
+.Lrestore:
+    ldmxcsr 8(%rsp)
+    ret
+.Linner:
+    movq $-3, %rax
+    jmp .Lrestore
+.Louter:
+    movq $-4, %rax
+    jmp .Lrestore
+.Lnan:
+    movq $-1, %rax
+    ret
+.Linf:
+    movq $-2, %rax
+    ret
