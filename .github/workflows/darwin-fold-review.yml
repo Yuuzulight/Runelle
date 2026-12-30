@@ -1,0 +1,35 @@
+name: Darwin checked weighted fold
+on:
+  push:
+    branches: [experiment/darwin-fold-review]
+    paths:
+      - 'compiler/experimental/form-darwin-pair*'
+      - '.github/workflows/darwin-fold-review.yml'
+permissions:
+  contents: read
+jobs:
+  records:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Native record proof and frozen objects
+        run: |
+          set -eu
+          node -e "if(process.platform!=='darwin'||process.arch!=='${{ matrix.arch }}')process.exit(1)"
+          uname -m
+          xcrun clang --version
+          node cli.js check compiler/experimental/variable-input.runelle
+          cd compiler/experimental
+          node --test --test-reporter=tap --test-name-pattern='Darwin pair|PairFilter8|PairMap8|PairInput Linux objects|PairInput2 indexed map|PairInput3 Win64 all fuel|PairInput3 all rejects' form-darwin-pair.test.js form-win64-pair.test.js form-record-objects.test.js

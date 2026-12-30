@@ -3,11 +3,12 @@ const assert=require('node:assert/strict');
 const {parse}=require('../../runelle/pure');
 const {filterAssembly,map8Assembly}=require('./form-win64-pair-proof');
 
-function assembly(source,arch,filter){
-  const all=filter==='all';
+function assembly(source,arch,operation){
+  const all=operation==='all',fold=operation==='fold',filter=operation===true;
+  assert(all||fold||typeof operation==='boolean');
   if(arch==='x64'){
     // Apple clang chooses the store form for register-register instructions.
-    return (all?require('./form-win64-pair-proof').assembly:filter?filterAssembly:map8Assembly)(source,true)
+    return (all||fold?require('./form-win64-pair-proof').assembly:filter?filterAssembly:map8Assembly)(source,true)
       .replace('.text','.text\n.globl _runpair\n_runpair:\nmov r8,rdx\nmov rdx,rsi\nmov ecx,edi')
       .replaceAll('{load} ','').replaceAll('short ','')
       .replace(/^([a-z]\w*):|^(j\w+) (\w+)$/gm,(_,label,j,ref)=>label?'L'+label+':':j+' L'+ref);
@@ -35,7 +36,7 @@ add w5,w5,#${4+n}
 cmp w4,w5
 b.ne Lbad
 `;
-  if(all)return header+`mov w4,#6
+  const receiver=header+`mov w4,#6
 add x5,x1,#12
 add x10,x2,#8
 mov w6,#0
@@ -54,7 +55,51 @@ add w6,w6,#1
 str w6,[x2]
 b Lbuild
 Lready:
+`;
+  if(fold)return receiver+`add w4,w4,#1
 cmp w0,w4
+b.lo Llimit
+mov w6,#0
+mov w7,#0
+Lrow:
+cmp w6,w3
+b.hs Ldone
+add x8,x10,x6,lsl #3
+ldr w9,[x8]
+cbz w9,Loff
+add w4,w4,#9
+cmp w0,w4
+b.lo Llimit
+ldr w9,[x8,#4]
+adds w9,w9,w6
+b.vs Loverflow
+adds w7,w7,w9
+b.vs Loverflow
+b Lnext
+Loff:
+add w4,w4,#4
+cmp w0,w4
+b.lo Llimit
+Lnext:
+add w6,w6,#1
+b Lrow
+Ldone:
+orr x0,x7,x4,lsl #32
+ret
+Llimit:
+mov w4,w0
+movk w4,#3,lsl #16
+lsl x0,x4,#32
+ret
+Loverflow:
+movk w4,#1,lsl #16
+lsl x0,x4,#32
+ret
+Lbad:
+mov w0,#-1
+ret
+`;
+  if(all)return receiver+`cmp w0,w4
 b.lo Llimit
 mov w6,#0
 Lcheck:
