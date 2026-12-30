@@ -1,0 +1,900 @@
+// Runelle Stage-4 Pure-Runelle Package Manager (runelle-pkg)
+// Compiles natively via rc4_3 + stdlib/stage4/{mem,vec,str,hashmap,io,buf,path,hash}
+// into a standalone Linux x86-64 ELF binary (NEEDED: [libc.so.6] only, GNU_STACK RW).
+//
+// Manifest format (runelle.pkg):
+//   name = <package_name>
+//   version = <semver>
+//   entry = <relpath>
+//   lib <relpath>            (or: lib = <relpath>)
+//   dep <dep_name> <relpath> (or: dep <dep_name> = <relpath>)
+//   test <relpath>           (or: test = <relpath>)
+//
+// Subcommands:
+//   init <dir> <name> [--spell]
+//   resolve <dir>
+//   resolve-tests <dir>
+//   lock <dir>
+//   verify-lock <dir>
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+fn pkg_eprintln(s: Int) -> Int {
+  io_eprint(s)
+  io_eprint("\n")
+  return 0
+}
+
+fn pkg_fail2(msg: Int, detail: Int) -> Int {
+  io_eprint("runelle-pkg: error: ")
+  io_eprint(msg)
+  if detail > 0 && str_len(detail) > 0 {
+    io_eprint(": ")
+    io_eprint(detail)
+  }
+  io_eprint("\n")
+  return abort(2)
+}
+
+fn pkg_usage() -> Int {
+  io_eprint("Usage:\n")
+  io_eprint("  runelle-pkg init <dir> <name> [--spell]\n")
+  io_eprint("  runelle-pkg resolve <dir>\n")
+  io_eprint("  runelle-pkg resolve-tests <dir>\n")
+  io_eprint("  runelle-pkg lock <dir>\n")
+  io_eprint("  runelle-pkg verify-lock <dir>\n")
+  return abort(2)
+}
+
+fn pkg_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 || c == 10 { return 1 }
+  return 0
+}
+
+fn pkg_is_valid_name(s: Int) -> Int {
+  let n = str_len(s)
+  if n == 0 { return 0 }
+  let mut i = 0
+  while i < n {
+    let c = str_byte(s, i)
+    let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45
+    if !ok { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn pkg_mkdir_p(dir_p: Int) -> Int {
+  let norm = path_normalize(dir_p)
+  let n = str_len(norm)
+  if n == 0 || str_eq(norm, ".") != 0 || str_eq(norm, "/") != 0 {
+    str_free(norm)
+    return 0
+  }
+  let mut i = if str_byte(norm, 0) == 47 { 1 } else { 0 }
+  while i <= n {
+    if i == n || str_byte(norm, i) == 47 {
+      if i > 0 {
+        let sub = str_slice(norm, 0, i)
+        if io_file_exists(sub) == 0 {
+          if io_mkdir(sub) != 0 {
+            let msg = str_from_lit("failed to create directory")
+            str_free(norm)
+            pkg_fail2(msg, sub)
+          }
+        }
+        str_free(sub)
+      }
+    }
+    i = i + 1
+  }
+  str_free(norm)
+  return 0
+}
+
+fn pkg_write_file_or_fail(file_p: Int, data_h: Int) -> Int {
+  if io_file_write(file_p, data_h) != 0 {
+    pkg_fail2("failed to write file", file_p)
+  }
+  return 0
+}
+
+fn pkg_require_readable(file_p: Int, label: Int) -> Int {
+  let data = io_file_read(file_p)
+  if data < 0 {
+    let b = buf_new()
+    buf_push_str(b, "missing or unreadable ")
+    buf_push_str(b, label)
+    buf_push_str(b, " file")
+    let msg = buf_to_str(b)
+    buf_free(b)
+    pkg_fail2(msg, file_p)
+  }
+  str_free(data)
+  return 0
+}
+
+// ============================================================================
+// Subcommand: init <dir> <name> [--spell]
+// ============================================================================
+
+fn pkg_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
+  if str_len(dir_arg) == 0 {
+    pkg_fail2("project directory must not be empty", "")
+  }
+  if pkg_is_valid_name(name_arg) == 0 {
+    pkg_fail2("invalid package name (use [A-Za-z0-9_-]+)", name_arg)
+  }
+
+  let root = path_normalize(dir_arg)
+  let src_dir = path_join(root, "src")
+  let tests_dir = path_join(root, "tests")
+  pkg_mkdir_p(root)
+  pkg_mkdir_p(src_dir)
+  pkg_mkdir_p(tests_dir)
+
+  // 1. runelle.pkg
+  let mf = buf_new()
+  buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
+  buf_push_str(mf, "name = ")
+  buf_push_str(mf, name_arg)
+  buf_push_str(mf, "\nversion = 0.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  let mf_str = buf_to_str(mf)
+  let mf_path = path_join(root, "runelle.pkg")
+  pkg_write_file_or_fail(mf_path, mf_str)
+  buf_free(mf)
+  str_free(mf_str)
+
+  // 2. src/main.runelle (standard or spell-like syntax)
+  let main_b = buf_new()
+  if use_spell != 0 {
+    buf_push_str(main_b, "// Runelle Stage-4 package entry point (spell syntax)\n")
+    buf_push_str(main_b, "system\n")
+    buf_push_str(main_b, "extern art r4_print_h(h: Int) -> Int\n")
+    buf_push_str(main_b, "extern art r4_write(b: Int) -> Int\n\n")
+    buf_push_str(main_b, "art main() -> Int {\n")
+    buf_push_str(main_b, "  r4_print_h(\"hello from ")
+    buf_push_str(main_b, name_arg)
+    buf_push_str(main_b, "\")\n")
+    buf_push_str(main_b, "  r4_write(10)\n")
+    buf_push_str(main_b, "  return 0\n")
+    buf_push_str(main_b, "}\n")
+  } else {
+    buf_push_str(main_b, "// Runelle Stage-4 package entry point\n")
+    buf_push_str(main_b, "program\n")
+    buf_push_str(main_b, "extern fn r4_print_h(h: Int) -> Int\n")
+    buf_push_str(main_b, "extern fn r4_write(b: Int) -> Int\n\n")
+    buf_push_str(main_b, "fn main() -> Int {\n")
+    buf_push_str(main_b, "  r4_print_h(\"hello from ")
+    buf_push_str(main_b, name_arg)
+    buf_push_str(main_b, "\")\n")
+    buf_push_str(main_b, "  r4_write(10)\n")
+    buf_push_str(main_b, "  return 0\n")
+    buf_push_str(main_b, "}\n")
+  }
+  let main_str = buf_to_str(main_b)
+  let main_path = path_join(src_dir, "main.runelle")
+  pkg_write_file_or_fail(main_path, main_str)
+  buf_free(main_b)
+  str_free(main_str)
+
+  // 3. tests/main_test.runelle
+  let tst_b = buf_new()
+  if use_spell != 0 {
+    buf_push_str(tst_b, "// Runelle Stage-4 package test (spell syntax)\n")
+    buf_push_str(tst_b, "system\n")
+    buf_push_str(tst_b, "art double_plus_one(x: Int) -> Int {\n")
+    buf_push_str(tst_b, "  return x * 2 + 1\n")
+    buf_push_str(tst_b, "}\n")
+    buf_push_str(tst_b, "art main() -> Int {\n")
+    buf_push_str(tst_b, "  bind v = invoke double_plus_one(20)\n")
+    buf_push_str(tst_b, "  geis v == 41\n")
+    buf_push_str(tst_b, "  return 0\n")
+    buf_push_str(tst_b, "}\n")
+  } else {
+    buf_push_str(tst_b, "// Runelle Stage-4 package test\n")
+    buf_push_str(tst_b, "program\n")
+    buf_push_str(tst_b, "fn double_plus_one(x: Int) -> Int {\n")
+    buf_push_str(tst_b, "  return x * 2 + 1\n")
+    buf_push_str(tst_b, "}\n")
+    buf_push_str(tst_b, "fn main() -> Int {\n")
+    buf_push_str(tst_b, "  let v = double_plus_one(20)\n")
+    buf_push_str(tst_b, "  geis v == 41\n")
+    buf_push_str(tst_b, "  return 0\n")
+    buf_push_str(tst_b, "}\n")
+  }
+  let tst_str = buf_to_str(tst_b)
+  let tst_path = path_join(tests_dir, "main_test.runelle")
+  pkg_write_file_or_fail(tst_path, tst_str)
+  buf_free(tst_b)
+  str_free(tst_str)
+
+  let out_b = buf_new()
+  buf_push_str(out_b, "initialized ")
+  buf_push_str(out_b, name_arg)
+  buf_push_str(out_b, " in ")
+  buf_push_str(out_b, root)
+  let out_s = buf_to_str(out_b)
+  io_println(out_s)
+  str_free(out_s)
+  buf_free(out_b)
+
+  str_free(mf_path)
+  str_free(main_path)
+  str_free(tst_path)
+  str_free(src_dir)
+  str_free(tests_dir)
+  str_free(root)
+  return 0
+}
+
+// ============================================================================
+// Manifest Parser
+// Manifest handle layout (28 bytes = 7 words):
+//   [0]=name_h, [1]=version_h, [2]=entry_h,
+//   [3]=libs_vec, [4]=dep_names_vec, [5]=dep_paths_vec, [6]=tests_vec
+// ============================================================================
+
+fn pkg_manifest_new() -> Int {
+  let m = r4_alloc(28)
+  r4_set32(m, 0, 0)
+  r4_set32(m, 1, 0)
+  r4_set32(m, 2, 0)
+  r4_set32(m, 3, vec_new())
+  r4_set32(m, 4, vec_new())
+  r4_set32(m, 5, vec_new())
+  r4_set32(m, 6, vec_new())
+  return m
+}
+
+fn pkg_free_str_vec(v: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 0
+  while i < n {
+    str_free(vec_get(v, i))
+    i = i + 1
+  }
+  return vec_free(v)
+}
+
+fn pkg_manifest_free(m: Int) -> Int {
+  if r4_get32(m, 0) > 0 { str_free(r4_get32(m, 0)) }
+  if r4_get32(m, 1) > 0 { str_free(r4_get32(m, 1)) }
+  if r4_get32(m, 2) > 0 { str_free(r4_get32(m, 2)) }
+  pkg_free_str_vec(r4_get32(m, 3))
+  pkg_free_str_vec(r4_get32(m, 4))
+  pkg_free_str_vec(r4_get32(m, 5))
+  pkg_free_str_vec(r4_get32(m, 6))
+  return r4_free(m)
+}
+
+fn pkg_skip_ht(s: Int, pos: Int, end: Int) -> Int {
+  let mut i = pos
+  while i < end {
+    let c = str_byte(s, i)
+    if c == 32 || c == 9 { i = i + 1 } else { break }
+  }
+  return i
+}
+
+fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: Int) -> Int {
+  let mut start = pkg_skip_ht(src, lstart, lend)
+  let mut end = lend
+  while end > start {
+    let c = str_byte(src, end - 1)
+    if c == 32 || c == 9 || c == 13 { end = end - 1 } else { break }
+  }
+  if start >= end { return 0 }
+  // Comments: '#' or '//'
+  if str_byte(src, start) == 35 { return 0 }
+  if start + 1 < end && str_byte(src, start) == 47 && str_byte(src, start + 1) == 47 { return 0 }
+
+  // Read directive/key token
+  let mut tok_end = start
+  while tok_end < end {
+    let c = str_byte(src, tok_end)
+    if c == 32 || c == 9 || c == 61 { break }
+    tok_end = tok_end + 1
+  }
+  let kw = str_slice(src, start, tok_end)
+  let mut pos = pkg_skip_ht(src, tok_end, end)
+
+  if str_eq(kw, "name") != 0 || str_eq(kw, "version") != 0 || str_eq(kw, "entry") != 0 {
+    if pos >= end || str_byte(src, pos) != 61 {
+      str_free(kw)
+      pkg_fail2("expected '=' in manifest key-value entry", mf_path)
+    }
+    pos = pkg_skip_ht(src, pos + 1, end)
+    if pos >= end {
+      str_free(kw)
+      pkg_fail2("empty manifest value", mf_path)
+    }
+    let val = str_slice(src, pos, end)
+    if str_eq(kw, "name") != 0 {
+      if r4_get32(m, 0) > 0 { str_free(r4_get32(m, 0)) }
+      r4_set32(m, 0, val)
+    } else if str_eq(kw, "version") != 0 {
+      if r4_get32(m, 1) > 0 { str_free(r4_get32(m, 1)) }
+      r4_set32(m, 1, val)
+    } else {
+      if r4_get32(m, 2) > 0 { str_free(r4_get32(m, 2)) }
+      r4_set32(m, 2, val)
+    }
+    str_free(kw)
+    return 0
+  }
+
+  if str_eq(kw, "lib") != 0 || str_eq(kw, "test") != 0 {
+    if pos < end && str_byte(src, pos) == 61 {
+      pos = pkg_skip_ht(src, pos + 1, end)
+    }
+    if pos >= end {
+      str_free(kw)
+      pkg_fail2("missing path for lib/test directive", mf_path)
+    }
+    let val = str_slice(src, pos, end)
+    if str_eq(kw, "lib") != 0 {
+      vec_push(r4_get32(m, 3), val)
+    } else {
+      vec_push(r4_get32(m, 6), val)
+    }
+    str_free(kw)
+    return 0
+  }
+
+  if str_eq(kw, "dep") != 0 {
+    if pos >= end {
+      str_free(kw)
+      pkg_fail2("missing dependency name in dep directive", mf_path)
+    }
+    let mut name_end = pos
+    while name_end < end {
+      let c = str_byte(src, name_end)
+      if c == 32 || c == 9 || c == 61 { break }
+      name_end = name_end + 1
+    }
+    let dname = str_slice(src, pos, name_end)
+    pos = pkg_skip_ht(src, name_end, end)
+    if pos < end && str_byte(src, pos) == 61 {
+      pos = pkg_skip_ht(src, pos + 1, end)
+    }
+    if pos >= end || str_len(dname) == 0 {
+      str_free(dname)
+      str_free(kw)
+      pkg_fail2("missing dependency path in dep directive", mf_path)
+    }
+    let dpath = str_slice(src, pos, end)
+    vec_push(r4_get32(m, 4), dname)
+    vec_push(r4_get32(m, 5), dpath)
+    str_free(kw)
+    return 0
+  }
+
+  let b = buf_new()
+  buf_push_str(b, "unknown manifest directive '")
+  buf_push_str(b, kw)
+  buf_push_str(b, "' in ")
+  buf_push_str(b, mf_path)
+  let msg = buf_to_str(b)
+  buf_free(b)
+  str_free(kw)
+  pkg_fail2(msg, "")
+  return 0
+}
+
+fn pkg_parse_manifest(mf_path: Int) -> Int {
+  let content = io_file_read(mf_path)
+  if content < 0 {
+    pkg_fail2("missing or unreadable manifest", mf_path)
+  }
+  let m = pkg_manifest_new()
+  let n = str_len(content)
+  let mut line_start = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(content, i) == 10 {
+      pkg_parse_manifest_line(m, content, line_start, i, mf_path)
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+  str_free(content)
+  if r4_get32(m, 0) <= 0 {
+    pkg_manifest_free(m)
+    pkg_fail2("manifest missing required 'name' field", mf_path)
+  }
+  return m
+}
+
+// ============================================================================
+// Dependency Graph Resolver (Topological Order + Cycle & Missing-File Checks)
+// Context handle layout (36 bytes = 9 words):
+//   [0]=visit_dir_smap (1=visiting, 2=done)
+//   [1]=visiting_name_smap (1=active on DFS stack)
+//   [2]=seen_lib_smap
+//   [3]=libs_vec (owned normalized lib paths in topo order)
+//   [4]=tests_vec (owned normalized test paths from root)
+//   [5]=lock_kinds_vec (owned kind strings: manifest|lib|entry|test)
+//   [6]=lock_paths_vec (owned normalized file paths in deterministic topo order)
+//   [7]=seen_lock_smap (dedup "kind:path")
+//   [8]=root_entry_h (0 or owned normalized entry path)
+// ============================================================================
+
+fn pkg_ctx_new() -> Int {
+  let ctx = r4_alloc(36)
+  r4_set32(ctx, 0, smap_new())
+  r4_set32(ctx, 1, smap_new())
+  r4_set32(ctx, 2, smap_new())
+  r4_set32(ctx, 3, vec_new())
+  r4_set32(ctx, 4, vec_new())
+  r4_set32(ctx, 5, vec_new())
+  r4_set32(ctx, 6, vec_new())
+  r4_set32(ctx, 7, smap_new())
+  r4_set32(ctx, 8, 0)
+  return ctx
+}
+
+fn pkg_ctx_free(ctx: Int) -> Int {
+  smap_free(r4_get32(ctx, 0))
+  smap_free(r4_get32(ctx, 1))
+  smap_free(r4_get32(ctx, 2))
+  pkg_free_str_vec(r4_get32(ctx, 3))
+  pkg_free_str_vec(r4_get32(ctx, 4))
+  pkg_free_str_vec(r4_get32(ctx, 5))
+  pkg_free_str_vec(r4_get32(ctx, 6))
+  smap_free(r4_get32(ctx, 7))
+  if r4_get32(ctx, 8) > 0 { str_free(r4_get32(ctx, 8)) }
+  return r4_free(ctx)
+}
+
+fn pkg_add_lock_entry(ctx: Int, kind_h: Int, path_h: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, kind_h)
+  buf_push_byte(b, 58)
+  buf_push_str(b, path_h)
+  let key = buf_to_str(b)
+  buf_free(b)
+  let seen = r4_get32(ctx, 7)
+  if smap_has(seen, key) == 0 {
+    smap_put(seen, key, 1)
+    vec_push(r4_get32(ctx, 5), str_from_lit(kind_h))
+    vec_push(r4_get32(ctx, 6), str_from_lit(path_h))
+  }
+  str_free(key)
+  return 0
+}
+
+fn pkg_resolve_dir(ctx: Int, dir_arg: Int, expected_name: Int, is_root: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let visit_dir = r4_get32(ctx, 0)
+  let st = smap_get_or(visit_dir, norm_dir, 0)
+  if st == 1 {
+    pkg_fail2("dependency cycle detected involving package directory", norm_dir)
+  }
+  if st == 2 {
+    // Still validate expected dependency name if specified on diamond edge
+    if expected_name > 0 {
+      let mf_chk = path_join(norm_dir, "runelle.pkg")
+      let m_chk = pkg_parse_manifest(mf_chk)
+      if str_eq(r4_get32(m_chk, 0), expected_name) == 0 {
+        pkg_fail2("dependency name mismatch", mf_chk)
+      }
+      pkg_manifest_free(m_chk)
+      str_free(mf_chk)
+    }
+    str_free(norm_dir)
+    return 0
+  }
+
+  smap_put(visit_dir, norm_dir, 1)
+  let mf_path = path_join(norm_dir, "runelle.pkg")
+  let m = pkg_parse_manifest(mf_path)
+  let pkg_name = r4_get32(m, 0)
+
+  if expected_name > 0 && str_eq(pkg_name, expected_name) == 0 {
+    let b = buf_new()
+    buf_push_str(b, "dependency name mismatch in ")
+    buf_push_str(b, mf_path)
+    buf_push_str(b, ": expected '")
+    buf_push_str(b, expected_name)
+    buf_push_str(b, "', found '")
+    buf_push_str(b, pkg_name)
+    buf_push_str(b, "'")
+    let msg = buf_to_str(b)
+    buf_free(b)
+    pkg_fail2(msg, "")
+  }
+
+  let visiting_name = r4_get32(ctx, 1)
+  if smap_get_or(visiting_name, pkg_name, 0) == 1 {
+    pkg_fail2("dependency cycle detected involving package", pkg_name)
+  }
+  smap_put(visiting_name, pkg_name, 1)
+
+  // 1. Recursively resolve all dependencies first (post-order topological emission)
+  let dep_names = r4_get32(m, 4)
+  let dep_paths = r4_get32(m, 5)
+  let dep_cnt = vec_len(dep_names)
+  let mut i = 0
+  while i < dep_cnt {
+    let dname = vec_get(dep_names, i)
+    let drel = vec_get(dep_paths, i)
+    let raw_dep = path_join(norm_dir, drel)
+    let base = path_basename(raw_dep)
+    let dep_dir = if str_eq(base, "runelle.pkg") != 0 {
+      path_dirname(raw_dep)
+    } else {
+      str_from_lit(raw_dep)
+    }
+    str_free(base)
+    str_free(raw_dep)
+    pkg_resolve_dir(ctx, dep_dir, dname, 0)
+    str_free(dep_dir)
+    i = i + 1
+  }
+
+  // 2. Record manifest in deterministic lock order
+  pkg_add_lock_entry(ctx, "manifest", mf_path)
+
+  // 3. Validate & emit libraries (deduplicated by normalized path)
+  let m_libs = r4_get32(m, 3)
+  let lib_cnt = vec_len(m_libs)
+  let seen_libs = r4_get32(ctx, 2)
+  let out_libs = r4_get32(ctx, 3)
+  i = 0
+  while i < lib_cnt {
+    let full_lib = path_join(norm_dir, vec_get(m_libs, i))
+    pkg_require_readable(full_lib, "library")
+    if smap_has(seen_libs, full_lib) == 0 {
+      smap_put(seen_libs, full_lib, 1)
+      vec_push(out_libs, str_from_lit(full_lib))
+      pkg_add_lock_entry(ctx, "lib", full_lib)
+    }
+    str_free(full_lib)
+    i = i + 1
+  }
+
+  // 4. Root entry and tests
+  if is_root != 0 {
+    let entry_rel = r4_get32(m, 2)
+    if entry_rel > 0 {
+      let full_entry = path_join(norm_dir, entry_rel)
+      pkg_require_readable(full_entry, "entry")
+      r4_set32(ctx, 8, str_from_lit(full_entry))
+      pkg_add_lock_entry(ctx, "entry", full_entry)
+      str_free(full_entry)
+    }
+    let m_tests = r4_get32(m, 6)
+    let t_cnt = vec_len(m_tests)
+    let out_tests = r4_get32(ctx, 4)
+    i = 0
+    while i < t_cnt {
+      let full_test = path_join(norm_dir, vec_get(m_tests, i))
+      pkg_require_readable(full_test, "test")
+      vec_push(out_tests, str_from_lit(full_test))
+      pkg_add_lock_entry(ctx, "test", full_test)
+      str_free(full_test)
+      i = i + 1
+    }
+  }
+
+  smap_put(visiting_name, pkg_name, 0)
+  smap_put(visit_dir, norm_dir, 2)
+  pkg_manifest_free(m)
+  str_free(mf_path)
+  str_free(norm_dir)
+  return 0
+}
+
+// ============================================================================
+// Subcommands: resolve, resolve-tests, lock, verify-lock
+// ============================================================================
+
+fn pkg_cmd_resolve(dir_arg: Int, for_tests: Int) -> Int {
+  let ctx = pkg_ctx_new()
+  pkg_resolve_dir(ctx, dir_arg, 0, 1)
+
+  let libs = r4_get32(ctx, 3)
+  let lib_cnt = vec_len(libs)
+  let mut i = 0
+  while i < lib_cnt {
+    let b = buf_new()
+    buf_push_str(b, "LIB ")
+    buf_push_str(b, vec_get(libs, i))
+    let line = buf_to_str(b)
+    io_println(line)
+    str_free(line)
+    buf_free(b)
+    i = i + 1
+  }
+
+  if for_tests != 0 {
+    let tests = r4_get32(ctx, 4)
+    let t_cnt = vec_len(tests)
+    i = 0
+    while i < t_cnt {
+      let b = buf_new()
+      buf_push_str(b, "TEST ")
+      buf_push_str(b, vec_get(tests, i))
+      let line = buf_to_str(b)
+      io_println(line)
+      str_free(line)
+      buf_free(b)
+      i = i + 1
+    }
+  } else {
+    let entry_h = r4_get32(ctx, 8)
+    if entry_h <= 0 {
+      pkg_ctx_free(ctx)
+      pkg_fail2("root manifest missing required 'entry' field", dir_arg)
+    }
+    let b = buf_new()
+    buf_push_str(b, "ENTRY ")
+    buf_push_str(b, entry_h)
+    let line = buf_to_str(b)
+    io_println(line)
+    str_free(line)
+    buf_free(b)
+  }
+
+  pkg_ctx_free(ctx)
+  return 0
+}
+
+fn pkg_build_lock_text(ctx: Int) -> Int {
+  let kinds = r4_get32(ctx, 5)
+  let paths = r4_get32(ctx, 6)
+  let cnt = vec_len(paths)
+  let b = buf_new()
+  buf_push_str(b, "# runelle.lock v1\n")
+  let mut i = 0
+  while i < cnt {
+    let k = vec_get(kinds, i)
+    let p = vec_get(paths, i)
+    let data = io_file_read(p)
+    if data < 0 {
+      buf_free(b)
+      pkg_fail2("failed to read file while hashing lockfile", p)
+    }
+    let digest = sha256_hex(data)
+    str_free(data)
+    buf_push_str(b, k)
+    buf_push_byte(b, 32)
+    buf_push_str(b, digest)
+    buf_push_byte(b, 32)
+    buf_push_str(b, p)
+    buf_push_byte(b, 10)
+    str_free(digest)
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn pkg_cmd_lock(dir_arg: Int) -> Int {
+  let ctx = pkg_ctx_new()
+  pkg_resolve_dir(ctx, dir_arg, 0, 1)
+  let lock_text = pkg_build_lock_text(ctx)
+  let cnt = vec_len(r4_get32(ctx, 6))
+  let norm_dir = path_normalize(dir_arg)
+  let lock_path = path_join(norm_dir, "runelle.lock")
+  pkg_write_file_or_fail(lock_path, lock_text)
+
+  let msg = buf_new()
+  buf_push_str(msg, "locked ")
+  buf_push_i32(msg, cnt)
+  buf_push_str(msg, " files -> ")
+  buf_push_str(msg, lock_path)
+  let msg_s = buf_to_str(msg)
+  io_println(msg_s)
+  str_free(msg_s)
+  buf_free(msg)
+
+  str_free(lock_path)
+  str_free(norm_dir)
+  str_free(lock_text)
+  pkg_ctx_free(ctx)
+  return 0
+}
+
+fn pkg_split_lines(s: Int) -> Int {
+  let v = vec_new()
+  let n = str_len(s)
+  let mut start = 0
+  let mut i = 0
+  while i < n {
+    if str_byte(s, i) == 10 {
+      vec_push(v, str_slice(s, start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  if start < n {
+    vec_push(v, str_slice(s, start, n))
+  }
+  return v
+}
+
+fn pkg_cmd_verify_lock(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let lock_path = path_join(norm_dir, "runelle.lock")
+  let actual = io_file_read(lock_path)
+  if actual < 0 {
+    pkg_fail2("missing or unreadable lockfile", lock_path)
+  }
+
+  let ctx = pkg_ctx_new()
+  pkg_resolve_dir(ctx, norm_dir, 0, 1)
+  let expected = pkg_build_lock_text(ctx)
+  let cnt = vec_len(r4_get32(ctx, 6))
+
+  if str_eq(actual, expected) != 0 {
+    let msg = buf_new()
+    buf_push_str(msg, "lockfile verified (")
+    buf_push_i32(msg, cnt)
+    buf_push_str(msg, " files OK)")
+    let msg_s = buf_to_str(msg)
+    io_println(msg_s)
+    str_free(msg_s)
+    buf_free(msg)
+    str_free(actual)
+    str_free(expected)
+    str_free(lock_path)
+    str_free(norm_dir)
+    pkg_ctx_free(ctx)
+    return 0
+  }
+
+  // Provide pinpoint diagnostic for first mismatching line or graph drift
+  let exp_lines = pkg_split_lines(expected)
+  let act_lines = pkg_split_lines(actual)
+  let en = vec_len(exp_lines)
+  let an = vec_len(act_lines)
+  let min_n = if en < an { en } else { an }
+  let mut i = 0
+  while i < min_n {
+    let el = vec_get(exp_lines, i)
+    let al = vec_get(act_lines, i)
+    if str_eq(el, al) == 0 {
+      let b = buf_new()
+      buf_push_str(b, "runelle-pkg: error: lockfile mismatch at line ")
+      buf_push_i32(b, i + 1)
+      buf_push_str(b, "\n  expected: ")
+      buf_push_str(b, el)
+      buf_push_str(b, "\n  actual:   ")
+      buf_push_str(b, al)
+      buf_push_str(b, "\n")
+      let d = buf_to_str(b)
+      io_eprint(d)
+      str_free(d)
+      buf_free(b)
+      pkg_free_str_vec(exp_lines)
+      pkg_free_str_vec(act_lines)
+      str_free(actual)
+      str_free(expected)
+      str_free(lock_path)
+      str_free(norm_dir)
+      pkg_ctx_free(ctx)
+      return 2
+    }
+    i = i + 1
+  }
+
+  let b = buf_new()
+  buf_push_str(b, "runelle-pkg: error: lockfile graph drift (expected ")
+  buf_push_i32(b, en)
+  buf_push_str(b, " lines, found ")
+  buf_push_i32(b, an)
+  buf_push_str(b, ")\n")
+  let d = buf_to_str(b)
+  io_eprint(d)
+  str_free(d)
+  buf_free(b)
+  pkg_free_str_vec(exp_lines)
+  pkg_free_str_vec(act_lines)
+  str_free(actual)
+  str_free(expected)
+  str_free(lock_path)
+  str_free(norm_dir)
+  pkg_ctx_free(ctx)
+  return 2
+}
+
+// ============================================================================
+// Main CLI Entry Point
+// ============================================================================
+
+fn main() -> Int {
+  let argc = io_argc()
+  if argc < 2 {
+    return pkg_usage()
+  }
+  let cmd = io_argv(1)
+
+  if str_eq(cmd, "init") != 0 {
+    if argc < 4 || argc > 5 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let name_arg = io_argv(3)
+    let mut use_spell = 0
+    if argc == 5 {
+      let flag = io_argv(4)
+      if str_eq(flag, "--spell") != 0 {
+        use_spell = 1
+      } else {
+        str_free(flag)
+        str_free(dir_arg)
+        str_free(name_arg)
+        str_free(cmd)
+        return pkg_usage()
+      }
+      str_free(flag)
+    }
+    let rc = pkg_cmd_init(dir_arg, name_arg, use_spell)
+    str_free(dir_arg)
+    str_free(name_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "resolve") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_resolve(dir_arg, 0)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "resolve-tests") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_resolve(dir_arg, 1)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "lock") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_lock(dir_arg)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "verify-lock") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_verify_lock(dir_arg)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  pkg_fail2("unknown subcommand", cmd)
+  return 2
+}

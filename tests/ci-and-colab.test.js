@@ -19,6 +19,7 @@ const MATRIX_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/runelle-standalo
 const RTX_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/rtx5080-gpu-qualify.yml');
 const COLAB_NOTEBOOK = path.join(REPO_ROOT, 'compiler/cuda-kit/runelle-colab-gpu.ipynb');
 const CROSS_VERIFY = path.join(REPO_ROOT, 'tools/ci/native-cross-verify.js');
+const STAGE4_CROSS_VERIFY = path.join(REPO_ROOT, 'tools/ci/stage4-cross-verify.js');
 const SHA256SUMS = path.join(REPO_ROOT, 'tools/macos/SHA256SUMS');
 
 // Strict zero-dependency YAML parser supporting the full GitHub Actions subset:
@@ -333,26 +334,57 @@ test('runelle-standalone-matrix.yml is valid YAML with required cross-OS jobs, p
   assert.match(linRun, /sha256sum --quiet -c tools\/macos\/SHA256SUMS/);
   assert.match(linRun, /node tools\/runelle-unified-check\.js/);
   assert.match(linRun, /node tools\/ci\/native-cross-verify\.js --target linux-x64/);
+  assert.match(linRun, /node tools\/ci\/stage4-cross-verify\.js --emit-bundle stage4-cross-bundle/);
+  assert.match(linRun, /node tools\/ci\/stage4-cross-verify\.js --target linux-x64 --verify-bundle stage4-cross-bundle/);
   assert.match(linRun, /node tools\/runelle-native\.js build/);
   assert.match(linRun, /node tools\/runelle-native\.js simd-build/);
   assert.match(linRun, /tests\/ci-and-colab\.test\.js/);
   assert.equal(collectUses(jobs['linux-x64-unified']).includes('dtolnay/rust-toolchain@stable'), true);
+  const s4Upload = (jobs['linux-x64-unified'].steps || []).find(
+    s => typeof s.uses === 'string' && s.uses === 'actions/upload-artifact@v4' && s.with?.name === 'stage4-cross-bundle'
+  );
+  assert(s4Upload, 'Missing actions/upload-artifact@v4 step for stage4-cross-bundle');
+  assert.equal(s4Upload.with['retention-days'], 1);
 
   // windows-x64-native checks
+  assert.deepEqual(jobs['windows-x64-native'].needs, ['linux-x64-unified']);
   const winRun = collectRunText(jobs['windows-x64-native']);
   assert.equal(collectUses(jobs['windows-x64-native']).some(u => u.startsWith('ilammy/msvc-dev-cmd@')), true);
+  assert(
+    (jobs['windows-x64-native'].steps || []).some(
+      s => s.uses === 'actions/download-artifact@v4' && s.with?.name === 'stage4-cross-bundle'
+    ),
+    'Missing actions/download-artifact@v4 step in windows-x64-native'
+  );
   assert.match(winRun, /node tools\/ci\/native-cross-verify\.js --target win64-coff/);
+  assert.match(winRun, /node tools\/ci\/stage4-cross-verify\.js --target win64-coff --verify-bundle stage4-cross-bundle/);
   assert.match(winRun, /tools\/runelle-native\.test\.js/);
 
   // macos-arm64-native checks
+  assert.deepEqual(jobs['macos-arm64-native'].needs, ['linux-x64-unified']);
   const macRun = collectRunText(jobs['macos-arm64-native']);
   assert.match(macRun, /shasum -a 256 -c tools\/macos\/SHA256SUMS/);
+  assert(
+    (jobs['macos-arm64-native'].steps || []).some(
+      s => s.uses === 'actions/download-artifact@v4' && s.with?.name === 'stage4-cross-bundle'
+    ),
+    'Missing actions/download-artifact@v4 step in macos-arm64-native'
+  );
   assert.match(macRun, /node tools\/ci\/native-cross-verify\.js --target arm64-macho/);
+  assert.match(macRun, /node tools\/ci\/stage4-cross-verify\.js --target arm64-macho --verify-bundle stage4-cross-bundle/);
 
   // linux-arm64-native checks
+  assert.deepEqual(jobs['linux-arm64-native'].needs, ['linux-x64-unified']);
   const armRun = collectRunText(jobs['linux-arm64-native']);
   assert.match(armRun, /sha256sum --quiet -c tools\/macos\/SHA256SUMS/);
+  assert(
+    (jobs['linux-arm64-native'].steps || []).some(
+      s => s.uses === 'actions/download-artifact@v4' && s.with?.name === 'stage4-cross-bundle'
+    ),
+    'Missing actions/download-artifact@v4 step in linux-arm64-native'
+  );
   assert.match(armRun, /node tools\/ci\/native-cross-verify\.js --target arm64-elf/);
+  assert.match(armRun, /node tools\/ci\/stage4-cross-verify\.js --target arm64-elf --verify-bundle stage4-cross-bundle/);
 
   // cross-platform-offline-check checks
   const offRun = collectRunText(jobs['cross-platform-offline-check']);
@@ -371,6 +403,7 @@ test('runelle-standalone-matrix.yml is valid YAML with required cross-OS jobs, p
     'tools/runelle-native.js',
     'tools/runelle-native.test.js',
     'tools/ci/native-cross-verify.js',
+    'tools/ci/stage4-cross-verify.js',
     'stdlib/json.runelle',
     'tests/ci-and-colab.test.js',
     'bootstrap/linux/x64/runellec-arm64.test.js',
@@ -630,6 +663,58 @@ test('tools/ci/native-cross-verify.js passes natively on Linux x64 and --compile
   });
   assert.notEqual(bad.status, 0, 'Must refuse native execution of foreign target');
   assert.match(bad.stderr, /--compile-only/);
+});
+
+test('tools/ci/stage4-cross-verify.js passes --emit-bundle and --verify-bundle round-trip across all 4 targets', { timeout: 120000 }, () => {
+  assert.equal(fs.existsSync(STAGE4_CROSS_VERIFY), true, 'Missing tools/ci/stage4-cross-verify.js');
+  const srcText = fs.readFileSync(STAGE4_CROSS_VERIFY, 'utf8');
+  assert.equal(srcText.includes(FORBIDDEN_HOME), false, 'Hardcoded local home path found in stage4-cross-verify.js');
+  assert.equal(srcText.includes(FORBIDDEN_WORKTREE), false, 'Hardcoded worktree path found in stage4-cross-verify.js');
+
+  if (process.platform === 'linux' && process.arch === 'x64') {
+    const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-s4-ci-bundle-'));
+    try {
+      const emitRes = spawnSync(process.execPath, [STAGE4_CROSS_VERIFY, '--emit-bundle', bundleDir, '--json'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 90000,
+        windowsHide: true,
+      });
+      assert.equal(emitRes.status, 0, emitRes.stderr || emitRes.stdout);
+      const emitReport = JSON.parse(emitRes.stdout);
+      assert.equal(emitReport.mode, 'emit-bundle');
+      assert.deepEqual(emitReport.targets, ['linux-x64', 'win64-coff', 'arm64-macho', 'arm64-elf']);
+      assert.equal(emitReport.totalObjects, 48);
+
+      // Native hardware link & execute verification of linux-x64 bundle objects.
+      const linRes = spawnSync(
+        process.execPath,
+        [STAGE4_CROSS_VERIFY, '--target', 'linux-x64', '--verify-bundle', bundleDir, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000, windowsHide: true }
+      );
+      assert.equal(linRes.status, 0, linRes.stderr || linRes.stdout);
+      const linReport = JSON.parse(linRes.stdout);
+      assert.equal(linReport.passed, true);
+      assert.equal(linReport.nativeExecuted, true);
+      assert.equal(linReport.totalWorkloads, 12);
+
+      // Structural + ABI/emulator verification of cross-target bundle objects.
+      for (const target of ['win64-coff', 'arm64-macho', 'arm64-elf']) {
+        const res = spawnSync(
+          process.execPath,
+          [STAGE4_CROSS_VERIFY, '--target', target, '--verify-bundle', bundleDir, '--compile-only', '--json'],
+          { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000, windowsHide: true }
+        );
+        assert.equal(res.status, 0, `${target}: ${res.stderr || res.stdout}`);
+        const rep = JSON.parse(res.stdout);
+        assert.equal(rep.passed, true, target);
+        assert.equal(rep.compileOnly, true, target);
+        assert.equal(rep.totalWorkloads, 12, target);
+      }
+    } finally {
+      fs.rmSync(bundleDir, { recursive: true, force: true });
+    }
+  }
 });
 
 test('tools/macos/SHA256SUMS passes 73/73 integrity verification', () => {

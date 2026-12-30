@@ -1,0 +1,245 @@
+// Runelle Stage-4 Standard Library: Deterministic FNV-1a32 & Full FIPS 180-4 SHA-256
+module hash
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// Overflow-free wrapping unsigned 32-bit addition via 16-bit split (zero signed Int32 traps).
+export fn u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+// Overflow-free wrapping unsigned 32-bit multiplication via 8-bit limb split.
+export fn u32_mul(a: Int, b: Int) -> Int {
+  let a0 = a & 255
+  let a1 = shr(a, 8) & 255
+  let a2 = shr(a, 16) & 255
+  let a3 = shr(a, 24) & 255
+  let b0 = b & 255
+  let b1 = shr(b, 8) & 255
+  let b2 = shr(b, 16) & 255
+  let b3 = shr(b, 24) & 255
+
+  let p0 = a0 * b0
+  let p1 = a0 * b1 + a1 * b0
+  let p2 = a0 * b2 + a1 * b1 + a2 * b0
+  let p3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+
+  let s0 = p0 & 255
+  let t1 = p1 + shr(p0, 8)
+  let s1 = t1 & 255
+  let t2 = p2 + shr(t1, 8)
+  let s2 = t2 & 255
+  let s3 = (p3 + shr(t2, 8)) & 255
+  return (s3 << 24) | (s2 << 16) | (s1 << 8) | s0
+}
+
+// Unsigned 32-bit rotate right for n in [1, 31].
+export fn u32_rotr(x: Int, n: Int) -> Int {
+  return shr(x, n) | (x << (32 - n))
+}
+
+// Deterministic 32-bit FNV-1a hash over a byte handle.
+export fn hash_fnv1a32(str_h: Int) -> Int {
+  let n = r4_len(str_h)
+  let mut h = 0x811c9dc5
+  let mut i = 0
+  while i < n {
+    h = u32_mul(h ^ r4_get8(str_h, i), 0x01000193)
+    i = i + 1
+  }
+  return h
+}
+
+// FIPS 180-4 Section 4.2.2 SHA-256 64 round constants K[0..63].
+fn sha256_i_init_k() -> Int {
+  let k = r4_alloc(256)
+  r4_set32(k, 0, 0x428a2f98)  r4_set32(k, 1, 0x71374491)  r4_set32(k, 2, 0xb5c0fbcf)  r4_set32(k, 3, 0xe9b5dba5)
+  r4_set32(k, 4, 0x3956c25b)  r4_set32(k, 5, 0x59f111f1)  r4_set32(k, 6, 0x923f82a4)  r4_set32(k, 7, 0xab1c5ed5)
+  r4_set32(k, 8, 0xd807aa98)  r4_set32(k, 9, 0x12835b01)  r4_set32(k, 10, 0x243185be) r4_set32(k, 11, 0x550c7dc3)
+  r4_set32(k, 12, 0x72be5d74) r4_set32(k, 13, 0x80deb1fe) r4_set32(k, 14, 0x9bdc06a7) r4_set32(k, 15, 0xc19bf174)
+  r4_set32(k, 16, 0xe49b69c1) r4_set32(k, 17, 0xefbe4786) r4_set32(k, 18, 0x0fc19dc6) r4_set32(k, 19, 0x240ca1cc)
+  r4_set32(k, 20, 0x2de92c6f) r4_set32(k, 21, 0x4a7484aa) r4_set32(k, 22, 0x5cb0a9dc) r4_set32(k, 23, 0x76f988da)
+  r4_set32(k, 24, 0x983e5152) r4_set32(k, 25, 0xa831c66d) r4_set32(k, 26, 0xb00327c8) r4_set32(k, 27, 0xbf597fc7)
+  r4_set32(k, 28, 0xc6e00bf3) r4_set32(k, 29, 0xd5a79147) r4_set32(k, 30, 0x06ca6351) r4_set32(k, 31, 0x14292967)
+  r4_set32(k, 32, 0x27b70a85) r4_set32(k, 33, 0x2e1b2138) r4_set32(k, 34, 0x4d2c6dfc) r4_set32(k, 35, 0x53380d13)
+  r4_set32(k, 36, 0x650a7354) r4_set32(k, 37, 0x766a0abb) r4_set32(k, 38, 0x81c2c92e) r4_set32(k, 39, 0x92722c85)
+  r4_set32(k, 40, 0xa2bfe8a1) r4_set32(k, 41, 0xa81a664b) r4_set32(k, 42, 0xc24b8b70) r4_set32(k, 43, 0xc76c51a3)
+  r4_set32(k, 44, 0xd192e819) r4_set32(k, 45, 0xd6990624) r4_set32(k, 46, 0xf40e3585) r4_set32(k, 47, 0x106aa070)
+  r4_set32(k, 48, 0x19a4c116) r4_set32(k, 49, 0x1e376c08) r4_set32(k, 50, 0x2748774c) r4_set32(k, 51, 0x34b0bcb5)
+  r4_set32(k, 52, 0x391c0cb3) r4_set32(k, 53, 0x4ed8aa4a) r4_set32(k, 54, 0x5b9cca4f) r4_set32(k, 55, 0x682e6ff3)
+  r4_set32(k, 56, 0x748f82ee) r4_set32(k, 57, 0x78a5636f) r4_set32(k, 58, 0x84c87814) r4_set32(k, 59, 0x8cc70208)
+  r4_set32(k, 60, 0x90befffa) r4_set32(k, 61, 0xa4506ceb) r4_set32(k, 62, 0xbef9a3f7) r4_set32(k, 63, 0xc67178f2)
+  return k
+}
+
+fn sha256_i_compress(src_h: Int, src_off: Int, st_h: Int, k_h: Int, w_h: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let off = src_off + i * 4
+    let b0 = r4_get8(src_h, off)
+    let b1 = r4_get8(src_h, off + 1)
+    let b2 = r4_get8(src_h, off + 2)
+    let b3 = r4_get8(src_h, off + 3)
+    r4_set32(w_h, i, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+    i = i + 1
+  }
+  while i < 64 {
+    let w15 = r4_get32(w_h, i - 15)
+    let w2 = r4_get32(w_h, i - 2)
+    let s0 = u32_rotr(w15, 7) ^ u32_rotr(w15, 18) ^ shr(w15, 3)
+    let s1 = u32_rotr(w2, 17) ^ u32_rotr(w2, 19) ^ shr(w2, 10)
+    let wv = u32_add(u32_add(r4_get32(w_h, i - 16), s0), u32_add(r4_get32(w_h, i - 7), s1))
+    r4_set32(w_h, i, wv)
+    i = i + 1
+  }
+
+  let mut a = r4_get32(st_h, 0)
+  let mut b = r4_get32(st_h, 1)
+  let mut c = r4_get32(st_h, 2)
+  let mut d = r4_get32(st_h, 3)
+  let mut e = r4_get32(st_h, 4)
+  let mut f = r4_get32(st_h, 5)
+  let mut g = r4_get32(st_h, 6)
+  let mut h = r4_get32(st_h, 7)
+
+  i = 0
+  while i < 64 {
+    let sig1 = u32_rotr(e, 6) ^ u32_rotr(e, 11) ^ u32_rotr(e, 25)
+    let ch = (e & f) ^ ((~e) & g)
+    let t1 = u32_add(u32_add(u32_add(h, sig1), ch), u32_add(r4_get32(k_h, i), r4_get32(w_h, i)))
+    let sig0 = u32_rotr(a, 2) ^ u32_rotr(a, 13) ^ u32_rotr(a, 22)
+    let maj = (a & b) ^ (a & c) ^ (b & c)
+    let t2 = u32_add(sig0, maj)
+
+    h = g
+    g = f
+    f = e
+    e = u32_add(d, t1)
+    d = c
+    c = b
+    b = a
+    a = u32_add(t1, t2)
+    i = i + 1
+  }
+
+  r4_set32(st_h, 0, u32_add(r4_get32(st_h, 0), a))
+  r4_set32(st_h, 1, u32_add(r4_get32(st_h, 1), b))
+  r4_set32(st_h, 2, u32_add(r4_get32(st_h, 2), c))
+  r4_set32(st_h, 3, u32_add(r4_get32(st_h, 3), d))
+  r4_set32(st_h, 4, u32_add(r4_get32(st_h, 4), e))
+  r4_set32(st_h, 5, u32_add(r4_get32(st_h, 5), f))
+  r4_set32(st_h, 6, u32_add(r4_get32(st_h, 6), g))
+  r4_set32(st_h, 7, u32_add(r4_get32(st_h, 7), h))
+  return 0
+}
+
+fn sha256_i_compute_state(str_h: Int) -> Int {
+  let n = r4_len(str_h)
+  let st = r4_alloc(32)
+  r4_set32(st, 0, 0x6a09e667)
+  r4_set32(st, 1, 0xbb67ae85)
+  r4_set32(st, 2, 0x3c6ef372)
+  r4_set32(st, 3, 0xa54ff53a)
+  r4_set32(st, 4, 0x510e527f)
+  r4_set32(st, 5, 0x9b05688c)
+  r4_set32(st, 6, 0x1f83d9ab)
+  r4_set32(st, 7, 0x5be0cd19)
+
+  let k = sha256_i_init_k()
+  let w = r4_alloc(256)
+  let blk = r4_alloc(64)
+
+  let full_blocks = n / 64
+  let rem = n % 64
+  let mut bi = 0
+  while bi < full_blocks {
+    sha256_i_compress(str_h, bi * 64, st, k, w)
+    bi = bi + 1
+  }
+
+  if rem > 0 {
+    r4_copy(blk, 0, str_h, full_blocks * 64, rem)
+  }
+  r4_set8(blk, rem, 0x80)
+  if rem >= 56 {
+    sha256_i_compress(blk, 0, st, k, w)
+    let mut z = 0
+    while z < 64 {
+      r4_set8(blk, z, 0)
+      z = z + 1
+    }
+  }
+
+  // 64-bit big-endian bit length = n * 8 (overflow-free for all 31-bit byte lengths)
+  let bit_hi = shr(n, 29)
+  let bit_lo = n << 3
+  r4_set8(blk, 56, shr(bit_hi, 24) & 255)
+  r4_set8(blk, 57, shr(bit_hi, 16) & 255)
+  r4_set8(blk, 58, shr(bit_hi, 8) & 255)
+  r4_set8(blk, 59, bit_hi & 255)
+  r4_set8(blk, 60, shr(bit_lo, 24) & 255)
+  r4_set8(blk, 61, shr(bit_lo, 16) & 255)
+  r4_set8(blk, 62, shr(bit_lo, 8) & 255)
+  r4_set8(blk, 63, bit_lo & 255)
+
+  sha256_i_compress(blk, 0, st, k, w)
+
+  r4_free(blk)
+  r4_free(w)
+  r4_free(k)
+  return st
+}
+
+fn sha256_i_hex_digit(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+// Compute raw 32-byte SHA-256 digest handle (big-endian byte order).
+export fn sha256_bytes(str_h: Int) -> Int {
+  let st = sha256_i_compute_state(str_h)
+  let out = r4_alloc(32)
+  let mut i = 0
+  while i < 8 {
+    let word = r4_get32(st, i)
+    r4_set8(out, i * 4 + 0, shr(word, 24) & 255)
+    r4_set8(out, i * 4 + 1, shr(word, 16) & 255)
+    r4_set8(out, i * 4 + 2, shr(word, 8) & 255)
+    r4_set8(out, i * 4 + 3, word & 255)
+    i = i + 1
+  }
+  r4_free(st)
+  return out
+}
+
+// Compute 64-character lowercase hexadecimal FIPS 180-4 SHA-256 digest string handle.
+export fn sha256_hex(str_h: Int) -> Int {
+  let st = sha256_i_compute_state(str_h)
+  let out = r4_alloc(64)
+  let mut i = 0
+  while i < 8 {
+    let word = r4_get32(st, i)
+    let base = i * 8
+    r4_set8(out, base + 0, sha256_i_hex_digit(shr(word, 28) & 15))
+    r4_set8(out, base + 1, sha256_i_hex_digit(shr(word, 24) & 15))
+    r4_set8(out, base + 2, sha256_i_hex_digit(shr(word, 20) & 15))
+    r4_set8(out, base + 3, sha256_i_hex_digit(shr(word, 16) & 15))
+    r4_set8(out, base + 4, sha256_i_hex_digit(shr(word, 12) & 15))
+    r4_set8(out, base + 5, sha256_i_hex_digit(shr(word, 8) & 15))
+    r4_set8(out, base + 6, sha256_i_hex_digit(shr(word, 4) & 15))
+    r4_set8(out, base + 7, sha256_i_hex_digit(word & 15))
+    i = i + 1
+  }
+  r4_free(st)
+  return out
+}

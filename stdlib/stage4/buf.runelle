@@ -1,0 +1,152 @@
+// Runelle Stage-4 Standard Library: Growable Byte Buffer / String Builder
+module buf
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// Header layout (12 bytes = 3 words):
+//   [0]=data_h (byte handle), [1]=len (bytes used), [2]=cap (bytes allocated)
+
+fn buf_i_ensure(b: Int, needed: Int) -> Int {
+  geis needed >= 0
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 536870912 {
+        cap = needed
+      } else {
+        cap = cap * 2
+      }
+    }
+    let data = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, data)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+export fn buf_with_cap(init_cap: Int) -> Int {
+  geis init_cap >= 0
+  let mut cap = init_cap
+  if cap < 16 { cap = 16 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+export fn buf_new() -> Int {
+  return buf_with_cap(32)
+}
+
+export fn buf_len(b: Int) -> Int {
+  return r4_get32(b, 1)
+}
+
+export fn buf_cap(b: Int) -> Int {
+  return r4_get32(b, 2)
+}
+
+export fn buf_byte(b: Int, idx: Int) -> Int {
+  let n = r4_get32(b, 1)
+  geis idx >= 0 && idx < n
+  return r4_get8(r4_get32(b, 0), idx)
+}
+
+export fn buf_clear(b: Int) -> Int {
+  return r4_set32(b, 1, 0)
+}
+
+export fn buf_reserve(b: Int, extra: Int) -> Int {
+  geis extra >= 0
+  let n = r4_get32(b, 1)
+  return buf_i_ensure(b, n + extra)
+}
+
+export fn buf_push_byte(b: Int, byte: Int) -> Int {
+  let n = r4_get32(b, 1)
+  buf_i_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, byte & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+export fn buf_push_str(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  let n = r4_get32(b, 1)
+  if sl > 0 {
+    buf_i_ensure(b, n + sl)
+    r4_copy(r4_get32(b, 0), n, s, 0, sl)
+    r4_set32(b, 1, n + sl)
+    return n + sl
+  }
+  return n
+}
+
+export fn buf_push_slice(b: Int, s: Int, start: Int, end: Int) -> Int {
+  let sn = r4_len(s)
+  geis start >= 0 && start <= end && end <= sn
+  let sl = end - start
+  let n = r4_get32(b, 1)
+  if sl > 0 {
+    buf_i_ensure(b, n + sl)
+    r4_copy(r4_get32(b, 0), n, s, start, sl)
+    r4_set32(b, 1, n + sl)
+    return n + sl
+  }
+  return n
+}
+
+export fn buf_push_i32(b: Int, n: Int) -> Int {
+  if n == 0 {
+    return buf_push_byte(b, 48)
+  }
+  if n < 0 {
+    buf_push_byte(b, 45)
+  }
+  // Negate positive values so INT_MIN (-2147483648) formats without signed overflow.
+  let mut cur = n
+  if cur > 0 { cur = -cur }
+  let tmp = r4_alloc(16)
+  let mut cnt = 0
+  while cur < 0 {
+    let d = -(cur % 10)
+    r4_set8(tmp, cnt, 48 + d)
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  let base = r4_get32(b, 1)
+  buf_i_ensure(b, base + cnt)
+  let data = r4_get32(b, 0)
+  let mut i = 0
+  while i < cnt {
+    r4_set8(data, base + i, r4_get8(tmp, cnt - 1 - i))
+    i = i + 1
+  }
+  r4_set32(b, 1, base + cnt)
+  r4_free(tmp)
+  return base + cnt
+}
+
+export fn buf_to_str(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  return out
+}
+
+export fn buf_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  return r4_free(b)
+}

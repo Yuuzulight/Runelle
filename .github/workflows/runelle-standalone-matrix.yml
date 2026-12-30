@@ -96,6 +96,20 @@ jobs:
           node tools/runelle-native.js simd-build -o "${tmp}/simd.o"
           readelf -r "${tmp}/simd.o" | grep -q 'There are no relocations'
 
+      - name: Emit and verify Stage-4 cross-OS native object bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-cross-verify.js --emit-bundle stage4-cross-bundle
+          node tools/ci/stage4-cross-verify.js --target linux-x64 --verify-bundle stage4-cross-bundle
+
+      - name: Upload Stage-4 cross-OS object bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-cross-bundle
+          path: stage4-cross-bundle
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Validate CI workflows, Colab notebook, and cross-OS targets
         run: |
           set -euo pipefail
@@ -103,6 +117,7 @@ jobs:
 
   windows-x64-native:
     name: Windows x64 (Native MSVC PE/COFF)
+    needs: [linux-x64-unified]
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -131,10 +146,21 @@ jobs:
           where.exe cl.exe
           where.exe link.exe
 
+      - name: Download Stage-4 cross-OS object bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-cross-bundle
+          path: stage4-cross-bundle
+
       - name: Emit Win64 PE/COFF objects and verify native MSVC execution parity
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/ci/native-cross-verify.js --target win64-coff
+
+      - name: Link and natively execute all 12 Stage-4 Win64 PE/COFF workloads via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage4-cross-verify.js --target win64-coff --verify-bundle stage4-cross-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Windows
         run: |
@@ -143,6 +169,7 @@ jobs:
 
   macos-arm64-native:
     name: macOS ARM64 (Native Apple Silicon Mach-O)
+    needs: [linux-x64-unified]
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -169,10 +196,21 @@ jobs:
           shasum -a 256 -c tools/macos/SHA256SUMS > /dev/null
           test "$(wc -l < tools/macos/SHA256SUMS | tr -d ' ')" -eq 73
 
+      - name: Download Stage-4 cross-OS object bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-cross-bundle
+          path: stage4-cross-bundle
+
       - name: Emit Mach-O arm64 objects and verify native Apple Silicon parity
         run: |
           set -euo pipefail
           node tools/ci/native-cross-verify.js --target arm64-macho
+
+      - name: Link and natively execute all 12 Stage-4 Mach-O ARM64 workloads on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-cross-verify.js --target arm64-macho --verify-bundle stage4-cross-bundle
 
       - name: Run tools/runelle-native.js CLI tests on macOS ARM64
         run: |
@@ -181,6 +219,7 @@ jobs:
 
   linux-arm64-native:
     name: Linux ARM64 (Native ELF64 AArch64)
+    needs: [linux-x64-unified]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
@@ -212,10 +251,21 @@ jobs:
           sha256sum --quiet -c tools/macos/SHA256SUMS
           test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
 
+      - name: Download Stage-4 cross-OS object bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-cross-bundle
+          path: stage4-cross-bundle
+
       - name: Emit ELF64 AArch64 objects and verify native Linux ARM64 parity
         run: |
           set -euo pipefail
           node tools/ci/native-cross-verify.js --target arm64-elf
+
+      - name: Link and natively execute all 12 Stage-4 ELF64 AArch64 workloads on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-cross-verify.js --target arm64-elf --verify-bundle stage4-cross-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Linux ARM64
         run: |

@@ -1,0 +1,727 @@
+// Runelle Stage-4 Standard Library: Dynamic JSON Parser, DOM Query/Builder & Canonical Serializer
+// Built on stdlib/stage4/{buf,vec,str,hashmap}.
+module json_dom
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+export const JSON_ERR: Int = 0
+export const JSON_NULL: Int = 1
+export const JSON_BOOL: Int = 2
+export const JSON_INT: Int = 3
+export const JSON_STR: Int = 4
+export const JSON_ARR: Int = 5
+export const JSON_OBJ: Int = 6
+
+const JDOM_MAX_DEPTH: Int = 64
+
+// Node layout (16 bytes = 4 words):
+//   [0] = kind (JSON_ERR..JSON_OBJ)
+//   [1] = err_pos | bool_val | int_val | str_h | arr_vec | obj_idx_smap
+//   [2] = err_msg_h (JSON_ERR) | obj_keys_vec (JSON_OBJ)
+//   [3] = obj_vals_vec (JSON_OBJ)
+
+fn jdom_i_node(kind: Int, d1: Int, d2: Int, d3: Int) -> Int {
+  let v = r4_alloc(16)
+  r4_set32(v, 0, kind)
+  r4_set32(v, 1, d1)
+  r4_set32(v, 2, d2)
+  r4_set32(v, 3, d3)
+  return v
+}
+
+fn jdom_i_err(pos: Int, msg_lit: Int) -> Int {
+  return jdom_i_node(JSON_ERR, pos, msg_lit, 0)
+}
+
+// --- Builder API ---
+
+export fn jval_null() -> Int {
+  return jdom_i_node(JSON_NULL, 0, 0, 0)
+}
+
+export fn jval_bool(b: Int) -> Int {
+  let bv = if b != 0 { 1 } else { 0 }
+  return jdom_i_node(JSON_BOOL, bv, 0, 0)
+}
+
+export fn jval_int(n: Int) -> Int {
+  return jdom_i_node(JSON_INT, n, 0, 0)
+}
+
+export fn jval_str(s: Int) -> Int {
+  return jdom_i_node(JSON_STR, str_from_lit(s), 0, 0)
+}
+
+export fn jarr_new() -> Int {
+  return jdom_i_node(JSON_ARR, vec_new(), 0, 0)
+}
+
+export fn jarr_push(arr: Int, elem: Int) -> Int {
+  geis jval_kind(arr) == JSON_ARR
+  return vec_push(r4_get32(arr, 1), elem)
+}
+
+export fn jobj_new() -> Int {
+  return jdom_i_node(JSON_OBJ, smap_new(), vec_new(), vec_new())
+}
+
+export fn jobj_set(obj: Int, key_h: Int, elem: Int) -> Int {
+  geis jval_kind(obj) == JSON_OBJ
+  let idx_map = r4_get32(obj, 1)
+  let keys_vec = r4_get32(obj, 2)
+  let vals_vec = r4_get32(obj, 3)
+  if smap_has(idx_map, key_h) != 0 {
+    let idx = smap_get(idx_map, key_h)
+    let old = vec_get(vals_vec, idx)
+    vec_set(vals_vec, idx, elem)
+    if old != elem {
+      jval_free(old)
+    }
+    return 0
+  }
+  let idx = vec_len(keys_vec)
+  vec_push(keys_vec, str_from_lit(key_h))
+  vec_push(vals_vec, elem)
+  smap_put(idx_map, key_h, idx)
+  return 1
+}
+
+// --- Query API ---
+
+export fn jval_kind(v: Int) -> Int {
+  if v <= 0 { return JSON_ERR }
+  return r4_get32(v, 0)
+}
+
+export fn json_is_err(v: Int) -> Int {
+  if v <= 0 { return 1 }
+  if r4_get32(v, 0) == JSON_ERR { return 1 }
+  return 0
+}
+
+export fn json_err_pos(v: Int) -> Int {
+  geis jval_kind(v) == JSON_ERR
+  return r4_get32(v, 1)
+}
+
+export fn json_err_msg(v: Int) -> Int {
+  geis jval_kind(v) == JSON_ERR
+  return r4_get32(v, 2)
+}
+
+export fn jval_as_int(v: Int) -> Int {
+  geis jval_kind(v) == JSON_INT
+  return r4_get32(v, 1)
+}
+
+export fn jval_as_bool(v: Int) -> Int {
+  geis jval_kind(v) == JSON_BOOL
+  return r4_get32(v, 1)
+}
+
+export fn jval_as_str(v: Int) -> Int {
+  geis jval_kind(v) == JSON_STR
+  return r4_get32(v, 1)
+}
+
+export fn jarr_len(v: Int) -> Int {
+  geis jval_kind(v) == JSON_ARR
+  return vec_len(r4_get32(v, 1))
+}
+
+export fn jarr_get(v: Int, idx: Int) -> Int {
+  geis jval_kind(v) == JSON_ARR
+  return vec_get(r4_get32(v, 1), idx)
+}
+
+export fn jobj_len(v: Int) -> Int {
+  geis jval_kind(v) == JSON_OBJ
+  return vec_len(r4_get32(v, 2))
+}
+
+export fn jobj_has(v: Int, key_h: Int) -> Int {
+  geis jval_kind(v) == JSON_OBJ
+  return smap_has(r4_get32(v, 1), key_h)
+}
+
+export fn jobj_get(v: Int, key_h: Int) -> Int {
+  geis jval_kind(v) == JSON_OBJ
+  let idx_map = r4_get32(v, 1)
+  let idx = smap_get(idx_map, key_h)
+  return vec_get(r4_get32(v, 3), idx)
+}
+
+// Returns the object's key vector (vec of string handles owned by the object).
+export fn jobj_keys(v: Int) -> Int {
+  geis jval_kind(v) == JSON_OBJ
+  return r4_get32(v, 2)
+}
+
+export fn jval_free(v: Int) -> Int {
+  if v <= 0 { return 0 }
+  let k = r4_get32(v, 0)
+  if k == JSON_ERR {
+    let msg = r4_get32(v, 2)
+    if msg > 0 { str_free(msg) }
+  } else if k == JSON_STR {
+    str_free(r4_get32(v, 1))
+  } else if k == JSON_ARR {
+    let items = r4_get32(v, 1)
+    let n = vec_len(items)
+    let mut i = 0
+    while i < n {
+      jval_free(vec_get(items, i))
+      i = i + 1
+    }
+    vec_free(items)
+  } else if k == JSON_OBJ {
+    let idx_map = r4_get32(v, 1)
+    let keys_vec = r4_get32(v, 2)
+    let vals_vec = r4_get32(v, 3)
+    let n = vec_len(keys_vec)
+    let mut i = 0
+    while i < n {
+      str_free(vec_get(keys_vec, i))
+      jval_free(vec_get(vals_vec, i))
+      i = i + 1
+    }
+    smap_free(idx_map)
+    vec_free(keys_vec)
+    vec_free(vals_vec)
+  }
+  return r4_free(v)
+}
+
+// --- Parser internals ---
+// Parser state handle (16 bytes = 4 words): [0]=src_h, [1]=len, [2]=pos, [3]=depth
+
+fn jdom_i_skip_ws(p: Int) -> Int {
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  let mut pos = r4_get32(p, 2)
+  while pos < n {
+    let c = r4_get8(src, pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      pos = pos + 1
+    } else {
+      break
+    }
+  }
+  r4_set32(p, 2, pos)
+  return pos
+}
+
+fn jdom_i_hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn jdom_i_parse_string(p: Int) -> Int {
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  let mut pos = r4_get32(p, 2)
+  if pos >= n || r4_get8(src, pos) != 34 {
+    return jdom_i_err(pos, "expected opening quote")
+  }
+  pos = pos + 1
+  let b = buf_new()
+  while pos < n {
+    let c = r4_get8(src, pos)
+    if c == 34 {
+      r4_set32(p, 2, pos + 1)
+      let out = buf_to_str(b)
+      buf_free(b)
+      return jdom_i_node(JSON_STR, out, 0, 0)
+    }
+    if c < 32 {
+      buf_free(b)
+      r4_set32(p, 2, pos)
+      return jdom_i_err(pos, "unescaped control character in string")
+    }
+    if c == 92 {
+      pos = pos + 1
+      if pos >= n {
+        buf_free(b)
+        r4_set32(p, 2, pos)
+        return jdom_i_err(pos, "unterminated escape sequence")
+      }
+      let esc = r4_get8(src, pos)
+      pos = pos + 1
+      if esc == 34 { buf_push_byte(b, 34) }
+      else if esc == 92 { buf_push_byte(b, 92) }
+      else if esc == 47 { buf_push_byte(b, 47) }
+      else if esc == 98 { buf_push_byte(b, 8) }
+      else if esc == 102 { buf_push_byte(b, 12) }
+      else if esc == 110 { buf_push_byte(b, 10) }
+      else if esc == 114 { buf_push_byte(b, 13) }
+      else if esc == 116 { buf_push_byte(b, 9) }
+      else if esc == 117 {
+        if pos + 4 > n {
+          buf_free(b)
+          r4_set32(p, 2, pos)
+          return jdom_i_err(pos, "truncated unicode escape")
+        }
+        let h0 = jdom_i_hex_val(r4_get8(src, pos))
+        let h1 = jdom_i_hex_val(r4_get8(src, pos + 1))
+        let h2 = jdom_i_hex_val(r4_get8(src, pos + 2))
+        let h3 = jdom_i_hex_val(r4_get8(src, pos + 3))
+        if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+          buf_free(b)
+          r4_set32(p, 2, pos)
+          return jdom_i_err(pos, "invalid hex digit in unicode escape")
+        }
+        let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+        if cp >= 0xd800 && cp <= 0xdfff {
+          buf_free(b)
+          r4_set32(p, 2, pos)
+          return jdom_i_err(pos, "unpaired utf-16 surrogate in unicode escape")
+        }
+        pos = pos + 4
+        if cp < 128 {
+          buf_push_byte(b, cp)
+        } else if cp < 2048 {
+          buf_push_byte(b, 0xc0 | shr(cp, 6))
+          buf_push_byte(b, 0x80 | (cp & 63))
+        } else {
+          buf_push_byte(b, 0xe0 | shr(cp, 12))
+          buf_push_byte(b, 0x80 | (shr(cp, 6) & 63))
+          buf_push_byte(b, 0x80 | (cp & 63))
+        }
+      } else {
+        buf_free(b)
+        r4_set32(p, 2, pos - 1)
+        return jdom_i_err(pos - 1, "invalid escape character")
+      }
+    } else {
+      buf_push_byte(b, c)
+      pos = pos + 1
+    }
+  }
+  buf_free(b)
+  r4_set32(p, 2, pos)
+  return jdom_i_err(pos, "unterminated string")
+}
+
+fn jdom_i_parse_number(p: Int) -> Int {
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  let start = r4_get32(p, 2)
+  let mut pos = start
+  let mut neg = 0
+  if pos < n && r4_get8(src, pos) == 45 {
+    neg = 1
+    pos = pos + 1
+  }
+  if pos >= n {
+    r4_set32(p, 2, pos)
+    return jdom_i_err(pos, "expected digit in number")
+  }
+  let first = r4_get8(src, pos)
+  if first < 48 || first > 57 {
+    r4_set32(p, 2, pos)
+    return jdom_i_err(pos, "expected digit in number")
+  }
+  let mut acc = 0
+  if first == 48 {
+    pos = pos + 1
+    if pos < n {
+      let nxt = r4_get8(src, pos)
+      if nxt >= 48 && nxt <= 57 {
+        r4_set32(p, 2, pos)
+        return jdom_i_err(pos, "leading zero not allowed in JSON number")
+      }
+    }
+  } else {
+    while pos < n {
+      let ch = r4_get8(src, pos)
+      if ch < 48 || ch > 57 { break }
+      let d = ch - 48
+      if acc < -214748364 {
+        r4_set32(p, 2, pos)
+        return jdom_i_err(start, "Int32 overflow in JSON number")
+      }
+      if acc == -214748364 {
+        if neg != 0 && d > 8 {
+          r4_set32(p, 2, pos)
+          return jdom_i_err(start, "Int32 underflow in JSON number")
+        }
+        if neg == 0 && d > 7 {
+          r4_set32(p, 2, pos)
+          return jdom_i_err(start, "Int32 overflow in JSON number")
+        }
+      }
+      acc = acc * 10 - d
+      pos = pos + 1
+    }
+  }
+  if pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 46 || ch == 101 || ch == 69 {
+      r4_set32(p, 2, pos)
+      return jdom_i_err(pos, "floating-point JSON numbers not supported in Int32 DOM")
+    }
+  }
+  r4_set32(p, 2, pos)
+  if neg != 0 {
+    return jval_int(acc)
+  }
+  return jval_int(-acc)
+}
+
+fn jdom_i_match_kw4(p: Int, b0: Int, b1: Int, b2: Int, b3: Int) -> Int {
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  let pos = r4_get32(p, 2)
+  if pos + 4 > n { return 0 }
+  if r4_get8(src, pos) == b0 && r4_get8(src, pos + 1) == b1 && r4_get8(src, pos + 2) == b2 && r4_get8(src, pos + 3) == b3 {
+    r4_set32(p, 2, pos + 4)
+    return 1
+  }
+  return 0
+}
+
+fn jdom_i_match_false(p: Int) -> Int {
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  let pos = r4_get32(p, 2)
+  if pos + 5 > n { return 0 }
+  if r4_get8(src, pos) == 102 && r4_get8(src, pos + 1) == 97 && r4_get8(src, pos + 2) == 108 && r4_get8(src, pos + 3) == 115 && r4_get8(src, pos + 4) == 101 {
+    r4_set32(p, 2, pos + 5)
+    return 1
+  }
+  return 0
+}
+
+fn jdom_i_parse_array(p: Int) -> Int {
+  let depth = r4_get32(p, 3)
+  if depth >= JDOM_MAX_DEPTH {
+    return jdom_i_err(r4_get32(p, 2), "maximum JSON nesting depth exceeded")
+  }
+  r4_set32(p, 3, depth + 1)
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  r4_set32(p, 2, r4_get32(p, 2) + 1)
+  let arr = jarr_new()
+  let mut pos = jdom_i_skip_ws(p)
+  if pos < n && r4_get8(src, pos) == 93 {
+    r4_set32(p, 2, pos + 1)
+    r4_set32(p, 3, depth)
+    return arr
+  }
+  while 1 == 1 {
+    pos = jdom_i_skip_ws(p)
+    if pos >= n {
+      jval_free(arr)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "unterminated array")
+    }
+    let elem = jdom_i_parse_value(p)
+    if json_is_err(elem) != 0 {
+      jval_free(arr)
+      r4_set32(p, 3, depth)
+      return elem
+    }
+    jarr_push(arr, elem)
+    pos = jdom_i_skip_ws(p)
+    if pos >= n {
+      jval_free(arr)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "unterminated array")
+    }
+    let sep = r4_get8(src, pos)
+    if sep == 93 {
+      r4_set32(p, 2, pos + 1)
+      r4_set32(p, 3, depth)
+      return arr
+    }
+    if sep == 44 {
+      r4_set32(p, 2, pos + 1)
+    } else {
+      jval_free(arr)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "expected ',' or ']' in array")
+    }
+  }
+  return arr
+}
+
+fn jdom_i_parse_object(p: Int) -> Int {
+  let depth = r4_get32(p, 3)
+  if depth >= JDOM_MAX_DEPTH {
+    return jdom_i_err(r4_get32(p, 2), "maximum JSON nesting depth exceeded")
+  }
+  r4_set32(p, 3, depth + 1)
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  r4_set32(p, 2, r4_get32(p, 2) + 1)
+  let obj = jobj_new()
+  let mut pos = jdom_i_skip_ws(p)
+  if pos < n && r4_get8(src, pos) == 125 {
+    r4_set32(p, 2, pos + 1)
+    r4_set32(p, 3, depth)
+    return obj
+  }
+  while 1 == 1 {
+    pos = jdom_i_skip_ws(p)
+    if pos >= n {
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "unterminated object")
+    }
+    if r4_get8(src, pos) != 34 {
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "expected string key in object")
+    }
+    let key_node = jdom_i_parse_string(p)
+    if json_is_err(key_node) != 0 {
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return key_node
+    }
+    pos = jdom_i_skip_ws(p)
+    if pos >= n || r4_get8(src, pos) != 58 {
+      jval_free(key_node)
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "expected ':' after object key")
+    }
+    r4_set32(p, 2, pos + 1)
+    let val_node = jdom_i_parse_value(p)
+    if json_is_err(val_node) != 0 {
+      jval_free(key_node)
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return val_node
+    }
+    jobj_set(obj, jval_as_str(key_node), val_node)
+    jval_free(key_node)
+    pos = jdom_i_skip_ws(p)
+    if pos >= n {
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "unterminated object")
+    }
+    let sep = r4_get8(src, pos)
+    if sep == 125 {
+      r4_set32(p, 2, pos + 1)
+      r4_set32(p, 3, depth)
+      return obj
+    }
+    if sep == 44 {
+      r4_set32(p, 2, pos + 1)
+    } else {
+      jval_free(obj)
+      r4_set32(p, 3, depth)
+      return jdom_i_err(pos, "expected ',' or '}' in object")
+    }
+  }
+  return obj
+}
+
+fn jdom_i_parse_value(p: Int) -> Int {
+  let pos = jdom_i_skip_ws(p)
+  let src = r4_get32(p, 0)
+  let n = r4_get32(p, 1)
+  if pos >= n {
+    return jdom_i_err(pos, "unexpected end of input")
+  }
+  let c = r4_get8(src, pos)
+  if c == 123 { return jdom_i_parse_object(p) }
+  if c == 91 { return jdom_i_parse_array(p) }
+  if c == 34 { return jdom_i_parse_string(p) }
+  if c == 45 || (c >= 48 && c <= 57) { return jdom_i_parse_number(p) }
+  if c == 116 {
+    if jdom_i_match_kw4(p, 116, 114, 117, 101) != 0 { return jval_bool(1) }
+    return jdom_i_err(pos, "invalid literal")
+  }
+  if c == 102 {
+    if jdom_i_match_false(p) != 0 { return jval_bool(0) }
+    return jdom_i_err(pos, "invalid literal")
+  }
+  if c == 110 {
+    if jdom_i_match_kw4(p, 110, 117, 108, 108) != 0 { return jval_null() }
+    return jdom_i_err(pos, "invalid literal")
+  }
+  return jdom_i_err(pos, "unexpected token")
+}
+
+export fn json_parse(src_h: Int) -> Int {
+  let p = r4_alloc(16)
+  r4_set32(p, 0, src_h)
+  r4_set32(p, 1, r4_len(src_h))
+  r4_set32(p, 2, 0)
+  r4_set32(p, 3, 0)
+  let v = jdom_i_parse_value(p)
+  if json_is_err(v) == 0 {
+    let pos = jdom_i_skip_ws(p)
+    if pos != r4_get32(p, 1) {
+      jval_free(v)
+      r4_free(p)
+      return jdom_i_err(pos, "trailing characters after JSON value")
+    }
+  }
+  r4_free(p)
+  return v
+}
+
+// --- Canonical Serializer ---
+
+fn jdom_i_str_cmp(a: Int, b: Int) -> Int {
+  let la = str_len(a)
+  let lb = str_len(b)
+  let min_l = if la < lb { la } else { lb }
+  let mut i = 0
+  while i < min_l {
+    let ca = str_byte(a, i)
+    let cb = str_byte(b, i)
+    if ca != cb {
+      return ca - cb
+    }
+    i = i + 1
+  }
+  return la - lb
+}
+
+fn jdom_i_hex_ch(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+fn jdom_i_write_str(b: Int, s: Int) -> Int {
+  buf_push_byte(b, 34)
+  let n = str_len(s)
+  let mut i = 0
+  while i < n {
+    let c = str_byte(s, i)
+    if c == 34 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 34)
+    } else if c == 92 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 92)
+    } else if c == 8 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 98)
+    } else if c == 12 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 102)
+    } else if c == 10 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 110)
+    } else if c == 13 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 114)
+    } else if c == 9 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 116)
+    } else if c < 32 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 117)
+      buf_push_byte(b, 48)
+      buf_push_byte(b, 48)
+      buf_push_byte(b, jdom_i_hex_ch(shr(c, 4) & 15))
+      buf_push_byte(b, jdom_i_hex_ch(c & 15))
+    } else {
+      buf_push_byte(b, c)
+    }
+    i = i + 1
+  }
+  buf_push_byte(b, 34)
+  return 0
+}
+
+fn jdom_i_write_val(b: Int, v: Int) -> Int {
+  let k = jval_kind(v)
+  geis k != JSON_ERR
+  if k == JSON_NULL {
+    buf_push_byte(b, 110) buf_push_byte(b, 117) buf_push_byte(b, 108) buf_push_byte(b, 108)
+    return 0
+  }
+  if k == JSON_BOOL {
+    if r4_get32(v, 1) != 0 {
+      buf_push_byte(b, 116) buf_push_byte(b, 114) buf_push_byte(b, 117) buf_push_byte(b, 101)
+    } else {
+      buf_push_byte(b, 102) buf_push_byte(b, 97) buf_push_byte(b, 108) buf_push_byte(b, 115) buf_push_byte(b, 101)
+    }
+    return 0
+  }
+  if k == JSON_INT {
+    buf_push_i32(b, r4_get32(v, 1))
+    return 0
+  }
+  if k == JSON_STR {
+    return jdom_i_write_str(b, r4_get32(v, 1))
+  }
+  if k == JSON_ARR {
+    buf_push_byte(b, 91)
+    let items = r4_get32(v, 1)
+    let n = vec_len(items)
+    let mut i = 0
+    while i < n {
+      if i > 0 { buf_push_byte(b, 44) }
+      jdom_i_write_val(b, vec_get(items, i))
+      i = i + 1
+    }
+    buf_push_byte(b, 93)
+    return 0
+  }
+  if k == JSON_OBJ {
+    let keys_vec = r4_get32(v, 2)
+    let vals_vec = r4_get32(v, 3)
+    let n = vec_len(keys_vec)
+    // Build canonical lexicographically sorted key-index order via insertion sort.
+    let order = vec_with_cap(n)
+    let mut i = 0
+    while i < n {
+      vec_push(order, i)
+      i = i + 1
+    }
+    i = 1
+    while i < n {
+      let cur_idx = vec_get(order, i)
+      let cur_key = vec_get(keys_vec, cur_idx)
+      let mut j = i - 1
+      while j >= 0 {
+        let prev_idx = vec_get(order, j)
+        if jdom_i_str_cmp(vec_get(keys_vec, prev_idx), cur_key) > 0 {
+          vec_set(order, j + 1, prev_idx)
+          j = j - 1
+        } else {
+          break
+        }
+      }
+      vec_set(order, j + 1, cur_idx)
+      i = i + 1
+    }
+    buf_push_byte(b, 123)
+    i = 0
+    while i < n {
+      if i > 0 { buf_push_byte(b, 44) }
+      let idx = vec_get(order, i)
+      jdom_i_write_str(b, vec_get(keys_vec, idx))
+      buf_push_byte(b, 58)
+      jdom_i_write_val(b, vec_get(vals_vec, idx))
+      i = i + 1
+    }
+    buf_push_byte(b, 125)
+    vec_free(order)
+    return 0
+  }
+  return 0
+}
+
+export fn json_stringify(v: Int) -> Int {
+  let b = buf_new()
+  jdom_i_write_val(b, v)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
