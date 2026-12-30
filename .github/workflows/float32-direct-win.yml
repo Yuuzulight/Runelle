@@ -1,0 +1,23 @@
+name: Direct Float32 trees on Windows x64
+on:
+  push:
+    branches: [qualify/float32-direct-win]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify pinned COFF, link twice and check direct tree results
+        working-directory: tools/float32-win-direct
+        shell: cmd
+        run: |
+          node --version
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where cl
+          where link
+          node proof.js --windows-x64 || exit /b 1
