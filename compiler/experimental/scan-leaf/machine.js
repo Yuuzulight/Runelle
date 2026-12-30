@@ -1,0 +1,50 @@
+'use strict';
+exports.encode=function encode(ops) {
+  const bytes=[],labels=new Map(),refs=[];
+  const hex=s=>bytes.push(...Buffer.from(s,'hex'));
+  const word=v=>bytes.push(v&255,v>>>8&255,v>>>16&255,v>>>24);
+  function jump(code,key) {hex(code);refs.push([bytes.length,key]);word(0);}
+  function mark(key) {if(labels.has(key)) throw Error('Duplicate label');labels.set(key,bytes.length);}
+  function mem(code,v) {
+    if(!Number.isInteger(v)||v<0||v>=3072||v%4) throw Error('Bad local');
+    hex(code);word(v);
+  }
+  hex('4881ec');word(3072);hex('31d2'); // edx = visits
+  hex('81bc24');word(3080);word(256);jump('0f87','size');
+  for(const [op,a,b] of ops) {
+    switch(op) {
+      case 'charge':hex('81fa');word(10000);jump('0f83','limit');hex('ffc2');break;
+      case 'imm':hex('b8');word(a);break;
+      case 'load':mem('8b8424',a);break;
+      case 'store':mem('898424',a);break;
+      case 'length':hex('8b8424');word(3080);break;
+      case 'read':
+        hex('3b8424');word(3080);jump('0f83','bounds');
+        hex('0fb68404');word(3084);break;
+      case 'count':hex('3d');word(10000);jump('0f87','limit');break;
+      case 'finished':mem('3b8424',a);jump('0f83',b);break;
+      case 'inc':mem('ff8424',a);break;
+      case 'false':hex('85c0');jump('0f84',a);break;
+      case 'other':hex('83f8');bytes.push(a);jump('0f85',b);break;
+      case 'label':mark(a);break;
+      case 'jmp':jump('e9',a);break;
+      case 'lt':case 'eq':
+        mem('3b8424',a);hex(op==='lt'?'0f9cc0':'0f94c0');hex('0fb6c0');break;
+      case 'add':case 'sub':case 'mul':
+        mem({add:'038424',sub:'2b8424',mul:'0faf8424'}[op],a);jump('0f80','overflow');break;
+      default:throw Error('Unexpected op');
+    }
+  }
+  hex('4863c0');jump('e9','exit');
+  for(const [i,k] of ['overflow','limit','bounds','size','tag'].entries()) {
+    mark(k);hex('b8');word(2147483648+i);jump('e9','exit');
+  }
+  mark('exit');hex('4881c4');word(3072);hex('c3');
+  if(bytes.length>65536) throw Error('Oversized text');
+  const buf=Buffer.from(bytes);
+  for(const [at,k] of refs) {
+    if(!labels.has(k)) throw Error('Unknown label');
+    buf.writeInt32LE(labels.get(k)-at-4,at);
+  }
+  return buf;
+};
