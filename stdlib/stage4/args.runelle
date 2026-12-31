@@ -1,0 +1,784 @@
+// Runelle Stage-4 Standard Library: CLI Flag, Option, Positional & Subcommand Parser
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Supports:
+//   - Long flags (--verbose, --flag=true, --flag=false) and short/bundled flags (-v, -abc)
+//   - Long options (--out file, --out=file) and short options (-o file, -ofile, -o=file)
+//   - Subcommands (validated when any subcommand is registered on the spec)
+//   - Positional arguments, single '-' (stdin sentinel), and '--' passthrough tail
+//   - Formatted help generation and structured error reporting (zero silent crashes)
+module args
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+export const ARGS_ERR: Int = 0
+export const ARGS_OK: Int = 1
+export const ARGS_KIND_FLAG: Int = 1
+export const ARGS_KIND_OPT: Int = 2
+
+// ============================================================================
+// Internal Byte / Vector / Buffer Helpers (prefix: ag_i_)
+// ============================================================================
+
+//@needs heap
+fn ag_i_clone_bytes(src: Int) -> Int {
+  let n = r4_len(src)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, 0, n)
+  }
+  return out
+}
+
+//@needs heap
+fn ag_i_slice(src: Int, start: Int, end: Int) -> Int {
+  let n = end - start
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, start, n)
+  }
+  return out
+}
+
+//@needs heap
+fn ag_i_str_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn ag_i_find_byte(s: Int, ch: Int) -> Int {
+  let n = r4_len(s)
+  let mut i = 0
+  while i < n {
+    if r4_get8(s, i) == ch { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn ag_i_vec_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 4 { 4 } else { init_cap }
+  let v = r4_alloc(12)
+  r4_set32(v, 0, r4_alloc(cap * 4))
+  r4_set32(v, 1, 0)
+  r4_set32(v, 2, cap)
+  return v
+}
+
+//@needs heap
+fn ag_i_vec_push(v: Int, val: Int) -> Int {
+  let mut data = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  let mut cap = r4_get32(v, 2)
+  if n >= cap {
+    cap = cap * 2
+    data = r4_realloc(data, cap * 4)
+    r4_set32(v, 0, data)
+    r4_set32(v, 2, cap)
+  }
+  r4_set32(data, n, val)
+  r4_set32(v, 1, n + 1)
+  return n + 1
+}
+
+//@needs heap
+fn ag_i_vec_len(v: Int) -> Int {
+  return r4_get32(v, 1)
+}
+
+//@needs heap
+fn ag_i_vec_get(v: Int, idx: Int) -> Int {
+  let n = r4_get32(v, 1)
+  geis idx >= 0 && idx < n
+  return r4_get32(r4_get32(v, 0), idx)
+}
+
+//@needs heap
+fn ag_i_vec_set(v: Int, idx: Int, val: Int) -> Int {
+  let n = r4_get32(v, 1)
+  geis idx >= 0 && idx < n
+  return r4_set32(r4_get32(v, 0), idx, val)
+}
+
+//@needs heap
+fn ag_i_vec_free_strs(v: Int) -> Int {
+  let n = r4_get32(v, 1)
+  let data = r4_get32(v, 0)
+  let mut i = 0
+  while i < n {
+    let h = r4_get32(data, i)
+    if h > 0 { r4_free(h) }
+    i = i + 1
+  }
+  r4_free(data)
+  return r4_free(v)
+}
+
+//@needs heap
+fn ag_i_vec_free(v: Int) -> Int {
+  r4_free(r4_get32(v, 0))
+  return r4_free(v)
+}
+
+//@needs heap
+fn ag_i_buf_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 32 { 32 } else { init_cap }
+  let b = r4_alloc(12)
+  r4_set32(b, 0, r4_alloc(cap))
+  r4_set32(b, 1, 0)
+  r4_set32(b, 2, cap)
+  return b
+}
+
+//@needs heap
+fn ag_i_buf_ensure(b: Int, need: Int) -> Int {
+  let mut cap = r4_get32(b, 2)
+  if need > cap {
+    while cap < need { cap = cap * 2 }
+    let nd = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, nd)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+//@needs heap
+fn ag_i_buf_push_b(b: Int, ch: Int) -> Int {
+  let n = r4_get32(b, 1)
+  ag_i_buf_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, ch & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+//@needs heap
+fn ag_i_buf_push_s(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  if sl == 0 { return r4_get32(b, 1) }
+  let n = r4_get32(b, 1)
+  ag_i_buf_ensure(b, n + sl)
+  r4_copy(r4_get32(b, 0), n, s, 0, sl)
+  r4_set32(b, 1, n + sl)
+  return n + sl
+}
+
+//@needs heap
+fn ag_i_buf_take(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return out
+}
+
+//@needs heap
+fn ag_i_make_err(prefix_h: Int, detail_h: Int) -> Int {
+  let b = ag_i_buf_new(64)
+  ag_i_buf_push_s(b, prefix_h)
+  if detail_h > 0 && r4_len(detail_h) > 0 {
+    ag_i_buf_push_s(b, detail_h)
+  }
+  return ag_i_buf_take(b)
+}
+
+//@needs heap
+fn ag_i_parse_i32_checked(s: Int, out_ok_h: Int) -> Int {
+  let n = r4_len(s)
+  if n == 0 {
+    r4_set32(out_ok_h, 0, 0)
+    return 0
+  }
+  let mut i = 0
+  let mut neg = 0
+  let c0 = r4_get8(s, 0)
+  if c0 == 45 {
+    neg = 1
+    i = 1
+  } else if c0 == 43 {
+    i = 1
+  }
+  if i >= n {
+    r4_set32(out_ok_h, 0, 0)
+    return 0
+  }
+  // Accumulate negative magnitude to handle -2147483648 without overflow.
+  let mut acc = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 {
+      r4_set32(out_ok_h, 0, 0)
+      return 0
+    }
+    let d = c - 48
+    if acc < -214748364 || (acc == -214748364 && d > 8) {
+      r4_set32(out_ok_h, 0, 0)
+      return 0
+    }
+    acc = acc * 10 - d
+    i = i + 1
+  }
+  if neg == 0 && acc == -2147483648 {
+    r4_set32(out_ok_h, 0, 0)
+    return 0
+  }
+  r4_set32(out_ok_h, 0, 1)
+  if neg != 0 { return acc }
+  return -acc
+}
+
+// ============================================================================
+// Synthetic Argument List Helpers (for testing or subcommand forwarding)
+// ============================================================================
+
+//@needs heap
+export fn args_list_new() -> Int {
+  return ag_i_vec_new(8)
+}
+
+//@needs heap
+export fn args_list_push(list: Int, s_h: Int) -> Int {
+  return ag_i_vec_push(list, ag_i_clone_bytes(s_h))
+}
+
+//@needs heap
+export fn args_list_free(list: Int) -> Int {
+  return ag_i_vec_free_strs(list)
+}
+
+// ============================================================================
+// Spec Layout (32 bytes = 8 words):
+//   [0]=opt_names   [1]=opt_shorts  [2]=opt_kinds   [3]=opt_defs
+//   [4]=opt_helps   [5]=sub_names   [6]=sub_helps   [7]=reserved
+// ============================================================================
+
+//@needs heap
+export fn args_new() -> Int {
+  let sp = r4_alloc(32)
+  r4_set32(sp, 0, ag_i_vec_new(8))
+  r4_set32(sp, 1, ag_i_vec_new(8))
+  r4_set32(sp, 2, ag_i_vec_new(8))
+  r4_set32(sp, 3, ag_i_vec_new(8))
+  r4_set32(sp, 4, ag_i_vec_new(8))
+  r4_set32(sp, 5, ag_i_vec_new(4))
+  r4_set32(sp, 6, ag_i_vec_new(4))
+  r4_set32(sp, 7, 0)
+  return sp
+}
+
+//@needs heap
+export fn args_add_flag(spec: Int, long_h: Int, short_ch: Int, help_h: Int) -> Int {
+  let idx = ag_i_vec_len(r4_get32(spec, 0))
+  ag_i_vec_push(r4_get32(spec, 0), ag_i_clone_bytes(long_h))
+  ag_i_vec_push(r4_get32(spec, 1), short_ch & 255)
+  ag_i_vec_push(r4_get32(spec, 2), ARGS_KIND_FLAG)
+  ag_i_vec_push(r4_get32(spec, 3), 0)
+  ag_i_vec_push(r4_get32(spec, 4), ag_i_clone_bytes(help_h))
+  return idx
+}
+
+//@needs heap
+export fn args_add_opt(spec: Int, long_h: Int, short_ch: Int, default_h: Int, help_h: Int) -> Int {
+  let idx = ag_i_vec_len(r4_get32(spec, 0))
+  ag_i_vec_push(r4_get32(spec, 0), ag_i_clone_bytes(long_h))
+  ag_i_vec_push(r4_get32(spec, 1), short_ch & 255)
+  ag_i_vec_push(r4_get32(spec, 2), ARGS_KIND_OPT)
+  if default_h > 0 {
+    ag_i_vec_push(r4_get32(spec, 3), ag_i_clone_bytes(default_h))
+  } else {
+    ag_i_vec_push(r4_get32(spec, 3), 0)
+  }
+  ag_i_vec_push(r4_get32(spec, 4), ag_i_clone_bytes(help_h))
+  return idx
+}
+
+//@needs heap
+export fn args_add_subcmd(spec: Int, name_h: Int, help_h: Int) -> Int {
+  let idx = ag_i_vec_len(r4_get32(spec, 5))
+  ag_i_vec_push(r4_get32(spec, 5), ag_i_clone_bytes(name_h))
+  ag_i_vec_push(r4_get32(spec, 6), ag_i_clone_bytes(help_h))
+  return idx
+}
+
+//@needs heap
+export fn args_free(spec: Int) -> Int {
+  ag_i_vec_free_strs(r4_get32(spec, 0))
+  ag_i_vec_free(r4_get32(spec, 1))
+  ag_i_vec_free(r4_get32(spec, 2))
+  ag_i_vec_free_strs(r4_get32(spec, 3))
+  ag_i_vec_free_strs(r4_get32(spec, 4))
+  ag_i_vec_free_strs(r4_get32(spec, 5))
+  ag_i_vec_free_strs(r4_get32(spec, 6))
+  return r4_free(spec)
+}
+
+//@needs heap
+fn ag_i_find_long(spec: Int, name_h: Int) -> Int {
+  let names = r4_get32(spec, 0)
+  let n = ag_i_vec_len(names)
+  let mut i = 0
+  while i < n {
+    if ag_i_str_eq(ag_i_vec_get(names, i), name_h) != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn ag_i_find_short(spec: Int, ch: Int) -> Int {
+  if ch == 0 { return -1 }
+  let shorts = r4_get32(spec, 1)
+  let n = ag_i_vec_len(shorts)
+  let mut i = 0
+  while i < n {
+    if ag_i_vec_get(shorts, i) == ch { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn ag_i_find_subcmd(spec: Int, name_h: Int) -> Int {
+  let subs = r4_get32(spec, 5)
+  let n = ag_i_vec_len(subs)
+  let mut i = 0
+  while i < n {
+    if ag_i_str_eq(ag_i_vec_get(subs, i), name_h) != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// ============================================================================
+// Result Layout (36 bytes = 9 words):
+//   [0]=ok (1 or 0)   [1]=err_msg_h    [2]=subcmd_h
+//   [3]=opt_names     [4]=opt_kinds    [5]=opt_set (0/1)
+//   [6]=opt_counts    [7]=opt_vals     [8]=pos_and_rest_pair (8B: [0]=pos, [1]=rest)
+// ============================================================================
+
+//@needs heap
+fn ag_i_res_new(spec: Int) -> Int {
+  let names = r4_get32(spec, 0)
+  let kinds = r4_get32(spec, 2)
+  let defs = r4_get32(spec, 3)
+  let n = ag_i_vec_len(names)
+
+  let r_names = ag_i_vec_new(n)
+  let r_kinds = ag_i_vec_new(n)
+  let r_set = ag_i_vec_new(n)
+  let r_counts = ag_i_vec_new(n)
+  let r_vals = ag_i_vec_new(n)
+  let mut i = 0
+  while i < n {
+    ag_i_vec_push(r_names, ag_i_clone_bytes(ag_i_vec_get(names, i)))
+    ag_i_vec_push(r_kinds, ag_i_vec_get(kinds, i))
+    ag_i_vec_push(r_set, 0)
+    ag_i_vec_push(r_counts, 0)
+    let d = ag_i_vec_get(defs, i)
+    if d > 0 {
+      ag_i_vec_push(r_vals, ag_i_clone_bytes(d))
+    } else {
+      ag_i_vec_push(r_vals, 0)
+    }
+    i = i + 1
+  }
+
+  let pair = r4_alloc(8)
+  r4_set32(pair, 0, ag_i_vec_new(8))
+  r4_set32(pair, 1, ag_i_vec_new(4))
+
+  let res = r4_alloc(36)
+  r4_set32(res, 0, ARGS_OK)
+  r4_set32(res, 1, r4_alloc(0))
+  r4_set32(res, 2, r4_alloc(0))
+  r4_set32(res, 3, r_names)
+  r4_set32(res, 4, r_kinds)
+  r4_set32(res, 5, r_set)
+  r4_set32(res, 6, r_counts)
+  r4_set32(res, 7, r_vals)
+  r4_set32(res, 8, pair)
+  return res
+}
+
+//@needs heap
+fn ag_i_res_set_err(res: Int, msg_h: Int) -> Int {
+  let old = r4_get32(res, 1)
+  if old > 0 { r4_free(old) }
+  r4_set32(res, 0, ARGS_ERR)
+  r4_set32(res, 1, msg_h)
+  return 0
+}
+
+//@needs heap
+fn ag_i_res_set_val(res: Int, idx: Int, val_h: Int) -> Int {
+  let vals = r4_get32(res, 7)
+  let old = ag_i_vec_get(vals, idx)
+  if old > 0 { r4_free(old) }
+  ag_i_vec_set(vals, idx, ag_i_clone_bytes(val_h))
+  ag_i_vec_set(r4_get32(res, 5), idx, 1)
+  ag_i_vec_set(r4_get32(res, 6), idx, ag_i_vec_get(r4_get32(res, 6), idx) + 1)
+  return 0
+}
+
+//@needs heap
+fn ag_i_res_find(res: Int, name_h: Int) -> Int {
+  let names = r4_get32(res, 3)
+  let n = ag_i_vec_len(names)
+  let mut i = 0
+  while i < n {
+    if ag_i_str_eq(ag_i_vec_get(names, i), name_h) != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn ag_i_parse_bool_val(v: Int, out_ok_h: Int) -> Int {
+  if ag_i_str_eq(v, "true") != 0 || ag_i_str_eq(v, "1") != 0 || ag_i_str_eq(v, "yes") != 0 {
+    r4_set32(out_ok_h, 0, 1)
+    return 1
+  }
+  if ag_i_str_eq(v, "false") != 0 || ag_i_str_eq(v, "0") != 0 || ag_i_str_eq(v, "no") != 0 {
+    r4_set32(out_ok_h, 0, 1)
+    return 0
+  }
+  r4_set32(out_ok_h, 0, 0)
+  return 0
+}
+
+//@needs heap
+export fn args_parse_list(spec: Int, list: Int) -> Int {
+  let res = ag_i_res_new(spec)
+  let pair = r4_get32(res, 8)
+  let pos_v = r4_get32(pair, 0)
+  let rest_v = r4_get32(pair, 1)
+  let sub_count = ag_i_vec_len(r4_get32(spec, 5))
+  let mut saw_subcmd = 0
+  let mut after_dashdash = 0
+  let n = ag_i_vec_len(list)
+  let mut i = 0
+  let ok_box = r4_alloc(4)
+
+  while i < n {
+    let tok = ag_i_vec_get(list, i)
+    let tlen = r4_len(tok)
+    if after_dashdash != 0 {
+      ag_i_vec_push(pos_v, ag_i_clone_bytes(tok))
+      ag_i_vec_push(rest_v, ag_i_clone_bytes(tok))
+      i = i + 1
+      continue
+    }
+    if tlen == 2 && r4_get8(tok, 0) == 45 && r4_get8(tok, 1) == 45 {
+      after_dashdash = 1
+      i = i + 1
+      continue
+    }
+    if tlen >= 3 && r4_get8(tok, 0) == 45 && r4_get8(tok, 1) == 45 {
+      let eq_pos = ag_i_find_byte(tok, 61)
+      let name = if eq_pos >= 0 { ag_i_slice(tok, 2, eq_pos) } else { ag_i_slice(tok, 2, tlen) }
+      let idx = ag_i_find_long(spec, name)
+      if idx < 0 {
+        ag_i_res_set_err(res, ag_i_make_err("unknown option: --", name))
+        r4_free(name)
+        r4_free(ok_box)
+        return res
+      }
+      let kind = ag_i_vec_get(r4_get32(spec, 2), idx)
+      if kind == ARGS_KIND_FLAG {
+        if eq_pos >= 0 {
+          let val = ag_i_slice(tok, eq_pos + 1, tlen)
+          let bv = ag_i_parse_bool_val(val, ok_box)
+          r4_free(val)
+          if r4_get32(ok_box, 0) == 0 {
+            ag_i_res_set_err(res, ag_i_make_err("invalid boolean value for --", name))
+            r4_free(name)
+            r4_free(ok_box)
+            return res
+          }
+          if bv != 0 {
+            ag_i_vec_set(r4_get32(res, 5), idx, 1)
+            ag_i_vec_set(r4_get32(res, 6), idx, ag_i_vec_get(r4_get32(res, 6), idx) + 1)
+          } else {
+            ag_i_vec_set(r4_get32(res, 5), idx, 0)
+            ag_i_vec_set(r4_get32(res, 6), idx, 0)
+          }
+        } else {
+          ag_i_vec_set(r4_get32(res, 5), idx, 1)
+          ag_i_vec_set(r4_get32(res, 6), idx, ag_i_vec_get(r4_get32(res, 6), idx) + 1)
+        }
+      } else {
+        if eq_pos >= 0 {
+          let val = ag_i_slice(tok, eq_pos + 1, tlen)
+          ag_i_res_set_val(res, idx, val)
+          r4_free(val)
+        } else {
+          if i + 1 >= n {
+            ag_i_res_set_err(res, ag_i_make_err("missing value for --", name))
+            r4_free(name)
+            r4_free(ok_box)
+            return res
+          }
+          i = i + 1
+          ag_i_res_set_val(res, idx, ag_i_vec_get(list, i))
+        }
+      }
+      r4_free(name)
+      i = i + 1
+      continue
+    }
+    if tlen >= 2 && r4_get8(tok, 0) == 45 {
+      let mut k = 1
+      while k < tlen {
+        let ch = r4_get8(tok, k)
+        let idx = ag_i_find_short(spec, ch)
+        if idx < 0 {
+          let cb = r4_alloc(1)
+          r4_set8(cb, 0, ch)
+          ag_i_res_set_err(res, ag_i_make_err("unknown flag: -", cb))
+          r4_free(cb)
+          r4_free(ok_box)
+          return res
+        }
+        let kind = ag_i_vec_get(r4_get32(spec, 2), idx)
+        if kind == ARGS_KIND_FLAG {
+          ag_i_vec_set(r4_get32(res, 5), idx, 1)
+          ag_i_vec_set(r4_get32(res, 6), idx, ag_i_vec_get(r4_get32(res, 6), idx) + 1)
+          k = k + 1
+        } else {
+          if k + 1 < tlen {
+            let vstart = if r4_get8(tok, k + 1) == 61 { k + 2 } else { k + 1 }
+            let val = ag_i_slice(tok, vstart, tlen)
+            ag_i_res_set_val(res, idx, val)
+            r4_free(val)
+          } else {
+            if i + 1 >= n {
+              let cb = r4_alloc(1)
+              r4_set8(cb, 0, ch)
+              ag_i_res_set_err(res, ag_i_make_err("missing value for -", cb))
+              r4_free(cb)
+              r4_free(ok_box)
+              return res
+            }
+            i = i + 1
+            ag_i_res_set_val(res, idx, ag_i_vec_get(list, i))
+          }
+          break
+        }
+      }
+      i = i + 1
+      continue
+    }
+
+    if sub_count > 0 && saw_subcmd == 0 && ag_i_vec_len(pos_v) == 0 {
+      if ag_i_find_subcmd(spec, tok) < 0 {
+        ag_i_res_set_err(res, ag_i_make_err("unknown subcommand: ", tok))
+        r4_free(ok_box)
+        return res
+      }
+      let old_sub = r4_get32(res, 2)
+      if old_sub > 0 { r4_free(old_sub) }
+      r4_set32(res, 2, ag_i_clone_bytes(tok))
+      saw_subcmd = 1
+      i = i + 1
+      continue
+    }
+
+    ag_i_vec_push(pos_v, ag_i_clone_bytes(tok))
+    i = i + 1
+  }
+
+  r4_free(ok_box)
+  return res
+}
+
+//@needs env, heap
+export fn args_parse_argv(spec: Int, start_idx: Int) -> Int {
+  let argc = r4_argc()
+  let list = args_list_new()
+  let mut i = start_idx
+  while i < argc {
+    let a = r4_argv(i)
+    ag_i_vec_push(list, a)
+    i = i + 1
+  }
+  let res = args_parse_list(spec, list)
+  args_list_free(list)
+  return res
+}
+
+//@needs heap
+export fn args_is_err(res: Int) -> Int {
+  return if r4_get32(res, 0) == ARGS_ERR { 1 } else { 0 }
+}
+
+//@needs heap
+export fn args_err_msg(res: Int) -> Int {
+  return ag_i_clone_bytes(r4_get32(res, 1))
+}
+
+//@needs heap
+export fn args_subcmd(res: Int) -> Int {
+  return ag_i_clone_bytes(r4_get32(res, 2))
+}
+
+//@needs heap
+export fn args_has_flag(res: Int, name_h: Int) -> Int {
+  let idx = ag_i_res_find(res, name_h)
+  if idx < 0 { return 0 }
+  return if ag_i_vec_get(r4_get32(res, 5), idx) != 0 { 1 } else { 0 }
+}
+
+//@needs heap
+export fn args_flag_count(res: Int, name_h: Int) -> Int {
+  let idx = ag_i_res_find(res, name_h)
+  if idx < 0 { return 0 }
+  return ag_i_vec_get(r4_get32(res, 6), idx)
+}
+
+//@needs heap
+export fn args_has_opt(res: Int, name_h: Int) -> Int {
+  let idx = ag_i_res_find(res, name_h)
+  if idx < 0 { return 0 }
+  return if ag_i_vec_get(r4_get32(res, 5), idx) != 0 { 1 } else { 0 }
+}
+
+//@needs heap
+export fn args_get_opt(res: Int, name_h: Int) -> Int {
+  let idx = ag_i_res_find(res, name_h)
+  if idx < 0 { return -1 }
+  let vh = ag_i_vec_get(r4_get32(res, 7), idx)
+  if vh <= 0 { return -1 }
+  return ag_i_clone_bytes(vh)
+}
+
+//@needs heap
+export fn args_get_opt_int(res: Int, name_h: Int, def_val: Int) -> Int {
+  let vh = args_get_opt(res, name_h)
+  if vh < 0 { return def_val }
+  let ok_box = r4_alloc(4)
+  let val = ag_i_parse_i32_checked(vh, ok_box)
+  let ok = r4_get32(ok_box, 0)
+  r4_free(ok_box)
+  r4_free(vh)
+  if ok == 0 { return def_val }
+  return val
+}
+
+//@needs heap
+export fn args_pos_count(res: Int) -> Int {
+  return ag_i_vec_len(r4_get32(r4_get32(res, 8), 0))
+}
+
+//@needs heap
+export fn args_pos_get(res: Int, idx: Int) -> Int {
+  return ag_i_clone_bytes(ag_i_vec_get(r4_get32(r4_get32(res, 8), 0), idx))
+}
+
+//@needs heap
+export fn args_rest_count(res: Int) -> Int {
+  return ag_i_vec_len(r4_get32(r4_get32(res, 8), 1))
+}
+
+//@needs heap
+export fn args_rest_get(res: Int, idx: Int) -> Int {
+  return ag_i_clone_bytes(ag_i_vec_get(r4_get32(r4_get32(res, 8), 1), idx))
+}
+
+//@needs heap
+export fn args_format_help(spec: Int, prog_h: Int) -> Int {
+  let b = ag_i_buf_new(256)
+  let subs = r4_get32(spec, 5)
+  let sub_helps = r4_get32(spec, 6)
+  let nsubs = ag_i_vec_len(subs)
+  let names = r4_get32(spec, 0)
+  let shorts = r4_get32(spec, 1)
+  let kinds = r4_get32(spec, 2)
+  let helps = r4_get32(spec, 4)
+  let nopts = ag_i_vec_len(names)
+
+  ag_i_buf_push_s(b, "Usage: ")
+  ag_i_buf_push_s(b, prog_h)
+  if nsubs > 0 { ag_i_buf_push_s(b, " <subcommand>") }
+  if nopts > 0 { ag_i_buf_push_s(b, " [options]") }
+  ag_i_buf_push_s(b, " [args...]\n")
+
+  if nsubs > 0 {
+    ag_i_buf_push_s(b, "\nSubcommands:\n")
+    let mut i = 0
+    while i < nsubs {
+      ag_i_buf_push_s(b, "  ")
+      ag_i_buf_push_s(b, ag_i_vec_get(subs, i))
+      let hh = ag_i_vec_get(sub_helps, i)
+      if r4_len(hh) > 0 {
+        ag_i_buf_push_s(b, "  ")
+        ag_i_buf_push_s(b, hh)
+      }
+      ag_i_buf_push_b(b, 10)
+      i = i + 1
+    }
+  }
+
+  if nopts > 0 {
+    ag_i_buf_push_s(b, "\nOptions:\n")
+    let mut i = 0
+    while i < nopts {
+      ag_i_buf_push_s(b, "  ")
+      let sc = ag_i_vec_get(shorts, i)
+      if sc > 0 {
+        ag_i_buf_push_b(b, 45)
+        ag_i_buf_push_b(b, sc)
+        ag_i_buf_push_s(b, ", ")
+      }
+      ag_i_buf_push_s(b, "--")
+      ag_i_buf_push_s(b, ag_i_vec_get(names, i))
+      if ag_i_vec_get(kinds, i) == ARGS_KIND_OPT {
+        ag_i_buf_push_s(b, " <value>")
+      }
+      let hh = ag_i_vec_get(helps, i)
+      if r4_len(hh) > 0 {
+        ag_i_buf_push_s(b, "  ")
+        ag_i_buf_push_s(b, hh)
+      }
+      ag_i_buf_push_b(b, 10)
+      i = i + 1
+    }
+  }
+  return ag_i_buf_take(b)
+}
+
+//@needs heap
+export fn args_result_free(res: Int) -> Int {
+  r4_free(r4_get32(res, 1))
+  r4_free(r4_get32(res, 2))
+  ag_i_vec_free_strs(r4_get32(res, 3))
+  ag_i_vec_free(r4_get32(res, 4))
+  ag_i_vec_free(r4_get32(res, 5))
+  ag_i_vec_free(r4_get32(res, 6))
+  ag_i_vec_free_strs(r4_get32(res, 7))
+  let pair = r4_get32(res, 8)
+  ag_i_vec_free_strs(r4_get32(pair, 0))
+  ag_i_vec_free_strs(r4_get32(pair, 1))
+  r4_free(pair)
+  return r4_free(res)
+}

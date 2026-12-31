@@ -1,0 +1,957 @@
+// Runelle Stage-4 Standard Library: Linear-Time Thompson NFA Regular Expressions
+// Zero exponential backtracking (strictly O(m * n) lockstep simulation with generation-stamped state sets).
+module regex
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// NFA state opcodes (4 words = 16 bytes per state: [op, arg, out1, out2])
+const RX_I_OP_MATCH: Int = 0
+const RX_I_OP_SPLIT: Int = 1
+const RX_I_OP_EPS: Int = 2
+const RX_I_OP_CHAR: Int = 3
+const RX_I_OP_ANY: Int = 4
+const RX_I_OP_CLASS: Int = 5
+const RX_I_OP_BOL: Int = 6
+const RX_I_OP_EOL: Int = 7
+
+const RX_I_MAX_DEPTH: Int = 64
+
+// Compiled regex handle layout (7 words = 28 bytes):
+//   [0] = is_err (0 = ok, 1 = compile error)
+//   [1] = err_msg_h (0 if ok, owned string handle if error)
+//   [2] = states_h (16 bytes per state)
+//   [3] = num_states
+//   [4] = bitmaps_h (32 bytes per 256-bit class bitmap, or 0)
+//   [5] = num_bitmaps
+//   [6] = start_state
+
+// Parser state layout (12 words = 48 bytes):
+//   [0]  = pat_h
+//   [1]  = pat_len
+//   [2]  = pos
+//   [3]  = depth
+//   [4]  = states_h
+//   [5]  = states_cap
+//   [6]  = num_states
+//   [7]  = bitmaps_h
+//   [8]  = bitmaps_cap
+//   [9]  = num_bitmaps
+//   [10] = is_err
+//   [11] = err_msg_h
+
+// Fragment handle layout (2 words = 8 bytes): [start_state, end_state]
+// Invariant: states[end_state].out1 == -1 until patched.
+
+fn rx_i_clone_bytes(src_h: Int) -> Int {
+  let n = r4_len(src_h)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src_h, 0, n)
+  }
+  return out
+}
+
+fn rx_i_set_err(ps: Int, msg_lit: Int) -> Int {
+  if r4_get32(ps, 10) == 0 {
+    r4_set32(ps, 10, 1)
+    r4_set32(ps, 11, msg_lit)
+  } else {
+    r4_free(msg_lit)
+  }
+  return 0
+}
+
+fn rx_i_add_state(ps: Int, op: Int, arg: Int, out1: Int, out2: Int) -> Int {
+  let cnt = r4_get32(ps, 6)
+  let cap = r4_get32(ps, 5)
+  let mut sh = r4_get32(ps, 4)
+  if cnt >= cap {
+    let mut ncap = cap * 2
+    if ncap < 32 { ncap = 32 }
+    sh = r4_realloc(sh, ncap * 16)
+    r4_set32(ps, 4, sh)
+    r4_set32(ps, 5, ncap)
+  }
+  let base = cnt * 4
+  r4_set32(sh, base + 0, op)
+  r4_set32(sh, base + 1, arg)
+  r4_set32(sh, base + 2, out1)
+  r4_set32(sh, base + 3, out2)
+  r4_set32(ps, 6, cnt + 1)
+  return cnt
+}
+
+fn rx_i_set_out1(ps: Int, st: Int, target: Int) -> Int {
+  let sh = r4_get32(ps, 4)
+  r4_set32(sh, st * 4 + 2, target)
+  return 0
+}
+
+fn rx_i_add_bitmap(ps: Int) -> Int {
+  let cnt = r4_get32(ps, 9)
+  let cap = r4_get32(ps, 8)
+  let mut bh = r4_get32(ps, 7)
+  if cnt >= cap {
+    let mut ncap = cap * 2
+    if ncap < 8 { ncap = 8 }
+    if bh == 0 {
+      bh = r4_alloc(ncap * 32)
+    } else {
+      bh = r4_realloc(bh, ncap * 32)
+    }
+    r4_set32(ps, 7, bh)
+    r4_set32(ps, 8, ncap)
+  }
+  let base = cnt * 8
+  let mut i = 0
+  while i < 8 {
+    r4_set32(bh, base + i, 0)
+    i = i + 1
+  }
+  r4_set32(ps, 9, cnt + 1)
+  return cnt
+}
+
+fn rx_i_bm_set_bit(bh: Int, bm_idx: Int, ch: Int) -> Int {
+  let c = ch & 255
+  let w_idx = bm_idx * 8 + shr(c, 5)
+  let bit = 1 << (c & 31)
+  r4_set32(bh, w_idx, r4_get32(bh, w_idx) | bit)
+  return 0
+}
+
+fn rx_i_bm_test_bit(bh: Int, bm_idx: Int, ch: Int) -> Int {
+  let c = ch & 255
+  let w = r4_get32(bh, bm_idx * 8 + shr(c, 5))
+  return shr(w, c & 31) & 1
+}
+
+fn rx_i_bm_set_range(bh: Int, bm_idx: Int, lo: Int, hi: Int) -> Int {
+  let mut c = lo
+  while c <= hi {
+    rx_i_bm_set_bit(bh, bm_idx, c)
+    c = c + 1
+  }
+  return 0
+}
+
+fn rx_i_bm_invert(bh: Int, bm_idx: Int) -> Int {
+  let base = bm_idx * 8
+  let mut i = 0
+  while i < 8 {
+    r4_set32(bh, base + i, ~r4_get32(bh, base + i))
+    i = i + 1
+  }
+  return 0
+}
+
+fn rx_i_is_shorthand(ch: Int) -> Int {
+  if ch == 100 || ch == 68 { return 1 } // d, D
+  if ch == 119 || ch == 87 { return 1 } // w, W
+  if ch == 115 || ch == 83 { return 1 } // s, S
+  return 0
+}
+
+fn rx_i_bm_fill_shorthand(bh: Int, bm_idx: Int, ch: Int) -> Int {
+  if ch == 100 || ch == 68 {
+    rx_i_bm_set_range(bh, bm_idx, 48, 57) // 0-9
+    if ch == 68 { rx_i_bm_invert(bh, bm_idx) }
+    return 1
+  }
+  if ch == 119 || ch == 87 {
+    rx_i_bm_set_range(bh, bm_idx, 48, 57)  // 0-9
+    rx_i_bm_set_range(bh, bm_idx, 65, 90)  // A-Z
+    rx_i_bm_set_range(bh, bm_idx, 97, 122) // a-z
+    rx_i_bm_set_bit(bh, bm_idx, 95)        // _
+    if ch == 87 { rx_i_bm_invert(bh, bm_idx) }
+    return 1
+  }
+  if ch == 115 || ch == 83 {
+    rx_i_bm_set_bit(bh, bm_idx, 32) // space
+    rx_i_bm_set_bit(bh, bm_idx, 9)  // \t
+    rx_i_bm_set_bit(bh, bm_idx, 10) // \n
+    rx_i_bm_set_bit(bh, bm_idx, 13) // \r
+    rx_i_bm_set_bit(bh, bm_idx, 12) // \f
+    rx_i_bm_set_bit(bh, bm_idx, 11) // \v
+    if ch == 83 { rx_i_bm_invert(bh, bm_idx) }
+    return 1
+  }
+  return 0
+}
+
+fn rx_i_bm_or_shorthand(ps: Int, dst_bm: Int, ch: Int) -> Int {
+  let tmp = rx_i_add_bitmap(ps)
+  let bh = r4_get32(ps, 7)
+  rx_i_bm_fill_shorthand(bh, tmp, ch)
+  let db = dst_bm * 8
+  let tb = tmp * 8
+  let mut i = 0
+  while i < 8 {
+    r4_set32(bh, db + i, r4_get32(bh, db + i) | r4_get32(bh, tb + i))
+    i = i + 1
+  }
+  // Reuse tmp slot since nothing references it
+  r4_set32(ps, 9, tmp)
+  return 0
+}
+
+fn rx_i_decode_escape_byte(ch: Int) -> Int {
+  if ch == 110 { return 10 } // \n
+  if ch == 114 { return 13 } // \r
+  if ch == 116 { return 9 }  // \t
+  return ch
+}
+
+fn rx_i_frag(s: Int, e: Int) -> Int {
+  let f = r4_alloc(8)
+  r4_set32(f, 0, s)
+  r4_set32(f, 1, e)
+  return f
+}
+
+fn rx_i_parse_class(ps: Int) -> Int {
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  let mut pos = r4_get32(ps, 2) + 1 // skip '['
+  let mut neg = 0
+  if pos < pat_len && r4_get8(pat_h, pos) == 94 { // '^'
+    neg = 1
+    pos = pos + 1
+  }
+  let bm_idx = rx_i_add_bitmap(ps)
+  let mut first = 1
+  let mut closed = 0
+  while pos < pat_len {
+    let ch = r4_get8(pat_h, pos)
+    if first == 0 && ch == 93 { // ']'
+      pos = pos + 1
+      closed = 1
+      break
+    }
+    first = 0
+    let mut is_short = 0
+    let mut b1 = ch
+    if ch == 92 { // '\'
+      pos = pos + 1
+      if pos >= pat_len {
+        rx_i_set_err(ps, "unterminated escape in character class")
+        return 0
+      }
+      let esc = r4_get8(pat_h, pos)
+      pos = pos + 1
+      if rx_i_is_shorthand(esc) == 1 {
+        rx_i_bm_or_shorthand(ps, bm_idx, esc)
+        is_short = 1
+      } else {
+        b1 = rx_i_decode_escape_byte(esc)
+      }
+    } else {
+      pos = pos + 1
+    }
+
+    if is_short == 0 {
+      // Check for range a-z (only when '-' is followed by a non-']' char)
+      if pos + 1 < pat_len && r4_get8(pat_h, pos) == 45 && r4_get8(pat_h, pos + 1) != 93 {
+        pos = pos + 1 // skip '-'
+        let ch2 = r4_get8(pat_h, pos)
+        let mut b2 = ch2
+        if ch2 == 92 {
+          pos = pos + 1
+          if pos >= pat_len {
+            rx_i_set_err(ps, "unterminated escape in character range")
+            return 0
+          }
+          let esc2 = r4_get8(pat_h, pos)
+          pos = pos + 1
+          if rx_i_is_shorthand(esc2) == 1 {
+            rx_i_set_err(ps, "shorthand class not allowed in character range")
+            return 0
+          }
+          b2 = rx_i_decode_escape_byte(esc2)
+        } else {
+          pos = pos + 1
+        }
+        if b2 < b1 {
+          rx_i_set_err(ps, "character range out of order")
+          return 0
+        }
+        rx_i_bm_set_range(r4_get32(ps, 7), bm_idx, b1, b2)
+      } else {
+        rx_i_bm_set_bit(r4_get32(ps, 7), bm_idx, b1)
+      }
+    }
+  }
+  if closed == 0 {
+    rx_i_set_err(ps, "unterminated character class")
+    return 0
+  }
+  if neg == 1 {
+    rx_i_bm_invert(r4_get32(ps, 7), bm_idx)
+  }
+  r4_set32(ps, 2, pos)
+  let st = rx_i_add_state(ps, RX_I_OP_CLASS, bm_idx, -1, -1)
+  return rx_i_frag(st, st)
+}
+
+fn rx_i_parse_escape(ps: Int) -> Int {
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  let pos = r4_get32(ps, 2) + 1 // skip '\'
+  if pos >= pat_len {
+    rx_i_set_err(ps, "trailing backslash")
+    return 0
+  }
+  let esc = r4_get8(pat_h, pos)
+  r4_set32(ps, 2, pos + 1)
+  if rx_i_is_shorthand(esc) == 1 {
+    let bm_idx = rx_i_add_bitmap(ps)
+    rx_i_bm_fill_shorthand(r4_get32(ps, 7), bm_idx, esc)
+    let st = rx_i_add_state(ps, RX_I_OP_CLASS, bm_idx, -1, -1)
+    return rx_i_frag(st, st)
+  }
+  let b = rx_i_decode_escape_byte(esc)
+  let st = rx_i_add_state(ps, RX_I_OP_CHAR, b, -1, -1)
+  return rx_i_frag(st, st)
+}
+
+fn rx_i_is_quant(ch: Int) -> Int {
+  if ch == 42 || ch == 43 || ch == 63 { return 1 } // *, +, ?
+  return 0
+}
+
+fn rx_i_parse_atom(ps: Int) -> Int {
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  let pos = r4_get32(ps, 2)
+  if pos >= pat_len { return 0 }
+  let ch = r4_get8(pat_h, pos)
+  if ch == 40 { // '('
+    let d = r4_get32(ps, 3)
+    if d >= RX_I_MAX_DEPTH {
+      rx_i_set_err(ps, "regex nesting depth exceeded")
+      return 0
+    }
+    r4_set32(ps, 3, d + 1)
+    r4_set32(ps, 2, pos + 1)
+    let inner = rx_i_parse_alt(ps)
+    r4_set32(ps, 3, d)
+    if r4_get32(ps, 10) != 0 {
+      if inner != 0 { r4_free(inner) }
+      return 0
+    }
+    let pos2 = r4_get32(ps, 2)
+    if pos2 >= pat_len || r4_get8(pat_h, pos2) != 41 { // ')'
+      if inner != 0 { r4_free(inner) }
+      rx_i_set_err(ps, "unclosed group")
+      return 0
+    }
+    r4_set32(ps, 2, pos2 + 1)
+    return inner
+  }
+  if ch == 91 { // '['
+    return rx_i_parse_class(ps)
+  }
+  if ch == 92 { // '\'
+    return rx_i_parse_escape(ps)
+  }
+  if ch == 46 { // '.'
+    r4_set32(ps, 2, pos + 1)
+    let st = rx_i_add_state(ps, RX_I_OP_ANY, 0, -1, -1)
+    return rx_i_frag(st, st)
+  }
+  if ch == 94 { // '^'
+    r4_set32(ps, 2, pos + 1)
+    let st = rx_i_add_state(ps, RX_I_OP_BOL, 0, -1, -1)
+    return rx_i_frag(st, st)
+  }
+  if ch == 36 { // '$'
+    r4_set32(ps, 2, pos + 1)
+    let st = rx_i_add_state(ps, RX_I_OP_EOL, 0, -1, -1)
+    return rx_i_frag(st, st)
+  }
+  if rx_i_is_quant(ch) == 1 {
+    rx_i_set_err(ps, "nothing to repeat")
+    return 0
+  }
+  if ch == 41 || ch == 124 { // ')', '|'
+    return 0
+  }
+  r4_set32(ps, 2, pos + 1)
+  let st = rx_i_add_state(ps, RX_I_OP_CHAR, ch, -1, -1)
+  return rx_i_frag(st, st)
+}
+
+fn rx_i_parse_piece(ps: Int) -> Int {
+  let frag = rx_i_parse_atom(ps)
+  if r4_get32(ps, 10) != 0 || frag == 0 {
+    return frag
+  }
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  let pos = r4_get32(ps, 2)
+  if pos >= pat_len { return frag }
+  let q = r4_get8(pat_h, pos)
+  if rx_i_is_quant(q) == 0 {
+    return frag
+  }
+  r4_set32(ps, 2, pos + 1)
+  if pos + 1 < pat_len && rx_i_is_quant(r4_get8(pat_h, pos + 1)) == 1 {
+    r4_free(frag)
+    rx_i_set_err(ps, "unexpected stacked quantifier")
+    return 0
+  }
+  let s1 = r4_get32(frag, 0)
+  let e1 = r4_get32(frag, 1)
+  let join = rx_i_add_state(ps, RX_I_OP_EPS, 0, -1, -1)
+  if q == 63 { // '?'
+    let sp = rx_i_add_state(ps, RX_I_OP_SPLIT, 0, s1, join)
+    rx_i_set_out1(ps, e1, join)
+    r4_set32(frag, 0, sp)
+    r4_set32(frag, 1, join)
+    return frag
+  }
+  if q == 42 { // '*'
+    let sp = rx_i_add_state(ps, RX_I_OP_SPLIT, 0, s1, join)
+    rx_i_set_out1(ps, e1, sp)
+    r4_set32(frag, 0, sp)
+    r4_set32(frag, 1, join)
+    return frag
+  }
+  // '+'
+  let sp = rx_i_add_state(ps, RX_I_OP_SPLIT, 0, s1, join)
+  rx_i_set_out1(ps, e1, sp)
+  r4_set32(frag, 0, s1)
+  r4_set32(frag, 1, join)
+  return frag
+}
+
+fn rx_i_parse_concat(ps: Int) -> Int {
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  let mut acc = 0
+  while r4_get32(ps, 2) < pat_len {
+    let ch = r4_get8(pat_h, r4_get32(ps, 2))
+    if ch == 124 || ch == 41 { // '|', ')'
+      break
+    }
+    let piece = rx_i_parse_piece(ps)
+    if r4_get32(ps, 10) != 0 {
+      if piece != 0 { r4_free(piece) }
+      if acc != 0 { r4_free(acc) }
+      return 0
+    }
+    if piece == 0 { break }
+    if acc == 0 {
+      acc = piece
+    } else {
+      rx_i_set_out1(ps, r4_get32(acc, 1), r4_get32(piece, 0))
+      r4_set32(acc, 1, r4_get32(piece, 1))
+      r4_free(piece)
+    }
+  }
+  if acc == 0 {
+    let eps = rx_i_add_state(ps, RX_I_OP_EPS, 0, -1, -1)
+    return rx_i_frag(eps, eps)
+  }
+  return acc
+}
+
+fn rx_i_parse_alt(ps: Int) -> Int {
+  let mut left = rx_i_parse_concat(ps)
+  if r4_get32(ps, 10) != 0 {
+    if left != 0 { r4_free(left) }
+    return 0
+  }
+  let pat_h = r4_get32(ps, 0)
+  let pat_len = r4_get32(ps, 1)
+  while r4_get32(ps, 2) < pat_len && r4_get8(pat_h, r4_get32(ps, 2)) == 124 { // '|'
+    r4_set32(ps, 2, r4_get32(ps, 2) + 1)
+    let right = rx_i_parse_concat(ps)
+    if r4_get32(ps, 10) != 0 {
+      if right != 0 { r4_free(right) }
+      r4_free(left)
+      return 0
+    }
+    let sp = rx_i_add_state(ps, RX_I_OP_SPLIT, 0, r4_get32(left, 0), r4_get32(right, 0))
+    let join = rx_i_add_state(ps, RX_I_OP_EPS, 0, -1, -1)
+    rx_i_set_out1(ps, r4_get32(left, 1), join)
+    rx_i_set_out1(ps, r4_get32(right, 1), join)
+    r4_set32(left, 0, sp)
+    r4_set32(left, 1, join)
+    r4_free(right)
+  }
+  return left
+}
+
+// Compile a regex pattern string handle into a reusable Thompson NFA handle.
+// Always returns a valid handle; check regex_is_err(re) and release with regex_free(re).
+export fn regex_compile(pat_h: Int) -> Int {
+  let pat_len = r4_len(pat_h)
+  let ps = r4_alloc(48)
+  let init_cap = if pat_len * 2 + 16 < 32 { 32 } else { pat_len * 2 + 16 }
+  let sh = r4_alloc(init_cap * 16)
+  r4_set32(ps, 0, pat_h)
+  r4_set32(ps, 1, pat_len)
+  r4_set32(ps, 2, 0)
+  r4_set32(ps, 3, 0)
+  r4_set32(ps, 4, sh)
+  r4_set32(ps, 5, init_cap)
+  r4_set32(ps, 6, 0)
+  r4_set32(ps, 7, 0)
+  r4_set32(ps, 8, 0)
+  r4_set32(ps, 9, 0)
+  r4_set32(ps, 10, 0)
+  r4_set32(ps, 11, 0)
+
+  let root = rx_i_parse_alt(ps)
+  if r4_get32(ps, 10) == 0 && r4_get32(ps, 2) < pat_len {
+    if r4_get8(pat_h, r4_get32(ps, 2)) == 41 {
+      rx_i_set_err(ps, "unexpected closing paren")
+    } else {
+      rx_i_set_err(ps, "unexpected trailing token")
+    }
+  }
+
+  let re = r4_alloc(28)
+  if r4_get32(ps, 10) != 0 {
+    if root != 0 { r4_free(root) }
+    r4_free(r4_get32(ps, 4))
+    let bh_err = r4_get32(ps, 7)
+    if bh_err != 0 { r4_free(bh_err) }
+    r4_set32(re, 0, 1)
+    r4_set32(re, 1, r4_get32(ps, 11))
+    r4_set32(re, 2, 0)
+    r4_set32(re, 3, 0)
+    r4_set32(re, 4, 0)
+    r4_set32(re, 5, 0)
+    r4_set32(re, 6, 0)
+    r4_free(ps)
+    return re
+  }
+
+  let m_st = rx_i_add_state(ps, RX_I_OP_MATCH, 0, -1, -1)
+  rx_i_set_out1(ps, r4_get32(root, 1), m_st)
+  let start_st = r4_get32(root, 0)
+  r4_free(root)
+
+  r4_set32(re, 0, 0)
+  r4_set32(re, 1, 0)
+  r4_set32(re, 2, r4_get32(ps, 4))
+  r4_set32(re, 3, r4_get32(ps, 6))
+  r4_set32(re, 4, r4_get32(ps, 7))
+  r4_set32(re, 5, r4_get32(ps, 9))
+  r4_set32(re, 6, start_st)
+  r4_free(ps)
+  return re
+}
+
+// Returns 1 if regex_compile failed, 0 if valid.
+export fn regex_is_err(re: Int) -> Int {
+  return r4_get32(re, 0)
+}
+
+// Returns a newly allocated error message string handle (empty string if no error).
+export fn regex_err(re: Int) -> Int {
+  let err_h = r4_get32(re, 1)
+  if err_h == 0 {
+    return r4_alloc(0)
+  }
+  return rx_i_clone_bytes(err_h)
+}
+
+// Free a compiled regex handle and all owned NFA buffers.
+export fn regex_free(re: Int) -> Int {
+  let err_h = r4_get32(re, 1)
+  if err_h != 0 { r4_free(err_h) }
+  let sh = r4_get32(re, 2)
+  if sh != 0 { r4_free(sh) }
+  let bh = r4_get32(re, 4)
+  if bh != 0 { r4_free(bh) }
+  r4_free(re)
+  return 0
+}
+
+fn rx_i_matches_byte(sh: Int, bh: Int, q: Int, ch: Int) -> Int {
+  let base = q * 4
+  let op = r4_get32(sh, base)
+  if op == RX_I_OP_CHAR {
+    if r4_get32(sh, base + 1) == ch { return 1 }
+    return 0
+  }
+  if op == RX_I_OP_ANY {
+    if ch != 10 { return 1 }
+    return 0
+  }
+  if op == RX_I_OP_CLASS {
+    return rx_i_bm_test_bit(bh, r4_get32(sh, base + 1), ch)
+  }
+  return 0
+}
+
+// Epsilon-closure DFS starting from seed state with start index st.
+// ctx layout (12 words = 48 bytes):
+//   [0]  = sh
+//   [1]  = pos
+//   [2]  = text_len
+//   [3]  = gen
+//   [4]  = cur_gen
+//   [5]  = closed_list
+//   [6]  = closed_st
+//   [7]  = closed_len
+//   [8]  = stack
+//   [9]  = best_start
+//   [10] = best_end
+//   [11] = require_full_end (0 or 1)
+fn rx_i_close_one(ctx: Int, seed: Int, st: Int) -> Int {
+  let sh = r4_get32(ctx, 0)
+  let pos = r4_get32(ctx, 1)
+  let text_len = r4_get32(ctx, 2)
+  let gen = r4_get32(ctx, 3)
+  let cur_gen = r4_get32(ctx, 4)
+  let closed_list = r4_get32(ctx, 5)
+  let closed_st = r4_get32(ctx, 6)
+  let stack = r4_get32(ctx, 8)
+  let req_end = r4_get32(ctx, 11)
+
+  if r4_get32(cur_gen, seed) == gen {
+    return 0
+  }
+  r4_set32(cur_gen, seed, gen)
+  r4_set32(stack, 0, seed)
+  let mut sp = 1
+  while sp > 0 {
+    sp = sp - 1
+    let q = r4_get32(stack, sp)
+    let base = q * 4
+    let op = r4_get32(sh, base)
+    if op == RX_I_OP_MATCH {
+      if req_end == 0 || pos == text_len {
+        let bs = r4_get32(ctx, 9)
+        let be = r4_get32(ctx, 10)
+        if bs == -1 || st < bs || (st == bs && pos > be) {
+          r4_set32(ctx, 9, st)
+          r4_set32(ctx, 10, pos)
+        }
+      }
+    } else if op == RX_I_OP_EPS {
+      let o1 = r4_get32(sh, base + 2)
+      if o1 >= 0 && r4_get32(cur_gen, o1) != gen {
+        r4_set32(cur_gen, o1, gen)
+        r4_set32(stack, sp, o1)
+        sp = sp + 1
+      }
+    } else if op == RX_I_OP_SPLIT {
+      let o1 = r4_get32(sh, base + 2)
+      let o2 = r4_get32(sh, base + 3)
+      if o2 >= 0 && r4_get32(cur_gen, o2) != gen {
+        r4_set32(cur_gen, o2, gen)
+        r4_set32(stack, sp, o2)
+        sp = sp + 1
+      }
+      if o1 >= 0 && r4_get32(cur_gen, o1) != gen {
+        r4_set32(cur_gen, o1, gen)
+        r4_set32(stack, sp, o1)
+        sp = sp + 1
+      }
+    } else if op == RX_I_OP_BOL {
+      if pos == 0 {
+        let o1 = r4_get32(sh, base + 2)
+        if o1 >= 0 && r4_get32(cur_gen, o1) != gen {
+          r4_set32(cur_gen, o1, gen)
+          r4_set32(stack, sp, o1)
+          sp = sp + 1
+        }
+      }
+    } else if op == RX_I_OP_EOL {
+      if pos == text_len {
+        let o1 = r4_get32(sh, base + 2)
+        if o1 >= 0 && r4_get32(cur_gen, o1) != gen {
+          r4_set32(cur_gen, o1, gen)
+          r4_set32(stack, sp, o1)
+          sp = sp + 1
+        }
+      }
+    } else {
+      let cl = r4_get32(ctx, 7)
+      r4_set32(closed_list, cl, q)
+      r4_set32(closed_st, cl, st)
+      r4_set32(ctx, 7, cl + 1)
+    }
+  }
+  return 0
+}
+
+// Core linear-time leftmost-longest Thompson NFA runner.
+// mode: 0 = unanchored search from from_pos, 1 = full-string match (from 0 to text_len).
+// Returns 2-word handle [start, end] on match, or -1 if no match / error.
+fn rx_i_run(re: Int, text_h: Int, from_pos: Int, mode: Int) -> Int {
+  if r4_get32(re, 0) != 0 { return -1 }
+  let text_len = r4_len(text_h)
+  if from_pos < 0 || from_pos > text_len { return -1 }
+  let sh = r4_get32(re, 2)
+  let nst = r4_get32(re, 3)
+  let bh = r4_get32(re, 4)
+  let start_st = r4_get32(re, 6)
+  let ab = nst * 4
+
+  let cur_gen = r4_alloc(ab)
+  let next_gen = r4_alloc(ab)
+  let mut cur_list = r4_alloc(ab)
+  let mut cur_st = r4_alloc(ab)
+  let mut next_list = r4_alloc(ab)
+  let mut next_st = r4_alloc(ab)
+  let closed_list = r4_alloc(ab)
+  let closed_st = r4_alloc(ab)
+  let stack = r4_alloc(ab)
+  let ctx = r4_alloc(48)
+
+  r4_set32(ctx, 0, sh)
+  r4_set32(ctx, 2, text_len)
+  r4_set32(ctx, 4, cur_gen)
+  r4_set32(ctx, 5, closed_list)
+  r4_set32(ctx, 6, closed_st)
+  r4_set32(ctx, 8, stack)
+  r4_set32(ctx, 9, -1)
+  r4_set32(ctx, 10, -1)
+  r4_set32(ctx, 11, mode)
+
+  let mut cur_len = 0
+  let mut gen = 0
+  let mut pos = from_pos
+  while pos <= text_len {
+    gen = gen + 1
+    if gen > 1000000000 {
+      let mut zi = 0
+      while zi < nst {
+        r4_set32(cur_gen, zi, 0)
+        r4_set32(next_gen, zi, 0)
+        zi = zi + 1
+      }
+      gen = 1
+    }
+    r4_set32(ctx, 1, pos)
+    r4_set32(ctx, 3, gen)
+    r4_set32(ctx, 7, 0)
+
+    let bs0 = r4_get32(ctx, 9)
+    let mut i = 0
+    while i < cur_len {
+      let st = r4_get32(cur_st, i)
+      if bs0 != -1 && st > bs0 { break }
+      rx_i_close_one(ctx, r4_get32(cur_list, i), st)
+      i = i + 1
+    }
+    if r4_get32(ctx, 9) == -1 {
+      if mode == 0 || pos == 0 {
+        rx_i_close_one(ctx, start_st, pos)
+      }
+    }
+
+    let cl = r4_get32(ctx, 7)
+    let bs1 = r4_get32(ctx, 9)
+    if mode == 1 && cl == 0 { break }
+    if bs1 != -1 && cl == 0 { break }
+    if pos == text_len { break }
+
+    let ch = r4_get8(text_h, pos)
+    let mut nlen = 0
+    i = 0
+    while i < cl {
+      let st = r4_get32(closed_st, i)
+      if bs1 != -1 && st > bs1 { break }
+      let q = r4_get32(closed_list, i)
+      if rx_i_matches_byte(sh, bh, q, ch) == 1 {
+        let tgt = r4_get32(sh, q * 4 + 2)
+        if tgt >= 0 && r4_get32(next_gen, tgt) != gen {
+          r4_set32(next_gen, tgt, gen)
+          r4_set32(next_list, nlen, tgt)
+          r4_set32(next_st, nlen, st)
+          nlen = nlen + 1
+        }
+      }
+      i = i + 1
+    }
+
+    let tmp_l = cur_list
+    let tmp_s = cur_st
+    cur_list = next_list
+    cur_st = next_st
+    next_list = tmp_l
+    next_st = tmp_s
+    cur_len = nlen
+    pos = pos + 1
+  }
+
+  let best_start = r4_get32(ctx, 9)
+  let best_end = r4_get32(ctx, 10)
+  r4_free(ctx)
+  r4_free(stack)
+  r4_free(closed_st)
+  r4_free(closed_list)
+  r4_free(next_st)
+  r4_free(next_list)
+  r4_free(cur_st)
+  r4_free(cur_list)
+  r4_free(next_gen)
+  r4_free(cur_gen)
+
+  if best_start == -1 { return -1 }
+  let res = r4_alloc(8)
+  r4_set32(res, 0, best_start)
+  r4_set32(res, 1, best_end)
+  return res
+}
+
+// Match a compiled regex anywhere in text_h (honoring ^ and $ anchors). Returns 1 or 0.
+export fn regex_match_compiled(re: Int, text_h: Int) -> Int {
+  let r = rx_i_run(re, text_h, 0, 0)
+  if r == -1 { return 0 }
+  r4_free(r)
+  return 1
+}
+
+// Find the first match of compiled regex starting at or after start_pos.
+// Returns a 2-word handle [match_start, match_end] or -1 if no match.
+export fn regex_find_range_compiled(re: Int, text_h: Int, start_pos: Int) -> Int {
+  return rx_i_run(re, text_h, start_pos, 0)
+}
+
+// Match pat_h anywhere in text_h (honoring ^ and $ anchors). Returns 1 or 0.
+export fn regex_match(pat_h: Int, text_h: Int) -> Int {
+  let re = regex_compile(pat_h)
+  if r4_get32(re, 0) != 0 {
+    regex_free(re)
+    return 0
+  }
+  let ok = regex_match_compiled(re, text_h)
+  regex_free(re)
+  return ok
+}
+
+// Match pat_h against the entire text_h from byte 0 to len(text_h). Returns 1 or 0.
+export fn regex_full_match(pat_h: Int, text_h: Int) -> Int {
+  let re = regex_compile(pat_h)
+  if r4_get32(re, 0) != 0 {
+    regex_free(re)
+    return 0
+  }
+  let r = rx_i_run(re, text_h, 0, 1)
+  regex_free(re)
+  if r == -1 { return 0 }
+  r4_free(r)
+  return 1
+}
+
+// Return start byte index of the first match of pat_h in text_h, or -1 if no match.
+export fn regex_find(pat_h: Int, text_h: Int) -> Int {
+  let re = regex_compile(pat_h)
+  if r4_get32(re, 0) != 0 {
+    regex_free(re)
+    return -1
+  }
+  let r = rx_i_run(re, text_h, 0, 0)
+  regex_free(re)
+  if r == -1 { return -1 }
+  let s = r4_get32(r, 0)
+  r4_free(r)
+  return s
+}
+
+// Return a 2-word handle [start, end] for the first match starting at or after start_pos, or -1.
+export fn regex_find_range(pat_h: Int, text_h: Int, start_pos: Int) -> Int {
+  let re = regex_compile(pat_h)
+  if r4_get32(re, 0) != 0 {
+    regex_free(re)
+    return -1
+  }
+  let r = rx_i_run(re, text_h, start_pos, 0)
+  regex_free(re)
+  return r
+}
+
+// Return exclusive end byte index of the first match starting at or after start_pos, or -1.
+export fn regex_find_end(pat_h: Int, text_h: Int, start_pos: Int) -> Int {
+  let r = regex_find_range(pat_h, text_h, start_pos)
+  if r == -1 { return -1 }
+  let e = r4_get32(r, 1)
+  r4_free(r)
+  return e
+}
+
+fn rx_i_buf_ensure(buf_h: Int, cap_box: Int, needed: Int) -> Int {
+  let cap = r4_get32(cap_box, 0)
+  if needed <= cap { return buf_h }
+  let mut ncap = cap * 2
+  if ncap < needed { ncap = needed }
+  if ncap < 64 { ncap = 64 }
+  r4_set32(cap_box, 0, ncap)
+  return r4_realloc(buf_h, ncap)
+}
+
+// Replace all non-overlapping matches of pat_h in text_h with literal repl_h.
+// Zero-length matches advance by 1 byte after emitting repl_h to prevent infinite loops.
+export fn regex_replace_all(pat_h: Int, text_h: Int, repl_h: Int) -> Int {
+  let re = regex_compile(pat_h)
+  if r4_get32(re, 0) != 0 {
+    regex_free(re)
+    return rx_i_clone_bytes(text_h)
+  }
+  let text_len = r4_len(text_h)
+  let repl_len = r4_len(repl_h)
+  let init_cap = if text_len + 16 < 64 { 64 } else { text_len + 16 }
+  let mut out = r4_alloc(init_cap)
+  let cap_box = r4_alloc(4)
+  r4_set32(cap_box, 0, init_cap)
+  let mut out_len = 0
+  let mut pos = 0
+
+  while pos <= text_len {
+    let r = rx_i_run(re, text_h, pos, 0)
+    if r == -1 {
+      let tail = text_len - pos
+      if tail > 0 {
+        out = rx_i_buf_ensure(out, cap_box, out_len + tail)
+        r4_copy(out, out_len, text_h, pos, tail)
+        out_len = out_len + tail
+      }
+      break
+    }
+    let ms = r4_get32(r, 0)
+    let me = r4_get32(r, 1)
+    r4_free(r)
+
+    let pre = ms - pos
+    if pre > 0 {
+      out = rx_i_buf_ensure(out, cap_box, out_len + pre)
+      r4_copy(out, out_len, text_h, pos, pre)
+      out_len = out_len + pre
+    }
+    if repl_len > 0 {
+      out = rx_i_buf_ensure(out, cap_box, out_len + repl_len)
+      r4_copy(out, out_len, repl_h, 0, repl_len)
+      out_len = out_len + repl_len
+    }
+    if me == ms {
+      if ms >= text_len { break }
+      out = rx_i_buf_ensure(out, cap_box, out_len + 1)
+      r4_set8(out, out_len, r4_get8(text_h, ms))
+      out_len = out_len + 1
+      pos = ms + 1
+    } else {
+      pos = me
+    }
+  }
+
+  r4_free(cap_box)
+  regex_free(re)
+  out = r4_realloc(out, out_len)
+  return out
+}
