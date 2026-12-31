@@ -1,0 +1,220 @@
+name: Publish Runelle Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Git tag to build and attach assets to (e.g. v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+        type: string
+      version:
+        description: 'Semantic version string for archives (e.g. 1.1.0)'
+        required: true
+        default: '1.1.0'
+        type: string
+      source_date_epoch:
+        description: 'SOURCE_DATE_EPOCH for reproducible archives'
+        required: true
+        default: '1704067200'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-upload:
+    name: Build reproducible archives and upload to release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ inputs.version }}
+      EPOCH: ${{ inputs.source_date_epoch }}
+      STAGE: ${{ runner.temp }}/runelle-release-stage
+    steps:
+      - name: Validate dispatch inputs
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$EPOCH" =~ ^[0-9]+$ ]]
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils python3
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          sha256sum --quiet -c tools/macos/SHA256SUMS
+          test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
+
+      - name: Build and verify 16 zero-Node Linux x64 binaries + 4 runtime objects
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          'use strict';
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync, spawnSync } = require('node:child_process');
+          const { bootstrapStage4Compilers } = require('./tools/ci/stage4-cross-verify');
+
+          const root = process.cwd();
+          const s4 = path.join(root, 'bootstrap/linux/x64/stage4');
+          const s4lib = path.join(root, 'stdlib/stage4');
+          const stage = process.env.STAGE;
+          const version = process.env.VERSION;
+          const outBin = path.join(stage, 'bin-linux-x64');
+          const tmpBuild = path.join(stage, 'build');
+          fs.rmSync(stage, { recursive: true, force: true });
+          fs.mkdirSync(outBin, { recursive: true });
+          fs.mkdirSync(tmpBuild, { recursive: true });
+
+          const b = bootstrapStage4Compilers(path.join(tmpBuild, 'boot'), ['linux-x64', 'win64-coff', 'arm64-elf']);
+          const rc4 = b['linux-x64'];
+          const poisonEnv = b.poisonEnv;
+
+          const rtC = (name, outName) => {
+            const obj = path.join(outBin, outName);
+            execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(s4, name), '-o', obj]);
+            return obj;
+          };
+          const rtObj = rtC('runtime-stage4.c', 'runtime-stage4.o');
+          const rtFastObj = rtC('runtime-stage4-fast.c', 'runtime-stage4-fast.o');
+          rtC('runtime-stage4-portable.c', 'runtime-stage4-portable.o');
+          const rtCliObj = rtC('runtime-stage4-cli.c', 'runtime-stage4-cli.o');
+          const rtEvObj = path.join(tmpBuild, 'runtime-stage4-eventloop.o');
+          execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(s4, 'runtime-stage4-eventloop.c'), '-o', rtEvObj]);
+
+          for (const [src, name] of [[rc4, 'rc4_3'], [b['win64-coff'], 'rc4-win64'], [b['arm64-elf'], 'rc4-arm64']]) {
+            const dst = path.join(outBin, name);
+            fs.copyFileSync(src, dst);
+            fs.chmodSync(dst, 0o755);
+          }
+
+          const compileSelf = (compiler, srcPath, objPath, linkObjs, exePath) => {
+            const r = spawnSync(compiler, [], { input: fs.readFileSync(srcPath), env: poisonEnv, maxBuffer: 64 << 20 });
+            if (r.status !== 0) throw new Error('compile failed for ' + srcPath + ': ' + r.stderr.toString());
+            fs.writeFileSync(objPath, r.stdout);
+            execFileSync('cc', [...linkObjs, objPath, '-Wl,-z,noexecstack', '-o', exePath]);
+            return r.stdout;
+          };
+
+          const rc4optSrc = path.join(s4, 'runellec4-opt.runelle');
+          compileSelf(rc4, rc4optSrc, path.join(tmpBuild, 'rc4opt_1.o'), [rtObj], path.join(tmpBuild, 'rc4opt_1'));
+          const o2 = compileSelf(path.join(tmpBuild, 'rc4opt_1'), rc4optSrc, path.join(tmpBuild, 'rc4opt_2.o'), [rtObj], path.join(tmpBuild, 'rc4opt_2'));
+          const o3 = compileSelf(path.join(tmpBuild, 'rc4opt_2'), rc4optSrc, path.join(tmpBuild, 'rc4opt_3.o'), [rtObj], path.join(outBin, 'rc4opt_3'));
+          if (!o2.equals(o3)) throw new Error('rc4opt fixed point mismatch');
+          console.log('rc4opt_3 fixed point OK:', o3.length, 'bytes');
+
+          const rc5optSrc = path.join(s4, 'runellec5-opt.runelle');
+          const rc4opt = path.join(outBin, 'rc4opt_3');
+          compileSelf(rc4opt, rc5optSrc, path.join(tmpBuild, 'rc5opt_1.o'), [rtFastObj], path.join(tmpBuild, 'rc5opt_1'));
+          const c2 = compileSelf(path.join(tmpBuild, 'rc5opt_1'), rc5optSrc, path.join(tmpBuild, 'rc5opt_2.o'), [rtFastObj], path.join(tmpBuild, 'rc5opt_2'));
+          const c3 = compileSelf(path.join(tmpBuild, 'rc5opt_2'), rc5optSrc, path.join(tmpBuild, 'rc5opt_3.o'), [rtFastObj], path.join(outBin, 'rc5opt_3'));
+          if (!c2.equals(c3)) throw new Error('rc5opt fixed point mismatch');
+          console.log('rc5opt_3 fixed point OK:', c3.length, 'bytes');
+
+          const buildTool = (name, srcName, libs, extraObjs) => {
+            const parts = libs.map(l => fs.readFileSync(path.join(s4lib, l + '.runelle'), 'utf8'));
+            parts.push(fs.readFileSync(path.join(s4, srcName), 'utf8'));
+            const obj = path.join(tmpBuild, name + '.o');
+            const exe = path.join(outBin, name);
+            const r = spawnSync(rc4opt, [], { input: parts.join('\n'), env: poisonEnv, maxBuffer: 64 << 20 });
+            if (r.status !== 0) throw new Error(name + ' compile failed: ' + r.stderr.toString());
+            fs.writeFileSync(obj, r.stdout);
+            execFileSync('cc', [rtObj, ...extraObjs, obj, '-Wl,-z,noexecstack', '-o', exe]);
+            console.log('built', name, fs.statSync(exe).size, 'B');
+          };
+
+          buildTool('runelle', 'runelle-cli.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], [rtCliObj]);
+          buildTool('runelle-pkg', 'runelle-pkg.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], []);
+          buildTool('runelle-lsp', 'runelle-lsp.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'json_dom'], []);
+          buildTool('runelle-registry', 'runelle-registry.runelle', ['vec', 'str', 'hashmap', 'io', 'buf', 'hash', 'event_loop', 'json_dom'], [rtEvObj]);
+          buildTool('runelle-bindgen', 'runelle-bindgen.runelle', [], []);
+          buildTool('runelle-cdylib', 'runelle-cdylib.runelle', [], []);
+          buildTool('runellec5-unified', 'runellec5-unified.runelle', [], [rtCliObj]);
+          buildTool('runellec-ptx', 'runellec-ptx.runelle', [], []);
+          buildTool('runellec-spirv', 'runellec-spirv.runelle', [], []);
+          buildTool('runellec4-wasm', 'runellec4-wasm.runelle', [], []);
+          buildTool('rc4-dwarf', 'runellec4-dwarf.runelle', [], []);
+
+          const bins = ['rc4_3', 'rc4opt_3', 'rc5opt_3', 'runelle', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec5-unified', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'];
+          for (const name of bins) {
+            const exe = path.join(outBin, name);
+            const ph = execFileSync('readelf', ['-W', '-l', exe], { encoding: 'utf8' });
+            if (!/GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+RW\s/.test(ph)) throw new Error(name + ' missing GNU_STACK RW');
+            const dyn = execFileSync('readelf', ['-d', exe], { encoding: 'utf8' });
+            const needed = [...dyn.matchAll(/\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]/g)].map(m => m[1]);
+            if (needed.length !== 1 || needed[0] !== 'libc.so.6') throw new Error(name + ' bad NEEDED: ' + JSON.stringify(needed));
+          }
+
+          const ver = execFileSync(path.join(outBin, 'runelle'), ['version'], { encoding: 'utf8' }).trim();
+          const wantVer = `runelle ${version} (stage4 native)`;
+          if (ver !== wantVer) throw new Error(`unexpected version: ${ver} !== ${wantVer}`);
+          console.log('Verified 16/16 ELF binaries + 4 runtime objects:', ver);
+          EOF
+
+      - name: Package reproducibly (dist-a === dist-b) and verify offline install
+        run: |
+          set -euo pipefail
+          node tools/release/package-release.js \
+            --target all \
+            --version "$VERSION" \
+            --source-date-epoch "$EPOCH" \
+            --bin-dir-for "linux-x64=$STAGE/bin-linux-x64" \
+            --out "$STAGE/dist-a" > /dev/null
+          node tools/release/package-release.js \
+            --target all \
+            --version "$VERSION" \
+            --source-date-epoch "$EPOCH" \
+            --bin-dir-for "linux-x64=$STAGE/bin-linux-x64" \
+            --out "$STAGE/dist-b" > /dev/null
+          diff -u "$STAGE/dist-a/SHA256SUMS" "$STAGE/dist-b/SHA256SUMS"
+          for f in \
+            "runelle-${VERSION}-linux-x64.tar.gz" \
+            "runelle-${VERSION}-linux-arm64.tar.gz" \
+            "runelle-${VERSION}-darwin-arm64.tar.gz" \
+            "runelle-${VERSION}-win64.zip"; do
+            cmp "$STAGE/dist-a/$f" "$STAGE/dist-b/$f"
+          done
+          (cd "$STAGE/dist-a" && sha256sum -c SHA256SUMS)
+          python3 -m zipfile -t "$STAGE/dist-a/runelle-${VERSION}-win64.zip"
+          sh scripts/install-runelle.sh \
+            --archive "$STAGE/dist-a/runelle-${VERSION}-linux-x64.tar.gz" \
+            --checksums "$STAGE/dist-a/SHA256SUMS" \
+            --prefix "$STAGE/test-install" \
+            --no-path-hint
+          "$STAGE/test-install/bin/runelle" version
+          echo "=== SHA256SUMS ==="
+          cat "$STAGE/dist-a/SHA256SUMS"
+          echo "=== manifest.json ==="
+          cat "$STAGE/dist-a/manifest.json"
+
+      - name: Upload 6 assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            "$STAGE/dist-a/runelle-${VERSION}-linux-x64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-linux-arm64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-darwin-arm64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-win64.zip" \
+            "$STAGE/dist-a/SHA256SUMS" \
+            "$STAGE/dist-a/manifest.json"
