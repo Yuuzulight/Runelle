@@ -1,0 +1,77 @@
+//@needs thread
+// Runelle Stage-4 Standard Library: Native OS Threads & Worker Pool
+// Built on runtime-stage4-concurrency.c (portable C11 POSIX pthreads / Win32).
+// Worker code must use only scalar ops and sync/thread externs (never
+// single-threaded runtime-stage4.c heap, cell, string-literal, or I/O ops).
+module thread
+
+extern fn r4_thread_is_worker() -> Int
+extern fn r4_thread_task_id() -> Int
+extern fn r4_thread_task_arg() -> Int
+extern fn r4_thread_spawn(task_id: Int, arg: Int) -> Int
+extern fn r4_thread_join(h: Int) -> Int
+extern fn r4_thread_cpu_count() -> Int
+extern fn r4_thread_yield() -> Int
+
+extern fn r4_pool_new(n_workers: Int) -> Int
+extern fn r4_pool_submit(pool_h: Int, task_id: Int, arg: Int) -> Int
+extern fn r4_pool_wait_all(pool_h: Int) -> Int
+extern fn r4_pool_result(pool_h: Int, job_idx: Int) -> Int
+extern fn r4_pool_free(pool_h: Int) -> Int
+
+// --- Thread Context & Spawn ---
+
+// Returns 1 on spawned threads and pool workers, 0 on the main thread.
+export fn thread_is_worker() -> Int {
+  return r4_thread_is_worker()
+}
+
+export fn thread_task_id() -> Int {
+  return r4_thread_task_id()
+}
+
+export fn thread_task_arg() -> Int {
+  return r4_thread_task_arg()
+}
+
+export fn thread_spawn(task_id: Int, arg: Int) -> Int {
+  return r4_thread_spawn(task_id, arg)
+}
+
+export fn thread_join(h: Int) -> Int {
+  return r4_thread_join(h)
+}
+
+export fn thread_cpu_count() -> Int {
+  return r4_thread_cpu_count()
+}
+
+export fn thread_yield() -> Int {
+  return r4_thread_yield()
+}
+
+// --- Worker Pool (1..32 workers) ---
+
+export fn pool_new(n_workers: Int) -> Int {
+  geis n_workers >= 1 && n_workers <= 32
+  return r4_pool_new(n_workers)
+}
+
+// Enqueues a job and returns its 0-based job_idx.
+export fn pool_submit(pool_h: Int, task_id: Int, arg: Int) -> Int {
+  return r4_pool_submit(pool_h, task_id, arg)
+}
+
+export fn pool_wait_all(pool_h: Int) -> Int {
+  return r4_pool_wait_all(pool_h)
+}
+
+// Waits for job_idx if still running and returns its Int32 result.
+export fn pool_result(pool_h: Int, job_idx: Int) -> Int {
+  return r4_pool_result(pool_h, job_idx)
+}
+
+// Drains queued work, joins all worker threads, and invalidates pool_h.
+export fn pool_free(pool_h: Int) -> Int {
+  return r4_pool_free(pool_h)
+}
