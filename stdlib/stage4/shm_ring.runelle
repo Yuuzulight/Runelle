@@ -1,0 +1,100 @@
+// Runelle Stage-4 Standard Library: Zero-Copy Shared-Memory Frame Ring
+//
+// Wraps r4_shm_* primitives from runtime-stage4-synergy.c for low-latency
+// cross-process RGBA8 / BGRA8 / raw frame exchange over POSIX shm_open+mmap
+// or Win32 CreateFileMappingA+MapViewOfFile.
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports).
+//
+// Metadata buffer layout (24 bytes = 6 x i32):
+//   [0]=seq, [1]=width, [2]=height, [3]=fmt, [4]=stride, [5]=payload_len
+module shm_ring
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+
+extern fn r4_shm_create(name_h: Int, cap_bytes: Int) -> Int
+extern fn r4_shm_open(name_h: Int) -> Int
+extern fn r4_shm_write_frame(shm_h: Int, width: Int, height: Int, fmt: Int, seq: Int, pix_h: Int) -> Int
+extern fn r4_shm_read_frame(shm_h: Int, meta_out_h: Int, pix_out_h: Int) -> Int
+extern fn r4_shm_seq(shm_h: Int) -> Int
+extern fn r4_shm_close(shm_h: Int) -> Int
+extern fn r4_shm_unlink(name_h: Int) -> Int
+
+export const SHM_FMT_RGBA8: Int = 1
+export const SHM_FMT_BGRA8: Int = 2
+export const SHM_META_BYTES: Int = 24
+
+// Creates (or re-initializes) a shared-memory ring segment named `name_h`.
+// POSIX names are normalized to start with '/' and reject '..' or embedded '/'.
+// Returns positive shm_h on success, or -1 on error.
+export fn shm_create(name_h: Int, cap_bytes: Int) -> Int {
+  return r4_shm_create(name_h, cap_bytes)
+}
+
+// Opens an existing shared-memory ring segment named `name_h`.
+// Validates magic (0x52345348) and bounds. Returns shm_h or -1.
+export fn shm_open(name_h: Int) -> Int {
+  return r4_shm_open(name_h)
+}
+
+// Writes an RGBA8 frame (fmt = 1, stride = width * 4). Returns bytes written or -1.
+export fn shm_write_rgba(shm_h: Int, width: Int, height: Int, seq: Int, pix_h: Int) -> Int {
+  return r4_shm_write_frame(shm_h, width, height, SHM_FMT_RGBA8, seq, pix_h)
+}
+
+// Writes a BGRA8 frame (fmt = 2, stride = width * 4). Returns bytes written or -1.
+export fn shm_write_bgra(shm_h: Int, width: Int, height: Int, seq: Int, pix_h: Int) -> Int {
+  return r4_shm_write_frame(shm_h, width, height, SHM_FMT_BGRA8, seq, pix_h)
+}
+
+// Reads the latest consistent frame into `meta_out_h` (>= 24B) and `pix_out_h`
+// (auto-resized via r4_realloc when smaller than payload_len).
+// Returns bytes read or -1 on invalid header / contention.
+export fn shm_read_frame(shm_h: Int, meta_out_h: Int, pix_out_h: Int) -> Int {
+  return r4_shm_read_frame(shm_h, meta_out_h, pix_out_h)
+}
+
+// Returns the latest atomic frame sequence number, or -1 on corrupt header.
+export fn shm_seq(shm_h: Int) -> Int {
+  return r4_shm_seq(shm_h)
+}
+
+// Unmaps and releases the shared-memory handle.
+export fn shm_close(shm_h: Int) -> Int {
+  return r4_shm_close(shm_h)
+}
+
+// Unlinks the named shared-memory segment (POSIX shm_unlink; no-op returning 0 on Win32).
+export fn shm_unlink(name_h: Int) -> Int {
+  return r4_shm_unlink(name_h)
+}
+
+// Allocates a 24-byte metadata handle suitable for shm_read_frame(). Caller owns handle.
+export fn shm_meta_new() -> Int {
+  return r4_alloc(SHM_META_BYTES)
+}
+
+export fn shm_meta_seq(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 0)
+}
+
+export fn shm_meta_width(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 1)
+}
+
+export fn shm_meta_height(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 2)
+}
+
+export fn shm_meta_fmt(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 3)
+}
+
+export fn shm_meta_stride(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 4)
+}
+
+export fn shm_meta_len(meta_h: Int) -> Int {
+  return r4_get32(meta_h, 5)
+}

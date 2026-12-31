@@ -2,13 +2,18 @@
 // Compiles natively via rc4_3 + stdlib/stage4/{mem,vec,str,hashmap,io,buf,path,hash}
 // into a standalone Linux x86-64 ELF binary (NEEDED: [libc.so.6] only, GNU_STACK RW).
 //
-// Manifest format (runelle.pkg):
+// Manifest format (runelle.pkg; optional double quotes supported around values):
 //   name = <package_name>
 //   version = <semver>
+//   edition = <year>         (e.g. 2026 or "2026")
+//   min_runelle = <semver>
 //   entry = <relpath>
 //   lib <relpath>            (or: lib = <relpath>)
 //   dep <dep_name> <relpath> (or: dep <dep_name> = <relpath>)
 //   test <relpath>           (or: test = <relpath>)
+//
+// Workspace format (runelle.workspace; optional double quotes supported):
+//   member = <relpath>       (or: member <relpath>)
 //
 // Subcommands:
 //   init <dir> <name> [--spell]
@@ -16,6 +21,7 @@
 //   resolve-tests <dir>
 //   lock <dir>
 //   verify-lock <dir>
+//   workspace <dir>
 
 program
 
@@ -50,6 +56,7 @@ fn pkg_usage() -> Int {
   io_eprint("  runelle-pkg resolve-tests <dir>\n")
   io_eprint("  runelle-pkg lock <dir>\n")
   io_eprint("  runelle-pkg verify-lock <dir>\n")
+  io_eprint("  runelle-pkg workspace <dir>\n")
   return abort(2)
 }
 
@@ -341,6 +348,23 @@ fn pkg_skip_ht(s: Int, pos: Int, end: Int) -> Int {
   return i
 }
 
+fn pkg_strip_opt_quotes(src: Int, pos: Int, end: Int, mf_path: Int) -> Int {
+  if pos < end {
+    let first = str_byte(src, pos)
+    let last = str_byte(src, end - 1)
+    if first == 34 || last == 34 {
+      if end - pos < 2 || first != 34 || last != 34 {
+        pkg_fail2("unmatched quote in manifest value", mf_path)
+      }
+      if end - pos == 2 {
+        pkg_fail2("empty quoted manifest value", mf_path)
+      }
+      return str_slice(src, pos + 1, end - 1)
+    }
+  }
+  return str_slice(src, pos, end)
+}
+
 fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: Int) -> Int {
   let mut start = pkg_skip_ht(src, lstart, lend)
   let mut end = lend
@@ -373,7 +397,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       str_free(kw)
       pkg_fail2("empty manifest value", mf_path)
     }
-    let val = str_slice(src, pos, end)
+    let val = pkg_strip_opt_quotes(src, pos, end, mf_path)
     if str_eq(kw, "name") != 0 {
       if r4_get32(m, 0) > 0 { str_free(r4_get32(m, 0)) }
       r4_set32(m, 0, val)
@@ -415,7 +439,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       str_free(kw)
       pkg_fail2("missing path for lib/test directive", mf_path)
     }
-    let val = str_slice(src, pos, end)
+    let val = pkg_strip_opt_quotes(src, pos, end, mf_path)
     if str_eq(kw, "lib") != 0 {
       vec_push(r4_get32(m, 3), val)
     } else {
@@ -436,7 +460,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       if c == 32 || c == 9 || c == 61 { break }
       name_end = name_end + 1
     }
-    let dname = str_slice(src, pos, name_end)
+    let dname = pkg_strip_opt_quotes(src, pos, name_end, mf_path)
     pos = pkg_skip_ht(src, name_end, end)
     if pos < end && str_byte(src, pos) == 61 {
       pos = pkg_skip_ht(src, pos + 1, end)
@@ -446,7 +470,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       str_free(kw)
       pkg_fail2("missing dependency path in dep directive", mf_path)
     }
-    let dpath = str_slice(src, pos, end)
+    let dpath = pkg_strip_opt_quotes(src, pos, end, mf_path)
     vec_push(r4_get32(m, 4), dname)
     vec_push(r4_get32(m, 5), dpath)
     str_free(kw)
@@ -885,6 +909,135 @@ fn pkg_cmd_verify_lock(dir_arg: Int) -> Int {
 }
 
 // ============================================================================
+// Subcommand: workspace <dir>
+// Workspace manifest (runelle.workspace):
+//   member = <relpath>   (or: member <relpath>, optional double quotes)
+// ============================================================================
+
+fn pkg_parse_workspace_line(members: Int, src: Int, lstart: Int, lend: Int, ws_path: Int) -> Int {
+  let mut start = pkg_skip_ht(src, lstart, lend)
+  let mut end = lend
+  while end > start {
+    let c = str_byte(src, end - 1)
+    if c == 32 || c == 9 || c == 13 { end = end - 1 } else { break }
+  }
+  if start >= end { return 0 }
+  if str_byte(src, start) == 35 { return 0 }
+  if start + 1 < end && str_byte(src, start) == 47 && str_byte(src, start + 1) == 47 { return 0 }
+
+  let mut tok_end = start
+  while tok_end < end {
+    let c = str_byte(src, tok_end)
+    if c == 32 || c == 9 || c == 61 { break }
+    tok_end = tok_end + 1
+  }
+  let kw = str_slice(src, start, tok_end)
+  let mut pos = pkg_skip_ht(src, tok_end, end)
+  if str_eq(kw, "member") != 0 {
+    if pos < end && str_byte(src, pos) == 61 {
+      pos = pkg_skip_ht(src, pos + 1, end)
+    }
+    if pos >= end {
+      str_free(kw)
+      pkg_fail2("missing path for member directive", ws_path)
+    }
+    let val = pkg_strip_opt_quotes(src, pos, end, ws_path)
+    vec_push(members, val)
+    str_free(kw)
+    return 0
+  }
+  let b = buf_new()
+  buf_push_str(b, "unknown workspace directive '")
+  buf_push_str(b, kw)
+  buf_push_str(b, "' in ")
+  buf_push_str(b, ws_path)
+  let msg = buf_to_str(b)
+  buf_free(b)
+  str_free(kw)
+  pkg_fail2(msg, "")
+  return 0
+}
+
+fn pkg_cmd_workspace(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let ws_path = path_join(norm_dir, "runelle.workspace")
+  let content = io_file_read(ws_path)
+  if content < 0 {
+    pkg_fail2("missing or unreadable workspace file", ws_path)
+  }
+
+  let members = vec_new()
+  let n = str_len(content)
+  let mut line_start = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(content, i) == 10 {
+      pkg_parse_workspace_line(members, content, line_start, i, ws_path)
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+  str_free(content)
+
+  let mcnt = vec_len(members)
+  if mcnt == 0 {
+    pkg_free_str_vec(members)
+    str_free(ws_path)
+    str_free(norm_dir)
+    pkg_fail2("workspace contains no member entries", dir_arg)
+  }
+
+  i = 0
+  while i < mcnt {
+    let rel = vec_get(members, i)
+    let member_dir = path_join(norm_dir, rel)
+    let mf_path = path_join(member_dir, "runelle.pkg")
+    let m = pkg_parse_manifest(mf_path)
+    let ctx = pkg_ctx_new()
+    pkg_resolve_dir(ctx, member_dir, 0, 1)
+
+    let b = buf_new()
+    buf_push_str(b, "MEMBER ")
+    buf_push_str(b, r4_get32(m, 0))
+    buf_push_str(b, " version=")
+    let ver = r4_get32(m, 1)
+    if ver > 0 { buf_push_str(b, ver) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " edition=")
+    let ed = r4_get32(m, 7)
+    if ed > 0 { buf_push_str(b, ed) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " min_runelle=")
+    let mr = r4_get32(m, 8)
+    if mr > 0 { buf_push_str(b, mr) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " dir=")
+    buf_push_str(b, member_dir)
+    let line = buf_to_str(b)
+    io_println(line)
+    str_free(line)
+    buf_free(b)
+
+    pkg_ctx_free(ctx)
+    pkg_manifest_free(m)
+    str_free(mf_path)
+    str_free(member_dir)
+    i = i + 1
+  }
+
+  let sum = buf_new()
+  buf_push_str(sum, "workspace verified (")
+  buf_push_i32(sum, mcnt)
+  buf_push_str(sum, " members OK)")
+  let sum_s = buf_to_str(sum)
+  io_println(sum_s)
+  str_free(sum_s)
+  buf_free(sum)
+
+  pkg_free_str_vec(members)
+  str_free(ws_path)
+  str_free(norm_dir)
+  return 0
+}
+
+// ============================================================================
 // Main CLI Entry Point
 // ============================================================================
 
@@ -966,6 +1119,18 @@ fn main() -> Int {
     }
     let dir_arg = io_argv(2)
     let rc = pkg_cmd_verify_lock(dir_arg)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "workspace") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_workspace(dir_arg)
     str_free(dir_arg)
     str_free(cmd)
     return rc
