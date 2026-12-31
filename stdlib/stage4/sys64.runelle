@@ -1,0 +1,276 @@
+// Runelle Stage-4 Standard Library: Checked i64/u64, FP32/FP16/BF16, FWHT256,
+// Zero-Copy Read-Only mmap, Positional File I/O & Opt-In Large Arenas (<= 1 GiB)
+// Built on runtime-stage4-sys64.c (pure C11, libc/kernel32 only, zero libm).
+//
+// Offset conventions:
+//   - f32_dot, f32_axpy, f32_fwht256 take f32 element offsets & counts
+//     (matching mem.get32 / mem.set32; byte offset = idx * 4).
+//   - mmap_*, fd_*, arena_* take 64-bit byte offsets (off_lo, off_hi) and
+//     byte lengths (dst_off / src_off / len).
+module sys64
+
+extern fn r4_i64_new(lo: Int, hi: Int) -> Int
+extern fn r4_i64_from_i32(v: Int) -> Int
+extern fn r4_i64_lo(h: Int) -> Int
+extern fn r4_i64_hi(h: Int) -> Int
+extern fn r4_i64_add(a: Int, b: Int) -> Int
+extern fn r4_i64_sub(a: Int, b: Int) -> Int
+extern fn r4_i64_mul(a: Int, b: Int) -> Int
+extern fn r4_i64_div(a: Int, b: Int) -> Int
+extern fn r4_i64_rem(a: Int, b: Int) -> Int
+extern fn r4_i64_cmp(a: Int, b: Int) -> Int
+extern fn r4_u64_cmp(a: Int, b: Int) -> Int
+extern fn r4_i64_and(a: Int, b: Int) -> Int
+extern fn r4_i64_or(a: Int, b: Int) -> Int
+extern fn r4_i64_xor(a: Int, b: Int) -> Int
+extern fn r4_i64_shl(a: Int, n: Int) -> Int
+extern fn r4_i64_shr(a: Int, n: Int) -> Int
+extern fn r4_i64_sar(a: Int, n: Int) -> Int
+extern fn r4_i64_to_hex(h: Int, out_h: Int) -> Int
+extern fn r4_i64_free(h: Int) -> Int
+
+extern fn r4_f32_add_bits(a: Int, b: Int) -> Int
+extern fn r4_f32_sub_bits(a: Int, b: Int) -> Int
+extern fn r4_f32_mul_bits(a: Int, b: Int) -> Int
+extern fn r4_f32_div_bits(a: Int, b: Int) -> Int
+extern fn r4_f32_sqrt_bits(a: Int) -> Int
+extern fn r4_f16_to_f32_bits(u16: Int) -> Int
+extern fn r4_bf16_to_f32_bits(u16: Int) -> Int
+extern fn r4_f32_to_bf16_bits(f32_bits: Int) -> Int
+extern fn r4_f32_dot(a_h: Int, a_off: Int, b_h: Int, b_off: Int, count: Int) -> Int
+extern fn r4_f32_axpy(alpha_bits: Int, x_h: Int, x_off: Int, y_h: Int, y_off: Int, count: Int) -> Int
+extern fn r4_f32_fwht256(buf_h: Int, off: Int) -> Int
+
+extern fn r4_mmap_open_ro(path_h: Int) -> Int
+extern fn r4_mmap_size_lo(m: Int) -> Int
+extern fn r4_mmap_size_hi(m: Int) -> Int
+extern fn r4_mmap_read(m: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int
+extern fn r4_mmap_get8(m: Int, off_lo: Int, off_hi: Int) -> Int
+extern fn r4_mmap_get32(m: Int, off_lo: Int, off_hi: Int) -> Int
+extern fn r4_mmap_close(m: Int) -> Int
+
+extern fn r4_fd_open(path_h: Int, mode: Int) -> Int
+extern fn r4_fd_size_lo(fd: Int) -> Int
+extern fn r4_fd_size_hi(fd: Int) -> Int
+extern fn r4_fd_pread(fd: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int
+extern fn r4_fd_pwrite(fd: Int, off_lo: Int, off_hi: Int, src_h: Int, src_off: Int, len: Int) -> Int
+extern fn r4_fd_close(fd: Int) -> Int
+
+extern fn r4_arena_new(size_mb: Int) -> Int
+extern fn r4_arena_size_lo(a: Int) -> Int
+extern fn r4_arena_size_hi(a: Int) -> Int
+extern fn r4_arena_read(a: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int
+extern fn r4_arena_write(a: Int, off_lo: Int, off_hi: Int, src_h: Int, src_off: Int, len: Int) -> Int
+extern fn r4_arena_free(a: Int) -> Int
+
+// Mode & limit constants
+export const SYS64_FD_RO: Int = 0
+export const SYS64_FD_RW_CREATE: Int = 1
+export const SYS64_ARENA_MAX_MB: Int = 1024
+export const SYS64_FWHT256_LEN: Int = 256
+
+// --- Checked 64-Bit Integer Handles (19) ---
+
+export fn i64_new(lo: Int, hi: Int) -> Int {
+  return r4_i64_new(lo, hi)
+}
+
+export fn i64_from_i32(v: Int) -> Int {
+  return r4_i64_from_i32(v)
+}
+
+export fn i64_lo(h: Int) -> Int {
+  return r4_i64_lo(h)
+}
+
+export fn i64_hi(h: Int) -> Int {
+  return r4_i64_hi(h)
+}
+
+export fn i64_add(a: Int, b: Int) -> Int {
+  return r4_i64_add(a, b)
+}
+
+export fn i64_sub(a: Int, b: Int) -> Int {
+  return r4_i64_sub(a, b)
+}
+
+export fn i64_mul(a: Int, b: Int) -> Int {
+  return r4_i64_mul(a, b)
+}
+
+export fn i64_div(a: Int, b: Int) -> Int {
+  return r4_i64_div(a, b)
+}
+
+export fn i64_rem(a: Int, b: Int) -> Int {
+  return r4_i64_rem(a, b)
+}
+
+export fn i64_cmp(a: Int, b: Int) -> Int {
+  return r4_i64_cmp(a, b)
+}
+
+export fn u64_cmp(a: Int, b: Int) -> Int {
+  return r4_u64_cmp(a, b)
+}
+
+export fn i64_and(a: Int, b: Int) -> Int {
+  return r4_i64_and(a, b)
+}
+
+export fn i64_or(a: Int, b: Int) -> Int {
+  return r4_i64_or(a, b)
+}
+
+export fn i64_xor(a: Int, b: Int) -> Int {
+  return r4_i64_xor(a, b)
+}
+
+export fn i64_shl(a: Int, n: Int) -> Int {
+  return r4_i64_shl(a, n)
+}
+
+export fn i64_shr(a: Int, n: Int) -> Int {
+  return r4_i64_shr(a, n)
+}
+
+export fn i64_sar(a: Int, n: Int) -> Int {
+  return r4_i64_sar(a, n)
+}
+
+export fn i64_to_hex(h: Int, out_h: Int) -> Int {
+  return r4_i64_to_hex(h, out_h)
+}
+
+export fn i64_free(h: Int) -> Int {
+  return r4_i64_free(h)
+}
+
+// --- IEEE-754 f32 / f16 / bf16 & FWHT256 (11) ---
+
+export fn f32_add_bits(a: Int, b: Int) -> Int {
+  return r4_f32_add_bits(a, b)
+}
+
+export fn f32_sub_bits(a: Int, b: Int) -> Int {
+  return r4_f32_sub_bits(a, b)
+}
+
+export fn f32_mul_bits(a: Int, b: Int) -> Int {
+  return r4_f32_mul_bits(a, b)
+}
+
+export fn f32_div_bits(a: Int, b: Int) -> Int {
+  return r4_f32_div_bits(a, b)
+}
+
+export fn f32_sqrt_bits(a: Int) -> Int {
+  return r4_f32_sqrt_bits(a)
+}
+
+export fn f16_to_f32_bits(u16: Int) -> Int {
+  return r4_f16_to_f32_bits(u16)
+}
+
+export fn bf16_to_f32_bits(u16: Int) -> Int {
+  return r4_bf16_to_f32_bits(u16)
+}
+
+export fn f32_to_bf16_bits(f32_bits: Int) -> Int {
+  return r4_f32_to_bf16_bits(f32_bits)
+}
+
+export fn f32_dot(a_h: Int, a_off: Int, b_h: Int, b_off: Int, count: Int) -> Int {
+  return r4_f32_dot(a_h, a_off, b_h, b_off, count)
+}
+
+export fn f32_axpy(alpha_bits: Int, x_h: Int, x_off: Int, y_h: Int, y_off: Int, count: Int) -> Int {
+  return r4_f32_axpy(alpha_bits, x_h, x_off, y_h, y_off, count)
+}
+
+export fn f32_fwht256(buf_h: Int, off: Int) -> Int {
+  return r4_f32_fwht256(buf_h, off)
+}
+
+// --- Zero-Copy Read-Only mmap (7) ---
+
+export fn mmap_open_ro(path_h: Int) -> Int {
+  return r4_mmap_open_ro(path_h)
+}
+
+export fn mmap_size_lo(m: Int) -> Int {
+  return r4_mmap_size_lo(m)
+}
+
+export fn mmap_size_hi(m: Int) -> Int {
+  return r4_mmap_size_hi(m)
+}
+
+export fn mmap_read(m: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int {
+  return r4_mmap_read(m, off_lo, off_hi, dst_h, dst_off, len)
+}
+
+export fn mmap_get8(m: Int, off_lo: Int, off_hi: Int) -> Int {
+  return r4_mmap_get8(m, off_lo, off_hi)
+}
+
+export fn mmap_get32(m: Int, off_lo: Int, off_hi: Int) -> Int {
+  return r4_mmap_get32(m, off_lo, off_hi)
+}
+
+export fn mmap_close(m: Int) -> Int {
+  return r4_mmap_close(m)
+}
+
+// --- Positional File I/O (6) ---
+
+export fn fd_open(path_h: Int, mode: Int) -> Int {
+  return r4_fd_open(path_h, mode)
+}
+
+export fn fd_size_lo(fd: Int) -> Int {
+  return r4_fd_size_lo(fd)
+}
+
+export fn fd_size_hi(fd: Int) -> Int {
+  return r4_fd_size_hi(fd)
+}
+
+export fn fd_pread(fd: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int {
+  return r4_fd_pread(fd, off_lo, off_hi, dst_h, dst_off, len)
+}
+
+export fn fd_pwrite(fd: Int, off_lo: Int, off_hi: Int, src_h: Int, src_off: Int, len: Int) -> Int {
+  return r4_fd_pwrite(fd, off_lo, off_hi, src_h, src_off, len)
+}
+
+export fn fd_close(fd: Int) -> Int {
+  return r4_fd_close(fd)
+}
+
+// --- Opt-In Large Virtual Arena (6) ---
+
+export fn arena_new(size_mb: Int) -> Int {
+  return r4_arena_new(size_mb)
+}
+
+export fn arena_size_lo(a: Int) -> Int {
+  return r4_arena_size_lo(a)
+}
+
+export fn arena_size_hi(a: Int) -> Int {
+  return r4_arena_size_hi(a)
+}
+
+export fn arena_read(a: Int, off_lo: Int, off_hi: Int, dst_h: Int, dst_off: Int, len: Int) -> Int {
+  return r4_arena_read(a, off_lo, off_hi, dst_h, dst_off, len)
+}
+
+export fn arena_write(a: Int, off_lo: Int, off_hi: Int, src_h: Int, src_off: Int, len: Int) -> Int {
+  return r4_arena_write(a, off_lo, off_hi, src_h, src_off, len)
+}
+
+export fn arena_free(a: Int) -> Int {
+  return r4_arena_free(a)
+}
