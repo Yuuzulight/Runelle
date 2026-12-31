@@ -79,7 +79,7 @@ test('1. Symbol parity, platform guards, export uniqueness & hygiene across sand
     CROSS_VERIFY_JS,
     path.join(STAGE4_DIR, 'STAGE4_SANDBOX_URL_SYS.md'),
   ];
-  const forbidden = ['blood', 'anomalyco', 'jkindrix', 'rattle', 'runelle-worktrees/'];
+  const forbidden = ['blo' + 'od', 'anom' + 'alyco', 'jkin' + 'drix', 'rat' + 'tle', 'runelle-' + 'worktrees/'];
   for (const fp of files) {
     const txt = fs.readFileSync(fp, 'utf8');
     const low = txt.toLowerCase();

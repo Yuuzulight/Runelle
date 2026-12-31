@@ -547,6 +547,41 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/native-gui-bindgen.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage5-sys64-mmap',
+      label: 'tests/stage5-sys64-mmap.test.js (Checked i64/u64, strict f32/f16/bf16/FWHT256, mmap, pread/pwrite, 1 GiB arena)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-sys64-mmap.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage5-durable-cdylib-wasm',
+      label: 'tests/stage5-durable-cdylib-wasm.test.js (Durable runtime, BLAKE3, DST/HLC/Bloom, C-ABI cdylib, zero-import wasm32)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-durable-cdylib-wasm.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'spirv-and-cuda-async',
+      label: 'tests/spirv-and-cuda-async.test.js (Pure-Runelle SPIR-V 1.0 compiler, CUDA async/graph runtime, aq4/fwht256 PTX)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/spirv-and-cuda-async.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage5-media-graphics-udp',
+      label: 'tests/stage5-media-graphics-udp.test.js (UDP event loop, GUI flags/BGRA, PNG/Canvas2D/Math3D/DSP/IPC stdlib)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-media-graphics-udp.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage5-sandbox-url-sys',
+      label: 'tests/stage5-sandbox-url-sys.test.js (Process-tree sandbox, sys telemetry, url_policy & utf8 stdlib)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-sandbox-url-sys.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {

@@ -134,6 +134,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Declarative CLI argument, flag, option, and subcommand parser (`args_new`, `args_add_flag`, `args_add_opt`, `args_add_subcmd`, `args_parse_argv`, `args_format_help`).',
     capabilities: ['env', 'heap'],
   },
+  audio_dsp: {
+    file: 'stdlib/stage4/audio_dsp.runelle',
+    summary: 'Pure-Runelle fixed-point audio DSP: FFT magnitude spectrum, Q16 RMS energy, lip-sync envelope stepper, and linear resampling.',
+    capabilities: ['heap'],
+  },
+  blake3: {
+    file: 'stdlib/stage4/blake3.runelle',
+    summary: 'Pure-Runelle BLAKE3 cryptographic hash, keyed MAC, and key derivation over overflow-free `u32` arithmetic.',
+    capabilities: ['heap'],
+  },
   btree_db: {
     file: 'stdlib/stage4/btree_db.runelle',
     summary: 'Embedded ACID paged B+tree key-value database with 4,096 B CRC-checked pages, transactions, range scans, compaction, and WAL crash recovery.',
@@ -142,6 +152,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
   buf: {
     file: 'stdlib/stage4/buf.runelle',
     summary: 'Growable checked byte buffer / string builder (`buf_new`, `buf_push_str`, `buf_push_byte`, `buf_push_i32`, `buf_to_str`).',
+    capabilities: ['heap'],
+  },
+  canvas2d: {
+    file: 'stdlib/stage4/canvas2d.runelle',
+    summary: 'Pure-Runelle 2D RGBA software rasterizer (alpha blending, rounded rects, AA lines, bilinear textured triangles, 8x8 bitmap font).',
     capabilities: ['heap'],
   },
   cdp: {
@@ -159,9 +174,19 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Constant-time equality, hex codecs, RFC 4231 HMAC-SHA256, RFC 6070 PBKDF2-HMAC-SHA256, and RFC 8439 ChaCha20-Poly1305 AEAD.',
     capabilities: ['heap'],
   },
+  dst: {
+    file: 'stdlib/stage4/dst.runelle',
+    summary: 'Pure-Runelle deterministic simulation testing network (partitions, drops, reordering), Hybrid Logical Clock (HLC), and Bloom filter.',
+    capabilities: ['heap'],
+  },
+  durable: {
+    file: 'stdlib/stage4/durable.runelle',
+    summary: 'Portable OS CSPRNG, `fsync`/`dir_sync`, advisory file locks (`flock`), atomic rename, and 64-bit Unix millisecond clock (`runtime-stage4-durable.c`).',
+    capabilities: ['clock', 'env', 'fs', 'heap'],
+  },
   event_loop: {
     file: 'stdlib/stage4/event_loop.runelle',
-    summary: 'Portable non-blocking TCP I/O and timer event loop (`ev_new`, `ev_poll`, `ev_timer_add`, `ev_write_all_nb`) over epoll/kqueue/WSAPoll.',
+    summary: 'Portable non-blocking TCP/UDP I/O and timer event loop (`ev_new`, `ev_poll`, `ev_timer_add`, `ev_write_all_nb`, `ev_udp_*`) over epoll/kqueue/WSAPoll.',
     capabilities: ['clock', 'heap', 'net'],
   },
   generics: {
@@ -171,12 +196,12 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
   },
   gpu: {
     file: 'stdlib/stage4/gpu.runelle',
-    summary: 'Dynamic CUDA Driver API (`dlopen`) PTX offload wrappers and CPU fallback helpers over `runtime-stage4-cuda.c`.',
+    summary: 'Dynamic CUDA Driver API (`dlopen`) PTX offload wrappers with async streams, pinned host RAM, graphs, and CPU fallback (`runtime-stage4-cuda.c`).',
     capabilities: ['heap', 'media'],
   },
   gui: {
     file: 'stdlib/stage4/gui.runelle',
-    summary: 'Cross-platform 2D framebuffer windowing, input events, P6 PPM export, and PCM16/WAV audio wrappers over `runtime-stage4-gui.c`.',
+    summary: 'Cross-platform 2D framebuffer windowing (flags, BGRA readback, events, P6 PPM) and PCM16/WAV audio wrappers (`runtime-stage4-gui.c`).',
     capabilities: ['media'],
   },
   hash: {
@@ -204,9 +229,19 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'OS file I/O, directory creation, CLI args, environment variables, monotonic clock/sleep, and stdio printing.',
     capabilities: ['clock', 'env', 'fs', 'io'],
   },
+  ipc: {
+    file: 'stdlib/stage4/ipc.runelle',
+    summary: 'Pure-Runelle length-prefixed IPC framing and OSC (Open Sound Control / VMC) message codec.',
+    capabilities: ['heap'],
+  },
   json_dom: {
     file: 'stdlib/stage4/json_dom.runelle',
     summary: 'Dynamic JSON parser, DOM query/builder, and canonical serializer.',
+    capabilities: ['heap'],
+  },
+  math3d: {
+    file: 'stdlib/stage4/math3d.runelle',
+    summary: 'Pure-Runelle Q16.16 3D math (`vec2`/`vec3`/`vec4`, `mat4`, `quat` + `quat_slerp`) and SpringBone chains with sphere colliders.',
     capabilities: ['heap'],
   },
   mcp: {
@@ -239,6 +274,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Safe POSIX path normalization, join, dirname, basename, and absolute-path checks.',
     capabilities: ['heap'],
   },
+  png: {
+    file: 'stdlib/stage4/png.runelle',
+    summary: 'Pure-Runelle PNG RGBA/RGB encoder and full decoder (all 5 scanline filters, split `IDAT`, `tEXt`, CRC verification).',
+    capabilities: ['heap'],
+  },
   prop_test: {
     file: 'stdlib/stage4/prop_test.runelle',
     summary: 'Pure-Runelle deterministic property-based testing and shrinking harness (splitmix32 PRNG).',
@@ -248,6 +288,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     file: 'stdlib/stage4/regex.runelle',
     summary: 'Linear-time Thompson NFA regular expression compiler, matcher, range finder, and `regex_replace_all` (ReDoS-immune).',
     capabilities: ['heap'],
+  },
+  sandbox: {
+    file: 'stdlib/stage4/sandbox.runelle',
+    summary: 'Portable process-tree sandbox runner (timeout/memory/output limits, NUL-delimited argv/env) and OS/hardware telemetry (`runtime-stage4-sandbox.c`).',
+    capabilities: ['clock', 'env', 'fs', 'heap', 'proc'],
   },
   str: {
     file: 'stdlib/stage4/str.runelle',
@@ -259,6 +304,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Atomics, checked mutexes, and bounded MPMC channels built on portable C11 threads.',
     capabilities: ['thread'],
   },
+  sys64: {
+    file: 'stdlib/stage4/sys64.runelle',
+    summary: 'Checked 64-bit `i64`/`u64`, strict software `f32`/`f16`/`bf16`/FWHT256, read-only `mmap`, 64-bit `pread`/`pwrite` `fd`, and up-to-1 GiB arenas (`runtime-stage4-sys64.c`).',
+    capabilities: ['fs', 'heap'],
+  },
   thread: {
     file: 'stdlib/stage4/thread.runelle',
     summary: 'Native OS threads and bounded worker pool (`thread_spawn`, `thread_join`, `pool_*`).',
@@ -267,6 +317,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
   toml_csv: {
     file: 'stdlib/stage4/toml_csv.runelle',
     summary: 'RFC 4180 CSV parser/encoder and TOML v1.0 parser/encoder with duplicate-key and syntax diagnostics.',
+    capabilities: ['heap'],
+  },
+  url_policy: {
+    file: 'stdlib/stage4/url_policy.runelle',
+    summary: 'Pure-Runelle URL parser and SSRF/origin/constant-time bearer-token security policy checker.',
+    capabilities: ['heap'],
+  },
+  utf8: {
+    file: 'stdlib/stage4/utf8.runelle',
+    summary: 'Pure-Runelle UTF-8 validation, scalar decoding/encoding, ASCII case folding, boundary-safe truncation, and line wrapping.',
     capabilities: ['heap'],
   },
   vec: {
@@ -894,6 +954,7 @@ const TYPE_DOCS = Object.freeze({
 });
 
 let cachedCatalog = null;
+let cachedStage4Catalog = null;
 let cachedStage4ExportIndex = null;
 let stage4EffectsComputed = false;
 let effectCheckModule = null;
@@ -1119,6 +1180,7 @@ function parseModuleQuick(source, modName, meta, uri, tier = 'core') {
 function loadStdlibCatalog() {
   if (cachedCatalog) return cachedCatalog;
   const modules = new Map();
+  const stage4Modules = new Map();
   const exportIndex = new Map();
 
   for (const modName of STDLIB_MODULE_NAMES) {
@@ -1204,13 +1266,15 @@ function loadStdlibCatalog() {
           enums: new Map(),
           constants: new Map(),
         };
-    modules.set(modName, mod);
+    stage4Modules.set(modName, mod);
+    if (!modules.has(modName)) modules.set(modName, mod);
     for (const expName of mod.exports.keys()) {
       if (!exportIndex.has(expName)) exportIndex.set(expName, modName);
     }
   }
 
   cachedCatalog = modules;
+  cachedStage4Catalog = stage4Modules;
   cachedStage4ExportIndex = exportIndex;
   return cachedCatalog;
 }
@@ -1223,7 +1287,7 @@ function ensureStage4Effects() {
     const ec = getEffectCheck();
     const entries = [];
     for (const modName of STDLIB_STAGE4_MODULE_NAMES) {
-      const mod = catalog.get(modName);
+      const mod = cachedStage4Catalog.get(modName);
       if (mod && mod.source) {
         entries.push({ file: mod.file, source: mod.source });
       }
@@ -1241,7 +1305,7 @@ function ensureStage4Effects() {
       for (const f of fn.inferredFaults || []) faultsByFile.get(fn.file).add(f);
     }
     for (const modName of STDLIB_STAGE4_MODULE_NAMES) {
-      const mod = catalog.get(modName);
+      const mod = cachedStage4Catalog.get(modName);
       if (!mod) continue;
       if (capsByFile.has(mod.file)) {
         mod.capabilities = [...capsByFile.get(mod.file)].sort();
@@ -1286,10 +1350,10 @@ function getStage4ExportIndex() {
 }
 
 function findStage4Export(symbolName) {
-  const catalog = loadStdlibCatalog();
+  loadStdlibCatalog();
   const modName = cachedStage4ExportIndex?.get(symbolName);
   if (!modName) return null;
-  const mod = catalog.get(modName);
+  const mod = cachedStage4Catalog.get(modName);
   return mod?.exports.get(symbolName) || null;
 }
 
@@ -1298,8 +1362,8 @@ function getStdlibModule(name) {
 }
 
 function getStage4StdlibModule(name) {
-  const mod = getStdlibModule(name);
-  return mod?.tier === 'stage4' ? mod : null;
+  loadStdlibCatalog();
+  return cachedStage4Catalog.get(name) || null;
 }
 
 function isStage4StdlibModule(name) {

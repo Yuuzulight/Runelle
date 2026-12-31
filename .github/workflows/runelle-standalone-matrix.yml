@@ -143,6 +143,24 @@ jobs:
           node tools/ci/stage4-gui-cross-verify.js --emit-bundle stage4-gui-bundle
           node tools/ci/stage4-gui-cross-verify.js --target linux-x64 --verify-bundle stage4-gui-bundle
 
+      - name: Emit and verify Stage-4 sys64/mmap/arena cross-OS bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sys64-cross-verify.js --emit-bundle stage4-sys64-bundle
+          node tools/ci/stage4-sys64-cross-verify.js --target linux-x64 --verify-bundle stage4-sys64-bundle
+
+      - name: Emit and verify Stage-4 durable cross-OS bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-durable-cross-verify.js --emit-bundle stage4-durable-bundle
+          node tools/ci/stage4-durable-cross-verify.js --target linux-x64 --verify-bundle stage4-durable-bundle
+
+      - name: Emit and verify Stage-4 sandbox/sys cross-OS bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sandbox-cross-verify.js --emit-bundle stage4-sandbox-bundle
+          node tools/ci/stage4-sandbox-cross-verify.js --target linux-x64 --verify-bundle stage4-sandbox-bundle
+
       - name: Upload Stage-4 cross-OS object bundle
         uses: actions/upload-artifact@v4
         with:
@@ -204,6 +222,30 @@ jobs:
         with:
           name: stage4-gui-bundle
           path: stage4-gui-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-4 sys64/mmap/arena cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-sys64-bundle
+          path: stage4-sys64-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-4 durable cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-durable-bundle
+          path: stage4-durable-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-4 sandbox/sys cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-sandbox-bundle
+          path: stage4-sandbox-bundle
           retention-days: 1
           if-no-files-found: error
 
@@ -291,6 +333,24 @@ jobs:
           name: stage4-gui-bundle
           path: stage4-gui-bundle
 
+      - name: Download Stage-4 sys64/mmap/arena cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sys64-bundle
+          path: stage4-sys64-bundle
+
+      - name: Download Stage-4 durable cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-durable-bundle
+          path: stage4-durable-bundle
+
+      - name: Download Stage-4 sandbox/sys cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sandbox-bundle
+          path: stage4-sandbox-bundle
+
       - name: Emit Win64 PE/COFF objects and verify native MSVC execution parity
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -335,6 +395,21 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/ci/stage4-gui-cross-verify.js --target win64-coff --verify-bundle stage4-gui-bundle
+
+      - name: Link and natively execute Stage-4 sys64/mmap/arena Win64 workloads via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage4-sys64-cross-verify.js --target win64-coff --verify-bundle stage4-sys64-bundle
+
+      - name: Link and natively execute Stage-4 durable Win64 workloads via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage4-durable-cross-verify.js --target win64-coff --verify-bundle stage4-durable-bundle
+
+      - name: Link and natively execute Stage-4 sandbox/sys Win64 workloads via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage4-sandbox-cross-verify.js --target win64-coff --verify-bundle stage4-sandbox-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Windows
         run: |
@@ -418,6 +493,24 @@ jobs:
           name: stage4-gui-bundle
           path: stage4-gui-bundle
 
+      - name: Download Stage-4 sys64/mmap/arena cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sys64-bundle
+          path: stage4-sys64-bundle
+
+      - name: Download Stage-4 durable cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-durable-bundle
+          path: stage4-durable-bundle
+
+      - name: Download Stage-4 sandbox/sys cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sandbox-bundle
+          path: stage4-sandbox-bundle
+
       - name: Emit Mach-O arm64 objects and verify native Apple Silicon parity
         run: |
           set -euo pipefail
@@ -462,6 +555,21 @@ jobs:
         run: |
           set -euo pipefail
           node tools/ci/stage4-gui-cross-verify.js --target arm64-macho --verify-bundle stage4-gui-bundle
+
+      - name: Link and natively execute Stage-4 sys64/mmap/arena Mach-O ARM64 workloads on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sys64-cross-verify.js --target arm64-macho --verify-bundle stage4-sys64-bundle
+
+      - name: Link and natively execute Stage-4 durable Mach-O ARM64 workloads on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-durable-cross-verify.js --target arm64-macho --verify-bundle stage4-durable-bundle
+
+      - name: Link and natively execute Stage-4 sandbox/sys Mach-O ARM64 workloads on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sandbox-cross-verify.js --target arm64-macho --verify-bundle stage4-sandbox-bundle
 
       - name: Run tools/runelle-native.js CLI tests on macOS ARM64
         run: |
@@ -550,6 +658,24 @@ jobs:
           name: stage4-gui-bundle
           path: stage4-gui-bundle
 
+      - name: Download Stage-4 sys64/mmap/arena cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sys64-bundle
+          path: stage4-sys64-bundle
+
+      - name: Download Stage-4 durable cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-durable-bundle
+          path: stage4-durable-bundle
+
+      - name: Download Stage-4 sandbox/sys cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-sandbox-bundle
+          path: stage4-sandbox-bundle
+
       - name: Emit ELF64 AArch64 objects and verify native Linux ARM64 parity
         run: |
           set -euo pipefail
@@ -594,6 +720,21 @@ jobs:
         run: |
           set -euo pipefail
           node tools/ci/stage4-gui-cross-verify.js --target arm64-elf --verify-bundle stage4-gui-bundle
+
+      - name: Link and natively execute Stage-4 sys64/mmap/arena ELF64 ARM64 workloads on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sys64-cross-verify.js --target arm64-elf --verify-bundle stage4-sys64-bundle
+
+      - name: Link and natively execute Stage-4 durable ELF64 ARM64 workloads on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-durable-cross-verify.js --target arm64-elf --verify-bundle stage4-durable-bundle
+
+      - name: Link and natively execute Stage-4 sandbox/sys ELF64 ARM64 workloads on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-sandbox-cross-verify.js --target arm64-elf --verify-bundle stage4-sandbox-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Linux ARM64
         run: |
