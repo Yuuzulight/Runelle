@@ -433,16 +433,33 @@ function createRegistryServer(opts = {}) {
 
   fs.mkdirSync(blobsDir, { recursive: true });
 
+  function getOwn(obj, key) {
+    return obj && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  }
+
   function loadIndex() {
+    const emptyPackages = Object.create(null);
     if (!fs.existsSync(indexPath)) {
-      return { protocol: PROTOCOL_VERSION, packages: {} };
+      return { protocol: PROTOCOL_VERSION, packages: emptyPackages };
     }
     const raw = fs.readFileSync(indexPath, 'utf8');
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.packages !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !parsed.packages || typeof parsed.packages !== 'object' || Array.isArray(parsed.packages)) {
       throw new Error('corrupt registry index.json');
     }
-    return parsed;
+    const safePackages = Object.create(null);
+    for (const name of Object.keys(parsed.packages)) {
+      const srcPkg = parsed.packages[name];
+      if (!srcPkg || typeof srcPkg !== 'object' || Array.isArray(srcPkg)) continue;
+      const safeVersions = Object.create(null);
+      if (srcPkg.versions && typeof srcPkg.versions === 'object' && !Array.isArray(srcPkg.versions)) {
+        for (const ver of Object.keys(srcPkg.versions)) {
+          safeVersions[ver] = srcPkg.versions[ver];
+        }
+      }
+      safePackages[name] = { ...srcPkg, versions: safeVersions };
+    }
+    return { ...parsed, packages: safePackages };
   }
 
   function saveIndex(idx) {
@@ -526,11 +543,11 @@ function createRegistryServer(opts = {}) {
           return sendJson(res, 400, { error: 'invalid_package_name', message: `Invalid package name: ${name}` });
         }
         const idx = loadIndex();
-        const pkg = idx.packages[name];
+        const pkg = getOwn(idx.packages, name);
         if (!pkg) {
           return sendJson(res, 404, { error: 'not_found', message: `Package not found: ${name}` });
         }
-        const sortedVersions = {};
+        const sortedVersions = Object.create(null);
         for (const v of Object.keys(pkg.versions || {}).sort(compareSemver)) {
           sortedVersions[v] = pkg.versions[v];
         }
@@ -553,7 +570,8 @@ function createRegistryServer(opts = {}) {
           return sendJson(res, 400, { error: 'invalid_coordinates', message: 'Invalid package name or semver' });
         }
         const idx = loadIndex();
-        const ver = idx.packages[name]?.versions?.[version];
+        const pkg = getOwn(idx.packages, name);
+        const ver = pkg ? getOwn(pkg.versions, version) : undefined;
         if (!ver) {
           return sendJson(res, 404, { error: 'not_found', message: `Version not found: ${name}@${version}` });
         }
@@ -643,8 +661,8 @@ function createRegistryServer(opts = {}) {
         }
 
         const idx = loadIndex();
-        const existingPkg = idx.packages[name];
-        if (existingPkg && Object.prototype.hasOwnProperty.call(existingPkg.versions, version)) {
+        const existingPkg = getOwn(idx.packages, name);
+        if (existingPkg && getOwn(existingPkg.versions, version)) {
           return sendJson(res, 409, {
             error: 'immutable_version',
             message: `Package version already exists and is immutable: ${name}@${version}`,
@@ -703,17 +721,17 @@ function createRegistryServer(opts = {}) {
           atomicWriteFileSync(blobPath, archiveBytes);
         }
 
-        if (!idx.packages[name]) {
+        if (!existingPkg) {
           idx.packages[name] = {
             description,
             keywords,
             ownerKeyId: keyId,
-            versions: {},
+            versions: Object.create(null),
           };
         } else {
-          if (description) idx.packages[name].description = description;
-          if (keywords.length > 0) idx.packages[name].keywords = keywords;
-          if (!idx.packages[name].ownerKeyId && keyId) idx.packages[name].ownerKeyId = keyId;
+          if (description) existingPkg.description = description;
+          if (keywords.length > 0) existingPkg.keywords = keywords;
+          if (!existingPkg.ownerKeyId && keyId) existingPkg.ownerKeyId = keyId;
         }
 
         idx.packages[name].versions[version] = {
@@ -760,8 +778,8 @@ function createRegistryServer(opts = {}) {
         }
 
         const idx = loadIndex();
-        const pkg = idx.packages[name];
-        const ver = pkg?.versions?.[version];
+        const pkg = getOwn(idx.packages, name);
+        const ver = pkg ? getOwn(pkg.versions, version) : undefined;
         if (!ver) {
           return sendJson(res, 404, { error: 'not_found', message: `Version not found: ${name}@${version}` });
         }
@@ -772,8 +790,14 @@ function createRegistryServer(opts = {}) {
         const pubInput = body.publicKey ?? req.headers['x-runelle-public-key'] ?? ver.publicKey;
         const hasSig = sigB64 !== undefined && sigB64 !== null && String(sigB64).trim() !== '';
 
-        if (requireSignature && !hasSig) {
+        if ((requireSignature || trustedKeys.size > 0) && !hasSig) {
           return sendJson(res, 401, { error: 'signature_required', message: 'Yank requires Ed25519 signature' });
+        }
+        if (!hasSig && pkg.ownerKeyId) {
+          return sendJson(res, 403, {
+            error: 'owner_key_required',
+            message: `Package ${name} requires yank signature from owner key ${pkg.ownerKeyId}`,
+          });
         }
         if (hasSig) {
           if (!pubInput) {

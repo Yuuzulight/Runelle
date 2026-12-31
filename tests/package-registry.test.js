@@ -304,7 +304,47 @@ test('full registry lifecycle: keygen, signed publish, search, fetch, immutabili
     });
     assert.equal(unsignedStrict.statusCode, 401);
 
-    // 10. Yank behavior (latest skips yanked, default fetch refuses, --allow-yanked succeeds, still 409 immutable)
+    // 10. Yank behavior (auth enforcement, latest skips yanked, default fetch refuses, --allow-yanked succeeds, still 409 immutable)
+    const unsignedYankOwned = await rawHttp(srv.port, 'POST', '/v1/packages/math_lib/1.1.0/yank', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'unauthorized' }),
+    });
+    assert.equal(unsignedYankOwned.statusCode, 403, 'unsigned yank of signed owner-pinned package must return 403');
+    assert.match(unsignedYankOwned.body.toString('utf8'), /owner_key_required/);
+
+    const unsignedUnyankOwned = await rawHttp(srv.port, 'POST', '/v1/packages/math_lib/1.1.0/yank', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unyank: true }),
+    });
+    assert.equal(unsignedUnyankOwned.statusCode, 403, 'unsigned unyank of signed owner-pinned package must return 403');
+
+    const trustedSrv = await startServer(path.join(tmp, 'data-trusted'), {
+      trustedKeys: [fs.readFileSync(k1.publicKeyPath, 'utf8')],
+    });
+    try {
+      const pubTrusted = await runCli([
+        'publish', '--registry', trustedSrv.url, '--dir', pkgDir1, '--key', k1.privateKeyPath,
+      ]);
+      assert.equal(pubTrusted.status, 0, pubTrusted.stderr);
+      const unsignedTrustedYank = await rawHttp(trustedSrv.port, 'POST', '/v1/packages/math_lib/1.0.0/yank', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'missing sig' }),
+      });
+      assert.equal(unsignedTrustedYank.statusCode, 401, 'unsigned yank on --trusted-key server must return 401');
+      assert.match(unsignedTrustedYank.body.toString('utf8'), /signature_required/);
+      const rogueTrustedYank = await runCli([
+        'yank', '--registry', trustedSrv.url, '--name', 'math_lib', '--version', '1.0.0', '--key', k2.privateKeyPath,
+      ]);
+      assert.notEqual(rogueTrustedYank.status, 0, 'rogue-key yank on --trusted-key server must fail');
+      assert.match(rogueTrustedYank.stderr, /403/);
+      const okTrustedYank = await runCli([
+        'yank', '--registry', trustedSrv.url, '--name', 'math_lib', '--version', '1.0.0', '--key', k1.privateKeyPath,
+      ]);
+      assert.equal(okTrustedYank.status, 0, okTrustedYank.stderr);
+    } finally {
+      await trustedSrv.close();
+    }
+
     const yankRes = await runCli([
       'yank', '--registry', srv.url, '--name', 'math_lib', '--version', '1.1.0',
       '--key', k1.privateKeyPath, '--reason', 'regression',
@@ -331,7 +371,7 @@ test('full registry lifecycle: keygen, signed publish, search, fetch, immutabili
     assert.notEqual(dupYanked.status, 0);
     assert.match(dupYanked.stderr, /409/);
 
-    // 11. Path-traversal & invalid semver/package-name rejections
+    // 11. Path-traversal, invalid semver/package-name, and prototype-chain lookup rejections
     const badGets = [
       '/v1/packages/../secret',
       '/v1/packages/%2e%2e/secret',
@@ -351,6 +391,37 @@ test('full registry lifecycle: keygen, signed publish, search, fetch, immutabili
       });
       assert.equal(r.statusCode, 400, `Expected 400 for invalid PUT path ${p}, got ${r.statusCode}`);
     }
+
+    // Prototype-chain package names must not resolve or crash with 500
+    for (const protoName of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+      const rPkg = await rawHttp(srv.port, 'GET', `/v1/packages/${protoName}`);
+      assert.equal(rPkg.statusCode, 404, `Expected 404 for GET /v1/packages/${protoName}, got ${rPkg.statusCode}`);
+      const rArch = await rawHttp(srv.port, 'GET', `/v1/packages/${protoName}/1.0.0/archive`);
+      assert.equal(rArch.statusCode, 404, `Expected 404 for GET archive ${protoName}, got ${rArch.statusCode}`);
+      const rYank = await rawHttp(srv.port, 'POST', `/v1/packages/${protoName}/1.0.0/yank`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rYank.statusCode, 404, `Expected 404 for POST yank ${protoName}, got ${rYank.statusCode}`);
+    }
+    const rProto = await rawHttp(srv.port, 'GET', '/v1/packages/__proto__');
+    assert.equal(rProto.statusCode, 400, 'leading-underscore __proto__ must be rejected with 400');
+    const ctorDir = path.join(tmp, 'ctor_pkg');
+    writeSamplePkg(ctorDir, 'constructor', '1.0.0', 'module ctor_mod\n');
+    const bCtor = createBundle(ctorDir);
+    const ctorPut = await rawHttp(srv.port, 'PUT', '/v1/packages/constructor/1.0.0', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archive: bCtor.canonicalJson, sha256: bCtor.sha256 }),
+    });
+    assert.equal(ctorPut.statusCode, 201, `PUT constructor/1.0.0 must succeed cleanly without 500, got ${ctorPut.statusCode}: ${ctorPut.body.toString()}`);
+    const ctorDup = await rawHttp(srv.port, 'PUT', '/v1/packages/constructor/1.0.0', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archive: bCtor.canonicalJson, sha256: bCtor.sha256 }),
+    });
+    assert.equal(ctorDup.statusCode, 409, 'duplicate constructor/1.0.0 must return 409');
+    const ctorGet = await rawHttp(srv.port, 'GET', '/v1/packages/constructor');
+    assert.equal(ctorGet.statusCode, 200);
+    assert.equal(JSON.parse(ctorGet.body.toString('utf8')).name, 'constructor');
 
     // Malicious bundle containing ../escape.runelle rejected on both server and extractBundle
     const evilContent = Buffer.from('evil', 'utf8');
