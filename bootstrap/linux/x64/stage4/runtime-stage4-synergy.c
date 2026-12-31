@@ -13,11 +13,11 @@
  *               MoveFileExA/GetTickCount64 (MSVC /std:c11 /W4 /WX clean)
  *
  * Note:
- *   Do NOT link this companion runtime together with
- *   runtime-stage4-agent-portable.c in the same executable, as both define
- *   r4_proc_* symbols with distinct signatures. Link alongside
- *   runtime-stage4.o or runtime-stage4-portable.o (plus runtime-stage4-cuda.o
- *   if GPU IPC hooks are used).
+ *   Compile with -DR4_SYNERGY_SHM_ONLY when linking alongside
+ *   runtime-stage4-agent-portable.c to omit the 10 r4_proc_* definitions
+ *   (which conflict with runtime-stage4-agent-portable.c) while keeping
+ *   r4_shm_*, r4_parent_alive, r4_dir_*, r4_atomic_write_sync, and r4_mono_*.
+ *   Without -DR4_SYNERGY_SHM_ONLY, all 23 symbols are exported.
  *
  * Interop with runtime-stage4(-portable).o strictly via public helpers:
  *   r4_alloc, r4_realloc, r4_free, r4_len, r4_get8, r4_set8, r4_get32, r4_set32
@@ -180,6 +180,7 @@ typedef struct {
     uint8_t  alive;
 } R4ShmSlot;
 
+#ifndef R4_SYNERGY_SHM_ONLY
 typedef struct {
 #if defined(_WIN32)
     HANDLE   h_proc;
@@ -199,6 +200,7 @@ typedef struct {
     uint16_t gen;
     uint8_t  alive;
 } R4ProcSlot;
+#endif
 
 typedef struct {
 #if defined(_WIN32)
@@ -214,9 +216,11 @@ static R4ShmSlot  g_shms[R4S_SHM_COUNT];
 static uint32_t   g_shm_free_q[R4S_SHM_COUNT];
 static uint32_t   g_shm_free_head = 0, g_shm_free_tail = 0, g_shm_free_cnt = 0, g_shm_next = 0;
 
+#ifndef R4_SYNERGY_SHM_ONLY
 static R4ProcSlot g_procs[R4S_PROC_COUNT];
 static uint32_t   g_proc_free_q[R4S_PROC_COUNT];
 static uint32_t   g_proc_free_head = 0, g_proc_free_tail = 0, g_proc_free_cnt = 0, g_proc_next = 0;
+#endif
 
 static R4LockSlot g_locks[R4S_LOCK_COUNT];
 static uint32_t   g_lock_free_q[R4S_LOCK_COUNT];
@@ -282,6 +286,7 @@ static void r4s_release_shm_slot(uint32_t idx) {
     g_shm_free_cnt++;
 }
 
+#ifndef R4_SYNERGY_SHM_ONLY
 static R4ProcSlot *r4s_resolve_proc(int32_t h) {
     if (h <= 0) r4s_trap_safety();
     uint32_t uh = (uint32_t)h;
@@ -337,6 +342,7 @@ static void r4s_release_proc_slot(uint32_t idx) {
     g_proc_free_tail = (g_proc_free_tail + 1U) % R4S_PROC_COUNT;
     g_proc_free_cnt++;
 }
+#endif
 
 static R4LockSlot *r4s_resolve_lock(int32_t h) {
     if (h <= 0) r4s_trap_safety();
@@ -449,6 +455,7 @@ static void r4s_atomic_store_rel(uint32_t *p, uint32_t v) {
 #endif
 }
 
+#ifndef R4_SYNERGY_SHM_ONLY
 static void r4s_sleep_brief_ms(int32_t ms) {
 #if defined(_WIN32)
     Sleep((DWORD)(ms > 0 ? ms : 1));
@@ -459,6 +466,7 @@ static void r4s_sleep_brief_ms(int32_t ms) {
     (void)nanosleep(&req, NULL);
 #endif
 }
+#endif
 
 static void r4s_cpu_yield(void) {
 #if defined(_WIN32)
@@ -774,6 +782,7 @@ int32_t r4_shm_unlink(int32_t name_h) {
  * ============================================================================
  */
 
+#ifndef R4_SYNERGY_SHM_ONLY
 static int r4s_split_sep(const char *src, int32_t len, char **out_ptrs, int max_items, char **out_buf) {
     char *copy = (char *)malloc((size_t)len + 1U);
     if (!copy) r4s_trap_fatal();
@@ -800,9 +809,11 @@ static int r4s_split_sep(const char *src, int32_t len, char **out_ptrs, int max_
     *out_buf = copy;
     return count;
 }
+#endif
 
 #if defined(_WIN32)
 
+#ifndef R4_SYNERGY_SHM_ONLY
 static void r4s_win_append_quoted(char **buf, size_t *len, size_t *cap, const char *arg) {
     size_t alen = strlen(arg);
     size_t need = *len + alen * 2U + 4U;
@@ -1093,6 +1104,7 @@ int32_t r4_proc_close(int32_t proc_h) {
     r4s_release_proc_slot(idx);
     return 0;
 }
+#endif /* !R4_SYNERGY_SHM_ONLY */
 
 int32_t r4_parent_alive(int32_t pid) {
     if (pid <= 0) return 0;
@@ -1106,6 +1118,13 @@ int32_t r4_parent_alive(int32_t pid) {
 
 #else /* POSIX */
 
+static int r4s_set_cloexec(int fd) {
+    int fl = fcntl(fd, F_GETFD);
+    if (fl < 0) return -1;
+    return fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+#ifndef R4_SYNERGY_SHM_ONLY
 static void r4s_ignore_sigpipe_once(void) {
     static int done = 0;
     if (done) return;
@@ -1117,12 +1136,6 @@ static void r4s_ignore_sigpipe_once(void) {
         new_sa.sa_handler = SIG_IGN;
         (void)sigaction(SIGPIPE, &new_sa, NULL);
     }
-}
-
-static int r4s_set_cloexec(int fd) {
-    int fl = fcntl(fd, F_GETFD);
-    if (fl < 0) return -1;
-    return fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
 }
 
 static int r4s_set_nonblock(int fd) {
@@ -1530,6 +1543,7 @@ int32_t r4_proc_close(int32_t proc_h) {
     r4s_release_proc_slot(idx);
     return 0;
 }
+#endif /* !R4_SYNERGY_SHM_ONLY */
 
 int32_t r4_parent_alive(int32_t pid) {
     if (pid <= 0) return 0;

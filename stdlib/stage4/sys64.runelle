@@ -3,10 +3,14 @@
 // Built on runtime-stage4-sys64.c (pure C11, libc/kernel32 only, zero libm).
 //
 // Offset conventions:
-//   - f32_dot, f32_axpy, f32_fwht256 take f32 element offsets & counts
+//   - f32_dot, f32_axpy, f32_fwht256, f32_softmax take f32 element offsets & counts
 //     (matching mem.get32 / mem.set32; byte offset = idx * 4).
+//   - f32_rmsnorm operates on element indices [0 .. n-1] of out_h, x_h, w_h.
+//   - q8_0_dot, q4_0_dot, q4_k_dot, q6_k_dot, aq2_0_dot take a BYTE offset q_off
+//     into q_h and an f32 ELEMENT offset x_off into x_h.
 //   - mmap_*, fd_*, arena_* take 64-bit byte offsets (off_lo, off_hi) and
 //     byte lengths (dst_off / src_off / len).
+//   - f32_cmp_bits returns -1 (<), 0 (==), 1 (>), or -2 if either input is NaN.
 module sys64
 
 extern fn r4_i64_new(lo: Int, hi: Int) -> Int
@@ -29,17 +33,41 @@ extern fn r4_i64_sar(a: Int, n: Int) -> Int
 extern fn r4_i64_to_hex(h: Int, out_h: Int) -> Int
 extern fn r4_i64_free(h: Int) -> Int
 
+extern fn r4_u32_add_wrap(a: Int, b: Int) -> Int
+extern fn r4_u32_sub_wrap(a: Int, b: Int) -> Int
+extern fn r4_u32_mul_wrap(a: Int, b: Int) -> Int
+extern fn r4_u32_rotl(v: Int, n: Int) -> Int
+extern fn r4_u32_rotr(v: Int, n: Int) -> Int
+
 extern fn r4_f32_add_bits(a: Int, b: Int) -> Int
 extern fn r4_f32_sub_bits(a: Int, b: Int) -> Int
 extern fn r4_f32_mul_bits(a: Int, b: Int) -> Int
 extern fn r4_f32_div_bits(a: Int, b: Int) -> Int
 extern fn r4_f32_sqrt_bits(a: Int) -> Int
 extern fn r4_f16_to_f32_bits(u16: Int) -> Int
+extern fn r4_f32_to_f16_bits(f32_bits: Int) -> Int
 extern fn r4_bf16_to_f32_bits(u16: Int) -> Int
 extern fn r4_f32_to_bf16_bits(f32_bits: Int) -> Int
+extern fn r4_f32_from_i32_bits(v: Int) -> Int
+extern fn r4_f32_to_i32_bits(f32_bits: Int) -> Int
+extern fn r4_f32_cmp_bits(a: Int, b: Int) -> Int
+extern fn r4_f32_exp_bits(x: Int) -> Int
+extern fn r4_f32_log_bits(x: Int) -> Int
+extern fn r4_f32_sin_bits(x: Int) -> Int
+extern fn r4_f32_cos_bits(x: Int) -> Int
+extern fn r4_f32_tanh_bits(x: Int) -> Int
+extern fn r4_f32_pow_bits(a: Int, b: Int) -> Int
 extern fn r4_f32_dot(a_h: Int, a_off: Int, b_h: Int, b_off: Int, count: Int) -> Int
 extern fn r4_f32_axpy(alpha_bits: Int, x_h: Int, x_off: Int, y_h: Int, y_off: Int, count: Int) -> Int
 extern fn r4_f32_fwht256(buf_h: Int, off: Int) -> Int
+
+extern fn r4_f32_rmsnorm(out_h: Int, x_h: Int, w_h: Int, n: Int, eps_bits: Int) -> Int
+extern fn r4_f32_softmax(buf_h: Int, off: Int, n: Int) -> Int
+extern fn r4_q8_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int
+extern fn r4_q4_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int
+extern fn r4_q4_k_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_superblocks: Int) -> Int
+extern fn r4_q6_k_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_superblocks: Int) -> Int
+extern fn r4_aq2_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int
 
 extern fn r4_mmap_open_ro(path_h: Int) -> Int
 extern fn r4_mmap_size_lo(m: Int) -> Int
@@ -147,7 +175,30 @@ export fn i64_free(h: Int) -> Int {
   return r4_i64_free(h)
 }
 
-// --- IEEE-754 f32 / f16 / bf16 & FWHT256 (11) ---
+// --- Wrapping Unsigned 32-Bit Helpers (5) ---
+// Note: u32_rotl_wrap / u32_rotr_wrap avoid colliding with stdlib/stage4/hash.runelle's u32_rotr.
+
+export fn u32_add_wrap(a: Int, b: Int) -> Int {
+  return r4_u32_add_wrap(a, b)
+}
+
+export fn u32_sub_wrap(a: Int, b: Int) -> Int {
+  return r4_u32_sub_wrap(a, b)
+}
+
+export fn u32_mul_wrap(a: Int, b: Int) -> Int {
+  return r4_u32_mul_wrap(a, b)
+}
+
+export fn u32_rotl_wrap(v: Int, n: Int) -> Int {
+  return r4_u32_rotl(v, n)
+}
+
+export fn u32_rotr_wrap(v: Int, n: Int) -> Int {
+  return r4_u32_rotr(v, n)
+}
+
+// --- IEEE-754 f32 / f16 / bf16, Pure-C11 Math & FWHT256 (21) ---
 
 export fn f32_add_bits(a: Int, b: Int) -> Int {
   return r4_f32_add_bits(a, b)
@@ -173,12 +224,52 @@ export fn f16_to_f32_bits(u16: Int) -> Int {
   return r4_f16_to_f32_bits(u16)
 }
 
+export fn f32_to_f16_bits(f32_bits: Int) -> Int {
+  return r4_f32_to_f16_bits(f32_bits)
+}
+
 export fn bf16_to_f32_bits(u16: Int) -> Int {
   return r4_bf16_to_f32_bits(u16)
 }
 
 export fn f32_to_bf16_bits(f32_bits: Int) -> Int {
   return r4_f32_to_bf16_bits(f32_bits)
+}
+
+export fn f32_from_i32_bits(v: Int) -> Int {
+  return r4_f32_from_i32_bits(v)
+}
+
+export fn f32_to_i32_bits(f32_bits: Int) -> Int {
+  return r4_f32_to_i32_bits(f32_bits)
+}
+
+export fn f32_cmp_bits(a: Int, b: Int) -> Int {
+  return r4_f32_cmp_bits(a, b)
+}
+
+export fn f32_exp_bits(x: Int) -> Int {
+  return r4_f32_exp_bits(x)
+}
+
+export fn f32_log_bits(x: Int) -> Int {
+  return r4_f32_log_bits(x)
+}
+
+export fn f32_sin_bits(x: Int) -> Int {
+  return r4_f32_sin_bits(x)
+}
+
+export fn f32_cos_bits(x: Int) -> Int {
+  return r4_f32_cos_bits(x)
+}
+
+export fn f32_tanh_bits(x: Int) -> Int {
+  return r4_f32_tanh_bits(x)
+}
+
+export fn f32_pow_bits(a: Int, b: Int) -> Int {
+  return r4_f32_pow_bits(a, b)
 }
 
 export fn f32_dot(a_h: Int, a_off: Int, b_h: Int, b_off: Int, count: Int) -> Int {
@@ -191,6 +282,36 @@ export fn f32_axpy(alpha_bits: Int, x_h: Int, x_off: Int, y_h: Int, y_off: Int, 
 
 export fn f32_fwht256(buf_h: Int, off: Int) -> Int {
   return r4_f32_fwht256(buf_h, off)
+}
+
+// --- Tensor & Quantized Hot Kernels (7) ---
+
+export fn f32_rmsnorm(out_h: Int, x_h: Int, w_h: Int, n: Int, eps_bits: Int) -> Int {
+  return r4_f32_rmsnorm(out_h, x_h, w_h, n, eps_bits)
+}
+
+export fn f32_softmax(buf_h: Int, off: Int, n: Int) -> Int {
+  return r4_f32_softmax(buf_h, off, n)
+}
+
+export fn q8_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int {
+  return r4_q8_0_dot(q_h, q_off, x_h, x_off, n_blocks)
+}
+
+export fn q4_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int {
+  return r4_q4_0_dot(q_h, q_off, x_h, x_off, n_blocks)
+}
+
+export fn q4_k_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_superblocks: Int) -> Int {
+  return r4_q4_k_dot(q_h, q_off, x_h, x_off, n_superblocks)
+}
+
+export fn q6_k_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_superblocks: Int) -> Int {
+  return r4_q6_k_dot(q_h, q_off, x_h, x_off, n_superblocks)
+}
+
+export fn aq2_0_dot(q_h: Int, q_off: Int, x_h: Int, x_off: Int, n_blocks: Int) -> Int {
+  return r4_aq2_0_dot(q_h, q_off, x_h, x_off, n_blocks)
 }
 
 // --- Zero-Copy Read-Only mmap (7) ---

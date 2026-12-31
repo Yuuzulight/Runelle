@@ -19,22 +19,26 @@ const { EXPECTED_EXPORTS, ALLOWED_R4_IMPORTS } = require(SYS64_VERIFY_JS);
 const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
 const CLEAN_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 
-test('stdlib/stage4/sys64.runelle: complete 49-extern wrapper surface with zero collisions', () => {
+test('stdlib/stage4/sys64.runelle: complete 71-extern wrapper surface with zero collisions', () => {
   const src = fs.readFileSync(SYS64_STDLIB, 'utf8');
   assert.match(src, /^module\s+sys64\b/m);
 
   const externs = [...src.matchAll(/^extern\s+fn\s+(r4_[a-z0-9_]+)\s*\(/gm)].map(m => m[1]).sort();
-  assert.equal(externs.length, 49);
+  assert.equal(externs.length, 71);
   assert.deepEqual(externs, EXPECTED_EXPORTS);
 
   const sys64Exports = [...src.matchAll(/^export\s+(?:fn|const)\s+([a-zA-Z0-9_]+)\b/gm)].map(m => m[1]);
-  assert.equal(sys64Exports.length, 53);
-  assert.equal(new Set(sys64Exports).size, 53, 'duplicate export inside sys64.runelle');
+  assert.equal(sys64Exports.length, 75);
+  assert.equal(new Set(sys64Exports).size, 75, 'duplicate export inside sys64.runelle');
 
-  // Verify every r4_* extern has a matching wrapper (strip leading r4_).
+  // Verify every r4_* extern has a matching wrapper (u32_rotr_wrap avoids collision with hash.runelle).
+  const WRAPPER_ALIASES = {
+    r4_u32_rotl: 'u32_rotl_wrap',
+    r4_u32_rotr: 'u32_rotr_wrap',
+  };
   const sys64ExportSet = new Set(sys64Exports);
   for (const ext of externs) {
-    const wrapper = ext.slice(3);
+    const wrapper = WRAPPER_ALIASES[ext] || ext.slice(3);
     assert.ok(sys64ExportSet.has(wrapper), `missing exported wrapper '${wrapper}' for extern '${ext}'`);
   }
 
@@ -52,11 +56,11 @@ test('stdlib/stage4/sys64.runelle: complete 49-extern wrapper surface with zero 
   }
 });
 
-test('Stage-4 sys64 runtime: strict gcc/clang C11, 49 exports, libc-only, FWHT256, mmap/pread/pwrite, 160 MiB arena, traps & 4-target bundles', { skip: SKIP, timeout: 240000 }, (t) => {
+test('Stage-4 sys64 runtime: strict gcc/clang C11, 71 exports, libc-only, FWHT256, mmap/pread/pwrite, 160 MiB arena, traps & 4-target bundles', { skip: SKIP, timeout: 240000 }, (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-sys64-test-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  // 1. Strict C11 compile under gcc and clang + exact 49 exports & allowed 5 r4_* imports.
+  // 1. Strict C11 compile under gcc and clang + exact 71 exports & allowed 5 r4_* imports.
   for (const cc of ['gcc', 'clang']) {
     const obj = path.join(tmpDir, `rt-sys64-${cc}.o`);
     execFileSync(cc, [

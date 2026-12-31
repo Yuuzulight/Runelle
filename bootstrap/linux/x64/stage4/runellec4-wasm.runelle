@@ -1183,6 +1183,7 @@ fn emit_call_target(ctx: Int, off: Int, len: Int) -> Int {
   if slice_eq_lit(src, off, len, "r4_get32") != 0 { return op_call(b, FN_GET32) }
   if slice_eq_lit(src, off, len, "r4_set32") != 0 { return op_call(b, FN_SET32) }
   if slice_eq_lit(src, off, len, "r4_copy") != 0 { return op_call(b, FN_COPY) }
+  if slice_eq_lit(src, off, len, "r4_wasm_ptr") != 0 { op_call(b, FN_RESOLVE) return op_load32(b, 0) }
   if slice_eq_lit(src, off, len, "abort") != 0 { sb_b(b, 0x1a) return sb_b(b, 0x00) }
   if slice_eq_lit(src, off, len, "shr") != 0 { return sb_b(b, 0x76) }
   if slice_eq_lit(src, off, len, "shl") != 0 { return sb_b(b, 0x74) }
@@ -1738,7 +1739,7 @@ fn pass2_compile_fns(ctx: Int) -> Int {
       r4_set32(ctx, C_CUR_PC, pc)
       if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
 
-      let body = sb_new(128)
+      let body = sb_new(256)
       r4_set32(ctx, C_CUR_BODY, body)
       r4_set32(ctx, C_CF_DEPTH, 0)
       r4_set32(ctx, C_LOOP_SP, 0)
@@ -1771,7 +1772,7 @@ fn pass2_compile_fns(ctx: Int) -> Int {
 // --- Assemble final zero-import wasm32 module ---
 
 fn assemble_wasm(ctx: Int) -> Int {
-  let out = sb_new(4096)
+  let out = sb_new(32768)
   // Magic "\0asm" + version 1
   sb_b(out, 0x00) sb_b(out, 0x61) sb_b(out, 0x73) sb_b(out, 0x6d)
   sb_b(out, 0x01) sb_b(out, 0x00) sb_b(out, 0x00) sb_b(out, 0x00)
@@ -1938,31 +1939,31 @@ fn main() -> Int {
   let ctx = r4_alloc(64 * 4)
   r4_set32(ctx, C_SRC, src)
   r4_set32(ctx, C_SRC_LEN, r4_len(src))
-  let tk_cap = 256
+  let tk_cap = 4096
   r4_set32(ctx, C_TK_K, r4_alloc(tk_cap * 4))
   r4_set32(ctx, C_TK_OFF, r4_alloc(tk_cap * 4))
   r4_set32(ctx, C_TK_LEN, r4_alloc(tk_cap * 4))
   r4_set32(ctx, C_TK_VAL, r4_alloc(tk_cap * 4))
   r4_set32(ctx, C_TK_CAP, tk_cap)
-  r4_set32(ctx, C_FNS, r4_alloc(64 * 20))
-  r4_set32(ctx, C_FN_CAP, 64)
-  r4_set32(ctx, C_PARAMS, r4_alloc(128 * 8))
-  r4_set32(ctx, C_PARAM_CAP, 128)
-  r4_set32(ctx, C_CONSTS, r4_alloc(64 * 12))
-  r4_set32(ctx, C_CONST_CAP, 64)
-  r4_set32(ctx, C_STS, r4_alloc(32 * 16))
-  r4_set32(ctx, C_ST_CAP, 32)
-  r4_set32(ctx, C_SFS, r4_alloc(128 * 8))
-  r4_set32(ctx, C_SF_CAP, 128)
-  r4_set32(ctx, C_ENS, r4_alloc(32 * 16))
-  r4_set32(ctx, C_EN_CAP, 32)
-  r4_set32(ctx, C_EVS, r4_alloc(128 * 16))
-  r4_set32(ctx, C_EV_CAP, 128)
-  r4_set32(ctx, C_LOCS, r4_alloc(256 * 12))
-  r4_set32(ctx, C_LOC_CAP, 256)
-  r4_set32(ctx, C_LOOPS, r4_alloc(64 * 8))
-  r4_set32(ctx, C_RODATA, sb_new(256))
-  r4_set32(ctx, C_CODE_SEC, sb_new(2048))
+  r4_set32(ctx, C_FNS, r4_alloc(512 * 20))
+  r4_set32(ctx, C_FN_CAP, 512)
+  r4_set32(ctx, C_PARAMS, r4_alloc(1024 * 8))
+  r4_set32(ctx, C_PARAM_CAP, 1024)
+  r4_set32(ctx, C_CONSTS, r4_alloc(512 * 12))
+  r4_set32(ctx, C_CONST_CAP, 512)
+  r4_set32(ctx, C_STS, r4_alloc(128 * 16))
+  r4_set32(ctx, C_ST_CAP, 128)
+  r4_set32(ctx, C_SFS, r4_alloc(512 * 8))
+  r4_set32(ctx, C_SF_CAP, 512)
+  r4_set32(ctx, C_ENS, r4_alloc(128 * 16))
+  r4_set32(ctx, C_EN_CAP, 128)
+  r4_set32(ctx, C_EVS, r4_alloc(512 * 16))
+  r4_set32(ctx, C_EV_CAP, 512)
+  r4_set32(ctx, C_LOCS, r4_alloc(512 * 12))
+  r4_set32(ctx, C_LOC_CAP, 512)
+  r4_set32(ctx, C_LOOPS, r4_alloc(128 * 8))
+  r4_set32(ctx, C_RODATA, sb_new(4096))
+  r4_set32(ctx, C_CODE_SEC, sb_new(16384))
 
   lex_all(ctx)
   pass1_collect(ctx)
