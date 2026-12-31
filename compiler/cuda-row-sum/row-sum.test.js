@@ -77,7 +77,7 @@ test('host build checks every result including padded launches', () => {
       assert.equal(build.status, 0, build.stderr);
       const check = run(exe, []);
       assert.equal(check.status, 0, check.stderr);
-      assert.equal(check.stdout, 'Host check passed\n');
+      assert.equal(check.stdout.replace(/\r\n/g, '\n'), 'Host check passed\n');
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

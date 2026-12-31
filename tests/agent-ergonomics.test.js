@@ -37,6 +37,7 @@ const STAGE4_CLI_SH = path.join(STAGE4_DIR, 'runelle-stage4.sh');
 
 const CLEAN_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 const IS_LINUX_X64 = process.platform === 'linux' && process.arch === 'x64';
+const HAS_GDB = IS_LINUX_X64 && spawnSync('gdb', ['--version'], { encoding: 'utf8', env: CLEAN_ENV }).status === 0;
 const VALID_TAGS = new Set(['modeb', 'modeb-spell', 'stage4', 'stage4-spell']);
 const EXPECTED_SHA_PINS = 73;
 
@@ -67,6 +68,7 @@ function assertCleanStackElf(exePath, env) {
 }
 
 function parseYamlFrontmatter(markdown) {
+  markdown = markdown.replace(/\r\n/g, '\n');
   assert(markdown.startsWith('---\n'), 'SKILL.md must start with YAML frontmatter delimiter "---"');
   const endIdx = markdown.indexOf('\n---\n', 4);
   assert(endIdx !== -1, 'SKILL.md must close YAML frontmatter with "---"');
@@ -128,8 +130,8 @@ function parseDirectiveProps(raw) {
 }
 
 function extractRunelleSnippets(filePath) {
-  const relFile = path.relative(REPO_ROOT, filePath);
-  const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+  const relFile = path.relative(REPO_ROOT, filePath).replace(/\\/g, '/');
+  const lines = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').split('\n');
   const snippets = [];
   let pendingMeta = null;
   let pendingMetaLine = -1;
@@ -182,7 +184,8 @@ function extractRepoPaths(markdown) {
   // Strip ```text blocks (illustrative package manifests whose package-local paths like
   // tests/main_test.runelle live inside a scaffolded user project), while still checking
   // any stdlib/ references inside them separately below.
-  const withoutTextBlocks = markdown.replace(/```text\n[\s\S]*?```/g, '');
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const withoutTextBlocks = normalized.replace(/```text\n[\s\S]*?```/g, '');
   let m;
   while ((m = pathRe.exec(withoutTextBlocks)) !== null) {
     let candidate = m[1].replace(/[.,;:)]+$/, '');
@@ -380,7 +383,7 @@ test('3. Every referenced CLI path and stdlib file exists on disk, and AGENT_GUI
     for (const fname of files) {
       const rel = `${dirRel}/${fname}`;
       assert(guideMd.includes(rel), `docs/AGENT_GUIDE.md must document ${rel}`);
-      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
       for (const line of src.split('\n')) {
         const m = /^export\s+(?:fn|const)\s+([A-Za-z0-9_]+)/.exec(line);
         if (m) {
@@ -611,17 +614,19 @@ test.describe('4. Live snippet compilation & execution conformance across SKILL.
             assert(a2l.includes(snippet.meta.dwarfFn), `addr2line output missing function name: ${a2l}`);
             assert(a2l.includes(path.basename(srcPath)), `addr2line output missing source file: ${a2l}`);
 
-            const gdbOut = execFileSync('gdb', [
-              '--batch', '-nx',
-              '-ex', 'set pagination off',
-              '-ex', `break ${snippet.meta.dwarfFn}`,
-              '-ex', 'run',
-              '-ex', 'bt',
-              '-ex', 'info args',
-              dwarfBinPath,
-            ], { cwd: tmp, env: cleanEnv, encoding: 'utf8', timeout: 20000 });
-            assert(gdbOut.includes(snippet.meta.dwarfFn), `gdb backtrace missing ${snippet.meta.dwarfFn}:\n${gdbOut}`);
-            assert(gdbOut.includes('limit = 5'), `gdb info args missing live parameter value:\n${gdbOut}`);
+            if (HAS_GDB) {
+              const gdbOut = execFileSync('gdb', [
+                '--batch', '-nx',
+                '-ex', 'set pagination off',
+                '-ex', `break ${snippet.meta.dwarfFn}`,
+                '-ex', 'run',
+                '-ex', 'bt',
+                '-ex', 'info args',
+                dwarfBinPath,
+              ], { cwd: tmp, env: cleanEnv, encoding: 'utf8', timeout: 20000 });
+              assert(gdbOut.includes(snippet.meta.dwarfFn), `gdb backtrace missing ${snippet.meta.dwarfFn}:\n${gdbOut}`);
+              assert(gdbOut.includes('limit = 5'), `gdb info args missing live parameter value:\n${gdbOut}`);
+            }
           }
         }
       });

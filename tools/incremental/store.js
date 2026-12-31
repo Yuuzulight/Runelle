@@ -2420,6 +2420,25 @@ function computeAffected(prevIndex, nextIndex) {
   };
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isTransientFsLockError(err) {
+  return Boolean(err && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY'));
+}
+
+function readFileSyncWithRetry(filePath, encoding = 'utf8', maxRetries = 10) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fs.readFileSync(filePath, encoding);
+    } catch (err) {
+      if (!isTransientFsLockError(err) || attempt >= maxRetries) throw err;
+      sleepSync(2);
+    }
+  }
+}
+
 /**
  * Atomic JSON write using temporary file + rename so concurrent readers
  * never observe torn JSON. Pass `{ fsync: true }` to force disk barrier.
@@ -2438,7 +2457,15 @@ function writeJsonAtomic(filePath, data, options = {}) {
     if (options.fsync) fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(tmpPath, filePath);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        break;
+      } catch (err) {
+        if (!isTransientFsLockError(err) || attempt >= 40) throw err;
+        sleepSync(2);
+      }
+    }
   } catch (err) {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch {}
@@ -2464,7 +2491,7 @@ function loadStore(storeDir) {
 
   if (fs.existsSync(indexPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      const parsed = JSON.parse(readFileSyncWithRetry(indexPath, 'utf8'));
       if (parsed && parsed.schemaVersion === STORE_SCHEMA_VERSION && parsed.defs && parsed.files) {
         index = parsed;
       }
@@ -2475,7 +2502,7 @@ function loadStore(storeDir) {
 
   if (fs.existsSync(verdictsPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(verdictsPath, 'utf8'));
+      const parsed = JSON.parse(readFileSyncWithRetry(verdictsPath, 'utf8'));
       if (parsed && parsed.schemaVersion === STORE_SCHEMA_VERSION && parsed.checkVerdicts && parsed.testVerdicts) {
         verdicts = parsed;
       }

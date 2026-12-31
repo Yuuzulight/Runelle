@@ -248,7 +248,7 @@ function emitStandaloneCuda(job, opts = {}) {
   const isF32 = job.dtype === 'f32';
   const outCount = job.expected.length;
   lines.push(`constexpr uint32_t OUT_COUNT = ${outCount}u;`);
-  lines.push('constexpr int32_t BLOCKS = static_cast<int32_t>((OUT_COUNT + DEFAULT_THREADS - 1u) / DEFAULT_THREADS);');
+  lines.push('[[maybe_unused]] constexpr int32_t BLOCKS = static_cast<int32_t>((OUT_COUNT + DEFAULT_THREADS - 1u) / DEFAULT_THREADS);');
 
   if (job.op === 'add') {
     lines.push(`constexpr int32_t LHS[] = { ${job.left.join(', ')} };`);

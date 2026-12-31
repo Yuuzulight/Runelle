@@ -30,8 +30,8 @@
 namespace runelle_cuda_kit {
 
 constexpr int32_t DEFAULT_MAX_RANK = 4;
-constexpr int32_t DEFAULT_MAX_ELEMENTS = 4096;
-constexpr int64_t DEFAULT_MAX_FUEL = 1000000;
+[[maybe_unused]] constexpr int32_t DEFAULT_MAX_ELEMENTS = 4096;
+[[maybe_unused]] constexpr int64_t DEFAULT_MAX_FUEL = 1000000;
 constexpr int32_t DEFAULT_THREADS = 128;
 constexpr int32_t MATMUL_TILE = 16;
 
@@ -41,7 +41,7 @@ constexpr uint32_t F32_EXP_MASK = 0x7f800000u;
 constexpr uint32_t F32_FRAC_MASK = 0x007fffffu;
 
 constexpr int32_t SENTINEL_I32 = 0x5a5a5a5a;
-constexpr uint32_t SENTINEL_F32 = 0xdeadbeefu;
+[[maybe_unused]] constexpr uint32_t SENTINEL_F32 = 0xdeadbeefu;
 
 enum Status : int32_t {
     STATUS_UNWRITTEN = 0,

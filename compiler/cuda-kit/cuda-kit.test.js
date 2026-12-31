@@ -48,11 +48,11 @@ test('kit_verify.cu compiles cleanly with g++ -Werror and passes all CPU-oracle 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-cuda-kit-verify-'));
   try {
     const exe = path.join(dir, 'kit_verify_host');
-    const build = run('g++', [...gppFlags, '-x', 'c++', path.join(kitDir, 'kit_verify.cu'), '-x', 'none', '-o', exe]);
+    const build = run('g++', [...gppFlags, '-x', 'c++', path.join(kitDir, 'kit_verify.cu'), '-o', exe]);
     assert.equal(build.status, 0, build.stderr);
     const res = run(exe, []);
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /^Host check passed \(\d+ checks\)\n$/);
+    assert.match(res.stdout, /^Host check passed \(\d+ checks\)\r?\n$/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

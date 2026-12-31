@@ -164,7 +164,7 @@ function buildHostBinary(outDir) {
   const src = path.join(__dirname, 'kit_bench.cu');
   const build = spawnSync('g++', [
     '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
-    '-DRUNELLE_HOST_TEST', '-x', 'c++', src, '-x', 'none', '-o', exe,
+    '-DRUNELLE_HOST_TEST', '-x', 'c++', src, '-o', exe,
   ], { encoding: 'utf8' });
   if (build.status !== 0) {
     throw new Error('Host benchmark build failed:\n' + (build.stderr || build.stdout));

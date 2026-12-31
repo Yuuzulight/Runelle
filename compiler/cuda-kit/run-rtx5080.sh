@@ -114,7 +114,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 if [[ "$ACTION" == "host" ]]; then
   echo "HOST-ONLY / GPU UNVERIFIED: compiling and running C++17 CPU oracle suite..."
   g++ -std=c++17 -O2 -Wall -Wextra -Werror -ffp-contract=off -DRUNELLE_HOST_TEST \
-    -x c++ "${SCRIPT_DIR}/kit_verify.cu" -x none -o "${TMP_DIR}/kit_verify_host"
+    -x c++ "${SCRIPT_DIR}/kit_verify.cu" -o "${TMP_DIR}/kit_verify_host"
   "${TMP_DIR}/kit_verify_host"
   EXTRA_ARGS=()
   if [[ -n "$OUT_FILE" ]]; then

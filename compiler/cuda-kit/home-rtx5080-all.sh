@@ -150,11 +150,11 @@ build_cpu_competitors() {
 if [[ "$ACTION" == "host" ]]; then
   echo "HOST-ONLY / GPU UNVERIFIED: verifying all 7 host oracles + CPU C++/Rust competitors..." >&2
   g++ -std=c++17 -O2 -Wall -Wextra -Werror -ffp-contract=off -DRUNELLE_HOST_TEST \
-    -x c++ "${SCRIPT_DIR}/kit_verify.cu" -x none -o "${TMP_DIR}/kit_verify_host"
+    -x c++ "${SCRIPT_DIR}/kit_verify.cu" -o "${TMP_DIR}/kit_verify_host"
   "${TMP_DIR}/kit_verify_host" >&2
 
   g++ -std=c++17 -O2 -Wall -Wextra -Werror -ffp-contract=off -DRUNELLE_HOST_TEST \
-    -x c++ "${SCRIPT_DIR}/kit_bench.cu" -x none -o "${TMP_DIR}/kit_bench_host"
+    -x c++ "${SCRIPT_DIR}/kit_bench.cu" -o "${TMP_DIR}/kit_bench_host"
 
   build_cpu_competitors
 
