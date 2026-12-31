@@ -1,0 +1,784 @@
+// Runelle Stage-4 Standard Library: Constant-Time Comparison, HMAC-SHA256 (RFC 4231),
+// PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20, Poly1305 & AEAD ChaCha20-Poly1305 (RFC 8439).
+// Overflow-free 32-bit unsigned limb arithmetic throughout (zero signed Int32 traps).
+module crypto
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// --- Internal overflow-free 32-bit unsigned helpers ---
+
+fn cr_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+fn cr_i_u32_rotr(x: Int, n: Int) -> Int {
+  return shr(x, n) | (x << (32 - n))
+}
+
+fn cr_i_u32_rotl(x: Int, n: Int) -> Int {
+  return (x << n) | shr(x, 32 - n)
+}
+
+fn cr_i_load_le32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn cr_i_store_le32(h: Int, off: Int, v: Int) -> Int {
+  r4_set8(h, off + 0, v & 255)
+  r4_set8(h, off + 1, shr(v, 8) & 255)
+  r4_set8(h, off + 2, shr(v, 16) & 255)
+  r4_set8(h, off + 3, shr(v, 24) & 255)
+  return 0
+}
+
+fn cr_i_store_be32(h: Int, off: Int, v: Int) -> Int {
+  r4_set8(h, off + 0, shr(v, 24) & 255)
+  r4_set8(h, off + 1, shr(v, 16) & 255)
+  r4_set8(h, off + 2, shr(v, 8) & 255)
+  r4_set8(h, off + 3, v & 255)
+  return 0
+}
+
+fn cr_i_zero_bytes(h: Int, n: Int) -> Int {
+  let mut i = 0
+  while i < n {
+    r4_set8(h, i, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+fn cr_i_zero_words(h: Int, nwords: Int) -> Int {
+  let mut i = 0
+  while i < nwords {
+    r4_set32(h, i, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+fn cr_i_copy_words(dst: Int, src: Int, nwords: Int) -> Int {
+  let mut i = 0
+  while i < nwords {
+    r4_set32(dst, i, r4_get32(src, i))
+    i = i + 1
+  }
+  return 0
+}
+
+// --- Constant-time byte comparison & hex codecs ---
+
+// Constant-time byte slice equality: returns 1 if same length and all bytes equal, 0 otherwise.
+// When lengths match, always scans all bytes without early return.
+export fn ct_eq(a_h: Int, b_h: Int) -> Int {
+  let la = r4_len(a_h)
+  let lb = r4_len(b_h)
+  let mut diff = la ^ lb
+  let mut n = la
+  if lb < n { n = lb }
+  let mut i = 0
+  while i < n {
+    diff = diff | (r4_get8(a_h, i) ^ r4_get8(b_h, i))
+    i = i + 1
+  }
+  let nz = shr(diff | (0 - diff), 31) & 1
+  return 1 - nz
+}
+
+fn cr_i_hex_digit(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+fn cr_i_hex_val(ch: Int) -> Int {
+  if ch >= 48 && ch <= 57 { return ch - 48 }
+  if ch >= 97 && ch <= 102 { return ch - 87 }
+  if ch >= 65 && ch <= 70 { return ch - 55 }
+  return -1
+}
+
+// Encode a byte handle as a lowercase hexadecimal string handle.
+export fn crypto_hex_encode(bytes_h: Int) -> Int {
+  let n = r4_len(bytes_h)
+  let out = r4_alloc(n * 2)
+  let mut i = 0
+  while i < n {
+    let b = r4_get8(bytes_h, i)
+    r4_set8(out, i * 2, cr_i_hex_digit(shr(b, 4) & 15))
+    r4_set8(out, i * 2 + 1, cr_i_hex_digit(b & 15))
+    i = i + 1
+  }
+  return out
+}
+
+// Decode a hexadecimal string handle (upper or lower case) to raw bytes.
+// Returns -1 if length is odd or any character is not a valid hex digit.
+export fn crypto_hex_decode(hex_h: Int) -> Int {
+  let n = r4_len(hex_h)
+  if (n & 1) != 0 { return -1 }
+  let out_len = n / 2
+  let out = r4_alloc(out_len)
+  let mut i = 0
+  while i < out_len {
+    let hi = cr_i_hex_val(r4_get8(hex_h, i * 2))
+    let lo = cr_i_hex_val(r4_get8(hex_h, i * 2 + 1))
+    if hi < 0 || lo < 0 {
+      r4_free(out)
+      return -1
+    }
+    r4_set8(out, i, (hi << 4) | lo)
+    i = i + 1
+  }
+  return out
+}
+
+// --- Internal FIPS 180-4 SHA-256 ---
+
+fn cr_i_sha256_init_k() -> Int {
+  let k = r4_alloc(256)
+  r4_set32(k, 0, 0x428a2f98)  r4_set32(k, 1, 0x71374491)  r4_set32(k, 2, 0xb5c0fbcf)  r4_set32(k, 3, 0xe9b5dba5)
+  r4_set32(k, 4, 0x3956c25b)  r4_set32(k, 5, 0x59f111f1)  r4_set32(k, 6, 0x923f82a4)  r4_set32(k, 7, 0xab1c5ed5)
+  r4_set32(k, 8, 0xd807aa98)  r4_set32(k, 9, 0x12835b01)  r4_set32(k, 10, 0x243185be) r4_set32(k, 11, 0x550c7dc3)
+  r4_set32(k, 12, 0x72be5d74) r4_set32(k, 13, 0x80deb1fe) r4_set32(k, 14, 0x9bdc06a7) r4_set32(k, 15, 0xc19bf174)
+  r4_set32(k, 16, 0xe49b69c1) r4_set32(k, 17, 0xefbe4786) r4_set32(k, 18, 0x0fc19dc6) r4_set32(k, 19, 0x240ca1cc)
+  r4_set32(k, 20, 0x2de92c6f) r4_set32(k, 21, 0x4a7484aa) r4_set32(k, 22, 0x5cb0a9dc) r4_set32(k, 23, 0x76f988da)
+  r4_set32(k, 24, 0x983e5152) r4_set32(k, 25, 0xa831c66d) r4_set32(k, 26, 0xb00327c8) r4_set32(k, 27, 0xbf597fc7)
+  r4_set32(k, 28, 0xc6e00bf3) r4_set32(k, 29, 0xd5a79147) r4_set32(k, 30, 0x06ca6351) r4_set32(k, 31, 0x14292967)
+  r4_set32(k, 32, 0x27b70a85) r4_set32(k, 33, 0x2e1b2138) r4_set32(k, 34, 0x4d2c6dfc) r4_set32(k, 35, 0x53380d13)
+  r4_set32(k, 36, 0x650a7354) r4_set32(k, 37, 0x766a0abb) r4_set32(k, 38, 0x81c2c92e) r4_set32(k, 39, 0x92722c85)
+  r4_set32(k, 40, 0xa2bfe8a1) r4_set32(k, 41, 0xa81a664b) r4_set32(k, 42, 0xc24b8b70) r4_set32(k, 43, 0xc76c51a3)
+  r4_set32(k, 44, 0xd192e819) r4_set32(k, 45, 0xd6990624) r4_set32(k, 46, 0xf40e3585) r4_set32(k, 47, 0x106aa070)
+  r4_set32(k, 48, 0x19a4c116) r4_set32(k, 49, 0x1e376c08) r4_set32(k, 50, 0x2748774c) r4_set32(k, 51, 0x34b0bcb5)
+  r4_set32(k, 52, 0x391c0cb3) r4_set32(k, 53, 0x4ed8aa4a) r4_set32(k, 54, 0x5b9cca4f) r4_set32(k, 55, 0x682e6ff3)
+  r4_set32(k, 56, 0x748f82ee) r4_set32(k, 57, 0x78a5636f) r4_set32(k, 58, 0x84c87814) r4_set32(k, 59, 0x8cc70208)
+  r4_set32(k, 60, 0x90befffa) r4_set32(k, 61, 0xa4506ceb) r4_set32(k, 62, 0xbef9a3f7) r4_set32(k, 63, 0xc67178f2)
+  return k
+}
+
+fn cr_i_sha256_init_state(st: Int) -> Int {
+  r4_set32(st, 0, 0x6a09e667)
+  r4_set32(st, 1, 0xbb67ae85)
+  r4_set32(st, 2, 0x3c6ef372)
+  r4_set32(st, 3, 0xa54ff53a)
+  r4_set32(st, 4, 0x510e527f)
+  r4_set32(st, 5, 0x9b05688c)
+  r4_set32(st, 6, 0x1f83d9ab)
+  r4_set32(st, 7, 0x5be0cd19)
+  return 0
+}
+
+fn cr_i_sha256_compress(src_h: Int, src_off: Int, st_h: Int, k_h: Int, w_h: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let off = src_off + i * 4
+    let b0 = r4_get8(src_h, off)
+    let b1 = r4_get8(src_h, off + 1)
+    let b2 = r4_get8(src_h, off + 2)
+    let b3 = r4_get8(src_h, off + 3)
+    r4_set32(w_h, i, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+    i = i + 1
+  }
+  while i < 64 {
+    let w15 = r4_get32(w_h, i - 15)
+    let w2 = r4_get32(w_h, i - 2)
+    let s0 = cr_i_u32_rotr(w15, 7) ^ cr_i_u32_rotr(w15, 18) ^ shr(w15, 3)
+    let s1 = cr_i_u32_rotr(w2, 17) ^ cr_i_u32_rotr(w2, 19) ^ shr(w2, 10)
+    let wv = cr_i_u32_add(cr_i_u32_add(r4_get32(w_h, i - 16), s0), cr_i_u32_add(r4_get32(w_h, i - 7), s1))
+    r4_set32(w_h, i, wv)
+    i = i + 1
+  }
+
+  let mut a = r4_get32(st_h, 0)
+  let mut b = r4_get32(st_h, 1)
+  let mut c = r4_get32(st_h, 2)
+  let mut d = r4_get32(st_h, 3)
+  let mut e = r4_get32(st_h, 4)
+  let mut f = r4_get32(st_h, 5)
+  let mut g = r4_get32(st_h, 6)
+  let mut h = r4_get32(st_h, 7)
+
+  i = 0
+  while i < 64 {
+    let sig1 = cr_i_u32_rotr(e, 6) ^ cr_i_u32_rotr(e, 11) ^ cr_i_u32_rotr(e, 25)
+    let ch = (e & f) ^ ((~e) & g)
+    let t1 = cr_i_u32_add(cr_i_u32_add(cr_i_u32_add(h, sig1), ch), cr_i_u32_add(r4_get32(k_h, i), r4_get32(w_h, i)))
+    let sig0 = cr_i_u32_rotr(a, 2) ^ cr_i_u32_rotr(a, 13) ^ cr_i_u32_rotr(a, 22)
+    let maj = (a & b) ^ (a & c) ^ (b & c)
+    let t2 = cr_i_u32_add(sig0, maj)
+
+    h = g
+    g = f
+    f = e
+    e = cr_i_u32_add(d, t1)
+    d = c
+    c = b
+    b = a
+    a = cr_i_u32_add(t1, t2)
+    i = i + 1
+  }
+
+  r4_set32(st_h, 0, cr_i_u32_add(r4_get32(st_h, 0), a))
+  r4_set32(st_h, 1, cr_i_u32_add(r4_get32(st_h, 1), b))
+  r4_set32(st_h, 2, cr_i_u32_add(r4_get32(st_h, 2), c))
+  r4_set32(st_h, 3, cr_i_u32_add(r4_get32(st_h, 3), d))
+  r4_set32(st_h, 4, cr_i_u32_add(r4_get32(st_h, 4), e))
+  r4_set32(st_h, 5, cr_i_u32_add(r4_get32(st_h, 5), f))
+  r4_set32(st_h, 6, cr_i_u32_add(r4_get32(st_h, 6), g))
+  r4_set32(st_h, 7, cr_i_u32_add(r4_get32(st_h, 7), h))
+  return 0
+}
+
+fn cr_i_sha256_store_digest(st_h: Int, out_h: Int) -> Int {
+  let mut i = 0
+  while i < 8 {
+    cr_i_store_be32(out_h, i * 4, r4_get32(st_h, i))
+    i = i + 1
+  }
+  return 0
+}
+
+fn cr_i_sha256_finish(st_h: Int, msg_h: Int, prefix_bytes: Int, k_h: Int, w_h: Int, blk_h: Int, out_h: Int) -> Int {
+  let n = r4_len(msg_h)
+  let full_blocks = n / 64
+  let rem = n % 64
+  let mut bi = 0
+  while bi < full_blocks {
+    cr_i_sha256_compress(msg_h, bi * 64, st_h, k_h, w_h)
+    bi = bi + 1
+  }
+  cr_i_zero_bytes(blk_h, 64)
+  if rem > 0 {
+    r4_copy(blk_h, 0, msg_h, full_blocks * 64, rem)
+  }
+  r4_set8(blk_h, rem, 0x80)
+  if rem >= 56 {
+    cr_i_sha256_compress(blk_h, 0, st_h, k_h, w_h)
+    cr_i_zero_bytes(blk_h, 64)
+  }
+  // total_bytes = prefix_bytes + n (overflow-free 64-bit bit length)
+  let total = cr_i_u32_add(prefix_bytes, n)
+  let bit_hi = shr(total, 29)
+  let bit_lo = total << 3
+  cr_i_store_be32(blk_h, 56, bit_hi)
+  cr_i_store_be32(blk_h, 60, bit_lo)
+  cr_i_sha256_compress(blk_h, 0, st_h, k_h, w_h)
+  cr_i_sha256_store_digest(st_h, out_h)
+  return 0
+}
+
+fn cr_i_sha256_bytes(msg_h: Int) -> Int {
+  let st = r4_alloc(32)
+  cr_i_sha256_init_state(st)
+  let k = cr_i_sha256_init_k()
+  let w = r4_alloc(256)
+  let blk = r4_alloc(64)
+  let out = r4_alloc(32)
+  cr_i_sha256_finish(st, msg_h, 0, k, w, blk, out)
+  r4_free(blk)
+  r4_free(w)
+  r4_free(k)
+  r4_free(st)
+  return out
+}
+
+fn cr_i_hmac_prepare_midstates(key_h: Int, ipad_st: Int, opad_st: Int, k_h: Int, w_h: Int, blk_h: Int) -> Int {
+  let k0 = r4_alloc(64)
+  let klen = r4_len(key_h)
+  if klen > 64 {
+    let kh = cr_i_sha256_bytes(key_h)
+    r4_copy(k0, 0, kh, 0, 32)
+    r4_free(kh)
+  } else if klen > 0 {
+    r4_copy(k0, 0, key_h, 0, klen)
+  }
+
+  let mut i = 0
+  while i < 64 {
+    r4_set8(blk_h, i, r4_get8(k0, i) ^ 0x36)
+    i = i + 1
+  }
+  cr_i_sha256_init_state(ipad_st)
+  cr_i_sha256_compress(blk_h, 0, ipad_st, k_h, w_h)
+
+  i = 0
+  while i < 64 {
+    r4_set8(blk_h, i, r4_get8(k0, i) ^ 0x5c)
+    i = i + 1
+  }
+  cr_i_sha256_init_state(opad_st)
+  cr_i_sha256_compress(blk_h, 0, opad_st, k_h, w_h)
+
+  r4_free(k0)
+  return 0
+}
+
+// Fast single-block HMAC-SHA256 for an exact 32-byte message using precomputed midstates.
+fn cr_i_hmac_32(ipad_st: Int, opad_st: Int, msg32: Int, out32: Int, st: Int, k_h: Int, w_h: Int, blk_h: Int) -> Int {
+  // Inner hash: ipad_st + msg32 (32 bytes) -> total 96 bytes = 768 bits (0x0300)
+  cr_i_copy_words(st, ipad_st, 8)
+  r4_copy(blk_h, 0, msg32, 0, 32)
+  r4_set8(blk_h, 32, 0x80)
+  let mut i = 33
+  while i < 62 {
+    r4_set8(blk_h, i, 0)
+    i = i + 1
+  }
+  r4_set8(blk_h, 62, 3)
+  r4_set8(blk_h, 63, 0)
+  cr_i_sha256_compress(blk_h, 0, st, k_h, w_h)
+  cr_i_sha256_store_digest(st, blk_h)
+
+  // Outer hash: opad_st + inner32 (32 bytes) -> total 96 bytes = 768 bits (0x0300)
+  cr_i_copy_words(st, opad_st, 8)
+  r4_set8(blk_h, 32, 0x80)
+  i = 33
+  while i < 62 {
+    r4_set8(blk_h, i, 0)
+    i = i + 1
+  }
+  r4_set8(blk_h, 62, 3)
+  r4_set8(blk_h, 63, 0)
+  cr_i_sha256_compress(blk_h, 0, st, k_h, w_h)
+  cr_i_sha256_store_digest(st, out32)
+  return 0
+}
+
+// --- RFC 4231 HMAC-SHA256 ---
+
+// Compute raw 32-byte HMAC-SHA256 tag for key_h and msg_h.
+export fn hmac_sha256(key_h: Int, msg_h: Int) -> Int {
+  let k = cr_i_sha256_init_k()
+  let w = r4_alloc(256)
+  let blk = r4_alloc(64)
+  let ipad_st = r4_alloc(32)
+  let opad_st = r4_alloc(32)
+  let inner = r4_alloc(32)
+  let outer = r4_alloc(32)
+
+  cr_i_hmac_prepare_midstates(key_h, ipad_st, opad_st, k, w, blk)
+  cr_i_sha256_finish(ipad_st, msg_h, 64, k, w, blk, inner)
+  cr_i_sha256_finish(opad_st, inner, 64, k, w, blk, outer)
+
+  r4_free(inner)
+  r4_free(opad_st)
+  r4_free(ipad_st)
+  r4_free(blk)
+  r4_free(w)
+  r4_free(k)
+  return outer
+}
+
+// Compute 64-character lowercase hexadecimal HMAC-SHA256 tag.
+export fn hmac_sha256_hex(key_h: Int, msg_h: Int) -> Int {
+  let raw = hmac_sha256(key_h, msg_h)
+  let hex = crypto_hex_encode(raw)
+  r4_free(raw)
+  return hex
+}
+
+// --- RFC 6070 / PKCS#5 v2.0 PBKDF2-HMAC-SHA256 ---
+
+// Derive a dk_len-byte key from password_h and salt_h using iterations rounds of HMAC-SHA256.
+export fn pbkdf2_hmac_sha256(password_h: Int, salt_h: Int, iterations: Int, dk_len: Int) -> Int {
+  geis iterations >= 1
+  geis dk_len >= 1
+
+  let k = cr_i_sha256_init_k()
+  let w = r4_alloc(256)
+  let blk = r4_alloc(64)
+  let ipad_st = r4_alloc(32)
+  let opad_st = r4_alloc(32)
+  let st = r4_alloc(32)
+  let u_prev = r4_alloc(32)
+  let u_next = r4_alloc(32)
+  let t_acc = r4_alloc(32)
+
+  cr_i_hmac_prepare_midstates(password_h, ipad_st, opad_st, k, w, blk)
+
+  let salt_len = r4_len(salt_h)
+  let salt_blk = r4_alloc(salt_len + 4)
+  if salt_len > 0 {
+    r4_copy(salt_blk, 0, salt_h, 0, salt_len)
+  }
+
+  let dk = r4_alloc(dk_len)
+  let blocks = (dk_len + 31) / 32
+  let mut bi = 1
+  while bi <= blocks {
+    cr_i_store_be32(salt_blk, salt_len, bi)
+    cr_i_copy_words(st, ipad_st, 8)
+    cr_i_sha256_finish(st, salt_blk, 64, k, w, blk, u_prev)
+    cr_i_copy_words(st, opad_st, 8)
+    cr_i_sha256_finish(st, u_prev, 64, k, w, blk, u_next)
+
+    cr_i_copy_words(u_prev, u_next, 8)
+    cr_i_copy_words(t_acc, u_next, 8)
+
+    let mut iter = 1
+    while iter < iterations {
+      cr_i_hmac_32(ipad_st, opad_st, u_prev, u_next, st, k, w, blk)
+      let mut wi = 0
+      while wi < 8 {
+        r4_set32(t_acc, wi, r4_get32(t_acc, wi) ^ r4_get32(u_next, wi))
+        r4_set32(u_prev, wi, r4_get32(u_next, wi))
+        wi = wi + 1
+      }
+      iter = iter + 1
+    }
+
+    let dst_off = (bi - 1) * 32
+    let rem = dk_len - dst_off
+    let take = if rem < 32 { rem } else { 32 }
+    r4_copy(dk, dst_off, t_acc, 0, take)
+    bi = bi + 1
+  }
+
+  r4_free(salt_blk)
+  r4_free(t_acc)
+  r4_free(u_next)
+  r4_free(u_prev)
+  r4_free(st)
+  r4_free(opad_st)
+  r4_free(ipad_st)
+  r4_free(blk)
+  r4_free(w)
+  r4_free(k)
+  return dk
+}
+
+// --- RFC 8439 ChaCha20 ---
+
+fn cr_i_chacha20_qr(st: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
+  let mut va = r4_get32(st, a)
+  let mut vb = r4_get32(st, b)
+  let mut vc = r4_get32(st, c)
+  let mut vd = r4_get32(st, d)
+
+  va = cr_i_u32_add(va, vb)
+  vd = cr_i_u32_rotl(vd ^ va, 16)
+  vc = cr_i_u32_add(vc, vd)
+  vb = cr_i_u32_rotl(vb ^ vc, 12)
+  va = cr_i_u32_add(va, vb)
+  vd = cr_i_u32_rotl(vd ^ va, 8)
+  vc = cr_i_u32_add(vc, vd)
+  vb = cr_i_u32_rotl(vb ^ vc, 7)
+
+  r4_set32(st, a, va)
+  r4_set32(st, b, vb)
+  r4_set32(st, c, vc)
+  r4_set32(st, d, vd)
+  return 0
+}
+
+fn cr_i_chacha20_block(key_h: Int, counter: Int, nonce_h: Int, init_st: Int, work_st: Int, out64_h: Int) -> Int {
+  r4_set32(init_st, 0, 0x61707865)
+  r4_set32(init_st, 1, 0x3320646e)
+  r4_set32(init_st, 2, 0x79622d32)
+  r4_set32(init_st, 3, 0x6b206574)
+  let mut i = 0
+  while i < 8 {
+    r4_set32(init_st, 4 + i, cr_i_load_le32(key_h, i * 4))
+    i = i + 1
+  }
+  r4_set32(init_st, 12, counter)
+  r4_set32(init_st, 13, cr_i_load_le32(nonce_h, 0))
+  r4_set32(init_st, 14, cr_i_load_le32(nonce_h, 4))
+  r4_set32(init_st, 15, cr_i_load_le32(nonce_h, 8))
+
+  cr_i_copy_words(work_st, init_st, 16)
+  i = 0
+  while i < 10 {
+    cr_i_chacha20_qr(work_st, 0, 4, 8, 12)
+    cr_i_chacha20_qr(work_st, 1, 5, 9, 13)
+    cr_i_chacha20_qr(work_st, 2, 6, 10, 14)
+    cr_i_chacha20_qr(work_st, 3, 7, 11, 15)
+    cr_i_chacha20_qr(work_st, 0, 5, 10, 15)
+    cr_i_chacha20_qr(work_st, 1, 6, 11, 12)
+    cr_i_chacha20_qr(work_st, 2, 7, 8, 13)
+    cr_i_chacha20_qr(work_st, 3, 4, 9, 14)
+    i = i + 1
+  }
+  i = 0
+  while i < 16 {
+    cr_i_store_le32(out64_h, i * 4, cr_i_u32_add(r4_get32(work_st, i), r4_get32(init_st, i)))
+    i = i + 1
+  }
+  return 0
+}
+
+// RFC 8439 ChaCha20 stream cipher XOR.
+// Requires 32-byte key_h, 32-bit initial counter, 12-byte nonce_h.
+export fn chacha20_xor(key_h: Int, counter: Int, nonce_h: Int, input_h: Int) -> Int {
+  geis r4_len(key_h) == 32
+  geis r4_len(nonce_h) == 12
+
+  let in_len = r4_len(input_h)
+  let out = r4_alloc(in_len)
+  if in_len == 0 { return out }
+
+  let init_st = r4_alloc(64)
+  let work_st = r4_alloc(64)
+  let ks = r4_alloc(64)
+
+  let mut off = 0
+  let mut ctr = counter
+  while off < in_len {
+    cr_i_chacha20_block(key_h, ctr, nonce_h, init_st, work_st, ks)
+    let rem = in_len - off
+    let take = if rem < 64 { rem } else { 64 }
+    let mut j = 0
+    while j < take {
+      r4_set8(out, off + j, r4_get8(input_h, off + j) ^ r4_get8(ks, j))
+      j = j + 1
+    }
+    off = off + take
+    ctr = cr_i_u32_add(ctr, 1)
+  }
+
+  r4_free(ks)
+  r4_free(work_st)
+  r4_free(init_st)
+  return out
+}
+
+// --- RFC 8439 Poly1305 ---
+
+// Compute 16-byte Poly1305 authenticator tag using 32-byte one-time key_h over msg_h.
+// Uses 8-bit limb arrays (a: 17 limbs, r: 16 limbs, prod: 33 i32 accumulators) for
+// provably overflow-free arithmetic modulo 2^130 - 5 in signed 32-bit Int.
+export fn poly1305_mac(key_h: Int, msg_h: Int) -> Int {
+  geis r4_len(key_h) == 32
+
+  let r = r4_alloc(16 * 4)
+  let mut i = 0
+  while i < 16 {
+    r4_set32(r, i, r4_get8(key_h, i))
+    i = i + 1
+  }
+  // Clamp r per RFC 8439 Section 2.5
+  r4_set32(r, 3, r4_get32(r, 3) & 15)
+  r4_set32(r, 7, r4_get32(r, 7) & 15)
+  r4_set32(r, 11, r4_get32(r, 11) & 15)
+  r4_set32(r, 15, r4_get32(r, 15) & 15)
+  r4_set32(r, 4, r4_get32(r, 4) & 252)
+  r4_set32(r, 8, r4_get32(r, 8) & 252)
+  r4_set32(r, 12, r4_get32(r, 12) & 252)
+
+  let a = r4_alloc(17 * 4)
+  let prod = r4_alloc(33 * 4)
+  let n_blk = r4_alloc(17 * 4)
+
+  let msg_len = r4_len(msg_h)
+  let mut off = 0
+  while off < msg_len {
+    let rem = msg_len - off
+    let take = if rem < 16 { rem } else { 16 }
+    cr_i_zero_words(n_blk, 17)
+    i = 0
+    while i < take {
+      r4_set32(n_blk, i, r4_get8(msg_h, off + i))
+      i = i + 1
+    }
+    r4_set32(n_blk, take, 1)
+
+    // a = a + n_blk
+    let mut carry = 0
+    i = 0
+    while i < 17 {
+      let s = r4_get32(a, i) + r4_get32(n_blk, i) + carry
+      r4_set32(a, i, s & 255)
+      carry = shr(s, 8)
+      i = i + 1
+    }
+
+    // prod = a * r (max column sum <= 16 * 255 * 255 = 1,040,400 << INT32_MAX)
+    cr_i_zero_words(prod, 33)
+    i = 0
+    while i < 17 {
+      let ai = r4_get32(a, i)
+      let mut j = 0
+      while j < 16 {
+        let idx = i + j
+        r4_set32(prod, idx, r4_get32(prod, idx) + ai * r4_get32(r, j))
+        j = j + 1
+      }
+      i = i + 1
+    }
+
+    // Carry-propagate prod into bytes 0..255
+    carry = 0
+    i = 0
+    while i < 33 {
+      let v = r4_get32(prod, i) + carry
+      r4_set32(prod, i, v & 255)
+      carry = shr(v, 8)
+      i = i + 1
+    }
+
+    // Reduce mod 2^130 - 5 using 2^130 === 5
+    carry = 0
+    i = 0
+    while i < 17 {
+      let lo_b = if i < 16 { r4_get32(prod, i) } else { r4_get32(prod, 16) & 3 }
+      let p_cur = r4_get32(prod, 16 + i)
+      let p_nxt = if 17 + i < 33 { r4_get32(prod, 17 + i) } else { 0 }
+      let hi_b = shr(p_cur, 2) | ((p_nxt << 6) & 255)
+      let v = lo_b + 5 * hi_b + carry
+      r4_set32(a, i, v & 255)
+      carry = shr(v, 8)
+      i = i + 1
+    }
+
+    // Fold any carry bits above bit 130 back in (leaves a < 2^130 + 25)
+    let extra = shr(r4_get32(a, 16), 2)
+    r4_set32(a, 16, r4_get32(a, 16) & 3)
+    let mut fc = extra * 5
+    i = 0
+    while i < 17 {
+      let v = r4_get32(a, i) + fc
+      r4_set32(a, i, v & 255)
+      fc = shr(v, 8)
+      i = i + 1
+    }
+
+    off = off + take
+  }
+
+  // Constant-time final reduction: t = a + 5; if t >= 2^130 select t else a
+  let t = r4_alloc(17 * 4)
+  let mut c = 5
+  i = 0
+  while i < 17 {
+    let v = r4_get32(a, i) + c
+    r4_set32(t, i, v & 255)
+    c = shr(v, 8)
+    i = i + 1
+  }
+  let cond = shr(r4_get32(t, 16), 2) & 1
+  let mask = (0 - cond) & 255
+  let inv = mask ^ 255
+
+  // tag = (a_reduced + s) mod 2^128
+  let out = r4_alloc(16)
+  let mut sc = 0
+  i = 0
+  while i < 16 {
+    let red = (r4_get32(a, i) & inv) | (r4_get32(t, i) & mask)
+    let sv = red + r4_get8(key_h, 16 + i) + sc
+    r4_set8(out, i, sv & 255)
+    sc = shr(sv, 8)
+    i = i + 1
+  }
+
+  r4_free(t)
+  r4_free(n_blk)
+  r4_free(prod)
+  r4_free(a)
+  r4_free(r)
+  return out
+}
+
+// --- RFC 8439 Section 2.8 AEAD ChaCha20-Poly1305 ---
+
+fn cr_i_poly1305_aead_tag(otk_h: Int, aad_h: Int, ct_h: Int) -> Int {
+  let la = r4_len(aad_h)
+  let lc = r4_len(ct_h)
+  let pad1 = (16 - (la % 16)) % 16
+  let pad2 = (16 - (lc % 16)) % 16
+  let total = la + pad1 + lc + pad2 + 16
+  let mac_in = r4_alloc(total)
+  if la > 0 {
+    r4_copy(mac_in, 0, aad_h, 0, la)
+  }
+  let ct_off = la + pad1
+  if lc > 0 {
+    r4_copy(mac_in, ct_off, ct_h, 0, lc)
+  }
+  let len_off = ct_off + lc + pad2
+  cr_i_store_le32(mac_in, len_off, la)
+  cr_i_store_le32(mac_in, len_off + 8, lc)
+  let tag = poly1305_mac(otk_h, mac_in)
+  r4_free(mac_in)
+  return tag
+}
+
+fn cr_i_derive_otk(key_h: Int, nonce_h: Int) -> Int {
+  let init_st = r4_alloc(64)
+  let work_st = r4_alloc(64)
+  let blk0 = r4_alloc(64)
+  cr_i_chacha20_block(key_h, 0, nonce_h, init_st, work_st, blk0)
+  let otk = r4_alloc(32)
+  r4_copy(otk, 0, blk0, 0, 32)
+  r4_free(blk0)
+  r4_free(work_st)
+  r4_free(init_st)
+  return otk
+}
+
+// Encrypt and authenticate plaintext_h with optional aad_h under 32-byte key_h and 12-byte nonce_h.
+// Returns a newly allocated handle containing ciphertext || 16-byte tag.
+export fn chacha20_poly1305_seal(key_h: Int, nonce_h: Int, aad_h: Int, plaintext_h: Int) -> Int {
+  geis r4_len(key_h) == 32
+  geis r4_len(nonce_h) == 12
+
+  let otk = cr_i_derive_otk(key_h, nonce_h)
+  let ct = chacha20_xor(key_h, 1, nonce_h, plaintext_h)
+  let tag = cr_i_poly1305_aead_tag(otk, aad_h, ct)
+  let pt_len = r4_len(ct)
+  let out = r4_alloc(pt_len + 16)
+  if pt_len > 0 {
+    r4_copy(out, 0, ct, 0, pt_len)
+  }
+  r4_copy(out, pt_len, tag, 0, 16)
+  r4_free(tag)
+  r4_free(ct)
+  r4_free(otk)
+  return out
+}
+
+// Verify authentication tag in constant time BEFORE decrypting.
+// Returns decrypted plaintext handle on success, or -1 if length < 16 or tag verification fails.
+export fn chacha20_poly1305_open(key_h: Int, nonce_h: Int, aad_h: Int, ciphertext_and_tag_h: Int) -> Int {
+  geis r4_len(key_h) == 32
+  geis r4_len(nonce_h) == 12
+
+  let total = r4_len(ciphertext_and_tag_h)
+  if total < 16 { return -1 }
+
+  let ct_len = total - 16
+  let ct = r4_alloc(ct_len)
+  if ct_len > 0 {
+    r4_copy(ct, 0, ciphertext_and_tag_h, 0, ct_len)
+  }
+  let recv_tag = r4_alloc(16)
+  r4_copy(recv_tag, 0, ciphertext_and_tag_h, ct_len, 16)
+
+  let otk = cr_i_derive_otk(key_h, nonce_h)
+  let exp_tag = cr_i_poly1305_aead_tag(otk, aad_h, ct)
+  let ok = ct_eq(exp_tag, recv_tag)
+  r4_free(exp_tag)
+  r4_free(otk)
+  r4_free(recv_tag)
+
+  if ok == 0 {
+    r4_free(ct)
+    return -1
+  }
+  let pt = chacha20_xor(key_h, 1, nonce_h, ct)
+  r4_free(ct)
+  return pt
+}

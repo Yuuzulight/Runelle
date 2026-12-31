@@ -1,0 +1,2157 @@
+// Runelle Stage-4 Standard Library: RFC 4180 CSV & TOML v1.0 Parser/Encoder
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Part 1: RFC 4180 CSV
+//   - Quoted fields, doubled quotes (""), embedded commas/LF/CRLF, empty fields,
+//     empty input, trailing newline, CRLF and LF line endings.
+//   - Rejects unclosed quotes, quotes inside unquoted fields, and stray chars after
+//     a closing quote (csv_is_err == 1).
+//   - csv_encode quotes fields containing ',', '"', '\n', or '\r', doubles '"',
+//     and terminates each row with '\n' for lossless round-tripping.
+// Part 2: TOML v1.0
+//   - Comments, blank lines, bare/quoted/dotted keys, [table], [a.b],
+//     [[array_of_tables]], basic strings (incl. \b \t \n \f \r \" \\ \uXXXX
+//     \UXXXXXXXX), multiline basic """...""", literal '...', multiline literal
+//     '''...''', decimal/hex/octal/binary ints with '_' separators, floats (stored
+//     losslessly as strings), booleans, nested multiline arrays, inline tables.
+//   - Stores entries in insertion order using full dotted path keys
+//     (e.g. "server.host", "items.0.name") with typed kind constants.
+//   - Rejects duplicate keys, invalid table redefinitions, and syntax errors
+//     with 1-based line numbers and descriptive messages.
+//   - toml_encode emits valid TOML v1.0 grouping [table] and [[array_of_tables]]
+//     sections so parse(encode(doc)) round-trips cleanly.
+module toml_csv
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+export const TOML_ERR: Int = 0
+export const TOML_STR: Int = 1
+export const TOML_INT: Int = 2
+export const TOML_BOOL: Int = 3
+export const TOML_FLOAT: Int = 4
+export const TOML_ARRAY: Int = 5
+export const TOML_TABLE: Int = 6
+
+const TC_MAX_DEPTH: Int = 64
+
+// ============================================================================
+// Internal Byte Buffer, Vector & String Helpers (prefix: tc_i_)
+// ============================================================================
+
+// Byte buffer (12 bytes = 3 words): [0]=data_h, [1]=len, [2]=cap
+//@needs heap
+fn tc_i_buf_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 16 { 16 } else { init_cap }
+  let b = r4_alloc(12)
+  r4_set32(b, 0, r4_alloc(cap))
+  r4_set32(b, 1, 0)
+  r4_set32(b, 2, cap)
+  return b
+}
+
+//@needs heap
+fn tc_i_buf_reserve(b: Int, extra: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let mut cap = r4_get32(b, 2)
+  let need = n + extra
+  if need <= cap { return 0 }
+  while cap < need {
+    cap = if cap > 536870912 { need } else { cap * 2 }
+  }
+  r4_set32(b, 0, r4_realloc(r4_get32(b, 0), cap))
+  r4_set32(b, 2, cap)
+  return 0
+}
+
+//@needs heap
+fn tc_i_buf_push(b: Int, ch: Int) -> Int {
+  let n = r4_get32(b, 1)
+  if n >= r4_get32(b, 2) {
+    tc_i_buf_reserve(b, 1)
+  }
+  r4_set8(r4_get32(b, 0), n, ch & 255)
+  r4_set32(b, 1, n + 1)
+  return 0
+}
+
+//@needs heap
+fn tc_i_buf_push_bytes(b: Int, src_h: Int, off: Int, len: Int) -> Int {
+  if len <= 0 { return 0 }
+  tc_i_buf_reserve(b, len)
+  let n = r4_get32(b, 1)
+  r4_copy(r4_get32(b, 0), n, src_h, off, len)
+  r4_set32(b, 1, n + len)
+  return 0
+}
+
+//@needs heap
+fn tc_i_buf_push_str(b: Int, src_h: Int) -> Int {
+  return tc_i_buf_push_bytes(b, src_h, 0, r4_len(src_h))
+}
+
+//@needs heap
+fn tc_i_buf_take(b: Int) -> Int {
+  let data = r4_get32(b, 0)
+  let n = r4_get32(b, 1)
+  let out = r4_realloc(data, n)
+  r4_free(b)
+  return out
+}
+
+//@needs heap
+fn tc_i_buf_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return 0
+}
+
+// Int vector (12 bytes = 3 words): [0]=data_h, [1]=len, [2]=cap
+//@needs heap
+fn tc_i_vec_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 4 { 4 } else { init_cap }
+  let v = r4_alloc(12)
+  r4_set32(v, 0, r4_alloc(cap * 4))
+  r4_set32(v, 1, 0)
+  r4_set32(v, 2, cap)
+  return v
+}
+
+//@needs heap
+fn tc_i_vec_push(v: Int, val: Int) -> Int {
+  let mut data = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  let mut cap = r4_get32(v, 2)
+  if n >= cap {
+    cap = cap * 2
+    data = r4_realloc(data, cap * 4)
+    r4_set32(v, 0, data)
+    r4_set32(v, 2, cap)
+  }
+  r4_set32(data, n, val)
+  r4_set32(v, 1, n + 1)
+  return n
+}
+
+//@needs heap
+fn tc_i_vec_len(v: Int) -> Int {
+  return r4_get32(v, 1)
+}
+
+//@needs heap
+fn tc_i_vec_get(v: Int, idx: Int) -> Int {
+  geis idx >= 0 && idx < r4_get32(v, 1)
+  return r4_get32(r4_get32(v, 0), idx)
+}
+
+//@needs heap
+fn tc_i_vec_set(v: Int, idx: Int, val: Int) -> Int {
+  geis idx >= 0 && idx < r4_get32(v, 1)
+  r4_set32(r4_get32(v, 0), idx, val)
+  return 0
+}
+
+//@needs heap
+fn tc_i_vec_free(v: Int) -> Int {
+  r4_free(r4_get32(v, 0))
+  r4_free(v)
+  return 0
+}
+
+//@needs heap
+fn tc_i_clone(src_h: Int) -> Int {
+  let n = r4_len(src_h)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src_h, 0, n)
+  }
+  return out
+}
+
+//@needs heap
+fn tc_i_str_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  if la != r4_len(b) { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn tc_i_str_join_dot(prefix_h: Int, seg_h: Int) -> Int {
+  let lp = r4_len(prefix_h)
+  let ls = r4_len(seg_h)
+  if lp == 0 { return tc_i_clone(seg_h) }
+  let out = r4_alloc(lp + 1 + ls)
+  r4_copy(out, 0, prefix_h, 0, lp)
+  r4_set8(out, lp, 46)
+  if ls > 0 {
+    r4_copy(out, lp + 1, seg_h, 0, ls)
+  }
+  return out
+}
+
+//@needs heap
+fn tc_i_i32_to_str(val: Int) -> Int {
+  if val == 0 {
+    let z = r4_alloc(1)
+    r4_set8(z, 0, 48)
+    return z
+  }
+  let tmp = r4_alloc(16)
+  let neg = if val < 0 { 1 } else { 0 }
+  // Accumulate negative digits to avoid INT_MIN negation trap.
+  let mut cur = if neg != 0 { val } else { 0 - val }
+  let mut len = 0
+  while cur != 0 {
+    let rem = cur % 10
+    let digit = if rem < 0 { 0 - rem } else { rem }
+    r4_set8(tmp, len, 48 + digit)
+    len = len + 1
+    cur = cur / 10
+  }
+  let total = len + neg
+  let out = r4_alloc(total)
+  let mut pos = 0
+  if neg != 0 {
+    r4_set8(out, 0, 45)
+    pos = 1
+  }
+  let mut i = len - 1
+  while i >= 0 {
+    r4_set8(out, pos, r4_get8(tmp, i))
+    pos = pos + 1
+    i = i - 1
+  }
+  r4_free(tmp)
+  return out
+}
+
+//@needs heap
+fn tc_i_buf_push_i32(b: Int, val: Int) -> Int {
+  let s = tc_i_i32_to_str(val)
+  tc_i_buf_push_str(b, s)
+  r4_free(s)
+  return 0
+}
+
+//@needs heap
+fn tc_i_hex_val(ch: Int) -> Int {
+  if ch >= 48 && ch <= 57 { return ch - 48 }
+  if ch >= 65 && ch <= 70 { return ch - 55 }
+  if ch >= 97 && ch <= 102 { return ch - 87 }
+  return -1
+}
+
+//@pure
+fn tc_i_is_bare_key_char(ch: Int) -> Int {
+  if ch >= 65 && ch <= 90 { return 1 }
+  if ch >= 97 && ch <= 122 { return 1 }
+  if ch >= 48 && ch <= 57 { return 1 }
+  if ch == 95 || ch == 45 { return 1 }
+  return 0
+}
+
+//@pure
+fn tc_i_is_digit(ch: Int) -> Int {
+  if ch >= 48 && ch <= 57 { return 1 }
+  return 0
+}
+
+//@pure
+fn tc_i_is_ws(ch: Int) -> Int {
+  if ch == 32 || ch == 9 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn tc_i_hex_digit(n: Int) -> Int {
+  let d = n & 15
+  if d < 10 { return 48 + d }
+  return 87 + d
+}
+
+// ============================================================================
+// Part 1: RFC 4180 CSV
+// ============================================================================
+
+// CSV doc layout (12 bytes = 3 words):
+//   [0]=is_err (0/1), [1]=err_msg_h (owned), [2]=rows_vec (vec of row cell vecs)
+
+//@needs heap
+export fn csv_table_new() -> Int {
+  let doc = r4_alloc(12)
+  r4_set32(doc, 0, 0)
+  r4_set32(doc, 1, r4_alloc(0))
+  r4_set32(doc, 2, tc_i_vec_new(8))
+  return doc
+}
+
+//@needs heap
+fn tc_i_csv_set_err(doc: Int, msg_lit: Int) -> Int {
+  let old = r4_get32(doc, 1)
+  r4_free(old)
+  r4_set32(doc, 0, 1)
+  r4_set32(doc, 1, msg_lit)
+  return doc
+}
+
+//@needs heap
+export fn csv_table_add_row(doc: Int) -> Int {
+  let rows = r4_get32(doc, 2)
+  let row = tc_i_vec_new(4)
+  return tc_i_vec_push(rows, row)
+}
+
+//@needs heap
+export fn csv_table_push_cell(doc: Int, row: Int, val_h: Int) -> Int {
+  let rows = r4_get32(doc, 2)
+  let rvec = tc_i_vec_get(rows, row)
+  tc_i_vec_push(rvec, tc_i_clone(val_h))
+  return tc_i_vec_len(rvec)
+}
+
+//@needs heap
+export fn csv_is_err(doc: Int) -> Int {
+  if doc <= 0 { return 1 }
+  return r4_get32(doc, 0)
+}
+
+//@needs heap
+export fn csv_err_msg(doc: Int) -> Int {
+  if doc <= 0 { return r4_alloc(0) }
+  return tc_i_clone(r4_get32(doc, 1))
+}
+
+//@needs heap
+export fn csv_row_count(doc: Int) -> Int {
+  return tc_i_vec_len(r4_get32(doc, 2))
+}
+
+//@needs heap
+export fn csv_col_count(doc: Int, row: Int) -> Int {
+  let rvec = tc_i_vec_get(r4_get32(doc, 2), row)
+  return tc_i_vec_len(rvec)
+}
+
+//@needs heap
+export fn csv_get(doc: Int, row: Int, col: Int) -> Int {
+  let rvec = tc_i_vec_get(r4_get32(doc, 2), row)
+  return tc_i_clone(tc_i_vec_get(rvec, col))
+}
+
+//@needs heap
+export fn csv_free(doc: Int) -> Int {
+  if doc <= 0 { return 0 }
+  let rows = r4_get32(doc, 2)
+  let nrows = tc_i_vec_len(rows)
+  let mut r = 0
+  while r < nrows {
+    let rvec = tc_i_vec_get(rows, r)
+    let ncols = tc_i_vec_len(rvec)
+    let mut c = 0
+    while c < ncols {
+      r4_free(tc_i_vec_get(rvec, c))
+      c = c + 1
+    }
+    tc_i_vec_free(rvec)
+    r = r + 1
+  }
+  tc_i_vec_free(rows)
+  r4_free(r4_get32(doc, 1))
+  r4_free(doc)
+  return 0
+}
+
+//@needs heap
+fn tc_i_csv_parse_row(doc: Int, src_h: Int, n: Int, pos_h: Int) -> Int {
+  let rvec = tc_i_vec_new(4)
+  tc_i_vec_push(r4_get32(doc, 2), rvec)
+  let mut pos = r4_get32(pos_h, 0)
+  while 1 == 1 {
+    let fb = tc_i_buf_new(16)
+    if pos < n && r4_get8(src_h, pos) == 34 {
+      pos = pos + 1
+      let mut closed = 0
+      while pos < n {
+        let ch = r4_get8(src_h, pos)
+        pos = pos + 1
+        if ch == 34 {
+          if pos < n && r4_get8(src_h, pos) == 34 {
+            tc_i_buf_push(fb, 34)
+            pos = pos + 1
+          } else {
+            closed = 1
+            break
+          }
+        } else {
+          tc_i_buf_push(fb, ch)
+        }
+      }
+      if closed == 0 {
+        tc_i_buf_free(fb)
+        tc_i_csv_set_err(doc, "unclosed quoted field")
+        r4_set32(pos_h, 0, pos)
+        return -1
+      }
+      if pos < n {
+        let nxt = r4_get8(src_h, pos)
+        if nxt != 44 && nxt != 13 && nxt != 10 {
+          tc_i_buf_free(fb)
+          tc_i_csv_set_err(doc, "unexpected character after closing quote")
+          r4_set32(pos_h, 0, pos)
+          return -1
+        }
+      }
+    } else {
+      while pos < n {
+        let ch = r4_get8(src_h, pos)
+        if ch == 44 || ch == 13 || ch == 10 {
+          break
+        }
+        if ch == 34 {
+          tc_i_buf_free(fb)
+          tc_i_csv_set_err(doc, "quote inside unquoted field")
+          r4_set32(pos_h, 0, pos)
+          return -1
+        }
+        tc_i_buf_push(fb, ch)
+        pos = pos + 1
+      }
+    }
+    tc_i_vec_push(rvec, tc_i_buf_take(fb))
+    if pos >= n {
+      break
+    }
+    let sep = r4_get8(src_h, pos)
+    if sep == 44 {
+      pos = pos + 1
+    } else if sep == 13 {
+      pos = pos + 1
+      if pos < n && r4_get8(src_h, pos) == 10 {
+        pos = pos + 1
+      }
+      break
+    } else {
+      pos = pos + 1
+      break
+    }
+  }
+  r4_set32(pos_h, 0, pos)
+  return 0
+}
+
+//@needs heap
+export fn csv_parse(src_h: Int) -> Int {
+  let doc = csv_table_new()
+  let n = r4_len(src_h)
+  if n == 0 { return doc }
+  let pos_h = r4_alloc(4)
+  r4_set32(pos_h, 0, 0)
+  while r4_get32(pos_h, 0) < n {
+    if tc_i_csv_parse_row(doc, src_h, n, pos_h) < 0 {
+      break
+    }
+  }
+  r4_free(pos_h)
+  return doc
+}
+
+//@needs heap
+fn tc_i_csv_write_field(out: Int, cell_h: Int) -> Int {
+  let n = r4_len(cell_h)
+  let mut need_quote = 0
+  let mut i = 0
+  while i < n {
+    let ch = r4_get8(cell_h, i)
+    if ch == 44 || ch == 34 || ch == 10 || ch == 13 {
+      need_quote = 1
+      break
+    }
+    i = i + 1
+  }
+  if need_quote == 0 {
+    return tc_i_buf_push_str(out, cell_h)
+  }
+  tc_i_buf_push(out, 34)
+  i = 0
+  while i < n {
+    let ch = r4_get8(cell_h, i)
+    if ch == 34 {
+      tc_i_buf_push(out, 34)
+      tc_i_buf_push(out, 34)
+    } else {
+      tc_i_buf_push(out, ch)
+    }
+    i = i + 1
+  }
+  tc_i_buf_push(out, 34)
+  return 0
+}
+
+//@needs heap
+export fn csv_encode(doc: Int) -> Int {
+  let rows = r4_get32(doc, 2)
+  let nrows = tc_i_vec_len(rows)
+  let out = tc_i_buf_new(if nrows > 0 { nrows * 16 } else { 16 })
+  let mut r = 0
+  while r < nrows {
+    let rvec = tc_i_vec_get(rows, r)
+    let ncols = tc_i_vec_len(rvec)
+    let mut c = 0
+    while c < ncols {
+      if c > 0 {
+        tc_i_buf_push(out, 44)
+      }
+      tc_i_csv_write_field(out, tc_i_vec_get(rvec, c))
+      c = c + 1
+    }
+    tc_i_buf_push(out, 10)
+    r = r + 1
+  }
+  return tc_i_buf_take(out)
+}
+
+// ============================================================================
+// Part 2: TOML v1.0 Parser, Query/Builder & Encoder
+// ============================================================================
+
+// TOML doc layout (40 bytes = 10 words):
+//   [0]=is_err (0/1)
+//   [1]=err_line (1-based)
+//   [2]=err_msg_h (owned byte handle)
+//   [3]=keys_vec (full dotted path byte handles)
+//   [4]=kinds_vec (TOML_STR..TOML_TABLE)
+//   [5]=vals_vec (string representation byte handles)
+//   [6]=int_vals_vec (parsed Int for TOML_INT/TOML_BOOL, count for AOT container)
+//   [7]=roles_vec (0=[table], 1=leaf, 2=super-table, 3=AOT container,
+//                  4=inline table, 5=dotted-key table, 6=AOT element)
+//   [8]=sec_prefixes_vec (optional section hint? unused, kept 0) -> actually store
+//       current AOT counts directly in [6] for role==3 entries!
+//   Keep parser state separate in `ps`.
+
+//@needs heap
+export fn toml_doc_new() -> Int {
+  let doc = r4_alloc(32)
+  r4_set32(doc, 0, 0)
+  r4_set32(doc, 1, 0)
+  r4_set32(doc, 2, r4_alloc(0))
+  r4_set32(doc, 3, tc_i_vec_new(8))
+  r4_set32(doc, 4, tc_i_vec_new(8))
+  r4_set32(doc, 5, tc_i_vec_new(8))
+  r4_set32(doc, 6, tc_i_vec_new(8))
+  r4_set32(doc, 7, tc_i_vec_new(8))
+  return doc
+}
+
+//@needs heap
+fn tc_i_toml_err(doc: Int, line: Int, msg_lit: Int) -> Int {
+  if r4_get32(doc, 0) != 0 {
+    r4_free(msg_lit)
+    return -1
+  }
+  r4_free(r4_get32(doc, 2))
+  r4_set32(doc, 0, 1)
+  r4_set32(doc, 1, line)
+  r4_set32(doc, 2, msg_lit)
+  return -1
+}
+
+//@needs heap
+fn tc_i_toml_find(doc: Int, key_h: Int) -> Int {
+  let keys = r4_get32(doc, 3)
+  let n = tc_i_vec_len(keys)
+  let mut i = 0
+  while i < n {
+    if tc_i_str_eq(tc_i_vec_get(keys, i), key_h) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn tc_i_toml_add_entry(doc: Int, key_h: Int, kind: Int, val_h: Int, iv: Int, role: Int) -> Int {
+  tc_i_vec_push(r4_get32(doc, 3), key_h)
+  tc_i_vec_push(r4_get32(doc, 4), kind)
+  tc_i_vec_push(r4_get32(doc, 5), val_h)
+  tc_i_vec_push(r4_get32(doc, 6), iv)
+  tc_i_vec_push(r4_get32(doc, 7), role)
+  return 0
+}
+
+//@needs heap
+fn tc_i_toml_put_val(doc: Int, key_h: Int, kind: Int, val_h: Int, iv: Int) -> Int {
+  let idx = tc_i_toml_find(doc, key_h)
+  if idx >= 0 {
+    let vals = r4_get32(doc, 5)
+    r4_free(tc_i_vec_get(vals, idx))
+    tc_i_vec_set(r4_get32(doc, 4), idx, kind)
+    tc_i_vec_set(vals, idx, val_h)
+    tc_i_vec_set(r4_get32(doc, 6), idx, iv)
+    tc_i_vec_set(r4_get32(doc, 7), idx, 1)
+    return 0
+  }
+  return tc_i_toml_add_entry(doc, tc_i_clone(key_h), kind, val_h, iv, 1)
+}
+
+//@needs heap
+export fn toml_is_err(doc: Int) -> Int {
+  if doc <= 0 { return 1 }
+  return r4_get32(doc, 0)
+}
+
+//@needs heap
+export fn toml_err_line(doc: Int) -> Int {
+  if doc <= 0 { return 0 }
+  return r4_get32(doc, 1)
+}
+
+//@needs heap
+export fn toml_err_msg(doc: Int) -> Int {
+  if doc <= 0 { return r4_alloc(0) }
+  return tc_i_clone(r4_get32(doc, 2))
+}
+
+//@needs heap
+export fn toml_has(doc: Int, key_path_h: Int) -> Int {
+  if tc_i_toml_find(doc, key_path_h) >= 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+export fn toml_kind(doc: Int, key_path_h: Int) -> Int {
+  let idx = tc_i_toml_find(doc, key_path_h)
+  if idx < 0 { return -1 }
+  return tc_i_vec_get(r4_get32(doc, 4), idx)
+}
+
+//@needs heap
+export fn toml_get(doc: Int, key_path_h: Int) -> Int {
+  let idx = tc_i_toml_find(doc, key_path_h)
+  if idx < 0 { return -1 }
+  return tc_i_clone(tc_i_vec_get(r4_get32(doc, 5), idx))
+}
+
+//@needs heap
+export fn toml_get_int(doc: Int, key_path_h: Int, def_val: Int) -> Int {
+  let idx = tc_i_toml_find(doc, key_path_h)
+  if idx < 0 { return def_val }
+  if tc_i_vec_get(r4_get32(doc, 4), idx) != TOML_INT { return def_val }
+  return tc_i_vec_get(r4_get32(doc, 6), idx)
+}
+
+//@needs heap
+export fn toml_get_bool(doc: Int, key_path_h: Int, def_val: Int) -> Int {
+  let idx = tc_i_toml_find(doc, key_path_h)
+  if idx < 0 { return def_val }
+  if tc_i_vec_get(r4_get32(doc, 4), idx) != TOML_BOOL { return def_val }
+  return tc_i_vec_get(r4_get32(doc, 6), idx)
+}
+
+//@needs heap
+export fn toml_count(doc: Int) -> Int {
+  return tc_i_vec_len(r4_get32(doc, 3))
+}
+
+//@needs heap
+export fn toml_key_at(doc: Int, idx: Int) -> Int {
+  return tc_i_clone(tc_i_vec_get(r4_get32(doc, 3), idx))
+}
+
+//@needs heap
+export fn toml_set_str(doc: Int, key_h: Int, val_h: Int) -> Int {
+  return tc_i_toml_put_val(doc, key_h, TOML_STR, tc_i_clone(val_h), 0)
+}
+
+//@needs heap
+export fn toml_set_int(doc: Int, key_h: Int, val: Int) -> Int {
+  return tc_i_toml_put_val(doc, key_h, TOML_INT, tc_i_i32_to_str(val), val)
+}
+
+//@needs heap
+export fn toml_set_bool(doc: Int, key_h: Int, val: Int) -> Int {
+  let b = if val != 0 { 1 } else { 0 }
+  let s = if b != 0 {
+    let h = r4_alloc(4)
+    r4_set8(h, 0, 116)
+    r4_set8(h, 1, 114)
+    r4_set8(h, 2, 117)
+    r4_set8(h, 3, 101)
+    h
+  } else {
+    let h = r4_alloc(5)
+    r4_set8(h, 0, 102)
+    r4_set8(h, 1, 97)
+    r4_set8(h, 2, 108)
+    r4_set8(h, 3, 115)
+    r4_set8(h, 4, 101)
+    h
+  }
+  return tc_i_toml_put_val(doc, key_h, TOML_BOOL, s, b)
+}
+
+//@needs heap
+export fn toml_free(doc: Int) -> Int {
+  if doc <= 0 { return 0 }
+  let keys = r4_get32(doc, 3)
+  let vals = r4_get32(doc, 5)
+  let n = tc_i_vec_len(keys)
+  let mut i = 0
+  while i < n {
+    r4_free(tc_i_vec_get(keys, i))
+    r4_free(tc_i_vec_get(vals, i))
+    i = i + 1
+  }
+  tc_i_vec_free(keys)
+  tc_i_vec_free(r4_get32(doc, 4))
+  tc_i_vec_free(vals)
+  tc_i_vec_free(r4_get32(doc, 6))
+  tc_i_vec_free(r4_get32(doc, 7))
+  r4_free(r4_get32(doc, 2))
+  r4_free(doc)
+  return 0
+}
+
+// ============================================================================
+// Internal TOML Parser State & Helpers
+// ============================================================================
+
+// Parser state (20 bytes = 5 words):
+//   [0]=src_h, [1]=len, [2]=pos, [3]=line, [4]=doc
+//@needs heap
+fn tc_i_ps_skip_ws(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let mut pos = r4_get32(ps, 2)
+  while pos < n && tc_i_is_ws(r4_get8(src, pos)) != 0 {
+    pos = pos + 1
+  }
+  r4_set32(ps, 2, pos)
+  return pos
+}
+
+//@needs heap
+fn tc_i_ps_skip_comment(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let mut pos = r4_get32(ps, 2)
+  if pos < n && r4_get8(src, pos) == 35 {
+    while pos < n {
+      let ch = r4_get8(src, pos)
+      if ch == 10 || ch == 13 { break }
+      pos = pos + 1
+    }
+    r4_set32(ps, 2, pos)
+  }
+  return pos
+}
+
+//@needs heap
+fn tc_i_ps_consume_eol(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let pos = r4_get32(ps, 2)
+  if pos >= n { return 1 }
+  let ch = r4_get8(src, pos)
+  if ch == 10 {
+    r4_set32(ps, 2, pos + 1)
+    r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    return 1
+  }
+  if ch == 13 && pos + 1 < n && r4_get8(src, pos + 1) == 10 {
+    r4_set32(ps, 2, pos + 2)
+    r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    return 1
+  }
+  return 0
+}
+
+//@needs heap
+fn tc_i_ps_skip_ws_nl_comments(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  while 1 == 1 {
+    let pos = tc_i_ps_skip_ws(ps)
+    if pos >= n { return 0 }
+    let ch = r4_get8(src, pos)
+    if ch == 35 {
+      tc_i_ps_skip_comment(ps)
+    } else if tc_i_ps_consume_eol(ps) != 0 {
+      continue
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+//@needs heap
+fn tc_i_buf_push_utf8(b: Int, cp: Int) -> Int {
+  if cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) {
+    return -1
+  }
+  if cp < 0x80 {
+    tc_i_buf_push(b, cp)
+  } else if cp < 0x800 {
+    tc_i_buf_push(b, 0xc0 | shr(cp, 6))
+    tc_i_buf_push(b, 0x80 | (cp & 0x3f))
+  } else if cp < 0x10000 {
+    tc_i_buf_push(b, 0xe0 | shr(cp, 12))
+    tc_i_buf_push(b, 0x80 | (shr(cp, 6) & 0x3f))
+    tc_i_buf_push(b, 0x80 | (cp & 0x3f))
+  } else {
+    tc_i_buf_push(b, 0xf0 | shr(cp, 18))
+    tc_i_buf_push(b, 0x80 | (shr(cp, 12) & 0x3f))
+    tc_i_buf_push(b, 0x80 | (shr(cp, 6) & 0x3f))
+    tc_i_buf_push(b, 0x80 | (cp & 0x3f))
+  }
+  return 0
+}
+
+//@needs heap
+fn tc_i_parse_escape(ps: Int, out: Int, multiline: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let mut pos = r4_get32(ps, 2)
+  let doc = r4_get32(ps, 4)
+  if pos >= n {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "unterminated escape sequence")
+  }
+  let esc = r4_get8(src, pos)
+  pos = pos + 1
+  r4_set32(ps, 2, pos)
+  if esc == 98 { tc_i_buf_push(out, 8) return 0 }
+  if esc == 116 { tc_i_buf_push(out, 9) return 0 }
+  if esc == 110 { tc_i_buf_push(out, 10) return 0 }
+  if esc == 102 { tc_i_buf_push(out, 12) return 0 }
+  if esc == 114 { tc_i_buf_push(out, 13) return 0 }
+  if esc == 34 { tc_i_buf_push(out, 34) return 0 }
+  if esc == 92 { tc_i_buf_push(out, 92) return 0 }
+  if esc == 117 || esc == 85 {
+    let ndigits = if esc == 117 { 4 } else { 8 }
+    if pos + ndigits > n {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "truncated unicode escape")
+    }
+    let mut cp = 0
+    let mut i = 0
+    while i < ndigits {
+      let hv = tc_i_hex_val(r4_get8(src, pos + i))
+      if hv < 0 {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid hex digit in unicode escape")
+      }
+      if i == 0 && ndigits == 8 && hv > 0 {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "unicode scalar out of range")
+      }
+      cp = (cp << 4) | hv
+      i = i + 1
+    }
+    r4_set32(ps, 2, pos + ndigits)
+    if tc_i_buf_push_utf8(out, cp) < 0 {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid unicode scalar value")
+    }
+    return 0
+  }
+  if multiline != 0 && (esc == 32 || esc == 9 || esc == 10 || esc == 13) {
+    // Line-ending backslash: require newline after horizontal whitespace, then trim all ws/newlines.
+    let mut saw_nl = 0
+    if esc == 10 {
+      saw_nl = 1
+      r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    } else if esc == 13 {
+      if pos < n && r4_get8(src, pos) == 10 {
+        pos = pos + 1
+        r4_set32(ps, 2, pos)
+        saw_nl = 1
+        r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+      } else {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid bare CR in multiline string")
+      }
+    }
+    while pos < n {
+      let ch = r4_get8(src, pos)
+      if ch == 32 || ch == 9 {
+        pos = pos + 1
+      } else if ch == 10 {
+        saw_nl = 1
+        pos = pos + 1
+        r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+      } else if ch == 13 && pos + 1 < n && r4_get8(src, pos + 1) == 10 {
+        saw_nl = 1
+        pos = pos + 2
+        r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+      } else {
+        break
+      }
+    }
+    r4_set32(ps, 2, pos)
+    if saw_nl == 0 {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid escape sequence")
+    }
+    return 0
+  }
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid escape sequence")
+}
+
+//@needs heap
+fn tc_i_parse_basic_str(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let mut pos = r4_get32(ps, 2) + 1
+  r4_set32(ps, 2, pos)
+  let out = tc_i_buf_new(16)
+  while pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 34 {
+      r4_set32(ps, 2, pos + 1)
+      return tc_i_buf_take(out)
+    }
+    if ch == 10 || ch == 13 {
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "newline in basic string")
+    }
+    if ch == 92 {
+      r4_set32(ps, 2, pos + 1)
+      if tc_i_parse_escape(ps, out, 0) < 0 {
+        tc_i_buf_free(out)
+        return -1
+      }
+      pos = r4_get32(ps, 2)
+    } else {
+      tc_i_buf_push(out, ch)
+      pos = pos + 1
+    }
+  }
+  tc_i_buf_free(out)
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed basic string")
+}
+
+//@needs heap
+fn tc_i_parse_ml_basic_str(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let mut pos = r4_get32(ps, 2) + 3
+  r4_set32(ps, 2, pos)
+  tc_i_ps_consume_eol(ps)
+  pos = r4_get32(ps, 2)
+  let out = tc_i_buf_new(32)
+  while pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 34 && pos + 2 < n && r4_get8(src, pos + 1) == 34 && r4_get8(src, pos + 2) == 34 {
+      // Handle 3, 4, or 5 closing quotes per TOML v1.0.
+      let mut q = 3
+      while pos + q < n && r4_get8(src, pos + q) == 34 {
+        q = q + 1
+      }
+      if q > 5 {
+        tc_i_buf_free(out)
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "too many consecutive quotes in multiline string")
+      }
+      let extra_q = q - 3
+      let mut i = 0
+      while i < extra_q {
+        tc_i_buf_push(out, 34)
+        i = i + 1
+      }
+      r4_set32(ps, 2, pos + q)
+      return tc_i_buf_take(out)
+    }
+    if ch == 92 {
+      r4_set32(ps, 2, pos + 1)
+      if tc_i_parse_escape(ps, out, 1) < 0 {
+        tc_i_buf_free(out)
+        return -1
+      }
+      pos = r4_get32(ps, 2)
+    } else if ch == 10 {
+      tc_i_buf_push(out, 10)
+      pos = pos + 1
+      r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    } else if ch == 13 && pos + 1 < n && r4_get8(src, pos + 1) == 10 {
+      tc_i_buf_push(out, 10)
+      pos = pos + 2
+      r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    } else if ch == 13 {
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "bare CR in multiline basic string")
+    } else {
+      tc_i_buf_push(out, ch)
+      pos = pos + 1
+    }
+  }
+  tc_i_buf_free(out)
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed multiline basic string")
+}
+
+//@needs heap
+fn tc_i_parse_literal_str(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let mut pos = r4_get32(ps, 2) + 1
+  let start = pos
+  while pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 39 {
+      let out = r4_alloc(pos - start)
+      if pos > start {
+        r4_copy(out, 0, src, start, pos - start)
+      }
+      r4_set32(ps, 2, pos + 1)
+      return out
+    }
+    if ch == 10 || ch == 13 {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "newline in literal string")
+    }
+    pos = pos + 1
+  }
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed literal string")
+}
+
+//@needs heap
+fn tc_i_parse_ml_literal_str(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let mut pos = r4_get32(ps, 2) + 3
+  r4_set32(ps, 2, pos)
+  tc_i_ps_consume_eol(ps)
+  pos = r4_get32(ps, 2)
+  let out = tc_i_buf_new(32)
+  while pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 39 && pos + 2 < n && r4_get8(src, pos + 1) == 39 && r4_get8(src, pos + 2) == 39 {
+      let mut q = 3
+      while pos + q < n && r4_get8(src, pos + q) == 39 {
+        q = q + 1
+      }
+      if q > 5 {
+        tc_i_buf_free(out)
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "too many consecutive apostrophes")
+      }
+      let extra_q = q - 3
+      let mut i = 0
+      while i < extra_q {
+        tc_i_buf_push(out, 39)
+        i = i + 1
+      }
+      r4_set32(ps, 2, pos + q)
+      return tc_i_buf_take(out)
+    }
+    if ch == 10 {
+      tc_i_buf_push(out, 10)
+      pos = pos + 1
+      r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    } else if ch == 13 && pos + 1 < n && r4_get8(src, pos + 1) == 10 {
+      tc_i_buf_push(out, 10)
+      pos = pos + 2
+      r4_set32(ps, 3, r4_get32(ps, 3) + 1)
+    } else if ch == 13 {
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "bare CR in multiline literal string")
+    } else {
+      tc_i_buf_push(out, ch)
+      pos = pos + 1
+    }
+  }
+  tc_i_buf_free(out)
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed multiline literal string")
+}
+
+//@needs heap
+fn tc_i_parse_key_seg(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let pos = tc_i_ps_skip_ws(ps)
+  if pos >= n {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "expected key")
+  }
+  let ch = r4_get8(src, pos)
+  if ch == 34 {
+    if pos + 2 < n && r4_get8(src, pos + 1) == 34 && r4_get8(src, pos + 2) == 34 {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "multiline string not allowed as key")
+    }
+    return tc_i_parse_basic_str(ps)
+  }
+  if ch == 39 {
+    if pos + 2 < n && r4_get8(src, pos + 1) == 39 && r4_get8(src, pos + 2) == 39 {
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "multiline literal not allowed as key")
+    }
+    return tc_i_parse_literal_str(ps)
+  }
+  let start = pos
+  let mut p = pos
+  while p < n && tc_i_is_bare_key_char(r4_get8(src, p)) != 0 {
+    p = p + 1
+  }
+  if p == start {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid key character")
+  }
+  let out = r4_alloc(p - start)
+  r4_copy(out, 0, src, start, p - start)
+  r4_set32(ps, 2, p)
+  return out
+}
+
+//@needs heap
+fn tc_i_parse_key_vec(ps: Int) -> Int {
+  let segs = tc_i_vec_new(4)
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  while 1 == 1 {
+    let seg = tc_i_parse_key_seg(ps)
+    if seg < 0 {
+      let len = tc_i_vec_len(segs)
+      let mut i = 0
+      while i < len {
+        r4_free(tc_i_vec_get(segs, i))
+        i = i + 1
+      }
+      tc_i_vec_free(segs)
+      return -1
+    }
+    tc_i_vec_push(segs, seg)
+    let pos = tc_i_ps_skip_ws(ps)
+    if pos < n && r4_get8(src, pos) == 46 {
+      r4_set32(ps, 2, pos + 1)
+    } else {
+      break
+    }
+  }
+  return segs
+}
+
+//@needs heap
+fn tc_i_free_str_vec(v: Int) -> Int {
+  let n = tc_i_vec_len(v)
+  let mut i = 0
+  while i < n {
+    r4_free(tc_i_vec_get(v, i))
+    i = i + 1
+  }
+  tc_i_vec_free(v)
+  return 0
+}
+
+// Resolve a segment against current prefix, stepping through any AOT container (role==3).
+//@needs heap
+fn tc_i_resolve_aot(doc: Int, path_h: Int) -> Int {
+  let idx = tc_i_toml_find(doc, path_h)
+  if idx >= 0 && tc_i_vec_get(r4_get32(doc, 7), idx) == 3 {
+    let cnt = tc_i_vec_get(r4_get32(doc, 6), idx)
+    let idx_s = tc_i_i32_to_str(cnt - 1)
+    let next_p = tc_i_str_join_dot(path_h, idx_s)
+    r4_free(idx_s)
+    return next_p
+  }
+  return tc_i_clone(path_h)
+}
+
+//@needs heap
+fn tc_i_toml_write_quoted_str(out: Int, s_h: Int) -> Int {
+  tc_i_buf_push(out, 34)
+  let n = r4_len(s_h)
+  let mut i = 0
+  while i < n {
+    let ch = r4_get8(s_h, i)
+    if ch == 8 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 98) }
+    else if ch == 9 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 116) }
+    else if ch == 10 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 110) }
+    else if ch == 12 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 102) }
+    else if ch == 13 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 114) }
+    else if ch == 34 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 34) }
+    else if ch == 92 { tc_i_buf_push(out, 92) tc_i_buf_push(out, 92) }
+    else if ch < 32 || ch == 127 {
+      tc_i_buf_push(out, 92)
+      tc_i_buf_push(out, 117)
+      tc_i_buf_push(out, 48)
+      tc_i_buf_push(out, 48)
+      tc_i_buf_push(out, tc_i_hex_digit(shr(ch, 4)))
+      tc_i_buf_push(out, tc_i_hex_digit(ch))
+    } else {
+      tc_i_buf_push(out, ch)
+    }
+    i = i + 1
+  }
+  tc_i_buf_push(out, 34)
+  return 0
+}
+
+//@needs heap
+fn tc_i_toml_write_key_seg(out: Int, seg_h: Int) -> Int {
+  let n = r4_len(seg_h)
+  let mut bare = if n > 0 { 1 } else { 0 }
+  let mut i = 0
+  while i < n {
+    if tc_i_is_bare_key_char(r4_get8(seg_h, i)) == 0 {
+      bare = 0
+      break
+    }
+    i = i + 1
+  }
+  if bare != 0 {
+    return tc_i_buf_push_str(out, seg_h)
+  }
+  return tc_i_toml_write_quoted_str(out, seg_h)
+}
+
+// Check if byte slice equals ASCII token (case-sensitive).
+//@needs heap
+fn tc_i_tok_eq(tok_h: Int, a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, tlen: Int) -> Int {
+  if r4_len(tok_h) != tlen { return 0 }
+  if tlen >= 1 && r4_get8(tok_h, 0) != a0 { return 0 }
+  if tlen >= 2 && r4_get8(tok_h, 1) != a1 { return 0 }
+  if tlen >= 3 && r4_get8(tok_h, 2) != a2 { return 0 }
+  if tlen >= 4 && r4_get8(tok_h, 3) != a3 { return 0 }
+  if tlen >= 5 && r4_get8(tok_h, 4) != a4 { return 0 }
+  return 1
+}
+
+// Parse radix integer (base 16, 8, or 2) after 0x/0o/0b prefix.
+//@needs heap
+fn tc_i_parse_radix_int(ps: Int, tok_h: Int, base: Int, out_iv: Int) -> Int {
+  let doc = r4_get32(ps, 4)
+  let n = r4_len(tok_h)
+  if n <= 2 {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "empty radix integer")
+  }
+  let mut i = 2
+  let mut prev_us = 1
+  let mut val = 0
+  let mut bits_used = 0
+  let step_bits = if base == 16 { 4 } else if base == 8 { 3 } else { 1 }
+  let mut saw_digit = 0
+  while i < n {
+    let ch = r4_get8(tok_h, i)
+    if ch == 95 {
+      if prev_us != 0 || i == n - 1 {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid underscore in integer")
+      }
+      prev_us = 1
+    } else {
+      let d = tc_i_hex_val(ch)
+      if d < 0 || d >= base {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid digit in integer")
+      }
+      if bits_used + step_bits > 32 && val != 0 {
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "integer overflows 32-bit Int")
+      }
+      if val != 0 || d != 0 {
+        bits_used = bits_used + step_bits
+      }
+      val = (val << step_bits) | d
+      saw_digit = 1
+      prev_us = 0
+    }
+    i = i + 1
+  }
+  if saw_digit == 0 {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid radix integer")
+  }
+  r4_set32(out_iv, 0, val)
+  return 0
+}
+
+// Validate decimal digit run (optional underscores, no leading/trailing/double '_').
+//@needs heap
+fn tc_i_scan_digits(tok_h: Int, start: Int, end: Int, strip_out: Int) -> Int {
+  if start >= end { return 0 }
+  let mut i = start
+  let mut prev_us = 1
+  let mut count = 0
+  while i < end {
+    let ch = r4_get8(tok_h, i)
+    if ch == 95 {
+      if prev_us != 0 || i == end - 1 { return -1 }
+      prev_us = 1
+    } else if tc_i_is_digit(ch) != 0 {
+      tc_i_buf_push(strip_out, ch)
+      count = count + 1
+      prev_us = 0
+    } else {
+      return -1
+    }
+    i = i + 1
+  }
+  return count
+}
+
+// Parse decimal integer or float from raw token.
+// Returns TOML_INT or TOML_FLOAT (or -1 on error). Writes normalized string to out_str_h[0], int to out_iv[0].
+//@needs heap
+fn tc_i_parse_number(ps: Int, tok_h: Int, out_str_h: Int, out_iv: Int) -> Int {
+  let doc = r4_get32(ps, 4)
+  let n = r4_len(tok_h)
+  if n == 0 {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "empty number")
+  }
+  // Special float literals: inf, +inf, -inf, nan, +nan, -nan
+  if tc_i_tok_eq(tok_h, 105, 110, 102, 0, 0, 3) != 0 ||
+     tc_i_tok_eq(tok_h, 43, 105, 110, 102, 0, 4) != 0 ||
+     tc_i_tok_eq(tok_h, 45, 105, 110, 102, 0, 4) != 0 ||
+     tc_i_tok_eq(tok_h, 110, 97, 110, 0, 0, 3) != 0 ||
+     tc_i_tok_eq(tok_h, 43, 110, 97, 110, 0, 4) != 0 ||
+     tc_i_tok_eq(tok_h, 45, 110, 97, 110, 0, 4) != 0 {
+    r4_set32(out_str_h, 0, tc_i_clone(tok_h))
+    return TOML_FLOAT
+  }
+  // Hex / octal / binary (no leading sign allowed in TOML v1.0)
+  if n >= 2 && r4_get8(tok_h, 0) == 48 {
+    let p = r4_get8(tok_h, 1)
+    if p == 120 || p == 111 || p == 98 {
+      let base = if p == 120 { 16 } else if p == 111 { 8 } else { 2 }
+      if tc_i_parse_radix_int(ps, tok_h, base, out_iv) < 0 { return -1 }
+      r4_set32(out_str_h, 0, tc_i_i32_to_str(r4_get32(out_iv, 0)))
+      return TOML_INT
+    }
+  }
+  let mut i = 0
+  let mut neg = 0
+  let norm = tc_i_buf_new(n)
+  let c0 = r4_get8(tok_h, 0)
+  if c0 == 45 {
+    neg = 1
+    tc_i_buf_push(norm, 45)
+    i = 1
+  } else if c0 == 43 {
+    i = 1
+  }
+  if i >= n {
+    tc_i_buf_free(norm)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid number")
+  }
+  let int_start = i
+  let mut dot_pos = -1
+  let mut exp_pos = -1
+  while i < n {
+    let ch = r4_get8(tok_h, i)
+    if ch == 46 && dot_pos < 0 && exp_pos < 0 {
+      dot_pos = i
+    } else if (ch == 101 || ch == 69) && exp_pos < 0 {
+      exp_pos = i
+    } else if ch != 95 && ch != 43 && ch != 45 && tc_i_is_digit(ch) == 0 {
+      tc_i_buf_free(norm)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid number literal")
+    }
+    i = i + 1
+  }
+  let int_end = if dot_pos >= 0 { dot_pos } else if exp_pos >= 0 { exp_pos } else { n }
+  let int_digits = tc_i_scan_digits(tok_h, int_start, int_end, norm)
+  if int_digits <= 0 {
+    tc_i_buf_free(norm)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid integer part")
+  }
+  // Reject leading zeros on multi-digit integers/mantissas (e.g. 01, 01.5)
+  if int_digits > 1 && r4_get8(tok_h, int_start) == 48 {
+    tc_i_buf_free(norm)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "leading zero not allowed")
+  }
+  if dot_pos < 0 && exp_pos < 0 {
+    // Parse decimal Int in negative domain to handle -2147483648 without overflow trap.
+    let mut acc = 0
+    let mut j = neg
+    let nlen = r4_get32(norm, 1)
+    let ndata = r4_get32(norm, 0)
+    while j < nlen {
+      let d = r4_get8(ndata, j) - 48
+      if neg != 0 {
+        if acc < -214748364 || (acc == -214748364 && d > 8) {
+          tc_i_buf_free(norm)
+          return tc_i_toml_err(doc, r4_get32(ps, 3), "integer overflows 32-bit Int")
+        }
+        acc = acc * 10 - d
+      } else {
+        if acc < -214748364 || (acc == -214748364 && d > 7) {
+          tc_i_buf_free(norm)
+          return tc_i_toml_err(doc, r4_get32(ps, 3), "integer overflows 32-bit Int")
+        }
+        acc = acc * 10 - d
+      }
+      j = j + 1
+    }
+    let final_val = if neg != 0 { acc } else { 0 - acc }
+    tc_i_buf_free(norm)
+    r4_set32(out_iv, 0, final_val)
+    r4_set32(out_str_h, 0, tc_i_i32_to_str(final_val))
+    return TOML_INT
+  }
+  if dot_pos >= 0 {
+    tc_i_buf_push(norm, 46)
+    let frac_end = if exp_pos >= 0 { exp_pos } else { n }
+    if tc_i_scan_digits(tok_h, dot_pos + 1, frac_end, norm) <= 0 {
+      tc_i_buf_free(norm)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid fraction part")
+    }
+  }
+  if exp_pos >= 0 {
+    tc_i_buf_push(norm, r4_get8(tok_h, exp_pos))
+    let mut es = exp_pos + 1
+    if es < n && (r4_get8(tok_h, es) == 43 || r4_get8(tok_h, es) == 45) {
+      tc_i_buf_push(norm, r4_get8(tok_h, es))
+      es = es + 1
+    }
+    if tc_i_scan_digits(tok_h, es, n, norm) <= 0 {
+      tc_i_buf_free(norm)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "invalid exponent part")
+    }
+  }
+  r4_set32(out_str_h, 0, tc_i_buf_take(norm))
+  return TOML_FLOAT
+}
+
+//@needs heap
+fn tc_i_parse_bare_token(ps: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let start = r4_get32(ps, 2)
+  let mut pos = start
+  while pos < n {
+    let ch = r4_get8(src, pos)
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 35 ||
+       ch == 44 || ch == 93 || ch == 125 {
+      break
+    }
+    pos = pos + 1
+  }
+  let out = r4_alloc(pos - start)
+  if pos > start {
+    r4_copy(out, 0, src, start, pos - start)
+  }
+  r4_set32(ps, 2, pos)
+  return out
+}
+
+// Record a dotted key assignment (key_segs relative to base_prefix) into doc.
+// Checks duplicate keys and table/leaf conflicts.
+//@needs heap
+fn tc_i_insert_dotted_kv(ps: Int, base_prefix: Int, key_segs: Int, kind: Int, val_h: Int, iv: Int, role: Int, out_full: Int) -> Int {
+  let doc = r4_get32(ps, 4)
+  let nsegs = tc_i_vec_len(key_segs)
+  let mut cur = tc_i_clone(base_prefix)
+  let mut s = 0
+  while s < nsegs - 1 {
+    let seg = tc_i_vec_get(key_segs, s)
+    let next = tc_i_str_join_dot(cur, seg)
+    r4_free(cur)
+    cur = next
+    let idx = tc_i_toml_find(doc, cur)
+    if idx < 0 {
+      tc_i_toml_add_entry(doc, tc_i_clone(cur), TOML_TABLE, r4_alloc(0), 0, 5)
+    } else {
+      let erole = tc_i_vec_get(r4_get32(doc, 7), idx)
+      if erole == 1 || erole == 3 || erole == 4 {
+        r4_free(cur)
+        r4_free(val_h)
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "cannot extend non-table key")
+      }
+    }
+    s = s + 1
+  }
+  let last_seg = tc_i_vec_get(key_segs, nsegs - 1)
+  let full = tc_i_str_join_dot(cur, last_seg)
+  r4_free(cur)
+  if tc_i_toml_find(doc, full) >= 0 {
+    r4_free(full)
+    r4_free(val_h)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "duplicate key")
+  }
+  tc_i_toml_add_entry(doc, tc_i_clone(full), kind, val_h, iv, role)
+  if out_full != 0 {
+    r4_set32(out_full, 0, full)
+  } else {
+    r4_free(full)
+  }
+  return 0
+}
+
+// Forward-compatible recursive value parser (depth-bounded).
+// If prefix_or_zero != 0 and value is an inline table, expands child entries under prefix_or_zero.
+// Returns kind (TOML_STR..TOML_TABLE) or -1 on error. Writes val_h to out_str[0], iv to out_iv[0].
+//@needs heap
+fn tc_i_parse_val(ps: Int, depth: Int, inline_prefix: Int, out_str: Int, out_iv: Int) -> Int {
+  let doc = r4_get32(ps, 4)
+  if depth > TC_MAX_DEPTH {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "nesting too deep")
+  }
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let pos = tc_i_ps_skip_ws(ps)
+  if pos >= n {
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "expected value")
+  }
+  let ch = r4_get8(src, pos)
+  r4_set32(out_iv, 0, 0)
+  if ch == 34 {
+    let s = if pos + 2 < n && r4_get8(src, pos + 1) == 34 && r4_get8(src, pos + 2) == 34 {
+      tc_i_parse_ml_basic_str(ps)
+    } else {
+      tc_i_parse_basic_str(ps)
+    }
+    if s < 0 { return -1 }
+    r4_set32(out_str, 0, s)
+    return TOML_STR
+  }
+  if ch == 39 {
+    let s = if pos + 2 < n && r4_get8(src, pos + 1) == 39 && r4_get8(src, pos + 2) == 39 {
+      tc_i_parse_ml_literal_str(ps)
+    } else {
+      tc_i_parse_literal_str(ps)
+    }
+    if s < 0 { return -1 }
+    r4_set32(out_str, 0, s)
+    return TOML_STR
+  }
+  if ch == 91 {
+    return tc_i_parse_array(ps, depth + 1, out_str)
+  }
+  if ch == 123 {
+    return tc_i_parse_inline_table(ps, depth + 1, inline_prefix, out_str)
+  }
+  let tok = tc_i_parse_bare_token(ps)
+  if tc_i_tok_eq(tok, 116, 114, 117, 101, 0, 4) != 0 {
+    r4_set32(out_str, 0, tok)
+    r4_set32(out_iv, 0, 1)
+    return TOML_BOOL
+  }
+  if tc_i_tok_eq(tok, 102, 97, 108, 115, 101, 5) != 0 {
+    r4_set32(out_str, 0, tok)
+    r4_set32(out_iv, 0, 0)
+    return TOML_BOOL
+  }
+  let k = tc_i_parse_number(ps, tok, out_str, out_iv)
+  r4_free(tok)
+  return k
+}
+
+//@needs heap
+fn tc_i_parse_array(ps: Int, depth: Int, out_str: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  r4_set32(ps, 2, r4_get32(ps, 2) + 1)
+  let out = tc_i_buf_new(16)
+  tc_i_buf_push(out, 91)
+  let es = r4_alloc(4)
+  let ei = r4_alloc(4)
+  let mut first = 1
+  let mut closed = 0
+  while 1 == 1 {
+    tc_i_ps_skip_ws_nl_comments(ps)
+    let pos = r4_get32(ps, 2)
+    if pos >= n { break }
+    if r4_get8(src, pos) == 93 {
+      r4_set32(ps, 2, pos + 1)
+      closed = 1
+      break
+    }
+    if first == 0 {
+      tc_i_buf_push(out, 44)
+    }
+    let ek = tc_i_parse_val(ps, depth, 0, es, ei)
+    if ek < 0 {
+      r4_free(es)
+      r4_free(ei)
+      tc_i_buf_free(out)
+      return -1
+    }
+    let ev = r4_get32(es, 0)
+    if ek == TOML_STR {
+      tc_i_toml_write_quoted_str(out, ev)
+    } else {
+      tc_i_buf_push_str(out, ev)
+    }
+    r4_free(ev)
+    first = 0
+    tc_i_ps_skip_ws_nl_comments(ps)
+    let p2 = r4_get32(ps, 2)
+    if p2 >= n { break }
+    let sep = r4_get8(src, p2)
+    if sep == 44 {
+      r4_set32(ps, 2, p2 + 1)
+    } else if sep == 93 {
+      r4_set32(ps, 2, p2 + 1)
+      closed = 1
+      break
+    } else {
+      r4_free(es)
+      r4_free(ei)
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "expected ',' or ']' in array")
+    }
+  }
+  r4_free(es)
+  r4_free(ei)
+  if closed == 0 {
+    tc_i_buf_free(out)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed array")
+  }
+  tc_i_buf_push(out, 93)
+  r4_set32(out_str, 0, tc_i_buf_take(out))
+  return TOML_ARRAY
+}
+
+//@needs heap
+fn tc_i_parse_inline_table(ps: Int, depth: Int, inline_prefix: Int, out_str: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  r4_set32(ps, 2, r4_get32(ps, 2) + 1)
+  let out = tc_i_buf_new(24)
+  tc_i_buf_push(out, 123)
+  let seen = tc_i_vec_new(4)
+  let vs = r4_alloc(4)
+  let vi = r4_alloc(4)
+  let mut first = 1
+  let mut closed = 0
+  while 1 == 1 {
+    let pos = tc_i_ps_skip_ws(ps)
+    if pos >= n { break }
+    let ch = r4_get8(src, pos)
+    if ch == 10 || ch == 13 {
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "newline in inline table")
+    }
+    if ch == 125 {
+      if first == 0 {
+        r4_set32(ps, 2, pos + 1)
+        closed = 1
+        break
+      }
+      r4_set32(ps, 2, pos + 1)
+      closed = 1
+      break
+    }
+    let ksegs = tc_i_parse_key_vec(ps)
+    if ksegs < 0 {
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return -1
+    }
+    let eq_pos = tc_i_ps_skip_ws(ps)
+    if eq_pos >= n || r4_get8(src, eq_pos) != 61 {
+      tc_i_free_str_vec(ksegs)
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "expected '=' in inline table")
+    }
+    r4_set32(ps, 2, eq_pos + 1)
+    let mut rel_key = r4_alloc(0)
+    let nks = tc_i_vec_len(ksegs)
+    let mut si = 0
+    while si < nks {
+      let next_r = tc_i_str_join_dot(rel_key, tc_i_vec_get(ksegs, si))
+      r4_free(rel_key)
+      rel_key = next_r
+      si = si + 1
+    }
+    // Check duplicate inside inline table (even when nested inside an array).
+    let nseen = tc_i_vec_len(seen)
+    let mut dup = 0
+    si = 0
+    while si < nseen {
+      if tc_i_str_eq(tc_i_vec_get(seen, si), rel_key) != 0 {
+        dup = 1
+        break
+      }
+      si = si + 1
+    }
+    if dup != 0 {
+      r4_free(rel_key)
+      tc_i_free_str_vec(ksegs)
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "duplicate key in inline table")
+    }
+    tc_i_vec_push(seen, tc_i_clone(rel_key))
+    let child_pref = if inline_prefix != 0 {
+      tc_i_str_join_dot(inline_prefix, rel_key)
+    } else {
+      0
+    }
+    let vk = tc_i_parse_val(ps, depth, child_pref, vs, vi)
+    if child_pref != 0 { r4_free(child_pref) }
+    r4_free(rel_key)
+    if vk < 0 {
+      tc_i_free_str_vec(ksegs)
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return -1
+    }
+    let vh = r4_get32(vs, 0)
+    let vv = r4_get32(vi, 0)
+    if first == 0 {
+      tc_i_buf_push(out, 44)
+    }
+    si = 0
+    while si < nks {
+      if si > 0 { tc_i_buf_push(out, 46) }
+      tc_i_toml_write_key_seg(out, tc_i_vec_get(ksegs, si))
+      si = si + 1
+    }
+    tc_i_buf_push(out, 61)
+    if vk == TOML_STR {
+      tc_i_toml_write_quoted_str(out, vh)
+    } else {
+      tc_i_buf_push_str(out, vh)
+    }
+    first = 0
+    if inline_prefix != 0 {
+      let erole = if vk == TOML_TABLE { 4 } else { 1 }
+      if tc_i_insert_dotted_kv(ps, inline_prefix, ksegs, vk, vh, vv, erole, 0) < 0 {
+        tc_i_free_str_vec(ksegs)
+        tc_i_free_str_vec(seen)
+        r4_free(vs)
+        r4_free(vi)
+        tc_i_buf_free(out)
+        return -1
+      }
+    } else {
+      r4_free(vh)
+    }
+    tc_i_free_str_vec(ksegs)
+    let sep_pos = tc_i_ps_skip_ws(ps)
+    if sep_pos >= n { break }
+    let sep = r4_get8(src, sep_pos)
+    if sep == 44 {
+      r4_set32(ps, 2, sep_pos + 1)
+      let after = tc_i_ps_skip_ws(ps)
+      if after < n && r4_get8(src, after) == 125 {
+        tc_i_free_str_vec(seen)
+        r4_free(vs)
+        r4_free(vi)
+        tc_i_buf_free(out)
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "trailing comma in inline table")
+      }
+    } else if sep == 125 {
+      r4_set32(ps, 2, sep_pos + 1)
+      closed = 1
+      break
+    } else {
+      tc_i_free_str_vec(seen)
+      r4_free(vs)
+      r4_free(vi)
+      tc_i_buf_free(out)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "expected ',' or '}' in inline table")
+    }
+  }
+  tc_i_free_str_vec(seen)
+  r4_free(vs)
+  r4_free(vi)
+  if closed == 0 {
+    tc_i_buf_free(out)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "unclosed inline table")
+  }
+  tc_i_buf_push(out, 125)
+  r4_set32(out_str, 0, tc_i_buf_take(out))
+  return TOML_TABLE
+}
+
+//@needs heap
+fn tc_i_parse_header(ps: Int, is_aot: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  r4_set32(ps, 2, r4_get32(ps, 2) + (if is_aot != 0 { 2 } else { 1 }))
+  let ksegs = tc_i_parse_key_vec(ps)
+  if ksegs < 0 { return -1 }
+  let pos = tc_i_ps_skip_ws(ps)
+  if is_aot != 0 {
+    if pos + 1 >= n || r4_get8(src, pos) != 93 || r4_get8(src, pos + 1) != 93 {
+      tc_i_free_str_vec(ksegs)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "expected ']]'")
+    }
+    r4_set32(ps, 2, pos + 2)
+  } else {
+    if pos >= n || r4_get8(src, pos) != 93 {
+      tc_i_free_str_vec(ksegs)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "expected ']'")
+    }
+    r4_set32(ps, 2, pos + 1)
+  }
+  tc_i_ps_skip_ws(ps)
+  tc_i_ps_skip_comment(ps)
+  if tc_i_ps_consume_eol(ps) == 0 {
+    tc_i_free_str_vec(ksegs)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "unexpected trailing text after table header")
+  }
+  let nsegs = tc_i_vec_len(ksegs)
+  let mut cur = r4_alloc(0)
+  let mut s = 0
+  while s < nsegs - 1 {
+    let joined = tc_i_str_join_dot(cur, tc_i_vec_get(ksegs, s))
+    r4_free(cur)
+    let idx = tc_i_toml_find(doc, joined)
+    if idx < 0 {
+      tc_i_toml_add_entry(doc, tc_i_clone(joined), TOML_TABLE, r4_alloc(0), 0, 2)
+      cur = joined
+    } else {
+      let erole = tc_i_vec_get(r4_get32(doc, 7), idx)
+      if erole == 1 || erole == 4 {
+        r4_free(joined)
+        tc_i_free_str_vec(ksegs)
+        return tc_i_toml_err(doc, r4_get32(ps, 3), "cannot define subtable under non-table")
+      }
+      cur = tc_i_resolve_aot(doc, joined)
+      r4_free(joined)
+    }
+    s = s + 1
+  }
+  let last_path = tc_i_str_join_dot(cur, tc_i_vec_get(ksegs, nsegs - 1))
+  r4_free(cur)
+  tc_i_free_str_vec(ksegs)
+  let lidx = tc_i_toml_find(doc, last_path)
+  if is_aot != 0 {
+    if lidx < 0 {
+      tc_i_toml_add_entry(doc, tc_i_clone(last_path), TOML_ARRAY, r4_alloc(0), 1, 3)
+      let zero = tc_i_i32_to_str(0)
+      let elem_p = tc_i_str_join_dot(last_path, zero)
+      r4_free(zero)
+      r4_free(last_path)
+      tc_i_toml_add_entry(doc, tc_i_clone(elem_p), TOML_TABLE, r4_alloc(0), 0, 6)
+      return elem_p
+    }
+    if tc_i_vec_get(r4_get32(doc, 7), lidx) != 3 {
+      r4_free(last_path)
+      return tc_i_toml_err(doc, r4_get32(ps, 3), "cannot redefine key as array of tables")
+    }
+    let cnt = tc_i_vec_get(r4_get32(doc, 6), lidx)
+    tc_i_vec_set(r4_get32(doc, 6), lidx, cnt + 1)
+    let cnt_s = tc_i_i32_to_str(cnt)
+    let elem_p = tc_i_str_join_dot(last_path, cnt_s)
+    r4_free(cnt_s)
+    r4_free(last_path)
+    tc_i_toml_add_entry(doc, tc_i_clone(elem_p), TOML_TABLE, r4_alloc(0), 0, 6)
+    return elem_p
+  }
+  if lidx < 0 {
+    tc_i_toml_add_entry(doc, tc_i_clone(last_path), TOML_TABLE, r4_alloc(0), 0, 0)
+    return last_path
+  }
+  let erole = tc_i_vec_get(r4_get32(doc, 7), lidx)
+  if erole == 2 {
+    tc_i_vec_set(r4_get32(doc, 7), lidx, 0)
+    return last_path
+  }
+  r4_free(last_path)
+  return tc_i_toml_err(doc, r4_get32(ps, 3), "duplicate or invalid table header")
+}
+
+//@needs heap
+fn tc_i_parse_kv_line(ps: Int, cur_prefix: Int) -> Int {
+  let src = r4_get32(ps, 0)
+  let n = r4_get32(ps, 1)
+  let doc = r4_get32(ps, 4)
+  let ksegs = tc_i_parse_key_vec(ps)
+  if ksegs < 0 { return -1 }
+  let eq_pos = tc_i_ps_skip_ws(ps)
+  if eq_pos >= n || r4_get8(src, eq_pos) != 61 {
+    tc_i_free_str_vec(ksegs)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "expected '=' after key")
+  }
+  r4_set32(ps, 2, eq_pos + 1)
+  let nks = tc_i_vec_len(ksegs)
+  let mut full_key = tc_i_clone(cur_prefix)
+  let mut i = 0
+  while i < nks {
+    let nxt = tc_i_str_join_dot(full_key, tc_i_vec_get(ksegs, i))
+    r4_free(full_key)
+    full_key = nxt
+    i = i + 1
+  }
+  // Peek ahead: if inline table, check target does not already exist before expanding children.
+  let vpos = tc_i_ps_skip_ws(ps)
+  let is_inline = if vpos < n && r4_get8(src, vpos) == 123 { 1 } else { 0 }
+  if is_inline != 0 && tc_i_toml_find(doc, full_key) >= 0 {
+    r4_free(full_key)
+    tc_i_free_str_vec(ksegs)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "duplicate key")
+  }
+  let vs = r4_alloc(4)
+  let vi = r4_alloc(4)
+  let vk = tc_i_parse_val(ps, 0, if is_inline != 0 { full_key } else { 0 }, vs, vi)
+  r4_free(full_key)
+  if vk < 0 {
+    r4_free(vs)
+    r4_free(vi)
+    tc_i_free_str_vec(ksegs)
+    return -1
+  }
+  let vh = r4_get32(vs, 0)
+  let vv = r4_get32(vi, 0)
+  r4_free(vs)
+  r4_free(vi)
+  tc_i_ps_skip_ws(ps)
+  tc_i_ps_skip_comment(ps)
+  if tc_i_ps_consume_eol(ps) == 0 {
+    r4_free(vh)
+    tc_i_free_str_vec(ksegs)
+    return tc_i_toml_err(doc, r4_get32(ps, 3), "unexpected trailing text after value")
+  }
+  let role = if vk == TOML_TABLE { 4 } else { 1 }
+  let rc = tc_i_insert_dotted_kv(ps, cur_prefix, ksegs, vk, vh, vv, role, 0)
+  tc_i_free_str_vec(ksegs)
+  return rc
+}
+
+//@needs heap
+export fn toml_parse(src_h: Int) -> Int {
+  let doc = toml_doc_new()
+  let n = r4_len(src_h)
+  let ps = r4_alloc(20)
+  r4_set32(ps, 0, src_h)
+  r4_set32(ps, 1, n)
+  r4_set32(ps, 2, 0)
+  r4_set32(ps, 3, 1)
+  r4_set32(ps, 4, doc)
+  let mut cur_prefix = r4_alloc(0)
+  while 1 == 1 {
+    tc_i_ps_skip_ws_nl_comments(ps)
+    let pos = r4_get32(ps, 2)
+    if pos >= n { break }
+    let ch = r4_get8(src_h, pos)
+    if ch == 91 {
+      let is_aot = if pos + 1 < n && r4_get8(src_h, pos + 1) == 91 { 1 } else { 0 }
+      let next_pref = tc_i_parse_header(ps, is_aot)
+      if next_pref < 0 { break }
+      r4_free(cur_prefix)
+      cur_prefix = next_pref
+    } else {
+      if tc_i_parse_kv_line(ps, cur_prefix) < 0 { break }
+    }
+  }
+  r4_free(cur_prefix)
+  r4_free(ps)
+  return doc
+}
+
+// ============================================================================
+// Internal TOML v1.0 Encoder Helpers
+// ============================================================================
+
+//@needs heap
+fn tc_i_last_dot(s_h: Int) -> Int {
+  let n = r4_len(s_h)
+  let mut i = n - 1
+  while i >= 0 {
+    if r4_get8(s_h, i) == 46 { return i }
+    i = i - 1
+  }
+  return -1
+}
+
+//@needs heap
+fn tc_i_has_child(doc: Int, prefix_h: Int) -> Int {
+  let keys = r4_get32(doc, 3)
+  let n = tc_i_vec_len(keys)
+  let lp = r4_len(prefix_h)
+  let mut i = 0
+  while i < n {
+    let k = tc_i_vec_get(keys, i)
+    let lk = r4_len(k)
+    if lk > lp + 1 && r4_get8(k, lp) == 46 {
+      let mut match_ok = 1
+      let mut j = 0
+      while j < lp {
+        if r4_get8(k, j) != r4_get8(prefix_h, j) {
+          match_ok = 0
+          break
+        }
+        j = j + 1
+      }
+      if match_ok != 0 { return 1 }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Write a section header name, stripping numeric AOT element indices from ancestor
+// segments marked role==3 so [fruits.physical] / [[fruits.varieties]] remain valid TOML.
+//@needs heap
+fn tc_i_write_section_hdr(doc: Int, out: Int, sec_h: Int, is_aot_elem: Int) -> Int {
+  tc_i_buf_push(out, 91)
+  if is_aot_elem != 0 { tc_i_buf_push(out, 91) }
+  let n = r4_len(sec_h)
+  let mut start = 0
+  let mut full_acc = r4_alloc(0)
+  let mut first_out = 1
+  let mut skip_next = 0
+  while start <= n {
+    let mut end = start
+    while end < n && r4_get8(sec_h, end) != 46 {
+      end = end + 1
+    }
+    let seg = r4_alloc(end - start)
+    if end > start {
+      r4_copy(seg, 0, sec_h, start, end - start)
+    }
+    let next_acc = tc_i_str_join_dot(full_acc, seg)
+    r4_free(full_acc)
+    full_acc = next_acc
+    if skip_next != 0 {
+      skip_next = 0
+    } else {
+      if first_out == 0 { tc_i_buf_push(out, 46) }
+      tc_i_toml_write_key_seg(out, seg)
+      first_out = 0
+      let idx = tc_i_toml_find(doc, full_acc)
+      if idx >= 0 && tc_i_vec_get(r4_get32(doc, 7), idx) == 3 {
+        skip_next = 1
+      }
+    }
+    r4_free(seg)
+    if end >= n { break }
+    start = end + 1
+  }
+  r4_free(full_acc)
+  tc_i_buf_push(out, 93)
+  if is_aot_elem != 0 { tc_i_buf_push(out, 93) }
+  tc_i_buf_push(out, 10)
+  return 0
+}
+
+//@needs heap
+fn tc_i_write_kv_entry(out: Int, leaf_h: Int, kind: Int, val_h: Int) -> Int {
+  tc_i_toml_write_key_seg(out, leaf_h)
+  tc_i_buf_push(out, 32)
+  tc_i_buf_push(out, 61)
+  tc_i_buf_push(out, 32)
+  if kind == TOML_STR {
+    tc_i_toml_write_quoted_str(out, val_h)
+  } else {
+    tc_i_buf_push_str(out, val_h)
+  }
+  tc_i_buf_push(out, 10)
+  return 0
+}
+
+//@needs heap
+export fn toml_encode(doc: Int) -> Int {
+  let keys = r4_get32(doc, 3)
+  let kinds = r4_get32(doc, 4)
+  let vals = r4_get32(doc, 5)
+  let roles = r4_get32(doc, 7)
+  let n = tc_i_vec_len(keys)
+  let out = tc_i_buf_new(if n > 0 { n * 24 } else { 16 })
+  let mut wrote_any = 0
+  // Pass 1: emit top-level leaf entries before any [table] header.
+  let mut i = 0
+  while i < n {
+    let k = tc_i_vec_get(keys, i)
+    let kind = tc_i_vec_get(kinds, i)
+    let role = tc_i_vec_get(roles, i)
+    if kind != TOML_TABLE && role != 3 && tc_i_last_dot(k) < 0 {
+      tc_i_write_kv_entry(out, k, kind, tc_i_vec_get(vals, i))
+      wrote_any = 1
+    }
+    i = i + 1
+  }
+  // Pass 2: collect distinct section headers in order of appearance.
+  let sections = tc_i_vec_new(8)
+  i = 0
+  while i < n {
+    let k = tc_i_vec_get(keys, i)
+    let kind = tc_i_vec_get(kinds, i)
+    let role = tc_i_vec_get(roles, i)
+    let mut sec = 0
+    if kind == TOML_TABLE {
+      if role == 6 || ((role == 0 || role == 4) && tc_i_has_child(doc, k) == 0) {
+        sec = tc_i_clone(k)
+      }
+    } else if role != 3 {
+      let dot = tc_i_last_dot(k)
+      if dot >= 0 {
+        sec = r4_alloc(dot)
+        if dot > 0 { r4_copy(sec, 0, k, 0, dot) }
+      }
+    }
+    if sec != 0 {
+      let ns = tc_i_vec_len(sections)
+      let mut found = 0
+      let mut j = 0
+      while j < ns {
+        if tc_i_str_eq(tc_i_vec_get(sections, j), sec) != 0 {
+          found = 1
+          break
+        }
+        j = j + 1
+      }
+      if found == 0 {
+        tc_i_vec_push(sections, sec)
+      } else {
+        r4_free(sec)
+      }
+    }
+    i = i + 1
+  }
+  // Pass 3: emit each section header followed by its direct leaf entries.
+  let nsec = tc_i_vec_len(sections)
+  let mut s = 0
+  while s < nsec {
+    let sec = tc_i_vec_get(sections, s)
+    let sidx = tc_i_toml_find(doc, sec)
+    let is_aot_elem = if sidx >= 0 && tc_i_vec_get(roles, sidx) == 6 { 1 } else { 0 }
+    if wrote_any != 0 {
+      tc_i_buf_push(out, 10)
+    }
+    tc_i_write_section_hdr(doc, out, sec, is_aot_elem)
+    wrote_any = 1
+    let slen = r4_len(sec)
+    i = 0
+    while i < n {
+      let k = tc_i_vec_get(keys, i)
+      let kind = tc_i_vec_get(kinds, i)
+      let role = tc_i_vec_get(roles, i)
+      if kind != TOML_TABLE && role != 3 {
+        let dot = tc_i_last_dot(k)
+        if dot == slen {
+          let mut match_ok = 1
+          let mut j = 0
+          while j < slen {
+            if r4_get8(k, j) != r4_get8(sec, j) {
+              match_ok = 0
+              break
+            }
+            j = j + 1
+          }
+          if match_ok != 0 {
+            let llen = r4_len(k) - dot - 1
+            let leaf = r4_alloc(llen)
+            if llen > 0 { r4_copy(leaf, 0, k, dot + 1, llen) }
+            tc_i_write_kv_entry(out, leaf, kind, tc_i_vec_get(vals, i))
+            r4_free(leaf)
+          }
+        }
+      }
+      i = i + 1
+    }
+    s = s + 1
+  }
+  tc_i_free_str_vec(sections)
+  return tc_i_buf_take(out)
+}

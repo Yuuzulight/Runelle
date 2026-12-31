@@ -1,0 +1,2351 @@
+// Runelle Stage-4 Standard Library: Embedded Transactional 4 KiB CRC32-Paged B+Tree KV Database
+// Self-contained module (zero cross-module imports) with:
+//   - Exact 4,096-byte paged file layout (<path>) with IEEE 802.3 CRC-32 per page
+//   - Write-Ahead Log (<path>.wal) with CRC-32 header & per-record integrity
+//   - Explicit transactions (begin/commit/rollback) and durable auto-commit puts/dels
+//   - WAL crash recovery on open (replays complete committed tx > meta.tx_seq; drops uncommitted tail)
+//   - Slotted variable-length internal & leaf pages (max key 255 B, max val 1024 B)
+//   - Doubly linked leaf list for O(log N + K) ordered lexicographic range scans
+//   - Page reclamation free list, full tree compaction, and strict tamper verification (exit 2)
+//
+// On-disk Page 0 (Meta Header, 4096 B, little-endian u32 words):
+//   [0]    magic          "RBTP" (0x50544252)
+//   [1]    version        1
+//   [2]    page_size      4096
+//   [3]    root_page      root B+Tree page ID (>= 1)
+//   [4]    page_count     total 4096 B pages in main DB file (>= 2)
+//   [5]    key_count      total live keys
+//   [6]    tx_seq         last committed transaction sequence number
+//   [7]    free_page_head head of free-page linked list (0 = empty)
+//   [8..1022]             reserved zeros
+//   [1023] crc32          IEEE 802.3 CRC-32 over bytes 0..4091
+//
+// Internal Page (type = 1, 4096 B):
+//   Header (20 B): type=1, nkeys, left_child, reserved=0, heap_top
+//   Slot directory at byte 20: nkeys u32 cell offsets
+//   Cell at off: child_right (u32), key_len (u16), key bytes
+//   Trailer at byte 4092: CRC-32 over bytes 0..4091
+//
+// Leaf Page (type = 2, 4096 B):
+//   Header (20 B): type=2, nkeys, next_leaf, prev_leaf, heap_top
+//   Slot directory at byte 20: nkeys u32 cell offsets
+//   Cell at off: key_len (u16), val_len (u16), key bytes, val bytes
+//   Trailer at byte 4092: CRC-32 over bytes 0..4091
+//
+// Free Page (type = 3, 4096 B):
+//   Header (8 B): type=3, next_free (0 = end)
+//   Trailer at byte 4092: CRC-32 over bytes 0..4091
+//
+// Write-Ahead Log (<path>.wal):
+//   Header (16 B): magic "RBTW", version (u32=1), base_tx_seq (u32), header_crc (u32 over 0..11)
+//   Record (17 + K + V B):
+//     magic "RREC" (4 B), tx_seq (u32), op (u8: 1=PUT, 2=DEL, 3=COMMIT),
+//     key_len (u16), val_len (u16), key bytes, val bytes, rec_crc (u32 over tx_seq..val_bytes)
+//
+// Corruption / Integrity Policy:
+//   - Main DB (<path>): ANY size mismatch, bad magic/version/page_size/count/root/type,
+//     or 1-byte flip in any page (including CRC trailer) calls abort(2).
+//   - WAL (<path>.wal): missing or 0-byte WAL means no pending WAL. Non-empty WAL with
+//     truncated header (< 16 B), bad magic/version/header_crc, bad record magic/op/lengths,
+//     or bad rec_crc calls abort(2). A clean trailing uncommitted tx (no COMMIT) or a
+//     partially written trailing record at EOF is rolled back and discarded.
+//
+// Transaction Note:
+//   - Inside btree_begin..btree_commit, btree_get/btree_has/btree_count reflect pending writes
+//     (read-your-own-writes), while btree_scan_new reads the committed B+Tree snapshot.
+module btree_db
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_file_exists(path_h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+
+export const BTREE_PAGE_SIZE: Int = 4096
+
+const BT_I_META_MAGIC: Int = 0x50544252
+const BT_I_WAL_MAGIC: Int = 0x57544252
+const BT_I_REC_MAGIC: Int = 0x43455252
+const BT_I_VERSION: Int = 1
+const BT_I_WORDS_PER_PAGE: Int = 1024
+const BT_I_BODY_END: Int = 4092
+const BT_I_CRC_WORD: Int = 1023
+const BT_I_HDR_BYTES: Int = 20
+const BT_I_USABLE_BYTES: Int = 4072
+
+const BT_I_PAGE_INTERNAL: Int = 1
+const BT_I_PAGE_LEAF: Int = 2
+const BT_I_PAGE_FREE: Int = 3
+
+const BT_I_OP_PUT: Int = 1
+const BT_I_OP_DEL: Int = 2
+const BT_I_OP_COMMIT: Int = 3
+
+const BT_I_MAX_KEY_LEN: Int = 255
+const BT_I_MAX_VAL_LEN: Int = 1024
+const BT_I_MAX_DEPTH: Int = 128
+const BT_I_WAL_HDR_BYTES: Int = 16
+const BT_I_AUTO_CHECKPOINT_WAL: Int = 32768
+
+// DB handle layout (16 words = 64 B):
+//   [0]  pages_buf   [1]  pages_cap   [2]  page_count  [3]  root_page
+//   [4]  key_count   [5]  tx_seq      [6]  free_head   [7]  path_h
+//   [8]  wal_path_h  [9]  wal_buf     [10] wal_len     [11] crc_tbl
+//   [12] dirty       [13] in_tx       [14] tx_ops      [15] tx_delta
+
+// Tx op-log layout (3 words = 12 B): [0] count, [1] cap, [2] arr (3 words/op: op, key_h, val_h)
+// Scan cursor layout (7 words = 28 B): [0] db, [1] page, [2] slot, [3] has_end, [4] end_key_h, [5] started, [6] done
+
+fn bt_i_die() -> Int {
+  return abort(2)
+}
+
+fn bt_i_r16(buf: Int, off: Int) -> Int {
+  let b0 = r4_get8(buf, off) & 255
+  let b1 = r4_get8(buf, off + 1) & 255
+  return b0 | (b1 << 8)
+}
+
+fn bt_i_w16(buf: Int, off: Int, v: Int) -> Int {
+  r4_set8(buf, off, v & 255)
+  r4_set8(buf, off + 1, shr(v, 8) & 255)
+  return 0
+}
+
+fn bt_i_r32(buf: Int, off: Int) -> Int {
+  let b0 = r4_get8(buf, off) & 255
+  let b1 = r4_get8(buf, off + 1) & 255
+  let b2 = r4_get8(buf, off + 2) & 255
+  let b3 = r4_get8(buf, off + 3) & 255
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn bt_i_w32(buf: Int, off: Int, v: Int) -> Int {
+  r4_set8(buf, off, v & 255)
+  r4_set8(buf, off + 1, shr(v, 8) & 255)
+  r4_set8(buf, off + 2, shr(v, 16) & 255)
+  r4_set8(buf, off + 3, shr(v, 24) & 255)
+  return 0
+}
+
+fn bt_i_zero_bytes(buf: Int, off: Int, n: Int) -> Int {
+  let mut i = 0
+  while i < n {
+    r4_set8(buf, off + i, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+fn bt_i_crc_table_new() -> Int {
+  let tbl = r4_alloc(1024)
+  let poly = (0xEDB8 << 16) | 0x8320
+  let mut i = 0
+  while i < 256 {
+    let mut c = i
+    let mut k = 0
+    while k < 8 {
+      if (c & 1) != 0 {
+        c = shr(c, 1) ^ poly
+      } else {
+        c = shr(c, 1)
+      }
+      k = k + 1
+    }
+    r4_set32(tbl, i, c)
+    i = i + 1
+  }
+  return tbl
+}
+
+fn bt_i_crc_update(tbl: Int, crc: Int, buf: Int, off: Int, n: Int) -> Int {
+  let mut c = crc
+  let mut i = 0
+  while i < n {
+    let b = r4_get8(buf, off + i) & 255
+    let idx = (c ^ b) & 255
+    c = shr(c, 8) ^ r4_get32(tbl, idx)
+    i = i + 1
+  }
+  return c
+}
+
+fn bt_i_crc32(tbl: Int, buf: Int, off: Int, n: Int) -> Int {
+  return ~bt_i_crc_update(tbl, ~0, buf, off, n)
+}
+
+fn bt_i_dup_bytes(src: Int) -> Int {
+  let n = r4_len(src)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, 0, n)
+  }
+  return out
+}
+
+fn bt_i_dup_slice(src: Int, off: Int, n: Int) -> Int {
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, off, n)
+  }
+  return out
+}
+
+fn bt_i_make_wal_path(path_h: Int) -> Int {
+  let n = r4_len(path_h)
+  let out = r4_alloc(n + 4)
+  if n > 0 {
+    r4_copy(out, 0, path_h, 0, n)
+  }
+  r4_set8(out, n, 46)
+  r4_set8(out, n + 1, 119)
+  r4_set8(out, n + 2, 97)
+  r4_set8(out, n + 3, 108)
+  return out
+}
+
+fn bt_i_cmp_slices(a: Int, a_off: Int, a_len: Int, b: Int, b_off: Int, b_len: Int) -> Int {
+  let mut min_len = a_len
+  if b_len < min_len {
+    min_len = b_len
+  }
+  let mut i = 0
+  while i < min_len {
+    let ba = r4_get8(a, a_off + i) & 255
+    let bb = r4_get8(b, b_off + i) & 255
+    if ba < bb {
+      return -1
+    }
+    if ba > bb {
+      return 1
+    }
+    i = i + 1
+  }
+  if a_len < b_len {
+    return -1
+  }
+  if a_len > b_len {
+    return 1
+  }
+  return 0
+}
+
+fn bt_i_cmp_handles(a: Int, b: Int) -> Int {
+  return bt_i_cmp_slices(a, 0, r4_len(a), b, 0, r4_len(b))
+}
+
+fn bt_i_check_kv(key_h: Int, val_h: Int, has_val: Int) -> Int {
+  if key_h <= 0 {
+    bt_i_die()
+  }
+  let klen = r4_len(key_h)
+  if klen < 0 || klen > BT_I_MAX_KEY_LEN {
+    bt_i_die()
+  }
+  if has_val != 0 {
+    if val_h <= 0 {
+      bt_i_die()
+    }
+    let vlen = r4_len(val_h)
+    if vlen < 0 || vlen > BT_I_MAX_VAL_LEN {
+      bt_i_die()
+    }
+  }
+  return 0
+}
+
+// ============================================================================
+// Low-level Page Buffer & CRC32 Helpers
+// ============================================================================
+
+fn bt_i_pw(db: Int, pg: Int, w: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  return r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + w)
+}
+
+fn bt_i_pw_set(db: Int, pg: Int, w: Int, v: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  r4_set32(buf, pg * BT_I_WORDS_PER_PAGE + w, v)
+  return 0
+}
+
+fn bt_i_page_stamp(db: Int, pg: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  let tbl = r4_get32(db, 11)
+  let crc = bt_i_crc32(tbl, buf, pg * BTREE_PAGE_SIZE, BT_I_BODY_END)
+  r4_set32(buf, pg * BT_I_WORDS_PER_PAGE + BT_I_CRC_WORD, crc)
+  return 0
+}
+
+fn bt_i_page_check_crc(tbl: Int, buf: Int, pg: Int) -> Int {
+  let expected = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + BT_I_CRC_WORD)
+  let actual = bt_i_crc32(tbl, buf, pg * BTREE_PAGE_SIZE, BT_I_BODY_END)
+  if actual != expected {
+    bt_i_die()
+  }
+  return 0
+}
+
+fn bt_i_meta_sync_and_stamp(db: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  r4_set32(buf, 0, BT_I_META_MAGIC)
+  r4_set32(buf, 1, BT_I_VERSION)
+  r4_set32(buf, 2, BTREE_PAGE_SIZE)
+  r4_set32(buf, 3, r4_get32(db, 3))
+  r4_set32(buf, 4, r4_get32(db, 2))
+  r4_set32(buf, 5, r4_get32(db, 4))
+  r4_set32(buf, 6, r4_get32(db, 5))
+  r4_set32(buf, 7, r4_get32(db, 6))
+  bt_i_page_stamp(db, 0)
+  return 0
+}
+
+fn bt_i_ensure_page_cap(db: Int, need_pages: Int) -> Int {
+  let cap = r4_get32(db, 1)
+  if need_pages <= cap {
+    return 0
+  }
+  let mut new_cap = cap
+  if new_cap < 4 {
+    new_cap = 4
+  }
+  while new_cap < need_pages {
+    new_cap = new_cap * 2
+  }
+  let buf = r4_get32(db, 0)
+  r4_realloc(buf, new_cap * BTREE_PAGE_SIZE)
+  r4_set32(db, 1, new_cap)
+  return 0
+}
+
+fn bt_i_init_leaf_buf(buf: Int, pg: Int, next_leaf: Int, prev_leaf: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE
+  bt_i_zero_bytes(buf, base, BTREE_PAGE_SIZE)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  r4_set32(buf, wb, BT_I_PAGE_LEAF)
+  r4_set32(buf, wb + 1, 0)
+  r4_set32(buf, wb + 2, next_leaf)
+  r4_set32(buf, wb + 3, prev_leaf)
+  r4_set32(buf, wb + 4, BT_I_BODY_END)
+  return 0
+}
+
+fn bt_i_init_int_buf(buf: Int, pg: Int, left_child: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE
+  bt_i_zero_bytes(buf, base, BTREE_PAGE_SIZE)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  r4_set32(buf, wb, BT_I_PAGE_INTERNAL)
+  r4_set32(buf, wb + 1, 0)
+  r4_set32(buf, wb + 2, left_child)
+  r4_set32(buf, wb + 3, 0)
+  r4_set32(buf, wb + 4, BT_I_BODY_END)
+  return 0
+}
+
+fn bt_i_alloc_page(db: Int) -> Int {
+  let fh = r4_get32(db, 6)
+  if fh != 0 {
+    let next_f = bt_i_pw(db, fh, 1)
+    r4_set32(db, 6, next_f)
+    let buf = r4_get32(db, 0)
+    bt_i_zero_bytes(buf, fh * BTREE_PAGE_SIZE, BTREE_PAGE_SIZE)
+    bt_i_meta_sync_and_stamp(db)
+    return fh
+  }
+  let pg = r4_get32(db, 2)
+  bt_i_ensure_page_cap(db, pg + 1)
+  r4_set32(db, 2, pg + 1)
+  let buf = r4_get32(db, 0)
+  bt_i_zero_bytes(buf, pg * BTREE_PAGE_SIZE, BTREE_PAGE_SIZE)
+  bt_i_meta_sync_and_stamp(db)
+  return pg
+}
+
+fn bt_i_free_page(db: Int, pg: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  bt_i_zero_bytes(buf, pg * BTREE_PAGE_SIZE, BTREE_PAGE_SIZE)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  r4_set32(buf, wb, BT_I_PAGE_FREE)
+  r4_set32(buf, wb + 1, r4_get32(db, 6))
+  r4_set32(db, 6, pg)
+  bt_i_page_stamp(db, pg)
+  bt_i_meta_sync_and_stamp(db)
+  return 0
+}
+
+fn bt_i_slot_get(buf: Int, pg: Int, idx: Int) -> Int {
+  return r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 5 + idx)
+}
+
+fn bt_i_slot_set(buf: Int, pg: Int, idx: Int, off: Int) -> Int {
+  r4_set32(buf, pg * BT_I_WORDS_PER_PAGE + 5 + idx, off)
+  return 0
+}
+
+fn bt_i_leaf_cell_write(buf: Int, pg: Int, cell_off: Int, k_buf: Int, k_len: Int, v_buf: Int, v_len: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE + cell_off
+  bt_i_w16(buf, base, k_len)
+  bt_i_w16(buf, base + 2, v_len)
+  if k_len > 0 {
+    r4_copy(buf, base + 4, k_buf, 0, k_len)
+  }
+  if v_len > 0 {
+    r4_copy(buf, base + 4 + k_len, v_buf, 0, v_len)
+  }
+  return 0
+}
+
+fn bt_i_int_cell_write(buf: Int, pg: Int, cell_off: Int, child_right: Int, k_buf: Int, k_off: Int, k_len: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE + cell_off
+  bt_i_w32(buf, base, child_right)
+  bt_i_w16(buf, base + 4, k_len)
+  if k_len > 0 {
+    r4_copy(buf, base + 6, k_buf, k_off, k_len)
+  }
+  return 0
+}
+
+fn bt_i_leaf_search(buf: Int, pg: Int, key_h: Int, found_out: Int) -> Int {
+  let n = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 1)
+  let base = pg * BTREE_PAGE_SIZE
+  let k_len = r4_len(key_h)
+  let mut lo = 0
+  let mut hi = n
+  while lo < hi {
+    let mid = shr(lo + hi, 1)
+    let coff = bt_i_slot_get(buf, pg, mid)
+    let ck_len = bt_i_r16(buf, base + coff)
+    let c = bt_i_cmp_slices(buf, base + coff + 4, ck_len, key_h, 0, k_len)
+    if c == 0 {
+      r4_set32(found_out, 0, 1)
+      return mid
+    }
+    if c < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  r4_set32(found_out, 0, 0)
+  return lo
+}
+
+fn bt_i_int_search_child(buf: Int, pg: Int, key_h: Int) -> Int {
+  let n = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 1)
+  let base = pg * BTREE_PAGE_SIZE
+  let k_len = r4_len(key_h)
+  let mut lo = 0
+  let mut hi = n
+  while lo < hi {
+    let mid = shr(lo + hi, 1)
+    let coff = bt_i_slot_get(buf, pg, mid)
+    let ck_len = bt_i_r16(buf, base + coff + 4)
+    let c = bt_i_cmp_slices(key_h, 0, k_len, buf, base + coff + 6, ck_len)
+    if c < 0 {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo - 1
+}
+
+fn bt_i_leaf_free_bytes(buf: Int, pg: Int) -> Int {
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let heap_top = r4_get32(buf, wb + 4)
+  return heap_top - (BT_I_HDR_BYTES + n * 4)
+}
+
+fn bt_i_leaf_compact_page(buf: Int, pg: Int) -> Int {
+  let tmp = r4_alloc(BTREE_PAGE_SIZE)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let next_l = r4_get32(buf, wb + 2)
+  let prev_l = r4_get32(buf, wb + 3)
+  let base = pg * BTREE_PAGE_SIZE
+  bt_i_init_leaf_buf(tmp, 0, next_l, prev_l)
+  let mut htop = BT_I_BODY_END
+  let mut i = 0
+  while i < n {
+    let coff = bt_i_slot_get(buf, pg, i)
+    let kl = bt_i_r16(buf, base + coff)
+    let vl = bt_i_r16(buf, base + coff + 2)
+    let csz = 4 + kl + vl
+    htop = htop - csz
+    r4_copy(tmp, htop, buf, base + coff, csz)
+    bt_i_slot_set(tmp, 0, i, htop)
+    i = i + 1
+  }
+  r4_set32(tmp, 1, n)
+  r4_set32(tmp, 4, htop)
+  r4_copy(buf, base, tmp, 0, BT_I_BODY_END)
+  r4_free(tmp)
+  return 0
+}
+
+fn bt_i_int_compact_page(buf: Int, pg: Int) -> Int {
+  let tmp = r4_alloc(BTREE_PAGE_SIZE)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let left_c = r4_get32(buf, wb + 2)
+  let base = pg * BTREE_PAGE_SIZE
+  bt_i_init_int_buf(tmp, 0, left_c)
+  let mut htop = BT_I_BODY_END
+  let mut i = 0
+  while i < n {
+    let coff = bt_i_slot_get(buf, pg, i)
+    let kl = bt_i_r16(buf, base + coff + 4)
+    let csz = 6 + kl
+    htop = htop - csz
+    r4_copy(tmp, htop, buf, base + coff, csz)
+    bt_i_slot_set(tmp, 0, i, htop)
+    i = i + 1
+  }
+  r4_set32(tmp, 1, n)
+  r4_set32(tmp, 4, htop)
+  r4_copy(buf, base, tmp, 0, BT_I_BODY_END)
+  r4_free(tmp)
+  return 0
+}
+
+fn bt_i_leaf_append_from_old(buf: Int, pg: Int, old_pg: Int, old_idx: Int, htop_box: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let dst_idx = r4_get32(buf, wb + 1)
+  let coff = bt_i_slot_get(old_pg, 0, old_idx)
+  let kl = bt_i_r16(old_pg, coff)
+  let vl = bt_i_r16(old_pg, coff + 2)
+  let csz = 4 + kl + vl
+  let htop = r4_get32(htop_box, 0) - csz
+  r4_set32(htop_box, 0, htop)
+  r4_copy(buf, base + htop, old_pg, coff, csz)
+  bt_i_slot_set(buf, pg, dst_idx, htop)
+  r4_set32(buf, wb + 1, dst_idx + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_leaf_append_kv(buf: Int, pg: Int, key_h: Int, val_h: Int, htop_box: Int) -> Int {
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let dst_idx = r4_get32(buf, wb + 1)
+  let kl = r4_len(key_h)
+  let vl = r4_len(val_h)
+  let csz = 4 + kl + vl
+  let htop = r4_get32(htop_box, 0) - csz
+  r4_set32(htop_box, 0, htop)
+  bt_i_leaf_cell_write(buf, pg, htop, key_h, kl, val_h, vl)
+  bt_i_slot_set(buf, pg, dst_idx, htop)
+  r4_set32(buf, wb + 1, dst_idx + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_leaf_split_insert(db: Int, pg: Int, ins_idx: Int, replace: Int, key_h: Int, val_h: Int, prom_out: Int) -> Int {
+  let old_pg = bt_i_dup_slice(r4_get32(db, 0), pg * BTREE_PAGE_SIZE, BTREE_PAGE_SIZE)
+  let old_n = r4_get32(old_pg, 1)
+  let old_next = r4_get32(old_pg, 2)
+  let old_prev = r4_get32(old_pg, 3)
+  let new_pg = bt_i_alloc_page(db)
+  let buf = r4_get32(db, 0)
+  let m = old_n + (1 - replace)
+  let new_cost = 8 + r4_len(key_h) + r4_len(val_h)
+  let mut total = 0
+  let mut i = 0
+  while i < m {
+    if i == ins_idx {
+      total = total + new_cost
+    } else {
+      let oi = i
+      let mut src_i = oi
+      if oi > ins_idx {
+        src_i = oi - (1 - replace)
+      }
+      let coff = bt_i_slot_get(old_pg, 0, src_i)
+      total = total + 8 + bt_i_r16(old_pg, coff) + bt_i_r16(old_pg, coff + 2)
+    }
+    i = i + 1
+  }
+  let mut best_k = 1
+  let mut best_diff = 0x7FFFFFFF
+  let mut left_sz = 0
+  i = 0
+  while i < m - 1 {
+    let mut csz = new_cost
+    if i != ins_idx {
+      let mut src_i = i
+      if i > ins_idx {
+        src_i = i - (1 - replace)
+      }
+      let coff = bt_i_slot_get(old_pg, 0, src_i)
+      csz = 8 + bt_i_r16(old_pg, coff) + bt_i_r16(old_pg, coff + 2)
+    }
+    left_sz = left_sz + csz
+    let right_sz = total - left_sz
+    if left_sz <= BT_I_USABLE_BYTES && right_sz <= BT_I_USABLE_BYTES {
+      let mut diff = left_sz - right_sz
+      if diff < 0 {
+        diff = 0 - diff
+      }
+      if diff < best_diff {
+        best_diff = diff
+        best_k = i + 1
+      }
+    }
+    i = i + 1
+  }
+  bt_i_init_leaf_buf(buf, pg, new_pg, old_prev)
+  bt_i_init_leaf_buf(buf, new_pg, old_next, pg)
+  let lh = r4_alloc(4)
+  let rh = r4_alloc(4)
+  r4_set32(lh, 0, BT_I_BODY_END)
+  r4_set32(rh, 0, BT_I_BODY_END)
+  i = 0
+  while i < m {
+    let mut dst_pg = pg
+    let mut hbox = lh
+    if i >= best_k {
+      dst_pg = new_pg
+      hbox = rh
+    }
+    if i == ins_idx {
+      bt_i_leaf_append_kv(buf, dst_pg, key_h, val_h, hbox)
+    } else {
+      let mut src_i = i
+      if i > ins_idx {
+        src_i = i - (1 - replace)
+      }
+      bt_i_leaf_append_from_old(buf, dst_pg, old_pg, src_i, hbox)
+    }
+    i = i + 1
+  }
+  r4_free(lh)
+  r4_free(rh)
+  if old_next != 0 {
+    bt_i_pw_set(db, old_next, 3, new_pg)
+    bt_i_page_stamp(db, old_next)
+  }
+  let r_base = new_pg * BTREE_PAGE_SIZE
+  let p_coff = bt_i_slot_get(buf, new_pg, 0)
+  let p_klen = bt_i_r16(buf, r_base + p_coff)
+  r4_set32(prom_out, 0, bt_i_dup_slice(buf, r_base + p_coff + 4, p_klen))
+  bt_i_page_stamp(db, pg)
+  bt_i_page_stamp(db, new_pg)
+  r4_free(old_pg)
+  return new_pg
+}
+
+fn bt_i_int_append_from_old(buf: Int, pg: Int, old_pg: Int, old_idx: Int, htop_box: Int) -> Int {
+  let base = pg * BTREE_PAGE_SIZE
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let dst_idx = r4_get32(buf, wb + 1)
+  let coff = bt_i_slot_get(old_pg, 0, old_idx)
+  let kl = bt_i_r16(old_pg, coff + 4)
+  let csz = 6 + kl
+  let htop = r4_get32(htop_box, 0) - csz
+  r4_set32(htop_box, 0, htop)
+  r4_copy(buf, base + htop, old_pg, coff, csz)
+  bt_i_slot_set(buf, pg, dst_idx, htop)
+  r4_set32(buf, wb + 1, dst_idx + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_int_append_entry(buf: Int, pg: Int, child_right: Int, key_h: Int, htop_box: Int) -> Int {
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let dst_idx = r4_get32(buf, wb + 1)
+  let kl = r4_len(key_h)
+  let csz = 6 + kl
+  let htop = r4_get32(htop_box, 0) - csz
+  r4_set32(htop_box, 0, htop)
+  bt_i_int_cell_write(buf, pg, htop, child_right, key_h, 0, kl)
+  bt_i_slot_set(buf, pg, dst_idx, htop)
+  r4_set32(buf, wb + 1, dst_idx + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_int_split_insert(db: Int, pg: Int, ins_idx: Int, ins_key: Int, ins_right: Int, prom_out: Int) -> Int {
+  let old_pg = bt_i_dup_slice(r4_get32(db, 0), pg * BTREE_PAGE_SIZE, BTREE_PAGE_SIZE)
+  let old_n = r4_get32(old_pg, 1)
+  let old_left = r4_get32(old_pg, 2)
+  let new_pg = bt_i_alloc_page(db)
+  let buf = r4_get32(db, 0)
+  let m = old_n + 1
+  let new_cost = 10 + r4_len(ins_key)
+  let mut total = 0
+  let mut i = 0
+  while i < m {
+    if i == ins_idx {
+      total = total + new_cost
+    } else {
+      let mut src_i = i
+      if i > ins_idx {
+        src_i = i - 1
+      }
+      let coff = bt_i_slot_get(old_pg, 0, src_i)
+      total = total + 10 + bt_i_r16(old_pg, coff + 4)
+    }
+    i = i + 1
+  }
+  let mut best_k = 1
+  let mut best_diff = 0x7FFFFFFF
+  let mut left_sz = 0
+  i = 0
+  while i < m - 1 {
+    let mut csz = new_cost
+    if i != ins_idx {
+      let mut src_i = i
+      if i > ins_idx {
+        src_i = i - 1
+      }
+      let coff = bt_i_slot_get(old_pg, 0, src_i)
+      csz = 10 + bt_i_r16(old_pg, coff + 4)
+    }
+    if i >= 1 && i < m - 1 {
+      let right_sz = total - left_sz - csz
+      if left_sz <= BT_I_USABLE_BYTES && right_sz <= BT_I_USABLE_BYTES {
+        let mut diff = left_sz - right_sz
+        if diff < 0 {
+          diff = 0 - diff
+        }
+        if diff < best_diff {
+          best_diff = diff
+          best_k = i
+        }
+      }
+    }
+    left_sz = left_sz + csz
+    i = i + 1
+  }
+  let mut mid_child = ins_right
+  let mut mid_key = 0
+  if best_k == ins_idx {
+    mid_key = bt_i_dup_bytes(ins_key)
+  } else {
+    let mut msrc = best_k
+    if best_k > ins_idx {
+      msrc = best_k - 1
+    }
+    let mcoff = bt_i_slot_get(old_pg, 0, msrc)
+    mid_child = bt_i_r32(old_pg, mcoff)
+    let mkl = bt_i_r16(old_pg, mcoff + 4)
+    mid_key = bt_i_dup_slice(old_pg, mcoff + 6, mkl)
+  }
+  bt_i_init_int_buf(buf, pg, old_left)
+  bt_i_init_int_buf(buf, new_pg, mid_child)
+  let lh = r4_alloc(4)
+  let rh = r4_alloc(4)
+  r4_set32(lh, 0, BT_I_BODY_END)
+  r4_set32(rh, 0, BT_I_BODY_END)
+  i = 0
+  while i < m {
+    if i != best_k {
+      let mut dst_pg = pg
+      let mut hbox = lh
+      if i > best_k {
+        dst_pg = new_pg
+        hbox = rh
+      }
+      if i == ins_idx {
+        bt_i_int_append_entry(buf, dst_pg, ins_right, ins_key, hbox)
+      } else {
+        let mut src_i = i
+        if i > ins_idx {
+          src_i = i - 1
+        }
+        bt_i_int_append_from_old(buf, dst_pg, old_pg, src_i, hbox)
+      }
+    }
+    i = i + 1
+  }
+  r4_free(lh)
+  r4_free(rh)
+  r4_set32(prom_out, 0, mid_key)
+  bt_i_page_stamp(db, pg)
+  bt_i_page_stamp(db, new_pg)
+  r4_free(old_pg)
+  return new_pg
+}
+
+fn bt_i_find_leaf(db: Int, key_h: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  let mut pg = r4_get32(db, 3)
+  let mut depth = 0
+  while depth < BT_I_MAX_DEPTH {
+    let ptype = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE)
+    if ptype == BT_I_PAGE_LEAF {
+      return pg
+    }
+    if ptype != BT_I_PAGE_INTERNAL {
+      bt_i_die()
+    }
+    let ci = bt_i_int_search_child(buf, pg, key_h)
+    if ci < 0 {
+      pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    } else {
+      let coff = bt_i_slot_get(buf, pg, ci)
+      pg = bt_i_r32(buf, pg * BTREE_PAGE_SIZE + coff)
+    }
+    depth = depth + 1
+  }
+  bt_i_die()
+  return 0
+}
+
+fn bt_i_tree_get(db: Int, key_h: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  let pg = bt_i_find_leaf(db, key_h)
+  let fbox = r4_alloc(4)
+  let idx = bt_i_leaf_search(buf, pg, key_h, fbox)
+  let found = r4_get32(fbox, 0)
+  r4_free(fbox)
+  if found == 0 {
+    return -1
+  }
+  let base = pg * BTREE_PAGE_SIZE
+  let coff = bt_i_slot_get(buf, pg, idx)
+  let kl = bt_i_r16(buf, base + coff)
+  let vl = bt_i_r16(buf, base + coff + 2)
+  return bt_i_dup_slice(buf, base + coff + 4 + kl, vl)
+}
+
+fn bt_i_tree_has(db: Int, key_h: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  let pg = bt_i_find_leaf(db, key_h)
+  let fbox = r4_alloc(4)
+  bt_i_leaf_search(buf, pg, key_h, fbox)
+  let found = r4_get32(fbox, 0)
+  r4_free(fbox)
+  return found
+}
+
+fn bt_i_leaf_insert_fit(buf: Int, pg: Int, ins_idx: Int, replace: Int, key_h: Int, val_h: Int) -> Int {
+  let kl = r4_len(key_h)
+  let vl = r4_len(val_h)
+  let csz = 4 + kl + vl
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let mut htop = r4_get32(buf, wb + 4)
+  htop = htop - csz
+  bt_i_leaf_cell_write(buf, pg, htop, key_h, kl, val_h, vl)
+  if replace != 0 {
+    bt_i_slot_set(buf, pg, ins_idx, htop)
+    r4_set32(buf, wb + 4, htop)
+    return 0
+  }
+  let mut i = n
+  while i > ins_idx {
+    bt_i_slot_set(buf, pg, i, bt_i_slot_get(buf, pg, i - 1))
+    i = i - 1
+  }
+  bt_i_slot_set(buf, pg, ins_idx, htop)
+  r4_set32(buf, wb + 1, n + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_int_insert_fit(buf: Int, pg: Int, ins_idx: Int, key_h: Int, right_child: Int) -> Int {
+  let kl = r4_len(key_h)
+  let csz = 6 + kl
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let mut htop = r4_get32(buf, wb + 4)
+  htop = htop - csz
+  bt_i_int_cell_write(buf, pg, htop, right_child, key_h, 0, kl)
+  let mut i = n
+  while i > ins_idx {
+    bt_i_slot_set(buf, pg, i, bt_i_slot_get(buf, pg, i - 1))
+    i = i - 1
+  }
+  bt_i_slot_set(buf, pg, ins_idx, htop)
+  r4_set32(buf, wb + 1, n + 1)
+  r4_set32(buf, wb + 4, htop)
+  return 0
+}
+
+fn bt_i_promote_up(db: Int, path_pages: Int, path_idx: Int, depth: Int, prom_key_start: Int, right_pg_start: Int) -> Int {
+  let mut d = depth - 1
+  let mut pkey = prom_key_start
+  let mut rchild = right_pg_start
+  let prom_out = r4_alloc(4)
+  while d >= 0 {
+    let parent = r4_get32(path_pages, d)
+    let ins_idx = r4_get32(path_idx, d) + 1
+    let need = 4 + 6 + r4_len(pkey)
+    let mut buf = r4_get32(db, 0)
+    if bt_i_leaf_free_bytes(buf, parent) < need {
+      bt_i_int_compact_page(buf, parent)
+    }
+    if bt_i_leaf_free_bytes(buf, parent) >= need {
+      bt_i_int_insert_fit(buf, parent, ins_idx, pkey, rchild)
+      bt_i_page_stamp(db, parent)
+      r4_free(pkey)
+      r4_free(prom_out)
+      return 0
+    }
+    r4_set32(prom_out, 0, 0)
+    let new_parent = bt_i_int_split_insert(db, parent, ins_idx, pkey, rchild, prom_out)
+    r4_free(pkey)
+    pkey = r4_get32(prom_out, 0)
+    rchild = new_parent
+    d = d - 1
+  }
+  r4_free(prom_out)
+  let old_root = r4_get32(db, 3)
+  let new_root = bt_i_alloc_page(db)
+  let buf = r4_get32(db, 0)
+  bt_i_init_int_buf(buf, new_root, old_root)
+  bt_i_int_insert_fit(buf, new_root, 0, pkey, rchild)
+  r4_free(pkey)
+  bt_i_page_stamp(db, new_root)
+  r4_set32(db, 3, new_root)
+  bt_i_meta_sync_and_stamp(db)
+  return 0
+}
+
+fn bt_i_apply_put(db: Int, key_h: Int, val_h: Int) -> Int {
+  let path_pages = r4_alloc(BT_I_MAX_DEPTH * 4)
+  let path_idx = r4_alloc(BT_I_MAX_DEPTH * 4)
+  let mut buf = r4_get32(db, 0)
+  let mut pg = r4_get32(db, 3)
+  let mut depth = 0
+  while r4_get32(buf, pg * BT_I_WORDS_PER_PAGE) == BT_I_PAGE_INTERNAL {
+    if depth >= BT_I_MAX_DEPTH - 1 {
+      bt_i_die()
+    }
+    let ci = bt_i_int_search_child(buf, pg, key_h)
+    r4_set32(path_pages, depth, pg)
+    r4_set32(path_idx, depth, ci)
+    if ci < 0 {
+      pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    } else {
+      let coff = bt_i_slot_get(buf, pg, ci)
+      pg = bt_i_r32(buf, pg * BTREE_PAGE_SIZE + coff)
+    }
+    depth = depth + 1
+  }
+  if r4_get32(buf, pg * BT_I_WORDS_PER_PAGE) != BT_I_PAGE_LEAF {
+    bt_i_die()
+  }
+  let fbox = r4_alloc(4)
+  let idx = bt_i_leaf_search(buf, pg, key_h, fbox)
+  let found = r4_get32(fbox, 0)
+  r4_free(fbox)
+  let klen = r4_len(key_h)
+  let vlen = r4_len(val_h)
+  let csz = 4 + klen + vlen
+  let mut need = csz + 4
+  if found != 0 {
+    need = csz
+  }
+  if bt_i_leaf_free_bytes(buf, pg) < need {
+    if found != 0 {
+      let base = pg * BTREE_PAGE_SIZE
+      let coff = bt_i_slot_get(buf, pg, idx)
+      let old_kl = bt_i_r16(buf, base + coff)
+      let old_vl = bt_i_r16(buf, base + coff + 2)
+      let old_csz = 4 + old_kl + old_vl
+      if csz <= old_csz {
+        bt_i_leaf_cell_write(buf, pg, coff, key_h, klen, val_h, vlen)
+        bt_i_page_stamp(db, pg)
+        r4_free(path_pages)
+        r4_free(path_idx)
+        return 0
+      }
+    }
+    bt_i_leaf_compact_page(buf, pg)
+  }
+  if bt_i_leaf_free_bytes(buf, pg) >= need {
+    bt_i_leaf_insert_fit(buf, pg, idx, found, key_h, val_h)
+    bt_i_page_stamp(db, pg)
+    r4_free(path_pages)
+    r4_free(path_idx)
+    if found == 0 {
+      r4_set32(db, 4, r4_get32(db, 4) + 1)
+      bt_i_meta_sync_and_stamp(db)
+      return 1
+    }
+    return 0
+  }
+  let prom_out = r4_alloc(4)
+  let new_leaf = bt_i_leaf_split_insert(db, pg, idx, found, key_h, val_h, prom_out)
+  let pkey = r4_get32(prom_out, 0)
+  r4_free(prom_out)
+  if found == 0 {
+    r4_set32(db, 4, r4_get32(db, 4) + 1)
+  }
+  bt_i_promote_up(db, path_pages, path_idx, depth, pkey, new_leaf)
+  bt_i_meta_sync_and_stamp(db)
+  r4_free(path_pages)
+  r4_free(path_idx)
+  if found == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn bt_i_slot_delete(buf: Int, pg: Int, idx: Int) -> Int {
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let mut i = idx
+  while i < n - 1 {
+    bt_i_slot_set(buf, pg, i, bt_i_slot_get(buf, pg, i + 1))
+    i = i + 1
+  }
+  r4_set32(buf, wb + 1, n - 1)
+  return 0
+}
+
+fn bt_i_replace_child_ptr(buf: Int, pg: Int, ci: Int, new_child: Int) -> Int {
+  if ci < 0 {
+    r4_set32(buf, pg * BT_I_WORDS_PER_PAGE + 2, new_child)
+    return 0
+  }
+  let coff = bt_i_slot_get(buf, pg, ci)
+  bt_i_w32(buf, pg * BTREE_PAGE_SIZE + coff, new_child)
+  return 0
+}
+
+fn bt_i_apply_del(db: Int, key_h: Int) -> Int {
+  let path_pages = r4_alloc(BT_I_MAX_DEPTH * 4)
+  let path_idx = r4_alloc(BT_I_MAX_DEPTH * 4)
+  let buf = r4_get32(db, 0)
+  let mut pg = r4_get32(db, 3)
+  let mut depth = 0
+  while r4_get32(buf, pg * BT_I_WORDS_PER_PAGE) == BT_I_PAGE_INTERNAL {
+    if depth >= BT_I_MAX_DEPTH - 1 {
+      bt_i_die()
+    }
+    let ci = bt_i_int_search_child(buf, pg, key_h)
+    r4_set32(path_pages, depth, pg)
+    r4_set32(path_idx, depth, ci)
+    if ci < 0 {
+      pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    } else {
+      let coff = bt_i_slot_get(buf, pg, ci)
+      pg = bt_i_r32(buf, pg * BTREE_PAGE_SIZE + coff)
+    }
+    depth = depth + 1
+  }
+  let fbox = r4_alloc(4)
+  let idx = bt_i_leaf_search(buf, pg, key_h, fbox)
+  let found = r4_get32(fbox, 0)
+  r4_free(fbox)
+  if found == 0 {
+    r4_free(path_pages)
+    r4_free(path_idx)
+    return 0
+  }
+  bt_i_slot_delete(buf, pg, idx)
+  r4_set32(db, 4, r4_get32(db, 4) - 1)
+  let remaining = bt_i_pw(db, pg, 1)
+  if remaining > 0 || depth == 0 {
+    bt_i_page_stamp(db, pg)
+    bt_i_meta_sync_and_stamp(db)
+    r4_free(path_pages)
+    r4_free(path_idx)
+    return 1
+  }
+  // Empty non-root leaf: unlink from doubly linked list and free it.
+  let next_l = bt_i_pw(db, pg, 2)
+  let prev_l = bt_i_pw(db, pg, 3)
+  if prev_l != 0 {
+    bt_i_pw_set(db, prev_l, 2, next_l)
+    bt_i_page_stamp(db, prev_l)
+  }
+  if next_l != 0 {
+    bt_i_pw_set(db, next_l, 3, prev_l)
+    bt_i_page_stamp(db, next_l)
+  }
+  bt_i_free_page(db, pg)
+  let d = depth - 1
+  let parent = r4_get32(path_pages, d)
+  let ci = r4_get32(path_idx, d)
+  let b2 = r4_get32(db, 0)
+  if ci < 0 {
+    let first_coff = bt_i_slot_get(b2, parent, 0)
+    let promoted_left = bt_i_r32(b2, parent * BTREE_PAGE_SIZE + first_coff)
+    r4_set32(b2, parent * BT_I_WORDS_PER_PAGE + 2, promoted_left)
+    bt_i_slot_delete(b2, parent, 0)
+  } else {
+    bt_i_slot_delete(b2, parent, ci)
+  }
+  let p_rem = bt_i_pw(db, parent, 1)
+  if p_rem > 0 {
+    bt_i_page_stamp(db, parent)
+  } else {
+    let sole_child = bt_i_pw(db, parent, 2)
+    bt_i_free_page(db, parent)
+    if d == 0 {
+      r4_set32(db, 3, sole_child)
+    } else {
+      let gp = r4_get32(path_pages, d - 1)
+      let gp_ci = r4_get32(path_idx, d - 1)
+      bt_i_replace_child_ptr(r4_get32(db, 0), gp, gp_ci, sole_child)
+      bt_i_page_stamp(db, gp)
+    }
+  }
+  bt_i_meta_sync_and_stamp(db)
+  r4_free(path_pages)
+  r4_free(path_idx)
+  return 1
+}
+
+// ============================================================================
+// Write-Ahead Log (WAL) Encoding, Flushing & Crash Recovery
+// ============================================================================
+
+fn bt_i_wal_reserve(db: Int, extra: Int) -> Int {
+  let wbuf = r4_get32(db, 9)
+  let wlen = r4_get32(db, 10)
+  let wcap = r4_len(wbuf)
+  let need = wlen + extra
+  if need <= wcap {
+    return 0
+  }
+  let mut new_cap = wcap
+  if new_cap < 4096 {
+    new_cap = 4096
+  }
+  while new_cap < need {
+    new_cap = new_cap * 2
+  }
+  r4_realloc(wbuf, new_cap)
+  return 0
+}
+
+fn bt_i_wal_reset_hdr(db: Int) -> Int {
+  let wbuf = r4_get32(db, 9)
+  if r4_len(wbuf) < BT_I_WAL_HDR_BYTES {
+    r4_realloc(wbuf, 4096)
+  }
+  let tbl = r4_get32(db, 11)
+  let base_seq = r4_get32(db, 5)
+  bt_i_w32(wbuf, 0, BT_I_WAL_MAGIC)
+  bt_i_w32(wbuf, 4, BT_I_VERSION)
+  bt_i_w32(wbuf, 8, base_seq)
+  let hcrc = bt_i_crc32(tbl, wbuf, 0, 12)
+  bt_i_w32(wbuf, 12, hcrc)
+  r4_set32(db, 10, BT_I_WAL_HDR_BYTES)
+  return 0
+}
+
+fn bt_i_wal_append_rec(db: Int, seq: Int, op: Int, key_h: Int, val_h: Int) -> Int {
+  let mut klen = 0
+  if key_h > 0 {
+    klen = r4_len(key_h)
+  }
+  let mut vlen = 0
+  if val_h > 0 {
+    vlen = r4_len(val_h)
+  }
+  let rsz = 17 + klen + vlen
+  bt_i_wal_reserve(db, rsz)
+  let wbuf = r4_get32(db, 9)
+  let pos = r4_get32(db, 10)
+  let tbl = r4_get32(db, 11)
+  bt_i_w32(wbuf, pos, BT_I_REC_MAGIC)
+  bt_i_w32(wbuf, pos + 4, seq)
+  r4_set8(wbuf, pos + 8, op & 255)
+  bt_i_w16(wbuf, pos + 9, klen)
+  bt_i_w16(wbuf, pos + 11, vlen)
+  if klen > 0 {
+    r4_copy(wbuf, pos + 13, key_h, 0, klen)
+  }
+  if vlen > 0 {
+    r4_copy(wbuf, pos + 13 + klen, val_h, 0, vlen)
+  }
+  let rcrc = bt_i_crc32(tbl, wbuf, pos + 4, 9 + klen + vlen)
+  bt_i_w32(wbuf, pos + 13 + klen + vlen, rcrc)
+  r4_set32(db, 10, pos + rsz)
+  return 0
+}
+
+fn bt_i_wal_flush(db: Int) -> Int {
+  let wal_path = r4_get32(db, 8)
+  let wbuf = r4_get32(db, 9)
+  let wlen = r4_get32(db, 10)
+  if r4_len(wbuf) == wlen {
+    if r4_file_write(wal_path, wbuf) != 0 {
+      bt_i_die()
+    }
+    return 0
+  }
+  let out = bt_i_dup_slice(wbuf, 0, wlen)
+  let rc = r4_file_write(wal_path, out)
+  r4_free(out)
+  if rc != 0 {
+    bt_i_die()
+  }
+  return 0
+}
+
+fn bt_i_tx_ops_new() -> Int {
+  let tx = r4_alloc(12)
+  r4_set32(tx, 0, 0)
+  r4_set32(tx, 1, 16)
+  r4_set32(tx, 2, r4_alloc(16 * 12))
+  return tx
+}
+
+fn bt_i_tx_ops_push(tx: Int, op: Int, key_h: Int, val_h: Int) -> Int {
+  let cnt = r4_get32(tx, 0)
+  let cap = r4_get32(tx, 1)
+  let arr = r4_get32(tx, 2)
+  if cnt == cap {
+    let ncap = cap * 2
+    r4_realloc(arr, ncap * 12)
+    r4_set32(tx, 1, ncap)
+  }
+  let kdup = bt_i_dup_bytes(key_h)
+  let mut vdup = 0
+  if op == BT_I_OP_PUT {
+    vdup = bt_i_dup_bytes(val_h)
+  }
+  r4_set32(arr, cnt * 3, op)
+  r4_set32(arr, cnt * 3 + 1, kdup)
+  r4_set32(arr, cnt * 3 + 2, vdup)
+  r4_set32(tx, 0, cnt + 1)
+  return 0
+}
+
+fn bt_i_tx_ops_free(tx: Int) -> Int {
+  if tx <= 0 {
+    return 0
+  }
+  let cnt = r4_get32(tx, 0)
+  let arr = r4_get32(tx, 2)
+  let mut i = 0
+  while i < cnt {
+    let kh = r4_get32(arr, i * 3 + 1)
+    let vh = r4_get32(arr, i * 3 + 2)
+    if kh > 0 {
+      r4_free(kh)
+    }
+    if vh > 0 {
+      r4_free(vh)
+    }
+    i = i + 1
+  }
+  r4_free(arr)
+  r4_free(tx)
+  return 0
+}
+
+fn bt_i_tx_ops_clear(tx: Int) -> Int {
+  let cnt = r4_get32(tx, 0)
+  let arr = r4_get32(tx, 2)
+  let mut i = 0
+  while i < cnt {
+    let kh = r4_get32(arr, i * 3 + 1)
+    let vh = r4_get32(arr, i * 3 + 2)
+    if kh > 0 {
+      r4_free(kh)
+    }
+    if vh > 0 {
+      r4_free(vh)
+    }
+    i = i + 1
+  }
+  r4_set32(tx, 0, 0)
+  return 0
+}
+
+// Returns slot index in tx_ops searching backwards, or -1 if absent.
+fn bt_i_tx_ops_find(tx: Int, key_h: Int) -> Int {
+  let cnt = r4_get32(tx, 0)
+  let arr = r4_get32(tx, 2)
+  let mut i = cnt - 1
+  while i >= 0 {
+    let kh = r4_get32(arr, i * 3 + 1)
+    if bt_i_cmp_handles(kh, key_h) == 0 {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+fn bt_i_validate_main_db(tbl: Int, buf: Int) -> Int {
+  let sz = r4_len(buf)
+  if sz < BTREE_PAGE_SIZE || (sz % BTREE_PAGE_SIZE) != 0 {
+    bt_i_die()
+  }
+  let npages = sz / BTREE_PAGE_SIZE
+  if npages < 2 {
+    bt_i_die()
+  }
+  bt_i_page_check_crc(tbl, buf, 0)
+  let magic = r4_get32(buf, 0)
+  let ver = r4_get32(buf, 1)
+  let psz = r4_get32(buf, 2)
+  let root_pg = r4_get32(buf, 3)
+  let pcnt = r4_get32(buf, 4)
+  let fhead = r4_get32(buf, 7)
+  if magic != BT_I_META_MAGIC || ver != BT_I_VERSION || psz != BTREE_PAGE_SIZE {
+    bt_i_die()
+  }
+  if pcnt != npages || root_pg < 1 || root_pg >= npages {
+    bt_i_die()
+  }
+  if fhead < 0 || fhead >= npages {
+    bt_i_die()
+  }
+  let mut p = 1
+  while p < npages {
+    bt_i_page_check_crc(tbl, buf, p)
+    let pt = r4_get32(buf, p * BT_I_WORDS_PER_PAGE)
+    if pt != BT_I_PAGE_INTERNAL && pt != BT_I_PAGE_LEAF && pt != BT_I_PAGE_FREE {
+      bt_i_die()
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+fn bt_i_wal_replay(db: Int) -> Int {
+  let wal_path = r4_get32(db, 8)
+  if r4_file_exists(wal_path) == 0 {
+    bt_i_wal_reset_hdr(db)
+    return 0
+  }
+  let raw = r4_file_read(wal_path)
+  if raw < 0 {
+    bt_i_die()
+  }
+  let wlen = r4_len(raw)
+  if wlen == 0 {
+    r4_free(raw)
+    bt_i_wal_reset_hdr(db)
+    return 0
+  }
+  if wlen < BT_I_WAL_HDR_BYTES {
+    r4_free(raw)
+    bt_i_die()
+  }
+  let tbl = r4_get32(db, 11)
+  let magic = bt_i_r32(raw, 0)
+  let ver = bt_i_r32(raw, 4)
+  let hcrc = bt_i_r32(raw, 12)
+  let expect_hcrc = bt_i_crc32(tbl, raw, 0, 12)
+  if magic != BT_I_WAL_MAGIC || ver != BT_I_VERSION || hcrc != expect_hcrc {
+    r4_free(raw)
+    bt_i_die()
+  }
+  let pending = bt_i_tx_ops_new()
+  let mut pending_seq = 0
+  let mut pos = BT_I_WAL_HDR_BYTES
+  let mut recovered = 0
+  let mut had_tail = 0
+  while pos < wlen {
+    if wlen - pos < 17 {
+      had_tail = 1
+      break
+    }
+    let rm = bt_i_r32(raw, pos)
+    if rm != BT_I_REC_MAGIC {
+      bt_i_tx_ops_free(pending)
+      r4_free(raw)
+      bt_i_die()
+    }
+    let rseq = bt_i_r32(raw, pos + 4)
+    let op = r4_get8(raw, pos + 8) & 255
+    let kl = bt_i_r16(raw, pos + 9)
+    let vl = bt_i_r16(raw, pos + 11)
+    if (op != BT_I_OP_PUT && op != BT_I_OP_DEL && op != BT_I_OP_COMMIT) || kl > BT_I_MAX_KEY_LEN || vl > BT_I_MAX_VAL_LEN {
+      bt_i_tx_ops_free(pending)
+      r4_free(raw)
+      bt_i_die()
+    }
+    if op == BT_I_OP_DEL && vl != 0 {
+      bt_i_tx_ops_free(pending)
+      r4_free(raw)
+      bt_i_die()
+    }
+    if op == BT_I_OP_COMMIT && (kl != 0 || vl != 0) {
+      bt_i_tx_ops_free(pending)
+      r4_free(raw)
+      bt_i_die()
+    }
+    let rsz = 17 + kl + vl
+    if wlen - pos < rsz {
+      had_tail = 1
+      break
+    }
+    let rcrc = bt_i_r32(raw, pos + 13 + kl + vl)
+    let expect_rcrc = bt_i_crc32(tbl, raw, pos + 4, 9 + kl + vl)
+    if rcrc != expect_rcrc {
+      bt_i_tx_ops_free(pending)
+      r4_free(raw)
+      bt_i_die()
+    }
+    if op == BT_I_OP_PUT || op == BT_I_OP_DEL {
+      if r4_get32(pending, 0) > 0 && rseq != pending_seq {
+        bt_i_tx_ops_clear(pending)
+        had_tail = 1
+      }
+      pending_seq = rseq
+      let kh = bt_i_dup_slice(raw, pos + 13, kl)
+      let mut vh = 0
+      if op == BT_I_OP_PUT {
+        vh = bt_i_dup_slice(raw, pos + 13 + kl, vl)
+      }
+      bt_i_tx_ops_push(pending, op, kh, vh)
+      r4_free(kh)
+      if vh > 0 {
+        r4_free(vh)
+      }
+    } else {
+      let cur_seq = r4_get32(db, 5)
+      if rseq > cur_seq && rseq == pending_seq && r4_get32(pending, 0) > 0 {
+        let pcnt = r4_get32(pending, 0)
+        let parr = r4_get32(pending, 2)
+        let mut i = 0
+        while i < pcnt {
+          let pop = r4_get32(parr, i * 3)
+          let pkh = r4_get32(parr, i * 3 + 1)
+          let pvh = r4_get32(parr, i * 3 + 2)
+          if pop == BT_I_OP_PUT {
+            bt_i_apply_put(db, pkh, pvh)
+          } else {
+            bt_i_apply_del(db, pkh)
+          }
+          i = i + 1
+        }
+        r4_set32(db, 5, rseq)
+        bt_i_meta_sync_and_stamp(db)
+        recovered = 1
+      }
+      bt_i_tx_ops_clear(pending)
+      pending_seq = 0
+    }
+    pos = pos + rsz
+  }
+  if r4_get32(pending, 0) > 0 {
+    had_tail = 1
+  }
+  bt_i_tx_ops_free(pending)
+  r4_free(raw)
+  if recovered != 0 {
+    r4_set32(db, 12, 1)
+    btree_checkpoint(db)
+  } else {
+    bt_i_wal_reset_hdr(db)
+    if had_tail != 0 {
+      r4_set32(db, 12, 1)
+    }
+  }
+  return 0
+}
+
+// ============================================================================
+// Verification & Compaction Helpers
+// ============================================================================
+
+fn bt_i_find_leftmost_leaf(db: Int) -> Int {
+  let buf = r4_get32(db, 0)
+  let mut pg = r4_get32(db, 3)
+  let mut depth = 0
+  while depth < BT_I_MAX_DEPTH {
+    let ptype = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE)
+    if ptype == BT_I_PAGE_LEAF {
+      return pg
+    }
+    if ptype != BT_I_PAGE_INTERNAL {
+      bt_i_die()
+    }
+    pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    depth = depth + 1
+  }
+  bt_i_die()
+  return 0
+}
+
+fn bt_i_verify_node(db: Int, pg: Int, is_root: Int, lo_k: Int, hi_k: Int, visited: Int, stats: Int, depth: Int) -> Int {
+  if depth >= BT_I_MAX_DEPTH {
+    bt_i_die()
+  }
+  let npages = r4_get32(db, 2)
+  if pg < 1 || pg >= npages {
+    bt_i_die()
+  }
+  if r4_get8(visited, pg) != 0 {
+    bt_i_die()
+  }
+  r4_set8(visited, pg, 1)
+  r4_set32(stats, 0, r4_get32(stats, 0) + 1)
+  let buf = r4_get32(db, 0)
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let base = pg * BTREE_PAGE_SIZE
+  let ptype = r4_get32(buf, wb)
+  let n = r4_get32(buf, wb + 1)
+  let htop = r4_get32(buf, wb + 4)
+  if htop < BT_I_HDR_BYTES + n * 4 || htop > BT_I_BODY_END {
+    bt_i_die()
+  }
+  if ptype == BT_I_PAGE_LEAF {
+    if is_root == 0 && n < 1 {
+      bt_i_die()
+    }
+    r4_set32(stats, 1, r4_get32(stats, 1) + 1)
+    r4_set32(stats, 2, r4_get32(stats, 2) + n)
+    let mut prev_k = 0
+    let mut i = 0
+    while i < n {
+      let coff = bt_i_slot_get(buf, pg, i)
+      if coff < htop || coff + 4 > BT_I_BODY_END {
+        bt_i_die()
+      }
+      let kl = bt_i_r16(buf, base + coff)
+      let vl = bt_i_r16(buf, base + coff + 2)
+      if kl > BT_I_MAX_KEY_LEN || vl > BT_I_MAX_VAL_LEN || coff + 4 + kl + vl > BT_I_BODY_END {
+        bt_i_die()
+      }
+      let cur_k = bt_i_dup_slice(buf, base + coff + 4, kl)
+      if lo_k > 0 && bt_i_cmp_handles(cur_k, lo_k) < 0 {
+        r4_free(cur_k)
+        bt_i_die()
+      }
+      if hi_k > 0 && bt_i_cmp_handles(cur_k, hi_k) >= 0 {
+        r4_free(cur_k)
+        bt_i_die()
+      }
+      if prev_k > 0 {
+        if bt_i_cmp_handles(prev_k, cur_k) >= 0 {
+          r4_free(prev_k)
+          r4_free(cur_k)
+          bt_i_die()
+        }
+        r4_free(prev_k)
+      }
+      prev_k = cur_k
+      i = i + 1
+    }
+    if prev_k > 0 {
+      r4_free(prev_k)
+    }
+    return 0
+  }
+  if ptype != BT_I_PAGE_INTERNAL || n < 1 {
+    bt_i_die()
+  }
+  // Collect child pointers and separator keys locally before recursing.
+  let seps = r4_alloc(n * 4)
+  let childs = r4_alloc((n + 1) * 4)
+  r4_set32(childs, 0, r4_get32(buf, wb + 2))
+  let mut i = 0
+  while i < n {
+    let coff = bt_i_slot_get(buf, pg, i)
+    if coff < htop || coff + 6 > BT_I_BODY_END {
+      bt_i_die()
+    }
+    let ch = bt_i_r32(buf, base + coff)
+    let kl = bt_i_r16(buf, base + coff + 4)
+    if kl > BT_I_MAX_KEY_LEN || coff + 6 + kl > BT_I_BODY_END {
+      bt_i_die()
+    }
+    let sk = bt_i_dup_slice(buf, base + coff + 6, kl)
+    if i > 0 {
+      let psk = r4_get32(seps, i - 1)
+      if bt_i_cmp_handles(psk, sk) >= 0 {
+        bt_i_die()
+      }
+    }
+    r4_set32(seps, i, sk)
+    r4_set32(childs, i + 1, ch)
+    i = i + 1
+  }
+  i = 0
+  while i <= n {
+    let mut clo = lo_k
+    let mut chi = hi_k
+    if i > 0 {
+      clo = r4_get32(seps, i - 1)
+    }
+    if i < n {
+      chi = r4_get32(seps, i)
+    }
+    bt_i_verify_node(db, r4_get32(childs, i), 0, clo, chi, visited, stats, depth + 1)
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    r4_free(r4_get32(seps, i))
+    i = i + 1
+  }
+  r4_free(seps)
+  r4_free(childs)
+  return 0
+}
+
+fn bt_i_first_key_of_page(buf: Int, pg: Int) -> Int {
+  let mut cur = pg
+  let mut depth = 0
+  while depth < BT_I_MAX_DEPTH {
+    let wb = cur * BT_I_WORDS_PER_PAGE
+    let pt = r4_get32(buf, wb)
+    if pt == BT_I_PAGE_LEAF {
+      let base = cur * BTREE_PAGE_SIZE
+      let coff = bt_i_slot_get(buf, cur, 0)
+      let kl = bt_i_r16(buf, base + coff)
+      return bt_i_dup_slice(buf, base + coff + 4, kl)
+    }
+    cur = r4_get32(buf, wb + 2)
+    depth = depth + 1
+  }
+  bt_i_die()
+  return 0
+}
+
+fn bt_i_int_add_child_from_list(buf: Int, pg: Int, child_pg: Int, htop_box: Int) -> Int {
+  let key_h = bt_i_first_key_of_page(buf, child_pg)
+  let kl = r4_len(key_h)
+  let csz = 6 + kl
+  let wb = pg * BT_I_WORDS_PER_PAGE
+  let n = r4_get32(buf, wb + 1)
+  let free_b = r4_get32(htop_box, 0) - (BT_I_HDR_BYTES + n * 4)
+  if free_b < 4 + csz {
+    r4_free(key_h)
+    return 0
+  }
+  let htop = r4_get32(htop_box, 0) - csz
+  r4_set32(htop_box, 0, htop)
+  bt_i_int_cell_write(buf, pg, htop, child_pg, key_h, 0, kl)
+  bt_i_slot_set(buf, pg, n, htop)
+  r4_set32(buf, wb + 1, n + 1)
+  r4_set32(buf, wb + 4, htop)
+  r4_free(key_h)
+  return 1
+}
+
+// Re-packs a flat array of child page IDs into contiguous internal pages above them.
+fn bt_i_compact_build_level(nbuf: Int, tbl: Int, next_pg_box: Int, level_pgs: Int, level_cnt: Int, out_pgs: Int) -> Int {
+  let hbox = r4_alloc(4)
+  let mut out_cnt = 0
+  let mut i = 0
+  while i < level_cnt {
+    let cur_pg = r4_get32(next_pg_box, 0)
+    r4_set32(next_pg_box, 0, cur_pg + 1)
+    let left_child = r4_get32(level_pgs, i)
+    bt_i_init_int_buf(nbuf, cur_pg, left_child)
+    r4_set32(hbox, 0, BT_I_BODY_END)
+    i = i + 1
+    while i < level_cnt {
+      // Avoid stranding a single trailing child for the next sibling internal page.
+      if i == level_cnt - 1 && r4_get32(nbuf, cur_pg * BT_I_WORDS_PER_PAGE + 1) >= 1 {
+        let ch = r4_get32(level_pgs, i)
+        if bt_i_int_add_child_from_list(nbuf, cur_pg, ch, hbox) != 0 {
+          i = i + 1
+        }
+        break
+      }
+      if i == level_cnt - 2 && r4_get32(nbuf, cur_pg * BT_I_WORDS_PER_PAGE + 1) >= 1 {
+        let ch1 = r4_get32(level_pgs, i)
+        let ch2 = r4_get32(level_pgs, i + 1)
+        let k1 = bt_i_first_key_of_page(nbuf, ch1)
+        let k2 = bt_i_first_key_of_page(nbuf, ch2)
+        let ncur = r4_get32(nbuf, cur_pg * BT_I_WORDS_PER_PAGE + 1)
+        let free_b = r4_get32(hbox, 0) - (BT_I_HDR_BYTES + ncur * 4)
+        let both_need = (10 + r4_len(k1)) + (10 + r4_len(k2))
+        r4_free(k1)
+        r4_free(k2)
+        if free_b < both_need {
+          break
+        }
+      }
+      let ch = r4_get32(level_pgs, i)
+      if bt_i_int_add_child_from_list(nbuf, cur_pg, ch, hbox) == 0 {
+        break
+      }
+      i = i + 1
+    }
+    let crc = bt_i_crc32(tbl, nbuf, cur_pg * BTREE_PAGE_SIZE, BT_I_BODY_END)
+    r4_set32(nbuf, cur_pg * BT_I_WORDS_PER_PAGE + BT_I_CRC_WORD, crc)
+    r4_set32(out_pgs, out_cnt, cur_pg)
+    out_cnt = out_cnt + 1
+  }
+  r4_free(hbox)
+  return out_cnt
+}
+
+// ============================================================================
+// Public API
+// ============================================================================
+
+export fn btree_open(path_h: Int) -> Int {
+  if path_h <= 0 || r4_len(path_h) == 0 {
+    bt_i_die()
+  }
+  let db = r4_alloc(64)
+  let tbl = bt_i_crc_table_new()
+  let path_dup = bt_i_dup_bytes(path_h)
+  let wal_path = bt_i_make_wal_path(path_h)
+  let wbuf = r4_alloc(4096)
+  r4_set32(db, 7, path_dup)
+  r4_set32(db, 8, wal_path)
+  r4_set32(db, 9, wbuf)
+  r4_set32(db, 10, 0)
+  r4_set32(db, 11, tbl)
+  r4_set32(db, 12, 0)
+  r4_set32(db, 13, 0)
+  r4_set32(db, 14, 0)
+  r4_set32(db, 15, 0)
+  if r4_file_exists(path_dup) == 0 {
+    let pbuf = r4_alloc(2 * BTREE_PAGE_SIZE)
+    bt_i_zero_bytes(pbuf, 0, BTREE_PAGE_SIZE)
+    bt_i_init_leaf_buf(pbuf, 1, 0, 0)
+    r4_set32(db, 0, pbuf)
+    r4_set32(db, 1, 2)
+    r4_set32(db, 2, 2)
+    r4_set32(db, 3, 1)
+    r4_set32(db, 4, 0)
+    r4_set32(db, 5, 0)
+    r4_set32(db, 6, 0)
+    bt_i_page_stamp(db, 1)
+    bt_i_meta_sync_and_stamp(db)
+    bt_i_wal_reset_hdr(db)
+    if r4_file_write(path_dup, pbuf) != 0 {
+      bt_i_die()
+    }
+    bt_i_wal_flush(db)
+    return db
+  }
+  let pbuf = r4_file_read(path_dup)
+  if pbuf < 0 {
+    bt_i_die()
+  }
+  bt_i_validate_main_db(tbl, pbuf)
+  let npages = r4_get32(pbuf, 4)
+  r4_set32(db, 0, pbuf)
+  r4_set32(db, 1, npages)
+  r4_set32(db, 2, npages)
+  r4_set32(db, 3, r4_get32(pbuf, 3))
+  r4_set32(db, 4, r4_get32(pbuf, 5))
+  r4_set32(db, 5, r4_get32(pbuf, 6))
+  r4_set32(db, 6, r4_get32(pbuf, 7))
+  bt_i_wal_replay(db)
+  return db
+}
+
+export fn btree_checkpoint(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  bt_i_meta_sync_and_stamp(db)
+  let path_dup = r4_get32(db, 7)
+  let pbuf = r4_get32(db, 0)
+  let pcnt = r4_get32(db, 2)
+  let need_bytes = pcnt * BTREE_PAGE_SIZE
+  if r4_len(pbuf) == need_bytes {
+    if r4_file_write(path_dup, pbuf) != 0 {
+      bt_i_die()
+    }
+  } else {
+    let out = bt_i_dup_slice(pbuf, 0, need_bytes)
+    let rc = r4_file_write(path_dup, out)
+    r4_free(out)
+    if rc != 0 {
+      bt_i_die()
+    }
+  }
+  bt_i_wal_reset_hdr(db)
+  bt_i_wal_flush(db)
+  r4_set32(db, 12, 0)
+  return 0
+}
+
+export fn btree_close(db: Int) -> Int {
+  if db <= 0 {
+    return 0
+  }
+  if r4_get32(db, 13) != 0 {
+    btree_rollback(db)
+  }
+  if r4_get32(db, 12) != 0 {
+    btree_checkpoint(db)
+  }
+  let tx = r4_get32(db, 14)
+  if tx > 0 {
+    bt_i_tx_ops_free(tx)
+  }
+  r4_free(r4_get32(db, 0))
+  r4_free(r4_get32(db, 7))
+  r4_free(r4_get32(db, 8))
+  r4_free(r4_get32(db, 9))
+  r4_free(r4_get32(db, 11))
+  r4_free(db)
+  return 0
+}
+
+export fn btree_begin(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  if r4_get32(db, 13) != 0 {
+    return -1
+  }
+  r4_set32(db, 13, 1)
+  r4_set32(db, 14, bt_i_tx_ops_new())
+  r4_set32(db, 15, 0)
+  return 0
+}
+
+export fn btree_commit(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  if r4_get32(db, 13) == 0 {
+    return -1
+  }
+  let tx = r4_get32(db, 14)
+  let cnt = r4_get32(tx, 0)
+  if cnt == 0 {
+    bt_i_tx_ops_free(tx)
+    r4_set32(db, 13, 0)
+    r4_set32(db, 14, 0)
+    r4_set32(db, 15, 0)
+    return 0
+  }
+  let new_seq = r4_get32(db, 5) + 1
+  let arr = r4_get32(tx, 2)
+  let mut i = 0
+  while i < cnt {
+    let op = r4_get32(arr, i * 3)
+    let kh = r4_get32(arr, i * 3 + 1)
+    let vh = r4_get32(arr, i * 3 + 2)
+    bt_i_wal_append_rec(db, new_seq, op, kh, vh)
+    i = i + 1
+  }
+  bt_i_wal_append_rec(db, new_seq, BT_I_OP_COMMIT, 0, 0)
+  bt_i_wal_flush(db)
+  i = 0
+  while i < cnt {
+    let op = r4_get32(arr, i * 3)
+    let kh = r4_get32(arr, i * 3 + 1)
+    let vh = r4_get32(arr, i * 3 + 2)
+    if op == BT_I_OP_PUT {
+      bt_i_apply_put(db, kh, vh)
+    } else {
+      bt_i_apply_del(db, kh)
+    }
+    i = i + 1
+  }
+  r4_set32(db, 5, new_seq)
+  bt_i_meta_sync_and_stamp(db)
+  r4_set32(db, 12, 1)
+  bt_i_tx_ops_free(tx)
+  r4_set32(db, 13, 0)
+  r4_set32(db, 14, 0)
+  r4_set32(db, 15, 0)
+  if r4_get32(db, 10) >= BT_I_AUTO_CHECKPOINT_WAL {
+    btree_checkpoint(db)
+  }
+  return 0
+}
+
+export fn btree_rollback(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  if r4_get32(db, 13) == 0 {
+    return -1
+  }
+  bt_i_tx_ops_free(r4_get32(db, 14))
+  r4_set32(db, 13, 0)
+  r4_set32(db, 14, 0)
+  r4_set32(db, 15, 0)
+  return 0
+}
+
+export fn btree_put(db: Int, key_h: Int, val_h: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  bt_i_check_kv(key_h, val_h, 1)
+  if r4_get32(db, 13) != 0 {
+    let tx = r4_get32(db, 14)
+    let ti = bt_i_tx_ops_find(tx, key_h)
+    let mut existed = 0
+    if ti >= 0 {
+      let arr = r4_get32(tx, 2)
+      if r4_get32(arr, ti * 3) == BT_I_OP_PUT {
+        existed = 1
+      }
+    } else {
+      existed = bt_i_tree_has(db, key_h)
+    }
+    bt_i_tx_ops_push(tx, BT_I_OP_PUT, key_h, val_h)
+    if existed == 0 {
+      r4_set32(db, 15, r4_get32(db, 15) + 1)
+      return 1
+    }
+    return 0
+  }
+  let new_seq = r4_get32(db, 5) + 1
+  bt_i_wal_append_rec(db, new_seq, BT_I_OP_PUT, key_h, val_h)
+  bt_i_wal_append_rec(db, new_seq, BT_I_OP_COMMIT, 0, 0)
+  bt_i_wal_flush(db)
+  let inserted = bt_i_apply_put(db, key_h, val_h)
+  r4_set32(db, 5, new_seq)
+  bt_i_meta_sync_and_stamp(db)
+  r4_set32(db, 12, 1)
+  if r4_get32(db, 10) >= BT_I_AUTO_CHECKPOINT_WAL {
+    btree_checkpoint(db)
+  }
+  return inserted
+}
+
+export fn btree_get(db: Int, key_h: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  bt_i_check_kv(key_h, 0, 0)
+  if r4_get32(db, 13) != 0 {
+    let tx = r4_get32(db, 14)
+    let ti = bt_i_tx_ops_find(tx, key_h)
+    if ti >= 0 {
+      let arr = r4_get32(tx, 2)
+      if r4_get32(arr, ti * 3) == BT_I_OP_DEL {
+        return -1
+      }
+      return bt_i_dup_bytes(r4_get32(arr, ti * 3 + 2))
+    }
+  }
+  return bt_i_tree_get(db, key_h)
+}
+
+export fn btree_has(db: Int, key_h: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  bt_i_check_kv(key_h, 0, 0)
+  if r4_get32(db, 13) != 0 {
+    let tx = r4_get32(db, 14)
+    let ti = bt_i_tx_ops_find(tx, key_h)
+    if ti >= 0 {
+      let arr = r4_get32(tx, 2)
+      if r4_get32(arr, ti * 3) == BT_I_OP_PUT {
+        return 1
+      }
+      return 0
+    }
+  }
+  return bt_i_tree_has(db, key_h)
+}
+
+export fn btree_del(db: Int, key_h: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  bt_i_check_kv(key_h, 0, 0)
+  if r4_get32(db, 13) != 0 {
+    let tx = r4_get32(db, 14)
+    let ti = bt_i_tx_ops_find(tx, key_h)
+    let mut existed = 0
+    if ti >= 0 {
+      let arr = r4_get32(tx, 2)
+      if r4_get32(arr, ti * 3) == BT_I_OP_PUT {
+        existed = 1
+      }
+    } else {
+      existed = bt_i_tree_has(db, key_h)
+    }
+    if existed == 0 {
+      return 0
+    }
+    bt_i_tx_ops_push(tx, BT_I_OP_DEL, key_h, 0)
+    r4_set32(db, 15, r4_get32(db, 15) - 1)
+    return 1
+  }
+  if bt_i_tree_has(db, key_h) == 0 {
+    return 0
+  }
+  let new_seq = r4_get32(db, 5) + 1
+  bt_i_wal_append_rec(db, new_seq, BT_I_OP_DEL, key_h, 0)
+  bt_i_wal_append_rec(db, new_seq, BT_I_OP_COMMIT, 0, 0)
+  bt_i_wal_flush(db)
+  let deleted = bt_i_apply_del(db, key_h)
+  r4_set32(db, 5, new_seq)
+  bt_i_meta_sync_and_stamp(db)
+  r4_set32(db, 12, 1)
+  if r4_get32(db, 10) >= BT_I_AUTO_CHECKPOINT_WAL {
+    btree_checkpoint(db)
+  }
+  return deleted
+}
+
+export fn btree_count(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  return r4_get32(db, 4) + r4_get32(db, 15)
+}
+
+export fn btree_page_count(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  return r4_get32(db, 2)
+}
+
+export fn btree_verify(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  let tbl = r4_get32(db, 11)
+  let buf = r4_get32(db, 0)
+  let npages = r4_get32(db, 2)
+  if npages < 2 || npages > r4_get32(db, 1) {
+    bt_i_die()
+  }
+  bt_i_page_check_crc(tbl, buf, 0)
+  let mut p = 1
+  while p < npages {
+    bt_i_page_check_crc(tbl, buf, p)
+    let pt = r4_get32(buf, p * BT_I_WORDS_PER_PAGE)
+    if pt != BT_I_PAGE_INTERNAL && pt != BT_I_PAGE_LEAF && pt != BT_I_PAGE_FREE {
+      bt_i_die()
+    }
+    p = p + 1
+  }
+  let visited = r4_alloc(npages)
+  bt_i_zero_bytes(visited, 0, npages)
+  let stats = r4_alloc(12)
+  r4_set32(stats, 0, 0)
+  r4_set32(stats, 1, 0)
+  r4_set32(stats, 2, 0)
+  bt_i_verify_node(db, r4_get32(db, 3), 1, 0, 0, visited, stats, 0)
+  let tree_pages = r4_get32(stats, 0)
+  let tree_leaves = r4_get32(stats, 1)
+  let tree_keys = r4_get32(stats, 2)
+  r4_free(stats)
+  if tree_keys != r4_get32(db, 4) {
+    r4_free(visited)
+    bt_i_die()
+  }
+  // Verify doubly linked leaf list matches tree leaves in strict sorted order.
+  let mut lpg = bt_i_find_leftmost_leaf(db)
+  let mut prev_lpg = 0
+  let mut seen_leaves = 0
+  let mut prev_last_k = 0
+  while lpg != 0 {
+    if lpg < 1 || lpg >= npages {
+      bt_i_die()
+    }
+    if r4_get8(visited, lpg) != 1 {
+      bt_i_die()
+    }
+    r4_set8(visited, lpg, 2)
+    let wb = lpg * BT_I_WORDS_PER_PAGE
+    if r4_get32(buf, wb) != BT_I_PAGE_LEAF || r4_get32(buf, wb + 3) != prev_lpg {
+      bt_i_die()
+    }
+    let ln = r4_get32(buf, wb + 1)
+    if ln > 0 {
+      let base = lpg * BTREE_PAGE_SIZE
+      let fc = bt_i_slot_get(buf, lpg, 0)
+      let fkl = bt_i_r16(buf, base + fc)
+      let fk = bt_i_dup_slice(buf, base + fc + 4, fkl)
+      if prev_last_k > 0 {
+        if bt_i_cmp_handles(prev_last_k, fk) >= 0 {
+          bt_i_die()
+        }
+        r4_free(prev_last_k)
+      }
+      r4_free(fk)
+      let lc = bt_i_slot_get(buf, lpg, ln - 1)
+      let lkl = bt_i_r16(buf, base + lc)
+      prev_last_k = bt_i_dup_slice(buf, base + lc + 4, lkl)
+    }
+    prev_lpg = lpg
+    lpg = r4_get32(buf, wb + 2)
+    seen_leaves = seen_leaves + 1
+  }
+  if prev_last_k > 0 {
+    r4_free(prev_last_k)
+  }
+  if seen_leaves != tree_leaves {
+    r4_free(visited)
+    bt_i_die()
+  }
+  // Verify free page list has no cycles and covers every remaining page.
+  let mut fp = r4_get32(db, 6)
+  let mut free_pages = 0
+  while fp != 0 {
+    if fp < 1 || fp >= npages {
+      bt_i_die()
+    }
+    if r4_get8(visited, fp) != 0 {
+      bt_i_die()
+    }
+    if r4_get32(buf, fp * BT_I_WORDS_PER_PAGE) != BT_I_PAGE_FREE {
+      bt_i_die()
+    }
+    r4_set8(visited, fp, 3)
+    free_pages = free_pages + 1
+    fp = r4_get32(buf, fp * BT_I_WORDS_PER_PAGE + 1)
+  }
+  r4_free(visited)
+  if tree_pages + free_pages + 1 != npages {
+    bt_i_die()
+  }
+  return 1
+}
+
+export fn btree_compact(db: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  if r4_get32(db, 13) != 0 {
+    return -1
+  }
+  let old_buf = r4_get32(db, 0)
+  let tbl = r4_get32(db, 11)
+  let key_cnt = r4_get32(db, 4)
+  if key_cnt == 0 {
+    let nbuf = r4_alloc(2 * BTREE_PAGE_SIZE)
+    bt_i_zero_bytes(nbuf, 0, BTREE_PAGE_SIZE)
+    bt_i_init_leaf_buf(nbuf, 1, 0, 0)
+    r4_free(old_buf)
+    r4_set32(db, 0, nbuf)
+    r4_set32(db, 1, 2)
+    r4_set32(db, 2, 2)
+    r4_set32(db, 3, 1)
+    r4_set32(db, 4, 0)
+    r4_set32(db, 6, 0)
+    bt_i_page_stamp(db, 1)
+    btree_checkpoint(db)
+    return 0
+  }
+  // Upper bound on new page count: leaf count <= key_cnt, internal <= key_cnt, +1 meta.
+  let max_est = key_cnt + 2
+  let mut cap_pgs = r4_get32(db, 2)
+  if cap_pgs < max_est {
+    cap_pgs = max_est
+  }
+  if cap_pgs > r4_get32(db, 2) + 2 {
+    cap_pgs = r4_get32(db, 2) + 2
+  }
+  let nbuf = r4_alloc(cap_pgs * BTREE_PAGE_SIZE)
+  bt_i_zero_bytes(nbuf, 0, BTREE_PAGE_SIZE)
+  let leaf_pgs = r4_alloc(cap_pgs * 4)
+  let mut leaf_cnt = 0
+  let mut cur_new_pg = 1
+  bt_i_init_leaf_buf(nbuf, cur_new_pg, 0, 0)
+  let mut cur_htop = BT_I_BODY_END
+  let mut cur_n = 0
+  let mut src_pg = bt_i_find_leftmost_leaf(db)
+  while src_pg != 0 {
+    let src_wb = src_pg * BT_I_WORDS_PER_PAGE
+    let src_base = src_pg * BTREE_PAGE_SIZE
+    let sn = r4_get32(old_buf, src_wb + 1)
+    let mut i = 0
+    while i < sn {
+      let coff = bt_i_slot_get(old_buf, src_pg, i)
+      let kl = bt_i_r16(old_buf, src_base + coff)
+      let vl = bt_i_r16(old_buf, src_base + coff + 2)
+      let csz = 4 + kl + vl
+      let free_b = cur_htop - (BT_I_HDR_BYTES + cur_n * 4)
+      if free_b < 4 + csz {
+        let next_new = cur_new_pg + 1
+        r4_set32(nbuf, cur_new_pg * BT_I_WORDS_PER_PAGE + 2, next_new)
+        let crc = bt_i_crc32(tbl, nbuf, cur_new_pg * BTREE_PAGE_SIZE, BT_I_BODY_END)
+        r4_set32(nbuf, cur_new_pg * BT_I_WORDS_PER_PAGE + BT_I_CRC_WORD, crc)
+        r4_set32(leaf_pgs, leaf_cnt, cur_new_pg)
+        leaf_cnt = leaf_cnt + 1
+        bt_i_init_leaf_buf(nbuf, next_new, 0, cur_new_pg)
+        cur_new_pg = next_new
+        cur_htop = BT_I_BODY_END
+        cur_n = 0
+      }
+      cur_htop = cur_htop - csz
+      r4_copy(nbuf, cur_new_pg * BTREE_PAGE_SIZE + cur_htop, old_buf, src_base + coff, csz)
+      bt_i_slot_set(nbuf, cur_new_pg, cur_n, cur_htop)
+      cur_n = cur_n + 1
+      r4_set32(nbuf, cur_new_pg * BT_I_WORDS_PER_PAGE + 1, cur_n)
+      r4_set32(nbuf, cur_new_pg * BT_I_WORDS_PER_PAGE + 4, cur_htop)
+      i = i + 1
+    }
+    src_pg = r4_get32(old_buf, src_wb + 2)
+  }
+  let lcrc = bt_i_crc32(tbl, nbuf, cur_new_pg * BTREE_PAGE_SIZE, BT_I_BODY_END)
+  r4_set32(nbuf, cur_new_pg * BT_I_WORDS_PER_PAGE + BT_I_CRC_WORD, lcrc)
+  r4_set32(leaf_pgs, leaf_cnt, cur_new_pg)
+  leaf_cnt = leaf_cnt + 1
+  let next_pg_box = r4_alloc(4)
+  r4_set32(next_pg_box, 0, cur_new_pg + 1)
+  let mut cur_level = leaf_pgs
+  let mut cur_cnt = leaf_cnt
+  while cur_cnt > 1 {
+    let nxt_level = r4_alloc(cur_cnt * 4)
+    let nxt_cnt = bt_i_compact_build_level(nbuf, tbl, next_pg_box, cur_level, cur_cnt, nxt_level)
+    r4_free(cur_level)
+    cur_level = nxt_level
+    cur_cnt = nxt_cnt
+  }
+  let new_root = r4_get32(cur_level, 0)
+  let new_pcnt = r4_get32(next_pg_box, 0)
+  r4_free(cur_level)
+  r4_free(next_pg_box)
+  r4_free(old_buf)
+  r4_set32(db, 0, nbuf)
+  r4_set32(db, 1, cap_pgs)
+  r4_set32(db, 2, new_pcnt)
+  r4_set32(db, 3, new_root)
+  r4_set32(db, 6, 0)
+  btree_checkpoint(db)
+  return 0
+}
+
+export fn btree_scan_new(db: Int, start_key_h: Int, end_key_h: Int) -> Int {
+  if db <= 0 {
+    bt_i_die()
+  }
+  let cur = r4_alloc(28)
+  r4_set32(cur, 0, db)
+  r4_set32(cur, 1, 0)
+  r4_set32(cur, 2, 0)
+  r4_set32(cur, 3, 0)
+  r4_set32(cur, 4, 0)
+  r4_set32(cur, 5, 0)
+  r4_set32(cur, 6, 0)
+  let mut has_start = 0
+  if start_key_h > 0 && r4_len(start_key_h) > 0 {
+    if r4_len(start_key_h) > BT_I_MAX_KEY_LEN {
+      r4_free(cur)
+      bt_i_die()
+    }
+    has_start = 1
+  }
+  if end_key_h > 0 && r4_len(end_key_h) > 0 {
+    if r4_len(end_key_h) > BT_I_MAX_KEY_LEN {
+      r4_free(cur)
+      bt_i_die()
+    }
+    r4_set32(cur, 3, 1)
+    r4_set32(cur, 4, bt_i_dup_bytes(end_key_h))
+    if has_start != 0 && bt_i_cmp_handles(start_key_h, end_key_h) > 0 {
+      r4_set32(cur, 6, 1)
+      return cur
+    }
+  }
+  let buf = r4_get32(db, 0)
+  let mut pg = 0
+  let mut slot = 0
+  if has_start != 0 {
+    pg = bt_i_find_leaf(db, start_key_h)
+    let fbox = r4_alloc(4)
+    slot = bt_i_leaf_search(buf, pg, start_key_h, fbox)
+    r4_free(fbox)
+  } else {
+    pg = bt_i_find_leftmost_leaf(db)
+    slot = 0
+  }
+  let mut n = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 1)
+  while slot >= n {
+    pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    if pg == 0 {
+      r4_set32(cur, 6, 1)
+      return cur
+    }
+    slot = 0
+    n = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 1)
+  }
+  r4_set32(cur, 1, pg)
+  r4_set32(cur, 2, slot)
+  return cur
+}
+
+export fn btree_scan_next(cursor: Int) -> Int {
+  if cursor <= 0 {
+    return 0
+  }
+  if r4_get32(cursor, 6) != 0 {
+    return 0
+  }
+  let db = r4_get32(cursor, 0)
+  let buf = r4_get32(db, 0)
+  let mut pg = r4_get32(cursor, 1)
+  let mut slot = r4_get32(cursor, 2)
+  if r4_get32(cursor, 5) == 0 {
+    r4_set32(cursor, 5, 1)
+  } else {
+    slot = slot + 1
+  }
+  while pg != 0 {
+    let n = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 1)
+    if slot < n {
+      break
+    }
+    pg = r4_get32(buf, pg * BT_I_WORDS_PER_PAGE + 2)
+    slot = 0
+  }
+  if pg == 0 {
+    r4_set32(cursor, 1, 0)
+    r4_set32(cursor, 6, 1)
+    return 0
+  }
+  if r4_get32(cursor, 3) != 0 {
+    let end_k = r4_get32(cursor, 4)
+    let base = pg * BTREE_PAGE_SIZE
+    let coff = bt_i_slot_get(buf, pg, slot)
+    let kl = bt_i_r16(buf, base + coff)
+    if bt_i_cmp_slices(buf, base + coff + 4, kl, end_k, 0, r4_len(end_k)) > 0 {
+      r4_set32(cursor, 1, 0)
+      r4_set32(cursor, 6, 1)
+      return 0
+    }
+  }
+  r4_set32(cursor, 1, pg)
+  r4_set32(cursor, 2, slot)
+  return 1
+}
+
+export fn btree_scan_key(cursor: Int) -> Int {
+  if cursor <= 0 || r4_get32(cursor, 5) == 0 || r4_get32(cursor, 6) != 0 {
+    return -1
+  }
+  let db = r4_get32(cursor, 0)
+  let buf = r4_get32(db, 0)
+  let pg = r4_get32(cursor, 1)
+  let slot = r4_get32(cursor, 2)
+  let base = pg * BTREE_PAGE_SIZE
+  let coff = bt_i_slot_get(buf, pg, slot)
+  let kl = bt_i_r16(buf, base + coff)
+  return bt_i_dup_slice(buf, base + coff + 4, kl)
+}
+
+export fn btree_scan_val(cursor: Int) -> Int {
+  if cursor <= 0 || r4_get32(cursor, 5) == 0 || r4_get32(cursor, 6) != 0 {
+    return -1
+  }
+  let db = r4_get32(cursor, 0)
+  let buf = r4_get32(db, 0)
+  let pg = r4_get32(cursor, 1)
+  let slot = r4_get32(cursor, 2)
+  let base = pg * BTREE_PAGE_SIZE
+  let coff = bt_i_slot_get(buf, pg, slot)
+  let kl = bt_i_r16(buf, base + coff)
+  let vl = bt_i_r16(buf, base + coff + 2)
+  return bt_i_dup_slice(buf, base + coff + 4 + kl, vl)
+}
+
+export fn btree_scan_free(cursor: Int) -> Int {
+  if cursor <= 0 {
+    return 0
+  }
+  let end_k = r4_get32(cursor, 4)
+  if end_k > 0 {
+    r4_free(end_k)
+  }
+  r4_free(cursor)
+  return 0
+}

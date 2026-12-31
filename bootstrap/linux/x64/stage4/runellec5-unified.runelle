@@ -1,0 +1,2089 @@
+// Runelle Unified Stage-5 Native Compiler Driver (100% pure Stage-4 Runelle)
+//
+// Compiles natively via rc4_3 / rc4opt_3 linked with runtime-stage4.o + runtime-stage4-cli.o.
+// Zero Node.js, zero bash, zero shell wrappers at runtime.
+//
+// Features:
+//   1. Multi-file import / access dependency resolver:
+//      - Auto-discovers stdlib/stage4/<mod>.runelle, relative paths, and --lib paths
+//      - Topological post-order sort with diamond deduplication
+//      - 3-color DFS cycle detection -> rich diagnostic + exit 2
+//   2. Automatic Stage-4.5 front-end lowering (runellec4-front):
+//      - Detects generics <T>, turbofish ::<T>, checked '?', and |...| / cast |...| closures
+//      - Supports both Standard and Spell syntax seamlessly
+//   3. Rich <file>:<line>:<col>: error: ... diagnostics with source excerpt + caret (^)
+//      - Pre-flight structural & syntax validator (unterminated strings/chars/comments,
+//        mismatched/unclosed delimiters, trailing binary operators, missing modules, cycles)
+//   4. Unified backend dispatch + optional executable linking:
+//      --backend rc5|rc4opt|rc4|dwarf|win64|win64-opt|arm64|arm64-opt|ptx
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_env(name_h: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+extern fn r4_file_exists(path_h: Int) -> Int
+extern fn r4_mkdir(path_h: Int) -> Int
+extern fn r4_clock_ms() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_proc_run(argv_packed_h: Int, stdin_path_or_neg1: Int, stdout_path_or_neg1: Int) -> Int
+extern fn r4_proc_unlink(path_h: Int) -> Int
+
+const BACK_RC5: Int = 0
+const BACK_RC4OPT: Int = 1
+const BACK_RC4: Int = 2
+const BACK_DWARF: Int = 3
+const BACK_WIN64: Int = 4
+const BACK_WIN64_OPT: Int = 5
+const BACK_ARM64: Int = 6
+const BACK_ARM64_OPT: Int = 7
+const BACK_PTX: Int = 8
+
+// ============================================================================
+// Core Buffer, Vec, String & Path Helpers (prefix: u_)
+// ============================================================================
+
+//@needs heap
+fn u_buf_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 32 { 32 } else { init_cap }
+  let b = r4_alloc(12)
+  r4_set32(b, 0, r4_alloc(cap))
+  r4_set32(b, 1, 0)
+  r4_set32(b, 2, cap)
+  return b
+}
+
+//@needs heap
+fn u_buf_ensure(b: Int, need: Int) -> Int {
+  let mut cap = r4_get32(b, 2)
+  if need > cap {
+    while cap < need {
+      if cap > 536870912 {
+        cap = need
+      } else {
+        cap = cap * 2
+      }
+    }
+    let nd = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, nd)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+//@needs heap
+fn u_buf_pb(b: Int, ch: Int) -> Int {
+  let n = r4_get32(b, 1)
+  u_buf_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, ch & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+//@needs heap
+fn u_buf_ps(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  if sl == 0 { return r4_get32(b, 1) }
+  let n = r4_get32(b, 1)
+  u_buf_ensure(b, n + sl)
+  r4_copy(r4_get32(b, 0), n, s, 0, sl)
+  r4_set32(b, 1, n + sl)
+  return n + sl
+}
+
+//@needs heap
+fn u_buf_pslice(b: Int, s: Int, st: Int, en: Int) -> Int {
+  let sl = en - st
+  if sl <= 0 { return r4_get32(b, 1) }
+  let n = r4_get32(b, 1)
+  u_buf_ensure(b, n + sl)
+  r4_copy(r4_get32(b, 0), n, s, st, sl)
+  r4_set32(b, 1, n + sl)
+  return n + sl
+}
+
+//@needs heap
+fn u_buf_pi32(b: Int, num: Int) -> Int {
+  if num == 0 { return u_buf_pb(b, 48) }
+  let mut cur = num
+  if cur < 0 {
+    u_buf_pb(b, 45)
+  } else {
+    cur = -cur
+  }
+  let tmp = r4_alloc(16)
+  let mut cnt = 0
+  while cur < 0 {
+    r4_set8(tmp, cnt, 48 - (cur % 10))
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  let mut i = cnt - 1
+  while i >= 0 {
+    u_buf_pb(b, r4_get8(tmp, i))
+    i = i - 1
+  }
+  r4_free(tmp)
+  return r4_get32(b, 1)
+}
+
+//@needs heap
+fn u_buf_take(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 { r4_copy(out, 0, r4_get32(b, 0), 0, n) }
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return out
+}
+
+//@needs heap
+fn u_buf_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  return r4_free(b)
+}
+
+//@needs heap
+fn u_vec_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 4 { 4 } else { init_cap }
+  let v = r4_alloc(12)
+  r4_set32(v, 0, r4_alloc(cap * 4))
+  r4_set32(v, 1, 0)
+  r4_set32(v, 2, cap)
+  return v
+}
+
+//@needs heap
+fn u_vec_len(v: Int) -> Int { return r4_get32(v, 1) }
+
+//@needs heap
+fn u_vec_get(v: Int, i: Int) -> Int {
+  geis i >= 0 && i < r4_get32(v, 1)
+  return r4_get32(r4_get32(v, 0), i)
+}
+
+//@needs heap
+fn u_vec_set(v: Int, i: Int, val: Int) -> Int {
+  geis i >= 0 && i < r4_get32(v, 1)
+  return r4_set32(r4_get32(v, 0), i, val)
+}
+
+//@needs heap
+fn u_vec_push(v: Int, val: Int) -> Int {
+  let mut data = r4_get32(v, 0)
+  let n = r4_get32(v, 1)
+  let mut cap = r4_get32(v, 2)
+  if n >= cap {
+    cap = cap * 2
+    data = r4_realloc(data, cap * 4)
+    r4_set32(v, 0, data)
+    r4_set32(v, 2, cap)
+  }
+  r4_set32(data, n, val)
+  r4_set32(v, 1, n + 1)
+  return n + 1
+}
+
+//@needs heap
+fn u_vec_pop(v: Int) -> Int {
+  let n = r4_get32(v, 1)
+  geis n > 0
+  let next_n = n - 1
+  r4_set32(v, 1, next_n)
+  return r4_get32(r4_get32(v, 0), next_n)
+}
+
+//@needs heap
+fn u_vec_free(v: Int) -> Int {
+  r4_free(r4_get32(v, 0))
+  return r4_free(v)
+}
+
+//@needs heap
+fn u_vec_free_strs(v: Int) -> Int {
+  let n = r4_get32(v, 1)
+  let data = r4_get32(v, 0)
+  let mut i = 0
+  while i < n {
+    let h = r4_get32(data, i)
+    if h > 0 { r4_free(h) }
+    i = i + 1
+  }
+  r4_free(data)
+  return r4_free(v)
+}
+
+//@needs heap
+fn u_sclone(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  if n > 0 { r4_copy(out, 0, s, 0, n) }
+  return out
+}
+
+//@needs heap
+fn u_slice(s: Int, st: Int, en: Int) -> Int {
+  let n = en - st
+  let out = r4_alloc(n)
+  if n > 0 { r4_copy(out, 0, s, st, n) }
+  return out
+}
+
+//@needs heap
+fn u_seq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn u_starts(s: Int, pre: Int) -> Int {
+  let ls = r4_len(s)
+  let lp = r4_len(pre)
+  if lp > ls { return 0 }
+  let mut i = 0
+  while i < lp {
+    if r4_get8(s, i) != r4_get8(pre, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn u_ends(s: Int, suf: Int) -> Int {
+  let ls = r4_len(s)
+  let lx = r4_len(suf)
+  if lx > ls { return 0 }
+  let off = ls - lx
+  let mut i = 0
+  while i < lx {
+    if r4_get8(s, off + i) != r4_get8(suf, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn u_find(hay: Int, needle: Int) -> Int {
+  let hn = r4_len(hay)
+  let nn = r4_len(needle)
+  if nn == 0 { return 0 }
+  if nn > hn { return -1 }
+  let lim = hn - nn
+  let mut i = 0
+  while i <= lim {
+    let mut j = 0
+    let mut ok = 1
+    while j < nn {
+      if r4_get8(hay, i + j) != r4_get8(needle, j) {
+        ok = 0
+        break
+      }
+      j = j + 1
+    }
+    if ok != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn u_sconcat(a: Int, b: Int) -> Int {
+  let buf = u_buf_new(r4_len(a) + r4_len(b) + 1)
+  u_buf_ps(buf, a)
+  u_buf_ps(buf, b)
+  return u_buf_take(buf)
+}
+
+//@needs heap
+fn u_sconcat3(a: Int, b: Int, c: Int) -> Int {
+  let buf = u_buf_new(r4_len(a) + r4_len(b) + r4_len(c) + 1)
+  u_buf_ps(buf, a)
+  u_buf_ps(buf, b)
+  u_buf_ps(buf, c)
+  return u_buf_take(buf)
+}
+
+//@needs heap
+fn u_str_has_byte(s: Int, ch: Int) -> Int {
+  let n = r4_len(s)
+  let mut i = 0
+  while i < n {
+    if r4_get8(s, i) == ch { return 1 }
+    i = i + 1
+  }
+  return 0
+}
+
+//@pure
+fn u_is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { return 1 }
+  return 0
+}
+
+//@pure
+fn u_is_alnum(c: Int) -> Int {
+  if u_is_alpha(c) != 0 || (c >= 48 && c <= 57) { return 1 }
+  return 0
+}
+
+//@pure
+fn u_is_hws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 { return 1 }
+  return 0
+}
+
+//@pure
+fn u_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 || c == 10 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn u_path_is_abs(p: Int) -> Int {
+  if r4_len(p) > 0 && r4_get8(p, 0) == 47 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn u_path_norm(p: Int) -> Int {
+  let n = r4_len(p)
+  if n == 0 { return u_sclone(".") }
+  let is_abs = if r4_get8(p, 0) == 47 { 1 } else { 0 }
+  let starts = u_vec_new(16)
+  let lens = u_vec_new(16)
+  let mut i = 0
+  while i < n {
+    while i < n && r4_get8(p, i) == 47 { i = i + 1 }
+    if i >= n { break }
+    let st = i
+    while i < n && r4_get8(p, i) != 47 { i = i + 1 }
+    let sl = i - st
+    if sl == 1 && r4_get8(p, st) == 46 { continue }
+    if sl == 2 && r4_get8(p, st) == 46 && r4_get8(p, st + 1) == 46 {
+      let cnt = u_vec_len(starts)
+      let mut prev_dd = 0
+      if cnt > 0 {
+        let ps = u_vec_get(starts, cnt - 1)
+        let pl = u_vec_get(lens, cnt - 1)
+        if pl == 2 && r4_get8(p, ps) == 46 && r4_get8(p, ps + 1) == 46 { prev_dd = 1 }
+      }
+      if cnt > 0 && prev_dd == 0 {
+        u_vec_pop(starts)
+        u_vec_pop(lens)
+      } else if is_abs == 0 {
+        u_vec_push(starts, st)
+        u_vec_push(lens, sl)
+      }
+    } else {
+      u_vec_push(starts, st)
+      u_vec_push(lens, sl)
+    }
+  }
+  let cnt = u_vec_len(starts)
+  if cnt == 0 {
+    u_vec_free(starts)
+    u_vec_free(lens)
+    return if is_abs != 0 { u_sclone("/") } else { u_sclone(".") }
+  }
+  let b = u_buf_new(n + 2)
+  if is_abs != 0 { u_buf_pb(b, 47) }
+  let mut k = 0
+  while k < cnt {
+    if k > 0 { u_buf_pb(b, 47) }
+    let st = u_vec_get(starts, k)
+    let sl = u_vec_get(lens, k)
+    u_buf_pslice(b, p, st, st + sl)
+    k = k + 1
+  }
+  u_vec_free(starts)
+  u_vec_free(lens)
+  return u_buf_take(b)
+}
+
+//@needs heap
+fn u_path_join(a: Int, b: Int) -> Int {
+  if r4_len(b) == 0 { return u_path_norm(a) }
+  if u_path_is_abs(b) != 0 || r4_len(a) == 0 { return u_path_norm(b) }
+  let raw = u_sconcat3(a, "/", b)
+  let norm = u_path_norm(raw)
+  r4_free(raw)
+  return norm
+}
+
+//@needs heap
+fn u_path_dirname(p: Int) -> Int {
+  let n = r4_len(p)
+  if n == 0 { return u_sclone(".") }
+  let mut end = n
+  while end > 1 && r4_get8(p, end - 1) == 47 { end = end - 1 }
+  if end == 1 && r4_get8(p, 0) == 47 { return u_sclone("/") }
+  let mut i = end - 1
+  while i >= 0 && r4_get8(p, i) != 47 { i = i - 1 }
+  if i < 0 { return u_sclone(".") }
+  while i > 0 && r4_get8(p, i) == 47 { i = i - 1 }
+  return u_slice(p, 0, i + 1)
+}
+
+//@needs heap
+fn u_path_basename(p: Int) -> Int {
+  let n = r4_len(p)
+  if n == 0 { return r4_alloc(0) }
+  let mut end = n
+  while end > 1 && r4_get8(p, end - 1) == 47 { end = end - 1 }
+  if end == 1 && r4_get8(p, 0) == 47 { return u_sclone("/") }
+  let mut i = end - 1
+  while i >= 0 && r4_get8(p, i) != 47 { i = i - 1 }
+  return u_slice(p, i + 1, end)
+}
+
+//@needs fs, heap
+fn u_mkdir_p(dir_p: Int) -> Int {
+  let norm = u_path_norm(dir_p)
+  let n = r4_len(norm)
+  if n == 0 || u_seq(norm, ".") != 0 || u_seq(norm, "/") != 0 {
+    r4_free(norm)
+    return 0
+  }
+  let mut i = 0
+  if r4_get8(norm, 0) == 47 { i = 1 }
+  while i <= n {
+    if i == n || r4_get8(norm, i) == 47 {
+      if i > 0 {
+        let sub = u_slice(norm, 0, i)
+        if r4_file_exists(sub) == 0 {
+          r4_mkdir(sub)
+        }
+        r4_free(sub)
+      }
+    }
+    i = i + 1
+  }
+  r4_free(norm)
+  return 0
+}
+
+//@needs heap
+fn u_pack_arg(b: Int, s: Int) -> Int {
+  u_buf_ps(b, s)
+  return u_buf_pb(b, 0)
+}
+
+// ============================================================================
+// Rich Rustc/Clang-Style Diagnostics (file:line:col + excerpt + caret ^)
+// ============================================================================
+
+//@needs heap, io
+fn u_eprint_i32(num: Int) -> Int {
+  let b = u_buf_new(16)
+  u_buf_pi32(b, num)
+  let s = u_buf_take(b)
+  r4_eprint_h(s)
+  r4_free(s)
+  return 0
+}
+
+//@needs heap, io
+fn u_diag_excerpt(file_h: Int, src_h: Int, line: Int, col: Int, msg_h: Int, detail_h: Int) -> Int {
+  r4_eprint_h(file_h)
+  r4_eprint_h(":")
+  u_eprint_i32(if line < 1 { 1 } else { line })
+  r4_eprint_h(":")
+  u_eprint_i32(if col < 1 { 1 } else { col })
+  r4_eprint_h(": error: ")
+  r4_eprint_h(msg_h)
+  if detail_h > 0 && r4_len(detail_h) > 0 {
+    r4_eprint_h(detail_h)
+  }
+  r4_eprint_h("\n")
+
+  if src_h > 0 && line >= 1 {
+    let n = r4_len(src_h)
+    let mut cur_line = 1
+    let mut ls = 0
+    while ls < n && cur_line < line {
+      if r4_get8(src_h, ls) == 10 { cur_line = cur_line + 1 }
+      ls = ls + 1
+    }
+    if cur_line == line {
+      let mut le = ls
+      while le < n && r4_get8(src_h, le) != 10 { le = le + 1 }
+      if le > ls && r4_get8(src_h, le - 1) == 13 { le = le - 1 }
+      let lnum_b = u_buf_new(16)
+      u_buf_pi32(lnum_b, line)
+      let lnum_s = u_buf_take(lnum_b)
+      let pad_len = r4_len(lnum_s)
+
+      let gut = u_buf_new(16)
+      let mut gi = 0
+      while gi < pad_len { u_buf_pb(gut, 32); gi = gi + 1 }
+      u_buf_ps(gut, " |")
+      let gut_s = u_buf_take(gut)
+
+      r4_eprint_h(gut_s)
+      r4_eprint_h("\n")
+      r4_eprint_h(lnum_s)
+      r4_eprint_h(" | ")
+      let line_b = u_buf_new(le - ls + 8)
+      let mut k = ls
+      while k < le {
+        let ch = r4_get8(src_h, k)
+        if ch == 9 { u_buf_pb(line_b, 32) } else { u_buf_pb(line_b, ch) }
+        k = k + 1
+      }
+      let line_s = u_buf_take(line_b)
+      r4_eprint_h(line_s)
+      r4_eprint_h("\n")
+      r4_free(line_s)
+
+      r4_eprint_h(gut_s)
+      r4_eprint_h(" ")
+      let mut cpos = if col < 1 { 1 } else { col }
+      let max_c = (le - ls) + 1
+      if cpos > max_c { cpos = max_c }
+      let caret_b = u_buf_new(cpos + 4)
+      let mut ci = 1
+      while ci < cpos { u_buf_pb(caret_b, 32); ci = ci + 1 }
+      u_buf_pb(caret_b, 94)
+      u_buf_pb(caret_b, 10)
+      let caret_s = u_buf_take(caret_b)
+      r4_eprint_h(caret_s)
+      r4_free(caret_s)
+      r4_free(gut_s)
+      r4_free(lnum_s)
+    }
+  }
+  return 1
+}
+
+//@needs heap, io, proc
+fn u_fail(msg_h: Int, detail_h: Int) -> Int {
+  r4_eprint_h("runellec5-unified: error: ")
+  r4_eprint_h(msg_h)
+  if detail_h > 0 && r4_len(detail_h) > 0 {
+    r4_eprint_h(": ")
+    r4_eprint_h(detail_h)
+  }
+  r4_eprint_h("\n")
+  return abort(2)
+}
+
+// ============================================================================
+// Context Struct (80 bytes = 20 i32 slots)
+//   [0]=bin_dir      [1]=tmp_dir       [2]=cc_path      [3]=backend
+//   [4]=arm_macho    [5]=ptx_arch_h    [6]=out_path_h   [7]=emit_obj_h
+//   [8]=emit_comb_h  [9]=emit_low_h    [10]=front_mode (0=auto, 1=force, 2=off)
+//   [11]=check_only  [12]=print_deps   [13]=verbose     [14]=seq
+//   [15]=lib_dirs_v  [16]=lib_files_v  [17]=stdlib_dirs_v
+//   [18]=entry_h     [19]=err_count
+// ============================================================================
+
+//@needs env, fs, heap
+fn u_ctx_new(argv0: Int) -> Int {
+  let ctx = r4_alloc(80)
+  let mut bin_dir = r4_env("RUNELLE_BIN_DIR")
+  if bin_dir < 0 || r4_len(bin_dir) == 0 {
+    if bin_dir >= 0 { r4_free(bin_dir) }
+    bin_dir = r4_env("RUNELLE_STAGE4_BIN_DIR")
+  }
+  if bin_dir < 0 || r4_len(bin_dir) == 0 {
+    if bin_dir >= 0 { r4_free(bin_dir) }
+    if u_str_has_byte(argv0, 47) != 0 {
+      bin_dir = u_path_dirname(argv0)
+    } else {
+      bin_dir = u_sclone(".")
+    }
+  }
+  let mut tmp_dir = r4_env("TMPDIR")
+  if tmp_dir < 0 || r4_len(tmp_dir) == 0 {
+    if tmp_dir >= 0 { r4_free(tmp_dir) }
+    tmp_dir = u_sclone("/tmp")
+  }
+  let mut cc_path = r4_env("RUNELLE_CC")
+  if cc_path < 0 || r4_len(cc_path) == 0 {
+    if cc_path >= 0 { r4_free(cc_path) }
+    cc_path = u_sclone("cc")
+  }
+  r4_set32(ctx, 0, bin_dir)
+  r4_set32(ctx, 1, tmp_dir)
+  r4_set32(ctx, 2, cc_path)
+  r4_set32(ctx, 3, BACK_RC5)
+  r4_set32(ctx, 4, 0)
+  r4_set32(ctx, 5, u_sclone("sm_120"))
+  r4_set32(ctx, 6, 0)
+  r4_set32(ctx, 7, 0)
+  r4_set32(ctx, 8, 0)
+  r4_set32(ctx, 9, 0)
+  r4_set32(ctx, 10, 0)
+  r4_set32(ctx, 11, 0)
+  r4_set32(ctx, 12, 0)
+  r4_set32(ctx, 13, 0)
+  r4_set32(ctx, 14, 1)
+  r4_set32(ctx, 15, u_vec_new(4))
+  r4_set32(ctx, 16, u_vec_new(4))
+  r4_set32(ctx, 17, u_vec_new(8))
+  r4_set32(ctx, 18, 0)
+  r4_set32(ctx, 19, 0)
+  return ctx
+}
+
+//@needs clock, heap
+fn u_tmp_path(ctx: Int, tag: Int, ext: Int) -> Int {
+  let seq = r4_get32(ctx, 14)
+  r4_set32(ctx, 14, seq + 1)
+  let ms = r4_clock_ms()
+  let b = u_buf_new(64)
+  u_buf_ps(b, "runellec5-u-")
+  u_buf_ps(b, tag)
+  u_buf_pb(b, 45)
+  u_buf_pi32(b, ms)
+  u_buf_pb(b, 45)
+  u_buf_pi32(b, seq)
+  u_buf_ps(b, ext)
+  let name = u_buf_take(b)
+  let full = u_path_join(r4_get32(ctx, 1), name)
+  r4_free(name)
+  return full
+}
+
+//@needs fs, heap
+fn u_add_stdlib_cand(ctx: Int, p: Int) -> Int {
+  if r4_file_exists(p) != 0 {
+    let v = r4_get32(ctx, 17)
+    let n = u_vec_len(v)
+    let mut i = 0
+    while i < n {
+      if u_seq(u_vec_get(v, i), p) != 0 {
+        r4_free(p)
+        return 0
+      }
+      i = i + 1
+    }
+    u_vec_push(v, p)
+    return 1
+  }
+  r4_free(p)
+  return 0
+}
+
+//@needs env, fs, heap
+fn u_init_stdlib_dirs(ctx: Int, entry_path: Int) -> Int {
+  let env_dir = r4_env("RUNELLE_STDLIB_DIR")
+  if env_dir >= 0 && r4_len(env_dir) > 0 {
+    u_add_stdlib_cand(ctx, env_dir)
+  } else if env_dir >= 0 {
+    r4_free(env_dir)
+  }
+  u_add_stdlib_cand(ctx, u_sclone("stdlib/stage4"))
+  let bin_dir = r4_get32(ctx, 0)
+  u_add_stdlib_cand(ctx, u_path_join(bin_dir, "stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(bin_dir, "../stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(bin_dir, "../../stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(bin_dir, "../../../stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(bin_dir, "../../../../stdlib/stage4"))
+  let entry_dir = u_path_dirname(entry_path)
+  u_add_stdlib_cand(ctx, u_path_join(entry_dir, "stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(entry_dir, "../stdlib/stage4"))
+  u_add_stdlib_cand(ctx, u_path_join(entry_dir, "../../stdlib/stage4"))
+  r4_free(entry_dir)
+  return 0
+}
+
+// ============================================================================
+// Tool Discovery
+// ============================================================================
+
+//@needs env, fs, heap
+fn u_find_tool(ctx: Int, env_key: Int, name: Int) -> Int {
+  if env_key > 0 && r4_len(env_key) > 0 {
+    let ev = r4_env(env_key)
+    if ev >= 0 && r4_len(ev) > 0 && r4_file_exists(ev) != 0 {
+      return ev
+    }
+    if ev >= 0 { r4_free(ev) }
+  }
+  let bin_dir = r4_get32(ctx, 0)
+  let c1 = u_path_join(bin_dir, name)
+  if r4_file_exists(c1) != 0 { return c1 }
+  r4_free(c1)
+  if r4_file_exists(name) != 0 { return u_sclone(name) }
+  return -1
+}
+
+//@needs env, fs, heap, io, proc
+fn u_resolve_backend_bin(ctx: Int, backend: Int) -> Int {
+  let mut p = -1
+  if backend == BACK_RC5 {
+    p = u_find_tool(ctx, "RUNELLE_RC5", "rc5opt_3")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec5-opt") }
+  } else if backend == BACK_RC4OPT {
+    p = u_find_tool(ctx, "RUNELLE_RC4OPT", "rc4opt_3")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-opt") }
+  } else if backend == BACK_RC4 {
+    p = u_find_tool(ctx, "RUNELLE_RC4", "rc4_3")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4") }
+  } else if backend == BACK_DWARF {
+    p = u_find_tool(ctx, "RUNELLE_RC4_DWARF", "rc4_dwarf")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-dwarf") }
+  } else if backend == BACK_WIN64 {
+    p = u_find_tool(ctx, "RUNELLE_WIN64", "rc4_win64")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-win64") }
+  } else if backend == BACK_WIN64_OPT {
+    p = u_find_tool(ctx, "RUNELLE_WIN64_OPT", "rc4opt_win64")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-win64-opt") }
+  } else if backend == BACK_ARM64 {
+    p = u_find_tool(ctx, "RUNELLE_ARM64", "rc4_arm64")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-arm64") }
+  } else if backend == BACK_ARM64_OPT {
+    p = u_find_tool(ctx, "RUNELLE_ARM64_OPT", "rc4opt_arm64")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec4-arm64-opt") }
+  } else if backend == BACK_PTX {
+    p = u_find_tool(ctx, "RUNELLE_PTX", "runellec_ptx")
+    if p < 0 { p = u_find_tool(ctx, "", "runellec-ptx") }
+  }
+  if p < 0 {
+    u_fail("backend compiler binary not found in --bin-dir / RUNELLE_BIN_DIR", r4_get32(ctx, 0))
+  }
+  return p
+}
+
+//@needs heap
+fn u_parse_backend(name: Int) -> Int {
+  if u_seq(name, "rc5") != 0 || u_seq(name, "rc5opt") != 0 { return BACK_RC5 }
+  if u_seq(name, "rc4opt") != 0 || u_seq(name, "opt") != 0 { return BACK_RC4OPT }
+  if u_seq(name, "rc4") != 0 { return BACK_RC4 }
+  if u_seq(name, "dwarf") != 0 { return BACK_DWARF }
+  if u_seq(name, "win64") != 0 { return BACK_WIN64 }
+  if u_seq(name, "win64-opt") != 0 { return BACK_WIN64_OPT }
+  if u_seq(name, "arm64") != 0 { return BACK_ARM64 }
+  if u_seq(name, "arm64-opt") != 0 { return BACK_ARM64_OPT }
+  if u_seq(name, "ptx") != 0 { return BACK_PTX }
+  return -1
+}
+
+// ============================================================================
+// Module Dependency Graph (48 bytes = 12 words)
+//   [0]=paths_v   [1]=srcs_v   [2]=mod_names_v  [3]=states_v (0/1/2)
+//   [4]=order_v   [5]=stack_v  [6]=span_file_v  [7]=span_start_v
+//   [8]=span_end_v
+// ============================================================================
+
+//@needs heap
+fn u_graph_new() -> Int {
+  let g = r4_alloc(36)
+  r4_set32(g, 0, u_vec_new(16))
+  r4_set32(g, 1, u_vec_new(16))
+  r4_set32(g, 2, u_vec_new(16))
+  r4_set32(g, 3, u_vec_new(16))
+  r4_set32(g, 4, u_vec_new(16))
+  r4_set32(g, 5, u_vec_new(16))
+  r4_set32(g, 6, u_vec_new(16))
+  r4_set32(g, 7, u_vec_new(16))
+  r4_set32(g, 8, u_vec_new(16))
+  return g
+}
+
+//@needs heap
+fn u_graph_find_path(g: Int, norm_p: Int) -> Int {
+  let pv = r4_get32(g, 0)
+  let n = u_vec_len(pv)
+  let mut i = 0
+  while i < n {
+    if u_seq(u_vec_get(pv, i), norm_p) != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn u_extract_mod_name(src_h: Int, path_h: Int) -> Int {
+  let n = r4_len(src_h)
+  let mut i = 0
+  let mut in_block = 0
+  while i < n {
+    while i < n && u_is_ws(r4_get8(src_h, i)) != 0 { i = i + 1 }
+    if i >= n { break }
+    let c = r4_get8(src_h, i)
+    let nx = if i + 1 < n { r4_get8(src_h, i + 1) } else { 0 }
+    if in_block != 0 {
+      if c == 42 && nx == 47 { in_block = 0; i = i + 2 } else { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 47 {
+      while i < n && r4_get8(src_h, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 42 {
+      in_block = 1
+      i = i + 2
+      continue
+    }
+    if u_is_alpha(c) != 0 {
+      let st = i
+      while i < n && u_is_alnum(r4_get8(src_h, i)) != 0 { i = i + 1 }
+      let kw = u_slice(src_h, st, i)
+      if u_seq(kw, "module") != 0 || u_seq(kw, "domain") != 0 {
+        r4_free(kw)
+        while i < n && u_is_hws(r4_get8(src_h, i)) != 0 { i = i + 1 }
+        let ns = i
+        while i < n && u_is_alnum(r4_get8(src_h, i)) != 0 { i = i + 1 }
+        if i > ns { return u_slice(src_h, ns, i) }
+        break
+      }
+      r4_free(kw)
+      break
+    }
+    break
+  }
+  let base = u_path_basename(path_h)
+  if u_ends(base, ".runelle") != 0 {
+    let stem = u_slice(base, 0, r4_len(base) - 8)
+    r4_free(base)
+    return stem
+  }
+  return base
+}
+
+//@needs fs, heap, io, proc
+fn u_graph_add(g: Int, raw_path: Int) -> Int {
+  let np = u_path_norm(raw_path)
+  let existing = u_graph_find_path(g, np)
+  if existing >= 0 {
+    r4_free(np)
+    return existing
+  }
+  let src = r4_file_read(np)
+  if src < 0 {
+    r4_free(np)
+    u_fail("cannot read source file", raw_path)
+  }
+  let id = u_vec_len(r4_get32(g, 0))
+  u_vec_push(r4_get32(g, 0), np)
+  u_vec_push(r4_get32(g, 1), src)
+  u_vec_push(r4_get32(g, 2), u_extract_mod_name(src, np))
+  u_vec_push(r4_get32(g, 3), 0)
+  return id
+}
+
+//@needs fs, heap
+fn u_try_file(cand: Int) -> Int {
+  if r4_file_exists(cand) != 0 {
+    let d = r4_file_read(cand)
+    if d >= 0 {
+      r4_free(d)
+      return cand
+    }
+  }
+  r4_free(cand)
+  return -1
+}
+
+//@needs fs, heap
+fn u_resolve_import_path(ctx: Int, g: Int, cur_file: Int, spec_h: Int, is_quoted: Int) -> Int {
+  let cur_dir = u_path_dirname(cur_file)
+  let has_slash = u_str_has_byte(spec_h, 47)
+  let has_ext = u_ends(spec_h, ".runelle")
+
+  if is_quoted != 0 || has_slash != 0 || has_ext != 0 {
+    if u_path_is_abs(spec_h) != 0 {
+      let r = u_try_file(u_path_norm(spec_h))
+      if r >= 0 { r4_free(cur_dir); return r }
+      r4_free(cur_dir)
+      return -1
+    }
+    let rel_raw = if has_ext != 0 { u_sclone(spec_h) } else { u_sconcat(spec_h, ".runelle") }
+    let c1 = u_try_file(u_path_join(cur_dir, rel_raw))
+    if c1 >= 0 { r4_free(rel_raw); r4_free(cur_dir); return c1 }
+
+    let lib_dirs = r4_get32(ctx, 15)
+    let mut i = 0
+    while i < u_vec_len(lib_dirs) {
+      let c = u_try_file(u_path_join(u_vec_get(lib_dirs, i), rel_raw))
+      if c >= 0 { r4_free(rel_raw); r4_free(cur_dir); return c }
+      i = i + 1
+    }
+    let std_dirs = r4_get32(ctx, 17)
+    i = 0
+    while i < u_vec_len(std_dirs) {
+      let c = u_try_file(u_path_join(u_vec_get(std_dirs, i), rel_raw))
+      if c >= 0 { r4_free(rel_raw); r4_free(cur_dir); return c }
+      i = i + 1
+    }
+    let cwd_c = u_try_file(u_path_norm(rel_raw))
+    r4_free(rel_raw)
+    r4_free(cur_dir)
+    return cwd_c
+  }
+
+  // Bare module name: convert dots to slashes for path lookup, plus leaf name.
+  let b = u_buf_new(r4_len(spec_h) + 12)
+  let mut k = 0
+  let sl = r4_len(spec_h)
+  while k < sl {
+    let ch = r4_get8(spec_h, k)
+    u_buf_pb(b, if ch == 46 { 47 } else { ch })
+    k = k + 1
+  }
+  u_buf_ps(b, ".runelle")
+  let fname = u_buf_take(b)
+
+  // 1. Check already-loaded graph nodes matching declared module/domain name
+  let mn_v = r4_get32(g, 2)
+  let mut gi = 0
+  while gi < u_vec_len(mn_v) {
+    if u_seq(u_vec_get(mn_v, gi), spec_h) != 0 {
+      r4_free(fname)
+      r4_free(cur_dir)
+      return u_sclone(u_vec_get(r4_get32(g, 0), gi))
+    }
+    gi = gi + 1
+  }
+
+  // 2. Relative to current file directory
+  let c_rel = u_try_file(u_path_join(cur_dir, fname))
+  if c_rel >= 0 { r4_free(fname); r4_free(cur_dir); return c_rel }
+
+  // 3. Explicit --lib directories
+  let lib_dirs = r4_get32(ctx, 15)
+  let mut i = 0
+  while i < u_vec_len(lib_dirs) {
+    let c = u_try_file(u_path_join(u_vec_get(lib_dirs, i), fname))
+    if c >= 0 { r4_free(fname); r4_free(cur_dir); return c }
+    i = i + 1
+  }
+
+  // 4. Auto-discovered stdlib/stage4 directories
+  let std_dirs = r4_get32(ctx, 17)
+  i = 0
+  while i < u_vec_len(std_dirs) {
+    let c = u_try_file(u_path_join(u_vec_get(std_dirs, i), fname))
+    if c >= 0 { r4_free(fname); r4_free(cur_dir); return c }
+    i = i + 1
+  }
+
+  r4_free(fname)
+  r4_free(cur_dir)
+  return -1
+}
+
+// Extract imports from src_h into parallel vectors:
+//   specs_v (str), quoted_v (0/1), lines_v (1-based), cols_v (1-based)
+//@needs heap
+fn u_scan_imports(src_h: Int, specs_v: Int, quoted_v: Int, lines_v: Int, cols_v: Int) -> Int {
+  let n = r4_len(src_h)
+  let mut i = 0
+  let mut line = 1
+  let mut col = 1
+  let mut in_block = 0
+  let mut in_str = 0
+  let mut in_chr = 0
+  let mut at_stmt = 1
+
+  while i < n {
+    let c = r4_get8(src_h, i)
+    let nx = if i + 1 < n { r4_get8(src_h, i + 1) } else { 0 }
+
+    if in_block != 0 {
+      if c == 42 && nx == 47 { in_block = 0; i = i + 2; col = col + 2; continue }
+      if c == 10 { line = line + 1; col = 1 } else { col = col + 1 }
+      i = i + 1
+      continue
+    }
+    if in_str != 0 {
+      if c == 92 && i + 1 < n {
+        if nx == 10 { line = line + 1; col = 1 } else { col = col + 2 }
+        i = i + 2
+        continue
+      }
+      if c == 34 { in_str = 0 }
+      if c == 10 { line = line + 1; col = 1 } else { col = col + 1 }
+      i = i + 1
+      continue
+    }
+    if in_chr != 0 {
+      if c == 92 && i + 1 < n { i = i + 2; col = col + 2; continue }
+      if c == 39 { in_chr = 0 }
+      if c == 10 { line = line + 1; col = 1 } else { col = col + 1 }
+      i = i + 1
+      continue
+    }
+    if c == 47 && nx == 47 {
+      while i < n && r4_get8(src_h, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 42 { in_block = 1; i = i + 2; col = col + 2; continue }
+    if c == 34 { in_str = 1; at_stmt = 0; i = i + 1; col = col + 1; continue }
+    if c == 39 { in_chr = 1; at_stmt = 0; i = i + 1; col = col + 1; continue }
+    if c == 10 { line = line + 1; col = 1; at_stmt = 1; i = i + 1; continue }
+    if u_is_hws(c) != 0 { col = col + 1; i = i + 1; continue }
+    if c == 59 { at_stmt = 1; col = col + 1; i = i + 1; continue }
+
+    if at_stmt != 0 && u_is_alpha(c) != 0 {
+      let st = i
+      let kw_col = col
+      while i < n && u_is_alnum(r4_get8(src_h, i)) != 0 { i = i + 1; col = col + 1 }
+      let kw = u_slice(src_h, st, i)
+      let is_imp = if u_seq(kw, "import") != 0 || u_seq(kw, "access") != 0 { 1 } else { 0 }
+      r4_free(kw)
+      if is_imp != 0 {
+        while i < n && u_is_hws(r4_get8(src_h, i)) != 0 { i = i + 1; col = col + 1 }
+        if i < n && r4_get8(src_h, i) == 34 {
+          let sc = col
+          i = i + 1; col = col + 1
+          let ps = i
+          while i < n && r4_get8(src_h, i) != 34 && r4_get8(src_h, i) != 10 {
+            i = i + 1; col = col + 1
+          }
+          if i < n && r4_get8(src_h, i) == 34 {
+            u_vec_push(specs_v, u_slice(src_h, ps, i))
+            u_vec_push(quoted_v, 1)
+            u_vec_push(lines_v, line)
+            u_vec_push(cols_v, sc)
+            i = i + 1; col = col + 1
+          }
+        } else if i < n && u_is_alpha(r4_get8(src_h, i)) != 0 {
+          let sc = col
+          let ns = i
+          while i < n && (u_is_alnum(r4_get8(src_h, i)) != 0 || r4_get8(src_h, i) == 46) {
+            i = i + 1; col = col + 1
+          }
+          let name_s = u_slice(src_h, ns, i)
+          // Check optional: from "<path>"
+          let mut j = i
+          let mut jcol = col
+          while j < n && u_is_hws(r4_get8(src_h, j)) != 0 { j = j + 1; jcol = jcol + 1 }
+          let mut used_from = 0
+          if j + 4 <= n && r4_get8(src_h, j) == 102 && r4_get8(src_h, j + 1) == 114 &&
+             r4_get8(src_h, j + 2) == 111 && r4_get8(src_h, j + 3) == 109 &&
+             (j + 4 == n || u_is_alnum(r4_get8(src_h, j + 4)) == 0) {
+            j = j + 4; jcol = jcol + 4
+            while j < n && u_is_hws(r4_get8(src_h, j)) != 0 { j = j + 1; jcol = jcol + 1 }
+            if j < n && r4_get8(src_h, j) == 34 {
+              let fsc = jcol
+              j = j + 1; jcol = jcol + 1
+              let ps = j
+              while j < n && r4_get8(src_h, j) != 34 && r4_get8(src_h, j) != 10 {
+                j = j + 1; jcol = jcol + 1
+              }
+              if j < n && r4_get8(src_h, j) == 34 {
+                r4_free(name_s)
+                u_vec_push(specs_v, u_slice(src_h, ps, j))
+                u_vec_push(quoted_v, 1)
+                u_vec_push(lines_v, line)
+                u_vec_push(cols_v, fsc)
+                i = j + 1; col = jcol + 1
+                used_from = 1
+              }
+            }
+          }
+          if used_from == 0 {
+            u_vec_push(specs_v, name_s)
+            u_vec_push(quoted_v, 0)
+            u_vec_push(lines_v, line)
+            u_vec_push(cols_v, sc)
+          }
+        } else {
+          // Bare import keyword without module name handled by validator
+          let dummy = kw_col
+          let _keep = dummy
+        }
+        at_stmt = 0
+        continue
+      }
+      at_stmt = 0
+      continue
+    }
+
+    at_stmt = 0
+    i = i + 1
+    col = col + 1
+  }
+  return 0
+}
+
+//@needs fs, heap, io, proc
+fn u_dfs_visit(ctx: Int, g: Int, id: Int) -> Int {
+  let states = r4_get32(g, 3)
+  let st = u_vec_get(states, id)
+  if st == 2 { return 0 }
+  u_vec_set(states, id, 1)
+  let stack = r4_get32(g, 5)
+  u_vec_push(stack, id)
+
+  let file_h = u_vec_get(r4_get32(g, 0), id)
+  let src_h = u_vec_get(r4_get32(g, 1), id)
+
+  let specs_v = u_vec_new(4)
+  let quoted_v = u_vec_new(4)
+  let lines_v = u_vec_new(4)
+  let cols_v = u_vec_new(4)
+  u_scan_imports(src_h, specs_v, quoted_v, lines_v, cols_v)
+
+  let n_imp = u_vec_len(specs_v)
+  let mut k = 0
+  while k < n_imp {
+    let spec = u_vec_get(specs_v, k)
+    let q = u_vec_get(quoted_v, k)
+    let ln = u_vec_get(lines_v, k)
+    let cl = u_vec_get(cols_v, k)
+    let target_p = u_resolve_import_path(ctx, g, file_h, spec, q)
+    if target_p < 0 {
+      let msg = u_sconcat3("cannot find imported module '", spec, "'")
+      u_diag_excerpt(file_h, src_h, ln, cl, msg, "")
+      r4_free(msg)
+      r4_set32(ctx, 19, r4_get32(ctx, 19) + 1)
+    } else {
+      let dep_id = u_graph_add(g, target_p)
+      r4_free(target_p)
+      let dst = u_vec_get(states, dep_id)
+      if dst == 1 {
+        let cb = u_buf_new(128)
+        u_buf_ps(cb, "circular import cycle: ")
+        let slen = u_vec_len(stack)
+        let mut start = 0
+        while start < slen && u_vec_get(stack, start) != dep_id { start = start + 1 }
+        let mut si = start
+        while si < slen {
+          u_buf_ps(cb, u_vec_get(r4_get32(g, 2), u_vec_get(stack, si)))
+          u_buf_ps(cb, " -> ")
+          si = si + 1
+        }
+        u_buf_ps(cb, u_vec_get(r4_get32(g, 2), dep_id))
+        let msg = u_buf_take(cb)
+        u_diag_excerpt(file_h, src_h, ln, cl, msg, "")
+        r4_free(msg)
+        r4_set32(ctx, 19, r4_get32(ctx, 19) + 1)
+      } else if dst == 0 {
+        u_dfs_visit(ctx, g, dep_id)
+      }
+    }
+    k = k + 1
+  }
+
+  u_vec_free_strs(specs_v)
+  u_vec_free(quoted_v)
+  u_vec_free(lines_v)
+  u_vec_free(cols_v)
+  u_vec_pop(stack)
+  u_vec_set(states, id, 2)
+  u_vec_push(r4_get32(g, 4), id)
+  return 0
+}
+
+// ============================================================================
+// Rich Pre-Flight Syntax & Structural Validator (file:line:col + caret ^)
+// ============================================================================
+
+//@needs heap
+fn u_is_stmt_start_kw(kw: Int) -> Int {
+  if u_seq(kw, "return") != 0 || u_seq(kw, "let") != 0 || u_seq(kw, "bind") != 0 ||
+     u_seq(kw, "set") != 0 || u_seq(kw, "while") != 0 || u_seq(kw, "if") != 0 ||
+     u_seq(kw, "else") != 0 || u_seq(kw, "break") != 0 || u_seq(kw, "continue") != 0 ||
+     u_seq(kw, "geis") != 0 || u_seq(kw, "fn") != 0 || u_seq(kw, "art") != 0 ||
+     u_seq(kw, "export") != 0 || u_seq(kw, "grant") != 0 || u_seq(kw, "struct") != 0 ||
+     u_seq(kw, "form") != 0 || u_seq(kw, "enum") != 0 || u_seq(kw, "aspect") != 0 ||
+     u_seq(kw, "extern") != 0 || u_seq(kw, "module") != 0 || u_seq(kw, "domain") != 0 ||
+     u_seq(kw, "program") != 0 || u_seq(kw, "system") != 0 || u_seq(kw, "import") != 0 ||
+     u_seq(kw, "access") != 0 || u_seq(kw, "const") != 0 || u_seq(kw, "rune") != 0 {
+    return 1
+  }
+  return 0
+}
+
+//@needs heap, io
+fn u_validate_file(ctx: Int, file_h: Int, src_h: Int) -> Int {
+  let n = r4_len(src_h)
+  if n == 0 {
+    u_diag_excerpt(file_h, src_h, 1, 1, "empty source file", "")
+    r4_set32(ctx, 19, r4_get32(ctx, 19) + 1)
+    return 1
+  }
+  // Delimiter stack: parallel vectors kind (40='(', 91='[', 123='{'), line, col
+  let dk = u_vec_new(16)
+  let dl = u_vec_new(16)
+  let dc = u_vec_new(16)
+
+  let mut i = 0
+  let mut line = 1
+  let mut col = 1
+  let mut errs = 0
+  let mut pend_op_line = 0
+  let mut pend_op_col = 0
+  let mut pend_op_ch = 0
+
+  while i < n {
+    let c = r4_get8(src_h, i)
+    let nx = if i + 1 < n { r4_get8(src_h, i + 1) } else { 0 }
+
+    if c == 0 {
+      errs = errs + u_diag_excerpt(file_h, src_h, line, col, "unexpected NUL byte in source", "")
+      i = i + 1; col = col + 1; continue
+    }
+    if c == 10 { line = line + 1; col = 1; i = i + 1; continue }
+    if u_is_hws(c) != 0 { col = col + 1; i = i + 1; continue }
+    if c == 47 && nx == 47 {
+      while i < n && r4_get8(src_h, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 42 {
+      let sl = line
+      let sc = col
+      i = i + 2; col = col + 2
+      let mut closed = 0
+      while i < n {
+        let bc = r4_get8(src_h, i)
+        let bn = if i + 1 < n { r4_get8(src_h, i + 1) } else { 0 }
+        if bc == 42 && bn == 47 {
+          closed = 1; i = i + 2; col = col + 2; break
+        }
+        if bc == 10 { line = line + 1; col = 1 } else { col = col + 1 }
+        i = i + 1
+      }
+      if closed == 0 {
+        errs = errs + u_diag_excerpt(file_h, src_h, sl, sc, "unterminated block comment '/*'", "")
+      }
+      continue
+    }
+    if c == 34 {
+      let sl = line
+      let sc = col
+      pend_op_ch = 0
+      i = i + 1; col = col + 1
+      let mut closed = 0
+      while i < n {
+        let sc2 = r4_get8(src_h, i)
+        if sc2 == 92 && i + 1 < n {
+          let esc = r4_get8(src_h, i + 1)
+          if esc == 10 { line = line + 1; col = 1 } else { col = col + 2 }
+          i = i + 2; continue
+        }
+        if sc2 == 34 { closed = 1; i = i + 1; col = col + 1; break }
+        if sc2 == 10 { break }
+        i = i + 1; col = col + 1
+      }
+      if closed == 0 {
+        errs = errs + u_diag_excerpt(file_h, src_h, sl, sc, "unterminated string literal", "")
+      }
+      continue
+    }
+    if c == 39 {
+      let sl = line
+      let sc = col
+      pend_op_ch = 0
+      i = i + 1; col = col + 1
+      let mut closed = 0
+      while i < n {
+        let cc = r4_get8(src_h, i)
+        if cc == 92 && i + 1 < n { i = i + 2; col = col + 2; continue }
+        if cc == 39 { closed = 1; i = i + 1; col = col + 1; break }
+        if cc == 10 { break }
+        i = i + 1; col = col + 1
+      }
+      if closed == 0 {
+        errs = errs + u_diag_excerpt(file_h, src_h, sl, sc, "unterminated char literal", "")
+      }
+      continue
+    }
+
+    if c == 40 || c == 91 || c == 123 {
+      pend_op_ch = 0
+      u_vec_push(dk, c)
+      u_vec_push(dl, line)
+      u_vec_push(dc, col)
+      i = i + 1; col = col + 1; continue
+    }
+    if c == 41 || c == 93 || c == 125 {
+      if pend_op_ch != 0 {
+        let opb = u_buf_new(4)
+        u_buf_pb(opb, pend_op_ch)
+        let ops = u_buf_take(opb)
+        let msg = u_sconcat3("expected expression after operator '", ops, "'")
+        errs = errs + u_diag_excerpt(file_h, src_h, pend_op_line, pend_op_col, msg, "")
+        r4_free(msg)
+        r4_free(ops)
+        pend_op_ch = 0
+      }
+      let want = if c == 41 { 40 } else if c == 93 { 91 } else { 123 }
+      if u_vec_len(dk) == 0 {
+        let cb = u_buf_new(4)
+        u_buf_pb(cb, c)
+        let cs = u_buf_take(cb)
+        let msg = u_sconcat3("unmatched closing delimiter '", cs, "'")
+        errs = errs + u_diag_excerpt(file_h, src_h, line, col, msg, "")
+        r4_free(msg)
+        r4_free(cs)
+      } else {
+        let top = u_vec_pop(dk)
+        let tl = u_vec_pop(dl)
+        u_vec_pop(dc)
+        if top != want {
+          let cb = u_buf_new(4)
+          u_buf_pb(cb, c)
+          let cs = u_buf_take(cb)
+          let tb = u_buf_new(4)
+          u_buf_pb(tb, top)
+          let ts = u_buf_take(tb)
+          let lb = u_buf_new(16)
+          u_buf_pi32(lb, tl)
+          let ls = u_buf_take(lb)
+          let msg = u_sconcat3("mismatched delimiter '", cs, "' (does not close '")
+          let msg2 = u_sconcat3(msg, ts, "' opened at line ")
+          errs = errs + u_diag_excerpt(file_h, src_h, line, col, msg2, ls)
+          r4_free(msg2)
+          r4_free(msg)
+          r4_free(ls)
+          r4_free(ts)
+          r4_free(cs)
+        }
+      }
+      i = i + 1; col = col + 1; continue
+    }
+
+    if u_is_alpha(c) != 0 {
+      let st = i
+      while i < n && u_is_alnum(r4_get8(src_h, i)) != 0 { i = i + 1; col = col + 1 }
+      let kw = u_slice(src_h, st, i)
+      if pend_op_ch != 0 && u_is_stmt_start_kw(kw) != 0 && (pend_op_ch != 42 || u_seq(kw, "const") == 0) {
+        let opb = u_buf_new(4)
+        u_buf_pb(opb, pend_op_ch)
+        let ops = u_buf_take(opb)
+        let msg = u_sconcat3("expected expression after operator '", ops, "' before '")
+        let msg2 = u_sconcat3(msg, kw, "'")
+        errs = errs + u_diag_excerpt(file_h, src_h, pend_op_line, pend_op_col, msg2, "")
+        r4_free(msg2)
+        r4_free(msg)
+        r4_free(ops)
+      }
+      r4_free(kw)
+      pend_op_ch = 0
+      continue
+    }
+
+    if c >= 48 && c <= 57 {
+      pend_op_ch = 0
+      while i < n && (u_is_alnum(r4_get8(src_h, i)) != 0) { i = i + 1; col = col + 1 }
+      continue
+    }
+
+    // Check operators that cannot legally dangle before a statement start or '}' / EOF.
+    // Two-character operators checked first so '=>', '->', '::', '||', '&&', '==', '!=', '<=', '>=' stay clean.
+    if (c == 61 && nx == 62) || (c == 45 && nx == 62) || (c == 58 && nx == 58) {
+      pend_op_ch = 0
+      i = i + 2; col = col + 2; continue
+    }
+    if (c == 38 && nx == 38) || (c == 124 && nx == 124) || (c == 61 && nx == 61) ||
+       (c == 33 && nx == 61) || (c == 60 && nx == 61) || (c == 62 && nx == 61) ||
+       (c == 60 && nx == 60) || (c == 62 && nx == 62) {
+      pend_op_ch = c
+      pend_op_line = line
+      pend_op_col = col
+      i = i + 2; col = col + 2; continue
+    }
+    if c == 43 || c == 42 || c == 47 || c == 37 || c == 94 || c == 61 {
+      pend_op_ch = c
+      pend_op_line = line
+      pend_op_col = col
+      i = i + 1; col = col + 1; continue
+    }
+    if c == 59 {
+      if pend_op_ch != 0 {
+        let opb = u_buf_new(4)
+        u_buf_pb(opb, pend_op_ch)
+        let ops = u_buf_take(opb)
+        let msg = u_sconcat3("expected expression after operator '", ops, "'")
+        errs = errs + u_diag_excerpt(file_h, src_h, pend_op_line, pend_op_col, msg, "")
+        r4_free(msg)
+        r4_free(ops)
+        pend_op_ch = 0
+      }
+      i = i + 1; col = col + 1; continue
+    }
+    if c == 44 {
+      pend_op_ch = 0
+      i = i + 1; col = col + 1; continue
+    }
+    pend_op_ch = 0
+    i = i + 1
+    col = col + 1
+  }
+
+  if pend_op_ch != 0 {
+    let opb = u_buf_new(4)
+    u_buf_pb(opb, pend_op_ch)
+    let ops = u_buf_take(opb)
+    let msg = u_sconcat3("expected expression after operator '", ops, "' before end of file")
+    errs = errs + u_diag_excerpt(file_h, src_h, pend_op_line, pend_op_col, msg, "")
+    r4_free(msg)
+    r4_free(ops)
+  }
+  while u_vec_len(dk) > 0 {
+    let top = u_vec_pop(dk)
+    let tl = u_vec_pop(dl)
+    let tc = u_vec_pop(dc)
+    let tb = u_buf_new(4)
+    u_buf_pb(tb, top)
+    let ts = u_buf_take(tb)
+    let msg = u_sconcat3("unclosed delimiter '", ts, "'")
+    errs = errs + u_diag_excerpt(file_h, src_h, tl, tc, msg, "")
+    r4_free(msg)
+    r4_free(ts)
+  }
+  u_vec_free(dk)
+  u_vec_free(dl)
+  u_vec_free(dc)
+  r4_set32(ctx, 19, r4_get32(ctx, 19) + errs)
+  return errs
+}
+
+// ============================================================================
+// Automatic Stage-4.5 Feature Detection (generics <T>, ?, |...| closures)
+// ============================================================================
+
+//@needs heap
+fn u_detect_stage45(src_h: Int) -> Int {
+  let n = r4_len(src_h)
+  let mut i = 0
+  let mut in_block = 0
+  let mut in_str = 0
+  let mut in_chr = 0
+  let mut prev_nonws = 0
+  let mut prev_kw = 0
+
+  while i < n {
+    let c = r4_get8(src_h, i)
+    let nx = if i + 1 < n { r4_get8(src_h, i + 1) } else { 0 }
+    if in_block != 0 {
+      if c == 42 && nx == 47 { in_block = 0; i = i + 2 } else { i = i + 1 }
+      continue
+    }
+    if in_str != 0 {
+      if c == 92 && i + 1 < n { i = i + 2; continue }
+      if c == 34 { in_str = 0 }
+      i = i + 1; continue
+    }
+    if in_chr != 0 {
+      if c == 92 && i + 1 < n { i = i + 2; continue }
+      if c == 39 { in_chr = 0 }
+      i = i + 1; continue
+    }
+    if c == 47 && nx == 47 {
+      while i < n && r4_get8(src_h, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 42 { in_block = 1; i = i + 2; continue }
+    if c == 34 { in_str = 1; prev_nonws = 34; prev_kw = 0; i = i + 1; continue }
+    if c == 39 { in_chr = 1; prev_nonws = 39; prev_kw = 0; i = i + 1; continue }
+    if u_is_ws(c) != 0 { i = i + 1; continue }
+
+    // Checked '?' propagation operator is strictly Stage-4.5.
+    if c == 63 { return 1 }
+
+    // Turbofish ::<
+    if c == 58 && nx == 58 {
+      let mut j = i + 2
+      while j < n && u_is_hws(r4_get8(src_h, j)) != 0 { j = j + 1 }
+      if j < n && r4_get8(src_h, j) == 60 { return 1 }
+      prev_nonws = 58
+      prev_kw = 0
+      i = i + 2; continue
+    }
+
+    // Closure literal: '|' in expression position (after '=', '(', ',', 'return', 'cast')
+    // or '|| {' / '|| ->' zero-arg closure.
+    if c == 124 && nx == 124 {
+      if prev_nonws == 61 || prev_nonws == 40 || prev_nonws == 44 || prev_kw == 2 || prev_kw == 3 {
+        return 1
+      }
+      let mut j = i + 2
+      while j < n && u_is_ws(r4_get8(src_h, j)) != 0 { j = j + 1 }
+      if j < n && (r4_get8(src_h, j) == 123 || (j + 1 < n && r4_get8(src_h, j) == 45 && r4_get8(src_h, j + 1) == 62)) {
+        return 1
+      }
+      prev_nonws = 124
+      prev_kw = 0
+      i = i + 2; continue
+    }
+    if c == 124 {
+      if prev_nonws == 61 || prev_nonws == 40 || prev_nonws == 44 || prev_nonws == 123 || prev_kw == 2 || prev_kw == 3 {
+        return 1
+      }
+      prev_nonws = 124
+      prev_kw = 0
+      i = i + 1; continue
+    }
+
+    if u_is_alpha(c) != 0 {
+      let st = i
+      while i < n && u_is_alnum(r4_get8(src_h, i)) != 0 { i = i + 1 }
+      let id = u_slice(src_h, st, i)
+      let mut j = i
+      while j < n && u_is_hws(r4_get8(src_h, j)) != 0 { j = j + 1 }
+
+      // Generic type annotation after ':' or '->' (e.g., ': Option<Int>', '-> Result<Int, Int>')
+      if (prev_nonws == 58 || prev_kw == 4) && j < n && r4_get8(src_h, j) == 60 {
+        r4_free(id)
+        return 1
+      }
+      // Fn(...) callback type
+      if u_seq(id, "Fn") != 0 && j < n && r4_get8(src_h, j) == 40 {
+        r4_free(id)
+        return 1
+      }
+      // Generic declaration: fn/art/struct/form/enum/aspect <Name><T>
+      if prev_kw == 1 && j < n && r4_get8(src_h, j) == 60 {
+        r4_free(id)
+        return 1
+      }
+
+      if u_seq(id, "fn") != 0 || u_seq(id, "art") != 0 ||
+         u_seq(id, "struct") != 0 || u_seq(id, "form") != 0 ||
+         u_seq(id, "enum") != 0 || u_seq(id, "aspect") != 0 {
+        prev_kw = 1
+      } else if u_seq(id, "return") != 0 {
+        prev_kw = 2
+      } else if u_seq(id, "cast") != 0 {
+        prev_kw = 3
+      } else {
+        prev_kw = 0
+      }
+      r4_free(id)
+      prev_nonws = 97
+      continue
+    }
+
+    if c == 45 && nx == 62 {
+      prev_nonws = 62
+      prev_kw = 4
+      i = i + 2; continue
+    }
+    prev_nonws = c
+    prev_kw = 0
+    i = i + 1
+  }
+  return 0
+}
+
+// ============================================================================
+// Runtime Companion Detection & Linking
+// ============================================================================
+
+//@needs heap
+fn u_needs_cli_rt(src: Int) -> Int {
+  if u_find(src, "r4_proc_run") >= 0 || u_find(src, "r4_proc_unlink") >= 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn u_needs_ev_rt(src: Int) -> Int {
+  if u_find(src, "r4_ev_") >= 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn u_needs_conc_rt(src: Int) -> Int {
+  if u_find(src, "r4_thread_") >= 0 || u_find(src, "r4_atomic_") >= 0 ||
+     u_find(src, "r4_mutex_") >= 0 || u_find(src, "r4_chan_") >= 0 ||
+     u_find(src, "r4_pool_") >= 0 {
+    return 1
+  }
+  return 0
+}
+
+//@needs heap
+fn u_needs_agent_rt(src: Int) -> Int {
+  if u_find(src, "r4_net_") >= 0 || u_find(src, "r4_tls_") >= 0 ||
+     u_find(src, "r4_poll_") >= 0 || u_find(src, "r4_vsys_") >= 0 {
+    return 1
+  }
+  return 0
+}
+
+//@needs env, fs, heap, io, proc
+fn u_run_front(ctx: Int, in_tmp: Int, out_tmp: Int) -> Int {
+  let front_bin = u_find_tool(ctx, "RUNELLE_RC4_FRONT", "rc4_front")
+  if front_bin < 0 {
+    u_fail("Stage-4.5 features detected, but rc4_front binary not found in", r4_get32(ctx, 0))
+  }
+  if r4_get32(ctx, 13) != 0 {
+    r4_eprint_h("runellec5-unified: lowering Stage-4.5 via rc4_front\n")
+  }
+  let ab = u_buf_new(128)
+  u_pack_arg(ab, front_bin)
+  u_pack_arg(ab, in_tmp)
+  let argv_p = u_buf_take(ab)
+  let rc = r4_proc_run(argv_p, -1, out_tmp)
+  r4_free(argv_p)
+  r4_free(front_bin)
+  return rc
+}
+
+//@needs clock, env, fs, heap, io, proc
+fn u_compile_and_link(ctx: Int, g: Int) -> Int {
+  let order = r4_get32(g, 4)
+  let n_files = u_vec_len(order)
+  let comb = u_buf_new(4096)
+  let mut i = 0
+  while i < n_files {
+    let id = u_vec_get(order, i)
+    u_buf_ps(comb, u_vec_get(r4_get32(g, 1), id))
+    u_buf_pb(comb, 10)
+    i = i + 1
+  }
+  let comb_str = u_buf_take(comb)
+
+  let emit_comb = r4_get32(ctx, 8)
+  if emit_comb > 0 {
+    if r4_file_write(emit_comb, comb_str) != 0 {
+      r4_free(comb_str)
+      u_fail("failed to write --emit-combined output", emit_comb)
+    }
+  }
+
+  let front_mode = r4_get32(ctx, 10)
+  let mut use_front = 0
+  if front_mode == 1 {
+    use_front = 1
+  } else if front_mode == 0 {
+    i = 0
+    while i < n_files {
+      let id = u_vec_get(order, i)
+      if u_detect_stage45(u_vec_get(r4_get32(g, 1), id)) != 0 {
+        use_front = 1
+        break
+      }
+      i = i + 1
+    }
+  }
+
+  let comb_tmp = u_tmp_path(ctx, "comb", ".runelle")
+  if r4_file_write(comb_tmp, comb_str) != 0 {
+    r4_free(comb_str)
+    u_fail("failed to write temp combined source", comb_tmp)
+  }
+
+  let mut final_src_path = u_sclone(comb_tmp)
+  let mut final_src_str = comb_str
+  let mut lowered_tmp = -1
+
+  if use_front != 0 {
+    lowered_tmp = u_tmp_path(ctx, "low", ".runelle")
+    let frc = u_run_front(ctx, comb_tmp, lowered_tmp)
+    if frc != 0 {
+      r4_proc_unlink(comb_tmp)
+      r4_proc_unlink(lowered_tmp)
+      r4_free(comb_tmp)
+      r4_free(lowered_tmp)
+      r4_free(final_src_path)
+      r4_free(final_src_str)
+      u_fail("Stage-4.5 front-end lowering failed", r4_get32(ctx, 18))
+    }
+    let low_str = r4_file_read(lowered_tmp)
+    if low_str < 0 {
+      r4_proc_unlink(comb_tmp)
+      r4_proc_unlink(lowered_tmp)
+      r4_free(comb_tmp)
+      r4_free(lowered_tmp)
+      r4_free(final_src_path)
+      r4_free(final_src_str)
+      u_fail("failed to read lowered Stage-4 source", lowered_tmp)
+    }
+    let emit_low = r4_get32(ctx, 9)
+    if emit_low > 0 {
+      if r4_file_write(emit_low, low_str) != 0 {
+        u_fail("failed to write --emit-lowered output", emit_low)
+      }
+    }
+    r4_free(final_src_path)
+    final_src_path = u_sclone(lowered_tmp)
+    r4_free(final_src_str)
+    final_src_str = low_str
+  }
+
+  let backend = r4_get32(ctx, 3)
+  let is_cross_or_ptx = if backend >= BACK_WIN64 { 1 } else { 0 }
+  let out_arg = r4_get32(ctx, 6)
+  let emit_obj_arg = r4_get32(ctx, 7)
+
+  let default_ext = if backend == BACK_WIN64 || backend == BACK_WIN64_OPT {
+    ".obj"
+  } else if backend == BACK_PTX {
+    ".ptx"
+  } else if backend == BACK_ARM64 || backend == BACK_ARM64_OPT {
+    ".o"
+  } else {
+    ".out"
+  }
+
+  let mut out_path = -1
+  if out_arg > 0 {
+    out_path = u_sclone(out_arg)
+  } else if emit_obj_arg > 0 {
+    out_path = u_sclone(emit_obj_arg)
+  } else {
+    let base = u_path_basename(r4_get32(ctx, 18))
+    let stem = if u_ends(base, ".runelle") != 0 { u_slice(base, 0, r4_len(base) - 8) } else { u_sclone(base) }
+    r4_free(base)
+    out_path = u_sconcat(stem, default_ext)
+    r4_free(stem)
+  }
+
+  let out_is_obj = if is_cross_or_ptx != 0 || u_ends(out_path, ".o") != 0 || u_ends(out_path, ".obj") != 0 || u_ends(out_path, ".ptx") != 0 { 1 } else { 0 }
+  let obj_path = if out_is_obj != 0 {
+    u_sclone(out_path)
+  } else if emit_obj_arg > 0 {
+    u_sclone(emit_obj_arg)
+  } else {
+    u_tmp_path(ctx, "obj", ".o")
+  }
+
+  let parent_dir = u_path_dirname(out_path)
+  if r4_len(parent_dir) > 0 && u_seq(parent_dir, ".") == 0 { u_mkdir_p(parent_dir) }
+  r4_free(parent_dir)
+
+  let comp_bin = u_resolve_backend_bin(ctx, backend)
+  if r4_get32(ctx, 13) != 0 {
+    r4_eprint_h("runellec5-unified: compiling via ")
+    r4_eprint_h(comp_bin)
+    r4_eprint_h("\n")
+  }
+
+  let ab = u_buf_new(256)
+  u_pack_arg(ab, comp_bin)
+  let mut stdin_file = final_src_path
+
+  if backend == BACK_DWARF {
+    if use_front == 0 && n_files >= 1 && n_files <= 32 {
+      let mut di = 0
+      while di < n_files - 1 {
+        u_pack_arg(ab, "--lib")
+        u_pack_arg(ab, u_vec_get(r4_get32(g, 0), u_vec_get(order, di)))
+        di = di + 1
+      }
+      u_pack_arg(ab, "--src")
+      u_pack_arg(ab, u_vec_get(r4_get32(g, 0), u_vec_get(order, n_files - 1)))
+    } else {
+      u_pack_arg(ab, "--src")
+      u_pack_arg(ab, final_src_path)
+    }
+    stdin_file = -1
+  } else if backend == BACK_ARM64 || backend == BACK_ARM64_OPT {
+    if r4_get32(ctx, 4) != 0 {
+      u_pack_arg(ab, "--format")
+      u_pack_arg(ab, "macho")
+    }
+  } else if backend == BACK_PTX {
+    u_pack_arg(ab, "--arch")
+    u_pack_arg(ab, r4_get32(ctx, 5))
+    u_pack_arg(ab, final_src_path)
+    stdin_file = -1
+  }
+
+  let argv_c = u_buf_take(ab)
+  let crc = r4_proc_run(argv_c, stdin_file, obj_path)
+  r4_free(argv_c)
+  r4_free(comp_bin)
+
+  if crc != 0 {
+    if out_is_obj == 0 && emit_obj_arg <= 0 { r4_proc_unlink(obj_path) }
+    r4_proc_unlink(comb_tmp)
+    if lowered_tmp > 0 { r4_proc_unlink(lowered_tmp); r4_free(lowered_tmp) }
+    r4_free(comb_tmp)
+    r4_free(final_src_path)
+    r4_free(final_src_str)
+    r4_free(obj_path)
+    r4_free(out_path)
+    u_fail("backend compilation failed", r4_get32(ctx, 18))
+  }
+
+  if emit_obj_arg > 0 && u_seq(emit_obj_arg, obj_path) == 0 {
+    let ob = r4_file_read(obj_path)
+    if ob >= 0 {
+      r4_file_write(emit_obj_arg, ob)
+      r4_free(ob)
+    }
+  }
+
+  if out_is_obj == 0 {
+    let need_agent = u_needs_agent_rt(final_src_str)
+    let need_cli = u_needs_cli_rt(final_src_str)
+    let need_ev = u_needs_ev_rt(final_src_str)
+    let need_conc = u_needs_conc_rt(final_src_str)
+
+    let rt_obj = if backend == BACK_RC5 && need_agent == 0 {
+      let f = u_find_tool(ctx, "RUNELLE_STAGE4_FAST_RUNTIME_OBJ", "runtime-stage4-fast.o")
+      if f >= 0 { f } else { u_find_tool(ctx, "RUNELLE_STAGE4_RUNTIME_OBJ", "runtime-stage4.o") }
+    } else {
+      u_find_tool(ctx, "RUNELLE_STAGE4_RUNTIME_OBJ", "runtime-stage4.o")
+    }
+    if rt_obj < 0 {
+      u_fail("Stage-4 runtime object not found in --bin-dir", r4_get32(ctx, 0))
+    }
+
+    let lb = u_buf_new(256)
+    u_pack_arg(lb, r4_get32(ctx, 2))
+    if backend == BACK_DWARF { u_pack_arg(lb, "-g") }
+    u_pack_arg(lb, rt_obj)
+
+    if need_cli != 0 {
+      let p = u_find_tool(ctx, "", "runtime-stage4-cli.o")
+      if p >= 0 { u_pack_arg(lb, p); r4_free(p) }
+    }
+    if need_ev != 0 {
+      let p = u_find_tool(ctx, "", "runtime-stage4-eventloop.o")
+      if p >= 0 { u_pack_arg(lb, p); r4_free(p) }
+    }
+    if need_conc != 0 {
+      let p = u_find_tool(ctx, "", "runtime-stage4-concurrency.o")
+      if p >= 0 { u_pack_arg(lb, p); r4_free(p) }
+    }
+    if need_agent != 0 {
+      let p = u_find_tool(ctx, "", "runtime-stage4-agent-portable.o")
+      if p >= 0 { u_pack_arg(lb, p); r4_free(p) }
+    }
+
+    u_pack_arg(lb, obj_path)
+    u_pack_arg(lb, "-Wl,-z,noexecstack")
+    u_pack_arg(lb, "-o")
+    u_pack_arg(lb, out_path)
+    if need_agent != 0 { u_pack_arg(lb, "-lm") }
+    if need_conc != 0 { u_pack_arg(lb, "-lpthread") }
+
+    let argv_l = u_buf_take(lb)
+    let lrc = r4_proc_run(argv_l, -1, -1)
+    r4_free(argv_l)
+    r4_free(rt_obj)
+    if emit_obj_arg <= 0 { r4_proc_unlink(obj_path) }
+    if lrc != 0 {
+      r4_proc_unlink(comb_tmp)
+      if lowered_tmp > 0 { r4_proc_unlink(lowered_tmp); r4_free(lowered_tmp) }
+      r4_free(comb_tmp)
+      r4_free(final_src_path)
+      r4_free(final_src_str)
+      r4_free(obj_path)
+      r4_free(out_path)
+      u_fail("native linking failed", "")
+    }
+  }
+
+  r4_proc_unlink(comb_tmp)
+  if lowered_tmp > 0 { r4_proc_unlink(lowered_tmp); r4_free(lowered_tmp) }
+  r4_free(comb_tmp)
+  r4_free(final_src_path)
+  r4_free(final_src_str)
+  r4_free(obj_path)
+  r4_free(out_path)
+  return 0
+}
+
+// ============================================================================
+// Help & Main Entry
+// ============================================================================
+
+//@needs heap, io
+fn u_print_help() -> Int {
+  r4_print_h("runellec5-unified: Pure-Runelle Unified Stage-5 Native Compiler Driver\n")
+  r4_print_h("Usage: runellec5-unified [options] <entry.runelle>\n\n")
+  r4_print_h("Options:\n")
+  r4_print_h("  --backend <target>      rc5|rc4opt|rc4|dwarf|win64|win64-opt|arm64|arm64-opt|ptx (default: rc5)\n")
+  r4_print_h("  --format <elf|macho>    ARM64 object format (default: elf)\n")
+  r4_print_h("  --arch <sm_XX>          PTX SM arch (sm_75|sm_80|sm_89|sm_120, default: sm_120)\n")
+  r4_print_h("  -o, --out <path>        Output executable or object/PTX path\n")
+  r4_print_h("  --emit-obj <path>       Save emitted .o/.obj/.ptx object file\n")
+  r4_print_h("  --emit-combined <path>  Write topo-sorted combined source\n")
+  r4_print_h("  --emit-lowered <path>   Write Stage-4.5 lowered source\n")
+  r4_print_h("  --lib <file-or-dir>     Explicit library file or module search directory (repeatable)\n")
+  r4_print_h("  --stdlib-dir <dir>      Override stdlib/stage4 search path\n")
+  r4_print_h("  --bin-dir <dir>         Override compiler/runtime binary directory\n")
+  r4_print_h("  --cc <path>             Override C linker (default: cc / RUNELLE_CC)\n")
+  r4_print_h("  --front / --no-front    Force or disable Stage-4.5 auto-lowering\n")
+  r4_print_h("  --check                 Resolve imports and run rich diagnostics only\n")
+  r4_print_h("  --print-deps            Print topo-sorted dependency file list and exit\n")
+  r4_print_h("  -v, --verbose           Print pipeline actions to stderr\n")
+  r4_print_h("  -h, --help              Show this help\n")
+  return 0
+}
+
+//@needs clock, env, fs, heap, io, proc
+fn main() -> Int {
+  let argc = r4_argc()
+  if argc <= 1 {
+    u_print_help()
+    return 2
+  }
+  let argv0 = r4_argv(0)
+  let ctx = u_ctx_new(argv0)
+
+  let mut i = 1
+  while i < argc {
+    let a = r4_argv(i)
+    if u_seq(a, "-h") != 0 || u_seq(a, "--help") != 0 {
+      u_print_help()
+      return 0
+    } else if u_seq(a, "--version") != 0 {
+      r4_print_h("runellec5-unified 1.0.0 (stage5 native)\n")
+      return 0
+    } else if u_seq(a, "--backend") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --backend", "") }
+      i = i + 1
+      let bv = r4_argv(i)
+      let b = u_parse_backend(bv)
+      if b < 0 { u_fail("unknown --backend target", bv) }
+      r4_set32(ctx, 3, b)
+    } else if u_starts(a, "--backend=") != 0 {
+      let bv = u_slice(a, 10, r4_len(a))
+      let b = u_parse_backend(bv)
+      if b < 0 { u_fail("unknown --backend target", bv) }
+      r4_free(bv)
+      r4_set32(ctx, 3, b)
+    } else if u_seq(a, "--rc5") != 0 { r4_set32(ctx, 3, BACK_RC5)
+    } else if u_seq(a, "--rc4opt") != 0 { r4_set32(ctx, 3, BACK_RC4OPT)
+    } else if u_seq(a, "--rc4") != 0 { r4_set32(ctx, 3, BACK_RC4)
+    } else if u_seq(a, "--dwarf") != 0 { r4_set32(ctx, 3, BACK_DWARF)
+    } else if u_seq(a, "--win64") != 0 { r4_set32(ctx, 3, BACK_WIN64)
+    } else if u_seq(a, "--win64-opt") != 0 { r4_set32(ctx, 3, BACK_WIN64_OPT)
+    } else if u_seq(a, "--arm64") != 0 { r4_set32(ctx, 3, BACK_ARM64)
+    } else if u_seq(a, "--arm64-opt") != 0 { r4_set32(ctx, 3, BACK_ARM64_OPT)
+    } else if u_seq(a, "--arm64-macho") != 0 { r4_set32(ctx, 3, BACK_ARM64_OPT); r4_set32(ctx, 4, 1)
+    } else if u_seq(a, "--ptx") != 0 { r4_set32(ctx, 3, BACK_PTX)
+    } else if u_seq(a, "--format") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --format", "") }
+      i = i + 1
+      let fv = r4_argv(i)
+      if u_seq(fv, "macho") != 0 || u_seq(fv, "arm64-macho") != 0 {
+        r4_set32(ctx, 4, 1)
+      } else if u_seq(fv, "elf") != 0 || u_seq(fv, "arm64-elf") != 0 {
+        r4_set32(ctx, 4, 0)
+      } else {
+        u_fail("unknown --format (expected elf or macho)", fv)
+      }
+    } else if u_seq(a, "--arch") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --arch", "") }
+      i = i + 1
+      r4_free(r4_get32(ctx, 5))
+      r4_set32(ctx, 5, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "-o") != 0 || u_seq(a, "--out") != 0 {
+      if i + 1 >= argc { u_fail("missing value for -o", "") }
+      i = i + 1
+      r4_set32(ctx, 6, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "--emit-obj") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --emit-obj", "") }
+      i = i + 1
+      r4_set32(ctx, 7, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "--emit-combined") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --emit-combined", "") }
+      i = i + 1
+      r4_set32(ctx, 8, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "--emit-lowered") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --emit-lowered", "") }
+      i = i + 1
+      r4_set32(ctx, 9, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "--lib") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --lib", "") }
+      i = i + 1
+      let lv = r4_argv(i)
+      if u_ends(lv, ".runelle") != 0 && r4_file_exists(lv) != 0 {
+        u_vec_push(r4_get32(ctx, 16), u_path_norm(lv))
+      } else {
+        u_vec_push(r4_get32(ctx, 15), u_path_norm(lv))
+      }
+    } else if u_seq(a, "--stdlib-dir") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --stdlib-dir", "") }
+      i = i + 1
+      u_add_stdlib_cand(ctx, u_path_norm(r4_argv(i)))
+    } else if u_seq(a, "--bin-dir") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --bin-dir", "") }
+      i = i + 1
+      r4_free(r4_get32(ctx, 0))
+      r4_set32(ctx, 0, u_path_norm(r4_argv(i)))
+    } else if u_seq(a, "--cc") != 0 {
+      if i + 1 >= argc { u_fail("missing value for --cc", "") }
+      i = i + 1
+      r4_free(r4_get32(ctx, 2))
+      r4_set32(ctx, 2, u_sclone(r4_argv(i)))
+    } else if u_seq(a, "--front") != 0 { r4_set32(ctx, 10, 1)
+    } else if u_seq(a, "--no-front") != 0 { r4_set32(ctx, 10, 2)
+    } else if u_seq(a, "--check") != 0 { r4_set32(ctx, 11, 1)
+    } else if u_seq(a, "--print-deps") != 0 { r4_set32(ctx, 12, 1)
+    } else if u_seq(a, "-v") != 0 || u_seq(a, "--verbose") != 0 { r4_set32(ctx, 13, 1)
+    } else if u_starts(a, "-") != 0 {
+      u_fail("unknown option", a)
+    } else {
+      if r4_get32(ctx, 18) > 0 { u_fail("multiple entry files provided", a) }
+      r4_set32(ctx, 18, u_path_norm(a))
+    }
+    i = i + 1
+  }
+
+  let entry = r4_get32(ctx, 18)
+  if entry == 0 {
+    u_fail("missing entry .runelle file", "")
+  }
+  u_init_stdlib_dirs(ctx, entry)
+
+  let g = u_graph_new()
+
+  // Seed explicit --lib file roots first (preserving declared order)
+  let lib_files = r4_get32(ctx, 16)
+  i = 0
+  while i < u_vec_len(lib_files) {
+    let lid = u_graph_add(g, u_vec_get(lib_files, i))
+    u_dfs_visit(ctx, g, lid)
+    i = i + 1
+  }
+
+  let entry_id = u_graph_add(g, entry)
+  u_dfs_visit(ctx, g, entry_id)
+
+  // Validate syntax & delimiters across every resolved file in order
+  let order = r4_get32(g, 4)
+  let n_files = u_vec_len(order)
+  i = 0
+  while i < n_files {
+    let id = u_vec_get(order, i)
+    u_validate_file(ctx, u_vec_get(r4_get32(g, 0), id), u_vec_get(r4_get32(g, 1), id))
+    i = i + 1
+  }
+
+  if r4_get32(ctx, 19) > 0 {
+    return 2
+  }
+
+  if r4_get32(ctx, 12) != 0 {
+    i = 0
+    while i < n_files {
+      let id = u_vec_get(order, i)
+      r4_print_h(u_vec_get(r4_get32(g, 0), id))
+      r4_print_h("\n")
+      i = i + 1
+    }
+    return 0
+  }
+
+  if r4_get32(ctx, 11) != 0 {
+    r4_print_h("OK ")
+    r4_print_h(entry)
+    r4_print_h("\n")
+    return 0
+  }
+
+  u_compile_and_link(ctx, g)
+  return 0
+}

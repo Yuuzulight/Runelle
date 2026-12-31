@@ -1,0 +1,1064 @@
+// Runelle Stage-4 Standard Library: Pure Runelle CRC-32, RFC 1951 DEFLATE & RFC 1952 GZIP
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Byte-exact interoperability with zlib raw DEFLATE and GZIP in both directions:
+//   - IEEE 802.3 CRC-32 (polynomial 0xedb88320), incremental and one-shot
+//   - DEFLATE compressor: LZ77 hash-chain matching + Fixed Huffman (BTYPE=01),
+//     automatically emitting stored blocks (BTYPE=00) when smaller for incompressible data
+//   - DEFLATE decompressor: full RFC 1951 support for BTYPE=00 (stored), BTYPE=01 (fixed
+//     Huffman), and BTYPE=10 (dynamic Huffman incl. code-length ops 16/17/18 and
+//     overlapping back-reference copies with distances 1..32768 and lengths 3..258)
+//   - GZIP encoder/decoder: RFC 1952 headers (incl. FEXTRA, FNAME, FCOMMENT, FHCRC)
+//     and full CRC-32 + ISIZE verification, returning -1 on malformed/corrupt streams.
+module compress
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// ============================================================================
+// Internal CRC-32 Helpers (prefix: gz_i_)
+// ============================================================================
+
+//@needs heap
+fn gz_i_crc_table() -> Int {
+  let tbl = r4_alloc(1024)
+  let mut i = 0
+  while i < 256 {
+    let mut c = i
+    let mut j = 0
+    while j < 8 {
+      if (c & 1) != 0 {
+        c = shr(c, 1) ^ 0xedb88320
+      } else {
+        c = shr(c, 1)
+      }
+      j = j + 1
+    }
+    r4_set32(tbl, i, c)
+    i = i + 1
+  }
+  return tbl
+}
+
+// ============================================================================
+// Public CRC-32 API (IEEE 802.3)
+// ============================================================================
+
+//@pure
+export fn crc32_init() -> Int {
+  return 0xffffffff
+}
+
+//@needs heap
+export fn crc32_update(crc: Int, data_h: Int, off: Int, len: Int) -> Int {
+  let total = r4_len(data_h)
+  geis off >= 0 && len >= 0 && off <= total && len <= total - off
+  if len == 0 { return crc }
+  let tbl = gz_i_crc_table()
+  let mut c = crc
+  let end = off + len
+  let mut i = off
+  while i < end {
+    let idx = (c ^ r4_get8(data_h, i)) & 255
+    c = r4_get32(tbl, idx) ^ shr(c, 8)
+    i = i + 1
+  }
+  r4_free(tbl)
+  return c
+}
+
+//@pure
+export fn crc32_finish(crc: Int) -> Int {
+  return crc ^ 0xffffffff
+}
+
+//@needs heap
+export fn crc32(data_h: Int) -> Int {
+  let c = crc32_update(crc32_init(), data_h, 0, r4_len(data_h))
+  return crc32_finish(c)
+}
+
+// ============================================================================
+// Internal RFC 1951 Tables & Bit Helpers
+// ============================================================================
+
+//@pure
+fn gz_i_bit_rev(code: Int, nbits: Int) -> Int {
+  let mut res = 0
+  let mut c = code
+  let mut i = 0
+  while i < nbits {
+    res = (res << 1) | (c & 1)
+    c = shr(c, 1)
+    i = i + 1
+  }
+  return res
+}
+
+//@pure
+fn gz_i_len_base(sym: Int) -> Int {
+  if sym == 257 { return 3 }
+  if sym == 258 { return 4 }
+  if sym == 259 { return 5 }
+  if sym == 260 { return 6 }
+  if sym == 261 { return 7 }
+  if sym == 262 { return 8 }
+  if sym == 263 { return 9 }
+  if sym == 264 { return 10 }
+  if sym == 265 { return 11 }
+  if sym == 266 { return 13 }
+  if sym == 267 { return 15 }
+  if sym == 268 { return 17 }
+  if sym == 269 { return 19 }
+  if sym == 270 { return 23 }
+  if sym == 271 { return 27 }
+  if sym == 272 { return 31 }
+  if sym == 273 { return 35 }
+  if sym == 274 { return 43 }
+  if sym == 275 { return 51 }
+  if sym == 276 { return 59 }
+  if sym == 277 { return 67 }
+  if sym == 278 { return 83 }
+  if sym == 279 { return 99 }
+  if sym == 280 { return 115 }
+  if sym == 281 { return 131 }
+  if sym == 282 { return 163 }
+  if sym == 283 { return 195 }
+  if sym == 284 { return 227 }
+  if sym == 285 { return 258 }
+  return 0
+}
+
+//@pure
+fn gz_i_len_extra(sym: Int) -> Int {
+  if sym <= 264 { return 0 }
+  if sym == 285 { return 0 }
+  return (sym - 261) / 4
+}
+
+//@pure
+fn gz_i_dist_base(sym: Int) -> Int {
+  if sym == 0 { return 1 }
+  if sym == 1 { return 2 }
+  if sym == 2 { return 3 }
+  if sym == 3 { return 4 }
+  if sym == 4 { return 5 }
+  if sym == 5 { return 7 }
+  if sym == 6 { return 9 }
+  if sym == 7 { return 13 }
+  if sym == 8 { return 17 }
+  if sym == 9 { return 25 }
+  if sym == 10 { return 33 }
+  if sym == 11 { return 49 }
+  if sym == 12 { return 65 }
+  if sym == 13 { return 97 }
+  if sym == 14 { return 129 }
+  if sym == 15 { return 193 }
+  if sym == 16 { return 257 }
+  if sym == 17 { return 385 }
+  if sym == 18 { return 513 }
+  if sym == 19 { return 769 }
+  if sym == 20 { return 1025 }
+  if sym == 21 { return 1537 }
+  if sym == 22 { return 2049 }
+  if sym == 23 { return 3073 }
+  if sym == 24 { return 4097 }
+  if sym == 25 { return 6145 }
+  if sym == 26 { return 8193 }
+  if sym == 27 { return 12289 }
+  if sym == 28 { return 16385 }
+  if sym == 29 { return 24577 }
+  return 0
+}
+
+//@pure
+fn gz_i_dist_extra(sym: Int) -> Int {
+  if sym <= 3 { return 0 }
+  return (sym - 2) / 2
+}
+
+//@pure
+fn gz_i_cl_order(i: Int) -> Int {
+  if i == 0 { return 16 }
+  if i == 1 { return 17 }
+  if i == 2 { return 18 }
+  if i == 3 { return 0 }
+  if i == 4 { return 8 }
+  if i == 5 { return 7 }
+  if i == 6 { return 9 }
+  if i == 7 { return 6 }
+  if i == 8 { return 10 }
+  if i == 9 { return 5 }
+  if i == 10 { return 11 }
+  if i == 11 { return 4 }
+  if i == 12 { return 12 }
+  if i == 13 { return 3 }
+  if i == 14 { return 13 }
+  if i == 15 { return 2 }
+  if i == 16 { return 14 }
+  if i == 17 { return 1 }
+  return 15
+}
+
+// ============================================================================
+// Internal Bit Writer & Dynamic Output Buffer
+// ============================================================================
+
+// Bit writer state (20 bytes = 5 words):
+//   [0]=out_h, [1]=out_len, [2]=out_cap, [3]=bitbuf, [4]=bitcnt
+//@needs heap
+fn gz_i_bw_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 32 { 32 } else { init_cap }
+  let ws = r4_alloc(20)
+  r4_set32(ws, 0, r4_alloc(cap))
+  r4_set32(ws, 1, 0)
+  r4_set32(ws, 2, cap)
+  r4_set32(ws, 3, 0)
+  r4_set32(ws, 4, 0)
+  return ws
+}
+
+//@needs heap
+fn gz_i_bw_reserve(ws: Int, extra: Int) -> Int {
+  let n = r4_get32(ws, 1)
+  let mut cap = r4_get32(ws, 2)
+  let need = n + extra
+  if need <= cap { return 0 }
+  while cap < need {
+    cap = if cap > 536870912 { need } else { cap * 2 }
+  }
+  let buf = r4_realloc(r4_get32(ws, 0), cap)
+  r4_set32(ws, 0, buf)
+  r4_set32(ws, 2, cap)
+  return 0
+}
+
+//@needs heap
+fn gz_i_bw_byte(ws: Int, b: Int) -> Int {
+  let n = r4_get32(ws, 1)
+  if n >= r4_get32(ws, 2) {
+    gz_i_bw_reserve(ws, 1)
+  }
+  r4_set8(r4_get32(ws, 0), n, b & 255)
+  r4_set32(ws, 1, n + 1)
+  return 0
+}
+
+//@needs heap
+fn gz_i_bw_put(ws: Int, val: Int, nbits: Int) -> Int {
+  if nbits <= 0 { return 0 }
+  let mut bb = r4_get32(ws, 3)
+  let mut bc = r4_get32(ws, 4)
+  let mask = (1 << nbits) - 1
+  bb = bb | ((val & mask) << bc)
+  bc = bc + nbits
+  while bc >= 8 {
+    gz_i_bw_byte(ws, bb & 255)
+    bb = shr(bb, 8)
+    bc = bc - 8
+  }
+  r4_set32(ws, 3, bb)
+  r4_set32(ws, 4, bc)
+  return 0
+}
+
+//@needs heap
+fn gz_i_bw_flush(ws: Int) -> Int {
+  let bc = r4_get32(ws, 4)
+  if bc > 0 {
+    gz_i_bw_byte(ws, r4_get32(ws, 3) & 255)
+    r4_set32(ws, 3, 0)
+    r4_set32(ws, 4, 0)
+  }
+  return 0
+}
+
+//@needs heap
+fn gz_i_bw_finish(ws: Int) -> Int {
+  gz_i_bw_flush(ws)
+  let out_h = r4_get32(ws, 0)
+  let n = r4_get32(ws, 1)
+  let trimmed = r4_realloc(out_h, n)
+  r4_free(ws)
+  return trimmed
+}
+
+//@needs heap
+fn gz_i_bw_discard(ws: Int) -> Int {
+  r4_free(r4_get32(ws, 0))
+  r4_free(ws)
+  return 0
+}
+
+// ============================================================================
+// Internal Fixed Huffman Encoder (RFC 1951 Section 3.2.6)
+// ============================================================================
+
+//@needs heap
+fn gz_i_emit_fixed_lit(ws: Int, sym: Int) -> Int {
+  if sym <= 143 {
+    return gz_i_bw_put(ws, gz_i_bit_rev(48 + sym, 8), 8)
+  }
+  if sym <= 255 {
+    return gz_i_bw_put(ws, gz_i_bit_rev(400 + (sym - 144), 9), 9)
+  }
+  if sym <= 279 {
+    return gz_i_bw_put(ws, gz_i_bit_rev(sym - 256, 7), 7)
+  }
+  return gz_i_bw_put(ws, gz_i_bit_rev(192 + (sym - 280), 8), 8)
+}
+
+//@needs heap
+fn gz_i_emit_match(ws: Int, mlen: Int, mdist: Int) -> Int {
+  let mut lsym = 285
+  if mlen < 258 {
+    let mut s = 257
+    while s < 285 {
+      let base = gz_i_len_base(s)
+      let next_base = gz_i_len_base(s + 1)
+      if mlen >= base && mlen < next_base {
+        lsym = s
+        break
+      }
+      s = s + 1
+    }
+  }
+  gz_i_emit_fixed_lit(ws, lsym)
+  let le = gz_i_len_extra(lsym)
+  if le > 0 {
+    gz_i_bw_put(ws, mlen - gz_i_len_base(lsym), le)
+  }
+  let mut dsym = 29
+  let mut d = 0
+  while d < 29 {
+    let base = gz_i_dist_base(d)
+    let next_base = gz_i_dist_base(d + 1)
+    if mdist >= base && mdist < next_base {
+      dsym = d
+      break
+    }
+    d = d + 1
+  }
+  gz_i_bw_put(ws, gz_i_bit_rev(dsym, 5), 5)
+  let de = gz_i_dist_extra(dsym)
+  if de > 0 {
+    gz_i_bw_put(ws, mdist - gz_i_dist_base(dsym), de)
+  }
+  return 0
+}
+
+//@needs heap
+fn gz_i_hash3(data_h: Int, pos: Int) -> Int {
+  let b0 = r4_get8(data_h, pos)
+  let b1 = r4_get8(data_h, pos + 1)
+  let b2 = r4_get8(data_h, pos + 2)
+  return ((b0 << 8) ^ (b1 << 4) ^ b2 ^ shr(b0, 2)) & 16383
+}
+
+//@needs heap
+fn gz_i_deflate_stored(data_h: Int, n: Int) -> Int {
+  let chunks = if n == 0 { 1 } else { (n + 65534) / 65535 }
+  let out = r4_alloc(n + chunks * 5)
+  let mut src_pos = 0
+  let mut dst_pos = 0
+  let mut done = 0
+  while done == 0 {
+    let rem = n - src_pos
+    let blk = if rem > 65535 { 65535 } else { rem }
+    let bfinal = if src_pos + blk >= n { 1 } else { 0 }
+    r4_set8(out, dst_pos, bfinal)
+    r4_set8(out, dst_pos + 1, blk & 255)
+    r4_set8(out, dst_pos + 2, shr(blk, 8) & 255)
+    let nlen = blk ^ 0xffff
+    r4_set8(out, dst_pos + 3, nlen & 255)
+    r4_set8(out, dst_pos + 4, shr(nlen, 8) & 255)
+    dst_pos = dst_pos + 5
+    if blk > 0 {
+      r4_copy(out, dst_pos, data_h, src_pos, blk)
+      src_pos = src_pos + blk
+      dst_pos = dst_pos + blk
+    }
+    if bfinal != 0 { done = 1 }
+  }
+  return out
+}
+
+//@needs heap
+fn gz_i_find_match(data_h: Int, n: Int, pos: Int, head_h: Int, prev_h: Int, out_pair: Int) -> Int {
+  let h = gz_i_hash3(data_h, pos)
+  let mut cand = r4_get32(head_h, h)
+  r4_set32(prev_h, pos & 32767, cand)
+  r4_set32(head_h, h, pos + 1)
+  let mut max_len = n - pos
+  if max_len > 258 { max_len = 258 }
+  let mut best_len = 0
+  let mut best_dist = 0
+  let mut steps = 0
+  while cand > 0 && steps < 32 {
+    let cpos = cand - 1
+    let dist = pos - cpos
+    if dist <= 0 || dist > 32768 { break }
+    let mut k = 0
+    while k < max_len && r4_get8(data_h, cpos + k) == r4_get8(data_h, pos + k) {
+      k = k + 1
+    }
+    if k > best_len && k >= 3 {
+      best_len = k
+      best_dist = dist
+      if best_len == max_len { break }
+    }
+    if dist == 32768 { break }
+    cand = r4_get32(prev_h, cpos & 32767)
+    steps = steps + 1
+  }
+  r4_set32(out_pair, 0, best_len)
+  r4_set32(out_pair, 1, best_dist)
+  return 0
+}
+
+// ============================================================================
+// Public DEFLATE Compressor
+// ============================================================================
+
+//@needs heap
+export fn deflate_compress(data_h: Int) -> Int {
+  let n = r4_len(data_h)
+  if n == 0 {
+    let out = r4_alloc(2)
+    r4_set8(out, 0, 3)
+    r4_set8(out, 1, 0)
+    return out
+  }
+  let init_cap = if n < 64 { 64 } else { n + 16 }
+  let ws = gz_i_bw_new(init_cap)
+  gz_i_bw_put(ws, 1, 1)
+  gz_i_bw_put(ws, 1, 2)
+  let head_h = r4_alloc(65536)
+  let prev_h = r4_alloc(131072)
+  let pair = r4_alloc(8)
+  let mut pos = 0
+  while pos < n {
+    if pos + 2 < n {
+      gz_i_find_match(data_h, n, pos, head_h, prev_h, pair)
+      let mlen = r4_get32(pair, 0)
+      let mdist = r4_get32(pair, 1)
+      if mlen >= 3 {
+        gz_i_emit_match(ws, mlen, mdist)
+        let mut s = 1
+        while s < mlen {
+          let sp = pos + s
+          if sp + 2 < n {
+            let hh = gz_i_hash3(data_h, sp)
+            r4_set32(prev_h, sp & 32767, r4_get32(head_h, hh))
+            r4_set32(head_h, hh, sp + 1)
+          }
+          s = s + 1
+        }
+        pos = pos + mlen
+        continue
+      }
+    }
+    gz_i_emit_fixed_lit(ws, r4_get8(data_h, pos))
+    pos = pos + 1
+  }
+  gz_i_emit_fixed_lit(ws, 256)
+  r4_free(pair)
+  r4_free(prev_h)
+  r4_free(head_h)
+  let fixed_out = gz_i_bw_finish(ws)
+  let chunks = (n + 65534) / 65535
+  let stored_len = n + chunks * 5
+  if r4_len(fixed_out) > stored_len {
+    r4_free(fixed_out)
+    return gz_i_deflate_stored(data_h, n)
+  }
+  return fixed_out
+}
+
+// ============================================================================
+// Internal Bit Reader & Canonical Huffman Decoder
+// ============================================================================
+
+// Bit reader state (20 bytes = 5 words):
+//   [0]=src_h, [1]=src_len, [2]=pos, [3]=bitbuf, [4]=bitcnt
+//@needs heap
+fn gz_i_br_new(src_h: Int, start_pos: Int, end_pos: Int) -> Int {
+  let br = r4_alloc(20)
+  r4_set32(br, 0, src_h)
+  r4_set32(br, 1, end_pos)
+  r4_set32(br, 2, start_pos)
+  r4_set32(br, 3, 0)
+  r4_set32(br, 4, 0)
+  return br
+}
+
+//@needs heap
+fn gz_i_br_fill(br: Int) -> Int {
+  let src_h = r4_get32(br, 0)
+  let src_len = r4_get32(br, 1)
+  let mut pos = r4_get32(br, 2)
+  let mut bb = r4_get32(br, 3)
+  let mut bc = r4_get32(br, 4)
+  while bc < 16 && pos < src_len {
+    bb = bb | (r4_get8(src_h, pos) << bc)
+    pos = pos + 1
+    bc = bc + 8
+  }
+  r4_set32(br, 2, pos)
+  r4_set32(br, 3, bb)
+  r4_set32(br, 4, bc)
+  return bc
+}
+
+//@needs heap
+fn gz_i_br_read(br: Int, nbits: Int) -> Int {
+  if nbits == 0 { return 0 }
+  let mut bc = r4_get32(br, 4)
+  if bc < nbits {
+    bc = gz_i_br_fill(br)
+    if bc < nbits { return -1 }
+  }
+  let bb = r4_get32(br, 3)
+  let mask = (1 << nbits) - 1
+  let val = bb & mask
+  r4_set32(br, 3, shr(bb, nbits))
+  r4_set32(br, 4, bc - nbits)
+  return val
+}
+
+//@needs heap
+fn gz_i_br_align(br: Int) -> Int {
+  let bc = r4_get32(br, 4)
+  let rem = bc & 7
+  if rem != 0 {
+    r4_set32(br, 3, shr(r4_get32(br, 3), rem))
+    r4_set32(br, 4, bc - rem)
+  }
+  return 0
+}
+
+//@needs heap
+fn gz_i_br_read_byte_aligned(br: Int) -> Int {
+  let bc = r4_get32(br, 4)
+  if bc >= 8 {
+    let bb = r4_get32(br, 3)
+    r4_set32(br, 3, shr(bb, 8))
+    r4_set32(br, 4, bc - 8)
+    return bb & 255
+  }
+  let pos = r4_get32(br, 2)
+  if pos >= r4_get32(br, 1) { return -1 }
+  let b = r4_get8(r4_get32(br, 0), pos)
+  r4_set32(br, 2, pos + 1)
+  return b
+}
+
+// Check if any unread full bytes remain after the final block's padding bits.
+//@needs heap
+fn gz_i_br_at_end(br: Int) -> Int {
+  gz_i_br_align(br)
+  if r4_get32(br, 4) != 0 { return 0 }
+  if r4_get32(br, 2) != r4_get32(br, 1) { return 0 }
+  return 1
+}
+
+// Canonical Huffman table layout (16 bytes = 4 words):
+//   [0]=counts_h (16 ints: counts[0..15])
+//   [1]=first_code_h (16 ints)
+//   [2]=first_sym_h (16 ints)
+//   [3]=syms_h (num_syms ints)
+//@needs heap
+fn gz_i_huff_free(ht: Int) -> Int {
+  r4_free(r4_get32(ht, 0))
+  r4_free(r4_get32(ht, 1))
+  r4_free(r4_get32(ht, 2))
+  r4_free(r4_get32(ht, 3))
+  r4_free(ht)
+  return 0
+}
+
+//@needs heap
+fn gz_i_huff_build(lens_h: Int, off: Int, num_syms: Int) -> Int {
+  let counts = r4_alloc(64)
+  let mut i = 0
+  while i < num_syms {
+    let l = r4_get32(lens_h, off + i)
+    if l < 0 || l > 15 {
+      r4_free(counts)
+      return -1
+    }
+    if l > 0 {
+      r4_set32(counts, l, r4_get32(counts, l) + 1)
+    }
+    i = i + 1
+  }
+  // Verify tree is not oversubscribed (RFC 1951 Section 3.2.2)
+  let mut left = 1
+  let mut bits = 1
+  while bits <= 15 {
+    left = left << 1
+    left = left - r4_get32(counts, bits)
+    if left < 0 {
+      r4_free(counts)
+      return -1
+    }
+    bits = bits + 1
+  }
+  let first_code = r4_alloc(64)
+  let first_sym = r4_alloc(64)
+  let next_sym = r4_alloc(64)
+  let mut code = 0
+  let mut sym_idx = 0
+  bits = 1
+  while bits <= 15 {
+    code = (code + r4_get32(counts, bits - 1)) << 1
+    r4_set32(first_code, bits, code)
+    r4_set32(first_sym, bits, sym_idx)
+    r4_set32(next_sym, bits, sym_idx)
+    sym_idx = sym_idx + r4_get32(counts, bits)
+    bits = bits + 1
+  }
+  let syms = r4_alloc(if num_syms > 0 { num_syms * 4 } else { 4 })
+  i = 0
+  while i < num_syms {
+    let l = r4_get32(lens_h, off + i)
+    if l > 0 {
+      let slot = r4_get32(next_sym, l)
+      r4_set32(syms, slot, i)
+      r4_set32(next_sym, l, slot + 1)
+    }
+    i = i + 1
+  }
+  r4_free(next_sym)
+  let ht = r4_alloc(16)
+  r4_set32(ht, 0, counts)
+  r4_set32(ht, 1, first_code)
+  r4_set32(ht, 2, first_sym)
+  r4_set32(ht, 3, syms)
+  return ht
+}
+
+//@needs heap
+fn gz_i_huff_decode(br: Int, ht: Int) -> Int {
+  let counts = r4_get32(ht, 0)
+  let first_code = r4_get32(ht, 1)
+  let first_sym = r4_get32(ht, 2)
+  let syms = r4_get32(ht, 3)
+  let mut code = 0
+  let mut len = 1
+  while len <= 15 {
+    let bit = gz_i_br_read(br, 1)
+    if bit < 0 { return -1 }
+    code = (code << 1) | bit
+    let cnt = r4_get32(counts, len)
+    let fc = r4_get32(first_code, len)
+    let diff = code - fc
+    if diff >= 0 && diff < cnt {
+      return r4_get32(syms, r4_get32(first_sym, len) + diff)
+    }
+    len = len + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn gz_i_build_fixed_lit() -> Int {
+  let lens = r4_alloc(288 * 4)
+  let mut i = 0
+  while i < 144 {
+    r4_set32(lens, i, 8)
+    i = i + 1
+  }
+  while i < 256 {
+    r4_set32(lens, i, 9)
+    i = i + 1
+  }
+  while i < 280 {
+    r4_set32(lens, i, 7)
+    i = i + 1
+  }
+  while i < 288 {
+    r4_set32(lens, i, 8)
+    i = i + 1
+  }
+  let ht = gz_i_huff_build(lens, 0, 288)
+  r4_free(lens)
+  return ht
+}
+
+//@needs heap
+fn gz_i_build_fixed_dist() -> Int {
+  let lens = r4_alloc(32 * 4)
+  let mut i = 0
+  while i < 32 {
+    r4_set32(lens, i, 5)
+    i = i + 1
+  }
+  let ht = gz_i_huff_build(lens, 0, 32)
+  r4_free(lens)
+  return ht
+}
+
+//@needs heap
+fn gz_i_decode_dyn_tables(br: Int, out_pair: Int) -> Int {
+  let hlit_raw = gz_i_br_read(br, 5)
+  let hdist_raw = gz_i_br_read(br, 5)
+  let hclen_raw = gz_i_br_read(br, 4)
+  if hlit_raw < 0 || hdist_raw < 0 || hclen_raw < 0 { return -1 }
+  let hlit = hlit_raw + 257
+  let hdist = hdist_raw + 1
+  let hclen = hclen_raw + 4
+  if hlit > 286 || hdist > 32 { return -1 }
+  let cl_lens = r4_alloc(19 * 4)
+  let mut i = 0
+  while i < hclen {
+    let v = gz_i_br_read(br, 3)
+    if v < 0 {
+      r4_free(cl_lens)
+      return -1
+    }
+    r4_set32(cl_lens, gz_i_cl_order(i), v)
+    i = i + 1
+  }
+  let cl_ht = gz_i_huff_build(cl_lens, 0, 19)
+  r4_free(cl_lens)
+  if cl_ht < 0 { return -1 }
+  let total = hlit + hdist
+  let lens = r4_alloc(total * 4)
+  let mut idx = 0
+  while idx < total {
+    let sym = gz_i_huff_decode(br, cl_ht)
+    if sym < 0 {
+      r4_free(lens)
+      gz_i_huff_free(cl_ht)
+      return -1
+    }
+    if sym < 16 {
+      r4_set32(lens, idx, sym)
+      idx = idx + 1
+    } else if sym == 16 {
+      if idx == 0 {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      let extra = gz_i_br_read(br, 2)
+      if extra < 0 {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      let rep = extra + 3
+      if idx + rep > total {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      let prev = r4_get32(lens, idx - 1)
+      let mut k = 0
+      while k < rep {
+        r4_set32(lens, idx + k, prev)
+        k = k + 1
+      }
+      idx = idx + rep
+    } else if sym == 17 {
+      let extra = gz_i_br_read(br, 3)
+      if extra < 0 {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      let rep = extra + 3
+      if idx + rep > total {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      idx = idx + rep
+    } else {
+      let extra = gz_i_br_read(br, 7)
+      if extra < 0 {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      let rep = extra + 11
+      if idx + rep > total {
+        r4_free(lens)
+        gz_i_huff_free(cl_ht)
+        return -1
+      }
+      idx = idx + rep
+    }
+  }
+  gz_i_huff_free(cl_ht)
+  if r4_get32(lens, 256) == 0 {
+    r4_free(lens)
+    return -1
+  }
+  let lit_ht = gz_i_huff_build(lens, 0, hlit)
+  if lit_ht < 0 {
+    r4_free(lens)
+    return -1
+  }
+  let dist_ht = gz_i_huff_build(lens, hlit, hdist)
+  r4_free(lens)
+  if dist_ht < 0 {
+    gz_i_huff_free(lit_ht)
+    return -1
+  }
+  r4_set32(out_pair, 0, lit_ht)
+  r4_set32(out_pair, 1, dist_ht)
+  return 0
+}
+
+//@needs heap
+fn gz_i_decode_huff_block(br: Int, ws: Int, lit_ht: Int, dist_ht: Int) -> Int {
+  while 1 == 1 {
+    let sym = gz_i_huff_decode(br, lit_ht)
+    if sym < 0 || sym > 285 { return -1 }
+    if sym < 256 {
+      gz_i_bw_byte(ws, sym)
+    } else if sym == 256 {
+      return 0
+    } else {
+      let le = gz_i_len_extra(sym)
+      let lbits = gz_i_br_read(br, le)
+      if lbits < 0 { return -1 }
+      let mlen = gz_i_len_base(sym) + lbits
+      let dsym = gz_i_huff_decode(br, dist_ht)
+      if dsym < 0 || dsym > 29 { return -1 }
+      let de = gz_i_dist_extra(dsym)
+      let dbits = gz_i_br_read(br, de)
+      if dbits < 0 { return -1 }
+      let mdist = gz_i_dist_base(dsym) + dbits
+      let cur_len = r4_get32(ws, 1)
+      if mdist <= 0 || mdist > cur_len { return -1 }
+      gz_i_bw_reserve(ws, mlen)
+      let out_buf = r4_get32(ws, 0)
+      let mut k = 0
+      while k < mlen {
+        let b = r4_get8(out_buf, cur_len + k - mdist)
+        r4_set8(out_buf, cur_len + k, b)
+        k = k + 1
+      }
+      r4_set32(ws, 1, cur_len + mlen)
+    }
+  }
+  return -1
+}
+
+//@needs heap
+fn gz_i_decode_stored_block(br: Int, ws: Int) -> Int {
+  gz_i_br_align(br)
+  let l0 = gz_i_br_read_byte_aligned(br)
+  let l1 = gz_i_br_read_byte_aligned(br)
+  let n0 = gz_i_br_read_byte_aligned(br)
+  let n1 = gz_i_br_read_byte_aligned(br)
+  if l0 < 0 || l1 < 0 || n0 < 0 || n1 < 0 { return -1 }
+  let blen = l0 | (l1 << 8)
+  let bnlen = n0 | (n1 << 8)
+  if (blen ^ bnlen) != 65535 { return -1 }
+  if blen == 0 { return 0 }
+  gz_i_bw_reserve(ws, blen)
+  let out_buf = r4_get32(ws, 0)
+  let cur_len = r4_get32(ws, 1)
+  let mut k = 0
+  while k < blen {
+    let b = gz_i_br_read_byte_aligned(br)
+    if b < 0 { return -1 }
+    r4_set8(out_buf, cur_len + k, b)
+    k = k + 1
+  }
+  r4_set32(ws, 1, cur_len + blen)
+  return 0
+}
+
+//@needs heap
+fn gz_i_inflate_slice(src_h: Int, start_pos: Int, end_pos: Int, strict_end: Int) -> Int {
+  if start_pos < 0 || end_pos < start_pos || end_pos > r4_len(src_h) {
+    return -1
+  }
+  let br = gz_i_br_new(src_h, start_pos, end_pos)
+  let span = end_pos - start_pos
+  let ws = gz_i_bw_new(if span < 32 { 32 } else { span * 2 })
+  let pair = r4_alloc(8)
+  let mut bfinal = 0
+  while bfinal == 0 {
+    bfinal = gz_i_br_read(br, 1)
+    let btype = gz_i_br_read(br, 2)
+    if bfinal < 0 || btype < 0 || btype == 3 {
+      r4_free(pair)
+      r4_free(br)
+      gz_i_bw_discard(ws)
+      return -1
+    }
+    if btype == 0 {
+      if gz_i_decode_stored_block(br, ws) < 0 {
+        r4_free(pair)
+        r4_free(br)
+        gz_i_bw_discard(ws)
+        return -1
+      }
+    } else if btype == 1 {
+      let lit_ht = gz_i_build_fixed_lit()
+      let dist_ht = gz_i_build_fixed_dist()
+      let rc = gz_i_decode_huff_block(br, ws, lit_ht, dist_ht)
+      gz_i_huff_free(lit_ht)
+      gz_i_huff_free(dist_ht)
+      if rc < 0 {
+        r4_free(pair)
+        r4_free(br)
+        gz_i_bw_discard(ws)
+        return -1
+      }
+    } else {
+      if gz_i_decode_dyn_tables(br, pair) < 0 {
+        r4_free(pair)
+        r4_free(br)
+        gz_i_bw_discard(ws)
+        return -1
+      }
+      let lit_ht = r4_get32(pair, 0)
+      let dist_ht = r4_get32(pair, 1)
+      let rc = gz_i_decode_huff_block(br, ws, lit_ht, dist_ht)
+      gz_i_huff_free(lit_ht)
+      gz_i_huff_free(dist_ht)
+      if rc < 0 {
+        r4_free(pair)
+        r4_free(br)
+        gz_i_bw_discard(ws)
+        return -1
+      }
+    }
+  }
+  r4_free(pair)
+  if strict_end != 0 && gz_i_br_at_end(br) == 0 {
+    r4_free(br)
+    gz_i_bw_discard(ws)
+    return -1
+  }
+  r4_free(br)
+  return gz_i_bw_finish(ws)
+}
+
+// ============================================================================
+// Public DEFLATE Decompressor & GZIP Codec
+// ============================================================================
+
+//@needs heap
+export fn inflate_decompress(comp_h: Int) -> Int {
+  return gz_i_inflate_slice(comp_h, 0, r4_len(comp_h), 0)
+}
+
+//@needs heap
+fn gz_i_read_le32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+//@needs heap
+fn gz_i_write_le32(h: Int, off: Int, val: Int) -> Int {
+  r4_set8(h, off, val & 255)
+  r4_set8(h, off + 1, shr(val, 8) & 255)
+  r4_set8(h, off + 2, shr(val, 16) & 255)
+  r4_set8(h, off + 3, shr(val, 24) & 255)
+  return 0
+}
+
+//@needs heap
+export fn gzip_compress(data_h: Int) -> Int {
+  let defl = deflate_compress(data_h)
+  let dlen = r4_len(defl)
+  let crc = crc32(data_h)
+  let isize = r4_len(data_h)
+  let out = r4_alloc(10 + dlen + 8)
+  r4_set8(out, 0, 0x1f)
+  r4_set8(out, 1, 0x8b)
+  r4_set8(out, 2, 0x08)
+  r4_set8(out, 3, 0x00)
+  r4_set8(out, 4, 0x00)
+  r4_set8(out, 5, 0x00)
+  r4_set8(out, 6, 0x00)
+  r4_set8(out, 7, 0x00)
+  r4_set8(out, 8, 0x00)
+  r4_set8(out, 9, 0xff)
+  if dlen > 0 {
+    r4_copy(out, 10, defl, 0, dlen)
+  }
+  r4_free(defl)
+  gz_i_write_le32(out, 10 + dlen, crc)
+  gz_i_write_le32(out, 10 + dlen + 4, isize)
+  return out
+}
+
+//@needs heap
+export fn gzip_decompress(gz_h: Int) -> Int {
+  let n = r4_len(gz_h)
+  if n < 18 { return -1 }
+  if r4_get8(gz_h, 0) != 0x1f { return -1 }
+  if r4_get8(gz_h, 1) != 0x8b { return -1 }
+  if r4_get8(gz_h, 2) != 0x08 { return -1 }
+  let flg = r4_get8(gz_h, 3)
+  if (flg & 0xe0) != 0 { return -1 }
+  let trailer_off = n - 8
+  let mut pos = 10
+  if (flg & 0x04) != 0 {
+    if pos + 2 > trailer_off { return -1 }
+    let xlen = r4_get8(gz_h, pos) | (r4_get8(gz_h, pos + 1) << 8)
+    pos = pos + 2
+    if xlen > trailer_off - pos { return -1 }
+    pos = pos + xlen
+  }
+  if (flg & 0x08) != 0 {
+    let mut found = 0
+    while pos < trailer_off {
+      let b = r4_get8(gz_h, pos)
+      pos = pos + 1
+      if b == 0 {
+        found = 1
+        break
+      }
+    }
+    if found == 0 { return -1 }
+  }
+  if (flg & 0x10) != 0 {
+    let mut found = 0
+    while pos < trailer_off {
+      let b = r4_get8(gz_h, pos)
+      pos = pos + 1
+      if b == 0 {
+        found = 1
+        break
+      }
+    }
+    if found == 0 { return -1 }
+  }
+  if (flg & 0x02) != 0 {
+    if pos + 2 > trailer_off { return -1 }
+    let hdr_crc = crc32_finish(crc32_update(crc32_init(), gz_h, 0, pos)) & 65535
+    let want_hcrc = r4_get8(gz_h, pos) | (r4_get8(gz_h, pos + 1) << 8)
+    if hdr_crc != want_hcrc { return -1 }
+    pos = pos + 2
+  }
+  if pos >= trailer_off { return -1 }
+  let out = gz_i_inflate_slice(gz_h, pos, trailer_off, 1)
+  if out < 0 { return -1 }
+  let want_crc = gz_i_read_le32(gz_h, trailer_off)
+  let want_isize = gz_i_read_le32(gz_h, trailer_off + 4)
+  if crc32(out) != want_crc || r4_len(out) != want_isize {
+    r4_free(out)
+    return -1
+  }
+  return out
+}
