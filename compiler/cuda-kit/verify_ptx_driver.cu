@@ -325,7 +325,8 @@ int main(int argc, char** argv) {
     check_cu(cuDeviceGetName(dev_name, sizeof(dev_name), dev), "cuDeviceGetName");
 
     CUcontext ctx = nullptr;
-    check_cu(cuCtxCreate(&ctx, 0, dev), "cuCtxCreate");
+    check_cu(cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain");
+    check_cu(cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
 
     char info_log[8192] = {};
     char err_log[8192] = {};
@@ -356,7 +357,7 @@ int main(int argc, char** argv) {
     run_matmul_f32(mod);
 
     check_cu(cuModuleUnload(mod), "cuModuleUnload");
-    check_cu(cuCtxDestroy(ctx), "cuCtxDestroy");
+    check_cu(cuDevicePrimaryCtxRelease(dev), "cuDevicePrimaryCtxRelease");
 
     std::printf("Pure-Runelle PTX GPU check passed (%d lane checks) on %s\n", g_checks, dev_name);
     return 0;
