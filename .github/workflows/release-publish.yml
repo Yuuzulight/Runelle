@@ -31,7 +31,7 @@ jobs:
       TAG: ${{ inputs.tag }}
       VERSION: ${{ inputs.version }}
       EPOCH: ${{ inputs.source_date_epoch }}
-      STAGE: ${{ runner.temp }}/runelle-release-stage
+      STAGE: /tmp/runelle-release-stage
     steps:
       - name: Validate dispatch inputs
         run: |
