@@ -244,18 +244,55 @@ kernel fn mul_i32(count: u32, a: *const i32, b: *const i32, out: *mut LaneI32) -
 kernel fn row_sum_i32(rows: u32, cols: u32, data: *const i32, out: *mut LaneI32) -> i32 {}
 kernel fn matmul_i32(batches: i32, m: i32, k: i32, n: i32, a: *const i32, b: *const i32, out: *mut LaneI32) -> i32 {}
 kernel fn matmul_f32(batches: i32, m: i32, k: i32, n: i32, a: *const u32, b: *const u32, out: *mut LaneF32) -> i32 {}
+kernel fn add_i32_vec4(count: u32, a: *const i32, b: *const i32, out: *mut LaneI32) -> i32 {}
+kernel fn matmul_f32_tiled(batches: i32, m: i32, k: i32, n: i32, a: *const u32, b: *const u32, out: *mut LaneF32) -> i32 {}
+kernel fn rmsnorm_f32(rows: u32, cols: u32, x: *const u32, weight: *const u32, eps_bits: u32, out: *mut LaneF32) -> i32 {}
+kernel fn softmax_f32(rows: u32, cols: u32, x: *const u32, out: *mut LaneF32) -> i32 {}
+kernel fn q8_matvec_f32(rows: u32, cols: u32, w_q8: *const i8, row_scales: *const u32, x_f32: *const u32, out: *mut LaneF32) -> i32 {}
+
+@gpu kernel fn user_affine_div(a: *const i32, n: Int, denom: Int, scale: Int) -> Int {
+  let id = tid()
+  geis scale > 0
+  let x = load_i32(a, id, n)
+  let scaled = x * scale
+  if id >= 0 && (x & 1) == 0 {
+    return (scaled / denom) + ((x << 1) ^ 3) - (scaled % denom)
+  } else {
+    return (scaled / denom) - (x >> 1)
+  }
+}
+
+@gpu incantation art user_loop_sum(data: *const i32, n: Int, limit: Int) -> Int {
+  bind id = tid()
+  geis limit >= 0
+  bind mut acc = 0
+  bind mut i = 0
+  while i < limit {
+    if i >= n {
+      break
+    }
+    bind v = load_i32(data, i, n)
+    if v == 0 {
+      set i = i + 1
+      continue
+    }
+    set acc = acc + v
+    set i = i + 1
+  }
+  return acc + id
+}
 EOF
   PTX_OUT="${TMP_DIR}/runelle_kernels.ptx"
   "$PTX_BIN" --arch "$CUDA_ARCH" "$KERNELS_SRC" > "$PTX_OUT"
-  echo "=== Assembling pure-Runelle PTX with ptxas (-arch=${CUDA_ARCH} -v) ===" >&2
+  echo "=== Assembling 12 pure-Runelle PTX kernels with ptxas (-arch=${CUDA_ARCH} -v) ===" >&2
   ptxas -arch="${CUDA_ARCH}" -v "$PTX_OUT" -o "${TMP_DIR}/runelle_kernels.cubin" >&2
-  echo "=== Compiling & running verify_ptx_driver.cu ===" >&2
+  echo "=== Compiling & running verify_ptx_driver.cu (12 kernels) ===" >&2
   CUDA_LIB_ARGS=()
   CUDA_STUB_DIR="$(dirname "$(command -v nvcc)")/../lib64/stubs"
   if [[ -d "$CUDA_STUB_DIR" ]]; then
     CUDA_LIB_ARGS+=(-L"${CUDA_STUB_DIR}")
   fi
-  nvcc -std=c++17 -O2 "${SCRIPT_DIR}/verify_ptx_driver.cu" "${CUDA_LIB_ARGS[@]}" -lcuda -o "${TMP_DIR}/verify_ptx_driver"
+  nvcc -std=c++17 -O2 -Xcompiler -Wall,-Wextra,-ffp-contract=off "${SCRIPT_DIR}/verify_ptx_driver.cu" "${CUDA_LIB_ARGS[@]}" -lcuda -o "${TMP_DIR}/verify_ptx_driver"
   "${TMP_DIR}/verify_ptx_driver" "$PTX_OUT"
   exit 0
 fi

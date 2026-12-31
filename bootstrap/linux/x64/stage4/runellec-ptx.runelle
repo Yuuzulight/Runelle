@@ -3,18 +3,33 @@
 // and rc4opt_3 with zero JavaScript, zero Rust, zero LLVM, and zero GNU as.
 //
 // Parses Runelle GPU kernel declarations in BOTH:
-//   - Standard syntax: kernel fn <name>(<params>) -> <ret> { <body> }
-//   - Spell syntax:    incantation art <name>(<params>) -> <ret> { <body> }
+//   - Standard syntax: [@gpu] kernel fn <name>(<params>) -> <ret> { <body> }
+//   - Spell syntax:    [@gpu] incantation art <name>(<params>) -> <ret> { <body> }
 //
 // Usage:
 //   runellec-ptx [--arch sm_75|sm_80|sm_89|sm_120] [input.runelle | -]
 //
-// Supported checked kernels (matching compiler/cuda-kit/oracle.h layouts):
-//   - add_i32(count, a, b, out)             -> 16-byte LaneI32
-//   - mul_i32(count, a, b, out)             -> 16-byte LaneI32
-//   - row_sum_i32(rows, cols, data, out)    -> 16-byte LaneI32
-//   - matmul_i32(batches, m, k, n, a, b, out) -> 16-byte LaneI32
-//   - matmul_f32(batches, m, k, n, a, b, out) -> 16-byte LaneF32 (strict RN, no fusion, no flush-to-zero)
+// Built-in checked library kernels (10 kernels, matching oracle.h + AI/ML specs):
+//   - add_i32(count, a, b, out)                          -> 16-byte LaneI32
+//   - mul_i32(count, a, b, out)                          -> 16-byte LaneI32
+//   - row_sum_i32(rows, cols, data, out)                 -> 16-byte LaneI32
+//   - matmul_i32(batches, m, k, n, a, b, out)            -> 16-byte LaneI32
+//   - matmul_f32(batches, m, k, n, a, b, out)            -> 16-byte LaneF32 (strict RN, no fusion, no FTZ)
+//   - add_i32_vec4(count, a, b, out)                     -> 16-byte LaneI32 (coalesced ld.global.v4.s32)
+//   - matmul_f32_tiled(batches, m, k, n, a, b, out)      -> 16-byte LaneF32 (16x16 .shared + bar.sync 0, strict RN)
+//   - rmsnorm_f32(rows, cols, x, weight, eps_bits, out)  -> 16-byte LaneF32 (strict RN + sqrt.rn + div.rn)
+//   - softmax_f32(rows, cols, x, out)                    -> 16-byte LaneF32 (max-shifted Horner minimax exp, strict RN)
+//   - q8_matvec_f32(rows, cols, w_q8, scales, x, out)    -> 16-byte LaneF32 (checked int8 matvec + per-row FP32 scale)
+//
+// General checked @gpu kernel compiler (any other non-empty kernel body):
+//   ABI: .visible .entry runelle_<name>(__r_count: u32, __r_fuel: u32, <user params>, __r_out: u64)
+//   Supports: let/let mut/bind/set, checked i32 (+, -, *, /, %, &, |, ^, ~, !, <<, >>,
+//   ==, !=, <, <=, >, >=, short-circuit &&/||), if/else if/else, while (fuel-checked),
+//   break/continue, load_i32(ptr, idx, len), tid(), geis <cond>, return <expr>.
+//
+// Status codes (compatible with compiler/cuda-kit/oracle.h 0..9):
+//   0=UNWRITTEN, 1=OK, 2=OVERFLOW, 3=FLOAT_NAN, 4=FLOAT_INF,
+//   9=FUEL_EXHAUSTED, 10=DIV_ZERO, 11=BOUNDS, 12=GEIS.
 
 program
 
@@ -90,6 +105,52 @@ fn b_push(b: Int, s: Int) -> Int {
     return n + sl
   }
   return n
+}
+
+fn b_push_buf(b: Int, other: Int) -> Int {
+  let n2 = r4_get32(other, 1)
+  let n = r4_get32(b, 1)
+  if n2 > 0 {
+    b_ensure(b, n + n2)
+    r4_copy(r4_get32(b, 0), n, r4_get32(other, 0), 0, n2)
+    r4_set32(b, 1, n + n2)
+    return n + n2
+  }
+  return n
+}
+
+fn b_push_u32(b: Int, v: Int) -> Int {
+  if v == 0 {
+    return b_push_byte(b, 48)
+  }
+  let tmp = r4_alloc(16)
+  let mut cur = v
+  let mut cnt = 0
+  while cur > 0 {
+    let d = cur % 10
+    r4_set8(tmp, cnt, 48 + d)
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  let mut i = cnt - 1
+  while i >= 0 {
+    b_push_byte(b, r4_get8(tmp, i))
+    i = i - 1
+  }
+  r4_free(tmp)
+  return cnt
+}
+
+fn b_push_i32(b: Int, v: Int) -> Int {
+  if v >= 0 {
+    return b_push_u32(b, v)
+  }
+  let int_min = (0 - 2147483647) - 1
+  if v == int_min {
+    return b_push(b, "-2147483648")
+  }
+  b_push_byte(b, 45)
+  return b_push_u32(b, 0 - v)
 }
 
 fn b_to_str(b: Int) -> Int {
@@ -188,8 +249,18 @@ fn is_alpha(c: Int) -> Int {
   return 0
 }
 
+fn is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+
+fn is_hex(c: Int) -> Int {
+  if (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) { return 1 }
+  return 0
+}
+
 fn is_alnum(c: Int) -> Int {
-  if is_alpha(c) != 0 || (c >= 48 && c <= 57) { return 1 }
+  if is_alpha(c) != 0 || is_digit(c) != 0 { return 1 }
   return 0
 }
 
@@ -220,7 +291,6 @@ fn skip_ws_comments(ps: Int) -> Int {
     if is_ws(c) != 0 {
       p_adv(ps)
     } else if c == 47 && p_peek_at(ps, 1) == 47 {
-      // Line comment //
       p_adv(ps)
       p_adv(ps)
       while 1 {
@@ -229,7 +299,6 @@ fn skip_ws_comments(ps: Int) -> Int {
         p_adv(ps)
       }
     } else if c == 47 && p_peek_at(ps, 1) == 42 {
-      // Block comment /* ... */
       p_adv(ps)
       p_adv(ps)
       let mut closed = 0
@@ -279,7 +348,7 @@ fn expect_char(ps: Int, ch: Int, msg: Int) -> Int {
   return 0
 }
 
-// Parses (<name>: <type>, ...) and returns parameter count.
+// Parses (<name>: <type>, ...) for fixed library kernels and returns parameter count.
 fn parse_param_list(ps: Int) -> Int {
   expect_char(ps, 40, "expected '(' after kernel name")
   skip_ws_comments(ps)
@@ -295,7 +364,6 @@ fn parse_param_list(ps: Int) -> Int {
     }
     r4_free(pname)
     expect_char(ps, 58, "expected ':' after parameter name")
-    // Allow optional pointer/slice prefixes (*const, *mut, &), then type name
     skip_ws_comments(ps)
     while p_peek(ps) == 42 || p_peek(ps) == 38 || p_peek(ps) == 91 || p_peek(ps) == 93 {
       p_adv(ps)
@@ -305,7 +373,6 @@ fn parse_param_list(ps: Int) -> Int {
     if tname < 0 {
       fail2("expected parameter type identifier", "")
     }
-    // Optional modifier after '*' like '*const i32' or '*mut LaneI32'
     if s_eq(tname, "const") != 0 || s_eq(tname, "mut") != 0 {
       r4_free(tname)
       let tname2 = read_ident(ps)
@@ -316,7 +383,6 @@ fn parse_param_list(ps: Int) -> Int {
     } else {
       r4_free(tname)
     }
-    // Optional generic type arg like Tensor<i32>
     skip_ws_comments(ps)
     if p_peek(ps) == 60 {
       let mut gdepth = 0
@@ -378,7 +444,6 @@ fn skip_balanced_body(ps: Int) -> Int {
       fail2("unterminated kernel body '}'", "")
     }
     if c == 34 {
-      // Skip string literal inside body
       p_adv(ps)
       while 1 {
         let sc = p_peek(ps)
@@ -404,27 +469,34 @@ fn skip_balanced_body(ps: Int) -> Int {
   return 0
 }
 
-// Returns kernel id (0..4) or -1 if unsupported.
+// Returns built-in library kernel id (0..9) or -1 for general user-written kernels.
 fn lookup_kernel_id(name: Int) -> Int {
   if s_eq(name, "add_i32") != 0 { return 0 }
   if s_eq(name, "mul_i32") != 0 { return 1 }
   if s_eq(name, "row_sum_i32") != 0 { return 2 }
   if s_eq(name, "matmul_i32") != 0 { return 3 }
   if s_eq(name, "matmul_f32") != 0 { return 4 }
+  if s_eq(name, "add_i32_vec4") != 0 { return 5 }
+  if s_eq(name, "matmul_f32_tiled") != 0 { return 6 }
+  if s_eq(name, "rmsnorm_f32") != 0 { return 7 }
+  if s_eq(name, "softmax_f32") != 0 { return 8 }
+  if s_eq(name, "q8_matvec_f32") != 0 { return 9 }
   return -1
 }
 
 fn expected_param_count(kid: Int) -> Int {
-  if kid == 0 || kid == 1 || kid == 2 { return 4 }
+  if kid == 0 || kid == 1 || kid == 2 || kid == 5 || kid == 8 { return 4 }
+  if kid == 7 || kid == 9 { return 6 }
   return 7
 }
 
 // ============================================================================
-// PTX 8.0+ Emitters for the 5 Core Checked GPU Kernels
+// PTX 8.0+ Emitters for the 10 Checked Library GPU Kernels
 // Struct layout (compiler/cuda-kit/oracle.h):
 //   LaneI32 (16 B): +0 value(s32), +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
 //   LaneF32 (16 B): +0 bits(b32),  +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
-// Status codes: 1=OK, 2=OVERFLOW, 3=FLOAT_NAN, 4=FLOAT_INF
+// Status codes: 1=OK, 2=OVERFLOW, 3=FLOAT_NAN, 4=FLOAT_INF,
+//               9=FUEL_EXHAUSTED, 10=DIV_ZERO, 11=BOUNDS, 12=GEIS
 // ============================================================================
 
 fn emit_header(out: Int, arch: Int) -> Int {
@@ -862,13 +934,2282 @@ fn emit_matmul_f32(out: Int) -> Int {
   return 0
 }
 
+// ============================================================================
+// Kernel 5: add_i32_vec4 (coalesced 128-bit ld.global.v4.s32 + scalar fallback)
+// ============================================================================
+
+fn emit_vec4_lane_check(out: Int, va_r: Int, vb_r: Int, out_off: Int, lane_imm: Int) -> Int {
+  b_push(out, "\tcvt.s64.s32 %rds1, ")
+  b_push(out, va_r)
+  b_push(out, ";\n\tcvt.s64.s32 %rds2, ")
+  b_push(out, vb_r)
+  b_push(out, ";\n\tadd.s64 %rds3, %rds1, %rds2;\n")
+  b_push(out, "\tsetp.lt.s64 %p3, %rds3, %rds4;\n")
+  b_push(out, "\tsetp.gt.s64 %p4, %rds3, %rds5;\n")
+  b_push(out, "\tor.pred %p5, %p3, %p4;\n")
+  b_push(out, "\tcvt.s32.s64 %rs9, %rds3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru6, ")
+  b_push(out, lane_imm)
+  b_push(out, ";\n\tmov.b32 %rs10, %ru7;\n")
+  b_push(out, "\tselp.s32 %rs11, 0, %rs9, %p5;\n")
+  b_push(out, "\tselp.s32 %rs12, 2, 1, %p5;\n")
+  b_push(out, "\tselp.s32 %rs13, %rs10, -1, %p5;\n")
+  b_push(out, "\tst.global.v4.s32 [%rdu8")
+  if r4_len(out_off) > 0 {
+    b_push(out, "+")
+    b_push(out, out_off)
+  }
+  b_push(out, "], {%rs11, %rs12, %rs13, %rs14};\n")
+  return 0
+}
+
+fn emit_add_i32_vec4(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_add_i32_vec4(\n")
+  b_push(out, "\t.param .u32 p_count,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<6>;\n")
+  b_push(out, "\t.reg .u32 %ru<9>;\n")
+  b_push(out, "\t.reg .s32 %rs<15>;\n")
+  b_push(out, "\t.reg .u64 %rdu<12>;\n")
+  b_push(out, "\t.reg .s64 %rds<6>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_count];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_a];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_b];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n\n")
+
+  b_push(out, "\tmov.u32 %ru2, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru3, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru5, %ru2, %ru3, %ru4;\n")
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru5, 4;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu9, %ru1;\n")
+  b_push(out, "\tsetp.ge.u64 %p1, %rdu4, %rdu9;\n")
+  b_push(out, "\t@%p1 bra L_add_i32_vec4_exit;\n\n")
+
+  b_push(out, "\tmov.s64 %rds4, -2147483648;\n")
+  b_push(out, "\tmov.s64 %rds5, 2147483647;\n")
+  b_push(out, "\tmov.s32 %rs14, 0;\n")
+  b_push(out, "\tshl.b32 %ru6, %ru5, 2;\n")
+  b_push(out, "\tadd.u64 %rdu10, %rdu4, 4;\n")
+  b_push(out, "\tsetp.gt.u64 %p1, %rdu10, %rdu9;\n")
+  b_push(out, "\t@%p1 bra L_add_i32_vec4_scalar;\n")
+  b_push(out, "\tor.b64 %rdu11, %rdu1, %rdu2;\n")
+  b_push(out, "\tor.b64 %rdu11, %rdu11, %rdu3;\n")
+  b_push(out, "\tand.b64 %rdu11, %rdu11, 15;\n")
+  b_push(out, "\tsetp.ne.u64 %p2, %rdu11, 0;\n")
+  b_push(out, "\t@%p2 bra L_add_i32_vec4_scalar;\n\n")
+
+  b_push(out, "\t// Fast coalesced 128-bit vector path\n")
+  b_push(out, "\tshl.b64 %rdu5, %rdu4, 2;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu1, %rdu5;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu2, %rdu5;\n")
+  b_push(out, "\tld.global.v4.s32 {%rs1, %rs2, %rs3, %rs4}, [%rdu6];\n")
+  b_push(out, "\tld.global.v4.s32 {%rs5, %rs6, %rs7, %rs8}, [%rdu7];\n")
+  b_push(out, "\tshl.b64 %rdu8, %rdu4, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu3, %rdu8;\n")
+  emit_vec4_lane_check(out, "%rs1", "%rs5", "", "0")
+  emit_vec4_lane_check(out, "%rs2", "%rs6", "16", "1")
+  emit_vec4_lane_check(out, "%rs3", "%rs7", "32", "2")
+  emit_vec4_lane_check(out, "%rs4", "%rs8", "48", "3")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_add_i32_vec4_scalar:\n")
+  b_push(out, "\tmov.u32 %ru8, 0;\n")
+  b_push(out, "L_add_i32_vec4_tail_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru8, 4;\n")
+  b_push(out, "\t@%p1 bra L_add_i32_vec4_exit;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu10, %ru8;\n")
+  b_push(out, "\tadd.u64 %rdu10, %rdu4, %rdu10;\n")
+  b_push(out, "\tsetp.ge.u64 %p2, %rdu10, %rdu9;\n")
+  b_push(out, "\t@%p2 bra L_add_i32_vec4_exit;\n")
+  b_push(out, "\tshl.b64 %rdu5, %rdu10, 2;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu1, %rdu5;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu2, %rdu5;\n")
+  b_push(out, "\tld.global.s32 %rs1, [%rdu6];\n")
+  b_push(out, "\tld.global.s32 %rs2, [%rdu7];\n")
+  b_push(out, "\tcvt.s64.s32 %rds1, %rs1;\n")
+  b_push(out, "\tcvt.s64.s32 %rds2, %rs2;\n")
+  b_push(out, "\tadd.s64 %rds3, %rds1, %rds2;\n")
+  b_push(out, "\tsetp.lt.s64 %p3, %rds3, %rds4;\n")
+  b_push(out, "\tsetp.gt.s64 %p4, %rds3, %rds5;\n")
+  b_push(out, "\tor.pred %p5, %p3, %p4;\n")
+  b_push(out, "\tcvt.s32.s64 %rs9, %rds3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru6, %ru8;\n")
+  b_push(out, "\tmov.b32 %rs10, %ru7;\n")
+  b_push(out, "\tselp.s32 %rs11, 0, %rs9, %p5;\n")
+  b_push(out, "\tselp.s32 %rs12, 2, 1, %p5;\n")
+  b_push(out, "\tselp.s32 %rs13, %rs10, -1, %p5;\n")
+  b_push(out, "\tshl.b64 %rdu8, %rdu10, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu3, %rdu8;\n")
+  b_push(out, "\tst.global.s32 [%rdu8], %rs11;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+4], %rs12;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+8], %rs13;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+12], %rs14;\n")
+  b_push(out, "\tadd.u32 %ru8, %ru8, 1;\n")
+  b_push(out, "\tbra L_add_i32_vec4_tail_loop;\n\n")
+
+  b_push(out, "L_add_i32_vec4_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+// ============================================================================
+// Kernel 6: matmul_f32_tiled (16x16 .shared + bar.sync 0, strict RN, no FTZ)
+// Launch: grid = (ceil(n/16), ceil(m/16), batches), block = (16, 16, 1)
+// ============================================================================
+
+fn emit_matmul_f32_tiled(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_matmul_f32_tiled(\n")
+  b_push(out, "\t.param .s32 p_batches,\n")
+  b_push(out, "\t.param .s32 p_m,\n")
+  b_push(out, "\t.param .s32 p_k,\n")
+  b_push(out, "\t.param .s32 p_n,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.shared .align 4 .b8 s_a[1024];\n")
+  b_push(out, "\t.shared .align 4 .b8 s_b[1024];\n")
+  b_push(out, "\t.reg .pred %p<12>;\n")
+  b_push(out, "\t.reg .u32 %ru<12>;\n")
+  b_push(out, "\t.reg .s32 %rs<18>;\n")
+  b_push(out, "\t.reg .b32 %rb<15>;\n")
+  b_push(out, "\t.reg .u64 %rdu<18>;\n")
+  b_push(out, "\t.reg .f32 %f<7>;\n\n")
+
+  b_push(out, "\tld.param.s32 %rs1, [p_batches];\n")
+  b_push(out, "\tld.param.s32 %rs2, [p_m];\n")
+  b_push(out, "\tld.param.s32 %rs3, [p_k];\n")
+  b_push(out, "\tld.param.s32 %rs4, [p_n];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_a];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_b];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n\n")
+
+  // Uniform block-level guard only (never skip bar.sync 0 per-thread)
+  b_push(out, "\tsetp.le.s32 %p1, %rs1, 0;\n")
+  b_push(out, "\tsetp.le.s32 %p2, %rs2, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.le.s32 %p2, %rs4, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs3, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\t@%p1 bra L_mmft_exit;\n\n")
+
+  b_push(out, "\tmov.u32 %ru1, %tid.x;\n")
+  b_push(out, "\tmov.u32 %ru2, %tid.y;\n")
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ctaid.y;\n")
+  b_push(out, "\tmov.u32 %ru5, %ctaid.z;\n")
+  b_push(out, "\tshl.b32 %ru6, %ru4, 4;\n")
+  b_push(out, "\tadd.u32 %ru6, %ru6, %ru2;\n") // row
+  b_push(out, "\tshl.b32 %ru7, %ru3, 4;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, %ru1;\n") // col
+  b_push(out, "\tmov.b32 %rs5, %ru6;\n")
+  b_push(out, "\tmov.b32 %rs6, %ru7;\n")
+  b_push(out, "\tmov.b32 %rs7, %ru5;\n\n") // batch
+
+  // active = (batch < batches) && (row < m) && (col < n)
+  b_push(out, "\tsetp.lt.s32 %p1, %rs7, %rs1;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs5, %rs2;\n")
+  b_push(out, "\tand.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs6, %rs4;\n")
+  b_push(out, "\tand.pred %p11, %p1, %p2;\n\n") // %p11 = active
+
+  // a_batch = batch * m * k, b_batch = batch * k * n
+  b_push(out, "\tcvt.u64.s32 %rdu4, %rs2;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu5, %rs3;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu6, %rs4;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu7, %rs7;\n")
+  b_push(out, "\tmul.lo.u64 %rdu8, %rdu7, %rdu4;\n")
+  b_push(out, "\tmul.lo.u64 %rdu8, %rdu8, %rdu5;\n") // a_batch
+  b_push(out, "\tmul.lo.u64 %rdu9, %rdu7, %rdu5;\n")
+  b_push(out, "\tmul.lo.u64 %rdu9, %rdu9, %rdu6;\n") // b_batch
+
+  // shared bases + per-thread shared store offset (ty * 16 + tx) * 4
+  b_push(out, "\tmov.u64 %rdu10, s_a;\n")
+  b_push(out, "\tmov.u64 %rdu11, s_b;\n")
+  b_push(out, "\tshl.b32 %ru8, %ru2, 4;\n")
+  b_push(out, "\tadd.u32 %ru8, %ru8, %ru1;\n")
+  b_push(out, "\tshl.b32 %ru8, %ru8, 2;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu12, %ru8;\n\n")
+
+  // Constants and accumulators
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")      // acc
+  b_push(out, "\tmov.s32 %rs8, 1;\n")         // input_status = OK
+  b_push(out, "\tmov.s32 %rs9, -1;\n")        // input_fault_k
+  b_push(out, "\tmov.s32 %rs10, 1;\n")        // arith_status = OK
+  b_push(out, "\tmov.s32 %rs11, -1;\n")       // arith_fault_k
+  b_push(out, "\tmov.s32 %rs12, 0;\n")        // t = 0
+  b_push(out, "\tmov.b32 %ru9, %rs3;\n")
+  b_push(out, "\tadd.u32 %ru9, %ru9, 15;\n")
+  b_push(out, "\tshr.u32 %ru9, %ru9, 4;\n")
+  b_push(out, "\tmov.b32 %rs13, %ru9;\n\n")   // num_tiles
+
+  b_push(out, "L_mmft_tile_loop:\n")
+  b_push(out, "\tsetp.ge.s32 %p1, %rs12, %rs13;\n")
+  b_push(out, "\t@%p1 bra L_mmft_write;\n")
+  b_push(out, "\tmov.b32 %ru10, %rs12;\n")
+  b_push(out, "\tshl.b32 %ru10, %ru10, 4;\n")
+  b_push(out, "\tmov.b32 %rs14, %ru10;\n")    // k_base
+
+  // Load s_a[ty, tx]
+  b_push(out, "\tadd.u32 %ru11, %ru10, %ru1;\n")
+  b_push(out, "\tmov.b32 %rs15, %ru11;\n") // a_col
+  b_push(out, "\tsetp.lt.s32 %p1, %rs7, %rs1;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs5, %rs2;\n")
+  b_push(out, "\tand.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs15, %rs3;\n")
+  b_push(out, "\tand.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tmov.b32 %rb1, %rb10;\n")
+  b_push(out, "\t@!%p1 bra L_mmft_sa_store;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu13, %rs5;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu13, %rdu5;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu14, %rs15;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu13, %rdu14;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu8, %rdu13;\n")
+  b_push(out, "\tshl.b64 %rdu13, %rdu13, 2;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu1, %rdu13;\n")
+  b_push(out, "\tld.global.b32 %rb1, [%rdu13];\n")
+  b_push(out, "L_mmft_sa_store:\n")
+  b_push(out, "\tadd.u64 %rdu15, %rdu10, %rdu12;\n")
+  b_push(out, "\tst.shared.b32 [%rdu15], %rb1;\n\n")
+
+  // Load s_b[ty, tx]
+  b_push(out, "\tadd.u32 %ru11, %ru10, %ru2;\n")
+  b_push(out, "\tmov.b32 %rs16, %ru11;\n") // b_row
+  b_push(out, "\tsetp.lt.s32 %p1, %rs7, %rs1;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs16, %rs3;\n")
+  b_push(out, "\tand.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs6, %rs4;\n")
+  b_push(out, "\tand.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tmov.b32 %rb2, %rb10;\n")
+  b_push(out, "\t@!%p1 bra L_mmft_sb_store;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu13, %rs16;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu13, %rdu6;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu14, %rs6;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu13, %rdu14;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu9, %rdu13;\n")
+  b_push(out, "\tshl.b64 %rdu13, %rdu13, 2;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu2, %rdu13;\n")
+  b_push(out, "\tld.global.b32 %rb2, [%rdu13];\n")
+  b_push(out, "L_mmft_sb_store:\n")
+  b_push(out, "\tadd.u64 %rdu15, %rdu11, %rdu12;\n")
+  b_push(out, "\tst.shared.b32 [%rdu15], %rb2;\n")
+  b_push(out, "\tbar.sync 0;\n\n")
+
+  // Skip inner math if !active or input_status != OK (still hit second bar.sync!)
+  b_push(out, "\t@!%p11 bra L_mmft_tile_sync;\n")
+  b_push(out, "\tsetp.ne.s32 %p1, %rs8, 1;\n")
+  b_push(out, "\t@%p1 bra L_mmft_tile_sync;\n")
+  b_push(out, "\tsub.s32 %rs15, %rs3, %rs14;\n")
+  b_push(out, "\tsetp.gt.s32 %p1, %rs15, 16;\n")
+  b_push(out, "\tselp.s32 %rs15, 16, %rs15, %p1;\n") // tile_k
+  b_push(out, "\tmov.s32 %rs16, 0;\n")               // p = 0
+
+  b_push(out, "L_mmft_k_loop:\n")
+  b_push(out, "\tsetp.ge.s32 %p1, %rs16, %rs15;\n")
+  b_push(out, "\t@%p1 bra L_mmft_tile_sync;\n")
+  b_push(out, "\tadd.s32 %rs17, %rs14, %rs16;\n")    // global_k
+
+  // Load av = s_a[ty * 16 + p]
+  b_push(out, "\tshl.b32 %ru11, %ru2, 4;\n")
+  b_push(out, "\tmov.b32 %ru10, %rs16;\n")
+  b_push(out, "\tadd.u32 %ru11, %ru11, %ru10;\n")
+  b_push(out, "\tshl.b32 %ru11, %ru11, 2;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu15, %ru11;\n")
+  b_push(out, "\tadd.u64 %rdu15, %rdu10, %rdu15;\n")
+  b_push(out, "\tld.shared.b32 %rb3, [%rdu15];\n")
+  b_push(out, "\tand.b32 %rb5, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb5, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_mmft_in_fault_a;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+
+  // Load bv = s_b[p * 16 + tx]
+  b_push(out, "\tmov.b32 %ru11, %rs16;\n")
+  b_push(out, "\tshl.b32 %ru11, %ru11, 4;\n")
+  b_push(out, "\tadd.u32 %ru11, %ru11, %ru1;\n")
+  b_push(out, "\tshl.b32 %ru11, %ru11, 2;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu15, %ru11;\n")
+  b_push(out, "\tadd.u64 %rdu15, %rdu11, %rdu15;\n")
+  b_push(out, "\tld.shared.b32 %rb4, [%rdu15];\n")
+  b_push(out, "\tand.b32 %rb5, %rb4, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb5, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_mmft_in_fault_b;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p3;\n")
+
+  // Only accumulate while arith_status == OK (input scan continues for precedence!)
+  b_push(out, "\tsetp.ne.s32 %p4, %rs10, 1;\n")
+  b_push(out, "\t@%p4 bra L_mmft_k_next;\n")
+  b_push(out, "\tmov.b32 %f1, %rb3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb4;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb6, %f3;\n")
+  b_push(out, "\tand.b32 %rb7, %rb6, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p5, %rb7, %rb12;\n")
+  b_push(out, "\t@%p5 bra L_mmft_ar_fault_prod;\n")
+  b_push(out, "\tsetp.eq.u32 %p6, %rb6, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb6, %rb10, %rb6, %p6;\n")
+  b_push(out, "\tmov.b32 %f4, %rb9;\n")
+  b_push(out, "\tmov.b32 %f5, %rb6;\n")
+  b_push(out, "\tadd.rn.f32 %f6, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb8, %f6;\n")
+  b_push(out, "\tand.b32 %rb7, %rb8, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p7, %rb7, %rb12;\n")
+  b_push(out, "\t@%p7 bra L_mmft_ar_fault_sum;\n")
+  b_push(out, "\tsetp.eq.u32 %p8, %rb8, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb8, %p8;\n")
+  b_push(out, "\tbra L_mmft_k_next;\n")
+
+  b_push(out, "L_mmft_ar_fault_prod:\n")
+  b_push(out, "\tand.b32 %rb7, %rb6, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p9, %rb7, 0;\n")
+  b_push(out, "\tselp.s32 %rs10, 3, 4, %p9;\n")
+  b_push(out, "\tmov.s32 %rs11, %rs17;\n")
+  b_push(out, "\tbra L_mmft_k_next;\n")
+
+  b_push(out, "L_mmft_ar_fault_sum:\n")
+  b_push(out, "\tand.b32 %rb7, %rb8, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p9, %rb7, 0;\n")
+  b_push(out, "\tselp.s32 %rs10, 3, 4, %p9;\n")
+  b_push(out, "\tmov.s32 %rs11, %rs17;\n")
+  b_push(out, "\tbra L_mmft_k_next;\n")
+
+  b_push(out, "L_mmft_in_fault_a:\n")
+  b_push(out, "\tand.b32 %rb5, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p9, %rb5, 0;\n")
+  b_push(out, "\tselp.s32 %rs8, 3, 4, %p9;\n")
+  b_push(out, "\tmov.s32 %rs9, %rs17;\n")
+  b_push(out, "\tbra L_mmft_tile_sync;\n")
+
+  b_push(out, "L_mmft_in_fault_b:\n")
+  b_push(out, "\tand.b32 %rb5, %rb4, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p9, %rb5, 0;\n")
+  b_push(out, "\tselp.s32 %rs8, 3, 4, %p9;\n")
+  b_push(out, "\tmov.s32 %rs9, %rs17;\n")
+  b_push(out, "\tbra L_mmft_tile_sync;\n")
+
+  b_push(out, "L_mmft_k_next:\n")
+  b_push(out, "\tadd.s32 %rs16, %rs16, 1;\n")
+  b_push(out, "\tbra L_mmft_k_loop;\n\n")
+
+  b_push(out, "L_mmft_tile_sync:\n")
+  b_push(out, "\tbar.sync 0;\n")
+  b_push(out, "\tadd.s32 %rs12, %rs12, 1;\n")
+  b_push(out, "\tbra L_mmft_tile_loop;\n\n")
+
+  b_push(out, "L_mmft_write:\n")
+  b_push(out, "\t@!%p11 bra L_mmft_exit;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu13, %rs7;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu13, %rdu4;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu14, %rs5;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu13, %rdu14;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu13, %rdu6;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu14, %rs6;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu13, %rdu14;\n")
+  b_push(out, "\tshl.b64 %rdu13, %rdu13, 4;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu3, %rdu13;\n")
+  b_push(out, "\tmov.s32 %rs14, 0;\n")
+  b_push(out, "\tsetp.ne.s32 %p1, %rs8, 1;\n")
+  b_push(out, "\t@%p1 bra L_mmft_store_in;\n")
+  b_push(out, "\tsetp.ne.s32 %p2, %rs10, 1;\n")
+  b_push(out, "\t@%p2 bra L_mmft_store_ar;\n")
+  b_push(out, "\tmov.s32 %rs15, 1;\n")
+  b_push(out, "\tmov.s32 %rs16, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu13], %rb9;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+4], %rs15;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+8], %rs16;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+12], %rs14;\n")
+  b_push(out, "\tret;\n")
+  b_push(out, "L_mmft_store_in:\n")
+  b_push(out, "\tst.global.b32 [%rdu13], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+4], %rs8;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+8], %rs9;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+12], %rs14;\n")
+  b_push(out, "\tret;\n")
+  b_push(out, "L_mmft_store_ar:\n")
+  b_push(out, "\tst.global.b32 [%rdu13], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+4], %rs10;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+8], %rs11;\n")
+  b_push(out, "\tst.global.s32 [%rdu13+12], %rs14;\n")
+  b_push(out, "L_mmft_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+// ============================================================================
+// Kernel 7: rmsnorm_f32 (strict RN FP32 + sqrt.rn.f32 + div.rn.f32 + NaN/Inf)
+// One thread per row. Writes rows * cols 16-byte LaneF32 outputs.
+// ============================================================================
+
+fn emit_rmsnorm_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_rmsnorm_f32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u32 p_cols,\n")
+  b_push(out, "\t.param .u64 p_x,\n")
+  b_push(out, "\t.param .u64 p_weight,\n")
+  b_push(out, "\t.param .u32 p_eps_bits,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<8>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<6>;\n")
+  b_push(out, "\t.reg .b32 %rb<15>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .f32 %f<8>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u32 %ru2, [p_cols];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_x];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_weight];\n")
+  b_push(out, "\tld.param.u32 %rb1, [p_eps_bits];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n\n")
+
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru6, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru6, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_rms_exit;\n")
+  b_push(out, "\tsetp.eq.u32 %p1, %ru2, 0;\n")
+  b_push(out, "\t@%p1 bra L_rms_exit;\n\n")
+
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs4, 0;\n")
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru6, %ru2;\n")  // row_base elem idx
+  b_push(out, "\tshl.b64 %rdu5, %rdu4, 2;\n")
+  b_push(out, "\tadd.u64 %rdu5, %rdu1, %rdu5;\n")     // x_row ptr
+  b_push(out, "\tshl.b64 %rdu6, %rdu4, 4;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu3, %rdu6;\n\n")   // out_row ptr
+
+  // Validate eps first (fault_index = -1)
+  b_push(out, "\tand.b32 %rb2, %rb1, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tmov.b32 %rb3, %rb1;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb1, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb1, %rb10, %rb1, %p3;\n\n")
+
+  // Pass 1: validate all x[r, j] and weight[j]
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_rms_val_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_rms_sum_init;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu2, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_rms_val_loop;\n\n")
+
+  // Pass 2: sum_sq = sum_j (x[r,j] * x[r,j]) strict RN
+  b_push(out, "L_rms_sum_init:\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_rms_sum_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_rms_denom;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb4, [%rdu8];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p3;\n")
+  b_push(out, "\tmov.b32 %f1, %rb4;\n")
+  b_push(out, "\tmul.rn.f32 %f2, %f1, %f1;\n")
+  b_push(out, "\tmov.b32 %rb3, %f2;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f3, %rb9;\n")
+  b_push(out, "\tmov.b32 %f4, %rb3;\n")
+  b_push(out, "\tadd.rn.f32 %f5, %f3, %f4;\n")
+  b_push(out, "\tmov.b32 %rb3, %f5;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_rms_sum_loop;\n\n")
+
+  // denom = sqrt.rn.f32(div.rn.f32(sum_sq, cols) + eps)
+  b_push(out, "L_rms_denom:\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tcvt.rn.f32.u32 %f1, %ru2;\n")
+  b_push(out, "\tmov.b32 %f2, %rb9;\n")
+  b_push(out, "\tdiv.rn.f32 %f3, %f2, %f1;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f3, %rb3;\n")
+  b_push(out, "\tmov.b32 %f4, %rb1;\n")
+  b_push(out, "\tadd.rn.f32 %f5, %f3, %f4;\n")
+  b_push(out, "\tmov.b32 %rb3, %f5;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f5, %rb3;\n")
+  b_push(out, "\tsqrt.rn.f32 %f6, %f5;\n")
+  b_push(out, "\tmov.b32 %rb3, %f6;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb14, %rb10, %rb3, %p3;\n\n") // %rb14 = denom
+
+  // Pass 3: out[r,j] = (x[r,j] / denom) * weight[j]
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_rms_out_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_rms_exit;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb4, [%rdu8];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p3;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu2, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb5, [%rdu8];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb5, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb5, %rb10, %rb5, %p3;\n")
+  b_push(out, "\tmov.b32 %f1, %rb4;\n")
+  b_push(out, "\tmov.b32 %f2, %rb14;\n")
+  b_push(out, "\tdiv.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f3, %rb3;\n")
+  b_push(out, "\tmov.b32 %f4, %rb5;\n")
+  b_push(out, "\tmul.rn.f32 %f7, %f3, %f4;\n")
+  b_push(out, "\tmov.b32 %rb3, %f7;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_rms_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmul.wide.u32 %rdu9, %ru7, 16;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu6, %rdu9;\n")
+  b_push(out, "\tmov.s32 %rs1, 1;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu9], %rb3;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+12], %rs4;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_rms_out_loop;\n\n")
+
+  // Row-atomic fault fill: %rb3 has offending NaN/Inf bits, %rs3 has fault_index
+  b_push(out, "L_rms_fill_fault:\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p4, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p4;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_rms_fault_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_rms_exit;\n")
+  b_push(out, "\tmul.wide.u32 %rdu9, %ru7, 16;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu6, %rdu9;\n")
+  b_push(out, "\tst.global.b32 [%rdu9], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+8], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+12], %rs4;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_rms_fault_loop;\n\n")
+
+  b_push(out, "L_rms_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+// ============================================================================
+// Kernel 8: softmax_f32 (max-shifted deterministic Horner minimax exp, strict RN)
+// Cody-Waite range reduction + degree-7 polynomial (max 1 ULP on [-87, 0])
+// Zero ex2.approx, zero fused multiply-add, zero .ftz.
+// ============================================================================
+
+// Computes exp(z) for z <= 0 in %f1 -> result bits in %rb4 (uses %f2..%f5, %rs5, %rb5, %p5)
+fn emit_exp_minimax_rn(out: Int, zero_lbl: Int, done_lbl: Int) -> Int {
+  b_push(out, "\tmov.b32 %rb5, 0xc2ae0000;\n\tmov.b32 %f2, %rb5;\n") // -87.0f
+  b_push(out, "\tsetp.lt.f32 %p5, %f1, %f2;\n")
+  b_push(out, "\t@%p5 bra ")
+  b_push(out, zero_lbl)
+  b_push(out, ";\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3fb8aa3b;\n\tmov.b32 %f2, %rb5;\n") // LOG2E
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tcvt.rni.s32.f32 %rs5, %f3;\n")
+  b_push(out, "\tsetp.gt.s32 %p5, %rs5, 0;\n")
+  b_push(out, "\tselp.s32 %rs5, 0, %rs5, %p5;\n")
+  b_push(out, "\tsetp.lt.s32 %p5, %rs5, -126;\n")
+  b_push(out, "\t@%p5 bra ")
+  b_push(out, zero_lbl)
+  b_push(out, ";\n")
+  b_push(out, "\tcvt.rn.f32.s32 %f2, %rs5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3f317200;\n\tmov.b32 %f3, %rb5;\n") // LN2_HI (exact product for |k| <= 126)
+  b_push(out, "\tmul.rn.f32 %f3, %f2, %f3;\n")
+  b_push(out, "\tsub.rn.f32 %f1, %f1, %f3;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x35bfbe8e;\n\tmov.b32 %f3, %rb5;\n") // LN2_LO
+  b_push(out, "\tmul.rn.f32 %f3, %f2, %f3;\n")
+  b_push(out, "\tsub.rn.f32 %f1, %f1, %f3;\n") // r in [-ln(2)/2, ln(2)/2]
+  // Horner degree-7 polynomial (non-fused mul.rn.f32 + add.rn.f32)
+  b_push(out, "\tmov.b32 %rb5, 0x39500d01;\n\tmov.b32 %f4, %rb5;\n") // 1/5040
+  b_push(out, "\tmov.b32 %rb5, 0x3ab60b61;\n\tmov.b32 %f5, %rb5;\n") // 1/720
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3c088889;\n\tmov.b32 %f5, %rb5;\n") // 1/120
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3d2aaaab;\n\tmov.b32 %f5, %rb5;\n") // 1/24
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3e2aaaab;\n\tmov.b32 %f5, %rb5;\n") // 1/6
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3f000000;\n\tmov.b32 %f5, %rb5;\n") // 1/2
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb5, 0x3f800000;\n\tmov.b32 %f5, %rb5;\n") // 1
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f1;\n\tadd.rn.f32 %f4, %f4, %f5;\n")
+  // scale = 2^k
+  b_push(out, "\tadd.s32 %rs5, %rs5, 127;\n")
+  b_push(out, "\tmov.b32 %rb5, %rs5;\n")
+  b_push(out, "\tshl.b32 %rb5, %rb5, 23;\n")
+  b_push(out, "\tmov.b32 %f5, %rb5;\n")
+  b_push(out, "\tmul.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb4, %f4;\n")
+  b_push(out, "\tsetp.eq.u32 %p5, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p5;\n")
+  b_push(out, "\tbra ")
+  b_push(out, done_lbl)
+  b_push(out, ";\n")
+  b_push(out, zero_lbl)
+  b_push(out, ":\n\tmov.b32 %rb4, %rb10;\n")
+  b_push(out, done_lbl)
+  b_push(out, ":\n")
+  return 0
+}
+
+fn emit_softmax_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_softmax_f32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u32 p_cols,\n")
+  b_push(out, "\t.param .u64 p_x,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<7>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<6>;\n")
+  b_push(out, "\t.reg .b32 %rb<14>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .f32 %f<8>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u32 %ru2, [p_cols];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_x];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n\n")
+
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru6, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru6, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_sm_exit;\n")
+  b_push(out, "\tsetp.eq.u32 %p1, %ru2, 0;\n")
+  b_push(out, "\t@%p1 bra L_sm_exit;\n\n")
+
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs4, 0;\n")
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru6, %ru2;\n")
+  b_push(out, "\tshl.b64 %rdu5, %rdu4, 2;\n")
+  b_push(out, "\tadd.u64 %rdu5, %rdu1, %rdu5;\n")     // x_row ptr
+  b_push(out, "\tshl.b64 %rdu6, %rdu4, 4;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu2, %rdu6;\n\n")   // out_row ptr
+
+  // Pass 1: validate all x[r,j] and track row_max in %rb8
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "\tmov.b32 %rb8, %rb10;\n")
+  b_push(out, "L_sm_val_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_sm_sum_init;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_sm_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %ru7, 0;\n")
+  b_push(out, "\t@%p3 bra L_sm_set_max;\n")
+  b_push(out, "\tmov.b32 %f1, %rb3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb8;\n")
+  b_push(out, "\tsetp.gt.f32 %p3, %f1, %f2;\n")
+  b_push(out, "\t@!%p3 bra L_sm_val_next;\n")
+  b_push(out, "L_sm_set_max:\n")
+  b_push(out, "\tmov.b32 %rb8, %rb3;\n")
+  b_push(out, "L_sm_val_next:\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_sm_val_loop;\n\n")
+
+  // Pass 2: sum_exp in %rb9
+  b_push(out, "L_sm_sum_init:\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_sm_sum_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_sm_out_init;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f1, %rb3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb8;\n")
+  b_push(out, "\tsub.rn.f32 %f1, %f1, %f2;\n")
+  emit_exp_minimax_rn(out, "L_sm_e1_zero", "L_sm_e1_done")
+  b_push(out, "\tmov.b32 %f6, %rb9;\n")
+  b_push(out, "\tmov.b32 %f7, %rb4;\n")
+  b_push(out, "\tadd.rn.f32 %f6, %f6, %f7;\n")
+  b_push(out, "\tmov.b32 %rb3, %f6;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_sm_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_sm_sum_loop;\n\n")
+
+  // Pass 3: out[r,j] = exp(x[r,j] - row_max) / sum_exp
+  b_push(out, "L_sm_out_init:\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_sm_out_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_sm_exit;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f1, %rb3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb8;\n")
+  b_push(out, "\tsub.rn.f32 %f1, %f1, %f2;\n")
+  emit_exp_minimax_rn(out, "L_sm_e2_zero", "L_sm_e2_done")
+  b_push(out, "\tmov.b32 %f6, %rb4;\n")
+  b_push(out, "\tmov.b32 %f7, %rb9;\n")
+  b_push(out, "\tdiv.rn.f32 %f6, %f6, %f7;\n")
+  b_push(out, "\tmov.b32 %rb3, %f6;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_sm_fill_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmul.wide.u32 %rdu9, %ru7, 16;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu6, %rdu9;\n")
+  b_push(out, "\tmov.s32 %rs1, 1;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu9], %rb3;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+12], %rs4;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_sm_out_loop;\n\n")
+
+  b_push(out, "L_sm_fill_fault:\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p4, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p4;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_sm_fault_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_sm_exit;\n")
+  b_push(out, "\tmul.wide.u32 %rdu9, %ru7, 16;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu6, %rdu9;\n")
+  b_push(out, "\tst.global.b32 [%rdu9], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+8], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu9+12], %rs4;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_sm_fault_loop;\n\n")
+
+  b_push(out, "L_sm_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+// ============================================================================
+// Kernel 9: q8_matvec_f32 (checked int8 matvec + per-row FP32 scale, strict RN)
+// One thread per row. Writes rows 16-byte LaneF32 outputs.
+// ============================================================================
+
+fn emit_q8_matvec_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_q8_matvec_f32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u32 p_cols,\n")
+  b_push(out, "\t.param .u64 p_w_q8,\n")
+  b_push(out, "\t.param .u64 p_row_scales,\n")
+  b_push(out, "\t.param .u64 p_x_f32,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<6>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<6>;\n")
+  b_push(out, "\t.reg .b32 %rb<14>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .f32 %f<6>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u32 %ru2, [p_cols];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_w_q8];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_row_scales];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_x_f32];\n")
+  b_push(out, "\tld.param.u64 %rdu4, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu4, %rdu4;\n\n")
+
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru6, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru6, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_q8_exit;\n\n")
+
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs4, 0;\n")
+  b_push(out, "\tmul.wide.u32 %rdu5, %ru6, %ru2;\n")
+  b_push(out, "\tadd.u64 %rdu5, %rdu1, %rdu5;\n")     // w_row ptr (byte stride)
+  b_push(out, "\tmul.wide.u32 %rdu6, %ru6, 16;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu4, %rdu6;\n\n")   // out[row] ptr
+
+  // Validate row_scales[row] first (fault_index = -1)
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru6, 4;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu2, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb1, [%rdu7];\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tmov.b32 %rb3, %rb1;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_q8_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb1, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb1, %rb10, %rb1, %p3;\n\n")
+
+  // Pass 1: validate all x_f32[j]
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_q8_val_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_q8_acc_init;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu3, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_q8_fault;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_q8_val_loop;\n\n")
+
+  // Pass 2: strict RN dot(int8 -> f32, x_f32)
+  b_push(out, "L_q8_acc_init:\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_q8_acc_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_q8_scale;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu7, %ru7;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu7;\n")
+  b_push(out, "\tld.global.s8 %rs5, [%rdu8];\n")
+  b_push(out, "\tcvt.rn.f32.s32 %f1, %rs5;\n")
+  b_push(out, "\tshl.b64 %rdu7, %rdu7, 2;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb4, [%rdu9];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb4;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_q8_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f4, %rb9;\n")
+  b_push(out, "\tmov.b32 %f5, %rb3;\n")
+  b_push(out, "\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb3, %f4;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_q8_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_q8_acc_loop;\n\n")
+
+  // Multiply by per-row FP32 scale
+  b_push(out, "L_q8_scale:\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tmov.b32 %f1, %rb9;\n")
+  b_push(out, "\tmov.b32 %f2, %rb1;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_q8_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.s32 %rs1, 1;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu6], %rb3;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+12], %rs4;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_q8_fault:\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p4, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p4;\n")
+  b_push(out, "\tst.global.b32 [%rdu6], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+8], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+12], %rs4;\n")
+
+  b_push(out, "L_q8_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
 fn emit_kernel(out: Int, kid: Int) -> Int {
   if kid == 0 { return emit_add_i32(out) }
   if kid == 1 { return emit_mul_i32(out) }
   if kid == 2 { return emit_row_sum_i32(out) }
   if kid == 3 { return emit_matmul_i32(out) }
   if kid == 4 { return emit_matmul_f32(out) }
+  if kid == 5 { return emit_add_i32_vec4(out) }
+  if kid == 6 { return emit_matmul_f32_tiled(out) }
+  if kid == 7 { return emit_rmsnorm_f32(out) }
+  if kid == 8 { return emit_softmax_f32(out) }
+  if kid == 9 { return emit_q8_matvec_f32(out) }
   return fail2("unknown kernel id", "")
+}
+
+// ============================================================================
+// General Checked @gpu Expression / Loop-to-PTX 8.0+ Compiler
+//
+// Context layout (64 bytes = 16 words):
+//   [0]=ps, [1]=body_buf, [2]=gid, [3]=sym_names, [4]=sym_kind, [5]=sym_slot,
+//   [6]=sym_mut, [7]=sym_count, [8]=rv_next, [9]=rt_sp, [10]=rt_max,
+//   [11]=lbl_seq, [12]=loop_depth, [13]=loop_cond, [14]=loop_end, [15]=stmt_cnt
+// sym_kind: 0=scalar local/param (%rv<slot>), 1=ptr param (%rdu<6+slot>)
+// ============================================================================
+
+fn cg_new(ps: Int, gid: Int) -> Int {
+  let cg = r4_alloc(64)
+  r4_set32(cg, 0, ps)
+  r4_set32(cg, 1, b_new(1024))
+  r4_set32(cg, 2, gid)
+  r4_set32(cg, 3, r4_alloc(512)) // 128 name handles
+  r4_set32(cg, 4, r4_alloc(512)) // 128 kinds
+  r4_set32(cg, 5, r4_alloc(512)) // 128 slots
+  r4_set32(cg, 6, r4_alloc(512)) // 128 mut flags
+  r4_set32(cg, 7, 0)
+  r4_set32(cg, 8, 0)
+  r4_set32(cg, 9, 0)
+  r4_set32(cg, 10, 1)
+  r4_set32(cg, 11, 0)
+  r4_set32(cg, 12, 0)
+  r4_set32(cg, 13, r4_alloc(128)) // 32 nested loops
+  r4_set32(cg, 14, r4_alloc(128))
+  r4_set32(cg, 15, 0)
+  return cg
+}
+
+fn cg_free(cg: Int) -> Int {
+  b_free(r4_get32(cg, 1))
+  r4_free(r4_get32(cg, 3))
+  r4_free(r4_get32(cg, 4))
+  r4_free(r4_get32(cg, 5))
+  r4_free(r4_get32(cg, 6))
+  r4_free(r4_get32(cg, 13))
+  r4_free(r4_get32(cg, 14))
+  return r4_free(cg)
+}
+
+fn cg_out(cg: Int) -> Int { return r4_get32(cg, 1) }
+fn cg_ps(cg: Int) -> Int { return r4_get32(cg, 0) }
+
+fn cg_next_lbl(cg: Int) -> Int {
+  let id = r4_get32(cg, 11)
+  r4_set32(cg, 11, id + 1)
+  return id
+}
+
+fn cg_emit_lbl_name(out: Int, gid: Int, lid: Int) -> Int {
+  b_push(out, "L_g")
+  b_push_u32(out, gid)
+  b_push(out, "_")
+  return b_push_u32(out, lid)
+}
+
+fn cg_emit_lbl_def(cg: Int, lid: Int) -> Int {
+  let out = cg_out(cg)
+  cg_emit_lbl_name(out, r4_get32(cg, 2), lid)
+  return b_push(out, ":\n")
+}
+
+fn cg_emit_fault_lbl(out: Int, gid: Int, tag: Int) -> Int {
+  b_push(out, "L_g")
+  b_push_u32(out, gid)
+  b_push(out, "_")
+  return b_push(out, tag)
+}
+
+fn cg_push_rt(cg: Int) -> Int {
+  let sp = r4_get32(cg, 9)
+  let next = sp + 1
+  if next > 256 {
+    fail2("expression nesting too deep in @gpu kernel", "")
+  }
+  r4_set32(cg, 9, next)
+  if next > r4_get32(cg, 10) {
+    r4_set32(cg, 10, next)
+  }
+  return sp
+}
+
+fn cg_pop_rt(cg: Int) -> Int {
+  let sp = r4_get32(cg, 9)
+  geis sp > 0
+  r4_set32(cg, 9, sp - 1)
+  return sp - 1
+}
+
+fn cg_emit_rt(out: Int, r: Int) -> Int {
+  b_push(out, "%rt")
+  return b_push_u32(out, r)
+}
+
+fn cg_emit_rv(out: Int, slot: Int) -> Int {
+  b_push(out, "%rv")
+  return b_push_u32(out, slot)
+}
+
+fn cg_emit_rdu_ptr(out: Int, pslot: Int) -> Int {
+  b_push(out, "%rdu")
+  return b_push_u32(out, 6 + pslot)
+}
+
+fn cg_sym_find(cg: Int, name: Int) -> Int {
+  let names = r4_get32(cg, 3)
+  let mut i = r4_get32(cg, 7) - 1
+  while i >= 0 {
+    if s_eq(r4_get32(names, i), name) != 0 {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+fn cg_sym_add(cg: Int, name: Int, kind: Int, slot: Int, is_mut: Int) -> Int {
+  let cnt = r4_get32(cg, 7)
+  if cnt >= 128 {
+    fail2("too many variables in @gpu kernel (max 128)", name)
+  }
+  r4_set32(r4_get32(cg, 3), cnt, name)
+  r4_set32(r4_get32(cg, 4), cnt, kind)
+  r4_set32(r4_get32(cg, 5), cnt, slot)
+  r4_set32(r4_get32(cg, 6), cnt, is_mut)
+  r4_set32(cg, 7, cnt + 1)
+  return cnt
+}
+
+fn cg_alloc_rv(cg: Int) -> Int {
+  let s = r4_get32(cg, 8)
+  if s >= 128 {
+    fail2("too many local slots in @gpu kernel (max 128)", "")
+  }
+  r4_set32(cg, 8, s + 1)
+  return s
+}
+
+fn cg_emit_ov_check(cg: Int) -> Int {
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  b_push(out, "\tsetp.lt.s64 %p0, %rds4, %rds0;\n")
+  b_push(out, "\tsetp.gt.s64 %p1, %rds4, %rds1;\n")
+  b_push(out, "\tor.pred %p0, %p0, %p1;\n")
+  b_push(out, "\t@%p0 bra ")
+  cg_emit_fault_lbl(out, gid, "ov")
+  return b_push(out, ";\n")
+}
+
+// Parse general kernel parameters into cg symbol table and return meta handle:
+// [0]=total_params, [1]=ptr_params, [2]=types_h (0=s32, 1=u32, 2=u64 ptr), [3]=slots_h
+fn parse_general_params(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let meta = r4_alloc(16)
+  let types = r4_alloc(128)
+  let slots = r4_alloc(128)
+  r4_set32(meta, 2, types)
+  r4_set32(meta, 3, slots)
+
+  expect_char(ps, 40, "expected '(' after kernel name")
+  skip_ws_comments(ps)
+  if p_peek(ps) == 41 {
+    p_adv(ps)
+    r4_set32(meta, 0, 0)
+    r4_set32(meta, 1, 0)
+    return meta
+  }
+
+  let mut total = 0
+  let mut ptrs = 0
+  while 1 {
+    if total >= 32 {
+      fail2("too many parameters in @gpu kernel (max 32)", "")
+    }
+    let pname = read_ident(ps)
+    if pname < 0 {
+      fail2("expected parameter identifier", "")
+    }
+    if cg_sym_find(cg, pname) >= 0 {
+      fail2("duplicate parameter name in @gpu kernel", pname)
+    }
+    expect_char(ps, 58, "expected ':' after parameter name")
+    skip_ws_comments(ps)
+    let mut is_ptr = 0
+    while p_peek(ps) == 42 || p_peek(ps) == 38 || p_peek(ps) == 91 || p_peek(ps) == 93 {
+      is_ptr = 1
+      p_adv(ps)
+      skip_ws_comments(ps)
+    }
+    let mut tname = read_ident(ps)
+    if tname < 0 {
+      fail2("expected parameter type identifier", "")
+    }
+    if s_eq(tname, "const") != 0 || s_eq(tname, "mut") != 0 {
+      is_ptr = 1
+      r4_free(tname)
+      tname = read_ident(ps)
+      if tname < 0 {
+        fail2("expected type name after qualifier", "")
+      }
+    }
+    if is_ptr != 0 || s_eq(tname, "Ptr") != 0 {
+      r4_free(tname)
+      r4_set32(types, total, 2)
+      r4_set32(slots, total, ptrs)
+      cg_sym_add(cg, pname, 1, ptrs, 0)
+      ptrs = ptrs + 1
+    } else if s_eq(tname, "u32") != 0 {
+      r4_free(tname)
+      let s = cg_alloc_rv(cg)
+      r4_set32(types, total, 1)
+      r4_set32(slots, total, s)
+      cg_sym_add(cg, pname, 0, s, 0)
+    } else if s_eq(tname, "Int") != 0 || s_eq(tname, "i32") != 0 || s_eq(tname, "s32") != 0 {
+      r4_free(tname)
+      let s = cg_alloc_rv(cg)
+      r4_set32(types, total, 0)
+      r4_set32(slots, total, s)
+      cg_sym_add(cg, pname, 0, s, 0)
+    } else {
+      fail2("unsupported parameter type in @gpu kernel (expected Int/i32/s32/u32/*const/*mut)", tname)
+    }
+    total = total + 1
+    skip_ws_comments(ps)
+    let sep = p_peek(ps)
+    if sep == 44 {
+      p_adv(ps)
+      skip_ws_comments(ps)
+      if p_peek(ps) == 41 {
+        p_adv(ps)
+        break
+      }
+    } else if sep == 41 {
+      p_adv(ps)
+      break
+    } else {
+      fail2("expected ',' or ')' in parameter list", "")
+    }
+  }
+  r4_set32(meta, 0, total)
+  r4_set32(meta, 1, ptrs)
+  return meta
+}
+
+fn check_general_ret_type(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) == 45 && p_peek_at(ps, 1) == 62 {
+    p_adv(ps)
+    p_adv(ps)
+    skip_ws_comments(ps)
+    let rty = read_ident(ps)
+    if rty < 0 {
+      fail2("expected return type after '->'", "")
+    }
+    if s_eq(rty, "Int") == 0 && s_eq(rty, "i32") == 0 && s_eq(rty, "s32") == 0 {
+      fail2("general @gpu kernel must return Int, i32, or s32", rty)
+    }
+    r4_free(rty)
+  }
+  return 0
+}
+
+// Reads decimal literal digits into string handle; validates <= max_val (2147483647 or 2147483648).
+fn read_dec_lit(ps: Int, allow_int_min: Int) -> Int {
+  let start = r4_get32(ps, 2)
+  let mut val = 0
+  let mut overflow = 0
+  let mut is_int_min = 0
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 || is_digit(c) == 0 { break }
+    let d = c - 48
+    if overflow == 0 {
+      if val > 214748364 {
+        overflow = 1
+      } else if val == 214748364 {
+        if d <= 7 {
+          val = val * 10 + d
+        } else if d == 8 && allow_int_min != 0 {
+          is_int_min = 1
+          overflow = 1
+        } else {
+          overflow = 1
+        }
+      } else {
+        val = val * 10 + d
+      }
+    } else {
+      is_int_min = 0
+    }
+    p_adv(ps)
+  }
+  if is_int_min != 0 {
+    return -2 // sentinel for exact -2147483648
+  }
+  if overflow != 0 {
+    let txt = s_slice(r4_get32(ps, 0), start, r4_get32(ps, 2))
+    fail2("integer literal out of i32 range", txt)
+  }
+  return val
+}
+
+// Reads 0x... hex literal, returns 1 if MSB set (needs mov.b32) or 0 (mov.s32), writing text to dst_buf.
+fn read_hex_lit_text(ps: Int, out_buf: Int) -> Int {
+  p_adv(ps) // '0'
+  p_adv(ps) // 'x'
+  let mut digits = 0
+  let mut first = 0
+  b_push(out_buf, "0x")
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 || is_hex(c) == 0 { break }
+    if digits == 0 { first = c }
+    b_push_byte(out_buf, c)
+    digits = digits + 1
+    p_adv(ps)
+  }
+  if digits == 0 || digits > 8 {
+    fail2("invalid hex literal in @gpu kernel (expected 1..8 hex digits)", "")
+  }
+  if digits == 8 && (first >= 56) {
+    // '8'..'9', 'A'..'F', 'a'..'f'
+    return 1
+  }
+  return 0
+}
+
+fn eval_primary(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c < 0 {
+    fail2("unexpected EOF in @gpu expression", "")
+  }
+  if c == 40 {
+    p_adv(ps)
+    let r = eval_expr(cg)
+    expect_char(ps, 41, "expected ')' in @gpu expression")
+    return r
+  }
+  if c == 48 && (p_peek_at(ps, 1) == 120 || p_peek_at(ps, 1) == 88) {
+    let hbuf = b_new(32)
+    let is_hi = read_hex_lit_text(ps, hbuf)
+    let hstr = b_to_str(hbuf)
+    b_free(hbuf)
+    let r = cg_push_rt(cg)
+    if is_hi != 0 {
+      b_push(out, "\tmov.b32 ")
+    } else {
+      b_push(out, "\tmov.s32 ")
+    }
+    cg_emit_rt(out, r)
+    b_push(out, ", ")
+    b_push(out, hstr)
+    b_push(out, ";\n")
+    r4_free(hstr)
+    return r
+  }
+  if is_digit(c) != 0 {
+    let v = read_dec_lit(ps, 0)
+    let r = cg_push_rt(cg)
+    b_push(out, "\tmov.s32 ")
+    cg_emit_rt(out, r)
+    b_push(out, ", ")
+    b_push_i32(out, v)
+    b_push(out, ";\n")
+    return r
+  }
+  if is_alpha(c) != 0 {
+    let name = read_ident(ps)
+    if s_eq(name, "true") != 0 {
+      r4_free(name)
+      let r = cg_push_rt(cg)
+      b_push(out, "\tmov.s32 ")
+      cg_emit_rt(out, r)
+      b_push(out, ", 1;\n")
+      return r
+    }
+    if s_eq(name, "false") != 0 {
+      r4_free(name)
+      let r = cg_push_rt(cg)
+      b_push(out, "\tmov.s32 ")
+      cg_emit_rt(out, r)
+      b_push(out, ", 0;\n")
+      return r
+    }
+    if s_eq(name, "tid") != 0 {
+      r4_free(name)
+      expect_char(ps, 40, "expected '(' after tid")
+      expect_char(ps, 41, "expected ')' after tid(")
+      let r = cg_push_rt(cg)
+      b_push(out, "\tmov.b32 ")
+      cg_emit_rt(out, r)
+      b_push(out, ", %ru0;\n")
+      return r
+    }
+    if s_eq(name, "load_i32") != 0 {
+      r4_free(name)
+      expect_char(ps, 40, "expected '(' after load_i32")
+      let pname = read_ident(ps)
+      if pname < 0 {
+        fail2("expected pointer parameter name as first argument to load_i32", "")
+      }
+      let sym = cg_sym_find(cg, pname)
+      if sym < 0 || r4_get32(r4_get32(cg, 4), sym) != 1 {
+        fail2("load_i32 first argument must be a pointer parameter", pname)
+      }
+      let pslot = r4_get32(r4_get32(cg, 5), sym)
+      r4_free(pname)
+      expect_char(ps, 44, "expected ',' after pointer in load_i32")
+      let r_idx = eval_expr(cg)
+      expect_char(ps, 44, "expected ',' after index in load_i32")
+      let r_len = eval_expr(cg)
+      expect_char(ps, 41, "expected ')' after length in load_i32")
+      b_push(out, "\tsetp.lt.s32 %p0, ")
+      cg_emit_rt(out, r_idx)
+      b_push(out, ", 0;\n\tsetp.ge.s32 %p1, ")
+      cg_emit_rt(out, r_idx)
+      b_push(out, ", ")
+      cg_emit_rt(out, r_len)
+      b_push(out, ";\n\tor.pred %p0, %p0, %p1;\n\tmov.s32 %rs3, ")
+      cg_emit_rt(out, r_idx)
+      b_push(out, ";\n\t@%p0 bra ")
+      cg_emit_fault_lbl(out, r4_get32(cg, 2), "oob")
+      b_push(out, ";\n\tcvt.u64.s32 %rdu2, ")
+      cg_emit_rt(out, r_idx)
+      b_push(out, ";\n\tshl.b64 %rdu2, %rdu2, 2;\n\tadd.u64 %rdu2, ")
+      cg_emit_rdu_ptr(out, pslot)
+      b_push(out, ", %rdu2;\n\tld.global.s32 ")
+      cg_emit_rt(out, r_idx)
+      b_push(out, ", [%rdu2];\n")
+      cg_pop_rt(cg)
+      return r_idx
+    }
+    let sym = cg_sym_find(cg, name)
+    if sym < 0 {
+      fail2("undefined variable in @gpu kernel", name)
+    }
+    if r4_get32(r4_get32(cg, 4), sym) != 0 {
+      fail2("pointer parameter cannot be used as scalar value", name)
+    }
+    let slot = r4_get32(r4_get32(cg, 5), sym)
+    r4_free(name)
+    let r = cg_push_rt(cg)
+    b_push(out, "\tmov.s32 ")
+    cg_emit_rt(out, r)
+    b_push(out, ", ")
+    cg_emit_rv(out, slot)
+    b_push(out, ";\n")
+    return r
+  }
+  fail2("unexpected token in @gpu expression", "")
+  return 0
+}
+
+fn eval_unary(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c == 45 {
+    p_adv(ps)
+    skip_ws_comments(ps)
+    // Special-case exact INT32_MIN literal (-2147483648)
+    if is_digit(p_peek(ps)) != 0 {
+      let v = read_dec_lit(ps, 1)
+      let r = cg_push_rt(cg)
+      if v == -2 {
+        b_push(out, "\tmov.s32 ")
+        cg_emit_rt(out, r)
+        b_push(out, ", -2147483648;\n")
+      } else {
+        b_push(out, "\tmov.s32 ")
+        cg_emit_rt(out, r)
+        b_push(out, ", ")
+        b_push_i32(out, 0 - v)
+        b_push(out, ";\n")
+      }
+      return r
+    }
+    let r = eval_unary(cg)
+    b_push(out, "\tcvt.s64.s32 %rds2, ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n\tneg.s64 %rds4, %rds2;\n")
+    cg_emit_ov_check(cg)
+    b_push(out, "\tcvt.s32.s64 ")
+    cg_emit_rt(out, r)
+    b_push(out, ", %rds4;\n")
+    return r
+  }
+  if c == 33 && p_peek_at(ps, 1) != 61 {
+    p_adv(ps)
+    let r = eval_unary(cg)
+    b_push(out, "\tsetp.eq.s32 %p0, ")
+    cg_emit_rt(out, r)
+    b_push(out, ", 0;\n\tselp.s32 ")
+    cg_emit_rt(out, r)
+    b_push(out, ", 1, 0, %p0;\n")
+    return r
+  }
+  if c == 126 {
+    p_adv(ps)
+    let r = eval_unary(cg)
+    b_push(out, "\tnot.b32 ")
+    cg_emit_rt(out, r)
+    b_push(out, ", ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n")
+    return r
+  }
+  return eval_primary(cg)
+}
+
+fn eval_mul(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  let lhs = eval_unary(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c == 42 || c == 47 || c == 37 {
+      p_adv(ps)
+      let rhs = eval_unary(cg)
+      if c == 42 {
+        b_push(out, "\tmul.wide.s32 %rds4, ")
+        cg_emit_rt(out, lhs)
+        b_push(out, ", ")
+        cg_emit_rt(out, rhs)
+        b_push(out, ";\n")
+        cg_emit_ov_check(cg)
+        b_push(out, "\tcvt.s32.s64 ")
+        cg_emit_rt(out, lhs)
+        b_push(out, ", %rds4;\n")
+      } else {
+        b_push(out, "\tsetp.eq.s32 %p0, ")
+        cg_emit_rt(out, rhs)
+        b_push(out, ", 0;\n\tsetp.eq.s32 %p1, ")
+        cg_emit_rt(out, lhs)
+        b_push(out, ", -2147483648;\n\tsetp.eq.s32 %p2, ")
+        cg_emit_rt(out, rhs)
+        b_push(out, ", -1;\n\tand.pred %p1, %p1, %p2;\n\tor.pred %p0, %p0, %p1;\n\t@%p0 bra ")
+        cg_emit_fault_lbl(out, gid, "div0")
+        if c == 47 {
+          b_push(out, ";\n\tdiv.s32 ")
+        } else {
+          b_push(out, ";\n\trem.s32 ")
+        }
+        cg_emit_rt(out, lhs)
+        b_push(out, ", ")
+        cg_emit_rt(out, lhs)
+        b_push(out, ", ")
+        cg_emit_rt(out, rhs)
+        b_push(out, ";\n")
+      }
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_add(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_mul(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c == 43 || c == 45 {
+      p_adv(ps)
+      let rhs = eval_mul(cg)
+      b_push(out, "\tcvt.s64.s32 %rds2, ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ";\n\tcvt.s64.s32 %rds3, ")
+      cg_emit_rt(out, rhs)
+      if c == 43 {
+        b_push(out, ";\n\tadd.s64 %rds4, %rds2, %rds3;\n")
+      } else {
+        b_push(out, ";\n\tsub.s64 %rds4, %rds2, %rds3;\n")
+      }
+      cg_emit_ov_check(cg)
+      b_push(out, "\tcvt.s32.s64 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", %rds4;\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_shift(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  let lhs = eval_add(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if (c == 60 && c2 == 60) || (c == 62 && c2 == 62) {
+      p_adv(ps)
+      p_adv(ps)
+      let rhs = eval_add(cg)
+      b_push(out, "\tsetp.lt.s32 %p0, ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ", 0;\n\tsetp.ge.s32 %p1, ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ", 32;\n\tor.pred %p0, %p0, %p1;\n\t@%p0 bra ")
+      cg_emit_fault_lbl(out, gid, "ov")
+      b_push(out, ";\n\tmov.b32 %ru3, ")
+      cg_emit_rt(out, rhs)
+      if c == 60 {
+        b_push(out, ";\n\tshl.b32 ")
+      } else {
+        b_push(out, ";\n\tshr.s32 ")
+      }
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", %ru3;\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_rel(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_shift(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if c == 60 && c2 != 60 {
+      p_adv(ps)
+      let mut is_eq = 0
+      if c2 == 61 { p_adv(ps) is_eq = 1 }
+      let rhs = eval_shift(cg)
+      if is_eq != 0 { b_push(out, "\tsetp.le.s32 %p0, ") } else { b_push(out, "\tsetp.lt.s32 %p0, ") }
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n\tselp.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1, 0, %p0;\n")
+      cg_pop_rt(cg)
+    } else if c == 62 && c2 != 62 {
+      p_adv(ps)
+      let mut is_eq = 0
+      if c2 == 61 { p_adv(ps) is_eq = 1 }
+      let rhs = eval_shift(cg)
+      if is_eq != 0 { b_push(out, "\tsetp.ge.s32 %p0, ") } else { b_push(out, "\tsetp.gt.s32 %p0, ") }
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n\tselp.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1, 0, %p0;\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_eq(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_rel(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if (c == 61 && c2 == 61) || (c == 33 && c2 == 61) {
+      p_adv(ps)
+      p_adv(ps)
+      let rhs = eval_rel(cg)
+      if c == 61 { b_push(out, "\tsetp.eq.s32 %p0, ") } else { b_push(out, "\tsetp.ne.s32 %p0, ") }
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n\tselp.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1, 0, %p0;\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_bit_and(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_eq(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 38 && p_peek_at(ps, 1) != 38 {
+      p_adv(ps)
+      let rhs = eval_eq(cg)
+      b_push(out, "\tand.b32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_bit_xor(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_bit_and(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 94 {
+      p_adv(ps)
+      let rhs = eval_bit_and(cg)
+      b_push(out, "\txor.b32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_bit_or(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let lhs = eval_bit_xor(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 124 && p_peek_at(ps, 1) != 124 {
+      p_adv(ps)
+      let rhs = eval_bit_xor(cg)
+      b_push(out, "\tor.b32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ";\n")
+      cg_pop_rt(cg)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_log_and(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  let lhs = eval_bit_or(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 38 && p_peek_at(ps, 1) == 38 {
+      p_adv(ps)
+      p_adv(ps)
+      let end_l = cg_next_lbl(cg)
+      b_push(out, "\tsetp.eq.s32 %p0, ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 0;\n\tmov.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 0;\n\t@%p0 bra ")
+      cg_emit_lbl_name(out, gid, end_l)
+      b_push(out, ";\n")
+      let rhs = eval_bit_or(cg)
+      b_push(out, "\tsetp.ne.s32 %p0, ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ", 0;\n\tselp.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1, 0, %p0;\n")
+      cg_pop_rt(cg)
+      cg_emit_lbl_def(cg, end_l)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn eval_expr(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  let lhs = eval_log_and(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 124 && p_peek_at(ps, 1) == 124 {
+      p_adv(ps)
+      p_adv(ps)
+      let end_l = cg_next_lbl(cg)
+      b_push(out, "\tsetp.ne.s32 %p0, ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 0;\n\tmov.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1;\n\t@%p0 bra ")
+      cg_emit_lbl_name(out, gid, end_l)
+      b_push(out, ";\n")
+      let rhs = eval_log_and(cg)
+      b_push(out, "\tsetp.ne.s32 %p0, ")
+      cg_emit_rt(out, rhs)
+      b_push(out, ", 0;\n\tselp.s32 ")
+      cg_emit_rt(out, lhs)
+      b_push(out, ", 1, 0, %p0;\n")
+      cg_pop_rt(cg)
+      cg_emit_lbl_def(cg, end_l)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn skip_optional_local_type(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) == 58 {
+    p_adv(ps)
+    let ty = read_ident(ps)
+    if ty < 0 {
+      fail2("expected type name after ':'", "")
+    }
+    if s_eq(ty, "Int") == 0 && s_eq(ty, "i32") == 0 && s_eq(ty, "s32") == 0 {
+      fail2("unsupported local variable type in @gpu kernel", ty)
+    }
+    r4_free(ty)
+  }
+  return 0
+}
+
+fn parse_stmt(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let out = cg_out(cg)
+  let gid = r4_get32(cg, 2)
+  skip_ws_comments(ps)
+  if p_peek(ps) == 59 {
+    p_adv(ps)
+    return 0
+  }
+  let kw = read_ident(ps)
+  if kw < 0 {
+    fail2("expected statement in @gpu kernel body", "")
+  }
+  r4_set32(cg, 15, r4_get32(cg, 15) + 1)
+
+  if s_eq(kw, "let") != 0 || s_eq(kw, "bind") != 0 {
+    r4_free(kw)
+    let mut is_mut = 0
+    let mut vname = read_ident(ps)
+    if vname < 0 {
+      fail2("expected variable name after let/bind", "")
+    }
+    if s_eq(vname, "mut") != 0 {
+      is_mut = 1
+      r4_free(vname)
+      vname = read_ident(ps)
+      if vname < 0 {
+        fail2("expected variable name after mut", "")
+      }
+    }
+    skip_optional_local_type(ps)
+    expect_char(ps, 61, "expected '=' in let/bind statement")
+    let r = eval_expr(cg)
+    let slot = cg_alloc_rv(cg)
+    b_push(out, "\tmov.s32 ")
+    cg_emit_rv(out, slot)
+    b_push(out, ", ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n")
+    cg_pop_rt(cg)
+    cg_sym_add(cg, vname, 0, slot, is_mut)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "set") != 0 {
+    r4_free(kw)
+    let vname = read_ident(ps)
+    if vname < 0 {
+      fail2("expected variable name after set", "")
+    }
+    let sym = cg_sym_find(cg, vname)
+    if sym < 0 {
+      fail2("assignment to undefined variable", vname)
+    }
+    if r4_get32(r4_get32(cg, 4), sym) != 0 || r4_get32(r4_get32(cg, 6), sym) == 0 {
+      fail2("cannot assign to immutable variable or pointer parameter", vname)
+    }
+    let slot = r4_get32(r4_get32(cg, 5), sym)
+    r4_free(vname)
+    expect_char(ps, 61, "expected '=' in set statement")
+    let r = eval_expr(cg)
+    b_push(out, "\tmov.s32 ")
+    cg_emit_rv(out, slot)
+    b_push(out, ", ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n")
+    cg_pop_rt(cg)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "geis") != 0 {
+    r4_free(kw)
+    let r = eval_expr(cg)
+    b_push(out, "\tsetp.eq.s32 %p0, ")
+    cg_emit_rt(out, r)
+    b_push(out, ", 0;\n\t@%p0 bra ")
+    cg_emit_fault_lbl(out, gid, "geis")
+    b_push(out, ";\n")
+    cg_pop_rt(cg)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "return") != 0 {
+    r4_free(kw)
+    let r = eval_expr(cg)
+    b_push(out, "\tmov.s32 %rs2, 1;\n")
+    b_push(out, "\tst.global.s32 [%rdu1], ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n\tst.global.s32 [%rdu1+4], %rs2;\n")
+    b_push(out, "\tst.global.s32 [%rdu1+8], %rs1;\n")
+    b_push(out, "\tst.global.s32 [%rdu1+12], %rs0;\n")
+    b_push(out, "\tret;\n")
+    cg_pop_rt(cg)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "if") != 0 {
+    r4_free(kw)
+    let end_l = cg_next_lbl(cg)
+    while 1 {
+      let else_l = cg_next_lbl(cg)
+      let r = eval_expr(cg)
+      b_push(out, "\tsetp.eq.s32 %p0, ")
+      cg_emit_rt(out, r)
+      b_push(out, ", 0;\n\t@%p0 bra ")
+      cg_emit_lbl_name(out, gid, else_l)
+      b_push(out, ";\n")
+      cg_pop_rt(cg)
+      parse_block(cg)
+      b_push(out, "\tbra ")
+      cg_emit_lbl_name(out, gid, end_l)
+      b_push(out, ";\n")
+      cg_emit_lbl_def(cg, else_l)
+      skip_ws_comments(ps)
+      let saved_pos = r4_get32(ps, 2)
+      let next_kw = read_ident(ps)
+      if next_kw >= 0 && s_eq(next_kw, "else") != 0 {
+        r4_free(next_kw)
+        skip_ws_comments(ps)
+        let saved2 = r4_get32(ps, 2)
+        let maybe_if = read_ident(ps)
+        if maybe_if >= 0 && s_eq(maybe_if, "if") != 0 {
+          r4_free(maybe_if)
+        } else {
+          if maybe_if >= 0 { r4_free(maybe_if) }
+          r4_set32(ps, 2, saved2)
+          parse_block(cg)
+          break
+        }
+      } else {
+        if next_kw >= 0 { r4_free(next_kw) }
+        r4_set32(ps, 2, saved_pos)
+        break
+      }
+    }
+    cg_emit_lbl_def(cg, end_l)
+    return 0
+  }
+
+  if s_eq(kw, "while") != 0 {
+    r4_free(kw)
+    let depth = r4_get32(cg, 12)
+    if depth >= 32 {
+      fail2("while loop nesting too deep (max 32)", "")
+    }
+    let cond_l = cg_next_lbl(cg)
+    let end_l = cg_next_lbl(cg)
+    r4_set32(r4_get32(cg, 13), depth, cond_l)
+    r4_set32(r4_get32(cg, 14), depth, end_l)
+    r4_set32(cg, 12, depth + 1)
+    cg_emit_lbl_def(cg, cond_l)
+    let r = eval_expr(cg)
+    b_push(out, "\tsetp.eq.s32 %p0, ")
+    cg_emit_rt(out, r)
+    b_push(out, ", 0;\n\t@%p0 bra ")
+    cg_emit_lbl_name(out, gid, end_l)
+    b_push(out, ";\n")
+    cg_pop_rt(cg)
+    // Explicit fuel budget check per iteration
+    b_push(out, "\tsetp.eq.u32 %p0, %ru2, 0;\n\t@%p0 bra ")
+    cg_emit_fault_lbl(out, gid, "fuel")
+    b_push(out, ";\n\tsub.u32 %ru2, %ru2, 1;\n")
+    parse_block(cg)
+    b_push(out, "\tbra ")
+    cg_emit_lbl_name(out, gid, cond_l)
+    b_push(out, ";\n")
+    cg_emit_lbl_def(cg, end_l)
+    r4_set32(cg, 12, depth)
+    return 0
+  }
+
+  if s_eq(kw, "break") != 0 {
+    r4_free(kw)
+    let depth = r4_get32(cg, 12)
+    if depth == 0 {
+      fail2("break outside of while loop", "")
+    }
+    let end_l = r4_get32(r4_get32(cg, 14), depth - 1)
+    b_push(out, "\tbra ")
+    cg_emit_lbl_name(out, gid, end_l)
+    b_push(out, ";\n")
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "continue") != 0 {
+    r4_free(kw)
+    let depth = r4_get32(cg, 12)
+    if depth == 0 {
+      fail2("continue outside of while loop", "")
+    }
+    let cond_l = r4_get32(r4_get32(cg, 13), depth - 1)
+    b_push(out, "\tbra ")
+    cg_emit_lbl_name(out, gid, cond_l)
+    b_push(out, ";\n")
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  // Fallback: Standard assignment `<ident> = <expr>`
+  skip_ws_comments(ps)
+  if p_peek(ps) == 61 && p_peek_at(ps, 1) != 61 {
+    p_adv(ps)
+    let sym = cg_sym_find(cg, kw)
+    if sym < 0 {
+      fail2("assignment to undefined variable", kw)
+    }
+    if r4_get32(r4_get32(cg, 4), sym) != 0 || r4_get32(r4_get32(cg, 6), sym) == 0 {
+      fail2("cannot assign to immutable variable or pointer parameter", kw)
+    }
+    let slot = r4_get32(r4_get32(cg, 5), sym)
+    r4_free(kw)
+    let r = eval_expr(cg)
+    b_push(out, "\tmov.s32 ")
+    cg_emit_rv(out, slot)
+    b_push(out, ", ")
+    cg_emit_rt(out, r)
+    b_push(out, ";\n")
+    cg_pop_rt(cg)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  fail2("unexpected statement in @gpu kernel body", kw)
+  return 0
+}
+
+fn parse_block(cg: Int) -> Int {
+  let ps = cg_ps(cg)
+  let saved_syms = r4_get32(cg, 7)
+  expect_char(ps, 123, "expected '{' to start block")
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c < 0 {
+      fail2("unterminated '{' block in @gpu kernel", "")
+    }
+    if c == 125 {
+      p_adv(ps)
+      break
+    }
+    parse_stmt(cg)
+  }
+  r4_set32(cg, 7, saved_syms)
+  return 0
+}
+
+fn compile_general_kernel(out: Int, ps: Int, kname: Int, gid: Int) -> Int {
+  let cg = cg_new(ps, gid)
+  let meta = parse_general_params(cg)
+  check_general_ret_type(ps)
+  parse_block(cg)
+  if r4_get32(cg, 15) == 0 {
+    fail2("general @gpu kernel body must not be empty", kname)
+  }
+
+  let total_p = r4_get32(meta, 0)
+  let ptr_p = r4_get32(meta, 1)
+  let types = r4_get32(meta, 2)
+  let slots = r4_get32(meta, 3)
+
+  b_push(out, "\n.visible .entry runelle_")
+  b_push(out, kname)
+  b_push(out, "(\n")
+  b_push(out, "\t.param .u32 __r_count,\n")
+  b_push(out, "\t.param .u32 __r_fuel,\n")
+  let mut pi = 0
+  while pi < total_p {
+    let ty = r4_get32(types, pi)
+    if ty == 2 {
+      b_push(out, "\t.param .u64 p_")
+    } else if ty == 1 {
+      b_push(out, "\t.param .u32 p_")
+    } else {
+      b_push(out, "\t.param .s32 p_")
+    }
+    b_push_u32(out, pi)
+    b_push(out, ",\n")
+    pi = pi + 1
+  }
+  b_push(out, "\t.param .u64 __r_out\n)\n{\n")
+
+  let mut rv_cnt = r4_get32(cg, 8)
+  if rv_cnt < 1 { rv_cnt = 1 }
+  let rt_cnt = r4_get32(cg, 10)
+  let rdu_cnt = 6 + ptr_p
+
+  b_push(out, "\t.reg .pred %p<4>;\n")
+  b_push(out, "\t.reg .u32 %ru<6>;\n")
+  b_push(out, "\t.reg .s32 %rs<4>;\n")
+  b_push(out, "\t.reg .s32 %rv<")
+  b_push_u32(out, rv_cnt)
+  b_push(out, ">;\n")
+  b_push(out, "\t.reg .s32 %rt<")
+  b_push_u32(out, rt_cnt)
+  b_push(out, ">;\n")
+  b_push(out, "\t.reg .u64 %rdu<")
+  b_push_u32(out, rdu_cnt)
+  b_push(out, ">;\n")
+  b_push(out, "\t.reg .s64 %rds<5>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [__r_count];\n")
+  b_push(out, "\tld.param.u32 %ru2, [__r_fuel];\n")
+  b_push(out, "\tld.param.u64 %rdu0, [__r_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu0, %rdu0;\n")
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru0, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p0, %ru0, %ru1;\n")
+  b_push(out, "\t@%p0 bra ")
+  cg_emit_fault_lbl(out, gid, "exit")
+  b_push(out, ";\n")
+
+  b_push(out, "\tmul.wide.u32 %rdu1, %ru0, 16;\n")
+  b_push(out, "\tadd.u64 %rdu1, %rdu0, %rdu1;\n")
+  b_push(out, "\tmov.s32 %rs0, 0;\n")
+  b_push(out, "\tmov.s32 %rs1, -1;\n")
+  b_push(out, "\tmov.s64 %rds0, -2147483648;\n")
+  b_push(out, "\tmov.s64 %rds1, 2147483647;\n")
+
+  // Load user params
+  pi = 0
+  while pi < total_p {
+    let ty = r4_get32(types, pi)
+    let sl = r4_get32(slots, pi)
+    if ty == 2 {
+      b_push(out, "\tld.param.u64 ")
+      cg_emit_rdu_ptr(out, sl)
+      b_push(out, ", [p_")
+      b_push_u32(out, pi)
+      b_push(out, "];\n\tcvta.to.global.u64 ")
+      cg_emit_rdu_ptr(out, sl)
+      b_push(out, ", ")
+      cg_emit_rdu_ptr(out, sl)
+      b_push(out, ";\n")
+    } else if ty == 1 {
+      b_push(out, "\tld.param.u32 ")
+      cg_emit_rv(out, sl)
+      b_push(out, ", [p_")
+      b_push_u32(out, pi)
+      b_push(out, "];\n")
+    } else {
+      b_push(out, "\tld.param.s32 ")
+      cg_emit_rv(out, sl)
+      b_push(out, ", [p_")
+      b_push_u32(out, pi)
+      b_push(out, "];\n")
+    }
+    pi = pi + 1
+  }
+  b_push(out, "\n")
+
+  b_push_buf(out, cg_out(cg))
+
+  // Fallthrough default return (0, STATUS_OK, -1, 0) if a branch doesn't explicitly return
+  b_push(out, "\n\tmov.s32 %rs2, 1;\n")
+  b_push(out, "\tst.global.s32 [%rdu1], %rs0;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+4], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+8], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+12], %rs0;\n")
+  b_push(out, "\tret;\n\n")
+
+  // Cold fault handlers
+  cg_emit_fault_lbl(out, gid, "ov")
+  b_push(out, ":\n\tmov.s32 %rs2, 2;\n\tmov.b32 %rs3, %ru0;\n\tbra ")
+  cg_emit_fault_lbl(out, gid, "fault")
+  b_push(out, ";\n")
+
+  cg_emit_fault_lbl(out, gid, "fuel")
+  b_push(out, ":\n\tmov.s32 %rs2, 9;\n\tld.param.u32 %ru3, [__r_fuel];\n\tmov.b32 %rs3, %ru3;\n\tbra ")
+  cg_emit_fault_lbl(out, gid, "fault")
+  b_push(out, ";\n")
+
+  cg_emit_fault_lbl(out, gid, "div0")
+  b_push(out, ":\n\tmov.s32 %rs2, 10;\n\tmov.b32 %rs3, %ru0;\n\tbra ")
+  cg_emit_fault_lbl(out, gid, "fault")
+  b_push(out, ";\n")
+
+  cg_emit_fault_lbl(out, gid, "oob")
+  b_push(out, ":\n\tmov.s32 %rs2, 11;\n\tbra ")
+  cg_emit_fault_lbl(out, gid, "fault")
+  b_push(out, ";\n")
+
+  cg_emit_fault_lbl(out, gid, "geis")
+  b_push(out, ":\n\tmov.s32 %rs2, 12;\n\tmov.b32 %rs3, %ru0;\n")
+
+  cg_emit_fault_lbl(out, gid, "fault")
+  b_push(out, ":\n\tst.global.s32 [%rdu1], %rs0;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+4], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+8], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu1+12], %rs0;\n")
+
+  cg_emit_fault_lbl(out, gid, "exit")
+  b_push(out, ":\n\tret;\n}\n")
+
+  r4_free(types)
+  r4_free(slots)
+  r4_free(meta)
+  cg_free(cg)
+  return 0
 }
 
 // ============================================================================
@@ -881,99 +3222,102 @@ fn compile_source(src: Int, arch: Int) -> Int {
   r4_set32(ps, 1, r4_len(src))
   r4_set32(ps, 2, 0)
 
-  let out = b_new(4096)
+  let out = b_new(8192)
   emit_header(out, arch)
 
-  let seen = r4_alloc(20)
-  let mut si = 0
-  while si < 5 {
-    r4_set32(seen, si, 0)
-    si = si + 1
-  }
-
+  let seen_names = r4_alloc(256) // up to 64 emitted kernels
+  let mut seen_cnt = 0
+  let mut gid = 0
   let mut emitted = 0
   let mut seen_header = 0
+  let mut pending_gpu_attr = 0
+
   while 1 {
     skip_ws_comments(ps)
-    if p_peek(ps) < 0 { break }
-    let kw = read_ident(ps)
-    if kw < 0 {
-      fail2("unexpected token in kernel source", "")
-    }
-    if seen_header == 0 && (s_eq(kw, "program") != 0 || s_eq(kw, "system") != 0) {
-      r4_free(kw)
-      seen_header = 1
-    } else if seen_header == 0 && (s_eq(kw, "module") != 0 || s_eq(kw, "domain") != 0) {
-      r4_free(kw)
-      let mname = read_ident(ps)
-      if mname < 0 {
-        fail2("expected module/domain name", "")
+    let pk = p_peek(ps)
+    if pk < 0 { break }
+    if pk == 64 {
+      // Optional @gpu annotation
+      p_adv(ps)
+      let attr = read_ident(ps)
+      if attr < 0 || s_eq(attr, "gpu") == 0 {
+        fail2("unsupported attribute (expected @gpu)", if attr >= 0 { attr } else { "" })
       }
-      r4_free(mname)
-      seen_header = 1
-    } else if s_eq(kw, "kernel") != 0 {
-      seen_header = 1
-      r4_free(kw)
-      let sub = read_ident(ps)
-      if sub < 0 || s_eq(sub, "fn") == 0 {
-        fail2("expected 'fn' after 'kernel'", if sub >= 0 { sub } else { "" })
-      }
-      r4_free(sub)
-      let kname = read_ident(ps)
-      if kname < 0 {
-        fail2("expected kernel name after 'kernel fn'", "")
-      }
-      let kid = lookup_kernel_id(kname)
-      if kid < 0 {
-        fail2("unsupported GPU kernel", kname)
-      }
-      if r4_get32(seen, kid) != 0 {
-        fail2("duplicate GPU kernel definition", kname)
-      }
-      let pcnt = parse_param_list(ps)
-      if pcnt != expected_param_count(kid) {
-        fail2("unexpected parameter count for kernel", kname)
-      }
-      skip_optional_ret_type(ps)
-      skip_balanced_body(ps)
-      r4_set32(seen, kid, 1)
-      emit_kernel(out, kid)
-      emitted = emitted + 1
-      r4_free(kname)
-    } else if s_eq(kw, "incantation") != 0 {
-      seen_header = 1
-      r4_free(kw)
-      let sub = read_ident(ps)
-      if sub < 0 || s_eq(sub, "art") == 0 {
-        fail2("expected 'art' after 'incantation'", if sub >= 0 { sub } else { "" })
-      }
-      r4_free(sub)
-      let kname = read_ident(ps)
-      if kname < 0 {
-        fail2("expected kernel name after 'incantation art'", "")
-      }
-      let kid = lookup_kernel_id(kname)
-      if kid < 0 {
-        fail2("unsupported GPU kernel", kname)
-      }
-      if r4_get32(seen, kid) != 0 {
-        fail2("duplicate GPU kernel definition", kname)
-      }
-      let pcnt = parse_param_list(ps)
-      if pcnt != expected_param_count(kid) {
-        fail2("unexpected parameter count for kernel", kname)
-      }
-      skip_optional_ret_type(ps)
-      skip_balanced_body(ps)
-      r4_set32(seen, kid, 1)
-      emit_kernel(out, kid)
-      emitted = emitted + 1
-      r4_free(kname)
+      r4_free(attr)
+      pending_gpu_attr = 1
     } else {
-      fail2("unexpected top-level keyword (expected kernel fn / incantation art)", kw)
+      let kw = read_ident(ps)
+      if kw < 0 {
+        fail2("unexpected token in kernel source", "")
+      }
+      if seen_header == 0 && pending_gpu_attr == 0 && (s_eq(kw, "program") != 0 || s_eq(kw, "system") != 0) {
+        r4_free(kw)
+        seen_header = 1
+      } else if seen_header == 0 && pending_gpu_attr == 0 && (s_eq(kw, "module") != 0 || s_eq(kw, "domain") != 0) {
+        r4_free(kw)
+        let mname = read_ident(ps)
+        if mname < 0 {
+          fail2("expected module/domain name", "")
+        }
+        r4_free(mname)
+        seen_header = 1
+      } else if s_eq(kw, "kernel") != 0 || s_eq(kw, "incantation") != 0 {
+        let is_spell = s_eq(kw, "incantation")
+        seen_header = 1
+        pending_gpu_attr = 0
+        r4_free(kw)
+        let sub = read_ident(ps)
+        if is_spell != 0 {
+          if sub < 0 || s_eq(sub, "art") == 0 {
+            fail2("expected 'art' after 'incantation'", if sub >= 0 { sub } else { "" })
+          }
+        } else {
+          if sub < 0 || s_eq(sub, "fn") == 0 {
+            fail2("expected 'fn' after 'kernel'", if sub >= 0 { sub } else { "" })
+          }
+        }
+        r4_free(sub)
+        let kname = read_ident(ps)
+        if kname < 0 {
+          fail2("expected kernel name", "")
+        }
+        // Check duplicate kernel names across built-in and general kernels
+        let mut di = 0
+        while di < seen_cnt {
+          if s_eq(r4_get32(seen_names, di), kname) != 0 {
+            fail2("duplicate GPU kernel definition", kname)
+          }
+          di = di + 1
+        }
+        if seen_cnt >= 64 {
+          fail2("too many kernels in one module (max 64)", kname)
+        }
+        r4_set32(seen_names, seen_cnt, kname)
+        seen_cnt = seen_cnt + 1
+
+        let kid = lookup_kernel_id(kname)
+        if kid >= 0 {
+          let pcnt = parse_param_list(ps)
+          if pcnt != expected_param_count(kid) {
+            fail2("unexpected parameter count for kernel", kname)
+          }
+          skip_optional_ret_type(ps)
+          skip_balanced_body(ps)
+          emit_kernel(out, kid)
+        } else {
+          compile_general_kernel(out, ps, kname, gid)
+          gid = gid + 1
+        }
+        emitted = emitted + 1
+      } else {
+        fail2("unexpected top-level keyword (expected kernel fn / incantation art)", kw)
+      }
     }
   }
 
+  if pending_gpu_attr != 0 {
+    fail2("dangling @gpu annotation without kernel declaration", "")
+  }
   if emitted == 0 {
     fail2("no GPU kernel declarations found in input", "")
   }
@@ -982,16 +3326,14 @@ fn compile_source(src: Int, arch: Int) -> Int {
   r4_print_h(ptx)
   r4_free(ptx)
   b_free(out)
-  r4_free(seen)
+  r4_free(seen_names)
   r4_free(ps)
   return 0
 }
 
 fn main() -> Int {
   let argc = r4_argc()
-  let mut arch = r4_alloc(6)
-  r4_free(arch)
-  arch = "sm_120"
+  let mut arch = "sm_120"
   let mut arch_owned = 0
   let mut input_path = -1
 
