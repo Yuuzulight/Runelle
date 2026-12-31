@@ -1,0 +1,61 @@
+// Runelle Stage-4 Standard Library: Durable Storage, CSPRNG, File Locks, Atomic Rename & Wall Clock.
+// Built on runtime-stage4-durable.c (Linux getrandom / macOS arc4random_buf / Windows BCryptGenRandom).
+module durable
+
+extern fn r4_rand_bytes(out_h: Int, off: Int, len: Int) -> Int
+extern fn r4_fsync(path_h: Int) -> Int
+extern fn r4_dir_sync(dir_h: Int) -> Int
+extern fn r4_flock_try(path_h: Int) -> Int
+extern fn r4_flock_unlock(lock_h: Int) -> Int
+extern fn r4_rename_atomic(src_h: Int, dst_h: Int) -> Int
+extern fn r4_time_unix_ms_lo() -> Int
+extern fn r4_time_unix_ms_hi() -> Int
+
+export const DURABLE_OK: Int = 0
+export const DURABLE_ERR: Int = -1
+export const DURABLE_FLOCK_BUSY: Int = 0
+
+// Fill out_h[off .. off + len] with cryptographically secure random bytes.
+// Fail-closed: traps exit 2 on invalid handle/OOB, exit 3 on OS CSPRNG failure.
+export fn durable_rand_bytes(out_h: Int, off: Int, len: Int) -> Int {
+  geis off >= 0 && len >= 0
+  return r4_rand_bytes(out_h, off, len)
+}
+
+// Flush file contents and metadata to stable storage. Returns 0 on success, -1 on failure.
+export fn durable_fsync(path_h: Int) -> Int {
+  return r4_fsync(path_h)
+}
+
+// Flush directory entries to stable storage. Returns 0 on success, -1 on failure.
+export fn durable_dir_sync(dir_h: Int) -> Int {
+  return r4_dir_sync(dir_h)
+}
+
+// Acquire a non-blocking exclusive advisory lock on path_h.
+// Returns a positive generational lock handle (slots 46000..46511), 0 if already locked, or -1 on OS error.
+export fn durable_flock_try(path_h: Int) -> Int {
+  return r4_flock_try(path_h)
+}
+
+// Release a lock handle returned by durable_flock_try.
+// Traps exit 2 on invalid, wrong-kind, stale, or double-unlocked handles.
+export fn durable_flock_unlock(lock_h: Int) -> Int {
+  return r4_flock_unlock(lock_h)
+}
+
+// Atomically rename src_h onto dst_h (POSIX rename / Win32 MoveFileExA REPLACE_EXISTING|WRITE_THROUGH).
+// Returns 0 on success, -1 on failure.
+export fn durable_rename_atomic(src_h: Int, dst_h: Int) -> Int {
+  return r4_rename_atomic(src_h, dst_h)
+}
+
+// Return the low 32 bits of the current Unix epoch timestamp in milliseconds.
+export fn durable_time_unix_ms_lo() -> Int {
+  return r4_time_unix_ms_lo()
+}
+
+// Return the high 32 bits of the current Unix epoch timestamp in milliseconds.
+export fn durable_time_unix_ms_hi() -> Int {
+  return r4_time_unix_ms_hi()
+}

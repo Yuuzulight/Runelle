@@ -1,0 +1,2153 @@
+// Runelle Stage-4 Pure-Runelle Native C-ABI Library Exporter (cdylib + header)
+//
+// Compiles natively via BOTH rc4_3 and rc4opt_3 (linked with runtime-stage4.o).
+// Zero Node, zero Python, zero Rust.
+//
+// Reads a Stage-4 Runelle source (Standard or Spell syntax) containing
+// `export fn` / `grant art` functions and emits:
+//   1. A trap-safe C11 boundary shim (<out.c>) using thread-local setjmp/longjmp
+//      frames so abort(2), geis, bounds/UAF/double-free, and call-depth traps
+//      return non-fatal status code 2 (SAFETY), and abort(3), signed Int32
+//      overflow, div-by-zero, INT_MIN / -1, INT_MIN % -1, and OOM return
+//      non-fatal status code 3 (ARITH_FATAL), never killing the host process.
+//   2. A clean extern "C"-guarded header (<out.h>) with zero symbol mangling,
+//      documented status codes (0=OK, 2=SAFETY, 3=ARITH_FATAL), and optional
+//      int32_t *out parameter for every exported function.
+//
+// Ready to link into .so / .dylib / .dll / .a for C, C++, C#, Rust, or Node hosts.
+//
+// Usage:
+//   runelle-cdylib [--name <lib>] [--prefix <pfx>]
+//                  [--emit-c <out.c>] [--emit-h <out.h>]
+//                  [-o <base>] [--in <src.runelle> | <src.runelle> | -]
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+
+// Token kinds
+const TK_EOF: Int = 0
+const TK_IDENT: Int = 1
+const TK_INT: Int = 2
+const TK_STR: Int = 3
+const TK_CHAR: Int = 4
+const TK_EQEQ: Int = 200
+const TK_NEQ: Int = 201
+const TK_LE: Int = 202
+const TK_GE: Int = 203
+const TK_ANDAND: Int = 204
+const TK_OROR: Int = 205
+const TK_SHL: Int = 206
+const TK_SHR: Int = 207
+const TK_ARROW: Int = 208
+const TK_FATARROW: Int = 209
+const TK_DCOLON: Int = 210
+
+// Context slots (ctx = r4_alloc(64 * 4))
+const C_SRC: Int = 0
+const C_SRC_LEN: Int = 1
+const C_TK_K: Int = 2
+const C_TK_OFF: Int = 3
+const C_TK_LEN: Int = 4
+const C_TK_VAL: Int = 5
+const C_TK_HI: Int = 6
+const C_TK_CNT: Int = 7
+const C_TK_CAP: Int = 8
+const C_POS: Int = 9
+
+// Function table (stride 5 words: name_off, name_len, pstart, pcount, is_export)
+const C_FNS: Int = 10
+const C_FN_CNT: Int = 11
+const C_FN_CAP: Int = 12
+
+// Param name table (stride 2 words: off, len)
+const C_PARAMS: Int = 13
+const C_PARAM_CNT: Int = 14
+const C_PARAM_CAP: Int = 15
+
+// Const table (stride 2 words: name_off, name_len)
+const C_CONSTS: Int = 16
+const C_CONST_CNT: Int = 17
+const C_CONST_CAP: Int = 18
+
+// Struct table (stride 4 words: name_off, name_len, fstart, fcount)
+const C_STS: Int = 19
+const C_ST_CNT: Int = 20
+const C_ST_CAP: Int = 21
+
+// Struct field table (stride 2 words: name_off, name_len)
+const C_SFS: Int = 22
+const C_SF_CNT: Int = 23
+const C_SF_CAP: Int = 24
+
+// Enum table (stride 4 words: name_off, name_len, vstart, vcount)
+const C_ENS: Int = 25
+const C_EN_CNT: Int = 26
+const C_EN_CAP: Int = 27
+
+// Enum variant table (stride 4 words: name_off, name_len, tag, arity)
+const C_EVS: Int = 28
+const C_EV_CNT: Int = 29
+const C_EV_CAP: Int = 30
+
+// Extern table (stride 3 words: name_off, name_len, pcount)
+const C_EXTS: Int = 31
+const C_EXT_CNT: Int = 32
+const C_EXT_CAP: Int = 33
+
+// Local variable table per function (stride 2 words: name_off, name_len)
+const C_LOCS: Int = 34
+const C_LOC_CNT: Int = 35
+const C_LOC_CAP: Int = 36
+
+// Output buffers
+const C_OUT: Int = 37
+const C_HDR: Int = 38
+const C_PREFIX: Int = 39
+const C_NAME: Int = 40
+const C_TMP_SEQ: Int = 41
+const C_IN_MATCH: Int = 42
+const C_ERR_FLAG: Int = 43
+
+// --- Dynamic byte buffer (struct [data_h, len, cap]) ---
+
+fn sb_new(cap_in: Int) -> Int {
+  let mut cap = cap_in
+  if cap < 64 { cap = 64 }
+  let sb = r4_alloc(12)
+  r4_set32(sb, 0, r4_alloc(cap))
+  r4_set32(sb, 1, 0)
+  r4_set32(sb, 2, cap)
+  return sb
+}
+
+fn sb_grow(sb: Int, extra: Int) -> Int {
+  let len = r4_get32(sb, 1)
+  let mut cap = r4_get32(sb, 2)
+  let need = len + extra
+  if need <= cap { return 0 }
+  while cap < need { cap = cap * 2 }
+  r4_set32(sb, 0, r4_realloc(r4_get32(sb, 0), cap))
+  r4_set32(sb, 2, cap)
+  return 0
+}
+
+fn sb_b(sb: Int, b: Int) -> Int {
+  sb_grow(sb, 1)
+  let len = r4_get32(sb, 1)
+  r4_set8(r4_get32(sb, 0), len, b & 255)
+  r4_set32(sb, 1, len + 1)
+  return 0
+}
+
+fn sb_bytes(sb: Int, h: Int, off: Int, n: Int) -> Int {
+  if n <= 0 { return 0 }
+  sb_grow(sb, n)
+  let len = r4_get32(sb, 1)
+  r4_copy(r4_get32(sb, 0), len, h, off, n)
+  r4_set32(sb, 1, len + n)
+  return 0
+}
+
+fn sb_keep(sb: Int, s: Int) -> Int {
+  return sb_bytes(sb, s, 0, r4_len(s))
+}
+
+fn sb_s(sb: Int, s: Int) -> Int {
+  sb_bytes(sb, s, 0, r4_len(s))
+  r4_free(s)
+  return 0
+}
+
+fn sb_nl(sb: Int) -> Int {
+  return sb_b(sb, 10)
+}
+
+fn sb_indent(sb: Int, n: Int) -> Int {
+  let mut i = 0
+  while i < n {
+    sb_b(sb, 32)
+    sb_b(sb, 32)
+    i = i + 1
+  }
+  return 0
+}
+
+fn sb_i32(sb: Int, v: Int) -> Int {
+  if v == -2147483648 {
+    sb_s(sb, "(-2147483647 - 1)")
+    return 0
+  }
+  if v == 0 {
+    return sb_b(sb, 48)
+  }
+  let mut n = v
+  if n < 0 {
+    sb_b(sb, 45)
+    n = 0 - n
+  }
+  let tmp = r4_alloc(16)
+  let mut k = 0
+  while n > 0 {
+    r4_set8(tmp, k, 48 + (n % 10))
+    n = n / 10
+    k = k + 1
+  }
+  while k > 0 {
+    k = k - 1
+    sb_b(sb, r4_get8(tmp, k))
+  }
+  r4_free(tmp)
+  return 0
+}
+
+fn sb_u32_hex(sb: Int, v: Int) -> Int {
+  sb_b(sb, 48)
+  sb_b(sb, 120)
+  let mut shift = 28
+  let mut started = 0
+  while shift >= 0 {
+    let nib = shr(v, shift) & 15
+    if nib != 0 || started != 0 || shift == 0 {
+      started = 1
+      if nib < 10 { sb_b(sb, 48 + nib) } else { sb_b(sb, 87 + nib) }
+    }
+    shift = shift - 4
+  }
+  sb_b(sb, 85) // 'U'
+  return 0
+}
+
+fn sb_upper_ident(sb: Int, h: Int) -> Int {
+  let n = r4_len(h)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(h, i)
+    if c >= 97 && c <= 122 {
+      sb_b(sb, c - 32)
+    } else if (c >= 65 && c <= 90) || (c >= 48 && c <= 57) {
+      sb_b(sb, c)
+    } else {
+      sb_b(sb, 95)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn sb_finish(sb: Int) -> Int {
+  let len = r4_get32(sb, 1)
+  let out = r4_alloc(len)
+  if len > 0 {
+    r4_copy(out, 0, r4_get32(sb, 0), 0, len)
+  }
+  r4_free(r4_get32(sb, 0))
+  r4_free(sb)
+  return out
+}
+
+// --- Slice & string comparison helpers ---
+
+fn is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { return 1 }
+  return 0
+}
+
+fn is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+
+fn is_alnum(c: Int) -> Int {
+  if is_alpha(c) != 0 || is_digit(c) != 0 { return 1 }
+  return 0
+}
+
+fn hex_dig(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn slice_eq_lit(src: Int, off: Int, len: Int, lit: Int) -> Int {
+  let ll = r4_len(lit)
+  if len != ll {
+    r4_free(lit)
+    return 0
+  }
+  let mut i = 0
+  while i < len {
+    if r4_get8(src, off + i) != r4_get8(lit, i) {
+      r4_free(lit)
+      return 0
+    }
+    i = i + 1
+  }
+  r4_free(lit)
+  return 1
+}
+
+fn slice_eq_slice(src: Int, o1: Int, l1: Int, o2: Int, l2: Int) -> Int {
+  if l1 != l2 { return 0 }
+  let mut i = 0
+  while i < l1 {
+    if r4_get8(src, o1 + i) != r4_get8(src, o2 + i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn h_eq_lit(h: Int, lit: Int) -> Int {
+  let lh = r4_len(h)
+  let ll = r4_len(lit)
+  if lh != ll {
+    r4_free(lit)
+    return 0
+  }
+  let mut i = 0
+  while i < lh {
+    if r4_get8(h, i) != r4_get8(lit, i) {
+      r4_free(lit)
+      return 0
+    }
+    i = i + 1
+  }
+  r4_free(lit)
+  return 1
+}
+
+fn die_msg(msg: Int) -> Int {
+  r4_eprint_h(msg)
+  r4_free(msg)
+  return abort(2)
+}
+
+fn fail_tok(ctx: Int, msg: Int) -> Int {
+  let e = sb_new(128)
+  sb_s(e, "runelle-cdylib: error: ")
+  sb_keep(e, msg)
+  r4_free(msg)
+  sb_nl(e)
+  let eh = sb_finish(e)
+  r4_eprint_h(eh)
+  r4_free(eh)
+  r4_set32(ctx, C_ERR_FLAG, 1)
+  return abort(2)
+}
+
+// --- Dynamic table helpers ---
+
+fn tbl_ensure(ctx: Int, slot_arr: Int, slot_cnt: Int, slot_cap: Int, stride_words: Int) -> Int {
+  let cnt = r4_get32(ctx, slot_cnt)
+  let mut cap = r4_get32(ctx, slot_cap)
+  if cnt < cap { return r4_get32(ctx, slot_arr) }
+  if cap == 0 { cap = 32 } else { cap = cap * 2 }
+  let arr = r4_get32(ctx, slot_arr)
+  let narr = r4_realloc(arr, cap * stride_words * 4)
+  r4_set32(ctx, slot_arr, narr)
+  r4_set32(ctx, slot_cap, cap)
+  return narr
+}
+
+fn push_tok(ctx: Int, kind: Int, off: Int, len: Int, val: Int, hi: Int) -> Int {
+  let cnt = r4_get32(ctx, C_TK_CNT)
+  let mut cap = r4_get32(ctx, C_TK_CAP)
+  if cnt >= cap {
+    cap = cap * 2
+    r4_set32(ctx, C_TK_K, r4_realloc(r4_get32(ctx, C_TK_K), cap * 4))
+    r4_set32(ctx, C_TK_OFF, r4_realloc(r4_get32(ctx, C_TK_OFF), cap * 4))
+    r4_set32(ctx, C_TK_LEN, r4_realloc(r4_get32(ctx, C_TK_LEN), cap * 4))
+    r4_set32(ctx, C_TK_VAL, r4_realloc(r4_get32(ctx, C_TK_VAL), cap * 4))
+    r4_set32(ctx, C_TK_HI, r4_realloc(r4_get32(ctx, C_TK_HI), cap * 4))
+    r4_set32(ctx, C_TK_CAP, cap)
+  }
+  r4_set32(r4_get32(ctx, C_TK_K), cnt, kind)
+  r4_set32(r4_get32(ctx, C_TK_OFF), cnt, off)
+  r4_set32(r4_get32(ctx, C_TK_LEN), cnt, len)
+  r4_set32(r4_get32(ctx, C_TK_VAL), cnt, val)
+  r4_set32(r4_get32(ctx, C_TK_HI), cnt, hi)
+  r4_set32(ctx, C_TK_CNT, cnt + 1)
+  return 0
+}
+
+// --- Lexer ---
+
+fn lex_all(ctx: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let n = r4_get32(ctx, C_SRC_LEN)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(src, i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      i = i + 1
+      continue
+    }
+    // Line comment
+    if c == 47 && i + 1 < n && r4_get8(src, i + 1) == 47 {
+      i = i + 2
+      while i < n && r4_get8(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    // Block comment
+    if c == 47 && i + 1 < n && r4_get8(src, i + 1) == 42 {
+      i = i + 2
+      let mut closed = 0
+      while i + 1 < n && closed == 0 {
+        if r4_get8(src, i) == 42 && r4_get8(src, i + 1) == 47 {
+          i = i + 2
+          closed = 1
+        } else {
+          i = i + 1
+        }
+      }
+      if closed == 0 { fail_tok(ctx, "unterminated block comment") }
+      continue
+    }
+    // Identifier
+    if is_alpha(c) != 0 {
+      let start = i
+      i = i + 1
+      while i < n && is_alnum(r4_get8(src, i)) != 0 { i = i + 1 }
+      push_tok(ctx, TK_IDENT, start, i - start, 0, 0)
+      continue
+    }
+    // Integer literal (decimal or 0x hex)
+    if is_digit(c) != 0 {
+      let start = i
+      let mut val = 0
+      let mut is_hex = 0
+      if c == 48 && i + 1 < n && (r4_get8(src, i + 1) == 120 || r4_get8(src, i + 1) == 88) {
+        is_hex = 1
+        i = i + 2
+        while i < n {
+          let hv = hex_dig(r4_get8(src, i))
+          if hv < 0 {
+            if r4_get8(src, i) == 95 { i = i + 1 continue }
+            break
+          }
+          val = (val << 4) | hv
+          i = i + 1
+        }
+      } else {
+        while i < n {
+          let d = r4_get8(src, i)
+          if d == 95 { i = i + 1 continue }
+          if is_digit(d) == 0 { break }
+          val = (val << 3) + (val << 1) + (d - 48)
+          i = i + 1
+        }
+      }
+      push_tok(ctx, TK_INT, start, i - start, val, is_hex)
+      continue
+    }
+    // String literal
+    if c == 34 {
+      let start = i
+      i = i + 1
+      while i < n && r4_get8(src, i) != 34 {
+        if r4_get8(src, i) == 92 && i + 1 < n {
+          i = i + 2
+        } else {
+          i = i + 1
+        }
+      }
+      if i >= n { fail_tok(ctx, "unterminated string literal") }
+      i = i + 1
+      push_tok(ctx, TK_STR, start + 1, (i - 1) - (start + 1), 0, 0)
+      continue
+    }
+    // Char literal
+    if c == 39 {
+      let start = i
+      i = i + 1
+      let mut cv = 0
+      if i >= n { fail_tok(ctx, "unterminated char literal") }
+      if r4_get8(src, i) == 92 && i + 1 < n {
+        let e = r4_get8(src, i + 1)
+        if e == 110 { cv = 10 }
+        else if e == 114 { cv = 13 }
+        else if e == 116 { cv = 9 }
+        else if e == 48 { cv = 0 }
+        else { cv = e }
+        i = i + 2
+      } else {
+        cv = r4_get8(src, i)
+        i = i + 1
+      }
+      if i >= n || r4_get8(src, i) != 39 { fail_tok(ctx, "unterminated char literal") }
+      i = i + 1
+      push_tok(ctx, TK_CHAR, start, i - start, cv, 0)
+      continue
+    }
+    // Two-char operators
+    if i + 1 < n {
+      let c2 = r4_get8(src, i + 1)
+      if c == 61 && c2 == 61 { push_tok(ctx, TK_EQEQ, i, 2, 0, 0) i = i + 2 continue }
+      if c == 33 && c2 == 61 { push_tok(ctx, TK_NEQ, i, 2, 0, 0) i = i + 2 continue }
+      if c == 60 && c2 == 61 { push_tok(ctx, TK_LE, i, 2, 0, 0) i = i + 2 continue }
+      if c == 62 && c2 == 61 { push_tok(ctx, TK_GE, i, 2, 0, 0) i = i + 2 continue }
+      if c == 38 && c2 == 38 { push_tok(ctx, TK_ANDAND, i, 2, 0, 0) i = i + 2 continue }
+      if c == 124 && c2 == 124 { push_tok(ctx, TK_OROR, i, 2, 0, 0) i = i + 2 continue }
+      if c == 60 && c2 == 60 { push_tok(ctx, TK_SHL, i, 2, 0, 0) i = i + 2 continue }
+      if c == 62 && c2 == 62 { push_tok(ctx, TK_SHR, i, 2, 0, 0) i = i + 2 continue }
+      if c == 45 && c2 == 62 { push_tok(ctx, TK_ARROW, i, 2, 0, 0) i = i + 2 continue }
+      if c == 61 && c2 == 62 { push_tok(ctx, TK_FATARROW, i, 2, 0, 0) i = i + 2 continue }
+      if c == 58 && c2 == 58 { push_tok(ctx, TK_DCOLON, i, 2, 0, 0) i = i + 2 continue }
+    }
+    push_tok(ctx, c, i, 1, 0, 0)
+    i = i + 1
+  }
+  push_tok(ctx, TK_EOF, n, 0, 0, 0)
+  return 0
+}
+
+// --- Token cursor helpers ---
+
+fn tk_at(ctx: Int, idx: Int) -> Int {
+  let cnt = r4_get32(ctx, C_TK_CNT)
+  if idx < 0 || idx >= cnt { return TK_EOF }
+  return r4_get32(r4_get32(ctx, C_TK_K), idx)
+}
+
+fn tk_cur(ctx: Int) -> Int { return tk_at(ctx, r4_get32(ctx, C_POS)) }
+fn tk_off(ctx: Int, idx: Int) -> Int { return r4_get32(r4_get32(ctx, C_TK_OFF), idx) }
+fn tk_len(ctx: Int, idx: Int) -> Int { return r4_get32(r4_get32(ctx, C_TK_LEN), idx) }
+fn tk_val(ctx: Int, idx: Int) -> Int { return r4_get32(r4_get32(ctx, C_TK_VAL), idx) }
+fn tk_hi(ctx: Int, idx: Int) -> Int { return r4_get32(r4_get32(ctx, C_TK_HI), idx) }
+
+fn adv(ctx: Int) -> Int {
+  let p = r4_get32(ctx, C_POS)
+  r4_set32(ctx, C_POS, p + 1)
+  return p
+}
+
+fn expect(ctx: Int, kind: Int) -> Int {
+  if tk_cur(ctx) != kind {
+    fail_tok(ctx, "unexpected token")
+  }
+  return adv(ctx)
+}
+
+fn is_kw_at(ctx: Int, idx: Int, lit: Int) -> Int {
+  if tk_at(ctx, idx) != TK_IDENT {
+    r4_free(lit)
+    return 0
+  }
+  return slice_eq_lit(r4_get32(ctx, C_SRC), tk_off(ctx, idx), tk_len(ctx, idx), lit)
+}
+
+fn is_kw(ctx: Int, lit: Int) -> Int {
+  return is_kw_at(ctx, r4_get32(ctx, C_POS), lit)
+}
+
+fn eat_kw(ctx: Int, lit: Int) -> Int {
+  if is_kw(ctx, lit) != 0 {
+    adv(ctx)
+    return 1
+  }
+  return 0
+}
+
+// --- Lookup helpers ---
+
+fn find_fn(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let fns = r4_get32(ctx, C_FNS)
+  let cnt = r4_get32(ctx, C_FN_CNT)
+  let mut i = 0
+  while i < cnt {
+    if slice_eq_slice(src, off, len, r4_get32(fns, i * 5 + 0), r4_get32(fns, i * 5 + 1)) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_ext(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let exts = r4_get32(ctx, C_EXTS)
+  let cnt = r4_get32(ctx, C_EXT_CNT)
+  let mut i = 0
+  while i < cnt {
+    if slice_eq_slice(src, off, len, r4_get32(exts, i * 3 + 0), r4_get32(exts, i * 3 + 1)) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_const(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let cs = r4_get32(ctx, C_CONSTS)
+  let cnt = r4_get32(ctx, C_CONST_CNT)
+  let mut i = 0
+  while i < cnt {
+    if slice_eq_slice(src, off, len, r4_get32(cs, i * 2 + 0), r4_get32(cs, i * 2 + 1)) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_struct(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let sts = r4_get32(ctx, C_STS)
+  let cnt = r4_get32(ctx, C_ST_CNT)
+  let mut i = 0
+  while i < cnt {
+    if slice_eq_slice(src, off, len, r4_get32(sts, i * 4 + 0), r4_get32(sts, i * 4 + 1)) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_field_any(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let sts = r4_get32(ctx, C_STS)
+  let scnt = r4_get32(ctx, C_ST_CNT)
+  let sfs = r4_get32(ctx, C_SFS)
+  let mut s = 0
+  while s < scnt {
+    let fs = r4_get32(sts, s * 4 + 2)
+    let fc = r4_get32(sts, s * 4 + 3)
+    let mut j = 0
+    while j < fc {
+      if slice_eq_slice(src, off, len, r4_get32(sfs, (fs + j) * 2 + 0), r4_get32(sfs, (fs + j) * 2 + 1)) != 0 {
+        return j
+      }
+      j = j + 1
+    }
+    s = s + 1
+  }
+  return -1
+}
+
+fn find_field_in(ctx: Int, st_idx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let sts = r4_get32(ctx, C_STS)
+  let sfs = r4_get32(ctx, C_SFS)
+  let fs = r4_get32(sts, st_idx * 4 + 2)
+  let fc = r4_get32(sts, st_idx * 4 + 3)
+  let mut j = 0
+  while j < fc {
+    if slice_eq_slice(src, off, len, r4_get32(sfs, (fs + j) * 2 + 0), r4_get32(sfs, (fs + j) * 2 + 1)) != 0 {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+fn find_enum(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let ens = r4_get32(ctx, C_ENS)
+  let cnt = r4_get32(ctx, C_EN_CNT)
+  let mut i = 0
+  while i < cnt {
+    if slice_eq_slice(src, off, len, r4_get32(ens, i * 4 + 0), r4_get32(ens, i * 4 + 1)) != 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_variant(ctx: Int, en_idx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let ens = r4_get32(ctx, C_ENS)
+  let evs = r4_get32(ctx, C_EVS)
+  let vs = r4_get32(ens, en_idx * 4 + 2)
+  let vc = r4_get32(ens, en_idx * 4 + 3)
+  let mut j = 0
+  while j < vc {
+    if slice_eq_slice(src, off, len, r4_get32(evs, (vs + j) * 4 + 0), r4_get32(evs, (vs + j) * 4 + 1)) != 0 {
+      return vs + j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+fn find_loc(ctx: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let ls = r4_get32(ctx, C_LOCS)
+  let cnt = r4_get32(ctx, C_LOC_CNT)
+  let mut i = cnt - 1
+  while i >= 0 {
+    if slice_eq_slice(src, off, len, r4_get32(ls, i * 2 + 0), r4_get32(ls, i * 2 + 1)) != 0 {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+fn add_loc(ctx: Int, off: Int, len: Int) -> Int {
+  let ls = tbl_ensure(ctx, C_LOCS, C_LOC_CNT, C_LOC_CAP, 2)
+  let idx = r4_get32(ctx, C_LOC_CNT)
+  r4_set32(ls, idx * 2 + 0, off)
+  r4_set32(ls, idx * 2 + 1, len)
+  r4_set32(ctx, C_LOC_CNT, idx + 1)
+  return idx
+}
+
+fn is_builtin_heap(src: Int, off: Int, len: Int) -> Int {
+  if slice_eq_lit(src, off, len, "r4_alloc") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_realloc") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_free") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_len") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_get8") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_set8") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_get32") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_set32") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_copy") != 0 { return 1 }
+  if slice_eq_lit(src, off, len, "r4_str_lit") != 0 { return 1 }
+  return 0
+}
+
+fn emit_call_name(ctx: Int, sb: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  if slice_eq_lit(src, off, len, "r4_alloc") != 0 { sb_s(sb, "r4cdy_h_alloc") return 1 }
+  if slice_eq_lit(src, off, len, "r4_realloc") != 0 { sb_s(sb, "r4cdy_h_realloc") return 1 }
+  if slice_eq_lit(src, off, len, "r4_free") != 0 { sb_s(sb, "r4cdy_h_free") return 1 }
+  if slice_eq_lit(src, off, len, "r4_len") != 0 { sb_s(sb, "r4cdy_h_len") return 1 }
+  if slice_eq_lit(src, off, len, "r4_get8") != 0 { sb_s(sb, "r4cdy_h_get8") return 1 }
+  if slice_eq_lit(src, off, len, "r4_set8") != 0 { sb_s(sb, "r4cdy_h_set8") return 1 }
+  if slice_eq_lit(src, off, len, "r4_get32") != 0 { sb_s(sb, "r4cdy_h_get32") return 1 }
+  if slice_eq_lit(src, off, len, "r4_set32") != 0 { sb_s(sb, "r4cdy_h_set32") return 1 }
+  if slice_eq_lit(src, off, len, "r4_copy") != 0 { sb_s(sb, "r4cdy_h_copy") return 1 }
+  if slice_eq_lit(src, off, len, "abort") != 0 { sb_s(sb, "r4cdy_abort") return 1 }
+  if slice_eq_lit(src, off, len, "shr") != 0 { sb_s(sb, "r4cdy_shr") return 1 }
+  if slice_eq_lit(src, off, len, "shl") != 0 { sb_s(sb, "r4cdy_shl") return 1 }
+  if slice_eq_lit(src, off, len, "add") != 0 { sb_s(sb, "r4cdy_add") return 1 }
+  if slice_eq_lit(src, off, len, "sub") != 0 { sb_s(sb, "r4cdy_sub") return 1 }
+  if slice_eq_lit(src, off, len, "mul") != 0 { sb_s(sb, "r4cdy_mul") return 1 }
+  if slice_eq_lit(src, off, len, "div") != 0 { sb_s(sb, "r4cdy_div") return 1 }
+  if slice_eq_lit(src, off, len, "band") != 0 { sb_s(sb, "r4cdy_band") return 1 }
+  if slice_eq_lit(src, off, len, "bor") != 0 { sb_s(sb, "r4cdy_bor") return 1 }
+  if slice_eq_lit(src, off, len, "bxor") != 0 { sb_s(sb, "r4cdy_bxor") return 1 }
+  if slice_eq_lit(src, off, len, "eq") != 0 { sb_s(sb, "r4cdy_eq") return 1 }
+  if slice_eq_lit(src, off, len, "lt") != 0 { sb_s(sb, "r4cdy_lt") return 1 }
+  if find_fn(ctx, off, len) >= 0 {
+    sb_s(sb, "r4cdy_fn_")
+    sb_bytes(sb, src, off, len)
+    return 1
+  }
+  sb_bytes(sb, src, off, len)
+  return 0
+}
+
+// --- Skip helpers for pass 1 ---
+
+fn skip_type(ctx: Int) -> Int {
+  if tk_cur(ctx) == TK_IDENT {
+    adv(ctx)
+  }
+  if tk_cur(ctx) == 60 { // '<'
+    let mut d = 1
+    adv(ctx)
+    while tk_cur(ctx) != TK_EOF && d > 0 {
+      if tk_cur(ctx) == 60 { d = d + 1 }
+      else if tk_cur(ctx) == 62 { d = d - 1 }
+      adv(ctx)
+    }
+  }
+  return 0
+}
+
+fn skip_balanced(ctx: Int, open_ch: Int, close_ch: Int) -> Int {
+  expect(ctx, open_ch)
+  let mut d = 1
+  while tk_cur(ctx) != TK_EOF && d > 0 {
+    let k = tk_cur(ctx)
+    if k == open_ch { d = d + 1 }
+    else if k == close_ch { d = d - 1 }
+    adv(ctx)
+  }
+  if d != 0 { fail_tok(ctx, "unclosed delimiter") }
+  return 0
+}
+
+fn skip_to_item_end(ctx: Int) -> Int {
+  while tk_cur(ctx) != TK_EOF {
+    if is_kw(ctx, "export") != 0 || is_kw(ctx, "grant") != 0 ||
+       is_kw(ctx, "fn") != 0 || is_kw(ctx, "art") != 0 ||
+       is_kw(ctx, "extern") != 0 || is_kw(ctx, "const") != 0 ||
+       is_kw(ctx, "rune") != 0 || is_kw(ctx, "struct") != 0 ||
+       is_kw(ctx, "form") != 0 || is_kw(ctx, "enum") != 0 ||
+       is_kw(ctx, "aspect") != 0 || is_kw(ctx, "import") != 0 ||
+       is_kw(ctx, "access") != 0 {
+      return 0
+    }
+    adv(ctx)
+  }
+  return 0
+}
+
+// --- Pass 1: Collect declarations ---
+
+fn pass1_collect(ctx: Int) -> Int {
+  r4_set32(ctx, C_POS, 0)
+  while tk_cur(ctx) != TK_EOF {
+    if eat_kw(ctx, "program") != 0 || eat_kw(ctx, "system") != 0 { continue }
+    if eat_kw(ctx, "module") != 0 || eat_kw(ctx, "domain") != 0 {
+      if tk_cur(ctx) == TK_IDENT { adv(ctx) }
+      continue
+    }
+    if eat_kw(ctx, "import") != 0 || eat_kw(ctx, "access") != 0 {
+      if tk_cur(ctx) == TK_IDENT { adv(ctx) }
+      else if tk_cur(ctx) == TK_STR { adv(ctx) }
+      if eat_kw(ctx, "from") != 0 && tk_cur(ctx) == TK_STR { adv(ctx) }
+      continue
+    }
+
+    let mut is_exp = 0
+    if eat_kw(ctx, "export") != 0 || eat_kw(ctx, "grant") != 0 {
+      is_exp = 1
+    }
+
+    if eat_kw(ctx, "extern") != 0 {
+      if eat_kw(ctx, "fn") != 0 || eat_kw(ctx, "art") != 0 {
+        let ni = expect(ctx, TK_IDENT)
+        expect(ctx, 40) // '('
+        let mut pc = 0
+        while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+          if tk_cur(ctx) == TK_IDENT { adv(ctx) }
+          if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+          pc = pc + 1
+          if tk_cur(ctx) == 44 { adv(ctx) }
+        }
+        expect(ctx, 41)
+        if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
+        let exts = tbl_ensure(ctx, C_EXTS, C_EXT_CNT, C_EXT_CAP, 3)
+        let ei = r4_get32(ctx, C_EXT_CNT)
+        r4_set32(exts, ei * 3 + 0, tk_off(ctx, ni))
+        r4_set32(exts, ei * 3 + 1, tk_len(ctx, ni))
+        r4_set32(exts, ei * 3 + 2, pc)
+        r4_set32(ctx, C_EXT_CNT, ei + 1)
+      }
+      continue
+    }
+
+    if eat_kw(ctx, "const") != 0 || eat_kw(ctx, "rune") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      let cs = tbl_ensure(ctx, C_CONSTS, C_CONST_CNT, C_CONST_CAP, 2)
+      let ci = r4_get32(ctx, C_CONST_CNT)
+      r4_set32(cs, ci * 2 + 0, tk_off(ctx, ni))
+      r4_set32(cs, ci * 2 + 1, tk_len(ctx, ni))
+      r4_set32(ctx, C_CONST_CNT, ci + 1)
+      if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+      if tk_cur(ctx) == 61 { adv(ctx) }
+      skip_to_item_end(ctx)
+      continue
+    }
+
+    if eat_kw(ctx, "struct") != 0 || eat_kw(ctx, "form") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      let open_ch = tk_cur(ctx)
+      let mut close_ch = 125
+      if open_ch == 40 { close_ch = 41 }
+      expect(ctx, open_ch)
+      let fs = r4_get32(ctx, C_SF_CNT)
+      let mut fc = 0
+      while tk_cur(ctx) != close_ch && tk_cur(ctx) != TK_EOF {
+        if tk_cur(ctx) == TK_IDENT {
+          let fi = adv(ctx)
+          let sfs = tbl_ensure(ctx, C_SFS, C_SF_CNT, C_SF_CAP, 2)
+          let idx = r4_get32(ctx, C_SF_CNT)
+          r4_set32(sfs, idx * 2 + 0, tk_off(ctx, fi))
+          r4_set32(sfs, idx * 2 + 1, tk_len(ctx, fi))
+          r4_set32(ctx, C_SF_CNT, idx + 1)
+          fc = fc + 1
+          if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+        } else {
+          adv(ctx)
+        }
+        if tk_cur(ctx) == 44 { adv(ctx) }
+      }
+      expect(ctx, close_ch)
+      let sts = tbl_ensure(ctx, C_STS, C_ST_CNT, C_ST_CAP, 4)
+      let si = r4_get32(ctx, C_ST_CNT)
+      r4_set32(sts, si * 4 + 0, tk_off(ctx, ni))
+      r4_set32(sts, si * 4 + 1, tk_len(ctx, ni))
+      r4_set32(sts, si * 4 + 2, fs)
+      r4_set32(sts, si * 4 + 3, fc)
+      r4_set32(ctx, C_ST_CNT, si + 1)
+      continue
+    }
+
+    if eat_kw(ctx, "enum") != 0 || eat_kw(ctx, "aspect") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      expect(ctx, 123) // '{'
+      let vs = r4_get32(ctx, C_EV_CNT)
+      let mut vc = 0
+      while tk_cur(ctx) != 125 && tk_cur(ctx) != TK_EOF {
+        let vi = expect(ctx, TK_IDENT)
+        let mut arity = 0
+        if tk_cur(ctx) == 40 {
+          adv(ctx)
+          while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+            skip_type(ctx)
+            arity = arity + 1
+            if tk_cur(ctx) == 44 { adv(ctx) }
+          }
+          expect(ctx, 41)
+        }
+        let evs = tbl_ensure(ctx, C_EVS, C_EV_CNT, C_EV_CAP, 4)
+        let idx = r4_get32(ctx, C_EV_CNT)
+        r4_set32(evs, idx * 4 + 0, tk_off(ctx, vi))
+        r4_set32(evs, idx * 4 + 1, tk_len(ctx, vi))
+        r4_set32(evs, idx * 4 + 2, vc)
+        r4_set32(evs, idx * 4 + 3, arity)
+        r4_set32(ctx, C_EV_CNT, idx + 1)
+        vc = vc + 1
+        if tk_cur(ctx) == 44 { adv(ctx) }
+      }
+      expect(ctx, 125)
+      let ens = tbl_ensure(ctx, C_ENS, C_EN_CNT, C_EN_CAP, 4)
+      let ei = r4_get32(ctx, C_EN_CNT)
+      r4_set32(ens, ei * 4 + 0, tk_off(ctx, ni))
+      r4_set32(ens, ei * 4 + 1, tk_len(ctx, ni))
+      r4_set32(ens, ei * 4 + 2, vs)
+      r4_set32(ens, ei * 4 + 3, vc)
+      r4_set32(ctx, C_EN_CNT, ei + 1)
+      continue
+    }
+
+    if eat_kw(ctx, "fn") != 0 || eat_kw(ctx, "art") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      expect(ctx, 40) // '('
+      let ps = r4_get32(ctx, C_PARAM_CNT)
+      let mut pc = 0
+      while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+        let pi = expect(ctx, TK_IDENT)
+        if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+        let params = tbl_ensure(ctx, C_PARAMS, C_PARAM_CNT, C_PARAM_CAP, 2)
+        let pidx = r4_get32(ctx, C_PARAM_CNT)
+        r4_set32(params, pidx * 2 + 0, tk_off(ctx, pi))
+        r4_set32(params, pidx * 2 + 1, tk_len(ctx, pi))
+        r4_set32(ctx, C_PARAM_CNT, pidx + 1)
+        pc = pc + 1
+        if tk_cur(ctx) == 44 { adv(ctx) }
+      }
+      expect(ctx, 41)
+      if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
+      let fns = tbl_ensure(ctx, C_FNS, C_FN_CNT, C_FN_CAP, 5)
+      let fi = r4_get32(ctx, C_FN_CNT)
+      r4_set32(fns, fi * 5 + 0, tk_off(ctx, ni))
+      r4_set32(fns, fi * 5 + 1, tk_len(ctx, ni))
+      r4_set32(fns, fi * 5 + 2, ps)
+      r4_set32(fns, fi * 5 + 3, pc)
+      r4_set32(fns, fi * 5 + 4, is_exp)
+      r4_set32(ctx, C_FN_CNT, fi + 1)
+      skip_balanced(ctx, 123, 125)
+      continue
+    }
+
+    fail_tok(ctx, "unexpected top-level item")
+  }
+  return 0
+}
+
+// --- C11 runtime preamble emission ---
+
+fn emit_c_preamble(ctx: Int, sb: Int) -> Int {
+  sb_s(sb, "/* Generated by runelle-cdylib (pure Stage-4 Runelle C-ABI exporter). */\n")
+  sb_s(sb, "#if defined(_MSC_VER)\n")
+  sb_s(sb, "#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS\n#endif\n")
+  sb_s(sb, "#pragma warning(push)\n#pragma warning(disable: 4505 4611)\n")
+  sb_s(sb, "#endif\n")
+  sb_s(sb, "#include <limits.h>\n#include <setjmp.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n")
+  sb_s(sb, "#if defined(_MSC_VER)\n")
+  sb_s(sb, "#define R4CDY_TLS __declspec(thread)\n")
+  sb_s(sb, "#define R4CDY_NORETURN __declspec(noreturn)\n")
+  sb_s(sb, "#define R4CDY_UNUSED\n")
+  sb_s(sb, "#elif defined(__GNUC__) || defined(__clang__)\n")
+  sb_s(sb, "#define R4CDY_TLS _Thread_local\n")
+  sb_s(sb, "#define R4CDY_NORETURN _Noreturn\n")
+  sb_s(sb, "#define R4CDY_UNUSED __attribute__((unused))\n")
+  sb_s(sb, "#else\n")
+  sb_s(sb, "#define R4CDY_TLS _Thread_local\n")
+  sb_s(sb, "#define R4CDY_NORETURN _Noreturn\n")
+  sb_s(sb, "#define R4CDY_UNUSED\n")
+  sb_s(sb, "#endif\n")
+  sb_s(sb, "#if defined(_WIN32) && defined(RUNELLE_CDYLIB_SHARED)\n")
+  sb_s(sb, "#define R4CDY_API __declspec(dllexport)\n")
+  sb_s(sb, "#elif defined(__GNUC__) || defined(__clang__)\n")
+  sb_s(sb, "#define R4CDY_API __attribute__((visibility(\"default\")))\n")
+  sb_s(sb, "#else\n")
+  sb_s(sb, "#define R4CDY_API\n")
+  sb_s(sb, "#endif\n\n")
+
+  sb_s(sb, "typedef struct r4cdy_frame {\n")
+  sb_s(sb, "  jmp_buf env;\n")
+  sb_s(sb, "  struct r4cdy_frame *prev;\n")
+  sb_s(sb, "  int32_t *out_ptr;\n")
+  sb_s(sb, "  int32_t depth;\n")
+  sb_s(sb, "} r4cdy_frame_t;\n\n")
+  sb_s(sb, "static R4CDY_TLS r4cdy_frame_t *g_r4cdy_top = NULL;\n\n")
+
+  sb_s(sb, "static R4CDY_NORETURN void r4cdy_trap(int32_t code) {\n")
+  sb_s(sb, "  int jc = (code == 0) ? 1 : (int)code;\n")
+  sb_s(sb, "  if (g_r4cdy_top != NULL) longjmp(g_r4cdy_top->env, jc);\n")
+  sb_s(sb, "  _Exit(jc);\n")
+  sb_s(sb, "}\n\n")
+
+  sb_s(sb, "static R4CDY_UNUSED void r4cdy_depth_enter(void) {\n")
+  sb_s(sb, "  if (g_r4cdy_top != NULL) {\n")
+  sb_s(sb, "    if (++g_r4cdy_top->depth > 4096) r4cdy_trap(2);\n")
+  sb_s(sb, "  }\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED void r4cdy_depth_leave(void) {\n")
+  sb_s(sb, "  if (g_r4cdy_top != NULL && g_r4cdy_top->depth > 0) g_r4cdy_top->depth--;\n")
+  sb_s(sb, "}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_geis(int32_t cond) { if (!cond) r4cdy_trap(2); return 0; }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_abort(int32_t code) { r4cdy_trap(code); }\n\n")
+
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_add(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  int32_t r = (int32_t)((uint32_t)a + (uint32_t)b);\n")
+  sb_s(sb, "  if (((a ^ r) & (b ^ r)) < 0) r4cdy_trap(3);\n")
+  sb_s(sb, "  return r;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_sub(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  int32_t r = (int32_t)((uint32_t)a - (uint32_t)b);\n")
+  sb_s(sb, "  if (((a ^ b) & (a ^ r)) < 0) r4cdy_trap(3);\n")
+  sb_s(sb, "  return r;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_mul(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  int64_t p = (int64_t)a * (int64_t)b;\n")
+  sb_s(sb, "  if (p < (int64_t)INT32_MIN || p > (int64_t)INT32_MAX) r4cdy_trap(3);\n")
+  sb_s(sb, "  return (int32_t)p;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_div(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  if (b == 0 || (a == INT32_MIN && b == -1)) r4cdy_trap(3);\n")
+  sb_s(sb, "  return a / b;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_mod(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  if (b == 0 || (a == INT32_MIN && b == -1)) r4cdy_trap(3);\n")
+  sb_s(sb, "  return a % b;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_neg(int32_t a) {\n")
+  sb_s(sb, "  if (a == INT32_MIN) r4cdy_trap(3);\n")
+  sb_s(sb, "  return -a;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_shl(int32_t a, int32_t b) { return (int32_t)((uint32_t)a << ((uint32_t)b & 31U)); }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_shr(int32_t a, int32_t b) { return (int32_t)((uint32_t)a >> ((uint32_t)b & 31U)); }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_sar(int32_t a, int32_t b) {\n")
+  sb_s(sb, "  uint32_t s = (uint32_t)b & 31U;\n")
+  sb_s(sb, "  uint32_t ua = (uint32_t)a;\n")
+  sb_s(sb, "  if (s == 0U) return a;\n")
+  sb_s(sb, "  if (a < 0) return (int32_t)((ua >> s) | (~0U << (32U - s)));\n")
+  sb_s(sb, "  return (int32_t)(ua >> s);\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_band(int32_t a, int32_t b) { return (int32_t)((uint32_t)a & (uint32_t)b); }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_bor(int32_t a, int32_t b) { return (int32_t)((uint32_t)a | (uint32_t)b); }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_bxor(int32_t a, int32_t b) { return (int32_t)((uint32_t)a ^ (uint32_t)b); }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_eq(int32_t a, int32_t b) { return a == b ? 1 : 0; }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_lt(int32_t a, int32_t b) { return a < b ? 1 : 0; }\n\n")
+
+  // Self-contained trap-safe generational managed heap (traps via longjmp!)
+  sb_s(sb, "enum { R4CDY_SLOT_BITS = 17, R4CDY_SLOT_MASK = (1U << 17) - 1U, R4CDY_MAX_SLOTS = 4096U, R4CDY_GEN_MAX = 16383U };\n")
+  sb_s(sb, "typedef struct { uint8_t *data; uint32_t len; uint16_t gen; uint8_t alive; } r4cdy_slot_t;\n")
+  sb_s(sb, "static R4CDY_TLS r4cdy_slot_t g_r4cdy_slots[R4CDY_MAX_SLOTS];\n")
+  sb_s(sb, "static R4CDY_TLS uint32_t g_r4cdy_next_slot = 1U;\n")
+  sb_s(sb, "static r4cdy_slot_t *r4cdy_h_res(int32_t h) {\n")
+  sb_s(sb, "  if (h <= 0) r4cdy_trap(2);\n")
+  sb_s(sb, "  uint32_t slot = (uint32_t)h & R4CDY_SLOT_MASK;\n")
+  sb_s(sb, "  uint32_t gen = (uint32_t)h >> R4CDY_SLOT_BITS;\n")
+  sb_s(sb, "  if (slot == 0U || slot >= g_r4cdy_next_slot || gen == 0U || gen > R4CDY_GEN_MAX) r4cdy_trap(2);\n")
+  sb_s(sb, "  r4cdy_slot_t *s = &g_r4cdy_slots[slot];\n")
+  sb_s(sb, "  if (!s->alive || (uint32_t)s->gen != gen) r4cdy_trap(2);\n")
+  sb_s(sb, "  return s;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_alloc(int32_t bytes) {\n")
+  sb_s(sb, "  if (bytes < 0) r4cdy_trap(2);\n")
+  sb_s(sb, "  uint32_t slot = 0U;\n")
+  sb_s(sb, "  for (uint32_t i = 1U; i < g_r4cdy_next_slot; i++) { if (!g_r4cdy_slots[i].alive) { slot = i; break; } }\n")
+  sb_s(sb, "  if (slot == 0U) { if (g_r4cdy_next_slot >= R4CDY_MAX_SLOTS) r4cdy_trap(3); slot = g_r4cdy_next_slot++; }\n")
+  sb_s(sb, "  uint8_t *p = bytes > 0 ? (uint8_t *)calloc((size_t)bytes, 1U) : NULL;\n")
+  sb_s(sb, "  if (bytes > 0 && !p) r4cdy_trap(3);\n")
+  sb_s(sb, "  r4cdy_slot_t *s = &g_r4cdy_slots[slot];\n")
+  sb_s(sb, "  if (s->gen == 0U || s->gen > R4CDY_GEN_MAX) s->gen = 1U;\n")
+  sb_s(sb, "  s->data = p; s->len = (uint32_t)bytes; s->alive = 1U;\n")
+  sb_s(sb, "  return (int32_t)(((uint32_t)s->gen << R4CDY_SLOT_BITS) | slot);\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_realloc(int32_t h, int32_t nb) {\n")
+  sb_s(sb, "  if (nb < 0) r4cdy_trap(2);\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  uint8_t *p = nb > 0 ? (uint8_t *)realloc(s->data, (size_t)nb) : NULL;\n")
+  sb_s(sb, "  if (nb > 0 && !p) r4cdy_trap(3);\n")
+  sb_s(sb, "  if (nb == 0) { free(s->data); p = NULL; }\n")
+  sb_s(sb, "  else if ((uint32_t)nb > s->len) memset(p + s->len, 0, (size_t)((uint32_t)nb - s->len));\n")
+  sb_s(sb, "  s->data = p; s->len = (uint32_t)nb; return h;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_free(int32_t h) {\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  free(s->data); s->data = NULL; s->len = 0U; s->alive = 0U;\n")
+  sb_s(sb, "  s->gen = (s->gen >= R4CDY_GEN_MAX) ? 1U : (uint16_t)(s->gen + 1U);\n")
+  sb_s(sb, "  return 0;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_len(int32_t h) { return (int32_t)r4cdy_h_res(h)->len; }\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_get8(int32_t h, int32_t idx) {\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  if (idx < 0 || (uint32_t)idx >= s->len) r4cdy_trap(2);\n")
+  sb_s(sb, "  return (int32_t)s->data[idx];\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_set8(int32_t h, int32_t idx, int32_t v) {\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  if (idx < 0 || (uint32_t)idx >= s->len) r4cdy_trap(2);\n")
+  sb_s(sb, "  s->data[idx] = (uint8_t)(v & 255); return 0;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_get32(int32_t h, int32_t idx) {\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  if (idx < 0 || (uint64_t)(uint32_t)idx * 4ULL + 4ULL > (uint64_t)s->len) r4cdy_trap(2);\n")
+  sb_s(sb, "  uint32_t o = (uint32_t)idx * 4U;\n")
+  sb_s(sb, "  return (int32_t)((uint32_t)s->data[o] | ((uint32_t)s->data[o+1] << 8) | ((uint32_t)s->data[o+2] << 16) | ((uint32_t)s->data[o+3] << 24));\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_set32(int32_t h, int32_t idx, int32_t v) {\n")
+  sb_s(sb, "  r4cdy_slot_t *s = r4cdy_h_res(h);\n")
+  sb_s(sb, "  if (idx < 0 || (uint64_t)(uint32_t)idx * 4ULL + 4ULL > (uint64_t)s->len) r4cdy_trap(2);\n")
+  sb_s(sb, "  uint32_t o = (uint32_t)idx * 4U; uint32_t uv = (uint32_t)v;\n")
+  sb_s(sb, "  s->data[o] = (uint8_t)(uv & 255U); s->data[o+1] = (uint8_t)((uv >> 8) & 255U);\n")
+  sb_s(sb, "  s->data[o+2] = (uint8_t)((uv >> 16) & 255U); s->data[o+3] = (uint8_t)((uv >> 24) & 255U);\n")
+  sb_s(sb, "  return 0;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_copy(int32_t dst, int32_t doff, int32_t src, int32_t soff, int32_t n) {\n")
+  sb_s(sb, "  if (doff < 0 || soff < 0 || n < 0) r4cdy_trap(2);\n")
+  sb_s(sb, "  r4cdy_slot_t *ds = r4cdy_h_res(dst); r4cdy_slot_t *ss = r4cdy_h_res(src);\n")
+  sb_s(sb, "  if ((uint64_t)(uint32_t)doff + (uint64_t)(uint32_t)n > (uint64_t)ds->len || (uint64_t)(uint32_t)soff + (uint64_t)(uint32_t)n > (uint64_t)ss->len) r4cdy_trap(2);\n")
+  sb_s(sb, "  if (n > 0) memmove(ds->data + doff, ss->data + soff, (size_t)n);\n")
+  sb_s(sb, "  return 0;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_h_str_lit(const uint8_t *p, int32_t n) {\n")
+  sb_s(sb, "  int32_t h = r4cdy_h_alloc(n); if (n > 0) memcpy(r4cdy_h_res(h)->data, p, (size_t)n); return h;\n}\n")
+  sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_struct_new(int32_t nfields) { return r4cdy_h_alloc(nfields * 4); }\n\n")
+
+  // Forward declarations for non-builtin externs and all Runelle functions
+  let src = r4_get32(ctx, C_SRC)
+  let exts = r4_get32(ctx, C_EXTS)
+  let ecnt = r4_get32(ctx, C_EXT_CNT)
+  let mut i = 0
+  while i < ecnt {
+    let eo = r4_get32(exts, i * 3 + 0)
+    let el = r4_get32(exts, i * 3 + 1)
+    let pc = r4_get32(exts, i * 3 + 2)
+    if is_builtin_heap(src, eo, el) == 0 {
+      sb_s(sb, "extern int32_t ")
+      sb_bytes(sb, src, eo, el)
+      sb_b(sb, 40)
+      if pc == 0 {
+        sb_s(sb, "void")
+      } else {
+        let mut j = 0
+        while j < pc {
+          if j > 0 { sb_s(sb, ", ") }
+          sb_s(sb, "int32_t")
+          j = j + 1
+        }
+      }
+      sb_s(sb, ");\n")
+    }
+    i = i + 1
+  }
+
+  let fns = r4_get32(ctx, C_FNS)
+  let fcnt = r4_get32(ctx, C_FN_CNT)
+  let params = r4_get32(ctx, C_PARAMS)
+  i = 0
+  while i < fcnt {
+    let fo = r4_get32(fns, i * 5 + 0)
+    let fl = r4_get32(fns, i * 5 + 1)
+    let ps = r4_get32(fns, i * 5 + 2)
+    let pc = r4_get32(fns, i * 5 + 3)
+    sb_s(sb, "static int32_t r4cdy_fn_")
+    sb_bytes(sb, src, fo, fl)
+    sb_b(sb, 40)
+    if pc == 0 {
+      sb_s(sb, "void")
+    } else {
+      let mut j = 0
+      while j < pc {
+        if j > 0 { sb_s(sb, ", ") }
+        sb_s(sb, "int32_t lv_")
+        sb_bytes(sb, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+        j = j + 1
+      }
+    }
+    sb_s(sb, ");\n")
+    i = i + 1
+  }
+  sb_nl(sb)
+  return 0
+}
+
+// --- Expression emitter (returns C expression string handle in a fresh sb) ---
+
+fn emit_str_lit_expr(ctx: Int, sb: Int, off: Int, len: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  sb_s(sb, "r4cdy_h_str_lit((const uint8_t *)\"")
+  let mut i = 0
+  let mut real_len = 0
+  while i < len {
+    let ch = r4_get8(src, off + i)
+    if ch == 92 && i + 1 < len {
+      let e = r4_get8(src, off + i + 1)
+      sb_b(sb, 92)
+      sb_b(sb, e)
+      real_len = real_len + 1
+      i = i + 2
+    } else {
+      sb_b(sb, ch)
+      real_len = real_len + 1
+      i = i + 1
+    }
+  }
+  sb_s(sb, "\", ")
+  sb_i32(sb, real_len)
+  sb_b(sb, 41)
+  return 0
+}
+
+fn parse_expr_to_sb(ctx: Int, sb: Int, min_prec: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  let lhs = sb_new(64)
+
+  // Prefix / primary
+  let k = tk_cur(ctx)
+  if k == 45 { // unary '-'
+    adv(ctx)
+    if tk_cur(ctx) == TK_INT && tk_val(ctx, r4_get32(ctx, C_POS)) == -2147483648 {
+      adv(ctx)
+      sb_s(lhs, "INT32_MIN")
+    } else {
+      sb_s(lhs, "r4cdy_neg(")
+      parse_expr_to_sb(ctx, lhs, 11)
+      sb_b(lhs, 41)
+    }
+  } else if k == 33 { // '!'
+    adv(ctx)
+    sb_s(lhs, "((")
+    parse_expr_to_sb(ctx, lhs, 11)
+    sb_s(lhs, ") == 0 ? 1 : 0)")
+  } else if k == 126 { // '~'
+    adv(ctx)
+    sb_s(lhs, "((int32_t)(~(uint32_t)(")
+    parse_expr_to_sb(ctx, lhs, 11)
+    sb_s(lhs, ")))")
+  } else if k == 40 { // '(' expr ')'
+    adv(ctx)
+    sb_b(lhs, 40)
+    parse_expr_to_sb(ctx, lhs, 0)
+    expect(ctx, 41)
+    sb_b(lhs, 41)
+  } else if k == TK_INT {
+    let idx = adv(ctx)
+    let v = tk_val(ctx, idx)
+    if tk_hi(ctx, idx) != 0 {
+      sb_s(lhs, "((int32_t)")
+      sb_u32_hex(lhs, v)
+      sb_b(lhs, 41)
+    } else {
+      sb_i32(lhs, v)
+    }
+  } else if k == TK_CHAR {
+    let idx = adv(ctx)
+    sb_i32(lhs, tk_val(ctx, idx))
+  } else if k == TK_STR {
+    let idx = adv(ctx)
+    emit_str_lit_expr(ctx, lhs, tk_off(ctx, idx), tk_len(ctx, idx))
+  } else if k == TK_IDENT {
+    if eat_kw(ctx, "true") != 0 {
+      sb_b(lhs, 49)
+    } else if eat_kw(ctx, "false") != 0 {
+      sb_b(lhs, 48)
+    } else if eat_kw(ctx, "invoke") != 0 {
+      // Spell `invoke foo(args...)`
+      let fi = expect(ctx, TK_IDENT)
+      emit_call_name(ctx, lhs, tk_off(ctx, fi), tk_len(ctx, fi))
+      expect(ctx, 40)
+      sb_b(lhs, 40)
+      let mut ac = 0
+      while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+        if ac > 0 { sb_s(lhs, ", ") }
+        parse_expr_to_sb(ctx, lhs, 0)
+        ac = ac + 1
+        if tk_cur(ctx) == 44 { adv(ctx) }
+      }
+      expect(ctx, 41)
+      sb_b(lhs, 41)
+    } else if is_kw(ctx, "if") != 0 {
+      adv(ctx)
+      sb_b(lhs, 40)
+      parse_expr_to_sb(ctx, lhs, 0)
+      sb_s(lhs, " ? (")
+      expect(ctx, 123)
+      parse_expr_to_sb(ctx, lhs, 0)
+      expect(ctx, 125)
+      sb_s(lhs, ") : (")
+      if eat_kw(ctx, "else") != 0 {
+        if is_kw(ctx, "if") != 0 {
+          parse_expr_to_sb(ctx, lhs, 0)
+        } else {
+          expect(ctx, 123)
+          parse_expr_to_sb(ctx, lhs, 0)
+          expect(ctx, 125)
+        }
+      } else {
+        sb_b(lhs, 48)
+      }
+      sb_s(lhs, "))")
+    } else {
+      let id_idx = adv(ctx)
+      let ioff = tk_off(ctx, id_idx)
+      let ilen = tk_len(ctx, id_idx)
+      if tk_cur(ctx) == TK_DCOLON {
+        // Enum::Variant[(args...)]
+        adv(ctx)
+        let vi = expect(ctx, TK_IDENT)
+        let ei = find_enum(ctx, ioff, ilen)
+        if ei < 0 { fail_tok(ctx, "unknown enum") }
+        let vidx = find_variant(ctx, ei, tk_off(ctx, vi), tk_len(ctx, vi))
+        if vidx < 0 { fail_tok(ctx, "unknown enum variant") }
+        let evs = r4_get32(ctx, C_EVS)
+        let tag = r4_get32(evs, vidx * 4 + 2)
+        let arity = r4_get32(evs, vidx * 4 + 3)
+        if arity == 0 && tk_cur(ctx) != 40 {
+          sb_i32(lhs, tag)
+        } else {
+          // Encode tagged handle via inline compound statement-free helper?
+          // Use small static? Better: allocate handle helper call if arity > 0, tag if 0.
+          if tk_cur(ctx) == 40 {
+            adv(ctx)
+            sb_s(lhs, "r4cdy_enum_")
+            sb_i32(lhs, arity)
+            sb_b(lhs, 40)
+            sb_i32(lhs, tag)
+            let mut ai = 0
+            while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+              sb_s(lhs, ", ")
+              parse_expr_to_sb(ctx, lhs, 0)
+              ai = ai + 1
+              if tk_cur(ctx) == 44 { adv(ctx) }
+            }
+            expect(ctx, 41)
+            sb_b(lhs, 41)
+          } else {
+            sb_i32(lhs, tag)
+          }
+        }
+      } else if tk_cur(ctx) == 123 && find_struct(ctx, ioff, ilen) >= 0 {
+        // Struct literal `Foo { a: 1, b: 2 }`
+        let st_idx = find_struct(ctx, ioff, ilen)
+        let sts = r4_get32(ctx, C_STS)
+        let fc = r4_get32(sts, st_idx * 4 + 3)
+        adv(ctx)
+        sb_s(lhs, "r4cdy_st_")
+        sb_i32(lhs, st_idx)
+        sb_b(lhs, 40)
+        // Parse field initializers in order
+        let f_bufs = r4_alloc(fc * 4)
+        let mut fi = 0
+        while fi < fc { r4_set32(f_bufs, fi, 0) fi = fi + 1 }
+        while tk_cur(ctx) != 125 && tk_cur(ctx) != TK_EOF {
+          let fni = expect(ctx, TK_IDENT)
+          expect(ctx, 58) // ':'
+          let slot = find_field_in(ctx, st_idx, tk_off(ctx, fni), tk_len(ctx, fni))
+          if slot < 0 { fail_tok(ctx, "unknown struct field") }
+          let fsb = sb_new(32)
+          parse_expr_to_sb(ctx, fsb, 0)
+          r4_set32(f_bufs, slot, sb_finish(fsb))
+          if tk_cur(ctx) == 44 { adv(ctx) }
+        }
+        expect(ctx, 125)
+        fi = 0
+        while fi < fc {
+          if fi > 0 { sb_s(lhs, ", ") }
+          let fh = r4_get32(f_bufs, fi)
+          if fh != 0 {
+            sb_keep(lhs, fh)
+            r4_free(fh)
+          } else {
+            sb_b(lhs, 48)
+          }
+          fi = fi + 1
+        }
+        r4_free(f_bufs)
+        sb_b(lhs, 41)
+      } else if tk_cur(ctx) == 40 {
+        // Function call
+        emit_call_name(ctx, lhs, ioff, ilen)
+        adv(ctx)
+        sb_b(lhs, 40)
+        let mut ac = 0
+        while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+          if ac > 0 { sb_s(lhs, ", ") }
+          parse_expr_to_sb(ctx, lhs, 0)
+          ac = ac + 1
+          if tk_cur(ctx) == 44 { adv(ctx) }
+        }
+        expect(ctx, 41)
+        sb_b(lhs, 41)
+      } else if find_loc(ctx, ioff, ilen) >= 0 {
+        sb_s(lhs, "lv_")
+        sb_bytes(lhs, src, ioff, ilen)
+      } else if find_const(ctx, ioff, ilen) >= 0 {
+        sb_s(lhs, "r4cdy_c_")
+        sb_bytes(lhs, src, ioff, ilen)
+      } else {
+        sb_s(lhs, "lv_")
+        sb_bytes(lhs, src, ioff, ilen)
+      }
+    }
+  } else {
+    fail_tok(ctx, "expected expression")
+  }
+
+  // Postfix field access `.field`
+  while tk_cur(ctx) == 46 {
+    adv(ctx)
+    let fni = expect(ctx, TK_IDENT)
+    let slot = find_field_any(ctx, tk_off(ctx, fni), tk_len(ctx, fni))
+    if slot < 0 { fail_tok(ctx, "unknown field access") }
+    let cur = sb_finish(lhs)
+    let w = sb_new(64)
+    sb_s(w, "r4cdy_h_get32(")
+    sb_keep(w, cur)
+    r4_free(cur)
+    sb_s(w, ", ")
+    sb_i32(w, slot)
+    sb_b(w, 41)
+    let wh = sb_finish(w)
+    let lhs2 = sb_new(64)
+    sb_keep(lhs2, wh)
+    r4_free(wh)
+    // Copy into output at end via recursion? Simpler: mutate via helper
+    sb_keep(sb, "") // no-op
+    let tail_h = sb_finish(lhs2)
+    // Continue infix loop on tail_h
+    parse_infix_from(ctx, sb, tail_h, min_prec)
+    return 0
+  }
+
+  let lhs_h = sb_finish(lhs)
+  parse_infix_from(ctx, sb, lhs_h, min_prec)
+  return 0
+}
+
+fn bin_prec(k: Int) -> Int {
+  if k == TK_OROR { return 1 }
+  if k == TK_ANDAND { return 2 }
+  if k == 124 { return 3 } // |
+  if k == 94 { return 4 }  // ^
+  if k == 38 { return 5 }  // &
+  if k == TK_EQEQ || k == TK_NEQ { return 6 }
+  if k == 60 || k == 62 || k == TK_LE || k == TK_GE { return 7 }
+  if k == TK_SHL || k == TK_SHR { return 8 }
+  if k == 43 || k == 45 { return 9 } // + -
+  if k == 42 || k == 47 || k == 37 { return 10 } // * / %
+  return -1
+}
+
+fn parse_infix_from(ctx: Int, sb: Int, lhs_in: Int, min_prec: Int) -> Int {
+  let mut cur = lhs_in
+  while 1 == 1 {
+    let op = tk_cur(ctx)
+    let prec = bin_prec(op)
+    if prec < min_prec || prec < 0 { break }
+    adv(ctx)
+    let rhs_sb = sb_new(64)
+    parse_expr_to_sb(ctx, rhs_sb, prec + 1)
+    let rhs = sb_finish(rhs_sb)
+
+    let out = sb_new(96)
+    if op == 43 {
+      sb_s(out, "r4cdy_add(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 45 {
+      sb_s(out, "r4cdy_sub(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 42 {
+      sb_s(out, "r4cdy_mul(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 47 {
+      sb_s(out, "r4cdy_div(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 37 {
+      sb_s(out, "r4cdy_mod(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == TK_SHL {
+      sb_s(out, "r4cdy_shl(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == TK_SHR {
+      sb_s(out, "r4cdy_sar(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 38 {
+      sb_s(out, "r4cdy_band(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 124 {
+      sb_s(out, "r4cdy_bor(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == 94 {
+      sb_s(out, "r4cdy_bxor(") sb_keep(out, cur) sb_s(out, ", ") sb_keep(out, rhs) sb_b(out, 41)
+    } else if op == TK_OROR {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") != 0 || (") sb_keep(out, rhs) sb_s(out, ") != 0 ? 1 : 0)")
+    } else if op == TK_ANDAND {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") != 0 && (") sb_keep(out, rhs) sb_s(out, ") != 0 ? 1 : 0)")
+    } else if op == TK_EQEQ {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") == (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    } else if op == TK_NEQ {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") != (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    } else if op == 60 {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") < (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    } else if op == 62 {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") > (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    } else if op == TK_LE {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") <= (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    } else if op == TK_GE {
+      sb_s(out, "((") sb_keep(out, cur) sb_s(out, ") >= (") sb_keep(out, rhs) sb_s(out, ") ? 1 : 0)")
+    }
+    r4_free(cur)
+    r4_free(rhs)
+    cur = sb_finish(out)
+  }
+  sb_keep(sb, cur)
+  r4_free(cur)
+  return 0
+}
+
+// --- Statement emitter ---
+
+fn emit_block(ctx: Int, sb: Int, ind: Int) -> Int {
+  expect(ctx, 123)
+  let saved_loc = r4_get32(ctx, C_LOC_CNT)
+  while tk_cur(ctx) != 125 && tk_cur(ctx) != TK_EOF {
+    emit_stmt(ctx, sb, ind)
+  }
+  expect(ctx, 125)
+  r4_set32(ctx, C_LOC_CNT, saved_loc)
+  return 0
+}
+
+fn emit_stmt(ctx: Int, sb: Int, ind: Int) -> Int {
+  let src = r4_get32(ctx, C_SRC)
+  if eat_kw(ctx, "let") != 0 || eat_kw(ctx, "bind") != 0 {
+    eat_kw(ctx, "mut")
+    let ni = expect(ctx, TK_IDENT)
+    if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+    expect(ctx, 61)
+    let tmp = r4_get32(ctx, C_TMP_SEQ)
+    r4_set32(ctx, C_TMP_SEQ, tmp + 1)
+    let off = tk_off(ctx, ni)
+    let len = tk_len(ctx, ni)
+    // Emit expression into temp to allow shadowing cleanly
+    let esb = sb_new(64)
+    parse_expr_to_sb(ctx, esb, 0)
+    let eh = sb_finish(esb)
+    add_loc(ctx, off, len)
+    sb_indent(sb, ind)
+    sb_s(sb, "int32_t lv_")
+    sb_bytes(sb, src, off, len)
+    sb_s(sb, " = ")
+    sb_keep(sb, eh)
+    r4_free(eh)
+    sb_s(sb, "; (void)lv_")
+    sb_bytes(sb, src, off, len)
+    sb_s(sb, ";\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "return") != 0 {
+    let k = tk_cur(ctx)
+    if k == 125 || k == 59 {
+      if k == 59 { adv(ctx) }
+      sb_indent(sb, ind)
+      sb_s(sb, "r4cdy_depth_leave(); return 0;\n")
+      return 0
+    }
+    sb_indent(sb, ind)
+    sb_s(sb, "{ int32_t r4cdy_rv = ")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, "; r4cdy_depth_leave(); return r4cdy_rv; }\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "geis") != 0 {
+    sb_indent(sb, ind)
+    sb_s(sb, "r4cdy_geis(")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ");\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "break") != 0 {
+    sb_indent(sb, ind)
+    sb_s(sb, "break;\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "continue") != 0 {
+    sb_indent(sb, ind)
+    sb_s(sb, "continue;\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "if") != 0 {
+    sb_indent(sb, ind)
+    sb_s(sb, "if (")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ") {\n")
+    emit_block(ctx, sb, ind + 1)
+    sb_indent(sb, ind)
+    sb_b(sb, 125)
+    while eat_kw(ctx, "else") != 0 {
+      if eat_kw(ctx, "if") != 0 {
+        sb_s(sb, " else if (")
+        parse_expr_to_sb(ctx, sb, 0)
+        sb_s(sb, ") {\n")
+        emit_block(ctx, sb, ind + 1)
+        sb_indent(sb, ind)
+        sb_b(sb, 125)
+      } else {
+        sb_s(sb, " else {\n")
+        emit_block(ctx, sb, ind + 1)
+        sb_indent(sb, ind)
+        sb_b(sb, 125)
+        break
+      }
+    }
+    sb_nl(sb)
+    return 0
+  }
+
+  if eat_kw(ctx, "while") != 0 {
+    sb_indent(sb, ind)
+    sb_s(sb, "while (")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ") {\n")
+    emit_block(ctx, sb, ind + 1)
+    sb_indent(sb, ind)
+    sb_s(sb, "}\n")
+    return 0
+  }
+
+  if eat_kw(ctx, "match") != 0 {
+    let tid = r4_get32(ctx, C_TMP_SEQ)
+    r4_set32(ctx, C_TMP_SEQ, tid + 1)
+    sb_indent(sb, ind)
+    sb_s(sb, "{\n")
+    sb_indent(sb, ind + 1)
+    sb_s(sb, "int32_t r4cdy_m")
+    sb_i32(sb, tid)
+    sb_s(sb, " = ")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ";\n")
+    expect(ctx, 123)
+    let mut first = 1
+    let mut has_wild = 0
+    while tk_cur(ctx) != 125 && tk_cur(ctx) != TK_EOF {
+      sb_indent(sb, ind + 1)
+      if first == 0 { sb_s(sb, "else ") }
+      first = 0
+      if is_kw(ctx, "_") != 0 {
+        adv(ctx)
+        has_wild = 1
+        sb_s(sb, "{\n")
+      } else if tk_cur(ctx) == 45 && tk_at(ctx, r4_get32(ctx, C_POS) + 1) == TK_INT {
+        adv(ctx)
+        let vi = adv(ctx)
+        sb_s(sb, "if (r4cdy_m") sb_i32(sb, tid) sb_s(sb, " == -") sb_i32(sb, tk_val(ctx, vi)) sb_s(sb, ") {\n")
+      } else if tk_cur(ctx) == TK_INT {
+        let vi = adv(ctx)
+        sb_s(sb, "if (r4cdy_m") sb_i32(sb, tid) sb_s(sb, " == ") sb_i32(sb, tk_val(ctx, vi)) sb_s(sb, ") {\n")
+      } else if tk_cur(ctx) == TK_IDENT {
+        let ei_tok = adv(ctx)
+        if tk_cur(ctx) == TK_DCOLON {
+          adv(ctx)
+          let vtok = expect(ctx, TK_IDENT)
+          let ei = find_enum(ctx, tk_off(ctx, ei_tok), tk_len(ctx, ei_tok))
+          if ei < 0 { fail_tok(ctx, "unknown enum in match") }
+          let vidx = find_variant(ctx, ei, tk_off(ctx, vtok), tk_len(ctx, vtok))
+          if vidx < 0 { fail_tok(ctx, "unknown variant in match") }
+          let tag = r4_get32(r4_get32(ctx, C_EVS), vidx * 4 + 2)
+          sb_s(sb, "if (r4cdy_m") sb_i32(sb, tid) sb_s(sb, " == ") sb_i32(sb, tag) sb_s(sb, ") {\n")
+        } else {
+          sb_s(sb, "if (r4cdy_m") sb_i32(sb, tid) sb_s(sb, " == r4cdy_c_")
+          sb_bytes(sb, src, tk_off(ctx, ei_tok), tk_len(ctx, ei_tok))
+          sb_s(sb, ") {\n")
+        }
+      } else {
+        fail_tok(ctx, "unsupported match pattern")
+      }
+      expect(ctx, TK_FATARROW)
+      if tk_cur(ctx) == 123 {
+        emit_block(ctx, sb, ind + 2)
+      } else {
+        sb_indent(sb, ind + 2)
+        sb_s(sb, "(void)(")
+        parse_expr_to_sb(ctx, sb, 0)
+        sb_s(sb, ");\n")
+      }
+      sb_indent(sb, ind + 1)
+      sb_s(sb, "}\n")
+      if tk_cur(ctx) == 44 { adv(ctx) }
+    }
+    expect(ctx, 125)
+    if has_wild == 0 {
+      sb_indent(sb, ind + 1)
+      sb_s(sb, "else { r4cdy_trap(2); }\n")
+    }
+    sb_indent(sb, ind)
+    sb_s(sb, "}\n")
+    return 0
+  }
+
+  // Spell `set x = expr` or assignment `x = expr`
+  if eat_kw(ctx, "set") != 0 {
+    let ni = expect(ctx, TK_IDENT)
+    expect(ctx, 61)
+    sb_indent(sb, ind)
+    sb_s(sb, "lv_")
+    sb_bytes(sb, src, tk_off(ctx, ni), tk_len(ctx, ni))
+    sb_s(sb, " = ")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ";\n")
+    return 0
+  }
+
+  if tk_cur(ctx) == TK_IDENT && tk_at(ctx, r4_get32(ctx, C_POS) + 1) == 61 {
+    let ni = adv(ctx)
+    adv(ctx)
+    sb_indent(sb, ind)
+    sb_s(sb, "lv_")
+    sb_bytes(sb, src, tk_off(ctx, ni), tk_len(ctx, ni))
+    sb_s(sb, " = ")
+    parse_expr_to_sb(ctx, sb, 0)
+    sb_s(sb, ";\n")
+    return 0
+  }
+
+  if tk_cur(ctx) == 59 {
+    adv(ctx)
+    return 0
+  }
+
+  // Expression statement
+  sb_indent(sb, ind)
+  sb_s(sb, "(void)(")
+  parse_expr_to_sb(ctx, sb, 0)
+  sb_s(sb, ");\n")
+  if tk_cur(ctx) == 59 { adv(ctx) }
+  return 0
+}
+
+// --- Struct constructor helpers emission ---
+
+fn emit_struct_helpers(ctx: Int, sb: Int) -> Int {
+  let sts = r4_get32(ctx, C_STS)
+  let scnt = r4_get32(ctx, C_ST_CNT)
+  let mut i = 0
+  while i < scnt {
+    let fc = r4_get32(sts, i * 4 + 3)
+    sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_st_")
+    sb_i32(sb, i)
+    sb_b(sb, 40)
+    if fc == 0 {
+      sb_s(sb, "void")
+    } else {
+      let mut j = 0
+      while j < fc {
+        if j > 0 { sb_s(sb, ", ") }
+        sb_s(sb, "int32_t f")
+        sb_i32(sb, j)
+        j = j + 1
+      }
+    }
+    sb_s(sb, ") {\n  int32_t h = r4cdy_struct_new(")
+    sb_i32(sb, fc)
+    sb_s(sb, ");\n")
+    let mut j = 0
+    while j < fc {
+      sb_s(sb, "  r4cdy_h_set32(h, ")
+      sb_i32(sb, j)
+      sb_s(sb, ", f")
+      sb_i32(sb, j)
+      sb_s(sb, ");\n")
+      j = j + 1
+    }
+    sb_s(sb, "  return h;\n}\n")
+    i = i + 1
+  }
+  return 0
+}
+
+fn emit_enum_helpers(ctx: Int, sb: Int) -> Int {
+  let evs = r4_get32(ctx, C_EVS)
+  let ecnt = r4_get32(ctx, C_EV_CNT)
+  let mut max_a = 0
+  let mut i = 0
+  while i < ecnt {
+    let ar = r4_get32(evs, i * 4 + 3)
+    if ar > max_a { max_a = ar }
+    i = i + 1
+  }
+  let mut a = 1
+  while a <= max_a {
+    sb_s(sb, "static R4CDY_UNUSED int32_t r4cdy_enum_")
+    sb_i32(sb, a)
+    sb_s(sb, "(int32_t tag")
+    let mut j = 0
+    while j < a {
+      sb_s(sb, ", int32_t p")
+      sb_i32(sb, j)
+      j = j + 1
+    }
+    sb_s(sb, ") {\n  int32_t h = r4cdy_h_alloc(")
+    sb_i32(sb, (a + 1) * 4)
+    sb_s(sb, ");\n  r4cdy_h_set32(h, 0, tag);\n")
+    j = 0
+    while j < a {
+      sb_s(sb, "  r4cdy_h_set32(h, ")
+      sb_i32(sb, j + 1)
+      sb_s(sb, ", p")
+      sb_i32(sb, j)
+      sb_s(sb, ");\n")
+      j = j + 1
+    }
+    sb_s(sb, "  return h;\n}\n")
+    a = a + 1
+  }
+  return 0
+}
+
+// --- Pass 2: Emit consts, functions, C-ABI wrappers, and header ---
+
+fn pass2_emit(ctx: Int) -> Int {
+  let sb = r4_get32(ctx, C_OUT)
+  let hdr = r4_get32(ctx, C_HDR)
+  let src = r4_get32(ctx, C_SRC)
+  let prefix = r4_get32(ctx, C_PREFIX)
+  let name = r4_get32(ctx, C_NAME)
+
+  emit_c_preamble(ctx, sb)
+  emit_struct_helpers(ctx, sb)
+  emit_enum_helpers(ctx, sb)
+
+  // Emit header preamble
+  sb_s(hdr, "/* Generated by runelle-cdylib (pure Stage-4 Runelle C-ABI exporter). */\n")
+  sb_s(hdr, "#ifndef R4CDY_")
+  sb_upper_ident(hdr, name)
+  sb_s(hdr, "_H\n#define R4CDY_")
+  sb_upper_ident(hdr, name)
+  sb_s(hdr, "_H\n\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+  sb_s(hdr, "/* Deterministic Runelle C-ABI status codes:\n")
+  sb_s(hdr, " *   0 (RUNELLE_STATUS_OK)          : Success; writes *out when non-NULL.\n")
+  sb_s(hdr, " *   2 (RUNELLE_STATUS_SAFETY)      : Safety trap (geis/bounds/UAF/double-free/abort(2)/depth).\n")
+  sb_s(hdr, " *   3 (RUNELLE_STATUS_ARITH_FATAL) : Arithmetic or fatal trap (overflow/div0/INT_MIN%-1/abort(3)/OOM).\n")
+  sb_s(hdr, " */\n")
+  sb_s(hdr, "#ifndef RUNELLE_STATUS_CODES_DEFINED\n#define RUNELLE_STATUS_CODES_DEFINED\n")
+  sb_s(hdr, "#define RUNELLE_STATUS_OK          0\n")
+  sb_s(hdr, "#define RUNELLE_STATUS_SAFETY      2\n")
+  sb_s(hdr, "#define RUNELLE_STATUS_ARITH_FATAL 3\n#endif\n\n")
+  sb_s(hdr, "#if defined(_WIN32) && defined(RUNELLE_CDYLIB_SHARED)\n")
+  sb_s(hdr, "  #if defined(RUNELLE_CDYLIB_BUILD)\n    #define R4CDY_API __declspec(dllexport)\n")
+  sb_s(hdr, "  #else\n    #define R4CDY_API __declspec(dllimport)\n  #endif\n")
+  sb_s(hdr, "#elif defined(__GNUC__) || defined(__clang__)\n  #define R4CDY_API __attribute__((visibility(\"default\")))\n")
+  sb_s(hdr, "#else\n  #define R4CDY_API\n#endif\n\n")
+
+  r4_set32(ctx, C_POS, 0)
+  while tk_cur(ctx) != TK_EOF {
+    if eat_kw(ctx, "program") != 0 || eat_kw(ctx, "system") != 0 { continue }
+    if eat_kw(ctx, "module") != 0 || eat_kw(ctx, "domain") != 0 {
+      if tk_cur(ctx) == TK_IDENT { adv(ctx) }
+      continue
+    }
+    if eat_kw(ctx, "import") != 0 || eat_kw(ctx, "access") != 0 {
+      if tk_cur(ctx) == TK_IDENT { adv(ctx) }
+      else if tk_cur(ctx) == TK_STR { adv(ctx) }
+      if eat_kw(ctx, "from") != 0 && tk_cur(ctx) == TK_STR { adv(ctx) }
+      continue
+    }
+
+    let mut is_exp = 0
+    if eat_kw(ctx, "export") != 0 || eat_kw(ctx, "grant") != 0 { is_exp = 1 }
+
+    if eat_kw(ctx, "extern") != 0 {
+      if eat_kw(ctx, "fn") != 0 || eat_kw(ctx, "art") != 0 {
+        expect(ctx, TK_IDENT)
+        skip_balanced(ctx, 40, 41)
+        if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
+      }
+      continue
+    }
+
+    if eat_kw(ctx, "const") != 0 || eat_kw(ctx, "rune") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+      expect(ctx, 61)
+      sb_s(sb, "#define r4cdy_c_")
+      sb_bytes(sb, src, tk_off(ctx, ni), tk_len(ctx, ni))
+      sb_s(sb, " (")
+      parse_expr_to_sb(ctx, sb, 0)
+      sb_s(sb, ")\n")
+      continue
+    }
+
+    if eat_kw(ctx, "struct") != 0 || eat_kw(ctx, "form") != 0 {
+      expect(ctx, TK_IDENT)
+      if tk_cur(ctx) == 40 { skip_balanced(ctx, 40, 41) } else { skip_balanced(ctx, 123, 125) }
+      continue
+    }
+
+    if eat_kw(ctx, "enum") != 0 || eat_kw(ctx, "aspect") != 0 {
+      expect(ctx, TK_IDENT)
+      skip_balanced(ctx, 123, 125)
+      continue
+    }
+
+    if eat_kw(ctx, "fn") != 0 || eat_kw(ctx, "art") != 0 {
+      let ni = expect(ctx, TK_IDENT)
+      let f_off = tk_off(ctx, ni)
+      let f_len = tk_len(ctx, ni)
+      r4_set32(ctx, C_LOC_CNT, 0)
+
+      expect(ctx, 40)
+      let fidx = find_fn(ctx, f_off, f_len)
+      let fns = r4_get32(ctx, C_FNS)
+      let ps = r4_get32(fns, fidx * 5 + 2)
+      let pc = r4_get32(fns, fidx * 5 + 3)
+      let params = r4_get32(ctx, C_PARAMS)
+      while tk_cur(ctx) != 41 && tk_cur(ctx) != TK_EOF {
+        let pi = expect(ctx, TK_IDENT)
+        add_loc(ctx, tk_off(ctx, pi), tk_len(ctx, pi))
+        if tk_cur(ctx) == 58 { adv(ctx) skip_type(ctx) }
+        if tk_cur(ctx) == 44 { adv(ctx) }
+      }
+      expect(ctx, 41)
+      if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
+
+      // Emit internal static function
+      sb_s(sb, "static int32_t r4cdy_fn_")
+      sb_bytes(sb, src, f_off, f_len)
+      sb_b(sb, 40)
+      if pc == 0 {
+        sb_s(sb, "void")
+      } else {
+        let mut j = 0
+        while j < pc {
+          if j > 0 { sb_s(sb, ", ") }
+          sb_s(sb, "int32_t lv_")
+          sb_bytes(sb, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+          j = j + 1
+        }
+      }
+      sb_s(sb, ") {\n")
+      let mut j = 0
+      while j < pc {
+        sb_s(sb, "  (void)lv_")
+        sb_bytes(sb, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+        sb_s(sb, ";\n")
+        j = j + 1
+      }
+      sb_s(sb, "  r4cdy_depth_enter();\n")
+      emit_block(ctx, sb, 1)
+      sb_s(sb, "  r4cdy_depth_leave();\n  return 0;\n}\n\n")
+
+      // If exported, emit trap-safe C-ABI boundary wrapper + header prototype
+      if is_exp != 0 {
+        // Header prototype with readable parameter names
+        sb_s(hdr, "R4CDY_API int32_t ")
+        sb_keep(hdr, prefix)
+        sb_bytes(hdr, src, f_off, f_len)
+        sb_b(hdr, 40)
+        j = 0
+        while j < pc {
+          if j > 0 { sb_s(hdr, ", ") }
+          sb_s(hdr, "int32_t ")
+          sb_bytes(hdr, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+          j = j + 1
+        }
+        if pc > 0 { sb_s(hdr, ", ") }
+        sb_s(hdr, "int32_t *out);\n")
+
+        // Implementation wrapper with collision-free prefixed parameter/local names
+        sb_s(sb, "R4CDY_API int32_t ")
+        sb_keep(sb, prefix)
+        sb_bytes(sb, src, f_off, f_len)
+        sb_b(sb, 40)
+        j = 0
+        while j < pc {
+          if j > 0 { sb_s(sb, ", ") }
+          sb_s(sb, "int32_t r4cdy_a_")
+          sb_bytes(sb, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+          j = j + 1
+        }
+        if pc > 0 { sb_s(sb, ", ") }
+        sb_s(sb, "int32_t *r4cdy_out_) {\n")
+        sb_s(sb, "  r4cdy_frame_t r4cdy_frame_;\n")
+        sb_s(sb, "  r4cdy_frame_.prev = g_r4cdy_top;\n")
+        sb_s(sb, "  r4cdy_frame_.out_ptr = r4cdy_out_;\n")
+        sb_s(sb, "  r4cdy_frame_.depth = 0;\n")
+        sb_s(sb, "  g_r4cdy_top = &r4cdy_frame_;\n")
+        sb_s(sb, "  int r4cdy_code_ = setjmp(r4cdy_frame_.env);\n")
+        sb_s(sb, "  if (r4cdy_code_ == 0) {\n")
+        sb_s(sb, "    int32_t r4cdy_res_ = r4cdy_fn_")
+        sb_bytes(sb, src, f_off, f_len)
+        sb_b(sb, 40)
+        j = 0
+        while j < pc {
+          if j > 0 { sb_s(sb, ", ") }
+          sb_s(sb, "r4cdy_a_")
+          sb_bytes(sb, src, r4_get32(params, (ps + j) * 2 + 0), r4_get32(params, (ps + j) * 2 + 1))
+          j = j + 1
+        }
+        sb_s(sb, ");\n")
+        sb_s(sb, "    if (r4cdy_frame_.out_ptr != NULL) *r4cdy_frame_.out_ptr = r4cdy_res_;\n")
+        sb_s(sb, "    g_r4cdy_top = r4cdy_frame_.prev;\n")
+        sb_s(sb, "    return 0;\n")
+        sb_s(sb, "  }\n")
+        sb_s(sb, "  g_r4cdy_top = r4cdy_frame_.prev;\n")
+        sb_s(sb, "  return (int32_t)r4cdy_code_;\n}\n\n")
+      }
+      continue
+    }
+
+    fail_tok(ctx, "unexpected item in pass 2")
+  }
+
+  sb_s(sb, "#if defined(_MSC_VER)\n#pragma warning(pop)\n#endif\n")
+  sb_s(hdr, "\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* R4CDY_")
+  sb_upper_ident(hdr, name)
+  sb_s(hdr, "_H */\n")
+  return 0
+}
+
+// --- Main CLI driver ---
+
+fn read_stdin_all() -> Int {
+  let sb = sb_new(4096)
+  let mut ch = r4_read()
+  while ch >= 0 {
+    sb_b(sb, ch)
+    ch = r4_read()
+  }
+  return sb_finish(sb)
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut in_path = 0
+  let mut emit_c = 0
+  let mut emit_h = 0
+  let mut base_out = 0
+  let mut prefix = r4_alloc(0)
+  let mut lib_name = "runelle_lib"
+
+  let mut i = 1
+  while i < argc {
+    let arg = r4_argv(i)
+    if h_eq_lit(arg, "--in") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for --in\n") }
+      i = i + 1
+      in_path = r4_argv(i)
+    } else if h_eq_lit(arg, "--emit-c") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for --emit-c\n") }
+      i = i + 1
+      emit_c = r4_argv(i)
+    } else if h_eq_lit(arg, "--emit-h") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for --emit-h\n") }
+      i = i + 1
+      emit_h = r4_argv(i)
+    } else if h_eq_lit(arg, "-o") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for -o\n") }
+      i = i + 1
+      base_out = r4_argv(i)
+    } else if h_eq_lit(arg, "--prefix") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for --prefix\n") }
+      i = i + 1
+      r4_free(prefix)
+      prefix = r4_argv(i)
+    } else if h_eq_lit(arg, "--name") != 0 {
+      if i + 1 >= argc { die_msg("runelle-cdylib: missing value for --name\n") }
+      i = i + 1
+      r4_free(lib_name)
+      lib_name = r4_argv(i)
+    } else if h_eq_lit(arg, "-") != 0 {
+      in_path = 0
+    } else {
+      if in_path != 0 { die_msg("runelle-cdylib: multiple input files\n") }
+      in_path = arg
+    }
+    i = i + 1
+  }
+
+  if base_out != 0 {
+    if emit_c == 0 {
+      let cb = sb_new(64)
+      sb_keep(cb, base_out)
+      sb_s(cb, ".c")
+      emit_c = sb_finish(cb)
+    }
+    if emit_h == 0 {
+      let hb = sb_new(64)
+      sb_keep(hb, base_out)
+      sb_s(hb, ".h")
+      emit_h = sb_finish(hb)
+    }
+  }
+
+  let mut src = 0
+  if in_path == 0 {
+    src = read_stdin_all()
+  } else {
+    src = r4_file_read(in_path)
+    if src <= 0 { die_msg("runelle-cdylib: failed to read input file\n") }
+  }
+
+  let ctx = r4_alloc(64 * 4)
+  r4_set32(ctx, C_SRC, src)
+  r4_set32(ctx, C_SRC_LEN, r4_len(src))
+  let tk_cap = 256
+  r4_set32(ctx, C_TK_K, r4_alloc(tk_cap * 4))
+  r4_set32(ctx, C_TK_OFF, r4_alloc(tk_cap * 4))
+  r4_set32(ctx, C_TK_LEN, r4_alloc(tk_cap * 4))
+  r4_set32(ctx, C_TK_VAL, r4_alloc(tk_cap * 4))
+  r4_set32(ctx, C_TK_HI, r4_alloc(tk_cap * 4))
+  r4_set32(ctx, C_TK_CNT, 0)
+  r4_set32(ctx, C_TK_CAP, tk_cap)
+  r4_set32(ctx, C_FNS, r4_alloc(64 * 20))
+  r4_set32(ctx, C_FN_CAP, 64)
+  r4_set32(ctx, C_PARAMS, r4_alloc(128 * 8))
+  r4_set32(ctx, C_PARAM_CAP, 128)
+  r4_set32(ctx, C_CONSTS, r4_alloc(64 * 8))
+  r4_set32(ctx, C_CONST_CAP, 64)
+  r4_set32(ctx, C_STS, r4_alloc(32 * 16))
+  r4_set32(ctx, C_ST_CAP, 32)
+  r4_set32(ctx, C_SFS, r4_alloc(128 * 8))
+  r4_set32(ctx, C_SF_CAP, 128)
+  r4_set32(ctx, C_ENS, r4_alloc(32 * 16))
+  r4_set32(ctx, C_EN_CAP, 32)
+  r4_set32(ctx, C_EVS, r4_alloc(128 * 16))
+  r4_set32(ctx, C_EV_CAP, 128)
+  r4_set32(ctx, C_EXTS, r4_alloc(64 * 12))
+  r4_set32(ctx, C_EXT_CAP, 64)
+  r4_set32(ctx, C_LOCS, r4_alloc(128 * 8))
+  r4_set32(ctx, C_LOC_CAP, 128)
+  r4_set32(ctx, C_OUT, sb_new(4096))
+  r4_set32(ctx, C_HDR, sb_new(1024))
+  r4_set32(ctx, C_PREFIX, prefix)
+  r4_set32(ctx, C_NAME, lib_name)
+
+  lex_all(ctx)
+  pass1_collect(ctx)
+  pass2_emit(ctx)
+
+  let c_out = sb_finish(r4_get32(ctx, C_OUT))
+  let h_out = sb_finish(r4_get32(ctx, C_HDR))
+
+  if emit_c != 0 {
+    let rc = r4_file_write(emit_c, c_out)
+    if rc != 0 { die_msg("runelle-cdylib: failed to write .c file\n") }
+  } else {
+    r4_print_h(c_out)
+  }
+  if emit_h != 0 {
+    let rh = r4_file_write(emit_h, h_out)
+    if rh != 0 { die_msg("runelle-cdylib: failed to write .h file\n") }
+  }
+  return 0
+}

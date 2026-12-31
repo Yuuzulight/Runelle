@@ -1,0 +1,562 @@
+// Runelle Stage-4 Standard Library: Deterministic Simulation Testing (DST) Network Harness,
+// Hybrid Logical Clock (HLC), and Double-Hashed Bloom Filter.
+// Self-contained pure Runelle with overflow-free 32-bit unsigned helpers (dst_i_ prefix).
+module dst
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// --- Internal helpers (dst_i_ prefix) ---
+
+fn dst_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+fn dst_i_u32_mul(a: Int, b: Int) -> Int {
+  let a0 = a & 255
+  let a1 = shr(a, 8) & 255
+  let a2 = shr(a, 16) & 255
+  let a3 = shr(a, 24) & 255
+  let b0 = b & 255
+  let b1 = shr(b, 8) & 255
+  let b2 = shr(b, 16) & 255
+  let b3 = shr(b, 24) & 255
+
+  let p0 = a0 * b0
+  let p1 = a0 * b1 + a1 * b0
+  let p2 = a0 * b2 + a1 * b1 + a2 * b0
+  let p3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+
+  let s0 = p0 & 255
+  let t1 = p1 + shr(p0, 8)
+  let s1 = t1 & 255
+  let t2 = p2 + shr(t1, 8)
+  let s2 = t2 & 255
+  let s3 = (p3 + shr(t2, 8)) & 255
+  return (s3 << 24) | (s2 << 16) | (s1 << 8) | s0
+}
+
+fn dst_i_xorshift32(s_in: Int) -> Int {
+  let mut s = s_in
+  if s == 0 { s = 0x6d2b79f5 }
+  s = s ^ (s << 13)
+  s = s ^ shr(s, 17)
+  s = s ^ (s << 5)
+  return s
+}
+
+fn dst_i_check_net(net: Int) -> Int {
+  geis net > 0
+  geis r4_len(net) >= 48
+  geis r4_get32(net, 0) == 0x4453544e // "DSTN"
+  return 0
+}
+
+fn dst_i_check_hlc(clk: Int) -> Int {
+  geis clk > 0
+  geis r4_len(clk) >= 16
+  geis r4_get32(clk, 0) == 0x484c4331 // "HLC1"
+  return 0
+}
+
+fn dst_i_check_bloom(bf: Int) -> Int {
+  geis bf > 0
+  geis r4_len(bf) >= 20
+  geis r4_get32(bf, 0) == 0x424c4d31 // "BLM1"
+  return 0
+}
+
+// Net struct layout (12 x i32 = 48 bytes):
+//   0: magic (0x4453544e)
+//   1: rng_state
+//   2: nodes (1..32)
+//   3: tick
+//   4: part_mask (bit i == 1 => group A, bit i == 0 => group B)
+//   5: drop_pct (0..100)
+//   6: reorder_flag (0/1)
+//   7: seq (monotonic send sequence)
+//   8: q_h (in-flight messages, stride 6 i32: deliver_tick, seq, src, dst, tag, frame_h)
+//   9: q_len
+//  10: q_cap
+//  11: inboxes_h (nodes x 3 i32: buf_h, head, tail)
+
+fn dst_i_is_partitioned(mask: Int, src: Int, dst: Int) -> Int {
+  if mask == 0 || mask == -1 {
+    return 0
+  }
+  let gs = shr(mask, src) & 1
+  let gd = shr(mask, dst) & 1
+  if gs != gd {
+    return 1
+  }
+  return 0
+}
+
+fn dst_i_q_ensure(net: Int) -> Int {
+  let q_len = r4_get32(net, 9)
+  let q_cap = r4_get32(net, 10)
+  if q_len < q_cap {
+    return r4_get32(net, 8)
+  }
+  let new_cap = q_cap * 2
+  let new_q = r4_realloc(r4_get32(net, 8), new_cap * 24)
+  r4_set32(net, 8, new_q)
+  r4_set32(net, 10, new_cap)
+  return new_q
+}
+
+fn dst_i_inbox_push(net: Int, node: Int, frame_h: Int) -> Int {
+  let inboxes = r4_get32(net, 11)
+  let base = node * 3
+  let mut buf_h = r4_get32(inboxes, base + 0)
+  let head = r4_get32(inboxes, base + 1)
+  let tail = r4_get32(inboxes, base + 2)
+  let cap = r4_len(buf_h) / 4
+  if tail >= cap {
+    let live = tail - head
+    if head > 0 && live * 2 <= cap {
+      let mut i = 0
+      while i < live {
+        r4_set32(buf_h, i, r4_get32(buf_h, head + i))
+        i = i + 1
+      }
+      r4_set32(inboxes, base + 1, 0)
+      r4_set32(inboxes, base + 2, live)
+      r4_set32(buf_h, live, frame_h)
+      r4_set32(inboxes, base + 2, live + 1)
+      return 0
+    }
+    let new_cap = cap * 2
+    let nb = r4_alloc(new_cap * 4)
+    let mut i = 0
+    while i < live {
+      r4_set32(nb, i, r4_get32(buf_h, head + i))
+      i = i + 1
+    }
+    r4_free(buf_h)
+    buf_h = nb
+    r4_set32(inboxes, base + 0, buf_h)
+    r4_set32(inboxes, base + 1, 0)
+    r4_set32(inboxes, base + 2, live)
+    r4_set32(buf_h, live, frame_h)
+    r4_set32(inboxes, base + 2, live + 1)
+    return 0
+  }
+  r4_set32(buf_h, tail, frame_h)
+  r4_set32(inboxes, base + 2, tail + 1)
+  return 0
+}
+
+// --- Public DST Network Simulator API (10 functions) ---
+
+export fn dst_net_new(seed: Int, nodes: Int) -> Int {
+  geis nodes >= 1 && nodes <= 32
+  let net = r4_alloc(48)
+  r4_set32(net, 0, 0x4453544e)
+  let mut s = seed
+  if s == 0 { s = 0x6d2b79f5 }
+  r4_set32(net, 1, s)
+  r4_set32(net, 2, nodes)
+  r4_set32(net, 3, 0)
+  r4_set32(net, 4, 0)
+  r4_set32(net, 5, 0)
+  r4_set32(net, 6, 0)
+  r4_set32(net, 7, 1)
+  let q_cap = 32
+  r4_set32(net, 8, r4_alloc(q_cap * 24))
+  r4_set32(net, 9, 0)
+  r4_set32(net, 10, q_cap)
+  let inboxes = r4_alloc(nodes * 12)
+  let mut i = 0
+  while i < nodes {
+    r4_set32(inboxes, i * 3 + 0, r4_alloc(16 * 4))
+    r4_set32(inboxes, i * 3 + 1, 0)
+    r4_set32(inboxes, i * 3 + 2, 0)
+    i = i + 1
+  }
+  r4_set32(net, 11, inboxes)
+  return net
+}
+
+export fn dst_rng_u32(net: Int) -> Int {
+  dst_i_check_net(net)
+  let s = dst_i_xorshift32(r4_get32(net, 1))
+  r4_set32(net, 1, s)
+  return s
+}
+
+export fn dst_partition(net: Int, mask: Int) -> Int {
+  dst_i_check_net(net)
+  r4_set32(net, 4, mask)
+  return 0
+}
+
+export fn dst_heal(net: Int) -> Int {
+  dst_i_check_net(net)
+  r4_set32(net, 4, 0)
+  return 0
+}
+
+export fn dst_set_drop_reorder(net: Int, drop_pct: Int, reorder_flag: Int) -> Int {
+  dst_i_check_net(net)
+  geis drop_pct >= 0 && drop_pct <= 100
+  r4_set32(net, 5, drop_pct)
+  if reorder_flag != 0 {
+    r4_set32(net, 6, 1)
+  } else {
+    r4_set32(net, 6, 0)
+  }
+  return 0
+}
+
+// Enqueues a message frame [src_i32, dst_i32, tag_i32, payload_len_i32, payload_bytes...].
+// Returns 1 if enqueued, 0 if dropped by partition or drop_pct fault injection.
+export fn dst_send(net: Int, src: Int, dst: Int, tag: Int, payload_h: Int, delay_ticks: Int) -> Int {
+  dst_i_check_net(net)
+  let nodes = r4_get32(net, 2)
+  geis src >= 0 && src < nodes
+  geis dst >= 0 && dst < nodes
+  geis delay_ticks >= 0
+  let plen = r4_len(payload_h)
+
+  let mask = r4_get32(net, 4)
+  if dst_i_is_partitioned(mask, src, dst) != 0 {
+    return 0
+  }
+
+  let drop_pct = r4_get32(net, 5)
+  if drop_pct > 0 {
+    let rv = dst_rng_u32(net) & 0x7fffffff
+    if (rv % 100) < drop_pct {
+      return 0
+    }
+  }
+
+  let mut jitter = 0
+  if r4_get32(net, 6) != 0 {
+    jitter = dst_rng_u32(net) & 3
+  }
+  let deliver_tick = r4_get32(net, 3) + delay_ticks + jitter
+  let seq = r4_get32(net, 7)
+  r4_set32(net, 7, seq + 1)
+
+  let frame_h = r4_alloc(16 + plen)
+  r4_set32(frame_h, 0, src)
+  r4_set32(frame_h, 1, dst)
+  r4_set32(frame_h, 2, tag)
+  r4_set32(frame_h, 3, plen)
+  if plen > 0 {
+    r4_copy(frame_h, 16, payload_h, 0, plen)
+  }
+
+  let q = dst_i_q_ensure(net)
+  let q_len = r4_get32(net, 9)
+  let off = q_len * 6
+  r4_set32(q, off + 0, deliver_tick)
+  r4_set32(q, off + 1, seq)
+  r4_set32(q, off + 2, src)
+  r4_set32(q, off + 3, dst)
+  r4_set32(q, off + 4, tag)
+  r4_set32(q, off + 5, frame_h)
+  r4_set32(net, 9, q_len + 1)
+  return 1
+}
+
+// Advances simulation clock by 1 tick and delivers all due messages in deterministic
+// (deliver_tick, seq) order. Drops any due in-flight message crossing an active partition.
+// Returns number of messages delivered on this tick.
+export fn dst_tick(net: Int) -> Int {
+  dst_i_check_net(net)
+  let cur_tick = r4_get32(net, 3) + 1
+  r4_set32(net, 3, cur_tick)
+  let mask = r4_get32(net, 4)
+
+  let q = r4_get32(net, 8)
+  let mut q_len = r4_get32(net, 9)
+  let mut delivered = 0
+
+  let mut done = 0
+  while done == 0 {
+    let mut best_i = -1
+    let mut best_tick = 0
+    let mut best_seq = 0
+    let mut i = 0
+    while i < q_len {
+      let off = i * 6
+      let dt = r4_get32(q, off + 0)
+      if dt <= cur_tick {
+        let sq = r4_get32(q, off + 1)
+        if best_i < 0 || dt < best_tick || (dt == best_tick && sq < best_seq) {
+          best_i = i
+          best_tick = dt
+          best_seq = sq
+        }
+      }
+      i = i + 1
+    }
+    if best_i < 0 {
+      done = 1
+    } else {
+      let boff = best_i * 6
+      let src = r4_get32(q, boff + 2)
+      let dst = r4_get32(q, boff + 3)
+      let frame_h = r4_get32(q, boff + 5)
+
+      let last_i = q_len - 1
+      if best_i < last_i {
+        let loff = last_i * 6
+        r4_set32(q, boff + 0, r4_get32(q, loff + 0))
+        r4_set32(q, boff + 1, r4_get32(q, loff + 1))
+        r4_set32(q, boff + 2, r4_get32(q, loff + 2))
+        r4_set32(q, boff + 3, r4_get32(q, loff + 3))
+        r4_set32(q, boff + 4, r4_get32(q, loff + 4))
+        r4_set32(q, boff + 5, r4_get32(q, loff + 5))
+      }
+      q_len = last_i
+      r4_set32(net, 9, q_len)
+
+      if dst_i_is_partitioned(mask, src, dst) != 0 {
+        r4_free(frame_h)
+      } else {
+        dst_i_inbox_push(net, dst, frame_h)
+        delivered = delivered + 1
+      }
+    }
+  }
+  return delivered
+}
+
+export fn dst_recv_count(net: Int, node: Int) -> Int {
+  dst_i_check_net(net)
+  let nodes = r4_get32(net, 2)
+  geis node >= 0 && node < nodes
+  let inboxes = r4_get32(net, 11)
+  let base = node * 3
+  return r4_get32(inboxes, base + 2) - r4_get32(inboxes, base + 1)
+}
+
+// Pops the oldest message frame [src, dst, tag, payload_len, payload_bytes...] from node's inbox.
+// Returns 0 if the inbox is empty. Caller owns the returned handle.
+export fn dst_recv_pop(net: Int, node: Int) -> Int {
+  dst_i_check_net(net)
+  let nodes = r4_get32(net, 2)
+  geis node >= 0 && node < nodes
+  let inboxes = r4_get32(net, 11)
+  let base = node * 3
+  let head = r4_get32(inboxes, base + 1)
+  let tail = r4_get32(inboxes, base + 2)
+  if head >= tail {
+    return 0
+  }
+  let buf_h = r4_get32(inboxes, base + 0)
+  let frame_h = r4_get32(buf_h, head)
+  r4_set32(inboxes, base + 1, head + 1)
+  return frame_h
+}
+
+export fn dst_net_free(net: Int) -> Int {
+  dst_i_check_net(net)
+  let q = r4_get32(net, 8)
+  let q_len = r4_get32(net, 9)
+  let mut i = 0
+  while i < q_len {
+    r4_free(r4_get32(q, i * 6 + 5))
+    i = i + 1
+  }
+  r4_free(q)
+
+  let nodes = r4_get32(net, 2)
+  let inboxes = r4_get32(net, 11)
+  i = 0
+  while i < nodes {
+    let base = i * 3
+    let buf_h = r4_get32(inboxes, base + 0)
+    let mut head = r4_get32(inboxes, base + 1)
+    let tail = r4_get32(inboxes, base + 2)
+    while head < tail {
+      r4_free(r4_get32(buf_h, head))
+      head = head + 1
+    }
+    r4_free(buf_h)
+    i = i + 1
+  }
+  r4_free(inboxes)
+  r4_set32(net, 0, 0)
+  r4_free(net)
+  return 0
+}
+
+// --- Public Hybrid Logical Clock (HLC) API (7 functions) ---
+
+export fn hlc_new(node_id: Int) -> Int {
+  let clk = r4_alloc(16)
+  r4_set32(clk, 0, 0x484c4331)
+  r4_set32(clk, 1, node_id)
+  r4_set32(clk, 2, 0)
+  r4_set32(clk, 3, 0)
+  return clk
+}
+
+export fn hlc_tick(clk: Int, phys_ms: Int) -> Int {
+  dst_i_check_hlc(clk)
+  let old_ms = r4_get32(clk, 2)
+  let old_log = r4_get32(clk, 3)
+  if phys_ms > old_ms {
+    r4_set32(clk, 2, phys_ms)
+    r4_set32(clk, 3, 0)
+    return 0
+  }
+  let next_log = old_log + 1
+  r4_set32(clk, 3, next_log)
+  return next_log
+}
+
+export fn hlc_merge(clk: Int, remote_ms: Int, remote_log: Int, phys_ms: Int) -> Int {
+  dst_i_check_hlc(clk)
+  let old_ms = r4_get32(clk, 2)
+  let old_log = r4_get32(clk, 3)
+  let mut max_ms = old_ms
+  if remote_ms > max_ms { max_ms = remote_ms }
+  if phys_ms > max_ms { max_ms = phys_ms }
+
+  let mut new_log = 0
+  if max_ms == old_ms && max_ms == remote_ms {
+    let mut ml = old_log
+    if remote_log > ml { ml = remote_log }
+    new_log = ml + 1
+  } else if max_ms == old_ms {
+    new_log = old_log + 1
+  } else if max_ms == remote_ms {
+    new_log = remote_log + 1
+  } else {
+    new_log = 0
+  }
+  r4_set32(clk, 2, max_ms)
+  r4_set32(clk, 3, new_log)
+  return new_log
+}
+
+export fn hlc_cmp(ms_a: Int, log_a: Int, id_a: Int, ms_b: Int, log_b: Int, id_b: Int) -> Int {
+  if ms_a < ms_b { return -1 }
+  if ms_a > ms_b { return 1 }
+  if log_a < log_b { return -1 }
+  if log_a > log_b { return 1 }
+  if id_a < id_b { return -1 }
+  if id_a > id_b { return 1 }
+  return 0
+}
+
+export fn hlc_ms(clk: Int) -> Int {
+  dst_i_check_hlc(clk)
+  return r4_get32(clk, 2)
+}
+
+export fn hlc_log(clk: Int) -> Int {
+  dst_i_check_hlc(clk)
+  return r4_get32(clk, 3)
+}
+
+export fn hlc_free(clk: Int) -> Int {
+  dst_i_check_hlc(clk)
+  r4_set32(clk, 0, 0)
+  r4_free(clk)
+  return 0
+}
+
+// --- Public Bloom Filter API (4 functions) ---
+
+fn dst_i_fnv1a32(key_h: Int) -> Int {
+  let n = r4_len(key_h)
+  let mut h = 0x811c9dc5
+  let mut i = 0
+  while i < n {
+    h = dst_i_u32_mul(h ^ r4_get8(key_h, i), 0x01000193)
+    i = i + 1
+  }
+  return h
+}
+
+fn dst_i_hash2(key_h: Int) -> Int {
+  let n = r4_len(key_h)
+  let mut h = 0x9e3779b9
+  let mut i = 0
+  while i < n {
+    let b = r4_get8(key_h, i)
+    h = dst_i_u32_add(dst_i_u32_mul(h, 0x85ebca6b), b + 1)
+    h = h ^ shr(h, 13)
+    i = i + 1
+  }
+  h = h ^ shr(h, 16)
+  h = dst_i_u32_mul(h, 0xc2b2ae35)
+  h = h ^ shr(h, 16)
+  return h | 1
+}
+
+export fn bloom_new(bits: Int, hashes: Int) -> Int {
+  geis bits >= 8 && bits <= 1048576
+  geis hashes >= 1 && hashes <= 16
+  let words = (bits + 31) / 32
+  let bf = r4_alloc(20)
+  r4_set32(bf, 0, 0x424c4d31)
+  r4_set32(bf, 1, bits)
+  r4_set32(bf, 2, hashes)
+  r4_set32(bf, 3, words)
+  r4_set32(bf, 4, r4_alloc(words * 4))
+  return bf
+}
+
+export fn bloom_add(bf: Int, key_h: Int) -> Int {
+  dst_i_check_bloom(bf)
+  let bits = r4_get32(bf, 1)
+  let hashes = r4_get32(bf, 2)
+  let bitset = r4_get32(bf, 4)
+  let h1 = dst_i_fnv1a32(key_h)
+  let h2 = dst_i_hash2(key_h)
+  let mut i = 0
+  while i < hashes {
+    let idx = (dst_i_u32_add(h1, dst_i_u32_mul(i, h2)) & 0x7fffffff) % bits
+    let widx = shr(idx, 5)
+    let bmask = 1 << (idx & 31)
+    r4_set32(bitset, widx, r4_get32(bitset, widx) | bmask)
+    i = i + 1
+  }
+  return 0
+}
+
+export fn bloom_maybe_has(bf: Int, key_h: Int) -> Int {
+  dst_i_check_bloom(bf)
+  let bits = r4_get32(bf, 1)
+  let hashes = r4_get32(bf, 2)
+  let bitset = r4_get32(bf, 4)
+  let h1 = dst_i_fnv1a32(key_h)
+  let h2 = dst_i_hash2(key_h)
+  let mut i = 0
+  while i < hashes {
+    let idx = (dst_i_u32_add(h1, dst_i_u32_mul(i, h2)) & 0x7fffffff) % bits
+    let widx = shr(idx, 5)
+    let bmask = 1 << (idx & 31)
+    if (r4_get32(bitset, widx) & bmask) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+export fn bloom_free(bf: Int) -> Int {
+  dst_i_check_bloom(bf)
+  r4_free(r4_get32(bf, 4))
+  r4_set32(bf, 0, 0)
+  r4_free(bf)
+  return 0
+}
