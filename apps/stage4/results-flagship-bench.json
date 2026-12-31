@@ -1,0 +1,377 @@
+{
+  "schemaVersion": 1,
+  "trials": 7,
+  "schedule": "rotated-interleaved-paired (even: native-first, odd: node-first)",
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpuModel": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "cpuCount": 4,
+    "gccVersion": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "nodeVersion": "v22.23.5"
+  },
+  "compiler": {
+    "name": "rc4opt_3",
+    "rc4optObjSha256": "ed7bbbcad6c35d78de67e46078a410ff684421d2043d34047cd06ecd4a0beffc",
+    "builtUnderPoisonedPath": true
+  },
+  "rmcp_daemon": {
+    "requestsPerTrial": 200,
+    "requestMix": {
+      "health": 40,
+      "metrics": 20,
+      "kv_set": 30,
+      "kv_get": 30,
+      "sha256": 30,
+      "grep_text": 20,
+      "worker_checksum": 15,
+      "events": 15
+    },
+    "workers": 4,
+    "connectionMode": "Connection: close (fresh loopback TCP per request)",
+    "parityVerifiedTrials": 7,
+    "walSha256": "d4b775e1b91880f76af3acc870c5b06c1e871e593fe753d432747d1dd78e9b21",
+    "toolDigestSha256": "452a4b5fbc4ccdc668265f81f6e06bb0a8b9c72b858ac41fc313803de53fc21a",
+    "notes": "Native rmcp_daemon runs real OS pthread worker pool via runtime-stage4-concurrency.c and pure-Runelle SHA-256; Node.js baseline runs worker_checksum synchronously and uses OpenSSL node:crypto SHA-256 (conservative in Node favor).",
+    "native": {
+      "binaryBytes": 128776,
+      "startupMs": {
+        "samples": [
+          4.9608,
+          4.3462,
+          4.4779,
+          5.4817,
+          4.6742,
+          4.1873,
+          7.8015
+        ],
+        "min": 4.1873,
+        "p50": 4.6742,
+        "p95": 7.1055,
+        "p99": 7.6623,
+        "max": 7.8015
+      },
+      "burstTotalMs": {
+        "samples": [
+          255.9051,
+          225.6032,
+          206.2899,
+          216.0219,
+          247.5566,
+          200.3726,
+          208.3887
+        ],
+        "min": 200.3726,
+        "p50": 216.0219,
+        "p95": 253.4005,
+        "p99": 255.4042,
+        "max": 255.9051
+      },
+      "reqP50Ms": {
+        "samples": [
+          0.9212,
+          0.9847,
+          0.8407,
+          0.9239,
+          0.9805,
+          0.9914,
+          0.8989
+        ],
+        "min": 0.8407,
+        "p50": 0.9239,
+        "p95": 0.9894,
+        "p99": 0.991,
+        "max": 0.9914
+      },
+      "reqP99Ms": {
+        "samples": [
+          5.0658,
+          3.504,
+          3.1,
+          2.9265,
+          4.1177,
+          1.8638,
+          2.7056
+        ],
+        "min": 1.8638,
+        "p50": 3.1,
+        "p95": 4.7814,
+        "p99": 5.009,
+        "max": 5.0658
+      },
+      "peakRssKib": {
+        "samples": [
+          972,
+          972,
+          972,
+          972,
+          972,
+          976,
+          972
+        ],
+        "min": 972,
+        "p50": 972,
+        "p95": 974.8,
+        "p99": 975.76,
+        "max": 976
+      }
+    },
+    "node": {
+      "runtimeBinaryBytes": 124909296,
+      "scriptBytes": 8454,
+      "startupMs": {
+        "samples": [
+          94.6676,
+          103.6721,
+          95.6166,
+          76.1723,
+          82.5117,
+          82.2713,
+          101.3353
+        ],
+        "min": 76.1723,
+        "p50": 94.6676,
+        "p95": 102.9711,
+        "p99": 103.5319,
+        "max": 103.6721
+      },
+      "burstTotalMs": {
+        "samples": [
+          350.7194,
+          263.0475,
+          271.9957,
+          255.1119,
+          291.8375,
+          255.5405,
+          280.3574
+        ],
+        "min": 255.1119,
+        "p50": 271.9957,
+        "p95": 333.0548,
+        "p99": 347.1864,
+        "max": 350.7194
+      },
+      "reqP50Ms": {
+        "samples": [
+          1.4978,
+          1.0812,
+          1.1368,
+          0.984,
+          1.1818,
+          1.0859,
+          1.1013
+        ],
+        "min": 0.984,
+        "p50": 1.1013,
+        "p95": 1.403,
+        "p99": 1.4788,
+        "max": 1.4978
+      },
+      "reqP99Ms": {
+        "samples": [
+          4.9701,
+          3.4975,
+          3.5386,
+          3.9905,
+          5.1997,
+          3.7752,
+          5.6197
+        ],
+        "min": 3.4975,
+        "p50": 3.9905,
+        "p95": 5.4937,
+        "p99": 5.5945,
+        "max": 5.6197
+      },
+      "peakRssKib": {
+        "samples": [
+          34928,
+          34896,
+          34904,
+          34932,
+          32616,
+          34924,
+          34920
+        ],
+        "min": 32616,
+        "p50": 34920,
+        "p95": 34930.8,
+        "p99": 34931.76,
+        "max": 34932
+      }
+    },
+    "ratios": {
+      "startupSpeedupNativeOverNode": 20.253,
+      "burstSpeedupNativeOverNode": 1.259,
+      "p50SpeedupNativeOverNode": 1.192,
+      "p99SpeedupNativeOverNode": 1.287,
+      "rssReductionNodeOverNative": 35.926,
+      "binaryRatioNodeOverNative": 970
+    }
+  },
+  "rtensor_cli": {
+    "computeArgs": [
+      "--dim",
+      "16",
+      "--layers",
+      "2",
+      "--seed",
+      "42",
+      "--iters",
+      "50"
+    ],
+    "coldArgs": [
+      "--dim",
+      "16",
+      "--layers",
+      "2",
+      "--seed",
+      "42",
+      "--iters",
+      "1"
+    ],
+    "parityVerifiedTrials": 7,
+    "outputSha256": "0dc20c2efc1cca6ea0d9af482dda30672a8e5808fb9e49691662f05757eb4261",
+    "native": {
+      "binaryBytes": 48576,
+      "coldStartupMs": {
+        "samples": [
+          2.9521,
+          3.1557,
+          3.1048,
+          2.9845,
+          3.1122,
+          2.6919,
+          2.7505
+        ],
+        "min": 2.6919,
+        "p50": 2.9845,
+        "p95": 3.1427,
+        "p99": 3.1531,
+        "max": 3.1557
+      },
+      "coldPeakRssKib": {
+        "samples": [
+          640,
+          640,
+          640,
+          640,
+          640,
+          640,
+          640
+        ],
+        "min": 640,
+        "p50": 640,
+        "p95": 640,
+        "p99": 640,
+        "max": 640
+      },
+      "computeMs": {
+        "samples": [
+          8.7895,
+          11.675,
+          9.7588,
+          9.8165,
+          7.8934,
+          8.3701,
+          11.4366
+        ],
+        "min": 7.8934,
+        "p50": 9.7588,
+        "p95": 11.6035,
+        "p99": 11.6607,
+        "max": 11.675
+      },
+      "computePeakRssKib": {
+        "samples": [
+          640,
+          640,
+          640,
+          640,
+          640,
+          640,
+          640
+        ],
+        "min": 640,
+        "p50": 640,
+        "p95": 640,
+        "p99": 640,
+        "max": 640
+      }
+    },
+    "node": {
+      "runtimeBinaryBytes": 124909296,
+      "scriptBytes": 6129,
+      "coldStartupMs": {
+        "samples": [
+          77.3858,
+          77.2211,
+          85.2382,
+          74.7974,
+          81.2276,
+          69.8103,
+          79.0291
+        ],
+        "min": 69.8103,
+        "p50": 77.3858,
+        "p95": 84.0351,
+        "p99": 84.9976,
+        "max": 85.2382
+      },
+      "coldPeakRssKib": {
+        "samples": [
+          25584,
+          25584,
+          25592,
+          25588,
+          25592,
+          25588,
+          25588
+        ],
+        "min": 25584,
+        "p50": 25588,
+        "p95": 25592,
+        "p99": 25592,
+        "max": 25592
+      },
+      "computeMs": {
+        "samples": [
+          125.8166,
+          87.8215,
+          100.676,
+          99.2483,
+          116.4966,
+          104.8561,
+          116.5631
+        ],
+        "min": 87.8215,
+        "p50": 104.8561,
+        "p95": 123.0406,
+        "p99": 125.2614,
+        "max": 125.8166
+      },
+      "computePeakRssKib": {
+        "samples": [
+          31420,
+          31864,
+          31296,
+          31860,
+          31988,
+          31860,
+          31732
+        ],
+        "min": 31296,
+        "p50": 31860,
+        "p95": 31950.8,
+        "p99": 31980.56,
+        "max": 31988
+      }
+    },
+    "ratios": {
+      "coldStartupSpeedupNativeOverNode": 25.929,
+      "computeSpeedupNativeOverNode": 10.745,
+      "rssReductionNodeOverNative": 49.781,
+      "binaryRatioNodeOverNative": 2571.4
+    }
+  }
+}
