@@ -129,6 +129,16 @@ const STDLIB_MODULE_META = Object.freeze({
 const STDLIB_MODULE_NAMES = Object.freeze(Object.keys(STDLIB_MODULE_META));
 
 const STDLIB_STAGE4_MODULE_META = Object.freeze({
+  args: {
+    file: 'stdlib/stage4/args.runelle',
+    summary: 'Declarative CLI argument, flag, option, and subcommand parser (`args_new`, `args_add_flag`, `args_add_opt`, `args_add_subcmd`, `args_parse_argv`, `args_format_help`).',
+    capabilities: ['env', 'heap'],
+  },
+  btree_db: {
+    file: 'stdlib/stage4/btree_db.runelle',
+    summary: 'Embedded ACID paged B+tree key-value database with 4,096 B CRC-checked pages, transactions, range scans, compaction, and WAL crash recovery.',
+    capabilities: ['fs', 'heap', 'proc'],
+  },
   buf: {
     file: 'stdlib/stage4/buf.runelle',
     summary: 'Growable checked byte buffer / string builder (`buf_new`, `buf_push_str`, `buf_push_byte`, `buf_push_i32`, `buf_to_str`).',
@@ -139,6 +149,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Chrome DevTools Protocol (CDP) browser automation client built on HTTP, WebSocket, and JSON DOM.',
     capabilities: ['clock', 'heap', 'net'],
   },
+  compress: {
+    file: 'stdlib/stage4/compress.runelle',
+    summary: 'IEEE CRC32, RFC 1951 Deflate/Inflate (incl. dynamic Huffman), and RFC 1952 Gzip codecs.',
+    capabilities: ['heap'],
+  },
+  crypto: {
+    file: 'stdlib/stage4/crypto.runelle',
+    summary: 'Constant-time equality, hex codecs, RFC 4231 HMAC-SHA256, RFC 6070 PBKDF2-HMAC-SHA256, and RFC 8439 ChaCha20-Poly1305 AEAD.',
+    capabilities: ['heap'],
+  },
   event_loop: {
     file: 'stdlib/stage4/event_loop.runelle',
     summary: 'Portable non-blocking TCP I/O and timer event loop (`ev_new`, `ev_poll`, `ev_timer_add`, `ev_write_all_nb`) over epoll/kqueue/WSAPoll.',
@@ -148,6 +168,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     file: 'stdlib/stage4/generics.runelle',
     summary: 'Stage-4.5 generic containers and combinators (`Option<T>`, `Result<T, E>`, `VecOf<T>`, `MapOf<K, V>`) lowered by `runellec4-front.runelle`.',
     capabilities: ['heap'],
+  },
+  gpu: {
+    file: 'stdlib/stage4/gpu.runelle',
+    summary: 'Dynamic CUDA Driver API (`dlopen`) PTX offload wrappers and CPU fallback helpers over `runtime-stage4-cuda.c`.',
+    capabilities: ['heap', 'media'],
+  },
+  gui: {
+    file: 'stdlib/stage4/gui.runelle',
+    summary: 'Cross-platform 2D framebuffer windowing, input events, P6 PPM export, and PCM16/WAV audio wrappers over `runtime-stage4-gui.c`.',
+    capabilities: ['media'],
   },
   hash: {
     file: 'stdlib/stage4/hash.runelle',
@@ -214,6 +244,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Pure-Runelle deterministic property-based testing and shrinking harness (splitmix32 PRNG).',
     capabilities: ['heap', 'io'],
   },
+  regex: {
+    file: 'stdlib/stage4/regex.runelle',
+    summary: 'Linear-time Thompson NFA regular expression compiler, matcher, range finder, and `regex_replace_all` (ReDoS-immune).',
+    capabilities: ['heap'],
+  },
   str: {
     file: 'stdlib/stage4/str.runelle',
     summary: 'Dynamic safe byte strings (`str_from_lit`, `str_len`, `str_byte`, `str_concat`, `str_eq`, `str_slice`, `str_find`, `str_from_i32`, `str_to_i32`).',
@@ -228,6 +263,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     file: 'stdlib/stage4/thread.runelle',
     summary: 'Native OS threads and bounded worker pool (`thread_spawn`, `thread_join`, `pool_*`).',
     capabilities: ['thread'],
+  },
+  toml_csv: {
+    file: 'stdlib/stage4/toml_csv.runelle',
+    summary: 'RFC 4180 CSV parser/encoder and TOML v1.0 parser/encoder with duplicate-key and syntax diagnostics.',
+    capabilities: ['heap'],
   },
   vec: {
     file: 'stdlib/stage4/vec.runelle',

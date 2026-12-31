@@ -2124,11 +2124,72 @@ function buildWorkspaceIndex(fileEntries, prevIndex = null) {
     }
   }
 
+  // Check whether the global symbol table (ids, kinds, exports, modules, variants, traits)
+  // is identical to prevIndex; when true, unchanged files keep exact identical resolved deps.
+  let symbolTableUnchanged = false;
+  if (hasPrev && Object.keys(prevIndex.files).length === parsedFiles.length) {
+    const prevDefKeys = Object.keys(prevIndex.defs);
+    if (prevDefKeys.length === allDefs.size) {
+      symbolTableUnchanged = true;
+      for (const pf of parsedFiles) {
+        const pfn = prevIndex.files[pf.file];
+        if (!pfn || pfn.moduleName !== pf.moduleName) {
+          symbolTableUnchanged = false;
+          break;
+        }
+      }
+      if (symbolTableUnchanged) {
+        for (const id of prevDefKeys) {
+          const pd = prevIndex.defs[id];
+          const cd = allDefs.get(id);
+          if (!cd ||
+              pd.name !== cd.name ||
+              pd.kind !== cd.kind ||
+              pd.exported !== cd.exported ||
+              pd.moduleName !== cd.moduleName ||
+              pd.traitName !== cd.traitName ||
+              pd.file !== cd.file ||
+              pd.mode !== cd.mode) {
+            symbolTableUnchanged = false;
+            break;
+          }
+          const pv = pd.variants || [];
+          const cv = cd.variants || [];
+          if (pv.length !== cv.length) { symbolTableUnchanged = false; break; }
+          for (let vi = 0; vi < pv.length; vi++) {
+            if (pv[vi].name !== cv[vi].name) { symbolTableUnchanged = false; break; }
+          }
+          if (!symbolTableUnchanged) break;
+        }
+      }
+    }
+  }
+
   // Resolve dependencies for each definition
   const resolvedDeps = new Map(); // defId -> sorted [targetId | 'unresolved::...']
   const adjacency = new Map();    // defId -> sorted [targetDefId] (workspace nodes only)
 
   for (const pf of parsedFiles) {
+    const prevFile = symbolTableUnchanged ? prevIndex.files[pf.file] : null;
+    if (prevFile && prevFile.contentHash === files[pf.file].contentHash) {
+      let reusedAll = true;
+      for (const def of pf.definitions) {
+        const pd = prevIndex.defs[def.id];
+        if (!pd || !Array.isArray(pd.deps)) { reusedAll = false; break; }
+      }
+      if (reusedAll) {
+        for (const def of pf.definitions) {
+          const deps = prevIndex.defs[def.id].deps;
+          resolvedDeps.set(def.id, deps);
+          const adj = [];
+          for (let di = 0; di < deps.length; di++) {
+            if (allDefs.has(deps[di])) adj.push(deps[di]);
+          }
+          adjacency.set(def.id, adj);
+        }
+        continue;
+      }
+    }
     const fMap = defsByFile.get(pf.file);
     const fvMap = variantsByFile.get(pf.file);
 
@@ -2323,9 +2384,32 @@ function buildWorkspaceIndex(fileEntries, prevIndex = null) {
       const u = comp[0];
       const def = allDefs.get(u);
       const deps = resolvedDeps.get(u) || [];
-      const depEntries = deps.map(v => `${v}=${transitiveHashes.get(v) || 'MISSING:' + v}`);
-      const txHash = sha256Hex(`tx:v1|${def.bodyHash}|${depEntries.join(',')}`);
-      transitiveHashes.set(u, txHash);
+      const prevDef = hasPrev ? prevIndex.defs[u] : null;
+      const prevScc = prevDef && prevIndex.sccs ? prevIndex.sccs[prevDef.sccId] : null;
+      let canReuse = Boolean(
+        prevDef &&
+        prevDef.transitiveHash &&
+        prevScc && !prevScc.cyclic &&
+        prevDef.bodyHash === def.bodyHash &&
+        Array.isArray(prevDef.deps) &&
+        prevDef.deps.length === deps.length,
+      );
+      if (canReuse) {
+        for (let di = 0; di < deps.length; di++) {
+          const v = deps[di];
+          if (prevDef.deps[di] !== v) { canReuse = false; break; }
+          const curH = transitiveHashes.get(v);
+          const oldH = prevIndex.defs[v]?.transitiveHash;
+          if (curH !== oldH) { canReuse = false; break; }
+        }
+      }
+      if (canReuse) {
+        transitiveHashes.set(u, prevDef.transitiveHash);
+      } else {
+        const depEntries = deps.map(v => `${v}=${transitiveHashes.get(v) || 'MISSING:' + v}`);
+        const txHash = sha256Hex(`tx:v1|${def.bodyHash}|${depEntries.join(',')}`);
+        transitiveHashes.set(u, txHash);
+      }
     } else {
       // Deterministic SCC fixed-point hashing:
       // 1. Canonical SCC digest over all sorted members + internal edges + external transitive hashes

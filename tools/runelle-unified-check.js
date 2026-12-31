@@ -512,6 +512,41 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'apps/stage4/flagship-apps.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage5-v2-beat-cr',
+      label: 'tests/stage5-v2-beat-cr.test.js (Stage-5 v2 range analysis, loop versioning, XMM hoisting, ARM64/Win64 opt)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-v2-beat-cr.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'zero-node-toolchain',
+      label: 'tests/zero-node-toolchain.test.js (Zero-Node native runelle-lsp & Ed25519 runelle-registry)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/zero-node-toolchain.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage5-unified-stdlib',
+      label: 'tests/stage5-unified-stdlib.test.js (runellec5-unified driver + regex/crypto/compress/toml_csv/btree_db/args)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-unified-stdlib.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'rllm',
+      label: 'tests/rllm.test.js (Pure-Runelle GGUF v3 Q8_0 Transformer engine + dlopen CUDA runtime + PTX)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/rllm.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'native-gui-bindgen',
+      label: 'tests/native-gui-bindgen.test.js (Cross-platform 2D GUI/PCM audio runtime + pure-Runelle C bindgen)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/native-gui-bindgen.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {

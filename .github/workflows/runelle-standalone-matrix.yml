@@ -131,6 +131,18 @@ jobs:
           set -euo pipefail
           node tools/ci/stage4-cross-opt-verify.js --emit-bundle stage4-cross-opt-bundle
 
+      - name: Emit and verify Stage-5 v2 fast cross-OS bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage5-cross-fast-verify.js --emit-bundle stage5-cross-fast-bundle
+          node tools/ci/stage5-cross-fast-verify.js --target linux-x64 --verify-bundle stage5-cross-fast-bundle
+
+      - name: Emit and verify Stage-4 GUI/audio cross-OS bundle
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-gui-cross-verify.js --emit-bundle stage4-gui-bundle
+          node tools/ci/stage4-gui-cross-verify.js --target linux-x64 --verify-bundle stage4-gui-bundle
+
       - name: Upload Stage-4 cross-OS object bundle
         uses: actions/upload-artifact@v4
         with:
@@ -176,6 +188,22 @@ jobs:
         with:
           name: stage4-cross-opt-bundle
           path: stage4-cross-opt-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-5 v2 fast cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage5-cross-fast-bundle
+          path: stage5-cross-fast-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-4 GUI/audio cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-gui-bundle
+          path: stage4-gui-bundle
           retention-days: 1
           if-no-files-found: error
 
@@ -251,6 +279,18 @@ jobs:
           name: stage4-cross-opt-bundle
           path: stage4-cross-opt-bundle
 
+      - name: Download Stage-5 v2 fast cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage5-cross-fast-bundle
+          path: stage5-cross-fast-bundle
+
+      - name: Download Stage-4 GUI/audio cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-gui-bundle
+          path: stage4-gui-bundle
+
       - name: Emit Win64 PE/COFF objects and verify native MSVC execution parity
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -285,6 +325,16 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/ci/stage4-cross-opt-verify.js --target win64-coff --verify-bundle stage4-cross-opt-bundle
+
+      - name: Link and natively execute Stage-5 v2 fast Win64 workload via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage5-cross-fast-verify.js --target win64-coff --verify-bundle stage5-cross-fast-bundle
+
+      - name: Link and natively execute Stage-4 GUI/audio Win64 workloads via MSVC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/ci/stage4-gui-cross-verify.js --target win64-coff --verify-bundle stage4-gui-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Windows
         run: |
@@ -356,6 +406,18 @@ jobs:
           name: stage4-cross-opt-bundle
           path: stage4-cross-opt-bundle
 
+      - name: Download Stage-5 v2 fast cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage5-cross-fast-bundle
+          path: stage5-cross-fast-bundle
+
+      - name: Download Stage-4 GUI/audio cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-gui-bundle
+          path: stage4-gui-bundle
+
       - name: Emit Mach-O arm64 objects and verify native Apple Silicon parity
         run: |
           set -euo pipefail
@@ -390,6 +452,16 @@ jobs:
         run: |
           set -euo pipefail
           node tools/ci/stage4-cross-opt-verify.js --target arm64-macho --verify-bundle stage4-cross-opt-bundle
+
+      - name: Link and natively execute Stage-5 v2 fast Mach-O ARM64 workload on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage5-cross-fast-verify.js --target arm64-macho --verify-bundle stage5-cross-fast-bundle
+
+      - name: Link and natively execute Stage-4 GUI/audio Mach-O ARM64 workloads on Apple Silicon
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-gui-cross-verify.js --target arm64-macho --verify-bundle stage4-gui-bundle
 
       - name: Run tools/runelle-native.js CLI tests on macOS ARM64
         run: |
@@ -466,6 +538,18 @@ jobs:
           name: stage4-cross-opt-bundle
           path: stage4-cross-opt-bundle
 
+      - name: Download Stage-5 v2 fast cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage5-cross-fast-bundle
+          path: stage5-cross-fast-bundle
+
+      - name: Download Stage-4 GUI/audio cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: stage4-gui-bundle
+          path: stage4-gui-bundle
+
       - name: Emit ELF64 AArch64 objects and verify native Linux ARM64 parity
         run: |
           set -euo pipefail
@@ -500,6 +584,16 @@ jobs:
         run: |
           set -euo pipefail
           node tools/ci/stage4-cross-opt-verify.js --target arm64-elf --verify-bundle stage4-cross-opt-bundle
+
+      - name: Link and natively execute Stage-5 v2 fast ELF64 ARM64 workload on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage5-cross-fast-verify.js --target arm64-elf --verify-bundle stage5-cross-fast-bundle
+
+      - name: Link and natively execute Stage-4 GUI/audio ELF64 ARM64 workloads on Linux ARM64
+        run: |
+          set -euo pipefail
+          node tools/ci/stage4-gui-cross-verify.js --target arm64-elf --verify-bundle stage4-gui-bundle
 
       - name: Run tools/runelle-native.js CLI tests on Linux ARM64
         run: |

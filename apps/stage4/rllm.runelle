@@ -15,7 +15,7 @@
 //
 // Built with stdlib/stage4/{mem,buf,io,gpu}.runelle.
 
-//@needs env, fs, heap, io
+//@needs env, fs, heap, io, media, proc
 program
 
 const I32_MIN: Int = -2147483648
