@@ -1,0 +1,2640 @@
+// Runelle Stage-4 Self-Hosted C-Header Binding & Safe C-Shim Generator
+// (100% pure Stage-4 Runelle — zero Node, zero Python, zero libclang)
+//
+// Compiles natively with rc4_3 and rc4opt_3 (linked with runtime-stage4.o).
+// Parses C .h headers (comments, #define integer constants, enum/typedef enum,
+// typedef struct, opaque handles, const/unsigned/stdint/size_t/char*/void*,
+// multi-line prototypes, extern "C", attributes) and emits:
+//   - Valid Stage-4 Runelle module in Standard (--dialect standard) or
+//     Spell (--dialect spell) syntax
+//   - Optional safe C11 handle-marshaling shim (--emit-c-shim <out.c>) that
+//     strictly bridges Runelle r4_len/r4_get8/r4_set8/r4_get32/r4_set32/r4_alloc
+//     handles to C pointers and keeps opaque pointers in a generational table.
+//
+// Usage:
+//   runelle-bindgen [--dialect standard|spell] [--module <name>]
+//                   [--prefix <pfx>] [--include <hdr.h>]
+//                   [--emit-c-shim <out.c>] [-o <out.runelle>]
+//                   [--in <header.h> | <header.h> | -]
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+
+// ============================================================================
+// Constants (Token kinds, Type kinds, Context slots)
+// ============================================================================
+
+const TK_EOF: Int = 0
+const TK_IDENT: Int = 1
+const TK_INT: Int = 2
+const TK_STR: Int = 3
+const TK_CHAR: Int = 4
+const TK_ELLIPSIS: Int = 300
+
+const TY_VOID: Int = 0
+const TY_INT: Int = 1
+const TY_FLOAT: Int = 2
+const TY_DOUBLE: Int = 3
+const TY_CSTR: Int = 4
+const TY_BYTES: Int = 5
+const TY_STRUCT_VAL: Int = 6
+const TY_STRUCT_PTR: Int = 7
+const TY_OPAQUE: Int = 8
+const TY_UNSUPPORTED: Int = 9
+
+// Integer detail tags (for C shim casts)
+const D_I32: Int = 0
+const D_U32: Int = 1
+const D_I8: Int = 2
+const D_U8: Int = 3
+const D_I16: Int = 4
+const D_U16: Int = 5
+const D_I64: Int = 6
+const D_U64: Int = 7
+const D_SIZE: Int = 8
+const D_SSIZE: Int = 9
+const D_BOOL: Int = 10
+const D_CHAR: Int = 11
+const D_INT: Int = 12
+const D_UINT: Int = 13
+const D_LONG: Int = 14
+const D_ULONG: Int = 15
+
+// Context slots (ctx = r4_alloc(64 * 4))
+const C_SRC: Int = 0
+const C_SRC_LEN: Int = 1
+const C_POS: Int = 2
+const C_LINE: Int = 3
+const C_AT_BOL: Int = 4
+const C_SKIP_DEPTH: Int = 5
+const C_EXTERN_C_DEPTH: Int = 6
+const C_TOK_KIND: Int = 7
+const C_TOK_OFF: Int = 8
+const C_TOK_LEN: Int = 9
+const C_TOK_VAL: Int = 10
+const C_TOK_SYM: Int = 11
+
+const C_POOL: Int = 12
+const C_SYM_OFF: Int = 13
+const C_SYM_LEN: Int = 14
+const C_SYM_NEXT: Int = 15
+const C_SYM_HEAD: Int = 16
+
+const C_CONST_SYM: Int = 17
+const C_CONST_VAL: Int = 18
+
+const C_TD_SYM: Int = 19
+const C_TD_KIND: Int = 20
+const C_TD_DETAIL: Int = 21
+const C_TD_CONST: Int = 22
+const C_TD_CTYPE: Int = 23
+
+const C_ST_SYM: Int = 24
+const C_ST_FSTART: Int = 25
+const C_ST_FCOUNT: Int = 26
+const C_ST_SCALAR: Int = 27
+const C_ST_COMPLETE: Int = 28
+const C_ST_USED_UNM: Int = 29
+const C_ST_USED_MAR: Int = 30
+
+const C_SF_SYM: Int = 31
+const C_SF_KIND: Int = 32
+const C_SF_DETAIL: Int = 33
+const C_SF_CTYPE: Int = 34
+const C_SF_ARRLEN: Int = 35
+
+const C_FN_SYM: Int = 36
+const C_FN_RKIND: Int = 37
+const C_FN_RDET: Int = 38
+const C_FN_RCONST: Int = 39
+const C_FN_RCTYPE: Int = 40
+const C_FN_PSTART: Int = 41
+const C_FN_PCOUNT: Int = 42
+const C_FN_SKIP: Int = 43
+
+const C_FP_SYM: Int = 44
+const C_FP_KIND: Int = 45
+const C_FP_DET: Int = 46
+const C_FP_CONST: Int = 47
+const C_FP_CTYPE: Int = 48
+
+const C_DIALECT: Int = 49       // 0 = standard, 1 = spell
+const C_MOD_H: Int = 50
+const C_PFX_H: Int = 51
+const C_INC_H: Int = 52
+const C_OUT_PATH_H: Int = 53
+const C_SHIM_PATH_H: Int = 54
+const C_NEED_HELPERS: Int = 55  // bitmask: 1=cstr_in, 2=cstr_out, 4=bytes, 8=opaque, 16=f32
+const C_SAVED_END: Int = 56     // temp bound for directive sub-lexer (-1 = full src)
+const C_IS_DIR_LEX: Int = 57    // 1 while lexing a #define expression
+const C_CONST_HASH_HEAD: Int = 58
+const C_ST_IS_TAG: Int = 59     // 1 if typedef'd struct has alias vs tag
+const C_ST_TAG: Int = 60
+
+// ============================================================================
+// Context, Diagnostics, Growable Byte Buffer & i32 Vector
+// ============================================================================
+
+fn cg(ctx: Int, slot: Int) -> Int { return r4_get32(ctx, slot) }
+fn cs(ctx: Int, slot: Int, val: Int) -> Int { return r4_set32(ctx, slot, val) }
+
+fn fail_msg(msg_h: Int) -> Int {
+  r4_eprint_h("runelle-bindgen error: ")
+  r4_eprint_h(msg_h)
+  r4_eprint_h("\n")
+  geis 0 == 1
+  return 0
+}
+
+fn b_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 32 { cap = 32 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn b_ensure(b: Int, needed: Int) -> Int {
+  geis needed >= 0
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 67108864 { cap = needed } else { cap = cap * 2 }
+    }
+    let nd = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, nd)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+fn b_len(b: Int) -> Int { return r4_get32(b, 1) }
+fn b_data(b: Int) -> Int { return r4_get32(b, 0) }
+fn b_clear(b: Int) -> Int { return r4_set32(b, 1, 0) }
+
+fn b_push(b: Int, ch: Int) -> Int {
+  let ln = r4_get32(b, 1)
+  b_ensure(b, ln + 1)
+  r4_set8(r4_get32(b, 0), ln, ch & 255)
+  r4_set32(b, 1, ln + 1)
+  return ln
+}
+
+fn b_push_slice(b: Int, src: Int, off: Int, ln: Int) -> Int {
+  if ln <= 0 { return 0 }
+  let cur = r4_get32(b, 1)
+  b_ensure(b, cur + ln)
+  r4_copy(r4_get32(b, 0), cur, src, off, ln)
+  r4_set32(b, 1, cur + ln)
+  return ln
+}
+
+fn b_push_h(b: Int, s: Int) -> Int {
+  return b_push_slice(b, s, 0, r4_len(s))
+}
+
+fn b_push_i32(b: Int, val: Int) -> Int {
+  if val == 0 {
+    b_push(b, 48)
+    return 0
+  }
+  if val == -2147483647 - 1 {
+    b_push_h(b, "(-2147483647 - 1)")
+    return 0
+  }
+  let mut v = val
+  if v < 0 {
+    b_push(b, 45)
+    v = -v
+  }
+  let tmp = r4_alloc(16)
+  let mut n = 0
+  while v > 0 {
+    r4_set8(tmp, n, 48 + (v % 10))
+    v = v / 10
+    n = n + 1
+  }
+  let mut i = n - 1
+  while i >= 0 {
+    b_push(b, r4_get8(tmp, i))
+    i = i - 1
+  }
+  r4_free(tmp)
+  return 0
+}
+
+fn b_take_str(b: Int) -> Int {
+  let ln = r4_get32(b, 1)
+  let out = r4_alloc(ln)
+  if ln > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, ln)
+  }
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return out
+}
+
+fn iv_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 16 { cap = 16 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap * 4)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn iv_len(v: Int) -> Int { return r4_get32(v, 1) }
+fn iv_get(v: Int, idx: Int) -> Int {
+  geis idx >= 0 && idx < r4_get32(v, 1)
+  return r4_get32(r4_get32(v, 0), idx)
+}
+fn iv_set(v: Int, idx: Int, val: Int) -> Int {
+  geis idx >= 0 && idx < r4_get32(v, 1)
+  return r4_set32(r4_get32(v, 0), idx, val)
+}
+
+fn iv_push(v: Int, val: Int) -> Int {
+  let ln = r4_get32(v, 1)
+  let mut cap = r4_get32(v, 2)
+  if ln >= cap {
+    cap = cap * 2
+    let nd = r4_realloc(r4_get32(v, 0), cap * 4)
+    r4_set32(v, 0, nd)
+    r4_set32(v, 2, cap)
+  }
+  r4_set32(r4_get32(v, 0), ln, val)
+  r4_set32(v, 1, ln + 1)
+  return ln
+}
+
+// ============================================================================
+// Character Predicates, String Pool & Symbol Interner
+// ============================================================================
+
+fn is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { return 1 }
+  return 0
+}
+fn is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+fn is_alnum(c: Int) -> Int {
+  if is_alpha(c) != 0 || is_digit(c) != 0 { return 1 }
+  return 0
+}
+fn is_hex(c: Int) -> Int {
+  if is_digit(c) != 0 || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) { return 1 }
+  return 0
+}
+fn hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  return -1
+}
+fn is_hspace(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 || c == 12 || c == 11 { return 1 }
+  return 0
+}
+
+fn sl_eq_buf(buf1: Int, off1: Int, len1: Int, buf2: Int, off2: Int, len2: Int) -> Int {
+  if len1 != len2 { return 0 }
+  let mut i = 0
+  while i < len1 {
+    if r4_get8(buf1, off1 + i) != r4_get8(buf2, off2 + i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn h_eq(a: Int, b: Int) -> Int {
+  return sl_eq_buf(a, 0, r4_len(a), b, 0, r4_len(b))
+}
+
+fn sym_hash_buf(buf: Int, off: Int, ln: Int) -> Int {
+  let mut h = 0
+  let mut i = 0
+  while i < ln {
+    h = ((h & 33554431) * 33 + r4_get8(buf, off + i)) & 1023
+    i = i + 1
+  }
+  return h
+}
+
+fn sym_intern_buf(ctx: Int, buf: Int, off: Int, ln: Int) -> Int {
+  let h = sym_hash_buf(buf, off, ln)
+  let heads = cg(ctx, C_SYM_HEAD)
+  let pool = cg(ctx, C_POOL)
+  let pdata = b_data(pool)
+  let soff = cg(ctx, C_SYM_OFF)
+  let slen = cg(ctx, C_SYM_LEN)
+  let snext = cg(ctx, C_SYM_NEXT)
+  let mut cur = r4_get32(heads, h)
+  while cur != 0 {
+    let id = cur - 1
+    if sl_eq_buf(pdata, iv_get(soff, id), iv_get(slen, id), buf, off, ln) != 0 {
+      return id
+    }
+    cur = iv_get(snext, id)
+  }
+  let id = iv_len(soff)
+  let po = b_len(pool)
+  b_push_slice(pool, buf, off, ln)
+  iv_push(soff, po)
+  iv_push(slen, ln)
+  iv_push(snext, r4_get32(heads, h))
+  r4_set32(heads, h, id + 1)
+  return id
+}
+
+fn sym_intern_h(ctx: Int, s: Int) -> Int {
+  return sym_intern_buf(ctx, s, 0, r4_len(s))
+}
+
+fn sym_eq_h(ctx: Int, sym: Int, s: Int) -> Int {
+  if sym < 0 { return 0 }
+  let pool = cg(ctx, C_POOL)
+  let off = iv_get(cg(ctx, C_SYM_OFF), sym)
+  let ln = iv_get(cg(ctx, C_SYM_LEN), sym)
+  return sl_eq_buf(b_data(pool), off, ln, s, 0, r4_len(s))
+}
+
+fn b_push_sym(ctx: Int, b: Int, sym: Int) -> Int {
+  if sym < 0 { return 0 }
+  let pool = cg(ctx, C_POOL)
+  let off = iv_get(cg(ctx, C_SYM_OFF), sym)
+  let ln = iv_get(cg(ctx, C_SYM_LEN), sym)
+  return b_push_slice(b, b_data(pool), off, ln)
+}
+
+fn sym_starts_with(ctx: Int, sym: Int, pfx_h: Int) -> Int {
+  if sym < 0 { return 0 }
+  let ln = iv_get(cg(ctx, C_SYM_LEN), sym)
+  let pl = r4_len(pfx_h)
+  if ln < pl { return 0 }
+  let off = iv_get(cg(ctx, C_SYM_OFF), sym)
+  return sl_eq_buf(b_data(cg(ctx, C_POOL)), off, pl, pfx_h, 0, pl)
+}
+
+fn sym_ends_with(ctx: Int, sym: Int, sfx_h: Int) -> Int {
+  if sym < 0 { return 0 }
+  let ln = iv_get(cg(ctx, C_SYM_LEN), sym)
+  let sl = r4_len(sfx_h)
+  if ln < sl { return 0 }
+  let off = iv_get(cg(ctx, C_SYM_OFF), sym)
+  return sl_eq_buf(b_data(cg(ctx, C_POOL)), off + ln - sl, sl, sfx_h, 0, sl)
+}
+
+// Check if an identifier collides with a Runelle Standard/Spell keyword or builtin.
+fn is_runelle_kw(ctx: Int, sym: Int) -> Int {
+  if sym_eq_h(ctx, sym, "fn") != 0 || sym_eq_h(ctx, sym, "art") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "let") != 0 || sym_eq_h(ctx, sym, "bind") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "mut") != 0 || sym_eq_h(ctx, sym, "set") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "if") != 0 || sym_eq_h(ctx, sym, "else") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "while") != 0 || sym_eq_h(ctx, sym, "break") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "continue") != 0 || sym_eq_h(ctx, sym, "return") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "match") != 0 || sym_eq_h(ctx, sym, "geis") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "const") != 0 || sym_eq_h(ctx, sym, "rune") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "struct") != 0 || sym_eq_h(ctx, sym, "form") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "enum") != 0 || sym_eq_h(ctx, sym, "aspect") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "extern") != 0 || sym_eq_h(ctx, sym, "module") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "domain") != 0 || sym_eq_h(ctx, sym, "system") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "program") != 0 || sym_eq_h(ctx, sym, "import") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "access") != 0 || sym_eq_h(ctx, sym, "export") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "grant") != 0 || sym_eq_h(ctx, sym, "invoke") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "true") != 0 || sym_eq_h(ctx, sym, "false") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "read") != 0 || sym_eq_h(ctx, sym, "write") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "get") != 0 || sym_eq_h(ctx, sym, "put") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "abort") != 0 || sym_eq_h(ctx, sym, "add") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "sub") != 0 || sym_eq_h(ctx, sym, "mul") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "div") != 0 || sym_eq_h(ctx, sym, "rem") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "mod") != 0 || sym_eq_h(ctx, sym, "eq") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "lt") != 0 || sym_eq_h(ctx, sym, "not") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "band") != 0 || sym_eq_h(ctx, sym, "bor") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "bxor") != 0 || sym_eq_h(ctx, sym, "shl") != 0 { return 1 }
+  if sym_eq_h(ctx, sym, "shr") != 0 || sym_eq_h(ctx, sym, "_") != 0 { return 1 }
+  return 0
+}
+
+fn b_push_safe_sym(ctx: Int, b: Int, sym: Int) -> Int {
+  b_push_sym(ctx, b, sym)
+  if is_runelle_kw(ctx, sym) != 0 {
+    b_push(b, 95)
+  }
+  return 0
+}
+
+// ============================================================================
+// Tables: Constants, Typedefs, Structs, Functions
+// ============================================================================
+
+fn find_const(ctx: Int, sym: Int) -> Int {
+  let cs_v = cg(ctx, C_CONST_SYM)
+  let mut i = iv_len(cs_v) - 1
+  while i >= 0 {
+    if iv_get(cs_v, i) == sym { return i }
+    i = i - 1
+  }
+  return -1
+}
+
+fn add_const(ctx: Int, sym: Int, val: Int) -> Int {
+  if sym < 0 { return -1 }
+  if find_const(ctx, sym) >= 0 { return 0 }
+  iv_push(cg(ctx, C_CONST_SYM), sym)
+  iv_push(cg(ctx, C_CONST_VAL), val)
+  return 1
+}
+
+fn find_typedef(ctx: Int, sym: Int) -> Int {
+  let v = cg(ctx, C_TD_SYM)
+  let mut i = iv_len(v) - 1
+  while i >= 0 {
+    if iv_get(v, i) == sym { return i }
+    i = i - 1
+  }
+  return -1
+}
+
+fn add_typedef(ctx: Int, sym: Int, kind: Int, detail: Int, is_const: Int, ctype_sym: Int) -> Int {
+  let old = find_typedef(ctx, sym)
+  if old >= 0 {
+    iv_set(cg(ctx, C_TD_KIND), old, kind)
+    iv_set(cg(ctx, C_TD_DETAIL), old, detail)
+    iv_set(cg(ctx, C_TD_CONST), old, is_const)
+    iv_set(cg(ctx, C_TD_CTYPE), old, ctype_sym)
+    return old
+  }
+  let idx = iv_push(cg(ctx, C_TD_SYM), sym)
+  iv_push(cg(ctx, C_TD_KIND), kind)
+  iv_push(cg(ctx, C_TD_DETAIL), detail)
+  iv_push(cg(ctx, C_TD_CONST), is_const)
+  iv_push(cg(ctx, C_TD_CTYPE), ctype_sym)
+  return idx
+}
+
+fn find_struct(ctx: Int, sym: Int) -> Int {
+  let v = cg(ctx, C_ST_SYM)
+  let tv = cg(ctx, C_ST_TAG)
+  let mut i = iv_len(v) - 1
+  while i >= 0 {
+    if iv_get(v, i) == sym || iv_get(tv, i) == sym { return i }
+    i = i - 1
+  }
+  return -1
+}
+
+fn add_struct(ctx: Int, name_sym: Int, tag_sym: Int, fstart: Int, fcount: Int, scalar: Int, complete: Int) -> Int {
+  let mut old = -1
+  if tag_sym >= 0 { old = find_struct(ctx, tag_sym) }
+  if old < 0 && name_sym >= 0 { old = find_struct(ctx, name_sym) }
+  if old >= 0 {
+    if name_sym >= 0 && iv_get(cg(ctx, C_ST_SYM), old) < 0 {
+      iv_set(cg(ctx, C_ST_SYM), old, name_sym)
+    }
+    if tag_sym >= 0 && iv_get(cg(ctx, C_ST_TAG), old) < 0 {
+      iv_set(cg(ctx, C_ST_TAG), old, tag_sym)
+    }
+    if complete != 0 && iv_get(cg(ctx, C_ST_COMPLETE), old) == 0 {
+      iv_set(cg(ctx, C_ST_FSTART), old, fstart)
+      iv_set(cg(ctx, C_ST_FCOUNT), old, fcount)
+      iv_set(cg(ctx, C_ST_SCALAR), old, scalar)
+      iv_set(cg(ctx, C_ST_COMPLETE), old, 1)
+    }
+    return old
+  }
+  let idx = iv_push(cg(ctx, C_ST_SYM), name_sym)
+  iv_push(cg(ctx, C_ST_TAG), tag_sym)
+  iv_push(cg(ctx, C_ST_FSTART), fstart)
+  iv_push(cg(ctx, C_ST_FCOUNT), fcount)
+  iv_push(cg(ctx, C_ST_SCALAR), scalar)
+  iv_push(cg(ctx, C_ST_COMPLETE), complete)
+  iv_push(cg(ctx, C_ST_USED_UNM), 0)
+  iv_push(cg(ctx, C_ST_USED_MAR), 0)
+  return idx
+}
+
+fn struct_display_sym(ctx: Int, sidx: Int) -> Int {
+  let ns = iv_get(cg(ctx, C_ST_SYM), sidx)
+  if ns >= 0 { return ns }
+  return iv_get(cg(ctx, C_ST_TAG), sidx)
+}
+
+fn c_int_type_name(det: Int) -> Int {
+  if det == D_I32 { return "int32_t" }
+  if det == D_U32 { return "uint32_t" }
+  if det == D_I8 { return "int8_t" }
+  if det == D_U8 { return "uint8_t" }
+  if det == D_I16 { return "int16_t" }
+  if det == D_U16 { return "uint16_t" }
+  if det == D_I64 { return "int64_t" }
+  if det == D_U64 { return "uint64_t" }
+  if det == D_SIZE { return "size_t" }
+  if det == D_SSIZE { return "ssize_t" }
+  if det == D_BOOL { return "int" }
+  if det == D_CHAR { return "char" }
+  if det == D_UINT { return "unsigned int" }
+  if det == D_LONG { return "long" }
+  if det == D_ULONG { return "unsigned long" }
+  return "int"
+}
+
+// ============================================================================
+// Context Initialization
+// ============================================================================
+
+fn ctx_new(src_h: Int) -> Int {
+  let ctx = r4_alloc(64 * 4)
+  cs(ctx, C_SRC, src_h)
+  cs(ctx, C_SRC_LEN, r4_len(src_h))
+  cs(ctx, C_POS, 0)
+  cs(ctx, C_LINE, 1)
+  cs(ctx, C_AT_BOL, 1)
+  cs(ctx, C_SKIP_DEPTH, 0)
+  cs(ctx, C_EXTERN_C_DEPTH, 0)
+  cs(ctx, C_TOK_KIND, TK_EOF)
+  cs(ctx, C_TOK_SYM, -1)
+
+  cs(ctx, C_POOL, b_new(4096))
+  cs(ctx, C_SYM_OFF, iv_new(256))
+  cs(ctx, C_SYM_LEN, iv_new(256))
+  cs(ctx, C_SYM_NEXT, iv_new(256))
+  cs(ctx, C_SYM_HEAD, r4_alloc(1024 * 4))
+
+  cs(ctx, C_CONST_SYM, iv_new(64))
+  cs(ctx, C_CONST_VAL, iv_new(64))
+
+  cs(ctx, C_TD_SYM, iv_new(64))
+  cs(ctx, C_TD_KIND, iv_new(64))
+  cs(ctx, C_TD_DETAIL, iv_new(64))
+  cs(ctx, C_TD_CONST, iv_new(64))
+  cs(ctx, C_TD_CTYPE, iv_new(64))
+
+  cs(ctx, C_ST_SYM, iv_new(32))
+  cs(ctx, C_ST_TAG, iv_new(32))
+  cs(ctx, C_ST_FSTART, iv_new(32))
+  cs(ctx, C_ST_FCOUNT, iv_new(32))
+  cs(ctx, C_ST_SCALAR, iv_new(32))
+  cs(ctx, C_ST_COMPLETE, iv_new(32))
+  cs(ctx, C_ST_USED_UNM, iv_new(32))
+  cs(ctx, C_ST_USED_MAR, iv_new(32))
+
+  cs(ctx, C_SF_SYM, iv_new(128))
+  cs(ctx, C_SF_KIND, iv_new(128))
+  cs(ctx, C_SF_DETAIL, iv_new(128))
+  cs(ctx, C_SF_CTYPE, iv_new(128))
+  cs(ctx, C_SF_ARRLEN, iv_new(128))
+
+  cs(ctx, C_FN_SYM, iv_new(64))
+  cs(ctx, C_FN_RKIND, iv_new(64))
+  cs(ctx, C_FN_RDET, iv_new(64))
+  cs(ctx, C_FN_RCONST, iv_new(64))
+  cs(ctx, C_FN_RCTYPE, iv_new(64))
+  cs(ctx, C_FN_PSTART, iv_new(64))
+  cs(ctx, C_FN_PCOUNT, iv_new(64))
+  cs(ctx, C_FN_SKIP, iv_new(64))
+
+  cs(ctx, C_FP_SYM, iv_new(256))
+  cs(ctx, C_FP_KIND, iv_new(256))
+  cs(ctx, C_FP_DET, iv_new(256))
+  cs(ctx, C_FP_CONST, iv_new(256))
+  cs(ctx, C_FP_CTYPE, iv_new(256))
+
+  cs(ctx, C_DIALECT, 0)
+  cs(ctx, C_MOD_H, -1)
+  cs(ctx, C_PFX_H, "r4_bind_")
+  cs(ctx, C_INC_H, -1)
+  cs(ctx, C_OUT_PATH_H, -1)
+  cs(ctx, C_SHIM_PATH_H, -1)
+  cs(ctx, C_NEED_HELPERS, 0)
+  cs(ctx, C_SAVED_END, -1)
+  cs(ctx, C_IS_DIR_LEX, 0)
+  return ctx
+}
+
+// ============================================================================
+// C Lexer + Preprocessor Directive Handler (#define ints, #if 0)
+// ============================================================================
+
+fn src_limit(ctx: Int) -> Int {
+  let se = cg(ctx, C_SAVED_END)
+  if se >= 0 { return se }
+  return cg(ctx, C_SRC_LEN)
+}
+
+fn ch_at(ctx: Int, p: Int) -> Int {
+  if p < 0 || p >= src_limit(ctx) { return -1 }
+  return r4_get8(cg(ctx, C_SRC), p)
+}
+
+fn cur_ch(ctx: Int) -> Int {
+  return ch_at(ctx, cg(ctx, C_POS))
+}
+
+fn adv(ctx: Int) -> Int {
+  let p = cg(ctx, C_POS)
+  let c = ch_at(ctx, p)
+  if c == 10 {
+    cs(ctx, C_LINE, cg(ctx, C_LINE) + 1)
+    cs(ctx, C_AT_BOL, 1)
+  } else if is_hspace(c) == 0 {
+    cs(ctx, C_AT_BOL, 0)
+  }
+  cs(ctx, C_POS, p + 1)
+  return c
+}
+
+fn skip_block_comment(ctx: Int) -> Int {
+  // Assumes /* already verified at pos
+  cs(ctx, C_POS, cg(ctx, C_POS) + 2)
+  while cur_ch(ctx) >= 0 {
+    if cur_ch(ctx) == 42 && ch_at(ctx, cg(ctx, C_POS) + 1) == 47 {
+      cs(ctx, C_POS, cg(ctx, C_POS) + 2)
+      return 0
+    }
+    adv(ctx)
+  }
+  return 0
+}
+
+fn skip_line_comment(ctx: Int) -> Int {
+  cs(ctx, C_POS, cg(ctx, C_POS) + 2)
+  while cur_ch(ctx) >= 0 && cur_ch(ctx) != 10 {
+    cs(ctx, C_POS, cg(ctx, C_POS) + 1)
+  }
+  return 0
+}
+
+// Evaluate an integer constant expression inside a clean scratch buffer [off..end).
+fn dlex_skip_ws(buf: Int, p_in: Int, end: Int) -> Int {
+  let mut p = p_in
+  while p < end {
+    let c = r4_get8(buf, p)
+    if is_hspace(c) != 0 || c == 10 {
+      p = p + 1
+    } else if c == 47 && p + 1 < end && r4_get8(buf, p + 1) == 47 {
+      p = end
+    } else if c == 47 && p + 1 < end && r4_get8(buf, p + 1) == 42 {
+      p = p + 2
+      while p + 1 < end && !(r4_get8(buf, p) == 42 && r4_get8(buf, p + 1) == 47) {
+        p = p + 1
+      }
+      if p + 1 < end { p = p + 2 } else { p = end }
+    } else {
+      break
+    }
+  }
+  return p
+}
+
+// Small recursive-descent state: st[0]=pos, st[1]=end, st[2]=ok
+fn eval_const_parse_num(buf: Int, st: Int) -> Int {
+  let mut p = r4_get32(st, 0)
+  let end = r4_get32(st, 1)
+  let mut base = 10
+  let mut val = 0
+  if r4_get8(buf, p) == 48 && p + 1 < end {
+    let nxt = r4_get8(buf, p + 1)
+    if nxt == 120 || nxt == 88 {
+      base = 16
+      p = p + 2
+    } else if nxt >= 48 && nxt <= 55 {
+      base = 8
+      p = p + 1
+    }
+  }
+  let mut digits = 0
+  while p < end {
+    let c = r4_get8(buf, p)
+    if base == 16 && is_hex(c) != 0 {
+      val = (val << 4) | hex_val(c)
+      digits = digits + 1
+      p = p + 1
+    } else if base == 8 && c >= 48 && c <= 55 {
+      val = val * 8 + (c - 48)
+      digits = digits + 1
+      p = p + 1
+    } else if base == 10 && is_digit(c) != 0 {
+      val = val * 10 + (c - 48)
+      digits = digits + 1
+      p = p + 1
+    } else {
+      break
+    }
+  }
+  if digits == 0 && base == 16 {
+    r4_set32(st, 2, 0)
+    return 0
+  }
+  // Skip integer suffixes U/u/L/l
+  while p < end {
+    let c = r4_get8(buf, p)
+    if c == 85 || c == 117 || c == 76 || c == 108 {
+      p = p + 1
+    } else {
+      break
+    }
+  }
+  r4_set32(st, 0, p)
+  return val
+}
+
+fn eval_const_prec(ctx: Int, buf: Int, st: Int, min_prec: Int) -> Int {
+  let end = r4_get32(st, 1)
+  let mut p = dlex_skip_ws(buf, r4_get32(st, 0), end)
+  r4_set32(st, 0, p)
+  if p >= end || r4_get32(st, 2) == 0 {
+    r4_set32(st, 2, 0)
+    return 0
+  }
+  let mut lhs = 0
+  let c = r4_get8(buf, p)
+  if c == 40 {
+    r4_set32(st, 0, p + 1)
+    lhs = eval_const_prec(ctx, buf, st, 0)
+    p = dlex_skip_ws(buf, r4_get32(st, 0), end)
+    if p >= end || r4_get8(buf, p) != 41 {
+      r4_set32(st, 2, 0)
+      return 0
+    }
+    r4_set32(st, 0, p + 1)
+  } else if c == 45 {
+    r4_set32(st, 0, p + 1)
+    lhs = -eval_const_prec(ctx, buf, st, 100)
+  } else if c == 43 {
+    r4_set32(st, 0, p + 1)
+    lhs = eval_const_prec(ctx, buf, st, 100)
+  } else if c == 126 {
+    r4_set32(st, 0, p + 1)
+    lhs = eval_const_prec(ctx, buf, st, 100) ^ -1
+  } else if c == 33 {
+    r4_set32(st, 0, p + 1)
+    let v = eval_const_prec(ctx, buf, st, 100)
+    if v == 0 { lhs = 1 } else { lhs = 0 }
+  } else if is_digit(c) != 0 {
+    lhs = eval_const_parse_num(buf, st)
+  } else if c == 39 {
+    if p + 2 < end && r4_get8(buf, p + 2) == 39 {
+      lhs = r4_get8(buf, p + 1)
+      r4_set32(st, 0, p + 3)
+    } else if p + 3 < end && r4_get8(buf, p + 1) == 92 && r4_get8(buf, p + 3) == 39 {
+      let esc = r4_get8(buf, p + 2)
+      if esc == 110 { lhs = 10 }
+      else if esc == 114 { lhs = 13 }
+      else if esc == 116 { lhs = 9 }
+      else if esc == 48 { lhs = 0 }
+      else { lhs = esc }
+      r4_set32(st, 0, p + 4)
+    } else {
+      r4_set32(st, 2, 0)
+      return 0
+    }
+  } else if is_alpha(c) != 0 {
+    let start = p
+    while p < end && is_alnum(r4_get8(buf, p)) != 0 { p = p + 1 }
+    let sym = sym_intern_buf(ctx, buf, start, p - start)
+    let cidx = find_const(ctx, sym)
+    if cidx < 0 {
+      r4_set32(st, 2, 0)
+      return 0
+    }
+    lhs = iv_get(cg(ctx, C_CONST_VAL), cidx)
+    r4_set32(st, 0, p)
+  } else {
+    r4_set32(st, 2, 0)
+    return 0
+  }
+
+  let mut loop_on = 1
+  while loop_on != 0 && r4_get32(st, 2) != 0 {
+    p = dlex_skip_ws(buf, r4_get32(st, 0), end)
+    r4_set32(st, 0, p)
+    if p >= end { break }
+    let op1 = r4_get8(buf, p)
+    let mut op2 = -1
+    if p + 1 < end { op2 = r4_get8(buf, p + 1) }
+    let mut prec = -1
+    let mut oplen = 1
+    let mut oid = 0
+    if op1 == 124 && op2 == 124 { prec = 1; oplen = 2; oid = 1 }
+    else if op1 == 38 && op2 == 38 { prec = 2; oplen = 2; oid = 2 }
+    else if op1 == 124 { prec = 3; oid = 3 }
+    else if op1 == 94 { prec = 4; oid = 4 }
+    else if op1 == 38 { prec = 5; oid = 5 }
+    else if op1 == 61 && op2 == 61 { prec = 6; oplen = 2; oid = 6 }
+    else if op1 == 33 && op2 == 61 { prec = 6; oplen = 2; oid = 7 }
+    else if op1 == 60 && op2 == 60 { prec = 8; oplen = 2; oid = 8 }
+    else if op1 == 62 && op2 == 62 { prec = 8; oplen = 2; oid = 9 }
+    else if op1 == 60 && op2 == 61 { prec = 7; oplen = 2; oid = 10 }
+    else if op1 == 62 && op2 == 61 { prec = 7; oplen = 2; oid = 11 }
+    else if op1 == 60 { prec = 7; oid = 12 }
+    else if op1 == 62 { prec = 7; oid = 13 }
+    else if op1 == 43 { prec = 9; oid = 14 }
+    else if op1 == 45 { prec = 9; oid = 15 }
+    else if op1 == 42 { prec = 10; oid = 16 }
+    else if op1 == 47 { prec = 10; oid = 17 }
+    else if op1 == 37 { prec = 10; oid = 18 }
+
+    if prec < min_prec || oid == 0 {
+      loop_on = 0
+    } else {
+      r4_set32(st, 0, p + oplen)
+      let rhs = eval_const_prec(ctx, buf, st, prec + 1)
+      if r4_get32(st, 2) == 0 { return 0 }
+      if oid == 1 { if lhs != 0 || rhs != 0 { lhs = 1 } else { lhs = 0 } }
+      else if oid == 2 { if lhs != 0 && rhs != 0 { lhs = 1 } else { lhs = 0 } }
+      else if oid == 3 { lhs = lhs | rhs }
+      else if oid == 4 { lhs = lhs ^ rhs }
+      else if oid == 5 { lhs = lhs & rhs }
+      else if oid == 6 { if lhs == rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 7 { if lhs != rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 8 { lhs = lhs << rhs }
+      else if oid == 9 { lhs = lhs >> rhs }
+      else if oid == 10 { if lhs <= rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 11 { if lhs >= rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 12 { if lhs < rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 13 { if lhs > rhs { lhs = 1 } else { lhs = 0 } }
+      else if oid == 14 { lhs = lhs + rhs }
+      else if oid == 15 { lhs = lhs - rhs }
+      else if oid == 16 { lhs = lhs * rhs }
+      else if oid == 17 { if rhs == 0 { r4_set32(st, 2, 0); return 0 } lhs = lhs / rhs }
+      else if oid == 18 { if rhs == 0 { r4_set32(st, 2, 0); return 0 } lhs = lhs % rhs }
+    }
+  }
+  return lhs
+}
+
+fn eval_const_buf(ctx: Int, buf: Int, off: Int, end: Int, out_val_h: Int) -> Int {
+  let p0 = dlex_skip_ws(buf, off, end)
+  if p0 >= end { return 0 }
+  let st = r4_alloc(12)
+  r4_set32(st, 0, p0)
+  r4_set32(st, 1, end)
+  r4_set32(st, 2, 1)
+  let val = eval_const_prec(ctx, buf, st, 0)
+  let ok = r4_get32(st, 2)
+  let p1 = dlex_skip_ws(buf, r4_get32(st, 0), end)
+  r4_free(st)
+  if ok != 0 && p1 == end {
+    r4_set32(out_val_h, 0, val)
+    return 1
+  }
+  return 0
+}
+
+fn handle_directive(ctx: Int) -> Int {
+  // Assumes current char is '#' at start of line
+  cs(ctx, C_POS, cg(ctx, C_POS) + 1)
+  let line_b = b_new(128)
+  while cur_ch(ctx) >= 0 {
+    let c = cur_ch(ctx)
+    if c == 92 && ch_at(ctx, cg(ctx, C_POS) + 1) == 10 {
+      cs(ctx, C_POS, cg(ctx, C_POS) + 2)
+      cs(ctx, C_LINE, cg(ctx, C_LINE) + 1)
+      b_push(line_b, 32)
+    } else if c == 92 && ch_at(ctx, cg(ctx, C_POS) + 1) == 13 && ch_at(ctx, cg(ctx, C_POS) + 2) == 10 {
+      cs(ctx, C_POS, cg(ctx, C_POS) + 3)
+      cs(ctx, C_LINE, cg(ctx, C_LINE) + 1)
+      b_push(line_b, 32)
+    } else if c == 10 {
+      adv(ctx)
+      break
+    } else if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 42 {
+      skip_block_comment(ctx)
+      b_push(line_b, 32)
+    } else {
+      b_push(line_b, c)
+      cs(ctx, C_POS, cg(ctx, C_POS) + 1)
+    }
+  }
+  cs(ctx, C_AT_BOL, 1)
+
+  let ln = b_len(line_b)
+  let db = b_data(line_b)
+  let mut p = dlex_skip_ws(db, 0, ln)
+  let kstart = p
+  while p < ln && is_alpha(r4_get8(db, p)) != 0 { p = p + 1 }
+  let kw_sym = sym_intern_buf(ctx, db, kstart, p - kstart)
+  let mut sd = cg(ctx, C_SKIP_DEPTH)
+
+  if sym_eq_h(ctx, kw_sym, "endif") != 0 {
+    if sd > 0 { cs(ctx, C_SKIP_DEPTH, sd - 1) }
+  } else if sym_eq_h(ctx, kw_sym, "if") != 0 || sym_eq_h(ctx, kw_sym, "ifdef") != 0 || sym_eq_h(ctx, kw_sym, "ifndef") != 0 {
+    if sd > 0 {
+      cs(ctx, C_SKIP_DEPTH, sd + 1)
+    } else if sym_eq_h(ctx, kw_sym, "if") != 0 {
+      let val_h = r4_alloc(4)
+      let ok = eval_const_buf(ctx, db, p, ln, val_h)
+      let v = r4_get32(val_h, 0)
+      r4_free(val_h)
+      if ok != 0 && v == 0 {
+        cs(ctx, C_SKIP_DEPTH, 1)
+      }
+    }
+  } else if sym_eq_h(ctx, kw_sym, "else") != 0 && sd == 1 {
+    cs(ctx, C_SKIP_DEPTH, 0)
+  } else if sd == 0 && sym_eq_h(ctx, kw_sym, "define") != 0 {
+    p = dlex_skip_ws(db, p, ln)
+    let nstart = p
+    while p < ln && is_alnum(r4_get8(db, p)) != 0 { p = p + 1 }
+    if p > nstart {
+      let name_sym = sym_intern_buf(ctx, db, nstart, p - nstart)
+      // Function-like macro: no whitespace before '('
+      if p < ln && r4_get8(db, p) != 40 {
+        let val_h = r4_alloc(4)
+        let ok = eval_const_buf(ctx, db, p, ln, val_h)
+        if ok != 0 {
+          add_const(ctx, name_sym, r4_get32(val_h, 0))
+        }
+        r4_free(val_h)
+      }
+    }
+  }
+  r4_free(db)
+  r4_free(line_b)
+  return 0
+}
+
+fn skip_balanced_parens(ctx: Int) -> Int {
+  if cur_ch(ctx) != 40 { return 0 }
+  adv(ctx)
+  let mut depth = 1
+  while cur_ch(ctx) >= 0 && depth > 0 {
+    let c = cur_ch(ctx)
+    if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 42 {
+      skip_block_comment(ctx)
+    } else if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 47 {
+      skip_line_comment(ctx)
+    } else if c == 34 {
+      adv(ctx)
+      while cur_ch(ctx) >= 0 && cur_ch(ctx) != 34 {
+        if cur_ch(ctx) == 92 { adv(ctx) }
+        adv(ctx)
+      }
+      if cur_ch(ctx) == 34 { adv(ctx) }
+    } else if c == 40 {
+      depth = depth + 1
+      adv(ctx)
+    } else if c == 41 {
+      depth = depth - 1
+      adv(ctx)
+    } else {
+      adv(ctx)
+    }
+  }
+  return 0
+}
+
+fn skip_balanced_braces(ctx: Int) -> Int {
+  // Assumes '{' is current token or next char
+  if cg(ctx, C_TOK_KIND) != 123 { return 0 }
+  let mut depth = 1
+  while cur_ch(ctx) >= 0 && depth > 0 {
+    let c = cur_ch(ctx)
+    if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 42 {
+      skip_block_comment(ctx)
+    } else if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 47 {
+      skip_line_comment(ctx)
+    } else if c == 34 {
+      adv(ctx)
+      while cur_ch(ctx) >= 0 && cur_ch(ctx) != 34 {
+        if cur_ch(ctx) == 92 { adv(ctx) }
+        adv(ctx)
+      }
+      if cur_ch(ctx) == 34 { adv(ctx) }
+    } else if c == 123 {
+      depth = depth + 1
+      adv(ctx)
+    } else if c == 125 {
+      depth = depth - 1
+      adv(ctx)
+    } else {
+      adv(ctx)
+    }
+  }
+  return 0
+}
+
+fn next_tok_raw(ctx: Int) -> Int {
+  let mut looping = 1
+  while looping != 0 {
+    let c = cur_ch(ctx)
+    if c < 0 {
+      cs(ctx, C_TOK_KIND, TK_EOF)
+      cs(ctx, C_TOK_SYM, -1)
+      return TK_EOF
+    }
+    if is_hspace(c) != 0 || c == 10 {
+      adv(ctx)
+    } else if c == 92 && ch_at(ctx, cg(ctx, C_POS) + 1) == 10 {
+      cs(ctx, C_POS, cg(ctx, C_POS) + 2)
+      cs(ctx, C_LINE, cg(ctx, C_LINE) + 1)
+    } else if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 47 {
+      skip_line_comment(ctx)
+    } else if c == 47 && ch_at(ctx, cg(ctx, C_POS) + 1) == 42 {
+      skip_block_comment(ctx)
+    } else if c == 35 && cg(ctx, C_AT_BOL) != 0 {
+      handle_directive(ctx)
+    } else if cg(ctx, C_SKIP_DEPTH) > 0 {
+      adv(ctx)
+    } else {
+      looping = 0
+    }
+  }
+
+  let start = cg(ctx, C_POS)
+  let c = cur_ch(ctx)
+  if c == 46 && ch_at(ctx, start + 1) == 46 && ch_at(ctx, start + 2) == 46 {
+    adv(ctx); adv(ctx); adv(ctx)
+    cs(ctx, C_TOK_KIND, TK_ELLIPSIS)
+    cs(ctx, C_TOK_OFF, start)
+    cs(ctx, C_TOK_LEN, 3)
+    cs(ctx, C_TOK_SYM, -1)
+    return TK_ELLIPSIS
+  }
+  if is_alpha(c) != 0 {
+    while is_alnum(cur_ch(ctx)) != 0 { adv(ctx) }
+    let ln = cg(ctx, C_POS) - start
+    let sym = sym_intern_buf(ctx, cg(ctx, C_SRC), start, ln)
+    cs(ctx, C_TOK_KIND, TK_IDENT)
+    cs(ctx, C_TOK_OFF, start)
+    cs(ctx, C_TOK_LEN, ln)
+    cs(ctx, C_TOK_SYM, sym)
+    return TK_IDENT
+  }
+  if is_digit(c) != 0 {
+    let mut base = 10
+    let mut val = 0
+    if c == 48 {
+      let n = ch_at(ctx, start + 1)
+      if n == 120 || n == 88 {
+        base = 16
+        adv(ctx); adv(ctx)
+      } else if n >= 48 && n <= 55 {
+        base = 8
+        adv(ctx)
+      }
+    }
+    while cur_ch(ctx) >= 0 {
+      let d = cur_ch(ctx)
+      if base == 16 && is_hex(d) != 0 {
+        val = (val << 4) | hex_val(d)
+        adv(ctx)
+      } else if base == 8 && d >= 48 && d <= 55 {
+        val = val * 8 + (d - 48)
+        adv(ctx)
+      } else if base == 10 && is_digit(d) != 0 {
+        val = val * 10 + (d - 48)
+        adv(ctx)
+      } else {
+        break
+      }
+    }
+    while cur_ch(ctx) == 85 || cur_ch(ctx) == 117 || cur_ch(ctx) == 76 || cur_ch(ctx) == 108 {
+      adv(ctx)
+    }
+    cs(ctx, C_TOK_KIND, TK_INT)
+    cs(ctx, C_TOK_OFF, start)
+    cs(ctx, C_TOK_LEN, cg(ctx, C_POS) - start)
+    cs(ctx, C_TOK_VAL, val)
+    cs(ctx, C_TOK_SYM, -1)
+    return TK_INT
+  }
+  if c == 34 {
+    adv(ctx)
+    while cur_ch(ctx) >= 0 && cur_ch(ctx) != 34 {
+      if cur_ch(ctx) == 92 { adv(ctx) }
+      adv(ctx)
+    }
+    if cur_ch(ctx) == 34 { adv(ctx) }
+    cs(ctx, C_TOK_KIND, TK_STR)
+    cs(ctx, C_TOK_OFF, start)
+    cs(ctx, C_TOK_LEN, cg(ctx, C_POS) - start)
+    cs(ctx, C_TOK_SYM, -1)
+    return TK_STR
+  }
+  if c == 39 {
+    adv(ctx)
+    let mut v = cur_ch(ctx)
+    if v == 92 {
+      adv(ctx)
+      let esc = cur_ch(ctx)
+      if esc == 110 { v = 10 }
+      else if esc == 114 { v = 13 }
+      else if esc == 116 { v = 9 }
+      else if esc == 48 { v = 0 }
+      else { v = esc }
+      adv(ctx)
+    } else if v >= 0 {
+      adv(ctx)
+    }
+    if cur_ch(ctx) == 39 { adv(ctx) }
+    cs(ctx, C_TOK_KIND, TK_CHAR)
+    cs(ctx, C_TOK_OFF, start)
+    cs(ctx, C_TOK_LEN, cg(ctx, C_POS) - start)
+    cs(ctx, C_TOK_VAL, v)
+    cs(ctx, C_TOK_SYM, -1)
+    return TK_CHAR
+  }
+  adv(ctx)
+  cs(ctx, C_TOK_KIND, c)
+  cs(ctx, C_TOK_OFF, start)
+  cs(ctx, C_TOK_LEN, 1)
+  cs(ctx, C_TOK_SYM, -1)
+  return c
+}
+
+// Skips compiler attributes like __attribute__((...)) and __declspec(...).
+fn next_tok(ctx: Int) -> Int {
+  let mut looping = 1
+  while looping != 0 {
+    let tk = next_tok_raw(ctx)
+    if tk == TK_IDENT {
+      let s = cg(ctx, C_TOK_SYM)
+      if sym_eq_h(ctx, s, "__attribute__") != 0 || sym_eq_h(ctx, s, "__attribute") != 0 || sym_eq_h(ctx, s, "__declspec") != 0 {
+        while is_hspace(cur_ch(ctx)) != 0 || cur_ch(ctx) == 10 { adv(ctx) }
+        if cur_ch(ctx) == 40 { skip_balanced_parens(ctx) }
+      } else if sym_eq_h(ctx, s, "__extension__") != 0 || sym_eq_h(ctx, s, "__restrict") != 0 ||
+                sym_eq_h(ctx, s, "__restrict__") != 0 || sym_eq_h(ctx, s, "restrict") != 0 ||
+                sym_eq_h(ctx, s, "_Noreturn") != 0 || sym_eq_h(ctx, s, "__cdecl") != 0 ||
+                sym_eq_h(ctx, s, "__stdcall") != 0 || sym_eq_h(ctx, s, "__fastcall") != 0 ||
+                sym_eq_h(ctx, s, "WINAPI") != 0 || sym_eq_h(ctx, s, "APIENTRY") != 0 ||
+                sym_eq_h(ctx, s, "CALLBACK") != 0 || sym_eq_h(ctx, s, "volatile") != 0 ||
+                sym_eq_h(ctx, s, "register") != 0 {
+        // skip qualifier/attribute token
+      } else {
+        looping = 0
+      }
+    } else {
+      looping = 0
+    }
+  }
+  return cg(ctx, C_TOK_KIND)
+}
+
+fn tok_is_kw(ctx: Int, kw_h: Int) -> Int {
+  if cg(ctx, C_TOK_KIND) != TK_IDENT { return 0 }
+  return sym_eq_h(ctx, cg(ctx, C_TOK_SYM), kw_h)
+}
+
+fn skip_to_semi(ctx: Int) -> Int {
+  let mut pdepth = 0
+  let mut bdepth = 0
+  while cg(ctx, C_TOK_KIND) != TK_EOF {
+    let tk = cg(ctx, C_TOK_KIND)
+    if tk == 40 { pdepth = pdepth + 1 }
+    else if tk == 41 { if pdepth > 0 { pdepth = pdepth - 1 } }
+    else if tk == 123 { bdepth = bdepth + 1 }
+    else if tk == 125 {
+      if bdepth > 0 {
+        bdepth = bdepth - 1
+        if bdepth == 0 && pdepth == 0 {
+          next_tok(ctx)
+          if cg(ctx, C_TOK_KIND) == 59 { next_tok(ctx) }
+          return 0
+        }
+      }
+    } else if tk == 59 && pdepth == 0 && bdepth == 0 {
+      next_tok(ctx)
+      return 0
+    }
+    next_tok(ctx)
+  }
+  return 0
+}
+
+// ============================================================================
+// C Type Parser & Classifier
+// ============================================================================
+// Result slot tuple: r = r4_alloc(20): [0]=kind, [1]=detail, [2]=is_const, [3]=ctype_sym, [4]=ptr_depth
+
+fn build_ctype_sym(ctx: Int, base_sym: Int, is_const: Int, ptr_depth: Int, is_struct_tag: Int) -> Int {
+  let b = b_new(64)
+  if is_const != 0 { b_push_h(b, "const ") }
+  if is_struct_tag != 0 { b_push_h(b, "struct ") }
+  b_push_sym(ctx, b, base_sym)
+  if ptr_depth > 0 {
+    b_push(b, 32)
+    let mut i = 0
+    while i < ptr_depth {
+      b_push(b, 42)
+      i = i + 1
+    }
+  }
+  let s = b_take_str(b)
+  let sym = sym_intern_h(ctx, s)
+  r4_free(s)
+  return sym
+}
+
+fn classify_type(ctx: Int, base_sym: Int, qflags: Int, long_cnt: Int, ptr_depth: Int, res: Int) -> Int {
+  let is_struct_tag = qflags & 1
+  let is_const = (qflags >> 1) & 1
+  let is_unsigned = (qflags >> 2) & 1
+  let is_signed = (qflags >> 3) & 1
+  let is_short = (qflags >> 4) & 1
+  let base_is_enum = (qflags >> 5) & 1
+  let mut kind = TY_UNSUPPORTED
+  let mut det = D_I32
+  let mut csym = build_ctype_sym(ctx, base_sym, is_const, ptr_depth, is_struct_tag)
+
+  if ptr_depth == 0 {
+    if is_struct_tag != 0 {
+      let si = find_struct(ctx, base_sym)
+      if si >= 0 {
+        kind = TY_STRUCT_VAL
+        det = si
+      } else {
+        kind = TY_UNSUPPORTED
+      }
+    } else if base_is_enum != 0 {
+      kind = TY_INT
+      det = D_INT
+    } else if sym_eq_h(ctx, base_sym, "void") != 0 {
+      kind = TY_VOID
+    } else if sym_eq_h(ctx, base_sym, "int32_t") != 0 {
+      kind = TY_INT; det = D_I32
+    } else if sym_eq_h(ctx, base_sym, "uint32_t") != 0 {
+      kind = TY_INT; det = D_U32
+    } else if sym_eq_h(ctx, base_sym, "int8_t") != 0 {
+      kind = TY_INT; det = D_I8
+    } else if sym_eq_h(ctx, base_sym, "uint8_t") != 0 {
+      kind = TY_INT; det = D_U8
+    } else if sym_eq_h(ctx, base_sym, "int16_t") != 0 {
+      kind = TY_INT; det = D_I16
+    } else if sym_eq_h(ctx, base_sym, "uint16_t") != 0 {
+      kind = TY_INT; det = D_U16
+    } else if sym_eq_h(ctx, base_sym, "int64_t") != 0 {
+      kind = TY_INT; det = D_I64
+    } else if sym_eq_h(ctx, base_sym, "uint64_t") != 0 {
+      kind = TY_INT; det = D_U64
+    } else if sym_eq_h(ctx, base_sym, "size_t") != 0 {
+      kind = TY_INT; det = D_SIZE
+    } else if sym_eq_h(ctx, base_sym, "ssize_t") != 0 || sym_eq_h(ctx, base_sym, "ptrdiff_t") != 0 {
+      kind = TY_INT; det = D_SSIZE
+    } else if sym_eq_h(ctx, base_sym, "bool") != 0 || sym_eq_h(ctx, base_sym, "_Bool") != 0 {
+      kind = TY_INT; det = D_BOOL
+    } else if sym_eq_h(ctx, base_sym, "char") != 0 {
+      kind = TY_INT
+      if is_unsigned != 0 { det = D_U8 } else if is_signed != 0 { det = D_I8 } else { det = D_CHAR }
+    } else if sym_eq_h(ctx, base_sym, "short") != 0 || is_short != 0 {
+      kind = TY_INT
+      if is_unsigned != 0 { det = D_U16 } else { det = D_I16 }
+    } else if sym_eq_h(ctx, base_sym, "float") != 0 {
+      kind = TY_FLOAT; det = 0
+    } else if sym_eq_h(ctx, base_sym, "double") != 0 {
+      kind = TY_DOUBLE; det = 0
+    } else if sym_eq_h(ctx, base_sym, "int") != 0 || long_cnt > 0 || is_unsigned != 0 || is_signed != 0 {
+      kind = TY_INT
+      if long_cnt >= 2 {
+        if is_unsigned != 0 { det = D_U64 } else { det = D_I64 }
+      } else if long_cnt == 1 {
+        if is_unsigned != 0 { det = D_ULONG } else { det = D_LONG }
+      } else {
+        if is_unsigned != 0 { det = D_UINT } else { det = D_INT }
+      }
+    } else {
+      let ti = find_typedef(ctx, base_sym)
+      if ti >= 0 {
+        kind = iv_get(cg(ctx, C_TD_KIND), ti)
+        det = iv_get(cg(ctx, C_TD_DETAIL), ti)
+        if kind == TY_OPAQUE || kind == TY_CSTR || kind == TY_BYTES || kind == TY_STRUCT_PTR {
+          csym = iv_get(cg(ctx, C_TD_CTYPE), ti)
+        }
+      } else {
+        let si = find_struct(ctx, base_sym)
+        if si >= 0 {
+          kind = TY_STRUCT_VAL; det = si
+        }
+      }
+    }
+  } else if ptr_depth == 1 {
+    if is_struct_tag != 0 {
+      let si = find_struct(ctx, base_sym)
+      if si >= 0 {
+        if iv_get(cg(ctx, C_ST_COMPLETE), si) != 0 && iv_get(cg(ctx, C_ST_SCALAR), si) != 0 {
+          kind = TY_STRUCT_PTR; det = si
+        } else {
+          kind = TY_OPAQUE; det = struct_display_sym(ctx, si)
+        }
+      } else {
+        // Implicit forward struct tag pointer
+        let nsi = add_struct(ctx, -1, base_sym, 0, 0, 0, 0)
+        kind = TY_OPAQUE; det = struct_display_sym(ctx, nsi)
+      }
+    } else if sym_eq_h(ctx, base_sym, "char") != 0 && is_unsigned == 0 {
+      kind = TY_CSTR; det = is_const
+    } else if sym_eq_h(ctx, base_sym, "void") != 0 {
+      kind = TY_BYTES; det = is_const
+    } else if sym_eq_h(ctx, base_sym, "uint8_t") != 0 || (sym_eq_h(ctx, base_sym, "char") != 0 && is_unsigned != 0) {
+      kind = TY_BYTES; det = is_const
+    } else {
+      let si = find_struct(ctx, base_sym)
+      if si >= 0 {
+        if iv_get(cg(ctx, C_ST_COMPLETE), si) != 0 && iv_get(cg(ctx, C_ST_SCALAR), si) != 0 {
+          kind = TY_STRUCT_PTR; det = si
+        } else {
+          kind = TY_OPAQUE; det = struct_display_sym(ctx, si)
+        }
+      } else {
+        let ti = find_typedef(ctx, base_sym)
+        if ti >= 0 {
+          let tk = iv_get(cg(ctx, C_TD_KIND), ti)
+          if tk == TY_INT && iv_get(cg(ctx, C_TD_DETAIL), ti) == D_U8 {
+            kind = TY_BYTES; det = is_const
+          } else if tk == TY_STRUCT_VAL {
+            let tsi = iv_get(cg(ctx, C_TD_DETAIL), ti)
+            if iv_get(cg(ctx, C_ST_COMPLETE), tsi) != 0 && iv_get(cg(ctx, C_ST_SCALAR), tsi) != 0 {
+              kind = TY_STRUCT_PTR; det = tsi
+            } else {
+              kind = TY_OPAQUE; det = struct_display_sym(ctx, tsi)
+            }
+          }
+        }
+      }
+    }
+  } else {
+    kind = TY_UNSUPPORTED
+  }
+
+  r4_set32(res, 0, kind)
+  r4_set32(res, 1, det)
+  r4_set32(res, 2, is_const)
+  r4_set32(res, 3, csym)
+  r4_set32(res, 4, ptr_depth)
+  return kind
+}
+
+// Parses a C type specifier + trailing '*' qualifiers, storing result into `res`.
+// Returns 1 if a valid type prefix was parsed, 0 otherwise.
+fn parse_type_spec(ctx: Int, res: Int) -> Int {
+  let mut is_const = 0
+  let mut is_unsigned = 0
+  let mut is_signed = 0
+  let mut long_cnt = 0
+  let mut is_short = 0
+  let mut is_struct_tag = 0
+  let mut base_is_enum = 0
+  let mut base_sym = -1
+  let mut saw_any = 0
+
+  let mut looping = 1
+  while looping != 0 {
+    if cg(ctx, C_TOK_KIND) != TK_IDENT {
+      looping = 0
+    } else {
+      let s = cg(ctx, C_TOK_SYM)
+      if sym_eq_h(ctx, s, "const") != 0 {
+        is_const = 1; saw_any = 1; next_tok(ctx)
+      } else if sym_eq_h(ctx, s, "unsigned") != 0 {
+        is_unsigned = 1; saw_any = 1; next_tok(ctx)
+      } else if sym_eq_h(ctx, s, "signed") != 0 {
+        is_signed = 1; saw_any = 1; next_tok(ctx)
+      } else if sym_eq_h(ctx, s, "long") != 0 {
+        long_cnt = long_cnt + 1; saw_any = 1; next_tok(ctx)
+      } else if sym_eq_h(ctx, s, "short") != 0 {
+        is_short = 1; saw_any = 1; next_tok(ctx)
+      } else if sym_eq_h(ctx, s, "struct") != 0 {
+        is_struct_tag = 1; saw_any = 1; next_tok(ctx)
+        if cg(ctx, C_TOK_KIND) == TK_IDENT {
+          base_sym = cg(ctx, C_TOK_SYM)
+          next_tok(ctx)
+        }
+        looping = 0
+      } else if sym_eq_h(ctx, s, "enum") != 0 {
+        base_is_enum = 1; saw_any = 1; next_tok(ctx)
+        if cg(ctx, C_TOK_KIND) == TK_IDENT {
+          base_sym = cg(ctx, C_TOK_SYM)
+          next_tok(ctx)
+        }
+        looping = 0
+      } else if sym_eq_h(ctx, s, "int") != 0 || sym_eq_h(ctx, s, "char") != 0 || sym_eq_h(ctx, s, "double") != 0 {
+        base_sym = s; saw_any = 1; next_tok(ctx)
+        // Consume any trailing const/unsigned/long qualifiers after int/char/double
+      } else if base_sym < 0 {
+        base_sym = s; saw_any = 1; next_tok(ctx)
+        if is_unsigned == 0 && is_signed == 0 && long_cnt == 0 && is_short == 0 {
+          looping = 0
+        }
+      } else {
+        looping = 0
+      }
+    }
+  }
+
+  // Handle trailing `const` right after base type name (e.g. `char const *`)
+  while tok_is_kw(ctx, "const") != 0 {
+    is_const = 1
+    next_tok(ctx)
+  }
+
+  if saw_any == 0 { return 0 }
+  if base_sym < 0 {
+    if is_unsigned != 0 || is_signed != 0 || long_cnt > 0 || is_short != 0 {
+      base_sym = sym_intern_h(ctx, "int")
+    } else {
+      return 0
+    }
+  }
+
+  let mut ptr_depth = 0
+  while cg(ctx, C_TOK_KIND) == 42 {
+    ptr_depth = ptr_depth + 1
+    next_tok(ctx)
+    while tok_is_kw(ctx, "const") != 0 { next_tok(ctx) }
+  }
+
+  // For `unsigned char *` ensure ctype preserves `unsigned`
+  let orig_const = is_const
+  let mut csym = -1
+  if ptr_depth == 1 && is_unsigned != 0 && sym_eq_h(ctx, base_sym, "char") != 0 {
+    let b = b_new(32)
+    if orig_const != 0 { b_push_h(b, "const ") }
+    b_push_h(b, "unsigned char *")
+    let cs_s = b_take_str(b)
+    csym = sym_intern_h(ctx, cs_s)
+    r4_free(cs_s)
+  }
+
+  let qflags = is_struct_tag | (is_const << 1) | (is_unsigned << 2) | (is_signed << 3) | (is_short << 4) | (base_is_enum << 5)
+  classify_type(ctx, base_sym, qflags, long_cnt, ptr_depth, res)
+  if csym >= 0 { r4_set32(res, 3, csym) }
+  return 1
+}
+
+// ============================================================================
+// Top-Level C Declarations: enum, struct, typedef, function prototypes
+// ============================================================================
+
+fn parse_enum_body(ctx: Int) -> Int {
+  // Assumes current token is '{'
+  next_tok(ctx)
+  let mut next_val = 0
+  while cg(ctx, C_TOK_KIND) != 125 && cg(ctx, C_TOK_KIND) != TK_EOF {
+    if cg(ctx, C_TOK_KIND) != TK_IDENT {
+      next_tok(ctx)
+    } else {
+      let ename = cg(ctx, C_TOK_SYM)
+      next_tok(ctx)
+      let mut val = next_val
+      if cg(ctx, C_TOK_KIND) == 61 {
+        next_tok(ctx)
+        // Collect expression tokens up to ',' or '}'
+        let eb = b_new(64)
+        while cg(ctx, C_TOK_KIND) != 44 && cg(ctx, C_TOK_KIND) != 125 && cg(ctx, C_TOK_KIND) != TK_EOF {
+          b_push_slice(eb, cg(ctx, C_SRC), cg(ctx, C_TOK_OFF), cg(ctx, C_TOK_LEN))
+          b_push(eb, 32)
+          next_tok(ctx)
+        }
+        let vh = r4_alloc(4)
+        if eval_const_buf(ctx, b_data(eb), 0, b_len(eb), vh) != 0 {
+          val = r4_get32(vh, 0)
+        }
+        r4_free(vh)
+        r4_free(b_data(eb))
+        r4_free(eb)
+      }
+      add_const(ctx, ename, val)
+      next_val = val + 1
+      if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) }
+    }
+  }
+  if cg(ctx, C_TOK_KIND) == 125 { next_tok(ctx) }
+  return 0
+}
+
+fn parse_struct_body(ctx: Int, out_fstart: Int, out_fcount: Int, out_scalar: Int) -> Int {
+  // Assumes current token is '{'
+  next_tok(ctx)
+  let sf_sym = cg(ctx, C_SF_SYM)
+  let fstart = iv_len(sf_sym)
+  let mut fcount = 0
+  let mut all_scalar = 1
+  let tres = r4_alloc(20)
+
+  while cg(ctx, C_TOK_KIND) != 125 && cg(ctx, C_TOK_KIND) != TK_EOF {
+    if parse_type_spec(ctx, tres) == 0 {
+      all_scalar = 0
+      skip_to_semi(ctx)
+    } else {
+      let tk = r4_get32(tres, 0)
+      let td = r4_get32(tres, 1)
+      let tc = r4_get32(tres, 3)
+      // Handle comma-separated fields on one line: int32_t x, y;
+      let mut more = 1
+      while more != 0 && cg(ctx, C_TOK_KIND) != 59 && cg(ctx, C_TOK_KIND) != 125 && cg(ctx, C_TOK_KIND) != TK_EOF {
+        let mut p_extra = 0
+        while cg(ctx, C_TOK_KIND) == 42 { p_extra = p_extra + 1; next_tok(ctx) }
+        if cg(ctx, C_TOK_KIND) == TK_IDENT {
+          let fname = cg(ctx, C_TOK_SYM)
+          next_tok(ctx)
+          let mut arr_len = 0
+          if cg(ctx, C_TOK_KIND) == 91 {
+            all_scalar = 0
+            next_tok(ctx)
+            if cg(ctx, C_TOK_KIND) == TK_INT { arr_len = cg(ctx, C_TOK_VAL) }
+            while cg(ctx, C_TOK_KIND) != 93 && cg(ctx, C_TOK_KIND) != TK_EOF { next_tok(ctx) }
+            if cg(ctx, C_TOK_KIND) == 93 { next_tok(ctx) }
+          }
+          // Bitfield : N
+          if cg(ctx, C_TOK_KIND) == 58 {
+            all_scalar = 0
+            next_tok(ctx)
+            while cg(ctx, C_TOK_KIND) != 44 && cg(ctx, C_TOK_KIND) != 59 && cg(ctx, C_TOK_KIND) != TK_EOF { next_tok(ctx) }
+          }
+          if p_extra > 0 || tk != TY_INT {
+            all_scalar = 0
+          }
+          iv_push(sf_sym, fname)
+          iv_push(cg(ctx, C_SF_KIND), tk)
+          iv_push(cg(ctx, C_SF_DETAIL), td)
+          iv_push(cg(ctx, C_SF_CTYPE), tc)
+          iv_push(cg(ctx, C_SF_ARRLEN), arr_len)
+          fcount = fcount + 1
+        }
+        if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) } else { more = 0 }
+      }
+      if cg(ctx, C_TOK_KIND) == 59 { next_tok(ctx) }
+    }
+  }
+  r4_free(tres)
+  if cg(ctx, C_TOK_KIND) == 125 { next_tok(ctx) }
+  if fcount == 0 { all_scalar = 0 }
+  r4_set32(out_fstart, 0, fstart)
+  r4_set32(out_fcount, 0, fcount)
+  r4_set32(out_scalar, 0, all_scalar)
+  return 0
+}
+
+fn parse_typedef_decl(ctx: Int) -> Int {
+  next_tok(ctx) // consume 'typedef'
+  if tok_is_kw(ctx, "struct") != 0 {
+    next_tok(ctx)
+    let mut tag_sym = -1
+    if cg(ctx, C_TOK_KIND) == TK_IDENT {
+      tag_sym = cg(ctx, C_TOK_SYM)
+      next_tok(ctx)
+    }
+    if cg(ctx, C_TOK_KIND) == 123 {
+      let fs_h = r4_alloc(4)
+      let fc_h = r4_alloc(4)
+      let sc_h = r4_alloc(4)
+      parse_struct_body(ctx, fs_h, fc_h, sc_h)
+      let mut ptr_cnt = 0
+      while cg(ctx, C_TOK_KIND) == 42 { ptr_cnt = ptr_cnt + 1; next_tok(ctx) }
+      let mut alias_sym = -1
+      if cg(ctx, C_TOK_KIND) == TK_IDENT {
+        alias_sym = cg(ctx, C_TOK_SYM)
+        next_tok(ctx)
+      }
+      let sidx = add_struct(ctx, alias_sym, tag_sym, r4_get32(fs_h, 0), r4_get32(fc_h, 0), r4_get32(sc_h, 0), 1)
+      if alias_sym >= 0 {
+        if ptr_cnt == 1 {
+          add_typedef(ctx, alias_sym, TY_OPAQUE, struct_display_sym(ctx, sidx), 0, alias_sym)
+        } else {
+          add_typedef(ctx, alias_sym, TY_STRUCT_VAL, sidx, 0, alias_sym)
+        }
+      }
+      r4_free(fs_h); r4_free(fc_h); r4_free(sc_h)
+      skip_to_semi(ctx)
+      return 0
+    }
+    // Forward / opaque typedef: `typedef struct Foo Foo;` or `typedef struct Foo *FooHandle;`
+    let mut ptr_cnt = 0
+    while cg(ctx, C_TOK_KIND) == 42 { ptr_cnt = ptr_cnt + 1; next_tok(ctx) }
+    let mut alias_sym = -1
+    if cg(ctx, C_TOK_KIND) == TK_IDENT {
+      alias_sym = cg(ctx, C_TOK_SYM)
+      next_tok(ctx)
+    }
+    let sidx = add_struct(ctx, -1, tag_sym, 0, 0, 0, 0)
+    if ptr_cnt == 0 && alias_sym >= 0 {
+      if iv_get(cg(ctx, C_ST_SYM), sidx) < 0 {
+        iv_set(cg(ctx, C_ST_SYM), sidx, alias_sym)
+      }
+      add_typedef(ctx, alias_sym, TY_STRUCT_VAL, sidx, 0, alias_sym)
+    } else if ptr_cnt == 1 && alias_sym >= 0 {
+      add_typedef(ctx, alias_sym, TY_OPAQUE, struct_display_sym(ctx, sidx), 0, alias_sym)
+    }
+    skip_to_semi(ctx)
+    return 0
+  }
+
+  if tok_is_kw(ctx, "enum") != 0 {
+    next_tok(ctx)
+    if cg(ctx, C_TOK_KIND) == TK_IDENT { next_tok(ctx) }
+    if cg(ctx, C_TOK_KIND) == 123 { parse_enum_body(ctx) }
+    if cg(ctx, C_TOK_KIND) == TK_IDENT {
+      let alias_sym = cg(ctx, C_TOK_SYM)
+      add_typedef(ctx, alias_sym, TY_INT, D_INT, 0, alias_sym)
+      next_tok(ctx)
+    }
+    skip_to_semi(ctx)
+    return 0
+  }
+
+  let tres = r4_alloc(20)
+  if parse_type_spec(ctx, tres) != 0 {
+    // Skip function pointer typedefs `typedef int (*cb_t)(int);`
+    if cg(ctx, C_TOK_KIND) == 40 {
+      r4_free(tres)
+      skip_to_semi(ctx)
+      return 0
+    }
+    if cg(ctx, C_TOK_KIND) == TK_IDENT {
+      let alias_sym = cg(ctx, C_TOK_SYM)
+      let tk = r4_get32(tres, 0)
+      let td = r4_get32(tres, 1)
+      let tc = r4_get32(tres, 2)
+      let tcs = r4_get32(tres, 3)
+      if tk == TY_BYTES && r4_get32(tres, 4) == 1 && sym_eq_h(ctx, tcs, "void *") != 0 {
+        add_typedef(ctx, alias_sym, TY_BYTES, td, tc, alias_sym)
+      } else {
+        add_typedef(ctx, alias_sym, tk, td, tc, tcs)
+      }
+      next_tok(ctx)
+    }
+  }
+  r4_free(tres)
+  skip_to_semi(ctx)
+  return 0
+}
+
+fn parse_struct_def(ctx: Int) -> Int {
+  next_tok(ctx) // consume 'struct'
+  let mut tag_sym = -1
+  if cg(ctx, C_TOK_KIND) == TK_IDENT {
+    tag_sym = cg(ctx, C_TOK_SYM)
+    next_tok(ctx)
+  }
+  if cg(ctx, C_TOK_KIND) == 123 {
+    let fs_h = r4_alloc(4)
+    let fc_h = r4_alloc(4)
+    let sc_h = r4_alloc(4)
+    parse_struct_body(ctx, fs_h, fc_h, sc_h)
+    add_struct(ctx, -1, tag_sym, r4_get32(fs_h, 0), r4_get32(fc_h, 0), r4_get32(sc_h, 0), 1)
+    r4_free(fs_h); r4_free(fc_h); r4_free(sc_h)
+  } else if tag_sym >= 0 {
+    add_struct(ctx, -1, tag_sym, 0, 0, 0, 0)
+  }
+  skip_to_semi(ctx)
+  return 0
+}
+
+fn parse_fn_or_decl(ctx: Int) -> Int {
+  let mut is_static = 0
+  let mut is_inline = 0
+  while tok_is_kw(ctx, "extern") != 0 || tok_is_kw(ctx, "static") != 0 || tok_is_kw(ctx, "inline") != 0 || tok_is_kw(ctx, "__inline") != 0 || tok_is_kw(ctx, "__inline__") != 0 {
+    if tok_is_kw(ctx, "static") != 0 { is_static = 1 }
+    if tok_is_kw(ctx, "inline") != 0 || tok_is_kw(ctx, "__inline") != 0 || tok_is_kw(ctx, "__inline__") != 0 { is_inline = 1 }
+    next_tok(ctx)
+    // Handle `extern "C" {`
+    if cg(ctx, C_TOK_KIND) == TK_STR {
+      next_tok(ctx)
+      if cg(ctx, C_TOK_KIND) == 123 {
+        cs(ctx, C_EXTERN_C_DEPTH, cg(ctx, C_EXTERN_C_DEPTH) + 1)
+        next_tok(ctx)
+        return 0
+      }
+      return 0
+    }
+  }
+
+  let rres = r4_alloc(20)
+  if parse_type_spec(ctx, rres) == 0 {
+    r4_free(rres)
+    next_tok(ctx)
+    return 0
+  }
+  // If we hit '{' directly after `struct Foo`, it was a struct def or invalid
+  if cg(ctx, C_TOK_KIND) != TK_IDENT {
+    r4_free(rres)
+    skip_to_semi(ctx)
+    return 0
+  }
+  let fn_sym = cg(ctx, C_TOK_SYM)
+  next_tok(ctx)
+  if cg(ctx, C_TOK_KIND) != 40 {
+    r4_free(rres)
+    skip_to_semi(ctx)
+    return 0
+  }
+  next_tok(ctx) // consume '('
+
+  let pstart = iv_len(cg(ctx, C_FP_SYM))
+  let mut pcount = 0
+  let mut skip_reason = -1
+  let pres = r4_alloc(20)
+
+  if !(tok_is_kw(ctx, "void") != 0 && cur_ch_after_ws_is_rparen(ctx) != 0) {
+    while cg(ctx, C_TOK_KIND) != 41 && cg(ctx, C_TOK_KIND) != TK_EOF {
+      if cg(ctx, C_TOK_KIND) == TK_ELLIPSIS {
+        skip_reason = sym_intern_h(ctx, "variadic")
+        next_tok(ctx)
+        if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) }
+      } else if parse_type_spec(ctx, pres) == 0 {
+        skip_reason = sym_intern_h(ctx, "unsupported-param")
+        while cg(ctx, C_TOK_KIND) != 44 && cg(ctx, C_TOK_KIND) != 41 && cg(ctx, C_TOK_KIND) != TK_EOF {
+          next_tok(ctx)
+        }
+        if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) }
+      } else {
+        // Function pointer parameter `void (*cb)(int)`
+        if cg(ctx, C_TOK_KIND) == 40 {
+          skip_reason = sym_intern_h(ctx, "fn-pointer-param")
+          let mut pd = 1
+          next_tok(ctx)
+          while pd > 0 && cg(ctx, C_TOK_KIND) != TK_EOF {
+            if cg(ctx, C_TOK_KIND) == 40 { pd = pd + 1 }
+            else if cg(ctx, C_TOK_KIND) == 41 { pd = pd - 1 }
+            next_tok(ctx)
+          }
+          if cg(ctx, C_TOK_KIND) == 40 {
+            let mut pd2 = 1
+            next_tok(ctx)
+            while pd2 > 0 && cg(ctx, C_TOK_KIND) != TK_EOF {
+              if cg(ctx, C_TOK_KIND) == 40 { pd2 = pd2 + 1 }
+              else if cg(ctx, C_TOK_KIND) == 41 { pd2 = pd2 - 1 }
+              next_tok(ctx)
+            }
+          }
+          if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) }
+        } else {
+          let mut psym = -1
+          if cg(ctx, C_TOK_KIND) == TK_IDENT {
+            psym = cg(ctx, C_TOK_SYM)
+            next_tok(ctx)
+          } else {
+            let ab = b_new(16)
+            b_push_h(ab, "arg")
+            b_push_i32(ab, pcount)
+            let as = b_take_str(ab)
+            psym = sym_intern_h(ctx, as)
+            r4_free(as)
+          }
+          let mut arr_param = 0
+          if cg(ctx, C_TOK_KIND) == 91 {
+            arr_param = 1
+            while cg(ctx, C_TOK_KIND) != 93 && cg(ctx, C_TOK_KIND) != TK_EOF { next_tok(ctx) }
+            if cg(ctx, C_TOK_KIND) == 93 { next_tok(ctx) }
+          }
+          let mut pk = r4_get32(pres, 0)
+          let mut pdt = r4_get32(pres, 1)
+          let pc = r4_get32(pres, 2)
+          let pct = r4_get32(pres, 3)
+          if arr_param != 0 {
+            pk = TY_UNSUPPORTED
+          }
+          if pk == TY_DOUBLE || pk == TY_STRUCT_VAL || pk == TY_VOID || pk == TY_UNSUPPORTED {
+            if skip_reason < 0 { skip_reason = sym_intern_h(ctx, "unsupported-param-type") }
+          }
+          iv_push(cg(ctx, C_FP_SYM), psym)
+          iv_push(cg(ctx, C_FP_KIND), pk)
+          iv_push(cg(ctx, C_FP_DET), pdt)
+          iv_push(cg(ctx, C_FP_CONST), pc)
+          iv_push(cg(ctx, C_FP_CTYPE), pct)
+          pcount = pcount + 1
+          if cg(ctx, C_TOK_KIND) == 44 { next_tok(ctx) }
+        }
+      }
+    }
+  } else {
+    next_tok(ctx) // consume 'void'
+  }
+  if cg(ctx, C_TOK_KIND) == 41 { next_tok(ctx) }
+  r4_free(pres)
+
+  // Skip inline / defined function bodies cleanly without emitting a binding.
+  if cg(ctx, C_TOK_KIND) == 123 {
+    skip_balanced_braces(ctx)
+    next_tok(ctx)
+    r4_free(rres)
+    return 0
+  }
+  if cg(ctx, C_TOK_KIND) == 59 { next_tok(ctx) }
+  if is_static != 0 && is_inline != 0 {
+    r4_free(rres)
+    return 0
+  }
+
+  let mut rk = r4_get32(rres, 0)
+  let mut rd = r4_get32(rres, 1)
+  let rc = r4_get32(rres, 2)
+  let rct = r4_get32(rres, 3)
+  let r_pdepth = r4_get32(rres, 4)
+  r4_free(rres)
+
+  // Returning void* is modeled as an opaque generational handle.
+  if rk == TY_BYTES && r_pdepth == 1 && sym_eq_h(ctx, rct, "void *") != 0 {
+    rk = TY_OPAQUE
+  }
+  if rk == TY_DOUBLE || rk == TY_STRUCT_VAL || rk == TY_STRUCT_PTR || rk == TY_UNSUPPORTED || rk == TY_BYTES {
+    if skip_reason < 0 { skip_reason = sym_intern_h(ctx, "unsupported-return-type") }
+  }
+  if pcount > 8 {
+    skip_reason = sym_intern_h(ctx, "gt-8-params")
+  }
+
+  // Record helper usage & struct marshal requirements only for emitted functions.
+  if skip_reason < 0 {
+    let mut need = cg(ctx, C_NEED_HELPERS)
+    if rk == TY_CSTR { need = need | 2 }
+    if rk == TY_OPAQUE { need = need | 8 }
+    if rk == TY_FLOAT { need = need | 16 }
+    let mut i = 0
+    while i < pcount {
+      let pk = iv_get(cg(ctx, C_FP_KIND), pstart + i)
+      let pd = iv_get(cg(ctx, C_FP_DET), pstart + i)
+      let pc = iv_get(cg(ctx, C_FP_CONST), pstart + i)
+      if pk == TY_CSTR {
+        if pc != 0 { need = need | 1 } else { need = need | 4 }
+      } else if pk == TY_BYTES {
+        need = need | 4
+      } else if pk == TY_OPAQUE {
+        need = need | 8
+      } else if pk == TY_FLOAT {
+        need = need | 16
+      } else if pk == TY_STRUCT_PTR {
+        iv_set(cg(ctx, C_ST_USED_UNM), pd, 1)
+        if pc == 0 { iv_set(cg(ctx, C_ST_USED_MAR), pd, 1) }
+      }
+      i = i + 1
+    }
+    cs(ctx, C_NEED_HELPERS, need)
+  }
+
+  iv_push(cg(ctx, C_FN_SYM), fn_sym)
+  iv_push(cg(ctx, C_FN_RKIND), rk)
+  iv_push(cg(ctx, C_FN_RDET), rd)
+  iv_push(cg(ctx, C_FN_RCONST), rc)
+  iv_push(cg(ctx, C_FN_RCTYPE), rct)
+  iv_push(cg(ctx, C_FN_PSTART), pstart)
+  iv_push(cg(ctx, C_FN_PCOUNT), pcount)
+  iv_push(cg(ctx, C_FN_SKIP), skip_reason)
+  return 0
+}
+
+fn cur_ch_after_ws_is_rparen(ctx: Int) -> Int {
+  let mut p = cg(ctx, C_POS)
+  let lim = src_limit(ctx)
+  while p < lim {
+    let c = r4_get8(cg(ctx, C_SRC), p)
+    if is_hspace(c) != 0 || c == 10 {
+      p = p + 1
+    } else if c == 41 {
+      return 1
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+fn parse_header(ctx: Int) -> Int {
+  next_tok(ctx)
+  while cg(ctx, C_TOK_KIND) != TK_EOF {
+    if cg(ctx, C_TOK_KIND) == 59 {
+      next_tok(ctx)
+    } else if cg(ctx, C_TOK_KIND) == 125 && cg(ctx, C_EXTERN_C_DEPTH) > 0 {
+      cs(ctx, C_EXTERN_C_DEPTH, cg(ctx, C_EXTERN_C_DEPTH) - 1)
+      next_tok(ctx)
+    } else if tok_is_kw(ctx, "typedef") != 0 {
+      parse_typedef_decl(ctx)
+    } else if tok_is_kw(ctx, "enum") != 0 {
+      next_tok(ctx)
+      if cg(ctx, C_TOK_KIND) == TK_IDENT { next_tok(ctx) }
+      if cg(ctx, C_TOK_KIND) == 123 { parse_enum_body(ctx) }
+      skip_to_semi(ctx)
+    } else if tok_is_kw(ctx, "struct") != 0 {
+      // Distinguish `struct Foo { ... };` from `struct Foo *fn(...)`
+      let save_pos = cg(ctx, C_POS)
+      let save_line = cg(ctx, C_LINE)
+      let save_bol = cg(ctx, C_AT_BOL)
+      let save_tk = cg(ctx, C_TOK_KIND)
+      let save_sym = cg(ctx, C_TOK_SYM)
+      next_tok(ctx)
+      if cg(ctx, C_TOK_KIND) == TK_IDENT { next_tok(ctx) }
+      let is_def = cg(ctx, C_TOK_KIND) == 123 || cg(ctx, C_TOK_KIND) == 59
+      cs(ctx, C_POS, save_pos)
+      cs(ctx, C_LINE, save_line)
+      cs(ctx, C_AT_BOL, save_bol)
+      cs(ctx, C_TOK_KIND, save_tk)
+      cs(ctx, C_TOK_SYM, save_sym)
+      if is_def != 0 { parse_struct_def(ctx) } else { parse_fn_or_decl(ctx) }
+    } else {
+      parse_fn_or_decl(ctx)
+    }
+  }
+  return 0
+}
+
+// ============================================================================
+// Runelle Code Emitter (Standard OR Spell Dialect)
+// ============================================================================
+
+fn emit_runelle(ctx: Int) -> Int {
+  let spell = cg(ctx, C_DIALECT)
+  let out = b_new(4096)
+  let pfx = cg(ctx, C_PFX_H)
+  let mod_h = cg(ctx, C_MOD_H)
+
+  b_push_h(out, "// Auto-generated by runelle-bindgen from ")
+  b_push_h(out, cg(ctx, C_INC_H))
+  b_push_h(out, "\n")
+  if spell != 0 { b_push_h(out, "domain ") } else { b_push_h(out, "module ") }
+  b_push_h(out, mod_h)
+  b_push_h(out, "\n\n")
+
+  // Emit extern fn / extern art declarations for the C shim.
+  let fn_cnt = iv_len(cg(ctx, C_FN_SYM))
+  let mut i = 0
+  while i < fn_cnt {
+    let skip = iv_get(cg(ctx, C_FN_SKIP), i)
+    let fns = iv_get(cg(ctx, C_FN_SYM), i)
+    let ps = iv_get(cg(ctx, C_FN_PSTART), i)
+    let pc = iv_get(cg(ctx, C_FN_PCOUNT), i)
+    if skip >= 0 {
+      b_push_h(out, "// SKIPPED ")
+      b_push_sym(ctx, out, fns)
+      b_push_h(out, " (")
+      b_push_sym(ctx, out, skip)
+      b_push_h(out, ")\n")
+    } else {
+      if spell != 0 { b_push_h(out, "extern art ") } else { b_push_h(out, "extern fn ") }
+      b_push_h(out, pfx)
+      b_push_sym(ctx, out, fns)
+      b_push_h(out, "(")
+      let mut j = 0
+      while j < pc {
+        if j > 0 { b_push_h(out, ", ") }
+        b_push_safe_sym(ctx, out, iv_get(cg(ctx, C_FP_SYM), ps + j))
+        b_push_h(out, ": Int")
+        j = j + 1
+      }
+      b_push_h(out, ") -> Int\n")
+    }
+    i = i + 1
+  }
+  if fn_cnt > 0 { b_push_h(out, "\n") }
+
+  // Emit integer constants (#define + enum values)
+  let c_cnt = iv_len(cg(ctx, C_CONST_SYM))
+  i = 0
+  while i < c_cnt {
+    if spell != 0 { b_push_h(out, "grant rune ") } else { b_push_h(out, "export const ") }
+    b_push_safe_sym(ctx, out, iv_get(cg(ctx, C_CONST_SYM), i))
+    b_push_h(out, ": Int = ")
+    b_push_i32(out, iv_get(cg(ctx, C_CONST_VAL), i))
+    b_push_h(out, "\n")
+    i = i + 1
+  }
+  if c_cnt > 0 { b_push_h(out, "\n") }
+
+  // Emit structs / forms for complete all-scalar structs
+  let st_cnt = iv_len(cg(ctx, C_ST_SYM))
+  i = 0
+  while i < st_cnt {
+    let disp = struct_display_sym(ctx, i)
+    let complete = iv_get(cg(ctx, C_ST_COMPLETE), i)
+    let scalar = iv_get(cg(ctx, C_ST_SCALAR), i)
+    let fc = iv_get(cg(ctx, C_ST_FCOUNT), i)
+    let fs = iv_get(cg(ctx, C_ST_FSTART), i)
+    if disp >= 0 {
+      if complete != 0 && scalar != 0 && fc > 0 {
+        if spell != 0 { b_push_h(out, "grant form ") } else { b_push_h(out, "export struct ") }
+        b_push_safe_sym(ctx, out, disp)
+        b_push_h(out, " {\n")
+        let mut j = 0
+        while j < fc {
+          b_push_h(out, "  ")
+          b_push_safe_sym(ctx, out, iv_get(cg(ctx, C_SF_SYM), fs + j))
+          b_push_h(out, ": Int,\n")
+          j = j + 1
+        }
+        b_push_h(out, "}\n\n")
+      } else if complete == 0 {
+        b_push_h(out, "// Opaque handle type: ")
+        b_push_sym(ctx, out, disp)
+        b_push_h(out, "\n")
+      } else {
+        b_push_h(out, "// Non-scalar struct (opaque handle in shim): ")
+        b_push_sym(ctx, out, disp)
+        b_push_h(out, "\n")
+      }
+    }
+    i = i + 1
+  }
+
+  // Emit exported wrapper functions
+  i = 0
+  while i < fn_cnt {
+    if iv_get(cg(ctx, C_FN_SKIP), i) < 0 {
+      let fns = iv_get(cg(ctx, C_FN_SYM), i)
+      let ps = iv_get(cg(ctx, C_FN_PSTART), i)
+      let pc = iv_get(cg(ctx, C_FN_PCOUNT), i)
+      if spell != 0 { b_push_h(out, "grant art ") } else { b_push_h(out, "export fn ") }
+      b_push_safe_sym(ctx, out, fns)
+      b_push_h(out, "(")
+      let mut j = 0
+      while j < pc {
+        if j > 0 { b_push_h(out, ", ") }
+        b_push_safe_sym(ctx, out, iv_get(cg(ctx, C_FP_SYM), ps + j))
+        let pk = iv_get(cg(ctx, C_FP_KIND), ps + j)
+        let pd = iv_get(cg(ctx, C_FP_DET), ps + j)
+        if pk == TY_STRUCT_PTR {
+          b_push_h(out, ": ")
+          b_push_safe_sym(ctx, out, struct_display_sym(ctx, pd))
+        } else {
+          b_push_h(out, ": Int")
+        }
+        j = j + 1
+      }
+      b_push_h(out, ") -> Int {\n  return ")
+      b_push_h(out, pfx)
+      b_push_sym(ctx, out, fns)
+      b_push_h(out, "(")
+      j = 0
+      while j < pc {
+        if j > 0 { b_push_h(out, ", ") }
+        b_push_safe_sym(ctx, out, iv_get(cg(ctx, C_FP_SYM), ps + j))
+        j = j + 1
+      }
+      b_push_h(out, ")\n}\n\n")
+    }
+    i = i + 1
+  }
+
+  return b_take_str(out)
+}
+
+// ============================================================================
+// Safe C11 Handle-Marshaling Shim Emitter
+// ============================================================================
+
+fn fn_is_destructor(ctx: Int, fns: Int, pcount: Int, pstart: Int) -> Int {
+  if pcount != 1 { return 0 }
+  if iv_get(cg(ctx, C_FP_KIND), pstart) != TY_OPAQUE { return 0 }
+  if iv_get(cg(ctx, C_FP_CONST), pstart) != 0 { return 0 }
+  if sym_ends_with(ctx, fns, "_free") != 0 { return 1 }
+  if sym_ends_with(ctx, fns, "_destroy") != 0 { return 1 }
+  if sym_ends_with(ctx, fns, "_close") != 0 { return 1 }
+  if sym_ends_with(ctx, fns, "_release") != 0 { return 1 }
+  if sym_ends_with(ctx, fns, "_delete") != 0 { return 1 }
+  return 0
+}
+
+fn emit_c_shim(ctx: Int) -> Int {
+  let out = b_new(4096)
+  let pfx = cg(ctx, C_PFX_H)
+  let need = cg(ctx, C_NEED_HELPERS)
+
+  b_push_h(out, "/* Auto-generated by runelle-bindgen — safe C11 handle-marshaling shim */\n")
+  b_push_h(out, "#if defined(_WIN32)\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n")
+  b_push_h(out, "#else\n#define _POSIX_C_SOURCE 200809L\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/types.h>\n#include <unistd.h>\n#endif\n")
+  b_push_h(out, "#include \"")
+  b_push_h(out, cg(ctx, C_INC_H))
+  b_push_h(out, "\"\n\n")
+
+  b_push_h(out, "extern int32_t r4_alloc(int32_t bytes);\n")
+  b_push_h(out, "extern int32_t r4_len(int32_t h);\n")
+  b_push_h(out, "extern int32_t r4_get8(int32_t h, int32_t idx);\n")
+  b_push_h(out, "extern int32_t r4_set8(int32_t h, int32_t idx, int32_t v);\n")
+  b_push_h(out, "extern int32_t r4_get32(int32_t h, int32_t idx);\n")
+  b_push_h(out, "extern int32_t r4_set32(int32_t h, int32_t idx, int32_t v);\n\n")
+
+  if (need & 1) != 0 {
+    b_push_h(out, "static char *r4b_dup_cstr(int32_t h) {\n")
+    b_push_h(out, "    int32_t n = r4_len(h);\n")
+    b_push_h(out, "    if (n < 0 || n > 67108864) _exit(2);\n")
+    b_push_h(out, "    char *buf = (char *)malloc((size_t)(uint32_t)n + 1U);\n")
+    b_push_h(out, "    if (!buf) _exit(3);\n")
+    b_push_h(out, "    for (int32_t i = 0; i < n; i++) {\n")
+    b_push_h(out, "        int32_t b = r4_get8(h, i) & 0xFF;\n")
+    b_push_h(out, "        if (b == 0) { free(buf); _exit(2); }\n")
+    b_push_h(out, "        buf[(size_t)(uint32_t)i] = (char)(uint8_t)b;\n")
+    b_push_h(out, "    }\n")
+    b_push_h(out, "    buf[(size_t)(uint32_t)n] = '\\0';\n")
+    b_push_h(out, "    return buf;\n}\n\n")
+  }
+  if (need & 2) != 0 {
+    b_push_h(out, "static int32_t r4b_cstr_to_handle(const char *s) {\n")
+    b_push_h(out, "    if (!s) return -1;\n")
+    b_push_h(out, "    size_t n = strlen(s);\n")
+    b_push_h(out, "    if (n > 67108864U) _exit(3);\n")
+    b_push_h(out, "    int32_t h = r4_alloc((int32_t)n);\n")
+    b_push_h(out, "    for (size_t i = 0; i < n; i++) {\n")
+    b_push_h(out, "        (void)r4_set8(h, (int32_t)i, (int32_t)(uint8_t)s[i]);\n")
+    b_push_h(out, "    }\n")
+    b_push_h(out, "    return h;\n}\n\n")
+  }
+  if (need & 4) != 0 {
+    b_push_h(out, "static uint8_t *r4b_dup_bytes(int32_t h, int32_t *out_len) {\n")
+    b_push_h(out, "    int32_t n = r4_len(h);\n")
+    b_push_h(out, "    if (n < 0 || n > 67108864) _exit(2);\n")
+    b_push_h(out, "    size_t alloc_n = (size_t)(uint32_t)n + 1U;\n")
+    b_push_h(out, "    uint8_t *buf = (uint8_t *)malloc(alloc_n);\n")
+    b_push_h(out, "    if (!buf) _exit(3);\n")
+    b_push_h(out, "    for (int32_t i = 0; i < n; i++) {\n")
+    b_push_h(out, "        buf[(size_t)(uint32_t)i] = (uint8_t)(r4_get8(h, i) & 0xFF);\n")
+    b_push_h(out, "    }\n")
+    b_push_h(out, "    buf[(size_t)(uint32_t)n] = 0U;\n")
+    b_push_h(out, "    *out_len = n;\n")
+    b_push_h(out, "    return buf;\n}\n\n")
+    b_push_h(out, "static void r4b_writeback_bytes(int32_t h, const uint8_t *buf, int32_t n) {\n")
+    b_push_h(out, "    for (int32_t i = 0; i < n; i++) {\n")
+    b_push_h(out, "        (void)r4_set8(h, i, (int32_t)buf[(size_t)(uint32_t)i]);\n")
+    b_push_h(out, "    }\n}\n\n")
+  }
+  if (need & 8) != 0 {
+    b_push_h(out, "typedef struct { void *ptr; uint16_t gen; uint8_t alive; } R4BOpaqueSlot;\n")
+    b_push_h(out, "static R4BOpaqueSlot g_r4b_op[1024];\n")
+    b_push_h(out, "static uint32_t g_r4b_op_next = 1U;\n")
+    b_push_h(out, "static int32_t r4b_op_put(void *p) {\n")
+    b_push_h(out, "    if (!p) return -1;\n")
+    b_push_h(out, "    uint32_t slot = 0U;\n")
+    b_push_h(out, "    for (uint32_t i = 1U; i < g_r4b_op_next; i++) {\n")
+    b_push_h(out, "        if (!g_r4b_op[i].alive) { slot = i; break; }\n")
+    b_push_h(out, "    }\n")
+    b_push_h(out, "    if (slot == 0U) {\n")
+    b_push_h(out, "        if (g_r4b_op_next >= 1024U) _exit(3);\n")
+    b_push_h(out, "        slot = g_r4b_op_next++;\n")
+    b_push_h(out, "        g_r4b_op[slot].gen = 1U;\n")
+    b_push_h(out, "    }\n")
+    b_push_h(out, "    if (g_r4b_op[slot].gen == 0U) g_r4b_op[slot].gen = 1U;\n")
+    b_push_h(out, "    g_r4b_op[slot].ptr = p;\n")
+    b_push_h(out, "    g_r4b_op[slot].alive = 1U;\n")
+    b_push_h(out, "    return (int32_t)(((uint32_t)g_r4b_op[slot].gen << 17) | slot);\n}\n\n")
+    b_push_h(out, "static void *r4b_op_get(int32_t h) {\n")
+    b_push_h(out, "    if (h <= 0) _exit(2);\n")
+    b_push_h(out, "    uint32_t slot = (uint32_t)h & 0x1FFFFU;\n")
+    b_push_h(out, "    uint32_t gen = (uint32_t)h >> 17;\n")
+    b_push_h(out, "    if (slot == 0U || slot >= g_r4b_op_next || gen == 0U || gen > 16383U) _exit(2);\n")
+    b_push_h(out, "    if (!g_r4b_op[slot].alive || (uint32_t)g_r4b_op[slot].gen != gen) _exit(2);\n")
+    b_push_h(out, "    return g_r4b_op[slot].ptr;\n}\n\n")
+    // Emit op_take only if a destructor exists
+    let fn_cnt = iv_len(cg(ctx, C_FN_SYM))
+    let mut has_dtor = 0
+    let mut k = 0
+    while k < fn_cnt {
+      if iv_get(cg(ctx, C_FN_SKIP), k) < 0 {
+        if fn_is_destructor(ctx, iv_get(cg(ctx, C_FN_SYM), k), iv_get(cg(ctx, C_FN_PCOUNT), k), iv_get(cg(ctx, C_FN_PSTART), k)) != 0 {
+          has_dtor = 1
+        }
+      }
+      k = k + 1
+    }
+    if has_dtor != 0 {
+      b_push_h(out, "static void *r4b_op_take(int32_t h) {\n")
+      b_push_h(out, "    void *p = r4b_op_get(h);\n")
+      b_push_h(out, "    uint32_t slot = (uint32_t)h & 0x1FFFFU;\n")
+      b_push_h(out, "    g_r4b_op[slot].ptr = NULL;\n")
+      b_push_h(out, "    g_r4b_op[slot].alive = 0U;\n")
+      b_push_h(out, "    g_r4b_op[slot].gen = (uint16_t)(g_r4b_op[slot].gen >= 16383U ? 1U : (uint32_t)g_r4b_op[slot].gen + 1U);\n")
+      b_push_h(out, "    return p;\n}\n\n")
+    }
+  }
+  if (need & 16) != 0 {
+    b_push_h(out, "static float r4b_i32_to_f32(int32_t bits) {\n")
+    b_push_h(out, "    float f = 0.0f; memcpy(&f, &bits, 4); return f;\n}\n")
+    b_push_h(out, "static int32_t r4b_f32_to_i32(float f) {\n")
+    b_push_h(out, "    int32_t bits = 0; memcpy(&bits, &f, 4); return bits;\n}\n\n")
+  }
+
+  // Emit per-struct unmarshal/marshal helpers ONLY for structs actually referenced.
+  let st_cnt = iv_len(cg(ctx, C_ST_SYM))
+  let mut si = 0
+  while si < st_cnt {
+    let used_u = iv_get(cg(ctx, C_ST_USED_UNM), si)
+    let used_m = iv_get(cg(ctx, C_ST_USED_MAR), si)
+    let disp = struct_display_sym(ctx, si)
+    let fs = iv_get(cg(ctx, C_ST_FSTART), si)
+    let fc = iv_get(cg(ctx, C_ST_FCOUNT), si)
+    let is_typedef_name = iv_get(cg(ctx, C_ST_SYM), si) >= 0
+    if used_u != 0 {
+      b_push_h(out, "static void r4b_unmarshal_")
+      b_push_sym(ctx, out, disp)
+      b_push_h(out, "(int32_t h, ")
+      if is_typedef_name == 0 { b_push_h(out, "struct ") }
+      b_push_sym(ctx, out, disp)
+      b_push_h(out, " *dst) {\n    if (r4_len(h) != ")
+      b_push_i32(out, fc * 4)
+      b_push_h(out, ") _exit(2);\n")
+      let mut j = 0
+      while j < fc {
+        let fname = iv_get(cg(ctx, C_SF_SYM), fs + j)
+        let fdet = iv_get(cg(ctx, C_SF_DETAIL), fs + j)
+        b_push_h(out, "    dst->")
+        b_push_sym(ctx, out, fname)
+        b_push_h(out, " = (")
+        b_push_h(out, c_int_type_name(fdet))
+        b_push_h(out, ")r4_get32(h, ")
+        b_push_i32(out, j)
+        b_push_h(out, ");\n")
+        j = j + 1
+      }
+      b_push_h(out, "}\n\n")
+    }
+    if used_m != 0 {
+      b_push_h(out, "static void r4b_marshal_")
+      b_push_sym(ctx, out, disp)
+      b_push_h(out, "(int32_t h, const ")
+      if is_typedef_name == 0 { b_push_h(out, "struct ") }
+      b_push_sym(ctx, out, disp)
+      b_push_h(out, " *src) {\n    if (r4_len(h) != ")
+      b_push_i32(out, fc * 4)
+      b_push_h(out, ") _exit(2);\n")
+      let mut j = 0
+      while j < fc {
+        let fname = iv_get(cg(ctx, C_SF_SYM), fs + j)
+        b_push_h(out, "    (void)r4_set32(h, ")
+        b_push_i32(out, j)
+        b_push_h(out, ", (int32_t)src->")
+        b_push_sym(ctx, out, fname)
+        b_push_h(out, ");\n")
+        j = j + 1
+      }
+      b_push_h(out, "}\n\n")
+    }
+    si = si + 1
+  }
+
+  // Emit shim functions
+  let fn_cnt = iv_len(cg(ctx, C_FN_SYM))
+  let mut i = 0
+  while i < fn_cnt {
+    if iv_get(cg(ctx, C_FN_SKIP), i) < 0 {
+      let fns = iv_get(cg(ctx, C_FN_SYM), i)
+      let rk = iv_get(cg(ctx, C_FN_RKIND), i)
+      let ps = iv_get(cg(ctx, C_FN_PSTART), i)
+      let pc = iv_get(cg(ctx, C_FN_PCOUNT), i)
+      let is_dtor = fn_is_destructor(ctx, fns, pc, ps)
+
+      b_push_h(out, "int32_t ")
+      b_push_h(out, pfx)
+      b_push_sym(ctx, out, fns)
+      b_push_h(out, "(")
+      if pc == 0 {
+        b_push_h(out, "void")
+      } else {
+        let mut j = 0
+        while j < pc {
+          if j > 0 { b_push_h(out, ", ") }
+          b_push_h(out, "int32_t a")
+          b_push_i32(out, j)
+          j = j + 1
+        }
+      }
+      b_push_h(out, ") {\n")
+
+      // Prepare marshaled temporaries for each parameter
+      let mut j = 0
+      while j < pc {
+        let pk = iv_get(cg(ctx, C_FP_KIND), ps + j)
+        let pd = iv_get(cg(ctx, C_FP_DET), ps + j)
+        let pcon = iv_get(cg(ctx, C_FP_CONST), ps + j)
+        let pct = iv_get(cg(ctx, C_FP_CTYPE), ps + j)
+        if pk == TY_INT && pd == D_SIZE {
+          b_push_h(out, "    if (a")
+          b_push_i32(out, j)
+          b_push_h(out, " < 0) _exit(2);\n")
+        } else if pk == TY_CSTR && pcon != 0 {
+          b_push_h(out, "    char *p")
+          b_push_i32(out, j)
+          b_push_h(out, " = r4b_dup_cstr(a")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        } else if (pk == TY_CSTR && pcon == 0) || pk == TY_BYTES {
+          b_push_h(out, "    int32_t n")
+          b_push_i32(out, j)
+          b_push_h(out, " = 0;\n    uint8_t *p")
+          b_push_i32(out, j)
+          b_push_h(out, " = r4b_dup_bytes(a")
+          b_push_i32(out, j)
+          b_push_h(out, ", &n")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        } else if pk == TY_OPAQUE {
+          b_push_h(out, "    ")
+          b_push_sym(ctx, out, pct)
+          b_push_h(out, " p")
+          b_push_i32(out, j)
+          b_push_h(out, " = (")
+          b_push_sym(ctx, out, pct)
+          b_push_h(out, ")")
+          if is_dtor != 0 && j == 0 {
+            b_push_h(out, "r4b_op_take(a")
+          } else {
+            b_push_h(out, "r4b_op_get(a")
+          }
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        } else if pk == TY_STRUCT_PTR {
+          let disp = struct_display_sym(ctx, pd)
+          let is_td = iv_get(cg(ctx, C_ST_SYM), pd) >= 0
+          b_push_h(out, "    ")
+          if is_td == 0 { b_push_h(out, "struct ") }
+          b_push_sym(ctx, out, disp)
+          b_push_h(out, " s")
+          b_push_i32(out, j)
+          b_push_h(out, ";\n    r4b_unmarshal_")
+          b_push_sym(ctx, out, disp)
+          b_push_h(out, "(a")
+          b_push_i32(out, j)
+          b_push_h(out, ", &s")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        }
+        j = j + 1
+      }
+
+      // Invoke real C function
+      b_push_h(out, "    ")
+      if rk == TY_VOID {
+        // void call
+      } else if rk == TY_CSTR {
+        b_push_h(out, "const char *res = ")
+      } else if rk == TY_OPAQUE {
+        b_push_h(out, "void *res = (void *)")
+      } else if rk == TY_FLOAT {
+        b_push_h(out, "float res = ")
+      } else {
+        b_push_h(out, "int32_t res = (int32_t)")
+      }
+      b_push_sym(ctx, out, fns)
+      b_push_h(out, "(")
+      j = 0
+      while j < pc {
+        if j > 0 { b_push_h(out, ", ") }
+        let pk = iv_get(cg(ctx, C_FP_KIND), ps + j)
+        let pd = iv_get(cg(ctx, C_FP_DET), ps + j)
+        let pcon = iv_get(cg(ctx, C_FP_CONST), ps + j)
+        let pct = iv_get(cg(ctx, C_FP_CTYPE), ps + j)
+        if pk == TY_INT {
+          if pd == D_SIZE {
+            b_push_h(out, "(size_t)(uint32_t)a")
+          } else {
+            b_push_h(out, "(")
+            b_push_h(out, c_int_type_name(pd))
+            b_push_h(out, ")a")
+          }
+          b_push_i32(out, j)
+        } else if pk == TY_FLOAT {
+          b_push_h(out, "r4b_i32_to_f32(a")
+          b_push_i32(out, j)
+          b_push_h(out, ")")
+        } else if pk == TY_CSTR && pcon != 0 {
+          b_push_h(out, "p")
+          b_push_i32(out, j)
+        } else if pk == TY_CSTR && pcon == 0 {
+          b_push_h(out, "(char *)p")
+          b_push_i32(out, j)
+        } else if pk == TY_BYTES {
+          b_push_h(out, "(")
+          b_push_sym(ctx, out, pct)
+          b_push_h(out, ")p")
+          b_push_i32(out, j)
+        } else if pk == TY_OPAQUE {
+          b_push_h(out, "p")
+          b_push_i32(out, j)
+        } else if pk == TY_STRUCT_PTR {
+          b_push_h(out, "&s")
+          b_push_i32(out, j)
+        }
+        j = j + 1
+      }
+      b_push_h(out, ");\n")
+
+      // Write back mutable buffers & structs and free temp heap buffers
+      j = 0
+      while j < pc {
+        let pk = iv_get(cg(ctx, C_FP_KIND), ps + j)
+        let pd = iv_get(cg(ctx, C_FP_DET), ps + j)
+        let pcon = iv_get(cg(ctx, C_FP_CONST), ps + j)
+        if pk == TY_CSTR && pcon != 0 {
+          b_push_h(out, "    free(p")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        } else if (pk == TY_CSTR && pcon == 0) || pk == TY_BYTES {
+          if pcon == 0 {
+            b_push_h(out, "    r4b_writeback_bytes(a")
+            b_push_i32(out, j)
+            b_push_h(out, ", p")
+            b_push_i32(out, j)
+            b_push_h(out, ", n")
+            b_push_i32(out, j)
+            b_push_h(out, ");\n")
+          }
+          b_push_h(out, "    free(p")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        } else if pk == TY_STRUCT_PTR && pcon == 0 {
+          b_push_h(out, "    r4b_marshal_")
+          b_push_sym(ctx, out, struct_display_sym(ctx, pd))
+          b_push_h(out, "(a")
+          b_push_i32(out, j)
+          b_push_h(out, ", &s")
+          b_push_i32(out, j)
+          b_push_h(out, ");\n")
+        }
+        j = j + 1
+      }
+
+      if rk == TY_VOID {
+        b_push_h(out, "    return 0;\n}\n\n")
+      } else if rk == TY_CSTR {
+        b_push_h(out, "    return r4b_cstr_to_handle(res);\n}\n\n")
+      } else if rk == TY_OPAQUE {
+        b_push_h(out, "    return r4b_op_put(res);\n}\n\n")
+      } else if rk == TY_FLOAT {
+        b_push_h(out, "    return r4b_f32_to_i32(res);\n}\n\n")
+      } else {
+        b_push_h(out, "    return res;\n}\n\n")
+      }
+    }
+    i = i + 1
+  }
+
+  return b_take_str(out)
+}
+
+// ============================================================================
+// CLI Utilities & Entrypoint
+// ============================================================================
+
+fn path_basename(p: Int) -> Int {
+  let ln = r4_len(p)
+  let mut start = 0
+  let mut i = 0
+  while i < ln {
+    let c = r4_get8(p, i)
+    if c == 47 || c == 92 { start = i + 1 }
+    i = i + 1
+  }
+  let out = r4_alloc(ln - start)
+  if ln - start > 0 {
+    r4_copy(out, 0, p, start, ln - start)
+  }
+  return out
+}
+
+fn sanitize_mod_name(base_h: Int) -> Int {
+  let ln = r4_len(base_h)
+  let mut end = ln
+  let mut i = ln - 1
+  while i >= 0 {
+    if r4_get8(base_h, i) == 46 {
+      end = i
+      break
+    }
+    i = i - 1
+  }
+  let out = b_new(32)
+  if end > 0 && is_digit(r4_get8(base_h, 0)) != 0 {
+    b_push_h(out, "c_")
+  }
+  i = 0
+  while i < end {
+    let c = r4_get8(base_h, i)
+    if is_alnum(c) != 0 { b_push(out, c) } else { b_push(out, 95) }
+    i = i + 1
+  }
+  if b_len(out) == 0 {
+    b_push_h(out, "c_bindings")
+  }
+  return b_take_str(out)
+}
+
+fn read_stdin_all() -> Int {
+  let b = b_new(4096)
+  let mut c = r4_read()
+  while c >= 0 {
+    b_push(b, c)
+    c = r4_read()
+  }
+  return b_take_str(b)
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut dialect = 0
+  let mut mod_h = -1
+  let mut pfx_h = "r4_bind_"
+  let mut inc_h = -1
+  let mut in_path_h = -1
+  let mut out_path_h = -1
+  let mut shim_path_h = -1
+
+  let mut i = 1
+  while i < argc {
+    let a = r4_argv(i)
+    if h_eq(a, "--dialect") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --dialect") }
+      let d = r4_argv(i)
+      if h_eq(d, "standard") != 0 { dialect = 0 }
+      else if h_eq(d, "spell") != 0 { dialect = 1 }
+      else { fail_msg("unknown --dialect (expected standard or spell)") }
+    } else if h_eq(a, "--module") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --module") }
+      mod_h = r4_argv(i)
+    } else if h_eq(a, "--prefix") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --prefix") }
+      pfx_h = r4_argv(i)
+    } else if h_eq(a, "--include") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --include") }
+      inc_h = r4_argv(i)
+    } else if h_eq(a, "--emit-c-shim") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --emit-c-shim") }
+      shim_path_h = r4_argv(i)
+    } else if h_eq(a, "-o") != 0 || h_eq(a, "--out") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for -o") }
+      out_path_h = r4_argv(i)
+    } else if h_eq(a, "--in") != 0 {
+      i = i + 1
+      if i >= argc { fail_msg("missing value for --in") }
+      in_path_h = r4_argv(i)
+    } else if h_eq(a, "-h") != 0 || h_eq(a, "--help") != 0 {
+      r4_print_h("Usage: runelle-bindgen [--dialect standard|spell] [--module <name>] [--prefix <pfx>] [--include <hdr.h>] [--emit-c-shim <out.c>] [-o <out.runelle>] [header.h|-]\n")
+      return 0
+    } else if h_eq(a, "-") != 0 {
+      in_path_h = -1
+    } else if r4_len(a) > 0 && r4_get8(a, 0) == 45 {
+      fail_msg("unknown option")
+    } else {
+      in_path_h = a
+    }
+    i = i + 1
+  }
+
+  let mut src_h = -1
+  if in_path_h >= 0 {
+    src_h = r4_file_read(in_path_h)
+    if src_h < 0 { fail_msg("cannot read input header file") }
+    let base = path_basename(in_path_h)
+    if inc_h < 0 { inc_h = base }
+    if mod_h < 0 { mod_h = sanitize_mod_name(base) }
+  } else {
+    src_h = read_stdin_all()
+    if mod_h < 0 { mod_h = "c_bindings" }
+    if inc_h < 0 {
+      let ib = b_new(32)
+      b_push_h(ib, mod_h)
+      b_push_h(ib, ".h")
+      inc_h = b_take_str(ib)
+    }
+  }
+
+  let ctx = ctx_new(src_h)
+  cs(ctx, C_DIALECT, dialect)
+  cs(ctx, C_MOD_H, mod_h)
+  cs(ctx, C_PFX_H, pfx_h)
+  cs(ctx, C_INC_H, inc_h)
+  cs(ctx, C_OUT_PATH_H, out_path_h)
+  cs(ctx, C_SHIM_PATH_H, shim_path_h)
+
+  parse_header(ctx)
+
+  let runelle_out = emit_runelle(ctx)
+  if out_path_h >= 0 {
+    if r4_file_write(out_path_h, runelle_out) != 0 {
+      fail_msg("failed to write Runelle binding output")
+    }
+  } else {
+    r4_print_h(runelle_out)
+  }
+
+  if shim_path_h >= 0 {
+    let shim_out = emit_c_shim(ctx)
+    if r4_file_write(shim_path_h, shim_out) != 0 {
+      fail_msg("failed to write C shim output")
+    }
+  }
+  return 0
+}

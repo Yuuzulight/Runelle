@@ -1,0 +1,307 @@
+// Runelle Stage-4 Standard Library: Cross-Platform 2D GUI, Input & PCM Audio
+// Built on runtime-stage4-gui.c (optional dlopen X11/ALSA on Linux, Win32 GDI/winmm
+// on Windows, headless software framebuffer + PPM/WAV sink everywhere).
+module gui
+
+extern fn r4_gui_open(width: Int, height: Int, title_h: Int, flags: Int) -> Int
+extern fn r4_gui_close(win_h: Int) -> Int
+extern fn r4_gui_clear(win_h: Int, rgba: Int) -> Int
+extern fn r4_gui_set_pixel(win_h: Int, x: Int, y: Int, rgba: Int) -> Int
+extern fn r4_gui_get_pixel(win_h: Int, x: Int, y: Int) -> Int
+extern fn r4_gui_fill_rect(win_h: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int
+extern fn r4_gui_draw_line(win_h: Int, x0: Int, y0: Int, x1: Int, y1: Int, rgba: Int) -> Int
+extern fn r4_gui_present(win_h: Int) -> Int
+extern fn r4_gui_poll_event(win_h: Int) -> Int
+extern fn r4_gui_event_type(win_h: Int) -> Int
+extern fn r4_gui_event_key(win_h: Int) -> Int
+extern fn r4_gui_event_x(win_h: Int) -> Int
+extern fn r4_gui_event_y(win_h: Int) -> Int
+extern fn r4_gui_save_ppm(win_h: Int, path_h: Int) -> Int
+extern fn r4_gui_frame_hash(win_h: Int) -> Int
+extern fn r4_audio_open(sample_rate: Int, channels: Int, flags: Int) -> Int
+extern fn r4_audio_push_i16(audio_h: Int, sample: Int) -> Int
+extern fn r4_audio_push_buf(audio_h: Int, samples_i32_h: Int, count: Int) -> Int
+extern fn r4_audio_flush_wav(audio_h: Int, path_h: Int) -> Int
+extern fn r4_audio_sample_count(audio_h: Int) -> Int
+extern fn r4_audio_close(audio_h: Int) -> Int
+
+// Window & audio mode flags
+export const GUI_FLAG_WINDOWED: Int = 0
+export const GUI_FLAG_HEADLESS: Int = 1
+export const AUDIO_FLAG_DEFAULT: Int = 0
+export const AUDIO_FLAG_HEADLESS: Int = 1
+
+// Input & window event types
+export const GUI_EVENT_NONE: Int = 0
+export const GUI_EVENT_CLOSE: Int = 1
+export const GUI_EVENT_KEY_DOWN: Int = 2
+export const GUI_EVENT_KEY_UP: Int = 3
+export const GUI_EVENT_MOUSE_MOVE: Int = 4
+export const GUI_EVENT_MOUSE_DOWN: Int = 5
+export const GUI_EVENT_MOUSE_UP: Int = 6
+
+// --- Color Packing Helpers ---
+
+export fn gui_rgba(r: Int, g: Int, b: Int, a: Int) -> Int {
+  return ((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)
+}
+
+export fn gui_rgb(r: Int, g: Int, b: Int) -> Int {
+  return gui_rgba(r, g, b, 255)
+}
+
+// --- Core 15 Window & 2D Framebuffer Wrappers ---
+
+export fn gui_open(width: Int, height: Int, title_h: Int, flags: Int) -> Int {
+  geis width > 0 && height > 0 && flags >= 0
+  return r4_gui_open(width, height, title_h, flags)
+}
+
+export fn gui_close(win_h: Int) -> Int {
+  return r4_gui_close(win_h)
+}
+
+export fn gui_clear(win_h: Int, rgba: Int) -> Int {
+  return r4_gui_clear(win_h, rgba)
+}
+
+export fn gui_set_pixel(win_h: Int, x: Int, y: Int, rgba: Int) -> Int {
+  return r4_gui_set_pixel(win_h, x, y, rgba)
+}
+
+export fn gui_get_pixel(win_h: Int, x: Int, y: Int) -> Int {
+  return r4_gui_get_pixel(win_h, x, y)
+}
+
+export fn gui_fill_rect(win_h: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int {
+  geis w >= 0 && h >= 0
+  return r4_gui_fill_rect(win_h, x, y, w, h, rgba)
+}
+
+export fn gui_draw_line(win_h: Int, x0: Int, y0: Int, x1: Int, y1: Int, rgba: Int) -> Int {
+  return r4_gui_draw_line(win_h, x0, y0, x1, y1, rgba)
+}
+
+export fn gui_present(win_h: Int) -> Int {
+  return r4_gui_present(win_h)
+}
+
+export fn gui_poll_event(win_h: Int) -> Int {
+  return r4_gui_poll_event(win_h)
+}
+
+export fn gui_event_type(win_h: Int) -> Int {
+  return r4_gui_event_type(win_h)
+}
+
+export fn gui_event_key(win_h: Int) -> Int {
+  return r4_gui_event_key(win_h)
+}
+
+export fn gui_event_x(win_h: Int) -> Int {
+  return r4_gui_event_x(win_h)
+}
+
+export fn gui_event_y(win_h: Int) -> Int {
+  return r4_gui_event_y(win_h)
+}
+
+export fn gui_save_ppm(win_h: Int, path_h: Int) -> Int {
+  return r4_gui_save_ppm(win_h, path_h)
+}
+
+export fn gui_frame_hash(win_h: Int) -> Int {
+  return r4_gui_frame_hash(win_h)
+}
+
+// --- 2D Drawing Helpers (Clip-Safe) ---
+
+export fn gui_draw_rect(win_h: Int, x: Int, y: Int, w: Int, h: Int, rgba: Int) -> Int {
+  geis w >= 0 && h >= 0
+  if w == 0 || h == 0 {
+    return 0
+  }
+  r4_gui_fill_rect(win_h, x, y, w, 1, rgba)
+  if h > 1 {
+    r4_gui_fill_rect(win_h, x, y + h - 1, w, 1, rgba)
+  }
+  if h > 2 {
+    r4_gui_fill_rect(win_h, x, y + 1, 1, h - 2, rgba)
+    if w > 1 {
+      r4_gui_fill_rect(win_h, x + w - 1, y + 1, 1, h - 2, rgba)
+    }
+  }
+  return 0
+}
+
+// Helper plotting one point via clipped draw_line so circle helpers never trap OOB.
+fn gui_plot_clipped(win_h: Int, x: Int, y: Int, rgba: Int) -> Int {
+  return r4_gui_draw_line(win_h, x, y, x, y, rgba)
+}
+
+export fn gui_draw_circle(win_h: Int, cx: Int, cy: Int, radius: Int, rgba: Int) -> Int {
+  geis radius >= 0
+  if radius == 0 {
+    return gui_plot_clipped(win_h, cx, cy, rgba)
+  }
+  let mut x = radius
+  let mut y = 0
+  let mut err = 1 - radius
+  while x >= y {
+    gui_plot_clipped(win_h, cx + x, cy + y, rgba)
+    gui_plot_clipped(win_h, cx + y, cy + x, rgba)
+    gui_plot_clipped(win_h, cx - y, cy + x, rgba)
+    gui_plot_clipped(win_h, cx - x, cy + y, rgba)
+    gui_plot_clipped(win_h, cx - x, cy - y, rgba)
+    gui_plot_clipped(win_h, cx - y, cy - x, rgba)
+    gui_plot_clipped(win_h, cx + y, cy - x, rgba)
+    gui_plot_clipped(win_h, cx + x, cy - y, rgba)
+    y = y + 1
+    if err < 0 {
+      err = err + 2 * y + 1
+    } else {
+      x = x - 1
+      err = err + 2 * (y - x) + 1
+    }
+  }
+  return 0
+}
+
+export fn gui_fill_circle(win_h: Int, cx: Int, cy: Int, radius: Int, rgba: Int) -> Int {
+  geis radius >= 0
+  if radius == 0 {
+    return gui_plot_clipped(win_h, cx, cy, rgba)
+  }
+  let mut x = radius
+  let mut y = 0
+  let mut err = 1 - radius
+  while x >= y {
+    r4_gui_fill_rect(win_h, cx - x, cy + y, 2 * x + 1, 1, rgba)
+    r4_gui_fill_rect(win_h, cx - x, cy - y, 2 * x + 1, 1, rgba)
+    r4_gui_fill_rect(win_h, cx - y, cy + x, 2 * y + 1, 1, rgba)
+    r4_gui_fill_rect(win_h, cx - y, cy - x, 2 * y + 1, 1, rgba)
+    y = y + 1
+    if err < 0 {
+      err = err + 2 * y + 1
+    } else {
+      x = x - 1
+      err = err + 2 * (y - x) + 1
+    }
+  }
+  return 0
+}
+
+export fn gui_draw_checker(win_h: Int, w: Int, h: Int, tile: Int, c0: Int, c1: Int) -> Int {
+  geis w >= 0 && h >= 0 && tile > 0
+  let mut ty = 0
+  let mut row = 0
+  while ty < h {
+    let mut tx = 0
+    let mut col = 0
+    let mut th = tile
+    if ty + th > h {
+      th = h - ty
+    }
+    while tx < w {
+      let mut tw = tile
+      if tx + tw > w {
+        tw = w - tx
+      }
+      let mut color = c0
+      if ((row + col) & 1) != 0 {
+        color = c1
+      }
+      r4_gui_fill_rect(win_h, tx, ty, tw, th, color)
+      tx = tx + tile
+      col = col + 1
+    }
+    ty = ty + tile
+    row = row + 1
+  }
+  return 0
+}
+
+// --- Core 6 PCM Audio Wrappers ---
+
+export fn audio_open(sample_rate: Int, channels: Int, flags: Int) -> Int {
+  geis sample_rate > 0 && sample_rate <= 192000
+  geis channels == 1 || channels == 2
+  geis flags >= 0
+  return r4_audio_open(sample_rate, channels, flags)
+}
+
+export fn audio_push_i16(audio_h: Int, sample: Int) -> Int {
+  return r4_audio_push_i16(audio_h, sample)
+}
+
+export fn audio_push_buf(audio_h: Int, samples_i32_h: Int, count: Int) -> Int {
+  geis count >= 0
+  return r4_audio_push_buf(audio_h, samples_i32_h, count)
+}
+
+export fn audio_flush_wav(audio_h: Int, path_h: Int) -> Int {
+  return r4_audio_flush_wav(audio_h, path_h)
+}
+
+export fn audio_sample_count(audio_h: Int) -> Int {
+  return r4_audio_sample_count(audio_h)
+}
+
+export fn audio_close(audio_h: Int) -> Int {
+  return r4_audio_close(audio_h)
+}
+
+// --- Deterministic Integer PCM Synthesis Helpers ---
+
+// Overflow-free parabolic sine approximation pushed directly to audio_h (mono).
+export fn audio_push_tone(audio_h: Int, freq_hz: Int, amp: Int, sample_rate: Int, num_samples: Int) -> Int {
+  geis freq_hz > 0 && sample_rate > 0 && sample_rate <= 192000 && num_samples >= 0
+  geis amp >= 0 && amp <= 32767
+  let mut phase = 0
+  let mut i = 0
+  while i < num_samples {
+    let p = (phase * 1000) / sample_rate
+    let mut sample = 0
+    if p < 500 {
+      let q = (4 * p * (500 - p)) / 250
+      sample = (q * amp) / 1000
+    } else {
+      let t = p - 500
+      let q = (4 * t * (500 - t)) / 250
+      sample = -((q * amp) / 1000)
+    }
+    r4_audio_push_i16(audio_h, sample)
+    phase = (phase + freq_hz) % sample_rate
+    i = i + 1
+  }
+  return num_samples
+}
+
+// Square wave synthesizer pushed directly to audio_h (mono).
+export fn audio_push_square(audio_h: Int, freq_hz: Int, amp: Int, sample_rate: Int, num_samples: Int) -> Int {
+  geis freq_hz > 0 && sample_rate > 0 && sample_rate <= 192000 && num_samples >= 0
+  geis amp >= 0 && amp <= 32767
+  let half = sample_rate / 2
+  let mut phase = 0
+  let mut i = 0
+  while i < num_samples {
+    let mut sample = amp
+    if phase >= half {
+      sample = -amp
+    }
+    r4_audio_push_i16(audio_h, sample)
+    phase = (phase + freq_hz) % sample_rate
+    i = i + 1
+  }
+  return num_samples
+}
+
+export fn audio_push_silence(audio_h: Int, num_samples: Int) -> Int {
+  geis num_samples >= 0
+  let mut i = 0
+  while i < num_samples {
+    r4_audio_push_i16(audio_h, 0)
+    i = i + 1
+  }
+  return num_samples
+}
