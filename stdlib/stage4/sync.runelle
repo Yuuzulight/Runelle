@@ -1,0 +1,120 @@
+//@needs thread
+// Runelle Stage-4 Standard Library: Atomics, Checked Mutexes & Bounded MPMC Channels
+// Built on runtime-stage4-concurrency.c (portable C11 POSIX pthreads / Win32).
+// Worker code calling these functions must use only scalar ops and sync/thread externs.
+module sync
+
+extern fn r4_atomic_new(init: Int) -> Int
+extern fn r4_atomic_load(h: Int) -> Int
+extern fn r4_atomic_store(h: Int, v: Int) -> Int
+extern fn r4_atomic_add(h: Int, delta: Int) -> Int
+extern fn r4_atomic_cas(h: Int, expected: Int, desired: Int) -> Int
+extern fn r4_atomic_free(h: Int) -> Int
+
+extern fn r4_mutex_new() -> Int
+extern fn r4_mutex_lock(h: Int) -> Int
+extern fn r4_mutex_unlock(h: Int) -> Int
+extern fn r4_mutex_free(h: Int) -> Int
+
+extern fn r4_chan_new(cap: Int) -> Int
+extern fn r4_chan_send(h: Int, val: Int) -> Int
+extern fn r4_chan_try_send(h: Int, val: Int) -> Int
+extern fn r4_chan_recv_into(h: Int, atomic_out_h: Int) -> Int
+extern fn r4_chan_try_recv_into(h: Int, atomic_out_h: Int) -> Int
+extern fn r4_chan_recv(h: Int) -> Int
+extern fn r4_chan_close(h: Int) -> Int
+extern fn r4_chan_len(h: Int) -> Int
+extern fn r4_chan_free(h: Int) -> Int
+
+// --- Atomics (seq_cst, overflow-checked add) ---
+
+export fn atomic_new(init: Int) -> Int {
+  return r4_atomic_new(init)
+}
+
+export fn atomic_load(h: Int) -> Int {
+  return r4_atomic_load(h)
+}
+
+export fn atomic_store(h: Int, v: Int) -> Int {
+  return r4_atomic_store(h, v)
+}
+
+// Returns the new value after addition; traps exit 3 on signed Int32 overflow.
+export fn atomic_add(h: Int, delta: Int) -> Int {
+  return r4_atomic_add(h, delta)
+}
+
+// Returns 1 if swapped, 0 if current value != expected.
+export fn atomic_cas(h: Int, expected: Int, desired: Int) -> Int {
+  return r4_atomic_cas(h, expected, desired)
+}
+
+export fn atomic_free(h: Int) -> Int {
+  return r4_atomic_free(h)
+}
+
+// --- Non-Recursive Checked Mutexes ---
+
+export fn mutex_new() -> Int {
+  return r4_mutex_new()
+}
+
+// Traps exit 2 if the calling thread already holds this mutex.
+export fn mutex_lock(h: Int) -> Int {
+  return r4_mutex_lock(h)
+}
+
+// Traps exit 2 if unlocked or owned by another thread.
+export fn mutex_unlock(h: Int) -> Int {
+  return r4_mutex_unlock(h)
+}
+
+// Traps exit 2 if currently locked or in use.
+export fn mutex_free(h: Int) -> Int {
+  return r4_mutex_free(h)
+}
+
+// --- Bounded MPMC Ring-Buffer Channels ---
+
+export fn chan_new(cap: Int) -> Int {
+  geis cap >= 1 && cap <= 65536
+  return r4_chan_new(cap)
+}
+
+// Blocks when full; returns 0 on success, -1 if closed.
+export fn chan_send(h: Int, val: Int) -> Int {
+  return r4_chan_send(h, val)
+}
+
+// Returns 0 on success, 1 if full, -1 if closed.
+export fn chan_try_send(h: Int, val: Int) -> Int {
+  return r4_chan_try_send(h, val)
+}
+
+// Blocks until item or closed; returns 1 (stored into atomic_out_h) or 0 (closed & empty).
+export fn chan_recv_into(h: Int, atomic_out_h: Int) -> Int {
+  return r4_chan_recv_into(h, atomic_out_h)
+}
+
+// Non-blocking; returns 1 (stored into atomic_out_h), 2 (empty), or 0 (closed & empty).
+export fn chan_try_recv_into(h: Int, atomic_out_h: Int) -> Int {
+  return r4_chan_try_recv_into(h, atomic_out_h)
+}
+
+// Convenience receive for non-negative payloads; returns value or -1 if closed & empty.
+export fn chan_recv(h: Int) -> Int {
+  return r4_chan_recv(h)
+}
+
+export fn chan_close(h: Int) -> Int {
+  return r4_chan_close(h)
+}
+
+export fn chan_len(h: Int) -> Int {
+  return r4_chan_len(h)
+}
+
+export fn chan_free(h: Int) -> Int {
+  return r4_chan_free(h)
+}

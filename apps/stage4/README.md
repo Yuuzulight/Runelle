@@ -1,6 +1,6 @@
 # Runelle Stage-4 First-Party Native CLI Apps (`rgrep`, `rjq`, `rkv`) & 15-Trial Paired Benchmarks
 
-Three standalone first-party Linux x86-64 CLI utilities written **100% in pure Stage-4 Runelle** and compiled natively by the self-hosted optimizing Stage-4 compiler **`rc4opt_3`** (`bootstrap/linux/x64/stage4/runellec4-opt.runelle`) under a poisoned `node`/`rustc`/`as` `PATH` — with **zero JavaScript, zero Rust, zero LLVM, and zero GNU `as`** in compilation or ELF64 `.o` codegen.
+Three standalone first-party Linux x86-64 CLI utilities written **100% in pure Stage-4 Runelle** and compiled natively by the self-hosted optimizing Stage-4 compiler **`rc4opt_3`** (Optimizer v2, `bootstrap/linux/x64/stage4/runellec4-opt.runelle`) under a poisoned `node`/`rustc`/`as` `PATH` — with **zero JavaScript, zero Rust, zero LLVM, and zero GNU `as`** in compilation or ELF64 `.o` codegen.
 
 Every compiled binary links exclusively against **`libc.so.6`** (`NEEDED: [libc.so.6]` only) with non-executable stack (**`GNU_STACK RW`**) and preserves Stage-4's deterministic safety guarantees (checked `Int32` arithmetic traps -> exit `3`; generation-checked managed-heap bounds/UAF/double-free traps -> exit `2`).
 
@@ -8,9 +8,9 @@ Every compiled binary links exclusively against **`libc.so.6`** (`NEEDED: [libc.
 
 | File | Role | Stdlib Dependencies (`stdlib/stage4/`) | `rc4opt_3` Standalone ELF64 Size | `.text` vs `rc4_3` |
 | --- | --- | --- | ---: | ---: |
-| `rgrep.runelle` | Fast fixed-string line search CLI (`-c`, `-n`, `-i`, `--`, multi-file) | `mem`, `str`, `buf`, `io` | **`36,288 B`** (35.4 KiB) | `26,211 -> 10,632 B` (**-59.44%**) |
-| `rjq.runelle` | JSON query & canonical formatter CLI (`.`, `.a.b.c`, `.[0]`, `.items[2].name`, `--keys`, `--len`) | `mem`, `vec`, `str`, `hashmap`, `buf`, `io`, `json_dom` | **`56,768 B`** (55.4 KiB) | `66,162 -> 25,971 B` (**-60.75%**) |
-| `rkv.runelle` | Embedded crash-safe FIPS 180-4 SHA-256 append-log KV database CLI | `mem`, `vec`, `str`, `hashmap`, `buf`, `hash`, `io` | **`56,768 B`** (55.4 KiB) | `62,091 -> 24,441 B` (**-60.64%**) |
+| `rgrep.runelle` | Fast fixed-string line search CLI (`-c`, `-n`, `-i`, `--`, multi-file) | `mem`, `str`, `buf`, `io` | **`36,288 B`** (35.4 KiB) | `26,211 -> 10,231 B` (**-60.97%**) |
+| `rjq.runelle` | JSON query & canonical formatter CLI (`.`, `.a.b.c`, `.[0]`, `.items[2].name`, `--keys`, `--len`) | `mem`, `vec`, `str`, `hashmap`, `buf`, `io`, `json_dom` | **`56,768 B`** (55.4 KiB) | `66,162 -> 27,955 B` (**-57.75%**) |
+| `rkv.runelle` | Embedded crash-safe FIPS 180-4 SHA-256 append-log KV database CLI | `mem`, `vec`, `str`, `hashmap`, `buf`, `hash`, `io` | **`56,768 B`** (55.4 KiB) | `62,091 -> 26,632 B` (**-57.11%**) |
 | `bench-apps.js` | Automated 15-trial rotated interleaved paired benchmark runner | — | — | — |
 | `results-apps-bench.json` | Machine-readable 15-trial benchmark dataset (samples, medians, p95, cold start, RSS, binary size) | — | — | — |
 | `stage4-apps.test.js` | End-to-end verification suite (poisoned build, ELF hygiene, `grep`/`jq` parity, 1-byte WAL corruption, SHA256SUMS) | — | — | — |
@@ -30,7 +30,7 @@ Every compiled binary links exclusively against **`libc.so.6`** (`NEEDED: [libc.
 - **Hot-loop design (zero heap allocations per line)**:
   - Loads files into safe managed handles via `io_file_read` (`r4_file_read`).
   - Uses **Boyer-Moore-Horspool (BMH)** with a 32-bit register-resident bloom filter (`pat_mask`) for multi-byte patterns (`pn >= 2`), skipping non-matching spans without allocating per line and without scanning lines that do not match.
-  - Uses 4-byte word-aligned `r4_get32` scanning for single-byte patterns (`pn == 1`), forward/backward newline detection (`find_nl` / `find_line_start`), and `-n` newline counting.
+  - Uses 4-byte word-aligned `r4_get32` scanning for single-byte patterns (`pn == 1`), forward/backward newline detection (`find_nl` / `find_line_start`), and `-n` newline counting — compiled by Optimizer v2 to fused `test r32, imm32; jz` instructions (including `test r12d, 0xff000000` for `shr(x, 24) == 0`).
   - Buffers output in a 64 KiB `buf` (`buf_push_slice`) flushed in chunks.
 
 ### `rjq` — Native JSON Query & Canonical Formatter (`apps/stage4/rjq.runelle`)
@@ -73,7 +73,7 @@ Every compiled binary links exclusively against **`libc.so.6`** (`NEEDED: [libc.
 ## 2. 15-Trial Paired Benchmark Methodology
 
 - **Host environment**: Linux x86-64, 4× Intel(R) Xeon(R) CPU @ 2.30GHz, `grep (GNU grep) 3.11`, `jq-1.7`, `gcc 13.3.0`, `node v22.23.5`.
-- **Compiler provenance**: `rc4opt_3` self-hosted fixed point (`rc4opt_3.o` SHA-256 `a2b1f91ddfb8f6196b4d49eb898d156e3063955064750b8a1a75e3d73b4203b4`) built and used under poisoned `node`/`rustc`/`as` shims.
+- **Compiler provenance**: `rc4opt_3` Optimizer v2 self-hosted fixed point (`rc4opt_3.o` SHA-256 `ed7bbbcad6c35d78de67e46078a410ff684421d2043d34047cd06ecd4a0beffc`) built and used under poisoned `node`/`rustc`/`as` shims.
 - **Runtime-loaded corpora**: All inputs (5.29 MiB server log, 171.4 KiB JSON cluster inventory, 1,000-op KV batch file) are generated deterministically on disk and loaded at runtime by every engine.
 - **Fair host baselines**:
   - Host `grep`: `/usr/bin/grep -F -c` (GNU grep 3.11).
@@ -84,67 +84,70 @@ Every compiled binary links exclusively against **`libc.so.6`** (`NEEDED: [libc.
 
 ---
 
-## 3. 15-Trial Paired Benchmark Results (`apps/stage4/results-apps-bench.json`)
+## 3. 15-Trial Paired Benchmark Results (`apps/stage4/results-apps-bench.json`, Optimizer v2)
 
 ### Minimal Cold Startup & Footprint (15 Rotated Trials)
 
-*Note: All timings include the shared ~5.5 ms fixed overhead of spawning `/usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10` around every child process.*
+*Note: All timings include the shared ~5 ms fixed overhead of spawning `/usr/bin/setpriv --no-new-privs /usr/bin/prlimit --cpu=10` around every child process.*
 
 | Tool / Engine | Startup Median (ms) | Startup p95 (ms) | Peak RSS (KiB) | Executable Binary Size | Dynamic `NEEDED` Deps |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **`rgrep` (`rc4opt_3`)** | **`6.524`** | `7.191` | **`644`** | **`36,288 B`** (35.4 KiB) | `libc.so.6` only |
-| **`rjq` (`rc4opt_3`)** | **`6.657`** | `7.224` | **`644`** | **`56,768 B`** (55.4 KiB) | `libc.so.6` only |
-| **`rkv` (`rc4opt_3`)** | **`6.533`** | `8.180` | **`644`** | **`56,768 B`** (55.4 KiB) | `libc.so.6` only |
-| `/usr/bin/grep -F -c` | `7.099` | `11.468` | `896` | `186,824 B` (182.4 KiB) | `libpcre2-8.so.0`, `libc.so.6` |
-| `/usr/bin/jq -c` | `9.298` | `14.787` | `1,792` | `30,872 B` (+`libjq` 326 KiB + `libonig` 614 KiB) | `libjq.so.1`, `libc.so.6` |
-| `node` (`rgrep` script) | `66.578` | `74.328` | `24,308` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
-| `node` (`rjq` script) | `70.798` | `79.696` | `24,436` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
-| `node` (`rkv` verify) | `73.559` | `83.685` | `25,332` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
+| **`rgrep` (`rc4opt_3` v2)** | **`5.690`** | `6.154` | **`644`** | **`36,288 B`** (35.4 KiB) | `libc.so.6` only |
+| **`rjq` (`rc4opt_3` v2)** | **`5.568`** | `9.125` | **`644`** | **`56,768 B`** (55.4 KiB) | `libc.so.6` only |
+| **`rkv` (`rc4opt_3` v2)** | **`5.713`** | `6.748` | **`644`** | **`56,768 B`** (55.4 KiB) | `libc.so.6` only |
+| `/usr/bin/grep -F -c` | `6.132` | `6.595` | `896` | `186,824 B` (182.4 KiB) | `libpcre2-8.so.0`, `libc.so.6` |
+| `/usr/bin/jq -c` | `8.241` | `9.078` | `1,792` | `30,872 B` (+`libjq` 326 KiB + `libonig` 614 KiB) | `libjq.so.1`, `libc.so.6` |
+| `node` (`rgrep` script) | `63.927` | `73.203` | `24,308` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
+| `node` (`rjq` script) | `64.013` | `69.367` | `24,436` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
+| `node` (`rkv` verify) | `68.245` | `79.687` | `25,332` | `124,909,296 B` (119.1 MiB) | V8/Node runtime |
 
 ### Workload 1: `rgrep` Multi-MB Log Search (`5.29 MiB` / `54,000` lines, pattern `ERROR_AUTH_TIMEOUT`)
 
-*Output: `584` (`108/108` bit-exact parity across all phases). `.text`: `26,211 B -> 10,632 B` (**-59.44%**).*
+*Output: `584` (`108/108` bit-exact parity across all phases). `.text`: `26,211 B -> 10,231 B` (**-60.97%**, down from v1 `10,632 B`).*
 
 | Engine | Warm Median (ms) | Warm p95 (ms) | Cold Median (ms) | Peak RSS (KiB) | Binary Size | Paired Ratio vs `rgrep (rc4opt_3)` |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `rgrep` (`rc4_3`) | `23.329` | `25.706` | `24.079` | `11,520` | `52,672 B` | `1.048×` slower (paired median) |
-| **`rgrep` (`rc4opt_3`)** | **`22.323`** | **`29.452`** | **`22.808`** | **`11,392`** | **`36,288 B`** | **`1.000×` (reference)** |
-| `/usr/bin/grep -F -c` | `9.754` | `12.795` | `9.716` | `896` | `186,824 B` | `rgrep` is `2.190×` of `grep -F` |
-| `node` (`Buffer.indexOf`) | `73.337` | `94.878` | `74.583` | `29,812` | `124.9 MiB` | **`rgrep` is `3.220×` faster** (`2.62×` lower RSS) |
+| `rgrep` (`rc4_3`) | `21.755` | `24.587` | `21.670` | `11,520` | `52,672 B` | `1.116×` slower (min `1.023×`, max `1.311×`) |
+| **`rgrep` (`rc4opt_3` v2)** | **`19.806`** | **`20.792`** | **`19.712`** | **`11,392`** | **`36,288 B`** | **`1.000×` (reference)** |
+| `/usr/bin/grep -F -c` | `8.780` | `9.770` | `8.885` | `896` | `186,824 B` | `rgrep` is `2.287×` of `grep -F` |
+| `node` (`Buffer.indexOf`) | `70.214` | `76.535` | `74.084` | `29,812` | `124.9 MiB` | **`rgrep` is `3.506×` faster** (`2.62×` lower RSS) |
 
 ### Workload 2: `rjq` Structured JSON Query (`171.4 KiB` / `1,200` objects, query `.items[777]`)
 
-*Output: `{"active":true,"id":777,"metrics":{"cpu":12,"mem_mb":3863,"p99_us":1841},"name":"service-node-0777","region":"ap-sg","tags":["tier-2","zone-0"]}` (`108/108` bit-exact parity). `.text`: `66,162 B -> 25,971 B` (**-60.75%**).*
+*Output: `{"active":true,"id":777,"metrics":{"cpu":12,"mem_mb":3863,"p99_us":1841},"name":"service-node-0777","region":"ap-sg","tags":["tier-2","zone-0"]}` (`108/108` bit-exact parity). `.text`: `66,162 B -> 27,955 B` (**-57.75%**).*
 
 | Engine | Warm Median (ms) | Warm p95 (ms) | Cold Median (ms) | Peak RSS (KiB) | Binary Size | Paired Ratio vs `rjq (rc4opt_3)` |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `rjq` (`rc4_3`) | `42.699` | `47.693` | `52.228` | `4,608` | `97,728 B` | `1.172×` slower (paired median) |
-| **`rjq` (`rc4opt_3`)** | **`35.661`** | **`41.751`** | **`41.776`** | **`4,608`** | **`56,768 B`** | **`1.000×` (reference)** |
-| `/usr/bin/jq -c` | `16.368` | `20.170` | `16.691` | `3,200` | `30.9 KiB` (+`940 KiB` libs) | `rjq` is `2.202×` of `jq -c` |
-| `node` (`JSON.parse`) | `67.346` | `73.302` | `76.667` | `24,924` | `124.9 MiB` | **`rjq` is `1.878×` faster** (`5.41×` lower RSS) |
+| `rjq` (`rc4_3`) | `42.249` | `47.237` | `41.469` | `4,608` | `97,728 B` | `1.231×` slower (min `1.122×`, max `1.426×`) |
+| **`rjq` (`rc4opt_3` v2)** | **`34.278`** | **`36.183`** | **`34.070`** | **`4,608`** | **`56,768 B`** | **`1.000×` (reference)** |
+| `/usr/bin/jq -c` | `15.179` | `16.081` | `15.342` | `3,200` | `30.9 KiB` (+`940 KiB` libs) | `rjq` is `2.238×` of `jq -c` |
+| `node` (`JSON.parse`) | `65.448` | `69.223` | `67.165` | `24,924` | `124.9 MiB` | **`rjq` is `1.890×` faster** (`5.41×` lower RSS) |
 
 ### Workload 3: `rkv` 1,000-Op SHA-256 WAL Batch + Cross-Process Reload & Verify
 
-*Workload: 1,000 ops (`624 PUT`, `236 GET` with `140` hits, `140 DEL`), producing `764` SHA-256-framed WAL records (`61,609 B`, bit-identical WAL SHA-256 `6727601f18c3...` across all 3 engines, `184` live keys; `81/81` parity). `.text`: `62,091 B -> 24,441 B` (**-60.64%**).*
+*Workload: 1,000 ops (`624 PUT`, `236 GET` with `140` hits, `140 DEL`), producing `764` SHA-256-framed WAL records (`61,609 B`, bit-identical WAL SHA-256 `6727601f18c3...` across all 3 engines, `184` live keys; `81/81` parity). `.text`: `62,091 B -> 26,632 B` (**-57.11%**).*
 
 | Engine | Total Warm Median (ms) | `batch` Median (ms) | `verify` Median (ms) | Warm p95 (ms) | Cold Median (ms) | Peak RSS (KiB) | Binary Size | Paired Ratio vs `rkv (rc4opt_3)` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `rkv` (`rc4_3`) | `52.435` | `27.068` | `25.368` | `56.143` | `53.014` | `768` | `93,632 B` | `1.627×` slower (min `1.479×`, 0 regressions) |
-| **`rkv` (`rc4opt_3`)** | **`32.536`** | **`16.432`** | **`15.846`** | **`33.938`** | **`34.306`** | **`768`** | **`56,768 B`** | **`1.000×` (reference)** |
-| `node` (`node:crypto` OpenSSL) | `175.520` | `90.144` | `83.419` | `191.535` | `179.545` | `31,988` | `124.9 MiB` | **`rkv` is `5.356×` faster** (`41.7×` lower RSS) |
+| `rkv` (`rc4_3`) | `49.624` | `25.856` | `23.262` | `55.673` | `49.049` | `768` | `93,632 B` | `1.897×` slower (min `1.716×`, max `2.184×`, 0 regressions) |
+| **`rkv` (`rc4opt_3` v2)** | **`26.433`** | **`13.763`** | **`12.517`** | **`28.167`** | **`26.822`** | **`768`** | **`56,768 B`** | **`1.000×` (reference)** |
+| `node` (`node:crypto` OpenSSL) | `162.930` | `83.799` | `78.032` | `174.278` | `159.933` | `31,984` | `124.9 MiB` | **`rkv` is `6.206×` faster** (`41.6×` lower RSS) |
 
 ---
 
 ## 4. Honest Architectural Analysis
 
-- **Where Stage-4 `rc4opt_3` apps win decisively**:
-  - **Cold startup & deployment footprint**: All three binaries are `35–55 KiB` standalone Linux ELF64 executables depending solely on `libc.so.6`, starting in `6.5–6.7 ms` (including sandbox wrapper overhead) at `644 KiB` RSS — **10–11× faster cold start** and **38–42× lower RSS** than `node`, and slightly faster/leaner on minimal invocations than both `/usr/bin/grep` (`7.10 ms`, `896 KiB`) and `/usr/bin/jq` (`9.30 ms`, `1,792 KiB`).
-  - **End-to-end CLI throughput vs `node`**: On realistic single-command CLI workloads, `rgrep` (`3.22×`), `rjq` (`1.88×`), and `rkv` (`5.36×`) all comfortably outperform idiomatic Node.js scripts (even though the Node baselines use native C++ `Buffer.indexOf`, V8 `JSON.parse`, and OpenSSL `node:crypto` SHA-256).
-  - **Optimizer impact (`rc4opt_3` vs `rc4_3`)**: `rc4opt_3` cuts `.text` code size by **`59.4%–60.8%`** across all three real-world apps and delivers a **`1.63×` paired speedup** on compute-heavy pure-Runelle SHA-256 WAL framing/verification (`rkv`) with zero regressions across all 15 trials.
+- **Where Stage-4 `rc4opt_3` v2 apps win decisively**:
+  - **Cold startup & deployment footprint**: All three binaries are `35–55 KiB` standalone Linux ELF64 executables depending solely on `libc.so.6`, starting in `5.6–5.7 ms` (including sandbox wrapper overhead) at `644 KiB` RSS — **11.2–12.0× faster cold start** and **38–42× lower RSS** than `node`, and faster/leaner on minimal invocations than both `/usr/bin/grep` (`6.13 ms`, `896 KiB`) and `/usr/bin/jq` (`8.24 ms`, `1,792 KiB`).
+  - **End-to-end CLI throughput vs `node`**: On realistic single-command CLI workloads, `rgrep` (`3.51×`), `rjq` (`1.89×`), and `rkv` (`6.21×`) all outperform idiomatic Node.js scripts (even though the Node baselines use native C++ `Buffer.indexOf`, V8 `JSON.parse`, and OpenSSL `node:crypto` SHA-256).
+  - **Optimizer v2 impact (`rc4opt_3` v2 vs v1 vs `rc4_3`)**:
+    - `rkv`: paired speedup over `rc4_3` leaps from `1.627×` (v1) to **`1.897×` (v2)** (`32.536 -> 26.433 ms`, **`6.206×` faster than `node`**), driven by loop-aware inlining of `u32_rotr` (folding `32 - n` shifts) and `u32_add`, `ebx` promotion, and sound IV overflow-check elision.
+    - `rgrep`: paired speedup over `rc4_3` rises from `1.048×` (v1) to **`1.116×` (v2)** (`22.323 -> 19.806 ms`, `.text 10,632 -> 10,231 B`), driven by 20 fused `test r32, imm32` SWAR checks (incl. `test r12d, 0xff000000`), unchecked `inc`, and `ebx` promotion.
+    - `rjq`: paired speedup over `rc4_3` rises from `1.172×` (v1) to **`1.231×` (v2)** (`35.661 -> 34.278 ms`), keeping the standalone ELF64 binary at `56,768 B`.
 - **Honest gaps vs hand-tuned C host tools & native crypto**:
-  - **`rgrep` vs `/usr/bin/grep -F` (`2.19×` slower, `11.4 MiB` vs `0.9 MiB` RSS on 5.29 MiB file)**: GNU `grep` streams fixed-size chunks (~96 KiB) and scans with vectorized SSE2/AVX2 `memchr`. Because Stage-4's unmodified `runtime-stage4.c` provides whole-file `r4_file_read` rather than streaming buffered reads, `rgrep` loads the full 5.29 MiB file into the managed heap (`~2×` file size transient peak during `r4_file_read` copy -> `11.4 MiB` RSS), and each BMH byte probe crosses the `r4_get8` C ABI boundary with generation-checked handle validation. That also explains why `rgrep` sees a modest `1.05×` wall-time gain from `rc4opt_3` over `rc4_3` (most wall time is inside C runtime I/O + `r4_get8` FFI rather than Runelle loop ALU).
-  - **`rjq` vs `/usr/bin/jq -c` (`2.20×` slower on 171 KiB JSON)**: Unmodified `stdlib/stage4/json_dom.runelle` allocates a full generation-checked managed-heap DOM (~30k live handles via `r4_alloc`/`r4_get8`/`r4_set32` FFI calls) before querying `.items[777]`, whereas `jq` uses an in-process C tagged-union `jv` allocator.
-  - **`rkv` vs OpenSSL on multi-MB single-process batches**: `rkv` computes FIPS 180-4 SHA-256 in 100% pure scalar Stage-4 Runelle (`stdlib/stage4/hash.runelle`), executing `1,528` SHA-256 frame hashes across `batch` + `verify` in `32.5 ms` total (`~19 µs` per frame hash including WAL I/O). On CLI batches up to several thousand ops, `rkv` beats `node` by `5.36×` because Node pays `~70 ms` of V8 startup per CLI invocation; on huge single-process multi-megabyte streams where V8 startup amortizes out, OpenSSL's hardware-accelerated `SHA-NI`/`AVX2` crypto would overtake scalar pure-Runelle SHA-256.
+  - **`rgrep` vs `/usr/bin/grep -F` (`2.29×` slower, `11.4 MiB` vs `0.9 MiB` RSS on 5.29 MiB file)**: GNU `grep` streams fixed-size chunks (~96 KiB) and scans with vectorized SSE2/AVX2 `memchr`, while Stage-4's unmodified `runtime-stage4.c` loads whole files via `r4_file_read` and crosses `r4_get8`/`r4_get32` with generation-checked handle validation.
+  - **`rjq` vs `/usr/bin/jq -c` (`2.24×` slower on 171 KiB JSON)**: Unmodified `stdlib/stage4/json_dom.runelle` allocates a full generation-checked managed-heap DOM before querying `.items[777]`, whereas `jq` uses an in-process C tagged-union `jv` allocator.
+  - **`rkv` vs OpenSSL on multi-MB single-process batches**: `rkv` computes FIPS 180-4 SHA-256 in 100% pure scalar Stage-4 Runelle (`stdlib/stage4/hash.runelle`), completing `1,528` SHA-256 frame hashes across `batch` + `verify` in `26.4 ms` total (`~17 µs` per frame hash including WAL I/O). On CLI batches up to several thousand ops, `rkv` beats `node` by `6.21×` because Node pays `~68 ms` of V8 startup per CLI invocation; on huge single-process multi-megabyte streams where V8 startup amortizes out, OpenSSL's hardware-accelerated `SHA-NI`/`AVX2` crypto would overtake scalar pure-Runelle SHA-256.
 
 ---
 
@@ -158,8 +161,8 @@ node --test apps/stage4/stage4-apps.test.js
 # 2. Re-run the full 15-trial rotated interleaved paired benchmark suite:
 node apps/stage4/bench-apps.js
 
-# 3. Quick 5-trial sanity run to a temporary path:
-node apps/stage4/bench-apps.js --quick --out /tmp/stage4-apps-quick.json
+# 3. Quick sanity run to a temporary path:
+node apps/stage4/bench-apps.js --trials 7 --quick-trials 5 --cold-trials 2 --startup-trials 5 --out /tmp/stage4-apps-quick.json
 
 # 4. Build any app directly with stage4-build.sh once rc4opt_3 & runtime-stage4.o are built:
 PATH=/usr/bin:/bin /bin/sh bootstrap/linux/x64/stage4/stage4-build.sh build \

@@ -3,12 +3,12 @@
 // Zero JS, zero Rust, zero LLVM, zero GNU as. Emits direct Linux x86-64 ELF64 .o (GNU_STACK RW).
 //
 // Optimization passes (100% preserving exact checked Int32 & safety trap semantics):
-//   1. Overflow-safe constant folding, immutable-const propagation, algebraic identities & dead branch/loop pruning.
-//   2. Per-function AST analysis & loop-weighted register allocation (r12d..r15d; plus r10d/r11d/r8d/r9d in leaf fns).
-//   3. Direct operand, in-place compound assignment, and zero-push register call argument emission.
-//   4. Direct comparison-branch & short-circuit &&/||/! fusion + inverted single-branch while loops + cached enum tags.
-//   5. Frameless leaf functions, extern tail-call jumps, and exact signed constant-divisor strength reduction.
-//   6. Basic-block peephole (redundant reload/push-pop/dead-code/jmp+0 cleanup) + whole-function jump threading.
+//   1. Overflow-safe constant folding, immutable const/copy propagation (`let y = x`), algebraic identities & dead pruning.
+//   2. Loop-aware AST inlining (pure leaves <=20 anywhere / <=44 in loops; extern-only <=28 & <=3 calls in loops only).
+//   3. Loop-weighted register allocation (ebx+r12d..r15d in extern-only fns w/o depth check; +r10d/r11d/r8d/r9d in leaves).
+//   4. Direct operand, in-place compound assignment, zero-push reg calls, and sound IV overflow-check elision (< / >).
+//   5. Bitwise-test/shift-mask & comparison branch fusion, inverted while loops, cached enum tags, self-TCO & magic div/mod.
+//   6. Frameless leaf fns, extern tail-thunks, basic-block peephole & whole-function jump threading.
 program
 
 // --- AST Node Kind Constants ---
@@ -67,6 +67,27 @@ const TLIST_BASE: Int = 12900000
 const FJMP_BASE: Int = 13100000
 const CONT_BASE: Int = 13200000
 const BRPATCH_BASE: Int = 13210000
+const INL_META_BASE: Int = 13300000
+const INL_TY_BASE: Int = 13330000
+const INL_AST_BASE: Int = 13400000
+const INL_LIST_BASE: Int = 14450000
+const INL_REMAP_BASE: Int = 14590000
+const INL_SUB_BASE: Int = 14591000
+const LOC_COPY_BASE: Int = 14592000
+const LOC_ASSIGNED_BASE: Int = 14593000
+
+const INL_MAX_NODES: Int = 44
+const INL_LEAF_ANY_NODES: Int = 20
+const INL_EXT_LOOP_NODES: Int = 28
+const INL_EXT_MAX_CALLS: Int = 3
+const INL_MAX_PARAMS: Int = 4
+const INL_MAX_LOCS: Int = 32
+const INL_MAX_AST: Int = 131072
+const INL_MAX_LIST: Int = 131072
+const INL_MAX_TY: Int = 65536
+const INL_MAX_CALLER_AST: Int = 32768
+const INL_MAX_CALLER_LOCS: Int = 320
+const INL_MAX_SITES_FN: Int = 48
 
 const I32_MIN: Int = -2147483648
 const I32_MAX: Int = 2147483647
@@ -827,6 +848,8 @@ fn alloc_local_slot(sym: Int, ty: Int, mutated: Int) -> Int {
   put(base + 5, mutated) // mutated / non-const flag
   put(base + 6, 0)       // is_const
   put(base + 7, 0)       // const_val
+  put(LOC_COPY_BASE + slot, -1)
+  put(LOC_ASSIGNED_BASE + slot, 0)
   return slot
 }
 fn push_scope(sym: Int, slot: Int) -> Int {
@@ -1754,6 +1777,7 @@ fn scan_mutated(n: Int) -> Int {
   let k = ast_k(n)
   if k == NK_ASSIGN {
     loc_mark_mut(ast_a(n))
+    put(LOC_ASSIGNED_BASE + ast_a(n), 1)
     return scan_mutated(ast_b(n))
   }
   if k == NK_LET { return scan_mutated(ast_b(n)) }
@@ -1839,6 +1863,11 @@ fn opt_fold(n: Int) -> Int {
     let slot = ast_a(n)
     if loc_is_c(slot) != 0 {
       return make_int(loc_cval(slot))
+    }
+    let cp = get(LOC_COPY_BASE + slot)
+    if cp >= 0 {
+      ast_set_a(n, cp)
+      return n
     }
     return n
   }
@@ -1936,6 +1965,13 @@ fn opt_fold(n: Int) -> Int {
     if loc_mut(slot) == 0 && ast_k(init) == NK_INT {
       loc_set_const(slot, ast_a(init))
       return make_nop()
+    }
+    if loc_mut(slot) == 0 && ast_k(init) == NK_LOCAL {
+      let src = ast_a(init)
+      if src != slot && get(LOC_ASSIGNED_BASE + src) == 0 {
+        put(LOC_COPY_BASE + slot, src)
+        return make_nop()
+      }
     }
     return n
   }
@@ -2039,6 +2075,695 @@ fn opt_fold(n: Int) -> Int {
 }
 
 // ============================================================================
+// OPTIMIZATION PASS 1B: AST-Level Small User-Function Inlining
+// ============================================================================
+
+fn inl_ast_new(kind: Int, a: Int, b: Int, c: Int, d: Int, ty: Int, ex: Int) -> Int {
+  let id = get(64)
+  if id >= INL_MAX_AST {
+    put(71, 0)
+    return 0
+  }
+  put(64, id + 1)
+  let base = INL_AST_BASE + id * 8
+  put(base, kind)
+  put(base + 1, a)
+  put(base + 2, b)
+  put(base + 3, c)
+  put(base + 4, d)
+  put(base + 5, ty)
+  put(base + 6, ex)
+  put(base + 7, 0)
+  return id
+}
+fn inl_list_commit(start_sp: Int) -> Int {
+  let end_sp = get(52)
+  let cnt = end_sp - start_sp
+  let dst = get(65)
+  if dst + cnt > INL_MAX_LIST {
+    put(52, start_sp)
+    put(71, 0)
+    return 0
+  }
+  let mut i = 0
+  while i < cnt {
+    put(INL_LIST_BASE + dst + i, get(TLIST_BASE + start_sp + i))
+    i = i + 1
+  }
+  put(65, dst + cnt)
+  put(52, start_sp)
+  return dst
+}
+
+fn inl_check_no_ret(n: Int, fidx: Int, pcnt: Int) -> Int {
+  if n < 0 || get(71) == 0 { return 0 }
+  let cnt = get(70) + 1
+  if cnt > INL_MAX_NODES { put(71, 0) return 0 }
+  put(70, cnt)
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_LOCAL || k == NK_NOP || k == NK_TRAP {
+    return 0
+  }
+  if k == NK_STR {
+    put(73, get(73) + 1)
+    return 0
+  }
+  if k == NK_WHILE || k == NK_BREAK || k == NK_CONTINUE || k == NK_RETURN || k == NK_MATCH || k == NK_ARM {
+    put(71, 0)
+    return 0
+  }
+  if k == NK_UNOP { return inl_check_no_ret(ast_b(n), fidx, pcnt) }
+  if k == NK_BINOP {
+    inl_check_no_ret(ast_b(n), fidx, pcnt)
+    return inl_check_no_ret(ast_c(n), fidx, pcnt)
+  }
+  if k == NK_FIELD {
+    put(73, get(73) + 1)
+    return inl_check_no_ret(ast_a(n), fidx, pcnt)
+  }
+  if k == NK_GEIS { return inl_check_no_ret(ast_a(n), fidx, pcnt) }
+  if k == NK_LET { return inl_check_no_ret(ast_b(n), fidx, pcnt) }
+  if k == NK_ASSIGN {
+    let slot = ast_a(n)
+    if slot >= 0 && slot < pcnt { put(72, get(72) | (1 << slot)) }
+    return inl_check_no_ret(ast_b(n), fidx, pcnt)
+  }
+  if k == NK_FIELD_ASSIGN {
+    put(73, get(73) + 1)
+    inl_check_no_ret(ast_a(n), fidx, pcnt)
+    return inl_check_no_ret(ast_c(n), fidx, pcnt)
+  }
+  if k == NK_CALL {
+    if ast_a(n) == 0 {
+      // Never cascade-inline user-calling functions (prevents code blowup like jdom_i_err -> jdom_i_node)
+      put(71, 0)
+      return 0
+    }
+    if ast_a(n) == 1 {
+      let ec = get(73) + 1
+      if ec > INL_EXT_MAX_CALLS { put(71, 0) return 0 }
+      put(73, ec)
+    }
+    let ls = ast_c(n)
+    let ac = ast_d(n)
+    let mut i = 0
+    while i < ac { inl_check_no_ret(get(LIST_BASE + ls + i), fidx, pcnt) i = i + 1 }
+    return 0
+  }
+  if k == NK_ENUM_CTOR {
+    put(71, 0)
+    return 0
+  }
+  if k == NK_STRUCT_CTOR {
+    put(71, 0)
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let bc = ast_b(n)
+    let mut i = 0
+    while i < bc { inl_check_no_ret(get(LIST_BASE + ls + i), fidx, pcnt) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    inl_check_no_ret(ast_a(n), fidx, pcnt)
+    inl_check_no_ret(ast_b(n), fidx, pcnt)
+    return inl_check_no_ret(ast_c(n), fidx, pcnt)
+  }
+  put(71, 0)
+  return 0
+}
+
+fn inl_check_form1_block(blk: Int, fidx: Int, pcnt: Int) -> Int {
+  if get(71) == 0 || blk < 0 || ast_k(blk) != NK_BLOCK { put(71, 0) return 0 }
+  let cnt = get(70) + 1
+  if cnt > INL_MAX_NODES { put(71, 0) return 0 }
+  put(70, cnt)
+  let ls = ast_a(blk)
+  let bc = ast_b(blk)
+  let mut i_last = bc - 1
+  while i_last >= 0 && ast_k(get(LIST_BASE + ls + i_last)) == NK_NOP {
+    i_last = i_last - 1
+  }
+  if i_last < 0 { put(71, 0) return 0 }
+  let slast = get(LIST_BASE + ls + i_last)
+  if ast_k(slast) != NK_RETURN { put(71, 0) return 0 }
+  let mut i = 0
+  while i < i_last {
+    let st = get(LIST_BASE + ls + i)
+    if ast_k(st) != NK_NOP { inl_check_no_ret(st, fidx, pcnt) }
+    i = i + 1
+  }
+  if ast_a(slast) >= 0 { inl_check_no_ret(ast_a(slast), fidx, pcnt) }
+  return 0
+}
+
+fn inl_save_node(n: Int) -> Int {
+  if n < 0 || get(71) == 0 { return -1 }
+  let k = ast_k(n)
+  let a = ast_a(n)
+  let b = ast_b(n)
+  let c = ast_c(n)
+  let d = ast_d(n)
+  let ty = ast_ty(n)
+  let ex = ast_ex(n)
+  if k == NK_INT || k == NK_STR || k == NK_LOCAL || k == NK_NOP || k == NK_TRAP {
+    return inl_ast_new(k, a, b, c, d, ty, ex)
+  }
+  if k == NK_UNOP {
+    return inl_ast_new(k, a, inl_save_node(b), 0, 0, ty, ex)
+  }
+  if k == NK_BINOP {
+    let sb = inl_save_node(b)
+    let sc = inl_save_node(c)
+    return inl_ast_new(k, a, sb, sc, 0, ty, ex)
+  }
+  if k == NK_FIELD || k == NK_GEIS {
+    return inl_ast_new(k, inl_save_node(a), b, 0, 0, ty, ex)
+  }
+  if k == NK_LET || k == NK_ASSIGN {
+    return inl_ast_new(k, a, inl_save_node(b), c, d, ty, ex)
+  }
+  if k == NK_FIELD_ASSIGN {
+    let sa = inl_save_node(a)
+    let sc = inl_save_node(c)
+    return inl_ast_new(k, sa, b, sc, 0, ty, ex)
+  }
+  if k == NK_CALL || k == NK_ENUM_CTOR {
+    let sp0 = get(52)
+    let mut i = 0
+    while i < d {
+      tlist_push(inl_save_node(get(LIST_BASE + c + i)))
+      i = i + 1
+    }
+    let sls = inl_list_commit(sp0)
+    return inl_ast_new(k, a, b, sls, d, ty, ex)
+  }
+  if k == NK_STRUCT_CTOR {
+    let sp0 = get(52)
+    let mut i = 0
+    while i < d {
+      tlist_push(get(LIST_BASE + c + i * 2))
+      tlist_push(inl_save_node(get(LIST_BASE + c + i * 2 + 1)))
+      i = i + 1
+    }
+    let sls = inl_list_commit(sp0)
+    return inl_ast_new(k, a, b, sls, d, ty, ex)
+  }
+  if k == NK_BLOCK {
+    let sp0 = get(52)
+    let mut out_c = 0
+    let mut i = 0
+    while i < b {
+      let st = get(LIST_BASE + a + i)
+      if ast_k(st) != NK_NOP {
+        tlist_push(inl_save_node(st))
+        out_c = out_c + 1
+      }
+      i = i + 1
+    }
+    let sls = inl_list_commit(sp0)
+    return inl_ast_new(k, sls, out_c, 0, 0, ty, ex)
+  }
+  if k == NK_IF {
+    let sa = inl_save_node(a)
+    let sb = inl_save_node(b)
+    let sc = if c >= 0 { inl_save_node(c) } else { -1 }
+    return inl_ast_new(k, sa, sb, sc, d, ty, ex)
+  }
+  put(71, 0)
+  return -1
+}
+
+fn inl_save_form1(blk: Int) -> Int {
+  let ls = ast_a(blk)
+  let bc = ast_b(blk)
+  let mut i_last = bc - 1
+  while i_last >= 0 && ast_k(get(LIST_BASE + ls + i_last)) == NK_NOP {
+    i_last = i_last - 1
+  }
+  let slast = get(LIST_BASE + ls + i_last)
+  let sp0 = get(52)
+  let mut out_c = 0
+  let mut i = 0
+  while i < i_last {
+    let st = get(LIST_BASE + ls + i)
+    if ast_k(st) != NK_NOP {
+      tlist_push(inl_save_node(st))
+      out_c = out_c + 1
+    }
+    i = i + 1
+  }
+  let ret_e = ast_a(slast)
+  let saved_ret = if ret_e >= 0 { inl_save_node(ret_e) } else { inl_ast_new(NK_INT, 0, 0, 0, 0, 0, 0) }
+  if out_c == 0 {
+    put(52, sp0)
+    return saved_ret
+  }
+  tlist_push(saved_ret)
+  out_c = out_c + 1
+  let sls = inl_list_commit(sp0)
+  return inl_ast_new(NK_BLOCK, sls, out_c, 0, 0, 0, 0)
+}
+
+fn inl_try_save_fn(fidx: Int, pcnt: Int, body: Int) -> Int {
+  if pcnt > INL_MAX_PARAMS || get(29) > INL_MAX_LOCS { return 0 }
+  if ast_k(body) != NK_BLOCK { return 0 }
+  let ls = ast_a(body)
+  let bc = ast_b(body)
+  let mut i_last = bc - 1
+  while i_last >= 0 && ast_k(get(LIST_BASE + ls + i_last)) == NK_NOP {
+    i_last = i_last - 1
+  }
+  if i_last < 0 { return 0 }
+  let mut i_prev = i_last - 1
+  while i_prev >= 0 && ast_k(get(LIST_BASE + ls + i_prev)) == NK_NOP {
+    i_prev = i_prev - 1
+  }
+  let slast = get(LIST_BASE + ls + i_last)
+  let mut form = 0
+  put(70, 0)
+  put(71, 1)
+  put(72, 0)
+  put(73, 0)
+  if ast_k(slast) == NK_RETURN {
+    // Check Form 2a: `...; if cond { return A } return B`
+    if i_prev >= 0 {
+      let sprev = get(LIST_BASE + ls + i_prev)
+      if ast_k(sprev) == NK_IF && ast_c(sprev) < 0 {
+        let mut i = 0
+        while i < i_prev {
+          let st = get(LIST_BASE + ls + i)
+          if ast_k(st) != NK_NOP { inl_check_no_ret(st, fidx, pcnt) }
+          i = i + 1
+        }
+        inl_check_no_ret(ast_a(sprev), fidx, pcnt)
+        inl_check_form1_block(ast_b(sprev), fidx, pcnt)
+        if ast_a(slast) >= 0 { inl_check_no_ret(ast_a(slast), fidx, pcnt) }
+        if get(71) != 0 && get(70) <= INL_MAX_NODES { form = 2 }
+      }
+    }
+    if form == 0 {
+      put(70, 0)
+      put(71, 1)
+      put(72, 0)
+      put(73, 0)
+      inl_check_form1_block(body, fidx, pcnt)
+      if get(71) != 0 && get(70) <= INL_MAX_NODES { form = 1 }
+    }
+  } else if ast_k(slast) == NK_IF && ast_c(slast) >= 0 {
+    // Form 2b: `...; if cond { return A } else { return B }`
+    let mut i = 0
+    while i < i_last {
+      let st = get(LIST_BASE + ls + i)
+      if ast_k(st) != NK_NOP { inl_check_no_ret(st, fidx, pcnt) }
+      i = i + 1
+    }
+    inl_check_no_ret(ast_a(slast), fidx, pcnt)
+    inl_check_form1_block(ast_b(slast), fidx, pcnt)
+    inl_check_form1_block(ast_c(slast), fidx, pcnt)
+    if get(71) != 0 && get(70) <= INL_MAX_NODES { form = 3 }
+  }
+  if form == 0 { return 0 }
+  let ext_calls = get(73)
+  let nodes = get(70)
+  let mut inl_tier = 0
+  if ext_calls == 0 {
+    if nodes <= INL_LEAF_ANY_NODES { inl_tier = 1 }
+    else if nodes <= INL_MAX_NODES { inl_tier = 2 }
+  } else if ext_calls <= INL_EXT_MAX_CALLS && nodes <= INL_EXT_LOOP_NODES {
+    inl_tier = 3
+  }
+  if inl_tier == 0 { return 0 }
+
+  let nloc = get(29)
+  let old_ac = get(64)
+  let old_lc = get(65)
+  let old_tc = get(66)
+  if old_tc + nloc > INL_MAX_TY { return 0 }
+  let mut li = 0
+  while li < nloc {
+    put(INL_TY_BASE + old_tc + li, loc_ty(li))
+    li = li + 1
+  }
+  put(66, old_tc + nloc)
+  put(71, 1)
+  let mut saved_root = -1
+  if form == 1 {
+    saved_root = inl_save_form1(body)
+  } else if form == 2 {
+    let sprev = get(LIST_BASE + ls + i_prev)
+    let sp0 = get(52)
+    let mut out_c = 0
+    let mut i = 0
+    while i < i_prev {
+      let st = get(LIST_BASE + ls + i)
+      if ast_k(st) != NK_NOP {
+        tlist_push(inl_save_node(st))
+        out_c = out_c + 1
+      }
+      i = i + 1
+    }
+    let sc = inl_save_node(ast_a(sprev))
+    let stb = inl_save_form1(ast_b(sprev))
+    let ret_e = ast_a(slast)
+    let seb = if ret_e >= 0 { inl_save_node(ret_e) } else { inl_ast_new(NK_INT, 0, 0, 0, 0, 0, 0) }
+    let sif = inl_ast_new(NK_IF, sc, stb, seb, 1, 0, 0)
+    if out_c == 0 {
+      put(52, sp0)
+      saved_root = sif
+    } else {
+      tlist_push(sif)
+      out_c = out_c + 1
+      saved_root = inl_ast_new(NK_BLOCK, inl_list_commit(sp0), out_c, 0, 0, 0, 0)
+    }
+  } else {
+    let sp0 = get(52)
+    let mut out_c = 0
+    let mut i = 0
+    while i < i_last {
+      let st = get(LIST_BASE + ls + i)
+      if ast_k(st) != NK_NOP {
+        tlist_push(inl_save_node(st))
+        out_c = out_c + 1
+      }
+      i = i + 1
+    }
+    let sc = inl_save_node(ast_a(slast))
+    let stb = inl_save_form1(ast_b(slast))
+    let seb = inl_save_form1(ast_c(slast))
+    let sif = inl_ast_new(NK_IF, sc, stb, seb, 1, 0, 0)
+    if out_c == 0 {
+      put(52, sp0)
+      saved_root = sif
+    } else {
+      tlist_push(sif)
+      out_c = out_c + 1
+      saved_root = inl_ast_new(NK_BLOCK, inl_list_commit(sp0), out_c, 0, 0, 0, 0)
+    }
+  }
+  if get(71) == 0 || saved_root < 0 {
+    put(64, old_ac)
+    put(65, old_lc)
+    put(66, old_tc)
+    return 0
+  }
+  let mb = INL_META_BASE + fidx * 6
+  put(mb, inl_tier)
+  put(mb + 1, saved_root)
+  put(mb + 2, old_tc)
+  put(mb + 3, nloc)
+  put(mb + 4, pcnt)
+  put(mb + 5, get(72))
+  return 1
+}
+
+fn inl_clone_node(sid: Int, pcnt: Int) -> Int {
+  if sid < 0 { return -1 }
+  let base = INL_AST_BASE + sid * 8
+  let k = get(base)
+  let a = get(base + 1)
+  let b = get(base + 2)
+  let c = get(base + 3)
+  let d = get(base + 4)
+  let ty = get(base + 5)
+  let ex = get(base + 6)
+  if k == NK_INT || k == NK_STR || k == NK_NOP || k == NK_TRAP {
+    let nn = ast_new(k, a, b, c, d)
+    ast_set_ty(nn, ty)
+    ast_set_ex(nn, ex)
+    return nn
+  }
+  if k == NK_LOCAL {
+    if a < pcnt {
+      let sub = get(INL_SUB_BASE + a)
+      if sub >= 0 {
+        if ast_k(sub) == NK_INT { return make_int(ast_a(sub)) }
+        let nn = ast_new(NK_LOCAL, ast_a(sub), 0, 0, 0)
+        ast_set_ty(nn, ast_ty(sub))
+        return nn
+      }
+    }
+    let nn = ast_new(NK_LOCAL, get(INL_REMAP_BASE + a), 0, 0, 0)
+    ast_set_ty(nn, ty)
+    return nn
+  }
+  if k == NK_UNOP {
+    let nn = ast_new(k, a, inl_clone_node(b, pcnt), 0, 0)
+    ast_set_ty(nn, ty)
+    return nn
+  }
+  if k == NK_BINOP {
+    let nb = inl_clone_node(b, pcnt)
+    let nc = inl_clone_node(c, pcnt)
+    let nn = ast_new(k, a, nb, nc, 0)
+    ast_set_ty(nn, ty)
+    return nn
+  }
+  if k == NK_FIELD || k == NK_GEIS {
+    let nn = ast_new(k, inl_clone_node(a, pcnt), b, 0, 0)
+    ast_set_ty(nn, ty)
+    return nn
+  }
+  if k == NK_LET || k == NK_ASSIGN {
+    return ast_new(k, get(INL_REMAP_BASE + a), inl_clone_node(b, pcnt), c, d)
+  }
+  if k == NK_FIELD_ASSIGN {
+    let na = inl_clone_node(a, pcnt)
+    let nc = inl_clone_node(c, pcnt)
+    return ast_new(k, na, b, nc, 0)
+  }
+  if k == NK_CALL || k == NK_ENUM_CTOR {
+    let sp0 = get(52)
+    let mut i = 0
+    while i < d {
+      tlist_push(inl_clone_node(get(INL_LIST_BASE + c + i), pcnt))
+      i = i + 1
+    }
+    let nls = tlist_commit(sp0)
+    let nn = ast_new(k, a, b, nls, d)
+    ast_set_ty(nn, ty)
+    ast_set_ex(nn, ex)
+    return nn
+  }
+  if k == NK_STRUCT_CTOR {
+    let sp0 = get(52)
+    let mut i = 0
+    while i < d {
+      tlist_push(get(INL_LIST_BASE + c + i * 2))
+      tlist_push(inl_clone_node(get(INL_LIST_BASE + c + i * 2 + 1), pcnt))
+      i = i + 1
+    }
+    let nls = tlist_commit(sp0)
+    let nn = ast_new(k, a, b, nls, d)
+    ast_set_ty(nn, ty)
+    ast_set_ex(nn, ex)
+    return nn
+  }
+  if k == NK_BLOCK {
+    let sp0 = get(52)
+    let mut i = 0
+    while i < b {
+      tlist_push(inl_clone_node(get(INL_LIST_BASE + a + i), pcnt))
+      i = i + 1
+    }
+    let nls = tlist_commit(sp0)
+    return ast_new(k, nls, b, 0, 0)
+  }
+  if k == NK_IF {
+    let na = inl_clone_node(a, pcnt)
+    let nb = inl_clone_node(b, pcnt)
+    let nc = if c >= 0 { inl_clone_node(c, pcnt) } else { -1 }
+    return ast_new(k, na, nb, nc, d)
+  }
+  die()
+  return 0
+}
+
+fn inl_expand_call(n: Int, in_loop: Int) -> Int {
+  if ast_a(n) != 0 { return n }
+  let fidx = ast_b(n)
+  let mb = INL_META_BASE + fidx * 6
+  let tier = get(mb)
+  if tier == 0 { return n }
+  if tier >= 2 && in_loop == 0 { return n }
+  let root_id = get(mb + 1)
+  let ty_start = get(mb + 2)
+  let nloc = get(mb + 3)
+  let pcnt = get(mb + 4)
+  let mut_mask = get(mb + 5)
+  let ls = ast_c(n)
+  let argc = ast_d(n)
+  if argc != pcnt { return n }
+  if get(67) >= INL_MAX_SITES_FN { return n }
+  if get(50) >= INL_MAX_CALLER_AST || get(51) >= 200000 { return n }
+  if get(29) + nloc > INL_MAX_CALLER_LOCS { return n }
+
+  let mut let_cnt = 0
+  let mut i = 0
+  while i < pcnt {
+    let arg = get(LIST_BASE + ls + i)
+    let mut can_sub = 0
+    if (mut_mask & (1 << i)) == 0 {
+      if ast_k(arg) == NK_INT {
+        can_sub = 1
+      } else if ast_k(arg) == NK_LOCAL {
+        let s = ast_a(arg)
+        can_sub = 1
+        let mut j = i + 1
+        while j < argc {
+          if expr_mutates_local(get(LIST_BASE + ls + j), s) != 0 {
+            can_sub = 0
+          }
+          j = j + 1
+        }
+      }
+    }
+    if can_sub != 0 {
+      put(INL_SUB_BASE + i, arg)
+      put(INL_REMAP_BASE + i, -1)
+    } else {
+      put(INL_SUB_BASE + i, -1)
+      put(INL_REMAP_BASE + i, alloc_local_slot(0, get(INL_TY_BASE + ty_start + i), 0))
+      let_cnt = let_cnt + 1
+    }
+    i = i + 1
+  }
+  while i < nloc {
+    put(INL_REMAP_BASE + i, alloc_local_slot(0, get(INL_TY_BASE + ty_start + i), 0))
+    i = i + 1
+  }
+
+  let cloned = inl_clone_node(root_id, pcnt)
+  put(67, get(67) + 1)
+  if let_cnt == 0 { return cloned }
+
+  let sp0 = get(52)
+  let mut total_c = 0
+  i = 0
+  while i < pcnt {
+    if get(INL_SUB_BASE + i) < 0 {
+      let arg = get(LIST_BASE + ls + i)
+      tlist_push(ast_new(NK_LET, get(INL_REMAP_BASE + i), arg, 0, 0))
+      total_c = total_c + 1
+    }
+    i = i + 1
+  }
+  if ast_k(cloned) == NK_BLOCK {
+    let cls = ast_a(cloned)
+    let ccnt = ast_b(cloned)
+    let mut k = 0
+    while k < ccnt {
+      tlist_push(get(LIST_BASE + cls + k))
+      total_c = total_c + 1
+      k = k + 1
+    }
+  } else {
+    tlist_push(cloned)
+    total_c = total_c + 1
+  }
+  return ast_new(NK_BLOCK, tlist_commit(sp0), total_c, 0, 0)
+}
+
+fn inl_expand_node(n: Int, in_loop: Int) -> Int {
+  if n < 0 { return n }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_STR || k == NK_LOCAL || k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE {
+    return n
+  }
+  if k == NK_UNOP {
+    ast_set_b(n, inl_expand_node(ast_b(n), in_loop))
+    return n
+  }
+  if k == NK_BINOP {
+    ast_set_b(n, inl_expand_node(ast_b(n), in_loop))
+    ast_set_c(n, inl_expand_node(ast_c(n), in_loop))
+    return n
+  }
+  if k == NK_FIELD || k == NK_GEIS {
+    ast_set_a(n, inl_expand_node(ast_a(n), in_loop))
+    return n
+  }
+  if k == NK_RETURN {
+    if ast_a(n) >= 0 { ast_set_a(n, inl_expand_node(ast_a(n), in_loop)) }
+    return n
+  }
+  if k == NK_LET || k == NK_ASSIGN {
+    ast_set_b(n, inl_expand_node(ast_b(n), in_loop))
+    return n
+  }
+  if k == NK_FIELD_ASSIGN {
+    ast_set_a(n, inl_expand_node(ast_a(n), in_loop))
+    ast_set_c(n, inl_expand_node(ast_c(n), in_loop))
+    return n
+  }
+  if k == NK_CALL {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      put(LIST_BASE + ls + i, inl_expand_node(get(LIST_BASE + ls + i), in_loop))
+      i = i + 1
+    }
+    return inl_expand_call(n, in_loop)
+  }
+  if k == NK_ENUM_CTOR {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      put(LIST_BASE + ls + i, inl_expand_node(get(LIST_BASE + ls + i), in_loop))
+      i = i + 1
+    }
+    return n
+  }
+  if k == NK_STRUCT_CTOR {
+    let ls = ast_c(n)
+    let pairs = ast_d(n)
+    let mut i = 0
+    while i < pairs {
+      put(LIST_BASE + ls + i * 2 + 1, inl_expand_node(get(LIST_BASE + ls + i * 2 + 1), in_loop))
+      i = i + 1
+    }
+    return n
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      put(LIST_BASE + ls + i, inl_expand_node(get(LIST_BASE + ls + i), in_loop))
+      i = i + 1
+    }
+    return n
+  }
+  if k == NK_IF {
+    ast_set_a(n, inl_expand_node(ast_a(n), in_loop))
+    ast_set_b(n, inl_expand_node(ast_b(n), in_loop))
+    if ast_c(n) >= 0 { ast_set_c(n, inl_expand_node(ast_c(n), in_loop)) }
+    return n
+  }
+  if k == NK_WHILE {
+    ast_set_a(n, inl_expand_node(ast_a(n), 1))
+    ast_set_b(n, inl_expand_node(ast_b(n), 1))
+    return n
+  }
+  if k == NK_MATCH {
+    ast_set_a(n, inl_expand_node(ast_a(n), in_loop))
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      let arm = get(LIST_BASE + ls + i)
+      ast_set_c(arm, inl_expand_node(ast_c(arm), in_loop))
+      i = i + 1
+    }
+    return n
+  }
+  return n
+}
+
+// ============================================================================
 // OPTIMIZATION PASS 2: Leaf Detection & Loop-Weighted Local Register Allocation
 // ============================================================================
 
@@ -2070,6 +2795,7 @@ fn analyze_ast(n: Int, loop_w: Int) -> Int {
   }
   if k == NK_CALL {
     if ast_a(n) != 2 { put(41, 0) } // user or extern call => non-leaf
+    if ast_a(n) == 0 { put(62, 1) } // user call => may deepen Runelle call stack
     let ls = ast_c(n)
     let cnt = ast_d(n)
     let mut i = 0
@@ -2152,9 +2878,11 @@ fn analyze_ast(n: Int, loop_w: Int) -> Int {
 fn allocate_fn_regs(pcnt: Int) -> Int {
   let nloc = get(29)
   let is_leaf = get(41)
-  // Build candidate hardware register list (up to 8 in leaf fns, 4 in non-leaf fns):
-  // Non-leaf: r12d(12), r13d(13), r14d(14), r15d(15)
-  // Leaf:     r10d(10), r11d(11), [r8d(8), r9d(9) if pcnt<=4], r12d(12)..r15d(15)
+  let has_user_call = get(62)
+  // Build candidate hardware register list:
+  // User-calling: r12d(12)..r15d(15) (ebx reserved for call-depth counter)
+  // Extern-only:  ebx(3), r12d(12)..r15d(15) (5th callee-saved reg, no depth check)
+  // Leaf:         r10d(10), r11d(11), [r8d(8), r9d(9) if pcnt<=4], ebx(3), r12d(12)..r15d(15)
   let mut pool_cnt = 0
   if is_leaf != 0 {
     put(13280000 + pool_cnt, 10) pool_cnt = pool_cnt + 1
@@ -2163,6 +2891,9 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
       put(13280000 + pool_cnt, 8) pool_cnt = pool_cnt + 1
       put(13280000 + pool_cnt, 9) pool_cnt = pool_cnt + 1
     }
+  }
+  if has_user_call == 0 {
+    put(13280000 + pool_cnt, 3) pool_cnt = pool_cnt + 1
   }
   put(13280000 + pool_cnt, 12) pool_cnt = pool_cnt + 1
   put(13280000 + pool_cnt, 13) pool_cnt = pool_cnt + 1
@@ -2189,7 +2920,10 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
     if best < 0 { break }
     let hw = get(13280000 + ri)
     loc_set_reg(best, hw)
-    if hw >= 12 {
+    if hw == 3 {
+      saved_mask = saved_mask | 16
+      saved_cnt = saved_cnt + 1
+    } else if hw >= 12 {
       saved_mask = saved_mask | (1 << (hw - 12))
       saved_cnt = saved_cnt + 1
     }
@@ -2217,7 +2951,7 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
   put(43, saved_mask)
   put(44, saved_cnt)
   put(45, frame_sub)
-  put(56, if is_leaf == 0 { 1 } else { 0 })
+  put(56, if has_user_call != 0 { 1 } else { 0 })
   put(57, stack_cnt)
   return 0
 }
@@ -2325,6 +3059,31 @@ fn emit_test_rr(a: Int, b: Int) -> Int {
   emit_rex(0, b, a)
   eb(133)
   return emit_modrm_reg(b, a)
+}
+fn emit_test_ri(dst: Int, imm: Int) -> Int {
+  if imm == -1 { return emit_test_rr(dst, dst) }
+  if dst == 0 {
+    eb(169)
+    return e32(imm)
+  }
+  emit_rex(0, 0, dst)
+  eb(247)
+  emit_modrm_reg(0, dst)
+  return e32(imm)
+}
+fn emit_test_mi(disp: Int, imm: Int) -> Int {
+  eb(247)
+  emit_modrm_rbp(0, disp)
+  return e32(imm)
+}
+fn emit_inc_dec_r(is_dec: Int, dst: Int) -> Int {
+  emit_rex(0, 0, dst)
+  eb(255)
+  return emit_modrm_reg(is_dec, dst)
+}
+fn emit_inc_dec_m(is_dec: Int, disp: Int) -> Int {
+  eb(255)
+  return emit_modrm_rbp(is_dec, disp)
 }
 fn emit_imul_rr(dst: Int, src: Int) -> Int {
   emit_rex(0, dst, src)
@@ -2539,6 +3298,7 @@ fn emit_epilogue_body() -> Int {
       if (saved_mask & 4) != 0 { emit_pop_r(14) }
       if (saved_mask & 2) != 0 { emit_pop_r(13) }
       if (saved_mask & 1) != 0 { emit_pop_r(12) }
+      if (saved_mask & 16) != 0 { emit_pop_r(3) }
       eb(93) // pop rbp
     } else if frame_sub == 0 && sdep == 0 {
       eb(93) // pop rbp
@@ -2549,6 +3309,7 @@ fn emit_epilogue_body() -> Int {
     if (saved_mask & 4) != 0 { emit_pop_r(14) }
     if (saved_mask & 2) != 0 { emit_pop_r(13) }
     if (saved_mask & 1) != 0 { emit_pop_r(12) }
+    if (saved_mask & 16) != 0 { emit_pop_r(3) }
   }
   if dep_chk != 0 {
     eb2(255, 195) // inc ebx
@@ -2761,9 +3522,90 @@ fn emit_eax_binop_ecx(op: Int) -> Int {
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
 
+fn emit_test_node_imm(val: Int, imm: Int) -> Int {
+  if ast_k(val) == NK_LOCAL {
+    let slot = ast_a(val)
+    let reg = loc_reg(slot)
+    if reg >= 0 {
+      peep_reset()
+      return emit_test_ri(reg, imm)
+    }
+    let disp = loc_disp(slot)
+    if get(48) == 1 && get(49) == disp {
+      peep_reset()
+      return emit_test_ri(0, imm)
+    }
+    peep_reset()
+    return emit_test_mi(disp, imm)
+  }
+  emit_expr(val)
+  peep_reset()
+  return emit_test_ri(0, imm)
+}
+
 // Emit compare flags for (lhs cmp rhs), returning the x86 cc for "condition is true"
 fn emit_cmp_flags(op: Int, l: Int, r: Int) -> Int {
   let cc = cmp_op_to_cc(op)
+  // Fuse `(x & imm) == 0 / != 0`, `(x & y) == 0 / != 0`, and `shr(x, k) == 0 / != 0` into `test; jz/jnz`
+  if op == 12 || op == 13 {
+    let mut zt = -1
+    if ast_k(r) == NK_INT && ast_a(r) == 0 { zt = l }
+    else if ast_k(l) == NK_INT && ast_a(l) == 0 { zt = r }
+    if zt >= 0 && ast_k(zt) == NK_BINOP {
+      let top = ast_a(zt)
+      let tl = ast_b(zt)
+      let tr = ast_c(zt)
+      if top == 6 {
+        if ast_k(tr) == NK_INT {
+          emit_test_node_imm(tl, ast_a(tr))
+          return cc
+        }
+        if ast_k(tl) == NK_INT {
+          emit_test_node_imm(tr, ast_a(tl))
+          return cc
+        }
+        if ast_k(tl) == NK_LOCAL && ast_k(tr) == NK_LOCAL {
+          let rl = loc_reg(ast_a(tl))
+          let rr = loc_reg(ast_a(tr))
+          if rl >= 0 && rr >= 0 {
+            peep_reset()
+            emit_test_rr(rl, rr)
+            return cc
+          }
+          if rl >= 0 {
+            emit_load_loc_to(0, ast_a(tr))
+            peep_reset()
+            emit_test_rr(0, rl)
+            return cc
+          }
+          if rr >= 0 {
+            emit_load_loc_to(0, ast_a(tl))
+            peep_reset()
+            emit_test_rr(0, rr)
+            return cc
+          }
+        }
+        if ast_k(tl) == NK_LOCAL && loc_reg(ast_a(tl)) >= 0 && expr_mutates_local(tr, ast_a(tl)) == 0 {
+          emit_expr(tr)
+          peep_reset()
+          emit_test_rr(0, loc_reg(ast_a(tl)))
+          return cc
+        }
+        if ast_k(tr) == NK_LOCAL && loc_reg(ast_a(tr)) >= 0 && expr_mutates_local(tl, ast_a(tr)) == 0 {
+          emit_expr(tl)
+          peep_reset()
+          emit_test_rr(0, loc_reg(ast_a(tr)))
+          return cc
+        }
+      }
+      if top == 11 && ast_k(tr) == NK_INT {
+        let sh = ast_a(tr) & 31
+        let mask = if sh == 0 { -1 } else { (-1) << sh }
+        emit_test_node_imm(tl, mask)
+        return cc
+      }
+    }
+  }
   // Both simple! Emit direct register/mem comparison without touching eax!
   if ast_k(l) == NK_LOCAL && ast_k(r) == NK_INT {
     let slot = ast_a(l)
@@ -3372,7 +4214,7 @@ fn emit_expr(n: Int) -> Int {
 }
 
 // Direct in-place local assignment optimizer (x = x + imm, x = x + y, x = imm, x = y, ...)
-fn emit_assign_opt(slot: Int, rhs: Int) -> Int {
+fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
   let r = loc_reg(slot)
   let disp = loc_disp(slot)
   if r < 0 && disp == 0 {
@@ -3402,8 +4244,18 @@ fn emit_assign_opt(slot: Int, rhs: Int) -> Int {
       if ast_k(other) == NK_INT {
         let imm = ast_a(other)
         if r >= 0 {
-          if op == 1 { peep_reset() emit_alu_ri(0, r, imm) return emit_jo_trap3() }
-          if op == 2 { peep_reset() emit_alu_ri(5, r, imm) return emit_jo_trap3() }
+          if op == 1 {
+            peep_reset()
+            if no_ovf != 0 && imm == 1 { return emit_inc_dec_r(0, r) }
+            emit_alu_ri(0, r, imm)
+            return emit_jo_trap3()
+          }
+          if op == 2 {
+            peep_reset()
+            if no_ovf != 0 && imm == 1 { return emit_inc_dec_r(1, r) }
+            emit_alu_ri(5, r, imm)
+            return emit_jo_trap3()
+          }
           if op == 6 { peep_reset() return emit_alu_ri(4, r, imm) }
           if op == 7 { peep_reset() return emit_alu_ri(1, r, imm) }
           if op == 8 { peep_reset() return emit_alu_ri(6, r, imm) }
@@ -3411,8 +4263,18 @@ fn emit_assign_opt(slot: Int, rhs: Int) -> Int {
           if op == 10 { peep_reset() return emit_shift_ri(7, r, imm) }
           if op == 11 { peep_reset() return emit_shift_ri(5, r, imm) }
         } else {
-          if op == 1 { peep_reset() emit_alu_mi(0, disp, imm) return emit_jo_trap3() }
-          if op == 2 { peep_reset() emit_alu_mi(5, disp, imm) return emit_jo_trap3() }
+          if op == 1 {
+            peep_reset()
+            if no_ovf != 0 && imm == 1 { return emit_inc_dec_m(0, disp) }
+            emit_alu_mi(0, disp, imm)
+            return emit_jo_trap3()
+          }
+          if op == 2 {
+            peep_reset()
+            if no_ovf != 0 && imm == 1 { return emit_inc_dec_m(1, disp) }
+            emit_alu_mi(5, disp, imm)
+            return emit_jo_trap3()
+          }
           if op == 6 { peep_reset() return emit_alu_mi(4, disp, imm) }
           if op == 7 { peep_reset() return emit_alu_mi(1, disp, imm) }
           if op == 8 { peep_reset() return emit_alu_mi(6, disp, imm) }
@@ -3474,7 +4336,7 @@ fn emit_if(n: Int, need_val: Int) -> Int {
   put(55, fsp)
 
   put(47, 0)
-  if need_val != 0 { emit_expr(tb) } else { emit_block(tb, 0) }
+  if need_val != 0 || ast_k(tb) != NK_BLOCK { emit_expr(tb) } else { emit_block(tb, 0) }
   let then_term = get(47)
 
   if eb_n >= 0 {
@@ -3486,7 +4348,7 @@ fn emit_if(n: Int, need_val: Int) -> Int {
     put(47, 0)
     if ast_k(eb_n) == NK_IF {
       emit_if(eb_n, need_val)
-    } else if need_val != 0 {
+    } else if need_val != 0 || ast_k(eb_n) != NK_BLOCK {
       emit_expr(eb_n)
     } else {
       emit_block(eb_n, 0)
@@ -3512,10 +4374,65 @@ fn emit_if(n: Int, need_val: Int) -> Int {
   return 0
 }
 
+// Sound IV check: returns 1 if cond strictly proves v < INT_MAX, -1 if v > INT_MIN, else 0.
+fn iv_cond_dir(cond: Int, v: Int) -> Int {
+  if cond < 0 || ast_k(cond) != NK_BINOP { return 0 }
+  let op = ast_a(cond)
+  let l = ast_b(cond)
+  let r = ast_c(cond)
+  if op == 18 { // &&: lhs always executes before entering body; rhs must not mutate v
+    if expr_mutates_local(r, v) != 0 { return 0 }
+    return iv_cond_dir(l, v)
+  }
+  if op == 14 { // strict `<`
+    if ast_k(l) == NK_LOCAL && ast_a(l) == v && expr_mutates_local(r, v) == 0 { return 1 }
+    if ast_k(r) == NK_LOCAL && ast_a(r) == v && expr_mutates_local(l, v) == 0 { return -1 }
+  }
+  if op == 16 { // strict `>`
+    if ast_k(l) == NK_LOCAL && ast_a(l) == v && expr_mutates_local(r, v) == 0 { return -1 }
+    if ast_k(r) == NK_LOCAL && ast_a(r) == v && expr_mutates_local(l, v) == 0 { return 1 }
+  }
+  return 0
+}
+fn mark_sound_iv(cond: Int, body: Int) -> Int {
+  if ast_k(body) != NK_BLOCK { return 0 }
+  let ls = ast_a(body)
+  let mut idx = ast_b(body) - 1
+  while idx >= 0 && ast_k(get(LIST_BASE + ls + idx)) == NK_NOP {
+    idx = idx - 1
+  }
+  if idx < 0 { return 0 }
+  let last = get(LIST_BASE + ls + idx)
+  if ast_k(last) != NK_ASSIGN { return 0 }
+  let v = ast_a(last)
+  let rhs = ast_b(last)
+  if ast_k(rhs) != NK_BINOP { return 0 }
+  let bop = ast_a(rhs)
+  let rl = ast_b(rhs)
+  let rr = ast_c(rhs)
+  let mut step_dir = 0
+  if bop == 1 {
+    if ast_k(rl) == NK_LOCAL && ast_a(rl) == v && ast_k(rr) == NK_INT && ast_a(rr) == 1 { step_dir = 1 }
+    else if ast_k(rr) == NK_LOCAL && ast_a(rr) == v && ast_k(rl) == NK_INT && ast_a(rl) == 1 { step_dir = 1 }
+  } else if bop == 2 {
+    if ast_k(rl) == NK_LOCAL && ast_a(rl) == v && ast_k(rr) == NK_INT && ast_a(rr) == 1 { step_dir = -1 }
+  }
+  if step_dir == 0 || iv_cond_dir(cond, v) != step_dir { return 0 }
+  if expr_mutates_local(cond, v) != 0 { return 0 }
+  let mut i = 0
+  while i < idx {
+    if expr_mutates_local(get(LIST_BASE + ls + i), v) != 0 { return 0 }
+    i = i + 1
+  }
+  ast_set_ex(last, 1)
+  return 1
+}
+
 // Inverted single-branch while loop: jmp cond; body: ...; cond (<- continue): if cond jmp body; end (<- break)
 fn emit_while(n: Int) -> Int {
   let cond = ast_a(n)
   let body = ast_b(n)
+  mark_sound_iv(cond, body)
   let dep = get(32)
   chk(dep < 32)
   put(32, dep + 1)
@@ -3643,8 +4560,8 @@ fn emit_stmt(n: Int) -> Int {
     put(47, 1)
     return 0
   }
-  if k == NK_LET { return emit_assign_opt(ast_a(n), ast_b(n)) }
-  if k == NK_ASSIGN { return emit_assign_opt(ast_a(n), ast_b(n)) }
+  if k == NK_LET { return emit_assign_opt(ast_a(n), ast_b(n), 0) }
+  if k == NK_ASSIGN { return emit_assign_opt(ast_a(n), ast_b(n), ast_ex(n)) }
   if k == NK_FIELD_ASSIGN {
     let base = ast_a(n)
     let fidx = ast_b(n)
@@ -3703,6 +4620,33 @@ fn emit_stmt(n: Int) -> Int {
       peep_reset()
       emit_mov_ri(0, 0)
       emit_epilogue()
+      put(47, 1)
+      return 0
+    }
+    // Self-tail-call elimination: `return self(args)` with pcnt <= 6 & stack_depth == 0 -> jmp body_entry!
+    if ast_k(e) == NK_CALL && ast_a(e) == 0 && ast_b(e) == get(27) && ast_d(e) == get(30) && get(30) <= 6 && get(46) == 0 {
+      let tls = ast_c(e)
+      let tcnt = ast_d(e)
+      if tcnt == 1 {
+        emit_expr(get(LIST_BASE + tls))
+        emit_store_loc_from_eax(0)
+      } else if tcnt >= 2 {
+        let mut ti = 0
+        while ti < tcnt - 1 {
+          emit_expr(get(LIST_BASE + tls + ti))
+          emit_push_rax()
+          ti = ti + 1
+        }
+        emit_expr(get(LIST_BASE + tls + tcnt - 1))
+        emit_store_loc_from_eax(tcnt - 1)
+        ti = tcnt - 2
+        while ti >= 0 {
+          emit_pop_to_reg(0)
+          emit_store_loc_from_eax(ti)
+          ti = ti - 1
+        }
+      }
+      emit_jmp_to(get(63))
       put(47, 1)
       return 0
     }
@@ -3866,9 +4810,16 @@ fn parse_fn() -> Int {
   // 1. Parse function body into AST
   let mut body = parse_block()
 
-  // 2. Optimization pass 1: mutated pre-scan + overflow-safe constant folding & const-prop
+  // 2. Optimization pass 1: mutated pre-scan + constant folding + copy-prop + small-fn inlining
   scan_mutated(body)
   body = opt_fold(body)
+  put(67, 0)
+  body = inl_expand_node(body, 0)
+  if get(67) > 0 {
+    scan_mutated(body)
+    body = opt_fold(body)
+  }
+  inl_try_save_fn(fidx, pcnt, body)
 
   // Fast path: frameless direct extern tail-thunk (`fn f(a, b) { return ext(a, b, 1) }`)
   if pcnt <= 6 && ast_k(body) == NK_BLOCK && ast_b(body) == 1 {
@@ -3907,8 +4858,9 @@ fn parse_fn() -> Int {
     }
   }
 
-  // 3. Optimization pass 2: leaf detection & loop-weighted register allocation
+  // 3. Optimization pass 2: leaf/extern-only detection & loop-weighted register allocation
   put(41, 1) // assume leaf until proven otherwise
+  put(62, 0) // assume no user calls until proven otherwise
   analyze_ast(body, 1)
   allocate_fn_regs(pcnt)
 
@@ -3925,6 +4877,7 @@ fn parse_fn() -> Int {
     eb(85)             // push rbp
     eb3(72, 137, 229)  // mov rbp, rsp
   }
+  if (saved_mask & 16) != 0 { emit_push_r(3) }
   if (saved_mask & 1) != 0 { emit_push_r(12) }
   if (saved_mask & 2) != 0 { emit_push_r(13) }
   if (saved_mask & 4) != 0 { emit_push_r(14) }
@@ -3937,9 +4890,10 @@ fn parse_fn() -> Int {
     pi = pi + 1
   }
 
-  // 5. Emit optimized body
+  // 5. Emit optimized body (record self-tail-call target after prologue & param stores)
+  mark_label()
+  put(63, get(7))
   put(47, 0)
-  peep_reset()
   emit_block(body, 0)
 
   // Emit implicit fallthrough `return 0` ONLY if control can reach end of function!

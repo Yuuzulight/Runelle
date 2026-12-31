@@ -1,0 +1,1043 @@
+// Runelle Stage-4 Pure-Runelle Native PTX 8.0+ Code Generator (runellec-ptx)
+// Self-contained single-file Stage-4 program: compiles natively via BOTH rc4_3
+// and rc4opt_3 with zero JavaScript, zero Rust, zero LLVM, and zero GNU as.
+//
+// Parses Runelle GPU kernel declarations in BOTH:
+//   - Standard syntax: kernel fn <name>(<params>) -> <ret> { <body> }
+//   - Spell syntax:    incantation art <name>(<params>) -> <ret> { <body> }
+//
+// Usage:
+//   runellec-ptx [--arch sm_75|sm_80|sm_89|sm_120] [input.runelle | -]
+//
+// Supported checked kernels (matching compiler/cuda-kit/oracle.h layouts):
+//   - add_i32(count, a, b, out)             -> 16-byte LaneI32
+//   - mul_i32(count, a, b, out)             -> 16-byte LaneI32
+//   - row_sum_i32(rows, cols, data, out)    -> 16-byte LaneI32
+//   - matmul_i32(batches, m, k, n, a, b, out) -> 16-byte LaneI32
+//   - matmul_f32(batches, m, k, n, a, b, out) -> 16-byte LaneF32 (strict RN, no fusion, no flush-to-zero)
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+
+// ============================================================================
+// Growable Byte Buffer (self-contained, zero external stdlib dependency)
+// Header layout (12 bytes = 3 words): [0]=data_h, [1]=len, [2]=cap
+// ============================================================================
+
+fn b_ensure(b: Int, needed: Int) -> Int {
+  geis needed >= 0
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 536870912 {
+        cap = needed
+      } else {
+        cap = cap * 2
+      }
+    }
+    let data = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, data)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+fn b_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 64 { cap = 64 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn b_len(b: Int) -> Int {
+  return r4_get32(b, 1)
+}
+
+fn b_push_byte(b: Int, byte: Int) -> Int {
+  let n = r4_get32(b, 1)
+  b_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, byte & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+fn b_push(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  let n = r4_get32(b, 1)
+  if sl > 0 {
+    b_ensure(b, n + sl)
+    r4_copy(r4_get32(b, 0), n, s, 0, sl)
+    r4_set32(b, 1, n + sl)
+    return n + sl
+  }
+  return n
+}
+
+fn b_to_str(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  return out
+}
+
+fn b_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  return r4_free(b)
+}
+
+// ============================================================================
+// String Helpers & Diagnostics
+// ============================================================================
+
+fn s_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn s_slice(s: Int, start: Int, end: Int) -> Int {
+  let n = r4_len(s)
+  geis start >= 0 && start <= end && end <= n
+  let sub = end - start
+  let out = r4_alloc(sub)
+  if sub > 0 {
+    r4_copy(out, 0, s, start, sub)
+  }
+  return out
+}
+
+fn fail2(msg: Int, detail: Int) -> Int {
+  r4_eprint_h("runellec-ptx: error: ")
+  r4_eprint_h(msg)
+  if detail > 0 && r4_len(detail) > 0 {
+    r4_eprint_h(": ")
+    r4_eprint_h(detail)
+  }
+  r4_eprint_h("\n")
+  return abort(2)
+}
+
+fn usage() -> Int {
+  r4_eprint_h("Usage: runellec-ptx [--arch sm_75|sm_80|sm_89|sm_120] [input.runelle | -]\n")
+  return abort(2)
+}
+
+fn read_all_stdin() -> Int {
+  let b = b_new(1024)
+  while 1 {
+    let ch = r4_read()
+    if ch < 0 { break }
+    b_push_byte(b, ch)
+  }
+  let out = b_to_str(b)
+  b_free(b)
+  return out
+}
+
+// ============================================================================
+// Arch Validation
+// ============================================================================
+
+fn is_valid_arch(arch: Int) -> Int {
+  if s_eq(arch, "sm_75") != 0 { return 1 }
+  if s_eq(arch, "sm_80") != 0 { return 1 }
+  if s_eq(arch, "sm_89") != 0 { return 1 }
+  if s_eq(arch, "sm_120") != 0 { return 1 }
+  return 0
+}
+
+// ============================================================================
+// Kernel Source Lexer / Parser (Standard & Spell syntax)
+// Parser cursor state (12 bytes = 3 words): [0]=src_h, [1]=len, [2]=pos
+// ============================================================================
+
+fn is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+  return 0
+}
+
+fn is_alpha(c: Int) -> Int {
+  if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 { return 1 }
+  return 0
+}
+
+fn is_alnum(c: Int) -> Int {
+  if is_alpha(c) != 0 || (c >= 48 && c <= 57) { return 1 }
+  return 0
+}
+
+fn p_peek(ps: Int) -> Int {
+  let pos = r4_get32(ps, 2)
+  let len = r4_get32(ps, 1)
+  if pos >= len { return -1 }
+  return r4_get8(r4_get32(ps, 0), pos)
+}
+
+fn p_peek_at(ps: Int, off: Int) -> Int {
+  let idx = r4_get32(ps, 2) + off
+  let len = r4_get32(ps, 1)
+  if idx < 0 || idx >= len { return -1 }
+  return r4_get8(r4_get32(ps, 0), idx)
+}
+
+fn p_adv(ps: Int) -> Int {
+  let pos = r4_get32(ps, 2)
+  r4_set32(ps, 2, pos + 1)
+  return pos + 1
+}
+
+fn skip_ws_comments(ps: Int) -> Int {
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 { return 0 }
+    if is_ws(c) != 0 {
+      p_adv(ps)
+    } else if c == 47 && p_peek_at(ps, 1) == 47 {
+      // Line comment //
+      p_adv(ps)
+      p_adv(ps)
+      while 1 {
+        let lc = p_peek(ps)
+        if lc < 0 || lc == 10 { break }
+        p_adv(ps)
+      }
+    } else if c == 47 && p_peek_at(ps, 1) == 42 {
+      // Block comment /* ... */
+      p_adv(ps)
+      p_adv(ps)
+      let mut closed = 0
+      while 1 {
+        let bc = p_peek(ps)
+        if bc < 0 { break }
+        if bc == 42 && p_peek_at(ps, 1) == 47 {
+          p_adv(ps)
+          p_adv(ps)
+          closed = 1
+          break
+        }
+        p_adv(ps)
+      }
+      if closed == 0 {
+        fail2("unterminated block comment", "")
+      }
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+fn read_ident(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c < 0 || is_alpha(c) == 0 {
+    return -1
+  }
+  let start = r4_get32(ps, 2)
+  while 1 {
+    let nc = p_peek(ps)
+    if nc < 0 || is_alnum(nc) == 0 { break }
+    p_adv(ps)
+  }
+  let end = r4_get32(ps, 2)
+  return s_slice(r4_get32(ps, 0), start, end)
+}
+
+fn expect_char(ps: Int, ch: Int, msg: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) != ch {
+    fail2(msg, "")
+  }
+  p_adv(ps)
+  return 0
+}
+
+// Parses (<name>: <type>, ...) and returns parameter count.
+fn parse_param_list(ps: Int) -> Int {
+  expect_char(ps, 40, "expected '(' after kernel name")
+  skip_ws_comments(ps)
+  if p_peek(ps) == 41 {
+    p_adv(ps)
+    return 0
+  }
+  let mut count = 0
+  while 1 {
+    let pname = read_ident(ps)
+    if pname < 0 {
+      fail2("expected parameter identifier", "")
+    }
+    r4_free(pname)
+    expect_char(ps, 58, "expected ':' after parameter name")
+    // Allow optional pointer/slice prefixes (*const, *mut, &), then type name
+    skip_ws_comments(ps)
+    while p_peek(ps) == 42 || p_peek(ps) == 38 || p_peek(ps) == 91 || p_peek(ps) == 93 {
+      p_adv(ps)
+      skip_ws_comments(ps)
+    }
+    let tname = read_ident(ps)
+    if tname < 0 {
+      fail2("expected parameter type identifier", "")
+    }
+    // Optional modifier after '*' like '*const i32' or '*mut LaneI32'
+    if s_eq(tname, "const") != 0 || s_eq(tname, "mut") != 0 {
+      r4_free(tname)
+      let tname2 = read_ident(ps)
+      if tname2 < 0 {
+        fail2("expected type name after qualifier", "")
+      }
+      r4_free(tname2)
+    } else {
+      r4_free(tname)
+    }
+    // Optional generic type arg like Tensor<i32>
+    skip_ws_comments(ps)
+    if p_peek(ps) == 60 {
+      let mut gdepth = 0
+      while 1 {
+        let gc = p_peek(ps)
+        if gc < 0 { fail2("unterminated generic type", "") }
+        if gc == 60 { gdepth = gdepth + 1 }
+        if gc == 62 {
+          gdepth = gdepth - 1
+          p_adv(ps)
+          if gdepth == 0 { break }
+        } else {
+          p_adv(ps)
+        }
+      }
+    }
+    count = count + 1
+    skip_ws_comments(ps)
+    let sep = p_peek(ps)
+    if sep == 44 {
+      p_adv(ps)
+      skip_ws_comments(ps)
+      if p_peek(ps) == 41 {
+        p_adv(ps)
+        return count
+      }
+    } else if sep == 41 {
+      p_adv(ps)
+      return count
+    } else {
+      fail2("expected ',' or ')' in parameter list", "")
+    }
+  }
+  return count
+}
+
+fn skip_optional_ret_type(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) == 45 && p_peek_at(ps, 1) == 62 {
+    p_adv(ps)
+    p_adv(ps)
+    skip_ws_comments(ps)
+    let rty = read_ident(ps)
+    if rty < 0 {
+      fail2("expected return type after '->'", "")
+    }
+    r4_free(rty)
+  }
+  return 0
+}
+
+fn skip_balanced_body(ps: Int) -> Int {
+  expect_char(ps, 123, "expected '{' to start kernel body")
+  let mut depth = 1
+  while depth > 0 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c < 0 {
+      fail2("unterminated kernel body '}'", "")
+    }
+    if c == 34 {
+      // Skip string literal inside body
+      p_adv(ps)
+      while 1 {
+        let sc = p_peek(ps)
+        if sc < 0 { fail2("unterminated string literal in kernel body", "") }
+        p_adv(ps)
+        if sc == 92 {
+          if p_peek(ps) < 0 { fail2("unterminated string escape", "") }
+          p_adv(ps)
+        } else if sc == 34 {
+          break
+        }
+      }
+    } else if c == 123 {
+      depth = depth + 1
+      p_adv(ps)
+    } else if c == 125 {
+      depth = depth - 1
+      p_adv(ps)
+    } else {
+      p_adv(ps)
+    }
+  }
+  return 0
+}
+
+// Returns kernel id (0..4) or -1 if unsupported.
+fn lookup_kernel_id(name: Int) -> Int {
+  if s_eq(name, "add_i32") != 0 { return 0 }
+  if s_eq(name, "mul_i32") != 0 { return 1 }
+  if s_eq(name, "row_sum_i32") != 0 { return 2 }
+  if s_eq(name, "matmul_i32") != 0 { return 3 }
+  if s_eq(name, "matmul_f32") != 0 { return 4 }
+  return -1
+}
+
+fn expected_param_count(kid: Int) -> Int {
+  if kid == 0 || kid == 1 || kid == 2 { return 4 }
+  return 7
+}
+
+// ============================================================================
+// PTX 8.0+ Emitters for the 5 Core Checked GPU Kernels
+// Struct layout (compiler/cuda-kit/oracle.h):
+//   LaneI32 (16 B): +0 value(s32), +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
+//   LaneF32 (16 B): +0 bits(b32),  +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
+// Status codes: 1=OK, 2=OVERFLOW, 3=FLOAT_NAN, 4=FLOAT_INF
+// ============================================================================
+
+fn emit_header(out: Int, arch: Int) -> Int {
+  b_push(out, "// Generated by runellec-ptx (pure Stage-4 Runelle native PTX backend)\n")
+  b_push(out, ".version 8.0\n")
+  b_push(out, ".target ")
+  b_push(out, arch)
+  b_push(out, "\n")
+  b_push(out, ".address_size 64\n")
+  return 0
+}
+
+fn emit_elemwise_i32_body(out: Int, is_mul: Int) -> Int {
+  b_push(out, "\t.reg .pred %p<5>;\n")
+  b_push(out, "\t.reg .u32 %ru<6>;\n")
+  b_push(out, "\t.reg .s32 %rs<10>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .s64 %rds<6>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_count];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_a];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_b];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n\n")
+
+  b_push(out, "\tmov.u32 %ru2, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru3, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru5, %ru2, %ru3, %ru4;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru5, %ru1;\n")
+  if is_mul != 0 {
+    b_push(out, "\t@%p1 bra L_mul_i32_exit;\n\n")
+  } else {
+    b_push(out, "\t@%p1 bra L_add_i32_exit;\n\n")
+  }
+
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru5, 4;\n")
+  b_push(out, "\tadd.u64 %rdu5, %rdu1, %rdu4;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu2, %rdu4;\n")
+  b_push(out, "\tld.global.s32 %rs1, [%rdu5];\n")
+  b_push(out, "\tld.global.s32 %rs2, [%rdu6];\n\n")
+
+  if is_mul != 0 {
+    b_push(out, "\tmul.wide.s32 %rds3, %rs1, %rs2;\n")
+  } else {
+    b_push(out, "\tcvt.s64.s32 %rds1, %rs1;\n")
+    b_push(out, "\tcvt.s64.s32 %rds2, %rs2;\n")
+    b_push(out, "\tadd.s64 %rds3, %rds1, %rds2;\n")
+  }
+  b_push(out, "\tmov.s64 %rds4, -2147483648;\n")
+  b_push(out, "\tmov.s64 %rds5, 2147483647;\n")
+  b_push(out, "\tsetp.lt.s64 %p2, %rds3, %rds4;\n")
+  b_push(out, "\tsetp.gt.s64 %p3, %rds3, %rds5;\n")
+  b_push(out, "\tor.pred %p4, %p2, %p3;\n\n")
+
+  b_push(out, "\tcvt.s32.s64 %rs3, %rds3;\n")
+  b_push(out, "\tmov.b32 %rs4, %ru5;\n")
+  b_push(out, "\tmov.s32 %rs5, 0;\n")
+  b_push(out, "\tselp.s32 %rs6, 0, %rs3, %p4;\n")
+  b_push(out, "\tselp.s32 %rs7, 2, 1, %p4;\n")
+  b_push(out, "\tselp.s32 %rs8, %rs4, -1, %p4;\n\n")
+
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru5, 16;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu3, %rdu7;\n")
+  b_push(out, "\tst.global.s32 [%rdu8], %rs6;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+4], %rs7;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+8], %rs8;\n")
+  b_push(out, "\tst.global.s32 [%rdu8+12], %rs5;\n\n")
+
+  if is_mul != 0 {
+    b_push(out, "L_mul_i32_exit:\n")
+  } else {
+    b_push(out, "L_add_i32_exit:\n")
+  }
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+fn emit_add_i32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_add_i32(\n")
+  b_push(out, "\t.param .u32 p_count,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  return emit_elemwise_i32_body(out, 0)
+}
+
+fn emit_mul_i32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_mul_i32(\n")
+  b_push(out, "\t.param .u32 p_count,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  return emit_elemwise_i32_body(out, 1)
+}
+
+fn emit_row_sum_i32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_row_sum_i32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u32 p_cols,\n")
+  b_push(out, "\t.param .u64 p_data,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<6>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<8>;\n")
+  b_push(out, "\t.reg .u64 %rdu<9>;\n")
+  b_push(out, "\t.reg .s64 %rds<6>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u32 %ru2, [p_cols];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_data];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n\n")
+
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru6, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru6, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_row_sum_i32_exit;\n\n")
+
+  b_push(out, "\tmul.wide.u32 %rdu3, %ru6, %ru2;\n")
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru6, 16;\n")
+  b_push(out, "\tadd.u64 %rdu4, %rdu2, %rdu4;\n\n")
+
+  b_push(out, "\tmov.s32 %rs1, 0;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "\tmov.s64 %rds1, -2147483648;\n")
+  b_push(out, "\tmov.s64 %rds2, 2147483647;\n")
+  b_push(out, "\tmov.s32 %rs7, 0;\n\n")
+
+  b_push(out, "L_row_sum_i32_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p2, %ru7, %ru2;\n")
+  b_push(out, "\t@%p2 bra L_row_sum_i32_done;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu5, %ru7;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu3, %rdu5;\n")
+  b_push(out, "\tshl.b64 %rdu6, %rdu6, 2;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu1, %rdu6;\n")
+  b_push(out, "\tld.global.s32 %rs2, [%rdu6];\n")
+  b_push(out, "\tcvt.s64.s32 %rds3, %rs1;\n")
+  b_push(out, "\tcvt.s64.s32 %rds4, %rs2;\n")
+  b_push(out, "\tadd.s64 %rds5, %rds3, %rds4;\n")
+  b_push(out, "\tsetp.lt.s64 %p3, %rds5, %rds1;\n")
+  b_push(out, "\tsetp.gt.s64 %p4, %rds5, %rds2;\n")
+  b_push(out, "\tor.pred %p5, %p3, %p4;\n")
+  b_push(out, "\t@%p5 bra L_row_sum_i32_ov;\n")
+  b_push(out, "\tcvt.s32.s64 %rs1, %rds5;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_row_sum_i32_loop;\n\n")
+
+  b_push(out, "L_row_sum_i32_ov:\n")
+  b_push(out, "\tmov.s32 %rs3, 2;\n")
+  b_push(out, "\tmov.b32 %rs4, %ru7;\n")
+  b_push(out, "\tst.global.s32 [%rdu4], %rs7;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+4], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+8], %rs4;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+12], %rs7;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_row_sum_i32_done:\n")
+  b_push(out, "\tmov.s32 %rs3, 1;\n")
+  b_push(out, "\tmov.s32 %rs4, -1;\n")
+  b_push(out, "\tst.global.s32 [%rdu4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+4], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+8], %rs4;\n")
+  b_push(out, "\tst.global.s32 [%rdu4+12], %rs7;\n\n")
+
+  b_push(out, "L_row_sum_i32_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+fn emit_matmul_index_prelude(out: Int, exit_label: Int) -> Int {
+  b_push(out, "\tld.param.s32 %rs1, [p_batches];\n")
+  b_push(out, "\tld.param.s32 %rs2, [p_m];\n")
+  b_push(out, "\tld.param.s32 %rs3, [p_k];\n")
+  b_push(out, "\tld.param.s32 %rs4, [p_n];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_a];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_b];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n\n")
+
+  b_push(out, "\tsetp.le.s32 %p1, %rs1, 0;\n")
+  b_push(out, "\tsetp.le.s32 %p2, %rs2, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.le.s32 %p2, %rs4, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\tsetp.lt.s32 %p2, %rs3, 0;\n")
+  b_push(out, "\tor.pred %p1, %p1, %p2;\n")
+  b_push(out, "\t@%p1 bra ")
+  b_push(out, exit_label)
+  b_push(out, ";\n\n")
+
+  b_push(out, "\tmov.b32 %ru1, %rs1;\n")
+  b_push(out, "\tmov.b32 %ru2, %rs2;\n")
+  b_push(out, "\tmov.b32 %ru3, %rs3;\n")
+  b_push(out, "\tmov.b32 %ru4, %rs4;\n")
+  b_push(out, "\tmul.wide.u32 %rdu4, %ru2, %ru4;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu5, %ru1;\n")
+  b_push(out, "\tmul.lo.u64 %rdu5, %rdu5, %rdu4;\n\n")
+
+  b_push(out, "\tmov.u32 %ru5, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru6, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru7, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru5, %ru5, %ru6, %ru7;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu6, %ru5;\n")
+  b_push(out, "\tsetp.ge.u64 %p3, %rdu6, %rdu5;\n")
+  b_push(out, "\t@%p3 bra ")
+  b_push(out, exit_label)
+  b_push(out, ";\n\n")
+
+  b_push(out, "\tcvt.u64.u32 %rdu7, %ru3;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu8, %ru4;\n")
+  b_push(out, "\tdiv.u64 %rdu9, %rdu6, %rdu4;\n")
+  b_push(out, "\trem.u64 %rdu10, %rdu6, %rdu4;\n")
+  b_push(out, "\tdiv.u64 %rdu11, %rdu10, %rdu8;\n")
+  b_push(out, "\trem.u64 %rdu12, %rdu10, %rdu8;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu13, %ru2;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu9, %rdu13;\n")
+  b_push(out, "\tadd.u64 %rdu13, %rdu13, %rdu11;\n")
+  b_push(out, "\tmul.lo.u64 %rdu13, %rdu13, %rdu7;\n")
+  b_push(out, "\tmul.lo.u64 %rdu14, %rdu9, %rdu7;\n")
+  b_push(out, "\tmul.lo.u64 %rdu14, %rdu14, %rdu8;\n")
+  b_push(out, "\tadd.u64 %rdu14, %rdu14, %rdu12;\n")
+  b_push(out, "\tshl.b64 %rdu15, %rdu6, 4;\n")
+  b_push(out, "\tadd.u64 %rdu15, %rdu3, %rdu15;\n\n")
+  return 0
+}
+
+fn emit_matmul_i32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_matmul_i32(\n")
+  b_push(out, "\t.param .s32 p_batches,\n")
+  b_push(out, "\t.param .s32 p_m,\n")
+  b_push(out, "\t.param .s32 p_k,\n")
+  b_push(out, "\t.param .s32 p_n,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<8>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<12>;\n")
+  b_push(out, "\t.reg .u64 %rdu<19>;\n")
+  b_push(out, "\t.reg .s64 %rds<7>;\n\n")
+
+  emit_matmul_index_prelude(out, "L_matmul_i32_exit")
+
+  b_push(out, "\tmov.s32 %rs5, 0;\n")
+  b_push(out, "\tmov.s32 %rs6, 0;\n")
+  b_push(out, "\tmov.s64 %rds1, -2147483648;\n")
+  b_push(out, "\tmov.s64 %rds2, 2147483647;\n")
+  b_push(out, "\tmov.s32 %rs11, 0;\n\n")
+
+  b_push(out, "L_matmul_i32_loop:\n")
+  b_push(out, "\tsetp.ge.s32 %p4, %rs6, %rs3;\n")
+  b_push(out, "\t@%p4 bra L_matmul_i32_done;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu16, %rs6;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu13, %rdu16;\n")
+  b_push(out, "\tshl.b64 %rdu17, %rdu17, 2;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu1, %rdu17;\n")
+  b_push(out, "\tld.global.s32 %rs7, [%rdu17];\n")
+  b_push(out, "\tmul.lo.u64 %rdu18, %rdu16, %rdu8;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu14, %rdu18;\n")
+  b_push(out, "\tshl.b64 %rdu18, %rdu18, 2;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu2, %rdu18;\n")
+  b_push(out, "\tld.global.s32 %rs8, [%rdu18];\n\n")
+
+  b_push(out, "\tmul.wide.s32 %rds3, %rs7, %rs8;\n")
+  b_push(out, "\tsetp.lt.s64 %p5, %rds3, %rds1;\n")
+  b_push(out, "\tsetp.gt.s64 %p6, %rds3, %rds2;\n")
+  b_push(out, "\tor.pred %p7, %p5, %p6;\n")
+  b_push(out, "\t@%p7 bra L_matmul_i32_ov;\n")
+  b_push(out, "\tcvt.s32.s64 %rs9, %rds3;\n\n")
+
+  b_push(out, "\tcvt.s64.s32 %rds4, %rs5;\n")
+  b_push(out, "\tcvt.s64.s32 %rds5, %rs9;\n")
+  b_push(out, "\tadd.s64 %rds6, %rds4, %rds5;\n")
+  b_push(out, "\tsetp.lt.s64 %p5, %rds6, %rds1;\n")
+  b_push(out, "\tsetp.gt.s64 %p6, %rds6, %rds2;\n")
+  b_push(out, "\tor.pred %p7, %p5, %p6;\n")
+  b_push(out, "\t@%p7 bra L_matmul_i32_ov;\n")
+  b_push(out, "\tcvt.s32.s64 %rs5, %rds6;\n")
+  b_push(out, "\tadd.s32 %rs6, %rs6, 1;\n")
+  b_push(out, "\tbra L_matmul_i32_loop;\n\n")
+
+  b_push(out, "L_matmul_i32_ov:\n")
+  b_push(out, "\tmov.s32 %rs10, 2;\n")
+  b_push(out, "\tst.global.s32 [%rdu15], %rs11;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+4], %rs10;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+8], %rs6;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+12], %rs11;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_matmul_i32_done:\n")
+  b_push(out, "\tmov.s32 %rs10, 1;\n")
+  b_push(out, "\tmov.s32 %rs9, -1;\n")
+  b_push(out, "\tst.global.s32 [%rdu15], %rs5;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+4], %rs10;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+8], %rs9;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+12], %rs11;\n\n")
+
+  b_push(out, "L_matmul_i32_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+fn emit_matmul_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_matmul_f32(\n")
+  b_push(out, "\t.param .s32 p_batches,\n")
+  b_push(out, "\t.param .s32 p_m,\n")
+  b_push(out, "\t.param .s32 p_k,\n")
+  b_push(out, "\t.param .s32 p_n,\n")
+  b_push(out, "\t.param .u64 p_a,\n")
+  b_push(out, "\t.param .u64 p_b,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<12>;\n")
+  b_push(out, "\t.reg .u32 %ru<8>;\n")
+  b_push(out, "\t.reg .s32 %rs<10>;\n")
+  b_push(out, "\t.reg .b32 %rb<14>;\n")
+  b_push(out, "\t.reg .u64 %rdu<19>;\n")
+  b_push(out, "\t.reg .f32 %f<7>;\n\n")
+
+  emit_matmul_index_prelude(out, "L_matmul_f32_exit")
+
+  b_push(out, "\t// IEEE binary32 bit masks (+0.0, -0.0, exp 0x7f800000, frac 0x007fffff)\n")
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs8, 0;\n")
+  b_push(out, "\tmov.s32 %rs9, -1;\n\n")
+
+  b_push(out, "\t// Pass 1: validate all inputs in dot slice (left before right)\n")
+  b_push(out, "\tmov.s32 %rs5, 0;\n")
+  b_push(out, "L_matmul_f32_val_loop:\n")
+  b_push(out, "\tsetp.ge.s32 %p4, %rs5, %rs3;\n")
+  b_push(out, "\t@%p4 bra L_matmul_f32_acc_init;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu16, %rs5;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu13, %rdu16;\n")
+  b_push(out, "\tshl.b64 %rdu17, %rdu17, 2;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu1, %rdu17;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu17];\n")
+  b_push(out, "\tand.b32 %rb4, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p5, %rb4, %rb12;\n")
+  b_push(out, "\t@%p5 bra L_matmul_f32_special;\n")
+  b_push(out, "\tmul.lo.u64 %rdu18, %rdu16, %rdu8;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu14, %rdu18;\n")
+  b_push(out, "\tshl.b64 %rdu18, %rdu18, 2;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu2, %rdu18;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu18];\n")
+  b_push(out, "\tand.b32 %rb4, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p5, %rb4, %rb12;\n")
+  b_push(out, "\t@%p5 bra L_matmul_f32_special;\n")
+  b_push(out, "\tadd.s32 %rs5, %rs5, 1;\n")
+  b_push(out, "\tbra L_matmul_f32_val_loop;\n\n")
+
+  b_push(out, "\t// Pass 2: ordered non-fused RN multiply and add (subnormals preserved)\n")
+  b_push(out, "L_matmul_f32_acc_init:\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")
+  b_push(out, "\tmov.s32 %rs5, 0;\n")
+  b_push(out, "L_matmul_f32_acc_loop:\n")
+  b_push(out, "\tsetp.ge.s32 %p4, %rs5, %rs3;\n")
+  b_push(out, "\t@%p4 bra L_matmul_f32_done;\n")
+  b_push(out, "\tcvt.u64.s32 %rdu16, %rs5;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu13, %rdu16;\n")
+  b_push(out, "\tshl.b64 %rdu17, %rdu17, 2;\n")
+  b_push(out, "\tadd.u64 %rdu17, %rdu1, %rdu17;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu17];\n")
+  b_push(out, "\tsetp.eq.u32 %p7, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p7;\n")
+  b_push(out, "\tmul.lo.u64 %rdu18, %rdu16, %rdu8;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu14, %rdu18;\n")
+  b_push(out, "\tshl.b64 %rdu18, %rdu18, 2;\n")
+  b_push(out, "\tadd.u64 %rdu18, %rdu2, %rdu18;\n")
+  b_push(out, "\tld.global.b32 %rb4, [%rdu18];\n")
+  b_push(out, "\tsetp.eq.u32 %p8, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p8;\n")
+  b_push(out, "\tmov.b32 %f1, %rb3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb4;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb5, %f3;\n")
+  b_push(out, "\tand.b32 %rb6, %rb5, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p9, %rb6, %rb12;\n")
+  b_push(out, "\t@%p9 bra L_matmul_f32_prod_special;\n")
+  b_push(out, "\tsetp.eq.u32 %p10, %rb5, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb5, %rb10, %rb5, %p10;\n")
+  b_push(out, "\tmov.b32 %f4, %rb9;\n")
+  b_push(out, "\tmov.b32 %f5, %rb5;\n")
+  b_push(out, "\tadd.rn.f32 %f6, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb7, %f6;\n")
+  b_push(out, "\tand.b32 %rb8, %rb7, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p11, %rb8, %rb12;\n")
+  b_push(out, "\t@%p11 bra L_matmul_f32_sum_special;\n")
+  b_push(out, "\tsetp.eq.u32 %p10, %rb7, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb7, %p10;\n")
+  b_push(out, "\tadd.s32 %rs5, %rs5, 1;\n")
+  b_push(out, "\tbra L_matmul_f32_acc_loop;\n\n")
+
+  b_push(out, "L_matmul_f32_prod_special:\n")
+  b_push(out, "\tmov.b32 %rb3, %rb5;\n")
+  b_push(out, "\tbra L_matmul_f32_special;\n\n")
+
+  b_push(out, "L_matmul_f32_sum_special:\n")
+  b_push(out, "\tmov.b32 %rb3, %rb7;\n\n")
+
+  b_push(out, "L_matmul_f32_special:\n")
+  b_push(out, "\tand.b32 %rb6, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p6, %rb6, 0;\n")
+  b_push(out, "\tselp.s32 %rs6, 3, 4, %p6;\n")
+  b_push(out, "\tmov.s32 %rs7, %rs5;\n")
+  b_push(out, "\tst.global.b32 [%rdu15], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+4], %rs6;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+8], %rs7;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+12], %rs8;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_matmul_f32_done:\n")
+  b_push(out, "\tmov.s32 %rs6, 1;\n")
+  b_push(out, "\tst.global.b32 [%rdu15], %rb9;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+4], %rs6;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+8], %rs9;\n")
+  b_push(out, "\tst.global.s32 [%rdu15+12], %rs8;\n\n")
+
+  b_push(out, "L_matmul_f32_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+fn emit_kernel(out: Int, kid: Int) -> Int {
+  if kid == 0 { return emit_add_i32(out) }
+  if kid == 1 { return emit_mul_i32(out) }
+  if kid == 2 { return emit_row_sum_i32(out) }
+  if kid == 3 { return emit_matmul_i32(out) }
+  if kid == 4 { return emit_matmul_f32(out) }
+  return fail2("unknown kernel id", "")
+}
+
+// ============================================================================
+// Main Entry Point
+// ============================================================================
+
+fn compile_source(src: Int, arch: Int) -> Int {
+  let ps = r4_alloc(12)
+  r4_set32(ps, 0, src)
+  r4_set32(ps, 1, r4_len(src))
+  r4_set32(ps, 2, 0)
+
+  let out = b_new(4096)
+  emit_header(out, arch)
+
+  let seen = r4_alloc(20)
+  let mut si = 0
+  while si < 5 {
+    r4_set32(seen, si, 0)
+    si = si + 1
+  }
+
+  let mut emitted = 0
+  let mut seen_header = 0
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) < 0 { break }
+    let kw = read_ident(ps)
+    if kw < 0 {
+      fail2("unexpected token in kernel source", "")
+    }
+    if seen_header == 0 && (s_eq(kw, "program") != 0 || s_eq(kw, "system") != 0) {
+      r4_free(kw)
+      seen_header = 1
+    } else if seen_header == 0 && (s_eq(kw, "module") != 0 || s_eq(kw, "domain") != 0) {
+      r4_free(kw)
+      let mname = read_ident(ps)
+      if mname < 0 {
+        fail2("expected module/domain name", "")
+      }
+      r4_free(mname)
+      seen_header = 1
+    } else if s_eq(kw, "kernel") != 0 {
+      seen_header = 1
+      r4_free(kw)
+      let sub = read_ident(ps)
+      if sub < 0 || s_eq(sub, "fn") == 0 {
+        fail2("expected 'fn' after 'kernel'", if sub >= 0 { sub } else { "" })
+      }
+      r4_free(sub)
+      let kname = read_ident(ps)
+      if kname < 0 {
+        fail2("expected kernel name after 'kernel fn'", "")
+      }
+      let kid = lookup_kernel_id(kname)
+      if kid < 0 {
+        fail2("unsupported GPU kernel", kname)
+      }
+      if r4_get32(seen, kid) != 0 {
+        fail2("duplicate GPU kernel definition", kname)
+      }
+      let pcnt = parse_param_list(ps)
+      if pcnt != expected_param_count(kid) {
+        fail2("unexpected parameter count for kernel", kname)
+      }
+      skip_optional_ret_type(ps)
+      skip_balanced_body(ps)
+      r4_set32(seen, kid, 1)
+      emit_kernel(out, kid)
+      emitted = emitted + 1
+      r4_free(kname)
+    } else if s_eq(kw, "incantation") != 0 {
+      seen_header = 1
+      r4_free(kw)
+      let sub = read_ident(ps)
+      if sub < 0 || s_eq(sub, "art") == 0 {
+        fail2("expected 'art' after 'incantation'", if sub >= 0 { sub } else { "" })
+      }
+      r4_free(sub)
+      let kname = read_ident(ps)
+      if kname < 0 {
+        fail2("expected kernel name after 'incantation art'", "")
+      }
+      let kid = lookup_kernel_id(kname)
+      if kid < 0 {
+        fail2("unsupported GPU kernel", kname)
+      }
+      if r4_get32(seen, kid) != 0 {
+        fail2("duplicate GPU kernel definition", kname)
+      }
+      let pcnt = parse_param_list(ps)
+      if pcnt != expected_param_count(kid) {
+        fail2("unexpected parameter count for kernel", kname)
+      }
+      skip_optional_ret_type(ps)
+      skip_balanced_body(ps)
+      r4_set32(seen, kid, 1)
+      emit_kernel(out, kid)
+      emitted = emitted + 1
+      r4_free(kname)
+    } else {
+      fail2("unexpected top-level keyword (expected kernel fn / incantation art)", kw)
+    }
+  }
+
+  if emitted == 0 {
+    fail2("no GPU kernel declarations found in input", "")
+  }
+
+  let ptx = b_to_str(out)
+  r4_print_h(ptx)
+  r4_free(ptx)
+  b_free(out)
+  r4_free(seen)
+  r4_free(ps)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut arch = r4_alloc(6)
+  r4_free(arch)
+  arch = "sm_120"
+  let mut arch_owned = 0
+  let mut input_path = -1
+
+  let mut i = 1
+  while i < argc {
+    let arg = r4_argv(i)
+    if s_eq(arg, "--arch") != 0 {
+      r4_free(arg)
+      if i + 1 >= argc {
+        fail2("missing value for --arch", "")
+      }
+      i = i + 1
+      let val = r4_argv(i)
+      if is_valid_arch(val) == 0 {
+        fail2("unsupported --arch (expected sm_75, sm_80, sm_89, or sm_120)", val)
+      }
+      if arch_owned != 0 { r4_free(arch) }
+      arch = val
+      arch_owned = 1
+    } else if s_eq(arg, "-h") != 0 || s_eq(arg, "--help") != 0 {
+      r4_free(arg)
+      return usage()
+    } else if r4_len(arg) > 0 && r4_get8(arg, 0) == 45 && r4_len(arg) > 1 {
+      fail2("unknown option", arg)
+    } else {
+      if input_path >= 0 {
+        fail2("multiple input files provided", arg)
+      }
+      input_path = arg
+    }
+    i = i + 1
+  }
+
+  let mut src = -1
+  if input_path < 0 || s_eq(input_path, "-") != 0 {
+    src = read_all_stdin()
+  } else {
+    src = r4_file_read(input_path)
+    if src < 0 {
+      fail2("unable to read input file", input_path)
+    }
+  }
+
+  let rc = compile_source(src, arch)
+  r4_free(src)
+  if input_path >= 0 { r4_free(input_path) }
+  if arch_owned != 0 { r4_free(arch) }
+  return rc
+}
