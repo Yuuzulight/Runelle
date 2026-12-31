@@ -594,7 +594,7 @@ function linkNative(target, workDir, runtime, objPath, exeBase) {
     const exeName = `${exeBase}.exe`;
     const res = spawnSync('cl.exe', [
       '/nologo', `/Fe${exeName}`, runtime.rtPortObj, runtime.rtGuiObj, objPath,
-      'ws2_32.lib', '/link', '/INCREMENTAL:NO',
+      'ws2_32.lib', 'user32.lib', '/link', '/INCREMENTAL:NO',
     ], { cwd: workDir, encoding: 'utf8', windowsHide: true, timeout: 30000 });
     if (res.error || res.status !== 0) {
       throw new Error(`MSVC link failed for ${objPath}: ${res.error ? res.error.message : (res.stderr || res.stdout)}`);

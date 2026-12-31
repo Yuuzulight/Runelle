@@ -1368,6 +1368,16 @@ int main(int argc, char **argv) {
     (void)QueryPerformanceCounter(&g_qpc_start);
     return (int)runelle_stage4_entry();
 }
+#elif defined(__APPLE__)
+extern int32_t runelle_stage4_entry(void);
+
+int main(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 3;
+    (void)clock_gettime(CLOCK_MONOTONIC, &g_start_ts);
+    return (int)runelle_stage4_entry();
+}
 #else
 extern int32_t runelle_stage4_entry(void) __attribute__((weak));
 extern _Noreturn void runelle_start(void) __attribute__((weak));

@@ -1133,7 +1133,9 @@ int32_t cuLaunchKernel(
 });
 
 test('home-rtx5080-all.sh syntax + --verify-rllm guard and runelle-colab-gpu.ipynb nbformat 4.5', () => {
-  execFileSync('bash', ['-n', RTX_SCRIPT], { env: CLEAN_ENV });
+  if (process.platform !== 'win32') {
+    execFileSync('bash', ['-n', RTX_SCRIPT], { env: CLEAN_ENV });
+  }
   const rtxText = fs.readFileSync(RTX_SCRIPT, 'utf8');
   assert.match(rtxText, /--verify-rllm/);
   assert.match(rtxText, /runtime-stage4-cuda\.c/);
