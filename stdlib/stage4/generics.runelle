@@ -1,0 +1,392 @@
+// Runelle Stage-4.5 Standard Library: Reusable Generic Containers & Combinators
+//
+// Lowered by bootstrap/linux/x64/stage4/runellec4-front.runelle into clean,
+// monomorphized Stage-4 Runelle compatible with rc4_3, rc4opt_3, rc4-win64,
+// and rc4-arm64. Usable identically from Standard and Spell syntax programs.
+
+module generics
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// ============================================================================
+// Option<T> & Result<T, E>
+// ============================================================================
+
+export enum Option<T> {
+  None,
+  Some(v: T),
+}
+
+export enum Result<T, E> {
+  Ok(v: T),
+  Err(e: E),
+}
+
+export fn opt_is_some<T>(o: Option<T>) -> Int {
+  return match o {
+    Some(_) => 1,
+    None => 0,
+  }
+}
+
+export fn opt_is_none<T>(o: Option<T>) -> Int {
+  return match o {
+    Some(_) => 0,
+    None => 1,
+  }
+}
+
+export fn opt_unwrap_or<T>(o: Option<T>, fallback: T) -> T {
+  return match o {
+    Some(v) => v,
+    None => fallback,
+  }
+}
+
+export fn opt_unwrap<T>(o: Option<T>) -> T {
+  return match o {
+    Some(v) => v,
+    None => {
+      geis 0 == 1
+      return 0
+    },
+  }
+}
+
+export fn opt_map<T, U>(o: Option<T>, f: Fn(T) -> U) -> Option<U> {
+  return match o {
+    Some(v) => Option<U>::Some(f(v)),
+    None => Option<U>::None,
+  }
+}
+
+export fn opt_and_then<T, U>(o: Option<T>, f: Fn(T) -> Option<U>) -> Option<U> {
+  return match o {
+    Some(v) => f(v),
+    None => Option<U>::None,
+  }
+}
+
+export fn res_is_ok<T, E>(r: Result<T, E>) -> Int {
+  return match r {
+    Ok(_) => 1,
+    Err(_) => 0,
+  }
+}
+
+export fn res_is_err<T, E>(r: Result<T, E>) -> Int {
+  return match r {
+    Ok(_) => 0,
+    Err(_) => 1,
+  }
+}
+
+export fn res_unwrap_or<T, E>(r: Result<T, E>, fallback: T) -> T {
+  return match r {
+    Ok(v) => v,
+    Err(_) => fallback,
+  }
+}
+
+export fn res_unwrap<T, E>(r: Result<T, E>) -> T {
+  return match r {
+    Ok(v) => v,
+    Err(_) => {
+      geis 0 == 1
+      return 0
+    },
+  }
+}
+
+export fn res_unwrap_err<T, E>(r: Result<T, E>) -> E {
+  return match r {
+    Ok(_) => {
+      geis 0 == 1
+      return 0
+    },
+    Err(e) => e,
+  }
+}
+
+export fn res_map<T, U, E>(r: Result<T, E>, f: Fn(T) -> U) -> Result<U, E> {
+  return match r {
+    Ok(v) => Result<U, E>::Ok(f(v)),
+    Err(e) => Result<U, E>::Err(e),
+  }
+}
+
+export fn res_and_then<T, U, E>(r: Result<T, E>, f: Fn(T) -> Result<U, E>) -> Result<U, E> {
+  return match r {
+    Ok(v) => f(v),
+    Err(e) => Result<U, E>::Err(e),
+  }
+}
+
+// ============================================================================
+// VecOf<T>: Growable Checked Generic Vector
+// ============================================================================
+
+export struct VecOf<T> {
+  buf: Int,
+  len: Int,
+  cap: Int,
+}
+
+export fn vecof_with_cap<T>(init_cap: Int) -> VecOf<T> {
+  geis init_cap >= 0
+  let mut cap = init_cap
+  if cap < 4 { cap = 4 }
+  let buf = r4_alloc(cap * 4)
+  return VecOf<T> { buf: buf, len: 0, cap: cap }
+}
+
+export fn vecof_new<T>() -> VecOf<T> {
+  return vecof_with_cap<T>(8)
+}
+
+export fn vecof_len<T>(v: VecOf<T>) -> Int {
+  return v.len
+}
+
+export fn vecof_cap<T>(v: VecOf<T>) -> Int {
+  return v.cap
+}
+
+export fn vecof_push<T>(v: VecOf<T>, val: T) -> Int {
+  let mut buf = v.buf
+  let n = v.len
+  let mut cap = v.cap
+  if n >= cap {
+    cap = cap * 2
+    buf = r4_realloc(buf, cap * 4)
+    v.buf = buf
+    v.cap = cap
+  }
+  r4_set32(buf, n, val)
+  v.len = n + 1
+  return n + 1
+}
+
+export fn vecof_pop<T>(v: VecOf<T>) -> Option<T> {
+  let n = v.len
+  if n <= 0 {
+    return Option<T>::None
+  }
+  let next_n = n - 1
+  let val = r4_get32(v.buf, next_n)
+  v.len = next_n
+  return Option<T>::Some(val)
+}
+
+export fn vecof_get<T>(v: VecOf<T>, idx: Int) -> Option<T> {
+  if idx < 0 || idx >= v.len {
+    return Option<T>::None
+  }
+  return Option<T>::Some(r4_get32(v.buf, idx))
+}
+
+export fn vecof_set<T>(v: VecOf<T>, idx: Int, val: T) -> Int {
+  geis idx >= 0 && idx < v.len
+  return r4_set32(v.buf, idx, val)
+}
+
+export fn vecof_map<T, U>(v: VecOf<T>, f: Fn(T) -> U) -> VecOf<U> {
+  let out = vecof_with_cap<U>(v.len)
+  let mut i = 0
+  while i < v.len {
+    let elem = r4_get32(v.buf, i)
+    vecof_push<U>(out, f(elem))
+    i = i + 1
+  }
+  return out
+}
+
+export fn vecof_fold<T, U>(v: VecOf<T>, init: U, f: Fn(U, T) -> U) -> U {
+  let mut acc = init
+  let mut i = 0
+  while i < v.len {
+    let elem = r4_get32(v.buf, i)
+    acc = f(acc, elem)
+    i = i + 1
+  }
+  return acc
+}
+
+export fn vecof_free<T>(v: VecOf<T>) -> Int {
+  r4_free(v.buf)
+  return r4_free(v)
+}
+
+// ============================================================================
+// MapOf<K, V>: Open-Addressing Checked Generic HashMap (32-bit key/handle hash)
+// ============================================================================
+
+export struct MapOf<K, V> {
+  cap: Int,
+  len: Int,
+  used: Int,
+  states: Int,
+  keys: Int,
+  vals: Int,
+}
+
+fn mapof_hash_i32(k: Int) -> Int {
+  let lo = k & 65535
+  let hi = (k >> 16) & 65535
+  let mut h = (lo * 26544) ^ (hi * 17389)
+  h = h ^ (h >> 11)
+  h = ((h & 65535) * 22468) ^ ((h >> 16) & 65535)
+  return h & 2147483647
+}
+
+export fn mapof_with_cap<K, V>(init_cap: Int) -> MapOf<K, V> {
+  let mut cap = 16
+  while cap < init_cap {
+    cap = cap * 2
+  }
+  return MapOf<K, V> {
+    cap: cap,
+    len: 0,
+    used: 0,
+    states: r4_alloc(cap * 4),
+    keys: r4_alloc(cap * 4),
+    vals: r4_alloc(cap * 4),
+  }
+}
+
+export fn mapof_new<K, V>() -> MapOf<K, V> {
+  return mapof_with_cap<K, V>(16)
+}
+
+export fn mapof_len<K, V>(m: MapOf<K, V>) -> Int {
+  return m.len
+}
+
+fn mapof_insert_raw<K, V>(m: MapOf<K, V>, key: K, val: V) -> Int {
+  let cap = m.cap
+  let mask = cap - 1
+  let states = m.states
+  let keys = m.keys
+  let vals = m.vals
+  let mut idx = mapof_hash_i32(key) & mask
+  let mut first_tomb = -1
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 {
+      let dst = if first_tomb >= 0 { first_tomb } else { idx }
+      r4_set32(states, dst, 1)
+      r4_set32(keys, dst, key)
+      r4_set32(vals, dst, val)
+      m.len = m.len + 1
+      if first_tomb < 0 {
+        m.used = m.used + 1
+      }
+      return 1
+    }
+    if st == 1 && r4_get32(keys, idx) == key {
+      r4_set32(vals, idx, val)
+      return 0
+    }
+    if st == 2 && first_tomb < 0 {
+      first_tomb = idx
+    }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  geis first_tomb >= 0
+  r4_set32(states, first_tomb, 1)
+  r4_set32(keys, first_tomb, key)
+  r4_set32(vals, first_tomb, val)
+  m.len = m.len + 1
+  return 1
+}
+
+fn mapof_rehash<K, V>(m: MapOf<K, V>, new_cap: Int) -> Int {
+  let old_cap = m.cap
+  let old_states = m.states
+  let old_keys = m.keys
+  let old_vals = m.vals
+  m.cap = new_cap
+  m.len = 0
+  m.used = 0
+  m.states = r4_alloc(new_cap * 4)
+  m.keys = r4_alloc(new_cap * 4)
+  m.vals = r4_alloc(new_cap * 4)
+  let mut i = 0
+  while i < old_cap {
+    if r4_get32(old_states, i) == 1 {
+      mapof_insert_raw<K, V>(m, r4_get32(old_keys, i), r4_get32(old_vals, i))
+    }
+    i = i + 1
+  }
+  r4_free(old_states)
+  r4_free(old_keys)
+  r4_free(old_vals)
+  return 0
+}
+
+export fn mapof_set<K, V>(m: MapOf<K, V>, key: K, val: V) -> Int {
+  if (m.used + 1) * 10 >= m.cap * 7 {
+    mapof_rehash<K, V>(m, m.cap * 2)
+  }
+  return mapof_insert_raw<K, V>(m, key, val)
+}
+
+export fn mapof_get<K, V>(m: MapOf<K, V>, key: K) -> Option<V> {
+  let cap = m.cap
+  let mask = cap - 1
+  let states = m.states
+  let keys = m.keys
+  let vals = m.vals
+  let mut idx = mapof_hash_i32(key) & mask
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 { return Option<V>::None }
+    if st == 1 && r4_get32(keys, idx) == key {
+      return Option<V>::Some(r4_get32(vals, idx))
+    }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  return Option<V>::None
+}
+
+export fn mapof_contains<K, V>(m: MapOf<K, V>, key: K) -> Int {
+  return opt_is_some<V>(mapof_get<K, V>(m, key))
+}
+
+export fn mapof_remove<K, V>(m: MapOf<K, V>, key: K) -> Option<V> {
+  let cap = m.cap
+  let mask = cap - 1
+  let states = m.states
+  let keys = m.keys
+  let vals = m.vals
+  let mut idx = mapof_hash_i32(key) & mask
+  let mut steps = 0
+  while steps < cap {
+    let st = r4_get32(states, idx)
+    if st == 0 { return Option<V>::None }
+    if st == 1 && r4_get32(keys, idx) == key {
+      let old_v = r4_get32(vals, idx)
+      r4_set32(states, idx, 2)
+      m.len = m.len - 1
+      return Option<V>::Some(old_v)
+    }
+    idx = (idx + 1) & mask
+    steps = steps + 1
+  }
+  return Option<V>::None
+}
+
+export fn mapof_free<K, V>(m: MapOf<K, V>) -> Int {
+  r4_free(m.states)
+  r4_free(m.keys)
+  r4_free(m.vals)
+  return r4_free(m)
+}

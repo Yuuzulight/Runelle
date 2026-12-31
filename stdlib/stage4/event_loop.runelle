@@ -1,0 +1,191 @@
+// Runelle Stage-4 Standard Library: Portable Non-Blocking I/O & Timer Event Loop
+// Built on runtime-stage4-eventloop.c (Linux epoll / macOS kqueue / Windows WSAPoll).
+module event_loop
+
+extern fn r4_len(h: Int) -> Int
+
+extern fn r4_ev_new() -> Int
+extern fn r4_ev_free(ev_h: Int) -> Int
+extern fn r4_ev_tcp_listen(port: Int, backlog: Int) -> Int
+extern fn r4_ev_tcp_local_port(fd_h: Int) -> Int
+extern fn r4_ev_tcp_accept(listen_fd_h: Int) -> Int
+extern fn r4_ev_tcp_connect(host_h: Int, port: Int) -> Int
+extern fn r4_ev_watch(ev_h: Int, fd_h: Int, interest: Int, tag: Int) -> Int
+extern fn r4_ev_unwatch(ev_h: Int, fd_h: Int) -> Int
+extern fn r4_ev_poll(ev_h: Int, timeout_ms: Int) -> Int
+extern fn r4_ev_event_count(ev_h: Int) -> Int
+extern fn r4_ev_event_fd(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_event_kind(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_event_tag(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_read(fd_h: Int, buf_h: Int, off: Int, max_len: Int) -> Int
+extern fn r4_ev_write(fd_h: Int, buf_h: Int, off: Int, nbytes: Int) -> Int
+extern fn r4_ev_close(fd_h: Int) -> Int
+extern fn r4_ev_timer_add(ev_h: Int, delay_ms: Int, repeat_ms: Int, tag: Int) -> Int
+extern fn r4_ev_timer_cancel(ev_h: Int, timer_h: Int) -> Int
+extern fn r4_ev_now_ms() -> Int
+
+// Event kind / interest bitmask constants
+export const EV_READ: Int = 1
+export const EV_WRITE: Int = 2
+export const EV_ERR: Int = 4
+export const EV_HUP: Int = 8
+export const EV_TIMER: Int = 16
+
+// --- Core 19 Event Loop Wrappers ---
+
+export fn ev_new() -> Int {
+  return r4_ev_new()
+}
+
+export fn ev_free(ev_h: Int) -> Int {
+  return r4_ev_free(ev_h)
+}
+
+export fn ev_tcp_listen(port: Int, backlog: Int) -> Int {
+  geis port >= 0 && port <= 65535
+  geis backlog >= 1
+  return r4_ev_tcp_listen(port, backlog)
+}
+
+export fn ev_tcp_local_port(fd_h: Int) -> Int {
+  return r4_ev_tcp_local_port(fd_h)
+}
+
+export fn ev_tcp_accept(listen_fd_h: Int) -> Int {
+  return r4_ev_tcp_accept(listen_fd_h)
+}
+
+export fn ev_tcp_connect(host_h: Int, port: Int) -> Int {
+  geis port >= 1 && port <= 65535
+  return r4_ev_tcp_connect(host_h, port)
+}
+
+export fn ev_watch(ev_h: Int, fd_h: Int, interest: Int, tag: Int) -> Int {
+  geis interest >= 1 && interest <= 3
+  return r4_ev_watch(ev_h, fd_h, interest, tag)
+}
+
+export fn ev_unwatch(ev_h: Int, fd_h: Int) -> Int {
+  return r4_ev_unwatch(ev_h, fd_h)
+}
+
+export fn ev_poll(ev_h: Int, timeout_ms: Int) -> Int {
+  geis timeout_ms >= -1
+  return r4_ev_poll(ev_h, timeout_ms)
+}
+
+export fn ev_event_count(ev_h: Int) -> Int {
+  return r4_ev_event_count(ev_h)
+}
+
+export fn ev_event_fd(ev_h: Int, idx: Int) -> Int {
+  return r4_ev_event_fd(ev_h, idx)
+}
+
+export fn ev_event_kind(ev_h: Int, idx: Int) -> Int {
+  return r4_ev_event_kind(ev_h, idx)
+}
+
+export fn ev_event_tag(ev_h: Int, idx: Int) -> Int {
+  return r4_ev_event_tag(ev_h, idx)
+}
+
+export fn ev_read(fd_h: Int, buf_h: Int, off: Int, max_len: Int) -> Int {
+  geis off >= 0 && max_len >= 0
+  return r4_ev_read(fd_h, buf_h, off, max_len)
+}
+
+export fn ev_write(fd_h: Int, buf_h: Int, off: Int, nbytes: Int) -> Int {
+  geis off >= 0 && nbytes >= 0
+  return r4_ev_write(fd_h, buf_h, off, nbytes)
+}
+
+export fn ev_close(fd_h: Int) -> Int {
+  return r4_ev_close(fd_h)
+}
+
+export fn ev_timer_add(ev_h: Int, delay_ms: Int, repeat_ms: Int, tag: Int) -> Int {
+  geis delay_ms >= 0 && repeat_ms >= 0
+  return r4_ev_timer_add(ev_h, delay_ms, repeat_ms, tag)
+}
+
+export fn ev_timer_cancel(ev_h: Int, timer_h: Int) -> Int {
+  return r4_ev_timer_cancel(ev_h, timer_h)
+}
+
+export fn ev_now_ms() -> Int {
+  return r4_ev_now_ms()
+}
+
+// --- Non-Blocking Event Loop Helpers ---
+
+export fn ev_has_kind(kind: Int, flag: Int) -> Int {
+  if (kind & flag) != 0 {
+    return 1
+  }
+  return 0
+}
+
+// Drains all pending non-blocking accepts on listen_fd_h and watches each
+// accepted socket on ev_h with (interest, tag). Returns number accepted, or
+// -1 if accept failed before any client was accepted.
+export fn ev_poll_accept_all(ev_h: Int, listen_fd_h: Int, interest: Int, tag: Int) -> Int {
+  geis interest >= 1 && interest <= 3
+  let mut accepted = 0
+  let mut done = 0
+  while done == 0 {
+    let cfd = r4_ev_tcp_accept(listen_fd_h)
+    if cfd > 0 {
+      r4_ev_watch(ev_h, cfd, interest, tag)
+      accepted = accepted + 1
+    } else if cfd == 0 {
+      done = 1
+    } else {
+      if accepted == 0 {
+        return -1
+      }
+      done = 1
+    }
+  }
+  return accepted
+}
+
+// Loops non-blocking writes until total_len bytes are sent, EAGAIN occurs, or
+// an error is returned. Returns bytes written (>= 0), -1 if EAGAIN occurred
+// before writing any bytes, or -2 on socket write error.
+export fn ev_write_all_nb(fd_h: Int, buf_h: Int, off: Int, total_len: Int) -> Int {
+  geis off >= 0 && total_len >= 0
+  let mut sent = 0
+  while sent < total_len {
+    let n = r4_ev_write(fd_h, buf_h, off + sent, total_len - sent)
+    if n > 0 {
+      sent = sent + n
+    } else if n == -1 {
+      if sent == 0 {
+        return -1
+      }
+      return sent
+    } else if n == 0 {
+      return sent
+    } else {
+      return -2
+    }
+  }
+  return sent
+}
+
+// Single-step non-blocking echo helper for chunks that fit in the socket send
+// buffer. Reads up to max_len bytes into buf_h[0..max_len) and writes them back.
+// Returns bytes written (> 0), 0 on EOF, -1 on EAGAIN, or -2 on error.
+export fn ev_echo_step(fd_h: Int, buf_h: Int, max_len: Int) -> Int {
+  geis max_len >= 0
+  let n = r4_ev_read(fd_h, buf_h, 0, max_len)
+  if n <= 0 {
+    return n
+  }
+  return ev_write_all_nb(fd_h, buf_h, 0, n)
+}
+
+export fn ev_echo_buf(fd_h: Int, buf_h: Int) -> Int {
+  return ev_echo_step(fd_h, buf_h, r4_len(buf_h))
+}
