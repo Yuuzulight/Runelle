@@ -150,6 +150,16 @@ function provideDocumentSymbols(analysis) {
     }));
   }
 
+  for (const ext of analysis.externs || []) {
+    children.push(docSymbol({
+      name: ext.name,
+      detail: ext.signature,
+      kind: SymbolKind.Function,
+      range: ext.range,
+      selectionRange: ext.selectionRange,
+    }));
+  }
+
   for (const fn of analysis.functions) {
     const fnChildren = [];
     for (const p of fn.params) {
@@ -161,6 +171,15 @@ function provideDocumentSymbols(analysis) {
         selectionRange: p.selectionRange,
       }));
     }
+    for (const b of fn.bindings || []) {
+      fnChildren.push(docSymbol({
+        name: b.name,
+        detail: `${b.keyword}${b.mutable ? ' mut' : ''}: ${b.type}`,
+        kind: SymbolKind.Variable,
+        range: b.range,
+        selectionRange: b.selectionRange,
+      }));
+    }
     for (const c of fn.contracts) {
       fnChildren.push(docSymbol({
         name: `${c.kind} ${c.exprText}`,
@@ -170,8 +189,11 @@ function provideDocumentSymbols(analysis) {
         selectionRange: c.selectionRange,
       }));
     }
-    const gen = fn.genericParam ? `<${fn.genericParam}${fn.genericBound ? `: ${fn.genericBound}` : ''}>` : '';
-    const detail = `${fn.exported ? 'export ' : ''}${fn.keyword}${gen}(${fn.params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${fn.returnType}`;
+    const gen = fn.genericParams?.length
+      ? `<${fn.genericParams.join(', ')}${fn.genericParams.length === 1 && fn.genericBound ? `: ${fn.genericBound}` : ''}>`
+      : fn.genericParam ? `<${fn.genericParam}${fn.genericBound ? `: ${fn.genericBound}` : ''}>` : '';
+    const prefix = fn.isKernel ? 'kernel ' : fn.exported ? 'export ' : '';
+    const detail = `${prefix}${fn.keyword}${gen}(${fn.params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${fn.returnType}`;
     children.push(docSymbol({
       name: fn.name,
       detail,
@@ -285,6 +307,7 @@ function provideWorkspaceSymbols(query, workspaceAnalyses, stdlibCatalog) {
       }
       for (const col of a.collections) push(col.name, SymbolKind.Array, container, uri, col.selectionRange);
       for (const tr of a.traits) push(tr.name, SymbolKind.Interface, container, uri, tr.selectionRange);
+      for (const ext of a.externs || []) push(ext.name, SymbolKind.Function, container, uri, ext.selectionRange);
       for (const fn of a.functions) push(fn.name, SymbolKind.Function, container, uri, fn.selectionRange);
       for (const wv of a.weaves) push(wv.name, SymbolKind.Function, container, uri, wv.selectionRange);
       for (const job of a.jobs) push(job.name, SymbolKind.Function, container, uri, job.selectionRange);

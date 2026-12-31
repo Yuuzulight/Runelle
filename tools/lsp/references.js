@@ -57,10 +57,30 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
       return resolveImportedTarget(imp.moduleName, imp.symbolName, workspaceAnalyses, stdlibCatalog);
     }
   }
+  for (const ext of analysis.externs || []) {
+    if (ext.externKeywordToken === token || ext.keywordToken === token) return null;
+    if (ext.token === token) {
+      return {
+        kind: 'function',
+        name: ext.name,
+        uri,
+        range: ext.selectionRange,
+        exported: false,
+        moduleName: null,
+        isExtern: true,
+      };
+    }
+  }
   for (const fn of analysis.functions) {
-    if (fn.keywordToken === token) return null;
+    if (fn.kernelKeywordToken === token || fn.keywordToken === token) return null;
     for (const c of fn.contracts) {
       if (c.keywordToken === token) return null;
+    }
+    for (const b of fn.bindings || []) {
+      if (b.keywordToken === token || b.mutToken === token) return null;
+      if (b.token === token) {
+        return { kind: 'local', name: b.name, uri, range: b.selectionRange, scope: fn };
+      }
     }
     if (fn.token === token) {
       return {
@@ -186,6 +206,19 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
   }
 
   // Top-level local declarations referenced in expressions or annotations
+  const localExtern = analysis.externsByName?.get(word);
+  if (localExtern) {
+    return {
+      kind: 'function',
+      name: localExtern.name,
+      uri,
+      range: localExtern.selectionRange,
+      exported: false,
+      moduleName: null,
+      isExtern: true,
+    };
+  }
+
   const localFn = analysis.functionsByName.get(word);
   if (localFn) {
     // Exclude match arm variant tags (e.g. `geis(x) ->`)
@@ -220,6 +253,25 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
   const imp = analysis.importsByName.get(word);
   if (imp) {
     return resolveImportedTarget(imp.moduleName, imp.symbolName, workspaceAnalyses, stdlibCatalog);
+  }
+
+  // Direct stdlib/stage4/* export call (Stage-4 concatenated --lib convention)
+  if ((analysis.isStage4 || next?.word === '(') && stdlibCatalog) {
+    for (const stdMod of stdlibCatalog.values()) {
+      if (stdMod.tier !== 'stage4') continue;
+      const exp = stdMod.exports.get(word);
+      if (exp) {
+        return {
+          kind: 'function',
+          name: exp.name,
+          uri: stdMod.uri,
+          range: makeRange(exp.line, exp.character, exp.line, exp.endCharacter),
+          exported: true,
+          moduleName: stdMod.name,
+          isStdlib: true,
+        };
+      }
+    }
   }
 
   return null;

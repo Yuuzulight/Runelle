@@ -43,6 +43,7 @@ function startClient(vscode, outputChannel) {
       delimiterHints: config.get('delimiterHints', true),
       repeatDefinitions: config.get('repeatDefinitions', true),
       autoResolveStdlib: config.get('autoResolveStdlib', true),
+      enableEffectDiagnostics: config.get('enableEffectDiagnostics', true),
     },
   };
 

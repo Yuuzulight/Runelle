@@ -2,24 +2,30 @@
 
 const IDENT_RE = /^[A-Za-z_]\w*$/;
 
-const BUILTIN_OPS = new Set(['add', 'sub', 'mul', 'div', 'lt', 'eq', 'not']);
-const BUILTIN_TYPES = new Set(['Int', 'Bool', 'Bytes', 'String', 'Self']);
+const BUILTIN_OPS = new Set(['add', 'sub', 'mul', 'div', 'rem', 'mod', 'lt', 'eq', 'not', 'band', 'bor', 'bxor', 'shl', 'shr']);
+const BUILTIN_TYPES = new Set(['Int', 'Bool', 'Bytes', 'String', 'Self', 'i32', 'u32', 'f32', 'Option', 'LaneI32', 'LaneF32']);
 const BYTE_BUILTINS = new Set(['input', 'length', 'byte']);
 const COLLECTION_METHODS = new Set(['size', 'push', 'at', 'fold', 'map', 'filter', 'any', 'all']);
+
+const STAGE4_KEYWORDS = new Set([
+  'while', 'break', 'continue', 'mut', 'set', 'extern', 'aspect', 'kernel', 'incantation',
+]);
 
 const STANDARD_KEYWORDS = new Set([
   'program', 'module', 'fn', 'struct', 'enum', 'collection', 'const', 'let',
   'import', 'export', 'trait', 'impl', 'for', 'requires', 'ensures', 'result',
   'if', 'else', 'match', 'return', 'repeat', 'true', 'false', 'input', 'strings',
   'job', 'limit', 'await', 'move', 'drop', 'parallel', 'Ok', 'Err',
+  'while', 'break', 'continue', 'mut', 'set', 'extern', 'kernel',
 ]);
 
 const SPELL_KEYWORDS = new Set([
-  'system', 'domain', 'art', 'form', 'element', 'collection', 'rune', 'bind',
+  'system', 'domain', 'art', 'form', 'element', 'aspect', 'collection', 'rune', 'bind',
   'access', 'export', 'trait', 'grant', 'for', 'geis', 'ensures', 'result',
   'generate', 'invoke', 'wards', 'ward', 'weaves', 'weave', 'authority', 'release',
   'if', 'else', 'match', 'return', 'repeat', 'true', 'false', 'input', 'strings',
   'job', 'limit', 'await', 'move', 'parallel', 'Ok', 'Err',
+  'while', 'break', 'continue', 'mut', 'set', 'extern', 'incantation',
 ]);
 
 const ALL_RESERVED_FOR_RENAME = new Set([
@@ -29,7 +35,7 @@ const ALL_RESERVED_FOR_RENAME = new Set([
   ...BUILTIN_TYPES,
   ...BYTE_BUILTINS,
   ...COLLECTION_METHODS,
-  'Host', 'Result', 'Owned', 'PrivateText', 'Fault',
+  'Host', 'Result', 'Option', 'Some', 'None', 'Fn', 'Owned', 'PrivateText', 'Fault',
   'elapsed', 'live', 'calls', 'tokens', 'max', 'Completion',
 ]);
 
@@ -93,6 +99,7 @@ function scanDocument(text) {
   const tokens = [];
   const codeTokens = [];
   const comments = [];
+  const pragmas = [];
   const lineStarts = buildLineStarts(src);
   let i = 0;
   let line = 0;
@@ -114,11 +121,22 @@ function scanDocument(text) {
     const startOffset = i;
     const startChar = i - lineStart;
 
-    // Line comment: // ...
-    if (ch === '/' && src[i + 1] === '/') {
-      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
+    // Block comment: /* ... */
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') {
+          i++;
+          line++;
+          lineStart = i;
+          continue;
+        }
+        i++;
+      }
+      if (i + 1 < src.length && src[i] === '*' && src[i + 1] === '/') i += 2;
       const tok = {
         kind: 'comment',
+        isBlock: true,
         word: src.slice(startOffset, i),
         line,
         character: startChar,
@@ -129,6 +147,72 @@ function scanDocument(text) {
       };
       tokens.push(tok);
       comments.push(tok);
+      continue;
+    }
+
+    // Line comment or effect pragma: // ... or //@needs ...
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
+      const word = src.slice(startOffset, i);
+      const pm = /^\/\/@(needs|pure|fails|still|invokes|faults)\b(.*)$/.exec(word);
+      const pragma = pm
+        ? {
+            name: pm[1],
+            raw: word,
+            args: pm[2]
+              .split(/[,\s]+/)
+              .map(s => s.trim())
+              .filter(Boolean),
+            line,
+            character: startChar,
+            endCharacter: i - lineStart,
+          }
+        : null;
+      const tok = {
+        kind: 'comment',
+        word,
+        pragma,
+        line,
+        character: startChar,
+        endLine: line,
+        endCharacter: i - lineStart,
+        offset: startOffset,
+        endOffset: i,
+      };
+      tokens.push(tok);
+      comments.push(tok);
+      if (pragma) pragmas.push(pragma);
+      continue;
+    }
+
+    // Char literal: 'a' or '\n'
+    if (ch === "'") {
+      i++;
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      const tok = {
+        kind: 'number',
+        isChar: true,
+        word: src.slice(startOffset, i),
+        line,
+        character: startChar,
+        endLine: line,
+        endCharacter: i - lineStart,
+        offset: startOffset,
+        endOffset: i,
+        codeIndex: codeTokens.length,
+      };
+      tokens.push(tok);
+      codeTokens.push(tok);
       continue;
     }
 
@@ -187,12 +271,14 @@ function scanDocument(text) {
       continue;
     }
 
-    // Arrow operator ->
-    if (ch === '-' && src[i + 1] === '>') {
+    // Two-character operators: ->, ==, !=, <=, >=, &&, ||, <<, >>, ::
+    const two = src.slice(i, i + 2);
+    if (two === '->' || two === '==' || two === '!=' || two === '<=' || two === '>=' ||
+        two === '&&' || two === '||' || two === '<<' || two === '>>' || two === '::') {
       i += 2;
       const tok = {
-        kind: 'operator',
-        word: '->',
+        kind: two === '::' ? 'punct' : 'operator',
+        word: two,
         line,
         character: startChar,
         endLine: line,
@@ -226,11 +312,16 @@ function scanDocument(text) {
       continue;
     }
 
-    // Number or unit literal (e.g. 42, 64B, 2s, 100ms)
+    // Hex / integer / unit literal (e.g. 0xff, 42, 64B, 2s, 100ms)
     if (ch >= '0' && ch <= '9') {
-      i++;
-      while (i < src.length && /[0-9]/.test(src[i])) i++;
-      while (i < src.length && /[A-Za-z]/.test(src[i])) i++;
+      if (ch === '0' && (src[i + 1] === 'x' || src[i + 1] === 'X')) {
+        i += 2;
+        while (i < src.length && /[0-9a-fA-F]/.test(src[i])) i++;
+      } else {
+        i++;
+        while (i < src.length && /[0-9]/.test(src[i])) i++;
+        while (i < src.length && /[A-Za-z]/.test(src[i])) i++;
+      }
       const tok = {
         kind: 'number',
         word: src.slice(startOffset, i),
@@ -249,7 +340,8 @@ function scanDocument(text) {
 
     // Single-character punctuation / operator
     i++;
-    const kind = (ch === '=' || ch === '-' || ch === '&' || ch === '?') ? 'operator' : 'punct';
+    const kind = (ch === '=' || ch === '-' || ch === '+' || ch === '*' || ch === '/' || ch === '%' ||
+      ch === '!' || ch === '~' || ch === '&' || ch === '|' || ch === '^' || ch === '?') ? 'operator' : 'punct';
     const tok = {
       kind,
       word: ch,
@@ -265,7 +357,7 @@ function scanDocument(text) {
     codeTokens.push(tok);
   }
 
-  return { text: src, tokens, codeTokens, comments, lineStarts };
+  return { text: src, tokens, codeTokens, comments, pragmas, lineStarts };
 }
 
 function findTokenAtPosition(tokens, position) {
@@ -337,9 +429,82 @@ function sliceSourceBetween(text, firstTok, lastTok) {
   return text.slice(firstTok.offset, lastTok.endOffset).trim();
 }
 
+function stripGenericArgs(typeName) {
+  if (typeof typeName !== 'string') return typeName;
+  const idx = typeName.indexOf('<');
+  return idx >= 0 ? typeName.slice(0, idx) : typeName;
+}
+
+function attachLeadingPragmas(pragmas, declLine) {
+  if (!pragmas || !pragmas.length) return [];
+  const attached = [];
+  let expectedLine = declLine - 1;
+  for (let p = pragmas.length - 1; p >= 0; p--) {
+    const pr = pragmas[p];
+    if (pr.line > declLine - 1) continue;
+    if (pr.line === expectedLine) {
+      attached.unshift(pr);
+      expectedLine--;
+    } else if (pr.line < expectedLine) {
+      break;
+    }
+  }
+  return attached;
+}
+
+function extractFunctionBindings(codeTokens, bodyStartIdx, bodyEndIdx, text) {
+  const bindings = [];
+  const bindingsByName = new Map();
+  for (let k = bodyStartIdx + 1; k < bodyEndIdx; k++) {
+    const kw = codeTokens[k]?.word;
+    if (kw !== 'let' && kw !== 'bind') continue;
+    let nameIdx = k + 1;
+    let isMut = false;
+    let mutToken = null;
+    if (codeTokens[nameIdx]?.word === 'mut') {
+      isMut = true;
+      mutToken = codeTokens[nameIdx];
+      nameIdx++;
+    }
+    const nameTok = codeTokens[nameIdx];
+    if (!nameTok || nameTok.kind !== 'ident') continue;
+    let typeText = 'Int';
+    let typeToken = null;
+    let afterIdx = nameIdx + 1;
+    if (codeTokens[afterIdx]?.word === ':') {
+      typeToken = codeTokens[afterIdx + 1] || null;
+      const tRes = readTypeText(codeTokens, afterIdx + 1);
+      if (tRes.text) typeText = tRes.text;
+      afterIdx = tRes.nextIdx;
+    }
+    if (codeTokens[afterIdx]?.word !== '=') continue;
+    let endK = afterIdx + 1;
+    while (endK < bodyEndIdx && codeTokens[endK].line === nameTok.line && codeTokens[endK].word !== ';') endK++;
+    const lastTok = codeTokens[Math.max(afterIdx, endK - 1)];
+    const valueText = afterIdx + 1 < endK ? sliceSourceBetween(text, codeTokens[afterIdx + 1], lastTok) : '';
+    const decl = {
+      kind: 'variable',
+      keyword: kw,
+      mutable: isMut,
+      mutToken,
+      name: nameTok.word,
+      type: typeText,
+      typeToken,
+      valueText,
+      keywordToken: codeTokens[k],
+      token: nameTok,
+      range: spanRange(codeTokens[k], lastTok),
+      selectionRange: tokenRange(nameTok),
+    };
+    bindings.push(decl);
+    if (!bindingsByName.has(decl.name)) bindingsByName.set(decl.name, decl);
+  }
+  return { bindings, bindingsByName };
+}
+
 function analyzeDocument(uri, text) {
   const scan = scanDocument(text);
-  const { codeTokens, tokens, comments, lineStarts } = scan;
+  const { codeTokens, tokens, comments, pragmas, lineStarts } = scan;
   const at = i => codeTokens[i]?.word;
 
   let unitKind = 'unknown';
@@ -351,6 +516,7 @@ function analyzeDocument(uri, text) {
   let hasStrings = false;
   let hasWards = false;
   let hasWeaves = false;
+  let isStage4 = false;
   let i = 0;
 
   if (at(0) === 'program' || at(0) === 'system') {
@@ -392,6 +558,8 @@ function analyzeDocument(uri, text) {
     i = 0;
   }
 
+  if (pragmas.length > 0) isStage4 = true;
+
   const imports = [];
   const constants = [];
   const structs = [];
@@ -399,6 +567,7 @@ function analyzeDocument(uri, text) {
   const collections = [];
   const traits = [];
   const impls = [];
+  const externs = [];
   const functions = [];
   const weaves = [];
   const jobs = [];
@@ -408,8 +577,39 @@ function analyzeDocument(uri, text) {
   const enumsByName = new Map();
   const collectionsByName = new Map();
   const traitsByName = new Map();
+  const externsByName = new Map();
   const functionsByName = new Map();
   const importsByName = new Map();
+
+  // Detect Stage-4 token cues up front
+  for (let t = 0; t < codeTokens.length; t++) {
+    const w = codeTokens[t].word;
+    if (w === 'while' || w === 'break' || w === 'continue' || w === 'aspect' ||
+        w === 'extern' || w === 'kernel' || w === 'incantation') {
+      isStage4 = true;
+      break;
+    }
+    if ((w === 'let' || w === 'bind') && codeTokens[t + 1]?.word === 'mut') {
+      isStage4 = true;
+      break;
+    }
+    if (w === 'set' && codeTokens[t + 1]?.kind === 'ident' && codeTokens[t + 2]?.word === '=') {
+      isStage4 = true;
+      break;
+    }
+    if (unitKind !== 'job' && w === '?') {
+      isStage4 = true;
+      break;
+    }
+    if (codeTokens[t].kind === 'ident' && w.startsWith('r4_')) {
+      isStage4 = true;
+      break;
+    }
+    if ((w === 'fn' || w === 'art') && codeTokens[t + 1]?.word === 'main' && codeTokens[t + 2]?.word === '(') {
+      isStage4 = true;
+      break;
+    }
+  }
 
   // Track top-level body vs declarations
   while (i < codeTokens.length) {
@@ -437,7 +637,7 @@ function analyzeDocument(uri, text) {
       continue;
     }
 
-    // Const / rune
+    // Const / rune (Stage-3 uses `;`; Stage-4 allows optional `;` at newline)
     if ((w === 'const' || w === 'rune') && codeTokens[i + 1]?.kind === 'ident' && at(i + 2) === ':') {
       const kwTok = codeTokens[i];
       const nameTok = codeTokens[i + 1];
@@ -445,9 +645,19 @@ function analyzeDocument(uri, text) {
       let j = i + 4;
       if (at(j) === '=') j++;
       const valStart = j;
-      while (j < codeTokens.length && at(j) !== ';') j++;
-      const endTok = codeTokens[Math.min(j, codeTokens.length - 1)];
-      const valueText = valStart < j ? sliceSourceBetween(text, codeTokens[valStart], codeTokens[j - 1]) : '';
+      while (j < codeTokens.length && at(j) !== ';') {
+        if (j > valStart && codeTokens[j].line > kwTok.line) {
+          j--;
+          break;
+        }
+        j++;
+      }
+      const hasSemi = at(j) === ';';
+      const valEndIdx = hasSemi ? j - 1 : j;
+      const endTok = hasSemi ? codeTokens[j] : codeTokens[Math.min(valEndIdx, codeTokens.length - 1)];
+      const valueText = valStart <= valEndIdx && codeTokens[valStart]
+        ? sliceSourceBetween(text, codeTokens[valStart], codeTokens[valEndIdx])
+        : '';
       const decl = {
         kind: 'constant',
         keyword: w,
@@ -459,7 +669,7 @@ function analyzeDocument(uri, text) {
         token: nameTok,
         range: spanRange(kwTok, endTok),
         selectionRange: tokenRange(nameTok),
-        signature: `${w} ${nameTok.word}: ${typeTok?.word || 'Int'} = ${valueText};`,
+        signature: `${w} ${nameTok.word}: ${typeTok?.word || 'Int'} = ${valueText}${hasSemi ? ';' : ''}`,
       };
       constants.push(decl);
       constantsByName.set(decl.name, decl);
@@ -467,107 +677,169 @@ function analyzeDocument(uri, text) {
       continue;
     }
 
-    // Struct / form
-    if ((w === 'struct' || w === 'form') && codeTokens[i + 1]?.kind === 'ident' && at(i + 2) === '(') {
-      const kwTok = codeTokens[i];
-      const nameTok = codeTokens[i + 1];
-      const closeIdx = skipBalanced(codeTokens, i + 2, '(', ')');
-      const fields = [];
-      let j = i + 3;
-      while (j < closeIdx) {
-        if (codeTokens[j]?.kind === 'ident' && at(j + 1) === ':' && codeTokens[j + 2]?.kind === 'ident') {
-          const fTok = codeTokens[j];
-          const tRes = readTypeText(codeTokens, j + 2);
-          const fEndTok = tRes.tokens[tRes.tokens.length - 1] || codeTokens[j + 2];
-          fields.push({
-            kind: 'field',
-            parentName: nameTok.word,
-            name: fTok.word,
-            type: tRes.text,
-            typeToken: codeTokens[j + 2],
-            token: fTok,
-            range: spanRange(fTok, fEndTok),
-            selectionRange: tokenRange(fTok),
-          });
-          j = tRes.nextIdx;
-          if (at(j) === ',') j++;
-        } else {
-          j++;
+    // Struct / form (supports optional `<T, ...>` and both `(...)` and braced `{...}`)
+    if ((w === 'struct' || w === 'form') && codeTokens[i + 1]?.kind === 'ident') {
+      let openIdx = i + 2;
+      let genericParams = [];
+      let genericParamTokens = [];
+      if (at(openIdx) === '<') {
+        const closeAngle = skipBalanced(codeTokens, openIdx, '<', '>');
+        for (let g = openIdx + 1; g < closeAngle; g++) {
+          if (codeTokens[g]?.kind === 'ident' && at(g - 1) !== ':') {
+            genericParams.push(codeTokens[g].word);
+            genericParamTokens.push(codeTokens[g]);
+          }
         }
+        if (genericParams.length > 1) isStage4 = true;
+        openIdx = closeAngle + 1;
       }
-      const endTok = codeTokens[closeIdx] || nameTok;
-      const decl = {
-        kind: 'struct',
-        keyword: w,
-        name: nameTok.word,
-        fields,
-        fieldsByName: new Map(fields.map(f => [f.name, f])),
-        keywordToken: kwTok,
-        token: nameTok,
-        range: spanRange(kwTok, endTok),
-        selectionRange: tokenRange(nameTok),
-        signature: `${w} ${nameTok.word}(${fields.map(f => `${f.name}: ${f.type}`).join(', ')})`,
-      };
-      structs.push(decl);
-      structsByName.set(decl.name, decl);
-      i = closeIdx + 1;
-      continue;
-    }
-
-    // Enum / element
-    if ((w === 'enum' || w === 'element') && codeTokens[i + 1]?.kind === 'ident' && at(i + 2) === '(') {
-      const kwTok = codeTokens[i];
-      const nameTok = codeTokens[i + 1];
-      const closeIdx = skipBalanced(codeTokens, i + 2, '(', ')');
-      const variants = [];
-      let j = i + 3;
-      while (j < closeIdx) {
-        if (codeTokens[j]?.kind === 'ident') {
-          const vTok = codeTokens[j];
-          let payloadType = null;
-          let typeToken = null;
-          let endVTok = vTok;
-          if (at(j + 1) === ':' && codeTokens[j + 2]?.kind === 'ident') {
-            typeToken = codeTokens[j + 2];
+      if (at(openIdx) === '(' || at(openIdx) === '{') {
+        const isBraced = at(openIdx) === '{';
+        if (isBraced) isStage4 = true;
+        const kwTok = codeTokens[i];
+        const nameTok = codeTokens[i + 1];
+        const closeIdx = skipBalanced(codeTokens, openIdx, isBraced ? '{' : '(', isBraced ? '}' : ')');
+        const fields = [];
+        let j = openIdx + 1;
+        while (j < closeIdx) {
+          if (codeTokens[j]?.kind === 'ident' && at(j + 1) === ':' && codeTokens[j + 2]?.kind === 'ident') {
+            const fTok = codeTokens[j];
             const tRes = readTypeText(codeTokens, j + 2);
-            payloadType = tRes.text;
-            endVTok = tRes.tokens[tRes.tokens.length - 1] || typeToken;
+            const fEndTok = tRes.tokens[tRes.tokens.length - 1] || codeTokens[j + 2];
+            fields.push({
+              kind: 'field',
+              parentName: nameTok.word,
+              name: fTok.word,
+              type: tRes.text,
+              typeToken: codeTokens[j + 2],
+              token: fTok,
+              range: spanRange(fTok, fEndTok),
+              selectionRange: tokenRange(fTok),
+            });
             j = tRes.nextIdx;
+            if (at(j) === ',' || at(j) === ';') j++;
           } else {
             j++;
           }
-          variants.push({
-            kind: 'enumMember',
-            parentName: nameTok.word,
-            name: vTok.word,
-            payloadType,
-            typeToken,
-            token: vTok,
-            range: spanRange(vTok, endVTok),
-            selectionRange: tokenRange(vTok),
-          });
-          if (at(j) === ',') j++;
-        } else {
-          j++;
         }
+        const endTok = codeTokens[closeIdx] || nameTok;
+        const genText = genericParams.length ? `<${genericParams.join(', ')}>` : '';
+        const sig = isBraced
+          ? `${w} ${nameTok.word}${genText} { ${fields.map(f => `${f.name}: ${f.type}`).join(', ')} }`
+          : `${w} ${nameTok.word}${genText}(${fields.map(f => `${f.name}: ${f.type}`).join(', ')})`;
+        const decl = {
+          kind: 'struct',
+          keyword: w,
+          braced: isBraced,
+          name: nameTok.word,
+          genericParams,
+          genericParamTokens,
+          fields,
+          fieldsByName: new Map(fields.map(f => [f.name, f])),
+          keywordToken: kwTok,
+          token: nameTok,
+          range: spanRange(kwTok, endTok),
+          selectionRange: tokenRange(nameTok),
+          signature: sig,
+        };
+        structs.push(decl);
+        structsByName.set(decl.name, decl);
+        i = closeIdx + 1;
+        continue;
       }
-      const endTok = codeTokens[closeIdx] || nameTok;
-      const decl = {
-        kind: 'enum',
-        keyword: w,
-        name: nameTok.word,
-        variants,
-        variantsByName: new Map(variants.map(v => [v.name, v])),
-        keywordToken: kwTok,
-        token: nameTok,
-        range: spanRange(kwTok, endTok),
-        selectionRange: tokenRange(nameTok),
-        signature: `${w} ${nameTok.word}(${variants.map(v => v.payloadType ? `${v.name}: ${v.payloadType}` : v.name).join(', ')})`,
-      };
-      enums.push(decl);
-      enumsByName.set(decl.name, decl);
-      i = closeIdx + 1;
-      continue;
+    }
+
+    // Enum / element / aspect (supports optional `<T, E>` and both `(...)` and braced `{...}`)
+    if ((w === 'enum' || w === 'element' || w === 'aspect') && codeTokens[i + 1]?.kind === 'ident') {
+      if (w === 'aspect') {
+        isStage4 = true;
+        dialect = 'spell';
+      }
+      let openIdx = i + 2;
+      let genericParams = [];
+      let genericParamTokens = [];
+      if (at(openIdx) === '<') {
+        const closeAngle = skipBalanced(codeTokens, openIdx, '<', '>');
+        for (let g = openIdx + 1; g < closeAngle; g++) {
+          if (codeTokens[g]?.kind === 'ident' && at(g - 1) !== ':') {
+            genericParams.push(codeTokens[g].word);
+            genericParamTokens.push(codeTokens[g]);
+          }
+        }
+        if (genericParams.length > 0) isStage4 = true;
+        openIdx = closeAngle + 1;
+      }
+      if (at(openIdx) === '(' || at(openIdx) === '{') {
+        const isBraced = at(openIdx) === '{';
+        if (isBraced) isStage4 = true;
+        const kwTok = codeTokens[i];
+        const nameTok = codeTokens[i + 1];
+        const closeIdx = skipBalanced(codeTokens, openIdx, isBraced ? '{' : '(', isBraced ? '}' : ')');
+        const variants = [];
+        let j = openIdx + 1;
+        while (j < closeIdx) {
+          if (codeTokens[j]?.kind === 'ident') {
+            const vTok = codeTokens[j];
+            let payloadType = null;
+            let typeToken = null;
+            let endVTok = vTok;
+            if (at(j + 1) === ':' && codeTokens[j + 2]?.kind === 'ident') {
+              typeToken = codeTokens[j + 2];
+              const tRes = readTypeText(codeTokens, j + 2);
+              payloadType = tRes.text;
+              endVTok = tRes.tokens[tRes.tokens.length - 1] || typeToken;
+              j = tRes.nextIdx;
+            } else if (isBraced && at(j + 1) === '(') {
+              const closeP = skipBalanced(codeTokens, j + 1, '(', ')');
+              if (j + 2 < closeP) {
+                const pStart = codeTokens[j + 2];
+                const pEnd = codeTokens[closeP - 1];
+                payloadType = sliceSourceBetween(text, pStart, pEnd);
+                typeToken = codeTokens[j + 4]?.word && at(j + 3) === ':' ? codeTokens[j + 4] : pStart;
+              }
+              endVTok = codeTokens[closeP] || vTok;
+              j = closeP + 1;
+            } else {
+              j++;
+            }
+            variants.push({
+              kind: 'enumMember',
+              parentName: nameTok.word,
+              name: vTok.word,
+              payloadType,
+              typeToken,
+              token: vTok,
+              range: spanRange(vTok, endVTok),
+              selectionRange: tokenRange(vTok),
+            });
+            if (at(j) === ',') j++;
+          } else {
+            j++;
+          }
+        }
+        const endTok = codeTokens[closeIdx] || nameTok;
+        const genText = genericParams.length ? `<${genericParams.join(', ')}>` : '';
+        const bodyText = variants.map(v => v.payloadType ? (isBraced ? `${v.name}(${v.payloadType})` : `${v.name}: ${v.payloadType}`) : v.name).join(', ');
+        const decl = {
+          kind: 'enum',
+          keyword: w,
+          braced: isBraced,
+          name: nameTok.word,
+          genericParams,
+          genericParamTokens,
+          variants,
+          variantsByName: new Map(variants.map(v => [v.name, v])),
+          keywordToken: kwTok,
+          token: nameTok,
+          range: spanRange(kwTok, endTok),
+          selectionRange: tokenRange(nameTok),
+          signature: isBraced ? `${w} ${nameTok.word}${genText} { ${bodyText} }` : `${w} ${nameTok.word}${genText}(${bodyText})`,
+        };
+        enums.push(decl);
+        enumsByName.set(decl.name, decl);
+        i = closeIdx + 1;
+        continue;
+      }
     }
 
     // Collection
@@ -627,7 +899,7 @@ function analyzeDocument(uri, text) {
       continue;
     }
 
-    // Impl / grant
+    // Impl / grant (note: in Stage-4 Spell, `grant art` is exported function!)
     if ((w === 'impl' || w === 'grant') && codeTokens[i + 1]?.kind === 'ident' && at(i + 2) === 'for') {
       const kwTok = codeTokens[i];
       const traitTok = codeTokens[i + 1];
@@ -702,25 +974,78 @@ function analyzeDocument(uri, text) {
       continue;
     }
 
-    // Export fn / fn / export art / art
-    const isExported = w === 'export' && (at(i + 1) === 'fn' || at(i + 1) === 'art');
-    const isFn = w === 'fn' || w === 'art';
-    if ((isExported || isFn)) {
+    // extern fn / extern art
+    if (w === 'extern' && (at(i + 1) === 'fn' || at(i + 1) === 'art') && codeTokens[i + 2]?.kind === 'ident' && at(i + 3) === '(') {
+      isStage4 = true;
       const startTok = codeTokens[i];
-      const kwIdx = isExported ? i + 1 : i;
+      const kwTok = codeTokens[i + 1];
+      const nameTok = codeTokens[i + 2];
+      const closeParen = skipBalanced(codeTokens, i + 3, '(', ')');
+      const params = parseParamList(codeTokens, i + 4, closeParen);
+      let j = closeParen + 1;
+      let returnType = 'Int';
+      let returnTypeToken = null;
+      if (at(j) === '->') {
+        returnTypeToken = codeTokens[j + 1] || null;
+        const tRes = readTypeText(codeTokens, j + 1);
+        returnType = tRes.text || 'Int';
+        j = tRes.nextIdx;
+      }
+      if (at(j) === ';') j++;
+      const endTok = codeTokens[Math.max(i, j - 1)] || nameTok;
+      const decl = {
+        kind: 'extern',
+        keyword: kwTok.word,
+        externKeywordToken: startTok,
+        keywordToken: kwTok,
+        token: nameTok,
+        name: nameTok.word,
+        params,
+        paramsByName: new Map(params.map(p => [p.name, p])),
+        returnType,
+        returnTypeToken,
+        pragmas: attachLeadingPragmas(pragmas, startTok.line),
+        range: spanRange(startTok, endTok),
+        selectionRange: tokenRange(nameTok),
+        signature: `extern ${kwTok.word} ${nameTok.word}(${params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${returnType}`,
+      };
+      externs.push(decl);
+      externsByName.set(decl.name, decl);
+      i = j;
+      continue;
+    }
+
+    // kernel fn / incantation art / export fn / grant art / fn / art
+    const isKernel = (w === 'kernel' || w === 'incantation') && (at(i + 1) === 'fn' || at(i + 1) === 'art');
+    const isExported = (w === 'export' || w === 'grant') && (at(i + 1) === 'fn' || at(i + 1) === 'art');
+    const isFn = w === 'fn' || w === 'art';
+    if (isKernel || isExported || isFn) {
+      if (isKernel) isStage4 = true;
+      const startTok = codeTokens[i];
+      const kwIdx = (isExported || isKernel) ? i + 1 : i;
       const kwTok = codeTokens[kwIdx];
       const nameTok = codeTokens[kwIdx + 1];
       if (nameTok?.kind === 'ident' && (at(kwIdx + 2) === '(' || at(kwIdx + 2) === '<')) {
         let j = kwIdx + 2;
         let genericParam = null;
+        let genericParams = [];
         let genericBound = null;
         let genericParamToken = null;
+        let genericParamTokens = [];
         if (at(j) === '<') {
           const closeAngle = skipBalanced(codeTokens, j, '<', '>');
-          if (codeTokens[j + 1]?.kind === 'ident') {
-            genericParam = codeTokens[j + 1].word;
-            genericParamToken = codeTokens[j + 1];
+          for (let g = j + 1; g < closeAngle; g++) {
+            const prevW = at(g - 1);
+            if (codeTokens[g]?.kind === 'ident' && prevW !== ':') {
+              genericParams.push(codeTokens[g].word);
+              genericParamTokens.push(codeTokens[g]);
+            }
           }
+          if (genericParams.length > 0) {
+            genericParam = genericParams[0];
+            genericParamToken = genericParamTokens[0];
+          }
+          if (genericParams.length > 1) isStage4 = true;
           if (at(j + 2) === ':' && codeTokens[j + 3]?.kind === 'ident') {
             genericBound = codeTokens[j + 3].word;
           }
@@ -780,22 +1105,32 @@ function analyzeDocument(uri, text) {
         }
         const endTok = codeTokens[Math.min(bodyEndIdx, codeTokens.length - 1)] || nameTok;
         const matchBindings = extractMatchBindings(codeTokens, bodyStartIdx, bodyEndIdx, enumsByName);
-        const genText = genericParam ? `<${genericParam}${genericBound ? `: ${genericBound}` : ''}>` : '';
-        const prefix = isExported ? `export ${kwTok.word}` : kwTok.word;
+        const { bindings, bindingsByName } = extractFunctionBindings(codeTokens, bodyStartIdx, bodyEndIdx, text);
+        const genText = genericParams.length
+          ? `<${genericParams.join(', ')}${genericParams.length === 1 && genericBound ? `: ${genericBound}` : ''}>`
+          : '';
+        const prefix = isKernel ? `${w} ${kwTok.word}` : isExported ? `${w} ${kwTok.word}` : kwTok.word;
         const sig = `${prefix} ${nameTok.word}${genText}(${params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${returnType || '?'}`;
         const decl = {
           kind: 'function',
           keyword: kwTok.word,
+          isKernel,
+          kernelKeywordToken: isKernel ? startTok : null,
           exported: isExported,
           name: nameTok.word,
           genericParam,
+          genericParams,
           genericParamToken,
+          genericParamTokens,
           genericBound,
           params,
           paramsByName: new Map(params.map(p => [p.name, p])),
+          bindings,
+          bindingsByName,
           returnType,
           returnTypeToken,
           contracts,
+          pragmas: attachLeadingPragmas(pragmas, startTok.line),
           matchBindings,
           bodyStartIdx,
           bodyEndIdx,
@@ -895,12 +1230,15 @@ function analyzeDocument(uri, text) {
     tokens,
     codeTokens,
     comments,
+    pragmas,
     lineStarts,
     unitKind,
     unitName,
     unitNameToken,
     headerToken,
     dialect,
+    mode: isStage4 ? 'stage4' : unitKind === 'job' ? 'job' : 'stage3',
+    isStage4,
     hasInput,
     hasStrings,
     hasWards,
@@ -918,10 +1256,13 @@ function analyzeDocument(uri, text) {
     traits,
     traitsByName,
     impls,
+    externs,
+    externsByName,
     functions,
     functionsByName,
     weaves,
     jobs,
+    effectInfo: null,
   };
 }
 
@@ -1164,6 +1505,7 @@ module.exports = {
   BUILTIN_TYPES,
   BYTE_BUILTINS,
   COLLECTION_METHODS,
+  STAGE4_KEYWORDS,
   STANDARD_KEYWORDS,
   SPELL_KEYWORDS,
   ALL_RESERVED_FOR_RENAME,
@@ -1176,6 +1518,7 @@ module.exports = {
   findTokenAtPosition,
   findCodeTokenAtPosition,
   skipBalanced,
+  stripGenericArgs,
   analyzeDocument,
   findEnclosingScope,
   posCompare,

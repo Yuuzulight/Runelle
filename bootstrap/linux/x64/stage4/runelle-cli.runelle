@@ -1,0 +1,1682 @@
+// Runelle Stage-4 Zero-Node Single-Binary Native Developer CLI (runelle)
+// Compiles natively via rc4_3 / rc4opt_3 + stdlib/stage4/{mem,vec,str,hashmap,io,buf,path,hash}
+// linked with runtime-stage4.o + runtime-stage4-cli.o (and compatible with runtime-stage4-agent-portable.o).
+//
+// Zero Node.js and zero shell wrappers required at runtime.
+// Uses r4_proc_run (direct POSIX fork+execvp / Win32 CreateProcessA) for sibling native tools.
+//
+// Subcommands:
+//   version
+//   help
+//   init <dir> <name> [--spell]
+//   fmt <file> [--check]
+//   doc <file>
+//   check <file>
+//   build <file-or-dir> [-o <out>] [--opt|--fast|--win64|--arm64|--arm64-macho|--ptx] [--lib <f>...]
+//   run <file-or-dir> [-- <args...>]
+//   test <dir>
+//   pkg <subcmd...>
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_proc_run(argv_packed_h: Int, stdin_path_or_neg1: Int, stdout_path_or_neg1: Int) -> Int
+extern fn r4_proc_unlink(path_h: Int) -> Int
+
+// ============================================================================
+// Context Handle (32 bytes = 8 i32 slots)
+//   [0]=bin_dir  [1]=rc4_path  [2]=rt_obj_path  [3]=pkg_bin_path
+//   [4]=tmp_dir  [5]=seq      [6]=cc_path      [7]=opt_flag
+// ============================================================================
+
+//@needs env, fs, heap
+fn cli_ctx_new(argv0: Int) -> Int {
+  let ctx = r4_alloc(32)
+  let mut bin_dir = io_env("RUNELLE_BIN_DIR")
+  if bin_dir < 0 || str_len(bin_dir) == 0 {
+    if bin_dir >= 0 { str_free(bin_dir) }
+    bin_dir = io_env("RUNELLE_STAGE4_BIN_DIR")
+  }
+  if bin_dir < 0 || str_len(bin_dir) == 0 {
+    if bin_dir >= 0 { str_free(bin_dir) }
+    let home = io_env("RUNELLE_HOME")
+    if home >= 0 && str_len(home) > 0 {
+      let cand = path_join(home, "bin")
+      if io_file_exists(cand) != 0 {
+        bin_dir = cand
+      } else {
+        str_free(cand)
+        bin_dir = home
+      }
+    } else {
+      if home >= 0 { str_free(home) }
+      if str_find(argv0, "/") >= 0 {
+        bin_dir = path_dirname(argv0)
+      } else {
+        bin_dir = str_from_lit(".")
+      }
+    }
+  }
+  let mut tmp_dir = io_env("TMPDIR")
+  if tmp_dir < 0 || str_len(tmp_dir) == 0 {
+    if tmp_dir >= 0 { str_free(tmp_dir) }
+    tmp_dir = str_from_lit("/tmp")
+  }
+  let mut cc_path = io_env("RUNELLE_CC")
+  if cc_path < 0 || str_len(cc_path) == 0 {
+    if cc_path >= 0 { str_free(cc_path) }
+    cc_path = str_from_lit("cc")
+  }
+  let rc4_env = io_env("RUNELLE_RC4")
+  let rt_env = io_env("RUNELLE_STAGE4_RUNTIME_OBJ")
+  let pkg_env = io_env("RUNELLE_PKG_BIN")
+  r4_set32(ctx, 0, bin_dir)
+  if rc4_env >= 0 && str_len(rc4_env) > 0 { r4_set32(ctx, 1, rc4_env) } else { r4_set32(ctx, 1, 0) }
+  if rt_env >= 0 && str_len(rt_env) > 0 { r4_set32(ctx, 2, rt_env) } else { r4_set32(ctx, 2, 0) }
+  if pkg_env >= 0 && str_len(pkg_env) > 0 { r4_set32(ctx, 3, pkg_env) } else { r4_set32(ctx, 3, 0) }
+  r4_set32(ctx, 4, tmp_dir)
+  r4_set32(ctx, 5, 1)
+  r4_set32(ctx, 6, cc_path)
+  r4_set32(ctx, 7, 0)
+  return ctx
+}
+
+//@needs clock, heap
+fn cli_tmp_path(ctx: Int, tag: Int, ext: Int) -> Int {
+  let seq = r4_get32(ctx, 5)
+  r4_set32(ctx, 5, seq + 1)
+  let ms = io_clock_ms()
+  let b = buf_new()
+  buf_push_str(b, "runelle-cli-")
+  buf_push_str(b, tag)
+  buf_push_byte(b, 45)
+  buf_push_i32(b, ms)
+  buf_push_byte(b, 45)
+  buf_push_i32(b, seq)
+  buf_push_str(b, ext)
+  let name = buf_to_str(b)
+  buf_free(b)
+  let full = path_join(r4_get32(ctx, 4), name)
+  str_free(name)
+  return full
+}
+
+//@needs heap, io, proc
+fn cli_fail(msg: Int, detail: Int) -> Int {
+  io_eprint("runelle: error: ")
+  io_eprint(msg)
+  if detail > 0 && str_len(detail) > 0 {
+    io_eprint(": ")
+    io_eprint(detail)
+  }
+  io_eprint("\n")
+  return abort(2)
+}
+
+//@needs heap, io
+fn cli_cmd_version() -> Int {
+  io_println("runelle 1.0.0 (stage4 native)")
+  return 0
+}
+
+//@needs heap, io
+fn cli_cmd_help() -> Int {
+  io_println("Runelle Native CLI (zero-Node, Stage-4 self-hosted)")
+  io_println("")
+  io_println("Usage:")
+  io_println("  runelle version")
+  io_println("  runelle help")
+  io_println("  runelle init <dir> <name> [--spell]")
+  io_println("  runelle fmt <file> [--check]")
+  io_println("  runelle doc <file>")
+  io_println("  runelle check <file>")
+  io_println("  runelle build <file-or-dir> [-o <out>] [--opt|--fast|--win64|--arm64|--arm64-macho|--ptx] [--lib <file>...]")
+  io_println("  runelle run <file-or-dir> [--lib <file>...] [-- <args...>]")
+  io_println("  runelle test <dir>")
+  io_println("  runelle pkg <subcmd...>")
+  io_println("")
+  io_println("Tool discovery options / env:")
+  io_println("  --bin-dir <dir>        (RUNELLE_BIN_DIR / RUNELLE_STAGE4_BIN_DIR)")
+  io_println("  --rc4 <path>           (RUNELLE_RC4)")
+  io_println("  --runtime-obj <path>   (RUNELLE_STAGE4_RUNTIME_OBJ)")
+  io_println("  --pkg-bin <path>       (RUNELLE_PKG_BIN)")
+  return 0
+}
+
+// ============================================================================
+// String / Byte Helpers
+// ============================================================================
+
+//@pure
+fn cli_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 || c == 10 { return 1 }
+  return 0
+}
+
+//@pure
+fn cli_is_hws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 { return 1 }
+  return 0
+}
+
+//@pure
+fn cli_is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { return 1 }
+  return 0
+}
+
+//@pure
+fn cli_is_alnum(c: Int) -> Int {
+  if cli_is_alpha(c) != 0 || (c >= 48 && c <= 57) { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_ends_with(s: Int, suffix: Int) -> Int {
+  let sl = str_len(s)
+  let xl = str_len(suffix)
+  if xl > sl { return 0 }
+  let off = sl - xl
+  let mut i = 0
+  while i < xl {
+    if str_byte(s, off + i) != str_byte(suffix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn cli_starts_with(s: Int, prefix: Int) -> Int {
+  let sl = str_len(s)
+  let pl = str_len(prefix)
+  if pl > sl { return 0 }
+  let mut i = 0
+  while i < pl {
+    if str_byte(s, i) != str_byte(prefix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn cli_trim(s: Int) -> Int {
+  let n = str_len(s)
+  let mut lo = 0
+  let mut hi = n
+  while lo < hi && cli_is_ws(str_byte(s, lo)) != 0 {
+    lo = lo + 1
+  }
+  while hi > lo && cli_is_ws(str_byte(s, hi - 1)) != 0 {
+    hi = hi - 1
+  }
+  return str_slice(s, lo, hi)
+}
+
+//@needs heap
+fn cli_is_valid_name(s: Int) -> Int {
+  let n = str_len(s)
+  if n == 0 { return 0 }
+  let mut i = 0
+  while i < n {
+    let c = str_byte(s, i)
+    let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45
+    if ok == 0 { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs fs, heap, io, proc
+fn cli_mkdir_p(dir_p: Int) -> Int {
+  let norm = path_normalize(dir_p)
+  let n = str_len(norm)
+  if n == 0 || str_eq(norm, ".") != 0 || str_eq(norm, "/") != 0 {
+    str_free(norm)
+    return 0
+  }
+  let mut i = 0
+  if str_byte(norm, 0) == 47 { i = 1 }
+  while i <= n {
+    if i == n || str_byte(norm, i) == 47 {
+      if i > 0 {
+        let sub = str_slice(norm, 0, i)
+        if io_file_exists(sub) == 0 {
+          if io_mkdir(sub) != 0 {
+            let msg = str_from_lit("failed to create directory")
+            str_free(norm)
+            cli_fail(msg, sub)
+          }
+        }
+        str_free(sub)
+      }
+    }
+    i = i + 1
+  }
+  str_free(norm)
+  return 0
+}
+
+//@needs heap
+fn cli_pack_arg(b: Int, arg: Int) -> Int {
+  buf_push_str(b, arg)
+  buf_push_byte(b, 0)
+  return 0
+}
+
+// ============================================================================
+// Tool Discovery
+// ============================================================================
+
+//@needs fs, heap
+fn cli_find_tool(ctx: Int, name: Int) -> Int {
+  let bin_dir = r4_get32(ctx, 0)
+  let cand = path_join(bin_dir, name)
+  if io_file_exists(cand) != 0 {
+    return cand
+  }
+  str_free(cand)
+  // Also try sibling ../stage4 or ../runtime relative to bin_dir
+  let parent = path_dirname(bin_dir)
+  let cand2 = path_join(parent, name)
+  if io_file_exists(cand2) != 0 {
+    str_free(parent)
+    return cand2
+  }
+  str_free(cand2)
+  let rt_dir = path_join(parent, "runtime")
+  let cand3 = path_join(rt_dir, name)
+  str_free(rt_dir)
+  if io_file_exists(cand3) != 0 {
+    str_free(parent)
+    return cand3
+  }
+  str_free(cand3)
+  let s4_dir = path_join(parent, "stage4")
+  let cand4 = path_join(s4_dir, name)
+  str_free(s4_dir)
+  str_free(parent)
+  if io_file_exists(cand4) != 0 {
+    return cand4
+  }
+  str_free(cand4)
+  return -1
+}
+
+//@needs fs, heap, io, proc
+fn cli_resolve_compiler(ctx: Int, target_mode: Int) -> Int {
+  // target_mode: 0=rc4_3, 1=rc4opt_3, 2=win64, 3=arm64, 4=arm64-macho, 5=ptx
+  if target_mode == 0 {
+    let explicit = r4_get32(ctx, 1)
+    if explicit > 0 && io_file_exists(explicit) != 0 { return str_from_lit(explicit) }
+    let f = cli_find_tool(ctx, "rc4_3")
+    if f >= 0 { return f }
+    cli_fail("native compiler 'rc4_3' not found in bin dir", r4_get32(ctx, 0))
+  }
+  if target_mode == 1 {
+    let f = cli_find_tool(ctx, "rc4opt_3")
+    if f >= 0 { return f }
+    let f2 = cli_find_tool(ctx, "rc4opt")
+    if f2 >= 0 { return f2 }
+    cli_fail("optimizing compiler 'rc4opt_3' not found in bin dir", r4_get32(ctx, 0))
+  }
+  if target_mode == 2 {
+    let f = cli_find_tool(ctx, "rc4-win64")
+    if f >= 0 { return f }
+    cli_fail("cross compiler 'rc4-win64' not found in bin dir", r4_get32(ctx, 0))
+  }
+  if target_mode == 3 || target_mode == 4 {
+    let f = cli_find_tool(ctx, "rc4-arm64")
+    if f >= 0 { return f }
+    cli_fail("cross compiler 'rc4-arm64' not found in bin dir", r4_get32(ctx, 0))
+  }
+  let f = cli_find_tool(ctx, "runellec-ptx")
+  if f >= 0 { return f }
+  cli_fail("GPU compiler 'runellec-ptx' not found in bin dir", r4_get32(ctx, 0))
+  return -1
+}
+
+//@needs fs, heap, io, proc
+fn cli_resolve_runtime_obj(ctx: Int) -> Int {
+  let explicit = r4_get32(ctx, 2)
+  if explicit > 0 && io_file_exists(explicit) != 0 { return str_from_lit(explicit) }
+  let f = cli_find_tool(ctx, "runtime-stage4.o")
+  if f >= 0 { return f }
+  cli_fail("runtime object 'runtime-stage4.o' not found in bin dir", r4_get32(ctx, 0))
+  return -1
+}
+
+//@needs fs, heap
+fn cli_resolve_pkg_bin(ctx: Int) -> Int {
+  let explicit = r4_get32(ctx, 3)
+  if explicit > 0 && io_file_exists(explicit) != 0 { return str_from_lit(explicit) }
+  return cli_find_tool(ctx, "runelle-pkg")
+}
+
+// ============================================================================
+// Subcommand: init <dir> <name> [--spell]
+// ============================================================================
+
+//@needs fs, heap, io, proc
+fn cli_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
+  if str_len(dir_arg) == 0 {
+    cli_fail("project directory must not be empty", "")
+  }
+  if cli_is_valid_name(name_arg) == 0 {
+    cli_fail("invalid package name (use [A-Za-z0-9_-]+)", name_arg)
+  }
+
+  let root = path_normalize(dir_arg)
+  let src_dir = path_join(root, "src")
+  let tests_dir = path_join(root, "tests")
+  cli_mkdir_p(root)
+  cli_mkdir_p(src_dir)
+  cli_mkdir_p(tests_dir)
+
+  let mf = buf_new()
+  buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
+  buf_push_str(mf, "name = ")
+  buf_push_str(mf, name_arg)
+  buf_push_str(mf, "\nversion = 0.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  let mf_str = buf_to_str(mf)
+  let mf_path = path_join(root, "runelle.pkg")
+  if io_file_write(mf_path, mf_str) != 0 { cli_fail("failed to write manifest", mf_path) }
+  buf_free(mf)
+  str_free(mf_str)
+
+  let mb = buf_new()
+  if use_spell != 0 {
+    buf_push_str(mb, "// Runelle Stage-4 package entry point (spell syntax)\n")
+    buf_push_str(mb, "system\n")
+    buf_push_str(mb, "extern art r4_print_h(h: Int) -> Int\n")
+    buf_push_str(mb, "extern art r4_write(b: Int) -> Int\n\n")
+    buf_push_str(mb, "//@needs heap, io\n")
+    buf_push_str(mb, "art main() -> Int {\n")
+    buf_push_str(mb, "  r4_print_h(\"hello from ")
+    buf_push_str(mb, name_arg)
+    buf_push_str(mb, "\")\n")
+    buf_push_str(mb, "  r4_write(10)\n")
+    buf_push_str(mb, "  return 0\n")
+    buf_push_str(mb, "}\n")
+  } else {
+    buf_push_str(mb, "// Runelle Stage-4 package entry point\n")
+    buf_push_str(mb, "program\n")
+    buf_push_str(mb, "extern fn r4_print_h(h: Int) -> Int\n")
+    buf_push_str(mb, "extern fn r4_write(b: Int) -> Int\n\n")
+    buf_push_str(mb, "//@needs heap, io\n")
+    buf_push_str(mb, "fn main() -> Int {\n")
+    buf_push_str(mb, "  r4_print_h(\"hello from ")
+    buf_push_str(mb, name_arg)
+    buf_push_str(mb, "\")\n")
+    buf_push_str(mb, "  r4_write(10)\n")
+    buf_push_str(mb, "  return 0\n")
+    buf_push_str(mb, "}\n")
+  }
+  let m_str = buf_to_str(mb)
+  let m_path = path_join(src_dir, "main.runelle")
+  if io_file_write(m_path, m_str) != 0 { cli_fail("failed to write entry file", m_path) }
+  buf_free(mb)
+  str_free(m_str)
+
+  let tb = buf_new()
+  if use_spell != 0 {
+    buf_push_str(tb, "// Runelle Stage-4 package test (spell syntax)\n")
+    buf_push_str(tb, "system\n")
+    buf_push_str(tb, "art double_plus_one(x: Int) -> Int {\n")
+    buf_push_str(tb, "  return x * 2 + 1\n")
+    buf_push_str(tb, "}\n")
+    buf_push_str(tb, "art main() -> Int {\n")
+    buf_push_str(tb, "  bind v = invoke double_plus_one(20)\n")
+    buf_push_str(tb, "  geis v == 41\n")
+    buf_push_str(tb, "  return 0\n")
+    buf_push_str(tb, "}\n")
+  } else {
+    buf_push_str(tb, "// Runelle Stage-4 package test\n")
+    buf_push_str(tb, "program\n")
+    buf_push_str(tb, "fn double_plus_one(x: Int) -> Int {\n")
+    buf_push_str(tb, "  return x * 2 + 1\n")
+    buf_push_str(tb, "}\n")
+    buf_push_str(tb, "fn main() -> Int {\n")
+    buf_push_str(tb, "  let v = double_plus_one(20)\n")
+    buf_push_str(tb, "  geis v == 41\n")
+    buf_push_str(tb, "  return 0\n")
+    buf_push_str(tb, "}\n")
+  }
+  let t_str = buf_to_str(tb)
+  let t_path = path_join(tests_dir, "main_test.runelle")
+  if io_file_write(t_path, t_str) != 0 { cli_fail("failed to write test file", t_path) }
+  buf_free(tb)
+  str_free(t_str)
+
+  io_print("initialized ")
+  io_print(name_arg)
+  io_print(" in ")
+  io_println(root)
+  str_free(mf_path)
+  str_free(m_path)
+  str_free(t_path)
+  str_free(src_dir)
+  str_free(tests_dir)
+  str_free(root)
+  return 0
+}
+
+// ============================================================================
+// Subcommand: fmt <file> [--check]
+// Canonical indentation & whitespace formatter preserving strings, chars,
+// comments, and //@needs/@pure/@fails pragmas byte-for-byte.
+// ============================================================================
+
+//@needs heap
+fn cli_format_source(src: Int) -> Int {
+  let n = str_len(src)
+  let out = buf_new()
+  let mut i = 0
+  let mut depth = 0
+  let mut in_block_comment = 0
+  let mut prev_blank = 0
+  let mut emitted_any = 0
+
+  while i < n {
+    let line_start = i
+    while i < n && str_byte(src, i) != 10 {
+      i = i + 1
+    }
+    let mut line_end = i
+    if line_end > line_start && str_byte(src, line_end - 1) == 13 {
+      line_end = line_end - 1
+    }
+    if i < n && str_byte(src, i) == 10 {
+      i = i + 1
+    }
+
+    // Trim leading/trailing horizontal whitespace
+    let mut lo = line_start
+    while lo < line_end && cli_is_hws(str_byte(src, lo)) != 0 {
+      lo = lo + 1
+    }
+    let mut hi = line_end
+    while hi > lo && cli_is_hws(str_byte(src, hi - 1)) != 0 {
+      hi = hi - 1
+    }
+
+    if lo == hi {
+      if emitted_any != 0 {
+        prev_blank = 1
+      }
+      continue
+    }
+
+    // Count leading closing braces to dedent current line
+    let mut lead_close = 0
+    if in_block_comment == 0 {
+      let mut p = lo
+      while p < hi && str_byte(src, p) == 125 {
+        lead_close = lead_close + 1
+        p = p + 1
+      }
+    }
+    if prev_blank != 0 && lead_close == 0 {
+      buf_push_byte(out, 10)
+    }
+    prev_blank = 0
+    let mut indent_level = depth - lead_close
+    if indent_level < 0 { indent_level = 0 }
+
+    let mut sp = 0
+    while sp < indent_level * 2 {
+      buf_push_byte(out, 32)
+      sp = sp + 1
+    }
+    buf_push_slice(out, src, lo, hi)
+    buf_push_byte(out, 10)
+    emitted_any = 1
+
+    // Scan line to update brace depth & block-comment state
+    let mut k = lo
+    let mut in_str = 0
+    let mut in_chr = 0
+    while k < hi {
+      let c = str_byte(src, k)
+      let nx = if k + 1 < hi { str_byte(src, k + 1) } else { 0 }
+      if in_block_comment != 0 {
+        if c == 42 && nx == 47 {
+          in_block_comment = 0
+          k = k + 2
+          continue
+        }
+        k = k + 1
+        continue
+      }
+      if in_str != 0 {
+        if c == 92 && k + 1 < hi {
+          k = k + 2
+          continue
+        }
+        if c == 34 { in_str = 0 }
+        k = k + 1
+        continue
+      }
+      if in_chr != 0 {
+        if c == 92 && k + 1 < hi {
+          k = k + 2
+          continue
+        }
+        if c == 39 { in_chr = 0 }
+        k = k + 1
+        continue
+      }
+      if c == 47 && nx == 47 {
+        break
+      }
+      if c == 47 && nx == 42 {
+        in_block_comment = 1
+        k = k + 2
+        continue
+      }
+      if c == 34 {
+        in_str = 1
+        k = k + 1
+        continue
+      }
+      if c == 39 {
+        in_chr = 1
+        k = k + 1
+        continue
+      }
+      if c == 123 { depth = depth + 1 }
+      if c == 125 && depth > 0 { depth = depth - 1 }
+      k = k + 1
+    }
+  }
+
+  // Ensure single trailing newline (trim trailing extra blank line)
+  let mut res = buf_to_str(out)
+  buf_free(out)
+  let mut rlen = str_len(res)
+  while rlen >= 2 && str_byte(res, rlen - 1) == 10 && str_byte(res, rlen - 2) == 10 {
+    rlen = rlen - 1
+  }
+  if rlen != str_len(res) {
+    let trimmed = str_slice(res, 0, rlen)
+    str_free(res)
+    res = trimmed
+  }
+  return res
+}
+
+//@needs fs, heap, io, proc
+fn cli_cmd_fmt(file_path: Int, check_only: Int) -> Int {
+  let src = io_file_read(file_path)
+  if src < 0 {
+    cli_fail("unreadable file", file_path)
+  }
+  let formatted = cli_format_source(src)
+  if str_eq(src, formatted) != 0 {
+    str_free(src)
+    str_free(formatted)
+    return 0
+  }
+  if check_only != 0 {
+    io_eprint("needs formatting: ")
+    io_eprint(file_path)
+    io_eprint("\n")
+    str_free(src)
+    str_free(formatted)
+    return 1
+  }
+  if io_file_write(file_path, formatted) != 0 {
+    str_free(src)
+    str_free(formatted)
+    cli_fail("failed to write formatted file", file_path)
+  }
+  str_free(src)
+  str_free(formatted)
+  return 0
+}
+
+// ============================================================================
+// Subcommand: doc <file>
+// Renders Markdown API documentation for declarations, doc comments & pragmas.
+// ============================================================================
+
+//@needs heap
+fn cli_is_decl_line(t: Int) -> Int {
+  if cli_starts_with(t, "export fn ") != 0 { return 1 }
+  if cli_starts_with(t, "export art ") != 0 { return 1 }
+  if cli_starts_with(t, "grant art ") != 0 { return 1 }
+  if cli_starts_with(t, "kernel fn ") != 0 { return 1 }
+  if cli_starts_with(t, "incantation art ") != 0 { return 1 }
+  if cli_starts_with(t, "extern fn ") != 0 { return 1 }
+  if cli_starts_with(t, "extern art ") != 0 { return 1 }
+  if cli_starts_with(t, "fn ") != 0 { return 1 }
+  if cli_starts_with(t, "art ") != 0 { return 1 }
+  if cli_starts_with(t, "struct ") != 0 { return 1 }
+  if cli_starts_with(t, "form ") != 0 { return 1 }
+  if cli_starts_with(t, "enum ") != 0 { return 1 }
+  if cli_starts_with(t, "aspect ") != 0 { return 1 }
+  if cli_starts_with(t, "element ") != 0 { return 1 }
+  if cli_starts_with(t, "const ") != 0 { return 1 }
+  if cli_starts_with(t, "rune ") != 0 { return 1 }
+  return 0
+}
+
+//@needs fs, heap, io, proc
+fn cli_cmd_doc(file_path: Int) -> Int {
+  let src = io_file_read(file_path)
+  if src < 0 {
+    cli_fail("unreadable file", file_path)
+  }
+  let base = path_basename(file_path)
+  io_print("# ")
+  io_println(base)
+  io_println("")
+
+  let n = str_len(src)
+  let mut i = 0
+  let doc_buf = buf_new()
+  let pragma_buf = buf_new()
+  let mut decl_count = 0
+
+  while i < n {
+    let ls = i
+    while i < n && str_byte(src, i) != 10 {
+      i = i + 1
+    }
+    let mut le = i
+    if le > ls && str_byte(src, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(src, i) == 10 { i = i + 1 }
+
+    let raw = str_slice(src, ls, le)
+    let t = cli_trim(raw)
+    str_free(raw)
+
+    if str_len(t) == 0 {
+      buf_clear(doc_buf)
+      buf_clear(pragma_buf)
+      str_free(t)
+      continue
+    }
+
+    if cli_starts_with(t, "//@") != 0 {
+      buf_push_str(pragma_buf, t)
+      buf_push_byte(pragma_buf, 10)
+      str_free(t)
+      continue
+    }
+
+    if cli_starts_with(t, "//") != 0 {
+      let mut off = 2
+      if str_len(t) > 2 && str_byte(t, 2) == 47 { off = 3 }
+      if str_len(t) > off && str_byte(t, off) == 32 { off = off + 1 }
+      let comment_text = str_slice(t, off, str_len(t))
+      buf_push_str(doc_buf, comment_text)
+      buf_push_byte(doc_buf, 10)
+      str_free(comment_text)
+      str_free(t)
+      continue
+    }
+
+    if cli_is_decl_line(t) != 0 {
+      // Strip trailing `{ ...` body from signature line
+      let bpos = str_find(t, "{")
+      let mut sig = t
+      let mut owns_sig = 0
+      if bpos >= 0 {
+        let s0 = str_slice(t, 0, bpos)
+        sig = cli_trim(s0)
+        str_free(s0)
+        owns_sig = 1
+      }
+      decl_count = decl_count + 1
+      io_print("## `")
+      io_print(sig)
+      io_println("`")
+      if buf_len(pragma_buf) > 0 {
+        let ps = buf_to_str(pragma_buf)
+        io_print("```runelle\n")
+        io_print(ps)
+        io_println("```")
+        str_free(ps)
+      }
+      if buf_len(doc_buf) > 0 {
+        let ds = buf_to_str(doc_buf)
+        io_println(ds)
+        str_free(ds)
+      }
+      io_println("")
+      if owns_sig != 0 { str_free(sig) }
+    }
+
+    buf_clear(doc_buf)
+    buf_clear(pragma_buf)
+    str_free(t)
+  }
+
+  buf_free(doc_buf)
+  buf_free(pragma_buf)
+  str_free(base)
+  str_free(src)
+  if decl_count == 0 {
+    io_println("_No declarations documented._")
+  }
+  return 0
+}
+
+// ============================================================================
+// Subcommand: check <file>
+// Pure-Runelle static check: header, delimiters, literals, //@needs/@pure/@fails
+// pragma validation, and direct //@pure violation check.
+// ============================================================================
+
+//@needs heap
+fn cli_is_valid_cap(name: Int) -> Int {
+  if str_eq(name, "clock") != 0 { return 1 }
+  if str_eq(name, "env") != 0 { return 1 }
+  if str_eq(name, "fs") != 0 { return 1 }
+  if str_eq(name, "heap") != 0 { return 1 }
+  if str_eq(name, "io") != 0 { return 1 }
+  if str_eq(name, "media") != 0 { return 1 }
+  if str_eq(name, "net") != 0 { return 1 }
+  if str_eq(name, "proc") != 0 { return 1 }
+  if str_eq(name, "thread") != 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_is_valid_fault(name: Int) -> Int {
+  if str_eq(name, "abort") != 0 { return 1 }
+  if str_eq(name, "bounds") != 0 { return 1 }
+  if str_eq(name, "div0") != 0 { return 1 }
+  if str_eq(name, "geis") != 0 { return 1 }
+  if str_eq(name, "io") != 0 { return 1 }
+  if str_eq(name, "overflow") != 0 { return 1 }
+  return 0
+}
+
+//@needs heap, io
+fn cli_check_err(file_path: Int, line: Int, msg: Int) -> Int {
+  io_eprint("ERR ")
+  io_eprint(file_path)
+  io_eprint(":")
+  let ls = str_from_i32(line)
+  io_eprint(ls)
+  str_free(ls)
+  io_eprint(": ")
+  io_eprint(msg)
+  io_eprint("\n")
+  return 1
+}
+
+//@needs heap, io
+fn cli_check_pragma_args(file_path: Int, line: Int, rest: Int, is_fault: Int) -> Int {
+  let n = str_len(rest)
+  let mut i = 0
+  let mut errs = 0
+  while i < n {
+    while i < n && (cli_is_hws(str_byte(rest, i)) != 0 || str_byte(rest, i) == 44) {
+      i = i + 1
+    }
+    let st = i
+    while i < n && cli_is_alnum(str_byte(rest, i)) != 0 {
+      i = i + 1
+    }
+    if i > st {
+      let tok = str_slice(rest, st, i)
+      let ok = if is_fault != 0 { cli_is_valid_fault(tok) } else { cli_is_valid_cap(tok) }
+      if ok == 0 {
+        if is_fault != 0 {
+          cli_check_err(file_path, line, "unknown fault class in //@fails pragma")
+        } else {
+          cli_check_err(file_path, line, "unknown capability in //@needs pragma")
+        }
+        errs = errs + 1
+      }
+      str_free(tok)
+    } else if i < n {
+      i = i + 1
+    }
+  }
+  return errs
+}
+
+//@needs fs, heap, io, proc
+fn cli_cmd_check(file_path: Int) -> Int {
+  let src = io_file_read(file_path)
+  if src < 0 {
+    cli_fail("unreadable file", file_path)
+  }
+  let n = str_len(src)
+  if n == 0 {
+    str_free(src)
+    cli_check_err(file_path, 1, "empty source file")
+    return 2
+  }
+
+  let mut i = 0
+  let mut line = 1
+  let mut errs = 0
+  let mut paren = 0
+  let mut brace = 0
+  let mut brack = 0
+  let mut in_block = 0
+  let mut saw_header = 0
+  let mut pending_pure = 0
+  let mut in_pure_fn = 0
+  let mut pure_brace_base = 0
+
+  while i < n {
+    let ls = i
+    while i < n && str_byte(src, i) != 10 {
+      let b = str_byte(src, i)
+      if b == 0 {
+        errs = errs + cli_check_err(file_path, line, "unexpected NUL byte")
+      }
+      i = i + 1
+    }
+    let mut le = i
+    if le > ls && str_byte(src, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(src, i) == 10 { i = i + 1 }
+
+    let raw = str_slice(src, ls, le)
+    let t = cli_trim(raw)
+    str_free(raw)
+
+    if str_len(t) > 0 {
+      if in_block == 0 && saw_header == 0 && cli_starts_with(t, "//") == 0 && cli_starts_with(t, "/*") == 0 {
+        if cli_starts_with(t, "program") != 0 || cli_starts_with(t, "system") != 0 ||
+           cli_starts_with(t, "module") != 0 || cli_starts_with(t, "domain") != 0 ||
+           cli_starts_with(t, "job ") != 0 {
+          saw_header = 1
+        } else {
+          errs = errs + cli_check_err(file_path, line, "expected unit header (program, system, module, domain, or job)")
+          saw_header = 1
+        }
+      }
+
+      if in_block == 0 && cli_starts_with(t, "//@needs") != 0 {
+        let rest = str_slice(t, 8, str_len(t))
+        errs = errs + cli_check_pragma_args(file_path, line, rest, 0)
+        str_free(rest)
+      } else if in_block == 0 && cli_starts_with(t, "//@invokes") != 0 {
+        let rest = str_slice(t, 10, str_len(t))
+        errs = errs + cli_check_pragma_args(file_path, line, rest, 0)
+        str_free(rest)
+      } else if in_block == 0 && cli_starts_with(t, "//@fails") != 0 {
+        let rest = str_slice(t, 8, str_len(t))
+        errs = errs + cli_check_pragma_args(file_path, line, rest, 1)
+        str_free(rest)
+      } else if in_block == 0 && cli_starts_with(t, "//@faults") != 0 {
+        let rest = str_slice(t, 9, str_len(t))
+        errs = errs + cli_check_pragma_args(file_path, line, rest, 1)
+        str_free(rest)
+      } else if in_block == 0 && (cli_starts_with(t, "//@pure") != 0 || cli_starts_with(t, "//@still") != 0) {
+        pending_pure = 1
+      } else if in_block == 0 && cli_starts_with(t, "//") == 0 {
+        if pending_pure != 0 && (cli_starts_with(t, "fn ") != 0 || cli_starts_with(t, "art ") != 0 ||
+            cli_starts_with(t, "export fn ") != 0 || cli_starts_with(t, "export art ") != 0) {
+          in_pure_fn = 1
+          pure_brace_base = brace
+          pending_pure = 0
+        }
+      }
+    }
+    str_free(t)
+
+    // Scan delimiters, strings, chars, comments, and direct //@pure calls
+    let mut k = ls
+    let mut in_str = 0
+    let mut in_chr = 0
+    while k < le {
+      let c = str_byte(src, k)
+      let nx = if k + 1 < le { str_byte(src, k + 1) } else { 0 }
+      if in_block != 0 {
+        if c == 42 && nx == 47 {
+          in_block = 0
+          k = k + 2
+          continue
+        }
+        k = k + 1
+        continue
+      }
+      if in_str != 0 {
+        if c == 92 && k + 1 < le { k = k + 2; continue }
+        if c == 34 { in_str = 0 }
+        k = k + 1
+        continue
+      }
+      if in_chr != 0 {
+        if c == 92 && k + 1 < le { k = k + 2; continue }
+        if c == 39 { in_chr = 0 }
+        k = k + 1
+        continue
+      }
+      if c == 47 && nx == 47 { break }
+      if c == 47 && nx == 42 { in_block = 1; k = k + 2; continue }
+      if c == 34 { in_str = 1; k = k + 1; continue }
+      if c == 39 { in_chr = 1; k = k + 1; continue }
+      if c == 40 { paren = paren + 1 }
+      if c == 41 {
+        paren = paren - 1
+        if paren < 0 { errs = errs + cli_check_err(file_path, line, "unmatched ')'"); paren = 0 }
+      }
+      if c == 91 { brack = brack + 1 }
+      if c == 93 {
+        brack = brack - 1
+        if brack < 0 { errs = errs + cli_check_err(file_path, line, "unmatched ']'"); brack = 0 }
+      }
+      if c == 123 { brace = brace + 1 }
+      if c == 125 {
+        brace = brace - 1
+        if brace < 0 {
+          errs = errs + cli_check_err(file_path, line, "unmatched '}'")
+          brace = 0
+        }
+        if in_pure_fn != 0 && brace == pure_brace_base {
+          in_pure_fn = 0
+        }
+      }
+      if in_pure_fn != 0 && cli_is_alpha(c) != 0 {
+        let id_st = k
+        while k < le && cli_is_alnum(str_byte(src, k)) != 0 {
+          k = k + 1
+        }
+        let id = str_slice(src, id_st, k)
+        if cli_starts_with(id, "r4_") != 0 {
+          errs = errs + cli_check_err(file_path, line, "pure function directly calls effectful runtime symbol")
+        }
+        str_free(id)
+        continue
+      }
+      k = k + 1
+    }
+
+    if in_str != 0 {
+      errs = errs + cli_check_err(file_path, line, "unterminated string literal")
+    }
+    if in_chr != 0 {
+      errs = errs + cli_check_err(file_path, line, "unterminated char literal")
+    }
+    line = line + 1
+  }
+
+  if in_block != 0 { errs = errs + cli_check_err(file_path, line, "unterminated block comment") }
+  if paren != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '('") }
+  if brack != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '['") }
+  if brace != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '{'") }
+  str_free(src)
+
+  if errs > 0 { return 2 }
+  io_print("OK ")
+  io_println(file_path)
+  return 0
+}
+
+// ============================================================================
+// Built-in Manifest Reader (fallback when runelle-pkg is absent)
+// Populates libs_vec, tests_vec, and returns entry_path handle (or -1).
+// ============================================================================
+
+//@needs fs, heap, io, proc
+fn cli_read_manifest(proj_dir: Int, libs_vec: Int, tests_vec: Int) -> Int {
+  let mf_path = path_join(proj_dir, "runelle.pkg")
+  let content = io_file_read(mf_path)
+  str_free(mf_path)
+  if content < 0 {
+    return -1
+  }
+  let n = str_len(content)
+  let mut i = 0
+  let mut entry_p = -1
+  while i < n {
+    let ls = i
+    while i < n && str_byte(content, i) != 10 { i = i + 1 }
+    let mut le = i
+    if le > ls && str_byte(content, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(content, i) == 10 { i = i + 1 }
+    let raw = str_slice(content, ls, le)
+    let t = cli_trim(raw)
+    str_free(raw)
+    if str_len(t) == 0 || str_byte(t, 0) == 35 {
+      str_free(t)
+      continue
+    }
+    if cli_starts_with(t, "entry =") != 0 {
+      let val_r = str_slice(t, 7, str_len(t))
+      let val = cli_trim(val_r)
+      str_free(val_r)
+      entry_p = if path_is_abs(val) != 0 { val } else { path_join(proj_dir, val) }
+    } else if cli_starts_with(t, "lib =") != 0 {
+      let val_r = str_slice(t, 5, str_len(t))
+      let val = cli_trim(val_r)
+      str_free(val_r)
+      vec_push(libs_vec, if path_is_abs(val) != 0 { val } else { path_join(proj_dir, val) })
+    } else if cli_starts_with(t, "lib ") != 0 {
+      let val_r = str_slice(t, 4, str_len(t))
+      let val = cli_trim(val_r)
+      str_free(val_r)
+      vec_push(libs_vec, if path_is_abs(val) != 0 { val } else { path_join(proj_dir, val) })
+    } else if cli_starts_with(t, "test =") != 0 {
+      let val_r = str_slice(t, 6, str_len(t))
+      let val = cli_trim(val_r)
+      str_free(val_r)
+      vec_push(tests_vec, if path_is_abs(val) != 0 { val } else { path_join(proj_dir, val) })
+    } else if cli_starts_with(t, "test ") != 0 {
+      let val_r = str_slice(t, 5, str_len(t))
+      let val = cli_trim(val_r)
+      str_free(val_r)
+      vec_push(tests_vec, if path_is_abs(val) != 0 { val } else { path_join(proj_dir, val) })
+    }
+    str_free(t)
+  }
+  str_free(content)
+  return entry_p
+}
+
+//@needs clock, fs, heap, io, proc
+fn cli_load_plan_from_pkg(ctx: Int, subcmd: Int, proj_dir: Int, libs_vec: Int, tests_vec: Int) -> Int {
+  let pkg_bin = cli_resolve_pkg_bin(ctx)
+  if pkg_bin < 0 {
+    return -2
+  }
+  let plan_path = cli_tmp_path(ctx, "plan", ".txt")
+  let ab = buf_new()
+  cli_pack_arg(ab, pkg_bin)
+  cli_pack_arg(ab, subcmd)
+  cli_pack_arg(ab, proj_dir)
+  let argv_p = buf_to_str(ab)
+  buf_free(ab)
+  let rc = r4_proc_run(argv_p, -1, plan_path)
+  str_free(argv_p)
+  str_free(pkg_bin)
+  if rc != 0 {
+    r4_proc_unlink(plan_path)
+    str_free(plan_path)
+    cli_fail("runelle-pkg plan resolution failed", proj_dir)
+  }
+  let content = io_file_read(plan_path)
+  r4_proc_unlink(plan_path)
+  str_free(plan_path)
+  if content < 0 {
+    cli_fail("failed to read resolve plan", proj_dir)
+  }
+  let n = str_len(content)
+  let mut i = 0
+  let mut entry_p = -1
+  while i < n {
+    let ls = i
+    while i < n && str_byte(content, i) != 10 { i = i + 1 }
+    let mut le = i
+    if le > ls && str_byte(content, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(content, i) == 10 { i = i + 1 }
+    let line = str_slice(content, ls, le)
+    if cli_starts_with(line, "LIB ") != 0 {
+      vec_push(libs_vec, str_slice(line, 4, str_len(line)))
+    } else if cli_starts_with(line, "ENTRY ") != 0 {
+      entry_p = str_slice(line, 6, str_len(line))
+    } else if cli_starts_with(line, "TEST ") != 0 {
+      vec_push(tests_vec, str_slice(line, 5, str_len(line)))
+    }
+    str_free(line)
+  }
+  str_free(content)
+  return entry_p
+}
+
+// ============================================================================
+// Compile & Link Helpers
+// ============================================================================
+
+//@needs heap
+fn cli_needs_agent_rt(src: Int) -> Int {
+  if str_find(src, "r4_net_") >= 0 { return 1 }
+  if str_find(src, "r4_tls_") >= 0 { return 1 }
+  if str_find(src, "r4_proc_") >= 0 { return 1 }
+  if str_find(src, "r4_poll_") >= 0 { return 1 }
+  if str_find(src, "r4_f64_") >= 0 { return 1 }
+  if str_find(src, "r4_vsys_") >= 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_needs_conc_rt(src: Int) -> Int {
+  if str_find(src, "r4_thread_") >= 0 { return 1 }
+  if str_find(src, "r4_atomic_") >= 0 { return 1 }
+  if str_find(src, "r4_mutex_") >= 0 { return 1 }
+  if str_find(src, "r4_chan_") >= 0 { return 1 }
+  if str_find(src, "r4_pool_") >= 0 { return 1 }
+  return 0
+}
+
+//@needs clock, fs, heap, io, proc
+fn cli_compile_unit(ctx: Int, libs_vec: Int, entry_file: Int, out_path: Int, target_mode: Int) -> Int {
+  let comb = buf_new()
+  let nlibs = vec_len(libs_vec)
+  let mut li = 0
+  while li < nlibs {
+    let lp = vec_get(libs_vec, li)
+    let lsrc = io_file_read(lp)
+    if lsrc < 0 { cli_fail("unreadable library file", lp) }
+    buf_push_str(comb, lsrc)
+    buf_push_byte(comb, 10)
+    str_free(lsrc)
+    li = li + 1
+  }
+  let esrc = io_file_read(entry_file)
+  if esrc < 0 { cli_fail("unreadable entry file", entry_file) }
+  buf_push_str(comb, esrc)
+  buf_push_byte(comb, 10)
+  str_free(esrc)
+  let comb_str = buf_to_str(comb)
+  buf_free(comb)
+
+  let src_tmp = cli_tmp_path(ctx, "src", ".runelle")
+  if io_file_write(src_tmp, comb_str) != 0 {
+    cli_fail("failed to write combined source temp file", src_tmp)
+  }
+
+  let compiler = cli_resolve_compiler(ctx, target_mode)
+  let obj_ext = if target_mode == 2 { ".obj" } else if target_mode == 5 { ".ptx" } else { ".o" }
+  let emit_direct = (target_mode >= 2) || (cli_ends_with(out_path, ".o") != 0)
+  let obj_path = if emit_direct != 0 { str_from_lit(out_path) } else { cli_tmp_path(ctx, "obj", obj_ext) }
+
+  // Ensure output parent directory exists
+  let out_dir = path_dirname(out_path)
+  if str_len(out_dir) > 0 && str_eq(out_dir, ".") == 0 {
+    cli_mkdir_p(out_dir)
+  }
+  str_free(out_dir)
+
+  let ab = buf_new()
+  cli_pack_arg(ab, compiler)
+  if target_mode == 4 {
+    cli_pack_arg(ab, "--format")
+    cli_pack_arg(ab, "macho")
+  }
+  let argv_c = buf_to_str(ab)
+  buf_free(ab)
+
+  let rc = r4_proc_run(argv_c, src_tmp, obj_path)
+  str_free(argv_c)
+  str_free(compiler)
+  r4_proc_unlink(src_tmp)
+  str_free(src_tmp)
+  if rc != 0 {
+    if emit_direct == 0 { r4_proc_unlink(obj_path) }
+    str_free(obj_path)
+    str_free(comb_str)
+    cli_fail("compilation failed", entry_file)
+  }
+
+  if emit_direct != 0 {
+    str_free(obj_path)
+    str_free(comb_str)
+    return 0
+  }
+
+  let rt_obj = cli_resolve_runtime_obj(ctx)
+  let lb = buf_new()
+  cli_pack_arg(lb, r4_get32(ctx, 6))
+  cli_pack_arg(lb, rt_obj)
+  let need_agent = cli_needs_agent_rt(comb_str)
+  let need_conc = cli_needs_conc_rt(comb_str)
+  if need_agent != 0 {
+    let agent_obj = cli_find_tool(ctx, "runtime-stage4-agent-portable.o")
+    if agent_obj >= 0 {
+      cli_pack_arg(lb, agent_obj)
+      str_free(agent_obj)
+    }
+  }
+  if need_conc != 0 {
+    let conc_obj = cli_find_tool(ctx, "runtime-stage4-concurrency.o")
+    if conc_obj >= 0 {
+      cli_pack_arg(lb, conc_obj)
+      str_free(conc_obj)
+    }
+  }
+  cli_pack_arg(lb, obj_path)
+  cli_pack_arg(lb, "-Wl,-z,noexecstack")
+  cli_pack_arg(lb, "-o")
+  cli_pack_arg(lb, out_path)
+  if need_agent != 0 { cli_pack_arg(lb, "-lm") }
+  if need_conc != 0 { cli_pack_arg(lb, "-lpthread") }
+  let argv_l = buf_to_str(lb)
+  buf_free(lb)
+
+  let lrc = r4_proc_run(argv_l, -1, -1)
+  str_free(argv_l)
+  str_free(rt_obj)
+  r4_proc_unlink(obj_path)
+  str_free(obj_path)
+  str_free(comb_str)
+  if lrc != 0 {
+    cli_fail("linking failed", out_path)
+  }
+  return 0
+}
+
+// ============================================================================
+// Subcommands: build, run, test, pkg
+// ============================================================================
+
+//@needs fs, heap, io, proc
+fn cli_is_project_dir(target: Int) -> Int {
+  let mf = path_join(target, "runelle.pkg")
+  let ok = io_file_exists(mf)
+  str_free(mf)
+  return ok
+}
+
+//@needs clock, fs, heap, io, proc
+fn cli_cmd_build(ctx: Int, target: Int, out_arg: Int, target_mode: Int, libs_vec: Int) -> Int {
+  let is_dir = cli_is_project_dir(target)
+  let mut entry_p = -1
+  if is_dir != 0 {
+    let dummy_tests = vec_new()
+    entry_p = cli_load_plan_from_pkg(ctx, "resolve", target, libs_vec, dummy_tests)
+    if entry_p == -2 {
+      entry_p = cli_read_manifest(target, libs_vec, dummy_tests)
+    }
+    vec_free(dummy_tests)
+    if entry_p < 0 {
+      cli_fail("manifest missing 'entry' field", target)
+    }
+  } else {
+    entry_p = str_from_lit(target)
+  }
+
+  let mut out_path = out_arg
+  let mut owns_out = 0
+  if out_path < 0 || str_len(out_path) == 0 {
+    if is_dir != 0 {
+      let base = path_basename(target)
+      let tdir = path_join(target, "target")
+      out_path = path_join(tdir, base)
+      str_free(tdir)
+      str_free(base)
+    } else {
+      let base = path_basename(entry_p)
+      let ext = if target_mode == 2 { ".obj" } else if target_mode == 5 { ".ptx" } else { ".out" }
+      let b2 = buf_new()
+      if cli_ends_with(base, ".runelle") != 0 {
+        buf_push_slice(b2, base, 0, str_len(base) - 8)
+      } else {
+        buf_push_str(b2, base)
+      }
+      buf_push_str(b2, ext)
+      out_path = buf_to_str(b2)
+      buf_free(b2)
+      str_free(base)
+    }
+    owns_out = 1
+  }
+
+  cli_compile_unit(ctx, libs_vec, entry_p, out_path, target_mode)
+  if owns_out != 0 { str_free(out_path) }
+  str_free(entry_p)
+  return 0
+}
+
+//@needs clock, fs, heap, io, proc
+fn cli_cmd_run(ctx: Int, target: Int, target_mode: Int, libs_vec: Int, prog_args: Int) -> Int {
+  let run_bin = cli_tmp_path(ctx, "run", "")
+  cli_cmd_build(ctx, target, run_bin, target_mode, libs_vec)
+  let ab = buf_new()
+  cli_pack_arg(ab, run_bin)
+  let nargs = vec_len(prog_args)
+  let mut i = 0
+  while i < nargs {
+    cli_pack_arg(ab, vec_get(prog_args, i))
+    i = i + 1
+  }
+  let argv_p = buf_to_str(ab)
+  buf_free(ab)
+  let rc = r4_proc_run(argv_p, -1, -1)
+  str_free(argv_p)
+  r4_proc_unlink(run_bin)
+  str_free(run_bin)
+  return rc
+}
+
+//@needs clock, fs, heap, io, proc
+fn cli_cmd_test(ctx: Int, proj_dir: Int, target_mode: Int) -> Int {
+  let libs_vec = vec_new()
+  let tests_vec = vec_new()
+  let prc = cli_load_plan_from_pkg(ctx, "resolve-tests", proj_dir, libs_vec, tests_vec)
+  if prc == -2 {
+    cli_read_manifest(proj_dir, libs_vec, tests_vec)
+  }
+  let ntests = vec_len(tests_vec)
+  if ntests == 0 {
+    vec_free(libs_vec)
+    vec_free(tests_vec)
+    cli_fail("no tests declared in manifest", proj_dir)
+  }
+
+  let mut passed = 0
+  let mut failed = 0
+  let mut ti = 0
+  while ti < ntests {
+    let tp = vec_get(tests_vec, ti)
+    let tbin = cli_tmp_path(ctx, "test", "")
+    cli_compile_unit(ctx, libs_vec, tp, tbin, target_mode)
+    let ab = buf_new()
+    cli_pack_arg(ab, tbin)
+    let argv_p = buf_to_str(ab)
+    buf_free(ab)
+    let rc = r4_proc_run(argv_p, -1, -1)
+    str_free(argv_p)
+    r4_proc_unlink(tbin)
+    str_free(tbin)
+    if rc == 0 {
+      io_print("PASS ")
+      io_println(tp)
+      passed = passed + 1
+    } else {
+      io_eprint("FAIL ")
+      io_eprint(tp)
+      io_eprint(" (exit ")
+      let rcs = str_from_i32(rc)
+      io_eprint(rcs)
+      str_free(rcs)
+      io_eprint(")\n")
+      failed = failed + 1
+    }
+    ti = ti + 1
+  }
+
+  io_print("runelle test summary: ")
+  let ps = str_from_i32(passed)
+  let ts = str_from_i32(ntests)
+  io_print(ps)
+  io_print("/")
+  io_print(ts)
+  io_println(" passed")
+  str_free(ps)
+  str_free(ts)
+  vec_free(libs_vec)
+  vec_free(tests_vec)
+  if failed > 0 { return 1 }
+  return 0
+}
+
+//@needs fs, heap, io, proc
+fn cli_cmd_pkg(ctx: Int, args_vec: Int) -> Int {
+  let pkg_bin = cli_resolve_pkg_bin(ctx)
+  if pkg_bin < 0 {
+    cli_fail("native package manager 'runelle-pkg' not found in bin dir", r4_get32(ctx, 0))
+  }
+  let ab = buf_new()
+  cli_pack_arg(ab, pkg_bin)
+  let n = vec_len(args_vec)
+  let mut i = 0
+  while i < n {
+    cli_pack_arg(ab, vec_get(args_vec, i))
+    i = i + 1
+  }
+  let argv_p = buf_to_str(ab)
+  buf_free(ab)
+  let rc = r4_proc_run(argv_p, -1, -1)
+  str_free(argv_p)
+  str_free(pkg_bin)
+  return rc
+}
+
+// ============================================================================
+// Entry Point
+// ============================================================================
+
+//@needs clock, env, fs, heap, io, proc
+fn main() -> Int {
+  let argc = io_argc()
+  let argv0 = if argc > 0 { io_argv(0) } else { str_from_lit("runelle") }
+  let ctx = cli_ctx_new(argv0)
+  str_free(argv0)
+
+  if argc < 2 {
+    cli_cmd_help()
+    return 2
+  }
+
+  let mut i = 1
+  let mut cmd = -1
+  while i < argc {
+    let a = io_argv(i)
+    if str_eq(a, "--bin-dir") != 0 || str_eq(a, "--toolchain-dir") != 0 {
+      if i + 1 >= argc { cli_fail("missing value for --bin-dir", "") }
+      i = i + 1
+      r4_set32(ctx, 0, io_argv(i))
+    } else if str_eq(a, "--rc4") != 0 {
+      if i + 1 >= argc { cli_fail("missing value for --rc4", "") }
+      i = i + 1
+      r4_set32(ctx, 1, io_argv(i))
+    } else if str_eq(a, "--runtime-obj") != 0 {
+      if i + 1 >= argc { cli_fail("missing value for --runtime-obj", "") }
+      i = i + 1
+      r4_set32(ctx, 2, io_argv(i))
+    } else if str_eq(a, "--pkg-bin") != 0 {
+      if i + 1 >= argc { cli_fail("missing value for --pkg-bin", "") }
+      i = i + 1
+      r4_set32(ctx, 3, io_argv(i))
+    } else if str_eq(a, "-h") != 0 || str_eq(a, "--help") != 0 {
+      str_free(a)
+      return cli_cmd_help()
+    } else if str_eq(a, "-V") != 0 || str_eq(a, "--version") != 0 {
+      str_free(a)
+      return cli_cmd_version()
+    } else {
+      cmd = a
+      i = i + 1
+      break
+    }
+    str_free(a)
+    i = i + 1
+  }
+
+  if cmd < 0 {
+    return cli_cmd_help()
+  }
+
+  if str_eq(cmd, "version") != 0 {
+    return cli_cmd_version()
+  }
+  if str_eq(cmd, "help") != 0 {
+    return cli_cmd_help()
+  }
+
+  if str_eq(cmd, "init") != 0 {
+    let mut dir_arg = -1
+    let mut name_arg = -1
+    let mut use_spell = 0
+    while i < argc {
+      let a = io_argv(i)
+      if str_eq(a, "--spell") != 0 {
+        use_spell = 1
+      } else if str_eq(a, "-h") != 0 || str_eq(a, "--help") != 0 {
+        return cli_cmd_help()
+      } else if dir_arg < 0 {
+        dir_arg = a
+      } else if name_arg < 0 {
+        name_arg = a
+      } else {
+        cli_fail("unexpected argument to init", a)
+      }
+      i = i + 1
+    }
+    if dir_arg < 0 || name_arg < 0 {
+      cli_fail("usage: runelle init <dir> <name> [--spell]", "")
+    }
+    return cli_cmd_init(dir_arg, name_arg, use_spell)
+  }
+
+  if str_eq(cmd, "fmt") != 0 {
+    let mut file_arg = -1
+    let mut check_only = 0
+    while i < argc {
+      let a = io_argv(i)
+      if str_eq(a, "--check") != 0 {
+        check_only = 1
+      } else if file_arg < 0 {
+        file_arg = a
+      } else {
+        cli_fail("unexpected argument to fmt", a)
+      }
+      i = i + 1
+    }
+    if file_arg < 0 { cli_fail("usage: runelle fmt <file> [--check]", "") }
+    let rc = cli_cmd_fmt(file_arg, check_only)
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  if str_eq(cmd, "doc") != 0 {
+    if i >= argc { cli_fail("usage: runelle doc <file>", "") }
+    return cli_cmd_doc(io_argv(i))
+  }
+
+  if str_eq(cmd, "check") != 0 {
+    if i >= argc { cli_fail("usage: runelle check <file>", "") }
+    let rc = cli_cmd_check(io_argv(i))
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  if str_eq(cmd, "build") != 0 {
+    let mut target = -1
+    let mut out_arg = -1
+    let mut target_mode = 0
+    let libs_vec = vec_new()
+    while i < argc {
+      let a = io_argv(i)
+      if str_eq(a, "-o") != 0 || str_eq(a, "--out") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for -o", "") }
+        i = i + 1
+        out_arg = io_argv(i)
+      } else if str_eq(a, "--lib") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --lib", "") }
+        i = i + 1
+        vec_push(libs_vec, io_argv(i))
+      } else if str_eq(a, "--bin-dir") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --bin-dir", "") }
+        i = i + 1
+        r4_set32(ctx, 0, io_argv(i))
+      } else if str_eq(a, "--rc4") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --rc4", "") }
+        i = i + 1
+        r4_set32(ctx, 1, io_argv(i))
+      } else if str_eq(a, "--runtime-obj") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --runtime-obj", "") }
+        i = i + 1
+        r4_set32(ctx, 2, io_argv(i))
+      } else if str_eq(a, "--opt") != 0 || str_eq(a, "--fast") != 0 {
+        target_mode = 1
+      } else if str_eq(a, "--win64") != 0 {
+        target_mode = 2
+      } else if str_eq(a, "--arm64") != 0 {
+        target_mode = 3
+      } else if str_eq(a, "--arm64-macho") != 0 {
+        target_mode = 4
+      } else if str_eq(a, "--ptx") != 0 {
+        target_mode = 5
+      } else if target < 0 {
+        target = a
+      } else {
+        cli_fail("unexpected argument to build", a)
+      }
+      i = i + 1
+    }
+    if target < 0 { cli_fail("usage: runelle build <file-or-dir> [-o <out>]", "") }
+    cli_cmd_build(ctx, target, out_arg, target_mode, libs_vec)
+    vec_free(libs_vec)
+    return 0
+  }
+
+  if str_eq(cmd, "run") != 0 {
+    let mut target = -1
+    let mut target_mode = 0
+    let libs_vec = vec_new()
+    let prog_args = vec_new()
+    let mut after_dd = 0
+    while i < argc {
+      let a = io_argv(i)
+      if after_dd != 0 {
+        vec_push(prog_args, a)
+      } else if str_eq(a, "--") != 0 {
+        after_dd = 1
+      } else if str_eq(a, "--lib") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --lib", "") }
+        i = i + 1
+        vec_push(libs_vec, io_argv(i))
+      } else if str_eq(a, "--bin-dir") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --bin-dir", "") }
+        i = i + 1
+        r4_set32(ctx, 0, io_argv(i))
+      } else if str_eq(a, "--rc4") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --rc4", "") }
+        i = i + 1
+        r4_set32(ctx, 1, io_argv(i))
+      } else if str_eq(a, "--runtime-obj") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --runtime-obj", "") }
+        i = i + 1
+        r4_set32(ctx, 2, io_argv(i))
+      } else if str_eq(a, "--opt") != 0 || str_eq(a, "--fast") != 0 {
+        target_mode = 1
+      } else if target < 0 {
+        target = a
+      } else {
+        cli_fail("pass program arguments after '--'", a)
+      }
+      i = i + 1
+    }
+    if target < 0 { target = str_from_lit(".") }
+    let rc = cli_cmd_run(ctx, target, target_mode, libs_vec, prog_args)
+    vec_free(libs_vec)
+    vec_free(prog_args)
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  if str_eq(cmd, "test") != 0 {
+    let mut proj_dir = -1
+    let mut target_mode = 0
+    while i < argc {
+      let a = io_argv(i)
+      if str_eq(a, "--bin-dir") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --bin-dir", "") }
+        i = i + 1
+        r4_set32(ctx, 0, io_argv(i))
+      } else if str_eq(a, "--opt") != 0 || str_eq(a, "--fast") != 0 {
+        target_mode = 1
+      } else if proj_dir < 0 {
+        proj_dir = a
+      } else {
+        cli_fail("unexpected argument to test", a)
+      }
+      i = i + 1
+    }
+    if proj_dir < 0 { proj_dir = str_from_lit(".") }
+    let rc = cli_cmd_test(ctx, proj_dir, target_mode)
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  if str_eq(cmd, "pkg") != 0 {
+    let pkg_args = vec_new()
+    while i < argc {
+      vec_push(pkg_args, io_argv(i))
+      i = i + 1
+    }
+    let rc = cli_cmd_pkg(ctx, pkg_args)
+    vec_free(pkg_args)
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  cli_fail("unknown subcommand", cmd)
+  return 2
+}

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const STDLIB_DIR = path.resolve(__dirname, '../../stdlib');
+const STDLIB_STAGE4_DIR = path.resolve(STDLIB_DIR, 'stage4');
 
 const STDLIB_MODULE_META = Object.freeze({
   ascii: {
@@ -126,6 +127,111 @@ const STDLIB_MODULE_META = Object.freeze({
 });
 
 const STDLIB_MODULE_NAMES = Object.freeze(Object.keys(STDLIB_MODULE_META));
+
+const STDLIB_STAGE4_MODULE_META = Object.freeze({
+  buf: {
+    file: 'stdlib/stage4/buf.runelle',
+    summary: 'Growable checked byte buffer / string builder (`buf_new`, `buf_push_str`, `buf_push_byte`, `buf_push_i32`, `buf_to_str`).',
+    capabilities: ['heap'],
+  },
+  cdp: {
+    file: 'stdlib/stage4/cdp.runelle',
+    summary: 'Chrome DevTools Protocol (CDP) browser automation client built on HTTP, WebSocket, and JSON DOM.',
+    capabilities: ['clock', 'heap', 'net'],
+  },
+  hash: {
+    file: 'stdlib/stage4/hash.runelle',
+    summary: 'Deterministic FNV-1a 32-bit and full FIPS 180-4 SHA-256 hashing (`sha256_hex`, `fnv1a32`).',
+    capabilities: ['heap'],
+  },
+  hashmap: {
+    file: 'stdlib/stage4/hashmap.runelle',
+    summary: 'Open-addressing checked hash maps for `Int -> Int` (`map_*`) and owned `Str -> Int` (`smap_*`) with tombstones and 2x resizing.',
+    capabilities: ['heap'],
+  },
+  html: {
+    file: 'stdlib/stage4/html.runelle',
+    summary: 'Streaming HTML tokenizer and DOM node query utilities.',
+    capabilities: ['heap'],
+  },
+  http: {
+    file: 'stdlib/stage4/http.runelle',
+    summary: 'HTTP/1.1 client/parser, chunked transfer decoding, TLS 1.3 transport, and SSE streaming.',
+    capabilities: ['heap', 'net'],
+  },
+  io: {
+    file: 'stdlib/stage4/io.runelle',
+    summary: 'OS file I/O, directory creation, CLI args, environment variables, monotonic clock/sleep, and stdio printing.',
+    capabilities: ['clock', 'env', 'fs', 'io'],
+  },
+  json_dom: {
+    file: 'stdlib/stage4/json_dom.runelle',
+    summary: 'Dynamic JSON parser, DOM query/builder, and canonical serializer.',
+    capabilities: ['heap'],
+  },
+  mcp: {
+    file: 'stdlib/stage4/mcp.runelle',
+    summary: 'Model Context Protocol (MCP) JSON-RPC 2.0 client & server over stdio/subprocess pipes.',
+    capabilities: ['heap', 'io', 'proc'],
+  },
+  media: {
+    file: 'stdlib/stage4/media.runelle',
+    summary: 'Overflow-free integer WAV PCM16 synthesis, RGBA framebuffer drawing, P6 PPM export, and optional SDL2 probe.',
+    capabilities: ['heap', 'media'],
+  },
+  mem: {
+    file: 'stdlib/stage4/mem.runelle',
+    summary: 'Safe generation-checked managed heap wrappers (`alloc`, `realloc`, `free`, `len`, `get8`, `set8`, `get32`, `set32`, `copy`).',
+    capabilities: ['heap'],
+  },
+  model_check: {
+    file: 'stdlib/stage4/model_check.runelle',
+    summary: 'Pure-Runelle bounded finite-state model checker with BFS shortest-trace reconstruction and HashMap dedup.',
+    capabilities: ['heap', 'io'],
+  },
+  net: {
+    file: 'stdlib/stage4/net.runelle',
+    summary: 'POSIX loopback TCP socket listener, acceptor, client connector, send/recv, and close primitives.',
+    capabilities: ['net'],
+  },
+  path: {
+    file: 'stdlib/stage4/path.runelle',
+    summary: 'Safe POSIX path normalization, join, dirname, basename, and absolute-path checks.',
+    capabilities: ['heap'],
+  },
+  prop_test: {
+    file: 'stdlib/stage4/prop_test.runelle',
+    summary: 'Pure-Runelle deterministic property-based testing and shrinking harness (splitmix32 PRNG).',
+    capabilities: ['heap', 'io'],
+  },
+  str: {
+    file: 'stdlib/stage4/str.runelle',
+    summary: 'Dynamic safe byte strings (`str_from_lit`, `str_len`, `str_byte`, `str_concat`, `str_eq`, `str_slice`, `str_find`, `str_from_i32`, `str_to_i32`).',
+    capabilities: ['heap'],
+  },
+  sync: {
+    file: 'stdlib/stage4/sync.runelle',
+    summary: 'Atomics, checked mutexes, and bounded MPMC channels built on portable C11 threads.',
+    capabilities: ['thread'],
+  },
+  thread: {
+    file: 'stdlib/stage4/thread.runelle',
+    summary: 'Native OS threads and bounded worker pool (`thread_spawn`, `thread_join`, `pool_*`).',
+    capabilities: ['thread'],
+  },
+  vec: {
+    file: 'stdlib/stage4/vec.runelle',
+    summary: 'Growable checked dynamic `Int32` vector (`vec_new`, `vec_push`, `vec_pop`, `vec_get`, `vec_set`, `vec_len`).',
+    capabilities: ['heap'],
+  },
+  ws: {
+    file: 'stdlib/stage4/ws.runelle',
+    summary: 'RFC 6455 WebSocket client with pure-Runelle SHA-1, Base64, and frame masking.',
+    capabilities: ['clock', 'heap', 'net'],
+  },
+});
+
+const STDLIB_STAGE4_MODULE_NAMES = Object.freeze(Object.keys(STDLIB_STAGE4_MODULE_META));
 
 const KEYWORD_DOCS = Object.freeze({
   // Unit headers
@@ -477,6 +583,112 @@ const KEYWORD_DOCS = Object.freeze({
     summary: 'Boolean literal `false: Bool`.',
     detail: 'Constant of type `Bool`.',
   },
+  // Stage-4 & GPU kernel keywords
+  while: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 control flow',
+    summary: 'Imperative conditional loop (`while cond { ... }`) with `break` and `continue` support.',
+    detail: 'Available in Stage-4 native programs compiled by `rc4_3`, `rc4opt_3`, `rc4-win64`, and `rc4-arm64`.',
+  },
+  break: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 control flow',
+    summary: 'Exits the innermost enclosing `while` loop.',
+    detail: 'Supported in Stage-4 native programs.',
+  },
+  continue: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 control flow',
+    summary: 'Skips the remainder of the current `while` loop iteration and re-evaluates the condition.',
+    detail: 'Supported in Stage-4 native programs.',
+  },
+  mut: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 mutability modifier',
+    summary: 'Marks a local binding mutable (`let mut x = 0` / `bind mut x = 0`).',
+    detail: 'Mutated via `x = expr` or `set x = expr`.',
+  },
+  set: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 assignment',
+    summary: 'Reassigns a mutable local binding (`set x = expr`).',
+    detail: 'Common in Stage-4 and Spell-style imperative code.',
+  },
+  extern: {
+    dialect: 'shared',
+    counterpart: null,
+    category: 'Stage-4 FFI declaration',
+    summary: 'Declares an external C runtime function (`extern fn r4_alloc(bytes: Int) -> Int` or `extern art ...`).',
+    detail: 'Tracked automatically by `tools/verify/effect-check.js` for capability and fault verification.',
+  },
+  aspect: {
+    dialect: 'spell',
+    counterpart: 'enum',
+    category: 'type declaration',
+    summary: 'Declares a tagged sum type in Stage-4 spell-like syntax (`aspect Name { Variant, ... }`).',
+    detail: 'Spell dialect counterpart of `enum` (also spelled `element` in Stage-3).',
+  },
+  kernel: {
+    dialect: 'standard',
+    counterpart: 'incantation',
+    category: 'GPU kernel modifier',
+    summary: 'Declares a checked GPU kernel compiled directly to PTX 8.0+ (`kernel fn name(...) -> i32 { ... }`).',
+    detail: 'Standard dialect counterpart of spell keyword `incantation`. Compiled by `runellec-ptx`.',
+  },
+  incantation: {
+    dialect: 'spell',
+    counterpart: 'kernel',
+    category: 'GPU kernel modifier',
+    summary: 'Declares a checked GPU kernel in spell-like syntax (`incantation art name(...) -> i32 { ... }`).',
+    detail: 'Spell dialect counterpart of standard keyword `kernel`. Compiled by `runellec-ptx`.',
+  },
+  '//@needs': {
+    dialect: 'shared',
+    counterpart: '//@invokes',
+    category: 'effect pragma',
+    summary: 'Declares allowed runtime capabilities on a Stage-4 function (`//@needs fs, net, clock, heap, io, media, proc, env, thread`).',
+    detail: 'Verified statically and transitively by `tools/verify/effect-check.js` and live LSP diagnostics.',
+  },
+  '//@invokes': {
+    dialect: 'spell',
+    counterpart: '//@needs',
+    category: 'effect pragma',
+    summary: 'Spell alias for `//@needs` declaring allowed runtime capabilities on a function.',
+    detail: 'Verified statically and transitively by `tools/verify/effect-check.js`.',
+  },
+  '//@pure': {
+    dialect: 'shared',
+    counterpart: '//@still',
+    category: 'effect pragma',
+    summary: 'Asserts a Stage-4 function transitively invokes zero side-effecting capabilities.',
+    detail: 'Any transitive call to an effectful extern triggers a `PureViolation` diagnostic.',
+  },
+  '//@still': {
+    dialect: 'spell',
+    counterpart: '//@pure',
+    category: 'effect pragma',
+    summary: 'Spell alias for `//@pure` asserting zero transitive runtime capabilities.',
+    detail: 'Any transitive call to an effectful extern triggers a `PureViolation` diagnostic.',
+  },
+  '//@fails': {
+    dialect: 'shared',
+    counterpart: '//@faults',
+    category: 'effect pragma',
+    summary: 'Declares allowed trap/fault classes (`//@fails overflow, div0, bounds, geis, io, abort`).',
+    detail: 'Verified transitively by `tools/verify/effect-check.js` and live LSP diagnostics.',
+  },
+  '//@faults': {
+    dialect: 'spell',
+    counterpart: '//@fails',
+    category: 'effect pragma',
+    summary: 'Spell alias for `//@fails` declaring allowed trap/fault classes.',
+    detail: 'Verified transitively by `tools/verify/effect-check.js`.',
+  },
 });
 
 const BUILTIN_DOCS = Object.freeze({
@@ -499,6 +711,41 @@ const BUILTIN_DOCS = Object.freeze({
     signature: 'fn div(a: Int, b: Int) -> Int',
     summary: 'Checked signed 32-bit truncated integer division (`a / b`).',
     detail: 'Traps with `Division` when `b == 0` and with `Overflow` for `-2147483648 / -1`.',
+  },
+  rem: {
+    signature: 'fn rem(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit truncated remainder (`a % b`).',
+    detail: 'Traps on division by zero or `INT32_MIN % -1`.',
+  },
+  mod: {
+    signature: 'fn mod(a: Int, b: Int) -> Int',
+    summary: 'Checked signed 32-bit modulo (`a % b`).',
+    detail: 'Traps on division by zero or `INT32_MIN % -1`.',
+  },
+  band: {
+    signature: 'fn band(a: Int, b: Int) -> Int',
+    summary: 'Bitwise AND on 32-bit integers (`a & b`).',
+    detail: 'Pure operation (zero capabilities, zero faults).',
+  },
+  bor: {
+    signature: 'fn bor(a: Int, b: Int) -> Int',
+    summary: 'Bitwise OR on 32-bit integers (`a | b`).',
+    detail: 'Pure operation (zero capabilities, zero faults).',
+  },
+  bxor: {
+    signature: 'fn bxor(a: Int, b: Int) -> Int',
+    summary: 'Bitwise XOR on 32-bit integers (`a ^ b`).',
+    detail: 'Pure operation (zero capabilities, zero faults).',
+  },
+  shl: {
+    signature: 'fn shl(a: Int, n: Int) -> Int',
+    summary: 'Logical left shift (`a << n`).',
+    detail: 'Pure bitwise shift operation.',
+  },
+  shr: {
+    signature: 'fn shr(a: Int, n: Int) -> Int',
+    summary: 'Right shift (`a >> n`).',
+    detail: 'Pure bitwise shift operation.',
   },
   lt: {
     signature: 'fn lt(a: Int, b: Int) -> Bool',
@@ -578,23 +825,66 @@ const TYPE_DOCS = Object.freeze({
   Bytes: 'Read-only bounded byte buffer (0–256 bytes). Enabled via `program input Bytes` or `system input Bytes`.',
   String: 'Bounded single-line UTF-8 text (max 4,096 bytes) with `${expr}` interpolation. Enabled via `strings` header flag.',
   Self: 'Placeholder for the implementing concrete type inside a `trait` method signature.',
-  Result: 'Job return container `Result<Owned<PrivateText>, Fault>`.',
+  Result: 'Result container `Result<T, E>` (in Stage-4.5 generics) or `Result<Owned<PrivateText>, Fault>` (in host `job` units).',
+  Option: 'Generic optional value `Option<T>` (`Some(v)` or `None`).',
+  Some: 'Present-value constructor `Some(v)` for `Option<T>`.',
+  None: 'Empty-value constructor `None` for `Option<T>`.',
+  Fn: 'First-class function value type `Fn(A, ...) -> R` lowered safely via defunctionalization.',
   Owned: 'Linear ownership wrapper `Owned<PrivateText>` enforcing move-only resource safety in host `job` units.',
   PrivateText: 'Protected text payload handled through linear `Owned<PrivateText>` bindings in host `job` units.',
   Fault: 'Structured Runelle failure value returned in the `Err` branch of a host `job` `Result`.',
   Host: 'Host capability namespace (`Host.Read<Text>`, `Host.Read<Snapshot>`, `Host.Transform<Compare>`, `Host.Notify<Completion>`).',
-  Ok: 'Success constructor `Ok(move value)` for a host `job` `Result`.',
-  Err: 'Error constructor for a host `job` `Result`.',
+  Ok: 'Success constructor `Ok(value)` for `Result`.',
+  Err: 'Error constructor `Err(err)` for `Result`.',
+  i32: 'Signed 32-bit integer type used in checked `@gpu` PTX kernels.',
+  u32: 'Unsigned 32-bit integer type used in checked `@gpu` PTX kernels.',
+  f32: 'Strict IEEE-754 RN binary32 floating-point type (zero fused multiply-add, zero flush-to-zero) used in PTX kernels.',
+  LaneI32: '16-byte GPU kernel result lane `{ value: s32, status: s32, fault_index: s32, pad: s32 }`.',
+  LaneF32: '16-byte GPU kernel result lane `{ bits: b32, status: s32, fault_index: s32, pad: s32 }`.',
 });
 
 let cachedCatalog = null;
+let cachedStage4ExportIndex = null;
+let stage4EffectsComputed = false;
+let effectCheckModule = null;
 
-function parseModuleQuick(source, modName, meta, uri) {
+function getEffectCheck() {
+  if (!effectCheckModule) {
+    effectCheckModule = require('../verify/effect-check');
+  }
+  return effectCheckModule;
+}
+
+function collectLeadingDocComment(lines, declLineIdx) {
+  const docLines = [];
+  const pragmas = [];
+  for (let i = declLineIdx - 1; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      if (docLines.length > 0 || pragmas.length > 0) break;
+      continue;
+    }
+    if (trimmed.startsWith('//@')) {
+      pragmas.unshift(trimmed);
+      continue;
+    }
+    if (trimmed.startsWith('//')) {
+      docLines.unshift(trimmed.replace(/^\/\/\/?\s?/, ''));
+      continue;
+    }
+    break;
+  }
+  return { doc: docLines.join(' ').trim(), pragmas };
+}
+
+function parseModuleQuick(source, modName, meta, uri, tier = 'core') {
   const lines = source.split(/\r?\n/);
   const imports = [];
   const exportsMap = new Map();
   const internals = new Map();
+  const externs = new Map();
   const structs = new Map();
+  const enums = new Map();
   const constants = new Map();
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -604,7 +894,7 @@ function parseModuleQuick(source, modName, meta, uri) {
       if (!imports.includes(impMatch[1])) imports.push(impMatch[1]);
       continue;
     }
-    const constMatch = /^\s*(const|rune)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)\s*=\s*([^;]+);/.exec(line);
+    const constMatch = /^\s*(const|rune)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)\s*=\s*([^;]+);?/.exec(line);
     if (constMatch) {
       const [, kw, name, type, value] = constMatch;
       const character = line.indexOf(name, line.indexOf(kw) + kw.length);
@@ -620,7 +910,7 @@ function parseModuleQuick(source, modName, meta, uri) {
       });
       continue;
     }
-    const structMatch = /^\s*(struct|form)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/.exec(line);
+    const structMatch = /^\s*(struct|form)\s+([A-Za-z_]\w*)(?:<[^>]*>)?\s*\(([^)]*)\)/.exec(line);
     if (structMatch) {
       const [, kw, name, rawFields] = structMatch;
       const character = line.indexOf(name, line.indexOf(kw) + kw.length);
@@ -643,11 +933,51 @@ function parseModuleQuick(source, modName, meta, uri) {
       });
       continue;
     }
-    const fnMatch = /^\s*(export\s+)?(fn|art)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*->\s*([A-Za-z_]\w*)/.exec(line);
-    if (fnMatch) {
-      const [, expRaw, kw, name, rawParams, returnType] = fnMatch;
-      const exported = Boolean(expRaw);
-      const kwPos = line.indexOf(kw, expRaw ? line.indexOf('export') + 6 : 0);
+    const bracedStructMatch = /^\s*(struct|form)\s+([A-Za-z_]\w*)(?:<[^>]*>)?\s*\{/.exec(line);
+    if (bracedStructMatch) {
+      const [, kw, name] = bracedStructMatch;
+      const character = line.indexOf(name, line.indexOf(kw) + kw.length);
+      const fields = [];
+      for (let k = lineIdx; k < Math.min(lines.length, lineIdx + 64); k++) {
+        const bodySlice = k === lineIdx ? lines[k].slice(lines[k].indexOf('{') + 1) : lines[k];
+        const endPos = bodySlice.indexOf('}');
+        const chunk = endPos >= 0 ? bodySlice.slice(0, endPos) : bodySlice;
+        for (const part of chunk.split(/[,\n]/)) {
+          const fm = /^\s*([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*(?:<[^>]+>)?)/.exec(part);
+          if (fm) fields.push({ name: fm[1], type: fm[2] });
+        }
+        if (endPos >= 0) break;
+      }
+      structs.set(name, {
+        name,
+        keyword: kw,
+        fields,
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `${kw} ${name} { ${fields.map(f => `${f.name}: ${f.type}`).join(', ')} }`,
+      });
+      continue;
+    }
+    const enumMatch = /^\s*(enum|element|aspect)\s+([A-Za-z_]\w*)(?:<[^>]*>)?\s*[({]/.exec(line);
+    if (enumMatch) {
+      const [, kw, name] = enumMatch;
+      const character = line.indexOf(name, line.indexOf(kw) + kw.length);
+      enums.set(name, {
+        name,
+        keyword: kw,
+        variants: [],
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `${kw} ${name}`,
+      });
+      continue;
+    }
+    const extMatch = /^\s*extern\s+(fn|art)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*([A-Za-z_]\w*))?/.exec(line);
+    if (extMatch) {
+      const [, kw, name, rawParams, returnType = 'Int'] = extMatch;
+      const kwPos = line.indexOf(kw, line.indexOf('extern') + 6);
       const character = line.indexOf(name, kwPos + kw.length);
       const params = rawParams
         .split(',')
@@ -657,12 +987,49 @@ function parseModuleQuick(source, modName, meta, uri) {
           const [pname, ptype] = p.split(':').map(x => x.trim());
           return { name: pname, type: ptype || 'Int' };
         });
-      const sigPrefix = exported ? `export ${kw}` : kw;
+      externs.set(name, {
+        name,
+        moduleName: modName,
+        moduleFile: meta.file,
+        uri,
+        keyword: kw,
+        exported: false,
+        isExtern: true,
+        params,
+        returnType,
+        line: lineIdx,
+        character,
+        endCharacter: character + name.length,
+        signature: `extern ${kw} ${name}(${params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${returnType}`,
+      });
+      continue;
+    }
+    const fnMatch = /^\s*(export\s+|grant\s+)?(fn|art)\s+([A-Za-z_]\w*)(?:<[^>]*>)?\s*\(([^)]*)\)\s*->\s*([A-Za-z_]\w*(?:<[^>]+>)?)/.exec(line);
+    if (fnMatch) {
+      const [, expRaw, kw, name, rawParams, returnType] = fnMatch;
+      const exported = Boolean(expRaw);
+      const kwPos = line.indexOf(kw, expRaw ? line.indexOf(expRaw.trim()) + expRaw.trim().length : 0);
+      const character = line.indexOf(name, kwPos + kw.length);
+      const params = rawParams
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(p => {
+          const [pname, ptype] = p.split(':').map(x => x.trim());
+          return { name: pname, type: ptype || 'Int' };
+        });
+      const sigPrefix = expRaw ? `${expRaw.trim()} ${kw}` : kw;
+      const lead = tier === 'stage4' ? collectLeadingDocComment(lines, lineIdx) : { doc: '', pragmas: [] };
+      const curatedDoc = meta.exports?.[name];
+      const fallbackDoc = exported
+        ? (tier === 'stage4' ? `${meta.summary}\n\nExported from \`${meta.file}\`.` : `Exported function from \`${meta.file}\`.`)
+        : `Internal helper in \`${meta.file}\`.`;
       const entry = {
         name,
         moduleName: modName,
         moduleFile: meta.file,
         uri,
+        tier,
         keyword: kw,
         exported,
         params,
@@ -671,7 +1038,9 @@ function parseModuleQuick(source, modName, meta, uri) {
         character,
         endCharacter: character + name.length,
         signature: `${sigPrefix} ${name}(${params.map(p => `${p.name}: ${p.type}`).join(', ')}) -> ${returnType}`,
-        doc: meta.exports?.[name] || (exported ? `Exported function from \`${meta.file}\`.` : `Internal helper in \`${meta.file}\`.`),
+        doc: curatedDoc || lead.doc || fallbackDoc,
+        pragmas: lead.pragmas,
+        effects: null,
       };
       if (exported) exportsMap.set(name, entry);
       else internals.set(name, entry);
@@ -680,14 +1049,19 @@ function parseModuleQuick(source, modName, meta, uri) {
 
   return {
     name: modName,
+    tier,
     file: meta.file,
     uri,
     summary: meta.summary,
+    capabilities: meta.capabilities ? [...meta.capabilities] : [],
+    faults: [],
     source,
     imports,
     exports: exportsMap,
     internals,
+    externs,
     structs,
+    enums,
     constants,
   };
 }
@@ -695,6 +1069,8 @@ function parseModuleQuick(source, modName, meta, uri) {
 function loadStdlibCatalog() {
   if (cachedCatalog) return cachedCatalog;
   const modules = new Map();
+  const exportIndex = new Map();
+
   for (const modName of STDLIB_MODULE_NAMES) {
     const meta = STDLIB_MODULE_META[modName];
     const absPath = path.join(STDLIB_DIR, modName + '.runelle');
@@ -706,7 +1082,7 @@ function loadStdlibCatalog() {
       source = '';
     }
     if (source) {
-      modules.set(modName, parseModuleQuick(source, modName, meta, uri));
+      modules.set(modName, parseModuleQuick(source, modName, meta, uri, 'core'));
     } else {
       const exportsMap = new Map();
       for (const [fnName, doc] of Object.entries(meta.exports || {})) {
@@ -715,6 +1091,7 @@ function loadStdlibCatalog() {
           moduleName: modName,
           moduleFile: meta.file,
           uri,
+          tier: 'core',
           keyword: 'fn',
           exported: true,
           params: [],
@@ -724,28 +1101,159 @@ function loadStdlibCatalog() {
           endCharacter: fnName.length,
           signature: `export fn ${fnName}(...)`,
           doc,
+          pragmas: [],
+          effects: null,
         });
       }
       modules.set(modName, {
         name: modName,
+        tier: 'core',
         file: meta.file,
         uri,
         summary: meta.summary,
+        capabilities: [],
+        faults: [],
         source: '',
         imports: [],
         exports: exportsMap,
         internals: new Map(),
+        externs: new Map(),
         structs: new Map(),
+        enums: new Map(),
         constants: new Map(),
       });
     }
   }
+
+  for (const modName of STDLIB_STAGE4_MODULE_NAMES) {
+    const meta = STDLIB_STAGE4_MODULE_META[modName];
+    const absPath = path.join(STDLIB_STAGE4_DIR, modName + '.runelle');
+    const uri = pathToFileURL(absPath).href;
+    let source = '';
+    try {
+      source = fs.readFileSync(absPath, 'utf8');
+    } catch {
+      source = '';
+    }
+    const mod = source
+      ? parseModuleQuick(source, modName, meta, uri, 'stage4')
+      : {
+          name: modName,
+          tier: 'stage4',
+          file: meta.file,
+          uri,
+          summary: meta.summary,
+          capabilities: meta.capabilities ? [...meta.capabilities] : [],
+          faults: [],
+          source: '',
+          imports: [],
+          exports: new Map(),
+          internals: new Map(),
+          externs: new Map(),
+          structs: new Map(),
+          enums: new Map(),
+          constants: new Map(),
+        };
+    modules.set(modName, mod);
+    for (const expName of mod.exports.keys()) {
+      if (!exportIndex.has(expName)) exportIndex.set(expName, modName);
+    }
+  }
+
   cachedCatalog = modules;
+  cachedStage4ExportIndex = exportIndex;
   return cachedCatalog;
+}
+
+function ensureStage4Effects() {
+  const catalog = loadStdlibCatalog();
+  if (stage4EffectsComputed) return catalog;
+  stage4EffectsComputed = true;
+  try {
+    const ec = getEffectCheck();
+    const entries = [];
+    for (const modName of STDLIB_STAGE4_MODULE_NAMES) {
+      const mod = catalog.get(modName);
+      if (mod && mod.source) {
+        entries.push({ file: mod.file, source: mod.source });
+      }
+    }
+    if (!entries.length) return catalog;
+    const report = ec.analyzeSources(entries);
+    const byFileFn = new Map();
+    const capsByFile = new Map();
+    const faultsByFile = new Map();
+    for (const fn of report.functions || []) {
+      byFileFn.set(`${fn.file}::${fn.name}`, fn);
+      if (!capsByFile.has(fn.file)) capsByFile.set(fn.file, new Set());
+      if (!faultsByFile.has(fn.file)) faultsByFile.set(fn.file, new Set());
+      for (const c of fn.inferredCapabilities || []) capsByFile.get(fn.file).add(c);
+      for (const f of fn.inferredFaults || []) faultsByFile.get(fn.file).add(f);
+    }
+    for (const modName of STDLIB_STAGE4_MODULE_NAMES) {
+      const mod = catalog.get(modName);
+      if (!mod) continue;
+      if (capsByFile.has(mod.file)) {
+        mod.capabilities = [...capsByFile.get(mod.file)].sort();
+      }
+      if (faultsByFile.has(mod.file)) {
+        mod.faults = [...faultsByFile.get(mod.file)].sort();
+      }
+      for (const exp of mod.exports.values()) {
+        const fnRep = byFileFn.get(`${mod.file}::${exp.name}`);
+        if (fnRep) {
+          exp.effects = {
+            pure: fnRep.pure,
+            declaredCapabilities: fnRep.declaredCapabilities,
+            inferredCapabilities: fnRep.inferredCapabilities,
+            declaredFaults: fnRep.declaredFaults,
+            inferredFaults: fnRep.inferredFaults,
+          };
+        }
+      }
+      for (const fn of mod.internals.values()) {
+        const fnRep = byFileFn.get(`${mod.file}::${fn.name}`);
+        if (fnRep) {
+          fn.effects = {
+            pure: fnRep.pure,
+            declaredCapabilities: fnRep.declaredCapabilities,
+            inferredCapabilities: fnRep.inferredCapabilities,
+            declaredFaults: fnRep.declaredFaults,
+            inferredFaults: fnRep.inferredFaults,
+          };
+        }
+      }
+    }
+  } catch {
+    // Keep curated metadata if effect analyzer fails unexpectedly
+  }
+  return catalog;
+}
+
+function getStage4ExportIndex() {
+  loadStdlibCatalog();
+  return cachedStage4ExportIndex;
+}
+
+function findStage4Export(symbolName) {
+  const catalog = loadStdlibCatalog();
+  const modName = cachedStage4ExportIndex?.get(symbolName);
+  if (!modName) return null;
+  const mod = catalog.get(modName);
+  return mod?.exports.get(symbolName) || null;
 }
 
 function getStdlibModule(name) {
   return loadStdlibCatalog().get(name) || null;
+}
+
+function getStage4StdlibModule(name) {
+  const mod = getStdlibModule(name);
+  return mod?.tier === 'stage4' ? mod : null;
+}
+
+function isStage4StdlibModule(name) {
+  return getStage4StdlibModule(name) !== null;
 }
 
 function getStdlibExport(moduleName, symbolName) {
@@ -763,7 +1271,7 @@ function collectStdlibDependencies(requestedModules, existingNames = new Set()) 
     visited.add(name);
     const mod = catalog.get(name);
     if (!mod || !mod.source) continue;
-    deps.push({ name: mod.name, uri: mod.uri, text: mod.source, isStdlib: true });
+    deps.push({ name: mod.name, uri: mod.uri, text: mod.source, isStdlib: true, tier: mod.tier });
     for (const transitive of mod.imports) {
       if (!visited.has(transitive)) queue.push(transitive);
     }
@@ -773,13 +1281,21 @@ function collectStdlibDependencies(requestedModules, existingNames = new Set()) 
 
 module.exports = {
   STDLIB_DIR,
+  STDLIB_STAGE4_DIR,
   STDLIB_MODULE_META,
   STDLIB_MODULE_NAMES,
+  STDLIB_STAGE4_MODULE_META,
+  STDLIB_STAGE4_MODULE_NAMES,
   KEYWORD_DOCS,
   BUILTIN_DOCS,
   TYPE_DOCS,
   loadStdlibCatalog,
+  ensureStage4Effects,
+  getStage4ExportIndex,
+  findStage4Export,
   getStdlibModule,
+  getStage4StdlibModule,
+  isStage4StdlibModule,
   getStdlibExport,
   collectStdlibDependencies,
 };

@@ -150,11 +150,27 @@ function provideSemanticTokensFull(analysis) {
     mark(imp.fnToken, 'function');
   }
 
-  // Functions / arts & contracts (`geis` / `requires` / `ensures` -> `macro`!)
+  // Externs
+  for (const ext of analysis.externs || []) {
+    mark(ext.externKeywordToken, 'keyword');
+    mark(ext.keywordToken, 'keyword');
+    mark(ext.token, 'function', MOD_DECLARATION);
+    for (const p of ext.params) {
+      mark(p.token, 'parameter', MOD_DECLARATION);
+      if (p.typeToken) mark(p.typeToken, 'type', BUILTIN_TYPES.has(p.typeToken.word) ? MOD_DEFAULT_LIB : 0);
+    }
+    if (ext.returnTypeToken) {
+      mark(ext.returnTypeToken, 'type', BUILTIN_TYPES.has(ext.returnTypeToken.word) ? MOD_DEFAULT_LIB : 0);
+    }
+  }
+
+  // Functions / arts / kernels / incantations & contracts (`geis` / `requires` / `ensures` -> `macro`!)
   for (const fn of analysis.functions) {
+    if (fn.kernelKeywordToken) mark(fn.kernelKeywordToken, 'keyword');
     mark(fn.keywordToken, 'keyword');
     mark(fn.token, 'function', MOD_DECLARATION | MOD_DEFINITION);
-    if (fn.genericParamToken) mark(fn.genericParamToken, 'type', MOD_DECLARATION);
+    for (const gpt of fn.genericParamTokens || []) mark(gpt, 'type', MOD_DECLARATION);
+    if (!fn.genericParamTokens?.length && fn.genericParamToken) mark(fn.genericParamToken, 'type', MOD_DECLARATION);
     for (const p of fn.params) {
       mark(p.token, 'parameter', MOD_DECLARATION);
       if (p.typeToken) {
@@ -170,6 +186,16 @@ function provideSemanticTokensFull(analysis) {
     }
     for (const c of fn.contracts) {
       mark(c.keywordToken, 'macro');
+    }
+    for (const b of fn.bindings || []) {
+      mark(b.keywordToken, 'keyword');
+      if (b.mutToken) mark(b.mutToken, 'keyword');
+      mark(b.token, 'variable', MOD_DECLARATION | (b.mutable ? 0 : MOD_READONLY));
+      if (b.typeToken) {
+        const bKind = analysis.structsByName.has(b.typeToken.word) ? 'struct'
+          : analysis.enumsByName.has(b.typeToken.word) ? 'enum' : 'type';
+        mark(b.typeToken, bKind, BUILTIN_TYPES.has(b.typeToken.word) ? MOD_DEFAULT_LIB : 0);
+      }
     }
     for (const mb of fn.matchBindings || []) {
       mark(mb.token, 'variable', MOD_DECLARATION);
@@ -201,7 +227,7 @@ function provideSemanticTokensFull(analysis) {
     }
   }
 
-  // Walk all tokens (including comments, strings, numbers, operators, and remaining idents)
+  // Walk all tokens (including comments/pragmas, strings, numbers, operators, and remaining idents)
   const { tokens, codeTokens } = analysis;
   const activeKeywords = analysis.dialect === 'spell' ? SPELL_KEYWORDS : STANDARD_KEYWORDS;
   const data = [];
@@ -221,7 +247,7 @@ function provideSemanticTokensFull(analysis) {
 
   for (const tok of tokens) {
     if (tok.kind === 'comment') {
-      emit(tok.line, tok.character, tok.endCharacter - tok.character, 'comment');
+      emit(tok.line, tok.character, tok.endCharacter - tok.character, tok.pragma ? 'macro' : 'comment');
       continue;
     }
     if (tok.kind === 'string') {

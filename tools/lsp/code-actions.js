@@ -161,6 +161,141 @@ function provideCodeActions(uri, analysis, range, context, workspaceAnalyses) {
         });
       }
     }
+
+    // 1e. Stage-4 effect verification Quick Fixes (`PureViolation`, `UndeclaredCapability`, `UndeclaredFault`)
+    if (code === 'PureViolation' || code === 'UndeclaredCapability' || code === 'UndeclaredFault') {
+      const lines = analysis.text.split(/\r?\n/);
+      const data = diag.data || {};
+      const fnName = data.functionName || /'([A-Za-z_]\w*)'/.exec(diag.message || '')?.[1] || '';
+      const fnDecl = fnName ? analysis.functionsByName.get(fnName) : null;
+      const declLine = Number.isInteger(data.declLine)
+        ? data.declLine
+        : fnDecl
+          ? (fnDecl.kernelKeywordToken || fnDecl.keywordToken || fnDecl.token).line
+          : (diag.range?.start?.line ?? 0);
+      const lineText = lines[declLine] || '';
+      const indent = (/^[ \t]*/.exec(lineText) || [''])[0];
+
+      // Find contiguous comment/pragma lines immediately above declLine
+      const findPragmaAbove = names => {
+        for (let ln = declLine - 1; ln >= 0; ln--) {
+          const raw = lines[ln] || '';
+          const trimmed = raw.trim();
+          if (!trimmed) continue;
+          const m = /^([ \t]*)(\/\/@([a-z]+))\b(.*)$/.exec(raw);
+          if (m && names.includes(m[3])) {
+            return { line: ln, indent: m[1], tag: m[2], name: m[3], rest: m[4], raw };
+          }
+          if (!trimmed.startsWith('//')) break;
+        }
+        return null;
+      };
+
+      if (code === 'PureViolation' || code === 'UndeclaredCapability') {
+        const cap = data.missingCapability ||
+          /capability '([a-z]+)'/.exec(diag.message || '')?.[1];
+        if (cap) {
+          const needsPragma = findPragmaAbove(['needs', 'invokes']);
+          const purePragma = findPragmaAbove(['pure', 'still']);
+          if (needsPragma) {
+            const existing = needsPragma.rest.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+            if (!existing.includes(cap)) {
+              const sep = existing.length > 0 ? ', ' : ' ';
+              const endChar = needsPragma.raw.length;
+              addAction({
+                title: `Add '${cap}' to ${needsPragma.tag} on '${fnName || 'function'}'`,
+                kind: 'quickfix',
+                diagnostics: [diag],
+                isPreferred: true,
+                edit: {
+                  changes: {
+                    [uri]: [{
+                      range: makeRange(needsPragma.line, endChar, needsPragma.line, endChar),
+                      newText: `${sep}${cap}`,
+                    }],
+                  },
+                },
+              });
+            }
+          } else if (purePragma && code === 'PureViolation') {
+            const replacement = `${purePragma.indent}${purePragma.name === 'still' ? '//@invokes' : '//@needs'} ${cap}`;
+            addAction({
+              title: `Replace '${purePragma.tag}' with '//@needs ${cap}' on '${fnName || 'function'}'`,
+              kind: 'quickfix',
+              diagnostics: [diag],
+              isPreferred: true,
+              edit: {
+                changes: {
+                  [uri]: [{
+                    range: makeRange(purePragma.line, 0, purePragma.line, purePragma.raw.length),
+                    newText: replacement,
+                  }],
+                },
+              },
+            });
+          } else {
+            const pragmaTag = analysis.dialect === 'spell' ? '//@invokes' : '//@needs';
+            addAction({
+              title: `Insert '${pragmaTag} ${cap}' on '${fnName || 'function'}'`,
+              kind: 'quickfix',
+              diagnostics: [diag],
+              isPreferred: true,
+              edit: {
+                changes: {
+                  [uri]: [{
+                    range: makeRange(declLine, 0, declLine, 0),
+                    newText: `${indent}${pragmaTag} ${cap}\n`,
+                  }],
+                },
+              },
+            });
+          }
+        }
+      } else if (code === 'UndeclaredFault') {
+        const fault = data.missingFault ||
+          /fault '([a-z0-9]+)'/.exec(diag.message || '')?.[1];
+        if (fault) {
+          const failsPragma = findPragmaAbove(['fails', 'faults']);
+          if (failsPragma) {
+            const existing = failsPragma.rest.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+            if (!existing.includes(fault)) {
+              const sep = existing.length > 0 ? ', ' : ' ';
+              const endChar = failsPragma.raw.length;
+              addAction({
+                title: `Add '${fault}' to ${failsPragma.tag} on '${fnName || 'function'}'`,
+                kind: 'quickfix',
+                diagnostics: [diag],
+                isPreferred: true,
+                edit: {
+                  changes: {
+                    [uri]: [{
+                      range: makeRange(failsPragma.line, endChar, failsPragma.line, endChar),
+                      newText: `${sep}${fault}`,
+                    }],
+                  },
+                },
+              });
+            }
+          } else {
+            const pragmaTag = analysis.dialect === 'spell' ? '//@faults' : '//@fails';
+            addAction({
+              title: `Insert '${pragmaTag} ${fault}' on '${fnName || 'function'}'`,
+              kind: 'quickfix',
+              diagnostics: [diag],
+              isPreferred: true,
+              edit: {
+                changes: {
+                  [uri]: [{
+                    range: makeRange(declLine, 0, declLine, 0),
+                    newText: `${indent}${pragmaTag} ${fault}\n`,
+                  }],
+                },
+              },
+            });
+          }
+        }
+      }
+    }
   }
 
   // 2. Cursor-level proactive quick-fixes & dialect hints (even before diagnostics arrive)
