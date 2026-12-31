@@ -734,11 +734,24 @@ grant art test_double() -> Int {
 });
 
 test('10. Guardrails: 73/73 SHA256SUMS pass and zero cross-worktree/home path leaks in tools/incremental/', () => {
-  const sha = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-  });
-  assert.equal(sha.status, 0, `SHA256SUMS failed: ${sha.stderr}`);
+  if (process.platform === 'linux') {
+    const sha = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.equal(sha.status, 0, `SHA256SUMS failed: ${sha.stderr}`);
+  } else {
+    const crypto = require('node:crypto');
+    const shaLines = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'macos', 'SHA256SUMS'), 'utf8')
+      .trimEnd().split('\n').filter(Boolean);
+    assert.equal(shaLines.length, 73);
+    for (const line of shaLines) {
+      const m = /^([0-9a-f]{64})  (.+)$/.exec(line);
+      assert(m, `Malformed SHA256SUMS line: ${line}`);
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(REPO_ROOT, m[2]))).digest('hex');
+      assert.equal(digest, m[1], `SHA-256 mismatch for ${m[2]}`);
+    }
+  }
 
   const forbidden = [
     '/home/' + 'antigravity',

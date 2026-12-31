@@ -30,6 +30,7 @@ const RUNELLEC3_SRC_PATH = path.join(X64_DIR, 'runellec.runelle');
 
 const CLEAN_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
+const HAS_GDB = !SKIP && spawnSync('gdb', ['--version'], { encoding: 'utf8' }).status === 0;
 const sha = buf => createHash('sha256').update(buf).digest('hex');
 
 function runBounded(exe, args = [], opts = {}) {
@@ -461,59 +462,61 @@ test.describe('Runelle Stage-4 pure-Runelle native DWARF v4 compiler (rc4_dwarf)
     assert.match(a2lSw, /^sum_weighted at .*std_loop\.runelle:11$/);
 
     // 5. Real gdb --batch -nx: function & file:line breakpoints, bt, info args, mid-loop info locals, stdout parity!
-    const gdbOut = runGdbBatch(binPath, [
-      'break weighted_step',
-      'break std_loop.runelle:16',
-      'run',
-      'echo ===HIT1_WEIGHTED===\\n',
-      'bt',
-      'info args',
-      'delete 1',
-      'continue',
-      'echo ===HIT2_LOOP1===\\n',
-      'bt',
-      'info args',
-      'info locals',
-      'continue',
-      'echo ===HIT3_LOOP2===\\n',
-      'info locals',
-      'continue',
-      'echo ===HIT4_LOOP3===\\n',
-      'info locals',
-      'delete breakpoints',
-      'continue',
-    ], cleanEnv, tmp);
+    if (HAS_GDB) {
+      const gdbOut = runGdbBatch(binPath, [
+        'break weighted_step',
+        'break std_loop.runelle:16',
+        'run',
+        'echo ===HIT1_WEIGHTED===\\n',
+        'bt',
+        'info args',
+        'delete 1',
+        'continue',
+        'echo ===HIT2_LOOP1===\\n',
+        'bt',
+        'info args',
+        'info locals',
+        'continue',
+        'echo ===HIT3_LOOP2===\\n',
+        'info locals',
+        'continue',
+        'echo ===HIT4_LOOP3===\\n',
+        'info locals',
+        'delete breakpoints',
+        'continue',
+      ], cleanEnv, tmp);
 
-    // Hit 1: inside weighted_step(k=1, weight=3) called from sum_weighted(n=4, bias=10) at line 15 -> main at line 22
-    const hit1 = gdbOut.split('===HIT1_WEIGHTED===')[1].split('===HIT2_LOOP1===')[0];
-    assert.match(hit1, /#0\s+weighted_step\s*\(k=1,\s*weight=3\)\s+at\s+.*std_loop\.runelle:8/);
-    assert.match(hit1, /#1\s+0x[0-9a-f]+\s+in\s+sum_weighted\s*\(n=4,\s*bias=10\)\s+at\s+.*std_loop\.runelle:15/);
-    assert.match(hit1, /#2\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*std_loop\.runelle:22/);
-    assert.match(hit1, /^k = 1$/m);
-    assert.match(hit1, /^weight = 3$/m);
+      // Hit 1: inside weighted_step(k=1, weight=3) called from sum_weighted(n=4, bias=10) at line 15 -> main at line 22
+      const hit1 = gdbOut.split('===HIT1_WEIGHTED===')[1].split('===HIT2_LOOP1===')[0];
+      assert.match(hit1, /#0\s+weighted_step\s*\(k=1,\s*weight=3\)\s+at\s+.*std_loop\.runelle:8/);
+      assert.match(hit1, /#1\s+0x[0-9a-f]+\s+in\s+sum_weighted\s*\(n=4,\s*bias=10\)\s+at\s+.*std_loop\.runelle:15/);
+      assert.match(hit1, /#2\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*std_loop\.runelle:22/);
+      assert.match(hit1, /^k = 1$/m);
+      assert.match(hit1, /^weight = 3$/m);
 
-    // Hit 2: loop iteration 1 at line 16 (total = total + term): total=10, i=1, term=4
-    const hit2 = gdbOut.split('===HIT2_LOOP1===')[1].split('===HIT3_LOOP2===')[0];
-    assert.match(hit2, /#0\s+sum_weighted\s*\(n=4,\s*bias=10\)\s+at\s+.*std_loop\.runelle:16/);
-    assert.match(hit2, /^n = 4$/m);
-    assert.match(hit2, /^bias = 10$/m);
-    assert.match(hit2, /^total = 10$/m);
-    assert.match(hit2, /^i = 1$/m);
-    assert.match(hit2, /^term = 4$/m);
+      // Hit 2: loop iteration 1 at line 16 (total = total + term): total=10, i=1, term=4
+      const hit2 = gdbOut.split('===HIT2_LOOP1===')[1].split('===HIT3_LOOP2===')[0];
+      assert.match(hit2, /#0\s+sum_weighted\s*\(n=4,\s*bias=10\)\s+at\s+.*std_loop\.runelle:16/);
+      assert.match(hit2, /^n = 4$/m);
+      assert.match(hit2, /^bias = 10$/m);
+      assert.match(hit2, /^total = 10$/m);
+      assert.match(hit2, /^i = 1$/m);
+      assert.match(hit2, /^term = 4$/m);
 
-    // Hit 3: loop iteration 2 at line 16: total=14, i=2, term=7
-    const hit3 = gdbOut.split('===HIT3_LOOP2===')[1].split('===HIT4_LOOP3===')[0];
-    assert.match(hit3, /^total = 14$/m);
-    assert.match(hit3, /^i = 2$/m);
-    assert.match(hit3, /^term = 7$/m);
+      // Hit 3: loop iteration 2 at line 16: total=14, i=2, term=7
+      const hit3 = gdbOut.split('===HIT3_LOOP2===')[1].split('===HIT4_LOOP3===')[0];
+      assert.match(hit3, /^total = 14$/m);
+      assert.match(hit3, /^i = 2$/m);
+      assert.match(hit3, /^term = 7$/m);
 
-    // Hit 4: loop iteration 3 at line 16: total=21, i=3, term=10
-    const hit4 = gdbOut.split('===HIT4_LOOP3===')[1];
-    assert.match(hit4, /^total = 21$/m);
-    assert.match(hit4, /^i = 3$/m);
-    assert.match(hit4, /^term = 10$/m);
-    assert.match(hit4, /^44$/m);
-    assert.match(hit4, /exited normally/);
+      // Hit 4: loop iteration 3 at line 16: total=21, i=3, term=10
+      const hit4 = gdbOut.split('===HIT4_LOOP3===')[1];
+      assert.match(hit4, /^total = 21$/m);
+      assert.match(hit4, /^i = 3$/m);
+      assert.match(hit4, /^term = 10$/m);
+      assert.match(hit4, /^44$/m);
+      assert.match(hit4, /exited normally/);
+    }
   });
 
   test('3. Spell-syntax program (system/domain/art/form/aspect/rune/bind/set/match/geis): readelf, objdump, addr2line, and gdb', () => {
@@ -602,59 +605,61 @@ test.describe('Runelle Stage-4 pure-Runelle native DWARF v4 compiler (rc4_dwarf)
     assert.match(resolveWithAddr2line(binPath, evalSym.addrHex, cleanEnv), /^eval_spell at .*spell_realm\.runelle:5$/);
     assert.match(resolveWithAddr2line(binPath, castSym.addrHex, cleanEnv), /^cast_series at .*spell_realm\.runelle:25$/);
 
-    const gdbOut = runGdbBatch(binPath, [
-      'break spell_realm.runelle:10',
-      'break eval_spell',
-      'break spell_realm.runelle:31',
-      'run',
-      'echo ===SPELL_EVAL_NOVA===\\n',
-      'bt',
-      'info args',
-      'delete 2',
-      'continue',
-      'echo ===SPELL_NOVA_ARM===\\n',
-      'info locals',
-      'delete 1',
-      'continue',
-      'echo ===SPELL_LOOP1===\\n',
-      'bt',
-      'info args',
-      'info locals',
-      'continue',
-      'echo ===SPELL_LOOP2===\\n',
-      'info locals',
-      'delete breakpoints',
-      'continue',
-    ], cleanEnv, tmp);
+    if (HAS_GDB) {
+      const gdbOut = runGdbBatch(binPath, [
+        'break spell_realm.runelle:10',
+        'break eval_spell',
+        'break spell_realm.runelle:31',
+        'run',
+        'echo ===SPELL_EVAL_NOVA===\\n',
+        'bt',
+        'info args',
+        'delete 2',
+        'continue',
+        'echo ===SPELL_NOVA_ARM===\\n',
+        'info locals',
+        'delete 1',
+        'continue',
+        'echo ===SPELL_LOOP1===\\n',
+        'bt',
+        'info args',
+        'info locals',
+        'continue',
+        'echo ===SPELL_LOOP2===\\n',
+        'info locals',
+        'delete breakpoints',
+        'continue',
+      ], cleanEnv, tmp);
 
-    // Hit 1: eval_spell called from main for Nova(5, 6), bonus=7
-    const h1 = gdbOut.split('===SPELL_EVAL_NOVA===')[1].split('===SPELL_NOVA_ARM===')[0];
-    assert.match(h1, /#0\s+eval_spell\s*\(s=\d+,\s*bonus=7\)\s+at\s+.*spell_realm\.runelle:6/);
-    assert.match(h1, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*spell_realm\.runelle:40/);
-    assert.match(h1, /^bonus = 7$/m);
+      // Hit 1: eval_spell called from main for Nova(5, 6), bonus=7
+      const h1 = gdbOut.split('===SPELL_EVAL_NOVA===')[1].split('===SPELL_NOVA_ARM===')[0];
+      assert.match(h1, /#0\s+eval_spell\s*\(s=\d+,\s*bonus=7\)\s+at\s+.*spell_realm\.runelle:6/);
+      assert.match(h1, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*spell_realm\.runelle:40/);
+      assert.match(h1, /^bonus = 7$/m);
 
-    // Hit 2: inside Nova(w, h) match arm at line 10: w=5, h=6, area=30!
-    const h2 = gdbOut.split('===SPELL_NOVA_ARM===')[1].split('===SPELL_LOOP1===')[0];
-    assert.match(h2, /^w = 5$/m);
-    assert.match(h2, /^h = 6$/m);
-    assert.match(h2, /^area = 30$/m);
+      // Hit 2: inside Nova(w, h) match arm at line 10: w=5, h=6, area=30!
+      const h2 = gdbOut.split('===SPELL_NOVA_ARM===')[1].split('===SPELL_LOOP1===')[0];
+      assert.match(h2, /^w = 5$/m);
+      assert.match(h2, /^h = 6$/m);
+      assert.match(h2, /^area = 30$/m);
 
-    // Hit 3: cast_series loop iteration 1 at line 31: rounds=3, energy=5, r=1, gain=11
-    const h3 = gdbOut.split('===SPELL_LOOP1===')[1].split('===SPELL_LOOP2===')[0];
-    assert.match(h3, /#0\s+cast_series\s*\(rounds=3\)\s+at\s+.*spell_realm\.runelle:31/);
-    assert.match(h3, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*spell_realm\.runelle:41/);
-    assert.match(h3, /^rounds = 3$/m);
-    assert.match(h3, /^energy = 5$/m);
-    assert.match(h3, /^r = 1$/m);
-    assert.match(h3, /^gain = 11$/m);
+      // Hit 3: cast_series loop iteration 1 at line 31: rounds=3, energy=5, r=1, gain=11
+      const h3 = gdbOut.split('===SPELL_LOOP1===')[1].split('===SPELL_LOOP2===')[0];
+      assert.match(h3, /#0\s+cast_series\s*\(rounds=3\)\s+at\s+.*spell_realm\.runelle:31/);
+      assert.match(h3, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*spell_realm\.runelle:41/);
+      assert.match(h3, /^rounds = 3$/m);
+      assert.match(h3, /^energy = 5$/m);
+      assert.match(h3, /^r = 1$/m);
+      assert.match(h3, /^gain = 11$/m);
 
-    // Hit 4: cast_series loop iteration 2 at line 31: energy=16, r=2, gain=14
-    const h4 = gdbOut.split('===SPELL_LOOP2===')[1];
-    assert.match(h4, /^energy = 16$/m);
-    assert.match(h4, /^r = 2$/m);
-    assert.match(h4, /^gain = 14$/m);
-    assert.match(h4, /^87$/m);
-    assert.match(h4, /exited normally/);
+      // Hit 4: cast_series loop iteration 2 at line 31: energy=16, r=2, gain=14
+      const h4 = gdbOut.split('===SPELL_LOOP2===')[1];
+      assert.match(h4, /^energy = 16$/m);
+      assert.match(h4, /^r = 2$/m);
+      assert.match(h4, /^gain = 14$/m);
+      assert.match(h4, /^87$/m);
+      assert.match(h4, /exited normally/);
+    }
   });
 
   test('4. Real Stage-4 stdlib program (vec.runelle + str.runelle + io.runelle + strings + heap): multi-file DWARF & gdb', () => {
@@ -733,65 +738,67 @@ test.describe('Runelle Stage-4 pure-Runelle native DWARF v4 compiler (rc4_dwarf)
     assert.match(resolveWithAddr2line(binPath, avSym.addrHex, cleanEnv), /^accumulate_vec at .*stdlib_demo\.runelle:2$/);
 
     // 4. Real gdb --batch -nx across stdlib/stage4/vec.runelle, str.runelle, and stdlib_demo.runelle!
-    const gdbOut = runGdbBatch(binPath, [
-      'break vec_push',
-      'break stdlib_demo.runelle:13',
-      'break str_concat',
-      'run',
-      'echo ===STDLIB_VEC_PUSH1===\\n',
-      'bt',
-      'info args',
-      'continue',
-      'echo ===STDLIB_VEC_PUSH2===\\n',
-      'info args',
-      'delete 1',
-      'continue',
-      'echo ===STDLIB_LOOP1===\\n',
-      'bt',
-      'info args',
-      'info locals',
-      'continue',
-      'echo ===STDLIB_LOOP2===\\n',
-      'info locals',
-      'delete 2',
-      'continue',
-      'echo ===STDLIB_STR_CONCAT===\\n',
-      'bt',
-      'delete breakpoints',
-      'continue',
-    ], cleanEnv, tmp);
+    if (HAS_GDB) {
+      const gdbOut = runGdbBatch(binPath, [
+        'break vec_push',
+        'break stdlib_demo.runelle:13',
+        'break str_concat',
+        'run',
+        'echo ===STDLIB_VEC_PUSH1===\\n',
+        'bt',
+        'info args',
+        'continue',
+        'echo ===STDLIB_VEC_PUSH2===\\n',
+        'info args',
+        'delete 1',
+        'continue',
+        'echo ===STDLIB_LOOP1===\\n',
+        'bt',
+        'info args',
+        'info locals',
+        'continue',
+        'echo ===STDLIB_LOOP2===\\n',
+        'info locals',
+        'delete 2',
+        'continue',
+        'echo ===STDLIB_STR_CONCAT===\\n',
+        'bt',
+        'delete breakpoints',
+        'continue',
+      ], cleanEnv, tmp);
 
-    // Hit 1: vec_push(v=..., val=10) at stdlib/stage4/vec.runelle:36 -> accumulate_vec at line 6 -> main at line 20
-    const p1 = gdbOut.split('===STDLIB_VEC_PUSH1===')[1].split('===STDLIB_VEC_PUSH2===')[0];
-    assert.match(p1, /#0\s+vec_push\s*\(v=\d+,\s*val=10\)\s+at\s+.*vec\.runelle:36/);
-    assert.match(p1, /#1\s+0x[0-9a-f]+\s+in\s+accumulate_vec\s*\(count=5\)\s+at\s+.*stdlib_demo\.runelle:6/);
-    assert.match(p1, /#2\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*stdlib_demo\.runelle:20/);
-    assert.match(p1, /^val = 10$/m);
+      // Hit 1: vec_push(v=..., val=10) at stdlib/stage4/vec.runelle:36 -> accumulate_vec at line 6 -> main at line 20
+      const p1 = gdbOut.split('===STDLIB_VEC_PUSH1===')[1].split('===STDLIB_VEC_PUSH2===')[0];
+      assert.match(p1, /#0\s+vec_push\s*\(v=\d+,\s*val=10\)\s+at\s+.*vec\.runelle:36/);
+      assert.match(p1, /#1\s+0x[0-9a-f]+\s+in\s+accumulate_vec\s*\(count=5\)\s+at\s+.*stdlib_demo\.runelle:6/);
+      assert.match(p1, /#2\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*stdlib_demo\.runelle:20/);
+      assert.match(p1, /^val = 10$/m);
 
-    // Hit 2: vec_push(v=..., val=20)
-    const p2 = gdbOut.split('===STDLIB_VEC_PUSH2===')[1].split('===STDLIB_LOOP1===')[0];
-    assert.match(p2, /^val = 20$/m);
+      // Hit 2: vec_push(v=..., val=20)
+      const p2 = gdbOut.split('===STDLIB_VEC_PUSH2===')[1].split('===STDLIB_LOOP1===')[0];
+      assert.match(p2, /^val = 20$/m);
 
-    // Hit 3: accumulate_vec loop iteration 1 at line 13: total=0, j=0, elem=10
-    const l1 = gdbOut.split('===STDLIB_LOOP1===')[1].split('===STDLIB_LOOP2===')[0];
-    assert.match(l1, /#0\s+accumulate_vec\s*\(count=5\)\s+at\s+.*stdlib_demo\.runelle:13/);
-    assert.match(l1, /^count = 5$/m);
-    assert.match(l1, /^total = 0$/m);
-    assert.match(l1, /^j = 0$/m);
-    assert.match(l1, /^elem = 10$/m);
+      // Hit 3: accumulate_vec loop iteration 1 at line 13: total=0, j=0, elem=10
+      const l1 = gdbOut.split('===STDLIB_LOOP1===')[1].split('===STDLIB_LOOP2===')[0];
+      assert.match(l1, /#0\s+accumulate_vec\s*\(count=5\)\s+at\s+.*stdlib_demo\.runelle:13/);
+      assert.match(l1, /^count = 5$/m);
+      assert.match(l1, /^total = 0$/m);
+      assert.match(l1, /^j = 0$/m);
+      assert.match(l1, /^elem = 10$/m);
 
-    // Hit 4: accumulate_vec loop iteration 2 at line 13: total=10, j=1, elem=20
-    const l2 = gdbOut.split('===STDLIB_LOOP2===')[1].split('===STDLIB_STR_CONCAT===')[0];
-    assert.match(l2, /^total = 10$/m);
-    assert.match(l2, /^j = 1$/m);
-    assert.match(l2, /^elem = 20$/m);
+      // Hit 4: accumulate_vec loop iteration 2 at line 13: total=10, j=1, elem=20
+      const l2 = gdbOut.split('===STDLIB_LOOP2===')[1].split('===STDLIB_STR_CONCAT===')[0];
+      assert.match(l2, /^total = 10$/m);
+      assert.match(l2, /^j = 1$/m);
+      assert.match(l2, /^elem = 20$/m);
 
-    // Hit 5: str_concat inside stdlib/stage4/str.runelle:33 -> main at stdlib_demo.runelle:22
-    const sc = gdbOut.split('===STDLIB_STR_CONCAT===')[1];
-    assert.match(sc, /#0\s+str_concat\s*\(a=\d+,\s*b=\d+\)\s+at\s+.*str\.runelle:33/);
-    assert.match(sc, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*stdlib_demo\.runelle:22/);
-    assert.match(sc, /^VEC_SUM=150$/m);
-    assert.match(sc, /exited normally/);
+      // Hit 5: str_concat inside stdlib/stage4/str.runelle:33 -> main at stdlib_demo.runelle:22
+      const sc = gdbOut.split('===STDLIB_STR_CONCAT===')[1];
+      assert.match(sc, /#0\s+str_concat\s*\(a=\d+,\s*b=\d+\)\s+at\s+.*str\.runelle:33/);
+      assert.match(sc, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*stdlib_demo\.runelle:22/);
+      assert.match(sc, /^VEC_SUM=150$/m);
+      assert.match(sc, /exited normally/);
+    }
   });
 
   test('5. Deterministic fault program (geis exit 2 + checked Int32 overflow exit 3): readelf, objdump, addr2line, and gdb', () => {
@@ -855,34 +862,36 @@ test.describe('Runelle Stage-4 pure-Runelle native DWARF v4 compiler (rc4_dwarf)
     assert.match(resolveWithAddr2line(binPath, gpSym.addrHex, cleanEnv), /^guard_positive at .*fault_demo\.runelle:3$/);
     assert.match(resolveWithAddr2line(binPath, cbSym.addrHex, cleanEnv), /^checked_bump at .*fault_demo\.runelle:8$/);
 
-    // GDB run 1: break on geis line 5, inspect val=-7 and doubled=-14, continue -> exit code 02!
-    const gdbGeis = runGdbBatch(binPath, [
-      'break fault_demo.runelle:5',
-      'run geis',
-      'bt',
-      'info args',
-      'info locals',
-      'continue',
-    ], cleanEnv, tmp);
-    assert.match(gdbGeis, /#0\s+guard_positive\s*\(val=-7\)\s+at\s+.*fault_demo\.runelle:5/);
-    assert.match(gdbGeis, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*fault_demo\.runelle:15/);
-    assert.match(gdbGeis, /^val = -7$/m);
-    assert.match(gdbGeis, /^doubled = -14$/m);
-    assert.match(gdbGeis, /exited with code 02/);
+    if (HAS_GDB) {
+      // GDB run 1: break on geis line 5, inspect val=-7 and doubled=-14, continue -> exit code 02!
+      const gdbGeis = runGdbBatch(binPath, [
+        'break fault_demo.runelle:5',
+        'run geis',
+        'bt',
+        'info args',
+        'info locals',
+        'continue',
+      ], cleanEnv, tmp);
+      assert.match(gdbGeis, /#0\s+guard_positive\s*\(val=-7\)\s+at\s+.*fault_demo\.runelle:5/);
+      assert.match(gdbGeis, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*fault_demo\.runelle:15/);
+      assert.match(gdbGeis, /^val = -7$/m);
+      assert.match(gdbGeis, /^doubled = -14$/m);
+      assert.match(gdbGeis, /exited with code 02/);
 
-    // GDB run 2: break on checked_bump line 9, inspect a=2147483647, b=1, continue -> exit code 03!
-    const gdbOvf = runGdbBatch(binPath, [
-      'break fault_demo.runelle:9',
-      'run ovf 1',
-      'bt',
-      'info args',
-      'continue',
-    ], cleanEnv, tmp);
-    assert.match(gdbOvf, /#0\s+checked_bump\s*\(a=2147483647,\s*b=1\)\s+at\s+.*fault_demo\.runelle:9/);
-    assert.match(gdbOvf, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*fault_demo\.runelle:18/);
-    assert.match(gdbOvf, /^a = 2147483647$/m);
-    assert.match(gdbOvf, /^b = 1$/m);
-    assert.match(gdbOvf, /exited with code 03/);
+      // GDB run 2: break on checked_bump line 9, inspect a=2147483647, b=1, continue -> exit code 03!
+      const gdbOvf = runGdbBatch(binPath, [
+        'break fault_demo.runelle:9',
+        'run ovf 1',
+        'bt',
+        'info args',
+        'continue',
+      ], cleanEnv, tmp);
+      assert.match(gdbOvf, /#0\s+checked_bump\s*\(a=2147483647,\s*b=1\)\s+at\s+.*fault_demo\.runelle:9/);
+      assert.match(gdbOvf, /#1\s+0x[0-9a-f]+\s+in\s+main\s*\(\)\s+at\s+.*fault_demo\.runelle:18/);
+      assert.match(gdbOvf, /^a = 2147483647$/m);
+      assert.match(gdbOvf, /^b = 1$/m);
+      assert.match(gdbOvf, /exited with code 03/);
+    }
   });
 
   test('6. Guardrails: SHA256SUMS 73/73 PASS, Stage-4 base files untouched, zero hardcoded home/worktree paths', () => {

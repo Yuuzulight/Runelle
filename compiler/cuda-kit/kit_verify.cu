@@ -451,6 +451,60 @@ static bool run_matmul_f32(
     return true;
 }
 
+static bool run_matmul_f32_tiled(
+    const char* name,
+    const MatmulShape& s,
+    const std::vector<uint32_t>& a,
+    const std::vector<uint32_t>& b,
+    std::vector<LaneF32>& out
+) {
+    const uint32_t total = static_cast<uint32_t>(s.batches) * s.m * s.n;
+    const int32_t grid_x = (s.n + MATMUL_TILE - 1) / MATMUL_TILE;
+    const int32_t grid_y = (s.m + MATMUL_TILE - 1) / MATMUL_TILE;
+    std::vector<LaneF32> padded(total + 1u);
+    fill_sentinel_f32(padded);
+#ifdef RUNELLE_HOST_TEST
+    for (int32_t batch = 0; batch < s.batches; ++batch) {
+        for (int32_t by = 0; by < grid_y; ++by) {
+            for (int32_t bx = 0; bx < grid_x; ++bx) {
+                matmul_f32_tiled_block_host(
+                    bx, by, batch, s.batches, s.m, s.k, s.n, a.data(), b.data(), padded.data()
+                );
+            }
+        }
+    }
+#else
+    dim3 block(static_cast<unsigned>(MATMUL_TILE), static_cast<unsigned>(MATMUL_TILE), 1u);
+    dim3 grid(static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), static_cast<unsigned>(s.batches));
+    int dev = 0;
+    cudaDeviceProp caps{};
+    CUDA_CHECK(cudaGetDevice(&dev));
+    CUDA_CHECK(cudaGetDeviceProperties(&caps, dev));
+    if (!check_launch_caps_3d(caps, grid, block)) return false;
+    DeviceBuf<uint32_t> da, db;
+    DeviceBuf<LaneF32> dout;
+    if (!da.alloc(a.size()) || !db.alloc(b.size()) || !dout.alloc(total + 1u)) return false;
+    CUDA_CHECK(cudaMemcpy(da.ptr, a.data(), a.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(db.ptr, b.data(), b.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dout.ptr, padded.data(), (total + 1u) * sizeof(LaneF32), cudaMemcpyHostToDevice));
+    kernel_matmul_f32_tiled<<<grid, block>>>(s.batches, s.m, s.k, s.n, da.ptr, db.ptr, dout.ptr);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    CUDA_CHECK(cudaMemcpy(padded.data(), dout.ptr, (total + 1u) * sizeof(LaneF32), cudaMemcpyDeviceToHost));
+#endif
+    if (padded[total].status != STATUS_UNWRITTEN || padded[total].bits != SENTINEL_F32) {
+        return fail(name, "trailing guard sentinel overwritten");
+    }
+    out.assign(padded.begin(), padded.begin() + total);
+    std::vector<LaneF32> oracle_plain(total), oracle_tiled(total);
+    oracle_matmul_f32(s, a.data(), b.data(), oracle_plain.data());
+    oracle_matmul_f32_tiled(s, a.data(), b.data(), oracle_tiled.data());
+    if (!compare_f32_lanes(name, out, oracle_plain)) return false;
+    if (!compare_f32_lanes(name, out, oracle_tiled)) return false;
+    ++g_checks;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Test suites
 // ---------------------------------------------------------------------------
@@ -923,6 +977,98 @@ static bool test_matmul_i32_tiled() {
     return true;
 }
 
+static bool test_matmul_f32_tiled() {
+    std::vector<LaneF32> out;
+    const MatmulShape shapes[] = {
+        { 1, 1, 1, 1 },
+        { 1, 1, 17, 1 },
+        { 2, 5, 4, 6 },
+        { 1, 15, 15, 15 },
+        { 1, 16, 16, 16 },
+        { 1, 17, 18, 17 },
+        { 2, 17, 33, 19 },
+        { 1, 32, 64, 32 },
+    };
+    uint32_t seed = 508032u;
+    auto next = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };
+    for (const auto& s : shapes) {
+        std::vector<uint32_t> a(static_cast<size_t>(s.batches) * s.m * s.k);
+        std::vector<uint32_t> b(static_cast<size_t>(s.batches) * s.k * s.n);
+        for (auto& x : a) {
+            const uint32_t m1 = next();
+            const uint32_t e1 = next();
+            x = (m1 & 0x807fffffu) | ((120u + (e1 % 12u)) << 23);
+        }
+        for (auto& x : b) {
+            const uint32_t m2 = next();
+            const uint32_t e2 = next();
+            x = (m2 & 0x807fffffu) | ((120u + (e2 % 12u)) << 23);
+        }
+        if (!run_matmul_f32_tiled("matmul_f32_tiled_shapes", s, a, b, out)) return false;
+    }
+
+    // Cross-tile input-fault precedence: k=32 where p=1 overflows to Inf, while p=20 (tile 2) has NaN.
+    // Must match matmul_f32_at: STATUS_FLOAT_NAN at fault_index=20.
+    {
+        MatmulShape s{ 1, 1, 32, 1 };
+        std::vector<uint32_t> a(32, F32_POS_ZERO), b(32, F32_POS_ZERO);
+        a[1] = f32_to_bits(3.0e38f);
+        b[1] = f32_to_bits(2.0f);
+        a[20] = 0x7fc00001u; // quiet NaN in tile 2
+        if (!run_matmul_f32_tiled("matmul_f32_tiled_precedence_nan_a", s, a, b, out)) return false;
+        if (out[0].status != STATUS_FLOAT_NAN || out[0].fault_index != 20 || out[0].bits != 0u) {
+            return fail("mm_f32_tiled_prec_a", "expected STATUS_FLOAT_NAN at k=20");
+        }
+        a[20] = F32_POS_ZERO;
+        b[20] = 0x7f800001u; // NaN in B in tile 2
+        if (!run_matmul_f32_tiled("matmul_f32_tiled_precedence_nan_b", s, a, b, out)) return false;
+        if (out[0].status != STATUS_FLOAT_NAN || out[0].fault_index != 20 || out[0].bits != 0u) {
+            return fail("mm_f32_tiled_prec_b", "expected STATUS_FLOAT_NAN at k=20");
+        }
+    }
+
+    // -0.0 canonicalization to +0.0, subnormals preserved (no FTZ), and arithmetic overflow without input faults.
+    {
+        MatmulShape s{ 1, 1, 18, 3 };
+        std::vector<uint32_t> a(18, F32_POS_ZERO), b(18 * 3, F32_POS_ZERO);
+        // col 0: -0.0 * 1.0 -> +0.0 canonical
+        a[0] = F32_NEG_ZERO;
+        b[0 * 3 + 0] = f32_to_bits(1.0f);
+        // col 1: subnormal preserved across tile boundary (k=16)
+        a[16] = 0x00000002u;
+        b[16 * 3 + 1] = f32_to_bits(0.5f);
+        // col 2: arithmetic overflow to Inf at k=17 with finite inputs -> STATUS_FLOAT_INF at k=17
+        a[17] = f32_to_bits(3.0e38f);
+        b[17 * 3 + 2] = f32_to_bits(2.0f);
+        if (!run_matmul_f32_tiled("matmul_f32_tiled_canon_subnorm_ovf", s, a, b, out)) return false;
+        if (out[0].status != STATUS_OK || out[0].bits != F32_POS_ZERO) {
+            return fail("mm_f32_tiled_canon", "expected +0.0 canonical zero");
+        }
+        if (out[1].status != STATUS_OK || out[1].bits != 0x00000001u) {
+            return fail("mm_f32_tiled_subnorm", "expected preserved subnormal 0x00000001u");
+        }
+        if (out[2].status != STATUS_FLOAT_INF || out[2].fault_index != 17) {
+            return fail("mm_f32_tiled_ovf", "expected STATUS_FLOAT_INF at k=17");
+        }
+    }
+
+    // Non-multiple-of-16 corner (17x18x17) with NaN in tile 2 overriding tile 0 overflow at (16,16)
+    {
+        MatmulShape s{ 1, 17, 18, 17 };
+        std::vector<uint32_t> a(17 * 18, F32_POS_ZERO), b(18 * 17, F32_POS_ZERO);
+        a[16 * 18 + 0] = f32_to_bits(3.0e38f);
+        b[0 * 17 + 16] = f32_to_bits(2.0f);
+        a[16 * 18 + 17] = 0x7fc00000u;
+        b[17 * 17 + 16] = f32_to_bits(1.0f);
+        if (!run_matmul_f32_tiled("matmul_f32_tiled_corner_17x18x17", s, a, b, out)) return false;
+        const size_t corner = 16u * 17u + 16u;
+        if (out[corner].status != STATUS_FLOAT_NAN || out[corner].fault_index != 17) {
+            return fail("mm_f32_tiled_corner", "expected STATUS_FLOAT_NAN at k=17 for corner (16,16)");
+        }
+    }
+    return true;
+}
+
 int main() {
 #ifndef RUNELLE_HOST_TEST
     int dev = 0;
@@ -951,6 +1097,7 @@ int main() {
     if (!test_dot_f32()) return 1;
     if (!test_matmul_shapes_and_ops()) return 1;
     if (!test_matmul_i32_tiled()) return 1;
+    if (!test_matmul_f32_tiled()) return 1;
     if (!test_fault_injection_checks()) return 1;
 
 #ifdef RUNELLE_HOST_TEST

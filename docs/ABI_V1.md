@@ -337,15 +337,16 @@ struct MatmulShape {
 | `STATUS_ELEMENT_LIMIT` | `8` | Element count `> 4,096` (`DEFAULT_MAX_ELEMENTS` emitter cap) |
 | `STATUS_FUEL_EXHAUSTED` | `9` | Operation count `> 1,000,000` (`DEFAULT_MAX_FUEL`) |
 
-### 10.2 Canonical 7-Kernel Catalog & Mandatory `nvcc` Flags
+### 10.2 Canonical 8-Kernel Catalog & Mandatory `nvcc` Flags
 
 1. `add_i32` (1D scalar checked `i32` add)
-2. `add_i32_vec4` (128-bit `int4` vectorized checked `i32` add + scalar tail + unaligned fallback; bit-identical replay hash to `add_i32`)
+2. `add_i32_vec4` (128-bit `int4` vectorized checked `i32` add with warp-coalesced shared-memory transpose + scalar tail + unaligned fallback; bit-identical replay hash to `add_i32`)
 3. `row_sum_i32` (strict left-to-right prefix-overflow checked `i32` row sum)
 4. `dot_f32_batch` (ordered non-fused binary32 dot product: `__fmul_rn` / `__fadd_rn`, canonical `+0.0`, subnormals preserved, NaN/Inf rejected)
 5. `matmul_i32` (strict non-broadcast batched `i32` matmul in deterministic `b-i-j-k` order)
 6. `matmul_i32_tiled` (`16×16` shared-memory tiled `i32` matmul preserving strict `k=0..K-1` order & cross-tile canceling overflow traps; bit-identical replay hash to `matmul_i32`)
 7. `matmul_f32` (strict non-broadcast ordered non-fused binary32 batched matmul)
+8. `matmul_f32_tiled` (`16×16` shared-memory tiled ordered non-fused binary32 batched matmul preserving strict input NaN/Inf fault precedence over arithmetic overflow; bit-identical replay hash to `matmul_f32`)
 
 Mandatory `nvcc` compilation flags for exact Runelle binary32 semantics:
 ```sh

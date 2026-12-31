@@ -447,6 +447,80 @@ fn run_matmul_f32(batches: usize, m: usize, k: usize, n: usize, a: &[u32], b: &[
     }
 }
 
+fn run_matmul_f32_tiled(batches: usize, m: usize, k: usize, n: usize, a: &[u32], b: &[u32], out: &mut [LaneF32]) {
+    const TILE: usize = 16;
+    for batch in 0..batches {
+        let a_batch = batch * m * k;
+        let b_batch = batch * k * n;
+        let mut r0 = 0;
+        while r0 < m {
+            let r_len = (m - r0).min(TILE);
+            let mut c0 = 0;
+            while c0 < n {
+                let c_len = (n - c0).min(TILE);
+                let mut acc = [[F32_POS_ZERO; TILE]; TILE];
+                let mut in_fault: [[Option<(i32, i32)>; TILE]; TILE] = [[None; TILE]; TILE];
+                let mut ar_fault: [[Option<(i32, i32)>; TILE]; TILE] = [[None; TILE]; TILE];
+                let mut p0 = 0;
+                while p0 < k {
+                    let p_end = (p0 + TILE).min(k);
+                    for tr in 0..r_len {
+                        let row = r0 + tr;
+                        for tc in 0..c_len {
+                            if in_fault[tr][tc].is_some() {
+                                continue;
+                            }
+                            let col = c0 + tc;
+                            for p in p0..p_end {
+                                let av = match check_canon_f32(a[a_batch + row * k + p]) {
+                                    Ok(v) => v,
+                                    Err(st) => {
+                                        in_fault[tr][tc] = Some((st, p as i32));
+                                        break;
+                                    }
+                                };
+                                let bv = match check_canon_f32(b[b_batch + p * n + col]) {
+                                    Ok(v) => v,
+                                    Err(st) => {
+                                        in_fault[tr][tc] = Some((st, p as i32));
+                                        break;
+                                    }
+                                };
+                                if ar_fault[tr][tc].is_none() {
+                                    match checked_mul_f32(av, bv) {
+                                        Err(st) => ar_fault[tr][tc] = Some((st, p as i32)),
+                                        Ok(prod) => match checked_add_f32(acc[tr][tc], prod) {
+                                            Err(st) => ar_fault[tr][tc] = Some((st, p as i32)),
+                                            Ok(next) => acc[tr][tc] = next,
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p0 += TILE;
+                }
+                for tr in 0..r_len {
+                    let row = r0 + tr;
+                    for tc in 0..c_len {
+                        let col = c0 + tc;
+                        let idx = batch * m * n + row * n + col;
+                        out[idx] = if let Some((st, fk)) = in_fault[tr][tc] {
+                            LaneF32 { bits: 0, status: st, fault_index: fk }
+                        } else if let Some((st, fk)) = ar_fault[tr][tc] {
+                            LaneF32 { bits: 0, status: st, fault_index: fk }
+                        } else {
+                            LaneF32 { bits: acc[tr][tc], status: STATUS_OK, fault_index: -1 }
+                        };
+                    }
+                }
+                c0 += TILE;
+            }
+            r0 += TILE;
+        }
+    }
+}
+
 fn self_check() -> bool {
     if i32::MAX.checked_add(1).is_some() {
         return false;
@@ -756,7 +830,7 @@ fn main() {
         }
     }
 
-    // 7. matmul_f32
+    // 7 & 8. matmul_f32 & matmul_f32_tiled
     {
         const B: usize = 4;
         const M: usize = 32;
@@ -784,24 +858,38 @@ fn main() {
             };
             TOTAL
         ];
-        let t0 = Instant::now();
-        run_matmul_f32(B, M, K, N, &a, &b, &mut out);
-        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let replay_hash = hash_f32(&out);
-        let mut warm_ms = Vec::with_capacity(trials);
-        for _ in 0..trials {
-            let c0 = Instant::now();
-            run_matmul_f32(B, M, K, N, black_box(&a), black_box(&b), black_box(&mut out));
-            warm_ms.push(c0.elapsed().as_secs_f64() * 1000.0);
+        for tiled in [false, true] {
+            let t0 = Instant::now();
+            if tiled {
+                run_matmul_f32_tiled(B, M, K, N, &a, &b, &mut out);
+            } else {
+                run_matmul_f32(B, M, K, N, &a, &b, &mut out);
+            }
+            let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let replay_hash = hash_f32(&out);
+            let mut warm_ms = Vec::with_capacity(trials);
+            for _ in 0..trials {
+                let c0 = Instant::now();
+                if tiled {
+                    run_matmul_f32_tiled(B, M, K, N, black_box(&a), black_box(&b), black_box(&mut out));
+                } else {
+                    run_matmul_f32(B, M, K, N, black_box(&a), black_box(&b), black_box(&mut out));
+                }
+                warm_ms.push(c0.elapsed().as_secs_f64() * 1000.0);
+            }
+            results.push(CompResult {
+                kernel: if tiled {
+                    "matmul_f32_tiled"
+                } else {
+                    "matmul_f32"
+                },
+                shape: "[4,32,64]x[4,64,32]",
+                elements: TOTAL,
+                replay_hash,
+                cold_ms,
+                warm_ms,
+            });
         }
-        results.push(CompResult {
-            kernel: "matmul_f32",
-            shape: "[4,32,64]x[4,64,32]",
-            elements: TOTAL,
-            replay_hash,
-            cold_ms,
-            warm_ms,
-        });
     }
 
     println!("{{");

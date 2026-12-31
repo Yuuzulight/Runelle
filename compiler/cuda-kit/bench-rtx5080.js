@@ -71,12 +71,21 @@ function hasCommand(cmd, args = ['--version']) {
 function parsePtxasLog(text) {
   if (!text || typeof text !== 'string') return [];
   const entries = [];
+  const byKey = new Map();
   let current = null;
   for (const line of text.split(/\r?\n/)) {
-    const start = line.match(/Compiling entry function '([^']+)'/);
+    const start = line.match(/Compiling entry function '([^']+)'(?:\s+for\s+'([^']+)')?/);
     if (start) {
-      current = { entry: start[1], registers: null, smemBytes: 0, stackFrameBytes: 0, spillStoresBytes: 0, spillLoadsBytes: 0, cmemBytes: null };
-      entries.push(current);
+      const entry = start[1];
+      const arch = start[2] || '';
+      const key = `${entry}@${arch}`;
+      if (byKey.has(key)) {
+        current = byKey.get(key);
+      } else {
+        current = { entry, registers: null, smemBytes: 0, stackFrameBytes: 0, spillStoresBytes: 0, spillLoadsBytes: 0, cmemBytes: null };
+        byKey.set(key, current);
+        entries.push(current);
+      }
       continue;
     }
     if (!current) continue;
@@ -321,6 +330,10 @@ function summarizeReport(raw, extraMeta = {}, rawCompetitors = {}) {
   if (hashByKernel.has('matmul_i32') && hashByKernel.has('matmul_i32_tiled') &&
       hashByKernel.get('matmul_i32') !== hashByKernel.get('matmul_i32_tiled')) {
     throw new Error('Replay hash mismatch between matmul_i32 and matmul_i32_tiled');
+  }
+  if (hashByKernel.has('matmul_f32') && hashByKernel.has('matmul_f32_tiled') &&
+      hashByKernel.get('matmul_f32') !== hashByKernel.get('matmul_f32_tiled')) {
+    throw new Error('Replay hash mismatch between matmul_f32 and matmul_f32_tiled');
   }
 
   return {

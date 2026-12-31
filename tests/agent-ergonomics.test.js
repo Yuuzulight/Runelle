@@ -335,12 +335,22 @@ test('2. Zero hardcoded workspace/home paths and tools/macos/SHA256SUMS (73/73 P
 
   const shaLines = fs.readFileSync(SHA256SUMS_PATH, 'utf8').trimEnd().split('\n').filter(Boolean);
   assert.equal(shaLines.length, EXPECTED_SHA_PINS, `Expected ${EXPECTED_SHA_PINS} pins in tools/macos/SHA256SUMS`);
-  const res = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout: 20000,
-  });
-  assert.equal(res.status, 0, `sha256sum failed: ${res.stderr}`);
+  if (process.platform === 'linux') {
+    const res = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(res.status, 0, `sha256sum failed: ${res.stderr}`);
+  } else {
+    const crypto = require('node:crypto');
+    for (const line of shaLines) {
+      const m = /^([0-9a-f]{64})  (.+)$/.exec(line);
+      assert(m, `Malformed SHA256SUMS line: ${line}`);
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(REPO_ROOT, m[2]))).digest('hex');
+      assert.equal(digest, m[1], `SHA-256 mismatch for ${m[2]}`);
+    }
+  }
 });
 
 test('3. Every referenced CLI path and stdlib file exists on disk, and AGENT_GUIDE catalogs 100% of stdlib exports', () => {

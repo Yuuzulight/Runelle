@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -13,6 +13,8 @@ const {
   SYNTHETIC_PARCEL,
   FAULT_PROGRAMS,
 } = require('./json-corpus');
+
+const HAS_GNU_OBJDUMP = process.platform === 'linux' && spawnSync('objdump', ['--version'], { encoding: 'utf8' }).status === 0;
 
 test('win64-coff emits valid PE/COFF AMD64 objects with zero relocations, shadow space, and read-only r13', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-win64-test-'));
@@ -30,24 +32,26 @@ test('win64-coff emits valid PE/COFF AMD64 objects with zero relocations, shadow
       assert.equal(info.relocations, 0, name);
       assert.equal(info.symbol, 'runelle_bytes', name);
 
-      // Verify with real GNU objdump (pe-x86-64 support in binutils 2.42)
-      const objPath = path.join(dir, name + '.obj');
-      fs.writeFileSync(objPath, out.object);
-      const hdr = execFileSync('objdump', ['-f', '-h', '-t', '-r', objPath], { encoding: 'utf8' });
-      assert.match(hdr, /file format pe-x86-64/, name);
-      assert.match(hdr, /runelle_bytes/, name);
-      assert.doesNotMatch(hdr, /RELOCATION RECORDS/, name);
+      if (HAS_GNU_OBJDUMP) {
+        // Verify with real GNU objdump (pe-x86-64 support in binutils 2.42)
+        const objPath = path.join(dir, name + '.obj');
+        fs.writeFileSync(objPath, out.object);
+        const hdr = execFileSync('objdump', ['-f', '-h', '-t', '-r', objPath], { encoding: 'utf8' });
+        assert.match(hdr, /file format pe-x86-64/, name);
+        assert.match(hdr, /runelle_bytes/, name);
+        assert.doesNotMatch(hdr, /RELOCATION RECORDS/, name);
 
-      const disasm = execFileSync('objdump', ['-d', '-M', 'intel', objPath], { encoding: 'utf8' });
-      const audit = mb.assertReadOnlyR13Win64(disasm);
-      assert.equal(audit.saves, 1, name);
-      assert.equal(audit.loads, 1, name);
-      assert.equal(audit.restores, 1, name);
-      assert.equal(audit.rdiSaves, 1, name);
-      assert.equal(audit.rdiRestores, 1, name);
-      assert.equal(audit.rcxSaves, 1, name);
-      assert.equal(audit.rcxRestores, 1, name);
-      assert.equal(audit.shadowAlloc, 1, name);
+        const disasm = execFileSync('objdump', ['-d', '-M', 'intel', objPath], { encoding: 'utf8' });
+        const audit = mb.assertReadOnlyR13Win64(disasm);
+        assert.equal(audit.saves, 1, name);
+        assert.equal(audit.loads, 1, name);
+        assert.equal(audit.restores, 1, name);
+        assert.equal(audit.rdiSaves, 1, name);
+        assert.equal(audit.rdiRestores, 1, name);
+        assert.equal(audit.rcxSaves, 1, name);
+        assert.equal(audit.rcxRestores, 1, name);
+        assert.equal(audit.shadowAlloc, 1, name);
+      }
 
       // Confirm body bytes (after outer trampoline) match linux-x64 exactly
       const lin = mb.compileLinuxModuleBytes(entry, libs, 'linux-x64');

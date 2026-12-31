@@ -425,6 +425,72 @@ void run_matmul_f32(int32_t batches, int32_t m, int32_t k, int32_t n, const uint
     }
 }
 
+void run_matmul_f32_tiled(int32_t batches, int32_t m, int32_t k, int32_t n, const uint32_t* a, const uint32_t* b, LaneF32* out) {
+    constexpr int32_t TILE = 16;
+    for (int32_t batch = 0; batch < batches; ++batch) {
+        const uint64_t a_batch = static_cast<uint64_t>(batch) * m * k;
+        const uint64_t b_batch = static_cast<uint64_t>(batch) * k * n;
+        for (int32_t r0 = 0; r0 < m; r0 += TILE) {
+            const int32_t r_end = (r0 + TILE < m) ? r0 + TILE : m;
+            for (int32_t c0 = 0; c0 < n; c0 += TILE) {
+                const int32_t c_end = (c0 + TILE < n) ? c0 + TILE : n;
+                uint32_t acc[TILE][TILE] = {};
+                int32_t in_st[TILE][TILE];
+                int32_t in_fk[TILE][TILE];
+                int32_t ar_st[TILE][TILE];
+                int32_t ar_fk[TILE][TILE];
+                for (int32_t tr = 0; tr < r_end - r0; ++tr) {
+                    for (int32_t tc = 0; tc < c_end - c0; ++tc) {
+                        acc[tr][tc] = F32_POS_ZERO;
+                        in_st[tr][tc] = STATUS_OK;
+                        in_fk[tr][tc] = -1;
+                        ar_st[tr][tc] = STATUS_OK;
+                        ar_fk[tr][tc] = -1;
+                    }
+                }
+                for (int32_t p0 = 0; p0 < k; p0 += TILE) {
+                    const int32_t p_end = (p0 + TILE < k) ? p0 + TILE : k;
+                    for (int32_t tr = 0; tr < r_end - r0; ++tr) {
+                        const int32_t row = r0 + tr;
+                        for (int32_t tc = 0; tc < c_end - c0; ++tc) {
+                            if (in_st[tr][tc] != STATUS_OK) continue;
+                            const int32_t col = c0 + tc;
+                            for (int32_t p = p0; p < p_end; ++p) {
+                                uint32_t av = 0u, bv = 0u;
+                                int32_t st = check_canon_f32(a[a_batch + static_cast<uint64_t>(row) * k + p], &av);
+                                if (st != STATUS_OK) { in_st[tr][tc] = st; in_fk[tr][tc] = p; break; }
+                                st = check_canon_f32(b[b_batch + static_cast<uint64_t>(p) * n + col], &bv);
+                                if (st != STATUS_OK) { in_st[tr][tc] = st; in_fk[tr][tc] = p; break; }
+                                if (ar_st[tr][tc] == STATUS_OK) {
+                                    uint32_t prod = F32_POS_ZERO;
+                                    st = checked_mul_f32(av, bv, &prod);
+                                    if (st != STATUS_OK) { ar_st[tr][tc] = st; ar_fk[tr][tc] = p; }
+                                    else {
+                                        uint32_t next = F32_POS_ZERO;
+                                        st = checked_add_f32(acc[tr][tc], prod, &next);
+                                        if (st != STATUS_OK) { ar_st[tr][tc] = st; ar_fk[tr][tc] = p; }
+                                        else acc[tr][tc] = next;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for (int32_t tr = 0; tr < r_end - r0; ++tr) {
+                    const int32_t row = r0 + tr;
+                    for (int32_t tc = 0; tc < c_end - c0; ++tc) {
+                        const int32_t col = c0 + tc;
+                        const uint64_t idx = static_cast<uint64_t>(batch) * m * n + static_cast<uint64_t>(row) * n + col;
+                        if (in_st[tr][tc] != STATUS_OK) out[idx] = { 0u, in_st[tr][tc], in_fk[tr][tc], 0 };
+                        else if (ar_st[tr][tc] != STATUS_OK) out[idx] = { 0u, ar_st[tr][tc], ar_fk[tr][tc], 0 };
+                        else out[idx] = { acc[tr][tc], STATUS_OK, -1, 0 };
+                    }
+                }
+            }
+        }
+    }
+}
+
 bool self_check() {
     int32_t v = 0;
     if (checked_add_i32(INT32_MAX, 1, &v) != STATUS_OVERFLOW) return false;
@@ -618,7 +684,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 7. matmul_f32
+    // 7 & 8. matmul_f32 & matmul_f32_tiled
     {
         constexpr int32_t B = 4, M = 32, K = 64, N = 32;
         constexpr uint32_t total = static_cast<uint32_t>(B) * M * N;
@@ -636,20 +702,24 @@ int main(int argc, char** argv) {
             x = (m2 & 0x807fffffu) | ((120u + (e2 % 12u)) << 23);
         }
         std::vector<LaneF32> out(total);
-        CompResult r{ "matmul_f32", "[4,32,64]x[4,64,32]", total, 0, 0.0, {} };
-        auto t0 = SteadyClock::now();
-        run_matmul_f32(B, M, K, N, a.data(), b.data(), out.data());
-        auto t1 = SteadyClock::now();
-        r.cold_ms = elapsed_ms(t0, t1);
-        r.replay_hash = hash_f32(out);
-        for (int t = 0; t < trials; ++t) {
-            auto c0 = SteadyClock::now();
-            run_matmul_f32(B, M, K, N, a.data(), b.data(), out.data());
-            compiler_escape(out.data());
-            auto c1 = SteadyClock::now();
-            r.warm_ms.push_back(elapsed_ms(c0, c1));
+        for (bool tiled : { false, true }) {
+            CompResult r{ tiled ? "matmul_f32_tiled" : "matmul_f32", "[4,32,64]x[4,64,32]", total, 0, 0.0, {} };
+            auto t0 = SteadyClock::now();
+            if (tiled) run_matmul_f32_tiled(B, M, K, N, a.data(), b.data(), out.data());
+            else run_matmul_f32(B, M, K, N, a.data(), b.data(), out.data());
+            auto t1 = SteadyClock::now();
+            r.cold_ms = elapsed_ms(t0, t1);
+            r.replay_hash = hash_f32(out);
+            for (int t = 0; t < trials; ++t) {
+                auto c0 = SteadyClock::now();
+                if (tiled) run_matmul_f32_tiled(B, M, K, N, a.data(), b.data(), out.data());
+                else run_matmul_f32(B, M, K, N, a.data(), b.data(), out.data());
+                compiler_escape(out.data());
+                auto c1 = SteadyClock::now();
+                r.warm_ms.push_back(elapsed_ms(c0, c1));
+            }
+            results.push_back(std::move(r));
         }
-        results.push_back(std::move(r));
     }
 
     std::printf("{\n");

@@ -318,6 +318,55 @@ __global__ void unchecked_matmul_f32(
     }
     out[idx] = acc;
 }
+
+__global__ void unchecked_matmul_f32_tiled(
+    int32_t batches,
+    int32_t m,
+    int32_t k,
+    int32_t n,
+    const float* a,
+    const float* b,
+    float* out
+) {
+    __shared__ float As[16][16], Bs[16][16];
+    const int32_t tx = static_cast<int32_t>(threadIdx.x);
+    const int32_t ty = static_cast<int32_t>(threadIdx.y);
+    const int32_t batch = static_cast<int32_t>(blockIdx.z);
+    const int32_t row = static_cast<int32_t>(blockIdx.y) * MATMUL_TILE + ty;
+    const int32_t col = static_cast<int32_t>(blockIdx.x) * MATMUL_TILE + tx;
+    const bool active = (batch < batches) && (row < m) && (col < n);
+    const uint64_t a_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(k);
+    const uint64_t b_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(k) * static_cast<uint64_t>(n);
+    const int32_t num_tiles = (k + MATMUL_TILE - 1) / MATMUL_TILE;
+    float acc = 0.0f;
+    for (int32_t t = 0; t < num_tiles; ++t) {
+        const int32_t k_base = t * MATMUL_TILE;
+        const int32_t a_col = k_base + tx;
+        const int32_t b_row = k_base + ty;
+        As[ty][tx] = (batch < batches && row < m && a_col < k)
+            ? a[a_batch + static_cast<uint64_t>(row) * static_cast<uint64_t>(k) + static_cast<uint64_t>(a_col)]
+            : 0.0f;
+        Bs[ty][tx] = (batch < batches && b_row < k && col < n)
+            ? b[b_batch + static_cast<uint64_t>(b_row) * static_cast<uint64_t>(n) + static_cast<uint64_t>(col)]
+            : 0.0f;
+        __syncthreads();
+        if (active) {
+            const int32_t rem_k = k - k_base;
+            const int32_t tile_k = (rem_k < MATMUL_TILE) ? rem_k : MATMUL_TILE;
+            for (int32_t p = 0; p < tile_k; ++p) {
+                acc = fmaf(As[ty][p], Bs[p][tx], acc);
+            }
+        }
+        __syncthreads();
+    }
+    if (active) {
+        const uint64_t idx =
+            static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(n) +
+            static_cast<uint64_t>(row) * static_cast<uint64_t>(n) +
+            static_cast<uint64_t>(col);
+        out[idx] = acc;
+    }
+}
 #endif
 
 struct BenchResult {
@@ -905,11 +954,11 @@ static bool bench_matmul_i32_variant(bool tiled, bool include_unchecked, int tri
     return true;
 }
 
-static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, BenchResult& res) {
+static bool bench_matmul_f32_variant(bool tiled, bool include_unchecked, int trials, uint32_t seed, BenchResult& res) {
     constexpr MatmulShape sh{ 4, 32, 64, 32 };
     constexpr uint32_t total = 4u * 32u * 32u;
     constexpr int32_t blocks = (total + DEFAULT_THREADS - 1u) / DEFAULT_THREADS;
-    res.kernel = "matmul_f32";
+    res.kernel = tiled ? "matmul_f32_tiled" : "matmul_f32";
     res.shape_desc = "[4,32,64]x[4,64,32]";
     res.throughput_unit = "GFLOP/s";
     res.elements = total;
@@ -934,20 +983,28 @@ static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, 
 
     std::vector<LaneF32> cpu_out(total);
     auto t0 = SteadyClock::now();
-    oracle_matmul_f32(sh, a.data(), b.data(), cpu_out.data());
+    if (tiled) oracle_matmul_f32_tiled(sh, a.data(), b.data(), cpu_out.data());
+    else oracle_matmul_f32(sh, a.data(), b.data(), cpu_out.data());
     auto t1 = SteadyClock::now();
     res.cpu_cold_ms = elapsed_ms(t0, t1);
     res.replay_hash = hash_f32_lanes(cpu_out);
 
     for (int t = 0; t < trials; ++t) {
         auto c0 = SteadyClock::now();
-        oracle_matmul_f32(sh, a.data(), b.data(), cpu_out.data());
+        if (tiled) oracle_matmul_f32_tiled(sh, a.data(), b.data(), cpu_out.data());
+        else oracle_matmul_f32(sh, a.data(), b.data(), cpu_out.data());
         compiler_escape(cpu_out.data());
         auto c1 = SteadyClock::now();
         res.cpu_warm_ms.push_back(elapsed_ms(c0, c1));
     }
 
 #ifndef RUNELLE_HOST_TEST
+    const dim3 block_tiled(static_cast<unsigned>(MATMUL_TILE), static_cast<unsigned>(MATMUL_TILE), 1u);
+    const dim3 grid_tiled(
+        static_cast<unsigned>((sh.n + MATMUL_TILE - 1) / MATMUL_TILE),
+        static_cast<unsigned>((sh.m + MATMUL_TILE - 1) / MATMUL_TILE),
+        static_cast<unsigned>(sh.batches)
+    );
     res.has_gpu = true;
     std::vector<LaneF32> gpu_out(total);
     size_t free_before = 0, total_mem = 0, free_after = 0;
@@ -961,7 +1018,8 @@ static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, 
     CUDA_CHECK(cudaMemcpy(da.ptr, a.data(), a.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(db.ptr, b.data(), b.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemset(dout.ptr, 0, total * sizeof(LaneF32)));
-    kernel_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
+    if (tiled) kernel_matmul_f32_tiled<<<grid_tiled, block_tiled>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
+    else kernel_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(gpu_out.data(), dout.ptr, total * sizeof(LaneF32), cudaMemcpyDeviceToHost));
@@ -978,7 +1036,8 @@ static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, 
         CUDA_CHECK(cudaMemcpy(db.ptr, b.data(), b.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemset(dout.ptr, 0, total * sizeof(LaneF32)));
         CUDA_CHECK(cudaEventRecord(ev0));
-        kernel_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
+        if (tiled) kernel_matmul_f32_tiled<<<grid_tiled, block_tiled>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
+        else kernel_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, da.ptr, db.ptr, dout.ptr);
         CUDA_CHECK(cudaEventRecord(ev1));
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -1006,7 +1065,8 @@ static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, 
         if (free_before > free_after) res.unchecked_peak_vram_bytes = free_before - free_after;
         CUDA_CHECK(cudaMemcpy(uda.ptr, a.data(), a.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(udb.ptr, b.data(), b.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
-        unchecked_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
+        if (tiled) unchecked_matmul_f32_tiled<<<grid_tiled, block_tiled>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
+        else unchecked_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
         CUDA_CHECK(cudaMemcpy(unc_out.data(), udout.ptr, total * sizeof(uint32_t), cudaMemcpyDeviceToHost));
@@ -1018,7 +1078,8 @@ static bool bench_matmul_f32(bool include_unchecked, int trials, uint32_t seed, 
             CUDA_CHECK(cudaMemcpy(uda.ptr, a.data(), a.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CUDA_CHECK(cudaMemcpy(udb.ptr, b.data(), b.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
             CUDA_CHECK(cudaEventRecord(ev0));
-            unchecked_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
+            if (tiled) unchecked_matmul_f32_tiled<<<grid_tiled, block_tiled>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
+            else unchecked_matmul_f32<<<blocks, DEFAULT_THREADS>>>(sh.batches, sh.m, sh.k, sh.n, uda.ptr, udb.ptr, udout.ptr);
             CUDA_CHECK(cudaEventRecord(ev1));
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
@@ -1091,14 +1152,15 @@ int main(int argc, char** argv) {
     cudaDriverGetVersion(&drv_ver);
 #endif
 
-    BenchResult results[7];
+    BenchResult results[8];
     if (!bench_add_i32_variant(false, include_unchecked, trials, seed, results[0]) ||
         !bench_add_i32_variant(true, include_unchecked, trials, seed, results[1]) ||
         !bench_row_sum_i32(include_unchecked, trials, seed, results[2]) ||
         !bench_dot_f32_batch(include_unchecked, trials, seed, results[3]) ||
         !bench_matmul_i32_variant(false, include_unchecked, trials, seed, results[4]) ||
         !bench_matmul_i32_variant(true, include_unchecked, trials, seed, results[5]) ||
-        !bench_matmul_f32(include_unchecked, trials, seed, results[6])) {
+        !bench_matmul_f32_variant(false, include_unchecked, trials, seed, results[6]) ||
+        !bench_matmul_f32_variant(true, include_unchecked, trials, seed, results[7])) {
         return 1;
     }
 
@@ -1108,6 +1170,10 @@ int main(int argc, char** argv) {
     }
     if (results[4].replay_hash != results[5].replay_hash) {
         std::fprintf(stderr, "Replay hash mismatch between matmul_i32 and matmul_i32_tiled!\n");
+        return 1;
+    }
+    if (results[6].replay_hash != results[7].replay_hash) {
+        std::fprintf(stderr, "Replay hash mismatch between matmul_f32 and matmul_f32_tiled!\n");
         return 1;
     }
 
@@ -1132,9 +1198,9 @@ int main(int argc, char** argv) {
     std::printf("  \"cudaDriver\":\"%d.%d\",\n", drv_ver / 1000, (drv_ver % 1000) / 10);
     std::printf("  \"peakRssKb\":%lld,\n", static_cast<long long>(get_peak_rss_kb()));
     std::printf("  \"benchmarks\":[\n");
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         std::printf("    ");
-        emit_bench_json(results[i], i < 6);
+        emit_bench_json(results[i], i < 7);
     }
     std::printf("  ]\n");
     std::printf("}\n");

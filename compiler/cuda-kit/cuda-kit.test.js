@@ -13,6 +13,8 @@ const { KERNELS, runJob, emitStandaloneCuda, validateBatchedMatmulShape } = requ
 const { summarizeSeries, renderMarkdownReport, parsePtxasLog, median, percentile, hasCudaToolchain } = require('./bench-rtx5080');
 
 const kitDir = __dirname;
+const HAS_GPP = spawnSync('g++', ['--version'], { encoding: 'utf8' }).status === 0;
+const HAS_BASH = process.platform !== 'win32' && spawnSync('bash', ['--version'], { encoding: 'utf8' }).status === 0;
 const gppFlags = ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off', '-DRUNELLE_HOST_TEST'];
 const minI32 = -2147483648;
 const maxI32 = 2147483647;
@@ -42,7 +44,7 @@ function compileAndRunHost(source, { expectFail = null } = {}) {
   }
 }
 
-test('kit_verify.cu compiles cleanly with g++ -Werror and passes all CPU-oracle checks', () => {
+test('kit_verify.cu compiles cleanly with g++ -Werror and passes all CPU-oracle checks', { skip: !HAS_GPP }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-cuda-kit-verify-'));
   try {
     const exe = path.join(dir, 'kit_verify_host');
@@ -84,7 +86,7 @@ test('JS kit matches frozen cuda-add, cuda-row-sum, and float32-dot (+ exact Big
   assert.equal(dotJob.expected[0], exactHex);
   assert.equal(dotJob.expected[0], refHex);
   assert.equal(dotJob.expected[0], '00000002');
-  compileAndRunHost(emitStandaloneCuda(dotJob));
+  if (HAS_GPP) compileAndRunHost(emitStandaloneCuda(dotJob));
 });
 
 test('batched matmul (i32 and f32) verifies strict non-broadcast shapes and host emission', () => {
@@ -97,7 +99,7 @@ test('batched matmul (i32 and f32) verifies strict non-broadcast shapes and host
   const mmI32Job = runJob(mmI32Req);
   assert.deepEqual(mmI32Job.shape, [2, 2, 2]);
   assert.deepEqual(mmI32Job.expected, [58, 64, 139, 154, 0, 7, 7, -8]);
-  compileAndRunHost(emitStandaloneCuda(mmI32Job));
+  if (HAS_GPP) compileAndRunHost(emitStandaloneCuda(mmI32Job));
 
   // f32 2D matmul including subnormal & -0.0 canonicalization
   const mmF32Req = JSON.stringify([
@@ -108,7 +110,7 @@ test('batched matmul (i32 and f32) verifies strict non-broadcast shapes and host
   const mmF32Job = runJob(mmF32Req);
   assert.deepEqual(mmF32Job.shape, [1, 2]);
   assert.deepEqual(mmF32Job.expected, ['00000002', '00000003']);
-  compileAndRunHost(emitStandaloneCuda(mmF32Job));
+  if (HAS_GPP) compileAndRunHost(emitStandaloneCuda(mmF32Job));
 
   // Strict non-broadcast & bounds rejection
   assert.throws(() => validateBatchedMatmulShape([2, 2, 3], [1, 3, 2]), /ShapeMismatch/);
@@ -146,7 +148,7 @@ test('JS generator rejects overflow, NaN, Inf, decimal rounding, and bad profile
   assert.match(badFlags.stderr, /UnsupportedProfile/);
 });
 
-test('emitted standalone host harness catches corrupt reference and missing zero write', () => {
+test('emitted standalone host harness catches corrupt reference and missing zero write', { skip: !HAS_GPP }, () => {
   const job = runJob(JSON.stringify(['add', ['i32', [1], [-7]], ['i32', [1], [7]]]));
   const src = emitStandaloneCuda(job);
   compileAndRunHost(
@@ -166,6 +168,8 @@ test('benchmark stats helpers, GPU-less refusal, and host-only dry run', () => {
   assert.deepEqual(summarizeSeries([1, 2, 3, 4, 5]), {
     n: 5, minMs: 1, medianMs: 3, p95Ms: 5, maxMs: 5,
   });
+
+  if (!HAS_BASH || !HAS_GPP) return;
 
   const checkRes = run('bash', [path.join(kitDir, 'run-rtx5080.sh'), '--check']);
   assert.equal(checkRes.status, 0, checkRes.stderr);
@@ -192,10 +196,11 @@ test('benchmark stats helpers, GPU-less refusal, and host-only dry run', () => {
   assert.equal(report.target, 'host-only');
   assert.equal(report.gpuVerified, false);
   assert.equal(report.replayDeterministic, true);
-  assert.equal(report.benchmarks.length, 7);
+  assert.equal(report.benchmarks.length, 8);
   const byName = new Map(report.benchmarks.map(b => [b.kernel, b]));
   assert.equal(byName.get('add_i32_vec4').replayHash, byName.get('add_i32').replayHash);
   assert.equal(byName.get('matmul_i32_tiled').replayHash, byName.get('matmul_i32').replayHash);
+  assert.equal(byName.get('matmul_f32_tiled').replayHash, byName.get('matmul_f32').replayHash);
   for (const b of report.benchmarks) {
     assert.equal(b.cpuWarm.n, 5);
     assert.equal(b.gpuColdMs, null);
@@ -212,11 +217,11 @@ test('benchmark stats helpers, GPU-less refusal, and host-only dry run', () => {
   }
 });
 
-test('KERNELS metadata and standalone emission for add_i32_vec4 and matmul_i32_tiled', () => {
-  assert.equal(KERNELS.length, 7);
+test('KERNELS metadata and standalone emission for add_i32_vec4, matmul_i32_tiled, and matmul_f32_tiled', () => {
+  assert.equal(KERNELS.length, 8);
   const listCli = run(process.execPath, [kitDir, '--list-kernels']);
   assert.equal(listCli.status, 0, listCli.stderr);
-  assert.equal(JSON.parse(listCli.stdout).length, 7);
+  assert.equal(JSON.parse(listCli.stdout).length, 8);
 
   // vec4 add with non-multiple-of-4 length (7) exercises 1 vec4 + 3 scalar tail
   const addReq = JSON.stringify([
@@ -227,12 +232,12 @@ test('KERNELS metadata and standalone emission for add_i32_vec4 and matmul_i32_t
   const addJob = runJob(addReq);
   const vec4Src = emitStandaloneCuda(addJob, { kernel: 'add_i32_vec4' });
   assert.match(vec4Src, /kernel_add_i32_vec4/);
-  compileAndRunHost(vec4Src);
+  if (HAS_GPP) compileAndRunHost(vec4Src);
   const vec4Cli = run(process.execPath, [kitDir, '--emit-cuda', '--allow-cuda-source', '--kernel', 'add_i32_vec4'], { input: addReq });
   assert.equal(vec4Cli.status, 0, vec4Cli.stderr);
   assert.match(vec4Cli.stdout, /kernel_add_i32_vec4/);
 
-  // tiled matmul with batched 3D shape
+  // tiled i32 matmul with batched 3D shape
   const mmReq = JSON.stringify([
     'matmul',
     ['i32', [2, 2, 3], [1, 2, 3, 4, 5, 6, -1, 0, 2, 3, -2, 1]],
@@ -241,24 +246,49 @@ test('KERNELS metadata and standalone emission for add_i32_vec4 and matmul_i32_t
   const mmJob = runJob(mmReq);
   const tiledSrc = emitStandaloneCuda(mmJob, { kernel: 'matmul_i32_tiled' });
   assert.match(tiledSrc, /kernel_matmul_i32_tiled/);
-  compileAndRunHost(tiledSrc);
+  if (HAS_GPP) compileAndRunHost(tiledSrc);
 
-  // mismatched kernel selector must be rejected
+  // tiled f32 matmul with subnormal & -0.0 canonicalization
+  const mmF32Req = JSON.stringify([
+    'matmul',
+    ['f32', [1, 2], ['00000003', '80000000']],
+    ['f32', [2, 2], ['3f000000', '3f800000', '3f800000', '3f800000']],
+  ]);
+  const mmF32Job = runJob(mmF32Req);
+  const tiledF32Src = emitStandaloneCuda(mmF32Job, { kernel: 'matmul_f32_tiled' });
+  assert.match(tiledF32Src, /kernel_matmul_f32_tiled/);
+  if (HAS_GPP) compileAndRunHost(tiledF32Src);
+
+  // mismatched kernel selectors must be rejected
   assert.throws(() => emitStandaloneCuda(addJob, { kernel: 'matmul_i32_tiled' }), /UnsupportedProfile/);
+  assert.throws(() => emitStandaloneCuda(addJob, { kernel: 'matmul_f32_tiled' }), /UnsupportedProfile/);
+  assert.throws(() => emitStandaloneCuda(mmJob, { kernel: 'matmul_f32_tiled' }), /UnsupportedProfile/);
 });
 
-test('PTXAS parser, Markdown renderer, and home-rtx5080-all.sh turnkey modes', () => {
+test('PTXAS parser deduplication, Markdown renderer, and home-rtx5080-all.sh turnkey modes', () => {
   const samplePtxas = [
     "ptxas info    : Compiling entry function '_ZN16runelle_cuda_kit23kernel_matmul_i32_tiledEiiiiPKiS1_PNS_7LaneI32E' for 'sm_120'",
     'ptxas info    : Function properties for _ZN16runelle_cuda_kit23kernel_matmul_i32_tiledEiiiiPKiS1_PNS_7LaneI32E',
     '    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads',
     'ptxas info    : Used 42 registers, 2048 bytes smem, 392 bytes cmem[0]',
+    "ptxas info    : Compiling entry function '_ZN16runelle_cuda_kit23kernel_matmul_i32_tiledEiiiiPKiS1_PNS_7LaneI32E' for 'sm_120'",
+    'ptxas info    : Function properties for _ZN16runelle_cuda_kit23kernel_matmul_i32_tiledEiiiiPKiS1_PNS_7LaneI32E',
+    '    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads',
+    'ptxas info    : Used 42 registers, 2048 bytes smem, 392 bytes cmem[0]',
+    "ptxas info    : Compiling entry function '_ZN16runelle_cuda_kit23kernel_matmul_f32_tiledEiiiiPKjS1_PNS_7LaneF32E' for 'sm_120'",
+    'ptxas info    : Function properties for _ZN16runelle_cuda_kit23kernel_matmul_f32_tiledEiiiiPKjS1_PNS_7LaneF32E',
+    '    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads',
+    'ptxas info    : Used 38 registers, 2048 bytes smem, 392 bytes cmem[0]',
   ].join('\n');
   const parsed = parsePtxasLog(samplePtxas);
-  assert.equal(parsed.length, 1);
+  assert.equal(parsed.length, 2, 'duplicate PTXAS entries for same entry+arch must be deduplicated');
   assert.equal(parsed[0].registers, 42);
   assert.equal(parsed[0].smemBytes, 2048);
   assert.equal(parsed[0].spillStoresBytes, 0);
+  assert.equal(parsed[1].entry, '_ZN16runelle_cuda_kit23kernel_matmul_f32_tiledEiiiiPKjS1_PNS_7LaneF32E');
+  assert.equal(parsed[1].registers, 38);
+
+  if (!HAS_BASH || !HAS_GPP) return;
 
   const checkAll = run('bash', [path.join(kitDir, 'home-rtx5080-all.sh'), '--check']);
   assert.equal(checkAll.status, 0, checkAll.stderr);
@@ -283,11 +313,12 @@ test('PTXAS parser, Markdown renderer, and home-rtx5080-all.sh turnkey modes', (
     const json = JSON.parse(fs.readFileSync(outJson, 'utf8'));
     assert.equal(json.gpuVerified, false);
     assert.equal(json.replayDeterministic, true);
-    assert.equal(json.benchmarks.length, 7);
+    assert.equal(json.benchmarks.length, 8);
     const md = fs.readFileSync(outMd, 'utf8');
     assert.match(md, /UNVERIFIED/);
     assert.match(md, /add_i32_vec4/);
     assert.match(md, /matmul_i32_tiled/);
+    assert.match(md, /matmul_f32_tiled/);
     const rendered = renderMarkdownReport({ ...json, ptxas: parsed });
     assert.match(rendered, /PTXAS Register/);
     assert.match(rendered, /2048/);

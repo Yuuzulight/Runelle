@@ -338,7 +338,8 @@
         "dot_f32_batch",
         "matmul_i32",
         "matmul_i32_tiled",
-        "matmul_f32"
+        "matmul_f32",
+        "matmul_f32_tiled"
       ],
       "laneStructs": ["LaneI32", "LaneF32", "MatmulShape"],
       "laneStructBytes": 16,

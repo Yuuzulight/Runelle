@@ -437,7 +437,9 @@ function withTempBuild(fn) {
   }
 }
 
-test('ELF64 structure has zero relocations, RW GNU_STACK, and 4 global STT_FUNC symbols', () => {
+const SKIP_SIMD_X64 = process.platform !== 'linux' || process.arch !== 'x64';
+
+test('ELF64 structure has zero relocations, RW GNU_STACK, and 4 global STT_FUNC symbols', { skip: SKIP_SIMD_X64 }, () => {
   withTempBuild(({ objPath, built }) => {
     const { object, text, symbols } = built;
     assert.equal(object.subarray(0, 4).toString('latin1'), '\x7fELF');
@@ -468,7 +470,7 @@ test('ELF64 structure has zero relocations, RW GNU_STACK, and 4 global STT_FUNC 
   });
 });
 
-test('objdump confirms real AVX2 instructions and vzeroupper across all kernels', () => {
+test('objdump confirms real AVX2 instructions and vzeroupper across all kernels', { skip: SKIP_SIMD_X64 }, () => {
   withTempBuild(({ objPath }) => {
     const disasm = execFileSync('objdump', ['-d', '-M', 'intel', objPath], { encoding: 'utf8' });
     for (const mnemonic of [
@@ -491,7 +493,7 @@ test('objdump confirms real AVX2 instructions and vzeroupper across all kernels'
   });
 });
 
-test('linked C harness passes exhaustive parity, faults, mprotect, unaligned, and fuzzing', () => {
+test('linked C harness passes exhaustive parity, faults, mprotect, unaligned, and fuzzing', { skip: SKIP_SIMD_X64 }, () => {
   withTempBuild(({ dir, objPath }) => {
     const srcPath = path.join(dir, 'test_simd.c');
     const binPath = path.join(dir, 'test_simd');
@@ -502,7 +504,7 @@ test('linked C harness passes exhaustive parity, faults, mprotect, unaligned, an
   });
 });
 
-test('exact parity with runtime/tensor (add, sum, dot) across sizes and traps', () => {
+test('exact parity with runtime/tensor (add, sum, dot) across sizes and traps', { skip: SKIP_SIMD_X64 }, () => {
   withTempBuild(({ dir, objPath }) => {
     const srcPath = path.join(dir, 'tensor_parity.c');
     const binPath = path.join(dir, 'tensor_parity');

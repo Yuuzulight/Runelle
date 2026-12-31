@@ -14,12 +14,13 @@ const HEX_F32_RE = /^[0-9a-fA-F]{8}$/;
 
 const KERNELS = Object.freeze([
   { name: 'add_i32', op: 'add', dtype: 'i32', launch: '1d-scalar', notes: 'Checked i32 elementwise add (zero wraparound)' },
-  { name: 'add_i32_vec4', op: 'add', dtype: 'i32', launch: '1d-vec4-int4', notes: '128-bit coalesced int4 checked i32 add with scalar tail & unaligned fallback' },
+  { name: 'add_i32_vec4', op: 'add', dtype: 'i32', launch: '1d-vec4-int4', notes: '128-bit int4 checked i32 add with warp-coalesced shared-memory transpose, scalar tail & unaligned fallback' },
   { name: 'row_sum_i32', op: 'row-sum', dtype: 'i32', launch: '1d-per-row', notes: 'Strict left-to-right prefix overflow checked i32 row sum' },
   { name: 'dot_f32_batch', op: 'f32-dot', dtype: 'f32', launch: '1d-per-dot-seq', notes: 'Ordered non-fused IEEE binary32 dot product (+0.0 canon, subnormals preserved, NaN/Inf reject)' },
   { name: 'matmul_i32', op: 'matmul', dtype: 'i32', launch: '1d-per-output', notes: 'Strict non-broadcast batched i32 matmul (b-i-j-k order, checked mul+add)' },
   { name: 'matmul_i32_tiled', op: 'matmul', dtype: 'i32', launch: '2d-16x16-smem-3d-batch', notes: '16x16 shared-memory tiled checked i32 batched matmul preserving strict sequential k=0..K-1 order' },
   { name: 'matmul_f32', op: 'matmul', dtype: 'f32', launch: '1d-per-output-seq', notes: 'Strict non-broadcast batched f32 matmul (ordered non-fused binary32, +0.0 canon, no FTZ)' },
+  { name: 'matmul_f32_tiled', op: 'matmul', dtype: 'f32', launch: '2d-16x16-smem-3d-batch', notes: '16x16 shared-memory tiled checked f32 batched matmul preserving strict non-fused order and input-fault precedence' },
 ]);
 
 function assertShape(shape, maxElements = DEFAULT_MAX_ELEMENTS) {
@@ -382,6 +383,25 @@ function emitStandaloneCuda(job, opts = {}) {
     lines.push('    CK(cudaMemcpy(db, RHS, sizeof(RHS), cudaMemcpyHostToDevice));');
     lines.push('    CK(cudaMemcpy(dout, result, sizeof(result), cudaMemcpyHostToDevice));');
     lines.push('    kernel_matmul_i32<<<BLOCKS, DEFAULT_THREADS>>>(SHAPE.batches, SHAPE.m, SHAPE.k, SHAPE.n, da, db, dout);');
+    lines.push('    CK(cudaGetLastError()); CK(cudaDeviceSynchronize());');
+    lines.push('    CK(cudaMemcpy(result, dout, sizeof(result), cudaMemcpyDeviceToHost));');
+    lines.push('    cudaFree(dout); cudaFree(db); cudaFree(da);');
+    lines.push('#endif');
+  } else if (job.op === 'matmul' && isF32 && selectedKernel === 'matmul_f32_tiled') {
+    lines.push('    constexpr int32_t GRID_X = (SHAPE.n + MATMUL_TILE - 1) / MATMUL_TILE;');
+    lines.push('    constexpr int32_t GRID_Y = (SHAPE.m + MATMUL_TILE - 1) / MATMUL_TILE;');
+    lines.push('    oracle_matmul_f32_tiled(SHAPE, LHS, RHS, oracle);');
+    lines.push('#ifdef RUNELLE_HOST_TEST');
+    lines.push('    for (int32_t b = 0; b < SHAPE.batches; ++b) for (int32_t by = 0; by < GRID_Y; ++by) for (int32_t bx = 0; bx < GRID_X; ++bx) matmul_f32_tiled_block_host(bx, by, b, SHAPE.batches, SHAPE.m, SHAPE.k, SHAPE.n, LHS, RHS, result);');
+    lines.push('#else');
+    lines.push('    uint32_t *da = nullptr, *db = nullptr; LaneF32* dout = nullptr;');
+    lines.push('    CK(cudaMalloc(&da, sizeof(LHS))); CK(cudaMalloc(&db, sizeof(RHS))); CK(cudaMalloc(&dout, sizeof(result)));');
+    lines.push('    CK(cudaMemcpy(da, LHS, sizeof(LHS), cudaMemcpyHostToDevice));');
+    lines.push('    CK(cudaMemcpy(db, RHS, sizeof(RHS), cudaMemcpyHostToDevice));');
+    lines.push('    CK(cudaMemcpy(dout, result, sizeof(result), cudaMemcpyHostToDevice));');
+    lines.push('    dim3 block(static_cast<unsigned>(MATMUL_TILE), static_cast<unsigned>(MATMUL_TILE), 1u);');
+    lines.push('    dim3 grid(static_cast<unsigned>(GRID_X), static_cast<unsigned>(GRID_Y), static_cast<unsigned>(SHAPE.batches));');
+    lines.push('    kernel_matmul_f32_tiled<<<grid, block>>>(SHAPE.batches, SHAPE.m, SHAPE.k, SHAPE.n, da, db, dout);');
     lines.push('    CK(cudaGetLastError()); CK(cudaDeviceSynchronize());');
     lines.push('    CK(cudaMemcpy(result, dout, sizeof(result), cudaMemcpyDeviceToHost));');
     lines.push('    cudaFree(dout); cudaFree(db); cudaFree(da);');

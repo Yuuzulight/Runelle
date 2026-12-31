@@ -222,6 +222,16 @@ RK_HOST_DEVICE inline int32_t checked_add_f32_bits(uint32_t a_raw, uint32_t b_ra
     return check_canon_f32_bits(sum, out_bits);
 }
 
+RK_HOST_DEVICE inline int32_t checked_mul_finite_f32_bits(uint32_t a, uint32_t b, uint32_t* out_bits) {
+    const uint32_t prod = f32_to_bits(f32_mul_rn_nofma(bits_to_f32(a), bits_to_f32(b)));
+    return check_canon_f32_bits(prod, out_bits);
+}
+
+RK_HOST_DEVICE inline int32_t checked_add_finite_f32_bits(uint32_t a, uint32_t b, uint32_t* out_bits) {
+    const uint32_t sum = f32_to_bits(f32_add_rn_nofma(bits_to_f32(a), bits_to_f32(b)));
+    return check_canon_f32_bits(sum, out_bits);
+}
+
 // ---------------------------------------------------------------------------
 // Shape validation helpers (matching runtime/tensor strict non-broadcast rules)
 // ---------------------------------------------------------------------------
@@ -344,9 +354,17 @@ RK_HOST_DEVICE inline void store_checked_lane_i32(
 ) {
     int32_t v = 0;
     const int32_t st = checked_add_i32_wide(a_val, b_val, &v);
-    out[idx].value = (st == STATUS_OK) ? v : 0;
+    const int32_t val = (st == STATUS_OK) ? v : 0;
+    const int32_t fi = (st == STATUS_OK) ? -1 : static_cast<int32_t>(idx);
+#if defined(__CUDA_ARCH__)
+    if ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u) {
+        reinterpret_cast<int4*>(out)[idx] = make_int4(val, st, fi, 0);
+        return;
+    }
+#endif
+    out[idx].value = val;
     out[idx].status = st;
-    out[idx].fault_index = (st == STATUS_OK) ? -1 : static_cast<int32_t>(idx);
+    out[idx].fault_index = fi;
     out[idx].pad = 0;
 }
 
@@ -831,13 +849,202 @@ inline void oracle_matmul_f32(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Kernel 4b-tiled: Checked f32 16x16 shared-memory tiled batched matmul
+// Tracks input NaN/Inf fault state separately from arithmetic overflow so
+// input validation strictly takes precedence across ALL k = 0..K-1 tiles,
+// matching matmul_f32_at bit-identically in a single global-memory pass.
+// ---------------------------------------------------------------------------
+
+inline void matmul_f32_tiled_block_host(
+    int32_t bx,
+    int32_t by,
+    int32_t batch,
+    int32_t batches,
+    int32_t m,
+    int32_t k,
+    int32_t n,
+    const uint32_t* a_bits,
+    const uint32_t* b_bits,
+    LaneF32* out
+) {
+    uint32_t As[MATMUL_TILE][MATMUL_TILE];
+    uint32_t Bs[MATMUL_TILE][MATMUL_TILE];
+    uint32_t acc[MATMUL_TILE][MATMUL_TILE];
+    int32_t input_status[MATMUL_TILE][MATMUL_TILE];
+    int32_t input_fault_k[MATMUL_TILE][MATMUL_TILE];
+    int32_t arith_status[MATMUL_TILE][MATMUL_TILE];
+    int32_t arith_fault_k[MATMUL_TILE][MATMUL_TILE];
+
+    for (int32_t ty = 0; ty < MATMUL_TILE; ++ty) {
+        for (int32_t tx = 0; tx < MATMUL_TILE; ++tx) {
+            acc[ty][tx] = F32_POS_ZERO;
+            input_status[ty][tx] = STATUS_OK;
+            input_fault_k[ty][tx] = -1;
+            arith_status[ty][tx] = STATUS_OK;
+            arith_fault_k[ty][tx] = -1;
+        }
+    }
+
+    const int32_t num_tiles = (k + MATMUL_TILE - 1) / MATMUL_TILE;
+    const uint64_t a_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(k);
+    const uint64_t b_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(k) * static_cast<uint64_t>(n);
+
+    for (int32_t t = 0; t < num_tiles; ++t) {
+        const int32_t k_base = t * MATMUL_TILE;
+        for (int32_t ty = 0; ty < MATMUL_TILE; ++ty) {
+            const int32_t row = by * MATMUL_TILE + ty;
+            const int32_t b_row = k_base + ty;
+            for (int32_t tx = 0; tx < MATMUL_TILE; ++tx) {
+                const int32_t a_col = k_base + tx;
+                const int32_t col = bx * MATMUL_TILE + tx;
+                As[ty][tx] = (batch < batches && row < m && a_col < k)
+                    ? a_bits[a_batch + static_cast<uint64_t>(row) * static_cast<uint64_t>(k) + static_cast<uint64_t>(a_col)]
+                    : F32_POS_ZERO;
+                Bs[ty][tx] = (batch < batches && b_row < k && col < n)
+                    ? b_bits[b_batch + static_cast<uint64_t>(b_row) * static_cast<uint64_t>(n) + static_cast<uint64_t>(col)]
+                    : F32_POS_ZERO;
+            }
+        }
+        const int32_t rem_k = k - k_base;
+        const int32_t tile_k = (rem_k < MATMUL_TILE) ? rem_k : MATMUL_TILE;
+        for (int32_t ty = 0; ty < MATMUL_TILE; ++ty) {
+            const int32_t row = by * MATMUL_TILE + ty;
+            for (int32_t tx = 0; tx < MATMUL_TILE; ++tx) {
+                const int32_t col = bx * MATMUL_TILE + tx;
+                const bool active = (batch < batches) && (row < m) && (col < n);
+                if (!active || input_status[ty][tx] != STATUS_OK) continue;
+                uint32_t cur = acc[ty][tx];
+                int32_t ast = arith_status[ty][tx];
+                int32_t afk = arith_fault_k[ty][tx];
+                for (int32_t p = 0; p < tile_k; ++p) {
+                    const int32_t global_k = k_base + p;
+                    uint32_t av = 0u, bv = 0u;
+                    int32_t st = check_canon_f32_bits(As[ty][p], &av);
+                    if (st != STATUS_OK) {
+                        input_status[ty][tx] = st;
+                        input_fault_k[ty][tx] = global_k;
+                        break;
+                    }
+                    st = check_canon_f32_bits(Bs[p][tx], &bv);
+                    if (st != STATUS_OK) {
+                        input_status[ty][tx] = st;
+                        input_fault_k[ty][tx] = global_k;
+                        break;
+                    }
+                    if (ast == STATUS_OK) {
+                        uint32_t prod = F32_POS_ZERO;
+                        st = checked_mul_finite_f32_bits(av, bv, &prod);
+                        if (st != STATUS_OK) {
+                            ast = st;
+                            afk = global_k;
+                        } else {
+                            uint32_t next = F32_POS_ZERO;
+                            st = checked_add_finite_f32_bits(cur, prod, &next);
+                            if (st != STATUS_OK) {
+                                ast = st;
+                                afk = global_k;
+                            } else {
+                                cur = next;
+                            }
+                        }
+                    }
+                }
+                acc[ty][tx] = cur;
+                arith_status[ty][tx] = ast;
+                arith_fault_k[ty][tx] = afk;
+            }
+        }
+    }
+
+    for (int32_t ty = 0; ty < MATMUL_TILE; ++ty) {
+        const int32_t row = by * MATMUL_TILE + ty;
+        for (int32_t tx = 0; tx < MATMUL_TILE; ++tx) {
+            const int32_t col = bx * MATMUL_TILE + tx;
+            if (batch < batches && row < m && col < n) {
+                const uint64_t idx =
+                    static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(n) +
+                    static_cast<uint64_t>(row) * static_cast<uint64_t>(n) +
+                    static_cast<uint64_t>(col);
+                if (input_status[ty][tx] != STATUS_OK) {
+                    out[idx] = { 0u, input_status[ty][tx], input_fault_k[ty][tx], 0 };
+                } else if (arith_status[ty][tx] != STATUS_OK) {
+                    out[idx] = { 0u, arith_status[ty][tx], arith_fault_k[ty][tx], 0 };
+                } else {
+                    out[idx] = { acc[ty][tx], STATUS_OK, -1, 0 };
+                }
+            }
+        }
+    }
+}
+
+inline void oracle_matmul_f32_tiled(
+    const MatmulShape& s,
+    const uint32_t* a_bits,
+    const uint32_t* b_bits,
+    LaneF32* out
+) {
+    const int32_t grid_x = (s.n + MATMUL_TILE - 1) / MATMUL_TILE;
+    const int32_t grid_y = (s.m + MATMUL_TILE - 1) / MATMUL_TILE;
+    for (int32_t batch = 0; batch < s.batches; ++batch) {
+        for (int32_t by = 0; by < grid_y; ++by) {
+            for (int32_t bx = 0; bx < grid_x; ++bx) {
+                matmul_f32_tiled_block_host(
+                    bx, by, batch, s.batches, s.m, s.k, s.n, a_bits, b_bits, out
+                );
+            }
+        }
+    }
+}
+
 #ifndef RUNELLE_HOST_TEST
 __global__ void kernel_add_i32(uint32_t count, const int32_t* a, const int32_t* b, LaneI32* out) {
     add_i32_at(blockIdx.x * blockDim.x + threadIdx.x, count, a, b, out);
 }
 
 __global__ void kernel_add_i32_vec4(uint32_t count, const int32_t* a, const int32_t* b, LaneI32* out) {
-    add_i32_vec4_at(blockIdx.x * blockDim.x + threadIdx.x, count, a, b, out);
+    __shared__ int4 smem[DEFAULT_THREADS / 32][32];
+    const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t lane = threadIdx.x & 31u;
+    const uint32_t warp = threadIdx.x >> 5u;
+    const uint32_t warp_base = (tid & ~31u) * 4u;
+    const bool aligned16_all =
+        ((reinterpret_cast<uintptr_t>(a) & 15u) == 0u) &&
+        ((reinterpret_cast<uintptr_t>(b) & 15u) == 0u) &&
+        ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u);
+    const bool full_warp_fast =
+        (blockDim.x == DEFAULT_THREADS) &&
+        (static_cast<uint64_t>(warp_base) + 128ull <= static_cast<uint64_t>(count)) &&
+        aligned16_all;
+    if (full_warp_fast) {
+        const uint32_t base = tid * 4u;
+        const int4 va = reinterpret_cast<const int4*>(a)[tid];
+        const int4 vb = reinterpret_cast<const int4*>(b)[tid];
+        int32_t v0 = 0, v1 = 0, v2 = 0, v3 = 0;
+        const int32_t s0 = checked_add_i32_wide(va.x, vb.x, &v0);
+        const int32_t s1 = checked_add_i32_wide(va.y, vb.y, &v1);
+        const int32_t s2 = checked_add_i32_wide(va.z, vb.z, &v2);
+        const int32_t s3 = checked_add_i32_wide(va.w, vb.w, &v3);
+        const int4 r0 = make_int4(s0 == STATUS_OK ? v0 : 0, s0, s0 == STATUS_OK ? -1 : static_cast<int32_t>(base + 0u), 0);
+        const int4 r1 = make_int4(s1 == STATUS_OK ? v1 : 0, s1, s1 == STATUS_OK ? -1 : static_cast<int32_t>(base + 1u), 0);
+        const int4 r2 = make_int4(s2 == STATUS_OK ? v2 : 0, s2, s2 == STATUS_OK ? -1 : static_cast<int32_t>(base + 2u), 0);
+        const int4 r3 = make_int4(s3 == STATUS_OK ? v3 : 0, s3, s3 == STATUS_OK ? -1 : static_cast<int32_t>(base + 3u), 0);
+        int4* out4 = reinterpret_cast<int4*>(out);
+        for (uint32_t phase = 0u; phase < 4u; ++phase) {
+            if ((lane >> 3u) == phase) {
+                const uint32_t slot = (lane & 7u) * 4u;
+                smem[warp][slot + 0u] = r0;
+                smem[warp][slot + 1u] = r1;
+                smem[warp][slot + 2u] = r2;
+                smem[warp][slot + 3u] = r3;
+            }
+            __syncwarp(0xffffffffu);
+            out4[warp_base + phase * 32u + lane] = smem[warp][lane];
+            __syncwarp(0xffffffffu);
+        }
+        return;
+    }
+    add_i32_vec4_at(tid, count, a, b, out);
 }
 
 __global__ void kernel_row_sum_i32(uint32_t rows, uint32_t cols, const int32_t* data, LaneI32* out) {
@@ -947,6 +1154,100 @@ __global__ void kernel_matmul_f32(
     LaneF32* out
 ) {
     matmul_f32_at(blockIdx.x * blockDim.x + threadIdx.x, batches, m, k, n, a_bits, b_bits, out);
+}
+
+__global__ void kernel_matmul_f32_tiled(
+    int32_t batches,
+    int32_t m,
+    int32_t k,
+    int32_t n,
+    const uint32_t* a_bits,
+    const uint32_t* b_bits,
+    LaneF32* out
+) {
+    __shared__ uint32_t As[16][16], Bs[16][16];
+    const int32_t tx = static_cast<int32_t>(threadIdx.x);
+    const int32_t ty = static_cast<int32_t>(threadIdx.y);
+    const int32_t batch = static_cast<int32_t>(blockIdx.z);
+    const int32_t row = static_cast<int32_t>(blockIdx.y) * MATMUL_TILE + ty;
+    const int32_t col = static_cast<int32_t>(blockIdx.x) * MATMUL_TILE + tx;
+    const bool active = (batch < batches) && (row < m) && (col < n);
+
+    const uint64_t a_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(k);
+    const uint64_t b_batch = static_cast<uint64_t>(batch) * static_cast<uint64_t>(k) * static_cast<uint64_t>(n);
+    const int32_t num_tiles = (k + MATMUL_TILE - 1) / MATMUL_TILE;
+
+    uint32_t acc = F32_POS_ZERO;
+    int32_t input_status = STATUS_OK;
+    int32_t input_fault_k = -1;
+    int32_t arith_status = STATUS_OK;
+    int32_t arith_fault_k = -1;
+
+    for (int32_t t = 0; t < num_tiles; ++t) {
+        const int32_t k_base = t * MATMUL_TILE;
+        const int32_t a_col = k_base + tx;
+        const int32_t b_row = k_base + ty;
+        As[ty][tx] = (batch < batches && row < m && a_col < k)
+            ? a_bits[a_batch + static_cast<uint64_t>(row) * static_cast<uint64_t>(k) + static_cast<uint64_t>(a_col)]
+            : F32_POS_ZERO;
+        Bs[ty][tx] = (batch < batches && b_row < k && col < n)
+            ? b_bits[b_batch + static_cast<uint64_t>(b_row) * static_cast<uint64_t>(n) + static_cast<uint64_t>(col)]
+            : F32_POS_ZERO;
+        __syncthreads();
+
+        if (active && input_status == STATUS_OK) {
+            const int32_t rem_k = k - k_base;
+            const int32_t tile_k = (rem_k < MATMUL_TILE) ? rem_k : MATMUL_TILE;
+            for (int32_t p = 0; p < tile_k; ++p) {
+                const int32_t global_k = k_base + p;
+                uint32_t av = 0u, bv = 0u;
+                int32_t st = check_canon_f32_bits(As[ty][p], &av);
+                if (st != STATUS_OK) {
+                    input_status = st;
+                    input_fault_k = global_k;
+                    break;
+                }
+                st = check_canon_f32_bits(Bs[p][tx], &bv);
+                if (st != STATUS_OK) {
+                    input_status = st;
+                    input_fault_k = global_k;
+                    break;
+                }
+                if (arith_status == STATUS_OK) {
+                    uint32_t prod = F32_POS_ZERO;
+                    st = checked_mul_finite_f32_bits(av, bv, &prod);
+                    if (st != STATUS_OK) {
+                        arith_status = st;
+                        arith_fault_k = global_k;
+                    } else {
+                        uint32_t next = F32_POS_ZERO;
+                        st = checked_add_finite_f32_bits(acc, prod, &next);
+                        if (st != STATUS_OK) {
+                            arith_status = st;
+                            arith_fault_k = global_k;
+                        } else {
+                            acc = next;
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (active) {
+        const uint64_t idx =
+            static_cast<uint64_t>(batch) * static_cast<uint64_t>(m) * static_cast<uint64_t>(n) +
+            static_cast<uint64_t>(row) * static_cast<uint64_t>(n) +
+            static_cast<uint64_t>(col);
+        if (input_status != STATUS_OK) {
+            out[idx] = { 0u, input_status, input_fault_k, 0 };
+        } else if (arith_status != STATUS_OK) {
+            out[idx] = { 0u, arith_status, arith_fault_k, 0 };
+        } else {
+            out[idx] = { acc, STATUS_OK, -1, 0 };
+        }
+    }
 }
 #endif
 

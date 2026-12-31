@@ -178,15 +178,25 @@ test.describe('Stage-4 Static Capability/Effect Verifier (tools/verify/effect-ch
   });
 
   test('1. SHA256SUMS 73/73 pin integrity, deliverables present, and zero cross-worktree/home refs', () => {
-    const shaRes = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      timeout: 20000,
-    });
-    assert.equal(shaRes.status, 0, `SHA256SUMS failed: ${shaRes.stderr}`);
     const shaLines = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'macos', 'SHA256SUMS'), 'utf8')
       .trimEnd().split('\n').filter(Boolean);
     assert.equal(shaLines.length, 73);
+    if (process.platform === 'linux') {
+      const shaRes = spawnSync('sha256sum', ['--quiet', '-c', 'tools/macos/SHA256SUMS'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 20000,
+      });
+      assert.equal(shaRes.status, 0, `SHA256SUMS failed: ${shaRes.stderr}`);
+    } else {
+      const crypto = require('node:crypto');
+      for (const line of shaLines) {
+        const m = /^([0-9a-f]{64})  (.+)$/.exec(line);
+        assert(m, `Malformed SHA256SUMS line: ${line}`);
+        const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(REPO_ROOT, m[2]))).digest('hex');
+        assert.equal(digest, m[1], `SHA-256 mismatch for ${m[2]}`);
+      }
+    }
 
     const deliverables = [
       EFFECT_CHECK_JS,

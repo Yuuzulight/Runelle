@@ -37,6 +37,7 @@ const {
 } = require('../../../tools/debugger/dwarf');
 
 const IS_LINUX_X64 = process.platform === 'linux' && process.arch === 'x64';
+const HAS_GDB = IS_LINUX_X64 && spawnSync('gdb', ['--version'], { encoding: 'utf8' }).status === 0;
 const NATIVE_CLI = path.resolve(__dirname, '../../../tools/runelle-native.js');
 const STDLIB_JSON_PATH = path.resolve(__dirname, '../../../stdlib/json.runelle');
 
@@ -288,33 +289,35 @@ test('standard-syntax multi-function program: real readelf, objdump -d -l, addr2
     assert.equal(expected.fault, undefined);
     const wantLine = `${expected.value} (remaining=${expected.fuel.remaining})`;
 
-    const gdb = runGdbBatchSummary(binPath, {
-      breakpoints: ['score.runelle:7', 'leaf_mul'],
-      args: ['--input-hex', '05', '--fuel', '10000'],
-      maxHits: 2,
-    });
-    assert.equal(gdb.ok, true, `gdb failed:\n${gdb.rawStdout}\n${gdb.rawStderr}`);
-    assert.equal(gdb.exitCode, 0);
-    assert.equal(gdb.programOutput, wantLine);
-    assert.equal(gdb.hits.length, 2);
+    if (HAS_GDB) {
+      const gdb = runGdbBatchSummary(binPath, {
+        breakpoints: ['score.runelle:7', 'leaf_mul'],
+        args: ['--input-hex', '05', '--fuel', '10000'],
+        maxHits: 2,
+      });
+      assert.equal(gdb.ok, true, `gdb failed:\n${gdb.rawStdout}\n${gdb.rawStderr}`);
+      assert.equal(gdb.exitCode, 0);
+      assert.equal(gdb.programOutput, wantLine);
+      assert.equal(gdb.hits.length, 2);
 
-    // Hit 0: score.runelle:7 inside mid_sum(x=5, flag=true)
-    assert.equal(gdb.hits[0].function, 'mid_sum');
-    assert.equal(gdb.hits[0].basename, 'score.runelle');
-    assert.equal(gdb.hits[0].line, 7);
-    assert.match(gdb.hits[0].argsText, /x = 5/);
-    assert.match(gdb.hits[0].argsText, /flag = (true|1)/);
+      // Hit 0: score.runelle:7 inside mid_sum(x=5, flag=true)
+      assert.equal(gdb.hits[0].function, 'mid_sum');
+      assert.equal(gdb.hits[0].basename, 'score.runelle');
+      assert.equal(gdb.hits[0].line, 7);
+      assert.match(gdb.hits[0].argsText, /x = 5/);
+      assert.match(gdb.hits[0].argsText, /flag = (true|1)/);
 
-    // Hit 1: leaf_mul(a=5, b=3) with full Runelle call stack in bt!
-    assert.equal(gdb.hits[1].function, 'leaf_mul');
-    assert.equal(gdb.hits[1].basename, 'score.runelle');
-    assert.equal(gdb.hits[1].line, 4);
-    assert.match(gdb.hits[1].argsText, /a = 5/);
-    assert.match(gdb.hits[1].argsText, /b = 3/);
-    const btNames = gdb.hits[1].backtrace.map(f => f.function);
-    assert.deepEqual(btNames.slice(0, 5), ['leaf_mul', 'mid_sum', 'top_score', 'runelle_entry', 'runelle_bytes']);
-    assert.equal(gdb.hits[1].backtrace[1].basename, 'score.runelle');
-    assert.equal(gdb.hits[1].backtrace[2].basename, 'score.runelle');
+      // Hit 1: leaf_mul(a=5, b=3) with full Runelle call stack in bt!
+      assert.equal(gdb.hits[1].function, 'leaf_mul');
+      assert.equal(gdb.hits[1].basename, 'score.runelle');
+      assert.equal(gdb.hits[1].line, 4);
+      assert.match(gdb.hits[1].argsText, /a = 5/);
+      assert.match(gdb.hits[1].argsText, /b = 3/);
+      const btNames = gdb.hits[1].backtrace.map(f => f.function);
+      assert.deepEqual(btNames.slice(0, 5), ['leaf_mul', 'mid_sum', 'top_score', 'runelle_entry', 'runelle_bytes']);
+      assert.equal(gdb.hits[1].backtrace[1].basename, 'score.runelle');
+      assert.equal(gdb.hits[1].backtrace[2].basename, 'score.runelle');
+    }
 
     // Verify `runelle-native.js run --debug` matches exact output & fuel too
     const rRun = runNativeCli(['run', srcPath, '--debug', '--input-hex', '05', '--fuel', '10000']);
@@ -397,33 +400,35 @@ test('spell-syntax multi-unit program (domain/access/art/form/rune/invoke/genera
     assert.equal(want.fault, undefined);
     const wantOut = `${want.value} (remaining=${want.fuel.remaining})`;
 
-    const gdb = runGdbBatchSummary(binPath, {
-      breakpoints: ['arcane.runelle:4', 'combine'],
-      args: ['--input-hex', '09', '--fuel', '10000'],
-      maxHits: 2,
-    });
-    assert.equal(gdb.ok, true, `gdb spell failed:\n${gdb.rawStdout}\n${gdb.rawStderr}`);
-    assert.equal(gdb.exitCode, 0);
-    assert.equal(gdb.programOutput, wantOut);
-    assert.equal(gdb.hits.length, 2);
+    if (HAS_GDB) {
+      const gdb = runGdbBatchSummary(binPath, {
+        breakpoints: ['arcane.runelle:4', 'combine'],
+        args: ['--input-hex', '09', '--fuel', '10000'],
+        maxHits: 2,
+      });
+      assert.equal(gdb.ok, true, `gdb spell failed:\n${gdb.rawStdout}\n${gdb.rawStderr}`);
+      assert.equal(gdb.exitCode, 0);
+      assert.equal(gdb.programOutput, wantOut);
+      assert.equal(gdb.hits.length, 2);
 
-    // Hit 0: amplify(geis=9) at arcane.runelle:4 called from measure at spell_main.runelle:5
-    assert.equal(gdb.hits[0].function, 'amplify');
-    assert.equal(gdb.hits[0].basename, 'arcane.runelle');
-    assert.equal(gdb.hits[0].line, 4);
-    assert.match(gdb.hits[0].argsText, /geis = 9/);
-    assert.deepEqual(
-      gdb.hits[0].backtrace.slice(0, 4).map(f => f.function),
-      ['amplify', 'measure', 'runelle_entry', 'runelle_bytes']
-    );
-    assert.equal(gdb.hits[0].backtrace[1].basename, 'spell_main.runelle');
+      // Hit 0: amplify(geis=9) at arcane.runelle:4 called from measure at spell_main.runelle:5
+      assert.equal(gdb.hits[0].function, 'amplify');
+      assert.equal(gdb.hits[0].basename, 'arcane.runelle');
+      assert.equal(gdb.hits[0].line, 4);
+      assert.match(gdb.hits[0].argsText, /geis = 9/);
+      assert.deepEqual(
+        gdb.hits[0].backtrace.slice(0, 4).map(f => f.function),
+        ['amplify', 'measure', 'runelle_entry', 'runelle_bytes']
+      );
+      assert.equal(gdb.hits[0].backtrace[1].basename, 'spell_main.runelle');
 
-    // Hit 1: combine(s_lo=9, s_hi=37) at spell_main.runelle:8
-    assert.equal(gdb.hits[1].function, 'combine');
-    assert.equal(gdb.hits[1].basename, 'spell_main.runelle');
-    assert.equal(gdb.hits[1].line, 8);
-    assert.match(gdb.hits[1].argsText, /s_lo = 9/);
-    assert.match(gdb.hits[1].argsText, /s_hi = 37/);
+      // Hit 1: combine(s_lo=9, s_hi=37) at spell_main.runelle:8
+      assert.equal(gdb.hits[1].function, 'combine');
+      assert.equal(gdb.hits[1].basename, 'spell_main.runelle');
+      assert.equal(gdb.hits[1].line, 8);
+      assert.match(gdb.hits[1].argsText, /s_lo = 9/);
+      assert.match(gdb.hits[1].argsText, /s_hi = 37/);
+    }
 
     // 5. Contract-clause `geis` MUST fail closed cleanly in module-bytes (never silently bypassed!)
     const contractGeisSrc = [
@@ -500,27 +505,29 @@ test('stdlib/json.runelle (31 functions) with --opt base, --opt v3, AND -g C dri
     });
     const wantStr = `${want.value} (remaining=${want.fuel.remaining})`;
 
-    const gdbBase = runGdbBatchSummary(baseBin, {
-      breakpoints: ['json_entry.runelle:6', 'step_byte'],
-      args: ['--input-text', sampleJson, '--fuel', '10000'],
-      maxHits: 2,
-    });
-    assert.equal(gdbBase.ok, true, `gdb json base failed:\n${gdbBase.rawStdout}\n${gdbBase.rawStderr}`);
-    assert.equal(gdbBase.exitCode, 0);
-    assert.equal(gdbBase.programOutput, wantStr);
-    assert.equal(gdbBase.hits.length, 2);
-    assert.equal(gdbBase.hits[0].function, 'step');
-    assert.equal(gdbBase.hits[0].basename, 'json_entry.runelle');
-    assert.equal(gdbBase.hits[0].line, 6);
-    assert.equal(gdbBase.hits[1].function, 'step_byte');
-    assert.equal(gdbBase.hits[1].basename, 'json.runelle');
-    assert.equal(gdbBase.hits[1].line, 139);
-    assert.match(gdbBase.hits[1].argsText, /state = 1/);
-    assert.match(gdbBase.hits[1].argsText, /b = 123/); // '{' = 123
-    assert.deepEqual(
-      gdbBase.hits[1].backtrace.slice(0, 4).map(f => f.function),
-      ['step_byte', 'step', 'runelle_entry', 'runelle_bytes']
-    );
+    if (HAS_GDB) {
+      const gdbBase = runGdbBatchSummary(baseBin, {
+        breakpoints: ['json_entry.runelle:6', 'step_byte'],
+        args: ['--input-text', sampleJson, '--fuel', '10000'],
+        maxHits: 2,
+      });
+      assert.equal(gdbBase.ok, true, `gdb json base failed:\n${gdbBase.rawStdout}\n${gdbBase.rawStderr}`);
+      assert.equal(gdbBase.exitCode, 0);
+      assert.equal(gdbBase.programOutput, wantStr);
+      assert.equal(gdbBase.hits.length, 2);
+      assert.equal(gdbBase.hits[0].function, 'step');
+      assert.equal(gdbBase.hits[0].basename, 'json_entry.runelle');
+      assert.equal(gdbBase.hits[0].line, 6);
+      assert.equal(gdbBase.hits[1].function, 'step_byte');
+      assert.equal(gdbBase.hits[1].basename, 'json.runelle');
+      assert.equal(gdbBase.hits[1].line, 139);
+      assert.match(gdbBase.hits[1].argsText, /state = 1/);
+      assert.match(gdbBase.hits[1].argsText, /b = 123/); // '{' = 123
+      assert.deepEqual(
+        gdbBase.hits[1].backtrace.slice(0, 4).map(f => f.function),
+        ['step_byte', 'step', 'runelle_entry', 'runelle_bytes']
+      );
+    }
 
     // --- Part B: Link baseObj with a `-g` GCC C driver to prove real DWARF section relocation/merging ---
     const drvC = path.join(dir, 'driver_g.c');
@@ -566,23 +573,25 @@ int main(void) {
     assert.match(disV3, /stdlib\/json\.runelle:139\b/);
     assert.match(disV3, /json_entry\.runelle:6\b/);
 
-    const gdbV3 = runGdbBatchSummary(v3Bin, {
-      breakpoints: ['json.runelle:139'],
-      args: ['--input-text', sampleJson, '--fuel', '10000'],
-      maxHits: 1,
-    });
-    assert.equal(gdbV3.ok, true, `gdb json v3 failed:\n${gdbV3.rawStdout}\n${gdbV3.rawStderr}`);
-    assert.equal(gdbV3.exitCode, 0);
-    assert.equal(gdbV3.programOutput, wantStr);
-    assert.equal(gdbV3.hits.length, 1);
-    assert.equal(gdbV3.hits[0].basename, 'json.runelle');
-    assert.equal(gdbV3.hits[0].line, 139);
+    if (HAS_GDB) {
+      const gdbV3 = runGdbBatchSummary(v3Bin, {
+        breakpoints: ['json.runelle:139'],
+        args: ['--input-text', sampleJson, '--fuel', '10000'],
+        maxHits: 1,
+      });
+      assert.equal(gdbV3.ok, true, `gdb json v3 failed:\n${gdbV3.rawStdout}\n${gdbV3.rawStderr}`);
+      assert.equal(gdbV3.exitCode, 0);
+      assert.equal(gdbV3.programOutput, wantStr);
+      assert.equal(gdbV3.hits.length, 1);
+      assert.equal(gdbV3.hits[0].basename, 'json.runelle');
+      assert.equal(gdbV3.hits[0].line, 139);
 
-    // Resolve an address from gdbV3 breakpoint directly via addr2line
-    assert(gdbV3.breakpointsSet.length === 1);
-    const aV3 = resolveNativeAddress(v3Bin, gdbV3.breakpointsSet[0].address);
-    assert.equal(aV3.basename, 'json.runelle');
-    assert.equal(aV3.line, 139);
+      // Resolve an address from gdbV3 breakpoint directly via addr2line
+      assert(gdbV3.breakpointsSet.length === 1);
+      const aV3 = resolveNativeAddress(v3Bin, gdbV3.breakpointsSet[0].address);
+      assert.equal(aV3.basename, 'json.runelle');
+      assert.equal(aV3.line, 139);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -617,20 +626,22 @@ test('opt-v3 non-inlined frames preserve register-ABI parameter locations and gd
     assert.equal(bBounds.status, 0, bBounds.stderr);
 
     // Trigger Bounds fault (only 1 input byte instead of 2) under gdb --batch -> exit code 5!
-    const gdbFault = runGdbBatchSummary(binPath, {
-      breakpoints: ['mix'],
-      args: ['--input-hex', '02', '--fuel', '10000'],
-      maxHits: 1,
-    });
-    assert.equal(gdbFault.gdbStatus, 0);
-    assert.equal(gdbFault.exitedNormally, false);
-    assert.equal(gdbFault.exitCode, 5); // FAULT_EXIT_CODES.Bounds
-    assert.equal(gdbFault.hits.length, 1);
-    assert.equal(gdbFault.hits[0].function, 'mix');
-    assert.equal(gdbFault.hits[0].basename, 'mix.runelle');
-    assert.equal(gdbFault.hits[0].line, 3);
-    assert.match(gdbFault.hits[0].argsText, /a = 2/);
-    assert.match(gdbFault.hits[0].argsText, /b = 3/);
+    if (HAS_GDB) {
+      const gdbFault = runGdbBatchSummary(binPath, {
+        breakpoints: ['mix'],
+        args: ['--input-hex', '02', '--fuel', '10000'],
+        maxHits: 1,
+      });
+      assert.equal(gdbFault.gdbStatus, 0);
+      assert.equal(gdbFault.exitedNormally, false);
+      assert.equal(gdbFault.exitCode, 5); // FAULT_EXIT_CODES.Bounds
+      assert.equal(gdbFault.hits.length, 1);
+      assert.equal(gdbFault.hits[0].function, 'mix');
+      assert.equal(gdbFault.hits[0].basename, 'mix.runelle');
+      assert.equal(gdbFault.hits[0].line, 3);
+      assert.match(gdbFault.hits[0].argsText, /a = 2/);
+      assert.match(gdbFault.hits[0].argsText, /b = 3/);
+    }
 
     // Verify opt-v3 non-inlined mix frame has real DW_TAG_formal_parameter with register location
     const v3Info = inspectDwarfObject(objPath);
@@ -662,15 +673,17 @@ int main(void) {
 `,
     });
     assertReadelfClean(v3BinPath);
-    const gdbV3Reg = runGdbBatchSummary(v3BinPath, { breakpoints: ['mix'], maxHits: 2 });
-    assert.equal(gdbV3Reg.ok, true, `gdb opt-v3 reg failed:\n${gdbV3Reg.rawStdout}\n${gdbV3Reg.rawStderr}`);
-    assert.equal(gdbV3Reg.hits.length, 2);
-    assert.match(gdbV3Reg.hits[0].argsText, /a = 7/);
-    assert.match(gdbV3Reg.hits[0].argsText, /b = 3/);
-    assert.match(gdbV3Reg.hits[1].argsText, /a = 11/);
-    assert.match(gdbV3Reg.hits[1].argsText, /b = 4/);
-    const wantMix = profilePure(src, { input: Uint8Array.of(7, 11), maxFuel: 10000, maxTraceEvents: 0 });
-    assert.equal(gdbV3Reg.programOutput, `${wantMix.value} (remaining=${wantMix.fuel.remaining})`);
+    if (HAS_GDB) {
+      const gdbV3Reg = runGdbBatchSummary(v3BinPath, { breakpoints: ['mix'], maxHits: 2 });
+      assert.equal(gdbV3Reg.ok, true, `gdb opt-v3 reg failed:\n${gdbV3Reg.rawStdout}\n${gdbV3Reg.rawStderr}`);
+      assert.equal(gdbV3Reg.hits.length, 2);
+      assert.match(gdbV3Reg.hits[0].argsText, /a = 7/);
+      assert.match(gdbV3Reg.hits[0].argsText, /b = 3/);
+      assert.match(gdbV3Reg.hits[1].argsText, /a = 11/);
+      assert.match(gdbV3Reg.hits[1].argsText, /b = 4/);
+      const wantMix = profilePure(src, { input: Uint8Array.of(7, 11), maxFuel: 10000, maxTraceEvents: 0 });
+      assert.equal(gdbV3Reg.programOutput, `${wantMix.value} (remaining=${wantMix.fuel.remaining})`);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
