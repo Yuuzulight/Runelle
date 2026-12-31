@@ -60,6 +60,11 @@
           "default": "node",
           "description": "Path to the Node.js executable used to launch the Runelle LSP 3.17 server."
         },
+        "runelle.lsp.nativeBinaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the zero-Node native Runelle LSP 3.17 binary (runelle-lsp). When non-empty (and found), VS Code launches it directly over stdio without Node.js; leave empty to use runelle.lsp.serverPath."
+        },
         "runelle.lsp.serverPath": {
           "type": "string",
           "default": "tools/lsp/runelle-lsp.js",

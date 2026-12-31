@@ -1,0 +1,3677 @@
+// Runelle Stage-4 Zero-Node Native LSP 3.17 Stdio Server (runelle-lsp)
+// Compiles natively via rc4opt_3 + stdlib/stage4/{mem,vec,str,hashmap,io,buf,path,json_dom}
+// linked with runtime-stage4.o only (NEEDED: [libc.so.6], GNU_STACK RW).
+//
+// Features:
+//   - Content-Length framed JSON-RPC 2.0 stdio transport
+//   - Full lifecycle: initialize, initialized, shutdown, exit, didOpen,
+//     didChange (full + incremental), didClose, didSave
+//   - Live Standard + Spell syntax diagnostics, unmatched delimiters,
+//     unterminated strings/comments, undefined symbol checks
+//   - Built-in native //@needs / //@invokes / //@pure / //@still /
+//     //@fails / //@faults transitive static capability & fault checker
+//   - Dynamic loading of stdlib/stage4/*.runelle & stdlib/*.runelle exports
+//   - textDocument/completion, hover, definition, documentSymbol,
+//     formatting, and codeAction (Quick Fix for missing //@needs / //@fails)
+
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+const MAX_MSG_BYTES: Int = 8388608
+
+const TK_IDENT: Int = 1
+const TK_INT: Int = 2
+const TK_STR: Int = 3
+const TK_LPAREN: Int = 4
+const TK_RPAREN: Int = 5
+const TK_LBRACE: Int = 6
+const TK_RBRACE: Int = 7
+const TK_LBRACK: Int = 8
+const TK_RBRACK: Int = 9
+const TK_COMMA: Int = 10
+const TK_COLON: Int = 11
+const TK_SEMI: Int = 12
+const TK_DOT: Int = 13
+const TK_ARROW: Int = 14
+const TK_EQ: Int = 15
+const TK_OP: Int = 16
+const TK_FATARROW: Int = 17
+const TK_EOF: Int = 18
+
+const TOK_STRIDE: Int = 6 // [kind, line, col, end_col, start_off, end_off]
+
+// Symbol kinds (internal)
+const SYM_FN: Int = 1
+const SYM_EXTERN: Int = 2
+const SYM_CONST: Int = 3
+const SYM_STRUCT: Int = 4
+const SYM_ENUM: Int = 5
+const SYM_PARAM: Int = 6
+const SYM_LOCAL: Int = 7
+
+// LSP SymbolKind
+const LSP_SK_STRUCT: Int = 23
+const LSP_SK_ENUM: Int = 10
+const LSP_SK_FUNCTION: Int = 12
+const LSP_SK_VARIABLE: Int = 13
+const LSP_SK_CONSTANT: Int = 14
+
+// LSP CompletionItemKind
+const LSP_CK_METHOD: Int = 2
+const LSP_CK_FUNCTION: Int = 3
+const LSP_CK_KEYWORD: Int = 14
+const LSP_CK_VARIABLE: Int = 6
+const LSP_CK_CONSTANT: Int = 21
+const LSP_CK_STRUCT: Int = 22
+const LSP_CK_ENUM: Int = 13
+
+// Capability bitmasks (matching tools/verify/effect-check.js)
+const CAP_CLOCK: Int = 1
+const CAP_ENV: Int = 2
+const CAP_FS: Int = 4
+const CAP_HEAP: Int = 8
+const CAP_IO: Int = 16
+const CAP_MEDIA: Int = 32
+const CAP_NET: Int = 64
+const CAP_PROC: Int = 128
+const CAP_THREAD: Int = 256
+
+// Fault bitmasks
+const FLT_ABORT: Int = 1
+const FLT_BOUNDS: Int = 2
+const FLT_DIV0: Int = 4
+const FLT_GEIS: Int = 8
+const FLT_IO: Int = 16
+const FLT_OVERFLOW: Int = 32
+
+// Server state layout (16 words = 64 bytes):
+//  [0] initialized
+//  [1] shutdown_requested
+//  [2] enable_effect_diags
+//  [3] auto_resolve_stdlib
+//  [4] delimiter_hints
+//  [5] docs_map (smap: uri -> doc_handle)
+//  [6] docs_uris (vec of uri strings)
+//  [7] std_syms (vec of stdsym_handle)
+//  [8] std_sym_map (smap: name -> idx in std_syms)
+//  [9] std_mod_map (smap: mod_name -> vec of stdsym indices)
+// [10] std_loaded (0/1)
+// [11] stdlib_dir_override (str or 0)
+// [12] argv0_dir (str)
+// [13] root_dir (str or 0)
+// [14] kw_set (smap: keyword/builtin -> 1)
+// [15] std_mod_syms (smap: "mod.sym" -> idx in std_syms)
+
+// Document handle layout (12 words = 48 bytes):
+//  [0] uri (str)
+//  [1] text (str)
+//  [2] dialect (0=standard, 1=spell)
+//  [3] unit_kind (0=none, 1=program/system, 2=module/domain)
+//  [4] unit_name (str)
+//  [5] toks (int32 buf handle: count in [6])
+//  [6] tok_count
+//  [7] syms (vec of sym_handle)
+//  [8] sym_map (smap: name -> idx in syms)
+//  [9] imports (vec of imp_handle)
+// [10] diags (vec of diag_handle)
+// [11] pragmas (vec of pragma_handle)
+
+// Symbol handle layout (16 words = 64 bytes):
+//  [0] name (str)
+//  [1] kind (SYM_*)
+//  [2] exported (0/1)
+//  [3] line (0-based decl line)
+//  [4] col
+//  [5] end_col
+//  [6] end_line
+//  [7] sig (str)
+//  [8] body_start_tok
+//  [9] body_end_tok
+// [10] pragma_pure (0/1)
+// [11] pragma_needs_present (0/1)
+// [12] decl_caps (bitmask)
+// [13] pragma_fails_present (0/1)
+// [14] decl_faults (bitmask)
+// [15] extra (fn_meta_handle for SYM_FN/SYM_EXTERN, else 0)
+
+// fn_meta handle layout (12 words = 48 bytes):
+//  [0] inferred_caps (bitmask)
+//  [1] inferred_faults (bitmask)
+//  [2] calls (vec of str callee names)
+//  [3] call_lines (vec of int 0-based line)
+//  [4] locals (smap: local/param name -> 1)
+//  [5] local_list (vec of sym_handle for params/locals)
+//  [6] needs_line (-1 or 0-based line)
+//  [7] pure_line (-1 or 0-based line)
+//  [8] fails_line (-1 or 0-based line)
+//  [9] needs_is_invokes (0/1)
+// [10] pure_is_still (0/1)
+// [11] fails_is_faults (0/1)
+
+// stdsym handle layout (9 words = 36 bytes):
+//  [0] mod_name (str)
+//  [1] sym_name (str)
+//  [2] kind (SYM_*)
+//  [3] sig (str)
+//  [4] uri (str)
+//  [5] line (0-based)
+//  [6] caps (bitmask)
+//  [7] faults (bitmask)
+//  [8] exported (0/1)
+
+// pragma handle layout (6 words = 24 bytes):
+//  [0] line (0-based)
+//  [1] kind (1=needs, 2=invokes, 3=pure, 4=still, 5=fails, 6=faults)
+//  [2] mask (cap or fault bitmask)
+//  [3] col_start
+//  [4] col_end (raw line length)
+//  [5] raw (str)
+
+// import handle layout (5 words = 20 bytes):
+//  [0] mod_name (str)
+//  [1] sym_name (str)
+//  [2] line
+//  [3] col
+//  [4] end_col
+
+// diag handle layout (11 words = 44 bytes):
+//  [0] line (0-based)
+//  [1] col (0-based)
+//  [2] end_col (0-based)
+//  [3] severity (1=err, 2=warn, 3=info)
+//  [4] code (str)
+//  [5] source (str)
+//  [6] message (str)
+//  [7] extra_kind (0=none, 1=pure_viol, 2=undecl_cap, 3=undecl_fault)
+//  [8] extra_fn (str or 0)
+//  [9] extra_name (str cap/fault or 0)
+// [10] extra_leaf_line (-1 or 0-based)
+
+// ============================================================================
+// Low-level Character, String, and Effect Helpers
+// ============================================================================
+
+fn lsp_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 13 || c == 10 { return 1 }
+  return 0
+}
+
+fn lsp_is_hws(c: Int) -> Int {
+  if c == 32 || c == 9 { return 1 }
+  return 0
+}
+
+fn lsp_is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { return 1 }
+  return 0
+}
+
+fn lsp_is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+
+fn lsp_is_alnum(c: Int) -> Int {
+  if lsp_is_alpha(c) != 0 || lsp_is_digit(c) != 0 { return 1 }
+  return 0
+}
+
+fn lsp_to_lower(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return c + 32 }
+  return c
+}
+
+fn lsp_str_eq_ci(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if lsp_to_lower(r4_get8(a, i)) != lsp_to_lower(r4_get8(b, i)) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn lsp_starts_with(s: Int, prefix: Int) -> Int {
+  let ls = r4_len(s)
+  let lp = r4_len(prefix)
+  if lp > ls { return 0 }
+  let mut i = 0
+  while i < lp {
+    if r4_get8(s, i) != r4_get8(prefix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn lsp_starts_with_ci(s: Int, prefix: Int) -> Int {
+  let ls = r4_len(s)
+  let lp = r4_len(prefix)
+  if lp > ls { return 0 }
+  let mut i = 0
+  while i < lp {
+    if lsp_to_lower(r4_get8(s, i)) != lsp_to_lower(r4_get8(prefix, i)) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn lsp_starts_with_at(s: Int, off: Int, prefix: Int) -> Int {
+  let ls = r4_len(s)
+  let lp = r4_len(prefix)
+  if off < 0 || off + lp > ls { return 0 }
+  let mut i = 0
+  while i < lp {
+    if r4_get8(s, off + i) != r4_get8(prefix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn lsp_trim(s: Int) -> Int {
+  let n = r4_len(s)
+  let mut a = 0
+  let mut b = n
+  while a < b && lsp_is_ws(r4_get8(s, a)) != 0 { a = a + 1 }
+  while b > a && lsp_is_ws(r4_get8(s, b - 1)) != 0 { b = b - 1 }
+  return str_slice(s, a, b)
+}
+
+fn lsp_trim_right(s: Int) -> Int {
+  let mut b = r4_len(s)
+  while b > 0 && lsp_is_hws(r4_get8(s, b - 1)) != 0 { b = b - 1 }
+  return str_slice(s, 0, b)
+}
+
+fn lsp_cap_bit(name: Int) -> Int {
+  if str_eq(name, "clock") != 0 { return CAP_CLOCK }
+  if str_eq(name, "env") != 0 { return CAP_ENV }
+  if str_eq(name, "fs") != 0 { return CAP_FS }
+  if str_eq(name, "heap") != 0 { return CAP_HEAP }
+  if str_eq(name, "io") != 0 { return CAP_IO }
+  if str_eq(name, "media") != 0 { return CAP_MEDIA }
+  if str_eq(name, "net") != 0 { return CAP_NET }
+  if str_eq(name, "proc") != 0 { return CAP_PROC }
+  if str_eq(name, "thread") != 0 { return CAP_THREAD }
+  return 0
+}
+
+fn lsp_cap_name(bit: Int) -> Int {
+  if bit == CAP_CLOCK { return str_from_lit("clock") }
+  if bit == CAP_ENV { return str_from_lit("env") }
+  if bit == CAP_FS { return str_from_lit("fs") }
+  if bit == CAP_HEAP { return str_from_lit("heap") }
+  if bit == CAP_IO { return str_from_lit("io") }
+  if bit == CAP_MEDIA { return str_from_lit("media") }
+  if bit == CAP_NET { return str_from_lit("net") }
+  if bit == CAP_PROC { return str_from_lit("proc") }
+  if bit == CAP_THREAD { return str_from_lit("thread") }
+  return str_from_lit("unknown")
+}
+
+fn lsp_fault_bit(name: Int) -> Int {
+  if str_eq(name, "abort") != 0 { return FLT_ABORT }
+  if str_eq(name, "bounds") != 0 { return FLT_BOUNDS }
+  if str_eq(name, "div0") != 0 { return FLT_DIV0 }
+  if str_eq(name, "geis") != 0 { return FLT_GEIS }
+  if str_eq(name, "io") != 0 { return FLT_IO }
+  if str_eq(name, "overflow") != 0 { return FLT_OVERFLOW }
+  return 0
+}
+
+fn lsp_fault_name(bit: Int) -> Int {
+  if bit == FLT_ABORT { return str_from_lit("abort") }
+  if bit == FLT_BOUNDS { return str_from_lit("bounds") }
+  if bit == FLT_DIV0 { return str_from_lit("div0") }
+  if bit == FLT_GEIS { return str_from_lit("geis") }
+  if bit == FLT_IO { return str_from_lit("io") }
+  if bit == FLT_OVERFLOW { return str_from_lit("overflow") }
+  return str_from_lit("unknown")
+}
+
+fn lsp_caps_to_str(mask: Int) -> Int {
+  if mask == 0 { return str_from_lit("pure") }
+  let b = buf_new()
+  let mut i = 0
+  let mut first = 1
+  while i < 9 {
+    let bit = 1 << i
+    if (mask & bit) != 0 {
+      if first == 0 { buf_push_str(b, ", ") }
+      let nm = lsp_cap_name(bit)
+      buf_push_str(b, nm)
+      str_free(nm)
+      first = 0
+    }
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn lsp_faults_to_str(mask: Int) -> Int {
+  if mask == 0 { return str_from_lit("none") }
+  let b = buf_new()
+  let mut i = 0
+  let mut first = 1
+  while i < 6 {
+    let bit = 1 << i
+    if (mask & bit) != 0 {
+      if first == 0 { buf_push_str(b, ", ") }
+      let nm = lsp_fault_name(bit)
+      buf_push_str(b, nm)
+      str_free(nm)
+      first = 0
+    }
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+// Zero-alloc byte checks for hot lexer/parser paths (avoids r4_str_lit heap slots in loops)
+fn lsp_b_eq2(s: Int, c0: Int, c1: Int) -> Int {
+  if r4_len(s) == 2 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 { return 1 }
+  return 0
+}
+
+fn lsp_b_eq3(s: Int, c0: Int, c1: Int, c2: Int) -> Int {
+  if r4_len(s) == 3 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 { return 1 }
+  return 0
+}
+
+fn lsp_b_eq4(s: Int, c0: Int, c1: Int, c2: Int, c3: Int) -> Int {
+  if r4_len(s) == 4 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 && r4_get8(s, 3) == c3 { return 1 }
+  return 0
+}
+
+fn lsp_b_eq5(s: Int, c0: Int, c1: Int, c2: Int, c3: Int, c4: Int) -> Int {
+  if r4_len(s) == 5 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 && r4_get8(s, 3) == c3 && r4_get8(s, 4) == c4 { return 1 }
+  return 0
+}
+
+fn lsp_b_eq6(s: Int, c0: Int, c1: Int, c2: Int, c3: Int, c4: Int, c5: Int) -> Int {
+  if r4_len(s) == 6 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 && r4_get8(s, 3) == c3 && r4_get8(s, 4) == c4 && r4_get8(s, 5) == c5 { return 1 }
+  return 0
+}
+
+fn lsp_b_pre3(s: Int, c0: Int, c1: Int, c2: Int) -> Int {
+  if r4_len(s) >= 3 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 { return 1 }
+  return 0
+}
+
+fn lsp_r4_sub_eq3(s: Int, c0: Int, c1: Int, c2: Int) -> Int {
+  if r4_len(s) >= 6 && r4_get8(s, 3) == c0 && r4_get8(s, 4) == c1 && r4_get8(s, 5) == c2 { return 1 }
+  return 0
+}
+
+fn lsp_r4_sub_eq4(s: Int, c0: Int, c1: Int, c2: Int, c3: Int) -> Int {
+  if r4_len(s) >= 7 && r4_get8(s, 3) == c0 && r4_get8(s, 4) == c1 && r4_get8(s, 5) == c2 && r4_get8(s, 6) == c3 { return 1 }
+  return 0
+}
+
+fn lsp_r4_sub_eq5(s: Int, c0: Int, c1: Int, c2: Int, c3: Int, c4: Int) -> Int {
+  if r4_len(s) >= 8 && r4_get8(s, 3) == c0 && r4_get8(s, 4) == c1 && r4_get8(s, 5) == c2 && r4_get8(s, 6) == c3 && r4_get8(s, 7) == c4 { return 1 }
+  return 0
+}
+
+fn lsp_r4_sub_eq6(s: Int, c0: Int, c1: Int, c2: Int, c3: Int, c4: Int, c5: Int) -> Int {
+  if r4_len(s) >= 9 && r4_get8(s, 3) == c0 && r4_get8(s, 4) == c1 && r4_get8(s, 5) == c2 && r4_get8(s, 6) == c3 && r4_get8(s, 7) == c4 && r4_get8(s, 8) == c5 { return 1 }
+  return 0
+}
+
+fn lsp_is_r4_prefix(name: Int) -> Int {
+  return lsp_b_pre3(name, 114, 52, 95) // "r4_"
+}
+
+// Classify extern runtime symbol caps & faults (zero heap allocation!)
+fn lsp_extern_caps(name: Int) -> Int {
+  let n = r4_len(name)
+  if n < 3 { return 0 }
+  let c0 = r4_get8(name, 0)
+  // Fast exit for non-r4_ / non-builtin identifiers
+  if c0 == 114 { // 'r'
+    if lsp_is_r4_prefix(name) != 0 {
+      if n >= 5 {
+        let c3 = r4_get8(name, 3)
+        if c3 == 102 { // f
+          if lsp_r4_sub_eq5(name, 102, 105, 108, 101, 95) != 0 { return CAP_FS } // file_
+          if lsp_r4_sub_eq3(name, 102, 115, 95) != 0 { return CAP_FS } // fs_
+          if lsp_r4_sub_eq3(name, 102, 98, 95) != 0 { return CAP_MEDIA } // fb_
+          if lsp_r4_sub_eq4(name, 102, 114, 101, 101) != 0 && n == 7 { return CAP_HEAP } // free
+          if lsp_r4_sub_eq4(name, 102, 54, 52, 95) != 0 { return CAP_HEAP } // f64_
+        } else if c3 == 101 { // e
+          if lsp_r4_sub_eq3(name, 101, 118, 95) != 0 {
+            if n == 10 && r4_get8(name, 6) == 112 && r4_get8(name, 7) == 111 && r4_get8(name, 8) == 108 && r4_get8(name, 9) == 108 { return CAP_CLOCK | CAP_NET } // poll
+            if n >= 12 && r4_get8(name, 6) == 116 && r4_get8(name, 7) == 105 && r4_get8(name, 8) == 109 { return CAP_CLOCK } // timer_
+            if n == 12 && r4_get8(name, 6) == 110 && r4_get8(name, 7) == 111 && r4_get8(name, 8) == 119 { return CAP_CLOCK } // now_ms
+            return CAP_NET
+          }
+          if n == 6 && r4_get8(name, 4) == 110 && r4_get8(name, 5) == 118 { return CAP_ENV } // env
+          if lsp_r4_sub_eq4(name, 101, 110, 118, 95) != 0 { return CAP_ENV } // env_
+          if lsp_r4_sub_eq5(name, 101, 120, 101, 99, 95) != 0 { return CAP_PROC } // exec_
+          if lsp_r4_sub_eq6(name, 101, 112, 114, 105, 110, 116) != 0 { return CAP_IO } // eprint
+        } else if c3 == 112 { // p
+          if lsp_r4_sub_eq6(name, 112, 114, 111, 99, 95, 117) != 0 { return CAP_FS } // proc_unlink
+          if lsp_r4_sub_eq5(name, 112, 114, 111, 99, 95) != 0 { return CAP_PROC } // proc_
+          if lsp_r4_sub_eq5(name, 112, 114, 105, 110, 116) != 0 { return CAP_IO } // print
+          if lsp_r4_sub_eq5(name, 112, 111, 111, 108, 95) != 0 { return CAP_THREAD } // pool_
+          if lsp_r4_sub_eq5(name, 112, 111, 108, 108, 95) != 0 { return CAP_NET } // poll_
+          if n == 6 && r4_get8(name, 4) == 117 && r4_get8(name, 5) == 116 { return CAP_HEAP } // put
+        } else if c3 == 97 { // a
+          if n == 7 && r4_get8(name, 4) == 114 && r4_get8(name, 5) == 103 { return CAP_ENV } // argc/argv
+          if lsp_r4_sub_eq5(name, 97, 108, 108, 111, 99) != 0 { return CAP_HEAP } // alloc
+          if lsp_r4_sub_eq6(name, 97, 116, 111, 109, 105, 99) != 0 { return CAP_THREAD } // atomic_
+          if lsp_r4_sub_eq6(name, 97, 114, 101, 110, 97, 95) != 0 { return CAP_HEAP } // arena_
+          if lsp_r4_sub_eq6(name, 97, 117, 100, 105, 111, 95) != 0 { return CAP_MEDIA } // audio_
+        } else if c3 == 103 { // g
+          if n == 6 && r4_get8(name, 4) == 101 && r4_get8(name, 5) == 116 { return CAP_HEAP } // get
+          if lsp_r4_sub_eq4(name, 103, 101, 116, 56) != 0 || lsp_r4_sub_eq5(name, 103, 101, 116, 51, 50) != 0 { return CAP_HEAP }
+          if lsp_r4_sub_eq4(name, 103, 117, 105, 95) != 0 || lsp_r4_sub_eq4(name, 103, 102, 120, 95) != 0 { return CAP_MEDIA }
+        } else if c3 == 115 { // s
+          if lsp_r4_sub_eq4(name, 115, 101, 116, 56) != 0 || lsp_r4_sub_eq5(name, 115, 101, 116, 51, 50) != 0 || lsp_r4_sub_eq6(name, 115, 116, 114, 95, 108, 105) != 0 { return CAP_HEAP }
+          if lsp_r4_sub_eq6(name, 115, 108, 101, 101, 112, 95) != 0 { return CAP_CLOCK }
+          if lsp_r4_sub_eq4(name, 115, 100, 108, 95) != 0 { return CAP_MEDIA }
+          if lsp_r4_sub_eq6(name, 115, 112, 97, 119, 110, 95) != 0 { return CAP_PROC }
+          if lsp_r4_sub_eq6(name, 115, 116, 100, 105, 110, 95) != 0 || lsp_r4_sub_eq6(name, 115, 116, 100, 111, 117, 116) != 0 || lsp_r4_sub_eq6(name, 115, 116, 100, 101, 114, 114) != 0 { return CAP_IO }
+        } else if c3 == 99 { // c
+          if lsp_r4_sub_eq4(name, 99, 111, 112, 121) != 0 { return CAP_HEAP }
+          if lsp_r4_sub_eq6(name, 99, 108, 111, 99, 107, 95) != 0 { return CAP_CLOCK }
+          if lsp_r4_sub_eq5(name, 99, 104, 97, 110, 95) != 0 { return CAP_THREAD }
+        } else if c3 == 114 { // r
+          if lsp_r4_sub_eq4(name, 114, 101, 97, 100) != 0 && n == 7 { return CAP_IO }
+          if lsp_r4_sub_eq6(name, 114, 101, 97, 108, 108, 111) != 0 { return CAP_HEAP }
+          if lsp_r4_sub_eq5(name, 114, 109, 100, 105, 114) != 0 { return CAP_FS }
+        } else if c3 == 109 { // m
+          if lsp_r4_sub_eq5(name, 109, 107, 100, 105, 114) != 0 { return CAP_FS }
+          if lsp_r4_sub_eq6(name, 109, 117, 116, 101, 120, 95) != 0 { return CAP_THREAD }
+          if lsp_r4_sub_eq6(name, 109, 101, 100, 105, 97, 95) != 0 { return CAP_MEDIA }
+          if lsp_r4_sub_eq4(name, 109, 101, 109, 95) != 0 { return CAP_HEAP }
+        } else if c3 == 116 { // t
+          if lsp_r4_sub_eq4(name, 116, 99, 112, 95) != 0 || lsp_r4_sub_eq4(name, 116, 108, 115, 95) != 0 { return CAP_NET }
+          if lsp_r4_sub_eq5(name, 116, 105, 109, 101, 95) != 0 { return CAP_CLOCK }
+          if lsp_r4_sub_eq6(name, 116, 104, 114, 101, 97, 100) != 0 { return CAP_THREAD }
+        } else if c3 == 110 { // n
+          if lsp_r4_sub_eq4(name, 110, 101, 116, 95) != 0 { return CAP_NET }
+        } else if c3 == 117 { // u
+          if lsp_r4_sub_eq6(name, 117, 110, 108, 105, 110, 107) != 0 { return CAP_FS }
+          if lsp_r4_sub_eq4(name, 117, 100, 112, 95) != 0 { return CAP_NET }
+        } else if c3 == 104 { // h
+          if lsp_r4_sub_eq5(name, 104, 116, 116, 112, 95) != 0 { return CAP_NET }
+          if lsp_r4_sub_eq5(name, 104, 101, 97, 112, 95) != 0 { return CAP_HEAP }
+        } else if c3 == 100 { // d
+          if lsp_r4_sub_eq4(name, 100, 105, 114, 95) != 0 { return CAP_FS }
+          if lsp_r4_sub_eq4(name, 100, 110, 115, 95) != 0 { return CAP_NET }
+        } else if c3 == 108 { // l
+          if lsp_r4_sub_eq3(name, 108, 101, 110) != 0 && n == 6 { return CAP_HEAP }
+        } else if c3 == 119 { // w
+          if lsp_r4_sub_eq5(name, 119, 114, 105, 116, 101) != 0 { return CAP_IO }
+          if lsp_r4_sub_eq4(name, 119, 97, 118, 95) != 0 { return CAP_MEDIA }
+        } else if c3 == 105 { // i
+          if lsp_r4_sub_eq3(name, 105, 111, 95) != 0 { return CAP_IO }
+        } else if c3 == 118 { // v
+          if lsp_r4_sub_eq5(name, 118, 115, 121, 115, 95) != 0 { return CAP_HEAP }
+        }
+      }
+      return 0
+    }
+    if lsp_b_eq4(name, 114, 101, 97, 100) != 0 { return CAP_IO } // read
+    if n == 12 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 { // runelle_read
+      if r4_get8(name, 8) == 114 { return CAP_IO }
+    }
+    if n == 13 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 { // runelle_write/abort
+      if r4_get8(name, 8) == 119 { return CAP_IO }
+      if r4_get8(name, 8) == 97 { return CAP_PROC }
+    }
+    if n == 11 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 { // runelle_get/put
+      if r4_get8(name, 8) == 103 || r4_get8(name, 8) == 112 { return CAP_HEAP }
+    }
+    return 0
+  }
+  if c0 == 119 && lsp_b_eq5(name, 119, 114, 105, 116, 101) != 0 { return CAP_IO } // write
+  if c0 == 97 && lsp_b_eq5(name, 97, 98, 111, 114, 116) != 0 { return CAP_PROC } // abort
+  if c0 == 103 && lsp_b_eq3(name, 103, 101, 116) != 0 { return CAP_HEAP } // get
+  if c0 == 112 && lsp_b_eq3(name, 112, 117, 116) != 0 { return CAP_HEAP } // put
+  return 0
+}
+
+fn lsp_extern_faults(name: Int) -> Int {
+  let n = r4_len(name)
+  if n < 3 { return 0 }
+  let c0 = r4_get8(name, 0)
+  if c0 == 114 {
+    if lsp_is_r4_prefix(name) != 0 {
+      if n >= 5 {
+        let c3 = r4_get8(name, 3)
+        if c3 == 102 {
+          if lsp_r4_sub_eq5(name, 102, 105, 108, 101, 95) != 0 || lsp_r4_sub_eq3(name, 102, 115, 95) != 0 { return FLT_IO }
+          if lsp_r4_sub_eq4(name, 102, 54, 52, 95) != 0 {
+            if n == 10 && r4_get8(name, 7) == 100 && r4_get8(name, 8) == 105 && r4_get8(name, 9) == 118 { return FLT_BOUNDS | FLT_DIV0 | FLT_OVERFLOW }
+            return FLT_BOUNDS | FLT_OVERFLOW
+          }
+          if lsp_r4_sub_eq3(name, 102, 98, 95) != 0 || lsp_r4_sub_eq4(name, 102, 114, 101, 101) != 0 { return FLT_BOUNDS }
+        } else if c3 == 101 {
+          if lsp_r4_sub_eq3(name, 101, 118, 95) != 0 {
+            if n == 12 && r4_get8(name, 6) == 110 && r4_get8(name, 7) == 111 && r4_get8(name, 8) == 119 { return 0 }
+            if n >= 12 && r4_get8(name, 6) == 116 && r4_get8(name, 7) == 105 && r4_get8(name, 8) == 109 { return FLT_BOUNDS }
+            return FLT_IO | FLT_BOUNDS
+          }
+          if n == 6 && r4_get8(name, 4) == 110 { return FLT_BOUNDS }
+          if lsp_r4_sub_eq6(name, 101, 112, 114, 105, 110, 116) != 0 { return FLT_IO | FLT_BOUNDS }
+        } else if c3 == 112 {
+          if lsp_r4_sub_eq5(name, 112, 114, 111, 99, 95) != 0 || lsp_r4_sub_eq5(name, 112, 114, 105, 110, 116) != 0 { return FLT_IO | FLT_BOUNDS }
+          return FLT_BOUNDS
+        } else if c3 == 97 {
+          if n == 7 && r4_get8(name, 4) == 114 && r4_get8(name, 6) == 99 { return 0 } // r4_argc
+          return FLT_BOUNDS
+        } else if c3 == 103 || c3 == 108 || c3 == 104 || c3 == 118 {
+          return FLT_BOUNDS
+        } else if c3 == 115 {
+          if lsp_r4_sub_eq4(name, 115, 100, 108, 95) != 0 { return 0 }
+          return FLT_BOUNDS
+        } else if c3 == 99 {
+          if lsp_r4_sub_eq6(name, 99, 108, 111, 99, 107, 95) != 0 { return 0 }
+          return FLT_BOUNDS
+        } else if c3 == 114 {
+          if lsp_r4_sub_eq4(name, 114, 101, 97, 100) != 0 { return FLT_IO }
+          if lsp_r4_sub_eq5(name, 114, 109, 100, 105, 114) != 0 { return FLT_IO }
+          return FLT_BOUNDS
+        } else if c3 == 109 {
+          if lsp_r4_sub_eq5(name, 109, 107, 100, 105, 114) != 0 { return FLT_IO }
+          return FLT_BOUNDS
+        } else if c3 == 116 {
+          if lsp_r4_sub_eq4(name, 116, 99, 112, 95) != 0 { return FLT_IO | FLT_BOUNDS }
+          return FLT_BOUNDS
+        } else if c3 == 110 {
+          return FLT_IO | FLT_BOUNDS
+        } else if c3 == 117 {
+          if lsp_r4_sub_eq6(name, 117, 110, 108, 105, 110, 107) != 0 { return FLT_IO }
+          return FLT_IO | FLT_BOUNDS
+        } else if c3 == 119 {
+          return FLT_IO | FLT_BOUNDS
+        }
+      }
+      return 0
+    }
+    if lsp_b_eq4(name, 114, 101, 97, 100) != 0 { return FLT_IO }
+    if lsp_b_eq3(name, 114, 101, 109) != 0 { return FLT_DIV0 }
+    if n == 13 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 {
+      if r4_get8(name, 8) == 97 { return FLT_ABORT }
+      if r4_get8(name, 8) == 119 { return FLT_IO | FLT_BOUNDS }
+    }
+    if n == 12 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 && r4_get8(name, 8) == 114 { return FLT_IO }
+    if n == 11 && r4_get8(name, 1) == 117 && r4_get8(name, 2) == 110 { return FLT_BOUNDS }
+    return 0
+  }
+  if c0 == 119 && lsp_b_eq5(name, 119, 114, 105, 116, 101) != 0 { return FLT_IO | FLT_BOUNDS }
+  if c0 == 97 {
+    if lsp_b_eq5(name, 97, 98, 111, 114, 116) != 0 { return FLT_ABORT }
+    if lsp_b_eq3(name, 97, 100, 100) != 0 { return FLT_OVERFLOW }
+  }
+  if c0 == 115 && lsp_b_eq3(name, 115, 117, 98) != 0 { return FLT_OVERFLOW }
+  if c0 == 109 {
+    if lsp_b_eq3(name, 109, 117, 108) != 0 { return FLT_OVERFLOW }
+    if lsp_b_eq3(name, 109, 111, 100) != 0 { return FLT_DIV0 }
+  }
+  if c0 == 100 && lsp_b_eq3(name, 100, 105, 118) != 0 { return FLT_DIV0 }
+  if c0 == 103 && lsp_b_eq3(name, 103, 101, 116) != 0 { return FLT_BOUNDS }
+  if c0 == 112 && lsp_b_eq3(name, 112, 117, 116) != 0 { return FLT_BOUNDS }
+  return 0
+}
+
+fn lsp_is_known_runtime_builtin(name: Int) -> Int {
+  if lsp_b_eq4(name, 114, 101, 97, 100) != 0 || lsp_b_eq5(name, 119, 114, 105, 116, 101) != 0 || lsp_b_eq3(name, 103, 101, 116) != 0 || lsp_b_eq3(name, 112, 117, 116) != 0 || lsp_b_eq5(name, 97, 98, 111, 114, 116) != 0 { return 1 }
+  if lsp_b_eq2(name, 101, 113) != 0 || lsp_b_eq2(name, 108, 116) != 0 || lsp_b_eq3(name, 110, 111, 116) != 0 || lsp_b_eq4(name, 98, 97, 110, 100) != 0 || lsp_b_eq3(name, 98, 111, 114) != 0 || lsp_b_eq4(name, 98, 120, 111, 114) != 0 || lsp_b_eq3(name, 115, 104, 108) != 0 || lsp_b_eq3(name, 115, 104, 114) != 0 { return 1 }
+  if lsp_b_eq3(name, 97, 100, 100) != 0 || lsp_b_eq3(name, 115, 117, 98) != 0 || lsp_b_eq3(name, 109, 117, 108) != 0 || lsp_b_eq3(name, 100, 105, 118) != 0 || lsp_b_eq3(name, 114, 101, 109) != 0 || lsp_b_eq3(name, 109, 111, 100) != 0 || lsp_b_eq6(name, 114, 101, 112, 101, 97, 116) != 0 { return 1 }
+  return 0
+}
+
+fn lsp_is_keyword(srv: Int, word: Int) -> Int {
+  return smap_has(r4_get32(srv, 14), word)
+}
+
+fn lsp_init_keywords(m: Int) -> Int {
+  smap_put(m, "program", 1) smap_put(m, "system", 1) smap_put(m, "module", 1) smap_put(m, "domain", 1)
+  smap_put(m, "fn", 1) smap_put(m, "art", 1) smap_put(m, "extern", 1) smap_put(m, "export", 1)
+  smap_put(m, "import", 1) smap_put(m, "access", 1) smap_put(m, "let", 1) smap_put(m, "bind", 1)
+  smap_put(m, "mut", 1) smap_put(m, "set", 1) smap_put(m, "const", 1) smap_put(m, "rune", 1)
+  smap_put(m, "struct", 1) smap_put(m, "form", 1) smap_put(m, "enum", 1) smap_put(m, "aspect", 1)
+  smap_put(m, "element", 1) smap_put(m, "match", 1) smap_put(m, "if", 1) smap_put(m, "else", 1)
+  smap_put(m, "while", 1) smap_put(m, "break", 1) smap_put(m, "continue", 1) smap_put(m, "return", 1)
+  smap_put(m, "geis", 1) smap_put(m, "requires", 1) smap_put(m, "grant", 1) smap_put(m, "impl", 1)
+  smap_put(m, "invoke", 1) smap_put(m, "kernel", 1) smap_put(m, "incantation", 1) smap_put(m, "release", 1)
+  smap_put(m, "drop", 1) smap_put(m, "strings", 1) smap_put(m, "wards", 1) smap_put(m, "weaves", 1)
+  smap_put(m, "input", 1) smap_put(m, "true", 1) smap_put(m, "false", 1) smap_put(m, "Int", 1)
+  smap_put(m, "Bool", 1) smap_put(m, "Bytes", 1) smap_put(m, "Str", 1) smap_put(m, "Void", 1)
+  smap_put(m, "i32", 1) smap_put(m, "u32", 1) smap_put(m, "u8", 1) smap_put(m, "f64", 1)
+  smap_put(m, "read", 1) smap_put(m, "write", 1) smap_put(m, "get", 1) smap_put(m, "put", 1)
+  smap_put(m, "abort", 1) smap_put(m, "eq", 1) smap_put(m, "lt", 1) smap_put(m, "not", 1)
+  smap_put(m, "band", 1) smap_put(m, "bor", 1) smap_put(m, "bxor", 1) smap_put(m, "shl", 1)
+  smap_put(m, "shr", 1) smap_put(m, "add", 1) smap_put(m, "sub", 1) smap_put(m, "mul", 1)
+  smap_put(m, "div", 1) smap_put(m, "rem", 1) smap_put(m, "mod", 1) smap_put(m, "repeat", 1)
+  return 0
+}
+
+// ============================================================================
+// URI <-> File Path Helpers
+// ============================================================================
+
+fn lsp_hex_digit_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  return -1
+}
+
+fn lsp_uri_to_path(uri: Int) -> Int {
+  if lsp_starts_with(uri, "file://") == 0 {
+    return str_from_lit("")
+  }
+  let n = r4_len(uri)
+  let b = buf_new()
+  let mut i = 7
+  while i < n {
+    let c = r4_get8(uri, i)
+    if c == 37 && i + 2 < n {
+      let h1 = lsp_hex_digit_val(r4_get8(uri, i + 1))
+      let h2 = lsp_hex_digit_val(r4_get8(uri, i + 2))
+      if h1 >= 0 && h2 >= 0 {
+        buf_push_byte(b, (h1 << 4) | h2)
+        i = i + 3
+        continue
+      }
+    }
+    buf_push_byte(b, c)
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn lsp_path_to_uri(p: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, "file://")
+  buf_push_str(b, p)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+// ============================================================================
+// JSON-RPC 2.0 Stdio Transport
+// ============================================================================
+
+fn lsp_read_message() -> Int {
+  let hdr = buf_new()
+  let mut clen = -1
+  let mut done = 0
+  while done == 0 {
+    buf_clear(hdr)
+    let mut got_eof = 0
+    while 1 == 1 {
+      let c = r4_read()
+      if c < 0 {
+        got_eof = 1
+        break
+      }
+      if c == 10 {
+        break
+      }
+      if c != 13 {
+        if buf_len(hdr) < 4096 {
+          buf_push_byte(hdr, c)
+        }
+      }
+    }
+    if got_eof != 0 && buf_len(hdr) == 0 && clen < 0 {
+      buf_free(hdr)
+      return -1
+    }
+    if buf_len(hdr) == 0 {
+      if clen >= 0 {
+        done = 1
+      } else if got_eof != 0 {
+        buf_free(hdr)
+        return -1
+      }
+    } else {
+      let line = buf_to_str(hdr)
+      if lsp_starts_with_ci(line, "content-length:") != 0 {
+        let rest = str_slice(line, 15, r4_len(line))
+        let trimmed = lsp_trim(rest)
+        let tn = r4_len(trimmed)
+        if tn > 0 && tn <= 9 {
+          let mut ok = 1
+          let mut k = 0
+          while k < tn {
+            if lsp_is_digit(r4_get8(trimmed, k)) == 0 { ok = 0 }
+            k = k + 1
+          }
+          if ok != 0 {
+            clen = str_to_i32(trimmed)
+          }
+        }
+        str_free(rest)
+        str_free(trimmed)
+      }
+      str_free(line)
+      if got_eof != 0 {
+        buf_free(hdr)
+        return -1
+      }
+    }
+  }
+  buf_free(hdr)
+  if clen < 0 || clen > MAX_MSG_BYTES {
+    return -1
+  }
+  let body = r4_alloc(clen)
+  let mut i = 0
+  while i < clen {
+    let ch = r4_read()
+    if ch < 0 {
+      r4_free(body)
+      return -1
+    }
+    r4_set8(body, i, ch)
+    i = i + 1
+  }
+  return body
+}
+
+fn lsp_send_json(v: Int) -> Int {
+  let body = json_stringify(v)
+  let blen = r4_len(body)
+  let out = buf_with_cap(blen + 48)
+  buf_push_str(out, "Content-Length: ")
+  buf_push_i32(out, blen)
+  buf_push_str(out, "\r\n\r\n")
+  buf_push_str(out, body)
+  let frame = buf_to_str(out)
+  r4_print_h(frame)
+  str_free(frame)
+  buf_free(out)
+  str_free(body)
+  return 0
+}
+
+fn lsp_clone_jval(v: Int) -> Int {
+  let k = jval_kind(v)
+  if k == JSON_NULL { return jval_null() }
+  if k == JSON_BOOL { return jval_bool(jval_as_bool(v)) }
+  if k == JSON_INT { return jval_int(jval_as_int(v)) }
+  if k == JSON_STR { return jval_str(jval_as_str(v)) }
+  return jval_null()
+}
+
+fn lsp_reply(id_node: Int, result_node: Int) -> Int {
+  let resp = jobj_new()
+  jobj_set(resp, "jsonrpc", jval_str("2.0"))
+  jobj_set(resp, "id", lsp_clone_jval(id_node))
+  jobj_set(resp, "result", result_node)
+  lsp_send_json(resp)
+  jval_free(resp)
+  return 0
+}
+
+fn lsp_reply_err(id_node: Int, code: Int, msg: Int) -> Int {
+  let resp = jobj_new()
+  let err = jobj_new()
+  jobj_set(err, "code", jval_int(code))
+  jobj_set(err, "message", jval_str(msg))
+  jobj_set(resp, "jsonrpc", jval_str("2.0"))
+  jobj_set(resp, "id", lsp_clone_jval(id_node))
+  jobj_set(resp, "error", err)
+  lsp_send_json(resp)
+  jval_free(resp)
+  return 0
+}
+
+fn lsp_notify(method: Int, params_node: Int) -> Int {
+  let msg = jobj_new()
+  jobj_set(msg, "jsonrpc", jval_str("2.0"))
+  jobj_set(msg, "method", jval_str(method))
+  jobj_set(msg, "params", params_node)
+  lsp_send_json(msg)
+  jval_free(msg)
+  return 0
+}
+
+fn lsp_make_pos(line: Int, ch: Int) -> Int {
+  let p = jobj_new()
+  jobj_set(p, "line", jval_int(line))
+  jobj_set(p, "character", jval_int(ch))
+  return p
+}
+
+fn lsp_make_range(sl: Int, sc: Int, el: Int, ec: Int) -> Int {
+  let r = jobj_new()
+  jobj_set(r, "start", lsp_make_pos(sl, sc))
+  jobj_set(r, "end", lsp_make_pos(el, ec))
+  return r
+}
+
+// ============================================================================
+// Incremental & Full Text Edit Application
+// ============================================================================
+
+fn lsp_pos_to_offset(text: Int, line: Int, ch: Int) -> Int {
+  let n = r4_len(text)
+  let mut cur_line = 0
+  let mut i = 0
+  while i < n && cur_line < line {
+    if r4_get8(text, i) == 10 {
+      cur_line = cur_line + 1
+    }
+    i = i + 1
+  }
+  if cur_line < line {
+    return n
+  }
+  let mut cur_ch = 0
+  while i < n && cur_ch < ch {
+    let c = r4_get8(text, i)
+    if c == 10 { break }
+    i = i + 1
+    cur_ch = cur_ch + 1
+  }
+  return i
+}
+
+fn lsp_apply_changes(prev_text: Int, changes_arr: Int) -> Int {
+  let mut text = str_from_lit(prev_text)
+  let cnt = jarr_len(changes_arr)
+  let mut i = 0
+  while i < cnt {
+    let ch = jarr_get(changes_arr, i)
+    if jval_kind(ch) == JSON_OBJ && jobj_has(ch, "text") != 0 {
+      let tv = jobj_get(ch, "text")
+      if jval_kind(tv) == JSON_STR {
+        let new_txt = jval_as_str(tv)
+        if jobj_has(ch, "range") != 0 && jval_kind(jobj_get(ch, "range")) == JSON_OBJ {
+          let rng = jobj_get(ch, "range")
+          let st = jobj_get(rng, "start")
+          let en = jobj_get(rng, "end")
+          let sl = jval_as_int(jobj_get(st, "line"))
+          let sc = jval_as_int(jobj_get(st, "character"))
+          let el = jval_as_int(jobj_get(en, "line"))
+          let ec = jval_as_int(jobj_get(en, "character"))
+          let s_off = lsp_pos_to_offset(text, sl, sc)
+          let mut e_off = lsp_pos_to_offset(text, el, ec)
+          if e_off < s_off { e_off = s_off }
+          let tlen = r4_len(text)
+          let b = buf_with_cap(tlen + r4_len(new_txt) + 16)
+          if s_off > 0 { buf_push_slice(b, text, 0, s_off) }
+          buf_push_str(b, new_txt)
+          if e_off < tlen { buf_push_slice(b, text, e_off, tlen) }
+          let merged = buf_to_str(b)
+          buf_free(b)
+          str_free(text)
+          text = merged
+        } else {
+          str_free(text)
+          text = str_from_lit(new_txt)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return text
+}
+
+// ============================================================================
+// Allocation & Freeing of Analysis Handles
+// ============================================================================
+
+fn lsp_diag_new(line: Int, col: Int, end_col: Int, sev: Int, code: Int, source: Int, msg: Int) -> Int {
+  let d = r4_alloc(44)
+  r4_set32(d, 0, line)
+  r4_set32(d, 1, col)
+  r4_set32(d, 2, end_col)
+  r4_set32(d, 3, sev)
+  r4_set32(d, 4, str_from_lit(code))
+  r4_set32(d, 5, str_from_lit(source))
+  r4_set32(d, 6, str_from_lit(msg))
+  r4_set32(d, 7, 0)
+  r4_set32(d, 8, 0)
+  r4_set32(d, 9, 0)
+  r4_set32(d, 10, -1)
+  return d
+}
+
+fn lsp_diag_free(d: Int) -> Int {
+  str_free(r4_get32(d, 4))
+  str_free(r4_get32(d, 5))
+  str_free(r4_get32(d, 6))
+  let ef = r4_get32(d, 8)
+  if ef > 0 { str_free(ef) }
+  let en = r4_get32(d, 9)
+  if en > 0 { str_free(en) }
+  return r4_free(d)
+}
+
+fn lsp_fn_meta_new() -> Int {
+  let fm = r4_alloc(48)
+  r4_set32(fm, 0, 0)
+  r4_set32(fm, 1, 0)
+  r4_set32(fm, 2, vec_new())
+  r4_set32(fm, 3, vec_new())
+  r4_set32(fm, 4, smap_new())
+  r4_set32(fm, 5, vec_new())
+  r4_set32(fm, 6, -1)
+  r4_set32(fm, 7, -1)
+  r4_set32(fm, 8, -1)
+  r4_set32(fm, 9, 0)
+  r4_set32(fm, 10, 0)
+  r4_set32(fm, 11, 0)
+  return fm
+}
+
+fn lsp_sym_free(sym: Int) -> Int {
+  str_free(r4_get32(sym, 0))
+  str_free(r4_get32(sym, 7))
+  let extra = r4_get32(sym, 15)
+  if extra > 0 {
+    let calls = r4_get32(extra, 2)
+    let cn = vec_len(calls)
+    let mut i = 0
+    while i < cn {
+      str_free(vec_get(calls, i))
+      i = i + 1
+    }
+    vec_free(calls)
+    vec_free(r4_get32(extra, 3))
+    smap_free(r4_get32(extra, 4))
+    let ll = r4_get32(extra, 5)
+    let ln = vec_len(ll)
+    i = 0
+    while i < ln {
+      lsp_sym_free(vec_get(ll, i))
+      i = i + 1
+    }
+    vec_free(ll)
+    r4_free(extra)
+  }
+  return r4_free(sym)
+}
+
+fn lsp_doc_free(doc: Int) -> Int {
+  str_free(r4_get32(doc, 0))
+  str_free(r4_get32(doc, 1))
+  str_free(r4_get32(doc, 4))
+  r4_free(r4_get32(doc, 5))
+  let syms = r4_get32(doc, 7)
+  let sn = vec_len(syms)
+  let mut i = 0
+  while i < sn {
+    lsp_sym_free(vec_get(syms, i))
+    i = i + 1
+  }
+  vec_free(syms)
+  smap_free(r4_get32(doc, 8))
+  let imps = r4_get32(doc, 9)
+  let imn = vec_len(imps)
+  i = 0
+  while i < imn {
+    let im = vec_get(imps, i)
+    str_free(r4_get32(im, 0))
+    str_free(r4_get32(im, 1))
+    r4_free(im)
+    i = i + 1
+  }
+  vec_free(imps)
+  let diags = r4_get32(doc, 10)
+  let dn = vec_len(diags)
+  i = 0
+  while i < dn {
+    lsp_diag_free(vec_get(diags, i))
+    i = i + 1
+  }
+  vec_free(diags)
+  let pragmas = r4_get32(doc, 11)
+  let pn = vec_len(pragmas)
+  i = 0
+  while i < pn {
+    let pr = vec_get(pragmas, i)
+    str_free(r4_get32(pr, 5))
+    r4_free(pr)
+    i = i + 1
+  }
+  vec_free(pragmas)
+  return r4_free(doc)
+}
+
+fn lsp_add_diag(doc: Int, line: Int, col: Int, end_col: Int, sev: Int, code: Int, source: Int, msg: Int) -> Int {
+  let d = lsp_diag_new(line, col, end_col, sev, code, source, msg)
+  vec_push(r4_get32(doc, 10), d)
+  return d
+}
+
+// ============================================================================
+// Token Buffer Helpers
+// ============================================================================
+
+fn lsp_tok_push(toks_box: Int, kind: Int, line: Int, col: Int, end_col: Int, s_off: Int, e_off: Int) -> Int {
+  let cnt = r4_get32(toks_box, 1)
+  let cap = r4_get32(toks_box, 2)
+  let mut buf_h = r4_get32(toks_box, 0)
+  if cnt >= cap {
+    let ncap = cap * 2
+    buf_h = r4_realloc(buf_h, ncap * TOK_STRIDE * 4)
+    r4_set32(toks_box, 0, buf_h)
+    r4_set32(toks_box, 2, ncap)
+  }
+  let base = cnt * TOK_STRIDE
+  r4_set32(buf_h, base + 0, kind)
+  r4_set32(buf_h, base + 1, line)
+  r4_set32(buf_h, base + 2, col)
+  r4_set32(buf_h, base + 3, end_col)
+  r4_set32(buf_h, base + 4, s_off)
+  r4_set32(buf_h, base + 5, e_off)
+  r4_set32(toks_box, 1, cnt + 1)
+  return cnt
+}
+
+fn lsp_tk_kind(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 0) }
+fn lsp_tk_line(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 1) }
+fn lsp_tk_col(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 2) }
+fn lsp_tk_end_col(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 3) }
+fn lsp_tk_start(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 4) }
+fn lsp_tk_end(toks: Int, i: Int) -> Int { return r4_get32(toks, i * TOK_STRIDE + 5) }
+
+fn lsp_tk_text(text: Int, toks: Int, i: Int) -> Int {
+  return str_slice(text, lsp_tk_start(toks, i), lsp_tk_end(toks, i))
+}
+
+fn lsp_tk_eq(text: Int, toks: Int, i: Int, lit: Int) -> Int {
+  let s = lsp_tk_start(toks, i)
+  let e = lsp_tk_end(toks, i)
+  let ln = r4_len(lit)
+  if e - s != ln { return 0 }
+  let mut k = 0
+  while k < ln {
+    if r4_get8(text, s + k) != r4_get8(lit, k) { return 0 }
+    k = k + 1
+  }
+  return 1
+}
+
+// ============================================================================
+// Pragma Comment Parser
+// ============================================================================
+
+fn lsp_parse_pragma_line(doc: Int, text: Int, line_num: Int, line_start: Int, cmt_start: Int, line_end: Int) -> Int {
+  if cmt_start + 3 >= line_end { return 0 }
+  if r4_get8(text, cmt_start + 2) != 64 { return 0 } // '@'
+  let tag_start = cmt_start + 3
+  let mut tag_end = tag_start
+  while tag_end < line_end && lsp_is_alpha(r4_get8(text, tag_end)) != 0 {
+    tag_end = tag_end + 1
+  }
+  let tag = str_slice(text, tag_start, tag_end)
+  let mut pkind = 0
+  if str_eq(tag, "needs") != 0 { pkind = 1 }
+  else if str_eq(tag, "invokes") != 0 { pkind = 2 }
+  else if str_eq(tag, "pure") != 0 { pkind = 3 }
+  else if str_eq(tag, "still") != 0 { pkind = 4 }
+  else if str_eq(tag, "fails") != 0 { pkind = 5 }
+  else if str_eq(tag, "faults") != 0 { pkind = 6 }
+  str_free(tag)
+  if pkind == 0 { return 0 }
+
+  let mut mask = 0
+  let mut p = tag_end
+  while p < line_end {
+    while p < line_end && (lsp_is_hws(r4_get8(text, p)) != 0 || r4_get8(text, p) == 44) {
+      p = p + 1
+    }
+    if p >= line_end { break }
+    let w_start = p
+    while p < line_end && lsp_is_alnum(r4_get8(text, p)) != 0 {
+      p = p + 1
+    }
+    if p > w_start {
+      let item = str_slice(text, w_start, p)
+      if pkind == 1 || pkind == 2 {
+        mask = mask | lsp_cap_bit(item)
+      } else if pkind == 5 || pkind == 6 {
+        mask = mask | lsp_fault_bit(item)
+      }
+      str_free(item)
+    } else {
+      break
+    }
+  }
+  let pr = r4_alloc(24)
+  r4_set32(pr, 0, line_num)
+  r4_set32(pr, 1, pkind)
+  r4_set32(pr, 2, mask)
+  r4_set32(pr, 3, cmt_start - line_start)
+  r4_set32(pr, 4, line_end - line_start)
+  r4_set32(pr, 5, str_slice(text, line_start, line_end))
+  vec_push(r4_get32(doc, 11), pr)
+  return 1
+}
+
+// ============================================================================
+// Lexer (with delimiter matching, string/comment errors & pragma capture)
+// ============================================================================
+
+fn lsp_lex_document(doc: Int, text: Int, record_diags: Int) -> Int {
+  let n = r4_len(text)
+  let toks_box = r4_alloc(12)
+  r4_set32(toks_box, 0, r4_alloc(256 * TOK_STRIDE * 4))
+  r4_set32(toks_box, 1, 0)
+  r4_set32(toks_box, 2, 256)
+
+  // Delimiter stack: parallel vectors of kind (1=paren,2=brace,3=brack), line, col
+  let d_kind = vec_new()
+  let d_line = vec_new()
+  let d_col = vec_new()
+
+  let mut i = 0
+  let mut line = 0
+  let mut line_start = 0
+
+  while i < n {
+    let c = r4_get8(text, i)
+    if c == 10 {
+      line = line + 1
+      i = i + 1
+      line_start = i
+      continue
+    }
+    if c == 32 || c == 9 || c == 13 {
+      i = i + 1
+      continue
+    }
+    // Line comment
+    if c == 47 && i + 1 < n && r4_get8(text, i + 1) == 47 {
+      let cmt_start = i
+      let mut le = i + 2
+      while le < n && r4_get8(text, le) != 10 && r4_get8(text, le) != 13 {
+        le = le + 1
+      }
+      lsp_parse_pragma_line(doc, text, line, line_start, cmt_start, le)
+      i = le
+      continue
+    }
+    // Block comment
+    if c == 47 && i + 1 < n && r4_get8(text, i + 1) == 42 {
+      let start_l = line
+      let start_c = i - line_start
+      i = i + 2
+      let mut closed = 0
+      while i < n {
+        let bc = r4_get8(text, i)
+        if bc == 10 {
+          line = line + 1
+          i = i + 1
+          line_start = i
+          continue
+        }
+        if bc == 42 && i + 1 < n && r4_get8(text, i + 1) == 47 {
+          i = i + 2
+          closed = 1
+          break
+        }
+        i = i + 1
+      }
+      if closed == 0 && record_diags != 0 {
+        lsp_add_diag(doc, start_l, start_c, start_c + 2, 1, "Syntax", "runelle-lsp", "Unterminated block comment")
+      }
+      continue
+    }
+    // String literal
+    if c == 34 {
+      let s_off = i
+      let start_l = line
+      let start_c = i - line_start
+      i = i + 1
+      let mut closed = 0
+      while i < n {
+        let sc = r4_get8(text, i)
+        if sc == 92 {
+          if i + 1 < n {
+            if r4_get8(text, i + 1) == 10 {
+              line = line + 1
+              line_start = i + 2
+            }
+            i = i + 2
+          } else {
+            i = i + 1
+          }
+          continue
+        }
+        if sc == 34 {
+          i = i + 1
+          closed = 1
+          break
+        }
+        if sc == 10 {
+          break
+        }
+        i = i + 1
+      }
+      if closed == 0 && record_diags != 0 {
+        lsp_add_diag(doc, start_l, start_c, i - line_start, 1, "Syntax", "runelle-lsp", "Unterminated string literal")
+      }
+      lsp_tok_push(toks_box, TK_STR, start_l, start_c, i - line_start, s_off, i)
+      continue
+    }
+    // Identifier / keyword
+    if lsp_is_alpha(c) != 0 {
+      let s_off = i
+      let col = i - line_start
+      while i < n && lsp_is_alnum(r4_get8(text, i)) != 0 {
+        i = i + 1
+      }
+      lsp_tok_push(toks_box, TK_IDENT, line, col, i - line_start, s_off, i)
+      continue
+    }
+    // Integer literal (decimal / 0x hex)
+    if lsp_is_digit(c) != 0 {
+      let s_off = i
+      let col = i - line_start
+      if c == 48 && i + 1 < n && (r4_get8(text, i + 1) == 120 || r4_get8(text, i + 1) == 88) {
+        i = i + 2
+        while i < n && (lsp_is_alnum(r4_get8(text, i)) != 0) { i = i + 1 }
+      } else {
+        while i < n && (lsp_is_alnum(r4_get8(text, i)) != 0) { i = i + 1 }
+      }
+      lsp_tok_push(toks_box, TK_INT, line, col, i - line_start, s_off, i)
+      continue
+    }
+    // Punctuation & delimiters
+    let col = i - line_start
+    if c == 40 { // (
+      vec_push(d_kind, 1) vec_push(d_line, line) vec_push(d_col, col)
+      lsp_tok_push(toks_box, TK_LPAREN, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 41 { // )
+      if vec_len(d_kind) == 0 {
+        if record_diags != 0 {
+          lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unmatched closing ')'")
+        }
+      } else {
+        let top = vec_get(d_kind, vec_len(d_kind) - 1)
+        if top != 1 {
+          if record_diags != 0 {
+            lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Mismatched closing ')'")
+          }
+        } else {
+          vec_pop(d_kind) vec_pop(d_line) vec_pop(d_col)
+        }
+      }
+      lsp_tok_push(toks_box, TK_RPAREN, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 123 { // {
+      vec_push(d_kind, 2) vec_push(d_line, line) vec_push(d_col, col)
+      lsp_tok_push(toks_box, TK_LBRACE, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 125 { // }
+      if vec_len(d_kind) == 0 {
+        if record_diags != 0 {
+          lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unmatched closing '}'")
+        }
+      } else {
+        let top = vec_get(d_kind, vec_len(d_kind) - 1)
+        if top != 2 {
+          if record_diags != 0 {
+            lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Mismatched closing '}'")
+          }
+        } else {
+          vec_pop(d_kind) vec_pop(d_line) vec_pop(d_col)
+        }
+      }
+      lsp_tok_push(toks_box, TK_RBRACE, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 91 { // [
+      vec_push(d_kind, 3) vec_push(d_line, line) vec_push(d_col, col)
+      lsp_tok_push(toks_box, TK_LBRACK, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 93 { // ]
+      if vec_len(d_kind) == 0 {
+        if record_diags != 0 {
+          lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unmatched closing ']'")
+        }
+      } else {
+        let top = vec_get(d_kind, vec_len(d_kind) - 1)
+        if top != 3 {
+          if record_diags != 0 {
+            lsp_add_diag(doc, line, col, col + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Mismatched closing ']'")
+          }
+        } else {
+          vec_pop(d_kind) vec_pop(d_line) vec_pop(d_col)
+        }
+      }
+      lsp_tok_push(toks_box, TK_RBRACK, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    if c == 44 { lsp_tok_push(toks_box, TK_COMMA, line, col, col + 1, i, i + 1) i = i + 1 continue }
+    if c == 58 { lsp_tok_push(toks_box, TK_COLON, line, col, col + 1, i, i + 1) i = i + 1 continue }
+    if c == 59 { lsp_tok_push(toks_box, TK_SEMI, line, col, col + 1, i, i + 1) i = i + 1 continue }
+    if c == 46 { lsp_tok_push(toks_box, TK_DOT, line, col, col + 1, i, i + 1) i = i + 1 continue }
+    if c == 45 && i + 1 < n && r4_get8(text, i + 1) == 62 { // ->
+      lsp_tok_push(toks_box, TK_ARROW, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 61 && i + 1 < n && r4_get8(text, i + 1) == 62 { // =>
+      lsp_tok_push(toks_box, TK_FATARROW, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if (c == 61 || c == 33 || c == 60 || c == 62) && i + 1 < n && r4_get8(text, i + 1) == 61 {
+      lsp_tok_push(toks_box, TK_OP, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 38 && i + 1 < n && r4_get8(text, i + 1) == 38 {
+      lsp_tok_push(toks_box, TK_OP, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 124 && i + 1 < n && r4_get8(text, i + 1) == 124 {
+      lsp_tok_push(toks_box, TK_OP, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 60 && i + 1 < n && r4_get8(text, i + 1) == 60 {
+      lsp_tok_push(toks_box, TK_OP, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 62 && i + 1 < n && r4_get8(text, i + 1) == 62 {
+      lsp_tok_push(toks_box, TK_OP, line, col, col + 2, i, i + 2)
+      i = i + 2
+      continue
+    }
+    if c == 61 {
+      lsp_tok_push(toks_box, TK_EQ, line, col, col + 1, i, i + 1)
+      i = i + 1
+      continue
+    }
+    lsp_tok_push(toks_box, TK_OP, line, col, col + 1, i, i + 1)
+    i = i + 1
+  }
+
+  // Report remaining unclosed openers
+  if record_diags != 0 {
+    let rem = vec_len(d_kind)
+    let mut k = 0
+    while k < rem {
+      let dk = vec_get(d_kind, k)
+      let dl = vec_get(d_line, k)
+      let dc = vec_get(d_col, k)
+      if dk == 1 {
+        lsp_add_diag(doc, dl, dc, dc + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unclosed '('")
+      } else if dk == 2 {
+        lsp_add_diag(doc, dl, dc, dc + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unclosed '{'")
+      } else {
+        lsp_add_diag(doc, dl, dc, dc + 1, 1, "UnmatchedDelimiter", "runelle-lsp", "Unclosed '['")
+      }
+      k = k + 1
+    }
+  }
+  vec_free(d_kind)
+  vec_free(d_line)
+  vec_free(d_col)
+
+  let toks_h = r4_get32(toks_box, 0)
+  let tcnt = r4_get32(toks_box, 1)
+  r4_free(toks_box)
+  r4_set32(doc, 5, toks_h)
+  r4_set32(doc, 6, tcnt)
+  return tcnt
+}
+
+// ============================================================================
+// Declaration Parser & Body Scanner (Calls, Locals, Pragmas, Signatures)
+// ============================================================================
+
+fn lsp_attach_pragmas_to_sym(doc: Int, sym: Int, decl_line: Int) -> Int {
+  let pragmas = r4_get32(doc, 11)
+  let pn = vec_len(pragmas)
+  let fm = r4_get32(sym, 15)
+  let mut floor_line = decl_line - 1
+  // Walk backwards over contiguous pragma lines directly above decl_line
+  let mut i = pn - 1
+  while i >= 0 {
+    let pr = vec_get(pragmas, i)
+    let pl = r4_get32(pr, 0)
+    if pl == floor_line || (pl < decl_line && pl >= decl_line - 6) {
+      // Check there is no non-comment code line between pl and decl_line
+      let pk = r4_get32(pr, 1)
+      let pmask = r4_get32(pr, 2)
+      let text = r4_get32(doc, 1)
+      // Verify all lines strictly between pl and decl_line are blank or comments
+      let mut ok = 1
+      let mut ln = pl + 1
+      while ln < decl_line {
+        let lo = lsp_pos_to_offset(text, ln, 0)
+        let tlen = r4_len(text)
+        let mut p = lo
+        while p < tlen && lsp_is_hws(r4_get8(text, p)) != 0 { p = p + 1 }
+        if p < tlen && r4_get8(text, p) != 10 && r4_get8(text, p) != 13 {
+          if p + 1 >= tlen || r4_get8(text, p) != 47 || r4_get8(text, p + 1) != 47 {
+            ok = 0
+            break
+          }
+        }
+        ln = ln + 1
+      }
+      if ok != 0 {
+        if pk == 1 || pk == 2 {
+          r4_set32(sym, 11, 1)
+          r4_set32(sym, 12, r4_get32(sym, 12) | pmask)
+          if fm > 0 {
+            r4_set32(fm, 6, pl)
+            if pk == 2 { r4_set32(fm, 9, 1) }
+          }
+        } else if pk == 3 || pk == 4 {
+          r4_set32(sym, 10, 1)
+          if fm > 0 {
+            r4_set32(fm, 7, pl)
+            if pk == 4 { r4_set32(fm, 10, 1) }
+          }
+        } else if pk == 5 || pk == 6 {
+          r4_set32(sym, 13, 1)
+          r4_set32(sym, 14, r4_get32(sym, 14) | pmask)
+          if fm > 0 {
+            r4_set32(fm, 8, pl)
+            if pk == 6 { r4_set32(fm, 11, 1) }
+          }
+        }
+        floor_line = pl - 1
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+fn lsp_build_sig(text: Int, toks: Int, start_tok: Int, end_tok: Int) -> Int {
+  if end_tok <= start_tok { return str_from_lit("") }
+  let s_off = lsp_tk_start(toks, start_tok)
+  let e_off = lsp_tk_end(toks, end_tok - 1)
+  if e_off <= s_off { return str_from_lit("") }
+  let raw = str_slice(text, s_off, e_off)
+  let n = r4_len(raw)
+  let b = buf_with_cap(n + 4)
+  let mut prev_ws = 0
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(raw, i)
+    if c == 10 || c == 13 || c == 9 || c == 32 {
+      if prev_ws == 0 {
+        buf_push_byte(b, 32)
+        prev_ws = 1
+      }
+    } else {
+      buf_push_byte(b, c)
+      prev_ws = 0
+    }
+    i = i + 1
+  }
+  str_free(raw)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn lsp_prefix_label_param(pname: Int) -> Int {
+  let b = buf_with_cap(r4_len(pname) + 8)
+  buf_push_byte(b, 112) buf_push_byte(b, 97) buf_push_byte(b, 114) buf_push_byte(b, 97) buf_push_byte(b, 109) buf_push_byte(b, 32)
+  buf_push_str(b, pname)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn lsp_prefix_label_local(lname: Int) -> Int {
+  let b = buf_with_cap(r4_len(lname) + 8)
+  buf_push_byte(b, 108) buf_push_byte(b, 111) buf_push_byte(b, 99) buf_push_byte(b, 97) buf_push_byte(b, 108) buf_push_byte(b, 32)
+  buf_push_str(b, lname)
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn lsp_b_eq7(s: Int, c0: Int, c1: Int, c2: Int, c3: Int, c4: Int, c5: Int, c6: Int) -> Int {
+  if r4_len(s) == 7 && r4_get8(s, 0) == c0 && r4_get8(s, 1) == c1 && r4_get8(s, 2) == c2 && r4_get8(s, 3) == c3 && r4_get8(s, 4) == c4 && r4_get8(s, 5) == c5 && r4_get8(s, 6) == c6 { return 1 }
+  return 0
+}
+
+fn lsp_is_kw_let(w: Int) -> Int { return lsp_b_eq3(w, 108, 101, 116) } // let
+fn lsp_is_kw_bind(w: Int) -> Int { return lsp_b_eq4(w, 98, 105, 110, 100) } // bind
+fn lsp_is_kw_mut(w: Int) -> Int { return lsp_b_eq3(w, 109, 117, 116) } // mut
+fn lsp_is_kw_geis(w: Int) -> Int { return lsp_b_eq4(w, 103, 101, 105, 115) } // geis
+fn lsp_is_kw_requires(w: Int) -> Int {
+  if r4_len(w) == 8 && r4_get8(w, 0) == 114 && r4_get8(w, 1) == 101 && r4_get8(w, 2) == 113 && r4_get8(w, 3) == 117 && r4_get8(w, 4) == 105 && r4_get8(w, 5) == 114 && r4_get8(w, 6) == 101 && r4_get8(w, 7) == 115 { return 1 }
+  return 0
+}
+fn lsp_is_kw_match(w: Int) -> Int { return lsp_b_eq5(w, 109, 97, 116, 99, 104) } // match
+fn lsp_is_kw_if(w: Int) -> Int { return lsp_b_eq2(w, 105, 102) } // if
+fn lsp_is_kw_while(w: Int) -> Int { return lsp_b_eq5(w, 119, 104, 105, 108, 101) } // while
+fn lsp_is_kw_return(w: Int) -> Int { return lsp_b_eq6(w, 114, 101, 116, 117, 114, 110) } // return
+fn lsp_is_kw_system(w: Int) -> Int { return lsp_b_eq6(w, 115, 121, 115, 116, 101, 109) } // system
+fn lsp_is_kw_program(w: Int) -> Int { return lsp_b_eq7(w, 112, 114, 111, 103, 114, 97, 109) } // program
+fn lsp_is_kw_domain(w: Int) -> Int { return lsp_b_eq6(w, 100, 111, 109, 97, 105, 110) } // domain
+fn lsp_is_kw_module(w: Int) -> Int { return lsp_b_eq6(w, 109, 111, 100, 117, 108, 101) } // module
+fn lsp_is_kw_export(w: Int) -> Int { return lsp_b_eq6(w, 101, 120, 112, 111, 114, 116) } // export
+fn lsp_is_kw_grant(w: Int) -> Int { return lsp_b_eq5(w, 103, 114, 97, 110, 116) } // grant
+fn lsp_is_kw_extern(w: Int) -> Int { return lsp_b_eq6(w, 101, 120, 116, 101, 114, 110) } // extern
+fn lsp_is_kw_kernel(w: Int) -> Int { return lsp_b_eq6(w, 107, 101, 114, 110, 101, 108) } // kernel
+fn lsp_is_kw_incantation(w: Int) -> Int {
+  if r4_len(w) == 11 && r4_get8(w, 0) == 105 && r4_get8(w, 1) == 110 && r4_get8(w, 2) == 99 && r4_get8(w, 3) == 97 && r4_get8(w, 4) == 110 { return 1 }
+  return 0
+}
+fn lsp_is_kw_import(w: Int) -> Int { return lsp_b_eq6(w, 105, 109, 112, 111, 114, 116) } // import
+fn lsp_is_kw_access(w: Int) -> Int { return lsp_b_eq6(w, 97, 99, 99, 101, 115, 115) } // access
+fn lsp_is_kw_fn(w: Int) -> Int { return lsp_b_eq2(w, 102, 110) } // fn
+fn lsp_is_kw_art(w: Int) -> Int { return lsp_b_eq3(w, 97, 114, 116) } // art
+fn lsp_is_kw_const(w: Int) -> Int { return lsp_b_eq5(w, 99, 111, 110, 115, 116) } // const
+fn lsp_is_kw_rune(w: Int) -> Int { return lsp_b_eq4(w, 114, 117, 110, 101) } // rune
+fn lsp_is_kw_struct(w: Int) -> Int { return lsp_b_eq6(w, 115, 116, 114, 117, 99, 116) } // struct
+fn lsp_is_kw_form(w: Int) -> Int { return lsp_b_eq4(w, 102, 111, 114, 109) } // form
+fn lsp_is_kw_enum(w: Int) -> Int { return lsp_b_eq4(w, 101, 110, 117, 109) } // enum
+fn lsp_is_kw_aspect(w: Int) -> Int { return lsp_b_eq6(w, 97, 115, 112, 101, 99, 116) } // aspect
+fn lsp_is_kw_element(w: Int) -> Int { return lsp_b_eq7(w, 101, 108, 101, 109, 101, 110, 116) } // element
+fn lsp_is_hdr_qual(w: Int) -> Int {
+  if lsp_b_eq7(w, 115, 116, 114, 105, 110, 103, 115) != 0 { return 1 } // strings
+  if lsp_b_eq5(w, 119, 97, 114, 100, 115) != 0 { return 1 } // wards
+  if lsp_b_eq6(w, 119, 101, 97, 118, 101, 115) != 0 { return 1 } // weaves
+  if lsp_b_eq5(w, 105, 110, 112, 117, 116) != 0 { return 1 } // input
+  if lsp_b_eq5(w, 66, 121, 116, 101, 115) != 0 { return 1 } // Bytes
+  return 0
+}
+
+fn lsp_extract_params(text: Int, toks: Int, lparen: Int, rparen: Int, fm: Int) -> Int {
+  let locals = r4_get32(fm, 4)
+  let llist = r4_get32(fm, 5)
+  let mut i = lparen + 1
+  let mut depth = 0
+  let mut expect_name = 1
+  while i < rparen {
+    let tk = lsp_tk_kind(toks, i)
+    if tk == TK_LPAREN || tk == TK_LBRACK {
+      depth = depth + 1
+    } else if tk == TK_RPAREN || tk == TK_RBRACK {
+      if depth > 0 { depth = depth - 1 }
+    } else if tk == TK_COMMA && depth == 0 {
+      expect_name = 1
+    } else if tk == TK_IDENT && depth == 0 && expect_name != 0 {
+      let pname = lsp_tk_text(text, toks, i)
+      if smap_has(locals, pname) == 0 {
+        smap_put(locals, pname, 1)
+        let psym = r4_alloc(64)
+        r4_set32(psym, 0, str_from_lit(pname))
+        r4_set32(psym, 1, SYM_PARAM)
+        r4_set32(psym, 2, 0)
+        r4_set32(psym, 3, lsp_tk_line(toks, i))
+        r4_set32(psym, 4, lsp_tk_col(toks, i))
+        r4_set32(psym, 5, lsp_tk_end_col(toks, i))
+        r4_set32(psym, 6, lsp_tk_line(toks, i))
+        r4_set32(psym, 7, lsp_prefix_label_param(pname))
+        r4_set32(psym, 15, 0)
+        vec_push(llist, psym)
+      }
+      str_free(pname)
+      expect_name = 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn lsp_scan_fn_body(doc: Int, sym: Int, body_start: Int, body_end: Int) -> Int {
+  let text = r4_get32(doc, 1)
+  let toks = r4_get32(doc, 5)
+  let fm = r4_get32(sym, 15)
+  let calls = r4_get32(fm, 2)
+  let call_lines = r4_get32(fm, 3)
+  let locals = r4_get32(fm, 4)
+  let llist = r4_get32(fm, 5)
+  let mut faults = 0
+  let mut i = body_start
+  let mut in_match_pat = 0
+  while i < body_end {
+    let tk = lsp_tk_kind(toks, i)
+    if tk == TK_IDENT {
+      let word = lsp_tk_text(text, toks, i)
+      // Local declaration: let [mut] name | bind [mut] name
+      if lsp_is_kw_let(word) != 0 || lsp_is_kw_bind(word) != 0 {
+        let mut ni = i + 1
+        if ni < body_end && lsp_tk_kind(toks, ni) == TK_IDENT {
+          let nw = lsp_tk_text(text, toks, ni)
+          if lsp_is_kw_mut(nw) != 0 { ni = ni + 1 }
+          str_free(nw)
+        }
+        if ni < body_end && lsp_tk_kind(toks, ni) == TK_IDENT {
+          let lname = lsp_tk_text(text, toks, ni)
+          if smap_has(locals, lname) == 0 {
+            smap_put(locals, lname, 1)
+            let lsym = r4_alloc(64)
+            r4_set32(lsym, 0, str_from_lit(lname))
+            r4_set32(lsym, 1, SYM_LOCAL)
+            r4_set32(lsym, 2, 0)
+            r4_set32(lsym, 3, lsp_tk_line(toks, ni))
+            r4_set32(lsym, 4, lsp_tk_col(toks, ni))
+            r4_set32(lsym, 5, lsp_tk_end_col(toks, ni))
+            r4_set32(lsym, 6, lsp_tk_line(toks, ni))
+            r4_set32(lsym, 7, lsp_prefix_label_local(lname))
+            r4_set32(lsym, 15, 0)
+            vec_push(llist, lsym)
+          }
+          str_free(lname)
+        }
+      } else if lsp_is_kw_geis(word) != 0 || lsp_is_kw_requires(word) != 0 {
+        faults = faults | FLT_GEIS
+      } else if lsp_is_kw_match(word) != 0 {
+        in_match_pat = 1
+      } else if in_match_pat != 0 && i + 1 < body_end && lsp_tk_kind(toks, i + 1) == TK_LPAREN {
+        // Record match arm pattern variables as locals
+        let mut pi = i + 2
+        while pi < body_end && lsp_tk_kind(toks, pi) != TK_RPAREN && lsp_tk_kind(toks, pi) != TK_FATARROW {
+          if lsp_tk_kind(toks, pi) == TK_IDENT {
+            let pnm = lsp_tk_text(text, toks, pi)
+            if smap_has(locals, pnm) == 0 { smap_put(locals, pnm, 1) }
+            str_free(pnm)
+          }
+          pi = pi + 1
+        }
+      } else {
+        // Function call check: ident followed by '(' (and not preceded by '.')
+        let prev_is_dot = if i > body_start && lsp_tk_kind(toks, i - 1) == TK_DOT { 1 } else { 0 }
+        if prev_is_dot == 0 && i + 1 < body_end && lsp_tk_kind(toks, i + 1) == TK_LPAREN {
+          if lsp_is_kw_if(word) == 0 && lsp_is_kw_while(word) == 0 && lsp_is_kw_match(word) == 0 && lsp_is_kw_return(word) == 0 && lsp_is_kw_geis(word) == 0 {
+            vec_push(calls, str_from_lit(word))
+            vec_push(call_lines, lsp_tk_line(toks, i))
+            let ef = lsp_extern_faults(word)
+            faults = faults | ef
+          }
+        }
+      }
+      str_free(word)
+    } else if tk == TK_OP {
+      let s = lsp_tk_start(toks, i)
+      let e = lsp_tk_end(toks, i)
+      if e - s == 1 {
+        let oc = r4_get8(text, s)
+        if oc == 47 || oc == 37 { faults = faults | FLT_DIV0 } // / or %
+        if oc == 43 || oc == 45 || oc == 42 { faults = faults | FLT_OVERFLOW } // + - *
+      }
+    } else if tk == TK_FATARROW {
+      in_match_pat = 0
+    }
+    i = i + 1
+  }
+  r4_set32(fm, 1, r4_get32(fm, 1) | faults)
+  return 0
+}
+
+fn lsp_parse_doc(doc: Int, record_diags: Int) -> Int {
+  let text = r4_get32(doc, 1)
+  let tcnt = lsp_lex_document(doc, text, record_diags)
+  let toks = r4_get32(doc, 5)
+  let syms = r4_get32(doc, 7)
+  let sym_map = r4_get32(doc, 8)
+  let imps = r4_get32(doc, 9)
+
+  let mut i = 0
+  // Header parsing (dialect + unit kind/name)
+  if i < tcnt && lsp_tk_kind(toks, i) == TK_IDENT {
+    let hw = lsp_tk_text(text, toks, i)
+    if lsp_is_kw_system(hw) != 0 {
+      r4_set32(doc, 2, 1)
+      r4_set32(doc, 3, 1)
+      i = i + 1
+    } else if lsp_is_kw_program(hw) != 0 {
+      r4_set32(doc, 2, 0)
+      r4_set32(doc, 3, 1)
+      i = i + 1
+    } else if lsp_is_kw_domain(hw) != 0 {
+      r4_set32(doc, 2, 1)
+      r4_set32(doc, 3, 2)
+      i = i + 1
+      if i < tcnt && lsp_tk_kind(toks, i) == TK_IDENT {
+        str_free(r4_get32(doc, 4))
+        r4_set32(doc, 4, lsp_tk_text(text, toks, i))
+        i = i + 1
+      }
+    } else if lsp_is_kw_module(hw) != 0 {
+      r4_set32(doc, 2, 0)
+      r4_set32(doc, 3, 2)
+      i = i + 1
+      if i < tcnt && lsp_tk_kind(toks, i) == TK_IDENT {
+        str_free(r4_get32(doc, 4))
+        r4_set32(doc, 4, lsp_tk_text(text, toks, i))
+        i = i + 1
+      }
+    }
+    str_free(hw)
+    // Skip optional header qualifiers (strings, wards, weaves, input Bytes)
+    while i < tcnt && lsp_tk_kind(toks, i) == TK_IDENT {
+      let qw = lsp_tk_text(text, toks, i)
+      let is_q = lsp_is_hdr_qual(qw)
+      str_free(qw)
+      if is_q != 0 { i = i + 1 } else { break }
+    }
+  }
+
+  // Top-level scan
+  let mut brace_depth = 0
+  while i < tcnt {
+    let tk = lsp_tk_kind(toks, i)
+    if tk == TK_LBRACE {
+      brace_depth = brace_depth + 1
+      i = i + 1
+      continue
+    }
+    if tk == TK_RBRACE {
+      if brace_depth > 0 { brace_depth = brace_depth - 1 }
+      i = i + 1
+      continue
+    }
+    if brace_depth == 0 && tk == TK_IDENT {
+      let mut is_export = 0
+      let mut is_extern = 0
+      let mut is_kernel = 0
+      let mut decl_start = i
+      let mut kw_tok = i
+      let mut w = lsp_tk_text(text, toks, i)
+      if lsp_is_kw_export(w) != 0 || lsp_is_kw_grant(w) != 0 {
+        is_export = 1
+        str_free(w)
+        i = i + 1
+        if i >= tcnt || lsp_tk_kind(toks, i) != TK_IDENT { continue }
+        kw_tok = i
+        w = lsp_tk_text(text, toks, i)
+      }
+      if lsp_is_kw_extern(w) != 0 {
+        is_extern = 1
+        str_free(w)
+        i = i + 1
+        if i >= tcnt || lsp_tk_kind(toks, i) != TK_IDENT { continue }
+        kw_tok = i
+        w = lsp_tk_text(text, toks, i)
+      }
+      if lsp_is_kw_kernel(w) != 0 || lsp_is_kw_incantation(w) != 0 {
+        is_kernel = 1
+        str_free(w)
+        i = i + 1
+        if i >= tcnt || lsp_tk_kind(toks, i) != TK_IDENT { continue }
+        kw_tok = i
+        w = lsp_tk_text(text, toks, i)
+      }
+      if lsp_is_kw_import(w) != 0 || lsp_is_kw_access(w) != 0 {
+        if lsp_is_kw_access(w) != 0 { r4_set32(doc, 2, 1) }
+        str_free(w)
+        if i + 3 < tcnt && lsp_tk_kind(toks, i + 1) == TK_IDENT && lsp_tk_kind(toks, i + 2) == TK_DOT && lsp_tk_kind(toks, i + 3) == TK_IDENT {
+          let im = r4_alloc(20)
+          r4_set32(im, 0, lsp_tk_text(text, toks, i + 1))
+          r4_set32(im, 1, lsp_tk_text(text, toks, i + 3))
+          r4_set32(im, 2, lsp_tk_line(toks, i + 3))
+          r4_set32(im, 3, lsp_tk_col(toks, i + 3))
+          r4_set32(im, 4, lsp_tk_end_col(toks, i + 3))
+          vec_push(imps, im)
+          i = i + 4
+          continue
+        }
+        i = i + 1
+        continue
+      }
+      if lsp_is_kw_fn(w) != 0 || lsp_is_kw_art(w) != 0 {
+        if lsp_is_kw_art(w) != 0 { r4_set32(doc, 2, 1) }
+        str_free(w)
+        let decl_line = lsp_tk_line(toks, decl_start)
+        if i + 1 >= tcnt || lsp_tk_kind(toks, i + 1) != TK_IDENT {
+          if record_diags != 0 {
+            lsp_add_diag(doc, decl_line, lsp_tk_col(toks, kw_tok), lsp_tk_end_col(toks, kw_tok), 1, "Syntax", "runelle-lsp", "Expected function name after 'fn'/'art'")
+          }
+          i = i + 1
+          continue
+        }
+        let name_tok = i + 1
+        let fname = lsp_tk_text(text, toks, name_tok)
+        if name_tok + 1 >= tcnt || lsp_tk_kind(toks, name_tok + 1) != TK_LPAREN {
+          if record_diags != 0 {
+            lsp_add_diag(doc, lsp_tk_line(toks, name_tok), lsp_tk_col(toks, name_tok), lsp_tk_end_col(toks, name_tok), 1, "Syntax", "runelle-lsp", "Expected '(' after function name")
+          }
+          str_free(fname)
+          i = name_tok + 1
+          continue
+        }
+        let lparen = name_tok + 1
+        let mut pi = lparen + 1
+        let mut pdepth = 1
+        while pi < tcnt && pdepth > 0 {
+          let ptk = lsp_tk_kind(toks, pi)
+          if ptk == TK_LPAREN { pdepth = pdepth + 1 }
+          else if ptk == TK_RPAREN { pdepth = pdepth - 1 }
+          pi = pi + 1
+        }
+        let rparen = pi - 1
+        let mut sig_end = pi
+        if sig_end < tcnt && lsp_tk_kind(toks, sig_end) == TK_ARROW {
+          sig_end = sig_end + 1
+          while sig_end < tcnt && lsp_tk_kind(toks, sig_end) != TK_LBRACE && lsp_tk_line(toks, sig_end) == lsp_tk_line(toks, rparen) {
+            sig_end = sig_end + 1
+          }
+        }
+        let sig = lsp_build_sig(text, toks, decl_start, sig_end)
+        let sym = r4_alloc(64)
+        let fm = lsp_fn_meta_new()
+        r4_set32(sym, 0, fname)
+        r4_set32(sym, 1, if is_extern != 0 { SYM_EXTERN } else { SYM_FN })
+        r4_set32(sym, 2, is_export)
+        r4_set32(sym, 3, lsp_tk_line(toks, name_tok))
+        r4_set32(sym, 4, lsp_tk_col(toks, name_tok))
+        r4_set32(sym, 5, lsp_tk_end_col(toks, name_tok))
+        r4_set32(sym, 6, lsp_tk_line(toks, name_tok))
+        r4_set32(sym, 7, sig)
+        r4_set32(sym, 8, 0)
+        r4_set32(sym, 9, 0)
+        r4_set32(sym, 10, 0)
+        r4_set32(sym, 11, 0)
+        r4_set32(sym, 12, 0)
+        r4_set32(sym, 13, 0)
+        r4_set32(sym, 14, 0)
+        r4_set32(sym, 15, fm)
+        if is_extern != 0 {
+          r4_set32(fm, 0, lsp_extern_caps(fname))
+          r4_set32(fm, 1, lsp_extern_faults(fname))
+        }
+        lsp_extract_params(text, toks, lparen, rparen, fm)
+        lsp_attach_pragmas_to_sym(doc, sym, decl_line)
+        let sidx = vec_len(syms)
+        vec_push(syms, sym)
+        smap_put(sym_map, fname, sidx)
+        // Consume body if present
+        if is_extern == 0 && sig_end < tcnt && lsp_tk_kind(toks, sig_end) == TK_LBRACE {
+          let bstart = sig_end + 1
+          let mut bi = bstart
+          let mut bd = 1
+          while bi < tcnt && bd > 0 {
+            let btk = lsp_tk_kind(toks, bi)
+            if btk == TK_LBRACE { bd = bd + 1 }
+            else if btk == TK_RBRACE { bd = bd - 1 }
+            bi = bi + 1
+          }
+          let bend = if bd == 0 { bi - 1 } else { bi }
+          r4_set32(sym, 6, lsp_tk_line(toks, if bend < tcnt { bend } else { tcnt - 1 }))
+          r4_set32(sym, 8, bstart)
+          r4_set32(sym, 9, bend)
+          lsp_scan_fn_body(doc, sym, bstart, bend)
+          i = bi
+          continue
+        }
+        if is_kernel != 0 {
+          i = sig_end
+          continue
+        }
+        i = sig_end
+        continue
+      }
+      if lsp_is_kw_const(w) != 0 || lsp_is_kw_rune(w) != 0 {
+        if lsp_is_kw_rune(w) != 0 { r4_set32(doc, 2, 1) }
+        str_free(w)
+        if i + 1 < tcnt && lsp_tk_kind(toks, i + 1) == TK_IDENT {
+          let cname = lsp_tk_text(text, toks, i + 1)
+          let cline = lsp_tk_line(toks, i + 1)
+          let mut sig_end = i + 2
+          while sig_end < tcnt && lsp_tk_line(toks, sig_end) == cline { sig_end = sig_end + 1 }
+          let sig = lsp_build_sig(text, toks, decl_start, sig_end)
+          let sym = r4_alloc(64)
+          r4_set32(sym, 0, cname)
+          r4_set32(sym, 1, SYM_CONST)
+          r4_set32(sym, 2, is_export)
+          r4_set32(sym, 3, cline)
+          r4_set32(sym, 4, lsp_tk_col(toks, i + 1))
+          r4_set32(sym, 5, lsp_tk_end_col(toks, i + 1))
+          r4_set32(sym, 6, cline)
+          r4_set32(sym, 7, sig)
+          r4_set32(sym, 15, 0)
+          let sidx = vec_len(syms)
+          vec_push(syms, sym)
+          smap_put(sym_map, cname, sidx)
+          i = sig_end
+          continue
+        }
+        i = i + 1
+        continue
+      }
+      if lsp_is_kw_struct(w) != 0 || lsp_is_kw_form(w) != 0 || lsp_is_kw_enum(w) != 0 || lsp_is_kw_aspect(w) != 0 || lsp_is_kw_element(w) != 0 {
+        let is_enum = lsp_is_kw_enum(w) != 0 || lsp_is_kw_aspect(w) != 0 || lsp_is_kw_element(w) != 0
+        if lsp_is_kw_form(w) != 0 || lsp_is_kw_aspect(w) != 0 || lsp_is_kw_element(w) != 0 { r4_set32(doc, 2, 1) }
+        str_free(w)
+        if i + 1 < tcnt && lsp_tk_kind(toks, i + 1) == TK_IDENT {
+          let tname = lsp_tk_text(text, toks, i + 1)
+          let tline = lsp_tk_line(toks, i + 1)
+          let sig = lsp_build_sig(text, toks, decl_start, i + 2)
+          let sym = r4_alloc(64)
+          r4_set32(sym, 0, tname)
+          r4_set32(sym, 1, if is_enum { SYM_ENUM } else { SYM_STRUCT })
+          r4_set32(sym, 2, is_export)
+          r4_set32(sym, 3, tline)
+          r4_set32(sym, 4, lsp_tk_col(toks, i + 1))
+          r4_set32(sym, 5, lsp_tk_end_col(toks, i + 1))
+          r4_set32(sym, 6, tline)
+          r4_set32(sym, 7, sig)
+          r4_set32(sym, 15, 0)
+          let sidx = vec_len(syms)
+          vec_push(syms, sym)
+          smap_put(sym_map, tname, sidx)
+          i = i + 2
+          continue
+        }
+        i = i + 1
+        continue
+      }
+      str_free(w)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// ============================================================================
+// Dynamic Stdlib Loader (reads actual stdlib/stage4/*.runelle & stdlib/*.runelle)
+// ============================================================================
+
+fn lsp_find_stdlib_root(srv: Int) -> Int {
+  let ov = r4_get32(srv, 11)
+  if ov > 0 && r4_len(ov) > 0 {
+    return str_from_lit(ov)
+  }
+  let env_dir = io_env("RUNELLE_STDLIB_DIR")
+  if env_dir >= 0 && r4_len(env_dir) > 0 {
+    return env_dir
+  }
+  if env_dir >= 0 { str_free(env_dir) }
+  let home = io_env("RUNELLE_HOME")
+  if home >= 0 && r4_len(home) > 0 {
+    let cand = path_join(home, "stdlib")
+    let test_p = path_join(cand, "stage4/io.runelle")
+    if io_file_exists(test_p) != 0 {
+      str_free(test_p) str_free(home)
+      return cand
+    }
+    str_free(test_p) str_free(cand)
+  }
+  if home >= 0 { str_free(home) }
+  // Check workspace root_dir from initialize
+  let rdir = r4_get32(srv, 13)
+  if rdir > 0 && r4_len(rdir) > 0 {
+    let cand = path_join(rdir, "stdlib")
+    let test_p = path_join(cand, "stage4/io.runelle")
+    if io_file_exists(test_p) != 0 {
+      str_free(test_p)
+      return cand
+    }
+    str_free(test_p) str_free(cand)
+  }
+  // Check current directory
+  if io_file_exists("stdlib/stage4/io.runelle") != 0 {
+    return str_from_lit("stdlib")
+  }
+  // Walk up from argv0 dir
+  let mut cur = str_from_lit(r4_get32(srv, 12))
+  let mut depth = 0
+  while depth < 6 {
+    let cand = path_join(cur, "stdlib")
+    let test_p = path_join(cand, "stage4/io.runelle")
+    if io_file_exists(test_p) != 0 {
+      str_free(test_p) str_free(cur)
+      return cand
+    }
+    str_free(test_p) str_free(cand)
+    let parent = path_dirname(cur)
+    if str_eq(parent, cur) != 0 {
+      str_free(parent)
+      break
+    }
+    str_free(cur)
+    cur = parent
+    depth = depth + 1
+  }
+  str_free(cur)
+  return str_from_lit("")
+}
+
+fn lsp_load_one_stdlib_file(srv: Int, mod_name: Int, file_p: Int) -> Int {
+  let content = io_file_read(file_p)
+  if content < 0 { return 0 }
+  let uri = lsp_path_to_uri(file_p)
+  let tmp = r4_alloc(48)
+  r4_set32(tmp, 0, str_from_lit(uri))
+  r4_set32(tmp, 1, content)
+  r4_set32(tmp, 2, 0)
+  r4_set32(tmp, 3, 2)
+  r4_set32(tmp, 4, str_from_lit(mod_name))
+  r4_set32(tmp, 5, 0)
+  r4_set32(tmp, 6, 0)
+  r4_set32(tmp, 7, vec_new())
+  r4_set32(tmp, 8, smap_new())
+  r4_set32(tmp, 9, vec_new())
+  r4_set32(tmp, 10, vec_new())
+  r4_set32(tmp, 11, vec_new())
+  lsp_parse_doc(tmp, 0)
+
+  // Quick transitive capability inference within this stdlib module
+  let syms = r4_get32(tmp, 7)
+  let smap = r4_get32(tmp, 8)
+  let sn = vec_len(syms)
+  let mut pass = 0
+  while pass < 4 {
+    let mut changed = 0
+    let mut si = 0
+    while si < sn {
+      let s = vec_get(syms, si)
+      let fm = r4_get32(s, 15)
+      if r4_get32(s, 1) == SYM_FN && fm > 0 {
+        let mut caps = r4_get32(fm, 0)
+        let mut flts = r4_get32(fm, 1)
+        let calls = r4_get32(fm, 2)
+        let cn = vec_len(calls)
+        let mut ci = 0
+        while ci < cn {
+          let cname = vec_get(calls, ci)
+          let ec = lsp_extern_caps(cname)
+          let ef = lsp_extern_faults(cname)
+          caps = caps | ec
+          flts = flts | ef
+          if smap_has(smap, cname) != 0 {
+            let cs = vec_get(syms, smap_get(smap, cname))
+            let cfm = r4_get32(cs, 15)
+            if cfm > 0 {
+              caps = caps | r4_get32(cfm, 0)
+              flts = flts | r4_get32(cfm, 1)
+            }
+          }
+          ci = ci + 1
+        }
+        if caps != r4_get32(fm, 0) || flts != r4_get32(fm, 1) {
+          r4_set32(fm, 0, caps)
+          r4_set32(fm, 1, flts)
+          changed = 1
+        }
+      }
+      si = si + 1
+    }
+    if changed == 0 { break }
+    pass = pass + 1
+  }
+
+  let std_syms = r4_get32(srv, 7)
+  let std_sym_map = r4_get32(srv, 8)
+  let std_mod_map = r4_get32(srv, 9)
+  let std_mod_syms = r4_get32(srv, 15)
+  let mod_vec = vec_new()
+  let mut si = 0
+  while si < sn {
+    let s = vec_get(syms, si)
+    let exp = r4_get32(s, 2)
+    let kind = r4_get32(s, 1)
+    if exp != 0 || kind == SYM_CONST || kind == SYM_STRUCT || kind == SYM_ENUM {
+      let sname = r4_get32(s, 0)
+      let fm = r4_get32(s, 15)
+      let caps = if fm > 0 { r4_get32(fm, 0) } else { 0 }
+      let flts = if fm > 0 { r4_get32(fm, 1) } else { 0 }
+      let entry = r4_alloc(36)
+      r4_set32(entry, 0, str_from_lit(mod_name))
+      r4_set32(entry, 1, str_from_lit(sname))
+      r4_set32(entry, 2, kind)
+      r4_set32(entry, 3, str_from_lit(r4_get32(s, 7)))
+      r4_set32(entry, 4, str_from_lit(uri))
+      r4_set32(entry, 5, r4_get32(s, 3))
+      r4_set32(entry, 6, caps)
+      r4_set32(entry, 7, flts)
+      r4_set32(entry, 8, exp)
+      let eidx = vec_len(std_syms)
+      vec_push(std_syms, entry)
+      if exp != 0 && smap_has(std_sym_map, sname) == 0 {
+        smap_put(std_sym_map, sname, eidx)
+      }
+      let q = str_concat(mod_name, ".")
+      let q2 = str_concat(q, sname)
+      smap_put(std_mod_syms, q2, eidx)
+      str_free(q)
+      str_free(q2)
+      vec_push(mod_vec, eidx)
+    }
+    si = si + 1
+  }
+  smap_put(std_mod_map, mod_name, mod_vec)
+  str_free(uri)
+  lsp_doc_free(tmp)
+  return 1
+}
+
+fn lsp_load_stage4_mod(srv: Int, root: Int, name: Int) -> Int {
+  let sub = path_join(root, "stage4")
+  let fname = str_concat(name, ".runelle")
+  let fp = path_join(sub, fname)
+  let r = lsp_load_one_stdlib_file(srv, name, fp)
+  str_free(fp) str_free(fname) str_free(sub)
+  return r
+}
+
+fn lsp_load_core_mod(srv: Int, root: Int, name: Int) -> Int {
+  let fname = str_concat(name, ".runelle")
+  let fp = path_join(root, fname)
+  let r = lsp_load_one_stdlib_file(srv, name, fp)
+  str_free(fp) str_free(fname)
+  return r
+}
+
+fn lsp_ensure_stdlib_loaded(srv: Int) -> Int {
+  if r4_get32(srv, 10) != 0 { return 0 }
+  r4_set32(srv, 10, 1)
+  if r4_get32(srv, 3) == 0 { return 0 }
+  let root = lsp_find_stdlib_root(srv)
+  if r4_len(root) == 0 {
+    str_free(root)
+    return 0
+  }
+  // All 22 Stage-4 stdlib modules
+  lsp_load_stage4_mod(srv, root, "buf")
+  lsp_load_stage4_mod(srv, root, "cdp")
+  lsp_load_stage4_mod(srv, root, "event_loop")
+  lsp_load_stage4_mod(srv, root, "generics")
+  lsp_load_stage4_mod(srv, root, "hashmap")
+  lsp_load_stage4_mod(srv, root, "hash")
+  lsp_load_stage4_mod(srv, root, "html")
+  lsp_load_stage4_mod(srv, root, "http")
+  lsp_load_stage4_mod(srv, root, "io")
+  lsp_load_stage4_mod(srv, root, "json_dom")
+  lsp_load_stage4_mod(srv, root, "mcp")
+  lsp_load_stage4_mod(srv, root, "media")
+  lsp_load_stage4_mod(srv, root, "mem")
+  lsp_load_stage4_mod(srv, root, "model_check")
+  lsp_load_stage4_mod(srv, root, "net")
+  lsp_load_stage4_mod(srv, root, "path")
+  lsp_load_stage4_mod(srv, root, "prop_test")
+  lsp_load_stage4_mod(srv, root, "str")
+  lsp_load_stage4_mod(srv, root, "sync")
+  lsp_load_stage4_mod(srv, root, "thread")
+  lsp_load_stage4_mod(srv, root, "vec")
+  lsp_load_stage4_mod(srv, root, "ws")
+  // All 9 core stdlib modules
+  lsp_load_core_mod(srv, root, "ascii")
+  lsp_load_core_mod(srv, root, "bounds")
+  lsp_load_core_mod(srv, root, "csv")
+  lsp_load_core_mod(srv, root, "decimal")
+  lsp_load_core_mod(srv, root, "json")
+  lsp_load_core_mod(srv, root, "math")
+  lsp_load_core_mod(srv, root, "scalar")
+  lsp_load_core_mod(srv, root, "signed")
+  lsp_load_core_mod(srv, root, "utf8")
+  str_free(root)
+  return 0
+}
+
+// ============================================================================
+// Transitive Effect Inference, Undefined Symbol Check & Diagnostics Publishing
+// ============================================================================
+
+fn lsp_resolve_callee_caps(srv: Int, doc: Int, cname: Int) -> Int {
+  let ec = lsp_extern_caps(cname)
+  if ec != 0 { return ec }
+  let smap = r4_get32(doc, 8)
+  if smap_has(smap, cname) != 0 {
+    let cs = vec_get(r4_get32(doc, 7), smap_get(smap, cname))
+    let cfm = r4_get32(cs, 15)
+    if cfm > 0 { return r4_get32(cfm, 0) }
+    return 0
+  }
+  // Check other open documents
+  let uris = r4_get32(srv, 6)
+  let docs_map = r4_get32(srv, 5)
+  let my_uri = r4_get32(doc, 0)
+  let un = vec_len(uris)
+  let mut ui = 0
+  while ui < un {
+    let u = vec_get(uris, ui)
+    if str_eq(u, my_uri) == 0 {
+      let od = smap_get(docs_map, u)
+      let omap = r4_get32(od, 8)
+      if smap_has(omap, cname) != 0 {
+        let os = vec_get(r4_get32(od, 7), smap_get(omap, cname))
+        if r4_get32(os, 2) != 0 {
+          let ofm = r4_get32(os, 15)
+          if ofm > 0 { return r4_get32(ofm, 0) }
+        }
+      }
+    }
+    ui = ui + 1
+  }
+  // Check loaded stdlib exports
+  let std_sym_map = r4_get32(srv, 8)
+  if r4_get32(srv, 3) != 0 && smap_has(std_sym_map, cname) != 0 {
+    let ent = vec_get(r4_get32(srv, 7), smap_get(std_sym_map, cname))
+    return r4_get32(ent, 6)
+  }
+  return 0
+}
+
+fn lsp_resolve_callee_faults(srv: Int, doc: Int, cname: Int) -> Int {
+  let ef = lsp_extern_faults(cname)
+  if ef != 0 { return ef }
+  let smap = r4_get32(doc, 8)
+  if smap_has(smap, cname) != 0 {
+    let cs = vec_get(r4_get32(doc, 7), smap_get(smap, cname))
+    let cfm = r4_get32(cs, 15)
+    if cfm > 0 { return r4_get32(cfm, 1) }
+    return 0
+  }
+  let uris = r4_get32(srv, 6)
+  let docs_map = r4_get32(srv, 5)
+  let my_uri = r4_get32(doc, 0)
+  let un = vec_len(uris)
+  let mut ui = 0
+  while ui < un {
+    let u = vec_get(uris, ui)
+    if str_eq(u, my_uri) == 0 {
+      let od = smap_get(docs_map, u)
+      let omap = r4_get32(od, 8)
+      if smap_has(omap, cname) != 0 {
+        let os = vec_get(r4_get32(od, 7), smap_get(omap, cname))
+        if r4_get32(os, 2) != 0 {
+          let ofm = r4_get32(os, 15)
+          if ofm > 0 { return r4_get32(ofm, 1) }
+        }
+      }
+    }
+    ui = ui + 1
+  }
+  let std_sym_map = r4_get32(srv, 8)
+  if r4_get32(srv, 3) != 0 && smap_has(std_sym_map, cname) != 0 {
+    let ent = vec_get(r4_get32(srv, 7), smap_get(std_sym_map, cname))
+    return r4_get32(ent, 7)
+  }
+  return 0
+}
+
+fn lsp_sym_is_known(srv: Int, doc: Int, name: Int, fm: Int) -> Int {
+  if lsp_is_keyword(srv, name) != 0 { return 1 }
+  if lsp_is_known_runtime_builtin(name) != 0 { return 1 }
+  if fm > 0 && smap_has(r4_get32(fm, 4), name) != 0 { return 1 }
+  if smap_has(r4_get32(doc, 8), name) != 0 { return 1 }
+  // Check imports in this doc
+  let imps = r4_get32(doc, 9)
+  let imn = vec_len(imps)
+  let mut k = 0
+  while k < imn {
+    let im = vec_get(imps, k)
+    if str_eq(r4_get32(im, 1), name) != 0 { return 1 }
+    k = k + 1
+  }
+  // Check other open docs' exports
+  let uris = r4_get32(srv, 6)
+  let docs_map = r4_get32(srv, 5)
+  let my_uri = r4_get32(doc, 0)
+  let un = vec_len(uris)
+  k = 0
+  while k < un {
+    let u = vec_get(uris, k)
+    if str_eq(u, my_uri) == 0 {
+      let od = smap_get(docs_map, u)
+      let omap = r4_get32(od, 8)
+      if smap_has(omap, name) != 0 {
+        let os = vec_get(r4_get32(od, 7), smap_get(omap, name))
+        if r4_get32(os, 2) != 0 { return 1 }
+      }
+    }
+    k = k + 1
+  }
+  // Check stdlib exports
+  if r4_get32(srv, 3) != 0 && smap_has(r4_get32(srv, 8), name) != 0 { return 1 }
+  return 0
+}
+
+fn lsp_analyze_effects_and_symbols(srv: Int, doc: Int) -> Int {
+  let syms = r4_get32(doc, 7)
+  let sn = vec_len(syms)
+
+  // 1. Seed externs and run fixed-point propagation over functions
+  let mut pass = 0
+  while pass < 8 {
+    let mut changed = 0
+    let mut si = 0
+    while si < sn {
+      let sym = vec_get(syms, si)
+      let kind = r4_get32(sym, 1)
+      let fm = r4_get32(sym, 15)
+      if kind == SYM_FN && fm > 0 {
+        let mut caps = r4_get32(fm, 0)
+        let mut flts = r4_get32(fm, 1)
+        let calls = r4_get32(fm, 2)
+        let cn = vec_len(calls)
+        let mut ci = 0
+        while ci < cn {
+          let cname = vec_get(calls, ci)
+          caps = caps | lsp_resolve_callee_caps(srv, doc, cname)
+          flts = flts | lsp_resolve_callee_faults(srv, doc, cname)
+          ci = ci + 1
+        }
+        if caps != r4_get32(fm, 0) || flts != r4_get32(fm, 1) {
+          r4_set32(fm, 0, caps)
+          r4_set32(fm, 1, flts)
+          changed = 1
+        }
+      }
+      si = si + 1
+    }
+    if changed == 0 { break }
+    pass = pass + 1
+  }
+
+  // 2. Check undefined call targets & emit effect diagnostics
+  let text = r4_get32(doc, 1)
+  let toks = r4_get32(doc, 5)
+  let is_spell = r4_get32(doc, 2)
+  let mut si = 0
+  while si < sn {
+    let sym = vec_get(syms, si)
+    let kind = r4_get32(sym, 1)
+    let fm = r4_get32(sym, 15)
+    if kind == SYM_FN && fm > 0 {
+      // Check undefined calls inside function body
+      let bstart = r4_get32(sym, 8)
+      let bend = r4_get32(sym, 9)
+      let mut ti = bstart
+      while ti < bend {
+        if lsp_tk_kind(toks, ti) == TK_IDENT {
+          let prev_dot = if ti > bstart && lsp_tk_kind(toks, ti - 1) == TK_DOT { 1 } else { 0 }
+          if prev_dot == 0 && ti + 1 < bend && lsp_tk_kind(toks, ti + 1) == TK_LPAREN {
+            let word = lsp_tk_text(text, toks, ti)
+            if lsp_sym_is_known(srv, doc, word, fm) == 0 {
+              // Skip if this is a match arm constructor pattern (followed by `... =>` on same line)
+              let mut is_pat = 0
+              let wl = lsp_tk_line(toks, ti)
+              let mut lk = ti + 1
+              while lk < bend && lsp_tk_line(toks, lk) == wl {
+                if lsp_tk_kind(toks, lk) == TK_FATARROW { is_pat = 1 break }
+                lk = lk + 1
+              }
+              if is_pat == 0 {
+                let msg = str_concat("Undefined symbol '", word)
+                let msg2 = str_concat(msg, "'")
+                lsp_add_diag(doc, wl, lsp_tk_col(toks, ti), lsp_tk_end_col(toks, ti), 1, "UndefinedSymbol", "runelle-lsp", msg2)
+                str_free(msg) str_free(msg2)
+              }
+            }
+            str_free(word)
+          }
+        }
+        ti = ti + 1
+      }
+
+      // Check effect pragmas
+      if r4_get32(srv, 2) != 0 {
+        let fname = r4_get32(sym, 0)
+        let f_line = r4_get32(sym, 3)
+        let f_col = r4_get32(sym, 4)
+        let f_ecol = r4_get32(sym, 5)
+        let inf_caps = r4_get32(fm, 0)
+        let inf_flts = r4_get32(fm, 1)
+        let is_pure = r4_get32(sym, 10)
+        let has_needs = r4_get32(sym, 11)
+        let decl_caps = r4_get32(sym, 12)
+        let has_fails = r4_get32(sym, 13)
+        let decl_flts = r4_get32(sym, 14)
+
+        if is_pure != 0 && inf_caps != 0 {
+          let mut bi = 0
+          while bi < 9 {
+            let bit = 1 << bi
+            if (inf_caps & bit) != 0 {
+              let cname = lsp_cap_name(bit)
+              let b = buf_new()
+              buf_push_str(b, "Function '") buf_push_str(b, fname)
+              buf_push_str(b, "' is marked ")
+              if r4_get32(fm, 10) != 0 { buf_push_str(b, "//@still") } else { buf_push_str(b, "//@pure") }
+              buf_push_str(b, " but requires capability '") buf_push_str(b, cname) buf_push_str(b, "'")
+              let msg = buf_to_str(b)
+              buf_free(b)
+              let d = lsp_add_diag(doc, f_line, f_col, f_ecol, 1, "PureViolation", "runelle-effect", msg)
+              r4_set32(d, 7, 1)
+              r4_set32(d, 8, str_from_lit(fname))
+              r4_set32(d, 9, str_from_lit(cname))
+              str_free(msg) str_free(cname)
+            }
+            bi = bi + 1
+          }
+        } else if has_needs != 0 {
+          let missing = inf_caps & (~decl_caps)
+          let mut bi = 0
+          while bi < 9 {
+            let bit = 1 << bi
+            if (missing & bit) != 0 {
+              let cname = lsp_cap_name(bit)
+              let b = buf_new()
+              buf_push_str(b, "Function '") buf_push_str(b, fname)
+              buf_push_str(b, "' requires undeclared capability '") buf_push_str(b, cname) buf_push_str(b, "'")
+              let msg = buf_to_str(b)
+              buf_free(b)
+              let d = lsp_add_diag(doc, f_line, f_col, f_ecol, 1, "UndeclaredCapability", "runelle-effect", msg)
+              r4_set32(d, 7, 2)
+              r4_set32(d, 8, str_from_lit(fname))
+              r4_set32(d, 9, str_from_lit(cname))
+              str_free(msg) str_free(cname)
+            }
+            bi = bi + 1
+          }
+        }
+        if has_fails != 0 {
+          let missing_f = inf_flts & (~decl_flts)
+          let mut bi = 0
+          while bi < 6 {
+            let bit = 1 << bi
+            if (missing_f & bit) != 0 {
+              let flnm = lsp_fault_name(bit)
+              let b = buf_new()
+              buf_push_str(b, "Function '") buf_push_str(b, fname)
+              buf_push_str(b, "' may trigger undeclared fault '") buf_push_str(b, flnm) buf_push_str(b, "'")
+              let msg = buf_to_str(b)
+              buf_free(b)
+              let d = lsp_add_diag(doc, f_line, f_col, f_ecol, 1, "UndeclaredFault", "runelle-effect", msg)
+              r4_set32(d, 7, 3)
+              r4_set32(d, 8, str_from_lit(fname))
+              r4_set32(d, 9, str_from_lit(flnm))
+              str_free(msg) str_free(flnm)
+            }
+            bi = bi + 1
+          }
+        }
+        // Keep compiler happy about is_spell
+        if is_spell < 0 { return 0 }
+      }
+    }
+    si = si + 1
+  }
+
+  // 3. Check explicit imports against open docs + stdlib
+  let imps = r4_get32(doc, 9)
+  let imn = vec_len(imps)
+  let mut ii = 0
+  while ii < imn {
+    let im = vec_get(imps, ii)
+    let mname = r4_get32(im, 0)
+    let sname = r4_get32(im, 1)
+    let mut found_mod = 0
+    let mut found_sym = 0
+    if r4_get32(srv, 3) != 0 && smap_has(r4_get32(srv, 9), mname) != 0 {
+      found_mod = 1
+      let q = str_concat(mname, ".")
+      let q2 = str_concat(q, sname)
+      if smap_has(r4_get32(srv, 15), q2) != 0 { found_sym = 1 }
+      str_free(q) str_free(q2)
+    }
+    if found_mod == 0 {
+      let uris = r4_get32(srv, 6)
+      let docs_map = r4_get32(srv, 5)
+      let un = vec_len(uris)
+      let mut ui = 0
+      while ui < un {
+        let od = smap_get(docs_map, vec_get(uris, ui))
+        if str_eq(r4_get32(od, 4), mname) != 0 {
+          found_mod = 1
+          if smap_has(r4_get32(od, 8), sname) != 0 { found_sym = 1 }
+          break
+        }
+        ui = ui + 1
+      }
+    }
+    if found_mod != 0 && found_sym == 0 {
+      let b = buf_new()
+      buf_push_str(b, "Module '") buf_push_str(b, mname) buf_push_str(b, "' has no symbol '") buf_push_str(b, sname) buf_push_str(b, "'")
+      let msg = buf_to_str(b)
+      buf_free(b)
+      lsp_add_diag(doc, r4_get32(im, 2), r4_get32(im, 3), r4_get32(im, 4), 1, "MissingExport", "runelle-lsp", msg)
+      str_free(msg)
+    }
+    ii = ii + 1
+  }
+  return 0
+}
+
+fn lsp_set_document(srv: Int, uri: Int, text: Int) -> Int {
+  let docs_map = r4_get32(srv, 5)
+  let uris = r4_get32(srv, 6)
+  if smap_has(docs_map, uri) != 0 {
+    let old_doc = smap_get(docs_map, uri)
+    lsp_doc_free(old_doc)
+  } else {
+    vec_push(uris, str_from_lit(uri))
+  }
+  let doc = r4_alloc(48)
+  r4_set32(doc, 0, str_from_lit(uri))
+  r4_set32(doc, 1, str_from_lit(text))
+  r4_set32(doc, 2, 0)
+  r4_set32(doc, 3, 0)
+  r4_set32(doc, 4, str_from_lit(""))
+  r4_set32(doc, 5, 0)
+  r4_set32(doc, 6, 0)
+  r4_set32(doc, 7, vec_new())
+  r4_set32(doc, 8, smap_new())
+  r4_set32(doc, 9, vec_new())
+  r4_set32(doc, 10, vec_new())
+  r4_set32(doc, 11, vec_new())
+  lsp_parse_doc(doc, 1)
+  smap_put(docs_map, uri, doc)
+  lsp_analyze_effects_and_symbols(srv, doc)
+  return doc
+}
+
+fn lsp_publish_diagnostics(uri: Int, doc_or_0: Int) -> Int {
+  let params = jobj_new()
+  jobj_set(params, "uri", jval_str(uri))
+  let arr = jarr_new()
+  if doc_or_0 > 0 {
+    let diags = r4_get32(doc_or_0, 10)
+    let dn = vec_len(diags)
+    let mut i = 0
+    while i < dn {
+      let d = vec_get(diags, i)
+      let dj = jobj_new()
+      let dl = r4_get32(d, 0)
+      let dc = r4_get32(d, 1)
+      let dec = r4_get32(d, 2)
+      jobj_set(dj, "range", lsp_make_range(dl, dc, dl, if dec > dc { dec } else { dc + 1 }))
+      jobj_set(dj, "severity", jval_int(r4_get32(d, 3)))
+      jobj_set(dj, "code", jval_str(r4_get32(d, 4)))
+      jobj_set(dj, "source", jval_str(r4_get32(d, 5)))
+      jobj_set(dj, "message", jval_str(r4_get32(d, 6)))
+      let ek = r4_get32(d, 7)
+      if ek != 0 {
+        let data = jobj_new()
+        if ek == 1 {
+          jobj_set(data, "kind", jval_str("pure_violation"))
+          jobj_set(data, "missingCapability", jval_str(r4_get32(d, 9)))
+        } else if ek == 2 {
+          jobj_set(data, "kind", jval_str("undeclared_capability"))
+          jobj_set(data, "missingCapability", jval_str(r4_get32(d, 9)))
+        } else if ek == 3 {
+          jobj_set(data, "kind", jval_str("undeclared_fault"))
+          jobj_set(data, "missingFault", jval_str(r4_get32(d, 9)))
+        }
+        jobj_set(data, "functionName", jval_str(r4_get32(d, 8)))
+        jobj_set(data, "declLine", jval_int(dl))
+        jobj_set(dj, "data", data)
+      }
+      jarr_push(arr, dj)
+      i = i + 1
+    }
+  }
+  jobj_set(params, "diagnostics", arr)
+  return lsp_notify("textDocument/publishDiagnostics", params)
+}
+
+// ============================================================================
+// Cursor / Word Helpers
+// ============================================================================
+
+fn lsp_word_at(text: Int, line: Int, ch: Int, out_box: Int) -> Int {
+  let off = lsp_pos_to_offset(text, line, ch)
+  let n = r4_len(text)
+  let mut s = off
+  let mut e = off
+  while s > 0 && lsp_is_alnum(r4_get8(text, s - 1)) != 0 { s = s - 1 }
+  while e < n && lsp_is_alnum(r4_get8(text, e)) != 0 { e = e + 1 }
+  let line_start = off - ch
+  r4_set32(out_box, 0, s - line_start)
+  r4_set32(out_box, 1, e - line_start)
+  if e <= s { return str_from_lit("") }
+  return str_slice(text, s, e)
+}
+
+fn lsp_line_text(text: Int, line: Int) -> Int {
+  let n = r4_len(text)
+  let mut cur = 0
+  let mut i = 0
+  while i < n && cur < line {
+    if r4_get8(text, i) == 10 { cur = cur + 1 }
+    i = i + 1
+  }
+  let start = i
+  while i < n && r4_get8(text, i) != 10 && r4_get8(text, i) != 13 {
+    i = i + 1
+  }
+  return str_slice(text, start, i)
+}
+
+fn lsp_prefix_at(text: Int, line: Int, ch: Int) -> Int {
+  let off = lsp_pos_to_offset(text, line, ch)
+  let mut s = off
+  while s > 0 && lsp_is_alnum(r4_get8(text, s - 1)) != 0 { s = s - 1 }
+  if off <= s { return str_from_lit("") }
+  return str_slice(text, s, off)
+}
+
+// ============================================================================
+// LSP Request Handlers
+// ============================================================================
+
+fn lsp_add_comp_item(arr: Int, label: Int, kind: Int, detail: Int, doc_str: Int) -> Int {
+  let it = jobj_new()
+  jobj_set(it, "label", jval_str(label))
+  jobj_set(it, "kind", jval_int(kind))
+  if r4_len(detail) > 0 { jobj_set(it, "detail", jval_str(detail)) }
+  if r4_len(doc_str) > 0 {
+    let md = jobj_new()
+    jobj_set(md, "kind", jval_str("markdown"))
+    jobj_set(md, "value", jval_str(doc_str))
+    jobj_set(it, "documentation", md)
+  }
+  jarr_push(arr, it)
+  return 0
+}
+
+fn lsp_handle_completion(srv: Int, doc: Int, line: Int, ch: Int) -> Int {
+  let res = jobj_new()
+  let items = jarr_new()
+  let seen = smap_new()
+  let text = r4_get32(doc, 1)
+  let lt = lsp_line_text(text, line)
+  let trimmed = lsp_trim(lt)
+  let prefix = lsp_prefix_at(text, line, ch)
+
+  // Check if user is typing a //@ pragma comment
+  if lsp_starts_with(trimmed, "//@") != 0 {
+    lsp_add_comp_item(items, "needs", LSP_CK_KEYWORD, "//@needs <caps>", "Declare allowed runtime capabilities")
+    lsp_add_comp_item(items, "pure", LSP_CK_KEYWORD, "//@pure", "Require zero runtime capabilities")
+    lsp_add_comp_item(items, "fails", LSP_CK_KEYWORD, "//@fails <faults>", "Declare allowed fault classes")
+    lsp_add_comp_item(items, "invokes", LSP_CK_KEYWORD, "//@invokes <caps>", "Spell alias for //@needs")
+    lsp_add_comp_item(items, "still", LSP_CK_KEYWORD, "//@still", "Spell alias for //@pure")
+    lsp_add_comp_item(items, "faults", LSP_CK_KEYWORD, "//@faults <faults>", "Spell alias for //@fails")
+    lsp_add_comp_item(items, "fs", LSP_CK_CONSTANT, "capability", "Filesystem access capability")
+    lsp_add_comp_item(items, "net", LSP_CK_CONSTANT, "capability", "Networking / sockets capability")
+    lsp_add_comp_item(items, "clock", LSP_CK_CONSTANT, "capability", "Clock / timers capability")
+    lsp_add_comp_item(items, "env", LSP_CK_CONSTANT, "capability", "Environment / argv capability")
+    lsp_add_comp_item(items, "io", LSP_CK_CONSTANT, "capability", "Standard I/O capability")
+    lsp_add_comp_item(items, "media", LSP_CK_CONSTANT, "capability", "Audio / framebuffer / GUI capability")
+    lsp_add_comp_item(items, "proc", LSP_CK_CONSTANT, "capability", "Process control / abort capability")
+    lsp_add_comp_item(items, "thread", LSP_CK_CONSTANT, "capability", "Threads / atomics / channels capability")
+    lsp_add_comp_item(items, "heap", LSP_CK_CONSTANT, "capability", "Managed heap allocation capability")
+    str_free(lt) str_free(trimmed) str_free(prefix)
+    smap_free(seen)
+    jobj_set(res, "isIncomplete", jval_bool(0))
+    jobj_set(res, "items", items)
+    return res
+  }
+  str_free(lt) str_free(trimmed)
+
+  // 1. Document symbols
+  let syms = r4_get32(doc, 7)
+  let sn = vec_len(syms)
+  let mut i = 0
+  while i < sn {
+    let s = vec_get(syms, i)
+    let nm = r4_get32(s, 0)
+    if (r4_len(prefix) == 0 || lsp_starts_with(nm, prefix) != 0) && smap_has(seen, nm) == 0 {
+      smap_put(seen, nm, 1)
+      let k = r4_get32(s, 1)
+      let ck = if k == SYM_CONST { LSP_CK_CONSTANT } else if k == SYM_STRUCT { LSP_CK_STRUCT } else if k == SYM_ENUM { LSP_CK_ENUM } else { LSP_CK_FUNCTION }
+      let fm = r4_get32(s, 15)
+      let mut doc_s = str_from_lit("")
+      if fm > 0 {
+        let cs = lsp_caps_to_str(r4_get32(fm, 0))
+        doc_s = str_concat("Effects: ", cs)
+        str_free(cs)
+      }
+      lsp_add_comp_item(items, nm, ck, r4_get32(s, 7), doc_s)
+      str_free(doc_s)
+    }
+    i = i + 1
+  }
+
+  // 2. Dynamically loaded stdlib exports
+  if r4_get32(srv, 3) != 0 {
+    let std_syms = r4_get32(srv, 7)
+    let stn = vec_len(std_syms)
+    i = 0
+    while i < stn && jarr_len(items) < 200 {
+      let ent = vec_get(std_syms, i)
+      if r4_get32(ent, 8) != 0 {
+        let nm = r4_get32(ent, 1)
+        if (r4_len(prefix) == 0 || lsp_starts_with(nm, prefix) != 0) && smap_has(seen, nm) == 0 {
+          smap_put(seen, nm, 1)
+          let k = r4_get32(ent, 2)
+          let ck = if k == SYM_CONST { LSP_CK_CONSTANT } else if k == SYM_STRUCT { LSP_CK_STRUCT } else if k == SYM_ENUM { LSP_CK_ENUM } else { LSP_CK_FUNCTION }
+          let cs = lsp_caps_to_str(r4_get32(ent, 6))
+          let b = buf_new()
+          buf_push_str(b, "Module: `") buf_push_str(b, r4_get32(ent, 0)) buf_push_str(b, "`\n\nEffects: `") buf_push_str(b, cs) buf_push_str(b, "`")
+          let ds = buf_to_str(b)
+          buf_free(b) str_free(cs)
+          lsp_add_comp_item(items, nm, ck, r4_get32(ent, 3), ds)
+          str_free(ds)
+        }
+      }
+      i = i + 1
+    }
+  }
+
+  // 3. Standard + Spell keywords & pragmas
+  let kw_list = vec_new()
+  vec_push(kw_list, "program") vec_push(kw_list, "system") vec_push(kw_list, "module") vec_push(kw_list, "domain")
+  vec_push(kw_list, "fn") vec_push(kw_list, "art") vec_push(kw_list, "extern") vec_push(kw_list, "export")
+  vec_push(kw_list, "import") vec_push(kw_list, "access") vec_push(kw_list, "let") vec_push(kw_list, "bind")
+  vec_push(kw_list, "mut") vec_push(kw_list, "set") vec_push(kw_list, "const") vec_push(kw_list, "rune")
+  vec_push(kw_list, "struct") vec_push(kw_list, "form") vec_push(kw_list, "enum") vec_push(kw_list, "aspect")
+  vec_push(kw_list, "match") vec_push(kw_list, "if") vec_push(kw_list, "else") vec_push(kw_list, "while")
+  vec_push(kw_list, "break") vec_push(kw_list, "continue") vec_push(kw_list, "return") vec_push(kw_list, "geis")
+  vec_push(kw_list, "grant") vec_push(kw_list, "kernel") vec_push(kw_list, "incantation") vec_push(kw_list, "release")
+  vec_push(kw_list, "requires") vec_push(kw_list, "strings") vec_push(kw_list, "true") vec_push(kw_list, "false")
+  vec_push(kw_list, "//@needs") vec_push(kw_list, "//@pure") vec_push(kw_list, "//@fails")
+  let kn = vec_len(kw_list)
+  i = 0
+  while i < kn {
+    let kw = vec_get(kw_list, i)
+    if (r4_len(prefix) == 0 || lsp_starts_with(kw, prefix) != 0) && smap_has(seen, kw) == 0 {
+      smap_put(seen, kw, 1)
+      lsp_add_comp_item(items, kw, LSP_CK_KEYWORD, "keyword", "")
+    }
+    i = i + 1
+  }
+  vec_free(kw_list)
+  smap_free(seen)
+  str_free(prefix)
+  jobj_set(res, "isIncomplete", jval_bool(0))
+  jobj_set(res, "items", items)
+  return res
+}
+
+fn lsp_handle_hover(srv: Int, doc: Int, line: Int, ch: Int) -> Int {
+  let box = r4_alloc(8)
+  let word = lsp_word_at(r4_get32(doc, 1), line, ch, box)
+  let sc = r4_get32(box, 0)
+  let ec = r4_get32(box, 1)
+  r4_free(box)
+  if r4_len(word) == 0 {
+    str_free(word)
+    return jval_null()
+  }
+  let mut md_val = 0
+  // 1. Current doc symbols
+  let smap = r4_get32(doc, 8)
+  if smap_has(smap, word) != 0 {
+    let s = vec_get(r4_get32(doc, 7), smap_get(smap, word))
+    let b = buf_new()
+    buf_push_str(b, "```runelle\n")
+    buf_push_str(b, r4_get32(s, 7))
+    buf_push_str(b, "\n```")
+    let fm = r4_get32(s, 15)
+    if fm > 0 {
+      let cs = lsp_caps_to_str(r4_get32(fm, 0))
+      let fs = lsp_faults_to_str(r4_get32(fm, 1))
+      buf_push_str(b, "\n\n**Capabilities:** `") buf_push_str(b, cs)
+      buf_push_str(b, "`  \n**Faults:** `") buf_push_str(b, fs) buf_push_str(b, "`")
+      str_free(cs) str_free(fs)
+    }
+    md_val = buf_to_str(b)
+    buf_free(b)
+  }
+  // 2. Stdlib exports
+  if md_val == 0 && r4_get32(srv, 3) != 0 && smap_has(r4_get32(srv, 8), word) != 0 {
+    let ent = vec_get(r4_get32(srv, 7), smap_get(r4_get32(srv, 8), word))
+    let b = buf_new()
+    buf_push_str(b, "```runelle\n")
+    buf_push_str(b, r4_get32(ent, 3))
+    buf_push_str(b, "\n```\n\nModule: `")
+    buf_push_str(b, r4_get32(ent, 0))
+    let cs = lsp_caps_to_str(r4_get32(ent, 6))
+    let fs = lsp_faults_to_str(r4_get32(ent, 7))
+    buf_push_str(b, "`  \n**Capabilities:** `") buf_push_str(b, cs)
+    buf_push_str(b, "`  \n**Faults:** `") buf_push_str(b, fs) buf_push_str(b, "`")
+    str_free(cs) str_free(fs)
+    md_val = buf_to_str(b)
+    buf_free(b)
+  }
+  // 3. Direct runtime externs
+  if md_val == 0 && lsp_extern_caps(word) != 0 {
+    let cs = lsp_caps_to_str(lsp_extern_caps(word))
+    let fs = lsp_faults_to_str(lsp_extern_faults(word))
+    let b = buf_new()
+    buf_push_str(b, "```runelle\nextern fn ") buf_push_str(b, word)
+    buf_push_str(b, "\n```\n\n**Capabilities:** `") buf_push_str(b, cs)
+    buf_push_str(b, "`  \n**Faults:** `") buf_push_str(b, fs) buf_push_str(b, "`")
+    str_free(cs) str_free(fs)
+    md_val = buf_to_str(b)
+    buf_free(b)
+  }
+  str_free(word)
+  if md_val == 0 { return jval_null() }
+  let res = jobj_new()
+  let contents = jobj_new()
+  jobj_set(contents, "kind", jval_str("markdown"))
+  jobj_set(contents, "value", jval_str(md_val))
+  str_free(md_val)
+  jobj_set(res, "contents", contents)
+  jobj_set(res, "range", lsp_make_range(line, sc, line, ec))
+  return res
+}
+
+fn lsp_handle_definition(srv: Int, doc: Int, line: Int, ch: Int) -> Int {
+  let box = r4_alloc(8)
+  let word = lsp_word_at(r4_get32(doc, 1), line, ch, box)
+  r4_free(box)
+  if r4_len(word) == 0 {
+    str_free(word)
+    return jval_null()
+  }
+  // 1. Current doc top-level symbols
+  let smap = r4_get32(doc, 8)
+  if smap_has(smap, word) != 0 {
+    let s = vec_get(r4_get32(doc, 7), smap_get(smap, word))
+    let loc = jobj_new()
+    jobj_set(loc, "uri", jval_str(r4_get32(doc, 0)))
+    jobj_set(loc, "range", lsp_make_range(r4_get32(s, 3), r4_get32(s, 4), r4_get32(s, 3), r4_get32(s, 5)))
+    str_free(word)
+    return loc
+  }
+  // 2. Other open docs
+  let uris = r4_get32(srv, 6)
+  let docs_map = r4_get32(srv, 5)
+  let my_uri = r4_get32(doc, 0)
+  let un = vec_len(uris)
+  let mut ui = 0
+  while ui < un {
+    let u = vec_get(uris, ui)
+    if str_eq(u, my_uri) == 0 {
+      let od = smap_get(docs_map, u)
+      let omap = r4_get32(od, 8)
+      if smap_has(omap, word) != 0 {
+        let os = vec_get(r4_get32(od, 7), smap_get(omap, word))
+        if r4_get32(os, 2) != 0 {
+          let loc = jobj_new()
+          jobj_set(loc, "uri", jval_str(u))
+          jobj_set(loc, "range", lsp_make_range(r4_get32(os, 3), r4_get32(os, 4), r4_get32(os, 3), r4_get32(os, 5)))
+          str_free(word)
+          return loc
+        }
+      }
+    }
+    ui = ui + 1
+  }
+  // 3. Stdlib catalog
+  if r4_get32(srv, 3) != 0 && smap_has(r4_get32(srv, 8), word) != 0 {
+    let ent = vec_get(r4_get32(srv, 7), smap_get(r4_get32(srv, 8), word))
+    let loc = jobj_new()
+    jobj_set(loc, "uri", jval_str(r4_get32(ent, 4)))
+    let el = r4_get32(ent, 5)
+    jobj_set(loc, "range", lsp_make_range(el, 0, el, r4_len(word)))
+    str_free(word)
+    return loc
+  }
+  str_free(word)
+  return jval_null()
+}
+
+fn lsp_handle_doc_symbols(doc: Int) -> Int {
+  let arr = jarr_new()
+  let syms = r4_get32(doc, 7)
+  let sn = vec_len(syms)
+  let mut i = 0
+  while i < sn {
+    let s = vec_get(syms, i)
+    let obj = jobj_new()
+    let k = r4_get32(s, 1)
+    let lsk = if k == SYM_CONST { LSP_SK_CONSTANT } else if k == SYM_STRUCT { LSP_SK_STRUCT } else if k == SYM_ENUM { LSP_SK_ENUM } else { LSP_SK_FUNCTION }
+    let sl = r4_get32(s, 3)
+    let sc = r4_get32(s, 4)
+    let ec = r4_get32(s, 5)
+    let el = r4_get32(s, 6)
+    jobj_set(obj, "name", jval_str(r4_get32(s, 0)))
+    jobj_set(obj, "detail", jval_str(r4_get32(s, 7)))
+    jobj_set(obj, "kind", jval_int(lsk))
+    jobj_set(obj, "range", lsp_make_range(sl, sc, if el >= sl { el } else { sl }, ec))
+    jobj_set(obj, "selectionRange", lsp_make_range(sl, sc, sl, ec))
+    jarr_push(arr, obj)
+    i = i + 1
+  }
+  return arr
+}
+
+fn lsp_format_text(text: Int) -> Int {
+  let n = r4_len(text)
+  let out = buf_with_cap(n + 32)
+  let mut indent = 0
+  let mut i = 0
+  let mut in_block_cmt = 0
+  while i < n {
+    let ls = i
+    while i < n && r4_get8(text, i) != 10 { i = i + 1 }
+    let mut le = i
+    if le > ls && r4_get8(text, le - 1) == 13 { le = le - 1 }
+    if i < n && r4_get8(text, i) == 10 { i = i + 1 }
+    let mut a = ls
+    while a < le && lsp_is_hws(r4_get8(text, a)) != 0 { a = a + 1 }
+    let mut b = le
+    while b > a && lsp_is_hws(r4_get8(text, b - 1)) != 0 { b = b - 1 }
+    if a == b {
+      buf_push_byte(out, 10)
+      continue
+    }
+    // Count leading '}' to dedent this line
+    let mut leading_close = 0
+    let mut k = a
+    while k < b && r4_get8(text, k) == 125 && in_block_cmt == 0 {
+      leading_close = leading_close + 1
+      k = k + 1
+    }
+    let mut cur_indent = indent - leading_close
+    if cur_indent < 0 { cur_indent = 0 }
+    let mut sp = 0
+    while sp < cur_indent * 2 {
+      buf_push_byte(out, 32)
+      sp = sp + 1
+    }
+    buf_push_slice(out, text, a, b)
+    buf_push_byte(out, 10)
+    // Update brace depth outside strings and comments
+    let mut in_str = 0
+    k = a
+    while k < b {
+      let c = r4_get8(text, k)
+      if in_block_cmt != 0 {
+        if c == 42 && k + 1 < b && r4_get8(text, k + 1) == 47 {
+          in_block_cmt = 0
+          k = k + 2
+          continue
+        }
+        k = k + 1
+        continue
+      }
+      if in_str != 0 {
+        if c == 92 { k = k + 2 continue }
+        if c == 34 { in_str = 0 }
+        k = k + 1
+        continue
+      }
+      if c == 47 && k + 1 < b && r4_get8(text, k + 1) == 47 { break }
+      if c == 47 && k + 1 < b && r4_get8(text, k + 1) == 42 {
+        in_block_cmt = 1
+        k = k + 2
+        continue
+      }
+      if c == 34 { in_str = 1 k = k + 1 continue }
+      if c == 123 { indent = indent + 1 }
+      else if c == 125 && indent > 0 { indent = indent - 1 }
+      k = k + 1
+    }
+  }
+  let res = buf_to_str(out)
+  buf_free(out)
+  return res
+}
+
+fn lsp_count_lines_end(text: Int, out_box: Int) -> Int {
+  let n = r4_len(text)
+  let mut line = 0
+  let mut col = 0
+  let mut i = 0
+  while i < n {
+    if r4_get8(text, i) == 10 {
+      line = line + 1
+      col = 0
+    } else {
+      col = col + 1
+    }
+    i = i + 1
+  }
+  r4_set32(out_box, 0, line)
+  r4_set32(out_box, 1, col)
+  return 0
+}
+
+fn lsp_handle_formatting(doc: Int) -> Int {
+  let orig = r4_get32(doc, 1)
+  let formatted = lsp_format_text(orig)
+  let arr = jarr_new()
+  if str_eq(orig, formatted) == 0 {
+    let box = r4_alloc(8)
+    lsp_count_lines_end(orig, box)
+    let end_l = r4_get32(box, 0)
+    let end_c = r4_get32(box, 1)
+    r4_free(box)
+    let ed = jobj_new()
+    jobj_set(ed, "range", lsp_make_range(0, 0, end_l, end_c))
+    jobj_set(ed, "newText", jval_str(formatted))
+    jarr_push(arr, ed)
+  }
+  str_free(formatted)
+  return arr
+}
+
+fn lsp_find_pragma_line_above(doc: Int, decl_line: Int, k1: Int, k2: Int) -> Int {
+  let pragmas = r4_get32(doc, 11)
+  let pn = vec_len(pragmas)
+  let text = r4_get32(doc, 1)
+  let mut i = pn - 1
+  while i >= 0 {
+    let pr = vec_get(pragmas, i)
+    let pl = r4_get32(pr, 0)
+    let pk = r4_get32(pr, 1)
+    if pl < decl_line && (pk == k1 || pk == k2) {
+      let mut ok = 1
+      let mut ln = pl + 1
+      while ln < decl_line {
+        let lt = lsp_line_text(text, ln)
+        let tr = lsp_trim(lt)
+        if r4_len(tr) > 0 && lsp_starts_with(tr, "//") == 0 { ok = 0 }
+        str_free(lt) str_free(tr)
+        if ok == 0 { break }
+        ln = ln + 1
+      }
+      if ok != 0 { return pr }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+fn lsp_leading_indent(text: Int, line: Int) -> Int {
+  let lt = lsp_line_text(text, line)
+  let n = r4_len(lt)
+  let mut k = 0
+  while k < n && lsp_is_hws(r4_get8(lt, k)) != 0 { k = k + 1 }
+  let ind = str_slice(lt, 0, k)
+  str_free(lt)
+  return ind
+}
+
+fn lsp_make_quickfix(uri: Int, title: Int, diag_node: Int, sl: Int, sc: Int, el: Int, ec: Int, new_text: Int) -> Int {
+  let act = jobj_new()
+  jobj_set(act, "title", jval_str(title))
+  jobj_set(act, "kind", jval_str("quickfix"))
+  jobj_set(act, "isPreferred", jval_bool(1))
+  if diag_node > 0 {
+    let darr = jarr_new()
+    let dc = jobj_new()
+    if jobj_has(diag_node, "range") != 0 {
+      let rng = jobj_get(diag_node, "range")
+      let st = jobj_get(rng, "start")
+      let en = jobj_get(rng, "end")
+      jobj_set(dc, "range", lsp_make_range(jval_as_int(jobj_get(st, "line")), jval_as_int(jobj_get(st, "character")), jval_as_int(jobj_get(en, "line")), jval_as_int(jobj_get(en, "character"))))
+    }
+    if jobj_has(diag_node, "message") != 0 { jobj_set(dc, "message", lsp_clone_jval(jobj_get(diag_node, "message"))) }
+    if jobj_has(diag_node, "code") != 0 { jobj_set(dc, "code", lsp_clone_jval(jobj_get(diag_node, "code"))) }
+    jarr_push(darr, dc)
+    jobj_set(act, "diagnostics", darr)
+  }
+  let edit = jobj_new()
+  let changes = jobj_new()
+  let edits = jarr_new()
+  let te = jobj_new()
+  jobj_set(te, "range", lsp_make_range(sl, sc, el, ec))
+  jobj_set(te, "newText", jval_str(new_text))
+  jarr_push(edits, te)
+  jobj_set(changes, uri, edits)
+  jobj_set(edit, "changes", changes)
+  jobj_set(act, "edit", edit)
+  return act
+}
+
+fn lsp_extract_quoted_after(msg: Int, marker: Int) -> Int {
+  let pos = str_find(msg, marker)
+  if pos < 0 { return str_from_lit("") }
+  let s = pos + r4_len(marker)
+  let n = r4_len(msg)
+  let mut e = s
+  while e < n && r4_get8(msg, e) != 39 { e = e + 1 }
+  if e <= s { return str_from_lit("") }
+  return str_slice(msg, s, e)
+}
+
+fn lsp_handle_code_action(doc: Int, params: Int) -> Int {
+  let arr = jarr_new()
+  let uri = r4_get32(doc, 0)
+  let text = r4_get32(doc, 1)
+  let is_spell = r4_get32(doc, 2)
+  if jobj_has(params, "context") == 0 { return arr }
+  let ctx = jobj_get(params, "context")
+  if jval_kind(ctx) != JSON_OBJ || jobj_has(ctx, "diagnostics") == 0 { return arr }
+  let diags = jobj_get(ctx, "diagnostics")
+  if jval_kind(diags) != JSON_ARR { return arr }
+  let dn = jarr_len(diags)
+  let mut i = 0
+  while i < dn {
+    let diag = jarr_get(diags, i)
+    if jval_kind(diag) == JSON_OBJ {
+      let mut code = str_from_lit("")
+      if jobj_has(diag, "code") != 0 && jval_kind(jobj_get(diag, "code")) == JSON_STR {
+        str_free(code)
+        code = str_from_lit(jval_as_str(jobj_get(diag, "code")))
+      }
+      let msg = if jobj_has(diag, "message") != 0 && jval_kind(jobj_get(diag, "message")) == JSON_STR { jval_as_str(jobj_get(diag, "message")) } else { "" }
+      let mut decl_line = 0
+      if jobj_has(diag, "range") != 0 && jval_kind(jobj_get(diag, "range")) == JSON_OBJ {
+        let st = jobj_get(jobj_get(diag, "range"), "start")
+        decl_line = jval_as_int(jobj_get(st, "line"))
+      }
+      if str_eq(code, "PureViolation") != 0 || str_eq(code, "UndeclaredCapability") != 0 {
+        let mut cap = str_from_lit("")
+        let mut fn_name = str_from_lit("")
+        if jobj_has(diag, "data") != 0 && jval_kind(jobj_get(diag, "data")) == JSON_OBJ {
+          let data = jobj_get(diag, "data")
+          if jobj_has(data, "missingCapability") != 0 && jval_kind(jobj_get(data, "missingCapability")) == JSON_STR {
+            str_free(cap)
+            cap = str_from_lit(jval_as_str(jobj_get(data, "missingCapability")))
+          }
+          if jobj_has(data, "functionName") != 0 && jval_kind(jobj_get(data, "functionName")) == JSON_STR {
+            str_free(fn_name)
+            fn_name = str_from_lit(jval_as_str(jobj_get(data, "functionName")))
+          }
+          if jobj_has(data, "declLine") != 0 && jval_kind(jobj_get(data, "declLine")) == JSON_INT {
+            decl_line = jval_as_int(jobj_get(data, "declLine"))
+          }
+        }
+        if r4_len(cap) == 0 {
+          str_free(cap)
+          cap = lsp_extract_quoted_after(msg, "capability '")
+        }
+        if r4_len(cap) > 0 {
+          let needs_pr = lsp_find_pragma_line_above(doc, decl_line, 1, 2)
+          let pure_pr = lsp_find_pragma_line_above(doc, decl_line, 3, 4)
+          if needs_pr > 0 {
+            let pl = r4_get32(needs_pr, 0)
+            let pe = r4_get32(needs_pr, 4)
+            let raw = r4_get32(needs_pr, 5)
+            let tb = buf_new()
+            buf_push_str(tb, "Add '") buf_push_str(tb, cap) buf_push_str(tb, "' to ")
+            if r4_get32(needs_pr, 1) == 2 { buf_push_str(tb, "//@invokes") } else { buf_push_str(tb, "//@needs") }
+            let title = buf_to_str(tb)
+            buf_free(tb)
+            let sep = if str_find(raw, " ") >= 0 && r4_get32(needs_pr, 2) != 0 { ", " } else { " " }
+            let nt = str_concat(sep, cap)
+            jarr_push(arr, lsp_make_quickfix(uri, title, diag, pl, pe, pl, pe, nt))
+            str_free(title) str_free(nt)
+          } else if pure_pr > 0 && str_eq(code, "PureViolation") != 0 {
+            let pl = r4_get32(pure_pr, 0)
+            let pe = r4_get32(pure_pr, 4)
+            let ind = lsp_leading_indent(text, pl)
+            let tag = if r4_get32(pure_pr, 1) == 4 { "//@invokes " } else { "//@needs " }
+            let b = buf_new()
+            buf_push_str(b, ind) buf_push_str(b, tag) buf_push_str(b, cap)
+            let nt = buf_to_str(b)
+            buf_free(b) str_free(ind)
+            let title = str_concat("Replace pure pragma with //@needs ", cap)
+            jarr_push(arr, lsp_make_quickfix(uri, title, diag, pl, 0, pl, pe, nt))
+            str_free(title) str_free(nt)
+          } else {
+            let ind = lsp_leading_indent(text, decl_line)
+            let tag = if is_spell != 0 { "//@invokes " } else { "//@needs " }
+            let b = buf_new()
+            buf_push_str(b, ind) buf_push_str(b, tag) buf_push_str(b, cap) buf_push_byte(b, 10)
+            let nt = buf_to_str(b)
+            buf_free(b) str_free(ind)
+            let tb = buf_new()
+            buf_push_str(tb, "Insert '") buf_push_str(tb, tag) buf_push_str(tb, cap) buf_push_str(tb, "'")
+            if r4_len(fn_name) > 0 { buf_push_str(tb, " on '") buf_push_str(tb, fn_name) buf_push_str(tb, "'") }
+            let title = buf_to_str(tb)
+            buf_free(tb)
+            jarr_push(arr, lsp_make_quickfix(uri, title, diag, decl_line, 0, decl_line, 0, nt))
+            str_free(title) str_free(nt)
+          }
+        }
+        str_free(cap) str_free(fn_name)
+      } else if str_eq(code, "UndeclaredFault") != 0 {
+        let mut flt = str_from_lit("")
+        if jobj_has(diag, "data") != 0 && jval_kind(jobj_get(diag, "data")) == JSON_OBJ {
+          let data = jobj_get(diag, "data")
+          if jobj_has(data, "missingFault") != 0 && jval_kind(jobj_get(data, "missingFault")) == JSON_STR {
+            str_free(flt)
+            flt = str_from_lit(jval_as_str(jobj_get(data, "missingFault")))
+          }
+          if jobj_has(data, "declLine") != 0 && jval_kind(jobj_get(data, "declLine")) == JSON_INT {
+            decl_line = jval_as_int(jobj_get(data, "declLine"))
+          }
+        }
+        if r4_len(flt) == 0 {
+          str_free(flt)
+          flt = lsp_extract_quoted_after(msg, "fault '")
+        }
+        if r4_len(flt) > 0 {
+          let fails_pr = lsp_find_pragma_line_above(doc, decl_line, 5, 6)
+          if fails_pr > 0 {
+            let pl = r4_get32(fails_pr, 0)
+            let pe = r4_get32(fails_pr, 4)
+            let nt = str_concat(", ", flt)
+            let title = str_concat("Add fault to //@fails: ", flt)
+            jarr_push(arr, lsp_make_quickfix(uri, title, diag, pl, pe, pl, pe, nt))
+            str_free(title) str_free(nt)
+          } else {
+            let ind = lsp_leading_indent(text, decl_line)
+            let tag = if is_spell != 0 { "//@faults " } else { "//@fails " }
+            let b = buf_new()
+            buf_push_str(b, ind) buf_push_str(b, tag) buf_push_str(b, flt) buf_push_byte(b, 10)
+            let nt = buf_to_str(b)
+            buf_free(b) str_free(ind)
+            let title = str_concat("Insert ", tag)
+            let title2 = str_concat(title, flt)
+            jarr_push(arr, lsp_make_quickfix(uri, title2, diag, decl_line, 0, decl_line, 0, nt))
+            str_free(title) str_free(title2) str_free(nt)
+          }
+        }
+        str_free(flt)
+      }
+      str_free(code)
+    }
+    i = i + 1
+  }
+  return arr
+}
+
+// ============================================================================
+// Main Dispatch Loop
+// ============================================================================
+
+fn lsp_build_initialize_result() -> Int {
+  let res = jobj_new()
+  let caps = jobj_new()
+  let sync = jobj_new()
+  jobj_set(sync, "openClose", jval_bool(1))
+  jobj_set(sync, "change", jval_int(2)) // Incremental (also accepts full edits)
+  let save = jobj_new()
+  jobj_set(save, "includeText", jval_bool(0))
+  jobj_set(sync, "save", save)
+  jobj_set(caps, "textDocumentSync", sync)
+  jobj_set(caps, "hoverProvider", jval_bool(1))
+  let comp = jobj_new()
+  let triggers = jarr_new()
+  jarr_push(triggers, jval_str("."))
+  jarr_push(triggers, jval_str(":"))
+  jarr_push(triggers, jval_str("@"))
+  jobj_set(comp, "triggerCharacters", triggers)
+  jobj_set(comp, "resolveProvider", jval_bool(0))
+  jobj_set(caps, "completionProvider", comp)
+  jobj_set(caps, "definitionProvider", jval_bool(1))
+  jobj_set(caps, "documentSymbolProvider", jval_bool(1))
+  jobj_set(caps, "documentFormattingProvider", jval_bool(1))
+  let ca = jobj_new()
+  let kinds = jarr_new()
+  jarr_push(kinds, jval_str("quickfix"))
+  jobj_set(ca, "codeActionKinds", kinds)
+  jobj_set(caps, "codeActionProvider", ca)
+  jobj_set(res, "capabilities", caps)
+  let info = jobj_new()
+  jobj_set(info, "name", jval_str("runelle-lsp-native"))
+  jobj_set(info, "version", jval_str("1.0.0"))
+  jobj_set(res, "serverInfo", info)
+  return res
+}
+
+fn lsp_republish_all(srv: Int) -> Int {
+  let uris = r4_get32(srv, 6)
+  let docs_map = r4_get32(srv, 5)
+  let un = vec_len(uris)
+  let mut i = 0
+  while i < un {
+    let u = vec_get(uris, i)
+    let doc = smap_get(docs_map, u)
+    lsp_publish_diagnostics(u, doc)
+    i = i + 1
+  }
+  return 0
+}
+
+fn lsp_server_new() -> Int {
+  let srv = r4_alloc(64)
+  r4_set32(srv, 0, 0) // initialized
+  r4_set32(srv, 1, 0) // shutdown_requested
+  r4_set32(srv, 2, 1) // enable_effect_diags
+  r4_set32(srv, 3, 1) // auto_resolve_stdlib
+  r4_set32(srv, 4, 1) // delimiter_hints
+  r4_set32(srv, 5, smap_new())
+  r4_set32(srv, 6, vec_new())
+  r4_set32(srv, 7, vec_new())
+  r4_set32(srv, 8, smap_new())
+  r4_set32(srv, 9, smap_new())
+  r4_set32(srv, 10, 0)
+  r4_set32(srv, 11, 0)
+  let argv0 = if io_argc() > 0 { io_argv(0) } else { str_from_lit(".") }
+  let adir = if str_find(argv0, "/") >= 0 { path_dirname(argv0) } else { str_from_lit(".") }
+  str_free(argv0)
+  r4_set32(srv, 12, adir)
+  r4_set32(srv, 13, 0)
+  let kw = smap_new()
+  lsp_init_keywords(kw)
+  r4_set32(srv, 14, kw)
+  r4_set32(srv, 15, smap_new())
+  // Parse optional --stdlib-dir <dir>
+  let argc = io_argc()
+  let mut ai = 1
+  while ai < argc {
+    let a = io_argv(ai)
+    if str_eq(a, "--stdlib-dir") != 0 && ai + 1 < argc {
+      ai = ai + 1
+      let val = io_argv(ai)
+      r4_set32(srv, 11, val)
+    }
+    str_free(a)
+    ai = ai + 1
+  }
+  return srv
+}
+
+fn lsp_get_doc_uri(params: Int) -> Int {
+  if jval_kind(params) != JSON_OBJ || jobj_has(params, "textDocument") == 0 {
+    return str_from_lit("")
+  }
+  let td = jobj_get(params, "textDocument")
+  if jval_kind(td) != JSON_OBJ || jobj_has(td, "uri") == 0 {
+    return str_from_lit("")
+  }
+  let uv = jobj_get(td, "uri")
+  if jval_kind(uv) != JSON_STR { return str_from_lit("") }
+  return str_from_lit(jval_as_str(uv))
+}
+
+fn lsp_get_pos(params: Int, out_box: Int) -> Int {
+  r4_set32(out_box, 0, 0)
+  r4_set32(out_box, 1, 0)
+  if jval_kind(params) != JSON_OBJ || jobj_has(params, "position") == 0 { return 0 }
+  let pos = jobj_get(params, "position")
+  if jval_kind(pos) != JSON_OBJ { return 0 }
+  if jobj_has(pos, "line") != 0 && jval_kind(jobj_get(pos, "line")) == JSON_INT {
+    r4_set32(out_box, 0, jval_as_int(jobj_get(pos, "line")))
+  }
+  if jobj_has(pos, "character") != 0 && jval_kind(jobj_get(pos, "character")) == JSON_INT {
+    r4_set32(out_box, 1, jval_as_int(jobj_get(pos, "character")))
+  }
+  return 1
+}
+
+fn main() -> Int {
+  let srv = lsp_server_new()
+  let docs_map = r4_get32(srv, 5)
+  let pos_box = r4_alloc(8)
+
+  while 1 == 1 {
+    let raw = lsp_read_message()
+    if raw < 0 {
+      break
+    }
+    let msg = json_parse(raw)
+    r4_free(raw)
+    if json_is_err(msg) != 0 || jval_kind(msg) != JSON_OBJ {
+      jval_free(msg)
+      continue
+    }
+    let has_id = jobj_has(msg, "id")
+    let id_node = if has_id != 0 { jobj_get(msg, "id") } else { 0 }
+    if jobj_has(msg, "method") == 0 || jval_kind(jobj_get(msg, "method")) != JSON_STR {
+      if has_id != 0 { lsp_reply_err(id_node, -32600, "Invalid Request") }
+      jval_free(msg)
+      continue
+    }
+    let method = jval_as_str(jobj_get(msg, "method"))
+    let params = if jobj_has(msg, "params") != 0 && jval_kind(jobj_get(msg, "params")) == JSON_OBJ { jobj_get(msg, "params") } else { 0 }
+
+    if str_eq(method, "exit") != 0 {
+      let code = if r4_get32(srv, 1) != 0 { 0 } else { 1 }
+      jval_free(msg)
+      r4_free(pos_box)
+      if code == 0 { return 0 }
+      return abort(1)
+    }
+
+    if r4_get32(srv, 1) != 0 {
+      if has_id != 0 { lsp_reply_err(id_node, -32600, "Server is shutting down") }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "initialize") != 0 {
+      if r4_get32(srv, 0) != 0 {
+        if has_id != 0 { lsp_reply_err(id_node, -32600, "Already initialized") }
+        jval_free(msg)
+        continue
+      }
+      r4_set32(srv, 0, 1)
+      if params > 0 {
+        if jobj_has(params, "rootUri") != 0 && jval_kind(jobj_get(params, "rootUri")) == JSON_STR {
+          let rp = lsp_uri_to_path(jval_as_str(jobj_get(params, "rootUri")))
+          if r4_len(rp) > 0 { r4_set32(srv, 13, rp) } else { str_free(rp) }
+        } else if jobj_has(params, "rootPath") != 0 && jval_kind(jobj_get(params, "rootPath")) == JSON_STR {
+          r4_set32(srv, 13, str_from_lit(jval_as_str(jobj_get(params, "rootPath"))))
+        }
+        if jobj_has(params, "initializationOptions") != 0 && jval_kind(jobj_get(params, "initializationOptions")) == JSON_OBJ {
+          let opts = jobj_get(params, "initializationOptions")
+          if jobj_has(opts, "autoResolveStdlib") != 0 && jval_kind(jobj_get(opts, "autoResolveStdlib")) == JSON_BOOL {
+            r4_set32(srv, 3, jval_as_bool(jobj_get(opts, "autoResolveStdlib")))
+          }
+          if jobj_has(opts, "enableEffectDiagnostics") != 0 && jval_kind(jobj_get(opts, "enableEffectDiagnostics")) == JSON_BOOL {
+            r4_set32(srv, 2, jval_as_bool(jobj_get(opts, "enableEffectDiagnostics")))
+          }
+          if jobj_has(opts, "delimiterHints") != 0 && jval_kind(jobj_get(opts, "delimiterHints")) == JSON_BOOL {
+            r4_set32(srv, 4, jval_as_bool(jobj_get(opts, "delimiterHints")))
+          }
+        }
+      }
+      lsp_ensure_stdlib_loaded(srv)
+      if has_id != 0 { lsp_reply(id_node, lsp_build_initialize_result()) }
+      jval_free(msg)
+      continue
+    }
+
+    if r4_get32(srv, 0) == 0 {
+      if has_id != 0 { lsp_reply_err(id_node, -32002, "ServerNotInitialized") }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "initialized") != 0 || str_eq(method, "$/cancelRequest") != 0 || str_eq(method, "$/setTrace") != 0 {
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "shutdown") != 0 {
+      r4_set32(srv, 1, 1)
+      if has_id != 0 { lsp_reply(id_node, jval_null()) }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "workspace/didChangeConfiguration") != 0 {
+      lsp_republish_all(srv)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/didOpen") != 0 {
+      if params > 0 && jobj_has(params, "textDocument") != 0 {
+        let td = jobj_get(params, "textDocument")
+        if jval_kind(td) == JSON_OBJ && jobj_has(td, "uri") != 0 && jobj_has(td, "text") != 0 {
+          let uri = jval_as_str(jobj_get(td, "uri"))
+          let txt = jval_as_str(jobj_get(td, "text"))
+          let doc = lsp_set_document(srv, uri, txt)
+          lsp_publish_diagnostics(uri, doc)
+        }
+      }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/didChange") != 0 {
+      if params > 0 && jobj_has(params, "contentChanges") != 0 {
+        let uri = lsp_get_doc_uri(params)
+        let changes = jobj_get(params, "contentChanges")
+        if r4_len(uri) > 0 && jval_kind(changes) == JSON_ARR {
+          let prev = if smap_has(docs_map, uri) != 0 { r4_get32(smap_get(docs_map, uri), 1) } else { "" }
+          let next_txt = lsp_apply_changes(prev, changes)
+          let doc = lsp_set_document(srv, uri, next_txt)
+          str_free(next_txt)
+          lsp_publish_diagnostics(uri, doc)
+        }
+        str_free(uri)
+      }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/didSave") != 0 {
+      if params > 0 {
+        let uri = lsp_get_doc_uri(params)
+        if r4_len(uri) > 0 {
+          if jobj_has(params, "text") != 0 && jval_kind(jobj_get(params, "text")) == JSON_STR {
+            let doc = lsp_set_document(srv, uri, jval_as_str(jobj_get(params, "text")))
+            lsp_publish_diagnostics(uri, doc)
+          } else if smap_has(docs_map, uri) != 0 {
+            lsp_publish_diagnostics(uri, smap_get(docs_map, uri))
+          }
+        }
+        str_free(uri)
+      }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/didClose") != 0 {
+      if params > 0 {
+        let uri = lsp_get_doc_uri(params)
+        if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+          let old_doc = smap_get(docs_map, uri)
+          smap_del(docs_map, uri)
+          let uris = r4_get32(srv, 6)
+          let un = vec_len(uris)
+          let mut ui = 0
+          while ui < un {
+            if str_eq(vec_get(uris, ui), uri) != 0 {
+              str_free(vec_get(uris, ui))
+              vec_set(uris, ui, vec_get(uris, un - 1))
+              vec_pop(uris)
+              break
+            }
+            ui = ui + 1
+          }
+          lsp_doc_free(old_doc)
+          lsp_publish_diagnostics(uri, 0)
+        }
+        str_free(uri)
+      }
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/completion") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+        lsp_get_pos(params, pos_box)
+        lsp_reply(id_node, lsp_handle_completion(srv, smap_get(docs_map, uri), r4_get32(pos_box, 0), r4_get32(pos_box, 1)))
+      } else {
+        let empty = jobj_new()
+        jobj_set(empty, "isIncomplete", jval_bool(0))
+        jobj_set(empty, "items", jarr_new())
+        lsp_reply(id_node, empty)
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/hover") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+        lsp_get_pos(params, pos_box)
+        lsp_reply(id_node, lsp_handle_hover(srv, smap_get(docs_map, uri), r4_get32(pos_box, 0), r4_get32(pos_box, 1)))
+      } else {
+        lsp_reply(id_node, jval_null())
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/definition") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+        lsp_get_pos(params, pos_box)
+        lsp_reply(id_node, lsp_handle_definition(srv, smap_get(docs_map, uri), r4_get32(pos_box, 0), r4_get32(pos_box, 1)))
+      } else {
+        lsp_reply(id_node, jval_null())
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/documentSymbol") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+        lsp_reply(id_node, lsp_handle_doc_symbols(smap_get(docs_map, uri)))
+      } else {
+        lsp_reply(id_node, jarr_new())
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/formatting") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 {
+        lsp_reply(id_node, lsp_handle_formatting(smap_get(docs_map, uri)))
+      } else {
+        lsp_reply(id_node, jarr_new())
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if str_eq(method, "textDocument/codeAction") != 0 && has_id != 0 {
+      let uri = if params > 0 { lsp_get_doc_uri(params) } else { str_from_lit("") }
+      if r4_len(uri) > 0 && smap_has(docs_map, uri) != 0 && params > 0 {
+        lsp_reply(id_node, lsp_handle_code_action(smap_get(docs_map, uri), params))
+      } else {
+        lsp_reply(id_node, jarr_new())
+      }
+      str_free(uri)
+      jval_free(msg)
+      continue
+    }
+
+    if has_id != 0 {
+      lsp_reply_err(id_node, -32601, "Method not found")
+    }
+    jval_free(msg)
+  }
+
+  r4_free(pos_box)
+  return 0
+}

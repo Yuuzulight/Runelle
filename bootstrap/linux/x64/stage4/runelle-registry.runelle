@@ -1,0 +1,3929 @@
+// Runelle Stage-4 Pure Native HTTP/1.1 Package Registry Server
+// Zero-Node, zero-Rust, zero-external-crypto implementation.
+// Built on stdlib/stage4/{vec,str,hashmap,io,buf,hash,event_loop,json_dom}
+// and runtime-stage4.c + runtime-stage4-eventloop.c.
+//
+// CLI:
+//   runelle-registry --data <dir> [--host 127.0.0.1] [--port 8787]
+//                    [--require-signature] [--trusted-key <pub.pem>]
+//
+// Includes self-contained FIPS 180-4 SHA-512 and RFC 8032 Ed25519 verifier.
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+extern fn r4_file_exists(path_h: Int) -> Int
+extern fn r4_mkdir(path_h: Int) -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_write(b: Int) -> Int
+
+extern fn r4_ev_new() -> Int
+extern fn r4_ev_free(ev_h: Int) -> Int
+extern fn r4_ev_tcp_listen(port: Int, backlog: Int) -> Int
+extern fn r4_ev_tcp_local_port(fd_h: Int) -> Int
+extern fn r4_ev_tcp_accept(listen_fd_h: Int) -> Int
+extern fn r4_ev_watch(ev_h: Int, fd_h: Int, interest: Int, tag: Int) -> Int
+extern fn r4_ev_unwatch(ev_h: Int, fd_h: Int) -> Int
+extern fn r4_ev_poll(ev_h: Int, timeout_ms: Int) -> Int
+extern fn r4_ev_event_count(ev_h: Int) -> Int
+extern fn r4_ev_event_fd(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_event_kind(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_event_tag(ev_h: Int, idx: Int) -> Int
+extern fn r4_ev_read(fd_h: Int, buf_h: Int, off: Int, max_len: Int) -> Int
+extern fn r4_ev_write(fd_h: Int, buf_h: Int, off: Int, nbytes: Int) -> Int
+extern fn r4_ev_close(fd_h: Int) -> Int
+
+const REG_MAX_BODY_BYTES: Int = 8388608
+const REG_MAX_YANK_BYTES: Int = 65536
+const REG_MAX_HDR_BYTES: Int = 65536
+const REG_MAX_BUNDLE_FILES: Int = 1024
+const REG_READ_CHUNK: Int = 65536
+
+// ============================================================================
+// 1. Zero-Leak Literal, String, ASCII, Hex & URL Helpers
+// ============================================================================
+
+fn reg_buf_push_lit(b: Int, lit: Int) -> Int {
+  let r = buf_push_str(b, lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_str_eq_lit(s: Int, lit: Int) -> Int {
+  let r = str_eq(s, lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_smap_has_lit(m: Int, lit: Int) -> Int {
+  let r = smap_has(m, lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_smap_get_or_lit(m: Int, lit: Int, def_v: Int) -> Int {
+  let r = smap_get_or(m, lit, def_v)
+  r4_free(lit)
+  return r
+}
+
+fn reg_jobj_has_lit(obj: Int, lit: Int) -> Int {
+  let r = jobj_has(obj, lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_jobj_get_lit(obj: Int, lit: Int) -> Int {
+  let r = jobj_get(obj, lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_jobj_get_or_null(obj: Int, lit: Int) -> Int {
+  if jobj_has(obj, lit) != 0 {
+    let r = jobj_get(obj, lit)
+    r4_free(lit)
+    return r
+  }
+  r4_free(lit)
+  return 0
+}
+
+fn reg_jobj_set_lit(obj: Int, lit: Int, val: Int) -> Int {
+  let r = jobj_set(obj, lit, val)
+  r4_free(lit)
+  return r
+}
+
+fn reg_jval_str_lit(lit: Int) -> Int {
+  let r = jval_str(lit)
+  r4_free(lit)
+  return r
+}
+
+fn reg_eprintln_lit(lit: Int) -> Int {
+  r4_eprint_h(lit)
+  r4_free(lit)
+  let nl = r4_alloc(1)
+  r4_set8(nl, 0, 10)
+  r4_eprint_h(nl)
+  r4_free(nl)
+  return 0
+}
+
+fn reg_eprintln_h(s: Int) -> Int {
+  r4_eprint_h(s)
+  let nl = r4_alloc(1)
+  r4_set8(nl, 0, 10)
+  r4_eprint_h(nl)
+  r4_free(nl)
+  return 0
+}
+
+fn reg_is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+  return 0
+}
+
+fn reg_is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+
+fn reg_is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return 1 }
+  return 0
+}
+
+fn reg_is_alnum(c: Int) -> Int {
+  if reg_is_alpha(c) != 0 || reg_is_digit(c) != 0 { return 1 }
+  return 0
+}
+
+fn reg_hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn reg_hex_digit(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+fn reg_str_trim(s: Int) -> Int {
+  let n = r4_len(s)
+  let mut a = 0
+  while a < n && reg_is_ws(r4_get8(s, a)) != 0 {
+    a = a + 1
+  }
+  let mut b = n
+  while b > a && reg_is_ws(r4_get8(s, b - 1)) != 0 {
+    b = b - 1
+  }
+  return str_slice(s, a, b)
+}
+
+fn reg_str_trim_slice(s: Int, start: Int, end: Int) -> Int {
+  let mut a = start
+  let mut b = end
+  while a < b && reg_is_ws(r4_get8(s, a)) != 0 {
+    a = a + 1
+  }
+  while b > a && reg_is_ws(r4_get8(s, b - 1)) != 0 {
+    b = b - 1
+  }
+  return str_slice(s, a, b)
+}
+
+fn reg_str_lower(s: Int) -> Int {
+  let n = r4_len(s)
+  let out = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c >= 65 && c <= 90 {
+      r4_set8(out, i, c + 32)
+    } else {
+      r4_set8(out, i, c)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn reg_str_lower_slice(s: Int, start: Int, end: Int) -> Int {
+  let n = end - start
+  let out = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, start + i)
+    if c >= 65 && c <= 90 {
+      r4_set8(out, i, c + 32)
+    } else {
+      r4_set8(out, i, c)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn reg_str_cmp(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  let min_l = if la < lb { la } else { lb }
+  let mut i = 0
+  while i < min_l {
+    let ca = r4_get8(a, i)
+    let cb = r4_get8(b, i)
+    if ca != cb { return ca - cb }
+    i = i + 1
+  }
+  return la - lb
+}
+
+fn reg_str_contains_ci(hay: Int, needle_lower: Int) -> Int {
+  if r4_len(needle_lower) == 0 { return 1 }
+  let low = reg_str_lower(hay)
+  let pos = str_find(low, needle_lower)
+  r4_free(low)
+  if pos >= 0 { return 1 }
+  return 0
+}
+
+fn reg_str_find_from(hay: Int, needle: Int, start: Int) -> Int {
+  let hn = r4_len(hay)
+  let nn = r4_len(needle)
+  if nn == 0 { return start }
+  if start < 0 || start + nn > hn { return -1 }
+  let limit = hn - nn
+  let mut i = start
+  while i <= limit {
+    let mut j = 0
+    let mut ok = 1
+    while j < nn {
+      if r4_get8(hay, i + j) != r4_get8(needle, j) {
+        ok = 0
+        break
+      }
+      j = j + 1
+    }
+    if ok != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn reg_str_find_byte_from(s: Int, ch: Int, start: Int) -> Int {
+  let n = r4_len(s)
+  let mut i = start
+  while i < n {
+    if r4_get8(s, i) == ch { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn reg_str_starts_with_at(s: Int, off: Int, prefix: Int) -> Int {
+  let sn = r4_len(s)
+  let pn = r4_len(prefix)
+  if off < 0 || off + pn > sn { return 0 }
+  let mut i = 0
+  while i < pn {
+    if r4_get8(s, off + i) != r4_get8(prefix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_str_concat_free(a: Int, b: Int, fa: Int, fb: Int) -> Int {
+  let out = str_concat(a, b)
+  if fa != 0 { r4_free(a) }
+  if fb != 0 { r4_free(b) }
+  return out
+}
+
+fn reg_str_slice_clamp(s: Int, max_len: Int) -> Int {
+  let n = r4_len(s)
+  if n <= max_len { return str_from_lit(s) }
+  return str_slice(s, 0, max_len)
+}
+
+fn reg_parse_uint_slice(s: Int, start: Int, end: Int) -> Int {
+  let mut a = start
+  let mut b = end
+  while a < b && (r4_get8(s, a) == 32 || r4_get8(s, a) == 9) { a = a + 1 }
+  while b > a && (r4_get8(s, b - 1) == 32 || r4_get8(s, b - 1) == 9) { b = b - 1 }
+  if a >= b { return -1 }
+  let mut acc = 0
+  let mut i = a
+  while i < b {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    let d = c - 48
+    if acc > 214748364 { return -1 }
+    if acc == 214748364 && d > 7 { return -1 }
+    acc = acc * 10 + d
+    i = i + 1
+  }
+  return acc
+}
+
+// URL percent-decode; plus_as_space=1 for query strings, 0 for path segments.
+// Returns -1 on malformed % escape.
+fn reg_url_decode_slice(s: Int, start: Int, end: Int, plus_as_space: Int) -> Int {
+  let b = buf_with_cap(end - start)
+  let mut i = start
+  while i < end {
+    let c = r4_get8(s, i)
+    if c == 37 {
+      if i + 2 >= end {
+        buf_free(b)
+        return -1
+      }
+      let h0 = reg_hex_val(r4_get8(s, i + 1))
+      let h1 = reg_hex_val(r4_get8(s, i + 2))
+      if h0 < 0 || h1 < 0 {
+        buf_free(b)
+        return -1
+      }
+      buf_push_byte(b, (h0 << 4) | h1)
+      i = i + 3
+    } else if plus_as_space != 0 && c == 43 {
+      buf_push_byte(b, 32)
+      i = i + 1
+    } else {
+      buf_push_byte(b, c)
+      i = i + 1
+    }
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+fn reg_free_str_vec(v: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 0
+  while i < n {
+    let s = vec_get(v, i)
+    if s > 0 { r4_free(s) }
+    i = i + 1
+  }
+  return vec_free(v)
+}
+
+// ============================================================================
+// 2. Base64 Encode & Strict/Loose RFC 4648 Decode
+// ============================================================================
+
+fn reg_b64_enc_char(v: Int) -> Int {
+  if v < 26 { return 65 + v }
+  if v < 52 { return 97 + (v - 26) }
+  if v < 62 { return 48 + (v - 52) }
+  if v == 62 { return 43 }
+  return 47
+}
+
+fn reg_b64_dec_char(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return c - 65 }
+  if c >= 97 && c <= 122 { return c - 97 + 26 }
+  if c >= 48 && c <= 57 { return c - 48 + 52 }
+  if c == 43 { return 62 }
+  if c == 47 { return 63 }
+  return -1
+}
+
+fn reg_b64_encode(data: Int) -> Int {
+  let n = r4_len(data)
+  if n == 0 { return r4_alloc(0) }
+  let groups = (n + 2) / 3
+  let out = r4_alloc(groups * 4)
+  let mut i = 0
+  let mut o = 0
+  while i + 3 <= n {
+    let b0 = r4_get8(data, i)
+    let b1 = r4_get8(data, i + 1)
+    let b2 = r4_get8(data, i + 2)
+    let triple = (b0 << 16) | (b1 << 8) | b2
+    r4_set8(out, o + 0, reg_b64_enc_char(shr(triple, 18) & 63))
+    r4_set8(out, o + 1, reg_b64_enc_char(shr(triple, 12) & 63))
+    r4_set8(out, o + 2, reg_b64_enc_char(shr(triple, 6) & 63))
+    r4_set8(out, o + 3, reg_b64_enc_char(triple & 63))
+    i = i + 3
+    o = o + 4
+  }
+  let rem = n - i
+  if rem == 1 {
+    let b0 = r4_get8(data, i)
+    let triple = b0 << 16
+    r4_set8(out, o + 0, reg_b64_enc_char(shr(triple, 18) & 63))
+    r4_set8(out, o + 1, reg_b64_enc_char(shr(triple, 12) & 63))
+    r4_set8(out, o + 2, 61)
+    r4_set8(out, o + 3, 61)
+  } else if rem == 2 {
+    let b0 = r4_get8(data, i)
+    let b1 = r4_get8(data, i + 1)
+    let triple = (b0 << 16) | (b1 << 8)
+    r4_set8(out, o + 0, reg_b64_enc_char(shr(triple, 18) & 63))
+    r4_set8(out, o + 1, reg_b64_enc_char(shr(triple, 12) & 63))
+    r4_set8(out, o + 2, reg_b64_enc_char(shr(triple, 6) & 63))
+    r4_set8(out, o + 3, 61)
+  }
+  return out
+}
+
+// Strict canonical RFC 4648 base64 decoder. Returns -1 on invalid/non-canonical input.
+fn reg_b64_decode_strict(s: Int) -> Int {
+  let n = r4_len(s)
+  if n == 0 { return r4_alloc(0) }
+  if (n & 3) != 0 { return -1 }
+  let mut pad = 0
+  if r4_get8(s, n - 1) == 61 { pad = 1 }
+  if pad == 1 && r4_get8(s, n - 2) == 61 { pad = 2 }
+  let out_len = (n / 4) * 3 - pad
+  let out = r4_alloc(out_len)
+  let mut i = 0
+  let mut o = 0
+  let full_end = n - 4
+  while i < full_end {
+    let v0 = reg_b64_dec_char(r4_get8(s, i))
+    let v1 = reg_b64_dec_char(r4_get8(s, i + 1))
+    let v2 = reg_b64_dec_char(r4_get8(s, i + 2))
+    let v3 = reg_b64_dec_char(r4_get8(s, i + 3))
+    if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 {
+      r4_free(out)
+      return -1
+    }
+    let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+    r4_set8(out, o + 0, shr(triple, 16) & 255)
+    r4_set8(out, o + 1, shr(triple, 8) & 255)
+    r4_set8(out, o + 2, triple & 255)
+    i = i + 4
+    o = o + 3
+  }
+  let c0 = reg_b64_dec_char(r4_get8(s, i))
+  let c1 = reg_b64_dec_char(r4_get8(s, i + 1))
+  if c0 < 0 || c1 < 0 {
+    r4_free(out)
+    return -1
+  }
+  if pad == 2 {
+    if (c1 & 15) != 0 {
+      r4_free(out)
+      return -1
+    }
+    r4_set8(out, o, ((c0 << 2) | shr(c1, 4)) & 255)
+  } else if pad == 1 {
+    let c2 = reg_b64_dec_char(r4_get8(s, i + 2))
+    if c2 < 0 || (c2 & 3) != 0 {
+      r4_free(out)
+      return -1
+    }
+    let triple = (c0 << 18) | (c1 << 12) | (c2 << 6)
+    r4_set8(out, o + 0, shr(triple, 16) & 255)
+    r4_set8(out, o + 1, shr(triple, 8) & 255)
+  } else {
+    let c2 = reg_b64_dec_char(r4_get8(s, i + 2))
+    let c3 = reg_b64_dec_char(r4_get8(s, i + 3))
+    if c2 < 0 || c3 < 0 {
+      r4_free(out)
+      return -1
+    }
+    let triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
+    r4_set8(out, o + 0, shr(triple, 16) & 255)
+    r4_set8(out, o + 1, shr(triple, 8) & 255)
+    r4_set8(out, o + 2, triple & 255)
+  }
+  return out
+}
+
+fn reg_b64_decode_loose(s: Int) -> Int {
+  let n = r4_len(s)
+  let b = buf_with_cap(n)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if reg_is_ws(c) == 0 {
+      buf_push_byte(b, c)
+    }
+    i = i + 1
+  }
+  let stripped = buf_to_str(b)
+  buf_free(b)
+  let out = reg_b64_decode_strict(stripped)
+  r4_free(stripped)
+  return out
+}
+
+// ============================================================================
+// 3. FIPS 180-4 SHA-512 using overflow-free (hi, lo) Int32 pairs
+// ============================================================================
+
+fn reg_u64_add_to(out: Int, oidx: Int, ahi: Int, alo: Int, bhi: Int, blo: Int) -> Int {
+  let lo0 = (alo & 65535) + (blo & 65535)
+  let lo1 = shr(alo, 16) + shr(blo, 16) + shr(lo0, 16)
+  let lo = ((lo1 & 65535) << 16) | (lo0 & 65535)
+  let carry = shr(lo1, 16)
+  let hi = u32_add(u32_add(ahi, bhi), carry)
+  r4_set32(out, oidx * 2, hi)
+  r4_set32(out, oidx * 2 + 1, lo)
+  return 0
+}
+
+fn reg_u64_rotr_hi(ahi: Int, alo: Int, n: Int) -> Int {
+  if n == 32 { return alo }
+  if n < 32 { return shr(ahi, n) | (alo << (32 - n)) }
+  let m = n - 32
+  return shr(alo, m) | (ahi << (32 - m))
+}
+
+fn reg_u64_rotr_lo(ahi: Int, alo: Int, n: Int) -> Int {
+  if n == 32 { return ahi }
+  if n < 32 { return shr(alo, n) | (ahi << (32 - n)) }
+  let m = n - 32
+  return shr(ahi, m) | (alo << (32 - m))
+}
+
+fn reg_u64_shr_hi(ahi: Int, n: Int) -> Int {
+  return shr(ahi, n)
+}
+
+fn reg_u64_shr_lo(ahi: Int, alo: Int, n: Int) -> Int {
+  return shr(alo, n) | (ahi << (32 - n))
+}
+
+fn reg_sha512_init_k() -> Int {
+  let k = r4_alloc(640)
+  r4_set32(k,   0, 0x428a2f98) r4_set32(k,   1, 0xd728ae22)
+  r4_set32(k,   2, 0x71374491) r4_set32(k,   3, 0x23ef65cd)
+  r4_set32(k,   4, 0xb5c0fbcf) r4_set32(k,   5, 0xec4d3b2f)
+  r4_set32(k,   6, 0xe9b5dba5) r4_set32(k,   7, 0x8189dbbc)
+  r4_set32(k,   8, 0x3956c25b) r4_set32(k,   9, 0xf348b538)
+  r4_set32(k,  10, 0x59f111f1) r4_set32(k,  11, 0xb605d019)
+  r4_set32(k,  12, 0x923f82a4) r4_set32(k,  13, 0xaf194f9b)
+  r4_set32(k,  14, 0xab1c5ed5) r4_set32(k,  15, 0xda6d8118)
+  r4_set32(k,  16, 0xd807aa98) r4_set32(k,  17, 0xa3030242)
+  r4_set32(k,  18, 0x12835b01) r4_set32(k,  19, 0x45706fbe)
+  r4_set32(k,  20, 0x243185be) r4_set32(k,  21, 0x4ee4b28c)
+  r4_set32(k,  22, 0x550c7dc3) r4_set32(k,  23, 0xd5ffb4e2)
+  r4_set32(k,  24, 0x72be5d74) r4_set32(k,  25, 0xf27b896f)
+  r4_set32(k,  26, 0x80deb1fe) r4_set32(k,  27, 0x3b1696b1)
+  r4_set32(k,  28, 0x9bdc06a7) r4_set32(k,  29, 0x25c71235)
+  r4_set32(k,  30, 0xc19bf174) r4_set32(k,  31, 0xcf692694)
+  r4_set32(k,  32, 0xe49b69c1) r4_set32(k,  33, 0x9ef14ad2)
+  r4_set32(k,  34, 0xefbe4786) r4_set32(k,  35, 0x384f25e3)
+  r4_set32(k,  36, 0x0fc19dc6) r4_set32(k,  37, 0x8b8cd5b5)
+  r4_set32(k,  38, 0x240ca1cc) r4_set32(k,  39, 0x77ac9c65)
+  r4_set32(k,  40, 0x2de92c6f) r4_set32(k,  41, 0x592b0275)
+  r4_set32(k,  42, 0x4a7484aa) r4_set32(k,  43, 0x6ea6e483)
+  r4_set32(k,  44, 0x5cb0a9dc) r4_set32(k,  45, 0xbd41fbd4)
+  r4_set32(k,  46, 0x76f988da) r4_set32(k,  47, 0x831153b5)
+  r4_set32(k,  48, 0x983e5152) r4_set32(k,  49, 0xee66dfab)
+  r4_set32(k,  50, 0xa831c66d) r4_set32(k,  51, 0x2db43210)
+  r4_set32(k,  52, 0xb00327c8) r4_set32(k,  53, 0x98fb213f)
+  r4_set32(k,  54, 0xbf597fc7) r4_set32(k,  55, 0xbeef0ee4)
+  r4_set32(k,  56, 0xc6e00bf3) r4_set32(k,  57, 0x3da88fc2)
+  r4_set32(k,  58, 0xd5a79147) r4_set32(k,  59, 0x930aa725)
+  r4_set32(k,  60, 0x06ca6351) r4_set32(k,  61, 0xe003826f)
+  r4_set32(k,  62, 0x14292967) r4_set32(k,  63, 0x0a0e6e70)
+  r4_set32(k,  64, 0x27b70a85) r4_set32(k,  65, 0x46d22ffc)
+  r4_set32(k,  66, 0x2e1b2138) r4_set32(k,  67, 0x5c26c926)
+  r4_set32(k,  68, 0x4d2c6dfc) r4_set32(k,  69, 0x5ac42aed)
+  r4_set32(k,  70, 0x53380d13) r4_set32(k,  71, 0x9d95b3df)
+  r4_set32(k,  72, 0x650a7354) r4_set32(k,  73, 0x8baf63de)
+  r4_set32(k,  74, 0x766a0abb) r4_set32(k,  75, 0x3c77b2a8)
+  r4_set32(k,  76, 0x81c2c92e) r4_set32(k,  77, 0x47edaee6)
+  r4_set32(k,  78, 0x92722c85) r4_set32(k,  79, 0x1482353b)
+  r4_set32(k,  80, 0xa2bfe8a1) r4_set32(k,  81, 0x4cf10364)
+  r4_set32(k,  82, 0xa81a664b) r4_set32(k,  83, 0xbc423001)
+  r4_set32(k,  84, 0xc24b8b70) r4_set32(k,  85, 0xd0f89791)
+  r4_set32(k,  86, 0xc76c51a3) r4_set32(k,  87, 0x0654be30)
+  r4_set32(k,  88, 0xd192e819) r4_set32(k,  89, 0xd6ef5218)
+  r4_set32(k,  90, 0xd6990624) r4_set32(k,  91, 0x5565a910)
+  r4_set32(k,  92, 0xf40e3585) r4_set32(k,  93, 0x5771202a)
+  r4_set32(k,  94, 0x106aa070) r4_set32(k,  95, 0x32bbd1b8)
+  r4_set32(k,  96, 0x19a4c116) r4_set32(k,  97, 0xb8d2d0c8)
+  r4_set32(k,  98, 0x1e376c08) r4_set32(k,  99, 0x5141ab53)
+  r4_set32(k, 100, 0x2748774c) r4_set32(k, 101, 0xdf8eeb99)
+  r4_set32(k, 102, 0x34b0bcb5) r4_set32(k, 103, 0xe19b48a8)
+  r4_set32(k, 104, 0x391c0cb3) r4_set32(k, 105, 0xc5c95a63)
+  r4_set32(k, 106, 0x4ed8aa4a) r4_set32(k, 107, 0xe3418acb)
+  r4_set32(k, 108, 0x5b9cca4f) r4_set32(k, 109, 0x7763e373)
+  r4_set32(k, 110, 0x682e6ff3) r4_set32(k, 111, 0xd6b2b8a3)
+  r4_set32(k, 112, 0x748f82ee) r4_set32(k, 113, 0x5defb2fc)
+  r4_set32(k, 114, 0x78a5636f) r4_set32(k, 115, 0x43172f60)
+  r4_set32(k, 116, 0x84c87814) r4_set32(k, 117, 0xa1f0ab72)
+  r4_set32(k, 118, 0x8cc70208) r4_set32(k, 119, 0x1a6439ec)
+  r4_set32(k, 120, 0x90befffa) r4_set32(k, 121, 0x23631e28)
+  r4_set32(k, 122, 0xa4506ceb) r4_set32(k, 123, 0xde82bde9)
+  r4_set32(k, 124, 0xbef9a3f7) r4_set32(k, 125, 0xb2c67915)
+  r4_set32(k, 126, 0xc67178f2) r4_set32(k, 127, 0xe372532b)
+  r4_set32(k, 128, 0xca273ece) r4_set32(k, 129, 0xea26619c)
+  r4_set32(k, 130, 0xd186b8c7) r4_set32(k, 131, 0x21c0c207)
+  r4_set32(k, 132, 0xeada7dd6) r4_set32(k, 133, 0xcde0eb1e)
+  r4_set32(k, 134, 0xf57d4f7f) r4_set32(k, 135, 0xee6ed178)
+  r4_set32(k, 136, 0x06f067aa) r4_set32(k, 137, 0x72176fba)
+  r4_set32(k, 138, 0x0a637dc5) r4_set32(k, 139, 0xa2c898a6)
+  r4_set32(k, 140, 0x113f9804) r4_set32(k, 141, 0xbef90dae)
+  r4_set32(k, 142, 0x1b710b35) r4_set32(k, 143, 0x131c471b)
+  r4_set32(k, 144, 0x28db77f5) r4_set32(k, 145, 0x23047d84)
+  r4_set32(k, 146, 0x32caab7b) r4_set32(k, 147, 0x40c72493)
+  r4_set32(k, 148, 0x3c9ebe0a) r4_set32(k, 149, 0x15c9bebc)
+  r4_set32(k, 150, 0x431d67c4) r4_set32(k, 151, 0x9c100d4c)
+  r4_set32(k, 152, 0x4cc5d4be) r4_set32(k, 153, 0xcb3e42b6)
+  r4_set32(k, 154, 0x597f299c) r4_set32(k, 155, 0xfc657e2a)
+  r4_set32(k, 156, 0x5fcb6fab) r4_set32(k, 157, 0x3ad6faec)
+  r4_set32(k, 158, 0x6c44198c) r4_set32(k, 159, 0x4a475817)
+  return k
+}
+
+fn reg_sha512_compress(blk: Int, boff: Int, st: Int, k: Int, w: Int, tmp: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let o = boff + i * 8
+    let hi = (r4_get8(blk, o) << 24) | (r4_get8(blk, o + 1) << 16) | (r4_get8(blk, o + 2) << 8) | r4_get8(blk, o + 3)
+    let lo = (r4_get8(blk, o + 4) << 24) | (r4_get8(blk, o + 5) << 16) | (r4_get8(blk, o + 6) << 8) | r4_get8(blk, o + 7)
+    r4_set32(w, i * 2, hi)
+    r4_set32(w, i * 2 + 1, lo)
+    i = i + 1
+  }
+  while i < 80 {
+    let w15h = r4_get32(w, (i - 15) * 2)
+    let w15l = r4_get32(w, (i - 15) * 2 + 1)
+    let s0h = reg_u64_rotr_hi(w15h, w15l, 1) ^ reg_u64_rotr_hi(w15h, w15l, 8) ^ reg_u64_shr_hi(w15h, 7)
+    let s0l = reg_u64_rotr_lo(w15h, w15l, 1) ^ reg_u64_rotr_lo(w15h, w15l, 8) ^ reg_u64_shr_lo(w15h, w15l, 7)
+
+    let w2h = r4_get32(w, (i - 2) * 2)
+    let w2l = r4_get32(w, (i - 2) * 2 + 1)
+    let s1h = reg_u64_rotr_hi(w2h, w2l, 19) ^ reg_u64_rotr_hi(w2h, w2l, 61) ^ reg_u64_shr_hi(w2h, 6)
+    let s1l = reg_u64_rotr_lo(w2h, w2l, 19) ^ reg_u64_rotr_lo(w2h, w2l, 61) ^ reg_u64_shr_lo(w2h, w2l, 6)
+
+    reg_u64_add_to(tmp, 0, r4_get32(w, (i - 16) * 2), r4_get32(w, (i - 16) * 2 + 1), s0h, s0l)
+    reg_u64_add_to(tmp, 1, r4_get32(w, (i - 7) * 2), r4_get32(w, (i - 7) * 2 + 1), s1h, s1l)
+    reg_u64_add_to(w, i, r4_get32(tmp, 0), r4_get32(tmp, 1), r4_get32(tmp, 2), r4_get32(tmp, 3))
+    i = i + 1
+  }
+
+  // Working variables a..h stored in tmp[8..23] (slots 4..11) to stay low on locals.
+  r4_copy(tmp, 32, st, 0, 64)
+  i = 0
+  while i < 80 {
+    let ah = r4_get32(tmp, 8)
+    let al = r4_get32(tmp, 9)
+    let bh = r4_get32(tmp, 10)
+    let bl = r4_get32(tmp, 11)
+    let ch = r4_get32(tmp, 12)
+    let cl = r4_get32(tmp, 13)
+    let eh = r4_get32(tmp, 16)
+    let el = r4_get32(tmp, 17)
+    let fh = r4_get32(tmp, 18)
+    let fl = r4_get32(tmp, 19)
+    let gh = r4_get32(tmp, 20)
+    let gl = r4_get32(tmp, 21)
+
+    let sig1h = reg_u64_rotr_hi(eh, el, 14) ^ reg_u64_rotr_hi(eh, el, 18) ^ reg_u64_rotr_hi(eh, el, 41)
+    let sig1l = reg_u64_rotr_lo(eh, el, 14) ^ reg_u64_rotr_lo(eh, el, 18) ^ reg_u64_rotr_lo(eh, el, 41)
+    let chh = (eh & fh) ^ ((~eh) & gh)
+    let chl = (el & fl) ^ ((~el) & gl)
+
+    reg_u64_add_to(tmp, 0, r4_get32(tmp, 22), r4_get32(tmp, 23), sig1h, sig1l)
+    reg_u64_add_to(tmp, 0, r4_get32(tmp, 0), r4_get32(tmp, 1), chh, chl)
+    reg_u64_add_to(tmp, 1, r4_get32(k, i * 2), r4_get32(k, i * 2 + 1), r4_get32(w, i * 2), r4_get32(w, i * 2 + 1))
+    // t1 in tmp slot 2
+    reg_u64_add_to(tmp, 2, r4_get32(tmp, 0), r4_get32(tmp, 1), r4_get32(tmp, 2), r4_get32(tmp, 3))
+
+    let sig0h = reg_u64_rotr_hi(ah, al, 28) ^ reg_u64_rotr_hi(ah, al, 34) ^ reg_u64_rotr_hi(ah, al, 39)
+    let sig0l = reg_u64_rotr_lo(ah, al, 28) ^ reg_u64_rotr_lo(ah, al, 34) ^ reg_u64_rotr_lo(ah, al, 39)
+    let majh = (ah & bh) ^ (ah & ch) ^ (bh & ch)
+    let majl = (al & bl) ^ (al & cl) ^ (bl & cl)
+    // t2 in tmp slot 3
+    reg_u64_add_to(tmp, 3, sig0h, sig0l, majh, majl)
+
+    // h=g, g=f, f=e, e=d+t1, d=c, c=b, b=a, a=t1+t2
+    r4_set32(tmp, 22, gh) r4_set32(tmp, 23, gl)
+    r4_set32(tmp, 20, fh) r4_set32(tmp, 21, fl)
+    r4_set32(tmp, 18, eh) r4_set32(tmp, 19, el)
+    reg_u64_add_to(tmp, 8, r4_get32(tmp, 14), r4_get32(tmp, 15), r4_get32(tmp, 4), r4_get32(tmp, 5))
+    r4_set32(tmp, 14, ch) r4_set32(tmp, 15, cl)
+    r4_set32(tmp, 12, bh) r4_set32(tmp, 13, bl)
+    r4_set32(tmp, 10, ah) r4_set32(tmp, 11, al)
+    reg_u64_add_to(tmp, 4, r4_get32(tmp, 4), r4_get32(tmp, 5), r4_get32(tmp, 6), r4_get32(tmp, 7))
+    i = i + 1
+  }
+
+  i = 0
+  while i < 8 {
+    reg_u64_add_to(st, i, r4_get32(st, i * 2), r4_get32(st, i * 2 + 1), r4_get32(tmp, 8 + i * 2), r4_get32(tmp, 9 + i * 2))
+    i = i + 1
+  }
+  return 0
+}
+
+fn reg_sha512_init_state(st: Int) -> Int {
+  r4_set32(st,  0, 0x6a09e667) r4_set32(st,  1, 0xf3bcc908)
+  r4_set32(st,  2, 0xbb67ae85) r4_set32(st,  3, 0x84caa73b)
+  r4_set32(st,  4, 0x3c6ef372) r4_set32(st,  5, 0xfe94f82b)
+  r4_set32(st,  6, 0xa54ff53a) r4_set32(st,  7, 0x5f1d36f1)
+  r4_set32(st,  8, 0x510e527f) r4_set32(st,  9, 0xade682d1)
+  r4_set32(st, 10, 0x9b05688c) r4_set32(st, 11, 0x2b3e6c1f)
+  r4_set32(st, 12, 0x1f83d9ab) r4_set32(st, 13, 0xfb41bd6b)
+  r4_set32(st, 14, 0x5be0cd19) r4_set32(st, 15, 0x137e2179)
+  return 0
+}
+
+fn reg_sha512_feed(st: Int, k: Int, w: Int, tmp: Int, blk: Int, boff: Int, data: Int) -> Int {
+  let n = r4_len(data)
+  let mut pos = 0
+  let mut cur = boff
+  while pos < n {
+    let avail = 128 - cur
+    let left = n - pos
+    let take = if left < avail { left } else { avail }
+    r4_copy(blk, cur, data, pos, take)
+    cur = cur + take
+    pos = pos + take
+    if cur == 128 {
+      reg_sha512_compress(blk, 0, st, k, w, tmp)
+      cur = 0
+    }
+  }
+  return cur
+}
+
+fn reg_sha512_finish(st: Int, k: Int, w: Int, tmp: Int, blk: Int, cur: Int, total_bytes: Int) -> Int {
+  let mut i = cur
+  while i < 128 {
+    r4_set8(blk, i, 0)
+    i = i + 1
+  }
+  r4_set8(blk, cur, 0x80)
+  if cur >= 112 {
+    reg_sha512_compress(blk, 0, st, k, w, tmp)
+    i = 0
+    while i < 128 {
+      r4_set8(blk, i, 0)
+      i = i + 1
+    }
+  }
+  // 128-bit big-endian bit length for 31-bit byte length total_bytes.
+  let bit_hi = shr(total_bytes, 29)
+  let bit_lo = total_bytes << 3
+  r4_set8(blk, 120, shr(bit_hi, 24) & 255)
+  r4_set8(blk, 121, shr(bit_hi, 16) & 255)
+  r4_set8(blk, 122, shr(bit_hi, 8) & 255)
+  r4_set8(blk, 123, bit_hi & 255)
+  r4_set8(blk, 124, shr(bit_lo, 24) & 255)
+  r4_set8(blk, 125, shr(bit_lo, 16) & 255)
+  r4_set8(blk, 126, shr(bit_lo, 8) & 255)
+  r4_set8(blk, 127, bit_lo & 255)
+  reg_sha512_compress(blk, 0, st, k, w, tmp)
+
+  let out = r4_alloc(64)
+  i = 0
+  while i < 8 {
+    let hi = r4_get32(st, i * 2)
+    let lo = r4_get32(st, i * 2 + 1)
+    let o = i * 8
+    r4_set8(out, o + 0, shr(hi, 24) & 255)
+    r4_set8(out, o + 1, shr(hi, 16) & 255)
+    r4_set8(out, o + 2, shr(hi, 8) & 255)
+    r4_set8(out, o + 3, hi & 255)
+    r4_set8(out, o + 4, shr(lo, 24) & 255)
+    r4_set8(out, o + 5, shr(lo, 16) & 255)
+    r4_set8(out, o + 6, shr(lo, 8) & 255)
+    r4_set8(out, o + 7, lo & 255)
+    i = i + 1
+  }
+  return out
+}
+
+fn reg_sha512_bytes(data: Int, k_cached: Int) -> Int {
+  let st = r4_alloc(64)
+  let w = r4_alloc(640)
+  let tmp = r4_alloc(96)
+  let blk = r4_alloc(128)
+  reg_sha512_init_state(st)
+  let cur = reg_sha512_feed(st, k_cached, w, tmp, blk, 0, data)
+  let out = reg_sha512_finish(st, k_cached, w, tmp, blk, cur, r4_len(data))
+  r4_free(blk)
+  r4_free(tmp)
+  r4_free(w)
+  r4_free(st)
+  return out
+}
+
+fn reg_sha512_bytes_ram(r32: Int, a32: Int, msg: Int, k_cached: Int) -> Int {
+  let st = r4_alloc(64)
+  let w = r4_alloc(640)
+  let tmp = r4_alloc(96)
+  let blk = r4_alloc(128)
+  reg_sha512_init_state(st)
+  let mut cur = reg_sha512_feed(st, k_cached, w, tmp, blk, 0, r32)
+  cur = reg_sha512_feed(st, k_cached, w, tmp, blk, cur, a32)
+  cur = reg_sha512_feed(st, k_cached, w, tmp, blk, cur, msg)
+  let total = r4_len(r32) + r4_len(a32) + r4_len(msg)
+  let out = reg_sha512_finish(st, k_cached, w, tmp, blk, cur, total)
+  r4_free(blk)
+  r4_free(tmp)
+  r4_free(w)
+  r4_free(st)
+  return out
+}
+
+// ============================================================================
+// 4. RFC 8032 Ed25519 Signature Verification (GF(2^255 - 19), 32 x 8-bit limbs)
+// ============================================================================
+// Field element: r4_alloc(128) = 32 Int32 words, normalized to [0..255] each.
+// Schoolbook 32x32 max cell sum: 32 * 255 * 255 = 2,080,800.
+// Fold * 38 max cell sum: 2,080,800 * 39 = 81,151,200 << 2^31 - 1.
+
+fn reg_fe_new() -> Int {
+  return r4_alloc(128)
+}
+
+fn reg_fe_zero(out: Int) -> Int {
+  let mut i = 0
+  while i < 32 {
+    r4_set32(out, i, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+fn reg_fe_set_small(out: Int, v: Int) -> Int {
+  reg_fe_zero(out)
+  r4_set32(out, 0, v & 255)
+  r4_set32(out, 1, shr(v, 8) & 255)
+  r4_set32(out, 2, shr(v, 16) & 255)
+  r4_set32(out, 3, shr(v, 24) & 255)
+  return 0
+}
+
+fn reg_fe_copy(dst: Int, src: Int) -> Int {
+  return r4_copy(dst, 0, src, 0, 128)
+}
+
+fn reg_fe_carry_pos(a: Int) -> Int {
+  let mut c = 0
+  let mut i = 0
+  while i < 32 {
+    let v = r4_get32(a, i) + c
+    r4_set32(a, i, v & 255)
+    c = shr(v, 8)
+    i = i + 1
+  }
+  if c != 0 {
+    let mut c2 = c * 38
+    i = 0
+    while i < 32 {
+      let v = r4_get32(a, i) + c2
+      r4_set32(a, i, v & 255)
+      c2 = shr(v, 8)
+      i = i + 1
+    }
+    if c2 != 0 {
+      let mut c3 = c2 * 38
+      i = 0
+      while i < 32 {
+        let v = r4_get32(a, i) + c3
+        r4_set32(a, i, v & 255)
+        c3 = shr(v, 8)
+        i = i + 1
+      }
+    }
+  }
+  return 0
+}
+
+fn reg_fe_canon(a: Int) -> Int {
+  reg_fe_carry_pos(a)
+  // Fold bit 255 (= 19 mod p) twice so 0 <= a < 2^255.
+  let mut pass = 0
+  while pass < 2 {
+    let hi = shr(r4_get32(a, 31), 7)
+    if hi != 0 {
+      r4_set32(a, 31, r4_get32(a, 31) & 127)
+      let mut c = hi * 19
+      let mut i = 0
+      while i < 32 && c != 0 {
+        let v = r4_get32(a, i) + c
+        r4_set32(a, i, v & 255)
+        c = shr(v, 8)
+        i = i + 1
+      }
+    }
+    pass = pass + 1
+  }
+  // If a >= p (equivalently a + 19 >= 2^255), replace a with a + 19 - 2^255.
+  let t = reg_fe_new()
+  let mut c = 19
+  let mut i = 0
+  while i < 32 {
+    let s = r4_get32(a, i) + c
+    r4_set32(t, i, s & 255)
+    c = shr(s, 8)
+    i = i + 1
+  }
+  if r4_get32(t, 31) >= 128 {
+    r4_set32(t, 31, r4_get32(t, 31) - 128)
+    reg_fe_copy(a, t)
+  }
+  r4_free(t)
+  return 0
+}
+
+fn reg_fe_add(out: Int, a: Int, b: Int) -> Int {
+  let mut i = 0
+  while i < 32 {
+    r4_set32(out, i, r4_get32(a, i) + r4_get32(b, i))
+    i = i + 1
+  }
+  return reg_fe_carry_pos(out)
+}
+
+fn reg_fe_sub(out: Int, a: Int, b: Int) -> Int {
+  // Inputs normalized to [0..255] per limb. If a < b, subtracting 38 fixes
+  // +2^256 == +38 (mod p) so result equals a - b + 2p >= 0.
+  let mut borrow = 0
+  let mut i = 0
+  while i < 32 {
+    let mut d = r4_get32(a, i) - r4_get32(b, i) - borrow
+    if d < 0 {
+      d = d + 256
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    r4_set32(out, i, d)
+    i = i + 1
+  }
+  if borrow != 0 {
+    let mut b2 = 38
+    i = 0
+    while i < 32 {
+      let mut d = r4_get32(out, i) - b2
+      if d < 0 {
+        d = d + 256
+        b2 = 1
+      } else {
+        b2 = 0
+      }
+      r4_set32(out, i, d)
+      i = i + 1
+    }
+    if b2 != 0 {
+      let mut b3 = 38
+      i = 0
+      while i < 32 {
+        let mut d = r4_get32(out, i) - b3
+        if d < 0 {
+          d = d + 256
+          b3 = 1
+        } else {
+          b3 = 0
+        }
+        r4_set32(out, i, d)
+        i = i + 1
+      }
+    }
+  }
+  return 0
+}
+
+fn reg_fe_neg(out: Int, a: Int) -> Int {
+  let z = reg_fe_new()
+  reg_fe_sub(out, z, a)
+  reg_fe_canon(out)
+  r4_free(z)
+  return 0
+}
+
+fn reg_fe_mul(out: Int, a: Int, b: Int, prod256: Int) -> Int {
+  let mut i = 0
+  while i < 64 {
+    r4_set32(prod256, i, 0)
+    i = i + 1
+  }
+  i = 0
+  while i < 32 {
+    let ai = r4_get32(a, i)
+    if ai != 0 {
+      let mut j = 0
+      while j < 32 {
+        let bj = r4_get32(b, j)
+        let idx = i + j
+        r4_set32(prod256, idx, r4_get32(prod256, idx) + ai * bj)
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < 31 {
+    r4_set32(out, i, r4_get32(prod256, i) + r4_get32(prod256, i + 32) * 38)
+    i = i + 1
+  }
+  r4_set32(out, 31, r4_get32(prod256, 31))
+  return reg_fe_carry_pos(out)
+}
+
+fn reg_fe_sq(out: Int, a: Int, prod256: Int) -> Int {
+  return reg_fe_mul(out, a, a, prod256)
+}
+
+fn reg_fe_eq(a: Int, b: Int) -> Int {
+  reg_fe_canon(a)
+  reg_fe_canon(b)
+  let mut i = 0
+  while i < 32 {
+    if r4_get32(a, i) != r4_get32(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_fe_is_zero(a: Int) -> Int {
+  reg_fe_canon(a)
+  let mut i = 0
+  while i < 32 {
+    if r4_get32(a, i) != 0 { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+// Generic exponentiation z^exp where exp is a 32-byte little-endian integer.
+fn reg_fe_pow_le(out: Int, z: Int, exp32: Int, prod256: Int) -> Int {
+  let acc = reg_fe_new()
+  let base = reg_fe_new()
+  let nxt = reg_fe_new()
+  reg_fe_set_small(acc, 1)
+  reg_fe_copy(base, z)
+  reg_fe_canon(base)
+  let mut i = 0
+  while i < 256 {
+    let byte = r4_get8(exp32, shr(i, 3))
+    let bit = shr(byte, i & 7) & 1
+    if bit != 0 {
+      reg_fe_mul(nxt, acc, base, prod256)
+      reg_fe_copy(acc, nxt)
+    }
+    reg_fe_sq(nxt, base, prod256)
+    reg_fe_copy(base, nxt)
+    i = i + 1
+  }
+  reg_fe_copy(out, acc)
+  r4_free(nxt)
+  r4_free(base)
+  r4_free(acc)
+  return 0
+}
+
+fn reg_fe_make_exp_p_minus_2() -> Int {
+  // 2^255 - 21: byte 0 = 0xeb, bytes 1..30 = 0xff, byte 31 = 0x7f
+  let e = r4_alloc(32)
+  r4_set8(e, 0, 0xeb)
+  let mut i = 1
+  while i < 31 { r4_set8(e, i, 0xff) i = i + 1 }
+  r4_set8(e, 31, 0x7f)
+  return e
+}
+
+fn reg_fe_make_exp_p58() -> Int {
+  // (p - 5) / 8 = 2^252 - 3: byte 0 = 0xfd, bytes 1..30 = 0xff, byte 31 = 0x0f
+  let e = r4_alloc(32)
+  r4_set8(e, 0, 0xfd)
+  let mut i = 1
+  while i < 31 { r4_set8(e, i, 0xff) i = i + 1 }
+  r4_set8(e, 31, 0x0f)
+  return e
+}
+
+fn reg_fe_make_exp_pm1_4() -> Int {
+  // (p - 1) / 4 = 2^253 - 5: byte 0 = 0xfb, bytes 1..30 = 0xff, byte 31 = 0x1f
+  let e = r4_alloc(32)
+  r4_set8(e, 0, 0xfb)
+  let mut i = 1
+  while i < 31 { r4_set8(e, i, 0xff) i = i + 1 }
+  r4_set8(e, 31, 0x1f)
+  return e
+}
+
+fn reg_fe_inv(out: Int, z: Int, prod256: Int) -> Int {
+  let e = reg_fe_make_exp_p_minus_2()
+  reg_fe_pow_le(out, z, e, prod256)
+  r4_free(e)
+  return reg_fe_canon(out)
+}
+
+// Check if 32-byte LE y (with top bit cleared) is strictly less than p = 2^255 - 19.
+fn reg_fe_bytes_lt_p(b32: Int) -> Int {
+  let top = r4_get8(b32, 31) & 127
+  if top < 127 { return 1 }
+  // top == 127; check bytes 30 down to 1
+  let mut i = 30
+  while i >= 1 {
+    if r4_get8(b32, i) < 255 { return 1 }
+    i = i - 1
+  }
+  if r4_get8(b32, 0) < 237 { return 1 }
+  return 0
+}
+
+// Extended Edwards point layout: 4 words holding field element handles [X, Y, Z, T].
+fn reg_pt_new() -> Int {
+  let pt = r4_alloc(16)
+  r4_set32(pt, 0, reg_fe_new())
+  r4_set32(pt, 1, reg_fe_new())
+  r4_set32(pt, 2, reg_fe_new())
+  r4_set32(pt, 3, reg_fe_new())
+  return pt
+}
+
+fn reg_pt_free(pt: Int) -> Int {
+  r4_free(r4_get32(pt, 0))
+  r4_free(r4_get32(pt, 1))
+  r4_free(r4_get32(pt, 2))
+  r4_free(r4_get32(pt, 3))
+  return r4_free(pt)
+}
+
+fn reg_pt_set_id(pt: Int) -> Int {
+  reg_fe_zero(r4_get32(pt, 0))
+  reg_fe_set_small(r4_get32(pt, 1), 1)
+  reg_fe_set_small(r4_get32(pt, 2), 1)
+  reg_fe_zero(r4_get32(pt, 3))
+  return 0
+}
+
+fn reg_pt_copy(dst: Int, src: Int) -> Int {
+  reg_fe_copy(r4_get32(dst, 0), r4_get32(src, 0))
+  reg_fe_copy(r4_get32(dst, 1), r4_get32(src, 1))
+  reg_fe_copy(r4_get32(dst, 2), r4_get32(src, 2))
+  reg_fe_copy(r4_get32(dst, 3), r4_get32(src, 3))
+  return 0
+}
+
+// Ed25519 context layout (28 bytes = 7 words):
+//   [0]=sha512_k, [1]=fe_d, [2]=fe_d2, [3]=fe_sqrt_m1, [4]=pt_B, [5]=exp_p58, [6]=prod256
+fn reg_ed_pt_double(ctx: Int, out: Int, p: Int) -> Int {
+  let pr = r4_get32(ctx, 6)
+  let px = r4_get32(p, 0)
+  let py = r4_get32(p, 1)
+  let pz = r4_get32(p, 2)
+  let a = reg_fe_new()
+  let b = reg_fe_new()
+  let c = reg_fe_new()
+  let h = reg_fe_new()
+  let e = reg_fe_new()
+  let g = reg_fe_new()
+  let f = reg_fe_new()
+  let s = reg_fe_new()
+
+  reg_fe_sq(a, px, pr)
+  reg_fe_sq(b, py, pr)
+  reg_fe_sq(s, pz, pr)
+  reg_fe_add(c, s, s)
+  reg_fe_add(h, a, b)
+  reg_fe_add(s, px, py)
+  reg_fe_sq(f, s, pr)
+  reg_fe_sub(e, h, f)
+  reg_fe_sub(g, a, b)
+  reg_fe_add(f, c, g)
+
+  reg_fe_mul(r4_get32(out, 0), e, f, pr)
+  reg_fe_mul(r4_get32(out, 1), g, h, pr)
+  reg_fe_mul(r4_get32(out, 2), f, g, pr)
+  reg_fe_mul(r4_get32(out, 3), e, h, pr)
+
+  r4_free(s) r4_free(f) r4_free(g) r4_free(e)
+  r4_free(h) r4_free(c) r4_free(b) r4_free(a)
+  return 0
+}
+
+fn reg_ed_pt_add(ctx: Int, out: Int, p: Int, q: Int) -> Int {
+  let pr = r4_get32(ctx, 6)
+  let d2 = r4_get32(ctx, 2)
+  let t1 = reg_fe_new()
+  let t2 = reg_fe_new()
+  let a = reg_fe_new()
+  let b = reg_fe_new()
+  let c = reg_fe_new()
+  let d = reg_fe_new()
+  let e = reg_fe_new()
+  let f = reg_fe_new()
+  let g = reg_fe_new()
+  let h = reg_fe_new()
+
+  reg_fe_sub(t1, r4_get32(p, 1), r4_get32(p, 0))
+  reg_fe_sub(t2, r4_get32(q, 1), r4_get32(q, 0))
+  reg_fe_mul(a, t1, t2, pr)
+
+  reg_fe_add(t1, r4_get32(p, 1), r4_get32(p, 0))
+  reg_fe_add(t2, r4_get32(q, 1), r4_get32(q, 0))
+  reg_fe_mul(b, t1, t2, pr)
+
+  reg_fe_mul(t1, r4_get32(p, 3), d2, pr)
+  reg_fe_mul(c, t1, r4_get32(q, 3), pr)
+
+  reg_fe_mul(t1, r4_get32(p, 2), r4_get32(q, 2), pr)
+  reg_fe_add(d, t1, t1)
+
+  reg_fe_sub(e, b, a)
+  reg_fe_sub(f, d, c)
+  reg_fe_add(g, d, c)
+  reg_fe_add(h, b, a)
+
+  reg_fe_mul(r4_get32(out, 0), e, f, pr)
+  reg_fe_mul(r4_get32(out, 1), g, h, pr)
+  reg_fe_mul(r4_get32(out, 2), f, g, pr)
+  reg_fe_mul(r4_get32(out, 3), e, h, pr)
+
+  r4_free(h) r4_free(g) r4_free(f) r4_free(e)
+  r4_free(d) r4_free(c) r4_free(b) r4_free(a)
+  r4_free(t2) r4_free(t1)
+  return 0
+}
+
+fn reg_ed_pt_eq(ctx: Int, p: Int, q: Int) -> Int {
+  let pr = r4_get32(ctx, 6)
+  let l = reg_fe_new()
+  let r = reg_fe_new()
+  reg_fe_mul(l, r4_get32(p, 0), r4_get32(q, 2), pr)
+  reg_fe_mul(r, r4_get32(q, 0), r4_get32(p, 2), pr)
+  let ok_x = reg_fe_eq(l, r)
+  reg_fe_mul(l, r4_get32(p, 1), r4_get32(q, 2), pr)
+  reg_fe_mul(r, r4_get32(q, 1), r4_get32(p, 2), pr)
+  let ok_y = reg_fe_eq(l, r)
+  r4_free(r)
+  r4_free(l)
+  if ok_x != 0 && ok_y != 0 { return 1 }
+  return 0
+}
+
+fn reg_ed_pt_scalarmult(ctx: Int, out: Int, sc32: Int, p: Int) -> Int {
+  let acc = reg_pt_new()
+  let tmp = reg_pt_new()
+  reg_pt_set_id(acc)
+  let mut i = 255
+  while i >= 0 {
+    reg_ed_pt_double(ctx, tmp, acc)
+    reg_pt_copy(acc, tmp)
+    let byte = r4_get8(sc32, shr(i, 3))
+    if (shr(byte, i & 7) & 1) != 0 {
+      reg_ed_pt_add(ctx, tmp, acc, p)
+      reg_pt_copy(acc, tmp)
+    }
+    i = i - 1
+  }
+  reg_pt_copy(out, acc)
+  reg_pt_free(tmp)
+  reg_pt_free(acc)
+  return 0
+}
+
+fn reg_ed_pt_decode(ctx: Int, out_pt: Int, b32: Int) -> Int {
+  if reg_fe_bytes_lt_p(b32) == 0 { return 0 }
+  let sign = shr(r4_get8(b32, 31), 7) & 1
+  let pr = r4_get32(ctx, 6)
+  let d = r4_get32(ctx, 1)
+  let sqrt_m1 = r4_get32(ctx, 3)
+  let exp_p58 = r4_get32(ctx, 5)
+
+  let y = reg_fe_new()
+  let mut i = 0
+  while i < 31 {
+    r4_set32(y, i, r4_get8(b32, i))
+    i = i + 1
+  }
+  r4_set32(y, 31, r4_get8(b32, 31) & 127)
+
+  let one = reg_fe_new()
+  let y2 = reg_fe_new()
+  let u = reg_fe_new()
+  let v = reg_fe_new()
+  let v3 = reg_fe_new()
+  let v7 = reg_fe_new()
+  let t = reg_fe_new()
+  let x = reg_fe_new()
+  let x2 = reg_fe_new()
+  let vx2 = reg_fe_new()
+  let neg_u = reg_fe_new()
+
+  reg_fe_set_small(one, 1)
+  reg_fe_sq(y2, y, pr)
+  reg_fe_sub(u, y2, one)
+  reg_fe_mul(t, d, y2, pr)
+  reg_fe_add(v, t, one)
+
+  reg_fe_sq(t, v, pr)
+  reg_fe_mul(v3, t, v, pr)
+  reg_fe_sq(t, v3, pr)
+  reg_fe_mul(v7, t, v, pr)
+  reg_fe_mul(t, u, v7, pr)
+  reg_fe_pow_le(x2, t, exp_p58, pr)
+  reg_fe_mul(t, u, v3, pr)
+  reg_fe_mul(x, t, x2, pr)
+
+  reg_fe_sq(x2, x, pr)
+  reg_fe_mul(vx2, v, x2, pr)
+  let mut ok = 0
+  if reg_fe_eq(vx2, u) != 0 {
+    ok = 1
+  } else {
+    reg_fe_neg(neg_u, u)
+    if reg_fe_eq(vx2, neg_u) != 0 {
+      reg_fe_mul(t, x, sqrt_m1, pr)
+      reg_fe_copy(x, t)
+      ok = 1
+    }
+  }
+  if ok != 0 {
+    reg_fe_canon(x)
+    if reg_fe_is_zero(x) != 0 && sign == 1 {
+      ok = 0
+    } else {
+      if (r4_get32(x, 0) & 1) != sign {
+        reg_fe_neg(t, x)
+        reg_fe_copy(x, t)
+      }
+      reg_fe_copy(r4_get32(out_pt, 0), x)
+      reg_fe_copy(r4_get32(out_pt, 1), y)
+      reg_fe_set_small(r4_get32(out_pt, 2), 1)
+      reg_fe_mul(r4_get32(out_pt, 3), x, y, pr)
+    }
+  }
+
+  r4_free(neg_u) r4_free(vx2) r4_free(x2) r4_free(x)
+  r4_free(t) r4_free(v7) r4_free(v3) r4_free(v)
+  r4_free(u) r4_free(y2) r4_free(one) r4_free(y)
+  return ok
+}
+
+fn reg_ed_ctx_new() -> Int {
+  let ctx = r4_alloc(28)
+  let k = reg_sha512_init_k()
+  let pr = r4_alloc(256)
+  let exp_p58 = reg_fe_make_exp_p58()
+  let exp_pm1_4 = reg_fe_make_exp_pm1_4()
+
+  let num = reg_fe_new()
+  let den = reg_fe_new()
+  let inv = reg_fe_new()
+  let d = reg_fe_new()
+  let d2 = reg_fe_new()
+  let sqrt_m1 = reg_fe_new()
+  let two = reg_fe_new()
+
+  // d = -121665 / 121666 (mod p)
+  reg_fe_set_small(num, 121665)
+  reg_fe_neg(num, num)
+  reg_fe_set_small(den, 121666)
+  reg_fe_inv(inv, den, pr)
+  reg_fe_mul(d, num, inv, pr)
+  reg_fe_canon(d)
+  reg_fe_add(d2, d, d)
+  reg_fe_canon(d2)
+
+  // sqrt(-1) = 2^((p - 1) / 4) (mod p)
+  reg_fe_set_small(two, 2)
+  reg_fe_pow_le(sqrt_m1, two, exp_pm1_4, pr)
+  reg_fe_canon(sqrt_m1)
+
+  let bpt = reg_pt_new()
+  r4_set32(ctx, 0, k)
+  r4_set32(ctx, 1, d)
+  r4_set32(ctx, 2, d2)
+  r4_set32(ctx, 3, sqrt_m1)
+  r4_set32(ctx, 4, bpt)
+  r4_set32(ctx, 5, exp_p58)
+  r4_set32(ctx, 6, pr)
+
+  // Base point B: y = 4 / 5 (mod p), even x
+  let by = reg_fe_new()
+  reg_fe_set_small(num, 4)
+  reg_fe_set_small(den, 5)
+  reg_fe_inv(inv, den, pr)
+  reg_fe_mul(by, num, inv, pr)
+  reg_fe_canon(by)
+  let by_bytes = r4_alloc(32)
+  let mut i = 0
+  while i < 32 {
+    r4_set8(by_bytes, i, r4_get32(by, i))
+    i = i + 1
+  }
+  geis reg_ed_pt_decode(ctx, bpt, by_bytes) != 0
+
+  r4_free(by_bytes)
+  r4_free(by)
+  r4_free(two)
+  r4_free(inv)
+  r4_free(den)
+  r4_free(num)
+  r4_free(exp_pm1_4)
+  return ctx
+}
+
+// Ed25519 group order L (little-endian 32 bytes):
+// 0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed
+fn reg_sc_fill_L(l32: Int) -> Int {
+  r4_set8(l32,  0, 0xed) r4_set8(l32,  1, 0xd3) r4_set8(l32,  2, 0xf5) r4_set8(l32,  3, 0x5c)
+  r4_set8(l32,  4, 0x1a) r4_set8(l32,  5, 0x63) r4_set8(l32,  6, 0x12) r4_set8(l32,  7, 0x58)
+  r4_set8(l32,  8, 0xd6) r4_set8(l32,  9, 0x9c) r4_set8(l32, 10, 0xf7) r4_set8(l32, 11, 0xa2)
+  r4_set8(l32, 12, 0xde) r4_set8(l32, 13, 0xf9) r4_set8(l32, 14, 0xde) r4_set8(l32, 15, 0x14)
+  let mut i = 16
+  while i < 31 { r4_set8(l32, i, 0) i = i + 1 }
+  r4_set8(l32, 31, 0x10)
+  return 0
+}
+
+fn reg_sc_is_canonical(s32: Int) -> Int {
+  let l32 = r4_alloc(32)
+  reg_sc_fill_L(l32)
+  let mut i = 31
+  while i >= 0 {
+    let sb = r4_get8(s32, i)
+    let lb = r4_get8(l32, i)
+    if sb < lb {
+      r4_free(l32)
+      return 1
+    }
+    if sb > lb {
+      r4_free(l32)
+      return 0
+    }
+    i = i - 1
+  }
+  r4_free(l32)
+  return 0
+}
+
+// Compute out32 = h64 mod L (64-byte LE input) via bitwise double-and-reduce.
+fn reg_sc_reduce64(out32: Int, h64: Int) -> Int {
+  let l32 = r4_alloc(32)
+  reg_sc_fill_L(l32)
+  let mut i = 0
+  while i < 32 { r4_set8(out32, i, 0) i = i + 1 }
+  let mut bit_idx = 511
+  while bit_idx >= 0 {
+    let mut carry = shr(r4_get8(h64, shr(bit_idx, 3)), bit_idx & 7) & 1
+    i = 0
+    while i < 32 {
+      let v = (r4_get8(out32, i) << 1) | carry
+      r4_set8(out32, i, v & 255)
+      carry = shr(v, 8)
+      i = i + 1
+    }
+    let mut ge = 1
+    if carry == 0 {
+      i = 31
+      while i >= 0 {
+        let rb = r4_get8(out32, i)
+        let lb = r4_get8(l32, i)
+        if rb > lb { break }
+        if rb < lb { ge = 0 break }
+        i = i - 1
+      }
+    }
+    if ge != 0 {
+      let mut borrow = 0
+      i = 0
+      while i < 32 {
+        let mut d = r4_get8(out32, i) - r4_get8(l32, i) - borrow
+        if d < 0 { d = d + 256 borrow = 1 } else { borrow = 0 }
+        r4_set8(out32, i, d)
+        i = i + 1
+      }
+    }
+    bit_idx = bit_idx - 1
+  }
+  r4_free(l32)
+  return 0
+}
+
+// Strict RFC 8032 Section 5.1.7 verification: [S]B == R + [k]A.
+fn reg_ed25519_verify(ctx: Int, pub32: Int, msg: Int, sig64: Int) -> Int {
+  if r4_len(pub32) != 32 || r4_len(sig64) != 64 { return 0 }
+  let r32 = str_slice(sig64, 0, 32)
+  let s32 = str_slice(sig64, 32, 64)
+  if reg_sc_is_canonical(s32) == 0 {
+    r4_free(s32)
+    r4_free(r32)
+    return 0
+  }
+  let pt_a = reg_pt_new()
+  let pt_r = reg_pt_new()
+  let mut ok = 0
+  if reg_ed_pt_decode(ctx, pt_a, pub32) != 0 && reg_ed_pt_decode(ctx, pt_r, r32) != 0 {
+    let h64 = reg_sha512_bytes_ram(r32, pub32, msg, r4_get32(ctx, 0))
+    let k32 = r4_alloc(32)
+    reg_sc_reduce64(k32, h64)
+    let lhs = reg_pt_new()
+    let ka = reg_pt_new()
+    let rhs = reg_pt_new()
+    reg_ed_pt_scalarmult(ctx, lhs, s32, r4_get32(ctx, 4))
+    reg_ed_pt_scalarmult(ctx, ka, k32, pt_a)
+    reg_ed_pt_add(ctx, rhs, pt_r, ka)
+    ok = reg_ed_pt_eq(ctx, lhs, rhs)
+    reg_pt_free(rhs)
+    reg_pt_free(ka)
+    reg_pt_free(lhs)
+    r4_free(k32)
+    r4_free(h64)
+  }
+  reg_pt_free(pt_r)
+  reg_pt_free(pt_a)
+  r4_free(s32)
+  r4_free(r32)
+  return ok
+}
+
+// Parse SPKI Ed25519 public key (PEM or base64 44-byte DER).
+// Prefix: 30 2a 30 05 06 03 2b 65 70 03 21 00
+// Returns 16-byte handle [raw32, spki_der, spki_b64, key_id] or 0 on error.
+fn reg_parse_ed25519_pubkey(input: Int) -> Int {
+  let trimmed = reg_str_trim(input)
+  if r4_len(trimmed) == 0 {
+    r4_free(trimmed)
+    return 0
+  }
+  let begin_lit = "-----BEGIN PUBLIC KEY-----"
+  let end_lit = "-----END PUBLIC KEY-----"
+  let bpos = str_find(trimmed, begin_lit)
+  let mut der = -1
+  if bpos >= 0 {
+    let epos = reg_str_find_from(trimmed, end_lit, bpos + r4_len(begin_lit))
+    if epos < 0 {
+      r4_free(end_lit) r4_free(begin_lit) r4_free(trimmed)
+      return 0
+    }
+    let body = str_slice(trimmed, bpos + r4_len(begin_lit), epos)
+    der = reg_b64_decode_loose(body)
+    r4_free(body)
+  } else {
+    der = reg_b64_decode_loose(trimmed)
+  }
+  r4_free(end_lit)
+  r4_free(begin_lit)
+  r4_free(trimmed)
+  if der <= 0 || r4_len(der) != 44 {
+    if der > 0 { r4_free(der) }
+    return 0
+  }
+  let mut match_ok = 1
+  if r4_get8(der, 0) != 0x30 || r4_get8(der, 1) != 0x2a { match_ok = 0 }
+  if r4_get8(der, 2) != 0x30 || r4_get8(der, 3) != 0x05 { match_ok = 0 }
+  if r4_get8(der, 4) != 0x06 || r4_get8(der, 5) != 0x03 { match_ok = 0 }
+  if r4_get8(der, 6) != 0x2b || r4_get8(der, 7) != 0x65 || r4_get8(der, 8) != 0x70 { match_ok = 0 }
+  if r4_get8(der, 9) != 0x03 || r4_get8(der, 10) != 0x21 || r4_get8(der, 11) != 0x00 { match_ok = 0 }
+  if match_ok == 0 {
+    r4_free(der)
+    return 0
+  }
+  let raw32 = str_slice(der, 12, 44)
+  let spki_b64 = reg_b64_encode(der)
+  let full_sha = sha256_hex(der)
+  let key_id = str_slice(full_sha, 0, 16)
+  r4_free(full_sha)
+  let out = r4_alloc(16)
+  r4_set32(out, 0, raw32)
+  r4_set32(out, 1, der)
+  r4_set32(out, 2, spki_b64)
+  r4_set32(out, 3, key_id)
+  return out
+}
+
+fn reg_pubkey_free(pk: Int) -> Int {
+  if pk <= 0 { return 0 }
+  r4_free(r4_get32(pk, 0))
+  r4_free(r4_get32(pk, 1))
+  r4_free(r4_get32(pk, 2))
+  r4_free(r4_get32(pk, 3))
+  return r4_free(pk)
+}
+
+// ============================================================================
+// 5. JSON Writer Helpers (preserves exact key order & supports pretty print)
+// ============================================================================
+
+fn reg_jw_str(b: Int, s: Int) -> Int {
+  buf_push_byte(b, 34)
+  let n = r4_len(s)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c == 34 { buf_push_byte(b, 92) buf_push_byte(b, 34) }
+    else if c == 92 { buf_push_byte(b, 92) buf_push_byte(b, 92) }
+    else if c == 8 { buf_push_byte(b, 92) buf_push_byte(b, 98) }
+    else if c == 12 { buf_push_byte(b, 92) buf_push_byte(b, 102) }
+    else if c == 10 { buf_push_byte(b, 92) buf_push_byte(b, 110) }
+    else if c == 13 { buf_push_byte(b, 92) buf_push_byte(b, 114) }
+    else if c == 9 { buf_push_byte(b, 92) buf_push_byte(b, 116) }
+    else if c < 32 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 117)
+      buf_push_byte(b, 48)
+      buf_push_byte(b, 48)
+      buf_push_byte(b, reg_hex_digit(shr(c, 4) & 15))
+      buf_push_byte(b, reg_hex_digit(c & 15))
+    } else {
+      buf_push_byte(b, c)
+    }
+    i = i + 1
+  }
+  buf_push_byte(b, 34)
+  return 0
+}
+
+fn reg_jw_str_lit(b: Int, lit: Int) -> Int {
+  reg_jw_str(b, lit)
+  r4_free(lit)
+  return 0
+}
+
+fn reg_jw_key_lit(b: Int, lit: Int) -> Int {
+  reg_jw_str(b, lit)
+  r4_free(lit)
+  buf_push_byte(b, 58)
+  return 0
+}
+
+fn reg_jw_str_or_null(b: Int, s: Int) -> Int {
+  if s <= 0 {
+    return reg_buf_push_lit(b, "null")
+  }
+  return reg_jw_str(b, s)
+}
+
+fn reg_jw_bool(b: Int, v: Int) -> Int {
+  if v != 0 { return reg_buf_push_lit(b, "true") }
+  return reg_buf_push_lit(b, "false")
+}
+
+fn reg_jw_indent(b: Int, depth: Int) -> Int {
+  let mut i = 0
+  let total = depth * 2
+  while i < total {
+    buf_push_byte(b, 32)
+    i = i + 1
+  }
+  return 0
+}
+
+fn reg_jw_jval(b: Int, v: Int, pretty: Int, depth: Int) -> Int {
+  let k = jval_kind(v)
+  if k == JSON_NULL { return reg_buf_push_lit(b, "null") }
+  if k == JSON_BOOL { return reg_jw_bool(b, jval_as_bool(v)) }
+  if k == JSON_INT { return buf_push_i32(b, jval_as_int(v)) }
+  if k == JSON_STR { return reg_jw_str(b, jval_as_str(v)) }
+  if k == JSON_ARR {
+    let n = jarr_len(v)
+    if n == 0 { return reg_buf_push_lit(b, "[]") }
+    buf_push_byte(b, 91)
+    let mut i = 0
+    while i < n {
+      if i > 0 { buf_push_byte(b, 44) }
+      if pretty != 0 {
+        buf_push_byte(b, 10)
+        reg_jw_indent(b, depth + 1)
+      }
+      reg_jw_jval(b, jarr_get(v, i), pretty, depth + 1)
+      i = i + 1
+    }
+    if pretty != 0 {
+      buf_push_byte(b, 10)
+      reg_jw_indent(b, depth)
+    }
+    buf_push_byte(b, 93)
+    return 0
+  }
+  if k == JSON_OBJ {
+    let keys = jobj_keys(v)
+    let n = vec_len(keys)
+    if n == 0 { return reg_buf_push_lit(b, "{}") }
+    buf_push_byte(b, 123)
+    let mut i = 0
+    while i < n {
+      if i > 0 { buf_push_byte(b, 44) }
+      if pretty != 0 {
+        buf_push_byte(b, 10)
+        reg_jw_indent(b, depth + 1)
+      }
+      let key = vec_get(keys, i)
+      reg_jw_str(b, key)
+      buf_push_byte(b, 58)
+      if pretty != 0 { buf_push_byte(b, 32) }
+      reg_jw_jval(b, jobj_get(v, key), pretty, depth + 1)
+      i = i + 1
+    }
+    if pretty != 0 {
+      buf_push_byte(b, 10)
+      reg_jw_indent(b, depth)
+    }
+    buf_push_byte(b, 125)
+    return 0
+  }
+  return reg_buf_push_lit(b, "null")
+}
+
+// ============================================================================
+// 6. Validators, SemVer 2.0 Precedence, Sorting & Filesystem Safety
+// ============================================================================
+
+fn reg_is_sha256_hex(s: Int) -> Int {
+  if r4_len(s) != 64 { return 0 }
+  let mut i = 0
+  while i < 64 {
+    let c = r4_get8(s, i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_is_key_id_hex(s: Int) -> Int {
+  if r4_len(s) != 16 { return 0 }
+  let mut i = 0
+  while i < 16 {
+    let c = r4_get8(s, i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_validate_pkg_name(name: Int) -> Int {
+  let n = r4_len(name)
+  if n == 0 || n > 64 { return 0 }
+  if reg_is_alnum(r4_get8(name, 0)) == 0 { return 0 }
+  let mut i = 1
+  while i < n {
+    let c = r4_get8(name, i)
+    if reg_is_alnum(c) == 0 && c != 95 && c != 45 { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_semver_parse_num(s: Int, pos: Int, n: Int) -> Int {
+  if pos >= n { return -1 }
+  let c0 = r4_get8(s, pos)
+  if reg_is_digit(c0) == 0 { return -1 }
+  if c0 == 48 { return pos + 1 }
+  let mut i = pos + 1
+  while i < n && reg_is_digit(r4_get8(s, i)) != 0 {
+    i = i + 1
+  }
+  return i
+}
+
+fn reg_semver_parse_idents(s: Int, pos: Int, n: Int) -> Int {
+  let mut i = pos
+  while 1 == 1 {
+    let seg_start = i
+    while i < n {
+      let c = r4_get8(s, i)
+      if reg_is_alnum(c) != 0 || c == 45 {
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    if i == seg_start { return -1 }
+    if i < n && r4_get8(s, i) == 46 {
+      i = i + 1
+    } else {
+      return i
+    }
+  }
+  return -1
+}
+
+fn reg_validate_semver(ver: Int) -> Int {
+  let n = r4_len(ver)
+  if n == 0 || n > 128 { return 0 }
+  let mut pos = reg_semver_parse_num(ver, 0, n)
+  if pos < 0 || pos >= n || r4_get8(ver, pos) != 46 { return 0 }
+  pos = reg_semver_parse_num(ver, pos + 1, n)
+  if pos < 0 || pos >= n || r4_get8(ver, pos) != 46 { return 0 }
+  pos = reg_semver_parse_num(ver, pos + 1, n)
+  if pos < 0 { return 0 }
+  if pos < n && r4_get8(ver, pos) == 45 {
+    pos = reg_semver_parse_idents(ver, pos + 1, n)
+    if pos < 0 { return 0 }
+  }
+  if pos < n && r4_get8(ver, pos) == 43 {
+    pos = reg_semver_parse_idents(ver, pos + 1, n)
+    if pos < 0 { return 0 }
+  }
+  if pos != n { return 0 }
+  return 1
+}
+
+fn reg_is_all_digits_slice(s: Int, a: Int, b: Int) -> Int {
+  if a >= b { return 0 }
+  let mut i = a
+  while i < b {
+    if reg_is_digit(r4_get8(s, i)) == 0 { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_cmp_uint_slice(sa: Int, a0: Int, a1: Int, sb: Int, b0: Int, b1: Int) -> Int {
+  let mut i = a0
+  let mut j = b0
+  while i < a1 && r4_get8(sa, i) == 48 { i = i + 1 }
+  while j < b1 && r4_get8(sb, j) == 48 { j = j + 1 }
+  let la = a1 - i
+  let lb = b1 - j
+  if la != lb { return la - lb }
+  let mut k = 0
+  while k < la {
+    let ca = r4_get8(sa, i + k)
+    let cb = r4_get8(sb, j + k)
+    if ca != cb { return ca - cb }
+    k = k + 1
+  }
+  return 0
+}
+
+fn reg_cmp_slice_lex(sa: Int, a0: Int, a1: Int, sb: Int, b0: Int, b1: Int) -> Int {
+  let la = a1 - a0
+  let lb = b1 - b0
+  let min_l = if la < lb { la } else { lb }
+  let mut k = 0
+  while k < min_l {
+    let ca = r4_get8(sa, a0 + k)
+    let cb = r4_get8(sb, b0 + k)
+    if ca != cb { return ca - cb }
+    k = k + 1
+  }
+  return la - lb
+}
+
+fn reg_compare_semver(a: Int, b: Int) -> Int {
+  if reg_validate_semver(a) == 0 || reg_validate_semver(b) == 0 {
+    return reg_str_cmp(a, b)
+  }
+  let na = r4_len(a)
+  let nb = r4_len(b)
+  let mut pa = 0
+  let mut pb = 0
+  let mut part = 0
+  while part < 3 {
+    let ea = reg_semver_parse_num(a, pa, na)
+    let eb = reg_semver_parse_num(b, pb, nb)
+    let cmp = reg_cmp_uint_slice(a, pa, ea, b, pb, eb)
+    if cmp != 0 { return cmp }
+    pa = ea
+    pb = eb
+    if part < 2 {
+      pa = pa + 1
+      pb = pb + 1
+    }
+    part = part + 1
+  }
+  let has_pa = if pa < na && r4_get8(a, pa) == 45 { 1 } else { 0 }
+  let has_pb = if pb < nb && r4_get8(b, pb) == 45 { 1 } else { 0 }
+  if has_pa == 0 && has_pb == 0 { return 0 }
+  if has_pa == 0 { return 1 }
+  if has_pb == 0 { return -1 }
+
+  pa = pa + 1
+  pb = pb + 1
+  let mut enda = reg_str_find_byte_from(a, 43, pa)
+  if enda < 0 { enda = na }
+  let mut endb = reg_str_find_byte_from(b, 43, pb)
+  if endb < 0 { endb = nb }
+
+  while pa <= enda && pb <= endb {
+    let mut da = reg_str_find_byte_from(a, 46, pa)
+    if da < 0 || da > enda { da = enda }
+    let mut db = reg_str_find_byte_from(b, 46, pb)
+    if db < 0 || db > endb { db = endb }
+    let numa = reg_is_all_digits_slice(a, pa, da)
+    let numb = reg_is_all_digits_slice(b, pb, db)
+    if numa != 0 && numb != 0 {
+      let c = reg_cmp_uint_slice(a, pa, da, b, pb, db)
+      if c != 0 { return c }
+    } else if numa != 0 {
+      return -1
+    } else if numb != 0 {
+      return 1
+    } else {
+      let c = reg_cmp_slice_lex(a, pa, da, b, pb, db)
+      if c != 0 { return c }
+    }
+    if da == enda && db == endb { return 0 }
+    if da == enda { return -1 }
+    if db == endb { return 1 }
+    pa = da + 1
+    pb = db + 1
+  }
+  return 0
+}
+
+fn reg_sort_str_vec(v: Int, by_semver: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 1
+  while i < n {
+    let cur = vec_get(v, i)
+    let mut j = i - 1
+    while j >= 0 {
+      let prev = vec_get(v, j)
+      let cmp = if by_semver != 0 { reg_compare_semver(prev, cur) } else { reg_str_cmp(prev, cur) }
+      if cmp > 0 {
+        vec_set(v, j + 1, prev)
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    vec_set(v, j + 1, cur)
+    i = i + 1
+  }
+  return 0
+}
+
+fn reg_is_safe_rel_posix_path(rel: Int) -> Int {
+  let n = r4_len(rel)
+  if n == 0 || n > 512 { return 0 }
+  if r4_get8(rel, 0) == 47 { return 0 }
+  if n >= 2 && reg_is_alpha(r4_get8(rel, 0)) != 0 && r4_get8(rel, 1) == 58 { return 0 }
+  let mut i = 0
+  let mut seg_start = 0
+  while i <= n {
+    let c = if i < n { r4_get8(rel, i) } else { 47 }
+    if c == 0 || c == 92 { return 0 }
+    if c == 47 {
+      let seg_len = i - seg_start
+      if seg_len == 0 { return 0 }
+      if seg_len == 1 && r4_get8(rel, seg_start) == 46 { return 0 }
+      if seg_len == 2 && r4_get8(rel, seg_start) == 46 && r4_get8(rel, seg_start + 1) == 46 { return 0 }
+      seg_start = i + 1
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn reg_has_unsafe_raw_path(p: Int) -> Int {
+  let n = r4_len(p)
+  if n == 0 || r4_get8(p, 0) != 47 { return 1 }
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(p, i)
+    if c == 0 || c == 92 || c < 0x20 || c == 0x7f { return 1 }
+    if c == 47 && i + 1 < n && r4_get8(p, i + 1) == 47 { return 1 }
+    if c == 46 && i + 1 < n && r4_get8(p, i + 1) == 46 { return 1 }
+    if c == 37 && i + 2 < n {
+      let h0 = reg_hex_val(r4_get8(p, i + 1))
+      let h1 = reg_hex_val(r4_get8(p, i + 2))
+      if h0 >= 0 && h1 >= 0 {
+        let b = (h0 << 4) | h1
+        if b == 0x2e || b == 0x2f || b == 0x5c || b == 0x00 { return 1 }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn reg_mkdir_p(dir_path: Int) -> Int {
+  let n = r4_len(dir_path)
+  if n == 0 { return -1 }
+  let mut i = 1
+  while i <= n {
+    if i == n || r4_get8(dir_path, i) == 47 {
+      let sub = str_slice(dir_path, 0, i)
+      if r4_file_exists(sub) == 0 {
+        r4_mkdir(sub)
+      }
+      r4_free(sub)
+    }
+    i = i + 1
+  }
+  return if r4_file_exists(dir_path) != 0 { 0 } else { -1 }
+}
+
+// ============================================================================
+// 7. Registry Index Persistence & Bundle Verification
+// ============================================================================
+
+fn reg_srv_data_dir(srv: Int) -> Int { return r4_get32(srv, 0) }
+fn reg_srv_blobs_dir(srv: Int) -> Int { return r4_get32(srv, 1) }
+fn reg_srv_index_path(srv: Int) -> Int { return r4_get32(srv, 2) }
+fn reg_srv_req_sig(srv: Int) -> Int { return r4_get32(srv, 3) }
+fn reg_srv_trusted(srv: Int) -> Int { return r4_get32(srv, 4) }
+fn reg_srv_ed_ctx(srv: Int) -> Int { return r4_get32(srv, 5) }
+
+fn reg_load_index(srv: Int) -> Int {
+  let idx_path = reg_srv_index_path(srv)
+  if r4_file_exists(idx_path) == 0 {
+    let root = jobj_new()
+    reg_jobj_set_lit(root, "protocol", reg_jval_str_lit("runelle-registry/v1"))
+    reg_jobj_set_lit(root, "packages", jobj_new())
+    return root
+  }
+  let raw = r4_file_read(idx_path)
+  if raw <= 0 { return 0 }
+  let parsed = json_parse(raw)
+  r4_free(raw)
+  if json_is_err(parsed) != 0 || jval_kind(parsed) != JSON_OBJ {
+    jval_free(parsed)
+    return 0
+  }
+  if reg_jobj_has_lit(parsed, "packages") == 0 {
+    jval_free(parsed)
+    return 0
+  }
+  let pkgs = reg_jobj_get_lit(parsed, "packages")
+  if jval_kind(pkgs) != JSON_OBJ {
+    jval_free(parsed)
+    return 0
+  }
+  return parsed
+}
+
+fn reg_save_index(srv: Int, idx: Int) -> Int {
+  let b = buf_with_cap(1024)
+  reg_jw_jval(b, idx, 1, 0)
+  buf_push_byte(b, 10)
+  let data = buf_to_str(b)
+  buf_free(b)
+  let rc = r4_file_write(reg_srv_index_path(srv), data)
+  r4_free(data)
+  return rc
+}
+
+// Returns newly allocated string handle of latest non-yanked semver, or 0 if none.
+fn reg_compute_latest(versions_obj: Int) -> Int {
+  if versions_obj <= 0 || jval_kind(versions_obj) != JSON_OBJ { return 0 }
+  let keys = jobj_keys(versions_obj)
+  let n = vec_len(keys)
+  let active = vec_new()
+  let mut i = 0
+  while i < n {
+    let ver = vec_get(keys, i)
+    let meta = jobj_get(versions_obj, ver)
+    let mut yanked = 0
+    if jval_kind(meta) == JSON_OBJ && reg_jobj_has_lit(meta, "yanked") != 0 {
+      let yv = reg_jobj_get_lit(meta, "yanked")
+      if jval_kind(yv) == JSON_BOOL && jval_as_bool(yv) != 0 { yanked = 1 }
+    }
+    if yanked == 0 {
+      vec_push(active, ver)
+    }
+    i = i + 1
+  }
+  let cnt = vec_len(active)
+  if cnt == 0 {
+    vec_free(active)
+    return 0
+  }
+  reg_sort_str_vec(active, 1)
+  let best = str_from_lit(vec_get(active, cnt - 1))
+  vec_free(active)
+  return best
+}
+
+fn reg_get_sorted_version_keys(versions_obj: Int) -> Int {
+  let out = vec_new()
+  if versions_obj <= 0 || jval_kind(versions_obj) != JSON_OBJ { return out }
+  let keys = jobj_keys(versions_obj)
+  let n = vec_len(keys)
+  let mut i = 0
+  while i < n {
+    vec_push(out, vec_get(keys, i))
+    i = i + 1
+  }
+  reg_sort_str_vec(out, 1)
+  return out
+}
+
+fn reg_get_sorted_pkg_keys(pkgs_obj: Int) -> Int {
+  let out = vec_new()
+  if pkgs_obj <= 0 || jval_kind(pkgs_obj) != JSON_OBJ { return out }
+  let keys = jobj_keys(pkgs_obj)
+  let n = vec_len(keys)
+  let mut i = 0
+  while i < n {
+    vec_push(out, vec_get(keys, i))
+    i = i + 1
+  }
+  reg_sort_str_vec(out, 0)
+  return out
+}
+
+// Writes JSON summary object for a package.
+fn reg_write_pkg_summary(b: Int, name: Int, pkg: Int) -> Int {
+  let desc_lit = "description"
+  let kw_lit = "keywords"
+  let ok_lit = "ownerKeyId"
+  let ver_lit = "versions"
+
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "name")
+  reg_jw_str(b, name)
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "description")
+  let mut wrote_desc = 0
+  if jobj_has(pkg, desc_lit) != 0 {
+    let dv = jobj_get(pkg, desc_lit)
+    if jval_kind(dv) == JSON_STR {
+      reg_jw_str(b, jval_as_str(dv))
+      wrote_desc = 1
+    }
+  }
+  if wrote_desc == 0 { reg_jw_str_lit(b, "") }
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "keywords")
+  if jobj_has(pkg, kw_lit) != 0 && jval_kind(jobj_get(pkg, kw_lit)) == JSON_ARR {
+    reg_jw_jval(b, jobj_get(pkg, kw_lit), 0, 0)
+  } else {
+    reg_buf_push_lit(b, "[]")
+  }
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "ownerKeyId")
+  let mut wrote_ok = 0
+  if jobj_has(pkg, ok_lit) != 0 {
+    let ov = jobj_get(pkg, ok_lit)
+    if jval_kind(ov) == JSON_STR {
+      reg_jw_str(b, jval_as_str(ov))
+      wrote_ok = 1
+    }
+  }
+  if wrote_ok == 0 { reg_buf_push_lit(b, "null") }
+
+  let versions_obj = if jobj_has(pkg, ver_lit) != 0 { jobj_get(pkg, ver_lit) } else { 0 }
+  let latest = reg_compute_latest(versions_obj)
+  let sorted_vers = reg_get_sorted_version_keys(versions_obj)
+  let vcnt = vec_len(sorted_vers)
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "latest")
+  reg_jw_str_or_null(b, latest)
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "versions")
+  buf_push_byte(b, 91)
+  let mut i = 0
+  while i < vcnt {
+    if i > 0 { buf_push_byte(b, 44) }
+    reg_jw_str(b, vec_get(sorted_vers, i))
+    i = i + 1
+  }
+  buf_push_byte(b, 93)
+
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "yankedAll")
+  reg_jw_bool(b, if latest == 0 && vcnt > 0 { 1 } else { 0 })
+  buf_push_byte(b, 125)
+
+  if latest > 0 { r4_free(latest) }
+  vec_free(sorted_vers)
+  r4_free(ver_lit)
+  r4_free(ok_lit)
+  r4_free(kw_lit)
+  r4_free(desc_lit)
+  return 0
+}
+
+// Verify runelle-bundle/v1 bytes against expected name/version.
+// Returns 0 on success, or newly allocated error message string handle on failure.
+fn reg_verify_bundle(archive: Int, expected_name: Int, expected_ver: Int) -> Int {
+  let parsed = json_parse(archive)
+  if json_is_err(parsed) != 0 {
+    jval_free(parsed)
+    return str_from_lit("invalid bundle JSON")
+  }
+  if jval_kind(parsed) != JSON_OBJ {
+    jval_free(parsed)
+    return str_from_lit("bundle must be a JSON object")
+  }
+  let fmt = reg_jobj_get_or_null(parsed, "format")
+  if fmt <= 0 || jval_kind(fmt) != JSON_STR || reg_str_eq_lit(jval_as_str(fmt), "runelle-bundle/v1") == 0 {
+    jval_free(parsed)
+    return str_from_lit("unsupported bundle format")
+  }
+  let bname = reg_jobj_get_or_null(parsed, "name")
+  if bname <= 0 || jval_kind(bname) != JSON_STR || reg_validate_pkg_name(jval_as_str(bname)) == 0 {
+    jval_free(parsed)
+    return str_from_lit("invalid bundle package name")
+  }
+  let bver = reg_jobj_get_or_null(parsed, "version")
+  if bver <= 0 || jval_kind(bver) != JSON_STR || reg_validate_semver(jval_as_str(bver)) == 0 {
+    jval_free(parsed)
+    return str_from_lit("invalid bundle version")
+  }
+  if str_eq(jval_as_str(bname), expected_name) == 0 {
+    jval_free(parsed)
+    return str_from_lit("bundle name does not match route")
+  }
+  if str_eq(jval_as_str(bver), expected_ver) == 0 {
+    jval_free(parsed)
+    return str_from_lit("bundle version does not match route")
+  }
+  let files = reg_jobj_get_or_null(parsed, "files")
+  if files <= 0 || jval_kind(files) != JSON_ARR {
+    jval_free(parsed)
+    return str_from_lit("bundle files array is empty or invalid")
+  }
+  let flen = jarr_len(files)
+  if flen == 0 || flen > REG_MAX_BUNDLE_FILES {
+    jval_free(parsed)
+    return str_from_lit("bundle files array is empty or exceeds limit")
+  }
+
+  let mut prev_path = 0
+  let mut has_manifest = 0
+  let mut err_msg = 0
+  let mut i = 0
+  while i < flen {
+    let entry = jarr_get(files, i)
+    if jval_kind(entry) != JSON_OBJ {
+      err_msg = str_from_lit("bundle file entry must be an object")
+      break
+    }
+    let fpath_v = reg_jobj_get_or_null(entry, "path")
+    if fpath_v <= 0 || jval_kind(fpath_v) != JSON_STR || reg_is_safe_rel_posix_path(jval_as_str(fpath_v)) == 0 {
+      err_msg = str_from_lit("unsafe path in bundle")
+      break
+    }
+    let fpath = jval_as_str(fpath_v)
+    if prev_path > 0 && reg_str_cmp(prev_path, fpath) >= 0 {
+      err_msg = str_from_lit("bundle file paths must be strictly sorted and unique")
+      break
+    }
+    prev_path = fpath
+    let fsha_v = reg_jobj_get_or_null(entry, "sha256")
+    if fsha_v <= 0 || jval_kind(fsha_v) != JSON_STR || reg_is_sha256_hex(jval_as_str(fsha_v)) == 0 {
+      err_msg = str_from_lit("invalid file sha256 in bundle")
+      break
+    }
+    let fb64_v = reg_jobj_get_or_null(entry, "contentBase64")
+    if fb64_v <= 0 || jval_kind(fb64_v) != JSON_STR {
+      err_msg = str_from_lit("missing contentBase64 in bundle")
+      break
+    }
+    let decoded = reg_b64_decode_strict(jval_as_str(fb64_v))
+    if decoded < 0 {
+      err_msg = str_from_lit("non-canonical base64 in bundle")
+      break
+    }
+    let actual_sha = sha256_hex(decoded)
+    r4_free(decoded)
+    let sha_ok = str_eq(actual_sha, jval_as_str(fsha_v))
+    r4_free(actual_sha)
+    if sha_ok == 0 {
+      err_msg = str_from_lit("file sha256 mismatch in bundle")
+      break
+    }
+    if reg_str_eq_lit(fpath, "runelle.pkg") != 0 {
+      has_manifest = 1
+    }
+    i = i + 1
+  }
+  jval_free(parsed)
+  if err_msg > 0 { return err_msg }
+  if has_manifest == 0 {
+    return str_from_lit("bundle missing required runelle.pkg")
+  }
+  return 0
+}
+
+fn reg_blob_path(srv: Int, sha: Int) -> Int {
+  let b = buf_with_cap(r4_len(reg_srv_blobs_dir(srv)) + 72)
+  buf_push_str(b, reg_srv_blobs_dir(srv))
+  buf_push_byte(b, 47)
+  buf_push_str(b, sha)
+  reg_buf_push_lit(b, ".json")
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+// ============================================================================
+// 8. HTTP/1.1 Response Builders & Request Router
+// ============================================================================
+
+fn reg_status_text(code: Int) -> Int {
+  if code == 200 { return "OK" }
+  if code == 201 { return "Created" }
+  if code == 400 { return "Bad Request" }
+  if code == 401 { return "Unauthorized" }
+  if code == 403 { return "Forbidden" }
+  if code == 404 { return "Not Found" }
+  if code == 409 { return "Conflict" }
+  if code == 411 { return "Length Required" }
+  if code == 413 { return "Payload Too Large" }
+  if code == 431 { return "Request Header Fields Too Large" }
+  return "Internal Server Error"
+}
+
+fn reg_resp_append(tx: Int, status: Int, extra_hdrs: Int, body: Int, keep_alive: Int) -> Int {
+  let st_txt = reg_status_text(status)
+  reg_buf_push_lit(tx, "HTTP/1.1 ")
+  buf_push_i32(tx, status)
+  buf_push_byte(tx, 32)
+  buf_push_str(tx, st_txt)
+  r4_free(st_txt)
+  reg_buf_push_lit(tx, "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ")
+  buf_push_i32(tx, r4_len(body))
+  reg_buf_push_lit(tx, "\r\nX-Content-Type-Options: nosniff\r\n")
+  if extra_hdrs > 0 && r4_len(extra_hdrs) > 0 {
+    buf_push_str(tx, extra_hdrs)
+  }
+  if keep_alive != 0 {
+    reg_buf_push_lit(tx, "Connection: keep-alive\r\n\r\n")
+  } else {
+    reg_buf_push_lit(tx, "Connection: close\r\n\r\n")
+  }
+  if r4_len(body) > 0 {
+    buf_push_str(tx, body)
+  }
+  return 0
+}
+
+fn reg_resp_err(tx: Int, status: Int, err_code: Int, msg: Int, keep_alive: Int) -> Int {
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "error")
+  reg_jw_str(b, err_code)
+  buf_push_byte(b, 44)
+  reg_jw_key_lit(b, "message")
+  reg_jw_str(b, msg)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  reg_resp_append(tx, status, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_resp_err_lit(tx: Int, status: Int, err_lit: Int, msg_lit: Int, keep_alive: Int) -> Int {
+  reg_resp_err(tx, status, err_lit, msg_lit, keep_alive)
+  r4_free(err_lit)
+  r4_free(msg_lit)
+  return 0
+}
+
+fn reg_hdr_get(hdrs: Int, name_lit: Int) -> Int {
+  let v = smap_get_or(hdrs, name_lit, 0)
+  r4_free(name_lit)
+  return v
+}
+
+// Match /v1/packages/<name>  -> returns 1 and writes name into out[0]
+// Match /v1/packages/<name>/<ver> -> returns 2 and writes name/ver into out[0..1]
+// Match /v1/packages/<name>/<ver>/archive -> returns 3
+// Match /v1/packages/<name>/<ver>/yank -> returns 4
+// Otherwise returns 0. Returns -1 on invalid percent encoding.
+fn reg_match_pkg_route(pathname: Int, out: Int) -> Int {
+  let prefix = "/v1/packages/"
+  if reg_str_starts_with_at(pathname, 0, prefix) == 0 {
+    r4_free(prefix)
+    return 0
+  }
+  let plen = r4_len(prefix)
+  r4_free(prefix)
+  let n = r4_len(pathname)
+  if plen >= n { return 0 }
+
+  let s1 = reg_str_find_byte_from(pathname, 47, plen)
+  if s1 < 0 {
+    let seg0 = reg_url_decode_slice(pathname, plen, n, 0)
+    if seg0 < 0 { return -1 }
+    r4_set32(out, 0, seg0)
+    return 1
+  }
+  let seg0 = reg_url_decode_slice(pathname, plen, s1, 0)
+  if seg0 < 0 { return -1 }
+  let p2 = s1 + 1
+  let s2 = reg_str_find_byte_from(pathname, 47, p2)
+  if s2 < 0 {
+    let seg1 = reg_url_decode_slice(pathname, p2, n, 0)
+    if seg1 < 0 { r4_free(seg0) return -1 }
+    r4_set32(out, 0, seg0)
+    r4_set32(out, 1, seg1)
+    return 2
+  }
+  let seg1 = reg_url_decode_slice(pathname, p2, s2, 0)
+  if seg1 < 0 { r4_free(seg0) return -1 }
+  let p3 = s2 + 1
+  let s3 = reg_str_find_byte_from(pathname, 47, p3)
+  if s3 >= 0 {
+    r4_free(seg0) r4_free(seg1)
+    return 0
+  }
+  let seg2 = str_slice(pathname, p3, n)
+  let mut kind = 0
+  if reg_str_eq_lit(seg2, "archive") != 0 { kind = 3 }
+  else if reg_str_eq_lit(seg2, "yank") != 0 { kind = 4 }
+  r4_free(seg2)
+  if kind == 0 {
+    r4_free(seg0) r4_free(seg1)
+    return 0
+  }
+  r4_set32(out, 0, seg0)
+  r4_set32(out, 1, seg1)
+  return kind
+}
+
+fn reg_extract_search_q(raw_search: Int) -> Int {
+  let n = r4_len(raw_search)
+  let mut pos = 0
+  while pos < n {
+    let mut amp = reg_str_find_byte_from(raw_search, 38, pos)
+    if amp < 0 { amp = n }
+    let eq = reg_str_find_byte_from(raw_search, 61, pos)
+    if eq >= 0 && eq < amp {
+      if eq - pos == 1 && r4_get8(raw_search, pos) == 113 {
+        let dec = reg_url_decode_slice(raw_search, eq + 1, amp, 1)
+        if dec < 0 { return r4_alloc(0) }
+        let trimmed = reg_str_trim(dec)
+        r4_free(dec)
+        return trimmed
+      }
+    }
+    pos = amp + 1
+  }
+  return r4_alloc(0)
+}
+
+fn reg_pkg_matches_query(name: Int, pkg: Int, needle_lower: Int) -> Int {
+  if r4_len(needle_lower) == 0 { return 1 }
+  if reg_str_contains_ci(name, needle_lower) != 0 { return 1 }
+  if reg_jobj_has_lit(pkg, "description") != 0 {
+    let dv = reg_jobj_get_lit(pkg, "description")
+    if jval_kind(dv) == JSON_STR && reg_str_contains_ci(jval_as_str(dv), needle_lower) != 0 {
+      return 1
+    }
+  }
+  if reg_jobj_has_lit(pkg, "keywords") != 0 {
+    let kv = reg_jobj_get_lit(pkg, "keywords")
+    if jval_kind(kv) == JSON_ARR {
+      let kn = jarr_len(kv)
+      let mut i = 0
+      while i < kn {
+        let item = jarr_get(kv, i)
+        if jval_kind(item) == JSON_STR && reg_str_contains_ci(jval_as_str(item), needle_lower) != 0 {
+          return 1
+        }
+        i = i + 1
+      }
+    }
+  }
+  return 0
+}
+
+fn reg_handle_get_health(srv: Int, tx: Int, keep_alive: Int) -> Int {
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  let pkeys = jobj_keys(pkgs)
+  let pcnt = vec_len(pkeys)
+  let mut vcnt = 0
+  let mut i = 0
+  while i < pcnt {
+    let pkg = jobj_get(pkgs, vec_get(pkeys, i))
+    if jval_kind(pkg) == JSON_OBJ && reg_jobj_has_lit(pkg, "versions") != 0 {
+      let vo = reg_jobj_get_lit(pkg, "versions")
+      if jval_kind(vo) == JSON_OBJ {
+        vcnt = vcnt + jobj_len(vo)
+      }
+    }
+    i = i + 1
+  }
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "ok") reg_jw_bool(b, 1)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "protocol") reg_jw_str_lit(b, "runelle-registry/v1")
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "packages") buf_push_i32(b, pcnt)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "versions") buf_push_i32(b, vcnt)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "requireSignature") reg_jw_bool(b, reg_srv_req_sig(srv))
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  jval_free(idx)
+  reg_resp_append(tx, 200, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_handle_get_index(srv: Int, tx: Int, keep_alive: Int) -> Int {
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  let sorted = reg_get_sorted_pkg_keys(pkgs)
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "protocol") reg_jw_str_lit(b, "runelle-registry/v1")
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "packages")
+  buf_push_byte(b, 91)
+  let n = vec_len(sorted)
+  let mut i = 0
+  while i < n {
+    let name = vec_get(sorted, i)
+    let pkg = jobj_get(pkgs, name)
+    if jval_kind(pkg) == JSON_OBJ {
+      if i > 0 { buf_push_byte(b, 44) }
+      reg_write_pkg_summary(b, name, pkg)
+    }
+    i = i + 1
+  }
+  buf_push_byte(b, 93)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  vec_free(sorted)
+  jval_free(idx)
+  reg_resp_append(tx, 200, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_handle_get_search(srv: Int, raw_search: Int, tx: Int, keep_alive: Int) -> Int {
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let query = reg_extract_search_q(raw_search)
+  let needle = reg_str_lower(query)
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  let sorted = reg_get_sorted_pkg_keys(pkgs)
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "protocol") reg_jw_str_lit(b, "runelle-registry/v1")
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "query") reg_jw_str(b, query)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "results")
+  buf_push_byte(b, 91)
+  let n = vec_len(sorted)
+  let mut emitted = 0
+  let mut i = 0
+  while i < n {
+    let name = vec_get(sorted, i)
+    let pkg = jobj_get(pkgs, name)
+    if jval_kind(pkg) == JSON_OBJ && reg_pkg_matches_query(name, pkg, needle) != 0 {
+      if emitted > 0 { buf_push_byte(b, 44) }
+      reg_write_pkg_summary(b, name, pkg)
+      emitted = emitted + 1
+    }
+    i = i + 1
+  }
+  buf_push_byte(b, 93)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  vec_free(sorted)
+  r4_free(needle)
+  r4_free(query)
+  jval_free(idx)
+  reg_resp_append(tx, 200, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_handle_get_pkg(srv: Int, name: Int, tx: Int, keep_alive: Int) -> Int {
+  if reg_validate_pkg_name(name) == 0 {
+    return reg_resp_err_lit(tx, 400, "invalid_package_name", "Invalid package name", keep_alive)
+  }
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  if jobj_has(pkgs, name) == 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 404, "not_found", "Package not found", keep_alive)
+  }
+  let pkg = jobj_get(pkgs, name)
+  let versions_obj = reg_jobj_get_or_null(pkg, "versions")
+  let latest = reg_compute_latest(versions_obj)
+  let sorted_vers = reg_get_sorted_version_keys(versions_obj)
+
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "name") reg_jw_str(b, name)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "description")
+  let dv = reg_jobj_get_or_null(pkg, "description")
+  if dv > 0 && jval_kind(dv) == JSON_STR { reg_jw_str(b, jval_as_str(dv)) } else { reg_jw_str_lit(b, "") }
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "keywords")
+  let kv = reg_jobj_get_or_null(pkg, "keywords")
+  if kv > 0 && jval_kind(kv) == JSON_ARR { reg_jw_jval(b, kv, 0, 0) } else { reg_buf_push_lit(b, "[]") }
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "ownerKeyId")
+  let ov = reg_jobj_get_or_null(pkg, "ownerKeyId")
+  if ov > 0 && jval_kind(ov) == JSON_STR { reg_jw_str(b, jval_as_str(ov)) } else { reg_buf_push_lit(b, "null") }
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "latest")
+  reg_jw_str_or_null(b, latest)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "versions")
+  buf_push_byte(b, 123)
+  let vcnt = vec_len(sorted_vers)
+  let mut i = 0
+  while i < vcnt {
+    let ver = vec_get(sorted_vers, i)
+    if i > 0 { buf_push_byte(b, 44) }
+    reg_jw_str(b, ver)
+    buf_push_byte(b, 58)
+    reg_jw_jval(b, jobj_get(versions_obj, ver), 0, 0)
+    i = i + 1
+  }
+  buf_push_byte(b, 125)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  vec_free(sorted_vers)
+  if latest > 0 { r4_free(latest) }
+  jval_free(idx)
+  reg_resp_append(tx, 200, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_handle_get_archive(srv: Int, name: Int, ver: Int, tx: Int, keep_alive: Int) -> Int {
+  if reg_validate_pkg_name(name) == 0 || reg_validate_semver(ver) == 0 {
+    return reg_resp_err_lit(tx, 400, "invalid_coordinates", "Invalid package name or semver", keep_alive)
+  }
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  if jobj_has(pkgs, name) == 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 404, "not_found", "Version not found", keep_alive)
+  }
+  let pkg = jobj_get(pkgs, name)
+  let versions_obj = reg_jobj_get_or_null(pkg, "versions")
+  if versions_obj <= 0 || jobj_has(versions_obj, ver) == 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 404, "not_found", "Version not found", keep_alive)
+  }
+  let vmeta = jobj_get(versions_obj, ver)
+  let sha_v = reg_jobj_get_or_null(vmeta, "sha256")
+  if sha_v <= 0 || jval_kind(sha_v) != JSON_STR || reg_is_sha256_hex(jval_as_str(sha_v)) == 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 500, "corrupt_blob", "Stored blob metadata invalid", keep_alive)
+  }
+  let sha = jval_as_str(sha_v)
+  let bp = reg_blob_path(srv, sha)
+  if r4_file_exists(bp) == 0 {
+    r4_free(bp)
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 500, "missing_blob", "Content-addressed blob missing", keep_alive)
+  }
+  let data = r4_file_read(bp)
+  r4_free(bp)
+  if data < 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 500, "missing_blob", "Unable to read blob", keep_alive)
+  }
+  let actual_sha = sha256_hex(data)
+  let ok_sha = str_eq(actual_sha, sha)
+  r4_free(actual_sha)
+  if ok_sha == 0 {
+    r4_free(data)
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 500, "corrupt_blob", "Stored blob integrity mismatch", keep_alive)
+  }
+  let hb = buf_new()
+  reg_buf_push_lit(hb, "X-Runelle-SHA256: ")
+  buf_push_str(hb, sha)
+  reg_buf_push_lit(hb, "\r\nX-Runelle-Yanked: ")
+  let yv = reg_jobj_get_or_null(vmeta, "yanked")
+  if yv > 0 && jval_kind(yv) == JSON_BOOL && jval_as_bool(yv) != 0 {
+    reg_buf_push_lit(hb, "true\r\n")
+  } else {
+    reg_buf_push_lit(hb, "false\r\n")
+  }
+  let sv = reg_jobj_get_or_null(vmeta, "signature")
+  if sv > 0 && jval_kind(sv) == JSON_STR && r4_len(jval_as_str(sv)) > 0 {
+    reg_buf_push_lit(hb, "X-Runelle-Signature: ")
+    buf_push_str(hb, jval_as_str(sv))
+    reg_buf_push_lit(hb, "\r\n")
+  }
+  let pv = reg_jobj_get_or_null(vmeta, "publicKey")
+  if pv > 0 && jval_kind(pv) == JSON_STR && r4_len(jval_as_str(pv)) > 0 {
+    reg_buf_push_lit(hb, "X-Runelle-Public-Key: ")
+    buf_push_str(hb, jval_as_str(pv))
+    reg_buf_push_lit(hb, "\r\n")
+  }
+  let kv = reg_jobj_get_or_null(vmeta, "keyId")
+  if kv > 0 && jval_kind(kv) == JSON_STR && r4_len(jval_as_str(kv)) > 0 {
+    reg_buf_push_lit(hb, "X-Runelle-Key-Id: ")
+    buf_push_str(hb, jval_as_str(kv))
+    reg_buf_push_lit(hb, "\r\n")
+  }
+  let eh = buf_to_str(hb)
+  buf_free(hb)
+  reg_resp_append(tx, 200, eh, data, keep_alive)
+  r4_free(eh)
+  r4_free(data)
+  jval_free(idx)
+  return 0
+}
+
+fn reg_opt_nonempty_str(v: Int) -> Int {
+  if v <= 0 || jval_kind(v) != JSON_STR { return 0 }
+  let tr = reg_str_trim(jval_as_str(v))
+  if r4_len(tr) == 0 {
+    r4_free(tr)
+    return 0
+  }
+  return tr
+}
+
+fn reg_hdr_nonempty_str(hdrs: Int, name_lit: Int) -> Int {
+  let v = reg_hdr_get(hdrs, name_lit)
+  if v <= 0 { return 0 }
+  let tr = reg_str_trim(v)
+  if r4_len(tr) == 0 {
+    r4_free(tr)
+    return 0
+  }
+  return tr
+}
+
+fn reg_handle_put_pkg(srv: Int, name: Int, ver: Int, hdrs: Int, raw_body: Int, tx: Int, keep_alive: Int) -> Int {
+  if reg_validate_pkg_name(name) == 0 {
+    return reg_resp_err_lit(tx, 400, "invalid_package_name", "Invalid package name", keep_alive)
+  }
+  if reg_validate_semver(ver) == 0 {
+    return reg_resp_err_lit(tx, 400, "invalid_version", "Invalid semver", keep_alive)
+  }
+  let parsed = json_parse(raw_body)
+  if json_is_err(parsed) != 0 || jval_kind(parsed) != JSON_OBJ {
+    jval_free(parsed)
+    return reg_resp_err_lit(tx, 400, "invalid_json", "Request body must be valid JSON", keep_alive)
+  }
+
+  let mut archive = 0
+  let mut declared_sha = 0
+  let mut sig_s = 0
+  let mut pub_s = 0
+  let mut desc_s = r4_alloc(0)
+  let kw_arr = jarr_new()
+  let mut has_kw = 0
+
+  let fmt_v = reg_jobj_get_or_null(parsed, "format")
+  let arch_v = reg_jobj_get_or_null(parsed, "archive")
+  if fmt_v > 0 && jval_kind(fmt_v) == JSON_STR && reg_str_eq_lit(jval_as_str(fmt_v), "runelle-bundle/v1") != 0 {
+    archive = str_from_lit(raw_body)
+    declared_sha = reg_hdr_nonempty_str(hdrs, "x-runelle-sha256")
+    sig_s = reg_hdr_nonempty_str(hdrs, "x-runelle-signature")
+    pub_s = reg_hdr_nonempty_str(hdrs, "x-runelle-public-key")
+  } else if arch_v > 0 && jval_kind(arch_v) == JSON_STR {
+    archive = str_from_lit(jval_as_str(arch_v))
+    let sha_v = reg_jobj_get_or_null(parsed, "sha256")
+    if sha_v > 0 && jval_kind(sha_v) == JSON_STR && r4_len(jval_as_str(sha_v)) > 0 {
+      declared_sha = str_from_lit(jval_as_str(sha_v))
+    } else {
+      declared_sha = reg_hdr_nonempty_str(hdrs, "x-runelle-sha256")
+    }
+    let sv = reg_jobj_get_or_null(parsed, "signature")
+    if sv > 0 && jval_kind(sv) != JSON_NULL {
+      sig_s = reg_opt_nonempty_str(sv)
+    } else {
+      sig_s = reg_hdr_nonempty_str(hdrs, "x-runelle-signature")
+    }
+    let pv = reg_jobj_get_or_null(parsed, "publicKey")
+    if pv > 0 && jval_kind(pv) != JSON_NULL {
+      pub_s = reg_opt_nonempty_str(pv)
+    } else {
+      pub_s = reg_hdr_nonempty_str(hdrs, "x-runelle-public-key")
+    }
+    let dv = reg_jobj_get_or_null(parsed, "description")
+    if dv > 0 && jval_kind(dv) == JSON_STR {
+      r4_free(desc_s)
+      desc_s = reg_str_slice_clamp(jval_as_str(dv), 500)
+    }
+    let kv = reg_jobj_get_or_null(parsed, "keywords")
+    if kv > 0 && jval_kind(kv) == JSON_ARR {
+      let kn = jarr_len(kv)
+      let mut i = 0
+      while i < kn && jarr_len(kw_arr) < 16 {
+        let item = jarr_get(kv, i)
+        if jval_kind(item) == JSON_STR {
+          let tr = reg_str_trim(jval_as_str(item))
+          if r4_len(tr) > 0 {
+            let cl = reg_str_slice_clamp(tr, 64)
+            jarr_push(kw_arr, jval_str(cl))
+            r4_free(cl)
+            has_kw = 1
+          }
+          r4_free(tr)
+        }
+        i = i + 1
+      }
+    }
+  } else {
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    jval_free(parsed)
+    return reg_resp_err_lit(tx, 400, "invalid_payload", "Expected bundle JSON or { archive, sha256 } envelope", keep_alive)
+  }
+  jval_free(parsed)
+
+  let computed_sha = sha256_hex(archive)
+  let sha_ok = if declared_sha > 0 && reg_is_sha256_hex(declared_sha) != 0 && str_eq(declared_sha, computed_sha) != 0 { 1 } else { 0 }
+  if declared_sha > 0 { r4_free(declared_sha) }
+  if sha_ok == 0 {
+    r4_free(computed_sha)
+    if sig_s > 0 { r4_free(sig_s) }
+    if pub_s > 0 { r4_free(pub_s) }
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return reg_resp_err_lit(tx, 400, "sha256_mismatch", "Declared SHA-256 does not match computed digest", keep_alive)
+  }
+
+  let berr = reg_verify_bundle(archive, name, ver)
+  if berr > 0 {
+    let err_lit = "invalid_bundle"
+    reg_resp_err(tx, 400, err_lit, berr, keep_alive)
+    r4_free(err_lit)
+    r4_free(berr)
+    r4_free(computed_sha)
+    if sig_s > 0 { r4_free(sig_s) }
+    if pub_s > 0 { r4_free(pub_s) }
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return 0
+  }
+
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    r4_free(computed_sha)
+    if sig_s > 0 { r4_free(sig_s) }
+    if pub_s > 0 { r4_free(pub_s) }
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  let existing_pkg = if jobj_has(pkgs, name) != 0 { jobj_get(pkgs, name) } else { 0 }
+  if existing_pkg > 0 {
+    let evo = reg_jobj_get_or_null(existing_pkg, "versions")
+    if evo > 0 && jobj_has(evo, ver) != 0 {
+      jval_free(idx)
+      r4_free(computed_sha)
+      if sig_s > 0 { r4_free(sig_s) }
+      if pub_s > 0 { r4_free(pub_s) }
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 409, "immutable_version", "Package version already exists and is immutable", keep_alive)
+    }
+  }
+
+  let has_sig = if sig_s > 0 { 1 } else { 0 }
+  let has_pub = if pub_s > 0 { 1 } else { 0 }
+  if has_sig != has_pub {
+    jval_free(idx)
+    r4_free(computed_sha)
+    if sig_s > 0 { r4_free(sig_s) }
+    if pub_s > 0 { r4_free(pub_s) }
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return reg_resp_err_lit(tx, 400, "incomplete_signature", "Both signature and publicKey must be provided together", keep_alive)
+  }
+
+  let trusted = reg_srv_trusted(srv)
+  let trusted_cnt = smap_len(trusted)
+  if (reg_srv_req_sig(srv) != 0 || trusted_cnt > 0) && has_sig == 0 {
+    jval_free(idx)
+    r4_free(computed_sha)
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return reg_resp_err_lit(tx, 401, "signature_required", "This registry requires Ed25519-signed publishes", keep_alive)
+  }
+
+  let mut owner_key = 0
+  if existing_pkg > 0 {
+    let ov = reg_jobj_get_or_null(existing_pkg, "ownerKeyId")
+    if ov > 0 && jval_kind(ov) == JSON_STR && r4_len(jval_as_str(ov)) > 0 {
+      owner_key = jval_as_str(ov)
+    }
+  }
+
+  let mut key_id = 0
+  let mut stored_pub = 0
+  let mut stored_sig = 0
+  if has_sig != 0 {
+    let pk = reg_parse_ed25519_pubkey(pub_s)
+    r4_free(pub_s)
+    pub_s = 0
+    if pk == 0 {
+      jval_free(idx)
+      r4_free(computed_sha)
+      r4_free(sig_s)
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 403, "invalid_public_key", "Invalid Ed25519 SPKI public key", keep_alive)
+    }
+    let sig_raw = reg_b64_decode_loose(sig_s)
+    let mut sig_ok = 0
+    if sig_raw > 0 && r4_len(sig_raw) == 64 {
+      sig_ok = reg_ed25519_verify(reg_srv_ed_ctx(srv), r4_get32(pk, 0), archive, sig_raw)
+    }
+    if sig_raw > 0 { r4_free(sig_raw) }
+    if sig_ok == 0 {
+      reg_pubkey_free(pk)
+      jval_free(idx)
+      r4_free(computed_sha)
+      r4_free(sig_s)
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 403, "invalid_signature", "Ed25519 signature verification failed", keep_alive)
+    }
+    let kid = r4_get32(pk, 3)
+    if trusted_cnt > 0 && smap_has(trusted, kid) == 0 {
+      reg_pubkey_free(pk)
+      jval_free(idx)
+      r4_free(computed_sha)
+      r4_free(sig_s)
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 403, "untrusted_key", "Signing key is not trusted", keep_alive)
+    }
+    if owner_key > 0 && str_eq(owner_key, kid) == 0 {
+      reg_pubkey_free(pk)
+      jval_free(idx)
+      r4_free(computed_sha)
+      r4_free(sig_s)
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 403, "owner_key_mismatch", "Package owner key mismatch", keep_alive)
+    }
+    key_id = str_from_lit(kid)
+    stored_pub = str_from_lit(r4_get32(pk, 2))
+    stored_sig = sig_s
+    sig_s = 0
+    reg_pubkey_free(pk)
+  } else if owner_key > 0 {
+    jval_free(idx)
+    r4_free(computed_sha)
+    r4_free(archive)
+    jval_free(kw_arr)
+    r4_free(desc_s)
+    return reg_resp_err_lit(tx, 403, "owner_key_required", "Package requires signature from owner key", keep_alive)
+  }
+
+  let bp = reg_blob_path(srv, computed_sha)
+  if r4_file_exists(bp) == 0 {
+    if r4_file_write(bp, archive) != 0 {
+      r4_free(bp)
+      if key_id > 0 { r4_free(key_id) }
+      if stored_pub > 0 { r4_free(stored_pub) }
+      if stored_sig > 0 { r4_free(stored_sig) }
+      jval_free(idx)
+      r4_free(computed_sha)
+      r4_free(archive)
+      jval_free(kw_arr)
+      r4_free(desc_s)
+      return reg_resp_err_lit(tx, 500, "internal_error", "Failed to persist bundle blob", keep_alive)
+    }
+  }
+  r4_free(bp)
+
+  let arch_len = r4_len(archive)
+  r4_free(archive)
+
+  let mut target_pkg = existing_pkg
+  if target_pkg <= 0 {
+    target_pkg = jobj_new()
+    reg_jobj_set_lit(target_pkg, "description", jval_str(desc_s))
+    reg_jobj_set_lit(target_pkg, "keywords", kw_arr)
+    if key_id > 0 { reg_jobj_set_lit(target_pkg, "ownerKeyId", jval_str(key_id)) }
+    else { reg_jobj_set_lit(target_pkg, "ownerKeyId", jval_null()) }
+    reg_jobj_set_lit(target_pkg, "versions", jobj_new())
+    jobj_set(pkgs, name, target_pkg)
+  } else {
+    if r4_len(desc_s) > 0 {
+      reg_jobj_set_lit(target_pkg, "description", jval_str(desc_s))
+    }
+    if has_kw != 0 {
+      reg_jobj_set_lit(target_pkg, "keywords", kw_arr)
+    } else {
+      jval_free(kw_arr)
+    }
+    if owner_key == 0 && key_id > 0 {
+      reg_jobj_set_lit(target_pkg, "ownerKeyId", jval_str(key_id))
+    }
+  }
+  r4_free(desc_s)
+
+  let vmeta = jobj_new()
+  reg_jobj_set_lit(vmeta, "sha256", jval_str(computed_sha))
+  reg_jobj_set_lit(vmeta, "sizeBytes", jval_int(arch_len))
+  reg_jobj_set_lit(vmeta, "publishedAt", reg_jval_str_lit("1970-01-01T00:00:00.000Z"))
+  reg_jobj_set_lit(vmeta, "yanked", jval_bool(0))
+  reg_jobj_set_lit(vmeta, "yankReason", jval_null())
+  reg_jobj_set_lit(vmeta, "signed", jval_bool(if stored_sig > 0 { 1 } else { 0 }))
+  if key_id > 0 { reg_jobj_set_lit(vmeta, "keyId", jval_str(key_id)) }
+  else { reg_jobj_set_lit(vmeta, "keyId", jval_null()) }
+  if stored_pub > 0 { reg_jobj_set_lit(vmeta, "publicKey", jval_str(stored_pub)) }
+  else { reg_jobj_set_lit(vmeta, "publicKey", jval_null()) }
+  if stored_sig > 0 { reg_jobj_set_lit(vmeta, "signature", jval_str(stored_sig)) }
+  else { reg_jobj_set_lit(vmeta, "signature", jval_null()) }
+
+  let target_vers = reg_jobj_get_lit(target_pkg, "versions")
+  jobj_set(target_vers, ver, vmeta)
+  let save_rc = reg_save_index(srv, idx)
+  jval_free(idx)
+
+  if save_rc != 0 {
+    if key_id > 0 { r4_free(key_id) }
+    if stored_pub > 0 { r4_free(stored_pub) }
+    if stored_sig > 0 { r4_free(stored_sig) }
+    r4_free(computed_sha)
+    return reg_resp_err_lit(tx, 500, "internal_error", "Failed to save registry index.json", keep_alive)
+  }
+
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "ok") reg_jw_bool(b, 1)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "name") reg_jw_str(b, name)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "version") reg_jw_str(b, ver)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "sha256") reg_jw_str(b, computed_sha)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "signed") reg_jw_bool(b, if stored_sig > 0 { 1 } else { 0 })
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "keyId") reg_jw_str_or_null(b, key_id)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "sizeBytes") buf_push_i32(b, arch_len)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+
+  if key_id > 0 { r4_free(key_id) }
+  if stored_pub > 0 { r4_free(stored_pub) }
+  if stored_sig > 0 { r4_free(stored_sig) }
+  r4_free(computed_sha)
+
+  reg_resp_append(tx, 201, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_handle_post_yank(srv: Int, name: Int, ver: Int, hdrs: Int, raw_body: Int, tx: Int, keep_alive: Int) -> Int {
+  if reg_validate_pkg_name(name) == 0 || reg_validate_semver(ver) == 0 {
+    return reg_resp_err_lit(tx, 400, "invalid_coordinates", "Invalid package name or semver", keep_alive)
+  }
+  if r4_len(raw_body) > REG_MAX_YANK_BYTES {
+    return reg_resp_err_lit(tx, 413, "payload_too_large", "request body exceeds maximum size", keep_alive)
+  }
+  let mut parsed = 0
+  if r4_len(raw_body) > 0 {
+    parsed = json_parse(raw_body)
+    if json_is_err(parsed) != 0 || jval_kind(parsed) != JSON_OBJ {
+      jval_free(parsed)
+      return reg_resp_err_lit(tx, 400, "invalid_json", "Request body must be valid JSON", keep_alive)
+    }
+  } else {
+    parsed = jobj_new()
+  }
+
+  let idx = reg_load_index(srv)
+  if idx <= 0 {
+    jval_free(parsed)
+    return reg_resp_err_lit(tx, 500, "internal_error", "corrupt registry index.json", keep_alive)
+  }
+  let pkgs = reg_jobj_get_lit(idx, "packages")
+  if jobj_has(pkgs, name) == 0 {
+    jval_free(idx) jval_free(parsed)
+    return reg_resp_err_lit(tx, 404, "not_found", "Version not found", keep_alive)
+  }
+  let pkg = jobj_get(pkgs, name)
+  let versions_obj = reg_jobj_get_or_null(pkg, "versions")
+  if versions_obj <= 0 || jobj_has(versions_obj, ver) == 0 {
+    jval_free(idx) jval_free(parsed)
+    return reg_resp_err_lit(tx, 404, "not_found", "Version not found", keep_alive)
+  }
+  let vmeta = jobj_get(versions_obj, ver)
+
+  let mut unyank = 0
+  let uv = reg_jobj_get_or_null(parsed, "unyank")
+  if uv > 0 && jval_kind(uv) == JSON_BOOL && jval_as_bool(uv) != 0 {
+    unyank = 1
+  }
+
+  let mut sig_s = 0
+  let sv = reg_jobj_get_or_null(parsed, "signature")
+  if sv > 0 && jval_kind(sv) != JSON_NULL {
+    sig_s = reg_opt_nonempty_str(sv)
+  } else {
+    sig_s = reg_hdr_nonempty_str(hdrs, "x-runelle-signature")
+  }
+
+  let mut pub_s = 0
+  let pv = reg_jobj_get_or_null(parsed, "publicKey")
+  if pv > 0 && jval_kind(pv) != JSON_NULL {
+    pub_s = reg_opt_nonempty_str(pv)
+  } else {
+    pub_s = reg_hdr_nonempty_str(hdrs, "x-runelle-public-key")
+    if pub_s == 0 {
+      let vpv = reg_jobj_get_or_null(vmeta, "publicKey")
+      if vpv > 0 && jval_kind(vpv) == JSON_STR && r4_len(jval_as_str(vpv)) > 0 {
+        pub_s = str_from_lit(jval_as_str(vpv))
+      }
+    }
+  }
+
+  let mut reason_s = 0
+  let rv = reg_jobj_get_or_null(parsed, "reason")
+  if rv > 0 && jval_kind(rv) == JSON_STR {
+    reason_s = reg_str_slice_clamp(jval_as_str(rv), 256)
+  }
+  jval_free(parsed)
+
+  let trusted = reg_srv_trusted(srv)
+  let trusted_cnt = smap_len(trusted)
+  let has_sig = if sig_s > 0 { 1 } else { 0 }
+  if (reg_srv_req_sig(srv) != 0 || trusted_cnt > 0) && has_sig == 0 {
+    if pub_s > 0 { r4_free(pub_s) }
+    if reason_s > 0 { r4_free(reason_s) }
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 401, "signature_required", "Yank requires Ed25519 signature", keep_alive)
+  }
+
+  let mut owner_key = 0
+  let ov = reg_jobj_get_or_null(pkg, "ownerKeyId")
+  if ov > 0 && jval_kind(ov) == JSON_STR && r4_len(jval_as_str(ov)) > 0 {
+    owner_key = jval_as_str(ov)
+  }
+  if has_sig == 0 && owner_key > 0 {
+    if pub_s > 0 { r4_free(pub_s) }
+    if reason_s > 0 { r4_free(reason_s) }
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 403, "owner_key_required", "Package requires yank signature from owner key", keep_alive)
+  }
+
+  if has_sig != 0 {
+    if pub_s == 0 {
+      r4_free(sig_s)
+      if reason_s > 0 { r4_free(reason_s) }
+      jval_free(idx)
+      return reg_resp_err_lit(tx, 400, "missing_public_key", "Missing publicKey for yank verification", keep_alive)
+    }
+    let pk = reg_parse_ed25519_pubkey(pub_s)
+    r4_free(pub_s)
+    pub_s = 0
+    if pk == 0 {
+      r4_free(sig_s)
+      if reason_s > 0 { r4_free(reason_s) }
+      jval_free(idx)
+      return reg_resp_err_lit(tx, 403, "invalid_public_key", "Invalid Ed25519 SPKI public key", keep_alive)
+    }
+    let mb = buf_new()
+    if unyank != 0 { reg_buf_push_lit(mb, "unyank:") } else { reg_buf_push_lit(mb, "yank:") }
+    buf_push_str(mb, name)
+    buf_push_byte(mb, 64)
+    buf_push_str(mb, ver)
+    let action_msg = buf_to_str(mb)
+    buf_free(mb)
+    let sig_raw = reg_b64_decode_loose(sig_s)
+    r4_free(sig_s)
+    sig_s = 0
+    let mut sig_ok = 0
+    if sig_raw > 0 && r4_len(sig_raw) == 64 {
+      sig_ok = reg_ed25519_verify(reg_srv_ed_ctx(srv), r4_get32(pk, 0), action_msg, sig_raw)
+    }
+    if sig_raw > 0 { r4_free(sig_raw) }
+    r4_free(action_msg)
+    if sig_ok == 0 {
+      reg_pubkey_free(pk)
+      if reason_s > 0 { r4_free(reason_s) }
+      jval_free(idx)
+      return reg_resp_err_lit(tx, 403, "invalid_signature", "Ed25519 yank signature verification failed", keep_alive)
+    }
+    let kid = r4_get32(pk, 3)
+    if owner_key > 0 && str_eq(owner_key, kid) == 0 {
+      reg_pubkey_free(pk)
+      if reason_s > 0 { r4_free(reason_s) }
+      jval_free(idx)
+      return reg_resp_err_lit(tx, 403, "owner_key_mismatch", "Yank signature does not match owner key", keep_alive)
+    }
+    if trusted_cnt > 0 && smap_has(trusted, kid) == 0 {
+      reg_pubkey_free(pk)
+      if reason_s > 0 { r4_free(reason_s) }
+      jval_free(idx)
+      return reg_resp_err_lit(tx, 403, "untrusted_key", "Key is not trusted", keep_alive)
+    }
+    reg_pubkey_free(pk)
+  } else if pub_s > 0 {
+    r4_free(pub_s)
+  }
+
+  let new_yanked = if unyank != 0 { 0 } else { 1 }
+  reg_jobj_set_lit(vmeta, "yanked", jval_bool(new_yanked))
+  if new_yanked != 0 && reason_s > 0 {
+    reg_jobj_set_lit(vmeta, "yankReason", jval_str(reason_s))
+  } else {
+    reg_jobj_set_lit(vmeta, "yankReason", jval_null())
+  }
+  if reason_s > 0 { r4_free(reason_s) }
+
+  let save_rc = reg_save_index(srv, idx)
+  if save_rc != 0 {
+    jval_free(idx)
+    return reg_resp_err_lit(tx, 500, "internal_error", "Failed to save registry index.json", keep_alive)
+  }
+  let latest = reg_compute_latest(versions_obj)
+  jval_free(idx)
+
+  let b = buf_new()
+  buf_push_byte(b, 123)
+  reg_jw_key_lit(b, "ok") reg_jw_bool(b, 1)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "name") reg_jw_str(b, name)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "version") reg_jw_str(b, ver)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "yanked") reg_jw_bool(b, new_yanked)
+  buf_push_byte(b, 44) reg_jw_key_lit(b, "latest") reg_jw_str_or_null(b, latest)
+  buf_push_byte(b, 125)
+  let body = buf_to_str(b)
+  buf_free(b)
+  if latest > 0 { r4_free(latest) }
+  reg_resp_append(tx, 200, 0, body, keep_alive)
+  r4_free(body)
+  return 0
+}
+
+fn reg_dispatch_request(srv: Int, method: Int, raw_url: Int, hdrs: Int, body: Int, tx: Int, keep_alive: Int) -> Int {
+  let qpos = reg_str_find_byte_from(raw_url, 63, 0)
+  let raw_path = if qpos >= 0 { str_slice(raw_url, 0, qpos) } else { str_from_lit(raw_url) }
+  let raw_search = if qpos >= 0 { str_slice(raw_url, qpos + 1, r4_len(raw_url)) } else { r4_alloc(0) }
+
+  if reg_has_unsafe_raw_path(raw_path) != 0 {
+    r4_free(raw_search)
+    r4_free(raw_path)
+    return reg_resp_err_lit(tx, 400, "invalid_path", "Unsafe URL path rejected", keep_alive)
+  }
+
+  let is_get = reg_str_eq_lit(method, "GET")
+  let is_put = reg_str_eq_lit(method, "PUT")
+  let is_post = reg_str_eq_lit(method, "POST")
+
+  if is_get != 0 {
+    if reg_str_eq_lit(raw_path, "/v1/health") != 0 || reg_str_eq_lit(raw_path, "/health") != 0 {
+      r4_free(raw_search) r4_free(raw_path)
+      return reg_handle_get_health(srv, tx, keep_alive)
+    }
+    if reg_str_eq_lit(raw_path, "/v1/index") != 0 || reg_str_eq_lit(raw_path, "/v1/packages") != 0 {
+      r4_free(raw_search) r4_free(raw_path)
+      return reg_handle_get_index(srv, tx, keep_alive)
+    }
+    if reg_str_eq_lit(raw_path, "/v1/search") != 0 {
+      let rc = reg_handle_get_search(srv, raw_search, tx, keep_alive)
+      r4_free(raw_search) r4_free(raw_path)
+      return rc
+    }
+  }
+
+  let parts = r4_alloc(8)
+  r4_set32(parts, 0, 0)
+  r4_set32(parts, 1, 0)
+  let rkind = reg_match_pkg_route(raw_path, parts)
+  if rkind < 0 {
+    r4_free(parts) r4_free(raw_search) r4_free(raw_path)
+    return reg_resp_err_lit(tx, 400, "invalid_path", "Malformed percent-encoding in URL path", keep_alive)
+  }
+  let p0 = r4_get32(parts, 0)
+  let p1 = r4_get32(parts, 1)
+  r4_free(parts)
+
+  let mut handled = 0
+  if is_get != 0 && rkind == 1 {
+    reg_handle_get_pkg(srv, p0, tx, keep_alive)
+    handled = 1
+  } else if is_get != 0 && rkind == 3 {
+    reg_handle_get_archive(srv, p0, p1, tx, keep_alive)
+    handled = 1
+  } else if is_put != 0 && rkind == 2 {
+    reg_handle_put_pkg(srv, p0, p1, hdrs, body, tx, keep_alive)
+    handled = 1
+  } else if is_post != 0 && rkind == 4 {
+    reg_handle_post_yank(srv, p0, p1, hdrs, body, tx, keep_alive)
+    handled = 1
+  }
+  if p0 > 0 { r4_free(p0) }
+  if p1 > 0 { r4_free(p1) }
+
+  if handled == 0 {
+    reg_resp_err_lit(tx, 404, "not_found", "Unknown endpoint", keep_alive)
+  }
+  r4_free(raw_search)
+  r4_free(raw_path)
+  return 0
+}
+
+// ============================================================================
+// 9. Non-Blocking HTTP/1.1 Server Loop (epoll / kqueue / WSAPoll)
+// ============================================================================
+// Conn layout (40 bytes = 10 words):
+//   [0]=fd_h, [1]=rx_buf, [2]=tx_buf, [3]=tx_off, [4]=close_after_tx,
+//   [5]=watch_interest, [6]=eof_seen, [7]=sent_100, [8]=hdr_end, [9]=active
+
+fn reg_conn_new(fd_h: Int) -> Int {
+  let c = r4_alloc(40)
+  r4_set32(c, 0, fd_h)
+  r4_set32(c, 1, buf_with_cap(4096))
+  r4_set32(c, 2, buf_with_cap(4096))
+  r4_set32(c, 3, 0)
+  r4_set32(c, 4, 0)
+  r4_set32(c, 5, EV_READ)
+  r4_set32(c, 6, 0)
+  r4_set32(c, 7, 0)
+  r4_set32(c, 8, -1)
+  r4_set32(c, 9, 1)
+  return c
+}
+
+fn reg_conn_close(ev_h: Int, conns: Int, conn: Int) -> Int {
+  if r4_get32(conn, 9) == 0 { return 0 }
+  r4_set32(conn, 9, 0)
+  let fd_h = r4_get32(conn, 0)
+  map_del(conns, fd_h)
+  r4_ev_close(fd_h)
+  buf_free(r4_get32(conn, 1))
+  buf_free(r4_get32(conn, 2))
+  return r4_free(conn)
+}
+
+fn reg_rx_find_crlf2(rx: Int) -> Int {
+  let data = r4_get32(rx, 0)
+  let n = r4_get32(rx, 1)
+  let mut i = 0
+  while i + 3 < n {
+    if r4_get8(data, i) == 13 && r4_get8(data, i + 1) == 10 && r4_get8(data, i + 2) == 13 && r4_get8(data, i + 3) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn reg_rx_consume(rx: Int, count: Int) -> Int {
+  let data = r4_get32(rx, 0)
+  let n = r4_get32(rx, 1)
+  if count >= n {
+    r4_set32(rx, 1, 0)
+    return 0
+  }
+  let rem = n - count
+  r4_copy(data, 0, data, count, rem)
+  r4_set32(rx, 1, rem)
+  return rem
+}
+
+fn reg_free_hdr_map(hdrs: Int) -> Int {
+  let cap = r4_get32(hdrs, 0)
+  let states = r4_get32(hdrs, 3)
+  let vals = r4_get32(hdrs, 5)
+  let mut i = 0
+  while i < cap {
+    if r4_get32(states, i) == 1 {
+      let v = r4_get32(vals, i)
+      if v > 0 { r4_free(v) }
+    }
+    i = i + 1
+  }
+  return smap_free(hdrs)
+}
+
+// Parse request headers into lowercased smap (values are owned strings).
+// Writes method -> meta[0], raw_url -> meta[1], http_1_0 -> meta[2].
+// Returns hdrs smap or 0 on malformed request line / header.
+fn reg_parse_http_head(head: Int, meta: Int) -> Int {
+  let n = r4_len(head)
+  let mut line_end = reg_str_find_byte_from(head, 10, 0)
+  if line_end < 0 { line_end = n }
+  let rline_end = if line_end > 0 && r4_get8(head, line_end - 1) == 13 { line_end - 1 } else { line_end }
+  let sp1 = reg_str_find_byte_from(head, 32, 0)
+  if sp1 <= 0 || sp1 >= rline_end { return 0 }
+  let sp2 = reg_str_find_byte_from(head, 32, sp1 + 1)
+  if sp2 <= sp1 + 1 || sp2 >= rline_end { return 0 }
+  let method = str_slice(head, 0, sp1)
+  let raw_url = str_slice(head, sp1 + 1, sp2)
+  let ver = str_slice(head, sp2 + 1, rline_end)
+  let is_10 = reg_str_eq_lit(ver, "HTTP/1.0")
+  let is_11 = reg_str_eq_lit(ver, "HTTP/1.1")
+  r4_free(ver)
+  if is_10 == 0 && is_11 == 0 {
+    r4_free(raw_url)
+    r4_free(method)
+    return 0
+  }
+
+  let hdrs = smap_new()
+  let mut pos = line_end + 1
+  while pos < n {
+    let mut e = reg_str_find_byte_from(head, 10, pos)
+    if e < 0 { e = n }
+    let re = if e > pos && r4_get8(head, e - 1) == 13 { e - 1 } else { e }
+    if re > pos {
+      let colon = reg_str_find_byte_from(head, 58, pos)
+      if colon <= pos || colon >= re {
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url)
+        r4_free(method)
+        return 0
+      }
+      let hname = reg_str_lower_slice(head, pos, colon)
+      let hval = reg_str_trim_slice(head, colon + 1, re)
+      if smap_has(hdrs, hname) != 0 {
+        let old = smap_get(hdrs, hname)
+        if old > 0 { r4_free(old) }
+      }
+      smap_put(hdrs, hname, hval)
+      r4_free(hname)
+    }
+    pos = e + 1
+  }
+  r4_set32(meta, 0, method)
+  r4_set32(meta, 1, raw_url)
+  r4_set32(meta, 2, is_10)
+  return hdrs
+}
+
+// Try to decode HTTP chunked body starting at data[start..total).
+// Returns [decoded_body, consumed_bytes] in out[0..1], or:
+//   0 = incomplete (need more bytes), -1 = malformed, -2 = payload too large.
+fn reg_decode_chunked(data: Int, start: Int, total: Int, out: Int) -> Int {
+  let b = buf_new()
+  let mut pos = start
+  while 1 == 1 {
+    let mut lf = -1
+    let mut i = pos
+    while i < total {
+      if r4_get8(data, i) == 10 { lf = i break }
+      i = i + 1
+    }
+    if lf < 0 { buf_free(b) return 0 }
+    let cr_end = if lf > pos && r4_get8(data, lf - 1) == 13 { lf - 1 } else { lf }
+    let mut semi = pos
+    while semi < cr_end && r4_get8(data, semi) != 59 { semi = semi + 1 }
+    let mut size_end = semi
+    while size_end > pos && (r4_get8(data, size_end - 1) == 32 || r4_get8(data, size_end - 1) == 9) {
+      size_end = size_end - 1
+    }
+    let mut size_start = pos
+    while size_start < size_end && (r4_get8(data, size_start) == 32 || r4_get8(data, size_start) == 9) {
+      size_start = size_start + 1
+    }
+    if size_start >= size_end { buf_free(b) return -1 }
+    let mut clen = 0
+    i = size_start
+    while i < size_end {
+      let d = reg_hex_val(r4_get8(data, i))
+      if d < 0 { buf_free(b) return -1 }
+      if clen > 134217727 { buf_free(b) return -2 }
+      clen = (clen << 4) | d
+      i = i + 1
+    }
+    pos = lf + 1
+    if clen == 0 {
+      if pos + 2 > total { buf_free(b) return 0 }
+      if r4_get8(data, pos) == 13 && r4_get8(data, pos + 1) == 10 {
+        pos = pos + 2
+        r4_set32(out, 0, buf_to_str(b))
+        r4_set32(out, 1, pos - start)
+        buf_free(b)
+        return 1
+      }
+      // Drain optional trailers until blank line.
+      while 1 == 1 {
+        let mut tlf = -1
+        i = pos
+        while i < total {
+          if r4_get8(data, i) == 10 { tlf = i break }
+          i = i + 1
+        }
+        if tlf < 0 { buf_free(b) return 0 }
+        let tlen = if tlf > pos && r4_get8(data, tlf - 1) == 13 { tlf - 1 - pos } else { tlf - pos }
+        pos = tlf + 1
+        if tlen == 0 {
+          r4_set32(out, 0, buf_to_str(b))
+          r4_set32(out, 1, pos - start)
+          buf_free(b)
+          return 1
+        }
+      }
+    }
+    if buf_len(b) + clen > REG_MAX_BODY_BYTES { buf_free(b) return -2 }
+    if pos + clen + 2 > total { buf_free(b) return 0 }
+    if r4_get8(data, pos + clen) != 13 || r4_get8(data, pos + clen + 1) != 10 {
+      buf_free(b)
+      return -1
+    }
+    buf_push_slice(b, data, pos, pos + clen)
+    pos = pos + clen + 2
+  }
+  buf_free(b)
+  return -1
+}
+
+fn reg_conn_update_watch(ev_h: Int, conn: Int) -> Int {
+  if r4_get32(conn, 9) == 0 { return 0 }
+  let tx = r4_get32(conn, 2)
+  let tx_off = r4_get32(conn, 3)
+  let has_tx = if tx_off < buf_len(tx) { 1 } else { 0 }
+  let mut want = EV_READ
+  if has_tx != 0 {
+    want = if r4_get32(conn, 4) != 0 { EV_WRITE } else { EV_READ | EV_WRITE }
+  }
+  if want != r4_get32(conn, 5) {
+    r4_ev_watch(ev_h, r4_get32(conn, 0), want, 2)
+    r4_set32(conn, 5, want)
+  }
+  return 0
+}
+
+fn reg_conn_flush_tx(ev_h: Int, conns: Int, conn: Int) -> Int {
+  let tx = r4_get32(conn, 2)
+  let tx_data = r4_get32(tx, 0)
+  let tx_len = r4_get32(tx, 1)
+  let mut off = r4_get32(conn, 3)
+  let fd_h = r4_get32(conn, 0)
+  while off < tx_len {
+    let n = r4_ev_write(fd_h, tx_data, off, tx_len - off)
+    if n > 0 {
+      off = off + n
+    } else if n == -1 {
+      break
+    } else {
+      reg_conn_close(ev_h, conns, conn)
+      return 0
+    }
+  }
+  r4_set32(conn, 3, off)
+  if off >= tx_len {
+    buf_clear(tx)
+    r4_set32(conn, 3, 0)
+    if r4_get32(conn, 4) != 0 {
+      reg_conn_close(ev_h, conns, conn)
+      return 0
+    }
+  }
+  return 1
+}
+
+fn reg_conn_process_rx(srv: Int, ev_h: Int, conns: Int, conn: Int) -> Int {
+  let rx = r4_get32(conn, 1)
+  let tx = r4_get32(conn, 2)
+  while r4_get32(conn, 9) != 0 && r4_get32(conn, 4) == 0 {
+    let rx_len = buf_len(rx)
+    let mut hdr_end = r4_get32(conn, 8)
+    if hdr_end < 0 {
+      hdr_end = reg_rx_find_crlf2(rx)
+      if hdr_end < 0 {
+        if rx_len > REG_MAX_HDR_BYTES {
+          reg_resp_err_lit(tx, 431, "headers_too_large", "HTTP headers exceed limit", 0)
+          r4_set32(conn, 4, 1)
+        }
+        break
+      }
+      if hdr_end > REG_MAX_HDR_BYTES {
+        reg_resp_err_lit(tx, 431, "headers_too_large", "HTTP headers exceed limit", 0)
+        r4_set32(conn, 4, 1)
+        break
+      }
+      r4_set32(conn, 8, hdr_end)
+    }
+
+    let head = str_slice(r4_get32(rx, 0), 0, hdr_end)
+    let meta = r4_alloc(12)
+    let hdrs = reg_parse_http_head(head, meta)
+    r4_free(head)
+    if hdrs == 0 {
+      r4_free(meta)
+      reg_resp_err_lit(tx, 400, "bad_request", "Malformed HTTP request", 0)
+      r4_set32(conn, 4, 1)
+      break
+    }
+    let method = r4_get32(meta, 0)
+    let raw_url = r4_get32(meta, 1)
+    let is_10 = r4_get32(meta, 2)
+    r4_free(meta)
+
+    let conn_h = reg_hdr_get(hdrs, "connection")
+    let mut keep_alive = if is_10 != 0 { 0 } else { 1 }
+    if conn_h > 0 {
+      if reg_str_contains_ci(conn_h, "close") != 0 { keep_alive = 0 }
+      else if is_10 != 0 && reg_str_contains_ci(conn_h, "keep-alive") != 0 { keep_alive = 1 }
+    }
+
+    let te_h = reg_hdr_get(hdrs, "transfer-encoding")
+    let is_chunked = if te_h > 0 && reg_str_contains_ci(te_h, "chunked") != 0 { 1 } else { 0 }
+    let cl_h = reg_hdr_get(hdrs, "content-length")
+    let body_start = hdr_end + 4
+
+    let mut body = -1
+    let mut consumed = 0
+    if is_chunked != 0 {
+      let ch_out = r4_alloc(8)
+      let st = reg_decode_chunked(r4_get32(rx, 0), body_start, rx_len, ch_out)
+      if st == 0 {
+        r4_free(ch_out)
+        if r4_get32(conn, 7) == 0 {
+          let exp_h = reg_hdr_get(hdrs, "expect")
+          if exp_h > 0 && reg_str_contains_ci(exp_h, "100-continue") != 0 {
+            reg_buf_push_lit(tx, "HTTP/1.1 100 Continue\r\n\r\n")
+            r4_set32(conn, 7, 1)
+          }
+        }
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url) r4_free(method)
+        break
+      }
+      if st == -2 {
+        r4_free(ch_out)
+        reg_resp_err_lit(tx, 413, "payload_too_large", "request body exceeds maximum size", 0)
+        r4_set32(conn, 4, 1)
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url) r4_free(method)
+        break
+      }
+      if st < 0 {
+        r4_free(ch_out)
+        reg_resp_err_lit(tx, 400, "bad_request", "Malformed chunked request body", 0)
+        r4_set32(conn, 4, 1)
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url) r4_free(method)
+        break
+      }
+      body = r4_get32(ch_out, 0)
+      consumed = body_start + r4_get32(ch_out, 1)
+      r4_free(ch_out)
+    } else {
+      let mut clen = 0
+      if cl_h > 0 {
+        clen = reg_parse_uint_slice(cl_h, 0, r4_len(cl_h))
+        if clen < 0 {
+          reg_resp_err_lit(tx, 400, "bad_request", "Invalid Content-Length header", 0)
+          r4_set32(conn, 4, 1)
+          reg_free_hdr_map(hdrs)
+          r4_free(raw_url) r4_free(method)
+          break
+        }
+      }
+      if clen > REG_MAX_BODY_BYTES {
+        reg_resp_err_lit(tx, 413, "payload_too_large", "request body exceeds maximum size", 0)
+        r4_set32(conn, 4, 1)
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url) r4_free(method)
+        break
+      }
+      if rx_len < body_start + clen {
+        if r4_get32(conn, 7) == 0 {
+          let exp_h = reg_hdr_get(hdrs, "expect")
+          if exp_h > 0 && reg_str_contains_ci(exp_h, "100-continue") != 0 {
+            reg_buf_push_lit(tx, "HTTP/1.1 100 Continue\r\n\r\n")
+            r4_set32(conn, 7, 1)
+          }
+        }
+        reg_free_hdr_map(hdrs)
+        r4_free(raw_url) r4_free(method)
+        break
+      }
+      body = str_slice(r4_get32(rx, 0), body_start, body_start + clen)
+      consumed = body_start + clen
+    }
+
+    reg_rx_consume(rx, consumed)
+    r4_set32(conn, 8, -1)
+    r4_set32(conn, 7, 0)
+
+    reg_dispatch_request(srv, method, raw_url, hdrs, body, tx, keep_alive)
+    r4_free(body)
+    reg_free_hdr_map(hdrs)
+    r4_free(raw_url)
+    r4_free(method)
+    if keep_alive == 0 {
+      r4_set32(conn, 4, 1)
+      break
+    }
+  }
+  return 0
+}
+
+fn reg_serve(srv: Int, host: Int, port: Int) -> Int {
+  let listen_fd = r4_ev_tcp_listen(port, 64)
+  if listen_fd <= 0 {
+    reg_eprintln_lit("runelle-registry: failed to listen on port")
+    return 1
+  }
+  let actual_port = r4_ev_tcp_local_port(listen_fd)
+  let ev_h = r4_ev_new()
+  r4_ev_watch(ev_h, listen_fd, EV_READ, 1)
+
+  let bn = buf_new()
+  reg_buf_push_lit(bn, "LISTENING http://")
+  buf_push_str(bn, host)
+  buf_push_byte(bn, 58)
+  buf_push_i32(bn, actual_port)
+  buf_push_byte(bn, 10)
+  let banner = buf_to_str(bn)
+  buf_free(bn)
+  r4_print_h(banner)
+  r4_free(banner)
+
+  let conns = map_new()
+  let scratch = r4_alloc(REG_READ_CHUNK)
+
+  while 1 == 1 {
+    let nev = r4_ev_poll(ev_h, 1000)
+    let mut ei = 0
+    while ei < nev {
+      let fd_h = r4_ev_event_fd(ev_h, ei)
+      let kind = r4_ev_event_kind(ev_h, ei)
+      let tag = r4_ev_event_tag(ev_h, ei)
+      if tag == 1 {
+        let mut done_acc = 0
+        while done_acc == 0 {
+          let cfd = r4_ev_tcp_accept(listen_fd)
+          if cfd > 0 {
+            let conn = reg_conn_new(cfd)
+            map_put(conns, cfd, conn)
+            r4_ev_watch(ev_h, cfd, EV_READ, 2)
+          } else {
+            done_acc = 1
+          }
+        }
+      } else if map_has(conns, fd_h) != 0 {
+        let conn = map_get(conns, fd_h)
+        let mut alive = 1
+        if (kind & EV_READ) != 0 || (kind & EV_HUP) != 0 {
+          let rx = r4_get32(conn, 1)
+          let mut done_rd = 0
+          while done_rd == 0 {
+            let nr = r4_ev_read(fd_h, scratch, 0, REG_READ_CHUNK)
+            if nr > 0 {
+              buf_push_slice(rx, scratch, 0, nr)
+            } else if nr == 0 {
+              r4_set32(conn, 6, 1)
+              done_rd = 1
+            } else if nr == -1 {
+              done_rd = 1
+            } else {
+              alive = 0
+              done_rd = 1
+            }
+          }
+          if alive != 0 {
+            reg_conn_process_rx(srv, ev_h, conns, conn)
+          }
+        }
+        if alive != 0 && r4_get32(conn, 9) != 0 {
+          if buf_len(r4_get32(conn, 2)) > r4_get32(conn, 3) {
+            alive = reg_conn_flush_tx(ev_h, conns, conn)
+          }
+        }
+        if alive != 0 && r4_get32(conn, 9) != 0 {
+          if (kind & EV_ERR) != 0 {
+            reg_conn_close(ev_h, conns, conn)
+          } else if (r4_get32(conn, 6) != 0 || (kind & EV_HUP) != 0) && buf_len(r4_get32(conn, 2)) == r4_get32(conn, 3) {
+            reg_conn_close(ev_h, conns, conn)
+          } else {
+            reg_conn_update_watch(ev_h, conn)
+          }
+        } else if alive == 0 && map_has(conns, fd_h) != 0 {
+          reg_conn_close(ev_h, conns, conn)
+        }
+      }
+      ei = ei + 1
+    }
+  }
+
+  r4_free(scratch)
+  map_free(conns)
+  r4_ev_close(listen_fd)
+  r4_ev_free(ev_h)
+  return 0
+}
+
+// ============================================================================
+// 10. Entrypoint & CLI Argument Parsing
+// ============================================================================
+
+fn reg_usage() -> Int {
+  reg_eprintln_lit("Usage: runelle-registry --data <dir> [--host 127.0.0.1] [--port 8787] [--require-signature] [--trusted-key <pub.pem>]")
+  return 2
+}
+
+fn reg_add_trusted_key(trusted: Int, key_path: Int) -> Int {
+  if reg_is_key_id_hex(key_path) != 0 {
+    smap_put(trusted, key_path, 1)
+    return 0
+  }
+  let raw = r4_file_read(key_path)
+  if raw <= 0 {
+    reg_eprintln_lit("runelle-registry: failed to read --trusted-key file")
+    return 1
+  }
+  let pk = reg_parse_ed25519_pubkey(raw)
+  r4_free(raw)
+  if pk == 0 {
+    reg_eprintln_lit("runelle-registry: invalid Ed25519 public key in --trusted-key")
+    return 1
+  }
+  smap_put(trusted, r4_get32(pk, 3), 1)
+  reg_pubkey_free(pk)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut data_dir = 0
+  let mut host = str_from_lit("127.0.0.1")
+  let mut port = 8787
+  let mut req_sig = 0
+  let trusted = smap_new()
+
+  let mut i = 1
+  while i < argc {
+    let a = r4_argv(i)
+    if reg_str_eq_lit(a, "--data") != 0 && i + 1 < argc {
+      if data_dir > 0 { r4_free(data_dir) }
+      i = i + 1
+      data_dir = r4_argv(i)
+    } else if reg_str_eq_lit(a, "--host") != 0 && i + 1 < argc {
+      r4_free(host)
+      i = i + 1
+      host = r4_argv(i)
+    } else if reg_str_eq_lit(a, "--port") != 0 && i + 1 < argc {
+      i = i + 1
+      let ps = r4_argv(i)
+      let pv = reg_parse_uint_slice(ps, 0, r4_len(ps))
+      r4_free(ps)
+      if pv < 0 || pv > 65535 {
+        r4_free(a) r4_free(host)
+        if data_dir > 0 { r4_free(data_dir) }
+        smap_free(trusted)
+        reg_eprintln_lit("runelle-registry: invalid --port")
+        return 2
+      }
+      port = pv
+    } else if reg_str_eq_lit(a, "--require-signature") != 0 {
+      req_sig = 1
+    } else if reg_str_eq_lit(a, "--trusted-key") != 0 && i + 1 < argc {
+      i = i + 1
+      let kp = r4_argv(i)
+      let rc = reg_add_trusted_key(trusted, kp)
+      r4_free(kp)
+      if rc != 0 {
+        r4_free(a) r4_free(host)
+        if data_dir > 0 { r4_free(data_dir) }
+        smap_free(trusted)
+        return 2
+      }
+    } else {
+      r4_free(a) r4_free(host)
+      if data_dir > 0 { r4_free(data_dir) }
+      smap_free(trusted)
+      return reg_usage()
+    }
+    r4_free(a)
+    i = i + 1
+  }
+
+  if data_dir == 0 || r4_len(data_dir) == 0 {
+    r4_free(host)
+    if data_dir > 0 { r4_free(data_dir) }
+    smap_free(trusted)
+    reg_eprintln_lit("runelle-registry: --data <dir> is required")
+    return 2
+  }
+
+  // Strip trailing slashes on data_dir (except "/").
+  let mut dlen = r4_len(data_dir)
+  while dlen > 1 && r4_get8(data_dir, dlen - 1) == 47 { dlen = dlen - 1 }
+  let norm_data = str_slice(data_dir, 0, dlen)
+  r4_free(data_dir)
+  data_dir = norm_data
+
+  let blobs_dir = reg_str_concat_free(data_dir, str_from_lit("/blobs"), 0, 1)
+  let index_path = reg_str_concat_free(data_dir, str_from_lit("/index.json"), 0, 1)
+  if reg_mkdir_p(blobs_dir) != 0 {
+    r4_free(index_path) r4_free(blobs_dir) r4_free(data_dir) r4_free(host)
+    smap_free(trusted)
+    reg_eprintln_lit("runelle-registry: failed to create data/blobs directory")
+    return 1
+  }
+
+  let ed_ctx = reg_ed_ctx_new()
+  let srv = r4_alloc(24)
+  r4_set32(srv, 0, data_dir)
+  r4_set32(srv, 1, blobs_dir)
+  r4_set32(srv, 2, index_path)
+  r4_set32(srv, 3, req_sig)
+  r4_set32(srv, 4, trusted)
+  r4_set32(srv, 5, ed_ctx)
+
+  return reg_serve(srv, host, port)
+}
