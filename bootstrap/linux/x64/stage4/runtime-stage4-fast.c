@@ -1,5 +1,30 @@
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <direct.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#if defined(_M_X64) && defined(_MSC_VER)
+#include <emmintrin.h>
+#endif
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib")
+#endif
+#else
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#else
 #define _POSIX_C_SOURCE 200809L
-
+#endif
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -15,13 +40,19 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 /* ============================================================================
- * Runelle Stage-5 Fast Runtime (Pure C11 + POSIX, zero JS/Rust, libc.so.6 only)
+ * Runelle Stage-5 Portable Fast Runtime (Pure C11, zero JS/Rust, zero libm)
  *
- * Full ABI superset of `runtime-stage4.c` (kept untouched and frozen).
- * Exports flat BSS slot tables for zero-call RIP-relative inline codegen by
- * `runellec5-opt.runelle` (`rc5opt_3`):
+ * Portable across:
+ *   - Linux x86-64 (gcc/clang, links libc.so.6 only, GNU_STACK RW)
+ *   - Linux ARM64  (gcc/clang, AArch64 native `fsqrt`)
+ *   - macOS ARM64  (Apple clang, Apple Silicon Mach-O native `fsqrt`)
+ *   - Windows x64  (MSVC cl.exe /std:c11 /W4 /WX + Winsock2 ws2_32.lib)
+ *
+ * Full ABI superset of `runtime-stage4.c` / `runtime-stage4-portable.c` (frozen).
+ * Exports flat BSS slot tables for zero-call inline codegen:
  *   - `r4_fast_slots[131072]`  (16-byte stride: { data, len, gen_alive })
  *   - `r4_fast_f64[65536]`     (IEEE-754 double slots)
  *   - `r4_fast_f64_gen[65536]` (14-bit generation + alive bit)
@@ -34,12 +65,152 @@
  * ============================================================================
  */
 
-static _Noreturn void r4_trap_safety(void) {
+#if defined(_MSC_VER)
+#define R4_NORETURN __declspec(noreturn)
+#else
+#define R4_NORETURN _Noreturn
+#endif
+
+static R4_NORETURN void r4_trap_safety(void) {
     _exit(2);
 }
 
-static _Noreturn void r4_trap_fatal(void) {
+static R4_NORETURN void r4_trap_fatal(void) {
     _exit(3);
+}
+
+/* ============================================================================
+ * Platform Low-Level File, Socket & Time Helpers
+ * ============================================================================
+ */
+
+#if defined(_WIN32)
+#define R4_STDIN_FD  0
+#define R4_STDOUT_FD 1
+#define R4_STDERR_FD 2
+
+static int r4_fd_read(int fd, uint8_t *buf, size_t len) {
+    unsigned int chunk = len > 16777216U ? 16777216U : (unsigned int)len;
+    return _read(fd, buf, chunk);
+}
+
+static int r4_fd_write(int fd, const uint8_t *buf, size_t len) {
+    unsigned int chunk = len > 16777216U ? 16777216U : (unsigned int)len;
+    return _write(fd, buf, chunk);
+}
+
+static int r4_fd_open_ro(const char *path) {
+    return _open(path, _O_RDONLY | _O_BINARY);
+}
+
+static int r4_fd_open_wo_trunc(const char *path) {
+    return _open(path, _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+}
+
+static int r4_fd_close(int fd) {
+    return _close(fd);
+}
+
+static int r4_fd_size_hint(int fd, size_t *out_size) {
+    struct _stat64 st;
+    if (_fstat64(fd, &st) != 0) return -1;
+    *out_size = (st.st_size > 0 && st.st_size <= 67108864LL) ? (size_t)st.st_size : 4096U;
+    return 0;
+}
+
+static int r4_path_exists(const char *path) {
+    struct _stat64 st;
+    return (_stat64(path, &st) == 0) ? 1 : 0;
+}
+
+static int r4_path_mkdir(const char *path) {
+    return _mkdir(path);
+}
+
+static int g_wsa_ready = 0;
+static int ensure_wsa(void) {
+    if (g_wsa_ready) return 0;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
+    g_wsa_ready = 1;
+    return 0;
+}
+
+typedef SOCKET r4_os_sock_t;
+#define R4_INVALID_SOCK INVALID_SOCKET
+static void r4_sock_close_os(r4_os_sock_t fd) {
+    (void)closesocket(fd);
+}
+#else
+#define R4_STDIN_FD  STDIN_FILENO
+#define R4_STDOUT_FD STDOUT_FILENO
+#define R4_STDERR_FD STDERR_FILENO
+
+static ssize_t r4_fd_read(int fd, uint8_t *buf, size_t len) {
+    ssize_t n;
+    do {
+        n = read(fd, buf, len);
+    } while (n < 0 && errno == EINTR);
+    return n;
+}
+
+static ssize_t r4_fd_write(int fd, const uint8_t *buf, size_t len) {
+    ssize_t n;
+    do {
+        n = write(fd, buf, len);
+    } while (n < 0 && errno == EINTR);
+    return n;
+}
+
+static int r4_fd_open_ro(const char *path) {
+    return open(path, O_RDONLY);
+}
+
+static int r4_fd_open_wo_trunc(const char *path) {
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+}
+
+static int r4_fd_close(int fd) {
+    return close(fd);
+}
+
+static int r4_fd_size_hint(int fd, size_t *out_size) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) return -1;
+    *out_size = (st.st_size > 0 && st.st_size <= 67108864L) ? (size_t)st.st_size : 4096U;
+    return 0;
+}
+
+static int r4_path_exists(const char *path) {
+    struct stat st;
+    return (stat(path, &st) == 0) ? 1 : 0;
+}
+
+static int r4_path_mkdir(const char *path) {
+    return mkdir(path, 0755);
+}
+
+typedef int r4_os_sock_t;
+#define R4_INVALID_SOCK (-1)
+static void r4_sock_close_os(r4_os_sock_t fd) {
+    (void)close(fd);
+}
+#endif
+
+static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+#if defined(_WIN32)
+        int n = r4_fd_write(fd, buf + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+#else
+        ssize_t n = r4_fd_write(fd, buf + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+#endif
+    }
+    return 0;
 }
 
 /* ============================================================================
@@ -59,10 +230,11 @@ static void ensure_cells(void) {
 
 int32_t runelle_read(void) {
     unsigned char byte = 0;
-    ssize_t n;
-    do {
-        n = read(STDIN_FILENO, &byte, 1);
-    } while (n < 0 && errno == EINTR);
+#if defined(_WIN32)
+    int n = r4_fd_read(R4_STDIN_FD, &byte, 1);
+#else
+    ssize_t n = r4_fd_read(R4_STDIN_FD, &byte, 1);
+#endif
     if (n < 0) r4_trap_fatal();
     return n ? (int32_t)byte : -1;
 }
@@ -70,11 +242,7 @@ int32_t runelle_read(void) {
 int32_t runelle_write(uint32_t value) {
     if (value > 255U) r4_trap_safety();
     unsigned char byte = (unsigned char)value;
-    ssize_t n;
-    do {
-        n = write(STDOUT_FILENO, &byte, 1);
-    } while (n < 0 && errno == EINTR);
-    if (n != 1) r4_trap_fatal();
+    if (write_all_fd(R4_STDOUT_FD, &byte, 1) != 0) r4_trap_fatal();
     return 0;
 }
 
@@ -91,7 +259,7 @@ int32_t runelle_put(uint32_t index, int32_t value) {
     return 0;
 }
 
-_Noreturn void runelle_abort(int32_t status) {
+R4_NORETURN void runelle_abort(int32_t status) {
     _exit(status ? status : 1);
 }
 
@@ -115,16 +283,6 @@ int32_t r4_put(int32_t index, int32_t value) {
 
 /* ============================================================================
  * 2. Generation-Checked Managed Heap with Exported 16-Byte Fast Slot Table
- *
- * Handle layout (always strictly positive 31-bit signed int32_t):
- *   bits  0..16 (17 bits): slot index in [1 .. 131071]
- *   bits 17..30 (14 bits): generation in [1 .. 16383]
- *   bit  31              : 0
- *
- * Exported BSS mirror `r4_fast_slots[131072]`:
- *   offset  0 (8 B): uint8_t *data
- *   offset  8 (4 B): uint32_t len
- *   offset 12 (4 B): uint32_t gen_alive = ((uint32_t)gen << 1) | alive (0 if free/unused)
  * ============================================================================
  */
 
@@ -367,22 +525,9 @@ int32_t r4_copy(int32_t dst, int32_t dst_off, int32_t src, int32_t src_off, int3
     return 0;
 }
 
-static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(fd, buf + off, len - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        off += (size_t)n;
-    }
-    return 0;
-}
-
 int32_t r4_print_h(int32_t h) {
     R4Slot *s = resolve_handle(h);
-    if (s->len > 0 && write_all_fd(STDOUT_FILENO, s->data, (size_t)s->len) != 0) {
+    if (s->len > 0 && write_all_fd(R4_STDOUT_FD, s->data, (size_t)s->len) != 0) {
         r4_trap_fatal();
     }
     return (int32_t)s->len;
@@ -390,21 +535,14 @@ int32_t r4_print_h(int32_t h) {
 
 int32_t r4_eprint_h(int32_t h) {
     R4Slot *s = resolve_handle(h);
-    if (s->len > 0 && write_all_fd(STDERR_FILENO, s->data, (size_t)s->len) != 0) {
+    if (s->len > 0 && write_all_fd(R4_STDERR_FD, s->data, (size_t)s->len) != 0) {
         r4_trap_fatal();
     }
     return (int32_t)s->len;
 }
 
 /* ============================================================================
- * 2B. Generation-Checked IEEE-754 f64 Handle Table (SSE2 Fast Table)
- *
- * Handle layout (always strictly positive 30-bit signed int32_t):
- *   bits  0..15 (16 bits): slot index in [1 .. 65535] (slot 0 invalid)
- *   bits 16..29 (14 bits): generation in [1 .. 16383]
- *   bits 30..31          : 0
- *
- * `r4_fast_f64_gen[slot] = ((uint32_t)gen << 1) | alive` (0 when free/unused).
+ * 2B. Generation-Checked IEEE-754 f64 Handle Table (SSE2 / ARM64 FP64 Fast Table)
  * ============================================================================
  */
 
@@ -458,18 +596,95 @@ static int32_t f64_alloc_init(double init_val) {
 }
 
 static inline int32_t f64_checked_to_i32(double d) {
-    /* Traps on NaN, +Inf, -Inf, < -2147483648.0, or >= 2147483648.0 (matches cvttsd2si). */
     if (!(d >= -2147483648.0 && d < 2147483648.0)) r4_trap_fatal();
     return (int32_t)d;
 }
 
+/* Libm-free exact IEEE-754 double square root fallback for non-x64/non-ARM64 targets. */
+#if !(defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__))
+static double f64_sw_sqrt(double x) {
+    uint64_t bits = 0;
+    memcpy(&bits, &x, 8);
+    uint64_t sign = bits >> 63;
+    int32_t exp = (int32_t)((bits >> 52) & 0x7FFU);
+    uint64_t mant = bits & 0x000FFFFFFFFFFFFFULL;
+    if (exp == 0x7FF) {
+        if (mant != 0) return x;          /* NaN */
+        if (sign != 0) {                  /* -Inf -> qNaN */
+            uint64_t qnan = 0x7FF8000000000000ULL;
+            double r;
+            memcpy(&r, &qnan, 8);
+            return r;
+        }
+        return x;                         /* +Inf */
+    }
+    if (exp == 0 && mant == 0) return x;  /* +-0.0 */
+    if (sign != 0) {                      /* negative -> qNaN */
+        uint64_t qnan = 0x7FF8000000000000ULL;
+        double r;
+        memcpy(&r, &qnan, 8);
+        return r;
+    }
+    if (exp == 0) {
+        while ((mant & (1ULL << 52)) == 0) {
+            mant <<= 1;
+            exp--;
+        }
+        exp++;
+    } else {
+        mant |= (1ULL << 52);
+    }
+    int32_t unb = exp - 1023;
+    if ((unb & 1) != 0) {
+        mant <<= 1;
+        unb--;
+    }
+    int32_t out_exp = (unb / 2) + 1023;
+    /* Restoring bit-by-bit sqrt producing 54 bits (53 mantissa + round bit) + sticky. */
+    uint64_t rem = 0;
+    uint64_t root = 0;
+    uint64_t n_hi = mant;
+    for (int i = 53; i >= 0; i--) {
+        uint64_t top2 = (i >= 27) ? ((n_hi >> ((i - 27) * 2)) & 3ULL) : 0ULL;
+        rem = (rem << 2) | top2;
+        uint64_t trial = (root << 2) | 1ULL;
+        if (rem >= trial) {
+            rem -= trial;
+            root = (root << 1) | 1ULL;
+        } else {
+            root <<= 1;
+        }
+    }
+    uint64_t round_bit = root & 1ULL;
+    root >>= 1;
+    if (round_bit && (rem != 0 || (root & 1ULL))) {
+        root++;
+        if (root == (1ULL << 53)) {
+            root >>= 1;
+            out_exp++;
+        }
+    }
+    uint64_t out_bits = ((uint64_t)out_exp << 52) | (root & 0x000FFFFFFFFFFFFFULL);
+    double r;
+    memcpy(&r, &out_bits, 8);
+    return r;
+}
+#endif
+
 static inline double f64_hw_sqrt(double x) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(_MSC_VER)
+    __m128d v = _mm_set_sd(x);
+    return _mm_cvtsd_f64(_mm_sqrt_sd(v, v));
+#elif defined(__x86_64__) || defined(_M_X64)
     double r;
     __asm__("sqrtsd %1, %0" : "=x"(r) : "x"(x));
     return r;
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+    double r;
+    __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
+    return r;
 #else
-    return __builtin_sqrt(x);
+    return f64_sw_sqrt(x);
 #endif
 }
 
@@ -567,7 +782,12 @@ int32_t r4_f64_free(int32_t h) {
 
 static int    g_argc = 0;
 static char **g_argv = NULL;
+#if defined(_WIN32)
+static LARGE_INTEGER g_qpc_freq;
+static LARGE_INTEGER g_qpc_start;
+#else
 static struct timespec g_start_ts;
+#endif
 
 static char *handle_to_cstr(int32_t h) {
     R4Slot *s = resolve_handle(h);
@@ -613,20 +833,19 @@ int32_t r4_env(int32_t name_h) {
 int32_t r4_file_read(int32_t path_h) {
     char *path = handle_to_cstr(path_h);
     if (!path) return -1;
-    int fd = open(path, O_RDONLY);
+    int fd = r4_fd_open_ro(path);
     free(path);
     if (fd < 0) return -1;
 
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
-        close(fd);
+    size_t cap = 4096U;
+    if (r4_fd_size_hint(fd, &cap) != 0) {
+        (void)r4_fd_close(fd);
         return -1;
     }
 
-    size_t cap = (st.st_size > 0 && st.st_size <= 67108864L) ? (size_t)st.st_size : 4096U;
     uint8_t *buf = (uint8_t *)malloc(cap ? cap : 1U);
     if (!buf) {
-        close(fd);
+        (void)r4_fd_close(fd);
         r4_trap_fatal();
     }
     size_t total = 0;
@@ -635,29 +854,32 @@ int32_t r4_file_read(int32_t path_h) {
             size_t ncap = cap * 2U;
             if (ncap > 67108864U) {
                 free(buf);
-                close(fd);
+                (void)r4_fd_close(fd);
                 return -1;
             }
             uint8_t *nb = (uint8_t *)realloc(buf, ncap);
             if (!nb) {
                 free(buf);
-                close(fd);
+                (void)r4_fd_close(fd);
                 r4_trap_fatal();
             }
             buf = nb;
             cap = ncap;
         }
-        ssize_t n = read(fd, buf + total, cap - total);
+#if defined(_WIN32)
+        int n = r4_fd_read(fd, buf + total, cap - total);
+#else
+        ssize_t n = r4_fd_read(fd, buf + total, cap - total);
+#endif
         if (n < 0) {
-            if (errno == EINTR) continue;
             free(buf);
-            close(fd);
+            (void)r4_fd_close(fd);
             return -1;
         }
         if (n == 0) break;
         total += (size_t)n;
     }
-    close(fd);
+    (void)r4_fd_close(fd);
 
     int32_t h = r4_alloc((int32_t)total);
     if (total > 0) {
@@ -672,22 +894,21 @@ int32_t r4_file_write(int32_t path_h, int32_t data_h) {
     R4Slot *ds = resolve_handle(data_h);
     char *path = handle_to_cstr(path_h);
     if (!path) return -1;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = r4_fd_open_wo_trunc(path);
     free(path);
     if (fd < 0) return -1;
     int rc = 0;
     if (ds->len > 0) {
         rc = write_all_fd(fd, ds->data, (size_t)ds->len);
     }
-    if (close(fd) != 0) rc = -1;
+    if (r4_fd_close(fd) != 0) rc = -1;
     return rc == 0 ? 0 : -1;
 }
 
 int32_t r4_file_exists(int32_t path_h) {
     char *path = handle_to_cstr(path_h);
     if (!path) return 0;
-    struct stat st;
-    int ok = (stat(path, &st) == 0) ? 1 : 0;
+    int ok = r4_path_exists(path);
     free(path);
     return ok;
 }
@@ -695,12 +916,20 @@ int32_t r4_file_exists(int32_t path_h) {
 int32_t r4_mkdir(int32_t path_h) {
     char *path = handle_to_cstr(path_h);
     if (!path) return -1;
-    int rc = mkdir(path, 0755);
+    int rc = r4_path_mkdir(path);
     free(path);
     return rc == 0 ? 0 : -1;
 }
 
 int32_t r4_clock_ms(void) {
+#if defined(_WIN32)
+    LARGE_INTEGER now;
+    if (!QueryPerformanceCounter(&now) || g_qpc_freq.QuadPart <= 0) return 0;
+    int64_t ticks = (int64_t)(now.QuadPart - g_qpc_start.QuadPart);
+    int64_t ms = (ticks * 1000LL) / (int64_t)g_qpc_freq.QuadPart;
+    if (ms < 0) ms = 0;
+    return (int32_t)(ms & 0x7FFFFFFFLL);
+#else
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
     int64_t sec = (int64_t)(now.tv_sec - g_start_ts.tv_sec);
@@ -708,30 +937,35 @@ int32_t r4_clock_ms(void) {
     int64_t ms = sec * 1000LL + nsec / 1000000LL;
     if (ms < 0) ms = 0;
     return (int32_t)(ms & 0x7FFFFFFFLL);
+#endif
 }
 
 int32_t r4_sleep_ms(int32_t ms) {
     if (ms < 0) r4_trap_safety();
     if (ms == 0) return 0;
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
     struct timespec req, rem;
     req.tv_sec = (time_t)(ms / 1000);
     req.tv_nsec = (long)(ms % 1000) * 1000000L;
     while (nanosleep(&req, &rem) < 0 && errno == EINTR) {
         req = rem;
     }
+#endif
     return 0;
 }
 
 /* ============================================================================
- * 4. POSIX TCP Networking FFI
+ * 4. Portable TCP Networking FFI (POSIX / Winsock2)
  * ============================================================================
  */
 
 enum { R4_MAX_SOCKS = 1024 };
-static int g_socks[R4_MAX_SOCKS];
-static uint8_t g_sock_used[R4_MAX_SOCKS];
+static r4_os_sock_t g_socks[R4_MAX_SOCKS];
+static uint8_t      g_sock_used[R4_MAX_SOCKS];
 
-static int32_t sock_register(int os_fd) {
+static int32_t sock_register(r4_os_sock_t os_fd) {
     for (int i = 1; i < R4_MAX_SOCKS; i++) {
         if (!g_sock_used[i]) {
             g_sock_used[i] = 1;
@@ -739,21 +973,29 @@ static int32_t sock_register(int os_fd) {
             return (int32_t)i;
         }
     }
-    close(os_fd);
+    r4_sock_close_os(os_fd);
     return -1;
 }
 
-static int sock_resolve(int32_t s) {
-    if (s <= 0 || s >= R4_MAX_SOCKS || !g_sock_used[s]) return -1;
+static r4_os_sock_t sock_resolve(int32_t s) {
+    if (s <= 0 || s >= R4_MAX_SOCKS || !g_sock_used[s]) return R4_INVALID_SOCK;
     return g_socks[s];
 }
 
 int32_t r4_tcp_listen(int32_t port) {
     if (port < 0 || port > 65535) return -1;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+#if defined(_WIN32)
+    if (ensure_wsa() != 0) return -1;
+#endif
+    r4_os_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == R4_INVALID_SOCK) return -1;
+#if defined(_WIN32)
+    char yes = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, (int)sizeof(yes));
+#else
     int yes = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -761,86 +1003,124 @@ int32_t r4_tcp_listen(int32_t port) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
 
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(fd);
+    if (bind(fd, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
+        r4_sock_close_os(fd);
         return -1;
     }
     if (listen(fd, 16) != 0) {
-        close(fd);
+        r4_sock_close_os(fd);
         return -1;
     }
     return sock_register(fd);
 }
 
 int32_t r4_tcp_local_port(int32_t s) {
-    int fd = sock_resolve(s);
-    if (fd < 0) return -1;
+    r4_os_sock_t fd = sock_resolve(s);
+    if (fd == R4_INVALID_SOCK) return -1;
     struct sockaddr_in addr;
+#if defined(_WIN32)
+    int alen = (int)sizeof(addr);
+#else
     socklen_t alen = sizeof(addr);
+#endif
     memset(&addr, 0, sizeof(addr));
     if (getsockname(fd, (struct sockaddr *)&addr, &alen) != 0) return -1;
     return (int32_t)ntohs(addr.sin_port);
 }
 
 int32_t r4_tcp_accept(int32_t listen_s) {
-    int fd = sock_resolve(listen_s);
-    if (fd < 0) return -1;
-    int cfd;
+    r4_os_sock_t fd = sock_resolve(listen_s);
+    if (fd == R4_INVALID_SOCK) return -1;
+    r4_os_sock_t cfd;
+#if defined(_WIN32)
+    cfd = accept(fd, NULL, NULL);
+#else
     do {
         cfd = accept(fd, NULL, NULL);
-    } while (cfd < 0 && errno == EINTR);
-    if (cfd < 0) return -1;
+    } while (cfd == R4_INVALID_SOCK && errno == EINTR);
+#endif
+    if (cfd == R4_INVALID_SOCK) return -1;
     return sock_register(cfd);
 }
 
 int32_t r4_tcp_connect_loopback(int32_t port) {
     if (port <= 0 || port > 65535) return -1;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+#if defined(_WIN32)
+    if (ensure_wsa() != 0) return -1;
+#endif
+    r4_os_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == R4_INVALID_SOCK) return -1;
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
     int rc;
+#if defined(_WIN32)
+    rc = connect(fd, (struct sockaddr *)&addr, (int)sizeof(addr));
+#else
     do {
         rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
     } while (rc < 0 && errno == EINTR);
+#endif
     if (rc != 0) {
-        close(fd);
+        r4_sock_close_os(fd);
         return -1;
     }
     return sock_register(fd);
 }
 
 int32_t r4_tcp_send(int32_t s, int32_t data_h) {
-    int fd = sock_resolve(s);
+    r4_os_sock_t fd = sock_resolve(s);
     R4Slot *ds = resolve_handle(data_h);
-    if (fd < 0) return -1;
+    if (fd == R4_INVALID_SOCK) return -1;
     size_t off = 0;
     while (off < (size_t)ds->len) {
+#if defined(_WIN32)
+        size_t rem = (size_t)ds->len - off;
+        int chunk = rem > 16777216U ? 16777216 : (int)rem;
+        int n = send(fd, (const char *)(ds->data + off), chunk, 0);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+#elif defined(__APPLE__)
+        int send_flags = 0;
+#ifdef MSG_NOSIGNAL
+        send_flags = MSG_NOSIGNAL;
+#endif
+        ssize_t n = send(fd, ds->data + off, (size_t)ds->len - off, send_flags);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        off += (size_t)n;
+#else
         ssize_t n = send(fd, ds->data + off, (size_t)ds->len - off, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
         off += (size_t)n;
+#endif
     }
     return (int32_t)off;
 }
 
 int32_t r4_tcp_recv(int32_t s, int32_t max_bytes) {
     if (max_bytes < 0) r4_trap_safety();
-    int fd = sock_resolve(s);
-    if (fd < 0) return -1;
+    r4_os_sock_t fd = sock_resolve(s);
+    if (fd == R4_INVALID_SOCK) return -1;
     if (max_bytes == 0) return r4_alloc(0);
     if (max_bytes > 16777216) max_bytes = 16777216;
     uint8_t *tmp = (uint8_t *)malloc((size_t)max_bytes);
     if (!tmp) r4_trap_fatal();
+#if defined(_WIN32)
+    int n = recv(fd, (char *)tmp, (int)max_bytes, 0);
+#else
     ssize_t n;
     do {
         n = recv(fd, tmp, (size_t)max_bytes, 0);
     } while (n < 0 && errno == EINTR);
+#endif
     if (n < 0) {
         free(tmp);
         return -1;
@@ -855,11 +1135,11 @@ int32_t r4_tcp_recv(int32_t s, int32_t max_bytes) {
 }
 
 int32_t r4_tcp_close(int32_t s) {
-    int fd = sock_resolve(s);
-    if (fd < 0) return -1;
-    close(fd);
+    r4_os_sock_t fd = sock_resolve(s);
+    if (fd == R4_INVALID_SOCK) return -1;
+    r4_sock_close_os(fd);
     g_sock_used[s] = 0;
-    g_socks[s] = -1;
+    g_socks[s] = R4_INVALID_SOCK;
     return 0;
 }
 
@@ -923,14 +1203,14 @@ int32_t r4_wav_write_pcm16(int32_t path_h, int32_t samples_i32_h, int32_t sample
         put_u16le(out + 44U + (size_t)i * 2U, (uint16_t)(int16_t)sv);
     }
 
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = r4_fd_open_wo_trunc(path);
     free(path);
     if (fd < 0) {
         free(out);
         return -1;
     }
     int rc = write_all_fd(fd, out, (size_t)total_bytes);
-    if (close(fd) != 0) rc = -1;
+    if (r4_fd_close(fd) != 0) rc = -1;
     free(out);
     return rc == 0 ? 0 : -1;
 }
@@ -1036,25 +1316,41 @@ int32_t r4_fb_write_ppm(int32_t fb, int32_t path_h) {
         dst[i * 3U + 2] = (uint8_t)((px >> 8) & 0xFFU);
     }
 
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = r4_fd_open_wo_trunc(path);
     free(path);
     if (fd < 0) {
         free(out);
         return -1;
     }
     int rc = write_all_fd(fd, out, total);
-    if (close(fd) != 0) rc = -1;
+    if (r4_fd_close(fd) != 0) rc = -1;
     free(out);
     return rc == 0 ? 0 : -1;
 }
 
 int32_t r4_sdl_available(void) {
+#if defined(_WIN32)
+    HMODULE lib = LoadLibraryA("SDL2.dll");
+    if (lib) {
+        FreeLibrary(lib);
+        return 1;
+    }
+    return 0;
+#elif defined(__APPLE__)
+    void *lib = dlopen("libSDL2-2.0.0.dylib", RTLD_LAZY);
+    if (lib) {
+        dlclose(lib);
+        return 1;
+    }
+    return 0;
+#else
     void *lib = dlopen("libSDL2-2.0.so.0", RTLD_LAZY);
     if (lib) {
         dlclose(lib);
         return 1;
     }
     return 0;
+#endif
 }
 
 /* ============================================================================
@@ -1062,6 +1358,17 @@ int32_t r4_sdl_available(void) {
  * ============================================================================
  */
 
+#if defined(_WIN32)
+extern int32_t runelle_stage4_entry(void);
+
+int main(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+    (void)QueryPerformanceFrequency(&g_qpc_freq);
+    (void)QueryPerformanceCounter(&g_qpc_start);
+    return (int)runelle_stage4_entry();
+}
+#else
 extern int32_t runelle_stage4_entry(void) __attribute__((weak));
 extern _Noreturn void runelle_start(void) __attribute__((weak));
 
@@ -1080,3 +1387,4 @@ int main(int argc, char **argv) {
     }
     return 2;
 }
+#endif
