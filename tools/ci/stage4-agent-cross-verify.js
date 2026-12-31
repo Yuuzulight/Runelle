@@ -935,9 +935,14 @@ function linkStage4AgentNative(target, workDir, runtime, objPath, exeBase) {
     const ph = execFileSync('readelf', ['-W', '-l', exePath], { encoding: 'utf8', timeout: 15000 });
     assert.match(ph, /GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+RW\s/, `${exeBase}: GNU_STACK must be RW`);
     const dyn = execFileSync('readelf', ['-d', exePath], { encoding: 'utf8', timeout: 15000 });
-    const needed = dyn.split('\n').filter(l => l.includes('(NEEDED)'));
-    assert.equal(needed.length, 1, `${exeBase}: expected only libc.so.6 NEEDED, got:\n${needed.join('\n')}`);
-    assert.match(needed[0], /\[libc\.so\.6\]/);
+    const needed = [...dyn.matchAll(/\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]/g)].map(m => m[1]);
+    if (target === 'linux-x64') {
+      assert.deepEqual(needed, ['libc.so.6'], `${exeBase}: expected only libc.so.6 NEEDED, got ${JSON.stringify(needed)}`);
+    } else {
+      const unexpected = needed.filter(lib => lib !== 'libc.so.6' && lib !== 'ld-linux-aarch64.so.1');
+      assert.deepEqual(unexpected, [], `${exeBase}: unexpected NEEDED libs ${JSON.stringify(needed)}`);
+      assert(needed.includes('libc.so.6'), `${exeBase}: missing libc.so.6 in NEEDED ${JSON.stringify(needed)}`);
+    }
   }
   return exePath;
 }
@@ -1042,6 +1047,7 @@ async function runWorkloadNative(runner, exePath, workDir, certs) {
     let sawPong = false;
     let sawBin300 = false;
     const wsSrv = net.createServer(socket => {
+      socket.on('error', () => {});
       let upgraded = false;
       let buf = Buffer.alloc(0);
       socket.on('data', chunk => {
