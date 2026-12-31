@@ -250,7 +250,12 @@ EOF
   echo "=== Assembling pure-Runelle PTX with ptxas (-arch=${CUDA_ARCH} -v) ===" >&2
   ptxas -arch="${CUDA_ARCH}" -v "$PTX_OUT" -o "${TMP_DIR}/runelle_kernels.cubin" >&2
   echo "=== Compiling & running verify_ptx_driver.cu ===" >&2
-  nvcc -std=c++17 -O2 "${SCRIPT_DIR}/verify_ptx_driver.cu" -lcuda -o "${TMP_DIR}/verify_ptx_driver"
+  CUDA_LIB_ARGS=()
+  CUDA_STUB_DIR="$(dirname "$(command -v nvcc)")/../lib64/stubs"
+  if [[ -d "$CUDA_STUB_DIR" ]]; then
+    CUDA_LIB_ARGS+=(-L"${CUDA_STUB_DIR}")
+  fi
+  nvcc -std=c++17 -O2 "${SCRIPT_DIR}/verify_ptx_driver.cu" "${CUDA_LIB_ARGS[@]}" -lcuda -o "${TMP_DIR}/verify_ptx_driver"
   "${TMP_DIR}/verify_ptx_driver" "$PTX_OUT"
   exit 0
 fi
