@@ -1,0 +1,180 @@
+// Runelle Stage-4 Standard Library: Dynamic CUDA Driver API GPU Offload
+// Wraps all 15 generational handle-checked r4_cuda_* primitives from
+// runtime-stage4-cuda.c (dlopen("libcuda.so.1") / LoadLibraryA("nvcuda.dll"))
+// plus device capability queries, LaneF32 unpacking, and CPU fallback helpers.
+module gpu
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+extern fn r4_cuda_available() -> Int
+extern fn r4_cuda_device_name(out_h: Int) -> Int
+extern fn r4_cuda_compute_cap(device_idx: Int) -> Int
+extern fn r4_cuda_init(device_idx: Int) -> Int
+extern fn r4_cuda_shutdown() -> Int
+extern fn r4_cuda_alloc(bytes: Int) -> Int
+extern fn r4_cuda_free(buf_h: Int) -> Int
+extern fn r4_cuda_htod(buf_h: Int, src_h: Int, dst_off: Int, len: Int) -> Int
+extern fn r4_cuda_dtoh(buf_h: Int, dst_h: Int, src_off: Int, len: Int) -> Int
+extern fn r4_cuda_load_ptx(ptx_src_h: Int) -> Int
+extern fn r4_cuda_unload_mod(mod_h: Int) -> Int
+extern fn r4_cuda_launch_q8_matvec(mod_h: Int, rows: Int, cols: Int, w_buf: Int, scales_buf: Int, x_buf: Int, out_buf: Int) -> Int
+extern fn r4_cuda_launch_rmsnorm(mod_h: Int, rows: Int, cols: Int, x_buf: Int, w_buf: Int, eps_bits: Int, out_buf: Int) -> Int
+extern fn r4_cuda_launch_softmax(mod_h: Int, rows: Int, cols: Int, x_buf: Int, out_buf: Int) -> Int
+extern fn r4_cuda_sync() -> Int
+
+export fn gpu_available() -> Int {
+  return r4_cuda_available()
+}
+
+export fn gpu_device_name(out_h: Int) -> Int {
+  return r4_cuda_device_name(out_h)
+}
+
+// Returns a newly allocated ASCII string handle containing the CUDA device name,
+// or "none" when no CUDA driver/device is available. Caller owns returned handle.
+export fn gpu_device_name_str() -> Int {
+  let tmp = r4_alloc(256)
+  let n = r4_cuda_device_name(tmp)
+  if n <= 0 {
+    r4_free(tmp)
+    return "none"
+  }
+  let out = r4_alloc(n)
+  r4_copy(out, 0, tmp, 0, n)
+  r4_free(tmp)
+  return out
+}
+
+export fn gpu_compute_cap(device_idx: Int) -> Int {
+  return r4_cuda_compute_cap(device_idx)
+}
+
+// Formats compute capability into "sm_<major><minor>" (e.g. "sm_75", "sm_120")
+// or "cpu" when no CUDA driver/device is present. Caller owns returned handle.
+export fn gpu_arch_name(device_idx: Int) -> Int {
+  let cap = r4_cuda_compute_cap(device_idx)
+  if cap < 0 {
+    return "cpu"
+  }
+  let tmp = r4_alloc(16)
+  let mut pos = 0
+  r4_set8(tmp, 0, 115) // 's'
+  r4_set8(tmp, 1, 109) // 'm'
+  r4_set8(tmp, 2, 95)  // '_'
+  pos = 3
+  let mut v = cap
+  let d = r4_alloc(12)
+  let mut dc = 0
+  if v == 0 {
+    r4_set8(d, 0, 48)
+    dc = 1
+  } else {
+    while v > 0 {
+      r4_set8(d, dc, 48 + (v % 10))
+      dc = dc + 1
+      v = v / 10
+    }
+  }
+  let mut i = dc - 1
+  while i >= 0 {
+    r4_set8(tmp, pos, r4_get8(d, i))
+    pos = pos + 1
+    i = i - 1
+  }
+  r4_free(d)
+  let out = r4_alloc(pos)
+  r4_copy(out, 0, tmp, 0, pos)
+  r4_free(tmp)
+  return out
+}
+
+export fn gpu_init(device_idx: Int) -> Int {
+  return r4_cuda_init(device_idx)
+}
+
+export fn gpu_shutdown() -> Int {
+  return r4_cuda_shutdown()
+}
+
+export fn gpu_alloc(bytes: Int) -> Int {
+  return r4_cuda_alloc(bytes)
+}
+
+export fn gpu_free(buf_h: Int) -> Int {
+  return r4_cuda_free(buf_h)
+}
+
+export fn gpu_htod(buf_h: Int, src_h: Int, dst_off: Int, len: Int) -> Int {
+  return r4_cuda_htod(buf_h, src_h, dst_off, len)
+}
+
+export fn gpu_dtoh(buf_h: Int, dst_h: Int, src_off: Int, len: Int) -> Int {
+  return r4_cuda_dtoh(buf_h, dst_h, src_off, len)
+}
+
+export fn gpu_load_ptx(ptx_src_h: Int) -> Int {
+  return r4_cuda_load_ptx(ptx_src_h)
+}
+
+export fn gpu_unload_mod(mod_h: Int) -> Int {
+  return r4_cuda_unload_mod(mod_h)
+}
+
+export fn gpu_launch_q8_matvec(mod_h: Int, rows: Int, cols: Int, w_buf: Int, scales_buf: Int, x_buf: Int, out_buf: Int) -> Int {
+  return r4_cuda_launch_q8_matvec(mod_h, rows, cols, w_buf, scales_buf, x_buf, out_buf)
+}
+
+export fn gpu_launch_rmsnorm(mod_h: Int, rows: Int, cols: Int, x_buf: Int, w_buf: Int, eps_bits: Int, out_buf: Int) -> Int {
+  return r4_cuda_launch_rmsnorm(mod_h, rows, cols, x_buf, w_buf, eps_bits, out_buf)
+}
+
+export fn gpu_launch_softmax(mod_h: Int, rows: Int, cols: Int, x_buf: Int, out_buf: Int) -> Int {
+  return r4_cuda_launch_softmax(mod_h, rows, cols, x_buf, out_buf)
+}
+
+export fn gpu_sync() -> Int {
+  return r4_cuda_sync()
+}
+
+// Graceful CPU fallback helpers:
+// Returns 1 if CUDA is present and device initialization succeeded, else 0.
+export fn gpu_try_init(device_idx: Int) -> Int {
+  if r4_cuda_available() == 0 {
+    return 0
+  }
+  if r4_cuda_init(device_idx) == 0 {
+    return 1
+  }
+  return 0
+}
+
+// Returns 1 to execute on GPU when requested and available, else 0 for CPU fallback.
+export fn gpu_select_backend(request_gpu: Int, device_idx: Int) -> Int {
+  if request_gpu == 0 {
+    return 0
+  }
+  return gpu_try_init(device_idx)
+}
+
+// Validates and unpacks `count` 16-byte LaneF32 results into compact FP32 words.
+// Returns 0 if every lane has status == 1 (STATUS_OK), else the first failing status.
+export fn gpu_unpack_lane_bits(lanes_h: Int, count: Int, out_f32_h: Int) -> Int {
+  geis count >= 0
+  let mut i = 0
+  while i < count {
+    let base = i * 4
+    let st = r4_get32(lanes_h, base + 1)
+    if st != 1 {
+      return st
+    }
+    r4_set32(out_f32_h, i, r4_get32(lanes_h, base))
+    i = i + 1
+  }
+  return 0
+}

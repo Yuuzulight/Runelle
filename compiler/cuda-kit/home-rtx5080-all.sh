@@ -20,6 +20,7 @@ Options:
   --check             Probe node, g++, rustc, nvcc, and nvidia-smi; exit 0 on GPU-less hosts
   --host-only         Verify all 7 host oracles + CPU C++/Rust competitors (gpuVerified: false)
   --verify-pure-ptx   Compile runellec-ptx.runelle, assemble emitted PTX via ptxas, and run verify_ptx_driver.cu
+  --verify-rllm       Compile rllm.runelle + runtime-stage4-cuda.c, build tiny Q8_0 GGUF v3, and verify CPU === GPU
   --mode quick        Run quick paired benchmark (6 trials, default)
   --mode confirm      Run confirmation paired benchmark (15 trials)
   --out <json>        Write structured JSON benchmark report to <json>
@@ -44,6 +45,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --verify-pure-ptx)
       ACTION="pure-ptx"
+      shift
+      ;;
+    --verify-rllm)
+      ACTION="rllm"
       shift
       ;;
     --mode)
@@ -133,7 +138,7 @@ if [[ "$ACTION" == "run" ]] && ! detect_cuda; then
   exit 2
 fi
 
-if [[ "$ACTION" == "pure-ptx" ]]; then
+if [[ "$ACTION" == "pure-ptx" || "$ACTION" == "rllm" ]]; then
   if ! detect_cuda || ! command -v ptxas >/dev/null 2>&1; then
     echo "UNVERIFIED: no NVIDIA GPU / nvcc / ptxas present (ptxasVerified: false)" >&2
     exit 2
@@ -142,6 +147,52 @@ fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/runelle-rtx5080-all-XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
+
+ensure_stage4_rc4() {
+  STAGE4_DIR="${REPO_ROOT}/bootstrap/linux/x64/stage4"
+  RC4_BIN="${RUNELLE_RC4:-${STAGE4_DIR}/rc4_3}"
+  RT4_OBJ="${RUNELLE_STAGE4_RUNTIME_OBJ:-${STAGE4_DIR}/runtime-stage4.o}"
+  if [[ ! -x "$RC4_BIN" || ! -r "$RT4_OBJ" ]]; then
+    echo "=== Bootstrapping Stage-4 rc4_3 in ${TMP_DIR}/s4 (set RUNELLE_RC4/RUNELLE_STAGE4_RUNTIME_OBJ to reuse) ===" >&2
+    local SEED_DIR="${TMP_DIR}/rc3-seed"
+    mkdir -p "$SEED_DIR"
+    sed 's/^\.endmacro$/.endm/' "${REPO_ROOT}/bootstrap/darwin/entry.S" > "${SEED_DIR}/entry.S"
+    cp "${REPO_ROOT}/bootstrap/darwin/runtime.c" "${SEED_DIR}/runtime.c"
+    cc -c "${SEED_DIR}/entry.S" -D__exit=_exit \
+      -D_runelle_start=runelle_start -D_runelle_read=runelle_read -D_runelle_write=runelle_write \
+      -D_runelle_get=runelle_get -D_runelle_put=runelle_put -D_runelle_abort=runelle_abort \
+      -o "${SEED_DIR}/entry.o"
+    cc -O2 -c "${SEED_DIR}/runtime.c" -o "${SEED_DIR}/runtime.o"
+    cc -std=c11 -O2 -Wall -Wextra -Werror -c "${STAGE4_DIR}/runtime-stage4.c" -o "${SEED_DIR}/runtime-stage4.o"
+    node "${REPO_ROOT}/bootstrap/seed.js" "${REPO_ROOT}/bootstrap/darwin/compiler-f8228236.runelle" "${SEED_DIR}/seed.bin"
+    wrap_link() {
+      local nm="$1" raw="$2"
+      printf '.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "%s"\n' "$raw" \
+        | as --64 -o "${SEED_DIR}/${nm}.o"
+      cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/${nm}.o" -Wl,-z,noexecstack -o "${SEED_DIR}/${nm}"
+    }
+    wrap_link s0 "${SEED_DIR}/seed.bin"
+    "${SEED_DIR}/s0" < "${REPO_ROOT}/bootstrap/darwin/compiler-f8228236.runelle" > "${SEED_DIR}/hist.raw"
+    wrap_link hist "${SEED_DIR}/hist.raw"
+    "${SEED_DIR}/hist" < "${REPO_ROOT}/bootstrap/compiler.runelle" > "${SEED_DIR}/s1.raw"
+    wrap_link s1 "${SEED_DIR}/s1.raw"
+    "${SEED_DIR}/s1" < "${REPO_ROOT}/bootstrap/compiler.runelle" > "${SEED_DIR}/s3.raw"
+    wrap_link s3 "${SEED_DIR}/s3.raw"
+    "${SEED_DIR}/s3" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc1.raw"
+    wrap_link rc1 "${SEED_DIR}/rc1.raw"
+    "${SEED_DIR}/rc1" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc2.o"
+    cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/rc2.o" -Wl,-z,noexecstack -o "${SEED_DIR}/rc2"
+    "${SEED_DIR}/rc2" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc3.o"
+    cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/rc3.o" -Wl,-z,noexecstack -o "${SEED_DIR}/rc3"
+    /bin/sh "${STAGE4_DIR}/stage4-build.sh" bootstrap \
+      --runellec3 "${SEED_DIR}/rc3" \
+      --entry-obj "${SEED_DIR}/entry.o" \
+      --runtime-obj "${SEED_DIR}/runtime-stage4.o" \
+      --out-dir "${TMP_DIR}/s4"
+    RC4_BIN="${TMP_DIR}/s4/rc4_3"
+    RT4_OBJ="${SEED_DIR}/runtime-stage4.o"
+  fi
+}
 
 build_cpu_competitors() {
   COMP_ARGS=()
@@ -189,49 +240,7 @@ fi
 
 if [[ "$ACTION" == "pure-ptx" ]]; then
   echo "=== Pure-Runelle PTX 8.0+ GPU Verification (${CUDA_ARCH}) ===" >&2
-  STAGE4_DIR="${REPO_ROOT}/bootstrap/linux/x64/stage4"
-  RC4_BIN="${RUNELLE_RC4:-${STAGE4_DIR}/rc4_3}"
-  RT4_OBJ="${RUNELLE_STAGE4_RUNTIME_OBJ:-${STAGE4_DIR}/runtime-stage4.o}"
-  if [[ ! -x "$RC4_BIN" || ! -r "$RT4_OBJ" ]]; then
-    echo "=== Bootstrapping Stage-4 rc4_3 in ${TMP_DIR}/s4 (set RUNELLE_RC4/RUNELLE_STAGE4_RUNTIME_OBJ to reuse) ===" >&2
-    SEED_DIR="${TMP_DIR}/rc3-seed"
-    mkdir -p "$SEED_DIR"
-    sed 's/^\.endmacro$/.endm/' "${REPO_ROOT}/bootstrap/darwin/entry.S" > "${SEED_DIR}/entry.S"
-    cp "${REPO_ROOT}/bootstrap/darwin/runtime.c" "${SEED_DIR}/runtime.c"
-    cc -c "${SEED_DIR}/entry.S" -D__exit=_exit \
-      -D_runelle_start=runelle_start -D_runelle_read=runelle_read -D_runelle_write=runelle_write \
-      -D_runelle_get=runelle_get -D_runelle_put=runelle_put -D_runelle_abort=runelle_abort \
-      -o "${SEED_DIR}/entry.o"
-    cc -O2 -c "${SEED_DIR}/runtime.c" -o "${SEED_DIR}/runtime.o"
-    cc -std=c11 -O2 -Wall -Wextra -Werror -c "${STAGE4_DIR}/runtime-stage4.c" -o "${SEED_DIR}/runtime-stage4.o"
-    node "${REPO_ROOT}/bootstrap/seed.js" "${REPO_ROOT}/bootstrap/darwin/compiler-f8228236.runelle" "${SEED_DIR}/seed.bin"
-    wrap_link() {
-      local nm="$1" raw="$2"
-      printf '.section .runelle,"ax",@progbits\n.globl _blobcode\n_blobcode:\n.incbin "%s"\n' "$raw" \
-        | as --64 -o "${SEED_DIR}/${nm}.o"
-      cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/${nm}.o" -Wl,-z,noexecstack -o "${SEED_DIR}/${nm}"
-    }
-    wrap_link s0 "${SEED_DIR}/seed.bin"
-    "${SEED_DIR}/s0" < "${REPO_ROOT}/bootstrap/darwin/compiler-f8228236.runelle" > "${SEED_DIR}/hist.raw"
-    wrap_link hist "${SEED_DIR}/hist.raw"
-    "${SEED_DIR}/hist" < "${REPO_ROOT}/bootstrap/compiler.runelle" > "${SEED_DIR}/s1.raw"
-    wrap_link s1 "${SEED_DIR}/s1.raw"
-    "${SEED_DIR}/s1" < "${REPO_ROOT}/bootstrap/compiler.runelle" > "${SEED_DIR}/s3.raw"
-    wrap_link s3 "${SEED_DIR}/s3.raw"
-    "${SEED_DIR}/s3" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc1.raw"
-    wrap_link rc1 "${SEED_DIR}/rc1.raw"
-    "${SEED_DIR}/rc1" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc2.o"
-    cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/rc2.o" -Wl,-z,noexecstack -o "${SEED_DIR}/rc2"
-    "${SEED_DIR}/rc2" < "${REPO_ROOT}/bootstrap/linux/x64/runellec.runelle" > "${SEED_DIR}/rc3.o"
-    cc "${SEED_DIR}/runtime.o" "${SEED_DIR}/entry.o" "${SEED_DIR}/rc3.o" -Wl,-z,noexecstack -o "${SEED_DIR}/rc3"
-    /bin/sh "${STAGE4_DIR}/stage4-build.sh" bootstrap \
-      --runellec3 "${SEED_DIR}/rc3" \
-      --entry-obj "${SEED_DIR}/entry.o" \
-      --runtime-obj "${SEED_DIR}/runtime-stage4.o" \
-      --out-dir "${TMP_DIR}/s4"
-    RC4_BIN="${TMP_DIR}/s4/rc4_3"
-    RT4_OBJ="${SEED_DIR}/runtime-stage4.o"
-  fi
+  ensure_stage4_rc4
   PTX_BIN="${TMP_DIR}/runellec-ptx"
   /bin/sh "${STAGE4_DIR}/stage4-build.sh" build \
     --rc4 "$RC4_BIN" --runtime-obj "$RT4_OBJ" \
@@ -294,6 +303,130 @@ EOF
   fi
   nvcc -std=c++17 -O2 -Xcompiler -Wall,-Wextra,-ffp-contract=off "${SCRIPT_DIR}/verify_ptx_driver.cu" "${CUDA_LIB_ARGS[@]}" -lcuda -o "${TMP_DIR}/verify_ptx_driver"
   "${TMP_DIR}/verify_ptx_driver" "$PTX_OUT"
+  exit 0
+fi
+
+if [[ "$ACTION" == "rllm" ]]; then
+  echo "=== Pure-Runelle rllm GGUF v3 Q8_0 CUDA Verification (${CUDA_ARCH}) ===" >&2
+  ensure_stage4_rc4
+  RC4OPT_BIN="${TMP_DIR}/rc4opt"
+  "$RC4_BIN" < "${STAGE4_DIR}/runellec4-opt.runelle" > "${TMP_DIR}/rc4opt.o"
+  cc "$RT4_OBJ" "${TMP_DIR}/rc4opt.o" -Wl,-z,noexecstack -o "$RC4OPT_BIN"
+
+  RT4CU_OBJ="${TMP_DIR}/runtime-stage4-cuda.o"
+  cc -std=c11 -O2 -Wall -Wextra -Werror -c "${STAGE4_DIR}/runtime-stage4-cuda.c" -o "$RT4CU_OBJ"
+
+  RLLM_COMB="${TMP_DIR}/rllm-combined.runelle"
+  STDLIB_S4="${REPO_ROOT}/stdlib/stage4"
+  cat "${STDLIB_S4}/mem.runelle" "${STDLIB_S4}/buf.runelle" "${STDLIB_S4}/io.runelle" \
+      "${STDLIB_S4}/gpu.runelle" "${REPO_ROOT}/apps/stage4/rllm.runelle" > "$RLLM_COMB"
+  "$RC4OPT_BIN" < "$RLLM_COMB" > "${TMP_DIR}/rllm.o"
+  RLLM_BIN="${TMP_DIR}/rllm"
+  cc "$RT4_OBJ" "$RT4CU_OBJ" "${TMP_DIR}/rllm.o" -Wl,-z,noexecstack -o "$RLLM_BIN"
+
+  PTX_BIN="${TMP_DIR}/runellec-ptx"
+  /bin/sh "${STAGE4_DIR}/stage4-build.sh" build \
+    --rc4 "$RC4_BIN" --runtime-obj "$RT4_OBJ" \
+    "${STAGE4_DIR}/runellec-ptx.runelle" -o "$PTX_BIN"
+
+  RLLM_DECLS="${TMP_DIR}/rllm_decls.runelle"
+  RLLM_PTX="${TMP_DIR}/rllm_kernels.ptx"
+  "$RLLM_BIN" --emit-ptx > "$RLLM_DECLS"
+  "$PTX_BIN" --arch "$CUDA_ARCH" "$RLLM_DECLS" > "$RLLM_PTX"
+  ptxas -arch="${CUDA_ARCH}" -v "$RLLM_PTX" -o "${TMP_DIR}/rllm_kernels.cubin" >&2
+
+  TINY_GGUF="${TMP_DIR}/tiny-llama-q8.gguf"
+  node - "$TINY_GGUF" <<'EOF'
+const fs = require('node:fs');
+const outPath = process.argv[2];
+const nLayers = 2, dim = 32, ff = 64, nHeads = 4, nKv = 2, vocab = 64, headDim = 8, kvDim = 16;
+const chunks = [];
+let pos = 0;
+const push = b => { chunks.push(b); pos += b.length; };
+const u32 = v => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0, 0); return b; };
+const u64 = v => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(v), 0); return b; };
+const f32 = v => { const b = Buffer.alloc(4); b.writeFloatLE(v, 0); return b; };
+const str = s => { const sb = Buffer.from(s, 'utf8'); return Buffer.concat([u64(sb.length), sb]); };
+const kv = (k, t, vb) => Buffer.concat([str(k), u32(t), vb]);
+const f32ToF16 = v => {
+  const fv = new Float32Array([v]);
+  const x = new Uint32Array(fv.buffer)[0];
+  const s = (x >>> 16) & 0x8000;
+  let e = ((x >>> 23) & 0xff) - 127 + 15;
+  let m = x & 0x007fffff;
+  if (e <= 0) return s;
+  if (e >= 31) return s | 0x7c00;
+  return s | (e << 10) | ((m + 0x1000) >>> 13);
+};
+let seed = 0x13579bdf;
+const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return ((seed >>> 8) / 16777216) - 0.5; };
+const makeQ8 = (cols, rows, scale) => {
+  const nblk = cols / 32;
+  const buf = Buffer.alloc(rows * nblk * 34);
+  const d = f32ToF16(scale);
+  for (let r = 0; r < rows; r++) for (let bk = 0; bk < nblk; bk++) {
+    const off = (r * nblk + bk) * 34;
+    buf.writeUInt16LE(d, off);
+    for (let j = 0; j < 32; j++) buf.writeInt8(Math.max(-127, Math.min(127, Math.round(rng() * 80))), off + 2 + j);
+  }
+  return buf;
+};
+const makeF32 = (len, val) => { const b = Buffer.alloc(len * 4); for (let i = 0; i < len; i++) b.writeFloatLE(val, i * 4); return b; };
+const tensors = [
+  { name: 'token_embd.weight', dims: [dim, vocab], type: 8, data: makeQ8(dim, vocab, 0.02) },
+  { name: 'output_norm.weight', dims: [dim], type: 0, data: makeF32(dim, 1.0) },
+  { name: 'output.weight', dims: [dim, vocab], type: 8, data: makeQ8(dim, vocab, 0.02) },
+];
+for (let l = 0; l < nLayers; l++) {
+  tensors.push({ name: `blk.${l}.attn_norm.weight`, dims: [dim], type: 0, data: makeF32(dim, 1.0) });
+  tensors.push({ name: `blk.${l}.attn_q.weight`, dims: [dim, dim], type: 8, data: makeQ8(dim, dim, 0.015) });
+  tensors.push({ name: `blk.${l}.attn_k.weight`, dims: [dim, kvDim], type: 8, data: makeQ8(dim, kvDim, 0.015) });
+  tensors.push({ name: `blk.${l}.attn_v.weight`, dims: [dim, kvDim], type: 8, data: makeQ8(dim, kvDim, 0.015) });
+  tensors.push({ name: `blk.${l}.attn_output.weight`, dims: [dim, dim], type: 8, data: makeQ8(dim, dim, 0.015) });
+  tensors.push({ name: `blk.${l}.ffn_norm.weight`, dims: [dim], type: 0, data: makeF32(dim, 1.0) });
+  tensors.push({ name: `blk.${l}.ffn_gate.weight`, dims: [dim, ff], type: 8, data: makeQ8(dim, ff, 0.012) });
+  tensors.push({ name: `blk.${l}.ffn_up.weight`, dims: [dim, ff], type: 8, data: makeQ8(dim, ff, 0.012) });
+  tensors.push({ name: `blk.${l}.ffn_down.weight`, dims: [ff, dim], type: 8, data: makeQ8(ff, dim, 0.012) });
+}
+const kvs = [
+  kv('general.architecture', 8, str('llama')),
+  kv('llama.block_count', 4, u32(nLayers)),
+  kv('llama.embedding_length', 4, u32(dim)),
+  kv('llama.feed_forward_length', 4, u32(ff)),
+  kv('llama.attention.head_count', 4, u32(nHeads)),
+  kv('llama.attention.head_count_kv', 4, u32(nKv)),
+  kv('llama.attention.layer_norm_rms_epsilon', 6, f32(1e-5)),
+  kv('llama.rope.freq_base', 6, f32(10000.0)),
+];
+push(Buffer.from('GGUF')); push(u32(3)); push(u64(tensors.length)); push(u64(kvs.length));
+for (const k of kvs) push(k);
+let dataOff = 0;
+for (const t of tensors) {
+  push(str(t.name)); push(u32(t.dims.length));
+  for (const d of t.dims) push(u64(d));
+  push(u32(t.type)); push(u64(dataOff));
+  dataOff += t.data.length;
+}
+const pad = (32 - (pos % 32)) % 32;
+if (pad) push(Buffer.alloc(pad));
+for (const t of tensors) push(t.data);
+fs.writeFileSync(outPath, Buffer.concat(chunks));
+EOF
+
+  CPU_JSON="$("$RLLM_BIN" --model "$TINY_GGUF" --backend cpu --prompt-tokens 1,7,3 --max-tokens 16 --dump-logits)"
+  GPU_JSON="$("$RLLM_BIN" --model "$TINY_GGUF" --backend gpu --ptx "$RLLM_PTX" --prompt-tokens 1,7,3 --max-tokens 16 --dump-logits)"
+  node - "$CPU_JSON" "$GPU_JSON" <<'EOF'
+const cpu = JSON.parse(process.argv[2]);
+const gpu = JSON.parse(process.argv[3]);
+if (gpu.backend_active !== 'gpu') throw new Error(`expected backend_active=gpu, got ${gpu.backend_active}`);
+if (JSON.stringify(cpu.generated_tokens) !== JSON.stringify(gpu.generated_tokens)) {
+  throw new Error(`token mismatch: cpu=${cpu.generated_tokens} gpu=${gpu.generated_tokens}`);
+}
+if (JSON.stringify(cpu.step_logits_hex) !== JSON.stringify(gpu.step_logits_hex)) {
+  throw new Error('logit bit mismatch between CPU and GPU!');
+}
+console.log(JSON.stringify({ rllmVerified: true, gpuArch: gpu.gpu_arch, tokens: gpu.generated_tokens }));
+EOF
   exit 0
 fi
 

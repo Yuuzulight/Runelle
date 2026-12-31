@@ -1,0 +1,1988 @@
+// Runelle Stage-4 Local LLM / Transformer Inference Engine (rllm)
+// Pure Stage-4 Runelle compiled natively via rc4opt_3 / rc4_3 (zero Python/PyTorch/C++).
+//
+// Features:
+//   - Real GGUF v3 binary parser (magic GGUF, v3, metadata KV, tensor directory, F32 + Q8_0)
+//   - Exact software IEEE-754 binary32 RN non-fused math (zero libm / hardware float drift)
+//   - Full Llama-style Transformer forward pass & autoregressive generation loop:
+//       vocab lookup -> RMSNorm -> Q/K/V Q8_0/F32 matvec -> interleaved RoPE ->
+//       KV-cache -> GQA causal attention + Cody-Waite degree-7 Horner minimax softmax ->
+//       O proj + residual -> RMSNorm -> SwiGLU FFN + residual -> final RMSNorm -> LM head
+//   - Deterministic greedy / top-k + temperature sampling (xorshift32 PRNG)
+//   - --backend cpu | gpu (dynamic CUDA Driver API via stdlib/stage4/gpu.runelle +
+//       runtime-stage4-cuda.c, graceful CPU fallback on CPU-only hosts)
+//   - --emit-ptx (outputs Runelle @gpu kernel declarations for runellec-ptx)
+//
+// Built with stdlib/stage4/{mem,buf,io,gpu}.runelle.
+
+//@needs env, fs, heap, io
+program
+
+const I32_MIN: Int = -2147483648
+const I32_MAX: Int = 2147483647
+
+const GGUF_MAGIC: Int = 0x46554747
+const GGUF_VER: Int = 3
+const GGML_TYPE_F32: Int = 0
+const GGML_TYPE_Q8_0: Int = 8
+const Q8_BLOCK_BYTES: Int = 34
+
+const F32_EXP_MASK: Int = 0x7f800000
+const F32_FRAC_MASK: Int = 0x007fffff
+const F32_SIGN_MASK: Int = 0x80000000
+const F32_MAG_MASK: Int = 0x7fffffff
+const F32_ONE: Int = 0x3f800000
+const F32_TWO: Int = 0x40000000
+const F32_HALF: Int = 0x3f000000
+const F32_NEG_ONE: Int = 0xbf800000
+const F32_DEFAULT_EPS: Int = 0x3727c5ac
+const F32_DEFAULT_ROPE_BASE: Int = 0x461c4000
+
+const F32_NEG_87: Int = 0xc2ae0000
+const F32_LOG2E: Int = 0x3fb8aa3b
+const F32_LN2_HI: Int = 0x3f317200
+const F32_LN2_LO: Int = 0x35bfbe8e
+const F32_LN2: Int = 0x3f317218
+const F32_SQRT2: Int = 0x3fb504f3
+const F32_HALF_PI_HI: Int = 0x3fc90f00
+const F32_HALF_PI_MID: Int = 0x37daa200
+const F32_HALF_PI_LO: Int = 0x2e85a300
+const F32_INV_HALF_PI: Int = 0x3f22f983
+
+// ============================================================================
+// Trap, String, & Formatting Helpers
+// ============================================================================
+
+fn fail_msg(msg: Int) -> Int {
+  io_eprint("rllm: ")
+  io_eprint(msg)
+  io_eprint("\n")
+  return abort(2)
+}
+
+fn s_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  if la != r4_len(b) {
+    return 0
+  }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn slice_eq_lit(hay: Int, off: Int, len: Int, lit: Int) -> Int {
+  let ll = r4_len(lit)
+  if len != ll {
+    return 0
+  }
+  let mut i = 0
+  while i < ll {
+    if r4_get8(hay, off + i) != r4_get8(lit, i) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn slice_ends_with_lit(hay: Int, off: Int, len: Int, suffix: Int) -> Int {
+  let sl = r4_len(suffix)
+  if len < sl {
+    return 0
+  }
+  let start = off + len - sl
+  let mut i = 0
+  while i < sl {
+    if r4_get8(hay, start + i) != r4_get8(suffix, i) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn buf_push_hex8(b: Int, v: Int) -> Int {
+  let mut sh = 28
+  while sh >= 0 {
+    let d = shr(v, sh) & 15
+    if d < 10 {
+      buf_push_byte(b, 48 + d)
+    } else {
+      buf_push_byte(b, 87 + d)
+    }
+    sh = sh - 4
+  }
+  return 0
+}
+
+fn buf_push_json_escaped_slice(b: Int, h: Int, off: Int, len: Int) -> Int {
+  let mut i = 0
+  while i < len {
+    let c = r4_get8(h, off + i)
+    if c == 34 || c == 92 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, c)
+    } else if c == 10 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 110)
+    } else if c == 13 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 114)
+    } else if c == 9 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 116)
+    } else if c >= 32 && c < 127 {
+      buf_push_byte(b, c)
+    } else {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 117)
+      buf_push_byte(b, 48)
+      buf_push_byte(b, 48)
+      let hi = shr(c, 4) & 15
+      let lo = c & 15
+      buf_push_byte(b, if hi < 10 { 48 + hi } else { 87 + hi })
+      buf_push_byte(b, if lo < 10 { 48 + lo } else { 87 + lo })
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn parse_nonneg_i32(s: Int) -> Int {
+  let n = r4_len(s)
+  if n == 0 {
+    return -1
+  }
+  let mut acc = 0
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 {
+      return -1
+    }
+    if acc > 214748364 {
+      return -1
+    }
+    let d = c - 48
+    if acc == 214748364 && d > 7 {
+      return -1
+    }
+    acc = acc * 10 + d
+    i = i + 1
+  }
+  return acc
+}
+
+// ============================================================================
+// Exact Software IEEE-754 Binary32 RN Non-Fused Math Engine
+// All stored/returned values are canonical finite FP32 bits (-0.0 -> +0.0).
+// ============================================================================
+
+fn clz32(x0: Int) -> Int {
+  if x0 == 0 {
+    return 32
+  }
+  let mut x = x0
+  let mut n = 0
+  if (x & 0xffff0000) == 0 { n = n + 16 x = x << 16 }
+  if (x & 0xff000000) == 0 { n = n + 8 x = x << 8 }
+  if (x & 0xf0000000) == 0 { n = n + 4 x = x << 4 }
+  if (x & 0xc0000000) == 0 { n = n + 2 x = x << 2 }
+  if (x & 0x80000000) == 0 { n = n + 1 }
+  return n
+}
+
+fn f32_canon(bits: Int) -> Int {
+  geis (bits & F32_EXP_MASK) != F32_EXP_MASK
+  if bits == F32_SIGN_MASK {
+    return 0
+  }
+  return bits
+}
+
+fn f32_neg(bits: Int) -> Int {
+  let c = f32_canon(bits)
+  if c == 0 {
+    return 0
+  }
+  return c ^ F32_SIGN_MASK
+}
+
+fn f32_abs(bits: Int) -> Int {
+  return f32_canon(bits) & F32_MAG_MASK
+}
+
+fn f32_cmp(a0: Int, b0: Int) -> Int {
+  let a = f32_canon(a0)
+  let b = f32_canon(b0)
+  if a == b {
+    return 0
+  }
+  let sa = shr(a, 31)
+  let sb = shr(b, 31)
+  if sa != sb {
+    if sa != 0 { return -1 }
+    return 1
+  }
+  let ma = a & F32_MAG_MASK
+  let mb = b & F32_MAG_MASK
+  if sa == 0 {
+    if ma < mb { return -1 }
+    return 1
+  }
+  if ma > mb { return -1 }
+  return 1
+}
+
+// Rounds and packs (sign, exp, sig27) where normal implicit 1 sits at bit 26
+// and rounding bits G=bit2, R=bit1, S=bit0. Subnormals use exp <= 0 or exp == 1.
+fn f32_round_pack(sign: Int, exp0: Int, sig0: Int) -> Int {
+  if sig0 == 0 {
+    return 0
+  }
+  let mut exp = exp0
+  let mut sig = sig0
+  while sig >= 0x08000000 {
+    let st = sig & 1
+    sig = shr(sig, 1) | st
+    exp = exp + 1
+  }
+  while sig < 0x04000000 && exp > 1 {
+    sig = sig << 1
+    exp = exp - 1
+  }
+  if exp <= 0 {
+    let shift = 1 - exp
+    if shift >= 28 {
+      return 0
+    }
+    let mask = (1 << shift) - 1
+    let st = if (sig & mask) != 0 { 1 } else { 0 }
+    sig = shr(sig, shift) | st
+    let low3 = sig & 7
+    let mut q = shr(sig, 3)
+    if low3 > 4 || (low3 == 4 && (q & 1) != 0) {
+      q = q + 1
+    }
+    if q == 0 {
+      return 0
+    }
+    return sign | q
+  }
+  if exp == 1 && sig < 0x04000000 {
+    let low3 = sig & 7
+    let mut q = shr(sig, 3)
+    if low3 > 4 || (low3 == 4 && (q & 1) != 0) {
+      q = q + 1
+    }
+    if q == 0 {
+      return 0
+    }
+    return sign | q
+  }
+  let low3 = sig & 7
+  let mut q = shr(sig, 3)
+  if low3 > 4 || (low3 == 4 && (q & 1) != 0) {
+    q = q + 1
+  }
+  if q >= 0x01000000 {
+    q = shr(q, 1)
+    exp = exp + 1
+  }
+  geis exp < 255
+  return sign | (exp << 23) | (q & F32_FRAC_MASK)
+}
+
+fn f32_add_rn(a0: Int, b0: Int) -> Int {
+  let a = f32_canon(a0)
+  let b = f32_canon(b0)
+  if a == 0 { return b }
+  if b == 0 { return a }
+  let mut aa = a
+  let mut bb = b
+  let mut mag_a = aa & F32_MAG_MASK
+  let mut mag_b = bb & F32_MAG_MASK
+  if mag_a < mag_b {
+    let tmp = aa
+    aa = bb
+    bb = tmp
+    let tmpm = mag_a
+    mag_a = mag_b
+    mag_b = tmpm
+  }
+  let sa = aa & F32_SIGN_MASK
+  let sb = bb & F32_SIGN_MASK
+  let mut ea = shr(mag_a, 23)
+  let mut ma = mag_a & F32_FRAC_MASK
+  if ea == 0 { ea = 1 } else { ma = ma | 0x00800000 }
+  let mut eb = shr(mag_b, 23)
+  let mut mb = mag_b & F32_FRAC_MASK
+  if eb == 0 { eb = 1 } else { mb = mb | 0x00800000 }
+  ma = ma << 3
+  mb = mb << 3
+  let diff = ea - eb
+  if sa == sb {
+    let mut mb_q = mb
+    let mut st = 0
+    if diff >= 27 {
+      mb_q = 0
+      st = 1
+    } else if diff > 0 {
+      let mask = (1 << diff) - 1
+      if (mb & mask) != 0 { st = 1 }
+      mb_q = shr(mb, diff)
+    }
+    return f32_round_pack(sa, ea, (ma + mb_q) | st)
+  }
+  if diff == 0 {
+    let d = ma - mb
+    if d == 0 { return 0 }
+    return f32_round_pack(sa, ea, d)
+  }
+  if diff >= 28 {
+    let mut sig = (ma - 1) | 1
+    if sig < 0x04000000 {
+      return f32_round_pack(sa, ea - 1, (sig << 1) | 1)
+    }
+    return f32_round_pack(sa, ea, sig)
+  }
+  let mask = (1 << diff) - 1
+  let mb_q = shr(mb, diff)
+  let rem = mb & mask
+  if rem == 0 {
+    return f32_round_pack(sa, ea, ma - mb_q)
+  }
+  let sig = ma - mb_q - 1
+  if sig < 0x04000000 && ea > 1 {
+    let exact_rem = (1 << diff) - rem
+    let half = 1 << (diff - 1)
+    let mut s2 = sig << 1
+    let mut r2 = exact_rem
+    if r2 >= half {
+      s2 = s2 + 1
+      r2 = r2 - half
+    }
+    if r2 != 0 {
+      s2 = s2 | 1
+    }
+    return f32_round_pack(sa, ea - 1, s2)
+  }
+  return f32_round_pack(sa, ea, sig | 1)
+}
+
+fn f32_sub_rn(a: Int, b: Int) -> Int {
+  return f32_add_rn(a, f32_neg(b))
+}
+
+fn f32_mul_rn(a0: Int, b0: Int) -> Int {
+  let a = f32_canon(a0)
+  let b = f32_canon(b0)
+  if a == 0 || b == 0 {
+    return 0
+  }
+  let sign = (a ^ b) & F32_SIGN_MASK
+  let mut ea = shr(a & F32_MAG_MASK, 23)
+  let mut ma = a & F32_FRAC_MASK
+  if ea == 0 {
+    let sh = clz32(ma) - 8
+    ma = ma << sh
+    ea = 1 - sh
+  } else {
+    ma = ma | 0x00800000
+  }
+  let mut eb = shr(b & F32_MAG_MASK, 23)
+  let mut mb = b & F32_FRAC_MASK
+  if eb == 0 {
+    let sh = clz32(mb) - 8
+    mb = mb << sh
+    eb = 1 - sh
+  } else {
+    mb = mb | 0x00800000
+  }
+  let mut exp = ea + eb - 127
+  let ah = shr(ma, 12)
+  let al = ma & 4095
+  let bh = shr(mb, 12)
+  let bl = mb & 4095
+  let p_hh = ah * bh
+  let p_ll = al * bl
+  let mid = ah * bl + al * bh + shr(p_ll, 12)
+  let hi = p_hh + shr(mid, 12)
+  let lo = ((mid & 4095) << 12) | (p_ll & 4095)
+  if hi >= 0x00800000 {
+    exp = exp + 1
+    let g = shr(lo, 23) & 1
+    let r = shr(lo, 22) & 1
+    let s = if (lo & 0x003fffff) != 0 { 1 } else { 0 }
+    return f32_round_pack(sign, exp, (hi << 3) | (g << 2) | (r << 1) | s)
+  }
+  let hi2 = (hi << 1) | shr(lo, 23)
+  let lo2 = (lo << 1) & 0x00ffffff
+  let g = shr(lo2, 23) & 1
+  let r = shr(lo2, 22) & 1
+  let s = if (lo2 & 0x003fffff) != 0 { 1 } else { 0 }
+  return f32_round_pack(sign, exp, (hi2 << 3) | (g << 2) | (r << 1) | s)
+}
+
+fn f32_div_rn(a0: Int, b0: Int) -> Int {
+  let a = f32_canon(a0)
+  let b = f32_canon(b0)
+  geis b != 0
+  if a == 0 {
+    return 0
+  }
+  let sign = (a ^ b) & F32_SIGN_MASK
+  let mut ea = shr(a & F32_MAG_MASK, 23)
+  let mut ma = a & F32_FRAC_MASK
+  if ea == 0 {
+    let sh = clz32(ma) - 8
+    ma = ma << sh
+    ea = 1 - sh
+  } else {
+    ma = ma | 0x00800000
+  }
+  let mut eb = shr(b & F32_MAG_MASK, 23)
+  let mut mb = b & F32_FRAC_MASK
+  if eb == 0 {
+    let sh = clz32(mb) - 8
+    mb = mb << sh
+    eb = 1 - sh
+  } else {
+    mb = mb | 0x00800000
+  }
+  let mut exp = ea - eb + 127
+  if ma < mb {
+    ma = ma << 1
+    exp = exp - 1
+  }
+  let mut rem = ma
+  let mut sig = 0
+  let mut i = 0
+  while i < 26 {
+    sig = sig << 1
+    if rem >= mb {
+      rem = rem - mb
+      sig = sig | 1
+    }
+    rem = rem << 1
+    i = i + 1
+  }
+  sig = sig << 1
+  if rem != 0 {
+    sig = sig | 1
+  }
+  return f32_round_pack(sign, exp, sig)
+}
+
+fn f32_sqrt_rn(a0: Int) -> Int {
+  let a = f32_canon(a0)
+  if a == 0 {
+    return 0
+  }
+  geis (a & F32_SIGN_MASK) == 0
+  let mut ea = shr(a, 23)
+  let mut ma = a & F32_FRAC_MASK
+  if ea == 0 {
+    let sh = clz32(ma) - 8
+    ma = ma << sh
+    ea = 1 - sh
+  } else {
+    ma = ma | 0x00800000
+  }
+  let mut ue = ea - 127
+  if (ue & 1) != 0 {
+    ma = ma << 1
+    ue = ue - 1
+  }
+  let exp = (ue >> 1) + 127
+  let mut rem = 0
+  let mut q = 0
+  let mut k = 0
+  while k < 26 {
+    let mut pair = 0
+    if k < 12 {
+      pair = shr(ma, 23 - k * 2) & 3
+    } else if k == 12 {
+      pair = (ma & 1) << 1
+    }
+    rem = (rem << 2) | pair
+    let trial = (q << 2) | 1
+    if rem >= trial {
+      rem = rem - trial
+      q = (q << 1) | 1
+    } else {
+      q = q << 1
+    }
+    k = k + 1
+  }
+  let sig = (q << 1) | (if rem != 0 { 1 } else { 0 })
+  return f32_round_pack(0, exp, sig)
+}
+
+fn f16_to_f32(h16: Int) -> Int {
+  let s = (h16 & 0x8000) << 16
+  let e = shr(h16, 10) & 31
+  let mut m = h16 & 1023
+  if e == 0 {
+    if m == 0 {
+      return 0
+    }
+    let mut ne = 113
+    while (m & 1024) == 0 {
+      m = m << 1
+      ne = ne - 1
+    }
+    return s | (ne << 23) | ((m & 1023) << 13)
+  }
+  geis e != 31
+  return s | ((e + 112) << 23) | (m << 13)
+}
+
+fn i32_to_f32(n: Int) -> Int {
+  if n == 0 {
+    return 0
+  }
+  if n == I32_MIN {
+    return 0xcf000000
+  }
+  let sign = if n < 0 { F32_SIGN_MASK } else { 0 }
+  let u = if n < 0 { -n } else { n }
+  let msb = 31 - clz32(u)
+  let exp = msb + 127
+  if msb <= 26 {
+    return f32_round_pack(sign, exp, u << (26 - msb))
+  }
+  let sh = msb - 26
+  let mask = (1 << sh) - 1
+  let st = if (u & mask) != 0 { 1 } else { 0 }
+  return f32_round_pack(sign, exp, shr(u, sh) | st)
+}
+
+fn f32_to_i32_rni(a0: Int) -> Int {
+  let a = f32_canon(a0)
+  if a == 0 {
+    return 0
+  }
+  let sign = a & F32_SIGN_MASK
+  let mag = a & F32_MAG_MASK
+  let e = shr(mag, 23) - 127
+  let m = (mag & F32_FRAC_MASK) | 0x00800000
+  if e < -1 {
+    return 0
+  }
+  if e == -1 {
+    if m > 0x00800000 {
+      if sign != 0 { return -1 }
+      return 1
+    }
+    return 0
+  }
+  if e >= 30 {
+    if sign != 0 { return I32_MIN }
+    return I32_MAX
+  }
+  let mut q = 0
+  if e >= 23 {
+    q = m << (e - 23)
+  } else {
+    let sh = 23 - e
+    q = shr(m, sh)
+    let rem = m & ((1 << sh) - 1)
+    let half = 1 << (sh - 1)
+    if rem > half || (rem == half && (q & 1) != 0) {
+      q = q + 1
+    }
+  }
+  if sign != 0 {
+    return -q
+  }
+  return q
+}
+
+// Cody-Waite + degree-7 Horner minimax exp(z) for z <= 0.
+// Matches runellec-ptx.runelle emit_exp_minimax_rn bit-for-bit!
+fn f32_exp_minimax_rn(z0: Int) -> Int {
+  let z = f32_canon(z0)
+  if z == 0 {
+    return F32_ONE
+  }
+  if f32_cmp(z, F32_NEG_87) < 0 {
+    return 0
+  }
+  let kf = f32_mul_rn(z, F32_LOG2E)
+  let mut k = f32_to_i32_rni(kf)
+  if k > 0 { k = 0 }
+  if k < -126 {
+    return 0
+  }
+  let fk = i32_to_f32(k)
+  let mut r = f32_sub_rn(z, f32_mul_rn(fk, F32_LN2_HI))
+  r = f32_sub_rn(r, f32_mul_rn(fk, F32_LN2_LO))
+  let mut p = 0x39500d01 // 1/5040
+  p = f32_add_rn(f32_mul_rn(p, r), 0x3ab60b61) // 1/720
+  p = f32_add_rn(f32_mul_rn(p, r), 0x3c088889) // 1/120
+  p = f32_add_rn(f32_mul_rn(p, r), 0x3d2aaaab) // 1/24
+  p = f32_add_rn(f32_mul_rn(p, r), 0x3e2aaaab) // 1/6
+  p = f32_add_rn(f32_mul_rn(p, r), 0x3f000000) // 1/2
+  p = f32_add_rn(f32_mul_rn(p, r), F32_ONE)
+  p = f32_add_rn(f32_mul_rn(p, r), F32_ONE)
+  let scale = (k + 127) << 23
+  return f32_mul_rn(p, scale)
+}
+
+fn f32_ln_rn(x0: Int) -> Int {
+  let x = f32_canon(x0)
+  geis x > 0 && (x & F32_SIGN_MASK) == 0
+  if x == F32_ONE {
+    return 0
+  }
+  let mut e = shr(x, 23)
+  let mut m = x & F32_FRAC_MASK
+  if e == 0 {
+    let sh = clz32(m) - 8
+    m = m << sh
+    e = 1 - sh
+  } else {
+    m = m | 0x00800000
+  }
+  let mut k = e - 127
+  let mut mf = (127 << 23) | (m & F32_FRAC_MASK)
+  if f32_cmp(mf, F32_SQRT2) > 0 {
+    mf = f32_mul_rn(mf, F32_HALF)
+    k = k + 1
+  }
+  let t = f32_div_rn(f32_sub_rn(mf, F32_ONE), f32_add_rn(mf, F32_ONE))
+  let t2 = f32_mul_rn(t, t)
+  let mut p = 0x3d9d89d9 // 1/13
+  p = f32_add_rn(f32_mul_rn(p, t2), 0x3dba2e8c) // 1/11
+  p = f32_add_rn(f32_mul_rn(p, t2), 0x3de38e39) // 1/9
+  p = f32_add_rn(f32_mul_rn(p, t2), 0x3e124925) // 1/7
+  p = f32_add_rn(f32_mul_rn(p, t2), 0x3e4ccccd) // 1/5
+  p = f32_add_rn(f32_mul_rn(p, t2), 0x3eaaaaab) // 1/3
+  p = f32_add_rn(f32_mul_rn(p, t2), F32_ONE)
+  let ln_m = f32_mul_rn(f32_mul_rn(F32_TWO, t), p)
+  return f32_add_rn(f32_mul_rn(i32_to_f32(k), F32_LN2), ln_m)
+}
+
+fn f32_cos_poly(r: Int) -> Int {
+  let r2 = f32_mul_rn(r, r)
+  let mut p = 0x37d00d01 // 1/40320
+  p = f32_add_rn(f32_mul_rn(p, r2), 0xbab60b61) // -1/720
+  p = f32_add_rn(f32_mul_rn(p, r2), 0x3d2aaaab) // 1/24
+  p = f32_add_rn(f32_mul_rn(p, r2), 0xbf000000) // -1/2
+  return f32_add_rn(f32_mul_rn(p, r2), F32_ONE)
+}
+
+fn f32_sin_poly(r: Int) -> Int {
+  let r2 = f32_mul_rn(r, r)
+  let mut p = 0x3638ef1d // 1/362880
+  p = f32_add_rn(f32_mul_rn(p, r2), 0xb9500d01) // -1/5040
+  p = f32_add_rn(f32_mul_rn(p, r2), 0x3c088889) // 1/120
+  p = f32_add_rn(f32_mul_rn(p, r2), 0xbe2aaaab) // -1/6
+  return f32_add_rn(f32_mul_rn(f32_mul_rn(p, r2), r), r)
+}
+
+// Writes (cos(angle), sin(angle)) into out_cs[0], out_cs[1].
+fn f32_sincos_rn(angle: Int, out_cs: Int) -> Int {
+  let q = f32_to_i32_rni(f32_mul_rn(angle, F32_INV_HALF_PI))
+  let fq = i32_to_f32(q)
+  let mut r = f32_sub_rn(angle, f32_mul_rn(fq, F32_HALF_PI_HI))
+  r = f32_sub_rn(r, f32_mul_rn(fq, F32_HALF_PI_MID))
+  r = f32_sub_rn(r, f32_mul_rn(fq, F32_HALF_PI_LO))
+  let c = f32_cos_poly(r)
+  let s = f32_sin_poly(r)
+  let quad = q & 3
+  if quad == 0 {
+    r4_set32(out_cs, 0, c)
+    r4_set32(out_cs, 1, s)
+  } else if quad == 1 {
+    r4_set32(out_cs, 0, f32_neg(s))
+    r4_set32(out_cs, 1, c)
+  } else if quad == 2 {
+    r4_set32(out_cs, 0, f32_neg(c))
+    r4_set32(out_cs, 1, f32_neg(s))
+  } else {
+    r4_set32(out_cs, 0, s)
+    r4_set32(out_cs, 1, f32_neg(c))
+  }
+  return 0
+}
+
+// Numerically stable SiLU(z) = z / (1 + exp(-z)) using only exp(<= 0).
+fn f32_silu_rn(z0: Int) -> Int {
+  let z = f32_canon(z0)
+  if z == 0 {
+    return 0
+  }
+  if (z & F32_SIGN_MASK) == 0 {
+    let e = f32_exp_minimax_rn(f32_neg(z))
+    return f32_div_rn(z, f32_add_rn(F32_ONE, e))
+  }
+  let e = f32_exp_minimax_rn(z)
+  return f32_div_rn(f32_mul_rn(z, e), f32_add_rn(F32_ONE, e))
+}
+
+fn parse_simple_f32(s: Int) -> Int {
+  let n = r4_len(s)
+  if n == 0 {
+    return -1
+  }
+  let mut i = 0
+  let mut int_part = 0
+  let mut frac_part = 0
+  let mut frac_div = 1
+  let mut seen_dot = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c == 46 {
+      if seen_dot != 0 { return -1 }
+      seen_dot = 1
+    } else if c >= 48 && c <= 57 {
+      let d = c - 48
+      if seen_dot == 0 {
+        if int_part > 1000000 { return -1 }
+        int_part = int_part * 10 + d
+      } else {
+        if frac_div < 1000000 {
+          frac_part = frac_part * 10 + d
+          frac_div = frac_div * 10
+        }
+      }
+    } else {
+      return -1
+    }
+    i = i + 1
+  }
+  let fv = f32_add_rn(i32_to_f32(int_part), f32_div_rn(i32_to_f32(frac_part), i32_to_f32(frac_div)))
+  return fv
+}
+
+// ============================================================================
+// Little-Endian Binary Readers & GGUF v3 Parser
+// ============================================================================
+
+fn rd_u8(h: Int, off: Int) -> Int {
+  return r4_get8(h, off)
+}
+
+fn rd_i8(h: Int, off: Int) -> Int {
+  let b = r4_get8(h, off)
+  if b >= 128 { return b - 256 }
+  return b
+}
+
+fn rd_u16(h: Int, off: Int) -> Int {
+  return r4_get8(h, off) | (r4_get8(h, off + 1) << 8)
+}
+
+fn rd_u32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn rd_u64_fit(h: Int, off: Int) -> Int {
+  let lo = rd_u32(h, off)
+  let hi = rd_u32(h, off + 4)
+  if hi != 0 || lo < 0 {
+    fail_msg("GGUF uint64 exceeds supported 31-bit size")
+  }
+  return lo
+}
+
+fn gguf_scalar_size(vt: Int) -> Int {
+  if vt == 0 || vt == 1 || vt == 7 { return 1 }
+  if vt == 2 || vt == 3 { return 2 }
+  if vt == 4 || vt == 5 || vt == 6 { return 4 }
+  if vt == 10 || vt == 11 || vt == 12 { return 8 }
+  return -1
+}
+
+fn gguf_skip_val(h: Int, flen: Int, off0: Int, vt: Int) -> Int {
+  let mut off = off0
+  if vt == 8 {
+    geis off + 8 <= flen
+    let sl = rd_u64_fit(h, off)
+    off = off + 8
+    geis off + sl <= flen
+    return off + sl
+  }
+  if vt == 9 {
+    geis off + 12 <= flen
+    let et = rd_u32(h, off)
+    let cnt = rd_u64_fit(h, off + 4)
+    off = off + 12
+    let esz = gguf_scalar_size(et)
+    if esz > 0 {
+      geis cnt == 0 || esz <= (flen - off) / cnt
+      return off + cnt * esz
+    }
+    let mut i = 0
+    while i < cnt {
+      off = gguf_skip_val(h, flen, off, et)
+      i = i + 1
+    }
+    return off
+  }
+  let sz = gguf_scalar_size(vt)
+  if sz < 0 {
+    fail_msg("unsupported GGUF metadata value type")
+  }
+  geis off + sz <= flen
+  return off + sz
+}
+
+// Config slots (Int32 handle, 16 words):
+//  [0]=n_layers [1]=dim [2]=ff_dim [3]=n_heads [4]=n_kv_heads
+//  [5]=eps_bits [6]=rope_base_bits [7]=ctx_len [8]=alignment
+//  [9]=vocab_size [10]=tensor_count [11]=data_start [12]=tok_cnt
+//  [13]=tok_table_h (pairs of off,len per vocab token)
+//  [14]=head_dim [15]=kv_dim
+fn gguf_parse_meta(h: Int, flen: Int, cur0: Int, kv_cnt: Int, cfg: Int) -> Int {
+  let mut cur = cur0
+  let mut k = 0
+  while k < kv_cnt {
+    geis cur + 8 <= flen
+    let klen = rd_u64_fit(h, cur)
+    cur = cur + 8
+    geis cur + klen + 4 <= flen
+    let koff = cur
+    cur = cur + klen
+    let vt = rd_u32(h, cur)
+    cur = cur + 4
+
+    if slice_eq_lit(h, koff, klen, "general.alignment") != 0 {
+      geis vt == 4 && cur + 4 <= flen
+      r4_set32(cfg, 8, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".block_count") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 0, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".embedding_length") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 1, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".feed_forward_length") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 2, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".attention.head_count") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 3, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".attention.head_count_kv") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 4, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".attention.layer_norm_rms_epsilon") != 0 {
+      geis vt == 6 && cur + 4 <= flen
+      r4_set32(cfg, 5, f32_canon(rd_u32(h, cur)))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".rope.freq_base") != 0 {
+      geis vt == 6 && cur + 4 <= flen
+      r4_set32(cfg, 6, f32_canon(rd_u32(h, cur)))
+      cur = cur + 4
+    } else if slice_ends_with_lit(h, koff, klen, ".context_length") != 0 {
+      geis (vt == 4 || vt == 5) && cur + 4 <= flen
+      r4_set32(cfg, 7, rd_u32(h, cur))
+      cur = cur + 4
+    } else if slice_eq_lit(h, koff, klen, "tokenizer.ggml.tokens") != 0 {
+      geis vt == 9 && cur + 12 <= flen
+      let et = rd_u32(h, cur)
+      geis et == 8
+      let cnt = rd_u64_fit(h, cur + 4)
+      cur = cur + 12
+      let tbl = r4_alloc(if cnt > 0 { cnt * 8 } else { 4 })
+      let mut i = 0
+      while i < cnt {
+        geis cur + 8 <= flen
+        let sl = rd_u64_fit(h, cur)
+        cur = cur + 8
+        geis cur + sl <= flen
+        r4_set32(tbl, i * 2, cur)
+        r4_set32(tbl, i * 2 + 1, sl)
+        cur = cur + sl
+        i = i + 1
+      }
+      r4_set32(cfg, 12, cnt)
+      r4_set32(cfg, 13, tbl)
+    } else {
+      cur = gguf_skip_val(h, flen, cur, vt)
+    }
+    k = k + 1
+  }
+  return cur
+}
+
+// Tensor dir entry (7 words):
+//  [0]=name_off [1]=name_len [2]=n_dims [3]=ne0 [4]=ne1 [5]=ggml_type [6]=abs_off
+fn gguf_parse_tensors(h: Int, flen: Int, cur0: Int, tcnt: Int, align: Int, cfg: Int) -> Int {
+  let tdir = r4_alloc(if tcnt > 0 { tcnt * 28 } else { 4 })
+  let mut cur = cur0
+  let mut i = 0
+  while i < tcnt {
+    geis cur + 8 <= flen
+    let nlen = rd_u64_fit(h, cur)
+    cur = cur + 8
+    geis cur + nlen + 4 <= flen
+    let noff = cur
+    cur = cur + nlen
+    let ndims = rd_u32(h, cur)
+    cur = cur + 4
+    if ndims < 1 || ndims > 2 {
+      fail_msg("GGUF tensor ndims must be 1 or 2")
+    }
+    geis cur + ndims * 8 + 12 <= flen
+    let ne0 = rd_u64_fit(h, cur)
+    cur = cur + 8
+    let mut ne1 = 1
+    if ndims == 2 {
+      ne1 = rd_u64_fit(h, cur)
+      cur = cur + 8
+    }
+    let gtype = rd_u32(h, cur)
+    let rel_off = rd_u64_fit(h, cur + 4)
+    cur = cur + 12
+    if gtype != GGML_TYPE_F32 && gtype != GGML_TYPE_Q8_0 {
+      fail_msg("unsupported GGML tensor type (expected F32 or Q8_0)")
+    }
+    if gtype == GGML_TYPE_Q8_0 && (ne0 % 32) != 0 {
+      fail_msg("Q8_0 tensor ne0 must be divisible by 32")
+    }
+    let b = i * 7
+    r4_set32(tdir, b + 0, noff)
+    r4_set32(tdir, b + 1, nlen)
+    r4_set32(tdir, b + 2, ndims)
+    r4_set32(tdir, b + 3, ne0)
+    r4_set32(tdir, b + 4, ne1)
+    r4_set32(tdir, b + 5, gtype)
+    r4_set32(tdir, b + 6, rel_off)
+    i = i + 1
+  }
+  geis align > 0 && (align & (align - 1)) == 0
+  let rem = cur & (align - 1)
+  let data_start = if rem == 0 { cur } else { cur + (align - rem) }
+  geis data_start <= flen
+  r4_set32(cfg, 11, data_start)
+
+  i = 0
+  while i < tcnt {
+    let b = i * 7
+    let ne0 = r4_get32(tdir, b + 3)
+    let ne1 = r4_get32(tdir, b + 4)
+    let gtype = r4_get32(tdir, b + 5)
+    let rel_off = r4_get32(tdir, b + 6)
+    geis data_start <= flen - rel_off
+    let abs_off = data_start + rel_off
+    let mut row_bytes = 0
+    if gtype == GGML_TYPE_F32 {
+      geis ne0 <= 536870911
+      row_bytes = ne0 * 4
+    } else {
+      row_bytes = (ne0 / 32) * Q8_BLOCK_BYTES
+    }
+    geis ne1 == 0 || row_bytes <= (flen - abs_off) / ne1
+    r4_set32(tdir, b + 6, abs_off)
+    i = i + 1
+  }
+  return tdir
+}
+
+fn find_tensor_idx(h: Int, tdir: Int, tcnt: Int, name: Int) -> Int {
+  let nl = r4_len(name)
+  let mut i = 0
+  while i < tcnt {
+    let b = i * 7
+    let len = r4_get32(tdir, b + 1)
+    if len == nl {
+      let off = r4_get32(tdir, b + 0)
+      if slice_eq_lit(h, off, len, name) != 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn must_find_tensor(h: Int, tdir: Int, tcnt: Int, name: Int) -> Int {
+  let idx = find_tensor_idx(h, tdir, tcnt, name)
+  if idx < 0 {
+    io_eprint("rllm: missing tensor: ")
+    io_eprint(name)
+    io_eprint("\n")
+    abort(2)
+  }
+  return idx
+}
+
+fn make_blk_name(layer: Int, suffix: Int) -> Int {
+  let b = buf_with_cap(40)
+  buf_push_str(b, "blk.")
+  buf_push_i32(b, layer)
+  buf_push_str(b, suffix)
+  let s = buf_to_str(b)
+  buf_free(b)
+  return s
+}
+
+// ============================================================================
+// Tensor Ops (CPU Exact RN + Optional GPU Offload via stdlib/stage4/gpu.runelle)
+// ============================================================================
+
+fn tensor_read_row_f32(file_h: Int, tdir: Int, tidx: Int, row: Int, out_h: Int) -> Int {
+  let b = tidx * 7
+  let cols = r4_get32(tdir, b + 3)
+  let gtype = r4_get32(tdir, b + 5)
+  let base = r4_get32(tdir, b + 6)
+  if gtype == GGML_TYPE_F32 {
+    let roff = base + row * cols * 4
+    let mut j = 0
+    while j < cols {
+      r4_set32(out_h, j, f32_canon(rd_u32(file_h, roff + j * 4)))
+      j = j + 1
+    }
+    return 0
+  }
+  let nblk = cols / 32
+  let roff = base + row * nblk * Q8_BLOCK_BYTES
+  let mut bk = 0
+  while bk < nblk {
+    let boff = roff + bk * Q8_BLOCK_BYTES
+    let d = f16_to_f32(rd_u16(file_h, boff))
+    let mut j = 0
+    while j < 32 {
+      let q = i32_to_f32(rd_i8(file_h, boff + 2 + j))
+      r4_set32(out_h, bk * 32 + j, f32_mul_rn(q, d))
+      j = j + 1
+    }
+    bk = bk + 1
+  }
+  return 0
+}
+
+fn cpu_rmsnorm(x_h: Int, w_h: Int, cols: Int, eps_bits: Int, out_h: Int) -> Int {
+  let mut sum_sq = 0
+  let mut j = 0
+  while j < cols {
+    let xv = r4_get32(x_h, j)
+    let sq = f32_mul_rn(xv, xv)
+    sum_sq = f32_add_rn(sum_sq, sq)
+    j = j + 1
+  }
+  let mean_sq = f32_div_rn(sum_sq, i32_to_f32(cols))
+  let denom = f32_sqrt_rn(f32_add_rn(mean_sq, eps_bits))
+  j = 0
+  while j < cols {
+    let normed = f32_div_rn(r4_get32(x_h, j), denom)
+    r4_set32(out_h, j, f32_mul_rn(normed, r4_get32(w_h, j)))
+    j = j + 1
+  }
+  return 0
+}
+
+fn cpu_softmax(x_h: Int, cols: Int, out_h: Int) -> Int {
+  geis cols > 0
+  let mut rmax = r4_get32(x_h, 0)
+  let mut j = 1
+  while j < cols {
+    let xv = r4_get32(x_h, j)
+    if f32_cmp(xv, rmax) > 0 {
+      rmax = xv
+    }
+    j = j + 1
+  }
+  let mut sum_e = 0
+  j = 0
+  while j < cols {
+    let z = f32_sub_rn(r4_get32(x_h, j), rmax)
+    let e = f32_exp_minimax_rn(z)
+    sum_e = f32_add_rn(sum_e, e)
+    j = j + 1
+  }
+  j = 0
+  while j < cols {
+    let z = f32_sub_rn(r4_get32(x_h, j), rmax)
+    let e = f32_exp_minimax_rn(z)
+    r4_set32(out_h, j, f32_div_rn(e, sum_e))
+    j = j + 1
+  }
+  return 0
+}
+
+fn cpu_matvec(file_h: Int, tdir: Int, tidx: Int, x_h: Int, out_h: Int) -> Int {
+  let b = tidx * 7
+  let cols = r4_get32(tdir, b + 3)
+  let rows = r4_get32(tdir, b + 4)
+  let gtype = r4_get32(tdir, b + 5)
+  let base = r4_get32(tdir, b + 6)
+  if gtype == GGML_TYPE_F32 {
+    let mut r = 0
+    while r < rows {
+      let roff = base + r * cols * 4
+      let mut acc = 0
+      let mut j = 0
+      while j < cols {
+        let w = f32_canon(rd_u32(file_h, roff + j * 4))
+        let prod = f32_mul_rn(w, r4_get32(x_h, j))
+        acc = f32_add_rn(acc, prod)
+        j = j + 1
+      }
+      r4_set32(out_h, r, acc)
+      r = r + 1
+    }
+    return 0
+  }
+  let nblk = cols / 32
+  let mut r = 0
+  while r < rows {
+    let roff = base + r * nblk * Q8_BLOCK_BYTES
+    let mut row_acc = 0
+    let mut bk = 0
+    while bk < nblk {
+      let boff = roff + bk * Q8_BLOCK_BYTES
+      let d = f16_to_f32(rd_u16(file_h, boff))
+      let mut bacc = 0
+      let xbase = bk * 32
+      let mut j = 0
+      while j < 32 {
+        let wf = i32_to_f32(rd_i8(file_h, boff + 2 + j))
+        let prod = f32_mul_rn(wf, r4_get32(x_h, xbase + j))
+        bacc = f32_add_rn(bacc, prod)
+        j = j + 1
+      }
+      row_acc = f32_add_rn(row_acc, f32_mul_rn(bacc, d))
+      bk = bk + 1
+    }
+    r4_set32(out_h, r, row_acc)
+    r = r + 1
+  }
+  return 0
+}
+
+// GPU state handle (8 words):
+//   [0]=active (0/1) [1]=mod_h [2]=scratch_x [3]=scratch_w [4]=scratch_s
+//   [5]=scratch_lanes [6]=scratch_bytes [7]=scratch_lanes_h
+fn op_rmsnorm(gs: Int, x_h: Int, w_h: Int, cols: Int, eps_bits: Int, out_h: Int) -> Int {
+  if r4_get32(gs, 0) == 0 {
+    return cpu_rmsnorm(x_h, w_h, cols, eps_bits, out_h)
+  }
+  let mod_h = r4_get32(gs, 1)
+  let dx = r4_get32(gs, 2)
+  let dw = r4_get32(gs, 3)
+  let dl = r4_get32(gs, 5)
+  let lh = r4_get32(gs, 7)
+  let b4 = cols * 4
+  let b16 = cols * 16
+  if gpu_htod(dx, x_h, 0, b4) != 0 { fail_msg("gpu_htod rmsnorm x failed") }
+  if gpu_htod(dw, w_h, 0, b4) != 0 { fail_msg("gpu_htod rmsnorm w failed") }
+  if gpu_launch_rmsnorm(mod_h, 1, cols, dx, dw, eps_bits, dl) != 0 { fail_msg("gpu_launch_rmsnorm failed") }
+  if gpu_sync() != 0 { fail_msg("gpu_sync rmsnorm failed") }
+  if gpu_dtoh(dl, lh, 0, b16) != 0 { fail_msg("gpu_dtoh rmsnorm failed") }
+  if gpu_unpack_lane_bits(lh, cols, out_h) != 0 { fail_msg("GPU rmsnorm returned fault status") }
+  return 0
+}
+
+fn op_softmax(gs: Int, x_h: Int, cols: Int, out_h: Int) -> Int {
+  if r4_get32(gs, 0) == 0 {
+    return cpu_softmax(x_h, cols, out_h)
+  }
+  let mod_h = r4_get32(gs, 1)
+  let dx = r4_get32(gs, 2)
+  let dl = r4_get32(gs, 5)
+  let lh = r4_get32(gs, 7)
+  if gpu_htod(dx, x_h, 0, cols * 4) != 0 { fail_msg("gpu_htod softmax x failed") }
+  if gpu_launch_softmax(mod_h, 1, cols, dx, dl) != 0 { fail_msg("gpu_launch_softmax failed") }
+  if gpu_sync() != 0 { fail_msg("gpu_sync softmax failed") }
+  if gpu_dtoh(dl, lh, 0, cols * 16) != 0 { fail_msg("gpu_dtoh softmax failed") }
+  if gpu_unpack_lane_bits(lh, cols, out_h) != 0 { fail_msg("GPU softmax returned fault status") }
+  return 0
+}
+
+fn op_matvec(gs: Int, file_h: Int, tdir: Int, tidx: Int, x_h: Int, out_h: Int) -> Int {
+  let b = tidx * 7
+  let gtype = r4_get32(tdir, b + 5)
+  if r4_get32(gs, 0) == 0 || gtype != GGML_TYPE_Q8_0 {
+    return cpu_matvec(file_h, tdir, tidx, x_h, out_h)
+  }
+  let cols = r4_get32(tdir, b + 3)
+  let rows = r4_get32(tdir, b + 4)
+  let base = r4_get32(tdir, b + 6)
+  let nblk = cols / 32
+  let mod_h = r4_get32(gs, 1)
+  let dx = r4_get32(gs, 2)
+  let dw = r4_get32(gs, 3)
+  let ds = r4_get32(gs, 4)
+  let dl = r4_get32(gs, 5)
+  let lh = r4_get32(gs, 7)
+
+  let w_host = r4_alloc(rows * 32)
+  let s_host = r4_alloc(rows * 4)
+  let x_blk = r4_alloc(128)
+  let part = r4_alloc(rows * 4)
+  let mut r = 0
+  while r < rows {
+    r4_set32(out_h, r, 0)
+    r = r + 1
+  }
+  let mut bk = 0
+  while bk < nblk {
+    r = 0
+    while r < rows {
+      let boff = base + (r * nblk + bk) * Q8_BLOCK_BYTES
+      r4_set32(s_host, r, f16_to_f32(rd_u16(file_h, boff)))
+      r4_copy(w_host, r * 32, file_h, boff + 2, 32)
+      r = r + 1
+    }
+    let mut j = 0
+    while j < 32 {
+      r4_set32(x_blk, j, r4_get32(x_h, bk * 32 + j))
+      j = j + 1
+    }
+    if gpu_htod(dw, w_host, 0, rows * 32) != 0 { fail_msg("gpu_htod q8 w failed") }
+    if gpu_htod(ds, s_host, 0, rows * 4) != 0 { fail_msg("gpu_htod q8 scales failed") }
+    if gpu_htod(dx, x_blk, 0, 128) != 0 { fail_msg("gpu_htod q8 x failed") }
+    if gpu_launch_q8_matvec(mod_h, rows, 32, dw, ds, dx, dl) != 0 { fail_msg("gpu_launch_q8_matvec failed") }
+    if gpu_sync() != 0 { fail_msg("gpu_sync q8 failed") }
+    if gpu_dtoh(dl, lh, 0, rows * 16) != 0 { fail_msg("gpu_dtoh q8 failed") }
+    if gpu_unpack_lane_bits(lh, rows, part) != 0 { fail_msg("GPU q8_matvec returned fault status") }
+    r = 0
+    while r < rows {
+      r4_set32(out_h, r, f32_add_rn(r4_get32(out_h, r), r4_get32(part, r)))
+      r = r + 1
+    }
+    bk = bk + 1
+  }
+  r4_free(w_host)
+  r4_free(s_host)
+  r4_free(x_blk)
+  r4_free(part)
+  return 0
+}
+
+// ============================================================================
+// Sampling (Deterministic Greedy or Top-K + Temperature via xorshift32)
+// ============================================================================
+
+fn xorshift32(st: Int) -> Int {
+  let mut x = st
+  if x == 0 { x = 0x6d2b79f5 }
+  x = x ^ (x << 13)
+  x = x ^ shr(x, 17)
+  x = x ^ (x << 5)
+  return x
+}
+
+fn sample_token(logits_h: Int, vocab: Int, temp_bits: Int, top_k_in: Int, rng_h: Int, gs: Int) -> Int {
+  if temp_bits == 0 {
+    let mut best_i = 0
+    let mut best_v = r4_get32(logits_h, 0)
+    let mut i = 1
+    while i < vocab {
+      let v = r4_get32(logits_h, i)
+      if f32_cmp(v, best_v) > 0 {
+        best_v = v
+        best_i = i
+      }
+      i = i + 1
+    }
+    return best_i
+  }
+  let mut k = top_k_in
+  if k <= 0 || k > vocab { k = vocab }
+  let ids = r4_alloc(k * 4)
+  let vals = r4_alloc(k * 4)
+  let used = r4_alloc(vocab * 4)
+  let mut j = 0
+  while j < k {
+    let mut best_i = -1
+    let mut best_v = 0
+    let mut i = 0
+    while i < vocab {
+      if r4_get32(used, i) == 0 {
+        let v = r4_get32(logits_h, i)
+        if best_i < 0 || f32_cmp(v, best_v) > 0 {
+          best_i = i
+          best_v = v
+        }
+      }
+      i = i + 1
+    }
+    r4_set32(used, best_i, 1)
+    r4_set32(ids, j, best_i)
+    r4_set32(vals, j, f32_div_rn(best_v, temp_bits))
+    j = j + 1
+  }
+  r4_free(used)
+  let probs = r4_alloc(k * 4)
+  op_softmax(gs, vals, k, probs)
+  let st = xorshift32(r4_get32(rng_h, 0))
+  r4_set32(rng_h, 0, st)
+  // Uniform u in [0, 1) from top 24 bits: (st >>> 8) / 16777216.0
+  let u = f32_div_rn(i32_to_f32(shr(st, 8) & 0x00ffffff), i32_to_f32(16777216))
+  let mut cdf = 0
+  let mut pick = r4_get32(ids, k - 1)
+  j = 0
+  while j < k {
+    cdf = f32_add_rn(cdf, r4_get32(probs, j))
+    if f32_cmp(u, cdf) < 0 {
+      pick = r4_get32(ids, j)
+      break
+    }
+    j = j + 1
+  }
+  r4_free(ids)
+  r4_free(vals)
+  r4_free(probs)
+  return pick
+}
+
+// ============================================================================
+// PTX Declaration Emitter (--emit-ptx -> pipe to runellec-ptx)
+// ============================================================================
+
+fn emit_ptx_decls() -> Int {
+  let b = buf_with_cap(2048)
+  buf_push_str(b, "// Pure-Runelle @gpu kernel declarations emitted by rllm --emit-ptx\n")
+  buf_push_str(b, "program\n")
+  buf_push_str(b, "kernel fn rmsnorm_f32(rows: u32, cols: u32, x: *const u32, weight: *const u32, eps_bits: u32, out: *mut LaneF32) -> i32 {}\n")
+  buf_push_str(b, "kernel fn softmax_f32(rows: u32, cols: u32, x: *const u32, out: *mut LaneF32) -> i32 {}\n")
+  buf_push_str(b, "kernel fn q8_matvec_f32(rows: u32, cols: u32, w_q8: *const i8, row_scales: *const u32, x_f32: *const u32, out: *mut LaneF32) -> i32 {}\n\n")
+  buf_push_str(b, "@gpu kernel fn rllm_q8_scale_idx(q: *const i32, n: Int, scale: Int, bias: Int) -> Int {\n")
+  buf_push_str(b, "  let id = tid()\n")
+  buf_push_str(b, "  geis scale > 0\n")
+  buf_push_str(b, "  let v = load_i32(q, id, n)\n")
+  buf_push_str(b, "  return (v * scale) + bias\n")
+  buf_push_str(b, "}\n")
+  let out = buf_to_str(b)
+  buf_free(b)
+  io_print(out)
+  r4_free(out)
+  return 0
+}
+
+// ============================================================================
+// Prompt Token Parser & Main Inference Loop
+// ============================================================================
+
+fn parse_prompt_tokens(s: Int) -> Int {
+  let n = r4_len(s)
+  let tmp = r4_alloc(1024)
+  let mut cnt = 0
+  let mut start = 0
+  let mut i = 0
+  while i <= n {
+    let at_end = if i == n { 1 } else { 0 }
+    let is_sep = if at_end != 0 { 1 } else if r4_get8(s, i) == 44 { 1 } else { 0 }
+    if is_sep != 0 {
+      let sl = i - start
+      if sl <= 0 {
+        r4_free(tmp)
+        fail_msg("invalid empty token in --prompt-tokens")
+      }
+      let tok_s = r4_alloc(sl)
+      r4_copy(tok_s, 0, s, start, sl)
+      let tid = parse_nonneg_i32(tok_s)
+      r4_free(tok_s)
+      if tid < 0 {
+        r4_free(tmp)
+        fail_msg("invalid token id in --prompt-tokens")
+      }
+      if cnt >= 256 {
+        r4_free(tmp)
+        fail_msg("too many prompt tokens (max 256)")
+      }
+      r4_set32(tmp, cnt, tid)
+      cnt = cnt + 1
+      start = i + 1
+    }
+    i = i + 1
+  }
+  let out = r4_alloc(cnt * 4)
+  r4_copy(out, 0, tmp, 0, cnt * 4)
+  r4_free(tmp)
+  return out
+}
+
+fn apply_rope(vec_h: Int, n_heads: Int, head_dim: Int, pos: Int, cos_tbl: Int, sin_tbl: Int) -> Int {
+  let half = head_dim / 2
+  let tbase = pos * half
+  let mut hd = 0
+  while hd < n_heads {
+    let base = hd * head_dim
+    let mut i = 0
+    while i < half {
+      let x0 = r4_get32(vec_h, base + i * 2)
+      let x1 = r4_get32(vec_h, base + i * 2 + 1)
+      let c = r4_get32(cos_tbl, tbase + i)
+      let s = r4_get32(sin_tbl, tbase + i)
+      let y0 = f32_sub_rn(f32_mul_rn(x0, c), f32_mul_rn(x1, s))
+      let y1 = f32_add_rn(f32_mul_rn(x0, s), f32_mul_rn(x1, c))
+      r4_set32(vec_h, base + i * 2, y0)
+      r4_set32(vec_h, base + i * 2 + 1, y1)
+      i = i + 1
+    }
+    hd = hd + 1
+  }
+  return 0
+}
+
+fn init_rope_tables(max_seq: Int, head_dim: Int, rope_base: Int, cos_tbl: Int, sin_tbl: Int) -> Int {
+  let half = head_dim / 2
+  let ln_base = f32_ln_rn(rope_base)
+  let freqs = r4_alloc(half * 4)
+  let f_hd = i32_to_f32(head_dim)
+  let mut i = 0
+  while i < half {
+    let exp_arg = f32_neg(f32_mul_rn(f32_div_rn(i32_to_f32(i * 2), f_hd), ln_base))
+    r4_set32(freqs, i, f32_exp_minimax_rn(exp_arg))
+    i = i + 1
+  }
+  let cs = r4_alloc(8)
+  let mut p = 0
+  while p < max_seq {
+    let fp = i32_to_f32(p)
+    let base = p * half
+    i = 0
+    while i < half {
+      let ang = f32_mul_rn(fp, r4_get32(freqs, i))
+      f32_sincos_rn(ang, cs)
+      r4_set32(cos_tbl, base + i, r4_get32(cs, 0))
+      r4_set32(sin_tbl, base + i, r4_get32(cs, 1))
+      i = i + 1
+    }
+    p = p + 1
+  }
+  r4_free(cs)
+  r4_free(freqs)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = io_argc()
+  let mut model_path = -1
+  let mut ptx_path = -1
+  let mut prompt_str = -1
+  let mut max_tokens = 16
+  let mut temp_bits = 0
+  let mut top_k = 0
+  let mut seed = 42
+  let mut req_gpu = 0
+  let mut dump_logits = 0
+  let mut emit_ptx = 0
+
+  let mut a = 1
+  while a < argc {
+    let arg = io_argv(a)
+    if s_eq(arg, "--emit-ptx") != 0 {
+      emit_ptx = 1
+      r4_free(arg)
+      a = a + 1
+    } else if s_eq(arg, "--dump-logits") != 0 {
+      dump_logits = 1
+      r4_free(arg)
+      a = a + 1
+    } else if s_eq(arg, "--json") != 0 {
+      r4_free(arg)
+      a = a + 1
+    } else if s_eq(arg, "--model") != 0 && a + 1 < argc {
+      r4_free(arg)
+      model_path = io_argv(a + 1)
+      a = a + 2
+    } else if s_eq(arg, "--ptx") != 0 && a + 1 < argc {
+      r4_free(arg)
+      ptx_path = io_argv(a + 1)
+      a = a + 2
+    } else if s_eq(arg, "--prompt-tokens") != 0 && a + 1 < argc {
+      r4_free(arg)
+      prompt_str = io_argv(a + 1)
+      a = a + 2
+    } else if s_eq(arg, "--max-tokens") != 0 && a + 1 < argc {
+      let vs = io_argv(a + 1)
+      max_tokens = parse_nonneg_i32(vs)
+      r4_free(vs)
+      r4_free(arg)
+      if max_tokens < 1 || max_tokens > 256 { fail_msg("invalid --max-tokens (1..256)") }
+      a = a + 2
+    } else if s_eq(arg, "--temp") != 0 && a + 1 < argc {
+      let vs = io_argv(a + 1)
+      temp_bits = parse_simple_f32(vs)
+      r4_free(vs)
+      r4_free(arg)
+      if temp_bits < 0 { fail_msg("invalid --temp") }
+      a = a + 2
+    } else if s_eq(arg, "--top-k") != 0 && a + 1 < argc {
+      let vs = io_argv(a + 1)
+      top_k = parse_nonneg_i32(vs)
+      r4_free(vs)
+      r4_free(arg)
+      if top_k < 0 { fail_msg("invalid --top-k") }
+      a = a + 2
+    } else if s_eq(arg, "--seed") != 0 && a + 1 < argc {
+      let vs = io_argv(a + 1)
+      seed = parse_nonneg_i32(vs)
+      r4_free(vs)
+      r4_free(arg)
+      if seed < 0 { fail_msg("invalid --seed") }
+      a = a + 2
+    } else if s_eq(arg, "--backend") != 0 && a + 1 < argc {
+      let vs = io_argv(a + 1)
+      if s_eq(vs, "cpu") != 0 {
+        req_gpu = 0
+      } else if s_eq(vs, "gpu") != 0 {
+        req_gpu = 1
+      } else {
+        r4_free(vs)
+        r4_free(arg)
+        fail_msg("invalid --backend (expected cpu or gpu)")
+      }
+      r4_free(vs)
+      r4_free(arg)
+      a = a + 2
+    } else {
+      io_eprint("rllm: unknown option: ")
+      io_eprint(arg)
+      io_eprint("\n")
+      r4_free(arg)
+      return 2
+    }
+  }
+
+  if emit_ptx != 0 {
+    return emit_ptx_decls()
+  }
+  if model_path < 0 {
+    fail_msg("missing --model <path.gguf>")
+  }
+
+  let file_h = io_file_read(model_path)
+  if file_h < 0 {
+    fail_msg("failed to read GGUF model file")
+  }
+  let flen = r4_len(file_h)
+  if flen < 24 {
+    fail_msg("GGUF file truncated")
+  }
+  if rd_u32(file_h, 0) != GGUF_MAGIC {
+    fail_msg("invalid GGUF magic")
+  }
+  if rd_u32(file_h, 4) != GGUF_VER {
+    fail_msg("unsupported GGUF version (expected v3)")
+  }
+  let tcnt = rd_u64_fit(file_h, 8)
+  let kv_cnt = rd_u64_fit(file_h, 16)
+
+  let cfg = r4_alloc(64)
+  r4_set32(cfg, 5, F32_DEFAULT_EPS)
+  r4_set32(cfg, 6, F32_DEFAULT_ROPE_BASE)
+  r4_set32(cfg, 7, 256)
+  r4_set32(cfg, 8, 32)
+  r4_set32(cfg, 10, tcnt)
+  r4_set32(cfg, 13, -1)
+
+  let cur_after_meta = gguf_parse_meta(file_h, flen, 24, kv_cnt, cfg)
+  let n_layers = r4_get32(cfg, 0)
+  let dim = r4_get32(cfg, 1)
+  let ff_dim = r4_get32(cfg, 2)
+  let n_heads = r4_get32(cfg, 3)
+  let mut n_kv_heads = r4_get32(cfg, 4)
+  if n_kv_heads == 0 { n_kv_heads = n_heads r4_set32(cfg, 4, n_kv_heads) }
+  let eps_bits = r4_get32(cfg, 5)
+  let rope_base = r4_get32(cfg, 6)
+  let align = r4_get32(cfg, 8)
+  if n_layers < 1 || dim < 2 || ff_dim < 1 || n_heads < 1 || n_kv_heads < 1 {
+    fail_msg("invalid GGUF model hyperparameters")
+  }
+  if (dim % n_heads) != 0 || (n_heads % n_kv_heads) != 0 {
+    fail_msg("invalid GQA head divisibility")
+  }
+  let head_dim = dim / n_heads
+  if (head_dim % 2) != 0 {
+    fail_msg("head_dim must be even for RoPE")
+  }
+  let kv_dim = n_kv_heads * head_dim
+  let kv_group = n_heads / n_kv_heads
+  r4_set32(cfg, 14, head_dim)
+  r4_set32(cfg, 15, kv_dim)
+
+  let tdir = gguf_parse_tensors(file_h, flen, cur_after_meta, tcnt, align, cfg)
+  let idx_embd = must_find_tensor(file_h, tdir, tcnt, "token_embd.weight")
+  let idx_out_norm = must_find_tensor(file_h, tdir, tcnt, "output_norm.weight")
+  let mut idx_out = find_tensor_idx(file_h, tdir, tcnt, "output.weight")
+  if idx_out < 0 { idx_out = idx_embd }
+  let vocab = r4_get32(tdir, idx_embd * 7 + 4)
+  geis vocab > 0 && r4_get32(tdir, idx_embd * 7 + 3) == dim
+  geis r4_get32(tdir, idx_out_norm * 7 + 3) == dim
+  geis r4_get32(tdir, idx_out * 7 + 3) == dim && r4_get32(tdir, idx_out * 7 + 4) == vocab
+  r4_set32(cfg, 9, vocab)
+
+  // Layer tensor indices (9 ints per layer)
+  let lidx = r4_alloc(n_layers * 36)
+  let mut l = 0
+  while l < n_layers {
+    let lb = l * 9
+    let n0 = make_blk_name(l, ".attn_norm.weight")
+    let n1 = make_blk_name(l, ".attn_q.weight")
+    let n2 = make_blk_name(l, ".attn_k.weight")
+    let n3 = make_blk_name(l, ".attn_v.weight")
+    let n4 = make_blk_name(l, ".attn_output.weight")
+    let n5 = make_blk_name(l, ".ffn_norm.weight")
+    let n6 = make_blk_name(l, ".ffn_gate.weight")
+    let n7 = make_blk_name(l, ".ffn_up.weight")
+    let n8 = make_blk_name(l, ".ffn_down.weight")
+    r4_set32(lidx, lb + 0, must_find_tensor(file_h, tdir, tcnt, n0))
+    r4_set32(lidx, lb + 1, must_find_tensor(file_h, tdir, tcnt, n1))
+    r4_set32(lidx, lb + 2, must_find_tensor(file_h, tdir, tcnt, n2))
+    r4_set32(lidx, lb + 3, must_find_tensor(file_h, tdir, tcnt, n3))
+    r4_set32(lidx, lb + 4, must_find_tensor(file_h, tdir, tcnt, n4))
+    r4_set32(lidx, lb + 5, must_find_tensor(file_h, tdir, tcnt, n5))
+    r4_set32(lidx, lb + 6, must_find_tensor(file_h, tdir, tcnt, n6))
+    r4_set32(lidx, lb + 7, must_find_tensor(file_h, tdir, tcnt, n7))
+    r4_set32(lidx, lb + 8, must_find_tensor(file_h, tdir, tcnt, n8))
+    r4_free(n0) r4_free(n1) r4_free(n2) r4_free(n3) r4_free(n4)
+    r4_free(n5) r4_free(n6) r4_free(n7) r4_free(n8)
+    l = l + 1
+  }
+
+  // Parse prompt tokens
+  let mut p_toks = -1
+  let mut p_cnt = 1
+  if prompt_str >= 0 {
+    p_toks = parse_prompt_tokens(prompt_str)
+    p_cnt = r4_len(p_toks) / 4
+  } else {
+    p_toks = r4_alloc(4)
+    r4_set32(p_toks, 0, if vocab > 1 { 1 } else { 0 })
+  }
+  let mut max_seq = p_cnt + max_tokens
+  if max_seq > 512 { fail_msg("prompt + max-tokens exceeds 512") }
+  if max_seq < 16 { max_seq = 16 }
+
+  // GPU backend initialization + graceful CPU fallback
+  let gpu_avail = gpu_available()
+  let mut gpu_arch = gpu_arch_name(0)
+  let gs = r4_alloc(32)
+  let mut backend_active = 0 // 0=cpu, 1=cpu_fallback, 2=gpu
+  if req_gpu != 0 {
+    if gpu_select_backend(1, 0) != 0 && ptx_path >= 0 {
+      let ptx_src = io_file_read(ptx_path)
+      if ptx_src >= 0 {
+        let mod_h = gpu_load_ptx(ptx_src)
+        r4_free(ptx_src)
+        if mod_h > 0 {
+          let mut max_dim = dim
+          if ff_dim > max_dim { max_dim = ff_dim }
+          if vocab > max_dim { max_dim = vocab }
+          let mut max_cols = if max_dim > max_seq { max_dim } else { max_seq }
+          if max_cols < 32 { max_cols = 32 }
+          let dx = gpu_alloc(max_cols * 4)
+          let dw = gpu_alloc(max_dim * 32)
+          let ds = gpu_alloc(max_dim * 4)
+          let dl = gpu_alloc(max_cols * 16)
+          if dx > 0 && dw > 0 && ds > 0 && dl > 0 {
+            r4_set32(gs, 0, 1)
+            r4_set32(gs, 1, mod_h)
+            r4_set32(gs, 2, dx)
+            r4_set32(gs, 3, dw)
+            r4_set32(gs, 4, ds)
+            r4_set32(gs, 5, dl)
+            r4_set32(gs, 6, max_cols)
+            r4_set32(gs, 7, r4_alloc(max_cols * 16))
+            backend_active = 2
+          } else {
+            gpu_unload_mod(mod_h)
+            gpu_shutdown()
+            backend_active = 1
+          }
+        } else {
+          gpu_shutdown()
+          backend_active = 1
+        }
+      } else {
+        gpu_shutdown()
+        backend_active = 1
+      }
+    } else {
+      if gpu_avail != 0 {
+        gpu_shutdown()
+        io_eprint("rllm: --backend gpu requires --ptx <compiled.ptx>; falling back to CPU\n")
+      } else {
+        io_eprint("rllm: CUDA driver unavailable; falling back to CPU\n")
+      }
+      backend_active = 1
+    }
+  }
+
+  // Allocate KV-cache, RoPE tables, and activations
+  let kv_layer_elems = max_seq * kv_dim
+  let k_cache = r4_alloc(n_layers * kv_layer_elems * 4)
+  let v_cache = r4_alloc(n_layers * kv_layer_elems * 4)
+  let cos_tbl = r4_alloc(max_seq * (head_dim / 2) * 4)
+  let sin_tbl = r4_alloc(max_seq * (head_dim / 2) * 4)
+  init_rope_tables(max_seq, head_dim, rope_base, cos_tbl, sin_tbl)
+
+  let x = r4_alloc(dim * 4)
+  let xb = r4_alloc(dim * 4)
+  let xb2 = r4_alloc(dim * 4)
+  let q_buf = r4_alloc(dim * 4)
+  let k_buf = r4_alloc(kv_dim * 4)
+  let v_buf = r4_alloc(kv_dim * 4)
+  let scores = r4_alloc(max_seq * 4)
+  let attn = r4_alloc(max_seq * 4)
+  let gate_buf = r4_alloc(ff_dim * 4)
+  let up_buf = r4_alloc(ff_dim * 4)
+  let hid_buf = r4_alloc(ff_dim * 4)
+  let norm_w = r4_alloc(dim * 4)
+  let logits = r4_alloc(vocab * 4)
+  let inv_sqrt_hd = f32_div_rn(F32_ONE, f32_sqrt_rn(i32_to_f32(head_dim)))
+
+  let gen_toks = r4_alloc(max_tokens * 4)
+  let logits_log = if dump_logits != 0 { r4_alloc(max_tokens * vocab * 4) } else { -1 }
+  let rng_h = r4_alloc(4)
+  r4_set32(rng_h, 0, seed)
+
+  let total_steps = p_cnt + max_tokens - 1
+  let mut cur_tok = r4_get32(p_toks, 0)
+  let mut gen_cnt = 0
+  let mut pos = 0
+
+  while pos < total_steps {
+    geis cur_tok >= 0 && cur_tok < vocab
+    tensor_read_row_f32(file_h, tdir, idx_embd, cur_tok, x)
+
+    l = 0
+    while l < n_layers {
+      let lb = l * 9
+      tensor_read_row_f32(file_h, tdir, r4_get32(lidx, lb + 0), 0, norm_w)
+      op_rmsnorm(gs, x, norm_w, dim, eps_bits, xb)
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 1), xb, q_buf)
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 2), xb, k_buf)
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 3), xb, v_buf)
+
+      apply_rope(q_buf, n_heads, head_dim, pos, cos_tbl, sin_tbl)
+      apply_rope(k_buf, n_kv_heads, head_dim, pos, cos_tbl, sin_tbl)
+
+      let kv_off = (l * kv_layer_elems + pos * kv_dim) * 4
+      r4_copy(k_cache, kv_off, k_buf, 0, kv_dim * 4)
+      r4_copy(v_cache, kv_off, v_buf, 0, kv_dim * 4)
+
+      // GQA causal attention
+      let mut h = 0
+      while h < n_heads {
+        let kvh = h / kv_group
+        let qbase = h * head_dim
+        let mut t = 0
+        while t <= pos {
+          let kbase = l * kv_layer_elems + t * kv_dim + kvh * head_dim
+          let mut dot = 0
+          let mut d = 0
+          while d < head_dim {
+            let prod = f32_mul_rn(r4_get32(q_buf, qbase + d), r4_get32(k_cache, kbase + d))
+            dot = f32_add_rn(dot, prod)
+            d = d + 1
+          }
+          r4_set32(scores, t, f32_mul_rn(dot, inv_sqrt_hd))
+          t = t + 1
+        }
+        op_softmax(gs, scores, pos + 1, attn)
+        let mut d = 0
+        while d < head_dim {
+          let mut acc = 0
+          t = 0
+          while t <= pos {
+            let vbase = l * kv_layer_elems + t * kv_dim + kvh * head_dim + d
+            let prod = f32_mul_rn(r4_get32(attn, t), r4_get32(v_cache, vbase))
+            acc = f32_add_rn(acc, prod)
+            t = t + 1
+          }
+          r4_set32(xb2, qbase + d, acc)
+          d = d + 1
+        }
+        h = h + 1
+      }
+
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 4), xb2, xb)
+      let mut i = 0
+      while i < dim {
+        r4_set32(x, i, f32_add_rn(r4_get32(x, i), r4_get32(xb, i)))
+        i = i + 1
+      }
+
+      // SwiGLU FFN
+      tensor_read_row_f32(file_h, tdir, r4_get32(lidx, lb + 5), 0, norm_w)
+      op_rmsnorm(gs, x, norm_w, dim, eps_bits, xb)
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 6), xb, gate_buf)
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 7), xb, up_buf)
+      i = 0
+      while i < ff_dim {
+        let sg = f32_silu_rn(r4_get32(gate_buf, i))
+        r4_set32(hid_buf, i, f32_mul_rn(sg, r4_get32(up_buf, i)))
+        i = i + 1
+      }
+      op_matvec(gs, file_h, tdir, r4_get32(lidx, lb + 8), hid_buf, xb)
+      i = 0
+      while i < dim {
+        r4_set32(x, i, f32_add_rn(r4_get32(x, i), r4_get32(xb, i)))
+        i = i + 1
+      }
+      l = l + 1
+    }
+
+    if pos + 1 < p_cnt {
+      cur_tok = r4_get32(p_toks, pos + 1)
+    } else {
+      tensor_read_row_f32(file_h, tdir, idx_out_norm, 0, norm_w)
+      op_rmsnorm(gs, x, norm_w, dim, eps_bits, xb)
+      op_matvec(gs, file_h, tdir, idx_out, xb, logits)
+      if dump_logits != 0 {
+        r4_copy(logits_log, gen_cnt * vocab * 4, logits, 0, vocab * 4)
+      }
+      let next_tok = sample_token(logits, vocab, temp_bits, top_k, rng_h, gs)
+      r4_set32(gen_toks, gen_cnt, next_tok)
+      gen_cnt = gen_cnt + 1
+      cur_tok = next_tok
+    }
+    pos = pos + 1
+  }
+
+  // Emit structured JSON output
+  let ob = buf_with_cap(4096)
+  buf_push_str(ob, "{\"schema\":\"rllm-v1\",\"backend_requested\":\"")
+  buf_push_str(ob, if req_gpu != 0 { "gpu" } else { "cpu" })
+  buf_push_str(ob, "\",\"backend_active\":\"")
+  if backend_active == 2 {
+    buf_push_str(ob, "gpu")
+  } else if backend_active == 1 {
+    buf_push_str(ob, "cpu_fallback")
+  } else {
+    buf_push_str(ob, "cpu")
+  }
+  buf_push_str(ob, "\",\"gpu_available\":")
+  buf_push_str(ob, if gpu_avail != 0 { "true" } else { "false" })
+  buf_push_str(ob, ",\"gpu_arch\":\"")
+  buf_push_str(ob, gpu_arch)
+  buf_push_str(ob, "\",\"layers\":")
+  buf_push_i32(ob, n_layers)
+  buf_push_str(ob, ",\"heads\":")
+  buf_push_i32(ob, n_heads)
+  buf_push_str(ob, ",\"kv_heads\":")
+  buf_push_i32(ob, n_kv_heads)
+  buf_push_str(ob, ",\"dim\":")
+  buf_push_i32(ob, dim)
+  buf_push_str(ob, ",\"ff_dim\":")
+  buf_push_i32(ob, ff_dim)
+  buf_push_str(ob, ",\"vocab\":")
+  buf_push_i32(ob, vocab)
+  buf_push_str(ob, ",\"prompt_tokens\":[")
+  let mut i = 0
+  while i < p_cnt {
+    if i > 0 { buf_push_byte(ob, 44) }
+    buf_push_i32(ob, r4_get32(p_toks, i))
+    i = i + 1
+  }
+  buf_push_str(ob, "],\"generated_tokens\":[")
+  i = 0
+  while i < gen_cnt {
+    if i > 0 { buf_push_byte(ob, 44) }
+    buf_push_i32(ob, r4_get32(gen_toks, i))
+    i = i + 1
+  }
+  buf_push_str(ob, "],\"generated_text\":\"")
+  let tok_cnt = r4_get32(cfg, 12)
+  let tok_tbl = r4_get32(cfg, 13)
+  if tok_tbl > 0 {
+    i = 0
+    while i < gen_cnt {
+      let tid = r4_get32(gen_toks, i)
+      if tid >= 0 && tid < tok_cnt {
+        buf_push_json_escaped_slice(ob, file_h, r4_get32(tok_tbl, tid * 2), r4_get32(tok_tbl, tid * 2 + 1))
+      }
+      i = i + 1
+    }
+  }
+  buf_push_str(ob, "\",\"final_logits_hex\":[")
+  i = 0
+  while i < vocab {
+    if i > 0 { buf_push_byte(ob, 44) }
+    buf_push_byte(ob, 34)
+    buf_push_hex8(ob, r4_get32(logits, i))
+    buf_push_byte(ob, 34)
+    i = i + 1
+  }
+  buf_push_byte(ob, 93)
+  if dump_logits != 0 {
+    buf_push_str(ob, ",\"step_logits_hex\":[")
+    let mut s = 0
+    while s < gen_cnt {
+      if s > 0 { buf_push_byte(ob, 44) }
+      buf_push_byte(ob, 91)
+      i = 0
+      while i < vocab {
+        if i > 0 { buf_push_byte(ob, 44) }
+        buf_push_byte(ob, 34)
+        buf_push_hex8(ob, r4_get32(logits_log, s * vocab + i))
+        buf_push_byte(ob, 34)
+        i = i + 1
+      }
+      buf_push_byte(ob, 93)
+      s = s + 1
+    }
+    buf_push_byte(ob, 93)
+  }
+  buf_push_str(ob, "}\n")
+  let out_s = buf_to_str(ob)
+  buf_free(ob)
+  io_print(out_s)
+  r4_free(out_s)
+
+  // Clean shutdown & deallocation
+  if r4_get32(gs, 0) != 0 {
+    gpu_free(r4_get32(gs, 2))
+    gpu_free(r4_get32(gs, 3))
+    gpu_free(r4_get32(gs, 4))
+    gpu_free(r4_get32(gs, 5))
+    r4_free(r4_get32(gs, 7))
+    gpu_unload_mod(r4_get32(gs, 1))
+    gpu_shutdown()
+  }
+  r4_free(gs)
+  r4_free(gpu_arch)
+  if logits_log > 0 { r4_free(logits_log) }
+  r4_free(rng_h)
+  r4_free(gen_toks)
+  r4_free(logits)
+  r4_free(norm_w)
+  r4_free(hid_buf)
+  r4_free(up_buf)
+  r4_free(gate_buf)
+  r4_free(attn)
+  r4_free(scores)
+  r4_free(v_buf)
+  r4_free(k_buf)
+  r4_free(q_buf)
+  r4_free(xb2)
+  r4_free(xb)
+  r4_free(x)
+  r4_free(sin_tbl)
+  r4_free(cos_tbl)
+  r4_free(v_cache)
+  r4_free(k_cache)
+  r4_free(p_toks)
+  r4_free(lidx)
+  r4_free(tdir)
+  if tok_tbl > 0 { r4_free(tok_tbl) }
+  r4_free(cfg)
+  r4_free(file_h)
+  if prompt_str >= 0 { r4_free(prompt_str) }
+  if ptx_path >= 0 { r4_free(ptx_path) }
+  r4_free(model_path)
+  return 0
+}
