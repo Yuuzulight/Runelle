@@ -27,14 +27,23 @@ function startClient(vscode, outputChannel) {
   }
 
   const config = vscode.workspace.getConfiguration('runelle.lsp');
-  const nodePath = config.get('nodePath', 'node');
-  const serverRel = config.get('serverPath', 'tools/lsp/runelle-lsp.js');
-  const serverScript = resolveServerPath(vscode, serverRel);
-
-  const serverOptions = {
-    run: { command: nodePath, args: [serverScript], transport: languageClient.TransportKind.stdio },
-    debug: { command: nodePath, args: [serverScript], transport: languageClient.TransportKind.stdio },
-  };
+  const nativeRel = config.get('nativeBinaryPath', '').trim();
+  let serverOptions;
+  if (nativeRel) {
+    const nativeBin = resolveServerPath(vscode, nativeRel);
+    serverOptions = {
+      run: { command: nativeBin, args: [], transport: languageClient.TransportKind.stdio },
+      debug: { command: nativeBin, args: [], transport: languageClient.TransportKind.stdio },
+    };
+  } else {
+    const nodePath = config.get('nodePath', 'node');
+    const serverRel = config.get('serverPath', 'tools/lsp/runelle-lsp.js');
+    const serverScript = resolveServerPath(vscode, serverRel);
+    serverOptions = {
+      run: { command: nodePath, args: [serverScript], transport: languageClient.TransportKind.stdio },
+      debug: { command: nodePath, args: [serverScript], transport: languageClient.TransportKind.stdio },
+    };
+  }
 
   const clientOptions = {
     documentSelector: [{ scheme: 'file', language: 'runelle' }, { scheme: 'untitled', language: 'runelle' }],
