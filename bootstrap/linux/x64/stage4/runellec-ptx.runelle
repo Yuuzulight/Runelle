@@ -9,7 +9,7 @@
 // Usage:
 //   runellec-ptx [--arch sm_75|sm_80|sm_89|sm_120] [input.runelle | -]
 //
-// Built-in checked library kernels (10 kernels, matching oracle.h + AI/ML specs):
+// Built-in checked library kernels (12 kernels, matching oracle.h + AI/ML specs):
 //   - add_i32(count, a, b, out)                          -> 16-byte LaneI32
 //   - mul_i32(count, a, b, out)                          -> 16-byte LaneI32
 //   - row_sum_i32(rows, cols, data, out)                 -> 16-byte LaneI32
@@ -20,6 +20,8 @@
 //   - rmsnorm_f32(rows, cols, x, weight, eps_bits, out)  -> 16-byte LaneF32 (strict RN + sqrt.rn + div.rn)
 //   - softmax_f32(rows, cols, x, out)                    -> 16-byte LaneF32 (max-shifted Horner minimax exp, strict RN)
 //   - q8_matvec_f32(rows, cols, w_q8, scales, x, out)    -> 16-byte LaneF32 (checked int8 matvec + per-row FP32 scale)
+//   - aq4_matvec_f32(rows, cols, w_q4, scales, x, out)   -> 16-byte LaneF32 (packed 4-bit [-8..7] matvec + per-row FP32 scale)
+//   - fwht256_f32(rows, x, out)                          -> 16-byte LaneF32 (256-pt shared-mem bar.sync FWHT, exact 0.0625f scale)
 //
 // General checked @gpu kernel compiler (any other non-empty kernel body):
 //   ABI: .visible .entry runelle_<name>(__r_count: u32, __r_fuel: u32, <user params>, __r_out: u64)
@@ -469,7 +471,7 @@ fn skip_balanced_body(ps: Int) -> Int {
   return 0
 }
 
-// Returns built-in library kernel id (0..9) or -1 for general user-written kernels.
+// Returns built-in library kernel id (0..11) or -1 for general user-written kernels.
 fn lookup_kernel_id(name: Int) -> Int {
   if s_eq(name, "add_i32") != 0 { return 0 }
   if s_eq(name, "mul_i32") != 0 { return 1 }
@@ -481,17 +483,20 @@ fn lookup_kernel_id(name: Int) -> Int {
   if s_eq(name, "rmsnorm_f32") != 0 { return 7 }
   if s_eq(name, "softmax_f32") != 0 { return 8 }
   if s_eq(name, "q8_matvec_f32") != 0 { return 9 }
+  if s_eq(name, "aq4_matvec_f32") != 0 { return 10 }
+  if s_eq(name, "fwht256_f32") != 0 { return 11 }
   return -1
 }
 
 fn expected_param_count(kid: Int) -> Int {
+  if kid == 11 { return 3 }
   if kid == 0 || kid == 1 || kid == 2 || kid == 5 || kid == 8 { return 4 }
-  if kid == 7 || kid == 9 { return 6 }
+  if kid == 7 || kid == 9 || kid == 10 { return 6 }
   return 7
 }
 
 // ============================================================================
-// PTX 8.0+ Emitters for the 10 Checked Library GPU Kernels
+// PTX 8.0+ Emitters for the 12 Checked Library GPU Kernels
 // Struct layout (compiler/cuda-kit/oracle.h):
 //   LaneI32 (16 B): +0 value(s32), +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
 //   LaneF32 (16 B): +0 bits(b32),  +4 status(s32), +8 fault_index(s32), +12 pad(s32=0)
@@ -1927,6 +1932,371 @@ fn emit_q8_matvec_f32(out: Int) -> Int {
   return 0
 }
 
+// ============================================================================
+// Kernel 10: aq4_matvec_f32 (4-bit symmetric packed matvec [-8..7], strict RN)
+// Two nibbles per byte (low nibble = even col, high nibble = odd col).
+// One thread per row. Writes rows 16-byte LaneF32 outputs.
+// ============================================================================
+
+fn emit_aq4_matvec_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_aq4_matvec_f32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u32 p_cols,\n")
+  b_push(out, "\t.param .u64 p_w_q4,\n")
+  b_push(out, "\t.param .u64 p_row_scales,\n")
+  b_push(out, "\t.param .u64 p_x_f32,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.reg .pred %p<6>;\n")
+  b_push(out, "\t.reg .u32 %ru<10>;\n")
+  b_push(out, "\t.reg .s32 %rs<7>;\n")
+  b_push(out, "\t.reg .b32 %rb<14>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .f32 %f<6>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u32 %ru2, [p_cols];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_w_q4];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_row_scales];\n")
+  b_push(out, "\tld.param.u64 %rdu3, [p_x_f32];\n")
+  b_push(out, "\tld.param.u64 %rdu4, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu3, %rdu3;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu4, %rdu4;\n\n")
+
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tmov.u32 %ru4, %ntid.x;\n")
+  b_push(out, "\tmov.u32 %ru5, %tid.x;\n")
+  b_push(out, "\tmad.lo.u32 %ru6, %ru3, %ru4, %ru5;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru6, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_aq4_exit;\n\n")
+
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs4, 0;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu7, %ru2;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu7, 1;\n")
+  b_push(out, "\tshr.u64 %rdu7, %rdu7, 1;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu8, %ru6;\n")
+  b_push(out, "\tmul.lo.u64 %rdu5, %rdu8, %rdu7;\n")
+  b_push(out, "\tadd.u64 %rdu5, %rdu1, %rdu5;\n")     // w_row ptr
+  b_push(out, "\tmul.wide.u32 %rdu6, %ru6, 16;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu4, %rdu6;\n\n")   // out[row] ptr
+
+  // Validate row_scales[row] first (fault_index = -1)
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru6, 4;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu2, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb1, [%rdu7];\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tmov.b32 %rb3, %rb1;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_aq4_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb1, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb1, %rb10, %rb1, %p3;\n\n")
+
+  // Pass 1: validate all x_f32[j]
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_aq4_val_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_aq4_acc_init;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu7, %ru7, 4;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu3, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb3, [%rdu8];\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_aq4_fault;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_aq4_val_loop;\n\n")
+
+  // Pass 2: unpack 4-bit nibble [-8..7] and strict RN dot(q4 -> f32, x_f32)
+  b_push(out, "L_aq4_acc_init:\n")
+  b_push(out, "\tmov.b32 %rb9, %rb10;\n")
+  b_push(out, "\tmov.u32 %ru7, 0;\n")
+  b_push(out, "L_aq4_acc_loop:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, %ru2;\n")
+  b_push(out, "\t@%p1 bra L_aq4_scale;\n")
+  b_push(out, "\tmov.b32 %rs3, %ru7;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu7, %ru7;\n")
+  b_push(out, "\tshr.u64 %rdu8, %rdu7, 1;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu5, %rdu8;\n")
+  b_push(out, "\tld.global.u8 %ru8, [%rdu8];\n")
+  b_push(out, "\tand.b32 %ru9, %ru7, 1;\n")
+  b_push(out, "\tsetp.ne.u32 %p3, %ru9, 0;\n")
+  b_push(out, "\tshr.u32 %ru9, %ru8, 4;\n")
+  b_push(out, "\tselp.u32 %ru8, %ru9, %ru8, %p3;\n")
+  b_push(out, "\tand.b32 %ru8, %ru8, 15;\n")
+  b_push(out, "\tmov.b32 %rs5, %ru8;\n")
+  b_push(out, "\tsetp.ge.s32 %p3, %rs5, 8;\n")
+  b_push(out, "\tsub.s32 %rs6, %rs5, 16;\n")
+  b_push(out, "\tselp.s32 %rs5, %rs6, %rs5, %p3;\n")
+  b_push(out, "\tcvt.rn.f32.s32 %f1, %rs5;\n")
+  b_push(out, "\tshl.b64 %rdu7, %rdu7, 2;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu7;\n")
+  b_push(out, "\tld.global.b32 %rb4, [%rdu9];\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb4, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb4, %rb10, %rb4, %p3;\n")
+  b_push(out, "\tmov.b32 %f2, %rb4;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_aq4_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.b32 %f4, %rb9;\n")
+  b_push(out, "\tmov.b32 %f5, %rb3;\n")
+  b_push(out, "\tadd.rn.f32 %f4, %f4, %f5;\n")
+  b_push(out, "\tmov.b32 %rb3, %f4;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_aq4_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb9, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tadd.u32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_aq4_acc_loop;\n\n")
+
+  b_push(out, "L_aq4_scale:\n")
+  b_push(out, "\tmov.s32 %rs3, -1;\n")
+  b_push(out, "\tmov.b32 %f1, %rb9;\n")
+  b_push(out, "\tmov.b32 %f2, %rb1;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\t@%p2 bra L_aq4_fault;\n")
+  b_push(out, "\tsetp.eq.u32 %p3, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p3;\n")
+  b_push(out, "\tmov.s32 %rs1, 1;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu6], %rb3;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+12], %rs4;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_aq4_fault:\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p4, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p4;\n")
+  b_push(out, "\tst.global.b32 [%rdu6], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+8], %rs3;\n")
+  b_push(out, "\tst.global.s32 [%rdu6+12], %rs4;\n")
+
+  b_push(out, "L_aq4_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
+// ============================================================================
+// Kernel 11: fwht256_f32 (256-point shared-mem bar.sync FWHT, strict RN)
+// Launch: grid = (rows, 1, 1), block = (256, 1, 1).
+// Exact scale factor 1/sqrt(256) = 0.0625f (0x3d800000, power of 2).
+// ============================================================================
+
+fn emit_fwht256_f32(out: Int) -> Int {
+  b_push(out, "\n.visible .entry runelle_fwht256_f32(\n")
+  b_push(out, "\t.param .u32 p_rows,\n")
+  b_push(out, "\t.param .u64 p_x,\n")
+  b_push(out, "\t.param .u64 p_out\n")
+  b_push(out, ")\n{\n")
+  b_push(out, "\t.shared .align 4 .b8 s_buf[1024];\n")
+  b_push(out, "\t.shared .align 4 .b8 s_st[1024];\n")
+  b_push(out, "\t.shared .align 4 .b8 s_ctrl[8];\n")
+  b_push(out, "\t.reg .pred %p<6>;\n")
+  b_push(out, "\t.reg .u32 %ru<10>;\n")
+  b_push(out, "\t.reg .s32 %rs<6>;\n")
+  b_push(out, "\t.reg .b32 %rb<14>;\n")
+  b_push(out, "\t.reg .u64 %rdu<10>;\n")
+  b_push(out, "\t.reg .f32 %f<4>;\n\n")
+
+  b_push(out, "\tld.param.u32 %ru1, [p_rows];\n")
+  b_push(out, "\tld.param.u64 %rdu1, [p_x];\n")
+  b_push(out, "\tld.param.u64 %rdu2, [p_out];\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu1, %rdu1;\n")
+  b_push(out, "\tcvta.to.global.u64 %rdu2, %rdu2;\n\n")
+
+  // Uniform block guard only (never skip bar.sync 0 per-thread)
+  b_push(out, "\tmov.u32 %ru3, %ctaid.x;\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru3, %ru1;\n")
+  b_push(out, "\t@%p1 bra L_fwht_exit;\n\n")
+
+  b_push(out, "\tmov.u32 %ru2, %tid.x;\n")
+  b_push(out, "\tmov.u64 %rdu3, s_buf;\n")
+  b_push(out, "\tmov.u64 %rdu4, s_st;\n")
+  b_push(out, "\tmov.u64 %rdu5, s_ctrl;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu6, %ru3;\n")
+  b_push(out, "\tshl.b64 %rdu6, %rdu6, 8;\n")       // row * 256
+  b_push(out, "\tcvt.u64.u32 %rdu7, %ru2;\n")
+  b_push(out, "\tadd.u64 %rdu8, %rdu6, %rdu7;\n")
+  b_push(out, "\tshl.b64 %rdu8, %rdu8, 2;\n")
+  b_push(out, "\tadd.u64 %rdu6, %rdu1, %rdu8;\n")     // &x[row*256 + t]
+  b_push(out, "\tshl.b64 %rdu8, %rdu7, 4;\n")
+  b_push(out, "\tcvt.u64.u32 %rdu9, %ru3;\n")
+  b_push(out, "\tshl.b64 %rdu9, %rdu9, 12;\n")        // row * 256 * 16
+  b_push(out, "\tadd.u64 %rdu7, %rdu2, %rdu9;\n")
+  b_push(out, "\tadd.u64 %rdu7, %rdu7, %rdu8;\n\n")   // &out[row*256 + t]
+
+  b_push(out, "\tmov.b32 %rb10, 0x00000000;\n")
+  b_push(out, "\tmov.b32 %rb11, 0x80000000;\n")
+  b_push(out, "\tmov.b32 %rb12, 0x7f800000;\n")
+  b_push(out, "\tmov.b32 %rb13, 0x007fffff;\n")
+  b_push(out, "\tmov.s32 %rs4, 0;\n\n")
+
+  // Pass 1: load and validate input lane t, store canonical finite value in s_buf[t]
+  b_push(out, "\tld.global.b32 %rb1, [%rdu6];\n")
+  b_push(out, "\tand.b32 %rb2, %rb1, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\tand.b32 %rb2, %rb1, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p3, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p3;\n")
+  b_push(out, "\tselp.s32 %rs1, %rs1, 0, %p2;\n")
+  b_push(out, "\tsetp.eq.u32 %p4, %rb1, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb1, %rb10, %rb1, %p4;\n")
+  b_push(out, "\tselp.b32 %rb1, %rb10, %rb1, %p2;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru2, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu8;\n")
+  b_push(out, "\tst.shared.b32 [%rdu9], %rb1;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu4, %rdu8;\n")
+  b_push(out, "\tst.shared.s32 [%rdu9], %rs1;\n")
+  b_push(out, "\tbar.sync 0;\n\n")
+
+  // Deterministic earliest-index fault scan by thread 0
+  b_push(out, "\tsetp.ne.u32 %p1, %ru2, 0;\n")
+  b_push(out, "\t@%p1 bra L_fwht_in_sync2;\n")
+  b_push(out, "\tmov.s32 %rs1, 0;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tmov.u32 %ru8, 0;\n")
+  b_push(out, "L_fwht_in_scan:\n")
+  b_push(out, "\tsetp.ge.u32 %p2, %ru8, 256;\n")
+  b_push(out, "\t@%p2 bra L_fwht_in_scan_done;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru8, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu4, %rdu8;\n")
+  b_push(out, "\tld.shared.s32 %rs3, [%rdu9];\n")
+  b_push(out, "\tsetp.ne.s32 %p3, %rs3, 0;\n")
+  b_push(out, "\t@%p3 bra L_fwht_in_scan_hit;\n")
+  b_push(out, "\tadd.u32 %ru8, %ru8, 1;\n")
+  b_push(out, "\tbra L_fwht_in_scan;\n")
+  b_push(out, "L_fwht_in_scan_hit:\n")
+  b_push(out, "\tmov.s32 %rs1, %rs3;\n")
+  b_push(out, "\tmov.b32 %rs2, %ru8;\n")
+  b_push(out, "L_fwht_in_scan_done:\n")
+  b_push(out, "\tst.shared.s32 [%rdu5], %rs1;\n")
+  b_push(out, "\tst.shared.s32 [%rdu5+4], %rs2;\n")
+  b_push(out, "L_fwht_in_sync2:\n")
+  b_push(out, "\tbar.sync 0;\n")
+  b_push(out, "\tld.shared.s32 %rs1, [%rdu5];\n")
+  b_push(out, "\tsetp.ne.s32 %p1, %rs1, 0;\n")
+  b_push(out, "\t@%p1 bra L_fwht_fault;\n\n")
+
+  // 8 butterfly stages: s = 1, 2, 4, 8, 16, 32, 64, 128
+  b_push(out, "\tmov.u32 %ru7, 1;\n")
+  b_push(out, "L_fwht_stage:\n")
+  b_push(out, "\tsetp.ge.u32 %p1, %ru7, 256;\n")
+  b_push(out, "\t@%p1 bra L_fwht_scale;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru2, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu8;\n")
+  b_push(out, "\tld.shared.b32 %rb1, [%rdu9];\n")
+  b_push(out, "\txor.b32 %ru8, %ru2, %ru7;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru8, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu8;\n")
+  b_push(out, "\tld.shared.b32 %rb2, [%rdu9];\n")
+  b_push(out, "\tbar.sync 0;\n")
+  b_push(out, "\tmov.b32 %f1, %rb1;\n")
+  b_push(out, "\tmov.b32 %f2, %rb2;\n")
+  b_push(out, "\tand.b32 %ru9, %ru2, %ru7;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %ru9, 0;\n")
+  b_push(out, "\t@%p2 bra L_fwht_bf_add;\n")
+  b_push(out, "\tsub.rn.f32 %f3, %f2, %f1;\n")
+  b_push(out, "\tbra L_fwht_bf_chk;\n")
+  b_push(out, "L_fwht_bf_add:\n")
+  b_push(out, "\tadd.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "L_fwht_bf_chk:\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb12;\n")
+  b_push(out, "\tsetp.eq.u32 %p2, %rb2, %rb12;\n")
+  b_push(out, "\tand.b32 %rb2, %rb3, %rb13;\n")
+  b_push(out, "\tsetp.ne.u32 %p3, %rb2, 0;\n")
+  b_push(out, "\tselp.s32 %rs1, 3, 4, %p3;\n")
+  b_push(out, "\tselp.s32 %rs1, %rs1, 0, %p2;\n")
+  b_push(out, "\tsetp.eq.u32 %p4, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p4;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p2;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru2, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu8;\n")
+  b_push(out, "\tst.shared.b32 [%rdu9], %rb3;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu4, %rdu8;\n")
+  b_push(out, "\tst.shared.s32 [%rdu9], %rs1;\n")
+  b_push(out, "\tbar.sync 0;\n")
+
+  // Deterministic earliest-index stage fault scan by thread 0
+  b_push(out, "\tsetp.ne.u32 %p1, %ru2, 0;\n")
+  b_push(out, "\t@%p1 bra L_fwht_st_sync2;\n")
+  b_push(out, "\tmov.s32 %rs1, 0;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tmov.u32 %ru8, 0;\n")
+  b_push(out, "L_fwht_st_scan:\n")
+  b_push(out, "\tsetp.ge.u32 %p2, %ru8, 256;\n")
+  b_push(out, "\t@%p2 bra L_fwht_st_scan_done;\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru8, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu4, %rdu8;\n")
+  b_push(out, "\tld.shared.s32 %rs3, [%rdu9];\n")
+  b_push(out, "\tsetp.ne.s32 %p3, %rs3, 0;\n")
+  b_push(out, "\t@%p3 bra L_fwht_st_scan_hit;\n")
+  b_push(out, "\tadd.u32 %ru8, %ru8, 1;\n")
+  b_push(out, "\tbra L_fwht_st_scan;\n")
+  b_push(out, "L_fwht_st_scan_hit:\n")
+  b_push(out, "\tmov.s32 %rs1, %rs3;\n")
+  b_push(out, "\tmov.b32 %rs2, %ru8;\n")
+  b_push(out, "L_fwht_st_scan_done:\n")
+  b_push(out, "\tst.shared.s32 [%rdu5], %rs1;\n")
+  b_push(out, "\tst.shared.s32 [%rdu5+4], %rs2;\n")
+  b_push(out, "L_fwht_st_sync2:\n")
+  b_push(out, "\tbar.sync 0;\n")
+  b_push(out, "\tld.shared.s32 %rs1, [%rdu5];\n")
+  b_push(out, "\tsetp.ne.s32 %p1, %rs1, 0;\n")
+  b_push(out, "\t@%p1 bra L_fwht_fault;\n")
+  b_push(out, "\tshl.b32 %ru7, %ru7, 1;\n")
+  b_push(out, "\tbra L_fwht_stage;\n\n")
+
+  // Final orthonormal scale: 1/sqrt(256) = 0.0625f = 0x3d800000 (exact power of 2)
+  b_push(out, "L_fwht_scale:\n")
+  b_push(out, "\tmul.wide.u32 %rdu8, %ru2, 4;\n")
+  b_push(out, "\tadd.u64 %rdu9, %rdu3, %rdu8;\n")
+  b_push(out, "\tld.shared.b32 %rb1, [%rdu9];\n")
+  b_push(out, "\tmov.b32 %rb2, 0x3d800000;\n")
+  b_push(out, "\tmov.b32 %f1, %rb1;\n")
+  b_push(out, "\tmov.b32 %f2, %rb2;\n")
+  b_push(out, "\tmul.rn.f32 %f3, %f1, %f2;\n")
+  b_push(out, "\tmov.b32 %rb3, %f3;\n")
+  b_push(out, "\tsetp.eq.u32 %p4, %rb3, %rb11;\n")
+  b_push(out, "\tselp.b32 %rb3, %rb10, %rb3, %p4;\n")
+  b_push(out, "\tmov.s32 %rs1, 1;\n")
+  b_push(out, "\tmov.s32 %rs2, -1;\n")
+  b_push(out, "\tst.global.b32 [%rdu7], %rb3;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+12], %rs4;\n")
+  b_push(out, "\tret;\n\n")
+
+  b_push(out, "L_fwht_fault:\n")
+  b_push(out, "\tld.shared.s32 %rs1, [%rdu5];\n")
+  b_push(out, "\tld.shared.s32 %rs2, [%rdu5+4];\n")
+  b_push(out, "\tst.global.b32 [%rdu7], %rb10;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+4], %rs1;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+8], %rs2;\n")
+  b_push(out, "\tst.global.s32 [%rdu7+12], %rs4;\n")
+
+  b_push(out, "L_fwht_exit:\n")
+  b_push(out, "\tret;\n}\n")
+  return 0
+}
+
 fn emit_kernel(out: Int, kid: Int) -> Int {
   if kid == 0 { return emit_add_i32(out) }
   if kid == 1 { return emit_mul_i32(out) }
@@ -1938,6 +2308,8 @@ fn emit_kernel(out: Int, kid: Int) -> Int {
   if kid == 7 { return emit_rmsnorm_f32(out) }
   if kid == 8 { return emit_softmax_f32(out) }
   if kid == 9 { return emit_q8_matvec_f32(out) }
+  if kid == 10 { return emit_aq4_matvec_f32(out) }
+  if kid == 11 { return emit_fwht256_f32(out) }
   return fail2("unknown kernel id", "")
 }
 

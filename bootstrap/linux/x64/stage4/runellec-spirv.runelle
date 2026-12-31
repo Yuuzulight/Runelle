@@ -1,0 +1,2900 @@
+// Runelle Stage-4 Pure-Runelle Native Vulkan SPIR-V 1.0 Compute Compiler (runellec-spirv)
+// Self-contained single-file Stage-4 program: compiles natively via BOTH rc4_3
+// and rc4opt_3 with zero glslang, zero LLVM, zero Rust, and zero JavaScript.
+//
+// Emits raw Vulkan SPIR-V 1.0 binary (.spv, magic 0x07230203, version 0x00010000)
+// using ONLY OpCapability Shader (zero Int64, zero Int8 capabilities required!).
+// Uses OpSMulExtended + 32-bit sign checks for exact checked i32 overflow,
+// packed u32 word decoding for q8_matvec_f32, NoContraction on FP32 ops,
+// BufferBlock + Uniform storage class for SPIR-V 1.0 SSBOs, and textbook
+// structured control flow (OpSelectionMerge / OpLoopMerge).
+//
+// Dual syntax parity (Standard === Spell byte-identical .spv):
+//   - Standard: [@gpu] kernel fn <name>(<params>) -> <ret> { <body> }
+//   - Spell:    [@gpu] incantation art <name>(<params>) -> <ret> { <body> }
+//
+// Built-in checked library kernels (7 kernels, 16-byte LaneI32 / LaneF32):
+//   - add_i32(count, a, b, out)                          -> LocalSize 64
+//   - mul_i32(count, a, b, out)                          -> LocalSize 64
+//   - row_sum_i32(rows, cols, data, out)                 -> LocalSize 64
+//   - matmul_f32(batches, m, k, n, a, b, out)            -> LocalSize 64 (strict RN, NoContraction)
+//   - rmsnorm_f32(rows, cols, x, weight, eps_bits, out)  -> LocalSize 64 (strict RN + GLSL Sqrt)
+//   - q8_matvec_f32(rows, cols, w_q8, scales, x, out)    -> LocalSize 64 (packed 4x s8/u32)
+//   - fwht256_f32(rows, x, out)                          -> LocalSize 256 (Workgroup shared + barrier)
+//
+// Plus general user-written @gpu expression/loop kernels:
+//   Bindings: b0=params([count, fuel, scalars...]), b1..bP=i32[] ptrs, b(P+1)=Lane[] out.
+//   Supports: let/let mut/bind/bind mut/set/=, checked i32 (+,-,*,/,%,<<,>>,&,|,^,~,!),
+//   comparisons, short-circuit &&/||, if/else if/else, fuel-checked while, break, continue,
+//   tid(), load_i32(ptr, idx, len), geis <cond>, return <expr>.
+//
+// Usage:
+//   runellec-spirv [--local-size N] [-o out.spv] [input.runelle | -]
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_write(path_h: Int, data_h: Int) -> Int
+
+// ============================================================================
+// Growable Byte / Word Buffers (endian-independent little-endian encoding)
+// Header (12 bytes): [0]=data_h, [1]=len_bytes, [2]=cap_bytes
+// ============================================================================
+
+fn b_ensure(b: Int, needed: Int) -> Int {
+  geis needed >= 0
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 536870912 {
+        cap = needed
+      } else {
+        cap = cap * 2
+      }
+    }
+    let data = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, data)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+fn b_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 64 { cap = 64 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn b_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  return r4_free(b)
+}
+
+fn b_push_byte(b: Int, v: Int) -> Int {
+  let n = r4_get32(b, 1)
+  b_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, v & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+fn b_push_buf(dst: Int, src: Int) -> Int {
+  let n2 = r4_get32(src, 1)
+  if n2 > 0 {
+    let n = r4_get32(dst, 1)
+    b_ensure(dst, n + n2)
+    r4_copy(r4_get32(dst, 0), n, r4_get32(src, 0), 0, n2)
+    r4_set32(dst, 1, n + n2)
+  }
+  return 0
+}
+
+fn b_to_str(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  return out
+}
+
+fn b_reset(b: Int) -> Int {
+  r4_set32(b, 1, 0)
+  return 0
+}
+
+fn w_push(b: Int, v: Int) -> Int {
+  let n = r4_get32(b, 1)
+  b_ensure(b, n + 4)
+  let d = r4_get32(b, 0)
+  r4_set8(d, n, v & 255)
+  r4_set8(d, n + 1, (v >> 8) & 255)
+  r4_set8(d, n + 2, (v >> 16) & 255)
+  r4_set8(d, n + 3, (v >> 24) & 255)
+  r4_set32(b, 1, n + 4)
+  return n + 4
+}
+
+fn w_hdr(b: Int, wc: Int, op: Int) -> Int {
+  return w_push(b, (wc << 16) | (op & 65535))
+}
+
+fn str_words(s: Int) -> Int {
+  let sl = r4_len(s)
+  return (sl + 4) / 4
+}
+
+fn w_push_str(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  let words = (sl + 4) / 4
+  let total = words * 4
+  let mut i = 0
+  while i < total {
+    let mut byte = 0
+    if i < sl {
+      byte = r4_get8(s, i)
+    }
+    b_push_byte(b, byte)
+    i = i + 1
+  }
+  return words
+}
+
+fn op1(b: Int, op: Int) -> Int {
+  return w_hdr(b, 1, op)
+}
+
+fn op2(b: Int, op: Int, a0: Int) -> Int {
+  w_hdr(b, 2, op)
+  return w_push(b, a0)
+}
+
+fn op3(b: Int, op: Int, a0: Int, a1: Int) -> Int {
+  w_hdr(b, 3, op)
+  w_push(b, a0)
+  return w_push(b, a1)
+}
+
+fn op4(b: Int, op: Int, a0: Int, a1: Int, a2: Int) -> Int {
+  w_hdr(b, 4, op)
+  w_push(b, a0)
+  w_push(b, a1)
+  return w_push(b, a2)
+}
+
+fn op5(b: Int, op: Int, a0: Int, a1: Int, a2: Int, a3: Int) -> Int {
+  w_hdr(b, 5, op)
+  w_push(b, a0)
+  w_push(b, a1)
+  w_push(b, a2)
+  return w_push(b, a3)
+}
+
+fn op6(b: Int, op: Int, a0: Int, a1: Int, a2: Int, a3: Int, a4: Int) -> Int {
+  w_hdr(b, 6, op)
+  w_push(b, a0)
+  w_push(b, a1)
+  w_push(b, a2)
+  w_push(b, a3)
+  return w_push(b, a4)
+}
+
+// ============================================================================
+// String Helpers & Diagnostics
+// ============================================================================
+
+fn s_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn s_slice(s: Int, start: Int, end: Int) -> Int {
+  let n = r4_len(s)
+  geis start >= 0 && start <= end && end <= n
+  let sub = end - start
+  let out = r4_alloc(sub)
+  if sub > 0 {
+    r4_copy(out, 0, s, start, sub)
+  }
+  return out
+}
+
+fn s_cat2(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  let out = r4_alloc(la + lb)
+  if la > 0 { r4_copy(out, 0, a, 0, la) }
+  if lb > 0 { r4_copy(out, la, b, 0, lb) }
+  return out
+}
+
+fn s_cat3(a: Int, b: Int, c: Int) -> Int {
+  let t = s_cat2(a, b)
+  let out = s_cat2(t, c)
+  r4_free(t)
+  return out
+}
+
+fn fail2(msg: Int, detail: Int) -> Int {
+  r4_eprint_h("runellec-spirv: error: ")
+  r4_eprint_h(msg)
+  if detail > 0 && r4_len(detail) > 0 {
+    r4_eprint_h(": ")
+    r4_eprint_h(detail)
+  }
+  r4_eprint_h("\n")
+  return abort(2)
+}
+
+fn usage() -> Int {
+  r4_eprint_h("Usage: runellec-spirv [--local-size N] [-o out.spv] [input.runelle | -]\n")
+  return abort(2)
+}
+
+fn read_all_stdin() -> Int {
+  let b = b_new(1024)
+  while 1 {
+    let ch = r4_read()
+    if ch < 0 { break }
+    b_push_byte(b, ch)
+  }
+  let out = b_to_str(b)
+  b_free(b)
+  return out
+}
+
+fn parse_pos_int(s: Int) -> Int {
+  let n = r4_len(s)
+  if n == 0 { return -1 }
+  let mut v = 0
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    if v > 200000 { return -1 }
+    v = v * 10 + (c - 48)
+    i = i + 1
+  }
+  return v
+}
+
+// ============================================================================
+// SPIR-V 1.0 Constants & Module Builder Context
+//
+// Header fields in ctx (192 bytes = 48 words):
+//   [0]=next_id        [1]=sec_ep         [2]=sec_em         [3]=sec_dbg
+//   [4]=sec_dec        [5]=sec_typ        [6]=sec_fn         [7]=fn_vars
+//   [8]=fn_body        [9]=glsl_id       [10]=next_binding  [11]=local_size
+//   [12]=t_void       [13]=t_bool        [14]=t_u32         [15]=t_i32
+//   [16]=t_f32        [17]=t_v3u32       [18]=t_pair_i32    [19]=t_lane
+//   [20]=t_bb_u32     [21]=t_bb_i32      [22]=t_bb_lane     [23]=t_fn_void
+//   [24]=p_in_v3u32   [25]=p_in_u32      [26]=p_uni_bb_u32  [27]=p_uni_u32
+//   [28]=p_uni_bb_i32 [29]=p_uni_i32     [30]=p_uni_bb_lane [31]=p_fn_i32
+//   [32]=p_fn_u32     [33]=p_fn_f32      [34]=p_fn_bool     [35]=v_gid
+//   [36]=v_lid        [37]=v_wgid        [38]=v_s_buf       [39]=v_s_st
+//   [40]=v_s_ctrl     [41]=p_wg_u32      [42]=p_wg_i32      [43]=c_kinds_h
+//   [44]=c_vals_h     [45]=c_ids_h       [46]=c_count       [47]=init_wg_done
+// ============================================================================
+
+fn spv_id(ctx: Int) -> Int {
+  let id = r4_get32(ctx, 0)
+  r4_set32(ctx, 0, id + 1)
+  return id
+}
+
+fn spv_int_min() -> Int {
+  return (0 - 2147483647) - 1
+}
+
+fn spv_name(ctx: Int, id: Int, name: Int) -> Int {
+  let dbg = r4_get32(ctx, 3)
+  let nw = str_words(name)
+  w_hdr(dbg, 2 + nw, 5) // OpName
+  w_push(dbg, id)
+  return w_push_str(dbg, name)
+}
+
+fn spv_dec_no_contract(ctx: Int, id: Int) -> Int {
+  return op3(r4_get32(ctx, 4), 71, id, 42) // OpDecorate %id NoContraction
+}
+
+fn spv_const(ctx: Int, kind: Int, ty: Int, val: Int) -> Int {
+  let cnt = r4_get32(ctx, 46)
+  let kinds = r4_get32(ctx, 43)
+  let vals = r4_get32(ctx, 44)
+  let ids = r4_get32(ctx, 45)
+  let mut i = 0
+  while i < cnt {
+    if r4_get32(kinds, i) == kind && r4_get32(vals, i) == val {
+      return r4_get32(ids, i)
+    }
+    i = i + 1
+  }
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 5), 43, ty, id, val) // OpConstant
+  if cnt < 256 {
+    r4_set32(kinds, cnt, kind)
+    r4_set32(vals, cnt, val)
+    r4_set32(ids, cnt, id)
+    r4_set32(ctx, 46, cnt + 1)
+  }
+  return id
+}
+
+fn cu(ctx: Int, val: Int) -> Int {
+  return spv_const(ctx, 0, r4_get32(ctx, 14), val)
+}
+
+fn ci(ctx: Int, val: Int) -> Int {
+  return spv_const(ctx, 1, r4_get32(ctx, 15), val)
+}
+
+fn cf(ctx: Int, bits: Int) -> Int {
+  return spv_const(ctx, 2, r4_get32(ctx, 16), bits)
+}
+
+fn spv_new(local_size: Int) -> Int {
+  let ctx = r4_alloc(192)
+  r4_set32(ctx, 0, 1)
+  r4_set32(ctx, 1, b_new(512))
+  r4_set32(ctx, 2, b_new(256))
+  r4_set32(ctx, 3, b_new(1024))
+  r4_set32(ctx, 4, b_new(2048))
+  r4_set32(ctx, 5, b_new(2048))
+  r4_set32(ctx, 6, b_new(8192))
+  r4_set32(ctx, 7, b_new(512))
+  r4_set32(ctx, 8, b_new(4096))
+  r4_set32(ctx, 9, spv_id(ctx)) // %glsl_id
+  r4_set32(ctx, 10, 0)
+  r4_set32(ctx, 11, local_size)
+  r4_set32(ctx, 35, 0)
+  r4_set32(ctx, 36, 0)
+  r4_set32(ctx, 37, 0)
+  r4_set32(ctx, 38, 0)
+  r4_set32(ctx, 39, 0)
+  r4_set32(ctx, 40, 0)
+  r4_set32(ctx, 41, 0)
+  r4_set32(ctx, 42, 0)
+  r4_set32(ctx, 43, r4_alloc(1024))
+  r4_set32(ctx, 44, r4_alloc(1024))
+  r4_set32(ctx, 45, r4_alloc(1024))
+  r4_set32(ctx, 46, 0)
+  r4_set32(ctx, 47, 0)
+
+  let typ = r4_get32(ctx, 5)
+  let dec = r4_get32(ctx, 4)
+
+  let t_void = spv_id(ctx)
+  let t_bool = spv_id(ctx)
+  let t_u32 = spv_id(ctx)
+  let t_i32 = spv_id(ctx)
+  let t_f32 = spv_id(ctx)
+  let t_v3u32 = spv_id(ctx)
+  let t_pair_i32 = spv_id(ctx)
+  let t_lane = spv_id(ctx)
+  let t_rt_u32 = spv_id(ctx)
+  let t_bb_u32 = spv_id(ctx)
+  let t_rt_i32 = spv_id(ctx)
+  let t_bb_i32 = spv_id(ctx)
+  let t_rt_lane = spv_id(ctx)
+  let t_bb_lane = spv_id(ctx)
+  let t_fn_void = spv_id(ctx)
+
+  op2(typ, 19, t_void)                // OpTypeVoid
+  op2(typ, 20, t_bool)                // OpTypeBool
+  op4(typ, 21, t_u32, 32, 0)          // OpTypeInt 32 0
+  op4(typ, 21, t_i32, 32, 1)          // OpTypeInt 32 1
+  op3(typ, 22, t_f32, 32)             // OpTypeFloat 32
+  op4(typ, 23, t_v3u32, t_u32, 3)     // OpTypeVector u32 3
+  op4(typ, 30, t_pair_i32, t_i32, t_i32) // OpTypeStruct { i32, i32 }
+  op6(typ, 30, t_lane, t_u32, t_i32, t_i32, t_i32) // Lane (16B)
+  op3(typ, 29, t_rt_u32, t_u32)       // OpTypeRuntimeArray u32
+  op3(typ, 30, t_bb_u32, t_rt_u32)    // BufferBlock { u32[] }
+  op3(typ, 29, t_rt_i32, t_i32)       // OpTypeRuntimeArray i32
+  op3(typ, 30, t_bb_i32, t_rt_i32)    // BufferBlock { i32[] }
+  op3(typ, 29, t_rt_lane, t_lane)     // OpTypeRuntimeArray Lane
+  op3(typ, 30, t_bb_lane, t_rt_lane)  // BufferBlock { Lane[] }
+  op3(typ, 33, t_fn_void, t_void)     // OpTypeFunction void()
+
+  // Layout decorations (SPIR-V 1.0 BufferBlock = 3, ArrayStride = 6, Offset = 35)
+  op5(dec, 72, t_lane, 0, 35, 0)
+  op5(dec, 72, t_lane, 1, 35, 4)
+  op5(dec, 72, t_lane, 2, 35, 8)
+  op5(dec, 72, t_lane, 3, 35, 12)
+  op4(dec, 71, t_rt_u32, 6, 4)
+  op3(dec, 71, t_bb_u32, 3)
+  op5(dec, 72, t_bb_u32, 0, 35, 0)
+  op4(dec, 71, t_rt_i32, 6, 4)
+  op3(dec, 71, t_bb_i32, 3)
+  op5(dec, 72, t_bb_i32, 0, 35, 0)
+  op4(dec, 71, t_rt_lane, 6, 16)
+  op3(dec, 71, t_bb_lane, 3)
+  op5(dec, 72, t_bb_lane, 0, 35, 0)
+
+  let p_in_v3u32 = spv_id(ctx)
+  let p_in_u32 = spv_id(ctx)
+  let p_uni_bb_u32 = spv_id(ctx)
+  let p_uni_u32 = spv_id(ctx)
+  let p_uni_bb_i32 = spv_id(ctx)
+  let p_uni_i32 = spv_id(ctx)
+  let p_uni_bb_lane = spv_id(ctx)
+  let p_fn_i32 = spv_id(ctx)
+  let p_fn_u32 = spv_id(ctx)
+  let p_fn_f32 = spv_id(ctx)
+  let p_fn_bool = spv_id(ctx)
+
+  op4(typ, 32, p_in_v3u32, 1, t_v3u32)    // Input
+  op4(typ, 32, p_in_u32, 1, t_u32)
+  op4(typ, 32, p_uni_bb_u32, 2, t_bb_u32) // Uniform (SPIR-V 1.0 SSBO)
+  op4(typ, 32, p_uni_u32, 2, t_u32)
+  op4(typ, 32, p_uni_bb_i32, 2, t_bb_i32)
+  op4(typ, 32, p_uni_i32, 2, t_i32)
+  op4(typ, 32, p_uni_bb_lane, 2, t_bb_lane)
+  op4(typ, 32, p_fn_i32, 7, t_i32)        // Function
+  op4(typ, 32, p_fn_u32, 7, t_u32)
+  op4(typ, 32, p_fn_f32, 7, t_f32)
+  op4(typ, 32, p_fn_bool, 7, t_bool)
+
+  r4_set32(ctx, 12, t_void)
+  r4_set32(ctx, 13, t_bool)
+  r4_set32(ctx, 14, t_u32)
+  r4_set32(ctx, 15, t_i32)
+  r4_set32(ctx, 16, t_f32)
+  r4_set32(ctx, 17, t_v3u32)
+  r4_set32(ctx, 18, t_pair_i32)
+  r4_set32(ctx, 19, t_lane)
+  r4_set32(ctx, 20, t_bb_u32)
+  r4_set32(ctx, 21, t_bb_i32)
+  r4_set32(ctx, 22, t_bb_lane)
+  r4_set32(ctx, 23, t_fn_void)
+  r4_set32(ctx, 24, p_in_v3u32)
+  r4_set32(ctx, 25, p_in_u32)
+  r4_set32(ctx, 26, p_uni_bb_u32)
+  r4_set32(ctx, 27, p_uni_u32)
+  r4_set32(ctx, 28, p_uni_bb_i32)
+  r4_set32(ctx, 29, p_uni_i32)
+  r4_set32(ctx, 30, p_uni_bb_lane)
+  r4_set32(ctx, 31, p_fn_i32)
+  r4_set32(ctx, 32, p_fn_u32)
+  r4_set32(ctx, 33, p_fn_f32)
+  r4_set32(ctx, 34, p_fn_bool)
+  return ctx
+}
+
+fn spv_free(ctx: Int) -> Int {
+  b_free(r4_get32(ctx, 1))
+  b_free(r4_get32(ctx, 2))
+  b_free(r4_get32(ctx, 3))
+  b_free(r4_get32(ctx, 4))
+  b_free(r4_get32(ctx, 5))
+  b_free(r4_get32(ctx, 6))
+  b_free(r4_get32(ctx, 7))
+  b_free(r4_get32(ctx, 8))
+  r4_free(r4_get32(ctx, 43))
+  r4_free(r4_get32(ctx, 44))
+  r4_free(r4_get32(ctx, 45))
+  return r4_free(ctx)
+}
+
+fn ensure_gid(ctx: Int) -> Int {
+  let existing = r4_get32(ctx, 35)
+  if existing != 0 { return existing }
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 5), 59, r4_get32(ctx, 24), id, 1) // OpVariable Input
+  op4(r4_get32(ctx, 4), 71, id, 11, 28) // BuiltIn GlobalInvocationId
+  spv_name(ctx, id, "gl_GlobalInvocationID")
+  r4_set32(ctx, 35, id)
+  return id
+}
+
+fn ensure_lid(ctx: Int) -> Int {
+  let existing = r4_get32(ctx, 36)
+  if existing != 0 { return existing }
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 5), 59, r4_get32(ctx, 24), id, 1)
+  op4(r4_get32(ctx, 4), 71, id, 11, 27) // BuiltIn LocalInvocationId
+  spv_name(ctx, id, "gl_LocalInvocationID")
+  r4_set32(ctx, 36, id)
+  return id
+}
+
+fn ensure_wgid(ctx: Int) -> Int {
+  let existing = r4_get32(ctx, 37)
+  if existing != 0 { return existing }
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 5), 59, r4_get32(ctx, 24), id, 1)
+  op4(r4_get32(ctx, 4), 71, id, 11, 26) // BuiltIn WorkgroupId
+  spv_name(ctx, id, "gl_WorkGroupID")
+  r4_set32(ctx, 37, id)
+  return id
+}
+
+fn ensure_fwht_shared(ctx: Int) -> Int {
+  if r4_get32(ctx, 47) != 0 { return 0 }
+  let typ = r4_get32(ctx, 5)
+  let c256 = cu(ctx, 256)
+  let c2 = cu(ctx, 2)
+  let t_arr256_u32 = spv_id(ctx)
+  let t_arr256_i32 = spv_id(ctx)
+  let t_arr2_i32 = spv_id(ctx)
+  let p_wg_a256_u = spv_id(ctx)
+  let p_wg_a256_i = spv_id(ctx)
+  let p_wg_a2_i = spv_id(ctx)
+  let p_wg_u = spv_id(ctx)
+  let p_wg_i = spv_id(ctx)
+  let v_buf = spv_id(ctx)
+  let v_st = spv_id(ctx)
+  let v_ctrl = spv_id(ctx)
+
+  op4(typ, 28, t_arr256_u32, r4_get32(ctx, 14), c256)
+  op4(typ, 28, t_arr256_i32, r4_get32(ctx, 15), c256)
+  op4(typ, 28, t_arr2_i32, r4_get32(ctx, 15), c2)
+  op4(typ, 32, p_wg_a256_u, 4, t_arr256_u32) // Workgroup = 4
+  op4(typ, 32, p_wg_a256_i, 4, t_arr256_i32)
+  op4(typ, 32, p_wg_a2_i, 4, t_arr2_i32)
+  op4(typ, 32, p_wg_u, 4, r4_get32(ctx, 14))
+  op4(typ, 32, p_wg_i, 4, r4_get32(ctx, 15))
+  op4(typ, 59, p_wg_a256_u, v_buf, 4)
+  op4(typ, 59, p_wg_a256_i, v_st, 4)
+  op4(typ, 59, p_wg_a2_i, v_ctrl, 4)
+  spv_name(ctx, v_buf, "s_buf")
+  spv_name(ctx, v_st, "s_st")
+  spv_name(ctx, v_ctrl, "s_ctrl")
+
+  r4_set32(ctx, 38, v_buf)
+  r4_set32(ctx, 39, v_st)
+  r4_set32(ctx, 40, v_ctrl)
+  r4_set32(ctx, 41, p_wg_u)
+  r4_set32(ctx, 42, p_wg_i)
+  r4_set32(ctx, 47, 1)
+  return 0
+}
+
+fn add_ssbo(ctx: Int, ptr_ty: Int, kname: Int, bname: Int) -> Int {
+  let binding = r4_get32(ctx, 10)
+  r4_set32(ctx, 10, binding + 1)
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 5), 59, ptr_ty, id, 2) // Uniform storage class (SPIR-V 1.0 SSBO)
+  op4(r4_get32(ctx, 4), 71, id, 34, 0)      // DescriptorSet 0
+  op4(r4_get32(ctx, 4), 71, id, 33, binding) // Binding N
+  let full = s_cat3(kname, ".", bname)
+  spv_name(ctx, id, full)
+  r4_free(full)
+  return id
+}
+
+fn begin_entry_ok(ctx: Int, name: Int, lx: Int, iface_mode: Int) -> Int {
+  b_reset(r4_get32(ctx, 7))
+  b_reset(r4_get32(ctx, 8))
+  let fn_id = spv_id(ctx)
+  let full = s_cat2("runelle_", name)
+  spv_name(ctx, fn_id, full)
+
+  let ep = r4_get32(ctx, 1)
+  let nw = str_words(full)
+  if iface_mode == 0 {
+    let gid = ensure_gid(ctx)
+    w_hdr(ep, 4 + nw, 15) // OpEntryPoint
+    w_push(ep, 5)         // GLCompute
+    w_push(ep, fn_id)
+    w_push_str(ep, full)
+    w_push(ep, gid)
+  } else {
+    let lid = ensure_lid(ctx)
+    let wgid = ensure_wgid(ctx)
+    w_hdr(ep, 5 + nw, 15)
+    w_push(ep, 5)
+    w_push(ep, fn_id)
+    w_push_str(ep, full)
+    w_push(ep, lid)
+    w_push(ep, wgid)
+  }
+  r4_free(full)
+
+  op6(r4_get32(ctx, 2), 16, fn_id, 17, lx, 1, 1) // OpExecutionMode LocalSize lx 1 1
+  return fn_id
+}
+
+fn finish_entry(ctx: Int, fn_id: Int) -> Int {
+  let out = r4_get32(ctx, 6)
+  let entry_lbl = spv_id(ctx)
+  op5(out, 54, r4_get32(ctx, 12), fn_id, 0, r4_get32(ctx, 23)) // OpFunction
+  op2(out, 248, entry_lbl) // OpLabel
+  b_push_buf(out, r4_get32(ctx, 7))
+  b_push_buf(out, r4_get32(ctx, 8))
+  return op1(out, 56) // OpFunctionEnd
+}
+
+// ============================================================================
+// Body Instruction Emitters (operating on fn_vars / fn_body)
+// ============================================================================
+
+fn fvar(ctx: Int, ptr_ty: Int) -> Int {
+  let id = spv_id(ctx)
+  op4(r4_get32(ctx, 7), 59, ptr_ty, id, 7) // Function storage class
+  return id
+}
+
+fn flbl(ctx: Int) -> Int {
+  let id = spv_id(ctx)
+  op2(r4_get32(ctx, 8), 248, id)
+  return id
+}
+
+fn fb_op1(ctx: Int, op: Int) -> Int { return op1(r4_get32(ctx, 8), op) }
+fn fb_op2(ctx: Int, op: Int, a0: Int) -> Int { return op2(r4_get32(ctx, 8), op, a0) }
+fn fb_op3(ctx: Int, op: Int, a0: Int, a1: Int) -> Int { return op3(r4_get32(ctx, 8), op, a0, a1) }
+fn fb_op4(ctx: Int, op: Int, a0: Int, a1: Int, a2: Int) -> Int { return op4(r4_get32(ctx, 8), op, a0, a1, a2) }
+fn fb_op5(ctx: Int, op: Int, a0: Int, a1: Int, a2: Int, a3: Int) -> Int { return op5(r4_get32(ctx, 8), op, a0, a1, a2, a3) }
+fn fb_op6(ctx: Int, op: Int, a0: Int, a1: Int, a2: Int, a3: Int, a4: Int) -> Int { return op6(r4_get32(ctx, 8), op, a0, a1, a2, a3, a4) }
+
+fn f_load(ctx: Int, ty: Int, ptr: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op4(ctx, 61, ty, r, ptr)
+  return r
+}
+
+fn f_store(ctx: Int, ptr: Int, val: Int) -> Int {
+  return fb_op3(ctx, 62, ptr, val)
+}
+
+fn f_ac1(ctx: Int, ptr_ty: Int, base: Int, i0: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op5(ctx, 65, ptr_ty, r, base, i0)
+  return r
+}
+
+fn f_ac2(ctx: Int, ptr_ty: Int, base: Int, i0: Int, i1: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op6(ctx, 65, ptr_ty, r, base, i0, i1)
+  return r
+}
+
+fn f_ac3(ctx: Int, ptr_ty: Int, base: Int, i0: Int, i1: Int, i2: Int) -> Int {
+  let r = spv_id(ctx)
+  let b = r4_get32(ctx, 8)
+  w_hdr(b, 7, 65)
+  w_push(b, ptr_ty)
+  w_push(b, r)
+  w_push(b, base)
+  w_push(b, i0)
+  w_push(b, i1)
+  w_push(b, i2)
+  return r
+}
+
+fn f_bin(ctx: Int, op: Int, ty: Int, a: Int, b: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op5(ctx, op, ty, r, a, b)
+  return r
+}
+
+fn f_bin_nc(ctx: Int, op: Int, ty: Int, a: Int, b: Int) -> Int {
+  let r = f_bin(ctx, op, ty, a, b)
+  spv_dec_no_contract(ctx, r)
+  return r
+}
+
+fn f_un(ctx: Int, op: Int, ty: Int, a: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op4(ctx, op, ty, r, a)
+  return r
+}
+
+fn f_sel(ctx: Int, ty: Int, cond: Int, tval: Int, fval: Int) -> Int {
+  let r = spv_id(ctx)
+  fb_op6(ctx, 169, ty, r, cond, tval, fval)
+  return r
+}
+
+fn f_load_buf_u32(ctx: Int, var_id: Int, idx_u: Int) -> Int {
+  let p = f_ac2(ctx, r4_get32(ctx, 27), var_id, cu(ctx, 0), idx_u)
+  return f_load(ctx, r4_get32(ctx, 14), p)
+}
+
+fn f_load_buf_i32(ctx: Int, var_id: Int, idx_u: Int) -> Int {
+  let p = f_ac2(ctx, r4_get32(ctx, 29), var_id, cu(ctx, 0), idx_u)
+  return f_load(ctx, r4_get32(ctx, 15), p)
+}
+
+fn f_store_lane(ctx: Int, out_var: Int, idx_u: Int, val_u: Int, st_i: Int, fi_i: Int) -> Int {
+  let c0 = cu(ctx, 0)
+  let c1 = cu(ctx, 1)
+  let c2 = cu(ctx, 2)
+  let c3 = cu(ctx, 3)
+  let p_val = f_ac3(ctx, r4_get32(ctx, 27), out_var, c0, idx_u, c0)
+  let p_st = f_ac3(ctx, r4_get32(ctx, 29), out_var, c0, idx_u, c1)
+  let p_fi = f_ac3(ctx, r4_get32(ctx, 29), out_var, c0, idx_u, c2)
+  let p_pad = f_ac3(ctx, r4_get32(ctx, 29), out_var, c0, idx_u, c3)
+  f_store(ctx, p_val, val_u)
+  f_store(ctx, p_st, st_i)
+  f_store(ctx, p_fi, fi_i)
+  return f_store(ctx, p_pad, ci(ctx, 0))
+}
+
+fn f_load_builtin_x(ctx: Int, builtin_var: Int) -> Int {
+  let p = f_ac1(ctx, r4_get32(ctx, 25), builtin_var, cu(ctx, 0))
+  return f_load(ctx, r4_get32(ctx, 14), p)
+}
+
+fn f_barrier_wg(ctx: Int) -> Int {
+  // OpControlBarrier Workgroup(2) Workgroup(2) AcquireRelease|WorkgroupMemory(264)
+  return fb_op4(ctx, 224, cu(ctx, 2), cu(ctx, 2), cu(ctx, 264))
+}
+
+// IEEE 754 binary32 bit helpers (using integer ops -> lossless NaN/Inf/-0.0)
+fn f_is_special_bits(ctx: Int, bits_u: Int) -> Int {
+  let t_u = r4_get32(ctx, 14)
+  let t_b = r4_get32(ctx, 13)
+  let exp_mask = cu(ctx, 2139095040) // 0x7f800000
+  let masked = f_bin(ctx, 199, t_u, bits_u, exp_mask)
+  return f_bin(ctx, 170, t_b, masked, exp_mask)
+}
+
+fn f_special_status(ctx: Int, bits_u: Int) -> Int {
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let frac = f_bin(ctx, 199, t_u, bits_u, cu(ctx, 8388607)) // 0x007fffff
+  let is_nan = f_bin(ctx, 171, t_b, frac, cu(ctx, 0))
+  return f_sel(ctx, t_i, is_nan, ci(ctx, 3), ci(ctx, 4))
+}
+
+fn f_canon_zero(ctx: Int, bits_u: Int) -> Int {
+  let t_u = r4_get32(ctx, 14)
+  let t_b = r4_get32(ctx, 13)
+  let is_neg0 = f_bin(ctx, 170, t_b, bits_u, cu(ctx, spv_int_min()))
+  return f_sel(ctx, t_u, is_neg0, cu(ctx, 0), bits_u)
+}
+
+// Exact signed 32-bit overflow check helpers (pure Shader cap, zero Int64!)
+fn f_iadd_ov(ctx: Int, a: Int, b: Int, sum: Int) -> Int {
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let xs1 = f_bin(ctx, 198, t_i, a, sum)
+  let xs2 = f_bin(ctx, 198, t_i, b, sum)
+  let both = f_bin(ctx, 199, t_i, xs1, xs2)
+  return f_bin(ctx, 177, t_b, both, ci(ctx, 0))
+}
+
+fn f_isub_ov(ctx: Int, a: Int, b: Int, diff: Int) -> Int {
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let xab = f_bin(ctx, 198, t_i, a, b)
+  let xad = f_bin(ctx, 198, t_i, a, diff)
+  let both = f_bin(ctx, 199, t_i, xab, xad)
+  return f_bin(ctx, 177, t_b, both, ci(ctx, 0))
+}
+
+// Emits OpSMulExtended returning (low_id, ov_bool_id) via out pair handle [0]=low, [1]=ov
+fn f_imul_checked(ctx: Int, a: Int, b: Int, out_pair: Int) -> Int {
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let ext = f_bin(ctx, 152, r4_get32(ctx, 18), a, b) // OpSMulExtended = 152
+  let lo = spv_id(ctx)
+  let hi = spv_id(ctx)
+  fb_op5(ctx, 81, t_i, lo, ext, 0) // OpCompositeExtract lo
+  fb_op5(ctx, 81, t_i, hi, ext, 1) // OpCompositeExtract hi
+  let sign_ext = f_bin(ctx, 195, t_i, lo, cu(ctx, 31)) // OpShiftRightArithmetic 31
+  let ov = f_bin(ctx, 171, t_b, hi, sign_ext)
+  r4_set32(out_pair, 0, lo)
+  r4_set32(out_pair, 1, ov)
+  return 0
+}
+
+// ============================================================================
+// Structured Control Flow Helper Macros
+// ============================================================================
+
+fn emit_if_then(ctx: Int, cond: Int) -> Int {
+  let then_l = spv_id(ctx)
+  let merge_l = spv_id(ctx)
+  fb_op3(ctx, 247, merge_l, 0) // OpSelectionMerge
+  fb_op4(ctx, 250, cond, then_l, merge_l) // OpBranchConditional
+  fb_op2(ctx, 248, then_l)
+  return merge_l
+}
+
+fn emit_if_else_start(ctx: Int, cond: Int, pair: Int) -> Int {
+  let then_l = spv_id(ctx)
+  let else_l = spv_id(ctx)
+  let merge_l = spv_id(ctx)
+  fb_op3(ctx, 247, merge_l, 0)
+  fb_op4(ctx, 250, cond, then_l, else_l)
+  fb_op2(ctx, 248, then_l)
+  r4_set32(pair, 0, else_l)
+  r4_set32(pair, 1, merge_l)
+  return 0
+}
+
+fn emit_if_else_mid(ctx: Int, pair: Int) -> Int {
+  fb_op2(ctx, 249, r4_get32(pair, 1))
+  return fb_op2(ctx, 248, r4_get32(pair, 0))
+}
+
+fn emit_if_end(ctx: Int, merge_l: Int) -> Int {
+  fb_op2(ctx, 249, merge_l)
+  return fb_op2(ctx, 248, merge_l)
+}
+
+// ============================================================================
+// 7 Built-In Checked SPIR-V 1.0 Compute Kernels
+// ============================================================================
+
+fn emit_spv_elemwise_i32(ctx: Int, kname: Int, is_mul: Int) -> Int {
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_a = add_ssbo(ctx, r4_get32(ctx, 28), kname, "a")
+  let v_b = add_ssbo(ctx, r4_get32(ctx, 28), kname, "b")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let count = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  let in_bounds = f_bin(ctx, 176, t_b, gid, count) // OpULessThan
+  let m = emit_if_then(ctx, in_bounds)
+
+  let a = f_load_buf_i32(ctx, v_a, gid)
+  let b = f_load_buf_i32(ctx, v_b, gid)
+  let mut res_i = 0
+  let mut ov = 0
+  if is_mul != 0 {
+    let pair = r4_alloc(8)
+    f_imul_checked(ctx, a, b, pair)
+    res_i = r4_get32(pair, 0)
+    ov = r4_get32(pair, 1)
+    r4_free(pair)
+  } else {
+    res_i = f_bin(ctx, 128, t_i, a, b)
+    ov = f_iadd_ov(ctx, a, b, res_i)
+  }
+  let res_u = f_un(ctx, 124, t_u, res_i) // OpBitcast
+  let gid_i = f_un(ctx, 124, t_i, gid)
+  let out_val = f_sel(ctx, t_u, ov, cu(ctx, 0), res_u)
+  let out_st = f_sel(ctx, t_i, ov, ci(ctx, 2), ci(ctx, 1))
+  let out_fi = f_sel(ctx, t_i, ov, gid_i, ci(ctx, -1))
+  f_store_lane(ctx, v_out, gid, out_val, out_st, out_fi)
+
+  emit_if_end(ctx, m)
+  fb_op1(ctx, 253) // OpReturn
+  return finish_entry(ctx, fn_id)
+}
+
+fn emit_spv_row_sum_i32(ctx: Int) -> Int {
+  let kname = "row_sum_i32"
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_data = add_ssbo(ctx, r4_get32(ctx, 28), kname, "data")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let p_fi = r4_get32(ctx, 31)
+  let p_fu = r4_get32(ctx, 32)
+
+  let vf_acc = fvar(ctx, p_fi)
+  let vf_col = fvar(ctx, p_fu)
+  let vf_st = fvar(ctx, p_fi)
+  let vf_fidx = fvar(ctx, p_fi)
+
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let rows = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  let cols = f_load_buf_u32(ctx, v_par, cu(ctx, 1))
+  let in_bounds = f_bin(ctx, 176, t_b, gid, rows)
+  let m_if = emit_if_then(ctx, in_bounds)
+
+  let row_base = f_bin(ctx, 132, t_u, gid, cols)
+  f_store(ctx, vf_acc, ci(ctx, 0))
+  f_store(ctx, vf_col, cu(ctx, 0))
+  f_store(ctx, vf_st, ci(ctx, 1))
+  f_store(ctx, vf_fidx, ci(ctx, -1))
+
+  let hdr = spv_id(ctx)
+  let body = spv_id(ctx)
+  let cont = spv_id(ctx)
+  let merge = spv_id(ctx)
+  fb_op2(ctx, 249, hdr)
+  fb_op2(ctx, 248, hdr)
+  let col_l = f_load(ctx, t_u, vf_col)
+  let st_l = f_load(ctx, t_i, vf_st)
+  let c1 = f_bin(ctx, 176, t_b, col_l, cols)
+  let c2 = f_bin(ctx, 170, t_b, st_l, ci(ctx, 1))
+  let cond = f_bin(ctx, 167, t_b, c1, c2)
+  fb_op4(ctx, 246, merge, cont, 0) // OpLoopMerge
+  fb_op4(ctx, 250, cond, body, merge)
+
+  fb_op2(ctx, 248, body)
+  let cur_c = f_load(ctx, t_u, vf_col)
+  let cur_a = f_load(ctx, t_i, vf_acc)
+  let idx = f_bin(ctx, 128, t_u, row_base, cur_c)
+  let v = f_load_buf_i32(ctx, v_data, idx)
+  let s = f_bin(ctx, 128, t_i, cur_a, v)
+  let ov = f_iadd_ov(ctx, cur_a, v, s)
+  let pair = r4_alloc(8)
+  emit_if_else_start(ctx, ov, pair)
+  f_store(ctx, vf_acc, ci(ctx, 0))
+  f_store(ctx, vf_st, ci(ctx, 2))
+  f_store(ctx, vf_fidx, f_un(ctx, 124, t_i, cur_c))
+  emit_if_else_mid(ctx, pair)
+  f_store(ctx, vf_acc, s)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  r4_free(pair)
+  fb_op2(ctx, 249, cont)
+
+  fb_op2(ctx, 248, cont)
+  let next_c = f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_col), cu(ctx, 1))
+  f_store(ctx, vf_col, next_c)
+  fb_op2(ctx, 249, hdr)
+
+  fb_op2(ctx, 248, merge)
+  let out_val = f_un(ctx, 124, t_u, f_load(ctx, t_i, vf_acc))
+  f_store_lane(ctx, v_out, gid, out_val, f_load(ctx, t_i, vf_st), f_load(ctx, t_i, vf_fidx))
+
+  emit_if_end(ctx, m_if)
+  fb_op1(ctx, 253)
+  return finish_entry(ctx, fn_id)
+}
+
+fn emit_spv_matmul_f32(ctx: Int) -> Int {
+  let kname = "matmul_f32"
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_a = add_ssbo(ctx, r4_get32(ctx, 26), kname, "a")
+  let v_b = add_ssbo(ctx, r4_get32(ctx, 26), kname, "b")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_f = r4_get32(ctx, 16)
+  let t_b = r4_get32(ctx, 13)
+  let p_fi = r4_get32(ctx, 31)
+  let p_fu = r4_get32(ctx, 32)
+
+  let vf_p = fvar(ctx, p_fu)
+  let vf_acc = fvar(ctx, p_fu)
+  let vf_st = fvar(ctx, p_fi)
+  let vf_fi = fvar(ctx, p_fi)
+
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let batches = f_load_buf_i32(ctx, v_par, cu(ctx, 0))
+  let m = f_load_buf_i32(ctx, v_par, cu(ctx, 1))
+  let k = f_load_buf_i32(ctx, v_par, cu(ctx, 2))
+  let n = f_load_buf_i32(ctx, v_par, cu(ctx, 3))
+
+  let ok1 = f_bin(ctx, 173, t_b, batches, ci(ctx, 0))
+  let ok2 = f_bin(ctx, 173, t_b, m, ci(ctx, 0))
+  let ok3 = f_bin(ctx, 173, t_b, n, ci(ctx, 0))
+  let ok4 = f_bin(ctx, 175, t_b, k, ci(ctx, 0))
+  let ok12 = f_bin(ctx, 167, t_b, ok1, ok2)
+  let ok34 = f_bin(ctx, 167, t_b, ok3, ok4)
+  let dims_ok = f_bin(ctx, 167, t_b, ok12, ok34)
+  let m_dims = emit_if_then(ctx, dims_ok)
+
+  let ub = f_un(ctx, 124, t_u, batches)
+  let um = f_un(ctx, 124, t_u, m)
+  let uk = f_un(ctx, 124, t_u, k)
+  let un = f_un(ctx, 124, t_u, n)
+  let mn = f_bin(ctx, 132, t_u, um, un)
+  let total = f_bin(ctx, 132, t_u, ub, mn)
+  let in_b = f_bin(ctx, 176, t_b, gid, total)
+  let m_in = emit_if_then(ctx, in_b)
+
+  let batch = f_bin(ctx, 134, t_u, gid, mn)
+  let rem = f_bin(ctx, 137, t_u, gid, mn)
+  let row = f_bin(ctx, 134, t_u, rem, un)
+  let col = f_bin(ctx, 137, t_u, rem, un)
+  let a_base = f_bin(ctx, 132, t_u, f_bin(ctx, 128, t_u, f_bin(ctx, 132, t_u, batch, um), row), uk)
+  let b_base = f_bin(ctx, 128, t_u, f_bin(ctx, 132, t_u, f_bin(ctx, 132, t_u, batch, uk), un), col)
+
+  f_store(ctx, vf_st, ci(ctx, 1))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_p, cu(ctx, 0))
+
+  // Pass 1: validate all input pairs (NaN/Inf precedence over arithmetic overflow)
+  let h1 = spv_id(ctx)
+  let b1 = spv_id(ctx)
+  let c1 = spv_id(ctx)
+  let m1 = spv_id(ctx)
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, h1)
+  let cond1 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_p), uk),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m1, c1, 0)
+  fb_op4(ctx, 250, cond1, b1, m1)
+  fb_op2(ctx, 248, b1)
+  let p1 = f_load(ctx, t_u, vf_p)
+  let ab1 = f_load_buf_u32(ctx, v_a, f_bin(ctx, 128, t_u, a_base, p1))
+  let sp_a = f_is_special_bits(ctx, ab1)
+  let pair = r4_alloc(8)
+  emit_if_else_start(ctx, sp_a, pair)
+  f_store(ctx, vf_st, f_special_status(ctx, ab1))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, p1))
+  emit_if_else_mid(ctx, pair)
+  let bb1 = f_load_buf_u32(ctx, v_b, f_bin(ctx, 128, t_u, b_base, f_bin(ctx, 132, t_u, p1, un)))
+  let sp_b = f_is_special_bits(ctx, bb1)
+  let mb = emit_if_then(ctx, sp_b)
+  f_store(ctx, vf_st, f_special_status(ctx, bb1))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, p1))
+  emit_if_end(ctx, mb)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c1)
+  fb_op2(ctx, 248, c1)
+  f_store(ctx, vf_p, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_p), cu(ctx, 1)))
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, m1)
+
+  // Pass 2: ordered non-fused RN multiply and add (NoContraction)
+  let pass2_ok = f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1))
+  let m_p2 = emit_if_then(ctx, pass2_ok)
+  f_store(ctx, vf_p, cu(ctx, 0))
+  let h2 = spv_id(ctx)
+  let b2 = spv_id(ctx)
+  let c2 = spv_id(ctx)
+  let m2 = spv_id(ctx)
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, h2)
+  let cond2 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_p), uk),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m2, c2, 0)
+  fb_op4(ctx, 250, cond2, b2, m2)
+  fb_op2(ctx, 248, b2)
+  let p2 = f_load(ctx, t_u, vf_p)
+  let av = f_canon_zero(ctx, f_load_buf_u32(ctx, v_a, f_bin(ctx, 128, t_u, a_base, p2)))
+  let bv = f_canon_zero(ctx, f_load_buf_u32(ctx, v_b, f_bin(ctx, 128, t_u, b_base, f_bin(ctx, 132, t_u, p2, un))))
+  let prod_f = f_bin_nc(ctx, 133, t_f, f_un(ctx, 124, t_f, av), f_un(ctx, 124, t_f, bv))
+  let prod_u = f_un(ctx, 124, t_u, prod_f)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, prod_u), pair)
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_st, f_special_status(ctx, prod_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, p2))
+  emit_if_else_mid(ctx, pair)
+  let prod_c = f_canon_zero(ctx, prod_u)
+  let sum_f = f_bin_nc(ctx, 129, t_f, f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_acc)), f_un(ctx, 124, t_f, prod_c))
+  let sum_u = f_un(ctx, 124, t_u, sum_f)
+  let pair2 = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, sum_u), pair2)
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_st, f_special_status(ctx, sum_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, p2))
+  emit_if_else_mid(ctx, pair2)
+  f_store(ctx, vf_acc, f_canon_zero(ctx, sum_u))
+  emit_if_end(ctx, r4_get32(pair2, 1))
+  r4_free(pair2)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c2)
+  fb_op2(ctx, 248, c2)
+  f_store(ctx, vf_p, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_p), cu(ctx, 1)))
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, m2)
+  emit_if_end(ctx, m_p2)
+  r4_free(pair)
+
+  let st_fin = f_load(ctx, t_i, vf_st)
+  let val_fin = f_sel(ctx, t_u, f_bin(ctx, 170, t_b, st_fin, ci(ctx, 1)), f_load(ctx, t_u, vf_acc), cu(ctx, 0))
+  f_store_lane(ctx, v_out, gid, val_fin, st_fin, f_load(ctx, t_i, vf_fi))
+
+  emit_if_end(ctx, m_in)
+  emit_if_end(ctx, m_dims)
+  fb_op1(ctx, 253)
+  return finish_entry(ctx, fn_id)
+}
+
+fn emit_spv_row_fill_fault(ctx: Int, v_out: Int, row_base: Int, cols: Int, vf_st: Int, vf_fi: Int) -> Int {
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let vf_j = fvar(ctx, r4_get32(ctx, 32))
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h = spv_id(ctx)
+  let b = spv_id(ctx)
+  let c = spv_id(ctx)
+  let m = spv_id(ctx)
+  fb_op2(ctx, 249, h)
+  fb_op2(ctx, 248, h)
+  let lc_fill = f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols)
+  fb_op4(ctx, 246, m, c, 0)
+  fb_op4(ctx, 250, lc_fill, b, m)
+  fb_op2(ctx, 248, b)
+  let j = f_load(ctx, t_u, vf_j)
+  f_store_lane(ctx, v_out, f_bin(ctx, 128, t_u, row_base, j), cu(ctx, 0), f_load(ctx, t_i, vf_st), f_load(ctx, t_i, vf_fi))
+  fb_op2(ctx, 249, c)
+  fb_op2(ctx, 248, c)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h)
+  return fb_op2(ctx, 248, m)
+}
+
+fn emit_spv_rmsnorm_f32(ctx: Int) -> Int {
+  let kname = "rmsnorm_f32"
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_x = add_ssbo(ctx, r4_get32(ctx, 26), kname, "x")
+  let v_w = add_ssbo(ctx, r4_get32(ctx, 26), kname, "weight")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_f = r4_get32(ctx, 16)
+  let t_b = r4_get32(ctx, 13)
+  let p_fi = r4_get32(ctx, 31)
+  let p_fu = r4_get32(ctx, 32)
+
+  let vf_j = fvar(ctx, p_fu)
+  let vf_sum = fvar(ctx, p_fu)
+  let vf_den = fvar(ctx, p_fu)
+  let vf_st = fvar(ctx, p_fi)
+  let vf_fi = fvar(ctx, p_fi)
+  let vf_eps = fvar(ctx, p_fu)
+
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let rows = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  let cols = f_load_buf_u32(ctx, v_par, cu(ctx, 1))
+  let eps_raw = f_load_buf_u32(ctx, v_par, cu(ctx, 2))
+
+  let ok_rc = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, gid, rows),
+    f_bin(ctx, 171, t_b, cols, cu(ctx, 0)))
+  let m_outer = emit_if_then(ctx, ok_rc)
+
+  let row_base = f_bin(ctx, 132, t_u, gid, cols)
+  f_store(ctx, vf_st, ci(ctx, 1))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  f_store(ctx, vf_eps, f_canon_zero(ctx, eps_raw))
+
+  // Validate eps
+  let meps = emit_if_then(ctx, f_is_special_bits(ctx, eps_raw))
+  f_store(ctx, vf_st, f_special_status(ctx, eps_raw))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_end(ctx, meps)
+
+  // Pass 1: validate x[r,j] and weight[j]
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h1 = spv_id(ctx)
+  let b1 = spv_id(ctx)
+  let c1 = spv_id(ctx)
+  let m1 = spv_id(ctx)
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, h1)
+  let lc1 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m1, c1, 0)
+  fb_op4(ctx, 250, lc1, b1, m1)
+  fb_op2(ctx, 248, b1)
+  let j1 = f_load(ctx, t_u, vf_j)
+  let xb = f_load_buf_u32(ctx, v_x, f_bin(ctx, 128, t_u, row_base, j1))
+  let pair = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, xb), pair)
+  f_store(ctx, vf_st, f_special_status(ctx, xb))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j1))
+  emit_if_else_mid(ctx, pair)
+  let wb = f_load_buf_u32(ctx, v_w, j1)
+  let mw = emit_if_then(ctx, f_is_special_bits(ctx, wb))
+  f_store(ctx, vf_st, f_special_status(ctx, wb))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j1))
+  emit_if_end(ctx, mw)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c1)
+  fb_op2(ctx, 248, c1)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, m1)
+
+  // Pass 2: sum_sq
+  let m_p2 = emit_if_then(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  f_store(ctx, vf_sum, cu(ctx, 0))
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h2 = spv_id(ctx)
+  let b2 = spv_id(ctx)
+  let c2 = spv_id(ctx)
+  let m2 = spv_id(ctx)
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, h2)
+  let lc2 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m2, c2, 0)
+  fb_op4(ctx, 250, lc2, b2, m2)
+  fb_op2(ctx, 248, b2)
+  let j2 = f_load(ctx, t_u, vf_j)
+  let xv2 = f_canon_zero(ctx, f_load_buf_u32(ctx, v_x, f_bin(ctx, 128, t_u, row_base, j2)))
+  let xf2 = f_un(ctx, 124, t_f, xv2)
+  let sq_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 133, t_f, xf2, xf2))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, sq_u), pair)
+  f_store(ctx, vf_st, f_special_status(ctx, sq_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j2))
+  emit_if_else_mid(ctx, pair)
+  let sq_c = f_canon_zero(ctx, sq_u)
+  let ns_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 129, t_f, f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_sum)), f_un(ctx, 124, t_f, sq_c)))
+  let pair2 = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, ns_u), pair2)
+  f_store(ctx, vf_st, f_special_status(ctx, ns_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j2))
+  emit_if_else_mid(ctx, pair2)
+  f_store(ctx, vf_sum, f_canon_zero(ctx, ns_u))
+  emit_if_end(ctx, r4_get32(pair2, 1))
+  r4_free(pair2)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c2)
+  fb_op2(ctx, 248, c2)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, m2)
+  emit_if_end(ctx, m_p2)
+
+  // denom = sqrt(sum_sq / float(cols) + eps)
+  let m_den = emit_if_then(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  let cols_f = f_un(ctx, 112, t_f, cols) // OpConvertUToF
+  let mean_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 136, t_f, f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_sum)), cols_f))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, mean_u), pair)
+  f_store(ctx, vf_st, f_special_status(ctx, mean_u))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_else_mid(ctx, pair)
+  let me_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 129, t_f, f_un(ctx, 124, t_f, f_canon_zero(ctx, mean_u)), f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_eps))))
+  let pair2 = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, me_u), pair2)
+  f_store(ctx, vf_st, f_special_status(ctx, me_u))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_else_mid(ctx, pair2)
+  let me_f = f_un(ctx, 124, t_f, f_canon_zero(ctx, me_u))
+  let sq_r = spv_id(ctx)
+  fb_op6(ctx, 12, t_f, sq_r, r4_get32(ctx, 9), 31, me_f) // OpExtInst GLSL.std.450 Sqrt(31)
+  spv_dec_no_contract(ctx, sq_r)
+  let den_u = f_un(ctx, 124, t_u, sq_r)
+  let pair3 = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, den_u), pair3)
+  f_store(ctx, vf_st, f_special_status(ctx, den_u))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_else_mid(ctx, pair3)
+  f_store(ctx, vf_den, f_canon_zero(ctx, den_u))
+  emit_if_end(ctx, r4_get32(pair3, 1))
+  r4_free(pair3)
+  emit_if_end(ctx, r4_get32(pair2, 1))
+  r4_free(pair2)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  emit_if_end(ctx, m_den)
+
+  // Pass 3: out[r,j] = (x[r,j] / denom) * weight[j] (or row-atomic fault fill)
+  let m_p3 = emit_if_then(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h3 = spv_id(ctx)
+  let b3 = spv_id(ctx)
+  let c3 = spv_id(ctx)
+  let m3 = spv_id(ctx)
+  fb_op2(ctx, 249, h3)
+  fb_op2(ctx, 248, h3)
+  let lc3 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m3, c3, 0)
+  fb_op4(ctx, 250, lc3, b3, m3)
+  fb_op2(ctx, 248, b3)
+  let j3 = f_load(ctx, t_u, vf_j)
+  let xv3 = f_canon_zero(ctx, f_load_buf_u32(ctx, v_x, f_bin(ctx, 128, t_u, row_base, j3)))
+  let wv3 = f_canon_zero(ctx, f_load_buf_u32(ctx, v_w, j3))
+  let n_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 136, t_f, f_un(ctx, 124, t_f, xv3), f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_den))))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, n_u), pair)
+  f_store(ctx, vf_st, f_special_status(ctx, n_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j3))
+  emit_if_else_mid(ctx, pair)
+  let n_c = f_canon_zero(ctx, n_u)
+  let r_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 133, t_f, f_un(ctx, 124, t_f, n_c), f_un(ctx, 124, t_f, wv3)))
+  let pair2 = r4_alloc(8)
+  emit_if_else_start(ctx, f_is_special_bits(ctx, r_u), pair2)
+  f_store(ctx, vf_st, f_special_status(ctx, r_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j3))
+  emit_if_else_mid(ctx, pair2)
+  f_store_lane(ctx, v_out, f_bin(ctx, 128, t_u, row_base, j3), f_canon_zero(ctx, r_u), ci(ctx, 1), ci(ctx, -1))
+  emit_if_end(ctx, r4_get32(pair2, 1))
+  r4_free(pair2)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c3)
+  fb_op2(ctx, 248, c3)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h3)
+  fb_op2(ctx, 248, m3)
+  emit_if_end(ctx, m_p3)
+  r4_free(pair)
+
+  let m_flt = emit_if_then(ctx, f_bin(ctx, 171, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  emit_spv_row_fill_fault(ctx, v_out, row_base, cols, vf_st, vf_fi)
+  emit_if_end(ctx, m_flt)
+
+  emit_if_end(ctx, m_outer)
+  fb_op1(ctx, 253)
+  return finish_entry(ctx, fn_id)
+}
+
+fn emit_spv_q8_matvec_f32(ctx: Int) -> Int {
+  let kname = "q8_matvec_f32"
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_w = add_ssbo(ctx, r4_get32(ctx, 26), kname, "w_q8_packed")
+  let v_s = add_ssbo(ctx, r4_get32(ctx, 26), kname, "scales")
+  let v_x = add_ssbo(ctx, r4_get32(ctx, 26), kname, "x")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_f = r4_get32(ctx, 16)
+  let t_b = r4_get32(ctx, 13)
+  let p_fi = r4_get32(ctx, 31)
+  let p_fu = r4_get32(ctx, 32)
+
+  let vf_j = fvar(ctx, p_fu)
+  let vf_acc = fvar(ctx, p_fu)
+  let vf_st = fvar(ctx, p_fi)
+  let vf_fi = fvar(ctx, p_fi)
+  let vf_sc = fvar(ctx, p_fu)
+
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let rows = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  let cols = f_load_buf_u32(ctx, v_par, cu(ctx, 1))
+  let m_in = emit_if_then(ctx, f_bin(ctx, 176, t_b, gid, rows))
+
+  let row_byte_base = f_bin(ctx, 132, t_u, gid, cols)
+  let sc_raw = f_load_buf_u32(ctx, v_s, gid)
+  f_store(ctx, vf_st, ci(ctx, 1))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_sc, f_canon_zero(ctx, sc_raw))
+
+  let msc = emit_if_then(ctx, f_is_special_bits(ctx, sc_raw))
+  f_store(ctx, vf_st, f_special_status(ctx, sc_raw))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_end(ctx, msc)
+
+  // Pass 1: validate x[j]
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h1 = spv_id(ctx)
+  let b1 = spv_id(ctx)
+  let c1 = spv_id(ctx)
+  let m1 = spv_id(ctx)
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, h1)
+  let lc1 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m1, c1, 0)
+  fb_op4(ctx, 250, lc1, b1, m1)
+  fb_op2(ctx, 248, b1)
+  let j1 = f_load(ctx, t_u, vf_j)
+  let xb = f_load_buf_u32(ctx, v_x, j1)
+  let mx = emit_if_then(ctx, f_is_special_bits(ctx, xb))
+  f_store(ctx, vf_st, f_special_status(ctx, xb))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j1))
+  emit_if_end(ctx, mx)
+  fb_op2(ctx, 249, c1)
+  fb_op2(ctx, 248, c1)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h1)
+  fb_op2(ctx, 248, m1)
+
+  // Pass 2: packed int8 LE word decode + strict RN dot
+  let m_p2 = emit_if_then(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  f_store(ctx, vf_j, cu(ctx, 0))
+  let h2 = spv_id(ctx)
+  let b2 = spv_id(ctx)
+  let c2 = spv_id(ctx)
+  let m2 = spv_id(ctx)
+  let pair = r4_alloc(8)
+  let pair2 = r4_alloc(8)
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, h2)
+  let lc2 = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_j), cols),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  fb_op4(ctx, 246, m2, c2, 0)
+  fb_op4(ctx, 250, lc2, b2, m2)
+  fb_op2(ctx, 248, b2)
+  let j2 = f_load(ctx, t_u, vf_j)
+  let boff = f_bin(ctx, 128, t_u, row_byte_base, j2)
+  let widx = f_bin(ctx, 194, t_u, boff, cu(ctx, 2))
+  let shft = f_bin(ctx, 196, t_u, f_bin(ctx, 199, t_u, boff, cu(ctx, 3)), cu(ctx, 3))
+  let word = f_load_buf_u32(ctx, v_w, widx)
+  let raw_b = f_bin(ctx, 199, t_u, f_bin(ctx, 194, t_u, word, shft), cu(ctx, 255))
+  let bi = f_un(ctx, 124, t_i, raw_b)
+  let qi = f_sel(ctx, t_i, f_bin(ctx, 175, t_b, bi, ci(ctx, 128)), f_bin(ctx, 130, t_i, bi, ci(ctx, 256)), bi)
+  let wf = f_un(ctx, 111, t_f, qi) // OpConvertSToF
+  let xv = f_canon_zero(ctx, f_load_buf_u32(ctx, v_x, j2))
+  let prod_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 133, t_f, wf, f_un(ctx, 124, t_f, xv)))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, prod_u), pair)
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_st, f_special_status(ctx, prod_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j2))
+  emit_if_else_mid(ctx, pair)
+  let pc = f_canon_zero(ctx, prod_u)
+  let sum_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 129, t_f, f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_acc)), f_un(ctx, 124, t_f, pc)))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, sum_u), pair2)
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_st, f_special_status(ctx, sum_u))
+  f_store(ctx, vf_fi, f_un(ctx, 124, t_i, j2))
+  emit_if_else_mid(ctx, pair2)
+  f_store(ctx, vf_acc, f_canon_zero(ctx, sum_u))
+  emit_if_end(ctx, r4_get32(pair2, 1))
+  emit_if_end(ctx, r4_get32(pair, 1))
+  fb_op2(ctx, 249, c2)
+  fb_op2(ctx, 248, c2)
+  f_store(ctx, vf_j, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_j), cu(ctx, 1)))
+  fb_op2(ctx, 249, h2)
+  fb_op2(ctx, 248, m2)
+
+  // Scale by per-row FP32 scale if still OK
+  let m_sc = emit_if_then(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_st), ci(ctx, 1)))
+  let res_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 133, t_f, f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_acc)), f_un(ctx, 124, t_f, f_load(ctx, t_u, vf_sc))))
+  emit_if_else_start(ctx, f_is_special_bits(ctx, res_u), pair)
+  f_store(ctx, vf_acc, cu(ctx, 0))
+  f_store(ctx, vf_st, f_special_status(ctx, res_u))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  emit_if_else_mid(ctx, pair)
+  f_store(ctx, vf_acc, f_canon_zero(ctx, res_u))
+  emit_if_end(ctx, r4_get32(pair, 1))
+  emit_if_end(ctx, m_sc)
+  r4_free(pair)
+  r4_free(pair2)
+  emit_if_end(ctx, m_p2)
+
+  let st_f = f_load(ctx, t_i, vf_st)
+  let val_f = f_sel(ctx, t_u, f_bin(ctx, 170, t_b, st_f, ci(ctx, 1)), f_load(ctx, t_u, vf_acc), cu(ctx, 0))
+  f_store_lane(ctx, v_out, gid, val_f, st_f, f_load(ctx, t_i, vf_fi))
+
+  emit_if_end(ctx, m_in)
+  fb_op1(ctx, 253)
+  return finish_entry(ctx, fn_id)
+}
+
+fn emit_wg_fault_scan(ctx: Int, tid: Int) -> Int {
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let v_st = r4_get32(ctx, 39)
+  let v_ctrl = r4_get32(ctx, 40)
+  let p_wg_i = r4_get32(ctx, 42)
+  let vf_k = fvar(ctx, r4_get32(ctx, 32))
+  let vf_es = fvar(ctx, r4_get32(ctx, 31))
+  let vf_ei = fvar(ctx, r4_get32(ctx, 31))
+
+  f_barrier_wg(ctx)
+  let mt0 = emit_if_then(ctx, f_bin(ctx, 170, t_b, tid, cu(ctx, 0)))
+  f_store(ctx, vf_k, cu(ctx, 0))
+  f_store(ctx, vf_es, ci(ctx, 0))
+  f_store(ctx, vf_ei, ci(ctx, -1))
+  let h = spv_id(ctx)
+  let b = spv_id(ctx)
+  let c = spv_id(ctx)
+  let m = spv_id(ctx)
+  fb_op2(ctx, 249, h)
+  fb_op2(ctx, 248, h)
+  let cond = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_k), cu(ctx, 256)),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_es), ci(ctx, 0)))
+  fb_op4(ctx, 246, m, c, 0)
+  fb_op4(ctx, 250, cond, b, m)
+  fb_op2(ctx, 248, b)
+  let k = f_load(ctx, t_u, vf_k)
+  let st_k = f_load(ctx, t_i, f_ac1(ctx, p_wg_i, v_st, k))
+  let mhit = emit_if_then(ctx, f_bin(ctx, 171, t_b, st_k, ci(ctx, 0)))
+  f_store(ctx, vf_es, st_k)
+  f_store(ctx, vf_ei, f_un(ctx, 124, t_i, k))
+  emit_if_end(ctx, mhit)
+  fb_op2(ctx, 249, c)
+  fb_op2(ctx, 248, c)
+  f_store(ctx, vf_k, f_bin(ctx, 128, t_u, f_load(ctx, t_u, vf_k), cu(ctx, 1)))
+  fb_op2(ctx, 249, h)
+  fb_op2(ctx, 248, m)
+  f_store(ctx, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 0)), f_load(ctx, t_i, vf_es))
+  f_store(ctx, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 1)), f_load(ctx, t_i, vf_ei))
+  emit_if_end(ctx, mt0)
+  return f_barrier_wg(ctx)
+}
+
+fn emit_spv_fwht256_f32(ctx: Int) -> Int {
+  let kname = "fwht256_f32"
+  ensure_fwht_shared(ctx)
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let v_x = add_ssbo(ctx, r4_get32(ctx, 26), kname, "x")
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, 256, 1) // LocalSize 256 1 1
+
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_f = r4_get32(ctx, 16)
+  let t_b = r4_get32(ctx, 13)
+  let v_buf = r4_get32(ctx, 38)
+  let v_st = r4_get32(ctx, 39)
+  let v_ctrl = r4_get32(ctx, 40)
+  let p_wg_u = r4_get32(ctx, 41)
+  let p_wg_i = r4_get32(ctx, 42)
+  let vf_s = fvar(ctx, r4_get32(ctx, 32))
+  let vf_ok = fvar(ctx, r4_get32(ctx, 31))
+
+  let tid = f_load_builtin_x(ctx, r4_get32(ctx, 36))
+  let row = f_load_builtin_x(ctx, r4_get32(ctx, 37))
+  let rows = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  // Uniform workgroup guard (every thread in active workgroup hits every barrier)
+  let m_row = emit_if_then(ctx, f_bin(ctx, 176, t_b, row, rows))
+
+  let row_base = f_bin(ctx, 196, t_u, row, cu(ctx, 8)) // row * 256
+  let gidx = f_bin(ctx, 128, t_u, row_base, tid)
+  let raw = f_load_buf_u32(ctx, v_x, gidx)
+  let is_sp = f_is_special_bits(ctx, raw)
+  let st_in = f_sel(ctx, t_i, is_sp, f_special_status(ctx, raw), ci(ctx, 0))
+  let val_in = f_sel(ctx, t_u, is_sp, cu(ctx, 0), f_canon_zero(ctx, raw))
+  f_store(ctx, f_ac1(ctx, p_wg_u, v_buf, tid), val_in)
+  f_store(ctx, f_ac1(ctx, p_wg_i, v_st, tid), st_in)
+  emit_wg_fault_scan(ctx, tid)
+
+  let in_err = f_load(ctx, t_i, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 0)))
+  f_store(ctx, vf_ok, f_sel(ctx, t_i, f_bin(ctx, 170, t_b, in_err, ci(ctx, 0)), ci(ctx, 1), ci(ctx, 0)))
+
+  // 8 butterfly stages: s = 1, 2, 4, ..., 128 (never exit per-thread before barrier!)
+  f_store(ctx, vf_s, cu(ctx, 1))
+  let h = spv_id(ctx)
+  let b = spv_id(ctx)
+  let c = spv_id(ctx)
+  let m = spv_id(ctx)
+  fb_op2(ctx, 249, h)
+  fb_op2(ctx, 248, h)
+  let lcond = f_bin(ctx, 167, t_b,
+    f_bin(ctx, 176, t_b, f_load(ctx, t_u, vf_s), cu(ctx, 256)),
+    f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_ok), ci(ctx, 1)))
+  fb_op4(ctx, 246, m, c, 0)
+  fb_op4(ctx, 250, lcond, b, m)
+  fb_op2(ctx, 248, b)
+
+  let s = f_load(ctx, t_u, vf_s)
+  let self_u = f_load(ctx, t_u, f_ac1(ctx, p_wg_u, v_buf, tid))
+  let part_u = f_load(ctx, t_u, f_ac1(ctx, p_wg_u, v_buf, f_bin(ctx, 198, t_u, tid, s)))
+  f_barrier_wg(ctx)
+  let self_f = f_un(ctx, 124, t_f, self_u)
+  let part_f = f_un(ctx, 124, t_f, part_u)
+  let add_f = f_bin_nc(ctx, 129, t_f, self_f, part_f)
+  let sub_f = f_bin_nc(ctx, 131, t_f, part_f, self_f)
+  let is_lo = f_bin(ctx, 170, t_b, f_bin(ctx, 199, t_u, tid, s), cu(ctx, 0))
+  let bf_u = f_un(ctx, 124, t_u, f_sel(ctx, t_f, is_lo, add_f, sub_f))
+  let bf_sp = f_is_special_bits(ctx, bf_u)
+  let bf_st = f_sel(ctx, t_i, bf_sp, f_special_status(ctx, bf_u), ci(ctx, 0))
+  let bf_v = f_sel(ctx, t_u, bf_sp, cu(ctx, 0), f_canon_zero(ctx, bf_u))
+  f_store(ctx, f_ac1(ctx, p_wg_u, v_buf, tid), bf_v)
+  f_store(ctx, f_ac1(ctx, p_wg_i, v_st, tid), bf_st)
+  emit_wg_fault_scan(ctx, tid)
+  let st_err = f_load(ctx, t_i, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 0)))
+  f_store(ctx, vf_ok, f_sel(ctx, t_i, f_bin(ctx, 170, t_b, st_err, ci(ctx, 0)), ci(ctx, 1), ci(ctx, 0)))
+
+  fb_op2(ctx, 249, c)
+  fb_op2(ctx, 248, c)
+  f_store(ctx, vf_s, f_bin(ctx, 196, t_u, f_load(ctx, t_u, vf_s), cu(ctx, 1)))
+  fb_op2(ctx, 249, h)
+  fb_op2(ctx, 248, m)
+
+  let pair = r4_alloc(8)
+  emit_if_else_start(ctx, f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_ok), ci(ctx, 1)), pair)
+  let fin_u = f_load(ctx, t_u, f_ac1(ctx, p_wg_u, v_buf, tid))
+  let sc_u = f_un(ctx, 124, t_u, f_bin_nc(ctx, 133, t_f, f_un(ctx, 124, t_f, fin_u), cf(ctx, 1031798784))) // 0x3d800000 = 0.0625f
+  f_store_lane(ctx, v_out, gidx, f_canon_zero(ctx, sc_u), ci(ctx, 1), ci(ctx, -1))
+  emit_if_else_mid(ctx, pair)
+  let es = f_load(ctx, t_i, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 0)))
+  let ei = f_load(ctx, t_i, f_ac1(ctx, p_wg_i, v_ctrl, cu(ctx, 1)))
+  f_store_lane(ctx, v_out, gidx, cu(ctx, 0), es, ei)
+  emit_if_end(ctx, r4_get32(pair, 1))
+  r4_free(pair)
+
+  emit_if_end(ctx, m_row)
+  fb_op1(ctx, 253)
+  return finish_entry(ctx, fn_id)
+}
+
+// ============================================================================
+// Source Lexer / Parser (shared exact syntax with runellec-ptx.runelle)
+// ============================================================================
+
+fn is_ws(c: Int) -> Int {
+  if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+  return 0
+}
+fn is_alpha(c: Int) -> Int {
+  if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 { return 1 }
+  return 0
+}
+fn is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+fn is_hex(c: Int) -> Int {
+  if (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) { return 1 }
+  return 0
+}
+fn is_alnum(c: Int) -> Int {
+  if is_alpha(c) != 0 || is_digit(c) != 0 { return 1 }
+  return 0
+}
+
+fn p_peek(ps: Int) -> Int {
+  let pos = r4_get32(ps, 2)
+  if pos >= r4_get32(ps, 1) { return -1 }
+  return r4_get8(r4_get32(ps, 0), pos)
+}
+
+fn p_peek_at(ps: Int, off: Int) -> Int {
+  let idx = r4_get32(ps, 2) + off
+  if idx < 0 || idx >= r4_get32(ps, 1) { return -1 }
+  return r4_get8(r4_get32(ps, 0), idx)
+}
+
+fn p_adv(ps: Int) -> Int {
+  let pos = r4_get32(ps, 2)
+  r4_set32(ps, 2, pos + 1)
+  return pos + 1
+}
+
+fn skip_ws_comments(ps: Int) -> Int {
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 { return 0 }
+    if is_ws(c) != 0 {
+      p_adv(ps)
+    } else if c == 47 && p_peek_at(ps, 1) == 47 {
+      p_adv(ps)
+      p_adv(ps)
+      while 1 {
+        let lc = p_peek(ps)
+        if lc < 0 || lc == 10 { break }
+        p_adv(ps)
+      }
+    } else if c == 47 && p_peek_at(ps, 1) == 42 {
+      p_adv(ps)
+      p_adv(ps)
+      let mut closed = 0
+      while 1 {
+        let bc = p_peek(ps)
+        if bc < 0 { break }
+        if bc == 42 && p_peek_at(ps, 1) == 47 {
+          p_adv(ps)
+          p_adv(ps)
+          closed = 1
+          break
+        }
+        p_adv(ps)
+      }
+      if closed == 0 { fail2("unterminated block comment", "") }
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+fn read_ident(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c < 0 || is_alpha(c) == 0 { return -1 }
+  let start = r4_get32(ps, 2)
+  while 1 {
+    let nc = p_peek(ps)
+    if nc < 0 || is_alnum(nc) == 0 { break }
+    p_adv(ps)
+  }
+  return s_slice(r4_get32(ps, 0), start, r4_get32(ps, 2))
+}
+
+fn expect_char(ps: Int, ch: Int, msg: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) != ch { fail2(msg, "") }
+  p_adv(ps)
+  return 0
+}
+
+fn parse_lib_params(ps: Int) -> Int {
+  expect_char(ps, 40, "expected '(' after kernel name")
+  skip_ws_comments(ps)
+  if p_peek(ps) == 41 {
+    p_adv(ps)
+    return 0
+  }
+  let mut count = 0
+  while 1 {
+    let pname = read_ident(ps)
+    if pname < 0 { fail2("expected parameter identifier", "") }
+    r4_free(pname)
+    expect_char(ps, 58, "expected ':' after parameter name")
+    skip_ws_comments(ps)
+    while p_peek(ps) == 42 || p_peek(ps) == 38 || p_peek(ps) == 91 || p_peek(ps) == 93 {
+      p_adv(ps)
+      skip_ws_comments(ps)
+    }
+    let tname = read_ident(ps)
+    if tname < 0 { fail2("expected parameter type identifier", "") }
+    if s_eq(tname, "const") != 0 || s_eq(tname, "mut") != 0 {
+      r4_free(tname)
+      let t2 = read_ident(ps)
+      if t2 < 0 { fail2("expected type name after qualifier", "") }
+      r4_free(t2)
+    } else {
+      r4_free(tname)
+    }
+    count = count + 1
+    skip_ws_comments(ps)
+    let sep = p_peek(ps)
+    if sep == 44 {
+      p_adv(ps)
+      skip_ws_comments(ps)
+      if p_peek(ps) == 41 { p_adv(ps) return count }
+    } else if sep == 41 {
+      p_adv(ps)
+      return count
+    } else {
+      fail2("expected ',' or ')' in parameter list", "")
+    }
+  }
+  return count
+}
+
+fn skip_optional_ret_type(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) == 45 && p_peek_at(ps, 1) == 62 {
+    p_adv(ps)
+    p_adv(ps)
+    let rty = read_ident(ps)
+    if rty < 0 { fail2("expected return type after '->'", "") }
+    r4_free(rty)
+  }
+  return 0
+}
+
+fn skip_balanced_body(ps: Int) -> Int {
+  expect_char(ps, 123, "expected '{' to start kernel body")
+  let mut depth = 1
+  while depth > 0 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c < 0 { fail2("unterminated kernel body '}'", "") }
+    if c == 123 { depth = depth + 1 }
+    else if c == 125 { depth = depth - 1 }
+    p_adv(ps)
+  }
+  return 0
+}
+
+fn lookup_spirv_kid(name: Int) -> Int {
+  if s_eq(name, "add_i32") != 0 { return 0 }
+  if s_eq(name, "mul_i32") != 0 { return 1 }
+  if s_eq(name, "row_sum_i32") != 0 { return 2 }
+  if s_eq(name, "matmul_f32") != 0 { return 3 }
+  if s_eq(name, "rmsnorm_f32") != 0 { return 4 }
+  if s_eq(name, "q8_matvec_f32") != 0 { return 5 }
+  if s_eq(name, "fwht256_f32") != 0 { return 6 }
+  return -1
+}
+
+fn expected_spirv_params(kid: Int) -> Int {
+  if kid == 6 { return 3 }
+  if kid == 0 || kid == 1 || kid == 2 { return 4 }
+  if kid == 4 || kid == 5 { return 6 }
+  return 7
+}
+
+fn emit_spirv_lib(ctx: Int, kid: Int) -> Int {
+  if kid == 0 { return emit_spv_elemwise_i32(ctx, "add_i32", 0) }
+  if kid == 1 { return emit_spv_elemwise_i32(ctx, "mul_i32", 1) }
+  if kid == 2 { return emit_spv_row_sum_i32(ctx) }
+  if kid == 3 { return emit_spv_matmul_f32(ctx) }
+  if kid == 4 { return emit_spv_rmsnorm_f32(ctx) }
+  if kid == 5 { return emit_spv_q8_matvec_f32(ctx) }
+  if kid == 6 { return emit_spv_fwht256_f32(ctx) }
+  return fail2("unknown kernel id", "")
+}
+
+// ============================================================================
+// General Checked @gpu Expression / Loop-to-SPIR-V 1.0 Compiler
+//
+// Structured CFG via Function-scope state:
+//   vf_flow   : 0=normal, 1=continue, 2=break, 3=returned/faulted
+//   vf_status : status code (1=OK, 2=OV, 9=FUEL, 10=DIV0, 11=BOUNDS, 12=GEIS)
+//   vf_fi     : fault index
+//   vf_val    : return value (i32)
+//   vf_fuel   : remaining loop fuel (u32)
+//   v_fuel0   : initial fuel value (i32)
+//   v_tid_i   : thread id (i32)
+//
+// cg layout (64 bytes = 16 words):
+//   [0]=ps, [1]=ctx, [2]=sym_names, [3]=sym_kind (0=scalar var, 1=ptr ssbo),
+//   [4]=sym_id, [5]=sym_mut, [6]=sym_cnt, [7]=vf_flow, [8]=vf_status, [9]=vf_fi,
+//   [10]=vf_val, [11]=vf_fuel, [12]=v_fuel0, [13]=v_tid_i, [14]=loop_depth, [15]=stmt_cnt
+// ============================================================================
+
+fn sg_new(ps: Int, ctx: Int) -> Int {
+  let cg = r4_alloc(64)
+  r4_set32(cg, 0, ps)
+  r4_set32(cg, 1, ctx)
+  r4_set32(cg, 2, r4_alloc(512))
+  r4_set32(cg, 3, r4_alloc(512))
+  r4_set32(cg, 4, r4_alloc(512))
+  r4_set32(cg, 5, r4_alloc(512))
+  r4_set32(cg, 6, 0)
+  r4_set32(cg, 14, 0)
+  r4_set32(cg, 15, 0)
+  return cg
+}
+
+fn sg_free(cg: Int) -> Int {
+  r4_free(r4_get32(cg, 2))
+  r4_free(r4_get32(cg, 3))
+  r4_free(r4_get32(cg, 4))
+  r4_free(r4_get32(cg, 5))
+  return r4_free(cg)
+}
+
+fn sg_sym_find(cg: Int, name: Int) -> Int {
+  let names = r4_get32(cg, 2)
+  let mut i = r4_get32(cg, 6) - 1
+  while i >= 0 {
+    if s_eq(r4_get32(names, i), name) != 0 { return i }
+    i = i - 1
+  }
+  return -1
+}
+
+fn sg_sym_add(cg: Int, name: Int, kind: Int, id: Int, is_mut: Int) -> Int {
+  let cnt = r4_get32(cg, 6)
+  if cnt >= 128 { fail2("too many variables in @gpu kernel (max 128)", name) }
+  r4_set32(r4_get32(cg, 2), cnt, name)
+  r4_set32(r4_get32(cg, 3), cnt, kind)
+  r4_set32(r4_get32(cg, 4), cnt, id)
+  r4_set32(r4_get32(cg, 5), cnt, is_mut)
+  r4_set32(cg, 6, cnt + 1)
+  return cnt
+}
+
+fn sg_alive(cg: Int) -> Int {
+  let ctx = r4_get32(cg, 1)
+  let fl = f_load(ctx, r4_get32(ctx, 15), r4_get32(cg, 7))
+  return f_bin(ctx, 170, r4_get32(ctx, 13), fl, ci(ctx, 0))
+}
+
+fn sg_fault(cg: Int, code: Int, fi_id: Int) -> Int {
+  let ctx = r4_get32(cg, 1)
+  f_store(ctx, r4_get32(cg, 10), ci(ctx, 0))
+  f_store(ctx, r4_get32(cg, 8), ci(ctx, code))
+  f_store(ctx, r4_get32(cg, 9), fi_id)
+  return f_store(ctx, r4_get32(cg, 7), ci(ctx, 3))
+}
+
+fn sg_read_dec(ps: Int, allow_min: Int) -> Int {
+  let start = r4_get32(ps, 2)
+  let mut val = 0
+  let mut ov = 0
+  let mut is_min = 0
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 || is_digit(c) == 0 { break }
+    let d = c - 48
+    if ov == 0 {
+      if val > 214748364 { ov = 1 }
+      else if val == 214748364 {
+        if d <= 7 { val = val * 10 + d }
+        else if d == 8 && allow_min != 0 { is_min = 1 ov = 1 }
+        else { ov = 1 }
+      } else { val = val * 10 + d }
+    } else { is_min = 0 }
+    p_adv(ps)
+  }
+  if is_min != 0 { return -2 }
+  if ov != 0 {
+    let txt = s_slice(r4_get32(ps, 0), start, r4_get32(ps, 2))
+    fail2("integer literal out of i32 range", txt)
+  }
+  return val
+}
+
+fn hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  return c - 55
+}
+
+fn sg_read_hex(ps: Int) -> Int {
+  p_adv(ps)
+  p_adv(ps)
+  let mut v = 0
+  let mut digits = 0
+  while 1 {
+    let c = p_peek(ps)
+    if c < 0 || is_hex(c) == 0 { break }
+    v = (v << 4) | hex_val(c)
+    digits = digits + 1
+    p_adv(ps)
+  }
+  if digits == 0 || digits > 8 {
+    fail2("invalid hex literal in @gpu kernel (expected 1..8 hex digits)", "")
+  }
+  return v
+}
+
+fn sg_primary(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_u = r4_get32(ctx, 14)
+  let t_b = r4_get32(ctx, 13)
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c < 0 { fail2("unexpected EOF in @gpu expression", "") }
+  if c == 40 {
+    p_adv(ps)
+    let v = sg_expr(cg)
+    expect_char(ps, 41, "expected ')' in @gpu expression")
+    return v
+  }
+  if c == 48 && (p_peek_at(ps, 1) == 120 || p_peek_at(ps, 1) == 88) {
+    return ci(ctx, sg_read_hex(ps))
+  }
+  if is_digit(c) != 0 {
+    return ci(ctx, sg_read_dec(ps, 0))
+  }
+  if is_alpha(c) != 0 {
+    let name = read_ident(ps)
+    if s_eq(name, "true") != 0 { r4_free(name) return ci(ctx, 1) }
+    if s_eq(name, "false") != 0 { r4_free(name) return ci(ctx, 0) }
+    if s_eq(name, "tid") != 0 {
+      r4_free(name)
+      expect_char(ps, 40, "expected '(' after tid")
+      expect_char(ps, 41, "expected ')' after tid(")
+      return r4_get32(cg, 13)
+    }
+    if s_eq(name, "load_i32") != 0 {
+      r4_free(name)
+      expect_char(ps, 40, "expected '(' after load_i32")
+      let pname = read_ident(ps)
+      if pname < 0 { fail2("expected pointer parameter name in load_i32", "") }
+      let sym = sg_sym_find(cg, pname)
+      if sym < 0 || r4_get32(r4_get32(cg, 3), sym) != 1 {
+        fail2("load_i32 first argument must be a pointer parameter", pname)
+      }
+      let pvar = r4_get32(r4_get32(cg, 4), sym)
+      r4_free(pname)
+      expect_char(ps, 44, "expected ',' after pointer in load_i32")
+      let idx = sg_expr(cg)
+      expect_char(ps, 44, "expected ',' after index in load_i32")
+      let len = sg_expr(cg)
+      expect_char(ps, 41, "expected ')' after length in load_i32")
+      let vf_res = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_res, ci(ctx, 0))
+      let ma = emit_if_then(ctx, sg_alive(cg))
+      let oob = f_bin(ctx, 166, t_b,
+        f_bin(ctx, 177, t_b, idx, ci(ctx, 0)),
+        f_bin(ctx, 175, t_b, idx, len))
+      let pair = r4_alloc(8)
+      emit_if_else_start(ctx, oob, pair)
+      sg_fault(cg, 11, idx)
+      emit_if_else_mid(ctx, pair)
+      f_store(ctx, vf_res, f_load_buf_i32(ctx, pvar, f_un(ctx, 124, t_u, idx)))
+      emit_if_end(ctx, r4_get32(pair, 1))
+      r4_free(pair)
+      emit_if_end(ctx, ma)
+      return f_load(ctx, t_i, vf_res)
+    }
+    let sym = sg_sym_find(cg, name)
+    if sym < 0 { fail2("undefined variable in @gpu kernel", name) }
+    if r4_get32(r4_get32(cg, 3), sym) != 0 { fail2("pointer parameter cannot be used as scalar value", name) }
+    let vptr = r4_get32(r4_get32(cg, 4), sym)
+    r4_free(name)
+    return f_load(ctx, t_i, vptr)
+  }
+  fail2("unexpected token in @gpu expression", "")
+  return 0
+}
+
+fn sg_unary(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  skip_ws_comments(ps)
+  let c = p_peek(ps)
+  if c == 45 {
+    p_adv(ps)
+    skip_ws_comments(ps)
+    if is_digit(p_peek(ps)) != 0 {
+      let v = sg_read_dec(ps, 1)
+      if v == -2 { return ci(ctx, spv_int_min()) }
+      return ci(ctx, 0 - v)
+    }
+    let x = sg_unary(cg)
+    let vf_r = fvar(ctx, r4_get32(ctx, 31))
+    f_store(ctx, vf_r, ci(ctx, 0))
+    let ma = emit_if_then(ctx, sg_alive(cg))
+    let pair = r4_alloc(8)
+    emit_if_else_start(ctx, f_bin(ctx, 170, t_b, x, ci(ctx, spv_int_min())), pair)
+    sg_fault(cg, 2, r4_get32(cg, 13))
+    emit_if_else_mid(ctx, pair)
+    f_store(ctx, vf_r, f_un(ctx, 126, t_i, x)) // OpSNegate
+    emit_if_end(ctx, r4_get32(pair, 1))
+    r4_free(pair)
+    emit_if_end(ctx, ma)
+    return f_load(ctx, t_i, vf_r)
+  }
+  if c == 33 && p_peek_at(ps, 1) != 61 {
+    p_adv(ps)
+    let x = sg_unary(cg)
+    return f_sel(ctx, t_i, f_bin(ctx, 170, t_b, x, ci(ctx, 0)), ci(ctx, 1), ci(ctx, 0))
+  }
+  if c == 126 {
+    p_adv(ps)
+    let x = sg_unary(cg)
+    return f_un(ctx, 200, t_i, x) // OpNot
+  }
+  return sg_primary(cg)
+}
+
+fn sg_mul(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_unary(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c == 42 || c == 47 || c == 37 {
+      p_adv(ps)
+      let rhs = sg_unary(cg)
+      let vf_r = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_r, ci(ctx, 0))
+      let ma = emit_if_then(ctx, sg_alive(cg))
+      let pair = r4_alloc(8)
+      if c == 42 {
+        let mp = r4_alloc(8)
+        f_imul_checked(ctx, lhs, rhs, mp)
+        emit_if_else_start(ctx, r4_get32(mp, 1), pair)
+        sg_fault(cg, 2, r4_get32(cg, 13))
+        emit_if_else_mid(ctx, pair)
+        f_store(ctx, vf_r, r4_get32(mp, 0))
+        emit_if_end(ctx, r4_get32(pair, 1))
+        r4_free(mp)
+      } else {
+        let d0 = f_bin(ctx, 170, t_b, rhs, ci(ctx, 0))
+        let dm = f_bin(ctx, 167, t_b,
+          f_bin(ctx, 170, t_b, lhs, ci(ctx, spv_int_min())),
+          f_bin(ctx, 170, t_b, rhs, ci(ctx, -1)))
+        let bad = f_bin(ctx, 166, t_b, d0, dm)
+        emit_if_else_start(ctx, bad, pair)
+        sg_fault(cg, 10, r4_get32(cg, 13))
+        emit_if_else_mid(ctx, pair)
+        let op = if c == 47 { 135 } else { 138 } // OpSDiv / OpSRem
+        f_store(ctx, vf_r, f_bin(ctx, op, t_i, lhs, rhs))
+        emit_if_end(ctx, r4_get32(pair, 1))
+      }
+      r4_free(pair)
+      emit_if_end(ctx, ma)
+      lhs = f_load(ctx, t_i, vf_r)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn sg_add(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let mut lhs = sg_mul(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c == 43 || c == 45 {
+      p_adv(ps)
+      let rhs = sg_mul(cg)
+      let vf_r = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_r, ci(ctx, 0))
+      let ma = emit_if_then(ctx, sg_alive(cg))
+      let res = f_bin(ctx, if c == 43 { 128 } else { 130 }, t_i, lhs, rhs)
+      let ov = if c == 43 { f_iadd_ov(ctx, lhs, rhs, res) } else { f_isub_ov(ctx, lhs, rhs, res) }
+      let pair = r4_alloc(8)
+      emit_if_else_start(ctx, ov, pair)
+      sg_fault(cg, 2, r4_get32(cg, 13))
+      emit_if_else_mid(ctx, pair)
+      f_store(ctx, vf_r, res)
+      emit_if_end(ctx, r4_get32(pair, 1))
+      r4_free(pair)
+      emit_if_end(ctx, ma)
+      lhs = f_load(ctx, t_i, vf_r)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn sg_shift(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_add(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if (c == 60 && c2 == 60) || (c == 62 && c2 == 62) {
+      p_adv(ps)
+      p_adv(ps)
+      let rhs = sg_add(cg)
+      let vf_r = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_r, ci(ctx, 0))
+      let ma = emit_if_then(ctx, sg_alive(cg))
+      let bad = f_bin(ctx, 166, t_b,
+        f_bin(ctx, 177, t_b, rhs, ci(ctx, 0)),
+        f_bin(ctx, 175, t_b, rhs, ci(ctx, 32)))
+      let pair = r4_alloc(8)
+      emit_if_else_start(ctx, bad, pair)
+      sg_fault(cg, 2, r4_get32(cg, 13))
+      emit_if_else_mid(ctx, pair)
+      let op = if c == 60 { 196 } else { 195 } // OpShiftLeftLogical / OpShiftRightArithmetic
+      f_store(ctx, vf_r, f_bin(ctx, op, t_i, lhs, rhs))
+      emit_if_end(ctx, r4_get32(pair, 1))
+      r4_free(pair)
+      emit_if_end(ctx, ma)
+      lhs = f_load(ctx, t_i, vf_r)
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn sg_rel(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_shift(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if (c == 60 && c2 != 60) || (c == 62 && c2 != 62) {
+      p_adv(ps)
+      let mut is_eq = 0
+      if c2 == 61 { p_adv(ps) is_eq = 1 }
+      let rhs = sg_shift(cg)
+      let mut op = 177
+      if c == 60 && is_eq != 0 { op = 179 }
+      if c == 62 && is_eq == 0 { op = 173 }
+      if c == 62 && is_eq != 0 { op = 175 }
+      lhs = f_sel(ctx, t_i, f_bin(ctx, op, t_b, lhs, rhs), ci(ctx, 1), ci(ctx, 0))
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn sg_eq(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_rel(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    let c2 = p_peek_at(ps, 1)
+    if (c == 61 && c2 == 61) || (c == 33 && c2 == 61) {
+      p_adv(ps)
+      p_adv(ps)
+      let rhs = sg_rel(cg)
+      let op = if c == 61 { 170 } else { 171 }
+      lhs = f_sel(ctx, t_i, f_bin(ctx, op, t_b, lhs, rhs), ci(ctx, 1), ci(ctx, 0))
+    } else {
+      break
+    }
+  }
+  return lhs
+}
+
+fn sg_bit_and(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let mut lhs = sg_eq(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 38 && p_peek_at(ps, 1) != 38 {
+      p_adv(ps)
+      lhs = f_bin(ctx, 199, t_i, lhs, sg_eq(cg))
+    } else { break }
+  }
+  return lhs
+}
+
+fn sg_bit_xor(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let mut lhs = sg_bit_and(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 94 {
+      p_adv(ps)
+      lhs = f_bin(ctx, 198, t_i, lhs, sg_bit_and(cg))
+    } else { break }
+  }
+  return lhs
+}
+
+fn sg_bit_or(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let mut lhs = sg_bit_xor(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 124 && p_peek_at(ps, 1) != 124 {
+      p_adv(ps)
+      lhs = f_bin(ctx, 197, t_i, lhs, sg_bit_xor(cg))
+    } else { break }
+  }
+  return lhs
+}
+
+fn sg_log_and(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_bit_or(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 38 && p_peek_at(ps, 1) == 38 {
+      p_adv(ps)
+      p_adv(ps)
+      let vf_r = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_r, ci(ctx, 0))
+      let cond = f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 171, t_b, lhs, ci(ctx, 0)))
+      let m = emit_if_then(ctx, cond)
+      let rhs = sg_bit_or(cg)
+      f_store(ctx, vf_r, f_sel(ctx, t_i, f_bin(ctx, 171, t_b, rhs, ci(ctx, 0)), ci(ctx, 1), ci(ctx, 0)))
+      emit_if_end(ctx, m)
+      lhs = f_load(ctx, t_i, vf_r)
+    } else { break }
+  }
+  return lhs
+}
+
+fn sg_expr(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let mut lhs = sg_log_and(cg)
+  while 1 {
+    skip_ws_comments(ps)
+    if p_peek(ps) == 124 && p_peek_at(ps, 1) == 124 {
+      p_adv(ps)
+      p_adv(ps)
+      let vf_r = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vf_r, ci(ctx, 1))
+      let cond = f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 170, t_b, lhs, ci(ctx, 0)))
+      let m = emit_if_then(ctx, cond)
+      let rhs = sg_log_and(cg)
+      f_store(ctx, vf_r, f_sel(ctx, t_i, f_bin(ctx, 171, t_b, rhs, ci(ctx, 0)), ci(ctx, 1), ci(ctx, 0)))
+      emit_if_end(ctx, m)
+      lhs = f_load(ctx, t_i, vf_r)
+    } else { break }
+  }
+  return lhs
+}
+
+fn skip_optional_local_type(ps: Int) -> Int {
+  skip_ws_comments(ps)
+  if p_peek(ps) == 58 {
+    p_adv(ps)
+    let ty = read_ident(ps)
+    if ty < 0 { fail2("expected type name after ':'", "") }
+    if s_eq(ty, "Int") == 0 && s_eq(ty, "i32") == 0 && s_eq(ty, "s32") == 0 {
+      fail2("unsupported local variable type in @gpu kernel", ty)
+    }
+    r4_free(ty)
+  }
+  return 0
+}
+
+fn sg_stmt(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let ctx = r4_get32(cg, 1)
+  let t_i = r4_get32(ctx, 15)
+  let t_u = r4_get32(ctx, 14)
+  let t_b = r4_get32(ctx, 13)
+  skip_ws_comments(ps)
+  if p_peek(ps) == 59 { p_adv(ps) return 0 }
+  let kw = read_ident(ps)
+  if kw < 0 { fail2("expected statement in @gpu kernel body", "") }
+  r4_set32(cg, 15, r4_get32(cg, 15) + 1)
+
+  if s_eq(kw, "let") != 0 || s_eq(kw, "bind") != 0 {
+    r4_free(kw)
+    let mut is_mut = 0
+    let mut vname = read_ident(ps)
+    if vname < 0 { fail2("expected variable name after let/bind", "") }
+    if s_eq(vname, "mut") != 0 {
+      is_mut = 1
+      r4_free(vname)
+      vname = read_ident(ps)
+      if vname < 0 { fail2("expected variable name after mut", "") }
+    }
+    skip_optional_local_type(ps)
+    expect_char(ps, 61, "expected '=' in let/bind statement")
+    let vptr = fvar(ctx, r4_get32(ctx, 31))
+    f_store(ctx, vptr, ci(ctx, 0))
+    let m = emit_if_then(ctx, sg_alive(cg))
+    let rhs = sg_expr(cg)
+    let m2 = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, vptr, rhs)
+    emit_if_end(ctx, m2)
+    emit_if_end(ctx, m)
+    sg_sym_add(cg, vname, 0, vptr, is_mut)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "set") != 0 {
+    r4_free(kw)
+    let vname = read_ident(ps)
+    if vname < 0 { fail2("expected variable name after set", "") }
+    let sym = sg_sym_find(cg, vname)
+    if sym < 0 { fail2("assignment to undefined variable", vname) }
+    if r4_get32(r4_get32(cg, 3), sym) != 0 || r4_get32(r4_get32(cg, 5), sym) == 0 {
+      fail2("cannot assign to immutable variable or pointer parameter", vname)
+    }
+    let vptr = r4_get32(r4_get32(cg, 4), sym)
+    r4_free(vname)
+    expect_char(ps, 61, "expected '=' in set statement")
+    let m = emit_if_then(ctx, sg_alive(cg))
+    let rhs = sg_expr(cg)
+    let m2 = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, vptr, rhs)
+    emit_if_end(ctx, m2)
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "geis") != 0 {
+    r4_free(kw)
+    let m = emit_if_then(ctx, sg_alive(cg))
+    let cond = sg_expr(cg)
+    let m2 = emit_if_then(ctx, f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 170, t_b, cond, ci(ctx, 0))))
+    sg_fault(cg, 12, r4_get32(cg, 13))
+    emit_if_end(ctx, m2)
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "return") != 0 {
+    r4_free(kw)
+    let m = emit_if_then(ctx, sg_alive(cg))
+    let rv = sg_expr(cg)
+    let m2 = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, r4_get32(cg, 10), rv)
+    f_store(ctx, r4_get32(cg, 8), ci(ctx, 1))
+    f_store(ctx, r4_get32(cg, 9), ci(ctx, -1))
+    f_store(ctx, r4_get32(cg, 7), ci(ctx, 3))
+    emit_if_end(ctx, m2)
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "break") != 0 {
+    r4_free(kw)
+    if r4_get32(cg, 14) == 0 { fail2("break outside of while loop", "") }
+    let m = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, r4_get32(cg, 7), ci(ctx, 2))
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "continue") != 0 {
+    r4_free(kw)
+    if r4_get32(cg, 14) == 0 { fail2("continue outside of while loop", "") }
+    let m = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, r4_get32(cg, 7), ci(ctx, 1))
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  if s_eq(kw, "if") != 0 {
+    r4_free(kw)
+    let m_outer = emit_if_then(ctx, sg_alive(cg))
+    let vf_taken = fvar(ctx, r4_get32(ctx, 31))
+    f_store(ctx, vf_taken, ci(ctx, 0))
+    while 1 {
+      let can_chk = f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_taken), ci(ctx, 0)))
+      let m_br = emit_if_then(ctx, can_chk)
+      let c_val = sg_expr(cg)
+      let do_it = f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 171, t_b, c_val, ci(ctx, 0)))
+      let m_do = emit_if_then(ctx, do_it)
+      f_store(ctx, vf_taken, ci(ctx, 1))
+      sg_block(cg)
+      emit_if_end(ctx, m_do)
+      emit_if_end(ctx, m_br)
+
+      skip_ws_comments(ps)
+      let saved = r4_get32(ps, 2)
+      let nkw = read_ident(ps)
+      if nkw >= 0 && s_eq(nkw, "else") != 0 {
+        r4_free(nkw)
+        skip_ws_comments(ps)
+        let saved2 = r4_get32(ps, 2)
+        let mif = read_ident(ps)
+        if mif >= 0 && s_eq(mif, "if") != 0 {
+          r4_free(mif)
+        } else {
+          if mif >= 0 { r4_free(mif) }
+          r4_set32(ps, 2, saved2)
+          let do_else = f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 170, t_b, f_load(ctx, t_i, vf_taken), ci(ctx, 0)))
+          let m_el = emit_if_then(ctx, do_else)
+          sg_block(cg)
+          emit_if_end(ctx, m_el)
+          break
+        }
+      } else {
+        if nkw >= 0 { r4_free(nkw) }
+        r4_set32(ps, 2, saved)
+        break
+      }
+    }
+    emit_if_end(ctx, m_outer)
+    return 0
+  }
+
+  if s_eq(kw, "while") != 0 {
+    r4_free(kw)
+    let depth = r4_get32(cg, 14)
+    if depth >= 32 { fail2("while loop nesting too deep (max 32)", "") }
+    r4_set32(cg, 14, depth + 1)
+    let m_outer = emit_if_then(ctx, sg_alive(cg))
+    let hdr = spv_id(ctx)
+    let cond_blk = spv_id(ctx)
+    let body = spv_id(ctx)
+    let cont = spv_id(ctx)
+    let merge = spv_id(ctx)
+    fb_op2(ctx, 249, hdr)
+    fb_op2(ctx, 248, hdr)
+    fb_op4(ctx, 246, merge, cont, 0)
+    fb_op2(ctx, 249, cond_blk)
+    fb_op2(ctx, 248, cond_blk)
+    let vf_go = fvar(ctx, r4_get32(ctx, 31))
+    f_store(ctx, vf_go, ci(ctx, 0))
+    let m_chk = emit_if_then(ctx, sg_alive(cg))
+    let cv = sg_expr(cg)
+    let m_ok = emit_if_then(ctx, f_bin(ctx, 167, t_b, sg_alive(cg), f_bin(ctx, 171, t_b, cv, ci(ctx, 0))))
+    let fl = f_load(ctx, t_u, r4_get32(cg, 11))
+    let pair = r4_alloc(8)
+    emit_if_else_start(ctx, f_bin(ctx, 170, t_b, fl, cu(ctx, 0)), pair)
+    sg_fault(cg, 9, r4_get32(cg, 12))
+    emit_if_else_mid(ctx, pair)
+    f_store(ctx, r4_get32(cg, 11), f_bin(ctx, 130, t_u, fl, cu(ctx, 1)))
+    f_store(ctx, vf_go, ci(ctx, 1))
+    emit_if_end(ctx, r4_get32(pair, 1))
+    r4_free(pair)
+    emit_if_end(ctx, m_ok)
+    emit_if_end(ctx, m_chk)
+    fb_op4(ctx, 250, f_bin(ctx, 171, t_b, f_load(ctx, t_i, vf_go), ci(ctx, 0)), body, merge)
+
+    fb_op2(ctx, 248, body)
+    sg_block(cg)
+    fb_op2(ctx, 249, cont)
+
+    fb_op2(ctx, 248, cont)
+    let cur_fl = f_load(ctx, t_i, r4_get32(cg, 7))
+    f_store(ctx, r4_get32(cg, 7), f_sel(ctx, t_i, f_bin(ctx, 170, t_b, cur_fl, ci(ctx, 1)), ci(ctx, 0), cur_fl))
+    fb_op2(ctx, 249, hdr)
+
+    fb_op2(ctx, 248, merge)
+    let end_fl = f_load(ctx, t_i, r4_get32(cg, 7))
+    f_store(ctx, r4_get32(cg, 7), f_sel(ctx, t_i, f_bin(ctx, 170, t_b, end_fl, ci(ctx, 2)), ci(ctx, 0), end_fl))
+    emit_if_end(ctx, m_outer)
+    r4_set32(cg, 14, depth)
+    return 0
+  }
+
+  // Fallback assignment `<ident> = <expr>`
+  skip_ws_comments(ps)
+  if p_peek(ps) == 61 && p_peek_at(ps, 1) != 61 {
+    p_adv(ps)
+    let sym = sg_sym_find(cg, kw)
+    if sym < 0 { fail2("assignment to undefined variable", kw) }
+    if r4_get32(r4_get32(cg, 3), sym) != 0 || r4_get32(r4_get32(cg, 5), sym) == 0 {
+      fail2("cannot assign to immutable variable or pointer parameter", kw)
+    }
+    let vptr = r4_get32(r4_get32(cg, 4), sym)
+    r4_free(kw)
+    let m = emit_if_then(ctx, sg_alive(cg))
+    let rhs = sg_expr(cg)
+    let m2 = emit_if_then(ctx, sg_alive(cg))
+    f_store(ctx, vptr, rhs)
+    emit_if_end(ctx, m2)
+    emit_if_end(ctx, m)
+    skip_ws_comments(ps)
+    if p_peek(ps) == 59 { p_adv(ps) }
+    return 0
+  }
+
+  fail2("unexpected statement in @gpu kernel body", kw)
+  return 0
+}
+
+fn sg_block(cg: Int) -> Int {
+  let ps = r4_get32(cg, 0)
+  let saved_syms = r4_get32(cg, 6)
+  expect_char(ps, 123, "expected '{' to start block")
+  while 1 {
+    skip_ws_comments(ps)
+    let c = p_peek(ps)
+    if c < 0 { fail2("unterminated '{' block in @gpu kernel", "") }
+    if c == 125 { p_adv(ps) break }
+    sg_stmt(cg)
+  }
+  r4_set32(cg, 6, saved_syms)
+  return 0
+}
+
+fn compile_spirv_general(ctx: Int, ps: Int, kname: Int) -> Int {
+  let p_names = r4_alloc(128)
+  let p_types = r4_alloc(128) // 0=scalar, 1=ptr
+  let mut total = 0
+
+  expect_char(ps, 40, "expected '(' after kernel name")
+  skip_ws_comments(ps)
+  if p_peek(ps) == 41 {
+    p_adv(ps)
+  } else {
+    while 1 {
+      if total >= 32 { fail2("too many parameters in @gpu kernel (max 32)", "") }
+      let pname = read_ident(ps)
+      if pname < 0 { fail2("expected parameter identifier", "") }
+      expect_char(ps, 58, "expected ':' after parameter name")
+      skip_ws_comments(ps)
+      let mut is_ptr = 0
+      while p_peek(ps) == 42 || p_peek(ps) == 38 || p_peek(ps) == 91 || p_peek(ps) == 93 {
+        is_ptr = 1
+        p_adv(ps)
+        skip_ws_comments(ps)
+      }
+      let mut tname = read_ident(ps)
+      if tname < 0 { fail2("expected parameter type identifier", "") }
+      if s_eq(tname, "const") != 0 || s_eq(tname, "mut") != 0 {
+        is_ptr = 1
+        r4_free(tname)
+        tname = read_ident(ps)
+        if tname < 0 { fail2("expected type name after qualifier", "") }
+      }
+      if is_ptr != 0 || s_eq(tname, "Ptr") != 0 {
+        r4_set32(p_types, total, 1)
+      } else if s_eq(tname, "Int") != 0 || s_eq(tname, "i32") != 0 || s_eq(tname, "s32") != 0 || s_eq(tname, "u32") != 0 {
+        r4_set32(p_types, total, 0)
+      } else {
+        fail2("unsupported parameter type in @gpu kernel", tname)
+      }
+      r4_free(tname)
+      r4_set32(p_names, total, pname)
+      total = total + 1
+      skip_ws_comments(ps)
+      let sep = p_peek(ps)
+      if sep == 44 {
+        p_adv(ps)
+        skip_ws_comments(ps)
+        if p_peek(ps) == 41 { p_adv(ps) break }
+      } else if sep == 41 { p_adv(ps) break }
+      else { fail2("expected ',' or ')' in parameter list", "") }
+    }
+  }
+  skip_optional_ret_type(ps)
+
+  // Descriptor bindings: b0=params([count, fuel, scalars...]), b1..bP=i32[] ptrs, b(P+1)=Lane[] out
+  let v_par = add_ssbo(ctx, r4_get32(ctx, 26), kname, "params")
+  let ptr_vars = r4_alloc(128)
+  let mut i = 0
+  while i < total {
+    if r4_get32(p_types, i) == 1 {
+      r4_set32(ptr_vars, i, add_ssbo(ctx, r4_get32(ctx, 28), kname, r4_get32(p_names, i)))
+    }
+    i = i + 1
+  }
+  let v_out = add_ssbo(ctx, r4_get32(ctx, 30), kname, "out")
+  let fn_id = begin_entry_ok(ctx, kname, r4_get32(ctx, 11), 0)
+
+  let cg = sg_new(ps, ctx)
+  let t_u = r4_get32(ctx, 14)
+  let t_i = r4_get32(ctx, 15)
+  let t_b = r4_get32(ctx, 13)
+  let vf_flow = fvar(ctx, r4_get32(ctx, 31))
+  let vf_status = fvar(ctx, r4_get32(ctx, 31))
+  let vf_fi = fvar(ctx, r4_get32(ctx, 31))
+  let vf_val = fvar(ctx, r4_get32(ctx, 31))
+  let vf_fuel = fvar(ctx, r4_get32(ctx, 32))
+
+  let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
+  let count = f_load_buf_u32(ctx, v_par, cu(ctx, 0))
+  let fuel0_u = f_load_buf_u32(ctx, v_par, cu(ctx, 1))
+  let fuel0_i = f_un(ctx, 124, t_i, fuel0_u)
+  let tid_i = f_un(ctx, 124, t_i, gid)
+
+  r4_set32(cg, 7, vf_flow)
+  r4_set32(cg, 8, vf_status)
+  r4_set32(cg, 9, vf_fi)
+  r4_set32(cg, 10, vf_val)
+  r4_set32(cg, 11, vf_fuel)
+  r4_set32(cg, 12, fuel0_i)
+  r4_set32(cg, 13, tid_i)
+
+  let m_in = emit_if_then(ctx, f_bin(ctx, 176, t_b, gid, count))
+  f_store(ctx, vf_flow, ci(ctx, 0))
+  f_store(ctx, vf_status, ci(ctx, 1))
+  f_store(ctx, vf_fi, ci(ctx, -1))
+  f_store(ctx, vf_val, ci(ctx, 0))
+  f_store(ctx, vf_fuel, fuel0_u)
+
+  let mut sc_idx = 2
+  i = 0
+  while i < total {
+    let pn = r4_get32(p_names, i)
+    if sg_sym_find(cg, pn) >= 0 { fail2("duplicate parameter name in @gpu kernel", pn) }
+    if r4_get32(p_types, i) == 1 {
+      sg_sym_add(cg, pn, 1, r4_get32(ptr_vars, i), 0)
+    } else {
+      let vp = fvar(ctx, r4_get32(ctx, 31))
+      f_store(ctx, vp, f_load_buf_i32(ctx, v_par, cu(ctx, sc_idx)))
+      sg_sym_add(cg, pn, 0, vp, 0)
+      sc_idx = sc_idx + 1
+    }
+    i = i + 1
+  }
+
+  sg_block(cg)
+  if r4_get32(cg, 15) == 0 {
+    fail2("general @gpu kernel body must not be empty", kname)
+  }
+
+  f_store_lane(ctx, v_out, gid, f_un(ctx, 124, t_u, f_load(ctx, t_i, vf_val)), f_load(ctx, t_i, vf_status), f_load(ctx, t_i, vf_fi))
+  emit_if_end(ctx, m_in)
+  fb_op1(ctx, 253)
+  finish_entry(ctx, fn_id)
+
+  r4_free(ptr_vars)
+  r4_free(p_types)
+  r4_free(p_names)
+  sg_free(cg)
+  return 0
+}
+
+// ============================================================================
+// Assemble Final SPIR-V 1.0 Binary & Entry Point
+// ============================================================================
+
+fn emit_spirv_module(ctx: Int, out_path: Int) -> Int {
+  let spv = b_new(16384)
+  // 5-word SPIR-V 1.0 header
+  w_push(spv, 119734787)          // Magic 0x07230203
+  w_push(spv, 65536)              // Version 0x00010000 (SPIR-V 1.0)
+  w_push(spv, 0)                  // Generator magic
+  w_push(spv, r4_get32(ctx, 0))   // Bound (> max id)
+  w_push(spv, 0)                  // Schema
+
+  // 1. Capabilities (ONLY Shader = 1; zero Int64 / Int8 required!)
+  op2(spv, 17, 1)
+
+  // 2. OpExtInstImport "GLSL.std.450"
+  let glsl_str = "GLSL.std.450"
+  w_hdr(spv, 2 + str_words(glsl_str), 11)
+  w_push(spv, r4_get32(ctx, 9))
+  w_push_str(spv, glsl_str)
+
+  // 3. OpMemoryModel Logical GLSL450
+  op3(spv, 14, 0, 1)
+
+  // 4-9. Ordered Logical Layout Sections
+  b_push_buf(spv, r4_get32(ctx, 1)) // EntryPoints
+  b_push_buf(spv, r4_get32(ctx, 2)) // ExecutionModes
+  b_push_buf(spv, r4_get32(ctx, 3)) // Debug (OpName)
+  b_push_buf(spv, r4_get32(ctx, 4)) // Annotations (OpDecorate / OpMemberDecorate)
+  b_push_buf(spv, r4_get32(ctx, 5)) // Types, Constants, Global Variables
+  b_push_buf(spv, r4_get32(ctx, 6)) // Functions
+
+  let bytes = b_to_str(spv)
+  if out_path >= 0 {
+    let rc = r4_file_write(out_path, bytes)
+    if rc < 0 { fail2("unable to write output .spv file", out_path) }
+  } else {
+    r4_print_h(bytes)
+  }
+  r4_free(bytes)
+  b_free(spv)
+  return 0
+}
+
+fn compile_source(src: Int, local_size: Int, out_path: Int) -> Int {
+  let ps = r4_alloc(12)
+  r4_set32(ps, 0, src)
+  r4_set32(ps, 1, r4_len(src))
+  r4_set32(ps, 2, 0)
+
+  let ctx = spv_new(local_size)
+  let seen_names = r4_alloc(256)
+  let mut seen_cnt = 0
+  let mut emitted = 0
+  let mut seen_header = 0
+  let mut pending_gpu = 0
+
+  while 1 {
+    skip_ws_comments(ps)
+    let pk = p_peek(ps)
+    if pk < 0 { break }
+    if pk == 64 {
+      p_adv(ps)
+      let attr = read_ident(ps)
+      if attr < 0 || s_eq(attr, "gpu") == 0 {
+        fail2("unsupported attribute (expected @gpu)", if attr >= 0 { attr } else { "" })
+      }
+      r4_free(attr)
+      pending_gpu = 1
+    } else {
+      let kw = read_ident(ps)
+      if kw < 0 { fail2("unexpected token in kernel source", "") }
+      if seen_header == 0 && pending_gpu == 0 && (s_eq(kw, "program") != 0 || s_eq(kw, "system") != 0) {
+        r4_free(kw)
+        seen_header = 1
+      } else if seen_header == 0 && pending_gpu == 0 && (s_eq(kw, "module") != 0 || s_eq(kw, "domain") != 0) {
+        r4_free(kw)
+        let mn = read_ident(ps)
+        if mn < 0 { fail2("expected module/domain name", "") }
+        r4_free(mn)
+        seen_header = 1
+      } else if s_eq(kw, "kernel") != 0 || s_eq(kw, "incantation") != 0 {
+        let is_spell = s_eq(kw, "incantation")
+        seen_header = 1
+        pending_gpu = 0
+        r4_free(kw)
+        let sub = read_ident(ps)
+        if is_spell != 0 {
+          if sub < 0 || s_eq(sub, "art") == 0 { fail2("expected 'art' after 'incantation'", "") }
+        } else {
+          if sub < 0 || s_eq(sub, "fn") == 0 { fail2("expected 'fn' after 'kernel'", "") }
+        }
+        r4_free(sub)
+        let kname = read_ident(ps)
+        if kname < 0 { fail2("expected kernel name", "") }
+        let mut di = 0
+        while di < seen_cnt {
+          if s_eq(r4_get32(seen_names, di), kname) != 0 {
+            fail2("duplicate GPU kernel definition", kname)
+          }
+          di = di + 1
+        }
+        if seen_cnt >= 64 { fail2("too many kernels in one module (max 64)", kname) }
+        r4_set32(seen_names, seen_cnt, kname)
+        seen_cnt = seen_cnt + 1
+
+        let kid = lookup_spirv_kid(kname)
+        if kid >= 0 {
+          let pcnt = parse_lib_params(ps)
+          if pcnt != expected_spirv_params(kid) {
+            fail2("unexpected parameter count for kernel", kname)
+          }
+          skip_optional_ret_type(ps)
+          skip_balanced_body(ps)
+          emit_spirv_lib(ctx, kid)
+        } else {
+          compile_spirv_general(ctx, ps, kname)
+        }
+        emitted = emitted + 1
+      } else {
+        fail2("unexpected top-level keyword (expected kernel fn / incantation art)", kw)
+      }
+    }
+  }
+
+  if pending_gpu != 0 { fail2("dangling @gpu annotation without kernel declaration", "") }
+  if emitted == 0 { fail2("no GPU kernel declarations found in input", "") }
+
+  emit_spirv_module(ctx, out_path)
+  spv_free(ctx)
+  r4_free(seen_names)
+  r4_free(ps)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut local_size = 64
+  let mut out_path = -1
+  let mut input_path = -1
+  let mut i = 1
+  while i < argc {
+    let arg = r4_argv(i)
+    if s_eq(arg, "--local-size") != 0 {
+      r4_free(arg)
+      if i + 1 >= argc { fail2("missing value for --local-size", "") }
+      i = i + 1
+      let val_s = r4_argv(i)
+      let val = parse_pos_int(val_s)
+      if val < 1 || val > 256 {
+        fail2("invalid --local-size (expected 1..256)", val_s)
+      }
+      r4_free(val_s)
+      local_size = val
+    } else if s_eq(arg, "-o") != 0 {
+      r4_free(arg)
+      if i + 1 >= argc { fail2("missing path for -o", "") }
+      i = i + 1
+      if out_path >= 0 { r4_free(out_path) }
+      out_path = r4_argv(i)
+    } else if s_eq(arg, "-h") != 0 || s_eq(arg, "--help") != 0 {
+      r4_free(arg)
+      return usage()
+    } else if r4_len(arg) > 1 && r4_get8(arg, 0) == 45 {
+      fail2("unknown option", arg)
+    } else {
+      if input_path >= 0 { fail2("multiple input files provided", arg) }
+      input_path = arg
+    }
+    i = i + 1
+  }
+
+  let mut src = -1
+  if input_path < 0 || s_eq(input_path, "-") != 0 {
+    src = read_all_stdin()
+  } else {
+    src = r4_file_read(input_path)
+    if src < 0 { fail2("unable to read input file", input_path) }
+  }
+
+  let rc = compile_source(src, local_size, out_path)
+  r4_free(src)
+  if input_path >= 0 { r4_free(input_path) }
+  if out_path >= 0 { r4_free(out_path) }
+  return rc
+}

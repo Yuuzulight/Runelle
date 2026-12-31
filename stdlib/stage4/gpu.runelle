@@ -1,6 +1,7 @@
 // Runelle Stage-4 Standard Library: Dynamic CUDA Driver API GPU Offload
-// Wraps all 15 generational handle-checked r4_cuda_* primitives from
+// Wraps all 25 generational handle-checked r4_cuda_* primitives from
 // runtime-stage4-cuda.c (dlopen("libcuda.so.1") / LoadLibraryA("nvcuda.dll"))
+// including async streams, pinned host memory, async copies, and CUDA Graphs,
 // plus device capability queries, LaneF32 unpacking, and CPU fallback helpers.
 module gpu
 
@@ -27,6 +28,16 @@ extern fn r4_cuda_launch_q8_matvec(mod_h: Int, rows: Int, cols: Int, w_buf: Int,
 extern fn r4_cuda_launch_rmsnorm(mod_h: Int, rows: Int, cols: Int, x_buf: Int, w_buf: Int, eps_bits: Int, out_buf: Int) -> Int
 extern fn r4_cuda_launch_softmax(mod_h: Int, rows: Int, cols: Int, x_buf: Int, out_buf: Int) -> Int
 extern fn r4_cuda_sync() -> Int
+extern fn r4_cuda_stream_create() -> Int
+extern fn r4_cuda_stream_sync(stream_h: Int) -> Int
+extern fn r4_cuda_stream_destroy(stream_h: Int) -> Int
+extern fn r4_cuda_host_alloc_pinned(bytes: Int) -> Int
+extern fn r4_cuda_host_free_pinned(pin_h: Int) -> Int
+extern fn r4_cuda_htod_async(buf_h: Int, pin_h: Int, dst_off: Int, len: Int, stream_h: Int) -> Int
+extern fn r4_cuda_dtoh_async(buf_h: Int, pin_h: Int, src_off: Int, len: Int, stream_h: Int) -> Int
+extern fn r4_cuda_graph_begin_capture(stream_h: Int) -> Int
+extern fn r4_cuda_graph_end_launch(stream_h: Int) -> Int
+extern fn r4_cuda_graph_free(graph_h: Int) -> Int
 
 export fn gpu_available() -> Int {
   return r4_cuda_available()
@@ -140,6 +151,46 @@ export fn gpu_launch_softmax(mod_h: Int, rows: Int, cols: Int, x_buf: Int, out_b
 
 export fn gpu_sync() -> Int {
   return r4_cuda_sync()
+}
+
+export fn gpu_stream_create() -> Int {
+  return r4_cuda_stream_create()
+}
+
+export fn gpu_stream_sync(stream_h: Int) -> Int {
+  return r4_cuda_stream_sync(stream_h)
+}
+
+export fn gpu_stream_destroy(stream_h: Int) -> Int {
+  return r4_cuda_stream_destroy(stream_h)
+}
+
+export fn gpu_host_alloc_pinned(bytes: Int) -> Int {
+  return r4_cuda_host_alloc_pinned(bytes)
+}
+
+export fn gpu_host_free_pinned(pin_h: Int) -> Int {
+  return r4_cuda_host_free_pinned(pin_h)
+}
+
+export fn gpu_htod_async(buf_h: Int, pin_h: Int, dst_off: Int, len: Int, stream_h: Int) -> Int {
+  return r4_cuda_htod_async(buf_h, pin_h, dst_off, len, stream_h)
+}
+
+export fn gpu_dtoh_async(buf_h: Int, pin_h: Int, src_off: Int, len: Int, stream_h: Int) -> Int {
+  return r4_cuda_dtoh_async(buf_h, pin_h, src_off, len, stream_h)
+}
+
+export fn gpu_graph_begin_capture(stream_h: Int) -> Int {
+  return r4_cuda_graph_begin_capture(stream_h)
+}
+
+export fn gpu_graph_end_launch(stream_h: Int) -> Int {
+  return r4_cuda_graph_end_launch(stream_h)
+}
+
+export fn gpu_graph_free(graph_h: Int) -> Int {
+  return r4_cuda_graph_free(graph_h)
 }
 
 // Graceful CPU fallback helpers:
