@@ -77,9 +77,38 @@ const INL_REMAP_BASE: Int = 14590000
 const INL_SUB_BASE: Int = 14591000
 const LOC_COPY_BASE: Int = 14592000
 const LOC_ASSIGNED_BASE: Int = 14593000
+const RNG_LO_BASE: Int = 14594000
+const RNG_HI_BASE: Int = 14594512
+const RNG_SAV_LO: Int = 14595100
+const RNG_SAV_HI: Int = 14603300
+const RNG_MOD_BASE: Int = 14611500
+const RNG_SUB1_BASE: Int = 14612100
+const F64_PROV_BASE: Int = 14612700
+const LOOP_FAST_REG_BASE: Int = 14613300
+const VBUF_SLOT_BASE: Int = 14613900
+const VBUF_PTR_BASE: Int = 14613920
+const VBUF_KIND_BASE: Int = 14613940
+const VBUF_OFF_BASE: Int = 14613960
+const VBUF_HDR_BASE: Int = 14613980
+const VBUF_DEAD_BASE: Int = 14614000
+const XMM_SLOT_BASE: Int = 14614100
+const XMM_DISP_BASE: Int = 14614120
+const XMM_DIRTY_BASE: Int = 14614140
+const XMM_REG_BASE: Int = 14614160
+const BB_F64_SLOT: Int = 14614200
+const BB_F64_XMM: Int = 14614220
+const BB_F64_PTR_REG: Int = 14614240
+const BB_F64_DIRTY: Int = 14614260
+const BB_F64_FRESH: Int = 14614280
+const BB_HC_SLOT: Int = 14614300
+const BB_HC_DISP: Int = 14614320
+const NODE_OVF_BASE: Int = 14620000
+const NODE_LLO_BASE: Int = 14752000
+const NODE_LHI_BASE: Int = 14884000
+const NODE_FLAG_BASE: Int = 15016000
 
 const INL_MAX_NODES: Int = 44
-const INL_LEAF_ANY_NODES: Int = 20
+const INL_LEAF_ANY_NODES: Int = 40
 const INL_EXT_LOOP_NODES: Int = 28
 const INL_EXT_MAX_CALLS: Int = 3
 const INL_MAX_PARAMS: Int = 4
@@ -184,6 +213,8 @@ fn peep_reset() -> Int {
 }
 fn mark_label() -> Int {
   put(48, 0)
+  put(142, 0)
+  put(148, 0)
   return 0
 }
 fn eb(b: Int) -> Int {
@@ -748,6 +779,23 @@ fn match_r4_intrinsic(eidx: Int) -> Int {
   if sym == get(92) && pcnt == 2 { return 17 }
   if sym == get(93) && pcnt == 2 { return 18 }
   if sym == get(94) && pcnt == 2 { return 19 }
+  return 0
+}
+
+// Returns 1=r4_f64_new(0), 2=r4_f64_from_i32(1), 3=r4_f64_free(1), 0=other
+fn match_r4_f64_lifecycle(eidx: Int) -> Int {
+  let base = EXT_BASE + eidx * 4
+  let sym = get(base)
+  let pcnt = get(base + 1)
+  if get(173) == 0 {
+    sb_r4_pfx() sb_b4(102, 54, 52, 95) sb_b(110) sb_b(101) sb_b(119) put(174, intern_scratch())
+    sb_r4_pfx() sb_b4(102, 54, 52, 95) sb_b4(102, 114, 111, 109) sb_b4(95, 105, 51, 50) put(175, intern_scratch())
+    sb_r4_pfx() sb_b4(102, 54, 52, 95) sb_b4(102, 114, 101, 101) put(176, intern_scratch())
+    put(173, 1)
+  }
+  if sym == get(174) && pcnt == 0 { return 1 }
+  if sym == get(175) && pcnt == 1 { return 2 }
+  if sym == get(176) && pcnt == 1 { return 3 }
   return 0
 }
 
@@ -2130,6 +2178,1019 @@ fn opt_fold(n: Int) -> Int {
 }
 
 // ============================================================================
+// OPTIMIZATION PASS 1C: Sound Integer Interval/Range Analysis & f64 Provenance
+// ============================================================================
+
+fn rng_min2(a: Int, b: Int) -> Int { if a < b { return a } return b }
+fn rng_max2(a: Int, b: Int) -> Int { if a > b { return a } return b }
+fn rng_pow2_mask(x: Int) -> Int {
+  if x <= 0 { return 0 }
+  let mut m = x
+  m = m | shr(m, 1)
+  m = m | shr(m, 2)
+  m = m | shr(m, 4)
+  m = m | shr(m, 8)
+  m = m | shr(m, 16)
+  return m
+}
+fn rng_reset_env(nloc: Int) -> Int {
+  let mut i = 0
+  while i < nloc {
+    put(RNG_LO_BASE + i, I32_MIN)
+    put(RNG_HI_BASE + i, I32_MAX)
+    put(RNG_SUB1_BASE + i, -1)
+    i = i + 1
+  }
+  return 0
+}
+fn rng_save_env(dep: Int, nloc: Int) -> Int {
+  let base_lo = RNG_SAV_LO + dep * 512
+  let base_hi = RNG_SAV_HI + dep * 512
+  let mut i = 0
+  while i < nloc {
+    put(base_lo + i, get(RNG_LO_BASE + i))
+    put(base_hi + i, get(RNG_HI_BASE + i))
+    i = i + 1
+  }
+  return 0
+}
+fn rng_restore_env(dep: Int, nloc: Int) -> Int {
+  let base_lo = RNG_SAV_LO + dep * 512
+  let base_hi = RNG_SAV_HI + dep * 512
+  let mut i = 0
+  while i < nloc {
+    put(RNG_LO_BASE + i, get(base_lo + i))
+    put(RNG_HI_BASE + i, get(base_hi + i))
+    i = i + 1
+  }
+  return 0
+}
+fn rng_join_with_saved(dep: Int, nloc: Int) -> Int {
+  let base_lo = RNG_SAV_LO + dep * 512
+  let base_hi = RNG_SAV_HI + dep * 512
+  let mut i = 0
+  while i < nloc {
+    put(RNG_LO_BASE + i, rng_min2(get(RNG_LO_BASE + i), get(base_lo + i)))
+    put(RNG_HI_BASE + i, rng_max2(get(RNG_HI_BASE + i), get(base_hi + i)))
+    i = i + 1
+  }
+  return 0
+}
+fn rng_mark_mod_locs(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_ASSIGN {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 { put(RNG_MOD_BASE + s, 1) }
+    return rng_mark_mod_locs(ast_b(n))
+  }
+  if k == NK_LET {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 { put(RNG_MOD_BASE + s, 1) }
+    return rng_mark_mod_locs(ast_b(n))
+  }
+  if k == NK_UNOP { return rng_mark_mod_locs(ast_b(n)) }
+  if k == NK_BINOP {
+    rng_mark_mod_locs(ast_b(n))
+    return rng_mark_mod_locs(ast_c(n))
+  }
+  if k == NK_FIELD || k == NK_GEIS || k == NK_RETURN { return rng_mark_mod_locs(ast_a(n)) }
+  if k == NK_FIELD_ASSIGN {
+    rng_mark_mod_locs(ast_a(n))
+    return rng_mark_mod_locs(ast_c(n))
+  }
+  if k == NK_CALL || k == NK_ENUM_CTOR {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { rng_mark_mod_locs(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_STRUCT_CTOR {
+    let ls = ast_c(n)
+    let pairs = ast_d(n)
+    let mut i = 0
+    while i < pairs { rng_mark_mod_locs(get(LIST_BASE + ls + i * 2 + 1)) i = i + 1 }
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { rng_mark_mod_locs(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    rng_mark_mod_locs(ast_a(n))
+    rng_mark_mod_locs(ast_b(n))
+    return rng_mark_mod_locs(ast_c(n))
+  }
+  if k == NK_WHILE {
+    rng_mark_mod_locs(ast_a(n))
+    return rng_mark_mod_locs(ast_b(n))
+  }
+  if k == NK_MATCH {
+    if ast_b(n) >= 0 && ast_b(n) < 512 { put(RNG_MOD_BASE + ast_b(n), 1) }
+    if ast_ex(n) >= 0 && ast_ex(n) < 512 { put(RNG_MOD_BASE + ast_ex(n), 1) }
+    rng_mark_mod_locs(ast_a(n))
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      let arm = get(LIST_BASE + ls + i)
+      let bls = ast_d(arm)
+      let bcnt = ast_ex(arm)
+      let mut j = 0
+      while j < bcnt {
+        let bs = get(LIST_BASE + bls + j)
+        if bs >= 0 && bs < 512 { put(RNG_MOD_BASE + bs, 1) }
+        j = j + 1
+      }
+      rng_mark_mod_locs(ast_c(arm))
+      i = i + 1
+    }
+    return 0
+  }
+  return 0
+}
+fn rng_narrow_local_lo(slot: Int, new_lo: Int) -> Int {
+  if slot < 0 || slot >= 512 { return 0 }
+  if new_lo > get(RNG_LO_BASE + slot) {
+    put(RNG_LO_BASE + slot, new_lo)
+    // Propagate narrowing to immutable `mask = slot - 1`
+    let nloc = get(29)
+    let mut i = 0
+    while i < nloc {
+      if get(RNG_SUB1_BASE + i) == slot && new_lo > I32_MIN {
+        let mlo = new_lo - 1
+        if mlo > get(RNG_LO_BASE + i) { put(RNG_LO_BASE + i, mlo) }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+fn rng_narrow_local_hi(slot: Int, new_hi: Int) -> Int {
+  if slot < 0 || slot >= 512 { return 0 }
+  if new_hi < get(RNG_HI_BASE + slot) {
+    put(RNG_HI_BASE + slot, new_hi)
+    let nloc = get(29)
+    let mut i = 0
+    while i < nloc {
+      if get(RNG_SUB1_BASE + i) == slot && new_hi > I32_MIN {
+        let mhi = new_hi - 1
+        if mhi < get(RNG_HI_BASE + i) { put(RNG_HI_BASE + i, mhi) }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+// Soundly narrow env under assumption `cond` is true (invert=0) or false (invert=1).
+fn rng_narrow_cond(cond: Int, invert: Int) -> Int {
+  if cond < 0 { return 0 }
+  let k = ast_k(cond)
+  if k == NK_UNOP && ast_a(cond) == 2 {
+    return rng_narrow_cond(ast_b(cond), invert ^ 1)
+  }
+  if k != NK_BINOP { return 0 }
+  let mut op = ast_a(cond)
+  if op == 18 && invert == 0 {
+    rng_narrow_cond(ast_b(cond), 0)
+    return rng_narrow_cond(ast_c(cond), 0)
+  }
+  if op == 19 && invert != 0 {
+    rng_narrow_cond(ast_b(cond), 1)
+    return rng_narrow_cond(ast_c(cond), 1)
+  }
+  if op < 12 || op > 17 { return 0 }
+  if invert != 0 {
+    if op == 12 { op = 13 }
+    else if op == 13 { op = 12 }
+    else if op == 14 { op = 17 }
+    else if op == 15 { op = 16 }
+    else if op == 16 { op = 15 }
+    else if op == 17 { op = 14 }
+  }
+  let l = ast_b(cond)
+  let r = ast_c(cond)
+  if ast_k(l) == NK_LOCAL && ast_k(r) == NK_INT {
+    let s = ast_a(l)
+    let v = ast_a(r)
+    if op == 12 { rng_narrow_local_lo(s, v) rng_narrow_local_hi(s, v) }
+    else if op == 14 && v > I32_MIN { rng_narrow_local_hi(s, v - 1) }
+    else if op == 15 { rng_narrow_local_hi(s, v) }
+    else if op == 16 && v < I32_MAX { rng_narrow_local_lo(s, v + 1) }
+    else if op == 17 { rng_narrow_local_lo(s, v) }
+    return 0
+  }
+  if ast_k(l) == NK_INT && ast_k(r) == NK_LOCAL {
+    let v = ast_a(l)
+    let s = ast_a(r)
+    if op == 12 { rng_narrow_local_lo(s, v) rng_narrow_local_hi(s, v) }
+    else if op == 14 && v < I32_MAX { rng_narrow_local_lo(s, v + 1) }
+    else if op == 15 { rng_narrow_local_lo(s, v) }
+    else if op == 16 && v > I32_MIN { rng_narrow_local_hi(s, v - 1) }
+    else if op == 17 { rng_narrow_local_hi(s, v) }
+    return 0
+  }
+  if ast_k(l) == NK_LOCAL && ast_k(r) == NK_LOCAL {
+    let sl = ast_a(l)
+    let sr = ast_a(r)
+    let llo = get(RNG_LO_BASE + sl)
+    let lhi = get(RNG_HI_BASE + sl)
+    let rlo = get(RNG_LO_BASE + sr)
+    let rhi = get(RNG_HI_BASE + sr)
+    if op == 14 { // sl < sr
+      if rhi > I32_MIN { rng_narrow_local_hi(sl, rhi - 1) }
+      if llo < I32_MAX { rng_narrow_local_lo(sr, llo + 1) }
+    } else if op == 15 {
+      rng_narrow_local_hi(sl, rhi)
+      rng_narrow_local_lo(sr, llo)
+    } else if op == 16 {
+      if rlo < I32_MAX { rng_narrow_local_lo(sl, rlo + 1) }
+      if lhi > I32_MIN { rng_narrow_local_hi(sr, lhi - 1) }
+    } else if op == 17 {
+      rng_narrow_local_lo(sl, rlo)
+      rng_narrow_local_hi(sr, lhi)
+    }
+    return 0
+  }
+  return 0
+}
+fn rng_set_out(lo: Int, hi: Int, novf: Int) -> Int {
+  put(137, lo)
+  put(138, hi)
+  put(139, novf)
+  return 0
+}
+fn rng_eval_binop(op: Int, llo: Int, lhi: Int, rlo: Int, rhi: Int) -> Int {
+  if op == 1 {
+    if can_add_i32(llo, rlo) != 0 && can_add_i32(lhi, rhi) != 0 {
+      return rng_set_out(llo + rlo, lhi + rhi, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if op == 2 {
+    if can_sub_i32(llo, rhi) != 0 && can_sub_i32(lhi, rlo) != 0 {
+      return rng_set_out(llo - rhi, lhi - rlo, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if op == 3 {
+    if can_mul_i32(llo, rlo) != 0 && can_mul_i32(llo, rhi) != 0 && can_mul_i32(lhi, rlo) != 0 && can_mul_i32(lhi, rhi) != 0 {
+      let p1 = llo * rlo
+      let p2 = llo * rhi
+      let p3 = lhi * rlo
+      let p4 = lhi * rhi
+      let mn = rng_min2(rng_min2(p1, p2), rng_min2(p3, p4))
+      let mx = rng_max2(rng_max2(p1, p2), rng_max2(p3, p4))
+      return rng_set_out(mn, mx, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if op == 4 {
+    if rlo == rhi && rlo > 0 {
+      return rng_set_out(llo / rlo, lhi / rlo, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if op == 5 {
+    if rlo == rhi && rlo > 0 {
+      let d = rlo
+      if llo >= 0 {
+        return rng_set_out(0, rng_min2(lhi, d - 1), 1)
+      }
+      return rng_set_out(0 - (d - 1), d - 1, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if op == 6 {
+    if rlo == rhi && rlo >= 0 {
+      let hi = if llo >= 0 && lhi < rlo { lhi } else { rlo }
+      return rng_set_out(0, hi, 1)
+    }
+    if llo == lhi && llo >= 0 {
+      let hi = if rlo >= 0 && rhi < llo { rhi } else { llo }
+      return rng_set_out(0, hi, 1)
+    }
+    if llo >= 0 || rlo >= 0 { return rng_set_out(0, I32_MAX, 1) }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op == 7 {
+    if llo >= 0 && rlo >= 0 {
+      return rng_set_out(rng_max2(llo, rlo), rng_pow2_mask(lhi | rhi), 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op == 8 {
+    if llo >= 0 && rlo >= 0 {
+      return rng_set_out(0, rng_pow2_mask(lhi | rhi), 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op == 9 {
+    if rlo == rhi {
+      let sh = rlo & 31
+      if llo >= 0 && lhi <= shr(I32_MAX, sh) {
+        return rng_set_out(llo << sh, lhi << sh, 1)
+      }
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op == 10 {
+    if rlo == rhi {
+      let sh = rlo & 31
+      return rng_set_out(llo >> sh, lhi >> sh, 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op == 11 {
+    if rlo == rhi {
+      let sh = rlo & 31
+      if sh == 0 { return rng_set_out(llo, lhi, 1) }
+      if llo >= 0 { return rng_set_out(shr(llo, sh), shr(lhi, sh), 1) }
+      return rng_set_out(0, shr(I32_MAX, sh - 1), 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if op >= 12 && op <= 19 {
+    return rng_set_out(0, 1, 1)
+  }
+  return rng_set_out(I32_MIN, I32_MAX, 0)
+}
+fn rng_eval_expr(n: Int) -> Int {
+  if n < 0 { return rng_set_out(I32_MIN, I32_MAX, 0) }
+  let k = ast_k(n)
+  if k == NK_INT {
+    let v = ast_a(n)
+    return rng_set_out(v, v, 1)
+  }
+  if k == NK_LOCAL {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 {
+      return rng_set_out(get(RNG_LO_BASE + s), get(RNG_HI_BASE + s), 1)
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if k == NK_UNOP {
+    let op = ast_a(n)
+    rng_eval_expr(ast_b(n))
+    let ilo = get(137)
+    let ihi = get(138)
+    if op == 1 {
+      let novf = if ilo > I32_MIN { 1 } else { 0 }
+      if get(136) != 0 { put(NODE_OVF_BASE + n, novf) }
+      if novf != 0 { return rng_set_out(0 - ihi, 0 - ilo, 1) }
+      return rng_set_out(I32_MIN, I32_MAX, 0)
+    }
+    if op == 2 { return rng_set_out(0, 1, 1) }
+    return rng_set_out(I32_MIN, I32_MAX, 1)
+  }
+  if k == NK_BINOP {
+    let op = ast_a(n)
+    let l = ast_b(n)
+    let r = ast_c(n)
+    if op == 18 {
+      rng_eval_expr(l)
+      let dep = get(135)
+      if dep < 15 {
+        rng_save_env(dep, get(29))
+        put(135, dep + 1)
+        rng_narrow_cond(l, 0)
+        rng_eval_expr(r)
+        put(135, dep)
+        rng_restore_env(dep, get(29))
+      } else {
+        rng_eval_expr(r)
+      }
+      return rng_set_out(0, 1, 1)
+    }
+    if op == 19 {
+      rng_eval_expr(l)
+      let dep = get(135)
+      if dep < 15 {
+        rng_save_env(dep, get(29))
+        put(135, dep + 1)
+        rng_narrow_cond(l, 1)
+        rng_eval_expr(r)
+        put(135, dep)
+        rng_restore_env(dep, get(29))
+      } else {
+        rng_eval_expr(r)
+      }
+      return rng_set_out(0, 1, 1)
+    }
+    rng_eval_expr(l)
+    let llo = get(137)
+    let lhi = get(138)
+    rng_eval_expr(r)
+    let rlo = get(137)
+    let rhi = get(138)
+    rng_eval_binop(op, llo, lhi, rlo, rhi)
+    if get(136) != 0 {
+      put(NODE_OVF_BASE + n, get(139))
+      put(NODE_LLO_BASE + n, llo)
+      put(NODE_LHI_BASE + n, lhi)
+    }
+    return 0
+  }
+  if k == NK_FIELD {
+    rng_eval_expr(ast_a(n))
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if k == NK_CALL {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { rng_eval_expr(get(LIST_BASE + ls + i)) i = i + 1 }
+    if ast_a(n) == 1 {
+      let intr = match_r4_intrinsic(ast_b(n))
+      if intr == 1 { return rng_set_out(0, I32_MAX, 1) } // r4_len >= 0
+      if intr == 2 { return rng_set_out(0, 255, 1) }     // r4_get8 in [0, 255]
+      if intr == 18 || intr == 19 { return rng_set_out(0, 1, 1) }
+    }
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if k == NK_STRUCT_CTOR {
+    let ls = ast_c(n)
+    let pairs = ast_d(n)
+    let mut i = 0
+    while i < pairs { rng_eval_expr(get(LIST_BASE + ls + i * 2 + 1)) i = i + 1 }
+    return rng_set_out(1, I32_MAX, 0)
+  }
+  if k == NK_ENUM_CTOR {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { rng_eval_expr(get(LIST_BASE + ls + i)) i = i + 1 }
+    return rng_set_out(1, I32_MAX, 0)
+  }
+  if k == NK_IF {
+    rng_eval_if(n)
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    if cnt <= 0 { return rng_set_out(I32_MIN, I32_MAX, 0) }
+    let mut i = 0
+    while i < cnt - 1 {
+      rng_eval_stmt(get(LIST_BASE + ls + i))
+      i = i + 1
+    }
+    let last = get(LIST_BASE + ls + cnt - 1)
+    let lk = ast_k(last)
+    if lk == NK_LET || lk == NK_ASSIGN || lk == NK_FIELD_ASSIGN || lk == NK_WHILE || lk == NK_GEIS || lk == NK_RETURN || lk == NK_BREAK || lk == NK_CONTINUE || lk == NK_NOP || lk == NK_TRAP {
+      rng_eval_stmt(last)
+      return rng_set_out(I32_MIN, I32_MAX, 0)
+    }
+    return rng_eval_expr(last)
+  }
+  if k == NK_MATCH {
+    rng_eval_match(n)
+    return rng_set_out(I32_MIN, I32_MAX, 0)
+  }
+  return rng_set_out(I32_MIN, I32_MAX, 0)
+}
+fn rng_eval_if(n: Int) -> Int {
+  let cond = ast_a(n)
+  let tb = ast_b(n)
+  let eb_n = ast_c(n)
+  rng_eval_expr(cond)
+  let dep = get(135)
+  let nloc = get(29)
+  if dep >= 15 {
+    rng_eval_stmt(tb)
+    if eb_n >= 0 { rng_eval_stmt(eb_n) }
+    return 0
+  }
+  rng_save_env(dep, nloc)
+  put(135, dep + 1)
+  rng_narrow_cond(cond, 0)
+  rng_eval_stmt(tb)
+  let t_dep = dep + 1
+  if t_dep < 15 {
+    rng_save_env(t_dep, nloc)
+    rng_restore_env(dep, nloc)
+    put(135, dep + 2)
+    rng_narrow_cond(cond, 1)
+    if eb_n >= 0 { rng_eval_stmt(eb_n) }
+    rng_join_with_saved(t_dep, nloc)
+    put(135, dep)
+  } else {
+    rng_restore_env(dep, nloc)
+    put(135, dep)
+    if eb_n >= 0 { rng_eval_stmt(eb_n) }
+  }
+  return 0
+}
+fn rng_eval_match(n: Int) -> Int {
+  let scrut = ast_a(n)
+  rng_eval_expr(scrut)
+  let s_slot = ast_b(n)
+  if s_slot >= 0 && s_slot < 512 {
+    put(RNG_LO_BASE + s_slot, get(137))
+    put(RNG_HI_BASE + s_slot, get(138))
+  }
+  let t_slot = ast_ex(n)
+  if t_slot >= 0 && t_slot < 512 {
+    put(RNG_LO_BASE + t_slot, I32_MIN)
+    put(RNG_HI_BASE + t_slot, I32_MAX)
+  }
+  let ls = ast_c(n)
+  let cnt = ast_d(n)
+  let nloc = get(29)
+  let dep = get(135)
+  if dep < 14 {
+    rng_save_env(dep, nloc)
+    let mut has_any = 0
+    let mut i = 0
+    while i < cnt {
+      rng_restore_env(dep, nloc)
+      let arm = get(LIST_BASE + ls + i)
+      let bls = ast_d(arm)
+      let bcnt = ast_ex(arm)
+      let mut j = 0
+      while j < bcnt {
+        let bs = get(LIST_BASE + bls + j)
+        if bs >= 0 && bs < 512 {
+          put(RNG_LO_BASE + bs, I32_MIN)
+          put(RNG_HI_BASE + bs, I32_MAX)
+        }
+        j = j + 1
+      }
+      put(135, dep + 2)
+      rng_eval_expr(ast_c(arm))
+      if has_any == 0 {
+        rng_save_env(dep + 1, nloc)
+        has_any = 1
+      } else {
+        rng_join_with_saved(dep + 1, nloc)
+        rng_save_env(dep + 1, nloc)
+      }
+      i = i + 1
+    }
+    if has_any != 0 { rng_restore_env(dep + 1, nloc) }
+    put(135, dep)
+  }
+  return 0
+}
+fn rng_eval_while(n: Int) -> Int {
+  let cond = ast_a(n)
+  let body = ast_b(n)
+  let nloc = get(29)
+  let dep = get(135)
+  if dep >= 13 {
+    rng_eval_expr(cond)
+    rng_eval_stmt(body)
+    return 0
+  }
+  // Save entry env at dep; compute fixed-point loop-header env with sound widening.
+  rng_save_env(dep, nloc)
+  let saved_commit = get(136)
+  put(136, 0)
+  let mut iter = 0
+  while iter < 5 {
+    // Snapshot current header env at dep + 1
+    rng_save_env(dep + 1, nloc)
+    put(135, dep + 2)
+    rng_eval_expr(cond)
+    rng_narrow_cond(cond, 0)
+    rng_eval_stmt(body)
+    // Join exit env with header env; exact join on iter 0, widen on iter >= 1 to guarantee termination & soundness!
+    let mut changed = 0
+    let hlo_base = RNG_SAV_LO + (dep + 1) * 512
+    let hhi_base = RNG_SAV_HI + (dep + 1) * 512
+    let mut li = 0
+    while li < nloc {
+      let old_lo = get(hlo_base + li)
+      let old_hi = get(hhi_base + li)
+      let ex_lo = get(RNG_LO_BASE + li)
+      let ex_hi = get(RNG_HI_BASE + li)
+      let mut nlo = old_lo
+      let mut nhi = old_hi
+      if ex_lo < old_lo {
+        nlo = if iter == 0 { ex_lo } else { I32_MIN }
+        changed = 1
+      }
+      if ex_hi > old_hi {
+        nhi = if iter == 0 { ex_hi } else { I32_MAX }
+        changed = 1
+      }
+      put(RNG_LO_BASE + li, nlo)
+      put(RNG_HI_BASE + li, nhi)
+      li = li + 1
+    }
+    iter = iter + 1
+    if changed == 0 { iter = 99 }
+  }
+  // If still not converged after 5 iterations or body contains continue, widen all locals modified in loop to [I32_MIN, I32_MAX]
+  if iter < 99 || loop_has_continue(body) != 0 {
+    let mut li = 0
+    while li < nloc { put(RNG_MOD_BASE + li, 0) li = li + 1 }
+    rng_mark_mod_locs(body)
+    rng_mark_mod_locs(cond)
+    li = 0
+    while li < nloc {
+      if get(RNG_MOD_BASE + li) != 0 {
+        put(RNG_LO_BASE + li, I32_MIN)
+        put(RNG_HI_BASE + li, I32_MAX)
+      }
+      li = li + 1
+    }
+  }
+  // Save converged loop-header env at dep + 1, then run final commit pass (if outer commit == 1)
+  rng_save_env(dep + 1, nloc)
+  put(136, saved_commit)
+  put(135, dep + 2)
+  rng_eval_expr(cond)
+  rng_narrow_cond(cond, 0)
+  rng_eval_stmt(body)
+  // Post-loop env is header env narrowed by !cond (since exit always fails cond unless break)
+  rng_restore_env(dep + 1, nloc)
+  // Check for break inside body — if break exists, stay at header env (sound!)
+  if loop_has_break(body) == 0 {
+    rng_narrow_cond(cond, 1)
+  }
+  put(135, dep)
+  return 0
+}
+fn loop_has_continue(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_CONTINUE { return 1 }
+  if k == NK_WHILE { return 0 }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_continue(get(LIST_BASE + ls + i)) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_IF {
+    return loop_has_continue(ast_b(n)) != 0 || loop_has_continue(ast_c(n)) != 0
+  }
+  if k == NK_MATCH {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_continue(ast_c(get(LIST_BASE + ls + i))) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  return 0
+}
+fn loop_has_break(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_BREAK { return 1 }
+  if k == NK_WHILE { return 0 } // inner break only exits inner loop
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_break(get(LIST_BASE + ls + i)) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_IF {
+    return loop_has_break(ast_b(n)) != 0 || loop_has_break(ast_c(n)) != 0
+  }
+  if k == NK_MATCH {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_break(ast_c(get(LIST_BASE + ls + i))) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  return 0
+}
+fn rng_eval_stmt(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE { return 0 }
+  if k == NK_LET {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    rng_eval_expr(rhs)
+    if s >= 0 && s < 512 {
+      put(RNG_LO_BASE + s, get(137))
+      put(RNG_HI_BASE + s, get(138))
+      if loc_mut(s) == 0 && ast_k(rhs) == NK_BINOP && ast_a(rhs) == 2 && ast_k(ast_b(rhs)) == NK_LOCAL && ast_k(ast_c(rhs)) == NK_INT && ast_a(ast_c(rhs)) == 1 {
+        put(RNG_SUB1_BASE + s, ast_a(ast_b(rhs)))
+      } else {
+        put(RNG_SUB1_BASE + s, -1)
+      }
+    }
+    return 0
+  }
+  if k == NK_ASSIGN {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    rng_eval_expr(rhs)
+    if s >= 0 && s < 512 {
+      put(RNG_LO_BASE + s, get(137))
+      put(RNG_HI_BASE + s, get(138))
+      put(RNG_SUB1_BASE + s, -1)
+    }
+    return 0
+  }
+  if k == NK_FIELD_ASSIGN {
+    rng_eval_expr(ast_a(n))
+    return rng_eval_expr(ast_c(n))
+  }
+  if k == NK_IF { return rng_eval_if(n) }
+  if k == NK_WHILE { return rng_eval_while(n) }
+  if k == NK_MATCH { return rng_eval_match(n) }
+  if k == NK_BLOCK { return rng_eval_block(n) }
+  if k == NK_GEIS {
+    rng_eval_expr(ast_a(n))
+    return rng_narrow_cond(ast_a(n), 0)
+  }
+  if k == NK_RETURN {
+    if ast_a(n) >= 0 { rng_eval_expr(ast_a(n)) }
+    return 0
+  }
+  return rng_eval_expr(n)
+}
+fn rng_eval_block(n: Int) -> Int {
+  let ls = ast_a(n)
+  let cnt = ast_b(n)
+  let mut i = 0
+  while i < cnt {
+    rng_eval_stmt(get(LIST_BASE + ls + i))
+    i = i + 1
+  }
+  return 0
+}
+fn rng_clear_nodes(ncnt: Int) -> Int {
+  let mut i = 0
+  while i < ncnt {
+    put(NODE_OVF_BASE + i, 0)
+    put(NODE_LLO_BASE + i, I32_MIN)
+    put(NODE_LHI_BASE + i, I32_MAX)
+    i = i + 1
+  }
+  return 0
+}
+fn rng_analyze_fn(body: Int) -> Int {
+  rng_clear_nodes(get(50))
+  rng_reset_env(get(29))
+  put(135, 0)
+  put(136, 1)
+  return rng_eval_block(body)
+}
+
+// Compute exact zero-shift magic multiplier `m = ceil(2^32 / d)` for d >= 3 (non-pow2).
+// Returns 1 if exact for all 0 <= a <= safe_hi (writes m -> cell 140, safe_hi -> cell 141), else 0.
+fn u32_mul(a: Int, b: Int) -> Int {
+  let mut acc = 0
+  let mut x = a
+  let mut y = b
+  while y != 0 {
+    if (y & 1) != 0 { acc = u32_add(acc, x) }
+    x = x << 1
+    y = shr(y, 1)
+  }
+  return acc
+}
+fn rng_magic_u32(d: Int) -> Int {
+  if d < 3 || d > 1073741823 || (d & (d - 1)) == 0 { return 0 }
+  u32_divrem(-1, d)
+  let q = get(60)
+  let r = get(61)
+  let m = u32_add(q, 1)
+  if m <= 0 { return 0 } // must fit positive signed imm32
+  let e = d - (r + 1)
+  if e <= 0 || e >= d { return 0 }
+  let dm1_m = u32_mul(d - 1, m)
+  let budget = u32_sub(-1, dm1_m)
+  u32_divrem(budget, e)
+  let max_q = get(60)
+  let mut safe_hi = I32_MAX
+  if max_q >= 0 && can_mul_i32(max_q, d) != 0 {
+    let p = max_q * d
+    if can_add_i32(p, d - 1) != 0 {
+      safe_hi = p + (d - 1)
+    }
+  }
+  put(140, m)
+  put(141, safe_hi)
+  return 1
+}
+
+// ============================================================================
+// Non-Escaping Fresh f64 Handle Provenance (100% sound unaliasing proof)
+// ============================================================================
+fn f64_prov_taint(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_LOCAL {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 { put(F64_PROV_BASE + s, 2) }
+    return 0
+  }
+  if k == NK_INT || k == NK_STR || k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE { return 0 }
+  if k == NK_UNOP { return f64_prov_taint(ast_b(n)) }
+  if k == NK_BINOP { f64_prov_taint(ast_b(n)) return f64_prov_taint(ast_c(n)) }
+  if k == NK_FIELD || k == NK_GEIS || k == NK_RETURN { return f64_prov_taint(ast_a(n)) }
+  if k == NK_LET || k == NK_ASSIGN { return f64_prov_taint(ast_b(n)) }
+  if k == NK_FIELD_ASSIGN { f64_prov_taint(ast_a(n)) return f64_prov_taint(ast_c(n)) }
+  if k == NK_CALL || k == NK_ENUM_CTOR {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { f64_prov_taint(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_STRUCT_CTOR {
+    let ls = ast_c(n)
+    let pairs = ast_d(n)
+    let mut i = 0
+    while i < pairs { f64_prov_taint(get(LIST_BASE + ls + i * 2 + 1)) i = i + 1 }
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { f64_prov_taint(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    f64_prov_taint(ast_a(n))
+    f64_prov_taint(ast_b(n))
+    return f64_prov_taint(ast_c(n))
+  }
+  if k == NK_WHILE {
+    f64_prov_taint(ast_a(n))
+    return f64_prov_taint(ast_b(n))
+  }
+  if k == NK_MATCH {
+    f64_prov_taint(ast_a(n))
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { f64_prov_taint(ast_c(get(LIST_BASE + ls + i))) i = i + 1 }
+    return 0
+  }
+  return 0
+}
+fn f64_prov_scan(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_STR || k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE { return 0 }
+  if k == NK_LOCAL {
+    // Direct use outside r4_f64_* call argument escapes this local!
+    let s = ast_a(n)
+    if s >= 0 && s < 512 { put(F64_PROV_BASE + s, 2) }
+    return 0
+  }
+  if k == NK_LET {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    if s >= 0 && s < 512 && loc_mut(s) == 0 && ast_k(rhs) == NK_CALL && ast_a(rhs) == 1 {
+      let lc = match_r4_f64_lifecycle(ast_b(rhs))
+      if lc == 1 || lc == 2 {
+        if get(F64_PROV_BASE + s) == 0 { put(F64_PROV_BASE + s, 1) }
+        if lc == 2 { f64_prov_scan(get(LIST_BASE + ast_c(rhs))) }
+        return 0
+      }
+    }
+    return f64_prov_scan(rhs)
+  }
+  if k == NK_ASSIGN {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 { put(F64_PROV_BASE + s, 2) }
+    return f64_prov_scan(ast_b(n))
+  }
+  if k == NK_CALL {
+    if ast_a(n) == 1 {
+      let intr = match_r4_intrinsic(ast_b(n))
+      let lc = match_r4_f64_lifecycle(ast_b(n))
+      if (intr >= 10 && intr <= 19) || lc == 3 {
+        let ls = ast_c(n)
+        let cnt = ast_d(n)
+        let mut i = 0
+        while i < cnt {
+          let arg = get(LIST_BASE + ls + i)
+          if ast_k(arg) != NK_LOCAL { f64_prov_scan(arg) }
+          // Note: r4_f64_free is allowed on fresh f64 handles if AFTER loops (checked separately per loop)!
+          i = i + 1
+        }
+        return 0
+      }
+    }
+    // Any other call (user, vec_push, unknown extern, etc.) escapes all args!
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { f64_prov_taint(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_UNOP { return f64_prov_scan(ast_b(n)) }
+  if k == NK_BINOP { f64_prov_scan(ast_b(n)) return f64_prov_scan(ast_c(n)) }
+  if k == NK_FIELD || k == NK_GEIS || k == NK_RETURN { return f64_prov_scan(ast_a(n)) }
+  if k == NK_FIELD_ASSIGN { f64_prov_taint(ast_a(n)) return f64_prov_taint(ast_c(n)) }
+  if k == NK_ENUM_CTOR {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { f64_prov_taint(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_STRUCT_CTOR {
+    let ls = ast_c(n)
+    let pairs = ast_d(n)
+    let mut i = 0
+    while i < pairs { f64_prov_taint(get(LIST_BASE + ls + i * 2 + 1)) i = i + 1 }
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { f64_prov_scan(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    f64_prov_scan(ast_a(n))
+    f64_prov_scan(ast_b(n))
+    return f64_prov_scan(ast_c(n))
+  }
+  if k == NK_WHILE {
+    f64_prov_scan(ast_a(n))
+    return f64_prov_scan(ast_b(n))
+  }
+  if k == NK_MATCH {
+    f64_prov_scan(ast_a(n))
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt { f64_prov_scan(ast_c(get(LIST_BASE + ls + i))) i = i + 1 }
+    return 0
+  }
+  return 0
+}
+fn f64_prov_analyze_fn(body: Int, pcnt: Int) -> Int {
+  let nloc = get(29)
+  let mut i = 0
+  while i < nloc {
+    put(F64_PROV_BASE + i, if i < pcnt { 2 } else { 0 })
+    i = i + 1
+  }
+  if get(164) != 0 {
+    f64_prov_scan(body)
+  }
+  return 0
+}
+fn expr_calls_f64_free(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_CALL {
+    if ast_a(n) == 1 && match_r4_f64_lifecycle(ast_b(n)) == 3 { return 1 }
+    if ast_a(n) == 0 { return 1 } // conservative: user call might free
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      if expr_calls_f64_free(get(LIST_BASE + ls + i)) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      if expr_calls_f64_free(get(LIST_BASE + ls + i)) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_IF {
+    return expr_calls_f64_free(ast_b(n)) != 0 || expr_calls_f64_free(ast_c(n)) != 0 || expr_calls_f64_free(ast_a(n)) != 0
+  }
+  if k == NK_WHILE {
+    return expr_calls_f64_free(ast_a(n)) != 0 || expr_calls_f64_free(ast_b(n)) != 0
+  }
+  if k == NK_LET || k == NK_ASSIGN { return expr_calls_f64_free(ast_b(n)) }
+  return 0
+}
+
+// ============================================================================
 // OPTIMIZATION PASS 1B: AST-Level Small User-Function Inlining
 // ============================================================================
 
@@ -3198,16 +4259,24 @@ fn analyze_ast(n: Int, loop_w: Int) -> Int {
   }
   if k == NK_FIELD {
     put(41, 0) // calls r4_get32
+    put(151, 1)
     return analyze_ast(ast_a(n), loop_w)
   }
   if k == NK_FIELD_ASSIGN {
     put(41, 0) // calls r4_set32
+    put(151, 1)
     analyze_ast(ast_a(n), loop_w)
     return analyze_ast(ast_c(n), loop_w)
   }
   if k == NK_CALL {
     if ast_a(n) != 2 { put(41, 0) } // user or extern call => non-leaf
     if ast_a(n) == 0 { put(62, 1) } // user call => may deepen Runelle call stack
+    if ast_a(n) == 1 {
+      let intr = match_r4_intrinsic(ast_b(n))
+      if intr >= 1 && intr <= 5 { put(151, 1) }
+      if intr >= 10 && intr <= 19 { put(164, 1) }
+      if match_r4_f64_lifecycle(ast_b(n)) != 0 { put(164, 1) }
+    }
     let ls = ast_c(n)
     let cnt = ast_d(n)
     let mut i = 0
@@ -3373,8 +4442,15 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
 
   let cache_slots = if get(78) != 0 { 12 } else { 0 } // 6 entries x 16 B = 96 B (12 x 8 B)
   let cache_base = if cache_slots > 0 { 0 - ((saved_cnt + stack_cnt + 2) * 8) } else { 0 }
-  let has_frame = if is_leaf == 0 || stack_cnt > 0 || pcnt > 6 || cache_slots > 0 { 1 } else { 0 }
-  let total_slots = saved_cnt + stack_cnt + cache_slots
+  let bb_hc_slots = if get(151) != 0 { 4 } else { 0 } // 2 entries x 16 B = 32 B
+  let bb_hc_base = if bb_hc_slots > 0 { 0 - ((saved_cnt + stack_cnt + cache_slots + 2) * 8) } else { 0 }
+  let xmm_ptr_slots = if get(164) != 0 { 6 } else { 0 } // 6 x 8 B ptrs
+  let xmm_ptr_base = if xmm_ptr_slots > 0 { 0 - ((saved_cnt + stack_cnt + cache_slots + bb_hc_slots + 1) * 8) } else { 0 }
+  let vbuf_slots = if get(78) != 0 { 4 } else { 0 } // 4 x 8 B fallback ptrs
+  let vbuf_base = if vbuf_slots > 0 { 0 - ((saved_cnt + stack_cnt + cache_slots + bb_hc_slots + xmm_ptr_slots + 1) * 8) } else { 0 }
+  let extra_slots = cache_slots + bb_hc_slots + xmm_ptr_slots + vbuf_slots
+  let has_frame = if is_leaf == 0 || stack_cnt > 0 || pcnt > 6 || extra_slots > 0 { 1 } else { 0 }
+  let total_slots = saved_cnt + stack_cnt + extra_slots
   let total_aligned = ((total_slots + 1) / 2) * 16
   let frame_sub = if has_frame != 0 { total_aligned - saved_cnt * 8 } else { 0 }
 
@@ -3385,6 +4461,9 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
   put(56, if has_user_call != 0 { 1 } else { 0 })
   put(57, stack_cnt)
   put(76, cache_base)
+  put(143, bb_hc_base)
+  put(171, xmm_ptr_base)
+  put(177, vbuf_base)
   return 0
 }
 
@@ -3790,8 +4869,83 @@ fn u32_divrem(a: Int, d: Int) -> Int {
   return q
 }
 
-// Exact signed constant-divisor strength reduction for ALL d (eax = dividend, op: 4=/, 5=%)
-fn emit_const_div_rem(op: Int, d: Int) -> Int {
+fn emit_imul_r64_r64_i(dst: Int, src: Int, imm: Int) -> Int {
+  emit_rex(1, dst, src)
+  eb(105)
+  emit_modrm_reg(dst, src)
+  return e32(imm)
+}
+fn emit_shr_r64_i(dst: Int, imm: Int) -> Int {
+  emit_rex(1, 0, dst)
+  eb(193)
+  emit_modrm_reg(5, dst)
+  return eb(imm & 63)
+}
+fn emit_lea_self_scale(r: Int, ss: Int) -> Int {
+  // lea r32, [r64 + r64*(1<<ss)], requires (r & 7) != 4
+  if r >= 8 { eb(71) } // 0x47: R=1, X=1, B=1
+  eb(141)
+  if (r & 7) == 5 {
+    eb(68 | ((r & 7) << 3))
+    eb((ss << 6) | ((r & 7) << 3) | (r & 7))
+    return eb(0)
+  }
+  eb(4 | ((r & 7) << 3))
+  return eb((ss << 6) | ((r & 7) << 3) | (r & 7))
+}
+fn emit_lea_r_disp(dst: Int, base: Int, disp: Int) -> Int {
+  emit_rex(0, dst, base)
+  eb(141)
+  if disp >= -128 && disp <= 127 {
+    eb(64 | ((dst & 7) << 3) | (base & 7))
+    return eb(disp & 255)
+  }
+  eb(128 | ((dst & 7) << 3) | (base & 7))
+  return e32(disp)
+}
+fn emit_cmovge_rr(dst: Int, src: Int) -> Int {
+  emit_rex(0, dst, src)
+  eb2(15, 77)
+  return emit_modrm_reg(dst, src)
+}
+fn emit_cmov_rem_step(d: Int) -> Int {
+  emit_lea_r_disp(1, 0, 0 - d)
+  emit_alu_ri(7, 0, d)
+  return emit_cmovge_rr(0, 1)
+}
+fn emit_mul_imm_fast(dst: Int, imm: Int, novf: Int) -> Int {
+  if novf == 0 {
+    if imm == 2 { emit_alu_rr(0, dst, dst) return emit_jo_trap3() }
+    if imm == -1 { emit_rex(0, 0, dst) eb2(247, 216 | (dst & 7)) return emit_jo_trap3() }
+    emit_imul_rri(dst, dst, imm)
+    return emit_jo_trap3()
+  }
+  if imm == 0 { return emit_mov_ri(dst, 0) }
+  if imm == 1 { return 0 }
+  if imm == -1 { emit_rex(0, 0, dst) return eb2(247, 216 | (dst & 7)) }
+  if imm == 2 { return emit_alu_rr(0, dst, dst) }
+  if imm == 4 { return emit_shift_ri(4, dst, 2) }
+  if imm == 8 { return emit_shift_ri(4, dst, 3) }
+  if imm == 16 { return emit_shift_ri(4, dst, 4) }
+  if imm == 32 { return emit_shift_ri(4, dst, 5) }
+  if imm == 3 && (dst & 7) != 4 { return emit_lea_self_scale(dst, 1) }
+  if imm == 5 && (dst & 7) != 4 { return emit_lea_self_scale(dst, 2) }
+  if imm == 9 && (dst & 7) != 4 { return emit_lea_self_scale(dst, 3) }
+  if imm == 17 && dst == 0 {
+    emit_mov_rr(1, 0)
+    emit_shift_ri(4, 0, 4)
+    return emit_alu_rr(0, 0, 1)
+  }
+  if imm == 7 && dst == 0 {
+    emit_mov_rr(1, 0)
+    emit_shift_ri(4, 0, 3)
+    return emit_alu_rr(5, 0, 1)
+  }
+  return emit_imul_rri(dst, dst, imm)
+}
+
+// Range-aware constant-divisor strength reduction (eax = dividend, op: 4=/, 5=%, proven [lo, hi])
+fn emit_const_div_rem_r(op: Int, d: Int, lo: Int, hi: Int) -> Int {
   peep_reset()
   if d == 0 {
     return emit_jmp_to(get(25))
@@ -3814,6 +4968,10 @@ fn emit_const_div_rem(op: Int, d: Int) -> Int {
     let mut k = 0
     let mut tmp = d
     while tmp > 1 { tmp = shr(tmp, 1) k = k + 1 }
+    if lo >= 0 {
+      if op == 4 { return emit_shift_ri(5, 0, k) } // shr eax, k (zero sign fixup!)
+      return emit_alu_ri(4, 0, d - 1)              // and eax, d-1
+    }
     eb(153) // cdq
     emit_shift_ri(5, 2, 32 - k) // shr edx, 32-k
     eb2(1, 208) // add eax, edx
@@ -3822,6 +4980,46 @@ fn emit_const_div_rem(op: Int, d: Int) -> Int {
     }
     emit_alu_ri(4, 0, d - 1) // and eax, d-1
     return eb2(41, 208)      // sub eax, edx
+  }
+  // Non-negative fast paths for positive d >= 3:
+  if d >= 3 && lo >= 0 {
+    if hi < d {
+      if op == 4 { return emit_mov_ri(0, 0) }
+      return 0
+    }
+    if can_mul_i32(d, 2) != 0 && hi < d * 2 {
+      if op == 4 {
+        emit_alu_ri(7, 0, d)
+        return emit_setcc_eax(13) // setge al; movzx eax, al
+      }
+      return emit_cmov_rem_step(d)
+    }
+    if op == 5 && can_mul_i32(d, 3) != 0 && hi < d * 3 {
+      emit_cmov_rem_step(d)
+      return emit_cmov_rem_step(d)
+    }
+    // Zero-shift 64-bit magic multiply when exact for [0, hi]!
+    if rng_magic_u32(d) != 0 && hi <= get(141) {
+      let m = get(140)
+      if op == 4 {
+        emit_imul_r64_r64_i(0, 0, m) // imul rax, rax, m
+        return emit_shr_r64_i(0, 32) // shr rax, 32
+      }
+      emit_imul_r64_r64_i(2, 0, m)   // imul rdx, rax, m
+      emit_shr_r64_i(2, 32)          // shr rdx, 32 (edx = q)
+      if d == 3 { emit_lea_self_scale(2, 1) }
+      else if d == 5 { emit_lea_self_scale(2, 2) }
+      else if d == 9 { emit_lea_self_scale(2, 3) }
+      else if d == 7 {
+        emit_mov_rr(1, 2)
+        emit_shift_ri(4, 1, 3)
+        emit_alu_rr(5, 1, 2)
+        return emit_alu_rr(5, 0, 1)
+      } else {
+        emit_imul_rri(2, 2, d)
+      }
+      return emit_alu_rr(5, 0, 2)    // sub eax, edx
+    }
   }
   // General Hacker's Delight Fig. 10-1 signed magic-multiplier for ALL positive d >= 3!
   if d >= 3 {
@@ -3850,18 +5048,31 @@ fn emit_const_div_rem(op: Int, d: Int) -> Int {
     let sh = p - 32
     let addx = if magic < 0 { 1 } else { 0 }
 
-    eb2(137, 193)           // mov ecx, eax
-    eb(186) e32(magic)      // mov edx, magic
-    eb2(247, 234)           // imul edx (edx:eax = signed eax * magic)
-    if addx != 0 { eb2(1, 202) } // add edx, ecx
-    if sh > 0 { emit_shift_ri(7, 2, sh) } // sar edx, sh
-    eb2(137, 200)           // mov eax, ecx
-    emit_shift_ri(7, 0, 31) // sar eax, 31
-    eb2(41, 194)            // sub edx, eax (edx = q)
+    if addx == 0 {
+      eb2(137, 193)           // mov ecx, eax
+      eb3(72, 99, 192)        // movsxd rax, eax
+      emit_imul_r64_r64_i(2, 0, magic) // imul rdx, rax, magic
+      emit_rex(1, 0, 2) eb(193) emit_modrm_reg(7, 2) eb(32 + sh) // sar rdx, 32+sh
+      eb2(137, 200)           // mov eax, ecx
+      emit_shift_ri(7, 0, 31) // sar eax, 31
+      eb2(41, 194)            // sub edx, eax (edx = q)
+    } else {
+      eb2(137, 193)           // mov ecx, eax
+      eb(186) e32(magic)      // mov edx, magic
+      eb2(247, 234)           // imul edx (edx:eax = signed eax * magic)
+      eb2(1, 202)             // add edx, ecx
+      if sh > 0 { emit_shift_ri(7, 2, sh) } // sar edx, sh
+      eb2(137, 200)           // mov eax, ecx
+      emit_shift_ri(7, 0, 31) // sar eax, 31
+      eb2(41, 194)            // sub edx, eax (edx = q)
+    }
     if op == 4 {
       return eb2(137, 208)  // mov eax, edx
     }
-    emit_imul_rri(2, 2, d)  // imul edx, edx, d
+    if d == 3 { emit_lea_self_scale(2, 1) }
+    else if d == 5 { emit_lea_self_scale(2, 2) }
+    else if d == 9 { emit_lea_self_scale(2, 3) }
+    else { emit_imul_rri(2, 2, d) }
     eb2(41, 209)            // sub ecx, edx
     return eb2(137, 200)    // mov eax, ecx
   }
@@ -3870,6 +5081,9 @@ fn emit_const_div_rem(op: Int, d: Int) -> Int {
   eb3(153, 247, 249) // cdq; idiv ecx
   if op == 5 { eb2(137, 208) } // mov eax, edx
   return 0
+}
+fn emit_const_div_rem(op: Int, d: Int) -> Int {
+  return emit_const_div_rem_r(op, d, I32_MIN, I32_MAX)
 }
 
 // Runtime checked division/modulo: eax = lhs, ecx = rhs
@@ -3885,19 +5099,14 @@ fn emit_checked_idiv(op: Int) -> Int {
 }
 
 // Apply binary op (eax = lhs, rhs = simple NK_INT or NK_LOCAL)
-fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
+fn emit_eax_binop_simple_r(op: Int, rhs: Int, novf: Int, llo: Int, lhi: Int) -> Int {
   peep_reset()
   if ast_k(rhs) == NK_INT {
     let imm = ast_a(rhs)
-    if op == 1 { emit_alu_ri(0, 0, imm) return emit_jo_trap3() }
-    if op == 2 { emit_alu_ri(5, 0, imm) return emit_jo_trap3() }
-    if op == 3 {
-      if imm == 2 { eb2(1, 192) return emit_jo_trap3() }
-      if imm == -1 { eb2(247, 216) return emit_jo_trap3() }
-      emit_imul_rri(0, 0, imm)
-      return emit_jo_trap3()
-    }
-    if op == 4 || op == 5 { return emit_const_div_rem(op, imm) }
+    if op == 1 { emit_alu_ri(0, 0, imm) if novf == 0 { return emit_jo_trap3() } return 0 }
+    if op == 2 { emit_alu_ri(5, 0, imm) if novf == 0 { return emit_jo_trap3() } return 0 }
+    if op == 3 { return emit_mul_imm_fast(0, imm, novf) }
+    if op == 4 || op == 5 { return emit_const_div_rem_r(op, imm, llo, lhi) }
     if op == 6 { return emit_alu_ri(4, 0, imm) }
     if op == 7 { return emit_alu_ri(1, 0, imm) }
     if op == 8 { return emit_alu_ri(6, 0, imm) }
@@ -3910,9 +5119,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
   let slot = ast_a(rhs)
   let r = loc_reg(slot)
   if r >= 0 {
-    if op == 1 { emit_alu_rr(0, 0, r) return emit_jo_trap3() }
-    if op == 2 { emit_alu_rr(5, 0, r) return emit_jo_trap3() }
-    if op == 3 { emit_imul_rr(0, r) return emit_jo_trap3() }
+    if op == 1 { emit_alu_rr(0, 0, r) if novf == 0 { return emit_jo_trap3() } return 0 }
+    if op == 2 { emit_alu_rr(5, 0, r) if novf == 0 { return emit_jo_trap3() } return 0 }
+    if op == 3 { emit_imul_rr(0, r) if novf == 0 { return emit_jo_trap3() } return 0 }
     if op == 4 || op == 5 { emit_mov_rr(1, r) return emit_checked_idiv(op) }
     if op == 6 { return emit_alu_rr(4, 0, r) }
     if op == 7 { return emit_alu_rr(1, 0, r) }
@@ -3924,9 +5133,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
     return emit_setcc_eax(cmp_op_to_cc(op))
   }
   let disp = loc_disp(slot)
-  if op == 1 { emit_alu_rm(0, 0, disp) return emit_jo_trap3() }
-  if op == 2 { emit_alu_rm(5, 0, disp) return emit_jo_trap3() }
-  if op == 3 { emit_imul_rm(0, disp) return emit_jo_trap3() }
+  if op == 1 { emit_alu_rm(0, 0, disp) if novf == 0 { return emit_jo_trap3() } return 0 }
+  if op == 2 { emit_alu_rm(5, 0, disp) if novf == 0 { return emit_jo_trap3() } return 0 }
+  if op == 3 { emit_imul_rm(0, disp) if novf == 0 { return emit_jo_trap3() } return 0 }
   if op == 4 || op == 5 { emit_load_rbp(1, disp) return emit_checked_idiv(op) }
   if op == 6 { return emit_alu_rm(4, 0, disp) }
   if op == 7 { return emit_alu_rm(1, 0, disp) }
@@ -3937,12 +5146,15 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
   emit_alu_rm(7, 0, disp)
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
+fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
+  return emit_eax_binop_simple_r(op, rhs, 0, I32_MIN, I32_MAX)
+}
 
-fn emit_eax_binop_ecx(op: Int) -> Int {
+fn emit_eax_binop_ecx_r(op: Int, novf: Int) -> Int {
   peep_reset()
-  if op == 1 { eb2(1, 200) return emit_jo_trap3() }
-  if op == 2 { eb2(41, 200) return emit_jo_trap3() }
-  if op == 3 { eb3(15, 175, 193) return emit_jo_trap3() }
+  if op == 1 { eb2(1, 200) if novf == 0 { return emit_jo_trap3() } return 0 }
+  if op == 2 { eb2(41, 200) if novf == 0 { return emit_jo_trap3() } return 0 }
+  if op == 3 { eb3(15, 175, 193) if novf == 0 { return emit_jo_trap3() } return 0 }
   if op == 4 || op == 5 { return emit_checked_idiv(op) }
   if op == 6 { return eb2(33, 200) }
   if op == 7 { return eb2(9, 200) }
@@ -3952,6 +5164,9 @@ fn emit_eax_binop_ecx(op: Int) -> Int {
   if op == 11 { return eb2(211, 232) }
   eb2(57, 200)
   return emit_setcc_eax(cmp_op_to_cc(op))
+}
+fn emit_eax_binop_ecx(op: Int) -> Int {
+  return emit_eax_binop_ecx_r(op, 0)
 }
 
 fn emit_test_node_imm(val: Int, imm: Int) -> Int {
@@ -4118,8 +5333,12 @@ fn emit_cmp_flags(op: Int, l: Int, r: Int) -> Int {
       return swap_cc(cc)
     }
   }
-  // General fallback: push lhs, eval rhs, cmp
+  // General fallback: try rhs->ecx before push lhs, eval rhs, cmp
   emit_expr(l)
+  if try_emit_rhs_to_ecx(r) != 0 {
+    eb2(57, 200) // cmp eax, ecx
+    return cc
+  }
   emit_push_rax()
   emit_expr(r)
   emit_mov_rr(1, 0)
@@ -4561,7 +5780,584 @@ fn node_cache_entry(n: Int, kind: Int) -> Int {
   return -1
 }
 
+// ============================================================================
+// Step 2: BB Handle CSE, SSE2/XMM Hoisting, Pure-Int Pool & Loop Versioning
+// ============================================================================
+
+fn emit_rex3(w: Int, r: Int, x: Int, b: Int) -> Int {
+  let mut rex = 64
+  if w != 0 { rex = rex | 8 }
+  if r >= 8 { rex = rex | 4 }
+  if x >= 8 { rex = rex | 2 }
+  if b >= 8 { rex = rex | 1 }
+  if rex != 64 { eb(rex) }
+  return 0
+}
+fn emit_mov_r32_mem_idx(dst: Int, ptr: Int, idx: Int, ss: Int) -> Int {
+  // mov dst, [ptr + idx*(1<<ss)]; caller ensures ptr&7 < 4 and idx != 4
+  emit_rex3(0, dst, idx, ptr)
+  eb(139)
+  eb(4 | ((dst & 7) << 3))
+  return eb((ss << 6) | ((idx & 7) << 3) | (ptr & 7))
+}
+fn emit_movzx_r32_mem8_idx(dst: Int, ptr: Int, idx: Int) -> Int {
+  emit_rex3(0, dst, idx, ptr)
+  eb2(15, 182)
+  eb(4 | ((dst & 7) << 3))
+  return eb(((idx & 7) << 3) | (ptr & 7))
+}
+fn emit_store_mem32_idx(ptr: Int, idx: Int, src: Int, ss: Int) -> Int {
+  emit_rex3(0, src, idx, ptr)
+  eb(137)
+  eb(4 | ((src & 7) << 3))
+  return eb((ss << 6) | ((idx & 7) << 3) | (ptr & 7))
+}
+fn emit_store_mem8_idx(ptr: Int, idx: Int, src: Int) -> Int {
+  emit_rex3(0, src, idx, ptr)
+  eb(136)
+  eb(4 | ((src & 7) << 3))
+  return eb(((idx & 7) << 3) | (ptr & 7))
+}
+fn emit_mov_r32_mem_disp(dst: Int, ptr: Int, disp: Int) -> Int {
+  emit_rex3(0, dst, 0, ptr)
+  eb(139)
+  if disp == 0 { return eb(((dst & 7) << 3) | (ptr & 7)) }
+  if disp >= -128 && disp <= 127 {
+    eb(64 | ((dst & 7) << 3) | (ptr & 7))
+    return eb(disp & 255)
+  }
+  eb(128 | ((dst & 7) << 3) | (ptr & 7))
+  return e32(disp)
+}
+fn emit_store_mem32_disp(ptr: Int, disp: Int, src: Int) -> Int {
+  emit_rex3(0, src, 0, ptr)
+  eb(137)
+  if disp == 0 { return eb(((src & 7) << 3) | (ptr & 7)) }
+  if disp >= -128 && disp <= 127 {
+    eb(64 | ((src & 7) << 3) | (ptr & 7))
+    return eb(disp & 255)
+  }
+  eb(128 | ((src & 7) << 3) | (ptr & 7))
+  return e32(disp)
+}
+fn emit_lea_r64_base_off(dst: Int, ptr: Int, off_reg: Int, ss: Int) -> Int {
+  emit_rex3(1, dst, off_reg, ptr)
+  eb(141)
+  eb(4 | ((dst & 7) << 3))
+  return eb((ss << 6) | ((off_reg & 7) << 3) | (ptr & 7))
+}
+fn emit_lea_r64_base_imm(dst: Int, ptr: Int, disp: Int) -> Int {
+  emit_rex3(1, dst, 0, ptr)
+  eb(141)
+  if disp >= -128 && disp <= 127 {
+    eb(64 | ((dst & 7) << 3) | (ptr & 7))
+    return eb(disp & 255)
+  }
+  eb(128 | ((dst & 7) << 3) | (ptr & 7))
+  return e32(disp)
+}
+fn emit_sse_rr(pfx: Int, op: Int, dst_x: Int, src_x: Int) -> Int {
+  eb(pfx)
+  emit_rex3(0, dst_x, 0, src_x)
+  eb2(15, op)
+  return emit_modrm_reg(dst_x, src_x)
+}
+fn emit_movsd_x_mem(dst_x: Int, ptr: Int) -> Int {
+  eb(242)
+  emit_rex3(0, dst_x, 0, ptr)
+  eb2(15, 16)
+  return eb(((dst_x & 7) << 3) | (ptr & 7))
+}
+fn emit_movsd_mem_x(ptr: Int, src_x: Int) -> Int {
+  eb(242)
+  emit_rex3(0, src_x, 0, ptr)
+  eb2(15, 17)
+  return eb(((src_x & 7) << 3) | (ptr & 7))
+}
+fn emit_movsd_x_idx8(dst_x: Int, base: Int, idx: Int) -> Int {
+  eb(242)
+  emit_rex3(0, dst_x, idx, base)
+  eb2(15, 16)
+  eb(4 | ((dst_x & 7) << 3))
+  return eb(192 | ((idx & 7) << 3) | (base & 7))
+}
+fn emit_movsd_idx8_x(base: Int, idx: Int, src_x: Int) -> Int {
+  eb(242)
+  emit_rex3(0, src_x, idx, base)
+  eb2(15, 17)
+  eb(4 | ((src_x & 7) << 3))
+  return eb(192 | ((idx & 7) << 3) | (base & 7))
+}
+fn emit_cvtsi2sd_xr(dst_x: Int, src_r: Int) -> Int {
+  eb(242)
+  emit_rex3(0, dst_x, 0, src_r)
+  eb2(15, 42)
+  return emit_modrm_reg(dst_x, src_r)
+}
+
+// --- BB Handle Validation CSE (2 entries at [rbp + cell 143]) ---
+fn bb_hc_clear() -> Int {
+  put(142, 0)
+  return 0
+}
+fn bb_hc_invalidate(slot: Int) -> Int {
+  let cnt = get(142)
+  let mut i = 0
+  while i < cnt {
+    if get(BB_HC_SLOT + i) == slot {
+      put(BB_HC_SLOT + i, -1)
+    }
+    i = i + 1
+  }
+  return 0
+}
+fn bb_hc_find(slot: Int) -> Int {
+  let cnt = get(142)
+  let mut i = 0
+  while i < cnt {
+    if get(BB_HC_SLOT + i) == slot { return get(BB_HC_DISP + i) }
+    i = i + 1
+  }
+  return 0
+}
+// Caller has handle in edi (preserves esi & edx!). Emits check on miss and returns [rbp+disp].
+fn bb_hc_ensure_slot(slot: Int) -> Int {
+  let hit = bb_hc_find(slot)
+  if hit != 0 { return hit }
+  let base_disp = get(143)
+  if base_disp == 0 || get(146) != 0 { return 0 }
+  let mut idx = get(142)
+  if idx < 2 {
+    put(142, idx + 1)
+  } else {
+    idx = get(165) & 1
+    put(165, idx + 1)
+  }
+  let disp = base_disp - idx * 16
+  emit_r4_slot_check()
+  eb3(77, 139, 8)               // mov r9, [r8]
+  emit_store_rbp64(disp, 9)     // [rbp + disp] = data
+  eb4(65, 139, 72, 8)           // mov ecx, [r8 + 8]
+  emit_store_rbp(disp + 8, 1)   // [rbp + disp + 8] = len
+  put(BB_HC_SLOT + idx, slot)
+  put(BB_HC_DISP + idx, disp)
+  return disp
+}
+
+// --- BB f64 Value Cache (xmm12..xmm15) & Hoisted Fresh f64 Regs (xmm6..xmm11) ---
+fn xmm_find_hoisted_slot(slot: Int) -> Int {
+  let cnt = get(147)
+  let mut i = 0
+  while i < cnt {
+    if get(XMM_SLOT_BASE + i) == slot { return get(XMM_REG_BASE + i) }
+    i = i + 1
+  }
+  return -1
+}
+fn xmm_mark_dirty(slot: Int) -> Int {
+  let cnt = get(147)
+  let mut i = 0
+  while i < cnt {
+    if get(XMM_SLOT_BASE + i) == slot { put(XMM_DIRTY_BASE + i, 1) }
+    i = i + 1
+  }
+  return 0
+}
+fn bb_f64_clear() -> Int {
+  put(148, 0)
+  return 0
+}
+fn bb_f64_find(slot: Int) -> Int {
+  let cnt = get(148)
+  let mut i = 0
+  while i < cnt {
+    if get(BB_F64_SLOT + i) == slot { return get(BB_F64_XMM + i) }
+    i = i + 1
+  }
+  return -1
+}
+fn bb_f64_record(slot: Int, xmm_r: Int) -> Int {
+  let cnt = get(148)
+  let mut i = 0
+  while i < cnt {
+    if get(BB_F64_SLOT + i) == slot {
+      put(BB_F64_XMM + i, xmm_r)
+      return xmm_r
+    }
+    i = i + 1
+  }
+  if cnt < 4 {
+    put(BB_F64_SLOT + cnt, slot)
+    put(BB_F64_XMM + cnt, xmm_r)
+    put(148, cnt + 1)
+  } else {
+    let v = get(149) & 3
+    put(149, v + 1)
+    put(BB_F64_SLOT + v, slot)
+    put(BB_F64_XMM + v, xmm_r)
+  }
+  return xmm_r
+}
+fn bb_f64_inval_except(keep_slot: Int) -> Int {
+  let cnt = get(148)
+  let mut i = 0
+  while i < cnt {
+    if get(BB_F64_SLOT + i) != keep_slot {
+      put(BB_F64_SLOT + i, -1)
+    }
+    i = i + 1
+  }
+  return 0
+}
+// Validate f64 handle in h_reg using hoisted r8=&r4_fast_f64_gen, output slot in out_slot (0=rax or 1=rcx), clobbers r10d!
+// Safe when vbuf pointers are in r10/r11? NO -> use scratch ecx/eax only (preserves r8, r9, r10, r11)!
+fn emit_f64_resolve_hoisted(h_reg: Int, out_slot: Int, tmp_reg: Int) -> Int {
+  emit_test_rr(h_reg, h_reg)
+  emit_jcc_to(14, get(24))                  // jle trap2
+  emit_mov_rr(out_slot, h_reg)
+  emit_alu_ri(4, out_slot, 65535)           // and out_slot, 0xffff
+  emit_mov_rr(tmp_reg, h_reg)
+  emit_shift_ri(5, tmp_reg, 16)
+  emit_shift_ri(4, tmp_reg, 1)
+  emit_alu_ri(1, tmp_reg, 1)
+  // cmp dword ptr [r8 + out_slot*4], tmp_reg
+  emit_rex3(0, tmp_reg, out_slot, 8)
+  eb(57)                                    // cmp [rm], r
+  eb(4 | ((tmp_reg & 7) << 3))
+  eb(128 | ((out_slot & 7) << 3))           // [r8 + out_slot*4]
+  return emit_jcc_to(5, get(24))            // jne trap2
+}
+// Resolve handle node into an XMM reg when inside a hoisted-f64 fast loop (r8=&gen, r9=&f64).
+// Uses eax/ecx/edx ONLY (preserves r8, r9, r10, r11, r12..r15, ebx, esi, edi)!
+fn emit_f64_node_to_xmm_fast(n: Int, fb_xmm: Int, cache_it: Int) -> Int {
+  if ast_k(n) == NK_LOCAL {
+    let s = ast_a(n)
+    let hx = xmm_find_hoisted_slot(s)
+    if hx >= 0 { return hx }
+    let cx = bb_f64_find(s)
+    if cx >= 0 { return cx }
+    emit_load_loc_to(2, s)                  // edx = h
+    emit_f64_resolve_hoisted(2, 0, 1)       // eax = slot (clobbers ecx)
+    emit_movsd_x_idx8(fb_xmm, 9, 0)         // movsd fb_xmm, [r9 + rax*8]
+    if cache_it != 0 { bb_f64_record(s, fb_xmm) }
+    return fb_xmm
+  }
+  emit_expr(n)                              // eax = h
+  emit_mov_rr(2, 0)
+  emit_f64_resolve_hoisted(2, 0, 1)
+  emit_movsd_x_idx8(fb_xmm, 9, 0)
+  return fb_xmm
+}
+// Pick a free BB xmm reg in 12..15 avoiding exclude_a, exclude_b
+fn bb_f64_pick_reg(ex_a: Int, ex_b: Int) -> Int {
+  let mut r = 12
+  while r <= 15 {
+    if r != ex_a && r != ex_b {
+      let mut used = 0
+      let cnt = get(148)
+      let mut i = 0
+      while i < cnt {
+        if get(BB_F64_SLOT + i) >= 0 && get(BB_F64_XMM + i) == r { used = 1 }
+        i = i + 1
+      }
+      if used == 0 { return r }
+    }
+    r = r + 1
+  }
+  let mut r2 = 12
+  while r2 <= 15 {
+    if r2 != ex_a && r2 != ex_b { return r2 }
+    r2 = r2 + 1
+  }
+  return 12
+}
+
+// --- Versioned Buffer Lookup ---
+fn vbuf_find(slot: Int, kind: Int, off_kind: Int, off_val: Int) -> Int {
+  if get(146) == 0 { return -1 }
+  let cnt = get(144)
+  let mut i = 0
+  while i < cnt {
+    if get(VBUF_SLOT_BASE + i) == slot && get(VBUF_KIND_BASE + i) == kind {
+      let ok = get(VBUF_OFF_BASE + i)
+      if ok == off_kind && get(VBUF_HDR_BASE + i) == off_val { return i }
+    }
+    i = i + 1
+  }
+  return -1
+}
+// Match index node against active versioned loop IV (+ optional invariant offset) or masked index.
+// Sets cell 180 = off_kind (0=iv, 1=imm_off, 2=local_off, 3=masked_idx, 4=const_idx), cell 181 = off_val.
+fn vbuf_match_idx(idx_n: Int) -> Int {
+  let iv = get(145)
+  if ast_k(idx_n) == NK_LOCAL {
+    let s = ast_a(idx_n)
+    if get(156) == 0 && s == iv { put(180, 0) put(181, 0) return 1 }
+    if get(156) != 0 && (s == get(157) || s == get(182)) { put(180, 3) put(181, 0) return 1 }
+    return 0
+  }
+  if ast_k(idx_n) == NK_INT && ast_a(idx_n) >= 0 && ast_a(idx_n) < 1024 {
+    put(180, 4)
+    put(181, ast_a(idx_n))
+    return 1
+  }
+  if get(156) == 0 && ast_k(idx_n) == NK_BINOP && ast_a(idx_n) == 1 {
+    let l = ast_b(idx_n)
+    let r = ast_c(idx_n)
+    if ast_k(l) == NK_LOCAL && ast_a(l) == iv {
+      if ast_k(r) == NK_INT && ast_a(r) >= 0 { put(180, 1) put(181, ast_a(r)) return 1 }
+      if ast_k(r) == NK_LOCAL && ast_a(r) != iv { put(180, 2) put(181, ast_a(r)) return 1 }
+    }
+    if ast_k(r) == NK_LOCAL && ast_a(r) == iv {
+      if ast_k(l) == NK_INT && ast_a(l) >= 0 { put(180, 1) put(181, ast_a(l)) return 1 }
+      if ast_k(l) == NK_LOCAL && ast_a(l) != iv { put(180, 2) put(181, ast_a(l)) return 1 }
+    }
+  }
+  return 0
+}
+// Match 2-stmt inlined mem.runelle wrapper: `{ let _t = idx_expr; r4_get8/set8/get32/set32(h, _t[, v]) }`
+// Returns intr (2,3,4,5) if matched, 0 otherwise. Sets cell 183=h_slot, cell 184=val_node, cells 180/181=idx info.
+fn vbuf_match_mem_block(blk: Int) -> Int {
+  if blk < 0 || ast_k(blk) != NK_BLOCK || ast_b(blk) != 2 { return 0 }
+  let ls = ast_a(blk)
+  let s0 = get(LIST_BASE + ls)
+  let s1 = get(LIST_BASE + ls + 1)
+  if ast_k(s0) != NK_LET || ast_k(s1) != NK_CALL || ast_a(s1) != 1 { return 0 }
+  let intr = match_r4_intrinsic(ast_b(s1))
+  if intr < 2 || intr > 5 { return 0 }
+  let ts = ast_a(s0)
+  let sls = ast_c(s1)
+  let h_n = get(LIST_BASE + sls)
+  let idx_n = get(LIST_BASE + sls + 1)
+  if ast_k(h_n) != NK_LOCAL || ast_k(idx_n) != NK_LOCAL || ast_a(idx_n) != ts { return 0 }
+  if vbuf_match_idx(ast_b(s0)) == 0 { return 0 }
+  put(183, ast_a(h_n))
+  if intr == 3 || intr == 5 { put(184, get(LIST_BASE + sls + 2)) } else { put(184, -1) }
+  return intr
+}
+fn vbuf_find_for_op(h_n: Int, is_word: Int, idx_n: Int) -> Int {
+  if get(146) == 0 || ast_k(h_n) != NK_LOCAL { return -1 }
+  let hslot = ast_a(h_n)
+  if vbuf_match_idx(idx_n) == 0 { return -1 }
+  let ok = get(180)
+  let ov = get(181)
+  let want_kind = if ok == 4 { 4 } else if is_word != 0 { 2 } else { 1 }
+  let cnt = get(144)
+  let mut i = 0
+  while i < cnt {
+    if get(VBUF_SLOT_BASE + i) == hslot && get(VBUF_KIND_BASE + i) == want_kind {
+      if ok == 4 {
+        if ov < get(VBUF_HDR_BASE + i) { return i }
+      } else if get(VBUF_OFF_BASE + i) == ok && get(VBUF_HDR_BASE + i) == ov {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+// Match 4-statement inlined vec_get(v, i) / vec_set(v, i, val) block!
+// Returns 1=vec_get, 2=vec_set, 0=no. Sets cell 183=v_slot, cell 184=val_node (if set).
+fn vbuf_match_vec_block(blk: Int, iv_slot: Int) -> Int {
+  if blk < 0 || ast_k(blk) != NK_BLOCK || ast_b(blk) != 4 { return 0 }
+  let ls = ast_a(blk)
+  let s0 = get(LIST_BASE + ls)
+  let s1 = get(LIST_BASE + ls + 1)
+  let s2 = get(LIST_BASE + ls + 2)
+  let s3 = get(LIST_BASE + ls + 3)
+  if ast_k(s0) != NK_LET || ast_k(s1) != NK_LET || ast_k(s2) != NK_GEIS || ast_k(s3) != NK_CALL { return 0 }
+  let buf_s = ast_a(s0)
+  let len_s = ast_a(s1)
+  let r0 = ast_b(s0)
+  let r1 = ast_b(s1)
+  if ast_k(r0) != NK_CALL || ast_a(r0) != 1 || match_r4_intrinsic(ast_b(r0)) != 4 { return 0 }
+  if ast_k(r1) != NK_CALL || ast_a(r1) != 1 || match_r4_intrinsic(ast_b(r1)) != 4 { return 0 }
+  let v0 = get(LIST_BASE + ast_c(r0))
+  let i0 = get(LIST_BASE + ast_c(r0) + 1)
+  let v1 = get(LIST_BASE + ast_c(r1))
+  let i1 = get(LIST_BASE + ast_c(r1) + 1)
+  if ast_k(v0) != NK_LOCAL || ast_k(v1) != NK_LOCAL || ast_a(v0) != ast_a(v1) { return 0 }
+  if ast_k(i0) != NK_INT || ast_a(i0) != 0 || ast_k(i1) != NK_INT || ast_a(i1) != 1 { return 0 }
+  let g = ast_a(s2)
+  if ast_k(g) != NK_BINOP || ast_a(g) != 18 { return 0 }
+  let gl = ast_b(g)
+  let gr = ast_c(g)
+  if ast_k(gl) != NK_BINOP || ast_a(gl) != 17 || ast_k(ast_b(gl)) != NK_LOCAL || ast_a(ast_b(gl)) != iv_slot || ast_k(ast_c(gl)) != NK_INT || ast_a(ast_c(gl)) != 0 { return 0 }
+  if ast_k(gr) != NK_BINOP || ast_a(gr) != 14 || ast_k(ast_b(gr)) != NK_LOCAL || ast_a(ast_b(gr)) != iv_slot || ast_k(ast_c(gr)) != NK_LOCAL || ast_a(ast_c(gr)) != len_s { return 0 }
+  if ast_a(s3) != 1 { return 0 }
+  let intr = match_r4_intrinsic(ast_b(s3))
+  if intr != 4 && intr != 5 { return 0 }
+  let a0 = get(LIST_BASE + ast_c(s3))
+  let a1 = get(LIST_BASE + ast_c(s3) + 1)
+  if ast_k(a0) != NK_LOCAL || ast_a(a0) != buf_s { return 0 }
+  if ast_k(a1) != NK_LOCAL || ast_a(a1) != iv_slot { return 0 }
+  put(183, ast_a(v0))
+  if intr == 4 { put(184, -1) return 1 }
+  put(184, get(LIST_BASE + ast_c(s3) + 2))
+  return 2
+}
+
 fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
+  // Fast preheader-versioned buffer/Vec/masked-index access (0 checks, 0 reloads!)
+  if get(146) != 0 && (intr == 2 || intr == 3 || intr == 4 || intr == 5) {
+    let h_n = get(LIST_BASE + ls)
+    let idx_n = get(LIST_BASE + ls + 1)
+    let is_word = if intr == 4 || intr == 5 { 1 } else { 0 }
+    let vk = vbuf_find_for_op(h_n, is_word, idx_n)
+    if vk >= 0 {
+      let pr = get(VBUF_PTR_BASE + vk)
+      let ok = get(180)
+      let ov = get(181)
+      let ireg = if ok == 3 { loc_reg(ast_a(idx_n)) } else { loc_reg(get(145)) }
+      if intr == 2 || intr == 4 {
+        peep_reset()
+        if ok == 4 {
+          return emit_mov_r32_mem_disp(0, pr, ov * 4)
+        }
+        let use_r = if ireg >= 0 && ireg != 4 { ireg } else {
+          emit_load_loc_to(0, if ok == 3 { ast_a(idx_n) } else { get(145) })
+          0
+        }
+        if intr == 4 { return emit_mov_r32_mem_idx(0, pr, use_r, 2) }
+        return emit_movzx_r32_mem8_idx(0, pr, use_r)
+      }
+      // intr == 3 (set8) or 5 (set32)
+      let v_n = get(LIST_BASE + ls + 2)
+      if is_simple_opnd(v_n) != 0 {
+        emit_load_simple_to(2, v_n)
+      } else {
+        emit_expr(v_n)
+        emit_mov_rr(2, 0)
+      }
+      peep_reset()
+      if ok == 4 {
+        emit_store_mem32_disp(pr, ov * 4, 2)
+        return emit_mov_ri(0, 0)
+      }
+      let use_r = if ireg >= 0 && ireg != 4 { ireg } else {
+        emit_load_loc_to(0, if ok == 3 { ast_a(idx_n) } else { get(145) })
+        0
+      }
+      if intr == 5 { emit_store_mem32_idx(pr, use_r, 2, 2) }
+      else { emit_store_mem8_idx(pr, use_r, 2) }
+      return emit_mov_ri(0, 0)
+    }
+  }
+
+  // Fast hoisted XMM f64 path (xmm6..xmm11 unboxed, r8=&gen, r9=&f64, xmm12..xmm15 BB cache!)
+  if get(146) != 0 && get(179) != 0 && intr >= 10 && intr <= 19 {
+    let a0 = get(LIST_BASE + ls)
+    if intr == 10 || intr == 11 {
+      let x0 = emit_f64_node_to_xmm_fast(a0, 12, 1)
+      emit_sse_rr(102, 40, 0, x0) // movapd xmm0, x0
+      if x0 != 0 { }
+      return emit_f64_to_i32_xmm0()
+    }
+    if intr == 12 {
+      let v_n = get(LIST_BASE + ls + 1)
+      if is_simple_opnd(v_n) != 0 {
+        emit_load_simple_to(0, v_n)
+      } else {
+        emit_expr(v_n)
+      }
+      peep_reset()
+      let hx = if ast_k(a0) == NK_LOCAL { xmm_find_hoisted_slot(ast_a(a0)) } else { -1 }
+      if hx >= 0 {
+        emit_cvtsi2sd_xr(hx, 0)
+        xmm_mark_dirty(ast_a(a0))
+        return emit_mov_ri(0, 0)
+      }
+      // Non-hoisted handle (e.g. ha from vec_get(av, i)): validate once, store, BB-cache!
+      let dx = if ast_k(a0) == NK_LOCAL { bb_f64_find(ast_a(a0)) } else { -1 }
+      let use_x = if dx >= 0 { dx } else { bb_f64_pick_reg(-1, -1) }
+      let v_reg = if ast_k(a0) == NK_LOCAL && loc_reg(ast_a(a0)) == 6 { 7 } else { 6 }
+      emit_mov_rr(v_reg, 0)
+      if ast_k(a0) == NK_LOCAL { emit_load_loc_to(2, ast_a(a0)) }
+      else { emit_expr(a0) emit_mov_rr(2, 0) }
+      emit_f64_resolve_hoisted(2, 0, 1)     // eax = slot
+      emit_cvtsi2sd_xr(use_x, v_reg)
+      emit_movsd_idx8_x(9, 0, use_x)        // movsd [r9 + rax*8], use_x
+      if ast_k(a0) == NK_LOCAL {
+        bb_f64_inval_except(ast_a(a0))
+        bb_f64_record(ast_a(a0), use_x)
+      } else {
+        bb_f64_clear()
+      }
+      return emit_mov_ri(0, 0)
+    }
+    if intr >= 13 && intr <= 16 && ast_k(a0) == NK_LOCAL {
+      let a1 = get(LIST_BASE + ls + 1)
+      let a2 = get(LIST_BASE + ls + 2)
+      let mut op_b = 88
+      if intr == 14 { op_b = 92 }
+      if intr == 15 { op_b = 89 }
+      if intr == 16 { op_b = 94 }
+      let x1 = emit_f64_node_to_xmm_fast(a1, bb_f64_pick_reg(-1, -1), 1)
+      let same_ab = ast_k(a1) == NK_LOCAL && ast_k(a2) == NK_LOCAL && ast_a(a1) == ast_a(a2)
+      let x2 = if same_ab != 0 { x1 } else { emit_f64_node_to_xmm_fast(a2, bb_f64_pick_reg(x1, -1), 1) }
+      let hx0 = xmm_find_hoisted_slot(ast_a(a0))
+      if hx0 >= 0 {
+        if hx0 == x1 {
+          emit_sse_rr(242, op_b, hx0, x2)
+        } else if hx0 == x2 {
+          emit_sse_rr(102, 40, 0, x1)
+          emit_sse_rr(242, op_b, 0, x2)
+          emit_sse_rr(102, 40, hx0, 0)
+        } else {
+          emit_sse_rr(102, 40, hx0, x1)
+          emit_sse_rr(242, op_b, hx0, x2)
+        }
+        xmm_mark_dirty(ast_a(a0))
+        return emit_load_simple_to(0, a0)
+      }
+      // Non-hoisted dst (e.g. r4_f64_div(ha, ha, d17)): compute into xmm0, store & update BB cache!
+      emit_sse_rr(102, 40, 0, x1)
+      emit_sse_rr(242, op_b, 0, x2)
+      emit_load_loc_to(2, ast_a(a0))
+      emit_f64_resolve_hoisted(2, 0, 1)
+      emit_movsd_idx8_x(9, 0, 0)
+      bb_f64_inval_except(ast_a(a0))
+      let dst_x = if bb_f64_find(ast_a(a0)) >= 0 { bb_f64_find(ast_a(a0)) } else { bb_f64_pick_reg(-1, -1) }
+      emit_sse_rr(102, 40, dst_x, 0)
+      bb_f64_record(ast_a(a0), dst_x)
+      return emit_load_simple_to(0, a0)
+    }
+    if intr == 17 && ast_k(a0) == NK_LOCAL {
+      let a1 = get(LIST_BASE + ls + 1)
+      let x1 = emit_f64_node_to_xmm_fast(a1, bb_f64_pick_reg(-1, -1), 1)
+      let hx0 = xmm_find_hoisted_slot(ast_a(a0))
+      if hx0 >= 0 {
+        emit_sse_rr(242, 81, hx0, x1)
+        xmm_mark_dirty(ast_a(a0))
+        return emit_load_simple_to(0, a0)
+      }
+      emit_sse_rr(242, 81, 0, x1)
+      emit_load_loc_to(2, ast_a(a0))
+      emit_f64_resolve_hoisted(2, 0, 1)
+      emit_movsd_idx8_x(9, 0, 0)
+      bb_f64_inval_except(ast_a(a0))
+      let dst_x = if bb_f64_find(ast_a(a0)) >= 0 { bb_f64_find(ast_a(a0)) } else { bb_f64_pick_reg(-1, -1) }
+      emit_sse_rr(102, 40, dst_x, 0)
+      bb_f64_record(ast_a(a0), dst_x)
+      return emit_load_simple_to(0, a0)
+    }
+    // intr == 18 (lt) or 19 (eq)
+    let a1 = get(LIST_BASE + ls + 1)
+    let x0 = emit_f64_node_to_xmm_fast(a0, bb_f64_pick_reg(-1, -1), 1)
+    let x1 = emit_f64_node_to_xmm_fast(a1, bb_f64_pick_reg(x0, -1), 1)
+    if intr == 18 {
+      emit_mov_ri(0, 0)
+      emit_sse_rr(102, 46, x1, x0)
+      return eb3(15, 151, 192)
+    }
+    emit_mov_ri(0, 0)
+    emit_mov_ri(1, 0)
+    emit_sse_rr(102, 46, x0, x1)
+    eb3(15, 148, 192)
+    eb3(15, 155, 193)
+    return emit_alu_rr(4, 0, 1)
+  }
+
   // Direct handle load for r4_len(h)
   if intr == 1 {
     let h_n = get(LIST_BASE + ls)
@@ -4570,6 +6366,16 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
       peep_reset()
       emit_r4_lazy_ensure(ck)
       return emit_load_rbp(0, cache_entry_disp(ck) + 8)
+    }
+    if ast_k(h_n) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+      let bdh = bb_hc_find(ast_a(h_n))
+      if bdh != 0 {
+        peep_reset()
+        return emit_load_rbp(0, bdh + 8)
+      }
+      emit_load_loc_to(7, ast_a(h_n))
+      let nd = bb_hc_ensure_slot(ast_a(h_n))
+      return emit_load_rbp(0, nd + 8)
     }
     if is_simple_opnd(h_n) != 0 {
       emit_load_simple_to(7, h_n)
@@ -4580,7 +6386,7 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
     emit_r4_slot_check()
     return eb4(65, 139, 64, 8)    // mov eax, dword ptr [r8 + 8]
   }
-  // Fast immediate-index path for r4_get8/get32 (direct simple load + cache!)
+  // Fast immediate-index path for r4_get8/get32 (loop cache + BB handle CSE!)
   if intr == 2 || intr == 4 {
     let h_n = get(LIST_BASE + ls)
     let idx_n = get(LIST_BASE + ls + 1)
@@ -4590,6 +6396,16 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
         peep_reset()
         emit_r4_lazy_ensure(ck)
         let cd = cache_entry_disp(ck)
+        if intr == 4 { return emit_r4_get32_cached_imm(cd, ast_a(idx_n)) }
+        return emit_r4_get8_cached_imm(cd, ast_a(idx_n))
+      }
+      if ast_k(h_n) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+        let bdh = bb_hc_find(ast_a(h_n))
+        let cd = if bdh != 0 { bdh } else {
+          emit_load_loc_to(7, ast_a(h_n))
+          bb_hc_ensure_slot(ast_a(h_n))
+        }
+        peep_reset()
         if intr == 4 { return emit_r4_get32_cached_imm(cd, ast_a(idx_n)) }
         return emit_r4_get8_cached_imm(cd, ast_a(idx_n))
       }
@@ -4616,6 +6432,18 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
         peep_reset()
         emit_r4_lazy_ensure(ck)
         let cd = cache_entry_disp(ck)
+        if intr == 5 { return emit_r4_set32_cached_imm(cd, ast_a(idx_n)) }
+        return emit_r4_set8_cached_imm(cd, ast_a(idx_n))
+      }
+      if ast_k(h_n) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+        if is_simple_opnd(v_n) != 0 { emit_load_simple_to(2, v_n) }
+        else { emit_expr(v_n) emit_mov_rr(2, 0) }
+        peep_reset()
+        let bdh = bb_hc_find(ast_a(h_n))
+        let cd = if bdh != 0 { bdh } else {
+          emit_load_loc_to(7, ast_a(h_n))
+          bb_hc_ensure_slot(ast_a(h_n))
+        }
         if intr == 5 { return emit_r4_set32_cached_imm(cd, ast_a(idx_n)) }
         return emit_r4_set8_cached_imm(cd, ast_a(idx_n))
       }
@@ -4773,6 +6601,11 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
       emit_alu_rm(7, 6, cd + 8)   // cmp esi, [rbp + cd + 8]
       emit_jcc_to(3, get(24))     // jae trap2
       emit_load_rbp64(9, cd)      // mov r9, [rbp + cd]
+    } else if ast_k(get(LIST_BASE + ls)) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+      let cd = bb_hc_ensure_slot(ast_a(get(LIST_BASE + ls)))
+      emit_alu_rm(7, 6, cd + 8)
+      emit_jcc_to(3, get(24))
+      emit_load_rbp64(9, cd)
     } else {
       emit_r4_slot_check()
       eb4(65, 59, 112, 8)         // cmp esi, dword ptr [r8 + 8]
@@ -4790,6 +6623,11 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
       emit_alu_rm(7, 6, cd + 8)
       emit_jcc_to(3, get(24))
       emit_load_rbp64(9, cd)
+    } else if ast_k(get(LIST_BASE + ls)) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+      let cd = bb_hc_ensure_slot(ast_a(get(LIST_BASE + ls)))
+      emit_alu_rm(7, 6, cd + 8)
+      emit_jcc_to(3, get(24))
+      emit_load_rbp64(9, cd)
     } else {
       emit_r4_slot_check()
       eb4(65, 59, 112, 8)
@@ -4804,6 +6642,9 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
     if ck >= 0 {
       emit_r4_lazy_ensure(ck)
       emit_r4_dyn_word_cached(cache_entry_disp(ck))
+    } else if ast_k(get(LIST_BASE + ls)) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+      let cd = bb_hc_ensure_slot(ast_a(get(LIST_BASE + ls)))
+      emit_r4_dyn_word_cached(cd)
     } else {
       emit_r4_slot_check()
       emit_r4_dyn_word_check()
@@ -4815,6 +6656,9 @@ fn emit_r4_intrinsic(intr: Int, ls: Int, argc: Int) -> Int {
     if ck >= 0 {
       emit_r4_lazy_ensure(ck)
       emit_r4_dyn_word_cached(cache_entry_disp(ck))
+    } else if ast_k(get(LIST_BASE + ls)) == NK_LOCAL && get(143) != 0 && get(146) == 0 {
+      let cd = bb_hc_ensure_slot(ast_a(get(LIST_BASE + ls)))
+      emit_r4_dyn_word_cached(cd)
     } else {
       emit_r4_slot_check()
       emit_r4_dyn_word_check()
@@ -4896,7 +6740,17 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
       if is_tail != 0 { emit_epilogue() }
       return 0
     }
+    if match_r4_f64_lifecycle(target) == 3 {
+      let arg0 = get(LIST_BASE + ls)
+      if ast_k(arg0) == NK_LOCAL {
+        put(F64_PROV_BASE + ast_a(arg0), 2)
+      } else {
+        put(150, 1)
+      }
+    }
   }
+  bb_hc_clear()
+  bb_f64_clear()
   // Fast path for k <= 6 args!
   if argc <= 6 {
     emit_load_args_to_regs(ls, argc)
@@ -4905,6 +6759,12 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
       use_extern(target)
       eb(233)
       add_reloc(e32(0), 4, target, -4)
+      return 0
+    }
+    if is_tail != 0 && is_ext == 0 && get(46) == 0 {
+      emit_epilogue_body()
+      eb(233)
+      add_fixup(e32(0), target, argc, msym)
       return 0
     }
     return emit_call_aligned(is_ext, target, argc, msym)
@@ -4972,13 +6832,18 @@ fn emit_rt_set32_stack_imm(idx: Int) -> Int {
 // Evaluate simple leaf RHS directly into ecx without clobbering eax or touching stack!
 fn try_emit_rhs_to_ecx(rhs: Int) -> Int {
   let k = ast_k(rhs)
+  let rnovf = get(NODE_OVF_BASE + rhs)
   if k == NK_UNOP {
     let uop = ast_a(rhs)
     let inner = ast_b(rhs)
     if (uop == 1 || uop == 3) && is_simple_opnd(inner) != 0 {
       emit_load_simple_to(1, inner)
-      if uop == 1 { eb2(247, 217) emit_jo_trap3() } // neg ecx
-      else { eb2(247, 209) }                        // not ecx
+      if uop == 1 {
+        eb2(247, 217)
+        if rnovf == 0 { emit_jo_trap3() }
+      } else {
+        eb2(247, 209)
+      }
       return 1
     }
     return 0
@@ -4987,16 +6852,46 @@ fn try_emit_rhs_to_ecx(rhs: Int) -> Int {
     let bop = ast_a(rhs)
     let rl = ast_b(rhs)
     let rr = ast_c(rhs)
+    // Fuse `(x >> imm) & imm` / `(x shr imm) & imm` directly into ecx (zero stack push/pop!)
+    if bop == 6 && ast_k(rr) == NK_INT && ast_k(rl) == NK_BINOP {
+      let sop = ast_a(rl)
+      if (sop == 9 || sop == 10 || sop == 11) && is_simple_opnd(ast_b(rl)) != 0 && ast_k(ast_c(rl)) == NK_INT {
+        emit_load_simple_to(1, ast_b(rl))
+        let sh_sub = if sop == 9 { 4 } else if sop == 10 { 7 } else { 5 }
+        emit_shift_ri(sh_sub, 1, ast_a(ast_c(rl)))
+        emit_alu_ri(4, 1, ast_a(rr))
+        return 1
+      }
+    }
     if is_simple_opnd(rl) == 0 || is_simple_opnd(rr) == 0 { return 0 }
+    if bop == 4 && ast_k(rr) == NK_INT && ast_a(rr) > 0 && (ast_a(rr) & (ast_a(rr) - 1)) == 0 && get(NODE_LLO_BASE + rhs) >= 0 {
+      let mut k = 0
+      let mut tmp = ast_a(rr)
+      while tmp > 1 { tmp = shr(tmp, 1) k = k + 1 }
+      emit_load_simple_to(1, rl)
+      emit_shift_ri(5, 1, k)
+      return 1
+    }
     if bop == 4 || bop == 5 || bop >= 12 { return 0 }
     if (bop == 9 || bop == 10 || bop == 11) && ast_k(rr) != NK_INT { return 0 }
-    // 1-instruction 3-operand imul ecx, reg, imm
+    // 1-instruction 3-operand imul ecx, reg, imm (or shl+add for *17 when novf)
     if bop == 3 && ast_k(rl) == NK_LOCAL && ast_k(rr) == NK_INT {
       let reg = loc_reg(ast_a(rl))
       let imm = ast_a(rr)
       if reg >= 0 && imm != 2 && imm != -1 {
+        if rnovf != 0 && imm == 17 && reg != 1 {
+          emit_mov_rr(1, reg)
+          emit_shift_ri(4, 1, 4)
+          emit_alu_rr(0, 1, reg)
+          return 1
+        }
+        if rnovf != 0 && (imm == 3 || imm == 5 || imm == 9) && (reg & 7) != 4 {
+          emit_mov_rr(1, reg)
+          emit_mul_imm_fast(1, imm, 1)
+          return 1
+        }
         emit_imul_rri(1, reg, imm)
-        emit_jo_trap3()
+        if rnovf == 0 { emit_jo_trap3() }
         return 1
       }
     }
@@ -5004,21 +6899,28 @@ fn try_emit_rhs_to_ecx(rhs: Int) -> Int {
       let reg = loc_reg(ast_a(rr))
       let imm = ast_a(rl)
       if reg >= 0 && imm != 2 && imm != -1 {
+        if rnovf != 0 && imm == 17 && reg != 1 {
+          emit_mov_rr(1, reg)
+          emit_shift_ri(4, 1, 4)
+          emit_alu_rr(0, 1, reg)
+          return 1
+        }
+        if rnovf != 0 && (imm == 3 || imm == 5 || imm == 9) && (reg & 7) != 4 {
+          emit_mov_rr(1, reg)
+          emit_mul_imm_fast(1, imm, 1)
+          return 1
+        }
         emit_imul_rri(1, reg, imm)
-        emit_jo_trap3()
+        if rnovf == 0 { emit_jo_trap3() }
         return 1
       }
     }
     emit_load_simple_to(1, rl)
     if ast_k(rr) == NK_INT {
       let imm = ast_a(rr)
-      if bop == 1 { emit_alu_ri(0, 1, imm) emit_jo_trap3() return 1 }
-      if bop == 2 { emit_alu_ri(5, 1, imm) emit_jo_trap3() return 1 }
-      if bop == 3 {
-        if imm == 2 { eb2(1, 201) } else if imm == -1 { eb2(247, 217) } else { emit_imul_rri(1, 1, imm) }
-        emit_jo_trap3()
-        return 1
-      }
+      if bop == 1 { emit_alu_ri(0, 1, imm) if rnovf == 0 { emit_jo_trap3() } return 1 }
+      if bop == 2 { emit_alu_ri(5, 1, imm) if rnovf == 0 { emit_jo_trap3() } return 1 }
+      if bop == 3 { emit_mul_imm_fast(1, imm, rnovf) return 1 }
       if bop == 6 { emit_alu_ri(4, 1, imm) return 1 }
       if bop == 7 { emit_alu_ri(1, 1, imm) return 1 }
       if bop == 8 { emit_alu_ri(6, 1, imm) return 1 }
@@ -5029,17 +6931,17 @@ fn try_emit_rhs_to_ecx(rhs: Int) -> Int {
       let rslot = ast_a(rr)
       let rreg = loc_reg(rslot)
       if rreg >= 0 {
-        if bop == 1 { emit_alu_rr(0, 1, rreg) emit_jo_trap3() return 1 }
-        if bop == 2 { emit_alu_rr(5, 1, rreg) emit_jo_trap3() return 1 }
-        if bop == 3 { emit_imul_rr(1, rreg) emit_jo_trap3() return 1 }
+        if bop == 1 { emit_alu_rr(0, 1, rreg) if rnovf == 0 { emit_jo_trap3() } return 1 }
+        if bop == 2 { emit_alu_rr(5, 1, rreg) if rnovf == 0 { emit_jo_trap3() } return 1 }
+        if bop == 3 { emit_imul_rr(1, rreg) if rnovf == 0 { emit_jo_trap3() } return 1 }
         if bop == 6 { emit_alu_rr(4, 1, rreg) return 1 }
         if bop == 7 { emit_alu_rr(1, 1, rreg) return 1 }
         if bop == 8 { emit_alu_rr(6, 1, rreg) return 1 }
       } else {
         let disp = loc_disp(rslot)
-        if bop == 1 { emit_alu_rm(0, 1, disp) emit_jo_trap3() return 1 }
-        if bop == 2 { emit_alu_rm(5, 1, disp) emit_jo_trap3() return 1 }
-        if bop == 3 { emit_imul_rm(1, disp) emit_jo_trap3() return 1 }
+        if bop == 1 { emit_alu_rm(0, 1, disp) if rnovf == 0 { emit_jo_trap3() } return 1 }
+        if bop == 2 { emit_alu_rm(5, 1, disp) if rnovf == 0 { emit_jo_trap3() } return 1 }
+        if bop == 3 { emit_imul_rm(1, disp) if rnovf == 0 { emit_jo_trap3() } return 1 }
         if bop == 6 { emit_alu_rm(4, 1, disp) return 1 }
         if bop == 7 { emit_alu_rm(1, 1, disp) return 1 }
         if bop == 8 { emit_alu_rm(6, 1, disp) return 1 }
@@ -5072,7 +6974,8 @@ fn emit_expr(n: Int) -> Int {
     peep_reset()
     if op == 1 {
       eb2(247, 216) // neg eax
-      return emit_jo_trap3()
+      if get(NODE_OVF_BASE + n) == 0 { return emit_jo_trap3() }
+      return 0
     }
     if op == 2 {
       emit_test_rr(0, 0)
@@ -5084,6 +6987,12 @@ fn emit_expr(n: Int) -> Int {
     let op = ast_a(n)
     let l = ast_b(n)
     let r = ast_c(n)
+    let mut novf = get(NODE_OVF_BASE + n)
+    if novf == 0 && get(146) != 0 && get(156) != 0 && op == 1 && ast_k(l) == NK_LOCAL && ast_a(l) == get(157) && ast_k(r) == NK_INT && ast_a(r) == 1 {
+      novf = 1
+    }
+    let llo = get(NODE_LLO_BASE + n)
+    let lhi = get(NODE_LHI_BASE + n)
     if op == 18 { // short-circuit && yielding 0/1
       let fsp = get(55)
       emit_branch(l, 0)
@@ -5113,14 +7022,19 @@ fn emit_expr(n: Int) -> Int {
       let cc = emit_cmp_flags(op, l, r)
       return emit_setcc_eax(cc)
     }
-    // 3-operand checked imul eax, reg, imm (eliminates preceding mov eax, reg!)
+    // 3-operand imul eax, reg, imm (eliminates preceding mov eax, reg!)
     if op == 3 && ast_k(l) == NK_LOCAL && ast_k(r) == NK_INT {
       let reg = loc_reg(ast_a(l))
       let imm = ast_a(r)
       if reg >= 0 && imm != 2 && imm != -1 {
         peep_reset()
+        if novf != 0 && (imm == 3 || imm == 5 || imm == 9) && (reg & 7) != 4 {
+          emit_mov_rr(0, reg)
+          return emit_mul_imm_fast(0, imm, 1)
+        }
         emit_imul_rri(0, reg, imm)
-        return emit_jo_trap3()
+        if novf == 0 { return emit_jo_trap3() }
+        return 0
       }
     }
     if op == 3 && ast_k(r) == NK_LOCAL && ast_k(l) == NK_INT {
@@ -5128,14 +7042,19 @@ fn emit_expr(n: Int) -> Int {
       let imm = ast_a(l)
       if reg >= 0 && imm != 2 && imm != -1 {
         peep_reset()
+        if novf != 0 && (imm == 3 || imm == 5 || imm == 9) && (reg & 7) != 4 {
+          emit_mov_rr(0, reg)
+          return emit_mul_imm_fast(0, imm, 1)
+        }
         emit_imul_rri(0, reg, imm)
-        return emit_jo_trap3()
+        if novf == 0 { return emit_jo_trap3() }
+        return 0
       }
     }
     // RHS is simple: zero stack traffic!
     if is_simple_opnd(r) != 0 {
       emit_expr(l)
-      return emit_eax_binop_simple(op, r)
+      return emit_eax_binop_simple_r(op, r, novf, llo, lhi)
     }
     // LHS is simple and not mutated by RHS
     if is_simple_opnd(l) != 0 {
@@ -5145,26 +7064,26 @@ fn emit_expr(n: Int) -> Int {
         // Commutative ops: +, *, &, |, ^
         if op == 1 || op == 3 || op == 6 || op == 7 || op == 8 {
           emit_expr(r)
-          return emit_eax_binop_simple(op, l)
+          return emit_eax_binop_simple_r(op, l, novf, I32_MIN, I32_MAX)
         }
         // Non-commutative with simple LHS: eval RHS -> ecx, load LHS -> eax!
         emit_expr(r)
         emit_mov_rr(1, 0)
         peep_reset()
         emit_load_simple_to(0, l)
-        return emit_eax_binop_ecx(op)
+        return emit_eax_binop_ecx_r(op, novf)
       }
     }
     // Complex on both sides: try evaluating leaf RHS directly into ecx (zero stack push!)
     emit_expr(l)
     if try_emit_rhs_to_ecx(r) != 0 {
-      return emit_eax_binop_ecx(op)
+      return emit_eax_binop_ecx_r(op, novf)
     }
     emit_push_rax()
     emit_expr(r)
     emit_mov_rr(1, 0)
     emit_pop_to_reg(0)
-    return emit_eax_binop_ecx(op)
+    return emit_eax_binop_ecx_r(op, novf)
   }
   if k == NK_FIELD {
     emit_expr(ast_a(n))
@@ -5239,6 +7158,13 @@ fn emit_expr(n: Int) -> Int {
 
 // Direct in-place local assignment optimizer (x = x + imm, x = x + y, x = imm, x = y, ...)
 fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
+  bb_hc_invalidate(slot)
+  let bfc = get(148)
+  let mut bfi = 0
+  while bfi < bfc {
+    if get(BB_F64_SLOT + bfi) == slot { put(BB_F64_SLOT + bfi, -1) }
+    bfi = bfi + 1
+  }
   let r = loc_reg(slot)
   let disp = loc_disp(slot)
   if r < 0 && disp == 0 {
@@ -5246,6 +7172,7 @@ fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
     if is_total_pure(rhs) == 0 { emit_expr(rhs) }
     return 0
   }
+  let novf = (no_ovf != 0) || (ast_k(rhs) == NK_BINOP && get(NODE_OVF_BASE + rhs) != 0)
   if ast_k(rhs) == NK_INT {
     return emit_store_loc_imm(slot, ast_a(rhs))
   }
@@ -5270,15 +7197,17 @@ fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
         if r >= 0 {
           if op == 1 {
             peep_reset()
-            if no_ovf != 0 && imm == 1 { return emit_inc_dec_r(0, r) }
+            if novf != 0 && imm == 1 { return emit_inc_dec_r(0, r) }
             emit_alu_ri(0, r, imm)
-            return emit_jo_trap3()
+            if novf == 0 { return emit_jo_trap3() }
+            return 0
           }
           if op == 2 {
             peep_reset()
-            if no_ovf != 0 && imm == 1 { return emit_inc_dec_r(1, r) }
+            if novf != 0 && imm == 1 { return emit_inc_dec_r(1, r) }
             emit_alu_ri(5, r, imm)
-            return emit_jo_trap3()
+            if novf == 0 { return emit_jo_trap3() }
+            return 0
           }
           if op == 6 { peep_reset() return emit_alu_ri(4, r, imm) }
           if op == 7 { peep_reset() return emit_alu_ri(1, r, imm) }
@@ -5289,15 +7218,17 @@ fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
         } else {
           if op == 1 {
             peep_reset()
-            if no_ovf != 0 && imm == 1 { return emit_inc_dec_m(0, disp) }
+            if novf != 0 && imm == 1 { return emit_inc_dec_m(0, disp) }
             emit_alu_mi(0, disp, imm)
-            return emit_jo_trap3()
+            if novf == 0 { return emit_jo_trap3() }
+            return 0
           }
           if op == 2 {
             peep_reset()
-            if no_ovf != 0 && imm == 1 { return emit_inc_dec_m(1, disp) }
+            if novf != 0 && imm == 1 { return emit_inc_dec_m(1, disp) }
             emit_alu_mi(5, disp, imm)
-            return emit_jo_trap3()
+            if novf == 0 { return emit_jo_trap3() }
+            return 0
           }
           if op == 6 { peep_reset() return emit_alu_mi(4, disp, imm) }
           if op == 7 { peep_reset() return emit_alu_mi(1, disp, imm) }
@@ -5309,15 +7240,15 @@ fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
         let oslot = ast_a(other)
         let oreg = loc_reg(oslot)
         if oreg >= 0 {
-          if op == 1 { peep_reset() emit_alu_rr(0, r, oreg) return emit_jo_trap3() }
-          if op == 2 { peep_reset() emit_alu_rr(5, r, oreg) return emit_jo_trap3() }
+          if op == 1 { peep_reset() emit_alu_rr(0, r, oreg) if novf == 0 { return emit_jo_trap3() } return 0 }
+          if op == 2 { peep_reset() emit_alu_rr(5, r, oreg) if novf == 0 { return emit_jo_trap3() } return 0 }
           if op == 6 { peep_reset() return emit_alu_rr(4, r, oreg) }
           if op == 7 { peep_reset() return emit_alu_rr(1, r, oreg) }
           if op == 8 { peep_reset() return emit_alu_rr(6, r, oreg) }
         } else {
           let odisp = loc_disp(oslot)
-          if op == 1 { peep_reset() emit_alu_rm(0, r, odisp) return emit_jo_trap3() }
-          if op == 2 { peep_reset() emit_alu_rm(5, r, odisp) return emit_jo_trap3() }
+          if op == 1 { peep_reset() emit_alu_rm(0, r, odisp) if novf == 0 { return emit_jo_trap3() } return 0 }
+          if op == 2 { peep_reset() emit_alu_rm(5, r, odisp) if novf == 0 { return emit_jo_trap3() } return 0 }
           if op == 6 { peep_reset() return emit_alu_rm(4, r, odisp) }
           if op == 7 { peep_reset() return emit_alu_rm(1, r, odisp) }
           if op == 8 { peep_reset() return emit_alu_rm(6, r, odisp) }
@@ -5328,14 +7259,14 @@ fn emit_assign_opt(slot: Int, rhs: Int, no_ovf: Int) -> Int {
         emit_expr(other)
         peep_reset()
         if r >= 0 {
-          if op == 1 { emit_alu_rr(0, r, 0) return emit_jo_trap3() }
-          if op == 2 { emit_alu_rr(5, r, 0) return emit_jo_trap3() }
+          if op == 1 { emit_alu_rr(0, r, 0) if novf == 0 { return emit_jo_trap3() } return 0 }
+          if op == 2 { emit_alu_rr(5, r, 0) if novf == 0 { return emit_jo_trap3() } return 0 }
           if op == 6 { return emit_alu_rr(4, r, 0) }
           if op == 7 { return emit_alu_rr(1, r, 0) }
           if op == 8 { return emit_alu_rr(6, r, 0) }
         } else {
-          if op == 1 { emit_alu_mr(0, disp, 0) return emit_jo_trap3() }
-          if op == 2 { emit_alu_mr(5, disp, 0) return emit_jo_trap3() }
+          if op == 1 { emit_alu_mr(0, disp, 0) if novf == 0 { return emit_jo_trap3() } return 0 }
+          if op == 2 { emit_alu_mr(5, disp, 0) if novf == 0 { return emit_jo_trap3() } return 0 }
           if op == 6 { return emit_alu_mr(4, disp, 0) }
           if op == 7 { return emit_alu_mr(1, disp, 0) }
           if op == 8 { return emit_alu_mr(6, disp, 0) }
@@ -5452,19 +7383,436 @@ fn mark_sound_iv(cond: Int, body: Int) -> Int {
   return 1
 }
 
-// Inverted single-branch while loop: jmp cond; body: ...; cond (<- continue): if cond jmp body; end (<- break)
-fn emit_while(n: Int) -> Int {
+// ============================================================================
+// Pure-Int Call-Free Loop Register Pool & Preheader-Versioned Fast Loops
+// ============================================================================
+
+fn loop_is_pure_int(n: Int) -> Int {
+  if n < 0 { return 1 }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_LOCAL || k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE {
+    return 1
+  }
+  if k == NK_UNOP { return loop_is_pure_int(ast_b(n)) }
+  if k == NK_BINOP {
+    return loop_is_pure_int(ast_b(n)) != 0 && loop_is_pure_int(ast_c(n)) != 0
+  }
+  if k == NK_LET || k == NK_ASSIGN { return loop_is_pure_int(ast_b(n)) }
+  if k == NK_GEIS { return loop_is_pure_int(ast_a(n)) }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_is_pure_int(get(LIST_BASE + ls + i)) == 0 { return 0 }
+      i = i + 1
+    }
+    return 1
+  }
+  if k == NK_IF {
+    return loop_is_pure_int(ast_a(n)) != 0 && loop_is_pure_int(ast_b(n)) != 0 && loop_is_pure_int(ast_c(n)) != 0
+  }
+  if k == NK_WHILE {
+    return loop_is_pure_int(ast_a(n)) != 0 && loop_is_pure_int(ast_b(n)) != 0
+  }
+  return 0
+}
+fn loop_has_return(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_RETURN { return 1 }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_return(get(LIST_BASE + ls + i)) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_IF {
+    return loop_has_return(ast_b(n)) != 0 || loop_has_return(ast_c(n)) != 0
+  }
+  if k == NK_WHILE { return loop_has_return(ast_b(n)) }
+  if k == NK_MATCH {
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    let mut i = 0
+    while i < cnt {
+      if loop_has_return(ast_c(get(LIST_BASE + ls + i))) != 0 { return 1 }
+      i = i + 1
+    }
+    return 0
+  }
+  return 0
+}
+// Collect up to 6 distinct spilled locals (loc_reg < 0 && !is_c && disp != 0) into LOOP_FAST_REG_BASE
+fn loop_collect_spilled(n: Int) -> Int {
+  if n < 0 || get(167) >= 6 { return 0 }
+  let k = ast_k(n)
+  if k == NK_LOCAL || k == NK_LET || k == NK_ASSIGN {
+    let s = ast_a(n)
+    if s >= 0 && s < 512 && loc_reg(s) < 0 && loc_is_c(s) == 0 && loc_disp(s) != 0 {
+      let cnt = get(167)
+      let mut dup = 0
+      let mut i = 0
+      while i < cnt {
+        if get(LOOP_FAST_REG_BASE + i) == s { dup = 1 }
+        i = i + 1
+      }
+      if dup == 0 {
+        put(LOOP_FAST_REG_BASE + cnt, s)
+        put(167, cnt + 1)
+      }
+    }
+    if k == NK_LET || k == NK_ASSIGN { return loop_collect_spilled(ast_b(n)) }
+    return 0
+  }
+  if k == NK_UNOP { return loop_collect_spilled(ast_b(n)) }
+  if k == NK_BINOP {
+    loop_collect_spilled(ast_b(n))
+    return loop_collect_spilled(ast_c(n))
+  }
+  if k == NK_GEIS { return loop_collect_spilled(ast_a(n)) }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { loop_collect_spilled(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    loop_collect_spilled(ast_a(n))
+    loop_collect_spilled(ast_b(n))
+    return loop_collect_spilled(ast_c(n))
+  }
+  if k == NK_WHILE {
+    loop_collect_spilled(ast_a(n))
+    return loop_collect_spilled(ast_b(n))
+  }
+  return 0
+}
+fn pure_loop_hw_reg(i: Int) -> Int {
+  if i == 0 { return 7 }  // edi
+  if i == 1 { return 6 }  // esi
+  if get(146) != 0 {
+    return 8 + get(186) + (i - 2)
+  }
+  if i == 2 { return 8 }  // r8d
+  if i == 3 { return 9 }  // r9d
+  if i == 4 { return 10 } // r10d
+  return 11               // r11d
+}
+fn pure_loop_max_regs() -> Int {
+  if get(146) == 0 { return 6 }
+  if get(179) != 0 { return 2 }
+  let avail = 4 - get(186)
+  if avail <= 0 { return 2 }
+  return 2 + avail
+}
+
+// --- Preheader-Versioned Fast Loop Scanner ---
+fn vbuf_add_entry(hslot: Int, kind: Int, off_kind: Int, off_val: Int, max_entries: Int) -> Int {
+  let cnt = get(144)
+  let mut i = 0
+  while i < cnt {
+    if get(VBUF_SLOT_BASE + i) == hslot && get(VBUF_KIND_BASE + i) == kind {
+      if kind == 4 {
+        if off_val > get(VBUF_HDR_BASE + i) { put(VBUF_HDR_BASE + i, off_val) }
+        return i
+      }
+      if get(VBUF_OFF_BASE + i) == off_kind && get(VBUF_HDR_BASE + i) == off_val { return i }
+    }
+    i = i + 1
+  }
+  if cnt >= max_entries { put(166, 0) return -1 }
+  put(VBUF_SLOT_BASE + cnt, hslot)
+  put(VBUF_KIND_BASE + cnt, kind)
+  put(VBUF_OFF_BASE + cnt, off_kind)
+  put(VBUF_HDR_BASE + cnt, off_val)
+  put(144, cnt + 1)
+  return cnt
+}
+fn xmm_add_hoist_cand(slot: Int) -> Int {
+  if slot < 0 || slot >= 512 || get(F64_PROV_BASE + slot) != 1 { return 0 }
+  let cnt = get(147)
+  let mut i = 0
+  while i < cnt {
+    if get(XMM_SLOT_BASE + i) == slot { return 1 }
+    i = i + 1
+  }
+  if cnt >= 6 { return 0 }
+  put(XMM_SLOT_BASE + cnt, slot)
+  put(XMM_REG_BASE + cnt, 6 + cnt) // xmm6..xmm11
+  put(XMM_DIRTY_BASE + cnt, 0)
+  put(147, cnt + 1)
+  return 1
+}
+// Scan loop body for versionable buffer/Vec/masked-index/f64 ops. Sets cell 166=0 if unversionable heap op exists.
+fn vbuf_scan_node(n: Int, loop_body: Int, max_vbuf: Int, allow_f64_hoist: Int) -> Int {
+  if n < 0 || get(166) == 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_LOCAL || k == NK_NOP || k == NK_TRAP || k == NK_BREAK || k == NK_CONTINUE { return 0 }
+  if k == NK_UNOP { return vbuf_scan_node(ast_b(n), loop_body, max_vbuf, allow_f64_hoist) }
+  if k == NK_BINOP {
+    vbuf_scan_node(ast_b(n), loop_body, max_vbuf, allow_f64_hoist)
+    return vbuf_scan_node(ast_c(n), loop_body, max_vbuf, allow_f64_hoist)
+  }
+  if k == NK_LET || k == NK_ASSIGN { return vbuf_scan_node(ast_b(n), loop_body, max_vbuf, allow_f64_hoist) }
+  if k == NK_GEIS || k == NK_RETURN { return vbuf_scan_node(ast_a(n), loop_body, max_vbuf, allow_f64_hoist) }
+  if k == NK_FIELD || k == NK_FIELD_ASSIGN { put(166, 0) return 0 }
+  if k == NK_BLOCK {
+    if get(156) == 0 {
+      let vm = vbuf_match_vec_block(n, get(145))
+      if vm != 0 {
+        let vs = get(183)
+        if expr_defines_or_mutates(loop_body, vs) != 0 { put(166, 0) return 0 }
+        vbuf_add_entry(vs, 3, 0, 0, max_vbuf)
+        if vm == 2 {
+          vbuf_scan_node(get(184), loop_body, max_vbuf, allow_f64_hoist)
+        }
+        return 0
+      }
+      let mm = vbuf_match_mem_block(n)
+      if mm != 0 {
+        let hslot = get(183)
+        let ok = get(180)
+        let ov = get(181)
+        if expr_defines_or_mutates(loop_body, hslot) != 0 { put(166, 0) return 0 }
+        if ok == 2 && expr_defines_or_mutates(loop_body, ov) != 0 { put(166, 0) return 0 }
+        if ok == 4 {
+          if mm == 2 || mm == 3 { put(166, 0) return 0 }
+          vbuf_add_entry(hslot, 4, 4, ov + 1, max_vbuf)
+        } else {
+          let vk = if mm == 4 || mm == 5 { 2 } else { 1 }
+          vbuf_add_entry(hslot, vk, ok, ov, max_vbuf)
+        }
+        if mm == 3 || mm == 5 {
+          vbuf_scan_node(get(184), loop_body, max_vbuf, allow_f64_hoist)
+        }
+        return 0
+      }
+    }
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt && get(166) != 0 {
+      vbuf_scan_node(get(LIST_BASE + ls + i), loop_body, max_vbuf, allow_f64_hoist)
+      i = i + 1
+    }
+    return 0
+  }
+  if k == NK_IF {
+    vbuf_scan_node(ast_a(n), loop_body, max_vbuf, allow_f64_hoist)
+    vbuf_scan_node(ast_b(n), loop_body, max_vbuf, allow_f64_hoist)
+    return vbuf_scan_node(ast_c(n), loop_body, max_vbuf, allow_f64_hoist)
+  }
+  if k == NK_WHILE {
+    vbuf_scan_node(ast_a(n), loop_body, max_vbuf, allow_f64_hoist)
+    return vbuf_scan_node(ast_b(n), loop_body, max_vbuf, allow_f64_hoist)
+  }
+  if k == NK_CALL && ast_a(n) == 1 {
+    let intr = match_r4_intrinsic(ast_b(n))
+    let ls = ast_c(n)
+    let cnt = ast_d(n)
+    if intr == 2 || intr == 3 || intr == 4 || intr == 5 {
+      let h_n = get(LIST_BASE + ls)
+      let idx_n = get(LIST_BASE + ls + 1)
+      if ast_k(h_n) != NK_LOCAL || expr_defines_or_mutates(loop_body, ast_a(h_n)) != 0 {
+        put(166, 0)
+        return 0
+      }
+      let hslot = ast_a(h_n)
+      if intr == 3 || intr == 5 {
+        vbuf_scan_node(get(LIST_BASE + ls + 2), loop_body, max_vbuf, allow_f64_hoist)
+        if get(166) == 0 { return 0 }
+      }
+      if vbuf_match_idx(idx_n) == 0 { put(166, 0) return 0 }
+      let ok = get(180)
+      let ov = get(181)
+      if ok == 2 && expr_defines_or_mutates(loop_body, ov) != 0 { put(166, 0) return 0 }
+      if ok == 4 {
+        if intr == 2 || intr == 3 { put(166, 0) return 0 }
+        vbuf_add_entry(hslot, 4, 4, ov + 1, max_vbuf)
+      } else {
+        let vk = if intr == 4 || intr == 5 { 2 } else { 1 }
+        vbuf_add_entry(hslot, vk, ok, ov, max_vbuf)
+      }
+      return 0
+    }
+    if intr >= 10 && intr <= 19 {
+      if allow_f64_hoist == 0 { put(166, 0) return 0 }
+      put(153, 1) // has_f64
+      let mut ai = 0
+      while ai < cnt {
+        let arg = get(LIST_BASE + ls + ai)
+        if ast_k(arg) == NK_LOCAL && (intr != 12 || ai == 0) {
+          xmm_add_hoist_cand(ast_a(arg))
+        } else {
+          vbuf_scan_node(arg, loop_body, max_vbuf, allow_f64_hoist)
+        }
+        ai = ai + 1
+      }
+      return 0
+    }
+    put(166, 0)
+    return 0
+  }
+  put(166, 0)
+  return 0
+}
+// Scan masked-index loop assignments to verify idx/ft/dst inductive invariants!
+fn ver_masked_find_and_check(n: Int) -> Int {
+  // Sets cell 157=idx_slot, 158=mask_slot, 182=dst_slot, 185=ft_slot
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_ASSIGN {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    if ast_k(rhs) == NK_BINOP && ast_a(rhs) == 6 {
+      let l = ast_b(rhs)
+      let r = ast_c(rhs)
+      let mut m = -1
+      if ast_k(r) == NK_LOCAL && ast_k(l) == NK_BINOP && ast_a(l) == 1 && ast_k(ast_b(l)) == NK_LOCAL && ast_a(ast_b(l)) == s && ast_k(ast_c(l)) == NK_INT && ast_a(ast_c(l)) == 1 {
+        m = ast_a(r)
+      }
+      if m >= 0 {
+        put(157, s)
+        put(158, m)
+      }
+    }
+    return 0
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { ver_masked_find_and_check(get(LIST_BASE + ls + i)) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    ver_masked_find_and_check(ast_b(n))
+    return ver_masked_find_and_check(ast_c(n))
+  }
+  return 0
+}
+fn ver_masked_verify_inv(n: Int, idx_s: Int, mask_s: Int, ft_s: Int) -> Int {
+  if n < 0 || get(160) == 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_ASSIGN {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    if s == mask_s { put(160, 0) return 0 }
+    if s == idx_s {
+      if ast_k(rhs) == NK_BINOP && ast_a(rhs) == 6 && ast_k(ast_c(rhs)) == NK_LOCAL && ast_a(ast_c(rhs)) == mask_s {
+        // OK: idx = ... & mask
+      } else {
+        put(160, 0)
+      }
+    }
+    if ft_s >= 0 && s == ft_s {
+      if (ast_k(rhs) == NK_LOCAL && ast_a(rhs) == idx_s) || (ast_k(rhs) == NK_INT && ast_a(rhs) < 0) {
+        // OK: ft = idx or -1
+      } else {
+        put(160, 0)
+      }
+    }
+    return ver_masked_verify_inv(rhs, idx_s, mask_s, ft_s)
+  }
+  if k == NK_LET {
+    let s = ast_a(n)
+    let rhs = ast_b(n)
+    if ast_k(rhs) == NK_IF && ast_c(rhs) >= 0 {
+      let ic = ast_a(rhs)
+      let it = ast_b(rhs)
+      let ie = ast_c(rhs)
+      let it_v = if ast_k(it) == NK_BLOCK && ast_b(it) == 1 { get(LIST_BASE + ast_a(it)) } else { it }
+      let ie_v = if ast_k(ie) == NK_BLOCK && ast_b(ie) == 1 { get(LIST_BASE + ast_a(ie)) } else { ie }
+      if ast_k(ic) == NK_BINOP && ast_a(ic) == 17 && ast_k(ast_b(ic)) == NK_LOCAL && ast_k(ast_c(ic)) == NK_INT && ast_a(ast_c(ic)) == 0 {
+        if ast_k(it_v) == NK_LOCAL && ast_a(it_v) == ast_a(ast_b(ic)) && ast_k(ie_v) == NK_LOCAL && ast_a(ie_v) == idx_s {
+          put(182, s)
+          put(185, ast_a(ast_b(ic)))
+        }
+      }
+    }
+    return ver_masked_verify_inv(rhs, idx_s, mask_s, ft_s)
+  }
+  if k == NK_BLOCK {
+    let ls = ast_a(n)
+    let cnt = ast_b(n)
+    let mut i = 0
+    while i < cnt { ver_masked_verify_inv(get(LIST_BASE + ls + i), idx_s, mask_s, ft_s) i = i + 1 }
+    return 0
+  }
+  if k == NK_IF {
+    ver_masked_verify_inv(ast_a(n), idx_s, mask_s, ft_s)
+    ver_masked_verify_inv(ast_b(n), idx_s, mask_s, ft_s)
+    return ver_masked_verify_inv(ast_c(n), idx_s, mask_s, ft_s)
+  }
+  return 0
+}
+// Non-trapping check of byte-heap handle in edi -> r8=&r4_fast_slots[slot]. Appends fail jump to BRPATCH.
+fn emit_r4_slot_check_br() -> Int {
+  peep_reset()
+  eb2(133, 255)                 // test edi, edi
+  br_push(emit_jcc(14))         // jle .slow
+  eb2(137, 249)                 // mov ecx, edi
+  eb2(129, 225) e32(131071)     // and ecx, 0x1ffff
+  eb3(193, 225, 4)              // shl ecx, 4
+  eb3(193, 239, 17)             // shr edi, 17
+  eb2(209, 231)                 // shl edi, 1
+  eb3(131, 207, 1)              // or edi, 1
+  emit_lea_rt_ext(8, 8)         // r8 = &r4_fast_slots
+  eb3(73, 1, 200)               // add r8, rcx
+  eb4(65, 57, 120, 12)          // cmp [r8 + 12], edi
+  br_push(emit_jcc(5))          // jne .slow
+  return 0
+}
+// Non-trapping check of f64 handle in edi using r8=&r4_fast_f64_gen -> eax=slot. Appends fail jump to BRPATCH.
+fn emit_f64_resolve_br() -> Int {
+  eb2(133, 255)                 // test edi, edi
+  br_push(emit_jcc(14))         // jle .slow
+  emit_mov_rr(0, 7)             // eax = edi
+  emit_alu_ri(4, 0, 65535)      // and eax, 0xffff
+  emit_mov_rr(1, 7)             // ecx = edi
+  emit_shift_ri(5, 1, 16)
+  emit_shift_ri(4, 1, 1)
+  emit_alu_ri(1, 1, 1)
+  emit_rex3(0, 1, 0, 8)         // cmp [r8 + rax*4], ecx
+  eb(57) eb(12) eb(128)
+  br_push(emit_jcc(5))          // jne .slow
+  return 0
+}
+fn emit_while_plain(n: Int, dep: Int, use_pure_pool: Int) -> Int {
   let cond = ast_a(n)
   let body = ast_b(n)
-  mark_sound_iv(cond, body)
-  let dep = get(32)
-  chk(dep < 32)
-  put(32, dep + 1)
-
   let is_always_true = ast_k(cond) == NK_INT && ast_a(cond) != 0
   let saved_cache_cnt = get(77)
+  let mut pool_cnt = 0
+
+  if use_pure_pool != 0 {
+    put(167, 0)
+    loop_collect_spilled(cond)
+    loop_collect_spilled(body)
+    pool_cnt = get(167)
+    let max_p = pure_loop_max_regs()
+    if pool_cnt > max_p { pool_cnt = max_p }
+    if pool_cnt > 0 {
+      put(134, 1)
+      let mut pi = 0
+      while pi < pool_cnt {
+        let s = get(LOOP_FAST_REG_BASE + pi)
+        let hw = pure_loop_hw_reg(pi)
+        emit_load_rbp(hw, loc_disp(s))
+        loc_set_reg(s, hw)
+        pi = pi + 1
+      }
+    }
+  }
+
   let mut cand_cnt = 0
-  if get(76) != 0 && loop_is_handle_safe(cond) != 0 && loop_is_handle_safe(body) != 0 {
+  if pool_cnt == 0 && get(76) != 0 && loop_is_handle_safe(cond) != 0 && loop_is_handle_safe(body) != 0 {
     put(120, 0)
     put(121, 0)
     scan_hoist_cands(body, body)
@@ -5510,7 +7858,6 @@ fn emit_while(n: Int) -> Int {
   mark_label()
   put(77, saved_cache_cnt)
   if j_to_cond >= 0 { patch_rel(j_to_cond) }
-  // Patch all `continue` jumps for this loop depth
   while get(40) > 0 && get(CONT_BASE + (get(40) - 1) * 2) == dep + 1 {
     dec(40)
     patch_rel(get(CONT_BASE + get(40) * 2 + 1))
@@ -5534,8 +7881,362 @@ fn emit_while(n: Int) -> Int {
     dec(33)
     patch_rel(get(1600 + get(33) * 2 + 1))
   }
+  if pool_cnt > 0 {
+    let mut pi = 0
+    while pi < pool_cnt {
+      let s = get(LOOP_FAST_REG_BASE + pi)
+      let hw = pure_loop_hw_reg(pi)
+      loc_set_reg(s, -1)
+      if expr_mutates_local(body, s) != 0 {
+        emit_store_rbp(loc_disp(s), hw)
+      }
+      pi = pi + 1
+    }
+    put(134, 0)
+  }
   put(32, dep)
   put(47, 0)
+  return 0
+}
+
+fn emit_while_try_versioned(n: Int, dep: Int) -> Int {
+  let cond = ast_a(n)
+  let body = ast_b(n)
+  if get(146) != 0 || get(134) != 0 || get(177) == 0 { return 0 }
+  if ast_k(cond) != NK_BINOP || ast_a(cond) != 14 { return 0 }
+  let cl = ast_b(cond)
+  let cr = ast_c(cond)
+  if ast_k(cl) != NK_LOCAL { return 0 }
+  if ast_k(cr) != NK_LOCAL && ast_k(cr) != NK_INT { return 0 }
+  let iv_s = ast_a(cl)
+  if ast_k(cr) == NK_LOCAL && ast_a(cr) == iv_s { return 0 }
+  if expr_defines_or_mutates(body, if ast_k(cr) == NK_LOCAL { ast_a(cr) } else { -1 }) != 0 { return 0 }
+  if loop_is_handle_safe(cond) == 0 || loop_is_handle_safe(body) == 0 { return 0 }
+  if loop_has_continue(body) != 0 || loop_has_break(body) != 0 { return 0 }
+  // Check trailing iv = iv + 1 (sound IV)
+  if mark_sound_iv(cond, body) == 0 { return 0 }
+
+  let has_ret = loop_has_return(body)
+  let allow_f64_hoist = if has_ret == 0 && get(150) == 0 && get(178) == 0 && expr_calls_f64_free(body) == 0 && get(171) != 0 { 1 } else { 0 }
+
+  // Detect masked-index mode (e.g. map_find_slot / map_insert_raw)
+  put(156, 0)
+  put(157, -1)
+  put(158, -1)
+  put(182, -1)
+  put(185, -1)
+  if ast_k(cr) == NK_LOCAL {
+    ver_masked_find_and_check(body)
+    if get(157) >= 0 && get(158) >= 0 {
+      put(160, 1)
+      ver_masked_verify_inv(body, get(157), get(158), -1)
+      if get(185) >= 0 {
+        put(160, 1)
+        ver_masked_verify_inv(body, get(157), get(158), get(185))
+      }
+      if get(160) != 0 && get(157) != iv_s && get(158) != iv_s && get(158) != ast_a(cr) {
+        put(156, 1)
+      }
+    }
+  }
+
+  // First try scanning with max_vbuf = 4 (non-f64); if f64 found and vbuf > 2, abort.
+  put(144, 0)
+  put(147, 0)
+  put(153, 0)
+  put(166, 1)
+  put(145, iv_s)
+  vbuf_scan_node(body, body, 4, allow_f64_hoist)
+  if get(166) == 0 { return 0 }
+  let vc = get(144)
+  let has_f64 = get(153)
+  if vc == 0 && has_f64 == 0 { return 0 }
+  if has_f64 != 0 && vc > 2 { return 0 }
+  if has_f64 != 0 && allow_f64_hoist == 0 { return 0 }
+  if get(156) != 0 && has_f64 != 0 { return 0 }
+
+  // Assign pointer registers: r8..r11 (or r10..r11 if f64 holds r8=&gen, r9=&f64)
+  let base_pr = if has_f64 != 0 { 10 } else { 8 }
+  let mut vi = 0
+  while vi < vc {
+    put(VBUF_PTR_BASE + vi, base_pr + vi)
+    vi = vi + 1
+  }
+
+  // Check if any hoisted xmm local is written in body (determines writeback)
+  let xcnt = get(147)
+  // 1. Initial 0-trip guard: skip EVERYTHING if !cond on entry!
+  let exit_sp0 = get(55)
+  emit_branch(cond, 0)
+  let exit_end = get(55)
+  let exit_cnt = exit_end - exit_sp0
+  let mut ei = 0
+  while ei < exit_cnt { spush(get(BRPATCH_BASE + exit_sp0 + ei)) ei = ei + 1 }
+  put(55, exit_sp0)
+
+  // 2. Non-trapping preheader checks (any failure -> .slow)
+  let fail_sp = get(55)
+  peep_reset()
+  if get(156) != 0 {
+    // Masked mode: verify cap > 0, mask >= 0, mask < cap, idx >= 0, idx < cap, (ft < cap)
+    let cap_s = ast_a(cr)
+    emit_load_loc_to(0, cap_s)
+    emit_test_rr(0, 0)
+    br_push(emit_jcc(14))       // cap <= 0 -> slow
+    emit_load_loc_to(1, get(158))
+    emit_test_rr(1, 1)
+    br_push(emit_jcc(8))        // mask < 0 -> slow
+    emit_alu_rr(7, 1, 0)
+    br_push(emit_jcc(13))       // mask >= cap -> slow
+    emit_load_loc_to(1, get(157))
+    emit_test_rr(1, 1)
+    br_push(emit_jcc(8))        // idx < 0 -> slow
+    emit_alu_rr(7, 1, 0)
+    br_push(emit_jcc(13))       // idx >= cap -> slow
+    if get(185) >= 0 {
+      emit_load_loc_to(1, get(185))
+      emit_alu_rr(7, 1, 0)
+      br_push(emit_jcc(13))     // first_tomb >= cap -> slow
+    }
+  } else {
+    // Direct counted mode: verify iv >= 0 (if not proven) and limit > 0
+    emit_load_loc_to(0, iv_s)
+    emit_test_rr(0, 0)
+    br_push(emit_jcc(8))        // iv < 0 -> slow
+  }
+
+  let vbuf_base_disp = get(177)
+  vi = 0
+  while vi < vc {
+    let hslot = get(VBUF_SLOT_BASE + vi)
+    let kind = get(VBUF_KIND_BASE + vi)
+    let ok = get(VBUF_OFF_BASE + vi)
+    let ov = get(VBUF_HDR_BASE + vi)
+    let spill_disp = vbuf_base_disp - vi * 8
+    if kind == 3 {
+      // 2-level Vec: check hdr live, hdr.len >= 8, buf_h live, limit <= vec_len, limit <= (buf.len >> 2)
+      emit_load_loc_to(7, hslot)
+      emit_r4_slot_check_br()
+      emit_cmp_r8_len_imm(8)
+      br_push(emit_jcc(2))      // jb slow
+      eb3(77, 139, 8)           // r9 = hdr.data
+      eb3(65, 139, 1)           // eax = buf_h (hdr[0])
+      eb4(65, 139, 81, 4)       // edx = vec_len (hdr[1])
+      if ast_k(cr) == NK_INT {
+        emit_alu_ri(7, 2, ast_a(cr))
+        br_push(emit_jcc(2))    // jb slow (vec_len < limit)
+      } else {
+        emit_load_loc_to(1, ast_a(cr))
+        emit_alu_rr(7, 1, 2)
+        br_push(emit_jcc(7))    // ja slow (limit > vec_len)
+      }
+      emit_mov_rr(7, 0)         // edi = buf_h
+      emit_r4_slot_check_br()
+      eb4(65, 139, 72, 8)       // ecx = buf.len
+      emit_shift_ri(5, 1, 2)    // ecx = buf.len >> 2
+      if ast_k(cr) == NK_INT {
+        emit_alu_ri(7, 1, ast_a(cr))
+        br_push(emit_jcc(2))    // jb slow
+      } else {
+        emit_load_loc_to(0, ast_a(cr))
+        emit_alu_rr(7, 0, 1)
+        br_push(emit_jcc(7))    // ja slow
+      }
+      eb3(77, 139, 8)           // r9 = buf.data
+      emit_store_rbp64(spill_disp, 9)
+    } else if kind == 4 {
+      // Constant-index handle: check live & len >= ov * 4
+      emit_load_loc_to(7, hslot)
+      emit_r4_slot_check_br()
+      emit_cmp_r8_len_imm(ov * 4)
+      br_push(emit_jcc(2))
+      eb3(77, 139, 8)
+      emit_store_rbp64(spill_disp, 9)
+    } else {
+      // kind 1 (bytes) or 2 (words)
+      emit_load_loc_to(7, hslot)
+      emit_r4_slot_check_br()
+      eb4(65, 139, 72, 8)       // ecx = len
+      if kind == 2 { emit_shift_ri(5, 1, 2) } // ecx = word count
+      if ok == 0 || ok == 3 {
+        // limit <= count
+        if ast_k(cr) == NK_INT {
+          emit_alu_ri(7, 1, ast_a(cr))
+          br_push(emit_jcc(2))
+        } else {
+          emit_load_loc_to(0, ast_a(cr))
+          emit_alu_rr(7, 0, 1)
+          br_push(emit_jcc(7))
+        }
+        eb3(77, 139, 8)         // r9 = data
+        emit_store_rbp64(spill_disp, 9)
+      } else if ok == 1 {
+        // imm off >= 0: check off <= count, limit <= count - off
+        emit_alu_ri(5, 1, ov)
+        br_push(emit_jcc(2))    // jb slow (count < off)
+        if ast_k(cr) == NK_INT {
+          emit_alu_ri(7, 1, ast_a(cr))
+          br_push(emit_jcc(2))
+        } else {
+          emit_load_loc_to(0, ast_a(cr))
+          emit_alu_rr(7, 0, 1)
+          br_push(emit_jcc(7))
+        }
+        eb3(77, 139, 8)
+        emit_lea_r64_base_imm(9, 9, if kind == 2 { ov * 4 } else { ov })
+        emit_store_rbp64(spill_disp, 9)
+      } else {
+        // local off >= 0: check off >= 0, off <= count, limit <= count - off
+        emit_load_loc_to(2, ov) // edx = off
+        emit_test_rr(2, 2)
+        br_push(emit_jcc(8))    // js slow
+        emit_alu_rr(5, 1, 2)
+        br_push(emit_jcc(2))    // jb slow (count < off)
+        if ast_k(cr) == NK_INT {
+          emit_alu_ri(7, 1, ast_a(cr))
+          br_push(emit_jcc(2))
+        } else {
+          emit_load_loc_to(0, ast_a(cr))
+          emit_alu_rr(7, 0, 1)
+          br_push(emit_jcc(7))
+        }
+        eb3(77, 139, 8)
+        emit_lea_r64_base_off(9, 9, 2, if kind == 2 { 2 } else { 0 })
+        emit_store_rbp64(spill_disp, 9)
+      }
+    }
+    vi = vi + 1
+  }
+
+  // Validate hoisted fresh f64 handles & load xmm6..xmm11
+  if has_f64 != 0 {
+    emit_lea_rt_ext(8, 10)      // r8 = &r4_fast_f64_gen
+    emit_lea_rt_ext(9, 9)       // r9 = &r4_fast_f64
+    let mut xi = 0
+    while xi < xcnt {
+      let xs = get(XMM_SLOT_BASE + xi)
+      let xreg = get(XMM_REG_BASE + xi)
+      let xdisp = get(171) - xi * 8
+      emit_load_loc_to(7, xs)
+      emit_f64_resolve_br()     // eax = slot
+      emit_lea_r64_base_off(0, 9, 0, 3) // rax = r9 + rax*8
+      emit_store_rbp64(xdisp, 0)
+      put(XMM_DISP_BASE + xi, xdisp)
+      emit_movsd_x_mem(xreg, 0) // movsd xmm_(6+xi), [rax]
+      xi = xi + 1
+    }
+  }
+
+  // Load hoisted vbuf ptrs into r8..r11 (or r10..r11 for f64 loops)
+  vi = 0
+  while vi < vc {
+    emit_load_rbp64(get(VBUF_PTR_BASE + vi), vbuf_base_disp - vi * 8)
+    vi = vi + 1
+  }
+
+  // Promote invariant spilled limit (cr) and mask (cell 158) into spare r8+vc..r11!
+  let mut sp_lim_s = -1
+  let mut sp_lim_r = -1
+  let mut sp_msk_s = -1
+  let mut sp_msk_r = -1
+  let mut extra_r = if has_f64 != 0 { 4 } else { vc }
+  if ast_k(cr) == NK_LOCAL && loc_reg(ast_a(cr)) < 0 && loc_is_c(ast_a(cr)) == 0 && loc_disp(ast_a(cr)) != 0 && extra_r < 4 {
+    sp_lim_s = ast_a(cr)
+    sp_lim_r = 8 + extra_r
+    extra_r = extra_r + 1
+    emit_load_rbp(sp_lim_r, loc_disp(sp_lim_s))
+    loc_set_reg(sp_lim_s, sp_lim_r)
+  }
+  if get(156) != 0 && get(158) >= 0 && loc_reg(get(158)) < 0 && loc_is_c(get(158)) == 0 && loc_disp(get(158)) != 0 && extra_r < 4 {
+    sp_msk_s = get(158)
+    sp_msk_r = 8 + extra_r
+    extra_r = extra_r + 1
+    emit_load_rbp(sp_msk_r, loc_disp(sp_msk_s))
+    loc_set_reg(sp_msk_s, sp_msk_r)
+  }
+  put(186, extra_r)
+
+  // 3. Emit FAST loop body & condition
+  let fail_end = get(55)
+  let fail_cnt = fail_end - fail_sp
+  let mut fi = 0
+  while fi < fail_cnt { spush(get(BRPATCH_BASE + fail_sp + fi)) fi = fi + 1 }
+  put(55, fail_sp)
+
+  mark_label()
+  let fast_body_start = get(7)
+  put(146, 1)
+  put(179, has_f64)
+  put(47, 0)
+  emit_block(body, 0)
+  mark_label()
+  let tsp = get(55)
+  emit_branch(cond, 1)
+  patch_br_list_to(tsp, fast_body_start)
+  if sp_lim_s >= 0 { loc_set_reg(sp_lim_s, -1) }
+  if sp_msk_s >= 0 { loc_set_reg(sp_msk_s, -1) }
+  put(186, 0)
+  put(146, 0)
+  put(179, 0)
+
+  // Write back dirty hoisted XMM registers on fast loop exit!
+  if has_f64 != 0 {
+    let mut xi = 0
+    while xi < xcnt {
+      if get(XMM_DIRTY_BASE + xi) != 0 {
+        emit_load_rbp64(0, get(XMM_DISP_BASE + xi))
+        emit_movsd_mem_x(0, get(XMM_REG_BASE + xi))
+      }
+      xi = xi + 1
+    }
+  }
+  put(147, 0)
+  put(144, 0)
+  put(156, 0)
+  let j_fast_done = emit_jmp_uncond()
+
+  // 4. Slow fallback: exact original checked loop!
+  mark_label()
+  let mut fk = 0
+  while fk < fail_cnt { patch_rel(spop()) fk = fk + 1 }
+  emit_while_plain(n, dep, 0)
+
+  // 5. Common exit!
+  mark_label()
+  patch_rel(j_fast_done)
+  let mut ek = 0
+  while ek < exit_cnt { patch_rel(spop()) ek = ek + 1 }
+  put(32, dep)
+  put(47, 0)
+  return 1
+}
+
+// Inverted single-branch while loop with pure-int loop reg pool & preheader versioning!
+fn emit_while(n: Int) -> Int {
+  let cond = ast_a(n)
+  let body = ast_b(n)
+  mark_sound_iv(cond, body)
+  let dep = get(32)
+  chk(dep < 32)
+  put(32, dep + 1)
+
+  let prev_enc_free = get(178)
+  if expr_calls_f64_free(body) != 0 || expr_calls_f64_free(cond) != 0 {
+    put(178, 1)
+  }
+
+  let use_pure = if get(134) == 0 && loop_is_pure_int(cond) != 0 && loop_is_pure_int(body) != 0 && loop_has_return(body) == 0 { 1 } else { 0 }
+  if use_pure != 0 {
+    emit_while_plain(n, dep, 1)
+    put(178, prev_enc_free)
+    return 0
+  }
+  if emit_while_try_versioned(n, dep) != 0 {
+    put(178, prev_enc_free)
+    return 0
+  }
+  emit_while_plain(n, dep, 0)
+  put(178, prev_enc_free)
   return 0
 }
 
@@ -5721,6 +8422,12 @@ fn emit_stmt(n: Int) -> Int {
       put(47, 1)
       return 0
     }
+    // Sibling user tail-call optimization: `return other_fn(args)` with <= 6 args & stack_depth == 0!
+    if ast_k(e) == NK_CALL && ast_a(e) == 0 && ast_d(e) <= 6 && get(46) == 0 && get(134) == 0 && get(146) == 0 {
+      emit_call_args_and_invoke(0, ast_b(e), ast_c(e), ast_d(e), ast_ex(e), 1)
+      put(47, 1)
+      return 0
+    }
     emit_expr(e)
     emit_epilogue()
     put(47, 1)
@@ -5734,12 +8441,133 @@ fn emit_stmt(n: Int) -> Int {
 }
 
 fn emit_block(n: Int, need_val: Int) -> Int {
+  if get(146) != 0 && get(156) == 0 {
+    let vm = vbuf_match_vec_block(n, get(145))
+    if vm != 0 {
+      let vs = get(183)
+      let vk = vbuf_find(vs, 3, 0, 0)
+      if vk >= 0 {
+        let pr = get(VBUF_PTR_BASE + vk)
+        let iv_s = get(145)
+        let iv_r = loc_reg(iv_s)
+        if vm == 1 {
+          peep_reset()
+          let use_r = if iv_r >= 0 && iv_r != 4 { iv_r } else {
+            emit_load_loc_to(0, iv_s)
+            0
+          }
+          return emit_mov_r32_mem_idx(0, pr, use_r, 2)
+        }
+        let val_n = get(184)
+        if is_simple_opnd(val_n) != 0 { emit_load_simple_to(2, val_n) }
+        else { emit_expr(val_n) emit_mov_rr(2, 0) }
+        peep_reset()
+        let use_r = if iv_r >= 0 && iv_r != 4 { iv_r } else {
+          emit_load_loc_to(0, iv_s)
+          0
+        }
+        emit_store_mem32_idx(pr, use_r, 2, 2)
+        return emit_mov_ri(0, 0)
+      }
+    }
+    let mm = vbuf_match_mem_block(n)
+    if mm != 0 {
+      let hslot = get(183)
+      let ok = get(180)
+      let ov = get(181)
+      let want_kind = if ok == 4 { 4 } else if mm == 4 || mm == 5 { 2 } else { 1 }
+      let mut vk = -1
+      let vcnt = get(144)
+      let mut vi = 0
+      while vi < vcnt {
+        if get(VBUF_SLOT_BASE + vi) == hslot && get(VBUF_KIND_BASE + vi) == want_kind {
+          if ok == 4 {
+            if ov < get(VBUF_HDR_BASE + vi) { vk = vi }
+          } else if get(VBUF_OFF_BASE + vi) == ok && get(VBUF_HDR_BASE + vi) == ov {
+            vk = vi
+          }
+        }
+        vi = vi + 1
+      }
+      if vk >= 0 {
+        let pr = get(VBUF_PTR_BASE + vk)
+        let iv_s = get(145)
+        let iv_r = loc_reg(iv_s)
+        if mm == 2 || mm == 4 {
+          peep_reset()
+          if ok == 4 { return emit_mov_r32_mem_disp(0, pr, ov * 4) }
+          let use_r = if iv_r >= 0 && iv_r != 4 { iv_r } else {
+            emit_load_loc_to(0, iv_s)
+            0
+          }
+          if mm == 4 { return emit_mov_r32_mem_idx(0, pr, use_r, 2) }
+          return emit_movzx_r32_mem8_idx(0, pr, use_r)
+        }
+        let val_n = get(184)
+        if is_simple_opnd(val_n) != 0 { emit_load_simple_to(2, val_n) }
+        else { emit_expr(val_n) emit_mov_rr(2, 0) }
+        peep_reset()
+        if ok == 4 {
+          emit_store_mem32_disp(pr, ov * 4, 2)
+          return emit_mov_ri(0, 0)
+        }
+        let use_r = if iv_r >= 0 && iv_r != 4 { iv_r } else {
+          emit_load_loc_to(0, iv_s)
+          0
+        }
+        if mm == 5 { emit_store_mem32_idx(pr, use_r, 2, 2) }
+        else { emit_store_mem8_idx(pr, use_r, 2) }
+        return emit_mov_ri(0, 0)
+      }
+    }
+  }
   let ls = ast_a(n)
   let cnt = ast_b(n)
   let mut i = 0
   while i < cnt {
     if get(47) != 0 { break } // Dead code after return/break/continue/trap!
     let s = get(LIST_BASE + ls + i)
+    // Fuse `r4_f64_set(h, v); r4_f64_<op>(h, h, hoisted_c)` into 1 check + 1 store!
+    if get(146) != 0 && get(179) != 0 && i + 1 < cnt && ast_k(s) == NK_CALL && ast_a(s) == 1 && match_r4_intrinsic(ast_b(s)) == 12 {
+      let s2 = get(LIST_BASE + ls + i + 1)
+      if ast_k(s2) == NK_CALL && ast_a(s2) == 1 {
+        let i2 = match_r4_intrinsic(ast_b(s2))
+        if i2 >= 13 && i2 <= 16 {
+          let s_ls = ast_c(s)
+          let h_n = get(LIST_BASE + s_ls)
+          let v_n = get(LIST_BASE + s_ls + 1)
+          let s2_ls = ast_c(s2)
+          let d_n = get(LIST_BASE + s2_ls)
+          let a_n = get(LIST_BASE + s2_ls + 1)
+          let b_n = get(LIST_BASE + s2_ls + 2)
+          if ast_k(h_n) == NK_LOCAL && ast_k(d_n) == NK_LOCAL && ast_k(a_n) == NK_LOCAL && ast_k(b_n) == NK_LOCAL {
+            let hs = ast_a(h_n)
+            let cs = ast_a(b_n)
+            let cx = xmm_find_hoisted_slot(cs)
+            if ast_a(d_n) == hs && ast_a(a_n) == hs && cx >= 0 && xmm_find_hoisted_slot(hs) < 0 && cs != hs {
+              if is_simple_opnd(v_n) != 0 { emit_load_simple_to(0, v_n) }
+              else { emit_expr(v_n) }
+              peep_reset()
+              let v_reg = if loc_reg(hs) == 6 { 7 } else { 6 }
+              emit_mov_rr(v_reg, 0)
+              emit_load_loc_to(2, hs)
+              emit_f64_resolve_hoisted(2, 0, 1)
+              emit_cvtsi2sd_xr(0, v_reg)
+              let mut op_b = 88
+              if i2 == 14 { op_b = 92 }
+              if i2 == 15 { op_b = 89 }
+              if i2 == 16 { op_b = 94 }
+              emit_sse_rr(242, op_b, 0, cx)
+              emit_movsd_idx8_x(9, 0, 0)
+              bb_f64_inval_except(-1)
+              if need_val != 0 && i + 1 == cnt - 1 { emit_load_loc_to(0, hs) }
+              i = i + 2
+              continue
+            }
+          }
+        }
+      }
+    }
     if need_val != 0 && i == cnt - 1 {
       emit_expr(s)
     } else {
@@ -5929,7 +8757,21 @@ fn parse_fn() -> Int {
   put(76, 0) // cache_base_disp
   put(77, 0) // active_cache_cnt
   put(78, 0) // fn_has_cache_loop
+  put(134, 0) // pure-int loop reg pool active
+  put(142, 0) // bb_hc_cnt
+  put(144, 0) // vbuf_cnt
+  put(146, 0) // vbuf_active
+  put(147, 0) // xmm_hoist_cnt
+  put(148, 0) // bb_f64_cnt
+  put(149, 0) // bb_f64_next
+  put(150, 0) // f64_seen_free
+  put(151, 0) // fn_has_r4_op
+  put(164, 0) // fn_has_f64_op
+  put(165, 0) // bb_hc_next
+  put(178, 0) // enclosing_loop_has_f64_free
   analyze_ast(body, 1)
+  rng_analyze_fn(body)
+  f64_prov_analyze_fn(body, pcnt)
   allocate_fn_regs(pcnt)
 
   // 4. Emit optimized function prologue
