@@ -442,6 +442,34 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/agent-ergonomics.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage4-portable-agent',
+      label: 'tests/stage4-portable-agent.test.js (Portable C11 agent/TLS/Schannel/Win32/f64/vsys runtime)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-portable-agent.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage4-concurrency',
+      label: 'tests/stage4-concurrency.test.js (Portable OS threads, atomics, mutexes, MPMC channels, worker pool)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-concurrency.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'runellec-ptx',
+      label: 'tests/runellec-ptx.test.js (Pure-Runelle native PTX 8.0+ backend + semantic ISA simulator)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/runellec-ptx.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'package-registry',
+      label: 'tests/package-registry.test.js (Self-hosted content-addressed Ed25519 package registry)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/package-registry.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {

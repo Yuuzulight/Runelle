@@ -276,9 +276,9 @@ return byte(input(), 2)
 
 ---
 
-## 3. Stage-4 Standard Library Catalog (All 18 `stdlib/stage4/*.runelle` Modules)
+## 3. Stage-4 Standard Library Catalog (All 20 `stdlib/stage4/*.runelle` Modules)
 
-Stage-4 standard library modules are written 100% in pure Runelle and run on top of `bootstrap/linux/x64/stage4/runtime-stage4.c` (or `bootstrap/linux/x64/stage4/runtime-stage4-portable.c`, plus `bootstrap/linux/x64/stage4/runtime-stage4-agent.c` for TLS/HTTP/WebSocket/CDP/MCP/f64/virtual-I/O).
+Stage-4 standard library modules are written 100% in pure Runelle and run on top of `bootstrap/linux/x64/stage4/runtime-stage4.c` (or `bootstrap/linux/x64/stage4/runtime-stage4-portable.c`, plus `bootstrap/linux/x64/stage4/runtime-stage4-agent.c` / `bootstrap/linux/x64/stage4/runtime-stage4-agent-portable.c` for portable TLS/Schannel/HTTP/WebSocket/CDP/MCP/f64/virtual-I/O, and `bootstrap/linux/x64/stage4/runtime-stage4-concurrency.c` for portable OS threads/atomics/mutexes/MPMC channels/worker pools).
 
 ### 3.1 Stage-4 Dependency & Ownership Matrix
 
@@ -302,8 +302,10 @@ Stage-4 standard library modules are written 100% in pure Runelle and run on top
 | `stdlib/stage4/html.runelle` | `html` | `vec`, `str`, `hashmap`, `buf` | Bounded HTML DOM parser and tag/id/class query helpers; release via `html_free`. | 3 consts + 11 fns |
 | `stdlib/stage4/prop_test.runelle` | `prop_test` | `vec`, `str`, `buf` | Deterministic PRNG, edge-seeded generators, and shrinkers; release via `rng_free`, `shrink_i32_free`, `shrink_pair_free`. | 2 consts + 33 fns |
 | `stdlib/stage4/model_check.runelle` | `model_check` | `vec`, `str`, `hashmap`, `buf` | Bounded BFS state-space explorer with shortest counterexample traces; release via `mc_free`. | 26 |
+| `stdlib/stage4/sync.runelle` | `sync` | *(standalone)* | Portable C11 atomics, checked non-recursive mutexes, and bounded MPMC ring-buffer channels (`runtime-stage4-concurrency.c`, `//@needs thread`); release via `atomic_free`, `mutex_free`, `chan_free`. | 19 |
+| `stdlib/stage4/thread.runelle` | `thread` | *(standalone)* | Portable OS thread spawn/join & bounded worker pools (`runtime-stage4-concurrency.c`, `//@needs thread`); release pools via `pool_free`. | 12 |
 
-### 3.2 Complete Stage-4 Exported Signatures (20 Constants + 268 Functions)
+### 3.2 Complete Stage-4 Exported Signatures (20 Constants + 299 Functions)
 
 #### `stdlib/stage4/mem.runelle` (`module mem`)
 - `alloc(bytes: Int) -> Int` — allocate zeroed `bytes`-byte managed block (traps exit `2` if `< 0`, exit `3` on heap exhaustion).
@@ -449,6 +451,15 @@ Stage-4 standard library modules are written 100% in pure Runelle and run on top
 - State packing: `mc_pack2(a: Int, b: Int) -> Int`, `mc_pack3(a: Int, b: Int, c: Int) -> Int`, `mc_pack4(a: Int, b: Int, c: Int, d: Int) -> Int`, `mc_unpack_byte(state: Int, slot: Int) -> Int`.
 - BFS engine & transitions: `mc_new(max_states: Int, max_depth: Int) -> Int`, `mc_visited_has(mc: Int, state: Int) -> Int`, `mc_mark_visited(mc: Int, state: Int, depth: Int) -> Int`, `mc_state_depth(mc: Int, state: Int) -> Int`, `mc_record_parent(mc: Int, state: Int, parent_state: Int, action: Int) -> Int`, `mc_push_init(mc: Int, state: Int) -> Int`, `mc_has_next(mc: Int) -> Int`, `mc_pop_state(mc: Int) -> Int`, `mc_enqueue_step(mc: Int, from_state: Int, action: Int, next_state: Int) -> Int`, `mc_register_action(mc: Int, action_id: Int, label_h: Int) -> Int`.
 - Violations, traces & metrics: `mc_record_violation(mc: Int, bad_state: Int, inv_id: Int) -> Int`, `mc_trace_len(mc: Int, bad_state: Int) -> Int`, `mc_print_trace(mc: Int, bad_state: Int) -> Int`, `mc_stats(mc: Int) -> Int`, `mc_explored(mc: Int) -> Int`, `mc_visited_count(mc: Int) -> Int`, `mc_transitions(mc: Int) -> Int`, `mc_dedup_hits(mc: Int) -> Int`, `mc_violations(mc: Int) -> Int`, `mc_truncated(mc: Int) -> Int`, `mc_max_depth_seen(mc: Int) -> Int`, `mc_free(mc: Int) -> Int`.
+
+#### `stdlib/stage4/sync.runelle` (`module sync`, `//@needs thread`, requires `runtime-stage4-concurrency.c`)
+- Atomics (`seq_cst`, overflow-checked `atomic_add` traps exit `3`): `atomic_new(init: Int) -> Int`, `atomic_load(h: Int) -> Int`, `atomic_store(h: Int, v: Int) -> Int`, `atomic_add(h: Int, delta: Int) -> Int`, `atomic_cas(h: Int, expected: Int, desired: Int) -> Int`, `atomic_free(h: Int) -> Int`.
+- Checked non-recursive mutexes (relock/unlocked/foreign unlock traps exit `2`): `mutex_new() -> Int`, `mutex_lock(h: Int) -> Int`, `mutex_unlock(h: Int) -> Int`, `mutex_free(h: Int) -> Int`.
+- Bounded MPMC ring-buffer channels (`1 <= cap <= 65536`): `chan_new(cap: Int) -> Int`, `chan_send(h: Int, val: Int) -> Int`, `chan_try_send(h: Int, val: Int) -> Int`, `chan_recv_into(h: Int, atomic_out_h: Int) -> Int`, `chan_try_recv_into(h: Int, atomic_out_h: Int) -> Int`, `chan_recv(h: Int) -> Int`, `chan_close(h: Int) -> Int`, `chan_len(h: Int) -> Int`, `chan_free(h: Int) -> Int`.
+
+#### `stdlib/stage4/thread.runelle` (`module thread`, `//@needs thread`, requires `runtime-stage4-concurrency.c`)
+- OS thread context & spawn (worker code uses scalar ops + `sync`/`thread` externs only): `thread_is_worker() -> Int`, `thread_task_id() -> Int`, `thread_task_arg() -> Int`, `thread_spawn(task_id: Int, arg: Int) -> Int`, `thread_join(h: Int) -> Int`, `thread_cpu_count() -> Int`, `thread_yield() -> Int`.
+- Worker pools (`1 <= n_workers <= 32`): `pool_new(n_workers: Int) -> Int`, `pool_submit(pool_h: Int, task_id: Int, arg: Int) -> Int`, `pool_wait_all(pool_h: Int) -> Int`, `pool_result(pool_h: Int, job_idx: Int) -> Int`, `pool_free(pool_h: Int) -> Int`.
 
 ### 3.3 Live-Verified Stage-4 Examples
 

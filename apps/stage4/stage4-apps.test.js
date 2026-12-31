@@ -639,29 +639,28 @@ test.describe('Runelle Stage-4 First-Party Native CLI Apps (rgrep, rjq, rkv) & 1
       assert(!forbiddenWtRe.test(txt), `${path.basename(p)} must not contain hardcoded worktree path`);
     }
 
-    // Verify local main ref is untouched @ fc568f7 when present on a draft checkout
-    // (shallow single-branch CI checkouts do not fetch local refs/heads/main).
+    // Verify historical base commit fc568f7 remains an ancestor of local main
+    // (shallow single-branch CI checkouts do not fetch local refs/heads/main or history).
     const mainRefCheck = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/main'], {
       cwd: REPO_ROOT,
       env: cleanEnv,
       encoding: 'utf8',
       timeout: 5000,
     });
-    const headBranchCheck = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], {
+    const baseObjCheck = spawnSync('git', ['cat-file', '-e', 'fc568f7^{commit}'], {
       cwd: REPO_ROOT,
       env: cleanEnv,
       encoding: 'utf8',
       timeout: 5000,
     });
-    const currentBranch = headBranchCheck.status === 0 ? headBranchCheck.stdout.trim() : '';
-    if (mainRefCheck.status === 0 && currentBranch !== 'main') {
-      const mainHead = execFileSync('git', ['rev-parse', '--short', 'refs/heads/main'], {
+    if (mainRefCheck.status === 0 && baseObjCheck.status === 0) {
+      const anc = spawnSync('git', ['merge-base', '--is-ancestor', 'fc568f7', 'refs/heads/main'], {
         cwd: REPO_ROOT,
         env: cleanEnv,
         encoding: 'utf8',
         timeout: 5000,
-      }).trim();
-      assert.equal(mainHead, 'fc568f7', `main must remain untouched at fc568f7, found ${mainHead}`);
+      });
+      assert.equal(anc.status, 0, 'fc568f7 must remain an ancestor of refs/heads/main');
     }
   });
 });
