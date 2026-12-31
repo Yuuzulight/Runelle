@@ -187,6 +187,7 @@ static int16_t r4g_clamp_i16(int32_t v) {
     return (int16_t)v;
 }
 
+#if defined(__linux__) || defined(_WIN32)
 static void r4g_win_push_event(R4GEvent *q, uint32_t *head, uint32_t *count, R4GEvent ev) {
     if (*count >= R4G_EV_QUEUE_CAP) {
         *head = (*head + 1U) % R4G_EV_QUEUE_CAP;
@@ -196,6 +197,7 @@ static void r4g_win_push_event(R4GEvent *q, uint32_t *head, uint32_t *count, R4G
     q[tail] = ev;
     (*count)++;
 }
+#endif
 
 /* ============================================================================
  * 2. Optional Platform Window & PCM Audio Backends (Zero Mandatory Link Libs)
