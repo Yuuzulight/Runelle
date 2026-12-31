@@ -145,7 +145,7 @@ fn pkg_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
   buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
   buf_push_str(mf, "name = ")
   buf_push_str(mf, name_arg)
-  buf_push_str(mf, "\nversion = 0.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
   let mf_str = buf_to_str(mf)
   let mf_path = path_join(root, "runelle.pkg")
   pkg_write_file_or_fail(mf_path, mf_str)
@@ -237,13 +237,14 @@ fn pkg_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
 
 // ============================================================================
 // Manifest Parser
-// Manifest handle layout (28 bytes = 7 words):
+// Manifest handle layout (36 bytes = 9 words):
 //   [0]=name_h, [1]=version_h, [2]=entry_h,
-//   [3]=libs_vec, [4]=dep_names_vec, [5]=dep_paths_vec, [6]=tests_vec
+//   [3]=libs_vec, [4]=dep_names_vec, [5]=dep_paths_vec, [6]=tests_vec,
+//   [7]=edition_h, [8]=min_runelle_h
 // ============================================================================
 
 fn pkg_manifest_new() -> Int {
-  let m = r4_alloc(28)
+  let m = r4_alloc(36)
   r4_set32(m, 0, 0)
   r4_set32(m, 1, 0)
   r4_set32(m, 2, 0)
@@ -251,6 +252,8 @@ fn pkg_manifest_new() -> Int {
   r4_set32(m, 4, vec_new())
   r4_set32(m, 5, vec_new())
   r4_set32(m, 6, vec_new())
+  r4_set32(m, 7, 0)
+  r4_set32(m, 8, 0)
   return m
 }
 
@@ -272,7 +275,61 @@ fn pkg_manifest_free(m: Int) -> Int {
   pkg_free_str_vec(r4_get32(m, 4))
   pkg_free_str_vec(r4_get32(m, 5))
   pkg_free_str_vec(r4_get32(m, 6))
+  if r4_get32(m, 7) > 0 { str_free(r4_get32(m, 7)) }
+  if r4_get32(m, 8) > 0 { str_free(r4_get32(m, 8)) }
   return r4_free(m)
+}
+
+// Parse major.minor[.patch] and return -1 on malformed, 0 if <= 1.1.0, 1 if > 1.1.0.
+fn pkg_cmp_min_runelle(val: Int) -> Int {
+  let n = str_len(val)
+  if n == 0 { return -1 }
+  let parts = r4_alloc(12)
+  r4_set32(parts, 0, 0)
+  r4_set32(parts, 1, 0)
+  r4_set32(parts, 2, 0)
+  let mut p = 0
+  let mut i = 0
+  let mut saw_digit = 0
+  while i <= n {
+    if i == n || str_byte(val, i) == 46 {
+      if saw_digit == 0 || p > 2 {
+        r4_free(parts)
+        return -1
+      }
+      if i == n { break }
+      p = p + 1
+      saw_digit = 0
+    } else {
+      let c = str_byte(val, i)
+      if c < 48 || c > 57 || p > 2 {
+        r4_free(parts)
+        return -1
+      }
+      let cur = r4_get32(parts, p)
+      if cur > 1000000 {
+        r4_free(parts)
+        return -1
+      }
+      r4_set32(parts, p, cur * 10 + (c - 48))
+      saw_digit = 1
+    }
+    i = i + 1
+  }
+  if p < 1 {
+    r4_free(parts)
+    return -1
+  }
+  let maj = r4_get32(parts, 0)
+  let min = r4_get32(parts, 1)
+  let pat = r4_get32(parts, 2)
+  r4_free(parts)
+  if maj > 1 { return 1 }
+  if maj < 1 { return 0 }
+  if min > 1 { return 1 }
+  if min < 1 { return 0 }
+  if pat > 0 { return 1 }
+  return 0
 }
 
 fn pkg_skip_ht(s: Int, pos: Int, end: Int) -> Int {
@@ -306,7 +363,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
   let kw = str_slice(src, start, tok_end)
   let mut pos = pkg_skip_ht(src, tok_end, end)
 
-  if str_eq(kw, "name") != 0 || str_eq(kw, "version") != 0 || str_eq(kw, "entry") != 0 {
+  if str_eq(kw, "name") != 0 || str_eq(kw, "version") != 0 || str_eq(kw, "entry") != 0 || str_eq(kw, "edition") != 0 || str_eq(kw, "min_runelle") != 0 {
     if pos >= end || str_byte(src, pos) != 61 {
       str_free(kw)
       pkg_fail2("expected '=' in manifest key-value entry", mf_path)
@@ -323,9 +380,28 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
     } else if str_eq(kw, "version") != 0 {
       if r4_get32(m, 1) > 0 { str_free(r4_get32(m, 1)) }
       r4_set32(m, 1, val)
-    } else {
+    } else if str_eq(kw, "entry") != 0 {
       if r4_get32(m, 2) > 0 { str_free(r4_get32(m, 2)) }
       r4_set32(m, 2, val)
+    } else if str_eq(kw, "edition") != 0 {
+      if str_eq(val, "2026") == 0 {
+        str_free(kw)
+        pkg_fail2("unsupported Runelle edition (upgrade compiler or run 'runelle migrate')", val)
+      }
+      if r4_get32(m, 7) > 0 { str_free(r4_get32(m, 7)) }
+      r4_set32(m, 7, val)
+    } else {
+      let cmp = pkg_cmp_min_runelle(val)
+      if cmp < 0 {
+        str_free(kw)
+        pkg_fail2("invalid min_runelle version (expected major.minor[.patch])", val)
+      }
+      if cmp > 0 {
+        str_free(kw)
+        pkg_fail2("package requires newer Runelle compiler (current 1.1.0)", val)
+      }
+      if r4_get32(m, 8) > 0 { str_free(r4_get32(m, 8)) }
+      r4_set32(m, 8, val)
     }
     str_free(kw)
     return 0

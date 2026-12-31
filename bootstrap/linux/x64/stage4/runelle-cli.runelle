@@ -121,7 +121,7 @@ fn cli_fail(msg: Int, detail: Int) -> Int {
 
 //@needs heap, io
 fn cli_cmd_version() -> Int {
-  io_println("runelle 1.0.0 (stage4 native)")
+  io_println("runelle 1.1.0 (stage4 native)")
   return 0
 }
 
@@ -136,6 +136,7 @@ fn cli_cmd_help() -> Int {
   io_println("  runelle fmt <file> [--check]")
   io_println("  runelle doc <file>")
   io_println("  runelle check <file>")
+  io_println("  runelle migrate <file-or-dir> [--check|--write] [--to-edition 2026] [--to-spell|--to-standard]")
   io_println("  runelle build <file-or-dir> [-o <out>] [--opt|--fast|--win64|--arm64|--arm64-macho|--ptx] [--lib <file>...]")
   io_println("  runelle run <file-or-dir> [--lib <file>...] [-- <args...>]")
   io_println("  runelle test <dir>")
@@ -382,7 +383,7 @@ fn cli_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
   buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
   buf_push_str(mf, "name = ")
   buf_push_str(mf, name_arg)
-  buf_push_str(mf, "\nversion = 0.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
   let mf_str = buf_to_str(mf)
   let mf_path = path_join(root, "runelle.pkg")
   if io_file_write(mf_path, mf_str) != 0 { cli_fail("failed to write manifest", mf_path) }
@@ -1428,6 +1429,420 @@ fn cli_cmd_pkg(ctx: Int, args_vec: Int) -> Int {
 }
 
 // ============================================================================
+// Subcommand: migrate (editions, legacy grant aliases, Spell requires->geis, dialect)
+// ============================================================================
+
+//@needs heap
+fn cli_mig_starts_at(src: Int, pos: Int, n: Int, pat: Int) -> Int {
+  let pl = str_len(pat)
+  if pos + pl > n { return 0 }
+  let mut i = 0
+  while i < pl {
+    if str_byte(src, pos + i) != str_byte(pat, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+fn cli_mig_match_grant_id(src: Int, pos: Int, n: Int) -> Int {
+  if pos > 0 {
+    let prev = str_byte(src, pos - 1)
+    if cli_is_alnum(prev) != 0 || prev == 46 { return 0 }
+  }
+  if cli_mig_starts_at(src, pos, n, "Arcana.Read<Folio,Fixture>") != 0 {
+    let e = pos + 26
+    if e == n || cli_is_alnum(str_byte(src, e)) == 0 { return 1 }
+  }
+  if cli_mig_starts_at(src, pos, n, "Elysia.Read<OneSummary>") != 0 {
+    let e = pos + 23
+    if e == n || cli_is_alnum(str_byte(src, e)) == 0 { return 2 }
+  }
+  if cli_mig_starts_at(src, pos, n, "Aether.Local<Compare>") != 0 {
+    let e = pos + 21
+    if e == n || cli_is_alnum(str_byte(src, e)) == 0 { return 3 }
+  }
+  if cli_mig_starts_at(src, pos, n, "Sylphira.Cue<Completion>") != 0 {
+    let e = pos + 24
+    if e == n || cli_is_alnum(str_byte(src, e)) == 0 { return 4 }
+  }
+  return 0
+}
+
+//@pure
+fn cli_mig_grant_len(gid: Int) -> Int {
+  if gid == 1 { return 26 }
+  if gid == 2 { return 23 }
+  if gid == 3 { return 21 }
+  if gid == 4 { return 24 }
+  return 0
+}
+
+//@pure
+fn cli_mig_grant_repl(gid: Int) -> Int {
+  if gid == 1 { return "Host.Read<Snapshot>" }
+  if gid == 2 { return "Host.Read<Text>" }
+  if gid == 3 { return "Host.Transform<Compare>" }
+  if gid == 4 { return "Host.Notify<Completion>" }
+  return ""
+}
+
+//@needs heap
+fn cli_mig_has_spell_header(src: Int) -> Int {
+  let n = str_len(src)
+  let mut i = 0
+  while i < n {
+    let c = str_byte(src, i)
+    if cli_is_ws(c) != 0 {
+      i = i + 1
+    } else if c == 47 && i + 1 < n && str_byte(src, i + 1) == 47 {
+      while i < n && str_byte(src, i) != 10 { i = i + 1 }
+    } else if cli_is_alpha(c) != 0 {
+      let mut e = i
+      while e < n && cli_is_alnum(str_byte(src, e)) != 0 { e = e + 1 }
+      let tok = str_slice(src, i, e)
+      let is_sp = if str_eq(tok, "system") != 0 || str_eq(tok, "domain") != 0 { 1 } else { 0 }
+      str_free(tok)
+      return is_sp
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_rewrite_word(tok: Int, is_spell: Int, dialect_mode: Int) -> Int {
+  if is_spell != 0 && str_eq(tok, "requires") != 0 {
+    return "geis"
+  }
+  if dialect_mode == 1 {
+    if str_eq(tok, "program") != 0 { return "system" }
+    if str_eq(tok, "module") != 0 { return "domain" }
+    if str_eq(tok, "fn") != 0 { return "art" }
+    if str_eq(tok, "struct") != 0 { return "form" }
+    if str_eq(tok, "enum") != 0 { return "aspect" }
+    if str_eq(tok, "import") != 0 { return "access" }
+    if str_eq(tok, "kernel") != 0 { return "incantation" }
+  } else if dialect_mode == 2 {
+    if str_eq(tok, "system") != 0 { return "program" }
+    if str_eq(tok, "domain") != 0 { return "module" }
+    if str_eq(tok, "art") != 0 { return "fn" }
+    if str_eq(tok, "form") != 0 { return "struct" }
+    if str_eq(tok, "aspect") != 0 { return "enum" }
+    if str_eq(tok, "access") != 0 { return "import" }
+    if str_eq(tok, "incantation") != 0 { return "kernel" }
+  }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_rewrite_src(src: Int, dialect_mode: Int, changes_out: Int) -> Int {
+  let n = str_len(src)
+  let is_spell = if dialect_mode == 1 || cli_mig_has_spell_header(src) != 0 { 1 } else { 0 }
+  let out = buf_new()
+  let mut i = 0
+  let mut changes = 0
+  while i < n {
+    let c = str_byte(src, i)
+    if c == 47 && i + 1 < n && str_byte(src, i + 1) == 47 {
+      while i < n && str_byte(src, i) != 10 {
+        buf_push_byte(out, str_byte(src, i))
+        i = i + 1
+      }
+    } else if c == 34 {
+      buf_push_byte(out, 34)
+      i = i + 1
+      while i < n {
+        let ch = str_byte(src, i)
+        buf_push_byte(out, ch)
+        i = i + 1
+        if ch == 92 && i < n {
+          buf_push_byte(out, str_byte(src, i))
+          i = i + 1
+        } else if ch == 34 {
+          break
+        }
+      }
+    } else if cli_is_alpha(c) != 0 {
+      let gid = cli_mig_match_grant_id(src, i, n)
+      if gid > 0 {
+        buf_push_str(out, cli_mig_grant_repl(gid))
+        i = i + cli_mig_grant_len(gid)
+        changes = changes + 1
+      } else {
+        let prev_is_dot = if i > 0 && str_byte(src, i - 1) == 46 { 1 } else { 0 }
+        let mut e = i
+        while e < n && cli_is_alnum(str_byte(src, e)) != 0 { e = e + 1 }
+        let tok = str_slice(src, i, e)
+        let repl = if prev_is_dot != 0 { 0 } else { cli_mig_rewrite_word(tok, is_spell, dialect_mode) }
+        if repl != 0 {
+          buf_push_str(out, repl)
+          changes = changes + 1
+        } else {
+          buf_push_str(out, tok)
+        }
+        str_free(tok)
+        i = e
+      }
+    } else {
+      buf_push_byte(out, c)
+      i = i + 1
+    }
+  }
+  r4_set32(changes_out, 0, changes)
+  let res = buf_to_str(out)
+  buf_free(out)
+  return res
+}
+
+//@needs heap
+fn cli_mig_line_key(src: Int, ls: Int, le: Int) -> Int {
+  let mut p = ls
+  while p < le && cli_is_hws(str_byte(src, p)) != 0 { p = p + 1 }
+  if p >= le { return str_from_lit("") }
+  let c0 = str_byte(src, p)
+  if c0 == 35 || (c0 == 47 && p + 1 < le && str_byte(src, p + 1) == 47) {
+    return str_from_lit("")
+  }
+  let mut e = p
+  while e < le {
+    let ch = str_byte(src, e)
+    if ch == 32 || ch == 9 || ch == 61 || ch == 13 { break }
+    e = e + 1
+  }
+  return str_slice(src, p, e)
+}
+
+//@needs heap
+fn cli_mig_line_val(src: Int, ls: Int, le: Int) -> Int {
+  let mut p = ls
+  while p < le && cli_is_hws(str_byte(src, p)) != 0 { p = p + 1 }
+  while p < le {
+    let ch = str_byte(src, p)
+    if ch == 32 || ch == 9 || ch == 61 { break }
+    p = p + 1
+  }
+  while p < le && cli_is_hws(str_byte(src, p)) != 0 { p = p + 1 }
+  if p < le && str_byte(src, p) == 61 {
+    p = p + 1
+    while p < le && cli_is_hws(str_byte(src, p)) != 0 { p = p + 1 }
+  }
+  let mut e = le
+  while e > p && cli_is_hws(str_byte(src, e - 1)) != 0 { e = e - 1 }
+  return str_slice(src, p, e)
+}
+
+//@needs heap
+fn cli_mig_rewrite_pkg(src: Int, to_edition: Int, changes_out: Int) -> Int {
+  let n = str_len(src)
+  let mut has_edition = 0
+  let mut has_version = 0
+  let mut ls = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(src, i) == 10 {
+      let kw = cli_mig_line_key(src, ls, i)
+      if str_eq(kw, "edition") != 0 { has_edition = 1 }
+      if str_eq(kw, "version") != 0 { has_version = 1 }
+      str_free(kw)
+      ls = i + 1
+    }
+    i = i + 1
+  }
+
+  let out = buf_new()
+  let mut changes = 0
+  let mut inserted = 0
+  ls = 0
+  i = 0
+  while i <= n {
+    if i == n || str_byte(src, i) == 10 {
+      let has_nl = if i < n { 1 } else { 0 }
+      let line = str_slice(src, ls, i)
+      let kw = cli_mig_line_key(src, ls, i)
+      if has_edition == 0 && has_version == 0 && inserted == 0 && str_len(kw) > 0 {
+        buf_push_str(out, "edition = ")
+        buf_push_str(out, to_edition)
+        buf_push_byte(out, 10)
+        inserted = 1
+        changes = changes + 1
+      }
+      if str_eq(kw, "edition") != 0 {
+        let cur = cli_mig_line_val(src, ls, i)
+        if str_eq(cur, to_edition) == 0 {
+          buf_push_str(out, "edition = ")
+          buf_push_str(out, to_edition)
+          changes = changes + 1
+        } else {
+          buf_push_str(out, line)
+        }
+        str_free(cur)
+        if has_nl != 0 { buf_push_byte(out, 10) }
+      } else {
+        buf_push_str(out, line)
+        if has_nl != 0 { buf_push_byte(out, 10) }
+        if has_edition == 0 && inserted == 0 && str_eq(kw, "version") != 0 {
+          if has_nl == 0 { buf_push_byte(out, 10) }
+          buf_push_str(out, "edition = ")
+          buf_push_str(out, to_edition)
+          buf_push_byte(out, 10)
+          inserted = 1
+          changes = changes + 1
+        }
+      }
+      str_free(kw)
+      str_free(line)
+      ls = i + 1
+    }
+    i = i + 1
+  }
+  r4_set32(changes_out, 0, changes)
+  let res = buf_to_str(out)
+  buf_free(out)
+  return res
+}
+
+//@needs heap
+fn cli_mig_vec_has(v: Int, p: Int) -> Int {
+  let n = vec_len(v)
+  let mut i = 0
+  while i < n {
+    if str_eq(vec_get(v, i), p) != 0 { return 1 }
+    i = i + 1
+  }
+  return 0
+}
+
+//@needs fs, heap
+fn cli_mig_collect_pkg_paths(pkg_path: Int, root_dir: Int, out_vec: Int) -> Int {
+  let content = io_file_read(pkg_path)
+  if content < 0 { return 0 }
+  let n = str_len(content)
+  let mut ls = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(content, i) == 10 {
+      let kw = cli_mig_line_key(content, ls, i)
+      if str_eq(kw, "entry") != 0 || str_eq(kw, "lib") != 0 || str_eq(kw, "test") != 0 {
+        let rel = cli_mig_line_val(content, ls, i)
+        if str_len(rel) > 0 {
+          let full = path_join(root_dir, rel)
+          if io_file_exists(full) != 0 && cli_mig_vec_has(out_vec, full) == 0 {
+            vec_push(out_vec, full)
+          } else {
+            str_free(full)
+          }
+        }
+        str_free(rel)
+      }
+      str_free(kw)
+      ls = i + 1
+    }
+    i = i + 1
+  }
+  str_free(content)
+  return 0
+}
+
+//@needs fs, heap, io, proc
+fn cli_mig_process_file(fpath: Int, is_pkg: Int, write_mode: Int, to_edition: Int, dialect_mode: Int) -> Int {
+  let src = io_file_read(fpath)
+  if src < 0 {
+    cli_fail("cannot read file for migration", fpath)
+  }
+  let ch_box = r4_alloc(4)
+  r4_set32(ch_box, 0, 0)
+  let updated = if is_pkg != 0 {
+    cli_mig_rewrite_pkg(src, to_edition, ch_box)
+  } else {
+    cli_mig_rewrite_src(src, dialect_mode, ch_box)
+  }
+  let changes = r4_get32(ch_box, 0)
+  r4_free(ch_box)
+  if changes == 0 {
+    io_eprint("OK ")
+    io_eprint(fpath)
+    io_eprint(" (up to date)\n")
+    str_free(src)
+    str_free(updated)
+    return 0
+  }
+  if write_mode != 0 {
+    if io_file_write(fpath, updated) != 0 {
+      str_free(src)
+      str_free(updated)
+      cli_fail("failed to write migrated file", fpath)
+    }
+    io_eprint("MIGRATED ")
+  } else {
+    io_eprint("MIGRATE ")
+  }
+  io_eprint(fpath)
+  io_eprint(" (")
+  let num = str_from_i32(changes)
+  io_eprint(num)
+  str_free(num)
+  io_eprint(" changes)\n")
+  str_free(src)
+  str_free(updated)
+  return 1
+}
+
+//@needs fs, heap, io, proc
+fn cli_cmd_migrate(target_arg: Int, write_mode: Int, to_edition: Int, dialect_mode: Int) -> Int {
+  if str_eq(to_edition, "2026") == 0 {
+    cli_fail("unsupported --to-edition value (supported: 2026)", to_edition)
+  }
+  if cli_ends_with(target_arg, "runelle.pkg") != 0 {
+    let dirty = cli_mig_process_file(target_arg, 1, write_mode, to_edition, dialect_mode)
+    if write_mode != 0 { return 0 }
+    if dirty > 0 { return 1 }
+    return 0
+  }
+  if cli_ends_with(target_arg, ".runelle") != 0 {
+    let dirty = cli_mig_process_file(target_arg, 0, write_mode, to_edition, dialect_mode)
+    if write_mode != 0 { return 0 }
+    if dirty > 0 { return 1 }
+    return 0
+  }
+  let root = path_normalize(target_arg)
+  let pkg_path = path_join(root, "runelle.pkg")
+  let files = vec_new()
+  let mut dirty_total = 0
+  if io_file_exists(pkg_path) != 0 {
+    dirty_total = dirty_total + cli_mig_process_file(pkg_path, 1, write_mode, to_edition, dialect_mode)
+    cli_mig_collect_pkg_paths(pkg_path, root, files)
+  }
+  let def_main = path_join(root, "src/main.runelle")
+  if io_file_exists(def_main) != 0 && cli_mig_vec_has(files, def_main) == 0 {
+    vec_push(files, def_main)
+  } else {
+    str_free(def_main)
+  }
+  let def_test = path_join(root, "tests/main_test.runelle")
+  if io_file_exists(def_test) != 0 && cli_mig_vec_has(files, def_test) == 0 {
+    vec_push(files, def_test)
+  } else {
+    str_free(def_test)
+  }
+  let fc = vec_len(files)
+  let mut i = 0
+  while i < fc {
+    let fp = vec_get(files, i)
+    dirty_total = dirty_total + cli_mig_process_file(fp, 0, write_mode, to_edition, dialect_mode)
+    str_free(fp)
+    i = i + 1
+  }
+  vec_free(files)
+  str_free(pkg_path)
+  str_free(root)
+  if write_mode != 0 { return 0 }
+  if dirty_total > 0 { return 1 }
+  return 0
+}
+
+// ============================================================================
 // Entry Point
 // ============================================================================
 
@@ -1542,6 +1957,40 @@ fn main() -> Int {
   if str_eq(cmd, "check") != 0 {
     if i >= argc { cli_fail("usage: runelle check <file>", "") }
     let rc = cli_cmd_check(io_argv(i))
+    if rc != 0 { return abort(rc) }
+    return 0
+  }
+
+  if str_eq(cmd, "migrate") != 0 {
+    let mut target = -1
+    let mut write_mode = 0
+    let mut to_edition = "2026"
+    let mut dialect_mode = 0
+    while i < argc {
+      let a = io_argv(i)
+      if str_eq(a, "--write") != 0 {
+        write_mode = 1
+      } else if str_eq(a, "--check") != 0 {
+        write_mode = 0
+      } else if str_eq(a, "--to-edition") != 0 {
+        if i + 1 >= argc { cli_fail("missing value for --to-edition", "") }
+        i = i + 1
+        to_edition = io_argv(i)
+      } else if str_eq(a, "--to-spell") != 0 {
+        dialect_mode = 1
+      } else if str_eq(a, "--to-standard") != 0 {
+        dialect_mode = 2
+      } else if str_eq(a, "-h") != 0 || str_eq(a, "--help") != 0 {
+        return cli_cmd_help()
+      } else if target < 0 {
+        target = a
+      } else {
+        cli_fail("unexpected argument to migrate", a)
+      }
+      i = i + 1
+    }
+    if target < 0 { cli_fail("usage: runelle migrate <file-or-dir> [--check|--write] [--to-edition 2026] [--to-spell|--to-standard]", "") }
+    let rc = cli_cmd_migrate(target, write_mode, to_edition, dialect_mode)
     if rc != 0 { return abort(rc) }
     return 0
   }

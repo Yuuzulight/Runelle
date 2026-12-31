@@ -985,10 +985,10 @@ fn emit_spv_matmul_f32(ctx: Int) -> Int {
   let vf_fi = fvar(ctx, p_fi)
 
   let gid = f_load_builtin_x(ctx, r4_get32(ctx, 35))
-  let batches = f_load_buf_i32(ctx, v_par, cu(ctx, 0))
-  let m = f_load_buf_i32(ctx, v_par, cu(ctx, 1))
-  let k = f_load_buf_i32(ctx, v_par, cu(ctx, 2))
-  let n = f_load_buf_i32(ctx, v_par, cu(ctx, 3))
+  let batches = f_un(ctx, 124, t_i, f_load_buf_u32(ctx, v_par, cu(ctx, 0)))
+  let m = f_un(ctx, 124, t_i, f_load_buf_u32(ctx, v_par, cu(ctx, 1)))
+  let k = f_un(ctx, 124, t_i, f_load_buf_u32(ctx, v_par, cu(ctx, 2)))
+  let n = f_un(ctx, 124, t_i, f_load_buf_u32(ctx, v_par, cu(ctx, 3)))
 
   let ok1 = f_bin(ctx, 173, t_b, batches, ci(ctx, 0))
   let ok2 = f_bin(ctx, 173, t_b, m, ci(ctx, 0))
@@ -2687,7 +2687,7 @@ fn compile_spirv_general(ctx: Int, ps: Int, kname: Int) -> Int {
       sg_sym_add(cg, pn, 1, r4_get32(ptr_vars, i), 0)
     } else {
       let vp = fvar(ctx, r4_get32(ctx, 31))
-      f_store(ctx, vp, f_load_buf_i32(ctx, v_par, cu(ctx, sc_idx)))
+      f_store(ctx, vp, f_un(ctx, 124, t_i, f_load_buf_u32(ctx, v_par, cu(ctx, sc_idx))))
       sg_sym_add(cg, pn, 0, vp, 0)
       sc_idx = sc_idx + 1
     }

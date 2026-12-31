@@ -3,11 +3,11 @@
   Installs a Runelle Windows x64 release archive with SHA-256 verification.
 
 .EXAMPLE
-  .\scripts\install-runelle.ps1 -Archive .\runelle-1.0.0-win64.zip -Checksums .\SHA256SUMS -Prefix "$env:LOCALAPPDATA\Runelle"
+  .\scripts\install-runelle.ps1 -Archive .\runelle-1.1.0-win64.zip -Checksums .\SHA256SUMS -Prefix "$env:LOCALAPPDATA\Runelle"
 #>
 [CmdletBinding()]
 param(
-  [string]$Version = "1.0.0",
+  [string]$Version = "1.1.0",
   [string]$Prefix = (Join-Path $env:LOCALAPPDATA "Runelle"),
   [string]$Archive = "",
   [string]$Checksums = "",

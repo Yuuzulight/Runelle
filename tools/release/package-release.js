@@ -15,13 +15,13 @@ const zlib = require('node:zlib');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_EPOCH = 1704067200; // 2024-01-01T00:00:00Z
-const DEFAULT_VERSION = '1.0.0';
+const DEFAULT_VERSION = '1.1.0';
 
 const TARGETS = Object.freeze({
   'linux-x64': {
     format: 'tar.gz',
     exeExt: '',
-    binaries: ['runelle', 'rc4_3', 'rc4opt_3', 'runelle-pkg', 'runellec-ptx'],
+    binaries: ['runelle', 'rc4_3', 'rc4opt_3', 'rc5opt_3', 'runellec5-unified', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'],
   },
   'linux-arm64': {
     format: 'tar.gz',
@@ -67,7 +67,7 @@ function sha256Hex(buf) {
 function usage(code = 2) {
   process.stderr.write(
     'Usage: package-release.js --out <dir> [--target linux-x64|linux-arm64|darwin-arm64|win64|all]\n' +
-    '                          [--version <ver>] [--bin-dir <dir>] [--source-date-epoch <sec>]\n'
+    '                          [--version <ver>] [--bin-dir <dir>] [--bin-dir-for <target>=<dir>] [--source-date-epoch <sec>]\n'
   );
   process.exit(code);
 }
@@ -78,6 +78,7 @@ function parseArgs(argv) {
     target: 'all',
     version: DEFAULT_VERSION,
     binDir: '',
+    binDirByTarget: {},
     epoch: process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) : DEFAULT_EPOCH,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -94,6 +95,21 @@ function parseArgs(argv) {
     } else if (a === '--bin-dir') {
       if (i + 1 >= argv.length) usage();
       opts.binDir = argv[++i];
+    } else if (a === '--bin-dir-for') {
+      if (i + 1 >= argv.length) usage();
+      const spec = argv[++i];
+      const eq = spec.indexOf('=');
+      if (eq <= 0 || eq === spec.length - 1) {
+        process.stderr.write(`package-release: invalid --bin-dir-for spec (expected <target>=<dir>): ${spec}\n`);
+        usage();
+      }
+      const tgt = spec.slice(0, eq);
+      const dir = spec.slice(eq + 1);
+      if (!Object.prototype.hasOwnProperty.call(TARGETS, tgt)) {
+        process.stderr.write(`package-release: unsupported target in --bin-dir-for: ${tgt}\n`);
+        usage();
+      }
+      opts.binDirByTarget[tgt] = dir;
     } else if (a === '--source-date-epoch') {
       if (i + 1 >= argv.length) usage();
       opts.epoch = Number(argv[++i]);
@@ -155,7 +171,6 @@ function collectFilesRecursive(absDir, archivePrefix, entries, modeOverride = nu
 }
 
 function collectTargetEntries(target, version, binDir) {
-  const spec = TARGETS[target];
   const rootPrefix = `runelle-${version}-${target}`;
   const entries = [];
   const addFile = (absPath, relPath, mode = 0o644) => {
@@ -178,25 +193,47 @@ function collectTargetEntries(target, version, binDir) {
   addFile(path.join(REPO_ROOT, 'README.md'), 'README.md');
   addFile(path.join(REPO_ROOT, 'LICENSE'), 'LICENSE');
 
-  // Stdlib: 9 core + 20 stage4
+  // Stdlib: 9 core + 42 stage4 (51 total)
   collectFilesRecursive(path.join(REPO_ROOT, 'stdlib'), `${rootPrefix}/stdlib`, entries);
 
-  // Runtime C sources (portable & Stage-4)
+  // Runtime C sources (13 Stage-4/5 runtimes) and 23 compilers/tools/scripts
   for (const rtFile of [
     'runtime-stage4.c',
     'runtime-stage4-portable.c',
     'runtime-stage4-agent-portable.c',
     'runtime-stage4-cli.c',
     'runtime-stage4-concurrency.c',
+    'runtime-stage4-fast.c',
+    'runtime-stage4-mt.c',
+    'runtime-stage4-eventloop.c',
+    'runtime-stage4-cuda.c',
+    'runtime-stage4-gui.c',
+    'runtime-stage4-sys64.c',
+    'runtime-stage4-durable.c',
+    'runtime-stage4-sandbox.c',
     'stage4-build.sh',
     'runelle-stage4.sh',
     'runelle-cli.runelle',
     'runelle-pkg.runelle',
     'runellec4.runelle',
     'runellec4-opt.runelle',
+    'runellec4-front.runelle',
+    'runellec4-dwarf.runelle',
     'runellec4-win64.runelle',
+    'runellec4-win64-opt.runelle',
     'runellec4-arm64.runelle',
+    'runellec4-arm64-opt.runelle',
+    'runellec5-opt.runelle',
+    'runellec5-win64-opt.runelle',
+    'runellec5-arm64-opt.runelle',
+    'runellec5-unified.runelle',
+    'runellec4-wasm.runelle',
     'runellec-ptx.runelle',
+    'runellec-spirv.runelle',
+    'runelle-lsp.runelle',
+    'runelle-registry.runelle',
+    'runelle-bindgen.runelle',
+    'runelle-cdylib.runelle',
   ]) {
     const abs = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4', rtFile);
     if (fs.existsSync(abs)) {
@@ -205,7 +242,7 @@ function collectTargetEntries(target, version, binDir) {
     }
   }
 
-  // Optional prebuilt native binaries supplied by caller via --bin-dir
+  // Optional prebuilt native binaries supplied by caller via --bin-dir or --bin-dir-for
   if (binDir) {
     const resolvedBin = path.resolve(binDir);
     if (fs.existsSync(resolvedBin)) {
@@ -388,7 +425,8 @@ function main() {
 
   for (const target of targetList) {
     const spec = TARGETS[target];
-    const entries = collectTargetEntries(target, opts.version, opts.binDir);
+    const targetBinDir = opts.binDirByTarget[target] || opts.binDir;
+    const entries = collectTargetEntries(target, opts.version, targetBinDir);
     const filename = `runelle-${opts.version}-${target}.${spec.format}`;
     const archiveBuf = spec.format === 'zip'
       ? buildDeterministicZip(entries, opts.epoch)

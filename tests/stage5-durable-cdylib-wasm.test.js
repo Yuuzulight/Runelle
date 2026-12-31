@@ -18,6 +18,11 @@ const HAS_WASMTIME = (() => {
   const r = spawnSync('wasmtime', ['--version'], { encoding: 'utf8', timeout: 5000 });
   return !r.error && r.status === 0;
 })();
+const HAS_WASM_VALIDATE = (() => {
+  const r = spawnSync('wasm-validate', ['--version'], { encoding: 'utf8', timeout: 5000 });
+  return !r.error && r.status === 0;
+})();
+const REQUIRE_EXT = process.env.RUNELLE_REQUIRE_EXTERNAL_VALIDATORS === '1';
 
 const { bootstrapStage4Compilers } = require(path.join(REPO_ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
 
@@ -657,12 +662,38 @@ grant art uaf_test() -> Int {
   assert.throws(() => ex.mod_chk(-2147483648, -1), WebAssembly.RuntimeError);
   assert.throws(() => ex.uaf_test(), WebAssembly.RuntimeError);
 
-  if (HAS_WASMTIME) {
+  if (REQUIRE_EXT) {
+    assert.equal(HAS_WASM_VALIDATE, true, 'RUNELLE_REQUIRE_EXTERNAL_VALIDATORS=1 requires wasm-validate');
+    assert.equal(HAS_WASMTIME, true, 'RUNELLE_REQUIRE_EXTERNAL_VALIDATORS=1 requires wasmtime');
+  }
+  if (HAS_WASM_VALIDATE || HAS_WASMTIME) {
     const wasmFile = path.join(env.workDir, 'test.wasm');
     fs.writeFileSync(wasmFile, wasmBuf);
-    const wt = spawnSync('wasmtime', ['--invoke', 'fib', wasmFile, '10'], { encoding: 'utf8' });
-    assert.equal(wt.status, 0, wt.stderr);
-    assert.match(wt.stdout, /55/);
+    if (HAS_WASM_VALIDATE) {
+      const wv = spawnSync('wasm-validate', [wasmFile], { encoding: 'utf8' });
+      assert.equal(wv.status, 0, `wasm-validate failed: ${wv.stderr}`);
+      assert.equal(wv.stderr.trim(), '', `wasm-validate emitted unexpected stderr: ${wv.stderr}`);
+    }
+    if (HAS_WASMTIME) {
+      for (const [fn, args, wantRe] of [
+        ['fib', ['10'], /55/],
+        ['loop_sum', ['10'], /25/],
+        ['pt_test', ['3', '4'], /12/],
+        ['arr_test', ['6'], /55/],
+      ]) {
+        const wt = spawnSync('wasmtime', ['--invoke', fn, wasmFile, ...args], { encoding: 'utf8' });
+        assert.equal(wt.status, 0, `wasmtime ${fn}(${args.join(',')}) failed: ${wt.stderr}`);
+        assert.match(wt.stdout, wantRe, `wasmtime ${fn}(${args.join(',')}) output mismatch: ${wt.stdout}`);
+      }
+      for (const [fn, args] of [
+        ['add_chk', ['2147483647', '1']],
+        ['div_chk', ['10', '0']],
+        ['uaf_test', []],
+      ]) {
+        const wt = spawnSync('wasmtime', ['--invoke', fn, wasmFile, ...args], { encoding: 'utf8' });
+        assert.notEqual(wt.status, 0, `wasmtime ${fn}(${args.join(',')}) should trap non-zero`);
+      }
+    }
   }
 });
 

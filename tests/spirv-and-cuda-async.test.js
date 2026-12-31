@@ -43,6 +43,8 @@ const RUNELLEC3_SRC = path.join(X64_DIR, 'runellec.runelle');
 const CLEAN_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 const IS_LINUX_X64 = process.platform === 'linux' && process.arch === 'x64';
 const HAS_SPIRV_VAL = spawnSync('spirv-val', ['--version'], { encoding: 'utf8' }).status === 0;
+const HAS_SPIRV_DIS = spawnSync('spirv-dis', ['--version'], { encoding: 'utf8' }).status === 0;
+const REQUIRE_EXT = process.env.RUNELLE_REQUIRE_EXTERNAL_VALIDATORS === '1';
 
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
@@ -1314,14 +1316,44 @@ test.describe('Pure-Runelle SPIR-V 1.0 & 14-Kernel PTX 8.0+ End-to-End', { skip:
     assert.deepEqual(mod32.execModes.get(mod32.entryPoints.get('runelle_add_i32').fnId).args, [32, 1, 1]);
     assert.deepEqual(mod32.execModes.get(mod32.entryPoints.get('runelle_fwht256_f32').fnId).args, [256, 1, 1]);
 
-    // Optional spirv-val verification (honestly reports false when unavailable)
-    const report = { spirvValVerified: false };
+    // External Khronos spirv-val / spirv-dis verification (strictly required when RUNELLE_REQUIRE_EXTERNAL_VALIDATORS=1)
+    if (REQUIRE_EXT) {
+      assert.equal(HAS_SPIRV_VAL, true, 'RUNELLE_REQUIRE_EXTERNAL_VALIDATORS=1 requires spirv-val');
+      assert.equal(HAS_SPIRV_DIS, true, 'RUNELLE_REQUIRE_EXTERNAL_VALIDATORS=1 requires spirv-dis');
+    }
+    const report = { spirvValVerified: false, spirvDisVerified: false };
     if (HAS_SPIRV_VAL) {
-      const sv = spawnSync('spirv-val', ['--target-env', 'vulkan1.0', outPath], { encoding: 'utf8' });
-      assert.equal(sv.status, 0, `spirv-val failed: ${sv.stderr}`);
+      const outPath64 = path.join(tmp, 'out64.spv');
+      fs.writeFileSync(outPath64, rA.stdout);
+      const sv64 = spawnSync('spirv-val', ['--target-env', 'vulkan1.0', outPath64], { encoding: 'utf8' });
+      assert.equal(sv64.status, 0, `spirv-val (local-size 64) failed: ${sv64.stderr}`);
+      const sv32 = spawnSync('spirv-val', ['--target-env', 'vulkan1.0', outPath], { encoding: 'utf8' });
+      assert.equal(sv32.status, 0, `spirv-val (local-size 32) failed: ${sv32.stderr}`);
       report.spirvValVerified = true;
     }
+    if (HAS_SPIRV_DIS) {
+      const sd = spawnSync('spirv-dis', [outPath], { encoding: 'utf8' });
+      assert.equal(sd.status, 0, `spirv-dis failed: ${sd.stderr}`);
+      assert.ok(sd.stdout.includes('OpCapability Shader'), 'Missing OpCapability Shader in spirv-dis output');
+      assert.equal(sd.stdout.includes('OpCapability Int64'), false, 'Unexpected OpCapability Int64 in spirv-dis output');
+      assert.equal(sd.stdout.includes('OpCapability Int8'), false, 'Unexpected OpCapability Int8 in spirv-dis output');
+      for (const epName of [
+        'runelle_add_i32',
+        'runelle_mul_i32',
+        'runelle_row_sum_i32',
+        'runelle_matmul_f32',
+        'runelle_rmsnorm_f32',
+        'runelle_q8_matvec_f32',
+        'runelle_fwht256_f32',
+        'runelle_user_affine_div',
+        'runelle_user_loop_sum',
+      ]) {
+        assert.match(sd.stdout, new RegExp(`OpEntryPoint GLCompute %\\S+ "${epName}"`), `Missing entrypoint ${epName} in spirv-dis`);
+      }
+      report.spirvDisVerified = true;
+    }
     assert.equal(typeof report.spirvValVerified, 'boolean');
+    assert.equal(typeof report.spirvDisVerified, 'boolean');
 
     // Error rejections
     for (const bad of [

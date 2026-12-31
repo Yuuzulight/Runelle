@@ -36,12 +36,15 @@ jobs:
       - name: Install C/C++ and binutils toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc g++ clang binutils gdb
+          sudo apt-get install -y --no-install-recommends gcc g++ clang binutils gdb spirv-tools wabt
 
       - name: Setup Rust stable with wasm32 target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+
+      - name: Setup Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
 
       - name: Verify toolchains
         run: |
@@ -51,6 +54,9 @@ jobs:
           gcc --version | head -n 1
           clang --version | head -n 1
           gdb --version | head -n 1
+          spirv-val --version | head -n 1
+          wasm-validate --version
+          wasmtime --version
           rustc --version
           rustup target list --installed
 
@@ -63,6 +69,8 @@ jobs:
           test "${pin_count}" -eq 73
 
       - name: Run unified standalone verifier (all subsystems)
+        env:
+          RUNELLE_REQUIRE_EXTERNAL_VALIDATORS: '1'
         run: |
           set -euo pipefail
           node tools/runelle-unified-check.js --out unified-check-report.json

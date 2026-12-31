@@ -23,6 +23,7 @@ runelle init <dir> <name> [--spell]
 runelle fmt <file> [--check]
 runelle doc <file>
 runelle check <file>
+runelle migrate <file-or-dir> [--check|--write] [--to-edition 2026] [--to-spell|--to-standard]
 
 # Native compiler & package manager orchestration (direct POSIX/Win32 exec, zero bash/Node):
 runelle build <file-or-dir> [-o <out>] [--opt|--fast|--win64|--arm64|--arm64-macho|--ptx]
@@ -33,6 +34,11 @@ runelle pkg <subcmd...>
 
 Tool discovery checks explicit flags (`--bin-dir`, `--rc4`, `--runtime-obj`, `--pkg-bin`), then environment variables (`RUNELLE_BIN_DIR`, `RUNELLE_STAGE4_BIN_DIR`, `RUNELLE_HOME`), then the directory containing the `runelle` binary itself (`argv[0]`).
 
+### Editions, `min_runelle`, and `runelle migrate`
+
+- `runelle.pkg` supports optional `edition = 2026` and `min_runelle = 1.1.0` keys (manifests omitting them remain valid). Unknown editions or newer `min_runelle` requirements fail fast with an upgrade hint.
+- `runelle migrate` is token-aware (preserves `//` comments and `"..."` string literals), defaults to dry-run `--check` (exit `1` if changes are needed, `0` if up to date), applies changes in-place with `--write`, and is strictly idempotent.
+
 ## Reproducible Release Packaging
 
 `tools/release/package-release.js` uses only Node.js built-ins and produces byte-identical archives across repeated runs when given the same `--version`, `--source-date-epoch`, and inputs:
@@ -42,14 +48,15 @@ Tool discovery checks explicit flags (`--bin-dir`, `--rc4`, `--runtime-obj`, `--
 - Fixed mtime (`SOURCE_DATE_EPOCH`, default `1704067200`), `uid=0`, `gid=0`, empty `uname`/`gname`.
 - Normalized gzip header (zeroed mtime bytes `4..7`, OS byte `0x03`).
 - Deterministic ZIP headers (fixed DOS timestamp, sorted central directory, explicit UTF-8 flag, reproducible CRC32).
+- Per-target prebuilt binaries via repeatable `--bin-dir-for <target>=<dir>` (or shared `--bin-dir <dir>`).
 
 ```sh
 # Build reproducible archives, SHA256SUMS, and manifest.json into a caller directory:
 node tools/release/package-release.js \
   --target all \
-  --version 1.0.0 \
+  --version 1.1.0 \
   --source-date-epoch 1704067200 \
-  --bin-dir ./dist-bin \
+  --bin-dir-for linux-x64=./dist-bin-linux-x64 \
   --out ./release-out
 
 # Verify checksums:
@@ -66,7 +73,7 @@ Offline (verified against `SHA256SUMS`):
 
 ```sh
 sh scripts/install-runelle.sh \
-  --archive ./release-out/runelle-1.0.0-linux-x64.tar.gz \
+  --archive ./release-out/runelle-1.1.0-linux-x64.tar.gz \
   --checksums ./release-out/SHA256SUMS \
   --prefix "$HOME/.local/runelle"
 ```
@@ -75,8 +82,8 @@ From a release host:
 
 ```sh
 sh scripts/install-runelle.sh \
-  --base-url https://releases.example.invalid/runelle/1.0.0 \
-  --version 1.0.0 \
+  --base-url https://releases.example.invalid/runelle/1.1.0 \
+  --version 1.1.0 \
   --prefix "$HOME/.local/runelle"
 ```
 
@@ -84,7 +91,7 @@ sh scripts/install-runelle.sh \
 
 ```powershell
 .\scripts\install-runelle.ps1 `
-  -Archive .\release-out\runelle-1.0.0-win64.zip `
+  -Archive .\release-out\runelle-1.1.0-win64.zip `
   -Checksums .\release-out\SHA256SUMS `
   -Prefix "$env:LOCALAPPDATA\Runelle"
 ```

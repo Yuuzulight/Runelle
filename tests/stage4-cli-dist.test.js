@@ -187,18 +187,20 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
     assert.equal(verBase.status, 0);
     assert.equal(verOpt.status, 0);
     assert.equal(verBase.stdout.toString(), verOpt.stdout.toString());
-    assert.match(verOpt.stdout.toString(), /runelle 1\.0\.0/);
+    assert.match(verOpt.stdout.toString(), /runelle 1\.1\.0/);
 
     const helpRes = runBounded(tc.cliBin, ['help'], { env: cliEnv });
     assert.equal(helpRes.status, 0);
-    assert.match(helpRes.stdout.toString(), /build.*run.*test.*pkg/s);
+    assert.match(helpRes.stdout.toString(), /migrate.*build.*run.*test.*pkg/s);
 
     // 4. init (Standard & Spell)
     const stdProj = path.join(workDir, 'proj_std');
     const spellProj = path.join(workDir, 'proj_spell');
     assert.equal(runBounded(tc.cliBin, ['init', stdProj, 'demo-std'], { env: cliEnv }).status, 0);
     assert.equal(runBounded(tc.cliBin, ['init', spellProj, 'demo-spell', '--spell'], { env: cliEnv }).status, 0);
-    assert.ok(fs.existsSync(path.join(stdProj, 'runelle.pkg')));
+    const stdPkgText = fs.readFileSync(path.join(stdProj, 'runelle.pkg'), 'utf8');
+    assert.match(stdPkgText, /edition = 2026/);
+    assert.match(stdPkgText, /min_runelle = 1\.1\.0/);
     assert.ok(fs.existsSync(path.join(spellProj, 'src/main.runelle')));
 
     // 5. fmt & fmt --check (idempotent)
@@ -287,9 +289,76 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
     assert.equal(testSpell.status, 0, testSpell.stderr.toString());
     assert.match(testSpell.stdout.toString(), /1\/1 passed/);
 
-    // 9. pkg subcommand passthrough
+    // 9. pkg subcommand passthrough + edition / min_runelle enforcement
     assert.equal(runBounded(tc.cliBin, ['pkg', 'lock', stdProj], { env: cliEnv }).status, 0);
     assert.equal(runBounded(tc.cliBin, ['pkg', 'verify-lock', stdProj], { env: cliEnv }).status, 0);
+
+    const legacyProj = path.join(workDir, 'proj_legacy');
+    fs.mkdirSync(path.join(legacyProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(legacyProj, 'runelle.pkg'), 'name = legacy_ok\nversion = 0.1.0\nentry = src/main.runelle\n');
+    const legacyMain = [
+      'system',
+      '// requires Arcana.Read<Folio,Fixture> stays untouched in comment',
+      'extern art r4_print_h(h: Int) -> Int',
+      'art main() -> Int {',
+      '  // legacy grant: Elysia.Read<OneSummary>',
+      '  let msg = "requires program fn Arcana.Read<Folio,Fixture>"',
+      '  r4_print_h(msg)',
+      '  requires 1 == 1',
+      '  return 0',
+      '}',
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(legacyProj, 'src/main.runelle'), legacyMain);
+    assert.equal(runBounded(tc.cliBin, ['pkg', 'lock', legacyProj], { env: cliEnv }).status, 0);
+
+    const badEdProj = path.join(workDir, 'proj_bad_ed');
+    fs.mkdirSync(path.join(badEdProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badEdProj, 'runelle.pkg'), 'name = bad_ed\nversion = 0.1.0\nedition = 2099\nentry = src/main.runelle\n');
+    fs.writeFileSync(path.join(badEdProj, 'src/main.runelle'), 'program\nfn main() -> Int { return 0 }\n');
+    const badEdRes = runBounded(tc.cliBin, ['pkg', 'lock', badEdProj], { env: cliEnv });
+    assert.equal(badEdRes.status, 2);
+    assert.match(badEdRes.stderr.toString(), /unsupported Runelle edition/);
+
+    const badMinProj = path.join(workDir, 'proj_bad_min');
+    fs.mkdirSync(path.join(badMinProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badMinProj, 'runelle.pkg'), 'name = bad_min\nversion = 0.1.0\nmin_runelle = 9.0.0\nentry = src/main.runelle\n');
+    fs.writeFileSync(path.join(badMinProj, 'src/main.runelle'), 'program\nfn main() -> Int { return 0 }\n');
+    const badMinRes = runBounded(tc.cliBin, ['pkg', 'lock', badMinProj], { env: cliEnv });
+    assert.equal(badMinRes.status, 2);
+    assert.match(badMinRes.stderr.toString(), /newer Runelle compiler/);
+
+    // 9b. runelle migrate (dry-run --check, --write, idempotency, comment/string preservation, grant aliases, dialect round-trip)
+    const migDry = runBounded(tc.cliBin, ['migrate', legacyProj, '--check'], { env: cliEnv });
+    assert.equal(migDry.status, 1, 'legacy project should fail migrate --check with exit 1');
+    assert.equal(fs.readFileSync(path.join(legacyProj, 'runelle.pkg'), 'utf8').includes('edition ='), false);
+
+    const migWrite = runBounded(tc.cliBin, ['migrate', legacyProj, '--write', '--to-edition', '2026'], { env: cliEnv });
+    assert.equal(migWrite.status, 0, migWrite.stderr.toString());
+    assert.match(fs.readFileSync(path.join(legacyProj, 'runelle.pkg'), 'utf8'), /edition = 2026/);
+    const migratedMain = fs.readFileSync(path.join(legacyProj, 'src/main.runelle'), 'utf8');
+    assert.ok(migratedMain.includes('// requires Arcana.Read<Folio,Fixture> stays untouched in comment'));
+    assert.ok(migratedMain.includes('"requires program fn Arcana.Read<Folio,Fixture>"'));
+    assert.ok(migratedMain.includes('  geis 1 == 1'));
+    assert.equal(runBounded(tc.cliBin, ['migrate', legacyProj, '--check'], { env: cliEnv }).status, 0);
+
+    const grantFile = path.join(workDir, 'grants.runelle');
+    fs.writeFileSync(grantFile, 'Arcana.Read<Folio,Fixture> Elysia.Read<OneSummary> Aether.Local<Compare> Sylphira.Cue<Completion>\n');
+    assert.equal(runBounded(tc.cliBin, ['migrate', grantFile, '--write'], { env: cliEnv }).status, 0);
+    assert.equal(
+      fs.readFileSync(grantFile, 'utf8'),
+      'Host.Read<Snapshot> Host.Read<Text> Host.Transform<Compare> Host.Notify<Completion>\n'
+    );
+    assert.equal(runBounded(tc.cliBin, ['migrate', grantFile, '--check'], { env: cliEnv }).status, 0);
+
+    const rtFile = path.join(workDir, 'roundtrip.runelle');
+    fs.writeFileSync(rtFile, 'program\nfn helper(x: Int) -> Int { return x + 1 }\nfn main() -> Int { return helper(41) - 42 }\n');
+    assert.equal(runBounded(tc.cliBin, ['migrate', rtFile, '--write', '--to-spell'], { env: cliEnv }).status, 0);
+    const rtSpell = fs.readFileSync(rtFile, 'utf8');
+    assert.match(rtSpell, /^system\nart helper/m);
+    assert.equal(runBounded(tc.cliBin, ['run', rtFile], { env: cliEnv }).status, 0);
+    assert.equal(runBounded(tc.cliBin, ['migrate', rtFile, '--write', '--to-standard'], { env: cliEnv }).status, 0);
+    assert.match(fs.readFileSync(rtFile, 'utf8'), /^program\nfn helper/m);
+    assert.equal(runBounded(tc.cliBin, ['run', rtFile], { env: cliEnv }).status, 0);
 
     // 10. Reproducible release packaging & SHA256SUMS + offline installer
     const outA = path.join(workDir, 'rel-a');
@@ -297,11 +366,11 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
     const pkgScript = path.join(REPO_ROOT, 'tools/release/package-release.js');
     execFileSync(process.execPath, [
       pkgScript, '--target', 'all', '--version', '1.2.3', '--source-date-epoch', '1704067200',
-      '--bin-dir', tc.binDir, '--out', outA,
+      '--bin-dir-for', `linux-x64=${tc.binDir}`, '--out', outA,
     ], { timeout: 30000 });
     execFileSync(process.execPath, [
       pkgScript, '--target', 'all', '--version', '1.2.3', '--source-date-epoch', '1704067200',
-      '--bin-dir', tc.binDir, '--out', outB,
+      '--bin-dir-for', `linux-x64=${tc.binDir}`, '--out', outB,
     ], { timeout: 30000 });
 
     const sumsA = fs.readFileSync(path.join(outA, 'SHA256SUMS'), 'utf8');
@@ -314,6 +383,7 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
       const bufA = fs.readFileSync(path.join(outA, art.filename));
       const bufB = fs.readFileSync(path.join(outB, art.filename));
       assert.ok(bufA.equals(bufB), `Archive ${art.filename} must be byte-identical`);
+      assert.equal(art.hasPrebuiltBinaries, art.target === 'linux-x64', `${art.filename} prebuilt flag mismatch`);
     }
 
     // Verify SHA256SUMS via sha256sum -c
@@ -334,7 +404,7 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
 
     const installedVer = runBounded(path.join(installDir, 'bin/runelle'), ['version'], { env: cliEnv });
     assert.equal(installedVer.status, 0);
-    assert.match(installedVer.stdout.toString(), /runelle 1\.0\.0/);
+    assert.match(installedVer.stdout.toString(), /runelle 1\.1\.0/);
 
     const badSums = path.join(workDir, 'BAD_SHA256SUMS');
     fs.writeFileSync(badSums, `${'0'.repeat(64)}  runelle-1.2.3-linux-x64.tar.gz\n`);

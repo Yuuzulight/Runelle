@@ -5,7 +5,7 @@ set -eu
 # Supports both offline verification (--archive + --checksums) and HTTPS download (--base-url).
 # Never invokes sudo silently and verifies SHA-256 before extracting.
 
-VERSION="${RUNELLE_VERSION:-1.0.0}"
+VERSION="${RUNELLE_VERSION:-1.1.0}"
 PREFIX="${RUNELLE_PREFIX:-${HOME:-/usr/local}/.local/runelle}"
 BASE_URL="${RUNELLE_BASE_URL:-}"
 ARCHIVE=""
@@ -18,7 +18,7 @@ usage() {
 Usage: install-runelle.sh [options]
 
 Options:
-  --version <ver>       Release version (default: 1.0.0)
+  --version <ver>       Release version (default: 1.1.0)
   --prefix <dir>        Installation prefix (default: $HOME/.local/runelle)
   --target <target>     Override target (linux-x64, linux-arm64, darwin-arm64)
   --archive <path>      Local release archive (.tar.gz) for offline install
