@@ -1,0 +1,445 @@
+// Runelle Stage-4 Standard Library: Pure-Runelle Audio DSP & Lip-Sync Analysis
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Overflow-free Q16.16 fixed-point integer arithmetic (no floating point required):
+//   - dsp_fft_mag        : iterative radix-2 Cooley-Tukey FFT magnitude spectrum
+//   - dsp_rms_q16        : 64-bit-accumulated RMS energy normalized to [0..65536]
+//   - dsp_lipsync_step   : smoothed {open_q16, form_q16} viseme parameter estimator
+//   - dsp_resample_linear: overflow-free linear-interpolation PCM resampler
+module audio_dsp
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// ============================================================================
+// Internal Overflow-Free Q16.16 Fixed-Point Math Helpers (prefix: dsp_i_)
+// ============================================================================
+
+//@pure
+fn dsp_i_u32_lt(a: Int, b: Int) -> Int {
+  let ax = a ^ 0x80000000
+  let bx = b ^ 0x80000000
+  if ax < bx { return 1 }
+  return 0
+}
+
+//@pure
+fn dsp_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+//@pure
+fn dsp_i_u32_sub(a: Int, b: Int) -> Int {
+  return dsp_i_u32_add(dsp_i_u32_add(a, b ^ 0xffffffff), 1)
+}
+
+//@pure
+fn dsp_i_u32_neg(a: Int) -> Int {
+  return dsp_i_u32_add(a ^ 0xffffffff, 1)
+}
+
+// Signed Q16.16 * Q16.16 -> Q16.16 using 8-bit unsigned limb splitting.
+//@pure
+fn dsp_i_q16_mul(a: Int, b: Int) -> Int {
+  let mut neg = 0
+  let mut ua = a
+  let mut ub = b
+  if ua < 0 {
+    neg = neg ^ 1
+    ua = dsp_i_u32_neg(ua)
+  }
+  if ub < 0 {
+    neg = neg ^ 1
+    ub = dsp_i_u32_neg(ub)
+  }
+  let a0 = ua & 255
+  let a1 = shr(ua, 8) & 255
+  let a2 = shr(ua, 16) & 255
+  let a3 = shr(ua, 24) & 255
+  let b0 = ub & 255
+  let b1 = shr(ub, 8) & 255
+  let b2 = shr(ub, 16) & 255
+  let b3 = shr(ub, 24) & 255
+
+  let c0 = a0 * b0
+  let c1 = a0 * b1 + a1 * b0 + shr(c0, 8)
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 + shr(c1, 8)
+  let d2 = c2 & 255
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + shr(c2, 8)
+  let d3 = c3 & 255
+  let c4 = a1 * b3 + a2 * b2 + a3 * b1 + shr(c3, 8)
+  let d4 = c4 & 255
+  let c5 = a2 * b3 + a3 * b2 + shr(c4, 8)
+  let d5 = c5 & 255
+  let acc = d2 | (d3 << 8) | (d4 << 16) | (d5 << 24)
+  if neg != 0 {
+    return dsp_i_u32_neg(acc)
+  }
+  return acc
+}
+
+// Unsigned integer sqrt of 32-bit value x via restoring bit-by-bit algorithm.
+//@pure
+fn dsp_i_isqrt_u32(x: Int) -> Int {
+  let mut rem = 0
+  let mut root = 0
+  let mut i = 0
+  while i < 16 {
+    let shift = 30 - i * 2
+    rem = (rem << 2) | (shr(x, shift) & 3)
+    let cand = (root << 2) | 1
+    if dsp_i_u32_lt(rem, cand) == 0 {
+      rem = dsp_i_u32_sub(rem, cand)
+      root = (root << 1) | 1
+    } else {
+      root = root << 1
+    }
+    i = i + 1
+  }
+  return root
+}
+
+// Exact unsigned 64-bit / 32-bit division returning low 32-bit quotient.
+//@pure
+fn dsp_i_udiv64_32(hi: Int, lo: Int, d: Int) -> Int {
+  if d == 0 { return 0 }
+  let mut r = 0
+  let mut q = 0
+  let mut i = 63
+  while i >= 0 {
+    let mut bit = 0
+    if i >= 32 {
+      bit = shr(hi, i - 32) & 1
+    } else {
+      bit = shr(lo, i) & 1
+    }
+    let r_ov = shr(r, 31) & 1
+    r = (r << 1) | bit
+    if r_ov != 0 || dsp_i_u32_lt(r, d) == 0 {
+      r = dsp_i_u32_sub(r, d)
+      if i < 32 {
+        q = q | (1 << i)
+      }
+    }
+    i = i - 1
+  }
+  return q
+}
+
+// Q16.16 sine via 7th-order Horner polynomial on reduced [-pi/2, pi/2].
+// Constants: pi = 205887, two_pi = 411775, half_pi = 102944.
+//@pure
+fn dsp_i_sin_q16(angle: Int) -> Int {
+  let pi = 205887
+  let two_pi = 411775
+  let half_pi = 102944
+  let mut x = angle % two_pi
+  if x > pi { x = x - two_pi }
+  if x < 0 - pi { x = x + two_pi }
+  if x > half_pi { x = pi - x }
+  if x < 0 - half_pi { x = (0 - pi) - x }
+
+  let x2 = dsp_i_q16_mul(x, x)
+  let t1 = 65536 - dsp_i_q16_mul(x2, 1560)   // 1 - x^2 / 42
+  let t2 = 65536 - dsp_i_q16_mul(x2, dsp_i_q16_mul(3277, t1))  // 1 - x^2/20 * t1
+  let t3 = 65536 - dsp_i_q16_mul(x2, dsp_i_q16_mul(10923, t2)) // 1 - x^2/6 * t2
+  return dsp_i_q16_mul(x, t3)
+}
+
+//@pure
+fn dsp_i_cos_q16(angle: Int) -> Int {
+  return dsp_i_sin_q16(angle + 102944)
+}
+
+//@pure
+fn dsp_i_is_pow2(n: Int) -> Int {
+  if n < 2 { return 0 }
+  if (n & (n - 1)) == 0 { return 1 }
+  return 0
+}
+
+//@pure
+fn dsp_i_clamp(v: Int, lo: Int, hi: Int) -> Int {
+  if v < lo { return lo }
+  if v > hi { return hi }
+  return v
+}
+
+// Arithmetic right shift by 1 (sign-preserving halving for butterfly scaling).
+//@pure
+fn dsp_i_sar1(x: Int) -> Int {
+  if x < 0 {
+    return -((0 - x) / 2)
+  }
+  return x / 2
+}
+
+// Computes exact unsigned floor(a * b / d) with 64-bit intermediate product (8-bit limbs).
+//@pure
+fn dsp_i_muldiv_u32(a: Int, b: Int, d: Int) -> Int {
+  if d == 0 { return 0 }
+  let a0 = a & 255
+  let a1 = shr(a, 8) & 255
+  let a2 = shr(a, 16) & 255
+  let a3 = shr(a, 24) & 255
+  let b0 = b & 255
+  let b1 = shr(b, 8) & 255
+  let b2 = shr(b, 16) & 255
+  let b3 = shr(b, 24) & 255
+
+  let c0 = a0 * b0
+  let d0 = c0 & 255
+  let c1 = a0 * b1 + a1 * b0 + shr(c0, 8)
+  let d1 = c1 & 255
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 + shr(c1, 8)
+  let d2 = c2 & 255
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + shr(c2, 8)
+  let d3 = c3 & 255
+  let c4 = a1 * b3 + a2 * b2 + a3 * b1 + shr(c3, 8)
+  let d4 = c4 & 255
+  let c5 = a2 * b3 + a3 * b2 + shr(c4, 8)
+  let d5 = c5 & 255
+  let c6 = a3 * b3 + shr(c5, 8)
+  let d6 = c6 & 255
+  let d7 = shr(c6, 8) & 255
+
+  let lo = d0 | (d1 << 8) | (d2 << 16) | (d3 << 24)
+  let hi = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24)
+  return dsp_i_udiv64_32(hi, lo, d)
+}
+
+// ============================================================================
+// Public DSP Functions
+// ============================================================================
+
+// Computes iterative radix-2 Cooley-Tukey FFT magnitude bins for `n` PCM Int32
+// samples (typically in [-32768, 32767]). Each butterfly stage divides by 2 so
+// no overflow occurs for any power-of-2 size n >= 2.
+// Returns a newly allocated Int32 handle of length n/2 bins (bytes: (n/2)*4),
+// or -1 on invalid n or short input buffer.
+//@needs heap
+export fn dsp_fft_mag(pcm_i32_h: Int, n: Int) -> Int {
+  if dsp_i_is_pow2(n) == 0 { return -1 }
+  if r4_len(pcm_i32_h) < n * 4 { return -1 }
+
+  let re = r4_alloc(n * 4)
+  let im = r4_alloc(n * 4)
+
+  // Scale input PCM into Q16.16 range (x << 1 keeps magnitude <= 65536).
+  let mut i = 0
+  while i < n {
+    let s = dsp_i_clamp(r4_get32(pcm_i32_h, i), -32768, 32767)
+    r4_set32(re, i, s * 2)
+    r4_set32(im, i, 0)
+    i = i + 1
+  }
+
+  // Bit-reversal permutation
+  let mut j = 0
+  i = 1
+  while i < n {
+    let mut bit = n / 2
+    while (j & bit) != 0 {
+      j = j ^ bit
+      bit = bit / 2
+    }
+    j = j ^ bit
+    if i < j {
+      let tr = r4_get32(re, i)
+      r4_set32(re, i, r4_get32(re, j))
+      r4_set32(re, j, tr)
+      let ti = r4_get32(im, i)
+      r4_set32(im, i, r4_get32(im, j))
+      r4_set32(im, j, ti)
+    }
+    i = i + 1
+  }
+
+  // Iterative butterfly stages (scaled by 1/2 each stage -> overall 1/n normalization)
+  let two_pi = 411775
+  let mut size = 2
+  while size <= n {
+    let half = size / 2
+    let step_angle = 0 - (two_pi / size)
+    let mut start = 0
+    while start < n {
+      let mut k = 0
+      while k < half {
+        let ang = k * step_angle
+        let wr = dsp_i_cos_q16(ang)
+        let wi = dsp_i_sin_q16(ang)
+
+        let idx0 = start + k
+        let idx1 = idx0 + half
+        let ur = r4_get32(re, idx0)
+        let ui = r4_get32(im, idx0)
+        let vr = r4_get32(re, idx1)
+        let vi = r4_get32(im, idx1)
+
+        let tr = dsp_i_q16_mul(wr, vr) - dsp_i_q16_mul(wi, vi)
+        let ti = dsp_i_q16_mul(wr, vi) + dsp_i_q16_mul(wi, vr)
+
+        r4_set32(re, idx0, dsp_i_sar1(ur + tr))
+        r4_set32(im, idx0, dsp_i_sar1(ui + ti))
+        r4_set32(re, idx1, dsp_i_sar1(ur - tr))
+        r4_set32(im, idx1, dsp_i_sar1(ui - ti))
+        k = k + 1
+      }
+      start = start + size
+    }
+    size = size * 2
+  }
+
+  let bins = n / 2
+  let mag = r4_alloc(bins * 4)
+  i = 0
+  while i < bins {
+    let rv = r4_get32(re, i)
+    let iv = r4_get32(im, i)
+    // Scale down by 2 to guarantee rv^2 + iv^2 fits comfortably in uint32
+    let r_abs = if rv < 0 { 0 - rv } else { rv }
+    let i_abs = if iv < 0 { 0 - iv } else { iv }
+    let r2 = shr(r_abs, 1)
+    let i2 = shr(i_abs, 1)
+    let sum_sq = dsp_i_u32_add(r2 * r2, i2 * i2)
+    r4_set32(mag, i, dsp_i_isqrt_u32(sum_sq) * 2)
+    i = i + 1
+  }
+
+  r4_free(re)
+  r4_free(im)
+  return mag
+}
+
+// Computes RMS amplitude normalized to Q16.16 [0..65536] where full-scale
+// +/-32767 square wave yields ~65534 and silence yields 0.
+// Uses a 64-bit unsigned accumulator so arbitrary buffer lengths never overflow.
+//@needs heap
+export fn dsp_rms_q16(pcm_i32_h: Int, n: Int) -> Int {
+  if n <= 0 { return 0 }
+  if r4_len(pcm_i32_h) < n * 4 { return -1 }
+  let mut sum_lo = 0
+  let mut sum_hi = 0
+  let mut i = 0
+  while i < n {
+    let s = dsp_i_clamp(r4_get32(pcm_i32_h, i), -32768, 32767)
+    let sq = s * s
+    let next_lo = dsp_i_u32_add(sum_lo, sq)
+    if dsp_i_u32_lt(next_lo, sum_lo) != 0 {
+      sum_hi = sum_hi + 1
+    }
+    sum_lo = next_lo
+    i = i + 1
+  }
+  let mean_sq = dsp_i_udiv64_32(sum_hi, sum_lo, n)
+  let rms = dsp_i_isqrt_u32(mean_sq) * 2
+  return dsp_i_clamp(rms, 0, 65536)
+}
+
+// Estimates smoothed avatar lip-sync viseme parameters from a PCM16 chunk.
+// state_h: 0 to allocate and return a fresh 2-word Int32 handle [open_q16, form_q16],
+//          or an existing 2-word handle to update in-place and return.
+//   [0] = open_q16 (0..65536): jaw/mouth openness driven by RMS energy
+//   [1] = form_q16 (0..65536): vowel brightness driven by spectral centroid
+//@needs heap
+export fn dsp_lipsync_step(state_h: Int, pcm_i32_h: Int, n: Int, sample_rate: Int) -> Int {
+  if n <= 0 || sample_rate <= 0 || r4_len(pcm_i32_h) < n * 4 { return -1 }
+  let mut st = state_h
+  let mut prev_open = 0
+  let mut prev_form = 0
+  if st == 0 {
+    st = r4_alloc(8)
+  } else {
+    if r4_len(st) < 8 { return -1 }
+    prev_open = r4_get32(st, 0)
+    prev_form = r4_get32(st, 1)
+  }
+
+  let rms = dsp_rms_q16(pcm_i32_h, n)
+  // Boost normal speech/tone levels into expressive [0..65536] openness range
+  let raw_open = dsp_i_clamp(dsp_i_q16_mul(rms, 117965), 0, 65536) // ~1.8x gain
+
+  // Smooth open: faster attack (0.65 new), softer release (0.35 new)
+  let mut next_open = 0
+  if raw_open >= prev_open {
+    next_open = dsp_i_q16_mul(prev_open, 22938) + dsp_i_q16_mul(raw_open, 42598)
+  } else {
+    next_open = dsp_i_q16_mul(prev_open, 42598) + dsp_i_q16_mul(raw_open, 22938)
+  }
+
+  // Pick largest power-of-2 window <= min(n, 256) for spectral centroid vowel form
+  let mut fft_n = 1
+  let mut lim = n
+  if lim > 256 { lim = 256 }
+  while fft_n * 2 <= lim {
+    fft_n = fft_n * 2
+  }
+
+  let mut raw_form = 0
+  if fft_n >= 4 && rms > 512 {
+    let mag = dsp_fft_mag(pcm_i32_h, fft_n)
+    if mag > 0 {
+      let bins = fft_n / 2
+      let mut w_sum = 0
+      let mut m_sum = 0
+      let mut k = 1
+      while k < bins {
+        let m = shr(r4_get32(mag, k), 4)
+        w_sum = w_sum + m * k
+        m_sum = m_sum + m
+        k = k + 1
+      }
+      r4_free(mag)
+      if m_sum > 0 {
+        // Compute centroid frequency in Hz and map [200Hz .. 3400Hz] -> [0 .. 65536]
+        let centroid_bin_q8 = dsp_i_muldiv_u32(w_sum, 256, m_sum)
+        let freq_hz = dsp_i_muldiv_u32(centroid_bin_q8, sample_rate, fft_n * 256)
+        if freq_hz > 200 {
+          raw_form = dsp_i_clamp(dsp_i_muldiv_u32(freq_hz - 200, 65536, 3200), 0, 65536)
+        }
+      }
+    }
+  } else {
+    raw_form = prev_form
+  }
+
+  let next_form = dsp_i_q16_mul(prev_form, 32768) + dsp_i_q16_mul(raw_form, 32768)
+  r4_set32(st, 0, dsp_i_clamp(next_open, 0, 65536))
+  r4_set32(st, 1, dsp_i_clamp(next_form, 0, 65536))
+  return st
+}
+
+// Resamples `src_n` Int32 PCM samples from `src_rate` to `dst_rate` using
+// overflow-free linear interpolation. Returns new Int32 handle or -1 on error.
+//@needs heap
+export fn dsp_resample_linear(pcm_i32_h: Int, src_n: Int, src_rate: Int, dst_rate: Int) -> Int {
+  if src_n <= 0 || src_rate <= 0 || dst_rate <= 0 { return -1 }
+  if r4_len(pcm_i32_h) < src_n * 4 { return -1 }
+  let dst_n = dsp_i_muldiv_u32(src_n, dst_rate, src_rate)
+  if dst_n <= 0 { return -1 }
+  let out = r4_alloc(dst_n * 4)
+  let max_idx = src_n - 1
+  let mut i = 0
+  while i < dst_n {
+    // Fixed-point source position in Q8: floor(i * src_rate * 256 / dst_rate)
+    let pos_idx = dsp_i_muldiv_u32(i, src_rate, dst_rate)
+    if pos_idx >= max_idx {
+      r4_set32(out, i, r4_get32(pcm_i32_h, max_idx))
+    } else {
+      let rem_num = dsp_i_muldiv_u32(i, src_rate, 1) - pos_idx * dst_rate
+      let frac_q8 = dsp_i_muldiv_u32(rem_num, 256, dst_rate)
+      let s0 = r4_get32(pcm_i32_h, pos_idx)
+      let s1 = r4_get32(pcm_i32_h, pos_idx + 1)
+      let sample = s0 + ((s1 - s0) * frac_q8) / 256
+      r4_set32(out, i, sample)
+    }
+    i = i + 1
+  }
+  return out
+}

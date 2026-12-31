@@ -55,6 +55,7 @@ const EXPECTED_EXPORTS = [
   'r4_audio_sample_count',
   'r4_gui_clear',
   'r4_gui_close',
+  'r4_gui_copy_bgra',
   'r4_gui_draw_line',
   'r4_gui_event_key',
   'r4_gui_event_type',
@@ -67,6 +68,7 @@ const EXPECTED_EXPORTS = [
   'r4_gui_poll_event',
   'r4_gui_present',
   'r4_gui_save_ppm',
+  'r4_gui_set_flags',
   'r4_gui_set_pixel',
 ];
 

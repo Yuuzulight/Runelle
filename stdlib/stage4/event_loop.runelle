@@ -23,6 +23,11 @@ extern fn r4_ev_close(fd_h: Int) -> Int
 extern fn r4_ev_timer_add(ev_h: Int, delay_ms: Int, repeat_ms: Int, tag: Int) -> Int
 extern fn r4_ev_timer_cancel(ev_h: Int, timer_h: Int) -> Int
 extern fn r4_ev_now_ms() -> Int
+extern fn r4_ev_udp_bind(port: Int) -> Int
+extern fn r4_ev_udp_local_port(udp_h: Int) -> Int
+extern fn r4_ev_udp_send(udp_h: Int, host_h: Int, port: Int, buf_h: Int, off: Int, nbytes: Int) -> Int
+extern fn r4_ev_udp_recv(udp_h: Int, buf_h: Int, off: Int, max_len: Int, meta_h: Int) -> Int
+extern fn r4_ev_udp_close(udp_h: Int) -> Int
 
 // Event kind / interest bitmask constants
 export const EV_READ: Int = 1
@@ -189,3 +194,30 @@ export fn ev_echo_step(fd_h: Int, buf_h: Int, max_len: Int) -> Int {
 export fn ev_echo_buf(fd_h: Int, buf_h: Int) -> Int {
   return ev_echo_step(fd_h, buf_h, r4_len(buf_h))
 }
+
+// --- Non-Blocking IPv4 UDP Wrappers (5 primitives) ---
+
+export fn ev_udp_bind(port: Int) -> Int {
+  geis port >= 0 && port <= 65535
+  return r4_ev_udp_bind(port)
+}
+
+export fn ev_udp_local_port(udp_h: Int) -> Int {
+  return r4_ev_udp_local_port(udp_h)
+}
+
+export fn ev_udp_send(udp_h: Int, host_h: Int, port: Int, buf_h: Int, off: Int, nbytes: Int) -> Int {
+  geis port >= 1 && port <= 65535
+  geis off >= 0 && nbytes >= 0
+  return r4_ev_udp_send(udp_h, host_h, port, buf_h, off, nbytes)
+}
+
+export fn ev_udp_recv(udp_h: Int, buf_h: Int, off: Int, max_len: Int, meta_h: Int) -> Int {
+  geis off >= 0 && max_len >= 0
+  return r4_ev_udp_recv(udp_h, buf_h, off, max_len, meta_h)
+}
+
+export fn ev_udp_close(udp_h: Int) -> Int {
+  return r4_ev_udp_close(udp_h)
+}
+

@@ -1,0 +1,384 @@
+// Runelle Stage-4 Standard Library: Binary/JSON IPC Framing & OSC 1.0 Codec
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Provides:
+//   - 4-byte little-endian length-prefixed sidecar framing (ipc_frame_encode/decode)
+//   - OpenSoundControl (OSC 1.0) packet encoder/parser for VMC/tracking UDP packets
+//     supporting 'f' (IEEE-754 f32 bits BE), 'i' (Int32 BE), and 's' (padded OSC-string).
+module ipc
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// ============================================================================
+// Internal Byte Order & OSC-String Helpers (prefix: ipc_i_)
+// ============================================================================
+
+//@pure
+fn ipc_i_pad4(n: Int) -> Int {
+  return (n + 4) & 0xfffffffc
+}
+
+//@needs heap
+fn ipc_i_read_le32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+//@needs heap
+fn ipc_i_write_le32(h: Int, off: Int, val: Int) -> Int {
+  r4_set8(h, off, val & 255)
+  r4_set8(h, off + 1, shr(val, 8) & 255)
+  r4_set8(h, off + 2, shr(val, 16) & 255)
+  r4_set8(h, off + 3, shr(val, 24) & 255)
+  return 0
+}
+
+//@needs heap
+fn ipc_i_read_be32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+//@needs heap
+fn ipc_i_write_be32(h: Int, off: Int, val: Int) -> Int {
+  r4_set8(h, off, shr(val, 24) & 255)
+  r4_set8(h, off + 1, shr(val, 16) & 255)
+  r4_set8(h, off + 2, shr(val, 8) & 255)
+  r4_set8(h, off + 3, val & 255)
+  return 0
+}
+
+//@needs heap
+fn ipc_i_write_osc_str(dst: Int, off: Int, src: Int, slen: Int) -> Int {
+  if slen > 0 {
+    r4_copy(dst, off, src, 0, slen)
+  }
+  let padded = ipc_i_pad4(slen)
+  let mut i = slen
+  while i < padded {
+    r4_set8(dst, off + i, 0)
+    i = i + 1
+  }
+  return off + padded
+}
+
+// Scans a NUL-terminated 4-byte-padded OSC-string starting at pos in [0, end).
+// Writes raw string byte length into out_pair[0] and next aligned offset into out_pair[1].
+// Returns 0 on success, -1 if malformed/truncated/non-zero pad.
+//@needs heap
+fn ipc_i_scan_osc_str(pkt_h: Int, pos: Int, end_off: Int, out_pair: Int) -> Int {
+  let mut i = pos
+  let mut found = -1
+  while i < end_off {
+    if r4_get8(pkt_h, i) == 0 {
+      found = i
+      break
+    }
+    i = i + 1
+  }
+  if found < 0 { return -1 }
+  let raw_n = found - pos
+  let next_pos = pos + ipc_i_pad4(raw_n)
+  if next_pos > end_off { return -1 }
+  let mut p = found + 1
+  while p < next_pos {
+    if r4_get8(pkt_h, p) != 0 { return -1 }
+    p = p + 1
+  }
+  r4_set32(out_pair, 0, raw_n)
+  r4_set32(out_pair, 1, next_pos)
+  return 0
+}
+
+// ============================================================================
+// 4-Byte LE Length-Prefixed Sidecar Framing
+// ============================================================================
+
+//@needs heap
+export fn ipc_frame_encode(payload_h: Int) -> Int {
+  let plen = r4_len(payload_h)
+  geis plen >= 0
+  let out = r4_alloc(4 + plen)
+  ipc_i_write_le32(out, 0, plen)
+  if plen > 0 {
+    r4_copy(out, 4, payload_h, 0, plen)
+  }
+  return out
+}
+
+//@needs heap
+export fn ipc_frame_decode(buf_h: Int, off: Int) -> Int {
+  let total = r4_len(buf_h)
+  if off < 0 || off > total { return -1 }
+  let avail = total - off
+  if avail < 4 { return -1 }
+  let plen = ipc_i_read_le32(buf_h, off)
+  if plen < 0 || plen > avail - 4 { return -1 }
+  let out = r4_alloc(plen)
+  if plen > 0 {
+    r4_copy(out, 0, buf_h, off + 4, plen)
+  }
+  return out
+}
+
+// ============================================================================
+// OSC 1.0 Packet Encoder & Parser
+// ============================================================================
+
+// Encodes an OSC 1.0 message into a fresh byte-buffer handle ready for UDP send.
+// types_h may omit or include a leading ',' (e.g. "fis" or ",fis").
+// For each arg index i in [0, n_args):
+//   'f' (102): args_i32_h[i] holds IEEE-754 float32 bit pattern (encoded BE4)
+//   'i' (105): args_i32_h[i] holds signed Int32 (encoded BE4)
+//   's' (115): args_i32_h[i] holds byte-buffer handle for OSC-string
+// Returns -1 on invalid address/type tag/buffer size.
+//@needs heap
+export fn osc_encode_msg(addr_h: Int, types_h: Int, args_i32_h: Int, n_args: Int) -> Int {
+  if n_args < 0 { return -1 }
+  let alen = r4_len(addr_h)
+  if alen <= 0 || r4_get8(addr_h, 0) != 47 { return -1 }
+  let mut i = 0
+  while i < alen {
+    if r4_get8(addr_h, i) == 0 { return -1 }
+    i = i + 1
+  }
+
+  let tlen_raw = r4_len(types_h)
+  let mut t_start = 0
+  if tlen_raw > 0 && r4_get8(types_h, 0) == 44 {
+    t_start = 1
+  }
+  let tcount = tlen_raw - t_start
+  if tcount != n_args { return -1 }
+  if n_args > 0 && r4_len(args_i32_h) < n_args * 4 { return -1 }
+
+  let mut arg_bytes = 0
+  i = 0
+  while i < n_args {
+    let tc = r4_get8(types_h, t_start + i)
+    if tc == 102 || tc == 105 {
+      arg_bytes = arg_bytes + 4
+    } else if tc == 115 {
+      let sh = r4_get32(args_i32_h, i)
+      let sl = r4_len(sh)
+      let mut j = 0
+      while j < sl {
+        if r4_get8(sh, j) == 0 { return -1 }
+        j = j + 1
+      }
+      arg_bytes = arg_bytes + ipc_i_pad4(sl)
+    } else {
+      return -1
+    }
+    i = i + 1
+  }
+
+  let addr_padded = ipc_i_pad4(alen)
+  let tag_padded = ipc_i_pad4(1 + n_args)
+  let total = addr_padded + tag_padded + arg_bytes
+  let out = r4_alloc(total)
+
+  let mut off = ipc_i_write_osc_str(out, 0, addr_h, alen)
+  r4_set8(out, off, 44) // ','
+  i = 0
+  while i < n_args {
+    r4_set8(out, off + 1 + i, r4_get8(types_h, t_start + i))
+    i = i + 1
+  }
+  let mut p = 1 + n_args
+  while p < tag_padded {
+    r4_set8(out, off + p, 0)
+    p = p + 1
+  }
+  off = off + tag_padded
+
+  i = 0
+  while i < n_args {
+    let tc = r4_get8(types_h, t_start + i)
+    let v = r4_get32(args_i32_h, i)
+    if tc == 102 || tc == 105 {
+      ipc_i_write_be32(out, off, v)
+      off = off + 4
+    } else {
+      let sl = r4_len(v)
+      off = ipc_i_write_osc_str(out, off, v, sl)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Parsed OSC message handle layout (16 bytes = 4 Int32 words):
+//   [0] = addr_h  (owned byte buffer)
+//   [1] = n_args
+//   [2] = types_h (owned byte buffer, length n_args, entries 'f'/'i'/'s')
+//   [3] = vals_h  (owned Int32 array, length n_args*4: raw f32 bits, i32, or owned str handle)
+//@needs heap
+export fn osc_parse_msg(pkt_h: Int, off: Int, pkt_len: Int) -> Int {
+  let total = r4_len(pkt_h)
+  if off < 0 || pkt_len < 8 || off > total || pkt_len > total - off { return -1 }
+  if (pkt_len & 3) != 0 { return -1 }
+
+  let end_off = off + pkt_len
+  let pair = r4_alloc(8)
+  if ipc_i_scan_osc_str(pkt_h, off, end_off, pair) < 0 {
+    r4_free(pair)
+    return -1
+  }
+  let alen = r4_get32(pair, 0)
+  let tag_pos = r4_get32(pair, 1)
+  if alen <= 0 || r4_get8(pkt_h, off) != 47 || tag_pos >= end_off {
+    r4_free(pair)
+    return -1
+  }
+
+  if ipc_i_scan_osc_str(pkt_h, tag_pos, end_off, pair) < 0 {
+    r4_free(pair)
+    return -1
+  }
+  let tag_len = r4_get32(pair, 0)
+  let mut cur = r4_get32(pair, 1)
+  if tag_len <= 0 || r4_get8(pkt_h, tag_pos) != 44 {
+    r4_free(pair)
+    return -1
+  }
+
+  let n_args = tag_len - 1
+  let addr_h = r4_alloc(alen)
+  r4_copy(addr_h, 0, pkt_h, off, alen)
+
+  let types_h = r4_alloc(n_args)
+  let vals_h = r4_alloc(n_args * 4)
+
+  let mut i = 0
+  while i < n_args {
+    let tc = r4_get8(pkt_h, tag_pos + 1 + i)
+    r4_set8(types_h, i, tc)
+    if tc == 102 || tc == 105 {
+      if end_off - cur < 4 {
+        let mut k = 0
+        while k < i {
+          if r4_get8(types_h, k) == 115 { r4_free(r4_get32(vals_h, k)) }
+          k = k + 1
+        }
+        r4_free(vals_h)
+        r4_free(types_h)
+        r4_free(addr_h)
+        r4_free(pair)
+        return -1
+      }
+      r4_set32(vals_h, i, ipc_i_read_be32(pkt_h, cur))
+      cur = cur + 4
+    } else if tc == 115 {
+      if ipc_i_scan_osc_str(pkt_h, cur, end_off, pair) < 0 {
+        let mut k = 0
+        while k < i {
+          if r4_get8(types_h, k) == 115 { r4_free(r4_get32(vals_h, k)) }
+          k = k + 1
+        }
+        r4_free(vals_h)
+        r4_free(types_h)
+        r4_free(addr_h)
+        r4_free(pair)
+        return -1
+      }
+      let slen = r4_get32(pair, 0)
+      let next_cur = r4_get32(pair, 1)
+      let sh = r4_alloc(slen)
+      if slen > 0 {
+        r4_copy(sh, 0, pkt_h, cur, slen)
+      }
+      r4_set32(vals_h, i, sh)
+      cur = next_cur
+    } else {
+      let mut k = 0
+      while k < i {
+        if r4_get8(types_h, k) == 115 { r4_free(r4_get32(vals_h, k)) }
+        k = k + 1
+      }
+      r4_free(vals_h)
+      r4_free(types_h)
+      r4_free(addr_h)
+      r4_free(pair)
+      return -1
+    }
+    i = i + 1
+  }
+
+  r4_free(pair)
+  let msg_h = r4_alloc(16)
+  r4_set32(msg_h, 0, addr_h)
+  r4_set32(msg_h, 1, n_args)
+  r4_set32(msg_h, 2, types_h)
+  r4_set32(msg_h, 3, vals_h)
+  return msg_h
+}
+
+//@needs heap
+export fn osc_get_addr(msg_h: Int) -> Int {
+  return r4_get32(msg_h, 0)
+}
+
+//@needs heap
+export fn osc_get_arg_count(msg_h: Int) -> Int {
+  return r4_get32(msg_h, 1)
+}
+
+//@needs heap
+export fn osc_get_arg_type(msg_h: Int, idx: Int) -> Int {
+  let n_args = r4_get32(msg_h, 1)
+  if idx < 0 || idx >= n_args { return -1 }
+  return r4_get8(r4_get32(msg_h, 2), idx)
+}
+
+//@needs heap
+export fn osc_get_arg_f32_bits(msg_h: Int, idx: Int) -> Int {
+  if osc_get_arg_type(msg_h, idx) != 102 { return 0 }
+  return r4_get32(r4_get32(msg_h, 3), idx)
+}
+
+//@needs heap
+export fn osc_get_arg_i32(msg_h: Int, idx: Int) -> Int {
+  if osc_get_arg_type(msg_h, idx) != 105 { return 0 }
+  return r4_get32(r4_get32(msg_h, 3), idx)
+}
+
+//@needs heap
+export fn osc_get_arg_str(msg_h: Int, idx: Int) -> Int {
+  if osc_get_arg_type(msg_h, idx) != 115 { return 0 }
+  return r4_get32(r4_get32(msg_h, 3), idx)
+}
+
+//@needs heap
+export fn osc_msg_free(msg_h: Int) -> Int {
+  let addr_h = r4_get32(msg_h, 0)
+  let n_args = r4_get32(msg_h, 1)
+  let types_h = r4_get32(msg_h, 2)
+  let vals_h = r4_get32(msg_h, 3)
+  let mut i = 0
+  while i < n_args {
+    if r4_get8(types_h, i) == 115 {
+      let sh = r4_get32(vals_h, i)
+      if sh > 0 { r4_free(sh) }
+    }
+    i = i + 1
+  }
+  r4_free(vals_h)
+  r4_free(types_h)
+  r4_free(addr_h)
+  r4_free(msg_h)
+  return 0
+}
