@@ -1,0 +1,4333 @@
+// Runelle Stage-4.5 Self-Hosted Front-End Lowering Compiler (100% pure Stage-4 Runelle)
+//
+// Compiles natively with rc4_3 and rc4opt_3 (zero JS, zero Rust, zero GNU as).
+// Reads Stage-4.5 source (Standard OR Spell syntax) from stdin or a file argument,
+// and emits canonical Stage-4 Runelle to stdout compatible with rc4_3, rc4opt_3,
+// rc4-win64, and rc4-arm64.
+//
+// Features (Standard + Spell parity, compile-time exit 2 on violations):
+//   1. Static monomorphized generics: fn/art<T>, struct/form<T>, enum/aspect<T>,
+//      nested generic types, arity & type checks, argument & return inference,
+//      transitive worklist instantiation.
+//   2. Checked '?' error propagation inside Result<T, E> and Option<T> functions
+//      and closures; hoisted deterministic match + early return Err/None.
+//   3. Defunctionalized closures & first-class function values Fn(A, ...) -> R:
+//      |x: Int| -> Int { ... } (Spell: cast |x: Int| -> Int { ... }) and named
+//      function values, lowered to generational heap capture structs + static
+//      dispatch switches __r4_clos_call_<arity> (zero raw function pointers,
+//      100% CFI-safe, UAF traps exit 2).
+
+program
+
+extern fn r4_argc() -> Int
+extern fn r4_argv(i: Int) -> Int
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+extern fn r4_read() -> Int
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_eprint_h(h: Int) -> Int
+extern fn r4_file_read(path_h: Int) -> Int
+
+// ============================================================================
+// Context Accessors & Diagnostics
+// ============================================================================
+
+fn cg(ctx: Int, slot: Int) -> Int { return r4_get32(ctx, slot) }
+fn cs(ctx: Int, slot: Int, val: Int) -> Int { return r4_set32(ctx, slot, val) }
+
+fn fail_msg(line: Int, msg: Int) -> Int {
+  r4_eprint_h("runellec4-front error")
+  if line > 0 {
+    r4_eprint_h(" (line ")
+    let lb = b_new(16)
+    b_push_i32(lb, line)
+    let ls = b_take_str(lb)
+    r4_eprint_h(ls)
+    r4_free(ls)
+    r4_eprint_h(")")
+  }
+  r4_eprint_h(": ")
+  r4_eprint_h(msg)
+  r4_eprint_h("\n")
+  geis 0 == 1
+  return 0
+}
+
+fn fail_msg_sym(ctx: Int, line: Int, msg: Int, sym: Int) -> Int {
+  r4_eprint_h("runellec4-front error")
+  if line > 0 {
+    r4_eprint_h(" (line ")
+    let lb = b_new(16)
+    b_push_i32(lb, line)
+    let ls = b_take_str(lb)
+    r4_eprint_h(ls)
+    r4_free(ls)
+    r4_eprint_h(")")
+  }
+  r4_eprint_h(": ")
+  r4_eprint_h(msg)
+  if sym > 0 {
+    r4_eprint_h(" '")
+    let sb = b_new(64)
+    b_push_sym(ctx, sb, sym)
+    let ss = b_take_str(sb)
+    r4_eprint_h(ss)
+    r4_free(ss)
+    r4_eprint_h("'")
+  }
+  r4_eprint_h("\n")
+  geis 0 == 1
+  return 0
+}
+
+// ============================================================================
+// Growable Byte Buffer: header [0]=data_h, [1]=len, [2]=cap
+// ============================================================================
+
+fn b_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 32 { cap = 32 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn b_ensure(b: Int, needed: Int) -> Int {
+  geis needed >= 0
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 67108864 { cap = needed } else { cap = cap * 2 }
+    }
+    let nd = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, nd)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+fn b_len(b: Int) -> Int { return r4_get32(b, 1) }
+fn b_data(b: Int) -> Int { return r4_get32(b, 0) }
+fn b_clear(b: Int) -> Int { return r4_set32(b, 1, 0) }
+
+fn b_push_byte(b: Int, ch: Int) -> Int {
+  let n = r4_get32(b, 1)
+  b_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, ch & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+fn b_push(b: Int, s: Int) -> Int {
+  let sl = r4_len(s)
+  let n = r4_get32(b, 1)
+  if sl > 0 {
+    b_ensure(b, n + sl)
+    r4_copy(r4_get32(b, 0), n, s, 0, sl)
+    r4_set32(b, 1, n + sl)
+  }
+  return n + sl
+}
+
+fn b_push_take(b: Int, s: Int) -> Int {
+  let r = b_push(b, s)
+  r4_free(s)
+  return r
+}
+
+fn b_push_slice(b: Int, src: Int, off: Int, ln: Int) -> Int {
+  let n = r4_get32(b, 1)
+  if ln > 0 {
+    b_ensure(b, n + ln)
+    r4_copy(r4_get32(b, 0), n, src, off, ln)
+    r4_set32(b, 1, n + ln)
+  }
+  return n + ln
+}
+
+fn b_push_buf(b: Int, src_b: Int) -> Int {
+  return b_push_slice(b, r4_get32(src_b, 0), 0, r4_get32(src_b, 1))
+}
+
+fn b_push_i32(b: Int, val: Int) -> Int {
+  if val == 0 {
+    return b_push_byte(b, 48)
+  }
+  if val == -2147483648 {
+    return b_push(b, "-2147483648")
+  }
+  let mut v = val
+  if v < 0 {
+    b_push_byte(b, 45)
+    v = 0 - v
+  }
+  let digits = r4_alloc(16)
+  let mut cnt = 0
+  while v > 0 {
+    r4_set8(digits, cnt, 48 + (v % 10))
+    v = v / 10
+    cnt = cnt + 1
+  }
+  let mut i = cnt - 1
+  while i >= 0 {
+    b_push_byte(b, r4_get8(digits, i))
+    i = i - 1
+  }
+  r4_free(digits)
+  return 0
+}
+
+fn b_to_str(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  return out
+}
+
+fn b_take_str(b: Int) -> Int {
+  let s = b_to_str(b)
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return s
+}
+
+fn b_free(b: Int) -> Int {
+  r4_free(r4_get32(b, 0))
+  return r4_free(b)
+}
+
+fn s_eq(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn read_all_stdin() -> Int {
+  let b = b_new(8192)
+  let mut c = r4_read()
+  while c >= 0 {
+    b_push_byte(b, c)
+    c = r4_read()
+  }
+  return b_take_str(b)
+}
+
+// ============================================================================
+// Growable Int32 Vector / Arena Helpers
+// Header: [0]=data_h, [1]=len, [2]=cap
+// ============================================================================
+
+fn iv_new(init_cap: Int) -> Int {
+  let mut cap = init_cap
+  if cap < 64 { cap = 64 }
+  let hdr = r4_alloc(12)
+  let data = r4_alloc(cap * 4)
+  r4_set32(hdr, 0, data)
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, cap)
+  return hdr
+}
+
+fn iv_ensure(v: Int, needed: Int) -> Int {
+  let mut cap = r4_get32(v, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 16777216 { cap = needed } else { cap = cap * 2 }
+    }
+    let nd = r4_realloc(r4_get32(v, 0), cap * 4)
+    r4_set32(v, 0, nd)
+    r4_set32(v, 2, cap)
+  }
+  return cap
+}
+
+fn iv_push(v: Int, val: Int) -> Int {
+  let n = r4_get32(v, 1)
+  iv_ensure(v, n + 1)
+  r4_set32(r4_get32(v, 0), n, val)
+  r4_set32(v, 1, n + 1)
+  return n
+}
+
+fn iv_get(v: Int, idx: Int) -> Int { return r4_get32(r4_get32(v, 0), idx) }
+fn iv_set(v: Int, idx: Int, val: Int) -> Int { return r4_set32(r4_get32(v, 0), idx, val) }
+fn iv_len(v: Int) -> Int { return r4_get32(v, 1) }
+
+// Arena allocation (1-based word indices, 0 = null)
+fn anew(ctx: Int, words: Int) -> Int {
+  let ar = cg(ctx, 11)
+  let pos = r4_get32(ar, 1)
+  iv_ensure(ar, pos + words)
+  let data = r4_get32(ar, 0)
+  let mut i = 0
+  while i < words {
+    r4_set32(data, pos + i, 0)
+    i = i + 1
+  }
+  r4_set32(ar, 1, pos + words)
+  return pos
+}
+
+fn ag(ctx: Int, ptr: Int, off: Int) -> Int {
+  return r4_get32(r4_get32(cg(ctx, 11), 0), ptr + off)
+}
+
+fn a_set(ctx: Int, ptr: Int, off: Int, val: Int) -> Int {
+  return r4_set32(r4_get32(cg(ctx, 11), 0), ptr + off, val)
+}
+
+// Generic linked list cell: [0]=val, [1]=next
+fn cons(ctx: Int, val: Int, next: Int) -> Int {
+  let p = anew(ctx, 2)
+  a_set(ctx, p, 0, val)
+  a_set(ctx, p, 1, next)
+  return p
+}
+
+// Tail-append helper using (head_slot, tail_slot) in ctx
+fn list_append_ctx(ctx: Int, hslot: Int, tslot: Int, val: Int) -> Int {
+  let cell = cons(ctx, val, 0)
+  let tail = cg(ctx, tslot)
+  if tail == 0 {
+    cs(ctx, hslot, cell)
+    cs(ctx, tslot, cell)
+  } else {
+    a_set(ctx, tail, 1, cell)
+    cs(ctx, tslot, cell)
+  }
+  return val
+}
+
+// Local list builder returning (head, tail) packed? Simpler: append to head/tail 2-word node [head, tail]
+fn lbuf_new(ctx: Int) -> Int { return anew(ctx, 2) }
+fn lbuf_push(ctx: Int, lb: Int, val: Int) -> Int {
+  let cell = cons(ctx, val, 0)
+  let tail = ag(ctx, lb, 1)
+  if tail == 0 {
+    a_set(ctx, lb, 0, cell)
+    a_set(ctx, lb, 1, cell)
+  } else {
+    a_set(ctx, tail, 1, cell)
+    a_set(ctx, lb, 1, cell)
+  }
+  return val
+}
+fn lbuf_head(ctx: Int, lb: Int) -> Int { return ag(ctx, lb, 0) }
+
+fn pbuf_push(ctx: Int, lb: Int, a: Int, b: Int) -> Int {
+  let node = pcons(ctx, a, b, 0)
+  let tail = ag(ctx, lb, 1)
+  if tail == 0 {
+    a_set(ctx, lb, 0, node)
+    a_set(ctx, lb, 1, node)
+  } else {
+    a_set(ctx, tail, 2, node)
+    a_set(ctx, lb, 1, node)
+  }
+  return node
+}
+
+fn list_len(ctx: Int, head: Int) -> Int {
+  let mut p = head
+  let mut n = 0
+  while p != 0 {
+    n = n + 1
+    p = ag(ctx, p, 1)
+  }
+  return n
+}
+
+fn plist_len(ctx: Int, head: Int) -> Int {
+  let mut p = head
+  let mut n = 0
+  while p != 0 {
+    n = n + 1
+    p = ag(ctx, p, 2)
+  }
+  return n
+}
+
+fn list_at(ctx: Int, head: Int, idx: Int) -> Int {
+  let mut p = head
+  let mut i = 0
+  while p != 0 && i < idx {
+    p = ag(ctx, p, 1)
+    i = i + 1
+  }
+  if p == 0 { return 0 }
+  return ag(ctx, p, 0)
+}
+
+// Pair list node [0]=a, [1]=b, [2]=next
+fn pcons(ctx: Int, a: Int, b: Int, next: Int) -> Int {
+  let p = anew(ctx, 3)
+  a_set(ctx, p, 0, a)
+  a_set(ctx, p, 1, b)
+  a_set(ctx, p, 2, next)
+  return p
+}
+
+fn pmap_find(ctx: Int, head: Int, key: Int) -> Int {
+  let mut p = head
+  while p != 0 {
+    if ag(ctx, p, 0) == key { return ag(ctx, p, 1) }
+    p = ag(ctx, p, 2)
+  }
+  return -1
+}
+
+// ============================================================================
+// String Interner (1-based sym IDs; 0 = empty)
+// ============================================================================
+
+fn hash_bytes(buf_h: Int, off: Int, ln: Int) -> Int {
+  let mut h = 5381
+  let mut i = 0
+  while i < ln {
+    h = (((h & 16777215) * 33) + r4_get8(buf_h, off + i)) & 2147483647
+    i = i + 1
+  }
+  return h
+}
+
+fn sym_eq_bytes(ctx: Int, sym: Int, buf_h: Int, off: Int, ln: Int) -> Int {
+  let ent = cg(ctx, 6)
+  let base = (sym - 1) * 3
+  let sln = r4_get32(ent, base + 1)
+  if sln != ln { return 0 }
+  let pd = b_data(cg(ctx, 2))
+  let poff = r4_get32(ent, base)
+  let mut i = 0
+  while i < ln {
+    if r4_get8(pd, poff + i) != r4_get8(buf_h, off + i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn sym_rehash(ctx: Int) -> Int {
+  let old_cap = cg(ctx, 4)
+  let new_cap = old_cap * 2
+  let ntab = r4_alloc(new_cap * 4)
+  let old_ent = cg(ctx, 6)
+  let nent = r4_realloc(old_ent, new_cap * 12)
+  let mask = new_cap - 1
+  let pd = b_data(cg(ctx, 2))
+  let cnt = cg(ctx, 3)
+  let mut s = 1
+  while s <= cnt {
+    let base = (s - 1) * 3
+    let off = r4_get32(nent, base)
+    let ln = r4_get32(nent, base + 1)
+    let h = hash_bytes(pd, off, ln) & mask
+    r4_set32(nent, base + 2, r4_get32(ntab, h))
+    r4_set32(ntab, h, s)
+    s = s + 1
+  }
+  r4_free(cg(ctx, 5))
+  cs(ctx, 4, new_cap)
+  cs(ctx, 5, ntab)
+  cs(ctx, 6, nent)
+  return 0
+}
+
+fn intern_bytes(ctx: Int, buf_h: Int, off: Int, ln: Int) -> Int {
+  let cap = cg(ctx, 4)
+  let mask = cap - 1
+  let h = hash_bytes(buf_h, off, ln) & mask
+  let tab = cg(ctx, 5)
+  let ent = cg(ctx, 6)
+  let mut s = r4_get32(tab, h)
+  while s != 0 {
+    if sym_eq_bytes(ctx, s, buf_h, off, ln) != 0 { return s }
+    s = r4_get32(ent, (s - 1) * 3 + 2)
+  }
+  let cnt = cg(ctx, 3)
+  if cnt + 1 >= cap {
+    sym_rehash(ctx)
+    return intern_bytes(ctx, buf_h, off, ln)
+  }
+  let nsym = cnt + 1
+  cs(ctx, 3, nsym)
+  let pool = cg(ctx, 2)
+  let poff = b_len(pool)
+  b_push_slice(pool, buf_h, off, ln)
+  let base = (nsym - 1) * 3
+  r4_set32(ent, base, poff)
+  r4_set32(ent, base + 1, ln)
+  r4_set32(ent, base + 2, r4_get32(tab, h))
+  r4_set32(tab, h, nsym)
+  return nsym
+}
+
+fn intern_lit(ctx: Int, s: Int) -> Int {
+  return intern_bytes(ctx, s, 0, r4_len(s))
+}
+
+fn intern_buf(ctx: Int, b: Int) -> Int {
+  return intern_bytes(ctx, b_data(b), 0, b_len(b))
+}
+
+fn b_push_sym(ctx: Int, b: Int, sym: Int) -> Int {
+  if sym <= 0 { return 0 }
+  let ent = cg(ctx, 6)
+  let base = (sym - 1) * 3
+  let poff = r4_get32(ent, base)
+  let ln = r4_get32(ent, base + 1)
+  return b_push_slice(b, b_data(cg(ctx, 2)), poff, ln)
+}
+
+fn sym_to_str(ctx: Int, sym: Int) -> Int {
+  let b = b_new(32)
+  b_push_sym(ctx, b, sym)
+  return b_take_str(b)
+}
+
+fn sym_len(ctx: Int, sym: Int) -> Int {
+  if sym <= 0 { return 0 }
+  return r4_get32(cg(ctx, 6), (sym - 1) * 3 + 1)
+}
+
+// ============================================================================
+// Lexer
+// Token kinds: 0=EOF, 1=IDENT, 2=INT, 3=STR, 4=CHAR, 33..126=single ASCII
+// 200='->', 201='=>', 202='::', 203='==', 204='!=', 205='<=', 206='>=',
+// 207='&&', 208='||', 209='<<', 210='>>'
+// ============================================================================
+
+fn is_alpha(c: Int) -> Int {
+  if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 { return 1 }
+  return 0
+}
+fn is_dig(c: Int) -> Int { if c >= 48 && c <= 57 { return 1 } return 0 }
+fn is_alnum(c: Int) -> Int { if is_alpha(c) != 0 || is_dig(c) != 0 { return 1 } return 0 }
+fn is_ws(c: Int) -> Int { if c == 32 || c == 9 || c == 10 || c == 13 { return 1 } return 0 }
+
+fn emit_tok(ctx: Int, kind: Int, a: Int, b: Int, line: Int) -> Int {
+  let tb = cg(ctx, 7)
+  iv_push(tb, kind)
+  iv_push(tb, a)
+  iv_push(tb, b)
+  iv_push(tb, line)
+  iv_push(tb, 0)
+  let n = cg(ctx, 8)
+  cs(ctx, 8, n + 1)
+  return n
+}
+
+fn tokenize(ctx: Int) -> Int {
+  let src = cg(ctx, 0)
+  let slen = cg(ctx, 1)
+  let mut i = 0
+  let mut line = 1
+  while i < slen {
+    let c = r4_get8(src, i)
+    if is_ws(c) != 0 {
+      if c == 10 { line = line + 1 }
+      i = i + 1
+    } else if c == 47 && i + 1 < slen && r4_get8(src, i + 1) == 47 {
+      i = i + 2
+      while i < slen && r4_get8(src, i) != 10 { i = i + 1 }
+    } else if c == 47 && i + 1 < slen && r4_get8(src, i + 1) == 42 {
+      let sline = line
+      i = i + 2
+      let mut closed = 0
+      while i + 1 < slen && closed == 0 {
+        let ch = r4_get8(src, i)
+        if ch == 10 { line = line + 1 }
+        if ch == 42 && r4_get8(src, i + 1) == 47 {
+          i = i + 2
+          closed = 1
+        } else {
+          i = i + 1
+        }
+      }
+      if closed == 0 { fail_msg(sline, "unterminated block comment") }
+    } else if is_alpha(c) != 0 {
+      let st = i
+      while i < slen && is_alnum(r4_get8(src, i)) != 0 { i = i + 1 }
+      let sym = intern_bytes(ctx, src, st, i - st)
+      emit_tok(ctx, 1, sym, 0, line)
+    } else if is_dig(c) != 0 {
+      let st = i
+      if c == 48 && i + 1 < slen && (r4_get8(src, i + 1) == 120 || r4_get8(src, i + 1) == 88) {
+        i = i + 2
+        while i < slen && is_alnum(r4_get8(src, i)) != 0 { i = i + 1 }
+      } else {
+        while i < slen && is_dig(r4_get8(src, i)) != 0 { i = i + 1 }
+      }
+      emit_tok(ctx, 2, st, i - st, line)
+    } else if c == 34 {
+      let st = i
+      let sline = line
+      i = i + 1
+      let mut done = 0
+      while i < slen && done == 0 {
+        let ch = r4_get8(src, i)
+        if ch == 92 && i + 1 < slen {
+          if r4_get8(src, i + 1) == 10 { line = line + 1 }
+          i = i + 2
+        } else if ch == 34 {
+          i = i + 1
+          done = 1
+        } else {
+          if ch == 10 { line = line + 1 }
+          i = i + 1
+        }
+      }
+      if done == 0 { fail_msg(sline, "unterminated string literal") }
+      emit_tok(ctx, 3, st, i - st, sline)
+    } else if c == 39 {
+      let st = i
+      let sline = line
+      i = i + 1
+      let mut done = 0
+      while i < slen && done == 0 {
+        let ch = r4_get8(src, i)
+        if ch == 92 && i + 1 < slen {
+          i = i + 2
+        } else if ch == 39 {
+          i = i + 1
+          done = 1
+        } else {
+          i = i + 1
+        }
+      }
+      if done == 0 { fail_msg(sline, "unterminated char literal") }
+      emit_tok(ctx, 4, st, i - st, sline)
+    } else {
+      let mut c2 = -1
+      if i + 1 < slen { c2 = r4_get8(src, i + 1) }
+      let mut two = 0
+      if c == 45 && c2 == 62 { two = 200 }
+      else if c == 61 && c2 == 62 { two = 201 }
+      else if c == 58 && c2 == 58 { two = 202 }
+      else if c == 61 && c2 == 61 { two = 203 }
+      else if c == 33 && c2 == 61 { two = 204 }
+      else if c == 60 && c2 == 61 { two = 205 }
+      else if c == 62 && c2 == 61 { two = 206 }
+      else if c == 38 && c2 == 38 { two = 207 }
+      else if c == 124 && c2 == 124 { two = 208 }
+      else if c == 60 && c2 == 60 { two = 209 }
+      else if c == 62 && c2 == 62 { two = 210 }
+      if two != 0 {
+        emit_tok(ctx, two, 0, 0, line)
+        i = i + 2
+      } else {
+        emit_tok(ctx, c, 0, 0, line)
+        i = i + 1
+      }
+    }
+  }
+  emit_tok(ctx, 0, 0, 0, line)
+  return 0
+}
+
+fn tok_kind_at(ctx: Int, pos: Int) -> Int { return iv_get(cg(ctx, 7), pos * 5) }
+fn tok_a_at(ctx: Int, pos: Int) -> Int { return iv_get(cg(ctx, 7), pos * 5 + 1) }
+fn tok_b_at(ctx: Int, pos: Int) -> Int { return iv_get(cg(ctx, 7), pos * 5 + 2) }
+fn tok_line_at(ctx: Int, pos: Int) -> Int { return iv_get(cg(ctx, 7), pos * 5 + 3) }
+
+fn cur_k(ctx: Int) -> Int {
+  if cg(ctx, 10) != 0 { return 62 }
+  return tok_kind_at(ctx, cg(ctx, 9))
+}
+fn cur_a(ctx: Int) -> Int { return tok_a_at(ctx, cg(ctx, 9)) }
+fn cur_b(ctx: Int) -> Int { return tok_b_at(ctx, cg(ctx, 9)) }
+fn cur_line(ctx: Int) -> Int { return tok_line_at(ctx, cg(ctx, 9)) }
+
+fn bump(ctx: Int) -> Int {
+  if cg(ctx, 10) != 0 {
+    cs(ctx, 10, 0)
+    return 0
+  }
+  let p = cg(ctx, 9)
+  if p + 1 < cg(ctx, 8) { cs(ctx, 9, p + 1) }
+  return 0
+}
+
+fn expect_tok(ctx: Int, kind: Int) -> Int {
+  if cur_k(ctx) != kind {
+    fail_msg(cur_line(ctx), "unexpected token")
+  }
+  bump(ctx)
+  return 0
+}
+
+fn expect_gt(ctx: Int) -> Int {
+  if cg(ctx, 10) != 0 {
+    cs(ctx, 10, 0)
+    return 0
+  }
+  let k = tok_kind_at(ctx, cg(ctx, 9))
+  if k == 62 {
+    bump(ctx)
+    return 0
+  }
+  if k == 210 {
+    bump(ctx)
+    cs(ctx, 10, 1)
+    return 0
+  }
+  fail_msg(cur_line(ctx), "expected '>' in generic type argument list")
+  return 0
+}
+
+fn is_sym(ctx: Int, slot: Int) -> Int {
+  if cur_k(ctx) == 1 && cur_a(ctx) == cg(ctx, slot) { return 1 }
+  return 0
+}
+
+fn is_sym2(ctx: Int, s1: Int, s2: Int) -> Int {
+  if cur_k(ctx) == 1 {
+    let a = cur_a(ctx)
+    if a == cg(ctx, s1) || a == cg(ctx, s2) { return 1 }
+  }
+  return 0
+}
+
+fn expect_ident(ctx: Int) -> Int {
+  if cur_k(ctx) != 1 { fail_msg(cur_line(ctx), "expected identifier") }
+  let s = cur_a(ctx)
+  bump(ctx)
+  return s
+}
+
+fn peek_k(ctx: Int, delta: Int) -> Int {
+  let p = cg(ctx, 9) + delta
+  if p < 0 || p >= cg(ctx, 8) { return 0 }
+  return tok_kind_at(ctx, p)
+}
+
+fn peek_a(ctx: Int, delta: Int) -> Int {
+  let p = cg(ctx, 9) + delta
+  if p < 0 || p >= cg(ctx, 8) { return 0 }
+  return tok_a_at(ctx, p)
+}
+
+// ============================================================================
+// Type Nodes (in arena)
+//   kind: 0=UNKNOWN, 1=INT, 2=STRING, 3=BOOL, 4=PARAM(sym),
+//         5=NAMED(name_sym, args_list), 6=FN(params_list, ret_ty)
+// Node layout: [0]=kind, [1]=a, [2]=b
+// ============================================================================
+
+fn ty_new(ctx: Int, kind: Int, a: Int, b: Int) -> Int {
+  let p = anew(ctx, 3)
+  a_set(ctx, p, 0, kind)
+  a_set(ctx, p, 1, a)
+  a_set(ctx, p, 2, b)
+  return p
+}
+
+fn ty_unknown(ctx: Int) -> Int { return cg(ctx, 126) }
+fn ty_int(ctx: Int) -> Int { return cg(ctx, 127) }
+fn ty_str(ctx: Int) -> Int { return cg(ctx, 128) }
+fn ty_bool(ctx: Int) -> Int { return cg(ctx, 129) }
+
+fn ty_kind(ctx: Int, t: Int) -> Int { if t == 0 { return 0 } return ag(ctx, t, 0) }
+fn ty_is_unknown(ctx: Int, t: Int) -> Int { if t == 0 || ag(ctx, t, 0) == 0 { return 1 } return 0 }
+
+fn ty_eq(ctx: Int, a: Int, b: Int) -> Int {
+  let ka = ty_kind(ctx, a)
+  let kb = ty_kind(ctx, b)
+  if ka != kb { return 0 }
+  if ka <= 3 { return 1 }
+  if ka == 4 {
+    if ag(ctx, a, 1) == ag(ctx, b, 1) { return 1 }
+    return 0
+  }
+  if ka == 5 {
+    if ag(ctx, a, 1) != ag(ctx, b, 1) { return 0 }
+    let mut la = ag(ctx, a, 2)
+    let mut lb = ag(ctx, b, 2)
+    while la != 0 && lb != 0 {
+      if ty_eq(ctx, ag(ctx, la, 0), ag(ctx, lb, 0)) == 0 { return 0 }
+      la = ag(ctx, la, 1)
+      lb = ag(ctx, lb, 1)
+    }
+    if la == 0 && lb == 0 { return 1 }
+    return 0
+  }
+  if ka == 6 {
+    let mut pa = ag(ctx, a, 1)
+    let mut pb = ag(ctx, b, 1)
+    while pa != 0 && pb != 0 {
+      if ty_eq(ctx, ag(ctx, pa, 0), ag(ctx, pb, 0)) == 0 { return 0 }
+      pa = ag(ctx, pa, 1)
+      pb = ag(ctx, pb, 1)
+    }
+    if pa != 0 || pb != 0 { return 0 }
+    return ty_eq(ctx, ag(ctx, a, 2), ag(ctx, b, 2))
+  }
+  return 0
+}
+
+fn ty_compat(ctx: Int, expected: Int, actual: Int) -> Int {
+  let ke = ty_kind(ctx, expected)
+  let ka = ty_kind(ctx, actual)
+  if ke == 0 || ka == 0 { return 1 }
+  if ty_eq(ctx, expected, actual) != 0 { return 1 }
+  // Stage-4 runtime treats Bool/String handles and Int values as 32-bit Int interoperably.
+  if (ke == 1 || ke == 2 || ke == 3) && (ka == 1 || ka == 2 || ka == 3) { return 1 }
+  // Allow passing a raw Int handle only when NOT mismatched struct/enum/fn types.
+  if ke == 1 && (ka == 5 || ka == 6) { return 1 }
+  if (ke == 5 || ke == 6) && ka == 1 { return 1 }
+  return 0
+}
+
+fn ty_strict_compat(ctx: Int, expected: Int, actual: Int) -> Int {
+  let ke = ty_kind(ctx, expected)
+  let ka = ty_kind(ctx, actual)
+  if ke == 0 || ka == 0 { return 1 }
+  if ty_eq(ctx, expected, actual) != 0 { return 1 }
+  if (ke == 1 || ke == 3) && (ka == 1 || ka == 3) { return 1 }
+  return 0
+}
+
+fn ty_contains_param(ctx: Int, t: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k <= 3 { return 0 }
+  if k == 4 { return 1 }
+  if k == 5 {
+    let mut p = ag(ctx, t, 2)
+    while p != 0 {
+      if ty_contains_param(ctx, ag(ctx, p, 0)) != 0 { return 1 }
+      p = ag(ctx, p, 1)
+    }
+    return 0
+  }
+  if k == 6 {
+    let mut p = ag(ctx, t, 1)
+    while p != 0 {
+      if ty_contains_param(ctx, ag(ctx, p, 0)) != 0 { return 1 }
+      p = ag(ctx, p, 1)
+    }
+    return ty_contains_param(ctx, ag(ctx, t, 2))
+  }
+  return 0
+}
+
+fn ty_subst(ctx: Int, t: Int, tmap: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k <= 3 { return t }
+  if k == 4 {
+    let found = pmap_find(ctx, tmap, ag(ctx, t, 1))
+    if found >= 0 { return found }
+    return t
+  }
+  if k == 5 {
+    let args = ag(ctx, t, 2)
+    if args == 0 { return t }
+    let lb = lbuf_new(ctx)
+    let mut p = args
+    while p != 0 {
+      lbuf_push(ctx, lb, ty_subst(ctx, ag(ctx, p, 0), tmap))
+      p = ag(ctx, p, 1)
+    }
+    return ty_new(ctx, 5, ag(ctx, t, 1), lbuf_head(ctx, lb))
+  }
+  if k == 6 {
+    let lb = lbuf_new(ctx)
+    let mut p = ag(ctx, t, 1)
+    while p != 0 {
+      lbuf_push(ctx, lb, ty_subst(ctx, ag(ctx, p, 0), tmap))
+      p = ag(ctx, p, 1)
+    }
+    let rt = ty_subst(ctx, ag(ctx, t, 2), tmap)
+    return ty_new(ctx, 6, lbuf_head(ctx, lb), rt)
+  }
+  return t
+}
+
+fn ty_mangle_into(ctx: Int, b: Int, t: Int, nested: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 0 || k == 1 || k == 3 { return b_push(b, "Int") }
+  if k == 2 { return b_push(b, "String") }
+  if k == 4 { return b_push_sym(ctx, b, ag(ctx, t, 1)) }
+  if k == 5 {
+    let args = ag(ctx, t, 2)
+    if args == 0 { return b_push_sym(ctx, b, ag(ctx, t, 1)) }
+    if nested != 0 { b_push(b, "_L_") }
+    b_push_sym(ctx, b, ag(ctx, t, 1))
+    let mut p = args
+    while p != 0 {
+      b_push(b, "__")
+      ty_mangle_into(ctx, b, ag(ctx, p, 0), 1)
+      p = ag(ctx, p, 1)
+    }
+    if nested != 0 { b_push(b, "_R_") }
+    return 0
+  }
+  if k == 6 {
+    if nested != 0 { b_push(b, "_L_") }
+    b_push(b, "Fn")
+    let mut p = ag(ctx, t, 1)
+    while p != 0 {
+      b_push(b, "_")
+      ty_mangle_into(ctx, b, ag(ctx, p, 0), 1)
+      p = ag(ctx, p, 1)
+    }
+    b_push(b, "_to_")
+    ty_mangle_into(ctx, b, ag(ctx, t, 2), 1)
+    if nested != 0 { b_push(b, "_R_") }
+    return 0
+  }
+  return b_push(b, "Int")
+}
+
+fn ty_mangle_sym(ctx: Int, t: Int) -> Int {
+  let b = b_new(64)
+  ty_mangle_into(ctx, b, t, 0)
+  let s = intern_buf(ctx, b)
+  b_free(b)
+  return s
+}
+
+fn ty_stage4_sym(ctx: Int, t: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 0 || k == 1 || k == 3 || k == 6 { return cg(ctx, 40) } // Int
+  if k == 2 { return cg(ctx, 41) } // String
+  if k == 5 {
+    if ag(ctx, t, 2) == 0 { return ag(ctx, t, 1) }
+    return ty_mangle_sym(ctx, t)
+  }
+  return cg(ctx, 40)
+}
+
+fn name_targs_mangle(ctx: Int, base_sym: Int, targs: Int) -> Int {
+  if targs == 0 { return base_sym }
+  let b = b_new(64)
+  b_push_sym(ctx, b, base_sym)
+  let mut p = targs
+  while p != 0 {
+    b_push(b, "__")
+    ty_mangle_into(ctx, b, ag(ctx, p, 0), 1)
+    p = ag(ctx, p, 1)
+  }
+  let s = intern_buf(ctx, b)
+  b_free(b)
+  return s
+}
+
+fn is_in_sym_list(ctx: Int, head: Int, sym: Int) -> Int {
+  let mut p = head
+  while p != 0 {
+    if ag(ctx, p, 0) == sym { return 1 }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn build_tmap(ctx: Int, tparams: Int, targs: Int, line: Int, what: Int) -> Int {
+  let np = list_len(ctx, tparams)
+  let na = list_len(ctx, targs)
+  if np != na {
+    fail_msg_sym(ctx, line, "wrong number of generic type arguments for", what)
+  }
+  let mut mp = 0
+  let mut pp = tparams
+  let mut pa = targs
+  while pp != 0 {
+    mp = pcons(ctx, ag(ctx, pp, 0), ag(ctx, pa, 0), mp)
+    pp = ag(ctx, pp, 1)
+    pa = ag(ctx, pa, 1)
+  }
+  return mp
+}
+
+// ============================================================================
+// Parser (Top-level, Types, Statements, Expressions)
+// ============================================================================
+
+fn parse_type_params(ctx: Int) -> Int {
+  if cur_k(ctx) != 60 { return 0 }
+  bump(ctx)
+  let lb = lbuf_new(ctx)
+  while cur_k(ctx) != 62 && cur_k(ctx) != 0 {
+    let name = expect_ident(ctx)
+    lbuf_push(ctx, lb, name)
+    if cur_k(ctx) == 44 { bump(ctx) }
+  }
+  expect_tok(ctx, 62)
+  return lbuf_head(ctx, lb)
+}
+
+fn parse_type(ctx: Int, tparams: Int) -> Int {
+  let line = cur_line(ctx)
+  if cur_k(ctx) != 1 { fail_msg(line, "expected type name") }
+  let name = cur_a(ctx)
+  bump(ctx)
+  // Allow optional module.Type qualification
+  let mut tname = name
+  if cur_k(ctx) == 46 {
+    bump(ctx)
+    tname = expect_ident(ctx)
+  }
+  // Fn(A, B) -> R
+  if tname == cg(ctx, 43) && cur_k(ctx) == 40 {
+    bump(ctx)
+    let plb = lbuf_new(ctx)
+    while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+      lbuf_push(ctx, plb, parse_type(ctx, tparams))
+      if cur_k(ctx) == 44 { bump(ctx) }
+    }
+    expect_tok(ctx, 41)
+    let mut rt = ty_int(ctx)
+    if cur_k(ctx) == 200 {
+      bump(ctx)
+      rt = parse_type(ctx, tparams)
+    }
+    if list_len(ctx, lbuf_head(ctx, plb)) > 7 {
+      fail_msg(line, "Fn type supports at most 7 parameters")
+    }
+    return ty_new(ctx, 6, lbuf_head(ctx, plb), rt)
+  }
+  // Type arguments <T1, T2>
+  if cur_k(ctx) == 60 {
+    bump(ctx)
+    let alb = lbuf_new(ctx)
+    while cur_k(ctx) != 62 && cur_k(ctx) != 210 && cg(ctx, 10) == 0 && cur_k(ctx) != 0 {
+      lbuf_push(ctx, alb, parse_type(ctx, tparams))
+      if cur_k(ctx) == 44 { bump(ctx) }
+    }
+    expect_gt(ctx)
+    return ty_new(ctx, 5, tname, lbuf_head(ctx, alb))
+  }
+  if is_in_sym_list(ctx, tparams, tname) != 0 {
+    return ty_new(ctx, 4, tname, 0)
+  }
+  if tname == cg(ctx, 40) { return ty_int(ctx) }
+  if tname == cg(ctx, 41) { return ty_str(ctx) }
+  if tname == cg(ctx, 42) { return ty_bool(ctx) }
+  return ty_new(ctx, 5, tname, 0)
+}
+
+// Parse optional explicit <T1, T2> at expression call / struct / enum site.
+// Uses backtracking so comparisons like `a < b` are never misparsed as generics.
+fn try_parse_expr_targs(ctx: Int, tparams: Int) -> Int {
+  if cur_k(ctx) != 60 { return 0 }
+  let saved_pos = cg(ctx, 9)
+  let saved_gt = cg(ctx, 10)
+  let saved_ar = r4_get32(cg(ctx, 11), 1)
+  bump(ctx)
+  let lb = lbuf_new(ctx)
+  let mut ok = 1
+  let mut depth = 1
+  let mut pos = cg(ctx, 9)
+  // Fast syntactic scan ensuring only type-syntax tokens appear before matching '>'
+  while pos < cg(ctx, 8) && depth > 0 {
+    let k = tok_kind_at(ctx, pos)
+    if k == 60 { depth = depth + 1 }
+    else if k == 62 { depth = depth - 1 }
+    else if k == 210 {
+      depth = depth - 2
+      if depth < 0 { depth = 0 }
+    } else if k == 1 || k == 44 || k == 40 || k == 41 || k == 46 || k == 200 {
+      // Valid inside type arguments (idents, ',', Fn(...)->R, mod.T)
+    } else {
+      ok = 0
+      depth = 0
+    }
+    pos = pos + 1
+  }
+  if ok == 0 || depth != 0 {
+    cs(ctx, 9, saved_pos)
+    cs(ctx, 10, saved_gt)
+    r4_set32(cg(ctx, 11), 1, saved_ar)
+    return 0
+  }
+  let after_k = tok_kind_at(ctx, pos)
+  // Must be followed by '(', '{', '::', '.', ',', ')', ';', or EOF/operator for fn-val generic `id<Int>`
+  if after_k != 40 && after_k != 123 && after_k != 202 && after_k != 46 {
+    cs(ctx, 9, saved_pos)
+    cs(ctx, 10, saved_gt)
+    r4_set32(cg(ctx, 11), 1, saved_ar)
+    return 0
+  }
+  if cur_k(ctx) != 1 {
+    cs(ctx, 9, saved_pos)
+    cs(ctx, 10, saved_gt)
+    r4_set32(cg(ctx, 11), 1, saved_ar)
+    return 0
+  }
+  while cur_k(ctx) != 62 && cur_k(ctx) != 210 && cg(ctx, 10) == 0 && cur_k(ctx) != 0 {
+    lbuf_push(ctx, lb, parse_type(ctx, tparams))
+    if cur_k(ctx) == 44 { bump(ctx) }
+  }
+  expect_gt(ctx)
+  if lbuf_head(ctx, lb) == 0 {
+    cs(ctx, 9, saved_pos)
+    cs(ctx, 10, saved_gt)
+    r4_set32(cg(ctx, 11), 1, saved_ar)
+    return 0
+  }
+  return lbuf_head(ctx, lb)
+}
+
+fn parse_turbofish(ctx: Int, tparams: Int) -> Int {
+  // Assumes '::' already checked followed by '<'
+  bump(ctx)
+  bump(ctx)
+  let lb = lbuf_new(ctx)
+  while cur_k(ctx) != 62 && cur_k(ctx) != 210 && cg(ctx, 10) == 0 && cur_k(ctx) != 0 {
+    lbuf_push(ctx, lb, parse_type(ctx, tparams))
+    if cur_k(ctx) == 44 { bump(ctx) }
+  }
+  expect_gt(ctx)
+  return lbuf_head(ctx, lb)
+}
+
+// AST node makers: [0]=kind, [1]=line, [2..5]=fields
+fn ex_new(ctx: Int, kind: Int, line: Int) -> Int {
+  let p = anew(ctx, 7)
+  a_set(ctx, p, 0, kind)
+  a_set(ctx, p, 1, line)
+  return p
+}
+
+// EX kinds:
+//  1=INT (a=off, b=len, c=neg)
+//  2=STR (a=off, b=len)
+//  3=CHAR (a=off, b=len)
+//  4=BOOL (a=0/1)
+//  5=IDENT (a=sym)
+//  6=PATH (a=base_sym, b=targs, c=member_sym)
+//  7=UNARY (a=op_tk, b=sub)
+//  8=BIN (a=op_tk, b=lhs, c=rhs)
+//  9=TRY (a=sub)
+// 10=FIELD (a=sub, b=field_sym)
+// 11=CALL (a=callee, b=targs, c=args_list)
+// 12=STRUCT_LIT (a=name_sym, b=targs, c=fields_pair_list[name,expr])
+// 13=MATCH (a=scrut, b=arms_list)
+// 14=IF (a=cond, b=then_blk, c=else_node)
+// 15=CLOSURE (a=params_list[name,ty], b=ret_ty, c=body_blk)
+
+// ST kinds:
+//  1=LET (a=name, b=is_mut, c=ty, d=init_expr)
+//  2=ASSIGN (a=lhs_expr, b=rhs_expr)
+//  3=IF (a=cond, b=then_blk, c=else_node)
+//  4=WHILE (a=cond, b=body_blk)
+//  5=BREAK
+//  6=CONTINUE
+//  7=RETURN (a=expr_or_0)
+//  8=GEIS (a=expr)
+//  9=EXPR (a=expr)
+// 10=BLOCK (a=stmts_list)
+
+fn bin_prec(tk: Int) -> Int {
+  if tk == 208 { return 1 } // ||
+  if tk == 207 { return 2 } // &&
+  if tk == 124 { return 3 } // |
+  if tk == 94 { return 4 }  // ^
+  if tk == 38 { return 5 }  // &
+  if tk == 203 || tk == 204 { return 6 } // == !=
+  if tk == 60 || tk == 62 || tk == 205 || tk == 206 { return 7 }
+  if tk == 209 || tk == 210 { return 8 }
+  if tk == 43 || tk == 45 { return 9 }
+  if tk == 42 || tk == 47 || tk == 37 { return 10 }
+  return 0
+}
+
+// Forward-dispatched recursive parser using mode integers (clean define-before-use!)
+// mode: 0=expr(minp, tparams), 1=unary(tparams), 2=postfix(tparams),
+//       3=primary(tparams), 4=block(tparams), 5=stmt(tparams),
+//       6=match_expr(tparams), 7=if_expr(tparams), 8=closure(tparams)
+fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
+  if mode == 0 {
+    let mut lhs = p_node(ctx, 1, 0, tparams)
+    while bin_prec(cur_k(ctx)) >= a && cg(ctx, 10) == 0 {
+      let op = cur_k(ctx)
+      let prec = bin_prec(op)
+      let line = cur_line(ctx)
+      bump(ctx)
+      let rhs = p_node(ctx, 0, prec + 1, tparams)
+      let n = ex_new(ctx, 8, line)
+      a_set(ctx, n, 2, op)
+      a_set(ctx, n, 3, lhs)
+      a_set(ctx, n, 4, rhs)
+      lhs = n
+    }
+    return lhs
+  }
+  if mode == 1 {
+    let k = cur_k(ctx)
+    let line = cur_line(ctx)
+    if k == 45 {
+      bump(ctx)
+      if cur_k(ctx) == 2 {
+        let n = ex_new(ctx, 1, line)
+        a_set(ctx, n, 2, cur_a(ctx))
+        a_set(ctx, n, 3, cur_b(ctx))
+        a_set(ctx, n, 4, 1)
+        bump(ctx)
+        return n
+      }
+      let sub = p_node(ctx, 1, 0, tparams)
+      let n = ex_new(ctx, 7, line)
+      a_set(ctx, n, 2, 45)
+      a_set(ctx, n, 3, sub)
+      return n
+    }
+    if k == 33 || k == 126 {
+      bump(ctx)
+      let sub = p_node(ctx, 1, 0, tparams)
+      let n = ex_new(ctx, 7, line)
+      a_set(ctx, n, 2, k)
+      a_set(ctx, n, 3, sub)
+      return n
+    }
+    return p_node(ctx, 2, 0, tparams)
+  }
+  if mode == 2 {
+    let mut e = p_node(ctx, 3, 0, tparams)
+    let mut cont = 1
+    while cont != 0 {
+      let k = cur_k(ctx)
+      let line = cur_line(ctx)
+      if k == 63 { // '?'
+        bump(ctx)
+        let n = ex_new(ctx, 9, line)
+        a_set(ctx, n, 2, e)
+        e = n
+      } else if k == 46 { // '.field'
+        bump(ctx)
+        let fsym = expect_ident(ctx)
+        let n = ex_new(ctx, 10, line)
+        a_set(ctx, n, 2, e)
+        a_set(ctx, n, 3, fsym)
+        e = n
+      } else if k == 40 { // '(args)'
+        bump(ctx)
+        let alb = lbuf_new(ctx)
+        let saved_sl = cg(ctx, 125)
+        cs(ctx, 125, 1)
+        while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+          lbuf_push(ctx, alb, p_node(ctx, 0, 1, tparams))
+          if cur_k(ctx) == 44 { bump(ctx) }
+        }
+        cs(ctx, 125, saved_sl)
+        expect_tok(ctx, 41)
+        let n = ex_new(ctx, 11, line)
+        a_set(ctx, n, 2, e)
+        a_set(ctx, n, 3, 0)
+        a_set(ctx, n, 4, lbuf_head(ctx, alb))
+        e = n
+      } else if k == 202 && peek_k(ctx, 1) == 60 { // '::<T>(args)'
+        let targs = parse_turbofish(ctx, tparams)
+        if cur_k(ctx) == 40 {
+          bump(ctx)
+          let alb = lbuf_new(ctx)
+          let saved_sl = cg(ctx, 125)
+          cs(ctx, 125, 1)
+          while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+            lbuf_push(ctx, alb, p_node(ctx, 0, 1, tparams))
+            if cur_k(ctx) == 44 { bump(ctx) }
+          }
+          cs(ctx, 125, saved_sl)
+          expect_tok(ctx, 41)
+          let n = ex_new(ctx, 11, line)
+          a_set(ctx, n, 2, e)
+          a_set(ctx, n, 3, targs)
+          a_set(ctx, n, 4, lbuf_head(ctx, alb))
+          e = n
+        } else if cur_k(ctx) == 202 {
+          bump(ctx)
+          let ms = expect_ident(ctx)
+          let ek = ag(ctx, e, 0)
+          if ek != 5 { fail_msg(line, "invalid generic path") }
+          let n = ex_new(ctx, 6, line)
+          a_set(ctx, n, 2, ag(ctx, e, 2))
+          a_set(ctx, n, 3, targs)
+          a_set(ctx, n, 4, ms)
+          e = n
+        } else {
+          // Generic fn value like `id::<Int>`
+          let n = ex_new(ctx, 11, line)
+          a_set(ctx, n, 2, e)
+          a_set(ctx, n, 3, targs)
+          a_set(ctx, n, 4, -1) // sentinel: value reference, not call!
+          e = n
+        }
+      } else {
+        cont = 0
+      }
+    }
+    return e
+  }
+  if mode == 3 {
+    let k = cur_k(ctx)
+    let line = cur_line(ctx)
+    if k == 2 {
+      let n = ex_new(ctx, 1, line)
+      a_set(ctx, n, 2, cur_a(ctx))
+      a_set(ctx, n, 3, cur_b(ctx))
+      a_set(ctx, n, 4, 0)
+      bump(ctx)
+      return n
+    }
+    if k == 3 {
+      let n = ex_new(ctx, 2, line)
+      a_set(ctx, n, 2, cur_a(ctx))
+      a_set(ctx, n, 3, cur_b(ctx))
+      bump(ctx)
+      return n
+    }
+    if k == 4 {
+      let n = ex_new(ctx, 3, line)
+      a_set(ctx, n, 2, cur_a(ctx))
+      a_set(ctx, n, 3, cur_b(ctx))
+      bump(ctx)
+      return n
+    }
+    if k == 40 {
+      bump(ctx)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 1)
+      let inner = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      expect_tok(ctx, 41)
+      return inner
+    }
+    if k == 124 || k == 208 { // |...| or || closure
+      return p_node(ctx, 8, 0, tparams)
+    }
+    if k == 1 {
+      let sym = cur_a(ctx)
+      if sym == cg(ctx, 83) { bump(ctx) let n = ex_new(ctx, 4, line) a_set(ctx, n, 2, 1) return n }
+      if sym == cg(ctx, 84) { bump(ctx) let n = ex_new(ctx, 4, line) a_set(ctx, n, 2, 0) return n }
+      if sym == cg(ctx, 82) { return p_node(ctx, 6, 0, tparams) }
+      if sym == cg(ctx, 75) { return p_node(ctx, 7, 0, tparams) }
+      if sym == cg(ctx, 85) { bump(ctx) return p_node(ctx, 2, 0, tparams) } // invoke
+      if sym == cg(ctx, 86) && (peek_k(ctx, 1) == 124 || peek_k(ctx, 1) == 208) {
+        bump(ctx)
+        return p_node(ctx, 8, 0, tparams)
+      }
+      bump(ctx)
+      // Check optional generic args <T, ...> after identifier
+      let mut targs = 0
+      if cur_k(ctx) == 60 {
+        targs = try_parse_expr_targs(ctx, tparams)
+      } else if cur_k(ctx) == 202 && peek_k(ctx, 1) == 60 {
+        targs = parse_turbofish(ctx, tparams)
+      }
+      // Enum<T>::Var or Mod::fn
+      if cur_k(ctx) == 202 {
+        bump(ctx)
+        let ms = expect_ident(ctx)
+        let n = ex_new(ctx, 6, line)
+        a_set(ctx, n, 2, sym)
+        a_set(ctx, n, 3, targs)
+        a_set(ctx, n, 4, ms)
+        return n
+      }
+      // Mod.member vs Struct<T>.x (note: only if targs == 0, let postfix handle `.field` on expr)
+      if cur_k(ctx) == 46 && targs == 0 && peek_k(ctx, 1) == 1 {
+        let msym = peek_a(ctx, 1)
+        // If followed by `(` or `::<`, could be mod.fn(...) or enum.Var(...) or local.cb(...)!
+        // Keep EX_IDENT and let EX_FIELD handle it uniformly in pass 2!
+        let _unused = msym
+      }
+      // Struct<T> { field: expr, ... }
+      if cur_k(ctx) == 123 && cg(ctx, 125) != 0 {
+        let is_st = if targs != 0 { 1 } else { is_struct_name(ctx, sym) }
+        if is_st != 0 {
+          bump(ctx)
+          let flb = lbuf_new(ctx)
+          let saved_sl = cg(ctx, 125)
+          cs(ctx, 125, 1)
+          while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+            let fnm = expect_ident(ctx)
+            expect_tok(ctx, 58)
+            let fv = p_node(ctx, 0, 1, tparams)
+            pbuf_push(ctx, flb, fnm, fv)
+            if cur_k(ctx) == 44 { bump(ctx) }
+          }
+          cs(ctx, 125, saved_sl)
+          expect_tok(ctx, 125)
+          let n = ex_new(ctx, 12, line)
+          a_set(ctx, n, 2, sym)
+          a_set(ctx, n, 3, targs)
+          a_set(ctx, n, 4, lbuf_head(ctx, flb))
+          return n
+        }
+      }
+      // Generic fn call or struct positional constructor with explicit <T>: f<T>(args)
+      if targs != 0 && cur_k(ctx) == 40 {
+        bump(ctx)
+        let alb = lbuf_new(ctx)
+        let saved_sl = cg(ctx, 125)
+        cs(ctx, 125, 1)
+        while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+          lbuf_push(ctx, alb, p_node(ctx, 0, 1, tparams))
+          if cur_k(ctx) == 44 { bump(ctx) }
+        }
+        cs(ctx, 125, saved_sl)
+        expect_tok(ctx, 41)
+        let id = ex_new(ctx, 5, line)
+        a_set(ctx, id, 2, sym)
+        let n = ex_new(ctx, 11, line)
+        a_set(ctx, n, 2, id)
+        a_set(ctx, n, 3, targs)
+        a_set(ctx, n, 4, lbuf_head(ctx, alb))
+        return n
+      }
+      if targs != 0 {
+        let id = ex_new(ctx, 5, line)
+        a_set(ctx, id, 2, sym)
+        let n = ex_new(ctx, 11, line)
+        a_set(ctx, n, 2, id)
+        a_set(ctx, n, 3, targs)
+        a_set(ctx, n, 4, -1)
+        return n
+      }
+      let n = ex_new(ctx, 5, line)
+      a_set(ctx, n, 2, sym)
+      return n
+    }
+    fail_msg(line, "expected expression")
+    return 0
+  }
+  if mode == 4 { // block { stmts }
+    let line = cur_line(ctx)
+    expect_tok(ctx, 123)
+    let slb = lbuf_new(ctx)
+    while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+      if cur_k(ctx) == 59 {
+        bump(ctx)
+      } else {
+        lbuf_push(ctx, slb, p_node(ctx, 5, 0, tparams))
+      }
+    }
+    expect_tok(ctx, 125)
+    let st = anew(ctx, 6)
+    a_set(ctx, st, 0, 10)
+    a_set(ctx, st, 1, line)
+    a_set(ctx, st, 2, lbuf_head(ctx, slb))
+    return st
+  }
+  if mode == 5 { // stmt
+    let line = cur_line(ctx)
+    if is_sym2(ctx, 71, 72) != 0 { // let / bind
+      bump(ctx)
+      let mut is_mut = 0
+      if is_sym(ctx, 73) != 0 { is_mut = 1 bump(ctx) }
+      let nm = expect_ident(ctx)
+      let mut ty = 0
+      if cur_k(ctx) == 58 {
+        bump(ctx)
+        ty = parse_type(ctx, tparams)
+      }
+      expect_tok(ctx, 61)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 1)
+      let init_e = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 1)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, nm)
+      a_set(ctx, st, 3, is_mut)
+      a_set(ctx, st, 4, ty)
+      a_set(ctx, st, 5, init_e)
+      return st
+    }
+    if is_sym(ctx, 74) != 0 { // set
+      bump(ctx)
+      let lhs = p_node(ctx, 2, 0, tparams)
+      expect_tok(ctx, 61)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 1)
+      let rhs = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 2)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, lhs)
+      a_set(ctx, st, 3, rhs)
+      return st
+    }
+    if is_sym(ctx, 75) != 0 { // if
+      bump(ctx)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 0)
+      let cond = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      let tblk = p_node(ctx, 4, 0, tparams)
+      let mut eblk = 0
+      if is_sym(ctx, 76) != 0 {
+        bump(ctx)
+        if is_sym(ctx, 75) != 0 {
+          eblk = p_node(ctx, 5, 0, tparams)
+        } else {
+          eblk = p_node(ctx, 4, 0, tparams)
+        }
+      }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 3)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, cond)
+      a_set(ctx, st, 3, tblk)
+      a_set(ctx, st, 4, eblk)
+      return st
+    }
+    if is_sym(ctx, 77) != 0 { // while
+      bump(ctx)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 0)
+      let cond = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      let body = p_node(ctx, 4, 0, tparams)
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 4)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, cond)
+      a_set(ctx, st, 3, body)
+      return st
+    }
+    if is_sym(ctx, 78) != 0 {
+      bump(ctx)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 5)
+      a_set(ctx, st, 1, line)
+      return st
+    }
+    if is_sym(ctx, 79) != 0 {
+      bump(ctx)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 6)
+      a_set(ctx, st, 1, line)
+      return st
+    }
+    if is_sym(ctx, 80) != 0 { // return
+      bump(ctx)
+      let mut re = 0
+      if cur_k(ctx) != 125 && cur_k(ctx) != 59 {
+        let saved_sl = cg(ctx, 125)
+        cs(ctx, 125, 1)
+        re = p_node(ctx, 0, 1, tparams)
+        cs(ctx, 125, saved_sl)
+      }
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 7)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, re)
+      return st
+    }
+    if is_sym(ctx, 81) != 0 { // geis
+      bump(ctx)
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 1)
+      let ge = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 8)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, ge)
+      return st
+    }
+    let saved_sl = cg(ctx, 125)
+    cs(ctx, 125, 1)
+    let lhs = p_node(ctx, 0, 1, tparams)
+    if cur_k(ctx) == 61 {
+      bump(ctx)
+      let rhs = p_node(ctx, 0, 1, tparams)
+      cs(ctx, 125, saved_sl)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let st = anew(ctx, 6)
+      a_set(ctx, st, 0, 2)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, lhs)
+      a_set(ctx, st, 3, rhs)
+      return st
+    }
+    cs(ctx, 125, saved_sl)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let st = anew(ctx, 6)
+    a_set(ctx, st, 0, 9)
+    a_set(ctx, st, 1, line)
+    a_set(ctx, st, 2, lhs)
+    return st
+  }
+  if mode == 6 { // match expr
+    let line = cur_line(ctx)
+    bump(ctx) // match
+    let saved_sl = cg(ctx, 125)
+    cs(ctx, 125, 0)
+    let scrut = p_node(ctx, 0, 1, tparams)
+    cs(ctx, 125, saved_sl)
+    expect_tok(ctx, 123)
+    let alb = lbuf_new(ctx)
+    while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+      // arm: [0]=pat_kind(0=_, 1=int/char, 2=var/const, 3=qual_enum),
+      //      [1]=a (off or enum_sym), [2]=b (len or targs), [3]=c (neg or var_sym),
+      //      [4]=binds_list, [5]=body_is_blk, [6]=body_node, [7]=line
+      let arm = anew(ctx, 8)
+      a_set(ctx, arm, 7, cur_line(ctx))
+      if is_sym(ctx, 87) != 0 {
+        bump(ctx)
+        a_set(ctx, arm, 0, 0)
+      } else if cur_k(ctx) == 45 && peek_k(ctx, 1) == 2 {
+        bump(ctx)
+        a_set(ctx, arm, 0, 1)
+        a_set(ctx, arm, 1, cur_a(ctx))
+        a_set(ctx, arm, 2, cur_b(ctx))
+        a_set(ctx, arm, 3, 1)
+        bump(ctx)
+      } else if cur_k(ctx) == 2 || cur_k(ctx) == 4 {
+        a_set(ctx, arm, 0, 1)
+        a_set(ctx, arm, 1, cur_a(ctx))
+        a_set(ctx, arm, 2, cur_b(ctx))
+        if cur_k(ctx) == 4 { a_set(ctx, arm, 3, 2) } else { a_set(ctx, arm, 3, 0) }
+        bump(ctx)
+      } else if cur_k(ctx) == 1 {
+        let s1 = cur_a(ctx)
+        bump(ctx)
+        let mut targs = 0
+        if cur_k(ctx) == 60 { targs = try_parse_expr_targs(ctx, tparams) }
+        else if cur_k(ctx) == 202 && peek_k(ctx, 1) == 60 { targs = parse_turbofish(ctx, tparams) }
+        if cur_k(ctx) == 202 || cur_k(ctx) == 46 {
+          bump(ctx)
+          let vs = expect_ident(ctx)
+          a_set(ctx, arm, 0, 3)
+          a_set(ctx, arm, 1, s1)
+          a_set(ctx, arm, 2, targs)
+          a_set(ctx, arm, 3, vs)
+        } else {
+          a_set(ctx, arm, 0, 2)
+          a_set(ctx, arm, 3, s1)
+        }
+        if cur_k(ctx) == 40 {
+          bump(ctx)
+          let blb = lbuf_new(ctx)
+          while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+            lbuf_push(ctx, blb, expect_ident(ctx))
+            if cur_k(ctx) == 44 { bump(ctx) }
+          }
+          expect_tok(ctx, 41)
+          a_set(ctx, arm, 4, lbuf_head(ctx, blb))
+        }
+      } else {
+        fail_msg(cur_line(ctx), "invalid match pattern")
+      }
+      expect_tok(ctx, 201) // =>
+      if cur_k(ctx) == 123 {
+        a_set(ctx, arm, 5, 1)
+        a_set(ctx, arm, 6, p_node(ctx, 4, 0, tparams))
+      } else {
+        let ssl = cg(ctx, 125)
+        cs(ctx, 125, 1)
+        a_set(ctx, arm, 5, 0)
+        a_set(ctx, arm, 6, p_node(ctx, 0, 1, tparams))
+        cs(ctx, 125, ssl)
+      }
+      lbuf_push(ctx, alb, arm)
+      if cur_k(ctx) == 44 { bump(ctx) }
+    }
+    expect_tok(ctx, 125)
+    let n = ex_new(ctx, 13, line)
+    a_set(ctx, n, 2, scrut)
+    a_set(ctx, n, 3, lbuf_head(ctx, alb))
+    return n
+  }
+  if mode == 7 { // if expr
+    let line = cur_line(ctx)
+    bump(ctx) // if
+    let ssl = cg(ctx, 125)
+    cs(ctx, 125, 0)
+    let cond = p_node(ctx, 0, 1, tparams)
+    cs(ctx, 125, ssl)
+    let tblk = p_node(ctx, 4, 0, tparams)
+    if is_sym(ctx, 76) == 0 { fail_msg(cur_line(ctx), "if expression requires else branch") }
+    bump(ctx)
+    let mut eblk = 0
+    if is_sym(ctx, 75) != 0 {
+      eblk = p_node(ctx, 7, 0, tparams)
+    } else {
+      eblk = p_node(ctx, 4, 0, tparams)
+    }
+    let n = ex_new(ctx, 14, line)
+    a_set(ctx, n, 2, cond)
+    a_set(ctx, n, 3, tblk)
+    a_set(ctx, n, 4, eblk)
+    return n
+  }
+  if mode == 8 { // closure |x: Int, ...| -> R { body } or || -> R { body }
+    let line = cur_line(ctx)
+    let plb = lbuf_new(ctx)
+    if cur_k(ctx) == 208 { // ||
+      bump(ctx)
+    } else {
+      expect_tok(ctx, 124)
+      while cur_k(ctx) != 124 && cur_k(ctx) != 0 {
+        let pnm = expect_ident(ctx)
+        let mut pty = 0
+        if cur_k(ctx) == 58 {
+          bump(ctx)
+          pty = parse_type(ctx, tparams)
+        }
+        pbuf_push(ctx, plb, pnm, pty)
+        if cur_k(ctx) == 44 { bump(ctx) }
+      }
+      expect_tok(ctx, 124)
+    }
+    if plist_len(ctx, lbuf_head(ctx, plb)) > 7 {
+      fail_msg(line, "closure supports at most 7 parameters")
+    }
+    let mut rt = 0
+    if cur_k(ctx) == 200 {
+      bump(ctx)
+      rt = parse_type(ctx, tparams)
+    }
+    let body = p_node(ctx, 4, 0, tparams)
+    let n = ex_new(ctx, 15, line)
+    a_set(ctx, n, 2, lbuf_head(ctx, plb))
+    a_set(ctx, n, 3, rt)
+    a_set(ctx, n, 4, body)
+    return n
+  }
+  return 0
+}
+
+// ============================================================================
+// Top-level Declarations & Lookup Helpers
+// ============================================================================
+
+// Struct decl: [0]=mod, [1]=name, [2]=tparams, [3]=fields(pcons name,ty), [4]=paren_style, [5]=line
+// Enum decl:   [0]=mod, [1]=name, [2]=tparams, [3]=vars(node: [0]=vname,[1]=ftys_list), [4]=line
+// Fn decl:     [0]=mod, [1]=name, [2]=tparams, [3]=params(pcons name,ty), [4]=ret_ty, [5]=body_blk, [6]=line
+// Extern decl: [0]=name, [1]=params(pcons name,ty), [2]=ret_ty, [3]=line
+// Const decl:  [0]=mod, [1]=name, [2]=ty, [3]=expr_raw_start_tok, [4]=expr_raw_end_tok, [5]=line
+// Import decl: [0]=mod, [1]=target_mod, [2]=target_name, [3]=line
+
+fn find_struct_decl(ctx: Int, name: Int) -> Int {
+  let mut p = cg(ctx, 18)
+  while p != 0 {
+    let s = ag(ctx, p, 0)
+    if ag(ctx, s, 1) == name { return s }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn is_struct_name(ctx: Int, name: Int) -> Int {
+  if find_struct_decl(ctx, name) != 0 { return 1 }
+  return 0
+}
+
+fn find_enum_decl(ctx: Int, name: Int) -> Int {
+  let mut p = cg(ctx, 19)
+  while p != 0 {
+    let e = ag(ctx, p, 0)
+    if ag(ctx, e, 1) == name { return e }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_enum_by_variant(ctx: Int, vsym: Int) -> Int {
+  let mut p = cg(ctx, 19)
+  while p != 0 {
+    let e = ag(ctx, p, 0)
+    let mut vp = ag(ctx, e, 3)
+    while vp != 0 {
+      let v = ag(ctx, vp, 0)
+      if ag(ctx, v, 0) == vsym { return e }
+      vp = ag(ctx, vp, 1)
+    }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_variant_in_enum(ctx: Int, edecl: Int, vsym: Int) -> Int {
+  let mut vp = ag(ctx, edecl, 3)
+  while vp != 0 {
+    let v = ag(ctx, vp, 0)
+    if ag(ctx, v, 0) == vsym { return v }
+    vp = ag(ctx, vp, 1)
+  }
+  return 0
+}
+
+fn find_fn_decl(ctx: Int, mod_sym: Int, name: Int) -> Int {
+  // Prefer exact module match first
+  let mut p = cg(ctx, 20)
+  while p != 0 {
+    let f = ag(ctx, p, 0)
+    if ag(ctx, f, 0) == mod_sym && ag(ctx, f, 1) == name { return f }
+    p = ag(ctx, p, 1)
+  }
+  // Check imports
+  let mut ip = cg(ctx, 21)
+  while ip != 0 {
+    let imp = ag(ctx, ip, 0)
+    if ag(ctx, imp, 0) == mod_sym && ag(ctx, imp, 2) == name {
+      let tmod = ag(ctx, imp, 1)
+      let mut q = cg(ctx, 20)
+      while q != 0 {
+        let f = ag(ctx, q, 0)
+        if ag(ctx, f, 0) == tmod && ag(ctx, f, 1) == name { return f }
+        q = ag(ctx, q, 1)
+      }
+    }
+    ip = ag(ctx, ip, 1)
+  }
+  // Fallback: any module
+  p = cg(ctx, 20)
+  while p != 0 {
+    let f = ag(ctx, p, 0)
+    if ag(ctx, f, 1) == name { return f }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_extern_decl(ctx: Int, name: Int) -> Int {
+  let mut p = cg(ctx, 16)
+  while p != 0 {
+    let ex = ag(ctx, p, 0)
+    if ag(ctx, ex, 0) == name { return ex }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_const_decl(ctx: Int, mod_sym: Int, name: Int) -> Int {
+  let mut p = cg(ctx, 17)
+  while p != 0 {
+    let c = ag(ctx, p, 0)
+    if ag(ctx, c, 0) == mod_sym && ag(ctx, c, 1) == name { return c }
+    p = ag(ctx, p, 1)
+  }
+  p = cg(ctx, 17)
+  while p != 0 {
+    let c = ag(ctx, p, 0)
+    if ag(ctx, c, 1) == name { return c }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn parse_top_item(ctx: Int) -> Int {
+  if cur_k(ctx) == 59 { bump(ctx) return 0 }
+  if is_sym2(ctx, 60, 61) != 0 { // export / grant
+    bump(ctx)
+    return parse_top_item(ctx)
+  }
+  if is_sym2(ctx, 54, 55) != 0 { // program / system
+    bump(ctx)
+    cs(ctx, 15, 0)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    return 0
+  }
+  if is_sym2(ctx, 56, 57) != 0 { // module / domain
+    bump(ctx)
+    cs(ctx, 15, expect_ident(ctx))
+    if cur_k(ctx) == 59 { bump(ctx) }
+    return 0
+  }
+  if is_sym2(ctx, 58, 59) != 0 { // import / access
+    let line = cur_line(ctx)
+    bump(ctx)
+    let m = expect_ident(ctx)
+    let mut tname = 0
+    if cur_k(ctx) == 46 || cur_k(ctx) == 202 {
+      bump(ctx)
+      tname = expect_ident(ctx)
+    }
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let imp = anew(ctx, 4)
+    a_set(ctx, imp, 0, cg(ctx, 15))
+    a_set(ctx, imp, 1, m)
+    a_set(ctx, imp, 2, tname)
+    a_set(ctx, imp, 3, line)
+    list_append_ctx(ctx, 21, 114, imp)
+    return 0
+  }
+  if is_sym(ctx, 64) != 0 { // extern fn / extern art
+    let line = cur_line(ctx)
+    bump(ctx)
+    if is_sym2(ctx, 62, 63) == 0 { fail_msg(line, "expected fn/art after extern") }
+    bump(ctx)
+    let name = expect_ident(ctx)
+    expect_tok(ctx, 40)
+    let plb = lbuf_new(ctx)
+    while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+      let pn = expect_ident(ctx)
+      let mut pt = ty_int(ctx)
+      if cur_k(ctx) == 58 { bump(ctx) pt = parse_type(ctx, 0) }
+      pbuf_push(ctx, plb, pn, pt)
+      if cur_k(ctx) == 44 { bump(ctx) }
+    }
+    expect_tok(ctx, 41)
+    let mut rt = ty_int(ctx)
+    if cur_k(ctx) == 200 { bump(ctx) rt = parse_type(ctx, 0) }
+    if cur_k(ctx) == 59 { bump(ctx) }
+    // Deduplicate identical extern declarations
+    if find_extern_decl(ctx, name) == 0 {
+      let ex = anew(ctx, 4)
+      a_set(ctx, ex, 0, name)
+      a_set(ctx, ex, 1, lbuf_head(ctx, plb))
+      a_set(ctx, ex, 2, rt)
+      a_set(ctx, ex, 3, line)
+      list_append_ctx(ctx, 16, 110, ex)
+    }
+    return 0
+  }
+  if is_sym2(ctx, 65, 66) != 0 { // const / rune
+    let line = cur_line(ctx)
+    bump(ctx)
+    let name = expect_ident(ctx)
+    let mut ty = ty_int(ctx)
+    if cur_k(ctx) == 58 { bump(ctx) ty = parse_type(ctx, 0) }
+    expect_tok(ctx, 61)
+    let expr = p_node(ctx, 0, 1, 0)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let c = anew(ctx, 6)
+    a_set(ctx, c, 0, cg(ctx, 15))
+    a_set(ctx, c, 1, name)
+    a_set(ctx, c, 2, ty)
+    a_set(ctx, c, 3, expr)
+    a_set(ctx, c, 5, line)
+    list_append_ctx(ctx, 17, 111, c)
+    return 0
+  }
+  if is_sym2(ctx, 67, 68) != 0 { // struct / form
+    let line = cur_line(ctx)
+    bump(ctx)
+    let name = expect_ident(ctx)
+    let tparams = parse_type_params(ctx)
+    let mut pstyle = 0
+    let mut close_k = 125
+    if cur_k(ctx) == 40 {
+      pstyle = 1
+      close_k = 41
+      bump(ctx)
+    } else {
+      expect_tok(ctx, 123)
+    }
+    let flb = lbuf_new(ctx)
+    while cur_k(ctx) != close_k && cur_k(ctx) != 0 {
+      let fnm = expect_ident(ctx)
+      let mut ft = ty_int(ctx)
+      if cur_k(ctx) == 58 { bump(ctx) ft = parse_type(ctx, tparams) }
+      pbuf_push(ctx, flb, fnm, ft)
+      if cur_k(ctx) == 44 || cur_k(ctx) == 59 { bump(ctx) }
+    }
+    expect_tok(ctx, close_k)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let s = anew(ctx, 6)
+    a_set(ctx, s, 0, cg(ctx, 15))
+    a_set(ctx, s, 1, name)
+    a_set(ctx, s, 2, tparams)
+    a_set(ctx, s, 3, lbuf_head(ctx, flb))
+    a_set(ctx, s, 4, pstyle)
+    a_set(ctx, s, 5, line)
+    list_append_ctx(ctx, 18, 112, s)
+    return 0
+  }
+  if is_sym2(ctx, 69, 70) != 0 { // enum / aspect
+    let line = cur_line(ctx)
+    bump(ctx)
+    let name = expect_ident(ctx)
+    let tparams = parse_type_params(ctx)
+    expect_tok(ctx, 123)
+    let vlb = lbuf_new(ctx)
+    while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+      let vn = expect_ident(ctx)
+      let ftlb = lbuf_new(ctx)
+      if cur_k(ctx) == 40 {
+        bump(ctx)
+        while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+          let pnm = expect_ident(ctx)
+          let mut pt = ty_int(ctx)
+          if cur_k(ctx) == 58 { bump(ctx) pt = parse_type(ctx, tparams) }
+          pbuf_push(ctx, ftlb, pnm, pt)
+          if cur_k(ctx) == 44 { bump(ctx) }
+        }
+        expect_tok(ctx, 41)
+      }
+      let vn_node = anew(ctx, 2)
+      a_set(ctx, vn_node, 0, vn)
+      a_set(ctx, vn_node, 1, lbuf_head(ctx, ftlb))
+      lbuf_push(ctx, vlb, vn_node)
+      if cur_k(ctx) == 44 || cur_k(ctx) == 59 { bump(ctx) }
+    }
+    expect_tok(ctx, 125)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let e = anew(ctx, 5)
+    a_set(ctx, e, 0, cg(ctx, 15))
+    a_set(ctx, e, 1, name)
+    a_set(ctx, e, 2, tparams)
+    a_set(ctx, e, 3, lbuf_head(ctx, vlb))
+    a_set(ctx, e, 4, line)
+    list_append_ctx(ctx, 19, 113, e)
+    return 0
+  }
+  if is_sym2(ctx, 62, 63) != 0 { // fn / art
+    let line = cur_line(ctx)
+    bump(ctx)
+    let name = expect_ident(ctx)
+    let tparams = parse_type_params(ctx)
+    expect_tok(ctx, 40)
+    let plb = lbuf_new(ctx)
+    while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+      let pn = expect_ident(ctx)
+      let mut pt = ty_int(ctx)
+      if cur_k(ctx) == 58 { bump(ctx) pt = parse_type(ctx, tparams) }
+      pbuf_push(ctx, plb, pn, pt)
+      if cur_k(ctx) == 44 { bump(ctx) }
+    }
+    expect_tok(ctx, 41)
+    let mut rt = ty_int(ctx)
+    if cur_k(ctx) == 200 { bump(ctx) rt = parse_type(ctx, tparams) }
+    let body = p_node(ctx, 4, 0, tparams)
+    let f = anew(ctx, 7)
+    a_set(ctx, f, 0, cg(ctx, 15))
+    a_set(ctx, f, 1, name)
+    a_set(ctx, f, 2, tparams)
+    a_set(ctx, f, 3, lbuf_head(ctx, plb))
+    a_set(ctx, f, 4, rt)
+    a_set(ctx, f, 5, body)
+    a_set(ctx, f, 6, line)
+    list_append_ctx(ctx, 20, 109, f)
+    return 0
+  }
+  fail_msg(cur_line(ctx), "unexpected top-level declaration")
+  return 0
+}
+
+// ============================================================================
+// Monomorphization Worklist Registration & Field/Variant Lookup
+// ============================================================================
+
+fn find_mono_struct(ctx: Int, msym: Int) -> Int {
+  let mut p = cg(ctx, 22)
+  while p != 0 {
+    let ms = ag(ctx, p, 0)
+    if ag(ctx, ms, 1) == msym { return ms }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_mono_enum(ctx: Int, msym: Int) -> Int {
+  let mut p = cg(ctx, 23)
+  while p != 0 {
+    let me = ag(ctx, p, 0)
+    if ag(ctx, me, 1) == msym { return me }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_mono_fn(ctx: Int, msym: Int) -> Int {
+  let mut p = cg(ctx, 24)
+  while p != 0 {
+    let mf = ag(ctx, p, 0)
+    if ag(ctx, mf, 1) == msym { return mf }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+// Recursively instantiate any generic structs/enums referenced in a concrete type
+fn ensure_type_inst(ctx: Int, t: Int, line: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 5 {
+    let nm = ag(ctx, t, 1)
+    let args = ag(ctx, t, 2)
+    let mut ap = args
+    while ap != 0 {
+      ensure_type_inst(ctx, ag(ctx, ap, 0), line)
+      ap = ag(ctx, ap, 1)
+    }
+    let sd = find_struct_decl(ctx, nm)
+    if sd != 0 {
+      let tp = ag(ctx, sd, 2)
+      if tp != 0 {
+        ensure_mono_struct(ctx, sd, args, line)
+      } else if args != 0 {
+        fail_msg_sym(ctx, line, "type arguments passed to non-generic struct", nm)
+      }
+      return 0
+    }
+    let ed = find_enum_decl(ctx, nm)
+    if ed != 0 {
+      let tp = ag(ctx, ed, 2)
+      if tp != 0 {
+        ensure_mono_enum(ctx, ed, args, line)
+      } else if args != 0 {
+        fail_msg_sym(ctx, line, "type arguments passed to non-generic enum", nm)
+      }
+      return 0
+    }
+    if args != 0 {
+      fail_msg_sym(ctx, line, "unknown generic type", nm)
+    }
+    return 0
+  }
+  if k == 6 {
+    let mut pp = ag(ctx, t, 1)
+    while pp != 0 {
+      ensure_type_inst(ctx, ag(ctx, pp, 0), line)
+      pp = ag(ctx, pp, 1)
+    }
+    ensure_type_inst(ctx, ag(ctx, t, 2), line)
+  }
+  return 0
+}
+
+fn ensure_mono_struct(ctx: Int, sd: Int, targs: Int, line: Int) -> Int {
+  let tparams = ag(ctx, sd, 2)
+  let tmap = build_tmap(ctx, tparams, targs, line, ag(ctx, sd, 1))
+  let msym = name_targs_mangle(ctx, ag(ctx, sd, 1), targs)
+  let existing = find_mono_struct(ctx, msym)
+  if existing != 0 { return existing }
+  let depth = cg(ctx, 34)
+  if depth > 16 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for struct", ag(ctx, sd, 1)) }
+  let ms = anew(ctx, 4)
+  a_set(ctx, ms, 0, sd)
+  a_set(ctx, ms, 1, msym)
+  a_set(ctx, ms, 2, 0)
+  a_set(ctx, ms, 3, targs)
+  list_append_ctx(ctx, 22, 115, ms)
+  let flb = lbuf_new(ctx)
+  let mut fp = ag(ctx, sd, 3)
+  cs(ctx, 34, depth + 1)
+  while fp != 0 {
+    let fty = ty_subst(ctx, ag(ctx, fp, 1), tmap)
+    ensure_type_inst(ctx, fty, line)
+    pbuf_push(ctx, flb, ag(ctx, fp, 0), fty)
+    fp = ag(ctx, fp, 2)
+  }
+  cs(ctx, 34, depth)
+  a_set(ctx, ms, 2, lbuf_head(ctx, flb))
+  return ms
+}
+
+fn ensure_mono_enum(ctx: Int, ed: Int, targs: Int, line: Int) -> Int {
+  let tparams = ag(ctx, ed, 2)
+  let tmap = build_tmap(ctx, tparams, targs, line, ag(ctx, ed, 1))
+  let msym = name_targs_mangle(ctx, ag(ctx, ed, 1), targs)
+  let existing = find_mono_enum(ctx, msym)
+  if existing != 0 { return existing }
+  let depth = cg(ctx, 34)
+  if depth > 16 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for enum", ag(ctx, ed, 1)) }
+  let me = anew(ctx, 4)
+  a_set(ctx, me, 0, ed)
+  a_set(ctx, me, 1, msym)
+  a_set(ctx, me, 2, 0)
+  a_set(ctx, me, 3, targs)
+  list_append_ctx(ctx, 23, 116, me)
+  let vlb = lbuf_new(ctx)
+  let mut vp = ag(ctx, ed, 3)
+  cs(ctx, 34, depth + 1)
+  while vp != 0 {
+    let v = ag(ctx, vp, 0)
+    let plb = lbuf_new(ctx)
+    let mut fp = ag(ctx, v, 1)
+    while fp != 0 {
+      let fty = ty_subst(ctx, ag(ctx, fp, 1), tmap)
+      ensure_type_inst(ctx, fty, line)
+      pbuf_push(ctx, plb, ag(ctx, fp, 0), fty)
+      fp = ag(ctx, fp, 2)
+    }
+    let mv = anew(ctx, 2)
+    a_set(ctx, mv, 0, ag(ctx, v, 0))
+    a_set(ctx, mv, 1, lbuf_head(ctx, plb))
+    lbuf_push(ctx, vlb, mv)
+    vp = ag(ctx, vp, 1)
+  }
+  cs(ctx, 34, depth)
+  a_set(ctx, me, 2, lbuf_head(ctx, vlb))
+  return me
+}
+
+fn ty_nesting_depth(ctx: Int, t: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 5 {
+    let mut best = 0
+    let mut ap = ag(ctx, t, 2)
+    while ap != 0 {
+      let d = ty_nesting_depth(ctx, ag(ctx, ap, 0))
+      if d > best { best = d }
+      ap = ag(ctx, ap, 1)
+    }
+    return best + 1
+  }
+  if k == 6 {
+    let mut best = ty_nesting_depth(ctx, ag(ctx, t, 2))
+    let mut pp = ag(ctx, t, 1)
+    while pp != 0 {
+      let d = ty_nesting_depth(ctx, ag(ctx, pp, 0))
+      if d > best { best = d }
+      pp = ag(ctx, pp, 1)
+    }
+    return best + 1
+  }
+  return 0
+}
+
+// mono_fn record: [0]=orig_f, [1]=mangled_sym, [2]=tmap, [3]=subst_params, [4]=subst_ret, [5]=emitted_b, [6]=done
+fn ensure_mono_fn(ctx: Int, fd: Int, targs: Int, line: Int) -> Int {
+  let mut tp_chk = targs
+  while tp_chk != 0 {
+    if ty_nesting_depth(ctx, ag(ctx, tp_chk, 0)) > 12 {
+      fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for", ag(ctx, fd, 1))
+    }
+    tp_chk = ag(ctx, tp_chk, 1)
+  }
+  let tparams = ag(ctx, fd, 2)
+  let tmap = build_tmap(ctx, tparams, targs, line, ag(ctx, fd, 1))
+  let msym = name_targs_mangle(ctx, ag(ctx, fd, 1), targs)
+  let existing = find_mono_fn(ctx, msym)
+  if existing != 0 { return existing }
+  if list_len(ctx, cg(ctx, 24)) > 256 {
+    fail_msg_sym(ctx, line, "generic function instantiation limit exceeded for", ag(ctx, fd, 1))
+  }
+  let plb = lbuf_new(ctx)
+  let mut pp = ag(ctx, fd, 3)
+  while pp != 0 {
+    let pty = ty_subst(ctx, ag(ctx, pp, 1), tmap)
+    ensure_type_inst(ctx, pty, line)
+    pbuf_push(ctx, plb, ag(ctx, pp, 0), pty)
+    pp = ag(ctx, pp, 2)
+  }
+  let rt = ty_subst(ctx, ag(ctx, fd, 4), tmap)
+  ensure_type_inst(ctx, rt, line)
+  let mf = anew(ctx, 7)
+  a_set(ctx, mf, 0, fd)
+  a_set(ctx, mf, 1, msym)
+  a_set(ctx, mf, 2, tmap)
+  a_set(ctx, mf, 3, lbuf_head(ctx, plb))
+  a_set(ctx, mf, 4, rt)
+  a_set(ctx, mf, 5, 0)
+  a_set(ctx, mf, 6, 0)
+  list_append_ctx(ctx, 24, 117, mf)
+  cs(ctx, 122, 1)
+  return mf
+}
+
+// Type-variable unification for generic argument inference
+fn unify_type(ctx: Int, pat: Int, actual: Int, tmap_box: Int) -> Int {
+  let kp = ty_kind(ctx, pat)
+  let ka = ty_kind(ctx, actual)
+  if kp == 0 || ka == 0 { return 0 }
+  if kp == 4 {
+    let nm = ag(ctx, pat, 1)
+    let cur = pmap_find(ctx, ag(ctx, tmap_box, 0), nm)
+    if cur < 0 {
+      a_set(ctx, tmap_box, 0, pcons(ctx, nm, actual, ag(ctx, tmap_box, 0)))
+    }
+    return 0
+  }
+  if kp == 5 && ka == 5 && ag(ctx, pat, 1) == ag(ctx, actual, 1) {
+    let mut pa = ag(ctx, pat, 2)
+    let mut pb = ag(ctx, actual, 2)
+    while pa != 0 && pb != 0 {
+      unify_type(ctx, ag(ctx, pa, 0), ag(ctx, pb, 0), tmap_box)
+      pa = ag(ctx, pa, 1)
+      pb = ag(ctx, pb, 1)
+    }
+    return 0
+  }
+  if kp == 6 && ka == 6 {
+    let mut pa = ag(ctx, pat, 1)
+    let mut pb = ag(ctx, actual, 1)
+    while pa != 0 && pb != 0 {
+      unify_type(ctx, ag(ctx, pa, 0), ag(ctx, pb, 0), tmap_box)
+      pa = ag(ctx, pa, 1)
+      pb = ag(ctx, pb, 1)
+    }
+    unify_type(ctx, ag(ctx, pat, 2), ag(ctx, actual, 2), tmap_box)
+  }
+  return 0
+}
+
+fn infer_targs_from_lists(ctx: Int, tparams: Int, param_tys: Int, arg_tys: Int, ret_pat: Int, ret_ctx: Int, line: Int, what: Int) -> Int {
+  let box = anew(ctx, 1)
+  let mut pp = param_tys
+  let mut ap = arg_tys
+  while pp != 0 && ap != 0 {
+    unify_type(ctx, ag(ctx, pp, 0), ag(ctx, ap, 0), box)
+    pp = ag(ctx, pp, 1)
+    ap = ag(ctx, ap, 1)
+  }
+  if ret_pat != 0 && ret_ctx != 0 {
+    unify_type(ctx, ret_pat, ret_ctx, box)
+  }
+  let alb = lbuf_new(ctx)
+  let mut tp = tparams
+  while tp != 0 {
+    let tnm = ag(ctx, tp, 0)
+    let bound = pmap_find(ctx, ag(ctx, box, 0), tnm)
+    if bound < 0 {
+      fail_msg_sym(ctx, line, "cannot infer generic type argument for", what)
+    }
+    lbuf_push(ctx, alb, bound)
+    tp = ag(ctx, tp, 1)
+  }
+  return lbuf_head(ctx, alb)
+}
+
+fn lookup_field_ty(ctx: Int, obj_ty: Int, fsym: Int) -> Int {
+  if ty_kind(ctx, obj_ty) != 5 { return 0 }
+  let nm = ag(ctx, obj_ty, 1)
+  let args = ag(ctx, obj_ty, 2)
+  if args != 0 {
+    let msym = ty_mangle_sym(ctx, obj_ty)
+    let ms = find_mono_struct(ctx, msym)
+    if ms != 0 {
+      let mut fp = ag(ctx, ms, 2)
+      while fp != 0 {
+        if ag(ctx, fp, 0) == fsym { return ag(ctx, fp, 1) }
+        fp = ag(ctx, fp, 2)
+      }
+    }
+    return 0
+  }
+  let sd = find_struct_decl(ctx, nm)
+  if sd != 0 {
+    let mut fp = ag(ctx, sd, 3)
+    while fp != 0 {
+      if ag(ctx, fp, 0) == fsym { return ag(ctx, fp, 1) }
+      fp = ag(ctx, fp, 2)
+    }
+  }
+  return 0
+}
+
+// ============================================================================
+// Free-Variable Analysis for Closure Capture Discovery
+// ============================================================================
+
+fn fv_add(ctx: Int, caps_box: Int, sym: Int, outer_locals: Int, bound_locals: Int) -> Int {
+  if is_in_sym_list(ctx, bound_locals, sym) != 0 { return 0 }
+  let oty = pmap_find(ctx, outer_locals, sym)
+  if oty < 0 { return 0 }
+  if pmap_find(ctx, ag(ctx, caps_box, 0), sym) >= 0 { return 0 }
+  a_set(ctx, caps_box, 0, pcons(ctx, sym, oty, ag(ctx, caps_box, 0)))
+  return 0
+}
+
+fn fv_scan_expr(ctx: Int, e: Int, outer: Int, bound: Int, caps_box: Int) -> Int {
+  if e == 0 { return 0 }
+  let k = ag(ctx, e, 0)
+  if k == 5 {
+    return fv_add(ctx, caps_box, ag(ctx, e, 2), outer, bound)
+  }
+  if k == 7 || k == 9 || k == 10 {
+    return fv_scan_expr(ctx, ag(ctx, e, 2), outer, bound, caps_box)
+  }
+  if k == 8 {
+    fv_scan_expr(ctx, ag(ctx, e, 3), outer, bound, caps_box)
+    return fv_scan_expr(ctx, ag(ctx, e, 4), outer, bound, caps_box)
+  }
+  if k == 11 {
+    fv_scan_expr(ctx, ag(ctx, e, 2), outer, bound, caps_box)
+    let args = ag(ctx, e, 4)
+    if args != -1 {
+      let mut p = args
+      while p != 0 {
+        fv_scan_expr(ctx, ag(ctx, p, 0), outer, bound, caps_box)
+        p = ag(ctx, p, 1)
+      }
+    }
+    return 0
+  }
+  if k == 12 {
+    let mut fp = ag(ctx, e, 4)
+    while fp != 0 {
+      fv_scan_expr(ctx, ag(ctx, fp, 1), outer, bound, caps_box)
+      fp = ag(ctx, fp, 2)
+    }
+    return 0
+  }
+  if k == 13 {
+    fv_scan_expr(ctx, ag(ctx, e, 2), outer, bound, caps_box)
+    let mut ap = ag(ctx, e, 3)
+    while ap != 0 {
+      let arm = ag(ctx, ap, 0)
+      let mut ab = bound
+      let mut bp = ag(ctx, arm, 4)
+      while bp != 0 {
+        ab = cons(ctx, ag(ctx, bp, 0), ab)
+        bp = ag(ctx, bp, 1)
+      }
+      if ag(ctx, arm, 5) != 0 {
+        fv_scan_stmt(ctx, ag(ctx, arm, 6), outer, ab, caps_box)
+      } else {
+        fv_scan_expr(ctx, ag(ctx, arm, 6), outer, ab, caps_box)
+      }
+      ap = ag(ctx, ap, 1)
+    }
+    return 0
+  }
+  if k == 14 {
+    fv_scan_expr(ctx, ag(ctx, e, 2), outer, bound, caps_box)
+    fv_scan_stmt(ctx, ag(ctx, e, 3), outer, bound, caps_box)
+    return fv_scan_stmt(ctx, ag(ctx, e, 4), outer, bound, caps_box)
+  }
+  if k == 15 {
+    let mut nb = bound
+    let mut pp = ag(ctx, e, 2)
+    while pp != 0 {
+      nb = cons(ctx, ag(ctx, pp, 0), nb)
+      pp = ag(ctx, pp, 2)
+    }
+    return fv_scan_stmt(ctx, ag(ctx, e, 4), outer, nb, caps_box)
+  }
+  return 0
+}
+
+fn fv_scan_stmt(ctx: Int, st: Int, outer: Int, bound: Int, caps_box: Int) -> Int {
+  if st == 0 { return 0 }
+  let k = ag(ctx, st, 0)
+  if k == 10 {
+    let mut nb = bound
+    let mut p = ag(ctx, st, 2)
+    while p != 0 {
+      let s = ag(ctx, p, 0)
+      fv_scan_stmt(ctx, s, outer, nb, caps_box)
+      if ag(ctx, s, 0) == 1 {
+        nb = cons(ctx, ag(ctx, s, 2), nb)
+      }
+      p = ag(ctx, p, 1)
+    }
+    return 0
+  }
+  if k == 1 { return fv_scan_expr(ctx, ag(ctx, st, 5), outer, bound, caps_box) }
+  if k == 2 {
+    fv_scan_expr(ctx, ag(ctx, st, 2), outer, bound, caps_box)
+    return fv_scan_expr(ctx, ag(ctx, st, 3), outer, bound, caps_box)
+  }
+  if k == 3 {
+    fv_scan_expr(ctx, ag(ctx, st, 2), outer, bound, caps_box)
+    fv_scan_stmt(ctx, ag(ctx, st, 3), outer, bound, caps_box)
+    return fv_scan_stmt(ctx, ag(ctx, st, 4), outer, bound, caps_box)
+  }
+  if k == 4 {
+    fv_scan_expr(ctx, ag(ctx, st, 2), outer, bound, caps_box)
+    return fv_scan_stmt(ctx, ag(ctx, st, 3), outer, bound, caps_box)
+  }
+  if k == 7 || k == 8 || k == 9 {
+    return fv_scan_expr(ctx, ag(ctx, st, 2), outer, bound, caps_box)
+  }
+  return 0
+}
+
+// Closure record:
+//   [0]=tag, [1]=arity, [2]=body_sym, [3]=caps(pcons name,ty), [4]=params(pcons name,ty),
+//   [5]=ret_ty, [6]=body_blk, [7]=is_wrap, [8]=wrap_fn_sym, [9]=emitted_b, [10]=done, [11]=tmap
+fn register_named_fn_closure(ctx: Int, msym: Int, arity: Int) -> Int {
+  // Reuse existing wrapper for the same (msym, arity)
+  let mut p = cg(ctx, 25)
+  while p != 0 {
+    let cl = ag(ctx, p, 0)
+    if ag(ctx, cl, 7) != 0 && ag(ctx, cl, 8) == msym && ag(ctx, cl, 1) == arity {
+      return ag(ctx, cl, 0)
+    }
+    p = ag(ctx, p, 1)
+  }
+  let tag = cg(ctx, 27)
+  cs(ctx, 27, tag + 1)
+  cs(ctx, 29, 1)
+  let am = cg(ctx, 28)
+  cs(ctx, 28, am | (1 << arity))
+  let cl = anew(ctx, 12)
+  a_set(ctx, cl, 0, tag)
+  a_set(ctx, cl, 1, arity)
+  a_set(ctx, cl, 7, 1)
+  a_set(ctx, cl, 8, msym)
+  a_set(ctx, cl, 10, 1)
+  list_append_ctx(ctx, 25, 118, cl)
+  return tag
+}
+
+fn register_closure_literal(ctx: Int, ex: Int, tmap: Int, ctx_ty: Int) -> Int {
+  let params_raw = ag(ctx, ex, 2)
+  let ret_raw = ag(ctx, ex, 3)
+  let body = ag(ctx, ex, 4)
+  let arity = plist_len(ctx, params_raw)
+  let ctx_is_fn = if ty_kind(ctx, ctx_ty) == 6 && list_len(ctx, ag(ctx, ctx_ty, 1)) == arity { 1 } else { 0 }
+  let mut ctx_pp = if ctx_is_fn != 0 { ag(ctx, ctx_ty, 1) } else { 0 }
+  let plb = lbuf_new(ctx)
+  let mut bound = 0
+  let mut pp = params_raw
+  while pp != 0 {
+    let pnm = ag(ctx, pp, 0)
+    let mut pty = ty_subst(ctx, ag(ctx, pp, 1), tmap)
+    if ty_is_unknown(ctx, pty) != 0 && ctx_pp != 0 {
+      pty = ag(ctx, ctx_pp, 0)
+    }
+    ensure_type_inst(ctx, pty, ag(ctx, ex, 1))
+    pbuf_push(ctx, plb, pnm, pty)
+    bound = cons(ctx, pnm, bound)
+    if ctx_pp != 0 { ctx_pp = ag(ctx, ctx_pp, 1) }
+    pp = ag(ctx, pp, 2)
+  }
+  let mut ret_ty = ty_subst(ctx, ret_raw, tmap)
+  if ty_is_unknown(ctx, ret_ty) != 0 && ctx_is_fn != 0 {
+    ret_ty = ag(ctx, ctx_ty, 2)
+  }
+  ensure_type_inst(ctx, ret_ty, ag(ctx, ex, 1))
+  let caps_box = anew(ctx, 1)
+  fv_scan_stmt(ctx, body, cg(ctx, 31), bound, caps_box)
+  let caps = ag(ctx, caps_box, 0)
+  let tag = cg(ctx, 27)
+  cs(ctx, 27, tag + 1)
+  cs(ctx, 29, 1)
+  let am = cg(ctx, 28)
+  cs(ctx, 28, am | (1 << arity))
+  let bb = b_new(32)
+  b_push(bb, "__r4_clos_body_")
+  b_push_i32(bb, tag)
+  let bsym = intern_buf(ctx, bb)
+  b_free(bb)
+  let cl = anew(ctx, 12)
+  a_set(ctx, cl, 0, tag)
+  a_set(ctx, cl, 1, arity)
+  a_set(ctx, cl, 2, bsym)
+  a_set(ctx, cl, 3, caps)
+  a_set(ctx, cl, 4, lbuf_head(ctx, plb))
+  a_set(ctx, cl, 5, ret_ty)
+  a_set(ctx, cl, 6, body)
+  a_set(ctx, cl, 7, 0)
+  a_set(ctx, cl, 10, 0)
+  a_set(ctx, cl, 11, tmap)
+  list_append_ctx(ctx, 25, 118, cl)
+  cs(ctx, 122, 1)
+  return cl
+}
+
+fn emit_clos_alloc_stmts(ctx: Int, dst_b: Int, cl: Int) -> Int {
+  let tag = ag(ctx, cl, 0)
+  let caps = ag(ctx, cl, 3)
+  let ncaps = plist_len(ctx, caps)
+  let vb = b_new(32)
+  b_push(vb, "__r4_c_")
+  b_push_i32(vb, tag)
+  b_push(vb, "_")
+  let tid = cg(ctx, 26)
+  cs(ctx, 26, tid + 1)
+  b_push_i32(vb, tid)
+  let var_s = b_take_str(vb)
+  emit_ind(dst_b, cg(ctx, 33))
+  b_push(dst_b, "let ")
+  b_push(dst_b, var_s)
+  b_push(dst_b, ": Int = r4_alloc(")
+  b_push_i32(dst_b, (1 + ncaps) * 4)
+  b_push(dst_b, ")\n")
+  emit_ind(dst_b, cg(ctx, 33))
+  b_push(dst_b, "r4_set32(")
+  b_push(dst_b, var_s)
+  b_push(dst_b, ", 0, ")
+  b_push_i32(dst_b, tag)
+  b_push(dst_b, ")\n")
+  let mut cp = caps
+  let mut idx = 1
+  while cp != 0 {
+    emit_ind(dst_b, cg(ctx, 33))
+    b_push(dst_b, "r4_set32(")
+    b_push(dst_b, var_s)
+    b_push(dst_b, ", ")
+    b_push_i32(dst_b, idx)
+    b_push(dst_b, ", ")
+    b_push_sym(ctx, dst_b, ag(ctx, cp, 0))
+    b_push(dst_b, ")\n")
+    idx = idx + 1
+    cp = ag(ctx, cp, 2)
+  }
+  return var_s
+}
+
+fn build_clos_fn_type(ctx: Int, cl: Int) -> Int {
+  let plb = lbuf_new(ctx)
+  let mut pp = ag(ctx, cl, 4)
+  while pp != 0 {
+    lbuf_push(ctx, plb, ag(ctx, pp, 1))
+    pp = ag(ctx, pp, 2)
+  }
+  return ty_new(ctx, 6, lbuf_head(ctx, plb), ag(ctx, cl, 5))
+}
+
+fn build_fn_type_from_decl(ctx: Int, params: Int, ret_ty: Int) -> Int {
+  let plb = lbuf_new(ctx)
+  let mut pp = params
+  while pp != 0 {
+    lbuf_push(ctx, plb, ag(ctx, pp, 1))
+    pp = ag(ctx, pp, 2)
+  }
+  return ty_new(ctx, 6, lbuf_head(ctx, plb), ret_ty)
+}
+
+// ============================================================================
+// Lowering Engine (Expressions + Statements -> Canonical Stage-4 Text)
+// ============================================================================
+
+fn emit_ind(b: Int, ind: Int) -> Int {
+  let mut i = 0
+  while i < ind {
+    b_push_byte(b, 32)
+    i = i + 1
+  }
+  return 0
+}
+
+fn is_builtin_fn(ctx: Int, sym: Int) -> Int {
+  let mut s = 88
+  while s <= 106 {
+    if sym == cg(ctx, s) { return 1 }
+    s = s + 1
+  }
+  return 0
+}
+
+fn expr_has_try(ctx: Int, e: Int) -> Int {
+  if e == 0 { return 0 }
+  let k = ag(ctx, e, 0)
+  if k == 9 { return 1 }
+  if k == 7 || k == 10 { return expr_has_try(ctx, ag(ctx, e, 2)) }
+  if k == 8 {
+    if expr_has_try(ctx, ag(ctx, e, 3)) != 0 { return 1 }
+    return expr_has_try(ctx, ag(ctx, e, 4))
+  }
+  if k == 11 {
+    if expr_has_try(ctx, ag(ctx, e, 2)) != 0 { return 1 }
+    let args = ag(ctx, e, 4)
+    if args != -1 {
+      let mut p = args
+      while p != 0 {
+        if expr_has_try(ctx, ag(ctx, p, 0)) != 0 { return 1 }
+        p = ag(ctx, p, 1)
+      }
+    }
+    return 0
+  }
+  if k == 12 {
+    let mut fp = ag(ctx, e, 4)
+    while fp != 0 {
+      if expr_has_try(ctx, ag(ctx, fp, 1)) != 0 { return 1 }
+      fp = ag(ctx, fp, 2)
+    }
+    return 0
+  }
+  if k == 14 { return expr_has_try(ctx, ag(ctx, e, 2)) }
+  return 0
+}
+
+fn emit_op_str(b: Int, op: Int) -> Int {
+  if op == 43 { return b_push(b, "+") }
+  if op == 45 { return b_push(b, "-") }
+  if op == 42 { return b_push(b, "*") }
+  if op == 47 { return b_push(b, "/") }
+  if op == 37 { return b_push(b, "%") }
+  if op == 38 { return b_push(b, "&") }
+  if op == 124 { return b_push(b, "|") }
+  if op == 94 { return b_push(b, "^") }
+  if op == 203 { return b_push(b, "==") }
+  if op == 204 { return b_push(b, "!=") }
+  if op == 60 { return b_push(b, "<") }
+  if op == 62 { return b_push(b, ">") }
+  if op == 205 { return b_push(b, "<=") }
+  if op == 206 { return b_push(b, ">=") }
+  if op == 207 { return b_push(b, "&&") }
+  if op == 208 { return b_push(b, "||") }
+  if op == 209 { return b_push(b, "<<") }
+  if op == 210 { return b_push(b, ">>") }
+  return 0
+}
+
+fn check_call_arg_types(ctx: Int, params: Int, arg_tys: Int, line: Int, what: Int) -> Int {
+  let np = plist_len(ctx, params)
+  let na = list_len(ctx, arg_tys)
+  if np != na {
+    fail_msg_sym(ctx, line, "wrong argument count calling", what)
+  }
+  let mut pp = params
+  let mut ap = arg_tys
+  while pp != 0 {
+    let pt = ag(ctx, pp, 1)
+    let at = ag(ctx, ap, 0)
+    if ty_compat(ctx, pt, at) == 0 {
+      fail_msg_sym(ctx, line, "incompatible argument type calling", what)
+    }
+    if ty_kind(ctx, pt) == 6 && ty_kind(ctx, at) == 6 {
+      if list_len(ctx, ag(ctx, pt, 1)) != list_len(ctx, ag(ctx, at, 1)) {
+        fail_msg_sym(ctx, line, "closure arity mismatch calling", what)
+      }
+    }
+    pp = ag(ctx, pp, 2)
+    ap = ag(ctx, ap, 1)
+  }
+  return 0
+}
+
+fn lower_emit_closure_call(ctx: Int, callee_s: Int, fn_ty: Int, args_list: Int, tmap: Int, stmt_b: Int, line: Int) -> Int {
+  let ptys = ag(ctx, fn_ty, 1)
+  let rty = ag(ctx, fn_ty, 2)
+  let np = list_len(ctx, ptys)
+  let na = list_len(ctx, args_list)
+  if np != na { fail_msg(line, "wrong number of arguments in closure call") }
+  let am = cg(ctx, 28)
+  cs(ctx, 28, am | (1 << np))
+  cs(ctx, 29, 1)
+  let eb = b_new(64)
+  b_push(eb, "__r4_clos_call_")
+  b_push_i32(eb, np)
+  b_push(eb, "(")
+  b_push_take(eb, callee_s)
+  let mut pp = ptys
+  let mut ap = args_list
+  while ap != 0 {
+    b_push(eb, ", ")
+    let as_s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, ag(ctx, pp, 0))
+    let at = cg(ctx, 121)
+    if ty_compat(ctx, ag(ctx, pp, 0), at) == 0 {
+      fail_msg(line, "incompatible argument type in closure call")
+    }
+    b_push_take(eb, as_s)
+    pp = ag(ctx, pp, 1)
+    ap = ag(ctx, ap, 1)
+  }
+  b_push(eb, ")")
+  cs(ctx, 121, rty)
+  return b_take_str(eb)
+}
+
+// Lower a bare enum variant constructor (e.g. Some(x), None, Ok(x), Err(e))
+fn lower_enum_ctor(ctx: Int, edecl: Int, vnode: Int, targs_in: Int, args_list: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
+  let line = cg(ctx, 132)
+  let ename = ag(ctx, edecl, 1)
+  let tp = ag(ctx, edecl, 2)
+  let vname = ag(ctx, vnode, 0)
+  let vfields = ag(ctx, vnode, 1)
+  let na = list_len(ctx, args_list)
+  let nf = plist_len(ctx, vfields)
+  if na != nf { fail_msg_sym(ctx, line, "wrong payload count for variant", vname) }
+
+  // Lower arguments first so we can infer type params if needed
+  let slb = lbuf_new(ctx)
+  let tlb = lbuf_new(ctx)
+  let mut ap = args_list
+  while ap != 0 {
+    let s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, 0)
+    lbuf_push(ctx, slb, s)
+    lbuf_push(ctx, tlb, cg(ctx, 121))
+    ap = ag(ctx, ap, 1)
+  }
+  let mut m_ename = ename
+  let mut res_ty = ty_new(ctx, 5, ename, 0)
+  if tp != 0 {
+    let mut targs = targs_in
+    if targs == 0 {
+      let ftlb = lbuf_new(ctx)
+      let mut fp = vfields
+      while fp != 0 {
+        lbuf_push(ctx, ftlb, ag(ctx, fp, 1))
+        fp = ag(ctx, fp, 2)
+      }
+      let ret_pat = ty_new(ctx, 5, ename, tparams_as_var_tys(ctx, tp))
+      let mut rctx = ctx_ty
+      if ty_kind(ctx, rctx) != 5 || ag(ctx, rctx, 1) != ename {
+        if ty_kind(ctx, cg(ctx, 30)) == 5 && ag(ctx, cg(ctx, 30), 1) == ename {
+          rctx = cg(ctx, 30)
+        } else {
+          rctx = 0
+        }
+      }
+      targs = infer_targs_from_lists(ctx, tp, lbuf_head(ctx, ftlb), lbuf_head(ctx, tlb), ret_pat, rctx, line, ename)
+    }
+    let me = ensure_mono_enum(ctx, edecl, targs, line)
+    m_ename = ag(ctx, me, 1)
+    res_ty = ty_new(ctx, 5, ename, targs)
+  } else if targs_in != 0 {
+    fail_msg_sym(ctx, line, "type arguments passed to non-generic enum", ename)
+  }
+
+  let eb = b_new(64)
+  b_push_sym(ctx, eb, m_ename)
+  b_push(eb, "::")
+  b_push_sym(ctx, eb, vname)
+  if na > 0 {
+    b_push(eb, "(")
+    let mut sp = lbuf_head(ctx, slb)
+    let mut first = 1
+    while sp != 0 {
+      if first == 0 { b_push(eb, ", ") }
+      first = 0
+      b_push_take(eb, ag(ctx, sp, 0))
+      sp = ag(ctx, sp, 1)
+    }
+    b_push(eb, ")")
+  }
+  cs(ctx, 121, res_ty)
+  return b_take_str(eb)
+}
+
+fn tparams_as_var_tys(ctx: Int, tparams: Int) -> Int {
+  let lb = lbuf_new(ctx)
+  let mut p = tparams
+  while p != 0 {
+    lbuf_push(ctx, lb, ty_new(ctx, 4, ag(ctx, p, 0), 0))
+    p = ag(ctx, p, 1)
+  }
+  return lbuf_head(ctx, lb)
+}
+
+// Lower a generic or non-generic function/struct/extern/closure call
+fn lower_named_call(ctx: Int, mod_sym: Int, fn_sym: Int, targs_in: Int, args_list: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
+  let line = cg(ctx, 132)
+  // 1. Check local closure variable first (if unqualified and no targs)
+  if mod_sym < 0 && targs_in == 0 {
+    let lty = pmap_find(ctx, cg(ctx, 31), fn_sym)
+    if lty >= 0 {
+      if ty_kind(ctx, lty) == 6 {
+        let cb = b_new(32)
+        b_push_sym(ctx, cb, fn_sym)
+        return lower_emit_closure_call(ctx, b_take_str(cb), lty, args_list, tmap, stmt_b, line)
+      }
+      fail_msg_sym(ctx, line, "local variable is not callable as a function value:", fn_sym)
+    }
+  }
+  // 2. Check builtin (if unqualified)
+  if mod_sym < 0 && is_builtin_fn(ctx, fn_sym) != 0 {
+    if targs_in != 0 { fail_msg_sym(ctx, line, "type arguments not allowed on builtin", fn_sym) }
+    let eb = b_new(64)
+    b_push_sym(ctx, eb, fn_sym)
+    b_push(eb, "(")
+    let mut ap = args_list
+    let mut first = 1
+    while ap != 0 {
+      if first == 0 { b_push(eb, ", ") }
+      first = 0
+      b_push_take(eb, lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, 0))
+      ap = ag(ctx, ap, 1)
+    }
+    b_push(eb, ")")
+    cs(ctx, 121, ty_int(ctx))
+    return b_take_str(eb)
+  }
+  // 3. Check struct positional constructor
+  if mod_sym < 0 {
+    let sd = find_struct_decl(ctx, fn_sym)
+    if sd != 0 {
+      let sfields = ag(ctx, sd, 3)
+      let nf = plist_len(ctx, sfields)
+      let na = list_len(ctx, args_list)
+      if nf != na { fail_msg_sym(ctx, line, "wrong field count constructing struct", fn_sym) }
+      let slb = lbuf_new(ctx)
+      let tlb = lbuf_new(ctx)
+      let mut ap = args_list
+      while ap != 0 {
+        let s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, 0)
+        lbuf_push(ctx, slb, s)
+        lbuf_push(ctx, tlb, cg(ctx, 121))
+        ap = ag(ctx, ap, 1)
+      }
+      let tp = ag(ctx, sd, 2)
+      let mut mname = fn_sym
+      let mut rty = ty_new(ctx, 5, fn_sym, 0)
+      if tp != 0 {
+        let mut targs = targs_in
+        if targs == 0 {
+          let ftlb = lbuf_new(ctx)
+          let mut fp = sfields
+          while fp != 0 { lbuf_push(ctx, ftlb, ag(ctx, fp, 1)) fp = ag(ctx, fp, 2) }
+          let ret_pat = ty_new(ctx, 5, fn_sym, tparams_as_var_tys(ctx, tp))
+          let rctx = if ty_kind(ctx, ctx_ty) == 5 && ag(ctx, ctx_ty, 1) == fn_sym { ctx_ty } else { 0 }
+          targs = infer_targs_from_lists(ctx, tp, lbuf_head(ctx, ftlb), lbuf_head(ctx, tlb), ret_pat, rctx, line, fn_sym)
+        }
+        let ms = ensure_mono_struct(ctx, sd, targs, line)
+        mname = ag(ctx, ms, 1)
+        rty = ty_new(ctx, 5, fn_sym, targs)
+      } else if targs_in != 0 {
+        fail_msg_sym(ctx, line, "type arguments passed to non-generic struct", fn_sym)
+      }
+      let eb = b_new(64)
+      b_push_sym(ctx, eb, mname)
+      b_push(eb, "(")
+      let mut sp = lbuf_head(ctx, slb)
+      let mut first = 1
+      while sp != 0 {
+        if first == 0 { b_push(eb, ", ") }
+        first = 0
+        b_push_take(eb, ag(ctx, sp, 0))
+        sp = ag(ctx, sp, 1)
+      }
+      b_push(eb, ")")
+      cs(ctx, 121, rty)
+      return b_take_str(eb)
+    }
+  }
+  // 4. Check unqualified enum variant constructor
+  if mod_sym < 0 {
+    let ed = find_enum_by_variant(ctx, fn_sym)
+    if ed != 0 {
+      let vnode = find_variant_in_enum(ctx, ed, fn_sym)
+      cs(ctx, 132, line)
+      return lower_enum_ctor(ctx, ed, vnode, targs_in, args_list, tmap, stmt_b, ctx_ty)
+    }
+  }
+  // 5. Check extern fn
+  if mod_sym < 0 {
+    let ex = find_extern_decl(ctx, fn_sym)
+    if ex != 0 {
+      if targs_in != 0 { fail_msg_sym(ctx, line, "type arguments passed to extern fn", fn_sym) }
+      let eb = b_new(64)
+      b_push_sym(ctx, eb, fn_sym)
+      b_push(eb, "(")
+      let mut pp = ag(ctx, ex, 1)
+      let mut ap = args_list
+      let mut first = 1
+      while ap != 0 {
+        if first == 0 { b_push(eb, ", ") }
+        first = 0
+        let pt = if pp != 0 { ag(ctx, pp, 1) } else { 0 }
+        b_push_take(eb, lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, pt))
+        if pp != 0 { pp = ag(ctx, pp, 2) }
+        ap = ag(ctx, ap, 1)
+      }
+      b_push(eb, ")")
+      cs(ctx, 121, ag(ctx, ex, 2))
+      return b_take_str(eb)
+    }
+  }
+  // 6. Check declared Stage-4/4.5 fn (generic or non-generic)
+  let qmod = if mod_sym >= 0 { mod_sym } else { cg(ctx, 37) }
+  let fd = find_fn_decl(ctx, qmod, fn_sym)
+  if fd != 0 {
+    let tp = ag(ctx, fd, 2)
+    let fparams = ag(ctx, fd, 3)
+    if tp != 0 {
+      let slb = lbuf_new(ctx)
+      let tlb = lbuf_new(ctx)
+      let mut ap = args_list
+      while ap != 0 {
+        let s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, 0)
+        lbuf_push(ctx, slb, s)
+        lbuf_push(ctx, tlb, cg(ctx, 121))
+        ap = ag(ctx, ap, 1)
+      }
+      let mut targs = targs_in
+      if targs == 0 {
+        let ptlb = lbuf_new(ctx)
+        let mut fp = fparams
+        while fp != 0 { lbuf_push(ctx, ptlb, ag(ctx, fp, 1)) fp = ag(ctx, fp, 2) }
+        targs = infer_targs_from_lists(ctx, tp, lbuf_head(ctx, ptlb), lbuf_head(ctx, tlb), ag(ctx, fd, 4), ctx_ty, line, fn_sym)
+      }
+      let mf = ensure_mono_fn(ctx, fd, targs, line)
+      check_call_arg_types(ctx, ag(ctx, mf, 3), lbuf_head(ctx, tlb), line, fn_sym)
+      let eb = b_new(64)
+      b_push_sym(ctx, eb, ag(ctx, mf, 1))
+      b_push(eb, "(")
+      let mut sp = lbuf_head(ctx, slb)
+      let mut first = 1
+      while sp != 0 {
+        if first == 0 { b_push(eb, ", ") }
+        first = 0
+        b_push_take(eb, ag(ctx, sp, 0))
+        sp = ag(ctx, sp, 1)
+      }
+      b_push(eb, ")")
+      cs(ctx, 121, ag(ctx, mf, 4))
+      return b_take_str(eb)
+    }
+    if targs_in != 0 { fail_msg_sym(ctx, line, "type arguments passed to non-generic fn", fn_sym) }
+    let slb = lbuf_new(ctx)
+    let tlb = lbuf_new(ctx)
+    let mut pp = fparams
+    let mut ap = args_list
+    while ap != 0 {
+      let pt = if pp != 0 { ag(ctx, pp, 1) } else { 0 }
+      let s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, pt)
+      lbuf_push(ctx, slb, s)
+      lbuf_push(ctx, tlb, cg(ctx, 121))
+      if pp != 0 { pp = ag(ctx, pp, 2) }
+      ap = ag(ctx, ap, 1)
+    }
+    check_call_arg_types(ctx, fparams, lbuf_head(ctx, tlb), line, fn_sym)
+    let eb = b_new(64)
+    b_push_sym(ctx, eb, fn_sym)
+    b_push(eb, "(")
+    let mut sp = lbuf_head(ctx, slb)
+    let mut first = 1
+    while sp != 0 {
+      if first == 0 { b_push(eb, ", ") }
+      first = 0
+      b_push_take(eb, ag(ctx, sp, 0))
+      sp = ag(ctx, sp, 1)
+    }
+    b_push(eb, ")")
+    cs(ctx, 121, ag(ctx, fd, 4))
+    return b_take_str(eb)
+  }
+  // 7. Unknown external/stdlib function: pass through for Stage-4 linker
+  if targs_in != 0 { fail_msg_sym(ctx, line, "unknown generic function", fn_sym) }
+  let eb = b_new(64)
+  if mod_sym >= 0 {
+    b_push_sym(ctx, eb, mod_sym)
+    b_push(eb, ".")
+  }
+  b_push_sym(ctx, eb, fn_sym)
+  b_push(eb, "(")
+  let mut ap = args_list
+  let mut first = 1
+  while ap != 0 {
+    if first == 0 { b_push(eb, ", ") }
+    first = 0
+    b_push_take(eb, lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, 0))
+    ap = ag(ctx, ap, 1)
+  }
+  b_push(eb, ")")
+  cs(ctx, 121, ty_int(ctx))
+  return b_take_str(eb)
+}
+
+// Lower a named function referenced as a first-class closure value
+fn lower_named_fn_value(ctx: Int, fd: Int, targs_in: Int, stmt_b: Int, line: Int) -> Int {
+  let tp = ag(ctx, fd, 2)
+  let mut msym = ag(ctx, fd, 1)
+  let mut params = ag(ctx, fd, 3)
+  let mut rt = ag(ctx, fd, 4)
+  if tp != 0 {
+    if targs_in == 0 {
+      fail_msg_sym(ctx, line, "generic function value requires explicit type arguments:", ag(ctx, fd, 1))
+    }
+    let mf = ensure_mono_fn(ctx, fd, targs_in, line)
+    msym = ag(ctx, mf, 1)
+    params = ag(ctx, mf, 3)
+    rt = ag(ctx, mf, 4)
+  } else if targs_in != 0 {
+    fail_msg_sym(ctx, line, "type arguments passed to non-generic fn", ag(ctx, fd, 1))
+  }
+  let arity = plist_len(ctx, params)
+  if arity > 7 { fail_msg_sym(ctx, line, "function value supports at most 7 parameters:", msym) }
+  let tag = register_named_fn_closure(ctx, msym, arity)
+  let vb = b_new(32)
+  b_push(vb, "__r4_fnv_")
+  b_push_i32(vb, tag)
+  b_push(vb, "_")
+  let tid = cg(ctx, 26)
+  cs(ctx, 26, tid + 1)
+  b_push_i32(vb, tid)
+  let var_s = b_take_str(vb)
+  emit_ind(stmt_b, cg(ctx, 33))
+  b_push(stmt_b, "let ")
+  b_push(stmt_b, var_s)
+  b_push(stmt_b, ": Int = r4_alloc(4)\n")
+  emit_ind(stmt_b, cg(ctx, 33))
+  b_push(stmt_b, "r4_set32(")
+  b_push(stmt_b, var_s)
+  b_push(stmt_b, ", 0, ")
+  b_push_i32(stmt_b, tag)
+  b_push(stmt_b, ")\n")
+  cs(ctx, 121, build_fn_type_from_decl(ctx, params, rt))
+  return var_s
+}
+
+fn lower_try_expr(ctx: Int, sub: Int, tmap: Int, stmt_b: Int, line: Int) -> Int {
+  let fn_ret = cg(ctx, 30)
+  if ty_kind(ctx, fn_ret) != 5 {
+    fail_msg(line, "'?' operator used outside a function returning Option<T> or Result<T, E>")
+  }
+  let rname = ag(ctx, fn_ret, 1)
+  let rargs = ag(ctx, fn_ret, 2)
+  let is_opt = if rname == cg(ctx, 44) { 1 } else { 0 }
+  let is_res = if rname == cg(ctx, 45) { 1 } else { 0 }
+  if is_opt == 0 && is_res == 0 {
+    fail_msg(line, "'?' operator used outside a function returning Option<T> or Result<T, E>")
+  }
+  ensure_type_inst(ctx, fn_ret, line)
+  let sub_s = lower_expr(ctx, sub, tmap, stmt_b, 0)
+  let sub_ty = cg(ctx, 121)
+  if ty_kind(ctx, sub_ty) != 5 || ag(ctx, sub_ty, 1) != rname {
+    fail_msg(line, "'?' operand type does not match enclosing Option/Result return type")
+  }
+  let sargs = ag(ctx, sub_ty, 2)
+  ensure_type_inst(ctx, sub_ty, line)
+  let ret_msym = ty_mangle_sym(ctx, fn_ret)
+  let sub_msym = ty_mangle_sym(ctx, sub_ty)
+  let tid = cg(ctx, 26)
+  cs(ctx, 26, tid + 1)
+  let inner_ty = list_at(ctx, sargs, 0)
+  if is_res != 0 {
+    let err_ret = list_at(ctx, rargs, 1)
+    let err_sub = list_at(ctx, sargs, 1)
+    if ty_strict_compat(ctx, err_ret, err_sub) == 0 {
+      fail_msg(line, "'?' operand Result error type does not match enclosing function error type")
+    }
+    emit_ind(stmt_b, cg(ctx, 33))
+    b_push(stmt_b, "let __r4_try_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ": ")
+    b_push_sym(ctx, stmt_b, ty_stage4_sym(ctx, inner_ty))
+    b_push(stmt_b, " = match ")
+    b_push_take(stmt_b, sub_s)
+    b_push(stmt_b, " { ")
+    b_push_sym(ctx, stmt_b, sub_msym)
+    b_push(stmt_b, "::Ok(__r4_v_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ") => __r4_v_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ", ")
+    b_push_sym(ctx, stmt_b, sub_msym)
+    b_push(stmt_b, "::Err(__r4_e_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ") => { return ")
+    b_push_sym(ctx, stmt_b, ret_msym)
+    b_push(stmt_b, "::Err(__r4_e_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ") } }\n")
+  } else {
+    emit_ind(stmt_b, cg(ctx, 33))
+    b_push(stmt_b, "let __r4_try_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ": ")
+    b_push_sym(ctx, stmt_b, ty_stage4_sym(ctx, inner_ty))
+    b_push(stmt_b, " = match ")
+    b_push_take(stmt_b, sub_s)
+    b_push(stmt_b, " { ")
+    b_push_sym(ctx, stmt_b, sub_msym)
+    b_push(stmt_b, "::Some(__r4_v_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ") => __r4_v_")
+    b_push_i32(stmt_b, tid)
+    b_push(stmt_b, ", ")
+    b_push_sym(ctx, stmt_b, sub_msym)
+    b_push(stmt_b, "::None => { return ")
+    b_push_sym(ctx, stmt_b, ret_msym)
+    b_push(stmt_b, "::None } }\n")
+  }
+  let vb = b_new(32)
+  b_push(vb, "__r4_try_")
+  b_push_i32(vb, tid)
+  cs(ctx, 121, inner_ty)
+  return b_take_str(vb)
+}
+
+fn lower_match_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
+  let line = ag(ctx, e, 1)
+  let scrut_s = lower_expr(ctx, ag(ctx, e, 2), tmap, stmt_b, 0)
+  let scrut_ty = cg(ctx, 121)
+  let eb = b_new(128)
+  b_push(eb, "match ")
+  b_push_take(eb, scrut_s)
+  b_push(eb, " {\n")
+  let mut arm_ty = ctx_ty
+  let mut ap = ag(ctx, e, 3)
+  while ap != 0 {
+    let arm = ag(ctx, ap, 0)
+    let pk = ag(ctx, arm, 0)
+    let aline = ag(ctx, arm, 7)
+    let binds = ag(ctx, arm, 4)
+    let saved_loc = cg(ctx, 31)
+    emit_ind(eb, cg(ctx, 33) + 2)
+    if pk == 0 {
+      b_push(eb, "_")
+    } else if pk == 1 {
+      let neg = ag(ctx, arm, 3)
+      if neg == 1 { b_push(eb, "-") }
+      b_push_slice(eb, cg(ctx, 0), ag(ctx, arm, 1), ag(ctx, arm, 2))
+    } else if pk == 2 || pk == 3 {
+      let mut esym = if pk == 3 { ag(ctx, arm, 1) } else { 0 }
+      let vsym = ag(ctx, arm, 3)
+      let targs_raw = if pk == 3 { ag(ctx, arm, 2) } else { 0 }
+      let mut ed = if pk == 3 { find_enum_decl(ctx, esym) } else { 0 }
+      if ed == 0 && pk == 2 {
+        // Resolve bare variant name using scrutinee enum type first!
+        if ty_kind(ctx, scrut_ty) == 5 {
+          let sed = find_enum_decl(ctx, ag(ctx, scrut_ty, 1))
+          if sed != 0 && find_variant_in_enum(ctx, sed, vsym) != 0 {
+            ed = sed
+            esym = ag(ctx, sed, 1)
+          }
+        }
+        if ed == 0 {
+          let bed = find_enum_by_variant(ctx, vsym)
+          if bed != 0 { ed = bed esym = ag(ctx, bed, 1) }
+        }
+      }
+      if ed != 0 {
+        let vnode = find_variant_in_enum(ctx, ed, vsym)
+        if vnode == 0 { fail_msg_sym(ctx, aline, "unknown enum variant", vsym) }
+        let tp = ag(ctx, ed, 2)
+        let mut m_ename = esym
+        let mut v_tmap = 0
+        if tp != 0 {
+          let mut targs = 0
+          if targs_raw != 0 {
+            targs = subst_type_list(ctx, targs_raw, tmap)
+          } else if ty_kind(ctx, scrut_ty) == 5 && ag(ctx, scrut_ty, 1) == esym {
+            targs = ag(ctx, scrut_ty, 2)
+          } else {
+            fail_msg_sym(ctx, aline, "cannot infer generic enum type for match arm", vsym)
+          }
+          let me = ensure_mono_enum(ctx, ed, targs, aline)
+          m_ename = ag(ctx, me, 1)
+          v_tmap = build_tmap(ctx, tp, targs, aline, esym)
+        }
+        b_push_sym(ctx, eb, m_ename)
+        b_push(eb, "::")
+        b_push_sym(ctx, eb, vsym)
+        if binds != 0 {
+          b_push(eb, "(")
+          let mut bp = binds
+          let mut fp = ag(ctx, vnode, 1)
+          let mut first = 1
+          while bp != 0 {
+            if first == 0 { b_push(eb, ", ") }
+            first = 0
+            let bnm = ag(ctx, bp, 0)
+            b_push_sym(ctx, eb, bnm)
+            let bty = if fp != 0 { ty_subst(ctx, ag(ctx, fp, 1), v_tmap) } else { ty_int(ctx) }
+            if bnm != cg(ctx, 87) {
+              cs(ctx, 31, pcons(ctx, bnm, bty, cg(ctx, 31)))
+            }
+            if fp != 0 { fp = ag(ctx, fp, 2) }
+            bp = ag(ctx, bp, 1)
+          }
+          b_push(eb, ")")
+        }
+      } else {
+        b_push_sym(ctx, eb, vsym)
+      }
+    }
+    b_push(eb, " => ")
+    if ag(ctx, arm, 5) != 0 {
+      let ab = b_new(128)
+      cs(ctx, 33, cg(ctx, 33) + 2)
+      lower_block(ctx, ag(ctx, arm, 6), tmap, ab, 1, ctx_ty)
+      cs(ctx, 33, cg(ctx, 33) - 2)
+      b_push_take(eb, b_take_str(ab))
+      if ty_is_unknown(ctx, arm_ty) != 0 { arm_ty = cg(ctx, 121) }
+    } else {
+      let arm_e = ag(ctx, arm, 6)
+      if expr_has_try(ctx, arm_e) != 0 {
+        let ab = b_new(128)
+        let inner_sb = b_new(128)
+        let saved_ind = cg(ctx, 33)
+        cs(ctx, 33, saved_ind + 4)
+        let as_s = lower_expr(ctx, arm_e, tmap, inner_sb, ctx_ty)
+        let at = cg(ctx, 121)
+        b_push(ab, "{\n")
+        b_push_take(ab, b_take_str(inner_sb))
+        emit_ind(ab, saved_ind + 4)
+        b_push_take(ab, as_s)
+        b_push(ab, "\n")
+        emit_ind(ab, saved_ind + 2)
+        b_push(ab, "}")
+        cs(ctx, 33, saved_ind)
+        b_push_take(eb, b_take_str(ab))
+        if ty_is_unknown(ctx, arm_ty) != 0 { arm_ty = at }
+      } else {
+        let arm_sb = b_new(64)
+        let as_s = lower_expr(ctx, arm_e, tmap, arm_sb, ctx_ty)
+        let at = cg(ctx, 121)
+        if b_len(arm_sb) > 0 {
+          b_push(eb, "{\n")
+          b_push_take(eb, b_take_str(arm_sb))
+          emit_ind(eb, cg(ctx, 33) + 4)
+          b_push_take(eb, as_s)
+          b_push(eb, "\n")
+          emit_ind(eb, cg(ctx, 33) + 2)
+          b_push(eb, "}")
+        } else {
+          b_free(arm_sb)
+          b_push_take(eb, as_s)
+        }
+        if ty_is_unknown(ctx, arm_ty) != 0 { arm_ty = at }
+      }
+    }
+    cs(ctx, 31, saved_loc)
+    b_push(eb, ",\n")
+    ap = ag(ctx, ap, 1)
+  }
+  emit_ind(eb, cg(ctx, 33))
+  b_push(eb, "}")
+  cs(ctx, 121, arm_ty)
+  return b_take_str(eb)
+}
+
+fn subst_type_list(ctx: Int, list: Int, tmap: Int) -> Int {
+  let lb = lbuf_new(ctx)
+  let mut p = list
+  while p != 0 {
+    lbuf_push(ctx, lb, ty_subst(ctx, ag(ctx, p, 0), tmap))
+    p = ag(ctx, p, 1)
+  }
+  return lbuf_head(ctx, lb)
+}
+
+fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
+  if e == 0 {
+    cs(ctx, 121, ty_int(ctx))
+    return b_take_str(b_new(4))
+  }
+  let k = ag(ctx, e, 0)
+  let line = ag(ctx, e, 1)
+  if k == 1 { // INT
+    let eb = b_new(16)
+    if ag(ctx, e, 4) != 0 { b_push(eb, "-") }
+    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    cs(ctx, 121, ty_int(ctx))
+    return b_take_str(eb)
+  }
+  if k == 2 { // STR
+    let eb = b_new(32)
+    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    cs(ctx, 121, ty_str(ctx))
+    return b_take_str(eb)
+  }
+  if k == 3 { // CHAR
+    let eb = b_new(8)
+    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    cs(ctx, 121, ty_int(ctx))
+    return b_take_str(eb)
+  }
+  if k == 4 { // BOOL
+    let eb = b_new(8)
+    if ag(ctx, e, 2) != 0 { b_push(eb, "true") } else { b_push(eb, "false") }
+    cs(ctx, 121, ty_bool(ctx))
+    return b_take_str(eb)
+  }
+  if k == 5 { // IDENT
+    let sym = ag(ctx, e, 2)
+    let lty = pmap_find(ctx, cg(ctx, 31), sym)
+    if lty >= 0 {
+      cs(ctx, 121, lty)
+      return sym_to_str(ctx, sym)
+    }
+    // Check const
+    let cd = find_const_decl(ctx, cg(ctx, 37), sym)
+    if cd != 0 {
+      cs(ctx, 121, ag(ctx, cd, 2))
+      return sym_to_str(ctx, sym)
+    }
+    // Check bare 0-payload enum variant (e.g. None)
+    let ed = find_enum_by_variant(ctx, sym)
+    if ed != 0 {
+      let vn = find_variant_in_enum(ctx, ed, sym)
+      if ag(ctx, vn, 1) == 0 {
+        cs(ctx, 132, line)
+        return lower_enum_ctor(ctx, ed, vn, 0, 0, tmap, stmt_b, ctx_ty)
+      }
+    }
+    // Check named fn referenced as first-class value!
+    let fd = find_fn_decl(ctx, cg(ctx, 37), sym)
+    if fd != 0 {
+      return lower_named_fn_value(ctx, fd, 0, stmt_b, line)
+    }
+    cs(ctx, 121, ty_int(ctx))
+    return sym_to_str(ctx, sym)
+  }
+  if k == 6 { // PATH (Enum<T>::Var or Mod::const/fn)
+    let base = ag(ctx, e, 2)
+    let targs_raw = ag(ctx, e, 3)
+    let mem = ag(ctx, e, 4)
+    let targs = if targs_raw != 0 { subst_type_list(ctx, targs_raw, tmap) } else { 0 }
+    let ed = find_enum_decl(ctx, base)
+    if ed != 0 {
+      let vn = find_variant_in_enum(ctx, ed, mem)
+      if vn == 0 { fail_msg_sym(ctx, line, "unknown enum variant", mem) }
+      if ag(ctx, vn, 1) == 0 {
+        cs(ctx, 132, line)
+        return lower_enum_ctor(ctx, ed, vn, targs, 0, tmap, stmt_b, ctx_ty)
+      }
+      fail_msg_sym(ctx, line, "enum variant requires payload arguments:", mem)
+    }
+    let fd = find_fn_decl(ctx, base, mem)
+    if fd != 0 {
+      return lower_named_fn_value(ctx, fd, targs, stmt_b, line)
+    }
+    let eb = b_new(32)
+    b_push_sym(ctx, eb, base)
+    b_push(eb, "::")
+    b_push_sym(ctx, eb, mem)
+    cs(ctx, 121, ty_int(ctx))
+    return b_take_str(eb)
+  }
+  if k == 7 { // UNARY
+    let op = ag(ctx, e, 2)
+    let sub_s = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, 0)
+    let eb = b_new(32)
+    b_push(eb, "(")
+    b_push_byte(eb, op)
+    b_push_take(eb, sub_s)
+    b_push(eb, ")")
+    if op == 33 { cs(ctx, 121, ty_bool(ctx)) } else { cs(ctx, 121, ty_int(ctx)) }
+    return b_take_str(eb)
+  }
+  if k == 8 { // BIN
+    let op = ag(ctx, e, 2)
+    if (op == 207 || op == 208) && expr_has_try(ctx, ag(ctx, e, 4)) != 0 {
+      let ls = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, 0)
+      let tid = cg(ctx, 123)
+      cs(ctx, 123, tid + 1)
+      let scb = b_new(32)
+      b_push(scb, "__r4_sc_")
+      b_push_i32(scb, tid)
+      let sc_s = b_take_str(scb)
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "let mut ")
+      b_push(stmt_b, sc_s)
+      b_push(stmt_b, ": Int = if ")
+      b_push_take(stmt_b, ls)
+      b_push(stmt_b, " { 1 } else { 0 }\n")
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "if ")
+      b_push(stmt_b, sc_s)
+      if op == 207 { b_push(stmt_b, " != 0 {\n") } else { b_push(stmt_b, " == 0 {\n") }
+      let rsb = b_new(64)
+      let saved_ind = cg(ctx, 33)
+      cs(ctx, 33, saved_ind + 2)
+      let rs = lower_expr(ctx, ag(ctx, e, 4), tmap, rsb, 0)
+      b_push_take(stmt_b, b_take_str(rsb))
+      emit_ind(stmt_b, saved_ind + 2)
+      b_push(stmt_b, sc_s)
+      b_push(stmt_b, " = if ")
+      b_push_take(stmt_b, rs)
+      b_push(stmt_b, " { 1 } else { 0 }\n")
+      cs(ctx, 33, saved_ind)
+      emit_ind(stmt_b, saved_ind)
+      b_push(stmt_b, "}\n")
+      cs(ctx, 121, ty_bool(ctx))
+      return sc_s
+    }
+    let ls = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, 0)
+    let rs = lower_expr(ctx, ag(ctx, e, 4), tmap, stmt_b, 0)
+    let eb = b_new(64)
+    b_push(eb, "(")
+    b_push_take(eb, ls)
+    b_push(eb, " ")
+    emit_op_str(eb, op)
+    b_push(eb, " ")
+    b_push_take(eb, rs)
+    b_push(eb, ")")
+    if op >= 203 && op <= 208 || op == 60 || op == 62 { cs(ctx, 121, ty_bool(ctx)) }
+    else { cs(ctx, 121, ty_int(ctx)) }
+    return b_take_str(eb)
+  }
+  if k == 9 { // TRY ('?')
+    return lower_try_expr(ctx, ag(ctx, e, 2), tmap, stmt_b, line)
+  }
+  if k == 10 { // FIELD
+    let obj_s = lower_expr(ctx, ag(ctx, e, 2), tmap, stmt_b, 0)
+    let obj_ty = cg(ctx, 121)
+    let fsym = ag(ctx, e, 3)
+    let eb = b_new(32)
+    b_push_take(eb, obj_s)
+    b_push(eb, ".")
+    b_push_sym(ctx, eb, fsym)
+    let fty = lookup_field_ty(ctx, obj_ty, fsym)
+    cs(ctx, 121, fty)
+    return b_take_str(eb)
+  }
+  if k == 11 { // CALL or explicit generic fn value (args_list == -1)
+    let callee = ag(ctx, e, 2)
+    let targs_raw = ag(ctx, e, 3)
+    let targs = if targs_raw != 0 { subst_type_list(ctx, targs_raw, tmap) } else { 0 }
+    let args_list = ag(ctx, e, 4)
+    let ck = ag(ctx, callee, 0)
+    if args_list == -1 {
+      if ck == 5 {
+        let fd = find_fn_decl(ctx, cg(ctx, 37), ag(ctx, callee, 2))
+        if fd == 0 { fail_msg_sym(ctx, line, "unknown generic function", ag(ctx, callee, 2)) }
+        return lower_named_fn_value(ctx, fd, targs, stmt_b, line)
+      }
+      if ck == 6 {
+        let fd = find_fn_decl(ctx, ag(ctx, callee, 2), ag(ctx, callee, 4))
+        if fd == 0 { fail_msg_sym(ctx, line, "unknown generic function", ag(ctx, callee, 4)) }
+        return lower_named_fn_value(ctx, fd, targs, stmt_b, line)
+      }
+      fail_msg(line, "invalid generic expression")
+    }
+    if ck == 5 {
+      cs(ctx, 132, line)
+      return lower_named_call(ctx, -1, ag(ctx, callee, 2), targs, args_list, tmap, stmt_b, ctx_ty)
+    }
+    if ck == 6 {
+      let base = ag(ctx, callee, 2)
+      let ctargs_raw = ag(ctx, callee, 3)
+      let ctargs = if ctargs_raw != 0 { subst_type_list(ctx, ctargs_raw, tmap) } else { targs }
+      let mem = ag(ctx, callee, 4)
+      let ed = find_enum_decl(ctx, base)
+      if ed != 0 {
+        let vn = find_variant_in_enum(ctx, ed, mem)
+        if vn == 0 { fail_msg_sym(ctx, line, "unknown enum variant", mem) }
+        cs(ctx, 132, line)
+        return lower_enum_ctor(ctx, ed, vn, ctargs, args_list, tmap, stmt_b, ctx_ty)
+      }
+      cs(ctx, 132, line)
+      return lower_named_call(ctx, base, mem, ctargs, args_list, tmap, stmt_b, ctx_ty)
+    }
+    if ck == 10 { // obj.method(args) -> either closure field call s.cb(args) or mod.fn(args)
+      let lhs_e = ag(ctx, callee, 2)
+      let mem = ag(ctx, callee, 3)
+      if ag(ctx, lhs_e, 0) == 5 && pmap_find(ctx, cg(ctx, 31), ag(ctx, lhs_e, 2)) < 0 {
+        let msym = ag(ctx, lhs_e, 2)
+        let ed = find_enum_decl(ctx, msym)
+        if ed != 0 {
+          let vn = find_variant_in_enum(ctx, ed, mem)
+          if vn == 0 { fail_msg_sym(ctx, line, "unknown enum variant", mem) }
+          cs(ctx, 132, line)
+          return lower_enum_ctor(ctx, ed, vn, targs, args_list, tmap, stmt_b, ctx_ty)
+        }
+        cs(ctx, 132, line)
+        return lower_named_call(ctx, msym, mem, targs, args_list, tmap, stmt_b, ctx_ty)
+      }
+      let cs_s = lower_expr(ctx, callee, tmap, stmt_b, 0)
+      let cty = cg(ctx, 121)
+      if ty_kind(ctx, cty) == 6 {
+        return lower_emit_closure_call(ctx, cs_s, cty, args_list, tmap, stmt_b, line)
+      }
+      fail_msg_sym(ctx, line, "field is not callable as a closure:", mem)
+    }
+    // General expression callee: (|x| { ... })(5) or make_adder(3)(4)
+    let cs_s = lower_expr(ctx, callee, tmap, stmt_b, 0)
+    let cty = cg(ctx, 121)
+    if ty_kind(ctx, cty) == 6 {
+      return lower_emit_closure_call(ctx, cs_s, cty, args_list, tmap, stmt_b, line)
+    }
+    fail_msg(line, "expression is not callable")
+  }
+  if k == 12 { // STRUCT_LIT
+    let sname = ag(ctx, e, 2)
+    let targs_raw = ag(ctx, e, 3)
+    let sd = find_struct_decl(ctx, sname)
+    if sd == 0 { fail_msg_sym(ctx, line, "unknown struct", sname) }
+    let sfields = ag(ctx, sd, 3)
+    let tp = ag(ctx, sd, 2)
+    let slb = lbuf_new(ctx)
+    let tlb = lbuf_new(ctx)
+    let flb_names = lbuf_new(ctx)
+    let mut fp = ag(ctx, e, 4)
+    while fp != 0 {
+      let fnm = ag(ctx, fp, 0)
+      let s = lower_expr(ctx, ag(ctx, fp, 1), tmap, stmt_b, 0)
+      lbuf_push(ctx, flb_names, fnm)
+      lbuf_push(ctx, slb, s)
+      lbuf_push(ctx, tlb, cg(ctx, 121))
+      fp = ag(ctx, fp, 2)
+    }
+    let mut mname = sname
+    let mut rty = ty_new(ctx, 5, sname, 0)
+    if tp != 0 {
+      let mut targs = if targs_raw != 0 { subst_type_list(ctx, targs_raw, tmap) } else { 0 }
+      if targs == 0 {
+        let ptlb = lbuf_new(ctx)
+        let mut fnp = lbuf_head(ctx, flb_names)
+        while fnp != 0 {
+          let mut dp = sfields
+          let mut ft = 0
+          while dp != 0 {
+            if ag(ctx, dp, 0) == ag(ctx, fnp, 0) { ft = ag(ctx, dp, 1) }
+            dp = ag(ctx, dp, 2)
+          }
+          lbuf_push(ctx, ptlb, ft)
+          fnp = ag(ctx, fnp, 1)
+        }
+        let ret_pat = ty_new(ctx, 5, sname, tparams_as_var_tys(ctx, tp))
+        let rctx = if ty_kind(ctx, ctx_ty) == 5 && ag(ctx, ctx_ty, 1) == sname { ctx_ty } else { 0 }
+        targs = infer_targs_from_lists(ctx, tp, lbuf_head(ctx, ptlb), lbuf_head(ctx, tlb), ret_pat, rctx, line, sname)
+      }
+      let ms = ensure_mono_struct(ctx, sd, targs, line)
+      mname = ag(ctx, ms, 1)
+      rty = ty_new(ctx, 5, sname, targs)
+    } else if targs_raw != 0 {
+      fail_msg_sym(ctx, line, "type arguments passed to non-generic struct", sname)
+    }
+    let eb = b_new(64)
+    b_push_sym(ctx, eb, mname)
+    b_push(eb, " { ")
+    let mut np = lbuf_head(ctx, flb_names)
+    let mut sp = lbuf_head(ctx, slb)
+    let mut first = 1
+    while np != 0 {
+      if first == 0 { b_push(eb, ", ") }
+      first = 0
+      b_push_sym(ctx, eb, ag(ctx, np, 0))
+      b_push(eb, ": ")
+      b_push_take(eb, ag(ctx, sp, 0))
+      np = ag(ctx, np, 1)
+      sp = ag(ctx, sp, 1)
+    }
+    b_push(eb, " }")
+    cs(ctx, 121, rty)
+    return b_take_str(eb)
+  }
+  if k == 13 { // MATCH
+    return lower_match_expr(ctx, e, tmap, stmt_b, ctx_ty)
+  }
+  if k == 14 { // IF expr
+    let cond_s = lower_expr(ctx, ag(ctx, e, 2), tmap, stmt_b, 0)
+    let eb = b_new(128)
+    b_push(eb, "if ")
+    b_push_take(eb, cond_s)
+    b_push(eb, " ")
+    let tb = b_new(128)
+    lower_block(ctx, ag(ctx, e, 3), tmap, tb, 1, ctx_ty)
+    let tt = cg(ctx, 121)
+    b_push_take(eb, b_take_str(tb))
+    b_push(eb, " else ")
+    let else_n = ag(ctx, e, 4)
+    if ag(ctx, else_n, 0) == 14 {
+      b_push_take(eb, lower_expr(ctx, else_n, tmap, stmt_b, ctx_ty))
+    } else {
+      let eblk = b_new(128)
+      lower_block(ctx, else_n, tmap, eblk, 1, ctx_ty)
+      b_push_take(eb, b_take_str(eblk))
+    }
+    if ty_is_unknown(ctx, ctx_ty) != 0 { cs(ctx, 121, tt) } else { cs(ctx, 121, ctx_ty) }
+    return b_take_str(eb)
+  }
+  if k == 15 { // CLOSURE
+    let cl = register_closure_literal(ctx, e, tmap, ctx_ty)
+    let var_s = emit_clos_alloc_stmts(ctx, stmt_b, cl)
+    cs(ctx, 121, build_clos_fn_type(ctx, cl))
+    return var_s
+  }
+  fail_msg(line, "unsupported expression node")
+  return b_take_str(b_new(4))
+}
+
+fn lower_stmt(ctx: Int, st: Int, tmap: Int, out_b: Int, is_tail_ret: Int, tail_ctx_ty: Int) -> Int {
+  let k = ag(ctx, st, 0)
+  let line = ag(ctx, st, 1)
+  if k == 1 { // LET
+    let nm = ag(ctx, st, 2)
+    let is_mut = ag(ctx, st, 3)
+    let raw_ty = ag(ctx, st, 4)
+    let ann_ty = ty_subst(ctx, raw_ty, tmap)
+    if ty_is_unknown(ctx, ann_ty) == 0 { ensure_type_inst(ctx, ann_ty, line) }
+    let sb = b_new(64)
+    let init_s = lower_expr(ctx, ag(ctx, st, 5), tmap, sb, ann_ty)
+    let init_ty = cg(ctx, 121)
+    let final_ty = if ty_is_unknown(ctx, ann_ty) == 0 { ann_ty } else { init_ty }
+    if ty_is_unknown(ctx, ann_ty) == 0 && ty_compat(ctx, ann_ty, init_ty) == 0 {
+      fail_msg_sym(ctx, line, "incompatible initializer type for", nm)
+    }
+    if ty_kind(ctx, ann_ty) == 6 && ty_kind(ctx, init_ty) == 6 {
+      if list_len(ctx, ag(ctx, ann_ty, 1)) != list_len(ctx, ag(ctx, init_ty, 1)) {
+        fail_msg_sym(ctx, line, "closure arity mismatch for", nm)
+      }
+    }
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push(out_b, "let ")
+    if is_mut != 0 { b_push(out_b, "mut ") }
+    b_push_sym(ctx, out_b, nm)
+    b_push(out_b, ": ")
+    b_push_sym(ctx, out_b, ty_stage4_sym(ctx, final_ty))
+    b_push(out_b, " = ")
+    b_push_take(out_b, init_s)
+    b_push(out_b, "\n")
+    cs(ctx, 31, pcons(ctx, nm, final_ty, cg(ctx, 31)))
+    return 0
+  }
+  if k == 2 { // ASSIGN
+    let sb = b_new(64)
+    let lhs_s = lower_expr(ctx, ag(ctx, st, 2), tmap, sb, 0)
+    let lhs_ty = cg(ctx, 121)
+    let rhs_s = lower_expr(ctx, ag(ctx, st, 3), tmap, sb, lhs_ty)
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push_take(out_b, lhs_s)
+    b_push(out_b, " = ")
+    b_push_take(out_b, rhs_s)
+    b_push(out_b, "\n")
+    return 0
+  }
+  if k == 3 { // IF stmt
+    let sb = b_new(64)
+    let cond_s = lower_expr(ctx, ag(ctx, st, 2), tmap, sb, 0)
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push(out_b, "if ")
+    b_push_take(out_b, cond_s)
+    b_push(out_b, " ")
+    let tb = b_new(128)
+    let tail_mode = if is_tail_ret != 0 && ag(ctx, st, 4) != 0 { is_tail_ret } else { 0 }
+    lower_block(ctx, ag(ctx, st, 3), tmap, tb, tail_mode, tail_ctx_ty)
+    b_push_take(out_b, b_take_str(tb))
+    let eblk = ag(ctx, st, 4)
+    if eblk != 0 {
+      b_push(out_b, " else ")
+      if ag(ctx, eblk, 0) == 3 {
+        let eb = b_new(128)
+        let saved_ind = cg(ctx, 33)
+        cs(ctx, 33, 0)
+        lower_stmt(ctx, eblk, tmap, eb, tail_mode, tail_ctx_ty)
+        cs(ctx, 33, saved_ind)
+        b_push_take(out_b, b_take_str(eb))
+        return 0
+      } else {
+        let eb = b_new(128)
+        lower_block(ctx, eblk, tmap, eb, tail_mode, tail_ctx_ty)
+        b_push_take(out_b, b_take_str(eb))
+      }
+    }
+    b_push(out_b, "\n")
+    return 0
+  }
+  if k == 4 { // WHILE
+    let cond_e = ag(ctx, st, 2)
+    if expr_has_try(ctx, cond_e) != 0 {
+      emit_ind(out_b, cg(ctx, 33))
+      b_push(out_b, "while true {\n")
+      let saved_ind = cg(ctx, 33)
+      cs(ctx, 33, saved_ind + 2)
+      let csb = b_new(64)
+      let cs_s = lower_expr(ctx, cond_e, tmap, csb, 0)
+      b_push_take(out_b, b_take_str(csb))
+      emit_ind(out_b, saved_ind + 2)
+      b_push(out_b, "if !(")
+      b_push_take(out_b, cs_s)
+      b_push(out_b, ") { break }\n")
+      let mut bp = ag(ctx, ag(ctx, st, 3), 2)
+      let saved_loc = cg(ctx, 31)
+      while bp != 0 {
+        lower_stmt(ctx, ag(ctx, bp, 0), tmap, out_b, 0, 0)
+        bp = ag(ctx, bp, 1)
+      }
+      cs(ctx, 31, saved_loc)
+      cs(ctx, 33, saved_ind)
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "}\n")
+      return 0
+    }
+    let sb = b_new(64)
+    let cond_s = lower_expr(ctx, cond_e, tmap, sb, 0)
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push(out_b, "while ")
+    b_push_take(out_b, cond_s)
+    b_push(out_b, " ")
+    let bb = b_new(128)
+    lower_block(ctx, ag(ctx, st, 3), tmap, bb, 0, 0)
+    b_push_take(out_b, b_take_str(bb))
+    b_push(out_b, "\n")
+    return 0
+  }
+  if k == 5 {
+    emit_ind(out_b, cg(ctx, 33))
+    return b_push(out_b, "break\n")
+  }
+  if k == 6 {
+    emit_ind(out_b, cg(ctx, 33))
+    return b_push(out_b, "continue\n")
+  }
+  if k == 7 { // RETURN
+    let re = ag(ctx, st, 2)
+    if re == 0 {
+      emit_ind(out_b, cg(ctx, 33))
+      return b_push(out_b, "return 0\n")
+    }
+    let sb = b_new(64)
+    let rs = lower_expr(ctx, re, tmap, sb, cg(ctx, 30))
+    let rty = cg(ctx, 121)
+    if ty_is_unknown(ctx, cg(ctx, 30)) == 0 && ty_compat(ctx, cg(ctx, 30), rty) == 0 {
+      fail_msg(line, "incompatible return expression type")
+    }
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push(out_b, "return ")
+    b_push_take(out_b, rs)
+    b_push(out_b, "\n")
+    return 0
+  }
+  if k == 8 { // GEIS
+    let sb = b_new(64)
+    let gs = lower_expr(ctx, ag(ctx, st, 2), tmap, sb, 0)
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    b_push(out_b, "geis ")
+    b_push_take(out_b, gs)
+    b_push(out_b, "\n")
+    return 0
+  }
+  if k == 9 { // EXPR stmt (if is_tail_ret == 2, emit `return <expr>`)
+    let sb = b_new(64)
+    let es = lower_expr(ctx, ag(ctx, st, 2), tmap, sb, tail_ctx_ty)
+    let ety = cg(ctx, 121)
+    b_push_take(out_b, b_take_str(sb))
+    emit_ind(out_b, cg(ctx, 33))
+    if is_tail_ret == 2 {
+      b_push(out_b, "return ")
+    }
+    b_push_take(out_b, es)
+    b_push(out_b, "\n")
+    cs(ctx, 121, ety)
+    return 0
+  }
+  return 0
+}
+
+// tail_mode: 0=stmt block, 1=value block (match/if expr), 2=closure tail-return block
+fn lower_block(ctx: Int, blk: Int, tmap: Int, out_b: Int, tail_mode: Int, tail_ctx_ty: Int) -> Int {
+  let saved_loc = cg(ctx, 31)
+  let saved_ind = cg(ctx, 33)
+  b_push(out_b, "{\n")
+  cs(ctx, 33, saved_ind + 2)
+  let mut p = ag(ctx, blk, 2)
+  let mut last_ty = ty_int(ctx)
+  while p != 0 {
+    let s = ag(ctx, p, 0)
+    let is_last = if ag(ctx, p, 1) == 0 { 1 } else { 0 }
+    let sm = if is_last != 0 { tail_mode } else { 0 }
+    lower_stmt(ctx, s, tmap, out_b, sm, if is_last != 0 { tail_ctx_ty } else { 0 })
+    if is_last != 0 && ag(ctx, s, 0) == 9 { last_ty = cg(ctx, 121) }
+    p = ag(ctx, p, 1)
+  }
+  cs(ctx, 33, saved_ind)
+  emit_ind(out_b, saved_ind)
+  b_push(out_b, "}")
+  cs(ctx, 31, saved_loc)
+  cs(ctx, 121, last_ty)
+  return 0
+}
+
+// ============================================================================
+// Emit Helpers for Declarations & Closure Dispatch
+// ============================================================================
+
+fn emit_fn_decl_lowered(ctx: Int, out_b: Int, msym: Int, mod_sym: Int, params: Int, ret_ty: Int, body: Int, tmap: Int) -> Int {
+  let is_clos_body = cg(ctx, 130)
+  let caps = cg(ctx, 131)
+  cs(ctx, 31, 0)
+  cs(ctx, 30, ret_ty)
+  cs(ctx, 37, mod_sym)
+  cs(ctx, 33, 0)
+  if is_clos_body != 0 {
+    b_push(out_b, "fn ")
+    b_push_sym(ctx, out_b, msym)
+    b_push(out_b, "(__c: Int")
+    let mut pp = params
+    while pp != 0 {
+      b_push(out_b, ", ")
+      b_push_sym(ctx, out_b, ag(ctx, pp, 0))
+      b_push(out_b, ": ")
+      b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ag(ctx, pp, 1)))
+      cs(ctx, 31, pcons(ctx, ag(ctx, pp, 0), ag(ctx, pp, 1), cg(ctx, 31)))
+      pp = ag(ctx, pp, 2)
+    }
+    b_push(out_b, ") -> ")
+    b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ret_ty))
+    b_push(out_b, " {\n")
+    cs(ctx, 33, 2)
+    let mut cp = caps
+    let mut idx = 1
+    while cp != 0 {
+      let cnm = ag(ctx, cp, 0)
+      let cty = ag(ctx, cp, 1)
+      emit_ind(out_b, 2)
+      b_push(out_b, "let ")
+      b_push_sym(ctx, out_b, cnm)
+      b_push(out_b, ": ")
+      b_push_sym(ctx, out_b, ty_stage4_sym(ctx, cty))
+      b_push(out_b, " = r4_get32(__c, ")
+      b_push_i32(out_b, idx)
+      b_push(out_b, ")\n")
+      cs(ctx, 31, pcons(ctx, cnm, cty, cg(ctx, 31)))
+      idx = idx + 1
+      cp = ag(ctx, cp, 2)
+    }
+    let mut bp = ag(ctx, body, 2)
+    while bp != 0 {
+      let st = ag(ctx, bp, 0)
+      let is_last = if ag(ctx, bp, 1) == 0 { 1 } else { 0 }
+      lower_stmt(ctx, st, tmap, out_b, if is_last != 0 { 2 } else { 0 }, ret_ty)
+      bp = ag(ctx, bp, 1)
+    }
+    cs(ctx, 33, 0)
+    b_push(out_b, "}\n\n")
+    return 0
+  }
+  b_push(out_b, "fn ")
+  b_push_sym(ctx, out_b, msym)
+  b_push(out_b, "(")
+  let mut pp = params
+  let mut first = 1
+  while pp != 0 {
+    if first == 0 { b_push(out_b, ", ") }
+    first = 0
+    b_push_sym(ctx, out_b, ag(ctx, pp, 0))
+    b_push(out_b, ": ")
+    b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ag(ctx, pp, 1)))
+    cs(ctx, 31, pcons(ctx, ag(ctx, pp, 0), ag(ctx, pp, 1), cg(ctx, 31)))
+    pp = ag(ctx, pp, 2)
+  }
+  b_push(out_b, ") -> ")
+  b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ret_ty))
+  b_push(out_b, " ")
+  lower_block(ctx, body, tmap, out_b, 0, ret_ty)
+  b_push(out_b, "\n\n")
+  return 0
+}
+
+fn emit_struct_def(ctx: Int, out_b: Int, name_sym: Int, fields: Int) -> Int {
+  b_push(out_b, "struct ")
+  b_push_sym(ctx, out_b, name_sym)
+  b_push(out_b, " { ")
+  let mut fp = fields
+  let mut first = 1
+  while fp != 0 {
+    if first == 0 { b_push(out_b, ", ") }
+    first = 0
+    b_push_sym(ctx, out_b, ag(ctx, fp, 0))
+    b_push(out_b, ": ")
+    b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ag(ctx, fp, 1)))
+    fp = ag(ctx, fp, 2)
+  }
+  b_push(out_b, " }\n")
+  return 0
+}
+
+fn emit_enum_def(ctx: Int, out_b: Int, name_sym: Int, vars: Int) -> Int {
+  b_push(out_b, "enum ")
+  b_push_sym(ctx, out_b, name_sym)
+  b_push(out_b, " { ")
+  let mut vp = vars
+  let mut first = 1
+  while vp != 0 {
+    if first == 0 { b_push(out_b, ", ") }
+    first = 0
+    let v = ag(ctx, vp, 0)
+    b_push_sym(ctx, out_b, ag(ctx, v, 0))
+    let flds = ag(ctx, v, 1)
+    if flds != 0 {
+      b_push(out_b, "(")
+      let mut fp = flds
+      let mut ff = 1
+      while fp != 0 {
+        if ff == 0 { b_push(out_b, ", ") }
+        ff = 0
+        b_push_sym(ctx, out_b, ag(ctx, fp, 0))
+        b_push(out_b, ": ")
+        b_push_sym(ctx, out_b, ty_stage4_sym(ctx, ag(ctx, fp, 1)))
+        fp = ag(ctx, fp, 2)
+      }
+      b_push(out_b, ")")
+    }
+    vp = ag(ctx, vp, 1)
+  }
+  b_push(out_b, " }\n")
+  return 0
+}
+
+fn emit_const_expr_raw(ctx: Int, out_b: Int, e: Int) -> Int {
+  let k = ag(ctx, e, 0)
+  if k == 1 {
+    if ag(ctx, e, 4) != 0 { b_push(out_b, "-") }
+    return b_push_slice(out_b, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+  }
+  if k == 3 { return b_push_slice(out_b, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3)) }
+  if k == 4 {
+    if ag(ctx, e, 2) != 0 { return b_push(out_b, "true") }
+    return b_push(out_b, "false")
+  }
+  if k == 5 { return b_push_sym(ctx, out_b, ag(ctx, e, 2)) }
+  if k == 7 {
+    b_push(out_b, "(")
+    b_push_byte(out_b, ag(ctx, e, 2))
+    emit_const_expr_raw(ctx, out_b, ag(ctx, e, 3))
+    return b_push(out_b, ")")
+  }
+  if k == 8 {
+    b_push(out_b, "(")
+    emit_const_expr_raw(ctx, out_b, ag(ctx, e, 3))
+    b_push(out_b, " ")
+    emit_op_str(out_b, ag(ctx, e, 2))
+    b_push(out_b, " ")
+    emit_const_expr_raw(ctx, out_b, ag(ctx, e, 4))
+    return b_push(out_b, ")")
+  }
+  fail_msg(ag(ctx, e, 1), "unsupported const expression")
+  return 0
+}
+
+// ============================================================================
+// Driver
+// ============================================================================
+
+fn init_ctx(src: Int) -> Int {
+  let ctx = r4_alloc(140 * 4)
+  cs(ctx, 0, src)
+  cs(ctx, 1, r4_len(src))
+  cs(ctx, 2, b_new(16384))
+  cs(ctx, 3, 0)
+  cs(ctx, 4, 2048)
+  cs(ctx, 5, r4_alloc(2048 * 4))
+  cs(ctx, 6, r4_alloc(2048 * 12))
+  cs(ctx, 7, iv_new(16384))
+  cs(ctx, 8, 0)
+  cs(ctx, 9, 0)
+  cs(ctx, 10, 0)
+  cs(ctx, 11, iv_new(32768))
+  iv_push(cg(ctx, 11), 0) // index 0 = null
+  cs(ctx, 14, b_new(32768))
+  cs(ctx, 26, 1)
+  cs(ctx, 27, 1)
+  cs(ctx, 123, 1)
+  cs(ctx, 125, 1)
+
+  cs(ctx, 40, intern_lit(ctx, "Int"))
+  cs(ctx, 41, intern_lit(ctx, "String"))
+  cs(ctx, 42, intern_lit(ctx, "Bool"))
+  cs(ctx, 43, intern_lit(ctx, "Fn"))
+  cs(ctx, 44, intern_lit(ctx, "Option"))
+  cs(ctx, 45, intern_lit(ctx, "Result"))
+  cs(ctx, 46, intern_lit(ctx, "Some"))
+  cs(ctx, 47, intern_lit(ctx, "None"))
+  cs(ctx, 48, intern_lit(ctx, "Ok"))
+  cs(ctx, 49, intern_lit(ctx, "Err"))
+  cs(ctx, 50, intern_lit(ctx, "main"))
+  cs(ctx, 51, intern_lit(ctx, "r4_alloc"))
+  cs(ctx, 52, intern_lit(ctx, "r4_get32"))
+  cs(ctx, 53, intern_lit(ctx, "r4_set32"))
+  cs(ctx, 54, intern_lit(ctx, "program"))
+  cs(ctx, 55, intern_lit(ctx, "system"))
+  cs(ctx, 56, intern_lit(ctx, "module"))
+  cs(ctx, 57, intern_lit(ctx, "domain"))
+  cs(ctx, 58, intern_lit(ctx, "import"))
+  cs(ctx, 59, intern_lit(ctx, "access"))
+  cs(ctx, 60, intern_lit(ctx, "export"))
+  cs(ctx, 61, intern_lit(ctx, "grant"))
+  cs(ctx, 62, intern_lit(ctx, "fn"))
+  cs(ctx, 63, intern_lit(ctx, "art"))
+  cs(ctx, 64, intern_lit(ctx, "extern"))
+  cs(ctx, 65, intern_lit(ctx, "const"))
+  cs(ctx, 66, intern_lit(ctx, "rune"))
+  cs(ctx, 67, intern_lit(ctx, "struct"))
+  cs(ctx, 68, intern_lit(ctx, "form"))
+  cs(ctx, 69, intern_lit(ctx, "enum"))
+  cs(ctx, 70, intern_lit(ctx, "aspect"))
+  cs(ctx, 71, intern_lit(ctx, "let"))
+  cs(ctx, 72, intern_lit(ctx, "bind"))
+  cs(ctx, 73, intern_lit(ctx, "mut"))
+  cs(ctx, 74, intern_lit(ctx, "set"))
+  cs(ctx, 75, intern_lit(ctx, "if"))
+  cs(ctx, 76, intern_lit(ctx, "else"))
+  cs(ctx, 77, intern_lit(ctx, "while"))
+  cs(ctx, 78, intern_lit(ctx, "break"))
+  cs(ctx, 79, intern_lit(ctx, "continue"))
+  cs(ctx, 80, intern_lit(ctx, "return"))
+  cs(ctx, 81, intern_lit(ctx, "geis"))
+  cs(ctx, 82, intern_lit(ctx, "match"))
+  cs(ctx, 83, intern_lit(ctx, "true"))
+  cs(ctx, 84, intern_lit(ctx, "false"))
+  cs(ctx, 85, intern_lit(ctx, "invoke"))
+  cs(ctx, 86, intern_lit(ctx, "cast"))
+  cs(ctx, 87, intern_lit(ctx, "_"))
+  cs(ctx, 88, intern_lit(ctx, "read"))
+  cs(ctx, 89, intern_lit(ctx, "write"))
+  cs(ctx, 90, intern_lit(ctx, "get"))
+  cs(ctx, 91, intern_lit(ctx, "put"))
+  cs(ctx, 92, intern_lit(ctx, "abort"))
+  cs(ctx, 93, intern_lit(ctx, "add"))
+  cs(ctx, 94, intern_lit(ctx, "sub"))
+  cs(ctx, 95, intern_lit(ctx, "mul"))
+  cs(ctx, 96, intern_lit(ctx, "div"))
+  cs(ctx, 97, intern_lit(ctx, "rem"))
+  cs(ctx, 98, intern_lit(ctx, "mod"))
+  cs(ctx, 99, intern_lit(ctx, "eq"))
+  cs(ctx, 100, intern_lit(ctx, "lt"))
+  cs(ctx, 101, intern_lit(ctx, "not"))
+  cs(ctx, 102, intern_lit(ctx, "band"))
+  cs(ctx, 103, intern_lit(ctx, "bor"))
+  cs(ctx, 104, intern_lit(ctx, "bxor"))
+  cs(ctx, 105, intern_lit(ctx, "shl"))
+  cs(ctx, 106, intern_lit(ctx, "shr"))
+
+  // Pre-allocate primitive singleton TypeIds
+  cs(ctx, 126, ty_new(ctx, 0, 0, 0))
+  cs(ctx, 127, ty_new(ctx, 1, 0, 0))
+  cs(ctx, 128, ty_new(ctx, 2, 0, 0))
+  cs(ctx, 129, ty_new(ctx, 3, 0, 0))
+  return ctx
+}
+
+fn compile_front(src: Int) -> Int {
+  let ctx = init_ctx(src)
+  tokenize(ctx)
+  while cur_k(ctx) != 0 {
+    parse_top_item(ctx)
+  }
+
+  // Pass 2a: Ensure non-generic structs, enums, and fn signatures instantiate referenced generic types
+  let mut sp = cg(ctx, 18)
+  while sp != 0 {
+    let s = ag(ctx, sp, 0)
+    if ag(ctx, s, 2) == 0 {
+      let mut fp = ag(ctx, s, 3)
+      while fp != 0 {
+        ensure_type_inst(ctx, ag(ctx, fp, 1), ag(ctx, s, 5))
+        fp = ag(ctx, fp, 2)
+      }
+    }
+    sp = ag(ctx, sp, 1)
+  }
+  let mut ep = cg(ctx, 19)
+  while ep != 0 {
+    let e = ag(ctx, ep, 0)
+    if ag(ctx, e, 2) == 0 {
+      let mut vp = ag(ctx, e, 3)
+      while vp != 0 {
+        let mut fp = ag(ctx, ag(ctx, vp, 0), 1)
+        while fp != 0 {
+          ensure_type_inst(ctx, ag(ctx, fp, 1), ag(ctx, e, 4))
+          fp = ag(ctx, fp, 2)
+        }
+        vp = ag(ctx, vp, 1)
+      }
+    }
+    ep = ag(ctx, ep, 1)
+  }
+
+  // Pass 2b: Lower all non-generic functions into a separate buffer
+  let fns_out = b_new(16384)
+  let mut fp = cg(ctx, 20)
+  while fp != 0 {
+    let f = ag(ctx, fp, 0)
+    if ag(ctx, f, 2) == 0 {
+      let mut pp = ag(ctx, f, 3)
+      while pp != 0 {
+        ensure_type_inst(ctx, ag(ctx, pp, 1), ag(ctx, f, 6))
+        pp = ag(ctx, pp, 2)
+      }
+      ensure_type_inst(ctx, ag(ctx, f, 4), ag(ctx, f, 6))
+      cs(ctx, 130, 0)
+      cs(ctx, 131, 0)
+      emit_fn_decl_lowered(ctx, fns_out, ag(ctx, f, 1), ag(ctx, f, 0), ag(ctx, f, 3), ag(ctx, f, 4), ag(ctx, f, 5), 0)
+    }
+    fp = ag(ctx, fp, 1)
+  }
+
+  // Pass 2c: Drain monomorphized functions & closure bodies worklist to fixpoint
+  let mut progress = 1
+  while progress != 0 {
+    progress = 0
+    let mut mp = cg(ctx, 24)
+    while mp != 0 {
+      let mf = ag(ctx, mp, 0)
+      if ag(ctx, mf, 6) == 0 {
+        a_set(ctx, mf, 6, 1)
+        progress = 1
+        let orig = ag(ctx, mf, 0)
+        cs(ctx, 130, 0)
+        cs(ctx, 131, 0)
+        emit_fn_decl_lowered(ctx, fns_out, ag(ctx, mf, 1), ag(ctx, orig, 0), ag(ctx, mf, 3), ag(ctx, mf, 4), ag(ctx, orig, 5), ag(ctx, mf, 2))
+      }
+      mp = ag(ctx, mp, 1)
+    }
+    let mut cp = cg(ctx, 25)
+    while cp != 0 {
+      let cl = ag(ctx, cp, 0)
+      if ag(ctx, cl, 10) == 0 {
+        a_set(ctx, cl, 10, 1)
+        progress = 1
+        cs(ctx, 130, 1)
+        cs(ctx, 131, ag(ctx, cl, 3))
+        emit_fn_decl_lowered(ctx, fns_out, ag(ctx, cl, 2), 0, ag(ctx, cl, 4), ag(ctx, cl, 5), ag(ctx, cl, 6), ag(ctx, cl, 11))
+      }
+      cp = ag(ctx, cp, 1)
+    }
+  }
+
+  // Pass 3: Assemble canonical Stage-4 output in deterministic order
+  let out = cg(ctx, 14)
+  b_push(out, "program\n\n")
+
+  // Extern declarations (+ runtime heap helpers if closures are used)
+  let mut xp = cg(ctx, 16)
+  while xp != 0 {
+    let ex = ag(ctx, xp, 0)
+    b_push(out, "extern fn ")
+    b_push_sym(ctx, out, ag(ctx, ex, 0))
+    b_push(out, "(")
+    let mut pp = ag(ctx, ex, 1)
+    let mut first = 1
+    while pp != 0 {
+      if first == 0 { b_push(out, ", ") }
+      first = 0
+      b_push_sym(ctx, out, ag(ctx, pp, 0))
+      b_push(out, ": ")
+      b_push_sym(ctx, out, ty_stage4_sym(ctx, ag(ctx, pp, 1)))
+      pp = ag(ctx, pp, 2)
+    }
+    b_push(out, ") -> ")
+    b_push_sym(ctx, out, ty_stage4_sym(ctx, ag(ctx, ex, 2)))
+    b_push(out, "\n")
+    xp = ag(ctx, xp, 1)
+  }
+  if cg(ctx, 29) != 0 {
+    if find_extern_decl(ctx, cg(ctx, 51)) == 0 { b_push(out, "extern fn r4_alloc(bytes: Int) -> Int\n") }
+    if find_extern_decl(ctx, cg(ctx, 52)) == 0 { b_push(out, "extern fn r4_get32(h: Int, idx: Int) -> Int\n") }
+    if find_extern_decl(ctx, cg(ctx, 53)) == 0 { b_push(out, "extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int\n") }
+  }
+  if cg(ctx, 16) != 0 || cg(ctx, 29) != 0 { b_push(out, "\n") }
+
+  // Const declarations
+  let mut constp = cg(ctx, 17)
+  while constp != 0 {
+    let c = ag(ctx, constp, 0)
+    b_push(out, "const ")
+    b_push_sym(ctx, out, ag(ctx, c, 1))
+    b_push(out, ": Int = ")
+    emit_const_expr_raw(ctx, out, ag(ctx, c, 3))
+    b_push(out, "\n")
+    constp = ag(ctx, constp, 1)
+  }
+  if cg(ctx, 17) != 0 { b_push(out, "\n") }
+
+  // Non-generic + monomorphized structs
+  sp = cg(ctx, 18)
+  while sp != 0 {
+    let s = ag(ctx, sp, 0)
+    if ag(ctx, s, 2) == 0 {
+      emit_struct_def(ctx, out, ag(ctx, s, 1), ag(ctx, s, 3))
+    }
+    sp = ag(ctx, sp, 1)
+  }
+  let mut msp = cg(ctx, 22)
+  while msp != 0 {
+    let ms = ag(ctx, msp, 0)
+    emit_struct_def(ctx, out, ag(ctx, ms, 1), ag(ctx, ms, 2))
+    msp = ag(ctx, msp, 1)
+  }
+
+  // Non-generic + monomorphized enums
+  ep = cg(ctx, 19)
+  while ep != 0 {
+    let e = ag(ctx, ep, 0)
+    if ag(ctx, e, 2) == 0 {
+      emit_enum_def(ctx, out, ag(ctx, e, 1), ag(ctx, e, 3))
+    }
+    ep = ag(ctx, ep, 1)
+  }
+  let mut mep = cg(ctx, 23)
+  while mep != 0 {
+    let me = ag(ctx, mep, 0)
+    emit_enum_def(ctx, out, ag(ctx, me, 1), ag(ctx, me, 2))
+    mep = ag(ctx, mep, 1)
+  }
+  if cg(ctx, 18) != 0 || cg(ctx, 22) != 0 || cg(ctx, 19) != 0 || cg(ctx, 23) != 0 {
+    b_push(out, "\n")
+  }
+
+  // Lowered functions & closure bodies
+  b_push_take(out, b_take_str(fns_out))
+
+  // Defunctionalized closure dispatch switches __r4_clos_call_<arity>
+  let am = cg(ctx, 28)
+  let mut ar = 0
+  while ar <= 7 {
+    if (am & (1 << ar)) != 0 {
+      b_push(out, "fn __r4_clos_call_")
+      b_push_i32(out, ar)
+      b_push(out, "(__c: Int")
+      let mut ai = 0
+      while ai < ar {
+        b_push(out, ", __a")
+        b_push_i32(out, ai)
+        b_push(out, ": Int")
+        ai = ai + 1
+      }
+      b_push(out, ") -> Int {\n")
+      b_push(out, "  let __tag: Int = r4_get32(__c, 0)\n")
+      let mut cp = cg(ctx, 25)
+      while cp != 0 {
+        let cl = ag(ctx, cp, 0)
+        if ag(ctx, cl, 1) == ar {
+          b_push(out, "  if __tag == ")
+          b_push_i32(out, ag(ctx, cl, 0))
+          b_push(out, " { return ")
+          if ag(ctx, cl, 7) != 0 {
+            b_push_sym(ctx, out, ag(ctx, cl, 8))
+            b_push(out, "(")
+            ai = 0
+            while ai < ar {
+              if ai > 0 { b_push(out, ", ") }
+              b_push(out, "__a")
+              b_push_i32(out, ai)
+              ai = ai + 1
+            }
+            b_push(out, ")")
+          } else {
+            b_push_sym(ctx, out, ag(ctx, cl, 2))
+            b_push(out, "(__c")
+            ai = 0
+            while ai < ar {
+              b_push(out, ", __a")
+              b_push_i32(out, ai)
+              ai = ai + 1
+            }
+            b_push(out, ")")
+          }
+          b_push(out, " }\n")
+        }
+        cp = ag(ctx, cp, 1)
+      }
+      b_push(out, "  geis 0 == 1\n  return 0\n}\n\n")
+    }
+    ar = ar + 1
+  }
+
+  let result = b_to_str(out)
+  r4_print_h(result)
+  r4_free(result)
+  return 0
+}
+
+fn main() -> Int {
+  let argc = r4_argc()
+  let mut src = -1
+  if argc >= 2 {
+    let arg = r4_argv(1)
+    if s_eq(arg, "-") != 0 {
+      r4_free(arg)
+      src = read_all_stdin()
+    } else if s_eq(arg, "-h") != 0 || s_eq(arg, "--help") != 0 {
+      r4_free(arg)
+      r4_print_h("Usage: runellec4-front [input.runelle | -]\n")
+      return 0
+    } else {
+      src = r4_file_read(arg)
+      r4_free(arg)
+      if src < 0 {
+        fail_msg(0, "unable to read input file")
+      }
+    }
+  } else {
+    src = read_all_stdin()
+  }
+  let rc = compile_front(src)
+  r4_free(src)
+  return rc
+}
