@@ -40,7 +40,7 @@ constexpr uint32_t F32_NEG_ZERO = 0x80000000u;
 constexpr uint32_t F32_EXP_MASK = 0x7f800000u;
 constexpr uint32_t F32_FRAC_MASK = 0x007fffffu;
 
-constexpr int32_t SENTINEL_I32 = 0x5a5a5a5a;
+[[maybe_unused]] constexpr int32_t SENTINEL_I32 = 0x5a5a5a5a;
 [[maybe_unused]] constexpr uint32_t SENTINEL_F32 = 0xdeadbeefu;
 
 enum Status : int32_t {

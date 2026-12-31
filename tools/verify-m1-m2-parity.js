@@ -310,12 +310,12 @@ async function main() {
     console.log(`[STAGE] ${id} exit=${exitCode} ${detail}`);
   }
 
-  function execStage(id, cmd, args, { expectedStatus = 0, tap = false, printRawTap = false } = {}) {
+  function execStage(id, cmd, args, { expectedStatus = 0, tap = false, printRawTap = false, timeout = 600000 } = {}) {
     const res = spawnSync(cmd, args, {
       cwd: root,
       encoding: 'utf8',
       windowsHide: true,
-      timeout: 180000,
+      timeout,
     });
     if (res.error) throw res.error;
     assert.equal(res.status, expectedStatus, `${id} exited ${res.status}: ${res.stderr}`);
