@@ -200,6 +200,44 @@ static int32_t r4ev_os_send(r4ev_os_sock_t s, const uint8_t *buf, int32_t len) {
     }
 }
 
+static int32_t r4ev_os_sendto(
+    r4ev_os_sock_t s,
+    const uint8_t *buf,
+    int32_t len,
+    const struct sockaddr_in *addr
+) {
+    for (;;) {
+        int n = sendto(s, (const char *)buf, (int)len, 0,
+            (const struct sockaddr *)addr, (int)sizeof(*addr));
+        if (n == SOCKET_ERROR) {
+            if (r4ev_os_err_intr()) continue;
+            if (r4ev_os_err_wouldblock()) return -1;
+            return -2;
+        }
+        return (int32_t)n;
+    }
+}
+
+static int32_t r4ev_os_recvfrom(
+    r4ev_os_sock_t s,
+    uint8_t *buf,
+    int32_t max_len,
+    struct sockaddr_in *from
+) {
+    for (;;) {
+        int fromlen = (int)sizeof(*from);
+        memset(from, 0, sizeof(*from));
+        int n = recvfrom(s, (char *)buf, (int)max_len, 0,
+            (struct sockaddr *)from, &fromlen);
+        if (n == SOCKET_ERROR) {
+            if (r4ev_os_err_intr()) continue;
+            if (r4ev_os_err_wouldblock()) return -1;
+            return -2;
+        }
+        return (int32_t)n;
+    }
+}
+
 #else /* POSIX: Linux (epoll) and macOS (kqueue) */
 
 typedef int       r4ev_os_sock_t;
@@ -279,6 +317,44 @@ static int32_t r4ev_os_send(r4ev_os_sock_t s, const uint8_t *buf, int32_t len) {
     }
 }
 
+static int32_t r4ev_os_sendto(
+    r4ev_os_sock_t s,
+    const uint8_t *buf,
+    int32_t len,
+    const struct sockaddr_in *addr
+) {
+    for (;;) {
+        ssize_t n = sendto(s, buf, (size_t)len, R4EV_SEND_FLAGS,
+            (const struct sockaddr *)addr, (socklen_t)sizeof(*addr));
+        if (n < 0) {
+            if (r4ev_os_err_intr()) continue;
+            if (r4ev_os_err_wouldblock()) return -1;
+            return -2;
+        }
+        return (int32_t)n;
+    }
+}
+
+static int32_t r4ev_os_recvfrom(
+    r4ev_os_sock_t s,
+    uint8_t *buf,
+    int32_t max_len,
+    struct sockaddr_in *from
+) {
+    for (;;) {
+        socklen_t fromlen = (socklen_t)sizeof(*from);
+        memset(from, 0, sizeof(*from));
+        ssize_t n = recvfrom(s, buf, (size_t)max_len, 0,
+            (struct sockaddr *)from, &fromlen);
+        if (n < 0) {
+            if (r4ev_os_err_intr()) continue;
+            if (r4ev_os_err_wouldblock()) return -1;
+            return -2;
+        }
+        return (int32_t)n;
+    }
+}
+
 #endif
 
 /* ============================================================================
@@ -338,6 +414,7 @@ typedef struct {
 #endif
     uint16_t       gen;
     uint8_t        alive;
+    uint8_t        is_udp;
 } R4EvSock;
 
 typedef struct {
@@ -514,6 +591,12 @@ static R4EvSock *r4ev_resolve_sock(int32_t fd_h, uint32_t *out_idx) {
     return sk;
 }
 
+static R4EvSock *r4ev_resolve_udp(int32_t udp_h, uint32_t *out_idx) {
+    R4EvSock *sk = r4ev_resolve_sock(udp_h, out_idx);
+    if (!sk->is_udp) r4ev_trap_safety();
+    return sk;
+}
+
 static R4EvSock *r4ev_try_resolve_sock(int32_t fd_h) {
     uint32_t idx = 0;
     uint16_t gen = 0;
@@ -549,7 +632,7 @@ static R4EvTimer *r4ev_try_resolve_timer(int32_t timer_h, uint32_t *out_idx) {
     return tm;
 }
 
-static int32_t r4ev_register_sock(r4ev_os_sock_t os_fd) {
+static int32_t r4ev_register_sock(r4ev_os_sock_t os_fd, uint8_t is_udp) {
     uint32_t idx = r4ev_alloc_sock_idx();
     R4EvSock *sk = &g_socks[idx];
     sk->os_fd = os_fd;
@@ -562,6 +645,7 @@ static int32_t r4ev_register_sock(r4ev_os_sock_t os_fd) {
     sk->last_poll_epoch = 0;
     sk->last_ev_idx = 0;
 #endif
+    sk->is_udp = is_udp;
     sk->alive = 1;
     return r4ev_pack_handle(R4EV_SOCK_SLOT_BASE, idx, sk->gen);
 }
@@ -1094,7 +1178,7 @@ int32_t r4_ev_tcp_listen(int32_t port, int32_t backlog) {
         r4ev_os_sock_close(s);
         return -1;
     }
-    return r4ev_register_sock(s);
+    return r4ev_register_sock(s, 0U);
 }
 
 int32_t r4_ev_tcp_local_port(int32_t fd_h) {
@@ -1124,7 +1208,7 @@ int32_t r4_ev_tcp_accept(int32_t listen_fd_h) {
         r4ev_os_sock_close(cfd);
         return -1;
     }
-    return r4ev_register_sock(cfd);
+    return r4ev_register_sock(cfd, 0U);
 }
 
 static int r4ev_is_localhost_ascii(const char *s, int32_t len) {
@@ -1138,8 +1222,7 @@ static int r4ev_is_localhost_ascii(const char *s, int32_t len) {
     return 1;
 }
 
-int32_t r4_ev_tcp_connect(int32_t host_h, int32_t port) {
-    if (port < 1 || port > 65535) r4ev_trap_safety();
+static int r4ev_parse_ipv4_host(int32_t host_h, int32_t port, struct sockaddr_in *out_addr) {
     int32_t hlen = r4_len(host_h);
     if (hlen <= 0 || hlen >= 256) return -1;
 
@@ -1151,16 +1234,24 @@ int32_t r4_ev_tcp_connect(int32_t host_h, int32_t port) {
     }
     host[hlen] = '\0';
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)port);
+    memset(out_addr, 0, sizeof(*out_addr));
+    out_addr->sin_family = AF_INET;
+    out_addr->sin_port = htons((uint16_t)port);
 
     if (r4ev_is_localhost_ascii(host, hlen)) {
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    } else if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        out_addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        return 0;
+    }
+    if (inet_pton(AF_INET, host, &out_addr->sin_addr) != 1) {
         return -1;
     }
+    return 0;
+}
+
+int32_t r4_ev_tcp_connect(int32_t host_h, int32_t port) {
+    if (port < 1 || port > 65535) r4ev_trap_safety();
+    struct sockaddr_in addr;
+    if (r4ev_parse_ipv4_host(host_h, port, &addr) != 0) return -1;
 
     if (r4ev_net_init() != 0) return -1;
 
@@ -1178,7 +1269,7 @@ int32_t r4_ev_tcp_connect(int32_t host_h, int32_t port) {
             return -1;
         }
     }
-    return r4ev_register_sock(s);
+    return r4ev_register_sock(s, 0U);
 }
 
 int32_t r4_ev_watch(int32_t ev_h, int32_t fd_h, int32_t interest, int32_t tag) {
@@ -1379,10 +1470,7 @@ int32_t r4_ev_write(int32_t fd_h, int32_t buf_h, int32_t off, int32_t len) {
     return n;
 }
 
-int32_t r4_ev_close(int32_t fd_h) {
-    uint32_t sidx = 0;
-    R4EvSock *sk = r4ev_resolve_sock(fd_h, &sidx);
-
+static int32_t r4ev_close_sock_slot(R4EvSock *sk, uint32_t sidx) {
     if (sk->loop_slot != 0U) {
         uint32_t lidx = sk->loop_slot - 1U;
         if (lidx < g_loop_cap && g_loops[lidx].alive && g_loops[lidx].gen == sk->loop_gen) {
@@ -1403,10 +1491,17 @@ int32_t r4_ev_close(int32_t fd_h) {
     sk->last_poll_epoch = 0U;
     sk->last_ev_idx = 0U;
 #endif
+    sk->is_udp = 0U;
     sk->alive = 0;
     sk->gen = r4ev_next_gen(sk->gen);
     r4ev_freeq_push(&g_sock_freeq, sidx, R4EV_SOCK_MAX_COUNT);
     return 0;
+}
+
+int32_t r4_ev_close(int32_t fd_h) {
+    uint32_t sidx = 0;
+    R4EvSock *sk = r4ev_resolve_sock(fd_h, &sidx);
+    return r4ev_close_sock_slot(sk, sidx);
 }
 
 int32_t r4_ev_timer_add(int32_t ev_h, int32_t delay_ms, int32_t repeat_ms, int32_t tag) {
@@ -1457,4 +1552,138 @@ int32_t r4_ev_timer_cancel(int32_t ev_h, int32_t timer_h) {
 
 int32_t r4_ev_now_ms(void) {
     return (int32_t)(r4ev_mono_ms() & 0x7fffffffULL);
+}
+
+/* ============================================================================
+ * 5. Portable Non-Blocking IPv4 UDP Socket Primitives (5 symbols)
+ *    Handles share R4EvSock so r4_ev_watch/unwatch/poll work identically.
+ * ============================================================================
+ */
+
+int32_t r4_ev_udp_bind(int32_t port) {
+    if (port < 0 || port > 65535) r4ev_trap_safety();
+    if (r4ev_net_init() != 0) return -1;
+
+    r4ev_os_sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == R4EV_INVALID_SOCK) return -1;
+
+    int yes = 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, (r4ev_socklen_t)sizeof(yes));
+
+    if (r4ev_os_sock_configure(s) != 0) {
+        r4ev_os_sock_close(s);
+        return -1;
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+
+    if (bind(s, (struct sockaddr *)&addr, (r4ev_socklen_t)sizeof(addr)) != 0) {
+        r4ev_os_sock_close(s);
+        return -1;
+    }
+    return r4ev_register_sock(s, 1U);
+}
+
+int32_t r4_ev_udp_local_port(int32_t udp_h) {
+    R4EvSock *sk = r4ev_resolve_udp(udp_h, NULL);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    r4ev_socklen_t alen = (r4ev_socklen_t)sizeof(addr);
+    if (getsockname(sk->os_fd, (struct sockaddr *)&addr, &alen) != 0) {
+        return -1;
+    }
+    return (int32_t)ntohs(addr.sin_port);
+}
+
+int32_t r4_ev_udp_send(
+    int32_t udp_h,
+    int32_t host_h,
+    int32_t port,
+    int32_t buf_h,
+    int32_t off,
+    int32_t len
+) {
+    R4EvSock *sk = r4ev_resolve_udp(udp_h, NULL);
+    if (port < 1 || port > 65535) r4ev_trap_safety();
+
+    int32_t blen = r4_len(buf_h);
+    if (blen < 0 || off < 0 || len < 0 || off > blen || len > blen - off) {
+        r4ev_trap_safety();
+    }
+
+    struct sockaddr_in addr;
+    if (r4ev_parse_ipv4_host(host_h, port, &addr) != 0) return -1;
+
+    uint8_t stack_buf[R4EV_STACK_BUF_BYTES];
+    uint8_t *tmp = stack_buf;
+    int heap_alloc = 0;
+    if ((uint32_t)len > R4EV_STACK_BUF_BYTES) {
+        tmp = (uint8_t *)malloc((size_t)len);
+        if (!tmp) r4ev_trap_fatal();
+        heap_alloc = 1;
+    }
+
+    for (int32_t i = 0; i < len; i++) {
+        tmp[i] = (uint8_t)(r4_get8(buf_h, off + i) & 0xff);
+    }
+
+    int32_t n = r4ev_os_sendto(sk->os_fd, tmp, len, &addr);
+    if (heap_alloc) free(tmp);
+    return n;
+}
+
+int32_t r4_ev_udp_recv(
+    int32_t udp_h,
+    int32_t buf_h,
+    int32_t off,
+    int32_t max_len,
+    int32_t meta_h
+) {
+    R4EvSock *sk = r4ev_resolve_udp(udp_h, NULL);
+    int32_t blen = r4_len(buf_h);
+    if (blen < 0 || off < 0 || max_len < 0 || off > blen || max_len > blen - off) {
+        r4ev_trap_safety();
+    }
+    if (meta_h < 0) r4ev_trap_safety();
+    if (meta_h > 0) {
+        int32_t mlen = r4_len(meta_h);
+        if (mlen < 4) r4ev_trap_safety();
+    }
+    if (max_len == 0) return 0;
+
+    uint8_t stack_buf[R4EV_STACK_BUF_BYTES];
+    uint8_t *tmp = stack_buf;
+    int heap_alloc = 0;
+    if ((uint32_t)max_len > R4EV_STACK_BUF_BYTES) {
+        tmp = (uint8_t *)malloc((size_t)max_len);
+        if (!tmp) r4ev_trap_fatal();
+        heap_alloc = 1;
+    }
+
+    struct sockaddr_in from;
+    int32_t n = r4ev_os_recvfrom(sk->os_fd, tmp, max_len, &from);
+    if (n >= 0) {
+        for (int32_t i = 0; i < n; i++) {
+            (void)r4_set8(buf_h, off + i, (int32_t)tmp[i]);
+        }
+        if (meta_h > 0) {
+            uint32_t pv = (from.sin_family == AF_INET) ? (uint32_t)ntohs(from.sin_port) : 0U;
+            (void)r4_set8(meta_h, 0, (int32_t)(pv & 0xffU));
+            (void)r4_set8(meta_h, 1, (int32_t)((pv >> 8) & 0xffU));
+            (void)r4_set8(meta_h, 2, (int32_t)((pv >> 16) & 0xffU));
+            (void)r4_set8(meta_h, 3, (int32_t)((pv >> 24) & 0xffU));
+        }
+    }
+    if (heap_alloc) free(tmp);
+    return n;
+}
+
+int32_t r4_ev_udp_close(int32_t udp_h) {
+    uint32_t sidx = 0;
+    R4EvSock *sk = r4ev_resolve_udp(udp_h, &sidx);
+    return r4ev_close_sock_slot(sk, sidx);
 }

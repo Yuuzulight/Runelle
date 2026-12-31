@@ -58,11 +58,11 @@
  *           OOB pixel or buffer count, invalid dimensions/sample rate/channels.
  *   exit 3: OOM, handle-table exhaustion, or PCM buffer cap overflow.
  *
- * Exact 21 exported symbols:
+ * Exact 23 exported symbols:
  *   r4_gui_open, r4_gui_close, r4_gui_clear, r4_gui_set_pixel, r4_gui_get_pixel,
  *   r4_gui_fill_rect, r4_gui_draw_line, r4_gui_present, r4_gui_poll_event,
  *   r4_gui_event_type, r4_gui_event_key, r4_gui_event_x, r4_gui_event_y,
- *   r4_gui_save_ppm, r4_gui_frame_hash,
+ *   r4_gui_save_ppm, r4_gui_frame_hash, r4_gui_set_flags, r4_gui_copy_bgra,
  *   r4_audio_open, r4_audio_push_i16, r4_audio_push_buf, r4_audio_flush_wav,
  *   r4_audio_sample_count, r4_audio_close
  * ============================================================================
@@ -89,6 +89,10 @@ static R4G_NORETURN void r4g_trap_fatal(void) {
 
 enum {
     R4G_FLAG_HEADLESS = 1,
+
+    R4G_WIN_BORDERLESS    = 1,
+    R4G_WIN_TRANSPARENT   = 2,
+    R4G_WIN_ALWAYS_ON_TOP = 4,
 
     R4G_EV_NONE       = 0,
     R4G_EV_CLOSE      = 1,
@@ -504,6 +508,56 @@ static void r4g_pwin_poll(R4GPlatformWin *pw, R4GEvent *q, uint32_t *head, uint3
     }
 }
 
+static void r4g_pwin_set_flags(R4GPlatformWin *pw, uint32_t flags) {
+    if (!pw->lib || !pw->dpy || !pw->win) return;
+    typedef int (*r4g_XChangeProperty_fn)(
+        R4GXDisplay *, R4GXID, R4GXAtom, R4GXAtom, int, int, const unsigned char *, int);
+    typedef int (*r4g_XSendEvent_fn)(R4GXDisplay *, R4GXID, int, long, R4GXEvent *);
+    typedef R4GXID (*r4g_XDefaultRootWindow_fn)(R4GXDisplay *);
+
+    r4g_XInternAtom_fn p_intern = NULL;
+    r4g_XChangeProperty_fn p_chg = NULL;
+    if (r4g_sym_load(pw->lib, "XInternAtom", &p_intern, sizeof(p_intern)) != 0 ||
+        r4g_sym_load(pw->lib, "XChangeProperty", &p_chg, sizeof(p_chg)) != 0) {
+        return;
+    }
+
+    R4GXAtom motif_atom = p_intern(pw->dpy, "_MOTIF_WM_HINTS", 0);
+    if (motif_atom) {
+        long hints[5];
+        hints[0] = 2L; /* MWM_HINTS_DECORATIONS */
+        hints[1] = 0L;
+        hints[2] = (flags & (uint32_t)R4G_WIN_BORDERLESS) ? 0L : 1L;
+        hints[3] = 0L;
+        hints[4] = 0L;
+        (void)p_chg(pw->dpy, pw->win, motif_atom, motif_atom, 32, 0,
+            (const unsigned char *)hints, 5);
+    }
+
+    R4GXAtom wm_state = p_intern(pw->dpy, "_NET_WM_STATE", 1);
+    R4GXAtom above = p_intern(pw->dpy, "_NET_WM_STATE_ABOVE", 1);
+    r4g_XSendEvent_fn p_send = NULL;
+    r4g_XDefaultRootWindow_fn p_root = NULL;
+    if (wm_state && above &&
+        r4g_sym_load(pw->lib, "XSendEvent", &p_send, sizeof(p_send)) == 0 &&
+        r4g_sym_load(pw->lib, "XDefaultRootWindow", &p_root, sizeof(p_root)) == 0) {
+        R4GXEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = R4G_X_CLIENT_MESSAGE;
+        ev.xclient.window = pw->win;
+        ev.xclient.message_type = wm_state;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = (flags & (uint32_t)R4G_WIN_ALWAYS_ON_TOP) ? 1L : 0L;
+        ev.xclient.data.l[1] = (long)above;
+        ev.xclient.data.l[2] = 0L;
+        ev.xclient.data.l[3] = 1L;
+        ev.xclient.data.l[4] = 0L;
+        (void)p_send(pw->dpy, p_root(pw->dpy), 0, (1L << 20) | (1L << 19), &ev);
+    }
+
+    if (pw->flush) (void)pw->flush(pw->dpy);
+}
+
 static void r4g_pwin_close(R4GPlatformWin *pw) {
     if (pw->img && pw->xfree) (void)pw->xfree(pw->img);
     free(pw->xbuf);
@@ -710,6 +764,38 @@ static void r4g_pwin_poll(R4GPlatformWin *pw, R4GEvent *q, uint32_t *head, uint3
     }
 }
 
+static void r4g_pwin_set_flags(R4GPlatformWin *pw, uint32_t flags) {
+    if (!pw->hwnd) return;
+    LONG_PTR style = GetWindowLongPtrA(pw->hwnd, GWL_STYLE);
+    if (flags & (uint32_t)R4G_WIN_BORDERLESS) {
+        style &= ~(LONG_PTR)(WS_OVERLAPPEDWINDOW);
+        style |= (LONG_PTR)(WS_POPUP | WS_VISIBLE);
+    } else {
+        style &= ~(LONG_PTR)(WS_POPUP);
+        style |= (LONG_PTR)(WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    }
+    (void)SetWindowLongPtrA(pw->hwnd, GWL_STYLE, style);
+
+    LONG_PTR ex = GetWindowLongPtrA(pw->hwnd, GWL_EXSTYLE);
+    if (flags & (uint32_t)R4G_WIN_TRANSPARENT) {
+        ex |= (LONG_PTR)WS_EX_LAYERED;
+    } else {
+        ex &= ~(LONG_PTR)WS_EX_LAYERED;
+    }
+    if (flags & (uint32_t)R4G_WIN_ALWAYS_ON_TOP) {
+        ex |= (LONG_PTR)WS_EX_TOPMOST;
+    } else {
+        ex &= ~(LONG_PTR)WS_EX_TOPMOST;
+    }
+    (void)SetWindowLongPtrA(pw->hwnd, GWL_EXSTYLE, ex);
+
+    (void)SetWindowPos(
+        pw->hwnd,
+        (flags & (uint32_t)R4G_WIN_ALWAYS_ON_TOP) ? HWND_TOPMOST : HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 static void r4g_pwin_close(R4GPlatformWin *pw) {
     if (pw->hwnd) {
         (void)SetWindowLongPtrA(pw->hwnd, GWLP_USERDATA, 0);
@@ -857,6 +943,10 @@ static void r4g_pwin_poll(R4GPlatformWin *pw, R4GEvent *q, uint32_t *head, uint3
     (void)pw; (void)q; (void)head; (void)count;
 }
 
+static void r4g_pwin_set_flags(R4GPlatformWin *pw, uint32_t flags) {
+    (void)pw; (void)flags;
+}
+
 static void r4g_pwin_close(R4GPlatformWin *pw) {
     pw->headless_only = 1;
 }
@@ -905,6 +995,10 @@ static void r4g_pwin_poll(R4GPlatformWin *pw, R4GEvent *q, uint32_t *head, uint3
     (void)pw; (void)q; (void)head; (void)count;
 }
 
+static void r4g_pwin_set_flags(R4GPlatformWin *pw, uint32_t flags) {
+    (void)pw; (void)flags;
+}
+
 static void r4g_pwin_close(R4GPlatformWin *pw) {
     pw->headless_only = 1;
 }
@@ -938,6 +1032,7 @@ typedef struct {
     int32_t width;
     int32_t height;
     int32_t headless;
+    uint32_t win_flags;
     uint32_t frame_count;
     R4GEvent last_ev;
     R4GEvent ev_q[R4G_EV_QUEUE_CAP];
@@ -1088,7 +1183,7 @@ static int r4g_clip_line(int64_t *x0, int64_t *y0, int64_t *x1, int64_t *y1, int
 }
 
 /* ============================================================================
- * 5. Exact 21 Exported GUI & Audio Primitives
+ * 5. Exact 23 Exported GUI & Audio Primitives
  * ============================================================================
  */
 
@@ -1127,6 +1222,7 @@ int32_t r4_gui_open(int32_t width, int32_t height, int32_t title_h, int32_t flag
     ws->width = width;
     ws->height = height;
     ws->headless = ((flags & R4G_FLAG_HEADLESS) != 0 || r4g_env_headless()) ? 1 : 0;
+    ws->win_flags = 0U;
     ws->frame_count = 0U;
     memset(&ws->last_ev, 0, sizeof(ws->last_ev));
     ws->ev_head = 0U;
@@ -1148,6 +1244,7 @@ int32_t r4_gui_close(int32_t win_h) {
     ws->pixels = NULL;
     ws->width = 0;
     ws->height = 0;
+    ws->win_flags = 0U;
     ws->alive = 0U;
     ws->gen = (uint16_t)(ws->gen >= R4G_GEN_MAX ? 1U : (uint32_t)ws->gen + 1U);
     g_r4g_win_free[g_r4g_win_free_tail] = idx;
@@ -1330,6 +1427,45 @@ int32_t r4_gui_frame_hash(int32_t win_h) {
         h = r4g_fnv1a_u32(h, ws->pixels[i]);
     }
     return (int32_t)h;
+}
+
+int32_t r4_gui_set_flags(int32_t win_h, int32_t flags) {
+    R4GWinSlot *ws = r4g_resolve_win(win_h, NULL);
+    if (flags < 0 || (flags & ~7) != 0) r4g_trap_safety();
+    ws->win_flags = (uint32_t)flags;
+    if (!ws->headless) {
+        r4g_pwin_set_flags(&ws->pwin, ws->win_flags);
+    }
+    return 0;
+}
+
+int32_t r4_gui_copy_bgra(int32_t win_h, int32_t out_h, int32_t off, int32_t premul) {
+    R4GWinSlot *ws = r4g_resolve_win(win_h, NULL);
+    int32_t out_len = r4_len(out_h);
+    if (out_len < 0 || off < 0 || off > out_len) r4g_trap_safety();
+    uint64_t npix = (uint64_t)(uint32_t)ws->width * (uint64_t)(uint32_t)ws->height;
+    uint64_t need = npix * 4ULL;
+    uint64_t avail = (uint64_t)(uint32_t)(out_len - off);
+    if (need > avail) r4g_trap_safety();
+
+    for (uint64_t i = 0; i < npix; i++) {
+        uint32_t c = ws->pixels[i];
+        uint32_t r = (c >> 24) & 0xFFU;
+        uint32_t g = (c >> 16) & 0xFFU;
+        uint32_t b = (c >> 8) & 0xFFU;
+        uint32_t a = c & 0xFFU;
+        if (premul != 0) {
+            r = (r * a + 127U) / 255U;
+            g = (g * a + 127U) / 255U;
+            b = (b * a + 127U) / 255U;
+        }
+        int32_t base = off + (int32_t)(i * 4ULL);
+        (void)r4_set8(out_h, base + 0, (int32_t)b);
+        (void)r4_set8(out_h, base + 1, (int32_t)g);
+        (void)r4_set8(out_h, base + 2, (int32_t)r);
+        (void)r4_set8(out_h, base + 3, (int32_t)a);
+    }
+    return (int32_t)need;
 }
 
 int32_t r4_audio_open(int32_t sample_rate, int32_t channels, int32_t flags) {

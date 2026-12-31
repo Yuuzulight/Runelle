@@ -18,6 +18,8 @@ extern fn r4_gui_event_x(win_h: Int) -> Int
 extern fn r4_gui_event_y(win_h: Int) -> Int
 extern fn r4_gui_save_ppm(win_h: Int, path_h: Int) -> Int
 extern fn r4_gui_frame_hash(win_h: Int) -> Int
+extern fn r4_gui_set_flags(win_h: Int, flags: Int) -> Int
+extern fn r4_gui_copy_bgra(win_h: Int, out_h: Int, off: Int, premul: Int) -> Int
 extern fn r4_audio_open(sample_rate: Int, channels: Int, flags: Int) -> Int
 extern fn r4_audio_push_i16(audio_h: Int, sample: Int) -> Int
 extern fn r4_audio_push_buf(audio_h: Int, samples_i32_h: Int, count: Int) -> Int
@@ -28,6 +30,9 @@ extern fn r4_audio_close(audio_h: Int) -> Int
 // Window & audio mode flags
 export const GUI_FLAG_WINDOWED: Int = 0
 export const GUI_FLAG_HEADLESS: Int = 1
+export const GUI_WIN_BORDERLESS: Int = 1
+export const GUI_WIN_TRANSPARENT: Int = 2
+export const GUI_WIN_ALWAYS_ON_TOP: Int = 4
 export const AUDIO_FLAG_DEFAULT: Int = 0
 export const AUDIO_FLAG_HEADLESS: Int = 1
 
@@ -112,6 +117,16 @@ export fn gui_save_ppm(win_h: Int, path_h: Int) -> Int {
 
 export fn gui_frame_hash(win_h: Int) -> Int {
   return r4_gui_frame_hash(win_h)
+}
+
+export fn gui_set_flags(win_h: Int, flags: Int) -> Int {
+  geis flags >= 0 && flags <= 7
+  return r4_gui_set_flags(win_h, flags)
+}
+
+export fn gui_copy_bgra(win_h: Int, out_h: Int, off: Int, premul: Int) -> Int {
+  geis off >= 0
+  return r4_gui_copy_bgra(win_h, out_h, off, premul)
 }
 
 // --- 2D Drawing Helpers (Clip-Safe) ---

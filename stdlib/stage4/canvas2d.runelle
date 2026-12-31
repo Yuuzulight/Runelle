@@ -1,0 +1,796 @@
+// Runelle Stage-4 Standard Library: Pure-Runelle 2D Software Canvas
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// RGBA byte buffer layout (row-major, 4 bytes/pixel [R, G, B, A]), directly
+// compatible with png_encode_rgba(c2d_pixels(cv), c2d_width(cv), c2d_height(cv)).
+// Colors use 0xRRGGBBAA packing. All alpha compositing uses premultiplied alpha.
+module canvas2d
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// ============================================================================
+// Internal Helpers (prefix: c2d_i_)
+// ============================================================================
+
+//@pure
+fn c2d_i_clamp(v: Int, lo: Int, hi: Int) -> Int {
+  if v < lo { return lo }
+  if v > hi { return hi }
+  return v
+}
+
+//@pure
+fn c2d_i_u32_lt(a: Int, b: Int) -> Int {
+  let ax = a ^ 0x80000000
+  let bx = b ^ 0x80000000
+  if ax < bx { return 1 }
+  return 0
+}
+
+//@pure
+fn c2d_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+//@pure
+fn c2d_i_u32_sub(a: Int, b: Int) -> Int {
+  return c2d_i_u32_add(c2d_i_u32_add(a, b ^ 0xffffffff), 1)
+}
+
+//@pure
+fn c2d_i_u32_neg(a: Int) -> Int {
+  return c2d_i_u32_add(a ^ 0xffffffff, 1)
+}
+
+// Wrapping low 32-bit unsigned multiply using 8-bit limbs (max term <= 261124).
+//@pure
+fn c2d_i_u32_mul_lo(a: Int, b: Int) -> Int {
+  let a0 = a & 255
+  let a1 = shr(a, 8) & 255
+  let a2 = shr(a, 16) & 255
+  let a3 = shr(a, 24) & 255
+  let b0 = b & 255
+  let b1 = shr(b, 8) & 255
+  let b2 = shr(b, 16) & 255
+  let b3 = shr(b, 24) & 255
+
+  let c0 = a0 * b0
+  let d0 = c0 & 255
+  let c1 = a0 * b1 + a1 * b0 + shr(c0, 8)
+  let d1 = c1 & 255
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 + shr(c1, 8)
+  let d2 = c2 & 255
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + shr(c2, 8)
+  let d3 = c3 & 255
+  return d0 | (d1 << 8) | (d2 << 16) | (d3 << 24)
+}
+
+//@pure
+fn c2d_i_isqrt_u32(x: Int) -> Int {
+  let mut rem = 0
+  let mut root = 0
+  let mut i = 0
+  while i < 16 {
+    let shift = 30 - i * 2
+    rem = (rem << 2) | (shr(x, shift) & 3)
+    let cand = (root << 2) | 1
+    if c2d_i_u32_lt(rem, cand) == 0 {
+      rem = c2d_i_u32_sub(rem, cand)
+      root = (root << 1) | 1
+    } else {
+      root = root << 1
+    }
+    i = i + 1
+  }
+  return root
+}
+
+// Signed 64-bit intermediate (a * b) / d returning signed 32-bit quotient.
+// Uses 8-bit limbs so no intermediate ever triggers signed 32-bit overflow.
+//@pure
+fn c2d_i_muldiv_s32(a: Int, b: Int, d: Int) -> Int {
+  if d == 0 { return 0 }
+  let mut neg = 0
+  let mut ua = a
+  let mut ub = b
+  let mut ud = d
+  if ua < 0 { neg = neg ^ 1; ua = c2d_i_u32_neg(ua) }
+  if ub < 0 { neg = neg ^ 1; ub = c2d_i_u32_neg(ub) }
+  if ud < 0 { neg = neg ^ 1; ud = c2d_i_u32_neg(ud) }
+
+  let a0 = ua & 255
+  let a1 = shr(ua, 8) & 255
+  let a2 = shr(ua, 16) & 255
+  let a3 = shr(ua, 24) & 255
+  let b0 = ub & 255
+  let b1 = shr(ub, 8) & 255
+  let b2 = shr(ub, 16) & 255
+  let b3 = shr(ub, 24) & 255
+
+  let c0 = a0 * b0
+  let d0 = c0 & 255
+  let c1 = a0 * b1 + a1 * b0 + shr(c0, 8)
+  let d1 = c1 & 255
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 + shr(c1, 8)
+  let d2 = c2 & 255
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + shr(c2, 8)
+  let d3 = c3 & 255
+  let c4 = a1 * b3 + a2 * b2 + a3 * b1 + shr(c3, 8)
+  let d4 = c4 & 255
+  let c5 = a2 * b3 + a3 * b2 + shr(c4, 8)
+  let d5 = c5 & 255
+  let c6 = a3 * b3 + shr(c5, 8)
+  let d6 = c6 & 255
+  let d7 = shr(c6, 8) & 255
+
+  let lo = d0 | (d1 << 8) | (d2 << 16) | (d3 << 24)
+  let hi = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24)
+
+  let mut r = 0
+  let mut q = 0
+  let mut i = 63
+  while i >= 0 {
+    let bit = if i >= 32 { shr(hi, i - 32) & 1 } else { shr(lo, i) & 1 }
+    let r_ov = shr(r, 31) & 1
+    r = (r << 1) | bit
+    if r_ov != 0 || c2d_i_u32_lt(r, ud) == 0 {
+      r = c2d_i_u32_sub(r, ud)
+      if i < 32 { q = q | (1 << i) }
+    }
+    i = i - 1
+  }
+  if neg != 0 { return c2d_i_u32_neg(q) }
+  return q
+}
+
+//@pure
+fn c2d_i_q16_mul(a: Int, b: Int) -> Int {
+  let mut neg = 0
+  let mut ua = a
+  let mut ub = b
+  if ua < 0 { neg = neg ^ 1; ua = c2d_i_u32_neg(ua) }
+  if ub < 0 { neg = neg ^ 1; ub = c2d_i_u32_neg(ub) }
+
+  let a0 = ua & 255
+  let a1 = shr(ua, 8) & 255
+  let a2 = shr(ua, 16) & 255
+  let a3 = shr(ua, 24) & 255
+  let b0 = ub & 255
+  let b1 = shr(ub, 8) & 255
+  let b2 = shr(ub, 16) & 255
+  let b3 = shr(ub, 24) & 255
+
+  let c0 = a0 * b0
+  let c1 = a0 * b1 + a1 * b0 + shr(c0, 8)
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 + shr(c1, 8)
+  let d2 = c2 & 255
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + shr(c2, 8)
+  let d3 = c3 & 255
+  let c4 = a1 * b3 + a2 * b2 + a3 * b1 + shr(c3, 8)
+  let d4 = c4 & 255
+  let c5 = a2 * b3 + a3 * b2 + shr(c4, 8)
+  let d5 = c5 & 255
+  let acc = d2 | (d3 << 8) | (d4 << 16) | (d5 << 24)
+  if neg != 0 { return c2d_i_u32_neg(acc) }
+  return acc
+}
+
+//@pure
+fn c2d_i_fnv_u32(h_in: Int, v: Int) -> Int {
+  let mut h = h_in
+  let mut i = 0
+  while i < 4 {
+    let b = shr(v, i * 8) & 255
+    h = h ^ b
+    h = c2d_i_u32_mul_lo(h, 16777619)
+    i = i + 1
+  }
+  return h
+}
+
+// Composites premultiplied source rgba_p (0xRRGGBBAA) over straight RGBA pixel.
+//@needs heap
+fn c2d_i_blend_premul_at(px: Int, w: Int, h: Int, x: Int, y: Int, rgba_p: Int) -> Int {
+  if x < 0 || x >= w || y < 0 || y >= h { return 0 }
+  let sa = rgba_p & 255
+  if sa <= 0 { return 0 }
+  let sr_p = shr(rgba_p, 24) & 255
+  let sg_p = shr(rgba_p, 16) & 255
+  let sb_p = shr(rgba_p, 8) & 255
+  let off = (y * w + x) * 4
+  if sa >= 255 {
+    r4_set8(px, off + 0, c2d_i_clamp(sr_p, 0, 255))
+    r4_set8(px, off + 1, c2d_i_clamp(sg_p, 0, 255))
+    r4_set8(px, off + 2, c2d_i_clamp(sb_p, 0, 255))
+    r4_set8(px, off + 3, 255)
+    return 0
+  }
+  let dr = r4_get8(px, off + 0)
+  let dg = r4_get8(px, off + 1)
+  let db = r4_get8(px, off + 2)
+  let da = r4_get8(px, off + 3)
+  let inv_a = 255 - sa
+
+  let out_a = sa + (da * inv_a + 127) / 255
+  if out_a <= 0 {
+    r4_set8(px, off + 0, 0)
+    r4_set8(px, off + 1, 0)
+    r4_set8(px, off + 2, 0)
+    r4_set8(px, off + 3, 0)
+    return 0
+  }
+
+  let dr_p = (dr * da + 127) / 255
+  let dg_p = (dg * da + 127) / 255
+  let db_p = (db * da + 127) / 255
+  let or_p = sr_p + (dr_p * inv_a + 127) / 255
+  let og_p = sg_p + (dg_p * inv_a + 127) / 255
+  let ob_p = sb_p + (db_p * inv_a + 127) / 255
+
+  if out_a >= 255 {
+    r4_set8(px, off + 0, c2d_i_clamp(or_p, 0, 255))
+    r4_set8(px, off + 1, c2d_i_clamp(og_p, 0, 255))
+    r4_set8(px, off + 2, c2d_i_clamp(ob_p, 0, 255))
+    r4_set8(px, off + 3, 255)
+  } else {
+    let half = out_a / 2
+    r4_set8(px, off + 0, c2d_i_clamp((or_p * 255 + half) / out_a, 0, 255))
+    r4_set8(px, off + 1, c2d_i_clamp((og_p * 255 + half) / out_a, 0, 255))
+    r4_set8(px, off + 2, c2d_i_clamp((ob_p * 255 + half) / out_a, 0, 255))
+    r4_set8(px, off + 3, out_a)
+  }
+  return 0
+}
+
+//@pure
+fn c2d_i_pack_rgba(r: Int, g: Int, b: Int, a: Int) -> Int {
+  return ((c2d_i_clamp(r, 0, 255)) << 24)
+       | ((c2d_i_clamp(g, 0, 255)) << 16)
+       | ((c2d_i_clamp(b, 0, 255)) << 8)
+       | c2d_i_clamp(a, 0, 255)
+}
+
+//@needs heap
+fn c2d_i_blend_cov(px: Int, w: Int, h: Int, x: Int, y: Int, rgba: Int, cov_q8: Int) -> Int {
+  let sa = rgba & 255
+  let ea = (sa * c2d_i_clamp(cov_q8, 0, 256) + 128) / 256
+  if ea <= 0 { return 0 }
+  let sr = shr(rgba, 24) & 255
+  let sg = shr(rgba, 16) & 255
+  let sb = shr(rgba, 8) & 255
+  let rgba_p = c2d_i_pack_rgba((sr * ea + 127) / 255, (sg * ea + 127) / 255, (sb * ea + 127) / 255, ea)
+  return c2d_i_blend_premul_at(px, w, h, x, y, rgba_p)
+}
+
+// Samples texel (tx, ty) returning premultiplied channel (ch: 0=R*A, 1=G*A, 2=B*A, 3=A) in [0..255].
+//@needs heap
+fn c2d_i_tex_sample_p(tex_h: Int, tw: Int, th: Int, tx: Int, ty: Int, out_rgba: Int) -> Int {
+  let cx = c2d_i_clamp(tx, 0, tw - 1)
+  let cy = c2d_i_clamp(ty, 0, th - 1)
+  let off = (cy * tw + cx) * 4
+  let r = r4_get8(tex_h, off + 0)
+  let g = r4_get8(tex_h, off + 1)
+  let b = r4_get8(tex_h, off + 2)
+  let a = r4_get8(tex_h, off + 3)
+  r4_set32(out_rgba, 0, (r * a + 127) / 255)
+  r4_set32(out_rgba, 1, (g * a + 127) / 255)
+  r4_set32(out_rgba, 2, (b * a + 127) / 255)
+  r4_set32(out_rgba, 3, a)
+  return 0
+}
+
+// Classic 8x8 ASCII bitmap font (printable 32..126, LSB-left).
+// half=0 returns rows 0..3 packed (row0 in LSB); half=1 returns rows 4..7.
+//@pure
+fn c2d_i_glyph_half(ch: Int, half: Int) -> Int {
+  if ch == 33 { return if half == 0 { 0x183c3c18 } else { 0x00180018 } }
+  if ch == 34 { return if half == 0 { 0x00243636 } else { 0x00000000 } }
+  if ch == 35 { return if half == 0 { 0x367f3636 } else { 0x0036367f } }
+  if ch == 36 { return if half == 0 { 0x1e033e0c } else { 0x000c1f30 } }
+  if ch == 37 { return if half == 0 { 0x18336300 } else { 0x0063660c } }
+  if ch == 38 { return if half == 0 { 0x6e1c361c } else { 0x006e333b } }
+  if ch == 39 { return if half == 0 { 0x00030606 } else { 0x00000000 } }
+  if ch == 40 { return if half == 0 { 0x06060c18 } else { 0x00180c06 } }
+  if ch == 41 { return if half == 0 { 0x18180c06 } else { 0x00060c18 } }
+  if ch == 42 { return if half == 0 { 0xff3c6600 } else { 0x0000663c } }
+  if ch == 43 { return if half == 0 { 0x3f0c0c00 } else { 0x00000c0c } }
+  if ch == 44 { return if half == 0 { 0x00000000 } else { 0x060c0c00 } }
+  if ch == 45 { return if half == 0 { 0x3f000000 } else { 0x00000000 } }
+  if ch == 46 { return if half == 0 { 0x00000000 } else { 0x000c0c00 } }
+  if ch == 47 { return if half == 0 { 0x0c183060 } else { 0x00010306 } }
+  if ch == 48 { return if half == 0 { 0x7b73633e } else { 0x003e676f } }
+  if ch == 49 { return if half == 0 { 0x0c0c0e0c } else { 0x003f0c0c } }
+  if ch == 50 { return if half == 0 { 0x1c30331e } else { 0x003f3306 } }
+  if ch == 51 { return if half == 0 { 0x1c30331e } else { 0x001e3330 } }
+  if ch == 52 { return if half == 0 { 0x33363c38 } else { 0x0078307f } }
+  if ch == 53 { return if half == 0 { 0x301f033f } else { 0x001e3330 } }
+  if ch == 54 { return if half == 0 { 0x1f03061c } else { 0x001e3333 } }
+  if ch == 55 { return if half == 0 { 0x1830333f } else { 0x000c0c0c } }
+  if ch == 56 { return if half == 0 { 0x1e33331e } else { 0x001e3333 } }
+  if ch == 57 { return if half == 0 { 0x3e33331e } else { 0x000e1830 } }
+  if ch == 58 { return if half == 0 { 0x000c0c00 } else { 0x000c0c00 } }
+  if ch == 59 { return if half == 0 { 0x000c0c00 } else { 0x060c0c00 } }
+  if ch == 60 { return if half == 0 { 0x03060c18 } else { 0x00180c06 } }
+  if ch == 61 { return if half == 0 { 0x003f0000 } else { 0x00003f00 } }
+  if ch == 62 { return if half == 0 { 0x30180c06 } else { 0x00060c18 } }
+  if ch == 63 { return if half == 0 { 0x1830331e } else { 0x000c000c } }
+  if ch == 64 { return if half == 0 { 0x7b7b633e } else { 0x001e037b } }
+  if ch == 65 { return if half == 0 { 0x33331e0c } else { 0x0033333f } }
+  if ch == 66 { return if half == 0 { 0x3e66663f } else { 0x003f6666 } }
+  if ch == 67 { return if half == 0 { 0x0303663c } else { 0x003c6603 } }
+  if ch == 68 { return if half == 0 { 0x6666361f } else { 0x001f3666 } }
+  if ch == 69 { return if half == 0 { 0x1e16467f } else { 0x007f4616 } }
+  if ch == 70 { return if half == 0 { 0x1e16467f } else { 0x000f0616 } }
+  if ch == 71 { return if half == 0 { 0x0303663c } else { 0x007c6673 } }
+  if ch == 72 { return if half == 0 { 0x3f333333 } else { 0x00333333 } }
+  if ch == 73 { return if half == 0 { 0x0c0c0c1e } else { 0x001e0c0c } }
+  if ch == 74 { return if half == 0 { 0x30303078 } else { 0x001e3333 } }
+  if ch == 75 { return if half == 0 { 0x1e366667 } else { 0x00676636 } }
+  if ch == 76 { return if half == 0 { 0x0606060f } else { 0x007f6646 } }
+  if ch == 77 { return if half == 0 { 0x7f7f7763 } else { 0x0063636b } }
+  if ch == 78 { return if half == 0 { 0x7b6f6763 } else { 0x00636373 } }
+  if ch == 79 { return if half == 0 { 0x6363361c } else { 0x001c3663 } }
+  if ch == 80 { return if half == 0 { 0x3e66663f } else { 0x000f0606 } }
+  if ch == 81 { return if half == 0 { 0x3333331e } else { 0x00381e3b } }
+  if ch == 82 { return if half == 0 { 0x3e66663f } else { 0x00676636 } }
+  if ch == 83 { return if half == 0 { 0x0e07331e } else { 0x001e3338 } }
+  if ch == 84 { return if half == 0 { 0x0c0c2d3f } else { 0x001e0c0c } }
+  if ch == 85 { return if half == 0 { 0x33333333 } else { 0x003f3333 } }
+  if ch == 86 { return if half == 0 { 0x33333333 } else { 0x000c1e33 } }
+  if ch == 87 { return if half == 0 { 0x6b636363 } else { 0x0063777f } }
+  if ch == 88 { return if half == 0 { 0x1c366363 } else { 0x00636336 } }
+  if ch == 89 { return if half == 0 { 0x1e333333 } else { 0x001e0c0c } }
+  if ch == 90 { return if half == 0 { 0x1831637f } else { 0x007f664c } }
+  if ch == 91 { return if half == 0 { 0x0606061e } else { 0x001e0606 } }
+  if ch == 92 { return if half == 0 { 0x180c0603 } else { 0x00406030 } }
+  if ch == 93 { return if half == 0 { 0x1818181e } else { 0x001e1818 } }
+  if ch == 94 { return if half == 0 { 0x63361c08 } else { 0x00000000 } }
+  if ch == 95 { return if half == 0 { 0x00000000 } else { 0xff000000 } }
+  if ch == 96 { return if half == 0 { 0x00180c0c } else { 0x00000000 } }
+  if ch == 97 { return if half == 0 { 0x301e0000 } else { 0x006e333e } }
+  if ch == 98 { return if half == 0 { 0x3e060607 } else { 0x003b6666 } }
+  if ch == 99 { return if half == 0 { 0x331e0000 } else { 0x001e3303 } }
+  if ch == 100 { return if half == 0 { 0x3e303038 } else { 0x006e3333 } }
+  if ch == 101 { return if half == 0 { 0x331e0000 } else { 0x001e033f } }
+  if ch == 102 { return if half == 0 { 0x0f06361c } else { 0x000f0606 } }
+  if ch == 103 { return if half == 0 { 0x336e0000 } else { 0x1f303e33 } }
+  if ch == 104 { return if half == 0 { 0x6e360607 } else { 0x00676666 } }
+  if ch == 105 { return if half == 0 { 0x0c0e000c } else { 0x001e0c0c } }
+  if ch == 106 { return if half == 0 { 0x30300030 } else { 0x1e333330 } }
+  if ch == 107 { return if half == 0 { 0x36660607 } else { 0x0067361e } }
+  if ch == 108 { return if half == 0 { 0x0c0c0c0e } else { 0x001e0c0c } }
+  if ch == 109 { return if half == 0 { 0x7f330000 } else { 0x00636b7f } }
+  if ch == 110 { return if half == 0 { 0x331f0000 } else { 0x00333333 } }
+  if ch == 111 { return if half == 0 { 0x331e0000 } else { 0x001e3333 } }
+  if ch == 112 { return if half == 0 { 0x663b0000 } else { 0x0f063e66 } }
+  if ch == 113 { return if half == 0 { 0x336e0000 } else { 0x78303e33 } }
+  if ch == 114 { return if half == 0 { 0x6e3b0000 } else { 0x000f0666 } }
+  if ch == 115 { return if half == 0 { 0x033e0000 } else { 0x001f301e } }
+  if ch == 116 { return if half == 0 { 0x0c3e0c08 } else { 0x00182c0c } }
+  if ch == 117 { return if half == 0 { 0x33330000 } else { 0x006e3333 } }
+  if ch == 118 { return if half == 0 { 0x33330000 } else { 0x000c1e33 } }
+  if ch == 119 { return if half == 0 { 0x6b630000 } else { 0x00367f7f } }
+  if ch == 120 { return if half == 0 { 0x36630000 } else { 0x0063361c } }
+  if ch == 121 { return if half == 0 { 0x33330000 } else { 0x1f303e33 } }
+  if ch == 122 { return if half == 0 { 0x193f0000 } else { 0x003f260c } }
+  if ch == 123 { return if half == 0 { 0x070c0c38 } else { 0x00380c0c } }
+  if ch == 124 { return if half == 0 { 0x00181818 } else { 0x00181818 } }
+  if ch == 125 { return if half == 0 { 0x380c0c07 } else { 0x00070c0c } }
+  if ch == 126 { return if half == 0 { 0x00003b6e } else { 0x00000000 } }
+  return 0
+}
+
+// ============================================================================
+// Public Canvas2D API
+// Header layout (12 bytes = 3 words): [0]=width, [1]=height, [2]=pixels_h
+// ============================================================================
+
+//@needs heap
+export fn c2d_new(width: Int, height: Int) -> Int {
+  geis width > 0 && height > 0 && width <= 4096 && height <= 4096
+  let px = r4_alloc(width * height * 4)
+  let cv = r4_alloc(12)
+  r4_set32(cv, 0, width)
+  r4_set32(cv, 1, height)
+  r4_set32(cv, 2, px)
+  return cv
+}
+
+//@needs heap
+export fn c2d_free(cv: Int) -> Int {
+  r4_free(r4_get32(cv, 2))
+  r4_free(cv)
+  return 0
+}
+
+//@needs heap
+export fn c2d_width(cv: Int) -> Int {
+  return r4_get32(cv, 0)
+}
+
+//@needs heap
+export fn c2d_height(cv: Int) -> Int {
+  return r4_get32(cv, 1)
+}
+
+//@needs heap
+export fn c2d_pixels(cv: Int) -> Int {
+  return r4_get32(cv, 2)
+}
+
+//@needs heap
+export fn c2d_clear(cv: Int, rgba: Int) -> Int {
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+  let r = shr(rgba, 24) & 255
+  let g = shr(rgba, 16) & 255
+  let b = shr(rgba, 8) & 255
+  let a = rgba & 255
+  let npix = w * h
+  let mut i = 0
+  while i < npix {
+    let off = i * 4
+    r4_set8(px, off + 0, r)
+    r4_set8(px, off + 1, g)
+    r4_set8(px, off + 2, b)
+    r4_set8(px, off + 3, a)
+    i = i + 1
+  }
+  return 0
+}
+
+//@needs heap
+export fn c2d_blend_pixel(cv: Int, x: Int, y: Int, rgba: Int) -> Int {
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+  let sr = shr(rgba, 24) & 255
+  let sg = shr(rgba, 16) & 255
+  let sb = shr(rgba, 8) & 255
+  let sa = rgba & 255
+  let rgba_p = c2d_i_pack_rgba((sr * sa + 127) / 255, (sg * sa + 127) / 255, (sb * sa + 127) / 255, sa)
+  return c2d_i_blend_premul_at(px, w, h, x, y, rgba_p)
+}
+
+//@needs heap
+export fn c2d_fill_rect(cv: Int, x: Int, y: Int, rw: Int, rh: Int, rgba: Int) -> Int {
+  geis rw >= 0 && rh >= 0
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+  let x0 = c2d_i_clamp(x, 0, w)
+  let y0 = c2d_i_clamp(y, 0, h)
+  let x1 = c2d_i_clamp(x + rw, 0, w)
+  let y1 = c2d_i_clamp(y + rh, 0, h)
+  let sr = shr(rgba, 24) & 255
+  let sg = shr(rgba, 16) & 255
+  let sb = shr(rgba, 8) & 255
+  let sa = rgba & 255
+  let rgba_p = c2d_i_pack_rgba((sr * sa + 127) / 255, (sg * sa + 127) / 255, (sb * sa + 127) / 255, sa)
+  let mut py = y0
+  while py < y1 {
+    let mut px_i = x0
+    while px_i < x1 {
+      c2d_i_blend_premul_at(px, w, h, px_i, py, rgba_p)
+      px_i = px_i + 1
+    }
+    py = py + 1
+  }
+  return 0
+}
+
+// Anti-aliased filled rounded rectangle using integer Q4 signed-distance coverage.
+//@needs heap
+export fn c2d_fill_round_rect(cv: Int, x: Int, y: Int, rw: Int, rh: Int, radius: Int, rgba: Int) -> Int {
+  geis rw >= 0 && rh >= 0 && radius >= 0
+  if rw == 0 || rh == 0 { return 0 }
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+  let mut rad = radius
+  let max_r = if rw < rh { rw / 2 } else { rh / 2 }
+  if rad > max_r { rad = max_r }
+  if rad == 0 { return c2d_fill_rect(cv, x, y, rw, rh, rgba) }
+
+  let x0 = c2d_i_clamp(x, 0, w)
+  let y0 = c2d_i_clamp(y, 0, h)
+  let x1 = c2d_i_clamp(x + rw, 0, w)
+  let y1 = c2d_i_clamp(y + rh, 0, h)
+
+  // Compute signed distance in Q4 (16 units = 1 px) to keep squares well inside Int32
+  let r_q4 = rad * 16
+  let left_c = (x + rad) * 16
+  let right_c = (x + rw - rad) * 16
+  let top_c = (y + rad) * 16
+  let bot_c = (y + rh - rad) * 16
+
+  let mut py = y0
+  while py < y1 {
+    let sy = py * 16 + 8
+    let mut dy = 0
+    if sy < top_c {
+      dy = top_c - sy
+    } else if sy > bot_c {
+      dy = sy - bot_c
+    }
+    let mut px_i = x0
+    while px_i < x1 {
+      let sx = px_i * 16 + 8
+      let mut dx = 0
+      if sx < left_c {
+        dx = left_c - sx
+      } else if sx > right_c {
+        dx = sx - right_c
+      }
+      if dx == 0 || dy == 0 {
+        c2d_i_blend_cov(px, w, h, px_i, py, rgba, 256)
+      } else {
+        let dist_q4 = c2d_i_isqrt_u32(dx * dx + dy * dy)
+        let diff_q4 = r_q4 + 8 - dist_q4
+        if diff_q4 > 0 {
+          let cov_q8 = c2d_i_clamp(diff_q4 * 16, 0, 256)
+          c2d_i_blend_cov(px, w, h, px_i, py, rgba, cov_q8)
+        }
+      }
+      px_i = px_i + 1
+    }
+    py = py + 1
+  }
+  return 0
+}
+
+// Xiaolin Wu anti-aliased line in Q8 fixed-point (clip-safe).
+//@needs heap
+export fn c2d_draw_line_aa(cv: Int, x0_in: Int, y0_in: Int, x1_in: Int, y1_in: Int, rgba: Int) -> Int {
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+
+  let mut x0 = x0_in
+  let mut y0 = y0_in
+  let mut x1 = x1_in
+  let mut y1 = y1_in
+  let adx = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+  let ady = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+  if adx == 0 && ady == 0 {
+    return c2d_i_blend_cov(px, w, h, x0, y0, rgba, 256)
+  }
+
+  let steep = if ady > adx { 1 } else { 0 }
+  if steep != 0 {
+    let t0 = x0; x0 = y0; y0 = t0
+    let t1 = x1; x1 = y1; y1 = t1
+  }
+  if x0 > x1 {
+    let tx = x0; x0 = x1; x1 = tx
+    let ty = y0; y0 = y1; y1 = ty
+  }
+
+  let dx = x1 - x0
+  let dy = y1 - y0
+  let grad_q8 = c2d_i_muldiv_s32(dy, 256, dx)
+  let mut inter_y = y0 * 256
+  let mut xi = x0
+  while xi <= x1 {
+    let iy = if inter_y >= 0 { inter_y / 256 } else { -(((0 - inter_y) + 255) / 256) }
+    let frac = inter_y - iy * 256
+    let c0 = 256 - frac
+    let c1 = frac
+    if steep != 0 {
+      c2d_i_blend_cov(px, w, h, iy, xi, rgba, c0)
+      c2d_i_blend_cov(px, w, h, iy + 1, xi, rgba, c1)
+    } else {
+      c2d_i_blend_cov(px, w, h, xi, iy, rgba, c0)
+      c2d_i_blend_cov(px, w, h, xi, iy + 1, rgba, c1)
+    }
+    inter_y = inter_y + grad_q8
+    xi = xi + 1
+  }
+  return 0
+}
+
+// Barycentric textured triangle rasterizer with bilinear premultiplied texture
+// sampling and Porter-Duff premultiplied-alpha compositing.
+// verts_h is a 12-word (48-byte) Int32 buffer holding 3 vertices:
+//   [x0, y0, u0_q16, v0_q16, x1, y1, u1_q16, v1_q16, x2, y2, u2_q16, v2_q16]
+// UVs are Q16.16 in [0..65536] mapping to [0..tex_w-1] x [0..tex_h-1].
+// Pass tint_rgba = 0xffffffff for untinted sampling.
+//@needs heap
+export fn c2d_fill_triangle_tex(
+  cv: Int,
+  verts_h: Int,
+  tex_rgba_h: Int,
+  tex_w: Int,
+  tex_h: Int,
+  tint_rgba: Int
+) -> Int {
+  geis tex_w > 0 && tex_h > 0
+  if r4_len(verts_h) < 48 { return -1 }
+  if r4_len(tex_rgba_h) < tex_w * tex_h * 4 { return -1 }
+
+  let x0 = r4_get32(verts_h, 0)
+  let y0 = r4_get32(verts_h, 1)
+  let u0_q16 = r4_get32(verts_h, 2)
+  let v0_q16 = r4_get32(verts_h, 3)
+  let x1 = r4_get32(verts_h, 4)
+  let y1 = r4_get32(verts_h, 5)
+  let u1_q16 = r4_get32(verts_h, 6)
+  let v1_q16 = r4_get32(verts_h, 7)
+  let x2 = r4_get32(verts_h, 8)
+  let y2 = r4_get32(verts_h, 9)
+  let u2_q16 = r4_get32(verts_h, 10)
+  let v2_q16 = r4_get32(verts_h, 11)
+
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+
+  let mut area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+  if area == 0 { return 0 }
+  let flip = if area < 0 { 1 } else { 0 }
+  if flip != 0 { area = 0 - area }
+
+  let mut min_x = x0
+  if x1 < min_x { min_x = x1 }
+  if x2 < min_x { min_x = x2 }
+  let mut max_x = x0
+  if x1 > max_x { max_x = x1 }
+  if x2 > max_x { max_x = x2 }
+  let mut min_y = y0
+  if y1 < min_y { min_y = y1 }
+  if y2 < min_y { min_y = y2 }
+  let mut max_y = y0
+  if y1 > max_y { max_y = y1 }
+  if y2 > max_y { max_y = y2 }
+
+  min_x = c2d_i_clamp(min_x, 0, w - 1)
+  max_x = c2d_i_clamp(max_x, 0, w - 1)
+  min_y = c2d_i_clamp(min_y, 0, h - 1)
+  max_y = c2d_i_clamp(max_y, 0, h - 1)
+  if min_x > max_x || min_y > max_y { return 0 }
+
+  let tr = shr(tint_rgba, 24) & 255
+  let tg = shr(tint_rgba, 16) & 255
+  let tb = shr(tint_rgba, 8) & 255
+  let ta = tint_rgba & 255
+
+  let t00 = r4_alloc(16)
+  let t10 = r4_alloc(16)
+  let t01 = r4_alloc(16)
+  let t11 = r4_alloc(16)
+
+  let max_tx_q16 = (tex_w - 1) * 65536
+  let max_ty_q16 = (tex_h - 1) * 65536
+
+  let mut py = min_y
+  while py <= max_y {
+    let mut px_i = min_x
+    while px_i <= max_x {
+      let mut w0 = (x2 - x1) * (py - y1) - (y2 - y1) * (px_i - x1)
+      let mut w1 = (x0 - x2) * (py - y2) - (y0 - y2) * (px_i - x2)
+      let mut w2 = (x1 - x0) * (py - y0) - (y1 - y0) * (px_i - x0)
+      if flip != 0 {
+        w0 = 0 - w0
+        w1 = 0 - w1
+        w2 = 0 - w2
+      }
+      if w0 >= 0 && w1 >= 0 && w2 >= 0 {
+        let u_q16 = c2d_i_muldiv_s32(w0, u0_q16, area)
+                  + c2d_i_muldiv_s32(w1, u1_q16, area)
+                  + c2d_i_muldiv_s32(w2, u2_q16, area)
+        let v_q16 = c2d_i_muldiv_s32(w0, v0_q16, area)
+                  + c2d_i_muldiv_s32(w1, v1_q16, area)
+                  + c2d_i_muldiv_s32(w2, v2_q16, area)
+
+        let sx_q16 = c2d_i_clamp(c2d_i_q16_mul(c2d_i_clamp(u_q16, 0, 65536), max_tx_q16), 0, max_tx_q16)
+        let sy_q16 = c2d_i_clamp(c2d_i_q16_mul(c2d_i_clamp(v_q16, 0, 65536), max_ty_q16), 0, max_ty_q16)
+
+        let tx0 = shr(sx_q16, 16)
+        let ty0 = shr(sy_q16, 16)
+        let fx = shr(sx_q16 & 65535, 8) // 0..255
+        let fy = shr(sy_q16 & 65535, 8) // 0..255
+        let ifx = 256 - fx
+        let ify = 256 - fy
+
+        c2d_i_tex_sample_p(tex_rgba_h, tex_w, tex_h, tx0, ty0, t00)
+        c2d_i_tex_sample_p(tex_rgba_h, tex_w, tex_h, tx0 + 1, ty0, t10)
+        c2d_i_tex_sample_p(tex_rgba_h, tex_w, tex_h, tx0, ty0 + 1, t01)
+        c2d_i_tex_sample_p(tex_rgba_h, tex_w, tex_h, tx0 + 1, ty0 + 1, t11)
+
+        let w00 = ifx * ify
+        let w10 = fx * ify
+        let w01 = ifx * fy
+        let w11 = fx * fy
+
+        let pr_raw = (r4_get32(t00, 0) * w00 + r4_get32(t10, 0) * w10 + r4_get32(t01, 0) * w01 + r4_get32(t11, 0) * w11 + 32768) / 65536
+        let pg_raw = (r4_get32(t00, 1) * w00 + r4_get32(t10, 1) * w10 + r4_get32(t01, 1) * w01 + r4_get32(t11, 1) * w11 + 32768) / 65536
+        let pb_raw = (r4_get32(t00, 2) * w00 + r4_get32(t10, 2) * w10 + r4_get32(t01, 2) * w01 + r4_get32(t11, 2) * w11 + 32768) / 65536
+        let pa_raw = (r4_get32(t00, 3) * w00 + r4_get32(t10, 3) * w10 + r4_get32(t01, 3) * w01 + r4_get32(t11, 3) * w11 + 32768) / 65536
+
+        // Multiply premultiplied sample by straight tint RGBA (preserving premul invariant)
+        let pr = (pr_raw * tr * ta + 32512) / 65025
+        let pg = (pg_raw * tg * ta + 32512) / 65025
+        let pb = (pb_raw * tb * ta + 32512) / 65025
+        let pa = (pa_raw * ta + 127) / 255
+        c2d_i_blend_premul_at(px, w, h, px_i, py, c2d_i_pack_rgba(pr, pg, pb, pa))
+      }
+      px_i = px_i + 1
+    }
+    py = py + 1
+  }
+
+  r4_free(t11)
+  r4_free(t01)
+  r4_free(t10)
+  r4_free(t00)
+  return 0
+}
+
+// Draws ASCII text using the built-in 8x8 bitmap font with integer scale >= 1.
+//@needs heap
+export fn c2d_draw_text8(cv: Int, x: Int, y: Int, text_h: Int, rgba: Int, scale: Int) -> Int {
+  geis scale >= 1
+  let n = r4_len(text_h)
+  let mut cx = x
+  let mut cy = y
+  let adv = 8 * scale
+  let mut i = 0
+  while i < n {
+    let ch = r4_get8(text_h, i)
+    if ch == 10 {
+      cx = x
+      cy = cy + adv
+    } else {
+      if ch >= 33 && ch <= 126 {
+        let g_lo = c2d_i_glyph_half(ch, 0)
+        let g_hi = c2d_i_glyph_half(ch, 1)
+        let mut row = 0
+        while row < 8 {
+          let row_byte = if row < 4 { shr(g_lo, row * 8) & 255 } else { shr(g_hi, (row - 4) * 8) & 255 }
+          if row_byte != 0 {
+            let mut col = 0
+            while col < 8 {
+              if (shr(row_byte, col) & 1) != 0 {
+                c2d_fill_rect(cv, cx + col * scale, cy + row * scale, scale, scale, rgba)
+              }
+              col = col + 1
+            }
+          }
+          row = row + 1
+        }
+      }
+      cx = cx + adv
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Deterministic 32-bit FNV-1a hash over width (LE4), height (LE4), and all RGBA bytes.
+//@needs heap
+export fn c2d_hash(cv: Int) -> Int {
+  let w = r4_get32(cv, 0)
+  let h = r4_get32(cv, 1)
+  let px = r4_get32(cv, 2)
+  let mut acc = 0x811c9dc5
+  acc = c2d_i_fnv_u32(acc, w)
+  acc = c2d_i_fnv_u32(acc, h)
+  let total = w * h * 4
+  let mut i = 0
+  while i < total {
+    acc = acc ^ r4_get8(px, i)
+    acc = c2d_i_u32_mul_lo(acc, 16777619)
+    i = i + 1
+  }
+  return acc
+}

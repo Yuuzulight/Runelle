@@ -1,0 +1,1215 @@
+// Runelle Stage-4 Standard Library: Pure-Runelle PNG Encoder & Decoder
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports, zero leaks).
+// Full RFC 2083 / ISO 15948 PNG + RFC 1950 zlib + RFC 1951 DEFLATE/INFLATE:
+//   - PNG signature, IHDR / multiple IDAT / benign ancillary chunks / IEND
+//   - IEEE 802.3 CRC-32 validation on every chunk + RFC 1950 Adler-32 validation
+//   - DEFLATE compressor: LZ77 hash-chain + Fixed Huffman (BTYPE=01), stored fallback (BTYPE=00)
+//   - INFLATE decompressor: stored (00), fixed (01), and dynamic Huffman (10)
+//     incl. code-length ops 16/17/18 and overlapping back-references
+//   - All 5 scanline filters: None (0), Sub (1), Up (2), Average (3), Paeth (4)
+//     with adaptive minimum-SAD filter selection on encode
+//   - Decodes 8-bit non-interlaced Gray (0), RGB (2), GrayAlpha (4), RGBA (6) -> RGBA.
+module png
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// ============================================================================
+// Internal Byte Order, CRC-32 & Adler-32 Helpers (prefix: png_i_)
+// ============================================================================
+
+//@needs heap
+fn png_i_read_be32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+//@needs heap
+fn png_i_write_be32(h: Int, off: Int, val: Int) -> Int {
+  r4_set8(h, off + 0, shr(val, 24) & 255)
+  r4_set8(h, off + 1, shr(val, 16) & 255)
+  r4_set8(h, off + 2, shr(val, 8) & 255)
+  r4_set8(h, off + 3, val & 255)
+  return 0
+}
+
+//@needs heap
+fn png_i_crc_table() -> Int {
+  let tbl = r4_alloc(1024)
+  let mut i = 0
+  while i < 256 {
+    let mut c = i
+    let mut j = 0
+    while j < 8 {
+      if (c & 1) != 0 {
+        c = shr(c, 1) ^ 0xedb88320
+      } else {
+        c = shr(c, 1)
+      }
+      j = j + 1
+    }
+    r4_set32(tbl, i, c)
+    i = i + 1
+  }
+  return tbl
+}
+
+//@needs heap
+fn png_i_crc32_slice(data_h: Int, off: Int, nbytes: Int) -> Int {
+  let tbl = png_i_crc_table()
+  let mut c = 0xffffffff
+  let end_off = off + nbytes
+  let mut i = off
+  while i < end_off {
+    let idx = (c ^ r4_get8(data_h, i)) & 255
+    c = r4_get32(tbl, idx) ^ shr(c, 8)
+    i = i + 1
+  }
+  r4_free(tbl)
+  return c ^ 0xffffffff
+}
+
+//@needs heap
+fn png_i_adler32(data_h: Int, off: Int, nbytes: Int) -> Int {
+  let mut s1 = 1
+  let mut s2 = 0
+  let end_off = off + nbytes
+  let mut i = off
+  while i < end_off {
+    s1 = (s1 + r4_get8(data_h, i)) % 65521
+    s2 = (s2 + s1) % 65521
+    i = i + 1
+  }
+  return (s2 << 16) | s1
+}
+
+// ============================================================================
+// Internal RFC 1951 Tables, Bit Writer & DEFLATE Compressor
+// ============================================================================
+
+//@pure
+fn png_i_bit_rev(code: Int, nbits: Int) -> Int {
+  let mut res = 0
+  let mut c = code
+  let mut i = 0
+  while i < nbits {
+    res = (res << 1) | (c & 1)
+    c = shr(c, 1)
+    i = i + 1
+  }
+  return res
+}
+
+//@pure
+fn png_i_len_base(sym: Int) -> Int {
+  if sym == 257 { return 3 }
+  if sym == 258 { return 4 }
+  if sym == 259 { return 5 }
+  if sym == 260 { return 6 }
+  if sym == 261 { return 7 }
+  if sym == 262 { return 8 }
+  if sym == 263 { return 9 }
+  if sym == 264 { return 10 }
+  if sym == 265 { return 11 }
+  if sym == 266 { return 13 }
+  if sym == 267 { return 15 }
+  if sym == 268 { return 17 }
+  if sym == 269 { return 19 }
+  if sym == 270 { return 23 }
+  if sym == 271 { return 27 }
+  if sym == 272 { return 31 }
+  if sym == 273 { return 35 }
+  if sym == 274 { return 43 }
+  if sym == 275 { return 51 }
+  if sym == 276 { return 59 }
+  if sym == 277 { return 67 }
+  if sym == 278 { return 83 }
+  if sym == 279 { return 99 }
+  if sym == 280 { return 115 }
+  if sym == 281 { return 131 }
+  if sym == 282 { return 163 }
+  if sym == 283 { return 195 }
+  if sym == 284 { return 227 }
+  if sym == 285 { return 258 }
+  return 0
+}
+
+//@pure
+fn png_i_len_extra(sym: Int) -> Int {
+  if sym <= 264 { return 0 }
+  if sym == 285 { return 0 }
+  return (sym - 261) / 4
+}
+
+//@pure
+fn png_i_dist_base(sym: Int) -> Int {
+  if sym == 0 { return 1 }
+  if sym == 1 { return 2 }
+  if sym == 2 { return 3 }
+  if sym == 3 { return 4 }
+  if sym == 4 { return 5 }
+  if sym == 5 { return 7 }
+  if sym == 6 { return 9 }
+  if sym == 7 { return 13 }
+  if sym == 8 { return 17 }
+  if sym == 9 { return 25 }
+  if sym == 10 { return 33 }
+  if sym == 11 { return 49 }
+  if sym == 12 { return 65 }
+  if sym == 13 { return 97 }
+  if sym == 14 { return 129 }
+  if sym == 15 { return 193 }
+  if sym == 16 { return 257 }
+  if sym == 17 { return 385 }
+  if sym == 18 { return 513 }
+  if sym == 19 { return 769 }
+  if sym == 20 { return 1025 }
+  if sym == 21 { return 1537 }
+  if sym == 22 { return 2049 }
+  if sym == 23 { return 3073 }
+  if sym == 24 { return 4097 }
+  if sym == 25 { return 6145 }
+  if sym == 26 { return 8193 }
+  if sym == 27 { return 12289 }
+  if sym == 28 { return 16385 }
+  if sym == 29 { return 24577 }
+  return 0
+}
+
+//@pure
+fn png_i_dist_extra(sym: Int) -> Int {
+  if sym <= 3 { return 0 }
+  return (sym - 2) / 2
+}
+
+//@pure
+fn png_i_cl_order(i: Int) -> Int {
+  if i == 0 { return 16 }
+  if i == 1 { return 17 }
+  if i == 2 { return 18 }
+  if i == 3 { return 0 }
+  if i == 4 { return 8 }
+  if i == 5 { return 7 }
+  if i == 6 { return 9 }
+  if i == 7 { return 6 }
+  if i == 8 { return 10 }
+  if i == 9 { return 5 }
+  if i == 10 { return 11 }
+  if i == 11 { return 4 }
+  if i == 12 { return 12 }
+  if i == 13 { return 3 }
+  if i == 14 { return 13 }
+  if i == 15 { return 2 }
+  if i == 16 { return 14 }
+  if i == 17 { return 1 }
+  return 15
+}
+
+//@needs heap
+fn png_i_bw_new(init_cap: Int) -> Int {
+  let cap = if init_cap < 32 { 32 } else { init_cap }
+  let ws = r4_alloc(20)
+  r4_set32(ws, 0, r4_alloc(cap))
+  r4_set32(ws, 1, 0)
+  r4_set32(ws, 2, cap)
+  r4_set32(ws, 3, 0)
+  r4_set32(ws, 4, 0)
+  return ws
+}
+
+//@needs heap
+fn png_i_bw_reserve(ws: Int, extra: Int) -> Int {
+  let n = r4_get32(ws, 1)
+  let mut cap = r4_get32(ws, 2)
+  let need = n + extra
+  if need <= cap { return 0 }
+  while cap < need {
+    cap = if cap > 536870912 { need } else { cap * 2 }
+  }
+  r4_set32(ws, 0, r4_realloc(r4_get32(ws, 0), cap))
+  r4_set32(ws, 2, cap)
+  return 0
+}
+
+//@needs heap
+fn png_i_bw_byte(ws: Int, b: Int) -> Int {
+  let n = r4_get32(ws, 1)
+  if n >= r4_get32(ws, 2) {
+    png_i_bw_reserve(ws, 1)
+  }
+  r4_set8(r4_get32(ws, 0), n, b & 255)
+  r4_set32(ws, 1, n + 1)
+  return 0
+}
+
+//@needs heap
+fn png_i_bw_put(ws: Int, val: Int, nbits: Int) -> Int {
+  if nbits <= 0 { return 0 }
+  let mut bb = r4_get32(ws, 3)
+  let mut bc = r4_get32(ws, 4)
+  let mask = (1 << nbits) - 1
+  bb = bb | ((val & mask) << bc)
+  bc = bc + nbits
+  while bc >= 8 {
+    png_i_bw_byte(ws, bb & 255)
+    bb = shr(bb, 8)
+    bc = bc - 8
+  }
+  r4_set32(ws, 3, bb)
+  r4_set32(ws, 4, bc)
+  return 0
+}
+
+//@needs heap
+fn png_i_bw_flush(ws: Int) -> Int {
+  let bc = r4_get32(ws, 4)
+  if bc > 0 {
+    png_i_bw_byte(ws, r4_get32(ws, 3) & 255)
+    r4_set32(ws, 3, 0)
+    r4_set32(ws, 4, 0)
+  }
+  return 0
+}
+
+//@needs heap
+fn png_i_bw_finish(ws: Int) -> Int {
+  png_i_bw_flush(ws)
+  let out_h = r4_get32(ws, 0)
+  let n = r4_get32(ws, 1)
+  let trimmed = r4_realloc(out_h, n)
+  r4_free(ws)
+  return trimmed
+}
+
+//@needs heap
+fn png_i_bw_discard(ws: Int) -> Int {
+  r4_free(r4_get32(ws, 0))
+  r4_free(ws)
+  return 0
+}
+
+//@needs heap
+fn png_i_emit_fixed_lit(ws: Int, sym: Int) -> Int {
+  if sym <= 143 { return png_i_bw_put(ws, png_i_bit_rev(48 + sym, 8), 8) }
+  if sym <= 255 { return png_i_bw_put(ws, png_i_bit_rev(400 + (sym - 144), 9), 9) }
+  if sym <= 279 { return png_i_bw_put(ws, png_i_bit_rev(sym - 256, 7), 7) }
+  return png_i_bw_put(ws, png_i_bit_rev(192 + (sym - 280), 8), 8)
+}
+
+//@needs heap
+fn png_i_emit_match(ws: Int, mlen: Int, mdist: Int) -> Int {
+  let mut lsym = 285
+  if mlen < 258 {
+    let mut s = 257
+    while s < 285 {
+      if mlen >= png_i_len_base(s) && mlen < png_i_len_base(s + 1) {
+        lsym = s
+        break
+      }
+      s = s + 1
+    }
+  }
+  png_i_emit_fixed_lit(ws, lsym)
+  let le = png_i_len_extra(lsym)
+  if le > 0 { png_i_bw_put(ws, mlen - png_i_len_base(lsym), le) }
+  let mut dsym = 29
+  let mut d = 0
+  while d < 29 {
+    if mdist >= png_i_dist_base(d) && mdist < png_i_dist_base(d + 1) {
+      dsym = d
+      break
+    }
+    d = d + 1
+  }
+  png_i_bw_put(ws, png_i_bit_rev(dsym, 5), 5)
+  let de = png_i_dist_extra(dsym)
+  if de > 0 { png_i_bw_put(ws, mdist - png_i_dist_base(dsym), de) }
+  return 0
+}
+
+//@needs heap
+fn png_i_hash3(data_h: Int, pos: Int) -> Int {
+  let b0 = r4_get8(data_h, pos)
+  let b1 = r4_get8(data_h, pos + 1)
+  let b2 = r4_get8(data_h, pos + 2)
+  return ((b0 << 8) ^ (b1 << 4) ^ b2 ^ shr(b0, 2)) & 16383
+}
+
+//@needs heap
+fn png_i_deflate_stored(data_h: Int, n: Int) -> Int {
+  let chunks = if n == 0 { 1 } else { (n + 65534) / 65535 }
+  let out = r4_alloc(n + chunks * 5)
+  let mut src_pos = 0
+  let mut dst_pos = 0
+  let mut done = 0
+  while done == 0 {
+    let rem = n - src_pos
+    let blk = if rem > 65535 { 65535 } else { rem }
+    let bfinal = if src_pos + blk >= n { 1 } else { 0 }
+    r4_set8(out, dst_pos, bfinal)
+    r4_set8(out, dst_pos + 1, blk & 255)
+    r4_set8(out, dst_pos + 2, shr(blk, 8) & 255)
+    let nlen = blk ^ 0xffff
+    r4_set8(out, dst_pos + 3, nlen & 255)
+    r4_set8(out, dst_pos + 4, shr(nlen, 8) & 255)
+    dst_pos = dst_pos + 5
+    if blk > 0 {
+      r4_copy(out, dst_pos, data_h, src_pos, blk)
+      src_pos = src_pos + blk
+      dst_pos = dst_pos + blk
+    }
+    if bfinal != 0 { done = 1 }
+  }
+  return out
+}
+
+//@needs heap
+fn png_i_find_match(data_h: Int, n: Int, pos: Int, head_h: Int, prev_h: Int, out_pair: Int) -> Int {
+  let h = png_i_hash3(data_h, pos)
+  let mut cand = r4_get32(head_h, h)
+  r4_set32(prev_h, pos & 32767, cand)
+  r4_set32(head_h, h, pos + 1)
+  let mut max_len = n - pos
+  if max_len > 258 { max_len = 258 }
+  let mut best_len = 0
+  let mut best_dist = 0
+  let mut steps = 0
+  while cand > 0 && steps < 32 {
+    let cpos = cand - 1
+    let dist = pos - cpos
+    if dist <= 0 || dist > 32768 { break }
+    let mut k = 0
+    while k < max_len && r4_get8(data_h, cpos + k) == r4_get8(data_h, pos + k) {
+      k = k + 1
+    }
+    if k > best_len && k >= 3 {
+      best_len = k
+      best_dist = dist
+      if best_len == max_len { break }
+    }
+    if dist == 32768 { break }
+    cand = r4_get32(prev_h, cpos & 32767)
+    steps = steps + 1
+  }
+  r4_set32(out_pair, 0, best_len)
+  r4_set32(out_pair, 1, best_dist)
+  return 0
+}
+
+//@needs heap
+fn png_i_zlib_compress(data_h: Int) -> Int {
+  let n = r4_len(data_h)
+  let mut defl = 0
+  if n == 0 {
+    defl = r4_alloc(2)
+    r4_set8(defl, 0, 3)
+    r4_set8(defl, 1, 0)
+  } else {
+    let ws = png_i_bw_new(if n < 64 { 64 } else { n + 16 })
+    png_i_bw_put(ws, 1, 1)
+    png_i_bw_put(ws, 1, 2)
+    let head_h = r4_alloc(65536)
+    let prev_h = r4_alloc(131072)
+    let pair = r4_alloc(8)
+    let mut pos = 0
+    while pos < n {
+      if pos + 2 < n {
+        png_i_find_match(data_h, n, pos, head_h, prev_h, pair)
+        let mlen = r4_get32(pair, 0)
+        let mdist = r4_get32(pair, 1)
+        if mlen >= 3 {
+          png_i_emit_match(ws, mlen, mdist)
+          let mut s = 1
+          while s < mlen {
+            let sp = pos + s
+            if sp + 2 < n {
+              let hh = png_i_hash3(data_h, sp)
+              r4_set32(prev_h, sp & 32767, r4_get32(head_h, hh))
+              r4_set32(head_h, hh, sp + 1)
+            }
+            s = s + 1
+          }
+          pos = pos + mlen
+          continue
+        }
+      }
+      png_i_emit_fixed_lit(ws, r4_get8(data_h, pos))
+      pos = pos + 1
+    }
+    png_i_emit_fixed_lit(ws, 256)
+    r4_free(pair)
+    r4_free(prev_h)
+    r4_free(head_h)
+    defl = png_i_bw_finish(ws)
+    let chunks = (n + 65534) / 65535
+    let stored_len = n + chunks * 5
+    if r4_len(defl) > stored_len {
+      r4_free(defl)
+      defl = png_i_deflate_stored(data_h, n)
+    }
+  }
+  let dlen = r4_len(defl)
+  let out = r4_alloc(2 + dlen + 4)
+  r4_set8(out, 0, 0x78)
+  r4_set8(out, 1, 0x01) // (0x7801 % 31) == 0, CM=8, CINFO=7, no FDICT
+  if dlen > 0 { r4_copy(out, 2, defl, 0, dlen) }
+  r4_free(defl)
+  png_i_write_be32(out, 2 + dlen, png_i_adler32(data_h, 0, n))
+  return out
+}
+
+// ============================================================================
+// Internal RFC 1951 Bit Reader & Canonical Huffman INFLATE
+// ============================================================================
+
+//@needs heap
+fn png_i_br_new(src_h: Int, start_pos: Int, end_pos: Int) -> Int {
+  let br = r4_alloc(20)
+  r4_set32(br, 0, src_h)
+  r4_set32(br, 1, end_pos)
+  r4_set32(br, 2, start_pos)
+  r4_set32(br, 3, 0)
+  r4_set32(br, 4, 0)
+  return br
+}
+
+//@needs heap
+fn png_i_br_fill(br: Int) -> Int {
+  let src_h = r4_get32(br, 0)
+  let src_len = r4_get32(br, 1)
+  let mut pos = r4_get32(br, 2)
+  let mut bb = r4_get32(br, 3)
+  let mut bc = r4_get32(br, 4)
+  while bc < 16 && pos < src_len {
+    bb = bb | (r4_get8(src_h, pos) << bc)
+    pos = pos + 1
+    bc = bc + 8
+  }
+  r4_set32(br, 2, pos)
+  r4_set32(br, 3, bb)
+  r4_set32(br, 4, bc)
+  return bc
+}
+
+//@needs heap
+fn png_i_br_read(br: Int, nbits: Int) -> Int {
+  if nbits == 0 { return 0 }
+  let mut bc = r4_get32(br, 4)
+  if bc < nbits {
+    bc = png_i_br_fill(br)
+    if bc < nbits { return -1 }
+  }
+  let bb = r4_get32(br, 3)
+  let val = bb & ((1 << nbits) - 1)
+  r4_set32(br, 3, shr(bb, nbits))
+  r4_set32(br, 4, bc - nbits)
+  return val
+}
+
+//@needs heap
+fn png_i_br_align(br: Int) -> Int {
+  let bc = r4_get32(br, 4)
+  let rem_bits = bc & 7
+  if rem_bits != 0 {
+    r4_set32(br, 3, shr(r4_get32(br, 3), rem_bits))
+    r4_set32(br, 4, bc - rem_bits)
+  }
+  return 0
+}
+
+//@needs heap
+fn png_i_br_read_byte_aligned(br: Int) -> Int {
+  let bc = r4_get32(br, 4)
+  if bc >= 8 {
+    let bb = r4_get32(br, 3)
+    r4_set32(br, 3, shr(bb, 8))
+    r4_set32(br, 4, bc - 8)
+    return bb & 255
+  }
+  let pos = r4_get32(br, 2)
+  if pos >= r4_get32(br, 1) { return -1 }
+  let b = r4_get8(r4_get32(br, 0), pos)
+  r4_set32(br, 2, pos + 1)
+  return b
+}
+
+//@needs heap
+fn png_i_br_at_end(br: Int) -> Int {
+  png_i_br_align(br)
+  if r4_get32(br, 4) != 0 { return 0 }
+  if r4_get32(br, 2) != r4_get32(br, 1) { return 0 }
+  return 1
+}
+
+//@needs heap
+fn png_i_huff_free(ht: Int) -> Int {
+  r4_free(r4_get32(ht, 0))
+  r4_free(r4_get32(ht, 1))
+  r4_free(r4_get32(ht, 2))
+  r4_free(r4_get32(ht, 3))
+  r4_free(ht)
+  return 0
+}
+
+//@needs heap
+fn png_i_huff_build(lens_h: Int, off: Int, num_syms: Int) -> Int {
+  let counts = r4_alloc(64)
+  let mut i = 0
+  while i < num_syms {
+    let l = r4_get32(lens_h, off + i)
+    if l < 0 || l > 15 {
+      r4_free(counts)
+      return -1
+    }
+    if l > 0 { r4_set32(counts, l, r4_get32(counts, l) + 1) }
+    i = i + 1
+  }
+  let mut left = 1
+  let mut bits = 1
+  while bits <= 15 {
+    left = (left << 1) - r4_get32(counts, bits)
+    if left < 0 {
+      r4_free(counts)
+      return -1
+    }
+    bits = bits + 1
+  }
+  let first_code = r4_alloc(64)
+  let first_sym = r4_alloc(64)
+  let next_sym = r4_alloc(64)
+  let mut code = 0
+  let mut sym_idx = 0
+  bits = 1
+  while bits <= 15 {
+    code = (code + r4_get32(counts, bits - 1)) << 1
+    r4_set32(first_code, bits, code)
+    r4_set32(first_sym, bits, sym_idx)
+    r4_set32(next_sym, bits, sym_idx)
+    sym_idx = sym_idx + r4_get32(counts, bits)
+    bits = bits + 1
+  }
+  let syms = r4_alloc(if num_syms > 0 { num_syms * 4 } else { 4 })
+  i = 0
+  while i < num_syms {
+    let l = r4_get32(lens_h, off + i)
+    if l > 0 {
+      let slot = r4_get32(next_sym, l)
+      r4_set32(syms, slot, i)
+      r4_set32(next_sym, l, slot + 1)
+    }
+    i = i + 1
+  }
+  r4_free(next_sym)
+  let ht = r4_alloc(16)
+  r4_set32(ht, 0, counts)
+  r4_set32(ht, 1, first_code)
+  r4_set32(ht, 2, first_sym)
+  r4_set32(ht, 3, syms)
+  return ht
+}
+
+//@needs heap
+fn png_i_huff_decode(br: Int, ht: Int) -> Int {
+  let counts = r4_get32(ht, 0)
+  let first_code = r4_get32(ht, 1)
+  let first_sym = r4_get32(ht, 2)
+  let syms = r4_get32(ht, 3)
+  let mut code = 0
+  let mut nbits = 1
+  while nbits <= 15 {
+    let bit = png_i_br_read(br, 1)
+    if bit < 0 { return -1 }
+    code = (code << 1) | bit
+    let cnt = r4_get32(counts, nbits)
+    let diff = code - r4_get32(first_code, nbits)
+    if diff >= 0 && diff < cnt {
+      return r4_get32(syms, r4_get32(first_sym, nbits) + diff)
+    }
+    nbits = nbits + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn png_i_build_fixed_lit() -> Int {
+  let lens = r4_alloc(288 * 4)
+  let mut i = 0
+  while i < 144 { r4_set32(lens, i, 8); i = i + 1 }
+  while i < 256 { r4_set32(lens, i, 9); i = i + 1 }
+  while i < 280 { r4_set32(lens, i, 7); i = i + 1 }
+  while i < 288 { r4_set32(lens, i, 8); i = i + 1 }
+  let ht = png_i_huff_build(lens, 0, 288)
+  r4_free(lens)
+  return ht
+}
+
+//@needs heap
+fn png_i_build_fixed_dist() -> Int {
+  let lens = r4_alloc(32 * 4)
+  let mut i = 0
+  while i < 32 { r4_set32(lens, i, 5); i = i + 1 }
+  let ht = png_i_huff_build(lens, 0, 32)
+  r4_free(lens)
+  return ht
+}
+
+//@needs heap
+fn png_i_decode_dyn_tables(br: Int, out_pair: Int) -> Int {
+  let hlit_raw = png_i_br_read(br, 5)
+  let hdist_raw = png_i_br_read(br, 5)
+  let hclen_raw = png_i_br_read(br, 4)
+  if hlit_raw < 0 || hdist_raw < 0 || hclen_raw < 0 { return -1 }
+  let hlit = hlit_raw + 257
+  let hdist = hdist_raw + 1
+  let hclen = hclen_raw + 4
+  if hlit > 286 || hdist > 32 { return -1 }
+  let cl_lens = r4_alloc(19 * 4)
+  let mut i = 0
+  while i < hclen {
+    let v = png_i_br_read(br, 3)
+    if v < 0 { r4_free(cl_lens); return -1 }
+    r4_set32(cl_lens, png_i_cl_order(i), v)
+    i = i + 1
+  }
+  let cl_ht = png_i_huff_build(cl_lens, 0, 19)
+  r4_free(cl_lens)
+  if cl_ht < 0 { return -1 }
+  let total = hlit + hdist
+  let lens = r4_alloc(total * 4)
+  let mut idx = 0
+  while idx < total {
+    let sym = png_i_huff_decode(br, cl_ht)
+    if sym < 0 { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+    if sym < 16 {
+      r4_set32(lens, idx, sym)
+      idx = idx + 1
+    } else if sym == 16 {
+      if idx == 0 { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      let extra = png_i_br_read(br, 2)
+      if extra < 0 { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      let rep = extra + 3
+      if idx + rep > total { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      let prev = r4_get32(lens, idx - 1)
+      let mut k = 0
+      while k < rep { r4_set32(lens, idx + k, prev); k = k + 1 }
+      idx = idx + rep
+    } else if sym == 17 {
+      let extra = png_i_br_read(br, 3)
+      if extra < 0 { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      let rep = extra + 3
+      if idx + rep > total { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      idx = idx + rep
+    } else {
+      let extra = png_i_br_read(br, 7)
+      if extra < 0 { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      let rep = extra + 11
+      if idx + rep > total { r4_free(lens); png_i_huff_free(cl_ht); return -1 }
+      idx = idx + rep
+    }
+  }
+  png_i_huff_free(cl_ht)
+  if r4_get32(lens, 256) == 0 { r4_free(lens); return -1 }
+  let lit_ht = png_i_huff_build(lens, 0, hlit)
+  if lit_ht < 0 { r4_free(lens); return -1 }
+  let dist_ht = png_i_huff_build(lens, hlit, hdist)
+  r4_free(lens)
+  if dist_ht < 0 { png_i_huff_free(lit_ht); return -1 }
+  r4_set32(out_pair, 0, lit_ht)
+  r4_set32(out_pair, 1, dist_ht)
+  return 0
+}
+
+//@needs heap
+fn png_i_decode_huff_block(br: Int, ws: Int, lit_ht: Int, dist_ht: Int) -> Int {
+  while 1 == 1 {
+    let sym = png_i_huff_decode(br, lit_ht)
+    if sym < 0 || sym > 285 { return -1 }
+    if sym < 256 {
+      png_i_bw_byte(ws, sym)
+    } else if sym == 256 {
+      return 0
+    } else {
+      let lbits = png_i_br_read(br, png_i_len_extra(sym))
+      if lbits < 0 { return -1 }
+      let mlen = png_i_len_base(sym) + lbits
+      let dsym = png_i_huff_decode(br, dist_ht)
+      if dsym < 0 || dsym > 29 { return -1 }
+      let dbits = png_i_br_read(br, png_i_dist_extra(dsym))
+      if dbits < 0 { return -1 }
+      let mdist = png_i_dist_base(dsym) + dbits
+      let cur_len = r4_get32(ws, 1)
+      if mdist <= 0 || mdist > cur_len { return -1 }
+      png_i_bw_reserve(ws, mlen)
+      let out_buf = r4_get32(ws, 0)
+      let mut k = 0
+      while k < mlen {
+        r4_set8(out_buf, cur_len + k, r4_get8(out_buf, cur_len + k - mdist))
+        k = k + 1
+      }
+      r4_set32(ws, 1, cur_len + mlen)
+    }
+  }
+  return -1
+}
+
+//@needs heap
+fn png_i_decode_stored_block(br: Int, ws: Int) -> Int {
+  png_i_br_align(br)
+  let l0 = png_i_br_read_byte_aligned(br)
+  let l1 = png_i_br_read_byte_aligned(br)
+  let n0 = png_i_br_read_byte_aligned(br)
+  let n1 = png_i_br_read_byte_aligned(br)
+  if l0 < 0 || l1 < 0 || n0 < 0 || n1 < 0 { return -1 }
+  let blen = l0 | (l1 << 8)
+  let bnlen = n0 | (n1 << 8)
+  if (blen ^ bnlen) != 65535 { return -1 }
+  if blen == 0 { return 0 }
+  png_i_bw_reserve(ws, blen)
+  let out_buf = r4_get32(ws, 0)
+  let cur_len = r4_get32(ws, 1)
+  let mut k = 0
+  while k < blen {
+    let b = png_i_br_read_byte_aligned(br)
+    if b < 0 { return -1 }
+    r4_set8(out_buf, cur_len + k, b)
+    k = k + 1
+  }
+  r4_set32(ws, 1, cur_len + blen)
+  return 0
+}
+
+//@needs heap
+fn png_i_zlib_decompress(z_h: Int) -> Int {
+  let n = r4_len(z_h)
+  if n < 6 { return -1 }
+  let cmf = r4_get8(z_h, 0)
+  let flg = r4_get8(z_h, 1)
+  if (cmf & 15) != 8 || shr(cmf, 4) > 7 { return -1 }
+  if (((cmf << 8) | flg) % 31) != 0 { return -1 }
+  if (flg & 32) != 0 { return -1 } // FDICT unsupported
+
+  let end_pos = n - 4
+  let br = png_i_br_new(z_h, 2, end_pos)
+  let span = end_pos - 2
+  let ws = png_i_bw_new(if span < 32 { 32 } else { span * 2 })
+  let pair = r4_alloc(8)
+  let mut bfinal = 0
+  while bfinal == 0 {
+    bfinal = png_i_br_read(br, 1)
+    let btype = png_i_br_read(br, 2)
+    if bfinal < 0 || btype < 0 || btype == 3 {
+      r4_free(pair); r4_free(br); png_i_bw_discard(ws); return -1
+    }
+    if btype == 0 {
+      if png_i_decode_stored_block(br, ws) < 0 {
+        r4_free(pair); r4_free(br); png_i_bw_discard(ws); return -1
+      }
+    } else if btype == 1 {
+      let lit_ht = png_i_build_fixed_lit()
+      let dist_ht = png_i_build_fixed_dist()
+      let rc = png_i_decode_huff_block(br, ws, lit_ht, dist_ht)
+      png_i_huff_free(lit_ht); png_i_huff_free(dist_ht)
+      if rc < 0 { r4_free(pair); r4_free(br); png_i_bw_discard(ws); return -1 }
+    } else {
+      if png_i_decode_dyn_tables(br, pair) < 0 {
+        r4_free(pair); r4_free(br); png_i_bw_discard(ws); return -1
+      }
+      let lit_ht = r4_get32(pair, 0)
+      let dist_ht = r4_get32(pair, 1)
+      let rc = png_i_decode_huff_block(br, ws, lit_ht, dist_ht)
+      png_i_huff_free(lit_ht); png_i_huff_free(dist_ht)
+      if rc < 0 { r4_free(pair); r4_free(br); png_i_bw_discard(ws); return -1 }
+    }
+  }
+  r4_free(pair)
+  if png_i_br_at_end(br) == 0 {
+    r4_free(br); png_i_bw_discard(ws); return -1
+  }
+  r4_free(br)
+  let out = png_i_bw_finish(ws)
+  let want_adler = png_i_read_be32(z_h, end_pos)
+  if png_i_adler32(out, 0, r4_len(out)) != want_adler {
+    r4_free(out)
+    return -1
+  }
+  return out
+}
+
+// ============================================================================
+// Internal PNG Scanline Filters (0=None, 1=Sub, 2=Up, 3=Average, 4=Paeth)
+// ============================================================================
+
+//@pure
+fn png_i_abs(v: Int) -> Int {
+  if v < 0 { return 0 - v }
+  return v
+}
+
+//@pure
+fn png_i_paeth(a: Int, b: Int, c: Int) -> Int {
+  let p = a + b - c
+  let pa = png_i_abs(p - a)
+  let pb = png_i_abs(p - b)
+  let pc = png_i_abs(p - c)
+  if pa <= pb && pa <= pc { return a }
+  if pb <= pc { return b }
+  return c
+}
+
+//@pure
+fn png_i_predict(ftype: Int, a: Int, b: Int, c: Int) -> Int {
+  if ftype == 1 { return a }
+  if ftype == 2 { return b }
+  if ftype == 3 { return (a + b) / 2 }
+  if ftype == 4 { return png_i_paeth(a, b, c) }
+  return 0
+}
+
+//@needs heap
+fn png_i_write_chunk(dst: Int, off: Int, t0: Int, t1: Int, t2: Int, t3: Int, data_h: Int, dlen: Int) -> Int {
+  png_i_write_be32(dst, off, dlen)
+  r4_set8(dst, off + 4, t0)
+  r4_set8(dst, off + 5, t1)
+  r4_set8(dst, off + 6, t2)
+  r4_set8(dst, off + 7, t3)
+  if dlen > 0 {
+    r4_copy(dst, off + 8, data_h, 0, dlen)
+  }
+  let crc = png_i_crc32_slice(dst, off + 4, 4 + dlen)
+  png_i_write_be32(dst, off + 8 + dlen, crc)
+  return off + 12 + dlen
+}
+
+//@needs heap
+fn png_i_encode(pix_h: Int, width: Int, height: Int, bpp: Int, color_type: Int) -> Int {
+  geis width > 0 && height > 0 && width <= 4096 && height <= 4096
+  let stride = width * bpp
+  geis r4_len(pix_h) >= stride * height
+
+  let raw_stride = 1 + stride
+  let raw = r4_alloc(raw_stride * height)
+
+  let mut y = 0
+  while y < height {
+    let cur_row = y * stride
+    let prev_row = (y - 1) * stride
+    let dst_row = y * raw_stride
+
+    // Choose filter in 0..4 minimizing sum of signed absolute residuals
+    let mut best_f = 0
+    let mut best_sad = 0x7fffffff
+    let mut f = 0
+    while f < 5 {
+      let mut sad = 0
+      let mut x = 0
+      while x < stride {
+        let cur = r4_get8(pix_h, cur_row + x)
+        let a = if x >= bpp { r4_get8(pix_h, cur_row + x - bpp) } else { 0 }
+        let b = if y > 0 { r4_get8(pix_h, prev_row + x) } else { 0 }
+        let c = if y > 0 && x >= bpp { r4_get8(pix_h, prev_row + x - bpp) } else { 0 }
+        let res = (cur - png_i_predict(f, a, b, c)) & 255
+        let signed = if res > 127 { 256 - res } else { res }
+        sad = sad + signed
+        x = x + 1
+      }
+      if sad < best_sad {
+        best_sad = sad
+        best_f = f
+      }
+      f = f + 1
+    }
+
+    r4_set8(raw, dst_row, best_f)
+    let mut x = 0
+    while x < stride {
+      let cur = r4_get8(pix_h, cur_row + x)
+      let a = if x >= bpp { r4_get8(pix_h, cur_row + x - bpp) } else { 0 }
+      let b = if y > 0 { r4_get8(pix_h, prev_row + x) } else { 0 }
+      let c = if y > 0 && x >= bpp { r4_get8(pix_h, prev_row + x - bpp) } else { 0 }
+      r4_set8(raw, dst_row + 1 + x, (cur - png_i_predict(best_f, a, b, c)) & 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let zbuf = png_i_zlib_compress(raw)
+  r4_free(raw)
+  let zlen = r4_len(zbuf)
+
+  let ihdr = r4_alloc(13)
+  png_i_write_be32(ihdr, 0, width)
+  png_i_write_be32(ihdr, 4, height)
+  r4_set8(ihdr, 8, 8)          // bit depth 8
+  r4_set8(ihdr, 9, color_type) // 6=RGBA, 2=RGB
+  r4_set8(ihdr, 10, 0)         // deflate compression
+  r4_set8(ihdr, 11, 0)         // adaptive filtering
+  r4_set8(ihdr, 12, 0)         // no interlacing
+
+  // Total: 8 (sig) + 25 (IHDR) + (12 + zlen) (IDAT) + 12 (IEND)
+  let out = r4_alloc(8 + 25 + 12 + zlen + 12)
+  r4_set8(out, 0, 137)
+  r4_set8(out, 1, 80)
+  r4_set8(out, 2, 78)
+  r4_set8(out, 3, 71)
+  r4_set8(out, 4, 13)
+  r4_set8(out, 5, 10)
+  r4_set8(out, 6, 26)
+  r4_set8(out, 7, 10)
+
+  let mut off = png_i_write_chunk(out, 8, 73, 72, 68, 82, ihdr, 13)   // IHDR
+  off = png_i_write_chunk(out, off, 73, 68, 65, 84, zbuf, zlen)        // IDAT
+  off = png_i_write_chunk(out, off, 73, 69, 78, 68, 0, 0)              // IEND
+
+  r4_free(zbuf)
+  r4_free(ihdr)
+  return out
+}
+
+//@needs heap
+fn png_i_make_err() -> Int {
+  let img = r4_alloc(16)
+  r4_set32(img, 0, 1) // is_err
+  r4_set32(img, 1, 0)
+  r4_set32(img, 2, 0)
+  r4_set32(img, 3, 0)
+  return img
+}
+
+//@needs heap
+fn png_i_sig_ok(h: Int) -> Int {
+  if r4_len(h) < 8 { return 0 }
+  if r4_get8(h, 0) != 137 { return 0 }
+  if r4_get8(h, 1) != 80 { return 0 }
+  if r4_get8(h, 2) != 78 { return 0 }
+  if r4_get8(h, 3) != 71 { return 0 }
+  if r4_get8(h, 4) != 13 { return 0 }
+  if r4_get8(h, 5) != 10 { return 0 }
+  if r4_get8(h, 6) != 26 { return 0 }
+  if r4_get8(h, 7) != 10 { return 0 }
+  return 1
+}
+
+// ============================================================================
+// Public PNG Encoder & Decoder API
+// Decoded image handle layout (16 bytes): [0]=is_err, [1]=width, [2]=height, [3]=rgba_h
+// ============================================================================
+
+//@needs heap
+export fn png_encode_rgba(rgba_h: Int, width: Int, height: Int) -> Int {
+  return png_i_encode(rgba_h, width, height, 4, 6)
+}
+
+//@needs heap
+export fn png_encode_rgb(rgb_h: Int, width: Int, height: Int) -> Int {
+  return png_i_encode(rgb_h, width, height, 3, 2)
+}
+
+//@needs heap
+export fn png_decode(png_h: Int) -> Int {
+  if png_i_sig_ok(png_h) == 0 { return png_i_make_err() }
+  let total = r4_len(png_h)
+  let mut pos = 8
+  let mut saw_ihdr = 0
+  let mut saw_iend = 0
+  let mut width = 0
+  let mut height = 0
+  let mut color_type = 0
+  let mut bpp = 0
+
+  let mut idat_cap = 64
+  let mut idat_len = 0
+  let mut idat_h = r4_alloc(idat_cap)
+
+  while pos < total {
+    if total - pos < 12 {
+      r4_free(idat_h)
+      return png_i_make_err()
+    }
+    let clen = png_i_read_be32(png_h, pos)
+    if clen < 0 || clen > total - pos - 12 {
+      r4_free(idat_h)
+      return png_i_make_err()
+    }
+    let want_crc = png_i_read_be32(png_h, pos + 8 + clen)
+    let got_crc = png_i_crc32_slice(png_h, pos + 4, 4 + clen)
+    if want_crc != got_crc {
+      r4_free(idat_h)
+      return png_i_make_err()
+    }
+    let t0 = r4_get8(png_h, pos + 4)
+    let t1 = r4_get8(png_h, pos + 5)
+    let t2 = r4_get8(png_h, pos + 6)
+    let t3 = r4_get8(png_h, pos + 7)
+    let data_off = pos + 8
+
+    if t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 { // IHDR
+      if saw_ihdr != 0 || clen != 13 {
+        r4_free(idat_h)
+        return png_i_make_err()
+      }
+      width = png_i_read_be32(png_h, data_off + 0)
+      height = png_i_read_be32(png_h, data_off + 4)
+      let bit_depth = r4_get8(png_h, data_off + 8)
+      color_type = r4_get8(png_h, data_off + 9)
+      let comp = r4_get8(png_h, data_off + 10)
+      let filt = r4_get8(png_h, data_off + 11)
+      let ilace = r4_get8(png_h, data_off + 12)
+      if width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
+         bit_depth != 8 || comp != 0 || filt != 0 || ilace != 0 {
+        r4_free(idat_h)
+        return png_i_make_err()
+      }
+      if color_type == 0 { bpp = 1 }
+      else if color_type == 2 { bpp = 3 }
+      else if color_type == 4 { bpp = 2 }
+      else if color_type == 6 { bpp = 4 }
+      else {
+        r4_free(idat_h)
+        return png_i_make_err()
+      }
+      saw_ihdr = 1
+    } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 { // IDAT
+      if saw_ihdr == 0 {
+        r4_free(idat_h)
+        return png_i_make_err()
+      }
+      if clen > 0 {
+        let need = idat_len + clen
+        if need > idat_cap {
+          while idat_cap < need { idat_cap = idat_cap * 2 }
+          idat_h = r4_realloc(idat_h, idat_cap)
+        }
+        r4_copy(idat_h, idat_len, png_h, data_off, clen)
+        idat_len = need
+      }
+    } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 { // IEND
+      saw_iend = 1
+      break
+    } else {
+      if saw_ihdr == 0 {
+        r4_free(idat_h)
+        return png_i_make_err()
+      }
+    }
+    pos = pos + 12 + clen
+  }
+
+  if saw_ihdr == 0 || saw_iend == 0 || idat_len == 0 {
+    r4_free(idat_h)
+    return png_i_make_err()
+  }
+
+  let zbuf = r4_realloc(idat_h, idat_len)
+  let raw = png_i_zlib_decompress(zbuf)
+  r4_free(zbuf)
+  if raw < 0 { return png_i_make_err() }
+
+  let stride = width * bpp
+  let raw_stride = 1 + stride
+  if r4_len(raw) != raw_stride * height {
+    r4_free(raw)
+    return png_i_make_err()
+  }
+
+  let unfilt = r4_alloc(stride * height)
+  let mut y = 0
+  while y < height {
+    let src_row = y * raw_stride
+    let ftype = r4_get8(raw, src_row)
+    if ftype < 0 || ftype > 4 {
+      r4_free(unfilt)
+      r4_free(raw)
+      return png_i_make_err()
+    }
+    let cur_row = y * stride
+    let prev_row = (y - 1) * stride
+    let mut x = 0
+    while x < stride {
+      let filt_b = r4_get8(raw, src_row + 1 + x)
+      let a = if x >= bpp { r4_get8(unfilt, cur_row + x - bpp) } else { 0 }
+      let b = if y > 0 { r4_get8(unfilt, prev_row + x) } else { 0 }
+      let c = if y > 0 && x >= bpp { r4_get8(unfilt, prev_row + x - bpp) } else { 0 }
+      r4_set8(unfilt, cur_row + x, (filt_b + png_i_predict(ftype, a, b, c)) & 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  r4_free(raw)
+
+  let rgba = if color_type == 6 { unfilt } else { r4_alloc(width * height * 4) }
+  if color_type != 6 {
+    let npix = width * height
+    let mut i = 0
+    while i < npix {
+      let dst = i * 4
+      if color_type == 2 {
+        let s = i * 3
+        r4_set8(rgba, dst + 0, r4_get8(unfilt, s + 0))
+        r4_set8(rgba, dst + 1, r4_get8(unfilt, s + 1))
+        r4_set8(rgba, dst + 2, r4_get8(unfilt, s + 2))
+        r4_set8(rgba, dst + 3, 255)
+      } else if color_type == 4 {
+        let s = i * 2
+        let g = r4_get8(unfilt, s + 0)
+        r4_set8(rgba, dst + 0, g)
+        r4_set8(rgba, dst + 1, g)
+        r4_set8(rgba, dst + 2, g)
+        r4_set8(rgba, dst + 3, r4_get8(unfilt, s + 1))
+      } else {
+        let g = r4_get8(unfilt, i)
+        r4_set8(rgba, dst + 0, g)
+        r4_set8(rgba, dst + 1, g)
+        r4_set8(rgba, dst + 2, g)
+        r4_set8(rgba, dst + 3, 255)
+      }
+      i = i + 1
+    }
+    r4_free(unfilt)
+  }
+
+  let img = r4_alloc(16)
+  r4_set32(img, 0, 0)
+  r4_set32(img, 1, width)
+  r4_set32(img, 2, height)
+  r4_set32(img, 3, rgba)
+  return img
+}
+
+//@needs heap
+export fn png_is_err(img_h: Int) -> Int {
+  return r4_get32(img_h, 0)
+}
+
+//@needs heap
+export fn png_width(img_h: Int) -> Int {
+  return r4_get32(img_h, 1)
+}
+
+//@needs heap
+export fn png_height(img_h: Int) -> Int {
+  return r4_get32(img_h, 2)
+}
+
+//@needs heap
+export fn png_pixels(img_h: Int) -> Int {
+  return r4_get32(img_h, 3)
+}
+
+//@needs heap
+export fn png_free(img_h: Int) -> Int {
+  let px = r4_get32(img_h, 3)
+  if px > 0 { r4_free(px) }
+  r4_free(img_h)
+  return 0
+}
