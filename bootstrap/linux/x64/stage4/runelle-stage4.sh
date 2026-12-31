@@ -12,6 +12,13 @@ set -eu
 #   runelle-stage4.sh [opts] run <dir> [-- <args...>]
 #   runelle-stage4.sh [opts] test <dir>
 #
+# Optional network registry subcommands (delegates to tools/registry/registry-cli.js via node):
+#   runelle-stage4.sh registry-serve [registry-cli args...]
+#   runelle-stage4.sh publish [registry-cli args...]
+#   runelle-stage4.sh fetch [registry-cli args...]
+#   runelle-stage4.sh search [registry-cli args...]
+#   runelle-stage4.sh yank [registry-cli args...]
+#
 # Global options (or environment variables):
 #   --bin-dir <dir>        (env: RUNELLE_STAGE4_BIN_DIR)
 #   --rc4 <path>           (env: RUNELLE_RC4)
@@ -41,6 +48,11 @@ Usage:
   runelle-stage4.sh [opts] build <dir> [-o <out>] [--emit-obj <out.o>]
   runelle-stage4.sh [opts] run <dir> [-- <args...>]
   runelle-stage4.sh [opts] test <dir>
+  runelle-stage4.sh registry-serve [args...]
+  runelle-stage4.sh publish [args...]
+  runelle-stage4.sh fetch [args...]
+  runelle-stage4.sh search [args...]
+  runelle-stage4.sh yank [args...]
 
 Options:
   --bin-dir <dir>        Directory containing rc4_3, runtime-stage4.o, runelle-pkg
@@ -163,7 +175,7 @@ while [ "$#" -gt 0 ]; do
     --runtime-obj)             [ "$#" -ge 2 ] || usage; runtime_obj="$2"; shift 2 ;;
     --pkg-bin)                 [ "$#" -ge 2 ] || usage; pkg_bin="$2"; pkg_bin_explicit=1; shift 2 ;;
     -h|--help)                 usage ;;
-    init|resolve|lock|verify-lock|build|run|test) break ;;
+    init|resolve|lock|verify-lock|build|run|test|registry-serve|publish|fetch|search|yank) break ;;
     *)                         echo "runelle-stage4.sh: unknown command or option: $1" >&2; usage ;;
   esac
 done
@@ -173,6 +185,17 @@ cmd="$1"
 shift
 
 case "$cmd" in
+  registry-serve|publish|fetch|search|yank)
+    command -v node >/dev/null 2>&1 || { echo "runelle-stage4.sh: '$cmd' requires node (core subcommands remain zero-Node)" >&2; exit 2; }
+    reg_cli="$repo_root/tools/registry/registry-cli.js"
+    [ -r "$reg_cli" ] || { echo "runelle-stage4.sh: missing registry CLI: $reg_cli" >&2; exit 2; }
+    reg_cmd="$cmd"
+    if [ "$cmd" = "registry-serve" ]; then
+      reg_cmd="serve"
+    fi
+    exec node "$reg_cli" "$reg_cmd" "$@"
+    ;;
+
   init)
     proj_dir=""
     proj_name=""
