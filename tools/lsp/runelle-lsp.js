@@ -6,8 +6,10 @@ const { encodeMessage, createMessageParser, MAX_MESSAGE_BYTES } = require('./pro
 const { MAX_DOCUMENTS, diagnoseDocument } = require('./server');
 const { extractModuleName } = require('./check-module');
 const { definition } = require('./definition');
-const { loadStdlibCatalog, collectStdlibDependencies } = require('./stdlib-catalog');
+const { loadStdlibCatalog, collectStdlibDependencies, getStage4ExportIndex } = require('./stdlib-catalog');
 const { analyzeDocument } = require('./analyzer');
+const { parseFileDefinitions } = require('../incremental/store');
+const effectCheck = require('../verify/effect-check');
 const { provideHover } = require('./hover');
 const { provideCompletion } = require('./completion');
 const { provideDocumentSymbols, provideWorkspaceSymbols } = require('./symbols');
@@ -18,7 +20,7 @@ const { SEMANTIC_LEGEND, provideSemanticTokensFull } = require('./semantic-token
 const { provideCodeActions } = require('./code-actions');
 
 const SERVER_NAME = 'runelle-lsp';
-const SERVER_VERSION = '1.0.0';
+const SERVER_VERSION = '1.1.0';
 
 const HEADER_START_RE = /^[ \t\r\n]*(?:(program|system)\b(?:\s+(?:wards|weaves)\b)?(?:\s+input\s+Bytes\b)?|(module|domain)\s+[A-Za-z_]\w*)(?:\s+strings\b)?/;
 
@@ -99,6 +101,28 @@ function applyContentChanges(prevText, changes) {
   return text;
 }
 
+function lineSpanRange(text, line0, col0 = 0, spanName = null) {
+  const lines = text.split(/\r?\n/);
+  const clampedLine = Math.max(0, Math.min(line0, Math.max(0, lines.length - 1)));
+  const lineStr = lines[clampedLine] || '';
+  if (spanName) {
+    const idx = lineStr.indexOf(spanName, Math.max(0, col0));
+    const found = idx >= 0 ? idx : lineStr.indexOf(spanName);
+    if (found >= 0) {
+      return {
+        start: { line: clampedLine, character: found },
+        end: { line: clampedLine, character: found + spanName.length },
+      };
+    }
+  }
+  const startChar = Math.max(0, Math.min(col0, lineStr.length));
+  const endChar = Math.max(startChar + 1, lineStr.length > startChar ? lineStr.length : startChar);
+  return {
+    start: { line: clampedLine, character: startChar },
+    end: { line: clampedLine, character: Math.min(endChar, lineStr.length || startChar) },
+  };
+}
+
 function createProductionLspServer({ send, onExit } = {}) {
   if (typeof send !== 'function') {
     throw new TypeError('send callback is required');
@@ -113,6 +137,7 @@ function createProductionLspServer({ send, onExit } = {}) {
   let delimiterHints = true;
   let repeatDefinitions = true;
   let autoResolveStdlib = true;
+  let enableEffectDiagnostics = true;
 
   function reply(id, result) {
     send({ jsonrpc: '2.0', id, result });
@@ -232,10 +257,216 @@ function createProductionLspServer({ send, onExit } = {}) {
     return merged;
   }
 
+  function diagnoseStage4Document(uri, text, analysis) {
+    const diagnostics = [];
+    const seenKeys = new Set();
+    const addDiag = d => {
+      const key = `${d.code}:${d.range.start.line}:${d.range.start.character}:${d.message}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      diagnostics.push(d);
+    };
+
+    // 1. Fast incremental Stage-4 syntax & definition check via tools/incremental/store.js
+    const parsed = parseFileDefinitions(uri, text);
+    for (const err of parsed.parseErrors || []) {
+      const line0 = Math.max(0, (err.line || 1) - 1);
+      const col0 = Math.max(0, (err.col || 1) - 1);
+      if (err.code === 'Syntax' &&
+          (err.message === "Unexpected top-level token 'kernel'" || err.message === "Unexpected top-level token 'incantation'") &&
+          analysis.functions.some(f => f.isKernel && f.kernelKeywordToken?.line === line0)) {
+        continue;
+      }
+      addDiag({
+        range: lineSpanRange(text, line0, col0),
+        severity: 1,
+        code: err.code || 'Syntax',
+        source: 'runelle-stage4',
+        message: err.message || 'Syntax error',
+      });
+    }
+
+    // 2. Explicit import / access resolution against open docs + stdlib catalog
+    for (const imp of analysis.imports) {
+      let modFound = false;
+      let symFound = false;
+      let symExported = false;
+      for (const [docUri, docAnalysis] of analyses.entries()) {
+        if (docUri !== uri && (docAnalysis.unitKind === 'module' || docAnalysis.unitKind === 'domain') && docAnalysis.unitName === imp.moduleName) {
+          modFound = true;
+          const targetFn = docAnalysis.functionsByName.get(imp.symbolName);
+          if (targetFn) {
+            symFound = true;
+            symExported = Boolean(targetFn.exported);
+          }
+          break;
+        }
+      }
+      if (!modFound && autoResolveStdlib) {
+        const stdMod = stdlibCatalog.get(imp.moduleName);
+        if (stdMod) {
+          modFound = true;
+          if (stdMod.exports.has(imp.symbolName)) {
+            symFound = true;
+            symExported = true;
+          } else if (stdMod.internals.has(imp.symbolName)) {
+            symFound = true;
+            symExported = false;
+          }
+        }
+      }
+      if (!modFound) {
+        addDiag({
+          range: { start: { line: imp.moduleToken.line, character: imp.moduleToken.character }, end: { line: imp.moduleToken.line, character: imp.moduleToken.endCharacter } },
+          severity: 1,
+          code: 'MissingModule',
+          source: 'runelle-stage4',
+          message: `Cannot resolve module '${imp.moduleName}'`,
+        });
+      } else if (!symFound) {
+        addDiag({
+          range: { start: { line: imp.symbolToken.line, character: imp.symbolToken.character }, end: { line: imp.symbolToken.line, character: imp.symbolToken.endCharacter } },
+          severity: 1,
+          code: 'MissingExport',
+          source: 'runelle-stage4',
+          message: `Module '${imp.moduleName}' has no symbol '${imp.symbolName}'`,
+        });
+      } else if (!symExported) {
+        addDiag({
+          range: { start: { line: imp.symbolToken.line, character: imp.symbolToken.character }, end: { line: imp.symbolToken.line, character: imp.symbolToken.endCharacter } },
+          severity: 1,
+          code: 'PrivateExport',
+          source: 'runelle-stage4',
+          message: `Symbol '${imp.moduleName}.${imp.symbolName}' is not exported`,
+        });
+      }
+    }
+
+    // 3. Live transitive capability & fault verification via tools/verify/effect-check.js
+    const sourceEntries = [{ file: uri, source: text }];
+    const addedFiles = new Set([uri]);
+    for (const [docUri, docText] of documents.entries()) {
+      if (addedFiles.has(docUri)) continue;
+      const docA = analyses.get(docUri);
+      if (docA?.isStage4 || docA?.imports.some(im => im.moduleName === analysis.unitName)) {
+        sourceEntries.push({ file: docUri, source: docText });
+        addedFiles.add(docUri);
+      }
+    }
+    if (autoResolveStdlib) {
+      const neededStdMods = new Set();
+      for (const imp of analysis.imports) {
+        if (stdlibCatalog.get(imp.moduleName)?.tier === 'stage4') neededStdMods.add(imp.moduleName);
+      }
+      const expIdx = getStage4ExportIndex();
+      for (const tok of analysis.codeTokens) {
+        if (tok.kind === 'ident' && expIdx?.has(tok.word)) {
+          neededStdMods.add(expIdx.get(tok.word));
+        }
+      }
+      if (neededStdMods.size > 0) {
+        const stdDeps = collectStdlibDependencies([...neededStdMods], new Set());
+        for (const sd of stdDeps) {
+          if (sd.tier === 'stage4' && !addedFiles.has(sd.uri)) {
+            sourceEntries.push({ file: sd.uri, source: sd.text });
+            addedFiles.add(sd.uri);
+          }
+        }
+      }
+    }
+
+    try {
+      const report = effectCheck.analyzeSources(sourceEntries);
+      const effMap = new Map();
+      for (const fnRep of report.functions || []) {
+        if (fnRep.file === uri) {
+          effMap.set(fnRep.name, {
+            pure: fnRep.pure,
+            declaredCapabilities: fnRep.declaredCapabilities,
+            inferredCapabilities: fnRep.inferredCapabilities,
+            declaredFaults: fnRep.declaredFaults,
+            inferredFaults: fnRep.inferredFaults,
+            calls: fnRep.calls,
+          });
+        }
+      }
+      analysis.effectInfo = effMap;
+
+      if (enableEffectDiagnostics) {
+        for (const pe of report.parseErrors || []) {
+          if (pe.file !== uri) continue;
+          const line0 = Math.max(0, (pe.line || 1) - 1);
+          const col0 = Math.max(0, (pe.col || 1) - 1);
+          if ((/kernel|incantation/.test(pe.message || '')) &&
+              analysis.functions.some(f => f.isKernel && f.kernelKeywordToken?.line === line0)) {
+            continue;
+          }
+          addDiag({
+            range: lineSpanRange(text, line0, col0),
+            severity: 1,
+            code: 'Syntax',
+            source: 'runelle-effect',
+            message: pe.message || 'Effect analysis parse error',
+          });
+        }
+        for (const v of report.violations || []) {
+          if (v.file !== uri) continue;
+          const line0 = Math.max(0, (v.line || 1) - 1);
+          const col0 = Math.max(0, (v.col || 1) - 1);
+          const code = v.kind === 'pure_violation'
+            ? 'PureViolation'
+            : v.kind === 'undeclared_fault'
+              ? 'UndeclaredFault'
+              : 'UndeclaredCapability';
+          const range = lineSpanRange(text, line0, col0, v.function);
+          const diag = {
+            range,
+            severity: 1,
+            code,
+            source: 'runelle-effect',
+            message: v.message,
+            data: {
+              kind: v.kind,
+              functionName: v.function,
+              missingCapability: v.missingCapability || null,
+              missingFault: v.missingFault || null,
+              declared: v.declared || [],
+              inferred: v.inferred || [],
+              declLine: line0,
+              leafLine: v.leafLine ? Math.max(0, v.leafLine - 1) : null,
+              callChainText: v.callChainText || null,
+            },
+          };
+          if (v.leafFile === uri && v.leafLine && v.leafLine !== v.line) {
+            const leafLine0 = Math.max(0, v.leafLine - 1);
+            diag.relatedInformation = [{
+              location: {
+                uri,
+                range: lineSpanRange(text, leafLine0, 0, v.symbol),
+              },
+              message: `Triggered by ${v.symbol || v.callChainText || 'call'}`,
+            }];
+          }
+          addDiag(diag);
+        }
+      }
+    } catch {
+      // Never crash LSP diagnostics on malformed in-progress edits
+    }
+
+    return diagnostics;
+  }
+
   function publishDiagnostics(uri, text) {
-    const diagnostics = text === null
-      ? []
-      : diagnoseDocument(uri, text, buildDiagnosticDocs(uri, text), delimiterHints);
+    let diagnostics = [];
+    if (text !== null) {
+      const analysis = getAnalysis(uri);
+      if (analysis?.isStage4) {
+        diagnostics = diagnoseStage4Document(uri, text, analysis);
+      } else {
+        diagnostics = diagnoseDocument(uri, text, buildDiagnosticDocs(uri, text), delimiterHints);
+      }
+    }
     const bounded = fitNotificationPayload('textDocument/publishDiagnostics', { uri, diagnostics });
     send(bounded);
   }
@@ -305,6 +536,7 @@ function createProductionLspServer({ send, onExit } = {}) {
       if (typeof opts.delimiterHints === 'boolean') delimiterHints = opts.delimiterHints;
       if (typeof opts.repeatDefinitions === 'boolean') repeatDefinitions = opts.repeatDefinitions;
       if (typeof opts.autoResolveStdlib === 'boolean') autoResolveStdlib = opts.autoResolveStdlib;
+      if (typeof opts.enableEffectDiagnostics === 'boolean') enableEffectDiagnostics = opts.enableEffectDiagnostics;
 
       reply(id, {
         capabilities: {
@@ -352,6 +584,20 @@ function createProductionLspServer({ send, onExit } = {}) {
       case '$/cancelRequest':
       case '$/setTrace':
         return;
+
+      case 'workspace/didChangeConfiguration': {
+        const cfg = params?.settings?.runelle?.lsp;
+        if (cfg && typeof cfg === 'object') {
+          if (typeof cfg.delimiterHints === 'boolean') delimiterHints = cfg.delimiterHints;
+          if (typeof cfg.repeatDefinitions === 'boolean') repeatDefinitions = cfg.repeatDefinitions;
+          if (typeof cfg.autoResolveStdlib === 'boolean') autoResolveStdlib = cfg.autoResolveStdlib;
+          if (typeof cfg.enableEffectDiagnostics === 'boolean') enableEffectDiagnostics = cfg.enableEffectDiagnostics;
+          for (const [docUri, docText] of documents.entries()) {
+            publishDiagnostics(docUri, docText);
+          }
+        }
+        return;
+      }
 
       case 'shutdown':
         shutdownRequested = true;

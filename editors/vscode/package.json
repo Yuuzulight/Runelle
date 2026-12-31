@@ -78,7 +78,12 @@
         "runelle.lsp.autoResolveStdlib": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically resolve all 9 built-in stdlib/*.runelle modules for diagnostics, hover, completion, and definitions."
+          "description": "Automatically resolve all 9 built-in stdlib/*.runelle modules and 20 stdlib/stage4/*.runelle modules for diagnostics, hover, completion, and definitions."
+        },
+        "runelle.lsp.enableEffectDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run live Stage-4 capability and fault effect verification (//@needs, //@pure, //@fails) with Quick Fix code actions."
         },
         "runelle.lsp.trace.server": {
           "type": "string",

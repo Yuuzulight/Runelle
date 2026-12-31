@@ -36,17 +36,34 @@ const HOST_OP_BY_TYPE = Object.freeze({
 });
 
 const SPELL_PRIORITY_KEYWORDS = [
-  'art', 'form', 'element', 'rune', 'bind', 'grant', 'access', 'geis',
-  'generate', 'invoke', 'ensures', 'release', 'export', 'return', 'if',
-  'else', 'match', 'repeat', 'ward', 'weave', 'trait', 'collection', 'for',
-  'authority', 'true', 'false', 'result',
+  'art', 'form', 'element', 'aspect', 'rune', 'bind', 'mut', 'set', 'grant', 'access', 'geis',
+  'generate', 'invoke', 'ensures', 'release', 'export', 'extern', 'incantation', 'return', 'if',
+  'else', 'while', 'break', 'continue', 'match', 'repeat', 'ward', 'weave', 'trait', 'collection',
+  'for', 'authority', 'true', 'false', 'result',
 ];
 
 const STANDARD_PRIORITY_KEYWORDS = [
-  'fn', 'struct', 'enum', 'const', 'let', 'export', 'import', 'impl',
+  'fn', 'struct', 'enum', 'const', 'let', 'mut', 'set', 'export', 'extern', 'kernel', 'import', 'impl',
   'trait', 'requires', 'ensures', 'geis', 'collection', 'return', 'if',
-  'else', 'match', 'repeat', 'for', 'drop', 'true', 'false', 'result',
+  'else', 'while', 'break', 'continue', 'match', 'repeat', 'for', 'drop', 'true', 'false', 'result',
 ];
+
+const EFFECT_PRAGMAS = Object.freeze([
+  { label: '//@needs', detail: 'Declare allowed runtime capabilities' },
+  { label: '//@pure', detail: 'Assert zero transitive runtime capabilities' },
+  { label: '//@fails', detail: 'Declare allowed trap/fault classes' },
+  { label: '//@invokes', detail: 'Spell alias for //@needs' },
+  { label: '//@still', detail: 'Spell alias for //@pure' },
+  { label: '//@faults', detail: 'Spell alias for //@fails' },
+]);
+
+const EFFECT_CAPABILITIES = Object.freeze([
+  'clock', 'env', 'fs', 'heap', 'io', 'media', 'net', 'proc', 'thread',
+]);
+
+const EFFECT_FAULTS = Object.freeze([
+  'abort', 'bounds', 'div0', 'geis', 'io', 'overflow',
+]);
 
 const HEADER_KEYWORDS = [
   'program', 'system', 'module', 'domain', 'job',
@@ -87,7 +104,43 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
 
   const lineBefore = getLineBeforeCursor(analysis.text, position);
 
-  // Do not complete inside line comments
+  // 0. Effect pragma completion inside `//@...` comments
+  const pragmaCapMatch = /^\s*\/\/@(needs|invokes)\s+(?:[a-z,\s]*?[,\s])?([a-z]*)$/.exec(lineBefore);
+  if (pragmaCapMatch) {
+    const prefix = pragmaCapMatch[2] || '';
+    const items = EFFECT_CAPABILITIES.map(cap => ({
+      label: cap,
+      kind: CompletionItemKind.Constant,
+      detail: `capability (${pragmaCapMatch[1]})`,
+      sortText: '0_' + cap,
+    }));
+    return { isIncomplete: false, items: filterByPrefix(items, prefix) };
+  }
+  const pragmaFaultMatch = /^\s*\/\/@(fails|faults)\s+(?:[a-z0-9,\s]*?[,\s])?([a-z0-9]*)$/.exec(lineBefore);
+  if (pragmaFaultMatch) {
+    const prefix = pragmaFaultMatch[2] || '';
+    const items = EFFECT_FAULTS.map(fault => ({
+      label: fault,
+      kind: CompletionItemKind.Constant,
+      detail: `fault class (${pragmaFaultMatch[1]})`,
+      sortText: '0_' + fault,
+    }));
+    return { isIncomplete: false, items: filterByPrefix(items, prefix) };
+  }
+  const pragmaNameMatch = /^\s*(\/\/@[a-z]*)$/.exec(lineBefore);
+  if (pragmaNameMatch) {
+    const prefix = pragmaNameMatch[1];
+    const items = EFFECT_PRAGMAS.map(p => ({
+      label: p.label,
+      kind: CompletionItemKind.Keyword,
+      detail: p.detail,
+      documentation: KEYWORD_DOCS[p.label] ? mdDoc(`${KEYWORD_DOCS[p.label].summary}\n\n${KEYWORD_DOCS[p.label].detail}`) : undefined,
+      sortText: '0_' + p.label,
+    }));
+    return { isIncomplete: false, items: filterByPrefix(items, prefix) };
+  }
+
+  // Do not complete inside ordinary line comments
   if (/\/\//.test(lineBefore)) {
     const commentIdx = lineBefore.indexOf('//');
     const quoteCount = (lineBefore.slice(0, commentIdx).match(/"/g) || []).length;
@@ -123,16 +176,19 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       }
     }
 
-    // Stdlib module exports
+    // Stdlib module exports (both 9 core and 20 stdlib/stage4/*)
     const stdMod = stdlibCatalog?.get(modName);
     if (stdMod) {
       for (const exp of stdMod.exports.values()) {
         if (seen.has(exp.name)) continue;
         seen.add(exp.name);
+        const capTag = exp.effects?.inferredCapabilities?.length
+          ? ` [needs: ${exp.effects.inferredCapabilities.join(', ')}]`
+          : '';
         items.push({
           label: exp.name,
           kind: CompletionItemKind.Function,
-          detail: `${exp.signature} (${stdMod.file})`,
+          detail: `${exp.signature} (${stdMod.file})${capTag}`,
           documentation: mdDoc(`\`\`\`runelle\n${exp.signature}\n\`\`\`\n\n${exp.doc}`),
           sortText: '0_' + exp.name,
         });
@@ -170,12 +226,15 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
         if (seen.has(mod.name)) continue;
         seen.add(mod.name);
         const expNames = [...mod.exports.keys()];
+        const capLine = mod.capabilities?.length
+          ? `\n\nCapabilities: ${mod.capabilities.map(c => `\`${c}\``).join(', ')}`
+          : '';
         items.push({
           label: mod.name,
           kind: CompletionItemKind.Module,
           detail: mod.file,
           filterText: `${mod.name} ${mod.file}`,
-          documentation: mdDoc(`**\`${mod.file}\`**\n\n${mod.summary}\n\nExports (${expNames.length}): ${expNames.slice(0, 8).map(n => `\`${n}\``).join(', ')}${expNames.length > 8 ? ', …' : ''}`),
+          documentation: mdDoc(`**\`${mod.file}\`**\n\n${mod.summary}${capLine}\n\nExports (${expNames.length}): ${expNames.slice(0, 8).map(n => `\`${n}\``).join(', ')}${expNames.length > 8 ? ', …' : ''}`),
           sortText: '1_' + mod.name,
         });
       }
@@ -277,7 +336,16 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     const items = [];
     const scope = findEnclosingScope(analysis, position);
 
-    if (scope?.genericParam) {
+    if (scope?.genericParams?.length) {
+      for (const gp of scope.genericParams) {
+        items.push({
+          label: gp,
+          kind: CompletionItemKind.TypeParameter,
+          detail: `type parameter of ${scope.name}`,
+          sortText: '0_' + gp,
+        });
+      }
+    } else if (scope?.genericParam) {
       items.push({
         label: scope.genericParam,
         kind: CompletionItemKind.TypeParameter,
@@ -320,6 +388,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     const coreTypes = ['Int', 'Bool'];
     if (analysis.hasInput) coreTypes.push('Bytes');
     if (analysis.hasStrings) coreTypes.push('String');
+    if (analysis.isStage4) coreTypes.push('Option', 'Result', 'Fn', 'i32', 'u32', 'f32', 'LaneI32', 'LaneF32');
     if (analysis.unitKind === 'job') coreTypes.push('Owned', 'PrivateText', 'Result', 'Fault', 'Host');
     for (const t of coreTypes) {
       items.push({
@@ -333,7 +402,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     return { isIncomplete: false, items: filterByPrefix(items, prefix) };
   }
 
-  // 5. General completion: in-scope symbols + dialect-prioritized keywords + builtins
+  // 5. General completion: in-scope symbols + dialect-prioritized keywords + builtins (+ stage4 exports)
   const prefixMatch = /([A-Za-z_]\w*)$/.exec(lineBefore);
   const prefix = prefixMatch ? prefixMatch[1] : '';
   const items = [];
@@ -376,7 +445,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
         add({
           label: b.name,
           kind: CompletionItemKind.Variable,
-          detail: `(${b.keyword}) ${b.name}: ${b.type}`,
+          detail: `(${b.keyword}${b.mutable ? ' mut' : ''}) ${b.name}: ${b.type}`,
           sortText: '0_0_' + b.name,
         });
       }
@@ -404,8 +473,8 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     });
   }
 
-  // 5c. Local functions / arts / weaves
-  for (const fn of [...analysis.functions, ...analysis.weaves]) {
+  // 5c. Local functions / arts / weaves / externs
+  for (const fn of [...analysis.functions, ...analysis.weaves, ...(analysis.externs || [])]) {
     add({
       label: fn.name,
       kind: CompletionItemKind.Function,
@@ -427,7 +496,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     });
   }
 
-  // 5e. Structs / forms, enums / elements, collections, traits
+  // 5e. Structs / forms, enums / elements / aspects, collections, traits
   for (const st of analysis.structs) {
     add({
       label: st.name,
@@ -476,7 +545,25 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     });
   }
 
-  // 5g. Built-in operators & byte primitives
+  // 5g. Stage-4 stdlib exports (direct call convention without explicit `import`)
+  if (analysis.isStage4 && stdlibCatalog) {
+    for (const mod of stdlibCatalog.values()) {
+      if (mod.tier !== 'stage4') continue;
+      const capTag = mod.capabilities?.length ? ` [${mod.capabilities.join(', ')}]` : '';
+      for (const exp of mod.exports.values()) {
+        add({
+          label: exp.name,
+          kind: CompletionItemKind.Function,
+          detail: `${exp.signature} (${mod.file})${capTag}`,
+          filterText: `${exp.name} ${mod.name}`,
+          documentation: mdDoc(`\`\`\`runelle\n${exp.signature}\n\`\`\`\n\n${exp.doc}`),
+          sortText: '1_s4_' + exp.name,
+        });
+      }
+    }
+  }
+
+  // 5h. Built-in operators & byte primitives
   const builtins = [...BUILTIN_OPS];
   if (analysis.hasInput) builtins.push('input', 'length', 'byte');
   for (const op of builtins) {
