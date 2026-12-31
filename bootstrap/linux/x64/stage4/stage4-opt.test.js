@@ -873,4 +873,150 @@ test.describe('Runelle Stage-4 Optimizing Compiler (runellec4-opt.runelle) & Ben
       assert(!forbiddenWtRe.test(txt), `${path.basename(p)} must not contain hardcoded worktree path`);
     }
   });
+
+  test('11. Optimizer v2 soundness: extern-only ebx promotion, small-fn inlining & trap order, SWAR test fusion, IV elision (incl. negative probes), self-TCO & copy-prop', () => {
+    // 11a. Negative IV overflow-check elision probes (MUST STILL trap with exit 3!)
+    const ivTraps = [
+      ['v2_iv_le_max_trap', 'program\nfn main()->Int { let mut i = 2147483645; while i <= 2147483647 { i = i + 1 } return 0 }\n', 3],
+      ['v2_iv_ge_min_trap', 'program\nfn main()->Int { let mut i = -2147483646; while i >= -2147483648 { i = i - 1 } return 0 }\n', 3],
+      ['v2_iv_double_inc_trap', 'program\nfn main()->Int { let mut i = 2147483646; while i < 2147483647 { i = i + 1; i = i + 1 } return 0 }\n', 3],
+      ['v2_iv_branch_mut_trap', 'program\nfn main()->Int { let mut i = 2147483645; while i < 2147483647 { if i == 2147483646 { i = i + 1 } i = i + 1 } return 0 }\n', 3],
+      ['v2_iv_or_cond_trap', 'program\nfn main()->Int { let mut i = 2147483645; while i < 2147483647 || i == 2147483647 { i = i + 1 } return 0 }\n', 3],
+      ['v2_inl_trap_order_r', 'program\nfn g(a:Int,b:Int)->Int { geis a >= 0; return b }\nfn main()->Int { return g(-1, 1 / 0) }\n', 3],
+      ['v2_inl_trap_order_l', 'program\nfn g(a:Int,b:Int)->Int { geis a >= 0; return b }\nfn main()->Int { return g(1 / 0, 2) }\n', 3],
+      ['v2_inl_unused_trap', 'program\nfn ign(x:Int)->Int { return 7 }\nfn main()->Int { return ign(1 / 0) }\n', 3],
+      ['v2_inl_vec_oob_loop', 'program\nfn main()->Int { let v = vec_new(); vec_push(v, 1); let mut i = 0; let mut s = 0; while i < 2 { s = s + vec_get(v, i); i = i + 1 } return s }\n', 2],
+      ['v2_mutual_rec_depth', 'program\nfn ev(n:Int)->Int { if n == 0 { return 1 } return od(n - 1) }\nfn od(n:Int)->Int { if n == 0 { return 0 } return ev(n - 1) }\nfn main()->Int { return ev(5000) }\n', 2],
+    ];
+    for (const [name, src, want] of ivTraps) {
+      const libs = name === 'v2_inl_vec_oob_loop' ? [stdlibPath('vec')] : [];
+      const { exePath } = buildOpt(name, src, { libs });
+      const res = runBounded(exePath, [], { cwd: tmp, env: cleanEnv });
+      assert.equal(res.status, want, `${name}: got exit ${res.status}, want ${want}`);
+    }
+
+    // 11b. Positive functional + codegen checks for all v2 passes
+    const v2Src = `
+      program
+      extern fn r4_alloc(bytes: Int) -> Int
+      extern fn r4_free(h: Int) -> Int
+      extern fn r4_get32(h: Int, idx: Int) -> Int
+      extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+      // Extern-only function with 5 hot locals -> ebx promoted as 5th callee-saved reg, NO dec ebx
+      fn ext_only_sum(h: Int, n: Int) -> Int {
+        let mut s1 = 0
+        let mut s2 = 1
+        let mut i = 0
+        while i < n {
+          let v = r4_get32(h, i)
+          s1 = s1 + v
+          s2 = s2 ^ (v * 3)
+          i = i + 1
+        }
+        return s1 + s2
+      }
+
+      // Form 2a & 2b inlineable pure leaves (expression + statement positions)
+      fn lower_ascii(c: Int) -> Int {
+        if c >= 65 && c <= 90 { return c + 32 }
+        return c
+      }
+      fn pick_sign(x: Int) -> Int {
+        if x < 0 { return -1 } else { return 1 }
+      }
+      fn swar_hit(x: Int) -> Int {
+        if (x & 255) == 0 { return 1 }
+        if (x & 65280) == 0 { return 2 }
+        if (x & 16711680) == 0 { return 3 }
+        if shr(x, 24) == 0 { return 4 }
+        return 0
+      }
+
+      // Self-recursive (must NOT blow up inliner)
+      fn fact(n: Int) -> Int {
+        if n <= 1 { return 1 }
+        return n * fact(n - 1)
+      }
+
+      // Self-tail-recursive countdown (> 4096 runs in O(1) stack!) & swapped-arg gcd
+      fn tc_sum(n: Int, acc: Int) -> Int {
+        if n == 0 { return acc }
+        return tc_sum(n - 1, acc + n)
+      }
+      fn gcd(a: Int, b: Int) -> Int {
+        if b == 0 { return a }
+        return gcd(b, a % b)
+      }
+
+      // Non-copy-propped mutated source + valid immutable copy-prop
+      fn copy_prop_check(p: Int) -> Int {
+        let q = p
+        let r = q
+        let mut x = 10
+        let y = x
+        x = 99
+        return r + q + y + x
+      }
+
+      fn main() -> Int {
+        // Extern-only ebx promotion check across recursive caller
+        let h = r4_alloc(32)
+        let mut i = 0
+        while i < 8 { r4_set32(h, i, i + 1) i = i + 1 }
+        geis ext_only_sum(h, 8) == 53
+        r4_free(h)
+
+        // Form 2a / 2b inlining (both expr and stmt positions!)
+        geis lower_ascii(65) == 97 && lower_ascii(97) == 97
+        geis pick_sign(-5) == -1 && pick_sign(5) == 1
+        pick_sign(-1)
+
+        // Bitwise-test & shift-mask branch fusion across edge values
+        geis swar_hit(0x01020300) == 1
+        geis swar_hit(0x01020003) == 2
+        geis swar_hit(0x01000203) == 3
+        geis swar_hit(0x00ffffff) == 4
+        geis swar_hit(0x01020304) == 0
+        geis shr(0x01000000, 24) != 0
+        geis swar_hit(-1) == 0
+        geis swar_hit(-2130640639) == 0
+        geis shr(-2147483648, 24) != 0
+        geis (shr(-1, 31) != 0) && (shr(2147483647, 31) == 0) && (shr(0, 0) == 0) && (shr(1, 0) != 0)
+        let mask = 0x0f00
+        geis ((0x0100 & mask) != 0) && ((0x1000 & mask) == 0)
+        let b_val = shr(0x00123456, 24) == 0
+        geis b_val == 1
+
+        // Downward IV loop (v > bound) + && guard IV loop
+        let mut d = 10
+        let mut dsum = 0
+        while d > -5 {
+          dsum = dsum + d
+          d = d - 1
+        }
+        geis dsum == 45
+        let mut k = 1
+        while k < 10 && (k & 3) != 0 {
+          k = k + 1
+        }
+        geis k == 4
+
+        // Self-recursion, self-TCO (> 4096 depth), gcd & copy-prop
+        geis fact(6) == 720
+        geis tc_sum(20000, 0) == 200010000
+        geis gcd(1071, 462) == 21
+        geis copy_prop_check(5) == 119
+        return 0
+      }
+    `;
+    const { exePath: v2Exe, objPath: v2Obj } = buildOpt('v2_passes_ok', v2Src, { emitObj: true });
+    const v2Res = runBounded(v2Exe, [], { cwd: tmp, env: cleanEnv });
+    assert.equal(v2Res.status, 0, `v2_passes_ok exited ${v2Res.status}`);
+
+    // Verify emitted x86-64 actually contains SWAR `test ...,0xff000000` and `push rbx` (extern-only ebx promotion)
+    const dis = execFileSync('objdump', ['-d', '-M', 'intel', v2Obj], { encoding: 'utf8', env: cleanEnv, timeout: 15000 });
+    assert.match(dis, /test\s+[a-z0-9]+,0xff000000/, 'expected fused `test r32, 0xff000000` for shr(x, 24) == 0');
+    assert.match(dis, /push\s+rbx/, 'expected callee-saved rbx promotion for extern-only function');
+  });
 });
