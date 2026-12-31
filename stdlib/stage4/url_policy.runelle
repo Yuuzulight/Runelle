@@ -1,0 +1,1085 @@
+// Runelle Stage-4 Standard Library: Strict WHATWG-Style URL Parser & SSRF/Origin Policy
+// Pure Runelle using only managed heap externs (zero cross-module imports).
+module url_policy
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+// URL struct layout (32 bytes = 8 x i32):
+//   [0] is_err (0 ok, 1 error)
+//   [1] scheme_h
+//   [2] host_h
+//   [3] port (0 if omitted or stripped default 80/443)
+//   [4] origin_h
+//   [5] path_h
+//   [6] query_h
+//   [7] fragment_h
+
+// Policy struct layout (16 bytes = 4 x i32):
+//   [0] allow_private (0 deny private/loopback/link-local, 1 allow)
+//   [1] origins_h (array of normalized origin string handles)
+//   [2] origin_cnt
+//   [3] origin_cap
+
+fn up_i_clone(src: Int) -> Int {
+  if src <= 0 {
+    return r4_alloc(0)
+  }
+  let n = r4_len(src)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, 0, n)
+  }
+  return out
+}
+
+fn up_i_slice_lower(src: Int, start: Int, end: Int) -> Int {
+  let n = end - start
+  let out = r4_alloc(n)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(src, start + i)
+    if c >= 65 && c <= 90 {
+      r4_set8(out, i, c + 32)
+    } else {
+      r4_set8(out, i, c)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn up_i_slice(src: Int, start: Int, end: Int) -> Int {
+  let n = end - start
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, src, start, n)
+  }
+  return out
+}
+
+fn up_i_eq_lit(a: Int, b: Int) -> Int {
+  let la = r4_len(a)
+  let lb = r4_len(b)
+  if la != lb { return 0 }
+  let mut i = 0
+  while i < la {
+    if r4_get8(a, i) != r4_get8(b, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn up_i_ends_with(s: Int, s_len: Int, suffix: Int) -> Int {
+  let slen = r4_len(suffix)
+  if s_len < slen { return 0 }
+  let off = s_len - slen
+  let mut i = 0
+  while i < slen {
+    if r4_get8(s, off + i) != r4_get8(suffix, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn up_i_is_alpha(c: Int) -> Int {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return 1 }
+  return 0
+}
+
+fn up_i_is_digit(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return 1 }
+  return 0
+}
+
+fn up_i_hex_val(c: Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn up_i_is_scheme_char(c: Int) -> Int {
+  if up_i_is_alpha(c) == 1 || up_i_is_digit(c) == 1 { return 1 }
+  if c == 43 || c == 45 || c == 46 { return 1 }
+  return 0
+}
+
+fn up_i_is_ipv6_char(c: Int) -> Int {
+  if up_i_hex_val(c) >= 0 || c == 58 || c == 46 { return 1 }
+  return 0
+}
+
+fn up_i_is_bad_host_char(c: Int) -> Int {
+  // Reject non-ASCII, control/space, delimiters, percent (zone IDs / encoded IP tricks)
+  if c <= 32 || c >= 127 { return 1 }
+  if c == 34 || c == 35 || c == 37 || c == 39 || c == 44 || c == 47 { return 1 }
+  if c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 63 || c == 64 { return 1 }
+  if c == 91 || c == 92 || c == 93 || c == 94 || c == 96 { return 1 }
+  if c == 123 || c == 124 || c == 125 || c == 126 { return 1 }
+  return 0
+}
+
+fn up_i_make_err() -> Int {
+  let u = r4_alloc(32)
+  r4_set32(u, 0, 1)
+  return u
+}
+
+fn up_i_format_u16(n: Int) -> Int {
+  if n == 0 {
+    let z = r4_alloc(1)
+    r4_set8(z, 0, 48)
+    return z
+  }
+  let tmp = r4_alloc(8)
+  let mut cur = n
+  let mut cnt = 0
+  while cur > 0 {
+    r4_set8(tmp, cnt, 48 + (cur % 10))
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  let out = r4_alloc(cnt)
+  let mut i = 0
+  while i < cnt {
+    r4_set8(out, i, r4_get8(tmp, cnt - 1 - i))
+    i = i + 1
+  }
+  r4_free(tmp)
+  return out
+}
+
+fn up_i_build_origin(scheme_h: Int, host_h: Int, port: Int) -> Int {
+  let hlen = r4_len(host_h)
+  if hlen == 0 {
+    return up_i_clone("null")
+  }
+  let slen = r4_len(scheme_h)
+  let p_str = if port > 0 { up_i_format_u16(port) } else { r4_alloc(0) }
+  let plen = r4_len(p_str)
+  let extra = if plen > 0 { 1 + plen } else { 0 }
+  let out = r4_alloc(slen + 3 + hlen + extra)
+  r4_copy(out, 0, scheme_h, 0, slen)
+  r4_set8(out, slen, 58)
+  r4_set8(out, slen + 1, 47)
+  r4_set8(out, slen + 2, 47)
+  r4_copy(out, slen + 3, host_h, 0, hlen)
+  if plen > 0 {
+    r4_set8(out, slen + 3 + hlen, 58)
+    r4_copy(out, slen + 4 + hlen, p_str, 0, plen)
+  }
+  r4_free(p_str)
+  return out
+}
+
+// Matches '.' or '%2e'/'%2E' at offset i inside raw[start..end), writing consumed byte count into step_h[0].
+fn up_i_match_dot(raw: Int, i: Int, end: Int) -> Int {
+  let c = r4_get8(raw, i)
+  if c == 46 {
+    return 1
+  }
+  if c == 37 && i + 2 < end {
+    let b1 = r4_get8(raw, i + 1)
+    let b2 = r4_get8(raw, i + 2)
+    if b1 == 50 && (b2 == 101 || b2 == 69) {
+      return 3
+    }
+  }
+  return 0
+}
+
+// Returns 1 if segment raw[start..end) is "." or "%2e", 2 if ".." (any mix of '.'/'%2e'), else 0.
+fn up_i_dot_seg_kind(raw: Int, start: Int, end: Int) -> Int {
+  let s1 = up_i_match_dot(raw, start, end)
+  if s1 == 0 { return 0 }
+  if start + s1 == end { return 1 }
+  let s2 = up_i_match_dot(raw, start + s1, end)
+  if s2 == 0 { return 0 }
+  if start + s1 + s2 == end { return 2 }
+  return 0
+}
+
+// RFC 3986 path normalization with %2e/%2E dot-segment resolution.
+fn up_i_norm_path(raw: Int, start: Int, end: Int) -> Int {
+  if start >= end {
+    let root = r4_alloc(1)
+    r4_set8(root, 0, 47)
+    return root
+  }
+  let mut cap = 16
+  let mut starts = r4_alloc(cap * 4)
+  let mut lens = r4_alloc(cap * 4)
+  let mut cnt = 0
+  let mut trail_slash = 0
+  let mut i = start
+  while i < end {
+    if r4_get8(raw, i) == 47 {
+      trail_slash = 1
+      i = i + 1
+      continue
+    }
+    let seg_start = i
+    while i < end && r4_get8(raw, i) != 47 {
+      i = i + 1
+    }
+    let seg_end = i
+    let dkind = up_i_dot_seg_kind(raw, seg_start, seg_end)
+    if dkind == 1 {
+      trail_slash = 1
+      continue
+    }
+    if dkind == 2 {
+      if cnt > 0 {
+        cnt = cnt - 1
+      }
+      trail_slash = 1
+      continue
+    }
+    trail_slash = 0
+    if cnt >= cap {
+      cap = cap * 2
+      starts = r4_realloc(starts, cap * 4)
+      lens = r4_realloc(lens, cap * 4)
+    }
+    r4_set32(starts, cnt, seg_start)
+    r4_set32(lens, cnt, seg_end - seg_start)
+    cnt = cnt + 1
+  }
+  if cnt == 0 {
+    r4_free(starts)
+    r4_free(lens)
+    let root = r4_alloc(1)
+    r4_set8(root, 0, 47)
+    return root
+  }
+  let mut total = cnt
+  let mut k = 0
+  while k < cnt {
+    total = total + r4_get32(lens, k)
+    k = k + 1
+  }
+  if trail_slash == 1 {
+    total = total + 1
+  }
+  let out = r4_alloc(total)
+  let mut pos = 0
+  k = 0
+  while k < cnt {
+    r4_set8(out, pos, 47)
+    pos = pos + 1
+    let sl = r4_get32(lens, k)
+    r4_copy(out, pos, raw, r4_get32(starts, k), sl)
+    pos = pos + sl
+    k = k + 1
+  }
+  if trail_slash == 1 {
+    r4_set8(out, pos, 47)
+  }
+  r4_free(starts)
+  r4_free(lens)
+  return out
+}
+
+// --- Public IPv4/IPv6 Obfuscation-Resistant Helpers (zero i32 overflow) ---
+
+// Parses a single inet_aton component raw[start..end) into out_hl[0]=hi16, out_hl[1]=lo16.
+// Returns: 1 ok, 0 not numeric, -1 suspicious/overflow/invalid numeric (fail closed).
+fn up_i_parse_aton_part(raw: Int, start: Int, end: Int, out_hl: Int) -> Int {
+  let n = end - start
+  if n <= 0 { return 0 }
+  let c0 = r4_get8(raw, start)
+  let mut base = 10
+  let mut i = start
+  if c0 == 48 && n >= 2 {
+    let c1 = r4_get8(raw, start + 1)
+    if c1 == 120 || c1 == 88 {
+      if n == 2 { return -1 }
+      base = 16
+      i = start + 2
+    } else {
+      base = 8
+      i = start + 1
+    }
+  }
+  let mut hi = 0
+  let mut lo = 0
+  while i < end {
+    let c = r4_get8(raw, i)
+    let d = if base == 16 { up_i_hex_val(c) } else if c >= 48 && c <= 57 { c - 48 } else { -1 }
+    if d < 0 {
+      if base == 8 && c >= 48 && c <= 57 { return -1 }
+      return 0
+    }
+    if base == 8 && d >= 8 { return -1 }
+    let nlo = lo * base + d
+    let carry = nlo / 65536
+    lo = nlo % 65536
+    hi = hi * base + carry
+    if hi > 65535 { return -1 }
+    i = i + 1
+  }
+  r4_set32(out_hl, 0, hi)
+  r4_set32(out_hl, 1, lo)
+  return 1
+}
+
+fn up_i_is_blocked_ipv4_octets(a: Int, b: Int, c: Int, d: Int) -> Int {
+  // Ignore unused warning conceptually via bounds check
+  if a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 {
+    return 1
+  }
+  if a == 0 { return 1 }                         // 0.0.0.0/8
+  if a == 10 { return 1 }                        // 10.0.0.0/8
+  if a == 100 && b >= 64 && b <= 127 { return 1 } // 100.64.0.0/10 (CGNAT)
+  if a == 127 { return 1 }                       // 127.0.0.0/8 (loopback)
+  if a == 169 && b == 254 { return 1 }           // 169.254.0.0/16 (link-local / metadata)
+  if a == 172 && b >= 16 && b <= 31 { return 1 } // 172.16.0.0/12
+  if a == 192 && b == 168 { return 1 }           // 192.168.0.0/16
+  if a >= 224 { return 1 }                       // multicast + reserved + broadcast
+  return 0
+}
+
+// Returns: 1 blocked IPv4 (including decimal/hex/octal/short inet_aton forms),
+//          0 valid public IPv4,
+//          2 not an IPv4 literal.
+fn up_i_check_ipv4_host(host: Int, hlen: Int) -> Int {
+  if hlen <= 0 { return 1 }
+  let parts_hi = r4_alloc(16)
+  let parts_lo = r4_alloc(16)
+  let tmp = r4_alloc(8)
+  let mut pcnt = 0
+  let mut i = 0
+  let mut all_numeric = 1
+  while i < hlen {
+    if pcnt >= 4 {
+      all_numeric = 0
+      break
+    }
+    let ps = i
+    while i < hlen && r4_get8(host, i) != 46 {
+      i = i + 1
+    }
+    let pe = i
+    let st = up_i_parse_aton_part(host, ps, pe, tmp)
+    if st == -1 {
+      r4_free(parts_hi)
+      r4_free(parts_lo)
+      r4_free(tmp)
+      return 1
+    }
+    if st == 0 {
+      all_numeric = 0
+      break
+    }
+    r4_set32(parts_hi, pcnt, r4_get32(tmp, 0))
+    r4_set32(parts_lo, pcnt, r4_get32(tmp, 1))
+    pcnt = pcnt + 1
+    if i < hlen && r4_get8(host, i) == 46 {
+      i = i + 1
+    }
+  }
+  r4_free(tmp)
+  if all_numeric == 0 || pcnt == 0 {
+    r4_free(parts_hi)
+    r4_free(parts_lo)
+    return 2
+  }
+  let mut a = 0
+  let mut b = 0
+  let mut c = 0
+  let mut d = 0
+  if pcnt == 1 {
+    let hi = r4_get32(parts_hi, 0)
+    let lo = r4_get32(parts_lo, 0)
+    a = (hi >> 8) & 255
+    b = hi & 255
+    c = (lo >> 8) & 255
+    d = lo & 255
+  } else if pcnt == 2 {
+    if r4_get32(parts_hi, 0) != 0 || r4_get32(parts_lo, 0) > 255 || r4_get32(parts_hi, 1) > 255 {
+      r4_free(parts_hi)
+      r4_free(parts_lo)
+      return 1
+    }
+    a = r4_get32(parts_lo, 0)
+    let hi1 = r4_get32(parts_hi, 1)
+    let lo1 = r4_get32(parts_lo, 1)
+    b = hi1 & 255
+    c = (lo1 >> 8) & 255
+    d = lo1 & 255
+  } else if pcnt == 3 {
+    if r4_get32(parts_hi, 0) != 0 || r4_get32(parts_lo, 0) > 255 || r4_get32(parts_hi, 1) != 0 || r4_get32(parts_lo, 1) > 255 || r4_get32(parts_hi, 2) != 0 {
+      r4_free(parts_hi)
+      r4_free(parts_lo)
+      return 1
+    }
+    a = r4_get32(parts_lo, 0)
+    b = r4_get32(parts_lo, 1)
+    let lo2 = r4_get32(parts_lo, 2)
+    c = (lo2 >> 8) & 255
+    d = lo2 & 255
+  } else {
+    let mut k = 0
+    while k < 4 {
+      if r4_get32(parts_hi, k) != 0 || r4_get32(parts_lo, k) > 255 {
+        r4_free(parts_hi)
+        r4_free(parts_lo)
+        return 1
+      }
+      k = k + 1
+    }
+    a = r4_get32(parts_lo, 0)
+    b = r4_get32(parts_lo, 1)
+    c = r4_get32(parts_lo, 2)
+    d = r4_get32(parts_lo, 3)
+  }
+  r4_free(parts_hi)
+  r4_free(parts_lo)
+  return up_i_is_blocked_ipv4_octets(a, b, c, d)
+}
+
+// Parses strict decimal dotted-quad inside IPv6 tail (e.g. ::ffff:127.0.0.1).
+// Writes 2 u16 groups into out_g[pos..pos+1]. Returns 1 ok, 0 invalid.
+fn up_i_parse_ipv4_tail(raw: Int, start: Int, end: Int, out_g: Int, pos: Int) -> Int {
+  let octs = r4_alloc(16)
+  let mut oc = 0
+  let mut i = start
+  while i < end {
+    if oc >= 4 {
+      r4_free(octs)
+      return 0
+    }
+    let os = i
+    let mut val = 0
+    let mut digits = 0
+    while i < end && r4_get8(raw, i) != 46 {
+      let c = r4_get8(raw, i)
+      if c < 48 || c > 57 {
+        r4_free(octs)
+        return 0
+      }
+      val = val * 10 + (c - 48)
+      if val > 255 {
+        r4_free(octs)
+        return 0
+      }
+      digits = digits + 1
+      i = i + 1
+    }
+    if digits == 0 || (digits > 1 && r4_get8(raw, os) == 48) {
+      r4_free(octs)
+      return 0
+    }
+    r4_set32(octs, oc, val)
+    oc = oc + 1
+    if i < end && r4_get8(raw, i) == 46 {
+      i = i + 1
+      if i == end {
+        r4_free(octs)
+        return 0
+      }
+    }
+  }
+  if oc != 4 {
+    r4_free(octs)
+    return 0
+  }
+  r4_set32(out_g, pos, (r4_get32(octs, 0) << 8) | r4_get32(octs, 1))
+  r4_set32(out_g, pos + 1, (r4_get32(octs, 2) << 8) | r4_get32(octs, 3))
+  r4_free(octs)
+  return 1
+}
+
+// Parses unbracketed IPv6 literal raw[start..end) into out_g[0..7] (8 x u16).
+// Returns 1 ok, 0 invalid.
+fn up_i_parse_ipv6(raw: Int, start: Int, end: Int, out_g: Int) -> Int {
+  let left = r4_alloc(32)
+  let right = r4_alloc(32)
+  let mut lcnt = 0
+  let mut rcnt = 0
+  let mut seen_dc = 0
+  let mut i = start
+  while i < end {
+    if r4_get8(raw, i) == 58 {
+      if i + 1 < end && r4_get8(raw, i + 1) == 58 {
+        if seen_dc == 1 {
+          r4_free(left)
+          r4_free(right)
+          return 0
+        }
+        seen_dc = 1
+        i = i + 2
+        if i == end { break }
+        continue
+      }
+      r4_free(left)
+      r4_free(right)
+      return 0
+    }
+    let gs = i
+    let mut has_dot = 0
+    while i < end && r4_get8(raw, i) != 58 {
+      if r4_get8(raw, i) == 46 { has_dot = 1 }
+      i = i + 1
+    }
+    let ge = i
+    if has_dot == 1 {
+      if i != end {
+        r4_free(left)
+        r4_free(right)
+        return 0
+      }
+      if seen_dc == 0 {
+        if lcnt != 6 || up_i_parse_ipv4_tail(raw, gs, ge, left, lcnt) == 0 {
+          r4_free(left)
+          r4_free(right)
+          return 0
+        }
+        lcnt = lcnt + 2
+      } else {
+        if rcnt > 5 || up_i_parse_ipv4_tail(raw, gs, ge, right, rcnt) == 0 {
+          r4_free(left)
+          r4_free(right)
+          return 0
+        }
+        rcnt = rcnt + 2
+      }
+      break
+    }
+    let dlen = ge - gs
+    if dlen <= 0 || dlen > 4 {
+      r4_free(left)
+      r4_free(right)
+      return 0
+    }
+    let mut val = 0
+    let mut j = gs
+    while j < ge {
+      let hv = up_i_hex_val(r4_get8(raw, j))
+      if hv < 0 {
+        r4_free(left)
+        r4_free(right)
+        return 0
+      }
+      val = (val << 4) | hv
+      j = j + 1
+    }
+    if seen_dc == 0 {
+      if lcnt >= 8 {
+        r4_free(left)
+        r4_free(right)
+        return 0
+      }
+      r4_set32(left, lcnt, val)
+      lcnt = lcnt + 1
+    } else {
+      if rcnt >= 7 {
+        r4_free(left)
+        r4_free(right)
+        return 0
+      }
+      r4_set32(right, rcnt, val)
+      rcnt = rcnt + 1
+    }
+    if i < end && r4_get8(raw, i) == 58 {
+      if i + 1 < end && r4_get8(raw, i + 1) == 58 {
+        continue
+      }
+      i = i + 1
+      if i == end {
+        r4_free(left)
+        r4_free(right)
+        return 0
+      }
+    }
+  }
+  if seen_dc == 0 && lcnt != 8 {
+    r4_free(left)
+    r4_free(right)
+    return 0
+  }
+  if seen_dc == 1 && lcnt + rcnt >= 8 {
+    r4_free(left)
+    r4_free(right)
+    return 0
+  }
+  let mut k = 0
+  while k < 8 {
+    r4_set32(out_g, k, 0)
+    k = k + 1
+  }
+  k = 0
+  while k < lcnt {
+    r4_set32(out_g, k, r4_get32(left, k))
+    k = k + 1
+  }
+  let rstart = 8 - rcnt
+  k = 0
+  while k < rcnt {
+    r4_set32(out_g, rstart + k, r4_get32(right, k))
+    k = k + 1
+  }
+  r4_free(left)
+  r4_free(right)
+  return 1
+}
+
+fn up_i_is_blocked_ipv6_host(host: Int, hlen: Int) -> Int {
+  let g = r4_alloc(32)
+  if up_i_parse_ipv6(host, 1, hlen - 1, g) == 0 {
+    r4_free(g)
+    return 1
+  }
+  let g0 = r4_get32(g, 0)
+  let g1 = r4_get32(g, 1)
+  let g2 = r4_get32(g, 2)
+  let g3 = r4_get32(g, 3)
+  let g4 = r4_get32(g, 4)
+  let g5 = r4_get32(g, 5)
+  let g6 = r4_get32(g, 6)
+  let g7 = r4_get32(g, 7)
+  r4_free(g)
+
+  // ::/96 (covers :: unspecified, ::1 loopback, and deprecated ::a.b.c.d)
+  if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 {
+    if g6 == 0 && (g7 == 0 || g7 == 1) { return 1 }
+    return up_i_is_blocked_ipv4_octets((g6 >> 8) & 255, g6 & 255, (g7 >> 8) & 255, g7 & 255)
+  }
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 65535 {
+    return up_i_is_blocked_ipv4_octets((g6 >> 8) & 255, g6 & 255, (g7 >> 8) & 255, g7 & 255)
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix)
+  if g0 == 100 && g1 == 65435 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 {
+    return up_i_is_blocked_ipv4_octets((g6 >> 8) & 255, g6 & 255, (g7 >> 8) & 255, g7 & 255)
+  }
+  // fc00::/7 (ULA private)
+  if (g0 & 65024) == 64512 { return 1 }
+  // fe80::/10 (link-local)
+  if (g0 & 65472) == 65152 { return 1 }
+  // ff00::/8 (multicast)
+  if (g0 & 65280) == 65280 { return 1 }
+  return 0
+}
+
+fn up_i_is_blocked_host(host: Int) -> Int {
+  let mut hlen = r4_len(host)
+  if hlen == 0 { return 1 }
+  if r4_get8(host, 0) == 91 && r4_get8(host, hlen - 1) == 93 {
+    return up_i_is_blocked_ipv6_host(host, hlen)
+  }
+  while hlen > 0 && r4_get8(host, hlen - 1) == 46 {
+    hlen = hlen - 1
+  }
+  if hlen == 0 { return 1 }
+  let trimmed = up_i_slice(host, 0, hlen)
+  let mut blocked = 0
+  if up_i_eq_lit(trimmed, "localhost") == 1 ||
+     up_i_eq_lit(trimmed, "ip6-localhost") == 1 ||
+     up_i_eq_lit(trimmed, "ip6-loopback") == 1 ||
+     up_i_ends_with(trimmed, hlen, ".localhost") == 1 ||
+     up_i_ends_with(trimmed, hlen, ".local") == 1 ||
+     up_i_ends_with(trimmed, hlen, ".internal") == 1 {
+    blocked = 1
+  } else {
+    let v4 = up_i_check_ipv4_host(trimmed, hlen)
+    if v4 == 1 { blocked = 1 }
+  }
+  r4_free(trimmed)
+  return blocked
+}
+
+// --- Public URL Parser Exports ---
+
+export fn url_parse(raw_h: Int) -> Int {
+  let n = r4_len(raw_h)
+  if n == 0 { return up_i_make_err() }
+
+  // Reject control chars, whitespace, DEL, and backslashes anywhere.
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(raw_h, i)
+    if c <= 32 || c == 127 || c == 92 {
+      return up_i_make_err()
+    }
+    i = i + 1
+  }
+
+  // Locate "://"
+  let mut sep = -1
+  i = 0
+  while i + 2 < n {
+    if r4_get8(raw_h, i) == 58 && r4_get8(raw_h, i + 1) == 47 && r4_get8(raw_h, i + 2) == 47 {
+      sep = i
+      break
+    }
+    i = i + 1
+  }
+  if sep <= 0 { return up_i_make_err() }
+  if up_i_is_alpha(r4_get8(raw_h, 0)) == 0 { return up_i_make_err() }
+  i = 1
+  while i < sep {
+    if up_i_is_scheme_char(r4_get8(raw_h, i)) == 0 {
+      return up_i_make_err()
+    }
+    i = i + 1
+  }
+
+  let auth_start = sep + 3
+  let mut auth_end = n
+  i = auth_start
+  while i < n {
+    let c = r4_get8(raw_h, i)
+    if c == 47 || c == 63 || c == 35 {
+      auth_end = i
+      break
+    }
+    if c == 64 || c == 37 {
+      // Reject userinfo '@' bypass tricks and percent-encoding in authority.
+      return up_i_make_err()
+    }
+    i = i + 1
+  }
+
+  let scheme_h = up_i_slice_lower(raw_h, 0, sep)
+  let is_http = if up_i_eq_lit(scheme_h, "http") == 1 { 1 } else { 0 }
+  let is_https = if up_i_eq_lit(scheme_h, "https") == 1 { 1 } else { 0 }
+  let is_file = if up_i_eq_lit(scheme_h, "file") == 1 { 1 } else { 0 }
+
+  let mut host_start = auth_start
+  let mut host_end = auth_end
+  let mut port = 0
+  if auth_start == auth_end {
+    if is_file == 0 {
+      r4_free(scheme_h)
+      return up_i_make_err()
+    }
+  } else if r4_get8(raw_h, auth_start) == 91 {
+    // Bracketed IPv6 literal
+    let mut rb = -1
+    i = auth_start + 1
+    while i < auth_end {
+      let c = r4_get8(raw_h, i)
+      if c == 93 {
+        rb = i
+        break
+      }
+      if up_i_is_ipv6_char(c) == 0 {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      i = i + 1
+    }
+    if rb <= auth_start + 1 {
+      r4_free(scheme_h)
+      return up_i_make_err()
+    }
+    let gtmp = r4_alloc(32)
+    let v6_ok = up_i_parse_ipv6(raw_h, auth_start + 1, rb, gtmp)
+    r4_free(gtmp)
+    if v6_ok == 0 {
+      r4_free(scheme_h)
+      return up_i_make_err()
+    }
+    host_end = rb + 1
+    if host_end < auth_end {
+      if r4_get8(raw_h, host_end) != 58 || host_end + 1 == auth_end {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      let mut pval = 0
+      i = host_end + 1
+      while i < auth_end {
+        let c = r4_get8(raw_h, i)
+        if up_i_is_digit(c) == 0 {
+          r4_free(scheme_h)
+          return up_i_make_err()
+        }
+        pval = pval * 10 + (c - 48)
+        if pval > 65535 {
+          r4_free(scheme_h)
+          return up_i_make_err()
+        }
+        i = i + 1
+      }
+      if pval == 0 {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      port = pval
+    }
+  } else {
+    let mut colon = -1
+    i = auth_start
+    while i < auth_end {
+      let c = r4_get8(raw_h, i)
+      if c == 58 {
+        colon = i
+        break
+      }
+      if up_i_is_bad_host_char(c) == 1 {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      i = i + 1
+    }
+    if colon >= 0 {
+      host_end = colon
+      if host_end == host_start || colon + 1 == auth_end {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      let mut pval = 0
+      i = colon + 1
+      while i < auth_end {
+        let c = r4_get8(raw_h, i)
+        if up_i_is_digit(c) == 0 {
+          r4_free(scheme_h)
+          return up_i_make_err()
+        }
+        pval = pval * 10 + (c - 48)
+        if pval > 65535 {
+          r4_free(scheme_h)
+          return up_i_make_err()
+        }
+        i = i + 1
+      }
+      if pval == 0 {
+        r4_free(scheme_h)
+        return up_i_make_err()
+      }
+      port = pval
+    }
+  }
+
+  if (is_http == 1 && port == 80) || (is_https == 1 && port == 443) {
+    port = 0
+  }
+
+  // Split path / query / fragment
+  let mut path_end = n
+  let mut q_start = -1
+  let mut f_start = -1
+  i = auth_end
+  while i < n {
+    let c = r4_get8(raw_h, i)
+    if c == 63 && q_start < 0 {
+      if path_end == n { path_end = i }
+      q_start = i + 1
+    } else if c == 35 {
+      if path_end == n { path_end = i }
+      f_start = i + 1
+      break
+    }
+    i = i + 1
+  }
+  let q_end = if q_start >= 0 { (if f_start >= 0 { f_start - 1 } else { n }) } else { 0 }
+
+  let host_h = if host_start < host_end { up_i_slice_lower(raw_h, host_start, host_end) } else { r4_alloc(0) }
+  let origin_h = up_i_build_origin(scheme_h, host_h, port)
+  let path_h = up_i_norm_path(raw_h, auth_end, path_end)
+  let query_h = if q_start >= 0 { up_i_slice(raw_h, q_start, q_end) } else { r4_alloc(0) }
+  let frag_h = if f_start >= 0 { up_i_slice(raw_h, f_start, n) } else { r4_alloc(0) }
+
+  let u = r4_alloc(32)
+  r4_set32(u, 0, 0)
+  r4_set32(u, 1, scheme_h)
+  r4_set32(u, 2, host_h)
+  r4_set32(u, 3, port)
+  r4_set32(u, 4, origin_h)
+  r4_set32(u, 5, path_h)
+  r4_set32(u, 6, query_h)
+  r4_set32(u, 7, frag_h)
+  return u
+}
+
+export fn url_is_err(u: Int) -> Int {
+  return r4_get32(u, 0)
+}
+
+export fn url_scheme(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 1))
+}
+
+export fn url_host(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 2))
+}
+
+export fn url_port(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return 0 }
+  return r4_get32(u, 3)
+}
+
+export fn url_origin(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 4))
+}
+
+export fn url_path(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 5))
+}
+
+export fn url_query(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 6))
+}
+
+export fn url_fragment(u: Int) -> Int {
+  if r4_get32(u, 0) != 0 { return r4_alloc(0) }
+  return up_i_clone(r4_get32(u, 7))
+}
+
+export fn url_free(u: Int) -> Int {
+  let s = r4_get32(u, 1)
+  let h = r4_get32(u, 2)
+  let o = r4_get32(u, 4)
+  let p = r4_get32(u, 5)
+  let q = r4_get32(u, 6)
+  let f = r4_get32(u, 7)
+  if s > 0 { r4_free(s) }
+  if h > 0 { r4_free(h) }
+  if o > 0 { r4_free(o) }
+  if p > 0 { r4_free(p) }
+  if q > 0 { r4_free(q) }
+  if f > 0 { r4_free(f) }
+  return r4_free(u)
+}
+
+// --- Public Origin Policy & SSRF Firewall Exports ---
+
+export fn policy_new(allow_private: Int) -> Int {
+  let pol = r4_alloc(16)
+  let flag = if allow_private != 0 { 1 } else { 0 }
+  let arr = r4_alloc(16)
+  r4_set32(pol, 0, flag)
+  r4_set32(pol, 1, arr)
+  r4_set32(pol, 2, 0)
+  r4_set32(pol, 3, 4)
+  return pol
+}
+
+export fn policy_allow_origin(pol: Int, origin_prefix_h: Int) -> Int {
+  let u = url_parse(origin_prefix_h)
+  if url_is_err(u) != 0 {
+    url_free(u)
+    return -1
+  }
+  let scheme = url_scheme(u)
+  let ok_scheme = if up_i_eq_lit(scheme, "http") == 1 || up_i_eq_lit(scheme, "https") == 1 { 1 } else { 0 }
+  r4_free(scheme)
+  if ok_scheme == 0 {
+    url_free(u)
+    return -1
+  }
+  let norm_origin = url_origin(u)
+  url_free(u)
+
+  let mut arr = r4_get32(pol, 1)
+  let cnt = r4_get32(pol, 2)
+  let mut cap = r4_get32(pol, 3)
+  if cnt >= cap {
+    cap = cap * 2
+    arr = r4_realloc(arr, cap * 4)
+    r4_set32(pol, 1, arr)
+    r4_set32(pol, 3, cap)
+  }
+  r4_set32(arr, cnt, norm_origin)
+  r4_set32(pol, 2, cnt + 1)
+  return 0
+}
+
+// Returns 1 if url_h is permitted by pol, 0 if blocked.
+export fn policy_check_url(pol: Int, url_h: Int) -> Int {
+  let u = url_parse(url_h)
+  if url_is_err(u) != 0 {
+    url_free(u)
+    return 0
+  }
+  let scheme = url_scheme(u)
+  let ok_scheme = if up_i_eq_lit(scheme, "http") == 1 || up_i_eq_lit(scheme, "https") == 1 { 1 } else { 0 }
+  r4_free(scheme)
+  if ok_scheme == 0 {
+    url_free(u)
+    return 0
+  }
+  let allow_priv = r4_get32(pol, 0)
+  let host = url_host(u)
+  if allow_priv == 0 && up_i_is_blocked_host(host) == 1 {
+    r4_free(host)
+    url_free(u)
+    return 0
+  }
+  r4_free(host)
+
+  let cnt = r4_get32(pol, 2)
+  if cnt == 0 {
+    url_free(u)
+    return 1
+  }
+  let origin = url_origin(u)
+  url_free(u)
+  let arr = r4_get32(pol, 1)
+  let mut i = 0
+  while i < cnt {
+    if up_i_eq_lit(origin, r4_get32(arr, i)) == 1 {
+      r4_free(origin)
+      return 1
+    }
+    i = i + 1
+  }
+  r4_free(origin)
+  return 0
+}
+
+// Constant-time "Bearer <expected>" Authorization header verification.
+// Returns 1 on exact match (with non-empty expected_h), 0 otherwise.
+export fn policy_check_bearer(expected_h: Int, header_h: Int) -> Int {
+  let elen = r4_len(expected_h)
+  let hlen = r4_len(header_h)
+  if elen == 0 { return 0 }
+  let prefix = "Bearer "
+  let mut diff = 0
+  if hlen < 7 { return 0 }
+  let mut i = 0
+  while i < 7 {
+    diff = diff | (r4_get8(header_h, i) ^ r4_get8(prefix, i))
+    i = i + 1
+  }
+  let tlen = hlen - 7
+  if tlen != elen {
+    diff = diff | 1
+  }
+  i = 0
+  while i < elen {
+    let eb = r4_get8(expected_h, i)
+    let hb = if i < tlen { r4_get8(header_h, 7 + i) } else { 0 }
+    diff = diff | (eb ^ hb)
+    i = i + 1
+  }
+  if diff == 0 { return 1 }
+  return 0
+}
+
+export fn policy_free(pol: Int) -> Int {
+  let arr = r4_get32(pol, 1)
+  let cnt = r4_get32(pol, 2)
+  let mut i = 0
+  while i < cnt {
+    let oh = r4_get32(arr, i)
+    if oh > 0 { r4_free(oh) }
+    i = i + 1
+  }
+  if arr > 0 { r4_free(arr) }
+  return r4_free(pol)
+}

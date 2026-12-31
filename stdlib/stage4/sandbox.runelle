@@ -1,0 +1,171 @@
+// Runelle Stage-4 Standard Library: Process-Tree Sandbox & System Telemetry
+// Built on runtime-stage4-sandbox.c (Linux setsid/PR_SET_NO_NEW_PRIVS/RLIMIT_AS,
+// macOS setsid/RLIMIT_DATA, Windows Job Object KILL_ON_JOB_CLOSE/JobMemoryLimit).
+module sandbox
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+extern fn r4_sb_run(cmd_h: Int, argv_nul_h: Int, env_nul_h: Int, cwd_h: Int, limits_h: Int, out_h: Int, err_h: Int) -> Int
+extern fn r4_sys_cpu_count() -> Int
+extern fn r4_sys_mem_total_mb() -> Int
+extern fn r4_sys_mem_avail_mb() -> Int
+extern fn r4_sys_pid() -> Int
+extern fn r4_sys_os_id() -> Int
+extern fn r4_sys_arch_id() -> Int
+extern fn r4_sys_list_dir(dir_h: Int) -> Int
+extern fn r4_sys_stat_size(path_h: Int) -> Int
+extern fn r4_sys_is_dir(path_h: Int) -> Int
+
+// Sandbox return codes
+export const SB_ERR_EXEC: Int = -1
+export const SB_ERR_TIMEOUT: Int = -2
+export const SB_ERR_OUTPUT_CAP: Int = -3
+
+// System OS / architecture identifiers
+export const SYS_OS_LINUX: Int = 1
+export const SYS_OS_MACOS: Int = 2
+export const SYS_OS_WINDOWS: Int = 3
+export const SYS_ARCH_X64: Int = 1
+export const SYS_ARCH_ARM64: Int = 2
+
+fn sb_i_put_i32_le(h: Int, off: Int, v: Int) -> Int {
+  r4_set8(h, off + 0, v & 255)
+  r4_set8(h, off + 1, (v >> 8) & 255)
+  r4_set8(h, off + 2, (v >> 16) & 255)
+  r4_set8(h, off + 3, (v >> 24) & 255)
+  return 0
+}
+
+fn sb_i_has_nul(h: Int) -> Int {
+  let n = r4_len(h)
+  let mut i = 0
+  while i < n {
+    if r4_get8(h, i) == 0 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn sb_i_has_byte(h: Int, target: Int) -> Int {
+  let n = r4_len(h)
+  let mut i = 0
+  while i < n {
+    if r4_get8(h, i) == target {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// --- Limits & NUL-Delimited Argv/Env Builder Helpers ---
+
+// Allocates a 12-byte little-endian limits descriptor:
+// [timeout_ms, max_mem_mb, max_out_bytes]. Zero disables a limit
+// (max_out_bytes == 0 defaults to 16 MiB inside runtime-stage4-sandbox.c).
+export fn sb_limits_new(timeout_ms: Int, max_mem_mb: Int, max_out_bytes: Int) -> Int {
+  geis timeout_ms >= 0 && max_mem_mb >= 0 && max_out_bytes >= 0
+  let h = r4_alloc(12)
+  sb_i_put_i32_le(h, 0, timeout_ms)
+  sb_i_put_i32_le(h, 4, max_mem_mb)
+  sb_i_put_i32_le(h, 8, max_out_bytes)
+  return h
+}
+
+export fn sb_limits_free(limits_h: Int) -> Int {
+  return r4_free(limits_h)
+}
+
+export fn sb_nul_new() -> Int {
+  return r4_alloc(0)
+}
+
+// Appends one NUL-terminated entry to buf_h (argv list).
+export fn sb_nul_push(buf_h: Int, entry_h: Int) -> Int {
+  geis sb_i_has_nul(entry_h) == 0
+  let cur = r4_len(buf_h)
+  let n = r4_len(entry_h)
+  let out = r4_realloc(buf_h, cur + n + 1)
+  if n > 0 {
+    r4_copy(out, cur, entry_h, 0, n)
+  }
+  r4_set8(out, cur + n, 0)
+  return out
+}
+
+// Appends one NUL-terminated "KEY=VAL" entry to buf_h (clean env block).
+export fn sb_nul_push_kv(buf_h: Int, key_h: Int, val_h: Int) -> Int {
+  let klen = r4_len(key_h)
+  let vlen = r4_len(val_h)
+  geis klen > 0
+  geis sb_i_has_nul(key_h) == 0 && sb_i_has_byte(key_h, 61) == 0
+  geis sb_i_has_nul(val_h) == 0
+  let cur = r4_len(buf_h)
+  let out = r4_realloc(buf_h, cur + klen + 1 + vlen + 1)
+  r4_copy(out, cur, key_h, 0, klen)
+  r4_set8(out, cur + klen, 61)
+  if vlen > 0 {
+    r4_copy(out, cur + klen + 1, val_h, 0, vlen)
+  }
+  r4_set8(out, cur + klen + 1 + vlen, 0)
+  return out
+}
+
+export fn sb_nul_free(buf_h: Int) -> Int {
+  return r4_free(buf_h)
+}
+
+// --- Core 10 Sandbox & Telemetry Primitives ---
+
+// Runs cmd_h in an isolated process group / Job Object with only env_nul_h.
+// argv_nul_h supplies argv[1..] (cmd_h is always argv[0]); empty cwd_h inherits cwd.
+// Returns child exit code (>= 0), SB_ERR_EXEC (-1), SB_ERR_TIMEOUT (-2),
+// or SB_ERR_OUTPUT_CAP (-3).
+export fn sb_run(cmd_h: Int, argv_nul_h: Int, env_nul_h: Int, cwd_h: Int, limits_h: Int, out_h: Int, err_h: Int) -> Int {
+  geis r4_len(limits_h) == 12
+  return r4_sb_run(cmd_h, argv_nul_h, env_nul_h, cwd_h, limits_h, out_h, err_h)
+}
+
+export fn sys_cpu_count() -> Int {
+  return r4_sys_cpu_count()
+}
+
+export fn sys_mem_total_mb() -> Int {
+  return r4_sys_mem_total_mb()
+}
+
+export fn sys_mem_avail_mb() -> Int {
+  return r4_sys_mem_avail_mb()
+}
+
+export fn sys_pid() -> Int {
+  return r4_sys_pid()
+}
+
+export fn sys_os_id() -> Int {
+  return r4_sys_os_id()
+}
+
+export fn sys_arch_id() -> Int {
+  return r4_sys_arch_id()
+}
+
+export fn sys_list_dir(dir_h: Int) -> Int {
+  return r4_sys_list_dir(dir_h)
+}
+
+export fn sys_stat_size(path_h: Int) -> Int {
+  return r4_sys_stat_size(path_h)
+}
+
+export fn sys_is_dir(path_h: Int) -> Int {
+  return r4_sys_is_dir(path_h)
+}
