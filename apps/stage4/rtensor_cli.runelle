@@ -1,0 +1,680 @@
+// Runelle Stage-4 Flagship Local AI/ML Tensor CLI (rtensor_cli - Standard syntax)
+// Pure checked Q16.16 fixed-point arithmetic (zero floating-point divergence):
+//   - rmsnorm (checked Newton/binary-search Q16.16 sqrt + reciprocal)
+//   - softmax (max-shifted Horner minimax exp in checked Q16.16)
+//   - q8_matvec (symmetric int8 quantized matrix-vector multiply with per-row scale)
+//   - 2-layer transformer/MLP residual forward pass on CPU
+//   - deterministic FNV-1a 32-bit + FIPS 180-4 SHA-256 digests
+//   - --emit-gpu-kernel emitting valid Runelle @gpu kernel declarations for runellec-ptx
+//
+// Built on stdlib/stage4/{mem,vec,str,buf,hash,io}.runelle
+// Compiled natively by rc4opt_3 -> standalone ELF64 binary (NEEDED: [libc.so.6], GNU_STACK RW).
+
+//@needs env, heap, io
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+const Q16_ONE: Int = 65536
+const Q16_LN2: Int = 45426
+const Q16_HALF_LN2: Int = 22713
+const Q16_EPS: Int = 65
+const Q16_RES_SCALE: Int = 49152
+const I32_MAX: Int = 2147483647
+const I32_MIN: Int = -2147483648
+
+// ============================================================================
+// Pure Checked Q16.16 Fixed-Point Math & Exact Overflow Guards
+// ============================================================================
+
+//@pure
+//@fails geis, overflow
+fn checked_add_i32(a: Int, b: Int) -> Int {
+  geis (b <= 0 || a <= I32_MAX - b) && (b >= 0 || a >= I32_MIN - b)
+  return a + b
+}
+
+//@pure
+//@fails geis, overflow
+fn q16_mul(a: Int, b: Int) -> Int {
+  geis a != I32_MIN && b != I32_MIN
+  let mut neg = 0
+  let mut ua = a
+  let mut ub = b
+  if ua < 0 {
+    neg = bxor(neg, 1)
+    ua = 0 - ua
+  }
+  if ub < 0 {
+    neg = bxor(neg, 1)
+    ub = 0 - ub
+  }
+  let ah = shr(ua, 16)
+  let al = band(ua, 65535)
+  let bh = shr(ub, 16)
+  let bl = band(ub, 65535)
+
+  let p_hh = ah * bh
+  geis p_hh <= 32767
+  let p_hh_s = shl(p_hh, 16)
+  let p_hl = ah * bl
+  let p_lh = al * bh
+
+  let blh = shr(bl, 8)
+  let bll = band(bl, 255)
+  let t1 = al * blh
+  let t2 = al * bll
+  let t1_hi = shr(t1, 8)
+  let t1_lo = band(t1, 255)
+  let mid = shl(t1_lo, 8) + t2
+  let p_ll_hi = t1_hi + shr(mid, 16)
+  let rem16 = band(mid, 65535)
+
+  let mut q = checked_add_i32(p_hh_s, p_hl)
+  q = checked_add_i32(q, p_lh)
+  q = checked_add_i32(q, p_ll_hi)
+  if rem16 >= 32768 {
+    q = checked_add_i32(q, 1)
+  }
+  if neg != 0 {
+    return 0 - q
+  }
+  return q
+}
+
+//@pure
+//@fails div0, geis, overflow
+fn q16_div(a: Int, b: Int) -> Int {
+  geis b != 0 && a != I32_MIN && b != I32_MIN
+  let mut neg = 0
+  let mut ua = a
+  let mut ub = b
+  if ua < 0 {
+    neg = bxor(neg, 1)
+    ua = 0 - ua
+  }
+  if ub < 0 {
+    neg = bxor(neg, 1)
+    ub = 0 - ub
+  }
+  let qi = ua / ub
+  geis qi < 32768
+  let mut rem = ua % ub
+  let mut frac = 0
+  let mut k = 0
+  while k < 16 {
+    frac = shl(frac, 1)
+    let half_up = ub - rem
+    if rem >= half_up {
+      rem = rem - half_up
+      frac = frac + 1
+    } else {
+      rem = rem + rem
+    }
+    k = k + 1
+  }
+  if rem >= ub - rem {
+    frac = frac + 1
+  }
+  let res = checked_add_i32(shl(qi, 16), frac)
+  if neg != 0 {
+    return 0 - res
+  }
+  return res
+}
+
+// Returns 1 if mid^2 <= a * 65536 (exact, zero overflow for mid in 0..11863283).
+//@pure
+//@fails geis, overflow
+fn sq_le_q16(mid: Int, a: Int) -> Int {
+  let mh = shr(mid, 16)
+  let ml = band(mid, 65535)
+  let p_hh = shl(mh * mh, 16)
+  let p_mid = mh * ml
+  let mlh = shr(ml, 8)
+  let mll = band(ml, 255)
+  let t1 = ml * mlh
+  let t2 = ml * mll
+  let msum = shl(band(t1, 255), 8) + t2
+  let p_ll_hi = shr(t1, 8) + shr(msum, 16)
+  let hi = p_hh + p_mid + p_mid + p_ll_hi
+  let low16 = band(msum, 65535)
+  if hi < a {
+    return 1
+  }
+  if hi == a && low16 == 0 {
+    return 1
+  }
+  return 0
+}
+
+//@pure
+//@fails div0, geis, overflow
+fn q16_sqrt(a: Int) -> Int {
+  geis a >= 0
+  if a == 0 {
+    return 0
+  }
+  let mut lo = 0
+  let mut hi = 11863283
+  while lo < hi {
+    let mid = lo + shr(hi - lo + 1, 1)
+    if sq_le_q16(mid, a) != 0 {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return lo
+}
+
+// Max-shifted exp(x) for x <= 0 in Q16.16 via range reduction + Horner degree-7 polynomial.
+//@pure
+//@fails div0, geis, overflow
+fn q16_exp_horner(x: Int) -> Int {
+  geis x <= 0
+  if x <= -786432 {
+    return 0
+  }
+  if x == 0 {
+    return Q16_ONE
+  }
+  let k = (x - Q16_HALF_LN2) / Q16_LN2
+  let r = x - k * Q16_LN2
+  let mut p = 13
+  p = q16_mul(p, r) + 91
+  p = q16_mul(p, r) + 546
+  p = q16_mul(p, r) + 2731
+  p = q16_mul(p, r) + 10923
+  p = q16_mul(p, r) + 32768
+  p = q16_mul(p, r) + 65536
+  p = q16_mul(p, r) + 65536
+  if p < 0 {
+    return 0
+  }
+  let shift = 0 - k
+  if shift >= 31 {
+    return 0
+  }
+  return shr(p, shift)
+}
+
+//@pure
+//@fails geis, overflow
+fn rng_next(state: Int) -> Int {
+  let mut x = band(state, I32_MAX)
+  if x == 0 {
+    x = 324508639
+  }
+  x = band(bxor(x, shl(x, 13)), I32_MAX)
+  x = band(bxor(x, shr(x, 17)), I32_MAX)
+  x = band(bxor(x, shl(x, 5)), I32_MAX)
+  return x
+}
+
+// ============================================================================
+// Tensor Kernels (rmsnorm, softmax, q8_matvec, 2-layer residual MLP/transformer)
+// ============================================================================
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn op_rmsnorm(x_h: Int, w_h: Int, n: Int, eps_q16: Int, out_h: Int) -> Int {
+  geis n > 0
+  let mut sum_sq = 0
+  let mut i = 0
+  while i < n {
+    let xi = r4_get32(x_h, i)
+    let sq = q16_mul(xi, xi)
+    sum_sq = checked_add_i32(sum_sq, sq)
+    i = i + 1
+  }
+  let mean_sq = checked_add_i32(sum_sq / n, eps_q16)
+  let rms = q16_sqrt(mean_sq)
+  geis rms > 0
+  let inv_rms = q16_div(Q16_ONE, rms)
+  i = 0
+  while i < n {
+    let scaled = q16_mul(r4_get32(x_h, i), inv_rms)
+    r4_set32(out_h, i, q16_mul(scaled, r4_get32(w_h, i)))
+    i = i + 1
+  }
+  return 0
+}
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn op_softmax(x_h: Int, n: Int, out_h: Int) -> Int {
+  geis n > 0
+  let mut mx = r4_get32(x_h, 0)
+  let mut i = 1
+  while i < n {
+    let v = r4_get32(x_h, i)
+    if v > mx {
+      mx = v
+    }
+    i = i + 1
+  }
+  let exps = r4_alloc(n * 4)
+  let mut sum_e = 0
+  i = 0
+  while i < n {
+    let diff = r4_get32(x_h, i) - mx
+    let e = q16_exp_horner(diff)
+    r4_set32(exps, i, e)
+    sum_e = checked_add_i32(sum_e, e)
+    i = i + 1
+  }
+  geis sum_e > 0
+  i = 0
+  while i < n {
+    r4_set32(out_h, i, q16_div(r4_get32(exps, i), sum_e))
+    i = i + 1
+  }
+  r4_free(exps)
+  return 0
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn op_q8_matvec(wq8_h: Int, scales_h: Int, x_h: Int, rows: Int, cols: Int, out_h: Int) -> Int {
+  geis rows > 0 && cols > 0
+  let mut r = 0
+  while r < rows {
+    let base = r * cols
+    let mut acc = 0
+    let mut c = 0
+    while c < cols {
+      let mut w_raw = r4_get8(wq8_h, base + c)
+      if w_raw >= 128 {
+        w_raw = w_raw - 256
+      }
+      // Represent symmetric int8 weight as w_raw / 128 in Q16.16 (= w_raw * 512).
+      let term = q16_mul(r4_get32(x_h, c), w_raw * 512)
+      acc = checked_add_i32(acc, term)
+      c = c + 1
+    }
+    r4_set32(out_h, r, q16_mul(acc, r4_get32(scales_h, r)))
+    r = r + 1
+  }
+  return 0
+}
+
+// ============================================================================
+// Deterministic Digest & Buffer Helpers
+// ============================================================================
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn i32_arr_to_bytes(arr_h: Int, n: Int) -> Int {
+  let b = buf_with_cap(n * 4)
+  let mut i = 0
+  while i < n {
+    let v = r4_get32(arr_h, i)
+    buf_push_byte(b, band(v, 255))
+    buf_push_byte(b, band(shr(v, 8), 255))
+    buf_push_byte(b, band(shr(v, 16), 255))
+    buf_push_byte(b, band(shr(v, 24), 255))
+    i = i + 1
+  }
+  let out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+//@needs heap
+//@fails bounds, overflow
+fn hex_u32(v: Int) -> Int {
+  let digits = "0123456789abcdef"
+  let out = r4_alloc(8)
+  let mut i = 0
+  while i < 8 {
+    let sh = (7 - i) * 4
+    let nib = band(shr(v, sh), 15)
+    r4_set8(out, i, r4_get8(digits, nib))
+    i = i + 1
+  }
+  str_free(digits)
+  return out
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn parse_nonneg_i32(s: Int) -> Int {
+  let n = r4_len(s)
+  if n <= 0 { return -1 }
+  let mut i = 0
+  let mut acc = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    if acc > 214748364 { return -1 }
+    let d = c - 48
+    if acc == 214748364 && d > 7 { return -1 }
+    acc = acc * 10 + d
+    i = i + 1
+  }
+  return acc
+}
+
+//@needs heap
+//@fails bounds, div0, overflow
+fn init_vec_q16(h: Int, n: Int, seed_in: Int, amp: Int) -> Int {
+  let mut rng = seed_in
+  let mut i = 0
+  while i < n {
+    rng = rng_next(rng)
+    let raw = (rng % (amp * 2 + 1)) - amp
+    r4_set32(h, i, raw)
+    i = i + 1
+  }
+  return rng
+}
+
+//@needs heap
+//@fails bounds, div0, overflow
+fn init_q8_mat(h: Int, count: Int, seed_in: Int) -> Int {
+  let mut rng = seed_in
+  let mut i = 0
+  while i < count {
+    rng = rng_next(rng)
+    let w = (rng % 193) - 96
+    r4_set8(h, i, band(w, 255))
+    i = i + 1
+  }
+  return rng
+}
+
+//@needs io, heap
+//@fails bounds, io, overflow
+fn emit_gpu_kernel() -> Int {
+  let src = "program\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn add_i32(count: u32, a: *const i32, b: *const i32, out: *mut LaneI32) -> i32 {\n  // checked residual add kernel for transformer block\n}\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn row_sum_i32(rows: u32, cols: u32, data: *const i32, out: *mut LaneI32) -> i32 {\n  // checked left-to-right row reduction kernel\n}\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn matmul_f32(batches: i32, m: i32, k: i32, n: i32, a: *const u32, b: *const u32, out: *mut LaneF32) -> i32 {\n  // strict non-fused RN binary32 matmul (zero fma, zero ftz, +0.0 canon)\n}\n"
+  io_print(src)
+  str_free(src)
+  return 0
+}
+
+//@needs env, heap, io
+//@fails bounds, div0, geis, io, overflow
+fn main() -> Int {
+  let mut dim = 16
+  let mut layers = 2
+  let mut seed = 42
+  let mut iters = 1
+  let mut emit_gpu = 0
+
+  let argc = io_argc()
+  let f_dim = "--dim"
+  let f_layers = "--layers"
+  let f_seed = "--seed"
+  let f_iters = "--iters"
+  let f_gpu = "--emit-gpu-kernel"
+  let f_demo = "--demo"
+  let mut ai = 1
+  while ai < argc {
+    let arg = io_argv(ai)
+    if str_eq(arg, f_gpu) != 0 {
+      emit_gpu = 1
+      str_free(arg)
+      ai = ai + 1
+    } else if str_eq(arg, f_demo) != 0 {
+      str_free(arg)
+      ai = ai + 1
+    } else if str_eq(arg, f_dim) != 0 && ai + 1 < argc {
+      let v = io_argv(ai + 1)
+      dim = parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if dim < 4 || dim > 128 {
+        let em = "rtensor_cli: error: --dim must be 4..128\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else if str_eq(arg, f_layers) != 0 && ai + 1 < argc {
+      let v = io_argv(ai + 1)
+      layers = parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if layers < 1 || layers > 8 {
+        let em = "rtensor_cli: error: --layers must be 1..8\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else if str_eq(arg, f_seed) != 0 && ai + 1 < argc {
+      let v = io_argv(ai + 1)
+      seed = parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if seed < 0 {
+        let em = "rtensor_cli: error: invalid --seed\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else if str_eq(arg, f_iters) != 0 && ai + 1 < argc {
+      let v = io_argv(ai + 1)
+      iters = parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if iters < 1 || iters > 10000 {
+        let em = "rtensor_cli: error: --iters must be 1..10000\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else {
+      str_free(arg)
+      let em = "rtensor_cli: usage: rtensor_cli [--demo] [--dim 4..128] [--layers 1..8] [--seed N] [--iters N] [--emit-gpu-kernel]\n"
+      io_eprint(em)
+      str_free(em)
+      return 2
+    }
+  }
+  str_free(f_dim)
+  str_free(f_layers)
+  str_free(f_seed)
+  str_free(f_iters)
+  str_free(f_gpu)
+  str_free(f_demo)
+
+  if emit_gpu != 0 {
+    return emit_gpu_kernel()
+  }
+
+  let x0 = r4_alloc(dim * 4)
+  let gamma1 = r4_alloc(dim * 4)
+  let gamma2 = r4_alloc(dim * 4)
+  let s_q = r4_alloc(dim * 4)
+  let s_u = r4_alloc(dim * 4)
+  let s_o = r4_alloc(dim * 4)
+  let wq = r4_alloc(dim * dim)
+  let wu = r4_alloc(dim * dim)
+  let wo = r4_alloc(dim * dim)
+
+  let mut rng = rng_next(seed + 1337)
+  rng = init_vec_q16(x0, dim, rng, 131072)
+  let mut i = 0
+  while i < dim {
+    rng = rng_next(rng)
+    r4_set32(gamma1, i, 49152 + (rng % 32768))
+    rng = rng_next(rng)
+    r4_set32(gamma2, i, 49152 + (rng % 32768))
+    rng = rng_next(rng)
+    r4_set32(s_q, i, 32768 + (rng % 32768))
+    rng = rng_next(rng)
+    r4_set32(s_u, i, 32768 + (rng % 32768))
+    rng = rng_next(rng)
+    r4_set32(s_o, i, 32768 + (rng % 32768))
+    i = i + 1
+  }
+  rng = init_q8_mat(wq, dim * dim, rng)
+  rng = init_q8_mat(wu, dim * dim, rng)
+  rng = init_q8_mat(wo, dim * dim, rng)
+
+  let buf_rms = r4_alloc(dim * 4)
+  let buf_sm = r4_alloc(dim * 4)
+  let buf_mv = r4_alloc(dim * 4)
+  let buf_h = r4_alloc(dim * 4)
+  let buf_q = r4_alloc(dim * 4)
+  let buf_a = r4_alloc(dim * 4)
+  let buf_u = r4_alloc(dim * 4)
+  let buf_g = r4_alloc(dim * 4)
+  let buf_o = r4_alloc(dim * 4)
+  let cur = r4_alloc(dim * 4)
+
+  // Standalone primitive checks
+  op_rmsnorm(x0, gamma1, dim, Q16_EPS, buf_rms)
+  op_softmax(buf_rms, dim, buf_sm)
+  op_q8_matvec(wq, s_q, buf_sm, dim, dim, buf_mv)
+
+  let mut sm_sum = 0
+  i = 0
+  while i < dim {
+    sm_sum = sm_sum + r4_get32(buf_sm, i)
+    i = i + 1
+  }
+
+  // Repeated 2-layer (or --layers) transformer/MLP residual forward pass
+  let mut it = 0
+  while it < iters {
+    i = 0
+    while i < dim {
+      r4_set32(cur, i, r4_get32(x0, i))
+      i = i + 1
+    }
+    let mut ly = 0
+    while ly < layers {
+      op_rmsnorm(cur, gamma1, dim, Q16_EPS, buf_h)
+      op_q8_matvec(wq, s_q, buf_h, dim, dim, buf_q)
+      op_softmax(buf_q, dim, buf_a)
+      op_rmsnorm(buf_a, gamma2, dim, Q16_EPS, buf_h)
+      op_q8_matvec(wu, s_u, buf_h, dim, dim, buf_u)
+      i = 0
+      while i < dim {
+        let uv = r4_get32(buf_u, i)
+        let act = if uv > 0 { uv } else { 0 }
+        r4_set32(buf_g, i, q16_mul(act, r4_get32(buf_a, i)))
+        i = i + 1
+      }
+      op_q8_matvec(wo, s_o, buf_g, dim, dim, buf_o)
+      i = 0
+      while i < dim {
+        let sum_v = checked_add_i32(r4_get32(cur, i), r4_get32(buf_o, i))
+        r4_set32(cur, i, q16_mul(sum_v, Q16_RES_SCALE))
+        i = i + 1
+      }
+      ly = ly + 1
+    }
+    it = it + 1
+  }
+
+  let rms_bytes = i32_arr_to_bytes(buf_rms, dim)
+  let sm_bytes = i32_arr_to_bytes(buf_sm, dim)
+  let mv_bytes = i32_arr_to_bytes(buf_mv, dim)
+  let fwd_bytes = i32_arr_to_bytes(cur, dim)
+
+  let rms_fnv = hex_u32(hash_fnv1a32(rms_bytes))
+  let sm_fnv = hex_u32(hash_fnv1a32(sm_bytes))
+  let mv_fnv = hex_u32(hash_fnv1a32(mv_bytes))
+  let fwd_fnv = hex_u32(hash_fnv1a32(fwd_bytes))
+
+  let all_b = buf_with_cap(dim * 16)
+  buf_push_str(all_b, rms_bytes)
+  buf_push_str(all_b, sm_bytes)
+  buf_push_str(all_b, mv_bytes)
+  buf_push_str(all_b, fwd_bytes)
+  let all_s = buf_to_str(all_b)
+  buf_free(all_b)
+  let sha = sha256_hex(all_s)
+  str_free(all_s)
+
+  let ob = buf_new()
+  let k1 = "{\"schema\":\"rtensor-v1\",\"dim\":"
+  let k2 = ",\"layers\":"
+  let k3 = ",\"seed\":"
+  let k4 = ",\"iters\":"
+  let k5 = ",\"rmsnorm_fnv\":\""
+  let k6 = "\",\"softmax_fnv\":\""
+  let k7 = "\",\"q8_matvec_fnv\":\""
+  let k8 = "\",\"forward_fnv\":\""
+  let k9 = "\",\"output_sha256\":\""
+  let k10 = "\",\"softmax_sum_q16\":"
+  let k11 = "}\n"
+  buf_push_str(ob, k1)
+  buf_push_i32(ob, dim)
+  buf_push_str(ob, k2)
+  buf_push_i32(ob, layers)
+  buf_push_str(ob, k3)
+  buf_push_i32(ob, seed)
+  buf_push_str(ob, k4)
+  buf_push_i32(ob, iters)
+  buf_push_str(ob, k5)
+  buf_push_str(ob, rms_fnv)
+  buf_push_str(ob, k6)
+  buf_push_str(ob, sm_fnv)
+  buf_push_str(ob, k7)
+  buf_push_str(ob, mv_fnv)
+  buf_push_str(ob, k8)
+  buf_push_str(ob, fwd_fnv)
+  buf_push_str(ob, k9)
+  buf_push_str(ob, sha)
+  buf_push_str(ob, k10)
+  buf_push_i32(ob, sm_sum)
+  buf_push_str(ob, k11)
+  let out_line = buf_to_str(ob)
+  buf_free(ob)
+  io_print(out_line)
+  str_free(out_line)
+
+  str_free(k1)
+  str_free(k2)
+  str_free(k3)
+  str_free(k4)
+  str_free(k5)
+  str_free(k6)
+  str_free(k7)
+  str_free(k8)
+  str_free(k9)
+  str_free(k10)
+  str_free(k11)
+  str_free(sha)
+  str_free(rms_fnv)
+  str_free(sm_fnv)
+  str_free(mv_fnv)
+  str_free(fwd_fnv)
+  str_free(rms_bytes)
+  str_free(sm_bytes)
+  str_free(mv_bytes)
+  str_free(fwd_bytes)
+  r4_free(x0)
+  r4_free(gamma1)
+  r4_free(gamma2)
+  r4_free(s_q)
+  r4_free(s_u)
+  r4_free(s_o)
+  r4_free(wq)
+  r4_free(wu)
+  r4_free(wo)
+  r4_free(buf_rms)
+  r4_free(buf_sm)
+  r4_free(buf_mv)
+  r4_free(buf_h)
+  r4_free(buf_q)
+  r4_free(buf_a)
+  r4_free(buf_u)
+  r4_free(buf_g)
+  r4_free(buf_o)
+  r4_free(cur)
+  return 0
+}

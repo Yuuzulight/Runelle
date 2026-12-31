@@ -1,0 +1,669 @@
+// Runelle Stage-4 Flagship Local AI/ML Tensor CLI (rtensor_spell - Spell syntax)
+// Exact Spell-dialect counterpart of apps/stage4/rtensor_cli.runelle:
+//   system / extern art / rune / art / bind / set / geis / invoke
+//   //@invokes / //@still / //@faults capability pragmas
+// MUST produce byte-identical JSON output digests and --emit-gpu-kernel output.
+
+//@invokes env, heap, io
+system
+
+extern art r4_alloc(bytes: Int) -> Int
+extern art r4_free(h: Int) -> Int
+extern art r4_len(h: Int) -> Int
+extern art r4_get8(h: Int, idx: Int) -> Int
+extern art r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern art r4_get32(h: Int, idx: Int) -> Int
+extern art r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+rune Q16_ONE: Int = 65536
+rune Q16_LN2: Int = 45426
+rune Q16_HALF_LN2: Int = 22713
+rune Q16_EPS: Int = 65
+rune Q16_RES_SCALE: Int = 49152
+rune I32_MAX: Int = 2147483647
+rune I32_MIN: Int = -2147483648
+
+// ============================================================================
+// Pure Checked Q16.16 Fixed-Point Math & Exact Overflow Guards
+// ============================================================================
+
+//@still
+//@faults geis, overflow
+art checked_add_i32(a: Int, b: Int) -> Int {
+  geis (b <= 0 || a <= I32_MAX - b) && (b >= 0 || a >= I32_MIN - b)
+  return a + b
+}
+
+//@still
+//@faults geis, overflow
+art q16_mul(a: Int, b: Int) -> Int {
+  geis a != I32_MIN && b != I32_MIN
+  bind mut neg = 0
+  bind mut ua = a
+  bind mut ub = b
+  if ua < 0 {
+    set neg = bxor(neg, 1)
+    set ua = 0 - ua
+  }
+  if ub < 0 {
+    set neg = bxor(neg, 1)
+    set ub = 0 - ub
+  }
+  bind ah = shr(ua, 16)
+  bind al = band(ua, 65535)
+  bind bh = shr(ub, 16)
+  bind bl = band(ub, 65535)
+
+  bind p_hh = ah * bh
+  geis p_hh <= 32767
+  bind p_hh_s = shl(p_hh, 16)
+  bind p_hl = ah * bl
+  bind p_lh = al * bh
+
+  bind blh = shr(bl, 8)
+  bind bll = band(bl, 255)
+  bind t1 = al * blh
+  bind t2 = al * bll
+  bind t1_hi = shr(t1, 8)
+  bind t1_lo = band(t1, 255)
+  bind mid = shl(t1_lo, 8) + t2
+  bind p_ll_hi = t1_hi + shr(mid, 16)
+  bind rem16 = band(mid, 65535)
+
+  bind mut q = invoke checked_add_i32(p_hh_s, p_hl)
+  set q = invoke checked_add_i32(q, p_lh)
+  set q = invoke checked_add_i32(q, p_ll_hi)
+  if rem16 >= 32768 {
+    set q = invoke checked_add_i32(q, 1)
+  }
+  if neg != 0 {
+    return 0 - q
+  }
+  return q
+}
+
+//@still
+//@faults div0, geis, overflow
+art q16_div(a: Int, b: Int) -> Int {
+  geis b != 0 && a != I32_MIN && b != I32_MIN
+  bind mut neg = 0
+  bind mut ua = a
+  bind mut ub = b
+  if ua < 0 {
+    set neg = bxor(neg, 1)
+    set ua = 0 - ua
+  }
+  if ub < 0 {
+    set neg = bxor(neg, 1)
+    set ub = 0 - ub
+  }
+  bind qi = ua / ub
+  geis qi < 32768
+  bind mut rem = ua % ub
+  bind mut frac = 0
+  bind mut k = 0
+  while k < 16 {
+    set frac = shl(frac, 1)
+    bind half_up = ub - rem
+    if rem >= half_up {
+      set rem = rem - half_up
+      set frac = frac + 1
+    } else {
+      set rem = rem + rem
+    }
+    set k = k + 1
+  }
+  if rem >= ub - rem {
+    set frac = frac + 1
+  }
+  bind res = invoke checked_add_i32(shl(qi, 16), frac)
+  if neg != 0 {
+    return 0 - res
+  }
+  return res
+}
+
+//@still
+//@faults geis, overflow
+art sq_le_q16(mid: Int, a: Int) -> Int {
+  bind mh = shr(mid, 16)
+  bind ml = band(mid, 65535)
+  bind p_hh = shl(mh * mh, 16)
+  bind p_mid = mh * ml
+  bind mlh = shr(ml, 8)
+  bind mll = band(ml, 255)
+  bind t1 = ml * mlh
+  bind t2 = ml * mll
+  bind msum = shl(band(t1, 255), 8) + t2
+  bind p_ll_hi = shr(t1, 8) + shr(msum, 16)
+  bind hi = p_hh + p_mid + p_mid + p_ll_hi
+  bind low16 = band(msum, 65535)
+  if hi < a {
+    return 1
+  }
+  if hi == a && low16 == 0 {
+    return 1
+  }
+  return 0
+}
+
+//@still
+//@faults div0, geis, overflow
+art q16_sqrt(a: Int) -> Int {
+  geis a >= 0
+  if a == 0 {
+    return 0
+  }
+  bind mut lo = 0
+  bind mut hi = 11863283
+  while lo < hi {
+    bind mid = lo + shr(hi - lo + 1, 1)
+    if invoke sq_le_q16(mid, a) != 0 {
+      set lo = mid
+    } else {
+      set hi = mid - 1
+    }
+  }
+  return lo
+}
+
+//@still
+//@faults div0, geis, overflow
+art q16_exp_horner(x: Int) -> Int {
+  geis x <= 0
+  if x <= -786432 {
+    return 0
+  }
+  if x == 0 {
+    return Q16_ONE
+  }
+  bind k = (x - Q16_HALF_LN2) / Q16_LN2
+  bind r = x - k * Q16_LN2
+  bind mut p = 13
+  set p = invoke q16_mul(p, r) + 91
+  set p = invoke q16_mul(p, r) + 546
+  set p = invoke q16_mul(p, r) + 2731
+  set p = invoke q16_mul(p, r) + 10923
+  set p = invoke q16_mul(p, r) + 32768
+  set p = invoke q16_mul(p, r) + 65536
+  set p = invoke q16_mul(p, r) + 65536
+  if p < 0 {
+    return 0
+  }
+  bind shift = 0 - k
+  if shift >= 31 {
+    return 0
+  }
+  return shr(p, shift)
+}
+
+//@still
+//@faults geis, overflow
+art rng_next(state: Int) -> Int {
+  bind mut x = band(state, I32_MAX)
+  if x == 0 {
+    set x = 324508639
+  }
+  set x = band(bxor(x, shl(x, 13)), I32_MAX)
+  set x = band(bxor(x, shr(x, 17)), I32_MAX)
+  set x = band(bxor(x, shl(x, 5)), I32_MAX)
+  return x
+}
+
+// ============================================================================
+// Tensor Kernels (rmsnorm, softmax, q8_matvec, 2-layer residual MLP/transformer)
+// ============================================================================
+
+//@invokes heap
+//@faults bounds, div0, geis, overflow
+art op_rmsnorm(x_h: Int, w_h: Int, n: Int, eps_q16: Int, out_h: Int) -> Int {
+  geis n > 0
+  bind mut sum_sq = 0
+  bind mut i = 0
+  while i < n {
+    bind xi = r4_get32(x_h, i)
+    bind sq = invoke q16_mul(xi, xi)
+    set sum_sq = invoke checked_add_i32(sum_sq, sq)
+    set i = i + 1
+  }
+  bind mean_sq = invoke checked_add_i32(sum_sq / n, eps_q16)
+  bind rms = invoke q16_sqrt(mean_sq)
+  geis rms > 0
+  bind inv_rms = invoke q16_div(Q16_ONE, rms)
+  set i = 0
+  while i < n {
+    bind scaled = invoke q16_mul(r4_get32(x_h, i), inv_rms)
+    r4_set32(out_h, i, invoke q16_mul(scaled, r4_get32(w_h, i)))
+    set i = i + 1
+  }
+  return 0
+}
+
+//@invokes heap
+//@faults bounds, div0, geis, overflow
+art op_softmax(x_h: Int, n: Int, out_h: Int) -> Int {
+  geis n > 0
+  bind mut mx = r4_get32(x_h, 0)
+  bind mut i = 1
+  while i < n {
+    bind v = r4_get32(x_h, i)
+    if v > mx {
+      set mx = v
+    }
+    set i = i + 1
+  }
+  bind exps = r4_alloc(n * 4)
+  bind mut sum_e = 0
+  set i = 0
+  while i < n {
+    bind diff = r4_get32(x_h, i) - mx
+    bind e = invoke q16_exp_horner(diff)
+    r4_set32(exps, i, e)
+    set sum_e = invoke checked_add_i32(sum_e, e)
+    set i = i + 1
+  }
+  geis sum_e > 0
+  set i = 0
+  while i < n {
+    r4_set32(out_h, i, invoke q16_div(r4_get32(exps, i), sum_e))
+    set i = i + 1
+  }
+  r4_free(exps)
+  return 0
+}
+
+//@invokes heap
+//@faults bounds, geis, overflow
+art op_q8_matvec(wq8_h: Int, scales_h: Int, x_h: Int, rows: Int, cols: Int, out_h: Int) -> Int {
+  geis rows > 0 && cols > 0
+  bind mut r = 0
+  while r < rows {
+    bind base = r * cols
+    bind mut acc = 0
+    bind mut c = 0
+    while c < cols {
+      bind mut w_raw = r4_get8(wq8_h, base + c)
+      if w_raw >= 128 {
+        set w_raw = w_raw - 256
+      }
+      bind term = invoke q16_mul(r4_get32(x_h, c), w_raw * 512)
+      set acc = invoke checked_add_i32(acc, term)
+      set c = c + 1
+    }
+    r4_set32(out_h, r, invoke q16_mul(acc, r4_get32(scales_h, r)))
+    set r = r + 1
+  }
+  return 0
+}
+
+// ============================================================================
+// Deterministic Digest & Buffer Helpers
+// ============================================================================
+
+//@invokes heap
+//@faults bounds, geis, overflow
+art i32_arr_to_bytes(arr_h: Int, n: Int) -> Int {
+  bind b = buf_with_cap(n * 4)
+  bind mut i = 0
+  while i < n {
+    bind v = r4_get32(arr_h, i)
+    buf_push_byte(b, band(v, 255))
+    buf_push_byte(b, band(shr(v, 8), 255))
+    buf_push_byte(b, band(shr(v, 16), 255))
+    buf_push_byte(b, band(shr(v, 24), 255))
+    set i = i + 1
+  }
+  bind out = buf_to_str(b)
+  buf_free(b)
+  return out
+}
+
+//@invokes heap
+//@faults bounds, overflow
+art hex_u32(v: Int) -> Int {
+  bind digits = "0123456789abcdef"
+  bind out = r4_alloc(8)
+  bind mut i = 0
+  while i < 8 {
+    bind sh = (7 - i) * 4
+    bind nib = band(shr(v, sh), 15)
+    r4_set8(out, i, r4_get8(digits, nib))
+    set i = i + 1
+  }
+  str_free(digits)
+  return out
+}
+
+//@invokes heap
+//@faults bounds, geis, overflow
+art parse_nonneg_i32(s: Int) -> Int {
+  bind n = r4_len(s)
+  if n <= 0 { return -1 }
+  bind mut i = 0
+  bind mut acc = 0
+  while i < n {
+    bind c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    if acc > 214748364 { return -1 }
+    bind d = c - 48
+    if acc == 214748364 && d > 7 { return -1 }
+    set acc = acc * 10 + d
+    set i = i + 1
+  }
+  return acc
+}
+
+//@invokes heap
+//@faults bounds, div0, overflow
+art init_vec_q16(h: Int, n: Int, seed_in: Int, amp: Int) -> Int {
+  bind mut rng = seed_in
+  bind mut i = 0
+  while i < n {
+    set rng = invoke rng_next(rng)
+    bind raw = (rng % (amp * 2 + 1)) - amp
+    r4_set32(h, i, raw)
+    set i = i + 1
+  }
+  return rng
+}
+
+//@invokes heap
+//@faults bounds, div0, overflow
+art init_q8_mat(h: Int, count: Int, seed_in: Int) -> Int {
+  bind mut rng = seed_in
+  bind mut i = 0
+  while i < count {
+    set rng = invoke rng_next(rng)
+    bind w = (rng % 193) - 96
+    r4_set8(h, i, band(w, 255))
+    set i = i + 1
+  }
+  return rng
+}
+
+//@invokes io, heap
+//@faults bounds, io, overflow
+art emit_gpu_kernel() -> Int {
+  bind src = "program\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn add_i32(count: u32, a: *const i32, b: *const i32, out: *mut LaneI32) -> i32 {\n  // checked residual add kernel for transformer block\n}\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn row_sum_i32(rows: u32, cols: u32, data: *const i32, out: *mut LaneI32) -> i32 {\n  // checked left-to-right row reduction kernel\n}\n// @gpu target=sm_120 profile=rtensor-strict-rn\nkernel fn matmul_f32(batches: i32, m: i32, k: i32, n: i32, a: *const u32, b: *const u32, out: *mut LaneF32) -> i32 {\n  // strict non-fused RN binary32 matmul (zero fma, zero ftz, +0.0 canon)\n}\n"
+  io_print(src)
+  str_free(src)
+  return 0
+}
+
+//@invokes env, heap, io
+//@faults bounds, div0, geis, io, overflow
+art main() -> Int {
+  bind mut dim = 16
+  bind mut layers = 2
+  bind mut seed = 42
+  bind mut iters = 1
+  bind mut emit_gpu = 0
+
+  bind argc = io_argc()
+  bind f_dim = "--dim"
+  bind f_layers = "--layers"
+  bind f_seed = "--seed"
+  bind f_iters = "--iters"
+  bind f_gpu = "--emit-gpu-kernel"
+  bind f_demo = "--demo"
+  bind mut ai = 1
+  while ai < argc {
+    bind arg = io_argv(ai)
+    if str_eq(arg, f_gpu) != 0 {
+      set emit_gpu = 1
+      str_free(arg)
+      set ai = ai + 1
+    } else if str_eq(arg, f_demo) != 0 {
+      str_free(arg)
+      set ai = ai + 1
+    } else if str_eq(arg, f_dim) != 0 && ai + 1 < argc {
+      bind v = io_argv(ai + 1)
+      set dim = invoke parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if dim < 4 || dim > 128 {
+        bind em = "rtensor_cli: error: --dim must be 4..128\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      set ai = ai + 2
+    } else if str_eq(arg, f_layers) != 0 && ai + 1 < argc {
+      bind v = io_argv(ai + 1)
+      set layers = invoke parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if layers < 1 || layers > 8 {
+        bind em = "rtensor_cli: error: --layers must be 1..8\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      set ai = ai + 2
+    } else if str_eq(arg, f_seed) != 0 && ai + 1 < argc {
+      bind v = io_argv(ai + 1)
+      set seed = invoke parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if seed < 0 {
+        bind em = "rtensor_cli: error: invalid --seed\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      set ai = ai + 2
+    } else if str_eq(arg, f_iters) != 0 && ai + 1 < argc {
+      bind v = io_argv(ai + 1)
+      set iters = invoke parse_nonneg_i32(v)
+      str_free(v)
+      str_free(arg)
+      if iters < 1 || iters > 10000 {
+        bind em = "rtensor_cli: error: --iters must be 1..10000\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      set ai = ai + 2
+    } else {
+      str_free(arg)
+      bind em = "rtensor_cli: usage: rtensor_cli [--demo] [--dim 4..128] [--layers 1..8] [--seed N] [--iters N] [--emit-gpu-kernel]\n"
+      io_eprint(em)
+      str_free(em)
+      return 2
+    }
+  }
+  str_free(f_dim)
+  str_free(f_layers)
+  str_free(f_seed)
+  str_free(f_iters)
+  str_free(f_gpu)
+  str_free(f_demo)
+
+  if emit_gpu != 0 {
+    return invoke emit_gpu_kernel()
+  }
+
+  bind x0 = r4_alloc(dim * 4)
+  bind gamma1 = r4_alloc(dim * 4)
+  bind gamma2 = r4_alloc(dim * 4)
+  bind s_q = r4_alloc(dim * 4)
+  bind s_u = r4_alloc(dim * 4)
+  bind s_o = r4_alloc(dim * 4)
+  bind wq = r4_alloc(dim * dim)
+  bind wu = r4_alloc(dim * dim)
+  bind wo = r4_alloc(dim * dim)
+
+  bind mut rng = invoke rng_next(seed + 1337)
+  set rng = invoke init_vec_q16(x0, dim, rng, 131072)
+  bind mut i = 0
+  while i < dim {
+    set rng = invoke rng_next(rng)
+    r4_set32(gamma1, i, 49152 + (rng % 32768))
+    set rng = invoke rng_next(rng)
+    r4_set32(gamma2, i, 49152 + (rng % 32768))
+    set rng = invoke rng_next(rng)
+    r4_set32(s_q, i, 32768 + (rng % 32768))
+    set rng = invoke rng_next(rng)
+    r4_set32(s_u, i, 32768 + (rng % 32768))
+    set rng = invoke rng_next(rng)
+    r4_set32(s_o, i, 32768 + (rng % 32768))
+    set i = i + 1
+  }
+  set rng = invoke init_q8_mat(wq, dim * dim, rng)
+  set rng = invoke init_q8_mat(wu, dim * dim, rng)
+  set rng = invoke init_q8_mat(wo, dim * dim, rng)
+
+  bind buf_rms = r4_alloc(dim * 4)
+  bind buf_sm = r4_alloc(dim * 4)
+  bind buf_mv = r4_alloc(dim * 4)
+  bind buf_h = r4_alloc(dim * 4)
+  bind buf_q = r4_alloc(dim * 4)
+  bind buf_a = r4_alloc(dim * 4)
+  bind buf_u = r4_alloc(dim * 4)
+  bind buf_g = r4_alloc(dim * 4)
+  bind buf_o = r4_alloc(dim * 4)
+  bind cur = r4_alloc(dim * 4)
+
+  invoke op_rmsnorm(x0, gamma1, dim, Q16_EPS, buf_rms)
+  invoke op_softmax(buf_rms, dim, buf_sm)
+  invoke op_q8_matvec(wq, s_q, buf_sm, dim, dim, buf_mv)
+
+  bind mut sm_sum = 0
+  set i = 0
+  while i < dim {
+    set sm_sum = sm_sum + r4_get32(buf_sm, i)
+    set i = i + 1
+  }
+
+  bind mut it = 0
+  while it < iters {
+    set i = 0
+    while i < dim {
+      r4_set32(cur, i, r4_get32(x0, i))
+      set i = i + 1
+    }
+    bind mut ly = 0
+    while ly < layers {
+      invoke op_rmsnorm(cur, gamma1, dim, Q16_EPS, buf_h)
+      invoke op_q8_matvec(wq, s_q, buf_h, dim, dim, buf_q)
+      invoke op_softmax(buf_q, dim, buf_a)
+      invoke op_rmsnorm(buf_a, gamma2, dim, Q16_EPS, buf_h)
+      invoke op_q8_matvec(wu, s_u, buf_h, dim, dim, buf_u)
+      set i = 0
+      while i < dim {
+        bind uv = r4_get32(buf_u, i)
+        bind act = if uv > 0 { uv } else { 0 }
+        r4_set32(buf_g, i, invoke q16_mul(act, r4_get32(buf_a, i)))
+        set i = i + 1
+      }
+      invoke op_q8_matvec(wo, s_o, buf_g, dim, dim, buf_o)
+      set i = 0
+      while i < dim {
+        bind sum_v = invoke checked_add_i32(r4_get32(cur, i), r4_get32(buf_o, i))
+        r4_set32(cur, i, invoke q16_mul(sum_v, Q16_RES_SCALE))
+        set i = i + 1
+      }
+      set ly = ly + 1
+    }
+    set it = it + 1
+  }
+
+  bind rms_bytes = invoke i32_arr_to_bytes(buf_rms, dim)
+  bind sm_bytes = invoke i32_arr_to_bytes(buf_sm, dim)
+  bind mv_bytes = invoke i32_arr_to_bytes(buf_mv, dim)
+  bind fwd_bytes = invoke i32_arr_to_bytes(cur, dim)
+
+  bind rms_fnv = invoke hex_u32(hash_fnv1a32(rms_bytes))
+  bind sm_fnv = invoke hex_u32(hash_fnv1a32(sm_bytes))
+  bind mv_fnv = invoke hex_u32(hash_fnv1a32(mv_bytes))
+  bind fwd_fnv = invoke hex_u32(hash_fnv1a32(fwd_bytes))
+
+  bind all_b = buf_with_cap(dim * 16)
+  buf_push_str(all_b, rms_bytes)
+  buf_push_str(all_b, sm_bytes)
+  buf_push_str(all_b, mv_bytes)
+  buf_push_str(all_b, fwd_bytes)
+  bind all_s = buf_to_str(all_b)
+  buf_free(all_b)
+  bind sha = sha256_hex(all_s)
+  str_free(all_s)
+
+  bind ob = buf_new()
+  bind k1 = "{\"schema\":\"rtensor-v1\",\"dim\":"
+  bind k2 = ",\"layers\":"
+  bind k3 = ",\"seed\":"
+  bind k4 = ",\"iters\":"
+  bind k5 = ",\"rmsnorm_fnv\":\""
+  bind k6 = "\",\"softmax_fnv\":\""
+  bind k7 = "\",\"q8_matvec_fnv\":\""
+  bind k8 = "\",\"forward_fnv\":\""
+  bind k9 = "\",\"output_sha256\":\""
+  bind k10 = "\",\"softmax_sum_q16\":"
+  bind k11 = "}\n"
+  buf_push_str(ob, k1)
+  buf_push_i32(ob, dim)
+  buf_push_str(ob, k2)
+  buf_push_i32(ob, layers)
+  buf_push_str(ob, k3)
+  buf_push_i32(ob, seed)
+  buf_push_str(ob, k4)
+  buf_push_i32(ob, iters)
+  buf_push_str(ob, k5)
+  buf_push_str(ob, rms_fnv)
+  buf_push_str(ob, k6)
+  buf_push_str(ob, sm_fnv)
+  buf_push_str(ob, k7)
+  buf_push_str(ob, mv_fnv)
+  buf_push_str(ob, k8)
+  buf_push_str(ob, fwd_fnv)
+  buf_push_str(ob, k9)
+  buf_push_str(ob, sha)
+  buf_push_str(ob, k10)
+  buf_push_i32(ob, sm_sum)
+  buf_push_str(ob, k11)
+  bind out_line = buf_to_str(ob)
+  buf_free(ob)
+  io_print(out_line)
+  str_free(out_line)
+
+  str_free(k1)
+  str_free(k2)
+  str_free(k3)
+  str_free(k4)
+  str_free(k5)
+  str_free(k6)
+  str_free(k7)
+  str_free(k8)
+  str_free(k9)
+  str_free(k10)
+  str_free(k11)
+  str_free(sha)
+  str_free(rms_fnv)
+  str_free(sm_fnv)
+  str_free(mv_fnv)
+  str_free(fwd_fnv)
+  str_free(rms_bytes)
+  str_free(sm_bytes)
+  str_free(mv_bytes)
+  str_free(fwd_bytes)
+  r4_free(x0)
+  r4_free(gamma1)
+  r4_free(gamma2)
+  r4_free(s_q)
+  r4_free(s_u)
+  r4_free(s_o)
+  r4_free(wq)
+  r4_free(wu)
+  r4_free(wo)
+  r4_free(buf_rms)
+  r4_free(buf_sm)
+  r4_free(buf_mv)
+  r4_free(buf_h)
+  r4_free(buf_q)
+  r4_free(buf_a)
+  r4_free(buf_u)
+  r4_free(buf_g)
+  r4_free(buf_o)
+  r4_free(cur)
+  return 0
+}

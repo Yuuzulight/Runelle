@@ -1,0 +1,1579 @@
+// Runelle Stage-4 Flagship Native Concurrent MCP + HTTP + SSE Daemon (rmcp_daemon)
+// Built on stdlib/stage4/{mem,vec,str,hashmap,buf,hash,io,net,json_dom,mcp,sync,thread}
+// Compiled natively by rc4opt_3 and linked with:
+//   runtime-stage4.o + runtime-stage4-agent-portable.o + runtime-stage4-concurrency.o
+//
+// Worker Safety Invariant:
+//   Because runtime-stage4.c provides a single-threaded managed heap, worker threads
+//   invoked through runtime-stage4-concurrency.c execute strictly scalar Int/Bool
+//   arithmetic plus sync/thread externs (zero heap/cell/string-literal/I/O calls).
+//
+// Binary WAL Format (RKV1, compatible with apps/stage4/rkv.runelle):
+//   [0..3]         magic      "RKV1" (0x52 0x4b 0x56 0x31)
+//   [4..7]         rec_len    uint32 LE (= 9 + key_len + val_len)
+//   [8]            op         1 = PUT, 2 = DEL
+//   [9..12]        key_len    uint32 LE (0..16777216)
+//   [13..16]       val_len    uint32 LE (0..16777216; must be 0 for DEL)
+//   [17..17+K-1]   key_bytes  raw key bytes
+//   [17+K..+V-1]   val_bytes  raw value bytes
+//   [17+K+V..+31]  sha256     raw 32-byte FIPS 180-4 SHA-256 over [0..17+K+V)
+//
+// Endpoints:
+//   GET  /health
+//   GET  /metrics
+//   POST /mcp      (JSON-RPC 2.0: initialize, notifications/initialized, ping,
+//                   tools/list, tools/call: kv_set, kv_get, sha256, grep_text, worker_checksum)
+//   GET  /events   (Server-Sent Events stream; supports ?since=<seq> and Last-Event-ID)
+//
+// Usage:
+//   rmcp_daemon [--port <N>] [--wal <path>] [--workers <1..8>] [--max-requests <N>]
+
+//@needs clock, env, fs, heap, io, net, thread
+program
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_vsys_is_enabled() -> Int
+
+const WAL_OP_PUT: Int = 1
+const WAL_OP_DEL: Int = 2
+const WAL_MAX_FIELD: Int = 16777216
+const WAL_MAX_REC: Int = 33554441
+const EVENT_RING_CAP: Int = 128
+const MAX_HTTP_REQ: Int = 262144
+const TASK_CHECKSUM: Int = 1
+
+// ============================================================================
+// Worker-Thread Safe Pure Scalar Kernel (ZERO heap, cells, strings, or I/O)
+// ============================================================================
+
+//@pure
+//@fails overflow
+fn worker_mix_step(state: Int, idx: Int) -> Int {
+  let mut x = band(bxor(state, idx), 2147483647)
+  x = band(bxor(x, shl(x, 13)), 2147483647)
+  x = band(bxor(x, shr(x, 17)), 2147483647)
+  x = band(bxor(x, shl(x, 5)), 2147483647)
+  return x
+}
+
+//@needs thread
+//@fails bounds, overflow
+fn worker_dispatch() -> Int {
+  let tid = thread_task_id()
+  let cfg_ch = thread_task_arg()
+  if tid != TASK_CHECKSUM {
+    return 0
+  }
+  let seed = chan_recv(cfg_ch)
+  let rounds = chan_recv(cfg_ch)
+  let jobs_atom = chan_recv(cfg_ch)
+  let mut acc = band(seed, 2147483647)
+  if acc == 0 {
+    acc = 324508639
+  }
+  let mut i = 1
+  while i <= rounds {
+    acc = worker_mix_step(acc, i)
+    i = i + 1
+  }
+  atomic_add(jobs_atom, 1)
+  return acc
+}
+
+// ============================================================================
+// Small Byte / Integer / Buffer Helpers
+// ============================================================================
+
+//@pure
+fn ascii_lower(c: Int) -> Int {
+  if c >= 65 && c <= 90 {
+    return c + 32
+  }
+  return c
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn buf_push_u32_le(b: Int, v: Int) -> Int {
+  buf_push_byte(b, band(v, 255))
+  buf_push_byte(b, band(shr(v, 8), 255))
+  buf_push_byte(b, band(shr(v, 16), 255))
+  buf_push_byte(b, band(shr(v, 24), 255))
+  return 0
+}
+
+//@needs heap
+//@fails bounds, overflow
+fn read_u32_le(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return bor(bor(b0, shl(b1, 8)), bor(shl(b2, 16), shl(b3, 24)))
+}
+
+//@needs heap
+//@fails bounds, overflow
+fn parse_nonneg_i32(s: Int) -> Int {
+  let n = r4_len(s)
+  if n <= 0 { return -1 }
+  let mut i = 0
+  let mut acc = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c < 48 || c > 57 { return -1 }
+    if acc > 214748364 { return -1 }
+    let d = c - 48
+    if acc == 214748364 && d > 7 { return -1 }
+    acc = acc * 10 + d
+    i = i + 1
+  }
+  return acc
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn buf_push_json_escaped(b: Int, s: Int) -> Int {
+  let n = r4_len(s)
+  let mut i = 0
+  while i < n {
+    let c = r4_get8(s, i)
+    if c == 34 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 34)
+    } else if c == 92 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 92)
+    } else if c == 10 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 110)
+    } else if c == 13 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 114)
+    } else if c == 9 {
+      buf_push_byte(b, 92)
+      buf_push_byte(b, 116)
+    } else if c >= 32 {
+      buf_push_byte(b, c)
+    } else {
+      buf_push_byte(b, 32)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+//@needs heap
+//@fails bounds, overflow
+fn str_eq_ci(a: Int, b: Int) -> Int {
+  let na = r4_len(a)
+  let nb = r4_len(b)
+  if na != nb { return 0 }
+  let mut i = 0
+  while i < na {
+    if ascii_lower(r4_get8(a, i)) != ascii_lower(r4_get8(b, i)) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+//@fails bounds, overflow
+fn slice_eq_ci(h: Int, off: Int, len: Int, pat: Int) -> Int {
+  let plen = r4_len(pat)
+  if len != plen { return 0 }
+  let mut i = 0
+  while i < plen {
+    if ascii_lower(r4_get8(h, off + i)) != ascii_lower(r4_get8(pat, i)) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn buf_push_bytes_raw(b: Int, h: Int, off: Int, count: Int) -> Int {
+  let mut i = 0
+  while i < count {
+    buf_push_byte(b, r4_get8(h, off + i))
+    i = i + 1
+  }
+  return 0
+}
+
+// ============================================================================
+// Daemon State Object (80 bytes = 20 Int32 words)
+//   [0]=kv_map (smap key->idx)   [1]=kv_keys (vec)        [2]=kv_vals (vec)
+//   [3]=wal_path_h (0 if mem)    [4]=wal_buf              [5]=wal_records
+//   [6]=evt_seq                  [7]=evt_types (vec)      [8]=evt_data (vec)
+//   [9]=evt_seqs (vec)           [10]=pool_h              [11]=pool_workers
+//   [12]=jobs_atom               [13]=port                [14]=start_ms
+//   [15]=req_total               [16]=req_health          [17]=req_metrics
+//   [18]=req_mcp                 [19]=req_sse
+// Extra counters object (12 bytes = 3 words) stored separately:
+//   [0]=tool_calls               [1]=errors_total         [2]=mcp_srv
+// ============================================================================
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn kv_put_mem(st: Int, key_h: Int, val_h: Int) -> Int {
+  let imap = r4_get32(st, 0)
+  let kvec = r4_get32(st, 1)
+  let vvec = r4_get32(st, 2)
+  if smap_has(imap, key_h) != 0 {
+    let idx = smap_get(imap, key_h)
+    str_free(vec_get(vvec, idx))
+    vec_set(vvec, idx, str_from_lit(val_h))
+    return 0
+  }
+  let idx = vec_len(kvec)
+  vec_push(kvec, str_from_lit(key_h))
+  vec_push(vvec, str_from_lit(val_h))
+  smap_put(imap, key_h, idx)
+  return 1
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn kv_del_mem(st: Int, key_h: Int) -> Int {
+  let imap = r4_get32(st, 0)
+  if smap_has(imap, key_h) == 0 {
+    return 0
+  }
+  let idx = smap_get(imap, key_h)
+  let kvec = r4_get32(st, 1)
+  let vvec = r4_get32(st, 2)
+  str_free(vec_get(kvec, idx))
+  str_free(vec_get(vvec, idx))
+  vec_set(kvec, idx, 0)
+  vec_set(vvec, idx, 0)
+  smap_del(imap, key_h)
+  return 1
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn kv_get_mem(st: Int, key_h: Int) -> Int {
+  let imap = r4_get32(st, 0)
+  if smap_has(imap, key_h) == 0 {
+    return -1
+  }
+  let idx = smap_get(imap, key_h)
+  return vec_get(r4_get32(st, 2), idx)
+}
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn evt_push(st: Int, ev_type_h: Int, data_json_h: Int) -> Int {
+  let seq = r4_get32(st, 6) + 1
+  r4_set32(st, 6, seq)
+  let types = r4_get32(st, 7)
+  let datas = r4_get32(st, 8)
+  let seqs = r4_get32(st, 9)
+  let slot = seq % EVENT_RING_CAP
+  if vec_len(seqs) < EVENT_RING_CAP {
+    let mut pad = vec_len(seqs)
+    while pad < EVENT_RING_CAP {
+      vec_push(types, 0)
+      vec_push(datas, 0)
+      vec_push(seqs, 0)
+      pad = pad + 1
+    }
+  }
+  let old_t = vec_get(types, slot)
+  let old_d = vec_get(datas, slot)
+  if old_t > 0 { str_free(old_t) }
+  if old_d > 0 { str_free(old_d) }
+  vec_set(types, slot, str_from_lit(ev_type_h))
+  vec_set(datas, slot, str_from_lit(data_json_h))
+  vec_set(seqs, slot, seq)
+  return seq
+}
+
+// ============================================================================
+// Deterministic RKV1 SHA-256 WAL Persistence & Replay Verification
+// ============================================================================
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn wal_encode_frame(op: Int, key_h: Int, val_h: Int) -> Int {
+  let klen = r4_len(key_h)
+  let vlen = r4_len(val_h)
+  let rec_len = 9 + klen + vlen
+  let fb = buf_with_cap(8 + rec_len + 32)
+  buf_push_byte(fb, 82)  // 'R'
+  buf_push_byte(fb, 75)  // 'K'
+  buf_push_byte(fb, 86)  // 'V'
+  buf_push_byte(fb, 49)  // '1'
+  buf_push_u32_le(fb, rec_len)
+  buf_push_byte(fb, op)
+  buf_push_u32_le(fb, klen)
+  buf_push_u32_le(fb, vlen)
+  buf_push_str(fb, key_h)
+  if vlen > 0 {
+    buf_push_str(fb, val_h)
+  }
+  let payload = buf_to_str(fb)
+  let digest = sha256_bytes(payload)
+  str_free(payload)
+  buf_push_bytes_raw(fb, digest, 0, 32)
+  str_free(digest)
+  let frame = buf_to_str(fb)
+  buf_free(fb)
+  return frame
+}
+
+//@needs fs, heap, io
+//@fails bounds, div0, geis, io, overflow
+fn wal_load_and_verify(st: Int, wal_path_h: Int) -> Int {
+  if io_file_exists(wal_path_h) == 0 {
+    return 0
+  }
+  let raw = io_file_read(wal_path_h)
+  if raw < 0 {
+    let msg = "rmcp_daemon: error: cannot read WAL file\n"
+    io_eprint(msg)
+    str_free(msg)
+    return -1
+  }
+  let n = r4_len(raw)
+  let mut off = 0
+  let mut records = 0
+  while off < n {
+    if n - off < 49 {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: truncated WAL frame header\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    if r4_get8(raw, off) != 82 || r4_get8(raw, off + 1) != 75 || r4_get8(raw, off + 2) != 86 || r4_get8(raw, off + 3) != 49 {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: bad WAL magic\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    let rec_len = read_u32_le(raw, off + 4)
+    if rec_len < 9 || rec_len > WAL_MAX_REC {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: invalid WAL rec_len\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    let total = 8 + rec_len + 32
+    if total < 49 || off + total > n {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: truncated WAL frame body\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    let op = r4_get8(raw, off + 8)
+    let klen = read_u32_le(raw, off + 9)
+    let vlen = read_u32_le(raw, off + 13)
+    if (op != WAL_OP_PUT && op != WAL_OP_DEL) || klen < 0 || klen > WAL_MAX_FIELD || vlen < 0 || vlen > WAL_MAX_FIELD {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: invalid WAL op or lengths\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    if 9 + klen + vlen != rec_len || (op == WAL_OP_DEL && vlen != 0) {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: WAL frame length mismatch\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    let payload_end = off + 8 + rec_len
+    let payload = str_slice(raw, off, payload_end)
+    let got_sha = sha256_bytes(payload)
+    str_free(payload)
+    let mut match_ok = 1
+    let mut j = 0
+    while j < 32 {
+      if r4_get8(got_sha, j) != r4_get8(raw, payload_end + j) {
+        match_ok = 0
+        break
+      }
+      j = j + 1
+    }
+    str_free(got_sha)
+    if match_ok == 0 {
+      str_free(raw)
+      let msg = "rmcp_daemon: error: WAL SHA-256 checksum mismatch\n"
+      io_eprint(msg)
+      str_free(msg)
+      return -1
+    }
+    let key_s = str_slice(raw, off + 17, off + 17 + klen)
+    if op == WAL_OP_PUT {
+      let val_s = str_slice(raw, off + 17 + klen, off + 17 + klen + vlen)
+      kv_put_mem(st, key_s, val_s)
+      str_free(val_s)
+    } else {
+      kv_del_mem(st, key_s)
+    }
+    str_free(key_s)
+    records = records + 1
+    off = off + total
+  }
+  let wal_buf = r4_get32(st, 4)
+  if n > 0 {
+    buf_push_str(wal_buf, raw)
+  }
+  str_free(raw)
+  r4_set32(st, 5, records)
+  return records
+}
+
+//@needs fs, heap
+//@fails bounds, div0, geis, io, overflow
+fn wal_append_put(st: Int, key_h: Int, val_h: Int) -> Int {
+  let frame = wal_encode_frame(WAL_OP_PUT, key_h, val_h)
+  let sha_hex = sha256_hex(frame)
+  let wal_buf = r4_get32(st, 4)
+  buf_push_str(wal_buf, frame)
+  str_free(frame)
+  r4_set32(st, 5, r4_get32(st, 5) + 1)
+  let wal_path = r4_get32(st, 3)
+  if wal_path > 0 {
+    let wal_bytes = buf_to_str(wal_buf)
+    let wrc = io_file_write(wal_path, wal_bytes)
+    str_free(wal_bytes)
+    if wrc < 0 {
+      str_free(sha_hex)
+      return -1
+    }
+  }
+  return sha_hex
+}
+
+// ============================================================================
+// HTTP/1.1 Parsing & Response Emission
+// ============================================================================
+
+//@needs heap
+//@fails bounds, overflow
+fn find_header_end(raw: Int) -> Int {
+  let n = r4_len(raw)
+  let mut i = 0
+  while i + 3 < n {
+    if r4_get8(raw, i) == 13 && r4_get8(raw, i + 1) == 10 && r4_get8(raw, i + 2) == 13 && r4_get8(raw, i + 3) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn parse_header_value(raw: Int, hdr_end: Int, wanted_ci: Int) -> Int {
+  let mut pos = 0
+  // Skip request line
+  while pos < hdr_end && r4_get8(raw, pos) != 10 {
+    pos = pos + 1
+  }
+  if pos < hdr_end { pos = pos + 1 }
+  while pos < hdr_end {
+    let mut eol = hdr_end
+    let mut k = pos
+    while k < hdr_end {
+      if r4_get8(raw, k) == 10 {
+        eol = k
+        break
+      }
+      k = k + 1
+    }
+    let mut lend = eol
+    if lend > pos && r4_get8(raw, lend - 1) == 13 {
+      lend = lend - 1
+    }
+    let mut colon = -1
+    let mut c = pos
+    while c < lend {
+      if r4_get8(raw, c) == 58 {
+        colon = c
+        break
+      }
+      c = c + 1
+    }
+    if colon > pos && slice_eq_ci(raw, pos, colon - pos, wanted_ci) != 0 {
+      let mut vs = colon + 1
+      while vs < lend && (r4_get8(raw, vs) == 32 || r4_get8(raw, vs) == 9) {
+        vs = vs + 1
+      }
+      let mut ve = lend
+      while ve > vs && (r4_get8(raw, ve - 1) == 32 || r4_get8(raw, ve - 1) == 9) {
+        ve = ve - 1
+      }
+      return str_slice(raw, vs, ve)
+    }
+    pos = eol + 1
+  }
+  return -1
+}
+
+//@needs heap, net
+//@fails bounds, geis, io, overflow
+fn http_read_request(cfd: Int) -> Int {
+  let req_b = buf_with_cap(1024)
+  let mut hdr_end = -1
+  let mut content_len = 0
+  let mut done = 0
+  let mut err = 0
+  let cl_name = "content-length"
+
+  while done == 0 {
+    let chunk = net_tcp_recv(cfd, 16384)
+    if chunk < 0 {
+      err = 1
+      break
+    }
+    let cn = r4_len(chunk)
+    if cn == 0 {
+      str_free(chunk)
+      break
+    }
+    buf_push_str(req_b, chunk)
+    str_free(chunk)
+    if buf_len(req_b) > MAX_HTTP_REQ {
+      err = 1
+      break
+    }
+    let raw = r4_get32(req_b, 0)
+    let cur_len = buf_len(req_b)
+    if hdr_end < 0 {
+      let tmp = str_slice(raw, 0, cur_len)
+      hdr_end = find_header_end(tmp)
+      if hdr_end >= 0 {
+        let cl_s = parse_header_value(tmp, hdr_end, cl_name)
+        if cl_s > 0 {
+          let parsed = parse_nonneg_i32(cl_s)
+          str_free(cl_s)
+          if parsed < 0 || parsed > MAX_HTTP_REQ {
+            str_free(tmp)
+            err = 1
+            break
+          }
+          content_len = parsed
+        }
+      }
+      str_free(tmp)
+    }
+    if hdr_end >= 0 && cur_len >= hdr_end + 4 + content_len {
+      done = 1
+    }
+  }
+  str_free(cl_name)
+  if err != 0 || buf_len(req_b) == 0 {
+    buf_free(req_b)
+    return -1
+  }
+  let out = buf_to_str(req_b)
+  buf_free(req_b)
+  return out
+}
+
+//@needs heap, net
+//@fails bounds, div0, geis, io, overflow
+fn http_send_response(cfd: Int, status_line: Int, ctype: Int, body_h: Int) -> Int {
+  let rb = buf_with_cap(160 + r4_len(body_h))
+  let p1 = "HTTP/1.1 "
+  let p2 = "\r\nContent-Type: "
+  let p3 = "\r\nContent-Length: "
+  let p4 = "\r\nConnection: close\r\nX-Runelle-Daemon: rmcp\r\n\r\n"
+  buf_push_str(rb, p1)
+  buf_push_str(rb, status_line)
+  buf_push_str(rb, p2)
+  buf_push_str(rb, ctype)
+  buf_push_str(rb, p3)
+  buf_push_i32(rb, r4_len(body_h))
+  buf_push_str(rb, p4)
+  if r4_len(body_h) > 0 {
+    buf_push_str(rb, body_h)
+  }
+  str_free(p1)
+  str_free(p2)
+  str_free(p3)
+  str_free(p4)
+  let wire = buf_to_str(rb)
+  buf_free(rb)
+  let sent = net_tcp_send(cfd, wire)
+  str_free(wire)
+  return sent
+}
+
+// ============================================================================
+// Tool Implementations (kv_set, kv_get, sha256, grep_text, worker_checksum)
+// ============================================================================
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn grep_lines_json(text_h: Int, pat_h: Int) -> Int {
+  let tn = r4_len(text_h)
+  let pn = r4_len(pat_h)
+  let lines_b = buf_new()
+  let lb = "["
+  let rb = "]"
+  let comma = ","
+  let quote = "\""
+  buf_push_str(lines_b, lb)
+  let mut matches = 0
+  let mut ls = 0
+  while ls <= tn {
+    let mut le = ls
+    while le < tn && r4_get8(text_h, le) != 10 {
+      le = le + 1
+    }
+    if ls == tn && le == tn && tn > 0 && r4_get8(text_h, tn - 1) == 10 {
+      break
+    }
+    let mut line_ok = 0
+    if pn == 0 {
+      line_ok = 1
+    } else if le - ls >= pn {
+      let mut i = ls
+      while i + pn <= le {
+        let mut m = 1
+        let mut j = 0
+        while j < pn {
+          if r4_get8(text_h, i + j) != r4_get8(pat_h, j) {
+            m = 0
+            break
+          }
+          j = j + 1
+        }
+        if m != 0 {
+          line_ok = 1
+          break
+        }
+        i = i + 1
+      }
+    }
+    if line_ok != 0 {
+      if matches > 0 {
+        buf_push_str(lines_b, comma)
+      }
+      let lslice = str_slice(text_h, ls, le)
+      buf_push_str(lines_b, quote)
+      buf_push_json_escaped(lines_b, lslice)
+      buf_push_str(lines_b, quote)
+      str_free(lslice)
+      matches = matches + 1
+    }
+    if le >= tn { break }
+    ls = le + 1
+  }
+  buf_push_str(lines_b, rb)
+  let lines_json = buf_to_str(lines_b)
+  buf_free(lines_b)
+
+  let out_b = buf_new()
+  let h1 = "{\"matches\":"
+  let h2 = ",\"lines\":"
+  let h3 = "}"
+  buf_push_str(out_b, h1)
+  buf_push_i32(out_b, matches)
+  buf_push_str(out_b, h2)
+  buf_push_str(out_b, lines_json)
+  buf_push_str(out_b, h3)
+  let out = buf_to_str(out_b)
+  buf_free(out_b)
+  str_free(lines_json)
+  str_free(lb)
+  str_free(rb)
+  str_free(comma)
+  str_free(quote)
+  str_free(h1)
+  str_free(h2)
+  str_free(h3)
+  return out
+}
+
+//@needs heap, thread
+//@fails bounds, div0, geis, overflow
+fn run_worker_checksum(st: Int, seed_in: Int, rounds_in: Int) -> Int {
+  let pool_h = r4_get32(st, 10)
+  let n_workers = r4_get32(st, 11)
+  let jobs_atom = r4_get32(st, 12)
+  let mut rounds = rounds_in
+  if rounds < 1 { rounds = 1 }
+  if rounds > 500000 { rounds = 500000 }
+  let n_tasks = n_workers
+  let per_task = rounds / n_tasks
+  let mut eff_per = per_task
+  if eff_per < 1 { eff_per = 1 }
+
+  let cfgs = vec_with_cap(n_tasks)
+  let jids = vec_with_cap(n_tasks)
+  let mut t = 0
+  while t < n_tasks {
+    let ch = chan_new(3)
+    let task_seed = band(bxor(seed_in, t * 1009 + 17), 2147483647)
+    chan_send(ch, task_seed)
+    chan_send(ch, eff_per)
+    chan_send(ch, jobs_atom)
+    let jid = pool_submit(pool_h, TASK_CHECKSUM, ch)
+    vec_push(cfgs, ch)
+    vec_push(jids, jid)
+    t = t + 1
+  }
+  pool_wait_all(pool_h)
+
+  let mut combined = 0
+  t = 0
+  while t < n_tasks {
+    let sub = pool_result(pool_h, vec_get(jids, t))
+    combined = worker_mix_step(bxor(combined, sub), t + 1)
+    chan_free(vec_get(cfgs, t))
+    t = t + 1
+  }
+  vec_free(cfgs)
+  vec_free(jids)
+  let total_jobs = atomic_load(jobs_atom)
+
+  let b = buf_new()
+  let s1 = "{\"checksum\":"
+  let s2 = ",\"tasks\":"
+  let s3 = ",\"workers\":"
+  let s4 = ",\"total_worker_jobs\":"
+  let s5 = "}"
+  buf_push_str(b, s1)
+  buf_push_i32(b, combined)
+  buf_push_str(b, s2)
+  buf_push_i32(b, n_tasks)
+  buf_push_str(b, s3)
+  buf_push_i32(b, n_workers)
+  buf_push_str(b, s4)
+  buf_push_i32(b, total_jobs)
+  buf_push_str(b, s5)
+  let out = buf_to_str(b)
+  buf_free(b)
+  str_free(s1)
+  str_free(s2)
+  str_free(s3)
+  str_free(s4)
+  str_free(s5)
+  return out
+}
+
+//@needs fs, heap, thread
+//@fails bounds, div0, geis, io, overflow
+fn handle_tool_call(st: Int, ext: Int, req_json_h: Int) -> Int {
+  let req = json_parse(req_json_h)
+  let k_id = "id"
+  let k_params = "params"
+  let k_name = "name"
+  let k_args = "arguments"
+  let mut req_id = 0
+  if jobj_has(req, k_id) != 0 && jval_kind(jobj_get(req, k_id)) == JSON_INT {
+    req_id = jval_as_int(jobj_get(req, k_id))
+  }
+  let params = jobj_get(req, k_params)
+  let tool_name = str_from_lit(jval_as_str(jobj_get(params, k_name)))
+  let mut has_args = 0
+  let mut args = 0
+  if jobj_has(params, k_args) != 0 && jval_kind(jobj_get(params, k_args)) == JSON_OBJ {
+    has_args = 1
+    args = jobj_get(params, k_args)
+  }
+  r4_set32(ext, 0, r4_get32(ext, 0) + 1)
+
+  let t_kv_set = "kv_set"
+  let t_kv_get = "kv_get"
+  let t_sha256 = "sha256"
+  let t_grep = "grep_text"
+  let t_worker = "worker_checksum"
+
+  let mut resp = 0
+  if str_eq(tool_name, t_kv_set) != 0 {
+    let kk = "key"
+    let kv = "value"
+    if has_args == 0 || jobj_has(args, kk) == 0 || jobj_has(args, kv) == 0 || jval_kind(jobj_get(args, kk)) != JSON_STR || jval_kind(jobj_get(args, kv)) != JSON_STR {
+      let em = "kv_set requires string key and value"
+      resp = mcp_make_tool_result(req_id, em, 1)
+      str_free(em)
+      r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    } else {
+      let key_s = jval_as_str(jobj_get(args, kk))
+      let val_s = jval_as_str(jobj_get(args, kv))
+      let wal_sha = wal_append_put(st, key_s, val_s)
+      if wal_sha < 0 {
+        let em = "WAL write failed"
+        resp = mcp_make_tool_result(req_id, em, 1)
+        str_free(em)
+        r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+      } else {
+        kv_put_mem(st, key_s, val_s)
+        let tb = buf_new()
+        let p1 = "{\"ok\":true,\"key\":\""
+        let p2 = "\",\"wal_records\":"
+        let p3 = ",\"sha256\":\""
+        let p4 = "\"}"
+        buf_push_str(tb, p1)
+        buf_push_json_escaped(tb, key_s)
+        buf_push_str(tb, p2)
+        buf_push_i32(tb, r4_get32(st, 5))
+        buf_push_str(tb, p3)
+        buf_push_str(tb, wal_sha)
+        buf_push_str(tb, p4)
+        let tjson = buf_to_str(tb)
+        buf_free(tb)
+        str_free(p1)
+        str_free(p2)
+        str_free(p3)
+        str_free(p4)
+        str_free(wal_sha)
+        evt_push(st, t_kv_set, tjson)
+        resp = mcp_make_tool_result(req_id, tjson, 0)
+        str_free(tjson)
+      }
+    }
+    str_free(kk)
+    str_free(kv)
+  } else if str_eq(tool_name, t_kv_get) != 0 {
+    let kk = "key"
+    if has_args == 0 || jobj_has(args, kk) == 0 || jval_kind(jobj_get(args, kk)) != JSON_STR {
+      let em = "kv_get requires string key"
+      resp = mcp_make_tool_result(req_id, em, 1)
+      str_free(em)
+      r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    } else {
+      let key_s = jval_as_str(jobj_get(args, kk))
+      let found = kv_get_mem(st, key_s)
+      let tb = buf_new()
+      if found < 0 {
+        let p1 = "{\"found\":false,\"key\":\""
+        let p2 = "\"}"
+        buf_push_str(tb, p1)
+        buf_push_json_escaped(tb, key_s)
+        buf_push_str(tb, p2)
+        str_free(p1)
+        str_free(p2)
+      } else {
+        let p1 = "{\"found\":true,\"key\":\""
+        let p2 = "\",\"value\":\""
+        let p3 = "\"}"
+        buf_push_str(tb, p1)
+        buf_push_json_escaped(tb, key_s)
+        buf_push_str(tb, p2)
+        buf_push_json_escaped(tb, found)
+        buf_push_str(tb, p3)
+        str_free(p1)
+        str_free(p2)
+        str_free(p3)
+      }
+      let tjson = buf_to_str(tb)
+      buf_free(tb)
+      resp = mcp_make_tool_result(req_id, tjson, 0)
+      str_free(tjson)
+    }
+    str_free(kk)
+  } else if str_eq(tool_name, t_sha256) != 0 {
+    let kt = "text"
+    if has_args == 0 || jobj_has(args, kt) == 0 || jval_kind(jobj_get(args, kt)) != JSON_STR {
+      let em = "sha256 requires string text"
+      resp = mcp_make_tool_result(req_id, em, 1)
+      str_free(em)
+      r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    } else {
+      let txt = jval_as_str(jobj_get(args, kt))
+      let dig = sha256_hex(txt)
+      let tb = buf_new()
+      let p1 = "{\"sha256\":\""
+      let p2 = "\",\"bytes\":"
+      let p3 = "}"
+      buf_push_str(tb, p1)
+      buf_push_str(tb, dig)
+      buf_push_str(tb, p2)
+      buf_push_i32(tb, r4_len(txt))
+      buf_push_str(tb, p3)
+      let tjson = buf_to_str(tb)
+      buf_free(tb)
+      str_free(p1)
+      str_free(p2)
+      str_free(p3)
+      str_free(dig)
+      evt_push(st, t_sha256, tjson)
+      resp = mcp_make_tool_result(req_id, tjson, 0)
+      str_free(tjson)
+    }
+    str_free(kt)
+  } else if str_eq(tool_name, t_grep) != 0 {
+    let kt = "text"
+    let kp = "pattern"
+    if has_args == 0 || jobj_has(args, kt) == 0 || jobj_has(args, kp) == 0 || jval_kind(jobj_get(args, kt)) != JSON_STR || jval_kind(jobj_get(args, kp)) != JSON_STR {
+      let em = "grep_text requires string text and pattern"
+      resp = mcp_make_tool_result(req_id, em, 1)
+      str_free(em)
+      r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    } else {
+      let txt = jval_as_str(jobj_get(args, kt))
+      let pat = jval_as_str(jobj_get(args, kp))
+      let tjson = grep_lines_json(txt, pat)
+      evt_push(st, t_grep, tjson)
+      resp = mcp_make_tool_result(req_id, tjson, 0)
+      str_free(tjson)
+    }
+    str_free(kt)
+    str_free(kp)
+  } else if str_eq(tool_name, t_worker) != 0 {
+    let ks = "seed"
+    let kr = "rounds"
+    let mut seed = 1
+    let mut rounds = 1000
+    if has_args != 0 {
+      if jobj_has(args, ks) != 0 && jval_kind(jobj_get(args, ks)) == JSON_INT {
+        seed = jval_as_int(jobj_get(args, ks))
+      }
+      if jobj_has(args, kr) != 0 && jval_kind(jobj_get(args, kr)) == JSON_INT {
+        rounds = jval_as_int(jobj_get(args, kr))
+      }
+    }
+    let tjson = run_worker_checksum(st, seed, rounds)
+    evt_push(st, t_worker, tjson)
+    resp = mcp_make_tool_result(req_id, tjson, 0)
+    str_free(tjson)
+    str_free(ks)
+    str_free(kr)
+  } else {
+    let em = "unknown tool"
+    resp = mcp_make_error(req_id, -32602, em)
+    str_free(em)
+    r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+  }
+
+  str_free(t_kv_set)
+  str_free(t_kv_get)
+  str_free(t_sha256)
+  str_free(t_grep)
+  str_free(t_worker)
+  str_free(tool_name)
+  str_free(k_id)
+  str_free(k_params)
+  str_free(k_name)
+  str_free(k_args)
+  jval_free(req)
+  return resp
+}
+
+// ============================================================================
+// Endpoint Handlers
+// ============================================================================
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn build_health_json(st: Int) -> Int {
+  let vsys_on = r4_vsys_is_enabled()
+  let b = buf_new()
+  let s1 = "{\"status\":\"ok\",\"daemon\":\"rmcp_daemon\",\"runtime\":\"stage4-rc4opt_3\",\"port\":"
+  let s2 = ",\"workers\":"
+  let s3 = ",\"keys\":"
+  let s4 = ",\"wal_records\":"
+  let s5 = ",\"vsys\":"
+  let s6 = "}"
+  buf_push_str(b, s1)
+  buf_push_i32(b, r4_get32(st, 13))
+  buf_push_str(b, s2)
+  buf_push_i32(b, r4_get32(st, 11))
+  buf_push_str(b, s3)
+  buf_push_i32(b, smap_len(r4_get32(st, 0)))
+  buf_push_str(b, s4)
+  buf_push_i32(b, r4_get32(st, 5))
+  buf_push_str(b, s5)
+  buf_push_i32(b, vsys_on)
+  buf_push_str(b, s6)
+  let out = buf_to_str(b)
+  buf_free(b)
+  str_free(s1)
+  str_free(s2)
+  str_free(s3)
+  str_free(s4)
+  str_free(s5)
+  str_free(s6)
+  return out
+}
+
+//@needs clock, heap, thread
+//@fails bounds, div0, geis, overflow
+fn build_metrics_json(st: Int, ext: Int) -> Int {
+  let now_ms = io_clock_ms()
+  let start_ms = r4_get32(st, 14)
+  let mut uptime = 0
+  if now_ms >= start_ms {
+    uptime = now_ms - start_ms
+  }
+  let b = buf_new()
+  let p1 = "{\"requests_total\":"
+  let p2 = ",\"health_requests\":"
+  let p3 = ",\"metrics_requests\":"
+  let p4 = ",\"mcp_requests\":"
+  let p5 = ",\"sse_requests\":"
+  let p6 = ",\"tool_calls\":"
+  let p7 = ",\"errors_total\":"
+  let p8 = ",\"kv_keys\":"
+  let p9 = ",\"wal_records\":"
+  let p10 = ",\"events_total\":"
+  let p11 = ",\"worker_jobs\":"
+  let p12 = ",\"pool_workers\":"
+  let p13 = ",\"uptime_ms\":"
+  let p14 = "}"
+  buf_push_str(b, p1)
+  buf_push_i32(b, r4_get32(st, 15))
+  buf_push_str(b, p2)
+  buf_push_i32(b, r4_get32(st, 16))
+  buf_push_str(b, p3)
+  buf_push_i32(b, r4_get32(st, 17))
+  buf_push_str(b, p4)
+  buf_push_i32(b, r4_get32(st, 18))
+  buf_push_str(b, p5)
+  buf_push_i32(b, r4_get32(st, 19))
+  buf_push_str(b, p6)
+  buf_push_i32(b, r4_get32(ext, 0))
+  buf_push_str(b, p7)
+  buf_push_i32(b, r4_get32(ext, 1))
+  buf_push_str(b, p8)
+  buf_push_i32(b, smap_len(r4_get32(st, 0)))
+  buf_push_str(b, p9)
+  buf_push_i32(b, r4_get32(st, 5))
+  buf_push_str(b, p10)
+  buf_push_i32(b, r4_get32(st, 6))
+  buf_push_str(b, p11)
+  buf_push_i32(b, atomic_load(r4_get32(st, 12)))
+  buf_push_str(b, p12)
+  buf_push_i32(b, r4_get32(st, 11))
+  buf_push_str(b, p13)
+  buf_push_i32(b, uptime)
+  buf_push_str(b, p14)
+  let out = buf_to_str(b)
+  buf_free(b)
+  str_free(p1)
+  str_free(p2)
+  str_free(p3)
+  str_free(p4)
+  str_free(p5)
+  str_free(p6)
+  str_free(p7)
+  str_free(p8)
+  str_free(p9)
+  str_free(p10)
+  str_free(p11)
+  str_free(p12)
+  str_free(p13)
+  str_free(p14)
+  return out
+}
+
+//@needs heap
+//@fails bounds, div0, geis, overflow
+fn build_sse_stream(st: Int, since_seq: Int) -> Int {
+  let cur_seq = r4_get32(st, 6)
+  let mut start_seq = since_seq + 1
+  if start_seq < 1 { start_seq = 1 }
+  if cur_seq >= EVENT_RING_CAP && start_seq < cur_seq - EVENT_RING_CAP + 1 {
+    start_seq = cur_seq - EVENT_RING_CAP + 1
+  }
+  let types = r4_get32(st, 7)
+  let datas = r4_get32(st, 8)
+  let seqs = r4_get32(st, 9)
+  let b = buf_new()
+  let k_id = "id: "
+  let k_ev = "\nevent: "
+  let k_da = "\ndata: "
+  let k_end = "\n\n"
+  let k_eof = ": eof\n\n"
+  if vec_len(seqs) > 0 {
+    let mut s = start_seq
+    while s <= cur_seq {
+      let slot = s % EVENT_RING_CAP
+      if vec_get(seqs, slot) == s {
+        buf_push_str(b, k_id)
+        buf_push_i32(b, s)
+        buf_push_str(b, k_ev)
+        buf_push_str(b, vec_get(types, slot))
+        buf_push_str(b, k_da)
+        buf_push_str(b, vec_get(datas, slot))
+        buf_push_str(b, k_end)
+      }
+      s = s + 1
+    }
+  }
+  buf_push_str(b, k_eof)
+  let out = buf_to_str(b)
+  buf_free(b)
+  str_free(k_id)
+  str_free(k_ev)
+  str_free(k_da)
+  str_free(k_end)
+  str_free(k_eof)
+  return out
+}
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn parse_since_query(target: Int) -> Int {
+  let n = r4_len(target)
+  let pfx = "since="
+  let plen = r4_len(pfx)
+  let mut q = -1
+  let mut i = 0
+  while i < n {
+    if r4_get8(target, i) == 63 {
+      q = i + 1
+      break
+    }
+    i = i + 1
+  }
+  let mut result = -1
+  if q >= 0 {
+    i = q
+    while i + plen <= n {
+      let mut m = 1
+      let mut j = 0
+      while j < plen {
+        if r4_get8(target, i + j) != r4_get8(pfx, j) {
+          m = 0
+          break
+        }
+        j = j + 1
+      }
+      if m != 0 {
+        let mut e = i + plen
+        while e < n && r4_get8(target, e) != 38 {
+          e = e + 1
+        }
+        let val = str_slice(target, i + plen, e)
+        result = parse_nonneg_i32(val)
+        str_free(val)
+        break
+      }
+      i = i + 1
+    }
+  }
+  str_free(pfx)
+  return result
+}
+
+//@needs clock, fs, heap, net, thread
+//@fails bounds, div0, geis, io, overflow
+fn handle_connection(st: Int, ext: Int, cfd: Int) -> Int {
+  let raw = http_read_request(cfd)
+  if raw < 0 {
+    return 0
+  }
+  let hdr_end = find_header_end(raw)
+  if hdr_end < 0 {
+    str_free(raw)
+    let st400 = "400 Bad Request"
+    let ct = "application/json"
+    let bd = "{\"error\":\"bad_request\"}"
+    http_send_response(cfd, st400, ct, bd)
+    str_free(st400)
+    str_free(ct)
+    str_free(bd)
+    r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    return 1
+  }
+
+  let n = r4_len(raw)
+  let mut rle = hdr_end
+  let mut i = 0
+  while i < hdr_end {
+    if r4_get8(raw, i) == 13 || r4_get8(raw, i) == 10 {
+      rle = i
+      break
+    }
+    i = i + 1
+  }
+  let mut sp1 = -1
+  let mut sp2 = -1
+  i = 0
+  while i < rle {
+    if r4_get8(raw, i) == 32 {
+      if sp1 < 0 {
+        sp1 = i
+      } else {
+        sp2 = i
+        break
+      }
+    }
+    i = i + 1
+  }
+  if sp1 <= 0 || sp2 <= sp1 + 1 {
+    str_free(raw)
+    let st400 = "400 Bad Request"
+    let ct = "application/json"
+    let bd = "{\"error\":\"malformed_request_line\"}"
+    http_send_response(cfd, st400, ct, bd)
+    str_free(st400)
+    str_free(ct)
+    str_free(bd)
+    r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    return 1
+  }
+
+  let method = str_slice(raw, 0, sp1)
+  let target = str_slice(raw, sp1 + 1, sp2)
+  let mut qpos = r4_len(target)
+  i = 0
+  while i < r4_len(target) {
+    if r4_get8(target, i) == 63 {
+      qpos = i
+      break
+    }
+    i = i + 1
+  }
+  let path_s = str_slice(target, 0, qpos)
+  let empty_lit = ""
+  let body = if hdr_end + 4 <= n { str_slice(raw, hdr_end + 4, n) } else { str_from_lit(empty_lit) }
+  str_free(empty_lit)
+
+  r4_set32(st, 15, r4_get32(st, 15) + 1)
+
+  let m_get = "GET"
+  let m_post = "POST"
+  let p_health = "/health"
+  let p_metrics = "/metrics"
+  let p_mcp = "/mcp"
+  let p_events = "/events"
+  let st200 = "200 OK"
+  let st202 = "202 Accepted"
+  let st404 = "404 Not Found"
+  let ct_json = "application/json"
+  let ct_sse = "text/event-stream"
+
+  if str_eq(method, m_get) != 0 && str_eq(path_s, p_health) != 0 {
+    r4_set32(st, 16, r4_get32(st, 16) + 1)
+    let j = build_health_json(st)
+    http_send_response(cfd, st200, ct_json, j)
+    str_free(j)
+  } else if str_eq(method, m_get) != 0 && str_eq(path_s, p_metrics) != 0 {
+    r4_set32(st, 17, r4_get32(st, 17) + 1)
+    let j = build_metrics_json(st, ext)
+    http_send_response(cfd, st200, ct_json, j)
+    str_free(j)
+  } else if str_eq(method, m_get) != 0 && str_eq(path_s, p_events) != 0 {
+    r4_set32(st, 19, r4_get32(st, 19) + 1)
+    let mut since_seq = parse_since_query(target)
+    if since_seq < 0 {
+      let leid_name = "last-event-id"
+      let leid_val = parse_header_value(raw, hdr_end, leid_name)
+      str_free(leid_name)
+      if leid_val > 0 {
+        let p = parse_nonneg_i32(leid_val)
+        str_free(leid_val)
+        if p >= 0 { since_seq = p }
+      }
+    }
+    if since_seq < 0 { since_seq = 0 }
+    let stream = build_sse_stream(st, since_seq)
+    http_send_response(cfd, st200, ct_sse, stream)
+    str_free(stream)
+  } else if str_eq(method, m_post) != 0 && str_eq(path_s, p_mcp) != 0 {
+    r4_set32(st, 18, r4_get32(st, 18) + 1)
+    let srv = r4_get32(ext, 2)
+    let dresp = mcp_server_dispatch(srv, body)
+    if dresp == MCP_DISPATCH_NONE {
+      let empty = ""
+      http_send_response(cfd, st202, ct_json, empty)
+      str_free(empty)
+    } else if dresp == MCP_DISPATCH_TOOL_CALL {
+      let tresp = handle_tool_call(st, ext, body)
+      http_send_response(cfd, st200, ct_json, tresp)
+      str_free(tresp)
+    } else {
+      http_send_response(cfd, st200, ct_json, dresp)
+      str_free(dresp)
+    }
+  } else {
+    r4_set32(ext, 1, r4_get32(ext, 1) + 1)
+    let nb = buf_new()
+    let e1 = "{\"error\":\"not_found\",\"path\":\""
+    let e2 = "\"}"
+    buf_push_str(nb, e1)
+    buf_push_json_escaped(nb, path_s)
+    buf_push_str(nb, e2)
+    let ej = buf_to_str(nb)
+    buf_free(nb)
+    str_free(e1)
+    str_free(e2)
+    http_send_response(cfd, st404, ct_json, ej)
+    str_free(ej)
+  }
+
+  str_free(m_get)
+  str_free(m_post)
+  str_free(p_health)
+  str_free(p_metrics)
+  str_free(p_mcp)
+  str_free(p_events)
+  str_free(st200)
+  str_free(st202)
+  str_free(st404)
+  str_free(ct_json)
+  str_free(ct_sse)
+  str_free(body)
+  str_free(path_s)
+  str_free(target)
+  str_free(method)
+  str_free(raw)
+  return 1
+}
+
+// ============================================================================
+// Daemon Initialization & Entry Point
+// ============================================================================
+
+//@needs heap
+//@fails bounds, geis, overflow
+fn register_all_tools(srv: Int) -> Int {
+  let n1 = "kv_set"
+  let d1 = "Persist key/value pair into SHA-256 RKV1 WAL"
+  let s1 = "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"key\",\"value\"]}"
+  mcp_server_register_tool(srv, n1, d1, s1)
+  str_free(n1)
+  str_free(d1)
+  str_free(s1)
+
+  let n2 = "kv_get"
+  let d2 = "Read key value from WAL-backed store"
+  let s2 = "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}"
+  mcp_server_register_tool(srv, n2, d2, s2)
+  str_free(n2)
+  str_free(d2)
+  str_free(s2)
+
+  let n3 = "sha256"
+  let d3 = "Compute FIPS 180-4 SHA-256 digest in pure Runelle"
+  let s3 = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
+  mcp_server_register_tool(srv, n3, d3, s3)
+  str_free(n3)
+  str_free(d3)
+  str_free(s3)
+
+  let n4 = "grep_text"
+  let d4 = "Fixed-string line search returning matching lines"
+  let s4 = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"text\",\"pattern\"]}"
+  mcp_server_register_tool(srv, n4, d4, s4)
+  str_free(n4)
+  str_free(d4)
+  str_free(s4)
+
+  let n5 = "worker_checksum"
+  let d5 = "Parallel scalar checksum executed on native OS worker pool"
+  let s5 = "{\"type\":\"object\",\"properties\":{\"seed\":{\"type\":\"integer\"},\"rounds\":{\"type\":\"integer\"}}}"
+  mcp_server_register_tool(srv, n5, d5, s5)
+  str_free(n5)
+  str_free(d5)
+  str_free(s5)
+  return 0
+}
+
+//@needs clock, env, fs, heap, io, net, thread
+//@fails bounds, div0, geis, io, overflow
+fn main() -> Int {
+  // MUST execute first before any heap, cell, string, or I/O operation.
+  if thread_is_worker() == 1 {
+    return worker_dispatch()
+  }
+
+  let mut port_req = 0
+  let mut workers = 2
+  let mut max_reqs = 0
+  let mut wal_path = 0
+
+  let argc = r4_argc()
+  let f_port = "--port"
+  let f_wal = "--wal"
+  let f_workers = "--workers"
+  let f_max = "--max-requests"
+  let mut ai = 1
+  while ai < argc {
+    let arg = io_argv(ai)
+    if str_eq(arg, f_port) != 0 && ai + 1 < argc {
+      let val = io_argv(ai + 1)
+      port_req = parse_nonneg_i32(val)
+      str_free(val)
+      str_free(arg)
+      if port_req < 0 || port_req > 65535 {
+        let em = "rmcp_daemon: error: invalid --port\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else if str_eq(arg, f_wal) != 0 && ai + 1 < argc {
+      if wal_path > 0 { str_free(wal_path) }
+      wal_path = io_argv(ai + 1)
+      str_free(arg)
+      ai = ai + 2
+    } else if str_eq(arg, f_workers) != 0 && ai + 1 < argc {
+      let val = io_argv(ai + 1)
+      workers = parse_nonneg_i32(val)
+      str_free(val)
+      str_free(arg)
+      if workers < 1 || workers > 8 {
+        let em = "rmcp_daemon: error: --workers must be 1..8\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else if str_eq(arg, f_max) != 0 && ai + 1 < argc {
+      let val = io_argv(ai + 1)
+      max_reqs = parse_nonneg_i32(val)
+      str_free(val)
+      str_free(arg)
+      if max_reqs < 0 {
+        let em = "rmcp_daemon: error: invalid --max-requests\n"
+        io_eprint(em)
+        str_free(em)
+        return 2
+      }
+      ai = ai + 2
+    } else {
+      str_free(arg)
+      let em = "rmcp_daemon: usage: rmcp_daemon [--port N] [--wal path] [--workers 1..8] [--max-requests N]\n"
+      io_eprint(em)
+      str_free(em)
+      return 2
+    }
+  }
+  str_free(f_port)
+  str_free(f_wal)
+  str_free(f_workers)
+  str_free(f_max)
+
+  let st = r4_alloc(80)
+  r4_set32(st, 0, smap_new())
+  r4_set32(st, 1, vec_new())
+  r4_set32(st, 2, vec_new())
+  r4_set32(st, 3, wal_path)
+  r4_set32(st, 4, buf_new())
+  r4_set32(st, 5, 0)
+  r4_set32(st, 6, 0)
+  r4_set32(st, 7, vec_new())
+  r4_set32(st, 8, vec_new())
+  r4_set32(st, 9, vec_new())
+  r4_set32(st, 10, pool_new(workers))
+  r4_set32(st, 11, workers)
+  r4_set32(st, 12, atomic_new(0))
+  r4_set32(st, 13, 0)
+  r4_set32(st, 14, io_clock_ms())
+  r4_set32(st, 15, 0)
+  r4_set32(st, 16, 0)
+  r4_set32(st, 17, 0)
+  r4_set32(st, 18, 0)
+  r4_set32(st, 19, 0)
+
+  if wal_path > 0 {
+    let wres = wal_load_and_verify(st, wal_path)
+    if wres < 0 {
+      pool_free(r4_get32(st, 10))
+      atomic_free(r4_get32(st, 12))
+      return 2
+    }
+  }
+
+  let srv_name = "rmcp_daemon"
+  let srv_ver = "1.0.0"
+  let srv = mcp_server_new(srv_name, srv_ver)
+  str_free(srv_name)
+  str_free(srv_ver)
+  register_all_tools(srv)
+
+  let ext = r4_alloc(12)
+  r4_set32(ext, 0, 0)
+  r4_set32(ext, 1, 0)
+  r4_set32(ext, 2, srv)
+
+  let lfd = net_tcp_listen(port_req)
+  if lfd < 0 {
+    let em = "rmcp_daemon: error: listen failed\n"
+    io_eprint(em)
+    str_free(em)
+    pool_free(r4_get32(st, 10))
+    atomic_free(r4_get32(st, 12))
+    return 2
+  }
+  let bound_port = net_tcp_local_port(lfd)
+  r4_set32(st, 13, bound_port)
+
+  let ev_ready = "ready"
+  let rb_ev = buf_new()
+  let ep1 = "{\"port\":"
+  let ep2 = ",\"workers\":"
+  let ep3 = ",\"wal_records\":"
+  let ep4 = "}"
+  buf_push_str(rb_ev, ep1)
+  buf_push_i32(rb_ev, bound_port)
+  buf_push_str(rb_ev, ep2)
+  buf_push_i32(rb_ev, workers)
+  buf_push_str(rb_ev, ep3)
+  buf_push_i32(rb_ev, r4_get32(st, 5))
+  buf_push_str(rb_ev, ep4)
+  let ev_json = buf_to_str(rb_ev)
+  buf_free(rb_ev)
+  evt_push(st, ev_ready, ev_json)
+  str_free(ev_ready)
+  str_free(ev_json)
+  str_free(ep1)
+  str_free(ep2)
+  str_free(ep3)
+  str_free(ep4)
+
+  let banner_b = buf_new()
+  let b1 = "READY port="
+  let b2 = " workers="
+  let b3 = " wal_records="
+  let b4 = " keys="
+  let b5 = "\n"
+  buf_push_str(banner_b, b1)
+  buf_push_i32(banner_b, bound_port)
+  buf_push_str(banner_b, b2)
+  buf_push_i32(banner_b, workers)
+  buf_push_str(banner_b, b3)
+  buf_push_i32(banner_b, r4_get32(st, 5))
+  buf_push_str(banner_b, b4)
+  buf_push_i32(banner_b, smap_len(r4_get32(st, 0)))
+  buf_push_str(banner_b, b5)
+  let banner = buf_to_str(banner_b)
+  buf_free(banner_b)
+  io_print(banner)
+  str_free(banner)
+  str_free(b1)
+  str_free(b2)
+  str_free(b3)
+  str_free(b4)
+  str_free(b5)
+
+  let mut served = 0
+  while max_reqs == 0 || served < max_reqs {
+    let cfd = net_tcp_accept(lfd)
+    if cfd < 0 {
+      break
+    }
+    handle_connection(st, ext, cfd)
+    net_tcp_close(cfd)
+    served = served + 1
+  }
+
+  net_tcp_close(lfd)
+  pool_free(r4_get32(st, 10))
+  atomic_free(r4_get32(st, 12))
+  return 0
+}
