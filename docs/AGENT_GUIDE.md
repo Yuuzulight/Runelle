@@ -126,7 +126,7 @@ sha256sum --quiet -c tools/macos/SHA256SUMS
 # 2. Verify live documentation snippets & agent ergonomics
 node --test tests/agent-ergonomics.test.js
 
-# 3. Full 46-subsystem unified verification check
+# 3. Full 51-subsystem unified verification check
 node tools/runelle-unified-check.js
 ```
 

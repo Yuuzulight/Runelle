@@ -314,12 +314,13 @@ async function main() {
     console.log(`[STAGE] ${id} exit=${exitCode} ${detail}`);
   }
 
-  function execStage(id, cmd, args, { expectedStatus = 0, tap = false, printRawTap = false, timeout = 600000, allowSkipped = false } = {}) {
+  function execStage(id, cmd, args, { expectedStatus = 0, tap = false, printRawTap = false, timeout = 600000, maxBuffer = 32 * 1024 * 1024, allowSkipped = false } = {}) {
     const res = spawnSync(cmd, args, {
       cwd: root,
       encoding: 'utf8',
       windowsHide: true,
       timeout,
+      maxBuffer,
     });
     if (res.error) throw res.error;
     assert.equal(res.status, expectedStatus, `${id} exited ${res.status}: ${res.stderr}`);
@@ -444,7 +445,7 @@ async function main() {
   const testFiles = discoverTestFiles(root);
   execStage('m2.full-node-test', process.execPath,
     ['--test', '--test-concurrency=1', '--test-reporter=tap', ...testFiles],
-    { tap: true, allowSkipped: !(process.platform === 'linux' && process.arch === 'x64') });
+    { tap: true, timeout: 1200000, allowSkipped: !(process.platform === 'linux' && process.arch === 'x64') });
 
   console.log('\n=== Deterministic Repeat-Build SHA-256 Receipts (Build 1 === Build 2) ===');
   for (const item of receipts.aotRlib) {

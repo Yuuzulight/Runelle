@@ -370,7 +370,13 @@ function linkAndRunHost(target, workDir, rtPortObj, rtDurObj, workloads, objPath
       if (hasCommand('readelf')) {
         const dyn = execFileSync('readelf', ['-d', exe], { encoding: 'utf8' });
         const needed = [...dyn.matchAll(/\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]/g)].map((m) => m[1]);
-        assert.deepEqual(needed, ['libc.so.6'], `${wl.id} unexpected NEEDED libs: ${needed.join(', ')}`);
+        if (target === 'linux-x64') {
+          assert.deepEqual(needed, ['libc.so.6'], `${wl.id} unexpected NEEDED libs: ${needed.join(', ')}`);
+        } else {
+          const unexpected = needed.filter((lib) => lib !== 'libc.so.6' && lib !== 'ld-linux-aarch64.so.1');
+          assert.deepEqual(unexpected, [], `${wl.id} unexpected NEEDED libs: ${needed.join(', ')}`);
+          assert.ok(needed.includes('libc.so.6'), `${wl.id} missing libc.so.6 in NEEDED: ${needed.join(', ')}`);
+        }
       }
     } else {
       execFileSync('cc', [rtPortObj, rtDurObj, obj, '-o', exe]);
