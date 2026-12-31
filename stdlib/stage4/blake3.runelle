@@ -1,0 +1,380 @@
+// Runelle Stage-4 Standard Library: Official BLAKE3 Cryptographic Hash, Keyed Hash & Key Derivation.
+// Self-contained pure Runelle with overflow-free 32-bit unsigned arithmetic (zero signed Int32 traps).
+module blake3
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+
+// --- Internal constants & overflow-free u32 helpers (b3_i_ prefix) ---
+
+fn b3_i_u32_add(a: Int, b: Int) -> Int {
+  let lo = (a & 65535) + (b & 65535)
+  let carry = shr(lo, 16)
+  let hi = (shr(a, 16) + shr(b, 16) + carry) & 65535
+  return (hi << 16) | (lo & 65535)
+}
+
+fn b3_i_rotr(x: Int, n: Int) -> Int {
+  return shr(x, n) | (x << (32 - n))
+}
+
+fn b3_i_load_le32(h: Int, off: Int) -> Int {
+  let b0 = r4_get8(h, off)
+  let b1 = r4_get8(h, off + 1)
+  let b2 = r4_get8(h, off + 2)
+  let b3 = r4_get8(h, off + 3)
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn b3_i_store_le32(h: Int, off: Int, v: Int) -> Int {
+  r4_set8(h, off + 0, v & 255)
+  r4_set8(h, off + 1, shr(v, 8) & 255)
+  r4_set8(h, off + 2, shr(v, 16) & 255)
+  r4_set8(h, off + 3, shr(v, 24) & 255)
+  return 0
+}
+
+fn b3_i_hex_digit(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+fn b3_i_init_iv(out_w: Int) -> Int {
+  r4_set32(out_w, 0, 0x6a09e667)
+  r4_set32(out_w, 1, 0xbb67ae85)
+  r4_set32(out_w, 2, 0x3c6ef372)
+  r4_set32(out_w, 3, 0xa54ff53a)
+  r4_set32(out_w, 4, 0x510e527f)
+  r4_set32(out_w, 5, 0x9b05688c)
+  r4_set32(out_w, 6, 0x1f83d9ab)
+  r4_set32(out_w, 7, 0x5be0cd19)
+  return 0
+}
+
+fn b3_i_copy_words(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int {
+  let mut i = 0
+  while i < n {
+    r4_set32(dst, dst_off + i, r4_get32(src, src_off + i))
+    i = i + 1
+  }
+  return 0
+}
+
+fn b3_i_words_from_bytes(dst_w: Int, src_b: Int, nbytes: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let base = i * 4
+    let mut b0 = 0
+    let mut b1 = 0
+    let mut b2 = 0
+    let mut b3 = 0
+    if base + 0 < nbytes { b0 = r4_get8(src_b, base + 0) }
+    if base + 1 < nbytes { b1 = r4_get8(src_b, base + 1) }
+    if base + 2 < nbytes { b2 = r4_get8(src_b, base + 2) }
+    if base + 3 < nbytes { b3 = r4_get8(src_b, base + 3) }
+    r4_set32(dst_w, i, b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    i = i + 1
+  }
+  return 0
+}
+
+fn b3_i_g(st: Int, a: Int, b: Int, c: Int, d: Int, mx: Int, my: Int) -> Int {
+  let mut va = b3_i_u32_add(b3_i_u32_add(r4_get32(st, a), r4_get32(st, b)), mx)
+  let mut vd = b3_i_rotr(r4_get32(st, d) ^ va, 16)
+  let mut vc = b3_i_u32_add(r4_get32(st, c), vd)
+  let mut vb = b3_i_rotr(r4_get32(st, b) ^ vc, 12)
+  va = b3_i_u32_add(b3_i_u32_add(va, vb), my)
+  vd = b3_i_rotr(vd ^ va, 8)
+  vc = b3_i_u32_add(vc, vd)
+  vb = b3_i_rotr(vb ^ vc, 7)
+  r4_set32(st, a, va)
+  r4_set32(st, b, vb)
+  r4_set32(st, c, vc)
+  r4_set32(st, d, vd)
+  return 0
+}
+
+fn b3_i_round(st: Int, m: Int) -> Int {
+  b3_i_g(st, 0, 4, 8,  12, r4_get32(m, 0),  r4_get32(m, 1))
+  b3_i_g(st, 1, 5, 9,  13, r4_get32(m, 2),  r4_get32(m, 3))
+  b3_i_g(st, 2, 6, 10, 14, r4_get32(m, 4),  r4_get32(m, 5))
+  b3_i_g(st, 3, 7, 11, 15, r4_get32(m, 6),  r4_get32(m, 7))
+  b3_i_g(st, 0, 5, 10, 15, r4_get32(m, 8),  r4_get32(m, 9))
+  b3_i_g(st, 1, 6, 11, 12, r4_get32(m, 10), r4_get32(m, 11))
+  b3_i_g(st, 2, 7, 8,  13, r4_get32(m, 12), r4_get32(m, 13))
+  b3_i_g(st, 3, 4, 9,  14, r4_get32(m, 14), r4_get32(m, 15))
+  return 0
+}
+
+fn b3_i_permute(m: Int, tmp: Int) -> Int {
+  // MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+  r4_set32(tmp, 0,  r4_get32(m, 2))
+  r4_set32(tmp, 1,  r4_get32(m, 6))
+  r4_set32(tmp, 2,  r4_get32(m, 3))
+  r4_set32(tmp, 3,  r4_get32(m, 10))
+  r4_set32(tmp, 4,  r4_get32(m, 7))
+  r4_set32(tmp, 5,  r4_get32(m, 0))
+  r4_set32(tmp, 6,  r4_get32(m, 4))
+  r4_set32(tmp, 7,  r4_get32(m, 13))
+  r4_set32(tmp, 8,  r4_get32(m, 1))
+  r4_set32(tmp, 9,  r4_get32(m, 11))
+  r4_set32(tmp, 10, r4_get32(m, 12))
+  r4_set32(tmp, 11, r4_get32(m, 5))
+  r4_set32(tmp, 12, r4_get32(m, 9))
+  r4_set32(tmp, 13, r4_get32(m, 14))
+  r4_set32(tmp, 14, r4_get32(m, 15))
+  r4_set32(tmp, 15, r4_get32(m, 8))
+  b3_i_copy_words(m, 0, tmp, 0, 16)
+  return 0
+}
+
+// Compress a 16-word block with chaining value cv_w[8] into out_w[8] (first 8 output words).
+// ctx layout (7 x i32): 0=counter_lo, 1=counter_hi, 2=block_len, 3=flags, 4=st, 5=m, 6=tmp
+fn b3_i_compress(cv_w: Int, block_w: Int, out_w: Int, ctx: Int) -> Int {
+  let st = r4_get32(ctx, 4)
+  let m = r4_get32(ctx, 5)
+  let tmp = r4_get32(ctx, 6)
+  b3_i_copy_words(st, 0, cv_w, 0, 8)
+  r4_set32(st, 8,  0x6a09e667)
+  r4_set32(st, 9,  0xbb67ae85)
+  r4_set32(st, 10, 0x3c6ef372)
+  r4_set32(st, 11, 0xa54ff53a)
+  r4_set32(st, 12, r4_get32(ctx, 0))
+  r4_set32(st, 13, r4_get32(ctx, 1))
+  r4_set32(st, 14, r4_get32(ctx, 2))
+  r4_set32(st, 15, r4_get32(ctx, 3))
+
+  b3_i_copy_words(m, 0, block_w, 0, 16)
+
+  let mut r = 0
+  while r < 7 {
+    b3_i_round(st, m)
+    if r < 6 {
+      b3_i_permute(m, tmp)
+    }
+    r = r + 1
+  }
+
+  let mut i = 0
+  while i < 8 {
+    r4_set32(out_w, i, r4_get32(st, i) ^ r4_get32(st, i + 8))
+    i = i + 1
+  }
+  return 0
+}
+
+fn b3_i_set_ctx(ctx: Int, clo: Int, chi: Int, blen: Int, flags: Int) -> Int {
+  r4_set32(ctx, 0, clo)
+  r4_set32(ctx, 1, chi)
+  r4_set32(ctx, 2, blen)
+  r4_set32(ctx, 3, flags)
+  return 0
+}
+
+fn b3_i_load_block_from_msg(msg_h: Int, off: Int, take: Int, dst_w: Int) -> Int {
+  let mut i = 0
+  while i < 16 {
+    let base = i * 4
+    let mut b0 = 0
+    let mut b1 = 0
+    let mut b2 = 0
+    let mut b3 = 0
+    if base + 0 < take { b0 = r4_get8(msg_h, off + base + 0) }
+    if base + 1 < take { b1 = r4_get8(msg_h, off + base + 1) }
+    if base + 2 < take { b2 = r4_get8(msg_h, off + base + 2) }
+    if base + 3 < take { b3 = r4_get8(msg_h, off + base + 3) }
+    r4_set32(dst_w, i, b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    i = i + 1
+  }
+  return 0
+}
+
+// Compute BLAKE3 32-byte digest given an 8-word key and base domain flags.
+// Flags: 0 for hash, 16 for keyed_hash, 32 for derive_key_context, 64 for derive_key_material.
+fn b3_i_hash_with_key(key_w: Int, base_flags: Int, msg_h: Int) -> Int {
+  let msg_len = r4_len(msg_h)
+  // Chunk state constants: CHUNK_START=1, CHUNK_END=2, PARENT=4, ROOT=8
+  let CHUNK_START = 1
+  let CHUNK_END = 2
+  let PARENT = 4
+  let ROOT = 8
+
+  // CV stack holds up to 54 entries x 8 words (432 words = 1728 bytes)
+  let stack_w = r4_alloc(54 * 32)
+  let mut stack_len = 0
+
+  let cur_cv = r4_alloc(32)
+  let block_w = r4_alloc(64)
+  let parent_w = r4_alloc(64)
+  let out_w = r4_alloc(32)
+  let st = r4_alloc(64)
+  let m = r4_alloc(64)
+  let tmp = r4_alloc(64)
+  let cctx = r4_alloc(28)
+  r4_set32(cctx, 4, st)
+  r4_set32(cctx, 5, m)
+  r4_set32(cctx, 6, tmp)
+
+  // Always process at least one chunk (empty message -> 1 chunk of 0 bytes).
+  let mut num_chunks = 1
+  if msg_len > 0 {
+    num_chunks = ((msg_len - 1) / 1024) + 1
+  }
+
+  let mut chunk_idx = 0
+  while chunk_idx < num_chunks {
+    let chunk_off = chunk_idx * 1024
+    let mut chunk_rem = msg_len - chunk_off
+    if chunk_rem > 1024 { chunk_rem = 1024 }
+    let is_last_chunk = (chunk_idx + 1 == num_chunks)
+
+    b3_i_copy_words(cur_cv, 0, key_w, 0, 8)
+
+    let mut num_blocks = 1
+    if chunk_rem > 0 {
+      num_blocks = ((chunk_rem - 1) / 64) + 1
+    }
+
+    let mut blk_idx = 0
+    while blk_idx < num_blocks {
+      let blk_off = chunk_off + blk_idx * 64
+      let mut take = chunk_rem - blk_idx * 64
+      if take > 64 { take = 64 }
+      let mut bflags = base_flags
+      if blk_idx == 0 { bflags = bflags | CHUNK_START }
+      let is_last_block = (blk_idx + 1 == num_blocks)
+      if is_last_block { bflags = bflags | CHUNK_END }
+
+      b3_i_load_block_from_msg(msg_h, blk_off, take, block_w)
+
+      if is_last_chunk && is_last_block {
+        b3_i_copy_words(parent_w, 0, block_w, 0, 16)
+        if stack_len == 0 {
+          b3_i_set_ctx(cctx, chunk_idx, 0, take, bflags | ROOT)
+          b3_i_compress(cur_cv, parent_w, out_w, cctx)
+        } else {
+          // Compress final chunk's last block as a non-root CV first.
+          b3_i_set_ctx(cctx, chunk_idx, 0, take, bflags)
+          b3_i_compress(cur_cv, parent_w, out_w, cctx)
+          // Merge with all remaining CVs on the stack.
+          while stack_len > 0 {
+            stack_len = stack_len - 1
+            b3_i_copy_words(parent_w, 0, stack_w, stack_len * 8, 8)
+            b3_i_copy_words(parent_w, 8, out_w, 0, 8)
+            let mut pflags = base_flags | PARENT
+            if stack_len == 0 { pflags = pflags | ROOT }
+            b3_i_set_ctx(cctx, 0, 0, 64, pflags)
+            b3_i_compress(key_w, parent_w, out_w, cctx)
+          }
+        }
+      } else {
+        b3_i_set_ctx(cctx, chunk_idx, 0, take, bflags)
+        b3_i_compress(cur_cv, block_w, out_w, cctx)
+        b3_i_copy_words(cur_cv, 0, out_w, 0, 8)
+      }
+      blk_idx = blk_idx + 1
+    }
+
+    if !is_last_chunk {
+      // Push completed non-final chunk CV and merge complete subtrees.
+      let mut total_chunks = chunk_idx + 1
+      let merge_cv = out_w
+      b3_i_copy_words(merge_cv, 0, cur_cv, 0, 8)
+      while (total_chunks & 1) == 0 {
+        stack_len = stack_len - 1
+        b3_i_copy_words(parent_w, 0, stack_w, stack_len * 8, 8)
+        b3_i_copy_words(parent_w, 8, merge_cv, 0, 8)
+        b3_i_set_ctx(cctx, 0, 0, 64, base_flags | PARENT)
+        b3_i_compress(key_w, parent_w, merge_cv, cctx)
+        total_chunks = shr(total_chunks, 1)
+      }
+      b3_i_copy_words(stack_w, stack_len * 8, merge_cv, 0, 8)
+      stack_len = stack_len + 1
+    }
+
+    chunk_idx = chunk_idx + 1
+  }
+
+  let digest = r4_alloc(32)
+  let mut i = 0
+  while i < 8 {
+    b3_i_store_le32(digest, i * 4, r4_get32(out_w, i))
+    i = i + 1
+  }
+
+  r4_free(cctx)
+  r4_free(stack_w)
+  r4_free(cur_cv)
+  r4_free(block_w)
+  r4_free(parent_w)
+  r4_free(out_w)
+  r4_free(st)
+  r4_free(m)
+  r4_free(tmp)
+  return digest
+}
+
+// --- Public BLAKE3 API ---
+
+// Compute the 32-byte BLAKE3 digest of msg_h.
+export fn blake3_hash(msg_h: Int) -> Int {
+  let key_w = r4_alloc(32)
+  b3_i_init_iv(key_w)
+  let d = b3_i_hash_with_key(key_w, 0, msg_h)
+  r4_free(key_w)
+  return d
+}
+
+// Compute the 64-character lowercase hexadecimal BLAKE3 digest of msg_h.
+export fn blake3_hex(msg_h: Int) -> Int {
+  let d = blake3_hash(msg_h)
+  let out = r4_alloc(64)
+  let mut i = 0
+  while i < 32 {
+    let b = r4_get8(d, i)
+    r4_set8(out, i * 2, b3_i_hex_digit(shr(b, 4) & 15))
+    r4_set8(out, i * 2 + 1, b3_i_hex_digit(b & 15))
+    i = i + 1
+  }
+  r4_free(d)
+  return out
+}
+
+// Compute the 32-byte keyed BLAKE3 MAC of msg_h using a 32-byte key handle.
+export fn blake3_keyed(key32_h: Int, msg_h: Int) -> Int {
+  geis r4_len(key32_h) == 32
+  let key_w = r4_alloc(32)
+  let mut i = 0
+  while i < 8 {
+    r4_set32(key_w, i, b3_i_load_le32(key32_h, i * 4))
+    i = i + 1
+  }
+  let d = b3_i_hash_with_key(key_w, 16, msg_h)
+  r4_free(key_w)
+  return d
+}
+
+// Derive a 32-byte key from a context string handle and key material handle.
+export fn blake3_derive_key(ctx_h: Int, mat_h: Int) -> Int {
+  let iv_w = r4_alloc(32)
+  b3_i_init_iv(iv_w)
+  let ctx_key = b3_i_hash_with_key(iv_w, 32, ctx_h)
+  r4_free(iv_w)
+
+  let key_w = r4_alloc(32)
+  let mut i = 0
+  while i < 8 {
+    r4_set32(key_w, i, b3_i_load_le32(ctx_key, i * 4))
+    i = i + 1
+  }
+  r4_free(ctx_key)
+
+  let out = b3_i_hash_with_key(key_w, 64, mat_h)
+  r4_free(key_w)
+  return out
+}
