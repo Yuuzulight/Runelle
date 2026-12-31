@@ -19,7 +19,7 @@ const IGNORED_DIRS = new Set([
 ]);
 
 const BUILTIN_TYPES = new Set([
-  'Int', 'Bool', 'Bytes', 'String', 'Self', 'Void',
+  'Int', 'Bool', 'Bytes', 'String', 'Self', 'Void', 'Fn',
   'Host', 'Result', 'Owned', 'PrivateText', 'Fault', 'Completion',
   'Snapshot', 'Text', 'Compare',
 ]);
@@ -401,7 +401,7 @@ function detectFileMode(tokens, unitKind) {
       return 'stage4';
     }
     if (t.kind === 'ident' && (w === 'struct' || w === 'form' || w === 'enum' || w === 'aspect')) {
-      if (tokens[i + 1]?.kind === 'ident' && tokens[i + 2]?.word === '{') {
+      if (tokens[i + 1]?.kind === 'ident' && (tokens[i + 2]?.word === '{' || tokens[i + 2]?.word === '<')) {
         return 'stage4';
       }
     }
@@ -643,12 +643,21 @@ function extractDefRawRefs(defTokens, defKind, ownName, paramNames, typeParamNam
       continue;
     }
 
-    // Qualified access: `mod::sym` or `Enum::Variant`
+    // Qualified access: `mod::sym`, `Enum::Variant`, or generic `Enum<T, E>::Variant`
     if (defTokens[i + 1]?.word === '::' && defTokens[i + 2]?.kind === 'ident') {
       addQual(w, defTokens[i + 2].word);
       addUnqual(w);
       i += 2;
       continue;
+    }
+    if (defTokens[i + 1]?.word === '<') {
+      const gt = skipBalanced(defTokens, i + 1, '<', '>');
+      if (gt > i + 1 && defTokens[gt + 1]?.word === '::' && defTokens[gt + 2]?.kind === 'ident') {
+        addQual(w, defTokens[gt + 2].word);
+        addUnqual(w);
+        i = gt + 2;
+        continue;
+      }
     }
 
     // Dot access: `lhs.rhs`
@@ -688,6 +697,33 @@ function isInsideMatchHead(tokens, idx) {
   return false;
 }
 
+function parseGenericTypeParams(tokens, startIdx) {
+  if (tokens[startIdx]?.word !== '<') {
+    return { nextIdx: startIdx, typeParams: [], error: null };
+  }
+  const gt = skipBalanced(tokens, startIdx, '<', '>');
+  if (gt < 0) {
+    return { nextIdx: -1, typeParams: [], error: 'Unclosed generic parameter list' };
+  }
+  const typeParams = [];
+  let k = startIdx + 1;
+  while (k < gt) {
+    if (tokens[k].kind === 'ident') {
+      typeParams.push(tokens[k].word);
+      k++;
+      // Skip optional trait bound `: Trait`
+      if (tokens[k]?.word === ':') {
+        k++;
+        while (k < gt && tokens[k].word !== ',') k++;
+      }
+      if (tokens[k]?.word === ',') k++;
+    } else {
+      k++;
+    }
+  }
+  return { nextIdx: gt + 1, typeParams, error: null };
+}
+
 function parseParamList(tokens, openParenIdx) {
   const closeIdx = skipBalanced(tokens, openParenIdx, '(', ')');
   if (closeIdx < 0) return { closeIdx: -1, params: [], error: 'Unclosed parameter list' };
@@ -703,8 +739,16 @@ function parseParamList(tokens, openParenIdx) {
     if (tokens[i]?.word === ':') {
       i++;
       const tParts = [];
-      while (i < closeIdx && tokens[i].word !== ',') {
-        tParts.push(tokens[i].word);
+      let angleDepth = 0;
+      let parenDepth = 0;
+      while (i < closeIdx) {
+        const w = tokens[i].word;
+        if (w === ',' && angleDepth === 0 && parenDepth === 0) break;
+        if (w === '<') angleDepth++;
+        else if (w === '>' && angleDepth > 0) angleDepth--;
+        else if (w === '(') parenDepth++;
+        else if (w === ')' && parenDepth > 0) parenDepth--;
+        tParts.push(w);
         i++;
       }
       type = tParts.join('') || 'Int';
@@ -726,6 +770,13 @@ function parseTypeExprEnd(tokens, startIdx) {
       const close = skipBalanced(tokens, i, '<', '>');
       if (close < 0) return tokens.length;
       i = close + 1;
+    } else if (tokens[i].word === '(') {
+      const close = skipBalanced(tokens, i, '(', ')');
+      if (close < 0) return tokens.length;
+      i = close + 1;
+      if (tokens[i]?.word === '->') {
+        i = parseTypeExprEnd(tokens, i + 1);
+      }
     } else {
       break;
     }
@@ -1044,17 +1095,13 @@ function parseFileDefinitions(relPath, source) {
         i++;
         continue;
       }
-      let j = i + 2;
-      const typeParams = [];
-      if (tokens[j]?.word === '<') {
-        const gt = skipBalanced(tokens, j, '<', '>');
-        if (gt < 0) {
-          parseErrors.push({ code: 'Syntax', line: nameTok.line, col: nameTok.col, message: 'Unclosed generic parameter list' });
-          break;
-        }
-        if (tokens[j + 1]?.kind === 'ident') typeParams.push(tokens[j + 1].word);
-        j = gt + 1;
+      const gp = parseGenericTypeParams(tokens, i + 2);
+      if (gp.error) {
+        parseErrors.push({ code: 'Syntax', line: nameTok.line, col: nameTok.col, message: gp.error });
+        break;
       }
+      const typeParams = gp.typeParams;
+      let j = gp.nextIdx;
       if (tokens[j]?.word !== '(') {
         parseErrors.push({ code: 'Syntax', line: nameTok.line, col: nameTok.col, message: `Expected '(' after '${nameTok.word}'` });
         i = j;
@@ -1171,7 +1218,15 @@ function parseFileDefinitions(relPath, source) {
     if (kw === 'struct' || kw === 'form') {
       if (kw === 'form') dialect = 'spell';
       const nameTok = tokens[i + 1];
-      const openTok = tokens[i + 2];
+      const gp = nameTok && nameTok.kind === 'ident'
+        ? parseGenericTypeParams(tokens, i + 2)
+        : { nextIdx: i + 2, typeParams: [], error: null };
+      if (gp.error) {
+        parseErrors.push({ code: 'Syntax', line: nameTok.line, col: nameTok.col, message: gp.error });
+        break;
+      }
+      const openIdx = gp.nextIdx;
+      const openTok = tokens[openIdx];
       if (!nameTok || nameTok.kind !== 'ident' || (openTok?.word !== '(' && openTok?.word !== '{')) {
         parseErrors.push({
           code: 'Syntax',
@@ -1183,7 +1238,7 @@ function parseFileDefinitions(relPath, source) {
         continue;
       }
       const closeWord = openTok.word === '(' ? ')' : '}';
-      const closeIdx = skipBalanced(tokens, i + 2, openTok.word, closeWord);
+      const closeIdx = skipBalanced(tokens, openIdx, openTok.word, closeWord);
       if (closeIdx < 0) {
         parseErrors.push({
           code: 'Syntax',
@@ -1194,7 +1249,7 @@ function parseFileDefinitions(relPath, source) {
         break;
       }
       const fields = [];
-      let f = i + 3;
+      let f = openIdx + 1;
       while (f < closeIdx) {
         if (tokens[f].kind === 'ident') {
           const fname = tokens[f].word;
@@ -1221,7 +1276,7 @@ function parseFileDefinitions(relPath, source) {
       if (tokens[endIdx]?.word === ';') endIdx++;
       const slice = tokens.slice(declStart, endIdx);
       const norm = normalizeDefTokens(slice);
-      const rawRefs = extractDefRawRefs(slice, 'struct', nameTok.word, [], [], dialect);
+      const rawRefs = extractDefRawRefs(slice, 'struct', nameTok.word, [], gp.typeParams, dialect);
       const meta = {
         moduleName: activeModule,
         kind: 'struct',
@@ -1246,6 +1301,7 @@ function parseFileDefinitions(relPath, source) {
         startOffset: tokens[declStart].offset,
         endOffset: tokens[endIdx - 1].endOffset,
         params: [],
+        typeParams: gp.typeParams,
         returnType: nameTok.word,
         hasGeis: false,
         isTest: false,
@@ -1262,7 +1318,15 @@ function parseFileDefinitions(relPath, source) {
     if (kw === 'enum' || kw === 'aspect' || kw === 'element') {
       if (kw === 'aspect' || kw === 'element') dialect = 'spell';
       const nameTok = tokens[i + 1];
-      const openTok = tokens[i + 2];
+      const gp = nameTok && nameTok.kind === 'ident'
+        ? parseGenericTypeParams(tokens, i + 2)
+        : { nextIdx: i + 2, typeParams: [], error: null };
+      if (gp.error) {
+        parseErrors.push({ code: 'Syntax', line: nameTok.line, col: nameTok.col, message: gp.error });
+        break;
+      }
+      const openIdx = gp.nextIdx;
+      const openTok = tokens[openIdx];
       if (!nameTok || nameTok.kind !== 'ident' || (openTok?.word !== '(' && openTok?.word !== '{')) {
         parseErrors.push({
           code: 'Syntax',
@@ -1274,7 +1338,7 @@ function parseFileDefinitions(relPath, source) {
         continue;
       }
       const closeWord = openTok.word === '(' ? ')' : '}';
-      const closeIdx = skipBalanced(tokens, i + 2, openTok.word, closeWord);
+      const closeIdx = skipBalanced(tokens, openIdx, openTok.word, closeWord);
       if (closeIdx < 0) {
         parseErrors.push({
           code: 'Syntax',
@@ -1285,7 +1349,7 @@ function parseFileDefinitions(relPath, source) {
         break;
       }
       const variants = [];
-      let v = i + 3;
+      let v = openIdx + 1;
       while (v < closeIdx) {
         if (tokens[v].kind === 'ident') {
           const vname = tokens[v].word;
@@ -1340,7 +1404,7 @@ function parseFileDefinitions(relPath, source) {
       if (tokens[endIdx]?.word === ';') endIdx++;
       const slice = tokens.slice(declStart, endIdx);
       const norm = normalizeDefTokens(slice);
-      const rawRefs = extractDefRawRefs(slice, 'enum', nameTok.word, [], [], dialect);
+      const rawRefs = extractDefRawRefs(slice, 'enum', nameTok.word, [], gp.typeParams, dialect);
       const meta = {
         moduleName: activeModule,
         kind: 'enum',

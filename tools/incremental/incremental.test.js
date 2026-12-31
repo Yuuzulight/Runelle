@@ -57,17 +57,17 @@ function copyAllStdlib(destDir) {
   return { modeBFiles, stage4Files };
 }
 
-test('1. Real Runelle stdlib (all 9 Mode B + all 20 Stage-4 = 29 modules): cold check, comment invariance, exact leaf & SCC invalidation', () => {
+test('1. Real Runelle stdlib (all 9 Mode B + all 22 Stage-4 = 31 modules): cold check, comment invariance, exact leaf & SCC invalidation', () => {
   const tmp = makeTempDir('runelle-stdlib-inc-');
   try {
     const { modeBFiles, stage4Files } = copyAllStdlib(tmp);
     assert.equal(modeBFiles.length, 9);
-    assert.equal(stage4Files.length, 20);
+    assert.equal(stage4Files.length, 22);
 
-    // Cold full check of all 29 real stdlib modules
+    // Cold full check of all 31 real stdlib modules
     const cold = runIncrementalCheck([tmp]);
-    assert.equal(cold.ok, true, `Expected all 29 stdlib modules to pass: ${JSON.stringify(cold.diagnostics)}`);
-    assert.equal(cold.filesScanned, 29);
+    assert.equal(cold.ok, true, `Expected all 31 stdlib modules to pass: ${JSON.stringify(cold.diagnostics)}`);
+    assert.equal(cold.filesScanned, 31);
     assert.ok(cold.totalDefs >= 350, `Expected >= 350 stdlib defs, got ${cold.totalDefs}`);
     assert.equal(cold.checkedDefs, cold.totalDefs);
     assert.equal(cold.cachedDefs, 0);
@@ -726,7 +726,7 @@ grant art test_double() -> Int {
     assert.equal(jb.synthetic.actualDefs, 120);
     assert.equal(jb.synthetic.commentEditCheck.checkedDefs, 0);
     assert.equal(jb.synthetic.leafEditCheck.under100ms, true);
-    assert.equal(jb.realStdlib.totalFiles, 29);
+    assert.equal(jb.realStdlib.totalFiles, 31);
     assert.equal(jb.realStdlib.commentEditCheck.checkedDefs, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

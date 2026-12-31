@@ -158,6 +158,46 @@ const EXACT_EXTERN_EFFECTS = Object.freeze({
   r4_pool_wait_all: { caps: ['thread'], faults: ['bounds'] },
   r4_pool_result: { caps: ['thread'], faults: ['bounds'] },
   r4_pool_free: { caps: ['thread'], faults: ['bounds'] },
+
+  // Process execution & cleanup capability (runtime-stage4-cli.c)
+  r4_proc_run: { caps: ['proc'], faults: ['io', 'bounds'] },
+  r4_proc_unlink: { caps: ['fs'], faults: ['io', 'bounds'] },
+
+  // Portable non-blocking event loop & timers (runtime-stage4-eventloop.c)
+  r4_ev_new: { caps: ['net'], faults: ['io'] },
+  r4_ev_free: { caps: ['net'], faults: ['bounds'] },
+  r4_ev_tcp_listen: { caps: ['net'], faults: ['io'] },
+  r4_ev_tcp_local_port: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_tcp_accept: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_tcp_connect: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_watch: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_unwatch: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_poll: { caps: ['clock', 'net'], faults: ['io', 'bounds'] },
+  r4_ev_event_count: { caps: ['net'], faults: ['bounds'] },
+  r4_ev_event_fd: { caps: ['net'], faults: ['bounds'] },
+  r4_ev_event_kind: { caps: ['net'], faults: ['bounds'] },
+  r4_ev_event_tag: { caps: ['net'], faults: ['bounds'] },
+  r4_ev_read: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_write: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_close: { caps: ['net'], faults: ['io', 'bounds'] },
+  r4_ev_timer_add: { caps: ['clock'], faults: ['bounds'] },
+  r4_ev_timer_cancel: { caps: ['clock'], faults: ['bounds'] },
+  r4_ev_now_ms: { caps: ['clock'], faults: [] },
+
+  // Checked IEEE-754 f64 handle arithmetic (runtime-stage4-fast.c / runtime-stage4-agent.c)
+  r4_f64_new: { caps: ['heap'], faults: ['bounds'] },
+  r4_f64_from_i32: { caps: ['heap'], faults: ['bounds'] },
+  r4_f64_to_i32: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_get: { caps: ['heap'], faults: ['bounds'] },
+  r4_f64_set: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_add: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_sub: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_mul: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_div: { caps: ['heap'], faults: ['bounds', 'div0', 'overflow'] },
+  r4_f64_sqrt: { caps: ['heap'], faults: ['bounds', 'overflow'] },
+  r4_f64_lt: { caps: ['heap'], faults: ['bounds'] },
+  r4_f64_eq: { caps: ['heap'], faults: ['bounds'] },
+  r4_f64_free: { caps: ['heap'], faults: ['bounds'] },
 });
 
 const PREFIX_EXTERN_EFFECTS = Object.freeze([
@@ -171,6 +211,7 @@ const PREFIX_EXTERN_EFFECTS = Object.freeze([
   ['r4_http_', { caps: ['net'], faults: ['io'] }],
   ['r4_dns_', { caps: ['net'], faults: ['io'] }],
   ['r4_poll_', { caps: ['net'], faults: ['io'] }],
+  ['r4_ev_', { caps: ['net'], faults: ['io', 'bounds'] }],
   ['r4_clock_', { caps: ['clock'], faults: [] }],
   ['r4_sleep_', { caps: ['clock'], faults: ['bounds'] }],
   ['r4_time_', { caps: ['clock'], faults: [] }],

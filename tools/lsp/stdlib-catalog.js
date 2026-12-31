@@ -139,6 +139,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Chrome DevTools Protocol (CDP) browser automation client built on HTTP, WebSocket, and JSON DOM.',
     capabilities: ['clock', 'heap', 'net'],
   },
+  event_loop: {
+    file: 'stdlib/stage4/event_loop.runelle',
+    summary: 'Portable non-blocking TCP I/O and timer event loop (`ev_new`, `ev_poll`, `ev_timer_add`, `ev_write_all_nb`) over epoll/kqueue/WSAPoll.',
+    capabilities: ['clock', 'heap', 'net'],
+  },
+  generics: {
+    file: 'stdlib/stage4/generics.runelle',
+    summary: 'Stage-4.5 generic containers and combinators (`Option<T>`, `Result<T, E>`, `VecOf<T>`, `MapOf<K, V>`) lowered by `runellec4-front.runelle`.',
+    capabilities: ['heap'],
+  },
   hash: {
     file: 'stdlib/stage4/hash.runelle',
     summary: 'Deterministic FNV-1a 32-bit and full FIPS 180-4 SHA-256 hashing (`sha256_hex`, `fnv1a32`).',

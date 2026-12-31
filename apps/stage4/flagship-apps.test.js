@@ -528,7 +528,7 @@ test.describe('Runelle Stage-4 Flagship Applications (rmcp_daemon, rtensor_cli, 
 
     // Check confidentiality & path hygiene across all deliverable files.
     const forbidden = new RegExp(['blo' + 'od', 'anomal' + 'yco', 'jkin' + 'drix', 'rat' + 'tle'].join('|'), 'i');
-    const badPath = /\/home\/[a-z0-9_-]+\/|runelle-worktrees\//i;
+    const badPath = new RegExp('/home/[a-z0-9_-]+/|' + 'runelle-' + 'worktrees/', 'i');
     for (const filePath of [
       RMCP_SRC, RTENSOR_SRC, RTENSOR_SPELL_SRC,
       path.join(APPS_DIR, 'bench-flagship.js'),

@@ -316,3 +316,15 @@ lib src/domain_logic.runelle
 dep shared_utils ../shared_utils
 test tests/main_test.runelle
 ```
+
+---
+
+## 5. Wave 14 Systems Stack, Cross-Backends & Native Tooling
+
+- **Stage-5 Fast Runtime & 64-Shard MT Heap (`bootstrap/linux/x64/stage4/STAGE5_FAST_MT.md`)**: `bootstrap/linux/x64/stage4/runellec5-opt.runelle` lowers inline checked heap accesses and hardware SSE2 `f64` arithmetic on `bootstrap/linux/x64/stage4/runtime-stage4-fast.c` and the portable 64-shard multithreaded heap `bootstrap/linux/x64/stage4/runtime-stage4-mt.c` (CI cross-verified by `tools/ci/stage4-mt-cross-verify.js`).
+- **Optimizing Cross-OS Backends (`bootstrap/linux/x64/stage4/STAGE4_OPT_CROSS.md`)**: `bootstrap/linux/x64/stage4/runellec4-win64-opt.runelle` (MS x64 PE/COFF `.obj`) and `bootstrap/linux/x64/stage4/runellec4-arm64-opt.runelle` (Linux ELF64 & macOS Mach-O AArch64) achieve `45%–58%` `.text` reductions over unoptimized baselines (CI cross-verified by `tools/ci/stage4-cross-opt-verify.js`).
+- **Stage-4.5 Language Powerups & Non-Blocking Event Loop (`bootstrap/linux/x64/stage4/STAGE4_LANG_POWERUPS.md`)**: `bootstrap/linux/x64/stage4/runellec4-front.runelle` monomorphizes generics (`stdlib/stage4/generics.runelle`: `Option<T>`, `Result<T, E>`, `VecOf<T>`, `MapOf<K, V>`), `?` error propagation, and non-capturing/capturing closures into Stage-4 Runelle; `stdlib/stage4/event_loop.runelle` + `bootstrap/linux/x64/stage4/runtime-stage4-eventloop.c` provide portable `epoll`/`kqueue`/`WSAPoll` non-blocking TCP I/O & timers (`EV_READ`/`EV_WRITE`/`EV_ERR`/`EV_HUP`/`EV_TIMER`, `ev_new`/`ev_poll`/`ev_timer_add`/`ev_write_all_nb`, CI-verified by `tools/ci/stage4-eventloop-cross-verify.js`).
+- **Stage-4 + Spell LSP 3.17, Zero-Node Native `runelle` CLI & Distribution (`docs/DISTRIBUTION.md`)**: `tools/lsp/runelle-lsp.js` indexes all 9 core + 22 `stdlib/stage4/*.runelle` modules with live `<100ms` incremental + `tools/verify/effect-check.js` capability/fault diagnostics and quick fixes; `bootstrap/linux/x64/stage4/runelle-cli.runelle` + `bootstrap/linux/x64/stage4/runtime-stage4-cli.c` build a single zero-Node `libc.so.6`-only `runelle` CLI (`init`/`fmt`/`doc`/`check`/`build`/`run`/`test`/`pkg`), packaged reproducibly by `tools/release/package-release.js` with `scripts/install-runelle.sh` and `scripts/install-runelle.ps1`.
+- **Pure-Runelle PTX v2 Backend (`bootstrap/linux/x64/stage4/STAGE4_PTX.md`)**: `bootstrap/linux/x64/stage4/runellec-ptx.runelle` compiles general `@gpu` Standard/Spell kernels (FP32/Int32, shared memory, barriers, AI/ML kernels) to PTX 8.0+ verified by `tests/runellec-ptx.test.js` and `compiler/cuda-kit/verify_ptx_driver.cu` (`gpuVerified: false` until run on CUDA hardware).
+- **Flagship Apps & Architecture Blueprint (`docs/AGENT_SYSTEMS_BLUEPRINT.md`)**: `apps/stage4/rmcp_daemon.runelle` (multithreaded MCP/HTTP/WAL daemon), `apps/stage4/rtensor_cli.runelle`, and `apps/stage4/rtensor_spell.runelle` (Standard & Spell tensor/AI CLI apps with `//@needs`/`//@invokes` verified by `tools/verify/effect-check.js`).
+

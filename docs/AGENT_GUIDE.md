@@ -276,9 +276,9 @@ return byte(input(), 2)
 
 ---
 
-## 3. Stage-4 Standard Library Catalog (All 20 `stdlib/stage4/*.runelle` Modules)
+## 3. Stage-4 Standard Library Catalog (All 22 `stdlib/stage4/*.runelle` Modules)
 
-Stage-4 standard library modules are written 100% in pure Runelle and run on top of `bootstrap/linux/x64/stage4/runtime-stage4.c` (or `bootstrap/linux/x64/stage4/runtime-stage4-portable.c`, plus `bootstrap/linux/x64/stage4/runtime-stage4-agent.c` / `bootstrap/linux/x64/stage4/runtime-stage4-agent-portable.c` for portable TLS/Schannel/HTTP/WebSocket/CDP/MCP/f64/virtual-I/O, and `bootstrap/linux/x64/stage4/runtime-stage4-concurrency.c` for portable OS threads/atomics/mutexes/MPMC channels/worker pools).
+Stage-4 standard library modules are written 100% in pure Runelle and run on top of `bootstrap/linux/x64/stage4/runtime-stage4.c` (or `bootstrap/linux/x64/stage4/runtime-stage4-portable.c`, `bootstrap/linux/x64/stage4/runtime-stage4-fast.c` for Stage-5 inlined/SSE2 fast paths, `bootstrap/linux/x64/stage4/runtime-stage4-mt.c` for the 64-shard MT heap, `bootstrap/linux/x64/stage4/runtime-stage4-agent.c` / `bootstrap/linux/x64/stage4/runtime-stage4-agent-portable.c` for portable TLS/Schannel/HTTP/WebSocket/CDP/MCP/f64/virtual-I/O, `bootstrap/linux/x64/stage4/runtime-stage4-concurrency.c` for OS threads/atomics/mutexes/MPMC channels/worker pools, and `bootstrap/linux/x64/stage4/runtime-stage4-eventloop.c` for epoll/kqueue/WSAPoll non-blocking I/O & timers).
 
 ### 3.1 Stage-4 Dependency & Ownership Matrix
 
@@ -304,8 +304,10 @@ Stage-4 standard library modules are written 100% in pure Runelle and run on top
 | `stdlib/stage4/model_check.runelle` | `model_check` | `vec`, `str`, `hashmap`, `buf` | Bounded BFS state-space explorer with shortest counterexample traces; release via `mc_free`. | 26 |
 | `stdlib/stage4/sync.runelle` | `sync` | *(standalone)* | Portable C11 atomics, checked non-recursive mutexes, and bounded MPMC ring-buffer channels (`runtime-stage4-concurrency.c`, `//@needs thread`); release via `atomic_free`, `mutex_free`, `chan_free`. | 19 |
 | `stdlib/stage4/thread.runelle` | `thread` | *(standalone)* | Portable OS thread spawn/join & bounded worker pools (`runtime-stage4-concurrency.c`, `//@needs thread`); release pools via `pool_free`. | 12 |
+| `stdlib/stage4/event_loop.runelle` | `event_loop` | *(standalone)* | Portable non-blocking TCP I/O & timers (`runtime-stage4-eventloop.c`, Linux `epoll` / macOS `kqueue` / Windows `WSAPoll`); release via `ev_close` and `ev_free`. | 5 consts + 24 fns |
+| `stdlib/stage4/generics.runelle` | `generics` | *(lowered via `runellec4-front.runelle`)* | Stage-4.5 generic containers (`Option<T>`, `Result<T, E>`, `VecOf<T>`, `MapOf<K, V>`) and combinators; release containers via `vecof_free` / `mapof_free`. | 4 types + 32 fns |
 
-### 3.2 Complete Stage-4 Exported Signatures (20 Constants + 299 Functions)
+### 3.2 Complete Stage-4 Exported Signatures (25 Constants + 4 Generic Types + 355 Functions)
 
 #### `stdlib/stage4/mem.runelle` (`module mem`)
 - `alloc(bytes: Int) -> Int` — allocate zeroed `bytes`-byte managed block (traps exit `2` if `< 0`, exit `3` on heap exhaustion).
@@ -460,6 +462,17 @@ Stage-4 standard library modules are written 100% in pure Runelle and run on top
 #### `stdlib/stage4/thread.runelle` (`module thread`, `//@needs thread`, requires `runtime-stage4-concurrency.c`)
 - OS thread context & spawn (worker code uses scalar ops + `sync`/`thread` externs only): `thread_is_worker() -> Int`, `thread_task_id() -> Int`, `thread_task_arg() -> Int`, `thread_spawn(task_id: Int, arg: Int) -> Int`, `thread_join(h: Int) -> Int`, `thread_cpu_count() -> Int`, `thread_yield() -> Int`.
 - Worker pools (`1 <= n_workers <= 32`): `pool_new(n_workers: Int) -> Int`, `pool_submit(pool_h: Int, task_id: Int, arg: Int) -> Int`, `pool_wait_all(pool_h: Int) -> Int`, `pool_result(pool_h: Int, job_idx: Int) -> Int`, `pool_free(pool_h: Int) -> Int`.
+
+#### `stdlib/stage4/event_loop.runelle` (`module event_loop`, requires `runtime-stage4-eventloop.c`)
+- Event kind / interest bitmask constants: `EV_READ = 1`, `EV_WRITE = 2`, `EV_ERR = 4`, `EV_HUP = 8`, `EV_TIMER = 16`.
+- Event loop & TCP lifecycle (`epoll` / `kqueue` / `WSAPoll`): `ev_new() -> Int`, `ev_free(ev_h: Int) -> Int`, `ev_tcp_listen(port: Int, backlog: Int) -> Int`, `ev_tcp_local_port(fd_h: Int) -> Int`, `ev_tcp_accept(listen_fd_h: Int) -> Int`, `ev_tcp_connect(host_h: Int, port: Int) -> Int`, `ev_watch(ev_h: Int, fd_h: Int, interest: Int, tag: Int) -> Int`, `ev_unwatch(ev_h: Int, fd_h: Int) -> Int`, `ev_poll(ev_h: Int, timeout_ms: Int) -> Int`, `ev_event_count(ev_h: Int) -> Int`, `ev_event_fd(ev_h: Int, idx: Int) -> Int`, `ev_event_kind(ev_h: Int, idx: Int) -> Int`, `ev_event_tag(ev_h: Int, idx: Int) -> Int`, `ev_read(fd_h: Int, buf_h: Int, off: Int, max_len: Int) -> Int`, `ev_write(fd_h: Int, buf_h: Int, off: Int, nbytes: Int) -> Int`, `ev_close(fd_h: Int) -> Int`.
+- Timers & non-blocking helpers: `ev_timer_add(ev_h: Int, delay_ms: Int, repeat_ms: Int, tag: Int) -> Int`, `ev_timer_cancel(ev_h: Int, timer_h: Int) -> Int`, `ev_now_ms() -> Int`, `ev_has_kind(kind: Int, flag: Int) -> Int`, `ev_poll_accept_all(ev_h: Int, listen_fd_h: Int, interest: Int, tag: Int) -> Int`, `ev_write_all_nb(fd_h: Int, buf_h: Int, off: Int, total_len: Int) -> Int`, `ev_echo_step(fd_h: Int, buf_h: Int, max_len: Int) -> Int`, `ev_echo_buf(fd_h: Int, buf_h: Int) -> Int`.
+
+#### `stdlib/stage4/generics.runelle` (`module generics`, lowered by `bootstrap/linux/x64/stage4/runellec4-front.runelle`)
+- `Option<T>` (`None`, `Some(v: T)`): `opt_is_some<T>(o: Option<T>) -> Int`, `opt_is_none<T>(o: Option<T>) -> Int`, `opt_unwrap_or<T>(o: Option<T>, fallback: T) -> T`, `opt_unwrap<T>(o: Option<T>) -> T`, `opt_map<T, U>(o: Option<T>, f: Fn(T) -> U) -> Option<U>`, `opt_and_then<T, U>(o: Option<T>, f: Fn(T) -> Option<U>) -> Option<U>`.
+- `Result<T, E>` (`Ok(v: T)`, `Err(e: E)`): `res_is_ok<T, E>(r: Result<T, E>) -> Int`, `res_is_err<T, E>(r: Result<T, E>) -> Int`, `res_unwrap_or<T, E>(r: Result<T, E>, fallback: T) -> T`, `res_unwrap<T, E>(r: Result<T, E>) -> T`, `res_unwrap_err<T, E>(r: Result<T, E>) -> E`, `res_map<T, U, E>(r: Result<T, E>, f: Fn(T) -> U) -> Result<U, E>`, `res_and_then<T, U, E>(r: Result<T, E>, f: Fn(T) -> Result<U, E>) -> Result<U, E>`.
+- `VecOf<T>`: `vecof_with_cap<T>(init_cap: Int) -> VecOf<T>`, `vecof_new<T>() -> VecOf<T>`, `vecof_len<T>(v: VecOf<T>) -> Int`, `vecof_cap<T>(v: VecOf<T>) -> Int`, `vecof_push<T>(v: VecOf<T>, val: T) -> Int`, `vecof_pop<T>(v: VecOf<T>) -> Option<T>`, `vecof_get<T>(v: VecOf<T>, idx: Int) -> Option<T>`, `vecof_set<T>(v: VecOf<T>, idx: Int, val: T) -> Int`, `vecof_map<T, U>(v: VecOf<T>, f: Fn(T) -> U) -> VecOf<U>`, `vecof_fold<T, U>(v: VecOf<T>, init: U, f: Fn(U, T) -> U) -> U`, `vecof_free<T>(v: VecOf<T>) -> Int`.
+- `MapOf<K, V>`: `mapof_with_cap<K, V>(init_cap: Int) -> MapOf<K, V>`, `mapof_new<K, V>() -> MapOf<K, V>`, `mapof_len<K, V>(m: MapOf<K, V>) -> Int`, `mapof_set<K, V>(m: MapOf<K, V>, key: K, val: V) -> Int`, `mapof_get<K, V>(m: MapOf<K, V>, key: K) -> Option<V>`, `mapof_contains<K, V>(m: MapOf<K, V>, key: K) -> Int`, `mapof_remove<K, V>(m: MapOf<K, V>, key: K) -> Option<V>`, `mapof_free<K, V>(m: MapOf<K, V>) -> Int`.
 
 ### 3.3 Live-Verified Stage-4 Examples
 
@@ -787,6 +800,17 @@ node tools/lsp/runelle-lsp.js
 ```
 
 Key capabilities (see `tools/lsp/README.md` and `editors/vscode/README.md`):
-- **Dialects:** full support for both Standard and Spell syntax (`system`, `domain`, `art`, `form`, `element`, `rune`, `bind`, `grant`, `access`, `geis`, `generate`, `invoke`).
-- **Auto-indexed Stdlib:** automatically indexes all 9 `stdlib/*.runelle` modules (`autoResolveStdlib: true` by default; open workspace buffers override on-disk stdlib files).
-- **Navigation & Editing:** checked diagnostics + delimiter recovery hints (`delimiterHints: true`), hover signatures & dialect cross-references, `.`/`:`-triggered completions, document/workspace symbols, Go to Definition (including `repeat` callbacks when `repeatDefinitions: true`), Find References, scope-safe Rename, canonical formatting (`tools/format/index.js`), LSP 3.17 semantic tokens, and quick-fix code actions.
+- **Dialects:** full support for both Standard and Spell syntax across Mode B and Stage-4 (`system`, `domain`, `art`, `form`, `aspect`, `element`, `rune`, `bind`, `grant`, `access`, `geis`, `generate`, `invoke`, `kernel`, `incantation`, generics `<T, E>`, `?`, and `//@needs`/`//@pure`/`//@fails` pragmas).
+- **Auto-indexed Stdlib:** automatically indexes all 9 core `stdlib/*.runelle` modules and all 22 `stdlib/stage4/*.runelle` modules (`autoResolveStdlib: true` by default; open workspace buffers override on-disk stdlib files).
+- **Navigation, Effect Verification & Editing:** live `<100ms` incremental + `tools/verify/effect-check.js` capability/fault diagnostics (`PureViolation`, `UndeclaredCapability`, `UndeclaredFault`), delimiter recovery hints (`delimiterHints: true`), hover signatures with inferred capabilities/faults & dialect cross-references, `.`/`:`-triggered completions, document/workspace symbols, Go to Definition, Find References, scope-safe Rename, canonical formatting (`tools/format/index.js`), LSP 3.17 semantic tokens, and quick-fix code actions inserting/updating `//@needs`/`//@fails` pragmas.
+
+---
+
+## 7. Wave 14 Systems Stack, Cross-OS Backends, Native CLI & Flagship Apps
+
+- **Stage-5 Fast Runtime, SSE2 `f64` & 64-Shard MT Heap (`bootstrap/linux/x64/stage4/STAGE5_FAST_MT.md`)**: `bootstrap/linux/x64/stage4/runellec5-opt.runelle` emits inline checked heap accesses and hardware SSE2 `f64` instructions targeting `bootstrap/linux/x64/stage4/runtime-stage4-fast.c` and the portable 64-shard multithreaded heap `bootstrap/linux/x64/stage4/runtime-stage4-mt.c` (benchmarked in `bootstrap/linux/x64/stage4/bench-stage5.js`, cross-OS verified by `tools/ci/stage4-mt-cross-verify.js`).
+- **Optimizing Cross-OS Backends (`bootstrap/linux/x64/stage4/STAGE4_OPT_CROSS.md`)**: `bootstrap/linux/x64/stage4/runellec4-win64-opt.runelle` (Windows x64 PE/COFF `.obj`) and `bootstrap/linux/x64/stage4/runellec4-arm64-opt.runelle` (Linux ELF64 & macOS Mach-O AArch64) deliver `45%–58%` `.text` size reductions with full callee-saved register promotion, branch fusion, self-TCO, and magic division (cross-OS verified by `tools/ci/stage4-cross-opt-verify.js`).
+- **Stage-4.5 Front-End & Portable Event Loop (`bootstrap/linux/x64/stage4/STAGE4_LANG_POWERUPS.md`)**: `bootstrap/linux/x64/stage4/runellec4-front.runelle` monomorphizes generics (`stdlib/stage4/generics.runelle`), `?` error propagation, and closures into clean Stage-4 Runelle; `stdlib/stage4/event_loop.runelle` + `bootstrap/linux/x64/stage4/runtime-stage4-eventloop.c` implement portable `epoll`/`kqueue`/`WSAPoll` non-blocking TCP I/O and timers (cross-OS verified by `tools/ci/stage4-eventloop-cross-verify.js`).
+- **Zero-Node Single-Binary Native `runelle` CLI & Distribution (`docs/DISTRIBUTION.md`)**: `bootstrap/linux/x64/stage4/runelle-cli.runelle` + `bootstrap/linux/x64/stage4/runtime-stage4-cli.c` compile natively via `rc4_3`/`rc4opt_3` into a zero-Node `libc.so.6`-only `runelle` binary (`init`, `fmt`, `doc`, `check`, `build`, `run`, `test`, `pkg`), with reproducible `.tar.gz`/`.zip` release archives generated by `tools/release/package-release.js` and offline-verifiable installers `scripts/install-runelle.sh` and `scripts/install-runelle.ps1`.
+- **Pure-Runelle PTX v2 Backend (`bootstrap/linux/x64/stage4/STAGE4_PTX.md`)**: `bootstrap/linux/x64/stage4/runellec-ptx.runelle` compiles general `@gpu` Standard and Spell kernels (FP32/Int32, shared memory, thread barriers, AI/ML kernels) to PTX 8.0+ without `fma`/`.ftz`/approx shortcuts, verified offline by `tests/runellec-ptx.test.js` and `compiler/cuda-kit/verify_ptx_driver.cu` (`gpuVerified: false` without CUDA hardware).
+- **Flagship Apps & Architecture Blueprint (`docs/AGENT_SYSTEMS_BLUEPRINT.md`)**: production pure-Runelle apps in `apps/stage4/rmcp_daemon.runelle` (multithreaded MCP/HTTP/WAL daemon), `apps/stage4/rtensor_cli.runelle`, and `apps/stage4/rtensor_spell.runelle` (Standard & Spell tensor/AI CLI apps with full `//@needs`/`//@invokes` capability verification and benchmarks in `apps/stage4/bench-flagship.js`).

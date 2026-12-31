@@ -638,10 +638,54 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     return t.word;
   }
 
+  const activeTypeParams = new Set();
+
+  function parseTypeParams() {
+    const tps = [];
+    if (word() !== '<') return tps;
+    pos++;
+    while (word() !== '>' && pos < tokens.length) {
+      const tp = expectIdent('Type');
+      tps.push(tp);
+      activeTypeParams.add(tp);
+      if (word() === ':') {
+        pos++;
+        expectIdent('Type');
+      }
+      if (word() === ',') pos++;
+      else if (word() !== '>') fail('Syntax', `Expected ',' or '>' in generic parameter list, got '${word() ?? 'EOF'}'`);
+    }
+    expect('>');
+    return tps;
+  }
+
   function parseTypeName() {
     const tName = expectIdent('Type');
-    if (!env.isKnownType(tName)) {
+    if (!env.isKnownType(tName) && !activeTypeParams.has(tName)) {
       fail('UnknownType', `Unknown type '${tName}'`);
+    }
+    if (tName === 'Fn' && word() === '(') {
+      pos++;
+      while (word() !== ')' && pos < tokens.length) {
+        parseTypeName();
+        if (word() === ',') pos++;
+        else if (word() !== ')') fail('Syntax', `Expected ',' or ')' in Fn type, got '${word() ?? 'EOF'}'`);
+      }
+      expect(')');
+      if (word() === '->') {
+        pos++;
+        parseTypeName();
+      }
+      return 'Fn';
+    }
+    if (word() === '<') {
+      pos++;
+      while (word() !== '>' && pos < tokens.length) {
+        parseTypeName();
+        if (word() === ',') pos++;
+        else if (word() !== '>') fail('Syntax', `Expected ',' or '>' in generic type '${tName}', got '${word() ?? 'EOF'}'`);
+      }
+      expect('>');
     }
     return tName;
   }
@@ -687,6 +731,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     if (word() !== 'struct' && word() !== 'form') fail('Syntax', "Expected 'struct' or 'form'");
     pos++;
     const name = expectIdent();
+    const typeParams = parseTypeParams();
     const closeCh = word() === '(' ? ')' : '}';
     expect(closeCh === ')' ? '(' : '{');
     const fields = [];
@@ -708,7 +753,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     if (fields.length === 0) fail('EmptyType', `Struct '${name}' must declare at least one field`);
     if (word() === ';') pos++;
     if (pos !== tokens.length) fail('Syntax', `Unexpected token '${word()}' after struct '${name}'`);
-    return { kind: 'struct', name, fields };
+    return { kind: 'struct', name, typeParams, fields };
   }
 
   // ---- enum / aspect / element ----
@@ -718,6 +763,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     }
     pos++;
     const name = expectIdent();
+    const typeParams = parseTypeParams();
     const closeCh = word() === '(' ? ')' : '}';
     expect(closeCh === ')' ? '(' : '{');
     const variants = [];
@@ -738,7 +784,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
             pos++;
             payloadTypes.push(parseTypeName());
           } else {
-            if (!env.isKnownType(id)) fail('UnknownType', `Unknown type '${id}' in variant '${vname}'`);
+            if (!env.isKnownType(id) && !activeTypeParams.has(id)) fail('UnknownType', `Unknown type '${id}' in variant '${vname}'`);
             payloadTypes.push(id);
           }
           if (word() === ',') pos++;
@@ -754,7 +800,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     if (variants.length === 0) fail('EmptyType', `Enum '${name}' must declare at least one variant`);
     if (word() === ';') pos++;
     if (pos !== tokens.length) fail('Syntax', `Unexpected token '${word()}' after enum '${name}'`);
-    return { kind: 'enum', name, variants };
+    return { kind: 'enum', name, typeParams, variants };
   }
 
   // ---- Shared expression / statement parser with lexical scopes ----
@@ -777,8 +823,18 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     return env.structsByName.has(t) || env.enumsByName.has(t);
   }
 
+  function baseTypeName(t) {
+    if (!t) return t;
+    if (t.startsWith('Fn(')) return 'Fn';
+    const lt = t.indexOf('<');
+    return lt >= 0 ? t.slice(0, lt) : t;
+  }
+
   function checkTypeCompat(expected, actual, contextMsg) {
+    expected = baseTypeName(expected);
+    actual = baseTypeName(actual);
     if (!expected || !actual || expected === 'Any' || actual === 'Any') return;
+    if (activeTypeParams.has(expected) || activeTypeParams.has(actual)) return;
     if (expected === actual) return;
     // In Stage-4, Int and Bool share i32 representation (e.g. `let neg = n < 0; total = cnt + neg`)
     if ((expected === 'Int' || expected === 'Bool') && (actual === 'Int' || actual === 'Bool')) return;
@@ -964,6 +1020,36 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     const name = idTok.word;
     pos++;
 
+    // Optional Stage-4.5 generic type arguments before `::`, `{`, or `(`:
+    // e.g. `Option<U>::Some(v)`, `VecOf<T> { ... }`, `vecof_with_cap<T>(8)`.
+    if (word() === '<') {
+      const saved = pos;
+      let depth = 0;
+      let k = pos;
+      let matched = -1;
+      while (k < tokens.length) {
+        const w = tokens[k].word;
+        if (w === '<') depth++;
+        else if (w === '>') {
+          depth--;
+          if (depth === 0) { matched = k; break; }
+        } else if (w === ';' || w === '{' || w === '}' || w === '==') {
+          break;
+        }
+        k++;
+      }
+      const nextAfter = matched >= 0 ? tokens[matched + 1]?.word : null;
+      if (matched >= 0 && (nextAfter === '::' || nextAfter === '{' || nextAfter === '(')) {
+        pos++;
+        while (word() !== '>' && pos < tokens.length) {
+          parseTypeName();
+          if (word() === ',') pos++;
+          else if (word() !== '>') { pos = saved; break; }
+        }
+        if (pos !== saved) expect('>');
+      }
+    }
+
     // Qualified: `Mod::sym`, `Mod.sym`, `Enum::Variant`, `Enum.Variant`
     if (word() === '::' || (word() === '.' && !lookupLocal(name) &&
         (env.defsByModule.has(name) || env.enumsByName.has(name)))) {
@@ -1049,6 +1135,11 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     if (word() === '(') {
       if (constOnly) fail('ConstantEffect', `Call to '${name}' not permitted in constant expression`);
       const args = parseCallArgs(false);
+
+      const locFn = lookupLocal(name);
+      if (locFn && locFn.type === 'Fn') {
+        return { node: 'fn_call', target: name, args, type: 'Any' };
+      }
 
       if (!forcedInvoke && env.structsByName.has(name)) {
         const sDef = env.structsByName.get(name);
@@ -1407,6 +1498,7 @@ function parseAndCheckStage4Def(def, index, sourceByRel, env) {
     if (word() !== 'fn' && word() !== 'art') fail('Syntax', "Expected 'fn' or 'art'");
     pos++;
     const name = expectIdent();
+    parseTypeParams();
     expect('(');
     pushScope();
     const params = [];

@@ -470,6 +470,48 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/package-registry.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage5-fast-mt',
+      label: 'tests/stage5-fast-mt.test.js (Stage-5 fast runtime, SSE2 f64, 64-shard MT heap)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-fast-mt.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage4-opt-cross',
+      label: 'tests/stage4-opt-cross.test.js (Stage-4 optimizing Win64 PE/COFF + ARM64 ELF64/Mach-O backends)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-opt-cross.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage4-lang-powerups',
+      label: 'tests/stage4-lang-powerups.test.js (Stage-4.5 generics/?/closures + portable epoll/kqueue/WSAPoll event loop)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-lang-powerups.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'lsp-stage4',
+      label: 'tests/lsp-stage4.test.js (Stage-4 + Spell LSP 3.17 diagnostics, effects, completion, quick fixes)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/lsp-stage4.test.js'],
+      timeoutMs: 120000,
+    },
+    {
+      id: 'stage4-cli-dist',
+      label: 'tests/stage4-cli-dist.test.js (Zero-Node native runelle CLI + reproducible release packaging + installers)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage4-cli-dist.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'flagship-apps',
+      label: 'apps/stage4/flagship-apps.test.js (rmcp_daemon, rtensor_cli, rtensor_spell flagship apps + benchmarks)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'apps/stage4/flagship-apps.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {
