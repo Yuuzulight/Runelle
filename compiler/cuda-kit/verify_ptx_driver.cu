@@ -1,6 +1,6 @@
 // CUDA Driver API host verifier for pure-Runelle-emitted PTX 8.0+ kernels.
 // Loads a .ptx file emitted by runellec-ptx via cuModuleLoadDataEx, launches all
-// 10 library kernels + 2 general compiled @gpu user kernels (12 kernels total,
+// 12 library kernels + 2 general compiled @gpu user kernels (14 kernels total,
 // including fault-injection cases for overflow, div0, fuel, bounds, geis, NaN/Inf)
 // on real NVIDIA hardware, and compares every 16-byte lane (value/bits, status,
 // fault_index, pad) against exact deterministic C++17 CPU oracles.
@@ -262,6 +262,116 @@ static inline void oracle_q8_matvec_f32(
         st = checked_mul_finite_f32_bits(acc, scale, &res);
         if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, -1, 0 }; continue; }
         out[r] = { res, STATUS_OK, -1, 0 };
+    }
+}
+
+static inline void oracle_aq4_matvec_f32(
+    uint32_t rows,
+    uint32_t cols,
+    const uint8_t* w_q4,
+    const uint32_t* row_scales,
+    const uint32_t* x_f32,
+    LaneF32* out
+) {
+    const size_t row_bytes = (static_cast<size_t>(cols) + 1u) >> 1;
+    for (uint32_t r = 0; r < rows; ++r) {
+        uint32_t scale = 0u;
+        int32_t st = check_canon_f32_bits(row_scales[r], &scale);
+        if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, -1, 0 }; continue; }
+        bool failed = false;
+        for (uint32_t j = 0; j < cols; ++j) {
+            uint32_t xv = 0u;
+            st = check_canon_f32_bits(x_f32[j], &xv);
+            if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, static_cast<int32_t>(j), 0 }; failed = true; break; }
+        }
+        if (failed) continue;
+        uint32_t acc = F32_POS_ZERO;
+        const uint8_t* wr = w_q4 + static_cast<size_t>(r) * row_bytes;
+        for (uint32_t j = 0; j < cols; ++j) {
+            uint32_t xv = 0u, prod = 0u;
+            check_canon_f32_bits(x_f32[j], &xv);
+            const uint8_t packed = wr[j >> 1];
+            const uint32_t nib = ((j & 1u) != 0u) ? ((packed >> 4) & 0x0fu) : (packed & 0x0fu);
+            const int32_t q = (nib >= 8u) ? (static_cast<int32_t>(nib) - 16) : static_cast<int32_t>(nib);
+            const uint32_t wf = f32_to_bits(static_cast<float>(q));
+            st = checked_mul_finite_f32_bits(wf, xv, &prod);
+            if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, static_cast<int32_t>(j), 0 }; failed = true; break; }
+            st = checked_add_finite_f32_bits(acc, prod, &acc);
+            if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, static_cast<int32_t>(j), 0 }; failed = true; break; }
+        }
+        if (failed) continue;
+        uint32_t res = 0u;
+        st = checked_mul_finite_f32_bits(acc, scale, &res);
+        if (st != STATUS_OK) { out[r] = { F32_POS_ZERO, st, -1, 0 }; continue; }
+        out[r] = { res, STATUS_OK, -1, 0 };
+    }
+}
+
+static inline void oracle_fwht256_f32(
+    uint32_t rows,
+    const uint32_t* x,
+    LaneF32* out
+) {
+    static constexpr uint32_t N = 256u;
+    static constexpr uint32_t SCALE_BITS = 0x3d800000u; // 1/sqrt(256) = 0.0625f exact power of 2
+    for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t* xr = x + static_cast<size_t>(r) * N;
+        LaneF32* outr = out + static_cast<size_t>(r) * N;
+        uint32_t buf[N];
+        uint32_t next_buf[N];
+        bool failed = false;
+        for (uint32_t j = 0; j < N; ++j) {
+            const int32_t st = check_canon_f32_bits(xr[j], &buf[j]);
+            if (st != STATUS_OK) {
+                fill_row_fault_f32(N, outr, st, static_cast<int32_t>(j));
+                failed = true;
+                break;
+            }
+        }
+        if (failed) continue;
+        for (uint32_t s = 1u; s < N; s <<= 1) {
+            int32_t first_st = 0;
+            int32_t first_idx = -1;
+            for (uint32_t t = 0; t < N; ++t) {
+                const uint32_t partner = t ^ s;
+                const float self_v = bits_to_f32(buf[t]);
+                const float part_v = bits_to_f32(buf[partner]);
+                const float res_f = ((t & s) == 0u)
+                    ? f32_add_rn_nofma(self_v, part_v)
+                    : f32_sub_rn_nofma(part_v, self_v);
+                uint32_t canon = F32_POS_ZERO;
+                const int32_t st = check_canon_f32_bits(f32_to_bits(res_f), &canon);
+                if (st != STATUS_OK) {
+                    if (first_st == 0) {
+                        first_st = st;
+                        first_idx = static_cast<int32_t>(t);
+                    }
+                    next_buf[t] = F32_POS_ZERO;
+                } else {
+                    next_buf[t] = canon;
+                }
+            }
+            if (first_st != 0) {
+                fill_row_fault_f32(N, outr, first_st, first_idx);
+                failed = true;
+                break;
+            }
+            for (uint32_t t = 0; t < N; ++t) {
+                buf[t] = next_buf[t];
+            }
+        }
+        if (failed) continue;
+        for (uint32_t t = 0; t < N; ++t) {
+            uint32_t scaled = F32_POS_ZERO;
+            const int32_t st = checked_mul_finite_f32_bits(buf[t], SCALE_BITS, &scaled);
+            if (st != STATUS_OK) {
+                fill_row_fault_f32(N, outr, st, static_cast<int32_t>(t));
+                failed = true;
+                break;
+            }
+            outr[t] = { scaled, STATUS_OK, -1, 0 };
+        }
+        (void)failed;
     }
 }
 
@@ -529,6 +639,55 @@ int main() {
     oracle_matmul_f32(ms, ma.data(), mb.data(), o1.data());
     oracle_matmul_f32_tiled(ms, ma.data(), mb.data(), o2.data());
     verify_lanes_f32("oracle_matmul_f32_tiled", o2, o1);
+
+    // Verify aq4_matvec_f32 (low nibble = even col, high nibble = odd col, [-8..7])
+    // Row 0: [7, -7, 1, -1] => bytes 0x97, 0xF1; scale 0.5
+    // Row 1: [-8, 0, 7, -8] => bytes 0x08, 0x87; scale 0.25
+    // Row 2: [1, 1, 1, 1]   => bytes 0x11, 0x11; scale NaN
+    std::vector<uint8_t> aq4_w = { 0x97u, 0xF1u, 0x08u, 0x87u, 0x11u, 0x11u };
+    std::vector<uint32_t> aq4_s = { f32_to_bits(0.5f), f32_to_bits(0.25f), 0x7fc00001u };
+    std::vector<uint32_t> aq4_x = { f32_to_bits(2.0f), f32_to_bits(1.0f), f32_to_bits(3.0f), f32_to_bits(-2.0f) };
+    std::vector<LaneF32> aq4_out(3);
+    oracle_aq4_matvec_f32(3, 4, aq4_w.data(), aq4_s.data(), aq4_x.data(), aq4_out.data());
+    // Row 0: (7*2 + (-7)*1 + 1*3 + (-1)*(-2)) * 0.5 = (14 - 7 + 3 + 2) * 0.5 = 6.0
+    // Row 1: ((-8)*2 + 0 + 7*3 + (-8)*(-2)) * 0.25 = (-16 + 21 + 16) * 0.25 = 5.25
+    if (aq4_out[0].status != STATUS_OK || aq4_out[0].bits != f32_to_bits(6.0f) ||
+        aq4_out[1].status != STATUS_OK || aq4_out[1].bits != f32_to_bits(5.25f) ||
+        aq4_out[2].status != STATUS_FLOAT_NAN || aq4_out[2].fault_index != -1) {
+        std::fprintf(stderr, "FAIL: aq4_matvec_f32 host oracle\n");
+        return 1;
+    }
+    ++g_checks;
+
+    // Verify fwht256_f32 involution: FWHT(FWHT(v)) == v exactly on dyadic values + NaN fault
+    std::vector<uint32_t> fw_in(512, F32_POS_ZERO);
+    fw_in[0] = f32_to_bits(1.0f);
+    fw_in[1] = f32_to_bits(-2.0f);
+    fw_in[5] = f32_to_bits(3.5f);
+    fw_in[255] = f32_to_bits(0.5f);
+    fw_in[256 + 17] = 0x7fc00003u; // NaN fault at col=17 in row 1
+    std::vector<LaneF32> fw_mid(512), fw_rt(256);
+    oracle_fwht256_f32(2, fw_in.data(), fw_mid.data());
+    std::vector<uint32_t> fw_mid_bits(256);
+    for (uint32_t i = 0; i < 256u; ++i) {
+        if (fw_mid[i].status != STATUS_OK) {
+            std::fprintf(stderr, "FAIL: fwht256 row 0 status\n");
+            return 1;
+        }
+        if (fw_mid[256u + i].status != STATUS_FLOAT_NAN || fw_mid[256u + i].fault_index != 17) {
+            std::fprintf(stderr, "FAIL: fwht256 row 1 NaN fault\n");
+            return 1;
+        }
+        fw_mid_bits[i] = fw_mid[i].bits;
+    }
+    oracle_fwht256_f32(1, fw_mid_bits.data(), fw_rt.data());
+    for (uint32_t i = 0; i < 256u; ++i) {
+        if (fw_rt[i].status != STATUS_OK || fw_rt[i].bits != fw_in[i]) {
+            std::fprintf(stderr, "FAIL: fwht256 involution mismatch at %u\n", i);
+            return 1;
+        }
+    }
+    ++g_checks;
 
     std::printf("Host oracle check passed (%d checks)\n", g_checks);
     return 0;
@@ -896,6 +1055,70 @@ static void run_q8_matvec_f32(CUmodule mod) {
     verify_lanes_f32("runelle_q8_matvec_f32", got, exp);
 }
 
+static void run_aq4_matvec_f32(CUmodule mod) {
+    uint32_t rows = 4, cols = 5; // odd cols exercises trailing half-byte nibble cleanly
+    std::vector<uint8_t> w = {
+        0x97u, 0xF1u, 0x03u, // [7, -7, 1, -1, 3]
+        0x08u, 0x87u, 0x0Au, // [-8, 0, 7, -8, -6]
+        0x55u, 0x55u, 0x05u, // scale NaN
+        0x22u, 0x22u, 0x02u  // scale FLT_MAX overflow
+    };
+    std::vector<uint32_t> scales = { f32_to_bits(0.5f), f32_to_bits(0.25f), 0x7fc00002u, 0x7f7fffffu };
+    std::vector<uint32_t> x = { f32_to_bits(2.0f), f32_to_bits(-3.0f), f32_to_bits(1.5f), 0x80000000u, f32_to_bits(1.0f) };
+    std::vector<LaneF32> exp(rows), got(rows);
+    oracle_aq4_matvec_f32(rows, cols, w.data(), scales.data(), x.data(), exp.data());
+    fill_sentinel_f32(got);
+
+    CUdeviceptr dw = 0, ds = 0, dx = 0, dout = 0;
+    check_cu(cuMemAlloc(&dw, w.size() * sizeof(uint8_t)), "cuMemAlloc dw");
+    check_cu(cuMemAlloc(&ds, scales.size() * sizeof(uint32_t)), "cuMemAlloc ds");
+    check_cu(cuMemAlloc(&dx, x.size() * sizeof(uint32_t)), "cuMemAlloc dx");
+    check_cu(cuMemAlloc(&dout, rows * sizeof(LaneF32)), "cuMemAlloc dout");
+    check_cu(cuMemcpyHtoD(dw, w.data(), w.size() * sizeof(uint8_t)), "HtoD w");
+    check_cu(cuMemcpyHtoD(ds, scales.data(), scales.size() * sizeof(uint32_t)), "HtoD scales");
+    check_cu(cuMemcpyHtoD(dx, x.data(), x.size() * sizeof(uint32_t)), "HtoD x");
+    check_cu(cuMemcpyHtoD(dout, got.data(), rows * sizeof(LaneF32)), "HtoD sentinel");
+
+    CUfunction fn = load_kernel(mod, "runelle_aq4_matvec_f32");
+    void* args[] = { &rows, &cols, &dw, &ds, &dx, &dout };
+    check_cu(cuLaunchKernel(fn, 1, 1, 1, 32, 1, 1, 0, nullptr, args, nullptr), "launch aq4_matvec_f32");
+    check_cu(cuCtxSynchronize(), "sync aq4_matvec_f32");
+    check_cu(cuMemcpyDtoH(got.data(), dout, rows * sizeof(LaneF32)), "DtoH out");
+
+    cuMemFree(dw); cuMemFree(ds); cuMemFree(dx); cuMemFree(dout);
+    verify_lanes_f32("runelle_aq4_matvec_f32", got, exp);
+}
+
+static void run_fwht256_f32(CUmodule mod) {
+    uint32_t rows = 2;
+    uint32_t total = rows * 256u;
+    std::vector<uint32_t> x(total, F32_POS_ZERO);
+    x[0] = f32_to_bits(1.0f);
+    x[1] = f32_to_bits(-2.0f);
+    x[3] = 0x80000000u;
+    x[17] = f32_to_bits(3.5f);
+    x[255] = f32_to_bits(0.5f);
+    x[256u + 42u] = 0x7fc00003u; // NaN fault at col=42 in row 1
+    std::vector<LaneF32> exp(total), got(total);
+    oracle_fwht256_f32(rows, x.data(), exp.data());
+    fill_sentinel_f32(got);
+
+    CUdeviceptr dx = 0, dout = 0;
+    check_cu(cuMemAlloc(&dx, x.size() * sizeof(uint32_t)), "cuMemAlloc dx");
+    check_cu(cuMemAlloc(&dout, total * sizeof(LaneF32)), "cuMemAlloc dout");
+    check_cu(cuMemcpyHtoD(dx, x.data(), x.size() * sizeof(uint32_t)), "HtoD x");
+    check_cu(cuMemcpyHtoD(dout, got.data(), total * sizeof(LaneF32)), "HtoD sentinel");
+
+    CUfunction fn = load_kernel(mod, "runelle_fwht256_f32");
+    void* args[] = { &rows, &dx, &dout };
+    check_cu(cuLaunchKernel(fn, rows, 1, 1, 256, 1, 1, 0, nullptr, args, nullptr), "launch fwht256_f32");
+    check_cu(cuCtxSynchronize(), "sync fwht256_f32");
+    check_cu(cuMemcpyDtoH(got.data(), dout, total * sizeof(LaneF32)), "DtoH out");
+
+    cuMemFree(dx); cuMemFree(dout);
+    verify_lanes_f32("runelle_fwht256_f32", got, exp);
+}
+
 static void launch_user_affine_div(
     CUfunction fn,
     const char* label,
@@ -1027,12 +1250,14 @@ int main(int argc, char** argv) {
     run_rmsnorm_f32(mod);
     run_softmax_f32(mod);
     run_q8_matvec_f32(mod);
+    run_aq4_matvec_f32(mod);
+    run_fwht256_f32(mod);
     run_user_gpu_kernels(mod);
 
     check_cu(cuModuleUnload(mod), "cuModuleUnload");
     check_cu(cuDevicePrimaryCtxRelease(dev), "cuDevicePrimaryCtxRelease");
 
-    std::printf("Pure-Runelle PTX GPU check passed (12 kernels, %d lane checks) on %s\n", g_checks, dev_name);
+    std::printf("Pure-Runelle PTX GPU check passed (14 kernels, %d lane checks) on %s\n", g_checks, dev_name);
     return 0;
 }
 #endif

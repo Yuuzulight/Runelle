@@ -19,15 +19,22 @@
  *   bit  31              : 0
  *
  * Disjoint slot partitions enforce wrong-kind trapping:
- *   - device buffers : slots [   1 .. 4096] (max 4096 live device allocations)
- *   - PTX modules    : slots [4097 .. 8192] (max 4096 live loaded modules)
+ *   - device buffers  : slots [    1 ..  4096] (max 4096 live device allocations)
+ *   - PTX modules     : slots [ 4097 ..  8192] (max 4096 live loaded modules)
+ *   - CUDA streams    : slots [ 8193 ..  9216] (max 1024 live streams)
+ *   - pinned host RAM : slots [ 9217 .. 10240] (max 1024 live pinned allocations)
+ *   - CUDA graphs     : slots [10241 .. 11264] (max 1024 live executable graphs)
  *
- * Exported symbols (15):
+ * Exported symbols (25):
  *   r4_cuda_available, r4_cuda_device_name, r4_cuda_compute_cap,
  *   r4_cuda_init, r4_cuda_shutdown, r4_cuda_alloc, r4_cuda_free,
  *   r4_cuda_htod, r4_cuda_dtoh, r4_cuda_load_ptx, r4_cuda_unload_mod,
  *   r4_cuda_launch_q8_matvec, r4_cuda_launch_rmsnorm,
- *   r4_cuda_launch_softmax, r4_cuda_sync
+ *   r4_cuda_launch_softmax, r4_cuda_sync,
+ *   r4_cuda_stream_create, r4_cuda_stream_sync, r4_cuda_stream_destroy,
+ *   r4_cuda_host_alloc_pinned, r4_cuda_host_free_pinned,
+ *   r4_cuda_htod_async, r4_cuda_dtoh_async,
+ *   r4_cuda_graph_begin_capture, r4_cuda_graph_end_launch, r4_cuda_graph_free
  *
  * Deterministic trap codes:
  *   exit 2: invalid/0/negative/wrong-gen/wrong-kind handle, UAF, double-free,
@@ -95,6 +102,9 @@ typedef void    *R4CUcontext;
 typedef void    *R4CUmodule;
 typedef void    *R4CUfunction;
 typedef void    *R4CUstream;
+typedef void    *R4CUgraph;
+typedef void    *R4CUgraphExec;
+typedef void    *R4CUgraphNode;
 
 #if defined(_WIN32)
 #define R4CU_API __stdcall
@@ -133,6 +143,26 @@ typedef R4CUresult (R4CU_API *PFN_cuLaunchKernel)(
     void **kernel_params,
     void **extra
 );
+typedef R4CUresult (R4CU_API *PFN_cuStreamCreate)(R4CUstream *ph_stream, uint32_t flags);
+typedef R4CUresult (R4CU_API *PFN_cuStreamSynchronize)(R4CUstream hstream);
+typedef R4CUresult (R4CU_API *PFN_cuStreamDestroy)(R4CUstream hstream);
+typedef R4CUresult (R4CU_API *PFN_cuMemHostAlloc)(void **pp, size_t bytesize, uint32_t flags);
+typedef R4CUresult (R4CU_API *PFN_cuMemFreeHost)(void *p);
+typedef R4CUresult (R4CU_API *PFN_cuMemcpyHtoDAsync)(R4CUdeviceptr dst, const void *src, size_t byte_count, R4CUstream hstream);
+typedef R4CUresult (R4CU_API *PFN_cuMemcpyDtoHAsync)(void *dst, R4CUdeviceptr src, size_t byte_count, R4CUstream hstream);
+typedef R4CUresult (R4CU_API *PFN_cuStreamBeginCapture)(R4CUstream hstream, uint32_t mode);
+typedef R4CUresult (R4CU_API *PFN_cuStreamEndCapture)(R4CUstream hstream, R4CUgraph *ph_graph);
+typedef R4CUresult (R4CU_API *PFN_cuGraphInstantiateWithFlags)(R4CUgraphExec *ph_graph_exec, R4CUgraph h_graph, uint64_t flags);
+typedef R4CUresult (R4CU_API *PFN_cuGraphInstantiateV2)(
+    R4CUgraphExec *ph_graph_exec,
+    R4CUgraph h_graph,
+    R4CUgraphNode *ph_error_node,
+    char *log_buffer,
+    size_t buffer_size
+);
+typedef R4CUresult (R4CU_API *PFN_cuGraphLaunch)(R4CUgraphExec h_graph_exec, R4CUstream hstream);
+typedef R4CUresult (R4CU_API *PFN_cuGraphExecDestroy)(R4CUgraphExec h_graph_exec);
+typedef R4CUresult (R4CU_API *PFN_cuGraphDestroy)(R4CUgraph h_graph);
 
 typedef struct {
     void *lib;
@@ -142,23 +172,39 @@ typedef struct {
     R4CUdevice active_dev;
     R4CUcontext active_ctx;
 
-    PFN_cuInit                    p_cuInit;
-    PFN_cuDeviceGetCount          p_cuDeviceGetCount;
-    PFN_cuDeviceGet               p_cuDeviceGet;
-    PFN_cuDeviceGetName           p_cuDeviceGetName;
-    PFN_cuDeviceGetAttribute      p_cuDeviceGetAttribute;
-    PFN_cuDevicePrimaryCtxRetain  p_cuDevicePrimaryCtxRetain;
-    PFN_cuDevicePrimaryCtxRelease p_cuDevicePrimaryCtxRelease;
-    PFN_cuCtxSetCurrent           p_cuCtxSetCurrent;
-    PFN_cuCtxSynchronize          p_cuCtxSynchronize;
-    PFN_cuMemAlloc                p_cuMemAlloc;
-    PFN_cuMemFree                 p_cuMemFree;
-    PFN_cuMemcpyHtoD              p_cuMemcpyHtoD;
-    PFN_cuMemcpyDtoH              p_cuMemcpyDtoH;
-    PFN_cuModuleLoadData          p_cuModuleLoadData;
-    PFN_cuModuleUnload            p_cuModuleUnload;
-    PFN_cuModuleGetFunction       p_cuModuleGetFunction;
-    PFN_cuLaunchKernel            p_cuLaunchKernel;
+    PFN_cuInit                      p_cuInit;
+    PFN_cuDeviceGetCount            p_cuDeviceGetCount;
+    PFN_cuDeviceGet                 p_cuDeviceGet;
+    PFN_cuDeviceGetName             p_cuDeviceGetName;
+    PFN_cuDeviceGetAttribute        p_cuDeviceGetAttribute;
+    PFN_cuDevicePrimaryCtxRetain    p_cuDevicePrimaryCtxRetain;
+    PFN_cuDevicePrimaryCtxRelease   p_cuDevicePrimaryCtxRelease;
+    PFN_cuCtxSetCurrent             p_cuCtxSetCurrent;
+    PFN_cuCtxSynchronize            p_cuCtxSynchronize;
+    PFN_cuMemAlloc                  p_cuMemAlloc;
+    PFN_cuMemFree                   p_cuMemFree;
+    PFN_cuMemcpyHtoD                p_cuMemcpyHtoD;
+    PFN_cuMemcpyDtoH                p_cuMemcpyDtoH;
+    PFN_cuModuleLoadData            p_cuModuleLoadData;
+    PFN_cuModuleUnload              p_cuModuleUnload;
+    PFN_cuModuleGetFunction         p_cuModuleGetFunction;
+    PFN_cuLaunchKernel              p_cuLaunchKernel;
+
+    /* Optional CUDA 12/13.0+ async streams, pinned host RAM, and Graphs */
+    PFN_cuStreamCreate              p_cuStreamCreate;
+    PFN_cuStreamSynchronize         p_cuStreamSynchronize;
+    PFN_cuStreamDestroy             p_cuStreamDestroy;
+    PFN_cuMemHostAlloc              p_cuMemHostAlloc;
+    PFN_cuMemFreeHost               p_cuMemFreeHost;
+    PFN_cuMemcpyHtoDAsync           p_cuMemcpyHtoDAsync;
+    PFN_cuMemcpyDtoHAsync           p_cuMemcpyDtoHAsync;
+    PFN_cuStreamBeginCapture        p_cuStreamBeginCapture;
+    PFN_cuStreamEndCapture          p_cuStreamEndCapture;
+    PFN_cuGraphInstantiateWithFlags p_cuGraphInstantiateWithFlags;
+    PFN_cuGraphInstantiateV2        p_cuGraphInstantiateV2;
+    PFN_cuGraphLaunch               p_cuGraphLaunch;
+    PFN_cuGraphExecDestroy          p_cuGraphExecDestroy;
+    PFN_cuGraphDestroy              p_cuGraphDestroy;
 } R4CudaState;
 
 static R4CudaState g_cu;
@@ -173,11 +219,20 @@ enum {
     R4CU_SLOT_MASK = (1U << R4CU_SLOT_BITS) - 1U,
     R4CU_GEN_MAX   = 16383U,
 
-    R4CU_BUF_BASE  = 1U,
-    R4CU_BUF_COUNT = 4096U,
+    R4CU_BUF_BASE    = 1U,
+    R4CU_BUF_COUNT   = 4096U,
 
-    R4CU_MOD_BASE  = 4097U,
-    R4CU_MOD_COUNT = 4096U,
+    R4CU_MOD_BASE    = 4097U,
+    R4CU_MOD_COUNT   = 4096U,
+
+    R4CU_STR_BASE    = 8193U,
+    R4CU_STR_COUNT   = 1024U,
+
+    R4CU_PIN_BASE    = 9217U,
+    R4CU_PIN_COUNT   = 1024U,
+
+    R4CU_GRP_BASE    = 10241U,
+    R4CU_GRP_COUNT   = 1024U,
 
     R4CU_MAX_ALLOC_BYTES = 536870912U, /* 512 MiB cap */
     R4CU_MAX_PTX_BYTES   = 16777216U,  /* 16 MiB PTX source cap */
@@ -203,6 +258,27 @@ typedef struct {
     uint8_t      alive;
 } R4CuModSlot;
 
+typedef struct {
+    R4CUstream stream;
+    uint16_t   gen;
+    uint8_t    alive;
+    uint8_t    capturing;
+} R4CuStreamSlot;
+
+typedef struct {
+    void    *host_ptr;
+    uint32_t size;
+    uint16_t gen;
+    uint8_t  alive;
+} R4CuPinSlot;
+
+typedef struct {
+    R4CUgraph     graph;
+    R4CUgraphExec exec;
+    uint16_t      gen;
+    uint8_t       alive;
+} R4CuGraphSlot;
+
 static R4CuBufSlot g_bufs[R4CU_BUF_COUNT];
 static uint32_t    g_buf_free_q[R4CU_BUF_COUNT];
 static uint32_t    g_buf_free_head = 0;
@@ -216,6 +292,27 @@ static uint32_t    g_mod_free_head = 0;
 static uint32_t    g_mod_free_tail = 0;
 static uint32_t    g_mod_free_cnt = 0;
 static uint32_t    g_mod_next = 0;
+
+static R4CuStreamSlot g_streams[R4CU_STR_COUNT];
+static uint32_t       g_str_free_q[R4CU_STR_COUNT];
+static uint32_t       g_str_free_head = 0;
+static uint32_t       g_str_free_tail = 0;
+static uint32_t       g_str_free_cnt = 0;
+static uint32_t       g_str_next = 0;
+
+static R4CuPinSlot g_pins[R4CU_PIN_COUNT];
+static uint32_t    g_pin_free_q[R4CU_PIN_COUNT];
+static uint32_t    g_pin_free_head = 0;
+static uint32_t    g_pin_free_tail = 0;
+static uint32_t    g_pin_free_cnt = 0;
+static uint32_t    g_pin_next = 0;
+
+static R4CuGraphSlot g_graphs[R4CU_GRP_COUNT];
+static uint32_t      g_grp_free_q[R4CU_GRP_COUNT];
+static uint32_t      g_grp_free_head = 0;
+static uint32_t      g_grp_free_tail = 0;
+static uint32_t      g_grp_free_cnt = 0;
+static uint32_t      g_grp_next = 0;
 
 static int32_t r4cu_make_handle(uint32_t slot, uint16_t gen) {
     return (int32_t)(((uint32_t)gen << R4CU_SLOT_BITS) | slot);
@@ -327,6 +424,144 @@ static void r4cu_release_mod_slot(uint32_t idx) {
     g_mod_free_cnt++;
 }
 
+static R4CuStreamSlot *r4cu_resolve_stream(int32_t h) {
+    if (h <= 0) r4cu_trap_safety();
+    uint32_t uh = (uint32_t)h;
+    uint32_t slot = uh & R4CU_SLOT_MASK;
+    uint32_t gen = uh >> R4CU_SLOT_BITS;
+    if (slot < R4CU_STR_BASE || slot >= R4CU_STR_BASE + R4CU_STR_COUNT) {
+        r4cu_trap_safety();
+    }
+    if (gen == 0 || gen > R4CU_GEN_MAX) r4cu_trap_safety();
+    uint32_t idx = slot - R4CU_STR_BASE;
+    if (idx >= g_str_next) r4cu_trap_safety();
+    R4CuStreamSlot *s = &g_streams[idx];
+    if (!s->alive || (uint32_t)s->gen != gen) r4cu_trap_safety();
+    return s;
+}
+
+static int32_t r4cu_alloc_stream_slot(R4CUstream stream) {
+    uint32_t idx = 0;
+    if (g_str_free_cnt > 0) {
+        idx = g_str_free_q[g_str_free_head];
+        g_str_free_head = (g_str_free_head + 1U) % R4CU_STR_COUNT;
+        g_str_free_cnt--;
+    } else {
+        if (g_str_next >= R4CU_STR_COUNT) r4cu_trap_fatal();
+        idx = g_str_next++;
+        g_streams[idx].gen = 1U;
+    }
+    R4CuStreamSlot *s = &g_streams[idx];
+    if (s->gen == 0) s->gen = 1U;
+    s->stream = stream;
+    s->capturing = 0;
+    s->alive = 1U;
+    return r4cu_make_handle(R4CU_STR_BASE + idx, s->gen);
+}
+
+static void r4cu_release_stream_slot(uint32_t idx) {
+    R4CuStreamSlot *s = &g_streams[idx];
+    s->stream = NULL;
+    s->capturing = 0;
+    s->alive = 0;
+    s->gen = r4cu_next_gen(s->gen);
+    g_str_free_q[g_str_free_tail] = idx;
+    g_str_free_tail = (g_str_free_tail + 1U) % R4CU_STR_COUNT;
+    g_str_free_cnt++;
+}
+
+static R4CuPinSlot *r4cu_resolve_pin(int32_t h) {
+    if (h <= 0) r4cu_trap_safety();
+    uint32_t uh = (uint32_t)h;
+    uint32_t slot = uh & R4CU_SLOT_MASK;
+    uint32_t gen = uh >> R4CU_SLOT_BITS;
+    if (slot < R4CU_PIN_BASE || slot >= R4CU_PIN_BASE + R4CU_PIN_COUNT) {
+        r4cu_trap_safety();
+    }
+    if (gen == 0 || gen > R4CU_GEN_MAX) r4cu_trap_safety();
+    uint32_t idx = slot - R4CU_PIN_BASE;
+    if (idx >= g_pin_next) r4cu_trap_safety();
+    R4CuPinSlot *s = &g_pins[idx];
+    if (!s->alive || (uint32_t)s->gen != gen) r4cu_trap_safety();
+    return s;
+}
+
+static int32_t r4cu_alloc_pin_slot(void *host_ptr, uint32_t size) {
+    uint32_t idx = 0;
+    if (g_pin_free_cnt > 0) {
+        idx = g_pin_free_q[g_pin_free_head];
+        g_pin_free_head = (g_pin_free_head + 1U) % R4CU_PIN_COUNT;
+        g_pin_free_cnt--;
+    } else {
+        if (g_pin_next >= R4CU_PIN_COUNT) r4cu_trap_fatal();
+        idx = g_pin_next++;
+        g_pins[idx].gen = 1U;
+    }
+    R4CuPinSlot *s = &g_pins[idx];
+    if (s->gen == 0) s->gen = 1U;
+    s->host_ptr = host_ptr;
+    s->size = size;
+    s->alive = 1U;
+    return r4cu_make_handle(R4CU_PIN_BASE + idx, s->gen);
+}
+
+static void r4cu_release_pin_slot(uint32_t idx) {
+    R4CuPinSlot *s = &g_pins[idx];
+    s->host_ptr = NULL;
+    s->size = 0;
+    s->alive = 0;
+    s->gen = r4cu_next_gen(s->gen);
+    g_pin_free_q[g_pin_free_tail] = idx;
+    g_pin_free_tail = (g_pin_free_tail + 1U) % R4CU_PIN_COUNT;
+    g_pin_free_cnt++;
+}
+
+static R4CuGraphSlot *r4cu_resolve_graph(int32_t h) {
+    if (h <= 0) r4cu_trap_safety();
+    uint32_t uh = (uint32_t)h;
+    uint32_t slot = uh & R4CU_SLOT_MASK;
+    uint32_t gen = uh >> R4CU_SLOT_BITS;
+    if (slot < R4CU_GRP_BASE || slot >= R4CU_GRP_BASE + R4CU_GRP_COUNT) {
+        r4cu_trap_safety();
+    }
+    if (gen == 0 || gen > R4CU_GEN_MAX) r4cu_trap_safety();
+    uint32_t idx = slot - R4CU_GRP_BASE;
+    if (idx >= g_grp_next) r4cu_trap_safety();
+    R4CuGraphSlot *s = &g_graphs[idx];
+    if (!s->alive || (uint32_t)s->gen != gen) r4cu_trap_safety();
+    return s;
+}
+
+static int32_t r4cu_alloc_graph_slot(R4CUgraph graph, R4CUgraphExec exec) {
+    uint32_t idx = 0;
+    if (g_grp_free_cnt > 0) {
+        idx = g_grp_free_q[g_grp_free_head];
+        g_grp_free_head = (g_grp_free_head + 1U) % R4CU_GRP_COUNT;
+        g_grp_free_cnt--;
+    } else {
+        if (g_grp_next >= R4CU_GRP_COUNT) r4cu_trap_fatal();
+        idx = g_grp_next++;
+        g_graphs[idx].gen = 1U;
+    }
+    R4CuGraphSlot *s = &g_graphs[idx];
+    if (s->gen == 0) s->gen = 1U;
+    s->graph = graph;
+    s->exec = exec;
+    s->alive = 1U;
+    return r4cu_make_handle(R4CU_GRP_BASE + idx, s->gen);
+}
+
+static void r4cu_release_graph_slot(uint32_t idx) {
+    R4CuGraphSlot *s = &g_graphs[idx];
+    s->graph = NULL;
+    s->exec = NULL;
+    s->alive = 0;
+    s->gen = r4cu_next_gen(s->gen);
+    g_grp_free_q[g_grp_free_tail] = idx;
+    g_grp_free_tail = (g_grp_free_tail + 1U) % R4CU_GRP_COUNT;
+    g_grp_free_cnt++;
+}
+
 /* ============================================================================
  * Dynamic Library Loader (zero -lcuda link dependency)
  * ============================================================================
@@ -403,6 +638,32 @@ static int32_t r4cu_ensure_loaded(void) {
     R4CU_BIND(p_cuModuleGetFunction,       "cuModuleGetFunction",       NULL);
     R4CU_BIND(p_cuLaunchKernel,            "cuLaunchKernel",            NULL);
 
+#define R4CU_BIND_OPT(field, sym, alt)                                        \
+    do {                                                                      \
+        void *r4cu_tmp_opt_ = r4cu_load_sym_fallback((sym), (alt));           \
+        if (r4cu_tmp_opt_) {                                                  \
+            memcpy(&(g_cu.field), &r4cu_tmp_opt_, sizeof(g_cu.field));        \
+        }                                                                     \
+    } while (0)
+
+    /* Optional CUDA 12/13.0+ async streams, pinned RAM, and CUDA Graphs */
+    R4CU_BIND_OPT(p_cuStreamCreate,              "cuStreamCreate",              NULL);
+    R4CU_BIND_OPT(p_cuStreamSynchronize,         "cuStreamSynchronize",         NULL);
+    R4CU_BIND_OPT(p_cuStreamDestroy,             "cuStreamDestroy_v2",          "cuStreamDestroy");
+    R4CU_BIND_OPT(p_cuMemHostAlloc,              "cuMemHostAlloc",              NULL);
+    R4CU_BIND_OPT(p_cuMemFreeHost,               "cuMemFreeHost",               NULL);
+    R4CU_BIND_OPT(p_cuMemcpyHtoDAsync,           "cuMemcpyHtoDAsync_v2",        "cuMemcpyHtoDAsync");
+    R4CU_BIND_OPT(p_cuMemcpyDtoHAsync,           "cuMemcpyDtoHAsync_v2",        "cuMemcpyDtoHAsync");
+    R4CU_BIND_OPT(p_cuStreamBeginCapture,        "cuStreamBeginCapture_v2",     "cuStreamBeginCapture");
+    R4CU_BIND_OPT(p_cuStreamEndCapture,          "cuStreamEndCapture",          NULL);
+    R4CU_BIND_OPT(p_cuGraphInstantiateWithFlags, "cuGraphInstantiateWithFlags", NULL);
+    R4CU_BIND_OPT(p_cuGraphInstantiateV2,        "cuGraphInstantiate_v2",       "cuGraphInstantiate");
+    R4CU_BIND_OPT(p_cuGraphLaunch,               "cuGraphLaunch",               NULL);
+    R4CU_BIND_OPT(p_cuGraphExecDestroy,          "cuGraphExecDestroy",          NULL);
+    R4CU_BIND_OPT(p_cuGraphDestroy,              "cuGraphDestroy",              NULL);
+
+#undef R4CU_BIND_OPT
+
     if (g_cu.p_cuInit(0U) != R4CU_SUCCESS) {
         r4cu_close_lib();
         return 0;
@@ -472,7 +733,7 @@ static R4CUfunction r4cu_get_fn(R4CuModSlot *ms, int kind) {
 }
 
 /* ============================================================================
- * 15 Exported r4_cuda_* Symbols
+ * 25 Exported r4_cuda_* Symbols
  * ============================================================================
  */
 
@@ -566,6 +827,33 @@ int32_t r4_cuda_init(int32_t device_idx) {
 
 int32_t r4_cuda_shutdown(void) {
     if (g_cu.loaded) {
+        for (uint32_t i = 0; i < g_grp_next; i++) {
+            if (g_graphs[i].alive) {
+                if (g_graphs[i].exec && g_cu.p_cuGraphExecDestroy) {
+                    (void)g_cu.p_cuGraphExecDestroy(g_graphs[i].exec);
+                }
+                if (g_graphs[i].graph && g_cu.p_cuGraphDestroy) {
+                    (void)g_cu.p_cuGraphDestroy(g_graphs[i].graph);
+                }
+                r4cu_release_graph_slot(i);
+            }
+        }
+        for (uint32_t i = 0; i < g_str_next; i++) {
+            if (g_streams[i].alive) {
+                if (g_streams[i].stream && g_cu.p_cuStreamDestroy) {
+                    (void)g_cu.p_cuStreamDestroy(g_streams[i].stream);
+                }
+                r4cu_release_stream_slot(i);
+            }
+        }
+        for (uint32_t i = 0; i < g_pin_next; i++) {
+            if (g_pins[i].alive) {
+                if (g_pins[i].host_ptr && g_cu.p_cuMemFreeHost) {
+                    (void)g_cu.p_cuMemFreeHost(g_pins[i].host_ptr);
+                }
+                r4cu_release_pin_slot(i);
+            }
+        }
         for (uint32_t i = 0; i < g_mod_next; i++) {
             if (g_mods[i].alive) {
                 if (g_mods[i].mod) (void)g_cu.p_cuModuleUnload(g_mods[i].mod);
@@ -799,4 +1087,145 @@ int32_t r4_cuda_launch_softmax(
 int32_t r4_cuda_sync(void) {
     if (!g_cu.initialized) return -1;
     return (g_cu.p_cuCtxSynchronize() == R4CU_SUCCESS) ? 0 : -1;
+}
+
+int32_t r4_cuda_stream_create(void) {
+    if (!g_cu.initialized || !g_cu.p_cuStreamCreate) return -1;
+    R4CUstream stream = NULL;
+    if (g_cu.p_cuStreamCreate(&stream, 0U) != R4CU_SUCCESS || !stream) {
+        return -1;
+    }
+    return r4cu_alloc_stream_slot(stream);
+}
+
+int32_t r4_cuda_stream_sync(int32_t stream_h) {
+    R4CuStreamSlot *s = r4cu_resolve_stream(stream_h);
+    if (!g_cu.initialized || !g_cu.p_cuStreamSynchronize) return -1;
+    return (g_cu.p_cuStreamSynchronize(s->stream) == R4CU_SUCCESS) ? 0 : -1;
+}
+
+int32_t r4_cuda_stream_destroy(int32_t stream_h) {
+    R4CuStreamSlot *s = r4cu_resolve_stream(stream_h);
+    uint32_t idx = ((uint32_t)stream_h & R4CU_SLOT_MASK) - R4CU_STR_BASE;
+    if (g_cu.loaded && s->stream && g_cu.p_cuStreamDestroy) {
+        (void)g_cu.p_cuStreamDestroy(s->stream);
+    }
+    r4cu_release_stream_slot(idx);
+    return 0;
+}
+
+int32_t r4_cuda_host_alloc_pinned(int32_t bytes) {
+    if (bytes < 0 || (uint32_t)bytes > R4CU_MAX_ALLOC_BYTES) r4cu_trap_safety();
+    if (!g_cu.initialized || !g_cu.p_cuMemHostAlloc) return -1;
+    size_t alloc_bytes = (bytes == 0) ? 1U : (size_t)bytes;
+    void *ptr = NULL;
+    if (g_cu.p_cuMemHostAlloc(&ptr, alloc_bytes, 0U) != R4CU_SUCCESS || !ptr) {
+        return -1;
+    }
+    return r4cu_alloc_pin_slot(ptr, (uint32_t)bytes);
+}
+
+int32_t r4_cuda_host_free_pinned(int32_t pin_h) {
+    R4CuPinSlot *s = r4cu_resolve_pin(pin_h);
+    uint32_t idx = ((uint32_t)pin_h & R4CU_SLOT_MASK) - R4CU_PIN_BASE;
+    if (g_cu.loaded && s->host_ptr && g_cu.p_cuMemFreeHost) {
+        (void)g_cu.p_cuMemFreeHost(s->host_ptr);
+    }
+    r4cu_release_pin_slot(idx);
+    return 0;
+}
+
+int32_t r4_cuda_htod_async(int32_t buf_h, int32_t pin_h, int32_t dst_off, int32_t len, int32_t stream_h) {
+    R4CuBufSlot *b = r4cu_resolve_buf(buf_h);
+    R4CuPinSlot *p = r4cu_resolve_pin(pin_h);
+    R4CuStreamSlot *st = r4cu_resolve_stream(stream_h);
+    if (dst_off < 0 || len < 0) r4cu_trap_safety();
+    if ((uint64_t)(uint32_t)dst_off + (uint64_t)(uint32_t)len > (uint64_t)b->size) {
+        r4cu_trap_safety();
+    }
+    if ((uint32_t)len > p->size) r4cu_trap_safety();
+    if (len == 0) return 0;
+    if (!g_cu.initialized || !g_cu.p_cuMemcpyHtoDAsync) return -1;
+    R4CUresult rc = g_cu.p_cuMemcpyHtoDAsync(
+        b->dptr + (uint64_t)(uint32_t)dst_off, p->host_ptr, (size_t)len, st->stream
+    );
+    return (rc == R4CU_SUCCESS) ? 0 : -1;
+}
+
+int32_t r4_cuda_dtoh_async(int32_t buf_h, int32_t pin_h, int32_t src_off, int32_t len, int32_t stream_h) {
+    R4CuBufSlot *b = r4cu_resolve_buf(buf_h);
+    R4CuPinSlot *p = r4cu_resolve_pin(pin_h);
+    R4CuStreamSlot *st = r4cu_resolve_stream(stream_h);
+    if (src_off < 0 || len < 0) r4cu_trap_safety();
+    if ((uint64_t)(uint32_t)src_off + (uint64_t)(uint32_t)len > (uint64_t)b->size) {
+        r4cu_trap_safety();
+    }
+    if ((uint32_t)len > p->size) r4cu_trap_safety();
+    if (len == 0) return 0;
+    if (!g_cu.initialized || !g_cu.p_cuMemcpyDtoHAsync) return -1;
+    R4CUresult rc = g_cu.p_cuMemcpyDtoHAsync(
+        p->host_ptr, b->dptr + (uint64_t)(uint32_t)src_off, (size_t)len, st->stream
+    );
+    return (rc == R4CU_SUCCESS) ? 0 : -1;
+}
+
+int32_t r4_cuda_graph_begin_capture(int32_t stream_h) {
+    R4CuStreamSlot *st = r4cu_resolve_stream(stream_h);
+    if (!g_cu.initialized || !g_cu.p_cuStreamBeginCapture) return -1;
+    if (st->capturing) return -1;
+    /* CU_STREAM_CAPTURE_MODE_GLOBAL = 0 */
+    if (g_cu.p_cuStreamBeginCapture(st->stream, 0U) != R4CU_SUCCESS) {
+        return -1;
+    }
+    st->capturing = 1U;
+    return 0;
+}
+
+int32_t r4_cuda_graph_end_launch(int32_t stream_h) {
+    R4CuStreamSlot *st = r4cu_resolve_stream(stream_h);
+    if (!g_cu.initialized || !g_cu.p_cuStreamEndCapture || !g_cu.p_cuGraphLaunch) {
+        return -1;
+    }
+    if (!g_cu.p_cuGraphInstantiateWithFlags && !g_cu.p_cuGraphInstantiateV2) {
+        return -1;
+    }
+    if (!st->capturing) return -1;
+    st->capturing = 0;
+
+    R4CUgraph graph = NULL;
+    if (g_cu.p_cuStreamEndCapture(st->stream, &graph) != R4CU_SUCCESS || !graph) {
+        return -1;
+    }
+    R4CUgraphExec exec = NULL;
+    R4CUresult irc;
+    if (g_cu.p_cuGraphInstantiateWithFlags) {
+        irc = g_cu.p_cuGraphInstantiateWithFlags(&exec, graph, 0ULL);
+    } else {
+        irc = g_cu.p_cuGraphInstantiateV2(&exec, graph, NULL, NULL, 0U);
+    }
+    if (irc != R4CU_SUCCESS || !exec) {
+        if (g_cu.p_cuGraphDestroy) (void)g_cu.p_cuGraphDestroy(graph);
+        return -1;
+    }
+    if (g_cu.p_cuGraphLaunch(exec, st->stream) != R4CU_SUCCESS) {
+        if (g_cu.p_cuGraphExecDestroy) (void)g_cu.p_cuGraphExecDestroy(exec);
+        if (g_cu.p_cuGraphDestroy) (void)g_cu.p_cuGraphDestroy(graph);
+        return -1;
+    }
+    return r4cu_alloc_graph_slot(graph, exec);
+}
+
+int32_t r4_cuda_graph_free(int32_t graph_h) {
+    R4CuGraphSlot *s = r4cu_resolve_graph(graph_h);
+    uint32_t idx = ((uint32_t)graph_h & R4CU_SLOT_MASK) - R4CU_GRP_BASE;
+    if (g_cu.loaded) {
+        if (s->exec && g_cu.p_cuGraphExecDestroy) {
+            (void)g_cu.p_cuGraphExecDestroy(s->exec);
+        }
+        if (s->graph && g_cu.p_cuGraphDestroy) {
+            (void)g_cu.p_cuGraphDestroy(s->graph);
+        }
+    }
+    r4cu_release_graph_slot(idx);
+    return 0;
 }

@@ -2,7 +2,7 @@
 
 // End-to-end verification suite for Wave 15 Track 4:
 //   - bootstrap/linux/x64/stage4/runtime-stage4-cuda.c (dlopen dynamic CUDA Driver API, zero -lcuda)
-//   - stdlib/stage4/gpu.runelle (all 15 r4_cuda_* wrappers + device query & CPU fallback helpers)
+//   - stdlib/stage4/gpu.runelle (all 25 r4_cuda_* wrappers + device query & CPU fallback helpers)
 //   - apps/stage4/rllm.runelle (pure Stage-4 GGUF v3 Q8_0 Llama Transformer inference engine)
 //   - compiler/cuda-kit/home-rtx5080-all.sh (--verify-rllm) & runelle-colab-gpu.ipynb (nbformat 4.5)
 
@@ -40,14 +40,24 @@ const EXPECTED_CUDA_EXPORTS = [
   'r4_cuda_compute_cap',
   'r4_cuda_device_name',
   'r4_cuda_dtoh',
+  'r4_cuda_dtoh_async',
   'r4_cuda_free',
+  'r4_cuda_graph_begin_capture',
+  'r4_cuda_graph_end_launch',
+  'r4_cuda_graph_free',
+  'r4_cuda_host_alloc_pinned',
+  'r4_cuda_host_free_pinned',
   'r4_cuda_htod',
+  'r4_cuda_htod_async',
   'r4_cuda_init',
   'r4_cuda_launch_q8_matvec',
   'r4_cuda_launch_rmsnorm',
   'r4_cuda_launch_softmax',
   'r4_cuda_load_ptx',
   'r4_cuda_shutdown',
+  'r4_cuda_stream_create',
+  'r4_cuda_stream_destroy',
+  'r4_cuda_stream_sync',
   'r4_cuda_sync',
   'r4_cuda_unload_mod',
 ];
@@ -635,7 +645,7 @@ function runJsLlamaOracle(model, promptTokens, maxTokens, opts = {}) {
   return { outTokens, stepLogitsHex, stepLogitsF32 };
 }
 
-test('runtime-stage4-cuda.c compiles cleanly with gcc/clang -Werror -Wpedantic and exports exact 15 r4_cuda_* symbols', { skip: SKIP }, () => {
+test('runtime-stage4-cuda.c compiles cleanly with gcc/clang -Werror -Wpedantic and exports exact 25 r4_cuda_* symbols', { skip: SKIP }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-rt4cu-'));
   try {
     const gccObj = path.join(tmp, 'rt4cu-gcc.o');
