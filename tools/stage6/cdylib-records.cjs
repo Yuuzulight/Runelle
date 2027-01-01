@@ -42,9 +42,13 @@ function scalarDeclarations(header) {
 }
 function adapt(spec, header) {
   const declarations = scalarDeclarations(header);
-  const h = ['#pragma once','#include <stdint.h>','#ifdef __cplusplus','extern "C" {','#endif'];
-  const c = ['#include "rn6_records.h"','#ifdef _WIN32','#define RN_API __declspec(dllexport)',
-    '#else','#define RN_API __attribute__((visibility("default")))','#endif'];
+  // MSVC requires the first declaration to carry the same DLL linkage as the definition.
+  const h = ['#pragma once','#include <stdint.h>',
+    '#ifdef _WIN32','#ifdef RNT6_RECORDS_BUILD','#define RNT6_RECORDS_API __declspec(dllexport)',
+    '#else','#define RNT6_RECORDS_API __declspec(dllimport)','#endif',
+    '#else','#define RNT6_RECORDS_API __attribute__((visibility("default")))','#endif',
+    '#ifdef __cplusplus','extern "C" {','#endif'];
+  const c = ['#define RNT6_RECORDS_BUILD 1','#include "rn6_records.h"'];
   for (const item of group(spec,32)) {
     const [id,inputs,outputs] = tuple(item,3);
     const fn = 'rnt6_'+id;
@@ -57,9 +61,9 @@ function adapt(spec, header) {
       }
       h.push('} '+fn+'_'+role+';');
     }
-    const signature = 'int32_t '+fn+'_call('+fn+'_input in, '+fn+'_output *out)';
+    const signature = 'RNT6_RECORDS_API int32_t '+fn+'_call('+fn+'_input in, '+fn+'_output *out)';
     h.push(signature+';');
-    const body = ['RN_API '+signature+' {','    if (!out) return 2;',
+    const body = [signature+' {','    if (!out) return 2;',
       '    '+fn+'_output next = {0};','    int32_t status;'];
     const boolCheck = field => body.push('    if ('+field+' != 0 && '+field+' != 1) return 2;');
     for (const [key,type] of inputs) if (type === 'bool') boolCheck('in.v_'+key);
