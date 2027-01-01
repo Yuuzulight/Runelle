@@ -6103,7 +6103,7 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
   return emit_jcc_rel32(cc, lbl)
 }
 
-fn emit_fn_code(fid: i64) -> i64 {
+fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
@@ -6266,8 +6266,32 @@ fn emit_fn_code(fid: i64) -> i64 {
     }
   }
 
-  let trap2 = get(G_TRAP2_OFF)
-  let trap3 = get(G_TRAP3_OFF)
+  let mut trap2 = get(G_TRAP2_OFF)
+  let mut trap3 = get(G_TRAP3_OFF)
+  let mut propagate = 0
+  let win_export = win64 != 0 && c_abi != 0
+  if win_export {
+    // Generated COFF frames have no SEH unwind tables. Never longjmp across
+    // them. Return normally with CF set, skipping the rest of each caller.
+    // Only the first frame records the trap in the C shim's thread-local slot.
+    eb(0xE9)
+    let skip = e32(0)
+    trap2 = get(G_TEXT_LEN)
+    eb(0xB9) e32(2)           // mov ecx, 2
+    eb2(0xEB, 5)
+    trap3 = get(G_TEXT_LEN)
+    eb(0xB9) e32(3)
+    eb4(0x48, 0x83, 0xEC, 32) // Win64 shadow space
+    eb(0xE8) add_fixup(e32(0), get(G_ABORT_FID))
+    propagate = get(G_TEXT_LEN)
+    eb2(0x31, 0xC0)           // xor eax, eax
+    eb3(0x0F, 0x57, 0xC0)    // xorps xmm0, xmm0
+    emit_epilogue_regs(cs_mask)
+    eb3(0x48, 0x89, 0xEC)
+    eb(0x5D)
+    eb2(0xF9, 0xC3)          // stc; ret
+    p32(skip, get(G_TEXT_LEN) - skip - 4)
+  }
   let n = get(F_IR_CNT)
   let mut carg_n = 0
   let mut mem_val_vr = 0
@@ -6798,11 +6822,13 @@ fn emit_fn_code(fid: i64) -> i64 {
           eb4(0x48, 0x83, 0xC4, adj)
         }
       }
+      if win_export { emit_trap_jcc(0x02, propagate) } // jc, before any flag changes
       carg_n = 0
       if ty != TY_VOID && i + 1 < n && ir_op(i + 1) == IR_RET && ir_a(i + 1) == dst && ir_ty(i + 1) == ty {
         emit_epilogue_regs(cs_mask)
         eb3(0x48, 0x89, 0xEC) // mov rsp, rbp
         eb(0x5D)              // pop rbp
+        if win_export { eb(0xF8) } // clc: success
         eb(0xC3)              // ret
         i = i + 2
         continue
@@ -6952,6 +6978,7 @@ fn emit_fn_code(fid: i64) -> i64 {
       emit_epilogue_regs(cs_mask)
       eb3(0x48, 0x89, 0xEC) // mov rsp, rbp
       eb(0x5D)              // pop rbp
+      if win_export { eb(0xF8) } // clc: success
       eb(0xC3)              // ret
     }
     i = i + 1
@@ -6964,6 +6991,7 @@ fn emit_fn_code(fid: i64) -> i64 {
     emit_epilogue_regs(cs_mask)
     eb3(0x48, 0x89, 0xEC)
     eb(0x5D)
+    if win_export { eb(0xF8) } // clc: success
     eb(0xC3)
   }
 
@@ -7197,7 +7225,11 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
     // Check the source type before SROA or erasure of function types to u64.
-    if c_export != 0 { chk(pty >= TY_I32 && pty <= TY_F64 && fp_cnt < 32) }
+    if c_export != 0 {
+      chk(pty >= TY_I32 && pty <= TY_F64 && fp_cnt < 32)
+      // Stay in the common AAPCS register subset; Darwin packs stack args.
+      if get(G_TARGET) >= 2 { chk(fp_cnt < 8) }
+    }
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -7577,7 +7609,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     emit_fn_code_arm64(fid)
   } else {
     run_regalloc()
-    emit_fn_code(fid)
+    emit_fn_code(fid, c_abi)
   }
   return 0
 }
@@ -8613,7 +8645,16 @@ fn emit_coff_short_sym(sym: i64) -> i64 {
   return 0
 }
 
-fn build_coff_obj() -> i64 {
+// Raw C-callable implementations live in a separate namespace from wrappers.
+fn c_private_sym(sym: i64, darwin: i64) -> i64 {
+  let start = get(G_STRTAB_LEN)
+  if darwin != 0 { st_b(95) }
+  st_b(114) st_b(54) st_b(105) st_b(95) // r6i_
+  st_add_sym(sym)
+  return start
+}
+
+fn build_coff_obj(c_abi: i64) -> i64 {
   put(G_STRTAB_LEN, 4)
   put(G_OUT_LEN, 0)
   // Strtab offset 4: "runelle_stage6_entry\0"
@@ -8640,7 +8681,8 @@ fn build_coff_obj() -> i64 {
     if get(fb + 1) != 0 && get(fb + 3) != 0 {
       put(fb + 12, cur_idx)
       let slen = get(SYM_BASE + get(fb) * 4 + 1)
-      put(COFF_LONG_BASE + g_cnt, if slen > 8 { st_add_sym_us(get(fb), 0) } else { 0 })
+      if c_abi != 0 { put(COFF_LONG_BASE + g_cnt, c_private_sym(get(fb), 0)) }
+      else { put(COFF_LONG_BASE + g_cnt, if slen > 8 { st_add_sym_us(get(fb), 0) } else { 0 }) }
       put(EXT_LIST_BASE + g_cnt, i)
       g_cnt = g_cnt + 1
       cur_idx = cur_idx + 1
@@ -8754,7 +8796,7 @@ fn emit_sym(name: i64, info: i64, shndx: i64, val: i64, sz: i64) -> i64 {
   out_32(name) out_b(info) out_b(0) out_16(shndx) out_64u(val) return out_64u(sz)
 }
 
-fn build_macho_arm64_obj() -> i64 {
+fn build_macho_arm64_obj(c_abi: i64) -> i64 {
   let tlen = get(G_TEXT_LEN)
   let rlen = get(G_RODATA_LEN)
   let has_ro = if rlen > 0 { 1 } else { 0 }
@@ -8814,7 +8856,7 @@ fn build_macho_arm64_obj() -> i64 {
   while i < fcnt {
     let fb = FN_BASE + i * 16
     if get(fb + 1) != 0 && get(fb + 3) != 0 {
-      put(fb + 13, st_add_sym_us(get(fb), 1))
+      put(fb + 13, if c_abi != 0 { c_private_sym(get(fb), 1) } else { st_add_sym_us(get(fb), 1) })
       put(fb + 12, nlocal + nextdef + g_cnt)
       put(EXT_LIST_BASE + g_cnt, i)
       g_cnt = g_cnt + 1
@@ -8892,7 +8934,9 @@ fn build_macho_arm64_obj() -> i64 {
   i = 0
   while i < g_cnt {
     let fb = FN_BASE + get(EXT_LIST_BASE + i) * 16
-    out_32(get(fb + 13)) out_b(0x0f) out_b(1) out_16(0) out_64u(get(fb + 10))
+    out_32(get(fb + 13))
+    out_b(if c_abi != 0 { 0x1f } else { 0x0f }) // N_PEXT for the private implementation
+    out_b(1) out_16(0) out_64u(get(fb + 10))
     i = i + 1
   }
   i = 0
@@ -8927,10 +8971,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   while i < fcnt {
     let fb = FN_BASE + i * 16
     if get(fb + 1) != 0 && get(fb + 3) != 0 {
-      let start = get(G_STRTAB_LEN)
-      if c_abi != 0 { st_b(114) st_b(54) st_b(105) st_b(95) } // r6i_ private name
-      st_add_sym(get(fb))
-      put(fb + 13, start)
+      put(fb + 13, if c_abi != 0 { c_private_sym(get(fb), 0) } else { st_add_sym(get(fb)) })
       put(fb + 12, 3 + (if has_entry != 0 { 1 } else { 0 }) + g_cnt)
       put(EXT_LIST_BASE + g_cnt, i)
       g_cnt = g_cnt + 1
@@ -9446,7 +9487,7 @@ fn main() -> i64 {
   }
 
   if c_abi != 0 {
-    chk(get(G_TARGET) == 0 && get(G_LIB_MODE) != 0 && get(G_EXE_MODE) == 0)
+    chk(get(G_LIB_MODE) != 0 && get(G_EXE_MODE) == 0)
     chk(get(G_RMI_PATH_H) == 0 && get(G_IMP_RMI_CNT) == 0)
   }
   // Load source from file arg or stdin
@@ -9515,20 +9556,22 @@ fn main() -> i64 {
       eb4(0x48, 0x83, 0xC4, 40) // add rsp, 40
       eb(0xC3)                  // ret
     }
-    let ab_fid = get(G_ABORT_FID)
-    put(FN_BASE + ab_fid * 16 + 15, 1)
-    put(G_TRAP2_OFF, get(G_TEXT_LEN))
-    eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
-    eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
-    eb(0xB9) e32(2)             // mov ecx, 2
-    eb(0xE8) add_fixup(e32(0), ab_fid)
-    eb2(0x0F, 0x0B)             // ud2
-    put(G_TRAP3_OFF, get(G_TEXT_LEN))
-    eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
-    eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
-    eb(0xB9) e32(3)             // mov ecx, 3
-    eb(0xE8) add_fixup(e32(0), ab_fid)
-    eb2(0x0F, 0x0B)             // ud2
+    if c_abi == 0 {
+      let ab_fid = get(G_ABORT_FID)
+      put(FN_BASE + ab_fid * 16 + 15, 1)
+      put(G_TRAP2_OFF, get(G_TEXT_LEN))
+      eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
+      eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
+      eb(0xB9) e32(2)             // mov ecx, 2
+      eb(0xE8) add_fixup(e32(0), ab_fid)
+      eb2(0x0F, 0x0B)             // ud2
+      put(G_TRAP3_OFF, get(G_TEXT_LEN))
+      eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
+      eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
+      eb(0xB9) e32(3)             // mov ecx, 3
+      eb(0xE8) add_fixup(e32(0), ab_fid)
+      eb2(0x0F, 0x0B)             // ud2
+    }
   } else {
     // Linux x86-64 ELF64
     if emit_entry != 0 {
@@ -9684,9 +9727,9 @@ fn main() -> i64 {
     return 0
   }
 
-  if tgt == 1 { build_coff_obj() }
-  else if tgt == 2 { build_elf64_obj(1, 0) }
-  else if tgt == 3 { build_macho_arm64_obj() }
+  if tgt == 1 { build_coff_obj(c_abi) }
+  else if tgt == 2 { build_elf64_obj(1, c_abi) }
+  else if tgt == 3 { build_macho_arm64_obj(c_abi) }
   else { build_elf64_obj(0, c_abi) }
 
   let olen = get(G_OUT_LEN)

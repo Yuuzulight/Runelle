@@ -414,6 +414,40 @@ int main(void) {
       const spell = runCli(['build', src, '--emit-cdylib', alt]);
       assert.equal(spell.status, 0, spell.stderr);
       assert.match(fs.readFileSync(path.join(dir,'new.h'),'utf8'), /rn6_answer/);
+      const stage = (target, out) => ['build',src,'--target',target,'--emit-cdylib',out,'--stage-link'];
+      const dll = path.join(dir,'stage.dll');
+      const win = stage('win64-coff',dll);
+      const noLink = {...cliEnv,RUNELLE_CC:'/bin/false'};
+      for (const invalid of [['build',src,'--stage-link'], [...win,'--stage-link'],
+        win.slice(0,-1), stage('arm64-macho',dll), stage('arm64-elf',dll)]) {
+        assert.notEqual(runCli(invalid).status,0);
+      }
+      // A collision on the third name must roll back both new files.
+      fs.writeFileSync(dll+'.c','old shim');
+      assert.notEqual(runCli(win,noLink).status,0);
+      assert.equal(fs.readFileSync(dll+'.c','utf8'),'old shim');
+      assert.equal(fs.existsSync(dll+'.obj'),false);
+      assert.equal(fs.existsSync(path.join(dir,'stage.h')),false);
+      fs.unlinkSync(dll+'.c');
+      for (const [target,suffix] of [['win64-coff','dll'],['arm64-macho','dylib'],['arm64-elf','so']]) {
+        const base = path.join(dir,target);
+        const name = base+'.'+suffix;
+        const built = runCli(stage(target,name),noLink);
+        assert.equal(built.status,0,built.stderr);
+        assert.equal(fs.existsSync(name),false);
+        assert.match(fs.readFileSync(base+'.h','utf8'),/rn6_answer/);
+        assert.match(fs.readFileSync(name+'.c','utf8'),/r6i_answer/);
+        assert.ok(fs.readFileSync(name+(suffix==='dll'?'.obj':'.o')).includes('r6i_answer'));
+        assert.notEqual(runCli(stage(target,name),noLink).status,0);
+      }
+      const params = Array.from({length:9},(_,i)=>'a'+i+': i64').join(', ');
+      fs.writeFileSync(src,'module maths\nexport fn many('+params+') -> i64 { return a8 }\n');
+      for (const [target,ext] of [['arm64-elf','so'],['arm64-macho','dylib']]) {
+        assert.notEqual(runCli(stage(target,path.join(dir,'many.'+ext)),noLink).status,0);
+        assert.equal(fs.existsSync(path.join(dir,'many.h')),false);
+      }
+      assert.equal(runCli(win,noLink).status,0);
+      fs.writeFileSync(src,libSource);
       for (const sub of ['@file', '-o']) {
         fs.mkdirSync(path.join(dir, sub));
         const built = spawnSync(cliBin, ['build','math.runelle','--emit-cdylib',sub+'/lib.so'],

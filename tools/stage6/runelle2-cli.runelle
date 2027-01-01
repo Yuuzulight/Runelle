@@ -12,7 +12,7 @@ program
 //   runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]
 //                  [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]
 //                  [--runtime <rt.o>] [--link-obj <obj.o>]
-//   runelle2 build <src.runelle> --emit-cdylib <lib.so> [--emit-header <lib.h>]
+//   runelle2 build <src.runelle> --emit-cdylib <library> [--emit-header <lib.h>] [--target <t> --stage-link]
 //   runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>]
 //                [--runtime <rt.o>] [-- args...]
 //   runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]
@@ -571,6 +571,7 @@ fn cmd_help() -> i64 {
   print_lit("                 [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
   print_lit("                 [--runtime <rt.o>] [--link-obj <obj.o>]")
   print_lit("  runelle2 build <src.runelle> --emit-cdylib <lib.so> [--emit-header <lib.h>] (Linux x64)")
+  print_lit("  runelle2 build <src.runelle> --emit-cdylib <library> --target <t> --stage-link [--emit-header <lib.h>]")
   print_lit("  runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
@@ -845,7 +846,7 @@ fn c_signature(b: Handle, api: Handle, pos: u64, name: Handle, mode: i64) -> i64
   let count = u64(r6_get8(api, pos))
   let ret = r6_get8(api, pos + 1u64)
   if mode == 0 {
-    c_lit(b, "extern __attribute__((visibility(\"hidden\"))) ")
+    c_lit(b, "extern RN_PRIVATE ")
     c_type(b, ret)
     c_lit(b, " r6i_")
   } else if mode == 1 {
@@ -877,14 +878,23 @@ fn c_signature(b: Handle, api: Handle, pos: u64, name: Handle, mode: i64) -> i64
   return 0
 }
 
-fn c_render(api: Handle, hdr: Handle, shim: Handle) -> i64 {
+fn c_render(api: Handle, hdr: Handle, shim: Handle, windows: i64) -> i64 {
   let n = r6_len(api)
   if n < 8u64 || n > 1048576u64 { return 1 }
   if r6_get8(api, 0) != 82 || r6_get8(api, 1) != 54 || r6_get8(api, 2) != 67 || r6_get8(api, 3) != 49 { return 1 }
   c_lit(hdr, "#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n")
   c_lit(hdr, "/* 0 success, 2 invalid output or safety trap, 3 arithmetic trap. Output written on success only. */\n")
-  c_lit(shim, "#include <stdint.h>\n#include <setjmp.h>\nstatic _Thread_local jmp_buf rn_env;\n")
-  c_lit(shim, "__attribute__((visibility(\"hidden\"))) _Noreturn void r6_abort(int64_t code) { longjmp(rn_env, (int)code); }\n")
+  c_lit(shim, "#include <stdint.h>\n")
+  if windows != 0 {
+    // Private COFF functions unwind via ordinary returns. Track status
+    // per thread and commit the result only after checking the slot.
+    c_lit(shim, "#define RN_PRIVATE\nstatic __declspec(thread) volatile int32_t rn_fault;\n")
+    c_lit(shim, "void r6_abort(int64_t code) { rn_fault = (int32_t)code; }\n")
+  } else {
+    c_lit(shim, "#define RN_PRIVATE __attribute__((visibility(\"hidden\")))\n")
+    c_lit(shim, "#include <setjmp.h>\nstatic _Thread_local jmp_buf rn_env;\n")
+    c_lit(shim, "RN_PRIVATE _Noreturn void r6_abort(int64_t code) { longjmp(rn_env, (int)code); }\n")
+  }
   let mut p = 4u64
   while p < n {
     if p + 2u64 > n { return 1 }
@@ -910,13 +920,24 @@ fn c_render(api: Handle, hdr: Handle, shim: Handle) -> i64 {
     c_lit(hdr, ";\n")
     c_signature(shim, api, p, name, 0)
     c_lit(shim, ";\n")
+    if windows != 0 { c_lit(shim, "__declspec(dllexport) ") }
     c_signature(shim, api, p, name, 1)
     c_lit(shim, " {\n")
     if ret != 0 { c_lit(shim, "  if (!out) return 2;\n") }
-    c_lit(shim, "  switch (setjmp(rn_env)) { case 0: break; case 2: return 2; default: return 3; }\n  ")
-    if ret != 0 { c_lit(shim, "*out = ") }
+    if windows != 0 {
+      c_lit(shim, "  rn_fault = 0;\n  ")
+      if ret != 0 { c_type(shim, ret) c_lit(shim, " value = ") }
+    } else {
+      c_lit(shim, "  switch (setjmp(rn_env)) { case 0: break; case 2: return 2; default: return 3; }\n  ")
+      if ret != 0 { c_lit(shim, "*out = ") }
+    }
     c_signature(shim, api, p, name, 2)
-    c_lit(shim, ";\n  return 0;\n}\n")
+    c_lit(shim, ";\n")
+    if windows != 0 {
+      c_lit(shim, "  if (rn_fault) return rn_fault;\n")
+      if ret != 0 { c_lit(shim, "  *out = value;\n") }
+    }
+    c_lit(shim, "  return 0;\n}\n")
     r6_free(name)
     p = j + 1u64
   }
@@ -947,13 +968,26 @@ fn c_publish(src: Handle, dst: Handle) -> i64 {
   return c_spawn(av)
 }
 
-fn c_link(src: Handle, obj: Handle, desc: Handle, stub: Handle, hdr: Handle, lib: Handle) -> i64 {
+fn c_undo(dst: Handle) -> i64 {
+  let undo = buf_new(128u64)
+  buf_push_arg_lit(undo, "/usr/bin/unlink")
+  buf_push_arg_lit(undo, "--")
+  buf_push_arg(undo, dst)
+  if c_spawn(undo) != 0 { eprint_prefix("error: remove incomplete cdylib output manually: ", dst) }
+  return 0
+}
+
+fn c_link(src: Handle, obj: Handle, desc: Handle, stub: Handle, hdr: Handle, lib: Handle, target: Handle, stage: i64) -> i64 {
   let rc6 = find_rc6()
   let av = buf_new(256u64)
   buf_push_arg(av, rc6)
   r6_free(rc6)
   buf_push_arg(av, src)
   buf_push_arg_lit(av, "--lib")
+  if is_null_h(target) == 0 {
+    buf_push_arg_lit(av, "--target")
+    buf_push_arg(av, target)
+  }
   buf_push_arg_lit(av, "--c-abi")
   buf_push_arg(av, desc)
   buf_push_arg_lit(av, "-o")
@@ -966,13 +1000,14 @@ fn c_link(src: Handle, obj: Handle, desc: Handle, stub: Handle, hdr: Handle, lib
   if is_null_h(api) != 0 { return 1 }
   let h = buf_new(512u64)
   let c = buf_new(1024u64)
-  let mut rc = c_render(api, h, c)
+  let mut rc = c_render(api, h, c, eq_lit(target, "win64-coff"))
   if rc == 0 { rc = c_write(hdr, h) }
   if rc == 0 { rc = c_write(stub, c) }
   r6_free(api)
   buf_free(h)
   buf_free(c)
   if rc != 0 { return 1 }
+  if stage != 0 { return 0 }
   let cc = find_cc()
   let link = buf_new(256u64)
   buf_push_arg(link, cc)
@@ -988,9 +1023,12 @@ fn c_link(src: Handle, obj: Handle, desc: Handle, stub: Handle, hdr: Handle, lib
   return c_spawn(link)
 }
 
-fn build_cdylib(src: Handle, out: Handle, header: Handle) -> i64 {
-  if ends_with_lit(out, ".so") == 0 || ends_with_lit(header, ".h") == 0 || ends_with_lit(src, ".runelle") == 0 {
-    eprint_lit("error: expected .runelle source, .so library and .h header")
+fn build_cdylib(src: Handle, out: Handle, header: Handle, target: Handle, stage: i64) -> i64 {
+  let windows = eq_lit(target, "win64-coff")
+  let apple = eq_lit(target, "arm64-macho")
+  let suffix = if windows != 0 { ".dll" } else if apple != 0 { ".dylib" } else { ".so" }
+  if ends_with_lit(out, suffix) == 0 || ends_with_lit(header, ".h") == 0 || ends_with_lit(src, ".runelle") == 0 {
+    eprint_lit("error: expected .runelle source, target library suffix (.so, .dll or .dylib) and .h header")
     return 1
   }
   // Create an exclusive private directory in the trusted output directory.
@@ -1015,19 +1053,24 @@ fn build_cdylib(src: Handle, out: Handle, header: Handle) -> i64 {
   let stub = path_join_lit(tmp, "shim.c")
   let hdr = path_join_lit(tmp, "shim.h")
   let lib = path_join_lit(tmp, "module.so")
-  let mut rc = c_link(src, obj, desc, stub, hdr, lib)
-  // Hard links publish complete files without replacing previous builds.
-  // Roll back the new header if the library name already exists.
+  let mut rc = c_link(src, obj, desc, stub, hdr, lib, target, stage)
+  // Publish completed files without replacing previous builds. Roll back
+  // earlier names on failure. Staging never creates a file claiming to be a DSO.
   if rc == 0 { rc = c_publish(hdr, header) }
   if rc == 0 {
-    rc = c_publish(lib, out)
-    if rc != 0 {
-      let undo = buf_new(128u64)
-      buf_push_arg_lit(undo, "/usr/bin/unlink")
-      buf_push_arg_lit(undo, "--")
-      buf_push_arg(undo, header)
-      if c_spawn(undo) != 0 { eprint_lit("error: remove incomplete cdylib header manually") }
+    if stage != 0 {
+      let obj_out = concat_free_r(out, if windows != 0 { ".obj" } else { ".o" })
+      let stub_out = concat_free_r(out, ".c")
+      rc = c_publish(obj, obj_out)
+      if rc == 0 {
+        rc = c_publish(stub, stub_out)
+        if rc != 0 { c_undo(obj_out) }
+      }
+      r6_free(obj_out) r6_free(stub_out)
+    } else {
+      rc = c_publish(lib, out)
     }
+    if rc != 0 { c_undo(header) }
   }
   let clean = buf_new(256u64)
   buf_push_arg_lit(clean, "/usr/bin/rm")
@@ -1047,6 +1090,7 @@ fn build_cdylib(src: Handle, out: Handle, header: Handle) -> i64 {
 }
 
 fn cmd_build(argc: i64, start_idx: i64) -> i64 {
+  let mut stage = 0i64
   let mut so_idx = 0i64
   let mut header_idx = 0i64
   let mut src_path: Handle = Handle(0u64)
@@ -1117,6 +1161,9 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
         return 1i64
       }
       hlist_push(import_rmis, r6_argv(ai))
+    } else if eq_lit(a, "--stage-link") != 0 {
+      r6_free(a)
+      stage = stage + 1
     } else if eq_lit(a, "--emit-cdylib") != 0 || eq_lit(a, "--emit-header") != 0 {
       let so = eq_lit(a, "--emit-cdylib")
       r6_free(a)
@@ -1196,18 +1243,19 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     return 1i64
   }
 
-  if so_idx != 0 || header_idx != 0 {
+  if so_idx != 0 || header_idx != 0 || stage != 0 {
     let mut result = 1i64
-    if so_idx == 0 || is_cross != 0 || is_null_h(out_path) == 0 || is_null_h(emit_exe) == 0 || is_null_h(emit_rmi) == 0 || is_null_h(explicit_rt) == 0 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64 {
-      eprint_lit("error: use --emit-cdylib <lib.so> [--emit-header <lib.h>] on Linux x64 without other outputs, imports or runtime")
+    if so_idx == 0 || stage > 1 || (is_cross != 0 && stage == 0) || is_null_h(out_path) == 0 || is_null_h(emit_exe) == 0 || is_null_h(emit_rmi) == 0 || is_null_h(explicit_rt) == 0 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64 {
+      eprint_lit("error: --emit-cdylib needs --stage-link for cross targets and excludes other outputs, imports and runtime")
     } else {
       let so_path = r6_argv(so_idx)
+      let ext = if eq_lit(target_h, "win64-coff") != 0 { 4u64 } else if eq_lit(target_h, "arm64-macho") != 0 { 6u64 } else { 3u64 }
       let mut header = Handle(0u64)
       if header_idx != 0 { header = r6_argv(header_idx) }
-      else if r6_len(so_path) >= 3u64 {
-        header = concat_free_both(str_slice(so_path, 0u64, r6_len(so_path) - 3u64), ".h")
+      else if r6_len(so_path) >= ext {
+        header = concat_free_both(str_slice(so_path, 0u64, r6_len(so_path) - ext), ".h")
       } else { header = ".h" }
-      result = build_cdylib(src_path, so_path, header)
+      result = build_cdylib(src_path, so_path, header, target_h, stage)
       r6_free(so_path) r6_free(header)
     }
     free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
