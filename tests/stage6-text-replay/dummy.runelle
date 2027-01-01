@@ -1,0 +1,10 @@
+module replay_io
+extern fn text_begin() -> i64
+extern fn text_deliver(arg: Handle, key: i64) -> i64
+extern fn text_observe(c: Handle, seed: u64) -> u64
+extern fn text_end() -> i64
+
+export fn begin_replay() -> i64 { return text_begin() }
+export fn deliver(arg: Handle, key: i64) -> i64 { return text_deliver(arg,key) }
+export fn observe(c: Handle, seed: u64) -> u64 { return text_observe(c,seed) }
+export fn end_replay() -> i64 { return text_end() }

@@ -1,0 +1,122 @@
+module replay_field
+import s6_utf8
+import s6_canvas2d
+
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_free(h: Handle) -> i64
+
+export struct Field { size: i64, caret: i64 }
+
+fn matches(s: Handle, label: str) -> Bool {
+  let eq: i64 = r6_str_eq(s,label)
+  r6_free(label)
+  return eq != 0
+}
+
+export fn action(s: Handle) -> i64 {
+  if matches(s,":left") { return 1 }
+  if matches(s,":right") { return 2 }
+  if matches(s,":back") { return 3 }
+  return 0
+}
+
+// Validate the whole commit before shifting the suffix. Negative size rejects.
+export fn edit(buf: Handle, f: Field, s: Handle, key: i64) -> Field {
+  let bad: Field = Field { size: -1, caret: 0 }
+  if key == 1 && f.caret > 0 { return Field { size: f.size, caret: f.caret - 1 } }
+  if key == 2 && f.caret < f.size { return Field { size: f.size, caret: f.caret + 1 } }
+  if key == 3 && f.caret > 0 {
+    tether buf as p,n {
+      let mut i: u64 = u64(f.caret)
+      while i < u64(f.size) {
+        ptr_set64(p,i-1u64,n/8u64,ptr_get64(p,i,n/8u64))
+        i = i + 1u64
+      }
+    }
+    return Field { size: f.size - 1, caret: f.caret - 1 }
+  }
+  if key != 0 { return f }
+  let bytes: u64 = r6_len(s)
+  if bytes == 0u64 || bytes > 31u64 { return bad }
+  let mut off: u64 = 0u64
+  let mut count: i64 = 0
+  while off < bytes {
+    let u: Utf8Step = utf8_decode_at(s,off)
+    if u.cp < 32 || (u.cp >= 127 && u.cp <= 159) { return bad }
+    count = count + 1
+    off = u.next_off
+  }
+  if count + f.size > 16 { return bad }
+  tether buf as p,n {
+    let mut j: i64 = f.size
+    while j > f.caret {
+      j = j - 1
+      ptr_set64(p,u64(j+count),n/8u64,ptr_get64(p,u64(j),n/8u64))
+    }
+  }
+  off = 0u64
+  let mut at: i64 = f.caret
+  while off < bytes {
+    let u: Utf8Step = utf8_decode_at(s,off)
+    tether buf as p,n { ptr_set64(p,u64(at),n/8u64,u.cp) }
+    off = u.next_off
+    at = at + 1
+  }
+  return Field { size: f.size + count, caret: at }
+}
+
+// Original 5x9 bitmaps. First row in low five bits, MSB on the left.
+fn glyph(cp: i64) -> u64 {
+  if cp == 32 { return 0u64 }
+  if cp == 65 { return 0x118c7f18b800u64 }
+  if cp == 66 { return 0x1e8c7d18f800u64 }
+  if cp == 233 { return 0xe8c3f170082u64 }
+  if cp == 937 { return 0x1b52a318b800u64 }
+  if cp == 20013 { return 0x4213f5afc80u64 }
+  return 0x1f8d6358d63fu64
+}
+
+fn draw(c: Handle, x: i64, cp: i64) -> i64 {
+  let bits: u64 = glyph(cp)
+  let mut row: i64 = 0
+  while row < 9 {
+    let mut col: i64 = 0
+    while col < 5 {
+      if ((bits >> u64(row*5+4-col)) & 1u64) != 0u64 {
+        canvas_put_pixel(c,x+col,row-1,canvas_rgba(16,32,48,255))
+      }
+      col = col + 1
+    }
+    row = row + 1
+  }
+  return 0
+}
+
+// Clip into a separate viewport before compositing over the outer frame.
+export fn render(buf: Handle, f: Field) -> Handle {
+  let view: Handle = canvas_new(24,8)
+  canvas_clear(view,canvas_rgba(240,244,248,255))
+  let scroll: i64 = if f.caret*6 > 20 { f.caret*6-20 } else { 0 }
+  let mut i: i64 = 0
+  while i < f.size {
+    let mut cp: i64 = 0
+    tether buf as p,n { cp = ptr_get64(p,u64(i),n/8u64) }
+    draw(view,i*6-scroll,cp)
+    i = i + 1
+  }
+  canvas_fill_rect(view,f.caret*6-scroll,-1,1,10,canvas_rgba(128,24,60,255))
+  let frame: Handle = canvas_new(32,16)
+  canvas_clear(frame,canvas_rgba(18,24,30,255))
+  let mut y: i64 = 0
+  while y < 8 {
+    let mut x: i64 = 0
+    while x < 24 {
+      canvas_put_pixel(frame,x+4,y+4,canvas_get_pixel(view,x,y))
+      x = x + 1
+    }
+    y = y + 1
+  }
+  canvas_free(view)
+  return frame
+}
