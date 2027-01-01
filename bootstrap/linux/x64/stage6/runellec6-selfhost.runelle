@@ -1865,7 +1865,7 @@ fn find_fn(sym: i64) -> i64 {
 }
 fn fn_alloc(sym: i64) -> i64 {
   let ex = find_fn(sym)
-  if ex >= 0 { return ex }
+  if ex >= 0 { chk(get(OBJ_FN + ex) == 0) return ex }
   let id = get(G_FN_CNT)
   chk(id < MAX_FN)
   put(G_FN_CNT, id + 1)
@@ -2178,6 +2178,7 @@ fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
 }
 
 fn intern_fnsig_from_fn(fid: i64) -> i64 {
+  chk(get(OBJ_FN + fid) == 0)
   let fb = FN_BASE + fid * 16
   let rty = get(fb + 5)
   let fp_start = get(fb + 6)
@@ -3437,11 +3438,12 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   }
   expect_ch(40)
   while get(G_TOK) != 41 {
-    parse_expr()
-    let et = get(E_TY)
     chk(acnt < fp_cnt)
     let expected = get(NOMINAL_PARAM + fp_start + acnt)
+    if obj_trait(expected) >= 0 { parse_local_value() } else { parse_expr() }
+    let et = get(E_TY)
     if expected != 0 { chk(expected == et) }
+    else if get(OBJ_FN + fid) != 0 { chk(et == get(FN_FPARAM_BASE + fp_start + acnt)) }
     else { chk(nested_type(et) == 0) }
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
@@ -3496,7 +3498,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   chk(tp_cnt == argc)
   let msym = mangle_sym(get(gb), argc, args_off)
   let existing = find_fn(msym)
-  if existing >= 0 { return existing }
+  if existing >= 0 { chk(get(OBJ_FN + existing) == 0) return existing }
   let fid = fn_alloc(msym)
   let saved_token = get(D_POS) let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
   let slo = get(G_TOK_LO) let shi = get(G_TOK_HI) let ss = get(G_TOK_SUFFIX)
@@ -3706,11 +3708,6 @@ fn parse_enum_ctor(eid: i64, vsym: i64) -> i64 {
   return 0
 }
 
-fn parse_match_arm_body(is_block: i64) -> i64 {
-  if is_block != 0 { return parse_expr_block() }
-  return parse_expr()
-}
-
 fn parse_match_expr() -> i64 {
   next_tok() // consume 'match'
   parse_expr()
@@ -3802,7 +3799,7 @@ fn parse_match_expr() -> i64 {
       let bv = coerce_vr(val_vr, e_pty, arm_vpty)
       loc_add_scalar(bind_sym, arm_vpty, 0, bv)
     }
-    if get(G_TOK) == 123 { parse_expr_block() } else { parse_expr() }
+    if get(G_TOK) == 123 { parse_expr_block() } else { parse_local_value() }
     if first != 0 {
       res_ty = get(E_TY)
       if ty_is_struct(res_ty) != 0 {
@@ -4157,7 +4154,8 @@ fn checked_method(tid: i64, msym: i64, ty: i64) -> i64 {
   return fid
 }
 
-// Opaque, local-only objects. Two compiler-private scalar lanes contain
+const OBJ_FN: i64 = 2970300 // private direct-call signatures only
+// Opaque objects. Two compiler-private scalar lanes contain
 // a concrete type tag and an inline snapshot. No field or constructor name.
 const OBJ_TRAIT: i64 = 2970000 // [128 struct ids] -> trait id + 1
 const OBJ_TYPE: i64 = 2970128  // [128 traits] -> anonymous type, or zero
@@ -4173,6 +4171,17 @@ fn parse_object(tid: i64) -> i64 {
   let ty = get(E_TY)
   chk(get(E_LOC) >= 0)
   let value = get(E_VR0)
+  check_object(tid, ty)
+  let ot = object_type(tid)
+  let l = loc_add_struct(0, ot - TY_STRUCT_BASE, 0)
+  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  ir_move(TY_I64, tag, emit_int_const(ty, 0, TY_I64))
+  ir_move(TY_I64, get(LOC_BASE + (l + 2) * 8 + 3), value)
+  put(E_TY, ot) put(E_LOC, l) put(E_VR0, tag)
+  return 0
+}
+
+fn check_object(tid: i64, ty: i64) -> i64 {
   let tb = TRAIT_BASE + tid * 4
   let n = get(tb + 2)
   chk(n > 0 && n <= 4)
@@ -4198,20 +4207,28 @@ fn parse_object(tid: i64) -> i64 {
     }
     i = i + 1
   }
-  chk(found != 0)
+  return chk(count > 0 && (ty == 0 || found != 0))
+}
+
+fn object_type(tid: i64) -> i64 {
   if get(OBJ_TYPE + tid) == 0 {
     chk(get(G_SFIELD_CNT) + 2 <= 1024)
     let sid = struct_add_canon2(-1, -1, TY_I64, -1, TY_I64, 0)
     put(OBJ_TRAIT + sid, tid + 1)
     put(OBJ_TYPE + tid, TY_STRUCT_BASE + sid)
   }
-  let ot = get(OBJ_TYPE + tid)
-  let l = loc_add_struct(0, ot - TY_STRUCT_BASE, 0)
-  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
-  ir_move(TY_I64, tag, emit_int_const(ty, 0, TY_I64))
-  ir_move(TY_I64, get(LOC_BASE + (l + 2) * 8 + 3), value)
-  put(E_TY, ot) put(E_LOC, l) put(E_VR0, tag)
-  return 0
+  return get(OBJ_TYPE + tid)
+}
+
+// Pass 1 records the nominal signature. Pass 2 checks the complete impl set.
+fn signature_type(fid: i64) -> i64 {
+  let sym = get(G_TOK_VAL)
+  if get(G_TOK) != TK_IDENT || short_name(sym) != 0x64796e || parse_type_sym_safe(sym) != 0 || find_gstruct(sym) >= 0 { return parse_type_expr() }
+  next_tok()
+  let tid = find_trait(expect_ident())
+  chk(tid >= 0)
+  if fid < 0 { check_object(tid, 0) } else { put(OBJ_FN + fid, 1) }
+  return object_type(tid)
 }
 
 fn object_call(tid: i64, msym: i64, l: i64) -> i64 {
@@ -5269,7 +5286,7 @@ fn parse_expr() -> i64 {
   return 0
 }
 
-// Only local bindings, grouping and expression-block joins retain objects.
+// Object values are allowed only where the caller checks their nominal type.
 fn parse_local_value() -> i64 {
   parse_logand()
   while get(G_TOK) == OP_OROR {
@@ -5294,16 +5311,18 @@ fn parse_local_value() -> i64 {
 fn parse_block() -> i64 {
   let cleanup = get(F_CLEAN_SP)
   let saved_loc = get(F_LOC_CNT)
+  let mut tail = 0
   expect_ch(123)
   while get(G_TOK) != 125 {
     chk(get(G_TOK) != TK_EOF)
+    tail = is_kw(KW_RETURN)
     parse_stmt()
     if get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
   end_scope(cleanup)
   put(F_LOC_CNT, saved_loc)
-  return 0
+  return tail
 }
 
 fn is_compound() -> i64 {
@@ -5538,7 +5557,7 @@ fn parse_one_stmt() -> i64 {
       expect_ch(58) // ':'
       let impl_sym = expect_ident()
       let impl_fid = find_fn(impl_sym)
-      chk(impl_fid >= 0)
+      chk(impl_fid >= 0 && get(OBJ_FN + impl_fid) == 0)
       let mb = SVCM_BASE + mid * 8
       let slot_id = get(mb + 2)
       chk(get(FN_BASE + impl_fid * 16 + 7) == get(mb + 5)) // arity matches
@@ -5562,7 +5581,7 @@ fn parse_one_stmt() -> i64 {
       ir_emit(IR_RET, TY_VOID, -1, -1, 0, 0)
       return 0
     }
-    parse_expr()
+    if obj_trait(rty) >= 0 { parse_local_value() } else { parse_expr() }
     if ty_is_struct(rty) != 0 {
       let sid = rty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -5601,6 +5620,7 @@ fn parse_one_stmt() -> i64 {
       }
       return 0
     }
+    if get(OBJ_FN + get(F_CUR_FN)) != 0 { chk(get(E_TY) == rty) }
     let v = coerce_vr(get(E_VR0), get(E_TY), rty)
     emit_unwind_all()
     ir_emit(IR_RET, rty, -1, v, 0, 0)
@@ -8636,6 +8656,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     skip_balanced_braces()
     return 0
   }
+  let fresh = get(G_FN_CNT)
   let fid = fn_alloc(fsym)
   chk(get(FN_INST_BASE + fid * 8 + 7) == 0)
   let lpar = find_src_lparen_before()
@@ -8647,7 +8668,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
   expect_ch(40)
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
-    let pty = parse_type_expr()
+    let pty = signature_type(fid)
     // Check the source type before SROA or erasure of function types to u64.
     if c_export != 0 {
       chk(pty >= TY_I32 && pty <= TY_F64 && fp_cnt < 32)
@@ -8672,9 +8693,18 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
   expect_ch(41)
   put(38, fp_start + fp_cnt)
   let mut rty = TY_VOID
-  if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+  if get(G_TOK) == OP_ARROW { next_tok() rty = signature_type(fid) }
   if c_export != 0 { chk(rty >= TY_VOID && rty <= TY_F64) }
   if is_exp != 0 { chk(nested_type(rty) == 0) }
+  if get(OBJ_FN + fid) != 0 {
+    chk(fid == fresh && (get(G_TARGET) | c_abi | is_exp) == 0 && short_name(fsym) != 0x6d61696e && fp_cnt <= 6)
+    let mut j = 0
+    while j <= sp_cnt {
+      let t = if j == sp_cnt { rty } else { get(FN_SPARAM_BASE + sp_start + j) }
+      chk(t == TY_I64 || t == TY_BOOL || obj_trait(t) >= 0)
+      j = j + 1
+    }
+  }
   let fb = FN_BASE + fid * 16
   put(37, sp_start + sp_cnt)
   put(fb + 8, sp_start) put(fb + 9, sp_cnt)
@@ -9094,7 +9124,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
       let mut pty = self_ty
       if get(G_TOK) == 58 {
         next_tok()
-        pty = parse_type_expr()
+        pty = signature_type(-1)
       } else {
         chk(self_ty != 0 && short_name(pname) == 0x73656c66) // self
       }
@@ -9105,9 +9135,10 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     put(F_PARAM_CNT, p_idx)
     if get(G_TOK) == OP_ARROW {
       next_tok()
-      parse_type_expr()
+      signature_type(-1)
     }
-    parse_block()
+    let tail = parse_block()
+    if get(OBJ_FN + fid) != 0 { chk(tail != 0) }
   }
   put(G_SELF_TY, saved_self)
   put(G_TYSUB_CNT, saved_sub)

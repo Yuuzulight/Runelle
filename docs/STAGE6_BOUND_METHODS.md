@@ -36,7 +36,24 @@ Only the chosen receiver is evaluated. The object contains a private type tag an
 
 Each trait used this way can have one to four distinct methods and one to eight concrete implementations. Every implementation must satisfy every method signature, including unused methods. Each method accepts `self` followed by zero or one `i64` argument and returns `i64`. A call evaluates its explicit argument once, checks the tag and branches to a direct call. An unmatched tag traps. The object contains no function or data pointers.
 
-Objects can be inferred in immutable local bindings, copied and selected by conditional expressions. The object type has no source name or visible fields. Passing an object as a function argument, returning it, capturing it, mutating it or converting it to a scalar fails compilation. This profile has no external object ABI. The replay includes an x64 disassembly check for indirect calls and jumps, and exercises the maximum method and implementation counts.
+Local objects are immutable. They support copies and same-trait joins in `if` and `match`, including bare match arms. They have no visible fields or scalar conversion.
+
+## Private object calls on Linux x64
+
+Use `dyn Trait` in a private, non-generic function signature to pass or return an object. Declare the trait first. The compiler checks all implementations when compiling the body, so the implementations may follow the function. Existing record types named `dyn` retain their meaning.
+
+```runelle
+fn choose(k:i64, a:dyn Transform, b:dyn Transform)->dyn Transform {
+  return match k { 0 => a, _ => b }
+}
+fn apply(t:dyn Transform, x:i64)->i64 {
+  return t.apply(x)
+}
+```
+
+Each argument is evaluated once, left to right. Object parameters and results use the existing two integer lanes by value. The compiler checks the exact trait before flattening. Adjacent integers and same-layout records cannot supply those lanes. A signature using objects accepts at most six argument lanes, with one lane each for `i64` or `bool`. These two scalars and objects are the only supported parameter and result types. End the body with an explicit top-level `return` so no path falls through.
+
+Entry points, exports, extern declarations, C ABI mode, function references, service bindings and generic object signatures remain unsupported. No external ABI carries objects.
 
 ## Closure limits
 
@@ -48,6 +65,7 @@ With the self-hosted Linux x64 compiler and its Stage 6 runtime object, run
 
 ```sh
 node tests/stage6-dispatch.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
+node tests/stage6-object-calls.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 ```
 
 This compiles and executes the example (13 then 42), verifies argument order and receiver lifetime, exercises the closure limits, replays showcase 03 and checks that failed compilations leave no output object.
