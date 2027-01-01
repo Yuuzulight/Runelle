@@ -396,7 +396,7 @@ const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi
 // Stage-6c tables (non-overlapping, fits cleanly inside 3,000,000 i64 slots)
 const ENUM_BASE: i64 = 1440000          // 256 * 8 (sym, struct_sid, vstart, vcnt, payload_ty, exported, 0, 0)
 const EVAR_BASE: i64 = 1444000          // 2048 * 4 (enum_id, vsym, tag, payload_ty)
-const CLEAN_BASE: i64 = 1896000         // 768 x (fid or -1, argument vreg or service slot, type)
+const CLEAN_BASE: i64 = 2966000         // 768 x (fid or -1, argument vreg or service slot, type)
 const GFN_BASE: i64 = 1456000           // 256 * 16 (sym, tp_cnt, tp0..3, header_pos, is_exp, tb0..3, fn_sym_off, ...)
 const GSTRUCT_BASE: i64 = 1461000       // 256 * 12 (sym, tp_cnt, tp0..3, lbrace_pos, is_exp, ...)
 const FN_INST_BASE: i64 = 1465000       // 8192 * 8 (kind:0=norm,1=gfn,2=clos, id, tp_cnt, ty0..3, self_ty)
@@ -416,7 +416,7 @@ const ESC_H_BASE: i64 = 1644000         // 256 * 8
 const TY_ARG_STK_BASE: i64 = 1646200    // 512 type-arg stack slots
 const IR_TMP_BASE: i64 = 1700000        // 16384 * 6 = 98304 rewrite buffer
 const ESC_USE_BASE: i64 = 1800000       // 16384 scratch flags
-const FN_LEAF_BASE: i64 = 1680000       // MAX_FN checked binary leaf opcodes
+const FN_LEAF_BASE: i64 = 1821000       // MAX_FN checked binary leaf opcodes
 const MAX_IR: i64 = 16384
 const MAX_VR: i64 = 8192
 const MAX_LOC: i64 = 2048
@@ -1797,7 +1797,7 @@ fn nested_type(ty: i64) -> i64 {
   }
   return 0
 }
-const NOMINAL_PARAM: i64 = 1830000 // 65536, indexed by flat parameter offset
+const NOMINAL_PARAM: i64 = 2900000 // 65536, indexed by flat parameter offset
 
 fn find_struct_field(sid: i64, fsym: i64) -> i64 {
   let cnt = struct_field_cnt(sid)
@@ -4126,8 +4126,8 @@ fn checked_method(tid: i64, msym: i64, ty: i64) -> i64 {
 
 // Opaque, local-only objects. Two compiler-private scalar lanes contain
 // a concrete type tag and an inline snapshot. No field or constructor name.
-const OBJ_TRAIT: i64 = 1899000 // [128 struct ids] -> trait id + 1
-const OBJ_TYPE: i64 = 1899128  // [128 traits] -> anonymous type, or zero
+const OBJ_TRAIT: i64 = 2970000 // [128 struct ids] -> trait id + 1
+const OBJ_TYPE: i64 = 2970128  // [128 traits] -> anonymous type, or zero
 fn obj_trait(ty: i64) -> i64 {
   if ty < TY_STRUCT_BASE || ty >= TY_STRUCT_BASE + 128 { return -1 }
   return get(OBJ_TRAIT + ty - TY_STRUCT_BASE) - 1

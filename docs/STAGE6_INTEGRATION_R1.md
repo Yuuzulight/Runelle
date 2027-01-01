@@ -32,8 +32,8 @@ inputs to that commit. A child includes its named ancestor exactly once.
 
 * The #395 debug map supersedes the earlier debug layout. CodeView starts
   at 1906000. Trace data occupies the final MiB of the separate debug buffer. Nominal parameters,
-  cleanup and object metadata now occupy disjoint ranges between 1830000
-  and 1899256. Leaf data starts at 1680000. See the arena test.
+  cleanup and object metadata retain #391 ranges between 2900000
+  and 2970256. Leaf data retains #397 placement at 1821000. See the arena test.
 * Validate scalar export types before erasure, reject unsupported host
   drivers and keep cross-target staging explicit. Emit diagnostics before
   output. Preserve guarded arithmetic, cleanup lifetimes and debug source
