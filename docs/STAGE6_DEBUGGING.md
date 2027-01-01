@@ -115,9 +115,22 @@ for each compiled Runelle function from entry through the prologue and
 all return paths. The CFA starts at the caller stack boundary and changes
 to the frame pointer plus 16. At each pop or LDP the debugger recovers
 callee-saved registers directly from their restored homes. Code after
-an earlier return recovers the body rules. Entry stubs, trap handlers,
-Mach-O compact unwind and Win64 unwind tables are outside this coverage.
-These records support debugger unwinding only.
+an earlier return recovers the body rules.
+
+Apple ARM64 debug objects emit one `__LD,__compact_unwind` record per
+compiled function. The linker converts these to `__TEXT,__unwind_info`.
+Frame mode recovers a caller at a call site from the saved FP and LR.
+Complete register pairs occupy FP−8 through at most FP−80, above scratch
+storage at FP−88. Both ARM64 debug targets save and restore
+the same prefix of x19 through x28 to preserve instruction parity. Adjacent functions with identical
+encodings can share a linked row. The compilation directory is `.` so a
+linker can construct its debug map without a private build directory in
+the compilation unit.
+
+The compact records describe established frames. At partial prologues
+and epilogues the debugger needs instruction analysis. Entry stubs,
+trap handlers, exception handling and Win64 unwind tables are outside
+this coverage.
 
 Debug mode allows 200,000 source lines, 131,072 location
 rows and 65,536 x64 trace sites per object, within the existing buffer and
