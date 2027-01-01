@@ -6,12 +6,13 @@ const {writeFileSync}=require('node:fs');
 const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const mode=process.argv[3];
-assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter','--gather','--tensor','--matrix','--window'].includes(mode)),
-  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter|--gather|--tensor|--matrix|--window]');
+assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter','--gather','--tensor','--matrix','--window','--rect'].includes(mode)),
+  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter|--gather|--tensor|--matrix|--window|--rect]');
 const name=mode?mode.slice(2):'score';
-const source=join(__dirname,(['score','mixed','filter','gather','tensor','matrix','window'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
+const source=join(__dirname,(['score','mixed','filter','gather','tensor','matrix','window','rect'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
 const bytes=execFileSync(process.argv[2],[source,'--target','spirv']);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),{
+  rect:'2b7ada505b205be2cd675a3f80f73858263877ff3fbd8c7cfd18965fc634d10e',
   window:'f1d7077dd3dd2f4cf285910e2bc7458050b5ea6844689b9fcc6711e412dd20b6',
   matrix:'b5554a5a570405f33707398728be23af49c1b812539baa566e1df0f1b20db88d',
   tensor:'2d37b0412c9ffcb117ca5a7400ecb4e962d11192af9b2277a6cdbd9ac6bfbb4e',
@@ -27,7 +28,7 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),{
 execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:bytes});
 let header=name==='loop'?'#define LOOP_CASE 1\n':'';
 if (name==='early') header='#define EARLY_CASE 1\n';
-const wide=name==='matrix'||name==='window';
+const wide=name==='matrix'||name==='window'||name==='rect';
 if (wide||['mixed','filter','gather','tensor'].includes(name)) {
   const {input,expected}=require('../ptx-kit/'+name)(process.argv[2]);
   assert(input.length>0 && input.length===expected.length);

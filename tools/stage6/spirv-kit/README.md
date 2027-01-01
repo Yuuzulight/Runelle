@@ -115,3 +115,8 @@ against that score.h to check the runtime signal reduction. This
 must precede arithmetic, and cancellation after an overflowing prefix
 must still give status 3. The 650 additional legal triples exercised
 during preparation run under V8.
+
+For the [strided rectangle sum](../ptx-kit/README.md#runtime-strided-rectangle-sum)
+use `--rect` in a clean directory and rebuild verify.c with the new score.h.
+Expect 257 exact rows and the sentinel, including 25 shape faults and two
+arithmetic faults. Use `--software` for the CPU Vulkan path.
