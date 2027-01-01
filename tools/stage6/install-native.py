@@ -58,7 +58,7 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
-def build(work, target, cores, async_v1=False):
+def build(work, target, cores, async_v1=False, task_provider=False):
     image = work / 'image'
     bin_dir = image / 'bin'
     bin_dir.mkdir(parents=True)
@@ -167,6 +167,10 @@ def build(work, target, cores, async_v1=False):
         else:
             run('c++', '-std=c++17', '-O2', src, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
+    if task_provider:
+        import runpy
+        provider = runpy.run_path(str(TOOLS / 'checked-task-v1/provider.py'))
+        provider['build'](work, image, compiler, target, run)
     sums = [digest(p) + '  ' + p.relative_to(image).as_posix() + '\n'
             for p in sorted(image.rglob('*')) if p.is_file()]
     (image / 'SHA256SUMS').write_bytes(''.join(sums).encode())
@@ -179,16 +183,21 @@ def main():
     parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
     parser.add_argument('--with-async-v1', action='store_true',
                         help='install the opt-in task loop and socket objects in async-v1/')
+    parser.add_argument('--with-checked-task-v1-provider', action='store_true',
+                        help='Linux x64 provider only. Does not enable checked compilation.')
     args = parser.parse_args()
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
         parser.error('refusing existing prefix')
     target = verify(args.with_cores)
+    if args.with_checked_task_v1_provider and target != 'x64-elf':
+        parser.error('checked-task-v1 provider requires Linux x64')
     if ROOT in prefix.resolve().parents:
         parser.error('install outside the kit')
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=prefix.parent) as tmp:
-        image = build(Path(tmp), target, args.with_cores, args.with_async_v1)
+        image = build(Path(tmp), target, args.with_cores, args.with_async_v1,
+                      args.with_checked_task_v1_provider)
         # Claim the destination exclusively, even if another installer raced us.
         prefix.mkdir()
         try:
