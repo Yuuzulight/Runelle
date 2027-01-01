@@ -12,6 +12,8 @@ int64_t r6_free(uint64_t);
 int64_t r6_set8(uint64_t,uint64_t,int64_t);
 int64_t r6_get8(uint64_t,uint64_t);
 uint64_t r6_len(uint64_t);
+int64_t r6_net_begin(int64_t,uint64_t);
+int64_t r6_net_end(void);
 uint64_t r6_tls_connect(uint64_t,int64_t);
 uint64_t r6_tls_read(uint64_t,int64_t);
 int64_t r6_tls_write(uint64_t,uint64_t);
@@ -31,6 +33,13 @@ struct buffer {
     }
     buffer(const buffer&) = delete;
     ~buffer() { r6_free(handle); }
+};
+
+// Destroy the stream before ending the scope, including on parser errors.
+struct network_budget {
+    network_budget() { check(r6_net_begin(20000,0)==0,"download rejected"); }
+    network_budget(const network_budget&) = delete;
+    ~network_budget() { r6_net_end(); }
 };
 
 struct stream {
@@ -97,6 +106,7 @@ inline std::string get(const std::string& url,size_t limit,bool test) {
     buffer host(authority.substr(0,colon));
     const auto port=colon==string::npos ? 443 : decimal(authority.substr(colon+1));
     const auto end=clock::now()+std::chrono::seconds(20);
+    network_budget budget;
     stream tls(r6_tls_connect(host.handle,port));
     buffer request("GET "+url.substr(slash)+" HTTP/1.1\r\nHost: "+authority+
                    "\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");

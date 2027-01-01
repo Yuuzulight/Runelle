@@ -8,8 +8,47 @@ static void net_check_data(uint64_t h, const char *data, size_t size) {
     r6_free(h);
 }
 
+static void check_scope(uint64_t host, uint64_t payload) {
+    uint64_t stop = r6_atomic_new(0);
+    assert(r6_net_begin(0, 0) == -1 && r6_net_begin(86400001, 0) == -1);
+    assert(r6_net_begin(100, payload) == -1 && r6_net_end() == -1);
+    assert(!r6_net_begin(3000, stop) && r6_net_begin(10, 0) == -1);
+    uint64_t server = r6_tcp_listen(host, 0), udp = r6_udp_bind(host, 0);
+    uint64_t client = r6_tcp_connect(host, r6_net_port(server));
+    uint64_t peer = r6_tcp_accept(server);
+    assert(server && udp && client && peer);
+    assert(!r6_net_poll(peer, 1, 1) && !r6_net_end());
+    assert(!r6_net_begin(40, 0));
+    assert(!r6_tcp_recv(peer, 1) && r6_net_end() == 1);
+    assert(!r6_net_begin(40, 0));
+    assert(!r6_tcp_accept(server) && r6_net_end() == 1);
+    assert(!r6_net_begin(40, 0));
+    assert(!r6_udp_recv(udp, 1) && r6_net_end() == 1);
+    assert(!r6_net_begin(40, 0));
+    assert(r6_net_poll(peer, 1, 5000) == -1 && r6_net_end() == 1);
+    assert(!r6_net_begin(5000, stop));
+    r6_atomic_store(stop, 1);
+    assert(!r6_dns_lookup(host) && !r6_tcp_connect(host, r6_net_port(server)));
+    r6_atomic_store(stop, 0);
+    assert(r6_tcp_send(client, payload) == -1 && r6_net_end() == 2);
+    assert(!r6_net_poll(peer, 1, 0));
+    r6_atomic_store(stop, 1);
+    assert(!r6_net_begin(5000, stop));
+    r6_atomic_store(stop, 0);
+    assert(r6_net_end() == 2);
+    assert(!r6_net_begin(5000, stop));
+    assert(!r6_atomic_free(stop));
+    assert(r6_udp_send(udp, host, r6_net_port(udp), payload) == -1);
+    assert(!r6_net_close(udp) && r6_net_end() == 2);
+    assert(r6_net_begin(20, stop) == -1);
+    assert(r6_tcp_send(client, payload) == 3);
+    net_check_data(r6_tcp_recv(peer, 3), "a\0b", 3);
+    assert(!r6_net_close(client) && !r6_net_close(peer) && !r6_net_close(server));
+}
+
 int main(void) {
     uint64_t host = io_bytes("127.0.0.1",9), payload = io_bytes("a\0b",3);
+    check_scope(host, payload);
     uint64_t bad = io_bytes("a\0b",3), empty = r6_alloc(0);
     assert(!r6_dns_lookup(bad) && !r6_dns_lookup(empty));
     net_check_data(r6_dns_lookup(host), "127.0.0.1", 9);

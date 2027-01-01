@@ -28,9 +28,12 @@ after a transport failure. A failed TLS transfer disables further transfers.
 A failed write could have delivered a prefix. Callers must avoid blindly
 replaying it. No raw descriptor or library pointer crosses the boundary.
 
-DNS and TCP connection setup block according to OS policy. Socket send
-and receive calls during TLS use ten-second inactivity timeouts. There
-is no overall deadline. The normal runtime main ignores SIGPIPE on POSIX.
+Each unscoped TLS call has a ten-second budget, including DNS and
+connection attempts during setup. For a whole exchange use the
+[thread-local network scope](stage6-net.md) before connecting. Its remaining
+time applies across successive OpenSSL operations, including retries for
+either read or write readiness. An interrupted transfer poisons the stream.
+Close releases resources even when notification fails or time has run out. The normal runtime main ignores SIGPIPE on POSIX.
 Embedders using R6_NO_MAIN must provide equivalent signal handling.
 
 ## Loopback verification
@@ -39,7 +42,8 @@ Use Python 3 with its SSL module and an existing OpenSSL 3 development
 installation including the CLI. The driver compiles the native entry point
 both with and without TLS in a temporary directory. Disposable local
 authorities exercise binary transfer, SNI, DNS and IP matching, unknown
-roots, truncation, shutdown and stale handles. Missing tools fail the run.
+roots, truncation, shutdown, stale handles, a stalled handshake, cumulative
+slow reads and cancellation from another thread. Missing tools fail the run.
 
 | Native host | Setup and command |
 | --- | --- |
