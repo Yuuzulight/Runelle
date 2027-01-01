@@ -1,0 +1,223 @@
+{
+  "schema": "runelle.stage6-bench.v1",
+  "timestamp": "2027-01-01T12:13:42.733Z",
+  "mode": "full",
+  "platform": "linux-x64",
+  "trials": 6,
+  "warmup": 1,
+  "toolchain": {
+    "rc6": "base",
+    "gccVersion": "gcc (Debian 14.2.0-19) 14.2.0",
+    "nodeVersion": "v24.22.3"
+  },
+  "workloads": [
+    {
+      "name": "simd_f32_dot",
+      "description": "4-wide f32 vector recurrence & dot reduction (v4f32 SIMD vs C -O2 vs JS Float32Array)",
+      "iterations": 20000000,
+      "compileMs": 18.589,
+      "hygiene": {
+        "needed": [
+          "libc.so.6"
+        ],
+        "libcOnly": true,
+        "gnuStackRw": true,
+        "unstrippedBytes": 68592,
+        "strippedBytes": 56096
+      },
+      "runelle": {
+        "medianMs": 51.077,
+        "minMs": 48.248,
+        "maxMs": 53.876
+      },
+      "c": {
+        "medianMs": 50.256,
+        "minMs": 47.892,
+        "maxMs": 53.224
+      },
+      "node": {
+        "medianMs": 398.092,
+        "minMs": 394.564,
+        "maxMs": 440.579
+      },
+      "ratios": {
+        "runelleOverC": 1.016,
+        "cOverRunelle": 0.984,
+        "nodeOverRunelle": 7.794
+      },
+      "correctness": {
+        "ok": true,
+        "runelleVal": 181674000,
+        "cVal": 181674000,
+        "jsVal": 181674000,
+        "relErrVsC": 0
+      }
+    },
+    {
+      "name": "simd_f64_axpy",
+      "description": "2-wide f64 vector AXPY recurrence (v2f64 SIMD vs C -O2 vs JS Float64Array)",
+      "iterations": 20000000,
+      "compileMs": 13.441,
+      "hygiene": {
+        "needed": [
+          "libc.so.6"
+        ],
+        "libcOnly": true,
+        "gnuStackRw": true,
+        "unstrippedBytes": 68592,
+        "strippedBytes": 56096
+      },
+      "runelle": {
+        "medianMs": 46.93,
+        "minMs": 44.84,
+        "maxMs": 49.128
+      },
+      "c": {
+        "medianMs": 47.075,
+        "minMs": 45.406,
+        "maxMs": 55.201
+      },
+      "node": {
+        "medianMs": 84.163,
+        "minMs": 79.124,
+        "maxMs": 91.501
+      },
+      "ratios": {
+        "runelleOverC": 0.997,
+        "cOverRunelle": 1.003,
+        "nodeOverRunelle": 1.793
+      },
+      "correctness": {
+        "ok": true,
+        "runelleVal": 40000001.25,
+        "cVal": 40000001.25,
+        "jsVal": 40000001.25,
+        "relErrVsC": 0
+      }
+    },
+    {
+      "name": "sret_vec3_transform",
+      "description": "3-field Vec3 value-struct transform loop (sret ABI vs C -O2 vs JS objects)",
+      "iterations": 8000000,
+      "compileMs": 12.246,
+      "hygiene": {
+        "needed": [
+          "libc.so.6"
+        ],
+        "libcOnly": true,
+        "gnuStackRw": true,
+        "unstrippedBytes": 68632,
+        "strippedBytes": 56096
+      },
+      "runelle": {
+        "medianMs": 94.978,
+        "minMs": 94.458,
+        "maxMs": 102.704
+      },
+      "c": {
+        "medianMs": 99.008,
+        "minMs": 96.781,
+        "maxMs": 108.123
+      },
+      "node": {
+        "medianMs": 136.997,
+        "minMs": 114.44,
+        "maxMs": 152.778
+      },
+      "ratios": {
+        "runelleOverC": 0.959,
+        "cOverRunelle": 1.042,
+        "nodeOverRunelle": 1.442
+      },
+      "correctness": {
+        "ok": true,
+        "runelleVal": 100.5619751,
+        "cVal": 100.5619751,
+        "jsVal": 100.5619751,
+        "relErrVsC": 0
+      }
+    },
+    {
+      "name": "region_scratch_loop",
+      "description": "Per-iteration 256B scratch buffer alloc/fill/reduce (escape-to-region vs C malloc vs JS)",
+      "iterations": 1000000,
+      "compileMs": 12.336,
+      "hygiene": {
+        "needed": [
+          "libc.so.6"
+        ],
+        "libcOnly": true,
+        "gnuStackRw": true,
+        "unstrippedBytes": 68632,
+        "strippedBytes": 56096
+      },
+      "runelle": {
+        "medianMs": 67.79,
+        "minMs": 62.466,
+        "maxMs": 77.907
+      },
+      "c": {
+        "medianMs": 26.779,
+        "minMs": 25.139,
+        "maxMs": 36.87
+      },
+      "node": {
+        "medianMs": 367.244,
+        "minMs": 362.691,
+        "maxMs": 395.628
+      },
+      "ratios": {
+        "runelleOverC": 2.531,
+        "cOverRunelle": 0.395,
+        "nodeOverRunelle": 5.417
+      },
+      "correctness": {
+        "ok": true,
+        "runelleVal": "19836007808",
+        "cVal": "19836007808",
+        "jsVal": "19836007808"
+      }
+    },
+    {
+      "name": "tether_byte_scan",
+      "description": "64 KiB FNV-1a 64-bit byte scan (tether + ptr_get8 vs C -O2 vs JS Buffer)",
+      "iterations": 600,
+      "compileMs": 4.58,
+      "hygiene": {
+        "needed": [
+          "libc.so.6"
+        ],
+        "libcOnly": true,
+        "gnuStackRw": true,
+        "unstrippedBytes": 68632,
+        "strippedBytes": 56096
+      },
+      "runelle": {
+        "medianMs": 48.497,
+        "minMs": 47.192,
+        "maxMs": 50.411
+      },
+      "c": {
+        "medianMs": 48.373,
+        "minMs": 45.998,
+        "maxMs": 49.328
+      },
+      "node": {
+        "medianMs": 1614.778,
+        "minMs": 1572.638,
+        "maxMs": 1807.189
+      },
+      "ratios": {
+        "runelleOverC": 1.003,
+        "cOverRunelle": 0.997,
+        "nodeOverRunelle": 33.296
+      },
+      "correctness": {
+        "ok": true,
+        "runelleVal": "11085884707481723685",
+        "cVal": "11085884707481723685",
+        "jsVal": "11085884707481723685"
+      }
+    }
+  ]
+}

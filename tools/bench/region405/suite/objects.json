@@ -1,0 +1,27 @@
+{
+  "region_scratch_loop": {
+    "source": "511b89f9bbabf4b4d75879caeef4880d74d5dfede35f7f5fb4ebd1a75a3b30ed",
+    "baseline": "df1f46c5a30539f3156ed40e0fe4dcc4b4851ffa745bdcaa937a194b38602fc1",
+    "candidate": "38fcd01706c3774d84c125c5f18fba931615138f52401362fd00e6ab716346cd"
+  },
+  "simd_f32_dot": {
+    "source": "df04705d754ebb4b0a5bac958a361167ed7eb43aa7c13cdf6cdff20b23742557",
+    "baseline": "54252e0a6f10972f5c3bfca2bc7f10519e4404c9333ca220304e5c18c3347b37",
+    "candidate": "54252e0a6f10972f5c3bfca2bc7f10519e4404c9333ca220304e5c18c3347b37"
+  },
+  "simd_f64_axpy": {
+    "source": "7702ccfddbf474861de2e1c663c10cdf0d32abf1e0e13086898b7e45eff91b8d",
+    "baseline": "1064cf7b2702a3d3eb74d1a3c99657941e83673f5380bf37de9737f261f090a3",
+    "candidate": "1064cf7b2702a3d3eb74d1a3c99657941e83673f5380bf37de9737f261f090a3"
+  },
+  "sret_vec3_transform": {
+    "source": "56abd31acb36f567379b089d41f2081b10c91c017b333f7333a2a6de7ba6adda",
+    "baseline": "05c31850f1a662ec34c5bd437bdf8b6d11482c383c1eeadf8bb5ba36f8c5ff67",
+    "candidate": "05c31850f1a662ec34c5bd437bdf8b6d11482c383c1eeadf8bb5ba36f8c5ff67"
+  },
+  "tether_byte_scan": {
+    "source": "998aaadafebe76ce87cab5da7d0ade9399c863d92453e6adf0c308d449f12015",
+    "baseline": "6b6468c60ab990c782f0a74c8c9fcf342267dc277f7efb87343ef30ca8d93c8e",
+    "candidate": "6b6468c60ab990c782f0a74c8c9fcf342267dc277f7efb87343ef30ca8d93c8e"
+  }
+}

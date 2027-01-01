@@ -1,0 +1,103 @@
+{
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "kernel": "6.18.64",
+  "affinity": [
+    3
+  ],
+  "gcc": "gcc (Debian 14.2.0-19) 14.2.0",
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "cflags": [
+    "gcc",
+    "-std=c11",
+    "-O3",
+    "-Wall",
+    "-Wextra",
+    "-Werror"
+  ],
+  "rustflags": [
+    "rustc",
+    "--crate-type",
+    "lib",
+    "--emit",
+    "obj",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "panic=abort"
+  ],
+  "compiler_sha256": {
+    "base": "a791e442062b87ea9f2dc1e30164dee00ff65a6c52c5b55892f841b4aaff5b1e",
+    "candidate": "63603487a4633ee6cc6e69c3da3ebce324c7da27bbe5395ec802296b3a02f2b5"
+  },
+  "source_sha256": {
+    "runtime-stage6-vheap.c": "087fb8e5b36e2861656be7e6a85795962d5445564b73e6625b9addd8d18bb25f",
+    "stage6-bench.mjs": "3ed780e7b5442fe0e4cd9888ca4fc75206dcf605935ecfc2e3ae15524f793c95",
+    "run.py": "0446f0643a8ea1f1ef009fdc70cc714457d2d52e5b87f03d0f1623de58331a0c",
+    "audit.c": "0e5211b322b8a8b880e7a9211aea85dd42be5e92638eef792ec76e446c9a09f4",
+    "entry.c": "5c9f8b046c2be7962fa6da0f76eed523ea8687a6e289feea41c5e92e156c9a97",
+    "peer.c": "fa19b60a755170a59f6a9ddec374f846569ad723e445e3f5d54d6c6ef79c5919",
+    "peer.rs": "54c5fecb7305b7526d0bbe0cb3a88e547d2a17a76ed86da32632ab8984781a76"
+  },
+  "fixture_sha256": {
+    "runelleSrc": "511b89f9bbabf4b4d75879caeef4880d74d5dfede35f7f5fb4ebd1a75a3b30ed",
+    "cSrc": "570fbe67b31e08fb36a4fab3a6ad5a496adb215533661249fe2dd8d99159b228"
+  },
+  "builds": {
+    "base": {
+      "object_sha256": "df1f46c5a30539f3156ed40e0fe4dcc4b4851ffa745bdcaa937a194b38602fc1",
+      "exe_bytes": 68696,
+      "compile_ns": 3753205,
+      "link_ns": 17744720,
+      "symbol": "scratch_step",
+      "symbol_bytes": 260
+    },
+    "candidate": {
+      "object_sha256": "38fcd01706c3774d84c125c5f18fba931615138f52401362fd00e6ab716346cd",
+      "exe_bytes": 68696,
+      "compile_ns": 2926439,
+      "link_ns": 16477244,
+      "symbol": "scratch_step",
+      "symbol_bytes": 219
+    },
+    "malloc": {
+      "object_sha256": "8524dce1d0facf9ff2fc52e241bd0812647e678185a8e8412cf27abfeb83d035",
+      "exe_bytes": 16080,
+      "compile_ns": 35287069,
+      "link_ns": 17238042,
+      "symbol": "scratch_step_c",
+      "symbol_bytes": 257
+    },
+    "GCC_region": {
+      "object_sha256": "f89eb26c119fc13147e95c87a4a3cadf6e0854046ad9cfd601d0ff544cfd2350",
+      "exe_bytes": 68752,
+      "compile_ns": 25318092,
+      "link_ns": 15189580,
+      "symbol": "peer_total",
+      "symbol_bytes": 177
+    },
+    "Rust_region": {
+      "object_sha256": "e48a3730bdf6cd333fe5763b0bd23e43fa4345ac43023ff0713e0bae28cad2b7",
+      "exe_bytes": 68880,
+      "compile_ns": 44090732,
+      "link_ns": 17625709,
+      "symbol": "peer_total",
+      "symbol_bytes": 996
+    },
+    "GCC_stack": {
+      "object_sha256": "3a599506a94b93e3b78d8c1ea166eb91acaf710a857172fe47fe23759700b6ac",
+      "exe_bytes": 68752,
+      "compile_ns": 29237528,
+      "link_ns": 16458544,
+      "symbol": "peer_total",
+      "symbol_bytes": 181
+    },
+    "Rust_stack": {
+      "object_sha256": "256a8b5daa7ccd11942d51ca2bed05ad09e240b01fa6cef76a144a8edb9c5771",
+      "exe_bytes": 68880,
+      "compile_ns": 38642068,
+      "link_ns": 19212266,
+      "symbol": "peer_total",
+      "symbol_bytes": 596
+    }
+  }
+}
