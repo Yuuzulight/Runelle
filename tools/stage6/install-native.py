@@ -58,7 +58,41 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
-def build(work, target, cores, async_v1=False):
+def registry(work, target, compiler, destination, transport):
+    """Build a private TLS-enabled runtime only for the selected companion."""
+    source = TOOLS / 'registry'
+    def run(*args):
+        subprocess.run(args, cwd=work, check=True, timeout=180)
+
+    run(compiler, source / 'runelle2-registry.runelle', '--target', target, '-o', 'registry.o')
+    tls = transport == 'runtime'
+    if WIN:
+        base = Path(os.environ['OPENSSL_ROOT_DIR']).resolve(strict=True)
+        libs = ('libssl.lib', 'libcrypto.lib')
+        folder = next(d for d in (base/'lib/VC/x64/MD', base/'lib')
+                      if all((d/lib).is_file() for lib in libs))
+        run('cl.exe', '/nologo', '/std:c11', '/O2', '/MD', '/DR6_OPENSSL', '/c',
+            '/I'+str(base/'include'), 'runtime.c', '/Fortssl.obj')
+        run('cl.exe', '/nologo', '/std:c++17', '/O2', '/MD', '/EHsc', '/DNOMINMAX',
+            '/DRN_RUNTIME_TLS', '/I'+str(base/'include'), source/'client.cpp', 'rtssl.obj',
+            'registry.o', '/Fe:'+str(destination), '/link', '/LIBPATH:'+str(folder), *libs,
+            'advapi32.lib', 'kernel32.lib')
+        return
+    flags = [] if target == 'arm64-macho' else ['-Wl,-z,noexecstack,-z,relro,-z,now']
+    includes = []
+    for var in (['OPENSSL_ROOT_DIR'] if tls else ['OPENSSL_ROOT_DIR', 'CURL_ROOT_DIR']):
+        if os.getenv(var):
+            root = Path(os.environ[var]).resolve(strict=True)
+            includes += ['-I', root/'include']
+            flags += ['-L', root/'lib', '-Xlinker', '-rpath', '-Xlinker', root/'lib']
+    run('cc', '-std=c11', '-O2', *includes, *(['-DR6_OPENSSL'] if tls else []),
+        '-c', 'runtime.c', '-o', 'registry-runtime.o')
+    run('c++', '-std=c++17', '-O2', *includes, *(['-DRN_RUNTIME_TLS'] if tls else []),
+        source/'client.cpp', 'registry.o', 'registry-runtime.o', *flags,
+        '-lssl' if tls else '-lcurl', '-lcrypto', '-o', destination)
+
+
+def build(work, target, cores, async_v1=False, transport=None):
     image = work / 'image'
     bin_dir = image / 'bin'
     bin_dir.mkdir(parents=True)
@@ -167,6 +201,8 @@ def build(work, target, cores, async_v1=False):
         else:
             run('c++', '-std=c++17', '-O2', src, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
+    if transport:
+        registry(work, target, compiler, bin_dir / ('runelle2-registry' + EXE), transport)
     sums = [digest(p) + '  ' + p.relative_to(image).as_posix() + '\n'
             for p in sorted(image.rglob('*')) if p.is_file()]
     (image / 'SHA256SUMS').write_bytes(''.join(sums).encode())
@@ -179,7 +215,10 @@ def main():
     parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
     parser.add_argument('--with-async-v1', action='store_true',
                         help='install the opt-in task loop and socket objects in async-v1/')
+    parser.add_argument('--registry', choices=('curl', 'runtime'), help='install the optional signed registry client')
     args = parser.parse_args()
+    if WIN and args.registry == 'curl':
+        parser.error('Windows requires the runtime registry transport')
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
         parser.error('refusing existing prefix')
@@ -188,7 +227,7 @@ def main():
         parser.error('install outside the kit')
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=prefix.parent) as tmp:
-        image = build(Path(tmp), target, args.with_cores, args.with_async_v1)
+        image = build(Path(tmp), target, args.with_cores, args.with_async_v1, args.registry)
         # Claim the destination exclusively, even if another installer raced us.
         prefix.mkdir()
         try:

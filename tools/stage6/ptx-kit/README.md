@@ -163,3 +163,64 @@ Expect 257 rows with 182 values, 24 invalid ranges and 51 arithmetic
 faults. Supplying the absolute compiler path also checks V8 against
 BigInt on the fixture and all 650 legal start/length combinations.
 Only the CUDA device run can qualify PTX execution.
+
+## Runtime strided rectangle sum
+
+[rect.runelle](rect.runelle) uses existing direct lowering on R12. Each
+112-byte record contains ten immutable i64 samples and four i64 values
+`start, rows, cols, pitch` in elements. These describe a nonempty 2D
+subview of flat storage. Each logical row begins at `start + r * pitch`.
+The entry checks these constraints before reading any selected cell.
+
+- `0 <= start < 10`, `1 <= rows <= 10`, `1 <= cols <= pitch <= 10`
+- `start + (rows - 1) * pitch + cols <= 10`
+
+The first bounds limit the end calculation to 109. Rows cannot overlap.
+Nested loops add in row-major order, skipping padding. Invalid descriptors
+return (0,2) and the first overflowing prefix returns (0,3), even if
+subsequent terms would cancel it. Wasm traps in either case. This fixture
+does not address another invocation's storage or accept a caller pointer.
+
+Use the [typed helper](../wasm-kit/rect.js) on Node 24 for shorter buffers.
+It snapshots fixed private storage and enforces its actual length before
+any narrowing. Each pack returns a fresh 14-word record for the existing
+little-endian GPU layout. The Wasm binding privately stages the same ten
+data words once and authenticates the module before instantiation.
+
+```js
+const {rectangle} = require('./tools/stage6/wasm-kit/rect');
+const tile = rectangle(BigInt64Array.of(1n, 2n, 99n, 3n, 4n));
+const input = tile.pack(0n, 2n, 2n, 3n);
+const sum = tile.bind(require('node:fs').readFileSync('rect.wasm'));
+sum(0n, 2n, 2n, 3n); // 10n
+sum(1n, 2n, 1n, 3n); // 6n
+```
+
+From the repository root, use trusted installed tools and a clean output
+directory. Set BIN to the installation bin directory and JS128 to the
+SpiderMonkey 128 shell, both absolute paths.
+
+```sh
+set -eu
+kit=$PWD/tools/stage6/ptx-kit
+src=$kit/rect.runelle
+"$BIN/runelle2" build "$src" --target wasm32 -o rect.wasm
+node "$kit/rect.js" "$BIN/rc6" "$JS128"
+cd "$(mktemp -d)"
+"$BIN/runelle2" build "$src" --target ptx -o rect.ptx
+cmp rect.ptx "$kit/rect.ptx"
+ptxas -arch=sm_120 rect.ptx -o rect.cubin
+node "$kit/prepare-rect.js" "$BIN/rc6"
+node "$kit/../spirv-kit/prepare.js" "$BIN/rc6" --rect
+gcc -std=c11 -Wall -Wextra -Werror -I. "$kit/../spirv-kit/verify.c" -lvulkan -o verify
+./verify --software
+```
+
+The independent BigInt oracle enumerates each selected element before
+summing. Both engines check 257 transport rows plus 10,000 combinations
+of starts 0–9 and dimensions and pitches 1–10, including 550 legal shapes.
+Expect 780 values and 9,477 traps. The Vulkan and CUDA fixtures check the
+257 transport rows with 230 values, 25 invalid ranges and two overflows.
+Follow the RTX 5080 procedure above with the generated fixture.h and matching
+verify.cpp. The CUDA driver JIT loads pinned PTX. Assembling the cubin
+separately does not exercise the device.

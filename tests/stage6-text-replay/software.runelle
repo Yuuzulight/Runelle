@@ -1,0 +1,17 @@
+module replay_io
+export fn begin_replay() -> i64 { return 0 }
+export fn deliver(arg: Handle, key: i64) -> i64 { return 0 }
+export fn observe(c: Handle, seed: u64) -> u64 {
+  let mut acc: u64 = seed
+  tether c as p,n {
+    let mut i: u64 = 16u64
+    while i < n {
+      if (i & 3u64) != 3u64 {
+        acc = (acc ^ u64(ptr_get8(p,i,n))) * 1099511628211u64
+      }
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+export fn end_replay() -> i64 { return 0 }

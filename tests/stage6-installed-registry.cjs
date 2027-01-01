@@ -1,5 +1,5 @@
 'use strict';
-// Explicit acceptance rehearsal against a locally built, trusted Linux x64 kit.
+// Explicit acceptance rehearsal against a locally built, trusted native POSIX kit.
 // Node is only the loopback publisher and harness. Registry calls have no PATH. Linking uses system cc.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,14 +10,28 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
 const {startIndex} = require('../tools/stage6/registry/local-index.cjs');
 
 async function exercise(kit, home) {
+  const apple=process.platform==='darwin';
+  const target=apple?'arm64-macho':process.arch==='arm64'?'arm64-elf':'x64-elf';
+  const portable=target!=='x64-elf'||process.env.RUNELLE_TEST_PY_INSTALL==='1';
   const env = {LC_ALL:'C', PATH:'/usr/bin:/bin'};
+  if (apple) {
+    for (const key of ['OPENSSL_ROOT_DIR','CURL_ROOT_DIR']) {
+      assert.ok(path.isAbsolute(process.env[key]));
+      env[key]=process.env[key];
+    }
+    env.PATH=path.join(env.OPENSSL_ROOT_DIR,'bin')+':'+env.PATH;
+  }
+  const python=process.env.RUNELLE_TEST_PYTHON || 'python3';
   const run = (cmd, args, vars=env) => exec(cmd,args,{cwd:home,env:vars,timeout:180000});
   await exec(process.execPath,[require.resolve('../tools/ci/package-stage6-release'),'--verify',kit]);
   const tools = path.join(kit,'tools/stage6');
-  const installer=path.join(tools,'install-native.sh');
+  const installer=path.join(tools,'install-native.'+(portable?'py':'sh'));
+  const installSDK=(prefix,transport)=>portable
+    ? run(python,['-I',installer,prefix,'--registry',transport])
+    : run('sh',[installer,prefix],{...env,RUNELLE_INSTALL_REGISTRY:transport});
   const invalid=path.join(home,'invalid');
-  await assert.rejects(run('sh',[installer,invalid],{...env,RUNELLE_INSTALL_REGISTRY:'unknown'}),
-    err=>err.code===2 && /RUNELLE_INSTALL_REGISTRY/.test(err.stderr));
+  await assert.rejects(installSDK(invalid,'unknown'),
+    err=>err.code===2 && /RUNELLE_INSTALL_REGISTRY|invalid choice/.test(err.stderr));
   assert.equal(fs.existsSync(invalid),false);
   const ca=path.join(home,'server.pem'), secret=path.join(home,'server.key');
   await run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
@@ -53,15 +67,15 @@ async function exercise(kit, home) {
     for (const transport of ['curl','runtime']) {
       const runtime=transport==='runtime';
       const install=path.join(home,transport+' clean install');
-      await run('sh',[installer,install],{...env,RUNELLE_INSTALL_REGISTRY:transport});
+      await installSDK(install,transport);
       assert.match(fs.readFileSync(path.join(install,'SHA256SUMS'),'utf8'),/  bin\/runelle2-registry$/m);
       const bin=path.join(install,'bin');
-      assert.equal(fs.readFileSync(path.join(bin,'runelle2.target'),'utf8'),'x64-elf');
+      assert.equal(fs.readFileSync(path.join(bin,'runelle2.target'),'utf8'),target);
       assert.match(fs.readFileSync(path.join(install,'SHA256SUMS'),'utf8'),/  bin\/runelle2\.target$/m);
       const companion=path.join(bin,'runelle2-registry');
-      const {stdout:libs}=await run('readelf',['-d',companion]);
+      const {stdout:libs}=await run(apple?'otool':'readelf',[apple?'-L':'-d',companion]);
       assert.equal(libs.includes('libcurl'),!runtime);
-      if (runtime) assert.match(libs,/libssl\.so\.3/);
+      if (runtime) assert.match(libs,apple?/libssl\.3\.dylib/:/libssl\.so\.3/);
       const store=fs.mkdtempSync(path.join(home,transport+' store '));
       const trust=runtime ? {SSL_CERT_FILE:ca} : {RUNELLE_TEST_CA:ca};
       const invoke=async (mode,origin=service.origin,options=trust,root=store)=>{
@@ -155,9 +169,10 @@ async function exercise(kit, home) {
         assert.equal((await run(exe,[])).stdout.trim(),'42');
         assert.deepEqual(snapshot(),saved);
         // Registry TLS must not activate TLS in ordinary applications.
-        await run('python3',['-I',path.join(__dirname,'stage6-installed-io.py'),install]);
-        await run('python3',['-I',path.join(__dirname,'stage6-installed-tls.py'),kit,install]);
-        await exec('sha256sum',['--quiet','-c','SHA256SUMS'],{cwd:install,env});
+        if (target==='x64-elf') await run(python,['-I',path.join(__dirname,'stage6-installed-io.py'),install]);
+        await run(python,['-I',path.join(__dirname,'stage6-installed-tls.py'),kit,install]);
+        if (apple) await exec('shasum',['-a','256','-c','SHA256SUMS'],{cwd:install,env});
+        else await exec('sha256sum',['--quiet','-c','SHA256SUMS'],{cwd:install,env});
         console.log('PASS',transport,'installed CLI, HTTPS graph, stale and tampered refusals, repair, timeout, offline consumer 42');
       });
     }

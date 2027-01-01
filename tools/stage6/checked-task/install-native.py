@@ -3,6 +3,7 @@ from pathlib import Path
 from hashlib import sha256
 from tempfile import TemporaryDirectory
 import json
+import runpy
 import subprocess
 import sys
 
@@ -13,7 +14,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def provision(sdk, dest):
+def provision(sdk, dest, sockets=False):
     if dest.exists() or dest.is_symlink() or sdk in dest.parents:
         raise ValueError('new prefix outside provider required')
     with TemporaryDirectory(dir=dest.parent) as folder:
@@ -31,16 +32,24 @@ def provision(sdk, dest):
         data['driverTemplate'] = digest(template)
         data['digestHeader'] = digest(here.parent/'native/graph-digest.hpp')
         data['launcher'] = 'native-linux-x64-v1'
-        contract.write_text(json.dumps(data, sort_keys=True, separators=(',', ':'))+'\n')
-        # No manifest parser on the run path. Generated tables and the exact
-        # contract digest are compiled into the trusted review driver.
+        profiles = [data]
+        if sockets:
+            second = runpy.run_path(str(here/'socket_provider.py'))['build'](work,kit,env)
+            for key in ('tools','system','driverTemplate','digestHeader','providerReference'):
+                second[key] = data[key]
+            second['launcher'] = 'native-linux-x64-socket-v2'
+            profiles.append(second)
         with (work/'pins.hpp').open('x') as header:
-            print('constexpr auto anchor = "'+digest(contract)+'";', file=header)
-            for name in ('files','tools','system'):
-                print('const Pins '+name+'Pins = {', file=header)
-                for key, value in sorted(data[name].items()):
-                    print('{'+json.dumps(key)+','+json.dumps(value)+'},', file=header)
-                print('};', file=header)
+            print('const map<string,Profile> profiles = {',file=header)
+            for entry in profiles:
+                path = kit/'profiles'/entry['profile']/'contract.json'
+                path.write_text(json.dumps(entry, sort_keys=True, separators=(',', ':'))+'\n')
+                print('{"'+entry['profile']+'", {"'+digest(path)+'",',file=header)
+                for name in ('files','tools','system'):
+                    print(json.dumps(sorted(entry[name].items())).replace('[','{').replace(']','}')+',',file=header)
+                print('}},',file=header)
+                print(entry['profile'],digest(path))
+            print('};', file=header)
         subprocess.run(['/usr/bin/c++','-std=c++17','-Os','-Wall','-Wextra','-Werror',
                         '-I',work,template,'-o',work/'native'],cwd=work,env=env,check=True,timeout=60)
         (work/'native').replace(launcher)
@@ -52,4 +61,6 @@ def provision(sdk, dest):
 
 
 if __name__ == '__main__':
-    provision(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).absolute())
+    if sys.argv[3:] not in ([], ['--with-socket']):
+        raise SystemExit('unknown option')
+    provision(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).absolute(), len(sys.argv)==4)

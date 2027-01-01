@@ -67,11 +67,53 @@ rn::Deps edges(const Files& files) {
     throw std::runtime_error("missing dependency manifest");
 }
 
+#ifdef _WIN32
+// Move one flushed selector on the same NTFS volume. Its envelope selects
+// exactly one immutable directory, including on repair of the same pins.
+// Interrupted writes may leave unselected directories. Never guess a floor
+// from them, or delete them recursively on a failed update.
+fs::path publish_generation(const fs::path& base,const string& state,const Pins& pins,
+                            const Keys& keys,const std::map<string,string>& archives) {
+    const auto id=generation_id();
+    const auto envelope="runelle-ntfs/v1 "+id+"\n"+state;
+    const auto generation=base/rn::sha256(envelope);
+    create_dir(generation);
+    for(const auto& [name,p]:pins) {
+        if(!p.active) continue;
+        auto object=generation/name;
+        create_dir(object);
+        const auto& bytes=archives.at(p.selected.digest);
+        const auto files=rn::authenticate(p.selected,keys.at(name),name,bytes);
+        save(object/"archive",bytes);
+        check(read_file(object/"archive",bytes.size())==bytes,"staged archive changed");
+        create_dir(object/"src");
+        for(const auto& [path,data]:files) {
+            auto file=object/"src"/path;
+            auto folder=object/"src";
+            for(const auto& component:fs::path(path).parent_path()) {
+                folder/=component;
+                if(!CreateDirectoryW(folder.c_str(),attributes(true)))
+                    check(GetLastError()==ERROR_ALREADY_EXISTS,"cannot create source folder");
+                private_dir(folder);
+            }
+            save(file,data);
+        }
+        check(contents_match(object,files),"staged source changed");
+    }
+    const auto staged=base/("next-"+id);
+    save(staged,envelope);
+    check(read_file(staged,envelope.size())==envelope,"staged lock changed");
+    for(const auto& entry:pins) if(entry.second.active) fresh(entry.second.selected);
+    check(MoveFileExW(staged.c_str(),(base/"registry.lock").c_str(),
+                      MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"selector exchange failed");
+    return generation;
+}
+#else
 // Only called after reconstructing exactly the locked graph from authenticated
 // cached archives. Keep the old tree, including any links, entirely untouched.
 void repair_generation(const fs::path& generation,const Pins& pins,const Keys& keys,
                        const std::map<string,string>& archives) {
-#if defined(__linux__) && defined(RENAME_EXCHANGE)
+#if (defined(__linux__) && defined(RENAME_EXCHANGE)) || (defined(__APPLE__) && defined(RENAME_SWAP))
     const auto base=generation.parent_path();
     auto pattern=(base/".quarantine-XXXXXX").string();
     check(mkdtemp(pattern.data())!=nullptr,"cannot stage graph repair");
@@ -87,8 +129,13 @@ void repair_generation(const fs::path& generation,const Pins& pins,const Keys& k
         sync_dir(replacement);
         for (const auto& entry:pins) if (entry.second.active) fresh(entry.second.selected);
         // No two-rename fallback: never expose a missing or mixed generation.
+#ifdef __APPLE__
+        check(renamex_np(replacement.c_str(),generation.c_str(),RENAME_SWAP)==0,
+              "atomic graph repair unavailable");
+#else
         check(renameat2(AT_FDCWD,replacement.c_str(),AT_FDCWD,generation.c_str(),
                         RENAME_EXCHANGE)==0,"atomic graph repair unavailable");
+#endif
     } catch (...) {
         // Before the exchange, only our own newly created files live here.
         std::error_code ignored;
@@ -103,31 +150,58 @@ void repair_generation(const fs::path& generation,const Pins& pins,const Keys& k
 #endif
 }
 
+#endif
+
 void graph(const string& name,const string& range,const fs::path& root,const fs::path& dir,
            const string& origin,bool test,bool locked) {
     check(rn::solver_detail::portable_name(name),"invalid graph root");
     const char* option=std::getenv("RUNELLE_REPAIR_GRAPH");
     check(!option || (locked && string(option)=="1"),"graph repair requires graph-locked and value 1");
     bool damaged=false;
+    const auto base=root/(".graph-"+name);
+#ifdef _WIN32
+    check_root(root);
+    check_root(dir);
+    win_handle guard(CreateFileW((root/".registry-guard").c_str(),GENERIC_READ|GENERIC_WRITE,
+                     0,attributes(false),locked?OPEN_EXISTING:OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    inspect(guard.h,false);
+    if (!locked && !CreateDirectoryW(base.c_str(),attributes(true)))
+        check(GetLastError()==ERROR_ALREADY_EXISTS,"cannot create graph");
+    private_dir(base);
+    string envelope;
+#else
     private_dir(root);
     private_dir(dir);
-    const auto base=root/(".graph-"+name);
     if (!locked && mkdir(base.c_str(),0700)==0) sync_dir(root);
     private_dir(base);
     fd guard(open(base.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
     check(flock(guard.value,LOCK_EX|LOCK_NB)==0,"graph busy");
+#endif
     const auto lock=base/"registry.lock";
     const string prefix="runelle-graph/v1 "+origin+" "+name+" ";
     Keys keys;
     Pins prior;
     string previous;
     if (fs::symlink_status(lock).type()!=fs::file_type::not_found) {
+#ifdef _WIN32
+        envelope=read_file(lock,64*(index_limit+512)+2048);
+        const string marker="runelle-ntfs/v1 ";
+        check(envelope.rfind(marker,0)==0 && envelope.find('\n')==marker.size()+32,"graph selector");
+        rn::unhex(envelope.substr(marker.size(),32),16);
+        previous=envelope.substr(marker.size()+33);
+#else
         previous=read_file(lock,64*(index_limit+512)+1024);
+#endif
         prior=read_graph(previous,prefix,range,locked,dir,keys);
         check(prior.count(name) && prior.at(name).active,"missing root");
     } else check(!locked && fs::is_empty(base),"missing graph lock");
 
+#ifdef _WIN32
+    const auto old_generation=base/rn::sha256(envelope);
+    if (!previous.empty()) private_dir(old_generation);
+#else
     const auto old_generation=base/rn::sha256(previous);
+#endif
     if (locked) private_dir(old_generation);
     std::map<string,string> snapshots,archives;
     std::map<string,std::map<string,rn::selection>> eligible;
@@ -176,11 +250,18 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
             rn::get(origin+"/v1/packages/"+package+"/"+version+"/archive",row.size,test);
         auto files=rn::authenticate(row,keys.at(package),package,bytes);
         if (locked) {
+#ifdef _WIN32
+            if (!contents_match(object,files)) {
+                check(option!=nullptr,"installed file differs");
+                damaged=true;
+            }
+#else
             try { verify_tree(object,files); }
             catch (const std::runtime_error&) {
                 if (!option) throw;
                 damaged=true;
             }
+#endif
         }
         return edges(files);
     };
@@ -195,6 +276,15 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
         else next.at(package).active=true;
     }
     const string state=encode_graph(prefix,range,next);
+#ifdef _WIN32
+    auto generation=old_generation;
+    if (locked) {
+        check(state==previous,"unreachable locked package");
+        for(auto& p:fs::directory_iterator(generation))
+            check(solution.count(p.path().filename().string()),"unexpected graph directory");
+    }
+    if(!locked || damaged) generation=publish_generation(base,state,next,keys,archives);
+#else
     const auto generation=base/rn::sha256(state);
     if (locked) check(state==previous,"unreachable locked package");
     if (locked || fs::symlink_status(generation).type()!=fs::file_type::not_found) {
@@ -222,5 +312,6 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
         for (const auto& [package,version]:solution) fresh(next.at(package).selected);
         publish(base,state);
     }
+#endif
     std::cout << generation.string() << '\n';
 }

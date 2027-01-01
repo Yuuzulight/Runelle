@@ -20,6 +20,7 @@ using namespace std;
 using graph_digest::sha256;
 using Pins = map<string,string>;
 using Args = vector<string>;
+struct Profile { string anchor; Pins files,tools,system; };
 #include "pins.hpp"
 
 void require(bool ok, const string& message) {
@@ -86,7 +87,8 @@ struct Scratch {
     ~Scratch() { error_code ec; fs::remove_all(path,ec); }
 };
 
-void inventory(const fs::path& bin,const fs::path& profile) {
+void inventory(const fs::path& bin,const fs::path& profile,const Profile& pins) {
+    const auto& [anchor,filesPins,toolsPins,systemPins]=pins;
     require(sha256(readFile(profile/"contract.json"))==anchor,"contract mismatch");
     require(size_t(distance(fs::directory_iterator(profile),fs::directory_iterator{}))
              ==filesPins.size()+1,"profile inventory");
@@ -125,9 +127,9 @@ int launch(const fs::path& root,Args args,const string& capture="",bool timed=tr
 }
 
 struct Record {
-    string contract=anchor,source,object,image,step,cleanup;
+    string contract,source,object,image,step,cleanup;
     vector<unsigned> offsets;
-    void bind(const string& input,const string& proof) {
+    void bind(const string& input,const string& proof,bool socket) {
         source=sha256(input);
         size_t at=0;
         while(true) {
@@ -136,12 +138,13 @@ struct Record {
             at+=2;
             if(offset==65535) break;
             require(offsets.size()<67 && (offsets.empty() || offset>offsets.back()),"site order");
-            const char* word=offsets.empty()?"task_step":offsets.size()==1?"task_cleanup":"loop_add";
+            const char* word=offsets.empty()?"task_step":offsets.size()==1?"task_cleanup":
+                !socket?"loop_add":offsets.size()==2?"open_udp_local_v2":"loop_add_socket_v2";
             require(input.compare(offset,string(word).size(),word)==0,"site identity");
             offsets.push_back(offset);
         }
         auto end=proof.find('\n',at);
-        require(offsets.size()>=3 && end!=string::npos && end>at && end+2<proof.size() &&
+        require((socket?offsets.size()==4:offsets.size()>=3) && end!=string::npos && end>at && end+2<proof.size() &&
                 proof.find('\n',end+1)==proof.size()-1,"role proof");
         step=proof.substr(at,end-at);
         cleanup=proof.substr(end+1,proof.size()-end-2);
@@ -151,10 +154,15 @@ struct Record {
 
 int checked(const fs::path& bin,Args args) {
     const auto kit=bin.parent_path();
-    const auto profile=kit/"profiles/checked-task-v1";
+
     require(args.size()>=4 && count(args.begin(),args.end(),"--task-profile")==1,"profile selection");
     auto it=find(args.begin()+1,args.end(),"--task-profile");
-    require(it!=args.end() && next(it)!=args.end() && *next(it)=="checked-task-v1","profile selection");
+    require(it!=args.end() && next(it)!=args.end() && profiles.count(*next(it)),"profile selection");
+    const auto& pins=profiles.at(*next(it));
+    const auto& filesPins=pins.files;
+    const auto& anchor=pins.anchor;
+    const auto profile=kit/"profiles"/ *next(it);
+    bool socket=*next(it)=="checked-task-socket-v2";
     args.erase(it,it+2);
     const string& cmd=args[0];
     require(!args[1].empty() && args[1][0]!='-' &&
@@ -168,7 +176,7 @@ int checked(const fs::path& bin,Args args) {
                 *dest.lexically_relative(kit).begin()==".." &&
                 fs::symlink_status(dest).type()==fs::file_type::not_found,"new output outside kit required");
     }
-    inventory(bin,profile);
+    inventory(bin,profile,pins);
     auto source=readFile(args[1],32768);
     Scratch scratch;
     const auto& root=scratch.path;
@@ -178,19 +186,21 @@ int checked(const fs::path& bin,Args args) {
         createFile(root/name,data,name=="rc6-task"?0500:0400);
     }
     createFile(root/"input.runelle",source,0400);
-    int rc=launch(root,{"./rc6-task","--tv1","input.runelle","--import-rmi","pool.rmi",
+    int rc=launch(root,socket?Args{"./rc6-task","--tv2","input.runelle","--import-rmi","reactor.rmi",
+                       "--import-rmi","owned.rmi","-o","client.o"}:Args{"./rc6-task","--tv1","input.runelle","--import-rmi","pool.rmi",
                        "--import-rmi","reactor.rmi","--import-rmi","async.rmi","-o","client.o"},"proof");
     if(rc) {
         require(rc!=126 && rc!=127,"compiler unavailable");
-        cerr<<"checked-task-v1: admission refused\n";
+        cerr<<profile.filename().string()<<": admission refused\n";
         return 2;
     }
     Record record;
+    record.contract=anchor;
     const auto proof=readFile(root/"proof",32768);
-    record.bind(source,proof);
+    record.bind(source,proof,socket);
     record.object=sha256(readFile(root/"client.o"));
     auto validate=[&]() {
-        inventory(bin,profile);
+        inventory(bin,profile,pins);
         require(record.contract==anchor && readFile(root/"proof",32768)==proof &&
                 sha256(readFile(root/"input.runelle",32768))==record.source &&
                 sha256(readFile(root/"client.o"))==record.object,"caller identity");
@@ -199,7 +209,9 @@ int checked(const fs::path& bin,Args args) {
     };
     validate();
     if(cmd=="check") return 0;
-    require(launch(root,{"/usr/bin/cc","runtime.o","client.o","pool.o","reactor.o","async.o",
+    require(launch(root,socket?Args{"/usr/bin/cc","runtime.o","client.o","reactor.o","owned.o",
+                        "consume.o","-Wl,--wrap=loop_add_socket_v2,-z,noexecstack","-Wl,--build-id=none","-o","image"}:
+                        Args{"/usr/bin/cc","runtime.o","client.o","pool.o","reactor.o","async.o",
                         "-Wl,-z,noexecstack","-Wl,--build-id=none","-o","image"})==0,"link failed");
     auto image=readFile(root/"image");
     record.image=sha256(image);
