@@ -1,4 +1,7 @@
 // Deterministic edits between preflight and commit, using real Stage-6 handles.
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>

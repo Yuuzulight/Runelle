@@ -1871,6 +1871,9 @@ fn next_tok() -> i64 {
 }
 
 fn is_kw(id: i64) -> i64 { return token_kind() == TK_KW && get(G_TOK_VAL) == id }
+fn optional_comma() -> i64 { if token_kind() == 44 { next_tok() } return 0 }
+fn optional_semicolon() -> i64 { if token_kind() == 59 { next_tok() } return 0 }
+fn optional_separator() -> i64 { if token_kind() == 44 || token_kind() == 59 { next_tok() } return 0 }
 fn expect_ch(ch: i64) -> i64 { if token_kind() != ch { diagnostic(get(D_POS), ch) abort(2) } next_tok() return 0 }
 fn expect_ident() -> i64 { if token_kind() != TK_IDENT { diagnostic(get(D_POS), -3) abort(2) } let s = get(G_TOK_VAL) next_tok() return s }
 
@@ -2415,7 +2418,7 @@ fn instantiate_generic_struct(gsym: i64, argc: i64, args_off: i64) -> i64 {
     put(SFIELD_BASE + (fstart + nf) * 4, fsym)
     put(SFIELD_BASE + (fstart + nf) * 4 + 1, fty)
     nf = nf + 1
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   put(struct_entry(sid), msym)
@@ -2451,7 +2454,7 @@ fn parse_type_expr() -> i64 {
         let pt = parse_type_expr()
         put(TY_ARG_STK_BASE + save + pc, pt)
         pc = pc + 1
-        if token_kind() == 44 { next_tok() }
+        optional_comma()
       }
       expect_ch(41)
       let mut rty = TY_VOID
@@ -2476,7 +2479,7 @@ fn parse_type_expr() -> i64 {
       chk(ac < 4)
       put(TY_ARG_STK_BASE + save + ac, parse_type_expr())
       ac = ac + 1
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(62)
     let res = instantiate_generic_struct(sym, ac, save)
@@ -3469,7 +3472,7 @@ fn parse_struct_ctor(sid: i64) -> i64 {
       put(frame + fi, v)
       mask = mask | bit
     }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(125)
   chk(mask == shl(1, nf) - 1)
@@ -3510,7 +3513,7 @@ fn parse_svc_call(svc_sym: i64) -> i64 {
     let want_t = get(SVCM_PARAM_BASE + ps + acnt)
     put(EV_VR_BASE + save_base + acnt, coerce_vr(expr_vr(), et, want_t))
     acnt = acnt + 1
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   chk(acnt == pc)
@@ -3616,7 +3619,7 @@ fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
       put(EV_VR_BASE + save_base + acnt, coerce_vr(expr_vr(), et, wt))
       acnt = acnt + 1
     }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   chk(acnt == pc)
@@ -3722,7 +3725,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       put(EV_VR_BASE + save_base + acnt, coerce_vr(expr_vr(), et, wt))
       acnt = acnt + 1
     }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   if acnt != fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
@@ -3816,7 +3819,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
       put(FN_FPARAM_BASE + fp_start + fp_cnt, pty)
       fp_cnt = fp_cnt + 1
     }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   put(38, fp_start + fp_cnt)
@@ -3861,7 +3864,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
       put(EV_VR_BASE + save_ev + s_acnt, expr_vr())
     }
     s_acnt = s_acnt + 1
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   // Infer type params by scanning generic header param types against arg types
@@ -3891,7 +3894,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
       }
     }
     pi = pi + 1
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
   put(G_TOK_LO, slo) put(G_TOK_HI, shi) put(G_TOK_SUFFIX, ss)
@@ -4103,7 +4106,7 @@ fn parse_match_expr() -> i64 {
     let mut lk = saved_loc
     while lk < cur_loc { put(local_entry(lk), 0) lk = lk + 1 }
     if l_next >= 0 { ir_emit(IR_BB_BEGIN, 0, -1, l_next, 0, 0) }
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   chk(first == 0)
@@ -4210,7 +4213,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
       chk(ty_is_struct(pt) == 0)
       put(TY_ARG_STK_BASE + save_ty + pc, pt)
       pc = pc + 1
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(124)
   }
@@ -4825,13 +4828,13 @@ fn parse_expr_block() -> i64 {
     } else {
       parse_local_value()
       has_val = 1
-      if token_kind() == 59 { next_tok() }
+      optional_semicolon()
       if token_kind() != 125 {
         // Not the tail expression (e.g. assignment or stmt); wait — assignments start with ident=expr!
         has_val = 0
       }
     }
-    if token_kind() == 59 { next_tok() }
+    optional_semicolon()
   }
   expect_ch(125)
   end_scope(cleanup)
@@ -5167,7 +5170,7 @@ fn parse_primary() -> i64 {
           chk(ac < 4)
           put(TY_ARG_STK_BASE + save + ac, parse_type_expr())
           ac = ac + 1
-          if token_kind() == 44 { next_tok() }
+          optional_comma()
         }
         expect_ch(62)
         if gsid >= 0 && token_kind() == 123 {
@@ -5664,7 +5667,7 @@ fn parse_block(owner: i64) -> i64 {
     chk(token_kind() != TK_EOF)
     tail = is_kw(KW_RETURN)
     parse_stmt(owner)
-    if token_kind() == 59 { next_tok() }
+    optional_semicolon()
   }
   expect_ch(125)
   end_scope(cleanup)
@@ -5951,7 +5954,7 @@ fn parse_one_stmt(owner: i64) -> i64 {
       put(F_HAS_CALL, 1)
       put(G_ANY_SVC, 1)
       ir_emit(IR_SVC_PUSH, 0, -1, slot_id, impl_fid, 0)
-      if token_kind() == 44 || token_kind() == 59 { next_tok() }
+      optional_separator()
     }
     expect_ch(125)
     parse_block(-1)
@@ -7810,52 +7813,69 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
   return emit_jcc_rel32(cc, lbl)
 }
 
-// Require the frontend's tether prologue and a capacity in whole doubles.
-// Bound the search and stop at any intervening call. Both values are
-// immutable definitions; arbitrary pointer/length arguments do not qualify.
+// Require immutable capacity = bytes / 8 from the exact same tether.
+// The frontend can nest additional tethers before computing capacity.
 fn has_double_tether(i: i64, ptr: i64, cap: i64) -> i64 {
-  if vr_read_mut(ptr) != 0 || vr_read_mut(cap) != 0 { return 0 }
-  let mut j = i - 1
-  while j >= 5 && j >= i - 64 {
+  let p = get(VR_START_BASE + ptr)
+  let d = get(VR_START_BASE + cap)
+  if ((get(D_DEBUG) | get(D_NOOPT)) != 0) && (p + 4 != d || i - d > 64) { return 0 }
+  if vr_read_mut(ptr) != 0 || vr_read_mut(cap) != 0 ||
+     p < 1 || p + 4 > d || d >= i || i - p > 128 ||
+     ir_op(p) != IR_CALL || ir_a(p) != get(G_TETH_PTR_FID) || ir_dst(p) != ptr ||
+     ir_op(p - 1) != IR_CALL_ARG || ir_op(p + 1) != IR_CALL_ARG || ir_a(p - 1) != ir_a(p + 1) ||
+     ir_op(p + 2) != IR_CALL || ir_a(p + 2) != get(G_R6_LEN_FID) ||
+     ir_op(d) != IR_DIV || ir_ty(d) != TY_U64 || ir_dst(d) != cap ||
+     ir_a(d) != ir_dst(p + 2) || vr_read_mut(ir_a(d)) != 0 ||
+     ir_op(d - 1) != IR_CONST_I || ir_dst(d - 1) != ir_b(d) ||
+     vr_read_mut(ir_b(d)) != 0 { return 0 }
+  let cid = ir_a(d - 1)
+  if c_hi(cid) != 0 || c_lo(cid) != 8 { return 0 }
+  let mut j = p + 3
+  while j < i {
     let op = ir_op(j)
-    if op == IR_CALL || op == IR_CALL_IND || op == IR_SVC_CALL { return 0 }
-    if op == IR_DIV && ir_dst(j) == cap && ir_ty(j) == TY_U64 &&
-       ir_op(j - 1) == IR_CONST_I && ir_dst(j - 1) == ir_b(j) &&
-       ir_op(j - 2) == IR_CALL && ir_a(j - 2) == get(G_R6_LEN_FID) && ir_dst(j - 2) == ir_a(j) &&
-       ir_op(j - 3) == IR_CALL_ARG && ir_op(j - 4) == IR_CALL &&
-       ir_a(j - 4) == get(G_TETH_PTR_FID) && ir_dst(j - 4) == ptr &&
-       ir_op(j - 5) == IR_CALL_ARG && ir_a(j - 5) == ir_a(j - 3) {
-      let cid = ir_a(j - 1)
-      if c_hi(cid) == 0 && c_lo(cid) == 8 && get(VR_MUT_BASE + ir_b(j)) == 0 { return 1 }
-    }
-    j = j - 1
+    if op == IR_CALL_IND || op == IR_SVC_CALL { return 0 }
+    if op == IR_CALL && (j >= d || (ir_a(j) != get(G_TETH_PTR_FID) && ir_a(j) != get(G_R6_LEN_FID))) { return 0 }
+    j = j + 1
   }
-  return 0
+  return 1
 }
 
 // Linux x86-64 guarantees SSE2. Other targets and all other shapes use
 // ordinary loads and pack. No reassociation, conversion or extra lanes.
 fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   if get(G_TARGET) != 0 || i + 6 >= n || ir_aux(i) != 0 ||
-     ir_op(i + 1) != IR_MEM_LOAD || ir_ty(i + 1) != TY_F64 || ir_aux(i + 1) != 3 ||
-     ir_op(i + 2) != IR_CONST_I || ir_ty(i + 2) != TY_U64 ||
-     ir_op(i + 3) != IR_ADD || ir_ty(i + 3) != TY_U64 ||
-     ir_op(i + 4) != IR_MEM_BOUNDS || ir_aux(i + 4) != 0 ||
-     ir_op(i + 5) != IR_MEM_LOAD || ir_ty(i + 5) != TY_F64 || ir_aux(i + 5) != 3 ||
-     ir_op(i + 6) != IR_VMAKE2 || ir_ty(i + 6) != TY_V2F64 { return 0 }
+     ir_op(i + 1) != IR_MEM_LOAD || ir_ty(i + 1) != TY_F64 || ir_aux(i + 1) != 3 { return 0 }
   let idx = ir_a(i)
+  let mut other = idx
+  let mut j = i
+  // Allow recomputing row + column with identical inputs. Only the
+  // first lane's check and read intervene between wrapping additions.
+  if ir_op(i + 2) == IR_ADD {
+    if i == 0 || i + 7 >= n || (get(D_DEBUG) | get(D_NOOPT)) != 0 ||
+       ir_op(i - 1) != IR_ADD || ir_ty(i - 1) != TY_U64 || ir_ty(i + 2) != TY_U64 ||
+       ir_dst(i - 1) != idx || vr_read_mut(idx) != 0 ||
+       ir_a(i - 1) != ir_a(i + 2) || ir_b(i - 1) != ir_b(i + 2) { return 0 }
+    other = ir_dst(i + 2)
+    if vr_read_mut(other) != 0 || get(VR_END_BASE + other) != i + 4 { return 0 }
+    j = i + 1
+  }
+  if ir_op(j + 2) != IR_CONST_I || ir_ty(j + 2) != TY_U64 ||
+     ir_op(j + 3) != IR_ADD || ir_ty(j + 3) != TY_U64 ||
+     ir_op(j + 4) != IR_MEM_BOUNDS || ir_aux(j + 4) != 0 ||
+     ir_op(j + 5) != IR_MEM_LOAD || ir_ty(j + 5) != TY_F64 || ir_aux(j + 5) != 3 ||
+     ir_op(j + 6) != IR_VMAKE2 || ir_ty(j + 6) != TY_V2F64 { return 0 }
   let cap = ir_b(i)
   let ptr = ir_a(i + 1)
-  let one = ir_dst(i + 2)
-  let next = ir_dst(i + 3)
-  let cid = ir_a(i + 2)
-  if ir_b(i + 1) != idx || ir_a(i + 3) != idx || ir_b(i + 3) != one ||
+  let one = ir_dst(j + 2)
+  let next = ir_dst(j + 3)
+  let cid = ir_a(j + 2)
+  if ir_b(i + 1) != idx || ir_a(j + 3) != other || ir_b(j + 3) != one ||
      vr_read_mut(one) != 0 || c_is_one(c_lo(cid), c_hi(cid)) == 0 ||
-     ir_a(i + 4) != next || ir_b(i + 4) != cap ||
-     ir_a(i + 5) != ptr || ir_b(i + 5) != next ||
-     ir_a(i + 6) != ir_dst(i + 1) || ir_b(i + 6) != ir_dst(i + 5) ||
-     vr_read_mut(next) != 0 || get(VR_END_BASE + next) != i + 5 ||
-     get(VR_END_BASE + ir_dst(i + 1)) != i + 6 || get(VR_END_BASE + ir_dst(i + 5)) != i + 6 ||
+     ir_a(j + 4) != next || ir_b(j + 4) != cap ||
+     ir_a(j + 5) != ptr || ir_b(j + 5) != next ||
+     ir_a(j + 6) != ir_dst(i + 1) || ir_b(j + 6) != ir_dst(j + 5) ||
+     vr_read_mut(next) != 0 || get(VR_END_BASE + next) != j + 5 ||
+     get(VR_END_BASE + ir_dst(i + 1)) != j + 6 || get(VR_END_BASE + ir_dst(j + 5)) != j + 6 ||
      has_double_tether(i, ptr, cap) == 0 { return 0 }
   // The first successful check proves idx+1 cannot wrap. No effects
   // separate the two reads, and both lanes must fit before the load.
@@ -7867,12 +7887,12 @@ fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   emit_alu_rr(1, 0x39, 0, 2)
   emit_trap_jcc(0x03, trap)
   load_vr_to_gpr_copy(ptr, 0)
-  let dr = get(VR_REG_BASE + ir_dst(i + 6))
+  let dr = vr_location(ir_dst(j + 6))
   let target = result_reg(dr, 15)
   eb(0x66) emit_rex(0, target, 0, 0) eb2(0x0F, 0x10)
   eb(shl(target & 7, 3) | 4) eb(0xC8) // movupd xmm,[rax+rcx*8]
   spill_x64_vec(dr, target, 2)
-  return 1
+  return j + 7 - i
 }
 
 fn spill_x64_int(dr: i64, target: i64) -> i64 {
@@ -8692,7 +8712,8 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_MEM_BOUNDS {
       let consumed = emit_indexed_i64(i, n, trap2)
       if consumed != 0 { i = i + consumed continue }
-      if emit_double_pair(i, n, trap2) != 0 { i = i + 7 continue }
+      let pair = emit_double_pair(i, n, trap2)
+      if pair != 0 { i = i + pair continue }
       if aux == 0 {
         load_vr_to_gpr_copy(a, 0)
         load_vr_to_gpr_copy(b, 1)
@@ -8863,7 +8884,7 @@ fn parse_generic_params(out_base: i64) -> i64 {
       expect_ident() // optional trait bound ': Trait'
     }
     cnt = cnt + 1
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(62)
   return cnt
@@ -8895,7 +8916,7 @@ fn parse_enum_decl(is_exp: i64) -> i64 {
     let vb = EVAR_BASE + (vst + vc) * 4
     put(vb, eid) put(vb + 1, vsym) put(vb + 2, vc) put(vb + 3, vpty)
     vc = vc + 1
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   put(G_EVAR_CNT, vst + vc)
@@ -8939,7 +8960,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
       chk(pstart + pc < 512)
       put(TRAIT_PARAM_BASE + pstart + pc, pty)
       pc = pc + 1
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(41)
     put(G_TRAIT_PCNT, pstart + pc)
@@ -8949,7 +8970,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
     let mb = TRAITM_BASE + (mst + nm) * 8
     put(mb, tid) put(mb + 1, msym) put(mb + 2, rty) put(mb + 3, pstart) put(mb + 4, pc) put(mb + 5, has_self)
     nm = nm + 1
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   put(G_SELF_TY, saved_self)
@@ -9014,7 +9035,7 @@ fn parse_impl_body(first_sym: i64) -> i64 {
         put(FN_FPARAM_BASE + fp_start + fp_cnt, pty)
         fp_cnt = fp_cnt + 1
       }
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(41)
     put(FN_INST_BASE + fid * 8 + 1, bound_ok)
@@ -9148,7 +9169,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
       chk(fp_start + fp_cnt + nf <= 65536)
       while fi < nf { put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi)) fp_cnt = fp_cnt + 1 fi = fi + 1 }
     } else { put(FN_FPARAM_BASE + fp_start + fp_cnt, pty) fp_cnt = fp_cnt + 1 }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   put(38, fp_start + fp_cnt)
@@ -9253,7 +9274,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
       nf = nf + 1
     }
     put(b, fsym)
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   put(struct_entry(sid), sname)
@@ -9344,7 +9365,7 @@ fn parse_extern_header() -> i64 {
       put(FN_FPARAM_BASE + fp_start + fp_cnt, pty)
       fp_cnt = fp_cnt + 1
     }
-    if token_kind() == 44 { next_tok() }
+    optional_comma()
   }
   expect_ch(41)
   put(38, fp_start + fp_cnt)
@@ -9361,7 +9382,7 @@ fn parse_extern_header() -> i64 {
   put(fb + 8, sp_start)
   put(fb + 9, sp_cnt)
   put(fb + 2, 1)
-  if token_kind() == 59 { next_tok() }
+  optional_semicolon()
   return 0
 }
 
@@ -9556,7 +9577,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
         expect_ch(58)
         let pty = parse_type_expr()
         p_idx = bind_parameter(pname, pty, p_idx)
-        if token_kind() == 44 { next_tok() }
+        optional_comma()
       }
       expect_ch(124)
     }
@@ -9618,7 +9639,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
         chk(self_ty != 0 && short_name(pname) == 0x73656c66) // self
       }
       p_idx = bind_parameter(pname, pty, p_idx)
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(41)
     put(F_PARAM_CNT, p_idx)
@@ -9627,7 +9648,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
       expect_ch(OP_ARROW) owned_result()
       expect_ch(123) chk(is_kw(KW_RETURN) != 0) next_tok()
       parse_closure_literal(-1)
-      if token_kind() == 59 { next_tok() }
+      optional_semicolon()
       expect_ch(125)
     } else {
       if token_kind() == OP_ARROW {
@@ -11436,7 +11457,7 @@ fn parse_const_decl() -> i64 {
   } else {
     die()
   }
-  if token_kind() == 59 { next_tok() }
+  optional_semicolon()
   return 0
 }
 
@@ -11462,7 +11483,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
       chk(nested_type(pty) == 0 && pstart + pcnt < 2048)
       put(SVCM_PARAM_BASE + pstart + pcnt, pty)
       pcnt = pcnt + 1
-      if token_kind() == 44 { next_tok() }
+      optional_comma()
     }
     expect_ch(41)
     put(G_SVCM_PCNT, pstart + pcnt)
@@ -11478,7 +11499,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
     put(mb + 3, rty) put(mb + 4, pstart) put(mb + 5, pcnt)
     put(mb + 6, 0) put(mb + 7, 0)
     nm = nm + 1
-    if token_kind() == 44 || token_kind() == 59 { next_tok() }
+    optional_separator()
   }
   expect_ch(125)
   put(G_SVCM_CNT, mst + nm)
@@ -11817,17 +11838,17 @@ fn main() -> i64 {
   while token_kind() != TK_EOF {
     if is_kw(KW_PROGRAM) != 0 {
       next_tok()
-      if token_kind() == 59 { next_tok() }
+      optional_semicolon()
     } else if is_kw(KW_MODULE) != 0 {
       next_tok()
       put(G_MOD_SYM, expect_ident())
-      if token_kind() == 59 { next_tok() }
+      optional_semicolon()
     } else if is_kw(KW_IMPORT) != 0 {
       chk(tgt < 4)
       chk(c_abi == 0)
       next_tok()
       expect_ident()
-      if token_kind() == 59 { next_tok() }
+      optional_semicolon()
     } else if is_kw(KW_EXTERN) != 0 {
       let next = get(G_FN_CNT)
       chk(tgt < 4 || (tgt == 4 && allow_input != 0 && get(G_WASM_INPUT) == 0))

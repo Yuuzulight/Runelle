@@ -1,6 +1,6 @@
 # Runelle 2.0 / Stage-6 Standard Library Catalog (`stdlib/stage6/`)
 
-> **Catalog:** **94 modules** (`43,540` lines, `1,119` exported functions, `52` structs, `7` enums, `5` lexical services) across 11 domains.
+> **Catalog:** **96 modules** (`43,730` lines, `1,132` exported functions, `52` structs, `7` enums, `5` lexical services) across 11 domains.
 > **Architecture:** Pure Stage-6c/6d native Runelle modules compiled independently via content-hashed `RMI1` interfaces (`.rmi`) and linked solely with `runtime-stage6-vheap.c` and `libc.so.6`.
 > **Guarantees:** Zero Stage-4 legacy dependencies, zero LLVM/Node/Rust runtime overhead, 4-target cross-OS compilation (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`) with bit-identical AArch64 `.text` words, deterministic safety (`exit 2`) and arithmetic (`exit 3`) traps, and zero-leak 64-bit generational virtual heap discipline (`r6_vheap_live_handles() == 0`).
 
@@ -97,6 +97,8 @@ node --test tests/stage6-stdlib-catalog.test.js
 
 | File | Module | Key Types & Exported APIs | Highlights |
 | --- | --- | --- | --- |
+| `streams.runelle` | `s6_streams` | `stream_{open,seek,read,write_all,sync,close}`, `dir_snapshot`, `dir_entry`, `settings_patch` | [Binary streams and guarded settings updates](stage6-installed-io.md) |
+| `capture.runelle` | `s6_capture` | `capture_{run,status,stdout,stderr}` | [Timed child output and exit status](stage6-installed-io.md) |
 | `io.runelle` | `s6_io` | `io_{read_file,write_file,exists,mkdir,mtime_ns,env,println,eprintln,clock_ns,spawn_wait}` | Cross-OS file, environment, monotonic clock & subprocess I/O |
 | `path.runelle` | `s6_path` | `path_{is_abs,normalize,join,dirname,basename,ext}` | Pure lexical path manipulation & normalization |
 | `args.runelle` | `s6_args` | `args_{count,get,has_flag,get_opt,positional}` | CLI flag & positional argument parser over `r6_argc`/`r6_argv` |

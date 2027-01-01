@@ -1,0 +1,54 @@
+// Trusted child processes only. Arguments are NUL-separated bytes, with an
+// optional trailing NUL. Prefer an absolute executable path. The child
+// inherits the environment and working directory. No shell or sandbox.
+// Keep borrowed buffers stable during each call. Free each returned nonzero
+// handle separately, including empty output buffers and the record itself.
+module s6_capture
+
+extern fn r6_spawn_capture_timed(argv: Handle, ms: i64, cancel: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, index: u64) -> i64
+extern fn r6_get64(h: Handle, index: u64) -> i64
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_copy(dst: Handle, start: u64, src: Handle, offset: u64, n: u64) -> i64
+
+// Pass zero or a live atomic as cancel. A nonzero atomic requests cancellation.
+// Zero result means no record, including timeout, launch or output limit failure.
+export fn capture_run(argv: Handle, ms: i64, cancel: u64) -> Handle {
+  if u64(argv) == 0u64 || ms < 1 || ms > 86400000 { return Handle(0u64) }
+  let n = r6_len(argv)
+  if n == 0u64 || n > 65536u64 || r6_get8(argv,0u64) == 0 { return Handle(0u64) }
+  return r6_spawn_capture_timed(argv,ms,cancel)
+}
+
+// The two header words are low-eight-bit status and stdout length.
+// Validate both stream bounds before allocating or copying any output.
+export fn capture_status(record: Handle) -> i64 {
+  if u64(record) == 0u64 { return -1 }
+  let size = r6_len(record)
+  if size < 16u64 || size > 2097168u64 { return -1 }
+  let code = r6_get64(record,0u64)
+  let n = r6_get64(record,1u64)
+  if code < 0 || code > 255 || n < 0 || n > 1048576 { return -1 }
+  let rest = i64(size) - 16 - n
+  if rest < 0 || rest > 1048576 { return -1 }
+  return code
+}
+
+fn capture_part(record: Handle, error_stream: Bool) -> Handle {
+  if capture_status(record) < 0 { return Handle(0u64) }
+  let n = u64(r6_get64(record,1u64))
+  let start = if error_stream { 16u64 + n } else { 16u64 }
+  let count = if error_stream { r6_len(record) - start } else { n }
+  let part = r6_alloc(count)
+  r6_copy(part,0u64,record,start,count)
+  return part
+}
+
+export fn capture_stdout(record: Handle) -> Handle {
+  return capture_part(record,false)
+}
+
+export fn capture_stderr(record: Handle) -> Handle {
+  return capture_part(record,true)
+}
