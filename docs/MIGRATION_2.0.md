@@ -146,6 +146,25 @@ source again before an atomic rename per file. There is still a race between
 that check and rename. A later failure does not roll back earlier files.
 Native Windows writes are unavailable.
 
+### Preview one file in pure Stage-6 Runelle
+
+The optional `runelle2-migrate-core` is built from
+`tools/stage6/runelle2-migrate-core.runelle` and requires the Stage-6 stream
+ABI (`r6_file_open`, `r6_stream_read`, `r6_file_close`). It reads one trusted,
+stable UTF-8 file up to 16 MiB. The runtime follows normal host path and
+symlink rules. Preview prints the transformed bytes without inserting review
+comments. Review hints go to stderr. Direct output to a **different file**
+because a shell redirect to the input would truncate it before migration.
+
+```sh
+runelle2-migrate-core legacy.runelle > preview.runelle
+runelle2-migrate-core --check preview.runelle
+```
+
+Status 1 under `--check` means edits remain. Usage or input errors return 2.
+The core has no directory traversal, JSON, diff or write mode. Use the full
+migrator for those operations.
+
 ---
 
 ## 5. True Separate Compilation (`.rmi`), Native CLI & Incremental DAG
