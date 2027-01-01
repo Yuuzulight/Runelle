@@ -94,6 +94,54 @@ function extractTextSection(target, buf) {
   throw new Error(`Unsupported target ${target}`);
 }
 
+// Decode only the emitted predicated shared-memory reduction. All input
+// products below are small integers so the independent sum is exact in f32.
+function checkDotReduction(ptx) {
+  const lines = ptx.trim().split('\n').map(line => line.trim());
+  const start = lines.indexOf('bar.sync 0;');
+  assert.ok(start > 0);
+  assert.equal(lines[start - 1], 'st.shared.f32 [%rd7], %f1;');
+  const rounds = [];
+  let pc = start + 1;
+  while (lines[pc]?.startsWith('setp.lt.u32')) {
+    const [, limit] = /^setp\.lt\.u32 %p1, %r2, (\d+);$/.exec(lines[pc++]);
+    const [, stride] = /^add\.u32 %r7, %r2, (\d+);$/.exec(lines[pc++]);
+    assert.equal(lines[pc++], 'setp.lt.and.u32 %p2, %r7, %r4, %p1;');
+    const [, offset] = /^@%p2 ld\.shared\.f32 %f4, \[%rd7\+(\d+)\];$/.exec(lines[pc++]);
+    assert.equal(lines[pc++], '@%p2 add.rn.f32 %f1, %f1, %f4;');
+    assert.equal(lines[pc++], '@%p2 st.shared.f32 [%rd7], %f1;');
+    assert.equal(lines[pc++], 'bar.sync 0;');
+    rounds.push({limit: Number(limit), stride: Number(stride), partner: Number(offset) / 4});
+  }
+  assert.equal(rounds.length, 8);
+  assert.equal(lines[pc++], 'setp.ne.u32 %p2, %r2, 0;');
+  assert.equal(lines[pc++], '@%p2 bra L_DONE;');
+  assert.equal(lines[pc++], 'mul.wide.u32 %rd9, %r3, 4;');
+  assert.equal(lines[pc++], 'add.s64 %rd3, %rd3, %rd9;');
+  assert.equal(lines[pc], 'st.global.f32 [%rd3], %f1;');
+
+  for (let width = 1; width <= 256; width++) {
+    for (const valid of [0, Math.floor(width / 2), width - 1, width]) {
+      const shared = new Float32Array(width);
+      let expected = 0;
+      for (let i = 0; i < valid; i++) {
+        shared[i] = (i - 17) * (1 + i % 7);
+        expected += shared[i];
+      }
+      for (const {limit, stride, partner} of rounds) {
+        for (let lane = 0; lane < width; lane++) {
+          if (lane < limit && lane + stride < width) {
+            const src = lane + partner;
+            assert.ok(Number.isInteger(src) && src >= limit && src < width);
+            shared[lane] += shared[src];
+          }
+        }
+      }
+      assert.equal(shared[0], expected, 'width=' + width + ', valid=' + valid);
+    }
+  }
+}
+
 test('Runelle Stage-6 Wave-7E: Wasm 1.0 binary emitter, GPU WGSL/PTX emitter & Cross-OS binary/RMI inspector', { skip: SKIP, timeout: 180000 }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-s6-backends-'));
   fs.mkdirSync(OUT_BACKENDS_DIR, { recursive: true });
@@ -390,6 +438,20 @@ fn main() -> i64 {
       assert.match(gemm, /var<storage, read_write>/);
       assert.match(gemm, /workgroupBarrier\(\);/);
 
+      // A select around a storage read would still evaluate both branches.
+      assert.match(gemm, /dims\.k \/ tile \+ select\(0u, 1u, dims\.k % tile != 0u\)/);
+      assert.equal(gemm.match(/mat_[ab]\[/g).length, 2);
+      assert.ok(gemm.includes(`    tile_a[slot] = 0.0;
+    if (row < dims.m && a_col < dims.k) {
+      tile_a[slot] = mat_a[row * dims.k + a_col];
+    }
+    tile_b[slot] = 0.0;
+    if (b_row < dims.k && col < dims.n) {
+      tile_b[slot] = mat_b[b_row * dims.n + col];
+    }
+    workgroupBarrier();`));
+      assert.equal(gemm.match(/workgroupBarrier\(\);/g).length, 2);
+
       const ptxAdd = fs.readFileSync(ptxVecAddPath, 'utf8');
       assert.match(ptxAdd, /\.version 8\.0/);
       assert.match(ptxAdd, /\.target sm_80/);
@@ -405,6 +467,9 @@ fn main() -> i64 {
       assert.match(ptxDot, /\.shared \.align 4 \.f32 smem\[256\];/);
       assert.match(ptxDot, /fma\.rn\.f32/);
       assert.match(ptxDot, /bar\.sync 0;/);
+      assert.match(ptxDot, /setp\.gt\.u32 %p1, %r4, 256;\s+@%p1 bra L_DONE;/);
+      assert.match(ptxDot, /mov\.f32 %f1, 0f00000000;\s+setp\.ge\.u32 %p1, %r5, %r1;\s+@%p1 bra L_STORE_SMEM;/);
+      checkDotReduction(ptxDot);
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
