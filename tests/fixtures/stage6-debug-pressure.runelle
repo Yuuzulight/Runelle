@@ -1,0 +1,15 @@
+program
+fn id(x:i64) -> i64 { return x + 1 }
+fn many(n:i64) -> i64 {
+  let a = id(n)
+  let b = id(a)
+  let c = id(b)
+  let d = id(c)
+  let e = id(d)
+  let f = id(e)
+  let g = id(f)
+  let h = id(g)
+  let i = id(h)
+  return a+b+c+d+e+f+g+h+i
+}
+fn main() -> i64 { return many(0) - 45 }
