@@ -58,7 +58,29 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
-def build(work, target, cores):
+def registry(work, target, compiler, destination, transport):
+    """Build a private TLS-enabled runtime only for the selected companion."""
+    source = TOOLS / 'registry'
+    def run(*args):
+        subprocess.run(args, cwd=work, check=True, timeout=180)
+
+    run(compiler, source / 'runelle2-registry.runelle', '--target', target, '-o', 'registry.o')
+    tls = transport == 'runtime'
+    flags = [] if target == 'arm64-macho' else ['-Wl,-z,noexecstack,-z,relro,-z,now']
+    includes = []
+    for var in (['OPENSSL_ROOT_DIR'] if tls else ['OPENSSL_ROOT_DIR', 'CURL_ROOT_DIR']):
+        if os.getenv(var):
+            root = Path(os.environ[var]).resolve(strict=True)
+            includes += ['-I', root/'include']
+            flags += ['-L', root/'lib', '-Xlinker', '-rpath', '-Xlinker', root/'lib']
+    run('cc', '-std=c11', '-O2', *includes, *(['-DR6_OPENSSL'] if tls else []),
+        '-c', 'runtime.c', '-o', 'registry-runtime.o')
+    run('c++', '-std=c++17', '-O2', *includes, *(['-DRN_RUNTIME_TLS'] if tls else []),
+        source/'client.cpp', 'registry.o', 'registry-runtime.o', *flags,
+        '-lssl' if tls else '-lcurl', '-lcrypto', '-o', destination)
+
+
+def build(work, target, cores, transport=None):
     image = work / 'image'
     bin_dir = image / 'bin'
     bin_dir.mkdir(parents=True)
@@ -163,6 +185,8 @@ def build(work, target, cores):
         else:
             run('c++', '-std=c++17', '-O2', src, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
+    if transport:
+        registry(work, target, compiler, bin_dir / 'runelle2-registry', transport)
     sums = [digest(p) + '  ' + p.relative_to(image).as_posix() + '\n'
             for p in sorted(image.rglob('*')) if p.is_file()]
     (image / 'SHA256SUMS').write_bytes(''.join(sums).encode())
@@ -173,7 +197,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('prefix', type=Path)
     parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
+    parser.add_argument('--registry', choices=('curl', 'runtime'), help='install the optional POSIX signed registry client')
     args = parser.parse_args()
+    if WIN and args.registry:
+        parser.error('registry installation requires a POSIX store with atomic directory exchange')
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
         parser.error('refusing existing prefix')
@@ -182,7 +209,7 @@ def main():
         parser.error('install outside the kit')
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=prefix.parent) as tmp:
-        image = build(Path(tmp), target, args.with_cores)
+        image = build(Path(tmp), target, args.with_cores, args.registry)
         # Claim the destination exclusively, even if another installer raced us.
         prefix.mkdir()
         try:

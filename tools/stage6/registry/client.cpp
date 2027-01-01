@@ -10,6 +10,9 @@
 #include <iostream>
 #include <set>
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <stdio.h> // renamex_np and RENAME_SWAP
+#endif
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>

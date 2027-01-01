@@ -71,7 +71,7 @@ rn::Deps edges(const Files& files) {
 // cached archives. Keep the old tree, including any links, entirely untouched.
 void repair_generation(const fs::path& generation,const Pins& pins,const Keys& keys,
                        const std::map<string,string>& archives) {
-#if defined(__linux__) && defined(RENAME_EXCHANGE)
+#if (defined(__linux__) && defined(RENAME_EXCHANGE)) || (defined(__APPLE__) && defined(RENAME_SWAP))
     const auto base=generation.parent_path();
     auto pattern=(base/".quarantine-XXXXXX").string();
     check(mkdtemp(pattern.data())!=nullptr,"cannot stage graph repair");
@@ -87,8 +87,13 @@ void repair_generation(const fs::path& generation,const Pins& pins,const Keys& k
         sync_dir(replacement);
         for (const auto& entry:pins) if (entry.second.active) fresh(entry.second.selected);
         // No two-rename fallback: never expose a missing or mixed generation.
+#ifdef __APPLE__
+        check(renamex_np(replacement.c_str(),generation.c_str(),RENAME_SWAP)==0,
+              "atomic graph repair unavailable");
+#else
         check(renameat2(AT_FDCWD,replacement.c_str(),AT_FDCWD,generation.c_str(),
                         RENAME_EXCHANGE)==0,"atomic graph repair unavailable");
+#endif
     } catch (...) {
         // Before the exchange, only our own newly created files live here.
         std::error_code ignored;
