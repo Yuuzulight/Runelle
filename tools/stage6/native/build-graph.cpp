@@ -19,10 +19,19 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace std;
@@ -30,17 +39,61 @@ using Args = vector<string>;
 
 namespace {
 [[noreturn]] void fail(const string &reason) { throw runtime_error(reason); }
+
+#if defined(_WIN32) && defined(_M_X64)
+constexpr auto hostTarget = "win64-coff";
+#elif defined(__APPLE__) && defined(__aarch64__)
+constexpr auto hostTarget = "arm64-macho";
+#elif defined(__linux__) && defined(__aarch64__)
+constexpr auto hostTarget = "arm64-elf";
+#elif defined(__linux__) && defined(__x86_64__)
+constexpr auto hostTarget = "x64-elf";
+#else
+#error Unsupported Stage-6 graph host
+#endif
+
+fs::path binDir() {
+#ifdef _WIN32
+    wstring path(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!n || n >= path.size()) fail("Cannot locate executable");
+    path.resize(n);
+    return fs::path(path).parent_path();
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    string path(size, '\0');
+    if (!size || _NSGetExecutablePath(path.data(), &size)) fail("Cannot locate executable");
+    return fs::canonical(path.c_str()).parent_path();
+#else
+    return fs::read_symlink("/proc/self/exe").parent_path();
+#endif
+}
+
+bool executable(const string &file) {
+#ifdef _WIN32
+    return fs::is_regular_file(fs::u8path(file));
+#else
+    return fs::is_regular_file(file) && access(file.c_str(), X_OK) == 0;
+#endif
+}
+
 string env(const char *name, string fallback = {}) {
+#ifdef _WIN32
+    auto value = _wgetenv(fs::u8path(name).c_str());
+    return value && *value ? fs::path(value).u8string() : fallback;
+#else
     auto value = getenv(name);
     return value && *value ? value : fallback;
+#endif
 }
 string absolutePath(const string &s) {
     if (s.empty() || s.find('\0') != string::npos) fail("Expected a nonempty path");
-    return fs::absolute(s).lexically_normal().string();
+    return fs::absolute(fs::u8path(s)).lexically_normal().u8string();
 }
 string readFile(const string &path) {
-    if (!fs::is_regular_file(path)) fail("Missing or non-regular file: " + path);
-    ifstream file(path, ios::binary);
+    if (!fs::is_regular_file(fs::u8path(path))) fail("Missing or non-regular file: " + path);
+    ifstream file(fs::u8path(path), ios::binary);
     if (!file) fail("Cannot open " + path);
     file.exceptions(ios::badbit);
     return string(istreambuf_iterator<char>(file), {});
@@ -91,7 +144,7 @@ string sha256(string bytes) {
 }
 
 bool matches(const string &file, const string &digest) {
-    return digest.size() == 64 && fs::is_regular_file(fs::symlink_status(file)) &&
+    return digest.size() == 64 && fs::is_regular_file(fs::symlink_status(fs::u8path(file))) &&
            sha256(readFile(file)) == digest;
 }
 
@@ -117,25 +170,123 @@ string rmiHash(const string &text) {
 
 struct Temp {
     string path;
-    explicit Temp(string prefix) : path(prefix + ".tmp.XXXXXX") {
+    explicit Temp(const string &prefix) {
+#ifdef _WIN32
+        static unsigned sequence;
+        for (int i = 0; i < 256; ++i) {
+            path = prefix + ".tmp." + to_string(GetCurrentProcessId()) + "." + to_string(++sequence);
+            HANDLE file = CreateFileW(fs::u8path(path).c_str(), GENERIC_WRITE, 0, nullptr,
+                                      CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                return;
+            }
+            if (GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+        fail("Cannot create temporary file for " + prefix);
+#else
+        path = prefix + ".tmp.XXXXXX";
         int fd = mkstemp(path.data());
         if (fd < 0) fail("Cannot create temporary file for " + prefix);
         close(fd);
+#endif
     }
-    ~Temp() { if (!path.empty()) unlink(path.c_str()); }
+    ~Temp() {
+        error_code ec;
+        if (!path.empty()) fs::remove(fs::u8path(path), ec);
+    }
     void write(const string &s) {
         ofstream stream;
         stream.exceptions(ios::badbit | ios::failbit);
-        stream.open(path, ios::binary);
+        stream.open(fs::u8path(path), ios::binary);
         stream << s;
         stream.close();
     }
     void commit(const string &destination) {
-        fs::rename(path, destination);
+        fs::rename(fs::u8path(path), fs::u8path(destination));
         path.clear();
     }
 };
 
+#ifdef _WIN32
+struct OwnedHandle {
+    HANDLE value;
+    ~OwnedHandle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+};
+
+// Quote one argv element for the MSVC CRT. In particular, double backslashes
+// before the closing quote, including a directory path's final separator.
+wstring quoteWin(const string &s) {
+    wstring result = L"\"";
+    size_t slashes = 0;
+    auto text = fs::u8path(s).wstring();
+    for (wchar_t c : text) {
+        if (c == L'\\') {
+            ++slashes;
+            continue;
+        }
+        result.append(c == L'"' ? 2*slashes+1 : slashes, L'\\');
+        slashes = 0;
+        result += c;
+    }
+    result.append(2*slashes, L'\\');
+    return result + L"\"";
+}
+
+void invoke(const Args &args, const string &label, const string &input = "",
+            const string &output = "") {
+    // Resolve a bare tool only in PATH, never implicitly in the working tree.
+    fs::path tool = fs::u8path(args.front());
+    if (!tool.has_parent_path()) {
+        auto search = _wgetenv(L"PATH");
+        if (!search || !*search) fail(label + " failed: no tool PATH");
+        wstring resolved(32768, L'\0');
+        DWORD length = SearchPathW(search, tool.c_str(), L".exe",
+                                   DWORD(resolved.size()), resolved.data(), nullptr);
+        if (!length || length >= resolved.size()) fail(label + " failed: missing " + args.front());
+        resolved.resize(length);
+        tool = resolved;
+    }
+    wstring command;
+    for (auto &value : args) {
+        if (!command.empty()) command += L" ";
+        command += quoteWin(value);
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    auto redirect = [&](const string &name, DWORD accessMode) {
+        fs::path path = name.empty() ? fs::path(L"NUL") : fs::u8path(name);
+        HANDLE h = CreateFileW(path.c_str(), accessMode, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) fail("Cannot redirect " + name);
+        return h;
+    };
+    OwnedHandle in{redirect(input, GENERIC_READ)}, out{redirect(output, GENERIC_WRITE)};
+    HANDLE err = nullptr;
+    HANDLE self = GetCurrentProcess();
+    if (!DuplicateHandle(self, GetStdHandle(STD_ERROR_HANDLE), self, &err,
+                         0, TRUE, DUPLICATE_SAME_ACCESS))
+        err = redirect("", GENERIC_WRITE);
+    OwnedHandle errorStream{err};
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = in.value;
+    startup.hStdOutput = out.value;
+    startup.hStdError = err;
+    PROCESS_INFORMATION info{};
+    if (!CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                        nullptr, &startup, &info))
+        fail(label + " failed: cannot launch " + args.front());
+    OwnedHandle process{info.hProcess}, threadHandle{info.hThread};
+    if (WaitForSingleObject(process.value, 120000) != WAIT_OBJECT_0) {
+        TerminateProcess(process.value, 1);
+        WaitForSingleObject(process.value, 5000);
+        fail(label + " timed out");
+    }
+    DWORD status;
+    if (!GetExitCodeProcess(process.value, &status) || status) fail(label + " failed");
+}
+#else
 void invoke(const Args &args, const string &label, const string &input = "/dev/null",
             const string &output = "/dev/null") {
     vector<char *> argv;
@@ -171,6 +322,8 @@ void invoke(const Args &args, const string &label, const string &input = "/dev/n
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail(label + " failed");
 }
 
+#endif
+
 string field(const J &j, const string &key, string fallback = {}) {
     if (j[key].tag == 'z') return fallback;
     if (j[key].tag != 's' || j[key].str.find('\0') != string::npos)
@@ -199,6 +352,10 @@ struct Project {
         if (m.name.empty() || m.name == "." || m.name == ".." ||
             m.name.find_first_of("/\\") != string::npos || m.name.find('\0') != string::npos)
             fail("Invalid module name: " + m.name);
+#ifdef _WIN32
+        if (m.name.find_first_of(":<>|?*\"") != string::npos)
+            fail("Invalid Windows module name: " + m.name);
+#endif
         if (modules.count(m.name)) fail("Duplicate module name: " + m.name);
         if (names.size() >= 1024) fail("Too many modules (maximum 1024)");
         names.push_back(m.name);
@@ -206,19 +363,19 @@ struct Project {
     }
     void load() {
         manifest = absolutePath(manifest.empty() ? "runelle2.json" : manifest);
-        fs::path dir = fs::path(manifest).parent_path();
+        fs::path dir = fs::u8path(manifest).parent_path();
         const J root = J::parse(readFile(manifest));
         if (target.empty()) target = field(root, "target");
         if (entry.empty()) entry = field(root, "entry");
-        if (cache.empty()) cache = (dir / field(root, "cacheDir", ".runelle-cache")).string();
-        if (out.empty() && !field(root, "out").empty()) out = (dir / field(root, "out")).string();
+        if (cache.empty()) cache = (dir / fs::u8path(field(root, "cacheDir", ".runelle-cache"))).u8string();
+        if (out.empty() && !field(root, "out").empty()) out = (dir / fs::u8path(field(root, "out"))).u8string();
         compat = compat || flag(root, "stage4Compat");
         auto fromJson = [&](string name, const J &row) {
             Module m;
             m.name = name;
             string file = field(row, "src");
             if (file.empty()) fail("Missing src for module " + name);
-            m.source = absolutePath((dir / file).string());
+            m.source = absolutePath((dir / fs::u8path(file)).u8string());
             m.lib = flag(row, "lib", !(name == entry || flag(row, "entry")));
             if (row["deps"].tag != 'z' && row["deps"].tag != 'a') fail("Expected deps array");
             for (const J &dep : row["deps"].arr) {
@@ -309,38 +466,61 @@ struct Project {
             else if (a == "--compile-only") compileOnly = true;
             else if (a == "--json") json = true;
             else if (!a.empty() && a[0] != '-' && manifest.empty())
-                manifest = fs::path(a).extension() == ".json" ? a : a + "/runelle2.json";
+                manifest = fs::u8path(a).extension() == ".json" ? a : a + "/runelle2.json";
             else fail("Unknown option: " + a);
         }
         if (names.empty()) load();
         else if (!entry.empty() && modules.count(entry)) modules.at(entry).lib = false;
         if (!entry.empty() && !modules.count(entry)) fail("Unknown entry module: " + entry);
-        if (target.empty() || target == "linux-x64") target = "x64-elf";
+        if (target.empty()) target = hostTarget;
+        if (target == "linux-x64") target = "x64-elf";
         if (target != "x64-elf" && target != "arm64-elf" &&
             target != "arm64-macho" && target != "win64-coff") fail("Unsupported target: " + target);
         sortModules();
         cache = absolutePath(cache.empty() ? ".runelle-cache" : cache);
         if (!out.empty()) out = absolutePath(out);
+        auto bin = binDir();
+#ifdef _WIN32
+        if (cc.empty()) cc = env("RUNELLE_CC", "link.exe");
+        const char *rc4name = "rc4opt_3.exe", *rc6name = "rc6_3.exe";
+#else
         if (cc.empty()) cc = env("RUNELLE_CC", "cc");
-        auto bin = fs::read_symlink("/proc/self/exe").parent_path();
+        const char *rc4name = "rc4opt_3", *rc6name = "rc6_3";
+#endif
         if (compat) {
-            compiler = rc4.empty() ? env("RUNELLE_RC4", bin / "rc4opt_3") : rc4;
-            runtime = env("RUNELLE_RT4", bin / "runtime-stage4.o");
+            compiler = rc4.empty() ? env("RUNELLE_RC4", (bin / rc4name).u8string()) : rc4;
+            runtime = env("RUNELLE_RT4", (bin / "runtime-stage4.o").u8string());
         } else {
-            compiler = rc6.empty() ? env("RUNELLE_RC6", bin / "rc6_3") : rc6;
+            compiler = rc6.empty() ? env("RUNELLE_RC6", (bin / rc6name).u8string()) : rc6;
             if (runtime.empty()) {
-                fs::path sibling = fs::path(compiler).parent_path() / "runtime-stage6-vheap.o";
-                runtime = env("RUNELLE_RT6", fs::exists(sibling) ? sibling : bin / sibling.filename());
+                fs::path sibling = fs::u8path(compiler).parent_path() / "runtime-stage6-vheap.o";
+                runtime = env("RUNELLE_RT6", (fs::exists(sibling) ? sibling : bin / sibling.filename()).u8string());
             }
         }
         compiler = absolutePath(compiler);
         runtime = absolutePath(runtime);
-        if (!fs::is_regular_file(compiler) || access(compiler.c_str(), X_OK))
+        if (!executable(compiler))
             fail("Compiler not found: " + compiler + (compat ? " (pass --rc4)" : " (pass --rc6)"));
     }
 };
 
 struct CacheLock {
+#ifdef _WIN32
+    HANDLE lock;
+    explicit CacheLock(const string &dir) {
+        fs::create_directories(fs::u8path(dir));
+        auto name = fs::u8path(dir) / ".graph.lock";
+        for (int attempt = 0; attempt < 1200; ++attempt) {
+            lock = CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                               FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (lock != INVALID_HANDLE_VALUE) return;
+            if (GetLastError() != ERROR_SHARING_VIOLATION) break;
+            Sleep(100);
+        }
+        fail("Cannot lock cache directory: " + dir);
+    }
+    ~CacheLock() { CloseHandle(lock); }
+#else
     int fd;
     explicit CacheLock(const string &dir) {
         fs::create_directories(dir);
@@ -348,6 +528,7 @@ struct CacheLock {
         if (fd < 0 || flock(fd, LOCK_EX) < 0) fail("Cannot lock cache directory: " + dir);
     }
     ~CacheLock() { close(fd); }
+#endif
 };
 
 struct Build {
@@ -369,7 +550,7 @@ struct Build {
     }
 
     J previous() const {
-        if (!fs::is_regular_file(fs::symlink_status(cacheFile))) return J();
+        if (!fs::is_regular_file(fs::symlink_status(fs::u8path(cacheFile)))) return J();
         try {
             const J old = J::parse(readFile(cacheFile));
             if (old["version"].integer() == 1 && old["target"].str == p.target &&
@@ -418,7 +599,7 @@ struct Build {
             auto text = readFile(newRmi.path);
             hash = rmiHash(text);
             rmiSha = sha256(move(text));
-            if (!fs::file_size(newObj.path)) fail("Compiler produced no object: " + m.name);
+            if (!fs::file_size(fs::u8path(newObj.path))) fail("Compiler produced no object: " + m.name);
             objectSha = sha256(readFile(newObj.path));
             if (sha256(readFile(m.source)) != sourceSha) fail("Source changed during compilation: " + m.name);
             newObj.commit(obj);
@@ -462,7 +643,7 @@ struct Build {
             Temp input(obj), output(obj);
             input.write(text);
             invoke({p.compiler}, "Stage-4 compat compilation", input.path, output.path);
-            if (!fs::file_size(output.path)) fail("Empty Stage-4 object");
+            if (!fs::file_size(fs::u8path(output.path))) fail("Empty Stage-4 object");
             output.commit(obj);
         }
         string objectSha = sha256(readFile(obj));
@@ -477,24 +658,40 @@ struct Build {
 
     void link(const J &prev) {
         next["link"] = J();
-        if (p.out.empty() || p.compileOnly || objects.empty() || p.target != "x64-elf") return;
-        if (!fs::is_regular_file(p.runtime)) fail("Runtime object not found: " + p.runtime);
+        if (p.out.empty() || p.compileOnly || objects.empty() || p.target != hostTarget) return;
+        if (!fs::is_regular_file(fs::u8path(p.runtime))) fail("Runtime object not found: " + p.runtime);
         string runtimeSha = sha256(readFile(p.runtime));
-        Args args{p.cc,"-no-pie"};
+        Args args{p.cc};
+#ifdef _WIN32
+        args.insert(args.end(), {"/nologo","/INCREMENTAL:NO","/Brepro"});
+#elif defined(__linux__)
+        args.push_back("-no-pie");
+#endif
         args.insert(args.end(), objects.begin(), objects.end());
         args.insert(args.end(), libraries.rbegin(), libraries.rend());
-        args.insert(args.end(), {p.runtime,"-Wl,-z,noexecstack"});
+        args.push_back(p.runtime);
+#ifdef _WIN32
+        args.push_back("kernel32.lib");
+#elif defined(__APPLE__)
+        args.push_back("-Wl,-no_uuid");
+#elif defined(__linux__)
+        args.push_back("-Wl,-z,noexecstack");
+#endif
         J linkOrder = J::array();
         for (auto &arg : args) linkOrder.arr.emplace_back(arg);
         bool skip = prev["out"].str == p.out && prev["runtime_sha256"].str == runtimeSha &&
             prev["obj_sha256s"].dump() == hashes.dump() && prev["args"].dump() == linkOrder.dump() &&
-            matches(p.out, prev["out_sha256"].str) && access(p.out.c_str(), X_OK) == 0;
+            matches(p.out, prev["out_sha256"].str) && executable(p.out);
         if (!skip) {
-            fs::create_directories(fs::path(p.out).parent_path());
+            fs::create_directories(fs::u8path(p.out).parent_path());
             Temp tmp(p.out);
+#ifdef _WIN32
+            args.push_back("/OUT:" + tmp.path);
+#else
             args.insert(args.end(), {"-o",tmp.path});
+#endif
             invoke(args, "Linking " + p.out);
-            if (!fs::file_size(tmp.path) || access(tmp.path.c_str(), X_OK))
+            if (!fs::file_size(fs::u8path(tmp.path)) || !executable(tmp.path))
                 fail("Linker produced no executable: " + p.out);
             tmp.commit(p.out);
             result["relinked"] = true;
@@ -510,23 +707,35 @@ struct Build {
 
     void run() {
         // Detect accidental input/output aliases before creating any artifacts.
-        set<fs::path> used;
-        auto reserve = [&](const string &file) {
-            if (!used.insert(fs::weakly_canonical(file)).second) fail("Conflicting output path: " + file);
+        set<string> used;
+        auto key = [](const string &file) {
+            auto name = fs::weakly_canonical(fs::u8path(file)).generic_u8string();
+#if defined(_WIN32) || defined(__APPLE__)
+            // Conservatively reject ASCII case-only aliases even when a
+            // particular volume has case sensitivity enabled.
+            for (char &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+#endif
+            return name;
         };
-        for (auto &kv : p.modules) used.insert(fs::weakly_canonical(kv.second.source));
+        auto reserve = [&](const string &file) {
+            if (!used.insert(key(file)).second) fail("Conflicting output path: " + file);
+        };
+        for (auto &kv : p.modules) used.insert(key(kv.second.source));
         for (auto &file : {p.manifest, p.compiler, p.runtime})
-            if (!file.empty()) used.insert(fs::weakly_canonical(file));
+            if (!file.empty()) used.insert(key(file));
+#ifdef _WIN32
+        reserve(p.cache + "/.graph.lock");
+#endif
         reserve(cacheFile);
-        if (!p.out.empty() && !p.compileOnly && p.target == "x64-elf") reserve(p.out);
+        if (!p.out.empty() && !p.compileOnly && p.target == hostTarget) reserve(p.out);
         if (p.compat) reserve(dir + "combined" + ext);
         else for (auto &name : p.order) {
             reserve(dir + name + ext);
             reserve(dir + name + ".rmi");
         }
         CacheLock lock(p.cache);
-        fs::create_directories(dir);
-        if (fs::canonical(dir) != fs::canonical(p.cache) /
+        fs::create_directories(fs::u8path(dir));
+        if (fs::canonical(fs::u8path(dir)) != fs::canonical(fs::u8path(p.cache)) /
                 (p.compat ? "stage4-compat/" + p.target : p.target))
             fail("Unexpected cache subdirectory link");
         const J old = previous();
@@ -548,10 +757,24 @@ struct Build {
 };
 }
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t **wideArgs) {
+#else
 int main(int argc, char **argv) {
+#endif
     try {
+#ifdef _WIN32
+        Args args;
+        for (int i = 0; i < argc; ++i) args.push_back(fs::path(wideArgs[i]).u8string());
+        vector<char *> argv;
+        for (auto &s : args) argv.push_back(s.data());
+#endif
         Project project;
+#ifdef _WIN32
+        project.parse(argc, argv.data());
+#else
         project.parse(argc, argv);
+#endif
         Build(project).run();
         return 0;
     } catch (const exception &err) {

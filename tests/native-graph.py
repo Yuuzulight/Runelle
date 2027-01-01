@@ -1,21 +1,44 @@
 """Run against a staged installation: python3 tests/native-graph.py PREFIX/bin."""
 import hashlib
 import json
+import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise SystemExit("assertions required")
+
 BIN = Path(sys.argv[1]).resolve()
+WIN = os.name == "nt"
+MAC = sys.platform == "darwin"
+SUFFIX = ".exe" if WIN else ""
+TARGET = ("win64-coff" if WIN else "arm64-macho" if MAC else
+          "arm64-elf" if platform.machine().lower() == "aarch64" else "x64-elf")
+COMPILER = BIN / ("rc6_3" + SUFFIX)
 # Make even a PATH-based fallback to Node impossible. cc needs as and ld.
 with tempfile.TemporaryDirectory(prefix="Runelle graph ") as root:
     work = Path(root)
     tools = work / "toolchain"
     tools.mkdir()
-    for name in ("cc", "as", "ld"):
-        (tools / name).symlink_to(shutil.which(name))
     env = {"LC_ALL": "C", "PATH": str(tools)}
+    if WIN:
+        for key in ("SystemRoot", "TEMP", "TMP", "LIB", "LIBPATH"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        # Run from an x64 Native Tools prompt with the Windows SDK selected.
+        linker = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostx64/x64/link.exe"
+        assert linker.exists()
+        env["PATH"] = os.pathsep.join([str(linker.parent), str(Path(env["SystemRoot"]) / "System32")])
+    elif MAC:
+        # Apple's compiler driver locates the SDK using xcrun.
+        env["PATH"] = "/usr/bin:/bin"
+    else:
+        for name in ("cc", "as", "ld"):
+            (tools / name).symlink_to(shutil.which(name))
     assert shutil.which("node", path=env["PATH"]) is None
 
     def run(*args, error=None):
@@ -28,20 +51,21 @@ with tempfile.TemporaryDirectory(prefix="Runelle graph ") as root:
         return proc.stdout
 
     def graph(*args, error=None):
-        output = run(BIN / "runelle2-graph", "--json", *args, error=error)
+        output = run(BIN / ("runelle2-graph" + SUFFIX), "--json", *args, error=error)
         if error is None:
             return json.loads(output)
 
     def digest(path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
-    project = work / "data (é)"
+    project = work / ("data (x)" if WIN else "data (é)")
     project.mkdir()
     base = project / "base source.runelle"
     mid = project / "mid.runelle"
     app = project / "app.runelle"
     manifest = project / "runelle2.json"
-    exe = project / "build" / "my app"
+    output = "build/my app" + SUFFIX
+    exe = project / output
 
     def source(addend, abi=False):
         base.write_text(
@@ -58,22 +82,23 @@ with tempfile.TemporaryDirectory(prefix="Runelle graph ") as root:
     modules = {"app": {"src": app.name, "deps": ["mid"]},
                "mid": {"src": mid.name, "deps": ["base"]},
                "base": {"src": base.name}}
-    manifest.write_text(json.dumps({"modules": modules, "entry": "app", "out": "build/my app"}))
+    manifest.write_text(json.dumps({"modules": modules, "entry": "app", "out": output}))
     cold = graph("--project", project)
+    assert cold["target"] == TARGET
     assert cold["order"] == cold["compiled"] == ["base", "mid", "app"]
     assert cold["relinked"] and run(exe) == "30\n"
     cache = Path(cold["cacheFile"])
     saved = json.loads(cache.read_text())
-    assert saved["compiler_sha256"] == digest(BIN / "rc6_3")
+    assert saved["compiler_sha256"] == digest(COMPILER)
     assert saved["link"]["runtime_sha256"] == digest(BIN / "runtime-stage6-vheap.o")
     assert saved["modules"]["base"]["source_sha256"] == digest(base)
     rmi = Path(cold["rmis"]["base"])
     rmi_hash = rmi.read_text().splitlines()[1].split()[1]
     assert saved["modules"]["mid"]["dep_rmi_hashes"] == {"base": rmi_hash}
     assert saved["modules"]["app"]["dep_rmi_hashes"]["base"] == rmi_hash
-    cli = BIN / "runelle2"
+    cli = BIN / ("runelle2" + SUFFIX)
     if not cli.exists():
-        cli = BIN / "runelle2-cli"
+        cli = BIN / ("runelle2-cli" + SUFFIX)
     assert run(cli, "rmi-hash", rmi).strip() == rmi_hash
     before = digest(cache)
     noop = json.loads(run(cli, "build-graph", "--json", "-m", manifest))
@@ -99,7 +124,11 @@ with tempfile.TemporaryDirectory(prefix="Runelle graph ") as root:
     assert graph(project)["compiled"] == ["mid"]
     exe.write_bytes(b"junk")
     repaired = graph(project)
-    assert not repaired["compiled"] and repaired["relinked"] and digest(exe) == initial
+    assert not repaired["compiled"] and repaired["relinked"]
+    assert run(exe) == "125\n"
+    if not WIN and not MAC:
+        assert digest(exe) == initial
+    initial = digest(exe)
     before = digest(cache)
     base.write_text("module base\nexport fn\n")
     graph(project, error="Compilation of base failed")
@@ -125,14 +154,15 @@ with tempfile.TemporaryDirectory(prefix="Runelle graph ") as root:
 
     # Switch manifest representation and exercise explicit cross-target flags.
     listing = [dict(name=k, **v) for k, v in modules.items()]
-    manifest.write_text(json.dumps({"modules": listing, "entry": "app", "out": "build/my app"}))
+    manifest.write_text(json.dumps({"modules": listing, "entry": "app", "out": output}))
     assert not graph(project)["compiled"]
-    for target, offset, magic in [("win64-coff", 0, b"\x64\x86"),
+    for target, offset, magic in [("x64-elf", 18, b"\x3e\x00"),
+                                  ("win64-coff", 0, b"\x64\x86"),
                                   ("arm64-elf", 18, b"\xb7\x00"),
                                   ("arm64-macho", 0, b"\xcf\xfa\xed\xfe")]:
         args = ["--module", f"mid={mid}:base", "--module", f"base={base}",
                 "--cache-dir", project / "objects", "--target", target,
-                "--rc6", BIN / "rc6_3", "--compile-only"]
+                "--rc6", COMPILER, "--compile-only"]
         result = graph(*args)
         assert result["compiled"] == ["base", "mid"] and not result["relinked"]
         data = Path(result["objects"]["mid"]).read_bytes()

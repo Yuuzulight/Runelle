@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise SystemExit("assertions required")
+
 tools = Path(sys.argv[1]).resolve()
 suffix = ".exe" if os.name == "nt" else ""
 compiler = tools / ("rc6_3" + suffix)
