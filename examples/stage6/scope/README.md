@@ -68,5 +68,25 @@ relocated binaries without Node on their PATH. It decodes PNG and WAV,
 checks the signal and switches, and derives the monitor checksum from
 exporter bytes. The optional test also interrupts a paused queue, checks
 failure without output and runs a fresh process. The cross-target checks
-inspect entry object formats only. Windows, macOS and Linux ARM64 linking
-and execution remain unverified.
+inspect entry object formats only. Local Windows, macOS and Linux ARM64 linking
+and execution require matching hosts.
+
+## Hosted cross-target checks
+
+The [scope workflow](../../../.github/workflows/stage6-scope.yml) bootstraps
+the compiler on Linux x64 and uses the same PR head on each runner. It
+emits each application entry and the three libraries twice per target,
+compares bytes, validates entry objects and transfers checksummed objects
+within the run. The native build uses CMake, the runner's platform SDK,
+and the SDL 2.32.4 source pinned in [SDL2.md](../../../experiments/SDL2.md).
+The job checks the source digest before extraction and builds SDL as a
+private static dependency of the monitor and failure control. The exporter
+uses MSVC's binary-mode startup object on Windows so the CRT preserves LF
+bytes in binary output.
+
+Only a successful native replay establishes execution on that target.
+The test archives just the binaries, extracts them outside the checkout,
+checks byte equality and target formats, then runs from the extracted
+directory. The archive stays temporary. No external runtime loader
+extension, installation or release is involved. Windows text output can
+use CRLF. All PNG, PCM and readback comparisons use binary bytes.

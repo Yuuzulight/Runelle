@@ -38,6 +38,7 @@ int64_t scope_open(void) {
     if (version.major != 2 || version.minor != 32 || version.patch != 4 || SDL_WasInit(0)) return -1;
     if (!SDL_SetHintWithPriority(SDL_HINT_VIDEODRIVER, "dummy", SDL_HINT_OVERRIDE) ||
         !SDL_SetHintWithPriority(SDL_HINT_AUDIODRIVER, "dummy", SDL_HINT_OVERRIDE)) return -1;
+    SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) goto fail;
     const char *video = SDL_GetCurrentVideoDriver(), *audio = SDL_GetCurrentAudioDriver();
     if (!video || !audio || strcmp(video, "dummy") || strcmp(audio, "dummy")) goto fail;
@@ -77,7 +78,7 @@ static int present(const Uint8 *rgba) {
 
 int64_t scope_submit(uint64_t canvas, uint64_t wav) {
     // Exact 256x128 RGBA8 canvas and 256 mono PCM16 samples in a canonical WAV.
-    static const Uint8 dimensions[16] = {[1] = 1, [8] = 128};
+    static const Uint8 dimensions[16] = {0, 1, 0, 0, 0, 0, 0, 0, 128};
     static const Uint8 header[44] = {
         'R','I','F','F',36,2,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
         1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,'d','a','t','a',0,2,0,0
