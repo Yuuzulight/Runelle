@@ -7164,10 +7164,14 @@ fn parse_impl_body(first_sym: i64) -> i64 {
   return 0
 }
 
-fn parse_fn_decl(is_exp: i64) -> i64 {
+fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
+  let c_export = c_abi != 0 && is_exp != 0
   next_tok() // consume fn/art
   let fsym = expect_ident()
+  // In particular, never allow a definition to replace the r6_abort trap sink.
+  if c_abi != 0 { chk(find_fn(fsym) < 0) }
   if get(G_TOK) == 60 {
+    chk(c_export == 0)
     // Generic function: record template & skip body
     let gid = get(G_GFN_CNT)
     chk(gid < 256)
@@ -7192,6 +7196,8 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
+    // Check the source type before SROA or erasure of function types to u64.
+    if c_export != 0 { chk(pty >= TY_I32 && pty <= TY_F64 && fp_cnt < 32) }
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -7204,6 +7210,7 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   put(38, fp_start + fp_cnt)
   let mut rty = TY_VOID
   if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+  if c_export != 0 { chk(rty >= TY_VOID && rty <= TY_F64) }
   let fb = FN_BASE + fid * 16
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
   if is_exp != 0 {
@@ -7364,7 +7371,7 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
   return fid
 }
 
-fn compile_fn_body(fid: i64) -> i64 {
+fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
   fn_arena_reset()
   put(F_CUR_FN, fid)
   let fb = FN_BASE + fid * 16
@@ -7547,6 +7554,16 @@ fn compile_fn_body(fid: i64) -> i64 {
   }
   put(G_SELF_TY, saved_self)
   put(G_TYSUB_CNT, saved_sub)
+  if c_abi != 0 {
+    // No services, indirect calls, addresses or memory intrinsics in this
+    // closed scalar profile, including private helpers and dead branches.
+    let mut ci = 0
+    while ci < get(F_IR_CNT) {
+      let op = ir_op(ci)
+      chk(op != IR_WRITE_BYTE && op < IR_SVC_PUSH)
+      ci = ci + 1
+    }
+  }
   let bpc = verify_cfg_ssa()
   opt_lower_block_params(bpc)
   opt_copy_prop_and_fold()
@@ -8892,7 +8909,7 @@ fn build_macho_arm64_obj() -> i64 {
   return 0
 }
 
-fn build_elf64_obj(is_arm64: i64) -> i64 {
+fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   put(G_STRTAB_LEN, 0)
   put(G_OUT_LEN, 0)
   st_b(0)
@@ -8910,7 +8927,10 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
   while i < fcnt {
     let fb = FN_BASE + i * 16
     if get(fb + 1) != 0 && get(fb + 3) != 0 {
-      put(fb + 13, st_add_sym(get(fb)))
+      let start = get(G_STRTAB_LEN)
+      if c_abi != 0 { st_b(114) st_b(54) st_b(105) st_b(95) } // r6i_ private name
+      st_add_sym(get(fb))
+      put(fb + 13, start)
       put(fb + 12, 3 + (if has_entry != 0 { 1 } else { 0 }) + g_cnt)
       put(EXT_LIST_BASE + g_cnt, i)
       g_cnt = g_cnt + 1
@@ -9314,6 +9334,44 @@ fn intern_svc_helpers() -> i64 {
   return 0
 }
 
+// Private compiler -> runelle2 link metadata. Keep RMI1 untouched. Each entry
+// contains arity, result, parameter type bytes and an LF-terminated identifier.
+fn emit_c_exports(path_h: Handle) -> i64 {
+  let n = get(G_GL_EXP_CNT)
+  chk(n > 0)
+  let mut k = 0
+  while k < get(G_FN_CNT) {
+    let fb = FN_BASE + k * 16
+    if get(fb + 2) != 0 && get(fb + 15) != 0 { chk(k == get(G_ABORT_FID)) }
+    k = k + 1
+  }
+  put(G_RMI_LEN, 0)
+  rmi_b4(82, 54, 67, 49) // R6C1
+  k = 0
+  while k < n {
+    let fb = FN_BASE + get(EXP_LIST_BASE + k) * 16
+    let count = get(fb + 7)
+    rmi_b(count)
+    rmi_b(get(fb + 5))
+    let mut j = 0
+    while j < count {
+      rmi_b(get(FN_FPARAM_BASE + get(fb + 6) + j))
+      j = j + 1
+    }
+    rmi_sym(get(fb))
+    rmi_b(10)
+    k = k + 1
+  }
+  let size = get(G_RMI_LEN)
+  let data = r6_alloc(size)
+  let src = geth(H_RMI)
+  k = 0
+  while k < size { r6_set8(data, k, r6_get8(src, k)) k = k + 1 }
+  chk(r6_file_write(path_h, data) == 0)
+  r6_free(data)
+  return 0
+}
+
 fn main() -> i64 {
   // Allocate dynamic 64-bit generational state arena (no fixed global array)
   r6_root_set(r6_alloc(24000000u64))
@@ -9343,6 +9401,8 @@ fn main() -> i64 {
   put(116, intern_scr(13))
   intern_svc_helpers()
 
+  let mut c_abi = 0
+  let mut c_exports = Handle(0u64)
   // Parse CLI arguments
   let argc = r6_argc()
   let mut in_path_h: Handle = Handle(0u64)
@@ -9352,6 +9412,10 @@ fn main() -> i64 {
     if hstr_eq_2(ah, 45, 111) != 0 { // -o
       ai = ai + 1 chk(ai < argc)
       puth(G_OUT_PATH_H, r6_argv(ai))
+    } else if hstr_eq_7(ah, 45, 45, 99, 45, 97, 98, 105) != 0 { // --c-abi
+      ai = ai + 1 chk(ai < argc && c_abi == 0)
+      c_exports = r6_argv(ai)
+      c_abi = 1
     } else if hstr_eq_5(ah, 45, 45, 108, 105, 98) != 0 { // --lib
       put(G_LIB_MODE, 1)
     } else if hstr_eq_8(ah, 45, 45, 116, 97, 114, 103, 101, 116) != 0 { // --target
@@ -9381,6 +9445,10 @@ fn main() -> i64 {
     ai = ai + 1
   }
 
+  if c_abi != 0 {
+    chk(get(G_TARGET) == 0 && get(G_LIB_MODE) != 0 && get(G_EXE_MODE) == 0)
+    chk(get(G_RMI_PATH_H) == 0 && get(G_IMP_RMI_CNT) == 0)
+  }
   // Load source from file arg or stdin
   if i64(u64(in_path_h)) != 0 {
     let fh = r6_file_read(in_path_h)
@@ -9481,16 +9549,30 @@ fn main() -> i64 {
         eb(0xC3)
       }
     }
-    // __r6_trap2 (exit 2)
-    put(G_TRAP2_OFF, get(G_TEXT_LEN))
-    eb(0xBF) e32(2)
-    eb(0xB8) e32(231)
-    eb2(0x0F, 0x05)
-    // __r6_trap3 (exit 3)
-    put(G_TRAP3_OFF, get(G_TEXT_LEN))
-    eb(0xBF) e32(3)
-    eb(0xB8) e32(231)
-    eb2(0x0F, 0x05)
+    if c_abi != 0 {
+      // Trap inside the generated C call boundary, never exit_group the host.
+      let mut code = 2
+      while code <= 3 {
+        if code == 2 { put(G_TRAP2_OFF, get(G_TEXT_LEN)) }
+        else { put(G_TRAP3_OFF, get(G_TEXT_LEN)) }
+        eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
+        eb(0xBF) e32(code)           // mov edi, code
+        eb(0xE8) add_fixup(e32(0), get(G_ABORT_FID))
+        eb2(0x0F, 0x0B)              // ud2 (unreachable)
+        code = code + 1
+      }
+    } else {
+      // __r6_trap2 (exit 2)
+      put(G_TRAP2_OFF, get(G_TEXT_LEN))
+      eb(0xBF) e32(2)
+      eb(0xB8) e32(231)
+      eb2(0x0F, 0x05)
+      // __r6_trap3 (exit 3)
+      put(G_TRAP3_OFF, get(G_TEXT_LEN))
+      eb(0xBF) e32(3)
+      eb(0xB8) e32(231)
+      eb2(0x0F, 0x05)
+    }
     // __r6_sys_write_byte (only used in --emit-exe)
     put(G_WB_OFF, get(G_TEXT_LEN))
     eb(0x57)              // push rdi
@@ -9516,10 +9598,12 @@ fn main() -> i64 {
       put(G_MOD_SYM, expect_ident())
       if get(G_TOK) == 59 { next_tok() }
     } else if is_kw(KW_IMPORT) != 0 {
+      chk(c_abi == 0)
       next_tok()
       expect_ident()
       if get(G_TOK) == 59 { next_tok() }
     } else if is_kw(KW_EXTERN) != 0 {
+      chk(c_abi == 0)
       next_tok()
       chk(is_kw(KW_FN) != 0)
       parse_fn_header(1, 0)
@@ -9536,6 +9620,7 @@ fn main() -> i64 {
       parse_service_decl(0)
     } else if is_kw(KW_EXPORT) != 0 {
       next_tok()
+      if c_abi != 0 { chk(is_kw(KW_FN) != 0) }
       if is_kw(KW_STRUCT) != 0 {
         parse_struct_decl(1)
       } else if is_kw(KW_ENUM) != 0 {
@@ -9547,7 +9632,7 @@ fn main() -> i64 {
       } else if is_kw(KW_CONST) != 0 {
         parse_const_decl()
       } else if is_kw(KW_FN) != 0 {
-        parse_fn_decl(1)
+        parse_fn_decl(1, c_abi)
       } else if get(G_TOK) == TK_IDENT {
         // Spell: grant Trait for Type { ... }
         let fs = expect_ident()
@@ -9559,7 +9644,7 @@ fn main() -> i64 {
     } else if is_kw(KW_STRUCT) != 0 {
       parse_struct_decl(0)
     } else if is_kw(KW_FN) != 0 {
-      parse_fn_decl(0)
+      parse_fn_decl(0, c_abi)
     } else {
       die()
     }
@@ -9570,12 +9655,14 @@ fn main() -> i64 {
   let mut fi = 0
   while fi < get(G_FN_CNT) {
     if get(FN_BASE + fi * 16 + 1) != 0 {
-      compile_fn_body(fi)
+      compile_fn_body(fi, c_abi)
     }
     fi = fi + 1
   }
 
   resolve_all_fixups()
+
+  if c_abi != 0 { emit_c_exports(c_exports) }
 
   // Optional .rmi output
   if get(G_RMI_PATH_H) != 0 {
@@ -9598,9 +9685,9 @@ fn main() -> i64 {
   }
 
   if tgt == 1 { build_coff_obj() }
-  else if tgt == 2 { build_elf64_obj(1) }
+  else if tgt == 2 { build_elf64_obj(1, 0) }
   else if tgt == 3 { build_macho_arm64_obj() }
-  else { build_elf64_obj(0) }
+  else { build_elf64_obj(0, c_abi) }
 
   let olen = get(G_OUT_LEN)
   let ho = geth(H_OUT)

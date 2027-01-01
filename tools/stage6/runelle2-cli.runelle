@@ -12,6 +12,7 @@ program
 //   runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]
 //                  [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]
 //                  [--runtime <rt.o>] [--link-obj <obj.o>]
+//   runelle2 build <src.runelle> --emit-cdylib <lib.so> [--emit-header <lib.h>]
 //   runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>]
 //                [--runtime <rt.o>] [-- args...]
 //   runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]
@@ -569,6 +570,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]")
   print_lit("                 [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
   print_lit("                 [--runtime <rt.o>] [--link-obj <obj.o>]")
+  print_lit("  runelle2 build <src.runelle> --emit-cdylib <lib.so> [--emit-header <lib.h>] (Linux x64)")
   print_lit("  runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
@@ -812,7 +814,241 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   return 0i64
 }
 
+// Shared-library build. Only compiler-produced scalar descriptors are accepted.
+// RMI1 is not sufficient here: it flattens structs and erases function types.
+fn c_text(b: Handle, text: Handle) -> i64 {
+  let mut j = 0u64
+  while j < r6_len(text) {
+    buf_push_byte(b, r6_get8(text, j))
+    j = j + 1u64
+  }
+  return 0
+}
+
+fn c_lit(b: Handle, text: str) -> i64 {
+  c_text(b, text)
+  r6_free(text)
+  return 0
+}
+
+fn c_type(b: Handle, tag: i64) -> i64 {
+  if tag == 0 { return c_lit(b, "void") }
+  if tag == 1 { return c_lit(b, "int32_t") }
+  if tag == 2 { return c_lit(b, "int64_t") }
+  if tag == 3 { return c_lit(b, "uint64_t") }
+  if tag == 4 { return c_lit(b, "float") }
+  return c_lit(b, "double")
+}
+
+// mode: 0 = private declaration, 1 = status-returning public ABI, 2 = call.
+fn c_signature(b: Handle, api: Handle, pos: u64, name: Handle, mode: i64) -> i64 {
+  let count = u64(r6_get8(api, pos))
+  let ret = r6_get8(api, pos + 1u64)
+  if mode == 0 {
+    c_lit(b, "extern __attribute__((visibility(\"hidden\"))) ")
+    c_type(b, ret)
+    c_lit(b, " r6i_")
+  } else if mode == 1 {
+    c_lit(b, "int32_t rn6_")
+  } else {
+    c_lit(b, "r6i_")
+  }
+  c_text(b, name)
+  buf_push_byte(b, 40)
+  let mut i = 0u64
+  while i < count {
+    if i > 0u64 { c_lit(b, ", ") }
+    if mode != 2 {
+      c_type(b, r6_get8(api, pos + 2u64 + i))
+      buf_push_byte(b, 32)
+    }
+    buf_push_byte(b, 97)
+    c_lit(b, u64_to_str(i))
+    i = i + 1u64
+  }
+  if mode == 1 && ret != 0 {
+    if count > 0u64 { c_lit(b, ", ") }
+    c_type(b, ret)
+    c_lit(b, " *out")
+  } else if count == 0u64 && mode != 2 {
+    c_lit(b, "void")
+  }
+  buf_push_byte(b, 41)
+  return 0
+}
+
+fn c_render(api: Handle, hdr: Handle, shim: Handle) -> i64 {
+  let n = r6_len(api)
+  if n < 8u64 || n > 1048576u64 { return 1 }
+  if r6_get8(api, 0) != 82 || r6_get8(api, 1) != 54 || r6_get8(api, 2) != 67 || r6_get8(api, 3) != 49 { return 1 }
+  c_lit(hdr, "#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n")
+  c_lit(hdr, "/* 0 success, 2 invalid output or safety trap, 3 arithmetic trap. Output written on success only. */\n")
+  c_lit(shim, "#include <stdint.h>\n#include <setjmp.h>\nstatic _Thread_local jmp_buf rn_env;\n")
+  c_lit(shim, "__attribute__((visibility(\"hidden\"))) _Noreturn void r6_abort(int64_t code) { longjmp(rn_env, (int)code); }\n")
+  let mut p = 4u64
+  while p < n {
+    if p + 2u64 > n { return 1 }
+    let count = u64(r6_get8(api, p))
+    let ret = r6_get8(api, p + 1u64)
+    let start = p + 2u64 + count
+    if count > 32u64 || ret > 5 || start >= n { return 1 }
+    let mut j = p + 2u64
+    while j < start {
+      let ty = r6_get8(api, j)
+      if ty < 1 || ty > 5 { return 1 }
+      j = j + 1u64
+    }
+    while j < n {
+      let ch = r6_get8(api, j)
+      if ch == 10 { break }
+      if !(ch == 95 || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (j > start && ch >= 48 && ch <= 57)) { return 1 }
+      j = j + 1u64
+    }
+    if j == start || j == n { return 1 }
+    let name = str_slice(api, start, j)
+    c_signature(hdr, api, p, name, 1)
+    c_lit(hdr, ";\n")
+    c_signature(shim, api, p, name, 0)
+    c_lit(shim, ";\n")
+    c_signature(shim, api, p, name, 1)
+    c_lit(shim, " {\n")
+    if ret != 0 { c_lit(shim, "  if (!out) return 2;\n") }
+    c_lit(shim, "  switch (setjmp(rn_env)) { case 0: break; case 2: return 2; default: return 3; }\n  ")
+    if ret != 0 { c_lit(shim, "*out = ") }
+    c_signature(shim, api, p, name, 2)
+    c_lit(shim, ";\n  return 0;\n}\n")
+    r6_free(name)
+    p = j + 1u64
+  }
+  c_lit(hdr, "#ifdef __cplusplus\n}\n#endif\n")
+  return 0
+}
+
+fn c_write(path: Handle, b: Handle) -> i64 {
+  let data = buf_to_handle(b)
+  let rc = r6_file_write(path, data)
+  r6_free(data)
+  return rc
+}
+
+fn c_spawn(args: Handle) -> i64 {
+  let rc = spawn_buf(args)
+  buf_free(args)
+  return rc
+}
+
+fn c_publish(src: Handle, dst: Handle) -> i64 {
+  let av = buf_new(128u64)
+  buf_push_arg_lit(av, "/usr/bin/ln")
+  buf_push_arg_lit(av, "-T")
+  buf_push_arg_lit(av, "--")
+  buf_push_arg(av, src)
+  buf_push_arg(av, dst)
+  return c_spawn(av)
+}
+
+fn c_link(src: Handle, obj: Handle, desc: Handle, stub: Handle, hdr: Handle, lib: Handle) -> i64 {
+  let rc6 = find_rc6()
+  let av = buf_new(256u64)
+  buf_push_arg(av, rc6)
+  r6_free(rc6)
+  buf_push_arg(av, src)
+  buf_push_arg_lit(av, "--lib")
+  buf_push_arg_lit(av, "--c-abi")
+  buf_push_arg(av, desc)
+  buf_push_arg_lit(av, "-o")
+  buf_push_arg(av, obj)
+  if c_spawn(av) != 0 {
+    eprint_lit("error: cdylib requires a closed module with scalar exports (i32/i64/u64/f32/f64)")
+    return 1
+  }
+  let api = r6_file_read(desc)
+  if is_null_h(api) != 0 { return 1 }
+  let h = buf_new(512u64)
+  let c = buf_new(1024u64)
+  let mut rc = c_render(api, h, c)
+  if rc == 0 { rc = c_write(hdr, h) }
+  if rc == 0 { rc = c_write(stub, c) }
+  r6_free(api)
+  buf_free(h)
+  buf_free(c)
+  if rc != 0 { return 1 }
+  let cc = find_cc()
+  let link = buf_new(256u64)
+  buf_push_arg(link, cc)
+  r6_free(cc)
+  buf_push_arg_lit(link, "-std=c11")
+  buf_push_arg_lit(link, "-fPIC")
+  buf_push_arg_lit(link, "-shared")
+  buf_push_arg_lit(link, "-Wl,-z,defs,-z,noexecstack,-z,text,-z,relro,-z,now")
+  buf_push_arg(link, stub)
+  buf_push_arg(link, obj)
+  buf_push_arg_lit(link, "-o")
+  buf_push_arg(link, lib)
+  return c_spawn(link)
+}
+
+fn build_cdylib(src: Handle, out: Handle, header: Handle) -> i64 {
+  if ends_with_lit(out, ".so") == 0 || ends_with_lit(header, ".h") == 0 || ends_with_lit(src, ".runelle") == 0 {
+    eprint_lit("error: expected .runelle source, .so library and .h header")
+    return 1
+  }
+  // Create an exclusive private directory in the trusted output directory.
+  let dir = path_dirname(out)
+  // Never feed relative options or @response-file names to the linker.
+  let base = if r6_get8(dir, 0) == 47 { str_clone(dir) } else { concat_free_both("./", str_clone(dir)) }
+  let tmp = make_temp_path(base, ".rn6-", ".tmp")
+  r6_free(dir)
+  r6_free(base)
+  let mk = buf_new(128u64)
+  buf_push_arg_lit(mk, "/usr/bin/mkdir")
+  buf_push_arg_lit(mk, "-m700")
+  buf_push_arg_lit(mk, "--")
+  buf_push_arg(mk, tmp)
+  if c_spawn(mk) != 0 {
+    r6_free(tmp)
+    eprint_lit("error: cannot create private cdylib build directory")
+    return 1
+  }
+  let obj = path_join_lit(tmp, "module.o")
+  let desc = path_join_lit(tmp, "exports.bin")
+  let stub = path_join_lit(tmp, "shim.c")
+  let hdr = path_join_lit(tmp, "shim.h")
+  let lib = path_join_lit(tmp, "module.so")
+  let mut rc = c_link(src, obj, desc, stub, hdr, lib)
+  // Hard links publish complete files without replacing previous builds.
+  // Roll back the new header if the library name already exists.
+  if rc == 0 { rc = c_publish(hdr, header) }
+  if rc == 0 {
+    rc = c_publish(lib, out)
+    if rc != 0 {
+      let undo = buf_new(128u64)
+      buf_push_arg_lit(undo, "/usr/bin/unlink")
+      buf_push_arg_lit(undo, "--")
+      buf_push_arg(undo, header)
+      if c_spawn(undo) != 0 { eprint_lit("error: remove incomplete cdylib header manually") }
+    }
+  }
+  let clean = buf_new(256u64)
+  buf_push_arg_lit(clean, "/usr/bin/rm")
+  buf_push_arg_lit(clean, "-f")
+  buf_push_arg_lit(clean, "--")
+  buf_push_arg(clean, obj) buf_push_arg(clean, desc) buf_push_arg(clean, stub)
+  buf_push_arg(clean, hdr) buf_push_arg(clean, lib)
+  c_spawn(clean)
+  let rd = buf_new(128u64)
+  buf_push_arg_lit(rd, "/usr/bin/rmdir")
+  buf_push_arg_lit(rd, "--")
+  buf_push_arg(rd, tmp)
+  c_spawn(rd)
+  r6_free(obj) r6_free(desc) r6_free(stub) r6_free(hdr) r6_free(lib) r6_free(tmp)
+  if rc != 0 { eprint_lit("error: cdylib build failed") return 1 }
+  return 0
+}
+
 fn cmd_build(argc: i64, start_idx: i64) -> i64 {
+  let mut so_idx = 0i64
+  let mut header_idx = 0i64
   let mut src_path: Handle = Handle(0u64)
   let mut out_path: Handle = Handle(0u64)
   let mut target_h: Handle = Handle(0u64)
@@ -881,6 +1117,17 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
         return 1i64
       }
       hlist_push(import_rmis, r6_argv(ai))
+    } else if eq_lit(a, "--emit-cdylib") != 0 || eq_lit(a, "--emit-header") != 0 {
+      let so = eq_lit(a, "--emit-cdylib")
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc || (so != 0 && so_idx != 0) || (so == 0 && header_idx != 0) {
+        eprint_lit("error: --emit-cdylib and --emit-header each require one path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1
+      }
+      if so != 0 { so_idx = ai } else { header_idx = ai }
     } else if eq_lit(a, "--emit-exe") != 0i64 {
       r6_free(a)
       ai = ai + 1i64
@@ -947,6 +1194,25 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
     hlist_free_all(import_rmis) hlist_free_all(link_objs)
     return 1i64
+  }
+
+  if so_idx != 0 || header_idx != 0 {
+    let mut result = 1i64
+    if so_idx == 0 || is_cross != 0 || is_null_h(out_path) == 0 || is_null_h(emit_exe) == 0 || is_null_h(emit_rmi) == 0 || is_null_h(explicit_rt) == 0 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64 {
+      eprint_lit("error: use --emit-cdylib <lib.so> [--emit-header <lib.h>] on Linux x64 without other outputs, imports or runtime")
+    } else {
+      let so_path = r6_argv(so_idx)
+      let mut header = Handle(0u64)
+      if header_idx != 0 { header = r6_argv(header_idx) }
+      else if r6_len(so_path) >= 3u64 {
+        header = concat_free_both(str_slice(so_path, 0u64, r6_len(so_path) - 3u64), ".h")
+      } else { header = ".h" }
+      result = build_cdylib(src_path, so_path, header)
+      r6_free(so_path) r6_free(header)
+    }
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return result
   }
 
   // Decide whether to link a native executable or emit an object file only
