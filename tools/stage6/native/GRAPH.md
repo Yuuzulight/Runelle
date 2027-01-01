@@ -119,9 +119,12 @@ path rules. Only use trusted files and keep them stable during comparison.
 Run `python3 tests/native-graph-core.py /path/to/prefix/bin` for focused
 checks against the installed compiler and planner.
 
-## Opt-in pure Runelle execution on Linux x64 only
+## Opt-in Runelle builds on the four native hosts
 
-The separate `build` mode targets Linux x64 explicitly. It needs the #393
+The separate `build` mode selects the native target from the table above.
+Runelle handles planning, parsing, execution, snapshots and JSON reporting.
+A private C++17 adapter identifies the host, locks the cache, hashes files
+and checks executable status. It needs the #393
 timed process ABI and #385 stream APIs. This leaves the existing C++ graph
 driver, its manifests and its cache unchanged. Use the installed compiler
 and runtime from one trusted kit and an absolute prefix, for example
@@ -140,16 +143,21 @@ tool and cache paths. Sources may also be relative to the current directory.
 Avoid empty, dot and parent components. The cache must be a new or empty
 directory under an existing private parent on first use. Later invocations
 check its path marker. Reserve this directory exclusively for the builder.
-Do not use competing writers, symlink aliases or hard links into the cache,
+Builds on the same cache serialize for up to 120 seconds via a directory
+lock on Unix or exclusive access to a persistent empty `.graph.lock` file
+on Windows. Locks expire on process exit. Do not use outside writers,
+symlink aliases or hard links into the cache,
 or put sources, tools or other valuable files inside it. The driver rejects
 lexical overlaps but follows ordinary host file rules. The marker and cache
 are freshness checks, not authentication. Stamps include source and tool
 bytes. Keep them private.
 
 Each module gets an object, RMI and binary stamp in this directory. A
-successful link produces `$cache/app`. The command never runs that file.
+successful link produces `$cache/app` or `$cache/app.exe`. The command never runs that file.
 The optional JSON summary contains mode, target, order, compiled, skipped
-and relinked. Without it, the planner lines are followed by `link app` or
+and relinked, plus the output, object and RMI paths and per-module details.
+`cacheFile` points at the binary link stamp. The private binary cache cannot
+be exchanged with the reference driver's graph.json. Without JSON, the planner lines are followed by `link app` or
 `skip link`. On a clean no-op the driver skips compilation and linking and
 leaves cached files untouched.
 
@@ -162,11 +170,38 @@ toolchain inputs fixed or choose a fresh cache. A failed build can update
 individual module caches. The linker writes a temporary image before rename.
 Use the executable only after the command succeeds.
 
-Files are limited to 1 MiB each except the linker (4 MiB) and each stamp
+Files are limited to 1 MiB each except the linker (512 MiB) and each stamp
 (8 MiB). Each child has a 60-second timeout. Each captured stream is bounded
-by the runtime. Use the full driver for larger projects, cross-targets,
-manifest discovery, ordinary JSON artifact paths and cache serialization.
+by the runtime. Use a native x64 developer prompt on Windows.
+Pass `rc6_3.exe` and the absolute path to MSVC `link.exe`, with ASCII paths
+throughout. On macOS pass the installed Apple `/usr/bin/cc`.
 
-Run `python3 tests/native-graph-build.py /path/to/prefix/bin` to compare
-Linux x64 actions, objects, interfaces, linked bytes and program results
-against the installed C++ driver in a temporary workspace.
+### Project discovery
+
+With the same three explicit tool paths, replace the module arguments with
+`--project DIR` to read DIR/runelle2.json or `--manifest FILE` to select a
+manifest. Without either option the default is runelle2.json in the current
+directory. For example, save this as runelle2.json beside the src directory.
+
+```json
+{"entry":"app","modules":{"app":{"src":"src/main.runelle","deps":["math"]},"math":{"src":"src/math.runelle"}}}
+```
+
+```sh
+"$bin/runelle2-graph-core" build --rc6 "$bin/rc6_3" --rt6 "$bin/runtime-stage6-vheap.o" \
+  --cc /usr/bin/cc --cache-dir "$cache" --project . --json
+```
+
+Both object maps and arrays with a name per row are accepted. Source paths
+are relative to the manifest. Use one application entry and at most 128
+modules, 1024 dependency edges, 256 keys per object and 4096 JSON values
+within 1 MiB. Avoid `..` and UNC paths. The default cache is
+`.runelle-graph-core` beside the manifest. Use `cacheDir` relative to the
+manifest or `--cache-dir` relative to the working directory. Omit `out` or
+set it to the exact application path inside that cache. Choose a
+separate private cache for each project. Use the full driver for arbitrary
+output paths, compile-only builds, cross-targets or Stage-4 compatibility.
+
+Run `python -I tests/native-target.py /path/to/verified-kit --with-cores` to
+check two installations, graph reports and artifacts against the reference
+driver, program execution, concurrent builds, cache repair and migration.

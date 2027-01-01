@@ -18,7 +18,7 @@ python -I tools/stage6/install-native.py "../developer tools"
 
 Host selection covers Linux x64 and ARM64, Apple Silicon with Command Line
 Tools, and Windows x64 in an x64 MSVC developer prompt with the Windows SDK.
-Only Linux x64 has local execution evidence. Keep the trusted
+Keep the trusted
 `bin/runelle2.target` file with its tools. Windows tools use binary stdout
 for source bytes. Project builds keep the original application runtime.
 Use ASCII paths on Windows while the runtime uses CreateProcessA. The
@@ -30,7 +30,7 @@ Keep the system C++ libraries and the host linker toolchain.
 
 Use `--with-cores` during target installation with the Stage-6 stream and
 timed process runtime. This adds two Runelle executables. Keep using the
-C++ commands for manifests, directory migrations and other unsupported modes.
+C++ commands for custom output locations, directory migrations and other unsupported modes.
 The ordinary CLI dispatch stays unchanged.
 
 Run this Linux x64 example from a fresh private directory. Put the
@@ -51,15 +51,19 @@ runelle2-graph-core build --rc6 "$BIN/rc6_3" --rt6 "$BIN/runtime-stage6-vheap.o"
 
 The app prints 42. Repeat the build to see both compiles and the link
 skipped. Use a dedicated private cache, trusted sources and tools, a
-stable system toolchain and a single writer. The cache contains copies
+stable system toolchain and no outside writers. Concurrent core builds sharing
+the same cache serialize. The cache contains copies
 of source and tool bytes. See [graph limits and snapshots](native/GRAPH.md).
 
 Migration defaults to a preview. Explicit writes handle one regular UTF-8
-file up to 16 MiB on Linux and macOS. The tool-only C adapter checks
+file up to 16 MiB on Linux, macOS or local fixed NTFS on Windows. The tool-only C adapter checks
 path components, file identity, metadata and content before replacing an
 eligible file. It rejects symlink and `..` components. Use a trusted, idle
 directory. A concurrent writer can still race the last check and rename.
-The installed application runtime does not contain this adapter.
+Windows requires an ordinary ASCII path, a single link, no alternate streams
+and a new sibling with matching owner, group and DACL. See the
+[migration guide](../../docs/MIGRATION_2.0.md) for metadata restrictions.
+The installed application runtime does not contain either tool adapter.
 
 ## Linux x64 shell installation
 
