@@ -7,6 +7,14 @@ cd "$(dirname "$0")"
 case "$OUT" in /*) ;; *) exit 1;; esac
 mkdir -p "$OUT"
 "$RUNELLE_RC6" runelle2-registry.runelle -o "$OUT/registry.o"
-cc -std=c11 -O2 -Wall -Wextra -Werror -c ../../../bootstrap/linux/x64/stage6/runtime-stage6-vheap.c -o "$OUT/registry-runtime.o"
-c++ -std=c++17 -O2 -Wall -Wextra -Werror -no-pie client.cpp "$OUT/registry.o" "$OUT/registry-runtime.o" \
-  -lcurl -lcrypto -Wl,-z,noexecstack,-z,relro,-z,now -o "$OUT/runelle2-registry"
+runtime=../../../bootstrap/linux/x64/stage6/runtime-stage6-vheap.c
+tls=-lcurl
+define=
+if [ -n "${RUNELLE_RUNTIME_SRC:-}" ]; then
+  runtime=$RUNELLE_RUNTIME_SRC
+  tls=-lssl
+  define=-DRN_RUNTIME_TLS
+fi
+cc -std=c11 ${RUNELLE_RUNTIME_SRC:+-DR6_OPENSSL} -O2 -Wall -Wextra -Werror -c "$runtime" -o "$OUT/registry-runtime.o"
+c++ -std=c++17 $define -O2 -Wall -Wextra -Werror -no-pie client.cpp "$OUT/registry.o" "$OUT/registry-runtime.o" \
+  "$tls" -lcrypto -Wl,-z,noexecstack,-z,relro,-z,now -o "$OUT/runelle2-registry"

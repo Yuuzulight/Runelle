@@ -1,5 +1,9 @@
 #include "manifest.hpp"
+#ifdef RN_RUNTIME_TLS
+#include "runtime-transport.hpp"
+#else
 #include "transport.hpp"
+#endif
 #include <ctime>
 #include <filesystem>
 #include <iostream>
