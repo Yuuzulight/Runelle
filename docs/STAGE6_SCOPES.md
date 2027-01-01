@@ -79,8 +79,8 @@ Run `node tests/stage6-transfer.js <compiler> <runtime.o>` on Linux x64.
 
 ## Scoped buffer records
 
-A private record declared directly in this source with exactly one
-`Handle` field can own a fresh buffer for one lexical block.
+A private record declared directly in this source with one or two
+fields, all of type `Handle`, can own fresh buffers for one lexical block.
 
 ```runelle
 struct Packet { data:Handle }
@@ -94,17 +94,36 @@ using p = Packet { data:"abc" } {
 }
 ```
 
-The constructor must name the declared field and use an ordinary literal
-or `r6_alloc` directly. The same runtime declarations and cleanup order
-as for a single buffer apply. Only byte reads, byte stores and `.len()`
-on that exact field are available. Neither the owner nor its field can
-be copied, captured, passed, explicitly freed or returned. A copied byte
-or length remains usable. Exported, imported, multi-field and nested
-records are ineligible for this scoped binding. Ordinary records still
-copy by value, including their handle identities.
+For two fields, separate the initializers with a comma. Give each field
+exactly once, in either order. Each initializer must be an ordinary
+literal or a direct `r6_alloc` call. The compiler evaluates initializers
+in written order, registering a release immediately after each succeeds.
+The binding becomes visible only after both acquisitions. If the second
+size expression exits via `?`, the first buffer is released. Normal exits
+release in reverse acquisition order, after any inner defers.
 
-Run `node tests/stage6-owned-records.js <compiler> <runtime.o>` on Linux x64
-to check this boundary, early exits and four-level private record updates.
+```runelle
+struct Copy { input:Handle, output:Handle }
+
+using pair = Copy { output:r6_alloc(1u64), input:"abc" } {
+  pair.output[0] = pair.input[1]
+  using view = borrow(pair) { geis view.output[0] == 98 }
+  using sink = move(pair) { geis sink.input.len() == 3u64 }
+}
+```
+
+Move and borrow apply to the entire record. A borrow prevents writes
+through either name to either field. A move transfers both releases.
+An unnamed adjacent compiler local holds the second field's register.
+Both fields share the named binding's access state. No field can be
+moved individually, copied out as a handle, captured, passed, explicitly
+freed or returned. Only checked byte reads, stores and `.len()` are
+available. Exported, imported, mixed, nested and larger records are
+ineligible. Ordinary records retain their existing by-value semantics.
+
+On Linux x64, run `node tests/stage6-owned-records.js <compiler> <runtime.o>`
+and `node tests/stage6-owned-pairs.js <compiler> <runtime.o>` to check
+ownership, partial acquisition, early exits and nominal field access.
 
 ## Cleanup on a lexical exit
 
@@ -155,23 +174,35 @@ opening quote. Ordinary literals retain their bytes, including braces.
 Use doubled braces for literal braces in a formatted string.
 
 The template evaluates up to eight substitutions from left to right.
-A hole accepts a local name (including a parameter) or a single arithmetic
-operation between two names, as in `f"cost={units * price} left={total-used}"`.
-Both operands must have exactly the same integer type. The operators
-`+`, `-`, `*`, `/` and `%` allow ASCII spaces immediately around the operator.
-Signed overflow, zero divisors and signed minimum divided or reduced modulo
-negative one trap with exit 3. Unsigned arithmetic wraps. Holes evaluate left to right, with the left operand first. All arithmetic
-runs before the hidden template handle is allocated.
+A hole accepts one to eight local names (including parameters) separated
+by arithmetic operators. For example, `f"due={base + units * price - credit}"`
+multiplies `units` by `price`, adds that product to `base`, then subtracts
+`credit`. The operators `*`, `/` and `%` bind more tightly than `+` and
+`-`. Operators of equal precedence group left to right. ASCII spaces
+are allowed around operators, but not adjacent to the braces.
+
+Every arithmetic operand must have the same integer type. A lone Boolean
+name remains valid. Each occurrence counts toward the eight-name limit,
+even for repeated names. One name may contain at most 512 bytes.
+Bind literals, calls, field accesses and parenthesized or longer expressions
+to local names first.
+
+Each term evaluates eagerly, and a completed addition or subtraction
+runs before the next term. Signed overflow, zero divisors and signed
+minimum divided or reduced modulo negative one trap with exit 3. For
+example, `{max+one-one}` still traps when the first sum overflows.
+Unsigned arithmetic wraps. All arithmetic runs before allocation of the
+hidden template handle.
 
 Values render in decimal for `i32`, `i64`, `u64`
-or as `true` and `false` for `Bool`. Bind literals, calls, field accesses and
-longer expressions to local names first. Invalid names, unpaired braces, unsupported types and templates
+or as `true` and `false` for `Bool`. Invalid names, unpaired braces,
+unsupported types and templates
 over 4,096 decoded bytes fail at compile time. The closure capture scanner
 uses the same decoded hole parser as the emitter. For example,
 `let show = || -> str { f"count={count} {{units}}" }` captures the
 current value of `count` directly. Ordinary strings and doubled braces
-create no captures. Each occurrence uses a substitution slot, even when
-several holes refer to one captured value.
+create no captures. Each distinct captured name uses one capture slot,
+even when several terms or holes refer to it.
 
 Link the matching Stage 6 vheap runtime. Its private format helpers consume
 the hidden literal handle and return one owned string. Templates with
@@ -184,7 +215,7 @@ other string, for example with `defer r6_free(line)`.
 
 On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
 repository root. This builds the compiler from source, compares rc6_2.o
-with rc6_3.o, exercises all twelve passes and checks repeated emission on
+with rc6_3.o, exercises all fourteen passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 
