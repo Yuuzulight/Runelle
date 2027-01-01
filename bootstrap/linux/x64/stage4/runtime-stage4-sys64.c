@@ -65,10 +65,14 @@
  *   - arena : slots [82817 .. 83072] (max   256 live large arenas, <= 1 GiB each)
  *
  * Element vs byte offset conventions:
- *   - r4_f32_dot, r4_f32_axpy, r4_f32_fwht256 use f32 element offsets & counts
- *     (matching r4_get32/r4_set32 in runtime-stage4.c; byte offset = idx * 4).
+ *   - r4_f32_dot, r4_f32_axpy, r4_f32_fwht256, r4_f32_softmax use f32 element
+ *     offsets & counts (matching r4_get32/r4_set32; byte offset = idx * 4).
+ *   - r4_f32_rmsnorm operates on element indices [0 .. n-1] of out_h, x_h, w_h.
+ *   - r4_q8_0_dot, r4_q4_0_dot, r4_q4_k_dot, r4_q6_k_dot, r4_aq2_0_dot take a
+ *     BYTE offset q_off into q_h and an f32 ELEMENT offset x_off into x_h.
  *   - r4_mmap_*, r4_fd_*, r4_arena_* use 64-bit byte offsets (off_lo, off_hi)
  *     and byte lengths (dst_off/src_off/len).
+ *   - r4_f32_cmp_bits returns -1 (<), 0 (==), 1 (>), or -2 if either input is NaN.
  *
  * Deterministic trap codes:
  *   exit 2: invalid/0/negative/wrong-gen/wrong-kind handle, UAF, double-free,
@@ -77,16 +81,26 @@
  *   exit 3: signed i64 overflow, div0, rem0, INT64_MIN/-1, INT64_MIN%-1,
  *           handle-table exhaustion, or fatal OOM / OS size query failure.
  *
- * Exact 49 exported symbols:
+ * Exact 71 exported symbols:
  *   i64/u64 (19):
  *     r4_i64_new, r4_i64_from_i32, r4_i64_lo, r4_i64_hi,
  *     r4_i64_add, r4_i64_sub, r4_i64_mul, r4_i64_div, r4_i64_rem,
  *     r4_i64_cmp, r4_u64_cmp, r4_i64_and, r4_i64_or, r4_i64_xor,
  *     r4_i64_shl, r4_i64_shr, r4_i64_sar, r4_i64_to_hex, r4_i64_free
- *   f32/f16/bf16/fwht256 (11):
+ *   wrapping u32 (5):
+ *     r4_u32_add_wrap, r4_u32_sub_wrap, r4_u32_mul_wrap,
+ *     r4_u32_rotl, r4_u32_rotr
+ *   f32/f16/bf16/fwht256 & pure-C11 math (21):
  *     r4_f32_add_bits, r4_f32_sub_bits, r4_f32_mul_bits, r4_f32_div_bits,
- *     r4_f32_sqrt_bits, r4_f16_to_f32_bits, r4_bf16_to_f32_bits,
- *     r4_f32_to_bf16_bits, r4_f32_dot, r4_f32_axpy, r4_f32_fwht256
+ *     r4_f32_sqrt_bits, r4_f16_to_f32_bits, r4_f32_to_f16_bits,
+ *     r4_bf16_to_f32_bits, r4_f32_to_bf16_bits,
+ *     r4_f32_from_i32_bits, r4_f32_to_i32_bits, r4_f32_cmp_bits,
+ *     r4_f32_exp_bits, r4_f32_log_bits, r4_f32_sin_bits, r4_f32_cos_bits,
+ *     r4_f32_tanh_bits, r4_f32_pow_bits,
+ *     r4_f32_dot, r4_f32_axpy, r4_f32_fwht256
+ *   tensor & quantized hot kernels (7):
+ *     r4_f32_rmsnorm, r4_f32_softmax,
+ *     r4_q8_0_dot, r4_q4_0_dot, r4_q4_k_dot, r4_q6_k_dot, r4_aq2_0_dot
  *   mmap (7):
  *     r4_mmap_open_ro, r4_mmap_size_lo, r4_mmap_size_hi, r4_mmap_read,
  *     r4_mmap_get8, r4_mmap_get32, r4_mmap_close
@@ -694,6 +708,691 @@ int32_t r4_f32_fwht256(int32_t buf_h, int32_t off) {
         (void)r4_set32(buf_h, off + i, r4s_f32_to_bits((float)(tmp[i] * 0.0625)));
     }
     return 0;
+}
+
+/* ============================================================================
+ * 3b. Wrapping Unsigned 32-Bit Helpers (r4_u32_*)
+ * ============================================================================
+ */
+
+int32_t r4_u32_add_wrap(int32_t a, int32_t b) {
+    return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+int32_t r4_u32_sub_wrap(int32_t a, int32_t b) {
+    return (int32_t)((uint32_t)a - (uint32_t)b);
+}
+
+int32_t r4_u32_mul_wrap(int32_t a, int32_t b) {
+    return (int32_t)((uint32_t)a * (uint32_t)b);
+}
+
+int32_t r4_u32_rotl(int32_t v, int32_t n) {
+    uint32_t u = (uint32_t)v;
+    uint32_t s = (uint32_t)n & 31U;
+    return (int32_t)((s == 0U) ? u : ((u << s) | (u >> (32U - s))));
+}
+
+int32_t r4_u32_rotr(int32_t v, int32_t n) {
+    uint32_t u = (uint32_t)v;
+    uint32_t s = (uint32_t)n & 31U;
+    return (int32_t)((s == 0U) ? u : ((u >> s) | (u << (32U - s))));
+}
+
+/* ============================================================================
+ * 3c. Pure-C11 Libm-Free IEEE-754 f32 Conversions, Compare & Transcendentals
+ * ============================================================================
+ */
+
+static double r4s_bits_to_f64(uint64_t b) {
+    double d = 0.0;
+    memcpy(&d, &b, sizeof(d));
+    return d;
+}
+
+static uint64_t r4s_f64_to_bits(double d) {
+    uint64_t b = 0ULL;
+    memcpy(&b, &d, sizeof(b));
+    return b;
+}
+
+static int r4s_f32_isnan_bits(uint32_t u) {
+    return ((u & 0x7F800000U) == 0x7F800000U) && ((u & 0x007FFFFFU) != 0U);
+}
+
+static int r4s_f64_isnan(double x) {
+    uint64_t b = r4s_f64_to_bits(x);
+    return ((b & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) &&
+           ((b & 0x000FFFFFFFFFFFFFULL) != 0ULL);
+}
+
+static int r4s_f64_isinf(double x) {
+    uint64_t b = r4s_f64_to_bits(x);
+    return (b & 0x7FFFFFFFFFFFFFFFULL) == 0x7FF0000000000000ULL;
+}
+
+static int r4s_f64_isfinite(double x) {
+    uint64_t b = r4s_f64_to_bits(x);
+    return (b & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
+}
+
+static double r4s_ldexp_d(double m, int32_t e) {
+    uint64_t b = r4s_f64_to_bits(m);
+    uint64_t sign = b & 0x8000000000000000ULL;
+    uint64_t mag = b & 0x7FFFFFFFFFFFFFFFULL;
+    if (mag == 0ULL || mag >= 0x7FF0000000000000ULL) return m;
+    int32_t exp = (int32_t)((mag >> 52) & 0x7FFU);
+    if (exp == 0) {
+        /* Normalize subnormal input by multiplying by 2^54. */
+        double scaled = m * 18014398509481984.0;
+        b = r4s_f64_to_bits(scaled);
+        mag = b & 0x7FFFFFFFFFFFFFFFULL;
+        exp = (int32_t)((mag >> 52) & 0x7FFU) - 54;
+    }
+    int64_t unb = (int64_t)(exp - 1023) + (int64_t)e;
+    if (unb > 1023) {
+        return r4s_bits_to_f64(sign | 0x7FF0000000000000ULL);
+    }
+    if (unb >= -1022) {
+        uint64_t out = sign | ((uint64_t)(unb + 1023) << 52) | (mag & 0x000FFFFFFFFFFFFFULL);
+        return r4s_bits_to_f64(out);
+    }
+    if (unb >= -1076) {
+        /* Shift into normal range and scale by 2^-54 for exact IEEE-754 rounding. */
+        uint64_t out = sign | ((uint64_t)(unb + 54 + 1023) << 52) | (mag & 0x000FFFFFFFFFFFFFULL);
+        return r4s_bits_to_f64(out) * 5.5511151231257827e-17;
+    }
+    return r4s_bits_to_f64(sign);
+}
+
+static double r4s_f64_sqrt(double x) {
+    if (r4s_f64_isnan(x) || x < 0.0) {
+        return r4s_bits_to_f64(0x7FF8000000000000ULL);
+    }
+    if (x == 0.0 || r4s_f64_isinf(x)) return x;
+    uint64_t b = r4s_f64_to_bits(x);
+    int32_t exp = (int32_t)((b >> 52) & 0x7FFU);
+    if (exp == 0) {
+        b = r4s_f64_to_bits(x * 18014398509481984.0);
+        exp = (int32_t)((b >> 52) & 0x7FFU) - 54;
+    }
+    int32_t unb = exp - 1023;
+    int32_t half_exp = (unb >= 0) ? (unb / 2) : ((unb - 1) / 2);
+    int32_t rem_exp = unb - 2 * half_exp;
+    uint64_t mbits = ((uint64_t)(1023 + rem_exp) << 52) | (b & 0x000FFFFFFFFFFFFFULL);
+    double m = r4s_bits_to_f64(mbits);
+    double r = (double)r4s_f32_hw_sqrt((float)m);
+    r = 0.5 * (r + m / r);
+    r = 0.5 * (r + m / r);
+    return r4s_ldexp_d(r, half_exp);
+}
+
+static const double R4S_LN2_HI  = 0.6931471806019545;
+static const double R4S_LN2_LO  = -4.2009150726810846e-11;
+static const double R4S_INV_LN2 = 1.4426950408889634;
+static const double R4S_SQRT2   = 1.4142135623730951;
+static const double R4S_PI2_FULL = 1.57079632679489661923;
+static const double R4S_INV_PI2  = 0.6366197723675814;
+/* 26-bit exact Cody-Waite split of pi/2 (exact multiply for |k| < 2^26). */
+static const double R4S_PI2_1 = 1.5707963407039642;
+static const double R4S_PI2_2 = -1.3909067675399456e-08;
+static const double R4S_PI2_3 = 6.123233932053594e-17;
+static const double R4S_PI2_4 = 6.36831716351095e-25;
+
+static double r4s_exp_d(double x) {
+    if (r4s_f64_isnan(x)) return x;
+    if (x > 709.782712893384) return r4s_bits_to_f64(0x7FF0000000000000ULL);
+    if (x < -745.1332191019412) return 0.0;
+    double kf = x * R4S_INV_LN2;
+    int32_t k = (int32_t)(kf >= 0.0 ? (kf + 0.5) : (kf - 0.5));
+    double kd = (double)k;
+    double r = (x - kd * R4S_LN2_HI) - kd * R4S_LN2_LO;
+    /* Degree-13 Taylor Horner evaluation on |r| <= ln(2)/2 (< 4e-18 trunc error). */
+    double p = 1.0 / 6227020800.0;
+    p = p * r + 1.0 / 479001600.0;
+    p = p * r + 1.0 / 39916800.0;
+    p = p * r + 1.0 / 3628800.0;
+    p = p * r + 1.0 / 362880.0;
+    p = p * r + 1.0 / 40320.0;
+    p = p * r + 1.0 / 5040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    return r4s_ldexp_d(p, k);
+}
+
+static double r4s_log_d(double x) {
+    if (r4s_f64_isnan(x) || x < 0.0) return r4s_bits_to_f64(0x7FF8000000000000ULL);
+    if (x == 0.0) return r4s_bits_to_f64(0xFFF0000000000000ULL);
+    if (r4s_f64_isinf(x)) return x;
+    if (x == 1.0) return 0.0;
+    uint64_t b = r4s_f64_to_bits(x);
+    int32_t exp = (int32_t)((b >> 52) & 0x7FFU);
+    if (exp == 0) {
+        b = r4s_f64_to_bits(x * 18014398509481984.0);
+        exp = (int32_t)((b >> 52) & 0x7FFU) - 54;
+    }
+    int32_t e = exp - 1023;
+    double m = r4s_bits_to_f64((0x3FFULL << 52) | (b & 0x000FFFFFFFFFFFFFULL));
+    if (m > R4S_SQRT2) {
+        m *= 0.5;
+        e += 1;
+    }
+    double t = (m - 1.0) / (m + 1.0);
+    double s = t * t;
+    double poly = 1.0 / 21.0;
+    poly = poly * s + 1.0 / 19.0;
+    poly = poly * s + 1.0 / 17.0;
+    poly = poly * s + 1.0 / 15.0;
+    poly = poly * s + 1.0 / 13.0;
+    poly = poly * s + 1.0 / 11.0;
+    poly = poly * s + 1.0 / 9.0;
+    poly = poly * s + 1.0 / 7.0;
+    poly = poly * s + 1.0 / 5.0;
+    poly = poly * s + 1.0 / 3.0;
+    double ln_m = 2.0 * t * (1.0 + s * poly);
+    double ed = (double)e;
+    return ed * R4S_LN2_HI + (ed * R4S_LN2_LO + ln_m);
+}
+
+static double r4s_sin_kernel(double r) {
+    double s = r * r;
+    double p = 1.0 - s * (1.0 / 272.0);
+    p = 1.0 - s * (p * (1.0 / 210.0));
+    p = 1.0 - s * (p * (1.0 / 156.0));
+    p = 1.0 - s * (p * (1.0 / 110.0));
+    p = 1.0 - s * (p * (1.0 / 72.0));
+    p = 1.0 - s * (p * (1.0 / 42.0));
+    p = 1.0 - s * (p * (1.0 / 20.0));
+    p = 1.0 - s * (p * (1.0 / 6.0));
+    return r * p;
+}
+
+static double r4s_cos_kernel(double r) {
+    double s = r * r;
+    double p = 1.0 - s * (1.0 / 240.0);
+    p = 1.0 - s * (p * (1.0 / 182.0));
+    p = 1.0 - s * (p * (1.0 / 132.0));
+    p = 1.0 - s * (p * (1.0 / 90.0));
+    p = 1.0 - s * (p * (1.0 / 56.0));
+    p = 1.0 - s * (p * (1.0 / 30.0));
+    p = 1.0 - s * (p * (1.0 / 12.0));
+    return 1.0 - s * (p * 0.5);
+}
+
+static uint32_t r4s_ph_word(const uint32_t w[8], uint32_t idx) {
+    return (idx < 8U) ? w[idx] : 0U;
+}
+
+static double r4s_sincos_f32_impl(int32_t x_bits, int is_cos) {
+    uint32_t u = (uint32_t)x_bits;
+    uint32_t sign = u >> 31;
+    uint32_t mag = u & 0x7FFFFFFFU;
+    if ((mag & 0x7F800000U) == 0x7F800000U) {
+        return r4s_bits_to_f64(0x7FF8000000000000ULL);
+    }
+    if (mag == 0U) {
+        return is_cos ? 1.0 : (double)r4s_bits_to_f32(x_bits);
+    }
+    float af = r4s_bits_to_f32((int32_t)mag);
+    double ax = (double)af;
+    int32_t q = 0;
+    double r = 0.0;
+    if (ax <= 67108864.0) {
+        double kf = ax * R4S_INV_PI2 + 0.5;
+        uint32_t k = (uint32_t)kf;
+        double kd = (double)k;
+        r = (((ax - kd * R4S_PI2_1) - kd * R4S_PI2_2) - kd * R4S_PI2_3) - kd * R4S_PI2_4;
+        q = (int32_t)(k & 3U);
+    } else {
+        /* 224-bit (7 x u32) fixed-point 2/pi reduction exact across all finite f32. */
+        static const uint32_t INV_PI2_W[7] = {
+            0xA2F9836EU, 0x4E441529U, 0xFC2757D1U, 0xF534DDC0U,
+            0xDB629599U, 0x3C439041U, 0xFE5163ABU
+        };
+        int32_t exp = (int32_t)((mag >> 23) & 0xFFU) - 127;
+        uint32_t m24 = (mag & 0x7FFFFFU) | 0x800000U;
+        uint32_t prod[8];
+        uint64_t carry = 0ULL;
+        for (int i = 0; i < 7; i++) {
+            uint64_t v = (uint64_t)m24 * (uint64_t)INV_PI2_W[6 - i] + carry;
+            prod[i] = (uint32_t)(v & 0xFFFFFFFFULL);
+            carry = v >> 32;
+        }
+        prod[7] = (uint32_t)carry;
+        uint32_t shift = (uint32_t)(183 - exp);
+        uint32_t wsh = shift >> 5;
+        uint32_t bsh = shift & 31U;
+        uint32_t w0 = r4s_ph_word(prod, wsh);
+        uint32_t w1 = r4s_ph_word(prod, wsh + 1U);
+        uint32_t w2 = r4s_ph_word(prod, wsh + 2U);
+        uint32_t w3 = r4s_ph_word(prod, wsh + 3U);
+        uint32_t lo = (bsh == 0U) ? w0 : ((w0 >> bsh) | (w1 << (32U - bsh)));
+        uint32_t hi = (bsh == 0U) ? w1 : ((w1 >> bsh) | (w2 << (32U - bsh)));
+        uint32_t top = (bsh == 0U) ? w2 : ((w2 >> bsh) | (w3 << (32U - bsh)));
+        uint64_t frac64 = ((uint64_t)hi << 32) | (uint64_t)lo;
+        double frac = (double)frac64 * 5.42101086242752217e-20;
+        q = (int32_t)(top & 3U);
+        if (frac >= 0.5) {
+            frac -= 1.0;
+            q = (q + 1) & 3;
+        }
+        r = frac * R4S_PI2_FULL;
+    }
+    double val = 0.0;
+    int32_t eff_q = is_cos ? ((q + 1) & 3) : q;
+    if (eff_q == 0) val = r4s_sin_kernel(r);
+    else if (eff_q == 1) val = r4s_cos_kernel(r);
+    else if (eff_q == 2) val = -r4s_sin_kernel(r);
+    else val = -r4s_cos_kernel(r);
+    if (!is_cos && sign != 0U) val = -val;
+    return val;
+}
+
+int32_t r4_f32_to_f16_bits(int32_t f32_bits) {
+    uint32_t u = (uint32_t)f32_bits;
+    uint32_t sign = (u >> 16) & 0x8000U;
+    int32_t exp = (int32_t)((u >> 23) & 0xFFU);
+    uint32_t mant = u & 0x7FFFFFU;
+    if (exp == 0xFF) {
+        if (mant != 0U) {
+            return (int32_t)(sign | 0x7E00U | ((mant >> 13) & 0x01FFU));
+        }
+        return (int32_t)(sign | 0x7C00U);
+    }
+    int32_t e = exp - 127;
+    if (e > 15) {
+        return (int32_t)(sign | 0x7C00U);
+    }
+    if (e >= -14) {
+        uint32_t half_exp = (uint32_t)(e + 15);
+        uint32_t half_mant = mant >> 13;
+        uint32_t rem = mant & 0x1FFFU;
+        if (rem > 0x1000U || (rem == 0x1000U && (half_mant & 1U) != 0U)) {
+            half_mant++;
+            if (half_mant == 0x400U) {
+                half_mant = 0U;
+                half_exp++;
+                if (half_exp >= 0x1FU) {
+                    return (int32_t)(sign | 0x7C00U);
+                }
+            }
+        }
+        return (int32_t)(sign | (half_exp << 10) | half_mant);
+    }
+    if (e >= -25) {
+        uint32_t m = mant | 0x00800000U;
+        uint32_t shift = (uint32_t)(-1 - e);
+        uint32_t half_mant = m >> shift;
+        uint32_t mask = (1U << shift) - 1U;
+        uint32_t rem = m & mask;
+        uint32_t half = 1U << (shift - 1U);
+        if (rem > half || (rem == half && (half_mant & 1U) != 0U)) {
+            half_mant++;
+        }
+        return (int32_t)(sign | half_mant);
+    }
+    return (int32_t)sign;
+}
+
+int32_t r4_f32_from_i32_bits(int32_t v) {
+    return r4s_f32_to_bits((float)v);
+}
+
+int32_t r4_f32_to_i32_bits(int32_t f32_bits) {
+    if (r4s_f32_isnan_bits((uint32_t)f32_bits)) return 0;
+    double d = (double)r4s_bits_to_f32(f32_bits);
+    if (d >= 2147483647.0) return INT32_MAX;
+    if (d <= -2147483648.0) return INT32_MIN;
+    return (int32_t)d;
+}
+
+/* Returns -1 if a < b, 0 if a == b (including -0 == +0), 1 if a > b, -2 if either is NaN. */
+int32_t r4_f32_cmp_bits(int32_t a, int32_t b) {
+    if (r4s_f32_isnan_bits((uint32_t)a) || r4s_f32_isnan_bits((uint32_t)b)) return -2;
+    float fa = r4s_bits_to_f32(a);
+    float fb = r4s_bits_to_f32(b);
+    if (fa < fb) return -1;
+    if (fa > fb) return 1;
+    return 0;
+}
+
+int32_t r4_f32_exp_bits(int32_t x) {
+    if (r4s_f32_isnan_bits((uint32_t)x)) return (int32_t)0x7FC00000U;
+    double dx = (double)r4s_bits_to_f32(x);
+    return r4s_f32_to_bits((float)r4s_exp_d(dx));
+}
+
+int32_t r4_f32_log_bits(int32_t x) {
+    if (r4s_f32_isnan_bits((uint32_t)x)) return (int32_t)0x7FC00000U;
+    double dx = (double)r4s_bits_to_f32(x);
+    return r4s_f32_to_bits((float)r4s_log_d(dx));
+}
+
+int32_t r4_f32_sin_bits(int32_t x) {
+    return r4s_f32_to_bits((float)r4s_sincos_f32_impl(x, 0));
+}
+
+int32_t r4_f32_cos_bits(int32_t x) {
+    return r4s_f32_to_bits((float)r4s_sincos_f32_impl(x, 1));
+}
+
+int32_t r4_f32_tanh_bits(int32_t x) {
+    if (r4s_f32_isnan_bits((uint32_t)x)) return (int32_t)0x7FC00000U;
+    float fx = r4s_bits_to_f32(x);
+    double dx = (double)fx;
+    int neg = (dx < 0.0) ? 1 : 0;
+    double ax = neg ? -dx : dx;
+    if (ax >= 10.0) return r4s_f32_to_bits(neg ? -1.0f : 1.0f);
+    if (ax < 1.0e-4) return x;
+    double res = 0.0;
+    if (ax < 0.1) {
+        double s = ax * ax;
+        double poly = -1382.0 / 155925.0;
+        poly = poly * s + 62.0 / 2835.0;
+        poly = poly * s - 17.0 / 315.0;
+        poly = poly * s + 2.0 / 15.0;
+        poly = poly * s - 1.0 / 3.0;
+        res = ax * (1.0 + s * poly);
+    } else {
+        double e2 = r4s_exp_d(2.0 * ax);
+        res = (e2 - 1.0) / (e2 + 1.0);
+    }
+    return r4s_f32_to_bits((float)(neg ? -res : res));
+}
+
+static int r4s_f32_classify_int(double db, int *out_is_odd) {
+    if (!r4s_f64_isfinite(db)) {
+        *out_is_odd = 0;
+        return 0;
+    }
+    double ab = (db < 0.0) ? -db : db;
+    /* All finite float32 values with |b| >= 2^24 are even integers. */
+    if (ab >= 16777216.0) {
+        *out_is_odd = 0;
+        return 1;
+    }
+    int32_t ib = (int32_t)db;
+    if ((double)ib != db) {
+        *out_is_odd = 0;
+        return 0;
+    }
+    *out_is_odd = ((ib & 1) != 0) ? 1 : 0;
+    return 1;
+}
+
+int32_t r4_f32_pow_bits(int32_t a, int32_t b) {
+    uint32_t ua = (uint32_t)a;
+    uint32_t ub = (uint32_t)b;
+    /* IEEE-754: pow(x, +/-0) == 1 and pow(1, y) == 1. */
+    if ((ub & 0x7FFFFFFFU) == 0U) return r4s_f32_to_bits(1.0f);
+    if (ua == 0x3F800000U) return r4s_f32_to_bits(1.0f);
+    if (r4s_f32_isnan_bits(ua) || r4s_f32_isnan_bits(ub)) {
+        return (int32_t)0x7FC00000U;
+    }
+    double da = (double)r4s_bits_to_f32(a);
+    double db = (double)r4s_bits_to_f32(b);
+    int b_is_odd = 0;
+    int b_is_int = r4s_f32_classify_int(db, &b_is_odd);
+    int a_neg = (ua >> 31) != 0U;
+    if ((ua & 0x7FFFFFFFU) == 0U) {
+        if (db < 0.0) {
+            return (int32_t)((b_is_odd && a_neg) ? 0xFF800000U : 0x7F800000U);
+        }
+        return (int32_t)((b_is_odd && a_neg) ? 0x80000000U : 0x00000000U);
+    }
+    if (r4s_f64_isinf(db)) {
+        double abs_a = (da < 0.0) ? -da : da;
+        if (abs_a == 1.0) return r4s_f32_to_bits(1.0f);
+        if (db > 0.0) return r4s_f32_to_bits(abs_a > 1.0 ? (float)r4s_bits_to_f64(0x7FF0000000000000ULL) : 0.0f);
+        return r4s_f32_to_bits(abs_a > 1.0 ? 0.0f : (float)r4s_bits_to_f64(0x7FF0000000000000ULL));
+    }
+    if (r4s_f64_isinf(da)) {
+        if (da > 0.0) {
+            return (int32_t)(db > 0.0 ? 0x7F800000U : 0x00000000U);
+        }
+        if (db > 0.0) return (int32_t)(b_is_odd ? 0xFF800000U : 0x7F800000U);
+        return (int32_t)(b_is_odd ? 0x80000000U : 0x00000000U);
+    }
+    if (a_neg && !b_is_int) {
+        return (int32_t)0x7FC00000U;
+    }
+    double abs_a = (da < 0.0) ? -da : da;
+    double res = r4s_exp_d(db * r4s_log_d(abs_a));
+    if (a_neg && b_is_odd) res = -res;
+    return r4s_f32_to_bits((float)res);
+}
+
+/* ============================================================================
+ * 3d. Tensor & Quantized Hot Kernels (RMSNorm, Softmax, Q8_0, Q4_0, Q4_K, Q6_K, AQ2_0)
+ * ============================================================================
+ */
+
+static void r4s_check_q_span(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_blocks, uint32_t blk_bytes, uint32_t blk_elems) {
+    if (q_off < 0 || x_off < 0 || n_blocks < 0) r4s_trap_safety();
+    int32_t q_len = r4_len(q_h);
+    int32_t x_len = r4_len(x_h);
+    if (q_len < 0 || x_len < 0) r4s_trap_safety();
+    uint64_t q_need = (uint64_t)(uint32_t)q_off + (uint64_t)(uint32_t)n_blocks * (uint64_t)blk_bytes;
+    uint64_t x_need = ((uint64_t)(uint32_t)x_off + (uint64_t)(uint32_t)n_blocks * (uint64_t)blk_elems) * 4ULL;
+    if (q_need > (uint64_t)(uint32_t)q_len || x_need > (uint64_t)(uint32_t)x_len) r4s_trap_safety();
+}
+
+static uint16_t r4s_u16_le(const uint8_t *p) {
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+static void r4s_q4k_scale_min(const uint8_t *scales, int j, uint8_t *out_sc, uint8_t *out_m) {
+    if (j < 4) {
+        *out_sc = (uint8_t)(scales[j] & 63U);
+        *out_m = (uint8_t)(scales[j + 4] & 63U);
+    } else {
+        *out_sc = (uint8_t)(((uint32_t)scales[j + 4] & 0x0FU) | (((uint32_t)scales[j - 4] >> 6) << 4));
+        *out_m = (uint8_t)(((uint32_t)scales[j + 4] >> 4) | (((uint32_t)scales[j] >> 6) << 4));
+    }
+}
+
+int32_t r4_f32_rmsnorm(int32_t out_h, int32_t x_h, int32_t w_h, int32_t n, int32_t eps_bits) {
+    r4s_check_f32_span(out_h, 0, n);
+    r4s_check_f32_span(x_h, 0, n);
+    r4s_check_f32_span(w_h, 0, n);
+    if (n == 0) return 0;
+    double ss = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+        double v = (double)r4s_bits_to_f32(r4_get32(x_h, i));
+        ss += v * v;
+    }
+    double eps = (double)r4s_bits_to_f32(eps_bits);
+    double inv = 1.0 / r4s_f64_sqrt(ss / (double)n + eps);
+    for (int32_t i = 0; i < n; i++) {
+        double vx = (double)r4s_bits_to_f32(r4_get32(x_h, i));
+        double vw = (double)r4s_bits_to_f32(r4_get32(w_h, i));
+        (void)r4_set32(out_h, i, r4s_f32_to_bits((float)(vx * inv * vw)));
+    }
+    return 0;
+}
+
+int32_t r4_f32_softmax(int32_t buf_h, int32_t off, int32_t n) {
+    r4s_check_f32_span(buf_h, off, n);
+    if (n == 0) return 0;
+    double stack_tmp[256];
+    double *tmp = stack_tmp;
+    if (n > 256) {
+        tmp = (double *)malloc((size_t)(uint32_t)n * sizeof(double));
+        if (!tmp) r4s_trap_fatal();
+    }
+    double max_val = (double)r4s_bits_to_f32(r4_get32(buf_h, off));
+    for (int32_t i = 1; i < n; i++) {
+        double v = (double)r4s_bits_to_f32(r4_get32(buf_h, off + i));
+        if (r4s_f64_isnan(v)) {
+            max_val = v;
+            break;
+        }
+        if (v > max_val) max_val = v;
+    }
+    double sum = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+        double v = (double)r4s_bits_to_f32(r4_get32(buf_h, off + i));
+        double e = 0.0;
+        if (r4s_f64_isnan(max_val) || r4s_f64_isnan(v)) {
+            e = r4s_bits_to_f64(0x7FF8000000000000ULL);
+        } else if (v == max_val) {
+            e = 1.0;
+        } else {
+            e = r4s_exp_d(v - max_val);
+        }
+        tmp[i] = e;
+        sum += e;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        (void)r4_set32(buf_h, off + i, r4s_f32_to_bits((float)(tmp[i] / sum)));
+    }
+    if (tmp != stack_tmp) free(tmp);
+    return 0;
+}
+
+int32_t r4_q8_0_dot(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_blocks) {
+    r4s_check_q_span(q_h, q_off, x_h, x_off, n_blocks, 34U, 32U);
+    if (n_blocks == 0) return 0;
+    double acc = 0.0;
+    uint8_t blk[34];
+    for (int32_t b = 0; b < n_blocks; b++) {
+        r4s_copy_from_handle(blk, q_h, q_off + b * 34, 34);
+        double d = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk)));
+        int32_t xb = x_off + b * 32;
+        double blk_sum = 0.0;
+        for (int32_t i = 0; i < 32; i++) {
+            int8_t qi = (int8_t)blk[2 + i];
+            double xi = (double)r4s_bits_to_f32(r4_get32(x_h, xb + i));
+            blk_sum += (double)qi * xi;
+        }
+        acc += blk_sum * d;
+    }
+    return r4s_f32_to_bits((float)acc);
+}
+
+int32_t r4_q4_0_dot(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_blocks) {
+    r4s_check_q_span(q_h, q_off, x_h, x_off, n_blocks, 18U, 32U);
+    if (n_blocks == 0) return 0;
+    double acc = 0.0;
+    uint8_t blk[18];
+    for (int32_t b = 0; b < n_blocks; b++) {
+        r4s_copy_from_handle(blk, q_h, q_off + b * 18, 18);
+        double d = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk)));
+        int32_t xb = x_off + b * 32;
+        double blk_sum = 0.0;
+        for (int32_t i = 0; i < 16; i++) {
+            uint8_t byte = blk[2 + i];
+            int32_t q0 = (int32_t)(byte & 0x0FU) - 8;
+            int32_t q1 = (int32_t)(byte >> 4) - 8;
+            double x0 = (double)r4s_bits_to_f32(r4_get32(x_h, xb + i));
+            double x1 = (double)r4s_bits_to_f32(r4_get32(x_h, xb + i + 16));
+            blk_sum += (double)q0 * x0 + (double)q1 * x1;
+        }
+        acc += blk_sum * d;
+    }
+    return r4s_f32_to_bits((float)acc);
+}
+
+int32_t r4_q4_k_dot(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_superblocks) {
+    r4s_check_q_span(q_h, q_off, x_h, x_off, n_superblocks, 144U, 256U);
+    if (n_superblocks == 0) return 0;
+    double acc = 0.0;
+    uint8_t blk[144];
+    for (int32_t b = 0; b < n_superblocks; b++) {
+        r4s_copy_from_handle(blk, q_h, q_off + b * 144, 144);
+        double d = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk)));
+        double dmin = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk + 2)));
+        const uint8_t *scales = blk + 4;
+        const uint8_t *qs = blk + 16;
+        int32_t xb = x_off + b * 256;
+        int is = 0;
+        for (int32_t j = 0; j < 256; j += 64) {
+            uint8_t sc1 = 0U, m1 = 0U, sc2 = 0U, m2 = 0U;
+            r4s_q4k_scale_min(scales, is, &sc1, &m1);
+            r4s_q4k_scale_min(scales, is + 1, &sc2, &m2);
+            double d1 = d * (double)sc1;
+            double min1 = dmin * (double)m1;
+            double d2 = d * (double)sc2;
+            double min2 = dmin * (double)m2;
+            const uint8_t *qp = qs + (j >> 1);
+            for (int32_t l = 0; l < 32; l++) {
+                double w0 = d1 * (double)(qp[l] & 0x0FU) - min1;
+                double w1 = d2 * (double)(qp[l] >> 4) - min2;
+                double x0 = (double)r4s_bits_to_f32(r4_get32(x_h, xb + j + l));
+                double x1 = (double)r4s_bits_to_f32(r4_get32(x_h, xb + j + 32 + l));
+                acc += w0 * x0 + w1 * x1;
+            }
+            is += 2;
+        }
+    }
+    return r4s_f32_to_bits((float)acc);
+}
+
+int32_t r4_q6_k_dot(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_superblocks) {
+    r4s_check_q_span(q_h, q_off, x_h, x_off, n_superblocks, 210U, 256U);
+    if (n_superblocks == 0) return 0;
+    double acc = 0.0;
+    uint8_t blk[210];
+    for (int32_t b = 0; b < n_superblocks; b++) {
+        r4s_copy_from_handle(blk, q_h, q_off + b * 210, 210);
+        const uint8_t *ql = blk;
+        const uint8_t *qh = blk + 128;
+        const uint8_t *sc = blk + 192;
+        double d = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk + 208)));
+        int32_t xb = x_off + b * 256;
+        for (int32_t n128 = 0; n128 < 2; n128++) {
+            const uint8_t *qlp = ql + n128 * 64;
+            const uint8_t *qhp = qh + n128 * 32;
+            const uint8_t *scp = sc + n128 * 8;
+            int32_t xp = xb + n128 * 128;
+            double sub_sum = 0.0;
+            for (int32_t l = 0; l < 32; l++) {
+                int32_t is = l >> 4;
+                int32_t q1 = (int32_t)((qlp[l] & 0x0FU) | (((qhp[l] >> 0) & 3U) << 4)) - 32;
+                int32_t q2 = (int32_t)((qlp[l + 32] & 0x0FU) | (((qhp[l] >> 2) & 3U) << 4)) - 32;
+                int32_t q3 = (int32_t)((qlp[l] >> 4) | (((qhp[l] >> 4) & 3U) << 4)) - 32;
+                int32_t q4 = (int32_t)((qlp[l + 32] >> 4) | (((qhp[l] >> 6) & 3U) << 4)) - 32;
+                double s0 = (double)(int8_t)scp[is + 0];
+                double s1 = (double)(int8_t)scp[is + 2];
+                double s2 = (double)(int8_t)scp[is + 4];
+                double s3 = (double)(int8_t)scp[is + 6];
+                double x0 = (double)r4s_bits_to_f32(r4_get32(x_h, xp + l));
+                double x1 = (double)r4s_bits_to_f32(r4_get32(x_h, xp + l + 32));
+                double x2 = (double)r4s_bits_to_f32(r4_get32(x_h, xp + l + 64));
+                double x3 = (double)r4s_bits_to_f32(r4_get32(x_h, xp + l + 96));
+                sub_sum += s0 * (double)q1 * x0 + s1 * (double)q2 * x1 +
+                           s2 * (double)q3 * x2 + s3 * (double)q4 * x3;
+            }
+            acc += d * sub_sum;
+        }
+    }
+    return r4s_f32_to_bits((float)acc);
+}
+
+int32_t r4_aq2_0_dot(int32_t q_h, int32_t q_off, int32_t x_h, int32_t x_off, int32_t n_blocks) {
+    r4s_check_q_span(q_h, q_off, x_h, x_off, n_blocks, 12U, 32U);
+    if (n_blocks == 0) return 0;
+    double acc = 0.0;
+    uint8_t blk[12];
+    for (int32_t b = 0; b < n_blocks; b++) {
+        r4s_copy_from_handle(blk, q_h, q_off + b * 12, 12);
+        double s = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk)));
+        double m = (double)r4s_bits_to_f32(r4_f16_to_f32_bits((int32_t)r4s_u16_le(blk + 2)));
+        const uint8_t *qs = blk + 4;
+        int32_t xb = x_off + b * 32;
+        for (int32_t i = 0; i < 32; i++) {
+            uint32_t qv = ((uint32_t)qs[i >> 2] >> ((uint32_t)(i & 3) * 2U)) & 3U;
+            double w = (double)qv * s + m;
+            double xi = (double)r4s_bits_to_f32(r4_get32(x_h, xb + i));
+            acc += w * xi;
+        }
+    }
+    return r4s_f32_to_bits((float)acc);
 }
 
 /* ============================================================================

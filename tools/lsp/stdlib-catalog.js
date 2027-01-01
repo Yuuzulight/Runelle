@@ -189,6 +189,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Portable non-blocking TCP/UDP I/O and timer event loop (`ev_new`, `ev_poll`, `ev_timer_add`, `ev_write_all_nb`, `ev_udp_*`) over epoll/kqueue/WSAPoll.',
     capabilities: ['clock', 'heap', 'net'],
   },
+  font_ttf: {
+    file: 'stdlib/stage4/font_ttf.runelle',
+    summary: 'Zero-dependency TrueType 4x-AA font rasterizer (`ttf_load`, `ttf_measure_w`, `ttf_draw_rgba`, `ttf_free`, `runtime-stage4-ecosys.c`).',
+    capabilities: ['heap', 'media'],
+  },
   generics: {
     file: 'stdlib/stage4/generics.runelle',
     summary: 'Stage-4.5 generic containers and combinators (`Option<T>`, `Result<T, E>`, `VecOf<T>`, `MapOf<K, V>`) lowered by `runellec4-front.runelle`.',
@@ -196,7 +201,7 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
   },
   gpu: {
     file: 'stdlib/stage4/gpu.runelle',
-    summary: 'Dynamic CUDA Driver API (`dlopen`) PTX offload wrappers with async streams, pinned host RAM, graphs, and CPU fallback (`runtime-stage4-cuda.c`).',
+    summary: 'Dynamic CUDA Driver API (`dlopen`) PTX offload wrappers with async streams, pinned host RAM, graphs, IPC/D2D, and CPU fallback (`runtime-stage4-cuda.c`).',
     capabilities: ['heap', 'media'],
   },
   gui: {
@@ -224,6 +229,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'HTTP/1.1 client/parser, chunked transfer decoding, TLS 1.3 transport, and SSE streaming.',
     capabilities: ['heap', 'net'],
   },
+  http_server: {
+    file: 'stdlib/stage4/http_server.runelle',
+    summary: 'Loopback HTTP/1.1 + SSE server and client (`http_srv_*`, `http_cli_req`, `runtime-stage4-ecosys.c`).',
+    capabilities: ['heap', 'net'],
+  },
+  image_codec: {
+    file: 'stdlib/stage4/image_codec.runelle',
+    summary: 'Unified zero-dependency image codec for PNG/APNG/GIF/BMP/WebP VP8L decode and PNG encode (`img_*`, `runtime-stage4-ecosys.c`).',
+    capabilities: ['heap', 'media'],
+  },
   io: {
     file: 'stdlib/stage4/io.runelle',
     summary: 'OS file I/O, directory creation, CLI args, environment variables, monotonic clock/sleep, and stdio printing.',
@@ -237,6 +252,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
   json_dom: {
     file: 'stdlib/stage4/json_dom.runelle',
     summary: 'Dynamic JSON parser, DOM query/builder, and canonical serializer.',
+    capabilities: ['heap'],
+  },
+  json_raw: {
+    file: 'stdlib/stage4/json_raw.runelle',
+    summary: 'Zero-dependency RFC 8259 JSON parser, DOM, and serializer with raw-number fidelity, depth cap 64, and UTF-16 surrogate pair decoding (`jr_*`).',
     capabilities: ['heap'],
   },
   math3d: {
@@ -279,6 +299,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     summary: 'Pure-Runelle PNG RGBA/RGB encoder and full decoder (all 5 scanline filters, split `IDAT`, `tEXt`, CRC verification).',
     capabilities: ['heap'],
   },
+  proc_ipc: {
+    file: 'stdlib/stage4/proc_ipc.runelle',
+    summary: 'Subprocess pipes, parent watchdog, dir lock, fsync atomic write, monotonic clock, and ecosystem JSON helpers (`runtime-stage4-synergy.c`).',
+    capabilities: ['clock', 'env', 'fs', 'heap', 'proc'],
+  },
   prop_test: {
     file: 'stdlib/stage4/prop_test.runelle',
     summary: 'Pure-Runelle deterministic property-based testing and shrinking harness (splitmix32 PRNG).',
@@ -293,6 +318,16 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     file: 'stdlib/stage4/sandbox.runelle',
     summary: 'Portable process-tree sandbox runner (timeout/memory/output limits, NUL-delimited argv/env) and OS/hardware telemetry (`runtime-stage4-sandbox.c`).',
     capabilities: ['clock', 'env', 'fs', 'heap', 'proc'],
+  },
+  scalar64: {
+    file: 'stdlib/stage4/scalar64.runelle',
+    summary: 'First-class `f64`, wrapping `u64`, full 64-bit `u64`↔`f64`/`f32` conversions, and `f32` scalar helpers (`runtime-stage4-scalar.c`, zero `libm`).',
+    capabilities: ['heap'],
+  },
+  shm_ring: {
+    file: 'stdlib/stage4/shm_ring.runelle',
+    summary: 'Zero-copy shared-memory RGBA8/BGRA8 frame ring over POSIX `shm_open`+`mmap` or Win32 `CreateFileMappingA` (`runtime-stage4-synergy.c`).',
+    capabilities: ['fs', 'heap', 'proc'],
   },
   str: {
     file: 'stdlib/stage4/str.runelle',
@@ -313,6 +348,11 @@ const STDLIB_STAGE4_MODULE_META = Object.freeze({
     file: 'stdlib/stage4/thread.runelle',
     summary: 'Native OS threads and bounded worker pool (`thread_spawn`, `thread_join`, `pool_*`).',
     capabilities: ['thread'],
+  },
+  thread_pool: {
+    file: 'stdlib/stage4/thread_pool.runelle',
+    summary: 'Portable thread pool and parallel GEMM (`f32`/`q8_0`/`q4_0`/`q4_k`/`q6_k`/`aq2_0`, `runtime-stage4-ecosys.c`).',
+    capabilities: ['heap', 'thread'],
   },
   toml_csv: {
     file: 'stdlib/stage4/toml_csv.runelle',

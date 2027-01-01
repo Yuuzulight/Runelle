@@ -5,7 +5,7 @@
 //   - runtime-stage4-sys64.c    (checked i64/u64, IEEE-754 f32/f16/bf16 & FWHT256,
 //                                zero-copy mmap, positional fd I/O, >128 MiB arena)
 //   - runtime-stage4-portable.c (portable C11 base runtime across all 4 OSes)
-//   - stdlib/stage4/sys64.runelle (ergonomic wrappers over all 49 primitives)
+//   - stdlib/stage4/sys64.runelle (ergonomic wrappers over all 71 primitives)
 //
 // Targets:
 //   - linux-x64   : ELF64 x86-64 (rc4_3)
@@ -48,6 +48,7 @@ const RT_SYS64_C = path.join(STAGE4_DIR, 'runtime-stage4-sys64.c');
 const VALID_TARGET_SET = new Set(VALID_TARGETS);
 
 const EXPECTED_EXPORTS = [
+  'r4_aq2_0_dot',
   'r4_arena_free',
   'r4_arena_new',
   'r4_arena_read',
@@ -58,13 +59,25 @@ const EXPECTED_EXPORTS = [
   'r4_f16_to_f32_bits',
   'r4_f32_add_bits',
   'r4_f32_axpy',
+  'r4_f32_cmp_bits',
+  'r4_f32_cos_bits',
   'r4_f32_div_bits',
   'r4_f32_dot',
+  'r4_f32_exp_bits',
+  'r4_f32_from_i32_bits',
   'r4_f32_fwht256',
+  'r4_f32_log_bits',
   'r4_f32_mul_bits',
+  'r4_f32_pow_bits',
+  'r4_f32_rmsnorm',
+  'r4_f32_sin_bits',
+  'r4_f32_softmax',
   'r4_f32_sqrt_bits',
   'r4_f32_sub_bits',
+  'r4_f32_tanh_bits',
   'r4_f32_to_bf16_bits',
+  'r4_f32_to_f16_bits',
+  'r4_f32_to_i32_bits',
   'r4_fd_close',
   'r4_fd_open',
   'r4_fd_pread',
@@ -96,6 +109,15 @@ const EXPECTED_EXPORTS = [
   'r4_mmap_read',
   'r4_mmap_size_hi',
   'r4_mmap_size_lo',
+  'r4_q4_0_dot',
+  'r4_q4_k_dot',
+  'r4_q6_k_dot',
+  'r4_q8_0_dot',
+  'r4_u32_add_wrap',
+  'r4_u32_mul_wrap',
+  'r4_u32_rotl',
+  'r4_u32_rotr',
+  'r4_u32_sub_wrap',
   'r4_u64_cmp',
 ];
 

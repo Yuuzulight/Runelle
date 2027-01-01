@@ -2,13 +2,18 @@
 // Compiles natively via rc4_3 + stdlib/stage4/{mem,vec,str,hashmap,io,buf,path,hash}
 // into a standalone Linux x86-64 ELF binary (NEEDED: [libc.so.6] only, GNU_STACK RW).
 //
-// Manifest format (runelle.pkg):
+// Manifest format (runelle.pkg; optional double quotes supported around values):
 //   name = <package_name>
 //   version = <semver>
+//   edition = <year>         (e.g. 2026 or "2026")
+//   min_runelle = <semver>
 //   entry = <relpath>
 //   lib <relpath>            (or: lib = <relpath>)
 //   dep <dep_name> <relpath> (or: dep <dep_name> = <relpath>)
 //   test <relpath>           (or: test = <relpath>)
+//
+// Workspace format (runelle.workspace; optional double quotes supported):
+//   member = <relpath>       (or: member <relpath>)
 //
 // Subcommands:
 //   init <dir> <name> [--spell]
@@ -16,6 +21,11 @@
 //   resolve-tests <dir>
 //   lock <dir>
 //   verify-lock <dir>
+//   workspace <dir>
+//   build [dir]
+//   build --workspace [dir]
+//   test [dir]
+//   test --workspace [dir]
 
 program
 
@@ -25,6 +35,8 @@ extern fn r4_len(h: Int) -> Int
 extern fn r4_get8(h: Int, idx: Int) -> Int
 extern fn r4_get32(h: Int, idx: Int) -> Int
 extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_proc_run(argv_packed_h: Int, stdin_path_or_neg1: Int, stdout_path_or_neg1: Int) -> Int
+extern fn r4_proc_unlink(path_h: Int) -> Int
 
 fn pkg_eprintln(s: Int) -> Int {
   io_eprint(s)
@@ -50,6 +62,11 @@ fn pkg_usage() -> Int {
   io_eprint("  runelle-pkg resolve-tests <dir>\n")
   io_eprint("  runelle-pkg lock <dir>\n")
   io_eprint("  runelle-pkg verify-lock <dir>\n")
+  io_eprint("  runelle-pkg workspace <dir>\n")
+  io_eprint("  runelle-pkg build [dir]\n")
+  io_eprint("  runelle-pkg build --workspace [dir]\n")
+  io_eprint("  runelle-pkg test [dir]\n")
+  io_eprint("  runelle-pkg test --workspace [dir]\n")
   return abort(2)
 }
 
@@ -145,7 +162,7 @@ fn pkg_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
   buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
   buf_push_str(mf, "name = ")
   buf_push_str(mf, name_arg)
-  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.2.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
   let mf_str = buf_to_str(mf)
   let mf_path = path_join(root, "runelle.pkg")
   pkg_write_file_or_fail(mf_path, mf_str)
@@ -244,7 +261,7 @@ fn pkg_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
 // ============================================================================
 
 fn pkg_manifest_new() -> Int {
-  let m = r4_alloc(36)
+  let m = r4_alloc(64)
   r4_set32(m, 0, 0)
   r4_set32(m, 1, 0)
   r4_set32(m, 2, 0)
@@ -254,6 +271,13 @@ fn pkg_manifest_new() -> Int {
   r4_set32(m, 6, vec_new())
   r4_set32(m, 7, 0)
   r4_set32(m, 8, 0)
+  r4_set32(m, 9, 0)
+  r4_set32(m, 10, 0)
+  r4_set32(m, 11, vec_new())
+  r4_set32(m, 12, vec_new())
+  r4_set32(m, 13, vec_new())
+  r4_set32(m, 14, vec_new())
+  r4_set32(m, 15, vec_new())
   return m
 }
 
@@ -277,10 +301,16 @@ fn pkg_manifest_free(m: Int) -> Int {
   pkg_free_str_vec(r4_get32(m, 6))
   if r4_get32(m, 7) > 0 { str_free(r4_get32(m, 7)) }
   if r4_get32(m, 8) > 0 { str_free(r4_get32(m, 8)) }
+  if r4_get32(m, 9) > 0 { str_free(r4_get32(m, 9)) }
+  pkg_free_str_vec(r4_get32(m, 11))
+  pkg_free_str_vec(r4_get32(m, 12))
+  pkg_free_str_vec(r4_get32(m, 13))
+  pkg_free_str_vec(r4_get32(m, 14))
+  pkg_free_str_vec(r4_get32(m, 15))
   return r4_free(m)
 }
 
-// Parse major.minor[.patch] and return -1 on malformed, 0 if <= 1.1.0, 1 if > 1.1.0.
+// Parse major.minor[.patch] and return -1 on malformed, 0 if <= 1.2.0, 1 if > 1.2.0.
 fn pkg_cmp_min_runelle(val: Int) -> Int {
   let n = str_len(val)
   if n == 0 { return -1 }
@@ -326,8 +356,8 @@ fn pkg_cmp_min_runelle(val: Int) -> Int {
   r4_free(parts)
   if maj > 1 { return 1 }
   if maj < 1 { return 0 }
-  if min > 1 { return 1 }
-  if min < 1 { return 0 }
+  if min > 2 { return 1 }
+  if min < 2 { return 0 }
   if pat > 0 { return 1 }
   return 0
 }
@@ -339,6 +369,36 @@ fn pkg_skip_ht(s: Int, pos: Int, end: Int) -> Int {
     if c == 32 || c == 9 { i = i + 1 } else { break }
   }
   return i
+}
+
+fn pkg_strip_opt_quotes(src: Int, pos: Int, end: Int, mf_path: Int) -> Int {
+  if pos < end {
+    let first = str_byte(src, pos)
+    let last = str_byte(src, end - 1)
+    if first == 34 || last == 34 {
+      if end - pos < 2 || first != 34 || last != 34 {
+        pkg_fail2("unmatched quote in manifest value", mf_path)
+      }
+      if end - pos == 2 {
+        pkg_fail2("empty quoted manifest value", mf_path)
+      }
+      return str_slice(src, pos + 1, end - 1)
+    }
+  }
+  return str_slice(src, pos, end)
+}
+
+fn pkg_push_split_ws(dst_vec: Int, val: Int) -> Int {
+  let n = str_len(val)
+  let mut i = 0
+  while i < n {
+    while i < n && (str_byte(val, i) == 32 || str_byte(val, i) == 9) { i = i + 1 }
+    if i >= n { break }
+    let st = i
+    while i < n && str_byte(val, i) != 32 && str_byte(val, i) != 9 { i = i + 1 }
+    vec_push(dst_vec, str_slice(val, st, i))
+  }
+  return 0
 }
 
 fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: Int) -> Int {
@@ -363,7 +423,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
   let kw = str_slice(src, start, tok_end)
   let mut pos = pkg_skip_ht(src, tok_end, end)
 
-  if str_eq(kw, "name") != 0 || str_eq(kw, "version") != 0 || str_eq(kw, "entry") != 0 || str_eq(kw, "edition") != 0 || str_eq(kw, "min_runelle") != 0 {
+  if str_eq(kw, "name") != 0 || str_eq(kw, "version") != 0 || str_eq(kw, "entry") != 0 || str_eq(kw, "edition") != 0 || str_eq(kw, "min_runelle") != 0 || str_eq(kw, "out") != 0 || str_eq(kw, "front") != 0 {
     if pos >= end || str_byte(src, pos) != 61 {
       str_free(kw)
       pkg_fail2("expected '=' in manifest key-value entry", mf_path)
@@ -373,7 +433,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       str_free(kw)
       pkg_fail2("empty manifest value", mf_path)
     }
-    let val = str_slice(src, pos, end)
+    let val = pkg_strip_opt_quotes(src, pos, end, mf_path)
     if str_eq(kw, "name") != 0 {
       if r4_get32(m, 0) > 0 { str_free(r4_get32(m, 0)) }
       r4_set32(m, 0, val)
@@ -383,6 +443,19 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
     } else if str_eq(kw, "entry") != 0 {
       if r4_get32(m, 2) > 0 { str_free(r4_get32(m, 2)) }
       r4_set32(m, 2, val)
+    } else if str_eq(kw, "out") != 0 {
+      if r4_get32(m, 9) > 0 { str_free(r4_get32(m, 9)) }
+      r4_set32(m, 9, val)
+    } else if str_eq(kw, "front") != 0 {
+      if str_eq(val, "true") != 0 || str_eq(val, "1") != 0 || str_eq(val, "yes") != 0 {
+        r4_set32(m, 10, 1)
+      } else if str_eq(val, "false") != 0 || str_eq(val, "0") != 0 || str_eq(val, "no") != 0 {
+        r4_set32(m, 10, 0)
+      } else {
+        str_free(kw)
+        pkg_fail2("invalid front value (expected true/false/1/0)", val)
+      }
+      str_free(val)
     } else if str_eq(kw, "edition") != 0 {
       if str_eq(val, "2026") == 0 {
         str_free(kw)
@@ -398,7 +471,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       }
       if cmp > 0 {
         str_free(kw)
-        pkg_fail2("package requires newer Runelle compiler (current 1.1.0)", val)
+        pkg_fail2("package requires newer Runelle compiler (current 1.2.0)", val)
       }
       if r4_get32(m, 8) > 0 { str_free(r4_get32(m, 8)) }
       r4_set32(m, 8, val)
@@ -407,19 +480,33 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
     return 0
   }
 
-  if str_eq(kw, "lib") != 0 || str_eq(kw, "test") != 0 {
+  if str_eq(kw, "lib") != 0 || str_eq(kw, "test") != 0 || str_eq(kw, "runtime") != 0 || str_eq(kw, "stdlib") != 0 || str_eq(kw, "c_src") != 0 || str_eq(kw, "cflags") != 0 || str_eq(kw, "ldflags") != 0 {
     if pos < end && str_byte(src, pos) == 61 {
       pos = pkg_skip_ht(src, pos + 1, end)
     }
     if pos >= end {
       str_free(kw)
-      pkg_fail2("missing path for lib/test directive", mf_path)
+      pkg_fail2("missing value for manifest directive", mf_path)
     }
-    let val = str_slice(src, pos, end)
+    let val = pkg_strip_opt_quotes(src, pos, end, mf_path)
     if str_eq(kw, "lib") != 0 {
       vec_push(r4_get32(m, 3), val)
-    } else {
+    } else if str_eq(kw, "test") != 0 {
       vec_push(r4_get32(m, 6), val)
+    } else if str_eq(kw, "runtime") != 0 {
+      pkg_push_split_ws(r4_get32(m, 11), val)
+      str_free(val)
+    } else if str_eq(kw, "stdlib") != 0 {
+      pkg_push_split_ws(r4_get32(m, 12), val)
+      str_free(val)
+    } else if str_eq(kw, "c_src") != 0 {
+      vec_push(r4_get32(m, 13), val)
+    } else if str_eq(kw, "cflags") != 0 {
+      pkg_push_split_ws(r4_get32(m, 14), val)
+      str_free(val)
+    } else {
+      pkg_push_split_ws(r4_get32(m, 15), val)
+      str_free(val)
     }
     str_free(kw)
     return 0
@@ -436,7 +523,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       if c == 32 || c == 9 || c == 61 { break }
       name_end = name_end + 1
     }
-    let dname = str_slice(src, pos, name_end)
+    let dname = pkg_strip_opt_quotes(src, pos, name_end, mf_path)
     pos = pkg_skip_ht(src, name_end, end)
     if pos < end && str_byte(src, pos) == 61 {
       pos = pkg_skip_ht(src, pos + 1, end)
@@ -446,7 +533,7 @@ fn pkg_parse_manifest_line(m: Int, src: Int, lstart: Int, lend: Int, mf_path: In
       str_free(kw)
       pkg_fail2("missing dependency path in dep directive", mf_path)
     }
-    let dpath = str_slice(src, pos, end)
+    let dpath = pkg_strip_opt_quotes(src, pos, end, mf_path)
     vec_push(r4_get32(m, 4), dname)
     vec_push(r4_get32(m, 5), dpath)
     str_free(kw)
@@ -885,6 +972,833 @@ fn pkg_cmd_verify_lock(dir_arg: Int) -> Int {
 }
 
 // ============================================================================
+// Subcommand: workspace <dir>
+// Workspace manifest (runelle.workspace):
+//   member = <relpath>   (or: member <relpath>, optional double quotes)
+// ============================================================================
+
+fn pkg_parse_workspace_line(members: Int, src: Int, lstart: Int, lend: Int, ws_path: Int) -> Int {
+  let mut start = pkg_skip_ht(src, lstart, lend)
+  let mut end = lend
+  while end > start {
+    let c = str_byte(src, end - 1)
+    if c == 32 || c == 9 || c == 13 { end = end - 1 } else { break }
+  }
+  if start >= end { return 0 }
+  if str_byte(src, start) == 35 { return 0 }
+  if start + 1 < end && str_byte(src, start) == 47 && str_byte(src, start + 1) == 47 { return 0 }
+
+  let mut tok_end = start
+  while tok_end < end {
+    let c = str_byte(src, tok_end)
+    if c == 32 || c == 9 || c == 61 { break }
+    tok_end = tok_end + 1
+  }
+  let kw = str_slice(src, start, tok_end)
+  let mut pos = pkg_skip_ht(src, tok_end, end)
+  if str_eq(kw, "member") != 0 {
+    if pos < end && str_byte(src, pos) == 61 {
+      pos = pkg_skip_ht(src, pos + 1, end)
+    }
+    if pos >= end {
+      str_free(kw)
+      pkg_fail2("missing path for member directive", ws_path)
+    }
+    let val = pkg_strip_opt_quotes(src, pos, end, ws_path)
+    vec_push(members, val)
+    str_free(kw)
+    return 0
+  }
+  let b = buf_new()
+  buf_push_str(b, "unknown workspace directive '")
+  buf_push_str(b, kw)
+  buf_push_str(b, "' in ")
+  buf_push_str(b, ws_path)
+  let msg = buf_to_str(b)
+  buf_free(b)
+  str_free(kw)
+  pkg_fail2(msg, "")
+  return 0
+}
+
+fn pkg_cmd_workspace(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let ws_path = path_join(norm_dir, "runelle.workspace")
+  let content = io_file_read(ws_path)
+  if content < 0 {
+    pkg_fail2("missing or unreadable workspace file", ws_path)
+  }
+
+  let members = vec_new()
+  let n = str_len(content)
+  let mut line_start = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(content, i) == 10 {
+      pkg_parse_workspace_line(members, content, line_start, i, ws_path)
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+  str_free(content)
+
+  let mcnt = vec_len(members)
+  if mcnt == 0 {
+    pkg_free_str_vec(members)
+    str_free(ws_path)
+    str_free(norm_dir)
+    pkg_fail2("workspace contains no member entries", dir_arg)
+  }
+
+  i = 0
+  while i < mcnt {
+    let rel = vec_get(members, i)
+    let member_dir = path_join(norm_dir, rel)
+    let mf_path = path_join(member_dir, "runelle.pkg")
+    let m = pkg_parse_manifest(mf_path)
+    let ctx = pkg_ctx_new()
+    pkg_resolve_dir(ctx, member_dir, 0, 1)
+
+    let b = buf_new()
+    buf_push_str(b, "MEMBER ")
+    buf_push_str(b, r4_get32(m, 0))
+    buf_push_str(b, " version=")
+    let ver = r4_get32(m, 1)
+    if ver > 0 { buf_push_str(b, ver) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " edition=")
+    let ed = r4_get32(m, 7)
+    if ed > 0 { buf_push_str(b, ed) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " min_runelle=")
+    let mr = r4_get32(m, 8)
+    if mr > 0 { buf_push_str(b, mr) } else { buf_push_str(b, "-") }
+    buf_push_str(b, " dir=")
+    buf_push_str(b, member_dir)
+    let line = buf_to_str(b)
+    io_println(line)
+    str_free(line)
+    buf_free(b)
+
+    pkg_ctx_free(ctx)
+    pkg_manifest_free(m)
+    str_free(mf_path)
+    str_free(member_dir)
+    i = i + 1
+  }
+
+  let sum = buf_new()
+  buf_push_str(sum, "workspace verified (")
+  buf_push_i32(sum, mcnt)
+  buf_push_str(sum, " members OK)")
+  let sum_s = buf_to_str(sum)
+  io_println(sum_s)
+  str_free(sum_s)
+  buf_free(sum)
+
+  pkg_free_str_vec(members)
+  str_free(ws_path)
+  str_free(norm_dir)
+  return 0
+}
+
+// ============================================================================
+// Subcommand: build [dir]  /  build --workspace [dir]
+// Zero-shell native compilation & linking via r4_proc_run + r4_proc_unlink
+// ============================================================================
+
+fn pkg_argv_push(b: Int, s: Int) -> Int {
+  buf_push_str(b, s)
+  buf_push_byte(b, 0)
+  return 0
+}
+
+fn pkg_ends_with(s: Int, suf: Int) -> Int {
+  let sn = str_len(s)
+  let fn_len = str_len(suf)
+  if fn_len > sn { return 0 }
+  let off = sn - fn_len
+  let mut i = 0
+  while i < fn_len {
+    if str_byte(s, off + i) != str_byte(suf, i) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+fn pkg_join_abs_or_rel(base: Int, p: Int) -> Int {
+  if str_len(p) > 0 && str_byte(p, 0) == 47 {
+    return path_normalize(p)
+  }
+  return path_join(base, p)
+}
+
+fn pkg_try_candidate(cand: Int) -> Int {
+  if io_file_exists(cand) != 0 {
+    return cand
+  }
+  str_free(cand)
+  return 0
+}
+
+fn pkg_find_tool(exe_dir: Int, name: Int) -> Int {
+  let p1 = path_join(exe_dir, name)
+  if io_file_exists(p1) != 0 { return p1 }
+  str_free(p1)
+  return str_from_lit(name)
+}
+
+fn pkg_find_stdlib(exe_dir: Int, prefix_dir: Int, proj_dir: Int, mod_name: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, mod_name)
+  if pkg_ends_with(mod_name, ".runelle") == 0 {
+    buf_push_str(b, ".runelle")
+  }
+  let fname = buf_to_str(b)
+  buf_free(b)
+
+  let c1 = pkg_try_candidate(path_join(path_join(prefix_dir, "stdlib/stage4"), fname))
+  if c1 > 0 { str_free(fname) return c1 }
+  let c2 = pkg_try_candidate(path_join(path_join(exe_dir, "../stdlib/stage4"), fname))
+  if c2 > 0 { str_free(fname) return c2 }
+  let c3 = pkg_try_candidate(path_join(path_join(proj_dir, "stdlib/stage4"), fname))
+  if c3 > 0 { str_free(fname) return c3 }
+  let c4 = pkg_try_candidate(path_join("stdlib/stage4", fname))
+  if c4 > 0 { str_free(fname) return c4 }
+  let c5 = pkg_try_candidate(path_join("../../../stdlib/stage4", fname))
+  if c5 > 0 { str_free(fname) return c5 }
+
+  str_free(fname)
+  pkg_fail2("missing stdlib module", mod_name)
+  return 0
+}
+
+fn pkg_rt_base_name(rt: Int) -> Int {
+  if str_eq(rt, "base") != 0 || str_eq(rt, "runtime-stage4") != 0 { return str_from_lit("runtime-stage4") }
+  if str_eq(rt, "portable") != 0 || str_eq(rt, "runtime-stage4-portable") != 0 { return str_from_lit("runtime-stage4-portable") }
+  if str_eq(rt, "sys64") != 0 || str_eq(rt, "runtime-stage4-sys64") != 0 { return str_from_lit("runtime-stage4-sys64") }
+  if str_eq(rt, "scalar") != 0 || str_eq(rt, "runtime-stage4-scalar") != 0 { return str_from_lit("runtime-stage4-scalar") }
+  if str_eq(rt, "synergy") != 0 || str_eq(rt, "runtime-stage4-synergy") != 0 || str_eq(rt, "synergy-shm") != 0 { return str_from_lit("runtime-stage4-synergy") }
+  if str_eq(rt, "ecosys") != 0 || str_eq(rt, "runtime-stage4-ecosys") != 0 { return str_from_lit("runtime-stage4-ecosys") }
+  if str_eq(rt, "cli") != 0 || str_eq(rt, "runtime-stage4-cli") != 0 { return str_from_lit("runtime-stage4-cli") }
+  if str_eq(rt, "agent") != 0 || str_eq(rt, "agent-portable") != 0 || str_eq(rt, "runtime-stage4-agent-portable") != 0 { return str_from_lit("runtime-stage4-agent-portable") }
+  if str_eq(rt, "durable") != 0 || str_eq(rt, "runtime-stage4-durable") != 0 { return str_from_lit("runtime-stage4-durable") }
+  if str_eq(rt, "eventloop") != 0 || str_eq(rt, "runtime-stage4-eventloop") != 0 { return str_from_lit("runtime-stage4-eventloop") }
+  if str_eq(rt, "sandbox") != 0 || str_eq(rt, "runtime-stage4-sandbox") != 0 { return str_from_lit("runtime-stage4-sandbox") }
+  if str_eq(rt, "gui") != 0 || str_eq(rt, "runtime-stage4-gui") != 0 { return str_from_lit("runtime-stage4-gui") }
+  if str_eq(rt, "cuda") != 0 || str_eq(rt, "runtime-stage4-cuda") != 0 { return str_from_lit("runtime-stage4-cuda") }
+  return 0
+}
+
+fn pkg_find_runtime_impl(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int, force_c: Int) -> Int {
+  let base = pkg_rt_base_name(rt_spec)
+  if base > 0 {
+    let bo = buf_new()
+    buf_push_str(bo, base)
+    buf_push_str(bo, ".o")
+    let obj_name = buf_to_str(bo)
+    buf_free(bo)
+
+    let bc = buf_new()
+    buf_push_str(bc, base)
+    buf_push_str(bc, ".c")
+    let c_name = buf_to_str(bc)
+    buf_free(bc)
+
+    // Prefer precompiled .o in exe_dir unless force_c is set (e.g. synergy-shm requires -DR4_SYNERGY_SHM_ONLY).
+    if force_c == 0 {
+      let o1 = pkg_try_candidate(path_join(exe_dir, obj_name))
+      if o1 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o1 }
+    }
+    let c1 = pkg_try_candidate(path_join(path_join(prefix_dir, "runtime"), c_name))
+    if c1 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c1 }
+    let c2 = pkg_try_candidate(path_join(exe_dir, c_name))
+    if c2 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c2 }
+    let c3 = pkg_try_candidate(path_join(path_join(prefix_dir, "bootstrap/linux/x64/stage4"), c_name))
+    if c3 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c3 }
+    let c4 = pkg_try_candidate(path_join("bootstrap/linux/x64/stage4", c_name))
+    if c4 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c4 }
+    if force_c == 0 {
+      let o2 = pkg_try_candidate(path_join(path_join(prefix_dir, "runtime"), obj_name))
+      if o2 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o2 }
+    }
+
+    str_free(obj_name)
+    str_free(c_name)
+    str_free(base)
+    pkg_fail2("missing runtime component", rt_spec)
+  }
+  let direct = pkg_join_abs_or_rel(proj_dir, rt_spec)
+  pkg_require_readable(direct, "runtime")
+  return direct
+}
+
+fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) -> Int {
+  return pkg_find_runtime_impl(exe_dir, prefix_dir, proj_dir, rt_spec, 0)
+}
+
+fn pkg_run_or_fail(argv_b: Int, stdin_p: Int, stdout_p: Int, label: Int) -> Int {
+  let packed = buf_to_str(argv_b)
+  let rc = r4_proc_run(packed, stdin_p, stdout_p)
+  str_free(packed)
+  if rc != 0 {
+    pkg_fail2(label, "non-zero exit code")
+  }
+  return 0
+}
+
+fn pkg_unlink_all(paths_v: Int) -> Int {
+  let n = vec_len(paths_v)
+  let mut i = 0
+  while i < n {
+    let p = vec_get(paths_v, i)
+    r4_proc_unlink(p)
+    str_free(p)
+    i = i + 1
+  }
+  return vec_free(paths_v)
+}
+
+fn pkg_compile_c_obj(cc_bin: Int, norm_dir: Int, c_path: Int, obj_path: Int, cflags_v: Int, need_pthread: Int, extra_def: Int) -> Int {
+  let ab = buf_new()
+  pkg_argv_push(ab, cc_bin)
+  pkg_argv_push(ab, "-std=c11")
+  pkg_argv_push(ab, "-O2")
+  if need_pthread != 0 {
+    pkg_argv_push(ab, "-pthread")
+  }
+  if extra_def > 0 {
+    pkg_argv_push(ab, extra_def)
+  }
+  let cf_n = vec_len(cflags_v)
+  let mut i = 0
+  while i < cf_n {
+    let cf = vec_get(cflags_v, i)
+    if str_len(cf) > 2 && str_byte(cf, 0) == 45 && str_byte(cf, 1) == 73 && str_byte(cf, 2) != 47 {
+      let inc_rel = str_slice(cf, 2, str_len(cf))
+      let inc_abs = path_join(norm_dir, inc_rel)
+      let ib = buf_new()
+      buf_push_str(ib, "-I")
+      buf_push_str(ib, inc_abs)
+      let iflag = buf_to_str(ib)
+      buf_free(ib)
+      pkg_argv_push(ab, iflag)
+      str_free(iflag)
+      str_free(inc_abs)
+      str_free(inc_rel)
+    } else {
+      pkg_argv_push(ab, cf)
+    }
+    i = i + 1
+  }
+  pkg_argv_push(ab, "-c")
+  pkg_argv_push(ab, c_path)
+  pkg_argv_push(ab, "-o")
+  pkg_argv_push(ab, obj_path)
+  let packed = buf_to_str(ab)
+  buf_free(ab)
+  let rc = r4_proc_run(packed, -1, -1)
+  str_free(packed)
+  return rc
+}
+
+fn pkg_side_path(out_path: Int, suffix: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, out_path)
+  buf_push_str(b, suffix)
+  let p = buf_to_str(b)
+  buf_free(b)
+  return p
+}
+
+fn pkg_side_idx_path(out_path: Int, tag: Int, idx: Int, ext: Int) -> Int {
+  let b = buf_new()
+  buf_push_str(b, out_path)
+  buf_push_str(b, tag)
+  buf_push_i32(b, idx)
+  buf_push_str(b, ext)
+  let p = buf_to_str(b)
+  buf_free(b)
+  return p
+}
+
+fn pkg_build_target(dir_arg: Int, entry_override: Int, out_override: Int, quiet: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let mf_path = path_join(norm_dir, "runelle.pkg")
+  let m = pkg_parse_manifest(mf_path)
+  let ctx = pkg_ctx_new()
+  pkg_resolve_dir(ctx, norm_dir, 0, 1)
+
+  let entry_h = if entry_override > 0 { entry_override } else { r4_get32(ctx, 8) }
+  if entry_h <= 0 {
+    pkg_ctx_free(ctx)
+    pkg_manifest_free(m)
+    pkg_fail2("root manifest missing required 'entry' field", norm_dir)
+  }
+
+  let argv0 = io_argv(0)
+  let exe_dir = path_dirname(argv0)
+  let prefix_dir = path_dirname(exe_dir)
+  str_free(argv0)
+
+  let out_rel = r4_get32(m, 9)
+  let out_path = if out_override > 0 {
+    str_from_lit(out_override)
+  } else if out_rel > 0 {
+    pkg_join_abs_or_rel(norm_dir, out_rel)
+  } else {
+    let db = buf_new()
+    buf_push_str(db, "build/")
+    buf_push_str(db, r4_get32(m, 0))
+    let rel_def = buf_to_str(db)
+    buf_free(db)
+    let full_def = path_join(norm_dir, rel_def)
+    str_free(rel_def)
+    full_def
+  }
+  let out_dir = path_dirname(out_path)
+  pkg_mkdir_p(out_dir)
+
+  let tmp_files = vec_new()
+  let link_objs = vec_new()
+
+  // 1. Assemble combined Runelle source (stdlib -> resolved deps/libs -> entry)
+  let comb_b = buf_new()
+  let seen_src = smap_new()
+  let stdlibs_v = r4_get32(m, 12)
+  let mut i = 0
+  let s_cnt = vec_len(stdlibs_v)
+  while i < s_cnt {
+    let sp = pkg_find_stdlib(exe_dir, prefix_dir, norm_dir, vec_get(stdlibs_v, i))
+    if smap_has(seen_src, sp) == 0 {
+      smap_put(seen_src, sp, 1)
+      let content = io_file_read(sp)
+      if content < 0 { pkg_fail2("failed to read stdlib file", sp) }
+      buf_push_str(comb_b, content)
+      buf_push_byte(comb_b, 10)
+      str_free(content)
+    }
+    str_free(sp)
+    i = i + 1
+  }
+  let libs_v = r4_get32(ctx, 3)
+  let l_cnt = vec_len(libs_v)
+  i = 0
+  while i < l_cnt {
+    let lp = vec_get(libs_v, i)
+    if smap_has(seen_src, lp) == 0 {
+      smap_put(seen_src, lp, 1)
+      let content = io_file_read(lp)
+      if content < 0 { pkg_fail2("failed to read library file", lp) }
+      buf_push_str(comb_b, content)
+      buf_push_byte(comb_b, 10)
+      str_free(content)
+    }
+    i = i + 1
+  }
+  let entry_content = io_file_read(entry_h)
+  if entry_content < 0 { pkg_fail2("failed to read entry file", entry_h) }
+  buf_push_str(comb_b, entry_content)
+  buf_push_byte(comb_b, 10)
+  str_free(entry_content)
+  smap_free(seen_src)
+
+  let comb_path = pkg_side_path(out_path, ".r4pkg_comb.runelle")
+  let comb_str = buf_to_str(comb_b)
+  buf_free(comb_b)
+  pkg_write_file_or_fail(comb_path, comb_str)
+  str_free(comb_str)
+  vec_push(tmp_files, comb_path)
+
+  // 2. Optional front-end lowering (front = true)
+  let mut stage4_src = comb_path
+  if r4_get32(m, 10) != 0 {
+    let front_bin = pkg_find_tool(exe_dir, "runellec4-front")
+    let lowered_path = pkg_side_path(out_path, ".r4pkg_front.runelle")
+    let fb = buf_new()
+    pkg_argv_push(fb, front_bin)
+    pkg_argv_push(fb, comb_path)
+    let packed = buf_to_str(fb)
+    buf_free(fb)
+    let frc = r4_proc_run(packed, -1, lowered_path)
+    str_free(packed)
+    str_free(front_bin)
+    if frc != 0 {
+      pkg_unlink_all(tmp_files)
+      pkg_free_str_vec(link_objs)
+      pkg_fail2("runellec4-front failed", mf_path)
+    }
+    vec_push(tmp_files, lowered_path)
+    stage4_src = lowered_path
+  }
+
+  // 3. Compile Stage-4 source to native ELF object via rc4opt_3 (or rc4_3)
+  let mut rc_bin = pkg_find_tool(exe_dir, "rc4opt_3")
+  if str_eq(rc_bin, "rc4opt_3") != 0 {
+    let alt = path_join(exe_dir, "rc4_3")
+    if io_file_exists(alt) != 0 {
+      str_free(rc_bin)
+      rc_bin = alt
+    } else {
+      str_free(alt)
+    }
+  }
+  let prog_obj = pkg_side_path(out_path, ".r4pkg_prog.o")
+  let rb = buf_new()
+  pkg_argv_push(rb, rc_bin)
+  let rpacked = buf_to_str(rb)
+  buf_free(rb)
+  let rrc = r4_proc_run(rpacked, stage4_src, prog_obj)
+  str_free(rpacked)
+  str_free(rc_bin)
+  if rrc != 0 {
+    pkg_unlink_all(tmp_files)
+    pkg_free_str_vec(link_objs)
+    pkg_fail2("Runelle compiler failed", mf_path)
+  }
+  vec_push(tmp_files, prog_obj)
+
+  // 4. Resolve & compile runtimes (always include runtime-stage4 first, deduplicated)
+  let cc_bin = str_from_lit("cc")
+  let cflags_v = r4_get32(m, 14)
+  let rts_v = r4_get32(m, 11)
+  let seen_rt = smap_new()
+  let mut need_pthread = 0
+
+  i = 0
+  let mut need_sys64 = 0
+  let mut use_portable = 0
+  let mut need_scalar = if r4_get32(m, 10) != 0 { 1 } else { 0 }
+  while i < vec_len(rts_v) {
+    let rts = vec_get(rts_v, i)
+    if str_eq(rts, "portable") != 0 || str_eq(rts, "runtime-stage4-portable") != 0 {
+      use_portable = 1
+    }
+    if str_eq(rts, "ecosys") != 0 || str_eq(rts, "runtime-stage4-ecosys") != 0 {
+      need_pthread = 1
+    }
+    if str_eq(rts, "scalar") != 0 || str_eq(rts, "runtime-stage4-scalar") != 0 {
+      need_sys64 = 1
+    }
+    i = i + 1
+  }
+  if need_sys64 != 0 || need_scalar != 0 {
+    vec_push(rts_v, str_from_lit("sys64"))
+  }
+  if need_scalar != 0 {
+    vec_push(rts_v, str_from_lit("scalar"))
+  }
+
+  // Always link base runtime first (portable replaces runtime-stage4 to prevent duplicate r4_* symbols)
+  let base_spec = if use_portable != 0 { "runtime-stage4-portable" } else { "runtime-stage4" }
+  let base_rt = pkg_find_runtime(exe_dir, prefix_dir, norm_dir, base_spec)
+  smap_put(seen_rt, base_rt, 1)
+  if pkg_ends_with(base_rt, ".c") != 0 {
+    let bo_path = pkg_side_path(out_path, ".r4pkg_rt_base.o")
+    if pkg_compile_c_obj(cc_bin, norm_dir, base_rt, bo_path, cflags_v, 0, 0) != 0 {
+      str_free(bo_path)
+      pkg_unlink_all(tmp_files)
+      pkg_free_str_vec(link_objs)
+      pkg_fail2("failed to compile base runtime", base_rt)
+    }
+    vec_push(tmp_files, str_from_lit(bo_path))
+    vec_push(link_objs, bo_path)
+  } else {
+    vec_push(link_objs, str_from_lit(base_rt))
+  }
+  str_free(base_rt)
+
+  i = 0
+  let r_cnt = vec_len(rts_v)
+  while i < r_cnt {
+    let rt_spec = vec_get(rts_v, i)
+    let is_shm_only = if str_eq(rt_spec, "synergy-shm") != 0 { 1 } else { 0 }
+    let rf = pkg_find_runtime_impl(exe_dir, prefix_dir, norm_dir, rt_spec, is_shm_only)
+    if smap_has(seen_rt, rf) == 0 {
+      smap_put(seen_rt, rf, 1)
+      if pkg_ends_with(rf, ".c") != 0 {
+        let ro_path = pkg_side_idx_path(out_path, ".r4pkg_rt_", i, ".o")
+        let use_pt = if str_eq(rt_spec, "ecosys") != 0 || str_eq(rt_spec, "runtime-stage4-ecosys") != 0 { 1 } else { 0 }
+        let extra_def = if is_shm_only != 0 { "-DR4_SYNERGY_SHM_ONLY" } else { 0 }
+        if pkg_compile_c_obj(cc_bin, norm_dir, rf, ro_path, cflags_v, use_pt, extra_def) != 0 {
+          str_free(ro_path)
+          pkg_unlink_all(tmp_files)
+          pkg_free_str_vec(link_objs)
+          pkg_fail2("failed to compile runtime", rf)
+        }
+        vec_push(tmp_files, str_from_lit(ro_path))
+        vec_push(link_objs, ro_path)
+      } else {
+        vec_push(link_objs, str_from_lit(rf))
+      }
+    }
+    str_free(rf)
+    i = i + 1
+  }
+  smap_free(seen_rt)
+
+  // 5. Compile manifest c_src files
+  let csrcs_v = r4_get32(m, 13)
+  let c_cnt = vec_len(csrcs_v)
+  i = 0
+  while i < c_cnt {
+    let cf = pkg_join_abs_or_rel(norm_dir, vec_get(csrcs_v, i))
+    pkg_require_readable(cf, "c_src")
+    let co_path = pkg_side_idx_path(out_path, ".r4pkg_c_", i, ".o")
+    if pkg_compile_c_obj(cc_bin, norm_dir, cf, co_path, cflags_v, need_pthread, 0) != 0 {
+      str_free(cf)
+      str_free(co_path)
+      pkg_unlink_all(tmp_files)
+      pkg_free_str_vec(link_objs)
+      pkg_fail2("failed to compile c_src", mf_path)
+    }
+    str_free(cf)
+    vec_push(tmp_files, str_from_lit(co_path))
+    vec_push(link_objs, co_path)
+    i = i + 1
+  }
+
+  // 6. Link final native binary
+  let lb = buf_new()
+  pkg_argv_push(lb, cc_bin)
+  i = 0
+  while i < vec_len(link_objs) {
+    pkg_argv_push(lb, vec_get(link_objs, i))
+    i = i + 1
+  }
+  pkg_argv_push(lb, prog_obj)
+  if need_pthread != 0 {
+    pkg_argv_push(lb, "-pthread")
+  }
+  let ldf_v = r4_get32(m, 15)
+  i = 0
+  while i < vec_len(ldf_v) {
+    pkg_argv_push(lb, vec_get(ldf_v, i))
+    i = i + 1
+  }
+  pkg_argv_push(lb, "-Wl,-z,noexecstack")
+  pkg_argv_push(lb, "-o")
+  pkg_argv_push(lb, out_path)
+  let lpacked = buf_to_str(lb)
+  buf_free(lb)
+  let lrc = r4_proc_run(lpacked, -1, -1)
+  str_free(lpacked)
+  str_free(cc_bin)
+
+  // Always clean temp intermediates
+  pkg_unlink_all(tmp_files)
+  pkg_free_str_vec(link_objs)
+
+  if lrc != 0 {
+    pkg_fail2("linker failed", out_path)
+  }
+
+  if quiet == 0 {
+    let msg = buf_new()
+    buf_push_str(msg, "BUILT ")
+    buf_push_str(msg, r4_get32(m, 0))
+    buf_push_str(msg, " -> ")
+    buf_push_str(msg, out_path)
+    let msg_s = buf_to_str(msg)
+    io_println(msg_s)
+    str_free(msg_s)
+    buf_free(msg)
+  }
+
+  str_free(out_dir)
+  str_free(out_path)
+  str_free(prefix_dir)
+  str_free(exe_dir)
+  pkg_ctx_free(ctx)
+  pkg_manifest_free(m)
+  str_free(mf_path)
+  str_free(norm_dir)
+  return 0
+}
+
+fn pkg_build_one(dir_arg: Int) -> Int {
+  return pkg_build_target(dir_arg, 0, 0, 0)
+}
+
+fn pkg_load_ws_members(norm_dir: Int, dir_arg: Int) -> Int {
+  let ws_path = path_join(norm_dir, "runelle.workspace")
+  let content = io_file_read(ws_path)
+  if content < 0 {
+    pkg_fail2("missing or unreadable workspace file", ws_path)
+  }
+  let members = vec_new()
+  let n = str_len(content)
+  let mut line_start = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || str_byte(content, i) == 10 {
+      pkg_parse_workspace_line(members, content, line_start, i, ws_path)
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+  str_free(content)
+  str_free(ws_path)
+
+  if vec_len(members) == 0 {
+    pkg_free_str_vec(members)
+    pkg_fail2("workspace contains no member entries", dir_arg)
+  }
+  return members
+}
+
+fn pkg_cmd_build_workspace(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let members = pkg_load_ws_members(norm_dir, dir_arg)
+  let mcnt = vec_len(members)
+
+  let mut i = 0
+  while i < mcnt {
+    let member_dir = path_join(norm_dir, vec_get(members, i))
+    pkg_build_one(member_dir)
+    str_free(member_dir)
+    i = i + 1
+  }
+
+  let sum = buf_new()
+  buf_push_str(sum, "workspace built (")
+  buf_push_i32(sum, mcnt)
+  buf_push_str(sum, " members OK)")
+  let sum_s = buf_to_str(sum)
+  io_println(sum_s)
+  str_free(sum_s)
+  buf_free(sum)
+
+  pkg_free_str_vec(members)
+  str_free(norm_dir)
+  return 0
+}
+
+// ============================================================================
+// Subcommand: test [dir]  /  test --workspace [dir]
+// Zero-shell native build, run & unlink via r4_proc_run + r4_proc_unlink
+// ============================================================================
+
+fn pkg_test_tmp_bin(idx: Int) -> Int {
+  let mut tdir = io_env("TMPDIR")
+  if tdir < 0 || str_len(tdir) == 0 {
+    if tdir >= 0 { str_free(tdir) }
+    tdir = str_from_lit("/tmp")
+  }
+  let ms = io_clock_ms()
+  let b = buf_new()
+  buf_push_str(b, ".r4pkg_test_")
+  buf_push_i32(b, ms)
+  buf_push_byte(b, 95)
+  buf_push_i32(b, idx)
+  let name = buf_to_str(b)
+  buf_free(b)
+  let full = path_join(tdir, name)
+  str_free(name)
+  str_free(tdir)
+  return full
+}
+
+fn pkg_test_one(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let mf_path = path_join(norm_dir, "runelle.pkg")
+  let m = pkg_parse_manifest(mf_path)
+  let ctx = pkg_ctx_new()
+  pkg_resolve_dir(ctx, norm_dir, 0, 1)
+
+  let tests_v = r4_get32(ctx, 4)
+  let t_cnt = vec_len(tests_v)
+  let mut i = 0
+  while i < t_cnt {
+    let tp = vec_get(tests_v, i)
+    let tbin = pkg_test_tmp_bin(i)
+    pkg_build_target(norm_dir, tp, tbin, 1)
+    let ab = buf_new()
+    pkg_argv_push(ab, tbin)
+    let packed = buf_to_str(ab)
+    buf_free(ab)
+    let trc = r4_proc_run(packed, -1, -1)
+    str_free(packed)
+    r4_proc_unlink(tbin)
+    str_free(tbin)
+    if trc != 0 {
+      let fb = buf_new()
+      buf_push_str(fb, "FAIL ")
+      buf_push_str(fb, tp)
+      buf_push_str(fb, " (exit ")
+      buf_push_i32(fb, trc)
+      buf_push_str(fb, ")")
+      let fmsg = buf_to_str(fb)
+      pkg_eprintln(fmsg)
+      str_free(fmsg)
+      buf_free(fb)
+      pkg_ctx_free(ctx)
+      pkg_manifest_free(m)
+      str_free(mf_path)
+      str_free(norm_dir)
+      return if trc > 0 { trc } else { 1 }
+    }
+    let pb = buf_new()
+    buf_push_str(pb, "PASS ")
+    buf_push_str(pb, tp)
+    let pmsg = buf_to_str(pb)
+    io_println(pmsg)
+    str_free(pmsg)
+    buf_free(pb)
+    i = i + 1
+  }
+
+  let sb = buf_new()
+  buf_push_str(sb, "TESTS ")
+  buf_push_str(sb, r4_get32(m, 0))
+  buf_push_str(sb, ": ")
+  buf_push_i32(sb, t_cnt)
+  buf_push_str(sb, "/")
+  buf_push_i32(sb, t_cnt)
+  buf_push_str(sb, " passed")
+  let smsg = buf_to_str(sb)
+  io_println(smsg)
+  str_free(smsg)
+  buf_free(sb)
+
+  pkg_ctx_free(ctx)
+  pkg_manifest_free(m)
+  str_free(mf_path)
+  str_free(norm_dir)
+  return 0
+}
+
+fn pkg_cmd_test_workspace(dir_arg: Int) -> Int {
+  let norm_dir = path_normalize(dir_arg)
+  let members = pkg_load_ws_members(norm_dir, dir_arg)
+  let mcnt = vec_len(members)
+
+  let mut i = 0
+  while i < mcnt {
+    let member_dir = path_join(norm_dir, vec_get(members, i))
+    let rc = pkg_test_one(member_dir)
+    str_free(member_dir)
+    if rc != 0 {
+      pkg_free_str_vec(members)
+      str_free(norm_dir)
+      return rc
+    }
+    i = i + 1
+  }
+
+  let sum = buf_new()
+  buf_push_str(sum, "workspace tests passed (")
+  buf_push_i32(sum, mcnt)
+  buf_push_str(sum, " members OK)")
+  let sum_s = buf_to_str(sum)
+  io_println(sum_s)
+  str_free(sum_s)
+  buf_free(sum)
+
+  pkg_free_str_vec(members)
+  str_free(norm_dir)
+  return 0
+}
+
+// ============================================================================
 // Main CLI Entry Point
 // ============================================================================
 
@@ -966,6 +1880,51 @@ fn main() -> Int {
     }
     let dir_arg = io_argv(2)
     let rc = pkg_cmd_verify_lock(dir_arg)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "workspace") != 0 {
+    if argc != 3 {
+      str_free(cmd)
+      return pkg_usage()
+    }
+    let dir_arg = io_argv(2)
+    let rc = pkg_cmd_workspace(dir_arg)
+    str_free(dir_arg)
+    str_free(cmd)
+    return rc
+  }
+
+  if str_eq(cmd, "build") != 0 || str_eq(cmd, "test") != 0 {
+    let is_test = if str_eq(cmd, "test") != 0 { 1 } else { 0 }
+    let mut is_ws = 0
+    let mut dir_arg = 0
+    let mut idx = 2
+    while idx < argc {
+      let a = io_argv(idx)
+      if str_eq(a, "--workspace") != 0 {
+        is_ws = 1
+        str_free(a)
+      } else if dir_arg == 0 {
+        dir_arg = a
+      } else {
+        str_free(a)
+        str_free(dir_arg)
+        str_free(cmd)
+        return pkg_usage()
+      }
+      idx = idx + 1
+    }
+    if dir_arg == 0 {
+      dir_arg = str_from_lit(".")
+    }
+    let rc = if is_test != 0 {
+      if is_ws != 0 { pkg_cmd_test_workspace(dir_arg) } else { pkg_test_one(dir_arg) }
+    } else {
+      if is_ws != 0 { pkg_cmd_build_workspace(dir_arg) } else { pkg_build_one(dir_arg) }
+    }
     str_free(dir_arg)
     str_free(cmd)
     return rc

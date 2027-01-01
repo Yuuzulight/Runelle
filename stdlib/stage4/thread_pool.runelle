@@ -1,0 +1,35 @@
+// Runelle 1.2 Stage-4 Standard Library: Portable Thread Pool & Parallel GEMM
+// Built on runtime-stage4-ecosys.c (pure C11, POSIX pthread / Win32 CreateThread).
+module thread_pool
+
+extern fn r4_tp_cpu_count() -> Int
+extern fn r4_tp_new(n_threads: Int) -> Int
+extern fn r4_tp_parallel_gemm_f32(tp: Int, out_h: Int, w_h: Int, x_h: Int, rows: Int, cols: Int) -> Int
+extern fn r4_tp_parallel_gemm_q8_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int
+extern fn r4_tp_parallel_gemm_q4_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int
+extern fn r4_tp_parallel_gemm_q4_k(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_sb: Int) -> Int
+extern fn r4_tp_parallel_gemm_q6_k(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_sb: Int) -> Int
+extern fn r4_tp_parallel_gemm_aq2_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int
+extern fn r4_tp_free(tp: Int) -> Int
+
+export fn tp_cpu_count() -> Int { return r4_tp_cpu_count() }
+export fn tp_new(n_threads: Int) -> Int { return r4_tp_new(n_threads) }
+export fn tp_parallel_gemm_f32(tp: Int, out_h: Int, w_h: Int, x_h: Int, rows: Int, cols: Int) -> Int {
+  return r4_tp_parallel_gemm_f32(tp, out_h, w_h, x_h, rows, cols)
+}
+export fn tp_parallel_gemm_q8_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int {
+  return r4_tp_parallel_gemm_q8_0(tp, out_h, q_h, x_h, rows, n_blocks)
+}
+export fn tp_parallel_gemm_q4_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int {
+  return r4_tp_parallel_gemm_q4_0(tp, out_h, q_h, x_h, rows, n_blocks)
+}
+export fn tp_parallel_gemm_q4_k(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_sb: Int) -> Int {
+  return r4_tp_parallel_gemm_q4_k(tp, out_h, q_h, x_h, rows, n_sb)
+}
+export fn tp_parallel_gemm_q6_k(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_sb: Int) -> Int {
+  return r4_tp_parallel_gemm_q6_k(tp, out_h, q_h, x_h, rows, n_sb)
+}
+export fn tp_parallel_gemm_aq2_0(tp: Int, out_h: Int, q_h: Int, x_h: Int, rows: Int, n_blocks: Int) -> Int {
+  return r4_tp_parallel_gemm_aq2_0(tp, out_h, q_h, x_h, rows, n_blocks)
+}
+export fn tp_free(tp: Int) -> Int { return r4_tp_free(tp) }

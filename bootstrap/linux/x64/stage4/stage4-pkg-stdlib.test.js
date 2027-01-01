@@ -197,11 +197,14 @@ test.describe('Runelle Stage-4 Package Manager, Unified CLI, and New Pure-Runell
     rc4Exe = path.join(s4Dir, 'rc4_3');
 
     // Compile runelle-pkg.runelle natively via rc4_3 under poison shims!
+    const rtCliObj = path.join(path.dirname(rt4Obj), 'runtime-stage4-cli.o');
+    execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-cli.c'), '-o', rtCliObj], { cwd: tmp, env: cleanEnv, timeout: 15000 });
     pkgExe = path.join(tmp, 'runelle-pkg');
     const pkgBuild = runSh(STAGE4_BUILD_SH, [
       'build',
       '--rc4', rc4Exe,
       '--runtime-obj', rt4Obj,
+      '--extra-obj', rtCliObj,
       '--lib', stdlibPath('mem'),
       '--lib', stdlibPath('vec'),
       '--lib', stdlibPath('str'),

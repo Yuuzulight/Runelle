@@ -291,7 +291,7 @@ fn add_fixup(code_off: Int, fn_idx: Int, argc: Int, mod_sym: Int) -> Int {
 }
 fn add_reloc(code_off: Int, rtype: Int, target: Int, addend: Int) -> Int {
   let cnt = get(20)
-  chk(cnt < 65536)
+  chk(cnt < 131072)
   let base = RELOC_BASE + cnt * 4
   put(base, code_off)
   put(base + 1, rtype)
@@ -613,6 +613,9 @@ fn next_tok() -> Int {
   else if c == 124 && c2 == 124 { tk = 208 } // ||
   else if c == 60 && c2 == 60 { tk = 209 }  // <<
   else if c == 62 && c2 == 62 { tk = 210 }  // >>
+  else if c == 43 && c2 == 37 { tk = 211 }  // +%
+  else if c == 45 && c2 == 37 { tk = 212 }  // -%
+  else if c == 42 && c2 == 37 { tk = 213 }  // *%
   if tk != 0 {
     put(2, tk)
     put(1, st + 2)
@@ -998,8 +1001,8 @@ fn binop_prec(tk: Int) -> Int {
   if tk == 203 || tk == 204 { return 6 }                       // == !=
   if tk == 60 || tk == 62 || tk == 205 || tk == 206 { return 7 } // < > <= >=
   if tk == 209 || tk == 210 { return 8 }                       // << >>
-  if tk == 43 || tk == 45 { return 9 }                         // + -
-  if tk == 42 || tk == 47 || tk == 37 { return 10 }            // * / %
+  if tk == 43 || tk == 45 || tk == 211 || tk == 212 { return 9 } // + - +% -%
+  if tk == 42 || tk == 47 || tk == 37 || tk == 213 { return 10 } // * / % *%
   return 0
 }
 fn tk_to_op(tk: Int) -> Int {
@@ -1021,6 +1024,9 @@ fn tk_to_op(tk: Int) -> Int {
   if tk == 206 { return 17 }
   if tk == 207 { return 18 }
   if tk == 208 { return 19 }
+  if tk == 211 { return 20 }
+  if tk == 212 { return 21 }
+  if tk == 213 { return 22 }
   die()
   return 0
 }
@@ -1155,7 +1161,7 @@ fn parse_call_args_list() -> Int {
       let arg = parse_expr(1)
       tlist_push(arg)
       cnt = cnt + 1
-      chk(cnt <= 8)
+      chk(cnt <= 16)
       if get(2) == 44 { next_tok() } else { keep = 0 }
     }
   }
@@ -1314,7 +1320,7 @@ fn parse_named_call(msym_in: Int, nsym_in: Int) -> Int {
     rty = get(FN_BASE + fidx * 8 + 5)
   }
   let node = ast_new(NK_CALL, 0, fidx, ls, argc)
-  ast_set_ex(node, get(22))
+  ast_set_ex(node, if msym >= 0 { msym } else { get(22) })
   ast_set_ty(node, rty)
   put(34, rty)
   return node
@@ -1930,6 +1936,7 @@ fn opt_fold(n: Int) -> Int {
       else if op == 2 { safe = can_sub_i32(a, b) }
       else if op == 3 { safe = can_mul_i32(a, b) }
       else if op == 4 || op == 5 { safe = can_div_i32(a, b) }
+      else if op >= 20 { safe = 0 }
       if safe != 0 {
         return make_int(eval_const_binop(op, a, b))
       }
@@ -3517,6 +3524,13 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
     if op == 9 { return emit_shift_ri(4, 0, imm) }
     if op == 10 { return emit_shift_ri(7, 0, imm) }
     if op == 11 { return emit_shift_ri(5, 0, imm) }
+    if op == 20 { return emit_alu_ri(0, 0, imm) }
+    if op == 21 { return emit_alu_ri(5, 0, imm) }
+    if op == 22 {
+      if imm == 2 { return eb2(1, 192) }
+      if imm == -1 { return eb2(247, 216) }
+      return emit_imul_rri(0, 0, imm)
+    }
     if imm == 0 { emit_test_rr(0, 0) } else { emit_alu_ri(7, 0, imm) }
     return emit_setcc_eax(cmp_op_to_cc(op))
   }
@@ -3533,6 +3547,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
     if op == 9 { emit_mov_rr(1, r) return emit_shift_rc(4, 0) }
     if op == 10 { emit_mov_rr(1, r) return emit_shift_rc(7, 0) }
     if op == 11 { emit_mov_rr(1, r) return emit_shift_rc(5, 0) }
+    if op == 20 { return emit_alu_rr(0, 0, r) }
+    if op == 21 { return emit_alu_rr(5, 0, r) }
+    if op == 22 { return emit_imul_rr(0, r) }
     emit_alu_rr(7, 0, r)
     return emit_setcc_eax(cmp_op_to_cc(op))
   }
@@ -3547,6 +3564,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
   if op == 9 { emit_load_rbp(1, disp) return emit_shift_rc(4, 0) }
   if op == 10 { emit_load_rbp(1, disp) return emit_shift_rc(7, 0) }
   if op == 11 { emit_load_rbp(1, disp) return emit_shift_rc(5, 0) }
+  if op == 20 { return emit_alu_rm(0, 0, disp) }
+  if op == 21 { return emit_alu_rm(5, 0, disp) }
+  if op == 22 { return emit_imul_rm(0, disp) }
   emit_alu_rm(7, 0, disp)
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
@@ -3563,6 +3583,9 @@ fn emit_eax_binop_ecx(op: Int) -> Int {
   if op == 9 { return eb2(211, 224) }
   if op == 10 { return eb2(211, 248) }
   if op == 11 { return eb2(211, 232) }
+  if op == 20 { return eb2(1, 200) }
+  if op == 21 { return eb2(41, 200) }
+  if op == 22 { return eb3(15, 175, 193) }
   eb2(57, 200)
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
@@ -3933,7 +3956,7 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
     return emit_call_aligned(is_ext, target, argc, msym)
   }
 
-  // 5..8 args: evaluate all onto stack, allocate 16B-aligned shadow + stack slots, copy args!
+  // 5..16 args: evaluate all onto stack, allocate 16B-aligned shadow + stack slots, copy args!
   let mut j = 0
   while j < argc {
     emit_expr(get(LIST_BASE + ls + j))
@@ -3941,7 +3964,9 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
     j = j + 1
   }
   let sdep = get(46)
-  let shadow_and_stack = if argc <= 6 { 48 } else { 64 }
+  let extra = argc - 4
+  let stack_slots = if (extra & 1) != 0 { extra + 1 } else { extra }
+  let shadow_and_stack = 32 + stack_slots * 8
   let pad = if (sdep & 1) != 0 { 8 } else { 0 }
   let adj = pad + shadow_and_stack
   emit_sub_rsp(adj)
@@ -4673,8 +4698,8 @@ fn emit_stmt(n: Int) -> Int {
       put(47, 1)
       return 0
     }
-    // Self-tail-call elimination: `return self(args)` with pcnt <= 8 & stack_depth == 0 -> jmp body_entry!
-    if ast_k(e) == NK_CALL && ast_a(e) == 0 && ast_b(e) == get(27) && ast_d(e) == get(30) && get(30) <= 8 && get(46) == 0 {
+    // Self-tail-call elimination: `return self(args)` with pcnt <= 4 & stack_depth == 0 -> jmp body_entry!
+    if ast_k(e) == NK_CALL && ast_a(e) == 0 && ast_b(e) == get(27) && ast_d(e) == get(30) && get(30) <= 4 && get(46) == 0 {
       let tls = ast_c(e)
       let tcnt = ast_d(e)
       if tcnt == 1 {
@@ -4796,7 +4821,7 @@ fn parse_extern_fn() -> Int {
     next_tok()
     if get(2) == 58 { next_tok() parse_type() }
     pcnt = pcnt + 1
-    chk(pcnt <= 8)
+    chk(pcnt <= 16)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -4838,7 +4863,7 @@ fn parse_fn() -> Int {
     if get(2) == 58 { next_tok() pty = parse_type() }
     add_scoped_local(psym, pty, 1)
     pcnt = pcnt + 1
-    chk(pcnt <= 8)
+    chk(pcnt <= 16)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -5025,7 +5050,7 @@ fn parse_enum() -> Int {
         next_tok()
         if get(2) == 58 { next_tok() parse_type() }
         pcnt = pcnt + 1
-        chk(pcnt <= 8)
+        chk(pcnt <= 16)
         if get(2) == 44 { next_tok() }
       }
       expect(41)
@@ -5194,8 +5219,8 @@ fn emit_coff() -> Int {
   let tlen = get(7)
   let rlen = get(9)
   let rcnt = get(20)
+  let rel_ovfl = if rcnt >= 65535 { 1 } else { 0 }
   chk(tlen > 0)
-  chk(rcnt <= 65535)
 
   // Build COFF string table starting at offset 4 (first 4 bytes hold total length)
   put(35, 4)
@@ -5237,7 +5262,7 @@ fn emit_coff() -> Int {
   let text_off = 20 + nsecs * 40
   let rdata_off = text_off + tlen + pad4_len(tlen)
   let reloc_off = if has_rdata != 0 { rdata_off + rlen + pad4_len(rlen) } else { rdata_off }
-  let reloc_sz = rcnt * 10
+  let reloc_sz = (rcnt + rel_ovfl) * 10
   let symtab_off = reloc_off + reloc_sz + pad4_len(reloc_sz)
 
   // 1. COFF File Header (20 bytes)
@@ -5257,9 +5282,9 @@ fn emit_coff() -> Int {
   w32(text_off)
   if rcnt > 0 { w32(reloc_off) } else { w32(0) }
   w32(0)
-  w16(rcnt)
+  w16(if rel_ovfl != 0 { 65535 } else { rcnt })
   w16(0)
-  w32(1615855648) // 0x60500020: CODE | ALIGN_16BYTES | MEM_EXECUTE | MEM_READ
+  w32(if rel_ovfl != 0 { 1632632864 } else { 1615855648 }) // +IMAGE_SCN_LNK_NRELOC_OVFL if needed
 
   // 3. Optional Section Header #2: .rdata (40 bytes)
   if has_rdata != 0 {
@@ -5289,6 +5314,11 @@ fn emit_coff() -> Int {
 
   // 6. .text Relocations (10 bytes each) + pad4
   if rcnt > 0 {
+    if rel_ovfl != 0 {
+      w32(rcnt + 1)
+      w32(0)
+      w16(0)
+    }
     i = 0
     while i < rcnt {
       let rb = RELOC_BASE + i * 4

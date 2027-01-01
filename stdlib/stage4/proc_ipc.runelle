@@ -1,0 +1,263 @@
+// Runelle Stage-4 Standard Library: Process Pipes, Watchdog, Dir Lock, Atomic Write & Clock
+//
+// Wraps r4_proc_*, r4_parent_alive, r4_dir_*, r4_atomic_write_sync, and
+// r4_mono_* primitives from runtime-stage4-synergy.c, plus ecosystem JSON
+// helpers (eco_version_json, eco_health_json).
+//
+// 100% self-contained pure Stage-4 Runelle (zero cross-module imports).
+//
+// Process spawn delimiter contract:
+//   - `cmd_argv_sep_h` : executable and arguments separated by ASCII 0x1F
+//                        (Unit Separator, decimal 31), e.g. "/bin/cat\x1f-u".
+//   - `env_sep_h`      : "KEY=VAL" pairs separated by ASCII 0x1F, or empty / <= 0
+//                        to inherit the parent process environment.
+//   - `flags`          : bit 0 (PROC_FLAG_NEW_GROUP = 1) spawns in a new process group.
+//
+// Stdout / stderr read return contract:
+//   - positive handle : newly allocated byte buffer (> 0 bytes = data, 0 bytes = timeout)
+//   - -1              : EOF (child closed pipe) or read error
+//   Caller owns every returned positive handle and must call r4_free().
+module proc_ipc
+
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, new_bytes: Int) -> Int
+extern fn r4_free(h: Int) -> Int
+extern fn r4_len(h: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_get32(h: Int, idx: Int) -> Int
+extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int
+
+extern fn r4_proc_spawn(cmd_argv_sep_h: Int, env_sep_h: Int, flags: Int) -> Int
+extern fn r4_proc_write(proc_h: Int, data_h: Int) -> Int
+extern fn r4_proc_close_stdin(proc_h: Int) -> Int
+extern fn r4_proc_read_stdout(proc_h: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_proc_read_stderr(proc_h: Int, max_bytes: Int, timeout_ms: Int) -> Int
+extern fn r4_proc_pid(proc_h: Int) -> Int
+extern fn r4_proc_alive(proc_h: Int) -> Int
+extern fn r4_proc_kill(proc_h: Int) -> Int
+extern fn r4_proc_wait(proc_h: Int, timeout_ms: Int) -> Int
+extern fn r4_proc_close(proc_h: Int) -> Int
+extern fn r4_parent_alive(pid: Int) -> Int
+extern fn r4_dir_lock(dir_h: Int) -> Int
+extern fn r4_dir_unlock(lock_h: Int) -> Int
+extern fn r4_atomic_write_sync(path_h: Int, data_h: Int) -> Int
+extern fn r4_mono_ms() -> Int
+extern fn r4_mono_diff_ms(start_ms: Int, end_ms: Int) -> Int
+
+export const PROC_ARG_SEP: Int = 31
+export const PROC_FLAG_NEW_GROUP: Int = 1
+
+export fn proc_spawn(cmd_argv_sep_h: Int, env_sep_h: Int, flags: Int) -> Int {
+  return r4_proc_spawn(cmd_argv_sep_h, env_sep_h, flags)
+}
+
+export fn proc_write(proc_h: Int, data_h: Int) -> Int {
+  return r4_proc_write(proc_h, data_h)
+}
+
+export fn proc_close_stdin(proc_h: Int) -> Int {
+  return r4_proc_close_stdin(proc_h)
+}
+
+export fn proc_read_stdout(proc_h: Int, max_bytes: Int, timeout_ms: Int) -> Int {
+  return r4_proc_read_stdout(proc_h, max_bytes, timeout_ms)
+}
+
+export fn proc_read_stderr(proc_h: Int, max_bytes: Int, timeout_ms: Int) -> Int {
+  return r4_proc_read_stderr(proc_h, max_bytes, timeout_ms)
+}
+
+export fn proc_pid(proc_h: Int) -> Int {
+  return r4_proc_pid(proc_h)
+}
+
+export fn proc_alive(proc_h: Int) -> Int {
+  return r4_proc_alive(proc_h)
+}
+
+export fn proc_kill(proc_h: Int) -> Int {
+  return r4_proc_kill(proc_h)
+}
+
+export fn proc_wait(proc_h: Int, timeout_ms: Int) -> Int {
+  return r4_proc_wait(proc_h, timeout_ms)
+}
+
+export fn proc_close(proc_h: Int) -> Int {
+  return r4_proc_close(proc_h)
+}
+
+// Returns 1 if `pid` is alive and not a zombie ('Z'/'X' on Linux /proc/<pid>/stat), else 0.
+export fn parent_alive(pid: Int) -> Int {
+  return r4_parent_alive(pid)
+}
+
+// Acquires a non-blocking exclusive lock on `<dir>/.runelle.lock`. Returns lock_h or -1.
+export fn dir_lock(dir_h: Int) -> Int {
+  return r4_dir_lock(dir_h)
+}
+
+export fn dir_unlock(lock_h: Int) -> Int {
+  return r4_dir_unlock(lock_h)
+}
+
+// Writes `data_h` to a sibling temp file, fsyncs, atomically renames, and fsyncs parent dir.
+export fn atomic_write_sync(path_h: Int, data_h: Int) -> Int {
+  return r4_atomic_write_sync(path_h, data_h)
+}
+
+export fn mono_ms() -> Int {
+  return r4_mono_ms()
+}
+
+export fn mono_diff_ms(start_ms: Int, end_ms: Int) -> Int {
+  return r4_mono_diff_ms(start_ms, end_ms)
+}
+
+// --- Internal zero-dependency JSON builder helpers for eco_* payloads ---
+
+fn pipc_i_buf_ensure(b: Int, needed: Int) -> Int {
+  let mut cap = r4_get32(b, 2)
+  if needed > cap {
+    while cap < needed {
+      if cap > 536870912 { cap = needed } else { cap = cap * 2 }
+    }
+    let data = r4_realloc(r4_get32(b, 0), cap)
+    r4_set32(b, 0, data)
+    r4_set32(b, 2, cap)
+  }
+  return cap
+}
+
+fn pipc_i_buf_new() -> Int {
+  let hdr = r4_alloc(12)
+  r4_set32(hdr, 0, r4_alloc(128))
+  r4_set32(hdr, 1, 0)
+  r4_set32(hdr, 2, 128)
+  return hdr
+}
+
+fn pipc_i_buf_byte(b: Int, byte: Int) -> Int {
+  let n = r4_get32(b, 1)
+  pipc_i_buf_ensure(b, n + 1)
+  r4_set8(r4_get32(b, 0), n, byte & 255)
+  r4_set32(b, 1, n + 1)
+  return n + 1
+}
+
+fn pipc_i_buf_lit(b: Int, lit: Int) -> Int {
+  let sl = r4_len(lit)
+  let n = r4_get32(b, 1)
+  if sl > 0 {
+    pipc_i_buf_ensure(b, n + sl)
+    r4_copy(r4_get32(b, 0), n, lit, 0, sl)
+    r4_set32(b, 1, n + sl)
+  }
+  r4_free(lit)
+  return r4_get32(b, 1)
+}
+
+fn pipc_i_buf_i32(b: Int, val: Int) -> Int {
+  if val == 0 { return pipc_i_buf_byte(b, 48) }
+  if val < 0 { pipc_i_buf_byte(b, 45) }
+  let mut cur = val
+  if cur > 0 { cur = -cur }
+  let tmp = r4_alloc(16)
+  let mut cnt = 0
+  while cur < 0 {
+    r4_set8(tmp, cnt, 48 + (-(cur % 10)))
+    cnt = cnt + 1
+    cur = cur / 10
+  }
+  let base = r4_get32(b, 1)
+  pipc_i_buf_ensure(b, base + cnt)
+  let data = r4_get32(b, 0)
+  let mut i = 0
+  while i < cnt {
+    r4_set8(data, base + i, r4_get8(tmp, cnt - 1 - i))
+    i = i + 1
+  }
+  r4_set32(b, 1, base + cnt)
+  r4_free(tmp)
+  return base + cnt
+}
+
+fn pipc_i_hex(v: Int) -> Int {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+fn pipc_i_buf_json_str(b: Int, s: Int) -> Int {
+  pipc_i_buf_byte(b, 34)
+  if s > 0 {
+    let n = r4_len(s)
+    let mut i = 0
+    while i < n {
+      let c = r4_get8(s, i)
+      if c == 34 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 34) }
+      else if c == 92 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 92) }
+      else if c == 8 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 98) }
+      else if c == 12 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 102) }
+      else if c == 10 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 110) }
+      else if c == 13 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 114) }
+      else if c == 9 { pipc_i_buf_byte(b, 92) pipc_i_buf_byte(b, 116) }
+      else if c < 32 {
+        pipc_i_buf_byte(b, 92)
+        pipc_i_buf_byte(b, 117)
+        pipc_i_buf_byte(b, 48)
+        pipc_i_buf_byte(b, 48)
+        pipc_i_buf_byte(b, pipc_i_hex(shr(c, 4) & 15))
+        pipc_i_buf_byte(b, pipc_i_hex(c & 15))
+      } else {
+        pipc_i_buf_byte(b, c)
+      }
+      i = i + 1
+    }
+  }
+  pipc_i_buf_byte(b, 34)
+  return 0
+}
+
+fn pipc_i_buf_finish(b: Int) -> Int {
+  let n = r4_get32(b, 1)
+  let out = r4_alloc(n)
+  if n > 0 {
+    r4_copy(out, 0, r4_get32(b, 0), 0, n)
+  }
+  r4_free(r4_get32(b, 0))
+  r4_free(b)
+  return out
+}
+
+// Emits {"name":"...","version":"...","protocol":"..."} (caller owns returned handle).
+export fn eco_version_json(name_h: Int, version_h: Int, protocol_h: Int) -> Int {
+  let b = pipc_i_buf_new()
+  pipc_i_buf_lit(b, "{\"name\":")
+  pipc_i_buf_json_str(b, name_h)
+  pipc_i_buf_lit(b, ",\"version\":")
+  pipc_i_buf_json_str(b, version_h)
+  pipc_i_buf_lit(b, ",\"protocol\":")
+  pipc_i_buf_json_str(b, protocol_h)
+  pipc_i_buf_byte(b, 125)
+  return pipc_i_buf_finish(b)
+}
+
+// Emits {"name":"...","status":"ok"|"degraded","ok":true|false,"uptime_ms":<i32>,"detail":"..."}
+// Caller owns returned handle.
+export fn eco_health_json(name_h: Int, ok: Int, uptime_ms: Int, detail_h: Int) -> Int {
+  let b = pipc_i_buf_new()
+  pipc_i_buf_lit(b, "{\"name\":")
+  pipc_i_buf_json_str(b, name_h)
+  if ok != 0 {
+    pipc_i_buf_lit(b, ",\"status\":\"ok\",\"ok\":true,\"uptime_ms\":")
+  } else {
+    pipc_i_buf_lit(b, ",\"status\":\"degraded\",\"ok\":false,\"uptime_ms\":")
+  }
+  pipc_i_buf_i32(b, uptime_ms)
+  pipc_i_buf_lit(b, ",\"detail\":")
+  pipc_i_buf_json_str(b, detail_h)
+  pipc_i_buf_byte(b, 125)
+  return pipc_i_buf_finish(b)
+}

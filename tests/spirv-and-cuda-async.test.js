@@ -7,7 +7,7 @@
 //      - Strict SPIR-V 1.0 Section 2.4 structural validator (+ optional spirv-val)
 //      - Real binary SPIR-V SSA instruction interpreter/simulator (7 library + 2 @gpu kernels)
 //   2. bootstrap/linux/x64/stage4/runtime-stage4-cuda.c + stdlib/stage4/gpu.runelle
-//      - 25 exported r4_cuda_* symbols (15 original + 10 async stream/pinned/graph)
+//      - 31 exported r4_cuda_* symbols (15 original + 10 async stream/pinned/graph + 6 IPC/D2D/dev_ptr)
 //      - CPU-only fallback, legacy driver fallback, mock libcuda.so.1 async/graph lifecycle
 //      - Deterministic exit-2 traps on 0/neg/bogus/UAF/double-free/cross-kind/OOB handles
 //   3. bootstrap/linux/x64/stage4/runellec-ptx.runelle + compiler/cuda-kit/verify_ptx_driver.cu
@@ -58,10 +58,13 @@ const STATUS_DIV_ZERO = 10;
 const STATUS_BOUNDS = 11;
 const STATUS_GEIS = 12;
 
-const EXPECTED_25_CUDA = [
+const EXPECTED_CUDA_EXPORTS = [
   'r4_cuda_alloc',
   'r4_cuda_available',
   'r4_cuda_compute_cap',
+  'r4_cuda_d2d_async',
+  'r4_cuda_dev_ptr_hi',
+  'r4_cuda_dev_ptr_lo',
   'r4_cuda_device_name',
   'r4_cuda_dtoh',
   'r4_cuda_dtoh_async',
@@ -74,6 +77,9 @@ const EXPECTED_25_CUDA = [
   'r4_cuda_htod',
   'r4_cuda_htod_async',
   'r4_cuda_init',
+  'r4_cuda_ipc_close',
+  'r4_cuda_ipc_export',
+  'r4_cuda_ipc_import',
   'r4_cuda_launch_q8_matvec',
   'r4_cuda_launch_rmsnorm',
   'r4_cuda_launch_softmax',
@@ -1001,7 +1007,7 @@ test('guardrails & confidentiality across Wave 16 Track 3 deliverables', () => {
   }
 });
 
-test('runtime-stage4-cuda.c (25 symbols, gcc/clang -Werror -Wpedantic) & mock CUDA 12/13 async/pinned/graph traps', { skip: !IS_LINUX_X64 }, () => {
+test('runtime-stage4-cuda.c (31 symbols, gcc/clang -Werror -Wpedantic) & mock CUDA 12/13 async/pinned/graph traps', { skip: !IS_LINUX_X64 }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-cuda-async-'));
   try {
     const rt4Obj = path.join(tmp, 'rt4.o');
@@ -1013,10 +1019,10 @@ test('runtime-stage4-cuda.c (25 symbols, gcc/clang -Werror -Wpedantic) & mock CU
 
     const nm = execFileSync('nm', ['-g', '--defined-only', gccObj], { encoding: 'utf8', env: CLEAN_ENV });
     const syms = nm.trim().split('\n').map(l => l.trim().split(/\s+/).pop()).sort();
-    assert.deepEqual(syms, EXPECTED_25_CUDA);
+    assert.deepEqual(syms, EXPECTED_CUDA_EXPORTS);
 
     const gpuSrc = fs.readFileSync(GPU_MOD_SRC, 'utf8');
-    for (const s of EXPECTED_25_CUDA) {
+    for (const s of EXPECTED_CUDA_EXPORTS) {
       assert.match(gpuSrc, new RegExp(`extern fn ${s}\\(`), `gpu.runelle missing extern ${s}`);
     }
     for (const w of NEW_10_GPU_WRAPPERS) {

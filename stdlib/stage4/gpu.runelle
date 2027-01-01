@@ -1,7 +1,8 @@
 // Runelle Stage-4 Standard Library: Dynamic CUDA Driver API GPU Offload
-// Wraps all 25 generational handle-checked r4_cuda_* primitives from
+// Wraps all 31 generational handle-checked r4_cuda_* primitives from
 // runtime-stage4-cuda.c (dlopen("libcuda.so.1") / LoadLibraryA("nvcuda.dll"))
-// including async streams, pinned host memory, async copies, and CUDA Graphs,
+// including async streams, pinned host memory, async copies, CUDA Graphs,
+// and zero-copy IPC / D2D async helpers,
 // plus device capability queries, LaneF32 unpacking, and CPU fallback helpers.
 module gpu
 
@@ -38,6 +39,12 @@ extern fn r4_cuda_dtoh_async(buf_h: Int, pin_h: Int, src_off: Int, len: Int, str
 extern fn r4_cuda_graph_begin_capture(stream_h: Int) -> Int
 extern fn r4_cuda_graph_end_launch(stream_h: Int) -> Int
 extern fn r4_cuda_graph_free(graph_h: Int) -> Int
+extern fn r4_cuda_ipc_export(buf_h: Int, out64_h: Int) -> Int
+extern fn r4_cuda_ipc_import(in64_h: Int, bytes: Int) -> Int
+extern fn r4_cuda_ipc_close(buf_h: Int) -> Int
+extern fn r4_cuda_d2d_async(dst_buf_h: Int, src_buf_h: Int, bytes: Int, stream_h: Int) -> Int
+extern fn r4_cuda_dev_ptr_lo(buf_h: Int) -> Int
+extern fn r4_cuda_dev_ptr_hi(buf_h: Int) -> Int
 
 export fn gpu_available() -> Int {
   return r4_cuda_available()
@@ -191,6 +198,30 @@ export fn gpu_graph_end_launch(stream_h: Int) -> Int {
 
 export fn gpu_graph_free(graph_h: Int) -> Int {
   return r4_cuda_graph_free(graph_h)
+}
+
+export fn gpu_ipc_export(buf_h: Int, out64_h: Int) -> Int {
+  return r4_cuda_ipc_export(buf_h, out64_h)
+}
+
+export fn gpu_ipc_import(in64_h: Int, bytes: Int) -> Int {
+  return r4_cuda_ipc_import(in64_h, bytes)
+}
+
+export fn gpu_ipc_close(buf_h: Int) -> Int {
+  return r4_cuda_ipc_close(buf_h)
+}
+
+export fn gpu_d2d_async(dst_buf_h: Int, src_buf_h: Int, bytes: Int, stream_h: Int) -> Int {
+  return r4_cuda_d2d_async(dst_buf_h, src_buf_h, bytes, stream_h)
+}
+
+export fn gpu_dev_ptr_lo(buf_h: Int) -> Int {
+  return r4_cuda_dev_ptr_lo(buf_h)
+}
+
+export fn gpu_dev_ptr_hi(buf_h: Int) -> Int {
+  return r4_cuda_dev_ptr_hi(buf_h)
 }
 
 // Graceful CPU fallback helpers:

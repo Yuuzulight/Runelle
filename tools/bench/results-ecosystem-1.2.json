@@ -1,0 +1,264 @@
+{
+  "schema": "runelle.ecosystem-bench.v1",
+  "timestamp": "2027-01-01T01:09:58.493Z",
+  "platform": "linux-x64",
+  "trials": 15,
+  "warmup": 2,
+  "benchmarks": {
+    "elysia": {
+      "binaryBytes": 159736,
+      "unitTestBytes": 163832,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.101,
+        "medianMs": 3.396,
+        "meanMs": 3.51,
+        "p95Ms": 4.609,
+        "maxMs": 4.609
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 4.898,
+        "medianMs": 5.477,
+        "meanMs": 5.728,
+        "p95Ms": 7.549,
+        "maxMs": 7.549
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "elysia jepsen 328 200 --mem"
+    },
+    "arcana": {
+      "binaryBytes": 283200,
+      "unitTestBytes": 283200,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.269,
+        "medianMs": 3.642,
+        "meanMs": 3.704,
+        "p95Ms": 4.3,
+        "maxMs": 4.3
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 97.505,
+        "medianMs": 100.733,
+        "meanMs": 101.002,
+        "p95Ms": 106.54,
+        "maxMs": 106.54
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "arcana_unit_test"
+    },
+    "sylphira": {
+      "binaryBytes": 276968,
+      "unitTestBytes": 281064,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.19,
+        "medianMs": 3.425,
+        "meanMs": 3.602,
+        "p95Ms": 5.703,
+        "maxMs": 5.703
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 14.699,
+        "medianMs": 17.385,
+        "meanMs": 17.349,
+        "p95Ms": 21.949,
+        "maxMs": 21.949
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "sylphira_unit_test"
+    },
+    "aether": {
+      "binaryBytes": 338600,
+      "unitTestBytes": 334504,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.363,
+        "medianMs": 3.71,
+        "meanMs": 3.755,
+        "p95Ms": 4.658,
+        "maxMs": 4.658
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 26.151,
+        "medianMs": 27.865,
+        "meanMs": 28.204,
+        "p95Ms": 31.255,
+        "maxMs": 31.255
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "aether_unit_test"
+    },
+    "folio": {
+      "binaryBytes": 609128,
+      "unitTestBytes": 633704,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.419,
+        "medianMs": 3.611,
+        "meanMs": 3.636,
+        "p95Ms": 4.066,
+        "maxMs": 4.066
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 372.96,
+        "medianMs": 386.324,
+        "meanMs": 391.94,
+        "p95Ms": 440.542,
+        "maxMs": 440.542
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "folio_unit_test"
+    },
+    "mana": {
+      "binaryBytes": 388680,
+      "unitTestBytes": 405064,
+      "startup": {
+        "trials": 15,
+        "minMs": 3.199,
+        "medianMs": 3.515,
+        "meanMs": 3.676,
+        "p95Ms": 4.923,
+        "maxMs": 4.923
+      },
+      "startupPeakRssKiB": null,
+      "unitTest": {
+        "trials": 15,
+        "minMs": 96.988,
+        "medianMs": 100.669,
+        "meanMs": 101.586,
+        "p95Ms": 114.34,
+        "maxMs": 114.34
+      },
+      "unitTestPeakRssKiB": null,
+      "benchCommand": "mana_unit_test"
+    }
+  },
+  "sanitizers": {
+    "compiler": "gcc",
+    "flags": [
+      "-std=c11",
+      "-O1",
+      "-g",
+      "-fno-omit-frame-pointer",
+      "-fsanitize=address,undefined",
+      "-Wall",
+      "-Wextra",
+      "-Werror"
+    ],
+    "detectLeaks": true,
+    "runtimesCompiled": [
+      "portable",
+      "sys64",
+      "scalar",
+      "synergy",
+      "ecosys",
+      "cli",
+      "agent-portable",
+      "durable",
+      "eventloop",
+      "sandbox",
+      "gui",
+      "cuda",
+      "synergy-shm"
+    ],
+    "apps": {
+      "elysia": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        }
+      },
+      "arcana": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": null
+      },
+      "sylphira": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        }
+      },
+      "aether": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": null
+      },
+      "folio": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": null
+      },
+      "mana": {
+        "compileOk": true,
+        "unitTest": {
+          "ok": true,
+          "memUbClean": true,
+          "leakClean": true,
+          "leakSummary": null,
+          "exitCode": 0,
+          "stderrTail": ""
+        },
+        "ffiSmoke": null
+      }
+    }
+  }
+}

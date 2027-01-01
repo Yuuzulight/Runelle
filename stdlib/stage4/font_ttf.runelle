@@ -1,0 +1,17 @@
+// Runelle 1.2 Stage-4 Standard Library: Zero-Dependency TrueType 4x-AA Font Rasterizer
+// Built on runtime-stage4-ecosys.c (pure C11, zero external font libraries).
+module font_ttf
+
+extern fn r4_ttf_load(ttf_bytes_h: Int) -> Int
+extern fn r4_ttf_measure_w(font_h: Int, text_h: Int, px_size: Int) -> Int
+extern fn r4_ttf_draw_rgba(font_h: Int, rgba_h: Int, fb_w: Int, fb_h: Int, x: Int, y: Int, text_h: Int, px_size: Int, argb: Int) -> Int
+extern fn r4_ttf_free(font_h: Int) -> Int
+
+export fn ttf_load(ttf_bytes_h: Int) -> Int { return r4_ttf_load(ttf_bytes_h) }
+export fn ttf_measure_w(font_h: Int, text_h: Int, px_size: Int) -> Int {
+  return r4_ttf_measure_w(font_h, text_h, px_size)
+}
+export fn ttf_draw_rgba(font_h: Int, rgba_h: Int, fb_w: Int, fb_h: Int, x: Int, y: Int, text_h: Int, px_size: Int, argb: Int) -> Int {
+  return r4_ttf_draw_rgba(font_h, rgba_h, fb_w, fb_h, x, y, text_h, px_size, argb)
+}
+export fn ttf_free(font_h: Int) -> Int { return r4_ttf_free(font_h) }

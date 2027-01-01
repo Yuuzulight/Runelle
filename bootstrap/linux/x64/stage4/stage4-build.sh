@@ -103,6 +103,7 @@ case "$cmd" in
   build)
     rc4="${RUNELLE_RC4:-}"
     runtime_obj="${RUNELLE_STAGE4_RUNTIME_OBJ:-}"
+    extra_objs=""
     libs_file="$tmp/libs.list"
     : > "$libs_file"
     entry_src=""
@@ -112,6 +113,7 @@ case "$cmd" in
       case "$1" in
         --rc4)         [ "$#" -ge 2 ] || usage; rc4="$2"; shift 2 ;;
         --runtime-obj) [ "$#" -ge 2 ] || usage; runtime_obj="$2"; shift 2 ;;
+        --extra-obj)   [ "$#" -ge 2 ] || usage; extra_objs="${extra_objs:+$extra_objs }$2"; shift 2 ;;
         --lib)         [ "$#" -ge 2 ] || usage; printf '%s\n' "$2" >> "$libs_file"; shift 2 ;;
         --in)          [ "$#" -ge 2 ] || usage; entry_src="$2"; shift 2 ;;
         -o|--out)      [ "$#" -ge 2 ] || usage; out_bin="$2"; shift 2 ;;
@@ -164,7 +166,12 @@ case "$cmd" in
           else
             [ -r "$runtime_obj" ] || { echo "stage4-build.sh: unreadable runtime-stage4.o: $runtime_obj" >&2; exit 2; }
           fi
-          cc "$runtime_obj" "$obj" -Wl,-z,noexecstack -o "$out_bin"
+          if [ -n "$extra_objs" ]; then
+            # shellcheck disable=SC2086
+            cc "$runtime_obj" $extra_objs "$obj" -Wl,-z,noexecstack -o "$out_bin"
+          else
+            cc "$runtime_obj" "$obj" -Wl,-z,noexecstack -o "$out_bin"
+          fi
           ;;
       esac
     fi

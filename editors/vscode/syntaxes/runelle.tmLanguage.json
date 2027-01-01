@@ -9,6 +9,7 @@
     { "include": "#pragmas" },
     { "include": "#block-comments" },
     { "include": "#comments" },
+    { "include": "#interpolated-strings" },
     { "include": "#strings" },
     { "include": "#chars" },
     { "include": "#unit-headers" },
@@ -49,6 +50,75 @@
         {
           "name": "comment.line.double-slash.runelle",
           "match": "//.*$"
+        }
+      ]
+    },
+    "interpolated-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.interpolated.runelle",
+          "begin": "\\b(f|aria)(\")",
+          "beginCaptures": {
+            "1": { "name": "storage.type.string.interpolated.runelle" },
+            "2": { "name": "punctuation.definition.string.begin.runelle" }
+          },
+          "end": "\"",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.string.end.runelle" }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.brace.runelle",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "name": "constant.character.escape.unicode.runelle",
+              "match": "\\\\u\\{[0-9a-fA-F]{1,6}\\}"
+            },
+            {
+              "name": "constant.character.escape.runelle",
+              "match": "\\\\[ntr0\\\\\"']"
+            },
+            {
+              "name": "meta.interpolation.runelle",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": { "name": "punctuation.definition.template-expression.begin.runelle" }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": { "name": "punctuation.definition.template-expression.end.runelle" }
+              },
+              "patterns": [
+                {
+                  "begin": "\\{",
+                  "end": "\\}",
+                  "patterns": [
+                    { "include": "#interpolated-strings" },
+                    { "include": "#strings" },
+                    { "include": "#chars" },
+                    { "include": "#keywords" },
+                    { "include": "#types" },
+                    { "include": "#builtins" },
+                    { "include": "#booleans" },
+                    { "include": "#numbers" },
+                    { "include": "#function-calls" },
+                    { "include": "#operators" }
+                  ]
+                },
+                { "include": "#interpolated-strings" },
+                { "include": "#strings" },
+                { "include": "#chars" },
+                { "include": "#keywords" },
+                { "include": "#types" },
+                { "include": "#builtins" },
+                { "include": "#booleans" },
+                { "include": "#numbers" },
+                { "include": "#function-calls" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -114,6 +184,22 @@
     "imports": {
       "patterns": [
         {
+          "match": "\\b(import|access)\\s+(\"(?:\\\\.|[^\"\\\\])*\")(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.runelle" },
+            "2": { "name": "string.quoted.double.import.runelle" },
+            "3": { "name": "keyword.control.import.runelle" },
+            "4": { "name": "entity.name.namespace.runelle" }
+          }
+        },
+        {
+          "match": "\\b(import|access)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)(?=::\\{)",
+          "captures": {
+            "1": { "name": "keyword.control.import.runelle" },
+            "2": { "name": "entity.name.namespace.runelle" }
+          }
+        },
+        {
           "match": "\\b(import|access)\\s+([A-Za-z_][A-Za-z0-9_]*)\\.([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.control.import.runelle" },
@@ -154,6 +240,14 @@
           }
         },
         {
+          "match": "\\b(sealed|seal)\\s+(struct|form|trait|sigil)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.modifier.sealed.runelle" },
+            "2": { "name": "storage.type.runelle" },
+            "3": { "name": "entity.name.type.runelle" }
+          }
+        },
+        {
           "match": "\\b(fn|art|weave|job)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "storage.type.function.runelle" },
@@ -175,7 +269,14 @@
           }
         },
         {
-          "match": "\\b(collection|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "match": "\\b(trait|sigil)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.type.interface.runelle" },
+            "2": { "name": "entity.name.type.interface.runelle" }
+          }
+        },
+        {
+          "match": "\\b(collection)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "storage.type.runelle" },
             "2": { "name": "entity.name.type.runelle" }
@@ -204,12 +305,28 @@
           }
         },
         {
+          "match": "\\b(attune)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(with)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.impl.runelle" },
+            "2": { "name": "entity.name.type.runelle" },
+            "3": { "name": "keyword.other.with.runelle" },
+            "4": { "name": "entity.name.type.interface.runelle" }
+          }
+        },
+        {
           "match": "\\b(impl|grant)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(for)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.declaration.impl.runelle" },
             "2": { "name": "entity.name.type.interface.runelle" },
             "3": { "name": "keyword.control.for.runelle" },
             "4": { "name": "entity.name.type.runelle" }
+          }
+        },
+        {
+          "match": "\\b(impl|attune)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.impl.runelle" },
+            "2": { "name": "entity.name.type.runelle" }
           }
         }
       ]
@@ -222,7 +339,7 @@
         },
         {
           "name": "variable.language.result.runelle",
-          "match": "\\b(result|Self)\\b"
+          "match": "\\b(result|self|Self)\\b"
         }
       ]
     },
@@ -230,15 +347,15 @@
       "patterns": [
         {
           "name": "keyword.control.runelle",
-          "match": "\\b(if|else|match|return|repeat|for|while|break|continue|await|parallel)\\b"
+          "match": "\\b(if|else|match|return|repeat|for|in|trace|while|break|continue|await|parallel)\\b"
         },
         {
           "name": "keyword.other.spell.runelle",
-          "match": "\\b(generate|invoke|grant|access|art|form|element|aspect|incantation|rune|bind|set|release|authority|domain|system)\\b"
+          "match": "\\b(generate|project|from|invoke|cast|into|grant|access|art|form|element|aspect|sigil|attune|with|seal|incantation|rune|bind|set|release|authority|domain|system)\\b"
         },
         {
           "name": "keyword.other.standard.runelle",
-          "match": "\\b(fn|struct|enum|const|let|mut|extern|kernel|export|import|impl|trait|collection|drop|move|limit|job|program|module)\\b"
+          "match": "\\b(fn|struct|enum|trait|impl|sealed|as|const|let|mut|extern|kernel|export|import|collection|drop|move|limit|job|program|module)\\b"
         }
       ]
     },
@@ -246,7 +363,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.runelle",
-          "match": "\\b(Int|Bool|Bytes|String|i32|u32|f32)\\b"
+          "match": "\\b(Int|Bool|Bytes|String|i32|u32|u64|f32|f64|bool)\\b"
         },
         {
           "name": "support.type.host.runelle",
@@ -309,6 +426,14 @@
         {
           "name": "keyword.operator.arrow.runelle",
           "match": "->"
+        },
+        {
+          "name": "punctuation.separator.namespace.runelle",
+          "match": "::"
+        },
+        {
+          "name": "keyword.operator.range.runelle",
+          "match": "\\.\\.=|\\.\\."
         },
         {
           "name": "keyword.operator.comparison.runelle",

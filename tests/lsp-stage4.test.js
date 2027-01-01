@@ -341,15 +341,15 @@ test('Quick Fix codeAction resolves PureViolation, UndeclaredCapability, and Und
   await client.shutdownAndExit();
 });
 
-test('Completion and hover cover all 42 stdlib/stage4/* modules, 9 core modules, pragmas, and inferred effects', async () => {
+test('Completion and hover cover all 50 stdlib/stage4/* modules, 9 core modules, pragmas, and inferred effects', async () => {
   const client = createStdioClient();
   await client.request('initialize', { capabilities: {} });
   client.notify('initialized', {});
 
-  assert.equal(STDLIB_STAGE4_MODULE_NAMES.length, 42);
+  assert.equal(STDLIB_STAGE4_MODULE_NAMES.length, 50);
   assert.equal(STDLIB_MODULE_NAMES.length, 9);
 
-  // 1. `import ` completion includes all 51 modules (9 core + 42 stage4)
+  // 1. `import ` completion includes all 59 modules (9 core + 50 stage4)
   const impUri = 'file:///ws/imp_all.runelle';
   const impBase = 'program\nimport \n';
   await client.openDoc(impUri, impBase);
@@ -362,7 +362,7 @@ test('Completion and hover cover all 42 stdlib/stage4/* modules, 9 core modules,
     assert.ok(labels.has(name), `Missing module completion for '${name}'`);
   }
 
-  // 2. Symbol completion works for EVERY ONE of the 42 stdlib/stage4/* modules
+  // 2. Symbol completion works for EVERY ONE of the 50 stdlib/stage4/* modules
   for (let i = 0; i < STDLIB_STAGE4_MODULE_NAMES.length; i++) {
     const modName = STDLIB_STAGE4_MODULE_NAMES[i];
     const docText = `program\nimport ${modName}.\n`;
