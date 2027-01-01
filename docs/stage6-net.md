@@ -1,4 +1,4 @@
-# Stage-6 blocking socket ABI
+# Stage-6 synchronous socket ABI
 
 The C runtime uses operating system sockets, the system resolver and
 poll or WSAPoll. Windows clients link ws2_32. These calls require host
@@ -32,8 +32,42 @@ failure. Other results and arguments are signed integers with −1 indicating
 failure. Receive limits are 1–16777216. Poll timeouts are 0–INT_MAX ms.
 Readiness is advisory. Resolver calls, connect and socket I/O can block.
 Check poll for errors before testing bits. Serialize readers to avoid
-consuming another reader’s readiness. An interrupted call can return
-failure. No automatic retries occur.
+consuming another reader’s readiness. Readiness waits may resume after an interrupt. The runtime never replays
+a completed or partially completed application send.
+
+## One deadline for a request
+
+Call `int64_t r6_net_begin(int64_t timeout_ms, uint64_t cancel)` on the
+calling thread before DNS or connecting. It accepts 1–86400000 ms and
+zero or a live Runelle atomic. Success returns zero. Invalid arguments and
+nested scopes return −1 without disturbing an existing scope. Pair every
+successful begin with exactly one `int64_t r6_net_end(void)` on the same
+thread, including all error paths. It returns 0 for budget remaining,
+1 for timeout, 2 for cancellation or −1 for no scope. An operation may
+still fail for other reasons while the budget has time left. Check both
+its own result and the final status. Errors do not print peer or trust data.
+
+The deadline uses monotonic elapsed time across DNS, all connection
+attempts, accept, poll, UDP, TCP and TLS operations. Within a scope,
+ordinary poll timeout returns zero while scope expiration returns −1.
+Set the atomic to a nonzero value and leave it set until end. A pre-set or
+subsequently freed atomic cancels too. Cancellation is sticky once observed.
+Socket waits sample a supplied flag at most every 10 ms, plus scheduling
+delay. Cancellation never closes someone else's handle. Always close your
+own sockets and TLS handles, including after timeout. The current thread
+can start another scope after end. Scopes do not propagate to other threads.
+
+Scoped host names are limited to 253 bytes. Up to eight concurrent
+resolver workers can use private copies. If the OS resolver outlives the
+deadline the caller returns failure and the worker discards its own answer
+when the OS returns. Saturation refuses new scoped lookups. Do not unload an
+embedding runtime while its workers remain active. There is no asynchronous
+preemption of CPU work, local trust-store I/O or OS scheduling. Unscoped
+plaintext calls retain synchronous waits with no implicit overall limit.
+
+Run `python3 tests/stage6-io.py` for scoped TCP, UDP and poll controls.
+On Linux this also runs a synthetic stalled resolver using a link-time
+wrapper, checking capacity refusal and late cleanup without network access.
 
 Free each returned byte handle with r6_free. Close socket tokens explicitly.
 The socket pool reserves handle kind 1 (tag 0x81), with 1024 slots and

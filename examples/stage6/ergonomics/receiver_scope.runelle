@@ -1,0 +1,41 @@
+// The selected receiver is copied through a private call. The closure
+// borrows only that immutable snapshot and has no heap environment.
+program
+struct Bonus { n:i64 }
+struct Fee { n:i64 }
+struct Packet { bytes:Handle }
+trait Price { fn quote(self, base:i64)->i64 }
+impl Price for Bonus { fn quote(self, base:i64)->i64 { return base+self.n } }
+grant Price for Fee { fn quote(self, base:i64)->i64 { return base-self.n } }
+extern fn r6_free(h:Handle)->i64
+extern fn r6_print_str(h:str)->i64
+extern fn r6_vheap_live_handles()->u64
+
+fn select(fee:Bool, left:dyn Price, right:dyn Price)->dyn Price {
+  return if fee { right } else { left }
+}
+
+fn total(chosen:dyn Price)->i64 {
+  using adjust = |amount:i64| -> i64 { chosen.quote(amount) } {
+    geis r6_vheap_live_handles()==0u64
+    using p = Packet { bytes:"A" } {
+      return adjust(p.bytes[0])
+    }
+  }
+  return 0i64
+}
+
+fn main()->i64 {
+  let mut b = Bonus { n:7i64 }
+  let left = Price::object(b)
+  let right = Price::object(Fee { n:4i64 })
+  b.n = 100i64
+  let hi = total(select(false,left,right))
+  let lo = total(select(true,left,right))
+  geis hi==72i64 && lo==61i64
+  geis r6_vheap_live_handles()==0u64
+  let line = f"spread={hi - lo}"
+  defer r6_free(line)
+  r6_print_str(line)
+  return 0i64
+}

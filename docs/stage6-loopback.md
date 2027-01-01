@@ -32,7 +32,7 @@ This is a fixed-wire example. It intentionally rejects alternate header
 ordering, additional bytes, incomplete replies, short writes and fragmented
 frames. It reads only up to the expected bytes plus an EOF check. There
 are no redirects, arbitrary hosts, chunking, compression or retries.
-The harness enforces a ten-second client deadline. Exit codes are 1 for
+The client shares one five-second network budget across connect, exchange and close. The harness separately enforces a ten-second process deadline. Exit codes are 1 for
 arguments, 2 for connection or TLS setup, 3 for exchange or shutdown
 failure and 4 for a live-handle check failure.
 

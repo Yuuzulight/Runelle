@@ -77,6 +77,29 @@ test -s inspect.txt
 if test -x /tools/bin/runelle2-graph-core; then
     runelle2-graph-core --module math math.rmi math.rmi
     runelle2-migrate-core --check "$src"
+    # Migrate an actual dependency, build it and distinguish a no-op from a body edit.
+    printf '%s\\n' 'module base' 'export fn value() -> Int { return 42i64 }' > base.runelle
+    runelle2-migrate-core --write base.runelle
+    runelle2-migrate-core --check base.runelle
+    printf '%s\\n' 'program' 'import base' 'extern fn r6_print_i64(n: i64) -> i64' \
+        'fn main() -> i64 { r6_print_i64(value()) return 0i64 }' > app.runelle
+    build_core() {
+        runelle2-graph-core build --rc6 /tools/bin/rc6_3 --rt6 /tools/bin/runtime-stage6-vheap.o \
+            --cc /usr/bin/cc --cache-dir "/tmp/core cache" --entry app \
+            --module app app.runelle --dep base --module base base.runelle
+    }
+    test "$(build_core)" = 'compile base
+compile app
+link app'
+    test "$("./core cache/app")" = 42
+    test "$(build_core)" = 'skip base
+skip app
+skip link'
+    printf '%s\\n' 'module base' 'export fn value() -> i64 { return 41i64 }' > base.runelle
+    test "$(build_core)" = 'compile base
+skip app
+link app'
+    test "$("./core cache/app")" = 41
 fi
 printf '%s' '{"entry":"main","out":"build/demo","modules":{"main":{"src":"clean.runelle"}}}' > runelle2.json
 runelle2 build-graph --json

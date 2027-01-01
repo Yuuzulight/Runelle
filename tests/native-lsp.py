@@ -34,13 +34,13 @@ def decode(raw):
     return messages
 
 
-def run(binary, cwd, data, exit_code=0):
+def run(binary, cwd, data, exit_code=0, args=()):
     # Windows process startup needs SystemRoot, even with an absolute exe.
     # Keep binary pipes and omit all search paths on every host.
     env = {"PATH": ""}
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
-    proc = subprocess.run([binary, "--stdio"], env=env, cwd=cwd,
+    proc = subprocess.run([binary, "--stdio", *args], env=env, cwd=cwd,
                           input=data, capture_output=True, timeout=10)
     assert proc.returncode == exit_code and not proc.stderr, proc
     return decode(proc.stdout)
@@ -110,6 +110,103 @@ art keep(x: i64) -> i64 { /* 🌙 x */ bind local: i64 = x return local }
     assert all(edit["newText"] == "counter" for edit in change["edits"])
     assert all(replies[i]["error"]["code"] == -32602 for i in (3, 4, 5, 7))
     assert replies[6]["error"]["code"] == -32801
+
+
+def indexed_modules(binary, root):
+    lib = root / "pricing #1.runelle"
+    provider = "module prices\r\nexport fn charge(x: i64) -> i64 { return x }\r\n"
+    lib.write_bytes(provider.encode())
+    main = (root / "client.runelle").as_uri()
+    uri = lib.as_uri()
+    client = "program\r\nimport prices.charge\r\nfn main() -> i64 { /* 🌙 */ return charge(1i64) }\r\n"
+    prefix = client.splitlines()[2].split("charge")[0]
+    query = dict(textDocument=dict(uri=main, version=2),
+                 position=dict(line=2, character=len(prefix.encode("utf-16-le")) // 2))
+    caps = dict(workspace=dict(workspaceEdit=dict(documentChanges=True)))
+
+    def opened(path, text, version):
+        return rpc("textDocument/didOpen", textDocument=dict(uri=path, version=version, text=text))
+
+    def session(*requests, args=()):
+        packets = [rpc("initialize", 0, capabilities=caps, initializationOptions={"modules": [uri]}),
+                   opened(main, client, 2), *requests, rpc("shutdown", 99), rpc("exit")]
+        responses = run(binary, root, b"".join(packets), args=args)
+        return {m["id"]: m for m in responses if "id" in m}
+
+    def rename(i, name="priceOf", **kw):
+        return rpc("textDocument/rename", i, **query, newName=name, **kw)
+
+    def definition(i):
+        return rpc("textDocument/definition", i, **query)
+
+    assert session(definition(1))[1]["result"] is None
+    opt = ["--open-module-rename"]
+    args = opt + ["--module", str(lib)]
+    result = session(definition(1), rename(2),
+                     rpc("textDocument/references", 3, **query, context={"includeDeclaration": True}),
+                     opened(uri, provider.replace("charge", "cost"), 3), definition(4),
+                     opened(uri, provider.replace("prices", "other"), 4), definition(5),
+                     rpc("textDocument/didClose", textDocument=dict(uri=uri)), definition(6),
+                     rpc("workspace/symbol", 7, query="charge"), args=args)
+    assert result[1]["result"]["uri"] == uri and result[1]["result"] == result[6]["result"]
+    assert result[2]["error"]["code"] == -32602
+    assert len(result[3]["result"]) == 3 and result[1]["result"] in result[3]["result"]
+    assert result[4]["result"] is None and result[5]["result"] is None
+    assert result[7]["result"][0]["location"]["uri"] == uri
+
+    overflow = session(opened(uri, provider + "0 " * 33000, 4), definition(1), args=args)
+    assert overflow[1]["result"] is None
+
+    opened_lib = opened(uri, provider, 5)
+    assert session(opened_lib, rename(1))[1]["error"]["code"] == -32602
+    shadow = "fn shadow(charge: i64) -> i64 { return charge }\n"
+    versions = {uri: 5, main: 2}
+    result = session(opened_lib, rpc("textDocument/prepareRename", 1, **query),
+                     rename(2, openVersions=versions), rename(3, "x"), rename(4, "geis"),
+                     rename(5, "bad.name"), opened(uri, provider + shadow, 6),
+                     rename(6, openVersions=versions), rename(7), opened(uri, provider + "{", 7),
+                     rename(8), opened(uri, provider, 8), rename(9), definition(10), args=opt)
+    assert result[1]["result"]["placeholder"] == "charge"
+    edits = result[2]["result"]["documentChanges"]
+    assert [d["textDocument"] for d in edits] == [dict(uri=p, version=versions[p]) for p in sorted(versions)]
+    by_path = {d["textDocument"]["uri"]: d["edits"] for d in edits}
+    assert len(by_path[uri]) == 1 and len(by_path[main]) == 2
+    assert by_path[main][1]["range"]["start"] == query["position"]
+    assert all(e["newText"] == "priceOf" for d in edits for e in d["edits"])
+    for i in [3, 4, 5, 7, 8]:
+        assert result[i]["error"]["code"] == -32602
+    assert result[6]["error"]["code"] == -32801
+    assert result[9]["result"]["documentChanges"][1]["textDocument"]["version"] == 8
+    assert result[10]["result"] == dict(uri=uri, range=by_path[uri][0]["range"])
+    assert lib.read_bytes() == provider.encode() and list(root.iterdir()) == [lib]
+    for bad in [lib.name, str(root), str(root / "missing.runelle")]:
+        assert not run(binary, root, b"", 2, ["--module", bad])
+    assert not run(binary, root, b"", 2, args + ["--module", str(lib)])
+    link = root / "linked.runelle"
+    try:
+        link.symlink_to(lib)
+    except OSError:
+        if os.name != "nt":
+            raise
+    else:
+        assert not run(binary, root, b"", 2, ["--module", str(link)])
+        link.unlink()
+    # Effects flow through two startup snapshots. Neither receives editor diagnostics.
+    helper = root / "helper.runelle"
+    helper.write_bytes(b"module helper\nexport fn output(x: i64) -> i64 { return r6_print_i64(x) }\n")
+    lib.write_bytes(b"module prices\nimport helper\nexport fn charge(x: i64) -> i64 { return output(x) }\n")
+    packets = [rpc("initialize", 0), opened(main, client.replace("fn main", "//@pure\nfn main"), 2),
+               rpc("shutdown", 1), rpc("exit")]
+    info = [m["params"] for m in run(binary, root, b"".join(packets),
+                                      args=args + ["--module", str(helper)]) if "method" in m]
+    assert len(info) == 1 and info[0]["uri"] == main
+    assert info[0]["diagnostics"][0]["relatedInformation"][0]["location"]["uri"] == helper.as_uri()
+    helper.unlink()
+    for bad in [b"\xff", b"program", provider.encode() + b"/*", provider.encode() + b" " * 262144]:
+        lib.write_bytes(bad)
+        assert not run(binary, root, b"", 2, args)
+        assert lib.read_bytes() == bad
+    lib.unlink()
 
 
 def modules(binary, root):
@@ -317,9 +414,10 @@ def main(binary):
         assert not run(binary, directory, b"Content-Length: 99\r\n\r\n{}", 1)
         effects_and_rename(binary, directory, uri)
         modules(binary, directory)
+        indexed_modules(binary, directory.resolve())
         nested_bindings(binary, directory, uri)
         assert not list(directory.iterdir())
-    print("PASS native LSP stdio, CRLF/UTF-16, versions, format, local rename, imports and effects")
+    print("PASS native LSP stdio, CRLF/UTF-16, versions, format, versioned rename, imports, snapshots and effects")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ Stage-6c compiles directly from flat block-parameter SSA IR with minimal surface
 - Use `while` or [integer ranges](STAGE6_RANGES.md) such as `for i in 0..n` and `for i in 0..=last`.
 - Mutable integer locals and fields support `+=`, `-=`, `*=`, `/=` and `%=` with an exact-type right operand.
 - Use `h[i]` and `h[i] = value` for checked byte access on a `Handle`. Keep `r6_get*`/`r6_set*` for wider elements and `tether` for scoped pointer access.
-- Private structs can contain previously declared structs, up to three levels and eight scalar leaves in total. Keep exported, imported and SIMD layouts flat. See [nested records and byte indexing](#nested-records-and-byte-indexing).
+- Private structs can contain previously declared structs, up to four levels and eight scalar leaves in total. Keep exported, imported and SIMD layouts flat. See [nested records and byte indexing](#nested-records-and-byte-indexing).
 - Always write an explicit `return` statement in every function.
 - Use [scoped cleanup and interpolation](STAGE6_SCOPES.md) for owned buffers and scalar reports.
 - For runtime method selection see [bound trait methods and closure limits](STAGE6_BOUND_METHODS.md).
@@ -148,24 +148,41 @@ source again before an atomic rename per file. There is still a race between
 that check and rename. A later failure does not roll back earlier files.
 Native Windows writes are unavailable.
 
-### Preview one file in pure Stage-6 Runelle
+### Preview and migrate one file with the Stage-6 core
 
 The optional `runelle2-migrate-core` is built from
 `tools/stage6/runelle2-migrate-core.runelle` and requires the Stage-6 stream
 ABI (`r6_file_open`, `r6_stream_read`, `r6_file_close`). It reads one trusted,
-stable UTF-8 file up to 16 MiB. The runtime follows normal host path and
-symlink rules. Preview prints the transformed bytes without inserting review
+stable UTF-8 file up to 16 MiB. Preview and check follow normal host path
+and symlink rules. Preview prints the transformed bytes without inserting review
 comments. Review hints go to stderr. Direct output to a **different file**
 because a shell redirect to the input would truncate it before migration.
 
 ```sh
 runelle2-migrate-core legacy.runelle > preview.runelle
 runelle2-migrate-core --check preview.runelle
+
+# After reviewing the preview and backing up the source on Linux or macOS
+runelle2-migrate-core --write legacy.runelle
+runelle2-migrate-core --check legacy.runelle
 ```
 
-Status 1 under `--check` means edits remain. Usage or input errors return 2.
-The core has no directory traversal, JSON, diff or write mode. Use the full
-migrator for those operations.
+`--write` (alias `-w`) saves exactly the preview bytes, equivalent to the
+full tool with `--no-review-comments`. Neither write nor check prints source.
+Review hints stay on stderr. Status 1 under `--check` means edits remain.
+Usage, input and replacement errors return 2. Use the full migrator for
+directory traversal, inline review comments, JSON and diffs.
+
+The core links a tool-only adapter (`tools/stage6/native/migrate-replace.c`)
+for guarded replacement on Linux and macOS. Other hosts refuse writes.
+Use a trusted directory with no other writers. Write mode requires an
+owned, single-link regular file without special mode bits, extended ACLs
+or extended attributes. Paths must be shorter than 4096 bytes and contain
+no symlinks or `..` components. The adapter checks identity, metadata and
+original bytes again before renaming the temporary file. It preserves
+ordinary permissions and leaves unchanged files in place. Migrated output
+over 16 MiB is refused. The rename is atomic, but the final check and
+rename can race and there is no crash-durability guarantee.
 
 ---
 
@@ -275,7 +292,7 @@ Before completing a Runelle 2.0 port, verify every item below:
 
 [The working example](../examples/stage6/ergonomics/records_and_bytes.runelle) uses a nested span and byte buffer. Compile it with the rebuilt Stage 6 compiler and link the matching vheap runtime.
 
-* A private `struct` or `form` may contain already declared records. Count the outermost record as level one. Use three levels at most and one to eight leaves from `i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, and `Handle`. Construct each named field exactly once. Expressions evaluate in written order, then the compiler places scalar lanes in declaration order. There are 128 constructor scratch frames.
+* A private `struct` or `form` may contain already declared records. Count the outermost record as level one. Use four levels at most and one to eight leaves from `i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, and `Handle`. Construct each named field exactly once. Expressions evaluate in written order, then the compiler places scalar lanes in declaration order. There are 128 constructor scratch frames.
 * Direct private functions accept and return these records by value. Nested projections such as `item.bytes.start` copy values. For a mutable root, replace a child with a value of its exact declared type, as in `packet.item.bytes = span`, or update a scalar with `packet.item.bytes.start += 1i64`. The compiler resolves each field against its declaring type, checks the resulting lane range against the root, and evaluates the right side once before writing. Compound updates require matching integer types and follow the existing signed overflow and unsigned wrap rules. The existing register and hidden-return conventions count scalar leaves. Keep nested types out of foreign, module, trait, generic, closure and service signatures.
-* Copying a `Handle` aliases its buffer. It neither copies nor frees storage. Byte reads return an `i64` in 0–255. A store targets a local handle and writes the low eight bits, just like `r6_set8`. The handle binding can be immutable. Index and stored value accept `i32`, `i64` or `u64`. Receiver, index and value evaluate once in order before the checked access. Negative, past-end and stale accesses trap with exit 2. Existing arithmetic rules still apply when computing the index.
+* Copying an ordinary `Handle` aliases its buffer without copying or freeing storage. [Scoped buffer records](STAGE6_SCOPES.md#scoped-buffer-records) prohibit that copy. Byte reads return an `i64` in 0–255. A store targets a local handle and writes the low eight bits, just like `r6_set8`. The handle binding can be immutable. Index and stored value accept `i32`, `i64` or `u64`. Receiver, index and value evaluate once in order before the checked access. Negative, past-end and stale accesses trap with exit 2. Existing arithmetic rules still apply when computing the index.
 * Run `node tests/stage6-records.js <compiler> <runtime.o>` on Linux x64 for native examples, trap checks and compile-time rejections.

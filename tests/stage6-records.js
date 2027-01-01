@@ -150,7 +150,7 @@ try {
   })) check(name, header + main(code), 'reject');
   for (const [name, code] of Object.entries({
     wide: 'struct Bad{p:A,q:A,r:A,s:A,t:i64} ' + main(''),
-    deeper: 'struct Three{z:B} struct Bad{z:Three} ' + main(''),
+    deeper: 'struct Three{z:B} struct Four{z:Three} struct Bad{z:Four} ' + main(''),
     exported: 'export struct Bad{z:A} ' + main(''),
     exportedFn: 'export fn bad(z:B) -> i64 {return 0} ' + main(''),
     imported: 'extern fn bad(z:B) -> i64 ' + main(''),

@@ -68,3 +68,5 @@ compiler a static type check on the wrapped export. The Runelle consumer
 in tests/stage6-pair.runelle observed status 0 and value 42 for 37 + 5.
 The local synthetic tests separately cover statuses 2, 3 and unsupported
 status refusal.
+
+See [direct export checks and platform limits](stage6-pair-origin.md).

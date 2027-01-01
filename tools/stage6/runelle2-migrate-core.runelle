@@ -1,8 +1,11 @@
 program
 
-// Read-only Stage-6 migrator, one trusted file at a time. The preview is
+// Stage-6 migrator, one trusted file at a time. The preview is
 // the exact transformed source, without inline annotations. The full
-// runelle2-migrate CLI owns directory traversal, JSON and guarded writes.
+// runelle2-migrate CLI owns directory traversal, JSON and inline review comments.
+// Only the opt-in write path calls the tool-local replacement adapter.
+extern fn r6_migrate_regular(path: Handle) -> i64
+extern fn r6_migrate_replace(path: Handle, before: Handle, after: Handle) -> i64
 extern fn r6_argc() -> i64
 extern fn r6_argv(i: i64) -> Handle
 extern fn r6_file_open(path: Handle, mode: i64) -> Handle
@@ -328,7 +331,11 @@ fn read_source(stream: Handle) -> Handle {
   return Handle(0u64)
 }
 
-fn run_file(path: Handle, check_only: i64) -> i64 {
+// 0 = preview to stdout, 1 = check without output, 2 = guarded write.
+fn run_file(path: Handle, mode: i64) -> i64 {
+  if mode == 2i64 && r6_migrate_regular(path) != 1i64 {
+    return error("runelle2-migrate-core: unsafe file or --write unsupported on this host")
+  }
   let stream = r6_file_open(path, 0i64)
   if u64(stream) == 0u64 { return error("runelle2-migrate-core: expected a readable regular file") }
   let src = read_source(stream)
@@ -344,10 +351,21 @@ fn run_file(path: Handle, check_only: i64) -> i64 {
   }
   let out = migrate(src)
   let mut status = 0i64
-  if check_only != 0i64 {
+  if mode == 0i64 {
+    r6_write_handle(out)
+  } else if mode == 1i64 {
     if r6_str_eq(src, out) == 0i64 { status = 1i64 }
   } else {
-    r6_write_handle(out)
+    // Never replace a file with one too large for the next --check.
+    // Validate unchanged inputs too, while preserving their inode and times.
+    if r6_len(out) > 16777216u64 {
+      status = error("runelle2-migrate-core: migrated file exceeds 16 MiB")
+    } else {
+      let bytes = if r6_str_eq(src, out) != 0i64 { src } else { out }
+      if r6_migrate_replace(path, src, bytes) != 0i64 {
+        status = error("runelle2-migrate-core: changed or unsafe file, or replacement failed")
+      }
+    }
   }
   r6_free(out)
   r6_free(src)
@@ -357,13 +375,13 @@ fn run_file(path: Handle, check_only: i64) -> i64 {
 fn run_cli() -> i64 {
   let argc = r6_argc()
   let mut file = 0i64
-  let mut check_only = 0i64
+  let mut mode = 0i64
   let mut i = 1i64
   while i < argc {
     let arg = r6_argv(i)
     if same(arg, "--help") != 0i64 || same(arg, "-h") != 0i64 {
       r6_free(arg)
-      let usage: Handle = "Usage: runelle2-migrate-core [--to-stage6] [--no-review-comments] [--check] FILE\nPreview one UTF-8 source file (up to 16 MiB) on stdout. Review notes go to stderr. --check exits 1 for changes."
+      let usage: Handle = "Usage: runelle2-migrate-core [--to-stage6] [--no-review-comments] [--check | --write | -w] FILE\nPreview one UTF-8 source file (up to 16 MiB) on stdout. Review notes go to stderr. --check exits 1 for changes. --write replaces one eligible file on Linux or macOS."
       r6_print_str(usage)
       r6_free(usage)
       return 0i64
@@ -375,8 +393,14 @@ fn run_cli() -> i64 {
       r6_free(version)
       return 0i64
     }
-    if same(arg, "--check") != 0i64 {
-      check_only = 1i64
+    let checking = same(arg, "--check")
+    if checking != 0i64 || same(arg, "--write") != 0i64 || same(arg, "-w") != 0i64 {
+      let requested = if checking != 0i64 { 1i64 } else { 2i64 }
+      if mode != 0i64 && mode != requested {
+        r6_free(arg)
+        return error("runelle2-migrate-core: cannot combine --check and --write")
+      }
+      mode = requested
     } else if same(arg, "--to-stage6") == 0i64 && same(arg, "--no-review-comments") == 0i64 {
       if peek(arg, 0u64) == 45i64 || file != 0i64 {
         r6_free(arg)
@@ -389,7 +413,7 @@ fn run_cli() -> i64 {
   }
   if file == 0i64 { return error("runelle2-migrate-core: expected one input file") }
   let path = r6_argv(file)
-  let status = run_file(path, check_only)
+  let status = run_file(path, mode)
   r6_free(path)
   return status
 }
