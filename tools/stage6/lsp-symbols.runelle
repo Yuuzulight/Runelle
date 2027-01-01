@@ -198,7 +198,7 @@ fn parse_unit(t: Handle, units: Handle, d: i64, start: i64) -> i64 {
 
 // Each unit can name one direct provider. Navigation can follow chains
 // of such edges but cannot see a provider's private or transitive names.
-// Rename keeps its stricter one-hop, globally unique spelling contract.
+// Without a full version map rename retains the one-hop, unique-name limit.
 const PROVIDER: i64 = 5
 const USES: i64 = 4
 const ALL_REFS: i64 = 5
@@ -319,6 +319,33 @@ fn references(docs: Handle, count: i64, t: Handle, units: Handle, hit: i64, mode
   return lsp_append(out,"]")
 }
 
+// A scratch table borrows token spellings. Substitution cannot mutate the
+// indexed buffers. Reject even an unused name collision in a direct consumer.
+// Recheck all declarations and calls before serializing the first edit.
+fn preflight(t: Handle, units: Handle, hit: i64, name: Handle, size: u64) -> i64 {
+  let bytes = u64(cell(t,0,WORD)+1)*48u64
+  let trial = r6_alloc(bytes)
+  r6_copy(trial,0u64,t,0u64,bytes)
+  let mut total = i64(size)
+  let mut ok = 1
+  let mut i = 1
+  while i <= cell(t,0,WORD) {
+    if cell(t,i,ROLE) != 0 && equal(t,i,hit) != 0 && resolve(t,units,i,0) == hit {
+      store(trial,i,WORD,i64(u64(name)))
+      total = total+i64(r6_len(name))-i64(r6_len(word(t,i)))
+    }
+    i = i+1
+  }
+  if total > 65536 { ok = 0 }
+  i = 1
+  while ok != 0 && i <= cell(t,0,WORD) {
+    if cell(t,i,ROLE) != 0 && resolve(t,units,i,0) != resolve(trial,units,i,0) { ok = 0 }
+    i = i+1
+  }
+  r6_free(trial)
+  return ok
+}
+
 fn changes(docs: Handle, count: i64, t: Handle, units: Handle, hit: i64, name: Handle) -> Handle {
   let order = uri_order(docs,count)
   let mut k = 0
@@ -330,7 +357,7 @@ fn changes(docs: Handle, count: i64, t: Handle, units: Handle, hit: i64, name: H
     let mut i = cell(units,d,BEGIN)
     let mut started = 0
     while i < cell(units,d,STOP) {
-      if equal(t,i,hit) != 0 {
+      if cell(t,i,ROLE) != 0 && equal(t,i,hit) != 0 && resolve(t,units,i,0) == hit {
         if started == 0 {
           if comma != 0 { out = lsp_append(out,",") }
           out = lsp_append(out,"{\"textDocument\":{\"uri\":")
@@ -356,8 +383,11 @@ fn changes(docs: Handle, count: i64, t: Handle, units: Handle, hit: i64, name: H
   return lsp_append(out,"]}")
 }
 
-fn query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, name: Handle, t: Handle, units: Handle) -> Handle {
+fn query(docs: Handle, count: i64, active: i64, offset: i64, operation: i64, name: Handle, t: Handle, units: Handle) -> Handle {
   let none = Handle(0u64)
+  // 6 and 7 are prepare and rename with a validated version vector.
+  let complete = operation == 6 || operation == 7
+  let mode = if complete != 0 { operation-4 } else { operation }
   if mode == 3 {
     if u64(name) == 0u64 || allowed(name) == 0 { return none }
     let entry_name = "main"
@@ -380,7 +410,8 @@ fn query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, name: Ha
     if editing != 0 && cell(units,d,PICK) != 0 { return none }
     d = d+1
   }
-  if check_imports(t,units,count,editing) == 0 { return none }
+  let strict = editing != 0 && complete == 0
+  if check_imports(t,units,count,strict) == 0 { return none }
   let mut i = cell(units,active,BEGIN)
   let mut focus = 0
   while i < cell(units,active,STOP) {
@@ -390,21 +421,24 @@ fn query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, name: Ha
   }
   if focus == 0 || cell(t,focus,ROLE) == 0 { return none }
   if editing != 0 && is_word(t,focus,"main") != 0 { return none }
-  let hit = resolve(t,units,focus,editing)
+  let hit = resolve(t,units,focus,strict)
   if hit == 0 { return none }
   let mut refs = 0
   let mut symbols = 0
   i = 1
   while i <= cell(t,0,WORD) {
+    let owner = cell(t,hit,UNIT)
+    let unit = cell(t,i,UNIT)
+    let visible = strict != 0 || owner == unit || (cell(t,hit,ROLE) == PUBLIC && cell(units,unit,PROVIDER) == owner)
     if mode == 3 && r6_str_eq(word(t,i),name) != 0 { return none }
     let mut resolved = 0
     if cell(t,i,ROLE) != 0 {
       symbols = symbols+1
       if symbols > 256 { return none }
-      resolved = resolve(t,units,i,editing)
+      resolved = resolve(t,units,i,strict)
       if resolved == 0 { return none }
     }
-    if equal(t,i,focus) != 0 && (editing != 0 || resolved == hit) {
+    if equal(t,i,focus) != 0 && ((editing != 0 && visible != 0) || resolved == hit) {
       refs = refs+1
       if refs > 128 || resolved != hit { return none }
     }
@@ -417,12 +451,13 @@ fn query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, name: Ha
     let field = lsp_append(",\"placeholder\":",lsp_quote(word(t,focus)))
     return lsp_append(lsp_append(range,field),"}")
   }
+  if preflight(t,units,hit,name,size) == 0 { return none }
   return changes(docs,count,t,units,hit,name)
 }
 
 export fn symbol_query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, new_name: Handle) -> Handle {
   let mut answer = Handle(0u64)
-  if count > 0 && count <= 64 && active >= 0 && active < count && mode >= 1 && mode <= ALL_REFS {
+  if count > 0 && count <= 64 && active >= 0 && active < count && mode >= 1 && mode <= 7 {
     let t = r6_alloc(4098u64*48u64)
     let units = r6_alloc(u64(count)*48u64)
     answer = query(docs,count,active,offset,mode,new_name,t,units)
@@ -435,6 +470,6 @@ export fn symbol_query(docs: Handle, count: i64, active: i64, offset: i64, mode:
     r6_free(units)
   }
   if u64(answer) == 0u64 && mode == 1 { return "null" }
-  if u64(answer) == 0u64 && mode >= USES { return "[]" }
+  if u64(answer) == 0u64 && (mode == USES || mode == ALL_REFS) { return "[]" }
   return answer
 }

@@ -411,7 +411,8 @@ fn query(s: Handle,t: Handle,id: Handle,mode: i64,p: i64) -> i64 {
     return fail(id,32602)
   }
   let v = lookup(t,d,"version")
-  if r6_get64(s,UNSAFE) != 0 || (v != 0 && number(t,v) != r6_get64(s,u64(k+2))) || synchronized(s,t,lookup(t,p,"openVersions")) == 0 { return fail(id,32801) }
+  let versions = lookup(t,p,"openVersions")
+  if r6_get64(s,UNSAFE) != 0 || (v != 0 && number(t,v) != r6_get64(s,u64(k+2))) || synchronized(s,t,versions) == 0 { return fail(id,32801) }
   let pos = offset(t,lookup(t,p,"position"),ref_at(s,k+1))
   if pos < 0 { return fail(id,32602) }
   let name = string_at(t,lookup(t,p,"newName"))
@@ -429,7 +430,10 @@ fn query(s: Handle,t: Handle,id: Handle,mode: i64,p: i64) -> i64 {
     }
     i = i+1
   }
-  let answer = symbol_query(docs,count,(k-BASE)/3,pos,mode,name)
+  // Only a fully versioned request can relax the one-hop rename limit.
+  let mut operation = mode
+  if (mode == 2 || mode == 3) && v != 0 && versions != 0 { operation = mode+4 }
+  let answer = symbol_query(docs,count,(k-BASE)/3,pos,operation,name)
   r6_free(docs)
   if u64(answer) == 0u64 { return fail(id,32602) }
   return result(id,answer)

@@ -140,6 +140,24 @@ test "$(./build/demo)" = 'Hello from hello!'
         if match['uri'] != doc['uri'] or match['range']['start'] != dict(line=1, character=3):
             raise ValueError('Runelle server failed definition lookup')
 
+        leaf, mid, app = ('file:///tmp/' + name + '.runelle' for name in ('leaf', 'mid', 'app'))
+        versions = {leaf: 1, mid: 2, app: 3}
+        sources = {leaf: 'module leaf\nexport fn price() -> i64 { return 7i64 }',
+                   mid: 'module mid\nimport leaf\nexport fn total() -> i64 { return price() }',
+                   app: 'program\nimport mid\nfn main() -> i64 { return total() }'}
+        caps = dict(workspace=dict(workspaceEdit=dict(documentChanges=True)))
+        messages = rpc('initialize', 0, capabilities=caps)
+        for uri, text in sources.items():
+            messages += rpc('textDocument/didOpen', textDocument=dict(uri=uri, version=versions[uri], text=text))
+        messages += rpc('textDocument/rename', 1, textDocument=dict(uri=leaf, version=1),
+                        position=dict(line=1, character=10), newName='cost', openVersions=versions)
+        messages += rpc('shutdown', 2) + rpc('exit')
+        raw = subprocess.check_output([*session, 'runelle2-lsp-core', '--stdio', '--open-module-rename'],
+                                      input=messages, timeout=30)
+        edits = protocol['decode'](raw)[1]['result']['documentChanges']
+        if [d['textDocument'] for d in edits] != [dict(uri=uri, version=versions[uri]) for uri in (leaf, mid)]:
+            raise ValueError('Unexpected multi-hop rename preview')
+
 
 if __name__ == '__main__':
     kit = Path(sys.argv[1])

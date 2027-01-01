@@ -184,4 +184,87 @@ with tempfile.TemporaryDirectory(prefix='Reference chain ') as tmp:
     code(refused[1],-32602)
     code(refused[2],-32602)
     assert list(root.iterdir()) == [lib] and lib.read_bytes() == provider.encode()
-print('PASS scoped references, direct visibility, import chains, incremental recovery')
+    print('PASS scoped references, direct visibility, import chains, incremental recovery')
+
+    # The leaf, bridge and executable form one workspace. The other export
+    # has the same spelling but a distinct binding in a separate module.
+    leaf = opened(uri, provider, 5)
+    versions = {uri:5, bridge:7, app:3}
+    all_versions = {**versions, (root / 'other.runelle').as_uri():1}
+
+    def preview(i, versions, name='bill', version=7, shift=0, prepare=False):
+        params = dict(textDocument=dict(uri=bridge), position=dict(line=2,character=column+shift))
+        if version is not None:
+            params['textDocument']['version'] = version
+        if versions is not None:
+            params['openVersions'] = versions
+        if prepare:
+            return rpc('textDocument/prepareRename',i,**params)
+        return rpc('textDocument/rename',i,newName=name,**params)
+
+    baseline = [leaf,mid,main,preview(1,versions,prepare=True),preview(2,versions)]
+    expected = session(oracle,*baseline)
+    actual = session(core,*baseline)
+    for i in (1,2):
+        assert actual[i] == expected[i] and 'result' in actual[i], (actual[i],expected[i])
+    changes = actual[2]['result']['documentChanges']
+    assert [d['textDocument'] for d in changes] == [dict(uri=k,version=versions[k]) for k in sorted([bridge,uri])]
+    assert [len(d['edits']) for d in changes] == [2,1]
+    answer = session(core,main,other,mid,leaf,preview(2,all_versions),uses(3),preview(4,all_versions))
+    assert answer[2]['result'] == answer[4]['result'] == actual[2]['result']
+    assert len(answer[3]['result']) == 3
+    for bad in (None, {uri:5,bridge:7}, {**versions,app:2}, {**versions,uri:6}, all_versions):
+        refused = session(core,main,mid,leaf,preview(1,bad),preview(2,versions))
+        code(refused[1],-32602 if bad is None else -32801)
+        assert 'result' not in refused[1] and refused[2] == actual[2]
+    code(session(core,main,mid,leaf,preview(1,versions,version=None))[1],-32602)
+    for conflict in ('x','total','charge','geis','main'):
+        code(session(core,main,mid,leaf,preview(1,versions,conflict))[1],-32602)
+    for broken in (source+'{',source.replace('import prices','import prices as p'),
+                   source.replace('import prices','import prices.charge'),
+                   source+'fn shadow(charge: i64) -> i64 { return charge }\n'):
+        failed = session(core,main,opened(bridge,broken,7),leaf,preview(1,versions))
+        code(failed[1],-32602)
+        assert 'result' not in failed[1]
+    # A later consumer cannot be skipped just because it has no old call.
+    extra_uri = (root / 'z.runelle').as_uri()
+    extra = opened(extra_uri,'module z\nimport prices\nfn bill() -> i64 { return 1i64 }\n',4)
+    failed = session(core,main,mid,leaf,extra,preview(1,{**versions,extra_uri:4}),
+                     rpc('textDocument/didClose',textDocument=dict(uri=extra_uri)),preview(2,versions))
+    code(failed[1],-32602)
+    assert 'result' not in failed[1] and failed[2] == actual[2]
+    after = {**versions,bridge:8}
+    fresh = session(core,main,mid,leaf,edit,preview(1,versions),preview(2,after,version=8,shift=2))
+    code(fresh[1],-32801)
+    edits = fresh[2]['result']['documentChanges']
+    assert edits[0]['textDocument']['version'] == 8
+
+    # Client rehearsal. Stage changes in private copies. A conflict on the
+    # last document or a changed non-edited consumer invalidates everything.
+    def stage(buffers, live, records):
+        proposal = buffers.copy()
+        for record in records:
+            descriptor = record['textDocument']
+            key = descriptor['uri']
+            if live[key] != descriptor['version']:
+                return None
+            lines = proposal[key].splitlines(keepends=True)
+            for item in reversed(record['edits']):
+                start, stop = item['range']['start'], item['range']['end']
+                assert start['line'] == stop['line']
+                line = start['line']
+                raw = lines[line].encode('utf-16-le')
+                a,b = start['character']*2, stop['character']*2
+                assert raw[a:b].decode('utf-16-le') == 'charge'
+                lines[line] = (raw[:a]+item['newText'].encode('utf-16-le')+raw[b:]).decode('utf-16-le')
+            proposal[key] = ''.join(lines)
+        return proposal if live == after else None
+
+    buffers = {bridge:changed,uri:provider,app:'program\nimport rates\nfn main() -> i64 { return total(1i64) }\n'}
+    original = buffers.copy()
+    assert stage(buffers,{**after,uri:6},edits) is None
+    assert stage(buffers,{**after,app:4},edits) is None
+    proposed = stage(buffers,after,edits)
+    assert proposed == {k:v.replace('charge','bill') for k,v in buffers.items()}
+    assert buffers == original and list(root.iterdir()) == [lib] and lib.read_bytes() == provider.encode()
+print('PASS complete multi-hop rename preview, isolated bindings and client conflict discard')

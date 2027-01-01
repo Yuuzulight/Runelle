@@ -72,12 +72,44 @@ missing, ambiguous or unsupported binding yields no locations. A stale
 version yields ContentModified. Limits include 256 symbol occurrences and
 128 matches. The core does not report partial results.
 
-Edits additionally require a one-hop workspace, globally unambiguous
-function names, no startup snapshots, synchronized open consumers and
-negotiated documentChanges. Selective dotted imports support definitions
-and references for editor compatibility. The compiler rejects them,
-so the core refuses their rename. Unsupported programs return no definition
-or a refused rename. This index does not certify compiler acceptance.
+### Preview a rename across an import chain
+
+Launch with `--open-module-rename`, negotiate `documentChanges` and open
+every consumer. Startup snapshots disable edits. For both prepareRename and
+rename, supply the active `textDocument.version` and a complete
+`params.openVersions` map including unchanged consumers and unrelated open
+documents. For example, if shop imports rates and rates imports prices,
+a rename on the exported function in prices can use these parameters.
+
+```json
+{
+  "textDocument": {"uri": "file:///prices.runelle", "version": 5},
+  "position": {"line": 1, "character": 10},
+  "newName": "bill",
+  "openVersions": {
+    "file:///prices.runelle": 5,
+    "file:///rates.runelle": 7,
+    "file:///shop.runelle": 3
+  }
+}
+```
+
+Omit `newName` for prepareRename. Missing version data retains the older
+one-hop, unique-name restrictions. A supplied stale or incomplete map
+returns ContentModified. The core checks the whole acyclic workspace and
+re-resolves bindings in a temporary token table before producing a preview.
+Only the declaration and calls bound to it receive edits. A function with
+the same spelling in an unrelated module stays unchanged. The new spelling
+must be unused across the workspace. Unsupported programs, import aliases,
+selective dotted imports, shadows and conflicts refuse the entire rename.
+This bounded index cannot certify compiler or linker acceptance.
+
+**Preview only.** The server never applies edits or writes files. Before
+using a reply, recheck the complete open set, versions and document
+identities, including close/reopen and alternate URIs for the same file.
+Discard all staged changes on any mismatch. Use a client transaction with
+rollback if applying across files. The server cannot provide atomic disk
+replacement or undo an editor's partial application.
 
 For an installed comparison, run
 `python -I tests/native-lsp-core.py PREFIX/bin/runelle2-lsp-core PREFIX/bin/runelle2-lsp`
