@@ -13,9 +13,15 @@
 #ifdef __APPLE__
 #include <stdio.h> // renamex_np and RENAME_SWAP
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#include <aclapi.h>
+#include <openssl/rand.h>
+#else
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 extern "C" uint64_t r6_len(uint64_t);
 extern "C" int64_t r6_get8(uint64_t,uint64_t);
@@ -37,6 +43,9 @@ string argument(uint64_t h) {
     return value;
 }
 
+#ifdef _WIN32
+#include "ntfs.inc"
+#else
 struct fd {
     int value;
     explicit fd(int n): value(n) { check(n>=0, "file open failed"); }
@@ -148,6 +157,8 @@ void publish(const fs::path& base,const string& lock) {
     sync_dir(base);
 }
 
+#endif
+
 void validate_origin(const string& origin,bool test) {
     const string prefix=test ? (origin.rfind("https:",0)==0 ?
         "https://127.0.0.1:" : "http://127.0.0.1:") : "https://";
@@ -176,6 +187,9 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
     check(range=="*" || rn::valid_version(range.substr(range.find_first_of("^~=")==0 ? 1 : 0)),
           "invalid version constraint");
     if (mode>4) return graph(name,range,root,key,origin,test,locked);
+#ifdef _WIN32
+    throw std::runtime_error("Windows requires graph-update or graph-locked");
+#else
     rn::publisher pub(read_file(key,4096));
     private_dir(root);
     const auto base=root/name;
@@ -223,6 +237,7 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
         publish(base,pin+range+" "+next.version+" "+next.digest+"\n"+snapshot);
     }
     std::cout << (object/"src").string() << '\n';
+#endif
 }
 } // namespace
 

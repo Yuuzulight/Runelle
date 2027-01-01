@@ -66,6 +66,18 @@ def registry(work, target, compiler, destination, transport):
 
     run(compiler, source / 'runelle2-registry.runelle', '--target', target, '-o', 'registry.o')
     tls = transport == 'runtime'
+    if WIN:
+        base = Path(os.environ['OPENSSL_ROOT_DIR']).resolve(strict=True)
+        libs = ('libssl.lib', 'libcrypto.lib')
+        folder = next(d for d in (base/'lib/VC/x64/MD', base/'lib')
+                      if all((d/lib).is_file() for lib in libs))
+        run('cl.exe', '/nologo', '/std:c11', '/O2', '/MD', '/DR6_OPENSSL', '/c',
+            '/I'+str(base/'include'), 'runtime.c', '/Fortssl.obj')
+        run('cl.exe', '/nologo', '/std:c++17', '/O2', '/MD', '/EHsc', '/DNOMINMAX',
+            '/DRN_RUNTIME_TLS', '/I'+str(base/'include'), source/'client.cpp', 'rtssl.obj',
+            'registry.o', '/Fe:'+str(destination), '/link', '/LIBPATH:'+str(folder), *libs,
+            'advapi32.lib', 'kernel32.lib')
+        return
     flags = [] if target == 'arm64-macho' else ['-Wl,-z,noexecstack,-z,relro,-z,now']
     includes = []
     for var in (['OPENSSL_ROOT_DIR'] if tls else ['OPENSSL_ROOT_DIR', 'CURL_ROOT_DIR']):
@@ -186,7 +198,7 @@ def build(work, target, cores, transport=None):
             run('c++', '-std=c++17', '-O2', src, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
     if transport:
-        registry(work, target, compiler, bin_dir / 'runelle2-registry', transport)
+        registry(work, target, compiler, bin_dir / ('runelle2-registry' + EXE), transport)
     sums = [digest(p) + '  ' + p.relative_to(image).as_posix() + '\n'
             for p in sorted(image.rglob('*')) if p.is_file()]
     (image / 'SHA256SUMS').write_bytes(''.join(sums).encode())
@@ -197,10 +209,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('prefix', type=Path)
     parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
-    parser.add_argument('--registry', choices=('curl', 'runtime'), help='install the optional POSIX signed registry client')
+    parser.add_argument('--registry', choices=('curl', 'runtime'), help='install the optional signed registry client')
     args = parser.parse_args()
-    if WIN and args.registry:
-        parser.error('registry installation requires a POSIX store with atomic directory exchange')
+    if WIN and args.registry == 'curl':
+        parser.error('Windows requires the runtime registry transport')
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
         parser.error('refusing existing prefix')

@@ -15,14 +15,12 @@ check = consumer['check']
 
 
 def windows(root, compiler):
-    # Neither a POSIX compatibility layer nor a copy/delete substitute can
-    # provide the production store's directory exchange guarantee on NTFS.
     prefix = Path('unsupported')
     installer = root / 'tools/stage6/install-native.py'
-    refusal = subprocess.run([sys.executable, '-I', installer, prefix, '--registry', 'runtime'],
+    refusal = subprocess.run([sys.executable, '-I', installer, prefix, '--registry', 'curl'],
                              capture_output=True, timeout=30)
-    check(refusal.returncode == 2 and b'POSIX store' in refusal.stderr and not prefix.exists(),
-          'unsupported Windows store was not refused')
+    check(refusal.returncode == 2 and b'runtime registry transport' in refusal.stderr and not prefix.exists(),
+          'unsupported Windows transport was not refused')
     source = root / 'tools/stage6/registry'
     openssl = Path(os.environ['OPENSSL_ROOT_DIR'])
     libs = ('libssl.lib', 'libcrypto.lib')
@@ -35,6 +33,14 @@ def windows(root, compiler):
         '/I'+str(openssl/'include'), '/I'+str(source), ROOT/'tests/stage6-registry-memory.cpp',
         'rtssl.obj', 'entry.obj', '/Fe:verify.exe', '/link', '/LIBPATH:'+str(folder), *libs, 'kernel32.lib')
     print(run('node', ROOT/'tests/stage6-registry-memory.cjs', Path.cwd()/'verify.exe'))
+
+    prefix = Path.cwd() / 'installed sdk'
+    subprocess.run([sys.executable, '-I', installer, prefix, '--registry', 'runtime'],
+                   check=True, timeout=300)
+    subprocess.run(['node', ROOT/'tests/stage6-registry-ntfs.cjs', prefix], check=True, timeout=180)
+    for row in (prefix/'SHA256SUMS').read_text().splitlines():
+        digest, filename = row.split('  ', 1)
+        check(consumer['digest'](prefix / filename) == digest, 'installation changed')
 
 
 def qualify(target, archive, checksum):
