@@ -1191,13 +1191,12 @@ uint64_t r6_str_from_ro(uint64_t ptr_u64, uint64_t len) {
 
 /* Owned compiler literal in, owned byte string out. Argument nibbles
  * use Stage-6 TY_I32/I64/U64/BOOL. No user bytes reach printf as a
- * format. Four decimal substitutions expand by at most 4 * 20 bytes. */
-uint64_t r6_fmt4(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
-                 uint64_t c, uint64_t d) {
-    const uint64_t values[4] = {a, b, c, d};
+ * format. Eight decimal substitutions expand by at most 8 * 20 bytes. */
+static uint64_t r6_format_values(uint64_t literal, uint64_t kinds,
+                                 const uint64_t *values, size_t width) {
     const uint64_t len = r6_len(literal);
     if (len > 4096) r6_trap_safety();
-    char result[4096 + 4 * 20 + 1];
+    char result[4096 + 8 * 20 + 1];
     size_t used = 0, slot = 0;
     for (uint64_t i = 0; i < len; ++i) {
         unsigned char ch = (unsigned char)r6_get8(literal, i);
@@ -1210,7 +1209,7 @@ uint64_t r6_fmt4(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
             result[used++] = (char)ch;
             continue;
         }
-        if (ch != '{' || slot >= 4) r6_trap_safety();
+        if (ch != '{' || slot >= width) r6_trap_safety();
         while (i < len && r6_get8(literal, i) != '}') ++i;
         if (i >= len) r6_trap_safety();
         const uint64_t v = values[slot++];
@@ -1230,6 +1229,19 @@ uint64_t r6_fmt4(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
     if (kinds != 0) r6_trap_safety();
     r6_free(literal);
     return r6_alloc_with_bytes(result, (uint64_t)used);
+}
+
+uint64_t r6_fmt4(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
+                 uint64_t c, uint64_t d) {
+    const uint64_t values[4] = {a, b, c, d};
+    return r6_format_values(literal, kinds, values, 4);
+}
+
+uint64_t r6_fmt8(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
+                 uint64_t c, uint64_t d, uint64_t e, uint64_t f,
+                 uint64_t g, uint64_t h) {
+    const uint64_t values[8] = {a, b, c, d, e, f, g, h};
+    return r6_format_values(literal, kinds, values, 8);
 }
 
 int64_t r6_str_eq(uint64_t a_h, uint64_t b_h) {

@@ -108,7 +108,7 @@ function testCleanup(compiler, runtime) {
       'π -2147483648 -9223372036854775808 18446744073709551615 false\n');
     check(fmt('"plain {missing}"'), 'plain {missing}\n');
     check(fmt('f"' + 'a'.repeat(4096) + '"'), 'a'.repeat(4096) + '\n');
-    for (const pattern of ['{}', '{a', '}', '{a+1}', '{missing}', '{a}{a}{a}{a}{a}', 'X'.repeat(4097)])
+    for (const pattern of ['{}', '{a', '}', '{a+1}', '{missing}', '{a}'.repeat(9), 'X'.repeat(4097)])
       check(fmt('f"' + pattern + '"'), null);
     check(main('let x=1.0 let y=f"{x}"'), null);
     check(main('let x=Handle(1u64) let y=f"{x}"'), null);

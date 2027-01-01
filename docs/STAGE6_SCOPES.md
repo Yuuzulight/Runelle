@@ -80,16 +80,21 @@ formats `f"{{queue}} items={count} ready={ready}"`. The `f` must touch the
 opening quote. Ordinary literals retain their bytes, including braces.
 Use doubled braces for literal braces in a formatted string.
 
-The template accepts up to four local names, including parameters, in
+The template accepts up to eight substitutions of local names, including parameters, in
 left-to-right order. Values render in decimal for `i32`, `i64`, `u64`
 or as `true` and `false` for `Bool`. Bind computed expressions to locals
 first. Invalid names, unpaired braces, unsupported types and templates
 over 4,096 decoded bytes fail at compile time. The closure capture scanner
-skips strings. Reference an outer value in a local binding in the closure
-body before using it in a hole.
+uses the same decoded hole parser as the emitter. For example,
+`let show = || -> str { f"count={count} {{units}}" }` captures the
+current value of `count` directly. Ordinary strings and doubled braces
+create no captures. Each occurrence uses a substitution slot, even when
+several holes refer to one captured value.
 
-Link the matching Stage 6 vheap runtime. Its private format helper consumes
-the hidden literal handle and returns one owned string. No format bytes
+Link the matching Stage 6 vheap runtime. Its private format helpers consume
+the hidden literal handle and return one owned string. Templates with
+zero through four substitutions keep the existing `r6_fmt4` call. Five
+through eight use `r6_fmt8` and require the updated runtime. No format bytes
 are treated as a C format string. Release the returned handle like any
 other string, for example with `defer r6_free(line)`.
 
@@ -100,3 +105,5 @@ repository root. This builds the compiler from source, compares rc6_2.o
 with rc6_3.o, exercises all four passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
+
+Run `node tests/stage6-format.js <rc6_3> <runtime.o>` to check the eight-slot limits, captured values and malformed templates.

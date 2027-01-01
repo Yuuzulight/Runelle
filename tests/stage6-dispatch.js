@@ -92,13 +92,13 @@ fn main()->i64 {
   for (const [name, body] of [
     ['duplicate', '|a:i64,a:i64| -> i64 { a }'],
     ['eight', '|a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64| -> i64 { a }'],
-    ['seven', '|| -> i64 { a+b+c+d+e+f+g }'],
+    ['nine', '|| -> i64 { a+b+c+d+e+f+g+h+i }'],
     ['record', '|| -> i64 { v.n }'],
   ]) check(name, `program
 struct V { n:i64 }
 fn main()->i64 {
   let a=1i64 let b=2i64 let c=3i64 let d=4i64
-  let e=5i64 let f=6i64 let g=7i64 let v=V { n:a }
+  let e=5i64 let f=6i64 let g=7i64 let h=8i64 let i=9i64 let v=V { n:a }
   let z = ${body}
   return 0i64
 }`);
