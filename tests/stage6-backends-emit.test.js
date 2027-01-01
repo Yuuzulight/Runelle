@@ -374,6 +374,49 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('Checked strided i64 rectangles stay inside one immutable input record', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const src=path.join(kit,'rect.runelle');
+      const source=fs.readFileSync(src,'utf8');
+      for (const target of ['ptx','spirv','wasm32']) {
+        const args=['--target',target,src];
+        const bytes=mustRunRc6(rc6,args).stdout;
+        assert.deepEqual(mustRunRc6(rc6,args).stdout,bytes);
+        if (target==='wasm32') continue;
+        if (target==='ptx') assert.deepEqual(bytes,fs.readFileSync(path.join(kit,'rect.ptx')));
+        else assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
+          '2b7ada505b205be2cd675a3f80f73858263877ff3fbd8c7cfd18965fc634d10e');
+        for (const replacement of ['ptr_set64(0u64,0,10,total) return total','return ptr_get64(start,0,10)']) {
+          const input=source.replace('return total',replacement);
+          const r=spawnSync(rc6,['--target',target],{input,env:CLEAN_ENV,timeout:5000});
+          assert.equal(r.status,2);
+          assert.equal(r.stdout.length,0);
+        }
+      }
+      execFileSync(process.execPath,[path.join(kit,'prepare-rect.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'rect-')),env:CLEAN_ENV});
+      const {rectangle}=require('../tools/stage6/wasm-kit/rect');
+      const bytes=mustRunRc6(rc6,['--target','wasm32',src]).stdout;
+      const data=BigInt64Array.of(1n,2n,99n,3n,4n);
+      const view=rectangle(data), sum=view.bind(bytes);
+      data.fill(0n);
+      const shape=[0n,2n,2n,3n];
+      assert.deepEqual(view.pack(...shape),BigInt64Array.of(1n,2n,99n,3n,4n,0n,0n,0n,0n,0n,...shape));
+      view.pack(...shape).fill(0n);
+      assert.equal(sum(...shape),10n);
+      assert.equal(sum(1n,2n,1n,3n),6n);
+      for (const bad of [[1n,2n,2n,3n],[0n,2n,2n,1n],[0n,1n,0n,1n],[0n,1n,1n,1n<<64n],[0,1n,1n,1n]])
+        assert.throws(()=>sum(...bad),RangeError);
+      for (const bad of [new BigUint64Array(1),new BigInt64Array(11),new BigInt64Array(new SharedArrayBuffer(8)),
+                         new BigInt64Array(new ArrayBuffer(8,{maxByteLength:16}))])
+        assert.throws(()=>rectangle(bad),TypeError);
+      const edge=rectangle(BigInt64Array.of((1n<<63n)-1n,1n,-1n)).bind(bytes);
+      assert.throws(()=>edge(0n,3n,1n,1n),WebAssembly.RuntimeError);
+      assert.equal(edge(1n,1n,2n,2n),0n);
+      bytes[0]^=1;
+      assert.throws(()=>view.bind(bytes),/hash/);
+    });
+
     await t.test('Dynamic checked dot products reuse a private signal across window lengths', () => {
       const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
       const src=path.join(kit,'window.runelle');

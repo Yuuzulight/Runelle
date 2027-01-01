@@ -1,0 +1,26 @@
+// Sum a nonempty strided rectangle inside ten immutable i64 samples.
+// Bound all descriptor fields before computing the exclusive end.
+export fn rect_sum(x0:i64,x1:i64,x2:i64,x3:i64,x4:i64,
+                   x5:i64,x6:i64,x7:i64,x8:i64,x9:i64,
+                   start:i64,rows:i64,cols:i64,pitch:i64)->i64 {
+  geis start >= 0
+  geis start < 10
+  geis rows >= 1
+  geis rows <= 10
+  geis cols >= 1
+  geis cols <= pitch
+  geis pitch <= 10
+  geis start + (rows - 1) * pitch + cols <= 10
+  let mut total = 0
+  let mut r = 0
+  while r < rows {
+    let base = start + r * pitch
+    let mut c = 0
+    while c < cols {
+      total = total + ptr_get64(0u64,base+c,10)
+      c = c + 1
+    }
+    r = r + 1
+  }
+  return total
+}
