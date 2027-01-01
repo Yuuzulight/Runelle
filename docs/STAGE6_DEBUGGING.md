@@ -82,11 +82,13 @@ the debug build's machine code and survives stripping. Rebuild without
 
 Use GDB's `step`, `info args` and `info locals` or LLDB's `thread step-in`
 and `frame variable`. The compiler records signed `i64` parameters and
-mutable and immutable bindings in acyclic functions. A scalarized struct
+mutable and immutable bindings. A scalarized struct
 exposes its signed `i64` fields individually, for example `pair$left` and
 `pair$right`. The names describe separate values. There is no addressable
-struct or synthetic contiguous memory. Nested aggregate reconstruction
-and lexical block DIEs are unsupported.
+struct or synthetic contiguous memory. A nested field such as
+`state.box.q.b` appears as `state$box$q$b`. The name follows the original
+type path within the existing four-level, eight-lane record limit.
+Whole-object and lexical block DIEs are unsupported.
 
 Parameter locations start after prologue moves. Other locations start
 after the defining instruction. Each register or frame-relative range
@@ -94,25 +96,33 @@ ends at the last-use breakpoint. The same allocated home can hold
 different values along different branches. A declaration can appear
 unavailable outside its live range. Values with no provable home,
 including rematerialized constants, skipped instruction boundaries,
-loop-function values and intervals spanning an early epilogue, have no
+definitions inside or after the first loop and intervals spanning an
+early epilogue, have no
 location even at `-O0`. Debuggers may describe these as optimized out.
+
+For loops, a parameter or a value with a verified definition before
+the first loop may retain one register or stack slot across the back
+edge. Each stop reads the current contents of that home. A lifetime
+extended to a loop-end marker ends just before the next instruction.
+A value initialized in the loop cannot be inspected from the header.
 
 A generated cleanup points back to its registration statement. Stepping
 through a return, break, continue or closing brace may therefore move
 backwards in the source before entering the deferred function.
 
 Linux x64 and ARM64 ELF objects include DWARF `.debug_frame` records
-for the body after parameter moves and before the first register restore.
-The CFA is the frame pointer plus 16. Records describe the saved frame
-pointer, return address and saved general-purpose registers. These
-debugger records do not implement runtime exception handling. Prologues,
-later code after a first epilogue, Mach-O compact unwind and Win64 unwind
-tables remain outside this coverage.
+for each compiled Runelle function from entry through the prologue and
+all return paths. The CFA starts at the caller stack boundary and changes
+to the frame pointer plus 16. At each pop or LDP the debugger recovers
+callee-saved registers directly from their restored homes. Code after
+an earlier return recovers the body rules. Entry stubs, trap handlers,
+Mach-O compact unwind and Win64 unwind tables are outside this coverage.
+These records support debugger unwinding only.
 
 Debug mode allows 200,000 source lines, 131,072 location
 rows and 65,536 x64 trace sites per object, within the existing buffer and
-function limits. The optional local and trace tables add 3 MiB for up to 65,536
-bindings. CodeView uses a bounded pool of relocation pairs and omits a
+function limits. The optional local, trace and frame tables add 3.5 MiB for up to 65,536
+bindings and 131,072 save/restore events per object. CodeView uses a bounded pool of relocation pairs and omits a
 location if its range or relocation count cannot be encoded.
 
 The object carries only a sanitized basename. Letters, digits, underscores,
@@ -151,6 +161,11 @@ The standalone matrix uses the same steps for Windows x64, Apple
 Silicon and Linux ARM64. The harness verifies the source fixture objects
 against their build hashes before linking, executes the two-module program,
 sets a source breakpoint, steps into the imported function, and checks
-local values in both optimization modes. Linux uses GDB by default or LLDB
+local values in both optimization modes. A second program steps from a
+loop into its deferred cleanup. Stops at line 13 must show counter values
+0, 1 and 2 and nested field values 7, 11 and 15. CDB can reject a line
+with multiple statement PCs. The check selects the first statement in
+the named procedure from the verified COFF object and checks the live
+PDB source mappings. Linux uses GDB by default or LLDB
 with `RUNELLE_TEST_LLDB=1`. macOS uses LLDB. Windows requires CDB or LLDB.
 A missing debugger or unresolved breakpoint fails the native check.
