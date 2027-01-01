@@ -1,4 +1,43 @@
-# Native Stage-6 developer tools on Linux x86-64
+# Native Stage-6 developer tools
+
+## Target-linked developer kits
+
+Authenticate the candidate archive before unpacking it into a new directory.
+The target installer expects an executable `bin/rc6` (Windows `bin/rc6.exe`)
+in the matching Stage-6 bundle. A cross-emitted object alone cannot run
+this installation. Release engineering must link that object on the target
+and package the resulting compiler first. The installer checks host and file
+inventory, including content hashes, before invoking the compiler.
+
+From the bundle root, with Python 3.10+, C11, C++17 and the host linker on
+PATH, install to a **new** directory outside the kit under a private parent.
+
+```sh
+python -I tools/stage6/install-native.py "../developer tools"
+```
+
+Host selection covers Linux x64 and ARM64, Apple Silicon with Command Line
+Tools, and Windows x64 in an x64 MSVC developer prompt with the Windows SDK.
+Only Linux x64 has local execution evidence. Keep the trusted
+`bin/runelle2.target` file with its tools. Windows tools use binary stdout
+for source bytes. Project builds keep the original application runtime.
+Use ASCII paths on Windows while the runtime uses CreateProcessA. The
+installer needs no network, JS engine or compiler sources. A completed
+binary image needs neither Python nor a C++ compiler for normal use.
+Keep the system C++ libraries and the host linker toolchain.
+
+For kits incorporating the #385 stream runtime, pass `--with-cores` to
+also build two experimental read-only Runelle programs. The graph planner
+compares explicit RMI and source snapshots. The migration preview processes
+one file up to 16 MiB. Neither replaces the full C++ command.
+
+```sh
+runelle2-graph-core --module math old.rmi new.rmi --sources old.runelle new.runelle
+runelle2-migrate-core --check legacy.runelle
+runelle2-migrate-core legacy.runelle
+```
+
+## Linux x64 shell installation
 
 Start with a trusted, verified Stage-6 Linux x64 bundle containing an executable
 `bin/rc6`, runtime C source, standard library and this directory. From the
@@ -59,7 +98,7 @@ The seven original Runelle programs are `runelle2`, `runelle2-pkg`,
 `runelle2-eval`. The evaluator links the compiled lex and expr modules.
 The graph, migration and language server executables use C++17 and the
 system C++ runtime. None of the installed commands loads Node or requires
-a JavaScript package install. Linking applications still requires `cc`.
+a JavaScript package install. Linking applications still requires `cc` or MSVC `link.exe`.
 Use `runelle2-graph`, `runelle2-migrate` or `runelle2-lsp` directly if preferred.
 
 The native CLI formatter keeps its four-space layout and LF convention,
@@ -71,8 +110,11 @@ Point a stdio editor client at the absolute path of `runelle2-lsp`. It uses
 Content-Length framing, full document synchronization, UTF-16 positions,
 and open buffers. Use the server's advertised capabilities. Stage-6
 document formatting follows the editor's two-space layout. The private
-workspace index covers open buffers only. Diagnostics follow direct and
-resolved local calls within a document. Clients supporting versioned
+workspace index follows direct import/access edges between uniquely named
+open module/domain buffers. Exported functions, structs, enums and services
+support navigation. Effect diagnostics follow resolved calls transitively
+across open buffers. Open imported modules in the client for resolution.
+Unopened imports can produce MissingModule diagnostics. Clients supporting versioned
 document changes can request rename edits for unambiguous local variables
 and parameters. No cross-file rename or dynamic dispatch inference is provided. The server does not read
 project files, run a compiler or apply edits. It limits JSON messages
@@ -93,3 +135,23 @@ the protocol, migration and graph fixtures. The two reference comparisons
 use Node as a test dependency. The LSP catalog is committed for offline
 compilation. Only maintainers changing the hosted language metadata need
 to regenerate it using `native/generate-lsp-catalog.cjs` in the source repo.
+
+
+## Candidate verification
+
+In the source checkout corresponding to the verified linked kit, run the
+consumer gate on each actual target. Use a new output path. Omit
+`--with-cores` on the original #381 runtime.
+
+```sh
+python -I tests/native-target.py /path/to/linked-kit --with-cores --archive tools.tar.gz
+```
+
+This builds twice with a restricted PATH, compares SHA-256 inventories and
+normalized tarballs, deletes both temporary installations and exercises a
+fresh extraction in a path containing spaces. The optional archive is
+written only after success. Its root contains bin, stdlib and SHA256SUMS.
+Keep the printed kit manifest digest and tool archive digest together.
+The archive is a local test candidate. It has no signature or publication
+step. This check exercises native commands with Node absent from PATH.
+It does not certify removal of Node from the entire host.
