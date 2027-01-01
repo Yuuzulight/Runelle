@@ -13,6 +13,7 @@ function generate(run, cli, env, dir, target, ext) {
   assert.match(header, /int32_t rn6_combine\(rn6_pair a0, int64_t \*out\)/);
   assert.match(header, /int32_t rn6_determinant\(rn6_pair a0, rn6_pair a1, int64_t \*out\)/);
   assert.match(header, /int64_t rn6_host_pair\(rn6_pair value\)/);
+  assert.ok(header.includes('#ifdef __APPLE__\n__attribute__((visibility("hidden")))\n#endif\nint64_t rn6_host_pair('));
   assert.doesNotMatch(header, /\bc_pair\b|\br6i_|\br6_abort\b/);
   assert(fs.statSync(dest + '.c').size > 0);
   assert(fs.statSync(dest + (ext === 'dll' ? '.obj' : '.o')).size > 0);

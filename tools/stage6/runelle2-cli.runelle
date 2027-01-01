@@ -1079,6 +1079,8 @@ fn c_render(api: Handle, hdr: Handle, shim: Handle, windows: i64, stage: i64) ->
     c_pair_layout(hdr)
     c_pair_layout(shim)
     if host == 1 {
+      // Mach-O needs private visibility on the provider definition as well as its caller.
+      c_lit(hdr, "#ifdef __APPLE__\n__attribute__((visibility(\"hidden\")))\n#endif\n")
       c_lit(hdr, "int64_t rn6_host_pair(rn6_pair value);\n")
       c_lit(shim, "RN_PRIVATE int64_t rn6_host_pair(rn6_pair value);\n")
       c_lit(shim, "RN_PRIVATE int64_t c_pair(int64_t a, int64_t b) { rn6_pair value = {a, b}; return rn6_host_pair(value); }\n")
