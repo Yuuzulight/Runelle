@@ -1,0 +1,38 @@
+module s6_loop_bench
+
+fn product(a: i64, b: i64) -> i64 {
+  return a * b
+}
+
+// Sum of squared residuals against a runtime reference level.
+export fn squared_error(h: Handle, count: u64, level: i64) -> i64 {
+  let mut total: i64 = 0i64
+  tether h as p, cap {
+    geis count <= cap
+    let mut i: u64 = 0u64
+    while i < count {
+      let d: i64 = ptr_get8(p, i, cap) - level
+      total = total + product(d, d)
+      i = i + 1u64
+    }
+  }
+  return total
+}
+
+// Count event records with every required flag and no forbidden flags.
+export fn count_events(h: Handle, count: u64, required: u64, forbidden: u64) -> u64 {
+  let mut total: u64 = 0u64
+  tether h as p, cap {
+    geis count <= cap
+    let mut i: u64 = 0u64
+    while i < count {
+      let flags: u64 = u64(ptr_get8(p, i, cap))
+      let mask: u64 = required | forbidden
+      if (flags & mask) == required {
+        total = total + 1u64
+      }
+      i = i + 1u64
+    }
+  }
+  return total
+}
