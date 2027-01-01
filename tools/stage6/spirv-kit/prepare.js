@@ -6,12 +6,13 @@ const {writeFileSync}=require('node:fs');
 const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const mode=process.argv[3];
-assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter','--gather','--tensor','--matrix'].includes(mode)),
-  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter|--gather|--tensor|--matrix]');
+assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter','--gather','--tensor','--matrix','--window'].includes(mode)),
+  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter|--gather|--tensor|--matrix|--window]');
 const name=mode?mode.slice(2):'score';
-const source=join(__dirname,(['score','mixed','filter','gather','tensor','matrix'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
+const source=join(__dirname,(['score','mixed','filter','gather','tensor','matrix','window'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
 const bytes=execFileSync(process.argv[2],[source,'--target','spirv']);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),{
+  window:'f1d7077dd3dd2f4cf285910e2bc7458050b5ea6844689b9fcc6711e412dd20b6',
   matrix:'b5554a5a570405f33707398728be23af49c1b812539baa566e1df0f1b20db88d',
   tensor:'2d37b0412c9ffcb117ca5a7400ecb4e962d11192af9b2277a6cdbd9ac6bfbb4e',
   gather:'505ba71fe045bf50b02f9a0e7a4b20d0b533b0a568133e91c34df4972fefdd51',
@@ -26,15 +27,16 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),{
 execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:bytes});
 let header=name==='loop'?'#define LOOP_CASE 1\n':'';
 if (name==='early') header='#define EARLY_CASE 1\n';
-if (name==='mixed'||name==='filter'||name==='gather'||name==='tensor'||name==='matrix') {
+const wide=name==='matrix'||name==='window';
+if (wide||['mixed','filter','gather','tensor'].includes(name)) {
   const {input,expected}=require('../ptx-kit/'+name)(process.argv[2]);
   assert(input.length>0 && input.length===expected.length);
-  assert(input.every(row=>row.length===(name==='matrix'?14:4)));
+  assert(input.every(row=>row.length===(wide?14:4)));
   assert(expected.every(row=>row.length===2));
   const table=(id,m)=>'static const uint64_t '+id+'[]['+m[0].length+']={\n'+
     m.map(row=>'{'+row.join(',')+'}').join(',\n')+'\n};\n';
   header=(name==='mixed'?'#define FLOAT_BITS 64\n':'#define TABLE_CASE 1\n')+table('input',input)+table('expected',expected);
-  if (name==='matrix') header='#define MATRIX_CASE 1\n'+header;
+  if (wide) header='#define '+name.toUpperCase()+'_CASE 1\n'+header;
 }
 if (name==='f32'||name==='f64') {
   const wasm=execFileSync(process.argv[2],[source,'--target','wasm32']);

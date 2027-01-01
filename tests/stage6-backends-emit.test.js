@@ -374,6 +374,53 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('Dynamic checked dot products reuse a private signal across window lengths', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const src=path.join(kit,'window.runelle');
+      const pins={
+        wasm32:'0dcb541c7b17f635d80f7dee689bfefddab0e68bab1bb8d78e3ee55edca05a15',
+        ptx:'55c3ff4f829108dafea0d06a7ee06ad3e4ce374c0558d244348b5c13de1a197b',
+        spirv:'f1d7077dd3dd2f4cf285910e2bc7458050b5ea6844689b9fcc6711e412dd20b6'
+      };
+      for (const [target,pin] of Object.entries(pins)) {
+        const args=['--target',target,src];
+        const bytes=mustRunRc6(rc6,args).stdout;
+        assert.deepEqual(mustRunRc6(rc6,args).stdout,bytes);
+        assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),pin);
+        if (target==='ptx') assert.deepEqual(bytes,fs.readFileSync(path.join(kit,'window.ptx')));
+        if (target==='wasm32') continue;
+        const bad=fs.readFileSync(src,'utf8').replace('return total',
+          'ptr_set64(0u64,0,11,total) return total');
+        const r=spawnSync(rc6,['--target',target],{input:bad,env:CLEAN_ENV,timeout:5000});
+        assert.equal(r.status,2);
+        assert.equal(r.stdout.length,0);
+      }
+      execFileSync(process.execPath,[path.join(kit,'prepare-window.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'window-')),env:CLEAN_ENV});
+      const {bindSignal}=require('../tools/stage6/wasm-kit/window');
+      const bytes=mustRunRc6(rc6,['--target','wasm32',src]).stdout;
+      const signal=BigInt64Array.of(1n,-2n,3n,4n);
+      const dot=bindSignal(bytes,signal);
+      signal.fill(0n);
+      assert.equal(dot(0n,1n,3n),4n);
+      assert.equal(dot(0n,0n,4n),30n);
+      assert.equal(dot(4n,4n,0n),0n);
+      for (const invalid of [[4n,0n,1n],[0n,1n,4n],[0n,0n,5n],[0n,0n,-1n],
+                             [0n,0n,1n<<64n],[-1n,1n,0n],[0,0n,1n]])
+        assert.throws(()=>dot(...invalid),RangeError);
+      const edge=bindSignal(bytes,BigInt64Array.of((1n<<63n)-1n,1n));
+      assert.throws(()=>edge(0n,0n,1n),WebAssembly.RuntimeError);
+      assert.equal(edge(1n,1n,1n),1n);
+      assert.equal(bindSignal(bytes,new BigInt64Array(0))(0n,0n,0n),0n);
+      for (const invalid of [new BigInt64Array(12),new BigUint64Array(1),
+                             new BigInt64Array(new SharedArrayBuffer(8)),
+                             new BigInt64Array(new ArrayBuffer(8,{maxByteLength:16}))])
+        assert.throws(()=>bindSignal(bytes,invalid),TypeError);
+      const changed=Buffer.from(bytes);
+      changed[0]^=1;
+      assert.throws(()=>bindSignal(changed,signal),/hash/);
+    });
+
     await t.test('Matrix rows use bounded byte offsets on both GPU backends', () => {
       const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
       const source=path.join(kit,'matrix.runelle');

@@ -132,6 +132,37 @@ are available. Wasm addresses module memory. Copy the row into offset
 zero in little-endian order to compare calls with valid extents.
 A Wasm host must check logical row extents separately.
 
+### Runtime-sized reductions
+
+[window.runelle](../tools/stage6/ptx-kit/window.runelle) computes an
+ordered dot product over two runtime-selected windows of one immutable
+signal. Use the same module for all 650 legal triples. The storage stride
+is always 14 words on the GPU. The first eleven are data and the final
+three are `left`, `right` and `n`. A zero-length window can start at 11.
+Both windows may read the same words.
+
+The guards establish `0 <= n <= 11` before computing `last = 11 - n`.
+Both starts must lie in `[0,last]`. For each loop iteration, `0 <= k < n`
+therefore implies `0 <= start + k <= 10`. The kernel also retains both
+checked loads with extent 11. This excludes the three control words.
+Invalid ranges have status 2 before the first load. The first overflowing
+signed i64 product or partial sum has status 3. Later cancellation cannot
+restore success. Empty windows return zero with status 0.
+
+```sh
+src=tools/stage6/ptx-kit/window.runelle
+for target in wasm32 ptx spirv; do
+  runelle2 check "$src" --target "$target"
+  runelle2 build "$src" --target "$target" -o "window.$target"
+done
+```
+
+The [Wasm adapter](../tools/stage6/wasm-kit/README.md) also allows
+shorter logical signals. The raw Wasm caller must stage samples at byte
+offset zero in little-endian order. Wasm reports both failures as traps.
+
+### Matrix rows and dispatch
+
 The [matrix kernel](../tools/stage6/ptx-kit/matrix.runelle) uses offsets
 0 and 48, two lengths of six and a loop over the shared dimension. For
 each pair of row-major matrices supply four 14-word rows with the same

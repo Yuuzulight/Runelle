@@ -1,0 +1,22 @@
+// Ordered dot product of two runtime slices in one immutable signal.
+// n is checked before subtraction. Each start is checked before addition.
+export fn window_dot(x0:i64,x1:i64,x2:i64,x3:i64,x4:i64,x5:i64,
+                     x6:i64,x7:i64,x8:i64,x9:i64,x10:i64,
+                     left:i64,right:i64,n:i64)->i64 {
+  geis n >= 0
+  geis n <= 11
+  let last = 11 - n
+  geis left >= 0
+  geis left <= last
+  geis right >= 0
+  geis right <= last
+  let mut k = 0
+  let mut total = 0
+  while k < n {
+    let a = ptr_get64(0u64,left+k,11)
+    let b = ptr_get64(0u64,right+k,11)
+    total = total + a*b
+    k = k + 1
+  }
+  return total
+}
