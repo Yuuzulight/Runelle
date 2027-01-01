@@ -2024,9 +2024,12 @@ fn emit_cleanup(mark: i64) -> i64 {
       ir_emit(IR_SVC_POP, 0, -1, arg, 0, 0)
     } else {
       mark_ext_used(fid)
-      if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
-      ir_emit(IR_CALL_ARG, get(b + 2), -1, arg, 0, 0)
-      ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), fid, 1, 0)
+      let arity = if arg < 0 { 0 } else { 1 }
+      if arity != 0 {
+        if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
+        ir_emit(IR_CALL_ARG, get(b + 2), -1, arg, 0, 0)
+      }
+      ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), fid, arity, 0)
     }
   }
   return 0
@@ -2059,7 +2062,15 @@ fn parse_defer() -> i64 {
   chk(fid >= 0)
   let fb = FN_BASE + fid * 16
   // RMI only carries flattened parameters. Require a source signature.
-  chk(get(fb + 4) == 0 && get(fb + 5) == TY_I64)
+  chk(get(fb + 4) == 0 && (get(fb + 5) == TY_I64 || get(fb + 5) == TY_VOID))
+  if get(fb + 9) == 0 {
+    // Preinstalled runtime symbols without a declaration also have zero
+    // signature cells. Only source-defined nullary functions qualify.
+    chk(get(fb + 1) != 0 && get(fb + 7) == 0)
+    expect_ch(40) expect_ch(41)
+    put(F_HAS_DEFER, 1)
+    return push_cleanup(fid, -1, TY_VOID)
+  }
   chk(get(fb + 7) == 1 && get(fb + 9) == 1)
   let ty = get(FN_SPARAM_BASE + get(fb + 8))
   chk(ty_is_int_like(ty) != 0 && ty == get(FN_FPARAM_BASE + get(fb + 6)))
@@ -3469,6 +3480,11 @@ fn parse_closure_literal() -> i64 {
     if c == 47 && p + 1 < sl && r6_get8(hs, p + 1) == 47 {
       p = p + 2
       while p < sl && r6_get8(hs, p) != 10 { p = p + 1 }
+    } else if c == 47 && src_at(p + 1) == 42 {
+      p = p + 2
+      while p + 1 < sl && !(src_at(p) == 42 && src_at(p + 1) == 47) { p = p + 1 }
+      chk(p + 1 < sl)
+      p = p + 2
     } else if c == 34 {
       p = p + 1
       while p < sl {
@@ -3480,6 +3496,7 @@ fn parse_closure_literal() -> i64 {
     else if is_alpha(c) != 0 {
       let st = p
       while p < sl && is_alnum(r6_get8(hs, p)) != 0 { p = p + 1 }
+      if c == 102 && p == st + 1 && src_at(p) == 34 { continue }
       let isym = intern_bytes_from_src(st, p - st)
       if kw_from_sym(isym) == 0 {
         let lid = loc_find(isym)
@@ -3500,7 +3517,7 @@ fn parse_closure_literal() -> i64 {
           }
           let mut prev = st
           while prev > 0 && src_at(prev - 1) <= 32 { prev = prev - 1 }
-          if prev > 0 && src_at(prev - 1) == 46 { dup = 1 }
+          if prev > 0 && src_at(prev - 1) == 46 && src_at(prev - 2) != 46 { dup = 1 }
           if dup == 0 {
             chk(ncaps < 6)
             let lb = LOC_BASE + lid * 8
@@ -4230,6 +4247,7 @@ fn parse_primary() -> i64 {
 // Handle subscripts use byte offsets and the checked runtime entry points.
 // Delay IR_CALL_ARG until index and optional value calls have completed.
 fn parse_byte_index(h: i64, store: i64) -> i64 {
+  put(F_GUARD_ARITH, 1)
   expect_ch(91)
   parse_expr()
   let ty = get(E_TY)
@@ -6015,6 +6033,7 @@ fn run_regalloc() -> i64 {
     let a = get(base + 3)
     let b = get(base + 4)
     if op == IR_CALL || op == IR_CALL_IND || op == IR_WRITE_BYTE || op == IR_SVC_CALL || op == IR_SVC_PUSH || op == IR_SVC_POP {
+      chk(call_cnt < 4096)
       put(CALL_IR_BASE + call_cnt, i)
       call_cnt = call_cnt + 1
     }
@@ -8292,6 +8311,7 @@ fn run_regalloc_arm64() -> i64 {
     let a = get(base + 3)
     let b = get(base + 4)
     if op == IR_CALL || op == IR_CALL_IND || op == IR_WRITE_BYTE || op == IR_SVC_CALL || op == IR_SVC_PUSH || op == IR_SVC_POP {
+      chk(call_cnt < 4096)
       put(CALL_IR_BASE + call_cnt, i)
       call_cnt = call_cnt + 1
     }

@@ -96,6 +96,33 @@ test('Runelle Stage-6c language parity: enums/match/?, strings/tether/ptr_*, gen
       execFileSync('gcc', ['-no-pie', o, rt6Obj, '-o', path.join(tmp, `rc6_${i}`)], { env: CLEAN_ENV, timeout: 30000 });
     }
     const rc6 = path.join(tmp, 'rc6_3');
+    assert.ok(fs.readFileSync(path.join(tmp, 'rc6_2.o')).equals(fs.readFileSync(path.join(tmp, 'rc6_3.o'))),
+      'Stage-6 self-host fixed point differs');
+    for (const pass of ['cleanup', 'ranges', 'records', 'dispatch']) {
+      await t.test('Stage-6 ergonomics / ' + pass, () => {
+        execFileSync(process.execPath, [path.join(__dirname, 'stage6-' + pass + '.js'), rc6, rt6Obj],
+          { env: CLEAN_ENV, timeout: 60000 });
+      });
+    }
+
+    await t.test('Stage-6 ergonomics / deterministic cross-object emission', () => {
+      const dir = path.join(REPO_ROOT, 'examples', 'stage6', 'ergonomics');
+      for (const name of ['bound_trait', 'interpolation', 'ranges', 'records_and_bytes', 'scoped-cleanup']) {
+        const file = path.join(dir, name + '.runelle');
+        const arm = [];
+        for (const target of ['linux-x64', 'win64-coff', 'arm64-elf', 'arm64-macho']) {
+          const obj = path.join(tmp, name + '.' + target + '.o');
+          const args = [file, ...(target === 'linux-x64' ? [] : ['--target', target]), '-o', obj];
+          mustRunRc6(rc6, args);
+          const first = fs.readFileSync(obj);
+          fs.unlinkSync(obj);
+          mustRunRc6(rc6, args);
+          assert.ok(first.length && first.equals(fs.readFileSync(obj)), name + ' ' + target);
+          if (target.startsWith('arm64')) arm.push(extractTextSection(target, first));
+        }
+        assert.ok(arm[0].length && arm[0].equals(arm[1]), name + ' ARM64 text mismatch');
+      }
+    });
 
     await t.test('1. enum/element + exhaustive match + ? propagation (with unwind) + .rmi enum import + negative check', () => {
       // Export enum across .rmi boundary

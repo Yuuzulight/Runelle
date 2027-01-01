@@ -47,11 +47,13 @@ export fn add_scaled(a: i64, b: i64) -> i64 {
 
 Stage-6c compiles directly from flat block-parameter SSA IR with minimal surface syntax:
 
-- Use `while` loops (no `for` loops in Stage-6c core).
-- Use explicit assignment `i = i + 1i64` (no `+=` / `-=`).
+- Use `while` or [integer ranges](STAGE6_RANGES.md) such as `for i in 0..n` and `for i in 0..=last`.
+- Mutable integer locals and fields support `+=`, `-=`, `*=`, `/=` and `%=` with an exact-type right operand.
 - Use `h[i]` and `h[i] = value` for checked byte access on a `Handle`. Keep `r6_get*`/`r6_set*` for wider elements and `tether` for scoped pointer access.
 - Private structs can contain previously declared flat structs, up to eight scalar leaves in total. Keep exported, imported and SIMD layouts flat. See [nested records and byte indexing](#nested-records-and-byte-indexing).
 - Always write an explicit `return` statement in every function.
+- Use [scoped cleanup and interpolation](STAGE6_SCOPES.md) for owned buffers and scalar reports.
+- For runtime method selection see [bound trait methods and closure limits](STAGE6_BOUND_METHODS.md).
 
 ### 2.3 Enums, Exhaustive `match`, and Postfix `?`
 

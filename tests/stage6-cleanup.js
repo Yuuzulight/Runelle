@@ -113,6 +113,59 @@ function testCleanup(compiler, runtime) {
     check(main('let x=1.0 let y=f"{x}"'), null);
     check(main('let x=Handle(1u64) let y=f"{x}"'), null);
     check(main('let x=f"ok" r6_fmt4()'), null);
+    check(main(`
+      defer r6_write_byte(90)
+      for i in 65..=68 {
+        defer r6_write_byte(i)
+        if i==65 { continue }
+        for j in 1..3 { defer r6_write_byte(48+j) break }
+        if i==67 { break }
+      }
+    `), 'A1B1CZ');
+    const aggregate = pre + `
+      struct Inner { n:i64 }
+      struct Box { inner:Inner, sum:i64 }
+      extern fn r6_free(h:Handle)->i64
+      fn main()->i64 {
+        let buf="AB"
+        defer r6_free(buf)
+        let mut b=Box {inner:Inner {n:1},sum:0}
+        for i in 0..2 { b.sum += buf[i] }
+        geis b.sum==131
+        geis b.inner.n==1
+        return 0
+      }`;
+    check(aggregate);
+    check(aggregate.replace('b.sum +=', 'b.inner +='), null);
+    check(pre + `
+      extern fn r6_free(h:Handle)->i64
+      extern fn r6_region_enter()->u64
+      extern fn r6_region_exit(m:u64)->i64
+      fn main()->i64 {
+        let mark=r6_region_enter()
+        defer r6_region_exit(mark)
+        let mut n=1
+        let line=f"{n}"
+        defer r6_free(line)
+        n += 1
+        r6_write_byte(line[0])
+        return 0
+      }`, '1');
+    check(pre + `
+      fn done() { r6_write_byte(90) return }
+      fn log(x:i64) { r6_write_byte(x) return }
+      fn main()->i64 { defer done() defer log(65) return 0 }
+    `, 'AZ');
+    check(main('defer r6_free()'), null);
+    check(pre + `
+      struct Bad { n:i64 }
+      fn main()->i64 {
+        let limit=2
+        let dummy=Bad{n:0}
+        let fun=||->i64 { /* dummy */ for i in 0..limit { defer r6_write_byte(i+65) } 42 }
+        geis fun()==42
+        return 0
+      }`, 'AB');
     return runs;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
