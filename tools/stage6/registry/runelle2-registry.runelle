@@ -1,0 +1,75 @@
+program
+
+// Optional network-capable tool. The offline runelle2-pkg remains libc-only.
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn rn_registry(mode: i64, name: Handle, range_arg: Handle, root: Handle, key: Handle, origin: Handle) -> i64
+
+fn eq(a: Handle, b: str) -> i64 {
+  let result: i64 = r6_str_eq(a, b)
+  r6_free(b)
+  return result
+}
+
+// Policy stays in the native program. The adapter supplies authenticated
+// metadata, exact byte equality and a strict SemVer precedence comparison.
+export fn rn_snapshot_allowed(previous: u64, next: u64, same_bytes: i64) -> i64 {
+  if next > previous { return 1i64 }
+  if next == previous && same_bytes == 1i64 { return 1i64 }
+  return 0i64
+}
+
+export fn rn_version_allowed(order: i64, same_identity: i64) -> i64 {
+  if order > 0i64 { return 1i64 }
+  if order == 0i64 && same_identity == 1i64 { return 1i64 }
+  return 0i64
+}
+
+fn usage() -> i64 {
+  let s: str = "usage: runelle2-registry update|locked|graph-update|graph-locked NAME RANGE STORE KEY_OR_TRUST_DIR ORIGIN [--test-loopback]"
+  r6_eprint_str(s)
+  r6_free(s)
+  return 1i64
+}
+
+fn dispatch() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc != 7i64 && argc != 8i64 { return usage() }
+  let command: Handle = r6_argv(1i64)
+  let mut mode: i64 = 0i64
+  if eq(command, "update") != 0i64 { mode = 1i64 }
+  if eq(command, "locked") != 0i64 { mode = 2i64 }
+  if eq(command, "graph-update") != 0i64 { mode = 5i64 }
+  if eq(command, "graph-locked") != 0i64 { mode = 6i64 }
+  r6_free(command)
+  if mode == 0i64 { return usage() }
+  if argc == 8i64 {
+    let flag: Handle = r6_argv(7i64)
+    let ok: i64 = eq(flag, "--test-loopback")
+    r6_free(flag)
+    if ok == 0i64 { return usage() }
+    mode = mode + 2i64
+  }
+  let name: Handle = r6_argv(2i64)
+  let range_arg: Handle = r6_argv(3i64)
+  let root: Handle = r6_argv(4i64)
+  let key: Handle = r6_argv(5i64)
+  let origin: Handle = r6_argv(6i64)
+  let status: i64 = rn_registry(mode, name, range_arg, root, key, origin)
+  r6_free(origin)
+  r6_free(key)
+  r6_free(root)
+  r6_free(range_arg)
+  r6_free(name)
+  return status
+}
+
+fn main() -> i64 {
+  let result: i64 = dispatch()
+  geis r6_vheap_live_handles() == 0u64
+  return result
+}

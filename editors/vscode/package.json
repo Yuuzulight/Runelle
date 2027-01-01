@@ -63,7 +63,7 @@
         "runelle.lsp.nativeBinaryPath": {
           "type": "string",
           "default": "",
-          "description": "Optional path to the zero-Node native Runelle LSP 3.17 binary (runelle-lsp). When non-empty (and found), VS Code launches it directly over stdio without Node.js; leave empty to use runelle.lsp.serverPath."
+          "description": "Optional path to the zero-Node native Runelle LSP 3.17 binary (runelle2-lsp for Stage-6). When non-empty, VS Code launches it directly over stdio without Node.js; leave empty to use runelle.lsp.serverPath."
         },
         "runelle.lsp.serverPath": {
           "type": "string",

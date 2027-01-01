@@ -1,0 +1,36 @@
+// A failed size computation unwinds only the completed acquisition.
+program
+extern fn r6_alloc(n:u64) -> Handle
+extern fn r6_free(h:Handle) -> i64
+extern fn r6_len(h:Handle) -> u64
+extern fn r6_vheap_live_handles() -> u64
+
+enum Outcome { Ok(u64), Err(u64) }
+
+fn width(valid:Bool) -> Outcome {
+  if valid { return Outcome::Ok(2u64) }
+  return Outcome::Err(17u64)
+}
+
+fn read(valid:Bool, finish:Bool) -> Outcome {
+  using bytes = "AB" {
+    using copy = r6_alloc(width(valid)?) {
+      for i in 0u64..copy.len() {
+        copy[i] = bytes[i]
+      }
+      let count = width(finish)?
+      return Outcome::Ok(u64(copy[count - 1u64]))
+    }
+  }
+  return Outcome::Err(99u64)
+}
+
+fn main() -> i64 {
+  let a = match read(false,true) { Outcome::Ok(v)=>v, Outcome::Err(e)=>e }
+  geis a == 17u64 && r6_vheap_live_handles() == 0u64
+  let b = match read(true,false) { Outcome::Ok(v)=>v, Outcome::Err(e)=>e }
+  geis b == 17u64 && r6_vheap_live_handles() == 0u64
+  let c = match read(true,true) { Outcome::Ok(v)=>v, Outcome::Err(e)=>e }
+  geis c == 66u64 && r6_vheap_live_handles() == 0u64
+  return 0
+}

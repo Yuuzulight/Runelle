@@ -1,0 +1,57 @@
+program
+import scope_signal
+import s6_audio_dsp
+import s6_canvas2d
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+// Example-local, single-owner SDL session. Only synchronous copies of
+// checked handles cross this boundary. No callbacks into the vheap.
+extern fn scope_open() -> i64
+extern fn scope_submit(canvas: Handle, wav: Handle) -> i64
+extern fn scope_event() -> i64
+extern fn scope_close() -> u64
+
+fn run_monitor() -> i64 {
+  let mut high: Bool = false
+  let mut frames: i64 = 0
+  while frames < 2 {
+    let samples: Handle = sweep(high)
+    let c: Handle = trace(samples, high)
+    let wav: Handle = dsp_encode_wav_pcm16(samples, 256, 8000)
+    r6_free(samples)
+    let result: i64 = scope_submit(c, wav)
+    r6_free(wav)
+    canvas_free(c)
+    if result != 0 { return 4 }
+    frames = frames + 1
+    let event: i64 = scope_event()
+    if event == 2 && frames == 2 && high { return 0 }
+    if event != 1 || frames != 1 { return 5 }
+    high = true
+  }
+  return 5
+}
+
+fn main() -> i64 {
+  if r6_argc() != 2 { return 2 }
+  let arg: Handle = r6_argv(1)
+  let flag: str = "--dummy"
+  let allowed: i64 = r6_str_eq(arg, flag)
+  r6_free(arg)
+  r6_free(flag)
+  if allowed == 0 { return 2 }
+  if scope_open() != 0 { return 3 }
+  let result: i64 = run_monitor()
+  let digest: u64 = scope_close()
+  geis r6_vheap_live_handles() == 0u64
+  if result != 0 { return result }
+  if digest == 0u64 { return 6 }
+  r6_print_u64(digest)
+  return 0
+}

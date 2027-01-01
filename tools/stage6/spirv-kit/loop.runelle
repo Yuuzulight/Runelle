@@ -1,0 +1,11 @@
+export fn score(x:i64, scale:i64, bias:i64, divisor:i64) -> i64 {
+  geis scale >= 0
+  let mut i = 0
+  let mut acc = bias
+  while i < scale {
+    if x < 0 { acc = acc - x }
+    else { acc = acc + x }
+    i = i + 1
+  }
+  return acc / divisor
+}

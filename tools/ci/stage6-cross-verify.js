@@ -43,7 +43,7 @@ const RC6_SSA_MAX_BYTES = 204800; // < 200 KiB
 const RC6_SH_MAX_BYTES = 393216;  // < 384 KiB
 
 const VALID_TARGETS = ['linux-x64', 'win64-coff', 'arm64-elf', 'arm64-macho'];
-const WORKLOADS = ['s6_smoke', 's6c_lang', 's6d_mt', 's6_trap2', 's6_trap3'];
+const WORKLOADS = ['s6_smoke', 's6c_lang', 's6d_mt', 's6_io', 's6_trap2', 's6_trap3'];
 
 const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
@@ -591,12 +591,14 @@ const EXPECTED_STDOUT_BY_WORKLOAD = {
   s6_smoke: EXPECTED_STDOUT_LINES,
   s6c_lang: EXPECTED_S6C_STDOUT_LINES,
   s6d_mt: EXPECTED_S6D_MT_STDOUT_LINES,
+  s6_io: ['32'],
 };
 
 const WORKLOAD_SOURCES = {
   s6_smoke: S6_SMOKE_SRC,
   s6c_lang: S6C_LANG_SRC,
   s6d_mt: S6D_MT_SRC,
+  s6_io: fs.readFileSync(path.join(REPO_ROOT, 'tests', 'stage6-io.runelle'), 'utf8'),
   s6_trap2: S6_TRAP2_SRC,
   s6_trap3: S6_TRAP3_SRC,
 };
@@ -732,6 +734,11 @@ function validateStage6MachO(buf) {
 }
 
 function validateTargetObj(target, objBuf, workload) {
+  if (workload === 's6_io') {
+    for (const sym of ['r6_random_bytes', 'r6_cwd', 'r6_udp_bind', 'r6_net_port', 'r6_net_close']) {
+      assert(objBuf.includes(Buffer.from(sym)), 'missing native I/O symbol ' + sym);
+    }
+  }
   if (target === 'linux-x64') {
     validateStage6Elf64(objBuf, 'x64');
   } else if (target === 'arm64-elf') {
@@ -803,6 +810,12 @@ function emitTargets(targets, tmp, outDir) {
   const poisonEnv = makePoisonEnv(tmp);
   const { rc6Exe, rt6Obj, ssaBytes, rc6Bytes, rc6FixedPointSha256 } = bootstrapRc6(tmp, cleanEnv, poisonEnv);
 
+  if (outDir && process.env.RUNELLE_STAGE6_IO_TESTS === '1') {
+    for (const name of ['stage6-pair.py', 'stage6-loopback.py']) {
+      execFileSync('python3', [path.join(REPO_ROOT, 'tests', name), rc6Exe],
+        { cwd: tmp, env: cleanEnv, timeout: 120000, stdio: ['ignore', 2, 2] });
+    }
+  }
   const srcPaths = {};
   for (const w of WORKLOADS) {
     const sp = path.join(tmp, `${w}.runelle`);
@@ -819,7 +832,7 @@ function emitTargets(targets, tmp, outDir) {
     rc6FixedPointSha256,
     expectedStdoutLines: EXPECTED_STDOUT_LINES,
     expectedStdoutByWorkload: EXPECTED_STDOUT_BY_WORKLOAD,
-    expectedExitCodes: { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_trap2: 2, s6_trap3: 3 },
+    expectedExitCodes: { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_io: 0, s6_trap2: 2, s6_trap3: 3 },
     targets: {},
   };
   if (outDir) {
@@ -847,6 +860,9 @@ function emitTargets(targets, tmp, outDir) {
         bytes: objBuf.length,
       };
       emitted[target][w] = { objPath, objBuf };
+    }
+    if (outDir && process.env.RUNELLE_DEBUG_PROOF === '1') {
+      manifest.targets[target].debug = require('./stage6-debugger').emit(rc6Exe, flag, tmp, poisonEnv, path.join(outDir, target));
     }
   }
 
@@ -958,6 +974,10 @@ function main() {
       if (!opts.compileOnly) {
         const expMap = manifest.expectedStdoutByWorkload || { s6_smoke: manifest.expectedStdoutLines };
         linkAndExecAll(opts.target, rtC, objects, tmp, expMap, manifest.expectedExitCodes);
+        if (process.env.RUNELLE_DEBUG_PROOF === '1') {
+          assert.equal(detectHostTarget(), opts.target);
+          require('./stage6-debugger').verify(opts.target, path.join(opts.verifyBundle, opts.target), tmp, entry.debug);
+        }
       }
       const result = {
         target: opts.target,
@@ -974,7 +994,7 @@ function main() {
     const objects = {};
     for (const w of WORKLOADS) objects[w] = emitted[opts.target][w].objPath;
     if (opts.target === 'linux-x64' && !opts.compileOnly) {
-      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_BY_WORKLOAD, { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_trap2: 2, s6_trap3: 3 });
+      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_BY_WORKLOAD, { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_io: 0, s6_trap2: 2, s6_trap3: 3 });
     }
     const result = { target: opts.target, ok: true, mode: opts.compileOnly ? 'compile-only' : 'native-exec' };
     if (opts.jsonOnly) console.log(JSON.stringify(result, null, 2));
@@ -984,4 +1004,5 @@ function main() {
   }
 }
 
-main();
+if (require.main === module) main();
+module.exports = { bootstrapRc6, makePoisonEnv, extractTextSection };

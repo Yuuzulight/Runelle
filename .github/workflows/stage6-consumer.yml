@@ -48,7 +48,7 @@ jobs:
           - { runner: macos-15, target: arm64-macho }
           - { runner: windows-2025, target: win64-coff }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -68,6 +68,8 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
+      - if: matrix.target == 'linux-x64'
+        run: bash tools/ci/stage6-sdl.sh
       - name: Verify unpacked package, native commands and self-host
         run: python tools/ci/stage6-consumer.py ${{ matrix.target }} kits/${{ matrix.target }}.tar.gz ${{ fromJSON(needs.kits.outputs.hashes)[matrix.target] }}
 
@@ -82,8 +84,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - run: bash tools/ci/stage6-sdl.sh
       - run: |
           clang --version
+          export RUNELLE_SCOPE_DUMMY=1
+          node tools/ci/package-stage6-release.js --target linux-x64 --version 2.0.0 --out "$RUNNER_TEMP/registry-seed"
+          export RUNELLE_RC6="$RUNNER_TEMP/registry-seed/bin/rc6"
+          export OUT="$RUNNER_TEMP/registry-native"
+          sh tools/stage6/registry/build.sh
+          export RUNELLE_REGISTRY_BIN="$OUT/runelle2-registry"
           set -o pipefail
           node --test --test-reporter=tap --test-concurrency=3 tests/stage6*.test.js | tee "$RUNNER_TEMP/baseline.tap"
           grep -Fx "# skipped 0" "$RUNNER_TEMP/baseline.tap"

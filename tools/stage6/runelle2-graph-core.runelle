@@ -1,0 +1,336 @@
+program
+
+// Pure Stage-6, read-only preparation of a topological rebuild plan.
+// Supply compiler-emitted RMI1 snapshots of one target, compiler and graph.
+// "-" as the previous RMI marks a cold module. Optional --sources detects
+// body-only edits. No subprocess, object cache, manifest rewrite or linker.
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_realloc(h: Handle, n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, off: u64, src: Handle, start: u64, n: u64) -> i64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_file_open(path: Handle, mode: i64) -> Handle
+extern fn r6_stream_read(stream: Handle, n: u64) -> Handle
+extern fn r6_file_close(stream: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+const FILE_LIMIT: u64 = 1048576u64
+const MODULE_LIMIT: i64 = 128
+const EDGE_LIMIT: i64 = 1024
+
+fn error(msg: str) -> i64 {
+  r6_eprint_str(msg)
+  r6_free(msg)
+  return 1
+}
+
+fn same(value: Handle, expected: str) -> i64 {
+  let ok = r6_str_eq(value, expected)
+  r6_free(expected)
+  return ok
+}
+
+// Borrow the path, return an owned snapshot or null. Read through short
+// reads and probe one byte past the limit. Always consume the stream.
+fn snapshot(path: Handle) -> Handle {
+  let stream = r6_file_open(path, 0)
+  if u64(stream) == 0u64 { return Handle(0u64) }
+  let mut data = r6_alloc(0u64)
+  let mut used = 0u64
+  let mut ok = 0
+  while used <= FILE_LIMIT {
+    let mut want = FILE_LIMIT + 1u64 - used
+    if want > 16384u64 { want = 16384u64 }
+    let chunk = r6_stream_read(stream, want)
+    if u64(chunk) == 0u64 { break }
+    let n = r6_len(chunk)
+    if n == 0u64 {
+      r6_free(chunk)
+      ok = 1
+      break
+    }
+    if used + n > FILE_LIMIT {
+      r6_free(chunk)
+      break
+    }
+    data = r6_realloc(data, used + n)
+    r6_copy(data, used, chunk, 0u64, n)
+    r6_free(chunk)
+    used = used + n
+  }
+  let closed = r6_file_close(stream)
+  if closed != 0 || ok == 0 {
+    r6_free(data)
+    return Handle(0u64)
+  }
+  return data
+}
+
+fn prefix(data: Handle, off: u64, text: str) -> i64 {
+  let n = r6_len(text)
+  let mut ok = 0
+  if off + n <= r6_len(data) {
+    let mut i = 0u64
+    while i < n && r6_get8(data, off+i) == r6_get8(text, i) { i = i + 1u64 }
+    if i == n { ok = 1 }
+  }
+  r6_free(text)
+  return ok
+}
+
+// Match emit_rmi_file in runellec6-selfhost. The FNV-1a value covers
+// exactly the bytes between the HASH line and END, including the final LF.
+// This checks canonical framing and payload integrity, not declaration types.
+fn valid_rmi(data: Handle) -> i64 {
+  let n = r6_len(data)
+  if n < 44u64 { return 0 }
+  if prefix(data, 0u64, "RMI1\nHASH ") == 0 { return 0 }
+  if prefix(data, 26u64, "\nMODULE ") == 0 { return 0 }
+  if prefix(data, n-5u64, "\nEND\n") == 0 { return 0 }
+  let mut pos = 34u64
+  while pos < n && r6_get8(data, pos) > 32 { pos = pos + 1u64 }
+  if pos == 34u64 || prefix(data, pos, "\nABI ") == 0 { return 0 }
+  if pos + 5u64 >= n - 5u64 || r6_get8(data, pos+5u64) <= 32 { return 0 }
+  let mut hash = 14695981039346656037u64
+  tether data as p, size {
+    let mut i = 27u64
+    while i < size - 4u64 {
+      hash = (hash ^ u64(ptr_get8(p, i, size))) * 1099511628211u64
+      i = i + 1u64
+    }
+  }
+  let mut digit = 0u64
+  while digit < 16u64 {
+    let nib = (hash >> ((15u64-digit)*4u64)) & 15u64
+    let c = if nib < 10u64 { 48 + i64(nib) } else { 87 + i64(nib) }
+    if r6_get8(data, 10u64+digit) != c { return 0 }
+    digit = digit + 1u64
+  }
+  return 1
+}
+
+// -1 read failure, -2 malformed RMI, 0 unchanged, 1 changed.
+// Also compare the payload bytes to avoid treating a hash collision as a hit.
+fn compare_files(old_path: Handle, new_path: Handle, rmi: i64) -> i64 {
+  let current = snapshot(new_path)
+  if u64(current) == 0u64 { return -1 }
+  if rmi != 0 && valid_rmi(current) == 0 {
+    r6_free(current)
+    return -2
+  }
+  if rmi != 0 && same(old_path, "-") != 0 {
+    r6_free(current)
+    return 1
+  }
+  let previous = snapshot(old_path)
+  if u64(previous) == 0u64 {
+    r6_free(current)
+    return -1
+  }
+  let mut result = 1 - r6_str_eq(previous, current)
+  if rmi != 0 && valid_rmi(previous) == 0 { result = -2 }
+  r6_free(previous)
+  r6_free(current)
+  return result
+}
+
+// Fixed-size rows in the vheap. NAME is the owned name's argv index,
+// followed in argv by the old and new RMI paths. Edge slots store argv
+// indices during parsing and resolved module indices after validation.
+const NAME: i64 = 0
+const SOURCES: i64 = 1
+const START: i64 = 2
+const STOP: i64 = 3
+const COLOR: i64 = 4
+const ABI_DIRTY: i64 = 5
+const REBUILD: i64 = 6
+const WIDTH: i64 = 7
+
+fn get(rows: Handle, node: i64, field: i64) -> i64 {
+  return r6_get64(rows, u64(node*WIDTH+field))
+}
+
+fn put(rows: Handle, node: i64, field: i64, value: i64) -> i64 {
+  return r6_set64(rows, u64(node*WIDTH+field), value)
+}
+
+fn arg(args: Handle, idx: i64) -> Handle {
+  return Handle(u64(r6_get64(args, u64(idx))))
+}
+
+fn find(args: Handle, rows: Handle, count: i64, name: Handle) -> i64 {
+  let mut i = 0
+  while i < count {
+    if r6_str_eq(name, arg(args, get(rows, i, NAME))) != 0 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn valid_name(name: Handle) -> i64 {
+  let n = r6_len(name)
+  if n == 0u64 || n > 128u64 { return 0 }
+  let mut i = 0u64
+  while i < n {
+    let ch = r6_get8(name, i)
+    if ch <= 32 || ch > 126 || ch == 47 || ch == 92 { return 0 }
+    i = i + 1u64
+  }
+  return 1
+}
+
+// DFS postorder keeps both module order and dependency order stable.
+// All cycles are detected before any input file is opened.
+fn visit(rows: Handle, edges: Handle, order: Handle, node: i64, offset: i64) -> i64 {
+  let state = get(rows, node, COLOR)
+  if state == 1 { return -1 }
+  if state == 2 { return offset }
+  put(rows, node, COLOR, 1)
+  let mut next = offset
+  let mut edge = get(rows, node, START)
+  while edge < get(rows, node, STOP) {
+    let child = r6_get64(edges, u64(edge))
+    next = visit(rows, edges, order, child, next)
+    if next < 0 { return -1 }
+    edge = edge + 1
+  }
+  put(rows, node, COLOR, 2)
+  r6_set64(order, u64(next), node)
+  return next + 1
+}
+
+fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> i64 {
+  let mut count = 0
+  let mut total = 0
+  let mut i = 1
+  while i < argc {
+    let opt = arg(args, i)
+    if same(opt, "--module") != 0 && i+3 < argc {
+      if count >= MODULE_LIMIT { return error("error: module limit exceeded") }
+      let name = arg(args, i+1)
+      if valid_name(name) == 0 { return error("error: invalid module name") }
+      if find(args, rows, count, name) >= 0 { return error("error: duplicate module") }
+      put(rows, count, NAME, i+1)
+      put(rows, count, SOURCES, 0)
+      put(rows, count, START, total)
+      put(rows, count, STOP, total)
+      put(rows, count, COLOR, 0)
+      count = count + 1
+      i = i + 4
+    } else if same(opt, "--dep") != 0 && count > 0 && i+1 < argc {
+      if total >= EDGE_LIMIT { return error("error: edge limit exceeded") }
+      r6_set64(edges, u64(total), i+1)
+      total = total + 1
+      put(rows, count-1, STOP, total)
+      i = i + 2
+    } else if same(opt, "--sources") != 0 && count > 0 && i+2 < argc {
+      if get(rows, count-1, SOURCES) != 0 { return error("error: duplicate --sources") }
+      put(rows, count-1, SOURCES, i+1)
+      i = i + 3
+    } else {
+      return error("usage: runelle2-graph-core --module NAME OLD.rmi NEW.rmi [--sources OLD.src NEW.src] [--dep NAME] ...")
+    }
+  }
+  if count == 0 { return error("error: missing --module") }
+  i = 0
+  while i < total {
+    let dep = find(args, rows, count, arg(args, r6_get64(edges, u64(i))))
+    if dep < 0 { return error("error: unknown module dependency") }
+    r6_set64(edges, u64(i), dep)
+    i = i + 1
+  }
+  i = 0
+  let mut next = 0
+  while i < count {
+    next = visit(rows, edges, order, i, next)
+    if next < 0 { return error("error: dependency cycle") }
+    i = i + 1
+  }
+
+  // A source edit alone never propagates. A changed RMI does propagate
+  // through a dependent whose own exported interface stayed identical.
+  i = 0
+  while i < count {
+    let node = r6_get64(order, u64(i))
+    let key = get(rows, node, NAME)
+    let mut dirty = compare_files(arg(args, key+1), arg(args, key+2), 1)
+    if dirty == -2 { return error("error: invalid RMI1 framing or HASH") }
+    if dirty < 0 { return error("error: unreadable or oversized RMI1 file") }
+    let mut edit = 0
+    let s = get(rows, node, SOURCES)
+    if s != 0 {
+      edit = compare_files(arg(args, s), arg(args, s+1), 0)
+      if edit < 0 { return error("error: unreadable or oversized source file") }
+    }
+    let mut edge = get(rows, node, START)
+    while edge < get(rows, node, STOP) {
+      let dep = r6_get64(edges, u64(edge))
+      if get(rows, dep, ABI_DIRTY) != 0 { dirty = 1 }
+      edge = edge + 1
+    }
+    put(rows, node, ABI_DIRTY, dirty)
+    put(rows, node, REBUILD, dirty | edit)
+    i = i + 1
+  }
+
+  // No partial plan on invalid graphs, malformed snapshots or I/O errors.
+  i = 0
+  while i < count {
+    let node = r6_get64(order, u64(i))
+    let name = arg(args, get(rows, node, NAME))
+    let label = if get(rows, node, REBUILD) != 0 { "compile " } else { "skip " }
+    let line = r6_str_concat(label, name)
+    r6_free(label)
+    let rc = r6_print_str(line)
+    r6_free(line)
+    if rc != 0 { return error("error: cannot write plan") }
+    i = i + 1
+  }
+  return 0
+}
+
+fn main() -> i64 {
+  let argc = r6_argc()
+  if argc > 2945 { return error("error: argument limit exceeded") }
+  let args = r6_alloc(u64(argc)*8u64)
+  let mut i = 1
+  while i < argc {
+    r6_set64(args, u64(i), i64(u64(r6_argv(i))))
+    i = i + 1
+  }
+  let rows = r6_alloc(u64(WIDTH*MODULE_LIMIT)*8u64)
+  let edges = r6_alloc(u64(EDGE_LIMIT)*8u64)
+  let order = r6_alloc(u64(MODULE_LIMIT)*8u64)
+  let mut rc = 0
+  if argc == 2 && same(arg(args, 1), "--help") != 0 {
+    let msg = "runelle2-graph-core --module NAME OLD.rmi NEW.rmi [--sources OLD.src NEW.src] [--dep NAME] ... (OLD.rmi - for cold)"
+    r6_print_str(msg)
+    r6_free(msg)
+  } else if argc == 2 && same(arg(args, 1), "--version") != 0 {
+    let version = "runelle2-graph-core 2.0"
+    r6_print_str(version)
+    r6_free(version)
+  } else {
+    rc = plan(args, argc, rows, edges, order)
+  }
+  r6_free(order)
+  r6_free(edges)
+  r6_free(rows)
+  i = 1
+  while i < argc {
+    r6_free(arg(args, i))
+    i = i + 1
+  }
+  r6_free(args)
+  if r6_vheap_live_handles() != 0u64 { return error("error: leaked handle") }
+  return rc
+}

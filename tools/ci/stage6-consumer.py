@@ -165,6 +165,10 @@ def consume(target, archive, expected, sha):
     sample = Path('answer.runelle')
     sample.write_bytes(b'fn main() -> i64 { return 42 }\n')
     run(build(sample, 'answer'), env=env, status=42)
+    # This fixture is external to the archive and uses only local loopback.
+    io = build(ROOT / 'tests/stage6-io.runelle', 'native-io')
+    check(run(io, env=env) == '32', 'I/O probe mismatch')
+    print('native I/O passed', flush=True)
     failures = []
     for tool in TOOLS:
         name = 'runelle2' if tool == 'cli' else 'runelle2-' + tool
@@ -201,6 +205,22 @@ def consume(target, archive, expected, sha):
     check(Path('answer' + OBJ).read_bytes() == Path('rebuilt-answer' + OBJ).read_bytes(),
           'rebuilt compiler sample mismatch')
     check(not failures, f'failed CLI probes: {failures}')
+    if target == 'linux-x64':
+        print(run('python3', ROOT / 'tests/stage6-loopback.py', binary))
+        print(run('node', '--test', ROOT / 'tests/stage6-scope.test.js',
+                  env=dict(os.environ, RUNELLE_SCOPE_KIT=str(root), RUNELLE_SCOPE_DUMMY='1')))
+        # Node supplies the local test server only. Build the native companion
+        # against the verified archive's compiler and runtime, outside checkout.
+        client = Path.cwd() / 'optional registry'
+        build_env = dict(PATH='/usr/bin:/bin', OUT=str(client), RUNELLE_RC6=str(binary),
+                         RUNELLE_RUNTIME_SRC=str(root / 'runtime/runtime-stage6-vheap.c'))
+        run('sh', root / 'tools/stage6/registry/build.sh', env=build_env)
+        program = client / 'runelle2-registry'
+        libs = run('readelf', '-d', program)
+        check('libssl.so.3' in libs and 'libcurl' not in libs, 'unexpected registry transport')
+        print(run('node', ROOT / 'tools/stage6/registry/fixture.cjs', program, '--runtime-tls'))
+    subprocess.run([sys.executable, '-I', ROOT / 'tests/native-target.py', root, '--with-cores'],
+                   check=True, timeout=1120)
     print('PASS native consumer and fixed point', target, sha)
 
 

@@ -1,0 +1,76 @@
+module s6_pair
+extern fn observe_lanes(lo: f64, hi: f64) -> i64
+
+export fn adjacent(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let v: v2f64 = v2f64_make(ptr_getf64(p, i, n), ptr_getf64(p, i + 1u64, n))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}
+
+export fn reversed(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let v: v2f64 = v2f64_make(ptr_getf64(p, i + 1u64, n), ptr_getf64(p, i, n))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}
+
+export fn strided(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let v: v2f64 = v2f64_make(ptr_getf64(p, i, n), ptr_getf64(p, i + 2u64, n))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}
+
+export fn shorter(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let v: v2f64 = v2f64_make(ptr_getf64(p, i, n), ptr_getf64(p, i + 1u64, n / 2u64))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}
+
+export fn overwritten(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let old: f64 = ptr_getf64(p, i, n)
+    ptr_setf64(p, i, n, 12.5)
+    ptr_setf64(p, i + 1u64, n, 19.25)
+    let v: v2f64 = v2f64_make(old, ptr_getf64(p, i + 1u64, n))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+export fn separate(h: Handle, i: u64) -> i64 {
+  let z: Handle = r6_alloc(r6_len(h))
+  tether h as p, bytes {
+    tether z as q, other_bytes {
+      let n: u64 = bytes / 8u64
+      let v: v2f64 = v2f64_make(ptr_getf64(p, i, n), ptr_getf64(q, i + 1u64, n))
+      observe_lanes(v2f64_lo(v), v2f64_hi(v))
+    }
+  }
+  r6_free(z)
+  return 0i64
+}
+
+// A failed low-lane check must precede the high-lane divisor fault.
+export fn ordered(h: Handle, i: u64) -> i64 {
+  tether h as p, bytes {
+    let n: u64 = bytes / 8u64
+    let v: v2f64 = v2f64_make(ptr_getf64(p, i, n), ptr_getf64(p, i + 1u64, n / i))
+    observe_lanes(v2f64_lo(v), v2f64_hi(v))
+  }
+  return 0i64
+}

@@ -1,0 +1,93 @@
+name: Stage-6 oscilloscope qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/stage6-scope.yml'
+      - 'examples/stage6/scope/**'
+      - 'tests/stage6-scope.test.js'
+      - 'tools/ci/scope-check.js'
+      - 'tools/ci/stage6-scope.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bootstrap rc6_3 and cross-emit both programs twice
+        run: |
+          git rev-parse HEAD
+          node tools/ci/stage6-scope.js emit objects
+          cd objects
+          sha256sum */*.o */*.obj > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scope-objects
+          path: objects
+          if-no-files-found: error
+          retention-days: 1
+  qualify:
+    needs: emit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: arm64-elf }
+          - { os: macos-15, target: arm64-macho }
+          - { os: windows-2022, target: win64-coff }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: scope-objects
+          path: objects
+      - name: Verify objects and pinned SDL source before building
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          curl --proto '=https' --fail --retry 2 -o sdl.tar.gz https://deb.debian.org/debian/pool/main/libs/libsdl2/libsdl2_2.32.4+dfsg.orig.tar.gz
+          node - <<'JS'
+          const fs = require('node:fs');
+          function check(file, expected) {
+            const actual = require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+            require('node:assert/strict').equal(actual, expected, file);
+          }
+          check('sdl.tar.gz', 'd364cded8bf41f3f503014d3fb6473f1a7077ff468da1638dae4a6bec6ef2277');
+          const rows = fs.readFileSync('objects/SHA256SUMS','utf8').trim().split('\n');
+          require('node:assert/strict').equal(rows.length,20);
+          for(const row of rows) {
+            const [digest,file]=row.split('  ');
+            check('objects/'+file,digest);
+          }
+          JS
+          tar -xzf sdl.tar.gz
+      - name: Link with the native SDK and source-built static SDL2
+        run: |
+          cmake -S examples/stage6/scope -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DOBJECTS=objects/${{ matrix.target }} -DSDL_SOURCE=SDL2-2.32.4
+          cmake --build build --config Release --parallel 3
+      - name: Extract and run exporter, monitor and failure control
+        run: node tools/ci/stage6-scope.js replay build ${{ matrix.target }}

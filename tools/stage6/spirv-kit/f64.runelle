@@ -1,0 +1,1 @@
+export fn affine(x:f64, scale:f64, bias:f64, correction:f64) -> f64 { return (x * scale + bias) - correction }

@@ -1,0 +1,16 @@
+program
+extern fn r6_print_str(s:str) -> i64
+extern fn r6_free(h:Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn report(count:i64, ready:Bool) -> i64 {
+  let line = f"{{queue}} items={count} ready={ready}"
+  defer r6_free(line)
+  return r6_print_str(line)
+}
+
+fn main() -> i64 {
+  report(42, true)
+  geis r6_vheap_live_handles() == 0u64
+  return 0
+}

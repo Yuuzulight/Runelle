@@ -170,11 +170,13 @@ export fn gpu_emit_wgsl_gemm(tile_size: i64) -> String {
   let _16: i64 = gb_lit(b, "  let row: u32 = gid.y;\n  let col: u32 = gid.x;\n  var acc: f32 = 0.0;\n")
   let _17: i64 = gb_lit(b, "  let tile: u32 = ")
   let _18: i64 = gb_i64(b, ts)
-  let _19: i64 = gb_lit(b, "u;\n  let num_tiles: u32 = (dims.k + tile - 1u) / tile;\n")
+  let _19: i64 = gb_lit(b, "u;\n  let num_tiles: u32 = dims.k / tile + select(0u, 1u, dims.k % tile != 0u);\n")
   let _20: i64 = gb_lit(b, "  for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {\n")
   let _21: i64 = gb_lit(b, "    let a_col: u32 = t * tile + lid.x;\n    let b_row: u32 = t * tile + lid.y;\n")
-  let _22: i64 = gb_lit(b, "    tile_a[lid.y * tile + lid.x] = select(0.0, mat_a[row * dims.k + a_col], row < dims.m && a_col < dims.k);\n")
-  let _23: i64 = gb_lit(b, "    tile_b[lid.y * tile + lid.x] = select(0.0, mat_b[b_row * dims.n + col], b_row < dims.k && col < dims.n);\n")
+  // WGSL select evaluates both values. Guard each load and reconverge
+  // before the barrier, including lanes outside a partial output tile.
+  let _22: i64 = gb_lit(b, "    let slot: u32 = lid.y * tile + lid.x;\n    tile_a[slot] = 0.0;\n    if (row < dims.m && a_col < dims.k) {\n      tile_a[slot] = mat_a[row * dims.k + a_col];\n    }\n")
+  let _23: i64 = gb_lit(b, "    tile_b[slot] = 0.0;\n    if (b_row < dims.k && col < dims.n) {\n      tile_b[slot] = mat_b[b_row * dims.n + col];\n    }\n")
   let _24: i64 = gb_lit(b, "    workgroupBarrier();\n")
   let _25: i64 = gb_lit(b, "    for (var i: u32 = 0u; i < tile; i = i + 1u) {\n")
   let _26: i64 = gb_lit(b, "      acc = fma(tile_a[lid.y * tile + i], tile_b[i * tile + lid.x], acc);\n")
@@ -203,7 +205,9 @@ export fn gpu_emit_ptx_vec_add(sm_ver: i64) -> String {
   return gb_finish(b)
 }
 
-// Emit valid CUDA PTX 8.0 FMA dot-product block-reduction kernel.
+// One-dimensional launch with 1..256 threads per block, n input pairs
+// and one f32 output per block. The caller combines those partial sums.
+// The launch extent and row-major shader offsets must fit u32.
 export fn gpu_emit_ptx_dot_f32(sm_ver: i64) -> String {
   let sm: i64 = if sm_ver >= 50i64 && sm_ver <= 120i64 { sm_ver } else { 80i64 }
   let b: Handle = gb_new()
@@ -216,11 +220,24 @@ export fn gpu_emit_ptx_dot_f32(sm_ver: i64) -> String {
   let _6: i64 = gb_lit(b, "  .shared .align 4 .f32 smem[256];\n")
   let _7: i64 = gb_lit(b, "  .reg .pred %p<3>;\n  .reg .b32 %r<8>;\n  .reg .f32 %f<6>;\n  .reg .b64 %rd<10>;\n\n")
   let _8: i64 = gb_lit(b, "  ld.param.u64 %rd1, [param_a];\n  ld.param.u64 %rd2, [param_b];\n  ld.param.u64 %rd3, [param_partial];\n  ld.param.u32 %r1, [param_n];\n")
-  let _9: i64 = gb_lit(b, "  mov.u32 %r2, %tid.x;\n  mov.u32 %r3, %ctaid.x;\n  mov.u32 %r4, %ntid.x;\n  mad.lo.s32 %r5, %r3, %r4, %r2;\n")
+  let _9: i64 = gb_lit(b, "  mov.u32 %r2, %tid.x;\n  mov.u32 %r3, %ctaid.x;\n  mov.u32 %r4, %ntid.x;\n  setp.gt.u32 %p1, %r4, 256;\n  @%p1 bra L_DONE;\n  mad.lo.s32 %r5, %r3, %r4, %r2;\n")
   let _10: i64 = gb_lit(b, "  mov.f32 %f1, 0f00000000;\n  setp.ge.u32 %p1, %r5, %r1;\n  @%p1 bra L_STORE_SMEM;\n")
   let _11: i64 = gb_lit(b, "  mul.wide.u32 %rd4, %r5, 4;\n  add.s64 %rd5, %rd1, %rd4;\n  add.s64 %rd6, %rd2, %rd4;\n")
   let _12: i64 = gb_lit(b, "  ld.global.f32 %f2, [%rd5];\n  ld.global.f32 %f3, [%rd6];\n  fma.rn.f32 %f1, %f2, %f3, %f1;\n")
   let _13: i64 = gb_lit(b, "L_STORE_SMEM:\n  shl.b32 %r6, %r2, 2;\n  mov.u64 %rd7, smem;\n  cvt.u64.u32 %rd8, %r6;\n  add.u64 %rd7, %rd7, %rd8;\n  st.shared.f32 [%rd7], %f1;\n  bar.sync 0;\n")
+  // At each stride only the lower lanes write, reading disjoint upper
+  // lanes. Skip absent partners for odd widths. All lanes synchronize.
+  let mut stride: i64 = 128i64
+  while stride > 0i64 {
+    gb_lit(b, "  setp.lt.u32 %p1, %r2, ")
+    gb_i64(b, stride)
+    gb_lit(b, ";\n  add.u32 %r7, %r2, ")
+    gb_i64(b, stride)
+    gb_lit(b, ";\n  setp.lt.and.u32 %p2, %r7, %r4, %p1;\n  @%p2 ld.shared.f32 %f4, [%rd7+")
+    gb_i64(b, stride * 4i64)
+    gb_lit(b, "];\n  @%p2 add.rn.f32 %f1, %f1, %f4;\n  @%p2 st.shared.f32 [%rd7], %f1;\n  bar.sync 0;\n")
+    stride = stride / 2i64
+  }
   let _14: i64 = gb_lit(b, "  setp.ne.u32 %p2, %r2, 0;\n  @%p2 bra L_DONE;\n")
   let _15: i64 = gb_lit(b, "  mul.wide.u32 %rd9, %r3, 4;\n  add.s64 %rd3, %rd3, %rd9;\n  st.global.f32 [%rd3], %f1;\n")
   let _16: i64 = gb_lit(b, "L_DONE:\n  ret;\n}\n")

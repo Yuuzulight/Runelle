@@ -47,11 +47,13 @@ export fn add_scaled(a: i64, b: i64) -> i64 {
 
 Stage-6c compiles directly from flat block-parameter SSA IR with minimal surface syntax:
 
-- Use `while` loops (no `for` loops in Stage-6c core).
-- Use explicit assignment `i = i + 1i64` (no `+=` / `-=`).
-- Use `tether h as p, n { ptr_get8(p, i, n) }` or `r6_get*`/`r6_set*` instead of `a[i]` indexing.
-- Keep `struct`/`form` fields flat scalars (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, `v2f64`, `v4f32`, up to 8 fields; no nested structs inside structs).
+- Use `while` or [integer ranges](STAGE6_RANGES.md) such as `for i in 0..n` and `for i in 0..=last`.
+- Mutable integer locals and fields support `+=`, `-=`, `*=`, `/=` and `%=` with an exact-type right operand.
+- Use `h[i]` and `h[i] = value` for checked byte access on a `Handle`. Keep `r6_get*`/`r6_set*` for wider elements and `tether` for scoped pointer access.
+- Private structs can contain previously declared structs, up to three levels and eight scalar leaves in total. Keep exported, imported and SIMD layouts flat. See [nested records and byte indexing](#nested-records-and-byte-indexing).
 - Always write an explicit `return` statement in every function.
+- Use [scoped cleanup and interpolation](STAGE6_SCOPES.md) for owned buffers and scalar reports.
+- For runtime method selection see [bound trait methods and closure limits](STAGE6_BOUND_METHODS.md).
 
 ### 2.3 Enums, Exhaustive `match`, and Postfix `?`
 
@@ -102,29 +104,68 @@ export fn parse_and_double(x: i64) -> ParseResult {
 
 ---
 
-## 4. Automated Codemod (`migrate-v2.js`)
+## 4. Migrate source with `runelle2-migrate`
 
-Run the deterministic v1 -> v2 codemod before finishing manual refactors:
+The native Stage-6 installer includes this tool. To build just the migrator
+on Linux with a C++17 compiler, run the following from the checkout root.
+Neither the build nor the migration requires Node.
 
-```bash
-# Preview changes without modifying files
-node tools/stage6/migrate-v2.js --to-stage6 --dry-run path/to/module.runelle
-
-# Check whether any file still needs v1 -> v2 migration (CI gate, non-zero if changes needed)
-node tools/stage6/migrate-v2.js --to-stage6 --check src/
-
-# Apply migration in place (preserves comments and emits manual-review TODO markers)
-node tools/stage6/migrate-v2.js --to-stage6 path/to/module.runelle
+```sh
+c++ -std=c++17 -O2 tools/stage6/native/migrate.cpp -o runelle2-migrate
+./runelle2-migrate --dry-run src/
+./runelle2-migrate --check --json src/
+./runelle2-migrate --write src/
+./runelle2-migrate --check src/
 ```
 
-What `migrate-v2.js` automates:
-1. Rewrites Stage-4 `Int` annotations to `i64`.
-2. Rewrites 1-to-1 Stage-4 runtime calls (`r4_alloc`, `r4_realloc`, `r4_free`, `r4_len`, `r4_get8`/`set8`, `r4_get32`/`set32`, `r4_copy`, `r4_print_h`, `r4_file_read`/`write`, `r4_clock_ms`, `r4_env`, `r4_mkdir`, `r4_file_exists`) to their `r6_*` counterparts.
-3. Preserves all existing comments and string literals intact.
-4. Flags manual-review items that require semantic migration:
-   - Fixed global cell arrays (`r4_get`/`r4_put` -> migrate to explicit `Handle` structs or `r6_root_set`/`r6_sget`/`r6_sput`).
-   - 32-bit packed struct handles (`r4_get32` slot tables -> upgrade to native SROA/sret `struct`/`form` or 64-bit `r6_get64` layouts).
-   - Stage-4-only host externs (e.g., custom C bridges) -> update C signatures from `int32_t` handles to `uint64_t` Stage-6 handles.
+The default is a read-only preview. `--check` exits 1 when edits are needed,
+0 when none are needed and 2 on usage or file errors. The `--to-stage6` flag
+is optional. The JavaScript reference `node tools/stage6/migrate-v2.js`
+uses the same flags, including the required `--write` or `-w` for edits.
+
+The migrator rewrites bare `Int` tokens to `i64`, changes `aspect` declarations
+to `element`, removes the assignment prefix in `set x = expr`, and maps
+known `r4_*` bindings to Stage-6 names. It preserves field projections,
+comments, pragmas, quoted literals and original line endings. Review changes
+before applying them. This is a token rewrite and does not type-check
+signatures, convert packed layouts or validate new host bindings.
+
+Review notes cover state roots, clock units, printing, process arguments
+and unresolved runtime symbols. Unresolved symbols stay in the source and
+can still produce notes after `--check` succeeds. `--no-review-comments`
+suppresses insertion but keeps all reported notes. The native tool avoids
+duplicating adjacent review comments and skips insertion inside multiline
+comments or continued literals. JSON uses one-based UTF-16 columns.
+
+Use a trusted, idle source directory. Directory traversal visits
+`.runelle` files in deterministic path order, skips symlinks and ignores
+`.git`, `.runelle`, `.runelle-cache`, `node_modules` and `target`. Explicit
+file arguments can have any extension. The native tool rejects invalid UTF-8
+and explicit symlink paths. POSIX writes require owned, single-link regular
+files without special mode bits. On Linux and macOS the tool also refuses
+files with extended attributes. It preserves permission bits and checks the
+source again before an atomic rename per file. There is still a race between
+that check and rename. A later failure does not roll back earlier files.
+Native Windows writes are unavailable.
+
+### Preview one file in pure Stage-6 Runelle
+
+The optional `runelle2-migrate-core` is built from
+`tools/stage6/runelle2-migrate-core.runelle` and requires the Stage-6 stream
+ABI (`r6_file_open`, `r6_stream_read`, `r6_file_close`). It reads one trusted,
+stable UTF-8 file up to 16 MiB. The runtime follows normal host path and
+symlink rules. Preview prints the transformed bytes without inserting review
+comments. Review hints go to stderr. Direct output to a **different file**
+because a shell redirect to the input would truncate it before migration.
+
+```sh
+runelle2-migrate-core legacy.runelle > preview.runelle
+runelle2-migrate-core --check preview.runelle
+```
+
+Status 1 under `--check` means edits remain. Usage or input errors return 2.
+The core has no directory traversal, JSON, diff or write mode. Use the full
+migrator for those operations.
 
 ---
 
@@ -147,7 +188,7 @@ cc -no-pie build/main.o build/engine.o build/grimoire.o runtime-stage6-vheap.o -
 ### Incremental DAG Builds & Native CLI
 
 - **Native CLI (`tools/stage6/runelle2-cli.runelle`):** `runelle2 build`, `runelle2 run`, `runelle2 check`, `runelle2 rmi-hash <file.rmi>`.
-- **Content-Hashed DAG Builder (`tools/stage6/build-graph.js`):** Caches `(source_sha256, dep_rmi_hashes, emitted_rmi_hash)`. Body-only edits that leave `RMI1 HASH` unchanged recompile **only** the edited `.o` and skip all downstream compilations before relinking.
+- **[Native incremental builder](../tools/stage6/native/GRAPH.md) (`runelle2 build-graph`, JS reference in `tools/stage6/build-graph.js`):** Caches `(source_sha256, dep_rmi_hashes, emitted_rmi_hash)`. Body-only edits that leave `RMI1 HASH` unchanged recompile **only** the edited `.o` and skip all downstream compilations before relinking.
 - **4-OS Cross-Compilation:** Pass `--target x64-elf`, `--target win64-coff`, `--target arm64-elf`, or `--target arm64-macho` to any `rc6_3` invocation (AArch64 ELF and Mach-O emit 100% bit-identical `.text` machine code).
 
 ---
@@ -228,3 +269,13 @@ Before completing a Runelle 2.0 port, verify every item below:
 3. **Clean binary hygiene (Linux):** `readelf -d <binary>` lists `NEEDED: [libc.so.6]` only and `readelf -lW <binary>` reports `GNU_STACK RW`.
 4. **Separate `.rmi` compilation:** Downstream tests import only `--import-rmi <mod.rmi>` without concatenating library sources.
 5. **Cross-OS target parity:** Compile every library module with `--target win64-coff`, `--target arm64-elf`, and `--target arm64-macho`, verifying bit-identical AArch64 `.text` between `arm64-elf` and `arm64-macho`.
+
+
+### Nested records and byte indexing
+
+[The working example](../examples/stage6/ergonomics/records_and_bytes.runelle) uses a nested span and byte buffer. Compile it with the rebuilt Stage 6 compiler and link the matching vheap runtime.
+
+* A private `struct` or `form` may contain already declared records. Count the outermost record as level one. Use three levels at most and one to eight leaves from `i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, and `Handle`. Construct each named field exactly once. Expressions evaluate in written order, then the compiler places scalar lanes in declaration order. There are 128 constructor scratch frames.
+* Direct private functions accept and return these records by value. Nested projections such as `item.bytes.start` copy values. For a mutable root, replace a child with a value of its exact declared type, as in `packet.item.bytes = span`, or update a scalar with `packet.item.bytes.start += 1i64`. The compiler resolves each field against its declaring type, checks the resulting lane range against the root, and evaluates the right side once before writing. Compound updates require matching integer types and follow the existing signed overflow and unsigned wrap rules. The existing register and hidden-return conventions count scalar leaves. Keep nested types out of foreign, module, trait, generic, closure and service signatures.
+* Copying a `Handle` aliases its buffer. It neither copies nor frees storage. Byte reads return an `i64` in 0–255. A store targets a local handle and writes the low eight bits, just like `r6_set8`. The handle binding can be immutable. Index and stored value accept `i32`, `i64` or `u64`. Receiver, index and value evaluate once in order before the checked access. Negative, past-end and stale accesses trap with exit 2. Existing arithmetic rules still apply when computing the index.
+* Run `node tests/stage6-records.js <compiler> <runtime.o>` on Linux x64 for native examples, trap checks and compile-time rejections.
