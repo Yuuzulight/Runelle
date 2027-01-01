@@ -6135,6 +6135,45 @@ fn emit_ucomi(is_f32: i64, a: i64, b: i64) -> i64 {
   return modrm_rr(a, b)
 }
 
+fn emit_integer_compare(ty: i64, va: i64, vb: i64) -> i64 {
+  let w = if ty == TY_I32 { 0 } else { 1 }
+  let ra = load_vr_to_gpr(va, 0)
+  let cb = get(VR_CONST_BASE + vb)
+  if cb >= 0 && get(VR_MUT_BASE + vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
+    emit_alu_ri(w, 7, ra, c_lo(cb), c_hi(cb)) // cmp ra, imm
+  } else {
+    let rb = load_vr_to_gpr(vb, 1)
+    emit_alu_rr(w, 0x39, ra, rb) // cmp ra, rb
+  }
+  return 0
+}
+
+// Only the already-evaluated comparison and a wrapping self-increment.
+// IR_CONST_I is rematerialized, so skipping its record emits no effects.
+// The join label remains a legal target. Other arms keep ordinary control flow.
+fn emit_conditional_count(i: i64, n: i64) -> i64 {
+  if get(G_TARGET) != 0 || get(F_LOOP_CNT) == 0 || i + 5 >= n ||
+     (ir_op(i) != IR_CMP_EQ && ir_op(i) != IR_CMP_NE) ||
+     (ir_ty(i) != TY_U64 && ir_ty(i) != TY_I64) ||
+     ir_op(i + 1) != IR_BR_IF_NOT || ir_op(i + 2) != IR_CONST_I ||
+     ir_ty(i + 2) != TY_U64 || ir_op(i + 3) != IR_ADD || ir_ty(i + 3) != TY_U64 ||
+     ir_op(i + 4) != IR_NOP || ir_op(i + 5) != IR_LABEL ||
+     ir_b(i + 1) != ir_a(i + 5) { return 0 }
+  let acc = ir_dst(i + 3)
+  let one = ir_dst(i + 2)
+  let cid = ir_a(i + 2)
+  if acc < 0 || acc != ir_a(i + 3) || get(VR_MUT_BASE + acc) == 0 ||
+     get(VR_REG_BASE + acc) < 0 || one != ir_b(i + 3) ||
+     get(VR_MUT_BASE + one) != 0 || get(VR_CONST_BASE + one) != cid ||
+     c_is_one(c_lo(cid), c_hi(cid)) == 0 { return 0 }
+  emit_integer_compare(ir_ty(i), ir_a(i), ir_b(i))
+  // RAX is reserved scratch. The comparison has consumed both inputs.
+  eb2(0x0F, if ir_op(i) == IR_CMP_EQ { 0x94 } else { 0x95 }) eb(0xC0)
+  eb2(0x0F, 0xB6) eb(0xC0) // movzx eax, al
+  emit_alu_rr(1, 0x01, get(VR_REG_BASE + acc), 0)
+  return 1
+}
+
 fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) -> i64 {
   // invert=0: branch if true; invert=1: branch if false
   if ty_is_float(ty) != 0 {
@@ -6176,16 +6215,8 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
     emit_jcc_rel32(0x0A, lbl)
     return emit_jcc_rel32(0x05, lbl)
   }
-  let w = if ty == TY_I32 { 0 } else { 1 }
   let is_u = (ty == TY_U64 || ty == TY_HANDLE || ty == TY_BOOL)
-  let ra = load_vr_to_gpr(va, 0)
-  let cb = get(VR_CONST_BASE + vb)
-  if cb >= 0 && get(VR_MUT_BASE + vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
-    emit_alu_ri(w, 7, ra, c_lo(cb), c_hi(cb)) // cmp ra, imm
-  } else {
-    let rb = load_vr_to_gpr(vb, 1)
-    emit_alu_rr(w, 0x39, ra, rb) // cmp ra, rb
-  }
+  emit_integer_compare(ty, va, vb)
   let mut cc = 0x04
   if op == IR_CMP_EQ { cc = if invert != 0 { 0x05 } else { 0x04 } }
   else if op == IR_CMP_NE { cc = if invert != 0 { 0x04 } else { 0x05 } }
@@ -6380,6 +6411,7 @@ fn emit_fn_code(fid: i64) -> i64 {
     if op >= IR_CMP_EQ && op <= IR_CMP_GE && i + 1 < n {
       let nop = ir_op(i + 1)
       if (nop == IR_BR_IF || nop == IR_BR_IF_NOT) && ir_a(i + 1) == dst && get(VR_END_BASE + dst) == i + 1 {
+        if emit_conditional_count(i, n) != 0 { i = i + 5 continue }
         emit_cmp_to_jcc(op, ty, a, b, ir_b(i + 1), if nop == IR_BR_IF_NOT { 1 } else { 0 })
         i = i + 2
         continue
