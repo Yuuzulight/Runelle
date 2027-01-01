@@ -358,7 +358,11 @@ int32_t r4_http_srv_read_req(int32_t cli_h, int32_t timeout_ms) {
             if (!nb) break;
             buf = nb;
         }
+#ifdef _WIN32
+        int rc = recv(s->fd, buf + len, (int)(cap - len - 1U), 0);
+#else
         int rc = (int)recv(s->fd, buf + len, cap - len - 1U, 0);
+#endif
         if (rc <= 0) break;
         len += (size_t)rc;
         buf[len] = '\0';
@@ -536,7 +540,11 @@ int32_t r4_http_cli_req(int32_t method_h, int32_t url_h, int32_t hdrs_h, int32_t
             if (!nb) break;
             resp = nb;
         }
+#ifdef _WIN32
+        int rc = recv(fd, resp + len, (int)(cap - len - 1U), 0);
+#else
         int rc = (int)recv(fd, resp + len, cap - len - 1U, 0);
+#endif
         if (rc <= 0) break;
         len += (size_t)rc;
         resp[len] = '\0';

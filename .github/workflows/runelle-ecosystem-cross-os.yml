@@ -311,14 +311,15 @@ jobs:
           for rt in portable sys64 scalar synergy ecosys cli agent-portable durable eventloop sandbox gui cuda; do
             cp "$S4/runtime-stage4-${rt}.c" "$BUNDLE/runtime/"
           done
-          mkdir -p "$BUNDLE/apps/elysia/include" "$BUNDLE/apps/elysia/tests" "$BUNDLE/apps/sylphira/tests"
+          mkdir -p "$BUNDLE/apps/elysia/include" "$BUNDLE/apps/elysia/tests" "$BUNDLE/Sylphira/runelle/runtime" "$BUNDLE/Sylphira/runelle/tests" "$BUNDLE/Sylphira/crates/sylphira-ffi/include"
           cp "$WORK/Elysia/runelle/runtime/elysia_host_bridge.c" "$BUNDLE/apps/elysia/"
           cp "$WORK/Elysia/include/elysia.h" "$BUNDLE/apps/elysia/include/"
           cp "$WORK/Elysia/runelle/tests/ffi_smoke.c" "$BUNDLE/apps/elysia/tests/"
           cp "$WORK/Arcana/runelle/runtime/arcana_proc_bridge.c" "$BUNDLE/apps/"
-          cp "$WORK/Sylphira/runelle/runtime/sylphira_host_bridge.c" "$BUNDLE/apps/sylphira/"
-          cp "$WORK/Sylphira/runelle/tests/ffi_smoke.c" "$BUNDLE/apps/sylphira/tests/"
-          cp "$WORK/Sylphira/runelle/tests/cubism_core_stub.c" "$BUNDLE/apps/sylphira/tests/"
+          cp "$WORK/Sylphira/runelle/runtime/sylphira_host_bridge.c" "$BUNDLE/Sylphira/runelle/runtime/"
+          cp "$WORK/Sylphira/runelle/tests/ffi_smoke.c" "$BUNDLE/Sylphira/runelle/tests/"
+          cp "$WORK/Sylphira/runelle/tests/cubism_core_stub.c" "$BUNDLE/Sylphira/runelle/tests/"
+          cp "$WORK/Sylphira/crates/sylphira-ffi/include/sylphira.h" "$BUNDLE/Sylphira/crates/sylphira-ffi/include/"
           cp "$WORK/Aether/runelle/runtime/aether_host_bridge.c" "$BUNDLE/apps/"
           cp "$WORK/Folio/runelle/runtime/folio_host_bridge.c" "$BUNDLE/apps/"
           cp "$WORK/Mana/runelle/runtime/mana_http_bridge.c" "$BUNDLE/apps/"
@@ -386,16 +387,16 @@ jobs:
           # Host bridges
           cl.exe /nologo /std:c11 /O2 /W3 "/I$B\apps\elysia\include" /c "$B\apps\elysia\elysia_host_bridge.c" "/Fo$OUT\br_elysia.obj"
           cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\arcana_proc_bridge.c" "/Fo$OUT\br_arcana.obj"
-          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\sylphira\sylphira_host_bridge.c" "/Fo$OUT\br_sylphira.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\Sylphira\runelle\runtime\sylphira_host_bridge.c" "/Fo$OUT\br_sylphira.obj"
           cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\aether_host_bridge.c" "/Fo$OUT\br_aether.obj"
           cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\folio_host_bridge.c" "/Fo$OUT\br_folio.obj"
           cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\mana_http_bridge.c" "/Fo$OUT\br_mana.obj"
 
           # Cubism Core stub DLL & standalone FFI smoke tests
-          cl.exe /nologo /std:c11 /O2 /W3 /LD "$B\apps\sylphira\tests\cubism_core_stub.c" "/Fe:$OUT\Live2DCubismCore.dll" "/Fo$OUT\cubism_core_stub.obj"
-          cl.exe /nologo /std:c11 /O2 /W3 /DELYSIA_FFI_STANDALONE "/I$B\apps\elysia\include" "$B\apps\elysia\elysia_host_bridge.c" "$B\apps\elysia\tests\ffi_smoke.c" "/Fe:$OUT\elysia_ffi_smoke.exe" "/Fo$OUT\" /link @LIBS
+          cl.exe /nologo /std:c11 /O2 /W3 /LD "$B\Sylphira\runelle\tests\cubism_core_stub.c" "/Fe:$OUT\Live2DCubismCore.dll" "/Fo$OUT\cubism_core_stub.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /DELYSIA_FFI_STANDALONE "/I$B\apps\elysia\include" "$B\apps\elysia\elysia_host_bridge.c" "$B\apps\elysia\tests\ffi_smoke.c" "/Fe:$OUT\elysia_ffi_smoke.exe" "/Fo$OUT/" /link @LIBS
           & "$OUT\elysia_ffi_smoke.exe"
-          cl.exe /nologo /std:c11 /O2 /W3 /DSYLPHIRA_FFI_STANDALONE "$B\apps\sylphira\sylphira_host_bridge.c" "$B\apps\sylphira\tests\ffi_smoke.c" "/Fe:$OUT\sylphira_ffi_smoke.exe" "/Fo$OUT\" /link @LIBS
+          cl.exe /nologo /std:c11 /O2 /W3 /DSYLPHIRA_FFI_STANDALONE "$B\Sylphira\runelle\runtime\sylphira_host_bridge.c" "$B\Sylphira\runelle\tests\ffi_smoke.c" "/Fe:$OUT\sylphira_ffi_smoke.exe" "/Fo$OUT/" /link @LIBS
           & "$OUT\sylphira_ffi_smoke.exe"
 
           function Link-And-Run($name, $objPath, $rtObjs, $runArgs, $extraEnv) {
@@ -470,16 +471,16 @@ jobs:
 
           clang $CFLAGS -I"$B/apps/elysia/include" -c "$B/apps/elysia/elysia_host_bridge.c" -o "$OUT/br_elysia.o"
           clang $CFLAGS -c "$B/apps/arcana_proc_bridge.c" -o "$OUT/br_arcana.o"
-          clang $CFLAGS -c "$B/apps/sylphira/sylphira_host_bridge.c" -o "$OUT/br_sylphira.o"
+          clang $CFLAGS -c "$B/Sylphira/runelle/runtime/sylphira_host_bridge.c" -o "$OUT/br_sylphira.o"
           clang $CFLAGS -c "$B/apps/aether_host_bridge.c" -o "$OUT/br_aether.o"
           clang $CFLAGS -c "$B/apps/folio_host_bridge.c" -o "$OUT/br_folio.o"
           clang $CFLAGS -c "$B/apps/mana_http_bridge.c" -o "$OUT/br_mana.o"
 
           # Cubism Core stub dylib & standalone FFI smoke tests
-          clang $CFLAGS -dynamiclib "$B/apps/sylphira/tests/cubism_core_stub.c" -lm -o "$OUT/liblive2dcubismcore.dylib"
+          clang $CFLAGS -dynamiclib "$B/Sylphira/runelle/tests/cubism_core_stub.c" -lm -o "$OUT/liblive2dcubismcore.dylib"
           clang $CFLAGS -DELYSIA_FFI_STANDALONE -I"$B/apps/elysia/include" "$B/apps/elysia/elysia_host_bridge.c" "$B/apps/elysia/tests/ffi_smoke.c" -o "$OUT/elysia_ffi_smoke"
           "$OUT/elysia_ffi_smoke"
-          clang $CFLAGS -DSYLPHIRA_FFI_STANDALONE "$B/apps/sylphira/sylphira_host_bridge.c" "$B/apps/sylphira/tests/ffi_smoke.c" -o "$OUT/sylphira_ffi_smoke"
+          clang $CFLAGS -DSYLPHIRA_FFI_STANDALONE "$B/Sylphira/runelle/runtime/sylphira_host_bridge.c" "$B/Sylphira/runelle/tests/ffi_smoke.c" -o "$OUT/sylphira_ffi_smoke"
           "$OUT/sylphira_ffi_smoke"
 
           P="$OUT/rt_portable.o"
