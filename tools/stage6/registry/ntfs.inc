@@ -27,6 +27,31 @@ struct identity {
     }
 };
 
+// Elevated tokens can default to the Administrators group as owner.
+// Assign the actual account and a protected, inheritable owner-only DACL
+// at creation. Never adjust ownership or permissions on an existing entry.
+struct private_attributes {
+    local_memory descriptor;
+    SECURITY_ATTRIBUTES value{};
+    explicit private_attributes(bool directory) {
+        static const identity account;
+        LPWSTR raw=nullptr;
+        check(ConvertSidToStringSidW(account.user,&raw),"missing account SID");
+        local_memory owner{raw};
+        std::wstring acl=L"O:"+std::wstring(raw)+L"D:P(A;";
+        acl+=directory?L"OICI":L"";
+        acl+=L";FA;;;"+std::wstring(raw)+L")";
+        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.c_str(),SDDL_REVISION_1,&descriptor.p,nullptr),"cannot construct owner ACL");
+        value={sizeof(SECURITY_ATTRIBUTES),descriptor.p,FALSE};
+    }
+};
+
+SECURITY_ATTRIBUTES* attributes(bool directory) {
+    static private_attributes folder(true),file(false);
+    return directory?&folder.value:&file.value;
+}
+
 void inspect(HANDLE h,bool directory,bool private_acl=true) {
     BY_HANDLE_FILE_INFORMATION meta{};
     check(GetFileType(h)==FILE_TYPE_DISK && GetFileInformationByHandle(h,&meta) &&
@@ -40,14 +65,15 @@ void inspect(HANDLE h,bool directory,bool private_acl=true) {
     PACL acl=nullptr;
     void* raw=nullptr;
     check(GetSecurityInfo(h,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
-          &owner,nullptr,&acl,nullptr,&security.p)==ERROR_SUCCESS &&
-          owner && EqualSid(account.user,owner) && acl && acl->AceCount==1 &&
-          GetAce(acl,0,&raw),"private owner ACL required");
+          &owner,nullptr,&acl,nullptr,&security.p)==ERROR_SUCCESS,"cannot query entry ACL");
+    check(owner && EqualSid(account.user,owner),"private owner ACL required: foreign owner");
+    check(acl && acl->AceCount==1 &&
+          GetAce(acl,0,&raw),"private owner ACL required: unexpected ACE count");
     const auto ace=static_cast<ACCESS_ALLOWED_ACE*>(raw);
     check(ace->Header.AceType==ACCESS_ALLOWED_ACE_TYPE &&
           !(ace->Header.AceFlags&INHERIT_ONLY_ACE) &&
           EqualSid(account.user,const_cast<DWORD*>(&ace->SidStart)) &&
-          (!directory || (ace->Header.AceFlags&3)==3),"private owner ACL required");
+          (!directory || (ace->Header.AceFlags&3)==3),"private owner ACL required: trustee or inheritance");
 }
 
 constexpr DWORD nofollow=FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS;
@@ -97,7 +123,7 @@ string read_file(const fs::path& p,size_t limit) {
 }
 
 void save(const fs::path& p,const string& bytes) {
-    win_handle f(CreateFileW(p.c_str(),GENERIC_WRITE|GENERIC_READ,0,nullptr,CREATE_NEW,
+    win_handle f(CreateFileW(p.c_str(),GENERIC_WRITE|GENERIC_READ,0,attributes(false),CREATE_NEW,
                             FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_WRITE_THROUGH,nullptr));
     inspect(f.h,false);
     DWORD n=0;
@@ -135,7 +161,7 @@ bool contents_match(const fs::path& object,const Files& files) {
 }
 
 void create_dir(const fs::path& path) {
-    check(CreateDirectoryW(path.c_str(),nullptr),"cannot create store directory");
+    check(CreateDirectoryW(path.c_str(),attributes(true)),"cannot create store directory");
     private_dir(path);
 }
 
