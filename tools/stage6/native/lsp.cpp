@@ -55,7 +55,9 @@ struct Document {
     map<int,string> receivers;
     map<int,int> declaration;
     map<string,set<string>> variants, operations;
-    J diagnostics=J::array(), fixes=J::array();
+    map<int,int> bodies; // function name token -> opening brace
+    vector<pair<int,J>> fixes;
+    J diagnostics=J::array();
     int n=0;
     bool valid=true;
 
@@ -226,6 +228,7 @@ struct Document {
                 if(w(i-1)=="extern"||(!owner.empty()&&w(close+3)=="}")) continue;
                 int body=findWord(close+1,"{",close+40);
                 if(body<0||at(body).parent!=at(i).parent) continue;
+                if (at(body).peer>body) bodies[i+1]=body;
                 for(int j=args+1;j<close;j=after(j)) {
                     if(at(j).kind==5&&(w(j+1)==":"||w(j)=="self"))
                         add(j,4,w(j)=="self"?owner:w(j+2),"",args,at(body).peer);
@@ -266,34 +269,101 @@ struct Document {
                 }
                 if(!missing.empty()) diag(at(i),"NonExhaustiveMatch","Missing variant "+*missing.begin());
             }
-            if(!effects||!one(w(i),{"fn","art"})||code[i]==0) continue;
-            auto &ann=tokens[code[i]-1];
-            if(ann.kind!=8||ann.word.size()>1024||ann.pos.line+1!=at(i).pos.line) continue;
-            istringstream input(ann.word);
-            string mode,cap;
-            input>>mode;
-            if(!one(mode,{"//@pure","//@needs"})) continue;
-            set<string> declared,needed;
-            while(input>>cap) {
-                if(cap.back()==',')cap.pop_back();
-                declared.insert(cap);
+        }
+        if (effects) checkEffects(uri);
+    }
+
+    // Propagate each capability and fault once per caller. The work list
+    // terminates even for recursive cycles and preserves a concrete origin.
+    void checkEffects(const string &uri) {
+        struct Effects {
+            map<string,int> origin;
+            vector<int> callers;
+        };
+        map<int,Effects> graph;
+        vector<pair<int,string>> pending;
+        auto record = [&](int fn, const string &name, int token) {
+            if (graph[fn].origin.emplace(name, token).second) pending.emplace_back(fn,name);
+        };
+        for (auto [fn,body]: bodies) {
+            for (int i=body+1; i<at(body).peer; ++i) {
+                const auto &word=w(i);
+                if (one(word,{"/","%"})) record(fn,"!div0",i);
+                if (one(word,{"+","-","*"})) record(fn,"!overflow",i);
+                if (at(i).kind!=5 || !one(w(i+1),{"(","<"})) continue;
+                const auto &entry=docs[word].arr;
+                if (word.find("r6_")==0 && entry.size()>=4) {
+                    for (auto &cap:entry[2].arr) record(fn,cap.str,i);
+                    for (auto &fault:entry[3].arr) record(fn,"!"+fault.str,i);
+                } else if (word=="write_byte") {
+                    record(fn,"io",i);
+                    record(fn,"!io",i);
+                } else if (one(word,{"geis","ward"})) record(fn,"!geis",i);
+                else if (word.find("ptr_")==0) record(fn,"!bounds",i);
+                else if (auto callee=resolve(i); callee && bodies.count(callee->token))
+                    graph[callee->token].callers.push_back(fn);
             }
-            int body=findWord(i+1,"{",i+128);
-            if(body<0) continue;
-            for(int j=body+1;j<at(body).peer;j++) {
-                auto &doc=docs[w(j)].arr;
-                if(w(j+1)=="("&&doc.size()>2)
-                    for(auto &c:doc[2].arr) if(!declared.count(c.str)) needed.insert(c.str);
+        }
+        for (size_t i=0;i<pending.size();++i) {
+            auto [fn,name]=pending[i];
+            auto &callee=graph[fn];
+            for (int caller:callee.callers) record(caller,name,callee.origin.at(name));
+        }
+
+        for (auto &[fn,info]:graph) {
+            // Collect contiguous annotation lines before the declaration.
+            int start=fn-1;
+            if(one(w(start-1),{"pub","manifest","export","kernel","incantation"})) --start;
+            int line=at(start).pos.line;
+            int annotation[2]={-1,-1};
+            bool pure=false;
+            set<string> declared[2];
+            for(int j=code[start]-1;j>=0;--j) {
+                const auto &t=tokens[j];
+                if(t.kind!=8 || t.pos.line!=--line || t.word.size()>1024) break;
+                string text=t.word;
+                replace(text.begin(),text.end(),',',' ');
+                istringstream input(text);
+                string mode,value;
+                input>>mode;
+                bool fault=one(mode,{"//@faults","//@fails"});
+                if(!fault&&!one(mode,{"//@pure","//@still","//@invokes","//@needs"})) break;
+                annotation[fault]=j;
+                pure |= one(mode,{"//@pure","//@still"});
+                while(input>>value) if(value!="none") declared[fault].insert(value);
             }
-            if(needed.empty()||fixes.arr.size()>=100) continue;
-            auto reason=mode=="//@pure"?"PureViolation":"UndeclaredCapability";
-            diag(ann,reason,"Runtime call requires "+*needed.begin());
-            declared.insert(needed.begin(),needed.end());
-            string replacement="//@needs";
-            for(auto &c:declared) replacement+=(replacement=="//@needs"?" ":", ")+c;
-            J edit{{"range",ann.range()},{"newText",replacement}};
-            fixes.arr.push_back(J{{"kind","quickfix"},{"title","Replace annotation with "+replacement},
-                {"edit",J{{"changes",J{{uri,J::array({edit})}}}}}});
+            for(int fault=0;fault<=1;fault++) {
+                if(annotation[fault]<0) continue;
+                set<string> allowed=declared[fault];
+                if(!fault&&pure) allowed.clear();
+                bool missing=false;
+                for(auto &[name,origin]:info.origin) {
+                    if((name[0]=='!')!=fault) continue;
+                    auto key=name.substr(fault);
+                    if(!allowed.insert(key).second)continue;
+                    missing=true;
+                    if(diagnostics.arr.size()>=100) return;
+                    auto reason=fault?"UndeclaredFault":pure?"PureViolation":"UndeclaredCapability";
+                    diag(at(fn),reason,"Function '"+w(fn)+"' requires "+
+                         (fault?"fault":"capability")+" '"+key+"' via '"+w(origin)+"'");
+                    auto &issue=diagnostics.arr.back();
+                    issue["source"]="runelle-effect";
+                    issue["data"]=J{{"functionName",w(fn)},{"leafLine",at(origin).pos.line},
+                        {"declLine",at(start).pos.line},{"callChainText",w(origin)},
+                        {fault?"missingFault":"missingCapability",key}};
+                    issue["relatedInformation"]=J::array({J{{"location",location(uri,origin)},
+                        {"message","Triggered by "+w(origin)}}});
+                }
+                if(!missing) continue;
+                string replacement=fault?"//@fails":"//@needs";
+                const auto &old=tokens[annotation[fault]];
+                if(old.word.find("//@invokes")==0) replacement="//@invokes";
+                if(old.word.find("//@faults")==0) replacement="//@faults";
+                for(auto &c:allowed) replacement+=(c==*allowed.begin()?" ":", ")+c;
+                J edit{{"range",old.range()},{"newText",replacement}};
+                fixes.emplace_back(at(fn).pos.line,J{{"kind","quickfix"},{"title","Replace annotation with "+replacement},
+                    {"edit",J{{"changes",J{{uri,J::array({edit})}}}}}});
+            }
         }
     }
     Document(int v,string text,const string &uri,bool effects):version(v),source(move(text)) {
@@ -305,6 +375,51 @@ struct Document {
             if(t.pos.line==line&&t.pos.col<=col&&col<t.end.col) return i;
         }
         return -1;
+    }
+    // Only produce a versioned edit for a local with a unique spelling
+    // throughout a single parsed function. Refuse complex binding constructs
+    // rather than guessing at pattern, closure or interpolated references.
+    J renameLocal(int i, const string &uri, const J &newName, bool prepare) const {
+        const auto *symbol=resolve(i);
+        if(!valid || !symbol || symbol->start==0 || (symbol->kind!=4&&symbol->kind!=5) ||
+           docs.obj.count(w(i)) || w(i)=="_" || !symbol->owner.empty())
+            throw invalid_argument("Expected an unambiguous local name");
+        auto &name=newName.str;
+        if(!prepare && (newName.tag!='s'||name.empty()||name.size()>256||!alpha(name[0])||
+                !all_of(name.begin(),name.end(),ident)||name=="_"||docs.obj.count(name)))
+            throw invalid_argument("Invalid or reserved identifier");
+        int start=-1,stop=-1;
+        for(auto [fn,body]:bodies) {
+            if(fn<symbol->token && symbol->token<at(body).peer) {
+                if(start>=0) throw invalid_argument("Nested declaration");
+                start=fn;
+                stop=at(body).peer;
+            }
+        }
+        if(start<0 || at(start).parent!=-1)
+            throw invalid_argument("Unsupported declaration scope");
+        for(auto &s:symbols) {
+            if(s.token==symbol->token) continue;
+            if((s.start==0 || (s.token>=start&&s.token<=stop)) &&
+               (w(s.token)==w(i)||(!prepare&&w(s.token)==name)))
+                throw invalid_argument("Name collision");
+        }
+        J edits=J::array();
+        for(int j=start;j<=stop;j++) {
+            if(one(w(j),{"match","|","||","=>","tether","anchor","provide","channel"})||
+                    (at(j).kind==7&&w(j).find("${")!=string::npos))
+                throw invalid_argument("Complex binding scope");
+            if(!prepare&&w(j)==name&&name!=w(i))throw invalid_argument("Name collision");
+            if(w(j)!=w(i))continue;
+            if(resolve(j)!=symbol || (j!=symbol->token &&
+                    (one(w(j-1),{".","::",":","->"})||one(w(j+1),{":","::"}))))
+                throw invalid_argument("Ambiguous name");
+            if(!prepare) edits.arr.push_back(J{{"range",at(j).range()},{"newText",name}});
+            if(edits.arr.size()>1024)throw length_error("ResponseLimit");
+        }
+        if(prepare) return J{{"range",at(i).range()},{"placeholder",w(i)}};
+        J td{{"uri",uri},{"version",version}};
+        return J{{"documentChanges",J::array({J{{"textDocument",td},{"edits",move(edits)}}})}};
     }
     J complete(int line,int col) const {
         int i=0;
@@ -501,7 +616,7 @@ const J hello=J::parse(R"({
 
 struct Server {
     map<string,Document> buffers;
-    bool ready=false,shutdown=false,effects=true;
+    bool ready=false,shutdown=false,effects=true,rename=false;
     void publish(const string &uri,int version,const J &issues) {
         send(J{{"method","textDocument/publishDiagnostics"},
             {"params",J{{"uri",uri},{"version",version},{"diagnostics",issues}}}});
@@ -575,14 +690,14 @@ struct Server {
         if(method=="textDocument/codeAction") {
             J result=J::array();
             int start=p["range"]["start"]["line"].integer(), end=p["range"]["end"]["line"].integer();
-            for(const auto &fix:doc.fixes.arr) {
-                int at=fix["edit"]["changes"][uri].arr[0]["range"]["start"]["line"].integer();
+            for(const auto &[at,fix]:doc.fixes)
                 if(at>=start&&at<=end)result.arr.push_back(fix);
-            }
             return result;
         }
         int i=doc.tokenAt(line,col);
         if(method=="textDocument/hover")return doc.hover(i);
+        if(one(method,{"textDocument/prepareRename","textDocument/rename"}))
+            return doc.renameLocal(i,uri,p["newName"],method=="textDocument/prepareRename");
         auto sym=doc.resolve(i);
         if(method=="textDocument/definition")return sym?doc.location(uri,sym->token):J();
         J result=J::array();
@@ -609,9 +724,13 @@ struct Server {
             if(ready)return error(id,-32600,"Already initialized");
             effects=p["initializationOptions"]["enableEffectDiagnostics"].str!="false";
             ready=true; result=hello;
+            const J &support=p["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"];
+            rename=support.tag=='b'&&support.str=="true";
+            if(rename)result["capabilities"]["renameProvider"]=J{{"prepareProvider",true}};
             result["capabilities"]["semanticTokensProvider"]=J{{"legend",legend},{"full",true}};
         } else if(!ready) return error(id,-32002,"ServerNotInitialized");
         else if(method=="shutdown")shutdown=true;
+        else if(rename&&one(method,{"textDocument/prepareRename","textDocument/rename"})) result=query(method,p);
         else if(one(method,{"workspace/symbol","textDocument/definition","textDocument/references",
             "textDocument/hover","textDocument/semanticTokens/full","textDocument/completion",
             "textDocument/formatting","textDocument/codeAction","textDocument/documentSymbol"})) result=query(method,p);
@@ -639,6 +758,7 @@ int main(int argc,char **argv) {
         const J &request=msg;
         if(request["method"].str=="exit"&&!msg.obj.count("id"))return server.shutdown?0:1;
         try {server.dispatch(msg);}
+        catch(const invalid_argument &e) {error(request["id"],-32602,e.what());}
         catch(const length_error &) {error(request["id"],-32603,"ResponseLimit");}
         catch(const runtime_error &) {error(request["id"],-32801,"ContentModified");}
     }

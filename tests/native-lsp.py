@@ -40,6 +40,60 @@ def run(binary, cwd, data, exit_code=0):
     return decode(proc.stdout)
 
 
+def effects_and_rename(binary, root, uri):
+    # Recursive pair reaches the same leaf via two different paths. Strings,
+    # comments and unannotated helpers do not create extra violations.
+    source = """spell
+//@still
+//@faults io
+art fetch(p: str) -> Handle { return again(p) }
+art again(p: str) -> Handle { fetch(p) return read(p) }
+//@invokes heap
+art read(p: str) -> Handle { return r6_file_read(p) }
+//@pure
+art keep(x: i64) -> i64 { /* 🌙 x */ bind local: i64 = x return local }
+"""
+    doc = dict(uri=uri, version=1)
+    versioned = dict(workspace=dict(workspaceEdit=dict(documentChanges=True)))
+    text = source.splitlines()[8]
+    units = lambda pos: len(text[:pos].encode("utf-16-le")) // 2
+    query = dict(textDocument=doc, position=dict(line=8, character=units(text.rindex("local"))))
+    data = [
+        rpc("initialize", 0, capabilities=versioned),
+        rpc("textDocument/didOpen", textDocument=dict(doc, text=source)),
+        rpc("textDocument/prepareRename", 1, **query),
+        rpc("textDocument/rename", 2, **query, newName="counter"),
+        rpc("textDocument/rename", 3, **query, newName="x"),
+        rpc("textDocument/rename", 4, **query, newName="geis"),
+        rpc("textDocument/rename", 5, **query, newName="not valid"),
+        rpc("textDocument/didChange", textDocument=dict(doc, version=2),
+            contentChanges=[dict(text=source.replace("bind local", "bind local: i64 = x bind local"))]),
+        rpc("textDocument/rename", 6, **query, newName="counter"),
+        rpc("textDocument/prepareRename", 7, textDocument=dict(doc, version=2),
+            position=dict(line=8, character=units(text.index("local")))),
+        rpc("shutdown", 8),
+        rpc("exit"),
+    ]
+    messages = run(binary, root, b"".join(data))
+    replies = {m["id"]: m for m in messages if "id" in m}
+    diagnostics = [m["params"]["diagnostics"] for m in messages if "method" in m]
+    assert len(diagnostics) == 2
+    for batch in diagnostics:
+        assert [(d["code"], d["range"]["start"]["line"]) for d in batch] == [
+            ("PureViolation", 3), ("UndeclaredFault", 3), ("UndeclaredCapability", 6)]
+        assert all(d["data"]["leafLine"] == 6 and d["data"]["callChainText"] == "r6_file_read" for d in batch)
+        assert batch[1]["data"]["missingFault"] == "bounds"
+    assert replies[0]["result"]["capabilities"]["renameProvider"]["prepareProvider"]
+    assert replies[1]["result"]["placeholder"] == "local"
+    change, = replies[2]["result"]["documentChanges"]
+    assert change["textDocument"] == doc
+    assert [edit["range"]["start"]["character"] for edit in change["edits"]] == [
+        units(text.index("local")), units(text.rindex("local"))]
+    assert all(edit["newText"] == "counter" for edit in change["edits"])
+    assert all(replies[i]["error"]["code"] == -32602 for i in (3, 4, 5, 7))
+    assert replies[6]["error"]["code"] == -32801
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="native lsp ") as root:
         directory = pathlib.Path(root)
@@ -95,6 +149,7 @@ def main(binary):
         assert not run(binary, directory, b"Content-Length: 1048577\r\n\r\n", 1)
         assert not run(binary, directory, b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}", 1)
         assert not run(binary, directory, b"Content-Length: 99\r\n\r\n{}", 1)
+        effects_and_rename(binary, directory, uri)
         assert not list(directory.iterdir())
     print("PASS native LSP protocol, CRLF/UTF-16 positions, versions, formatter and refusals")
 
