@@ -1,0 +1,1457 @@
+{
+  "driver_sha256": "6f9d5ce86817854290ae453ae6e9a340e5169e516c1279e5d0ac790acbb42f4d",
+  "builds": {
+    "base": {
+      "compile_ns": 103068539,
+      "link_ns": 100481734,
+      "compiler_sha256": "58ea832dd7c5253a8a801e39d8acccaade02e8c8ce7636c3b43a19d4e501f43a",
+      "objects": [
+        "5abb36ad4eb5f0d4f81898321732b81e45387c5d96bc1e0f412b72df5bbbd994",
+        "8a63f33066267846042e4322785d35530f1025e92702d2aaf3005392c892080d"
+      ],
+      "exe_bytes": 60688,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 192,
+          "instructions": 52,
+          "calls": 3,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 187,
+          "instructions": 52,
+          "calls": 3,
+          "jumps": 5
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 437,
+          "instructions": 111,
+          "calls": 3,
+          "jumps": 10
+        }
+      }
+    },
+    "candidate": {
+      "compile_ns": 103557717,
+      "link_ns": 31277353,
+      "compiler_sha256": "17d7a35ba8e04d0ec2caf555edad18507c8c4d410ceda17b90bac90c572020f6",
+      "objects": [
+        "89c3a86fa35aa69c4a4d2bb8bbf615a2d3f487aca6a9930d7f5509a79b77cef8",
+        "1f6b6e4cbe2162474ee5779200adde86ba264bb24ba12acb3689e793f0bd9dbd"
+      ],
+      "exe_bytes": 60688,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 192,
+          "instructions": 52,
+          "calls": 3,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 178,
+          "instructions": 51,
+          "calls": 3,
+          "jumps": 4
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 394,
+          "instructions": 98,
+          "calls": 3,
+          "jumps": 10
+        }
+      }
+    },
+    "GCC": {
+      "compile_ns": 216681668,
+      "link_ns": 156422423,
+      "compiler_sha256": null,
+      "objects": [
+        "b3534ca83e71835cc9d8e09c281a292cc66efc64ff03b1026a8536c3b303d698"
+      ],
+      "exe_bytes": 52248,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 135,
+          "instructions": 44,
+          "calls": 5,
+          "jumps": 6
+        },
+        "count_events": {
+          "symbol_bytes": 999,
+          "instructions": 260,
+          "calls": 4,
+          "jumps": 21
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 262,
+          "instructions": 75,
+          "calls": 4,
+          "jumps": 8
+        }
+      }
+    },
+    "Rust": {
+      "compile_ns": 559920126,
+      "link_ns": 47121270,
+      "compiler_sha256": null,
+      "objects": [
+        "945c4ccaa935d994dceafcaa61af178fb8556f2865e78624662dad35127fc2db"
+      ],
+      "exe_bytes": 52368,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 142,
+          "instructions": 44,
+          "calls": 5,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 274,
+          "instructions": 84,
+          "calls": 4,
+          "jumps": 8
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 358,
+          "instructions": 95,
+          "calls": 4,
+          "jumps": 13
+        }
+      }
+    }
+  },
+  "rows": [
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9587104,
+      "checksum": "6982599278707891872",
+      "compute_ns": 6345037
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9587104,
+      "checksum": "6982599278707891872",
+      "compute_ns": 17006758
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9587104,
+      "checksum": "6982599278707891872",
+      "compute_ns": 4551442
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "all",
+      "name": "base",
+      "units": 9587104,
+      "checksum": "6982599278707891872",
+      "compute_ns": 13538843
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9587104,
+      "checksum": "16558793461853873056",
+      "compute_ns": 62135443
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9587104,
+      "checksum": "16558793461853873056",
+      "compute_ns": 3772833
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9587104,
+      "checksum": "16558793461853873056",
+      "compute_ns": 6918701
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9587104,
+      "checksum": "16558793461853873056",
+      "compute_ns": 3892063
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "none",
+      "name": "base",
+      "units": 9587104,
+      "checksum": "0",
+      "compute_ns": 8955929
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9587104,
+      "checksum": "0",
+      "compute_ns": 7227772
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9587104,
+      "checksum": "0",
+      "compute_ns": 3124756
+    },
+    {
+      "trial": 0,
+      "seed": "3995761094",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9587104,
+      "checksum": "0",
+      "compute_ns": 3359555
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9887888,
+      "checksum": "9093614003160298160",
+      "compute_ns": 8238035
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9887888,
+      "checksum": "9093614003160298160",
+      "compute_ns": 5906700
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "all",
+      "name": "base",
+      "units": 9887888,
+      "checksum": "9093614003160298160",
+      "compute_ns": 8980755
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9887888,
+      "checksum": "9093614003160298160",
+      "compute_ns": 3774540
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9887888,
+      "checksum": "0",
+      "compute_ns": 7046554
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9887888,
+      "checksum": "0",
+      "compute_ns": 3925142
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "none",
+      "name": "base",
+      "units": 9887888,
+      "checksum": "0",
+      "compute_ns": 16901543
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9887888,
+      "checksum": "0",
+      "compute_ns": 13332197
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9887888,
+      "checksum": "9779701101440567104",
+      "compute_ns": 7699495
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9887888,
+      "checksum": "9779701101440567104",
+      "compute_ns": 15034173
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9887888,
+      "checksum": "9779701101440567104",
+      "compute_ns": 69937094
+    },
+    {
+      "trial": 1,
+      "seed": "2342777560",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9887888,
+      "checksum": "9779701101440567104",
+      "compute_ns": 3689436
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9520464,
+      "checksum": "18168669674377815200",
+      "compute_ns": 54648642
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9520464,
+      "checksum": "18168669674377815200",
+      "compute_ns": 3498189
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9520464,
+      "checksum": "18168669674377815200",
+      "compute_ns": 7804218
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9520464,
+      "checksum": "18168669674377815200",
+      "compute_ns": 3673365
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9520464,
+      "checksum": "0",
+      "compute_ns": 7653275
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9520464,
+      "checksum": "0",
+      "compute_ns": 4392105
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9520464,
+      "checksum": "0",
+      "compute_ns": 6509418
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "none",
+      "name": "base",
+      "units": 9520464,
+      "checksum": "0",
+      "compute_ns": 10001524
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9520464,
+      "checksum": "571187280235983312",
+      "compute_ns": 6852487
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "all",
+      "name": "base",
+      "units": 9520464,
+      "checksum": "571187280235983312",
+      "compute_ns": 8601253
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9520464,
+      "checksum": "571187280235983312",
+      "compute_ns": 3615643
+    },
+    {
+      "trial": 2,
+      "seed": "3921031677",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9520464,
+      "checksum": "571187280235983312",
+      "compute_ns": 3582165
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9527424,
+      "checksum": "0",
+      "compute_ns": 3474430
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "none",
+      "name": "base",
+      "units": 9527424,
+      "checksum": "0",
+      "compute_ns": 9073744
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9527424,
+      "checksum": "0",
+      "compute_ns": 3703498
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9527424,
+      "checksum": "0",
+      "compute_ns": 9452469
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9527424,
+      "checksum": "7495149806484851264",
+      "compute_ns": 3209324
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9527424,
+      "checksum": "7495149806484851264",
+      "compute_ns": 3683840
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "all",
+      "name": "base",
+      "units": 9527424,
+      "checksum": "7495149806484851264",
+      "compute_ns": 7558810
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9527424,
+      "checksum": "7495149806484851264",
+      "compute_ns": 6988727
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9527424,
+      "checksum": "9609901417342521904",
+      "compute_ns": 3316193
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9527424,
+      "checksum": "9609901417342521904",
+      "compute_ns": 8456279
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9527424,
+      "checksum": "9609901417342521904",
+      "compute_ns": 57347529
+    },
+    {
+      "trial": 3,
+      "seed": "343361738",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9527424,
+      "checksum": "9609901417342521904",
+      "compute_ns": 3758603
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9986048,
+      "checksum": "0",
+      "compute_ns": 7785795
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9986048,
+      "checksum": "0",
+      "compute_ns": 3390795
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9986048,
+      "checksum": "0",
+      "compute_ns": 3406508
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "none",
+      "name": "base",
+      "units": 9986048,
+      "checksum": "0",
+      "compute_ns": 9371283
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9986048,
+      "checksum": "16646961153535842048",
+      "compute_ns": 3631914
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9986048,
+      "checksum": "16646961153535842048",
+      "compute_ns": 57551552
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9986048,
+      "checksum": "16646961153535842048",
+      "compute_ns": 8138496
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9986048,
+      "checksum": "16646961153535842048",
+      "compute_ns": 3744387
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9986048,
+      "checksum": "12204773402747617664",
+      "compute_ns": 15595434
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "all",
+      "name": "base",
+      "units": 9986048,
+      "checksum": "12204773402747617664",
+      "compute_ns": 26490457
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9986048,
+      "checksum": "12204773402747617664",
+      "compute_ns": 10821079
+    },
+    {
+      "trial": 4,
+      "seed": "859676502",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9986048,
+      "checksum": "12204773402747617664",
+      "compute_ns": 8554161
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "all",
+      "name": "base",
+      "units": 8889152,
+      "checksum": "2801817453464152512",
+      "compute_ns": 25271108
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "all",
+      "name": "GCC",
+      "units": 8889152,
+      "checksum": "2801817453464152512",
+      "compute_ns": 3302226
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "all",
+      "name": "candidate",
+      "units": 8889152,
+      "checksum": "2801817453464152512",
+      "compute_ns": 7812408
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "all",
+      "name": "Rust",
+      "units": 8889152,
+      "checksum": "2801817453464152512",
+      "compute_ns": 7419316
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 8889152,
+      "checksum": "17921882810136020240",
+      "compute_ns": 71013771
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 8889152,
+      "checksum": "17921882810136020240",
+      "compute_ns": 3111465
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 8889152,
+      "checksum": "17921882810136020240",
+      "compute_ns": 3208114
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 8889152,
+      "checksum": "17921882810136020240",
+      "compute_ns": 7213374
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "none",
+      "name": "candidate",
+      "units": 8889152,
+      "checksum": "0",
+      "compute_ns": 6911547
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "none",
+      "name": "base",
+      "units": 8889152,
+      "checksum": "0",
+      "compute_ns": 7940318
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "none",
+      "name": "GCC",
+      "units": 8889152,
+      "checksum": "0",
+      "compute_ns": 4800806
+    },
+    {
+      "trial": 5,
+      "seed": "2838089645",
+      "mode": "none",
+      "name": "Rust",
+      "units": 8889152,
+      "checksum": "0",
+      "compute_ns": 3268816
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9705488,
+      "checksum": "0",
+      "compute_ns": 7455861
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "none",
+      "name": "base",
+      "units": 9705488,
+      "checksum": "0",
+      "compute_ns": 8805543
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9705488,
+      "checksum": "0",
+      "compute_ns": 3277906
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9705488,
+      "checksum": "0",
+      "compute_ns": 4207112
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9705488,
+      "checksum": "3901809780242211328",
+      "compute_ns": 4313065
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9705488,
+      "checksum": "3901809780242211328",
+      "compute_ns": 55325900
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9705488,
+      "checksum": "3901809780242211328",
+      "compute_ns": 3325887
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9705488,
+      "checksum": "3901809780242211328",
+      "compute_ns": 7524731
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9705488,
+      "checksum": "12986015628318095216",
+      "compute_ns": 5693205
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9705488,
+      "checksum": "12986015628318095216",
+      "compute_ns": 7859227
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "all",
+      "name": "base",
+      "units": 9705488,
+      "checksum": "12986015628318095216",
+      "compute_ns": 7795011
+    },
+    {
+      "trial": 6,
+      "seed": "200096041",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9705488,
+      "checksum": "12986015628318095216",
+      "compute_ns": 3546703
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9726432,
+      "checksum": "0",
+      "compute_ns": 3425867
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9726432,
+      "checksum": "0",
+      "compute_ns": 3883262
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9726432,
+      "checksum": "0",
+      "compute_ns": 7284522
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "none",
+      "name": "base",
+      "units": 9726432,
+      "checksum": "0",
+      "compute_ns": 8524914
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9726432,
+      "checksum": "15824808011464736928",
+      "compute_ns": 8892307
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "all",
+      "name": "base",
+      "units": 9726432,
+      "checksum": "15824808011464736928",
+      "compute_ns": 7921863
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9726432,
+      "checksum": "15824808011464736928",
+      "compute_ns": 3221316
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9726432,
+      "checksum": "15824808011464736928",
+      "compute_ns": 3633153
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9726432,
+      "checksum": "4029062494053989360",
+      "compute_ns": 6718236
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9726432,
+      "checksum": "4029062494053989360",
+      "compute_ns": 3468460
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9726432,
+      "checksum": "4029062494053989360",
+      "compute_ns": 3404296
+    },
+    {
+      "trial": 7,
+      "seed": "459494587",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9726432,
+      "checksum": "4029062494053989360",
+      "compute_ns": 56400481
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "all",
+      "name": "base",
+      "units": 9854800,
+      "checksum": "8856904150533697008",
+      "compute_ns": 8210417
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9854800,
+      "checksum": "8856904150533697008",
+      "compute_ns": 8295577
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9854800,
+      "checksum": "8856904150533697008",
+      "compute_ns": 4978053
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9854800,
+      "checksum": "8856904150533697008",
+      "compute_ns": 3397553
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9854800,
+      "checksum": "0",
+      "compute_ns": 3622044
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9854800,
+      "checksum": "0",
+      "compute_ns": 3245685
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "none",
+      "name": "base",
+      "units": 9854800,
+      "checksum": "0",
+      "compute_ns": 8891158
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9854800,
+      "checksum": "0",
+      "compute_ns": 7684392
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9854800,
+      "checksum": "12225935091689726288",
+      "compute_ns": 57690315
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9854800,
+      "checksum": "12225935091689726288",
+      "compute_ns": 7414588
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9854800,
+      "checksum": "12225935091689726288",
+      "compute_ns": 3665627
+    },
+    {
+      "trial": 8,
+      "seed": "930615410",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9854800,
+      "checksum": "12225935091689726288",
+      "compute_ns": 3585083
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9797952,
+      "checksum": "16368794404381423648",
+      "compute_ns": 3261786
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9797952,
+      "checksum": "16368794404381423648",
+      "compute_ns": 7854932
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9797952,
+      "checksum": "16368794404381423648",
+      "compute_ns": 55299332
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9797952,
+      "checksum": "16368794404381423648",
+      "compute_ns": 3438224
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9797952,
+      "checksum": "4036769466833396928",
+      "compute_ns": 3495697
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9797952,
+      "checksum": "4036769466833396928",
+      "compute_ns": 3177355
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9797952,
+      "checksum": "4036769466833396928",
+      "compute_ns": 7414031
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "all",
+      "name": "base",
+      "units": 9797952,
+      "checksum": "4036769466833396928",
+      "compute_ns": 7632189
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9797952,
+      "checksum": "0",
+      "compute_ns": 7665257
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "none",
+      "name": "base",
+      "units": 9797952,
+      "checksum": "0",
+      "compute_ns": 22021602
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9797952,
+      "checksum": "0",
+      "compute_ns": 4343999
+    },
+    {
+      "trial": 9,
+      "seed": "3172939293",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9797952,
+      "checksum": "0",
+      "compute_ns": 3401284
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "all",
+      "name": "base",
+      "units": 9771760,
+      "checksum": "4403216358047695760",
+      "compute_ns": 7245240
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9771760,
+      "checksum": "4403216358047695760",
+      "compute_ns": 7546729
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9771760,
+      "checksum": "4403216358047695760",
+      "compute_ns": 3190828
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9771760,
+      "checksum": "4403216358047695760",
+      "compute_ns": 3638262
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9771760,
+      "checksum": "7643270482390730000",
+      "compute_ns": 3249035
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9771760,
+      "checksum": "7643270482390730000",
+      "compute_ns": 55757592
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9771760,
+      "checksum": "7643270482390730000",
+      "compute_ns": 7375060
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9771760,
+      "checksum": "7643270482390730000",
+      "compute_ns": 3229357
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9771760,
+      "checksum": "0",
+      "compute_ns": 3461590
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9771760,
+      "checksum": "0",
+      "compute_ns": 8896369
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9771760,
+      "checksum": "0",
+      "compute_ns": 3282976
+    },
+    {
+      "trial": 10,
+      "seed": "1995179136",
+      "mode": "none",
+      "name": "base",
+      "units": 9771760,
+      "checksum": "0",
+      "compute_ns": 10037259
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "none",
+      "name": "GCC",
+      "units": 9558768,
+      "checksum": "0",
+      "compute_ns": 3114867
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "none",
+      "name": "Rust",
+      "units": 9558768,
+      "checksum": "0",
+      "compute_ns": 6551891
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "none",
+      "name": "base",
+      "units": 9558768,
+      "checksum": "0",
+      "compute_ns": 11618101
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "none",
+      "name": "candidate",
+      "units": 9558768,
+      "checksum": "0",
+      "compute_ns": 7475683
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "random_bit",
+      "name": "candidate",
+      "units": 9558768,
+      "checksum": "47549261867757440",
+      "compute_ns": 7553639
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "random_bit",
+      "name": "Rust",
+      "units": 9558768,
+      "checksum": "47549261867757440",
+      "compute_ns": 3239498
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "random_bit",
+      "name": "base",
+      "units": 9558768,
+      "checksum": "47549261867757440",
+      "compute_ns": 55185104
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "random_bit",
+      "name": "GCC",
+      "units": 9558768,
+      "checksum": "47549261867757440",
+      "compute_ns": 3190993
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "all",
+      "name": "base",
+      "units": 9558768,
+      "checksum": "16216201403550165104",
+      "compute_ns": 7041968
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "all",
+      "name": "candidate",
+      "units": 9558768,
+      "checksum": "16216201403550165104",
+      "compute_ns": 7559180
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "all",
+      "name": "GCC",
+      "units": 9558768,
+      "checksum": "16216201403550165104",
+      "compute_ns": 3496767
+    },
+    {
+      "trial": 11,
+      "seed": "64538203",
+      "mode": "all",
+      "name": "Rust",
+      "units": 9558768,
+      "checksum": "16216201403550165104",
+      "compute_ns": 3144404
+    }
+  ],
+  "summary": {
+    "none": {
+      "medians": {
+        "base": 0.9454096401293469,
+        "candidate": 0.7809186650728517,
+        "GCC": 0.3598817369255076,
+        "Rust": 0.36620383152277775
+      },
+      "wins": 11,
+      "ratio": 0.8387688966940999
+    },
+    "all": {
+      "medians": {
+        "base": 0.8238032008398954,
+        "candidate": 0.8214577425823947,
+        "GCC": 0.37489674611244655,
+        "Rust": 0.37260432758863216
+      },
+      "wins": 6,
+      "ratio": 0.9898270769863879
+    },
+    "random_bit": {
+      "medians": {
+        "base": 5.785962943663095,
+        "candidate": 0.7959613252194583,
+        "GCC": 0.3601501539245221,
+        "Rust": 0.3664328769688079
+      },
+      "wins": 12,
+      "ratio": 0.13644280442214218
+    }
+  }
+}

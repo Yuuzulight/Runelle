@@ -88,3 +88,64 @@ For a read-only audit run `python3 summary.py confirm`. Each output folder
 contains ordered raw.csv rows and build.json with hashes, toolchain,
 compile/link observations and static symbol counts. Single compile samples
 are included for provenance only.
+
+## Decision and primary workload
+
+Keep the conditional counter for the eligible IR from #394. No sampling,
+data-dependent dispatch or new vector ISA is required. The old hot path
+stored a just-computed mask from RAX to the frame and immediately loaded it
+back into RAX. The new rule forwards the immutable left input only when its
+entire live interval is the producing ALU instruction and the adjacent
+same-type compare. The checked overflow branch still precedes the compare.
+An intervening operation, later use or reversed operands retains the spill.
+The frame and public calling convention stay unchanged.
+
+The original parent driver also ran against #394 on CPU 3 for six pilot
+rounds and CPU 2 for twelve confirmation rounds. Replay with
+`taskset -c 2 python3 ../run.py "$SELECT_RC6" "$NEW_RC6" --trials 12`.
+See [pilot](pilot/primary.json) and [confirmation](confirm/primary.json)
+for per-process measurements including separate startup and build costs.
+Confirmation ns per element and candidate wins against #394 follow.
+
+| Workload | #394 | New | GCC | Rust | Wins | Paired change |
+|---|---:|---:|---:|---:|---:|---:|
+| Event filter | 0.9531 | 0.8383 | 0.3571 | 0.3663 | 11/12 | −12.61% |
+| Squared error | 1.0346 | 0.9828 | 0.6810 | 0.6619 | 8/12 | −2.99% |
+| Audio RMS | 0.5338 | 0.5648 | 0.3429 | 0.3579 | 5/12 | +8.75% |
+
+Event filtering won 6/6 in the pilot (−15.33%). The secondary results are
+inconclusive. Squared error has identical object instructions. The RMS
+function moved 14 bytes earlier in the audio object, with the same 98
+instructions and changed trap displacements. The pilot also saw +1.7%
+on RMS with 3/6 wins. Code layout may matter, and an RMS loss remains
+possible. No whole-application gain follows from these measurements.
+
+## Original regression replay
+
+The subsequent table relocation at d769d65 separates the leaf analysis
+from pending diagnostics storage. Its compiler emits exactly the same two
+benchmark objects as 91d4c53. The [original selectivity replay](confirm/original.json)
+used this relocated compiler against #386, with the same stress driver,
+seeds and CPU 2 as the earlier +26.64% result. These are paired within
+the new run only. The two historical timing series are separate.
+
+| Match | #386 | New | GCC | Rust | Wins | Paired change |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 0.9454 | 0.7809 | 0.3599 | 0.3662 | 11/12 | −16.12% |
+| All | 0.8238 | 0.8215 | 0.3749 | 0.3726 | 6/12 | −1.02% |
+| Random bit | 5.7860 | 0.7960 | 0.3602 | 0.3664 | 12/12 | −86.36% |
+
+Replay from this directory with a private copy of the unchanged diagnostic.
+Supply the new pinned candidate hashes while preserving every other pin.
+
+```sh
+work=$(mktemp -d)
+cp ../loop386/selectivity.py "$work/"
+python3 - "$work" <<'PY'
+import json, pathlib, sys
+ref = json.load(open('../loop386/confirm.json'))
+ref['builds']['candidate'] = json.load(open('confirm/primary.json'))['builds']['candidate']
+(pathlib.Path(sys.argv[1]) / 'confirm.json').write_text(json.dumps(ref))
+PY
+PYTHONPATH="$(cd .. && pwd)" taskset -c 2 python3 -B "$work/selectivity.py" "$BRANCH_RC6" "$NEW_RC6" 12
+```
