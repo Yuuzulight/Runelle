@@ -19,6 +19,9 @@ async function exercise(kit, home) {
   const ca=path.join(home,'server.pem'), secret=path.join(home,'server.key');
   await run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',secret,'-out',ca]);
+  const other=path.join(home,'other.pem');
+  await run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=unrelated','-keyout',other+'.key','-out',other]);
   const tls={cert:fs.readFileSync(ca),key:fs.readFileSync(secret)};
   const service=await startIndex([
     {name:'app',version:'1.0.0',deps:{math:'^1.0.0',tools:'*'}},
@@ -57,7 +60,7 @@ async function exercise(kit, home) {
       const rejected=err=>err.code===1 && err.stdout==='' && /download rejected/.test(err.stderr);
       const before=service.requests.length;
       await assert.rejects(invoke('graph-update',service.origin,
-        {SSL_CERT_FILE:secret,RUNELLE_TEST_CA:secret}),rejected);
+        {SSL_CERT_FILE:other,RUNELLE_TEST_CA:other}),rejected);
       assert.equal(service.requests.length,before);
       const first=await invoke('graph-update');
       assert.equal(service.requests.length,before+6);
@@ -67,13 +70,21 @@ async function exercise(kit, home) {
       expected=lock;
       assert.equal(await invoke('graph-locked',service.origin,{RUNELLE_REGISTRY_TIMEOUT_MS:'0'}),first);
       assert.equal(service.requests.length,before+6);
+      const file=path.join(first,'math/src/runelle.pkg');
+      const original=fs.readFileSync(file);
+      fs.writeFileSync(file,'damaged');
+      await assert.rejects(invoke('graph-locked'),err=>err.code===1 && /installed file differs/.test(err.stderr));
+      assert.equal(await invoke('graph-locked',service.origin,{RUNELLE_REPAIR_GRAPH:'1'}),first);
+      assert.deepEqual(fs.readFileSync(file),original);
+      assert.deepEqual(fs.readFileSync(path.join(store,'.graph-app/registry.lock')),lock);
+      assert.equal(service.requests.length,before+6);
       const fresh=fs.mkdtempSync(path.join(home,'timeout '));
       const previous=hits;
       await assert.rejects(invoke('graph-update',slow,{...trust,RUNELLE_REGISTRY_TIMEOUT_MS:'500'},fresh),rejected);
       assert.equal(hits,previous+1);
       assert.equal(fs.existsSync(path.join(fresh,'.graph-app/registry.lock')),false);
       fs.unlinkSync(companion);
-      console.log('PASS',transport,'installed CLI, trust refusal, diamond, offline lock, stalled HTTPS');
+      console.log('PASS',transport,'installed CLI, trust refusal, diamond, offline lock and repair, stalled HTTPS');
     }
     await exec('sha256sum',['--quiet','-c','SHA256SUMS'],{cwd:install,env});
   } finally {

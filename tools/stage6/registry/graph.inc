@@ -9,9 +9,12 @@ using Pins = std::map<string,pin>;
 using Keys = std::map<string,rn::publisher>;
 
 const rn::publisher& trusted(Keys& keys,const fs::path& dir,const string& name) {
-    check(rn::bundle_v1::valid_name(name),"invalid publisher name");
+    check(rn::solver_detail::portable_name(name),"invalid publisher name");
     auto it=keys.find(name);
     if (it!=keys.end()) return it->second;
+    const auto key=rn::solver_detail::name_key(name);
+    for (const auto& entry:keys)
+        check(rn::solver_detail::name_key(entry.first)!=key,"publisher name alias");
     check(keys.size()<64,"graph publisher limit");
     return keys.try_emplace(name,read_file(dir/(name+".pem"),4096)).first->second;
 }
@@ -102,6 +105,7 @@ void repair_generation(const fs::path& generation,const Pins& pins,const Keys& k
 
 void graph(const string& name,const string& range,const fs::path& root,const fs::path& dir,
            const string& origin,bool test,bool locked) {
+    check(rn::solver_detail::portable_name(name),"invalid graph root");
     const char* option=std::getenv("RUNELLE_REPAIR_GRAPH");
     check(!option || (locked && string(option)=="1"),"graph repair requires graph-locked and value 1");
     bool damaged=false;

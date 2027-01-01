@@ -185,6 +185,12 @@ module.exports = async function graphChecks(binary,home,store,origin,ca,routes,r
   assert.deepEqual(state(),previousFloor);
   assert.equal(await invoke(null,true),second);
   assert.deepEqual(fs.readFileSync(file),body);
+  set('app',3,{'1.0.2':'registry_dep LEAF *\n'});
+  await invoke(/publisher name alias/);
+  assert(!requests.includes(index('LEAF')));
+  set('app',3,{'1.0.2':'registry_dep con *\n'});
+  await invoke(/invalid dependency name/);
+  assert(!requests.includes(index('con')));
   set('app',3,{'1.0.2':'registry_dep leaf *\n'});
   await invoke(/no compatible/);
   set('leaf',4,{'1.2.0':''});

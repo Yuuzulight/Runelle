@@ -153,3 +153,13 @@ lock replacement. Old generations remain available. A nonempty graph store
 without a lock requires trusted recovery. Locked mode makes no network calls.
 It rechecks signatures, active expiry, digests, installed bytes, reachability,
 acyclicity and all ranges against the exact selected versions.
+
+The solver rejects Windows device names and ASCII case aliases, including
+aliases of retired pins. It skips choices unrelated to a version conflict.
+Run `node tools/stage6/registry/portable-tests.cjs` on Unix with a C++17
+compiler or in a Windows x64 MSVC developer shell. This checks SemVer and
+graph resolution independently of the Linux transport and store adapters.
+
+For explicit offline repair of installed source trees from intact signed
+archives, see [graph recovery](GRAPH_RECOVERY.md). Recovery does not relax
+signature, expiry, lock identity or rollback checks.
