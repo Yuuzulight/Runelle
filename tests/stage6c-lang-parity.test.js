@@ -107,7 +107,7 @@ test('Runelle Stage-6c language parity: enums/match/?, strings/tether/ptr_*, gen
 
     await t.test('Stage-6 ergonomics / deterministic cross-object emission', () => {
       const dir = path.join(REPO_ROOT, 'examples', 'stage6', 'ergonomics');
-      for (const name of ['bound_trait', 'interpolation', 'owned', 'ranges', 'records_and_bytes', 'scoped-cleanup', 'trait_object', 'receiver_scope', 'transfer', 'owned_factory', 'owned_environment']) {
+      for (const name of ['bound_trait', 'interpolation', 'owned', 'ranges', 'records_and_bytes', 'scoped-cleanup', 'trait_object', 'receiver_scope', 'transfer', 'owned_factory', 'owned_environment', 'owned_channels']) {
         const file = path.join(dir, name + '.runelle');
         const arm = [];
         for (const target of ['linux-x64', 'win64-coff', 'arm64-elf', 'arm64-macho']) {

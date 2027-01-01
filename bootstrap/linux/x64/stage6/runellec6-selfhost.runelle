@@ -2605,6 +2605,14 @@ fn acquire_buffer(drop: i64) -> i64 {
 
 // The second vreg occupies an unnamed adjacent scalar local. Only
 // the named binding carries access state and owns cleanup entries.
+fn buffer_fields(sid: i64) -> i64 {
+  let count = struct_field_cnt(sid)
+  chk(count >= 1 && count <= 2 && private_depth(sid) == 1)
+  chk(struct_field_ty(sid, 0) == TY_HANDLE)
+  if count == 2 { chk(struct_field_ty(sid, 1) == TY_HANDLE) }
+  return count
+}
+
 fn owner_count(id: i64) -> i64 {
   if id < 0 { return 0 }
   let b = local_entry(id)
@@ -2682,7 +2690,7 @@ fn parse_using(owner: i64) -> i64 {
         emit_call_by_fid(fid, -1, 0, 0, owner)
         let env = get(E_LOC)
         bind_scoped(name, env + 1, 1, get(OBJ_FN + fid))
-        // Only the final lane may inherit the source's top cleanup.
+        // A final buffer or record inherits the owner's entire cleanup suffix.
         let last = env + get(local_entry(env) + 6)
         parse_block(if get(local_entry(last) + 1) == TY_HANDLE { owner } else { -1 })
         put(F_LOC_CNT, saved)
@@ -2700,10 +2708,7 @@ fn parse_using(owner: i64) -> i64 {
   let mut first = 0
   let mut count = 1
   if sid >= 0 {
-    count = struct_field_cnt(sid)
-    chk(count >= 1 && count <= 2 && private_depth(sid) == 1)
-    chk(struct_field_ty(sid, 0) == TY_HANDLE)
-    if count == 2 { chk(struct_field_ty(sid, 1) == TY_HANDLE) }
+    count = buffer_fields(sid)
     next_tok() expect_ch(123)
     first = find_struct_field(sid, expect_ident())
     chk(first >= 0)
@@ -3692,10 +3697,19 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       expect_ch(40)
       let src = loc_find(expect_ident())
       expect_ch(41)
-      chk(src >= 0 && get(local_entry(src) + 7) == 1 && acnt + 1 == fp_cnt)
       consume_owner(recv_loc, src)
-      scalar_result(TY_HANDLE, local_vr(src))
-    } else if obj_trait(expected) >= 0 { parse_local_value() } else { parse_expr() }
+      let b = local_entry(src)
+      if expected == 0 { chk(get(b + 7) == 1) }
+      else { chk(get(b + 7) == 2 && get(b + 1) == expected) }
+      let count = owner_count(src)
+      chk(acnt + count == fp_cnt)
+      put(EV_VR_BASE + save_base + acnt, local_vr(src))
+      if count == 2 { put(EV_VR_BASE + save_base + acnt + 1, local_vr(src + 1)) }
+      acnt = fp_cnt
+      if token_kind() == 44 { next_tok() }
+      continue
+    }
+    if obj_trait(expected) >= 0 { parse_local_value() } else { parse_expr() }
     let et = expr_type()
     if expected != 0 { chk(expected == et) }
     else if get(OBJ_FN + fid) != 0 { chk(et == get(FN_FPARAM_BASE + fp_start + acnt)) }
@@ -4237,7 +4251,9 @@ fn parse_closure_literal(scoped: i64) -> i64 {
   if scoped < 0 {
     // Snapshot the declared factory parameters, even when unused. Never
     // infer the ownership layout from identifiers in the literal body.
-    while ncaps < get(F_LOC_CNT) {
+    // A final record uses one source name and one or two physical lanes.
+    let params = get(fn_entry(get(F_CUR_FN)) + 9)
+    while ncaps < params {
       let n = add_capture(cb, ncaps, get(local_entry(ncaps)), save_ty, pc)
       chk(n == ncaps + 1)
       ncaps = n
@@ -9050,18 +9066,25 @@ fn parse_impl_body(first_sym: i64) -> i64 {
 
 // Private record return. Reserve one of six argument lanes for either
 // the hidden result address or the explicit argument at invocation.
-fn owned_layout(start: i64, count: i64) -> i64 {
+fn owned_layout(start: i64, params: i64, flat: i64, count: i64) -> i64 {
   let sid = get(G_STRUCT_CNT)
   let first = get(G_SFIELD_CNT)
   chk(count >= 1 && count <= 5 && sid < 128 && first + count <= 1024)
   let b = struct_entry(sid)
   put(b, -1) put(b + 1, first) put(b + 2, count) put(b + 3, 0)
   let mut i = 0
-  while i < count {
+  while i < params {
     let ty = get(FN_SPARAM_BASE + start + i)
-    chk(ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL || (ty == TY_HANDLE && i + 1 == count))
+    if ty_is_struct(ty) != 0 {
+      chk(i + 1 == params && i + buffer_fields(ty - TY_STRUCT_BASE) == count)
+    } else { chk(ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL || (ty == TY_HANDLE && i + 1 == params)) }
+    i = i + 1
+  }
+  // Use the same checked flat types as the private call.
+  i = 0
+  while i < count {
     let field = SFIELD_BASE + (first + i) * 4
-    put(field, -1) put(field + 1, ty)
+    put(field, -1) put(field + 1, get(FN_FPARAM_BASE + flat + i))
     i = i + 1
   }
   put(G_STRUCT_CNT, sid + 1)
@@ -9158,7 +9181,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     let sym = get(G_TOK_VAL)
     if token_kind() == TK_IDENT && short_name(sym) == 0x6f776e6564 && find_struct(sym) < 0 && find_gstruct(sym) < 0 && parse_type_sym_safe(sym) == 0 {
       owned_result()
-      rty = owned_layout(sp_start, sp_cnt)
+      rty = owned_layout(sp_start, sp_cnt, fp_start, fp_cnt)
       put(OBJ_FN + fid, 2)
     } else { rty = signature_type(fid) }
   }
@@ -9489,6 +9512,23 @@ fn bind_parameter(pname: i64, pty: i64, first: i64) -> i64 {
   return p_idx
 }
 
+// Keep the nominal name in the first lane as for a scoped record.
+// Bind through the ordinary parameter path so ABI and debug metadata
+// describe both fields. Replace the header (no vreg) with the first
+// field and slide the second field into its anonymous slot.
+fn bind_env_parameter(sym: i64, ty: i64, idx: i64) -> i64 {
+  let id = get(F_LOC_CNT)
+  let next = bind_parameter(sym, ty, idx)
+  if ty_is_struct(ty) != 0 {
+    let b = local_entry(id)
+    put(b + 3, local_vr(id + 1))
+    put(b + 4, 0) put(b + 5, 0) put(b + 6, 0)
+    if next == idx + 2 { put(b + 11, local_vr(id + 2)) }
+    put(F_LOC_CNT, id + next - idx)
+  }
+  return next
+}
+
 fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
   fn_arena_reset()
   put(F_CUR_FN, fid)
@@ -9533,9 +9573,12 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
       while p_idx < get(cb + 2) {
         let ty = get(cb + 12 + p_idx)
         let b = local_entry(get(F_LOC_CNT))
-        p_idx = bind_parameter(get(cb + 4 + p_idx), ty, p_idx)
+        p_idx = bind_env_parameter(get(cb + 4 + p_idx), ty, p_idx)
         // A call borrows its environment. Only the using scope drops it.
-        if ty == TY_HANDLE { put(b + 7, 1) put(b + 6, 1) }
+        if ty == TY_HANDLE || ty_is_struct(ty) != 0 {
+          put(b + 7, if ty == TY_HANDLE { 1 } else { 2 })
+          put(b + 6, 1)
+        }
       }
     } else if get(cb + 3) == 3 {
       p_idx = bind_parameter(get(cb + 4), get(cb + 12), p_idx)
@@ -9617,7 +9660,8 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
       } else {
         chk(self_ty != 0 && short_name(pname) == 0x73656c66) // self
       }
-      p_idx = bind_parameter(pname, pty, p_idx)
+      if get(OBJ_FN + fid) == 2 { p_idx = bind_env_parameter(pname, pty, p_idx) }
+      else { p_idx = bind_parameter(pname, pty, p_idx) }
       if token_kind() == 44 { next_tok() }
     }
     expect_ch(41)

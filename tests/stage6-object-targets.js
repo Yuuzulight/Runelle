@@ -87,6 +87,7 @@ try {
   const plain = check('plain',source);
   check('owned', fs.readFileSync(path.join(__dirname,'../examples/stage6/ergonomics/owned_factory.runelle'),'utf8'));
   check('environment', fs.readFileSync(path.join(__dirname,'../examples/stage6/ergonomics/owned_environment.runelle'),'utf8'));
+  check('channels', fs.readFileSync(path.join(__dirname,'../examples/stage6/ergonomics/owned_channels.runelle'),'utf8'));
   const spell = source.replace(/\b(program|struct|fn|let|geis)\b/g,
     word => ({program:'spell',struct:'form',fn:'art',let:'bind',geis:'ward'})[word]);
   assert.deepEqual(check('spell',spell), plain);
