@@ -86,7 +86,7 @@ environment is allocated or returned. The compiler rejects assignment,
 aliasing, recapture, field access and collisions with the generated
 closure function name. Use ordinary scalar closures for other captures.
 
-## Returning an owned scalar closure
+## Returning an owned closure
 
 [Calibration example](../examples/stage6/ergonomics/owned_factory.runelle)
 uses the Spell dialect and two scoped buffers. The same factory in
@@ -105,33 +105,63 @@ fn main()->i64 {
 }
 ```
 
-The environment outlives the factory call. The compiler evaluates the
-two arguments once from left to right, then returns both immutable
-`i64` snapshots in declaration order, including unused parameters.
-Each invocation evaluates the input once and passes the two snapshots
-and the input to the same private direct target. No code address, heap
-allocation or borrowed reference crosses the return boundary. Destruction
-is trivial. The two scalar lanes die at the end of the caller's `using`
-scope, including exits through `return`, `?`, `break` and `continue`.
-There is no environment handle to free and no promise of memory erasure.
-Other owners in the scope keep their ordinary cleanup order.
+The environment outlives the factory call. Declare a private, non-generic
+factory before its caller with one to five distinct parameters. Their
+types determine the layout, including unused parameters. Each parameter
+is an immutable `i64`, `u64` or `bool` snapshot, except that the last
+parameter may instead consume a scoped `Handle`. Return one literal with
+one distinct `i64` input and an `i64` result. Use a fresh factory name
+outside methods that does not collide with a type or contextual initializer.
 
-This first profile accepts a private, non-generic factory declared before
-its caller, exactly two distinct `i64` parameters, and a single return of a
-literal with one distinct `i64` input and an `i64` result. The body uses
-ordinary checked expression semantics. Define the factory outside
-methods and use a fresh name that does not collide with a type or
-contextual initializer. The compiler rejects unqualified or indirect
-acquisition, ordinary assignment, forwarding, aliasing, recapture and
-access to the hidden lanes. Only direct calls on the scoped binding
-are available. You can pass a checked byte value as an argument, but
-the buffer itself cannot be captured.
+[Owned sample reader](../examples/stage6/ergonomics/owned_environment.runelle)
+moves a buffer into the closure. A smaller example follows.
 
-The private return uses the same native two-integer register convention
-as the object pair above. It has no external or device ABI. Ordinary
+```runelle
+extern fn r6_free(h:Handle)->i64
+
+fn reader(offset:i64, bytes:Handle)->owned Fn(i64)->i64 {
+  return |i:i64|->i64 { bytes[i] + offset }
+}
+
+fn main()->i64 {
+  using source = "AB" {
+    using read = reader(1, move(source)) {
+      geis read(0) == 66 && read(1) == 67
+    }
+  }
+  return 0
+}
+```
+
+Arguments run once, left to right. A failing `?` before the move still
+unwinds the original owner. The final argument must explicitly move
+the current block's exclusive scalar buffer owner with its cleanup
+on top. End any borrow first. Moving through a branch, past a defer,
+from a record field or from an ordinary Handle variable is rejected.
+The original binding becomes unusable even after the inner block.
+Each invocation borrows the captured buffer read-only. Checked indexing,
+`.len()` and nested shared borrows are allowed. Mutation, recapture,
+raw extraction, retransfer and manual release are rejected.
+
+The caller's `using` block inherits the single registered release. It
+runs once after inner defers on fallthrough, `return`, propagated error,
+`break` or `continue`, even if the closure was never called. Fatal
+process traps do not unwind. Scalar slots expire without a destructor
+or memory erasure guarantee.
+
+The native compiler uses the existing private record convention, one
+or two return registers or a caller-owned result slot for three to five
+lanes. Each direct invocation evaluates its input once and passes the
+environment in declaration order followed by that input. Reserving one
+of six lanes for the result address or invocation input bounds this
+profile. No code address, borrowed reference or heap environment crosses
+the factory boundary. This has no public, device or Wasm ABI.
+
+Only direct calls on the scoped result are available. Assignment,
+forwarding, aliasing and access to hidden lanes are refused. Ordinary
 `Fn` values retain their existing explicit environment management.
-General heap-backed owned captures would require a typed destructor
-and proof of a single owner through joins, forwarding and aliases.
+Multiple owned buffers, aggregate captures and arbitrary escaping
+closure graphs still need ownership proofs across joins and aliases.
 
 ## Closure limits
 

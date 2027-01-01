@@ -2571,6 +2571,13 @@ fn owner_field(b: i64, sym: i64) -> i64 {
 // +6 is the compile-time state: exclusive 0, shared 1, consumed 2.
 // Aliases retain the exact nominal type and vreg. No handle expression
 // or extra allocation is introduced.
+fn consume_owner(owner: i64, src: i64) -> i64 {
+  chk(src >= 0 && owner == src)
+  let b = local_entry(src)
+  chk(get(b + 6) == 0 && get(b + 5) == get(F_CLEAN_SP))
+  return put(b + 6, 2)
+}
+
 fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
   next_tok() expect_ch(40)
   let src = loc_find(expect_ident())
@@ -2588,8 +2595,7 @@ fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
     // Require the current owner's release on top. The successor pops
     // that registration on fallthrough. Both scopes share the same
     // outer watermark, so later defers still unwind normally.
-    chk(owner == src && prev == 0 && get(b + 5) == get(F_CLEAN_SP))
-    put(b + 6, 2)
+    consume_owner(owner, src)
     put(dest + 5, get(F_CLEAN_SP))
     parse_block(id)
   } else {
@@ -2622,9 +2628,12 @@ fn parse_using(owner: i64) -> i64 {
       if fid >= 0 && get(OBJ_FN + fid) > 2 {
         chk(loc_find(expect_ident()) < 0)
         let saved = get(F_LOC_CNT)
-        emit_call_by_fid(fid, -1, 0, 0, -1)
-        bind_scoped(name, get(E_LOC) + 1, 1, get(OBJ_FN + fid))
-        parse_block(-1)
+        emit_call_by_fid(fid, -1, 0, 0, owner)
+        let env = get(E_LOC)
+        bind_scoped(name, env + 1, 1, get(OBJ_FN + fid))
+        // Only the final lane may inherit the source's top cleanup.
+        let last = env + get(local_entry(env) + 6)
+        parse_block(if get(local_entry(last) + 1) == TY_HANDLE { owner } else { -1 })
         put(F_LOC_CNT, saved)
         return 0
       }
@@ -3627,7 +3636,15 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   while token_kind() != 41 {
     chk(acnt < fp_cnt)
     let expected = get(NOMINAL_PARAM + fp_start + acnt)
-    if obj_trait(expected) >= 0 { parse_local_value() } else { parse_expr() }
+    if has_recv < 0 && get(FN_FPARAM_BASE + fp_start + acnt) == TY_HANDLE {
+      chk(short_name(expect_ident()) == 0x6d6f7665)
+      expect_ch(40)
+      let src = loc_find(expect_ident())
+      expect_ch(41)
+      chk(src >= 0 && get(local_entry(src) + 7) == 1 && acnt + 1 == fp_cnt)
+      consume_owner(recv_loc, src)
+      scalar_result(TY_HANDLE, local_vr(src))
+    } else if obj_trait(expected) >= 0 { parse_local_value() } else { parse_expr() }
     let et = expr_type()
     if expected != 0 { chk(expected == et) }
     else if get(OBJ_FN + fid) != 0 { chk(et == get(FN_FPARAM_BASE + fp_start + acnt)) }
@@ -4149,9 +4166,11 @@ fn parse_closure_literal(scoped: i64) -> i64 {
   if scoped < 0 {
     // Snapshot the declared factory parameters, even when unused. Never
     // infer the ownership layout from identifiers in the literal body.
-    chk(get(F_LOC_CNT) == 2)
-    ncaps = add_capture(cb, 0, get(LOC_BASE), save_ty, pc)
-    ncaps = add_capture(cb, ncaps, get(LOC_BASE + 8), save_ty, pc)
+    while ncaps < get(F_LOC_CNT) {
+      let n = add_capture(cb, ncaps, get(local_entry(ncaps)), save_ty, pc)
+      chk(n == ncaps + 1)
+      ncaps = n
+    }
     depth = 0
   }
   while p < sl && depth > 0 {
@@ -4201,7 +4220,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
   put(cb + 2, ncaps)
   let mut env_kind = 0
   if scoped < 0 {
-    chk(ncaps == 2 && pc == 1 && get(TY_ARG_STK_BASE + save_ty) == TY_I64 && rty == TY_I64)
+    chk(pc == 1 && get(TY_ARG_STK_BASE + save_ty) == TY_I64 && rty == TY_I64)
     env_kind = 4
   } else if scoped > 0 {
     chk(get(G_TARGET) < 4 && ncaps == 1 && rty == TY_I64 && pc <= 1)
@@ -4263,14 +4282,14 @@ fn parse_closure_literal(scoped: i64) -> i64 {
   put(cfb + 5, rty)
   put(FN_BODY_OFF_BASE + cfid, body_pos)
   if scoped != 0 {
-    // Keep the generated symbol private. Both lanes are passed by value.
+    // Keep the generated symbol private. All lanes are passed by value.
     put(FN_SYM_HASH_BASE + (csym & 16383), get(FN_NEXT_BASE + cfid))
     put(cfb + 15, 1)
     put(OBJ_FN + cfid, 1)
     let obj = loc_find(get(cb + 4))
     if scoped < 0 {
       put(OBJ_FN + get(F_CUR_FN), cfid + 3)
-      ir_emit(IR_RET2, TY_I64, -1, local_vr(obj), local_vr(loc_find(get(cb + 5))), TY_I64)
+      return_fields(get(F_RET_TY) - TY_STRUCT_BASE, 0, 0)
     } else {
       bind_scoped(scoped, get(local_entry(obj) + 5), pc, cfid + 3)
     }
@@ -4974,11 +4993,17 @@ fn scoped_call(lb: i64) -> i64 {
   let pc = get(lb + 6)
   if pc != 0 { parse_expr() chk(expr_type() == TY_I64) }
   expect_ch(41)
-  let first = local_entry(get(lb + 5))
-  ir_argument(TY_I64, get(first + 3), 0)
-  ir_argument(TY_I64, get(first + 11), 1)
-  if pc != 0 { ir_argument(TY_I64, expr_vr(), 2) }
-  return emit_call_finish(0, get(lb + 7) - 3, pc + 2, TY_I64, -1)
+  let first = get(lb + 5)
+  let count = get(local_entry(first - 1) + 6)
+  chk(count >= 1 && count <= 5)
+  let mut i = 0
+  while i < count {
+    let b = local_entry(first + i)
+    ir_argument(get(b + 1), get(b + 3), i)
+    i = i + 1
+  }
+  if pc != 0 { ir_argument(TY_I64, expr_vr(), count) }
+  return emit_call_finish(0, get(lb + 7) - 3, pc + count, TY_I64, -1)
 }
 
 fn parse_primary() -> i64 {
@@ -5606,10 +5631,12 @@ fn parse_stmt(owner: i64) -> i64 {
 // Explicit returns and the tail of a closure use the same private
 // aggregate ABI. Only an explicit return still has active cleanup edges.
 fn return_record(rty: i64, unwind: i64) -> i64 {
-  let sid = rty - TY_STRUCT_BASE
-  let nf = struct_field_cnt(sid)
   chk(expr_type() == rty && get(E_LOC) >= 0)
-  let lbase = get(E_LOC)
+  return return_fields(rty - TY_STRUCT_BASE, get(E_LOC) + 1, unwind)
+}
+
+fn return_fields(sid: i64, first: i64, unwind: i64) -> i64 {
+  let nf = struct_field_cnt(sid)
   if nf > 2 {
     let sv = get(F_SRET_VR)
     chk(sv >= 0)
@@ -5617,7 +5644,7 @@ fn return_record(rty: i64, unwind: i64) -> i64 {
     let mut fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let fvr = local_vr(lbase + 1 + fi)
+      let fvr = local_vr(first + fi)
       let idx_vr = emit_sret_idx_vr(fi, fty)
       let sc = emit_ptr_bounds_scale(fty)
       ir_emit(IR_MEM_VAL, fty, -1, fvr, 0, 0)
@@ -5627,12 +5654,12 @@ fn return_record(rty: i64, unwind: i64) -> i64 {
     ir_emit(IR_RET, TY_U64, -1, sv, 0, 0)
     return 0
   }
-  let v0 = local_vr(lbase + 1)
+  let v0 = local_vr(first)
   let t0 = struct_field_ty(sid, 0)
   let mut v1 = 0
   let mut t1 = 0
   if nf == 2 {
-    v1 = local_vr(lbase + 2)
+    v1 = local_vr(first + 1)
     t1 = struct_field_ty(sid, 1)
   }
   if unwind != 0 { emit_unwind_all() }
@@ -8957,6 +8984,27 @@ fn parse_impl_body(first_sym: i64) -> i64 {
   return 0
 }
 
+// Private record return. Reserve one of six argument lanes for either
+// the hidden result address or the explicit argument at invocation.
+fn owned_layout(start: i64, count: i64) -> i64 {
+  let sid = get(G_STRUCT_CNT)
+  let first = get(G_SFIELD_CNT)
+  chk(count >= 1 && count <= 5 && sid < 128 && first + count <= 1024)
+  let b = struct_entry(sid)
+  put(b, -1) put(b + 1, first) put(b + 2, count) put(b + 3, 0)
+  let mut i = 0
+  while i < count {
+    let ty = get(FN_SPARAM_BASE + start + i)
+    chk(ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL || (ty == TY_HANDLE && i + 1 == count))
+    let field = SFIELD_BASE + (first + i) * 4
+    put(field, -1) put(field + 1, ty)
+    i = i + 1
+  }
+  put(G_STRUCT_CNT, sid + 1)
+  put(G_SFIELD_CNT, first + count)
+  return TY_STRUCT_BASE + sid
+}
+
 fn owned_result() -> i64 {
   next_tok() // contextual owned
   chk(short_name(expect_ident()) == 0x466e) // Fn
@@ -9031,9 +9079,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     let sym = get(G_TOK_VAL)
     if token_kind() == TK_IDENT && short_name(sym) == 0x6f776e6564 && find_struct(sym) < 0 && find_gstruct(sym) < 0 && parse_type_sym_safe(sym) == 0 {
       owned_result()
-      chk(sp_cnt == 2 && get(FN_SPARAM_BASE + sp_start) == TY_I64 && get(FN_SPARAM_BASE + sp_start + 1) == TY_I64)
-      chk(get(G_SFIELD_CNT) + 2 <= 1024)
-      rty = TY_STRUCT_BASE + struct_add_canon2(-1, -1, TY_I64, -1, TY_I64, 0)
+      rty = owned_layout(sp_start, sp_cnt)
       put(OBJ_FN + fid, 2)
     } else { rty = signature_type(fid) }
   }
@@ -9376,8 +9422,13 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     let cb = CLOS_CAP_BASE + cid * 20
     let mut env_vr = -1
     if get(cb + 3) == 4 {
-      bind_parameter(get(cb + 4), TY_I64, 0)
-      p_idx = bind_parameter(get(cb + 5), TY_I64, 1)
+      while p_idx < get(cb + 2) {
+        let ty = get(cb + 12 + p_idx)
+        let b = local_entry(get(F_LOC_CNT))
+        p_idx = bind_parameter(get(cb + 4 + p_idx), ty, p_idx)
+        // A call borrows its environment. Only the using scope drops it.
+        if ty == TY_HANDLE { put(b + 7, 1) put(b + 6, 1) }
+      }
     } else if get(cb + 3) == 3 {
       p_idx = bind_parameter(get(cb + 4), get(cb + 12), p_idx)
     } else {
