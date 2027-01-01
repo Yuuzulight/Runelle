@@ -84,7 +84,11 @@ jobs:
             check('objects/'+file,digest);
           }
           JS
-          tar -xzf sdl.tar.gz
+          # Git Bash tar cannot materialize these Android-only symlinks on
+          # Windows. Keep the full archive digest check and all regular files.
+          tar -xzf sdl.tar.gz \
+            --exclude='SDL2-2.32.4/android-project-ant/AndroidManifest.xml' \
+            --exclude='SDL2-2.32.4/android-project-ant/src'
       - name: Link with the native SDK and source-built static SDL2
         run: |
           cmake -S examples/stage6/scope -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DOBJECTS=objects/${{ matrix.target }} -DSDL_SOURCE=SDL2-2.32.4
