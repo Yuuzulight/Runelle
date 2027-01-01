@@ -679,6 +679,14 @@ fn main() -> i64 { return f(State::A) }
         'export fn bad(p:CPair) -> i32 { return 1i32 }',
         'export fn bad(x:i64,p:CPair) -> i64 { return x }',
         'export fn bad(p:CPair,x:i64) -> i64 { return x }',
+        'export fn bad(p:CPair,q:CPair,r:CPair) -> i64 { return r.first }',
+        'export fn bad(p:CPair,q:CPair) -> u64 { return 1u64 }',
+        'export fn bad(p:CPair,q:CPair) -> CPair { return q }',
+        'export fn bad(p:CPair,q:CPair,x:i64) -> i64 { return x }',
+        'export fn bad(p:CPair,q:fn(i64)->i64) -> i64 { return q(p.first) }',
+        'struct Other { first:i64,second:i64 } export fn bad(p:CPair,q:Other) -> i64 { return q.first }',
+        'extern fn c_pair(p:CPair,q:CPair) -> i64 '+identity,
+        host+' export fn bad(p:CPair,q:CPair) -> i64 { return c_pair(p,q) }',
         'export fn pair(p:CPair) -> i64 { return p.first }',
         'export fn host_pair(p:CPair) -> i64 { return p.second }',
         'extern fn arbitrary(p:CPair) -> i64 '+identity,
@@ -690,7 +698,12 @@ fn main() -> i64 { return f(State::A) }
         host+' export fn bad(p:CPair) -> i64 { return if false { c_pair(p.first,p.second) } else { 1i64 } }',
       ]) reject(declaration+' '+body);
       reject(declaration+' '+host+' '+identity,false);
-      write(declaration+' '+identity+' export fn answer() -> i64 { return 42i64 }');
+      write(declaration+' '+identity+' export fn answer() -> i64 { return 42i64 } '+
+        'export fn difference(p:CPair,q:CPair) -> i64 { return p.second - q.first }');
+      const desc = path.join(dir,'pair.abi');
+      execFileSync(rc6,[src,'--lib','--c-abi',desc,'-o',path.join(dir,'pair.o')],{env:CLEAN_ENV});
+      assert.deepEqual(fs.readFileSync(desc),Buffer.from(
+        'R6C2\x00\x01\x02\x06first\n\x00\x02answer\n\x02\x02\x06\x06difference\n','ascii'));
       const result=runCli(cmd);
       assert.equal(result.status,0,result.stderr);
       const api=fs.readFileSync(header,'utf8');
@@ -699,7 +712,7 @@ fn main() -> i64 { return f(State::A) }
       assert.doesNotMatch(api,/rn6_host_pair/);
       const caller=path.join(dir,'call.c');
       const exe=path.join(dir,'call');
-      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42; }\n');
+      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42 || rn6_difference(p,p,&n) || n != 49; }\n');
       execFileSync('cc',['-std=c11','-Wall','-Wextra','-Werror',caller,lib,'-o',exe],{env:CLEAN_ENV});
       execFileSync(exe,[],{env:CLEAN_ENV});
     });

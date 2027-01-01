@@ -1,0 +1,23 @@
+spell
+
+extern art r6_free(h:Handle)->i64
+extern art r6_print_i64(n:i64)->i64
+extern art r6_vheap_live_handles()->u64
+
+form Channels { left:Handle, right:Handle }
+
+art mix(gain:i64, samples:Channels)->owned Fn(i64)->i64 {
+  return |i:i64|->i64 { gain * samples.left[i] + samples.right[i] }
+}
+
+art main()->i64 {
+  using input = Channels { right:"CD", left:"AB" } {
+    using preview = borrow(input) { ward preview.left[0] == 65 }
+    using read = mix(2, move(input)) {
+      ward r6_vheap_live_handles() == 2u64
+      r6_print_i64(read(0) + read(1))
+    }
+    ward r6_vheap_live_handles() == 0u64
+  }
+  return 0
+}

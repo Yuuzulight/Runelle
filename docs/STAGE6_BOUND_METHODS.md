@@ -109,8 +109,10 @@ The environment outlives the factory call. Declare a private, non-generic
 factory before its caller with one to five distinct parameters. Their
 types determine the layout, including unused parameters. Each parameter
 is an immutable `i64`, `u64` or `bool` snapshot, except that the last
-parameter may instead consume a scoped `Handle`. Return one literal with
-one distinct `i64` input and an `i64` result. Use a fresh factory name
+parameter may instead consume a scoped `Handle` or a private record
+of one or two scoped buffers. Each field counts toward the five-lane
+limit. Return one literal with one distinct `i64` input and an `i64`
+result. Use a fresh factory name
 outside methods that does not collide with a type or contextual initializer.
 
 [Owned sample reader](../examples/stage6/ergonomics/owned_environment.runelle)
@@ -134,18 +136,26 @@ fn main()->i64 {
 ```
 
 Arguments run once, left to right. A failing `?` before the move still
-unwinds the original owner. The final argument must explicitly move
-the current block's exclusive scalar buffer owner with its cleanup
-on top. End any borrow first. Moving through a branch, past a defer,
+unwinds the original owner. For an owning parameter, explicitly move
+the current block's exclusive owner with its releases on top.
+End any borrow first. Moving through a branch, past a defer,
 from a record field or from an ordinary Handle variable is rejected.
 The original binding becomes unusable even after the inner block.
 Each invocation borrows the captured buffer read-only. Checked indexing,
 `.len()` and nested shared borrows are allowed. Mutation, recapture,
 raw extraction, retransfer and manual release are rejected.
 
-The caller's `using` block inherits the single registered release. It
-runs once after inner defers on fallthrough, `return`, propagated error,
-`break` or `continue`, even if the closure was never called. Fatal
+[Channel mixer](../examples/stage6/ergonomics/owned_channels.runelle)
+takes a complete `Channels` record as the final argument. The compiler
+checks its exact nominal type before forwarding both buffers in field
+declaration order. A same-shaped record of another name is rejected.
+A library can export a scalar wrapper around a private factory. An
+imported or exported record lacks the local ownership contract, so
+it cannot serve as the capture even when its fields match.
+
+The caller's `using` block inherits the existing releases. Each runs
+once in reverse acquisition order after inner defers on fallthrough,
+`return`, propagated error, `break` or `continue`, even if the closure was never called. Fatal
 process traps do not unwind. Scalar slots expire without a destructor
 or memory erasure guarantee.
 
@@ -160,7 +170,7 @@ the factory boundary. This has no public, device or Wasm ABI.
 Only direct calls on the scoped result are available. Assignment,
 forwarding, aliasing and access to hidden lanes are refused. Ordinary
 `Fn` values retain their existing explicit environment management.
-Multiple owned buffers, aggregate captures and arbitrary escaping
+Separately acquired owners, nested aggregate captures and arbitrary escaping
 closure graphs still need ownership proofs across joins and aliases.
 
 ## Closure limits

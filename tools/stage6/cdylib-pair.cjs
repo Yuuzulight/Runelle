@@ -11,6 +11,7 @@ function generate(run, cli, env, dir, target, ext) {
   assert(!fs.existsSync(dest), 'pair staging must not link');
   const header = fs.readFileSync(path.join(dir, 'pairdemo.h'), 'utf8');
   assert.match(header, /int32_t rn6_combine\(rn6_pair a0, int64_t \*out\)/);
+  assert.match(header, /int32_t rn6_determinant\(rn6_pair a0, rn6_pair a1, int64_t \*out\)/);
   assert.match(header, /int64_t rn6_host_pair\(rn6_pair value\)/);
   assert.doesNotMatch(header, /\bc_pair\b|\br6i_|\br6_abort\b/);
   assert(fs.statSync(dest + '.c').size > 0);
@@ -48,6 +49,7 @@ function verify(run, dir, tmp, ext) {
     run('c++', ['-std=c++17', ...flags, 'pair-cpp.cpp', './' + lib, '-o', 'pair-cpp']);
     symbols = run('nm', apple ? ['-gU', lib] : ['-D', '--defined-only', lib]);
   }
+  assert.match(symbols, /\b_?rn6_determinant\b/);
   assert.match(symbols, /\b_?rn6_combine\b/);
   assert.doesNotMatch(symbols, /\b_?(?:c_pair\b|rn6_host_pair\b|r6_abort\b|r6i_)/);
   for (const caller of ['pair-c', 'pair-cpp']) {
