@@ -410,7 +410,7 @@ const ESC_H_BASE: i64 = 1644000         // 256 * 8
 const TY_ARG_STK_BASE: i64 = 1646200    // 512 type-arg stack slots
 const IR_TMP_BASE: i64 = 1700000        // 16384 * 6 = 98304 rewrite buffer
 const ESC_USE_BASE: i64 = 1800000       // 16384 scratch flags
-const FN_LEAF_BASE: i64 = 1820000       // MAX_FN checked binary leaf opcodes
+const FN_LEAF_BASE: i64 = 1821000       // MAX_FN checked binary leaf opcodes
 const MAX_IR: i64 = 16384
 const MAX_VR: i64 = 8192
 const MAX_LOC: i64 = 2048
