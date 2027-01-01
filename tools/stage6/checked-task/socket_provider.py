@@ -31,9 +31,9 @@ def build(work, kit, env):
 
     run(sys.executable, '-I', HERE/'compiler.py', kit/'bin/rc6_3', work/'compiler2', '--socket')
     compiler = work/'compiler2/rc2'
-    pin(compiler, '9853b7dfbc0b51f483d08be0d3eff3946f9cc46858c761e7596dbb6a4a00785c')
+    pin(compiler, '2ce4b607037230a1be76e60ad6fda17696d84fa211073682a4fc840f68358100')
     for i in range(3):
-        pin(work/f'compiler2/{i}.o', 'fbb548bcb5e2e2d1f1a39a4b4831500e7c49613115dc5c17022cc9fee01abab5')
+        pin(work/f'compiler2/{i}.o', 'f9e4661813bdc025f47a2991e44c08370ef7204251e3e4981ee2edefb783ba51')
     shutil.copy(compiler, out/'rc6-task')
     for suffix in ('o','rmi','runelle'):
         name = 'reactor.'+suffix
@@ -57,6 +57,7 @@ def build(work, kit, env):
                 abi='sysv-x64', module='s6_owned_socket_v2', declarations=declarations,
                 roles=['task_step','task_cleanup'], context='scalar-snapshot-v1',
                 ownership='single-fresh-loopback-udp', wait='synchronous-disarm-v1',
+                forwarding='local-linear-handle-return-v1', maxForwarders=8,
                 admission='negative caller drop, nonnegative frame drop',
                 linker='--wrap=loop_add_socket_v2',
                 inputs={p.name:digest(p) for p in [*inputs,HERE/'consume.c',work/'compiler2/compiler.runelle']},

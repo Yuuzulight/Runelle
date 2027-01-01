@@ -17,10 +17,22 @@ def invoke(*args, expected=0):
     return p
 
 
-def change(old,new):
-    if good.count(old) != 1:
+forward = (here/'forwarding.runelle').read_text()
+
+
+def chain(n):
+    extra = ''
+    previous = 'Route'
+    for i in range(2,n):
+        extra += f'fn Hop{i}(a:Handle)->Handle {{ return {previous}(a) }}\n'
+        previous = f'Hop{i}'
+    return forward.replace('fn main',extra+'fn main').replace('Route(owner)',previous+'(owner)')
+
+
+def change(old,new,source=good):
+    if source.count(old) != 1:
         raise ValueError(old)
-    return good.replace(old,new)
+    return source.replace(old,new)
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -37,6 +49,11 @@ with tempfile.TemporaryDirectory() as td:
         (change('let status =','cancel(tok) let status ='),255),
         (change('2,2)','2,1)').replace('owner,5000','owner,50'),254),
         (good.replace('advance','resumeStep').replace('finish','retire'),0),
+        (forward,0),
+        (forward.replace('let owner =','cancel(tok) let owner ='),90),
+        (forward.replace('let status =','cancel(tok) let status ='),255),
+        (forward.replace('finish,65','finish,66'),23),
+        (chain(8),0),
     ]
     shutil.copyfile(profile/'rc6-task',root/'compiler')
     (root/'compiler').chmod(0o500)
@@ -56,11 +73,12 @@ with tempfile.TemporaryDirectory() as td:
         invoke(*link,'-o','reference')
         if (root/'reference').read_bytes()!=exe.read_bytes():
             raise AssertionError('link mismatch')
-        invoke(*link,here/'client-observe.c','-Wl,--wrap=close,--wrap=task_status','-o','observe')
+        invoke(*link,here/'client-observe.c','-Wl,--wrap=close,--wrap=task_status,--wrap=open_udp_local_v2',
+               '-Wl,--wrap=r6_net_rekey_exclusive_v2,--wrap=r6_net_drop_owned_v2','-o','observe')
         p = invoke(root/'observe',expected=expected)
         if p.stdout != (b'1 0\n' if expected==90 else b'1 1\n'):
             raise AssertionError((i,p.stdout))
-    print('PASS',len(clients),'check/run/build and byte replays, 6 closes, 5 terminal cleanups')
+    print('PASS',len(clients),'check/run/build and byte replays, 11 token drops and closes, 9 terminal cleanups')
     changes = [
         ('open_udp_local_v2()', 'scope'),
         ('let owner','let mut owner'),
@@ -91,6 +109,36 @@ with tempfile.TemporaryDirectory() as td:
         p = invoke(cli,'check',src,*selector,expected=2)
         if b'checked-task-socket-v2: admission refused' not in p.stderr:
             raise AssertionError(new)
+    invalid = [
+        ('x:Handle','x:i64'),
+        ('x:Handle)->Handle','x:Handle)->i64'),
+        ('x:Handle','x:Handle,y:Handle'),
+        ('return x','return open_udp_local_v2()'),
+        ('return x','return Relay(x)'),
+        ('return x','let alias = x return x'),
+        ('return x','r6_net_drop_owned_v2(x) return x'),
+        ('return Relay(packet)','return Relay(owner)'),
+        ('return Relay(packet)','return Route(packet)'),
+        ('return Relay(packet)','Relay(packet) return packet'),
+        ('return Relay(packet)','return Relay(Relay(packet))'),
+        ('fn Route','fn Relay'),
+        ('fn Route','fn finish'),
+        ('Route(owner)','Route(scope)'),
+        ('Route(owner)','Relay(owner)'),
+        ('Route(owner)','Route(owner) let alias = Route(owner)'),
+        ('let routed = Route(owner)','Route(owner)'),
+        ('let routed = Route(owner)','return 90'),
+        ('65,routed','65,owner'),
+        ('65,routed','i64(u64(owner)),routed'),
+        ('if idx < 0 {','if idx < 0 { r6_net_drop_owned_v2(routed)'),
+        ('let status =','Route(routed) let status ='),
+    ]
+    for client in [change(a,b,forward) for a,b in invalid] + [chain(9)]:
+        src.write_text(client)
+        p = invoke(cli,'check',src,*selector,expected=2)
+        if b'checked-task-socket-v2: admission refused' not in p.stderr:
+            raise AssertionError(client)
+    print('REFUSED',len(invalid)+1,'forwarding violations')
     src.write_text(good)
     invoke(cli,'check',src,'--task-profile','checked-task-v1',expected=2)
     invoke(cli,'check',here.parent/'positive.runelle',*selector,expected=2)

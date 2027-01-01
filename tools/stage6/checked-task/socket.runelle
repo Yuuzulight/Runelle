@@ -5,6 +5,43 @@ fn tv_drain(code:i64)->i64 {
   tv_kw(KW_RETURN) chk(tv_num(code)==code) expect_ch(125)
   return 0
 }
+// The first local helper returns its argument. Each subsequent helper
+// returns the preceding helper's result on exactly that argument. Hence
+// every call is total, acyclic, and preserves the one incoming obligation.
+fn tv_helpers(step:i64,clean:i64)->i64 {
+  let ids = r6_alloc(64u64)
+  let mut count = 0
+  let mut prev = -1
+  while 1 {
+    tv_kw(KW_FN)
+    let id = expect_ident()
+    if id==tv_id("main") { break }
+    chk(count<8 && find_fn(id)<0 && id!=step && id!=clean)
+    // Uppercase initial separates helper symbols from main's fixed locals,
+    // builtins and the provider's lowercase operation names.
+    let initial = r6_get8(geth(H_POOL),get(sym_entry(id)))
+    chk(initial>=65 && initial<=90)
+    let mut j = 0
+    while j<count {
+      chk(r6_get64(ids,u64(j))!=id)
+      j = j+1
+    }
+    r6_set64(ids,u64(count),id)
+    count = count+1
+    expect_ch(40)
+    let arg = expect_ident()
+    chk(arg!=prev && arg!=id && find_fn(arg)<0)
+    expect_ch(58) tv_name("Handle") expect_ch(41) expect_ch(OP_ARROW)
+    tv_name("Handle") expect_ch(123) tv_kw(KW_RETURN)
+    if prev>=0 { chk(expect_ident()==prev) expect_ch(40) }
+    chk(expect_ident()==arg)
+    if prev>=0 { expect_ch(41) }
+    expect_ch(125)
+    prev = id
+  }
+  r6_free(ids)
+  return prev
+}
 fn tv_check()->i64 {
   chk(get(G_SLEN)<=32768 && get(G_IMP_RMI_CNT)==2 && current_target()==0)
   put(G_POS,0) next_tok()
@@ -15,7 +52,8 @@ fn tv_check()->i64 {
   tv_offset() tv_name("task_cleanup")
   let clean = tv_role(1)
   chk(step!=clean)
-  tv_kw(KW_FN) tv_name("main") expect_ch(40) tv_signature()
+  let helper = tv_helpers(step,clean)
+  expect_ch(40) tv_signature()
   tv_bind("tok") tv_name("cancel_new") expect_ch(40) expect_ch(41)
   tv_bind("scope") tv_name("loop_new") expect_ch(40) tv_name("tok") expect_ch(44)
   chk(tv_num(60000)>0) expect_ch(44) chk(tv_num(1)==1) expect_ch(41)
@@ -24,10 +62,17 @@ fn tv_check()->i64 {
   if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
   tv_bind("owner") tv_offset() tv_name("open_udp_local_v2") expect_ch(40) expect_ch(41)
   tv_kw(KW_IF) tv_unary("u64","owner") expect_ch(OP_EQEQ) tv_num(0) tv_drain(92)
+  let mut live = tv_id("owner")
+  if helper>=0 {
+    tv_bind("routed")
+    chk(expect_ident()==helper) tv_loan(live) expect_ch(41)
+    live = tv_id("routed")
+    chk(step!=live && clean!=live)
+  }
   tv_bind("idx") tv_offset() tv_name("loop_add_socket_v2") expect_ch(40)
   tv_name("scope") expect_ch(44) chk(expect_ident()==step) expect_ch(44)
   chk(expect_ident()==clean) expect_ch(44) tv_signed() expect_ch(44)
-  tv_name("owner") expect_ch(44) chk(tv_num(60000)>0) expect_ch(41)
+  chk(expect_ident()==live) expect_ch(44) chk(tv_num(60000)>0) expect_ch(41)
   tv_kw(KW_IF) tv_name("idx") expect_ch(60) tv_num(0) tv_drain(90)
   if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
   tv_bind("status") tv_unary("loop_run","scope")
