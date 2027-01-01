@@ -1,0 +1,159 @@
+program
+import s6_thread
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_get8(h: Handle, i: u64) -> i64
+extern fn r6_set8(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_net_begin(ms: i64, cancel: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_tcp_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tcp_send(sock: Handle, data: Handle) -> i64
+extern fn r6_tcp_recv(sock: Handle, limit: i64) -> Handle
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_atomic_new(v: i64) -> Handle
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_clock_ns() -> u64
+
+fn number(idx: i64) -> i64 {
+  let digits = r6_argv(idx)
+  geis r6_len(digits) > 0u64 && r6_len(digits) <= 5u64
+  let mut i = 0u64
+  let mut x = 0i64
+  while i < r6_len(digits) {
+    let b = r6_get8(digits,i)
+    geis b >= 48 && b <= 57
+    x = x * 10 + b - 48
+    i = i + 1u64
+  }
+  r6_free(digits)
+  return x
+}
+
+fn receive(sock: Handle) -> i64 {
+  let reply = r6_tcp_recv(sock,1)
+  geis u64(reply) != 0u64 && r6_len(reply) == 1u64
+  let value = r6_get8(reply,0u64)
+  r6_free(reply)
+  return value
+}
+
+fn worker(arg: i64) -> i64 {
+  let ctx = Handle(u64(arg))
+  let id = r6_get64(ctx,0u64)
+  let mode = r6_get64(ctx,2u64)
+  let token = u64(r6_get64(ctx,3u64))
+  geis r6_net_begin(3000,token) == 0
+  let host: Handle = "127.0.0.1"
+  let sock = r6_tcp_connect(host,r6_get64(ctx,1u64))
+  r6_free(host)
+  geis u64(sock) != 0u64
+  let msg = r6_alloc(1u64)
+  r6_set8(msg,0u64,id)
+  geis r6_tcp_send(sock,msg) == 1
+  geis receive(sock) == 255
+  if mode != 0 {
+    r6_atomic_store(Handle(u64(r6_get64(ctx,4u64))),1)
+    let blocked = r6_tcp_recv(sock,1)
+    geis u64(blocked) == 0u64
+    geis r6_net_end() == 2
+    geis r6_net_close(sock) == 0
+    r6_free(msg)
+    return -1
+  }
+  let mut checksum = id
+  let mut seq = 0i64
+  while seq < 3 {
+    let begin = r6_clock_ns()
+    let value = id + 64 * seq
+    r6_set8(msg,0u64,value)
+    geis r6_tcp_send(sock,msg) == 1
+    let result = receive(sock)
+    geis result == (value ^ 165)
+    let mut j = 0i64
+    while j < 64 {
+      checksum = (checksum * 31 + result + j) % 1000003
+      j = j + 1
+    }
+    r6_set64(ctx,u64(5 + seq),i64(r6_clock_ns() - begin))
+    seq = seq + 1
+  }
+  geis r6_net_end() == 0
+  geis r6_net_close(sock) == 0
+  r6_free(msg)
+  return checksum
+}
+
+fn main() -> i64 {
+  if r6_argc() == 1 { return 0 }
+  geis r6_argc() == 4
+  let port = number(1)
+  let n = number(2)
+  let mode = number(3)
+  geis port > 0 && port <= 65535 && n > 0 && n <= 64
+  geis mode == 0 || (mode == 1 && n == 1)
+  let rows = r6_alloc(u64(n) * 8u64)
+  let mut i = 0i64
+  let begin = r6_clock_ns()
+  while i < n {
+    let ctx = r6_alloc(80u64)
+    r6_set64(rows,u64(i),i64(u64(ctx)))
+    r6_set64(ctx,0u64,i)
+    r6_set64(ctx,1u64,port)
+    r6_set64(ctx,2u64,mode)
+    r6_set64(ctx,3u64,0)
+    if mode == 1 {
+      r6_set64(ctx,3u64,i64(u64(r6_atomic_new(0))))
+      r6_set64(ctx,4u64,i64(u64(r6_atomic_new(0))))
+    }
+    let th = thread_spawn(worker,i64(u64(ctx)))
+    r6_set64(ctx,8u64,i64(u64(th)))
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    let ctx = Handle(u64(r6_get64(rows,u64(i))))
+    if mode == 1 {
+      let ready = Handle(u64(r6_get64(ctx,4u64)))
+      while r6_atomic_load(ready) == 0 {
+        geis r6_clock_ns() - begin < 2000000000u64
+        sleep_ms(1)
+      }
+      sleep_ms(15)
+      r6_atomic_store(Handle(u64(r6_get64(ctx,3u64))),1)
+    }
+    let answer = thread_join(Handle(u64(r6_get64(ctx,8u64))))
+    r6_set64(ctx,9u64,answer)
+    if mode == 1 {
+      r6_atomic_free(Handle(u64(r6_get64(ctx,3u64))))
+      r6_atomic_free(Handle(u64(r6_get64(ctx,4u64))))
+    }
+    i = i + 1
+  }
+  r6_print_i64(i64(r6_clock_ns() - begin))
+  i = 0
+  while i < n {
+    let ctx = Handle(u64(r6_get64(rows,u64(i))))
+    r6_print_i64(r6_get64(ctx,0u64))
+    r6_print_i64(r6_get64(ctx,9u64))
+    if mode == 0 {
+      r6_print_i64(r6_get64(ctx,5u64))
+      r6_print_i64(r6_get64(ctx,6u64))
+      r6_print_i64(r6_get64(ctx,7u64))
+    }
+    r6_free(ctx)
+    i = i + 1
+  }
+  r6_free(rows)
+  geis r6_vheap_live_handles() == 0u64
+  return 0
+}
