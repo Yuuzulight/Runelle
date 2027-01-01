@@ -7,6 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 const {bootstrapRc6, makePoisonEnv, extractTextSection} = require('../ci/stage6-cross-verify');
+const pair = require('./cdylib-pair.cjs');
 const targets = {
   'x64-elf': ['linux', 'x64', 'so'],
   'arm64-elf': ['linux', 'arm64', 'so'],
@@ -31,7 +32,7 @@ function generate() {
   const schema = path.join(__dirname,'cdylib-records.json');
   const fixture = path.join(__dirname,'cdylib-case.runelle');
   const objects = {};
-  let header;
+  let header, pairHeader;
   for (const [name,[,,ext]] of Object.entries(targets)) {
     const dir = path.resolve(root,name);
     const dest = path.join(dir,'sample.'+ext);
@@ -52,6 +53,9 @@ function generate() {
     else if (name === 'arm64-macho') assert.equal(data.readUInt32LE(0),0xfeedfacf);
     else assert.equal(data.readUInt16LE(18),name === 'arm64-elf' ? 183 : 62);
     console.log(name, data.length, 'object bytes');
+    const pairApi = pair.generate(run,cli,buildEnv,dir,name,ext);
+    pairHeader ??= pairApi;
+    assert.equal(pairApi,pairHeader);
   }
   assert.deepEqual(extractTextSection('arm64-elf',objects['arm64-elf']),
     extractTextSection('arm64-macho',objects['arm64-macho']));
@@ -89,6 +93,7 @@ function verify() {
   const result = run(path.join(tmp,platform === 'win32' ? 'call.exe' : 'call'),[]).trim();
   assert.equal(result,'cdylib native call OK');
   console.log(target,result);
+  pair.verify(run,path.join(root,target),tmp,ext);
 }
 try {
   if (mode === 'generate' && root && !target) generate();
