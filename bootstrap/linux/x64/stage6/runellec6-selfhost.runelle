@@ -775,7 +775,7 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
       let r = D_ROW + (row - 1) * 4
       let start = get(G_OUT_LEN)
       put(b + 3, start - sites)
-      out_32(0) out_32(0)
+      out_zeros(8)
       debug_name(get(r + 3)) out_b(32) location(get(r + 1), get(r + 2)) out_b(10)
       unit_length(start + 4)
     }
@@ -1066,9 +1066,7 @@ fn out_64s(v: i64) -> i64 {
   return out_32(0)
 }
 fn out_pad8(n: i64) -> i64 {
-  let mut p = (8 - (n & 7)) & 7
-  while p > 0 { out_b(0) p = p - 1 }
-  return 0
+  return out_zeros((8 - (n & 7)) & 7)
 }
 fn align8(n: i64) -> i64 { return n + ((8 - (n & 7)) & 7) }
 fn align16(n: i64) -> i64 { return n + ((16 - (n & 15)) & 15) }
@@ -1105,18 +1103,7 @@ fn rmi_uint(v: i64) -> i64 {
 
 fn st_b(b: i64) -> i64 { return buf_push(H_STRTAB, CAP_STRTAB, G_STRTAB_LEN, b) }
 fn st_add_sym(sym: i64) -> i64 {
-  let off = get(G_STRTAB_LEN)
-  let sb = SYM_BASE + sym * 4
-  let poff = get(sb)
-  let slen = get(sb + 1)
-  let hp = geth(H_POOL)
-  let mut i = 0
-  while i < slen {
-    st_b(r6_get8(hp, poff + i))
-    i = i + 1
-  }
-  st_b(0)
-  return off
+  return st_add_sym_us(sym, 0)
 }
 
 fn add_reloc(off: i64, rtype: i64, target: i64, addend: i64) -> i64 {
@@ -10515,14 +10502,26 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
 // 13b. Cross-OS Object Emitters (Win64 PE/COFF, ARM64 ELF64, ARM64 Mach-O)
 // ============================================================================
 
+// Preserve the byte-at-a-time output bounds checks across all writers.
+fn out_slice(h: Handle, start: i64, end: i64) -> i64 {
+  let mut i = start
+  while i < end { out_b(r6_get8(h, i)) i = i + 1 }
+  return 0
+}
 fn out_zeros(n: i64) -> i64 {
   let mut i = 0
   while i < n { out_b(0) i = i + 1 }
   return 0
 }
 fn out_pad4(n: i64) -> i64 {
-  let mut p = (4 - (n & 3)) & 3
-  while p > 0 { out_b(0) p = p - 1 }
+  return out_zeros((4 - (n & 3)) & 3)
+}
+// Same NUL-terminated entry name for COFF, Mach-O and ELF.
+// The Mach-O caller emits its leading underscore separately.
+fn st_entry() -> i64 {
+  st_b(114) st_b(117) st_b(110) st_b(101) st_b(108) st_b(108) st_b(101) st_b(95)
+  st_b(115) st_b(116) st_b(97) st_b(103) st_b(101) st_b(54) st_b(95) st_b(101)
+  st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
   return 0
 }
 fn st_add_sym_us(sym: i64, lead_us: i64) -> i64 {
@@ -10648,7 +10647,7 @@ fn codeview(header: i64) -> i64 {
   let symtab = get(G_OUT_LEN)
   put(G_OUT_LEN, header)
   ob(8, 0x532467756265642e) // ".debug$S"
-  out_32(0) out_32(0) out_32(reloc - base) out_32(base)
+  out_zeros(8) out_32(reloc - base) out_32(base)
   out_32(if rel != 0 { reloc } else { 0 }) out_32(0)
   out_16(rel * 2) out_16(0) out_32(0x42300040)
   put(G_OUT_LEN, 8) out_32(symtab)
@@ -10671,9 +10670,7 @@ fn build_coff_obj(c_abi: i64) -> i64 {
   // Strtab offset 4: "runelle_stage6_entry\0"
   let entry_off = 4
   let hs = geth(H_STRTAB)
-  st_b(114) st_b(117) st_b(110) st_b(101) st_b(108) st_b(108) st_b(101) st_b(95)
-  st_b(115) st_b(116) st_b(97) st_b(103) st_b(101) st_b(54) st_b(95) st_b(101)
-  st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
+  st_entry()
   let has_entry = (get(G_LIB_MODE) == 0 && get(G_MAIN_FN) >= 0)
   let tlen = get(G_TEXT_LEN)
   let rlen = get(G_RODATA_LEN)
@@ -10742,24 +10739,22 @@ fn build_coff_obj(c_abi: i64) -> i64 {
   out_16(0x8664) out_16(nsecs) out_32(0) out_32(symtab_off) out_32(nsyms) out_16(0) out_16(0)
   // .text header
   ob(5, 0x747865742e) out_zeros(3) // .text
-  out_32(0) out_32(0) out_32(tlen) out_32(text_off)
+  out_zeros(8) out_32(tlen) out_32(text_off)
   out_32(if rcnt > 0 { reloc_off } else { 0 }) out_32(0)
   out_16(rcnt) out_16(0) out_32(0x60500020)
   // .rdata header
   if has_rd != 0 {
     ob(6, 0x61746164722e) out_zeros(2) // .rdata
-    out_32(0) out_32(0) out_32(rlen) out_32(rdata_off)
-    out_32(0) out_32(0) out_16(0) out_16(0) out_32(0x40400040)
+    out_zeros(8) out_32(rlen) out_32(rdata_off)
+    out_zeros(8) out_16(0) out_16(0) out_32(0x40400040)
   }
   if get(D_DEBUG) != 0 { out_zeros(40) }
   let ht = geth(H_TEXT)
-  i = 0
-  while i < tlen { out_b(r6_get8(ht, i)) i = i + 1 }
+  out_slice(ht, 0, tlen)
   out_pad4(tlen)
   if has_rd != 0 {
     let hr = geth(H_RODATA)
-    i = 0
-    while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
+    out_slice(hr, 0, rlen)
     out_pad4(rlen)
   }
   i = 0
@@ -10815,8 +10810,7 @@ fn build_coff_obj(c_abi: i64) -> i64 {
   }
   let stlen = get(G_STRTAB_LEN)
   out_32(stlen)
-  i = 4
-  while i < stlen { out_b(r6_get8(hs, i)) i = i + 1 }
+  out_slice(hs, 4, stlen)
   return 0
 }
 
@@ -10884,9 +10878,8 @@ fn build_macho_arm64_obj(c_abi: i64) -> i64 {
   put(G_OUT_LEN, 0)
   st_b(0)
   let entry_off = get(G_STRTAB_LEN)
-  st_b(95) st_b(114) st_b(117) st_b(110) st_b(101) st_b(108) st_b(108) st_b(101) st_b(95)
-  st_b(115) st_b(116) st_b(97) st_b(103) st_b(101) st_b(54) st_b(95) st_b(101)
-  st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
+  st_b(95)
+  st_entry()
   // Collect unique ro_off local symbols (keeps .text words 100% identical to arm64-elf!)
   let mut nlocal = 0
   let mut i = 0
@@ -10982,27 +10975,24 @@ fn build_macho_arm64_obj(c_abi: i64) -> i64 {
   out_32(0x19) out_32(seg_cmd_sz) out_zeros(16) out_64u(0) out_64u(seg_size) out_64u(data_off) out_64u(seg_size) out_32(7) out_32(5) out_32(nsects) out_32(0)
   ob(6, 0x747865745f5f) out_zeros(10) // __text
   ob(6, 0x545845545f5f) out_zeros(10) // __TEXT
-  out_64u(0) out_64u(tlen) out_32(data_off) out_32(2) out_32(if rcnt > 0 { reloc_off } else { 0 }) out_32(rcnt) out_32(0x80000400) out_32(0) out_32(0) out_32(0)
+  out_64u(0) out_64u(tlen) out_32(data_off) out_32(2) out_32(if rcnt > 0 { reloc_off } else { 0 }) out_32(rcnt) out_32(0x80000400) out_zeros(12)
   if has_ro != 0 {
     ob(7, 0x74736e6f635f5f) out_zeros(9) // __const
     ob(6, 0x545845545f5f) out_zeros(10) // __TEXT
-    out_64u(text_aligned) out_64u(rlen) out_32(data_off + text_aligned) out_32(3) out_32(0) out_32(0) out_32(0) out_32(0) out_32(0) out_32(0)
+    out_64u(text_aligned) out_64u(rlen) out_32(data_off + text_aligned) out_32(3) out_zeros(24)
   }
   if get(D_DEBUG) != 0 { out_zeros(320) }
-  out_32(0x32) out_32(24) out_32(1) out_32(0x000b0000) out_32(0) out_32(0) // LC_BUILD_VERSION
+  out_32(0x32) out_32(24) out_32(1) out_32(0x000b0000) out_zeros(8) // LC_BUILD_VERSION
   out_32(0x02) out_32(24) out_32(sym_off) out_32(nsyms) out_32(str_off) out_32(str_size) // LC_SYMTAB
   out_32(0x0b) out_32(80) out_32(0) out_32(nlocal) out_32(nlocal) out_32(nextdef + g_cnt) out_32(nlocal + nextdef + g_cnt) out_32(nundef) // LC_DYSYMTAB
-  i = 0
-  while i < 12 { out_32(0) i = i + 1 }
+  out_zeros(48)
 
   let ht = geth(H_TEXT)
-  i = 0
-  while i < tlen { out_b(r6_get8(ht, i)) i = i + 1 }
+  out_slice(ht, 0, tlen)
   out_pad8(tlen)
   if has_ro != 0 {
     let hr = geth(H_RODATA)
-    i = 0
-    while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
+    out_slice(hr, 0, rlen)
     out_pad8(rlen)
   }
   if get(D_DEBUG) != 0 {
@@ -11060,8 +11050,7 @@ fn build_macho_arm64_obj(c_abi: i64) -> i64 {
   }
   let hs = geth(H_STRTAB)
   let stlen = get(G_STRTAB_LEN)
-  i = 0
-  while i < stlen { out_b(r6_get8(hs, i)) i = i + 1 }
+  out_slice(hs, 0, stlen)
   out_pad8(stlen)
   return 0
 }
@@ -11072,9 +11061,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   st_b(0)
   // Entry symbol at strtab offset 1: "runelle_stage6_entry"
   let entry_off = get(G_STRTAB_LEN)
-  st_b(114) st_b(117) st_b(110) st_b(101) st_b(108) st_b(108) st_b(101) st_b(95)
-  st_b(115) st_b(116) st_b(97) st_b(103) st_b(101) st_b(54) st_b(95) st_b(101)
-  st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
+  st_entry()
 
   let debug = get(D_DEBUG)
   let locals = 3 + debug * 4
@@ -11124,7 +11111,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   // Elf64_Ehdr
   out_32(1179403647) // \x7fELF
   ob(4, 0x10102)
-  out_32(0) out_32(0)
+  out_zeros(8)
   out_16(1) out_16(if is_arm64 != 0 { 183 } else { 62 })
   out_32(1)
   out_64u(0) out_64u(0)
@@ -11148,14 +11135,12 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   if debug != 0 { while get(G_OUT_LEN) < text_off { out_b(0) } }
   // .text + pad8
   let ht = geth(H_TEXT)
-  i = 0
-  while i < tlen { out_b(r6_get8(ht, i)) i = i + 1 }
+  out_slice(ht, 0, tlen)
   out_pad8(tlen)
 
   // .rodata + pad8
   let hr = geth(H_RODATA)
-  i = 0
-  while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
+  out_slice(hr, 0, rlen)
   out_pad8(rlen)
 
   // Local section symbols precede globals, including the two debug targets.
@@ -11183,8 +11168,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
 
   // .strtab + pad8
   let hs = geth(H_STRTAB)
-  i = 0
-  while i < stlen { out_b(r6_get8(hs, i)) i = i + 1 }
+  out_slice(hs, 0, stlen)
   out_pad8(stlen)
 
   // .shstrtab (68 bytes) + pad8
@@ -11256,7 +11240,7 @@ fn build_elf64_static_exe() -> i64 {
   // Elf64_Ehdr (64 bytes)
   out_32(1179403647) // \x7fELF
   ob(4, 0x10102)
-  out_32(0) out_32(0)
+  out_zeros(8)
   out_16(2) out_16(62) // ET_EXEC, EM_X86_64
   out_32(1)
   out_64u(0x400100) // e_entry
@@ -11279,13 +11263,11 @@ fn build_elf64_static_exe() -> i64 {
   while get(G_OUT_LEN) < 0x100 { out_b(0) }
   // .text + align8
   let ht = geth(H_TEXT)
-  i = 0
-  while i < tlen { out_b(r6_get8(ht, i)) i = i + 1 }
+  out_slice(ht, 0, tlen)
   while get(G_OUT_LEN) < ro_text_off { out_b(0) }
   // .rodata
   let hr = geth(H_RODATA)
-  i = 0
-  while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
+  out_slice(hr, 0, rlen)
   return 0
 }
 
