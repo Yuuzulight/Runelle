@@ -324,7 +324,7 @@ const SYM_HASH_BASE: i64 = 4096         // 65536 buckets
 const SYM_BASE: i64 = 69632             // 32768 * 4 = 131072
 const CONST_BASE: i64 = 200704          // 16384 * 4 = 65536 (lo, hi, ro_off, kind)
 const STRUCT_BASE: i64 = 266240         // 128 * 4 (sym, field_start, field_cnt, exported)
-const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, ty, 0, 0)
+const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, leaf_ty, child_ty, 0)
 const FN_BASE: i64 = 270848             // 8192 * 16 = 131072
 // FN fields: +0 sym, +1 defined, +2 extern, +3 exported, +4 imported_rmi, +5 ret_ty,
 //            +6 flat_pstart, +7 flat_pcnt, +8 src_pstart, +9 src_pcnt, +10 code_off,
@@ -377,9 +377,6 @@ const BIG_REM_BASE: i64 = 1340512       // 256 bytes (2048 bits)
 const BIG_TMP_BASE: i64 = 1340768       // 256 bytes (2048 bits)
 const FDEC_DIG_BASE: i64 = 1341024      // 128 decimal digits
 
-// Struct constructor temp scratch
-const CTOR_VR_BASE: i64 = 1342000       // 16
-const CTOR_SET_BASE: i64 = 1342032      // 16
 const FN_SYM_HASH_BASE: i64 = 1344000   // 16384 buckets
 const FN_NEXT_BASE: i64 = 1361000       // 8192
 const FN_BODY_OFF_BASE: i64 = 1370000   // 8192
@@ -1404,6 +1401,23 @@ fn struct_field_sym(sid: i64, fi: i64) -> i64 {
 fn struct_field_ty(sid: i64, fi: i64) -> i64 {
   return get(SFIELD_BASE + (get(STRUCT_BASE + sid * 4 + 1) + fi) * 4 + 1)
 }
+// A nested field occupies a contiguous run of scalar lanes. Only the first
+// has a source name and a nominal child type. All ABI passes see scalar lanes.
+fn child_type(sid: i64, fi: i64) -> i64 {
+  return get(SFIELD_BASE + (get(STRUCT_BASE + sid * 4 + 1) + fi) * 4 + 2)
+}
+fn nested_type(ty: i64) -> i64 {
+  if ty_is_struct(ty) == 0 { return 0 }
+  let sid = ty - TY_STRUCT_BASE
+  let mut i = 0
+  while i < struct_field_cnt(sid) {
+    if child_type(sid, i) != 0 { return ty }
+    i = i + 1
+  }
+  return 0
+}
+const NOMINAL_PARAM: i64 = 1840000 // 65536, indexed by flat parameter offset
+
 fn find_struct_field(sid: i64, fsym: i64) -> i64 {
   let cnt = struct_field_cnt(sid)
   let mut i = 0
@@ -1814,7 +1828,9 @@ fn intern_fnsig_from_fn(fid: i64) -> i64 {
   chk(save + 8 <= 512)
   put(G_TY_STK_SP, save + 8)
   let mut k = 0
+  chk(nested_type(rty) == 0)
   while k < fp_cnt && k < 8 {
+    chk(nested_type(get(NOMINAL_PARAM + fp_start + k)) == 0)
     put(TY_ARG_STK_BASE + save + k, get(FN_FPARAM_BASE + fp_start + k))
     k = k + 1
   }
@@ -2698,37 +2714,65 @@ fn coerce_vr(vr: i64, from_ty: i64, to_ty: i64) -> i64 {
 // Forward recursive-descent helpers:
 // Note: Stage-4 Runelle supports forward calls to functions defined later in the file!
 
+fn copy_lanes(dst: i64, src: i64, sid: i64) -> i64 {
+  let mut i = 0
+  while i < struct_field_cnt(sid) {
+    let d = get(LOC_BASE + (dst + i) * 8 + 3)
+    let v = get(LOC_BASE + (src + i) * 8 + 3)
+    ir_emit(IR_MOV, struct_field_ty(sid, i), d, v, 0, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+// 128 independent expression frames, each holding up to eight leaf vregs.
+// Keep evaluation in source order and materialization in declaration order.
+const CTOR_STACK: i64 = 1342000
+const CTOR_DEPTH: i64 = 1343024
 fn parse_struct_ctor(sid: i64) -> i64 {
   let nf = struct_field_cnt(sid)
-  let mut i = 0
-  while i < nf {
-    put(CTOR_SET_BASE + i, 0)
-    put(CTOR_VR_BASE + i, 0)
-    i = i + 1
-  }
-  expect_ch(123) // '{'
+  chk(nf > 0 && nf <= 8)
+  let depth = get(CTOR_DEPTH)
+  chk(depth < 128)
+  put(CTOR_DEPTH, depth + 1)
+  let frame = CTOR_STACK + 8 * depth
+  let mut mask = 0
+  expect_ch(123)
   while get(G_TOK) != 125 {
-    let fsym = expect_ident()
-    let fi = find_struct_field(sid, fsym)
+    let fi = find_struct_field(sid, expect_ident())
     chk(fi >= 0)
-    expect_ch(58) // ':'
+    let bit = shl(1, fi)
+    chk((mask & bit) == 0)
+    expect_ch(58)
     parse_expr()
-    let fty = struct_field_ty(sid, fi)
-    let fvr = coerce_vr(get(E_VR0), get(E_TY), fty)
-    put(CTOR_VR_BASE + fi, fvr)
-    put(CTOR_SET_BASE + fi, 1)
+    let ct = child_type(sid, fi)
+    if ct != 0 {
+      chk(get(E_TY) == ct && get(E_LOC) >= 0)
+      let count = struct_field_cnt(ct - TY_STRUCT_BASE)
+      let mut j = 0
+      while j < count {
+        put(frame + fi + j, get(LOC_BASE + (get(E_LOC) + 1 + j) * 8 + 3))
+        j = j + 1
+      }
+      mask = mask | shl(shl(1, count) - 1, fi)
+    } else {
+      let fty = struct_field_ty(sid, fi)
+      let v = coerce_vr(get(E_VR0), get(E_TY), fty)
+      put(frame + fi, v)
+      mask = mask | bit
+    }
     if get(G_TOK) == 44 { next_tok() }
   }
-  expect_ch(125) // '}'
-  // Materialize into an unboxed SROA temporary struct local (zero heap!)
+  expect_ch(125)
+  chk(mask == shl(1, nf) - 1)
   let lbase = loc_add_struct(0, sid, 0)
-  i = 0
+  let mut i = 0
   while i < nf {
-    chk(get(CTOR_SET_BASE + i) != 0)
-    let dvr = get(LOC_BASE + (lbase + 1 + i) * 8 + 3)
-    ir_emit(IR_MOV, struct_field_ty(sid, i), dvr, get(CTOR_VR_BASE + i), 0, 0)
+    let d = get(LOC_BASE + (lbase + 1 + i) * 8 + 3)
+    ir_emit(IR_MOV, struct_field_ty(sid, i), d, get(frame + i), 0, 0)
     i = i + 1
   }
+  put(CTOR_DEPTH, depth)
   put(E_TY, TY_STRUCT_BASE + sid)
   put(E_VR0, get(LOC_BASE + (lbase + 1) * 8 + 3))
   put(E_LOC, lbase)
@@ -2834,6 +2878,7 @@ fn emit_call_finish(is_ind: i64, target_id: i64, acnt: i64, rty: i64, sptr_vr: i
 fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
   let sb = FNSIG_BASE + sig * 12
   let rty = get(sb + 1)
+  chk(nested_type(rty) == 0)
   let pc = get(sb + 2)
   let save_base = get(37)
   chk(save_base + 32 <= 256)
@@ -2842,6 +2887,7 @@ fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
   expect_ch(40)
   while get(G_TOK) != 41 {
     parse_expr()
+    chk(nested_type(get(E_TY)) == 0)
     let et = get(E_TY)
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
@@ -2903,7 +2949,9 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   chk(save_base + 32 <= 256)
   put(37, save_base + 32)
   let mut acnt = 0
+  chk(fp_cnt <= 32)
   if has_recv != 0 {
+    chk(nested_type(recv_ty) == 0)
     if ty_is_struct(recv_ty) != 0 {
       let sid = recv_ty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -2911,6 +2959,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       let mut fi = 0
       while fi < nf {
         chk(acnt < fp_cnt)
+        if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (recv_loc + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -2928,6 +2977,10 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   while get(G_TOK) != 41 {
     parse_expr()
     let et = get(E_TY)
+    chk(acnt < fp_cnt)
+    let expected = get(NOMINAL_PARAM + fp_start + acnt)
+    if expected != 0 { chk(expected == et) }
+    else { chk(nested_type(et) == 0) }
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -2936,6 +2989,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       let mut fi = 0
       while fi < nf {
         chk(acnt < fp_cnt)
+        if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -3009,6 +3063,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
+    chk(nested_type(pty) == 0)
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -3031,6 +3086,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   if get(G_TOK) == OP_ARROW {
     next_tok()
     rty = parse_type_expr()
+    chk(nested_type(rty) == 0)
   }
   let fb = FN_BASE + fid * 16
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
@@ -3057,6 +3113,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
   expect_ch(40)
   while get(G_TOK) != 41 {
     parse_expr()
+    chk(nested_type(get(E_TY)) == 0)
     let et = get(E_TY)
     put(TY_ARG_STK_BASE + save_ty + 4 + s_acnt, et)
     if ty_is_struct(et) != 0 {
@@ -4116,10 +4173,47 @@ fn parse_primary() -> i64 {
   return 0
 }
 
+// Handle subscripts use byte offsets and the checked runtime entry points.
+// Delay IR_CALL_ARG until index and optional value calls have completed.
+fn parse_byte_index(h: i64, store: i64) -> i64 {
+  expect_ch(91)
+  parse_expr()
+  let ty = get(E_TY)
+  chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64)
+  let idx = coerce_vr(get(E_VR0), ty, TY_U64)
+  expect_ch(93)
+  let mut val = 0
+  let mut fid = get(G_R6_GET8_FID)
+  if store != 0 {
+    expect_ch(61)
+    parse_expr()
+    let vt = get(E_TY)
+    chk(vt == TY_I32 || vt == TY_I64 || vt == TY_U64)
+    val = coerce_vr(get(E_VR0), vt, TY_I64)
+    fid = get(G_R6_SET8_FID)
+  }
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 1) == 0 && get(fb + 2) != 0)
+  if get(fb + 7) != 0 || get(fb + 5) != 0 {
+    let p = FN_FPARAM_BASE + get(fb + 6)
+    chk(get(fb + 7) == 2 + store && get(fb + 5) == TY_I64)
+    chk(get(p) == TY_HANDLE && get(p + 1) == TY_U64)
+    if store != 0 { chk(get(p + 2) == TY_I64) }
+  }
+  mark_ext_used(fid)
+  ir_emit(IR_CALL_ARG, TY_HANDLE, -1, h, 0, 0)
+  ir_emit(IR_CALL_ARG, TY_U64, -1, idx, 1, 0)
+  if store != 0 { ir_emit(IR_CALL_ARG, TY_I64, -1, val, 2, 0) }
+  return emit_call_finish(0, fid, 2 + store, TY_I64, -1)
+}
+
 fn parse_postfix() -> i64 {
   parse_primary()
-  while get(G_TOK) == 46 || get(G_TOK) == 63 {
-    if get(G_TOK) == 46 {
+  while get(G_TOK) == 46 || get(G_TOK) == 63 || get(G_TOK) == 91 {
+    if get(G_TOK) == 91 {
+      chk(get(E_TY) == TY_HANDLE)
+      parse_byte_index(get(E_VR0), 0)
+    } else if get(G_TOK) == 46 {
       next_tok()
       let msym = expect_ident()
       let rty = get(E_TY)
@@ -4134,9 +4228,19 @@ fn parse_postfix() -> i64 {
         let sid = rty - TY_STRUCT_BASE
         let fi = find_struct_field(sid, msym)
         chk(fi >= 0)
-        put(E_TY, struct_field_ty(sid, fi))
-        put(E_VR0, get(LOC_BASE + (get(LOC_BASE + rloc * 8 + 5) + fi) * 8 + 3))
-        put(E_LOC, -1)
+        let ct = child_type(sid, fi)
+        let first = get(LOC_BASE + rloc * 8 + 5) + fi
+        if ct != 0 {
+          let tmp = loc_add_struct(0, ct - TY_STRUCT_BASE, 0)
+          copy_lanes(tmp + 1, first, ct - TY_STRUCT_BASE)
+          put(E_TY, ct)
+          put(E_LOC, tmp)
+          put(E_VR0, get(LOC_BASE + (tmp + 1) * 8 + 3))
+        } else {
+          put(E_TY, struct_field_ty(sid, fi))
+          put(E_VR0, get(LOC_BASE + first * 8 + 3))
+          put(E_LOC, -1)
+        }
       }
     } else {
       // Postfix '?' error propagation on enum/element
@@ -4748,6 +4852,11 @@ fn parse_stmt() -> i64 {
       ir_emit(IR_MOV, dty, get(lb + 3), sv, 0, 0)
       return 0
     }
+    if get(G_TOK) == 91 {
+      let lid = loc_find(sym)
+      chk(lid >= 0 && get(LOC_BASE + lid * 8 + 1) == TY_HANDLE)
+      return parse_byte_index(get(LOC_BASE + lid * 8 + 3), 1)
+    }
     if get(G_TOK) == 46 {
       next_tok()
       let fsym = expect_ident()
@@ -4761,9 +4870,14 @@ fn parse_stmt() -> i64 {
         chk(fi >= 0)
         let fty = struct_field_ty(sid, fi)
         let dvr = get(LOC_BASE + (get(lb + 5) + fi) * 8 + 3)
-        if is_compound() != 0 { return parse_compound(fty, dvr) }
+        if is_compound() != 0 { chk(child_type(sid, fi) == 0) return parse_compound(fty, dvr) }
         next_tok()
         parse_expr()
+        let ct = child_type(sid, fi)
+        if ct != 0 {
+          chk(get(E_TY) == ct && get(E_LOC) >= 0)
+          return copy_lanes(get(lb + 5) + fi, get(E_LOC) + 1, ct - TY_STRUCT_BASE)
+        }
         let sv = coerce_vr(get(E_VR0), get(E_TY), fty)
         ir_emit(IR_MOV, fty, dvr, sv, 0, 0)
         return 0
@@ -7226,6 +7340,7 @@ fn parse_enum_decl(is_exp: i64) -> i64 {
     if get(G_TOK) == 40 {
       next_tok()
       vpty = parse_type_expr()
+      chk(nested_type(vpty) == 0)
       expect_ch(41)
       if first_pty == TY_VOID { first_pty = vpty }
       else if first_pty != vpty { all_same = 0 }
@@ -7323,6 +7438,7 @@ fn parse_impl_body(first_sym: i64) -> i64 {
       let mut pty = target_ty
       if get(G_TOK) == 58 { next_tok() pty = parse_type_expr() }
       else { chk(sym_eq_4(pn, 115, 101, 108, 102) != 0) }
+      chk(nested_type(pty) == 0)
       if ty_is_struct(pty) != 0 {
         let sid = pty - TY_STRUCT_BASE
         let nf = struct_field_cnt(sid)
@@ -7342,6 +7458,7 @@ fn parse_impl_body(first_sym: i64) -> i64 {
     put(38, fp_start + fp_cnt)
     let mut rty = TY_VOID
     if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+    chk(nested_type(rty) == 0)
     let fb = FN_BASE + fid * 16
     put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
     let ic = get(G_IMPL_CNT)
@@ -7401,10 +7518,14 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
     chk(sp_start + sp_cnt < 65536)
     put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
     sp_cnt = sp_cnt + 1
+    chk(fp_start + fp_cnt < 65536)
     if ty_is_struct(pty) != 0 {
+      if is_exp != 0 { chk(nested_type(pty) == 0) }
+      put(NOMINAL_PARAM + fp_start + fp_cnt, pty)
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
       let mut fi = 0
+      chk(fp_start + fp_cnt + nf <= 65536)
       while fi < nf { put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi)) fp_cnt = fp_cnt + 1 fi = fi + 1 }
     } else { put(FN_FPARAM_BASE + fp_start + fp_cnt, pty) fp_cnt = fp_cnt + 1 }
     if get(G_TOK) == 44 { next_tok() }
@@ -7413,6 +7534,7 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   put(38, fp_start + fp_cnt)
   let mut rty = TY_VOID
   if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+  if is_exp != 0 { chk(nested_type(rty) == 0) }
   let fb = FN_BASE + fid * 16
   put(37, sp_start + sp_cnt)
   put(fb + 8, sp_start) put(fb + 9, sp_cnt)
@@ -7443,6 +7565,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
     return 0
   }
   expect_ch(123)
+  chk(find_struct(sname) < 0)
   let sid = get(G_STRUCT_CNT)
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
@@ -7453,10 +7576,37 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
     let fsym = expect_ident()
     expect_ch(58)
     let fty = parse_type_expr()
-    chk(ty_is_struct(fty) == 0) // flat scalar fields in Stage-6
-    put(SFIELD_BASE + (fstart + nf) * 4, fsym)
-    put(SFIELD_BASE + (fstart + nf) * 4 + 1, fty)
-    nf = nf + 1
+    chk(get(G_SFIELD_CNT) == fstart)
+    let mut prev = 0
+    while prev < nf {
+      chk(get(SFIELD_BASE + (fstart + prev) * 4) != fsym)
+      prev = prev + 1
+    }
+    let b = SFIELD_BASE + (fstart + nf) * 4
+    if ty_is_struct(fty) != 0 {
+      let child = fty - TY_STRUCT_BASE
+      chk(is_exp == 0 && child < sid && nested_type(fty) == 0)
+      chk(struct_to_enum(child) < 0 && struct_to_clos_sig(child) < 0)
+      let count = struct_field_cnt(child)
+      chk(count > 0 && nf + count <= 8 && fstart + nf + count <= 1024)
+      let mut j = 0
+      while j < count {
+        let leaf = struct_field_ty(child, j)
+        chk(leaf > 0 && leaf <= TY_HANDLE)
+        put(b + j * 4, -1)
+        put(b + j * 4 + 1, leaf)
+        put(b + j * 4 + 2, 0)
+        j = j + 1
+      }
+      put(b + 2, fty)
+      nf = nf + count
+    } else {
+      chk(fstart + nf < 1024)
+      put(b + 1, fty)
+      put(b + 2, 0)
+      nf = nf + 1
+    }
+    put(b, fsym)
     if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
@@ -7464,6 +7614,14 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
   put(STRUCT_BASE + sid * 4 + 1, fstart)
   put(STRUCT_BASE + sid * 4 + 2, nf)
   put(STRUCT_BASE + sid * 4 + 3, is_exp)
+  if nested_type(TY_STRUCT_BASE + sid) != 0 {
+    let mut k = 0
+    while k < nf {
+      let ty = struct_field_ty(sid, k)
+      chk(ty > 0 && ty <= TY_HANDLE)
+      k = k + 1
+    }
+  }
   put(G_SFIELD_CNT, fstart + nf)
   return 0
 }
@@ -7522,6 +7680,7 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     expect_ch(58)
     let pty = parse_type_expr()
     chk(sp_start + sp_cnt < 65536)
+    chk(nested_type(pty) == 0)
     put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
     sp_cnt = sp_cnt + 1
     if ty_is_struct(pty) != 0 {
@@ -7550,6 +7709,7 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     next_tok()
     rty = parse_type_expr()
   }
+  chk(nested_type(rty) == 0)
   put(fb + 5, rty)
   put(fb + 6, fp_start)
   put(fb + 7, fp_cnt)
@@ -9405,7 +9565,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
       expect_ident()
       expect_ch(58)
       let pty = parse_type_sym(expect_ident())
-      chk(pstart + pcnt < 2048)
+      chk(nested_type(pty) == 0 && pstart + pcnt < 2048)
       put(SVCM_PARAM_BASE + pstart + pcnt, pty)
       pcnt = pcnt + 1
       if get(G_TOK) == 44 { next_tok() }
@@ -9417,7 +9577,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
       next_tok()
       rty = parse_type_sym(expect_ident())
     }
-    chk(mst + nm < 256)
+    chk(nested_type(rty) == 0 && mst + nm < 256)
     let slot_id = alloc_svc_slot(svc_sym, msym)
     let mb = SVCM_BASE + (mst + nm) * 8
     put(mb, svc_id) put(mb + 1, msym) put(mb + 2, slot_id)

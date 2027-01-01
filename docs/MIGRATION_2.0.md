@@ -49,8 +49,8 @@ Stage-6c compiles directly from flat block-parameter SSA IR with minimal surface
 
 - Use `while` loops (no `for` loops in Stage-6c core).
 - Use explicit assignment `i = i + 1i64` (no `+=` / `-=`).
-- Use `tether h as p, n { ptr_get8(p, i, n) }` or `r6_get*`/`r6_set*` instead of `a[i]` indexing.
-- Keep `struct`/`form` fields flat scalars (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, `v2f64`, `v4f32`, up to 8 fields; no nested structs inside structs).
+- Use `h[i]` and `h[i] = value` for checked byte access on a `Handle`. Keep `r6_get*`/`r6_set*` for wider elements and `tether` for scoped pointer access.
+- Private structs can contain previously declared flat structs, up to eight scalar leaves in total. Keep exported, imported and SIMD layouts flat. See [nested records and byte indexing](#nested-records-and-byte-indexing).
 - Always write an explicit `return` statement in every function.
 
 ### 2.3 Enums, Exhaustive `match`, and Postfix `?`
@@ -228,3 +228,13 @@ Before completing a Runelle 2.0 port, verify every item below:
 3. **Clean binary hygiene (Linux):** `readelf -d <binary>` lists `NEEDED: [libc.so.6]` only and `readelf -lW <binary>` reports `GNU_STACK RW`.
 4. **Separate `.rmi` compilation:** Downstream tests import only `--import-rmi <mod.rmi>` without concatenating library sources.
 5. **Cross-OS target parity:** Compile every library module with `--target win64-coff`, `--target arm64-elf`, and `--target arm64-macho`, verifying bit-identical AArch64 `.text` between `arm64-elf` and `arm64-macho`.
+
+
+### Nested records and byte indexing
+
+[The working example](../examples/stage6/ergonomics/records_and_bytes.runelle) uses a nested span and byte buffer. Compile it with the rebuilt Stage 6 compiler and link the matching vheap runtime.
+
+* A private `struct` or `form` may contain already declared flat records. Use two levels at most and one to eight leaves from `i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, and `Handle`. Construct each named field exactly once. Expressions evaluate in written order, then the compiler places scalar lanes in declaration order. There are 128 constructor scratch frames.
+* Direct private functions accept and return these records by value. Nested projections such as `item.bytes.start` copy values. For a mutable parent, replace a whole child with `item.bytes = span`. Assigning through a longer path is unsupported. The existing register and hidden-return conventions count scalar leaves. Keep nested types out of foreign, module, trait, generic, closure and service signatures.
+* Copying a `Handle` aliases its buffer. It neither copies nor frees storage. Byte reads return an `i64` in 0–255. A store targets a local handle and writes the low eight bits, just like `r6_set8`. The handle binding can be immutable. Index and stored value accept `i32`, `i64` or `u64`. Receiver, index and value evaluate once in order before the checked access. Negative, past-end and stale accesses trap with exit 2. Existing arithmetic rules still apply when computing the index.
+* Run `node tests/stage6-records.js <compiler> <runtime.o>` on Linux x64 for native examples, trap checks and compile-time rejections.
