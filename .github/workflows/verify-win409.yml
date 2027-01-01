@@ -25,12 +25,12 @@ jobs:
           import hashlib, os, shutil, struct, subprocess, tempfile, time
           from pathlib import Path
           src = Path('bootstrap/linux/x64/stage6/runtime-stage6-vheap.c')
-          def pair(extra):
+          def pair(compiler, extra):
               objs = []
               for index in range(2):
                   with tempfile.TemporaryDirectory(prefix='Raw MSVC trial ') as tmp:
                       shutil.copyfile(src, Path(tmp)/'runtime.c')
-                      subprocess.run(['cl.exe','/std:c11','/O2',*extra,'/c','runtime.c','/Foruntime.obj'], cwd=tmp, check=True)
+                      subprocess.run([compiler,'/std:c11','/O2',*[x.replace('ROOT',tmp) for x in extra],'/c','runtime.c','/Foruntime.obj'], cwd=tmp, check=True)
                       raw = (Path(tmp)/'runtime.obj').read_bytes()
                       print(extra, index, len(raw), hashlib.sha256(raw).hexdigest(), 'COFF time', struct.unpack_from('<I',raw,4)[0], 'cwd offset', raw.find(tmp.encode()), flush=True)
                       objs.append(raw)
@@ -38,8 +38,8 @@ jobs:
               a,b = objs
               offsets = [i for i,(x,y) in enumerate(zip(a,b)) if x!=y]
               print('different bytes', len(offsets), offsets[:24], 'equal outside timestamp', a[:4]+a[8:]==b[:4]+b[8:], flush=True)
-          pair(['/Brepro'])
-          pair([])
+          pair('cl.exe', ['/Brepro','/pathmap:ROOT=.'])
+          pair('clang-cl.exe', ['/Brepro','/clang:-ffile-prefix-map=ROOT=.'])
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: consumer-kits
@@ -50,19 +50,17 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
-          import os, runpy, sys, subprocess, tempfile
+          import os, runpy, sys, subprocess, tempfile, contextlib
           c=runpy.run_path('tools/ci/stage6-consumer.py')
           root=Path.cwd()
           target='win64-coff'
           base='98e1d2053d3f0b4e02bdfd06f821a3efb018feea'
           digest='58e131096377e53bd9358e1f91286bbbbe09884535ac68d964e3f3505311ac53'
           head=os.environ['GITHUB_SHA']
-          with tempfile.TemporaryDirectory(prefix='Installer proof ') as work:
-              os.chdir(work)
+          with tempfile.TemporaryDirectory(prefix='Installer proof ') as work, contextlib.chdir(work):
               kit,obj=c['unpack'](root/'kits/win64-coff.tar.gz',digest,Path('seed'),base,target,'object')
               c['runtime'](kit.resolve())
               rc=c['link'](obj,'target-rc6')
               info=c['package'](target,Path('native'),head,'--prebuilt-rc6',rc)
               unpacked,binary=c['unpack'](Path('native.tar.gz'),info['tarball']['sha256'],Path('clean kit'),head,target,'executable')
               subprocess.run([sys.executable,'-I',root/'tests/native-target.py',unpacked.resolve(),'--with-cores'],check=True,timeout=660)
-              os.chdir(root)
