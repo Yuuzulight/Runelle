@@ -1,6 +1,9 @@
 // Tool-private POSIX operations missing from the Stage-6 stream interface.
 // Only the single-threaded migrator links this adapter. One outstanding
 // preflight per process. The caller owns all handles and migration policy.
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #if defined(__linux__) || defined(__APPLE__)
