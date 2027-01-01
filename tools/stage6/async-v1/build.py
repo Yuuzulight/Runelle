@@ -20,7 +20,8 @@ def build(work, image, compiler, target, run):
     out = image/'async-v1'
     out.mkdir()
     (work/'async-runtime.c').write_bytes(numeric + b'\n' + (HERE/'wait.inc').read_bytes()
-                                        + b'\n' + (HERE/'dial.inc').read_bytes())
+                                        + b'\n' + (HERE/'dial.inc').read_bytes()
+                                        + b'\n' + (HERE/'wake.inc').read_bytes())
     if target == 'win64-coff':
         run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/experimental:deterministic',
             '/pathmap:' + str(work) + '=.', '/c', 'async-runtime.c', '/Foasync-runtime.obj')

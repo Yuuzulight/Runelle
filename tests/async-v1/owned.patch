@@ -1,0 +1,64 @@
+--- a/task.runelle
++++ b/task.runelle
+@@ -1,5 +1,5 @@
+ program
+-import s6_taskloop
++import s6_async_v1
+ import s6_reactor
+
+ extern fn r6_argc() -> i64
+@@ -52,26 +52,9 @@
+   return r6_net_begin(left / 1000000,u64(token))
+ }
+
+-// The helper reads immutable fields only. Publish the socket even on a
+-// late completion so cleanup can close it after the pool publication.
+-fn dial(arg: i64, token: Handle, deadline: i64) -> i64 {
+-  let h = Handle(u64(arg))
+-  if budget(deadline,token) != 0 { return 0 }
+-  let host: Handle = "127.0.0.1"
+-  let sock = r6_tcp_connect(host,r6_get64(h,1u64))
+-  r6_free(host)
+-  let status = r6_net_end()
+-  r6_atomic_store(ref_at(h,8u64),i64(u64(sock)))
+-  if status != 0 || u64(sock) == 0u64 { return 0 }
+-  return 1
+-}
+-
+ fn finish(f: Handle) -> i64 {
+   let h = context(f)
+-  let mailbox = ref_at(h,8u64)
+-  let socket = r6_atomic_load(mailbox)
+-  if socket != 0 { geis r6_net_close(Handle(u64(socket))) == 0 }
+-  r6_atomic_free(mailbox)
++  geis u64(task_socket_v1(f)) == 0u64
+   r6_free(ref_at(h,10u64))
+   geis r6_get64(h,13u64) == 0
+   r6_set64(h,13u64,1)
+@@ -82,10 +65,15 @@
+ fn step(f: Handle) -> i64 {
+   let pc = task_pc(f)
+   let h = context(f)
+-  if pc == 0 { return task_block(f,1,dial,task_context(f)) }
+-  let sock = Handle(u64(r6_atomic_load(ref_at(h,8u64))))
++  if pc == 0 {
++    let host = "127.0.0.1"
++    let armed = task_dial_v1(f,1,host,r6_get64(h,1u64))
++    r6_free(host)
++    return armed
++  }
++  let sock = task_socket_v1(f)
+   if pc == 1 {
+-    if task_value(f) != 1 { return 10 }
++    if task_value(f) != 2 || u64(sock) == 0u64 { return 10 }
+     return task_poll(f,2,sock,2)
+   }
+   let seq = r6_get64(h,11u64)
+@@ -169,7 +157,6 @@
+     r6_set64(h,2u64,mode)
+     r6_set64(h,3u64,i64(u64(token)))
+     r6_set64(h,4u64,0)
+-    r6_set64(h,8u64,i64(u64(r6_atomic_new(0))))
+     r6_set64(h,9u64,i)
+     r6_set64(h,10u64,i64(u64(r6_alloc(1u64))))
+     r6_set64(h,11u64,-1)

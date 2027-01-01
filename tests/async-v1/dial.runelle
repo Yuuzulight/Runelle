@@ -1,0 +1,99 @@
+program
+import s6_async_v1
+import s6_reactor
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_tcp_listen(host: Handle, port: i64) -> Handle
+extern fn r6_net_port(sock: Handle) -> i64
+extern fn r6_net_begin(ms: i64, flag: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_net_poll(sock: Handle, events: i64, ms: i64) -> i64
+
+fn ctx(f: Handle) -> Handle { return Handle(u64(task_context(f))) }
+
+fn dial(f: Handle) -> i64 {
+  let h = ctx(f)
+  let mode = r6_get64(h,0u64)
+  if task_pc(f) == 0 {
+    geis u64(task_socket_v1(f)) == 0u64
+    if mode == 2 {
+      let name = "localhost"
+      let refused = task_dial_v1(f,1,name,r6_get64(h,1u64))
+      r6_free(name)
+      return refused
+    }
+    if mode == 3 { geis r6_net_begin(1000,0u64) == 0 }
+    let host = "127.0.0.1"
+    let rc = task_dial_v1(f,1,host,r6_get64(h,1u64))
+    geis u64(task_socket_v1(f)) == 0u64
+    r6_free(host)
+    if mode == 3 { geis r6_net_end() == 0 }
+    if mode == 1 { cancel(Handle(u64(r6_get64(h,2u64)))) }
+    return rc
+  }
+  geis task_pc(f) == 1 && task_value(f) == 2
+  let sock = task_socket_v1(f)
+  geis r6_net_port(sock) > 0
+  // Only this negative control retains the token to check retirement.
+  r6_set64(h,3u64,i64(u64(sock)))
+  if mode == 4 {
+    let other = "127.0.0.1"
+    let again = task_dial_v1(f,2,other,r6_get64(h,1u64))
+    r6_free(other)
+    return again
+  }
+  if mode == 5 { return 17 }
+  return 0
+}
+
+fn finish(f: Handle) -> i64 {
+  let h = ctx(f)
+  geis u64(task_socket_v1(f)) == 0u64
+  geis r6_get64(h,4u64) == 0
+  r6_set64(h,4u64,1)
+  r6_set64(h,5u64,task_status(f))
+  return 0
+}
+
+fn trial(mode: i64, expected: i64) -> i64 {
+  let host = "127.0.0.1"
+  let listener = r6_tcp_listen(host,0)
+  r6_free(host)
+  let port = r6_net_port(listener)
+  geis port > 0
+  let tok = cancel_new()
+  let s = loop_new(tok,2000,2)
+  let h = r6_alloc(48u64)
+  r6_set64(h,0u64,mode)
+  r6_set64(h,1u64,port)
+  r6_set64(h,2u64,i64(u64(tok)))
+  r6_set64(h,3u64,0)
+  r6_set64(h,4u64,0)
+  geis loop_add(s,dial,finish,i64(u64(h)),3000) == 0
+  geis loop_run(s) == expected
+  geis r6_get64(h,4u64) == 1 && r6_get64(h,5u64) == expected
+  let saved = r6_get64(h,3u64)
+  if mode == 0 || mode >= 4 {
+    geis saved != 0 && r6_net_poll(Handle(u64(saved)),1,0) == -1
+  } else { geis saved == 0 }
+  cancel_free(tok)
+  geis r6_net_close(listener) == 0
+  r6_free(h)
+  return 0
+}
+
+fn main() -> i64 {
+  let before = r6_vheap_live_handles()
+  geis trial(0,0) == 0
+  geis trial(1,-1) == 0
+  geis trial(2,-3) == 0
+  geis trial(3,-3) == 0
+  geis trial(4,-3) == 0
+  geis trial(5,17) == 0
+  geis r6_vheap_live_handles() == before
+  return 0
+}
