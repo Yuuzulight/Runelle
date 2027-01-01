@@ -4999,23 +4999,43 @@ fn parse_stmt() -> i64 {
     if get(G_TOK) == 46 {
       next_tok()
       let fsym = expect_ident()
+      // Only consume names in lookahead. Calls and other expressions
+      // rewind below before emitting IR, including method chains.
+      let mut second = -1
+      let mut third = -1
+      if get(G_TOK) == 46 { next_tok() second = expect_ident() }
+      if get(G_TOK) == 46 { next_tok() third = expect_ident() }
       if get(G_TOK) == 61 || is_compound() != 0 {
         let lid = loc_find(sym)
         chk(lid >= 0)
         let lb = LOC_BASE + lid * 8
         chk(get(lb + 2) != 0 && get(lb + 4) != 0)
-        let sid = get(lb + 1) - TY_STRUCT_BASE
-        let fi = find_struct_field(sid, fsym)
+        let mut sid = get(lb + 1) - TY_STRUCT_BASE
+        let mut fi = find_struct_field(sid, fsym)
         chk(fi >= 0)
+        let mut off = fi
+        while second >= 0 {
+          let sub = child_type(sid, fi)
+          chk(ty_is_struct(sub) != 0)
+          sid = sub - TY_STRUCT_BASE
+          fi = find_struct_field(sid, second)
+          chk(fi >= 0)
+          off = off + fi
+          second = third
+          third = -1
+        }
+        let ct = child_type(sid, fi)
+        let count = if ct == 0 { 1 } else { struct_field_cnt(ct - TY_STRUCT_BASE) }
+        chk(off + count <= get(lb + 6))
+        let first = get(lb + 5) + off
         let fty = struct_field_ty(sid, fi)
-        let dvr = get(LOC_BASE + (get(lb + 5) + fi) * 8 + 3)
-        if is_compound() != 0 { chk(child_type(sid, fi) == 0) return parse_compound(fty, dvr) }
+        let dvr = get(LOC_BASE + first * 8 + 3)
+        if is_compound() != 0 { chk(ct == 0) return parse_compound(fty, dvr) }
         next_tok()
         parse_expr()
-        let ct = child_type(sid, fi)
         if ct != 0 {
           chk(get(E_TY) == ct && get(E_LOC) >= 0)
-          return copy_lanes(get(lb + 5) + fi, get(E_LOC) + 1, ct - TY_STRUCT_BASE)
+          return copy_lanes(first, get(E_LOC) + 1, ct - TY_STRUCT_BASE)
         }
         let sv = coerce_vr(get(E_VR0), get(E_TY), fty)
         ir_emit(IR_MOV, fty, dvr, sv, 0, 0)
@@ -7742,12 +7762,15 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
     let b = SFIELD_BASE + (fstart + nf) * 4
     if ty_is_struct(fty) != 0 {
       let child = fty - TY_STRUCT_BASE
-      chk(is_exp == 0 && child < sid && nested_type(fty) == 0)
+      chk(is_exp == 0 && child < sid)
       chk(struct_to_enum(child) < 0 && struct_to_clos_sig(child) < 0)
       let count = struct_field_cnt(child)
       chk(count > 0 && nf + count <= 8 && fstart + nf + count <= 1024)
       let mut j = 0
       while j < count {
+        // The child can contain flat records. A nested grandchild
+        // would put the outer value beyond three declaration levels.
+        chk(nested_type(child_type(child, j)) == 0)
         let leaf = struct_field_ty(child, j)
         chk(leaf > 0 && leaf <= TY_HANDLE)
         put(b + j * 4, -1)

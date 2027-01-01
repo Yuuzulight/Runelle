@@ -23,8 +23,8 @@ function check(name, source, outcome = 'pass') {
   command(compiler, [file, '-o', object], outcome === 'reject' ? 2 : 0, name);
   if (outcome === 'reject') { rejected++; return; }
   command('gcc', ['-no-pie', object, runtime, '-Wl,-z,noexecstack', '-o', exe], 0, name);
-  command(exe, [], outcome === 'trap' ? 2 : 0, name);
-  if (outcome === 'trap') trapped++;
+  command(exe, [], outcome === 'trap' ? 2 : outcome === 'overflow' ? 3 : 0, name);
+  if (outcome === 'trap' || outcome === 'overflow') trapped++;
   else accepted++;
 }
 try {
@@ -42,6 +42,58 @@ try {
       geis orig.p.y == 2i64 && orig.q.x == 3i64
       return 0
     }`);
+  const triple = header + 'struct C { l:B, r:B } ';
+  const init = 'C{l:B{p:A{x:1,y:2},q:A{x:3,y:4}},r:B{p:A{x:5,y:6},q:A{x:7,y:8}}}';
+  const modify = code => main('let mut c = ' + init + ' ' + code);
+  check('deep-update', triple + `
+    fn last(c:C) -> i64 { return c.r.q.y }
+    fn newC() -> C { return ${init} }
+    fn main() -> i64 {
+      let mut c = newC()
+      let saved = c
+      let right = c.r
+      c.r.q.y += c.l.p.y
+      geis c.r.q.y == 10 && c.r.q.x == 7
+      c.l.p = c.r.q
+      c.r.q.x = 9
+      geis c.l.p.x == 7 && c.l.p.y == 10
+      geis last(saved) == 8 && last(c) == 10 && right.q.x == 7
+      c.r = c.l
+      c.r.p.y = c.r.q.y
+      geis c.r.p.y == 4 && c.l.p.y == 10
+      geis c.r.q.x == 3 && c.l.q.y == 4
+      return 0
+    }`);
+  check('deep-alias', `program
+    struct Leaf { h:Handle, ok:Bool }
+    struct Inner { bytes:Leaf }
+    struct Root { tag:i64, buf:Inner }
+    extern fn r6_free(h:Handle) -> i64
+    fn main() -> i64 {
+      let h = "abc"
+      let mut root = Root{buf:Inner{bytes:Leaf{ok:true,h:h}},tag:1}
+      let old = root
+      root.buf.bytes.ok = false
+      let alias = root.buf.bytes.h
+      alias[0] = 100
+      geis old.buf.bytes.ok && !root.buf.bytes.ok
+      geis old.buf.bytes.h[0] == 100 && root.tag == 1
+      r6_free(h)
+      return 0
+    }`);
+  check('deep-overflow', triple + modify('c.r.q.y = 9223372036854775807 c.r.q.y += 1'), 'overflow');
+  check('deep-zero', triple + modify('c.r.q.y /= 0'), 'overflow');
+  for (const [name, code] of Object.entries({
+    deepImmutable: main('let c = ' + init + ' c.r.q.y = 9'),
+    scalarPath: modify('c.l.q.wrong = 1'),
+    scalarChild: modify('c.l.q.x.y = 1'),
+    aggregateCompound: modify('c.l.q += c.r.p'),
+    wrongWidth: modify('c.l.q.x += 1i32'),
+    wrongMiddle: 'struct D{p:A,q:A} ' + modify('c.r = D{p:' + a + ',q:' + a + '}'),
+    wrongLeaf: 'struct E{x:i64,y:i64} ' + modify('c.r.p = E{x:5,y:6}'),
+    exportedDeep: 'export fn bad(c:C)->i64{return c.l.p.x} ' + main(''),
+    ninthLane: 'struct D{l:B,r:B,tag:i64} ' + main('')
+  })) check(name, triple + code, 'reject');
   check('eight-leaves', `program
     struct Four { a:i64,b:i64,c:i64,d:i64 }
     struct Eight { l:Four,r:Four }
@@ -98,7 +150,7 @@ try {
   })) check(name, header + main(code), 'reject');
   for (const [name, code] of Object.entries({
     wide: 'struct Bad{p:A,q:A,r:A,s:A,t:i64} ' + main(''),
-    deeper: 'struct Bad{z:B} ' + main(''),
+    deeper: 'struct Three{z:B} struct Bad{z:Three} ' + main(''),
     exported: 'export struct Bad{z:A} ' + main(''),
     exportedFn: 'export fn bad(z:B) -> i64 {return 0} ' + main(''),
     imported: 'extern fn bad(z:B) -> i64 ' + main(''),
