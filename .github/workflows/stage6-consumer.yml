@@ -84,6 +84,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Install signed registry build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev pkg-config
+          pkg-config --print-errors --exists 'libcurl >= 7.85.0' 'libcrypto >= 3'
       - run: bash tools/ci/stage6-sdl.sh
       - run: |
           clang --version
