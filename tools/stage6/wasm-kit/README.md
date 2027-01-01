@@ -227,3 +227,29 @@ the slot. Exhaustion throws. Scope exit releases outstanding allocations
 and invalidates all operations, including after an uncaught trap. The host
 body runs synchronously. Returning a promise closes the scope immediately.
 Neither a token copied by shape nor one from another scope is accepted.
+
+## Runtime window dot product
+
+From the repository root, compile the same source used by both GPU targets.
+
+```sh
+"$RC" --target wasm32 tools/stage6/ptx-kit/window.runelle -o window.wasm
+node - <<'JS'
+const {bindSignal}=require('./tools/stage6/wasm-kit/window');
+const bytes=require('node:fs').readFileSync('window.wasm');
+const dot=bindSignal(bytes,BigInt64Array.of(1n,-2n,3n,4n));
+console.log(dot(0n,1n,3n)); // 4n, adjacent windows
+console.log(dot(0n,0n,4n)); // 30n, energy
+console.log(dot(4n,4n,0n)); // 0n, empty
+JS
+```
+
+The adapter pins the exact default build and snapshots 0–11 signed
+samples from a fixed private BigInt64Array. The returned function reuses
+one private instance. BigInt start indices and length must describe two
+windows within the actual snapshot. Invalid ranges throw RangeError
+before Wasm conversion, including values that would wrap to i64. Padding
+is inaccessible through this adapter. Arithmetic overflow raises a Wasm
+trap and leaves the signal available for the next call. No imports,
+shared buffers, raw memory exports or caller-supplied callbacks cross
+the adapter boundary.

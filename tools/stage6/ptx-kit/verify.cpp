@@ -4,13 +4,17 @@
 #include <cstring>
 #include <cstdlib>
 #include "../gpu-layout.h"
-#ifdef MATRIX_CASE
-#error MATRIX_CASE must be supplied by the pinned fixture header
+#if defined(MATRIX_CASE) || defined(WINDOW_CASE)
+#error Row flags must be supplied by the pinned fixture header
 #endif
 #include "fixture.h"
 
-#ifdef MATRIX_CASE
-static_assert(MATRIX_CASE == 1, "unknown matrix fixture");
+#if defined(MATRIX_CASE) && defined(WINDOW_CASE)
+#error Ambiguous row fixture
+#elif defined(MATRIX_CASE) || defined(WINDOW_CASE)
+#if (defined(MATRIX_CASE) && MATRIX_CASE != 1) || (defined(WINDOW_CASE) && WINDOW_CASE != 1)
+#error Unknown row fixture
+#endif
 static constexpr unsigned columns = 14;
 #else
 static constexpr unsigned columns = 4;

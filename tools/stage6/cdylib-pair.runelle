@@ -6,3 +6,11 @@ export fn combine(p: CPair) -> i64 { return c_pair(p) + p.second }
 export fn determinant(left: CPair, right: CPair) -> i64 {
   return left.first * right.second - left.second * right.first
 }
+
+export fn affine(p: CPair, x: i64) -> i64 {
+  return p.first * x + p.second
+}
+
+export fn residual(x: i64, p: CPair) -> i64 {
+  return x - p.first * p.second
+}
