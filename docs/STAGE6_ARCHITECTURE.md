@@ -228,13 +228,24 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 
 ---
 
-## Pure Stage-6b Self-Hosting (`rc6_stage0 -> rc6_1 -> rc6_2 === rc6_3`)
+## Pure Stage-6c Self-Hosting (`rc6_stage0 -> rc6_1 -> rc6_2 === rc6_3`)
 
-`bootstrap/linux/x64/stage6/runellec6-selfhost.runelle` is written **100% in pure Stage-6b Runelle** and links **only** with `runtime-stage6-vheap.o` and `libc.so.6`:
+`bootstrap/linux/x64/stage6/runellec6-selfhost.runelle` is written **100% in pure Stage-6b Runelle** (so the frozen Stage-6a/b seed `runellec6-ssa.runelle` compiles it) and links **only** with `runtime-stage6-vheap.o` and `libc.so.6`:
 
-- **Zero Stage-4 dependencies:** `0` `r4_*` symbols, `0` fixed `g_cells` global array; state tables live in a dynamically allocated 64-bit generational handle (`r6_root_set(r6_alloc(12000000u64))`).
-- **3-stage bit-identical fixed point:** `rc6_stage0` (`runellec6-ssa`, `184,008 B` / `179.7 KiB`) compiles `runellec6-selfhost.runelle` to `rc6_1`, which compiles `rc6_2`, which compiles `rc6_3`. `rc6_2.o` and `rc6_3.o` are byte-for-byte identical (SHA-256 `936656a4934c36a274d3475120eeabfc3145f85b45c5ca4c04fb3f1e446a54ca`).
-- **Binary size & hygiene:** `rc6_3` = **`244,720 B` (`239.0 KiB < 256 KiB`)** including checked `i64` traps on compiler arithmetic and all 4 target backends; `NEEDED: [libc.so.6]` only; `GNU_STACK RW`.
+- **Zero Stage-4 dependencies:** `0` `r4_*` symbols, `0` fixed `g_cells` global array; state tables live in a dynamically allocated 64-bit generational handle (`r6_root_set(r6_alloc(24000000u64))`).
+- **3-stage bit-identical fixed point:** `rc6_stage0` (`runellec6-ssa`, `184,008 B` / `179.7 KiB`) compiles `runellec6-selfhost.runelle` to `rc6_1`, which compiles `rc6_2`, which compiles `rc6_3`. `rc6_2.o` and `rc6_3.o` are byte-for-byte identical (SHA-256 `6d6596826487857d982a05257a89866bfea716d4074afaf0f1a800e441dc3df1`).
+- **Binary size & hygiene:** `rc6_3` = **`331,088 B` (`323.3 KiB < 384 KiB`)** including all Stage-6c language features, refinement/escape passes, checked `i64` traps, and all 4 target backends; `NEEDED: [libc.so.6]` only; `GNU_STACK RW`.
+
+### Stage-6c Language & Type-System Parity
+
+| Feature | Surface Syntax | Lowering / Runtime |
+| --- | --- | --- |
+| **Tagged enums & `?`** | `enum` / Spell `element`, exhaustive `match` (`=>`), postfix `?` | Canonical 2-field SROA struct `(__tag: i64, __val: T)`, compile-time exhaustiveness check, block-param SSA merge, LIFO `tether` + `service` unwinding on `?` early return, `RMI1` `ENUM` export/import |
+| **Strings, tethering & `ptr_*`** | `"..."`, `str`/`String`, `tether`/`anchor h as p, n`, `ptr_get8/set8/get64/set64/getf64/setf64` | `.rodata` literals via `r6_str_from_ro`; runtime helpers `r6_str_eq`/`r6_str_concat`/`r6_print_str`/`r6_tether_ptr`/`r6_region_alloc_u64`/`r6_getf32`/`r6_setf32`; inline bounds-checked `IR_MEM_*` ops (`exit 2` trap) |
+| **Generics, traits & Spell `grant`** | `struct<T>`, `fn<T: Trait>`, `trait`, `impl Trait for Type`, `grant Trait for Type` | Demand-driven monomorphization (`Name__T0`), static inherent/trait dispatch (zero vtables), compile-time trait completeness verification |
+| **Fn pointers & closures** | `fn(...) -> R`, `Fn(...) -> R`, `|...| -> R { ... }` / `|| ...` | Direct `IR_FN_ADDR` + `IR_CALL_IND`; closures lower to canonical 2-field `(__fp: u64, __env: i64)` with 0-alloc inline env for 1 non-float capture and vheap env for multi/float captures |
+| **Large-struct `sret` ABI** | `3..8`-field structs (incl. mixed int/float) | Callee hidden `__sret: u64` param 0; caller stack-frame slot via `IR_STACK_ADDR` + `IR_MEM_LOAD` reload; works across `.rmi` separate compilation |
+| **Escape-to-region & refinement** | `opt_escape_to_region()`, `opt_refinement()` | Non-escaping constant `r6_alloc(1..65536)` + matched `r6_free` lower to `r6_region_enter`/`r6_region_alloc_u64`/`r6_region_exit` (`0` vheap allocs); interval & counted-loop refinement elides proven-safe `IR_MEM_BOUNDS` and checked overflow/div traps (`IR_NO_TRAP`) |
 
 ---
 
@@ -244,5 +255,6 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 | --- | --- | --- |
 | **v1.3 (`rc4opt_3` / `rc5opt_3`)** | Dynamic buffers, 32-param ABI, `i64_fast.runelle`, Wasm 64K/256MiB, 4-OS prebuilt releases | Merged (`main`) |
 | **Stage-6a Prototype** | `docs/STAGE6_ARCHITECTURE.md`, `runtime-stage6-vheap.c` (64-bit gen handles, `>200 MiB`, `200K+` handles, tethering, regions), `runellec6-ssa.runelle`, `.o` + `RMI1` `.rmi`, zero-linker `--emit-exe`, `tests/stage6-prototype.test.js` | Merged (`main`, PR `#376`) |
-| **Stage-6b Full Foundation** | Block-param multi-block SSA CFG + nested `if`-expressions, `const`/`rune`, `>6`-arg SysV calls, native 128-bit SIMD (`v2f64`/`v4f32`), lexical `service`/`provide` (`foundation`/`channel`), 4 cross-OS emitters (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`), pure Stage-6b 3-stage self-hosting (`rc6_2.o === rc6_3.o`), `tests/stage6b-full-foundation.test.js` | Implemented on `feat/stage6b-full-foundation` |
-| **Runelle 2.0** | Full Stage-4/5 stdlib ported onto native 64-bit typed core & segmented vheap, static refinement checking, optional unified CLI defaulting to Stage-6 backend with `--stage4-compat` | Planned |
+| **Stage-6b Full Foundation** | Block-param multi-block SSA CFG + nested `if`-expressions, `const`/`rune`, `>6`-arg SysV calls, native 128-bit SIMD (`v2f64`/`v4f32`), lexical `service`/`provide` (`foundation`/`channel`), 4 cross-OS emitters (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`), pure Stage-6b 3-stage self-hosting (`rc6_2.o === rc6_3.o`), `tests/stage6b-full-foundation.test.js`, real 4-OS native CI matrix | Merged (`main`, PRs `#377`, `#378`) |
+| **Stage-6c Language Parity** | `enum`/`element` + exhaustive `match` + `?`, strings + `tether`/`anchor` + `ptr_*`, monomorphized generics + `trait`/`impl`/`grant`, fn-ptrs + closures, `3..8`-field `sret` ABI (`.rmi`), `opt_escape_to_region()` + `opt_refinement()`, `tests/stage6c-lang-parity.test.js`, `s6c_lang` cross-OS workload | Implemented on `feat/stage6c-lang-parity` |
+| **Stage-6d / Runelle 2.0** | MT 64-shard generational vheap + threads/atomics + `stdlib/stage6/` port, native CLI + `.rmi`-hash incremental build graph + LSP/formatter/migrate + 4-OS release packaging, ecosystem rollout | Planned |

@@ -803,6 +803,81 @@ uint64_t r6_svc_get(uint64_t slot_id) {
 }
 
 /* ============================================================================
+ * 5b. Stage-6c String, Tether Pointer, Region & f32 Helpers
+ * ============================================================================
+ */
+
+uint64_t r6_str_from_ro(uint64_t ptr_u64, uint64_t len) {
+    uint64_t h = r6_alloc(len);
+    if (len > 0ULL) {
+        R6Slot *sl = resolve_handle(h, NULL);
+        const uint8_t *src = (const uint8_t *)(uintptr_t)ptr_u64;
+        memcpy(sl->data, src, (size_t)len);
+    }
+    return h;
+}
+
+int64_t r6_str_eq(uint64_t a_h, uint64_t b_h) {
+    R6Slot *a = resolve_handle(a_h, NULL);
+    R6Slot *b = resolve_handle(b_h, NULL);
+    if (a->len != b->len) return 0;
+    if (a->len == 0ULL) return 1;
+    return memcmp(a->data, b->data, (size_t)a->len) == 0 ? 1 : 0;
+}
+
+uint64_t r6_str_concat(uint64_t a_h, uint64_t b_h) {
+    R6Slot *a = resolve_handle(a_h, NULL);
+    R6Slot *b = resolve_handle(b_h, NULL);
+    uint64_t alen = a->len;
+    uint64_t blen = b->len;
+    const uint8_t *aptr = a->data;
+    const uint8_t *bptr = b->data;
+    if (alen > UINT64_MAX - blen) r6_trap_fatal();
+    uint64_t total = alen + blen;
+    uint64_t out_h = r6_alloc(total);
+    R6Slot *dst = resolve_handle(out_h, NULL);
+    if (alen > 0ULL) memcpy(dst->data, aptr, (size_t)alen);
+    if (blen > 0ULL) memcpy(dst->data + alen, bptr, (size_t)blen);
+    return out_h;
+}
+
+int64_t r6_print_str(uint64_t h) {
+    R6Slot *s = resolve_handle(h, NULL);
+#ifdef _WIN32
+    if (s->len > 0ULL && write_all(1, (const char *)s->data, (size_t)s->len) != 0) r6_trap_fatal();
+    if (write_all(1, "\n", 1U) != 0) r6_trap_fatal();
+#else
+    if (s->len > 0ULL && write_all(STDOUT_FILENO, (const char *)s->data, (size_t)s->len) != 0) r6_trap_fatal();
+    if (write_all(STDOUT_FILENO, "\n", 1U) != 0) r6_trap_fatal();
+#endif
+    return 0;
+}
+
+uint64_t r6_tether_ptr(uint64_t h) {
+    uint8_t *p = r6_tether_enter(h, NULL);
+    return (uint64_t)(uintptr_t)p;
+}
+
+uint64_t r6_region_alloc_u64(uint64_t bytes) {
+    uint8_t *p = r6_region_alloc(bytes);
+    return (uint64_t)(uintptr_t)p;
+}
+
+float r6_getf32(uint64_t h, uint64_t idx) {
+    int64_t bits = r6_get32(h, idx);
+    uint32_t u = (uint32_t)(uint64_t)bits;
+    float out = 0.0f;
+    memcpy(&out, &u, 4U);
+    return out;
+}
+
+int64_t r6_setf32(uint64_t h, uint64_t idx, float v) {
+    uint32_t u = 0U;
+    memcpy(&u, &v, 4U);
+    return r6_set32(h, idx, (int64_t)(int32_t)u);
+}
+
+/* ============================================================================
  * 6. Weak Entrypoint Dispatch (for Stage-6 compiled executables)
  * ============================================================================
  */

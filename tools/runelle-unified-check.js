@@ -596,6 +596,13 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6b-full-foundation.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage6c-lang-parity',
+      label: 'tests/stage6c-lang-parity.test.js (Stage-6c enums/match/?, strings/tether/ptr_*, generics/traits/grant, closures, sret, escape/refinement)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6c-lang-parity.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {
