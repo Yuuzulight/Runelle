@@ -1,0 +1,38 @@
+--- a/runtime-stage6-vheap.c
++++ b/runtime-stage6-vheap.c
+@@ -3205,6 +3205,7 @@
+ #else
+ #include <netdb.h>
+ #include <netinet/in.h>
++#include <arpa/inet.h>
+ #include <poll.h>
+ #include <sys/socket.h>
+ typedef int r6_socket_t;
+@@ -3470,7 +3471,26 @@
+     hints.ai_flags = AI_NUMERICSERV;
+     char service[6];
+     snprintf(service, sizeof service, "%u", (unsigned)port);
+-    if (net_budget.end) return net_timed_query(host, service, &hints);
++    if (net_budget.end) {
++        if (!net_remaining()) return NULL;
++        /* Only strict address literals may skip bounded name-service jobs.
++         * Keep the caller's family and type, including mismatches. Neither
++         * host nor service can fall through to a name lookup on this path. */
++        struct in_addr v4;
++        struct in6_addr v6;
++        if (strlen(host) > 45 || (inet_pton(AF_INET, host, &v4) != 1 &&
++                                  inet_pton(AF_INET6, host, &v6) != 1))
++            return net_timed_query(host, service, &hints);
++        hints.ai_flags |= AI_NUMERICHOST;
++        int rc = getaddrinfo(host, service, &hints, &list);
++        int remaining = net_remaining();
++        if (rc) return NULL;
++        if (!remaining) {
++            if (list) freeaddrinfo(list);
++            return NULL;
++        }
++        return list;
++    }
+     if (getaddrinfo(host, service, &hints, &list)) return NULL;
+     return list;
+ }

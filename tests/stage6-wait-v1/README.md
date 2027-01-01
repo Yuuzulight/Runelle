@@ -104,3 +104,48 @@ Trace the exact failed operation and resolver occupancy before any strict
 rerun. Coordinate equivalent numeric-address handling for the synchronous
 control, keep cancellation, protocol, checksum and timing work intact, and
 report any control changes separately. No benchmark is executed here.
+
+## Numeric resolution fix and strict paired comparison
+
+After reviewing the separate admission diagnosis at
+`2845cf22fa174634d730b2bfe740417a6b54a5a9`, this directory includes an
+independently applicable [numeric resolver patch](numeric.patch). It changes
+no symbols. Under a scoped budget, strict inet_pton IPv4 or IPv6 literals
+use AI_NUMERICHOST and AI_NUMERICSERV with the original family and socket type.
+Check the original deadline and cancellation before and after address
+construction. Discard late results. Hostnames and other inputs still go
+through the existing bounded path. Scoped zone identifiers and shorthand
+addresses get no new fast path. The eight-slot limit stays unchanged.
+
+The test holds eight real resolver workers in a controlled localhost lookup.
+A ninth hostname is refused while a scoped numeric IPv4 loopback dial succeeds.
+Also tested IPv6 literal address construction, both family mismatches, invalid
+ports, shorthand and trailing-space controls, pre-cancel and cancellation or
+expiry during address construction. No IPv6 connection or remote DNS tested.
+
+From this checkout with Git object `35c34ddc4ed7896758b8959108d274a97df5cb3e`
+available locally, Python 3.11+ and a fresh output path, run
+
+```sh
+python3 -B tests/stage6-wait-v1/compare.py "$PREFIX" /tmp/fresh-paired.json
+```
+
+The script makes a temporary SDK copy, uses the same wait+numeric runtime
+object for both peers and pins the candidate taskloop. Only the two scheduler
+identity constants change in a temporary taskpair.py. Both original clients,
+two dial helpers, thread module, scheduling, checksums, cancellation probes,
+timing and strict reporting remain intact. No asynchronous dial replacement
+in this measurement. The locally built CLI and runtime digests differ from
+the older diagnostic install. Compare peers within this run only. The five
+earlier failures remain in the historical diagnostic without reassignment.
+
+[Raw run](strict.json), SHA-256
+`f1429293262f0b229f05e1c8ac55ee611ae2cf20f8f6b42bc2094d198385ffab`,
+and [audited report](strict.md) preserve the complete six-round order.
+Each peer passed 126 batches with 2286 tasks and 6858 exchanges. At 64
+clients and zero delay the barrier sample was 3 threads and 896 KiB median
+RSS for the loop versus 65 and 2276 KiB for the thread control. At one
+client and zero delay, loop throughput was lower (599 vs 911 requests/s).
+At 64 clients and 50 ms delay, median throughput was close and pooled p99
+was worse for the loop (72.46 vs 66.27 ms). The loopback run cannot establish
+general performance or attribute an effect to either patch independently.
