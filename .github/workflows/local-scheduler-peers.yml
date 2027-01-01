@@ -1,0 +1,45 @@
+name: Bounded local scheduler peers
+on:
+  push:
+    branches: [codex/scheduler-peers-run]
+    paths: [.github/workflows/local-scheduler-peers.yml]
+permissions:
+  contents: read
+jobs:
+  loopback:
+    if: github.repository == 'Yuuzulight/Runelle' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      P: tools/bench/scheduler-peers
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Provision dependencies before isolation
+        run: |
+          mkdir "$RUNNER_TEMP/peers"
+          echo "WORK=$RUNNER_TEMP/peers" >> "$GITHUB_ENV"
+          echo "$(dirname "$(rustup which cargo)")" >> "$GITHUB_PATH"
+          cargo generate-lockfile --manifest-path "$P/Cargo.toml"
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path "$P/Cargo.toml"
+      - name: Install exact async-v1 and check provider
+        run: bash "$P/install.sh" "$WORK"
+      - name: Compile offline and measure on loopback as the unprivileged runner
+        run: |
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i HOME="$3" PATH="$4" LC_ALL=C bash "$5/offline.sh" "$6"
+          ' isolated "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$P" "$WORK"
+      - name: Retain raw records and identities including failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: loopback-peers
+          retention-days: 5
+          path: |
+            tools/bench/scheduler-peers/Cargo.lock
+            ${{ runner.temp }}/peers/versions.txt
+            ${{ runner.temp }}/peers/samples.json
+            ${{ runner.temp }}/peers/sdk/async-v1/provider.json
