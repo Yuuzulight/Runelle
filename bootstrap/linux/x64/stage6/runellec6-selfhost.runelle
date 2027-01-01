@@ -7199,7 +7199,22 @@ fn trace_emit() -> i64 {
   return 0
 }
 
+// Pair checked arithmetic sites in emission order. The first JO is
+// always near. The second can jump directly to that JO when in range:
+// taken JO preserves OF, and the anchor jumps to the identical trap.
+// Consume the anchor even on a miss to keep pairing stable on replay.
+// Thus no instruction can grow as local branch spans shrink.
+const F_JO_ANCHOR: i64 = 69
 fn emit_trap_jcc(cc: i64, trap_off: i64) -> i64 {
+  if cc == 0 && get(F_LAYOUT) != 0 && trap_off == get(G_TRAP3_OFF) {
+    let prev = get(F_JO_ANCHOR)
+    let pc = get(G_TEXT_LEN)
+    if prev < 0 { put(F_JO_ANCHOR, pc) }
+    else {
+      put(F_JO_ANCHOR, -1)
+      if pc - prev <= 126 { return eb2(0x70, (prev - pc - 2) & 255) }
+    }
+  }
   eb2(0x0F, 0x80 + cc)
   let cur = get(G_TEXT_LEN)
   if get(D_DEBUG) != 0 && get(G_TARGET) == 0 { trace_site(cur, if trap_off == get(G_TRAP2_OFF) { 2 } else { 3 }) }
@@ -7470,7 +7485,7 @@ fn layout_x64(fid: i64, c_abi: i64) -> i64 {
   put(F_LAYOUT, 1)
   emit_fn_code(fid, c_abi)
   let jumps = get(39)
-  if jumps == 0 { return 0 }
+  if jumps == 0 { put(F_LAYOUT, 0) return 0 }
   put(G_TEXT_LEN, start) put(G_RELOC_CNT, rel) put(G_FIXUP_CNT, fix)
   put(115, lea) put(F_LBL_CNT, labels) put(39, 0)
   v = 0
@@ -7479,11 +7494,13 @@ fn layout_x64(fid: i64, c_abi: i64) -> i64 {
   while v < labels { put(LBL_OFF_BASE + v, -1) v = v + 1 }
   put(F_LAYOUT, 2)
   emit_fn_code(fid, c_abi)
+  put(F_LAYOUT, 0)
   chk(get(39) == jumps)
   return 0
 }
 
 fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
+  put(F_JO_ANCHOR, -1)
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)

@@ -90,6 +90,7 @@ test('Stage 6 x64 branch ranges preserve calls, unordered comparisons and traps'
       if (mode.includes('-g')) assert.match(run('readelf', '--debug-dump=decodedline', 'jump.o'), /jump\.runelle/);
       const listing = fn => run('objdump', '-d', '--disassemble=' + fn, 'jump.o');
       if (!mode.length) {
+        assert.equal((listing('checked').match(/70 [0-9a-f]{2}\s+jo\b/g) || []).length, 16);
         assert.match(listing('j40'), /74 28\s+je\b/);
         assert.match(listing('j127'), /74 7f\s+je\b/);
         assert.match(listing('j128'), /0f 84 80 00 00 00\s+je\b/);
