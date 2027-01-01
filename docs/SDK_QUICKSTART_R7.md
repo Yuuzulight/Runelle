@@ -1,8 +1,8 @@
 # First program with the Runelle 2.0 draft SDK
 
-**Linux x64 · Stage 6 · R7 · `36199f31d8ddf4b04e7d1fa5791f19b593364296`**
+**Linux x64 · Stage 6 · R7 · `6fa54ecf1ed7baf5751889b0decba2c01c408898`**
 
-Linux x64 review kit SHA-256 `0604d41500a7c7da0ffe8dc859f8f0c81e09d43c0cb391650bfea22a072b64b0`. Verify this digest through an authenticated channel.
+Linux x64 review kit SHA-256 `f86540c0a8e7e3b2cee7e28ff720449ec73ba71399b5a5df1044867a49c5c9cf`. Verify this digest through an authenticated channel.
 Use this guide with a trusted target-linked kit supplied for this review.
 The [stable v1.2.0 downloads](https://github.com/Yuuzulight/Runelle/releases/tag/v1.2.0)
 use a separate toolchain and edition. They do not supply this draft.
@@ -34,7 +34,7 @@ import json
 from pathlib import Path
 m = json.loads(Path("MANIFEST.json").read_bytes())
 if (m["gitSha"], m["version"], m["target"], m["compiler"]["kind"]) != (
-    "36199f31d8ddf4b04e7d1fa5791f19b593364296", "2.0.0", "linux-x64", "executable"
+    "6fa54ecf1ed7baf5751889b0decba2c01c408898", "2.0.0", "linux-x64", "executable"
 ):
     raise SystemExit("Wrong SDK revision, target or compiler kind")
 PY
