@@ -1,0 +1,68 @@
+{
+  "sha": {
+    "base": "f70d81fa1d353cc497fa377ee4fd189d4dfd321ae110dc1fc2484c68aea88f84",
+    "new": "bd529b7788e7570bf9eccc83721eb272910c90c918d0ad11d0b208f6afce0ef1"
+  },
+  "rows": [
+    {
+      "pair": 0,
+      "compiler": "base",
+      "ns": 579759802
+    },
+    {
+      "pair": 0,
+      "compiler": "new",
+      "ns": 481589106
+    },
+    {
+      "pair": 1,
+      "compiler": "base",
+      "ns": 450940851
+    },
+    {
+      "pair": 1,
+      "compiler": "new",
+      "ns": 529721702
+    },
+    {
+      "pair": 2,
+      "compiler": "new",
+      "ns": 587292622
+    },
+    {
+      "pair": 2,
+      "compiler": "base",
+      "ns": 522560309
+    },
+    {
+      "pair": 3,
+      "compiler": "new",
+      "ns": 506554054
+    },
+    {
+      "pair": 3,
+      "compiler": "base",
+      "ns": 450358288
+    },
+    {
+      "pair": 4,
+      "compiler": "base",
+      "ns": 446953169
+    },
+    {
+      "pair": 4,
+      "compiler": "new",
+      "ns": 516532473
+    },
+    {
+      "pair": 5,
+      "compiler": "new",
+      "ns": 492149834
+    },
+    {
+      "pair": 5,
+      "compiler": "base",
+      "ns": 477411501
+    }
+  ]
+}

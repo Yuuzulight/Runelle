@@ -7102,26 +7102,30 @@ fn store_xmm_to_vr(vr: i64, is_f32: i64, src: i64) -> i64 {
   return emit_store_rbp_xmm(is_f32, spill_disp(r), src)
 }
 
-fn emit_jmp_rel32(lbl: i64) -> i64 {
-  eb(0xE9)
-  let fix = e32(0)
+// Local fixups are measured in their original layout. Shrinking a
+// branch cannot increase the distance across it in either direction.
+// No code alignment or new instructions may be inserted during replay.
+const F_LAYOUT: i64 = 68 // 0 fixed, 1 measure, 2 replay
+fn local_jump(cc: i64, lbl: i64) -> i64 {
   let lp = get(39)
   chk(lp < 8192)
-  put(LPATCH_BASE + lp * 2, fix)
-  put(LPATCH_BASE + lp * 2 + 1, lbl)
+  let at = LPATCH_BASE + lp * 2
   put(39, lp + 1)
-  return fix
+  if get(F_LAYOUT) == 2 {
+    chk(get(at + 1) == lbl)
+    let plan = get(at)
+    if plan == 0 { return 0 } // fallthrough JMP
+    if plan < 0 && cc < 16 {
+      eb(if cc < 0 { 0xEB } else { 0x70 + cc })
+      return put(at, -eb(0))
+    }
+  }
+  put(at + 1, lbl)
+  if cc < 0 { eb(0xE9) } else { eb2(0x0F, 0x80 + (cc & 15)) }
+  return put(at, e32(0))
 }
-fn emit_jcc_rel32(cc: i64, lbl: i64) -> i64 {
-  eb2(0x0F, 0x80 + cc)
-  let fix = e32(0)
-  let lp = get(39)
-  chk(lp < 8192)
-  put(LPATCH_BASE + lp * 2, fix)
-  put(LPATCH_BASE + lp * 2 + 1, lbl)
-  put(39, lp + 1)
-  return fix
-}
+fn emit_jmp_rel32(lbl: i64) -> i64 { return local_jump(-1, lbl) }
+fn emit_jcc_rel32(cc: i64, lbl: i64) -> i64 { return local_jump(cc, lbl) }
 // Linux x64 only. Keep every conditional branch the original length (including
 // the division overflow guards). Redirect its rel32 to a cold, nonreturning
 // diagnostic block. No additional register or frame slot on the success path.
@@ -7195,7 +7199,22 @@ fn trace_emit() -> i64 {
   return 0
 }
 
+// Pair checked arithmetic sites in emission order. The first JO is
+// always near. The second can jump directly to that JO when in range:
+// taken JO preserves OF, and the anchor jumps to the identical trap.
+// Consume the anchor even on a miss to keep pairing stable on replay.
+// Thus no instruction can grow as local branch spans shrink.
+const F_JO_ANCHOR: i64 = 69
 fn emit_trap_jcc(cc: i64, trap_off: i64) -> i64 {
+  if cc == 0 && get(F_LAYOUT) != 0 && trap_off == get(G_TRAP3_OFF) {
+    let prev = get(F_JO_ANCHOR)
+    let pc = get(G_TEXT_LEN)
+    if prev < 0 { put(F_JO_ANCHOR, pc) }
+    else {
+      put(F_JO_ANCHOR, -1)
+      if pc - prev <= 126 { return eb2(0x70, (prev - pc - 2) & 255) }
+    }
+  }
   eb2(0x0F, 0x80 + cc)
   let cur = get(G_TEXT_LEN)
   if get(D_DEBUG) != 0 && get(G_TARGET) == 0 { trace_site(cur, if trap_off == get(G_TRAP2_OFF) { 2 } else { 3 }) }
@@ -7356,7 +7375,7 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
       emit_ucomi(f32, ra, rb)
       if invert == 0 {
         eb2(0x7A, 6) // jp +6 (skip je rel32)
-        return emit_jcc_rel32(0x04, lbl)
+        return local_jump(20, lbl) // pinned six-byte JE after JP
       }
       emit_jcc_rel32(0x0A, lbl) // jp lbl
       return emit_jcc_rel32(0x05, lbl) // jne lbl
@@ -7365,7 +7384,7 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
     emit_ucomi(f32, ra, rb)
     if invert != 0 {
       eb2(0x7A, 6)
-      return emit_jcc_rel32(0x04, lbl)
+      return local_jump(20, lbl) // pinned six-byte JE after JP
     }
     emit_jcc_rel32(0x0A, lbl)
     return emit_jcc_rel32(0x05, lbl)
@@ -7447,7 +7466,41 @@ fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   return 1
 }
 
+// Replay emits all PC-relative fields, calls and relocation sites at
+// final addresses. Interned constants and external symbols remain valid.
+// DCE scratch is dead here and saves the register map before forwarding.
+fn layout_x64(fid: i64, c_abi: i64) -> i64 {
+  put(F_LAYOUT, 0)
+  if get(G_TARGET) != 0 || get(D_DEBUG) != 0 || get(D_NOOPT) != 0 {
+    return emit_fn_code(fid, c_abi)
+  }
+  let start = get(G_TEXT_LEN)
+  let rel = get(G_RELOC_CNT)
+  let fix = get(G_FIXUP_CNT)
+  let lea = get(115)
+  let labels = get(F_LBL_CNT)
+  let vc = get(F_VR_CNT)
+  let mut v = 0
+  while v < vc { put(VR_KEEP_BASE + v, get(VR_REG_BASE + v)) v = v + 1 }
+  put(F_LAYOUT, 1)
+  emit_fn_code(fid, c_abi)
+  let jumps = get(39)
+  if jumps == 0 { put(F_LAYOUT, 0) return 0 }
+  put(G_TEXT_LEN, start) put(G_RELOC_CNT, rel) put(G_FIXUP_CNT, fix)
+  put(115, lea) put(F_LBL_CNT, labels) put(39, 0)
+  v = 0
+  while v < vc { put(VR_REG_BASE + v, get(VR_KEEP_BASE + v)) v = v + 1 }
+  v = 0
+  while v < labels { put(LBL_OFF_BASE + v, -1) v = v + 1 }
+  put(F_LAYOUT, 2)
+  emit_fn_code(fid, c_abi)
+  put(F_LAYOUT, 0)
+  chk(get(39) == jumps)
+  return 0
+}
+
 fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
+  put(F_JO_ANCHOR, -1)
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
@@ -8198,7 +8251,11 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
         i = i + 2
         continue
       }
-      if ty != TY_VOID {
+      // A dead immutable result still executes the call and every check.
+      // Only its ABI return-register copy is redundant.
+      if ty != TY_VOID && !(get(G_TARGET) == 0 && get(D_NOOPT) == 0 && get(D_DEBUG) == 0 &&
+          dst >= 0 && get(VR_MUT_BASE + dst) == 0 &&
+          get(VR_START_BASE + dst) == i && get(VR_END_BASE + dst) == i) {
         if ty_is_float(ty) != 0 { store_xmm_to_vr(dst, xmm_fmt(ty), 0) }
         else { store_gpr_to_vr(dst, 0) }
       }
@@ -8369,7 +8426,18 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     let lbl = get(LPATCH_BASE + k * 2 + 1)
     let target = get(LBL_OFF_BASE + lbl)
     chk(target >= 0)
-    p32(foff, target - (foff + 4))
+    if get(F_LAYOUT) == 1 {
+      let delta = target - (foff + 4)
+      let jump = r6_get8(geth(H_TEXT), foff - 1) == 0xE9
+      if jump && delta == 0 { put(LPATCH_BASE + k * 2, 0) }
+      else if delta >= (if jump { -131 } else { -132 }) && delta <= 127 {
+        put(LPATCH_BASE + k * 2, -1)
+      }
+    } else if foff < 0 {
+      let delta = target + foff - 1
+      chk(delta >= -128 && delta <= 127)
+      r6_set8(geth(H_TEXT), -foff, delta & 255)
+    } else if foff > 0 { p32(foff, target - (foff + 4)) }
     k = k + 1
   }
   if get(D_DEBUG) != 0 { local_ranges() }
@@ -9119,7 +9187,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     emit_fn_code_arm64(fid)
   } else {
     run_regalloc()
-    emit_fn_code(fid, c_abi)
+    layout_x64(fid, c_abi)
   }
   return 0
 }
