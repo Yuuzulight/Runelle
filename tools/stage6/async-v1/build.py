@@ -1,5 +1,6 @@
 """Build the separately selected v1 object and modules inside the staged image."""
 from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 
@@ -39,3 +40,14 @@ def build(work, image, compiler, target, run):
         run(compiler, src, '--lib', '--target', target, *(deps if name == 'async' else []),
             '--emit-rmi', interface, '-o', out/(name+'.o'))
         deps.extend(['--import-rmi', interface])
+
+    # Inventory only. RMI1 erases callback identities. This cannot grant
+    # checked admission, including with a matching compiler and target.
+    paths = [compiler, image/'bin/runelle2.target', image/'stdlib/stage6/pool.runelle',
+             image/'stdlib/stage6/reactor.runelle', *out.iterdir()]
+    inventory = {p.relative_to(image).as_posix(): sha256(p.read_bytes()).hexdigest()
+                 for p in paths}
+    provider = dict(schema='runelle.async-v1.provider.1', target=target, module='s6_async_v1',
+                    admission='trusted-callbacks-only', wait='synchronous-disarm-v1',
+                    files=inventory)
+    (out/'provider.json').write_bytes((json.dumps(provider, sort_keys=True, indent=2)+'\n').encode())
