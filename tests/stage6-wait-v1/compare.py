@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 here = Path(__file__).resolve().parent
+async_dir = here.parents[1]/'tools/stage6/async-v1'
 sdk = Path(sys.argv[1]).resolve(strict=True)
 out = Path(sys.argv[2]).absolute()
 if out.exists() or out.with_suffix('.md').exists() or out.suffix != '.json':
@@ -42,9 +43,9 @@ with tempfile.TemporaryDirectory(prefix='numeric-control-') as tmp:
     shutil.copyfile(base, root/base.name)
     cmd('git', 'apply', '--whitespace=error-all', here/'numeric.patch')
     pin(root/base.name, '9d7f07efeba14c68d18117dddf34b14b6804b2506281b7bbc1813849aeb21f19')
-    wait = (here/'runtime.c').read_text().split('\n', 1)[1]
+    wait = (async_dir/'wait.inc').read_text()
     (root/'runtime.c').write_text('#include "runtime-stage6-vheap.c"\n' + wait)
-    shutil.copyfile(here/'connect.c', root/'numeric-runtime.c')
+    (root/'numeric-runtime.c').write_text('#include "runtime.c"\n' + (async_dir/'dial.inc').read_text())
     flags = ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Wpedantic', '-Werror']
     cmd(*flags, '-DNUMERIC_REVIEW', '-I.', here/'saturation.c',
         '-pthread', '-Wl,--wrap=getaddrinfo', '-o', 'gate')

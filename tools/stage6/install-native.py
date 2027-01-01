@@ -58,7 +58,7 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
-def build(work, target, cores):
+def build(work, target, cores, async_v1=False):
     image = work / 'image'
     bin_dir = image / 'bin'
     bin_dir.mkdir(parents=True)
@@ -90,6 +90,10 @@ def build(work, target, cores):
     else:
         run('cc', '-std=c11', '-O2', '-c', 'runtime.c', '-o', rt)
     shutil.copyfile(work / rt, bin_dir / 'runtime-stage6-vheap.o')
+    if async_v1:
+        import runpy
+        builder = runpy.run_path(str(TOOLS / 'async-v1/build.py'))
+        builder['build'](work, image, compiler, target, run)
     if WIN:
         shutil.copyfile(TOOLS / 'native/windows-tools.c', work / 'windows-tools.c')
         rt = 'windows-tools.obj'
@@ -173,6 +177,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('prefix', type=Path)
     parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
+    parser.add_argument('--with-async-v1', action='store_true',
+                        help='install the opt-in task loop and socket objects in async-v1/')
     args = parser.parse_args()
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
@@ -182,7 +188,7 @@ def main():
         parser.error('install outside the kit')
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=prefix.parent) as tmp:
-        image = build(Path(tmp), target, args.with_cores)
+        image = build(Path(tmp), target, args.with_cores, args.with_async_v1)
         # Claim the destination exclusively, even if another installer raced us.
         prefix.mkdir()
         try:
