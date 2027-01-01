@@ -1,3 +1,6 @@
+#if defined(R6_TRUSTED_PAIR) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* dlinfo and dladdr1 for the opt-in pair ABI */
+#endif
 #if defined(_WIN32)
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -13,7 +16,9 @@
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #else
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #endif
 #include <fcntl.h>
 #include <pthread.h>
@@ -1530,11 +1535,48 @@ static uint8_t *r6_handle_copy_raw(uint64_t h, size_t *out_len) {
     return buf;
 }
 
+/* Whole-file and streaming operations must resolve identical path bytes. */
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <wchar.h>
+typedef wchar_t R6Path;
+static R6Path *r6_native_path(uint64_t h) {
+    char *s = r6_handle_to_cstr(h);
+    if (!s) return NULL;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    wchar_t *p = n > 1 ? malloc(((size_t)n + 2) * sizeof(*p)) : NULL;
+    if (p && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, p, n)) {
+        free(p);
+        p = NULL;
+    }
+    free(s);
+    return p;
+}
+
+static char *r6_path_bytes(const wchar_t *p) {
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, p, -1, NULL, 0, NULL, NULL);
+    char *s = n > 0 ? malloc((size_t)n) : NULL;
+    if (s && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, p, -1, s, n, NULL, NULL)) {
+        free(s);
+        s = NULL;
+    }
+    return s;
+}
+#else
+#include <dirent.h>
+typedef char R6Path;
+static R6Path *r6_native_path(uint64_t h) {
+    return r6_handle_to_cstr(h);
+}
+#endif
+
 uint64_t r6_file_read(uint64_t path_h) {
-    char *path = r6_handle_to_cstr(path_h);
+    R6Path *path = r6_native_path(path_h);
     if (!path) return 0ULL;
 #ifdef _WIN32
-    FILE *fp = fopen(path, "rb");
+    FILE *fp = _wfopen(path, L"rb");
     free(path);
     if (!fp) return 0ULL;
     size_t cap = 4096U;
@@ -1599,13 +1641,13 @@ uint64_t r6_file_read(uint64_t path_h) {
 int64_t r6_file_write(uint64_t path_h, uint64_t data_h) {
     uint64_t dlen = 0ULL;
     uint8_t *dptr = r6_tether_enter(data_h, &dlen);
-    char *path = r6_handle_to_cstr(path_h);
+    R6Path *path = r6_native_path(path_h);
     if (!path) {
         (void)r6_tether_exit(data_h);
         return -1;
     }
 #ifdef _WIN32
-    FILE *fp = fopen(path, "wb");
+    FILE *fp = _wfopen(path, L"wb");
     free(path);
     if (!fp) {
         (void)r6_tether_exit(data_h);
@@ -1736,14 +1778,14 @@ uint64_t r6_env(uint64_t name_h) {
 }
 
 int64_t r6_file_exists(uint64_t path_h) {
-    char *path = r6_handle_to_cstr(path_h);
+    R6Path *path = r6_native_path(path_h);
     if (!path) return 0;
     if (path[0] == '\0') {
         free(path);
         return 0;
     }
 #ifdef _WIN32
-    DWORD attr = GetFileAttributesA(path);
+    DWORD attr = GetFileAttributesW(path);
     free(path);
     return (attr != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
 #else
@@ -1755,7 +1797,7 @@ int64_t r6_file_exists(uint64_t path_h) {
 }
 
 uint64_t r6_file_mtime_ns(uint64_t path_h) {
-    char *path = r6_handle_to_cstr(path_h);
+    R6Path *path = r6_native_path(path_h);
     if (!path) return 0ULL;
     if (path[0] == '\0') {
         free(path);
@@ -1763,7 +1805,7 @@ uint64_t r6_file_mtime_ns(uint64_t path_h) {
     }
 #ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    BOOL ok = GetFileAttributesExA(path, GetFileExInfoStandard, &fad);
+    BOOL ok = GetFileAttributesExW(path, GetFileExInfoStandard, &fad);
     free(path);
     if (!ok) return 0ULL;
     uint64_t ft = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
@@ -2757,7 +2799,7 @@ typedef struct {
 static IOResource io_table[1024];
 static r6_lock_t io_lock = R6_LOCK_INITIALIZER;
 
-static uint64_t io_register(unsigned kind, void *ptr) {
+static uint64_t io_insert(unsigned kind, void *ptr, int busy) {
     uint64_t id = 0;
     if (!ptr || kind <= 1 || kind > 127) return 0;
     r6_lock_acquire(&io_lock);
@@ -2767,6 +2809,7 @@ static uint64_t io_register(unsigned kind, void *ptr) {
         if (r->ptr || gen > 0x7fffff) continue;
         id = (gen << 40) | ((uint64_t)(128 + kind) << 32) | i;
         r->id = id;
+        r->busy = busy;
         r->ptr = ptr;
         break;
     }
@@ -2774,6 +2817,7 @@ static uint64_t io_register(unsigned kind, void *ptr) {
     return id;
 }
 
+static uint64_t io_register(unsigned kind, void *ptr) { return io_insert(kind, ptr, 0); }
 static void *io_claim(unsigned kind, uint64_t h, int remove_entry) {
     IOResource *r = &io_table[h & 1023];
     void *ptr = NULL;
@@ -2799,42 +2843,6 @@ static uint64_t io_bytes(const void *p, size_t n) { return r6_alloc_with_bytes(p
 
 /* File resources are never OS descriptors
  * in the language. Each operation exclusively borrows one live stream. */
-#ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <wchar.h>
-typedef wchar_t R6Path;
-static R6Path *r6_native_path(uint64_t h) {
-    char *s = io_string(h);
-    if (!s) return NULL;
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
-    wchar_t *p = n > 1 ? malloc(((size_t)n + 2) * sizeof(*p)) : NULL;
-    if (p && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, p, n)) {
-        free(p);
-        p = NULL;
-    }
-    free(s);
-    return p;
-}
-
-static char *r6_path_bytes(const wchar_t *p) {
-    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, p, -1, NULL, 0, NULL, NULL);
-    char *s = n > 0 ? malloc((size_t)n) : NULL;
-    if (s && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, p, -1, s, n, NULL, NULL)) {
-        free(s);
-        s = NULL;
-    }
-    return s;
-}
-#else
-#include <dirent.h>
-typedef char R6Path;
-static R6Path *r6_native_path(uint64_t h) {
-    return io_string(h);
-}
-#endif
-
 int64_t r6_mkdir(uint64_t path_h) {
     R6Path *path = r6_native_path(path_h);
     if (!path) return -1;
@@ -2993,31 +3001,45 @@ static int r6_dispose_file(R6File *f) {
 }
 
 uint64_t r6_file_open(uint64_t path, int64_t mode) {
-    if (mode < 0 || mode > 3) return 0;
+    /* Mode 4 remains invalid. Mode 5 creates a new write-only file atomically. */
+    if ((mode < 0 || mode > 3) && mode != 5) return 0;
     R6Path *p = r6_native_path(path);
     if (!p) return 0;
     R6File *f = malloc(sizeof(*f));
     if (!f) { free(p); return 0; }
+    /* Reserve before a potentially destructive open. A busy entry is invisible
+     * to claim/take until fully initialized. Never hold io_lock over open. */
+    uint64_t h = io_insert(R6_FILE_KIND, f, 1);
+    if (!h) { free(f); free(p); return 0; }
     f->mode = (int)mode;
 #ifdef _WIN32
     static const int flags[] = { _O_RDONLY, _O_WRONLY|_O_CREAT|_O_TRUNC,
                                  _O_WRONLY|_O_CREAT|_O_APPEND, _O_RDWR };
-    f->fd = _wopen(p, flags[mode] | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+    int access_flags = mode == 5 ? _O_WRONLY|_O_CREAT|_O_EXCL : flags[mode];
+    f->fd = _wopen(p, access_flags | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 #else
     static const int flags[] = { O_RDONLY, O_WRONLY|O_CREAT|O_TRUNC,
                                  O_WRONLY|O_CREAT|O_APPEND, O_RDWR };
-    f->fd = open(p, flags[mode] | O_CLOEXEC | O_NONBLOCK, 0600);
+    int access_flags = mode == 5 ? O_WRONLY|O_CREAT|O_EXCL : flags[mode];
+    f->fd = open(p, access_flags | O_CLOEXEC | O_NONBLOCK, 0600);
 #endif
     free(p);
-    if (f->fd < 0) { free(f); return 0; }
 #ifdef _WIN32
-    int regular = GetFileType((HANDLE)_get_osfhandle(f->fd)) == FILE_TYPE_DISK;
+    int regular = f->fd >= 0 && GetFileType((HANDLE)_get_osfhandle(f->fd)) == FILE_TYPE_DISK;
 #else
     struct stat st;
-    int regular = !fstat(f->fd, &st) && S_ISREG(st.st_mode);
+    int regular = f->fd >= 0 && !fstat(f->fd, &st) && S_ISREG(st.st_mode);
 #endif
-    uint64_t h = regular ? io_register(R6_FILE_KIND, f) : 0;
-    if (!h) r6_dispose_file(f);
+    if (!regular) {
+        r6_lock_acquire(&io_lock);
+        io_table[h & 1023].ptr = NULL;
+        io_table[h & 1023].busy = 0;
+        r6_lock_release(&io_lock);
+        if (f->fd >= 0) r6_dispose_file(f);
+        else free(f);
+        return 0;
+    }
+    io_release(h);
     return h;
 }
 
@@ -3092,44 +3114,46 @@ int64_t r6_fsync(uint64_t h) {
     return rc;
 }
 
-/* A stable regular file is required throughout the copy. Never expose a view
- * or its OS address to the caller. Mapping does not move the stream cursor. */
+/* Exact owned snapshot. Reading a live file mapping can fault on concurrent
+ * truncation. Read through the descriptor so a short range fails normally.
+ * The stream is exclusively claimed throughout, including cursor restoration. */
 static uint64_t r6_map_snapshot(int fd, uint64_t offset, size_t n) {
 #ifdef _WIN32
-    HANDLE file = (HANDLE)_get_osfhandle(fd);
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0) return 0;
-    uint64_t length = (uint64_t)size.QuadPart;
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    size_t alignment = info.dwAllocationGranularity;
+    int64_t size = _filelengthi64(fd);
+    if (size < 0) return 0;
+    uint64_t length = (uint64_t)size;
 #else
     struct stat st;
     if (fstat(fd, &st) || st.st_size < 0) return 0;
     uint64_t length = (uint64_t)st.st_size;
-    long alignment = sysconf(_SC_PAGESIZE);
-    if (alignment <= 0) return 0;
 #endif
     if (offset > length || n > length - offset) return 0;
     if (!n) return io_bytes(NULL, 0);
-    size_t delta = offset % (size_t)alignment;
-    uint64_t start = offset - delta;
+    uint8_t *buf = malloc(n);
+    if (!buf) return 0;
 #ifdef _WIN32
-    HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
-    if (!mapping) return 0;
-    void *base = MapViewOfFile(mapping, FILE_MAP_READ, (DWORD)(start >> 32), (DWORD)start, n + delta);
-    CloseHandle(mapping);
-    if (!base) return 0;
-#else
-    void *base = mmap(NULL, n + delta, PROT_READ, MAP_PRIVATE, fd, (off_t)start);
-    if (base == MAP_FAILED) return 0;
+    int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0 || _lseeki64(fd, (int64_t)offset, SEEK_SET) < 0) {
+        free(buf);
+        return 0;
+    }
 #endif
-    uint64_t data = io_bytes((const uint8_t *)base + delta, n);
+    size_t done = 0;
+    while (done < n) {
 #ifdef _WIN32
-    UnmapViewOfFile(base);
+        int got = _read(fd, buf + done, (unsigned)(n - done));
 #else
-    munmap(base, n + delta);
+        ssize_t got = pread(fd, buf + done, n - done, (off_t)(offset + done));
+        if (got < 0 && errno == EINTR) continue;
 #endif
+        if (got <= 0) break;
+        done += (size_t)got;
+    }
+#ifdef _WIN32
+    if (_lseeki64(fd, saved, SEEK_SET) != saved) done = 0;
+#endif
+    uint64_t data = done == n ? io_bytes(buf, n) : 0;
+    free(buf);
     return data;
 }
 
@@ -3142,7 +3166,7 @@ uint64_t r6_mmap(uint64_t h, uint64_t offset, uint64_t n) {
     return data;
 }
 
-/* Blocking socket operations. No vheap lock is held across a system call.
+/* Synchronous socket operations over nonblocking descriptors. No vheap lock is held across a system call.
  * These are opaque generation-checked tokens, never OS descriptors. */
 #ifdef _WIN32
 #include <winsock2.h>
@@ -3240,6 +3264,190 @@ int64_t r6_net_close(uint64_t token) {
     return net_close_fd(fd) == 0 ? 0 : -1;
 }
 
+/* One monotonic budget across a sequence of synchronous network operations.
+ * Store only the generational token. A freed cancellation source fails closed. */
+typedef struct {
+    uint64_t end, cancel;
+    int status;
+} NetBudget;
+static R6_TLS NetBudget net_budget;
+
+static int net_cancelled(uint64_t h) {
+    if (!h) return 0;
+    uint64_t i = h & R6_SYNC_SLOT_MASK;
+    if (!(h & R6_SYNC_TAG) || (h & R6_SYNC_RESERVED_MASK) || !i) return -1;
+    int result = -1;
+    r6_lock_acquire(&g_sync_lock);
+    if (i < g_sync_slot_next) {
+        R6SyncSlot *s = &g_sync_slots[i];
+        if (s->alive && s->gen == (h >> R6_SLOT_BITS) && s->kind == R6_SYNC_ATOMIC)
+            result = r6_atomic_load_i64(&((R6Atomic *)s->obj)->val) != 0;
+    }
+    r6_lock_release(&g_sync_lock);
+    return result;
+}
+
+int64_t r6_net_begin(int64_t ms, uint64_t cancel) {
+    if (ms < 1 || ms > 86400000 || net_budget.end) return -1;
+    int cancelled = net_cancelled(cancel);
+    if (cancelled < 0) return -1;
+    uint64_t now = r6_clock_ns(), duration = (uint64_t)ms * 1000000;
+    if (!now || now > UINT64_MAX - duration) return -1;
+    net_budget.end = now + duration;
+    net_budget.cancel = cancel;
+    net_budget.status = cancelled ? 2 : 0;
+    return 0;
+}
+
+/* A zero return is sticky until end. A cancellation source bounds poll slices. */
+static int net_remaining(void) {
+    if (!net_budget.end) return INT_MAX;
+    if (net_budget.status) return 0;
+    uint64_t now = r6_clock_ns();
+    if (net_cancelled(net_budget.cancel)) net_budget.status = 2;
+    else if (!now || now >= net_budget.end) net_budget.status = 1;
+    else {
+        int ms = (int)((net_budget.end - now + 999999) / 1000000);
+        return net_budget.cancel && ms > 10 ? 10 : ms;
+    }
+    return 0;
+}
+
+int64_t r6_net_end(void) {
+    if (!net_budget.end) return -1;
+    net_remaining();
+    int status = net_budget.status;
+    memset(&net_budget, 0, sizeof net_budget);
+    return status;
+}
+
+static int net_wait(r6_socket_t fd, int events, int timeout) {
+    uint64_t start = r6_clock_ns();
+    for (;;) {
+        int slice = net_remaining();
+        if (!slice) return -1;
+        if (timeout >= 0) {
+            uint64_t elapsed = (r6_clock_ns() - start) / 1000000;
+            int left = elapsed >= (uint64_t)timeout ? 0 : timeout - (int)elapsed;
+            if (slice > left) slice = left;
+        }
+#ifdef _WIN32
+        WSAPOLLFD p;
+#else
+        struct pollfd p;
+#endif
+        p.fd = fd;
+        p.events = (short)(((events & 1) ? POLLIN : 0) | ((events & 2) ? POLLOUT : 0));
+        p.revents = 0;
+#ifdef _WIN32
+        int rc = WSAPoll(&p, 1, slice);
+#else
+        int rc = poll(&p, 1, slice);
+        if (rc < 0 && errno == EINTR && slice) continue;
+#endif
+        if (!net_remaining() || rc < 0 || (p.revents & POLLNVAL)) return -1;
+        if (rc) return ((p.revents & POLLIN) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0)
+            | ((p.revents & POLLHUP) ? 4 : 0) | ((p.revents & POLLERR) ? 8 : 0);
+        if (timeout >= 0 && r6_clock_ns() - start >= (uint64_t)timeout * 1000000) return 0;
+    }
+}
+
+static int net_connect(r6_socket_t fd, const struct sockaddr *addr, net_len_t len) {
+    if (!connect(fd, addr, len)) return 0;
+#ifdef _WIN32
+    if (WSAGetLastError() != WSAEWOULDBLOCK) return -1;
+#else
+    if (errno != EINPROGRESS) return -1;
+#endif
+    int error = 0;
+    net_len_t size = sizeof error;
+    return net_wait(fd, 2, -1) > 0 &&
+           !getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&error, &size) && !error ? 0 : -1;
+}
+
+/* OS name services may not support interruption. Transfer a private copy to
+ * a bounded detached worker. Only the last owner frees the answer and job. */
+typedef struct {
+    char host[254], service[6];
+    struct addrinfo hints, *answer;
+    int done, abandoned;
+} NetQuery;
+static unsigned net_jobs;
+
+#ifdef _WIN32
+static unsigned __stdcall net_lookup(void *arg) {
+#else
+static void *net_lookup(void *arg) {
+#endif
+    NetQuery *q = (NetQuery *)arg;
+    struct addrinfo *answer = NULL;
+    if (getaddrinfo(q->host, q->service, &q->hints, &answer)) answer = NULL;
+    r6_lock_acquire(&net_lock);
+    int abandoned = q->abandoned;
+    q->answer = answer;
+    q->done = 1;
+    --net_jobs;
+    r6_lock_release(&net_lock);
+    if (abandoned) {
+        if (answer) freeaddrinfo(answer);
+        free(q);
+    }
+    return 0;
+}
+
+static int net_start_query(NetQuery *q) {
+#ifdef _WIN32
+    uintptr_t thread = _beginthreadex(NULL, 0, net_lookup, q, 0, NULL);
+    if (!thread) return 0;
+    CloseHandle((HANDLE)thread);
+    return 1;
+#else
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (pthread_attr_init(&attr)) return 0;
+    int ok = !pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) &&
+             !pthread_create(&thread, &attr, net_lookup, q);
+    pthread_attr_destroy(&attr);
+    return ok;
+#endif
+}
+
+static struct addrinfo *net_timed_query(const char *host, const char *service,
+                                        const struct addrinfo *hints) {
+    if (strlen(host) > 253 || !net_remaining()) return NULL;
+    NetQuery *q = (NetQuery *)calloc(1, sizeof *q);
+    if (!q) return NULL;
+    memcpy(q->host, host, strlen(host)+1);
+    memcpy(q->service, service, strlen(service)+1);
+    q->hints = *hints;
+    r6_lock_acquire(&net_lock);
+    int reserved = net_jobs < 8;
+    if (reserved) ++net_jobs;
+    r6_lock_release(&net_lock);
+    if (!reserved || !net_start_query(q)) {
+        r6_lock_acquire(&net_lock);
+        if (reserved) --net_jobs;
+        r6_lock_release(&net_lock);
+        free(q);
+        return NULL;
+    }
+    for (;;) {
+        int left = net_remaining();
+        r6_lock_acquire(&net_lock);
+        int done = q->done;
+        if (!left && !done) q->abandoned = 1;
+        r6_lock_release(&net_lock);
+        if (done) {
+            struct addrinfo *answer = q->answer;
+            free(q);
+            if (left) return answer;
+            if (answer) freeaddrinfo(answer);
+        }
+        if (!left) return NULL;
+        r6_sleep_ms(left > 2 ? 2 : left);
+    }
+}
+
 static struct addrinfo *net_resolve(const char *host, int64_t port, int type, int family) {
     if (!host || !*host || port < 0 || port > 65535 || !net_ready()) return NULL;
     struct addrinfo hints, *list = NULL;
@@ -3249,6 +3457,7 @@ static struct addrinfo *net_resolve(const char *host, int64_t port, int type, in
     hints.ai_flags = AI_NUMERICSERV;
     char service[6];
     snprintf(service, sizeof service, "%u", (unsigned)port);
+    if (net_budget.end) return net_timed_query(host, service, &hints);
     if (getaddrinfo(host, service, &hints, &list)) return NULL;
     return list;
 }
@@ -3273,9 +3482,13 @@ uint64_t r6_dns_lookup(uint64_t host) {
 static r6_socket_t net_prepare(r6_socket_t fd) {
     if (fd == NET_INVALID) return fd;
 #ifdef _WIN32
-    if (SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0)) return fd;
+    u_long one = 1;
+    if (SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0) &&
+        !ioctlsocket(fd, FIONBIO, &one)) return fd;
 #else
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && !fcntl(fd, F_SETFL, flags | O_NONBLOCK) &&
+        !fcntl(fd, F_SETFD, FD_CLOEXEC)) {
 #ifdef SO_NOSIGPIPE
         int one = 1;
         if (!setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) return fd;
@@ -3293,7 +3506,7 @@ static r6_socket_t net_open(const char *host, int64_t port, int kind, int *famil
     struct addrinfo *list = net_resolve(host, port, type, AF_UNSPEC);
     if (!list) return NET_INVALID;
     r6_socket_t fd = NET_INVALID;
-    for (struct addrinfo *a = list; a; a = a->ai_next) {
+    for (struct addrinfo *a = list; a && net_remaining(); a = a->ai_next) {
 #ifdef _WIN32
         fd = WSASocketW(a->ai_family, type, a->ai_protocol, NULL, 0,
                         WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
@@ -3305,8 +3518,8 @@ static r6_socket_t net_open(const char *host, int64_t port, int kind, int *famil
         fd = net_prepare(fd);
         if (fd == NET_INVALID) continue;
         net_len_t len = (net_len_t)a->ai_addrlen;
-        int rc = kind == NET_STREAM ? connect(fd,a->ai_addr,len) : bind(fd,a->ai_addr,len);
-        if (!rc && (kind != NET_LISTENER || !listen(fd, 64))) {
+        int rc = kind == NET_STREAM ? net_connect(fd,a->ai_addr,len) : bind(fd,a->ai_addr,len);
+        if (!rc && net_remaining() && (kind != NET_LISTENER || !listen(fd, 64))) {
             *family = a->ai_family;
             break;
         }
@@ -3343,7 +3556,8 @@ uint64_t r6_udp_bind(uint64_t host, int64_t port) { return net_bind(host, port, 
 uint64_t r6_tcp_accept(uint64_t token) {
     R6Net *s = net_pin(token, NET_LISTENER);
     if (!s) return 0;
-    r6_socket_t fd = net_prepare(accept(s->fd, NULL, NULL));
+    r6_socket_t fd = net_wait(s->fd, 1, -1) > 0 ?
+        net_prepare(accept(s->fd, NULL, NULL)) : NET_INVALID;
     net_unpin(s);
     return net_install(fd, NET_STREAM, AF_UNSPEC);
 }
@@ -3368,23 +3582,9 @@ int64_t r6_net_poll(uint64_t token, int64_t events, int64_t timeout_ms) {
     if (events < 1 || events > 3 || timeout_ms < 0 || timeout_ms > INT_MAX) return -1;
     R6Net *s = net_pin(token, 0);
     if (!s) return -1;
-#ifdef _WIN32
-    WSAPOLLFD p;
-#else
-    struct pollfd p;
-#endif
-    p.fd = s->fd;
-    p.events = (short)(((events & 1) ? POLLIN : 0) | ((events & 2) ? POLLOUT : 0));
-    p.revents = 0;
-#ifdef _WIN32
-    int rc = WSAPoll(&p, 1, (int)timeout_ms);
-#else
-    int rc = poll(&p, 1, (int)timeout_ms);
-#endif
+    int result = net_wait(s->fd, (int)events, (int)timeout_ms);
     net_unpin(s);
-    if (rc < 0 || (p.revents & POLLNVAL)) return -1;
-    return ((p.revents & POLLIN) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0)
-        | ((p.revents & POLLHUP) ? 4 : 0) | ((p.revents & POLLERR) ? 8 : 0);
+    return result;
 }
 
 int64_t r6_tcp_send(uint64_t token, uint64_t data) {
@@ -3398,7 +3598,8 @@ int64_t r6_tcp_send(uint64_t token, uint64_t data) {
     flags = MSG_NOSIGNAL;
 #endif
     int64_t rc = -1;
-    if (n <= 1048576) rc = send(s->fd, (const char *)bytes, (int)n, flags);
+    if (n <= 1048576 && (!n || net_wait(s->fd, 2, -1) > 0) && net_remaining())
+        rc = send(s->fd, (const char *)bytes, (int)n, flags);
     free(bytes);
     net_unpin(s);
     return rc;
@@ -3416,7 +3617,7 @@ int64_t r6_udp_send(uint64_t token, uint64_t host, int64_t port, uint64_t data) 
     if (a) {
         size_t n;
         uint8_t *bytes = r6_handle_copy_raw(data, &n);
-        if (n <= 65507)
+        if (n <= 65507 && net_wait(s->fd, 2, -1) > 0)
             rc = sendto(s->fd, (const char *)bytes, (int)n, 0, a->ai_addr, (net_len_t)a->ai_addrlen);
         free(bytes);
         freeaddrinfo(a);
@@ -3433,11 +3634,12 @@ static uint64_t net_receive(uint64_t token, int64_t limit, int kind) {
     int cap = kind == NET_UDP ? 65536 : (int)limit;
     char *buf = (char *)malloc((size_t)cap);
     int64_t got = -1;
-    if (buf && kind == NET_STREAM) got = recv(s->fd, buf, cap, 0);
-    if (buf && kind == NET_UDP) {
+    int ready = buf && net_wait(s->fd, 1, -1) > 0;
+    if (ready && kind == NET_STREAM) got = recv(s->fd, buf, cap, 0);
+    if (kind == NET_UDP) {
         struct sockaddr_storage peer = {0};
         net_len_t len = sizeof peer;
-        got = recvfrom(s->fd, buf, cap, 0, (struct sockaddr *)&peer, &len);
+        if (ready) got = recvfrom(s->fd, buf, cap, 0, (struct sockaddr *)&peer, &len);
         r6_lock_acquire(&net_lock);
         s->peer = peer;
         s->peerlen = got >= 0 && got <= limit ? len : 0;
@@ -3522,17 +3724,30 @@ static int tls_identity(SSL *ssl, const char *host) {
     return SSL_set1_host(ssl, host) == 1 && SSL_set_tlsext_host_name(ssl, host) == 1;
 }
 
-static int tls_timeouts(r6_socket_t fd) {
-#ifdef _WIN32
-    const DWORD timeout = 10000;
-#else
-    const struct timeval timeout = {10, 0};
-#endif
-    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout) == 0 &&
-           setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout) == 0;
+/* The same absolute deadline applies to both directions of every retry.
+ * OpenSSL requires identical buffer arguments on a retry. */
+enum { TLS_CONNECT_OP, TLS_READ_OP, TLS_WRITE_OP, TLS_CLOSE_OP };
+static int tls_drive(SSL *ssl, r6_socket_t fd, int op, void *buf, int len) {
+    while (net_remaining()) {
+        ERR_clear_error();
+        int n;
+        switch (op) {
+        case TLS_CONNECT_OP: n = SSL_connect(ssl); break;
+        case TLS_READ_OP: n = SSL_read(ssl, buf, len); break;
+        case TLS_WRITE_OP: n = SSL_write(ssl, buf, len); break;
+        default: n = SSL_shutdown(ssl); break;
+        }
+        if (n > 0 || (op == TLS_CLOSE_OP && !n)) return net_remaining() ? n : -1;
+        int error = SSL_get_error(ssl, n);
+        if (error == SSL_ERROR_ZERO_RETURN && op == TLS_READ_OP) return net_remaining() ? 0 : -1;
+        if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) break;
+        if (net_wait(fd, error == SSL_ERROR_WANT_READ ? 1 : 2, -1) <= 0) break;
+    }
+    return -1;
 }
 
-uint64_t r6_tls_connect(uint64_t host_h, int64_t port) {
+static uint64_t tls_connect_scoped(uint64_t host_h, int64_t port) {
+    if (!net_remaining()) return 0;
     if (!host_h || port < 1 || port > 65535 || !net_ready() || r6_len(host_h) > 253) return 0;
     char *host = io_string(host_h);
     if (!host || !*host || strlen(host) > 253) {
@@ -3550,12 +3765,12 @@ uint64_t r6_tls_connect(uint64_t host_h, int64_t port) {
     ssl = SSL_new(ctx);
     if (!ssl || !tls_identity(ssl, host)) goto done;
     fd = net_connect_fd(host, port);
-    if (fd == NET_INVALID || !tls_timeouts(fd)) goto done;
+    if (fd == NET_INVALID) goto done;
 #ifdef _WIN32
     /* SSL_set_fd accepts int even on Win64. Refuse truncation. */
     if (fd > INT_MAX) goto done;
 #endif
-    if (SSL_set_fd(ssl, (int)fd) != 1 || SSL_connect(ssl) != 1 ||
+    if (SSL_set_fd(ssl, (int)fd) != 1 || tls_drive(ssl, fd, TLS_CONNECT_OP, NULL, 0) != 1 ||
         !SSL_get0_peer_certificate(ssl) || SSL_get_verify_result(ssl) != X509_V_OK) goto done;
     {
         R6Tls *client = (R6Tls *)calloc(1, sizeof *client);
@@ -3576,6 +3791,22 @@ done:
     return handle;
 }
 
+uint64_t r6_tls_connect(uint64_t host_h, int64_t port) {
+    int local = !net_budget.end;
+    if (local && r6_net_begin(10000, 0)) return 0;
+    uint64_t result = tls_connect_scoped(host_h, port);
+    if (local) r6_net_end();
+    return result;
+}
+
+static int tls_transfer(R6Tls *c, int op, void *buf, int len) {
+    int local = !net_budget.end;
+    if (local && r6_net_begin(10000, 0)) return -1;
+    int result = tls_drive(c->ssl, c->fd, op, buf, len);
+    if (local) r6_net_end();
+    return result;
+}
+
 uint64_t r6_tls_read(uint64_t h, int64_t limit) {
     if (limit <= 0 || limit > 1048576) return 0;
     R6Tls *client = (R6Tls *)io_acquire(2, h);
@@ -3584,9 +3815,8 @@ uint64_t r6_tls_read(uint64_t h, int64_t limit) {
     unsigned char *buf = (unsigned char *)malloc((size_t)limit);
     if (buf && !client->failed) {
         ERR_clear_error();
-        int n = SSL_read(client->ssl, buf, (int)limit);
-        if (n > 0) result = io_bytes(buf, (size_t)n);
-        else if (SSL_get_error(client->ssl, n) == SSL_ERROR_ZERO_RETURN) result = io_bytes(buf, 0);
+        int n = tls_transfer(client, TLS_READ_OP, buf, (int)limit);
+        if (n >= 0) result = io_bytes(buf, (size_t)n);
         else client->failed = 1;
         ERR_clear_error();
     }
@@ -3604,8 +3834,8 @@ int64_t r6_tls_write(uint64_t h, uint64_t data_h) {
     int64_t result = -1;
     if (!client->failed && len <= 1048576) {
         ERR_clear_error();
-        if (!len) result = 0;
-        else if (SSL_write(client->ssl, buf, (int)len) == (int)len) result = (int64_t)len;
+        if (!len && net_remaining()) result = 0;
+        else if (len && tls_transfer(client, TLS_WRITE_OP, buf, (int)len) == (int)len) result = (int64_t)len;
         else client->failed = 1;
         ERR_clear_error();
     }
@@ -3618,7 +3848,7 @@ int64_t r6_tls_close(uint64_t h) {
     R6Tls *client = (R6Tls *)io_take(2, h);
     if (!client) return -1;
     ERR_clear_error();
-    int rc = client->failed ? -1 : SSL_shutdown(client->ssl);
+    int rc = client->failed ? -1 : tls_transfer(client, TLS_CLOSE_OP, NULL, 0);
     SSL_free(client->ssl);
     net_close_fd(client->fd);
     free(client);
@@ -3706,7 +3936,8 @@ typedef void *IOLib;
 static int io_unload(IOLib p) { return dlclose(p) == 0 ? 0 : -1; }
 #endif
 
-static IOLib io_load_library(uint64_t path) {
+static IOLib io_load_library(uint64_t path, int direct_only) {
+    (void)direct_only;
     R6Path *s = r6_native_path(path);
     if (!s) return 0;
     IOLib lib = NULL;
@@ -3714,14 +3945,18 @@ static IOLib io_load_library(uint64_t path) {
     if (s[0] && s[1] == ':' && (s[2] == '/' || s[2] == '\\'))
         lib = LoadLibraryExW(s,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
-    if (s[0] == '/') lib = dlopen(s,RTLD_NOW | RTLD_LOCAL);
+    int flags = RTLD_NOW | RTLD_LOCAL;
+#if defined(__APPLE__)
+    if (direct_only) flags |= RTLD_FIRST;
+#endif
+    if (s[0] == '/') lib = dlopen(s,flags);
 #endif
     free(s);
     return lib;
 }
 
 uint64_t r6_dlopen(uint64_t path) {
-    IOLib lib = io_load_library(path);
+    IOLib lib = io_load_library(path,0);
     if (!lib) return 0;
     uint64_t h = io_register(5,lib);
     if (!h) io_unload(lib);
@@ -3757,6 +3992,34 @@ int64_t r6_dlclose(uint64_t h) {
 typedef int32_t (*R6PairFn)(int64_t, int64_t, int64_t *);
 typedef struct { IOLib lib; R6PairFn call; } R6Pair;
 
+/* A dependency must not complete a partial pair ABI on the selected module.
+ * Darwin uses RTLD_FIRST. Reject forwarded PE exports and ELF dependency
+ * lookups before reading the signature or forming a callable pointer. */
+#if defined(R6_TRUSTED_PAIR) && defined(_WIN32)
+static int r6_pair_direct(IOLib lib, FARPROC symbol) {
+    const void *address = NULL;
+    MEMORY_BASIC_INFORMATION info;
+    _Static_assert(sizeof(address)==sizeof(symbol), "unsupported PE symbol representation");
+    memcpy(&address,&symbol,sizeof(address));
+    return address && VirtualQuery(address,&info,sizeof(info)) == sizeof(info) &&
+           info.AllocationBase == (void *)lib;
+}
+#elif defined(R6_TRUSTED_PAIR) && defined(__linux__)
+#include <link.h>
+static int r6_pair_direct(IOLib lib, void *symbol, int is_tag) {
+    struct link_map *module = NULL;
+    Dl_info info;
+    void *owner = NULL, *entry = NULL;
+    if (!symbol || dlinfo(lib,RTLD_DI_LINKMAP,&module) != 0 || !module ||
+        !dladdr1(symbol,&info,&owner,RTLD_DL_LINKMAP) || owner != module ||
+        !dladdr1(symbol,&info,&entry,RTLD_DL_SYMENT) || !entry ||
+        info.dli_saddr != symbol) return 0;
+    const ElfW(Sym) *sym = entry;
+    unsigned type = ELF64_ST_TYPE(sym->st_info);
+    return is_tag ? type == STT_OBJECT && sym->st_size == sizeof(uint64_t) : type == STT_FUNC;
+}
+#endif
+
 uint64_t r6_pair_open(void) {
 #ifndef R6_TRUSTED_PAIR
     return 0;
@@ -3764,7 +4027,7 @@ uint64_t r6_pair_open(void) {
     /* Build with a quoted, absolute UTF-8 path. */
     static const char path[] = R6_TRUSTED_PAIR;
     uint64_t name = io_bytes(path,sizeof(path)-1);
-    IOLib lib = io_load_library(name);
+    IOLib lib = io_load_library(name,1);
     r6_free(name);
     if (!lib) return 0;
     R6Pair *pair = NULL;
@@ -3772,15 +4035,27 @@ uint64_t r6_pair_open(void) {
 #ifdef _WIN32
     FARPROC tag = GetProcAddress(lib,"runelle_pair_signature_v2");
     FARPROC symbol = GetProcAddress(lib,"runelle_pair_call_v2");
+    if (!r6_pair_direct(lib,tag) || !r6_pair_direct(lib,symbol)) {
+        io_unload(lib);
+        return 0;
+    }
 #else
     void *tag = dlsym(lib,"runelle_pair_signature_v2");
     void *symbol = dlsym(lib,"runelle_pair_call_v2");
+#ifdef __linux__
+    if (!r6_pair_direct(lib,tag,1) || !r6_pair_direct(lib,symbol,0)) {
+        io_unload(lib);
+        return 0;
+    }
 #endif
-    const uint64_t *signature = NULL;
+#endif
+    const void *signature = NULL;
     _Static_assert(sizeof(signature)==sizeof(tag) && sizeof(symbol)==sizeof(R6PairFn),
                    "unsupported dynamic symbol representation");
     memcpy(&signature,&tag,sizeof(tag));
-    if (signature && *signature==UINT64_C(0x5236493634583202) && symbol) {
+    uint64_t magic = 0;
+    if (signature && symbol) memcpy(&magic,signature,sizeof(magic));
+    if (magic==UINT64_C(0x5236493634583202)) {
         pair = malloc(sizeof *pair);
         if (pair) {
             pair->lib = lib;

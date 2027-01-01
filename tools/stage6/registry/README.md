@@ -72,16 +72,16 @@ In this variant r6_tls_connect owns DNS, connect, chain and hostname
 validation. Each bounded GET sends one request on a fresh stream and reads
 through authenticated EOF. Only HTTP/1.1 status 200 with one positive
 Content-Length and no transfer or content encoding is accepted. Header bytes
-are limited to 32 KiB, lines to 8 KiB. The 20-second elapsed time check is
-between blocking calls. DNS, connect and a slow individual call may outlast
-it. This is not a hard timeout. No plaintext retry or TLS implementation is
-added. Byte handles are freed separately from closing TLS resource handles.
+are limited to 32 KiB, lines to 8 KiB. A single 20-second [network scope](../../../docs/stage6-net.md)
+covers DNS, connection attempts, TLS handshake, request, response and close.
+The elapsed-time check also runs between chunks. Local trust-store reads and
+scheduling can add latency. Byte handles are freed separately from closing TLS resource handles.
 
 The fixture tests the full signed-index extension using ephemeral publishers.
-The deployed registry still needs to supply that extension. The native file
-ABI in #385 follows host symlinks and lacks exclusive no-follow creation and
-directory locking. Keep the Linux private-store adapter until those guarantees
-are available. Runtime CI, other targets and production deployment remain
+The deployed registry still needs to supply that extension. The [file ABI](../../../docs/stage6-files.md)
+now supports exclusive final-name creation with mode 5. Keep the Linux
+private-store adapter for directory locking and parent traversal guarantees.
+Runtime CI, other targets and production deployment remain
 separate qualification steps.
 
 ## Signed dependency graphs

@@ -13,6 +13,8 @@ extern fn r6_free(h: Handle) -> i64
 extern fn r6_vheap_live_handles() -> u64
 extern fn r6_random_bytes(n: i64) -> Handle
 extern fn r6_ws_accept_key(key: Handle) -> Handle
+extern fn r6_net_begin(ms: i64, cancel: u64) -> i64
+extern fn r6_net_end() -> i64
 extern fn r6_tcp_connect(host: Handle, port: i64) -> Handle
 extern fn r6_tcp_send(sock: Handle, data: Handle) -> i64
 extern fn r6_tcp_recv(sock: Handle, size: i64) -> Handle
@@ -155,10 +157,15 @@ fn main() -> i64 {
     r6_free(digits)
     return 1
   }
+  if r6_net_begin(5000,0u64) != 0 {
+    r6_free(digits)
+    return 2
+  }
   let host: Handle = "127.0.0.1"
   let sock = if secure { r6_tls_connect(host,port) } else { r6_tcp_connect(host,port) }
   r6_free(host)
   if u64(sock) == 0u64 {
+    r6_net_end()
     r6_free(digits)
     return 2
   }
@@ -172,8 +179,9 @@ fn main() -> i64 {
     }
   }
   let closed = if secure { r6_tls_close(sock) } else { r6_net_close(sock) }
+  let status = r6_net_end()
   if r6_vheap_live_handles() != 0u64 { return 4 }
-  if !ok || !clean || closed != 0 { return 3 }
+  if status != 0 || !ok || !clean || closed != 0 { return 3 }
   if mode == 119 { r6_print_i64(101) } else { r6_print_i64(200) }
   return 0
 }
