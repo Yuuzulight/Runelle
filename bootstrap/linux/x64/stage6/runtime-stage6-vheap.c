@@ -1296,6 +1296,82 @@ uint64_t r6_argv(int64_t i) {
     return r6_alloc_with_bytes(s, (uint64_t)len);
 }
 
+// A successful conversion must preserve every byte. Reject embedded NUL
+// before allocating or calling the OS. The caller holds the shard lock.
+static int r6_has_zero_scalar(const uint8_t *p, uint64_t n) {
+    for (uint64_t i = 0; i < n; ++i) if (p[i] == 0) return 1;
+    return 0;
+}
+
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(R6_DISABLE_AVX)
+#include <cpuid.h>
+#include <immintrin.h>
+
+// CPUID alone cannot tell us whether the OS saves vector registers.
+static int r6_avx_state_enabled(unsigned leaf1_ecx) {
+    const unsigned required = (1u << 26) | (1u << 27) | (1u << 28); // XSAVE, OSXSAVE, AVX
+    return (leaf1_ecx & required) == required;
+}
+
+static unsigned r6_byte_width(unsigned leaf7_ebx, unsigned xcr0) {
+    const unsigned avx2 = 1u << 5;
+    const unsigned avx512 = (1u << 16) | (1u << 30); // F and BW
+    if (!(leaf7_ebx & avx2) || (xcr0 & 6u) != 6u) return 1;
+    // XMM, YMM, opmask, ZMM high halves and registers 16..31.
+    return (leaf7_ebx & avx512) == avx512 && (xcr0 & 0xe6u) == 0xe6u ? 64 : 32;
+}
+
+static unsigned r6_detect_byte_width(void) {
+    unsigned a, b, c, d, lo, hi;
+    if (__get_cpuid_max(0, NULL) < 7) return 1;
+    __cpuid(1, a, b, c, d);
+    if (!r6_avx_state_enabled(c)) return 1;
+    __asm__ volatile ("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    (void)hi;
+    __cpuid_count(7, 0, a, b, c, d);
+    return r6_byte_width(b, lo);
+}
+
+// Target attributes isolate all wide instructions from the baseline path.
+// Only complete chunks are loaded, including when data ends at a guard page.
+__attribute__((target("avx2"), noinline))
+static int r6_has_zero_avx2(const uint8_t *p, uint64_t n) {
+    while (n >= 32) {
+        __m256i bytes = _mm256_loadu_si256((const __m256i *)(const void *)p);
+        if (_mm256_movemask_epi8(_mm256_cmpeq_epi8(bytes, _mm256_setzero_si256()))) return 1;
+        p += 32;
+        n -= 32;
+    }
+    return r6_has_zero_scalar(p, n);
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int r6_has_zero_avx512(const uint8_t *p, uint64_t n) {
+    while (n >= 64) {
+        if (_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), _mm512_setzero_si512())) return 1;
+        p += 64;
+        n -= 64;
+    }
+    return r6_has_zero_scalar(p, n);
+}
+#endif
+
+static int r6_has_zero(const uint8_t *p, uint64_t n) {
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(R6_DISABLE_AVX)
+    // Resolve short strings and early failures without touching CPUID or TLS.
+    uint64_t prefix = n >= 40 ? 8 : n;
+    if (r6_has_zero_scalar(p, prefix)) return 1;
+    if (n == prefix) return 0;
+    p += prefix;
+    n -= prefix;
+    static R6_TLS unsigned width;
+    if (!width) width = r6_detect_byte_width();
+    if (width == 64 && n >= 64) return r6_has_zero_avx512(p, n);
+    if (width >= 32) return r6_has_zero_avx2(p, n);
+#endif
+    return r6_has_zero_scalar(p, n);
+}
+
 static char *r6_handle_to_cstr(uint64_t h) {
     uint64_t shard = 0ULL, local_idx = 0ULL, gen64 = 0ULL;
     decode_vheap_handle(h, &shard, &local_idx, &gen64);
@@ -1307,11 +1383,9 @@ static char *r6_handle_to_cstr(uint64_t h) {
         r6_lock_release(&sh->lock);
         r6_trap_safety();
     }
-    for (uint64_t i = 0ULL; i < s->len; i++) {
-        if (s->data[i] == 0U) {
-            r6_lock_release(&sh->lock);
-            return NULL;
-        }
+    if (r6_has_zero(s->data, s->len)) {
+        r6_lock_release(&sh->lock);
+        return NULL;
     }
     if (s->len >= (uint64_t)SIZE_MAX) {
         r6_lock_release(&sh->lock);
