@@ -72,8 +72,11 @@ using source = "ab" {
   takes precedence in that initializer.
 
 These are compile-time checks. Within the existing eight-cell local
-entry, scoped buffers use slot 5 for the registered cleanup depth and
-slot 6 for exclusive, shared or consumed state. Slot 7 distinguishes
+entry, slot 5 stores the registered cleanup depth in its low ten bits
+(the stack holds 768 entries). For fresh acquisitions the upper bits
+hold the direct enclosing owner ID plus one, or zero when absent.
+Slot 6 tracks exclusive, shared, consumed or consumed together with
+the parent. Slot 7 distinguishes
 buffer bindings from ordinary locals and scoped receivers. No new
 arena range, runtime field or public ABI is involved.
 
@@ -97,8 +100,9 @@ using p = Packet { data:"abc" } {
 ```
 
 For two fields, separate the initializers with a comma. Give each field
-exactly once, in either order. Each initializer must be an ordinary
-literal or a direct `r6_alloc` call. The compiler evaluates initializers
+exactly once, in either order. For fresh acquisitions, use an ordinary
+literal or a direct `r6_alloc` call for each field. For existing owners,
+use [two explicit moves](#combining-independent-owners). The compiler evaluates initializers
 in written order, registering a release immediately after each succeeds.
 The binding becomes visible only after both acquisitions. If the second
 size expression exits via `?`, the first buffer is released. Normal exits
@@ -129,6 +133,51 @@ Ordinary records retain their existing by-value semantics.
 On Linux x64, run `node tests/stage6-owned-records.js <compiler> <runtime.o>`
 and `node tests/stage6-owned-pairs.js <compiler> <runtime.o>` to check
 ownership, partial acquisition, early exits and nominal field access.
+
+## Combining independent owners
+
+Two separately acquired scalar buffers can become one nominal record.
+[Joined channels](../examples/stage6/ergonomics/modules/joined.runelle)
+uses the `Stereo` declaration imported from `meter`. Run the
+[separate compilation example](#importing-a-buffer-record) below with
+`joined.runelle` in place of `readings.runelle`. Both print `397`.
+
+```runelle
+using left = "AB" {
+  using right = "CD" {
+    using raw = Stereo { right:move(right), left:move(left) } {
+      using read = reader(move(raw)) {
+        r6_print_i64(read(0) + read(1))
+      }
+    }
+  }
+}
+```
+
+Acquire the inner buffer directly in the outer owner's block. Transfer
+both directly in the inner owner's block. The two distinct names must
+be exclusive and hold the top two releases. A completed shared borrow
+is fine. An intervening branch, loop, active borrow or pending defer
+prevents the transfer. A loop may contain the entire sequence.
+
+Each field takes one bare `move(name)`. Both names become unavailable
+together, including after the new block. Mixing a fresh initializer
+with a move, splitting a record, using ordinary Handle locals and
+moving the same buffer twice are rejected. Field names determine
+placement. The compiler reuses both original release registrations, so
+release order stays the reverse of acquisition, independent of field
+order. No buffer is copied or reallocated by the transfer.
+
+If the outer release occupied slot N, the inner occupied N+1. The
+record and any successor now unwind to N. The inner block also ends
+at N because its enclosing release was consumed. This keeps later
+defers in that block from resurrecting the outer release. Structured
+errors before the transfer release only the acquired prefix. Fatal
+traps still terminate without unwinding.
+
+Run `node tests/stage6-owner-composition.js <compiler> <runtime.o>` on
+Linux x64 to check nominal identity, rejection cases and release order
+through a test-only linker wrapper around the real `r6_free`.
 
 ## Importing a buffer record
 
@@ -264,7 +313,7 @@ other string, for example with `defer r6_free(line)`.
 
 On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
 repository root. This builds the compiler from source, compares rc6_2.o
-with rc6_3.o, exercises all fourteen passes and checks repeated emission on
+with rc6_3.o, exercises all fifteen passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 

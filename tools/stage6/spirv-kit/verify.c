@@ -5,8 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../gpu-layout.h"
-#ifdef MATRIX_CASE
-#error MATRIX_CASE must be supplied by the pinned fixture header
+#if defined(MATRIX_CASE) || defined(WINDOW_CASE)
+#error Row flags must be supplied by the pinned fixture header
 #endif
 #include "score.h"
 #ifndef FLOAT_BITS
@@ -49,8 +49,12 @@ static const int64_t expected[][2]={
   {0,3},{0,3},{0,3},{0,3},{0,3},{0,3},{0,2},{-8,0},{2,0}
 };
 #endif
-#ifdef MATRIX_CASE
-_Static_assert(MATRIX_CASE==1,"unknown matrix fixture");
+#if defined(MATRIX_CASE) && defined(WINDOW_CASE)
+#error Ambiguous row fixture
+#elif defined(MATRIX_CASE) || defined(WINDOW_CASE)
+#if (defined(MATRIX_CASE) && MATRIX_CASE != 1) || (defined(WINDOW_CASE) && WINDOW_CASE != 1)
+#error Unknown row fixture
+#endif
 enum { ENTRY_COLUMNS=14 };
 #else
 enum { ENTRY_COLUMNS=4 };

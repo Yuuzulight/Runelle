@@ -49,6 +49,7 @@ function checkCompactFrames(obj, count) {
   return frames;
 }
 
+const checkWinFrames = require('../tools/ci/stage6-win-frames');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
 const STAGE6_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage6');
@@ -231,6 +232,18 @@ test('Stage-6 native CLI (runelle2) & .rmi content-hash incremental DAG build gr
           assert.ok(bytes.equals(build(copy)), target);
           assert.ok(!bytes.includes(tmp) && !bytes.includes('private-folder'));
           assert.ok(bytes.includes('divide.runelle'));
+          if (target === 'win64-coff') {
+            assert.equal(checkWinFrames(bytes).length, 3);
+            // Mutations are only passed to the structural checker.
+            const header = 20 + (bytes.readUInt16LE(2) - 3) * 40;
+            const x = bytes.readUInt32LE(header + 20);
+            const rel = bytes.readUInt32LE(header + 40 + 24);
+            for (const bad of [x, x + 1, x + 2, x + 4, rel + 8]) {
+              const damaged = Buffer.from(bytes);
+              damaged[bad] ^= 1;
+              assert.throws(() => checkWinFrames(damaged));
+            }
+          }
           if (target === 'arm64-macho') checkCompactFrames(bytes, 3);
           if (target.endsWith('-elf')) {
             const lines = execFileSync('readelf', ['--debug-dump=decodedline', obj], { encoding: 'utf8', env: CLEAN_ENV });
@@ -442,6 +455,22 @@ fn main() -> i64 {
               tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console', '/debug:full',
                 '/pdb:l.pdb', '/out:l.exe', '/pdbaltpath:l.pdb', '/pdbsourcepath:C:\\src', file, 'rt.lib');
               assert.match(tool('llvm-pdbutil', 'dump', '--symbols', 'l.pdb'), /state\$box\$q\$b[\s\S]*S_DEFRANGE_REGISTER/);
+              const mixed = path.join(__dirname, 'fixtures', 'stage6-debug-windows.runelle');
+              const win = runCli(['build', mixed, '-g', ...mode, '--target', target, '-o', path.join(tmp, 'mixed.obj')]);
+              assert.equal(win.status, 0, win.stderr);
+              const frames = checkWinFrames(fs.readFileSync(path.join(tmp, 'mixed.obj')));
+              assert.deepEqual(frames.map(f => f.exits.length), [1, 2, 1]);
+              tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console',
+                '/out:mixed.exe', 'mixed.obj', 'rt.lib');
+              const unwind = tool('llvm-readobj', '--unwind', 'mixed.exe');
+              const linked = [...unwind.matchAll(/StartAddress: .*?\(0x([\da-f]+)\)\s+EndAddress: .*?\(0x([\da-f]+)\)/gi)]
+                .map(m => [parseInt(m[1], 16), parseInt(m[2], 16)]);
+              const code = tool('llvm-objdump', '-d', 'mixed.exe');
+              const origin = parseInt(code.match(/^\s*([\da-f]+):/im)[1], 16);
+              assert.deepEqual(linked, frames.map(f => [origin + f.start, origin + f.end]));
+              const ret = [...code.matchAll(/^\s*([\da-f]+):.*\bretq?\s*$/gim)].map(m => parseInt(m[1], 16) - origin);
+              assert.deepEqual(ret.slice(1), frames.flatMap(f => f.exits));
+              assert.match(unwind, /SAVE_XMM128 reg=XMM15[\s\S]*SAVE_NONVOL reg=RBX/);
               continue;
             }
             tool('llvm-dwarfdump', '--verify', file);
@@ -748,8 +777,18 @@ fn main() -> i64 { return f(State::A) }
         'extern fn c_pair(p:fn(i64)->i64) -> i64 '+identity,
         'export fn bad(p:CPair) -> CPair { return p }',
         'export fn bad(p:CPair) -> i32 { return 1i32 }',
-        'export fn bad(x:i64,p:CPair) -> i64 { return x }',
-        'export fn bad(p:CPair,x:i64) -> i64 { return x }',
+        ...['i32','u64','f32','f64','Handle','bool'].flatMap(type=>[
+          'export fn bad(x:'+type+',p:CPair) -> i64 { return p.first }',
+          'export fn bad(p:CPair,x:'+type+') -> i64 { return p.first }',
+        ]),
+        'export fn bad(x:i64,p:CPair) -> i32 { return 1i32 }',
+        'export fn bad(p:CPair,x:i64) -> CPair { return p }',
+        'export fn bad(x:i64,p:CPair,y:i64) -> i64 { return y }',
+        'export fn bad(x:i64,y:i64,p:CPair) -> i64 { return y }',
+        'export fn bad(p:CPair,x:i64,q:CPair) -> i64 { return x }',
+        'struct Other { first:i64,second:i64 } export fn bad(x:i64,q:Other) -> i64 { return x }',
+        'extern fn c_pair(p:CPair,x:i64) -> i64 '+identity,
+        'extern fn c_pair(x:i64,p:CPair) -> i64 '+identity,
         'export fn bad(p:CPair,q:CPair,r:CPair) -> i64 { return r.first }',
         'export fn bad(p:CPair,q:CPair) -> u64 { return 1u64 }',
         'export fn bad(p:CPair,q:CPair) -> CPair { return q }',
@@ -770,11 +809,14 @@ fn main() -> i64 { return f(State::A) }
       ]) reject(declaration+' '+body);
       reject(declaration+' '+host+' '+identity,false);
       write(declaration+' '+identity+' export fn answer() -> i64 { return 42i64 } '+
-        'export fn difference(p:CPair,q:CPair) -> i64 { return p.second - q.first }');
+        'export fn difference(p:CPair,q:CPair) -> i64 { return p.second - q.first } '+
+        'export fn bias(p:CPair,x:i64) -> i64 { return p.first + x } '+
+        'export fn delta(x:i64,p:CPair) -> i64 { return x - p.second }');
       const desc = path.join(dir,'pair.abi');
       execFileSync(rc6,[src,'--lib','--c-abi',desc,'-o',path.join(dir,'pair.o')],{env:CLEAN_ENV});
       assert.deepEqual(fs.readFileSync(desc),Buffer.from(
-        'R6C2\x00\x01\x02\x06first\n\x00\x02answer\n\x02\x02\x06\x06difference\n','ascii'));
+        'R6C2\x00\x01\x02\x06first\n\x00\x02answer\n\x02\x02\x06\x06difference\n'+
+        '\x02\x02\x06\x02bias\n\x02\x02\x02\x06delta\n','ascii'));
       const result=runCli(cmd);
       assert.equal(result.status,0,result.stderr);
       const api=fs.readFileSync(header,'utf8');
@@ -783,7 +825,7 @@ fn main() -> i64 { return f(State::A) }
       assert.doesNotMatch(api,/rn6_host_pair/);
       const caller=path.join(dir,'call.c');
       const exe=path.join(dir,'call');
-      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42 || rn6_difference(p,p,&n) || n != 49; }\n');
+      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42 || rn6_difference(p,p,&n) || n != 49 || rn6_bias(p,1,&n) || n != -41 || rn6_delta(1,p,&n) || n != -6; }\n');
       execFileSync('cc',['-std=c11','-Wall','-Wextra','-Werror',caller,lib,'-o',exe],{env:CLEAN_ENV});
       execFileSync(exe,[],{env:CLEAN_ENV});
     });

@@ -20,6 +20,27 @@ static_assert(sizeof(rn6_pair) == 16, "pair size");
 static_assert(offsetof(rn6_pair, first) == 0, "first offset");
 static_assert(offsetof(rn6_pair, second) == 8, "second offset");
 
+static void mixed_inputs(void) {
+    rn6_pair p = {3, -5};
+    rn6_pair large = {1, 9007199254740993LL};
+    rn6_pair high = {INT64_MAX, 1};
+    rn6_pair low = {INT64_MIN, -1};
+    int64_t out = 99;
+    assert(rn6_affine(p, -7, NULL) == 2);
+    assert(rn6_residual(-7, p, NULL) == 2);
+    assert(rn6_affine(p, -7, &out) == 0 && out == -26);
+    assert(rn6_residual(-7, p, &out) == 0 && out == 8);
+    assert(rn6_affine(large, -9007199254740992LL, &out) == 0 && out == 1);
+    assert(rn6_residual(9007199254740992LL, large, &out) == 0 && out == -1);
+    out = 81;
+    assert(rn6_affine(high, 1, &out) == 3 && out == 81);
+    assert(rn6_affine(low, 1, &out) == 3 && out == 81);
+    assert(rn6_residual(INT64_MIN, high, &out) == 3 && out == 81);
+    assert(rn6_residual(0, low, &out) == 3 && out == 81);
+    assert(rn6_affine(p, 4, &p.first) == 0 && p.first == 7 && p.second == -5);
+    assert(rn6_residual(1, p, &p.second) == 0 && p.second == 36);
+}
+
 static void two_pairs(void) {
     int32_t (*det)(rn6_pair, rn6_pair, int64_t *) = rn6_determinant;
     rn6_pair left = {2, 3};
@@ -46,6 +67,7 @@ static void two_pairs(void) {
 }
 
 int main(void) {
+    mixed_inputs();
     two_pairs();
     int32_t (*combine)(rn6_pair, int64_t *) = rn6_combine;
     int64_t out = -99;

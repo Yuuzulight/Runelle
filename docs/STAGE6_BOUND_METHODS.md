@@ -171,8 +171,9 @@ the factory boundary. This has no public, device or Wasm ABI.
 Only direct calls on the scoped result are available. Assignment,
 forwarding, aliasing and access to hidden lanes are refused. Ordinary
 `Fn` values retain their existing explicit environment management.
-Separately acquired owners, nested aggregate captures and arbitrary escaping
-closure graphs still need ownership proofs across joins and aliases.
+Two separately acquired buffers can be [moved into one record](STAGE6_SCOPES.md#combining-independent-owners)
+before the factory call. Independent Handle arguments, nested aggregate
+captures and arbitrary escaping closure graphs remain unsupported.
 
 ## Closure limits
 

@@ -149,3 +149,17 @@ An optional absolute compiler path checks the same 257 rows in V8.
 Expect 211 values, 37 checked arithmetic faults and nine coordinate
 faults. Wasm distinguishes values from traps. The GPU harness checks
 the two fault codes separately and checks the unused output slots.
+
+## Runtime signal windows
+
+Repeat with window.runelle, window.ptx and `node prepare-window.js`.
+The header selects 14 signed words per row. Eleven immutable signal
+samples are followed by two start indices and a shared length. The same
+entry handles all lengths 0–11. Full overlap computes energy, partial
+overlap computes a lagged product sum and disjoint windows can hold
+two independent vectors. Each invocation returns one checked dot product.
+
+Expect 257 rows with 182 values, 24 invalid ranges and 51 arithmetic
+faults. Supplying the absolute compiler path also checks V8 against
+BigInt on the fixture and all 650 legal start/length combinations.
+Only the CUDA device run can qualify PTX execution.
