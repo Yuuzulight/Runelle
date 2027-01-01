@@ -1,0 +1,59 @@
+name: Portable tool core installations
+on:
+  push:
+    branches: [codex/verify-portable414]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: win64-coff
+            digest: e3b44730b0b1d8ba05676bd887e4e53fa10c7268c9473b3eaaa2e46e16863df7
+          - runner: ubuntu-24.04-arm
+            target: arm64-elf
+            digest: 47029690518cbb6511ccee079473b6b47f4bccf92732add471f465401039dc51
+          - runner: macos-15
+            target: arm64-macho
+            digest: 3d0ebe293d4ea0790060314f850672bd5a89c0698f453e3ecc1ec9765d42bc35
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: consumer-kits
+          path: kits
+          run-id: 53139881828
+          github-token: ${{ github.token }}
+      - name: Verify pinned seed and test two independent installations
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, runpy, sys, subprocess, tempfile, contextlib
+          c=runpy.run_path('tools/ci/stage6-consumer.py')
+          root=Path.cwd()
+          target='${{ matrix.target }}'
+          base='9920747dd9ffd1dab79d3c8bad7e68671d51975f'
+          digest='${{ matrix.digest }}'
+          head=os.environ['GITHUB_SHA']
+          with tempfile.TemporaryDirectory(prefix='Installer proof ') as work, contextlib.chdir(work):
+              kit,obj=c['unpack'](root/'kits'/(target+'.tar.gz'),digest,Path('seed'),base,target,'object')
+              c['runtime'](kit.resolve())
+              rc=c['link'](obj,'target-rc6')
+              info=c['package'](target,Path('native'),head,'--prebuilt-rc6',rc)
+              unpacked,binary=c['unpack'](Path('native.tar.gz'),info['tarball']['sha256'],Path('clean kit'),head,target,'executable')
+              subprocess.run([sys.executable,'-I',root/'tests/native-target.py',unpacked.resolve(),'--with-cores'],check=True,timeout=660)
